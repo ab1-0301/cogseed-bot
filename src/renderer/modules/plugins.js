@@ -546,7 +546,7 @@
     const identity = [auth.person_id ? roleLabel + ' · ' + auth.person_id : ''].filter(Boolean).join('');
 
     // ── 上一次尝试的结果（徽章与说明都要用，所以放在最前面算）──────────────
-    // 🔴 一律限定**未连接**（state !== 'C'）：否则用户后来连上了，
+    // 一律限定**未连接**（state !== 'C'）：否则用户后来连上了，
     //    一条过期的失败原因会把"已连接"的徽章与说明一起盖掉 —— 界面又开始说假话。
     const notConnected = state !== 'C';
     const identityConflict = notConnected && auth.last_error_code === 'identity_conflict';
@@ -580,18 +580,18 @@
           ? `<span class="plugins-badge is-off">${_esc(_t('plugins.auth_state_ineligible', '这门课需要合作账号才能使用'))}</span>`
           : needsRecovery
             // 原型对"东西还在、但需要恢复"的状态用 amber tag「需恢复」。
-            // 🔴 之前这里落到「未配置」——那是**假话**：它是配置过之后才失效的。
+            // 之前这里落到「未配置」——那是**假话**：它是配置过之后才失效的。
             ? `<span class="plugins-badge is-warn">${_esc(_t('plugins.auth_state_needs_recovery', '需恢复'))}</span>`
             : `<span class="plugins-badge is-off">${_esc(_t('plugins.auth_state_unconnected', '未连接'))}</span>`;
 
     // 默认说明是"教你怎么连接"——但**已连接**的用户不需要被教（真人验收反馈：
     // 界面对已连接用户还在说"点连接课程平台…"，是废话）。
-    // 🔴 另：**不显示令牌剩余时间**（真人验收反馈："剩余 62 分钟"会让人以为要手动做什么）。
+    // 另：**不显示令牌剩余时间**（真人验收反馈："剩余 62 分钟"会让人以为要手动做什么）。
     //    只在真的需要用户动手时才提示。
     let note = state === 'C'
       ? _t('plugins.auth_ready', '已连接，可以直接在对话里让它查挑战、交作业。到期自动续期，无需操作。')
       : _t('plugins.auth_note', '点「连接课程平台」后在浏览器里用你的 CogSeed 账号登录并确认课程身份即可，不需要手工复制密钥。授权令牌只存本机，不会出现在对话或日志里。');
-    // 🔴 Hub 未登录时**必须说清楚先去登录**（真人验收发现的缺陷：原先态 B 只认
+    // Hub 未登录时**必须说清楚先去登录**（真人验收发现的缺陷：原先态 B 只认
     //    "有待确认流程"就宣称"已登录"，用户登出 Hub 后界面仍在说假话）。
     const hubMissing = auth.hub_signed_in === false && (auth.state === 'A' || auth.state === 'B');
     if (hubMissing) {
@@ -630,7 +630,7 @@
       //   身份冲突 → 找管理员核对账号关系；账号停用 → 找管理员恢复账号。重试都不会变好。
       actions.push(_btn({ label: _t('plugins.auth_state_recovery_action', '查看处理方式'), role: 'primary', attrs: { 'data-plugins-config-action': 'contact' } }));
     } else if (auth.hub_signed_in === false) {
-      // 🔴 Hub 未登录时**不能**给「重新连接」：那个动作第一步就要求 Hub 会话，
+      // Hub 未登录时**不能**给「重新连接」：那个动作第一步就要求 Hub 会话，
       //    用户点了必然失败（实测：先看到"正在打开浏览器…"再看到"连接失败"）。
       //    正确动作是先登录 —— 直接复用左下角账号区的登录通道，不另造一条。
       actions.push(_btn({ label: _t('plugins.auth_login_hub', '登录 CogSeed 账号'), role: 'primary', attrs: { 'data-plugins-config-action': 'hub-login' } }));
@@ -976,7 +976,7 @@
 
   // 从浏览器切回应用时刷新状态。
   //
-  // 🔴 为什么必须有这条兜底（2026-09-21 真机实测）：
+  // 为什么必须有这条兜底（2026-09-21 真机实测）：
   //   授权是在**浏览器**里完成的，界面靠主进程推送 `packages:auth-changed` 更新。
   //   实测用户点完「同意授权」切回应用时，界面**仍停在"还差一步"** ——
   //   而磁盘上的令牌其实已经写好了（状态是"已连接"）。
@@ -996,7 +996,7 @@
       const now = Date.now();
       if (now - _lastFocusRefresh < 3000) return; // 节流：切窗口会连发多次
       _lastFocusRefresh = now;
-      // 🔴 必须**查两次**（实测踩到）：授权是在浏览器里完成、回到主进程后才写盘的，
+      // 必须**查两次**（实测踩到）：授权是在浏览器里完成、回到主进程后才写盘的，
       //    而"切回窗口"这个动作往往比写盘**早几十毫秒**（实测 18.433 查询 /
       //    18.459 才写完）→ 只查一次会读到旧状态，用户以为没连上，
       //    于是又点一次（实测用户就是这样连点了两下）。

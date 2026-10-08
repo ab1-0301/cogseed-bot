@@ -3,10 +3,10 @@
 //   空间中心（我的空间 + 从模板创建）→ 空间详情（任务/产物/资产三页签 + 配置抽屉）
 //   → 任务页（对话 + 产物/资产面板 + composer）+ 新建空间弹窗 + 能力选择弹窗。
 // 接线状态：
-//   ✅ 空间列表 = spaces.list；模板/场景目录 = PO contract
+//  空间列表 = spaces.list；模板/场景目录 = PO contract
 //      （personalOntology.templates.catalog / personalOntology.scenarios.list）
-//   ✅ 能力配置 = 真实目录（role=角色模板、task=agents.list、skill=skills.list，bundle 预选+解析名字）
-//   ✅ 创建空间 = spaces.create + spaces.resources.add（额外勾选写入 extra_*）
+//  能力配置 = 真实目录（role=角色模板、task=agents.list、skill=skills.list，bundle 预选+解析名字）
+//  创建空间 = spaces.create + spaces.resources.add（额外勾选写入 extra_*）
 //   ⏳ 空间详情「任务/产物/资产」数据源 = 后端尚无「空间→任务→产物/资产」聚合模型，暂用空态
 //   ⏳ 任务页发送/保存 = _stub() 留空，待后端接入
 // 旧「情境空间」面板 spaces.js 已整体删除；本模块是工作空间唯一实现。

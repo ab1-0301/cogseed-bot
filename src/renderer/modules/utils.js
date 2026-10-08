@@ -127,7 +127,7 @@ function sanitizeHtml(html) {
     // 这里的字符串永远到不了 innerHTML，所以透传是安全的 —— 而且必须透传，
     // 否则 Node 侧所有 markdown 渲染断言都会被转义掉（既有测试依赖此语义）。
     if (typeof window === 'undefined') return s;
-    // 🔴 浏览器里 DOMPurify 缺席 = 净化收口失效，此处**必须 fail-closed**
+  // 浏览器里 DOMPurify 缺席 = 净化收口失效，此处**必须 fail-closed**
     //    （安全审计 2026-09-21 加固；原先这里 `return s` 原样放行）。
     //
     //    为什么严重：`renderMarkdownFull` 末尾的这一次 `sanitizeHtml` 是**全部**消息

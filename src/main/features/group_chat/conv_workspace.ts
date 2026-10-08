@@ -228,45 +228,7 @@ async function _resolveSpaceProjectDir(uid: string, spaceId: string): Promise<st
   }
 }
 
-/** 空间绑定的本地项目目录：可用时返回该绝对路径，否则 null（回退空间工作区）。
- *
- *  语义：空间创建时绑定、空间内所有会话共享；会话级 `coding_project_dir`
- *  仍然更具体、优先级更高。每次解析都重读一次空间元数据（小 JSON）而不是
- *  加缓存——绑定/解绑/目录消失必须立刻生效，宁可多一次读盘也不要陈旧工作区。 */
-async function _resolveSpaceProjectDir(uid: string, spaceId: string): Promise<string | null> {
-  try {
-    const { getSpace, isUsableSpaceProjectDir } = await import('../spaces');
-    const space = await getSpace(uid, spaceId);
-    const bound = space?.project_dir;
-    if (!bound) return null;
-    if (isUsableSpaceProjectDir(bound)) return bound;
-    log.warn(`space project_dir unusable — falling back to space workspace sid=${spaceId} dir=${bound}`);
-    return null;
-  } catch (err) {
-    log.warn(`space project_dir resolve failed sid=${spaceId}: ${(err as Error).message}`);
-    return null;
-  }
-}
 
-/** 空间绑定的本地项目目录：可用时返回该绝对路径，否则 null（回退空间工作区）。
- *
- *  语义：空间创建时绑定、空间内所有会话共享；会话级 `coding_project_dir`
- *  仍然更具体、优先级更高。每次解析都重读一次空间元数据（小 JSON）而不是
- *  加缓存——绑定/解绑/目录消失必须立刻生效，宁可多一次读盘也不要陈旧工作区。 */
-async function _resolveSpaceProjectDir(uid: string, spaceId: string): Promise<string | null> {
-  try {
-    const { getSpace, isUsableSpaceProjectDir } = await import('../spaces');
-    const space = await getSpace(uid, spaceId);
-    const bound = space?.project_dir;
-    if (!bound) return null;
-    if (isUsableSpaceProjectDir(bound)) return bound;
-    log.warn(`space project_dir unusable — falling back to space workspace sid=${spaceId} dir=${bound}`);
-    return null;
-  } catch (err) {
-    log.warn(`space project_dir resolve failed sid=${spaceId}: ${(err as Error).message}`);
-    return null;
-  }
-}
 
 export async function getConversationWorkspacePath(uid: string, cid: string): Promise<string> {
   // Resolve the conv's project/space membership ONCE so workspace resolution
