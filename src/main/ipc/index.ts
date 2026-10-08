@@ -1455,8 +1455,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { skills: skillRows, agents: filteredAgents };
   },
 
-  'spaces.create': async ({ name, system_name_key, template_id, primary_template_id, secondary_template_ids, icon, space_type, sustained_outcome, instructions, base_agent, base_agents, main_skill_ref, shared, join_mode, member_permission, description, cover, recommended_questions } = {}, ctx) => {
-    const result = await spaces.createSpace(ctx.userId, { name, system_name_key, template_id, primary_template_id, secondary_template_ids, icon, space_type, sustained_outcome, instructions, base_agent, base_agents, main_skill_ref, shared, join_mode, member_permission, description, cover, recommended_questions });
+  'spaces.create': async ({ name, system_name_key, template_id, primary_template_id, secondary_template_ids, icon, space_type, sustained_outcome, instructions, base_agent, base_agents, main_skill_ref, shared, join_mode, member_permission, description, cover, recommended_questions, projectDir } = {}, ctx) => {
+    const result = await spaces.createSpace(ctx.userId, { name, system_name_key, template_id, primary_template_id, secondary_template_ids, icon, space_type, sustained_outcome, instructions, base_agent, base_agents, main_skill_ref, shared, join_mode, member_permission, description, cover, recommended_questions, projectDir });
     if (!result.ok) throw new Error((result as { error: string }).error);
     return { space: result.space };
   },
@@ -1520,8 +1520,25 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // 在系统文件管理器中打开空间文件夹（macOS 访达 / Windows 资源管理器）。
   // 路径由主进程从 spaceId 解析，渲染端不提供任意路径。
+  //
+  // 空间绑定了本地项目目录时打开**用户自己的项目目录**：那才是这个空间干活的
+  // 地方，打开 CogSeed 家里的内部目录对用户毫无意义（历史空间未绑定 → 行为不变）。
   'spaces.openInFinder': async ({ spaceId }, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
+    try {
+      const space = await spaces.getSpace(ctx.userId, spaceId);
+      const bound = space?.project_dir;
+      if (bound && fs.statSync(bound).isDirectory()) {
+        const boundErr = await shell.openPath(bound);
+        if (boundErr) throw new Error(boundErr);
+        return { ok: true, path: bound };
+      }
+    } catch (err) {
+      // 绑定目录已消失（外接盘未挂载等）→ 回落到空间内部目录，不要让按钮变成哑的
+      if (err instanceof Error && !/ENOENT|ENOTDIR/.test(err.message)) {
+        log.warn(`spaces.openInFinder project_dir failed sid=${spaceId}: ${err.message}`);
+      }
+    }
     const { spaceContentDir } = await import('../paths');
     const target = spaceContentDir(ctx.userId, spaceId);
     try {
@@ -1651,8 +1668,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, path: victim };
   },
 
-  // 本地文件夹导入：新建空间时本地文件夹整体导入（复制进空间内容目录 imports/，保留目录结构）。
+  // 本地文件夹导入（复制进空间内容目录 imports/，保留目录结构）。
   // 进度经 broadcastToRenderer 推送 'workspace-import:progress'（preload PUSH_EVENT_PREFIXES 白名单内）。
+  //
+  // ⚠️ 新建空间弹窗**不再调用**它：那里的"本地文件夹"现在表示"绑定项目目录、
+  // 就地干活"（spaces.create 的 projectDir）。这里保留的是复制式导入能力本身
+  // ——老空间 `imports/` 的数据仍要能扫、能打开（见 spaces_artifacts.scanImportedFiles
+  // 与 _isAllowedFileActionPath 的空间内容目录放行），将来做显式的「导入资料」
+  // 入口时也直接复用，不必重写一遍带限额/跳过清单/进度回调的实现。
   'workspace.importFolder': async ({ spaceId, sourceDir } = {}, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
     if (typeof sourceDir !== 'string' || !path.isAbsolute(sourceDir)) throw new Error('invalid sourceDir');
@@ -6553,6 +6576,73 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (typeof payload?.name !== 'string') throw new Error('invalid name');
     const ui = await import('../features/plugin_ui');
     return ui.savePluginRuntimeConfig(ctx.userId, payload.name, payload.config);
+  },
+  // ── Plugin platform authorization (module A) ────────────────────────────
+  // Replaces the pasted-API-key onboarding with "log in, then authorize".
+  // The renderer only ever sees masked state; tokens live in main and are
+  // injected into the plugin child process at command time.
+  'packages.auth.status': async (payload: { name?: unknown }, ctx: { userId: string }) => {
+    if (typeof payload?.name !== 'string') throw new Error('invalid name');
+    const flow = await import('../features/plugin_oauth_flow');
+    const ui = await import('../features/plugin_ui');
+    const config = ui.readPluginRuntimeConfig(ctx.userId, payload.name);
+    return flow.getPluginAuthStatus(ctx.userId, payload.name, {
+      apiKey: config.api_key,
+      serverUrl: config.server_url,
+    });
+  },
+  'packages.auth.start': async (payload: { name?: unknown; serverUrl?: unknown }, ctx: { userId: string }) => {
+    if (typeof payload?.name !== 'string') throw new Error('invalid name');
+    const flow = await import('../features/plugin_oauth_flow');
+    const ui = await import('../features/plugin_ui');
+    const packages = await import('../features/packages');
+    // 只允许给**已安装**的包发起授权：否则会写下一个永远不会被回调匹配到的
+    // 待处理流程（用户看到"去浏览器确认"，却永远回不来）。
+    const installed = packages.readPackagesRegistry(ctx.userId).packages.some((p) => p.name === payload.name);
+    if (!installed) return { ok: false, error: 'PACKAGE_NOT_INSTALLED', message: '插件未安装，无法发起授权' };
+    const config = ui.readPluginRuntimeConfig(ctx.userId, payload.name);
+    // 🔴 平台地址**只取已存的配置**，不再接受渲染层传参（安全审计 2026-09-21）。
+    //
+    //    原实现是 `payload.serverUrl ?? config.server_url`，而 `serverUrl` 会一路拼进
+    //    `…/api/oauth/authorize?…&hub_token=<Hub 访问令牌>` 并由 `shell.openExternal` 打开 ——
+    //    也就是说**渲染层内任意一段 JS** 只要调一次 IPC，就能把用户的 Hub 令牌送到任意主机
+    //    （`platformApiBase` 只校验协议与"无账号密码"，任何主机都过）。
+    //    renderer 是作者自己定义的"最不可信面"，而它本来只看得到掩码令牌 ——
+    //    这条链路等于把"渲染层 XSS"升级成"Hub 账号级失陷"。
+    //
+    //    现在只信 `config.server_url`（用户通过界面显式设置、已落盘的值）；
+    //    没有配置时由 `startPluginAuthorization` 走构建通道默认值。
+    //    我们自己的渲染层本来就只传 `{ name }`（plugins.js），所以功能零影响。
+    const serverUrl = config.server_url;
+    const started = await flow.startPluginAuthorization(ctx.userId, payload.name, { serverUrl });
+    if (started.ok === false || !started.authorizeUrl) return started;
+    // Opening the browser is the shell's job, not the flow module's — that
+    // keeps the flow fully testable offline. `shell.openExternal` runs here.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      const { shell } = require('electron') as typeof import('electron');
+      await shell.openExternal(started.authorizeUrl);
+    } catch (err) {
+      // 🔴 只回 message，**不回 authorizeUrl**（安全审计 2026-09-21）。
+      //    那个 URL 带 `hub_token`，而紧跟其后的注释自己就写着"Never return the URL to the
+      //    renderer" —— 原实现在这一行自相矛盾地把令牌交给了最不可信的面。
+      return { ok: false, error: 'OPEN_BROWSER_FAILED', message: `无法打开浏览器：${(err as Error).message}` };
+    }
+    // Never return the URL to the renderer: it carries `hub_token`, and the
+    // renderer is the least trusted surface in the app.
+    return { ok: true };
+  },
+  'packages.auth.disconnect': async (payload: { name?: unknown; revokeAll?: unknown }, ctx: { userId: string }) => {
+    if (typeof payload?.name !== 'string') throw new Error('invalid name');
+    const flow = await import('../features/plugin_oauth_flow');
+    return flow.disconnectPluginAuthorization(ctx.userId, payload.name, { revokeAll: payload.revokeAll === true });
+  },
+  'packages.auth.callback': async (payload: { url?: unknown }, ctx: { userId: string }) => {
+    // Test/dev affordance: lets a harness feed a callback URL without OS deep
+    // links. Validation inside the flow is identical to the real path.
+    if (typeof payload?.url !== 'string') throw new Error('invalid url');
+    const flow = await import('../features/plugin_oauth_flow');
+    return flow.handlePluginAuthorizeCallbackUrl(payload.url, { uid: ctx.userId });
   },
   // Open-tier skills (external packages + global folders) for the read-only
   // "From packages & global folders" group in the skills panel. External and

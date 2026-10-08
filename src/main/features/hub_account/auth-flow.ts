@@ -21,6 +21,7 @@ import { getActiveUserId } from '../users';
 import { createLogger } from '../../logger';
 import { HubApiError, hubClient, type HubClient } from './client';
 import { saveHubSession, loadHubSession, clearHubSession } from './tokens';
+import { createSingleFlightRunner } from '../plugin_oauth_tokens';
 import { readHubAccountState, writeHubAccountState } from './state';
 import type { HubSession, HubBindResult } from './types';
 
@@ -171,20 +172,49 @@ export async function bindLocalIdentity(
 
 // ── Session refresh + authorized calls ───────────────────────────────────
 
+/**
+ * 按 uid 的**单飞闸门**（安全审计 2026-09-21）。
+ *
+ * 🔴 为什么必须有：`withAuthRetry` 对**每一次**已登录调用都先走 `ensureFreshSession`，
+ *    所以账号面板同时加载 me / devices / consents 时，只要 access 即将过期，
+ *    就会产生 N 个**并发**的 `/api/v1/auth/refresh`，而且它们用的是**同一个** refresh_token。
+ *    Hub 侧是轮换 + 重放检测语义（令牌路径的对应实现早就做了单飞并注明
+ *    "并发刷新会被判重放并撤销全部会话"），会话路径此前漏了 ——
+ *    后果是**用户被登出，并连带 EduSeed 授权联动失效**，而这不是攻击者造成的。
+ */
+const refreshGates = new Map<string, <T>(fn: () => Promise<T>) => Promise<T>>();
+
+function gateForUser(userId: string): <T>(fn: () => Promise<T>) => Promise<T> {
+  let gate = refreshGates.get(userId);
+  if (!gate) {
+    gate = createSingleFlightRunner();
+    refreshGates.set(userId, gate);
+  }
+  return gate;
+}
+
+/** 仅供测试：清掉闸门缓存（否则用例之间会共享在途 Promise）。 */
+export function _resetHubRefreshGatesForTest(): void {
+  refreshGates.clear();
+}
+
 /** Refresh the Hub session now; throws `HubApiError` when the refresh token is gone/revoked. */
 export async function refreshSession(userId: string, client: HubClient = hubClient()): Promise<HubSession> {
-  const session = loadHubSession(userId);
-  if (!session) throw new HubApiError('AUTH_REQUIRED', '未登录', 401);
-  const refreshed = await client.refresh(session.refresh_token);
-  const next: HubSession = {
-    session_id: session.session_id, // server keeps the same session family across rotation
-    access_token: refreshed.access_token,
-    refresh_token: refreshed.refresh_token,
-    access_expires_at: refreshed.access_expires_at,
-    refresh_expires_at: refreshed.refresh_expires_at,
-  };
-  saveHubSession(userId, next);
-  return next;
+  // 🔴 单飞：并发调用共享同一次刷新（否则会拿同一个 refresh_token 打多次 → 可能被判重放）
+  return gateForUser(userId)(async () => {
+    const session = loadHubSession(userId);
+    if (!session) throw new HubApiError('AUTH_REQUIRED', '未登录', 401);
+    const refreshed = await client.refresh(session.refresh_token);
+    const next: HubSession = {
+      session_id: session.session_id, // server keeps the same session family across rotation
+      access_token: refreshed.access_token,
+      refresh_token: refreshed.refresh_token,
+      access_expires_at: refreshed.access_expires_at,
+      refresh_expires_at: refreshed.refresh_expires_at,
+    };
+    saveHubSession(userId, next);
+    return next;
+  });
 }
 
 /** Ensure a non-expired session exists (silent refresh when needed). */

@@ -5303,6 +5303,15 @@ async function runActorTurnBody(
         turnToolExtraRoots.push(stateFile.coding_project_dir);
       }
     }
+    // 空间绑定的本地项目目录（以及任何解析出的会话工作区）同理：工作区落在
+    // 空间内容目录之外时，文件工具与 bash 的沙盒根必须包含它，否则 cwd 指向
+    // 用户项目、而 read_file/write_file/bash 在严格访问模式下一律被拒。
+    if (path.isAbsolute(workingDir)) {
+      const resolvedWorkingDir = path.resolve(workingDir);
+      if (!turnToolExtraRoots.some((r) => path.resolve(r) === resolvedWorkingDir)) {
+        turnToolExtraRoots.push(resolvedWorkingDir);
+      }
+    }
     turnSyncConflictResolution = Array.isArray(
       stateFile.sync_conflict_resolution?.conflicts,
     )

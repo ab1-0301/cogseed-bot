@@ -144,6 +144,14 @@
   color: var(--text-muted);
   background: var(--color-overlay-fill);
 }
+/* 「还差一步」与「需恢复」都是**需要注意但没坏**的状态，用 warning 系（原型对这类状态用 amber tag）。
+   🔴 `.plugins-badge.is-checking` 原先**没有规则**（只有 `.plugins-license.is-checking`），
+   于是态 B 的徽章跟普通徽章长得一模一样 —— 又是一处"写了标记忘了样式"。 */
+.plugins-badge.is-checking,
+.plugins-badge.is-warn {
+  color: var(--color-warning-text);
+  background: var(--color-warning-soft);
+}
 
 /* 授权状态徽章（状态面板） */
 .plugins-license.is-unknown { display: none; }
@@ -247,6 +255,72 @@
   gap: 10px 14px;
 }
 .plugins-config-actions { display: flex; gap: 8px; margin-top: 12px; }
+
+/* ── 课程平台连接（授权主路径） ── */
+.plugins-auth {
+  border: 1px solid var(--line-default, #e5e7eb);
+  border-radius: var(--radius-card, 12px);
+  padding: var(--space-3, 12px) var(--space-4, 16px);
+  margin-bottom: var(--space-3, 12px);
+  background: var(--surface-subtle, #fafafa);
+}
+.plugins-auth-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.plugins-auth-status-text { font-size: 12.5px; color: var(--text-secondary, #6b7280); }
+.plugins-auth-identity { font-size: 12.5px; color: var(--text-heading, #111827); font-weight: var(--font-weight-medium, 500); }
+.plugins-auth-mask {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--text-tertiary, #9ca3af);
+}
+.plugins-auth-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-tertiary, #9ca3af);
+}
+.plugins-auth-expiry { margin: 6px 0 0; font-size: 11.5px; color: var(--text-tertiary, #9ca3af); }
+/* 三步进度（原型 .authprogress）：1 登录 CogSeed → 2 确认教育身份 → 3 授权完成。
+   颜色全部走 token（--color-brand / --color-ink / --color-muted），
+   不再像原型那样写死 #377a54/#233f2e/#84978a —— 那正是"同一产品多个近似绿"的来源。 */
+.plugins-auth-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 10px 0 0;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+.plugins-auth-progress .done { color: var(--color-brand); }
+.plugins-auth-progress .now { color: var(--color-ink); font-weight: 600; }
+.plugins-auth-progress .sep { color: var(--color-muted); }
+.plugins-auth-actions { display: flex; gap: 8px; margin-top: 12px; }
+
+/* 授权路径下把手动表单收进折叠区：主路径只有一件事，减少误操作。
+   `summary` 用共享的文本尺寸/颜色，不引入新按钮样式。 */
+.plugins-config-manual { margin-top: var(--space-3, 12px); }
+.plugins-config-manual > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-secondary, #6b7280);
+  list-style: none;
+}
+.plugins-config-manual > summary::-webkit-details-marker { display: none; }
+.plugins-config-manual > summary::before { content: '▸ '; }
+.plugins-config-manual[open] > summary::before { content: '▾ '; }
+.plugins-config-manual > summary:focus-visible {
+  outline: none;
+  box-shadow: var(--color-focus-halo, 0 0 0 3px rgba(59, 130, 246, 0.35));
+  border-radius: var(--radius-xs, 4px);
+}
+.plugins-config-manual > summary:hover { color: var(--text-heading, #111827); }
+.plugins-config-manual[open] > summary { margin-bottom: var(--space-2, 8px); }
 
 /* ── 安装弹窗 ── */
 .plugins-install-form { display: flex; flex-direction: column; gap: 12px; }

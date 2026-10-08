@@ -749,8 +749,8 @@
   let _createBaseAgents = [];     // 弹窗选中的基础 Agent 列表（cli type；多选，探测结果首项为默认）
   let _createAgentTouched = false; // 用户是否手动改过基础 Agent 选择（探测合并时尊重，不回落首项）
   let _createAgentOpen = false;   // 新建空间弹窗内的基础 Agent 多选弹窗
-  let _createImportDir = null;    // 本地文件夹导入：弹窗内选择的本地文件夹（绝对路径；null=未选择）
-  let _importing = null;          // 本地文件夹导入：进行中的导入 {spaceId, done, total}（null=无导入）
+  let _createProjectDir = null;   // 弹窗内选择的本地项目目录（绝对路径；null=未选择）
+                                  // 语义：**绑定**该目录当空间工作区（原地干活，不复制）
   let _abilityKind = 'role';       // 能力弹窗当前 tab：role | task | skill
   let _abilityOpen = false;
   // ── 任务引用选择器（@ 引用空间产物与资产）──────────────────────────────────
@@ -2180,12 +2180,17 @@
     if (typeof setView === 'function') setView('conversation', cid, { skipLoad: true });
   }
 
-  /** 删除产物（破坏性操作品牌化确认；web artifact 删除整个产物目录）。 */
+  /** 删除产物（破坏性操作品牌化确认；web artifact 删除整个产物目录）。
+   *
+   *  确认文案**必须带完整路径**：空间绑定本地项目目录后，列表里的产物既可能是
+   *  CogSeed 自家目录里的副本，也可能是用户磁盘上的真文件。用户看到
+   *  `/Users/…/my-project/src/a.ts` 就知道那是什么，看到 CogSeed 数据目录下的
+   *  路径也知道那只是一份副本——路径自己说明分量，不需要程序分两套文案。 */
   async function _deleteArtifact(a) {
     if (!a || !a.path) return;
     const ok = await _wsConfirmDanger({
       title: _t('ws.art_delete_confirm_title', '删除产物'),
-      message: _t('ws.art_delete_confirm', '删除产物「{name}」？该操作会把文件移入废纸篓，无法撤销。', { name: a.name }),
+      message: _t('ws.art_delete_confirm', '删除「{name}」？\n\n{path}\n\n文件会被移入废纸篓（可从废纸篓恢复；未纳入版本管理的文件清空废纸篓后无法找回）。', { name: a.name, path: a.path }),
       dangerLabel: _t('ws.art_delete_confirm_btn', '删除'),
     });
     if (!ok) return;
@@ -2363,17 +2368,16 @@
           <div class="ws-form-grid">
             <label class="full"><span>${_t('ws.space_name', '空间名称')} <em>${_t('ws.required', '必填')}</em></span>
               ${_formInput({ id: 'ws-create-name', value: _createName, placeholder: _t('ws.space_name_ph', '请输入空间名称'), attrs: { 'data-ws': 'create-name', maxlength: '60', autocomplete: 'off', spellcheck: 'false', 'aria-label': _t('ws.space_name', '空间名称') } })}</label>
-            <label class="full"><span>${_t('ws.import_folder_label', '本地文件夹（可选）')}</span>
-              <div class="ws-import-picker" data-ws="pick-import-dir" role="button" tabindex="0"
-                title="${escapeHtml(_t('ws.import_folder_pick', '选择本地文件夹'))}">
+            <label class="full"><span>${_t('ws.project_dir_label', '本地项目目录（可选）')}</span>
+              <div class="ws-import-picker" data-ws="pick-project-dir" role="button" tabindex="0"
+                title="${escapeHtml(_t('ws.project_dir_pick', '选择本地项目目录'))}">
                 <span class="ws-import-icon">${_icon('folder', 'ui-icon')}</span>
-                <span class="ws-import-name${_createImportDir ? '' : ' is-empty'}">${_createImportDir ? escapeHtml(_importDirBasename(_createImportDir)) : escapeHtml(_t('ws.import_folder_none', '未选择——空间创建后为空'))}</span>
-                ${_createImportDir
-                  ? `<span class="ws-import-clear" data-ws="clear-import-dir" role="button" tabindex="0" title="${escapeHtml(_t('ws.import_folder_clear', '清除'))}">${_icon('x', 'ui-icon')}</span>
-                     <span class="ws-import-change">${escapeHtml(_t('ws.import_folder_change', '更换'))}</span>`
-                  : `<span class="ws-import-pick">${escapeHtml(_t('ws.import_folder_pick', '选择文件夹'))}</span>`}
+                <span class="ws-import-name${_createProjectDir ? '' : ' is-empty'}"${_createProjectDir ? ` title="${escapeHtml(_createProjectDir)}"` : ''}>${_createProjectDir ? escapeHtml(_dirBasename(_createProjectDir)) : escapeHtml(_t('ws.project_dir_none', '未选择'))}</span>
+                ${_createProjectDir
+                  ? `<span class="ws-import-clear" data-ws="clear-project-dir" role="button" tabindex="0" title="${escapeHtml(_t('ws.project_dir_clear', '清除'))}">${_icon('x', 'ui-icon')}</span>
+                     <span class="ws-import-change">${escapeHtml(_t('ws.project_dir_change', '更换'))}</span>`
+                  : `<span class="ws-import-pick">${escapeHtml(_t('ws.project_dir_pick_short', '选择文件夹'))}</span>`}
               </div>
-              ${_importing ? `<div class="ws-import-progress">${escapeHtml(_t('ws.importing_progress', '正在导入 {done}/{total} 个文件…', { done: _importing.done, total: _importing.total }))}</div>` : ''}
             </label>
             <div class="ws-tool-strip">
               <div class="ws-tool-strip-head"><strong>${_t('ws.collaborating_agents', '可协作 AI 工具 Agent')}</strong><small>${_t('ws.collaborating_agents_hint', '任务中可通过 @ 明确调用')}</small></div>
@@ -2895,19 +2899,7 @@
     _bindArtScroll();
   }
 
-  let _importProgressBound = false; // 本地文件夹导入：推送订阅只注册一次（onPushEvent 每次调用都新增 listener）
-
   function _bind(root) {
-    // 本地文件夹导入：导入进度推送（preload 白名单 workspace-import:）→ 弹窗内进度行实时刷新
-    if (!_importProgressBound && window.cogseed && typeof window.cogseed.onPushEvent === 'function') {
-      _importProgressBound = true;
-      window.cogseed.onPushEvent('workspace-import:progress', (p) => {
-        if (!p || !_importing || p.spaceId !== _importing.spaceId) return;
-        _importing.done = Number(p.done) || 0;
-        _importing.total = Number(p.total) || 0;
-        _reRender();
-      });
-    }
     _bindMoreMenuDismiss();
     _bindArtifactGlobal();
     // 弹窗内层：阻止冒泡到 scrim（否则点 dialog 内部会触发关闭）
@@ -3137,21 +3129,21 @@
     // 表单输入持久化（调整能力会 _reRender，避免已填名称/指令被重置）
     const cnInput = root.querySelector('[data-ws="create-name"]');
     if (cnInput) cnInput.addEventListener('input', () => { _createName = cnInput.value; });
-    // 本地文件夹导入：本地文件夹选择 / 清除（整行为可点击选择区；取消对话框 → 保持未选择，不报错）
-    root.querySelectorAll('[data-ws="pick-import-dir"]').forEach((el) => el.addEventListener('click', async () => {
-      const res = await _invoke('common.pickDirectory', { title: _t('ws.import_folder_pick', '选择本地文件夹') });
-      if (res && !res.cancelled && res.path) { _createImportDir = res.path; _reRender(); }
+    // 本地项目目录：选择 / 清除（整行为可点击选择区；取消对话框 → 保持未选择，不报错）
+    root.querySelectorAll('[data-ws="pick-project-dir"]').forEach((el) => el.addEventListener('click', async () => {
+      const res = await _invoke('common.pickDirectory', { title: _t('ws.project_dir_pick', '选择本地项目目录') });
+      if (res && !res.cancelled && res.path) { _createProjectDir = res.path; _reRender(); }
     }));
-    root.querySelectorAll('[data-ws="pick-import-dir"]').forEach((el) => el.addEventListener('keydown', (e) => {
+    root.querySelectorAll('[data-ws="pick-project-dir"]').forEach((el) => el.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
     }));
-    root.querySelectorAll('[data-ws="clear-import-dir"]').forEach((el) => el.addEventListener('click', (e) => {
+    root.querySelectorAll('[data-ws="clear-project-dir"]').forEach((el) => el.addEventListener('click', (e) => {
       e.stopPropagation();
-      _createImportDir = null;
+      _createProjectDir = null;
       _reRender();
     }));
-    root.querySelectorAll('[data-ws="clear-import-dir"]').forEach((el) => el.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); _createImportDir = null; _reRender(); }
+    root.querySelectorAll('[data-ws="clear-project-dir"]').forEach((el) => el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); _createProjectDir = null; _reRender(); }
     }));
     const ciInput = root.querySelector('[data-ws="create-instruction"]');
     if (ciInput) ciInput.addEventListener('input', () => { _createInstruction = ciInput.value; });
@@ -3252,9 +3244,14 @@
         ...(secondary.length ? { secondary_template_ids: secondary } : {}),
         ...(instructions ? { instructions } : {}),
         ...(_createBaseAgents && _createBaseAgents.length ? { base_agents: _createBaseAgents } : {}),
+        ...(_createProjectDir ? { projectDir: _createProjectDir } : {}),
       });
       if (!res.error && res.space) { space = res.space; break; }
       if (res.error === 'name_dup') { name0 = `${name} ${i + 2}`; continue; }
+      // 绑定的本地项目目录被后端拒绝（不存在 / 不是目录 / 危险根）→ 停在弹窗上让用户
+      // 重选，绝不创建一个"看着建好了、其实没有工作区"的空间。
+      const projectDirError = _projectDirErrorMessage(res.error);
+      if (projectDirError) { _stub(projectDirError); return; }
       _stub(_t('ws.create_failed', '创建空间失败：{reason}', { reason: res.error || _t('ws.unknown_error', '未知错误') }));
       return;
     }
@@ -3262,29 +3259,7 @@
     // 额外技能/智能体绑定（复用 spaces.resources.add）
     for (const id of extraSkills) await _invoke('spaces.resources.add', { spaceId: space.space_id, kind: 'skill', id });
     for (const id of extraAgents) await _invoke('spaces.resources.add', { spaceId: space.space_id, kind: 'agent', id });
-    // 本地文件夹导入：选择了本地文件夹 → 创建完成后整体导入（弹窗停留显示进度，完成后进入空间）
-    if (_createImportDir) {
-      _importing = { spaceId: space.space_id, done: 0, total: 0 };
-      _reRender();
-      let importResult = null;
-      try {
-        importResult = await _invoke('workspace.importFolder', { spaceId: space.space_id, sourceDir: _createImportDir });
-      } catch (err) {
-        importResult = { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-      _importing = null;
-      _createImportDir = null;
-      if (importResult && importResult.ok === false) {
-        if (typeof uiToast === 'function') uiToast(_t('ws.import_failed', '导入失败：{reason}', { reason: importResult.error || _t('ws.unknown_error', '未知错误') }), { variant: 'error' });
-      } else if (importResult && importResult.ok) {
-        const skippedN = Array.isArray(importResult.skipped) ? importResult.skipped.length : 0;
-        if (typeof uiToast === 'function') {
-          uiToast(skippedN
-            ? _t('ws.import_done_with_skips', '导入完成：{copied} 个文件成功，跳过 {skipped} 个（详见空间产物）', { copied: importResult.copied, skipped: skippedN })
-            : _t('ws.import_done', '导入完成：{copied} 个文件', { copied: importResult.copied }), { variant: 'success' });
-        }
-      }
-    }
+    _createProjectDir = null;
     _createOpen = false;
     _abilityOpen = false;
     _createAgentOpen = false;
@@ -3294,10 +3269,27 @@
     _go('space', { spaceId: space.space_id });
   }
 
-  /** 本地文件夹导入：绝对路径 → 显示用文件夹名（/ 与 \ 通吃）。 */
-  function _importDirBasename(p) {
+  /** 本地项目目录：绝对路径 → 显示用文件夹名（/ 与 \ 通吃）。 */
+  function _dirBasename(p) {
     const parts = String(p || '').split(/[\\/]+/).filter(Boolean);
     return parts[parts.length - 1] || p;
+  }
+
+  /** 绑定目录被后端拒绝时的用户可读原因；不是这几类 → 返回 ''（走通用失败文案）。
+   *  后端错误码见 features/spaces.ts::SpaceProjectDirError。 */
+  function _projectDirErrorMessage(code) {
+    switch (code) {
+      case 'project_dir_not_found':
+        return _t('ws.project_dir_err_not_found', '这个文件夹不存在或已被移动，请重新选择。');
+      case 'project_dir_not_directory':
+        return _t('ws.project_dir_err_not_dir', '选择的不是文件夹，请重新选择。');
+      case 'project_dir_unsafe':
+        return _t('ws.project_dir_err_unsafe', '这个位置不能作为项目目录（系统临时目录、整个用户主目录，或 CogSeed 自己的数据目录）。');
+      case 'invalid_project_dir':
+        return _t('ws.project_dir_err_invalid', '请选择一个文件夹（需要绝对路径）。');
+      default:
+        return '';
+    }
   }
 
   function _stubLabel(el) {
