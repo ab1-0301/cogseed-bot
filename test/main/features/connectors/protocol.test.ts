@@ -73,6 +73,19 @@ describe('connector callback protocol', () => {
     expect(_test.connectorCallbackKind('https://connectors/oauth/callback')).toBeNull();
   });
 
+  it('🔴 冷启动 argv 里能认出换账号深链（应用没在运行时也必须能接住）', async () => {
+    const { _test } = await import('../../../../src/main/features/connectors/protocol');
+
+    // 规范形状应被 _extractCallback 收下（否则冷启动时这条深链会被直接丢弃）
+    expect(_test.extractCallback(['CogSeed', 'cogseed://account/switch']))
+      .toBe('cogseed://account/switch');
+    // 带参数的变体不属于本流程，必须继续被忽略
+    expect(_test.extractCallback(['CogSeed', 'cogseed://account/switch?account_id=x'])).toBeNull();
+    // 既有登录回调不受影响
+    expect(_test.extractCallback(['CogSeed', 'cogseed://account/callback?code=a&state=b']))
+      .toBe('cogseed://account/callback?code=a&state=b');
+  });
+
   it('recognizes plugin authorization callbacks without swallowing other flows', async () => {
     const { _test } = await import('../../../../src/main/features/connectors/protocol');
 

@@ -23,7 +23,12 @@ import { CONNECTOR_PROTOCOL_SCHEMES, normalizeDeepLink } from '../../brand';
 import { createLogger } from '../../logger';
 import { safeUrlAction } from '../../util/log-redact';
 import { handleCallbackUrl, handleDcrCallbackUrl } from './index';
-import { handleAccountCallbackUrl, accountCallbackUrl } from '../hub_account';
+import {
+  handleAccountCallbackUrl,
+  accountCallbackUrl,
+  accountSwitchRequested,
+  handleAccountSwitchRequested,
+} from '../hub_account';
 import {
   handlePluginAuthorizeCallbackUrl,
   pluginAuthorizeCallbackUrl,
@@ -54,7 +59,8 @@ function _isPluginCallback(rawUrl: string): boolean {
 function _extractCallback(argv: readonly string[] | undefined): string | null {
   for (const value of argv || []) {
     if (typeof value !== 'string') continue;
-    if (accountCallbackUrl(value) || _connectorCallbackKind(value) || _isPluginCallback(value)) return value;
+    if (accountCallbackUrl(value) || accountSwitchRequested(value)
+        || _connectorCallbackKind(value) || _isPluginCallback(value)) return value;
   }
   return null;
 }
@@ -71,8 +77,15 @@ async function _dispatch(rawUrl: string): Promise<void> {
   const normalized = normalizeDeepLink(rawUrl);
   const href = normalized?.href || rawUrl;
   const account = normalized ? accountCallbackUrl(normalized.href) : null;
-  const isPlugin = !account && _isPluginCallback(href);
-  const kind = account ? 'account' : isPlugin ? 'plugin' : (normalized ? _connectorCallbackKind(href) : null);
+  // 「换个 CogSeed 账号登录」：与 account/callback 同族但**不带参数**的意图深链。
+  // 🔴 必须在这里显式识别：本分发器只认 account / plugin / dcr / connector 四类，
+  //    未登记的形状会被当作"非连接器深链"直接丢弃（下面那条 warn 分支）。
+  const accountSwitch = !account && normalized ? accountSwitchRequested(normalized.href) : null;
+  const isPlugin = !account && !accountSwitch && _isPluginCallback(href);
+  const kind = account ? 'account'
+    : accountSwitch ? 'account_switch'
+      : isPlugin ? 'plugin'
+        : (normalized ? _connectorCallbackKind(href) : null);
   if (!account && !kind) {
     log.warn('ignored non-connector deep link', { action: safeUrlAction(rawUrl) });
     return;
@@ -85,6 +98,7 @@ async function _dispatch(rawUrl: string): Promise<void> {
   _focusMainWindow();
   try {
     if (account) await handleAccountCallbackUrl(account);
+    else if (kind === 'account_switch') await handleAccountSwitchRequested();
     else if (kind === 'plugin') await handlePluginAuthorizeCallbackUrl(href);
     else if (kind === 'dcr') await handleDcrCallbackUrl(href);
     else await handleCallbackUrl(href);
@@ -117,7 +131,8 @@ export function registerConnectorProtocol(options: Readonly<{ owner: boolean }>)
       const normalized = normalizeDeepLink(rawUrl);
       if (!normalized) return;
       const href = normalized.href;
-      if (!accountCallbackUrl(href) && !_connectorCallbackKind(href) && !_isPluginCallback(href)) return;
+      if (!accountCallbackUrl(href) && !accountSwitchRequested(href)
+          && !_connectorCallbackKind(href) && !_isPluginCallback(href)) return;
       event.preventDefault();
       void _dispatch(rawUrl);
     });
