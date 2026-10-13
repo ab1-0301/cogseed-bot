@@ -800,6 +800,9 @@ export async function bootstrap(uid: string): Promise<void> {
     if (
       inst.status?.kind === 'connected'
       && inst.tools_cache.length > 0
+      // Upgrade the bundled meeting adapter's pre-application cache once. Otherwise its old
+      // preview-only description hides the new confirmed action until an unrelated tool call.
+      && (inst.id !== 'tencent-meeting' || inst.tools_cache.some(tool => tool.name === 'apply_record_permission'))
     ) {
       reusedCached += 1;
       continue;

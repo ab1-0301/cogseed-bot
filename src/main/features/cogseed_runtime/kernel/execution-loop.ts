@@ -66,6 +66,11 @@ export async function* runRuntimeExecutionLoop(
   yield { type: 'started', ...eventBase(request) };
 
   let message = prompt.user;
+  // Providers are stateless. Keep every result from this invocation, rather
+  // than alternating between the transcript and subsequent file lookups.
+  // This is bounded by maxToolRounds and the tool runner's result caps; it
+  // never imports another actor's conversation or replays earlier sessions.
+  const toolHistory: string[] = [];
   for (let round = 0; round <= deps.maxToolRounds; round += 1) {
     let finalText = '';
     const toolCalls: RuntimeModelToolCall[] = [];
@@ -111,14 +116,14 @@ export async function* runRuntimeExecutionLoop(
       return;
     }
 
-    const renderedResults: string[] = [];
     for (const call of toolCalls) {
       const result = await deps.toolRunner.run(call.name, call.arguments, { signal });
-      renderedResults.push(renderToolResult(call, result));
-      await options.onRecord?.('tool', renderedResults[renderedResults.length - 1]);
+      const rendered = renderToolResult(call, result);
+      toolHistory.push(rendered);
+      await options.onRecord?.('tool', rendered);
       yield { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError } };
       // 工具报错是可恢复输入，不是整轮致命错误：错误文本已经随 tool_result 回灌给
-      // 模型（下一轮的 renderedResults），让它自己换工具/改参数/如实说明。此前这里
+      // 模型（后续轮次的 toolHistory），让它自己换工具/改参数/如实说明。此前这里
       // 直接 yield error 并 return，导致任何一次工具失败都把整轮判死——真机上
       // cogseed_workflow（无 workflow 时必然报错）、路径写错、策略拒绝都因此变成
       // 「智能体未能完成本次回复，请重试」，而重试只会再撞同一面墙。
@@ -128,8 +133,8 @@ export async function* runRuntimeExecutionLoop(
     message = [
       prompt.user,
       '## Runtime tool results',
-      ...renderedResults,
-      'Continue from these explicit runtime tool results and produce the final answer or request another tool.',
+      ...toolHistory,
+      'Continue from all results above. Reuse successful reads instead of fetching identical inputs again. Do not repeat an action whose approval was denied. Produce the final answer or request the next needed tool.',
     ].join('\n\n');
   }
 }

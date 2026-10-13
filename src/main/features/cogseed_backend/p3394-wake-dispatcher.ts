@@ -105,7 +105,10 @@ export const cogseedWakeDispatcher: WakeDispatcher = {
             conversationId: request.conversation_id,
             agentId: request.agent_id,
           })
-        : undefined;
+        : await (await import('../group_chat/conv_workspace')).getConversationWorkspacePath(
+            userId,
+            request.conversation_id,
+          );
       // 网关预热：外接智能体（p3394-gateway）在任务真正 sendAndWait 之前就
       // 提前拉起托管 gateway 并开始注册（prewarmExternalGateway 幂等，已运行
       // 则复用）。这会把「spawn + hello 注册等待」前移到用户批准唤醒的时刻，

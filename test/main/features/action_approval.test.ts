@@ -39,6 +39,25 @@ afterEach(() => {
 });
 
 describe('unified Runtime action approval', () => {
+  it('rejects expired or invalid provider deadlines without showing a confirmation', async () => {
+    const push = vi.fn();
+    _setActionApprovalBroadcastForTest(push);
+    await expect(requestActionApproval({ ...input(), expiresAt: Date.now() - 1 })).resolves.toMatchObject({ code: 'E_ACTION_APPROVAL_EXPIRED' });
+    await expect(requestActionApproval({ ...input(), expiresAt: NaN })).resolves.toMatchObject({ code: 'E_ACTION_APPROVAL_INVALID' });
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('does not let a provider extend the host confirmation lifetime', async () => {
+    const pushed: any[] = [];
+    const before = Date.now();
+    _setActionApprovalBroadcastForTest((_channel, payload) => { pushed.push(payload); });
+    const pending = requestActionApproval({ ...input(), expiresAt: before + 3600_000 });
+    await vi.waitFor(() => expect(pushed).toHaveLength(1));
+    expect(Date.parse(pushed[0].expires_at)).toBeLessThanOrEqual(before + 600_100);
+    await respondActionApproval(pushed[0].request_id, 'deny');
+    await expect(pending).resolves.toMatchObject({ code: 'E_ACTION_APPROVAL_DENIED' });
+  });
+
   it('audits request, approval, and execution outcome while keeping the approval bound to its Runtime session', async () => {
     const pushed: any[] = [];
     _setActionApprovalBroadcastForTest((_channel, payload) => pushed.push(payload));

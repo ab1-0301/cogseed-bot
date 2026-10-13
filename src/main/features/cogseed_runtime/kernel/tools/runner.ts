@@ -128,6 +128,13 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
         const connectorId = input.connector_id.trim();
         const toolName = input.tool_name.trim();
         const args = input.arguments as Record<string, unknown>;
+        // The desktop host owns connector visibility and each provider's
+        // approval contract. Adding the generic external-service gate here
+        // prompts on every read and double-prompts manager-approved changes.
+        if (options.hostToolClient) return capRuntimeResult(name, await options.hostToolClient.call({
+          requestId: options.requestId ?? `req-${options.runtimeSessionId.replace(/^mruntime-/, '')}`,
+          runtimeSessionId: options.runtimeSessionId, name: 'desktop_connector_call_tool', input, signal: _opts.signal,
+        }));
         const parameterKeys = Object.keys(args).sort();
         return runWithRuntimeActionApproval(callContext.actionApproval, {
           action: 'connector_call',
@@ -140,10 +147,6 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
           execution: { connector_id: connectorId, tool_name: toolName, arguments: args },
         }, async () => {
           try {
-            if (options.hostToolClient) return capRuntimeResult(name, await options.hostToolClient.call({
-              requestId: options.requestId ?? `req-${options.runtimeSessionId.replace(/^mruntime-/, '')}`,
-              runtimeSessionId: options.runtimeSessionId, name: 'desktop_connector_call_tool', input, signal: _opts.signal,
-            }));
             return capRuntimeResult('call_connector_tool', { content: JSON.stringify(await options.connectorManager!.callTool(options.userId, connectorId, toolName, args, _opts)) });
           } catch (error) {
             return { content: (error instanceof Error ? error.message : String(error)), isError: true };
