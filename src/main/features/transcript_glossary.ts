@@ -214,6 +214,40 @@ export function deriveRiskLevel(
   return 'low';
 }
 
+/**
+ * 含 CJK 字符（判断"这是不是一个中文词"而不是"这是个编号"）。
+ * `K2`/`PID` 这类纯 ASCII 短词不在此列：它们是结构化代号，短不代表危险。
+ */
+function hasCjk(text: string): boolean {
+  return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(text);
+}
+
+const RISK_ORDER: Record<RiskLevel, number> = { low: 0, medium: 1, high: 2 };
+
+/**
+ * 风险定级：**派生值是不可下调的安全下限**，显式声明只能更严。
+ *
+ * 为什么需要这个下限：`deriveRiskLevel` 是引擎自己的护栏——`foldedWrong.length <= 2`
+ * 一律判 high，因为中文没有词间空格，两个字的错形几乎必然落在某个真实词内部。
+ * 但 `upsertEntry` 与贡献包导入都接受调用方显式传入的 riskLevel 并**直接覆盖**派生值，
+ * 于是 `{健全 → 鉴权, riskLevel: 'medium'}` 这种条目会被自动应用，把
+ * 「建立健全的机制」改成「建立鉴权的机制」（已实测复现）。
+ *
+ * 下限只对**含 CJK 的短词**生效，因为那正是 `<= 2` 这条规则要保护的形态；
+ * 纯 ASCII 代号（如 `K2 → KSTAR` 这类"部分形态、限本场景"的有意设计）仍尊重调用方声明。
+ * 调用方有正当理由要放宽时，应改用更窄的 boundary/scope/contextAllow，而不是降风险下限。
+ */
+export function effectiveRiskLevel(
+  input: { wrong: string; correct: string; action: GlossaryAction; partial?: boolean },
+  declared: RiskLevel | undefined | null,
+  ctx: RiskContext = {},
+): RiskLevel {
+  const derived = deriveRiskLevel(input, ctx);
+  if (!declared) return derived;
+  if (!hasCjk(input.wrong)) return declared;
+  return RISK_ORDER[declared] < RISK_ORDER[derived] ? derived : declared;
+}
+
 export function defaultBoundary(wrong: string, action: GlossaryAction): BoundaryMode {
   if (action === 'delete') return 'substring';
   return /^[A-Za-z][A-Za-z0-9._+-]*$/.test(wrong.trim()) ? 'word' : 'substring';
@@ -745,13 +779,12 @@ export function upsertEntry(userId: string, input: UpsertEntryInput): UpsertResu
     .filter((e) => e.status === 'active' && foldText(e.wrong).trim() === foldedWrong)
     .map((e) => e.correct);
   const explicitRisk = input.riskLevel;
-  const derived = deriveRiskLevel(
+  // 显式风险等级只能更严，不能突破派生下限——见 effectiveRiskLevel 的说明。
+  const riskLevel: RiskLevel = effectiveRiskLevel(
     { wrong, correct, action, partial: input.partial === true },
+    explicitRisk === 'high' || explicitRisk === 'medium' || explicitRisk === 'low' ? explicitRisk : null,
     { otherCorrects: others },
   );
-  const riskLevel: RiskLevel = explicitRisk === 'high' || explicitRisk === 'medium' || explicitRisk === 'low'
-    ? explicitRisk
-    : derived;
   const now = Date.now();
   const existingIndex = file.entries.findIndex(
     (e) => foldText(e.wrong).trim() === foldedWrong && foldText(e.correct).trim() === foldedCorrect,

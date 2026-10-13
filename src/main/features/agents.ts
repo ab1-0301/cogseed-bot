@@ -991,15 +991,16 @@ export function normalizeAgent(raw: AgentRaw | null | undefined, source: AgentSo
   }
   if (avatars.isKnownIcon(raw.icon)) agent.icon = raw.icon;
   if (avatars.isKnownColor(raw.color)) agent.color = raw.color;
-  // enabled_connectors is UI/compatibility metadata. Runtime group-chat agents
-  // share the commander's connector visibility; filtering keeps malformed JSON
-  // from injecting weird ids into the detail UI.
+  // enabled_connectors 现在是**运行时权限**（见 tools-adapter.ts 的 actor scope）：
+  // 未声明 = 继承 commander 的可见性，声明了 = 收窄到白名单，`[]` = 零连接器。
+  // 因此空数组必须**原样保留**——此前 `if (filtered.length)` 会把 `[]` 丢掉，
+  // 等于把"禁止全部"规范化成"未声明"，在新语义下反而变成继承全部（fail-open）。
+  // 这里仍然过滤非法 id，但保留"用户明确要求空集"这个意图。
   if (Array.isArray(raw.enabled_connectors)) {
-    const filtered = raw.enabled_connectors
+    agent.enabled_connectors = raw.enabled_connectors
       .filter((v): v is string => typeof v === 'string')
       .map((v) => v.trim())
       .filter((v) => v.length > 0 && safeId(v));
-    if (filtered.length) agent.enabled_connectors = filtered;
   }
   // interactive — tolerant boolean coerce (LLMs sometimes emit "true"/"false"
   // strings). Missing/malformed → undefined; downstream readers treat

@@ -207,3 +207,67 @@ describe('Google connector remote switches', () => {
     }
   });
 });
+
+// ── 本地 CLI 类连接器：CLI 缺失时的报错路径 ──────────────────────────────
+//
+// 验收标准原文：「无权限或转写未就绪时明确报错，不编造内容」。腾讯会议连接器走的是
+// `tmeet` CLI（`auth_mode: 'local_cli'`），本机没装 CLI 时必须**明确置灰并给出原因**，
+// 而不是静默消失——静默消失会让 agent 以为连接器不存在，用户也不知道该装什么。
+describe('local-CLI connectors: missing-CLI reporting', () => {
+  it('reports 腾讯会议 as a visible card with reason cli_missing, not hidden', async () => {
+    const availability = await import('../../../../src/main/features/connectors/availability');
+    availability._setLocalCliProbeForTest(() => false);
+    try {
+      expect(availability.connectorAvailabilityForId('tencent-meeting')).toBe('visible_disabled');
+
+      const { CONNECTOR_CATALOG } = await import('../../../../src/main/features/connectors/catalog');
+      const shown = availability.catalogWithAvailability(CONNECTOR_CATALOG);
+      const tencent = shown.find((entry) => entry.id === 'tencent-meeting');
+      expect(tencent).toBeTruthy();
+      expect(tencent!.availability).toBe('visible_disabled');
+      expect(tencent!.disabled_reason).toBe('cli_missing');
+
+      // 非 CLI 类连接器不受影响（不能因为一个 CLI 缺失就误伤别的卡片）
+      expect(shown.find((entry) => entry.id === 'notion')?.availability).toBeUndefined();
+    } finally {
+      availability._setLocalCliProbeForTest(null);
+    }
+  });
+
+  it('keeps 腾讯会议 out of model-visible connector tools when the CLI is missing', async () => {
+    vi.doMock('../../../../src/main/features/connectors/manager', () => ({
+      restoreComposioConnectionsFromServer: vi.fn(async () => 0),
+      refreshStaleToolCaches: vi.fn(async () => 0),
+      listInstances: vi.fn(() => [connectedInstance('tencent-meeting'), connectedInstance('notion')]),
+    }));
+    vi.doMock('../../../../src/main/features/component_enabled', () => ({
+      isConnectorEnabled: vi.fn(() => true),
+    }));
+    vi.doMock('../../../../src/main/features/agents', () => ({
+      getAgentForChatDispatch: vi.fn(),
+    }));
+
+    const availability = await import('../../../../src/main/features/connectors/availability');
+    availability._setLocalCliProbeForTest(() => false);
+    try {
+      const toolsAdapter = await import('../../../../src/main/features/connectors/tools-adapter');
+      const visible = await toolsAdapter.resolveVisibleConnectors(TEST_UID, undefined);
+      // CLI 缺失 → 模型看不到它（避免调用必然失败的连接器），但卡片对用户仍然可见并注明原因。
+      expect(visible.map((item) => item.instance.id)).toEqual(['notion']);
+    } finally {
+      availability._setLocalCliProbeForTest(null);
+    }
+  });
+
+  it('reports 腾讯会议 as enabled once the probe finds the CLI', async () => {
+    const availability = await import('../../../../src/main/features/connectors/availability');
+    availability._setLocalCliProbeForTest(() => true);
+    try {
+      expect(availability.connectorAvailabilityForId('tencent-meeting')).toBe('enabled');
+      expect(availability.isConnectorRuntimeEnabled('tencent-meeting')).toBe(true);
+      expect(() => availability.assertConnectorRuntimeEnabled('tencent-meeting')).not.toThrow();
+    } finally {
+      availability._setLocalCliProbeForTest(null);
+    }
+  });
+});

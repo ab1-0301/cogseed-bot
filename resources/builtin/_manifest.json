@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "534fe8845c80b1a013d713a8296557d9393c796ad37d9d12ba8468b3fcd664fb",
+  "content_tree_sha256": "d2700a0437f7ece13380705ce8aefac9942bc78f109d0a5bf42f5cea7184d01d",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -391,6 +391,11 @@
       "path": "marketplace/agents/e064dca9e1bd/skills/seo-tech-audit/test/test_audit.py",
       "bytes": 7733,
       "sha256": "a745ba98d614856ddfa633f2600c65595520bd3e588ccd552b118ea7b0cc78ba"
+    },
+    {
+      "path": "marketplace/agents/f5bba047480f/agent.json",
+      "bytes": 7168,
+      "sha256": "7a1415743d581e04e3989d7face811ae62177b82ab6ba13db38a19f77304bbb4"
     },
     {
       "path": "marketplace/agents/fb836f8b51ca/agent.json",
@@ -6900,6 +6905,19 @@
           "seo-schema",
           "seo-tech-audit"
         ]
+      },
+      {
+        "id": "f5bba047480f",
+        "name": "智能会议Agent",
+        "version": "0.1.0-review.1",
+        "icon": "presentation",
+        "color": "sky",
+        "updated_at": "2026-10-13T00:00:00",
+        "skill_list": [
+          "meeting-actions",
+          "scope-wbs"
+        ],
+        "embedded_skills": []
       },
       {
         "id": "fb836f8b51ca",

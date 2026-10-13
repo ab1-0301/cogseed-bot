@@ -55,7 +55,7 @@ import {
 import { formatRoleProfileForSystemPrompt } from '../../features/spaces';
 import * as metacognition from '../../features/metacognition';
 import { assertAgentChatDispatchable } from '../../features/agent-dispatch-policy';
-import { appendAgentSkill, listAgentSummaries } from '../../features/agents';
+import { appendAgentSkill, getAgentForChatDispatch, listAgentSummaries } from '../../features/agents';
 const log = createLogger('model/runner');
 import { createLocalTools, createFileTools } from './local-tools';
 import { createOfficeTools } from './office-tools';
@@ -1121,19 +1121,25 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   //                                                         produce external side effects.
   //   - everything else (skill-edit / KB-image / CLI dispatch / reflect / memory-extract /
   //     anon)                                            → none.
-  // Group-chat agents intentionally share the commander's connector visibility:
-  // do not pass agentId here. Agent-edit also bypasses `agent.enabled_connectors`
-  // so the editor LLM can inspect every installed connector while authoring.
+  // 连接器可见性按 actor 收窄：
+  //   - agent 未声明 `enabled_connectors` → 继承 commander（存量行为不变，传 undefined）；
+  //   - agent 声明了（哪怕是 `[]`）→ 只暴露白名单内的实例，这是"配置 MCP 访问权限"的落点。
+  // Agent-edit（`agent-` 会话）仍然绕过白名单：编辑期要能看到全部已装连接器才能写出
+  // 正确的 workflow 步骤，且该会话拿不到 `call_connector_tool`，不会产生副作用。
   const exposure = uid && !params.disableTools ? connectorExposureFromSessionId(params.sessionId) : 'none';
+  const declaredConnectors = uid && agentId && exposure === 'tools+block'
+    ? await connectorAllowlistForAgent(uid, agentId)
+    : undefined;
   const blockAgentId = undefined;
   const connectorBlock = exposure !== 'none' && uid
-    ? await getConnectorPromptBlock(uid, blockAgentId)
+    ? await getConnectorPromptBlock(uid, blockAgentId, declaredConnectors)
     : '';
   const connectorMetaTools = uid && exposure !== 'none'
     ? await createConnectorMetaTools(
         {
           userId: uid,
           ...(params.cid ? { cid: params.cid } : {}),
+          ...(declaredConnectors !== undefined ? { instanceIds: declaredConnectors } : {}),
         },
         exposure === 'discover+block' ? 'discover' : 'full',
       )
@@ -1474,7 +1480,26 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     session,
     ...(params.disableTools ? { disableTools: true } : {}),
     ...(visibleTools.length ? { tools: visibleTools } : {}),    ...(transformToolResult ? { transformToolResult } : {}),
-    ...(toolResultsDir ? { toolContextState: { toolResultSpoolDir: toolResultsDir } } : {}),
+    // `approvalContext` 让宿主侧工具能定位"这次调用属于哪个会话"。用途之一是把写操作接到
+    // `features/action_approval.ts` 的人工审批闸上（该闸要求 runtimeSessionId /
+    // runtimeRequestId 才能广播确认弹窗与写审计）。
+    //
+    // 现状与边界：本字段只做**会话标识透传**，尚未有任何工具消费它——`call_connector_tool`
+    // 至今没有强制确认，靠的是 agent workflow 里的纪律。要把它变成硬闸，仍需在生成
+    // ActionApprovalInput 时补齐 runtimeRequestId（当前只在 cogseed_runtime worker 路径上
+    // 存在，核心 agent 的 ToolContext 拿不到），那是一次独立改动。
+    ...(toolResultsDir || params.sessionId || params.cid
+      ? {
+          toolContextState: {
+            ...(toolResultsDir ? { toolResultSpoolDir: toolResultsDir } : {}),
+            approvalContext: {
+              ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+              ...(params.cid ? { cid: params.cid } : {}),
+              ...(uid ? { uid } : {}),
+            },
+          },
+        }
+      : {}),
     ...(params.skillList !== undefined ? { skillAllowlist: params.skillList } : {}),
     ...(onSkillCreated ? { onSkillCreated } : {}),
     ...(onLearnedSkillAdvertised ? { onLearnedSkillAdvertised } : {}),
@@ -1535,6 +1560,39 @@ export function connectorExposureFromSessionId(sessionId: string): 'tools+block'
  *  agent workers receive the normal user skill surface, not authoring protocols. */
 export function systemSkillsExposureFromSessionId(sessionId: string): boolean {
   return /^gconv-/.test(sessionId) || /^agent-/.test(sessionId) || /^skill-/.test(sessionId);
+}
+
+/**
+ * 解析某个 agent 声明的连接器白名单，供 `getConnectorPromptBlock` /
+ * `createConnectorMetaTools` 收窄可见范围（"配置两个 MCP 的访问权限"）。
+ *
+ * 三态语义（与 `Agent.skill_list` 一致）：
+ *   - `undefined` → 该 agent 未声明 ⇒ 继承 commander 的可见性。**这是为了不改变存量行为**：
+ *     传 `undefined` 进去，`resolveVisibleConnectors` 会返回全部实例。
+ *   - `[]`        → 声明为"零连接器" ⇒ 返回空数组，`[]` 与 `undefined` 在适配器里不同义。
+ *   - 非空数组     → 收窄到这些实例 id。
+ *
+ * 为什么不能用 `enabled_connectors` 的 `|| []` 直接代替：那会让每个未声明的 agent
+ * 都从"看到全部"突变成"一个都看不到"（`_enabledInstancesForActor` 对 `agentId`
+ * 存在且白名单为空的情况返回 `[]`）。会议纪要 agent 正是靠非空白名单才能做到
+ * "只允许腾讯会议 + MeshSeed 两个 MCP"。
+ */
+export async function connectorAllowlistForAgent(
+  uid: string,
+  agentId: string,
+): Promise<string[] | undefined> {
+  if (!agentId) return undefined;
+  try {
+    const agent = await getAgentForChatDispatch(uid, agentId);
+    const declared = agent?.enabled_connectors;
+    if (!Array.isArray(declared)) return undefined;
+    return declared;
+  } catch (err) {
+    // 读不到 agent 规格时保守放行（与改动前的 commander 可见性一致），并留下日志；
+    // 不因为一次规格读取失败就让用户在所有 agent 里失去连接器。
+    log.warn(`connector allowlist lookup failed; falling back to commander visibility: ${String(err)}`);
+    return undefined;
+  }
 }
 
 /** OPEN-tier skills (external packages + global roots) render for group-chat
