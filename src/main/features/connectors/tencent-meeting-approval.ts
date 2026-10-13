@@ -15,11 +15,47 @@ interface Connection {
   callTool(name: string, args: Record<string, unknown>, opts?: { signal?: AbortSignal }): Promise<unknown>;
 }
 
-function unwrap(raw: unknown): { token?: string } {
+/** Readable preview of a recording-permission application, as returned by the adapter's
+ *  `prepare_meeting_change` when the action is `apply_record_permission`. Every field is
+ *  display-only: the receipt that actually executes was frozen from `args` beforehand. */
+interface RecordPermissionPreview {
+  meeting_record_id?: string;
+  approval_name?: string;
+  subject?: string;
+  file_owner?: string;
+  apply_note?: string;
+  applicant?: string;
+  expires_in?: unknown;
+  unavailable?: string;
+}
+
+function unwrap(raw: unknown): { token?: string; preview?: RecordPermissionPreview } {
   const result = raw as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
   const text = result.content?.filter((item) => item.type === 'text').map((item) => item.text || '').join('\n') || '';
   if (result.isError) throw new Error(text || 'Meeting preparation failed');
   return JSON.parse(text);
+}
+
+/** Subject line for the approval dialog. The generic `key: value` summary is right for meeting
+ *  mutations, but a permission application is about a specific meeting owned by a specific person,
+ *  and approving it blind is exactly the failure this gate exists to prevent. */
+function _permissionApprovalTarget(
+  label: (key: string) => string,
+  args: Record<string, unknown>,
+  preview: RecordPermissionPreview | undefined,
+): string {
+  const lines = [label('apply_record_permission')];
+  if (preview?.subject) lines.push(`${label('subject')}: ${preview.subject}`);
+  if (preview?.file_owner) lines.push(`${label('file_owner')}: ${preview.file_owner}`);
+  if (preview?.approval_name) lines.push(`${label('approval_name')}: ${preview.approval_name}`);
+  if (preview?.apply_note) lines.push(`${label('apply_note')}: ${preview.apply_note}`);
+  if (preview?.applicant) lines.push(`${label('applicant')}: ${preview.applicant}`);
+  // Fall back to the identifiers we do have rather than showing an empty dialog.
+  if (!preview?.subject) {
+    for (const [key, value] of Object.entries(args)) lines.push(`${label(key)}: ${value}`);
+  }
+  if (preview?.unavailable) lines.push(`${label('preview_unavailable')}: ${preview.unavailable}`);
+  return lines.join('\n');
 }
 
 export async function callApprovedTencentMeetingChange(
@@ -39,10 +75,13 @@ export async function callApprovedTencentMeetingChange(
     const lang = getLanguageForUser(userId);
     const label = (key: string) => t(`connectors.tencent.approval.${key}`, undefined, lang);
     const summary = Object.entries(args).map(([key, value]) => `${label(key)}: ${value}`).join('\n');
+    const isPermissionApply = name === 'apply_record_permission';
     const intent = {
       ...context, actor: 'Tencent Meeting', action: 'connector_call',
-      target: `${label(name)}\n${summary}`,
-      scope: label(name === 'cancel_meeting' ? 'cancel_scope' : 'scope'),
+      target: isPermissionApply
+        ? _permissionApprovalTarget(label, args, prepared.preview)
+        : `${label(name)}\n${summary}`,
+      scope: label(isPermissionApply ? 'apply_scope' : name === 'cancel_meeting' ? 'cancel_scope' : 'scope'),
       auditTarget: `tencent-meeting/${name}`, auditScope: `fields: ${Object.keys(args).sort().join(',')}`,
       risk: name === 'cancel_meeting' ? 'critical' : 'high', reasons: ['meeting_change'],
       fingerprint: crypto.createHash('sha256').update(JSON.stringify({ name, args })).digest('hex'), signal,
@@ -55,6 +94,9 @@ export async function callApprovedTencentMeetingChange(
     if (!started.handled) throw new Error('E_ACTION_APPROVAL_NOT_ACTIVE');
     const result = await connection.callTool('commit_meeting_change', { token: prepared.token }, { signal });
     await record(approvalId, (result as { isError?: boolean })?.isError ? 'failed' : 'succeeded');
+    // Returned verbatim: for a permission application this carries `unique_id`, `status`,
+    // `approval_url` and `share_text`. The link is only ever the provider's own — it is never
+    // synthesised here, so a caller cannot be sent to a URL this code invented.
     return result;
   } catch (error) {
     if (approvalId) await record(approvalId, 'failed');

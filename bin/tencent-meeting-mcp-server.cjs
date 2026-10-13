@@ -257,11 +257,12 @@ const TOOLS = [
   {
     name: 'preview_record_permission',
     description:
-      'Preview the recording-permission application for one meeting record, WITHOUT submitting it. ' +
+      'Read the recording-permission application for one meeting record WITHOUT submitting it. ' +
       'Recording permission belongs to the meeting creator by default; if a meeting cannot be read ' +
-      'because the account lacks recording permission, this shows what would be requested so the ' +
-      'user can decide. Submitting the application is a write action and is deliberately NOT ' +
-      'exposed by this connector.',
+      'because the account lacks recording permission, this shows what would be requested and who ' +
+      'owns the recording, so the user can decide. To actually ask the owner, call ' +
+      '`apply_record_permission` — the host then shows this same information and requires an explicit ' +
+      'human confirmation before anything is submitted.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -638,6 +639,48 @@ function _data(payload) {
     : (payload || {});
 }
 
+/** Whitespace-collapsed string, or undefined when the field is absent/blank. Keeps the approval
+ *  dialog free of newlines and control characters a hostile payload could smuggle in. */
+function _text(value) {
+  if (value === undefined || value === null) return undefined;
+  const s = String(value).replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  return s ? s : undefined;
+}
+
+/** Normalize `record permission-apply-prepare` into the fields a human needs in order to decide.
+ *  The CLI nests the readable copy under `preview` and puts the TTL beside it; both shapes are
+ *  tolerated because this is the one place the approval dialog gets its subject line from. */
+function _recordPermissionPreview(payload) {
+  const envelope = _data(payload);
+  const p = envelope.preview && typeof envelope.preview === 'object' ? envelope.preview : envelope;
+  return {
+    meeting_record_id: _text(_field(p, 'meeting_record_id', 'meetingRecordId')),
+    approval_name: _text(_field(p, 'approval_name', 'approvalName')),
+    subject: _text(_field(p, 'subject')),
+    file_owner: _text(_field(p, 'file_owner', 'fileOwner')),
+    apply_note: _text(_field(p, 'apply_note', 'applyNote')),
+    applicant: _text(_field(p, 'applicant')),
+    expires_in: _field(p, 'expires_in', 'expiresIn') ?? _field(envelope, 'expires_in', 'expiresIn'),
+  };
+}
+
+/** Fetch the CLI's own preview so `prepare_meeting_change` can show WHAT is being asked of the
+ *  meeting owner, not merely the record id. Failure is not fatal: the application itself is still
+ *  well-defined by its id, so the caller degrades to a preview-less approval rather than blocking. */
+async function _fetchRecordPermissionPreview(args) {
+  try {
+    const payload = await tmeet(
+      'record',
+      'permission-apply-prepare',
+      ..._opt('--meeting-record-id', args.meeting_record_id),
+      ..._opt('--meeting-id', args.meeting_id),
+    );
+    return _recordPermissionPreview(payload);
+  } catch (err) {
+    return { unavailable: _text((err && err.message) || String(err)) };
+  }
+}
+
 function _field(row, ...names) {
   for (const n of names) {
     const v = row[n];
@@ -707,7 +750,12 @@ async function callTool(name, args = {}) {
     if (pendingChanges.size >= 32) throw new Error('Too many pending meeting changes');
     const token = crypto.randomBytes(32).toString('hex');
     pendingChanges.set(token, { ...action, expires: Date.now() + 10 * 60 * 1000 });
-    return { token, arguments: action.args };
+    // The receipt stays immutable in argv; this preview is display-only and never re-enters
+    // execution, so a failure to fetch it cannot change what gets committed.
+    const preview = meetingActions.PREVIEW_NAMES.has(args.tool_name)
+      ? await _fetchRecordPermissionPreview(action.args)
+      : undefined;
+    return { token, arguments: action.args, ...(preview ? { preview } : {}) };
   }
   if (name === 'discard_meeting_change') {
     pendingChanges.delete(args.token);
@@ -837,9 +885,11 @@ async function callTool(name, args = {}) {
     const payload = await tmeet('record', 'permission-apply-prepare', '--meeting-record-id', id);
     return {
       meeting_record_id: id,
-      // No `commit` path is exposed: applying is a write action the user performs themselves.
-      note: 'Preview only. Submitting a recording-permission application is a write action and is not available through this connector.',
+      note: 'Preview only. To actually request access, call apply_record_permission; the host then shows this information and requires human confirmation before anything is submitted.',
+      // Readable fields first so a caller can render the decision without knowing the CLI's shape.
+      ..._recordPermissionPreview(payload),
       preview: payload,
+      raw: payload,
     };
   }
 
