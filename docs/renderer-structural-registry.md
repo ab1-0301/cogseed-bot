@@ -91,13 +91,17 @@ written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
   reachable from the `腾讯会议` card in the 连接 › MCP与工具 tab (`#connections-pane-mcp`). Covers
   the connector identity header, the three-step progress indicator (`接入前` / `发起连接` /
   `连接成功`), the main status card with its `创建会议自动化` action, and the `连接状态` panel.
-- **Status**: `Proposed`
+- **Status**: `Superseded` — replaced by `CONN-PV-003` on 2026-10-12; retained as history.
 - **Allowed boundary** (the boundary this proposal asks to keep page-local; nothing here is
   approved yet): one detail view keyed by connector id, entered only from that connector's own card
   action (`data-act="open-detail"`), and only for connectors with a row in
-  `_CONNECTOR_DETAIL_PROFILES` — today the Tencent Meeting connector alone. It must not become a
-  second visual variant of the card grid, must not add a whole-card click target (the module header
-  records why), and must not be generalised to other connectors without a new review. Both panels
+  `_CONNECTOR_DETAIL_PROFILES` — today the Tencent Meeting connector alone. The explicit user
+  request on 2026-10-12 activates a whole-card detail entry: a shared `uiButton(...)` title with a
+  stretched hit target, native keyboard activation, and focus return to that title after exit.
+  Existing action buttons sit above that target; card clicks never initiate authorization.
+  This request authorizes the scoped implementation, not code-owner approval of this proposal.
+  It must not become a second visual variant of the card grid, and must not be generalised to
+  other connectors without a new review. Both panels
   reuse the shared `ui-resource-card` shell and add page-owned padding/width only; the shared
   shell's border, radius, background and shadow are not overridden.
 - **Required shared seams**: `uiButton(...)` and `uiIconButton(...)` for every control (the
@@ -181,8 +185,99 @@ written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
 | `COG-PV-013` | `cognition-assets/views.js` 「待我处理」页尾旧 USER.md / MEMORY.md 归属核对分区（来源说明 + 原文选择 + 迁入结果） | Proposed | 一次性旧记忆核对区可保持页内组合并默认折叠，避免挤占日常待办：按来源文件展示原文，相同内容合并显示并明确一起迁入；条目由用户逐项勾选，显式确认后只处理预览快照仍匹配的选择，成功项才从旧源清理，待审核/失败/未选中项留在源文件。**不新增叶子控件或控件变体**——选择走 `uiCheckbox(...)`，刷新/迁入走 `uiButton(...)` / `uiConfirmDanger(...)`，原文使用既有 `.content-text`，状态提示复用 `.sect-block` / `.details` 和 i18n。 | `uiCheckbox(...)`、`uiButton(...)`（经本页 `btn()`）、`uiConfirmDanger(...)`、既有 `.content-text` / `.sect-block` / `.details` 与设计 token。 | `@bonc-ai/reviewers`, TBD | 需由代码负责人确认页尾一次性迁移核对组合；若第二处页面需要“基于快照的逐项迁移选择”稳定契约，再提议共享审核列表组件。 |
 | `COG-PV-016` | `cognition-assets/views.js` 正式资产与独立经验详情的单列结构（`ca-asset-page` / `ca-asset-stack` / `ca-experience-detail-grid`） | Proposed | 根据 2026-09-29 用户要求，各详情区块按正文、来历、使用、版本和管理的顺序独占一行；经验保留独立字段和动作，仅共用单列阅读节奏。它细化了 `COG-PV-010` 的详情呈现范围，不增加叶子控件或第二套折叠交互；长正文、来源、台账和错误状态保持业务数据原样。 | `uiButton(...)`、`uiSwitch(...)`、既有 `chip()` / `evidenceChip()`、原生 `<details>`、i18n 与设计 token。 | `@bonc-ai/reviewers`, TBD | 若其他业务对象需要同一稳定的单列详情合同，再提议共享页面结构；正式资产与经验的数据语义仍分别维护。 |
 | `COG-PV-017` | `cognition-assets/review-candidate.js` + `cognition-assets/review-views.js` 「待我处理」页与候选族页面局部结构（自 `views.js` IIFE 拆出，2026-09-29） | Proposed | 零行为变更的机械拆分：`COG-PV-001`/`COG-PV-002`/`COG-PV-008`/`COG-PV-015` 等已登记的候选族结构（依据链 `ca-chain`、版本冲突块 `ca-version-conflict`、治理待办分组区、已处理状态说明）连同宿主函数整体迁入两个同目录同 IIFE 模式的新文件；共享零件经 `NS.ui` 取用、候选族零件经 `NS.candidate` 命名空间取用，不新增任何叶子控件或新结构。`shared-ui-adoption-guard` 按目录扫描自动覆盖新文件（实测 0 裸控件）。 | 与拆分前完全一致：`uiButton(...)`（经 `btn()`）、`uiInput(...)`、`uiTextarea(...)`、`uiEmptyState(...)`、既有 `chip()`/`foldValue()`、原生 `<details>`、设计 token；`views.js` 导出 `NS.ui` 共享件、`review-candidate.js` 导出 `NS.candidate`。 | `@bonc-ai/reviewers`, TBD | 代码负责人确认拆分边界（页面局部结构的新宿主文件）后，把本条与被引用的 `COG-PV-001`/`002`/`008`/`015` 的 Scope 同步更新为双文件表述；若后续再拆认知资产模块，沿用同一命名空间导出惯例。 |
+| `HUBC-PV-001` | `hub-contributions.js` 贡献流程整页外壳与四步指示器（`#skills-contribute-view` / `hubc-steps` / `hubc-panel`，specs/001-hub-skill-contribution 原型 `view-contribute`） | Proposed | 贡献流程可保持页内整页组合：技能页内与 `skills-grid-view`、`skills-detail-view` 同级的一个视图，由「补齐资料 → 本地检查 → 预览与声明 → 提交审核」四个阶段面板按阶段整块重绘；步骤指示器为原生 `<ol>`/`<li>`（`aria-current="step"` + 视觉隐藏的状态词），状态由真实 `contribution.*` 结果推出，不新增持久化字段。**不新增任何叶子控件**：全部动作 `uiButton(...)`、表单 `uiField(...)`/`uiInput(...)`/`uiTextarea(...)`/`uiSelect(...)`/`uiCheckbox(...)`、状态 `uiStatusPill(...)`、提示 `uiAlert(...)`、条款全文 `uiModal(...)`；无裸 `<button>`/`<input>`、自建弹层、emoji/内联 SVG、字面 z-index。检查清单行只是业务读模型（`admission`）的呈现。 | `uiButton(...)`、`uiField(...)`/`uiInput(...)`/`uiTextarea(...)`/`uiSelect(...)`/`uiCheckbox(...)`、`uiStatusPill(...)`、`uiSkeleton(...)`、`uiModal(...)`、`uiConfirm(...)`、`uiIconHtml(...)`、设计 token。 | `@bonc-ai/reviewers`, TBD | 第二个流程需要同一套「多阶段向导 + 步骤指示器」稳定契约时，提案共享 `uiSteps(...)`（与 `CONN-PV-001` 的三步指示器合并评估）。 |
+| `HUBC-PV-002` | `hub-contributions.js` 提交预览双栏（`hubc-preview` / `hubc-file-list` / `hubc-file-content`，原型 `preview-layout`） | Proposed | 预览阶段可保持页内双栏组合：左栏为本次提交的文件清单（逐项 `uiButton(...)` ghost 选择，`aria-pressed` 标记当前文件），右栏只读显示所选文件内容（经 `contribution.readFile` 按需读取，二进制只显示大小）。清单来自 `contribution.start/complete/recheck` 的 `preview`，不接受任意路径。**不新增叶子控件**；内容区是只读 `<pre>`。 | `uiButton(...)`、`uiEmptyState(...)`、`uiIconHtml(...)`、`uiStatusPill(...)`、设计 token；数据来自 `contribution.readFile`（路径必须在预览清单内）。 | `@bonc-ai/reviewers`, TBD | 第二个界面需要同一套「文件清单 + 只读内容」稳定契约时，提案共享 `uiFileBrowser(...)`（与 `KB-PV-003` 阅读器评估是否合并）。 |
+| `HUBC-PV-003` | `hub-contributions.js` 「我的贡献」整页统计条与列表/详情布局（`#skills-contributions-view` / `hubc-summary` / `hubc-list` / `hubc-detail`，原型 `view-contributions`） | Proposed | 「我的贡献」可保持页内整页组合：统计条（总数/待审核/已发布/最近同步）、状态筛选与搜索、左侧列表加右侧详情的主从布局。列表行由 `uiButton(...)` ghost 承担选择与键盘行为（`aria-pressed`），状态用 `uiStatusPill(...)`；统计、筛选与搜索全部在前端对 `contribution.mine` 的账号隔离缓存做纯函数计算（`hub-contributions-model.js`），不改变缓存、刷新或离线语义。**不新增叶子控件**；撤回、新版本、历史动作沿用既有 `contribution.*` 通道与共享确认/提示。 | `uiButton(...)`、`uiSegmentedControl(...)`、`uiInput(...)`、`uiStatusPill(...)`、`uiEmptyState(...)`、`uiModal(...)`、`uiConfirm(...)`/`uiConfirmDanger(...)`/`uiPrompt(...)`、设计 token；纯函数桥 `HubContributionsModel`。 | `@bonc-ai/reviewers`, TBD | 第二个界面需要同一套「统计条 + 主从列表详情」稳定契约时，提案共享 `uiMasterDetail(...)`。 |
+| `SIDEBAR-PV-001` | Conversation sidebar task row activity indicator (`conv-task-indicator`, `conv-task-pill`) | Proposed | The single activity slot before a task-row title may stay page-local composition across three mutually exclusive states: live work (spinning indicator), waiting for the user's wake-approval decision (shared status pill built with `uiStatusPill(...)`, tone `attention`), and nothing. The slot is a query/refresh hook only (`_convTaskStatusLine` / `_refreshConvTaskLine`); state meaning comes from `/runtime` (`in_flight`, `waiting_approval`) and row layout stays page-owned. **Decided (product owner, this change): the indicator stays status-only** — no click target and no navigation on the row; acting on a pending wake stays in the dashboard control center (`wake-approvals.js`), so this entry is not extended into an action seam. | `uiStatusPill(...)`, `uiIconHtml(...)`, tokens, `t(...)` copy, native `role`/`aria-label` semantics. | `@bonc-ai/reviewers`, `TBD` | Propose a shared `uiTaskActivityIndicator(...)` (or a `uiStatusPill` slot contract) once a second surface needs the same running/pending-approval states; revisit if the wake-approval surface gets its own shared status component. |
+
+## Shared form dialog migration
+
+### `CONN-M-001` — Async form modal
+
+- **ID**: `CONN-M-001`
+- **Scope**: `modules/ui-modal.js`, production component gallery, and `connectors.js` Tencent
+  Docs token, 163/QQ/Enterprise email and custom MCP connection forms.
+- **Status**: `Migrated` for this local structural implementation. The user's 2026-10-12 request
+  explicitly activates extraction and page integration; code-owner review/related PR remain `TBD`.
+  `CONN-PV-002` retains its Proposed business-content boundary and historical record.
+- **Allowed boundary**: `uiFormModal(...)` composes `uiModal(...)` and one business-supplied
+  `uiForm(...)` without form actions. It owns a standard footer, native form-associated submit,
+  optional cancellation, text-only inline error feedback, and visible submit progress.
+  Submission never auto-closes; the business callback decides when to close after success.
+  Busy state blocks duplicate submit, disables controls and preserves previously disabled fields.
+  `update(...)` refreshes localized title, close/submit/busy/cancel labels and optionally body HTML;
+  the caller restores field values and hydrates selects after body replacement. Feedback and busy
+  state survive updates. Escape, focus trapping/return and scroll locking belong to `uiModal`.
+- **API**: Required `title`, `closeLabel`, `bodyHtml`, `submitLabel`, `busyLabel`; optional
+  `size`, `initialFocus`, `cancelLabel`, `submitIcon`, `submitAttrs`, `feedbackAttrs`, `onSubmit`.
+  Returns the existing modal Promise/`close`/`dialog`/`overlay` plus `setBusy(boolean)`,
+  `setFeedback(text)` and `update(options)`. No provider copy, credentials, IPC or validation lives
+  in the shared component.
+- **Required shared seams**: `uiModal`, `uiButton`, `uiForm`, `uiField`, tokens and shared select
+  hydration. No raw-control baseline increase or duplicated keyboard behavior.
+- **Rationale**: Token, email and custom transport forms share the same async submit/recovery
+  contract. Fields, authorization instructions, saved-password reuse, transport parsing, consent
+  warning and requests remain business-owned. The gallery demonstrates default, pending and retry
+  states using the production component.
+- **Product contract**: No live separate product checklist is available. This source-side API
+  follows the current user request; formal product-contract acceptance is unconfirmed.
+- **Decision owner/date**: `@bonc-ai/reviewers` / `TBD`.
+- **Review trigger**: Code-owner review or a change to form submission/lifecycle semantics.
+- **Related PR/issue**: `TBD` (local implementation).
 
 ## PR notation
+
+### `CONN-PV-002` — Migrated connector onboarding and meeting recovery content
+
+- **ID**: `CONN-PV-002`
+- **Scope**: `connectors.js`, the ten migrated connector cards, email/token onboarding forms,
+  runtime preparation feedback, and Tencent Meeting authorization recovery content.
+- **Status**: `Proposed`; implementation is local and awaits code-owner review.
+- **Allowed boundary**: Business fields, provider instructions, connected-account labels,
+  cancel/retry state and task routing remain owned by the connector page. Email and pasted-token
+  forms now compose `uiFormModal(...)`; see `CONN-M-001` for the shared structural slice. The user's 2026-10-12 request activates local
+  token-dialog layout correction: medium shared modal, compact provider guidance, standard shared
+  footer with a native form-associated submit button, and no space reserved for empty feedback.
+  Async validation errors keep the form open for correction; existing credential handling remains.
+  Tencent Meeting recovery replaces the former
+  three-step/detail status content with current connection status and task usage examples;
+  it remains keyed only to Tencent Meeting, without expanding detail profiles to other providers.
+- **Required shared seams**: `uiCard`, `uiStatusDot`, `uiStatusPill`, `uiButton`, `uiIconButton`,
+  `uiModal`, `uiForm`, `uiField`, shared select hydration, `uiToast`, `uiConfirmDanger`,
+  `uiIconHtml`, i18n and design tokens. No raw-control baseline increase.
+- **Rationale**: Provider-specific connection fields and authorization state are business content;
+  this migration creates no additional control or overlay primitive. This record proposes the
+  replacement of the detail-content boundary in `CONN-PV-001`, whose history remains intact.
+- **Decision owner/date**: `@bonc-ai/reviewers` / `TBD`.
+- **Review trigger**: Code-owner review of the migration, or a second page requiring the same
+  provider onboarding contract.
+- **Related PR/issue**: `TBD`.
+
+### `CONN-PV-003` — Connector usage popup
+
+- **ID**: `CONN-PV-003`
+- **Status**: `Proposed`; the user's 2026-10-12 request explicitly activates local implementation.
+  Code-owner approval remains pending.
+- **Scope**: Usage popups for Tencent Meeting, 163 Mail, Enterprise Mail, QQ Mail, WPS, WeCom,
+  Tencent Docs, Tencent Survey, DingTalk and Feishu, as explicitly requested by the user on
+  2026-10-12. Replaces the full-page entry in `CONN-PV-001`. Other providers retain existing behavior.
+- **Allowed boundary**: A stretched native card title button opens the usage popup without changing
+  the current page. Content includes identity, capability description, live status/account,
+  conversation enable switch, three examples, authorization/runtime recovery and collapsed setup
+  guidance. Examples select this connector and prefill a new conversation without sending.
+  Unconnected cards also open the popup; their primary action connects (or installs and connects).
+  Each provider owns its examples and guidance. Credential and pasted-token actions transfer to
+  the existing shared form dialog, then return to the popup with live connection state.
+  The connected primary action opens a new conversation with empty text. Disable keeps the connection;
+  disconnect still uses the existing confirmation and connector-removal flow.
+- **Required shared seams**: `uiModal`, `uiButton`, `uiIconButton`, `uiSwitch`, `uiStatusPill`,
+  `uiAccordion`, existing connector task selection and recovery APIs, icons, i18n and tokens.
+  No new modal shell, keyboard trap, IPC channel or raw-control baseline increase.
+- **Rationale**: The popup's connection lifecycle and examples are connector business content.
+  Shared controls own their behavior; no new shared component contract is introduced.
+- **Decision owner/date**: `@bonc-ai/reviewers` / `TBD`.
+- **Review trigger**: Code-owner review or extension beyond the ten providers listed above.
+- **Related PR/issue**: `TBD` (local implementation).
 
 Renderer PRs that touch structure should include one of the following:
 
