@@ -333,13 +333,5 @@
   "connectors.tencent.approval.sub_meeting_id": "子会议 ID",
   "connectors.tencent.approval.meeting_type": "会议类型（0 普通，1 周期会议）",
   "connectors.tencent.approval.scope": "仅执行以上变更；未列出的字段保持不变。",
-  "connectors.tencent.approval.cancel_scope": "取消上述会议；类型为 1 且未指定子会议时将取消整个周期会议。",
-  "connectors.tencent.approval.meeting_record_id": "会议录制 ID",
-  "connectors.tencent.approval.apply_record_permission": "申请腾讯会议录制权限",
-  "connectors.tencent.approval.apply_scope": "仅发起这一次权限申请；不会修改任何会议，也不读取任何内容。",
-  "connectors.tencent.approval.file_owner": "录制所有者（审批人）",
-  "connectors.tencent.approval.approval_name": "申请类型",
-  "connectors.tencent.approval.apply_note": "申请备注",
-  "connectors.tencent.approval.applicant": "申请人",
-  "connectors.tencent.approval.preview_unavailable": "预览不可用（仍可提交，但请先核对录制 ID）"
+  "connectors.tencent.approval.cancel_scope": "取消上述会议；类型为 1 且未指定子会议时将取消整个周期会议。"
 }

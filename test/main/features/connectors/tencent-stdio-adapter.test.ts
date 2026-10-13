@@ -70,7 +70,6 @@ describe('Tencent Meeting stdio CLI adapter', () => {
   it('exposes meeting actions and host-only protocol tools without starting the stdio server', () => {
     const adapter = loadAdapter();
     expect(adapter.TOOLS.map((t) => t.name).sort()).toEqual([
-      'apply_record_permission',
       'cancel_meeting',
       'check_login',
       'commit_meeting_change',
@@ -376,17 +375,13 @@ describe('Tencent Meeting stdio CLI adapter', () => {
     expect(res.matches[0].snippets.length).toBeGreaterThan(0);
   });
 
-  it('preview_record_permission reads the CLI preview and points at apply_record_permission', async () => {
+  it('preview_record_permission uses meeting_record_id and states that commit is unavailable', async () => {
     const { adapter, calls } = stubTmeet(() => ({ apply_required: true, reason: '录制权限归属会议创建者' }));
 
     const res = await adapter.callTool('preview_record_permission', { meeting_record_id: '7001' });
     expect(calls[0]).toEqual(['record', 'permission-apply-prepare', '--meeting-record-id', '7001']);
     expect(res.preview).toEqual({ apply_required: true, reason: '录制权限归属会议创建者' });
-    // Submitting used to be impossible through this connector. It is now available, but only as a
-    // host-approved write: the note must send the caller to the approved tool rather than let it
-    // believe a direct commit path exists.
-    expect(res.note).toMatch(/apply_record_permission/);
-    expect(res.note).toMatch(/human confirmation/i);
+    expect(res.note).toMatch(/not available through this connector/i);
 
     await expect(adapter.callTool('preview_record_permission', { record_file_id: '5002' }))
       .rejects.toThrow(/meeting_record_id is required/);
