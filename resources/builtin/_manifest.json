@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "f0770a9201b17ccf645db388ec1b7c8959415fce564d068c9751a010d405e833",
+  "content_tree_sha256": "2fb715ac435cbc9a8c4f8c0c97bb55e2581e5011e565ff8fceafab9463a65c23",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -399,8 +399,8 @@
     },
     {
       "path": "marketplace/agents/f5bba047480f/agent.json",
-      "bytes": 7755,
-      "sha256": "e552f0f7b0e0d8b80434e71f41ae97804e3dcc9db66e6fb0ada753f5752b5c35"
+      "bytes": 10128,
+      "sha256": "bccce9cd6b661fc304b09350c31c06edcb9d0b7fbb439c4cbb3c15f4e73eabf3"
     },
     {
       "path": "marketplace/agents/fb836f8b51ca/agent.json",
@@ -7044,7 +7044,7 @@
       {
         "id": "f5bba047480f",
         "name": "智能会议Agent",
-        "version": "0.2.0-review.1",
+        "version": "0.3.0-review.1",
         "icon": "presentation",
         "color": "sky",
         "updated_at": "2026-10-13T00:00:00",
