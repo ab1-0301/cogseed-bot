@@ -10,12 +10,20 @@ import { t } from '../../i18n';
 const { WRITE_NAMES, INTERNAL_NAMES, normalizeAction } = require('../../../../bin/tencent-meeting-actions.cjs');
 export const isTencentMeetingWrite = (name: string): boolean => WRITE_NAMES.has(name);
 export const isTencentMeetingInternal = (name: string): boolean => INTERNAL_NAMES.has(name);
+// Exact read actions implemented by the application-owned meeting adapter.
+// Do not infer read safety from an arbitrary MCP tool name or description.
+const READ_NAMES = new Set([
+  'list_meetings', 'list_ended_meetings', 'get_meeting', 'list_recordings',
+  'get_transcript', 'get_transcript_paragraphs', 'search_transcript',
+  'get_meeting_minutes', 'preview_record_permission',
+]);
+export const isTencentMeetingRead = (name: string): boolean => READ_NAMES.has(name);
 
 interface Connection {
   callTool(name: string, args: Record<string, unknown>, opts?: { signal?: AbortSignal }): Promise<unknown>;
 }
 
-function unwrap(raw: unknown): { token?: string } {
+function unwrap(raw: unknown): { token?: string; preview?: Record<string, string>; expires_at?: number } {
   const result = raw as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
   const text = result.content?.filter((item) => item.type === 'text').map((item) => item.text || '').join('\n') || '';
   if (result.isError) throw new Error(text || 'Meeting preparation failed');
@@ -36,21 +44,29 @@ export async function callApprovedTencentMeetingChange(
   };
   let approvalId: string | undefined;
   try {
+    const permission = name === 'apply_record_permission';
+    if (permission && (!prepared.preview || !Number.isFinite(prepared.expires_at) || prepared.expires_at! <= Date.now())) {
+      throw new Error('E_ACTION_APPROVAL_EXPIRED');
+    }
     const lang = getLanguageForUser(userId);
     const label = (key: string) => t(`connectors.tencent.approval.${key}`, undefined, lang);
-    const summary = Object.entries(args).map(([key, value]) => `${label(key)}: ${value}`).join('\n');
+    const summary = Object.entries({ ...args, ...(permission ? prepared.preview : {}) }).map(([key, value]) => `${label(key)}: ${value}`).join('\n');
+    const target = `${label(name)}\n${summary}`;
+    if (permission && target.length > 2000) throw new Error('Recording permission preview is too long to confirm safely');
     const intent = {
       ...context, actor: 'Tencent Meeting', action: 'connector_call',
-      target: `${label(name)}\n${summary}`,
-      scope: label(name === 'cancel_meeting' ? 'cancel_scope' : 'scope'),
+      target,
+      scope: label(permission ? 'permission_scope' : name === 'cancel_meeting' ? 'cancel_scope' : 'scope'),
       auditTarget: `tencent-meeting/${name}`, auditScope: `fields: ${Object.keys(args).sort().join(',')}`,
-      risk: name === 'cancel_meeting' ? 'critical' : 'high', reasons: ['meeting_change'],
-      fingerprint: crypto.createHash('sha256').update(JSON.stringify({ name, args })).digest('hex'), signal,
+      risk: name === 'cancel_meeting' ? 'critical' : 'high',
+      fingerprint: crypto.createHash('sha256').update(JSON.stringify({ name, args, preview: prepared.preview })).digest('hex'), signal,
+      ...(permission ? { expiresAt: prepared.expires_at } : {}),
     } as const;
-    const approval = await requestActionApproval({ ...intent, reasons: ['meeting_change'] });
+    const approval = await requestActionApproval({ ...intent, reasons: [permission ? 'external_service_call' : 'meeting_change'] });
     if ('code' in approval) throw new Error(approval.code);
     approvalId = approval.requestId;
     if (signal?.aborted) throw new Error('E_ACTION_APPROVAL_CANCELLED');
+    if (permission && prepared.expires_at! <= Date.now()) throw new Error('E_ACTION_APPROVAL_EXPIRED');
     const started = await record(approvalId, 'started');
     if (!started.handled) throw new Error('E_ACTION_APPROVAL_NOT_ACTIVE');
     const result = await connection.callTool('commit_meeting_change', { token: prepared.token }, { signal });

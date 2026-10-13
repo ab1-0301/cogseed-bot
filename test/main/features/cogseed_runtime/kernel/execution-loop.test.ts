@@ -49,6 +49,35 @@ afterEach(() => {
 });
 
 describe('CogSeed Runtime native execution loop', () => {
+  it('retains the transcript across later file lookups so the model can finish without fetching it again', async () => {
+    const calls: string[] = [];
+    let round = 0;
+    const model: RuntimeModelAdapter = {
+      async *stream(input) {
+        round += 1;
+        if (round === 1 || !input.message.includes('TRANSCRIPT: confirmed decision')) {
+          yield { type: 'tool_call', call: { id: `transcript-${round}`, name: 'call_connector_tool', arguments: { record_file_id: 'meeting-1' } } };
+        } else if (!input.message.includes('FILES: minutes.md')) {
+          yield { type: 'tool_call', call: { id: 'files', name: 'search_files', arguments: {} } };
+        } else {
+          yield { type: 'delta', text: 'Minutes from confirmed decision.' };
+        }
+        yield { type: 'done' };
+      },
+    };
+    const runner = createRuntimeSessionRunner({
+      modelAdapter: model,
+      toolRunner: { catalog: [], async run(name) {
+        calls.push(name);
+        return { content: name === 'call_connector_tool' ? 'TRANSCRIPT: confirmed decision' : 'FILES: minutes.md' };
+      } },
+      maxToolRounds: 4,
+    });
+    const events = await collect(runner.run(request()));
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'Minutes from confirmed decision.' });
+    expect(calls).toEqual(['call_connector_tool', 'search_files']);
+  });
+
   it('runs fake model → fake tool → fake model final and records session history', async () => {
     const model = adapterFromRuns([
       [
