@@ -64,12 +64,42 @@ export function kernelEventToRuntimeEnvelope(event: RuntimeKernelEvent): Runtime
     return { type: 'event', ...base, status: 'running', ...(event.text ? { text: event.text } : {}) };
   }
   if (event.type === 'tool_call' || event.type === 'tool_result') {
+    const isCall = event.type === 'tool_call';
+    const meta = event.metadata ?? {};
+    // Two projections of the same tool event, deliberately side by side:
+    //   - `metadata.kernel_event` is the kernel-side protocol. Task-event persistence
+    //     (cogseed_backend/runtime-controller.ts) and KSTAR episode building
+    //     (kstar/episode-builder.ts) read it, and it also carries non-tool kinds such as
+    //     `artifact` and `cli_status`. Do not reshape it.
+    //   - `event` is the conversation-facing StreamEvent shape that
+    //     `group_chat/bus.ts` persists into the process trail and the renderer formats
+    //     (`_formatEventLine`), matching what the core-agent path already emits via
+    //     `model/core-agent/event-mapper.ts`. Without it the trail mapper sees no
+    //     `stream` and drops every tool event, so a kernel run shows no activity at all
+    //     while it works. Same tool-event vocabulary, whichever runtime produced it.
+    const streamData: Record<string, unknown> = {
+      phase: isCall ? 'start' : 'end',
+      ...(typeof meta.id === 'string' ? { id: meta.id } : {}),
+      ...(typeof meta.name === 'string' ? { name: meta.name } : {}),
+      ...(isCall
+        ? (meta.arguments != null ? { arguments: meta.arguments } : {})
+        : { isError: meta.isError === true }),
+    };
+    // Tool output can be tens of KB and the trail is capped at 300 items per turn, so the
+    // result travels as a bounded one-line preview — the same rule
+    // `model/core-agent/event-mapper.ts` applies on the core-agent path. The full text still
+    // reaches the model through the tool-result channel; only the rail is trimmed.
+    if (!isCall && event.text) {
+      const oneLine = event.text.replace(/\s+/g, ' ').trim();
+      if (oneLine) streamData.result_preview = oneLine.length > 300 ? `${oneLine.slice(0, 300)}…` : oneLine;
+    }
     return {
       type: 'event',
       ...base,
       status: 'running',
       ...(event.text ? { text: event.text } : {}),
-      metadata: { kernel_event: event.type, ...(event.metadata ?? {}) },
+      metadata: { kernel_event: event.type, ...meta },
+      event: { stream: 'tool', data: streamData },
     };
   }
   if (event.type === 'result') {
