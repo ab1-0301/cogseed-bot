@@ -154,6 +154,7 @@ import * as stt from '../features/stt/stt-service';
 import { getRendererTables, isLang, isUiLang, t } from '../i18n';
 import { isPathAllowed } from '../util/path-sandbox';
 import * as userWorkspace from '../features/user_workspace';
+import { candidatePathsForHint } from '../features/workspace_path_hint';
 import { invokeHandlers as localAgentsHandlers } from './local_agents';
 import { p3394ExternalHandlers } from './p3394_external';
 import {
@@ -192,6 +193,7 @@ import {
   markGlossaryConfirmationVisible,
   resolveGlossaryConfirmation,
 } from '../model/core-agent/glossary-confirm';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { shell } from 'electron';
@@ -6872,6 +6874,42 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const openErr = await shell.openPath(norm);
     if (openErr) throw new Error(openErr);
     return { ok: true, path: norm };
+  },
+
+  // Resolve a file path an agent cited in its reply (often shortened to
+  // `.../<dir>/<file>`) so the renderer can open it. Read-only: every
+  // candidate goes through the same sandbox as statPath; misses return
+  // `{ exists: false }` instead of throwing — the renderer probes freely.
+  'workspace.resolvePathHint': async (payload, ctx) => {
+    const cid = typeof payload?.cid === 'string' && safeId(payload.cid) ? payload.cid : '';
+    const bases = await _ipcFileSandboxAllowedRoots(ctx.userId, payload);
+    const recordedPaths: string[] = [];
+    if (cid) {
+      try {
+        const state = await readGroupChatState(ctx.userId, cid);
+        if (state.workspace_dir && bases[0]) bases.unshift(path.join(bases[0], state.workspace_dir));
+      } catch { /* conversation dir is a convenience base only */ }
+      try {
+        const messages = await chats.getMessages(ctx.userId, cid, 2000);
+        for (const msg of messages as any[]) {
+          for (const p of Array.isArray(msg?.produced) ? msg.produced : []) {
+            if (typeof p === 'string' && p) recordedPaths.push(p);
+          }
+        }
+      } catch { /* recorded paths only sharpen the match */ }
+    }
+    const candidates = candidatePathsForHint(payload?.hint, {
+      homeDir: os.homedir(),
+      bases,
+      recordedPaths,
+    });
+    for (const candidate of candidates) {
+      if (!await _isAllowedFileActionPath(ctx.userId, payload, candidate)) continue;
+      try {
+        if (fs.statSync(candidate).isFile()) return { exists: true, path: candidate };
+      } catch { /* try the next candidate */ }
+    }
+    return { exists: false };
   },
 
   // Lightweight existence check for renderer previews. Same scope as

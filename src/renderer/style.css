@@ -4528,6 +4528,25 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   font-size: 12.5px;
   line-height: 1.55;
 }
+.markdown-body code.chat-path-link {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(14,159,110,0.35);
+  text-underline-offset: 2px;
+}
+.markdown-body code.chat-path-link:hover {
+  background: rgba(14,159,110,0.12);
+  text-decoration-color: currentColor;
+}
+.markdown-body code.chat-path-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.markdown-body code.chat-path-link[data-path-missing="1"] {
+  cursor: default;
+  text-decoration-line: line-through;
+  color: var(--muted);
+}
 .markdown-body pre code {
   background: none;
   border: none;

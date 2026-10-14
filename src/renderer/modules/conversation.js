@@ -9597,6 +9597,15 @@ function _streamingRestoreStableMedia(nextRoot, stable) {
 
 function _setStreamingFinalHtml(finalEl, html) {
   if (!finalEl) return;
+  _replaceStreamingFinalHtml(finalEl, html);
+  // Every live paint (deltas, finalize, deferred math) lands here; history
+  // bubbles are decorated in appendMessage. Regex-only, no IPC per paint.
+  if (typeof window !== 'undefined' && typeof window.decorateChatPathCodes === 'function') {
+    window.decorateChatPathCodes(finalEl);
+  }
+}
+
+function _replaceStreamingFinalHtml(finalEl, html) {
   if (
     typeof document === 'undefined'
     || !document.createElement
@@ -10225,6 +10234,9 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   if (!isHtmlSnippet && typeof typesetMath === 'function') {
     const md = msgDiv.querySelector('.markdown-body');
     if (md) typesetMath(md);
+  }
+  if (!isHtmlSnippet && role !== 'user' && typeof window.decorateChatPathCodes === 'function') {
+    window.decorateChatPathCodes(msgDiv.querySelector('.markdown-body'));
   }
   if (attachmentsHtml) _hydrateMessageAttachmentThumbs(msgDiv, attachmentCid);
   if (referencesHtml) _hydrateMessageReferenceFiles(msgDiv);
@@ -18455,6 +18467,9 @@ function _resolveConvReply(cid, text, isError) {
       if (typeof typesetMath === 'function') {
         const md = el.querySelector('.chat-bubble .markdown-body');
         if (md) typesetMath(md);
+      }
+      if (typeof window.decorateChatPathCodes === 'function') {
+        window.decorateChatPathCodes(el.querySelector('.chat-bubble .markdown-body'));
       }
     } else {
       _attachFailedAssistantActions(el, () => _messageTextForActions(el, text));
