@@ -138,6 +138,53 @@ describe('meeting ontology projection', () => {
     expect(snapshot.relations.some((relation) => relation.subject.kind === 'entity' && relation.subject.id === tool.id)).toBe(false);
   });
 
+  it('creates only user-confirmed people, series and projects, links them, and reuses them on re-run', async () => {
+    const { graph, adapter } = await load();
+    const proposed = record({
+      meeting: { ref: 'tm-rec-001', title: '认知资产评审会', minutes_version: 'v002', confirmed: true, series_new_entity: 'N3', project_new_entity: 'N4' },
+      participants: [{ name: '周岚', new_entity: 'N1' }, { name: '王伟', new_entity: 'N2' }],
+      action_items: [{ id: 'A1', text: '申请录制权限', owner_new_entity: 'N1', derived_from: ['D2'], source_refs: ['原始转写 v001 · U0007'] }],
+      new_entities: [
+        { key: 'N1', kind: 'member', name: '周岚', aliases: ['小周'], tencent_account: '周岚', confirmed: true },
+        { key: 'N2', kind: 'member', name: '王伟', aliases: [], confirmed: false },
+        { key: 'N3', kind: 'series', name: '认知资产评审会', aliases: ['评审会'], confirmed: true },
+        { key: 'N4', kind: 'project', name: '认知资产', aliases: [], confirmed: true },
+      ],
+    });
+    const first = await apply(adapter, writeRecord('proposed.json', proposed));
+    expect(first.result.isError).toBeFalsy();
+    expect(first.body.skeleton).toEqual({ created: 3, reused: 0 });
+    expect(first.body.skipped).toEqual([expect.objectContaining({ item: 'participant:王伟', reason: 'new entity N2 was not confirmed' })]);
+
+    let snapshot = await graph.readOntologyGraph(UID);
+    const byName = (name: string) => snapshot.entities.find((entity) => entity.name === name)!;
+    const member = snapshot.categories.find((category) => category.name === '团队成员')!;
+    const zhou = byName('周岚');
+    expect(zhou.categoryId).toBe(member.id);
+    expect(zhou.properties[member.fields.find((field) => field.name === '别名')!.id]).toBe('小周');
+    expect(zhou.properties[member.fields.find((field) => field.name === '腾讯会议账号')!.id]).toBe('周岚');
+    expect(byName('认知资产').categoryId).toBe('builtin_affairs_project');
+    expect(snapshot.entities.some((entity) => entity.name === '王伟')).toBe(false);
+    const predicates = snapshot.relations.map((relation) => relation.predicate);
+    expect(predicates).toEqual(expect.arrayContaining(['参与', '指派给', '属于系列', '属于项目']));
+
+    const again = await apply(adapter, 'proposed.json');
+    expect(again.body.skeleton).toEqual({ created: 0, reused: 3 });
+    snapshot = await graph.readOntologyGraph(UID);
+    expect(snapshot.entities.filter((entity) => entity.name === '周岚')).toHaveLength(1);
+  });
+
+  it('rejects references to proposals of the wrong kind or unknown keys', async () => {
+    const { adapter } = await load();
+    const wrongKind = record({
+      meeting: { ref: 'tm-rec-001', title: 't', minutes_version: 'v001', confirmed: true, series_new_entity: 'N1' },
+      new_entities: [{ key: 'N1', kind: 'member', name: '周岚', confirmed: true }],
+    });
+    expect((await apply(adapter, writeRecord('w.json', wrongKind))).result.content).toMatch(/series_new_entity must reference a series/);
+    const unknown = record({ participants: [{ name: '周岚', new_entity: 'N9' }] });
+    expect((await apply(adapter, writeRecord('u.json', unknown))).result.content).toMatch(/must reference a member entry/);
+  });
+
   it('marks a prior open question resolved when a later meeting records the resolving decision', async () => {
     const { graph, adapter } = await load();
     await apply(adapter, writeRecord('first.json', record()));

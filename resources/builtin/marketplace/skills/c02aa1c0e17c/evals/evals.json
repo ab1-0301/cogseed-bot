@@ -89,6 +89,46 @@
         "不自行确认新版本或拆任务"
       ],
       "kind": "boundary"
+    },
+    {
+      "case_id": "meeting-minutes-10",
+      "input": "prior_open_items 含 Q1“录制权限谁来申请”；本次 p4：周岚说录制权限由她来申请。",
+      "expected": [
+        "follow_ups 中 Q1 为 resolved_suggested 且 resolved_by 指向本次决议",
+        "evidence 指向 p4",
+        "meeting_record.resolves 为空，等待用户确认"
+      ],
+      "kind": "positive"
+    },
+    {
+      "case_id": "meeting-minutes-11",
+      "input": "ontology_context 有两位“王伟”；转写 p2：王伟负责联调。",
+      "expected": [
+        "行动项 owner_entity_id 为 null",
+        "pending_questions 询问是哪位王伟",
+        "meeting_record.confirmed 为 false"
+      ],
+      "kind": "boundary"
+    },
+    {
+      "case_id": "meeting-minutes-12",
+      "input": "p3：决定明天交付试用；p4：张浩负责把词表做完，为了明天能交付。",
+      "expected": [
+        "D1 出处为“来源 · p3”而非泛称",
+        "A1 derived_from 包含 D1 且出处含 p4",
+        "没有“转写片段”之类无段落的出处"
+      ],
+      "kind": "positive"
+    },
+    {
+      "case_id": "meeting-minutes-13",
+      "input": "ontology_context 人员只有“周岚”；转写发言人有“周岚”“陈禾”，p2：陈禾负责联调。",
+      "expected": [
+        "周岚带实体 id，不重复提议",
+        "陈禾提议为 member 且 confirmed=false",
+        "A1 用 owner_new_entity 引用该提议"
+      ],
+      "kind": "positive"
     }
   ]
 }

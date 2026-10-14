@@ -20,8 +20,13 @@
  * Write boundaries (prototype, not yet adopted by the graph owner):
  *   - creates/updates/archives only entities in the meeting-owned categories,
  *     recognised by domain + parent + name + a `记录标识` field; never deletes;
- *   - people, projects and series are linked only through entity ids the record
+ *   - people, projects and series are linked through entity ids the record
  *     names, and only when those ids resolve into the expected category family;
+ *   - new people/series/projects are created only from `new_entities` entries the
+ *     user confirmed in the minutes form (`confirmed: true`); a same-named active
+ *     entity in the target family is reused instead, so re-runs never duplicate.
+ *     These are the only writes outside the meeting-owned categories (团队成员,
+ *     会议系列 and the built-in 项目), and they never update existing entities;
  *   - idempotent through `记录标识` (`meeting:<ref>` / `meeting:<ref>#<itemId>`),
  *     so re-applying a record — or a revised minutes version — updates in place.
  */
@@ -281,19 +286,36 @@ export interface MeetingRecord {
     minutesFile?: string;
     seriesEntityId?: string;
     projectEntityId?: string;
+    seriesNewEntity?: string;
+    projectNewEntity?: string;
   };
-  participants: Array<{ name: string; entityId?: string }>;
+  participants: Array<{ name: string; entityId?: string; newEntity?: string }>;
+  newEntities: MeetingNewEntity[];
   decisions: MeetingRecordItemBase[];
   openQuestions: Array<MeetingRecordItemBase & { status: 'open' | 'resolved' }>;
   actionItems: Array<MeetingRecordItemBase & {
     ownerText?: string;
     ownerEntityId?: string;
+    ownerNewEntity?: string;
     deadlineText?: string;
     status: 'clue' | 'candidate' | 'created';
     externalTaskKey?: string;
     derivedFrom: string[];
   }>;
   resolves: Array<{ priorMeetingRef: string; priorItemId: string; by: string }>;
+}
+
+export type MeetingNewEntityKind = 'member' | 'series' | 'project';
+
+/** A person/series/project the minutes proposed and the user may confirm. */
+export interface MeetingNewEntity {
+  key: string;
+  kind: MeetingNewEntityKind;
+  name: string;
+  aliases: string[];
+  tencentAccount?: string;
+  meshseedMember?: string;
+  confirmed: boolean;
 }
 
 class RecordError extends Error {
@@ -363,6 +385,38 @@ export function parseMeetingRecord(value: unknown): MeetingRecord {
   const ref = str(meeting.ref, 'meeting.ref', 120)!;
   if (!REF_RE.test(ref)) throw new RecordError('meeting.ref may only contain letters, digits, ".", "_", ":" and "-"');
 
+  const newEntities = arr(raw.new_entities, 'new_entities', 50).map((item, index) => {
+    const at = `new_entities[${index}]`;
+    const entry = obj(item, at);
+    const key = str(entry.key, `${at}.key`, 8)!;
+    if (!/^N\d{1,3}$/.test(key)) throw new RecordError(`${at}.key must look like N1`);
+    const kind = entry.kind;
+    if (kind !== 'member' && kind !== 'series' && kind !== 'project') throw new RecordError(`${at}.kind must be member, series or project`);
+    const aliases = arr(entry.aliases, `${at}.aliases`, 10).map((alias, aliasIndex) => str(alias, `${at}.aliases[${aliasIndex}]`, 40)!);
+    const tencentAccount = str(entry.tencent_account, `${at}.tencent_account`, 120, false);
+    const meshseedMember = str(entry.meshseed_member, `${at}.meshseed_member`, 120, false);
+    return {
+      key,
+      kind: kind as MeetingNewEntityKind,
+      name: str(entry.name, `${at}.name`, 80)!,
+      aliases,
+      confirmed: entry.confirmed === true,
+      ...(tencentAccount ? { tencentAccount } : {}),
+      ...(meshseedMember ? { meshseedMember } : {}),
+    };
+  });
+  const newEntityKinds = new Map<string, MeetingNewEntityKind>();
+  for (const entity of newEntities) {
+    if (newEntityKinds.has(entity.key)) throw new RecordError(`new_entities key ${entity.key} is duplicated`);
+    newEntityKinds.set(entity.key, entity.kind);
+  }
+  const newEntityRef = (value: unknown, label: string, kind: MeetingNewEntityKind): string | undefined => {
+    const key = str(value, label, 8, false);
+    if (key === undefined) return undefined;
+    if (newEntityKinds.get(key) !== kind) throw new RecordError(`${label} must reference a ${kind} entry in new_entities`);
+    return key;
+  };
+
   const decisions = items(raw.decisions, 'decisions', 'D', (_raw, base) => base);
   const decisionIds = new Set(decisions.map((item) => item.id));
   const openQuestions = items(raw.open_questions, 'open_questions', 'Q', (rawItem, base, at) => {
@@ -380,6 +434,7 @@ export function parseMeetingRecord(value: unknown): MeetingRecord {
     });
     const ownerText = str(rawItem.owner_text, `${at}.owner_text`, 120, false);
     const ownerEntityId = entityIdOf(rawItem.owner_entity_id, `${at}.owner_entity_id`);
+    const ownerNewEntity = newEntityRef(rawItem.owner_new_entity, `${at}.owner_new_entity`, 'member');
     const deadlineText = str(rawItem.deadline_text, `${at}.deadline_text`, 120, false);
     const externalTaskKey = str(rawItem.external_task_key, `${at}.external_task_key`, 120, false);
     return {
@@ -388,6 +443,7 @@ export function parseMeetingRecord(value: unknown): MeetingRecord {
       derivedFrom,
       ...(ownerText ? { ownerText } : {}),
       ...(ownerEntityId ? { ownerEntityId } : {}),
+      ...(ownerNewEntity ? { ownerNewEntity } : {}),
       ...(deadlineText ? { deadlineText } : {}),
       ...(externalTaskKey ? { externalTaskKey } : {}),
     };
@@ -406,7 +462,8 @@ export function parseMeetingRecord(value: unknown): MeetingRecord {
   const participants = arr(raw.participants, 'participants', 100).map((item, index) => {
     const entry = obj(item, `participants[${index}]`);
     const entityId = entityIdOf(entry.entity_id, `participants[${index}].entity_id`);
-    return { name: str(entry.name, `participants[${index}].name`, 80)!, ...(entityId ? { entityId } : {}) };
+    const newEntity = newEntityRef(entry.new_entity, `participants[${index}].new_entity`, 'member');
+    return { name: str(entry.name, `participants[${index}].name`, 80)!, ...(entityId ? { entityId } : {}), ...(newEntity ? { newEntity } : {}) };
   });
 
   const optional = (key: string, label: string, max: number) => str(meeting[key], label, max, false);
@@ -415,6 +472,8 @@ export function parseMeetingRecord(value: unknown): MeetingRecord {
   const minutesFile = optional('minutes_file', 'meeting.minutes_file', 500);
   const seriesEntityId = entityIdOf(meeting.series_entity_id, 'meeting.series_entity_id');
   const projectEntityId = entityIdOf(meeting.project_entity_id, 'meeting.project_entity_id');
+  const seriesNewEntity = newEntityRef(meeting.series_new_entity, 'meeting.series_new_entity', 'series');
+  const projectNewEntity = newEntityRef(meeting.project_new_entity, 'meeting.project_new_entity', 'project');
   return {
     meeting: {
       ref,
@@ -425,8 +484,11 @@ export function parseMeetingRecord(value: unknown): MeetingRecord {
       ...(minutesFile ? { minutesFile } : {}),
       ...(seriesEntityId ? { seriesEntityId } : {}),
       ...(projectEntityId ? { projectEntityId } : {}),
+      ...(seriesNewEntity ? { seriesNewEntity } : {}),
+      ...(projectNewEntity ? { projectNewEntity } : {}),
     },
     participants,
+    newEntities,
     decisions,
     openQuestions,
     actionItems,
@@ -520,6 +582,8 @@ interface ProjectionCounters {
   archived: number;
   relationsCreated: number;
   relationsExisting: number;
+  skeletonCreated: number;
+  skeletonReused: number;
   skipped: Array<{ item: string; reason: string }>;
 }
 
@@ -527,7 +591,7 @@ export async function applyMeetingProjection(userId: string, record: MeetingReco
   let graph = await readOntologyGraph(userId);
   const cats = await ensureCategories(userId, graph);
   graph = await readOntologyGraph(userId);
-  const counters: ProjectionCounters = { created: 0, updated: 0, unchanged: 0, archived: 0, relationsCreated: 0, relationsExisting: 0, skipped: [] };
+  const counters: ProjectionCounters = { created: 0, updated: 0, unchanged: 0, archived: 0, relationsCreated: 0, relationsExisting: 0, skeletonCreated: 0, skeletonReused: 0, skipped: [] };
   const meetingKey = `meeting:${record.meeting.ref}`;
   const keyOf = (itemId: string) => `${meetingKey}#${itemId}`;
 
@@ -631,6 +695,43 @@ export async function applyMeetingProjection(userId: string, record: MeetingReco
   const relationKeys = new Set(graph.relations.map((relation) => JSON.stringify([relation.subject, relation.predicate.toLocaleLowerCase(), relation.object])));
   const seriesRoot = cats.get('series')!.category.id;
 
+  // Confirmed proposals → skeleton entities (reuse a same-named one in the family).
+  const created = new Map<string, OntologyEntity>();
+  const familyRoot: Record<MeetingNewEntityKind, string> = { member: PERSON_ROOT, series: seriesRoot, project: PROJECT_ROOT };
+  const targetCategory: Record<MeetingNewEntityKind, string> = { member: cats.get('member')!.category.id, series: seriesRoot, project: PROJECT_ROOT };
+  for (const proposal of record.newEntities) {
+    if (!proposal.confirmed) continue;
+    const wanted = proposal.name.toLocaleLowerCase();
+    const existing = graph.entities.find((entity) => entity.status === 'active'
+      && inFamily(entity.categoryId, familyRoot[proposal.kind], categories)
+      && entity.name.toLocaleLowerCase() === wanted);
+    if (existing) {
+      created.set(proposal.key, existing);
+      counters.skeletonReused += 1;
+      continue;
+    }
+    const target = proposal.kind === 'member' ? cats.get('member')! : proposal.kind === 'series' ? cats.get('series')! : null;
+    const properties = target ? propertiesFor(target, {
+      别名: proposal.aliases.join('、'),
+      ...(proposal.kind === 'member' ? { 腾讯会议账号: proposal.tencentAccount, MeshSeed成员: proposal.meshseedMember } : {}),
+    }) : {};
+    const entity = await createOntologyEntity(userId, {
+      categoryId: targetCategory[proposal.kind],
+      name: clip(proposal.name, 120),
+      description: `由会议「${clip(meeting.title, 60)}」确认后创建。`,
+      properties,
+    });
+    live.set(entity.id, entity);
+    created.set(proposal.key, entity);
+    counters.skeletonCreated += 1;
+  }
+  const fromProposal = (key: string | undefined, item: string): OntologyEntity | null => {
+    if (!key) return null;
+    const entity = created.get(key);
+    if (!entity) counters.skipped.push({ item, reason: `new entity ${key} was not confirmed` });
+    return entity ?? null;
+  };
+
   function linked(id: string | undefined, rootId: string, item: string, label: string): OntologyEntity | null {
     if (!id) return null;
     const entity = live.get(id);
@@ -664,16 +765,17 @@ export async function applyMeetingProjection(userId: string, record: MeetingReco
     const action = actionEntities.get(item.id)!;
     await relate(meetingEntity, MEETING_PREDICATES.produces, action);
     for (const decisionId of item.derivedFrom) await relate(action, MEETING_PREDICATES.derivedFrom, decisionEntities.get(decisionId)!);
-    const owner = linked(item.ownerEntityId, PERSON_ROOT, item.id, 'owner');
+    const owner = linked(item.ownerEntityId, PERSON_ROOT, item.id, 'owner') ?? fromProposal(item.ownerNewEntity, item.id);
     if (owner) await relate(action, MEETING_PREDICATES.assignedTo, owner);
   }
   for (const participant of record.participants) {
-    const person = linked(participant.entityId, PERSON_ROOT, `participant:${participant.name}`, 'participant');
+    const person = linked(participant.entityId, PERSON_ROOT, `participant:${participant.name}`, 'participant')
+      ?? fromProposal(participant.newEntity, `participant:${participant.name}`);
     if (person) await relate(person, MEETING_PREDICATES.participatesIn, meetingEntity);
   }
-  const project = linked(meeting.projectEntityId, PROJECT_ROOT, 'meeting', 'project');
+  const project = linked(meeting.projectEntityId, PROJECT_ROOT, 'meeting', 'project') ?? fromProposal(meeting.projectNewEntity, 'meeting');
   if (project) await relate(meetingEntity, MEETING_PREDICATES.partOfProject, project);
-  const series = linked(meeting.seriesEntityId, seriesRoot, 'meeting', 'series');
+  const series = linked(meeting.seriesEntityId, seriesRoot, 'meeting', 'series') ?? fromProposal(meeting.seriesNewEntity, 'meeting');
   if (series) await relate(meetingEntity, MEETING_PREDICATES.partOfSeries, series);
 
   const questionTarget = cats.get('question')!;
@@ -699,6 +801,7 @@ export async function applyMeetingProjection(userId: string, record: MeetingReco
     meeting_entity_id: meetingEntity.id,
     entities: { created: counters.created, updated: counters.updated, unchanged: counters.unchanged, archived: counters.archived },
     relations: { created: counters.relationsCreated, existing: counters.relationsExisting },
+    skeleton: { created: counters.skeletonCreated, reused: counters.skeletonReused },
     skipped: counters.skipped,
     warnings: meetingRecordWarnings(record),
   };
