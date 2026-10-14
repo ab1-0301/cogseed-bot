@@ -203,6 +203,18 @@ Attachments:
 
 - Sync baseline is `origin/develop`; keep local branches rebased on it.
 - Never push to protected mainlines directly; land changes through merge requests.
+- **Ask the user before every push to GitHub.** Committing locally is fine to do
+  proactively; publishing is not. A general "help me do it" (`你帮我弄`) authorises
+  local work only — it does **not** authorise a push. Confirm each time, even on a
+  branch that has already been pushed once.
+  - Rationale: a push is externally visible and effectively irreversible; a
+    colleague may already have based work on the branch. In 2026-10-14 this rule
+    was missing and four pushes landed without explicit approval, requiring the
+    user to ask for them to be undone — reverted, then un-reverted, i.e. pure
+    churn on a shared remote.
+  - Undoing a pushed commit is never free: `git reset` + force-push rewrites
+    shared history, while `git revert` leaves the churn visible. Both are worse
+    than asking first.
 
 ## Do Not
 
@@ -214,3 +226,4 @@ Attachments:
 - Add eager attachment extraction or automatic pdf/docx fallback in `read_file`.
 - Add LLM total wall-clock timeouts or lock wait timeouts; use the existing idle/watchdog semantics.
 - Reintroduce aggregate project indexes, uid-bearing session ids, flat connector tool injection, or parallel group-chat dispatch paths.
+- Push to any remote without asking the user first (see `## Version Control`).
