@@ -488,6 +488,31 @@ function sameProperties(a: Record<string, string>, b: Record<string, string>): b
   return true;
 }
 
+const MAX_WARNINGS = 50;
+/** A usable source ref is "<source> · <segment>" whose segment carries a number
+ *  (p12, U0003, 段落 7). Generic labels such as "转写片段" cannot be traced back. */
+const SEGMENT_REF_RE = /^.+?\s·\s*[^·]*\d/;
+
+/** Soft provenance/linkage checks. They never block a confirmed projection —
+ *  the user already confirmed the content — but tell the Agent what to flag. */
+export function meetingRecordWarnings(record: MeetingRecord): string[] {
+  const warnings: string[] = [];
+  const items: Array<{ id: string; sourceRefs: string[] }> = [...record.decisions, ...record.openQuestions, ...record.actionItems];
+  for (const item of items) {
+    if (!item.sourceRefs.length) warnings.push(`${item.id}: no source reference`);
+    else if (item.sourceRefs.some((ref) => !SEGMENT_REF_RE.test(ref))) warnings.push(`${item.id}: source reference lacks a segment id`);
+  }
+  if (record.decisions.length) {
+    for (const action of record.actionItems) {
+      if (!action.derivedFrom.length) warnings.push(`${action.id}: not linked to any decision (derived_from is empty)`);
+    }
+  }
+  if (record.meeting.minutesFile && !path.isAbsolute(record.meeting.minutesFile)) {
+    warnings.push('meeting.minutes_file is not an absolute path');
+  }
+  return warnings.length > MAX_WARNINGS ? [...warnings.slice(0, MAX_WARNINGS), `…${warnings.length - MAX_WARNINGS} more`] : warnings;
+}
+
 interface ProjectionCounters {
   created: number;
   updated: number;
@@ -675,6 +700,7 @@ export async function applyMeetingProjection(userId: string, record: MeetingReco
     entities: { created: counters.created, updated: counters.updated, unchanged: counters.unchanged, archived: counters.archived },
     relations: { created: counters.relationsCreated, existing: counters.relationsExisting },
     skipped: counters.skipped,
+    warnings: meetingRecordWarnings(record),
   };
 }
 

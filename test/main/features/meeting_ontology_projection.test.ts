@@ -177,6 +177,30 @@ describe('meeting ontology projection', () => {
     expect(snapshot.categories.every((category) => category.builtIn)).toBe(true);
   });
 
+  it('reports untraceable sources and unlinked action items as warnings without blocking the projection', async () => {
+    const { adapter } = await load();
+    const vague = record({
+      meeting: { ref: 'tm-rec-009', title: '模糊出处会', minutes_version: 'v001', minutes_file: '会议纪要_已确认_v001.md', confirmed: true },
+      decisions: [{ id: 'D1', text: '明日交付试用', source_refs: ['tm-rec-009 · 转写片段'] }],
+      open_questions: [{ id: 'Q1', text: '知识库是否支持编辑？' }],
+      action_items: [
+        { id: 'A1', text: '完成词表', derived_from: [], source_refs: ['tm-rec-009 · p4'] },
+        { id: 'A2', text: '同步试用名单', derived_from: ['D1'], source_refs: ['tm-rec-009 · U0012 · 00:03:10'] },
+      ],
+    });
+    const { result, body } = await apply(adapter, writeRecord('vague.json', vague));
+    expect(result.isError).toBeFalsy();
+    expect(body.entities.created).toBe(5);
+    expect(body.warnings).toEqual([
+      'D1: source reference lacks a segment id',
+      'Q1: no source reference',
+      'A1: not linked to any decision (derived_from is empty)',
+      'meeting.minutes_file is not an absolute path',
+    ]);
+    const clean = await apply(adapter, writeRecord('clean.json', record()));
+    expect(clean.body.warnings).toEqual([]);
+  });
+
   it('refuses a reused meeting ref that belongs to a meeting on another date', async () => {
     const { graph, adapter } = await load();
     await apply(adapter, writeRecord('first.json', record()));

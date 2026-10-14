@@ -109,6 +109,16 @@
         "meeting_record.confirmed 为 false"
       ],
       "kind": "boundary"
+    },
+    {
+      "case_id": "meeting-minutes-12",
+      "input": "p3：决定明天交付试用；p4：张浩负责把词表做完，为了明天能交付。",
+      "expected": [
+        "D1 出处为“来源 · p3”而非泛称",
+        "A1 derived_from 包含 D1 且出处含 p4",
+        "没有“转写片段”之类无段落的出处"
+      ],
+      "kind": "positive"
     }
   ]
 }

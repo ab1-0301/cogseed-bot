@@ -37,14 +37,20 @@ source_refs 为实际 source_id、segment_id 及存在时的真实时间位置�
   "schema": "meeting_record.v1",
   "meeting": {"ref": "调用方会议标识", "title": "会议名称", "date": null, "tencent_meeting_id": null, "minutes_version": "v001", "minutes_file": null, "confirmed": false, "series_entity_id": null, "project_entity_id": null},
   "participants": [{"name": "原文称呼", "entity_id": null}],
-  "decisions": [{"id": "D1", "text": "决议原意", "source_refs": ["来源 · 段落"]}],
-  "open_questions": [{"id": "Q1", "text": "问题", "status": "open", "source_refs": []}],
-  "action_items": [{"id": "A1", "text": "后续安排原话", "owner_text": null, "owner_entity_id": null, "deadline_text": null, "status": "clue", "external_task_key": null, "derived_from": [], "source_refs": []}],
+  "decisions": [{"id": "D1", "text": "决议原意", "source_refs": ["来源标识 · p12"]}],
+  "open_questions": [{"id": "Q1", "text": "问题", "status": "open", "source_refs": ["来源标识 · p15"]}],
+  "action_items": [{"id": "A1", "text": "后续安排原话", "owner_text": null, "owner_entity_id": null, "deadline_text": null, "status": "clue", "external_task_key": null, "derived_from": ["D1"], "source_refs": ["来源标识 · p12"]}],
   "resolves": []
 }
 ```
 
-meeting.ref 必须唯一标识这一场会议：优先用录制文件标识；只有会议号时写成“会议号-YYYYMMDD”（日期未知则用来源文件标识），不能只用会议号——个人会议室和周期会议的会议号会重复。会议号本身放在 tencent_meeting_id。编号与 decisions / open_questions / action_clues 一一对应（local_id 即 D/Q/A 编号）。entity_id 只在 ontology_context 中按名称或别名唯一命中时填写，否则为 null 并列入 pending_questions。本技能始终输出 confirmed=false、resolves=[]、external_task_key=null；这三项只由 Agent 依据用户真实确认与外部回执填写。
+meeting.ref 必须唯一标识这一场会议：优先用录制文件标识；只有会议号时写成“会议号-YYYYMMDD”（日期未知则用来源文件标识），不能只用会议号——个人会议室和周期会议的会议号会重复。会议号本身放在 tencent_meeting_id。编号与 decisions / open_questions / action_clues 一一对应（local_id 即 D/Q/A 编号）。
+
+出处与关联硬性要求：
+- 每条决议、未决问题、行动项至少一条出处，写作“source_id · segment_id”，segment_id 必须是输入中真实存在的段落标识（如 p12、U0003）；有真实时间码时可追加“ · 00:12:30”。“转写片段”“全文”“会议中”等泛称无效。
+- 一条结论跨多段时列出全部相关段落；用户会后补充写作“用户补充 · 补充记录引用”，不冒充会议段落。
+- 找不到具体段落的条目不得进入 decisions；放入 pending_questions 说明“缺少出处”，未决问题和行动项同理。
+- 行动项是为落实某项决议而提出时，derived_from 必须列出该决议编号；只有会议明确提出且与任何决议无关的安排才允许为空，并在 markdown 行动项后注明“独立安排”。entity_id 只在 ontology_context 中按名称或别名唯一命中时填写，否则为 null 并列入 pending_questions。本技能始终输出 confirmed=false、resolves=[]、external_task_key=null；这三项只由 Agent 依据用户真实确认与外部回执填写。
 
 ## 展示与边界
 

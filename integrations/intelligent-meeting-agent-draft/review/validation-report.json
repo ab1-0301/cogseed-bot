@@ -400,7 +400,7 @@
     "agent": {
       "ok": true,
       "violations": [],
-      "validated_at": "2026-10-14T06:33:25.807Z",
+      "validated_at": "2026-10-14T09:23:17.038Z",
       "validator_version": "0.6.1"
     },
     "skills": {
@@ -415,7 +415,7 @@
             "suggested_fix": "Skill shape reaches Level B. Fill the author-owned files to reach Level B; C (release) is governance work."
           }
         ],
-        "validated_at": "2026-10-14T06:33:25.816Z",
+        "validated_at": "2026-10-14T09:23:17.050Z",
         "validator_version": "0.6.1"
       },
       "meeting-task-breakdown": {
@@ -429,7 +429,7 @@
             "suggested_fix": "Skill shape reaches Level B. Fill the author-owned files to reach Level B; C (release) is governance work."
           }
         ],
-        "validated_at": "2026-10-14T06:33:25.820Z",
+        "validated_at": "2026-10-14T09:23:17.055Z",
         "validator_version": "0.6.1"
       }
     }

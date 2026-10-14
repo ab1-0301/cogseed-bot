@@ -33,6 +33,8 @@
 - {"field":"minutes_revision","op":"changed","value":true,"action":"require_current_version_review"}
 - {"field":"review_summary","op":"count_lte","value":3,"action":"keep_full_minutes_available"}
 - {"field":"participant_match","op":"count_neq","value":1,"action":"keep_entity_id_null_and_ask"}
+- {"field":"item.source_refs.segment_id","op":"missing","value":true,"action":"move_to_pending_questions"}
+- {"field":"action_item.implements_decision","op":"eq","value":true,"action":"require_derived_from"}
 - {"field":"prior_item_resolution","op":"inferred","value":true,"action":"suggest_only_until_user_confirms"}
 - {"field":"meeting_record.confirmed","op":"set_by","value":"skill","action":"forbidden"}
 
