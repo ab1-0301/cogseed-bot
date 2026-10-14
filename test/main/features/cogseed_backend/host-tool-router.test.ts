@@ -183,4 +183,13 @@ describe('CogSeed host tool router', () => {
     expect(allowed.content).toContain('wrun-1');
     expect(cogseedControlService.workflow).toHaveBeenCalledWith('router-user', 'req-parent');
   });
+
+  it('routes ontology host tools with the request scope and keeps projection inside the Runtime roots', async () => {
+    const router = createCogSeedHostToolRouter();
+    const read = await router.handle({ type: 'host_tool_call', request_id: 'req-parent', runtime_session_id: 'mruntime-parent', call_id: 'host-call-o1', name: 'ontology_graph_read', input: {} }, context);
+    expect(read.isError).toBeFalsy();
+    expect(JSON.parse(read.content)).toMatchObject({ total: 0, entities: [] });
+    const escaped = await router.handle({ type: 'host_tool_call', request_id: 'req-parent', runtime_session_id: 'mruntime-parent', call_id: 'host-call-o2', name: 'ontology_projection_apply', input: { record_path: '/etc/meeting.json' } }, context);
+    expect(escaped).toEqual({ content: expect.stringMatching(/^\[E_PATH_OUT_OF_SCOPE\]/), isError: true });
+  });
 });

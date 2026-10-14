@@ -18,7 +18,7 @@
 
 
 result 包含 meeting_ref、minutes_version、task_list_version、confirmation（只能 pending）、tasks、excluded_items、pending_questions、change_summary、source_refs 和 markdown。
-每条 task 包含 local_id、title、description、owner（text、resolution=pending/explicit）、deadline（original_text、date、timezone、resolution）、acceptance_criteria（text、origin=meeting/user_addition/proposed）、depends_on、source_refs、origin、pending_fields、selected=false、external_task_ref=null。
+每条 task 包含 local_id、source_item_ids（输入 meeting_record 中对应的 A/D 编号，无对应时为 []）、title、description、owner（text、entity_id 仅沿用会议记录已有值否则 null、resolution=pending/explicit）、deadline（original_text、date、timezone、resolution）、acceptance_criteria（text、origin=meeting/user_addition/proposed）、depends_on、source_refs、origin、pending_fields、selected=false、external_task_ref=null。
 编号、描述和证据引用是候选工作信息，不是外部任务编号或创建授权。缺失 owner.text / deadline.date 用 null 并保留 pending_fields；不得以 ''、0 或 {} 满足验证。depends_on 只引用当前清单的 local_id，不能包含循环或指向删除项。
 
 

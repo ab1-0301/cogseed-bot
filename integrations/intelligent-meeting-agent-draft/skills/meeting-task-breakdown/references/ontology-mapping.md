@@ -3,6 +3,8 @@
 ## TBox
 
 概念：MinutesReference、ActionClue、CandidateTask、AcceptanceCriterion、Dependency、PendingField、SourceRef。
+
+与共享会议本体的对应：ActionClue 即会议记录中的行动项 A 编号（图谱分类“会议行动项”，父分类“任务”）；CandidateTask 回指其来源行动项或决议（D 编号），对应关系“行动项—派生自→决议”“行动项—指派给→人物”。负责人仅在会议记录已带实体 id 时沿用，不自行匹配。
 SourceRef = source_id + segment_id + 可选真实时间位置；草稿引用已有来源，不创建新的会议事实。用户补充与模型建议分别标记。
 
 ## RBox

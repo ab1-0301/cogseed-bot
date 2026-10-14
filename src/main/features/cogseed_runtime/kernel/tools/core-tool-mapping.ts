@@ -73,6 +73,7 @@ export const CORE_TO_MATE_TOOL_MAPPINGS: readonly CoreToCogSeedToolMapping[] = O
   parity('office_render', 'Same Office preview capability through the Main-side adapter and reverse host-tool protocol.'),
   deferred('kb_list', 'Deferred until the CogSeed KB adapter exposes a bounded source/status listing contract.'),
   replacement('kb_search', ['search_mate_kb'], 'CogSeed-owned KB search preserves user scoping and uses the Runtime KB manager boundary.'),
+  replacement('list_ontology_graph', ['ontology_graph_read'], 'Read-only graph access goes through the Main-side host adapter, which calls the ontology_graph feature API; the Worker never reads the graph file.'),
   replacement('kb_read', ['read_mate_kb'], 'CogSeed-owned KB source reads preserve user scoping and use the Runtime KB manager boundary.'),
   deferred('research_rerank', 'Deferred because the owner-scoped research reranker has no approved Runtime adapter yet.'),
   deferred('chat_search', 'Deferred because Runtime requests must not access conversation transcripts or chat history.'),
@@ -100,6 +101,7 @@ export const COGSEED_NATIVE_RUNTIME_TOOL_NAMES = Object.freeze([
   'cogseed_delegate',
   'cogseed_tasks',
   'cogseed_cancel',
+  'ontology_projection_apply',
 ] as const);
 
 export function getExecutableCogSeedToolNames(): readonly string[] {
