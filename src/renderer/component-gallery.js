@@ -58,12 +58,12 @@
       {
         collapsed: false,
         label: '侧栏展开',
-        note: '原生窗口控件在左·搜索与收起在右',
+        note: '侧栏顶部行：搜索与收起',
       },
       {
         collapsed: true,
         label: '侧栏收起',
-        note: '只保留可聚焦、可恢复的展开入口',
+        note: '页面 header 外壳位：展开与搜索',
       },
     ];
     byId('sidebar-tools-specimens').innerHTML = cases.map((item) => specimen(
@@ -71,7 +71,7 @@
       item.note,
       `<div class="gallery-window-chrome${item.collapsed ? ' is-collapsed' : ''}">
         <span class="gallery-window-chrome__native">原生窗口控件区</span>
-        <div class="sidebar-tools">${uiSidebarTools({ collapsed: item.collapsed })}</div>
+        <div class="sidebar-tools">${item.collapsed ? uiShellHeaderTools() : uiSidebarTools()}</div>
       </div>`,
     )).join('');
   }
@@ -83,14 +83,17 @@
     const task = (title, time, active = false) => `<div class="conv-item${active ? ' active' : ''}">
       <div class="conv-item-row"><div class="conv-item-title">${title}</div><span class="conv-item-time">${time}</span></div>
     </div>`;
-    const sidebar = (selected) => `<div class="gallery-sidebar-frame"><aside class="sidebar">
-      <div class="sidebar-logo"><img class="logo-icon" src="../resources/icons/logo.png" alt="" /><span class="logo-text">CogSeed</span></div>
+    // Production rail (uiAppRail) + the task module's sidebar (specs/008-shell-rail-layout).
+    const rail = (active) => `<nav class="app-rail" aria-label="主导航">
+      <div class="app-rail-titlebar" aria-hidden="true"></div>
+      <div class="app-rail-items">${window.uiAppRail({ activeModule: active })}</div>
+      <div class="app-rail-footer"><div class="sidebar-footer-account app-rail-account">${window.uiUserMenuTrigger({ name: '陈昱', description: '个人工作空间', avatar: { text: '陈', variant: 'gradient' } })}</div></div>
+    </nav>`;
+    const sidebar = (selected) => `<div class="gallery-sidebar-frame">${rail('task')}<aside class="sidebar">
+      <div class="sidebar-titlebar" aria-hidden="true"></div>
+      <div class="sidebar-module" data-sidebar-for="task">
       <div class="sidebar-actions">
         ${navItem('plus', '新建任务', !selected)}
-        ${navItem('folder', '工作空间')}
-        ${navItem('git-branch', '认知资产')}
-        ${navItem('clock', '自动化')}
-        ${navItem('plug', '智能体 / 技能 / 连接')}
       </div>
       <div class="sidebar-conversation-nav"><div class="sidebar-section sidebar-conversations-section"><div class="conversation-list">
         <div class="conv-list-section-header conv-list-space-title"><button type="button" class="conv-list-section-fold"><span data-ui-icon="chevron-down" data-ui-icon-class="conv-list-section-caret-icon"></span><span class="conv-list-section-label">最近任务</span></button></div>
@@ -98,12 +101,10 @@
         ${task('资料来源与引用复核', '昨天')}
         <div class="conv-list-section-header conv-list-space-title"><button type="button" class="conv-list-section-fold"><span data-ui-icon="chevron-down" data-ui-icon-class="conv-list-section-caret-icon"></span><span class="conv-list-section-label">空间</span></button></div>
       </div></div></div>
-      <div class="sidebar-footer-actions"><div class="sidebar-footer-account"><button type="button" class="hub-chip">
-        <span class="hub-chip-avatar is-gradient" aria-hidden="true">陈</span><span class="hub-chip-meta"><span class="hub-chip-name">陈昱</span><span class="hub-chip-sub">个人工作空间</span></span><span class="hub-chip-chev" data-ui-icon="chevron-down"></span>
-      </button></div></div>
+      </div>
     </aside></div>`;
     byId('sidebar-appearance-specimens').innerHTML = [
-      specimen('默认侧栏', 'F4F8F5 主面 · 400 导航字重 · 500 用户名', sidebar(false)),
+      specimen('Rail + 任务侧栏', '图标 rail（悬停提示）· F4F8F5 侧栏 · 400 导航字重', sidebar(false)),
       specimen('任务选中', '绿色 wash 只表达当前位置，不额外加粗', sidebar(true)),
     ].join('');
   }

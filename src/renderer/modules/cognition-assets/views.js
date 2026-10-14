@@ -4083,6 +4083,17 @@
     // 壳节点用 id 取：测试沙箱只实现字符串级 innerHTML（getElementById 恒
     // null）时自然退回整串写入，两边行为一致。
     const tabsNav = document.getElementById('ca-tabs-nav');
+    // 页签导航住在外壳侧栏（specs/008-shell-rail-layout，#sidebar-recall-nav）。
+    // 测试沙箱取不到宿主（或宿主即 root）时退回写进 root，行为与旧壳一致。
+    const navHostEl = document.getElementById('sidebar-recall-nav');
+    const navHost = navHostEl && navHostEl !== root ? navHostEl : null;
+    const navAria = esc(T('sidebar.recall', '认知资产'));
+    const tabsNavHtml = `<nav class="ca-tabs sidebar-nav" id="ca-tabs-nav" aria-label="${navAria}">${tabsInner}</nav>`;
+    // 统一页面 header（specs/008 D12）：标题跟随当前页签。
+    const activeTabMeta = NS.TABS.find((tab) => tab.id === activeTab) || NS.TABS[0];
+    const pageHeaderHtml = typeof window.uiPageHeader === 'function'
+      ? window.uiPageHeader({ title: T(activeTabMeta.titleKey, activeTabMeta.title) })
+      : '';
     const bannerSlot = document.getElementById('ca-banner-slot');
     const main = document.getElementById('ca-scroll');
     // 树页/本体页是「整页高度」型：滚动容器不收滚动、改由页面自己占满
@@ -4096,9 +4107,11 @@
     // 接线（焦点圈/Escape/滚动锁）在 core.wireTagOverlay，由 app.js 渲染后调用。
     const tagOverlaySlotHtml = tagOverlayHtml(route);
     if (options.rebuild || !tabsNav || !bannerSlot || !main) {
+      if (navHost) navHost.innerHTML = tabsNavHtml;
       root.innerHTML = `
         <div class="ca-app">
-          <nav class="ca-tabs" id="ca-tabs-nav">${tabsInner}</nav>
+          ${navHost ? '' : tabsNavHtml}
+          <div class="ca-page-header" id="ca-page-header">${pageHeaderHtml}</div>
           <div class="ca-banner-slot" id="ca-banner-slot">${errorBanner}</div>
           <div class="ca-tag-overlay-slot" id="ca-tag-overlay-slot">${tagOverlaySlotHtml}</div>
           <div class="ca-scroll${stageScroll ? ' is-stage' : ''}${layoutClass}" id="ca-scroll">${body}</div>
@@ -4107,6 +4120,8 @@
     } else {
       tabsNav.innerHTML = tabsInner;
       bannerSlot.innerHTML = errorBanner;
+      const headerSlot = document.getElementById('ca-page-header');
+      if (headerSlot && headerSlot !== root) headerSlot.innerHTML = pageHeaderHtml;
       // 测试沙箱的 getElementById 返回裸对象（只有 innerHTML，没有 classList）：
       // 取不到就跳过切类，与上面的「退回整串写入」同一条守则。
       if (main.classList) {

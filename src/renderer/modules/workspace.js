@@ -892,14 +892,22 @@
       ? _t('ws.refreshing', '正在刷新…') : _loadError)}</span>${retry}</div>`;
   }
 
+  // Loading / error / unavailable states keep the shared page header so the
+  // shell controls (search) stay in place (specs/008 D12).
+  function _statusPageHeader() {
+    return typeof window.uiPageHeader === 'function'
+      ? window.uiPageHeader({ title: _t('ws.center_title', '工作空间') })
+      : '';
+  }
+
   function _render() {
-    if (!_loaded) return _entryLoading ? _loadingHtml() : _renderLoadError();
+    if (!_loaded) return _entryLoading ? `${_statusPageHeader()}${_loadingHtml()}` : _renderLoadError();
     if (_view === 'space') return _renderSpace();
     return _renderCenter();
   }
 
   function _renderLoadError() {
-    return `<div class="ws-view ws-recovery-page">${_retryState('retry-load', _t('ws.load_error', '加载失败'))}</div>`;
+    return `${_statusPageHeader()}<div class="ws-view ws-recovery-page">${_retryState('retry-load', _t('ws.load_error', '加载失败'))}</div>`;
   }
 
   // ── 空间中心 ──────────────────────────────────────────────────────────────
@@ -1076,9 +1084,9 @@
   function _renderSpace() {
     const sp = _space();
     if (!sp) {
-      if (_entryLoading) return _loadingHtml();
+      if (_entryLoading) return `${_statusPageHeader()}${_loadingHtml()}`;
       if (_loadError) return _renderLoadError();
-      return `<div class="ws-view ws-recovery-page" data-ws-space-unavailable>${window.uiEmptyState({
+      return `${_statusPageHeader()}<div class="ws-view ws-recovery-page" data-ws-space-unavailable>${window.uiEmptyState({
         kind: 'actionable', title: _t('ws.space_unavailable', '该工作空间已删除或不可用'),
         hint: _t('ws.space_unavailable_hint', '请返回空间中心选择其他空间。'),
         action: { label: _t('ws.back_to_center', '返回空间中心'), role: 'secondary', attrs: { 'data-ws': 'back-to-center' } },
@@ -1095,6 +1103,7 @@
         <header class="ws-space-head">
           <div class="ws-space-head-row">
             <div class="ws-space-titlebar">
+              ${typeof window.uiShellHeaderSlot === 'function' ? window.uiShellHeaderSlot() : ''}
               ${window.uiIconButton({ label: _t('ws.back_to_center', '返回空间中心'), icon: 'chevron-left', className: 'ws-back', attrs: { 'data-ws': 'back-to-center' } })}
               <h1>${escapeHtml(_spaceDisplayName(sp))}</h1>
             </div>

@@ -18727,25 +18727,30 @@ function _refreshAllConvBadges() {
   }
 }
 
-// Right-aligned chip on the Commander sidebar button that surfaces "N in
-// flight" while group_chat streams are running. Source = pendingConvs Map
-// (same backing store the conv-item streaming dot reads), so chip + dot stay
-// in sync without a separate event channel.
+// Count badge on the rail "任务" entry (specs/008-shell-rail-layout) that
+// surfaces how many conversations are in flight. Source = pendingConvs Map
+// (same backing store the conv-item streaming dot reads), so badge + dot stay
+// in sync without a separate event channel. The full "N running" sentence is
+// appended to the rail button's accessible name.
 function _refreshCommanderRunningChip() {
   const chip = document.getElementById('commander-running-chip');
   if (!chip) return;
+  const button = document.getElementById('task-nav-btn');
+  const baseLabel = t('rail.task');
   let count = 0;
   pendingConvs.forEach((state) => { if (!(state && state.aborted)) count++; });
   if (count <= 0) {
     chip.hidden = true;
     chip.textContent = '';
+    if (button) button.setAttribute('aria-label', baseLabel);
     return;
   }
   chip.hidden = false;
+  chip.textContent = count > 99 ? '99+' : String(count);
   const label = t('sidebar.commander_running', { n: count });
-  // t() returns the raw key on miss — when the i18n table doesn't carry this
-  // string yet (locales added in Step 9), fall back to a neutral English form.
-  chip.textContent = (label && label !== 'sidebar.commander_running') ? label : `${count} running`;
+  // t() returns the raw key on miss — fall back to a neutral English form.
+  const running = (label && label !== 'sidebar.commander_running') ? label : `${count} running`;
+  if (button) button.setAttribute('aria-label', `${baseLabel} · ${running}`);
 }
 
 // ─── Chat-history right-click menu (selection-only) ───────────────────────

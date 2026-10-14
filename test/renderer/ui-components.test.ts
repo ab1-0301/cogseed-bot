@@ -79,18 +79,21 @@ describe('first-version renderer components', () => {
     expect(uiIconButton({ icon: 'x', label: '关闭弹窗', size: 'sm' })).toContain('ui-icon-button--sm');
   });
 
-  it('keeps shell search before collapse and exposes one recovery entry', () => {
-    const { uiSidebarTools } = loadFactories();
-    const expanded = uiSidebarTools({ collapsed: false });
-    const collapsed = uiSidebarTools({ collapsed: true });
+  it('places search + collapse in the sidebar row and expand + search in page headers', () => {
+    // specs/008-shell-rail-layout D13: both placements are real header children.
+    const { uiSidebarTools, uiShellHeaderTools, uiShellHeaderSlot, uiPageHeader } = loadFactories();
+    const sidebar = uiSidebarTools({ live: true });
+    const header = uiShellHeaderTools();
 
-    expect(expanded.indexOf('is-search')).toBeLessThan(expanded.indexOf('is-panel'));
-    expect(expanded).toContain('data-i18n-title="sidebar.search_title"');
-    expect(expanded).toContain('aria-expanded="true"');
-    expect(collapsed).not.toContain('is-search');
-    expect(collapsed).toContain('data-i18n-title="sidebar.expand_title"');
-    expect(collapsed).toContain('aria-expanded="false"');
-    expect(collapsed.match(/<button/g)).toHaveLength(1);
+    expect(sidebar.indexOf('id="sidebar-search-btn"')).toBeLessThan(sidebar.indexOf('id="sidebar-collapse-btn"'));
+    expect(sidebar).toContain('data-shell-action="collapse-sidebar"');
+    expect(sidebar).toContain('aria-expanded="true"');
+    expect(header.indexOf('data-shell-action="expand-sidebar"')).toBeLessThan(header.indexOf('data-shell-action="search"'));
+    expect(header).toContain('data-i18n-title="sidebar.expand_title"');
+    expect(header).not.toContain(' id=');
+    expect(uiShellHeaderSlot()).toContain('data-shell-header-slot');
+    expect(uiPageHeader({ title: '自动化' }).indexOf('data-shell-header-slot')).toBeLessThan(uiPageHeader({ title: '自动化' }).indexOf('ui-page-header__body'));
+    expect(uiPageHeader({ title: '发现', shell: false })).not.toContain('data-shell-header-slot');
   });
 
   it('renders SegmentedControl as pressed native buttons with inline counts', () => {
@@ -277,6 +280,7 @@ describe('first-version renderer components', () => {
   it('owns one PageHeader action appearance and caps actions at three', () => {
     const { uiPageHeader } = loadFactories();
     const html = uiPageHeader({
+      shell: false,
       title: '自动化',
       subtitle: '旧调用方传入的副标题不再渲染。',
       meta: '3 项任务',
@@ -563,7 +567,7 @@ const modal = read('src/renderer/modules/ui-modal.js');
     expect(rendererCss).toContain('font-family: var(--font-sans);');
     expect(rendererCss).toContain('min-height: var(--control-height);');
     expect(rendererCss).toContain('max-width: var(--layout-thread-home-width);');
-    expect(rendererCss).toContain('grid-template-columns: var(--layout-settings-nav-width) minmax(0, 1fr);');
+    expect(rendererCss).toContain('grid-template-columns: minmax(0, 1fr);');
     expect(rendererCss).toContain('max-width: var(--layout-card-grid-width);');
     expect(rendererCss).toContain('border-color: var(--line-strong);');
     expect(rendererCss).toContain('box-shadow: var(--shadow-composer);');

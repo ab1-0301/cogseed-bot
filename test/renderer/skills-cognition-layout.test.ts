@@ -77,7 +77,9 @@ describe('Recall cognition workspace layout', () => {
     expect(core).toContain("{ id: 'settings', titleKey: 'cognition.tab_settings'");
     // tab 由 views.js 渲染进 #ca-root 的 .ca-tabs，数据驱动（data-act="tab"）。
     const views = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/views.js'), 'utf-8');
-    expect(views).toContain('<nav class="ca-tabs" id="ca-tabs-nav">');
+    // 页签导航渲染进外壳侧栏宿主 #sidebar-recall-nav（specs/008-shell-rail-layout）。
+    expect(views).toContain('<nav class="ca-tabs sidebar-nav" id="ca-tabs-nav"');
+    expect(views).toContain("document.getElementById('sidebar-recall-nav')");
     expect(views).toContain('data-act="tab"');
     // 挂载点是 #panel-recall > #ca-root。
     expect(html).toContain('id="ca-root"');
@@ -186,7 +188,7 @@ describe('Recall cognition workspace layout', () => {
   // 所以它们不属于个人认知资产，移到连接页「技能」tab。个人已确认的 Skill
   // 仍以 skill_method 正式资产留在认知资产「技能与方法」分类里。
   it('hosts the skill library in the Connections 技能 tab, not inside Recall', () => {
-    expect(html).toContain('id="recall-btn"');
+    expect(fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/ui-app-rail.js'), 'utf-8')).toContain("id: 'recall-btn'");
     expect(html).toContain('id="panel-recall"');
     expect(html).not.toContain('skills-cognition-my-abilities');
     expect(html).toContain('data-connections-tab="skills"');
@@ -237,7 +239,9 @@ describe('Recall cognition workspace layout', () => {
     // 2026-09-21 五页签:持久壳(ca-tabs-nav/ca-banner-slot/ca-scroll 只建一次,
     // 路由变化只重绘内容;窄窗口折行切紧凑模式)。
     const views = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/views.js'), 'utf-8');
-    expect(views).toContain('<nav class="ca-tabs" id="ca-tabs-nav">');
+    // 页签导航渲染进外壳侧栏宿主 #sidebar-recall-nav（specs/008-shell-rail-layout）。
+    expect(views).toContain('<nav class="ca-tabs sidebar-nav" id="ca-tabs-nav"');
+    expect(views).toContain("document.getElementById('sidebar-recall-nav')");
     expect(views).toContain('data-act="tab"');
     expect(views).toContain('T(tab.titleKey, tab.title)');
     // tab 标题 key 来自 core.js TABS 定义。
@@ -246,7 +250,10 @@ describe('Recall cognition workspace layout', () => {
       expect(core).toContain(key);
     }
     const app = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/app.js'), 'utf-8');
-    expect(app).toContain('is-compact');
+    // 页签在外壳侧栏里竖排（specs/008），横排折行测量 / 紧凑模式随之退役；
+    // 侧栏宿主单独挂点击与方向键漫游。
+    expect(app).not.toContain('fitTabs');
+    expect(app).toContain("bindSidebarTabs(document.getElementById('sidebar-recall-nav'))");
     const css = fs.readFileSync(path.join(__dirname, '../../src/renderer/cognition-assets.css'), 'utf-8');
     expect(css).toMatch(/\.ca-tabs\s*\{[^}]*display:\s*flex/);
     expect(css).toMatch(/\.ca-tab\s*\{[^}]*display:\s*flex/);

@@ -26,12 +26,12 @@ describe('Run Center renderer contract', () => {
     const manifest = read('src/renderer/modules/lazy-features.js');
     const sidebarTools = read('src/renderer/modules/ui-sidebar-tools.js');
 
-    expect(html).toContain('id="run-center-btn"');
+    expect(read('src/renderer/modules/ui-app-rail.js')).toContain("id: 'run-center-btn'");
     expect(html).toContain('id="app-shell-tools"');
-    expect(sidebarTools).toContain('id="run-center-global-entry"');
-    expect(html).not.toMatch(/<button[^>]*id="run-center-global-btn"/);
+    expect(sidebarTools).not.toContain('run-center-global-entry');
+    expect(html).not.toMatch(/id="run-center-global-btn"/);
     expect(html).toContain('id="panel-run-center"');
-    expect(html).toMatch(/id="panel-run-center"[\s\S]*?class="app-top-drag-strip"/);
+    expect(html).not.toContain('app-top-drag-strip');
     expect(html).not.toContain('id="dashboard-btn"');
     expect(html).not.toContain('id="panel-dashboard"');
     expect(boot).toContain("view === 'run-center' ? 'panel-run-center'");
@@ -61,7 +61,7 @@ describe('Run Center renderer contract', () => {
     expect(css).toMatch(/\.is-macos \.run-center-header\s*{[\s\S]*?-webkit-app-region:\s*drag;/);
     expect(css).toMatch(/\.is-macos \.run-center-header-actions button\s*{[\s\S]*?-webkit-app-region:\s*no-drag;/);
     expect(css).toMatch(/\.is-macos \.run-center-navigation button\s*{[\s\S]*?-webkit-app-region:\s*no-drag;/);
-    expect(source).toContain('<header class="run-center-header is-compact"><h1 class="ui-visually-hidden">');
+    expect(source).toContain('<header class="run-center-header is-compact">${typeof rootWindow.uiShellHeaderSlot === \'function\' ? rootWindow.uiShellHeaderSlot() : \'\'}<h1 class="ui-visually-hidden">');
     expect(source).toMatch(/<header class="run-center-header is-compact">[\s\S]*?<nav class="run-center-navigation">[\s\S]*?<div class="run-center-header-actions">/);
     expect(source).toContain("const statusFilters = ['all', 'pending', 'running', 'attention', 'completed']");
     expect(source).toContain('statusFilters.map((filter)');

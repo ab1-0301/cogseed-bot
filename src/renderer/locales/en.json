@@ -3848,6 +3848,8 @@
   "ws.delete_space_confirm": "Delete space {name}? Tasks remain; artifacts and assets in the space will be removed.",
   "ws.delete_space_failed": "Failed to delete space",
   "ws.open_folder_failed": "Failed to open space folder",
+  "rail.label": "Main navigation",
+  "rail.task": "Tasks",
   "sidebar.workspace": "Workspace",
   "personalOntology.dest_role_sections": "sections",
   "personalOntology.dest_role_fields": "fields",

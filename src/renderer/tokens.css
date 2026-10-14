@@ -134,6 +134,7 @@
   --radius-dialog: var(--radius-window);
 
   /* Layout and control metrics from the open-source reference. */
+  --layout-rail-width: 72px;
   --layout-sidebar-width: 280px;
   --layout-titlebar-height: 52px;
   --layout-thread-width: 760px;
@@ -142,7 +143,6 @@
   --layout-composer-width-max: 900px;
   --layout-resource-detail-width: 880px;
   --layout-info-panel-width: 308px;
-  --layout-settings-nav-width: 224px;
   --layout-card-grid-width: 1232px;
   --card-width-min: 280px;
   --card-grid-gap: var(--space-4);

@@ -3851,6 +3851,8 @@
   "ws.delete_space_confirm": "删除空间「{name}」？空间内任务将保留，产物与资产随空间删除。",
   "ws.delete_space_failed": "删除空间失败",
   "ws.open_folder_failed": "打开空间文件夹失败",
+  "rail.label": "主导航",
+  "rail.task": "任务",
   "sidebar.workspace": "工作空间",
   "personalOntology.dest_role_sections": "分节",
   "personalOntology.dest_role_fields": "字段",
