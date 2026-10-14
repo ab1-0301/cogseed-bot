@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "2fb715ac435cbc9a8c4f8c0c97bb55e2581e5011e565ff8fceafab9463a65c23",
+  "content_tree_sha256": "1fbae113849ff3dd657c8ba4ab089357bd1d8170265f4a62d966cc6d234bbbc7",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -399,8 +399,8 @@
     },
     {
       "path": "marketplace/agents/f5bba047480f/agent.json",
-      "bytes": 10128,
-      "sha256": "bccce9cd6b661fc304b09350c31c06edcb9d0b7fbb439c4cbb3c15f4e73eabf3"
+      "bytes": 23282,
+      "sha256": "b43e725bc7ddf15641d5472b8f6de786c96b4545d0d16b3de308eec55706b4c5"
     },
     {
       "path": "marketplace/agents/fb836f8b51ca/agent.json",
@@ -2814,8 +2814,8 @@
     },
     {
       "path": "marketplace/skills/6d16836d5c25/references/output-contract.md",
-      "bytes": 2343,
-      "sha256": "12ffff8960ca5e262a23f6ea8d6a37aa23924f57442409350e8414ff2f9bca5e"
+      "bytes": 3152,
+      "sha256": "533bc60abaa1d6a0ed802f84cd3e3acd3769cd2dba2490aeb53a20072e69dd74"
     },
     {
       "path": "marketplace/skills/6d16836d5c25/references/skill-spec.yaml",
@@ -2834,8 +2834,8 @@
     },
     {
       "path": "marketplace/skills/6d16836d5c25/SKILL.md",
-      "bytes": 5034,
-      "sha256": "144468a5ed343ecc512046d33e1cdbdc5efb06c93daf1b9bc6fdd48b5bcbe36f"
+      "bytes": 5591,
+      "sha256": "74e7687eb27964dfaad95f01e51f9f9dec880e9430fedf911d7a5c83b1990059"
     },
     {
       "path": "marketplace/skills/7432875f93bf/_meta.json",
@@ -5029,13 +5029,13 @@
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/skill-spec.yaml",
-      "bytes": 356,
-      "sha256": "97d4b472bc3df2777921d7ec56a530b113168704b661ec41f7cb932dbef9496a"
+      "bytes": 837,
+      "sha256": "7f95eef8a4a62cfca2adbd387d7c62adabe027dee4ead98f43e78e4f74f7791d"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/validation-contract.md",
-      "bytes": 1438,
-      "sha256": "22a715ffe0636793258bfc097b437bf27ced98733e2873e74d7e4785bb6bdaa3"
+      "bytes": 2451,
+      "sha256": "db28368b98f84b1b17ba60d08e8a0a5c95582c8c3fe3942186fb38b4d7713608"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/schemas.json",
@@ -5044,8 +5044,8 @@
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/SKILL.md",
-      "bytes": 4526,
-      "sha256": "913b03eea64628546eeac9bccef1c8d5afbe2011d26454a0a386bdcab42acadb"
+      "bytes": 6507,
+      "sha256": "c04e74d4f1706102896d32724133c52d275858a0dfd8619b69890fe5a752949b"
     },
     {
       "path": "marketplace/skills/c07c2cab295d/_meta.json",
@@ -7044,7 +7044,7 @@
       {
         "id": "f5bba047480f",
         "name": "智能会议Agent",
-        "version": "0.3.0-review.1",
+        "version": "0.3.1-review.1",
         "icon": "presentation",
         "color": "sky",
         "updated_at": "2026-10-13T00:00:00",

@@ -72,6 +72,7 @@ import { createLocalTools, createFileTools } from './local-tools';
 import { createOfficeTools } from './office-tools';
 import { officeCliAvailable } from '../../features/office/office_engine';
 import { createKbTools } from './kb-tools';
+import { createTranscriptGlossaryTools } from './transcript-glossary-tools';
 import { createRecallToolSuite } from './recall-tools';
 import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontology-answer-validation';
 import { createAssetStewardTools } from './asset-steward-tools';
@@ -988,6 +989,19 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.cid ? { cid: params.cid } : {}),
   }) : [];
 
+  // 转写纠错词表工具（transcript_glossary_scan / apply / upsert / list）。
+  // 会议工作流的一环：取到腾讯会议转写后先纠错，再生成纪要。
+  // 纠错引擎在 features/transcript_* 里早已存在，此前只经 ipc/transcript.ts
+  // 暴露给纠错面板（人点的），agent 调不到——这组工具是它唯一的 agent 入口。
+  // 与 kb-tools 同约定：uid 未知或工具被禁用时不注入。
+  const transcriptGlossaryTools = uid && !params.disableTools
+    ? createTranscriptGlossaryTools({
+      userId: uid,
+      ...(params.cid ? { cid: params.cid } : {}),
+      ...(params.turnId ? { turnId: params.turnId } : {}),
+    })
+    : [];
+
   // Recall ability-asset tools (search_ability_assets: 目录 / 取正文 / 语义检索).
   // Read-only, no localExec required. Injected for every main conv + group_chat
   // actor so the LLM can actively consult the GLOBAL asset pool (product design
@@ -1192,6 +1206,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...localTools,
     ...fileTools,
     ...kbTools,
+    ...transcriptGlossaryTools,
     ...recallTools,
     ...assetStewardTools,
     ...experienceTools,

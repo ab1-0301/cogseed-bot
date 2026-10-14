@@ -24,6 +24,10 @@ result 包含 meeting_ref、minutes_version、task_list_version、confirmation�
 
 source_refs 为实际 source_id、segment_id 及存在时的真实时间位置；人工补充引用实际用户补充记录。audit_refs 只由 Runtime 追加或透传，尚无记录用 []；不能声称通过审计。任何外部保存、创建、链接或确认状态必须由 Agent 使用真实回执补充，本 Skill 不填。
 
+**source_refs 必须指向"已纠错的转写 + 已确认纪要"，不得指向腾讯会议原始转写。** 原因：本段产物要派给人，`owner.text` 与任务标题里的产品名、专有名词都来自转写；原始转写带同音错字与人名错认（`coxy`/`Cogseed`、`巨升智能`/`具身智能`），据此派活会把错误固化到执行层。若发现来源是未纠错转写，按执行步骤 1 返回 `needs_input`，不要靠"看起来像对的名字"自行修正——**不推断成员标识**这条同样适用于此处。
+
+`task_list_version` 与 `minutes_version` 必须分别对应纠正稿之后的纪要版本与本次清单版本；纪要在纠错后重新确认过时，旧版本的确认不继承（对齐 `meeting-minutes` 的"新版本不能沿用旧版本确认"）。
+
 ## 第二段展示与外部授权
 
 正常 result 必须关联 confirmed_minutes_version、minutes_confirmation_ref 和 split_authorization_ref；这是输入实际证据的引用，不由模型生成假批准。主表默认任务、负责人、截止时间、完成条件，来源/性质/依赖放详情。清单仍待审，external_creation_authorized=false；仅保留清单时可留下未确定字段，不能将保留或勾选解释为外部创建。没有阶段依据时 result=null，不输出待勾选清单。

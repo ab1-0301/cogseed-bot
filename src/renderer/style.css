@@ -10172,6 +10172,99 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   color: #6b7280;
 }
 
+/* Transcript glossary confirm card — 会议转写纠错的高危候选点选。
+ * 与 .delete-confirm-card 同版式（挂在对话流底部、非模态），
+ * 但语义是"勾选要改哪些"，所以主色用 info 而非 danger。 */
+.glossary-confirm-card {
+  align-self: center;
+  width: 80%;
+  max-width: 80%;
+  margin: 8px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border-strong, #e5e7eb);
+  border-left: 3px solid var(--info, #2563eb);
+  border-radius: 10px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  scroll-margin-bottom: 24px;
+}
+.chat-history .glossary-confirm-card {
+  scroll-margin-bottom: calc(var(--chat-input-reserve, 140px) + 24px);
+}
+.skills-chat-messages .glossary-confirm-card,
+.agents-chat-messages .glossary-confirm-card {
+  align-self: flex-start;
+  width: 95%;
+  max-width: 95%;
+}
+.glossary-confirm-title {
+  font-weight: 600;
+  color: var(--text, #111827);
+}
+.glossary-confirm-hint {
+  color: #6b7280;
+  line-height: 1.5;
+}
+.glossary-confirm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 2px 0;
+}
+.glossary-confirm-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.5;
+}
+.glossary-confirm-row:hover {
+  background: rgba(37, 99, 235, 0.06);
+}
+.glossary-confirm-row .ui-checkbox {
+  margin-top: 2px;
+  flex: 0 0 auto;
+}
+.glossary-confirm-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.glossary-confirm-row-change {
+  color: var(--text, #111827);
+  word-break: break-word;
+}
+.glossary-confirm-row-meta {
+  color: #6b7280;
+  font-size: 12px;
+  word-break: break-word;
+}
+.glossary-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+.glossary-confirm-result {
+  color: #6b7280;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border, #e5e7eb);
+}
+.glossary-confirm-card.is-confirmed .glossary-confirm-result {
+  color: var(--info, #2563eb);
+}
+.glossary-confirm-card.is-dismissed .glossary-confirm-result {
+  color: #6b7280;
+}
+
 /* Group-chat message header — sender name + timestamp on one row,
  * **above the bubble**, outside it. Name uses normal text weight in the
  * primary text color; time is smaller and muted with a comfortable gap.

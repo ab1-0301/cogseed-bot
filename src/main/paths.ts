@@ -195,6 +195,10 @@ export const userMeetingRefsDir         = (uid: string) => path.join(userTranscr
 export const userMeetingActionDraftsDir = (uid: string) => path.join(userTranscriptGlossaryDir(uid), 'action-drafts');
 /** 会议指标事件（append-only、一行一事件；与既有 metrics.jsonl 同目录不混流）。 */
 export const userMeetingMetricsFile     = (uid: string) => path.join(cogseedAgentLocalRoot(uid), 'transcript', 'meeting-metrics.jsonl');
+/** 会议产物沉淀账本（append-only、一行一事件；机器私有派生物，随 meeting-metrics 同域）。
+ *  只记相对路径 / 短码 / 标识 / 时间，**不记会议正文**（宪章 §III 数据隔离）。
+ *  用途：失败项持久化以支持单项重试；**不是**幂等的权威来源 —— 幂等以「目标是否存在」为准。 */
+export const userMeetingPrecipitationLedgerFile = (uid: string) => path.join(cogseedAgentLocalRoot(uid), 'transcript', 'meeting-precipitation.jsonl');
 
 // ── 知识库测验（测验面板的本地反馈台账）────────────────────────────────────
 /** 「优质内容 / 劣质内容」评分：一行一个事件，只追加、不联网、不上报。 */

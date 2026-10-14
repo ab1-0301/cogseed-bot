@@ -185,6 +185,13 @@ import {
   markConfirmationVisible as markDeleteConfirmationVisible,
   resolveConfirmation as resolveDeleteConfirmation,
 } from '../model/core-agent/delete-file-confirm';
+// 转写纠错的高危候选确认卡片。**必须静态导入**：动态 `await import()` 与别处的
+// 静态 import 在 tsx/ESM 下会解析成两个模块实例，于是 IPC 翻的是 Map A、而工具
+// 读的是 Map B，token 永远停在 pending（delete-file-confirm 明确记录过这个坑）。
+import {
+  markGlossaryConfirmationVisible,
+  resolveGlossaryConfirmation,
+} from '../model/core-agent/glossary-confirm';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { shell } from 'electron';
@@ -6724,6 +6731,28 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'delete_file.visible': async ({ confirm_id }: { confirm_id: string }) => {
     const ok = markDeleteConfirmationVisible(String(confirm_id || ''));
+    return { ok };
+  },
+
+  // ── 转写纠错：高危候选确认卡片 ────────────────────────────────────────
+  // 卡片由 `transcript_glossary_apply` 工具发出（广播
+  // `transcript_glossary.confirmation_required`），用户在卡片上勾选后回到这里。
+  // 这里只落"用户勾了哪些 entryRef"，不碰正文——正文与应用的唯一入口仍是那个工具，
+  // 所以渲染层无法绕过 `pendingTotal` 那道闸（见 glossary-confirm.ts 的不变量）。
+  'transcript_glossary.confirm': async ({
+    confirm_id,
+    accepted,
+    accept_all,
+  }: { confirm_id: string; accepted?: string[]; accept_all?: boolean }) => {
+    const list = Array.isArray(accepted) ? accepted.map((v) => String(v || '')) : [];
+    const ok = resolveGlossaryConfirmation(String(confirm_id || ''), list, accept_all === true);
+    return { ok };
+  },
+
+  // 渲染层回执：卡片**确实挂载到可见容器**后才允许调用。工具会短暂等待这个回执，
+  // 以便如实告诉模型"卡片已经给用户看了"还是"没显示出来，改用文字问"。
+  'transcript_glossary.visible': async ({ confirm_id }: { confirm_id: string }) => {
+    const ok = markGlossaryConfirmationVisible(String(confirm_id || ''));
     return { ok };
   },
 
