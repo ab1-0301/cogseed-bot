@@ -241,6 +241,13 @@ import { recoverRecallCaptures, startRecallCaptureOrchestrator } from './feature
 import { startAutoCloseRecovery, startGroupKstarClosure } from './features/kstar/task-closure';
 import { startGroupChatRecallTerminalProofs } from './features/group_chat/recall-terminal-proof';
 import { startTaskAutoArchiveOrchestrator } from './features/kb_task_auto_archive';
+import { subscribeTaskTerminals } from './features/group_chat/bus';
+import {
+  startMeetingPrecipitationOrchestrator,
+  startMeetingTerminalSweep,
+  rememberPrecipitationFailure,
+  startProducedOutputsPrecipitation,
+} from './features/meeting_kb_precipitate';
 import * as notificationPermissions from './features/notification_permissions';
 import {
   consumeColdLaunchConnectorCallback,
@@ -1733,6 +1740,26 @@ if (!gotLock) {
     app.once('before-quit', stopGroupChatRecallTerminalProofs);
     const stopTaskAutoArchive = startTaskAutoArchiveOrchestrator();
     app.once('before-quit', stopTaskAutoArchive);
+    // 会议产物沉淀：订阅会议域环节完成事件，把四件套（转写 / 纠错转写 / 纪要 / 待办）
+    // 即时落进知识库并入队索引（specs/009-meeting-output-archive）。
+    // 与上面的 task-auto-archive 并列但触发源不同：后者靠任务终态 + 产物登记，
+    // 而会议四件套不经过产物登记，故必须由环节事件驱动（research R1）。
+    // 实时路径：环节事件 → 立即沉淀。失败项交给下面的终态兜底登记。
+    const stopMeetingPrecipitation = startMeetingPrecipitationOrchestrator({
+      onFailure: rememberPrecipitationFailure,
+    });
+    app.once('before-quit', stopMeetingPrecipitation);
+    // 兜底路径：任务终态（completed / cancelled）重试此前的失败项。
+    // 刻意订阅**同一个** subscribeTaskTerminals —— bus 已是终态事件的既有出口，
+    // 会议域不必自己造一套。
+    const stopMeetingTerminalSweep = startMeetingTerminalSweep({
+      subscribeTerminals: (listener) => subscribeTaskTerminals((ev) => listener(ev)),
+    });
+    app.once('before-quit', stopMeetingTerminalSweep);
+    // 产物登记 → 知识库沉淀（主路径）。`publish_outputs` 是模型声明产出的唯一入口，
+    // 与具体 Agent/技能无关；真机实测三次发布三次命中（见 verification-evidence.md）。
+    const stopProducedOutputsPrecipitation = startProducedOutputsPrecipitation();
+    app.once('before-quit', stopProducedOutputsPrecipitation);
     clientConfigFeature.clientConfig.subscribeAll((keys) => {
       ipc.broadcastToRenderer('client-config:changed', { keys });
     });

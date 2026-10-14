@@ -55,6 +55,14 @@ describe('014 anti-drift（specs/014 T024）', () => {
       'po.data.export',
       'po.data.importPreview',
       'po.data.importApply',
+      // 2026-09-21 插件平台 OAuth 授权链路（specs/001-plugin-oauth-auth，自
+      // feat/space-project-dir 迁移）：发起授权 / 查询状态 / 浏览器回调落地 / 解绑。
+      // 实现在 features/plugin_oauth_flow.ts；令牌只落本机，不进日志与聊天。
+      // 按字母序排在 po.* 之后。
+      'packages.auth.callback',
+      'packages.auth.disconnect',
+      'packages.auth.start',
+      'packages.auth.status',
       // 2026-09-30 托盘常驻：关闭到托盘的偏好通道（7c04fded 加入 handler 表，
       // 按字母序排在 po.* 之后、recall.* 之前）。
       'prefs.getCloseToTray',

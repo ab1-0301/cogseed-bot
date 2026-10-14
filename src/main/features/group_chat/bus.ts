@@ -238,6 +238,7 @@ import { buildRetryResumeModelText } from "./retry_resume";
 import * as HubContentStatus from '../../../shared/hub-content-status';
 import { isAgentEnabled, readDisabledSets } from "../component_enabled";
 import { finalizeProducedFile } from "../produced_output_hooks";
+import { emitProducedOutputs } from "../produced_outputs_bus";
 import { selectVisibleProducedFiles } from "../produced_files";
 import {
   buildLanguageDirective,
@@ -5337,6 +5338,15 @@ async function runActorTurnBody(
         turnToolExtraRoots.push(stateFile.coding_project_dir);
       }
     }
+    // 空间绑定的本地项目目录（以及任何解析出的会话工作区）同理：工作区落在
+    // 空间内容目录之外时，文件工具与 bash 的沙盒根必须包含它，否则 cwd 指向
+    // 用户项目、而 read_file/write_file/bash 在严格访问模式下一律被拒。
+    if (path.isAbsolute(workingDir)) {
+      const resolvedWorkingDir = path.resolve(workingDir);
+      if (!turnToolExtraRoots.some((r) => path.resolve(r) === resolvedWorkingDir)) {
+        turnToolExtraRoots.push(resolvedWorkingDir);
+      }
+    }
     turnSyncConflictResolution = Array.isArray(
       stateFile.sync_conflict_resolution?.conflicts,
     )
@@ -6206,6 +6216,12 @@ async function runActorTurnBody(
     outputsPublicationDeclared = true;
     turnPublished.clear();
     for (const absPath of accepted) turnPublished.add(absPath);
+    // 产物登记成功后向外广播一次（specs/009-meeting-output-archive）。
+    // 为什么在这里：`publish_outputs` 是模型声明"本轮产出了哪些文件"的**唯一**入口，
+    // 与具体 Agent/技能实现无关 —— 智能会议Agent 的工作流明确要求每次出纪要都登记，
+    // 所以这是最稳定的收口点。此前宿主不通知任何外部模块，导致会议产物无人接手。
+    // 纪律：单向广播、观察者异常在 emit 内部吞掉，绝不影响登记结果与会话主链路。
+    emitProducedOutputs({ uid, conversationId: cid, acceptedAbsPaths: accepted });
     return accepted;
   };
   const registerFinalOutputResources = async (paths: readonly string[]) => {

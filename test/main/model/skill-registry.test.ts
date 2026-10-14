@@ -117,6 +117,29 @@ describe('skill-registry › getSystemPromptBlock(allowlist)', () => {
     expect(text).toBe('');
   });
 
+  // 会议纪要场景实测（2026-10-13）：内置 agent 的 skill_list 用**技能名**书写
+  // （如 `meeting-actions` / `scope-wbs`），必须能被解析到真实技能；存量内置 agent
+  // 则多用目录 id，两种形态都要在运行时可解。这里用真实的 id/name 对做回归。
+  it('resolves the builtin meeting agent skill names meeting-actions / scope-wbs', async () => {
+    writeSkill(builtinDir(), '0d95910c7f2f', 'meeting-actions', '会议与行动项');
+    writeSkill(builtinDir(), '15af984d02a5', 'scope-wbs', '交付物导向 WBS');
+    const { getSystemPromptBlock } = await loadRegistry();
+    const text = await getSystemPromptBlock({ allowlist: ['meeting-actions', 'scope-wbs'] });
+    expect(text).toContain('**meeting-actions**');
+    expect(text).toContain('**scope-wbs**');
+    expect(text).toContain('internal read id: 0d95910c7f2f');
+    expect(text).toContain('internal read id: 15af984d02a5');
+  });
+
+  it('resolves the same skills when referenced by directory id (legacy form)', async () => {
+    writeSkill(builtinDir(), '0d95910c7f2f', 'meeting-actions', '会议与行动项');
+    writeSkill(builtinDir(), '15af984d02a5', 'scope-wbs', '交付物导向 WBS');
+    const { getSystemPromptBlock } = await loadRegistry();
+    const text = await getSystemPromptBlock({ allowlist: ['0d95910c7f2f', '15af984d02a5'] });
+    expect(text).toContain('**meeting-actions**');
+    expect(text).toContain('**scope-wbs**');
+  });
+
   it('runs no trust verification for an explicit empty allowlist', async () => {
     writeSkill(builtinDir(), 'translate', 'Translate', 'T');
     const partitionSkillsByTrust = vi.fn((_uid: string, skillIds: readonly string[]) => ({

@@ -123,11 +123,27 @@ function sanitizeHtml(html) {
   const s = (html === null || html === undefined) ? '' : String(html);
   const DP = _domPurify();
   if (!DP || typeof DP.sanitize !== 'function') {
-    if (typeof window !== 'undefined' && !_sanitizeMissingWarned) {
+    // 没有 DOM 的调用方（Node 测试、非浏览器上下文）：
+    // 这里的字符串永远到不了 innerHTML，所以透传是安全的 —— 而且必须透传，
+    // 否则 Node 侧所有 markdown 渲染断言都会被转义掉（既有测试依赖此语义）。
+    if (typeof window === 'undefined') return s;
+  // 浏览器里 DOMPurify 缺席 = 净化收口失效，此处**必须 fail-closed**
+    //    （安全审计 2026-09-21 加固；原先这里 `return s` 原样放行）。
+    //
+    //    为什么严重：`renderMarkdownFull` 末尾的这一次 `sanitizeHtml` 是**全部**消息
+    //    渲染的唯一净化点（聊天气泡、技能详情、KB 阅读器、流式收尾都走它），而它
+    //    跑在 App **主框架**里 —— 主框架握有 `window.cogseed.invoke`（任意 IPC 通道）。
+    //    原样放行 HTML 等于把任意 IPC 交给一段注入脚本。而"DOMPurify 缺席"并不是
+    //    臆想：它靠 `index.html` 的脚本顺序加载（见该处 1916 行注释），打包漏文件、
+    //    顺序被改、CSP 拦截都会命中这一支。
+    //
+    //    降级为**转义文本**而不是丢空串：内容仍然看得见，但标记不会被执行
+    //    （比把整条消息变成空白更不容易被误判成"渲染坏了"而回滚这次加固）。
+    if (!_sanitizeMissingWarned) {
       _sanitizeMissingWarned = true;
-      try { console.error('[security] DOMPurify unavailable — HTML sanitization is OFF'); } catch (_) {}
+      try { console.error('[security] DOMPurify unavailable — escaping HTML instead of passing it through'); } catch (_) {}
     }
-    return s;
+    return escapeHtml(s);
   }
   if (!_sanitizeHookInstalled && typeof DP.addHook === 'function') {
     // Any link opening a new browsing context must carry rel=noopener noreferrer.

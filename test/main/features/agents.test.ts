@@ -451,6 +451,29 @@ describe('agents › normalizeAgent', () => {
     expect(norm?.enabled_connectors).toEqual(['github', 'notion']);
   });
 
+  // 回归（fail-open）：此前 `if (filtered.length)` 会把空数组丢掉，于是
+  // "明确禁止全部连接器" 被规范化成 "未声明"，而运行时的未声明语义是
+  // "继承 commander 的可见性" —— 一个想收权的声明反而放开了全部。
+  // 空数组必须原样保留，`[]` 与 `undefined` 在连接器可见性上不同义。
+  it('keeps an explicitly empty enabled_connectors list', async () => {
+    const a = await loadAgents();
+    const norm = a.normalizeAgent({
+      agent_id: 'x', name: 'N',
+      enabled_connectors: [],
+    } as any, 'custom');
+    expect(norm?.enabled_connectors).toEqual([]);
+  });
+
+  it('drops enabled_connectors when all ids are invalid but the field was non-empty', async () => {
+    const a = await loadAgents();
+    const norm = a.normalizeAgent({
+      agent_id: 'x', name: 'N',
+      enabled_connectors: ['../evil', '', 42],
+    } as any, 'custom');
+    // 全是垃圾 id → 归零（拒绝全部），不得回退成 undefined（那会变成继承全部）
+    expect(norm?.enabled_connectors).toEqual([]);
+  });
+
   it('normalizes rich profile fields and design aliases', async () => {
     const a = await loadAgents();
     const norm = a.normalizeAgent({

@@ -69,6 +69,7 @@
     "build:win": "electron-builder --win --x64 --publish never",
     "verify:package:launch": "node scripts/verify-packaged-launch.cjs",
     "verify:package:stt:win": "node scripts/verify-packaged-stt-win.cjs",
+    "verify:plugin-auth": "node --import tsx scripts/verify-plugin-auth-runtime.mjs",
     "verify:package:build-info": "node scripts/verify-packaged-build-info.cjs",
     "cli:install": "tsx scripts/cli-command.ts install",
     "cli:uninstall": "tsx scripts/cli-command.ts uninstall",

@@ -176,7 +176,10 @@ const emojiAsIconBaseline: Record<string, number> = {
   'settings.js': 1,
   'skills.js': 1,
   'touchpoint-settings.js': 1,
-  'workspace.js': 11,
+  // workspace.js: 11 -> 8（2026-10-08 自 feat/space-project-dir 迁移）。
+  // 该分支把注释里的 🔴 强调标记清掉了（emoji 检测按「含 emoji 的行数」计），
+  // 剩下 8 处是勾选标记 `✓` 的既有用法，未被本次改动触碰。
+  'workspace.js': 8,
 };
 
 /**

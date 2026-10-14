@@ -154,6 +154,14 @@ export interface RuntimeEventEnvelope {
   text?: string;
   error?: string | null;
   metadata?: Record<string, unknown>;
+  /**
+   * Conversation-facing projection of the same occurrence, in the `StreamEvent` shape that
+   * `features/group_chat` persists into the process trail and the renderer formats. The
+   * runtime is emitted out of the process by plain `JSON.stringify`, so unknown fields such
+   * as this one survive the boundary; `metadata` stays the runtime/audit-side protocol
+   * (task events, KSTAR episodes) and both are carried side by side on purpose.
+   */
+  event?: { stream: string; data?: unknown };
 }
 
 export type RuntimeNormalizeErrorCode =
