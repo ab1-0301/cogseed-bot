@@ -9648,9 +9648,20 @@ async function gateNestedAgentWake(
   return summary;
 }
 
-function pendingWakeToolResult(request: WakeRequestSummary) {
+/** Tool result for a nested dispatch parked behind the Wake gate.
+ *  `endTurn` is set only by `hand_off_to`: a hand-off is the turn's last act,
+ *  and the Agent's reply is projected back into the conversation by the
+ *  backend Wake executor, so the Commander must stop here instead of being
+ *  nudged by the premature-completion guard into doing the work itself.
+ *  `dispatch_to` / `run_worker` keep the caller in the loop (no endTurn). */
+function pendingWakeToolResult(
+  request: WakeRequestSummary,
+  options: { endTurn?: boolean } = {},
+) {
   const duplicate = request.status === "approved" || request.status === "executed";
+  const endTurn = options.endTurn === true;
   return {
+    ...(endTurn ? { endTurn: true as const } : {}),
     content: JSON.stringify({
       ok: duplicate,
       status: duplicate
@@ -9664,9 +9675,13 @@ function pendingWakeToolResult(request: WakeRequestSummary) {
       ...(request.workflow_resume_token
         ? { resume_token: request.workflow_resume_token }
         : {}),
-      instruction: duplicate
-        ? "This exact approved Wake dispatch is already queued or running. Do not dispatch it again; wait for its Agent result."
-        : "Agent wake approval is pending. Do not retry this dispatch in the current turn; wait for the user decision.",
+      instruction: endTurn
+        ? duplicate
+          ? "This exact approved Wake hand-off is already queued or running. Your turn has ended; the Agent will reply to the user directly. Do not hand it off again or do the task yourself."
+          : "Agent wake approval is pending. Your turn has ended; once the user approves, the Agent will reply to the user directly. Do not retry this hand-off or do the task yourself."
+        : duplicate
+          ? "This exact approved Wake dispatch is already queued or running. Do not dispatch it again; wait for its Agent result."
+          : "Agent wake approval is pending. Do not retry this dispatch in the current turn; wait for the user decision.",
     }),
   };
 }
@@ -13158,7 +13173,15 @@ async function buildCommanderExtraTools(
         grantedAssets.assetIds,
         currentRunId,
       );
-      if (pendingWake) return pendingWakeToolResult(pendingWake);
+      // Wake path: the hand-off is committed to the backend Wake executor, so
+      // end the Commander turn exactly like an in-process hand-off. Do NOT
+      // call onTerminalHandoff — that signal means the Agent's bubble already
+      // stands (silent Commander tail); here the reply does not exist yet, so
+      // the tool-only tail keeps its process rail. Floor / resume-ledger
+      // bookkeeping below is in-process only; `resume` travels with the wake
+      // request instead.
+      if (pendingWake)
+        return pendingWakeToolResult(pendingWake, { endTurn: true });
       const handoffExecution = await withPreparedNestedDispatchAccess({
         state,
         prepared,
