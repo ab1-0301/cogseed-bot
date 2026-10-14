@@ -106,6 +106,12 @@ html.is-macos body.shell-sidebar-hidden .app-top-drag-strip {
   left: var(--shell-header-inset);
 }
 
+/* Cognition's persistent tab row is itself the drag surface. Move the whole
+ * row past the native controls/recovery gutter so its blank area stays draggable. */
+body.shell-sidebar-hidden #ca-root .ca-tabs {
+  margin-inline-start: var(--shell-header-inset);
+}
+
 /* Settings replaces the application rail with its own category navigation. */
 html.is-macos body:has(#panel-settings.active) #settings-page-header .ui-page-header {
   padding-inline-start: 84px;

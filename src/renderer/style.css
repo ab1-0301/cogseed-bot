@@ -227,6 +227,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 .is-macos .skills-grid-header,
 .is-macos .contexts-page-header,
 .is-macos .kb-eco-topnav,
+.is-macos .ca-tabs,
 .is-macos .connections-tabs,
 .is-macos .settings-tabs {
   -webkit-app-region: drag;
@@ -264,6 +265,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 .is-macos .contexts-page-header select,
 .is-macos .contexts-page-header a,
 .is-macos .kb-eco-topnav button,
+.is-macos .ca-tabs [role="button"],
 .is-macos .connections-tabs button,
 .is-macos .settings-tabs button {
   -webkit-app-region: no-drag;
