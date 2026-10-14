@@ -12912,6 +12912,10 @@ function _submitRequestIdFor(cid, text) {
   return _newSubmitRequestId(cid, text);
 }
 
+function _mintSubmitRequestId() {
+  return `req_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function _newSubmitRequestId(cid, text) {
   const key = String(cid || '');
   const id = `req_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
@@ -14221,7 +14225,14 @@ async function sendInConversation(cid, content, extra, options = {}) {
     }
     // Queued input starts a new execution stream after the current one ends,
     // so it must not be merged into the active task-turn sample.
-    enqueueMessage(cid, content, '', { direct: true, extra });
+    // The queue only dequeues on an exact acceptance receipt, which needs a
+    // request id; callers like form submit don't mint one, and without it the
+    // head item replays after every stream end. Mint without touching the
+    // composer's submit intent — this text isn't the composer draft.
+    const queuedExtra = String(extra?.submit_request_id || '').trim()
+      ? extra
+      : { ...(extra || {}), submit_request_id: _mintSubmitRequestId() };
+    enqueueMessage(cid, content, '', { direct: true, extra: queuedExtra });
     return { started: false, queued: true, aborted: false, errored: false };
   }
 
