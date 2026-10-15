@@ -260,6 +260,69 @@ describe('替换与偏移映射', () => {
     expect(result.status).toBe('draft');
   });
 
+  /**
+   * 模型来源候选（`fromModel`）**永不自动应用** —— "模型判断必须逐条人工确认、
+   * 永不预勾"这条设计不变量的结构性落点。
+   *
+   * 为什么必须钉在引擎里：`fromModel` 候选的 `riskLevel` 是 `medium`，正好落在
+   * 默认的 `acceptRiskLevels=['low','medium']` 里。面板靠"模型行永不预勾 →
+   * 传 acceptedIds"绕过了它，但任何走 `acceptRiskLevels` 的调用方（如 agent 侧的
+   * `transcript_glossary_apply`）都会**静默把 AI 建议应用掉**。
+   */
+  describe('模型候选不得被自动应用', () => {
+    function modelCandidate() {
+      // 与 ipc/transcript.ts 里 includeReview 分支产出的形态一致
+      return {
+        ...entry({ id: 'model_0', wrong: 'roadmap', correct: 'SpeakerA', riskLevel: 'medium' }),
+        entryRef: 'model_0',
+        confidence: 0.9,
+        context: '音形都不近，但语境指向该专名',
+        span: { start: 0, end: 7 },
+        fromModel: true as const,
+      };
+    }
+
+    it('默认（按风险等级自动应用）不含模型候选，且因此变成 draft', () => {
+      const text = 'roadmap 讲了下进度';
+      const cand = modelCandidate();
+      const result = applyCorrections(text, [cand]);
+      // 没有替换发生
+      expect(result.text).toBe(text);
+      expect(result.applied).toHaveLength(0);
+      // 落进 pending ⇒ 产物只能标 draft，不得宣称完成
+      expect(result.pendingTotal).toBe(1);
+      expect(result.status).toBe('draft');
+    });
+
+    it('用户显式勾选（acceptedIds）时可以应用 —— 那正是"逐条确认"', () => {
+      const text = 'roadmap 讲了下进度';
+      const cand = modelCandidate();
+      const result = applyCorrections(text, [cand], { acceptedIds: ['model_0'] });
+      expect(result.text).toContain('SpeakerA');
+      expect(result.applied).toHaveLength(1);
+      expect(result.status).toBe('applied');
+    });
+
+    it('显式 acceptModelCandidates=true 才放开自动入选（默认关）', () => {
+      const text = 'roadmap 讲了下进度';
+      const cand = modelCandidate();
+      const opened = applyCorrections(text, [cand], { acceptModelCandidates: true });
+      expect(opened.text).toContain('SpeakerA');
+      // 默认值必须是 false：同一批候选、同一份文本，不传就是不动
+      const closed = applyCorrections(text, [cand]);
+      expect(closed.text).toBe(text);
+    });
+
+    it('普通 medium 候选不受影响：照旧自动应用', () => {
+      const normal = entry({ id: 'g_idc', wrong: 'IDC', correct: 'EduSeed', riskLevel: 'medium' });
+      const text = 'IDC 那边对接';
+      const scan = scanText(text, [normal]);
+      const result = applyCorrections(text, scan.candidates);
+      expect(result.text).toContain('EduSeed');
+      expect(result.status).toBe('applied');
+    });
+  });
+
   it('显式接受 high 候选后才会替换', () => {
     const risky = entry({ id: 'g_for', wrong: 'for', correct: 'Foo', riskLevel: 'high' });
     const text = '用在 for 循环里';

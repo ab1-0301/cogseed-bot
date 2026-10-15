@@ -209,6 +209,17 @@ export interface ApplyOptions {
   /** 接受哪些候选（UI 逐条确认的结果）。缺省 = 全部非 high 候选。 */
   acceptedIds?: string[];
   acceptRiskLevels?: RiskLevel[];
+  /**
+   * 是否允许**模型来源**的候选（`fromModel`）走"按风险等级自动应用"。
+   *
+   * 默认 `false`：模型判断必须逐条人工确认。用户显式勾选（`acceptedIds`）
+   * 不受此限——那正是"逐条确认"。见 `applyCorrections` 内的入选判据说明。
+   *
+   * ⚠ 这个开关只影响**自动**入选；把 `fromModel` 候选配 `riskLevel: 'medium'`
+   * 交给 `acceptRiskLevels` 就等于放开 AI 自动改写，只应在明确的"我信任这批"
+   * 场景（例如用户主动说"模型提的都改"）使用。
+   */
+  acceptModelCandidates?: boolean;
   /** 目标文档/场景——用于记录台账与作用域复核。 */
   docId?: string;
   scenarioTags?: string[];
@@ -672,8 +683,30 @@ export function applyCorrections(
 ): ApplyResult {
   const acceptedIds = options.acceptedIds;
   const levels = options.acceptRiskLevels ?? ['low', 'medium'];
+  /**
+   * 自动应用时的入选判据。
+   *
+   * **模型来源的候选（`fromModel`）默认不参与自动应用**（2026-10-15）——
+   * 这是"模型判断必须逐条人工确认、永不预勾"这条设计不变量的**结构性落点**。
+   *
+   * 为什么必须落在引擎里、而不能只靠界面：`fromModel` 候选的 `riskLevel` 是
+   * `medium`，正好落在默认的 `acceptRiskLevels=['low','medium']` 里。面板靠
+   * "模型行永不预勾 → 传 `acceptedIds`"绕过了它，但**任何走 `acceptRiskLevels`
+   * 的调用方（例如 agent 侧的 `transcript_glossary_apply`）都会静默把 AI 建议
+   * 应用掉**。把判据下沉到这里，两条入口就都安全了，且不依赖调用方自觉。
+   *
+   * 用户显式勾选（`acceptedIds`，即确认卡片的回执）**依然可以应用**模型候选：
+   * 那是"逐条确认"本身，不受此限。
+   *
+   * 被排除的模型候选会落进 `pendingTotal`，从而让 `status` 变成 `draft` ——
+   * 这正是我们要的：产物不得在 AI 建议未确认时宣称完成。
+   */
   const chosen = candidates
-    .filter((c) => (acceptedIds ? acceptedIds.includes(c.entryRef) : levels.includes(c.riskLevel)))
+    .filter((c) => {
+      if (acceptedIds) return acceptedIds.includes(c.entryRef);
+      if (c.fromModel === true && options.acceptModelCandidates !== true) return false;
+      return levels.includes(c.riskLevel);
+    })
     .sort((a, b) => a.span.start - b.span.start);
 
   const edits: AcceptedEdit[] = chosen.map((c) => ({
