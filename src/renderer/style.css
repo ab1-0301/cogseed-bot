@@ -7610,6 +7610,19 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   --chat-input-reserve: 180px;
 }
 
+/* Conversation canvas: the paler app background instead of the green-tinted
+   surface-subtle used by other chat surfaces. */
+#panel-conversation .chat-container,
+#panel-conversation .chat-main-pane,
+#panel-conversation .chat-history {
+  background: var(--surface-app);
+}
+
+/* The composer's top fade must end in the same paler canvas colour. */
+#panel-conversation .chat-input-wrapper {
+  background: linear-gradient(to bottom, transparent 0%, var(--surface-app) 20%);
+}
+
 #panel-conversation .chat-input-area {
   width: 100%;
   max-width: var(--layout-thread-width);
