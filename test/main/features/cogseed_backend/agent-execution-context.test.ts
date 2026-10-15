@@ -44,6 +44,24 @@ describe('CogSeed formal Agent execution context', () => {
     expect(JSON.stringify(context)).toContain('skill-alpha');
   });
 
+  it('injects only enabled skills from the persisted allowlist so continuations need no discovery reads', async () => {
+    const skills = await import('../../../../src/main/features/skills');
+    const listing = vi.spyOn(skills, 'listSkillsForUser').mockResolvedValue([
+      { id: 'allowed', enabled: true, source: 'custom' },
+      { id: 'disabled', enabled: false, source: 'marketplace' },
+      { id: 'unrelated', enabled: true, source: 'marketplace' },
+    ] as any);
+    const read = vi.spyOn(skills, 'readSkillFileForUser').mockResolvedValue({ ok: true, content: 'Follow verified evidence.', path: 'SKILL.md', ext: 'md' });
+    try {
+      const resolved = await resolveCogSeedAgentExecutionContext('user-context', 'agent-context', 'cid-context', {
+        getAgentForChatDispatch: vi.fn(async () => ({ agent_id: 'agent-context', name: 'Agent', workflow: '', skill_list: ['allowed', 'disabled'] })) as any,
+        isAgentEnabled: () => true,
+      });
+      expect(read).toHaveBeenCalledExactlyOnceWith('user-context', 'custom', 'allowed');
+      expect(buildCogSeedAgentRuntimeContext(resolved)).toContainEqual(expect.objectContaining({ label: 'Authorized skill instructions: allowed', content: expect.stringContaining('Follow verified evidence.') }));
+    } finally { listing.mockRestore(); read.mockRestore(); }
+  });
+
   it('rejects unavailable or management-only Agents before task admission', async () => {
     await expect(resolveCogSeedAgentExecutionContext('user-context', 'agent-missing', 'cid-context', {
       getAgentForChatDispatch: vi.fn(async () => null),

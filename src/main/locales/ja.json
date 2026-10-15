@@ -1,4 +1,5 @@
 {
+  "transcript.confirm_continue": "文字起こしの修正を確認しました。この手順から続けてください。",
   "custom_providers.model_output_limit": "{model} の最大出力は {limit} トークン以下にしてください。",
   "agent.cli.project_dir.label": "プロジェクトディレクトリ",
   "agent.default_name": "無題のエージェント",
@@ -254,6 +255,8 @@
   "expense_agent.submit.detail": "ケース: {case}\\n資料指紋: {hash}\\n\\nFeishu の承認申請を作成します。支払い承認ではなく、指定された承認者が Feishu で確認します。",
   "expense_agent.submit.unavailable": "送信確認を表示できません。何も送信されていません。",
   "expense_agent.submit.cancelled": "送信をキャンセルしました。Feishu にデータは送信されていません。",
+  "cogseed.transcript_correction_incomplete": "文字起こしの修正が完了していないため、議事録の生成を停止しました。修正の問題を解決してから続行してください。",
+  "cogseed.transcript_confirmation_required": "文字起こしの修正に確認が必要な項目があるため、議事録の生成を停止しました。修正内容を確認してから続行してください。",
   "cogseed.runtime_failed": "エージェントはこの応答を完了できませんでした。もう一度お試しください。",
   "messaging.wake_card.noop_title": "操作は無効です",
   "messaging.wake_card.noop_detail": "このウェイク要求は承認待ちの状態にありません（すでに承認され実行中の可能性があります）。このクリックでは何も変更されません。",
@@ -316,5 +319,6 @@
   "touchpoints.card.button.revoke_grant": "認可を取り消す",
   "touchpoints.card.resolved": "処理済み",
   "dashboard.retry_user_message": "（再試行）",
-  "chat.actor_report_ready": "@{name} が完了しました。集約して報告してください。"
+  "chat.actor_report_ready": "@{name} が完了しました。集約して報告してください。",
+  "cogseed.transcript_scope_mismatch": "実行セッションがタスク記録と一致しないため、文字起こしの修正を開始できません。議事録の生成を停止しました。実行環境を更新して再試行してください。"
 }

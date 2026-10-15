@@ -47,6 +47,11 @@ function loadTerminalFormatter(): (
   })()`, {});
 }
 
+it('keeps a pending decision out of the completed-tool activity label', () => {
+  expect(loadTerminalFormatter()({ _activitySummary: { toolName: 'transcript_glossary_apply' } }, 'waiting_input'))
+    .toEqual({ key: 'chat.stream_waiting_input' });
+});
+
 describe('conversation activity status mapping', () => {
   const statusFrom = loadStatusMapper();
 

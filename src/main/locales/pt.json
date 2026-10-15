@@ -1,4 +1,5 @@
 {
+  "transcript.confirm_continue": "As correções da transcrição foram confirmadas. Continue desta etapa.",
   "custom_providers.model_output_limit": "A saída máxima de {model} não pode exceder {limit} tokens.",
   "agent.cli.project_dir.label": "Diretório do projeto",
   "agent.default_name": "Agente sem título",
@@ -254,6 +255,8 @@
   "expense_agent.submit.detail": "Caso: {case}\\nImpressão dos materiais: {hash}\\n\\nIsso cria uma solicitação de aprovação no Feishu. Não aprova o pagamento; os aprovadores designados revisam no Feishu.",
   "expense_agent.submit.unavailable": "Não foi possível mostrar a confirmação; nada foi enviado.",
   "expense_agent.submit.cancelled": "O envio foi cancelado; nenhum dado foi enviado ao Feishu.",
+  "cogseed.transcript_correction_incomplete": "A correção da transcrição está incompleta. A geração da ata foi interrompida. Resolva o problema antes de continuar.",
+  "cogseed.transcript_confirmation_required": "A correção da transcrição precisa de confirmação. A geração da ata foi interrompida. Confirme as correções antes de continuar.",
   "cogseed.runtime_failed": "O agente não conseguiu concluir esta resposta. Tente novamente.",
   "messaging.wake_card.noop_title": "Sem efeito",
   "messaging.wake_card.noop_detail": "Esta solicitação de ativação não está mais pendente de aprovação (pode já estar aprovada e em execução); este clique não alterou nada.",
@@ -316,5 +319,6 @@
   "touchpoints.card.button.revoke_grant": "Revogar concessão",
   "touchpoints.card.resolved": "Processado",
   "dashboard.retry_user_message": "(tentar novamente)",
-  "chat.actor_report_ready": "@{name} concluiu — resuma e reporte."
+  "chat.actor_report_ready": "@{name} concluiu — resuma e reporte.",
+  "cogseed.transcript_scope_mismatch": "A correção não iniciou: a sessão de execução não corresponde ao registro da tarefa. A geração da ata foi interrompida. Atualize o runtime e tente novamente."
 }

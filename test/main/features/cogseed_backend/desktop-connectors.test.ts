@@ -35,6 +35,15 @@ afterEach(() => {
 });
 
 describe('desktop connector permission boundary', () => {
+  it('preserves the complete normalized transcript and pagination without the duplicate provider payload', async () => {
+    const normalized = { record_file_id: '71', text: '完整转写', paragraphs: [{ pid: '0', text: '完整转写', start_time: '00:00', speaker: 'speaker' }], more: true, truncated: false, raw: { enormous: 'x'.repeat(50000) } };
+    desktopCall.mockResolvedValue(normalized);
+    const result = await runDesktopConnectorTool('connector-policy-user', 'desktop_connector_call_tool', input, request);
+    const { raw, ...expected } = normalized;
+    expect(JSON.parse(result.content)).toEqual(expected);
+    expect(result.content.length).toBeLessThan(1000);
+  });
+
   it('reads a visible transcript through the standard manager without an additional approval', async () => {
     const popups: unknown[] = [];
     _setActionApprovalBroadcastForTest((_channel, payload) => { popups.push(payload); });

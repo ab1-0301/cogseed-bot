@@ -777,7 +777,7 @@ export async function readCogSeedTaskByRequestId(userId: string, requestId: stri
     });
   } catch (error) {
     if (isEnoent(error)) {
-      const orphaned = (await listCogSeedTasks(userId)).filter((task) => task.requestId === requestId);
+      const orphaned = (await listCogSeedTasks(userId)).filter((task) => task.requestId === requestId || task.lastResumeRequestId === requestId);
       if (orphaned.length > 1) throw new Error('multiple CogSeed tasks found for request ID');
       return orphaned[0] ?? null;
     }

@@ -70,8 +70,23 @@ afterEach(() => {
 });
 
 describe('CogSeed Runtime tool runtime MVP', () => {
+  it('materializes a lazy writable shell workspace without creating read-only directories', async () => {
+    const root = makeRoot();
+    const writable = path.join(root, 'new-conversation');
+    const result = await runner(writable, undefined, { ...SHELL_POLICY, ...WRITE_POLICY, shell: SHELL_POLICY.shell }).run('bash', { command: 'pwd' });
+    expect(result.isError).not.toBe(true);
+    expect(fs.statSync(writable).isDirectory()).toBe(true);
+    expect(result.content).toContain('new-conversation');
+
+    const readonly = path.join(root, 'readonly-conversation');
+    const denied = await runner(readonly, undefined, SHELL_POLICY).run('bash', { command: 'pwd' });
+    expect(denied.isError).toBe(true);
+    expect(fs.existsSync(readonly)).toBe(false);
+  });
+
   it('has a fixed file catalog without group/chat tools', () => {
     expect(getRuntimeToolCatalog().map((tool) => tool.name)).toEqual([
+      'transcript_glossary_scan', 'transcript_glossary_apply', 'transcript_glossary_upsert', 'transcript_glossary_list',
       'stat_file',
       'read_file',
       'search_files',

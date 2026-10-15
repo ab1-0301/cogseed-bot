@@ -1278,6 +1278,25 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     }
   });
 
+  it('keeps explicit composer recipients on the admitted native Agent session', async () => {
+    process.env.COGSEED_P3394_WAKE_GATE = '1';
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    await state.ensureAgentMember(TEST_UID, TEST_CID, AGENT_ID, AGENT_NAME);
+    await tasks.createCogSeedTask(TEST_UID, { requestId: 'req-prior-native', conversationId: TEST_CID, agentId: AGENT_ID, task: 'Summarize a meeting' });
+    const followups: any[] = [];
+    bus._setInteractiveFollowupStarterForTest(async input => { followups.push(input); return {} as any; });
+    try {
+      const before = streamProbe.messages.length;
+      await bus.enqueue({ uid: TEST_UID, cid: TEST_CID, fromActorId: 'user', forceTo: [AGENT_ID], text: 'Apply my choices.' });
+      await bus.enqueue({ uid: TEST_UID, cid: TEST_CID, fromActorId: 'user', text: `@${AGENT_NAME} Confirm existing minutes.` });
+      expect(followups).toHaveLength(2);
+      expect(followups.every(row => row.agentId === AGENT_ID)).toBe(true);
+      expect(streamProbe.messages).toHaveLength(before);
+    } finally { bus._setInteractiveFollowupStarterForTest(null); }
+  });
+
   it('P3394 Wake Gate blocks an unapproved plan-step dispatch', async () => {
     process.env.COGSEED_P3394_WAKE_GATE = '1';
     const bus = await import('../../../../src/main/features/group_chat/bus');

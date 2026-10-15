@@ -45,6 +45,7 @@ const deferred = (coreName: string, reason: string): CoreToCogSeedToolMapping =>
 });
 
 export const CORE_TO_MATE_TOOL_MAPPINGS: readonly CoreToCogSeedToolMapping[] = Object.freeze([
+  ...['transcript_glossary_scan', 'transcript_glossary_apply', 'transcript_glossary_upsert', 'transcript_glossary_list'].map((name) => parity(name, 'Shared glossary tools run in Main; confirmation and user scoping never move into the Worker.')),
   parity('read_file', 'Same explicit-root file read semantics, with transcript exclusion and capped Runtime results.'),
   parity('write_file', 'Same explicit writable-root write semantics, with path sandboxing and capped Runtime results.'),
   parity('edit_file', 'Same explicit writable-root exact replacement semantics, with stale/ambiguous replacement errors.'),

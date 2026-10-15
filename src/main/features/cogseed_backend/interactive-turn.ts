@@ -17,12 +17,13 @@ export interface StartCogSeedInteractiveFollowupInput {
   requestId: string;
   task: string;
   visibleContext?: string;
+  groupChatRunId?: string;
   attachments?: unknown[];
   workingDir?: string;
 }
 
 export interface StartCogSeedInteractiveFollowupDeps {
-  runtimeController?: Pick<CogSeedRuntimeController, 'startCogSeedTask'>;
+  runtimeController?: Pick<CogSeedRuntimeController, 'startCogSeedTask'> & Partial<Pick<CogSeedRuntimeController, 'resumeCogSeedTask'>>;
   resolveExecutionContext?: (
     userId: string,
     agentId: string,
@@ -45,6 +46,8 @@ export async function startCogSeedInteractiveFollowup(
   const parent = await readLatestCogSeedTaskForAgent(userId, conversationId, agentId);
   const resolveContext = deps.resolveExecutionContext ?? resolveCogSeedAgentExecutionContext;
   const executionContext = await resolveContext(userId, agentId, conversationId);
+  const workingDir = input.workingDir || parent?.workingDir
+    || await (await import('../group_chat/conv_workspace')).getConversationWorkspacePath(userId, conversationId);
   const context: unknown[] = [...buildCogSeedAgentRuntimeContext(executionContext)];
   const visibleContext = String(input.visibleContext || '').trim();
   if (visibleContext) {
@@ -55,6 +58,14 @@ export async function startCogSeedInteractiveFollowup(
     });
   }
   const controller = deps.runtimeController ?? (await import('./runtime-controller')).cogseedRuntimeController;
+  if (parent && ['waiting_user', 'recoverable'].includes(parent.status) && controller.resumeCogSeedTask) {
+    return controller.resumeCogSeedTask(userId, parent.taskId, {
+      requestId, continuation: task, context,
+      ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}),
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      workingDir,
+    });
+  }
   // 执行后端判定与 wake-dispatcher 对齐：runtime.kind 归一后外接智能体一律
   // 'p3394-gateway'（legacy 'cli' 兼容）——只认 'cli' 会把网关型智能体误判
   // 成 cogseed-native 由内置模型代答（CLI 从未被调用：模型/强度控制全部
@@ -70,6 +81,7 @@ export async function startCogSeedInteractiveFollowup(
     conversationId,
     agentId,
     sessionId: session.sessionId,
+    ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}),
     ...(parent ? { parentTaskId: parent.taskId } : {}),
     executionKind: isLocalCli ? 'local-cli' : 'cogseed-native',
     ...(isLocalCli ? {
@@ -86,6 +98,6 @@ export async function startCogSeedInteractiveFollowup(
     ...(executionContext.skillList !== undefined ? { allowedSkillIds: executionContext.skillList } : {}),
     context,
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-    ...(input.workingDir ? { workingDir: input.workingDir } : {}),
+    workingDir,
   });
 }

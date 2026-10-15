@@ -868,6 +868,25 @@ describe('chat-stream module', () => {
     expect(render('c-1', msgDiv, [], {})).toBe(false);
   });
 
+  it.each(['failed', 'cancelled', 'completed', 'waiting_user'])('replays the native Runtime task terminal state: %s', (status) => {
+    const msgDiv = makeEl('div');
+    root.appendChild(msgDiv);
+    const items = [
+      { type: 'event', event: { stream: 'task.started' } },
+      { type: 'progress', text: '<agent-res' },
+      { type: 'progress', text: 'ult status="waiting_input" />' },
+      { type: 'progress', text: '<context-patch>{"facts_add":[]}</context-patch>' },
+      { type: 'progress', text: 'Please confirm the existing minutes.' },
+      { type: 'event', event: { stream: `task.${status}`, data: { code: 'transcript_correction_incomplete' } } },
+    ];
+    expect(g.window.chatStreamRenderPersisted('c-1', msgDiv, items, { turnId: 'native', finalText: 'Please confirm the existing minutes.' })).toBe(true);
+    const flow = msgDiv.children.find(c => c.dataset.csTurn === 'c-1::native')!;
+    expect(flow.className).toContain(status === 'completed' ? 'done' : status === 'waiting_user' ? 'waiting_input' : status);
+    if (status === 'completed') expect(flow.querySelector('.cs-badge-label')).toBeNull();
+    else expect(flow.querySelector('.cs-badge-label')!.textContent).toBe(status === 'failed' ? '失败' : status === 'cancelled' ? '已取消' : '等待确认');
+    expect(flow.querySelectorAll('.cs-row-think')).toHaveLength(0);
+  });
+
   it('历史重建（新格式）：chatItem/turn 重放含权威计时，正文段与老条目不重复渲染', () => {
     const render = g.window.chatStreamRenderPersisted as (c: string, m: unknown, i: unknown, o?: unknown) => boolean;
     const msgDiv = makeEl('div');

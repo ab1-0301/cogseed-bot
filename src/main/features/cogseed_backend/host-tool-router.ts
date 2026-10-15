@@ -8,6 +8,7 @@ import { cogseedControlService } from './cogseed-control-service';
 import { resolveRuntimeCapabilities } from './messaging-capability-policy';
 import { grantAutoActionApproval, recordActionApprovalExecution, requestActionApproval } from '../action_approval';
 import { shouldAutoApproveRuntimeAction } from './runtime-tool-policy';
+import { isTranscriptToolName } from '../transcript-tool-contract';
 
 interface HostAdapter { run(name: any, input: Record<string, unknown>, scope: CogSeedHostToolScope, opts?: { signal?: AbortSignal | null }): Promise<CogSeedHostToolResult> }
 export interface CogSeedHostToolRouterDeps { office?: HostAdapter; browser?: HostAdapter; coordinator?: CogSeedCoordinator }
@@ -39,6 +40,12 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
         readOnlyRoots: request.read_only_roots ?? [], writableRoots: request.writable_roots ?? [],
         ...(request.working_dir ? { workingDir: request.working_dir } : {}),
       };
+      if (isTranscriptToolName(call.name)) {
+        const { runTranscriptHostTool } = await import('./transcript-host-adapter');
+        // Keep full text until the normal Runtime cap can spill it; the generic
+        // host preview truncator would permanently discard the corrected text.
+        return runTranscriptHostTool(request.user_id, call.name, call.input, scope);
+      }
       if (call.name === 'desktop_connector_list_tools' || call.name === 'desktop_connector_call_tool') {
         try {
           const { runDesktopConnectorTool } = await import('./desktop-connectors');

@@ -200,7 +200,7 @@ function collect(root: FakeElement, selector: string, out: FakeElement[]) {
   }
 }
 
-function loadHarness(opts: { containerVisible?: boolean } = {}) {
+function loadHarness(opts: { containerVisible?: boolean; noContainer?: boolean } = {}) {
   const container = makeEl('div');
   container.id = 'chat-history';
   if (opts.containerVisible === false) container.offsetParent = null;
@@ -250,7 +250,7 @@ function loadHarness(opts: { containerVisible?: boolean } = {}) {
       }
     },
     document: {
-      getElementById: (id: string) => elements.get(id) || null,
+      getElementById: (id: string) => opts.noContainer && id === container.id ? null : elements.get(id) || null,
       createElement: (tagName: string) => makeEl(tagName),
       querySelector: () => null,
     },
@@ -258,7 +258,7 @@ function loadHarness(opts: { containerVisible?: boolean } = {}) {
       cogseed: {
         invoke: async (channel: string, payload: any) => {
           invokeCalls.push({ channel, payload });
-          return { ok: true };
+          return { ok: true, resumed: true };
         },
         onPushEvent: (channel: string, handler: Function) => {
           pushHandlers.set(channel, handler);
@@ -326,6 +326,26 @@ describe('订阅', () => {
 });
 
 describe('卡片渲染', () => {
+  it('文字确认同步锁定原卡片，且不会再发起一次续跑', () => {
+    const h = loadHarness(); h.start(); h.emit(payload());
+    const card = h.container.children[0];
+    h.emit({ confirm_id: 'cf_1', cid: 'c1', status: 'resolved', accepted: [ITEMS[0].entryRef] });
+    expect(card.classList.contains('is-confirmed')).toBe(true);
+    const boxes = card.querySelectorAll('input[type="checkbox"]');
+    expect(boxes.every(box => box.disabled)).toBe(true);
+    expect(boxes.map(box => box.checked)).toEqual(ITEMS.map((_, index) => index === 0));
+    expect(card.querySelector('[data-glossary-act="ok"]')!.disabled).toBe(true);
+    expect(card.querySelector('.glossary-confirm-result')!.hidden).toBe(false);
+    expect(h.invokeCalls.filter(call => call.channel === 'transcript_glossary.confirm')).toHaveLength(0);
+    h.emit({ confirm_id: 'unknown', status: 'resolved', accepted: [] });
+    expect(h.container.children).toHaveLength(1);
+  });
+
+  it('模型建议即便标为中风险也必须由用户主动勾选', () => {
+    const h = loadHarness(); h.start();
+    h.emit(payload({ items: [{ ...ITEMS[0], fromModel: true, riskLevel: 'medium' }] }));
+    expect(h.container.children[0].querySelectorAll('input[type="checkbox"]')[0].checked).toBe(false);
+  });
   it('每条候选一行，标题带条数', () => {
     const h = loadHarness();
     h.start();
@@ -375,6 +395,12 @@ describe('卡片渲染', () => {
 });
 
 describe('可见性回执', () => {
+  it('没有容器不能冒充用户选择都不修改', () => {
+    const h = loadHarness({ noContainer: true });
+    h.start();
+    h.emit(payload());
+    expect(h.invokeCalls).toEqual([]);
+  });
   it('容器可见时回执 transcript_glossary.visible', () => {
     const h = loadHarness();
     h.start();
@@ -483,13 +509,13 @@ describe('提交', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('提交后自动补一条消息唤醒 LLM（光翻令牌唤不醒）', async () => {
+  it('主进程续跑后不改输入框或重复发送消息', async () => {
     const h = loadHarness();
     h.start();
     h.emit(payload());
     await h.container.children[0].querySelector('[data-glossary-act="ok"]')!.click();
-    expect(h.sendClicks()).toBe(1);
-    expect(String(h.input.value).length).toBeGreaterThan(0);
+    expect(h.sendClicks()).toBe(0);
+    expect(String(h.input.value || '')).toBe('');
   });
 
   it('结果文案如实反映"没有勾任何一项"', async () => {

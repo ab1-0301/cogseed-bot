@@ -64,6 +64,12 @@ function entry(over: Partial<GlossaryEntry> & { wrong: string; correct: string }
 
 /** 项目真实种子里的几条代表性词条。 */
 const cogseed = entry({ wrong: 'coxy', correct: 'Cogseed' });
+it('does not expand a name prefix inside its already correct full name', () => {
+  const names = [entry({ wrong: '史雨', correct: '史雨萱', kind: 'people' }), entry({ wrong: '樊中', correct: '樊中扬', kind: 'people' })];
+  const scan = recallCandidates('[00:49] 史雨萱: 好的。 [01:00] 樊中扬: 好的。', names);
+  expect(scan.candidates).toEqual([]);
+  expect(recallCandidates('史雨说话。樊中回答。', names).candidates.length).toBeGreaterThan(0);
+});
 const cogseedLong = entry({ wrong: 'cogseed', correct: 'Cogseed', riskLevel: 'high' });
 const kstar = entry({ wrong: 'K star', correct: 'KSTAR', kind: 'term' });
 const k4 = entry({ wrong: 'K4', correct: 'KSTAR', kind: 'term' });

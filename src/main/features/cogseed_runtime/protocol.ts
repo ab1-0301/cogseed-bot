@@ -1,3 +1,4 @@
+import { TRANSCRIPT_TOOL_DEFINITIONS, type TranscriptCorrectionEvidence } from '../transcript-tool-contract';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -107,6 +108,7 @@ export function isRuntimeCapability(value: string): value is RuntimeCapability {
 }
 
 export const RUNTIME_HOST_TOOL_NAMES = Object.freeze([
+  ...TRANSCRIPT_TOOL_DEFINITIONS.map((tool) => tool.name),
   'office_read', 'office_create', 'office_edit', 'office_render',
   'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_screenshot',
   'cogseed_delegate', 'cogseed_tasks', 'cogseed_cancel', 'cogseed_retry_step', 'cogseed_skip_step', 'cogseed_resume_workflow', 'cogseed_workflow',
@@ -142,6 +144,7 @@ export interface RuntimeHostToolResult {
   call_id: string;
   content: string;
   is_error?: boolean;
+  correction?: TranscriptCorrectionEvidence;
 }
 
 export type RuntimeWorkerRequest = RuntimeHelloRequest | RuntimeRunRequest | RuntimeCancelRequest | { type: 'health'; request_id?: string } | { type: 'shutdown' } | RuntimeHostToolResult;

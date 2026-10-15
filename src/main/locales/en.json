@@ -1,4 +1,5 @@
 {
+  "transcript.confirm_continue": "The transcript correction choices are confirmed. Continue from this step.",
   "custom_providers.model_output_limit": "Maximum output for {model} must not exceed {limit} tokens.",
   "agent.cli.project_dir.label": "Project directory",
   "agent.default_name": "UntitledAgent",
@@ -227,6 +228,8 @@
   "expense_agent.submit.detail": "Case: {case}\\nMaterial fingerprint: {hash}\\n\\nThis creates a Feishu approval request. It does not approve payment; designated human approvers review it in Feishu.",
   "expense_agent.submit.unavailable": "Unable to show submission confirmation; nothing was submitted.",
   "expense_agent.submit.cancelled": "Submission was cancelled; no data was sent to Feishu.",
+  "cogseed.transcript_correction_incomplete": "Transcript correction is incomplete. Minutes generation has stopped. Resolve the correction issue before continuing.",
+  "cogseed.transcript_confirmation_required": "Transcript correction needs your confirmation. Minutes generation has stopped. Confirm the corrections before continuing.",
   "cogseed.runtime_failed": "The Agent stopped before completing this response. Try again.",
   "messaging.wake_card.noop_title": "No effect",
   "messaging.wake_card.noop_detail": "This wake request is no longer pending approval (it may already be approved and running); this click changed nothing.",
@@ -342,5 +345,6 @@
   "connectors.tencent.approval.meeting_type": "Meeting type (0 regular, 1 recurring series)",
   "connectors.tencent.approval.scope": "Apply only the changes shown above; other fields remain unchanged.",
   "connectors.tencent.approval.cancel_scope": "Cancel the specified meeting. Type 1 without an occurrence ID cancels the entire recurring series.",
-  "chat.actor_report_ready": "@{name} finished — please summarise and report."
+  "chat.actor_report_ready": "@{name} finished — please summarise and report.",
+  "cogseed.transcript_scope_mismatch": "Transcript correction could not start: the execution session does not match the task record. Minutes generation has stopped. Update the runtime and retry."
 }

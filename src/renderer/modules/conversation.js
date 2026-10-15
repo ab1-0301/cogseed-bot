@@ -10364,6 +10364,7 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
     // （摘要行，点开看全程），仅空正文异常回合 expanded:true 展开。
     if (typeof window.chatStreamRenderPersisted === 'function'
         && window.chatStreamRenderPersisted(currentCid, msgDiv, message.process, {
+          finalText: bodyText,
           actorName: String(message.from || message._from || message.actor || ''),
           turnId: message.turn_id || (message._msg_id ? `m:${message._msg_id}` : undefined),
           expanded,
@@ -15501,6 +15502,7 @@ function _activityDurationMs(msg) {
 }
 
 function _activityTerminalText(msg, state, errorDetail = '') {
+  if (state === 'waiting_input') return t('chat.stream_waiting_input');
   const summary = msg && msg._activitySummary && typeof msg._activitySummary === 'object'
     ? msg._activitySummary
     : null;
@@ -15715,7 +15717,8 @@ function _cancelPendingStreamRaf(msg) {
 // agent edit chats skip it by design).
 function _streamingSetFinal(msg, text, { archive = false } = {}) {
   _hideThinking(msg);
-  _streamingFinishActivity(msg, _activityTerminalText(msg, 'completed'), 'completed');
+  const terminalStatus = msg.dataset.terminalStatus || 'completed';
+  _streamingFinishActivity(msg, _activityTerminalText(msg, terminalStatus), terminalStatus);
   const finalEl = msg.querySelector('[data-role="final"]');
   if (!finalEl) return;
   _cancelPendingStreamRaf(msg);
@@ -16671,6 +16674,10 @@ function _handleStreamEvent(cid, msg, ev, { archive = false, actorIdentity = fal
       && window.chatStreamHasPanel(cid);
     if (!_csTL) _streamingAppendFinalDelta(msg, ev.text || '');
   } else if (ev.type === 'final') {
+    // Group messages are authoritative and carry actor/turn identity. The
+    // request-level final aggregates the last actor and must never overwrite
+    // the initial placeholder (which may already belong to another actor).
+    if (actorIdentity) return;
     _streamingSetFinal(msg, ev.text, { archive });
     // Attach input-form widget if the final event carries one. Main
     // already stripped the fenced block from `ev.text`, so the bubble
@@ -17211,6 +17218,7 @@ function _finalizeActorPlaceholder(ph, gm, cid, archive) {
   // Final markdown body: reuses the legacy helper which preserves the
   // .stream-process rail (collapsed if non-empty, hidden if empty) so
   // tool calls stay scannable after the reply lands.
+  ph.dataset.terminalStatus = gm.terminal_status || (gm.failure_kind ? 'failed' : 'completed');
   const text = String(gm.text || '');
   const failedAssistant = _isFailedAssistantContent(text, gm);
   _streamingSetFinal(ph, text, { archive: archive && !failedAssistant });

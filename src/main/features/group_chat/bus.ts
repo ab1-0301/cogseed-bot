@@ -1615,6 +1615,7 @@ type InteractiveFollowupStarter = (input: {
   requestId: string;
   task: string;
   visibleContext?: string;
+  groupChatRunId?: string;
   attachments?: unknown[];
 }) => Promise<{ taskId: string; status: string }>;
 let _interactiveFollowupStarterForTest: InteractiveFollowupStarter | null = null;
@@ -2428,7 +2429,7 @@ export interface ProjectedAgentMessageInput {
   metrics?: unknown;
   failureKind?: GroupMessageFailureKind;
   failureCode?: string;
-  terminalStatus?: 'completed' | 'failed';
+  terminalStatus?: 'completed' | 'failed' | 'waiting_input';
 }
 
 export interface ProjectedUserTaskMessageInput {
@@ -2447,8 +2448,8 @@ async function recordProjectedMemberRunTerminal(
   const { recordRunActorTerminal } = await import('./run_store');
   const failed = input.terminalStatus === 'failed' || !!input.failureKind;
   await recordRunActorTerminal(input.uid, input.cid, input.runId, input.agentId, {
-    terminal: failed ? 'failed' : 'done',
-    ...(failed ? { reason: input.failureCode || 'runtime_failed' } : {}),
+    terminal: failed ? 'failed' : input.terminalStatus === 'waiting_input' ? 'blocked' : 'done',
+    ...(failed ? { reason: input.failureCode || 'runtime_failed' } : input.terminalStatus === 'waiting_input' ? { reason: 'waiting_user' } : {}),
     messages: message ? 1 : 0,
     artifacts: message?.produced || [],
   });
@@ -2587,6 +2588,7 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
     to: [USER_ID],
     text,
     turn_id: input.turnId,
+    ...(input.terminalStatus ? { terminal_status: input.terminalStatus } : {}),
     ...(input.runId ? { run_id: input.runId } : {}),
     // 终态投影本身就是该回合的结束消息：落库也带 turn_end，让重放路径
     // （history reload / 轮询 reconcile）与实时 emit 语义一致，渲染层据此
@@ -3280,18 +3282,23 @@ async function _enqueueBody(
   }
 
   let backendFollowupAgentId = '';
-  if (fromKind === 'user'
-    && floorRecipient
-    && !allowLegacyGroupChatFormalAgentExecutorForTest()
-    && !userHasExplicitMention
-    && !(params.forceTo?.length)
-    && !structuredUserRoute
-    && to.length === 1
-    && to[0] === floorRecipient
-    && !RESERVED_IDS.has(floorRecipient)) {
+  let backendFollowupTaskId = '';
+  // All user continuations of an admitted formal Agent use its owning Runtime,
+  // including composer-selected recipients, mentions and form submissions.
+  // First contact still passes the wake gate below.
+  if (fromKind === 'user' && !allowLegacyGroupChatFormalAgentExecutorForTest()
+    && to.length === 1 && !RESERVED_IDS.has(to[0])) {
+    const target = to[0];
     try {
-      const formalAgent = await agentsFeat.getAgentForChatDispatch(uid, floorRecipient);
-      if (formalAgent && isAgentEnabled(uid, floorRecipient)) backendFollowupAgentId = floorRecipient;
+      const formalAgent = await agentsFeat.getAgentForChatDispatch(uid, target);
+      const { readLatestCogSeedTaskForAgent } = await import('../cogseed_backend/task-store');
+      const prior = await readLatestCogSeedTaskForAgent(uid, cid, target);
+      const implicitFloor = target === floorRecipient && !userHasExplicitMention
+        && !params.forceTo?.length && !structuredUserRoute;
+      if (formalAgent && isAgentEnabled(uid, target) && (prior || implicitFloor)) {
+        backendFollowupAgentId = target;
+        backendFollowupTaskId = prior?.taskId || '';
+      }
     } catch (err) {
       log.warn(`interactive Backend follow-up target failed cid=${cid}: ${(err as Error).message}`);
     }
@@ -3784,6 +3791,13 @@ async function _enqueueBody(
   let backendFollowupHandled = false;
   if (backendFollowupAgentId) {
     backendFollowupHandled = true;
+    if (fromKind === 'user' && backendFollowupTaskId) {
+      const { restoreLegacyGlossaryConfirmation } = await import('../transcript-confirmation-recovery');
+      await restoreLegacyGlossaryConfirmation(uid, cid, backendFollowupAgentId, backendFollowupTaskId);
+      const { resolveGlossaryTextReply } = await import('../transcript-confirmation');
+      resolveGlossaryTextReply(uid, { cid, agentId: backendFollowupAgentId, taskId: backendFollowupTaskId,
+        text: String(msg.text || '').trim() });
+    }
     const priorSlice = (await readSlice(uid, cid, backendFollowupAgentId))
       .filter((row) => row.id !== msg.id && !row.deleted_at && !row.dispatch)
       .slice(-12);
@@ -3804,6 +3818,7 @@ async function _enqueueBody(
         agentId: input.agentId,
         requestId: input.requestId,
         task: input.task,
+        ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}),
         ...(input.visibleContext ? { visibleContext: input.visibleContext } : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       });
@@ -3814,6 +3829,7 @@ async function _enqueueBody(
         conversationId: cid,
         agentId: backendFollowupAgentId,
         requestId: `req-followup-${msg.id}`,
+        ...(params.runId ? { groupChatRunId: params.runId } : {}),
         task: String(msg.model_text || msg.text || '').trim(),
         ...(visibleContext ? { visibleContext } : {}),
         ...(attachments.length ? { attachments } : {}),
@@ -7408,12 +7424,13 @@ async function runActorTurnBody(
         `context_patch parse warnings cid=${cid} actor=${actor.id}: ${extracted.errors.join("; ")}`,
       );
     }
+    workingText = extracted.cleanText;
     if (extracted.patches.length) {
       // Strip the patch blocks from the surfaced text regardless of whether
       // the workflow context is present — a `<context-patch>` is machine
       // metadata, never user-facing. Applying it to shared context is a
       // bonus; leaving it in the reply text is a leak (users see raw JSON).
-      workingText = extracted.cleanText || workingText;
+      workingText = extracted.cleanText;
       try {
         const activeContext = await applyActiveContextPatches(
           uid,

@@ -1,4 +1,6 @@
 {
+  "chat.stream_waiting_input": "Awaiting confirmation",
+  "transcript.glossary.confirm.failed": "Confirmation failed. Please retry.",
   "account.benefit_available": "Available",
   "account.benefit_cloud_storage": "Cloud sync",
   "account.benefit_credit_reset": "Resets: ",
@@ -9501,8 +9503,8 @@
   "connectors.popup.feishu.examples.summary": "Read the Feishu document I specify and summarize key conclusions and action items.",
   "connectors.popup.feishu.examples.task": "Show my Feishu calendar for tomorrow.",
   "connectors.popup.survey.note": "Access is limited to the team selected during authorization and the tools exposed by the provider.",
-  "transcript.glossary.confirm.title": "{count} possibly mis-heard term(s) need your confirmation",
-  "transcript.glossary.confirm.hint": "These are short or common words that may well be correct in context, so they are never changed automatically. Tick the ones to replace.",
+  "transcript.glossary.confirm.title": "{count} transcript correction suggestions need your confirmation",
+  "transcript.glossary.confirm.hint": "Use the context to select replacements. Unchecked items keep the original text. You can also choose to change none.",
   "transcript.glossary.confirm.apply": "Apply ticked",
   "transcript.glossary.confirm.none": "Change none",
   "transcript.glossary.confirm.applied": "Confirmed {count} — continuing…",
@@ -9514,5 +9516,8 @@
   "transcript.glossary.confirm.delete": "Delete \"{wrong}\"",
   "transcript.glossary.risk.high": "needs confirmation",
   "transcript.glossary.risk.medium": "medium risk",
-  "transcript.glossary.risk.low": "low risk"
+  "transcript.glossary.risk.low": "low risk",
+  "chat.run_summary.reason.transcript_correction_incomplete": "Transcript correction incomplete",
+  "chat.run_summary.reason.transcript_confirmation_required": "Transcript correction awaiting confirmation",
+  "chat.run_summary.reason.transcript_scope_mismatch": "Correction task session mismatch"
 }

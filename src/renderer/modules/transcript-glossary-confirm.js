@@ -61,6 +61,23 @@
 
   function handleConfirmRequest(payload) {
     if (!payload || typeof payload.confirm_id !== 'string') return;
+    if (payload.status === 'resolved') {
+      for (const batch of batches.values()) {
+        if (!batch.ids.has(payload.confirm_id) || batch.submitting) continue;
+        const entry = batch.entries.find(item => item.confirm_id === payload.confirm_id);
+        entry.resolved = Array.isArray(payload.accepted) ? payload.accepted : [];
+        if (!batch.entries.every(item => Array.isArray(item.resolved))) continue;
+        const picked = batch.entries.flatMap(item => item.resolved);
+        for (const box of batch.listEl.querySelectorAll('input[type="checkbox"]')) {
+          box.checked = picked.includes(box.getAttribute('data-entry-ref'));
+          box.disabled = true;
+        }
+        batch.okBtn.disabled = true;
+        batch.noneBtn.disabled = true;
+        finishBatch(batch, picked, true);
+      }
+      return;
+    }
     mountCard(payload);
   }
 
@@ -88,8 +105,8 @@
   function mountCard(payload) {
     const container = findActiveChatContainer();
     if (!container) {
-      // 没有宿主容器：立刻按"什么都没勾"回执，避免工具侧一直等。
-      respond(payload.confirm_id, [], false);
+      // No visible surface is not a human decision. Keep the token pending;
+      // the host's visible-ack timeout triggers the textual candidate fallback.
       return;
     }
     const key = batchKey(container, payload);
@@ -199,19 +216,19 @@
     const items = batch.entries.flatMap((e) => e.items);
     batch.titleEl.textContent = tOr(
       'transcript.glossary.confirm.title',
-      '转写里有 {count} 处同音词需要你确认',
+      '有 {count} 项转写纠错建议需要你确认',
       { count: items.length },
     );
     batch.hintEl.textContent = tOr(
       'transcript.glossary.confirm.hint',
-      '这些是两字或常见词，同一个词在不同语境里可能本来就对，所以不自动改。勾选后才会替换。',
+      '请结合上下文选择需要替换的内容。未勾选的内容保留原文；也可以选择都不用改。',
     );
 
     // 整列表一次 innerHTML 拼装：勾选框走共享 uiCheckbox（字符串）。
     // 不为每行建 DOM 节点，也不手写原生输入控件 —— 两者都被闸门禁止。
     const rows = items.map((item, index) => {
       // 高风险项默认**不勾**：默认勾选等于替用户做了决定。
-      const checked = item.riskLevel !== 'high' && Number(item.ignoredCount || 0) === 0;
+      const checked = item.fromModel !== true && item.riskLevel !== 'high' && Number(item.ignoredCount || 0) === 0;
       const boxId = 'glossary-confirm-' + batch.key.replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + index;
 
       const changeText = item.action === 'delete'
@@ -290,9 +307,8 @@
   }
 
   async function settleBatch(batch, mode) {
-    if (batch.settled) return;
-    batch.settled = true;
-    batches.delete(batch.key);
+    if (batch.settled || batch.submitting) return;
+    batch.submitting = true;
     if (batch.fallbackTimer) {
       clearTimeout(batch.fallbackTimer);
       batch.fallbackTimer = null;
@@ -314,11 +330,30 @@
     const boxCount = batch.listEl.querySelectorAll('input[type="checkbox"]').length;
     const acceptAll = mode === 'apply' && picked.length > 0 && picked.length === boxCount;
 
-    for (const entry of batch.entries) {
-      await respond(entry.confirm_id, picked, acceptAll);
+    let resumed = true;
+    try {
+      for (const entry of batch.entries) {
+        const result = await respond(entry.confirm_id, picked, acceptAll);
+        if (!result || result.ok !== true) throw new Error('confirmation rejected');
+        resumed = resumed && result.resumed === true;
+      }
+    } catch (err) {
+      batch.submitting = false;
+      batch.noneBtn.disabled = false;
+      batch.okBtn.disabled = checkedRefs(batch).length === 0;
+      batch.resultEl.textContent = tOr('transcript.glossary.confirm.failed', '确认未提交成功，请重试。');
+      batch.resultEl.hidden = false;
+      return;
     }
+    finishBatch(batch, picked, resumed);
+  }
 
-    batch.card.classList.add(mode === 'apply' ? 'is-confirmed' : 'is-dismissed');
+  function finishBatch(batch, picked, resumed) {
+    if (batch.fallbackTimer) clearTimeout(batch.fallbackTimer);
+    batch.submitting = false;
+    batch.settled = true;
+    batches.delete(batch.key);
+    batch.card.classList.add(picked.length ? 'is-confirmed' : 'is-dismissed');
     batch.resultEl.textContent = picked.length
       ? tOr(
         'transcript.glossary.confirm.applied',
@@ -328,13 +363,9 @@
       : tOr('transcript.glossary.confirm.none_applied', '已选择都不修改，正在继续…');
     batch.resultEl.hidden = false;
 
-    // 与 delete-file-confirm 同理：光翻令牌状态唤不醒 LLM（工具上一轮已结束），
-    // 必须补一条用户消息，agent 才会带着 token 再调一次 apply。
-    const fired = autoTriggerContinue(
-      picked.length
-        ? tOr('transcript.glossary.confirm.user_continue', '已确认，继续。')
-        : tOr('transcript.glossary.confirm.user_continue_none', '这些都不用改，继续。'),
-    );
+    // Main resumes the card's owning actor. Never type into whichever
+    // composer happens to be mounted or enqueue a second generic follow-up.
+    const fired = resumed;
     if (!fired) {
       batch.resultEl.textContent += ' — '
         + tOr('transcript.glossary.confirm.send_hint', '请发送一条消息让智能体继续。');
@@ -344,7 +375,7 @@
   async function respond(confirmId, accepted, acceptAll) {
     if (!window.cogseed || typeof window.cogseed.invoke !== 'function') return;
     try {
-      await window.cogseed.invoke('transcript_glossary.confirm', {
+      return await window.cogseed.invoke('transcript_glossary.confirm', {
         confirm_id: confirmId,
         accepted,
         accept_all: !!acceptAll,
@@ -365,58 +396,6 @@
         });
     } catch (err) {
       if (log) log.warn('visible ack failed: ' + ((err && err.message) || String(err)));
-    }
-  }
-
-  /** 复用 delete-file-confirm 的续跑手法：填进输入框并触发发送。 */
-  function autoTriggerContinue(text) {
-    try {
-      // 三个宿主面各有自己的输入框与发送键（主对话 / 会话内 agent / skill 编辑），
-      // 必须发回**卡片所在那个面**，否则用户切到别的 tab 时消息会发错地方。
-      const surfaces = [
-        { input: 'chat-input', send: 'chat-send-btn' },
-        { input: 'agents-chat-input', send: 'agents-chat-send-btn' },
-        { input: 'skills-chat-input', send: 'skills-chat-send-btn' },
-      ];
-      for (const surface of surfaces) {
-        const input = document.getElementById(surface.input);
-        if (!input) continue;
-        const btn = document.getElementById(surface.send);
-        if (!btn) continue;
-        input.value = text;
-        try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
-        if (btn.disabled || btn.classList.contains('streaming') || btn.classList.contains('aborting')) {
-          // 流式进行中：发送键此时是"停止"，点它会中断回复。
-          // 改用 Enter —— 各面板的队列感知处理器会把这句续跑排到当前回复之后。
-          const queued = dispatchEnter(input);
-          if (!queued) {
-            input.value = '';
-            try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
-          }
-          return queued;
-        }
-        btn.click();
-        return true;
-      }
-      return false;
-    } catch (err) {
-      if (log) log.warn('auto continue failed: ' + ((err && err.message) || String(err)));
-      return false;
-    }
-  }
-
-  function dispatchEnter(inputEl) {
-    try {
-      const ev = new KeyboardEvent('keydown', {
-        key: 'Enter',
-        code: 'Enter',
-        bubbles: true,
-        cancelable: true,
-      });
-      inputEl.dispatchEvent(ev);
-      return !(inputEl.value && inputEl.value.trim());
-    } catch (_) {
-      return false;
     }
   }
 

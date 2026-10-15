@@ -1,4 +1,5 @@
 {
+  "transcript.confirm_continue": "已确认本次转写纠错选择，请从该步骤继续。",
   "custom_providers.model_output_limit": "{model} 的最大输出不能超过 {limit} tokens。",
   "agent.cli.project_dir.label": "项目目录",
   "agent.default_name": "未命名智能体",
@@ -227,6 +228,8 @@
   "expense_agent.submit.detail": "案例：{case}\\n材料指纹：{hash}\\n\\n此操作会在飞书创建审批请求，不代表付款已获批准；指定的人工审批人仍需在飞书中审核。",
   "expense_agent.submit.unavailable": "无法显示提交确认，本次未提交。",
   "expense_agent.submit.cancelled": "已取消提交，未向飞书发送数据。",
+  "cogseed.transcript_correction_incomplete": "转写纠错尚未完成，已停止后续纪要生成。请处理纠错失败原因后再继续。",
+  "cogseed.transcript_confirmation_required": "转写纠错仍有待确认项，已停止后续纪要生成。请先确认纠错内容后再继续。",
   "cogseed.runtime_failed": "智能体未能完成本次回复。请重试。",
   "messaging.wake_card.noop_title": "操作未生效",
   "messaging.wake_card.noop_detail": "该唤醒请求已不在待审批状态（可能已获批准并开始执行），本次点击没有改变任何状态。",
@@ -342,5 +345,6 @@
   "connectors.tencent.approval.meeting_type": "会议类型（0 普通，1 周期会议）",
   "connectors.tencent.approval.scope": "仅执行以上变更；未列出的字段保持不变。",
   "connectors.tencent.approval.cancel_scope": "取消上述会议；类型为 1 且未指定子会议时将取消整个周期会议。",
-  "chat.actor_report_ready": "@{name} 已完成，请汇总汇报。"
+  "chat.actor_report_ready": "@{name} 已完成，请汇总汇报。",
+  "cogseed.transcript_scope_mismatch": "转写纠错未启动：执行会话与任务记录不匹配，已停止生成纪要。请更新运行环境后重试。"
 }

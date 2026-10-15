@@ -127,7 +127,36 @@
     document.body.classList.toggle('shell-sidebar-hidden', collapsed && !noSidebar);
   }
 
+  // Hover flyout: while collapsed, hovering the active rail entry shows the
+  // sidebar as an overlay; it closes shortly after the pointer leaves both.
+  const PEEK_CLOSE_DELAY = 250;
+  let peekTimer = 0;
+
+  function setPeek(on) {
+    if (peekTimer) { clearTimeout(peekTimer); peekTimer = 0; }
+    document.body.classList.toggle('sidebar-peek', on);
+  }
+
+  function initPeek() {
+    document.addEventListener('mouseover', (event) => {
+      const body = document.body;
+      if (!body.classList.contains('sidebar-collapsed') || body.classList.contains('shell-no-sidebar')) return;
+      const t = event.target;
+      if (!t || typeof t.closest !== 'function') return;
+      const overTrigger = !!t.closest('.app-rail-btn.is-active[data-rail-module]');
+      const overSidebar = !!t.closest('.sidebar');
+      if (overTrigger || (overSidebar && body.classList.contains('sidebar-peek'))) {
+        if (peekTimer) { clearTimeout(peekTimer); peekTimer = 0; }
+        body.classList.add('sidebar-peek');
+      } else if (body.classList.contains('sidebar-peek') && !peekTimer) {
+        peekTimer = setTimeout(() => setPeek(false), PEEK_CLOSE_DELAY);
+      }
+    });
+    document.documentElement.addEventListener('mouseleave', () => setPeek(false));
+  }
+
   function applyCollapsed(collapsed) {
+    setPeek(false);
     document.body.classList.toggle('sidebar-collapsed', collapsed);
     syncCollapseButton(collapsed);
     try { localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0'); } catch (_) {}
@@ -177,8 +206,10 @@
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init, { once: true });
     document.addEventListener('DOMContentLoaded', initCollapse, { once: true });
+    document.addEventListener('DOMContentLoaded', initPeek, { once: true });
   } else {
     init();
     initCollapse();
+    initPeek();
   }
 })();

@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -98,6 +99,16 @@ export async function runRuntimeBashTool(
   }
 
   const execute = async (): Promise<RuntimeToolResult> => {
+    // Conversation workspaces are lazy. Only materialize an explicitly
+    // writable cwd, after command approval and the normal path checks.
+    if (!fs.existsSync(cwd) && ctx.toolPolicy.fileWrite === 'explicit_writable_roots') {
+      try {
+        normalizeRuntimePath(cwd, ctx.writableRoots);
+        fs.mkdirSync(cwd, { recursive: true });
+      } catch (error) {
+        return formatError('E_RUNTIME_PATH_DENIED', (error as Error).message);
+      }
+    }
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       COGSEED_NODE: process.execPath,

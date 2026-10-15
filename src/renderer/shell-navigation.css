@@ -314,7 +314,7 @@ body.shell-no-sidebar .ui-page-header__shell .shell-header-expand {
   -webkit-app-region: no-drag;
 }
 
-body.sidebar-collapsed .sidebar {
+body.sidebar-collapsed:not(.sidebar-peek) .sidebar {
   position: absolute;
   inset: 0 auto 0 var(--layout-rail-width);
   width: 0 !important;
@@ -326,7 +326,52 @@ body.sidebar-collapsed .sidebar {
   box-shadow: none;
 }
 
-body.sidebar-collapsed .sidebar::after,
-body.sidebar-collapsed .sidebar > * {
+body.sidebar-collapsed:not(.sidebar-peek) .sidebar::after,
+body.sidebar-collapsed:not(.sidebar-peek) .sidebar > * {
   display: none;
+}
+
+/* Collapsed + hovering the active rail entry: the sidebar floats over the
+ * page as an inset rounded card instead of reflowing it
+ * (sidebar-resize.js toggles .sidebar-peek). */
+body.sidebar-collapsed.sidebar-peek .sidebar {
+  position: absolute;
+  inset: calc(var(--layout-titlebar-height) + var(--space-1)) auto var(--space-3) calc(var(--layout-rail-width) + var(--space-2));
+  z-index: 50;
+  overflow: hidden;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  box-shadow: 0 12px 40px rgba(20, 40, 30, 0.16), 0 2px 8px rgba(20, 40, 30, 0.06);
+  animation: sidebar-peek-in 0.16s ease-out;
+}
+
+/* Invisible bridge over the gap to the rail so the pointer can cross it. */
+body.sidebar-collapsed.sidebar-peek .sidebar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--space-3));
+  width: var(--space-3);
+}
+
+body.sidebar-collapsed.sidebar-peek .sidebar::after,
+body.sidebar-collapsed.sidebar-peek .sidebar-titlebar::after,
+body.sidebar-collapsed.sidebar-peek .sidebar-resize-handle {
+  display: none;
+}
+
+/* The collapse/search row stays on the page header while collapsed. */
+body.sidebar-collapsed.sidebar-peek .sidebar-titlebar {
+  display: none;
+}
+
+@keyframes sidebar-peek-in {
+  from { opacity: 0; transform: translateX(-6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.sidebar-collapsed.sidebar-peek .sidebar { animation: none; }
 }

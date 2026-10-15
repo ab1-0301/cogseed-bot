@@ -272,6 +272,7 @@ describe('CogSeed IPC service', () => {
       retryTask: vi.fn(async () => ({ taskId: 'cogseed-task-retry', status: 'created' })),
       readEvents: vi.fn(async () => []),
       worktreeManager,
+      resolveConversationWorkspace: vi.fn(async () => "/safe/conversation-workspace"),
     });
 
     await expect(service.start('ipc-user', { requestId: 'req-ipc', task: 'Do work.', allowFallback: true })).rejects.toThrow(/fallback/i);
@@ -282,7 +283,7 @@ describe('CogSeed IPC service', () => {
     await expect(service.start('ipc-user', { requestId: 'req-path', task: 'Unsafe work.', workingDir: '/private/path' })).rejects.toThrow(/worktreeName/);
     await expect(service.cancel('ipc-user', 'cogseed-task-ipc')).resolves.toMatchObject({ status: 'cancelled' });
     expect(controller.startCogSeedTask).toHaveBeenNthCalledWith(1, 'ipc-user', {
-      requestId: 'req-ipc', task: 'Do work.',
+      requestId: 'req-ipc', task: 'Do work.', workingDir: '/safe/conversation-workspace',
       conversationId: cogSeedRunCenterConversationId('req-ipc'),
     });
     expect(controller.startCogSeedTask).toHaveBeenNthCalledWith(2, 'ipc-user', {

@@ -6743,14 +6743,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // `transcript_glossary.confirmation_required`），用户在卡片上勾选后回到这里。
   // 这里只落"用户勾了哪些 entryRef"，不碰正文——正文与应用的唯一入口仍是那个工具，
   // 所以渲染层无法绕过 `pendingTotal` 那道闸（见 glossary-confirm.ts 的不变量）。
-  'transcript_glossary.confirm': async ({
-    confirm_id,
-    accepted,
-    accept_all,
-  }: { confirm_id: string; accepted?: string[]; accept_all?: boolean }) => {
-    const list = Array.isArray(accepted) ? accepted.map((v) => String(v || '')) : [];
-    const ok = resolveGlossaryConfirmation(String(confirm_id || ''), list, accept_all === true);
-    return { ok };
+  'transcript_glossary.confirm': async ({ confirm_id, accepted, accept_all }: {
+    confirm_id: string; accepted?: string[]; accept_all?: boolean;
+  }, ctx) => {
+    const { submitGlossaryConfirmation } = await import('../features/transcript-confirmation');
+    return submitGlossaryConfirmation(ctx.userId, String(confirm_id || ''),
+      Array.isArray(accepted) ? accepted.map(String) : [], accept_all === true);
   },
 
   // 渲染层回执：卡片**确实挂载到可见容器**后才允许调用。工具会短暂等待这个回执，

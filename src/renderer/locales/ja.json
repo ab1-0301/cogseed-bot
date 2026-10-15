@@ -1,4 +1,6 @@
 {
+  "chat.stream_waiting_input": "確認待ち",
+  "transcript.glossary.confirm.failed": "確認の送信に失敗しました。再試行してください。",
   "account.benefit_available": "利用可能",
   "account.benefit_cloud_storage": "クラウド同期",
   "account.benefit_credit_reset": "リセット：",
@@ -7019,8 +7021,8 @@
   "connectors.runtime.integrity_failed": "検証に失敗し、インストールを停止しました。再試行してください。",
   "connectors.runtime.cancelled": "キャンセルしました。再試行できます。",
   "connectors.runtime.platform_unavailable": "この環境ではコンポーネントの自動準備に対応していません。",
-  "transcript.glossary.confirm.title": "文字起こしに{count}件の同音語候補があり、確認が必要です",
-  "transcript.glossary.confirm.hint": "短い語・一般的な語は文脈によっては正しい場合があるため、自動では変更しません。置換するものを選択してください。",
+  "transcript.glossary.confirm.title": "文字起こしの修正案 {count} 件を確認してください",
+  "transcript.glossary.confirm.hint": "文脈を見て置換する項目を選択してください。未選択の項目は原文を保持します。すべて変更しないことも選べます。",
   "transcript.glossary.confirm.apply": "選択したものを適用",
   "transcript.glossary.confirm.none": "すべて変更しない",
   "transcript.glossary.confirm.applied": "{count}件を確認しました。続行します…",
@@ -7032,5 +7034,8 @@
   "transcript.glossary.confirm.delete": "「{wrong}」を削除",
   "transcript.glossary.risk.high": "要確認",
   "transcript.glossary.risk.medium": "中リスク",
-  "transcript.glossary.risk.low": "低リスク"
+  "transcript.glossary.risk.low": "低リスク",
+  "chat.run_summary.reason.transcript_correction_incomplete": "文字起こしの修正が未完了",
+  "chat.run_summary.reason.transcript_confirmation_required": "文字起こしの修正は確認待ち",
+  "chat.run_summary.reason.transcript_scope_mismatch": "修正タスクのセッション不一致"
 }

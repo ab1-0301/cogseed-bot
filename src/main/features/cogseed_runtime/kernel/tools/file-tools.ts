@@ -1,3 +1,4 @@
+import type { TranscriptCorrectionEvidence } from '../../../transcript-tool-contract';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -11,6 +12,7 @@ import type { RuntimeSkillVersionPin } from '../../protocol';
 import type { RuntimeActionApprovalClient } from './action-approval';
 
 export interface RuntimeToolResult {
+  correction?: TranscriptCorrectionEvidence;
   content: string;
   isError?: boolean;
   persistedOutput?: {

@@ -14,6 +14,22 @@ import { grantAutoActionApproval, recordActionApprovalExecution, requestActionAp
 import { shouldAutoApproveRuntimeAction } from './runtime-tool-policy';
 import { isTencentMeetingRead, isTencentMeetingWrite } from '../connectors/tencent-meeting-approval';
 
+/** The meeting connector includes a normalized transcript and a duplicate raw
+ * provider response. Keep all normalized source/pagination fields before the
+ * shared cap; otherwise raw word/avatar metadata pushes out transcript text
+ * and forces repeated partial fetches. Unknown/error shapes are unchanged. */
+function meetingResultText(result: unknown, toolName: string): string {
+  const text = stringifyMcpResult(result);
+  if (!['get_transcript', 'get_transcript_paragraphs'].includes(toolName)) return text;
+  try {
+    const value = JSON.parse(text);
+    if (!value || typeof value.record_file_id !== 'string' || !Array.isArray(value.paragraphs)
+      || typeof value.text !== 'string' || value.paragraphs.some((row: unknown) => !row || typeof row !== 'object' || typeof (row as { text?: unknown }).text !== 'string')) return text;
+    const { raw: _raw, ...transcript } = value;
+    return JSON.stringify(transcript);
+  } catch { return text; }
+}
+
 export async function runDesktopConnectorTool(userId: string, name: string, input: Record<string, unknown>,
   request: RuntimeRunRequest, signal?: AbortSignal | null): Promise<CogSeedHostToolResult> {
   if (request.user_id !== userId || request.tool_policy?.connectors !== 'enabled') {
@@ -52,7 +68,7 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
       return callWithConnectorApproval(userId, id, toolName, args, request, signal, execute);
     }
     const result = await execute();
-    return { content: stringifyMcpResult(result), ...((result as { isError?: boolean })?.isError ? { isError: true } : {}) };
+    return { content: meetingResultText(result, toolName), ...((result as { isError?: boolean })?.isError ? { isError: true } : {}) };
   }
   if (request.agent_id) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
   return callWithConnectorApproval(userId, id, toolName, args, request, signal, () =>

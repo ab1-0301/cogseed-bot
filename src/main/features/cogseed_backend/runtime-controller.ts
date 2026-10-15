@@ -86,6 +86,7 @@ export interface StartCogSeedTaskInput {
 
 export interface ResumeCogSeedTaskInput {
   requestId: string;
+  groupChatRunId?: string;
   continuation: string;
   profileId?: string;
   context?: unknown[];
@@ -117,6 +118,7 @@ export interface CogSeedRuntimeController {
   reconcileConversationResultDeliveries(userId: string, conversationId: string): Promise<void>;
   recoverOrphanedTasks(userId: string): Promise<CogSeedRecoveryReport>;
   scanRuntimeHealth(userId: string): Promise<CogSeedRuntimeHealthScanReport>;
+  waitForTaskTurn(userId: string, taskId: string): Promise<void>;
   runtimeStatus(): Promise<CogSeedRuntimeStatus>;
   restartRuntime(): Promise<{ restarted: true }>;
   shutdown(): Promise<void>;
@@ -333,7 +335,7 @@ async function projectTaskEventBestEffort(
       ...(task.executionId ? { executionId: task.executionId } : {}),
       ...(task.groupChatRunId ? { groupChatRunId: task.groupChatRunId } : {}),
       sessionId: task.sessionId,
-      event,
+      event: { ...event, payload: { ...event.payload, ...(task.lastResumeRequestId ? { continuationRequestId: task.lastResumeRequestId } : {}) } },
     });
     if (result === 'dropped') return 'failed';
     return 'projected';
@@ -459,13 +461,26 @@ async function mapRuntimeEvent(
     ));
   }
   if (event.type === 'result' && event.status === 'completed') {
+    const { extractActorResultFromFinal, extractPlanInteractionFromFinal } = await import('../group_chat/router');
+    const actorResult = extractActorResultFromFinal(String(event.text || ''));
+    const interaction = extractPlanInteractionFromFinal(actorResult.cleanText);
+    event = { ...event, text: interaction.cleanText };
+    if (actorResult.status === 'waiting_input' || interaction.status === 'open') {
+      const waiting = await transitionCogSeedTask(userId, task.taskId, 'waiting_user', {});
+      await projectTaskEventBestEffort(userId, waiting, {
+        eventId: `cogseed-event-waiting-${task.taskId}${task.lastResumeRequestId ? '-' + task.lastResumeRequestId : ''}`,
+        type: 'task.waiting_user', payload: { text: interaction.cleanText },
+      }, projectTaskEvent);
+      return waiting;
+    }
+
     // 透传 adapter 终态信封携带的用量/模型自报（metadata.metrics）——
     // exec 投影路径落库 metrics 与回读校验的数据源。
     const metricsMeta = event.metadata && typeof (event.metadata as { metrics?: unknown }).metrics === 'object'
       ? (event.metadata as { metrics?: unknown }).metrics
       : undefined;
     const terminalEvent: CogSeedTerminalProjectionEvent = {
-      eventId: `cogseed-event-terminal-${task.taskId}`,
+      eventId: `cogseed-event-terminal-${task.taskId}${task.lastResumeRequestId ? '-' + task.lastResumeRequestId : ''}`,
       type: 'task.completed',
       payload: { text: String(event.text || ''), ...(metricsMeta ? { metrics: metricsMeta } : {}) },
     };
@@ -492,7 +507,7 @@ async function mapRuntimeEvent(
     }
     const cancelled = await transitionCogSeedTask(userId, task.taskId, 'cancelled', {});
     await projectTaskEventBestEffort(userId, cancelled, {
-      eventId: `cogseed-event-terminal-${task.taskId}`,
+      eventId: `cogseed-event-terminal-${task.taskId}${task.lastResumeRequestId ? '-' + task.lastResumeRequestId : ''}`,
       type: 'task.cancelled',
       payload: {},
     }, projectTaskEvent);
@@ -505,11 +520,24 @@ async function mapRuntimeEvent(
     // into the generic retry notice and the root cause is unrecoverable
     // from the conversation history alone.
     const failureDetail = String(event.error || '').trim();
+    if (failureCode === 'transcript_confirmation_required') {
+      const waiting = await transitionCogSeedTask(userId, task.taskId, 'waiting_user', { errorCode: failureCode });
+      await projectTaskEventBestEffort(userId, waiting, {
+        eventId: `cogseed-event-waiting-${task.taskId}${task.lastResumeRequestId ? '-' + task.lastResumeRequestId : ''}`,
+        type: 'task.waiting_user',
+        payload: { code: failureCode, error: failureDetail.slice(0, 6000),
+          // The Agent's own ask about the undecided items, when it wrote one.
+          ...(typeof event.metadata?.reply === 'string' && event.metadata.reply.trim()
+            ? { reply: event.metadata.reply.trim().slice(0, 4000) } : {}) },
+      }, projectTaskEvent);
+      return waiting;
+    }
+
     const terminalEvent: CogSeedTerminalProjectionEvent = {
-      eventId: `cogseed-event-terminal-${task.taskId}`,
+      eventId: `cogseed-event-terminal-${task.taskId}${task.lastResumeRequestId ? '-' + task.lastResumeRequestId : ''}`,
       type: 'task.failed',
       payload: {
-        ...(failureDetail ? { error: failureDetail.slice(0, 2000) } : {}),
+        ...(failureDetail ? { error: failureDetail.slice(0, failureCode === 'transcript_confirmation_required' ? 6000 : 2000) } : {}),
         ...(failureCode ? { code: failureCode } : {}),
       },
     };
@@ -528,12 +556,15 @@ async function mapRuntimeEvent(
     const kernelEvent = event.metadata?.kernel_event;
     if (kernelEvent === 'tool_call') {
       const stored = await appendCogSeedTaskEventIfActive(userId, task.taskId, 'tool.started', {
+        ...(typeof event.metadata?.id === 'string' ? { id: event.metadata.id } : {}),
+        ...(event.metadata?.arguments && typeof event.metadata.arguments === 'object' ? { arguments: event.metadata.arguments } : {}),
         ...(typeof event.metadata?.name === 'string' ? { name: event.metadata.name } : {}),
       });
       if (stored) await projectTaskEventBestEffort(userId, task, stored, projectTaskEvent);
     } else if (kernelEvent === 'tool_result') {
       const toolError = typeof event.metadata?.error === 'string' ? event.metadata.error.trim() : '';
       const stored = await appendCogSeedTaskEventIfActive(userId, task.taskId, 'tool.finished', {
+        ...(typeof event.metadata?.id === 'string' ? { id: event.metadata.id } : {}),
         ...(typeof event.metadata?.name === 'string' ? { name: event.metadata.name } : {}),
         ...(typeof event.metadata?.isError === 'boolean' ? { isError: event.metadata.isError } : {}),
         ...(event.metadata?.isError === true && toolError ? { error: toolError.slice(0, 2000) } : {}),
@@ -611,7 +642,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     return withCogSeedLaunchRecoveryOperation(userId, candidate.taskId, async () => {
       if (launchClaims.has(candidate.taskId)) return false;
       const current = await readCogSeedTask(userId, candidate.taskId);
-      if (!current) return false;
+      if (!current || current.status === 'waiting_user') return false;
       const processHealth = await probeTaskProcess(userId, current);
       if (processHealth !== 'missing' && processHealth !== 'invalid') return false;
 
@@ -689,6 +720,10 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
             userId,
             asRuntimeInput({
               ...input,
+              // The persisted task owns the session for initial runs, retries
+              // and resumes. Omitting it makes normalization mint a different
+              // session, which correctly fails every scoped host-tool check.
+              runtimeSessionId: task.runtimeSessionId,
               // 工具策略由主进程从持久化会话（权限模式）+ 工作区推导，随请求下发；
               // worker/模型不得自述。推导不出来时不带字段，kernel 落回 deny-all。
               toolPolicy: await resolveRuntimeToolPolicyForRun(
@@ -709,11 +744,11 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
           controller.signal,
           () => activeRuns.get(task.taskId) === controller,
         );
-        if (terminal(current) || current.status === 'recoverable') break;
+        if (terminal(current) || current.status === 'recoverable' || current.status === 'waiting_user') break;
       }
       const latest = await readCogSeedTask(userId, task.taskId);
       if (activeRuns.get(task.taskId) === controller
-        && latest && !terminal(latest) && latest.status !== 'recoverable') {
+        && latest && !terminal(latest) && latest.status !== 'recoverable' && latest.status !== 'waiting_user') {
         const errorCode = controller.signal.aborted && controller.signal.reason === 'runtime_restart'
           ? 'runtime_restart'
           : 'runtime_stream_ended';
@@ -727,7 +762,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     } catch (error) {
       const latest = await readCogSeedTask(userId, task.taskId);
       if (activeRuns.get(task.taskId) === controller
-        && latest && !terminal(latest) && latest.status !== 'recoverable') {
+        && latest && !terminal(latest) && latest.status !== 'recoverable' && latest.status !== 'waiting_user') {
         const errorCode = controller.signal.aborted && controller.signal.reason === 'runtime_restart'
           ? 'runtime_restart'
           : error instanceof CogSeedTerminalResultRetentionError
@@ -768,7 +803,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
       } else if (!task.runtimeWorkerId) {
         task = await updateCogSeedTask(userId, task.taskId, (current) => ({ ...current, runtimeWorkerId }));
       }
-      if (task.status === 'created' || task.status === 'recoverable') {
+      if (task.status === 'created' || task.status === 'recoverable' || task.status === 'waiting_user') {
         task = await transitionCogSeedTask(userId, task.taskId, 'queued');
       }
       if (task.status !== 'queued') return { task };
@@ -780,7 +815,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     const { task, controller } = admission;
     if (controller) {
       await projectTaskEventBounded(userId, task, {
-        eventId: `cogseed-event-started-${task.taskId}`,
+        eventId: `cogseed-event-started-${task.taskId}${task.lastResumeRequestId ? '-' + task.lastResumeRequestId : ''}`,
         type: 'task.started',
         payload: {},
       }, projectTaskEvent);
@@ -1186,12 +1221,18 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
       );
     },
 
+    async waitForTaskTurn(userId, taskId) {
+      if (!await readCogSeedTask(userId, taskId)) throw new Error('CogSeed task not found');
+      await activeRunPromises.get(taskId);
+    },
+
     async resumeCogSeedTask(userId, taskId, input) {
       watchUser(userId);
       const continuation = input.continuation.trim();
       if (!continuation) throw new Error('CogSeed continuation is required');
       const requestFingerprint = cogSeedRequestFingerprint('resume', {
         taskId,
+        groupChatRunId: input.groupChatRunId,
         continuation,
         profileId: input.profileId,
         context: input.context,
@@ -1216,9 +1257,9 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
             && current.lastResumeRequestFingerprint !== requestFingerprint) {
             throw new Error('CogSeed request ID payload conflict');
           }
-          if (current.lastResumeRequestId === input.requestId && current.status !== 'recoverable') return current;
+          if (current.lastResumeRequestId === input.requestId && !['recoverable', 'waiting_user'].includes(current.status)) return current;
           if (current.status === 'completed' || current.status === 'cancelled') return current;
-          if (current.status !== 'recoverable') throw new Error('CogSeed task is not resumable');
+          if (!['recoverable', 'waiting_user'].includes(current.status)) throw new Error('CogSeed task is not resumable');
 
           // A live executor may have been externally marked recoverable while
           // it is still winding down. Never wait for that executor while
@@ -1233,7 +1274,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
             && settled.lastResumeRequestFingerprint !== requestFingerprint) {
             throw new Error('CogSeed request ID payload conflict');
           }
-          if (settled.lastResumeRequestId === input.requestId && settled.status !== 'recoverable') return settled;
+          if (settled.lastResumeRequestId === input.requestId && !['recoverable', 'waiting_user'].includes(settled.status)) return settled;
           if (settled.status === 'completed' || settled.status === 'cancelled') return settled;
           if (settled.executionId && await resultDeliveryStore.read(userId, settled.executionId)) {
             return recoverResultDelivery(userId, settled, true);
@@ -1246,22 +1287,22 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
               && latest.lastResumeRequestFingerprint !== requestFingerprint) {
               throw new Error('CogSeed request ID payload conflict');
             }
-            if (latest.lastResumeRequestId === input.requestId && latest.status !== 'recoverable') return latest;
+            if (latest.lastResumeRequestId === input.requestId && !['recoverable', 'waiting_user'].includes(latest.status)) return latest;
             if (latest.status === 'completed' || latest.status === 'cancelled') return latest;
-            if (latest.status !== 'recoverable') throw new Error('CogSeed task is not resumable');
+            if (!['recoverable', 'waiting_user'].includes(latest.status)) throw new Error('CogSeed task is not resumable');
             const replacement = (await listCogSeedTasks(userId)).find((candidate) => (
               candidate.retryOfTaskId === taskId && candidate.status !== 'cancelled'
             ));
             if (replacement) throw new Error('CogSeed task already has a replacement');
             const reserved = await updateCogSeedTask(userId, taskId, (task) => {
-              if (task.status !== 'recoverable') throw new Error('CogSeed task is not resumable');
+              if (!['recoverable', 'waiting_user'].includes(task.status)) throw new Error('CogSeed task is not resumable');
               if (task.lastResumeRequestId === input.requestId) {
                 if (task.lastResumeRequestFingerprint && task.lastResumeRequestFingerprint !== requestFingerprint) {
                   throw new Error('CogSeed request ID payload conflict');
                 }
                 return task;
               }
-              return { ...task, lastResumeRequestId: input.requestId, lastResumeRequestFingerprint: requestFingerprint };
+              return { ...task, ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}), lastResumeRequestId: input.requestId, lastResumeRequestFingerprint: requestFingerprint };
             });
             if (reserved.executionKind === 'group-chat') throw new Error('Group Chat tasks cannot run in CogSeed Runtime');
             const resumeInput: StartCogSeedTaskInput & { runtimeSessionId?: string } = {
@@ -1341,8 +1382,10 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
             const updated = await withCogSeedLaunchRecoveryOperation(userId, candidate.taskId, async () => {
               if (launchClaims.has(candidate.taskId) || activeRuns.has(candidate.taskId)) return null;
               const current = await readCogSeedTask(userId, candidate.taskId);
+              // A settled interaction intentionally has no worker. Preserve
+              // its confirmation state across application restarts.
               if (!current || (current.status !== 'created' && current.status !== 'queued'
-                && current.status !== 'running' && current.status !== 'waiting_user')) return null;
+                && current.status !== 'running')) return null;
               let recoverable: CogSeedTaskRecord;
               try {
                 recoverable = await markCogSeedTaskRecoverable(userId, current.taskId, 'worker_restart');

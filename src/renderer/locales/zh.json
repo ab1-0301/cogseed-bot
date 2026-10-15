@@ -1,4 +1,6 @@
 {
+  "chat.stream_waiting_input": "等待确认",
+  "transcript.glossary.confirm.failed": "确认未提交成功，请重试。",
   "account.benefit_available": "可用",
   "account.benefit_cloud_storage": "云端同步",
   "account.benefit_credit_reset": "重置时间：",
@@ -9501,8 +9503,8 @@
   "connectors.popup.feishu.examples.summary": "读取我指定的飞书文档，总结关键结论和待办事项。",
   "connectors.popup.feishu.examples.task": "查看我明天在飞书中的日程安排。",
   "connectors.popup.survey.note": "可访问内容以授权时所选团队和服务端开放的工具为准。",
-  "transcript.glossary.confirm.title": "转写里有 {count} 处同音词需要你确认",
-  "transcript.glossary.confirm.hint": "这些是两字或常见词，同一个词在不同语境里可能本来就对，所以不自动改。勾选后才会替换。",
+  "transcript.glossary.confirm.title": "有 {count} 项转写纠错建议需要你确认",
+  "transcript.glossary.confirm.hint": "请结合上下文选择需要替换的内容。未勾选的内容保留原文；也可以选择都不用改。",
   "transcript.glossary.confirm.apply": "应用勾选项",
   "transcript.glossary.confirm.none": "都不用改",
   "transcript.glossary.confirm.applied": "已确认 {count} 处，正在继续…",
@@ -9514,5 +9516,8 @@
   "transcript.glossary.confirm.delete": "删除「{wrong}」",
   "transcript.glossary.risk.high": "需确认",
   "transcript.glossary.risk.medium": "中风险",
-  "transcript.glossary.risk.low": "低风险"
+  "transcript.glossary.risk.low": "低风险",
+  "chat.run_summary.reason.transcript_correction_incomplete": "转写纠错未完成",
+  "chat.run_summary.reason.transcript_confirmation_required": "转写纠错待确认",
+  "chat.run_summary.reason.transcript_scope_mismatch": "纠错任务会话不匹配"
 }

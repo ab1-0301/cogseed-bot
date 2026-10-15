@@ -539,7 +539,7 @@ function _csEnsureFlow(cid, anchor, turnId, opts) {
  *  只有收到过 live 终态事件（turn.completed 等）的流才永久挡复活。 */
 function _csSetFlowState(flow, status, error, endedAtMs, opts) {
   if (!(opts && opts.replay)) flow.dataset.csTerminal = '1';
-  flow.classList.remove('running', 'done', 'failed', 'cancelled');
+  flow.classList.remove('running', 'done', 'failed', 'cancelled', 'waiting_input');
   flow.classList.add(status === 'completed' ? 'done' : status);
   _csStopTicker(flow);
   _csSetBadgeLive(flow, false);
@@ -551,7 +551,7 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
     const label = badge.querySelector('.cs-badge-label');
     if (label) {
       label.textContent = status === 'failed' ? `失败${error ? `：${error}` : ''}`
-        : status === 'cancelled' ? '已取消' : '已完成';
+        : status === 'cancelled' ? '已取消' : status === 'waiting_input' ? _csT('chat.stream_waiting_input', '等待确认') : '已完成';
     }
     // 工具数与状态拆开展示（交互设计 2026-09-08：「已完成 4个工具」混杂不清，
     // 拆为独立「N 次工具调用」段，无工具行时整段不显示）。
@@ -1055,7 +1055,7 @@ function _csFinalizePanelText(flow) {
       removeSegs = all;
     }
   }
-  if (handBack && anchor) {
+  if (handBack && anchor && anchor.dataset.finalized !== '1') {
     try {
       if (typeof _streamingAppendFinalDelta === 'function') {
         _streamingAppendFinalDelta(anchor, handBack);
@@ -1573,8 +1573,24 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
 
     const flow = _csCreateFlow(cid, turnKey, { noStatus: true, anchor: msgDiv });
     const body = flow.querySelector('.cs-flow-body');
+    let terminalStatus = msgDiv.dataset.failureCode ? 'failed' : 'completed';
+    // Older native sessions persisted visible chunks before the protocol
+    // filter existed. Join adjacent chunks before stripping control markers.
+    const replayItems = [];
     for (const item of items) {
+      const previous = replayItems[replayItems.length - 1];
+      if (item && item.type === 'progress' && previous && previous.type === 'progress') previous.text += item.text || '';
+      else replayItems.push(item && item.type === 'progress' ? { ...item } : item);
+    }
+    const lastProgress = replayItems.filter(item => item && item.type === 'progress').pop();
+    for (const item of replayItems) {
       const evt = item && (item.event || null);
+      // Native Runtime process records carry task terminal events, not the
+      // chat.turn.completed envelope used by the SDK replay path.
+      if (evt && evt.stream === 'task.failed') terminalStatus = 'failed';
+      if (evt && evt.stream === 'task.cancelled') terminalStatus = 'cancelled';
+      if (evt && evt.stream === 'task.waiting_user') terminalStatus = 'waiting_input';
+      if (evt && /^task\./.test(evt.stream || '')) continue;
       const data = evt && evt.stream === 'tool' ? (evt.data || {}) : null;
       if (data && typeof data === 'object') {
         // 工具到达 = 当前思考行结束（历史无计时数据，silent 只定稿不留空时长）。
@@ -1600,12 +1616,17 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
         continue;
       }
       // progress 纯文本与其余事件流（context/compaction/runtime…）→ 思考行。
-      const text = (item && typeof item.text === 'string' && item.text)
+      const rawText = (item && typeof item.text === 'string' && item.text)
         || (evt && evt.stream ? `[${evt.stream}] ${String((evt.data && evt.data.phase) || '')}`.trim() : '');
+      const text = rawText.replace(/<context-patch>[\s\S]*?(?:<\/context-patch>|$)/gi, '')
+        .replace(/<\/?(?:agent|commander)-result\b[^>]*(?:>|$)/gi, '').trim();
       if (!text) continue;
+      // Native content deltas also end in the final reply. Do not replay that
+      // same trailing text as a second answer inside the thinking row.
+      if (item === lastProgress && opts && typeof opts.finalText === 'string' && opts.finalText.includes(text)) continue;
       _csAppendReasoning(body, text);
     }
-    if (!body.children.length) { _csRemoveFlow(flow); return false; }
+    if (!body.children.length && !items.some(item => /^task\.(failed|cancelled|completed|waiting_user)$/.test(item?.event?.stream || ''))) { _csRemoveFlow(flow); return false; }
     // 思考行时长（交互设计 2026-09-08 PRD A1）：legacy progress 落盘无逐条
     // timing，但多数消息带权威 metrics 窗（msgDiv._msgMetrics.startedAt →
     // completedAt，由 appendChatMessage 在重放前挂载）。纯思考回合整段
@@ -1624,7 +1645,7 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
         }
       }
     }
-    _csSetFlowState(flow, 'completed');
+    _csSetFlowState(flow, terminalStatus);
     // 历史重建流同样挂在消息内部（消息头之后、正文容器之前），与
     // 实时路径同位。
     const bubble = msgDiv.querySelector('.chat-bubble, [data-role="final"]');

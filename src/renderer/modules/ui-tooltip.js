@@ -50,9 +50,17 @@
     bubble.style.top = `${Math.round(top)}px`;
   }
 
+  // The active rail entry opens the sidebar flyout on hover while the sidebar
+  // is collapsed; a tooltip beside it would only compete with the flyout.
+  function suppressed(el) {
+    const cls = document.body.classList;
+    return el.matches('.app-rail-btn.is-active')
+      && cls.contains('sidebar-collapsed') && !cls.contains('shell-no-sidebar');
+  }
+
   function show(el) {
     const text = textFor(el);
-    if (!text) { hide(); return; }
+    if (!text || suppressed(el)) { hide(); return; }
     anchor = el;
     const node = ensureBubble();
     node.textContent = text;

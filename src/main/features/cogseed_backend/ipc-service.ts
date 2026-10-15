@@ -1095,6 +1095,9 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
             );
           }
         }
+        if (!workingDir && preparedInput.conversationId) {
+          workingDir = await resolveConversationWorkspace(userId, preparedInput.conversationId);
+        }
         const input: StartCogSeedTaskInput = {
           ...preparedInput,
           ...(workingDir ? { workingDir } : {}),

@@ -1,4 +1,6 @@
 {
+  "chat.stream_waiting_input": "Aguardando confirmação",
+  "transcript.glossary.confirm.failed": "Falha ao confirmar. Tente novamente.",
   "account.benefit_available": "Disponível",
   "account.benefit_cloud_storage": "Sincronização na nuvem",
   "account.benefit_credit_reset": "Reinicializações: ",
@@ -7019,8 +7021,8 @@
   "connectors.runtime.integrity_failed": "A verificação falhou. A instalação foi interrompida; tente novamente.",
   "connectors.runtime.cancelled": "Cancelado. Você pode tentar instalar novamente.",
   "connectors.runtime.platform_unavailable": "A preparação automática não está disponível nesta plataforma.",
-  "transcript.glossary.confirm.title": "{count} termos possivelmente mal transcritos precisam da sua confirmação",
-  "transcript.glossary.confirm.hint": "São palavras curtas ou comuns que podem estar corretas no contexto, por isso nunca são alteradas automaticamente. Marque as que devem ser substituídas.",
+  "transcript.glossary.confirm.title": "{count} sugestões de correção da transcrição precisam de confirmação",
+  "transcript.glossary.confirm.hint": "Use o contexto para selecionar as substituições. Itens não marcados mantêm o texto original. Você também pode optar por não alterar nada.",
   "transcript.glossary.confirm.apply": "Aplicar marcadas",
   "transcript.glossary.confirm.none": "Não alterar nenhuma",
   "transcript.glossary.confirm.applied": "Confirmadas {count} — continuando…",
@@ -7032,5 +7034,8 @@
   "transcript.glossary.confirm.delete": "Excluir \"{wrong}\"",
   "transcript.glossary.risk.high": "requer confirmação",
   "transcript.glossary.risk.medium": "risco médio",
-  "transcript.glossary.risk.low": "risco baixo"
+  "transcript.glossary.risk.low": "risco baixo",
+  "chat.run_summary.reason.transcript_correction_incomplete": "Correção da transcrição incompleta",
+  "chat.run_summary.reason.transcript_confirmation_required": "Correção aguardando confirmação",
+  "chat.run_summary.reason.transcript_scope_mismatch": "Sessão da tarefa de correção incompatível"
 }

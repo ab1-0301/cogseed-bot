@@ -561,7 +561,9 @@ describe('group_chat facade › runtimeStatus orphan recovery', () => {
       conversationId: TEST_CID,
       agentId: 'agent-backend-a',
       executionKind: 'cogseed-native',
-      createdAt: nowIso,
+      createdAt: '2026-01-01T00:00:00Z',
+      executionStartedAt: nowIso,
+      lastResumeRequestId: 'req-resume',
       updatedAt: nowIso,
     };
     const taskFile = cogseedTaskFile(TEST_UID, taskId);
@@ -573,7 +575,7 @@ describe('group_chat facade › runtimeStatus orphan recovery', () => {
     expect(runtime.backend_active).toBe(true);
     expect(runtime.processing).toBe(true);
     expect(runtime.in_flight).toContain('agent-backend-a');
-    expect(runtime.active_turns.some((t) => t.turn_id === taskId && t.actor === 'agent-backend-a')).toBe(true);
+    expect(runtime.active_turns).toContainEqual(expect.objectContaining({ turn_id: 'cogseed-exec-runtime-status-req-resume', actor: 'agent-backend-a', started_at_ms: Date.parse(nowIso) }));
 
     // Once the task reaches a terminal status, the conversation is idle again.
     fs.writeFileSync(taskFile, JSON.stringify({ ...task, status: 'completed', terminalAt: nowIso }));
