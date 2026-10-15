@@ -237,6 +237,34 @@
         + '</span></label>';
     });
     batch.listEl.innerHTML = rows.join('');
+
+    /**
+     * 一个都没勾时**禁用主按钮**。
+     *
+     * 「应用勾选项」在 0 勾选下的语义是空的 —— "一个都不应用"本来就是旁边那个
+     * 「都不用改」。此前 0 勾选仍可点，且会被当成"全选"（见 settleBatch 的
+     * acceptAll），用户正是这样把 6 条全确认掉的。
+     * 两道防线：这里让它点不了，settleBatch 那边也不再误判。
+     */
+    syncApplyEnabled(batch);
+    batch.listEl.addEventListener('change', () => syncApplyEnabled(batch));
+  }
+
+  /** 按当前勾选情况开关「应用勾选项」：勾了才可点。 */
+  function syncApplyEnabled(batch) {
+    if (!batch || batch.settled || !batch.okBtn) return;
+    const boxes = batch.listEl.querySelectorAll('input[type="checkbox"]');
+    let checked = 0;
+    for (const box of boxes) if (box.checked) checked += 1;
+    const enabled = checked > 0;
+    batch.okBtn.disabled = !enabled;
+    // 可点性也告诉读屏软件，不只靠样式。方法存在性做防御：
+    // 测试装置里的假按钮只有 disabled，没有 DOM 方法。
+    if (enabled) {
+      if (typeof batch.okBtn.removeAttribute === 'function') batch.okBtn.removeAttribute('aria-disabled');
+    } else if (typeof batch.okBtn.setAttribute === 'function') {
+      batch.okBtn.setAttribute('aria-disabled', 'true');
+    }
   }
 
   /** 候选文本来自转写正文（用户内容），进 innerHTML 前必须转义。 */
@@ -273,7 +301,18 @@
     batch.noneBtn.disabled = true;
 
     const picked = mode === 'apply' ? checkedRefs(batch) : [];
-    const acceptAll = mode === 'apply' && picked.length === batch.listEl.querySelectorAll('input[type="checkbox"]').length;
+    /**
+     * `acceptAll` 只在**用户确实勾满了**时才成立。
+     *
+     * ⚠ 此前漏了 `picked.length > 0`：一个都没勾时 `0 === 0` 也为真，于是
+     * 「一个没勾 + 点『应用勾选项』」被当成"全选" ⇒ **把全部高风险项确认掉**。
+     * 真实事故（2026-10-15）：用户本意是"都不用改"，点到了蓝色的主按钮，
+     * 结果 6 条同音词全被确认并应用。
+     *
+     * 0 勾选根本不该走到这里 —— 卡片上的「都不用改」才是那个语义。见下方按钮禁用。
+     */
+    const boxCount = batch.listEl.querySelectorAll('input[type="checkbox"]').length;
+    const acceptAll = mode === 'apply' && picked.length > 0 && picked.length === boxCount;
 
     for (const entry of batch.entries) {
       await respond(entry.confirm_id, picked, acceptAll);

@@ -393,6 +393,49 @@ describe('可见性回执', () => {
 });
 
 describe('提交', () => {
+  /**
+   * ⚠ 真实事故回归（2026-10-15）。
+   *
+   * 用户本意是"都不用改"，但点到了蓝色的主按钮「应用勾选项」。
+   * 当时 acceptAll 的判据是 `picked.length === 全部checkbox数` ——
+   * **一个都没勾时 0 === 0 也为真**，于是被当成"全选"，
+   * 6 条高风险同音词（MeshSeed 的各种误读）**全部被确认并应用到正文**。
+   *
+   * 两道防线：
+   *   1. acceptAll 必须同时满足 picked.length > 0（本文件可测）；
+   *   2. 一个都没勾时主按钮禁用（靠 change 事件驱动，测试装置的 FakeElement
+   *      没有 dispatchEvent，无法在这里触发 —— 留作人工验证项）。
+   * 这里守住的是**第 1 道**，也就是真正造成事故的那道。
+   */
+  it('一个都没勾时点「应用勾选项」：不得当成全选', async () => {
+    const h = loadHarness();
+    h.start();
+    h.emit(payload());
+    const card = h.container.children[0];
+    // 先把所有勾去掉，模拟"用户什么都没勾"。
+    const boxes = Array.from(card.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+    for (const box of boxes) box.checked = false;
+    await (card.querySelector('[data-glossary-act="ok"]') as HTMLButtonElement).click();
+    const call = h.invokeCalls.find((c) => c.channel === 'transcript_glossary.confirm')!;
+    // 关键断言：一个都没勾 ⇒ 绝不是全选，也一条都不确认
+    expect(call.payload.accept_all, '0 勾选不得被当成全选').toBe(false);
+    expect(call.payload.accepted).toEqual([]);
+  });
+
+  it('部分勾选时 accept_all=false（只有勾满才算全选）', async () => {
+    const h = loadHarness();
+    h.start();
+    h.emit(payload());
+    const card = h.container.children[0];
+    const boxes = Array.from(card.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+    // 只勾一个，其余清掉 ⇒ 不是全选
+    boxes.forEach((box, i) => { box.checked = i === 0; });
+    await (card.querySelector('[data-glossary-act="ok"]') as HTMLButtonElement).click();
+    const call = h.invokeCalls.find((c) => c.channel === 'transcript_glossary.confirm')!;
+    expect(call.payload.accept_all).toBe(false);
+    expect(call.payload.accepted.length).toBeGreaterThan(0);
+  });
+
   it('应用勾选项：只回填勾上的 entryRef', async () => {
     const h = loadHarness();
     h.start();
