@@ -4780,7 +4780,10 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  padding: clamp(64px, 23vh, 224px) var(--space-6) var(--space-6);
+  /* Centre the trio vertically in the space under the page header; `safe`
+     falls back to top-aligned (scrollable) when the window is too short. */
+  justify-content: safe center;
+  padding: var(--space-6);
   gap: 0;
   background: transparent;
   min-height: 0;
