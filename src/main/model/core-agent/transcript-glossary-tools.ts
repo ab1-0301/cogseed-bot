@@ -144,10 +144,12 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
       'Scan a meeting transcript against the user\'s correction glossary and report matches\n'
       + 'WITHOUT changing the text. Run right after fetching a transcript, before writing minutes.\n'
       + 'Pass the text verbatim. Reports auto-applicable vs needs-confirmation separately.\n'
-      + 'Set includeReview:true to ALSO let a model read the text and propose corrections the\n'
-      + 'glossary cannot match (misspellings that sound/look nothing like the right word). Those\n'
-      + 'suggestions are marked as coming from the model and are NEVER applied automatically —\n'
-      + 'the user must tick them one by one. It costs a model call, so turn it on deliberately.',
+      + 'By default a model ALSO reads the text and proposes corrections the glossary cannot\n'
+      + 'match (misspellings that sound/look nothing like the right word) — ASR errors are an\n'
+      + 'open set, so a pure lookup always misses some. Suggestions that point at a form already\n'
+      + 'in the glossary are applied automatically; ones where the model invented a new spelling\n'
+      + 'are listed for the user to confirm. Pass includeReview:false only when you want rule-only\n'
+      + 'results right now.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -171,9 +173,11 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
         includeReview: {
           type: 'boolean',
           description:
-            'Also let a model read the text and propose corrections the glossary cannot match.\n'
-            + 'Default false (it costs a model call). Use when the meeting likely contains names or\n'
-            + 'terms not yet in the glossary. Results are candidates only; the user must confirm them.',
+            'Let a model also read the text and propose corrections the glossary cannot match\n'
+            + '(misspellings that sound/look nothing like the right word). Default TRUE — a pure\n'
+            + 'lookup cannot cover an open error set. Pass false to skip it (rule-only, faster).\n'
+            + 'Suggestions pointing at a form already in the glossary apply automatically;\n'
+            + 'newly invented spellings are listed for the user to confirm.',
         },
       },
       required: ['text', 'docId'],
@@ -199,14 +203,17 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
       }
 
       /**
-       * 扫描：默认走纯规则（同步、零成本、零依赖）；`includeReview: true` 时才走
-       * 「规则 + 召回 + AI 复核」三路合一的共享接缝。
+       * 扫描：默认走「规则 + 召回 + AI 复核」三路合一的共享接缝；
+       * `includeReview: false` 时退回纯规则（同步、零成本、零依赖）。
        *
-       * 为什么条件路由而不是统一走共享函数：共享函数是 async 且会引入召回层的
-       * 额外候选。默认路径保持与历史完全一致（零行为变化），把新能力放在显式开关后，
-       * 这样"没打开就绝对没变化"可以被逐字核对。
+       * 为什么默认开 AI：纠错的目标是准确。ASR 错形是**开放集**，纯查表必然漏
+       * （`roadmap` 这类音不近形不近的错写，任何字符串相似度都兜不住）。
+       * 为了省钱而不跑，等于把准确率让掉。
+       *
+       * 保留纯规则路径是为了"我现在就要规则结果"的场景，以及让"关掉后行为与
+       * 历史完全一致"可以被逐字核对。
        */
-      const wantReview = input.includeReview === true;
+      const wantReview = input.includeReview !== false;
       let ruleScan: transcriptAutoCorrect.ScanResult;
       let candidates: transcriptAutoCorrect.CorrectionCandidate[];
       let review = null as Awaited<ReturnType<typeof transcriptScanCombined.scanTranscriptCombined>>['review'];

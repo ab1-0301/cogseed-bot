@@ -116,10 +116,22 @@ export interface CorrectionCandidate {
   structure?: boolean;
   /**
    * 来自**模型读正文**的建议（`entryRef` 形如 `model_<i>`），不是词表命中。
-   * 面板据此标出来源、且**永不预勾**——模型判断要逐条人工确认；
+   * 面板据此标出来源；**能不能自动应用见 `toKnownForm`**。
    * 确认应用时按 `meeting_accept` 记进词表（见 ipc/transcript.ts 的 apply）。
    */
   fromModel?: boolean;
+  /**
+   * 模型建议的 `correct` **是不是词表/本体里已有的规范写法**。
+   *
+   * 这是模型候选能否自动应用的分界线（见 `applyCorrections` 的入选判据）：
+   *   - `true` —— 模型指着**已知正确写法**说"这里读错了"，不引入新词，
+   *     最坏也只是把一个同形词换成团队已在用的规范名 ⇒ 可自动应用；
+   *   - 其它   —— 模型**自创**了写法，必须人工确认（真实事故：模型把从没
+   *     出现过的词当成正确写法）。
+   *
+   * 缺省视为"未知 ⇒ 需确认"（保守）。只有 `fromModel` 候选需要设这个字段。
+   */
+  toKnownForm?: boolean;
   /**
    * 【specs/013 T006/T007，加法】本候选的**依据**（引用哪条词条/规范名/资产）。
    * 字面候选的构造点必填（`refs[0] = { source:'glossary', entryId, kind, freq }`）；
@@ -210,14 +222,15 @@ export interface ApplyOptions {
   acceptedIds?: string[];
   acceptRiskLevels?: RiskLevel[];
   /**
-   * 是否允许**模型来源**的候选（`fromModel`）走"按风险等级自动应用"。
+   * **显式关闭**模型候选的自动应用。
    *
-   * 默认 `false`：模型判断必须逐条人工确认。用户显式勾选（`acceptedIds`）
-   * 不受此限——那正是"逐条确认"。见 `applyCorrections` 内的入选判据说明。
+   * 默认（不传）＝ 允许自动应用**指向已知写法**（`toKnownForm`）的模型候选：
+   * 也就是"模型指着词表里已有的规范名说这里读错了"这一类。它不引入新词，
+   * 最坏也只是把同形词换成团队规范名，因此不必打扰用户。
+   * 模型**自创**的写法无论如何都要人工确认。
    *
-   * ⚠ 这个开关只影响**自动**入选；把 `fromModel` 候选配 `riskLevel: 'medium'`
-   * 交给 `acceptRiskLevels` 就等于放开 AI 自动改写，只应在明确的"我信任这批"
-   * 场景（例如用户主动说"模型提的都改"）使用。
+   * 传 `false` ＝ 这次完全不让 AI 动正文（连上述那一类也不许）。
+   * 留给"我这次只想用规则"的场景。
    */
   acceptModelCandidates?: boolean;
   /** 目标文档/场景——用于记录台账与作用域复核。 */
@@ -686,25 +699,32 @@ export function applyCorrections(
   /**
    * 自动应用时的入选判据。
    *
-   * **模型来源的候选（`fromModel`）默认不参与自动应用**（2026-10-15）——
-   * 这是"模型判断必须逐条人工确认、永不预勾"这条设计不变量的**结构性落点**。
+   * 目标：**又快又准** —— 不能为了"绝对安全"给用户堆确认点击，也不能为了快而
+   * 让引擎凭空改写正文。所以按"这条建议有几分把握"分层，而不是"谁提的"。
    *
-   * 为什么必须落在引擎里、而不能只靠界面：`fromModel` 候选的 `riskLevel` 是
-   * `medium`，正好落在默认的 `acceptRiskLevels=['low','medium']` 里。面板靠
-   * "模型行永不预勾 → 传 `acceptedIds`"绕过了它，但**任何走 `acceptRiskLevels`
-   * 的调用方（例如 agent 侧的 `transcript_glossary_apply`）都会静默把 AI 建议
-   * 应用掉**。把判据下沉到这里，两条入口就都安全了，且不依赖调用方自觉。
+   * 模型来源候选（`fromModel`）分两类，依据是它**要改成什么**：
    *
-   * 用户显式勾选（`acceptedIds`，即确认卡片的回执）**依然可以应用**模型候选：
-   * 那是"逐条确认"本身，不受此限。
+   *   - **指向已知写法**（`toKnownForm === true`）：模型指着一个**已经在词表里
+   *     的正确写法**说"这里读错了"。它不会引入任何新词，最坏情况也只是把一个
+   *     恰好同形的词改成团队已在用的规范名 —— 这类**可以自动应用**，不必打扰用户。
+   *     真实例子：`coxyx → Cogseed`（Cogseed 是词表里的正确写法）。
+   *   - **自创写法**（`toKnownForm !== true`）：模型**自己发明**了一个写法。
+   *     这类必须人工确认 —— 真实事故是"模型把一个从没出现过的词当成正确写法"。
+   *     真实例子：`roadmap → 某个新词`。
    *
-   * 被排除的模型候选会落进 `pendingTotal`，从而让 `status` 变成 `draft` ——
-   * 这正是我们要的：产物不得在 AI 建议未确认时宣称完成。
+   * 用户显式勾选（`acceptedIds`，确认卡片回执）**一律可以应用**，那是逐条确认本身，
+   * 不受上面任何限制。
+   *
+   * `acceptModelCandidates: false` 是**显式的全面关闭**（连高置信、指向已知写法的
+   * 也不许自动应用）—— 留给"我这次完全不想让 AI 动正文"的场景。
    */
   const chosen = candidates
     .filter((c) => {
       if (acceptedIds) return acceptedIds.includes(c.entryRef);
-      if (c.fromModel === true && options.acceptModelCandidates !== true) return false;
+      if (c.fromModel === true) {
+        if (options.acceptModelCandidates === false) return false;
+        return c.toKnownForm === true && levels.includes(c.riskLevel);
+      }
       return levels.includes(c.riskLevel);
     })
     .sort((a, b) => a.span.start - b.span.start);

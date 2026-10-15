@@ -55,17 +55,33 @@ beforeEach(async () => {
 });
 
 describe('agent scan × AI 复核', () => {
-  it('默认不传 includeReview ⇒ 一次模型都不调用（不点不花钱）', async () => {
+  it('默认就跑 AI（准确优先：ASR 错形是开放集，纯查表必然漏）', async () => {
+    let called = false;
+    mockModel(async (_uid: string, text: string) => {
+      called = true;
+      const at = text.indexOf('付平');
+      return {
+        candidates: [{ wrong: '付平', correct: '傅平', confidence: 0.95, reason: '姓氏同音', start: at, pending: false, inAllowlist: false }],
+        rejected: [], outsideAllowlist: 1,
+        chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0,
+      };
+    });
+    const res = await runScan({ text: TEXT, docId: 'd1' });
+    expect(called).toBe(true);
+    expect(res.content).toContain('coxy');
+    expect(res.content).toContain('Proposed by model review');
+  });
+
+  it('includeReview=false ⇒ 才退回纯规则（显式关闭）', async () => {
     let called = false;
     mockModel(async () => { called = true; return { candidates: [], rejected: [], outsideAllowlist: 0, chunksScanned: 0, chunksTotal: 0, truncated: false, failedChunks: 0 }; });
-    const res = await runScan({ text: TEXT, docId: 'd1' });
+    const res = await runScan({ text: TEXT, docId: 'd1', includeReview: false });
     expect(called).toBe(false);
     expect(res.content).toContain('coxy');
-    // 没有模型段落
     expect(res.content).not.toContain('Proposed by model review');
   });
 
-  it('includeReview=true ⇒ 模型建议如实列出，且写明"永不自动应用"', async () => {
+  it('默认（已开 AI）⇒ 模型建议如实列出，且写明"永不自动应用"', async () => {
     mockModel(async (_uid: string, text: string) => {
       const at = text.indexOf('付平');
       return {
@@ -74,7 +90,7 @@ describe('agent scan × AI 复核', () => {
         chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0,
       };
     });
-    const res = await runScan({ text: TEXT, docId: 'd1', includeReview: true });
+    const res = await runScan({ text: TEXT, docId: 'd1' });
     const out = res.content;
     expect(out).toContain('Proposed by model review');
     expect(out).toContain('付平');
@@ -88,7 +104,7 @@ describe('agent scan × AI 复核', () => {
 
   it('AI 抛错 ⇒ 规则结果照常返回，并如实说明这一路失败', async () => {
     mockModel(async () => { throw new Error('model backend down'); });
-    const res = await runScan({ text: TEXT, docId: 'd1', includeReview: true });
+    const res = await runScan({ text: TEXT, docId: 'd1' });
     const out = res.content;
     // 纠错没因为 AI 挂掉而失败
     expect(out).toContain('coxy');
@@ -104,7 +120,7 @@ describe('agent scan × AI 复核', () => {
       chunksScanned: 0, chunksTotal: 0, truncated: false, failedChunks: 0,
       skipped: 'no_model',
     }));
-    const res = await runScan({ text: TEXT, docId: 'd1', includeReview: true });
+    const res = await runScan({ text: TEXT, docId: 'd1' });
     const out = res.content;
     expect(out).toContain('SKIPPED=no_model');
     expect(out).toContain('No model is configured');

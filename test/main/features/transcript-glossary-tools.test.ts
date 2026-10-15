@@ -45,6 +45,17 @@ beforeEach(() => {
 });
 
 describe('工具集形状', () => {
+  it('scan 的 includeReview 默认必须是"开"（准确优先，不许悄悄改回省钱的默认）', () => {
+    const scan = tools.find((t) => t.name === 'transcript_glossary_scan')!;
+    const props = (scan.inputSchema as { properties?: Record<string, any> }).properties!;
+    expect(props.includeReview, 'scan 应暴露 includeReview 开关').toBeTruthy();
+    expect(props.includeReview.type).toBe('boolean');
+    // **默认值不能写成 false** —— 实现里是 `!== false`（即默认开）。
+    // 这条断言防的是"有人为了省钱把默认改回 false"，那等于把准确率让掉：
+    // ASR 错形是开放集，纯查表必然漏。
+    expect(props.includeReview.default).toBeUndefined();
+  });
+
   it('暴露 4 个工具，名字与 catalog 登记一致', () => {
     expect(tools.map((t) => t.name).sort()).toEqual([
       'transcript_glossary_apply',

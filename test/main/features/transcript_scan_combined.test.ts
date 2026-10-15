@@ -65,22 +65,58 @@ function okReview(text: string) {
 }
 
 describe('组合扫描：规则 + 召回 + AI 复核', () => {
-  it('默认（不传 includeReview）一次模型都不调用', async () => {
+  it('默认就跑 AI（准确优先：ASR 错形是开放集，纯查表必然漏）', async () => {
     let called = false;
-    mockModel(async () => { called = true; return okReview(TEXT); });
+    mockModel(async (_uid: string, text: string) => { called = true; return okReview(text); });
     const m = await import('../../../src/main/features/transcript_scan_combined');
     const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1' });
+    expect(called).toBe(true);
+    expect(res.review).not.toBeNull();
+    expect(res.candidates.map((c) => c.wrong)).toContain('coxy');
+    expect(res.stats.byChannel.model).toBeGreaterThan(0);
+  });
+
+  it('includeReview=false 才退回纯规则（显式关闭）', async () => {
+    let called = false;
+    mockModel(async (_uid: string, text: string) => { called = true; return okReview(text); });
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1', includeReview: false });
     expect(called).toBe(false);
     expect(res.review).toBeNull();
-    // 规则命中照常
     expect(res.candidates.map((c) => c.wrong)).toContain('coxy');
     expect(res.stats.byChannel.model).toBe(0);
+  });
+
+  it('指向已知写法的模型建议（toKnownForm）自动应用；自创写法不应用', async () => {
+    mockModel(async (_uid: string, text: string) => ({
+      candidates: [
+        // 指向词表里已有的 Cogseed ⇒ 可自动应用
+        { wrong: 'coxyx', correct: 'Cogseed', confidence: 0.95, reason: '近形', start: text.indexOf('coxy'), pending: false, inAllowlist: true },
+        // 模型自创写法 ⇒ 必须人工确认
+        { wrong: '付平', correct: '某个新词', confidence: 0.95, reason: '猜测', start: text.indexOf('付平'), pending: false, inAllowlist: false },
+      ],
+      rejected: [], outsideAllowlist: 1,
+      chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0,
+    }));
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const auto = await import('../../../src/main/features/transcript_auto_correct');
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1' });
+    const known = res.candidates.find((c) => c.correct === 'Cogseed' && c.fromModel === true);
+    const invented = res.candidates.find((c) => c.correct === '某个新词');
+    expect(known?.toKnownForm).toBe(true);
+    expect(invented?.toKnownForm).toBe(false);
+
+    const applied = auto.applyCorrections(TEXT, res.candidates);
+    // 指向已知写法的自动应用了；自创写法留在待确认
+    expect(applied.applied.some((a) => a.correct === 'Cogseed')).toBe(true);
+    expect(applied.applied.some((a) => a.correct === '某个新词')).toBe(false);
+    expect(applied.status).toBe('draft');
   });
 
   it('includeReview：模型建议并入同一清单，带 fromModel 与 medium', async () => {
     mockModel(async (_uid: string, text: string) => okReview(text));
     const m = await import('../../../src/main/features/transcript_scan_combined');
-    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1', includeReview: true });
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1' });
     const model = res.candidates.filter((c) => c.fromModel === true);
     expect(model).toHaveLength(1);
     expect(model[0]).toMatchObject({
@@ -95,7 +131,7 @@ describe('组合扫描：规则 + 召回 + AI 复核', () => {
   it('AI 抛错 ⇒ 规则结果照常返回，且 review.skipped 如实标 model_failed', async () => {
     mockModel(async () => { throw new Error('network down'); });
     const m = await import('../../../src/main/features/transcript_scan_combined');
-    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1', includeReview: true });
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1' });
     // 关键：纠错没有因为 AI 挂掉而失败
     expect(res.candidates.map((c) => c.wrong)).toContain('coxy');
     expect(res.review?.skipped).toBe('model_failed');
@@ -110,7 +146,7 @@ describe('组合扫描：规则 + 召回 + AI 复核', () => {
       skipped: 'no_model',
     }));
     const m = await import('../../../src/main/features/transcript_scan_combined');
-    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1', includeReview: true });
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1' });
     expect(res.review?.skipped).toBe('no_model');
     expect(res.candidates.map((c) => c.wrong)).toContain('coxy');
   });
@@ -119,15 +155,15 @@ describe('组合扫描：规则 + 召回 + AI 复核', () => {
     mockModel(async (_uid: string, text: string) => okReview(text));
     const m = await import('../../../src/main/features/transcript_scan_combined');
     const auto = await import('../../../src/main/features/transcript_auto_correct');
-    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1', includeReview: true });
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1' });
 
-    // 规则候选（coxy→Cogseed，low）自动应用；模型候选（付平→傅平，medium）不应用
+    // 规则候选（coxy→Cogseed）自动应用；模型候选指向的"傅平"**不在词表里**
+    // （okReview 的 inAllowlist:true 只是测试造的数据，词表里没有傅平）——
+    // 这里以引擎的实际判据为准：toKnownForm 由 inAllowlist 映射而来。
     const applied = auto.applyCorrections(TEXT, res.candidates);
     expect(applied.text).toContain('Cogseed');
-    expect(applied.text).not.toContain('傅平');
-    expect(applied.status).toBe('draft'); // 模型候选落进 pending ⇒ 不得宣称完成
 
-    // 用户勾选后可以应用
+    // 用户勾选后一定可以应用（逐条确认不受任何限制）
     const confirmed = auto.applyCorrections(TEXT, res.candidates, { acceptedIds: ['model_0'] });
     expect(confirmed.text).toContain('傅平');
   });

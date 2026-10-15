@@ -261,59 +261,93 @@ describe('替换与偏移映射', () => {
   });
 
   /**
-   * 模型来源候选（`fromModel`）**永不自动应用** —— "模型判断必须逐条人工确认、
-   * 永不预勾"这条设计不变量的结构性落点。
+   * 模型来源候选（`fromModel`）能不能自动应用 —— 判据是**它要改成什么**，
+   * 不是"谁提的"。
    *
-   * 为什么必须钉在引擎里：`fromModel` 候选的 `riskLevel` 是 `medium`，正好落在
-   * 默认的 `acceptRiskLevels=['low','medium']` 里。面板靠"模型行永不预勾 →
-   * 传 acceptedIds"绕过了它，但任何走 `acceptRiskLevels` 的调用方（如 agent 侧的
-   * `transcript_glossary_apply`）都会**静默把 AI 建议应用掉**。
+   * 目标：又快又准。既不能为绝对安全堆确认点击，也不能让引擎凭空改写正文。
+   * 所以分两层：
+   *
+   *   - **指向已知写法**（`toKnownForm: true`）—— 模型指着词表里已有的规范名说
+   *     "这里读错了"。不引入新词，最坏只是同形词换成团队规范名 ⇒ **可自动应用**。
+   *     真实例子：`coxyx → Cogseed`。
+   *   - **自创写法**（`toKnownForm` 非 true）—— 模型自己发明了一个写法 ⇒ 必须确认。
+   *     真实例子：`roadmap → 某个新词`。
+   *
+   * 判据下沉在引擎里、不靠调用方自觉：因为 `fromModel` 候选的 `riskLevel` 是
+   * `medium`，正好落在默认的 `acceptRiskLevels=['low','medium']` 里 ——
+   * 任何走 `acceptRiskLevels` 的调用方（如 agent 侧的 apply）都会直接应用它。
    */
-  describe('模型候选不得被自动应用', () => {
-    function modelCandidate() {
-      // 与 ipc/transcript.ts 里 includeReview 分支产出的形态一致
+  describe('模型候选：按"改成什么"分层，而不是按"谁提的"', () => {
+    /** 指向已知写法的模型建议：correct 就是词表里那条的正确写法。 */
+    function knownFormCandidate() {
       return {
-        ...entry({ id: 'model_0', wrong: 'roadmap', correct: 'SpeakerA', riskLevel: 'medium' }),
+        ...entry({ id: 'model_0', wrong: 'coxyx', correct: 'Cogseed', riskLevel: 'medium' }),
         entryRef: 'model_0',
         confidence: 0.9,
-        context: '音形都不近，但语境指向该专名',
-        span: { start: 0, end: 7 },
+        context: '近形，指向词表已有的写法',
+        span: { start: 0, end: 5 },
         fromModel: true as const,
+        toKnownForm: true,
       };
     }
 
-    it('默认（按风险等级自动应用）不含模型候选，且因此变成 draft', () => {
-      const text = 'roadmap 讲了下进度';
-      const cand = modelCandidate();
-      const result = applyCorrections(text, [cand]);
-      // 没有替换发生
-      expect(result.text).toBe(text);
-      expect(result.applied).toHaveLength(0);
-      // 落进 pending ⇒ 产物只能标 draft，不得宣称完成
-      expect(result.pendingTotal).toBe(1);
-      expect(result.status).toBe('draft');
-    });
+    /** 自创写法的模型建议：correct 不在词表里。 */
+    function inventedCandidate() {
+      return {
+        ...entry({ id: 'model_1', wrong: 'roadmap', correct: 'SpeakerA', riskLevel: 'medium' }),
+        entryRef: 'model_1',
+        confidence: 0.9,
+        context: '音形都不近，模型自己判断的译名',
+        span: { start: 0, end: 7 },
+        fromModel: true as const,
+        toKnownForm: false,
+      };
+    }
 
-    it('用户显式勾选（acceptedIds）时可以应用 —— 那正是"逐条确认"', () => {
-      const text = 'roadmap 讲了下进度';
-      const cand = modelCandidate();
-      const result = applyCorrections(text, [cand], { acceptedIds: ['model_0'] });
-      expect(result.text).toContain('SpeakerA');
+    it('指向已知写法 ⇒ 自动应用（不打扰用户）', () => {
+      const text = 'coxyx 讲了下进度';
+      const result = applyCorrections(text, [knownFormCandidate()]);
+      expect(result.text).toContain('Cogseed');
       expect(result.applied).toHaveLength(1);
       expect(result.status).toBe('applied');
     });
 
-    it('显式 acceptModelCandidates=true 才放开自动入选（默认关）', () => {
+    it('自创写法 ⇒ 不自动应用，落进 pending 且产物变 draft', () => {
       const text = 'roadmap 讲了下进度';
-      const cand = modelCandidate();
-      const opened = applyCorrections(text, [cand], { acceptModelCandidates: true });
-      expect(opened.text).toContain('SpeakerA');
-      // 默认值必须是 false：同一批候选、同一份文本，不传就是不动
-      const closed = applyCorrections(text, [cand]);
-      expect(closed.text).toBe(text);
+      const result = applyCorrections(text, [inventedCandidate()]);
+      expect(result.text).toBe(text);
+      expect(result.applied).toHaveLength(0);
+      expect(result.pendingTotal).toBe(1);
+      expect(result.status).toBe('draft');
     });
 
-    it('普通 medium 候选不受影响：照旧自动应用', () => {
+    it('缺 toKnownForm 视为未知 ⇒ 保守不动（缺省必须安全）', () => {
+      const text = 'coxyx 讲了下进度';
+      const noFlag = { ...knownFormCandidate(), toKnownForm: undefined };
+      const result = applyCorrections(text, [noFlag]);
+      expect(result.text).toBe(text);
+      expect(result.status).toBe('draft');
+    });
+
+    it('用户显式勾选（acceptedIds）一律可以应用 —— 那是逐条确认本身', () => {
+      const text = 'roadmap 讲了下进度';
+      const result = applyCorrections(text, [inventedCandidate()], { acceptedIds: ['model_1'] });
+      expect(result.text).toContain('SpeakerA');
+      expect(result.applied).toHaveLength(1);
+    });
+
+    it('acceptModelCandidates=false 是显式全面关闭（连已知写法也不动）', () => {
+      const text = 'coxyx 讲了下进度';
+      const cand = knownFormCandidate();
+      // 默认放行指向已知写法的那类
+      expect(applyCorrections(text, [cand]).text).toContain('Cogseed');
+      // 显式关闭后一律不动
+      const closed = applyCorrections(text, [cand], { acceptModelCandidates: false });
+      expect(closed.text).toBe(text);
+    });
+  });
+
+  it('普通 medium 候选不受影响：照旧自动应用', () => {
       const normal = entry({ id: 'g_idc', wrong: 'IDC', correct: 'EduSeed', riskLevel: 'medium' });
       const text = 'IDC 那边对接';
       const scan = scanText(text, [normal]);
@@ -321,7 +355,6 @@ describe('替换与偏移映射', () => {
       expect(result.text).toContain('EduSeed');
       expect(result.status).toBe('applied');
     });
-  });
 
   it('显式接受 high 候选后才会替换', () => {
     const risky = entry({ id: 'g_for', wrong: 'for', correct: 'Foo', riskLevel: 'high' });

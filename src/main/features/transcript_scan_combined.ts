@@ -17,8 +17,10 @@
  *   2. **召回（recall）** —— 归一化/音形/编辑距离的多路召回。纯字符串算法，
  *      仍零成本；用来兜住"词表里没写过的错形"（ASR 错形是开放集，
  *      同一个概念 `Cogseed` 实测出现过 11 种写法）。**只出候选，不自动替换。**
- *   3. **AI 复核（model）** —— 让模型读正文找错写。唯一花钱、唯一依赖网络的一路，
- *      所以**默认关**（`includeReview`），对齐面板"不点不花钱"的既有先例。
+ *   3. **AI 复核（model）** —— 让模型读正文找错写。唯一花钱、唯一依赖网络的一路。
+ *      **默认开**：纠错的目标是"准确、快、稳定"，而 ASR 错形是开放集，纯查表
+ *      必然漏（`roadmap` 这类音不近形不近的错写，任何字符串相似度都兜不住）。
+ *      为了省钱而默认不跑，等于把准确率让掉 —— 那不是优化，是缺功能。
  *      用来兜住 `roadmap` 这类"音不近、形不近"的错写。
  *
  * 硬性质（靠设计，不靠调用方自觉）：
@@ -103,8 +105,13 @@ export interface CombinedScanOptions {
   /** 是否跑召回层（纯算法、零成本）。默认 `false`，与既有调用方一致。 */
   includeRecall?: boolean;
   /**
-   * 是否跑 AI 复核（**唯一花钱、唯一依赖网络的一路**）。默认 `false`。
-   * 打开后模型不可用不会失败，只会让 `review.skipped` 有值。
+   * 是否跑 AI 复核（**唯一花钱、唯一依赖网络的一路**）。**默认 `true`**。
+   *
+   * 默认开的理由：纠错的目标是准确 —— ASR 错形是开放集，纯查表必然漏。
+   * 传 `false` 可显式关闭（例如"我只要规则结果、现在就出稿"）。
+   *
+   * 无论开不开，**模型不可用都不会让扫描失败**：只是 `review.skipped` 有值，
+   * 规则与召回结果照常返回。扫描的可用性不依赖模型可用性。
    */
   includeReview?: boolean;
   /** 抑制判定：返回 true 的候选不出行。由调用方注入（面板走回执账本）。 */
@@ -133,8 +140,8 @@ function buildModelCandidates(review: transcriptLlm.LlmCandidateResult): transcr
     correct: candidate.correct,
     action: 'replace' as const,
     confidence: candidate.confidence,
-    // 固定 medium：面板只预勾 low，所以模型建议**永不预勾**；
-    // 同时又不算"未处理的高危"，不会把它误标成 draft 的唯一原因。
+    // 固定 medium：不是"可自动应用的低风险规则"，也不是"高危待确认"。
+    // 它能不能自动应用由 `toKnownForm` 决定（见下）。
     riskLevel: 'medium' as const,
     context: candidate.reason,
     span: { start: candidate.start, end: candidate.start + candidate.wrong.length },
@@ -142,6 +149,18 @@ function buildModelCandidates(review: transcriptLlm.LlmCandidateResult): transcr
     contextAllow: [] as string[],
     channel: 'model' as const,
     fromModel: true,
+    /**
+     * **能否自动应用的分界线**（对齐 `applyCorrections` 的入选判据）。
+     *
+     *   - `inAllowlist: true` —— 模型指向的写法**已经在词表/本体里**。
+     *     它不引入新词，最坏也只是把同形词换成团队已在用的规范名
+     *     ⇒ 可自动应用，不打扰用户。
+     *   - `inAllowlist: false` —— 模型**自创**了一个写法 ⇒ 必须人工确认。
+     *
+     * 这一层映射必须显式写出来：`inAllowlist` 与 `toKnownForm` 是不同模块的
+     * 概念，靠名字相近来"顺手传递"迟早出错。
+     */
+    toKnownForm: candidate.inAllowlist === true,
   }));
 }
 
@@ -240,7 +259,7 @@ export async function scanTranscriptCombined(
 
   // ── AI 复核（唯一花钱、唯一依赖网络的一路）─────────────────────────────
   let review: ScanReviewSummary | null = null;
-  if (options.includeReview === true) {
+  if (options.includeReview !== false) {
     // 优先参考名单 = 词表正确写法 + 本体规范名（长度受限，提示词要可控）。
     const known = new Set<string>();
     for (const e of entries) {
