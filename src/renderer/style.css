@@ -33067,6 +33067,44 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   font-size: var(--font-size-1);
   line-height: 1.5;
 }
+/* 指标区：首屏只留一句状态，口径细节折进 details（渐进式披露）。
+   原来是整段平铺，实测用户读到的是一屏诊断口径而不是自己的词表状况。 */
+.kb-glo__metrics-summary {
+  color: var(--text-secondary);
+}
+.kb-glo__metrics-more {
+  margin-top: var(--space-1);
+}
+.kb-glo__metrics-more > summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  user-select: none;
+}
+.kb-glo__metrics-more > summary::-webkit-details-marker { display: none; }
+.kb-glo__metrics-more > summary::-moz-list-marker { display: none; }
+.kb-glo__metrics-more > summary::before {
+  content: '▸';
+  font-size: 0.9em;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+.kb-glo__metrics-more[open] > summary::before { transform: rotate(90deg); }
+.kb-glo__metrics-more > summary:hover { color: var(--text-secondary); }
+.kb-glo__metrics-more > summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-1);
+}
+.kb-glo__metrics-line {
+  margin: var(--space-1) 0 0;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.6;
+}
 /* 词表管理页（模态）：列表是唯一滚动区，筛选与批量动作常驻可见。 */
 .kb-glo {
   display: flex;

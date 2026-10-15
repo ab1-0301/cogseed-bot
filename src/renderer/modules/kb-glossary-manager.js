@@ -390,11 +390,31 @@
       }
     }
 
+    /**
+     * 指标区（方案 §8.2 本地埋点）。
+     *
+     * **首屏只放一句人话状态，全部口径细节收进可展开区。**
+     *
+     * 为什么改（2026-10-15 反馈「上面那几行字还是没有去掉」）：原实现把
+     * `已记录 0 次清理 · 确认耗时：暂无样本 · 保留率分布：… · 词表 44 条（里程碑 ≥20：已达成）`
+     * 外加一整条「测不了的指标（不编数字）：…」**全部平铺在面板顶部**。
+     * 那段文字本来是"不编数字"的诚实声明，但对用户是**诊断口径**，不是他要的信息——
+     * 打开词表的人想知道的是"我的词表有多少条、能不能用"，不是校准指标怎么算。
+     *
+     * 依据 Nielsen Norman Group 的渐进式披露（Progressive Disclosure）：
+     *   1. 首屏只放最常用的少数信息，次要信息按需展开；
+     *   2. 展开入口要显眼，且标签要能预告里面是什么。
+     * 所以这里保留一句状态 + 一个写明内容的「查看指标口径」开关，
+     * **不删除任何测量透明度**——点开就能看到原来那两行。
+     */
     function renderMetrics() {
       const host = q('[data-glo-metrics]');
-      if (!host || !state.metrics) return;
+      if (!host) return;
       const m = state.metrics;
-      const parts = [
+      host.textContent = '';
+      if (!m) return;
+
+      const details = [
         t('kb.glossary.metrics_runs', '已记录 {count} 次清理', { count: m.runs }),
         m.confirmLatency.median === null
           ? t('kb.glossary.metrics_no_latency', '确认耗时：暂无样本')
@@ -411,13 +431,22 @@
           verdict: m.glossary.reached ? t('kb.glossary.metrics_reached', '已达成') : t('kb.glossary.metrics_not_reached', '未达成'),
         }),
       ];
-      host.textContent = parts.join(' · ');
-      const notMeasurable = document.createElement('div');
-      notMeasurable.className = 'kb-glo__row-meta';
-      notMeasurable.textContent = t('kb.glossary.metrics_not_measurable', '测不了的指标（不编数字）：{list}', {
-        list: (m.notMeasurable || []).join('；'),
-      });
-      host.appendChild(notMeasurable);
+
+      // 首屏：一句用户看得懂的状态。
+      const summary = document.createElement('div');
+      summary.className = 'kb-glo__metrics-summary';
+      summary.textContent = m.runs > 0
+        ? t('kb.glossary.metrics_status_active', '词表已参与 {count} 次会议的转写纠错。', { count: m.runs })
+        : t('kb.glossary.metrics_status_idle', '词表已就绪，还没有可用于统计的纠错记录。');
+      host.appendChild(summary);
+
+      const fold = document.createElement('details');
+      fold.className = 'kb-glo__metrics-more';
+      const label = t('kb.glossary.metrics_details', '查看指标口径');
+      fold.innerHTML = `<summary>${label}</summary>`
+        + `<p class="kb-glo__metrics-line">${details.join(' · ')}</p>`
+        + `<p class="kb-glo__metrics-line">${t('kb.glossary.metrics_not_measurable', '测不了的指标（不编数字）：{list}', { list: (m.notMeasurable || []).join('；') })}</p>`;
+      host.appendChild(fold);
     }
 
     /**
@@ -1274,7 +1303,18 @@
           void reload();
           return;
         }
-        openEdit(target);
+        // 编辑弹窗构造失败时**必须让用户看见**：此前这里直接调用，一旦
+        // uiForm/uiFormModal 不可用，异常会被事件处理器吞掉，用户看到的就是
+        // "点了没反应"（2026-10-15 反馈）。
+        try {
+          openEdit(target);
+        } catch (error) {
+          log?.warn('open glossary edit failed', { error: error?.message || String(error) });
+          setStatus(t('kb.glossary.edit_open_failed', '打不开编辑框，请重开面板再试。'), 'warning');
+          if (typeof root.toast === 'function') {
+            root.toast(t('kb.glossary.edit_open_failed', '打不开编辑框，请重开面板再试。'));
+          }
+        }
         return;
       }
       const del = event.target.closest('[data-glo-delete]');
