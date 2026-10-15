@@ -1,6 +1,6 @@
 {
   "agent_id": "f5bba047480f",
-  "version": "0.4.2-review.1",
+  "version": "0.4.3-review.1",
   "name": "智能会议Agent",
   "description_zh": "把一场会开完变成一份能直接用的纪要：读转写（在线会议或本地文件都行）、按需修改、确认后再把待办建到任务系统。适合「整理这场会」「改一下纪要」「把待办建出来」。",
   "description_en": "Turn a finished meeting into usable minutes: read the transcript (online or a local file), revise on request, and only create tasks after you confirm. Use it for \"summarise this meeting\", \"change the minutes\", \"create the action items\".",
