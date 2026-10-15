@@ -191,6 +191,33 @@ export function isSingleSurnameHonorific(text: string): boolean {
 const HIGH_RISK_TOKENS = new Set([
   'for', 'model', 'contact', 'redmi', 'readme', 'cloud', 'moodle', 'context',
   'code', 'data', 'test', 'all', 'new', 'open', 'name', 'type', 'list',
+  /**
+   * 2026-10-15 追加：`maas` / `mhc` / `msc`。
+   *
+   * 团队在这几个音上说的是 **MeshSeed**（见当次会议：`maas`/`mhc`/`msc`
+   * 都是它的误读），要写成词条。但**这三个同时都是真实存在的缩写**：
+   *
+   *   - `MaaS` = Model as a Service（模型即服务）
+   *   - `MHC`  = 主要组织相容性复合体（免疫学）
+   *   - `MSC`  = 移动交换中心 / 间充质干细胞
+   *
+   * 若不在这里钉成 high，它们会被派生为 `low` 并**无条件自动替换** ——
+   * 而"长度比 ≥4"那条启发式拦不住（`MeshSeed`.length 8 < 3×4），
+   * 实测三条全是 low、整句被自动改写。
+   *
+   * 放进这个集合 ⇒ `high` ⇒ **永不自动应用，必须逐条人工确认**。
+   * 这是"少数几个音的误读"与"真实缩写满天飞"之间必须付的代价，
+   * 宁可多问一次，也不要把正文里真实的 MaaS/MSC 改掉。
+   */
+  'maas', 'mhc', 'msc',
+  /**
+   * 谐音形同样钉 high（2026-10-15）：`magic c` / `mary c` 是同事说
+   * **MeshSeed** 时的转写结果（`mesh` 被听成 `magic`/`mary`，`seed` 听成 `C`）。
+   *
+   * 不钉 high 的话会被自动应用 —— 而"magic"/"mary"都是常见英文词，
+   * 正文里真出现时不该被改掉。
+   */
+  'magic c', 'mary c',
 ]);
 
 export interface RiskContext {
@@ -207,7 +234,16 @@ export function deriveRiskLevel(
   if (input.action === 'delete') return 'low';
   if (isSingleSurnameHonorific(input.wrong)) return 'high';
   if (foldedWrong.length <= 2) return 'high';
-  if (/^[a-z]+$/.test(foldedWrong) && HIGH_RISK_TOKENS.has(foldedWrong)) return 'high';
+  /**
+   * 命中"自我保护词表" ⇒ high。
+   *
+   * 去掉原先的 `^[a-z]+$` 守卫：那个正则的唯一作用是**挡掉含空格的条目**
+   * （`magic c` / `mary c` 折叠后带空格），而它们正是需要钉 high 的
+   * MeshSeed 谐音形。集合本身已经只有 ASCII，中文词不会命中，
+   * 所以那个守卫是冗余的 —— 留着只会让加进集合的条目静默失效，
+   * 表现为"明明写了保护名单，词条还是被自动应用"。
+   */
+  if (HIGH_RISK_TOKENS.has(foldedWrong)) return 'high';
   if (input.correct.length >= input.wrong.length * 4 && foldedWrong.length <= 3) return 'high';
   const others = (ctx.otherCorrects ?? []).map((c) => foldText(c).trim());
   if (others.length > 0 && !others.every((c) => c === foldText(input.correct).trim())) return 'high';

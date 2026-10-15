@@ -368,10 +368,32 @@ export async function scanTranscriptCombined(
         skipped: 'model_failed', knownCount: allowed.length,
       };
     } else {
-      const modelRows = buildModelCandidates(llm);
-      candidates = [...candidates, ...modelRows];
+      const allModelRows = buildModelCandidates(llm);
+      /**
+       * **规则已命中的位置，模型不得再提同一处。**
+       *
+       * 否则同一个 `wrong -> correct` 会出现两条候选：规则那条按自己的风险等级
+       * （例如 `maas -> MeshSeed` 是 `high`，要求人工确认），模型那条固定
+       * `medium` 且 `toKnownForm: true` ⇒ **自动应用**。
+       * 结果是模型那条把规则的风险保护**整个绕过去** —— 实测（2026-10-15）
+       * `maas/mhc/msc` 就这么被自动应用了，而它们本该逐条确认。
+       *
+       * 判据用"同一处 + 同一改写"。规则命中优先 —— 它带着词表里配好的
+       * 风险等级与语境护栏，权威性高于模型建议。
+       */
+      const ruleRows = candidates.filter((c) => c.fromModel !== true);
+      const claimedByRules = new Set(
+        ruleRows.map((c) => `${c.span.start}:${c.span.end}:${c.wrong}\u0000${c.correct}`),
+      );
+      /** 规则已经占住的跨度：模型换个改法插进同一处同样会冲突。 */
+      const occupiedSpans = new Set(ruleRows.map((c) => `${c.span.start}:${c.span.end}`));
+      const deduped = allModelRows.filter(
+        (c) => !claimedByRules.has(`${c.span.start}:${c.span.end}:${c.wrong}\u0000${c.correct}`)
+          && !occupiedSpans.has(`${c.span.start}:${c.span.end}`),
+      );
+      candidates = [...candidates, ...deduped];
       review = {
-        modelCandidates: modelRows.length,
+        modelCandidates: deduped.length,
         chunksScanned: llm.chunksScanned,
         chunksTotal: llm.chunksTotal,
         truncated: llm.truncated,

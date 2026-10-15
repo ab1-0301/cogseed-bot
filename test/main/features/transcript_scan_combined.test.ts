@@ -323,6 +323,86 @@ describe('组合扫描：规则 + 召回 + AI 复核', () => {
     });
   });
 
+  /**
+   * **规则已命中的位置，模型不得再提同一处** —— 否则风险保护会被整个绕过。
+   *
+   * 真实事故（2026-10-15 真机）：`maas -> MeshSeed` 同时被两条路命中：
+   *   - 规则那条带词表配好的 `riskLevel: 'high'` ⇒ 要求人工确认；
+   *   - 模型那条固定 `medium` + `toKnownForm: true` ⇒ **自动应用**。
+   * 结果模型那条把规则的风险保护绕过去了，本该逐条确认的改写被静默生效。
+   */
+  describe('规则命中优先：模型不得重复提同一处', () => {
+    it('同一处同一改写：只保留规则那条（连带它的 high 风险）', async () => {
+      const glossary = await import('../../../src/main/features/transcript_glossary');
+      // 造一条 high 规则（两字中文长度比会派生 high，这里直接用受保护词）
+      glossary.upsertEntry(TEST_UID, {
+        wrong: 'maas', correct: 'MeshSeed', kind: 'product',
+        scope: { docIds: [], scenarioTags: [], global: true },
+      });
+      const text = '用 maas 上课';
+      const at = text.indexOf('maas');
+      mockModel(async () => ({
+        candidates: [{ wrong: 'maas', correct: 'MeshSeed', confidence: 0.9, reason: 'r', start: at, pending: false, inAllowlist: true }],
+        rejected: [], outsideAllowlist: 0,
+        chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0,
+      }));
+      const m = await import('../../../src/main/features/transcript_scan_combined');
+      const res = await m.scanTranscriptCombined(TEST_UID, text, { docId: 'd1' });
+
+      const forMaas = res.candidates.filter((c) => c.wrong === 'maas');
+      expect(forMaas, '同一处只该有一条候选').toHaveLength(1);
+      // 规则命中行**不写** fromModel 字段（是 undefined，不是 false）——
+      // 只有模型候选才显式写 true。断言 falsy 而不是 false。
+      expect(forMaas[0].fromModel, '保留的应是规则那条').toBeFalsy();
+      expect(forMaas[0].riskLevel, '规则的风险等级必须保住').toBe('high');
+
+      // 端到端：不得被自动应用
+      const auto = await import('../../../src/main/features/transcript_auto_correct');
+      const applied = auto.applyCorrections(text, res.candidates);
+      expect(applied.text).toBe(text);
+      expect(applied.status).toBe('draft');
+    });
+
+    it('规则占了某跨度，模型换个别的主张插进同一处也不允许', async () => {
+      const glossary = await import('../../../src/main/features/transcript_glossary');
+      glossary.upsertEntry(TEST_UID, {
+        wrong: 'coxy', correct: 'Cogseed',
+        scope: { docIds: [], scenarioTags: [], global: true },
+      });
+      const text = '用 coxy 上课';
+      const at = text.indexOf('coxy');
+      mockModel(async () => ({
+        candidates: [{ wrong: 'coxy', correct: '某个别的词', confidence: 0.9, reason: 'r', start: at, pending: false, inAllowlist: false }],
+        rejected: [], outsideAllowlist: 1,
+        chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0,
+      }));
+      const m = await import('../../../src/main/features/transcript_scan_combined');
+      const res = await m.scanTranscriptCombined(TEST_UID, text, { docId: 'd1' });
+      const overlapping = res.candidates.filter((c) => c.span.start === at);
+      expect(overlapping, '同一跨度只留一条').toHaveLength(1);
+      expect(overlapping[0].correct).toBe('Cogseed');
+    });
+
+    it('模型在**别处**提的建议照常保留（去重不能误伤新发现）', async () => {
+      const glossary = await import('../../../src/main/features/transcript_glossary');
+      glossary.upsertEntry(TEST_UID, {
+        wrong: 'coxy', correct: 'Cogseed',
+        scope: { docIds: [], scenarioTags: [], global: true },
+      });
+      const text = '用 coxy 上课，另外 sst 也要改';
+      const sstAt = text.indexOf('sst');
+      mockModel(async () => ({
+        candidates: [{ wrong: 'sst', correct: '语音转写', confidence: 0.8, reason: '缩写', start: sstAt, pending: false, inAllowlist: false }],
+        rejected: [], outsideAllowlist: 1,
+        chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0,
+      }));
+      const m = await import('../../../src/main/features/transcript_scan_combined');
+      const res = await m.scanTranscriptCombined(TEST_UID, text, { docId: 'd1' });
+      expect(res.candidates.map((c) => c.wrong).sort()).toEqual(['coxy', 'sst']);
+      expect(res.stats.byChannel).toMatchObject({ exact: 1, model: 1 });
+    });
+  });
+
   it('byChannel 三路计数与候选总数自洽', async () => {
     mockModel(async (_uid: string, text: string) => okReview(text));
     const m = await import('../../../src/main/features/transcript_scan_combined');
