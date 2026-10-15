@@ -79,13 +79,14 @@ describe('first-version renderer components', () => {
     expect(uiIconButton({ icon: 'x', label: '关闭弹窗', size: 'sm' })).toContain('ui-icon-button--sm');
   });
 
-  it('places search + collapse in the sidebar row and expand + search in page headers', () => {
+  it('places collapse + search in the sidebar row and expand + search in page headers', () => {
     // specs/008-shell-rail-layout D13: both placements are real header children.
     const { uiSidebarTools, uiShellHeaderTools, uiShellHeaderSlot, uiPageHeader } = loadFactories();
     const sidebar = uiSidebarTools({ live: true });
     const header = uiShellHeaderTools();
 
-    expect(sidebar.indexOf('id="sidebar-search-btn"')).toBeLessThan(sidebar.indexOf('id="sidebar-collapse-btn"'));
+    // Same [toggle][search] order as the page header slot, so the controls keep their place.
+    expect(sidebar.indexOf('id="sidebar-collapse-btn"')).toBeLessThan(sidebar.indexOf('id="sidebar-search-btn"'));
     expect(sidebar).toContain('data-shell-action="collapse-sidebar"');
     expect(sidebar).toContain('aria-expanded="true"');
     expect(header.indexOf('data-shell-action="expand-sidebar"')).toBeLessThan(header.indexOf('data-shell-action="search"'));

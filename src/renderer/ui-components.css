@@ -1382,3 +1382,21 @@ body.ui-modal-open { overflow: hidden; }
   .settings-check-chips { gap: 6px; }
   .settings-check-chip { padding: 6px 10px; font-size: 12px; }
 }
+
+/* Tooltip (modules/ui-tooltip.js): instant, one fixed bubble in <body>. */
+.ui-tooltip {
+  position: fixed;
+  z-index: var(--z-modal-popover);
+  max-width: 240px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  background: var(--text-heading);
+  color: var(--color-white);
+  box-shadow: var(--shadow-dialog);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-caption);
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.ui-tooltip[hidden] { display: none; }

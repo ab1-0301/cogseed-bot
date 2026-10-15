@@ -92,14 +92,25 @@ app.whenReady().then(async () => {
 
     // ── Rail ────────────────────────────────────────────────────────────
     const rail = await run(`(() => [...document.querySelectorAll('#app-rail .app-rail-btn')].map((b) => ({
-      module: b.dataset.railModule, id: b.id, label: b.getAttribute('aria-label'), title: b.title,
+      module: b.dataset.railModule, id: b.id, label: b.getAttribute('aria-label'), title: b.title, tooltip: b.hasAttribute('data-ui-tooltip'),
       text: b.textContent.trim(), drag: getComputedStyle(b).getPropertyValue('-webkit-app-region'),
     })))()`);
     record('rail lists every top-level module in order', JSON.stringify(rail.map((r) => r.module)) === JSON.stringify(RAIL_ORDER), rail.map((r) => r.module));
-    record('rail entries are icon-only with tooltips', rail.every((r) => r.label && r.title && !r.text));
+    record('rail entries are icon-only with instant tooltips instead of native titles', rail.every((r) => r.label && r.tooltip && !r.title && !r.text));
     record('rail entries stay clickable inside the drag band', rail.every((r) => r.drag === 'no-drag'));
     record('rail keeps the historical entry ids', ['workspace-btn', 'kb-btn', 'recall-btn', 'auto-btn', 'connectors-btn', 'run-center-btn', 'task-nav-btn']
       .every((id) => rail.some((r) => r.id === id)));
+    // Hovering a rail entry shows its name immediately in the shared bubble.
+    {
+      const point = await run(`(() => { const b = document.querySelector('#app-rail .app-rail-btn[data-rail-module="kb"]').getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }; })()`);
+      window.webContents.sendInputEvent({ type: 'mouseMove', ...point });
+      await settle(40);
+      const tip = await run(`(() => { const t = document.querySelector('.ui-tooltip'); if (!t || t.hidden) return null; const r = t.getBoundingClientRect(); const a = document.querySelector('#app-rail .app-rail-btn[data-rail-module="kb"]').getBoundingClientRect(); return { text: t.textContent, left: r.left, anchorRight: a.right, inView: r.right <= innerWidth && r.bottom <= innerHeight }; })()`);
+      record('hovering a rail entry shows its name at once, to the right of the rail', !!tip && tip.text === rail.find((r) => r.module === 'kb').label && tip.left >= tip.anchorRight && tip.inView, tip);
+      window.webContents.sendInputEvent({ type: 'mouseMove', x: 700, y: 400 });
+      await settle(40);
+      record('the rail tooltip disappears when the pointer leaves', await run(`document.querySelector('.ui-tooltip')?.hidden === true`));
+    }
     record('no brand logo in the shell', await run(`!document.querySelector('.sidebar-logo, .logo-icon')`));
     record('rail top band is a window drag region', await run(`getComputedStyle(document.querySelector('.app-rail-titlebar')).getPropertyValue('-webkit-app-region') === 'drag'`));
     record('account entry sits at the rail bottom', await run(`(() => {
