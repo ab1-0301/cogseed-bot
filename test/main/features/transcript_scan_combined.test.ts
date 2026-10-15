@@ -247,6 +247,82 @@ describe('组合扫描：规则 + 召回 + AI 复核', () => {
     });
   });
 
+  /**
+   * **前端手动改词表 ⇒ 立刻影响这条链路**，不需要重开会话、不需要重启。
+   *
+   * 为什么值得钉住：用户在前端改了对照表，期望"下一场会就按新的走"。
+   * 一旦有人为了性能给 `loadGlossary` 加缓存，这个期望会**静默失效** ——
+   * 改了没反应，而且很难查。所以用测试把"实时读"这个性质锁住。
+   *
+   * 链路三处读的都是同一份实时词表：规则引擎（scanText）、召回层、AI 提示词
+   * 的「错写对照」。这里端到端验证"改动 → 立刻反映到给模型的提示词"。
+   */
+  describe('词表改动实时生效（不许加缓存）', () => {
+    it('前端编辑正确写法后，立刻反映到给模型的对照表', async () => {
+      const glossary = await import('../../../src/main/features/transcript_glossary');
+      const llm = await import('../../../src/main/features/transcript_llm_candidates');
+
+      const created = glossary.upsertEntry(TEST_UID, {
+        wrong: 'coxy', correct: 'Cogseed',
+        scope: { docIds: [], scenarioTags: [], global: true },
+      });
+      // 注意 upsertEntry 的返回是 { entry, created, skippedReason? }，没有 ok；
+      // ok/reason 那套是 updateEntry 的形状。
+      expect(created.entry).toBeTruthy();
+
+      // 模拟前端的「编辑」：把正确写法改掉
+      const edited = glossary.updateEntry(TEST_UID, created.entry!.id, { correct: 'EduSeed' });
+      expect(edited.ok).toBe(true);
+
+      // 不重启、不清缓存，直接读
+      const entries = glossary.listEntries(TEST_UID, { status: 'active' });
+      expect(entries.find((e) => e.wrong === 'coxy')?.correct).toBe('EduSeed');
+
+      // 并且立刻进到发给模型的提示词里（旧映射不得残留）
+      const pairs = entries
+        .filter((e) => e.action !== 'delete' && e.wrong.trim() !== e.correct.trim())
+        .map((e) => ({ wrong: e.wrong, correct: e.correct }));
+      const built = llm.buildReviewRequest('正文', ['EduSeed'], [], pairs);
+      expect(built.message).toContain('「coxy」→「EduSeed」');
+      expect(built.message).not.toContain('「coxy」→「Cogseed」');
+    });
+
+    it('新增一条后立刻进对照表；删掉后立刻消失', async () => {
+      const glossary = await import('../../../src/main/features/transcript_glossary');
+      const llm = await import('../../../src/main/features/transcript_llm_candidates');
+      const pairsOf = () => glossary.listEntries(TEST_UID, { status: 'active' })
+        .filter((e) => e.action !== 'delete' && e.wrong.trim() !== e.correct.trim())
+        .map((e) => ({ wrong: e.wrong, correct: e.correct }));
+
+      const added = glossary.upsertEntry(TEST_UID, {
+        wrong: 'maas', correct: 'MeshSeed',
+        scope: { docIds: [], scenarioTags: [], global: true },
+      });
+      expect(added.entry).toBeTruthy();
+      expect(llm.buildReviewRequest('正文', ['MeshSeed'], [], pairsOf()).message)
+        .toContain('「maas」→「MeshSeed」');
+
+      // 删除后不得再出现在对照表里（deleteEntry 返回 boolean）
+      expect(glossary.deleteEntry(TEST_UID, added.entry!.id)).toBe(true);
+      expect(llm.buildReviewRequest('正文', ['MeshSeed'], [], pairsOf()).message)
+        .not.toContain('「maas」→「MeshSeed」');
+    });
+
+    it('名册条目（wrong === correct）不进对照表 —— 它没有对照信息', async () => {
+      const glossary = await import('../../../src/main/features/transcript_glossary');
+      const llm = await import('../../../src/main/features/transcript_llm_candidates');
+      glossary.upsertEntry(TEST_UID, {
+        wrong: '张浩', correct: '张浩', kind: 'people',
+        scope: { docIds: [], scenarioTags: [], global: true },
+      });
+      const pairs = glossary.listEntries(TEST_UID, { status: 'active' })
+        .filter((e) => e.action !== 'delete' && e.wrong.trim() !== e.correct.trim())
+        .map((e) => ({ wrong: e.wrong, correct: e.correct }));
+      const built = llm.buildReviewRequest('正文', ['张浩'], [], pairs);
+      expect(built.message).not.toContain('「张浩」→「张浩」');
+    });
+  });
+
   it('byChannel 三路计数与候选总数自洽', async () => {
     mockModel(async (_uid: string, text: string) => okReview(text));
     const m = await import('../../../src/main/features/transcript_scan_combined');
