@@ -32,6 +32,7 @@ import type { AgentTool } from '#core-agent';
 import { createLogger } from '../../logger';
 import * as transcriptGlossary from '../../features/transcript_glossary';
 import * as transcriptAutoCorrect from '../../features/transcript_auto_correct';
+import * as transcriptScanCombined from '../../features/transcript_scan_combined';
 import type { GlossaryKind, RiskLevel } from '../../features/transcript_glossary';
 import {
   buildConfirmItems,
@@ -142,7 +143,11 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
     description:
       'Scan a meeting transcript against the user\'s correction glossary and report matches\n'
       + 'WITHOUT changing the text. Run right after fetching a transcript, before writing minutes.\n'
-      + 'Pass the text verbatim. Reports auto-applicable vs needs-confirmation separately.',
+      + 'Pass the text verbatim. Reports auto-applicable vs needs-confirmation separately.\n'
+      + 'Set includeReview:true to ALSO let a model read the text and propose corrections the\n'
+      + 'glossary cannot match (misspellings that sound/look nothing like the right word). Those\n'
+      + 'suggestions are marked as coming from the model and are NEVER applied automatically —\n'
+      + 'the user must tick them one by one. It costs a model call, so turn it on deliberately.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -162,6 +167,13 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
         includeDelete: {
           type: 'boolean',
           description: 'Also scan filler/verbal-tic deletion rules. Default false (P1 rules).',
+        },
+        includeReview: {
+          type: 'boolean',
+          description:
+            'Also let a model read the text and propose corrections the glossary cannot match.\n'
+            + 'Default false (it costs a model call). Use when the meeting likely contains names or\n'
+            + 'terms not yet in the glossary. Results are candidates only; the user must confirm them.',
         },
       },
       required: ['text', 'docId'],
@@ -186,21 +198,59 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
         };
       }
 
-      const scan = transcriptAutoCorrect.scanText(text, entries, {
-        docId,
-        ...(scenarioTags && scenarioTags.length ? { scenarioTags } : {}),
-        includeDelete: input.includeDelete === true,
-        maxCandidates: MAX_CANDIDATES,
-      });
+      /**
+       * 扫描：默认走纯规则（同步、零成本、零依赖）；`includeReview: true` 时才走
+       * 「规则 + 召回 + AI 复核」三路合一的共享接缝。
+       *
+       * 为什么条件路由而不是统一走共享函数：共享函数是 async 且会引入召回层的
+       * 额外候选。默认路径保持与历史完全一致（零行为变化），把新能力放在显式开关后，
+       * 这样"没打开就绝对没变化"可以被逐字核对。
+       */
+      const wantReview = input.includeReview === true;
+      let ruleScan: transcriptAutoCorrect.ScanResult;
+      let candidates: transcriptAutoCorrect.CorrectionCandidate[];
+      let review = null as Awaited<ReturnType<typeof transcriptScanCombined.scanTranscriptCombined>>['review'];
+      let byChannel: { exact: number; recall: number; model: number } | null = null;
 
-      const auto = scan.candidates.filter((c) => c.riskLevel !== 'high');
-      const needsConfirm = scan.candidates.filter((c) => c.riskLevel === 'high');
+      if (wantReview) {
+        const combined = await transcriptScanCombined.scanTranscriptCombined(userId, text, {
+          docId,
+          ...(scenarioTags && scenarioTags.length ? { scenarioTags } : {}),
+          includeDelete: input.includeDelete === true,
+          includeRecall: true,
+          includeReview: true,
+          maxCandidates: MAX_CANDIDATES,
+        });
+        ruleScan = combined.ruleScan;
+        candidates = combined.candidates;
+        review = combined.review;
+        byChannel = combined.stats.byChannel;
+      } else {
+        ruleScan = transcriptAutoCorrect.scanText(text, entries, {
+          docId,
+          ...(scenarioTags && scenarioTags.length ? { scenarioTags } : {}),
+          includeDelete: input.includeDelete === true,
+          maxCandidates: MAX_CANDIDATES,
+        });
+        candidates = ruleScan.candidates;
+      }
+
+      const scan = ruleScan;
+      const auto = candidates.filter((c) => c.riskLevel !== 'high' && c.fromModel !== true);
+      const needsConfirm = candidates.filter((c) => c.riskLevel === 'high');
+      // 模型来源单独成段：它们既不是"可自动应用"，也不是"高危待确认"，
+      // 而是"AI 提议、必须逐条人工拍板"的第三类。
+      const modelRows = candidates.filter((c) => c.fromModel === true);
 
       const lines: string[] = [
         `Scanned with ${scan.stats.entriesScanned} active glossary entries.`,
-        `Candidates: ${scan.stats.candidates} (auto-applicable ${auto.length}, needs-confirmation ${needsConfirm.length},`
-        + ` denied-by-context ${scan.stats.denied}).`,
+        `Candidates: ${candidates.length} (auto-applicable ${auto.length}, needs-confirmation ${needsConfirm.length},`
+        + ` from-model ${modelRows.length}, denied-by-context ${scan.stats.denied}).`,
       ];
+      if (scan.stats.nameRosterSkipped) {
+        // 口径可见：词表里"左右一样"的名册条目不参与替换扫描，否则用户以为丢了词条。
+        lines.push(`Note: ${scan.stats.nameRosterSkipped} name-roster entr${scan.stats.nameRosterSkipped === 1 ? 'y' : 'ies'} skipped (wrong === correct; nothing to replace).`);
+      }
       if (scan.stats.truncated) {
         // 截断必须可见，否则模型会以为"就这么多"。
         lines.push(`WARNING: candidate list was TRUNCATED at ${MAX_CANDIDATES}; more matches may exist.`);
@@ -210,6 +260,41 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
         lines.push('', '## Auto-applicable (risk=low|medium)');
         for (const c of auto.slice(0, MAX_LISTED)) lines.push(candidateLine(c));
         if (auto.length > MAX_LISTED) lines.push(`... ${auto.length - MAX_LISTED} more.`);
+      }
+
+      if (modelRows.length) {
+        lines.push(
+          '',
+          '## Proposed by model review (NEVER auto-applied — the user must tick each one)',
+          'These were proposed by a model reading the text, not matched against the glossary.',
+          '`transcript_glossary_apply` will NOT apply them on its own. Show them to the user and let',
+          'them confirm; only then do they take effect.',
+        );
+        for (const c of modelRows.slice(0, MAX_LISTED)) lines.push(candidateLine(c));
+        if (modelRows.length > MAX_LISTED) lines.push(`... ${modelRows.length - MAX_LISTED} more.`);
+      }
+
+      if (review) {
+        // AI 这一路的执行情况**必须如实透出**：没跑要说没跑，跑了一半要说跑了一半。
+        const parts = [
+          `chunks ${review.chunksScanned}/${review.chunksTotal}`,
+          `known-targets ${review.knownCount}`,
+        ];
+        if (review.skipped) parts.push(`SKIPPED=${review.skipped}`);
+        if (review.truncated) parts.push('TRUNCATED (text not fully reviewed)');
+        if (review.failedChunks) parts.push(`failed-chunks ${review.failedChunks} (results may be incomplete)`);
+        if (review.rejected) parts.push(`rejected ${review.rejected}`);
+        if (review.outsideAllowlist) parts.push(`outside-known-list ${review.outsideAllowlist}`);
+        lines.push('', `Model review: ${parts.join(' · ')}`);
+        if (review.skipped === 'no_model') {
+          lines.push('(No model is configured for this user, so review did not run. Rule + recall results above are complete.)');
+        } else if (review.skipped === 'model_failed') {
+          lines.push('(Model review failed. Rule + recall results above are unaffected and complete.)');
+        }
+      }
+
+      if (byChannel) {
+        lines.push(`By channel: exact ${byChannel.exact} · recall ${byChannel.recall} · model ${byChannel.model}.`);
       }
 
       if (needsConfirm.length) {

@@ -110,6 +110,19 @@ export interface CombinedScanOptions {
   /** 抑制判定：返回 true 的候选不出行。由调用方注入（面板走回执账本）。 */
   isSuppressed?: (entryRef: string) => Promise<boolean> | boolean;
   maxCandidates?: number;
+  /**
+   * `byChannel.exact` 的口径。
+   *
+   * - `'strict'`（默认）：只数真正走字面命中的候选；模型候选单独计进 `model`。
+   *   ⇒ `exact + recall + model === candidates.length`，三路互斥、可自洽核对。
+   * - `'legacy-panel'`：**保留面板的历史口径** —— 面板给规则候选统一标
+   *   `channel: 'exact'`，于是模型候选也被算进 `exact`，`model` 靠 `review` 单独给。
+   *   这是既有 UI 的既有断言（`transcript-scan-review.test.ts` 明确断过
+   *   `{exact:1, recall:1, model:0}`），切换会改坏界面读数。
+   *
+   * 默认取 strict：新调用方（agent）应拿到自洽的口径；面板显式传 legacy 保持零变化。
+   */
+  byChannelMode?: 'strict' | 'legacy-panel';
 }
 
 /** 把模型候选转成与规则候选同构的形态（面板与 agent 共用同一转换）。 */
@@ -288,6 +301,11 @@ export async function scanTranscriptCombined(
     }
   }
 
+  const exactStrict = candidates.filter((c) => c.fromModel !== true && c.channel !== 'recall').length;
+  const recallCount = candidates.filter((c) => c.channel === 'recall').length;
+  const modelCount = candidates.filter((c) => c.fromModel === true).length;
+  const legacy = options.byChannelMode === 'legacy-panel';
+
   return {
     ruleScan,
     candidates,
@@ -298,11 +316,11 @@ export async function scanTranscriptCombined(
       denied: ruleScan.stats.denied,
       truncated: ruleScan.stats.truncated,
       nameRosterSkipped: ruleScan.stats.nameRosterSkipped,
-      byChannel: {
-        exact: candidates.filter((c) => c.fromModel !== true && c.channel !== 'recall').length,
-        recall: candidates.filter((c) => c.channel === 'recall').length,
-        model: candidates.filter((c) => c.fromModel === true).length,
-      },
+      byChannel: legacy
+        // 面板历史口径：非召回的都算 exact（含模型候选），model 由 review 单独给。
+        ? { exact: exactStrict + modelCount, recall: recallCount, model: 0 }
+        // 严格口径：三路互斥，exact + recall + model === candidates.length
+        : { exact: exactStrict, recall: recallCount, model: modelCount },
       quotedExample: quotedRows.length,
       suppressed: suppressedRows,
     },
