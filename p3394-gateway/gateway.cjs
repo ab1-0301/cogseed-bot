@@ -65,6 +65,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { OpencodeApi } = require('./opencode-api.cjs');
 const { spawn } = require('child_process');
 
 // ── 命令行参数（G-35 统一包快速接入）：环境变量之外的便捷入口——
@@ -2453,6 +2454,9 @@ class ClaudePersistentRuntime {
 // server 按工作目录复用（同项目多会话共享），会话连续性由 opencode 服务端
 // 自管。reasoning 与正文的 delta 都是 field:'text'，按 partID→type 映射
 // 区分，思考流不混进气泡。COGSEED_P3394_OPENCODE_PERSISTENT=0 回退 sscli。
+// OpenCode 2 uses authenticated /api/session, asynchronous /prompt + /wait,
+// projected messages and /api/event. opencode-api.cjs negotiates that contract;
+// the legacy transport below remains for v1 servers.
 const OPENCODE_PERSISTENT_ENABLED = String(process.env.COGSEED_P3394_OPENCODE_PERSISTENT ?? '1').trim() !== '0';
 // 无人值守放行：opencode server 的 bash/edit 默认 permission.asked 等人工
 // 批准，headless 无人应答会永久挂起。垫片/oneshot 模式下同一 CLI 本就是
@@ -2476,6 +2480,9 @@ class OpencodeRuntime {
     this.servers.set(key, entry);
     entry.ready = (async () => {
       const serveEnv = { ...process.env };
+      // Each managed server owns an in-memory credential; never persist or log it.
+      const password = serveEnv.OPENCODE_SERVER_PASSWORD || crypto.randomBytes(24).toString('hex');
+      serveEnv.OPENCODE_SERVER_PASSWORD = password;
       if (OPENCODE_AUTO_APPROVE && !serveEnv.OPENCODE_CONFIG_CONTENT) {
         serveEnv.OPENCODE_CONFIG_CONTENT = '{"permission":{"bash":"allow","edit":"allow","webfetch":"allow","websearch":"allow"}}';
       }
@@ -2497,6 +2504,11 @@ class OpencodeRuntime {
       child.on('close', () => { if (this.servers.get(key) === entry) this.servers.delete(key); });
       entry.port = port;
       entry.base = 'http://127.0.0.1:' + port;
+      entry.api = new OpencodeApi(entry.base, password, serveEnv.OPENCODE_SERVER_USERNAME || 'opencode');
+      try { await entry.api.detect(); } catch (error) {
+        await killProcessTree(child, 'SIGTERM');
+        throw error;
+      }
       this._subscribeEvents(entry);
       return entry;
     })();
@@ -2507,7 +2519,9 @@ class OpencodeRuntime {
   _subscribeEvents(entry) {
     const connect = () => {
       if (this.closing || this.servers.get(entry.key) !== entry || !entry.child || entry.child.exitCode !== null || entry.child.signalCode !== null) return;
-      const req = http.get(entry.base + '/event', (res) => {
+      const req = http.get(entry.base + (entry.api.v2 ? '/api/event' : '/event'), { headers: entry.api.headers }, (res) => {
+        res.setEncoding('utf8');
+        if (res.statusCode !== 200) { res.resume(); res.on('end', () => { setTimeout(connect, 2000).unref(); }); return; }
         let buf = '';
         res.on('data', (c) => {
           buf += c;
@@ -2527,10 +2541,14 @@ class OpencodeRuntime {
     connect();
   }
   _onEvent(ev) {
-    const p = ev && ev.properties;
+    const p = ev && (ev.properties || ev.data);
     if (!p || typeof p.sessionID !== 'string') return;
     const turn = this.turns.get(p.sessionID);
-    if (!turn) return;
+    if (!turn || turn.cancelled) return;
+    if (ev.type === 'session.text.delta' && typeof p.delta === 'string') {
+      turn.onDelta && turn.onDelta(p.delta);
+      return;
+    }
     if (ev.type === 'message.part.updated' && p.part && typeof p.part.id === 'string') {
       const part = p.part;
       turn.partTypes.set(part.id, part.type);
@@ -2566,14 +2584,16 @@ class OpencodeRuntime {
       return;
     }
     const server = await this._serverFor(cwd);
-    const created = await this._postJson(server.base, '/session', {});
+    const created = server.api.v2
+      ? { id: await server.api.createSession(cwd) }
+      : await this._postJson(server.base, '/session', {}, server.api.headers);
     if (!created || typeof created.id !== 'string') throw new Error('p3394_opencode_session_failed');
     this.sessions.set(sessionId, { cwd, ocSessionId: created.id });
   }
-  _postJson(base, pathName, body) {
+  _postJson(base, pathName, body, headers = {}) {
     return new Promise((resolve, reject) => {
       const data = JSON.stringify(body);
-      const req = http.request(base + pathName, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
+      const req = http.request(base + pathName, { method: 'POST', headers: { ...headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
         let buf = '';
         res.on('data', (c) => { buf += c; });
         res.on('end', () => {
@@ -2586,9 +2606,9 @@ class OpencodeRuntime {
       req.end();
     });
   }
-  _getJson(base, pathName) {
+  _getJson(base, pathName, headers = {}) {
     return new Promise((resolve, reject) => {
-      const req = http.get(base + pathName, (res) => {
+      const req = http.get(base + pathName, { headers }, (res) => {
         let buf = '';
         res.on('data', (c) => { buf += c; });
         res.on('end', () => {
@@ -2601,7 +2621,7 @@ class OpencodeRuntime {
   }
   _abortSession(server, sessionId) {
     return new Promise((resolve, reject) => {
-      const req = http.request(server.base + '/session/' + encodeURIComponent(sessionId) + '/abort', { method: 'POST' }, (res) => {
+      const req = http.request(server.base + (server.api.v2 ? '/api/session/' : '/session/') + encodeURIComponent(sessionId) + (server.api.v2 ? '/interrupt?resume=false' : '/abort'), { method: 'POST', headers: server.api.headers }, (res) => {
         let buf = '';
         res.on('data', (c) => { buf += c; });
         res.on('end', () => {
@@ -2644,7 +2664,7 @@ class OpencodeRuntime {
       for (const [, hitEntry] of this.servers) { entry = hitEntry; break; }
       if (!entry) entry = await this._serverFor(process.cwd());
       else await entry.ready;
-      const body = await this._getJson(entry.base, '/api/model');
+      const body = await this._getJson(entry.base, '/api/model', entry.api.headers);
       const rawModels = body && Array.isArray(body.data)
         ? body.data
         : (body && Array.isArray(body.models) ? body.models : null);
@@ -2681,9 +2701,15 @@ class OpencodeRuntime {
     const turn = { onDelta, onProgress, partTypes: new Map(), timer: null, progressCount: 0, lastText: '', taskId: (opts && opts.taskId) || null, req: null, server, ocSessionId: entry.ocSessionId, cancelled: false };
     this.turns.set(entry.ocSessionId, turn);
     try {
+      if (server.api.v2) {
+        return await server.api.deliver(entry.ocSessionId, text + note + hint, opts && opts.execPrefs && opts.execPrefs.model, {
+          onRequest: (req) => { turn.req = req; },
+          isCancelled: () => turn.cancelled,
+        });
+      }
       const msg = await new Promise((resolve, reject) => {
         const data = JSON.stringify({ parts: [{ type: 'text', text: text + note + hint }] });
-        const req = http.request(server.base + '/session/' + encodeURIComponent(entry.ocSessionId) + '/message', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
+        const req = http.request(server.base + '/session/' + encodeURIComponent(entry.ocSessionId) + '/message', { method: 'POST', headers: { ...server.api.headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
           let buf = '';
           res.on('data', (c) => { buf += c; });
           res.on('end', () => {
@@ -2702,6 +2728,7 @@ class OpencodeRuntime {
       const out = (msg.parts || []).filter((p) => p && p.type === 'text' && typeof p.text === 'string').map((p) => p.text).join('');
       return (out.trim() || (turn.lastText || '').trim());
     } finally {
+      turn.settled = true;
       if (turn.timer) clearTimeout(turn.timer);
       // 宽限删除：SSE 帧与同步 HTTP 终态分属两个连接、无到达顺序保证——
       // 终态先到时立刻删 turn 会把紧随其后的过程/增量帧全部丢弃（终态文本
@@ -2717,7 +2744,7 @@ class OpencodeRuntime {
     if (!taskId) return false;
     const matches = [];
     for (const [, turn] of this.turns) {
-      if (turn.taskId === String(taskId) && turn.req && !turn.req.destroyed) {
+      if (turn.taskId === String(taskId) && !turn.settled && (turn.server.api.v2 || (turn.req && !turn.req.destroyed))) {
         turn.cancelled = true;
         matches.push(turn);
       }
