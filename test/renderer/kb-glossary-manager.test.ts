@@ -169,6 +169,11 @@ describe('源码契约', () => {
       'transcript.glossary.setStatus', 'transcript.glossary.delete', 'transcript.glossary.setOwnerNote',
       'transcript.glossary.seedInitial', 'transcript.queryRewrite.set',
       'transcript.glossary.exportPack', 'transcript.glossary.reviewPack', 'transcript.glossary.importPack',
+      // 单条编辑（方案 §七人工维护，2026-10-15 补）。主进程侧一次完成替换：
+      // 词条身份是 wrong+correct，改了 wrong 就等于换了一条 —— 前端拆成
+      // delete + upsert 两次调用会在中途失败时丢掉用户刚改的词条。
+      // 所以这里**必须**新开一条通道，不能复用 delete。
+      'transcript.glossary.update',
       'transcript.metrics.summary',
       // specs/013 T057 / D16：指标区第二分区「会议引用」读会议指标——**只读**通道，
       // 与既有 transcript.metrics.summary 两数据源两读口（互不混流），不是写入。

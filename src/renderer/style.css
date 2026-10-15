@@ -33095,6 +33095,15 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   flex-wrap: wrap;
   gap: var(--space-1);
 }
+/* 勾选用途说明：占满一行，压在批量按钮上方。
+   没有这句时用户不知道勾选能干什么（2026-10-15 反馈：看着「选择」问"这是啥意思"）。 */
+.kb-glo__bulk-help {
+  flex-basis: 100%;
+  margin: 0 0 var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+}
 .kb-glo__list {
   max-height: min(46vh, 420px);
   overflow-y: auto;

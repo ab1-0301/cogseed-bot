@@ -320,6 +320,24 @@ export const invokeHandlers = {
     deleted: transcriptGlossary.deleteEntry(ctx.userId, requireText(payload?.id, 'id', 128)),
   }),
 
+  /**
+   * 编辑一条已有词条（方案 §七「词表管理」的人工维护入口）。
+   *
+   * 在主进程侧一次完成替换：词条身份是 `wrong + correct`，改了 `wrong` 就等于
+   * 换了一条 —— 前端若拆成 delete + upsert 两次调用，中途失败会**丢掉用户刚改的词条**。
+   * 详见 `transcriptGlossary.updateEntry`。
+   *
+   * 失败原因（`not_found` / `pure_digit_variant` / `duplicate` / `empty`）原样返回，
+   * 由界面翻成人话，主进程不拼用户文案。
+   */
+  'transcript.glossary.update': async (payload: Payload, ctx: IpcContext) => (
+    transcriptGlossary.updateEntry(
+      ctx.userId,
+      requireText(payload?.id, 'id', 128),
+      { wrong: payload?.wrong, correct: payload?.correct, kind: payload?.kind },
+    )
+  ),
+
   'transcript.glossary.import': async (payload: Payload, ctx: IpcContext) => ({
     ...transcriptGlossary.importGlossary(ctx.userId, payload?.payload ?? payload, {
       mode: payload?.mode === 'replace' ? 'replace' : 'merge',

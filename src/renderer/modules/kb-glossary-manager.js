@@ -260,6 +260,125 @@
       host.dataset.tone = state.statusTone;
     }
 
+    /**
+     * 编辑一条词条（方案 §七人工维护入口）。
+     *
+     * 用户视角（2026-10-15 反馈）：「发现有个地方明显有问题，但其实不能改，
+     * 那就等于说这个路径是不通的」。此前词表面板只能暂停/删除，改不了内容。
+     *
+     * 文案原则：不出现"身份""作用域""派生"这类内部词；风险等级**只读展示**，
+     * 并明说"为什么有的词不会自动改" —— 用户改完发现不自动生效时，
+     * 最需要的是一句解释，而不是一个能改却没用的开关。
+     */
+    function openEdit(entry) {
+      const fieldIds = { wrong: 'glo-edit-wrong', correct: 'glo-edit-correct', kind: 'glo-edit-kind' };
+      const riskLabel = entry.status === 'paused'
+        ? t('kb.glossary.status_paused', '已暂停')
+        : t(`kb.transcriptCorrect.risk_${riskKeyOf(entry.riskLevel)}`, riskKeyOf(entry.riskLevel));
+      const riskNote = riskKeyOf(entry.riskLevel) === 'high'
+        ? t('kb.glossary.edit_risk_note_high', '同类词里属于高危：命中后不会自动替换，需要你逐条确认，避免把正常用词改错。')
+        : t('kb.glossary.edit_risk_note', '当前风险：{risk}。改完保存立即生效，之后的转写会按新写法纠错。', { risk: riskLabel });
+
+      const bodyHtml = root.uiForm({
+        fields: [
+          {
+            wide: true,
+            html: root.uiField({
+              id: fieldIds.wrong,
+              label: t('kb.glossary.edit_wrong', '转写里出现的错词'),
+              hint: t('kb.glossary.edit_intro', '左边是转写里出现的错词，右边是应该改成的写法。改完保存即可。'),
+              control: { kind: 'input', value: entry.wrong, attrs: { maxlength: '80' } },
+            }),
+          },
+          {
+            wide: true,
+            html: root.uiField({
+              id: fieldIds.correct,
+              label: t('kb.glossary.edit_correct', '正确写法'),
+              control: { kind: 'input', value: entry.action === 'delete' ? '' : entry.correct, attrs: { maxlength: '200' } },
+            }),
+          },
+          {
+            wide: true,
+            html: root.uiField({
+              id: fieldIds.kind,
+              label: t('kb.glossary.edit_kind', '类别（只影响分组与排序）'),
+              control: {
+                kind: 'select',
+                value: kindKey(entry.kind),
+                options: KINDS.map((k) => ({
+                  value: k,
+                  label: t(`kb.transcriptCorrect.kind_${k}`, k),
+                })),
+              },
+            }),
+          },
+          {
+            wide: true,
+            html: `<p class="ui-field__hint">${riskNote}</p>`,
+          },
+        ],
+      });
+
+      const editModal = root.uiFormModal({
+        title: t('kb.glossary.edit_title', '编辑词条'),
+        size: 'md',
+        bodyHtml,
+        cancelLabel: t('common.cancel', '取消'),
+        submitLabel: t('kb.glossary.edit_save', '保存'),
+        busyLabel: t('kb.glossary.edit_saving', '保存中…'),
+        initialFocus: `#${fieldIds.wrong}`,
+        feedbackAttrs: { 'data-glo-edit-feedback': 'true' },
+        onSubmit: async () => {
+          const read = (id) => editModal.dialog.querySelector(`#${id}`);
+          const kindHost = read(fieldIds.kind);
+          const wrong = String(read(fieldIds.wrong)?.value || '').trim();
+          const correct = String(read(fieldIds.correct)?.value || '').trim();
+          const kind = String(kindHost?._uiSelectApi?.getValue?.() || kindKey(entry.kind));
+          if (!wrong || !correct) {
+            editModal.setFeedback(t('kb.glossary.edit_need_both', '错词和正确写法都要填。如果这条是「见到就删」的规则，请改用列表里的删除。'));
+            return;
+          }
+          editModal.setBusy(true);
+          try {
+            const result = await root.cogseed.invoke('transcript.glossary.update', {
+              id: entry.id, wrong, correct, kind,
+            });
+            if (!result?.ok) {
+              editModal.setBusy(false);
+              editModal.setFeedback(editFailureText(result?.reason));
+              return;
+            }
+            editModal.close('saved');
+            setStatus(t('kb.glossary.edit_saved', '已保存：{wrong} → {correct}', { wrong, correct }), '');
+            await reload();
+          } catch (error) {
+            log?.warn('glossary update failed', { error: error?.message || String(error) });
+            editModal.setBusy(false);
+            editModal.setFeedback(t('kb.glossary.edit_failed', '保存失败，请稍后重试。'));
+          }
+        },
+      });
+      return editModal;
+    }
+
+    /** 把主进程的失败原因翻成人话（主进程不拼用户文案）。 */
+    function editFailureText(reason) {
+      if (reason === 'pure_digit_variant') {
+        return t('kb.glossary.edit_reject_digits', '纯数字不能作为错词：会被当成真实的学号、分数或金额，误伤正常内容。');
+      }
+      if (reason === 'duplicate') {
+        return t('kb.glossary.edit_duplicate', '已经有一条完全一样的词条了。请先删掉旧的那条，或改成别的写法。');
+      }
+      if (reason === 'not_found') {
+        return t('kb.glossary.edit_missing', '这条词条已经不存在了（可能在别处被删掉）。关闭后刷新列表即可。');
+      }
+      if (reason === 'empty') {
+        return t('kb.glossary.edit_need_both', '错词和正确写法都要填。如果这条是「见到就删」的规则，请改用列表里的删除。');
+      }
+      return t('kb.glossary.edit_failed', '保存失败，请稍后重试。');
+    }
+
     /** 本地埋点汇总（方案 §8.2）：确认耗时中位数 / 保留率分布 / 词表里程碑。 */
     async function loadMetrics() {
       try {
@@ -419,24 +538,32 @@
       if (!host) return;
       const rows = visibleEntries();
       const count = state.selected.size;
+      // 用户视角：勾选的用途必须写出来。
+      // 实测（2026-10-15）用户看着行里的「选择」按钮问"这个选择是啥意思？"——
+      // 按钮只说了动作，没说选了能干什么，也没说和"暂停/启用"是两个不同维度。
+      // 所以这里在批量条最前面放一句随勾选状态切换的说明，让用途和结果都可见。
+      const helper = count > 0
+        ? t('kb.glossary.bulk_help_active', '已勾选 {count} 条。可以批量暂停或启用它们；也可以只改某一条——用那一行的「编辑」。', { count })
+        : t('kb.glossary.bulk_help_idle', '勾选多条后可批量暂停或启用（暂停的条目不再参与转写纠错）。只想改某一条，用那一行的「编辑」。');
       host.innerHTML = [
+        `<p class="kb-glo__bulk-help" data-glo-bulk-help>${helper}</p>`,
         button({
           label: t('kb.glossary.select_all', '全选（{count}）', { count: rows.length }),
           role: 'ghost', size: 'sm', disabled: state.busy || rows.length === 0,
           attrs: { 'data-glo-action': 'select-all' },
         }),
         button({
-          label: t('kb.glossary.clear_selection', '清空选择'),
+          label: t('kb.glossary.clear_selection', '取消全部勾选'),
           role: 'ghost', size: 'sm', disabled: state.busy || count === 0,
           attrs: { 'data-glo-action': 'clear-selection' },
         }),
         button({
-          label: t('kb.glossary.pause_selected', '暂停所选（{count}）', { count }),
+          label: t('kb.glossary.pause_selected', '批量暂停（{count}）', { count }),
           role: 'ghost', size: 'sm', disabled: state.busy || count === 0,
           attrs: { 'data-glo-action': 'pause-selected' },
         }),
         button({
-          label: t('kb.glossary.resume_selected', '启用所选（{count}）', { count }),
+          label: t('kb.glossary.resume_selected', '批量启用（{count}）', { count }),
           role: 'ghost', size: 'sm', disabled: state.busy || count === 0,
           attrs: { 'data-glo-action': 'resume-selected' },
         }),
@@ -514,13 +641,21 @@
       actions.className = 'kb-glo__row-actions';
       actions.innerHTML = [
         button({
+          // 用户视角：这个按钮是"把这条挑出来，好和别的条目一起处理"，
+          // 不是"这条生效/不生效"。旧文案「选择」二字没说选了干什么，
+          // 实测被问"这个选择是啥意思？"（2026-10-15）。
           label: state.selected.has(entry.id)
             ? t('kb.glossary.selected', '已选')
-            : t('kb.glossary.select', '选择'),
+            : t('kb.glossary.pick', '勾选'),
           role: state.selected.has(entry.id) ? 'primary' : 'ghost',
           size: 'sm',
           disabled: state.busy,
           attrs: { 'data-glo-select': entry.id },
+        }),
+        button({
+          label: t('kb.glossary.edit', '编辑'),
+          role: 'ghost', size: 'sm', disabled: state.busy,
+          attrs: { 'data-glo-edit': entry.id },
         }),
         button({
           label: entry.status === 'paused'
@@ -1128,6 +1263,18 @@
       const toggle = event.target.closest('[data-glo-toggle]');
       if (toggle) {
         void toggleStatus(toggle.getAttribute('data-glo-toggle'), toggle.getAttribute('data-glo-status'));
+        return;
+      }
+      const edit = event.target.closest('[data-glo-edit]');
+      if (edit) {
+        const target = state.entries.find((e) => e.id === edit.getAttribute('data-glo-edit'));
+        if (!target) {
+          // 列表与数据不同步时的兜底：不弹空表单，直接说清并刷新。
+          setStatus(t('kb.glossary.edit_missing', '这条词条已经不存在了（可能在别处被删掉）。关闭后刷新列表即可。'), 'warning');
+          void reload();
+          return;
+        }
+        openEdit(target);
         return;
       }
       const del = event.target.closest('[data-glo-delete]');

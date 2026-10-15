@@ -876,6 +876,117 @@ export function deleteEntry(userId: string, id: string): boolean {
   return true;
 }
 
+export type UpdateEntryResult =
+  | { ok: true; entry: GlossaryEntry; replacedId: string | null }
+  | { ok: false; reason: 'not_found' | 'pure_digit_variant' | 'duplicate' | 'empty' };
+
+/**
+ * 编辑一条已有词条（方案 §七「词表管理」的人工维护入口）。
+ *
+ * 用户场景（2026-10-15 反馈）：「发现有个地方明显有问题，但其实不能改，那这个路径是不通的」。
+ * 此前 `correct` 只能走本体对齐改（`retargetEntry`），`wrong` 根本改不了。
+ *
+ * **为什么必须在主进程一次做完，而不是前端「先删后加」**：
+ *   词条的**身份是 `wrong + correct`**（见 `upsertEntry` 的 `existingIndex` 匹配）。
+ *   改了 `wrong` 就等于换了一条词条 —— 拆成 delete + upsert 两次调用，
+ *   中途失败（崩溃、IPC 中断、新写法被 `pure_digit_variant` 拒绝）会**直接丢掉词条**。
+ *   这里一次 `loadGlossary` + 一次 `saveGlossary`（tmp+rename 原子写），
+ *   编辑**要么全成、要么全不动**。
+ *
+ * 三条分支，严格按"改动语义最小"路由，避免破坏审计口径：
+ *
+ *   1. `wrong` 没变 → 委托 `retargetEntry`。它是既有的写法修正路径，
+ *      已经保证了"写法修正 ≠ 一次新确认"（不碰 `replacedIn` 台账与 `freq`）。
+ *      这里**绝不自己重算**，否则 `retargetEntry` 的语义会在编辑入口被绕过。
+ *   2. `wrong` 变了 → 换身份：用新身份生成新 `id`，替换掉旧行，并**继承**
+ *      `createdAt` / `freq` / `replacedIn` / `status`。用户是在"改这一条"，
+ *      不是"新建一条"，台账与统计必须跟着走，否则审计断链。
+ *      风险等级取 `max(原等级, 新派生等级)` —— 与 `effectiveRiskLevel`
+ *      同一条纪律：只能更严，不能因为编辑就把高危词降级。
+ *   3. `kind` 改了 → 与上面两支正交，单独落。
+ */
+export function updateEntry(
+  userId: string,
+  id: string,
+  changes: { wrong?: unknown; correct?: unknown; kind?: unknown },
+): UpdateEntryResult {
+  const prev = findEntry(userId, id);
+  if (!prev) return { ok: false, reason: 'not_found' };
+
+  const hasWrong = changes.wrong !== undefined;
+  const hasCorrect = changes.correct !== undefined;
+  const hasKind = changes.kind !== undefined;
+
+  const wrong = hasWrong ? bounded(changes.wrong, 'wrong', MAX_WRONG_LEN) : prev.wrong;
+  const correct = hasCorrect ? bounded(changes.correct, 'correct', MAX_CORRECT_LEN) : prev.correct;
+  if (!wrong || !correct) return { ok: false, reason: 'empty' };
+
+  const foldedWrong = foldText(wrong).trim();
+  const wrongChanged = foldedWrong !== foldText(prev.wrong).trim();
+  const correctChanged = foldText(correct).trim() !== foldText(prev.correct).trim();
+
+  // 纯数字变体是 upsert 的既有红线（无法与真实数字区分）；编辑入口不得绕过。
+  if (wrongChanged && isPureDigits(wrong)) return { ok: false, reason: 'pure_digit_variant' };
+
+  // ── 分支 1：身份没变 → 交给 retargetEntry（保住"写法修正 ≠ 新确认"的台账语义）──
+  if (!wrongChanged) {
+    if (correctChanged) {
+      const retargeted = retargetEntry(userId, id, correct);
+      if (!retargeted) return { ok: false, reason: 'not_found' };
+    }
+    if (hasKind) {
+      const file = loadGlossary(userId);
+      const entry = file.entries.find((e) => e.id === id);
+      if (!entry) return { ok: false, reason: 'not_found' };
+      entry.kind = normalizeKind(changes.kind);
+      entry.updatedAt = Date.now();
+      saveGlossary(userId, file);
+    }
+    const entry = findEntry(userId, id);
+    if (!entry) return { ok: false, reason: 'not_found' };
+    return { ok: true, entry, replacedId: null };
+  }
+
+  // ── 分支 2：wrong 变了 → 换身份，一次读写完成替换 ──
+  const file = loadGlossary(userId);
+  const index = file.entries.findIndex((e) => e.id === id);
+  if (index < 0) return { ok: false, reason: 'not_found' };
+  const current = file.entries[index];
+
+  const foldedCorrect = foldText(correct).trim();
+  // 新身份撞上另一条已有词条 → 拒绝，让用户先处理那一条，不静默合并。
+  const clash = file.entries.some(
+    (e, i) => i !== index
+      && foldText(e.wrong).trim() === foldedWrong
+      && foldText(e.correct).trim() === foldedCorrect,
+  );
+  if (clash) return { ok: false, reason: 'duplicate' };
+
+  const action: GlossaryAction = current.action;
+  const others = file.entries
+    .filter((e, i) => i !== index && e.status === 'active' && foldText(e.wrong).trim() === foldedWrong)
+    .map((e) => e.correct);
+  // 原等级作为不可下调的下限：编辑不得把高危词降级。
+  const derived = effectiveRiskLevel({ wrong, correct, action }, current.riskLevel, { otherCorrects: others });
+  const riskLevel: RiskLevel = RISK_ORDER[derived] > RISK_ORDER[current.riskLevel] ? derived : current.riskLevel;
+
+  const entry: GlossaryEntry = {
+    ...current,
+    id: entryId(wrong, correct),
+    wrong,
+    correct,
+    kind: hasKind ? normalizeKind(changes.kind) : current.kind,
+    riskLevel,
+    boundary: defaultBoundary(wrong, action),
+    updatedAt: Date.now(),
+  };
+
+  const replacedId = current.id;
+  file.entries[index] = entry;
+  saveGlossary(userId, file);
+  return { ok: true, entry, replacedId };
+}
+
 export function markVerified(userId: string, id: string, at = Date.now()): GlossaryEntry | null {
   const file = loadGlossary(userId);
   const target = file.entries.find((e) => e.id === id);
