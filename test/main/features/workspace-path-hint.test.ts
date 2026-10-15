@@ -23,6 +23,14 @@ describe('candidatePathsForHint', () => {
     ]);
   });
 
+  it('joins a bare file name onto each base, conversation dir first', () => {
+    const convDir = path.join(ROOT, '跟进下下午和张浩的会议-4');
+    expect(candidatePathsForHint('2026-10-14_下午_张浩会议_会议纪要_v001.md', ctx({ bases: [convDir, ROOT] }))).toEqual([
+      path.join(convDir, '2026-10-14_下午_张浩会议_会议纪要_v001.md'),
+      path.join(ROOT, '2026-10-14_下午_张浩会议_会议纪要_v001.md'),
+    ]);
+  });
+
   it('prefers a recorded produced path whose tail matches the shortened hint', () => {
     const recorded = path.join(ROOT, 'spaces', 's1', '跟进-4', '纪要.md');
     const out = candidatePathsForHint('.../跟进-4/纪要.md', ctx({ recordedPaths: [recorded] }));

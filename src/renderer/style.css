@@ -4542,11 +4542,6 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   outline: 2px solid var(--primary);
   outline-offset: 1px;
 }
-.markdown-body code.chat-path-link[data-path-missing="1"] {
-  cursor: default;
-  text-decoration-line: line-through;
-  color: var(--muted);
-}
 .markdown-body pre code {
   background: none;
   border: none;

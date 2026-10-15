@@ -20,7 +20,7 @@ vi.mock('../../../src/main/features/kb_indexer', () => ({
   enqueue: vi.fn(),
   kbEvents: { on: vi.fn(), off: vi.fn(), emit: vi.fn() },
 }));
-vi.mock('../../../src/main/features/search', () => ({ upsertContext: vi.fn(), dropContext: vi.fn() }));
+vi.mock('../../../src/main/features/search', () => ({ upsertContext: vi.fn(), dropContext: vi.fn(), invalidateChatDisplayCatalog: vi.fn() }));
 vi.mock('../../../src/main/features/kb_vector', () => ({ findBySha1: vi.fn(() => null) }));
 
 let tmpDir: string;
@@ -44,7 +44,7 @@ afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-async function invoke(hint: string): Promise<any> {
+async function invoke(hints: string[], extra: Record<string, unknown> = {}): Promise<any> {
   const electron = await import('electron') as any;
   const { register } = await import('../../../src/main/ipc/index');
   register();
@@ -52,29 +52,53 @@ async function invoke(hint: string): Promise<any> {
   expect(registered).toBeTruthy();
   return registered[1](
     { sender: trustedIpcSender() },
-    { channel: 'workspace.resolvePathHint', payload: { hint } },
+    { channel: 'workspace.resolvePathHints', payload: { hints, ...extra } },
   );
 }
 
-describe('workspace.resolvePathHint', () => {
-  it('resolves an agent-shortened `.../<dir>/<file>` hint to the workspace file', async () => {
+describe('workspace.resolvePathHints', () => {
+  it('resolves shortened and bare file hints in one batch, null for misses', async () => {
     const dir = path.join(tmpDir, '跟进下下午和张浩的会议-4');
     fs.mkdirSync(dir);
-    const file = path.join(dir, '2026-10-14_下午_张浩会议_任务清单_v001.md');
-    fs.writeFileSync(file, '# 清单');
+    const list = path.join(dir, '2026-10-14_下午_张浩会议_任务清单_v001.md');
+    const root = path.join(tmpDir, 'root-note.md');
+    fs.writeFileSync(list, '# 清单');
+    fs.writeFileSync(root, 'x');
 
-    const result = await invoke('.../跟进下下午和张浩的会议-4/2026-10-14_下午_张浩会议_任务清单_v001.md');
+    const result = await invoke([
+      '.../跟进下下午和张浩的会议-4/2026-10-14_下午_张浩会议_任务清单_v001.md',
+      'root-note.md',
+      '.../nowhere/missing.md',
+    ]);
 
-    expect(result).toMatchObject({ ok: true, exists: true, path: file });
+    expect(result).toMatchObject({
+      ok: true,
+      results: {
+        '.../跟进下下午和张浩的会议-4/2026-10-14_下午_张浩会议_任务清单_v001.md': list,
+        'root-note.md': root,
+        '.../nowhere/missing.md': null,
+      },
+    });
   });
 
-  it('reports a missing file without throwing', async () => {
-    expect(await invoke('.../nowhere/missing.md')).toMatchObject({ ok: true, exists: false });
+  it('resolves a bare file name inside the conversation workspace dir', async () => {
+    const chats = await import('../../../src/main/features/chats');
+    const conv = await chats.createConversation(TEST_UID, { title: '张浩会议' });
+    const cid = conv.conversation_id;
+    const { getConversationWorkspacePath } = await import('../../../src/main/features/group_chat/conv_workspace');
+    const dir = await getConversationWorkspacePath(TEST_UID, cid);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, '2026-10-14_下午_张浩会议_会议纪要_v001.md');
+    fs.writeFileSync(file, '# 纪要');
+
+    const result = await invoke(['2026-10-14_下午_张浩会议_会议纪要_v001.md'], { cid });
+
+    expect(result.results['2026-10-14_下午_张浩会议_会议纪要_v001.md']).toBe(file);
   });
 
   it('does not resolve directories', async () => {
     fs.mkdirSync(path.join(tmpDir, 'folder.md'));
-    expect(await invoke('folder.md')).toMatchObject({ ok: true, exists: false });
+    expect((await invoke(['folder.md'])).results).toEqual({ 'folder.md': null });
   });
 
   it('never resolves an absolute file outside the workspace sandbox', async () => {
@@ -82,9 +106,15 @@ describe('workspace.resolvePathHint', () => {
     const file = path.join(outside, 'secret.md');
     fs.writeFileSync(file, 'x');
     try {
-      expect(await invoke(file)).toMatchObject({ ok: true, exists: false });
+      expect((await invoke([file])).results).toEqual({ [file]: null });
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it('ignores non-string hints and caps the batch', async () => {
+    const hints = Array.from({ length: 80 }, (_, i) => `f${i}.md`);
+    const result = await invoke([...hints, 42 as any]);
+    expect(Object.keys(result.results)).toHaveLength(50);
   });
 });

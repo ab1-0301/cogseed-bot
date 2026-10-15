@@ -9598,10 +9598,10 @@ function _streamingRestoreStableMedia(nextRoot, stable) {
 function _setStreamingFinalHtml(finalEl, html) {
   if (!finalEl) return;
   _replaceStreamingFinalHtml(finalEl, html);
-  // Every live paint (deltas, finalize, deferred math) lands here; history
-  // bubbles are decorated in appendMessage. Regex-only, no IPC per paint.
+  // Every live paint (deltas, finalize, deferred math) lands here; cached
+  // resolutions re-apply synchronously, new file names resolve once per batch.
   if (typeof window !== 'undefined' && typeof window.decorateChatPathCodes === 'function') {
-    window.decorateChatPathCodes(finalEl);
+    void window.decorateChatPathCodes(finalEl);
   }
 }
 
@@ -10236,7 +10236,10 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
     if (md) typesetMath(md);
   }
   if (!isHtmlSnippet && role !== 'user' && typeof window.decorateChatPathCodes === 'function') {
-    window.decorateChatPathCodes(msgDiv.querySelector('.markdown-body'));
+    void window.decorateChatPathCodes(msgDiv.querySelector('.markdown-body'), {
+      fresh: true,
+      cid: opts.cid || currentCid || '',
+    });
   }
   if (attachmentsHtml) _hydrateMessageAttachmentThumbs(msgDiv, attachmentCid);
   if (referencesHtml) _hydrateMessageReferenceFiles(msgDiv);
@@ -15712,6 +15715,10 @@ function _streamingSetFinal(msg, text, { archive = false } = {}) {
     _paintStreamingFinalMarkdown(msg, finalEl, display);
   }
   finalEl.style.display = '';
+  // The agent may have written a file it named mid-stream: re-check misses.
+  if (typeof window !== 'undefined' && typeof window.decorateChatPathCodes === 'function') {
+    void window.decorateChatPathCodes(finalEl, { fresh: true });
+  }
   msg.dataset.finalText = display || '';
   delete msg.dataset.streamBuf;
   delete msg.dataset.streamDisplay;
@@ -18469,7 +18476,7 @@ function _resolveConvReply(cid, text, isError) {
         if (md) typesetMath(md);
       }
       if (typeof window.decorateChatPathCodes === 'function') {
-        window.decorateChatPathCodes(el.querySelector('.chat-bubble .markdown-body'));
+        void window.decorateChatPathCodes(el.querySelector('.chat-bubble .markdown-body'), { fresh: true, cid });
       }
     } else {
       _attachFailedAssistantActions(el, () => _messageTextForActions(el, text));

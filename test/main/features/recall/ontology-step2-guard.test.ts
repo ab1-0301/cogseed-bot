@@ -26,7 +26,7 @@ describe('014 anti-drift（specs/014 T024）', () => {
       'autoTasks.runNow',
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);
       // the renderer resolves them through the file-action sandbox to open them.
-      'workspace.resolvePathHint',
+      'workspace.resolvePathHints',
       'recall.scopedMemoryMigration.preview',
       'recall.scopedMemoryMigration.run',
       // 2026-09-29 个人本体 v2 重构：po.* 干净通道（JSON 单文档存储上的

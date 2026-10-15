@@ -587,6 +587,8 @@ async function _isConversationRecordedFile(userId: string, cid: string, absPath:
   return false;
 }
 
+const MAX_PATH_HINTS_PER_CALL = 50;
+
 async function _isAllowedFileActionPath(userId: string, payload: any, absPath: string): Promise<boolean> {
   if (isPathAllowed(absPath, await _ipcFileSandboxAllowedRoots(userId, payload))) return true;
   // 本地文件夹导入：空间内容目录内的文件放行（文件夹导入产物在 `<空间>/imports/` 下，
@@ -6876,11 +6878,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, path: norm };
   },
 
-  // Resolve a file path an agent cited in its reply (often shortened to
-  // `.../<dir>/<file>`) so the renderer can open it. Read-only: every
-  // candidate goes through the same sandbox as statPath; misses return
-  // `{ exists: false }` instead of throwing — the renderer probes freely.
-  'workspace.resolvePathHint': async (payload, ctx) => {
+  // Resolve file names / paths an agent cited in its reply (bare names, or
+  // shortened to `.../<dir>/<file>`) so the renderer links only real files.
+  // Read-only and batched per message: every hit passes the same sandbox as
+  // statPath; misses map to null instead of throwing.
+  'workspace.resolvePathHints': async (payload, ctx) => {
+    const raw: unknown[] = Array.isArray(payload?.hints) ? payload.hints : [];
+    const hints = [...new Set(raw
+      .filter((h): h is string => typeof h === 'string')
+      .map((h) => h.trim())
+      .filter(Boolean))].slice(0, MAX_PATH_HINTS_PER_CALL);
+    const results: Record<string, string | null> = {};
+    if (!hints.length) return { results };
     const cid = typeof payload?.cid === 'string' && safeId(payload.cid) ? payload.cid : '';
     const bases = await _ipcFileSandboxAllowedRoots(ctx.userId, payload);
     const recordedPaths: string[] = [];
@@ -6898,18 +6907,21 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         }
       } catch { /* recorded paths only sharpen the match */ }
     }
-    const candidates = candidatePathsForHint(payload?.hint, {
-      homeDir: os.homedir(),
-      bases,
-      recordedPaths,
-    });
-    for (const candidate of candidates) {
-      if (!await _isAllowedFileActionPath(ctx.userId, payload, candidate)) continue;
-      try {
-        if (fs.statSync(candidate).isFile()) return { exists: true, path: candidate };
-      } catch { /* try the next candidate */ }
+    const hintCtx = { homeDir: os.homedir(), bases, recordedPaths };
+    for (const hint of hints) {
+      results[hint] = null;
+      for (const candidate of candidatePathsForHint(hint, hintCtx)) {
+        // Stat first: most candidates don't exist, and the sandbox gate may
+        // scan conversation history.
+        let isFile = false;
+        try { isFile = fs.statSync(candidate).isFile(); } catch { /* missing */ }
+        if (!isFile) continue;
+        if (!await _isAllowedFileActionPath(ctx.userId, payload, candidate)) continue;
+        results[hint] = candidate;
+        break;
+      }
     }
-    return { exists: false };
+    return { results };
   },
 
   // Lightweight existence check for renderer previews. Same scope as
