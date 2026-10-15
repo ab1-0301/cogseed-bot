@@ -324,6 +324,11 @@
         title: t('kb.glossary.edit_title', '编辑词条'),
         size: 'md',
         bodyHtml,
+        // uiModal 的可关闭模态**必须**给本地化 closeLabel，否则构造直接抛
+        // `uiModal requires a localized closeLabel when dismissible`。
+        // 此前漏了它，异常又被事件处理器吞掉，用户看到的就是"点了没反应"
+        // （2026-10-15 实测日志：open glossary edit failed）。诊断兜底见 onClick。
+        closeLabel: t('kb.transcriptCorrect.close', '关闭'),
         cancelLabel: t('common.cancel', '取消'),
         submitLabel: t('kb.glossary.edit_save', '保存'),
         busyLabel: t('kb.glossary.edit_saving', '保存中…'),
@@ -466,7 +471,12 @@
 
     /**
      * 「会议引用」指标分区：挂在既有指标区（data-glo-metrics）末尾的追加节点。
-     * 只重建自己的节点（data-glo-meeting 锚点）——既有指标行的渲染一行不改。
+     * 只重建自己的节点（`data-glo-meeting` 锚点）。
+     *
+     * **并进同一个折叠区**（2026-10-15）：这段会议引用口径本身也很长，若平铺在
+     * 首屏，`renderMetrics` 刚折起来的诊断文字会由它原样补回来 —— 用户看到的
+     * 还是"上面那几行字"。两段同属"口径说明"，共用一个 `查看指标口径` 入口，
+     * 符合渐进式披露"不要多个并列的展开入口"（NN/g）。
      */
     function renderMeetingMetrics() {
       const host = q('[data-glo-metrics]');
@@ -479,11 +489,13 @@
       }
       const lines = meetingMetricsLines(state.meetingMetrics);
       if (!lines.length) return;
-      const block = document.createElement('div');
-      block.className = 'kb-glo__meeting-metrics';
+      const block = document.createElement('p');
+      block.className = 'kb-glo__metrics-line';
       block.dataset.gloMeeting = 'metrics';
       block.textContent = lines.join(' · ');
-      host.appendChild(block);
+      // 有折叠区就挂进去（与转写口径同处），否则退回直接挂指标区。
+      const fold = host.querySelector('.kb-glo__metrics-more');
+      (fold || host).appendChild(block);
     }
 
     function renderMeta() {

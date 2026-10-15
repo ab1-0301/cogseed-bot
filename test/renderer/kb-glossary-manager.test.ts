@@ -183,6 +183,30 @@ describe('源码契约', () => {
     for (const channel of channels) expect(allowed.has(channel)).toBe(true);
   });
 
+  /**
+   * 编辑弹窗的构造参数契约。
+   *
+   * 真实事故（2026-10-15）：`uiModal` 对**可关闭**模态强制要求本地化 `closeLabel`，
+   * 漏传直接抛 `uiModal requires a localized closeLabel when dismissible`。
+   * 该异常发生在点击事件处理器里，被浏览器吞掉，用户看到的只是"点了没反应" ——
+   * 面板上没有任何提示。这条测试把"必须传 closeLabel"钉住，避免同样的静默失败。
+   */
+  it('编辑弹窗必须给 uiModal 传本地化 closeLabel（漏传会静默打不开）', () => {
+    const call = source.match(/uiFormModal\(\{[\s\S]*?\n\s*\}\);/);
+    expect(call, '源码里应存在 uiFormModal 调用').toBeTruthy();
+    const block = call![0];
+    expect(block).toContain('closeLabel:');
+    // 同时校验其余 uiFormModal 必填项，一次把契约钉全
+    expect(block).toContain('submitLabel:');
+    expect(block).toContain('busyLabel:');
+    expect(block).toContain('onSubmit');
+  });
+
+  it('打开编辑弹窗必须被 try/catch 兜住（失败要能看见，不能静默）', () => {
+    expect(source).toMatch(/try\s*\{\s*openEdit\(/);
+    expect(source).toContain('edit_open_failed');
+  });
+
   // 原先这里还有两条「待核候选区」契约（候选走 transcript.glossary.candidates /
   // adoptCandidate / discardCandidate 独立通道）。该候选区已随「模型建议并入扫描」
   // 整体移除：模型候选现在是扫描结果里的一行，在转写纠错面板里勾选即确认，
@@ -510,7 +534,11 @@ describe('会议引用指标分区渲染（T057，vm 级）', () => {
     await Promise.resolve();
     const block = appended.find((node) => node?.dataset?.gloMeeting === 'metrics');
     expect(block).toBeTruthy();
-    expect(block.className).toContain('kb-glo__meeting-metrics');
+    // 2026-10-15：会议引用口径与转写口径**并进同一个折叠区**（`kb-glo__metrics-line`
+    // 挂在 `.kb-glo__metrics-more` 里）。此前它平铺在面板顶部，实测用户读到的
+    // 是一屏诊断口径而不是自己的词表状况。锚点 `data-glo-meeting="metrics"` 不变，
+    // 只换承载样式，断言随之更新。
+    expect(block.className).toContain('kb-glo__metrics-line');
     expect(block.textContent).toContain('会议引用指标');
     expect(block.textContent).toContain('2/4');
     expect(block.textContent).toContain('样本 4');
