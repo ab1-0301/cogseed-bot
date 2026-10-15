@@ -51,6 +51,7 @@
   flex-direction: column;
   align-items: center;
   min-height: 0;
+  padding-top: var(--space-3);
   overflow-y: auto;
   scrollbar-width: none;
 }
@@ -159,6 +160,9 @@
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
+  /* Breathing room under the title strip; matches the rail's first icon. */
+  padding-top: var(--space-3);
+  box-sizing: border-box;
   overflow: hidden;
 }
 
