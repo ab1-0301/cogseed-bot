@@ -91,6 +91,74 @@ describe('基础命中与 span', () => {
   });
 });
 
+/**
+ * 名册短路：`wrong === correct` 的条目没有替换动作，不得产生候选。
+ *
+ * 真实事故（2026-10-15 实测同一份 18 分钟转写）：
+ *   词表 45 条里 13 条是"名册"（`张浩 → 张浩`、`樊中扬 → 樊中扬`…，本意是
+ *   "让引擎认识这些人名"）。旧实现把它们当"待替换规则"，扫出 **97 个候选、
+ *   100% 是名册**，其中 **49 条因两字中文被判 high，逼用户逐条确认** ——
+ *   而"把张浩改成张浩"在语义上什么也不会发生。用户看到的就是"每次开会
+ *   弹几十个没意义的确认"。
+ *
+ * 这里守住的不是"低风险自动过"，而是**根本不该产生候选**。
+ */
+describe('名册短路：wrong === correct 不参与扫描替换', () => {
+  it('左右一样的条目不产生候选', () => {
+    const roster = entry({ wrong: '张浩', correct: '张浩', kind: 'people', riskLevel: 'high' });
+    const res = scanText('张浩主持了会议', [roster]);
+    expect(res.candidates).toHaveLength(0);
+  });
+
+  it('名册被计入 nameRosterSkipped，且不计入 entriesScanned（口径可见）', () => {
+    const roster = entry({ wrong: '张浩', correct: '张浩', kind: 'people' });
+    const real = entry({ wrong: 'coxy', correct: 'Cogseed' });
+    const res = scanText('张浩用 coxy 上课', [roster, real]);
+    // 只有真规则参与扫描
+    expect(res.stats.entriesScanned).toBe(1);
+    expect(res.stats.nameRosterSkipped).toBe(1);
+    // 真规则照常命中
+    expect(res.candidates).toHaveLength(1);
+    expect(res.candidates[0].wrong).toBe('coxy');
+  });
+
+  it('只差大小写/全角的**真规则**不得被误判成名册（首版实现就错在这）', () => {
+    // `star → STAR` 是大小写修正，既有「重叠消解」用例依赖它必须参与扫描。
+    const caseOnly = entry({ id: 'g_star', wrong: 'star', correct: 'STAR' });
+    expect(scanText('star', [caseOnly]).candidates).toHaveLength(1);
+    expect(scanText('star', [caseOnly]).stats.nameRosterSkipped).toBe(0);
+
+    // `ＣＯＸＹ → coxy` 是全角修正，同样必须保留。
+    const wide = entry({ id: 'g_wide', wrong: 'ＣＯＸＹ', correct: 'coxy' });
+    expect(scanText('ＣＯＸＹ', [wide]).candidates).toHaveLength(1);
+    expect(scanText('ＣＯＸＹ', [wide]).stats.nameRosterSkipped).toBe(0);
+  });
+
+  it('首尾空白不算差异（` 张浩 ` 与 `张浩` 是同一件事）', () => {
+    const padded = entry({ wrong: ' 张浩 ', correct: '张浩', kind: 'people' });
+    const res = scanText('张浩主持了会议', [padded]);
+    expect(res.candidates).toHaveLength(0);
+    expect(res.stats.nameRosterSkipped).toBe(1);
+  });
+
+  it('名册短路不影响真规则：同一批条目里真规则仍然命中', () => {
+    const entries = [
+      entry({ wrong: '樊中扬', correct: '樊中扬', kind: 'people' }),
+      // boundary 用 substring：两字中文词通常嵌在更大的词里（「建健全」）
+      entry({ wrong: '健全', correct: '鉴权', boundary: 'substring' }),
+    ];
+    const res = scanText('樊中扬说要把机制建健全', entries);
+    expect(res.candidates.map((c) => c.wrong)).toEqual(['健全']);
+  });
+
+  it('删除类条目不受影响（correct 为空，不属于名册短路）', () => {
+    const filler = entry({ wrong: '嗯', correct: '', action: 'delete', kind: 'filler' });
+    const res = scanText('嗯 对', [filler], { includeDelete: true });
+    expect(res.candidates).toHaveLength(1);
+    expect(res.stats.nameRosterSkipped).toBe(0);
+  });
+});
+
 describe('护栏：边界 / 语境 / 作用域 / 保护区域', () => {
   it('子串边界：coxy 不命中 coxyx', () => {
     const res = scanText('coxyx 是个词里的一部分 coxy 是单独出现的', [coxy]);

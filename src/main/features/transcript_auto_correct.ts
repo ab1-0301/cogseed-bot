@@ -164,8 +164,18 @@ export interface ScanResult {
   /**
    * `truncated` = 候选超过上限被截断（口癖规则包会让候选数量级上升：
    * 09-05 验收稿就有一千多条）。**截断必须可见**，否则用户以为"就这么多"。
+   *
+   * `nameRosterSkipped` = 因"左右一样、没有替换动作"而未参与扫描的名册条目数
+   * （见 scanText 内的短路说明）。**这个数必须可见**：它把 45 条词表和
+   * "真正参与替换的 44 条"区分开，否则用户看到 entriesScanned 变小会以为丢词条。
    */
-  stats: { entriesScanned: number; candidates: number; denied: number; truncated: boolean };
+  stats: {
+    entriesScanned: number;
+    candidates: number;
+    denied: number;
+    truncated: boolean;
+    nameRosterSkipped: number;
+  };
 }
 
 export interface AcceptedEdit {
@@ -423,10 +433,43 @@ export function scanText(text: string, entries: GlossaryEntry[], options: ScanOp
   const denied: DeniedMatch[] = [];
   const raw: RawMatch[] = [];
   let entriesScanned = 0;
+  /** 左右一样的"名册"条目数（见下方短路说明）。 */
+  let nameRosterSkipped = 0;
 
   for (const entry of entries) {
     if (!options.includePaused && entry.status === 'paused') continue;
     if (entry.action === 'delete' && !options.includeDelete) continue;
+
+    /**
+     * ── 名册短路：`wrong` 与 `correct` **逐字相同**的条目没有替换动作 ──
+     *
+     * 词表里同时住着两种东西，但它们是**不同性质**的：
+     *
+     *   - **名册**（`张浩 → 张浩`）：只表达"这是本团队的人名/产品名"，
+     *     本意是让引擎认识它。左右逐字相同 ⇒ 替换动作**在语义上是空的**。
+     *   - **规则**（`健全 → 鉴权`）：把 A 改成 B，这才是替换。
+     *
+     * 此前两类走同一条路，于是名册被当成"待替换规则"：实测一份 18 分钟转写
+     * 扫出 **97 个候选、100% 是名册**（`张浩 → 张浩` 之类），其中 **49 条因
+     * 两字中文被判 high，逼用户逐条确认** —— 而"把张浩改成张浩"什么也不会发生。
+     *
+     * 所以这里跳过的**不是"低风险条目"，而是"根本没有替换动作的条目"**：
+     * 它们不该产生候选、不该进待确认清单。名册本身仍留在词表里，
+     * 导出/查询/界面显示/词表检索一概不受影响。
+     *
+     * ⚠ **必须用逐字比较，不能用 `foldText` 折叠后比较。**
+     * 折叠会把"只差大小写/全角"的**真规则**误判成名册而短路掉：
+     *   - `star → STAR`（大小写修正，既有测试 `重叠消解` 依赖它）
+     *   - `ＣＯＸＹ → coxy`（全角修正）
+     * 这两类都是货真价实的替换，只是改的是字面形态 —— 折叠后它们与自身相同，
+     * 一旦短路就永远不生效。（首版实现用了 foldText，被既有测试当场抓出。）
+     *
+     * 只 `trim` 掉首尾空白：` 张浩 ` 与 `张浩` 是同一件事。
+     */
+    if (entry.wrong.trim() === entry.correct.trim()) {
+      nameRosterSkipped += 1;
+      continue;
+    }
     entriesScanned += 1;
 
     const expect = foldText(entry.wrong).trim();
@@ -572,6 +615,9 @@ export function scanText(text: string, entries: GlossaryEntry[], options: ScanOp
       denied: denied.length,
       // 被上限截断 = 候选数打满上限，此时界面必须提示"还有更多没显示"
       truncated: candidates.length >= limit,
+      // 名册短路的条数：让"词表 45 条、参与替换 44 条"这件事可见，
+      // 否则 entriesScanned 变小会被误读成丢词条。
+      nameRosterSkipped,
     },
   };
 }
