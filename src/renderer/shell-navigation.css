@@ -261,7 +261,9 @@ body.shell-no-sidebar .sidebar {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  padding-inline: var(--space-2);
+  /* Same inset as the page header, so [collapse][search] sit exactly where
+   * the header's [expand][search] slot appears once the sidebar is collapsed. */
+  padding-inline: var(--space-5);
   box-sizing: border-box;
 }
 
