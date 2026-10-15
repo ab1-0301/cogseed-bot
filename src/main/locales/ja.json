@@ -1,4 +1,5 @@
 {
+  "custom_providers.model_output_limit": "{model} の最大出力は {limit} トークン以下にしてください。",
   "agent.cli.project_dir.label": "プロジェクトディレクトリ",
   "agent.default_name": "無題のエージェント",
   "agent.run_failed": "⚠️ エージェントの実行に失敗しました: {message}",

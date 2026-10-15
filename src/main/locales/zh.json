@@ -1,4 +1,5 @@
 {
+  "custom_providers.model_output_limit": "{model} 的最大输出不能超过 {limit} tokens。",
   "agent.cli.project_dir.label": "项目目录",
   "agent.default_name": "未命名智能体",
   "agent.run_failed": "⚠️ 智能体运行失败：{message}",

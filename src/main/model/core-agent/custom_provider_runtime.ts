@@ -177,9 +177,15 @@ export function buildCustomProviderModelMeta(
 ): { contextWindow: number; maxTokens: number } {
   const id = String(modelId || '').trim();
   const model = cp.models.find((candidate) => candidate.id === id);
-  return model
-    ? { contextWindow: model.contextWindow, maxTokens: model.maxTokens }
-    : { contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_OUTPUT_TOKENS };
+  const known = publicModelAbilitiesFor(id);
+  const contextWindow = model?.contextWindow ?? known.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
+  // Keep smaller user limits. Bound legacy oversized records and models that
+  // were not persisted yet before both runner budgeting and wire construction.
+  return {
+    contextWindow,
+    maxTokens: Math.min(model?.maxTokens ?? known.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+      known.maxTokens ?? Infinity, contextWindow),
+  };
 }
 
 /**

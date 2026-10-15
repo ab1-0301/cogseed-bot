@@ -399,10 +399,7 @@ export function createPiProvider(config: {
         }
 
         if (result.stopReason === "error") {
-          throw new ProviderError(
-            result.errorMessage ?? "Unknown provider error",
-            providerId,
-          );
+          throw providerResultError(result, providerId);
         }
 
         return {
@@ -508,10 +505,7 @@ export function createPiProvider(config: {
               } catch (_) { /* best-effort */ }
               yield {
                 type: "error",
-                error: new ProviderError(
-                  event.error.errorMessage ?? "Stream error",
-                  providerId,
-                ),
+                error: providerResultError(event.error, providerId),
               };
               break;
           }
@@ -579,15 +573,25 @@ function resolveModel(
   throw new ProviderError(`No model found for provider: ${providerId}`, providerId);
 }
 
-/** Wrap pi-ai errors into our error hierarchy.
- *
- * Always preserves the original error as `.cause` so downstream consumers
- * (e.g. CogSeed's `auth-error.ts::classifyKeyFailure`) can walk the cause
- * chain to recover `status` (401 / 403 / 429 / 402) — the SDK-level
- * `APIError` carries status but our shared `AuthError` / `RateLimitError`
- * etc don't have dedicated status fields. Without the cause link, the
- * status signal would be dropped and classification would be forced to
- * fall back on fragile message-pattern matching alone. */
+/** Restore HTTP status when pi-ai returns a serialized failure result. */
+function providerResultError(result: unknown, providerId: string): ProviderError {
+  const record = result as Record<string, unknown>;
+  const message = typeof record?.errorMessage === 'string' ? record.errorMessage : 'Unknown provider error';
+  // pi-ai often serializes SDK APIError into errorMessage and drops status.
+  // Recover only recognized HTTP error prefixes, never arbitrary numbers in
+  // request ids, model names or quoted payload fields. Structured status wins.
+  const rawStatus = record?.statusCode ?? record?.status ?? record?.httpStatus ?? record?.http_status;
+  const structured = Number(rawStatus);
+  const prefix = message.match(/^(?:(?:OpenAI|Anthropic|Google|Gemini)(?: Responses)? API error\s*\((\d{3})\):|(?:HTTP\s+)?(\d{3})\b)/i);
+  const inferred = prefix ? Number(prefix[1] || prefix[2]) : undefined;
+  const candidate = Number.isInteger(structured) && structured >= 400 && structured <= 599
+    ? structured : inferred;
+  const status = candidate !== undefined && candidate >= 400 && candidate <= 599 ? candidate : undefined;
+  return new ProviderError(message, providerId, status);
+}
+
+/** Wrap thrown SDK errors, retaining their cause and structured status for
+ * credential rotation and retry classification. */
 function wrapError(err: unknown, providerId: string): Error {
   if (err instanceof AuthError || err instanceof RateLimitError || err instanceof ContextOverflowError || err instanceof ProviderError) {
     return err;
