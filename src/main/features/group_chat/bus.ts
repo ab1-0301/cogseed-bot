@@ -12782,6 +12782,14 @@ async function buildCommanderExtraTools(
       "If the agent asks the user for missing information with a form while this is part of a broader commander-owned task, include `resume` so the system can resume you after the form is submitted and the agent completes.",
       "`to` is the agent name (recommended, matching the `name` in the \"Agents list\") or the agent_id — it must be an agent (not `commander` / `user`).",
       "`message` is the task text, sent verbatim to the agent.",
+      // 真实事故（2026-10-15）：指挥官派活时只写"读转写 → 出纪要"、没提纠错，
+      // 目标 agent 于是整段跳过它自己工作流里的转写纠错，直接在原始转写上出纪要。
+      // 根因不是 agent 偷懒 —— 它老实做了"被要求的事"，而派活那句话比工作流窄。
+      // 所以这里明确分工：派活人只说交付物与范围，流程归目标 agent 自己的工作流。
+      "State the DELIVERABLE and the scope (which meeting, which materials) — do NOT dictate the",
+      "process. A specialist agent runs its own workflow, which may include steps you did not mention",
+      "(e.g. correcting the transcript and getting user confirmation before writing minutes). Writing a",
+      "narrower instruction than its workflow makes it skip those steps.",
       "**Note**: `@<X>` written in prose is decoration, not a dispatch signal — call this tool to dispatch.",
       "For every delegated task, set `kstar` to `required` or `skip`. Use `required` for durable deliverables, reports, long writing, code changes, reviews, or decision-impacting work, and include `kstar_reason` plus `kstar_expectation`.",
       "Declare `access_mode: read` only when the task will not modify workspace state; use `write` for file, code, or configuration mutations. `write_scopes` are workspace-relative paths. Omitted `access_mode` defaults to `write` and locks the whole conversation workspace. `depends_on` values are workflow step ids returned on prior `<worker-result>` or `<worker-error>` tool results.",
