@@ -52,6 +52,8 @@
 .ws-center { max-width: var(--layout-card-grid-width); margin: 0 auto; padding: var(--space-4) var(--space-6) var(--space-page); }
 /* 一级页面 header 统一由 uiPageHeader() 渲染（页面骨架规格 PH-01..PH-06），
    全宽通栏（.ws-center-header 是 .ws-view 的直接子级），副标题 tagline 移入正文区。 */
+/* .ws-view is the scroll container, so pin the header like .ws-space-head. */
+.ws-center-header { position: sticky; top: 0; z-index: var(--z-sticky); background: var(--surface-card); }
 .ws-center-header .ui-page-header { width: 100%; box-sizing: border-box; }
 
 .ws-section { margin-bottom: var(--space-6); }

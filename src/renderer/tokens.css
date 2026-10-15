@@ -142,7 +142,7 @@
   --layout-composer-width-min: 480px;
   --layout-composer-width-max: 900px;
   --layout-resource-detail-width: 880px;
-  --layout-info-panel-width: 308px;
+  --layout-info-panel-width: 336px;
   --layout-card-grid-width: 1232px;
   --card-width-min: 280px;
   --card-grid-gap: var(--space-4);

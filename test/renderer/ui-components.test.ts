@@ -583,7 +583,7 @@ const modal = read('src/renderer/modules/ui-modal.js');
     expect(recallCss).toContain('background: var(--surface-app);');
     expect(recallCss).toContain('border-bottom-color: var(--color-ink);');
     expect(recallCss).toContain('max-width: var(--layout-card-grid-width);');
-    expect(rendererCss).toContain('flex: 0 0 var(--layout-info-panel-width);');
+    expect(rendererCss).toContain('flex: 0 0 var(--info-panel-width, var(--layout-info-panel-width));');
     expect(rendererCss).toContain('calc((100% - var(--layout-thread-width)) / 2)');
     expect(rendererCss).toContain('#panel-conversation .chat-message.user > .chat-bubble');
   });
