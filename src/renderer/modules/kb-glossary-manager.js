@@ -654,7 +654,18 @@
       meta.className = 'kb-glo__row-meta';
       meta.textContent = [
         t(`kb.transcriptCorrect.kind_${kindKey(entry.kind)}`, kindKey(entry.kind)),
-        t(`kb.transcriptCorrect.risk_${riskKeyOf(entry.riskLevel)}`, riskKeyOf(entry.riskLevel)),
+        // 风险等级后面**就地给出它的实际后果**（2026-10-15）。
+        // 此前列表只有一个「高风险」标签，而"命中后不会自动替换、需要逐条确认"
+        // 这层含义藏在编辑弹窗里 —— 用户不会为了搞懂一个标签去点开每一条。
+        // 这正是本项要求的"能看到为什么某些词不能自动改"，所以提到列表上。
+        [
+          t(`kb.transcriptCorrect.risk_${riskKeyOf(entry.riskLevel)}`, riskKeyOf(entry.riskLevel)),
+          riskKeyOf(entry.riskLevel) === 'high'
+            ? t('kb.glossary.risk_note_high', '命中不自动改，需你确认')
+            : riskKeyOf(entry.riskLevel) === 'medium'
+              ? t('kb.glossary.risk_note_medium', '命中先给候选再确认')
+              : t('kb.glossary.risk_note_low', '命中可直接替换'),
+        ].join('·'),
         t('kb.glossary.freq', '确认 {count} 次', { count: Number(entry.freq || 0) }),
         t('kb.glossary.owner_scope', '归属：{scope}', { scope: entry.ownerScope || 'personal' }),
         entry.source === 'ontology_seed'
