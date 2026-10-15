@@ -335,10 +335,22 @@ export async function scanTranscriptCombined(
       .detectSuspectEntities(text, known, transcriptLlm.LLM_CANDIDATE_MAX_HINTS)
       .map((suspect) => ({ text: suspect.text, start: suspect.span.start }));
 
+    /**
+     * **错写对照表**：词表里"错形 ≠ 正确写法"的那些条目。
+     *
+     * 必须传：词表的核心就是这张表，但此前只把"正确写法"那一列平铺给模型，
+     * 错形那一列完全没给 —— 于是模型只能猜读音，实测把 `maas` 猜成 `MaaS`。
+     * 名册条目（`wrong === correct`）没有对照信息，排除掉。
+     */
+    const correctionPairs = entries
+      .filter((e) => e.action !== 'delete' && e.wrong.trim() !== e.correct.trim())
+      .map((e) => ({ wrong: e.wrong, correct: e.correct }));
+
     let llm: transcriptLlm.LlmCandidateResult | null = null;
     try {
       llm = await transcriptLlm.generateReviewCandidates(userId, text, {
         knownTargets: allowed,
+        correctionPairs,
         hints,
         ...(docId ? { sessionKey: docId } : {}),
       });

@@ -278,8 +278,44 @@ describe('请求构造', () => {
     expect(request.message).toContain('SpeakerA、Cogseed、KSTAR');
     expect(request.message).toContain('重点线索');
     expect(request.systemPrompt).toContain('逐字');
-    // 提示词必须说清"产出只是候选"
-    expect(request.systemPrompt).toContain('给人复核的候选');
+    // 提示词必须如实说明产出的去向 —— **不能再说"不会被自动采纳"**：
+    // 高置信且指向已确认写法的建议现在会自动生效（见 applyCorrections 的入选判据）。
+    // 提示词与实现不一致会让模型按错的预期工作（此前正是如此）。
+    expect(request.systemPrompt).toContain('先给人复核');
+    expect(request.systemPrompt).toContain('可能被直接采纳');
+    expect(request.systemPrompt).not.toContain('不会被自动采纳');
+  });
+
+  /**
+   * **错写对照表**必须进提示词。
+   *
+   * 此前只把"正确写法"那一列（`knownTargets`）平铺给模型，**错形那一列完全没给**。
+   * 后果（2026-10-15 真机实测）：模型只能靠"长得像哪个已知写法"猜读音，
+   * 把 `maas` 猜成 `MaaS`（团队实际指的是 MeshSeed）、`magic C` 猜成 `MCP`。
+   * 词表的核心就是这张对照表，不给它等于让模型放弃最可靠的依据。
+   */
+  it('错写对照表进提示词，且标为最可靠依据', () => {
+    const request = buildReviewRequest(
+      'coxy 在跟', ['Cogseed'], [],
+      [{ wrong: 'coxy', correct: 'Cogseed' }, { wrong: 'cogsed', correct: 'Cogseed' }],
+    );
+    expect(request.message).toContain('团队已确认的错写对照');
+    expect(request.message).toContain('「coxy」→「Cogseed」');
+    expect(request.message).toContain('「cogsed」→「Cogseed」');
+    expect(request.message).toContain('最可靠的依据');
+    expect(request.systemPrompt).toContain('错写对照');
+  });
+
+  it('对照表剔除空值、左右相同项与超长项（提示词不被污染）', () => {
+    const request = buildReviewRequest('coxy 在跟', ['Cogseed'], [], [
+      { wrong: 'coxy', correct: 'Cogseed' },
+      { wrong: '同同', correct: '同同' },      // 左右相同 ⇒ 无对照信息
+      { wrong: '', correct: 'X' },             // 空
+      { wrong: 'x'.repeat(41), correct: 'y' }, // 超长
+    ]);
+    expect(request.message).toContain('「coxy」→「Cogseed」');
+    expect(request.message).not.toContain('「同同」');
+    expect(request.message).not.toContain('xxxxx');
   });
 
   it('没有已知写法也照常问（这正是最需要模型看一眼的情况）', () => {
