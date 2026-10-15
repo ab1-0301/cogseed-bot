@@ -1,0 +1,312 @@
+/**
+ * transcript_scan_combined — 「规则 + 召回 + AI 复核」三路合一的扫描接缝
+ *
+ * 为什么要有这一层（2026-10-15）：
+ *   三路候选原本只在 `ipc/transcript.ts` 的 `transcript.correct.scan` 处理函数里
+ *   内联拼装。于是**同一件事有两条入口却只有一条实现**：
+ *
+ *     - 面板（IPC）  ：规则 + 召回 + AI 复核，三路齐全；
+ *     - agent 工具   ：只调 `scanText`，**连召回层都没接**，更没有 AI 复核。
+ *
+ *   而智能会议Agent 的纠错流程走的正是 agent 那条路 —— 所以"规则加 AI"这件事，
+ *   面板早就有了，agent 一直只有纯规则。补法有两种：再抄一遍内联流水线（迟早漂移），
+ *   或者把它抽成唯一实现让两边都走。这里选后者。
+ *
+ * 三路各是什么：
+ *   1. **精确（exact）**  —— `scanText` 字面命中（折叠大小写/全角）。确定性，零成本。
+ *   2. **召回（recall）** —— 归一化/音形/编辑距离的多路召回。纯字符串算法，
+ *      仍零成本；用来兜住"词表里没写过的错形"（ASR 错形是开放集，
+ *      同一个概念 `Cogseed` 实测出现过 11 种写法）。**只出候选，不自动替换。**
+ *   3. **AI 复核（model）** —— 让模型读正文找错写。唯一花钱、唯一依赖网络的一路，
+ *      所以**默认关**（`includeReview`），对齐面板"不点不花钱"的既有先例。
+ *      用来兜住 `roadmap` 这类"音不近、形不近"的错写。
+ *
+ * 硬性质（靠设计，不靠调用方自觉）：
+ *   - **AI 失败绝不拖垮纠错**：模型未配置 / 超时 / 报错都只让 `review.skipped` 有值，
+ *     规则与召回结果照常返回。扫描的可用性不依赖模型可用性。
+ *   - **AI 候选永不自动应用**：产出带 `fromModel: true`，而 `applyCorrections`
+ *     对它的默认判据是"不入选"（见该函数说明）。这里只负责如实标注来源。
+ *   - **截断可见**：召回与模型各自的上限打满时如实透出，不假装"都看过了"。
+ */
+
+import * as transcriptAutoCorrect from './transcript_auto_correct';
+import * as transcriptRecall from './transcript_recall';
+import * as transcriptGlossary from './transcript_glossary';
+import * as transcriptOntology from './transcript_ontology_bridge';
+import * as transcriptLlm from './transcript_llm_candidates';
+import { createLogger } from '../logger';
+
+const log = createLogger('transcript-scan-combined');
+
+/** `stats.byChannel` 的形状（按**来源路**计数，与候选总数自洽）。 */
+export interface ScanByChannel {
+  exact: number;
+  recall: number;
+  model: number;
+}
+
+/** AI 复核的执行摘要。`skipped` 有值即表示这一路**没有真的跑**，必须如实告知。 */
+export interface ScanReviewSummary {
+  modelCandidates: number;
+  chunksScanned: number;
+  chunksTotal: number;
+  truncated: boolean;
+  failedChunks: number;
+  outsideAllowlist: number;
+  rejected: number;
+  /** `no_model`（未配置） / `empty_text` / `model_failed`；空串表示真的跑过。 */
+  skipped: string;
+  /** 优先参考名单（词表正确写法 + 本体规范名）的长度，供"模型可有依据"的判断。 */
+  knownCount: number;
+  /** 【加法】本次复核消耗的 token（未配置/失败时缺省）。 */
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+}
+
+export interface ScanRecallSummary {
+  candidates: number;
+  byChannel: Record<transcriptRecall.RecallChannel, number>;
+  abandoned: Array<{ surface: string; count: number }>;
+  merged: number;
+}
+
+export interface CombinedScanResult {
+  /** 规则命中的原始扫描结果（保留 denied / stats，便于上层做引例只读行等）。 */
+  ruleScan: transcriptAutoCorrect.ScanResult;
+  /** 三路合并后的候选。 */
+  candidates: transcriptAutoCorrect.CorrectionCandidate[];
+  /** 引例只读行：是提示，不是候选，不进 `candidates`。 */
+  quotedRows: transcriptAutoCorrect.CorrectionCandidate[];
+  stats: {
+    entriesScanned: number;
+    candidates: number;
+    denied: number;
+    truncated: boolean;
+    /** 因"左右一样、无替换动作"而未参与扫描的名册条目数。 */
+    nameRosterSkipped: number;
+    byChannel: ScanByChannel;
+    quotedExample: number;
+    /** 被抑制判据滤掉的行数（调用方未注入判据时为 0）。 */
+    suppressed: number;
+  };
+  recall?: ScanRecallSummary;
+  review: ScanReviewSummary | null;
+}
+
+export interface CombinedScanOptions {
+  /** 文档标识：参与作用域判定与 AI 复核的会话键。 */
+  docId?: string;
+  scenarioTags?: string[];
+  /** 情景信号（说话人/主题）：只进扫描的展示位，不参与作用域判定。 */
+  speakers?: string[];
+  topic?: string;
+  includeDelete?: boolean;
+  /** 是否跑召回层（纯算法、零成本）。默认 `false`，与既有调用方一致。 */
+  includeRecall?: boolean;
+  /**
+   * 是否跑 AI 复核（**唯一花钱、唯一依赖网络的一路**）。默认 `false`。
+   * 打开后模型不可用不会失败，只会让 `review.skipped` 有值。
+   */
+  includeReview?: boolean;
+  /** 抑制判定：返回 true 的候选不出行。由调用方注入（面板走回执账本）。 */
+  isSuppressed?: (entryRef: string) => Promise<boolean> | boolean;
+  maxCandidates?: number;
+}
+
+/** 把模型候选转成与规则候选同构的形态（面板与 agent 共用同一转换）。 */
+function buildModelCandidates(review: transcriptLlm.LlmCandidateResult): transcriptAutoCorrect.CorrectionCandidate[] {
+  return review.candidates.map((candidate, index) => ({
+    entryRef: `model_${index}`,
+    wrong: candidate.wrong,
+    correct: candidate.correct,
+    action: 'replace' as const,
+    confidence: candidate.confidence,
+    // 固定 medium：面板只预勾 low，所以模型建议**永不预勾**；
+    // 同时又不算"未处理的高危"，不会把它误标成 draft 的唯一原因。
+    riskLevel: 'medium' as const,
+    context: candidate.reason,
+    span: { start: candidate.start, end: candidate.start + candidate.wrong.length },
+    ignoredCount: 0,
+    contextAllow: [] as string[],
+    channel: 'model' as const,
+    fromModel: true,
+  }));
+}
+
+/**
+ * 执行「规则 + 召回 + AI 复核」扫描。
+ *
+ * 与 `scanText` 的关系：这是**编排层**，`scanText` 是三路里的一路实现。
+ * 纯规则调用方应继续直接用 `scanText`（零依赖、同步）。
+ */
+export async function scanTranscriptCombined(
+  userId: string,
+  text: string,
+  options: CombinedScanOptions = {},
+): Promise<CombinedScanResult> {
+  const entries = transcriptGlossary.listEntries(userId, { status: 'active' });
+  const docId = options.docId;
+
+  const ruleScan = transcriptAutoCorrect.scanText(text, entries, {
+    ...(docId ? { docId } : {}),
+    ...(options.scenarioTags?.length ? { scenarioTags: options.scenarioTags } : {}),
+    ...(options.speakers?.length ? { speakers: options.speakers } : {}),
+    ...(options.topic ? { topic: options.topic } : {}),
+    includeDelete: options.includeDelete === true,
+    ...(options.maxCandidates !== undefined ? { maxCandidates: options.maxCandidates } : {}),
+  });
+
+  const canonical = transcriptOntology.collectCanonicalNames(userId);
+  let candidates: transcriptAutoCorrect.CorrectionCandidate[] = transcriptAutoCorrect
+    .attachOntologyRefs(ruleScan.candidates, canonical)
+    .map((c) => ({ ...c, channel: 'exact' as const }));
+
+  // ── 召回层（纯算法，零成本）────────────────────────────────────────────
+  let recallSummary: ScanRecallSummary | undefined;
+  if (options.includeRecall === true && entries.length > 0) {
+    const recall = transcriptRecall.recallCandidates(text, entries, {
+      ...(docId ? { docId } : {}),
+      ...(options.scenarioTags?.length ? { scenarioTags: options.scenarioTags } : {}),
+      domainTerms: canonical.map((item) => item.name),
+    });
+    const entryById = new Map(entries.map((e) => [e.id, e] as const));
+    const recallList: transcriptAutoCorrect.CorrectionCandidate[] = recall.candidates.map((r) => ({
+      entryRef: r.entryRef,
+      wrong: r.wrong,
+      correct: r.correct,
+      action: 'replace' as const,
+      confidence: r.confidence,
+      riskLevel: r.riskLevel,
+      context: r.context,
+      span: r.span,
+      ignoredCount: entryById.get(r.entryRef)?.ignoredCount ?? 0,
+      contextAllow: entryById.get(r.entryRef)?.contextAllow ?? [],
+      channel: 'recall' as const,
+      disposition: r.disposition,
+      refs: [{
+        source: 'glossary' as const,
+        entryId: r.entryRef,
+        kind: r.kind,
+        freq: entryById.get(r.entryRef)?.freq ?? 0,
+      }],
+    }));
+    const merged = transcriptAutoCorrect.mergeRecallCandidates(candidates, recallList);
+    candidates = merged.candidates;
+    recallSummary = {
+      candidates: candidates.filter((c) => c.channel === 'recall').length,
+      byChannel: recall.stats.byChannel,
+      abandoned: recall.stats.residual,
+      merged: merged.merged,
+    };
+  }
+
+  // ── 抑制过滤（调用方注入判据；面板走回执账本）─────────────────────────
+  let suppressedRows = 0;
+  if (options.isSuppressed) {
+    const isSuppressed = options.isSuppressed;
+    const refs = [...new Set(candidates.map((c) => c.entryRef))];
+    const flags = new Map<string, boolean>();
+    await Promise.all(refs.map(async (ref) => {
+      try {
+        flags.set(ref, await isSuppressed(ref));
+      } catch (error) {
+        // 抑制查询失败不该让整次扫描失败：按"未抑制"处理并如实记一条 warn。
+        log.warn('suppression probe failed; treating candidate as not suppressed', {
+          ref,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        flags.set(ref, false);
+      }
+    }));
+    const before = candidates.length;
+    candidates = candidates.filter((c) => !flags.get(c.entryRef));
+    suppressedRows = before - candidates.length;
+  }
+
+  // 引例只读行：是提示，不是候选（不进 candidates / stats.candidates）。
+  const quotedRows = transcriptAutoCorrect.quotedExampleRows(text, ruleScan.denied, entries);
+
+  // ── AI 复核（唯一花钱、唯一依赖网络的一路）─────────────────────────────
+  let review: ScanReviewSummary | null = null;
+  if (options.includeReview === true) {
+    // 优先参考名单 = 词表正确写法 + 本体规范名（长度受限，提示词要可控）。
+    const known = new Set<string>();
+    for (const e of entries) {
+      known.add(e.wrong);
+      known.add(e.correct);
+    }
+    for (const name of canonical) known.add(name.name);
+    const allowed = [
+      ...entries.filter((e) => e.action !== 'delete').map((e) => e.correct),
+      ...canonical
+        .filter((n) => n.source === 'ontology' && n.seedKind !== 'field' && n.seedKind !== 'group')
+        .map((n) => n.name),
+    ]
+      .filter((value) => !!value && value.length <= 60)
+      .slice(0, transcriptLlm.LLM_CANDIDATE_MAX_ALLOWED);
+
+    // 词形可疑的位置只作为"重点线索"，不决定要不要问（历史事故：把词形判据当准入闸门
+    // ⇒ 中文会议几乎必然 0 命中 ⇒ 用户看到"模型给不出候选"，实际是模型没被问到）。
+    const hints = transcriptAutoCorrect
+      .detectSuspectEntities(text, known, transcriptLlm.LLM_CANDIDATE_MAX_HINTS)
+      .map((suspect) => ({ text: suspect.text, start: suspect.span.start }));
+
+    let llm: transcriptLlm.LlmCandidateResult | null = null;
+    try {
+      llm = await transcriptLlm.generateReviewCandidates(userId, text, {
+        knownTargets: allowed,
+        hints,
+        ...(docId ? { sessionKey: docId } : {}),
+      });
+    } catch (error) {
+      // 这一路失败**绝不能**影响规则/召回结果。如实标注 model_failed。
+      log.warn('AI review threw; continuing with rule + recall only', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    if (!llm) {
+      review = {
+        modelCandidates: 0, chunksScanned: 0, chunksTotal: 0, truncated: false,
+        failedChunks: 0, outsideAllowlist: 0, rejected: 0,
+        skipped: 'model_failed', knownCount: allowed.length,
+      };
+    } else {
+      const modelRows = buildModelCandidates(llm);
+      candidates = [...candidates, ...modelRows];
+      review = {
+        modelCandidates: modelRows.length,
+        chunksScanned: llm.chunksScanned,
+        chunksTotal: llm.chunksTotal,
+        truncated: llm.truncated,
+        failedChunks: llm.failedChunks,
+        outsideAllowlist: llm.outsideAllowlist,
+        rejected: llm.rejected.length,
+        skipped: llm.skipped ?? '',
+        knownCount: allowed.length,
+        ...(llm.usage ? { usage: llm.usage } : {}),
+      };
+    }
+  }
+
+  return {
+    ruleScan,
+    candidates,
+    quotedRows,
+    stats: {
+      entriesScanned: ruleScan.stats.entriesScanned,
+      candidates: candidates.length,
+      denied: ruleScan.stats.denied,
+      truncated: ruleScan.stats.truncated,
+      nameRosterSkipped: ruleScan.stats.nameRosterSkipped,
+      byChannel: {
+        exact: candidates.filter((c) => c.fromModel !== true && c.channel !== 'recall').length,
+        recall: candidates.filter((c) => c.channel === 'recall').length,
+        model: candidates.filter((c) => c.fromModel === true).length,
+      },
+      quotedExample: quotedRows.length,
+      suppressed: suppressedRows,
+    },
+    ...(recallSummary ? { recall: recallSummary } : {}),
+    review,
+  };
+}

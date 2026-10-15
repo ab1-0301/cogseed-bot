@@ -1,0 +1,183 @@
+/**
+ * transcript_scan_combined — 「规则 + 召回 + AI 复核」三路合一接缝
+ *
+ * 这一层存在的理由：面板（IPC）三路齐全，**agent 工具过去只调 scanText**
+ * （连召回都没接）。抽出唯一实现后两边才走同一条路，否则迟早漂移。
+ *
+ * 守的核心不变量是**可用性解耦**与**权限不越界**：
+ *   1. **AI 失败绝不拖垮纠错** —— 模型抛错 / 未配置 / 返回空，规则与召回结果
+ *      必须照常返回，且如实把原因放进 `review.skipped`（不许静默假装跑过）。
+ *   2. **AI 候选永不自动应用** —— 产出带 `fromModel: true`，`applyCorrections`
+ *      默认不选它；这里只负责如实标注来源与 `riskLevel: 'medium'`。
+ *   3. **默认不花钱** —— 不传 `includeReview` 时一次模型都不调用。
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+let tmpDir: string;
+let prevWs: string | undefined;
+const TEST_UID = 'uScanCombined';
+const TEXT = '用 coxy 上课，另外付平老师说要改排期。';
+
+beforeEach(async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-scan-combined-'));
+  prevWs = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  vi.resetModules();
+  const users = await import('../../../src/main/features/users');
+  users.activateUser(TEST_UID);
+  const glossary = await import('../../../src/main/features/transcript_glossary');
+  glossary.upsertEntry(TEST_UID, {
+    wrong: 'coxy', correct: 'Cogseed',
+    scope: { docIds: [], scenarioTags: [], global: true },
+  });
+});
+
+afterEach(() => {
+  process.env.COGSEED_WORKSPACE_ROOT = prevWs;
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+/** 注入模型：`impl` 决定这一路的行为（正常 / 抛错 / 未配置 / 空）。 */
+function mockModel(impl: () => Promise<any>) {
+  vi.doMock('../../../src/main/features/transcript_llm_candidates', async () => {
+    const actual = await vi.importActual<any>('../../../src/main/features/transcript_llm_candidates');
+    return { ...actual, generateReviewCandidates: impl };
+  });
+}
+
+/** 一条正常的模型建议（正文里"付平"确实存在，逐字可定位）。 */
+function okReview(text: string) {
+  const at = text.indexOf('付平');
+  return {
+    candidates: at >= 0
+      ? [{
+        wrong: '付平', correct: '傅平', confidence: 0.95, reason: '姓氏同音',
+        start: at, pending: false, inAllowlist: true,
+      }]
+      : [],
+    rejected: [], outsideAllowlist: 0,
+    chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0,
+  };
+}
+
+describe('组合扫描：规则 + 召回 + AI 复核', () => {
+  it('默认（不传 includeReview）一次模型都不调用', async () => {
+    let called = false;
+    mockModel(async () => { called = true; return okReview(TEXT); });
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1' });
+    expect(called).toBe(false);
+    expect(res.review).toBeNull();
+    // 规则命中照常
+    expect(res.candidates.map((c) => c.wrong)).toContain('coxy');
+    expect(res.stats.byChannel.model).toBe(0);
+  });
+
+  it('includeReview：模型建议并入同一清单，带 fromModel 与 medium', async () => {
+    mockModel(async (_uid: string, text: string) => okReview(text));
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1', includeReview: true });
+    const model = res.candidates.filter((c) => c.fromModel === true);
+    expect(model).toHaveLength(1);
+    expect(model[0]).toMatchObject({
+      entryRef: 'model_0', wrong: '付平', correct: '傅平',
+      riskLevel: 'medium', channel: 'model',
+    });
+    expect(res.review?.modelCandidates).toBe(1);
+    expect(res.review?.skipped).toBe('');
+    expect(res.stats.byChannel.model).toBe(1);
+  });
+
+  it('AI 抛错 ⇒ 规则结果照常返回，且 review.skipped 如实标 model_failed', async () => {
+    mockModel(async () => { throw new Error('network down'); });
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1', includeReview: true });
+    // 关键：纠错没有因为 AI 挂掉而失败
+    expect(res.candidates.map((c) => c.wrong)).toContain('coxy');
+    expect(res.review?.skipped).toBe('model_failed');
+    expect(res.review?.modelCandidates).toBe(0);
+    expect(res.stats.byChannel.model).toBe(0);
+  });
+
+  it('模型未配置 ⇒ skipped=no_model，规则结果照常（扫描可用性不依赖模型）', async () => {
+    mockModel(async () => ({
+      candidates: [], rejected: [], outsideAllowlist: 0,
+      chunksScanned: 0, chunksTotal: 0, truncated: false, failedChunks: 0,
+      skipped: 'no_model',
+    }));
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1', includeReview: true });
+    expect(res.review?.skipped).toBe('no_model');
+    expect(res.candidates.map((c) => c.wrong)).toContain('coxy');
+  });
+
+  it('链路打通：AI 候选交给 applyCorrections 默认不被应用（跨模块不变量）', async () => {
+    mockModel(async (_uid: string, text: string) => okReview(text));
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const auto = await import('../../../src/main/features/transcript_auto_correct');
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, { docId: 'd1', includeReview: true });
+
+    // 规则候选（coxy→Cogseed，low）自动应用；模型候选（付平→傅平，medium）不应用
+    const applied = auto.applyCorrections(TEXT, res.candidates);
+    expect(applied.text).toContain('Cogseed');
+    expect(applied.text).not.toContain('傅平');
+    expect(applied.status).toBe('draft'); // 模型候选落进 pending ⇒ 不得宣称完成
+
+    // 用户勾选后可以应用
+    const confirmed = auto.applyCorrections(TEXT, res.candidates, { acceptedIds: ['model_0'] });
+    expect(confirmed.text).toContain('傅平');
+  });
+
+  it('召回层：includeRecall 打开后并入同一清单并标注 channel', async () => {
+    // 召回层兜"词表里没写过的错形"；这里用词表已有的近形验证并入行为
+    const glossary = await import('../../../src/main/features/transcript_glossary');
+    glossary.upsertEntry(TEST_UID, {
+      wrong: 'coxseed', correct: 'Cogseed',
+      scope: { docIds: [], scenarioTags: [], global: true },
+    });
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const res = await m.scanTranscriptCombined(TEST_UID, '用 coxsed 上课', {
+      docId: 'd1', includeRecall: true,
+    });
+    expect(res.recall).toBeTruthy();
+    // 召回通道计数自洽
+    expect(res.stats.byChannel.recall).toBe(res.candidates.filter((c) => c.channel === 'recall').length);
+  });
+
+  it('byChannel 三路计数与候选总数自洽', async () => {
+    mockModel(async (_uid: string, text: string) => okReview(text));
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, {
+      docId: 'd1', includeReview: true, includeRecall: true,
+    });
+    const { exact, recall, model } = res.stats.byChannel;
+    expect(exact + recall + model).toBe(res.candidates.length);
+    expect(res.stats.candidates).toBe(res.candidates.length);
+  });
+
+  it('抑制判据抛错不会让整次扫描失败（按未抑制处理）', async () => {
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const res = await m.scanTranscriptCombined(TEST_UID, TEXT, {
+      docId: 'd1',
+      isSuppressed: () => { throw new Error('ledger unavailable'); },
+    });
+    expect(res.candidates.map((c) => c.wrong)).toContain('coxy');
+    expect(res.stats.suppressed).toBe(0);
+  });
+
+  it('名册条目不产生候选（与 scanText 的短路一致）', async () => {
+    const glossary = await import('../../../src/main/features/transcript_glossary');
+    glossary.upsertEntry(TEST_UID, {
+      wrong: '张浩', correct: '张浩', kind: 'people',
+      scope: { docIds: [], scenarioTags: [], global: true },
+    });
+    const m = await import('../../../src/main/features/transcript_scan_combined');
+    const res = await m.scanTranscriptCombined(TEST_UID, '张浩用 coxy 上课', { docId: 'd1' });
+    expect(res.candidates.map((c) => c.wrong)).not.toContain('张浩');
+    expect(res.stats.nameRosterSkipped).toBe(1);
+  });
+});
