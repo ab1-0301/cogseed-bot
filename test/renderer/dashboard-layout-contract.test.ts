@@ -80,11 +80,12 @@ describe('unified Agent Operations Center layout contract', () => {
     expect(runCenter).toContain('rootWindow.openRunCenterView');
   });
 
-  it('uses one compact navigation and action row without a visible duplicate page title', () => {
-    expect(runCenter).toContain("<header class=\"run-center-header is-compact\">${typeof rootWindow.uiShellHeaderSlot === 'function' ? rootWindow.uiShellHeaderSlot() : ''}<h1 class=\"ui-visually-hidden\">");
-    expect(runCenter).toMatch(/<header class="run-center-header is-compact">[\s\S]*?<nav class="run-center-navigation">[\s\S]*?<div class="run-center-header-actions">/);
-    expect(css).toMatch(/#panel-run-center \.run-center-header\s*{[^}]*min-height:\s*44px;[^}]*border-bottom:\s*1px solid var\(--rc-line\);/);
-    expect(css).toMatch(/#panel-run-center \.run-center-header\.is-compact \.run-center-navigation\s*{[^}]*height:\s*44px;[^}]*overflow:\s*hidden;/);
+  it('uses the shared page header with a visible title and actions, and keeps the view tabs in the sidebar', () => {
+    expect(runCenter).toContain("<header class=\"run-center-header is-compact\">${typeof rootWindow.uiShellHeaderSlot === 'function' ? rootWindow.uiShellHeaderSlot() : ''}<h1 class=\"run-center-title\">");
+    expect(runCenter).toMatch(/<header class="run-center-header is-compact">[\s\S]*?\$\{taskScopeHtml\(\)\}<div class="run-center-header-actions">[\s\S]*?<\/header><div class="run-center-shell"/);
+    expect(runCenter).toContain("renderSidebarNav();");
+    expect(css).toMatch(/#panel-run-center \.run-center-header\s*{[^}]*min-height:\s*var\(--layout-titlebar-height\);[^}]*border-bottom:\s*1px solid var\(--line-hairline\);/);
+    expect(css).toMatch(/#panel-run-center\s*{[^}]*background:\s*var\(--surface-card\);/);
   });
 
   it('nests current and history under Tasks with their required default modes', () => {

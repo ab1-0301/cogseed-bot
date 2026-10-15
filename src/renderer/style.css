@@ -262,6 +262,8 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   z-index: calc(var(--z-raised) + 1);
   -webkit-app-region: no-drag;
 }
+.is-macos .run-center-task-scopes,
+.is-macos .run-center-task-scopes button,
 .is-macos .run-center-navigation,
 .is-macos .run-center-navigation button {
   position: relative;
@@ -28321,29 +28323,41 @@ body.is-terminal-resizing {
   --rc-focus: var(--color-brand-hover);
   --rc-focus-soft: color-mix(in srgb, var(--color-brand-hover) 22%, transparent);
   --rc-shadow: 0 12px 32px color-mix(in srgb, var(--color-shadow-run) 8%, transparent);
-  background: var(--rc-canvas);
+  background: var(--surface-card);
   color: var(--rc-ink);
 }
 
 #panel-run-center .run-center-shell {
   gap: 0;
-  padding: 18px clamp(16px, 2.4vw, 30px) 24px;
-  background: var(--rc-canvas);
+  padding: 16px clamp(16px, 2.4vw, 30px) 24px;
+  background: var(--surface-card);
 }
 
+/* The page header sits outside the padded shell so it spans the full main width
+ * like every other top-level page (specs/008 D12): one 52px row
+ * [shell slot][title][current/history][actions]. The view tabs
+ * (tasks / agents / collaboration) live in the sidebar. */
 #panel-run-center .run-center-header {
-  min-height: 44px;
+  box-sizing: border-box;
+  min-height: var(--layout-titlebar-height);
   align-items: center;
-  gap: 14px;
-  border-bottom: 1px solid var(--rc-line);
+  gap: var(--space-2);
+  padding: 0 var(--space-5);
+  background: var(--surface-card);
+  border-bottom: 1px solid var(--line-hairline);
 }
 
-#panel-run-center .run-center-header h1 {
-  color: var(--rc-ink);
-  font-size: 20px;
-  font-weight: 720;
+#panel-run-center .run-center-header .run-center-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 0 0 var(--space-1);
+  overflow: hidden;
+  color: var(--text-heading);
+  font-size: var(--font-size-title);
+  font-weight: var(--font-weight-medium);
   line-height: 1.25;
-  letter-spacing: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #panel-run-center .run-center-header p {
@@ -28391,10 +28405,6 @@ body.is-terminal-resizing {
   border-bottom: 0;
 }
 
-#panel-run-center .run-center-header.is-compact .run-center-navigation {
-  height: 44px;
-  overflow: hidden;
-}
 
 #panel-run-center .run-center-view-tabs {
   height: 100%;

@@ -185,7 +185,7 @@
   background: transparent;
 }
 
-.sidebar .sidebar-nav :is(.connections-tab, .ca-tab, .kb-eco-tab, .settings-tab) {
+.sidebar .sidebar-nav :is(.connections-tab, .ca-tab, .kb-eco-tab, .settings-tab, .run-center-tab) {
   position: relative;
   display: flex;
   align-items: center;
@@ -207,17 +207,17 @@
   transition: background 0.13s, color 0.13s;
 }
 
-.sidebar .sidebar-nav :is(.connections-tab, .ca-tab, .kb-eco-tab, .settings-tab):hover {
+.sidebar .sidebar-nav :is(.connections-tab, .ca-tab, .kb-eco-tab, .settings-tab, .run-center-tab):hover {
   background: var(--surface-2);
   color: var(--text);
 }
 
-.sidebar .sidebar-nav :is(.connections-tab, .ca-tab, .kb-eco-tab, .settings-tab):focus-visible {
+.sidebar .sidebar-nav :is(.connections-tab, .ca-tab, .kb-eco-tab, .settings-tab, .run-center-tab):focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: -2px;
 }
 
-.sidebar .sidebar-nav :is(.connections-tab.is-active, .ca-tab.is-on, .kb-eco-tab.active, .settings-tab.is-active) {
+.sidebar .sidebar-nav :is(.connections-tab.is-active, .ca-tab.is-on, .kb-eco-tab.active, .settings-tab.is-active, .run-center-tab.is-active) {
   background: var(--color-accent-wash);
   color: var(--primary-text);
 }
@@ -254,7 +254,7 @@
   margin: 0 0 var(--space-2);
 }
 
-/* Modules without a sidebar (workspace / auto / run center) give the main
+/* Modules without a sidebar (workspace / auto) give the main
  * content the full width and have nothing to collapse or expand. */
 body.shell-no-sidebar .sidebar {
   display: none;

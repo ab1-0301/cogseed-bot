@@ -124,7 +124,7 @@ app.whenReady().then(async () => {
       if (width === 1280) await shot('task');
 
       // ── Modules without a sidebar ───────────────────────────────────
-      for (const view of ['workspace', 'auto', 'run-center']) {
+      for (const view of ['workspace', 'auto']) {
         await run(`setView(${JSON.stringify(view)})`);
         await settle();
         g = await geometry();
@@ -163,6 +163,19 @@ app.whenReady().then(async () => {
       record(`${width}: connections sidebar tab switches the pane`, await run(`document.querySelector('.sidebar [data-connections-tab="skills"]').classList.contains('is-active')`));
       await click('.sidebar [data-connections-tab="agents"]');
       if (width === 1280) await shot('connections');
+
+      // ── Run center: view tabs live in the sidebar ───────────────────
+      await run(`setView('run-center')`);
+      await settle(300);
+      g = await geometry();
+      record(`${width}: run center shows its view tabs in the sidebar`, g.sidebarVisible && g.shownHosts.join() === 'run-center' && g.activeRail.join() === 'run-center', g);
+      record(`${width}: run center view tabs are not in the main header`, await run(`document.querySelectorAll('#sidebar-run-center-nav [data-run-center-view]').length === 3 && !document.querySelector('#run-center-root [data-run-center-view]')`));
+      await click('#sidebar-run-center-nav [data-run-center-view="agents"]');
+      await settle(200);
+      record(`${width}: run center sidebar tab switches the view`, await run(`document.querySelector('#sidebar-run-center-nav [data-run-center-view="agents"]').classList.contains('is-active')`));
+      await click('#sidebar-run-center-nav [data-run-center-view="tasks"]');
+      await settle(200);
+      if (width === 1280) await shot('run-center');
 
       // ── Settings (entered from the avatar menu) ─────────────────────
       await run(`setView('settings')`);

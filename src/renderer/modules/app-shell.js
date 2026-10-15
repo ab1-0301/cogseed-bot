@@ -1,6 +1,6 @@
 // Application shell state (specs/008-shell-rail-layout): maps a view to its
 // top-level module, highlights the rail entry, and shows that module's
-// sidebar host. Modules without a sidebar (workspace / auto / run-center)
+// sidebar host. Modules without a sidebar (workspace / auto)
 // let the main content take the full width.
 (function initAppShell(root) {
   'use strict';
@@ -22,7 +22,7 @@
     'run-center': 'run-center',
     settings: 'settings',
   };
-  const SIDEBAR_MODULES = new Set(['task', 'kb', 'recall', 'connections', 'settings']);
+  const SIDEBAR_MODULES = new Set(['task', 'kb', 'recall', 'connections', 'run-center', 'settings']);
 
   function moduleForView(view) {
     return MODULE_BY_VIEW[String(view || '')] || 'other';
