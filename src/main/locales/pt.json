@@ -1,4 +1,5 @@
 {
+  "custom_providers.model_output_limit": "A saída máxima de {model} não pode exceder {limit} tokens.",
   "agent.cli.project_dir.label": "Diretório do projeto",
   "agent.default_name": "Agente sem título",
   "agent.run_failed": "⚠️ Falha na execução do agente: {message}",

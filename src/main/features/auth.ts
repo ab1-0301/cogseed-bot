@@ -679,12 +679,13 @@ function parseCustomProviderModels(value: unknown): CustomProviderModel[] {
       normalizedLegacyCustomProviderNumber(
         metadata.maxTokens,
         // 未显式存过输出上限时优先取目录预设（2026-09-13 起目录登记 DeepSeek
-        // V4/V4.1 的 384K；此前一律兜 8192，编辑页显示偏低的根因）。已存的
-        // 显式值不受影响。
+        // V4/V4.1 的 384K；此前一律兜 8192，编辑页显示偏低的根因）。
+        // 已存的较低值保留；旧的超额值受下方已知模型上限约束。
         publicModelAbilitiesFor(id).maxTokens ?? DEFAULT_CUSTOM_PROVIDER_MAX_TOKENS,
         MAX_CUSTOM_PROVIDER_MAX_TOKENS,
       ),
       contextWindow,
+      publicModelAbilitiesFor(id).maxTokens ?? Infinity,
     );
     // vision 只收显式 boolean（probe/用户口径）；未知保持未知，不猜。
     const rawVision = (metadata as { vision?: unknown }).vision;
