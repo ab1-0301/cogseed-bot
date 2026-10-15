@@ -40,6 +40,22 @@ import { createLogger } from '../logger';
 
 const log = createLogger('transcript-scan-combined');
 
+/**
+ * 模型建议"可自动应用"所需的**最低置信度**。
+ *
+ * 为什么不能只看"指向已知写法"：实测（2026-10-15 真机）出现过
+ * `都认资产 → 多维表格`（conf **0.4**，`inAllowlist: true`）—— 目标词确实在
+ * 词表里，但模型自己都没把握。**指向已知写法只保证"不引入新词"，不保证
+ * "这里真的该改"**。所以再加一道置信度门禁：把握不够就交给用户看一眼。
+ *
+ * 取 0.5：低于 `transcript_llm_candidates.LLM_CANDIDATE_MIN_CONFIDENCE`(0.7)。
+ * 理由：那 0.7 是"值不值得提出来给用户看"的门槛，这里是"值不值得不打扰用户"，
+ * 后者本来就该更严；但设成 0.7 会把 `maas → MaaS`(0.5)、`mary C → Mary C`(0.4)
+ * 这类**字形规范化**也挡在外面，而那些是明显安全的。
+ * 字形规范化走独立判据（`isGlyphNormalization`），**不受此阈值限制**。
+ */
+const AUTO_APPLY_MIN_CONFIDENCE = 0.5;
+
 /** `stats.byChannel` 的形状（按**来源路**计数，与候选总数自洽）。 */
 export interface ScanByChannel {
   exact: number;
@@ -155,13 +171,50 @@ function buildModelCandidates(review: transcriptLlm.LlmCandidateResult): transcr
      *   - `inAllowlist: true` —— 模型指向的写法**已经在词表/本体里**。
      *     它不引入新词，最坏也只是把同形词换成团队已在用的规范名
      *     ⇒ 可自动应用，不打扰用户。
-     *   - `inAllowlist: false` —— 模型**自创**了一个写法 ⇒ 必须人工确认。
+     *   - 或**纯字形规范化**（只改大小写/全角，不改字，见 `isGlyphNormalization`）
+     *     —— 没有引入任何新字符 ⇒ 同样可自动应用。
+     *   - 其余 —— 模型**自创**了一个写法 ⇒ 必须人工确认。
      *
      * 这一层映射必须显式写出来：`inAllowlist` 与 `toKnownForm` 是不同模块的
      * 概念，靠名字相近来"顺手传递"迟早出错。
      */
-    toKnownForm: candidate.inAllowlist === true,
+    // 字形规范化「没有引入新字符」，任何时候都安全；
+    // 「指向已知写法」还要模型有把握 —— 否则 `都认资产 → 多维表格`(conf 0.4)
+    // 这种"目标在词表里、但这里未必该改"的也会被自动应用。
+    toKnownForm:
+      isGlyphNormalization(candidate.wrong, candidate.correct)
+      || (candidate.inAllowlist === true
+        && Number(candidate.confidence) >= AUTO_APPLY_MIN_CONFIDENCE),
   }));
+}
+
+/**
+ * 这条建议是不是**纯字形规范化**（只改大小写 / 全角半角，不改字）。
+ *
+ * 为什么它可以自动应用：折叠大小写与全角后两串相同，说明模型**没有引入任何
+ * 新字符**，只是把写法统一成规范形态 —— 改错的可能性极低，却因为是"模型提的、
+ * 且不在词表里"而被判成需要人工确认，纯属打扰。
+ *
+ * 实测（2026-10-15 真机跑一份 18 分钟转写，模型 7.7 秒给出 17 条建议）：
+ *   `mary C → Mary C`、`maas → MaaS` 等一批纯字形建议，
+ * 全部落进"必须逐条确认"，用户白点十几下。
+ *
+ * 判据是**折叠后相等**，所以 `星巴克 → 星巴克`（完全相同）也包含在内；
+ * 而 `健全 → 鉴权` 这类改字的**不会**被误放行（折叠后不相等）。
+ */
+function isGlyphNormalization(wrong: string, correct: string): boolean {
+  const w = foldForGlyph(wrong);
+  const c = foldForGlyph(correct);
+  return w.length > 0 && w === c;
+}
+
+/** 折叠大小写与全角，用于判断"是否只改了字形"。 */
+function foldForGlyph(value: string): string {
+  return String(value ?? '')
+    .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/\u3000/g, ' ')
+    .toLowerCase()
+    .trim();
 }
 
 /**

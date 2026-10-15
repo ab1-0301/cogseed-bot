@@ -184,6 +184,69 @@ describe('组合扫描：规则 + 召回 + AI 复核', () => {
     expect(res.stats.byChannel.recall).toBe(res.candidates.filter((c) => c.channel === 'recall').length);
   });
 
+  /**
+   * 自动应用的分界：**纯字形规范化**任何时候都安全；**指向已知写法**还要模型有把握。
+   *
+   * 真机实测（2026-10-15，一份 18 分钟转写，模型 4.7 秒给出 11 条建议）：
+   *   - `maas → MaaS`、`mary C → Mary C`、`msc → MSC` —— 只改大小写，
+   *     没有引入任何新字符 ⇒ 自动应用，不打扰用户；
+   *   - `都认资产 → 多维表格`(conf **0.4**, inAllowlist **true**) —— 目标词确实
+   *     在词表里，但模型自己都没把握 ⇒ 必须让用户看一眼。
+   *     **指向已知写法只保证"不引入新词"，不保证"这里真的该改"。**
+   */
+  describe('自动应用的分层判据', () => {
+    function modelRow(wrong: string, correct: string, confidence: number, inAllowlist: boolean, at: number) {
+      return { wrong, correct, confidence, reason: 'r', start: at, pending: false, inAllowlist };
+    }
+
+    async function scanWith(rows: any[], text: string) {
+      mockModel(async () => ({
+        candidates: rows, rejected: [], outsideAllowlist: rows.filter((r) => !r.inAllowlist).length,
+        chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0,
+      }));
+      const m = await import('../../../src/main/features/transcript_scan_combined');
+      return m.scanTranscriptCombined(TEST_UID, text, { docId: 'd1' });
+    }
+
+    it('纯字形规范化 ⇒ 自动应用（低置信也一样安全：没引入新字符）', async () => {
+      const text = '用 maas 上课';
+      const res = await scanWith([modelRow('maas', 'MaaS', 0.4, false, 2)], text);
+      const row = res.candidates.find((c) => c.fromModel === true)!;
+      expect(row.toKnownForm).toBe(true);
+    });
+
+    it('指向已知写法 + 高置信 ⇒ 自动应用', async () => {
+      const text = '用 coxseed 上课';
+      const res = await scanWith([modelRow('coxseed', 'Cogseed', 0.8, true, 2)], text);
+      expect(res.candidates.find((c) => c.fromModel === true)?.toKnownForm).toBe(true);
+    });
+
+    it('指向已知写法但置信不足 ⇒ 必须人工确认（真实样本 conf 0.4）', async () => {
+      const text = '都认资产要整理';
+      const res = await scanWith([modelRow('都认资产', 'Cogseed', 0.4, true, 0)], text);
+      expect(res.candidates.find((c) => c.fromModel === true)?.toKnownForm).toBe(false);
+    });
+
+    it('自创写法 ⇒ 一律人工确认（哪怕高置信）', async () => {
+      const text = '辉的名字要改';
+      const res = await scanWith([modelRow('辉的名字', '会议的名字', 0.95, false, 0)], text);
+      expect(res.candidates.find((c) => c.fromModel === true)?.toKnownForm).toBe(false);
+    });
+
+    it('跨模块收口：自动的那类真的会被应用，要确认的那类不会', async () => {
+      const text = '用 maas 上课，都认资产要整理';
+      const res = await scanWith([
+        modelRow('maas', 'MaaS', 0.5, false, 2),
+        modelRow('都认资产', 'Cogseed', 0.4, true, 10),
+      ], text);
+      const auto = await import('../../../src/main/features/transcript_auto_correct');
+      const applied = auto.applyCorrections(text, res.candidates);
+      expect(applied.text).toContain('MaaS');
+      expect(applied.text).toContain('都认资产'); // 低置信那条没动
+      expect(applied.status).toBe('draft');
+    });
+  });
+
   it('byChannel 三路计数与候选总数自洽', async () => {
     mockModel(async (_uid: string, text: string) => okReview(text));
     const m = await import('../../../src/main/features/transcript_scan_combined');
