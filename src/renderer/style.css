@@ -115,9 +115,20 @@ body {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  border-right: 1px solid var(--line-hairline);
   position: relative;
   container-type: inline-size;
+}
+
+/* Right hairline starts below the title row (which carries a short divider). */
+.sidebar::after {
+  content: "";
+  position: absolute;
+  top: var(--layout-titlebar-height);
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line-hairline);
+  pointer-events: none;
 }
 
 /* Drag handle on the sidebar's right edge. Sits on top of the border so the
@@ -5572,22 +5583,24 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 .conversation-info-panel[hidden] { display: none !important; }
 .conversation-info-header {
   flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 48px;
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4) 0;
+  padding: 0 var(--space-3) 0 var(--space-4);
+  border-bottom: 1px solid var(--line-hairline);
 }
 .conversation-info-title {
   flex: 1;
-  font-size: var(--font-size-title);
-  font-weight: var(--font-weight-medium);
-  letter-spacing: -0.005em;
-  color: var(--text);
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-heading);
 }
 .conversation-info-icon-btn {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5798,8 +5811,8 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 }
 .run-context-subsection-title {
   font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-heading);
   margin-bottom: 8px;
 }
 .run-context-extracting {
@@ -6826,14 +6839,15 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 .conversation-info-carried-rows > div:last-child { border-bottom: 0; }
 .conversation-info-carried-rows dt {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
   flex: 0 0 auto;
 }
 .conversation-info-carried-rows dd {
   margin: 0;
   text-align: right;
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: var(--font-weight-regular);
+  color: var(--text-body);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

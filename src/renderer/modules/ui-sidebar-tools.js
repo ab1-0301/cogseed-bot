@@ -2,7 +2,7 @@
 //
 // Two placements, both real DOM children of a header row (never a floating
 // overlay, so Electron drag regions cannot swallow them):
-//   - uiSidebarTools(): [search][collapse] in the sidebar title row while the
+//   - uiSidebarTools(): [collapse][search] in the sidebar title row while the
 //     sidebar is expanded (live ids #sidebar-search-btn / #sidebar-collapse-btn);
 //   - uiShellHeaderTools(): [expand][search] in every page header's shell slot
 //     (`[data-shell-header-slot]`). CSS shows the slot only when the sidebar is
@@ -44,7 +44,7 @@
         'aria-expanded': 'true',
       },
     });
-    return searchButton(live('sidebar-search-btn')) + collapse;
+    return collapse + searchButton(live('sidebar-search-btn'));
   }
 
   function uiShellHeaderTools() {

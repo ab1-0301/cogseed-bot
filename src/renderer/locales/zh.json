@@ -1283,7 +1283,7 @@
   "conversation_info.carried.receipt_permission": "权限",
   "conversation_info.carried.receipt_boundary": "边界",
   "conversation_info.carried.receipt_status": "状态",
-  "conversation_info.title": "任务详情",
+  "conversation_info.title": "运行上下文",
   "conversation_info.toggle_title": "任务详情",
   "hub.account.account_id": "账号",
   "hub.account.consent_grant": "授权",

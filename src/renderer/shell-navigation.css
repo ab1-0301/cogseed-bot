@@ -17,12 +17,28 @@
   box-sizing: border-box;
   padding-bottom: var(--space-3);
   background: var(--color-sidebar-bottom);
-  border-right: 1px solid var(--line-hairline);
+  position: relative;
+}
+
+/* The rail's right hairline starts below the title band, so the white band
+ * reads as one strip with the sidebar title row / page header next to it. */
+.app-rail::after {
+  content: "";
+  position: absolute;
+  top: var(--layout-titlebar-height);
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line-hairline);
+  pointer-events: none;
 }
 
 .app-rail-titlebar {
   flex: 0 0 var(--layout-titlebar-height);
   align-self: stretch;
+  box-sizing: border-box;
+  background: var(--surface-card);
+  border-bottom: 1px solid var(--line-hairline);
 }
 
 .is-macos .app-rail-titlebar {
@@ -128,7 +144,10 @@
 
 /* ── Contextual sidebar ──────────────────────────────────────────────── */
 .sidebar-titlebar {
+  position: relative;
   flex: 0 0 var(--layout-titlebar-height);
+  background: var(--surface-card);
+  border-bottom: 1px solid var(--line-hairline);
 }
 
 .is-macos .sidebar-titlebar {
@@ -241,9 +260,22 @@ body.shell-no-sidebar .sidebar {
 .sidebar-titlebar {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  padding-inline: var(--space-3);
+  justify-content: flex-start;
+  padding-inline: var(--space-2);
   box-sizing: border-box;
+}
+
+/* Short divider at the title row's right edge; the sidebar's full-height
+ * hairline starts below the row (see .sidebar::after). */
+.sidebar-titlebar::after {
+  content: "";
+  position: absolute;
+  top: var(--space-4);
+  right: 0;
+  width: 1px;
+  height: 20px;
+  background: var(--line-default);
+  pointer-events: none;
 }
 
 .sidebar-tools {
@@ -288,6 +320,7 @@ body.sidebar-collapsed .sidebar {
   box-shadow: none;
 }
 
+body.sidebar-collapsed .sidebar::after,
 body.sidebar-collapsed .sidebar > * {
   display: none;
 }
