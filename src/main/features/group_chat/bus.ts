@@ -5653,7 +5653,15 @@ async function runActorTurnBody(
       // 之后 hostRouteTaskTurn 的 judge 判定 continuation 决定任务去留。
       const { cancelAutoClose } = await import('../kstar/task-closure');
       await cancelAutoClose(uid, cid);
-      const routing = await hostRouteTaskTurn(uid, cid, item.sourceMessageText, item.msgId, turnSpaceId ?? turnProjectId);
+      const routing = await hostRouteTaskTurn(uid, cid, item.sourceMessageText, item.msgId, turnSpaceId ?? turnProjectId, w.abortController.signal);
+      if (w.abortController.signal.aborted) {
+        await markInFlight(uid, cid, actor.id, false);
+        emit(state, { type: 'turn_silent', cid, actor: actor.id, turn_id: item.turnId, source_msg_id: item.msgId });
+        return {
+          kind: 'completed', text: '', produced: [], outcome: { kind: 'silent' },
+          persistedMsg: null, aborted: true, terminalStatus: 'cancelled',
+        };
+      }
       // The hint must reflect what the host ACTUALLY did. The old hint
       // unconditionally claimed "the host has already tracked this task"
       // while the routing judgement could silently no-op (parser/prompt
@@ -9648,9 +9656,20 @@ async function gateNestedAgentWake(
   return summary;
 }
 
-function pendingWakeToolResult(request: WakeRequestSummary) {
+/** Tool result for a nested dispatch parked behind the Wake gate.
+ *  `endTurn` is set only by `hand_off_to`: a hand-off is the turn's last act,
+ *  and the Agent's reply is projected back into the conversation by the
+ *  backend Wake executor, so the Commander must stop here instead of being
+ *  nudged by the premature-completion guard into doing the work itself.
+ *  `dispatch_to` / `run_worker` keep the caller in the loop (no endTurn). */
+function pendingWakeToolResult(
+  request: WakeRequestSummary,
+  options: { endTurn?: boolean } = {},
+) {
   const duplicate = request.status === "approved" || request.status === "executed";
+  const endTurn = options.endTurn === true;
   return {
+    ...(endTurn ? { endTurn: true as const } : {}),
     content: JSON.stringify({
       ok: duplicate,
       status: duplicate
@@ -9664,9 +9683,13 @@ function pendingWakeToolResult(request: WakeRequestSummary) {
       ...(request.workflow_resume_token
         ? { resume_token: request.workflow_resume_token }
         : {}),
-      instruction: duplicate
-        ? "This exact approved Wake dispatch is already queued or running. Do not dispatch it again; wait for its Agent result."
-        : "Agent wake approval is pending. Do not retry this dispatch in the current turn; wait for the user decision.",
+      instruction: endTurn
+        ? duplicate
+          ? "This exact approved Wake hand-off is already queued or running. Your turn has ended; the Agent will reply to the user directly. Do not hand it off again or do the task yourself."
+          : "Agent wake approval is pending. Your turn has ended; once the user approves, the Agent will reply to the user directly. Do not retry this hand-off or do the task yourself."
+        : duplicate
+          ? "This exact approved Wake dispatch is already queued or running. Do not dispatch it again; wait for its Agent result."
+          : "Agent wake approval is pending. Do not retry this dispatch in the current turn; wait for the user decision.",
     }),
   };
 }
@@ -11390,33 +11413,31 @@ const ROUTING_JUDGE_PROMPT = [
  */
 type ModelRoutingJudgeOutcome =
   | { status: 'verdict'; verdict: ModelRoutingVerdict }
+  | { status: 'cancelled' }
   | { status: 'unavailable' }
   | { status: 'failed'; reason: 'timeout' | 'runner_error' | 'unparsable' | 'exception' };
 
 /**
  * Model-judged routing (mixed deterministic + model): for any non-trivial
- * user message, a dedicated runner (NOT the busy commander turn — a bus
+ * user message, a dedicated model request (NOT the busy commander turn — a bus
  * enqueue would deadlock because the current turn holds the queue) judges
  * whether the message is a task and, when one is open, whether it continues
  * it. Returns a discriminated outcome so the caller can tell "the model said
  * no" apart from "we never got an answer".
  *
- * No wall-clock ceiling here, deliberately: the two real guards on an LLM call
- * are the model-call idle watchdog (`client.ts`, 1800s with no event) and the
- * SDK timeout, and AGENTS.md forbids adding a separate total wall-clock
- * timeout. A 20s cap used to sit on this call, which was both inconsistent
- * (the main turn has none) and harmful in the direction that matters: a slow
- * provider failed the judge while the turn it was gating would have
- * succeeded, costing that message its governance. The judge passes no external
- * abort signal, so an `error.kind === 'timeout'` on its result can only be the
- * idle watchdog.
+ * The shared model client owns cancellation, the first-content wait and the
+ * stream idle watchdog; there is no separate total wall-clock ceiling. Calling
+ * runner.run directly here used to bypass those guards and the user's Stop.
+ * A cancelled judge must never open a task or start the Commander model call.
  */
 async function judgeModelRouting(
   uid: string,
   cid: string,
   newMessage: string,
   openRequirement?: { requirementId: string; goalText: string },
+  signal?: AbortSignal,
 ): Promise<ModelRoutingJudgeOutcome> {
+  if (signal?.aborted) return { status: 'cancelled' };
   if (_hostRoutingJudgeForTest) {
     const verdict = await _hostRoutingJudgeForTest(newMessage, openRequirement);
     return verdict ? { status: 'verdict', verdict } : { status: 'failed', reason: 'runner_error' };
@@ -11425,11 +11446,10 @@ async function judgeModelRouting(
   // cannot start until the verdict lands), yet it previously logged only a
   // total. Split it so the cost model is measurable before optimising:
   //   auth   — dynamic import + configured-model check
-  //   build  — buildRunner (module load, session, skill block, tool assembly)
-  //   run    — the provider round trip
+  //   run    — shared model client preflight + provider round trip; its own
+  //            logs retain the build/provider breakdown
   const startedAt = Date.now();
   let authMs = 0;
-  let buildMs = 0;
   let runMs = 0;
   try {
     const authStartedAt = Date.now();
@@ -11439,44 +11459,48 @@ async function judgeModelRouting(
       return { status: 'unavailable' };
     }
     authMs = Date.now() - authStartedAt;
-    const buildStartedAt = Date.now();
-    const { buildRunner } = await import('../../model/core-agent/runner');
-    const { runner } = await buildRunner({
+    const { streamChatWithModel } = await import('../../model/client');
+    const runStartedAt = Date.now();
+    let text = '';
+    let error: string | undefined;
+    let timedOut = false;
+    for await (const event of streamChatWithModel({
       sessionId: `kstar-routing-${cid}`,
       userId: uid,
       systemPrompt: ROUTING_JUDGE_PROMPT,
       disableTools: true,
       ephemeralSession: true,
       skillList: [],
-    });
-    buildMs = Date.now() - buildStartedAt;
-    const runStartedAt = Date.now();
-    const task = await runner.run({
       message: JSON.stringify({
         newMessage: String(newMessage || '').slice(0, 2_000),
         ...(openRequirement ? { openTaskGoal: String(openRequirement.goalText).slice(0, 1_000) } : {}),
       }),
       thinkingLevel: 'off',
       cacheRetention: 'none',
-    });
+      abortSignal: signal,
+    })) {
+      if (signal?.aborted || event.aborted) return { status: 'cancelled' };
+      if (event.type === 'final') text = event.text || '';
+      if (event.type === 'error') {
+        error = event.text || 'routing model failed';
+        timedOut = event.failureCode === 'idle_timeout' || event.failureCode === 'provider_no_first_event';
+      }
+    }
     runMs = Date.now() - runStartedAt;
-    if (!task || task.meta.aborted || task.meta.error) {
-      const errorKind = task?.meta.error?.kind;
+    if (signal?.aborted) return { status: 'cancelled' };
+    if (error) {
       log.warn('kstar model routing runner failed', {
         cid: maskId(cid),
-        aborted: task?.meta.aborted,
-        error: task?.meta.error?.message,
-        error_kind: errorKind,
+        error,
         auth_ms: authMs,
-        build_ms: buildMs,
         run_ms: runMs,
         total_ms: Date.now() - startedAt,
       });
-      return { status: 'failed', reason: errorKind === 'timeout' ? 'timeout' : 'runner_error' };
+      return { status: 'failed', reason: timedOut ? 'timeout' : 'runner_error' };
     }
-    const verdict = parseContinuationJudgement(task.text);
+    const verdict = parseContinuationJudgement(text);
     if (!verdict) {
-      log.warn('kstar model routing judge output unparsable', { cid: maskId(cid), text: String(task.text || '').slice(0, 200) });
+      log.warn('kstar model routing judge output unparsable', { cid: maskId(cid), text: text.slice(0, 200) });
       return { status: 'failed', reason: 'unparsable' };
     }
     log.info('kstar model routing verdict', {
@@ -11486,12 +11510,12 @@ async function judgeModelRouting(
       hasOpenRequirement: !!openRequirement,
       messagePreview: String(newMessage || '').replace(/\s+/g, ' ').slice(0, 80),
       auth_ms: authMs,
-      build_ms: buildMs,
       run_ms: runMs,
       total_ms: Date.now() - startedAt,
     });
     return { status: 'verdict', verdict };
   } catch (error) {
+    if (signal?.aborted) return { status: 'cancelled' };
     log.warn(`kstar model routing degraded cid=${cid}: ${(error as Error).message}`);
     return { status: 'failed', reason: 'exception' };
   }
@@ -11503,6 +11527,7 @@ async function hostRouteTaskTurn(
   messageText: string | undefined,
   sourceMessageId: string | undefined,
   workspaceId?: string,
+  signal?: AbortSignal,
 ): Promise<{ openedTask: boolean; requirementId?: string }> {
   // Mixed routing: fast deterministic filter skips OBVIOUS trivial messages
   // (greetings/status/emoji) with zero model calls and zero KStar writes;
@@ -11613,7 +11638,8 @@ async function hostRouteTaskTurn(
     const openRequirement = lifecycle.requirement && lifecycle.requirement.status === 'open'
       ? { requirementId: lifecycle.requirement.id, goalText: lifecycle.requirement.goalText }
       : undefined;
-    const outcome = await judgeModelRouting(uid, cid, messageText, openRequirement);
+    const outcome = await judgeModelRouting(uid, cid, messageText, openRequirement, signal);
+    if (signal?.aborted || outcome.status === 'cancelled') return { openedTask: false };
     if (outcome.status === 'unavailable') {
       // No configured model: routing is simply not possible. This is a normal
       // configuration state, not an anomaly, so it is still not recorded as a
@@ -13158,7 +13184,15 @@ async function buildCommanderExtraTools(
         grantedAssets.assetIds,
         currentRunId,
       );
-      if (pendingWake) return pendingWakeToolResult(pendingWake);
+      // Wake path: the hand-off is committed to the backend Wake executor, so
+      // end the Commander turn exactly like an in-process hand-off. Do NOT
+      // call onTerminalHandoff — that signal means the Agent's bubble already
+      // stands (silent Commander tail); here the reply does not exist yet, so
+      // the tool-only tail keeps its process rail. Floor / resume-ledger
+      // bookkeeping below is in-process only; `resume` travels with the wake
+      // request instead.
+      if (pendingWake)
+        return pendingWakeToolResult(pendingWake, { endTurn: true });
       const handoffExecution = await withPreparedNestedDispatchAccess({
         state,
         prepared,

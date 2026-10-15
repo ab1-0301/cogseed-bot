@@ -227,6 +227,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 .is-macos .skills-grid-header,
 .is-macos .contexts-page-header,
 .is-macos .kb-eco-topnav,
+.is-macos .ca-tabs,
 .is-macos .connections-tabs,
 .is-macos .settings-tabs {
   -webkit-app-region: drag;
@@ -264,6 +265,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 .is-macos .contexts-page-header select,
 .is-macos .contexts-page-header a,
 .is-macos .kb-eco-topnav button,
+.is-macos .ca-tabs [role="button"],
 .is-macos .connections-tabs button,
 .is-macos .settings-tabs button {
   -webkit-app-region: no-drag;
@@ -4525,6 +4527,20 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   margin: 0.7em 0;
   font-size: 12.5px;
   line-height: 1.55;
+}
+.markdown-body code.chat-path-link {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(14,159,110,0.35);
+  text-underline-offset: 2px;
+}
+.markdown-body code.chat-path-link:hover {
+  background: rgba(14,159,110,0.12);
+  text-decoration-color: currentColor;
+}
+.markdown-body code.chat-path-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 .markdown-body pre code {
   background: none;

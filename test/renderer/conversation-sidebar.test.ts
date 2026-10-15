@@ -1777,6 +1777,7 @@ describe('conversation auto recipient', () => {
       extra: {
         recipient_agent_id: 'a1',
         recipient_origin: 'user_selection',
+        submit_request_id: expect.stringMatching(/^req_/),
       },
     }]);
   });
@@ -1817,7 +1818,10 @@ describe('conversation auto recipient', () => {
       __second = _dispatchNextQueued("c1");
     `, context);
     await context.__second;
-    expect(context.__sent[1].extra).toEqual({ mention_agent_ids: ['a1'] });
+    expect(context.__sent[1].extra).toEqual({
+      mention_agent_ids: ['a1'],
+      submit_request_id: expect.stringMatching(/^req_/),
+    });
   });
 
   it('keeps a queued message when optimistic start is followed by server failure', async () => {
@@ -1897,6 +1901,81 @@ describe('conversation auto recipient', () => {
       __dispatch = _dispatchNextQueued("c1");
     `, context);
     await context.__dispatch;
+    expect(context.messageQueues.get('c1')).toHaveLength(0);
+  });
+
+  // 回归：表单提交（_mountChatInputForm → sendInConversation）在会话忙时入队，
+  // 调用方不带 submit_request_id。没有请求号就拿不到精确受理回执，队首永远
+  // 不出队，每次流结束都重放同一条提交（2026-10-14 会话 9bd16b45554a 重发 16 次）。
+  it('accepts a busy-queued send without caller request id exactly once', async () => {
+    const context = loadConversationRenderer();
+    context.messageQueues = new Map();
+    context._QUEUE_KEY = (cid: string) => `queue_${cid}`;
+    context._DRAFT_KEY = (cid: string) => `draft_${cid}`;
+    const queueSource = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/queue-draft.js'), 'utf8');
+    vm.runInContext(queueSource, context);
+    context.performance = performance;
+    context.pendingConvs.set('c1', {});
+    vm.runInContext(`
+      currentCid = "c1";
+      __queued = sendInConversation("c1", "- ready：yes\\n\\n<agent-input-submission form_id=\\"dabd4cdc5c3be38e\\" agent_id=\\"a1\\">{}</agent-input-submission>", {
+        recipient_agent_id: "a1",
+        recipient_origin: "user_selection",
+      });
+    `, context);
+    expect(await context.__queued).toMatchObject({ queued: true });
+
+    context.pendingConvs.delete('c1');
+    vm.runInContext(`
+      __sent = [];
+      // 与真实 controller 一致：只有带请求号的发送才能拿到受理回执。
+      sendInCurrentConversation = async (_content, extra) => {
+        __sent.push(extra);
+        const id = String((extra && extra.submit_request_id) || "");
+        return id
+          ? { accepted: true, cid: "c1", submit_request_id: id, started: true, errored: false, result: "success" }
+          : { started: true, errored: false, result: "success" };
+      };
+      __dispatch = _dispatchNextQueued("c1");
+    `, context);
+    await context.__dispatch;
+    // 下一轮流结束再次排空：已受理的提交不能被重放。
+    vm.runInContext('__dispatch = _dispatchNextQueued("c1");', context);
+    await context.__dispatch;
+
+    expect(context.__sent).toHaveLength(1);
+    expect(context.__sent[0]).toMatchObject({ recipient_agent_id: 'a1', recipient_origin: 'user_selection' });
+    expect(context.__sent[0].submit_request_id).toMatch(/^req_/);
+    expect(context.messageQueues.get('c1')).toHaveLength(0);
+  });
+
+  it('dequeues a legacy persisted row that has no request id instead of replaying it', async () => {
+    const context = loadConversationRenderer();
+    context.messageQueues = new Map([['c1', [
+      { id: 'qlegacy', content: 'form submission', direct: true, extra: { recipient_agent_id: 'a1' } },
+    ]]]);
+    context._QUEUE_KEY = (cid: string) => `queue_${cid}`;
+    context._DRAFT_KEY = (cid: string) => `draft_${cid}`;
+    const queueSource = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/queue-draft.js'), 'utf8');
+    vm.runInContext(queueSource, context);
+    vm.runInContext(`
+      currentCid = "c1";
+      __sent = [];
+      sendInCurrentConversation = async (_content, extra) => {
+        __sent.push(extra);
+        const id = String((extra && extra.submit_request_id) || "");
+        return id
+          ? { accepted: true, cid: "c1", submit_request_id: id, started: true, errored: false, result: "success" }
+          : { started: true, errored: false, result: "success" };
+      };
+      __dispatch = _dispatchNextQueued("c1");
+    `, context);
+    await context.__dispatch;
+    vm.runInContext('__dispatch = _dispatchNextQueued("c1");', context);
+    await context.__dispatch;
+
+    expect(context.__sent).toHaveLength(1);
+    expect(context.__sent[0]).toMatchObject({ recipient_agent_id: 'a1' });
     expect(context.messageQueues.get('c1')).toHaveLength(0);
   });
 });

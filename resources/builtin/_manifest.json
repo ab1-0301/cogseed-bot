@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "ade0929ab823a6e5911e9d102745f139ea0350f0b1948edc00daeb461fbbbb0c",
+  "content_tree_sha256": "9551593b41ad20ccc6a7c9847af6ce61d2606d3904d6367b57ac0ab7d008bb1f",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -399,8 +399,8 @@
     },
     {
       "path": "marketplace/agents/f5bba047480f/agent.json",
-      "bytes": 29555,
-      "sha256": "c9c48df6450e3c9f32a62e51f015a3480ff3f8491cf11c7e0c81d0ba33688078"
+      "bytes": 32604,
+      "sha256": "ab11103b59e56af508e95ba1e26aca93626c535e33399a0b7247d18f9c5de7c9"
     },
     {
       "path": "marketplace/agents/fb836f8b51ca/agent.json",
@@ -2780,7 +2780,7 @@
     {
       "path": "marketplace/skills/6d16836d5c25/_meta.json",
       "bytes": 581,
-      "sha256": "e3c29abc1b28502fe5e29fcb1f6dd7041894660b42b5ff7993aefc9d70bc1a67"
+      "sha256": "0243874d866325a7d937639cb605afc480b8d0f2941c0c6f4935069808c7bd85"
     },
     {
       "path": "marketplace/skills/6d16836d5c25/evals/evals.json",
@@ -2799,8 +2799,8 @@
     },
     {
       "path": "marketplace/skills/6d16836d5c25/references/input-contract.md",
-      "bytes": 2365,
-      "sha256": "7cd3277466065d03a60f5a0d6e435fd424a2f5c5318a7a519f196dc58856eb33"
+      "bytes": 2612,
+      "sha256": "e0829a0329008572965c44cd9733da85737b63a49f570b2378958b0c7342e55a"
     },
     {
       "path": "marketplace/skills/6d16836d5c25/references/kstar-evolution.md",
@@ -2809,13 +2809,13 @@
     },
     {
       "path": "marketplace/skills/6d16836d5c25/references/ontology-mapping.md",
-      "bytes": 1695,
-      "sha256": "b56b31821deef7e691745c2052fea1eecbe0b3f3730c34e25393664abdee6576"
+      "bytes": 2070,
+      "sha256": "45e4eca8a07ea6e4ab5f1e1e5ba56739cb18410e1737c26f70f5647a00f15eff"
     },
     {
       "path": "marketplace/skills/6d16836d5c25/references/output-contract.md",
-      "bytes": 3152,
-      "sha256": "533bc60abaa1d6a0ed802f84cd3e3acd3769cd2dba2490aeb53a20072e69dd74"
+      "bytes": 3296,
+      "sha256": "01720656cee49f6c005d40939d84377ce1cd3f513989757b43e04763cc57d5b4"
     },
     {
       "path": "marketplace/skills/6d16836d5c25/references/skill-spec.yaml",
@@ -4990,17 +4990,17 @@
     {
       "path": "marketplace/skills/c02aa1c0e17c/_meta.json",
       "bytes": 456,
-      "sha256": "96b6dcf1dfe23ccd767b019351203f552a6179fc2b9ba1acec312880ac5c9773"
+      "sha256": "fae7bf2775cc0bdbaeb3fa781a2bb242aa67b2bd162255543e56831448962d9f"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/evals/evals.json",
-      "bytes": 2765,
-      "sha256": "52f8f1243100bf8714aa11761a8ac6742eecb60b41155f396caea9680937e2e5"
+      "bytes": 4291,
+      "sha256": "a26d6955fa51e76f1430d55b7be7d5f1460ef06b3d0375ec1738f3049312a5d6"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/eval-cases.yaml",
-      "bytes": 1880,
-      "sha256": "9a09be6ca51590b2e5cf7019c6a893a0babeb72da836bdcd636f7594d58a9284"
+      "bytes": 3034,
+      "sha256": "05d00fad7602c77d5addc4ca07c36986a7c6ef1ad2785b37510da90f7c782fec"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/governance-boundaries.md",
@@ -5009,8 +5009,8 @@
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/input-contract.md",
-      "bytes": 2199,
-      "sha256": "b4d8a0e868a05c6b8d0e9c41d21130e25b8f9afe28a3e60d73ad9be77e0f034e"
+      "bytes": 2785,
+      "sha256": "5278f790c6e4fd89f9637f46e6c081acbfced27a15ce7a236318d829a1a97d4e"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/kstar-evolution.md",
@@ -5019,13 +5019,13 @@
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/ontology-mapping.md",
-      "bytes": 1498,
-      "sha256": "d3ca06e6651c3a12bf64149040f95de8c726a5ebfe4f3a4be51c930030426d3f"
+      "bytes": 3681,
+      "sha256": "1ac410d78a277c7fff00901d6b0b08a027e41acc154fad716b4908a90ff430fb"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/output-contract.md",
-      "bytes": 2427,
-      "sha256": "fd6b5b2e3dbbc6b02a12447898efbaba07cc388b272727d18af6efa3669fa8d4"
+      "bytes": 6384,
+      "sha256": "7e90ab3c3897407046482f4f5e35fb3c6a09738a620cf7d190e68ea20892c7eb"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/skill-spec.yaml",
@@ -5034,8 +5034,8 @@
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/references/validation-contract.md",
-      "bytes": 2451,
-      "sha256": "db28368b98f84b1b17ba60d08e8a0a5c95582c8c3fe3942186fb38b4d7713608"
+      "bytes": 2934,
+      "sha256": "95dc4fe7121df30005af5d62a61a1759ffd5c9f54c5cffdf8d82b8e32edf400c"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/schemas.json",
@@ -5044,8 +5044,8 @@
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/SKILL.md",
-      "bytes": 6507,
-      "sha256": "c04e74d4f1706102896d32724133c52d275858a0dfd8619b69890fe5a752949b"
+      "bytes": 7327,
+      "sha256": "85491520d5fdf145271a31d6f015a1facc4d2817f933e16db5c1fba7ee23ca9f"
     },
     {
       "path": "marketplace/skills/c07c2cab295d/_meta.json",
@@ -7044,10 +7044,10 @@
       {
         "id": "f5bba047480f",
         "name": "智能会议Agent",
-        "version": "0.3.1-review.1",
+        "version": "0.4.1-review.1",
         "icon": "presentation",
         "color": "sky",
-        "updated_at": "2026-10-13T00:00:00",
+        "updated_at": "2026-10-14T00:00:00",
         "skill_list": [
           "meeting-minutes",
           "meeting-task-breakdown"
@@ -7230,8 +7230,8 @@
       {
         "id": "6d16836d5c25",
         "name": "meeting-task-breakdown",
-        "version": "0.1.0-review.1",
-        "updated_at": "2026-10-13T00:00:00"
+        "version": "0.2.0-review.1",
+        "updated_at": "2026-10-14T00:00:00"
       },
       {
         "id": "7432875f93bf",
@@ -7368,8 +7368,8 @@
       {
         "id": "c02aa1c0e17c",
         "name": "meeting-minutes",
-        "version": "0.1.0-review.1",
-        "updated_at": "2026-10-13T00:00:00"
+        "version": "0.2.0-review.1",
+        "updated_at": "2026-10-14T00:00:00"
       },
       {
         "id": "c07c2cab295d",

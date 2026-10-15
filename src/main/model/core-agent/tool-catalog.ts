@@ -138,6 +138,8 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
 
   // Recall ability assets
   { name: 'personal_ontology_fields', group: 'recall', summary: 'List the fillable fields of the user\'s installed role templates (个人本体挖空表单), so a candidate can be routed to a concrete field by opaque field_ref.' },
+  { name: 'ontology_graph_read', group: 'recall', summary: 'Read the ontology graph by keyword, domain or category (descendants included), or one entity with its one-hop neighbours; returns entity ids for linking meeting records.' },
+  { name: 'ontology_projection_apply', group: 'recall', summary: 'Project one confirmed meeting_record.v1 JSON file from the visible workspace into the ontology graph; idempotent, archives instead of deleting, links people/projects/series only by given entity ids.' },
   { name: 'list_ontology_graph', group: 'recall', summary: 'Read saved ontology categories, entities, properties, source references, and explicit relations; supports domain and keyword filters.' },
   { name: 'search_ability_assets', group: 'recall', summary: 'Semantic search over the user\'s ability asset pool (沉淀的可复用经验/规则/模板/方法；全量只读，含所有空间与全局资产).' },
   { name: 'ontology_query', group: 'recall', summary: 'Navigate governed ability-asset relations with bounded hops and return auditable evidence paths.' },

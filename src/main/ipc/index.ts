@@ -154,6 +154,7 @@ import * as stt from '../features/stt/stt-service';
 import { getRendererTables, isLang, isUiLang, t } from '../i18n';
 import { isPathAllowed } from '../util/path-sandbox';
 import * as userWorkspace from '../features/user_workspace';
+import { candidatePathsForHint } from '../features/workspace_path_hint';
 import { invokeHandlers as localAgentsHandlers } from './local_agents';
 import { p3394ExternalHandlers } from './p3394_external';
 import {
@@ -192,6 +193,7 @@ import {
   markGlossaryConfirmationVisible,
   resolveGlossaryConfirmation,
 } from '../model/core-agent/glossary-confirm';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { shell } from 'electron';
@@ -584,6 +586,8 @@ async function _isConversationRecordedFile(userId: string, cid: string, absPath:
 
   return false;
 }
+
+const MAX_PATH_HINTS_PER_CALL = 50;
 
 async function _isAllowedFileActionPath(userId: string, payload: any, absPath: string): Promise<boolean> {
   if (isPathAllowed(absPath, await _ipcFileSandboxAllowedRoots(userId, payload))) return true;
@@ -6872,6 +6876,52 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const openErr = await shell.openPath(norm);
     if (openErr) throw new Error(openErr);
     return { ok: true, path: norm };
+  },
+
+  // Resolve file names / paths an agent cited in its reply (bare names, or
+  // shortened to `.../<dir>/<file>`) so the renderer links only real files.
+  // Read-only and batched per message: every hit passes the same sandbox as
+  // statPath; misses map to null instead of throwing.
+  'workspace.resolvePathHints': async (payload, ctx) => {
+    const raw: unknown[] = Array.isArray(payload?.hints) ? payload.hints : [];
+    const hints = [...new Set(raw
+      .filter((h): h is string => typeof h === 'string')
+      .map((h) => h.trim())
+      .filter(Boolean))].slice(0, MAX_PATH_HINTS_PER_CALL);
+    const results: Record<string, string | null> = {};
+    if (!hints.length) return { results };
+    const cid = typeof payload?.cid === 'string' && safeId(payload.cid) ? payload.cid : '';
+    const bases = await _ipcFileSandboxAllowedRoots(ctx.userId, payload);
+    const recordedPaths: string[] = [];
+    if (cid) {
+      try {
+        const state = await readGroupChatState(ctx.userId, cid);
+        if (state.workspace_dir && bases[0]) bases.unshift(path.join(bases[0], state.workspace_dir));
+      } catch { /* conversation dir is a convenience base only */ }
+      try {
+        const messages = await chats.getMessages(ctx.userId, cid, 2000);
+        for (const msg of messages as any[]) {
+          for (const p of Array.isArray(msg?.produced) ? msg.produced : []) {
+            if (typeof p === 'string' && p) recordedPaths.push(p);
+          }
+        }
+      } catch { /* recorded paths only sharpen the match */ }
+    }
+    const hintCtx = { homeDir: os.homedir(), bases, recordedPaths };
+    for (const hint of hints) {
+      results[hint] = null;
+      for (const candidate of candidatePathsForHint(hint, hintCtx)) {
+        // Stat first: most candidates don't exist, and the sandbox gate may
+        // scan conversation history.
+        let isFile = false;
+        try { isFile = fs.statSync(candidate).isFile(); } catch { /* missing */ }
+        if (!isFile) continue;
+        if (!await _isAllowedFileActionPath(ctx.userId, payload, candidate)) continue;
+        results[hint] = candidate;
+        break;
+      }
+    }
+    return { results };
   },
 
   // Lightweight existence check for renderer previews. Same scope as

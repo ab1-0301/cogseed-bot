@@ -132,6 +132,10 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
           signal: context.signal,
         }));
       }
+      if (call.name === 'ontology_graph_read' || call.name === 'ontology_projection_apply') {
+        const { runOntologyHostTool } = await import('./ontology-host-adapter');
+        return cap(await runOntologyHostTool(call.name, call.input, scope));
+      }
       try {
         if (call.name === 'cogseed_workflow'
           || call.name === 'cogseed_retry_step'

@@ -322,4 +322,3 @@ describe('Hub governance at the final script entry', () => {
     expect(JSON.parse(recovered.stdout).ok).toBe(true);
   });
 });
-

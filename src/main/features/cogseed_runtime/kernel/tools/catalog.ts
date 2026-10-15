@@ -1,7 +1,7 @@
 import type { RuntimeModelToolDefinition } from '../model-adapter';
 import type { RuntimeToolPolicy } from '../types';
 
-export type RuntimeToolName = 'stat_file' | 'read_file' | 'search_files' | 'grep_files' | 'write_file' | 'edit_file' | 'bash' | 'run_skill' | 'list_connector_tools' | 'call_connector_tool' | 'search_mate_kb' | 'read_mate_kb' | 'office_read' | 'office_create' | 'office_edit' | 'office_render' | 'browser_open' | 'browser_snapshot' | 'browser_click' | 'browser_type' | 'browser_screenshot' | 'cogseed_delegate' | 'cogseed_tasks' | 'cogseed_cancel' | 'cogseed_retry_step' | 'cogseed_skip_step' | 'cogseed_resume_workflow' | 'cogseed_workflow' | 'messaging_list_targets' | 'messaging_send' | 'p3394_send';
+export type RuntimeToolName = 'stat_file' | 'read_file' | 'search_files' | 'grep_files' | 'write_file' | 'edit_file' | 'bash' | 'run_skill' | 'list_connector_tools' | 'call_connector_tool' | 'search_mate_kb' | 'read_mate_kb' | 'office_read' | 'office_create' | 'office_edit' | 'office_render' | 'browser_open' | 'browser_snapshot' | 'browser_click' | 'browser_type' | 'browser_screenshot' | 'cogseed_delegate' | 'cogseed_tasks' | 'cogseed_cancel' | 'cogseed_retry_step' | 'cogseed_skip_step' | 'cogseed_resume_workflow' | 'cogseed_workflow' | 'messaging_list_targets' | 'messaging_send' | 'p3394_send' | 'ontology_graph_read' | 'ontology_projection_apply';
 
 export interface RuntimeToolCatalogEntry {
   name: RuntimeToolName;
@@ -134,6 +134,29 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
   { name: 'messaging_list_targets', summary: 'List configured Feishu/Lark bots and which can proactively message the configured owner (self); read-only sanitized diagnostics.', kind: 'host', parameters: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'messaging_send', summary: 'Send a text message to the configured owner (self) through an explicit or default-routed Feishu/Lark bot, after the user approves a confirmation dialog.', kind: 'host', parameters: { type: 'object', properties: { instance_id: { type: 'string', description: 'Optional bot instance id. Omit it to use the configured default delivery bot.' }, target: { type: 'string', const: 'self' }, text: { type: 'string', minLength: 1, maxLength: 12000 } }, required: ['target', 'text'], additionalProperties: false } },
   { name: 'p3394_send', summary: 'Send a P3394 task to a registered peer Agent (e.g. hermes) and wait for its reply — agent-to-agent collaboration.', kind: 'host', parameters: { type: 'object', properties: { peer: { type: 'string', description: 'Registered peer agent id (e.g. hermes).' }, message: { type: 'string', minLength: 1, maxLength: 20000 } }, required: ['peer', 'message'], additionalProperties: false } },
+  {
+    name: 'ontology_graph_read',
+    summary: "Read the user's ontology graph: a page of entities filtered by keyword, domain or category name (matches any ancestor category, e.g. 人物), or one entity with its one-hop neighbours and relations. Read-only; returns entity ids for linking.",
+    kind: 'host',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', maxLength: 200 },
+        category: { type: 'string', maxLength: 80, description: 'Exact category name; entities in its descendant categories match too.' },
+        domain: { type: 'string', enum: ['affairs', 'resources', 'concepts'] },
+        entity_id: { type: 'string', maxLength: 64, description: 'Return this entity with its one-hop neighbours instead of a page.' },
+        include_archived: { type: 'boolean' },
+        offset: { type: 'integer', minimum: 0, maximum: 10000 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ontology_projection_apply',
+    summary: 'Project one confirmed meeting record (meeting_record.v1 JSON file in the task workspace) into the ontology graph: creates or updates the meeting, decision, open-question and action-item entities and their fixed relations. Idempotent; never deletes; links people, projects and series only by entity ids named in the record.',
+    kind: 'host',
+    parameters: { type: 'object', properties: { record_path: { type: 'string' } }, required: ['record_path'], additionalProperties: false },
+  },
 ]);
 
 export function getRuntimeToolCatalog(): readonly RuntimeToolCatalogEntry[] {

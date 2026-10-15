@@ -78,6 +78,7 @@ import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontolog
 import { createAssetStewardTools } from './asset-steward-tools';
 import { createExperienceTools } from './experience-tools';
 import { createPersonalOntologyTools } from './personal-ontology-tools';
+import { createMeetingOntologyTools } from './meeting-ontology-tools';
 import { createChatHistoryTools } from './chat-history-tools';
 import { createMessagingTools } from './messaging-tools';
 import { createP3394Tools } from './p3394-tools';
@@ -1056,6 +1057,18 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     userId: uid,
   }) : [];
 
+  // Meeting ontology tools (ontology_graph_read / ontology_projection_apply).
+  // Same names and behaviour as the Runtime host tools: an Agent's follow-up
+  // turns run here, so confirmation-time projection must not depend on which
+  // execution path the turn landed on.
+  const meetingOntologyTools = uid && !params.disableTools && !creatorExecution ? createMeetingOntologyTools({
+    userId: uid,
+    ...(params.projectId ? { projectId: params.projectId } : {}),
+    ...(params.cid ? { cid: params.cid } : {}),
+    ...(params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
+    ...(params.readOnlyExtraRoots?.length ? { readOnlyExtraRoots: params.readOnlyExtraRoots } : {}),
+  }) : [];
+
   // Conversation-history tools (chat_search + chat_read). Commander-only:
   // agent workers receive the material they need through their visibility
   // slice / dispatcher payload and must never browse full conversation logs.
@@ -1211,6 +1224,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...assetStewardTools,
     ...experienceTools,
     ...personalOntologyTools,
+    ...meetingOntologyTools,
     ...chatHistoryTools,
     ...messagingTools,
     ...p3394Tools,
