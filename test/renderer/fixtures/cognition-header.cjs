@@ -60,28 +60,33 @@ app.whenReady().then(async () => {
           await window.webContents.executeJavaScript(`if (document.body.classList.contains('sidebar-collapsed') !== ${collapsed}) document.getElementById('sidebar-collapse-btn').click()`);
           await settle();
           const checks = await window.webContents.executeJavaScript(`(() => {
-            const header = document.getElementById('ca-tabs-nav');
-            const tabs = [...header.querySelectorAll('[role="button"]')];
+            const header = document.querySelector('#panel-recall .ui-page-header');
+            const nav = document.getElementById('ca-tabs-nav');
+            const tabs = [...nav.querySelectorAll('[role="button"]')];
             const region = element => getComputedStyle(element).getPropertyValue('-webkit-app-region');
             const box = header.getBoundingClientRect();
-            const recovery = document.getElementById('sidebar-collapse-btn').getBoundingClientRect();
+            const rail = document.getElementById('app-rail').getBoundingClientRect();
+            const recovery = header.querySelector('[data-shell-action="expand-sidebar"]');
             return [
-              { name: 'top navigation is draggable only on macOS', ok: region(header) === '${mac ? 'drag' : 'none'}' },
-              { name: 'all six tabs remain mouse targets', ok: tabs.length === 6 && tabs.every(tab => region(tab) === '${mac ? 'no-drag' : 'none'}') },
+              { name: 'page header is draggable only on macOS', ok: region(header) === '${mac ? 'drag' : 'none'}' },
+              { name: 'all six navigation items belong to the cognition sidebar', ok: tabs.length === 6 && !!nav.closest('#sidebar-recall-nav') },
               { name: 'header stays at window top and fits viewport', ok: box.top === 0 && box.right <= innerWidth + 1 },
-              { name: 'header clears native controls and recovery gutter', ok: box.left >= recovery.right },
-              { name: 'tabs keep overflow scrolling at constrained width', ok: getComputedStyle(header).overflowX === 'auto' },
+              { name: 'header clears the rail containing native controls', ok: box.left >= rail.right },
+              { name: 'sidebar navigation visibility follows collapse state', ok: (nav.getBoundingClientRect().width > 0) === ${!collapsed} },
+              { name: 'collapsed header exposes clickable recovery', ok: ${collapsed} ? !!recovery && recovery.getClientRects().length > 0 && region(recovery) !== 'drag' : !recovery || recovery.getClientRects().length === 0 },
             ];
           })()`);
           for (const check of checks) record(`${width}/${mac ? 'mac' : 'native-frame'}/${collapsed ? 'collapsed' : 'expanded'}: ${check.name}`, check.ok);
+          // specs/008: navigation lives in the sidebar; recovery lives in the
+          // page header while collapsed. Exercise real input before nav clicks.
+          if (collapsed) {
+            await click('#panel-recall [data-shell-action="expand-sidebar"]');
+            record('sidebar recovery receives mouse input', await window.webContents.executeJavaScript(`!document.body.classList.contains('sidebar-collapsed')`));
+          }
           await click('#ca-tabs-nav [data-id="overview"]');
           record('my cognition tab receives mouse input', await window.webContents.executeJavaScript(`CogAssets.store.route.name === 'overview'`));
           await click('#ca-tabs-nav [data-id="tree"]');
           record('cognition tree tab receives mouse input', await window.webContents.executeJavaScript(`CogAssets.store.route.name === 'tree'`));
-          if (collapsed) {
-            await click('#sidebar-collapse-btn');
-            record('sidebar recovery receives mouse input', await window.webContents.executeJavaScript(`!document.body.classList.contains('sidebar-collapsed')`));
-          }
         }
       }
     }

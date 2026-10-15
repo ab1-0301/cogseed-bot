@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 
 const requireCjs = createRequire(import.meta.url);
 
-it('keeps the cognition header draggable and its tabs and shell recovery clickable', () => {
+it('keeps the cognition header draggable and sidebar navigation and recovery clickable', () => {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const result = spawnSync(requireCjs('electron'), [resolve(__dirname, 'fixtures/cognition-header.cjs')], {
