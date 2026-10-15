@@ -33,6 +33,10 @@
 
 /* Workspace already keeps a stable refresh/status slot. Use that slot as the
  * top whitespace so normal, refreshing, and recovery states do not jump. */
+/* The scroll owner defaults to the app tint; keep the notice slot and the
+ * body on the same white as the header so no grey band shows under it. */
+.ui-resource-page .ws-view { background: var(--surface-card); }
+
 .ui-resource-page .ws-center-header + .ws-refresh-notice {
   min-height: var(--space-6);
   padding: 0 var(--resource-page-inset);

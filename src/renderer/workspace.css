@@ -25,6 +25,11 @@
   line-height: var(--line-height-body);
 }
 
+/* The render root #ws-view is itself a .ws-view and the markup nests another
+ * one inside it. Only the outer one scrolls; an inner overflow:auto would
+ * become the sticky headers' scrollport and they would never pin. */
+.ws-view > .ws-view { flex: none; overflow: visible; min-height: 0; }
+
 .ws-view *, .ws-view *::before, .ws-view *::after { box-sizing: border-box; }
 .ws-view button:not(.ui-button):not(.ui-icon-button), .ws-view input, .ws-view textarea, .ws-view select { font: inherit; color: inherit; }
 .ws-view button:not(.ui-button):not(.ui-icon-button) { cursor: pointer; border: 0; background: transparent; text-align: left; }
