@@ -33080,7 +33080,9 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
+  /* 控件高度规范有 28/32/36 三档；这里取最低档 28，保证点击区够大。 */
+  min-height: 28px;
   color: var(--text-muted);
   user-select: none;
 }
@@ -33093,7 +33095,10 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   transition: transform 0.15s ease;
 }
 .kb-glo__metrics-more[open] > summary::before { transform: rotate(90deg); }
-.kb-glo__metrics-more > summary:hover { color: var(--text-secondary); }
+.kb-glo__metrics-more > summary:hover {
+  color: var(--text-secondary);
+  text-decoration: underline;
+}
 .kb-glo__metrics-more > summary:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
@@ -33102,18 +33107,20 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 .kb-glo__metrics-line {
   margin: var(--space-1) 0 0;
   color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  line-height: 1.6;
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-body);
 }
 /* 词表管理页（模态）：列表是唯一滚动区，筛选与批量动作常驻可见。 */
 .kb-glo {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  /* 分组靠间距拉开：区块间 24，块内才用 12 及以下（设计系统间距刻度）。 */
+  gap: var(--space-5);
 }
 .kb-glo__meta {
   color: var(--text-muted);
-  font-size: var(--font-size-2);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-body);
 }
 .kb-glo__filters {
   display: grid;
@@ -33139,14 +33146,16 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   flex-basis: 100%;
   margin: 0 0 var(--space-1);
   color: var(--text-secondary);
-  font-size: var(--font-size-xs);
-  line-height: 1.5;
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-body);
 }
 .kb-glo__list {
   max-height: min(46vh, 420px);
   overflow-y: auto;
   border-top: 1px solid var(--line-default);
   border-bottom: 1px solid var(--line-default);
+  /* 列表是唯一滚动区，顶部给一点内边距，首行不要贴着分隔线。 */
+  padding-top: var(--space-1);
 }
 .kb-glo__list::-webkit-scrollbar {
   width: 6px;
@@ -33158,8 +33167,10 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 .kb-glo__row {
   display: flex;
   align-items: flex-start;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-1);
+  gap: var(--space-3);
+  /* 规范「列表 30」是单行行的密度；这里是两行（词组 + 元信息），
+     上下各 12 给足呼吸，行与行之间不靠边框也能分开。 */
+  padding: var(--space-3) var(--space-2);
   border-bottom: 1px solid var(--line-default);
 }
 .kb-glo__row:last-child {
@@ -33184,18 +33195,28 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   display: flex;
   align-items: baseline;
   gap: var(--space-1);
-  font-size: var(--font-size-3);
+  /* 词组是这一行的主体，取 ui 档(14)；正确写法"更重更深"的层级已经由既有的
+     `.kb-atc__correct`(semibold + --text-body) / `.kb-atc__wrong`(--text-muted)
+     表达，这里不再重复声明颜色，避免出现第二套视觉变体。 */
+  font-size: var(--font-size-ui);
+  line-height: var(--line-height-title);
 }
 .kb-glo__row-meta {
-  margin-top: 2px;
+  margin-top: var(--space-1);
   color: var(--text-muted);
-  font-size: var(--font-size-1);
-  line-height: 1.5;
+  /* 规范：最小可用字号 12px。原来用 --font-size-1(11px) 并复用给长段落，
+     既低于下限、也让"附注"和正文抢注意力。 */
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-body);
+  /* 中英混排的元信息按 · 分隔，允许换行而不是硬挤一行。 */
+  overflow-wrap: anywhere;
 }
 .kb-glo__row-actions {
   display: flex;
   flex: 0 0 auto;
   gap: var(--space-1);
+  /* 与词组首行对齐，视觉上跟行标题成一组。 */
+  align-items: center;
 }
 .kb-glo__io {
   border-top: 1px solid var(--line-default);
