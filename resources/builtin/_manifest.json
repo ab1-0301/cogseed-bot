@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "fb2d81c1a4bd74421f6cbc989dffca7d6228a8046ab1d64431e2ef17daf435c9",
+  "content_tree_sha256": "59819089948709de3cda76467b01dd0be22696d4a3b41e5c5dc0b1becb490f5d",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -399,8 +399,8 @@
     },
     {
       "path": "marketplace/agents/f5bba047480f/agent.json",
-      "bytes": 35867,
-      "sha256": "8fbe488dd50b6deddd533514a6d43697ccdd4a75ee7f9627c26d08f62908fa3f"
+      "bytes": 38509,
+      "sha256": "4ee068ba3d0d49bd4eb30d7b940dbd85b0b816ce0a6cbc7c023ea27d2195165b"
     },
     {
       "path": "marketplace/agents/fb836f8b51ca/agent.json",
