@@ -3627,6 +3627,8 @@
   "cognition.capture_status_configuration_required": "モデル設定が必要",
   "cognition.capture_status_scheduled": "次回の整理ウィンドウ待ち",
   "cognition.capture_status_waiting_quiet": "静寂期間の待機中",
+  "rail.label": "メインナビゲーション",
+  "rail.task": "タスク",
   "sidebar.workspace": "ワークスペース",
   "personalOntology.dest_role_sections": "セクション",
   "personalOntology.dest_role_fields": "フィールド",

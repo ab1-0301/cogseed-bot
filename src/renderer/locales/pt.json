@@ -3627,6 +3627,8 @@
   "cognition.capture_status_configuration_required": "Configuração de modelo necessária",
   "cognition.capture_status_scheduled": "Aguardando a janela de organização",
   "cognition.capture_status_waiting_quiet": "Aguardando período de silêncio",
+  "rail.label": "Navegação principal",
+  "rail.task": "Tarefas",
   "sidebar.workspace": "Espaço de trabalho",
   "personalOntology.dest_role_sections": "seções",
   "personalOntology.dest_role_fields": "campos",

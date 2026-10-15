@@ -70,6 +70,35 @@
     };
   }
 
+  // 侧栏页签（specs/008-shell-rail-layout）：页签导航迁出 #ca-root，root 上的
+  // 委托够不到，这里在侧栏宿主上单独挂点击 / 键盘激活 / 方向键漫游。
+  function bindSidebarTabs(host) {
+    if (!host || typeof host.addEventListener !== 'function') return;
+    host.addEventListener('click', (event) => {
+      const tab = event.target.closest && event.target.closest('.ca-tab[data-act="tab"]');
+      if (tab) router.go({ name: tab.dataset.id || '' });
+    });
+    host.addEventListener('keydown', (event) => {
+      const tab = event.target.closest && event.target.closest('.ca-tab');
+      if (!tab) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        tab.click();
+        return;
+      }
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      const items = Array.from(host.querySelectorAll('.ca-tab'));
+      const idx = items.indexOf(tab);
+      if (idx < 0) return;
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
+      const next = event.key === 'Home' ? 0
+        : event.key === 'End' ? items.length - 1
+          : (idx + step + items.length) % items.length;
+      if (items[next] && typeof items[next].focus === 'function') items[next].focus();
+    });
+  }
+
   function bindEvents(root) {
     root.addEventListener('click', async (event) => {
       const openMore = root.querySelector && root.querySelector('.ca-more-wrap [data-asset-more]');
@@ -812,6 +841,7 @@
     if (!root) return;
     booted = true;
     bindEvents(root);
+    bindSidebarTabs(document.getElementById('sidebar-recall-nav'));
     // 焦点保持（2026-09-21 原型 v7 a11y 契约）：内容区整体重绘后键盘焦点会
     // 静默落到 body，键盘用户得重新 Tab 整页。渲染前记录焦点控件的定位特征
     // （DOM id/data-key/data-act/data-go-asset），渲染后按特征找回同一控件；找不到时
@@ -843,22 +873,6 @@
       if (!next) next = scroll.querySelector('button, [role="button"]');
       if (next && typeof next.focus === 'function') next.focus({ preventScroll: true });
     });
-    // tab 自适应：3 个中文 tab 在窄窗口仍可能折行。检测用 Range 取
-    // 主标题的**文本行**数（flex 子元素被 blockify，元素级 getClientRects
-    // 恒为 1，测不出折行；Range 量的是文本自身），>1 即切紧凑模式
-    // （CSS 隐藏副标题腾出宽度）。
-    const fitTabs = () => {
-      const tabs = document.querySelector('#ca-root .ca-tabs');
-      if (!tabs) return;
-      const lineCount = (el) => {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        return range.getClientRects().length;
-      };
-      const folded = Array.from(tabs.querySelectorAll('.ca-tab strong')).some((el) => lineCount(el) > 1);
-      tabs.classList.toggle('is-compact', folded);
-    };
-    NS.onChange(() => requestAnimationFrame(fitTabs));
     // 认知树按容器实测像素作画（原型 drawTree 同款）：宽度变了必须重画，
     // 否则 viewBox 与容器对不上，树会被拉伸。rAF 合帧 + 抖动守卫避免拖拽
     // 窗口时每像素一次全量重绘。
@@ -873,7 +887,6 @@
       if (treeResizeFrame) cancelAnimationFrame(treeResizeFrame);
       treeResizeFrame = requestAnimationFrame(() => { treeResizeFrame = 0; NS.render(); });
     });
-    window.addEventListener('resize', () => requestAnimationFrame(fitTabs));
     NS.render();
     // 订阅主进程认知变更广播（唯一刷新入口，2026-09-27 重写）：可见性判定
     // 由 MutationObserver 注入，后台窗口零 IPC，回前台 flush 挂起区块。

@@ -112,44 +112,52 @@
     });
   }
 
-  // ── 收起侧边栏与 Shell 恢复入口 ───────────────────────────────────────
-  // 按钮位于侧边栏外的全局 Shell 层；收起后侧边栏不再占宽，
-  // 展开入口也不会被 macOS 的原生拖拽区域吞掉。
+  // ── 收起 / 展开侧边栏（specs/008-shell-rail-layout, D13）────────────────
+  // 收起按钮在侧栏顶部行内；收起后展开入口在当前页面 header 的外壳位
+  // （每个页面一份，无 id），统一按 `data-shell-action` 委托处理。按钮都是
+  // header 行的真实子元素，不会被 macOS 原生拖拽区吞掉。
   const COLLAPSE_KEY = 'cogseed:sidebar-collapsed';
 
+  // `shell-sidebar-hidden`: the user collapsed a sidebar this module has, so
+  // page headers show their shell slot with the expand entry. Modules without
+  // a sidebar (`shell-no-sidebar`) show the slot too, minus the expand entry.
+  // The collapse preference itself stays one global value.
   function syncCollapseButton(collapsed) {
-    document.body.classList.toggle('shell-sidebar-hidden', collapsed);
-    const btn = document.getElementById('sidebar-collapse-btn');
-    if (btn) {
-      const key = collapsed ? 'sidebar.expand_title' : 'sidebar.collapse_title';
-      const fallback = collapsed ? '展开侧边栏' : '收起侧边栏';
-      const translated = typeof t === 'function' ? t(key) : key;
-      btn.title = translated && translated !== key ? translated : fallback;
-      btn.setAttribute('aria-label', btn.title);
-      btn.setAttribute('aria-expanded', String(!collapsed));
-      btn.setAttribute('data-i18n-title', key);
-      btn.setAttribute('data-i18n-aria-label', key);
-    }
+    const noSidebar = document.body.classList.contains('shell-no-sidebar');
+    document.body.classList.toggle('shell-sidebar-hidden', collapsed && !noSidebar);
   }
 
   function applyCollapsed(collapsed) {
     document.body.classList.toggle('sidebar-collapsed', collapsed);
     syncCollapseButton(collapsed);
-    if (collapsed && typeof window.closeRunCenterGlobal === 'function') window.closeRunCenterGlobal();
     try { localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0'); } catch (_) {}
   }
 
+  window.syncSidebarShellState = () => {
+    syncCollapseButton(document.body.classList.contains('sidebar-collapsed'));
+  };
+
+  // Keyboard users keep their place: focus follows the toggle to the control
+  // that undoes it.
+  function focusVisibleExpand() {
+    const expand = Array.from(document.querySelectorAll('.panel.active [data-shell-action="expand-sidebar"]'))
+      .find((el) => el.getClientRects().length > 0);
+    expand?.focus();
+  }
+
   function initCollapse() {
-    const btn = document.getElementById('sidebar-collapse-btn');
-    if (!btn) return;
     let collapsed = false;
     try { collapsed = localStorage.getItem(COLLAPSE_KEY) === '1'; } catch (_) {}
     applyCollapsed(collapsed);
-    btn.addEventListener('click', () => {
-      applyCollapsed(!document.body.classList.contains('sidebar-collapsed'));
-    });
-    window.addEventListener('i18n-change', () => {
-      syncCollapseButton(document.body.classList.contains('sidebar-collapsed'));
+    document.addEventListener('click', (event) => {
+      const control = event.target && typeof event.target.closest === 'function'
+        ? event.target.closest('[data-shell-action="collapse-sidebar"], [data-shell-action="expand-sidebar"]')
+        : null;
+      if (!control) return;
+      const collapse = control.dataset.shellAction === 'collapse-sidebar';
+      applyCollapsed(collapse);
+      if (collapse) focusVisibleExpand();
+      else document.getElementById('sidebar-collapse-btn')?.focus();
     });
   }
 

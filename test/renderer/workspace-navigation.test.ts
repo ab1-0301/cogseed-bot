@@ -509,6 +509,7 @@ describe('workspace navigation and asynchronous ownership', () => {
     expect(css).toContain('.ws-view button:not(.ui-button):not(.ui-icon-button)');
     expect(css).not.toMatch(/\.ws-view button\s*{/);
     expect(css).toMatch(/@media \(max-width: 560px\)\s*{\s*\.ws-dialog-foot\s*{[^}]*flex-direction: column;/);
-    expect(read('src/renderer/style.css')).toMatch(/@media \(max-width:\s*720px\)[\s\S]*?body:has\(:is\(#panel-run-center, #panel-workspace\)\.active\) \.sidebar\s*{[^}]*width:\s*48px !important;/);
+    // Workspace has no contextual sidebar (specs/008): the main content takes the full width.
+    expect(read('src/renderer/modules/app-shell.js')).toMatch(/SIDEBAR_MODULES = new Set\(\['task', 'kb', 'recall', 'connections', 'settings'\]\)/);
   });
 });

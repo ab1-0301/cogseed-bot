@@ -305,7 +305,6 @@
 
 /* tab 行紧凑模式（窄窗口自适应）：标题折行时收紧 padding，由 app.js 测量后
    切换（2026-09-15 起副标题已删，只剩标题折行一种触发）。 */
-.ca-tabs.is-compact .ca-tab { padding: 8px 11px 9px; }
 
 /* 夜间自动沉淀条状卡：左说明 / 中时间 / 右开关。 */
 .ca-setting-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 14px 16px; }

@@ -63,8 +63,8 @@ describe('open-source shared foundation polish', () => {
   });
 
   it('marks real page tabs and settings groups without changing their routing hooks', () => {
-    expect(index).toContain('class="connections-tabs ui-tabs"');
-    expect(index).toContain('class="connections-tab ui-tab is-active"');
+    expect(index).toContain('class="connections-tabs sidebar-nav"');
+    expect(index).toContain('class="connections-tab sidebar-nav-item is-active"');
     expect(index).toContain('id="ca-root"');
     expect(cognitionAssetsView).toContain('class="ca-tab${active ? \' is-on\' : \'\'}"');
     expect(cognitionAssetsView).toContain('data-act="tab" data-id="${tab.id}"');

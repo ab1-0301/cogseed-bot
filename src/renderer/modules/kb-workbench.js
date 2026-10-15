@@ -5905,10 +5905,22 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
     const rightPanel = document.getElementById('kb-wb-right-panel');
     const rightExpandBtn = document.getElementById('kb-wb-right-expand');
     const rightCollapseBtn = document.getElementById('kb-wb-right-collapse');
-    const rightPanelMedia = typeof window.matchMedia === 'function'
+    // 窄/宽由知识库视图自身宽度决定（与 style.css 的 `@container kb-view
+    // (max-width: 999px)` 同一阈值）：外壳 rail / 侧栏（specs/008）会改变
+    // 工作台可用宽度，视口宽度不再可靠。无 ResizeObserver 的环境退回视口查询。
+    const kbView = document.getElementById('kb-view');
+    const useViewWidth = Boolean(kbView && typeof window.ResizeObserver === 'function'
+      && typeof kbView.getBoundingClientRect === 'function');
+    const rightPanelMedia = !useViewWidth && typeof window.matchMedia === 'function'
       ? window.matchMedia('(max-width: 1100px)')
       : null;
-    let rightPanelNarrow = Boolean(rightPanelMedia && rightPanelMedia.matches);
+    const viewIsNarrow = () => {
+      const width = kbView.getBoundingClientRect().width;
+      return width > 0 ? width <= 999 : null; // 隐藏中（0 宽）不判定
+    };
+    let rightPanelNarrow = useViewWidth
+      ? viewIsNarrow() === true
+      : Boolean(rightPanelMedia && rightPanelMedia.matches);
     _state.rightPanelOpen = !rightPanelNarrow;
     const applyRightPanel = () => {
       // 单一事实源：_state.rightPanelOpen。此前写成
@@ -5936,11 +5948,16 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
       applyRightPanel();
       rightExpandBtn?.focus();
     });
-    rightPanelMedia?.addEventListener?.('change', (event) => {
-      rightPanelNarrow = Boolean(event.matches);
+    const onNarrowChange = (narrow) => {
+      if (narrow === null || narrow === rightPanelNarrow) return;
+      rightPanelNarrow = narrow;
       _state.rightPanelOpen = !rightPanelNarrow;
       applyRightPanel();
-    });
+    };
+    if (useViewWidth) {
+      new window.ResizeObserver(() => onNarrowChange(viewIsNarrow())).observe(kbView);
+    }
+    rightPanelMedia?.addEventListener?.('change', (event) => onNarrowChange(Boolean(event.matches)));
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !rightPanelNarrow || !_state.rightPanelOpen) return;
       if (document.getElementById('kb-qa-history-panel') || document.querySelector('.kb-import-dlg-overlay')) return;
