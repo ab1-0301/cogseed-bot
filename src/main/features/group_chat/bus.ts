@@ -2534,6 +2534,36 @@ export async function appendProjectedUserTaskMessage(
   return msg;
 }
 
+/** Tools whose `path`-like arguments name a file the turn created or changed. */
+const PROJECTED_FILE_ARGS: Record<string, readonly string[]> = {
+  write_file: ['path'],
+  edit_file: ['path'],
+  office_create: ['path'],
+  office_edit: ['path'],
+  transcript_glossary_scan: ['rawOutputPath'],
+  transcript_glossary_apply: ['outputPath'],
+};
+
+/** Files a Backend (Runtime) turn wrote, read from its tool-call trail. The
+ * executor path tracks these as it runs; the projected path only has the
+ * trail, and without this the reply names files the user cannot open. */
+export function projectedProducedFiles(process: GroupMessage['process'] | undefined): string[] {
+  const paths: string[] = [];
+  for (const item of process || []) {
+    const event = (item as { type?: string; event?: { stream?: string; data?: any } }).event;
+    if ((item as { type?: string }).type !== 'event' || event?.stream !== 'tool' || event.data?.phase !== 'start') continue;
+    const keys = PROJECTED_FILE_ARGS[String(event.data.name || '')];
+    const args = event.data.arguments;
+    if (!keys || !args || typeof args !== 'object') continue;
+    for (const key of keys) {
+      const value = args[key];
+      if (typeof value !== 'string' || !path.isAbsolute(value)) continue;
+      try { if (fs.statSync(value).isFile()) paths.push(path.normalize(value)); } catch { /* not written */ }
+    }
+  }
+  return selectVisibleProducedFiles(paths);
+}
+
 /** Persist and publish one Backend-produced Agent reply without routing it
  * back through the Group Chat executor. */
 export async function appendProjectedAgentMessage(input: ProjectedAgentMessageInput): Promise<GroupMessage | null> {
@@ -2581,6 +2611,7 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
   await seedReservedActors(input.uid, input.cid, conversation.project_id || null);
   await ensureAgentMember(input.uid, input.cid, input.agentId);
   const members = await readMembers(input.uid, input.cid, conversation.project_id || null);
+  const produced = projectedProducedFiles(input.process);
   const msg: GroupMessage = existing ?? {
     id: genId12(),
     ts: nowIso(),
@@ -2588,6 +2619,7 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
     to: [USER_ID],
     text,
     turn_id: input.turnId,
+    ...(produced.length ? { produced } : {}),
     ...(input.terminalStatus ? { terminal_status: input.terminalStatus } : {}),
     ...(input.runId ? { run_id: input.runId } : {}),
     // 终态投影本身就是该回合的结束消息：落库也带 turn_end，让重放路径
