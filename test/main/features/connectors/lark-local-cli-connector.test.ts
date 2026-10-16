@@ -329,7 +329,7 @@ describe('feishu local_cli template materialization', () => {
     expect(transport.command).toBe(process.execPath);
     // Credential-owning: nothing token-shaped is forwarded. The Electron-as-Node vars are injected
     // because the template uses `${COGSEED_NODE}`, and that is all.
-    expect(Object.keys(transport.env || {}).sort()).toEqual(['COGSEED_NODE', 'COGSEED_PC_DIR', 'ELECTRON_RUN_AS_NODE']);
+    expect(Object.keys(transport.env || {}).sort()).toEqual(['COGSEED_NODE', 'COGSEED_PC_DIR', 'ELECTRON_RUN_AS_NODE', 'NODE_PATH']);
   });
 });
 
