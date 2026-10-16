@@ -49,7 +49,10 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
       if (call.name === 'desktop_connector_list_tools' || call.name === 'desktop_connector_call_tool') {
         try {
           const { runDesktopConnectorTool } = await import('./desktop-connectors');
-          return cap(await runDesktopConnectorTool(request.user_id, call.name, call.input, request, context.signal));
+          const result = await runDesktopConnectorTool(request.user_id, call.name, call.input, request, context.signal);
+          if (call.name !== 'desktop_connector_call_tool') return cap(result);
+          const { spillConnectorTranscript } = await import('./connector-transcript-spill');
+          return cap(spillConnectorTranscript(result, scope));
         } catch (error) {
           return { content: error instanceof Error ? error.message : 'Connector request failed', isError: true };
         }
