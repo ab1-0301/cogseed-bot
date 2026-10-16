@@ -995,7 +995,9 @@ async function executeDirectCogSeedCli(
         finish({
           content: useStderr ? stderr : stdout,
           ...(selected?.streamedOutput ? { streamedOutput: selected.streamedOutput } : {}),
-          isError: true,
+          // Truncation alone is not a failure: the command ran to completion and
+          // its exit code is the verdict. Only a real non-zero exit stays an error.
+          isError: (code ?? 1) !== 0,
         });
         return;
       }
@@ -1044,13 +1046,18 @@ async function executeDirectCogSeedCli(
       }
       totalBytes += data.length;
       if (totalBytes > COGSEED_DIRECT_OUTPUT_LIMIT) {
+        // No spool directory, so this 1 MiB buffer is all we can keep. Stop
+        // buffering but do NOT kill: a legitimately verbose command (a build
+        // log, a big diff) used to be aborted mid-flight and reported as an
+        // error even though it was working. Draining the pipe keeps the writer
+        // unblocked and the command finishes with its real exit code; the
+        // result carries the truncation marker instead.
         outputLimitExceeded = true;
         truncatedKind = kind;
         const allowed = Math.max(0, data.length - (totalBytes - COGSEED_DIRECT_OUTPUT_LIMIT));
         if (allowed > 0) {
           (kind === 'stdout' ? stdoutChunks : stderrChunks).push(data.subarray(0, allowed));
         }
-        killChild();
         return;
       }
       (kind === 'stdout' ? stdoutChunks : stderrChunks).push(data);
