@@ -108,6 +108,7 @@ const claudeOneShotBackend: LocalBackend = {
       timeoutMs: opts.timeoutMs,
       idleKillMs: opts.idleKillMs,
       lastEventAt: opts.lastEventAt,
+      ...(opts.onDeadline ? { onDeadline: opts.onDeadline } : {}),
     });
 
     // Build and send the single user message, but keep stdin OPEN —

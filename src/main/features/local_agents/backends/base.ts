@@ -100,6 +100,11 @@ export interface BackendRunOptions {
    *  non-idle backend event). Read by the idle-kill watchdog; unset
    *  means no activity tracking and idle-kill stays off. */
   lastEventAt?: () => number;
+  /** Consulted by this backend's kill watchdog when a deadline fires; return
+   *  true to accept the deadline as a promotion and leave the child running.
+   *  The runner supplies it only when it can take ownership of the surviving run
+   *  (record + drain + finalize); with no callback every deadline still kills. */
+  onDeadline?: (kind: 'wall' | 'idle', idleMs: number) => boolean;
   /** Per-backend idle threshold override (ms). Read by `runner.ts`'s
    *  idle-heartbeat to decide when to emit `{type:'idle'}` events. When
    *  unset the runner uses its own default (90 s; configurable via
