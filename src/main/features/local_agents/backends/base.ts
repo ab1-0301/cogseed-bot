@@ -496,21 +496,38 @@ export function levelOrInfo(raw: unknown): 'debug' | 'info' | 'warn' | 'error' {
  *     Long quiet tool calls are real (observed ~10 min for a model
  *     download), so callers keep this comfortably above them.
  *
- * On fire: SIGTERM, then SIGKILL after 10 s. The backend's close handler
- * reads `fired()` to map the exit to `done({status:'timeout'})`, and
- * `reason()` for the error text — worded inside the `isTransientError`
- * timeout family so plan-step retry can resume the session.
+ * On fire: SIGTERM, then SIGKILL after 10 s — UNLESS `onDeadline` accepts the
+ * deadline as a promotion (returns true), in which case the child is left
+ * running and `promoted()` reports it. The backend's close handler reads
+ * `fired()` to map the exit to `done({status:'timeout'})`, `promoted()` to map
+ * it to the background-run outcome instead, and `reason()` for the error text —
+ * worded inside the `isTransientError` timeout family so plan-step retry can
+ * resume the session.
  */
 export function armKillWatchdog(
   child: ChildProcessWithoutNullStreams,
-  opts: { timeoutMs: number; idleKillMs?: number; lastEventAt?: () => number },
-): { fired: () => 'wall' | 'idle' | null; reason: () => string; disarm: () => void } {
+  opts: {
+    timeoutMs: number;
+    idleKillMs?: number;
+    lastEventAt?: () => number;
+    /** Consulted once, when a deadline fires. Return true to accept the
+     *  deadline as a promotion and leave the child alive; anything else keeps
+     *  the kill path. Must be synchronous — it runs inside the poll tick. */
+    onDeadline?: (kind: 'wall' | 'idle', idleMs: number) => boolean;
+  },
+): {
+  fired: () => 'wall' | 'idle' | null;
+  promoted: () => boolean;
+  reason: () => string;
+  disarm: () => void;
+} {
   const startedAt = Date.now();
   const idleKillMs = opts.idleKillMs && opts.idleKillMs > 0 && opts.lastEventAt
     ? opts.idleKillMs
     : 0;
   let firedKind: 'wall' | 'idle' | null = null;
   let firedIdleMs = 0;
+  let promotedAt: number | null = null;
   let hardKill: NodeJS.Timeout | null = null;
 
   const onClose = () => {
@@ -548,7 +565,14 @@ export function armKillWatchdog(
     }
     if (firedKind) {
       clearInterval(ticker);
-      kill();
+      // A deadline is a decision point, not automatically a kill: the caller may
+      // accept it as a promotion (the child keeps running as a background run).
+      // Anything else — no callback, or an explicit false — keeps the kill path.
+      if (opts.onDeadline && opts.onDeadline(firedKind, firedIdleMs) === true) {
+        promotedAt = Date.now();
+      } else {
+        kill();
+      }
     }
   }, tickMs);
   if (typeof ticker.unref === 'function') ticker.unref();
@@ -556,6 +580,7 @@ export function armKillWatchdog(
 
   return {
     fired: () => firedKind,
+    promoted: () => promotedAt !== null,
     reason: () => (
       firedKind === 'idle'
         ? `timed out: no activity for ${firedIdleMs}ms (idle cap ${idleKillMs}ms)`
