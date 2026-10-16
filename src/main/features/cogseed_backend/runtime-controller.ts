@@ -720,6 +720,10 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
             userId,
             asRuntimeInput({
               ...input,
+              // Library paths the Commander cites in prose are unreadable to
+              // the Agent; copy them into its workspace first.
+              task: (await import('./library-staging')).stageLibraryReferences(
+                userId, input.task, input.workingDir ?? task.workingDir).task,
               // The persisted task owns the session for initial runs, retries
               // and resumes. Omitting it makes normalization mint a different
               // session, which correctly fails every scoped host-tool check.
