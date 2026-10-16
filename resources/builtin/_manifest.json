@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "601c128b3322a45bd3df4705d3b58252327cbdc15a3a9869f8c1f164f655d307",
+  "content_tree_sha256": "f7c5da3b16110e16d1c7460bdf4ae20d593fb79be1bd3a2bb737b018db38e3fc",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -399,8 +399,8 @@
     },
     {
       "path": "marketplace/agents/f5bba047480f/agent.json",
-      "bytes": 45786,
-      "sha256": "4c8ae9b3bfb60e320d2e2984fb15ad9033c87e4918da10f8b4d97e3328efd562"
+      "bytes": 47941,
+      "sha256": "c7a704e84f3bffdbc3d72739f7067bdb716617f1b461608640b91ca913069248"
     },
     {
       "path": "marketplace/agents/fb836f8b51ca/agent.json",
@@ -4990,7 +4990,7 @@
     {
       "path": "marketplace/skills/c02aa1c0e17c/_meta.json",
       "bytes": 456,
-      "sha256": "fae7bf2775cc0bdbaeb3fa781a2bb242aa67b2bd162255543e56831448962d9f"
+      "sha256": "390ea2c8648d48fc59927f1b5eec1fdb24513f62f642f40bc721f6147cb35b76"
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/evals/evals.json",
@@ -5044,8 +5044,8 @@
     },
     {
       "path": "marketplace/skills/c02aa1c0e17c/SKILL.md",
-      "bytes": 7327,
-      "sha256": "85491520d5fdf145271a31d6f015a1facc4d2817f933e16db5c1fba7ee23ca9f"
+      "bytes": 7409,
+      "sha256": "aaf0757aaf5a6acee34c77ba9cda79cc0b313e5925ea218871116cddb661488b"
     },
     {
       "path": "marketplace/skills/c07c2cab295d/_meta.json",
@@ -7044,7 +7044,7 @@
       {
         "id": "f5bba047480f",
         "name": "智能会议Agent",
-        "version": "0.4.3-review.1",
+        "version": "0.4.3-review.4",
         "icon": "presentation",
         "color": "sky",
         "updated_at": "2026-10-14T00:00:00",
@@ -7368,7 +7368,7 @@
       {
         "id": "c02aa1c0e17c",
         "name": "meeting-minutes",
-        "version": "0.2.0-review.1",
+        "version": "0.2.0-review.2",
         "updated_at": "2026-10-14T00:00:00"
       },
       {
