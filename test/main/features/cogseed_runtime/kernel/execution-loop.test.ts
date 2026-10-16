@@ -49,6 +49,55 @@ afterEach(() => {
 });
 
 describe('CogSeed Runtime native execution loop', () => {
+  it('executes tool calls the model wrote as text instead of showing the markup as its answer', async () => {
+    const model = adapterFromRuns([
+      [{ type: 'delta', text: '<tool_calls>\n<tool_call name="read_file">\n<parameter name="path">/w/minutes.md</parameter>\n</tool_call>\n</tool_calls>' }, { type: 'done' }],
+      [{ type: 'delta', text: 'Archived.' }, { type: 'done' }],
+    ]);
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const runner = createRuntimeSessionRunner({ modelAdapter: model, maxToolRounds: 4,
+      toolRunner: { catalog: [{ name: 'read_file', summary: '', kind: 'file', parameters: { type: 'object', properties: {} } }] as any,
+        async run(name, args) { calls.push({ name, args }); return { content: 'MINUTES' }; } } });
+    const events = await collect(runner.run(request()));
+    expect(calls).toEqual([{ name: 'read_file', args: { path: '/w/minutes.md' } }]);
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'Archived.' });
+  });
+
+  it('answers a full re-read or identical rewrite of a file written this turn without touching disk', async () => {
+    const write = { id: 'w', name: 'write_file', arguments: { path: '/w/m.md', content: '# minutes' } };
+    const model = adapterFromRuns([
+      [{ type: 'tool_call', call: write }, { type: 'done' }],
+      [{ type: 'tool_call', call: { id: 'r', name: 'read_file', arguments: { path: '/w/m.md' } } },
+        { type: 'tool_call', call: { ...write, id: 'w2' } },
+        { type: 'tool_call', call: { id: 'r2', name: 'read_file', arguments: { path: '/w/m.md', charStart: 0, charEnd: 5 } } }, { type: 'done' }],
+      [{ type: 'delta', text: 'Done.' }, { type: 'done' }],
+    ]);
+    const calls: string[] = [];
+    const runner = createRuntimeSessionRunner({ modelAdapter: model, maxToolRounds: 4,
+      toolRunner: { catalog: [], async run(name, args) { calls.push(`${name}:${JSON.stringify(args)}`); return { content: 'ok' }; } } });
+    const events = await collect(runner.run(request()));
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'Done.' });
+    // Only the first write and the ranged read reach the tool runner.
+    expect(calls).toEqual([`write_file:${JSON.stringify(write.arguments)}`, 'read_file:{"path":"/w/m.md","charStart":0,"charEnd":5}']);
+    expect(model.seen[2].message).toContain('Do not re-read or rewrite it');
+  });
+
+  it('retries once after an empty model response and recovers', async () => {
+    const model = adapterFromRuns([[{ type: 'done' }], [{ type: 'delta', text: 'Here are the minutes.' }, { type: 'done' }]]);
+    const runner = createRuntimeSessionRunner({ modelAdapter: model, toolRunner: { catalog: [], async run() { return { content: '' }; } }, maxToolRounds: 4 });
+    const events = await collect(runner.run(request()));
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'Here are the minutes.' });
+    expect(model.seen[1].message).toContain('Your previous response was empty');
+  });
+
+  it('fails visibly instead of completing with no reply when the model stays empty', async () => {
+    const model = adapterFromRuns([[{ type: 'done' }], [{ type: 'done' }]]);
+    const runner = createRuntimeSessionRunner({ modelAdapter: model, toolRunner: { catalog: [], async run() { return { content: '' }; } }, maxToolRounds: 4 });
+    const events = await collect(runner.run(request()));
+    expect(events.at(-1)).toMatchObject({ type: 'error', metadata: { code: 'empty_model_response' } });
+    expect(events.some((event) => event.type === 'result')).toBe(false);
+  });
+
   it('retains the transcript across later file lookups so the model can finish without fetching it again', async () => {
     const calls: string[] = [];
     let round = 0;
