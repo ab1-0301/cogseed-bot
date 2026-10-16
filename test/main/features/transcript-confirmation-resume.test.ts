@@ -64,6 +64,7 @@ describe('confirmation continuation ownership', () => {
     ['佳伟 是赵丽霞', { accepted: ['r-name'], decided: ['r-name'], rewrites: {} }],
     ['佳伟 是 佳伟', { accepted: [], decided: ['r-name'], rewrites: {} }],
     ['好的，确认', { accepted: ['r-ok', 'r-name', 'r-hub1', 'r-hub2'], decided: ['r-ok', 'r-name', 'r-hub1', 'r-hub2'], rewrites: {} }],
+    ['ok 不改，其他都改了', { accepted: ['r-name', 'r-hub1', 'r-hub2'], decided: ['r-ok', 'r-name', 'r-hub1', 'r-hub2'], rewrites: {} }],
     ['ok 不改，ok 改', null], ['张三 是李四', null], ['ok', null], ['佳伟是谁', null], ['ok 不改，其他都改，其他都不改', null],
   ])('parses per-item text decisions: %s', (text, expected) => {
     const item = (entryRef: string, wrong: string, correct: string) => ({ entryRef, wrong, correct, action: 'replace' as const,
@@ -71,7 +72,8 @@ describe('confirmation continuation ownership', () => {
     const items = [item('r-ok', 'ok', 'EduSeed'), item('r-name', '佳伟', '赵丽霞'), item('r-hub1', '汉不端', 'hub 端'), item('r-hub2', '汉不端', 'hub 端')];
     const parsed = api.parseGlossaryTextReply(text, items);
     if (expected === null) return expect(parsed).toBeNull();
-    expect({ ...parsed, accepted: [...parsed!.accepted].sort(), decided: [...parsed!.decided].sort() })
+    const { namedItems: _named, ...decisions } = parsed!;
+    expect({ ...decisions, accepted: [...decisions.accepted].sort(), decided: [...decisions.decided].sort() })
       .toEqual({ ...expected, accepted: [...expected.accepted].sort(), decided: [...expected.decided].sort() });
   });
   it('a partial reply consumes only the named items and carries the user rewrite', async () => {
@@ -86,6 +88,21 @@ describe('confirmation continuation ownership', () => {
     expect(restored.consumeGlossaryConfirmation(token, 'source', { userId, cid: 'chat', docId: 'doc' })).toEqual(
       { outcome: 'accepted', acceptedIds: ['second'], decidedIds: ['first', 'second'], rewrites: { second: '嘉宇' } });
   });
+  it('after an unreadable reply, a bare 确认 approves nothing but a reply naming items still resolves', async () => {
+    const userId = `user-${crypto.randomUUID()}`;
+    const pending = api.createGlossaryConfirmation({ userId, cid: 'chat', agentId: 'agent', taskId: 'task', docId: 'doc', text: 'source', items:
+      [['first', 'ok'], ['second', 'cos']].map(([entryRef, wrong]) => ({ entryRef, wrong, correct: 'target', action: 'replace' as const,
+        count: 1, riskLevel: 'high' as const, ignoredCount: 0, context: 'source' })) });
+    const token = calls.broadcasts.at(-1).confirm_id; api.markGlossaryConfirmationVisible(token); await pending;
+    const reply = (text: string) => api.resolveGlossaryTextReply(userId, { cid: 'chat', agentId: 'agent', taskId: 'task', text });
+    expect(reply('除了一个其他都改')).toBe(false);
+    expect(reply('确认')).toBe(false);
+    expect(api.consumeGlossaryConfirmation(token, 'source', { userId, cid: 'chat', docId: 'doc' })).toEqual({ outcome: 'pending' });
+    expect(reply('ok 不改，其他都改')).toBe(true);
+    expect(api.consumeGlossaryConfirmation(token, 'source', { userId, cid: 'chat', docId: 'doc' })).toMatchObject(
+      { outcome: 'accepted', acceptedIds: ['second'] });
+  });
+
   it('resumes the original actor once after its turn closes, regardless of duplicate submits', async () => {
     const token = await card();
     let release!: () => void;

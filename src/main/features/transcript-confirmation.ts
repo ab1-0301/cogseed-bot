@@ -79,6 +79,10 @@ interface Entry {
   decided?: string[];
   /** User-supplied replacement text per accepted ref (「X 是 Y」). */
   rewrites?: Record<string, string>;
+  /** A text reply to this card could not be read as decisions. A bare 「确认」
+   * after that most likely answers the Agent's clarifying question, not the
+   * card, so it must not approve every item. */
+  unparsedReply?: boolean;
   visible: boolean;
   created_at_ms: number;
 }
@@ -340,16 +344,20 @@ function parseReplyClause(clause: string): ReplyClause | null {
  * leaving interpretation to the Agent. Unmentioned items stay undecided. */
 export function parseGlossaryTextReply(text: string, items: readonly GlossaryConfirmItem[]): {
   accepted: string[]; decided: string[]; rewrites: Record<string, string>;
+  /** False when the reply decided everything without naming any item. */
+  namedItems: boolean;
 } | null {
   const reply = text.trim().replace(/[。！!]+$/, '').trim();
   // Questions are not decisions, even without a question mark (「佳伟是谁」).
   if (!reply || reply.length > 500 || /[?？]|谁|什么|啥|哪(?:个|位|里)|[吗呢嘛](?=$|[，,；;。\s])/.test(reply)) return null;
   const decisions = new Map<string, { accept: boolean; correct?: string }>();
   let rest: boolean | undefined;
+  let named = false;
   const decide = (term: string, accept: boolean, correct?: string): boolean => {
     const key = normalizeTerm(term);
     const matches = key ? items.filter(item => normalizeTerm(item.wrong) === key) : [];
     if (!matches.length) return false;
+    named = true;
     for (const item of matches) {
       // 「X 是 <建议写法>」 is acceptance; 「X 是 X」 keeps the original.
       const keep = correct !== undefined && normalizeTerm(correct) === normalizeTerm(item.wrong);
@@ -362,7 +370,8 @@ export function parseGlossaryTextReply(text: string, items: readonly GlossaryCon
     return true;
   };
   for (const raw of reply.split(/[，,；;。\n]+/)) {
-    const clause = raw.trim();
+    // 「其他都改了」「都不用改吧」: sentence-final particles carry no decision.
+    const clause = raw.trim().replace(/[了吧哈啊呀哦]+$/u, '').trim();
     if (!clause) continue;
     const parsed = parseReplyClause(clause);
     if (!parsed) return null;
@@ -386,6 +395,7 @@ export function parseGlossaryTextReply(text: string, items: readonly GlossaryCon
     accepted: [...decisions].filter(([, decision]) => decision.accept).map(([ref]) => ref),
     decided: [...decisions.keys()],
     rewrites,
+    namedItems: named,
   };
 }
 
@@ -402,7 +412,10 @@ export function resolveGlossaryTextReply(userId: string, input: {
   if (pending.length !== 1) return false;
   const [token, entry] = pending[0];
   const parsed = parseGlossaryTextReply(input.text, entry.items);
-  if (!parsed) return false;
+  if (!parsed || (entry.unparsedReply && !parsed.namedItems)) {
+    if (!entry.unparsedReply) { entry.unparsedReply = true; persistEntries(entry.userId); }
+    return false;
+  }
   if (!resolveGlossaryConfirmation(token, parsed.accepted, false, parsed)) return false;
   broadcastToRenderer('transcript_glossary.confirmation_required', { confirm_id: token, cid: entry.cid,
     status: 'resolved', accepted: [...entry.accepted!] });

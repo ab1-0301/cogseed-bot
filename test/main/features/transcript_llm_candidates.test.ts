@@ -81,6 +81,21 @@ describe('读正文提候选：不再靠词形准入', () => {
     expect(rejected.map((r) => r.why)).toEqual(['not_in_text', 'identical_pair']);
   });
 
+  it('模型给不出正确写法（「?」这类占位目标）时不成为候选', () => {
+    const { candidates, rejected } = parseReviewResponse(
+      JSON.stringify([
+        { wrong: 'xrd', correct: '?', confidence: 0.4, reason: '无法确定' },
+        { wrong: 'xrd', correct: '？…', confidence: 0.4, reason: '' },
+        { wrong: 'xrd', correct: 'PRD', confidence: 0.8, reason: '' },
+      ]),
+      '清除原型跟 xrd 的区别',
+      0,
+      [],
+    );
+    expect(candidates.map((c) => c.correct)).toEqual(['PRD']);
+    expect(rejected.map((r) => r.why)).toEqual(['placeholder_target', 'placeholder_target']);
+  });
+
   it('模型回的片段两头带空格时，span 按正文实际长度算（不按模型字符串长度）', () => {
     const chunk = '这块是 coxyx 在跟';
     const { candidates } = parseReviewResponse(

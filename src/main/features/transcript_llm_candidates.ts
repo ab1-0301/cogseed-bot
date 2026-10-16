@@ -290,6 +290,12 @@ export function parseReviewResponse(
       rejected.push({ wrong, correct, why: 'identical_pair' });
       continue;
     }
+    // 「xrd → ?」: the model admits it does not know the right form. A target
+    // without any letter, digit or CJK character is never a correction.
+    if (!/[\p{L}\p{N}]/u.test(correct)) {
+      rejected.push({ wrong, correct, why: 'placeholder_target' });
+      continue;
+    }
     // 按折叠串定位（大小写/全角差异不该让候选作废；定位不到就没有 span）
     const hits = locateAll(chunkText, wrong);
     if (hits.length === 0) {
