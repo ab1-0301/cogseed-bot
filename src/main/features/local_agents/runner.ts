@@ -27,7 +27,12 @@ import { openclawBackend } from './backends/openclaw.js';
 import { opencodeBackend } from './backends/opencode.js';
 import { hermesBackend } from './backends/hermes.js';
 import { workbuddyBackend } from './backends/workbuddy.js';
-import { type LocalBackend, type LocalEvent } from './backends/base.js';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { type LocalBackend, type LocalEvent, killProcessTree } from './backends/base.js';
+import {
+  registerPromotedRun,
+  settlePromotedRun,
+} from './background_run_registry.js';
 import { resolveCliProviderEnv } from './provider_env.js';
 import * as persist from './persist.js';
 import { sessionToolResultsDir } from '../../paths.js';
@@ -926,9 +931,12 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
   // Promotion state (B) lives outside the try so the finally can consult it: a
   // promoted run must NOT get the bridge torn down under it.
   let promoted: { kind: 'wall' | 'idle'; idleMs: number } | null = null;
-  let acceptDeadline: ((kind: 'wall' | 'idle', idleMs: number) => boolean) | undefined;
+  let acceptDeadline: ((kind: 'wall' | 'idle', idleMs: number, child: ChildProcessWithoutNullStreams) => boolean) | undefined;
+  // A promoted run outlives this turn, so the only way to stop it later is the
+  // child the watchdog hands us at promotion time (see background_run_registry).
+  let promotedChild: ChildProcessWithoutNullStreams | null = null;
   const promotionGate = new Promise<{ kind: 'wall' | 'idle'; idleMs: number }>((resolve) => {
-    acceptDeadline = (kind, idleMs) => { resolve({ kind, idleMs }); return true; };
+    acceptDeadline = (kind, idleMs, child) => { promotedChild = child; resolve({ kind, idleMs }); return true; };
   });
   const closeBridge = async (): Promise<void> => {
     if (!bridge) return;
@@ -1025,7 +1033,7 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
         uid: opts.uid,
         cwd: opts.cwd,
         argv: [entry.path],
-        pid: null,
+        pid: promotedChild?.pid ?? null,
         startedAt: new Date(startedAtMs).toISOString(),
         promotedBy: raced.kind,
         outputPath: handle.outputPath,
@@ -1034,6 +1042,19 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
         updatedAt: new Date().toISOString(),
       };
       createBackgroundRun(promotedRecord);
+      if (promotedChild) {
+        const survivor = promotedChild;
+        registerPromotedRun({
+          runId: handle.runId,
+          uid: opts.uid,
+          cli: opts.cli,
+          pid: survivor.pid ?? null,
+          stop: () => {
+            try { killProcessTree(survivor, 'SIGKILL'); }
+            catch (err) { log.warn('promoted run stop failed', { ...runLogContext, error: logErrorRef(err) }); }
+          },
+        });
+      }
       onEvent({
         type: 'log',
         level: 'warn',
@@ -1058,12 +1079,14 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
             outputPath: handle.outputPath,
             ...(terminal?.error ? { error: terminal.error } : {}),
           });
+          settlePromotedRun(handle.runId);
         } catch (err) {
           log.warn('promoted run finalize failed', { ...runLogContext, error: logErrorRef(err) });
           updateBackgroundRun(opts.uid, handle.runId, {
             status: 'failed',
             error: (err as Error).message || String(err),
           });
+          settlePromotedRun(handle.runId);
         }
       });
       clearInterval(idleTimer);

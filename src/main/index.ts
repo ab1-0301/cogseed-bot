@@ -25,6 +25,7 @@
  */
 
 import * as path from 'node:path';
+import { killAllPromotedRuns } from './features/local_agents/background_run_registry';
 import { pathToFileURL } from 'node:url';
 import * as fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -1755,6 +1756,11 @@ if (!gotLock) {
     app.once('before-quit', () => { for (const stop of kstarClosureStoppers) stop(); });
     const stopGroupChatRecallTerminalProofs = startGroupChatRecallTerminalProofs();
     app.once('before-quit', stopGroupChatRecallTerminalProofs);
+    // Promoted (background) CLI runs outlive their turn on purpose, so nothing in
+    // the dispatch path can reach them any more — and Node would refuse to exit
+    // while their children live. Stop their process trees here; each one's
+    // detached continuation still records the terminal state afterwards.
+    app.once('before-quit', () => { killAllPromotedRuns('app-quit'); });
     const stopTaskAutoArchive = startTaskAutoArchiveOrchestrator();
     app.once('before-quit', stopTaskAutoArchive);
     clientConfigFeature.clientConfig.subscribeAll((keys) => {

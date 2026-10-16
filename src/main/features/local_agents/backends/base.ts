@@ -104,7 +104,7 @@ export interface BackendRunOptions {
    *  true to accept the deadline as a promotion and leave the child running.
    *  The runner supplies it only when it can take ownership of the surviving run
    *  (record + drain + finalize); with no callback every deadline still kills. */
-  onDeadline?: (kind: 'wall' | 'idle', idleMs: number) => boolean;
+  onDeadline?: (kind: 'wall' | 'idle', idleMs: number, child: ChildProcessWithoutNullStreams) => boolean;
   /** Per-backend idle threshold override (ms). Read by `runner.ts`'s
    *  idle-heartbeat to decide when to emit `{type:'idle'}` events. When
    *  unset the runner uses its own default (90 s; configurable via
@@ -517,8 +517,11 @@ export function armKillWatchdog(
     lastEventAt?: () => number;
     /** Consulted once, when a deadline fires. Return true to accept the
      *  deadline as a promotion and leave the child alive; anything else keeps
-     *  the kill path. Must be synchronous — it runs inside the poll tick. */
-    onDeadline?: (kind: 'wall' | 'idle', idleMs: number) => boolean;
+     *  the kill path. Receives the child so the caller can record its pid and
+     *  keep a way to stop it later — a promoted run outlives this turn, so
+     *  nothing else can reach it. Must be synchronous — it runs inside the poll
+     *  tick. */
+    onDeadline?: (kind: 'wall' | 'idle', idleMs: number, child: ChildProcessWithoutNullStreams) => boolean;
   },
 ): {
   fired: () => 'wall' | 'idle' | null;
@@ -573,7 +576,7 @@ export function armKillWatchdog(
       // A deadline is a decision point, not automatically a kill: the caller may
       // accept it as a promotion (the child keeps running as a background run).
       // Anything else — no callback, or an explicit false — keeps the kill path.
-      if (opts.onDeadline && opts.onDeadline(firedKind, firedIdleMs) === true) {
+      if (opts.onDeadline && opts.onDeadline(firedKind, firedIdleMs, child) === true) {
         promotedAt = Date.now();
       } else {
         kill();
