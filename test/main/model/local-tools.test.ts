@@ -123,6 +123,9 @@ describe('local-tools › identity', () => {
     const tools = lt.createLocalTools({});
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        'background_list',
+        'background_output',
+        'background_stop',
         'bash',
         'delete_file',
         'edit_file',
