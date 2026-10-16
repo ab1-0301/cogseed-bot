@@ -22,6 +22,10 @@ describe('014 anti-drift（specs/014 T024）', () => {
     const sneaked = [...new Set(current)].filter((name) => !baseline.includes(name));
     const removed = baseline.filter((name) => !current.includes(name));
     const registeredPost014 = [
+      // Restore host-owned correction choices after history repaint/restart.
+      'transcript_glossary.pending',
+      'transcript_glossary.confirm',
+      'transcript_glossary.visible',
       // Manual automation execution uses the existing authenticated IPC router.
       'autoTasks.runNow',
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);

@@ -356,14 +356,15 @@ describe('卡片渲染', () => {
     expect(card.querySelector('.glossary-confirm-title')?.textContent).toContain('3');
   });
 
-  it('高危项默认**不勾**（默认勾选等于替用户决定）', () => {
+  it('所有待确认项默认不勾，包括低风险词条的模糊命中', () => {
     const h = loadHarness();
     h.start();
     h.emit(payload());
     const boxes = h.container.children[0].querySelectorAll('input[type="checkbox"]');
     const byRef = new Map(boxes.map((b) => [b.dataset.entryRef, b]));
     expect(byRef.get('g_high')!.checked).toBe(false);
-    expect(byRef.get('g_low')!.checked).toBe(true);
+    expect(byRef.get('g_low')!.checked).toBe(false);
+    expect(h.container.children[0].querySelector('[data-glossary-act="ok"]')!.disabled).toBe(true);
   });
 
   it('被忽略过的词条也默认不勾（降权项不该主动推荐）', () => {
@@ -468,9 +469,10 @@ describe('提交', () => {
     h.emit(payload());
     const card = h.container.children[0];
     const ok = card.querySelector('[data-glossary-act="ok"]')!;
+    card.querySelectorAll('input[type="checkbox"]').find(box => box.dataset.entryRef === 'g_low')!.checked = true;
     await ok.click();
     const call = h.invokeCalls.find((c) => c.channel === 'transcript_glossary.confirm')!;
-    expect(call.payload.accepted).toEqual(['g_low']); // 高危与忽略项默认未勾
+    expect(call.payload.accepted).toEqual(['g_low']); // Only the explicitly selected row
     expect(call.payload.accept_all).toBe(false);
   });
 
@@ -503,6 +505,7 @@ describe('提交', () => {
     h.emit(payload());
     const card = h.container.children[0];
     const ok = card.querySelector('[data-glossary-act="ok"]')!;
+    card.querySelectorAll('input[type="checkbox"]').find(box => box.dataset.entryRef === 'g_low')!.checked = true;
     await ok.click();
     await ok.click();
     const calls = h.invokeCalls.filter((c) => c.channel === 'transcript_glossary.confirm');
@@ -528,4 +531,29 @@ describe('提交', () => {
     expect(result.hidden).toBe(false);
     expect(result.textContent.length).toBeGreaterThan(0);
   });
+});
+
+describe('history repaint recovery', () => {
+  it('restores a pending card after the real history surface replaces its DOM', async () => {
+    const h = loadHarness(); h.start(); h.emit(payload());
+    for (const child of h.container.children) child.parentNode = null;
+    h.container.innerHTML = '';
+    h.window.cogseed.invoke = async (channel: string) => channel === 'transcript_glossary.pending' ? { ok: true, confirmations: [payload()] } : { ok: true };
+    await h.window.restoreTranscriptGlossaryConfirmations('c1');
+    expect(h.container.children.filter(c => c.classList.contains('glossary-confirm-card'))).toHaveLength(1);
+    await h.window.restoreTranscriptGlossaryConfirmations('c1');
+    expect(h.container.children.filter(c => c.classList.contains('glossary-confirm-card'))).toHaveLength(1);
+  });
+});
+
+it('ignores a pending-card response after switching to another conversation', async () => {
+  const h = loadHarness(); h.start();
+  let deliver: (value: unknown) => void = () => {};
+  h.window.cogseed.invoke = () => new Promise(resolve => { deliver = resolve; });
+  const first = h.window.restoreTranscriptGlossaryConfirmations('c1');
+  const deliverFirst = deliver;
+  const second = h.window.restoreTranscriptGlossaryConfirmations('c2');
+  deliver({ ok: true, confirmations: [] }); await second;
+  deliverFirst({ ok: true, confirmations: [payload()] }); await first;
+  expect(h.container.children).toHaveLength(0);
 });

@@ -23,6 +23,7 @@ vi.mock('../../../../src/main/ipc', () => ({
 
 import {
   buildConfirmItems,
+  listPendingGlossaryConfirmations,
   consumeGlossaryConfirmation,
   createGlossaryConfirmation,
   markGlossaryConfirmationVisible,
@@ -218,5 +219,23 @@ describe('consumeGlossaryConfirmation：一次性 + 绑定正文', () => {
 
   it('未知令牌 → invalid', () => {
     expect(consumeGlossaryConfirmation('nope', TEXT).outcome).toBe('invalid');
+  });
+});
+
+describe('durable pending card recovery', () => {
+  it('returns visible but unanswered cards only to their owning user and conversation', async () => {
+    const uid = 'glossary-recovery-user';
+    const created = createGlossaryConfirmation({ userId: uid, cid: 'recovery-conv',
+      text: TEXT, docId: 'recovery-doc', items: buildConfirmItems([candidate({})]) });
+    const payload = broadcasts.at(-1)!.payload as { confirm_id: string };
+    markGlossaryConfirmationVisible(payload.confirm_id);
+    await created;
+    expect(listPendingGlossaryConfirmations(uid, 'recovery-conv')).toHaveLength(1);
+    expect(listPendingGlossaryConfirmations('other-user', 'recovery-conv')).toEqual([]);
+    expect(listPendingGlossaryConfirmations(uid, 'other-conv')).toEqual([]);
+    // Reading the recovery view must never decide or consume a token.
+    expect(consumeGlossaryConfirmation(payload.confirm_id, TEXT, { userId: uid, cid: 'recovery-conv', docId: 'recovery-doc' })).toEqual({ outcome: 'pending' });
+    resolveGlossaryConfirmation(payload.confirm_id, [], false);
+    expect(listPendingGlossaryConfirmations(uid, 'recovery-conv')).toEqual([]);
   });
 });

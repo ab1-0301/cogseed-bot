@@ -8902,6 +8902,9 @@ async function loadConversationHistory(cid, opts = {}) {
       rows: history.length,
     });
     await _evaluateAutoRecipient(cid);
+    if (typeof window.restoreTranscriptGlossaryConfirmations === 'function') {
+      void window.restoreTranscriptGlossaryConfirmations(cid);
+    }
 
     // Detect unanswered user message (e.g. after page refresh while server was processing).
     // Only show the "thinking…" bubble while the authoritative runtime still

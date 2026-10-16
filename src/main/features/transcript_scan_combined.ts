@@ -331,9 +331,17 @@ export async function scanTranscriptCombined(
 
     // 词形可疑的位置只作为"重点线索"，不决定要不要问（历史事故：把词形判据当准入闸门
     // ⇒ 中文会议几乎必然 0 命中 ⇒ 用户看到"模型给不出候选"，实际是模型没被问到）。
-    const hints = transcriptAutoCorrect
-      .detectSuspectEntities(text, known, transcriptLlm.LLM_CANDIDATE_MAX_HINTS)
-      .map((suspect) => ({ text: suspect.text, start: suspect.span.start }));
+    // Phonetic recall has no semantic evidence (e.g. ok → an unrelated
+    // product). Feed its locations into contextual review instead of making
+    // every string resemblance a mandatory human decision.
+    const hintRows = [
+      ...candidates.filter(c => c.channel === 'recall' && c.disposition === 'review')
+        .map(c => ({ text: c.wrong, start: c.span.start })),
+      ...transcriptAutoCorrect.detectSuspectEntities(text, known, transcriptLlm.LLM_CANDIDATE_MAX_HINTS)
+        .map(suspect => ({ text: suspect.text, start: suspect.span.start })),
+    ];
+    const hints = [...new Map(hintRows.map(hint => [hint.start, hint])).values()]
+      .slice(0, transcriptLlm.LLM_CANDIDATE_MAX_HINTS);
 
     /**
      * **错写对照表**：词表里"错形 ≠ 正确写法"的那些条目。
@@ -369,6 +377,16 @@ export async function scanTranscriptCombined(
       };
     } else {
       const allModelRows = buildModelCandidates(llm);
+      // Absence counts only after a complete successful review. A skipped,
+      // truncated or failed review must not silently discard pending work.
+      if (!llm.skipped && !llm.truncated && !llm.failedChunks
+        && llm.chunksTotal > 0 && llm.chunksScanned === llm.chunksTotal) {
+        candidates = candidates.filter(c => c.channel !== 'recall' || c.disposition !== 'review'
+          || (llm.reviewedRanges && !llm.reviewedRanges.some(range => c.span.start >= range.start && c.span.end <= range.end))
+          || allModelRows.some(model => model.span.start === c.span.start
+            && model.span.end === c.span.end && model.correct === c.correct));
+        if (recallSummary) recallSummary.candidates = candidates.filter(c => c.channel === 'recall').length;
+      }
       /**
        * **规则已命中的位置，模型不得再提同一处。**
        *

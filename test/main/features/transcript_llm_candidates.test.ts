@@ -365,3 +365,12 @@ describe('请求构造', () => {
     expect(result.rejected.some((r) => r.why === 'identical_pair')).toBe(true);
   });
 });
+
+it.each(['No changes needed.', '["unstructured row"]', '[{"wrong":"x"}]'])('does not treat an unstructured answer as a completed review: %s', async raw => {
+  const result = await generateReviewCandidates('u', TRANSCRIPT, { runModel: async () => raw });
+  expect(result.reviewedRanges).toEqual([]);
+});
+it('records an explicit empty JSON array as a reviewed source range', async () => {
+  const result = await generateReviewCandidates('u', TRANSCRIPT, { runModel: async () => '[]' });
+  expect(result.reviewedRanges).toEqual([{ start: 0, end: TRANSCRIPT.length }]);
+});

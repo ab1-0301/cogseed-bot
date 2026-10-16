@@ -59,6 +59,26 @@
     }
   }
 
+  let restoreRevision = 0;
+  async function restoreTranscriptGlossaryConfirmations(cid) {
+    const revision = ++restoreRevision;
+    const container = document.getElementById('chat-history');
+    if (!cid || !container || !root.cogseed?.invoke) return;
+    try {
+      const pending = await root.cogseed.invoke('transcript_glossary.pending', { cid });
+      if (revision !== restoreRevision || container !== document.getElementById('chat-history')) return;
+      if (typeof currentCid !== 'undefined' && currentCid !== cid) return;
+      for (const payload of Array.isArray(pending?.confirmations) ? pending.confirmations : []) {
+        if (payload.cid !== cid) continue;
+        const mounted = [...batches.values()].some(batch => batch.ids.has(payload.confirm_id)
+          && batch.card.parentNode === container);
+        if (!mounted) mountCard(payload, container);
+      }
+    } catch (err) {
+      if (log) log.warn('restore failed: ' + ((err && err.message) || String(err)));
+    }
+  }
+
   function handleConfirmRequest(payload) {
     if (!payload || typeof payload.confirm_id !== 'string') return;
     if (payload.status === 'resolved') {
@@ -102,8 +122,8 @@
     return surface + ':' + cid + ':' + (turnId ? ('turn:' + turnId) : 'fallback');
   }
 
-  function mountCard(payload) {
-    const container = findActiveChatContainer();
+  function mountCard(payload, targetContainer) {
+    const container = targetContainer || findActiveChatContainer();
     if (!container) {
       // No visible surface is not a human decision. Keep the token pending;
       // the host's visible-ack timeout triggers the textual candidate fallback.
@@ -227,8 +247,9 @@
     // 整列表一次 innerHTML 拼装：勾选框走共享 uiCheckbox（字符串）。
     // 不为每行建 DOM 节点，也不手写原生输入控件 —— 两者都被闸门禁止。
     const rows = items.map((item, index) => {
-      // 高风险项默认**不勾**：默认勾选等于替用户做了决定。
-      const checked = item.fromModel !== true && item.riskLevel !== 'high' && Number(item.ignoredCount || 0) === 0;
+      // Every row here awaits a human decision. A glossary entry's low risk
+      // does not establish that a fuzzy occurrence refers to that entry.
+      const checked = false;
       const boxId = 'glossary-confirm-' + batch.key.replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + index;
 
       const changeText = item.action === 'delete'
@@ -404,6 +425,7 @@
     catch (_) { /* Electron only; no legacy fallback needed */ }
   }
 
+  root.restoreTranscriptGlossaryConfirmations = restoreTranscriptGlossaryConfirmations;
   root.startTranscriptGlossaryConfirmSubscription = startTranscriptGlossaryConfirmSubscription;
   // 暴露给单测（渲染层测试在 jsdom 里直接调纯函数）。
   root._glossaryConfirmTestHooks = {

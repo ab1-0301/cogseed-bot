@@ -137,3 +137,42 @@ describe('agent scan × AI 复核', () => {
     expect(res.content).toContain('name-roster');
   });
 });
+
+describe('fuzzy recall is a review hint, not semantic evidence', () => {
+  it('keeps explicit rules and supported fuzzy corrections, drops unsupported guesses', async () => {
+    const glossary = await import('../../../src/main/features/transcript_glossary');
+    for (const [wrong, correct] of [['contact', 'Context'], ['model', 'Moodle'], ['IDC', 'EduSeed'], ['cox', 'Cogseed']]) {
+      glossary.upsertEntry(uid, { wrong, correct, kind: 'product' });
+    }
+    const text = 'codex 的包装逻辑，meta 信息，可以用就 ok。这个 coc 是产品。coxy 已有明确规则。';
+    mockModel(async () => ({ candidates: [{ wrong: 'coc', correct: 'Cogseed', start: text.indexOf('coc'),
+      confidence: 0.95, reason: 'This occurrence refers to the product', inAllowlist: true }],
+      rejected: [], outsideAllowlist: 0, chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0 }));
+    const { scanTranscriptCombined } = await import('../../../src/main/features/transcript_scan_combined');
+    const scan = await scanTranscriptCombined(uid, text, { includeRecall: true });
+    expect(scan.candidates.some(c => c.wrong === 'coc' && c.correct === 'Cogseed')).toBe(true);
+    expect(scan.candidates.some(c => c.wrong === 'coxy' && c.channel === 'exact')).toBe(true);
+    expect(scan.candidates.filter(c => ['codex', 'meta', 'ok'].includes(c.wrong))).toEqual([]);
+  });
+
+  it('does not interpret an incomplete review as rejection of fuzzy candidates', async () => {
+    const glossary = await import('../../../src/main/features/transcript_glossary');
+    glossary.upsertEntry(uid, { wrong: 'cox', correct: 'Cogseed', kind: 'product' });
+    mockModel(async () => ({ candidates: [], rejected: [], outsideAllowlist: 0,
+      chunksScanned: 1, chunksTotal: 2, truncated: false, failedChunks: 1 }));
+    const { scanTranscriptCombined } = await import('../../../src/main/features/transcript_scan_combined');
+    const scan = await scanTranscriptCombined(uid, '这里提到 coc 产品', { includeRecall: true });
+    expect(scan.candidates.some(c => c.wrong === 'coc')).toBe(true);
+    expect(scan.review?.failedChunks).toBe(1);
+  });
+});
+
+it('keeps fuzzy choices when a model call returned no parseable review for their span', async () => {
+  const glossary = await import('../../../src/main/features/transcript_glossary');
+  glossary.upsertEntry(uid, { wrong: 'cox', correct: 'Cogseed', kind: 'product' });
+  mockModel(async () => ({ candidates: [], reviewedRanges: [], rejected: [], outsideAllowlist: 0,
+    chunksScanned: 1, chunksTotal: 1, truncated: false, failedChunks: 0 }));
+  const { scanTranscriptCombined } = await import('../../../src/main/features/transcript_scan_combined');
+  const scan = await scanTranscriptCombined(uid, '这里提到 coc 产品', { includeRecall: true });
+  expect(scan.candidates.some(c => c.wrong === 'coc')).toBe(true);
+});

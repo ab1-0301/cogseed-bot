@@ -83,6 +83,9 @@ export interface LlmCandidate {
 }
 
 export interface LlmCandidateResult {
+  /** Source spans with a parseable structured review, including explicit [].
+   * A model call returning prose is not evidence that a span needs no change. */
+  reviewedRanges?: Array<{ start: number; end: number }>;
   candidates: LlmCandidate[];
   /** 被丢掉的模型输出（可观测：模型编了什么）。 */
   rejected: Array<{ wrong: string; correct: string; why: string }>;
@@ -393,6 +396,7 @@ export async function generateReviewCandidates(
   options: GenerateReviewOptions = {},
 ): Promise<LlmCandidateResult> {
   const base = {
+    reviewedRanges: [] as Array<{ start: number; end: number }>,
     candidates: [] as LlmCandidate[],
     rejected: [] as Array<{ wrong: string; correct: string; why: string }>,
     outsideAllowlist: 0,
@@ -467,6 +471,12 @@ export async function generateReviewCandidates(
       continue;
     }
 
+    const reviewRows = extractJsonArray(raw);
+    if (reviewRows && reviewRows.every(row => row && typeof row === 'object'
+      && 'wrong' in row && typeof row.wrong === 'string' && row.wrong.trim()
+      && 'correct' in row && typeof row.correct === 'string' && row.correct.trim())) {
+      base.reviewedRanges.push({ start: chunk.start, end: chunk.end });
+    }
     const parsed = parseReviewResponse(raw, chunk.text, chunk.start, knownTargets);
     rejectedAll.push(...parsed.rejected);
     base.chunksScanned += 1;

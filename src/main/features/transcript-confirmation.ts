@@ -478,6 +478,18 @@ export function findResolvedGlossaryConfirmation(userId: string, cid: string | u
   return undefined;
 }
 
+/** Rebuild the current conversation's pending controls after history repaint
+ * or renderer restart. Visibility is not resolution; never consume a decision
+ * just because a previous DOM once acknowledged the card. */
+export function listPendingGlossaryConfirmations(userId: string, cid: string) {
+  if (!safeId(userId) || !safeId(cid)) return [];
+  loadEntries(userId);
+  return [..._entries].filter(([, entry]) => entry.userId === userId && entry.cid === cid
+    && entry.accepted === null && Date.now() - entry.created_at_ms <= CONFIRM_TTL_MS)
+    .map(([token, entry]) => ({ confirm_id: token, cid, doc_id: entry.docId,
+      turn_id: token, items: entry.items }));
+}
+
 /**
  * 由扫描候选构造卡片条目：按 `entryRef` 聚合（同一词出现多次只问一次）。
  *
