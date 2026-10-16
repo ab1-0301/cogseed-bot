@@ -9,7 +9,8 @@ export async function runTranscriptHostTool(
   userId: string,
   name: TranscriptToolName,
   input: Record<string, unknown>,
-  scope: { requestId: string; runtimeSessionId: string },
+  scope: { requestId: string; runtimeSessionId: string;
+    readOnlyRoots?: readonly string[]; writableRoots?: readonly string[]; workingDir?: string },
 ): Promise<TranscriptToolResult> {
   const task = await readCogSeedTaskByRequestId(userId, scope.requestId);
   if (!task || task.runtimeSessionId !== scope.runtimeSessionId) {
@@ -26,6 +27,13 @@ export async function runTranscriptHostTool(
     agentId: task.agentId, taskId: task.taskId,
     ...(task.conversationId ? { cid: task.conversationId } : {}),
     turnId: task.executionId,
+    // Same roots the Worker's file tools get, so a transcript path the Agent
+    // can read is one the host can read, and nothing outside it.
+    files: {
+      readRoots: scope.readOnlyRoots ?? [],
+      writeRoots: scope.writableRoots ?? [],
+      ...(scope.workingDir ? { workingDir: scope.workingDir } : {}),
+    },
   }).find((candidate) => candidate.name === name)!;
   return tool.execute(input, { state: {} }) as Promise<TranscriptToolResult>;
 }

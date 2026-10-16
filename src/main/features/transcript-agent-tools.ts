@@ -29,6 +29,10 @@
  */
 
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { isPathAllowed } from '../util/path-sandbox';
+import { writeTextAtomicSync } from '../storage';
 import { GLOSSARY_KINDS, TRANSCRIPT_TOOL_DEFINITIONS, type TranscriptToolResult, type TranscriptTool } from './transcript-tool-contract';
 import { createLogger } from '../logger';
 import * as transcriptGlossary from './transcript_glossary';
@@ -73,6 +77,121 @@ export interface TranscriptGlossaryToolsOpts {
   cid?: string;
   /** 当前 actor turn：渲染层据此把同一轮的多张卡片合并。 */
   turnId?: string;
+  /** Task workspace roots. Present only on the Runtime host path; without it
+   * transcripts must be passed as `text`. */
+  files?: TranscriptFileAccess;
+}
+
+export interface TranscriptFileAccess {
+  readRoots: readonly string[];
+  writeRoots: readonly string[];
+  workingDir?: string;
+}
+
+/** 转写文件上限：与 MAX_TRANSCRIPT_CHARS 同量级（UTF-8 中文按 3 字节估）。 */
+const MAX_TRANSCRIPT_FILE_BYTES = MAX_TRANSCRIPT_CHARS * 3;
+
+interface TranscriptSource {
+  text: string;
+  docId: string;
+  /** The `path` input as passed: the gate's identity for a file source. */
+  source?: string;
+  file?: string;
+}
+
+/** Sandbox entry for every file the transcript tools touch. Relative paths are
+ * resolved against the task working directory. */
+function resolveWorkspacePath(raw: unknown, field: string, roots: readonly string[], workingDir?: string): string {
+  const value = asString(raw, field, 1000);
+  const abs = path.isAbsolute(value) ? path.normalize(value) : workingDir ? path.resolve(workingDir, value) : '';
+  if (!abs) throw new Error(`${field} must be an absolute path`);
+  if (!isPathAllowed(abs, roots)) throw new Error(`${field} is outside the task workspace`);
+  return abs;
+}
+
+/** Read the transcript once on the host: the model passes a path, never a
+ * retyped copy, and the document id is derived from the file, not guessed. */
+function loadTranscriptSource(input: Record<string, unknown>, files: TranscriptFileAccess | undefined): TranscriptSource {
+  const hasPath = input.path !== undefined && input.path !== null && input.path !== '';
+  if (!hasPath) {
+    return { text: asString(input.text, 'text', MAX_TRANSCRIPT_CHARS), docId: asString(input.docId, 'docId', 200) };
+  }
+  if (input.text !== undefined && input.text !== null && input.text !== '') throw new Error('pass either path or text, not both');
+  if (!files) throw new Error('path input needs a task workspace; pass the transcript as text instead');
+  const file = resolveWorkspacePath(input.path, 'path', [...files.readRoots, ...files.writeRoots], files.workingDir);
+  let stat: fs.Stats;
+  try { stat = fs.statSync(file); } catch { throw new Error('path does not exist'); }
+  if (!stat.isFile()) throw new Error('path is not a file');
+  if (stat.size > MAX_TRANSCRIPT_FILE_BYTES) throw new Error('transcript file is too large');
+  return {
+    text: asString(fs.readFileSync(file, 'utf8'), 'transcript file content', MAX_TRANSCRIPT_CHARS),
+    docId: path.basename(file, path.extname(file)),
+    source: String(input.path).trim(),
+    file,
+  };
+}
+
+function isBlank(value: unknown): boolean {
+  return value === undefined || value === null || value === '';
+}
+
+/** Scan-time outputs: validate where the corrected file will go and save the
+ * raw transcript immediately, so no copy ever passes through write_file. */
+function scanOutputs(input: Record<string, unknown>, files: TranscriptFileAccess | undefined, src: TranscriptSource): {
+  outputPath?: string; rawPath?: string; lines: string[];
+} {
+  if (isBlank(input.outputPath) && isBlank(input.rawOutputPath)) return { lines: [] };
+  if (!files) throw new Error('outputPath needs a task workspace');
+  const outputPath = isBlank(input.outputPath) ? undefined
+    : resolveWorkspacePath(input.outputPath, 'outputPath', files.writeRoots, files.workingDir);
+  if (outputPath && src.file && path.resolve(outputPath) === path.resolve(src.file)) throw new Error('outputPath must not overwrite the source transcript');
+  const raw = isBlank(input.rawOutputPath) ? { notes: [] as string[] }
+    : writeApplyOutputs({ rawOutputPath: input.rawOutputPath }, files, src, undefined);
+  return {
+    ...(outputPath ? { outputPath } : {}),
+    ...(raw.rawPath ? { rawPath: raw.rawPath } : {}),
+    lines: [
+      ...(raw.rawPath ? [`raw_path: ${raw.rawPath} (raw transcript saved; do not write it again)`] : []),
+      ...raw.notes,
+      ...(outputPath ? [`corrected transcript will be written to ${outputPath} once applied.`] : []),
+    ],
+  };
+}
+
+/** Host-side writes for a fully applied correction, so the model never has to
+ * reproduce the transcript through write_file. */
+function writeApplyOutputs(input: Record<string, unknown>, files: TranscriptFileAccess | undefined, src: TranscriptSource,
+  corrected: string | undefined): { correctedPath?: string; rawPath?: string; notes: string[] } {
+  const notes: string[] = [];
+  const wantsOutput = !!src.file || (input.outputPath !== undefined && input.outputPath !== '');
+  const wantsRaw = input.rawOutputPath !== undefined && input.rawOutputPath !== '';
+  if (!wantsOutput && !wantsRaw) return { notes };
+  if (!files) throw new Error('outputPath needs a task workspace');
+  const writable = (candidate: string) => isPathAllowed(candidate, files.writeRoots);
+  let rawPath: string | undefined;
+  if (wantsRaw) {
+    rawPath = resolveWorkspacePath(input.rawOutputPath, 'rawOutputPath', files.writeRoots, files.workingDir);
+    const same = src.file && path.resolve(rawPath) === path.resolve(src.file);
+    const existing = !same && fs.existsSync(rawPath) ? fs.readFileSync(rawPath, 'utf8') : undefined;
+    if (same || existing?.trim() === src.text) { /* already saved verbatim */ }
+    else if (existing !== undefined) { notes.push(`raw transcript NOT saved: ${rawPath} already exists with different content.`); rawPath = undefined; }
+    else writeTextAtomicSync(rawPath, src.file ? fs.readFileSync(src.file) : src.text);
+  }
+  let correctedPath: string | undefined;
+  if (wantsOutput && corrected !== undefined) {
+    if (input.outputPath !== undefined && input.outputPath !== '') {
+      correctedPath = resolveWorkspacePath(input.outputPath, 'outputPath', files.writeRoots, files.workingDir);
+    } else {
+      const name = `${path.basename(src.file!, path.extname(src.file!))}.corrected${path.extname(src.file!) || '.md'}`;
+      const sibling = path.join(path.dirname(src.file!), name);
+      correctedPath = writable(sibling) ? sibling
+        : files.workingDir && writable(path.join(files.workingDir, name)) ? path.join(files.workingDir, name) : undefined;
+      if (!correctedPath) throw new Error('no writable location for the corrected transcript; pass outputPath');
+    }
+    if (src.file && path.resolve(correctedPath) === path.resolve(src.file)) throw new Error('outputPath must not overwrite the source transcript');
+    writeTextAtomicSync(correctedPath, corrected);
+  }
+  return { ...(correctedPath ? { correctedPath } : {}), ...(rawPath ? { rawPath } : {}), notes };
 }
 
 function asString(value: unknown, field: string, max: number): string {
@@ -93,8 +212,8 @@ function clip(text: string, max: number): string {
   return s.length <= max ? s : s.slice(0, max) + '…';
 }
 
-function correctionEvidence(text: string, docId: string, state: NonNullable<TranscriptToolResult['correction']>['state']) {
-  return { state, docId, sourceHash: createHash('sha256').update(text).digest('hex') };
+function correctionEvidence(text: string, docId: string, state: NonNullable<TranscriptToolResult['correction']>['state'], source?: string) {
+  return { state, docId, sourceHash: createHash('sha256').update(text).digest('hex'), ...(source ? { source } : {}) };
 }
 
 /** 一行候选：给模型看的形态（含风险等级与上下文，供它向用户解释"为什么改"). */
@@ -152,13 +271,25 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
       return guarded(() => this.executeImpl(input));
     },
     async executeImpl(input) {
-      const text = asString(input.text, 'text', MAX_TRANSCRIPT_CHARS);
-      const docId = asString(input.docId, 'docId', 200);
+      const src = loadTranscriptSource(input, opts.files);
+      const { text, docId } = src;
+      const evidenceFor = (state: NonNullable<TranscriptToolResult['correction']>['state']) =>
+        correctionEvidence(text, docId, state, src.source);
       const scanKey = transcriptScanKey(userId, opts.cid, docId, text, input);
+      // Save the raw transcript now (the gate allows nothing else to write
+      // before correction) and remember where apply should write its outputs.
+      const outputs = scanOutputs(input, opts.files, src);
+      const remember = (state: import('./transcript-scan-state').TranscriptScanState) => {
+        if (outputs.outputPath) state.outputPath = outputs.outputPath;
+        if (outputs.rawPath) state.rawOutputPath = outputs.rawPath;
+        if (outputs.outputPath || outputs.rawPath) persistTranscriptScan(scanKey, state);
+      };
       const prior = readTranscriptScan(scanKey);
       if (prior && !prior.blocked) {
-        return { content: 'Reusing the exact scanned candidates for this transcript. Call transcript_glossary_apply to apply them or show the pending confirmation card.',
-          correction: correctionEvidence(text, docId, 'scanned') };
+        remember(prior);
+        return { content: ['Reusing the exact scanned candidates for this transcript. Call transcript_glossary_apply to apply them or show the pending confirmation card.',
+          ...outputs.lines].join('\n'),
+          correction: evidenceFor('scanned') };
       }
       const scenarioTags = Array.isArray(input.scenarioTags)
         ? input.scenarioTags.filter((t): t is string => typeof t === 'string' && !!t.trim())
@@ -297,13 +428,17 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
 
       lines.push(
         '',
-        'Next: call `transcript_glossary_apply` with the same text + docId to produce the corrected',
+        src.source
+          ? `Next: call \`transcript_glossary_apply\` with the same path (${src.source}) to produce the corrected`
+          : 'Next: call `transcript_glossary_apply` with the same text + docId to produce the corrected',
         'transcript. Then confirm any pending items with the user and write accepted new terms via',
         '`transcript_glossary_upsert` before generating minutes.',
       );
 
       const blocked = !!(scan.stats.truncated || review?.skipped || review?.truncated || review?.failedChunks);
       const snapshot = saveTranscriptScan(scanKey, candidates, blocked);
+      remember(snapshot);
+      lines.push(...outputs.lines);
       // A scan may be the last tool of this turn. Publish the actual choices
       // before returning a pending state; never rely on another model turn to
       // invent or rediscover what the human must confirm.
@@ -322,7 +457,7 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
       }
       return {
         content: lines.join('\n'),
-        correction: { ...correctionEvidence(text, docId, blocked ? 'blocked'
+        correction: { ...evidenceFor(blocked ? 'blocked'
           : confirmationItems.length ? 'needs_confirmation' : 'scanned'),
           ...(confirmationItems.length ? { confirmationItems } : {}) },
       };
@@ -341,8 +476,10 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
       return guarded(() => this.executeImpl(input));
     },
     async executeImpl(input) {
-      const text = asString(input.text, 'text', MAX_TRANSCRIPT_CHARS);
-      const docId = asString(input.docId, 'docId', 200);
+      const src = loadTranscriptSource(input, opts.files);
+      const { text, docId } = src;
+      const evidenceFor = (state: NonNullable<TranscriptToolResult['correction']>['state']) =>
+        correctionEvidence(text, docId, state, src.source);
       const scenarioTags = Array.isArray(input.scenarioTags)
         ? input.scenarioTags.filter((t): t is string => typeof t === 'string' && !!t.trim())
         : undefined;
@@ -361,7 +498,7 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
       const scanKey = transcriptScanKey(userId, opts.cid, docId, text, input);
       const snapshot = readTranscriptScan(scanKey);
       if (snapshot?.blocked) return { content: 'The scan was incomplete. Scan this transcript successfully before applying corrections.',
-        correction: correctionEvidence(text, docId, 'blocked') };
+        correction: evidenceFor('blocked') };
       const confirmationToken = optionalString(input.confirmation_token, 'confirmation_token', 200)
         ?? (snapshot ? snapshot.confirmationToken : findResolvedGlossaryConfirmation(userId, opts.cid, docId, text));
       if (snapshot && confirmationToken && confirmationToken !== snapshot.confirmationToken) {
@@ -378,7 +515,7 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
               '[confirmation_pending] The confirmation card has not been submitted yet.\n'
               + 'End your turn with a short ask and wait for the user to tick the items, then call this\n'
               + 'tool again with the SAME token. Do not apply high-risk items before the user answers.',
-            correction: { ...correctionEvidence(text, docId, 'needs_confirmation'),
+            correction: { ...evidenceFor('needs_confirmation'),
               confirmationItems: buildConfirmItems(snapshot?.candidates.filter(c => !snapshot.decisions.has(c.entryRef)
                 && (c.fromModel || c.riskLevel === 'high' || c.disposition === 'review')) ?? [], MAX_CONFIRM_ITEMS) },
           };
@@ -546,18 +683,29 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
         }
       }
 
-      lines.push(
-        '',
-        '--- corrected transcript ---',
-        result.text,
-      );
+      const state = scan.stats.truncated || result.overRewriteSuspected ? 'blocked'
+        : result.status === 'applied' ? 'applied' : 'needs_confirmation';
+      // Only a fully applied correction becomes a file; a draft or blocked
+      // result must never look like a usable corrected transcript.
+      const outputInput = {
+        ...input,
+        ...(isBlank(input.outputPath) && snapshot?.outputPath ? { outputPath: snapshot.outputPath } : {}),
+        ...(isBlank(input.rawOutputPath) && snapshot?.rawOutputPath ? { rawOutputPath: snapshot.rawOutputPath } : {}),
+      };
+      const written = writeApplyOutputs(outputInput, opts.files, src, state === 'applied' ? result.text : undefined);
+      if (written.rawPath) lines.push('', `raw_path: ${written.rawPath}`);
+      lines.push(...written.notes);
+      if (written.correctedPath) {
+        lines.push(`corrected_path: ${written.correctedPath}`,
+          'The corrected transcript is saved there. Use that file; do not rewrite it with write_file.');
+      } else if (!src.file) {
+        lines.push('', '--- corrected transcript ---', result.text);
+      }
 
       if (result.status === 'applied') deleteTranscriptScan(scanKey);
       return {
         content: lines.join('\n'),
-        correction: { ...correctionEvidence(text, docId,
-          scan.stats.truncated || result.overRewriteSuspected ? 'blocked'
-            : result.status === 'applied' ? 'applied' : 'needs_confirmation'),
+        correction: { ...evidenceFor(state),
           ...(pending.length ? { confirmationItems: buildConfirmItems(pending, MAX_CONFIRM_ITEMS) } : {}) },
       };
     },

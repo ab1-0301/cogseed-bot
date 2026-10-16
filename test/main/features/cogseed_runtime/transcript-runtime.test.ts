@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { createCogSeedHostToolRouter } from '../../../../src/main/features/cogseed_backend/host-tool-router';
 import { createRuntimeToolRunner } from '../../../../src/main/features/cogseed_runtime/kernel/tools/runner';
 import { createRuntimeSessionRunner } from '../../../../src/main/features/cogseed_runtime/kernel/session-runner';
@@ -27,9 +30,10 @@ function request(): RuntimeKernelRequest {
     attachments: [], readOnlyRoots: [], writableRoots: [], toolPolicy: COGSEED_RUNTIME_TOOL_POLICY,
     capabilities: [], executionKind: 'cogseed-native', allowedSkillIds: [], skillVersionPins: [] };
 }
-function setup() {
+function setup(workspace?: string) {
   const router = createCogSeedHostToolRouter();
-  const runRequest = { protocol_version: 2, type: 'run' as const, request_id: requestId, runtime_session_id: runtimeSessionId, user_id: uid, task: 'test', context: [], attachments: [] };
+  const runRequest = { protocol_version: 2, type: 'run' as const, request_id: requestId, runtime_session_id: runtimeSessionId, user_id: uid, task: 'test', context: [], attachments: [],
+    ...(workspace ? { read_only_roots: [workspace], writable_roots: [workspace], working_dir: workspace } : {}) };
   const runner = createRuntimeToolRunner({ userId: uid, requestId, runtimeSessionId, allowedRoots: [], toolPolicy: COGSEED_RUNTIME_TOOL_POLICY,
     hostToolClient: {
       call: (call) => router.handle({ type: 'host_tool_call', request_id: call.requestId, runtime_session_id: call.runtimeSessionId, call_id: 'call-test', name: call.name, input: call.input }, { request: runRequest, signal: new AbortController().signal }),
@@ -89,6 +93,111 @@ describe('Runtime transcript host bridge and completion gate', () => {
     expect((await collect('req-acknowledge')).at(-1)?.text).toBe('Confirmed existing minutes.');
     expect(calls.filter(name => name === 'transcript_glossary_scan')).toHaveLength(1);
     expect(calls.filter(name => name === 'write_file')).toHaveLength(1);
+  });
+
+  it('reads the transcript by path and writes the raw and corrected files on the host, never returning the text', async () => {
+    await seed('健全', '鉴权');
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-path-'));
+    const sourceFile = path.join(workspace, 'transcript_meeting.txt');
+    fs.writeFileSync(sourceFile, '生态健全度不足');
+    const call = { path: sourceFile, outputPath: path.join(workspace, 'm_转写-纠错.md'), rawOutputPath: path.join(workspace, 'm_转写.md') };
+    const runner = setup(workspace);
+    const results: string[] = [];
+    let turn = 0;
+    const session = createRuntimeSessionRunner({ maxToolRounds: 4, memoryProvider: () => undefined,
+      toolRunner: { catalog: runner.catalog, async run(name, args) {
+        const result = name === 'write_file' ? { content: 'File written: minutes.md' } : await runner.run(name, args);
+        results.push(`${name}: ${result.content}`);
+        return result;
+      } },
+      modelAdapter: { async *stream(modelInput) {
+        if (turn === 0) {
+          yield { type: 'tool_call' as const, call: { id: 'scan', name: 'transcript_glossary_scan', arguments: { path: sourceFile, includeReview: false } } };
+          yield { type: 'tool_call' as const, call: { id: 'apply', name: 'transcript_glossary_apply', arguments: call } };
+        } else if (!modelInput.message.includes('File written')) {
+          yield { type: 'tool_call' as const, call: { id: 'write', name: 'write_file', arguments: { path: 'minutes.md' } } };
+        } else yield { type: 'delta' as const, text: 'Minutes ready.' };
+      } },
+    });
+    const collect = async (id: string) => { const out = []; for await (const event of session.run({ ...request(), requestId: id })) out.push(event); return out; };
+    try {
+      expect((await collect('req-source')).at(-1)).toMatchObject({ type: 'error', metadata: { code: 'transcript_confirmation_required' } });
+      expect(fs.readFileSync(call.rawOutputPath, 'utf8')).toBe('生态健全度不足');
+      expect(fs.existsSync(call.outputPath)).toBe(false);
+      expect(resolveGlossaryTextReply(uid, { cid, agentId: 'meeting-agent', taskId: 'meeting-task', text: '确认' })).toBe(true);
+      turn = 1;
+      expect((await collect('req-confirmed')).at(-1)).toMatchObject({ type: 'result', text: 'Minutes ready.' });
+      expect(fs.readFileSync(call.outputPath, 'utf8')).toBe('生态鉴权度不足');
+      const applied = results.filter(row => row.startsWith('transcript_glossary_apply: status: applied'));
+      expect(applied).toHaveLength(1);
+      expect(applied[0]).toContain(`corrected_path: ${call.outputPath}`);
+      expect(applied[0]).not.toContain('--- corrected transcript ---');
+      expect(fs.readFileSync(sourceFile, 'utf8')).toBe('生态健全度不足');
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('saves the raw transcript at scan and lets the confirmed replay write the corrected file named at scan', async () => {
+    await seed('健全', '鉴权');
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-scan-out-'));
+    const outputs = { outputPath: path.join(workspace, 'm_转写-纠错.md'), rawOutputPath: path.join(workspace, 'm_转写.md') };
+    // Connector transcript: not a file yet, so it travels as text exactly once.
+    const source = { docId: 'record-1', text: '生态健全度不足', includeReview: false };
+    const runner = setup(workspace);
+    const results: string[] = [];
+    let turn = 0;
+    const session = createRuntimeSessionRunner({ maxToolRounds: 4, memoryProvider: () => undefined,
+      toolRunner: { catalog: runner.catalog, async run(name, args) {
+        const result = name === 'write_file' ? { content: 'File written: minutes.md' } : await runner.run(name, args);
+        results.push(`${name}: ${result.content}`);
+        return result;
+      } },
+      modelAdapter: { async *stream(modelInput) {
+        if (turn === 0) {
+          yield { type: 'tool_call' as const, call: { id: 'scan', name: 'transcript_glossary_scan', arguments: { ...source, ...outputs } } };
+          // A model-issued apply without paths still uses the ones named at scan.
+          yield { type: 'tool_call' as const, call: { id: 'apply', name: 'transcript_glossary_apply', arguments: source } };
+        } else if (!modelInput.message.includes('File written')) {
+          yield { type: 'tool_call' as const, call: { id: 'write', name: 'write_file', arguments: { path: 'minutes.md' } } };
+        } else yield { type: 'delta' as const, text: 'Minutes ready.' };
+      } },
+    });
+    const collect = async (id: string) => { const out = []; for await (const event of session.run({ ...request(), requestId: id })) out.push(event); return out; };
+    try {
+      expect((await collect('req-source')).at(-1)).toMatchObject({ type: 'error', metadata: { code: 'transcript_confirmation_required' } });
+      expect(fs.readFileSync(outputs.rawOutputPath, 'utf8')).toBe('生态健全度不足');
+      expect(results.find(row => row.startsWith('transcript_glossary_scan'))).toContain(`raw_path: ${outputs.rawOutputPath}`);
+      expect(fs.existsSync(outputs.outputPath)).toBe(false);
+      expect(resolveGlossaryTextReply(uid, { cid, agentId: 'meeting-agent', taskId: 'meeting-task', text: '确认' })).toBe(true);
+      turn = 1;
+      expect((await collect('req-confirmed')).at(-1)).toMatchObject({ type: 'result', text: 'Minutes ready.' });
+      expect(fs.readFileSync(outputs.outputPath, 'utf8')).toBe('生态鉴权度不足');
+      const applied = results.filter(row => row.startsWith('transcript_glossary_apply: status: applied'));
+      expect(applied).toHaveLength(1);
+      expect(applied[0]).toContain(`corrected_path: ${outputs.outputPath}`);
+      expect(applied[0]).not.toContain('--- corrected transcript ---');
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses transcript paths outside the task workspace, including when it has no roots', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-root-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-outside-'));
+    fs.writeFileSync(path.join(outside, 'secret.txt'), '生态健全度不足');
+    try {
+      await seed('健全', '鉴权');
+      const scoped = await setup(workspace).run('transcript_glossary_scan', { path: path.join(outside, 'secret.txt'), includeReview: false });
+      expect(scoped).toMatchObject({ isError: true });
+      expect(scoped.content).toContain('outside the task workspace');
+      const unscoped = await setup().run('transcript_glossary_scan', { path: path.join(outside, 'secret.txt'), includeReview: false });
+      expect(unscoped).toMatchObject({ isError: true });
+      expect(unscoped.content).toContain('outside the task workspace');
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('lets a later scan supersede an abandoned unapplied scan, so writes open after the confirmed apply', async () => {

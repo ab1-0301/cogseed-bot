@@ -26,17 +26,23 @@ export function createTranscriptGate(request: RuntimeKernelRequest) {
   // scanned or tried to apply but never applied were abandoned (a retyped
   // copy, another docId); keeping them open would refuse every later write.
   const supersede = (source: string) => { outstanding.clear(); outstanding.add(source); };
-  const key = (input: Record<string, unknown>) => JSON.stringify([
+  // A file source is identified by the path the Agent passes (the host reads
+  // it, so its hash is unknown here); a text source by docId + content hash.
+  const filePath = (input: Record<string, unknown>) => typeof input.path === 'string' && input.path.trim() ? input.path.trim() : undefined;
+  const key = (input: Record<string, unknown>) => filePath(input) ? JSON.stringify(['path', filePath(input)]) : JSON.stringify([
     typeof input.docId === 'string' ? input.docId.trim() : input.docId,
     typeof input.text === 'string' ? createHash('sha256').update(input.text.trim()).digest('hex') : null,
   ]);
+  const matches = (input: Record<string, unknown>, evidence: NonNullable<RuntimeToolResult['correction']>) => filePath(input)
+    ? evidence.source === filePath(input)
+    : key(input) === JSON.stringify([evidence.docId, evidence.sourceHash]);
 
   return {
     closed,
     // Evidence comes only from the host-owned native session, never user prose.
     restore(name: string, input: Record<string, unknown>, result: RuntimeToolResult): void {
       const evidence = result.correction;
-      if (result.isError || !evidence || key(input) !== JSON.stringify([evidence.docId, evidence.sourceHash])) return;
+      if (result.isError || !evidence || !matches(input, evidence)) return;
       if (name === 'transcript_glossary_scan' && ['scanned', 'needs_confirmation'].includes(evidence.state)) {
         required = true; scanned.add(key(input)); supersede(key(input));
       }
@@ -61,7 +67,7 @@ export function createTranscriptGate(request: RuntimeKernelRequest) {
       if (name === 'call_connector_tool' && typeof input.tool_name === 'string'
         && /^(get_|list_|search_)/.test(input.tool_name)) return;
       return {
-        content: '[E_TRANSCRIPT_CORRECTION_REQUIRED] Complete transcript_glossary_scan and transcript_glossary_apply first. Only reading and correction are allowed until then. Do not write minutes or a placeholder corrected transcript. Preserve the raw transcript after correction succeeds.',
+        content: '[E_TRANSCRIPT_CORRECTION_REQUIRED] Complete transcript_glossary_scan and transcript_glossary_apply first. Only reading and correction are allowed until then. Do not write minutes or a placeholder corrected transcript. Pass the transcript file path to both; apply saves the raw (rawOutputPath) and corrected (outputPath) transcripts itself.',
         isError: true,
       };
     },
@@ -69,7 +75,7 @@ export function createTranscriptGate(request: RuntimeKernelRequest) {
       if (name !== 'transcript_glossary_scan' && name !== 'transcript_glossary_apply') return;
       const source = key(input);
       const evidence = result.correction;
-      if (result.isError || !evidence || source !== JSON.stringify([evidence.docId, evidence.sourceHash])) return;
+      if (result.isError || !evidence || !matches(input, evidence)) return;
       if (name === 'transcript_glossary_scan' && ['scanned', 'needs_confirmation'].includes(evidence.state)) supersede(source);
       if (name === 'transcript_glossary_scan' && evidence.state === 'scanned') scanned.add(source);
       if (name === 'transcript_glossary_apply' && evidence.state === 'applied' && scanned.has(source)) {

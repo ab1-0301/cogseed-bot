@@ -5,6 +5,8 @@ export interface TranscriptCorrectionEvidence {
   state: 'scanned' | 'applied' | 'blocked' | 'needs_confirmation';
   docId: string;
   sourceHash: string;
+  /** The `path` input exactly as passed, when the source was read from a file. */
+  source?: string;
   confirmationItems?: Array<{ wrong: string; correct: string; context: string; count: number }>;
 }
 export interface TranscriptToolResult {
@@ -17,7 +19,8 @@ export const TRANSCRIPT_TOOL_DEFINITIONS = [
   { name: 'transcript_glossary_scan' as const,
     description: 'Scan a meeting transcript against the user\'s correction glossary and report matches\n'
       + 'WITHOUT changing the text. Run right after fetching a transcript, before writing minutes.\n'
-      + 'Pass the text verbatim. Reports auto-applicable vs needs-confirmation separately.\n'
+      + 'Pass the transcript file `path` (or, if it is not a file yet, the text verbatim).\n'
+      + 'Reports auto-applicable vs needs-confirmation separately.\n'
       + 'By default a model ALSO reads the text and proposes corrections the glossary cannot\n'
       + 'match (misspellings that sound/look nothing like the right word) — ASR errors are an\n'
       + 'open set, so a pure lookup always misses some. Model suggestions are shown in a card\n'
@@ -28,13 +31,30 @@ export const TRANSCRIPT_TOOL_DEFINITIONS = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        path: {
+          type: 'string',
+          description: 'Absolute path of a transcript file in the task workspace. Preferred over `text`:\n'
+            + 'the host reads the file, so you never retype the transcript, and derives docId from the file.\n'
+            + 'Pass the SAME path to scan and apply.',
+        },
         text: {
           type: 'string',
-          description: 'The transcript text to scan, verbatim (structured paragraphs or flattened text).',
+          description: 'Only when the transcript is not a file yet: the text to scan, verbatim.',
         },
         docId: {
           type: 'string',
-          description: 'Stable id of this transcript document (used for scope + audit ledger).',
+          description: 'Stable id of this transcript document (scope + audit ledger). Required with `text`;\n'
+            + 'ignored with `path`.',
+        },
+        outputPath: {
+          type: 'string',
+          description: 'Where the host will write the corrected transcript once it is fully applied. Name it\n'
+            + 'here: apply, including the automatic continuation after the user confirms, reuses it.',
+        },
+        rawOutputPath: {
+          type: 'string',
+          description: 'Where the host saves the untouched source transcript, right away. It never\n'
+            + 'overwrites an existing file with different content. Use this instead of write_file.',
         },
         scenarioTags: {
           type: 'array',
@@ -54,24 +74,43 @@ export const TRANSCRIPT_TOOL_DEFINITIONS = [
             + 'Model suggestions are shown for explicit user confirmation before application.',
         },
       },
-      required: ['text', 'docId'],
+      required: [],
     },
   },
   { name: 'transcript_glossary_apply' as const,
-    description: 'Apply glossary corrections and return the corrected text. Only risk=low|medium is applied\n'
-      + 'automatically. If the result is `status: draft`, an inline card asks the user to confirm the\n'
-      + 'remaining items — you MUST NOT write minutes until the user answers. Does not write files.',
+    description: 'Apply glossary corrections. Only risk=low|medium is applied automatically. If the result is\n'
+      + '`status: draft`, an inline card asks the user to confirm the remaining items — you MUST NOT write\n'
+      + 'minutes until the user answers. Once applied, the host writes the corrected transcript itself\n'
+      + '(see outputPath) and returns its path; do not rewrite it with write_file.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        path: {
+          type: 'string',
+          description: 'Absolute path of a transcript file in the task workspace. Preferred over `text`:\n'
+            + 'the host reads the file, so you never retype the transcript, and derives docId from the file.\n'
+            + 'Pass the SAME path to scan and apply.',
+        },
         text: {
           type: 'string',
-          description: 'The transcript text to correct, verbatim.',
+          description: 'Only when the transcript is not a file yet: the text to correct, verbatim.',
         },
         docId: {
           type: 'string',
-          description: 'Stable id of this transcript document (scope + audit ledger).',
+          description: 'Stable id of this transcript document (scope + audit ledger). Required with `text`;\n'
+            + 'ignored with `path`.',
+        },
+        outputPath: {
+          type: 'string',
+          description: 'Where the host writes the corrected transcript once fully applied. Defaults to the\n'
+            + 'one named at scan, else (with `path`) a sibling `<name>.corrected<ext>` file. When the file\n'
+            + 'is written the result returns its path and the changes, not the corrected text.',
+        },
+        rawOutputPath: {
+          type: 'string',
+          description: 'Optional: where the host saves the untouched source transcript. It never overwrites\n'
+            + 'an existing file with different content.',
         },
         scenarioTags: {
           type: 'array',
@@ -98,7 +137,7 @@ export const TRANSCRIPT_TOOL_DEFINITIONS = [
             + '`stale` and must scan again.',
         },
       },
-      required: ['text', 'docId'],
+      required: [],
     },
   },
   { name: 'transcript_glossary_upsert' as const,

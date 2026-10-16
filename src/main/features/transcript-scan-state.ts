@@ -14,6 +14,10 @@ export interface TranscriptScanState {
   decisions: Map<string, boolean>;
   /** Human-supplied replacement text for accepted refs (「X 是 Y」). */
   rewrites?: Record<string, string>;
+  /** Output files named at scan time; apply (including the host's replay
+   * after confirmation) uses them when it is not given its own. */
+  outputPath?: string;
+  rawOutputPath?: string;
   confirmationToken?: string;
   expiresAt: number;
 }
