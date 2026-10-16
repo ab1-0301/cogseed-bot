@@ -36,6 +36,7 @@ import * as path from 'node:path';
 
 import { createLogger } from '../logger';
 import { isPathAllowed } from '../util/path-sandbox';
+import { MEETING_RECORD_SCHEMA, MEETING_RECORD_TEMPLATE } from './meeting-record-contract';
 import {
   createOntologyCategory,
   createOntologyEntity,
@@ -63,7 +64,7 @@ export interface MeetingOntologyToolScope {
   workingDir?: string;
 }
 
-export const MEETING_RECORD_SCHEMA = 'meeting_record.v1';
+export { MEETING_RECORD_SCHEMA, MEETING_RECORD_TEMPLATE };
 export const RECORD_KEY_FIELD = '记录标识';
 
 const PAGE_SIZE = 20;
@@ -846,7 +847,11 @@ export async function runMeetingOntologyTool(
     const record = parseMeetingRecord(parsed);
     return { content: JSON.stringify(await applyMeetingProjection(scope.userId, record)) };
   } catch (cause) {
-    if (cause instanceof RecordError) return error(cause.code, cause.message);
+    if (cause instanceof RecordError) {
+      return error(cause.code, cause.code === 'E_ONTOLOGY_RECORD_INVALID'
+        ? `${cause.message}\nFix every field against this shape in one edit (keys N1/D1/Q1/A1, enums as listed, omit unknown optionals), then apply once:\n${MEETING_RECORD_TEMPLATE}`
+        : cause.message);
+    }
     log.warn('meeting ontology tool failed', { tool: name, error: cause instanceof Error ? cause.message : String(cause) });
     return error('E_ONTOLOGY_GRAPH', cause instanceof Error ? cause.message : String(cause));
   }

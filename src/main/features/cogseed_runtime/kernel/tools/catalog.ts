@@ -1,4 +1,5 @@
 import { TRANSCRIPT_TOOL_DEFINITIONS, type TranscriptToolName } from '../../../transcript-tool-contract';
+import { MEETING_RECORD_TEMPLATE } from '../../../meeting-record-contract';
 import type { RuntimeModelToolDefinition } from '../model-adapter';
 import type { RuntimeToolPolicy } from '../types';
 
@@ -155,7 +156,7 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
   },
   {
     name: 'ontology_projection_apply',
-    summary: 'Project one confirmed meeting record (meeting_record.v1 JSON file in the task workspace) into the ontology graph: creates or updates the meeting, decision, open-question and action-item entities and their fixed relations. Idempotent; never deletes; links people, projects and series only by entity ids named in the record.',
+    summary: `Project one confirmed meeting record (meeting_record.v1 JSON file in the task workspace) into the ontology graph: creates or updates the meeting, decision, open-question and action-item entities and their fixed relations. Idempotent; never deletes; links people, projects and series only by entity ids named in the record. Write the record with write_file in exactly this shape (keys N1/D1/Q1/A1, enums as listed, omit unknown optionals): ${MEETING_RECORD_TEMPLATE}`,
     kind: 'host',
     parameters: { type: 'object', properties: { record_path: { type: 'string' } }, required: ['record_path'], additionalProperties: false },
   },
