@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   registerPromotedRun,
   settlePromotedRun,
   listPromotedRuns,
   getPromotedRun,
   killAllPromotedRuns,
+  registerPromotedRunByPid,
   __resetPromotedRunsForTest,
 } from '../../../../src/main/features/local_agents/background_run_registry';
 
@@ -71,6 +72,38 @@ describe('local_agents › promoted run registry', () => {
 
     expect(killAllPromotedRuns('user-stop')).toBe(2);
     expect(good.stop).toHaveBeenCalledWith('user-stop');
+    expect(listPromotedRuns()).toEqual([]);
+  });
+});
+
+/** A promoted run whose child belongs to ANOTHER process (the p3394 gateway):
+ *  the registry cannot hold the child object, so `stop` must work by pid through
+ *  the same process-tree killer. */
+describe('local_agents › promoted run registry (pid-owned runs)', () => {
+  afterEach(() => {
+    __resetPromotedRunsForTest();
+    vi.restoreAllMocks();
+  });
+
+  it('records the pid of a run it does not own', () => {
+    registerPromotedRunByPid({ runId: 'gw-1', uid: 'user-a', cli: 'codex', pid: 4321 });
+    const handle = getPromotedRun('gw-1');
+    expect(handle?.pid).toBe(4321);
+    expect(handle?.cli).toBe('codex');
+  });
+
+  it('stops a pid-owned run through the process-tree killer, and survives a dead pid', async () => {
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation((() => true) as never);
+    registerPromotedRunByPid({ runId: 'gw-2', uid: 'user-a', cli: 'claude', pid: 4322 });
+
+    expect(killAllPromotedRuns('user-stop')).toBe(1);
+    await vi.waitFor(() => expect(killSpy).toHaveBeenCalled(), { timeout: 2_000 });
+    expect(listPromotedRuns()).toEqual([]);
+
+    // A pid that is already gone must not throw or wedge the sweep.
+    killSpy.mockImplementation((() => { throw new Error('ESRCH'); }) as never);
+    registerPromotedRunByPid({ runId: 'gw-3', uid: 'user-a', cli: 'claude', pid: 4323 });
+    expect(() => killAllPromotedRuns('app-quit')).not.toThrow();
     expect(listPromotedRuns()).toEqual([]);
   });
 });

@@ -20,7 +20,9 @@
  *     older one, so a respawn can never leak a second live child under one id.
  */
 
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createLogger } from '../../logger';
+import { killProcessTree } from './backends/base.js';
 
 const log = createLogger('local-agents:background-registry');
 
@@ -76,6 +78,51 @@ export function killAllPromotedRuns(reason: string): number {
     log.warn('stopped promoted runs', { count: handles.length, reason, runIds: handles.map((h) => h.runId) });
   }
   return handles.length;
+}
+
+/** Register a promoted run whose child belongs to ANOTHER process — currently
+ *  the p3394 gateway, which spawns and owns the CLI itself.
+ *
+ *  Nothing in this process can hold that child object, so `stop` works by pid
+ *  through the same `killProcessTree` (POSIX process group / Windows
+ *  `taskkill /t /f`): the pid comes from the record, and the gateway keeps its
+ *  side of the contract by leaving the child alive exactly as the runner does.
+ *  A pid is a guess about a live process, so every failure is swallowed and
+ *  logged — stopping something already gone is not an error. */
+export function registerPromotedRunByPid(input: {
+  runId: string;
+  uid: string;
+  cli: string;
+  pid: number;
+}): void {
+  const { runId, uid, cli, pid } = input;
+  // `killProcessTree` only reads `pid` and `kill`; this shim is the smallest
+  // object that satisfies it without pretending we own a ChildProcess.
+  const shim = {
+    pid,
+    kill: (signal?: NodeJS.Signals | number) => {
+      try {
+        process.kill(pid, signal as NodeJS.Signals);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  } as unknown as ChildProcessWithoutNullStreams;
+
+  registerPromotedRun({
+    runId,
+    uid,
+    cli,
+    pid,
+    stop: (reason: string) => {
+      try {
+        void killProcessTree(shim, 'SIGKILL');
+      } catch (err) {
+        log.warn('promoted run pid stop failed', { runId, pid, reason, error: String(err) });
+      }
+    },
+  });
 }
 
 /** Test seam only: forget everything without stopping it. */
