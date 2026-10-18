@@ -54,7 +54,7 @@
  *   P3394_AGENT_MODE          oneshot（默认）| sscli
  *   P3394_AGENT_CLI           自定义 CLI（覆盖预设）
  *   P3394_AGENT_CLI_ARGS      CLI 参数模板，{message} 为消息占位（oneshot；覆盖预设）
- *   P3394_AGENT_TIMEOUT_MS    Agent 单次回答上限（默认 10 分钟）
+ *   P3394_AGENT_TIMEOUT_MS    Agent 单次回答上限（默认 8 分钟；须小于 hub 回复超时 12 分钟）
  *   P3394_DISABLE_ONESHOT_STREAM  1 关闭 oneshot 模式增量输出回发（默认开启）
  */
 
@@ -560,7 +560,9 @@ function spawnCli(cli, args, optsArg) {
   return spawn(resolved, args, opts);
 }
 
-const TIMEOUT_MS = Number(process.env.P3394_AGENT_TIMEOUT_MS || 10 * 60 * 1000);
+// Stays BELOW the hub reply timeout (12 min) so a deadline promotion lands
+// before the hub gives up; keep the two in step when changing either.
+const TIMEOUT_MS = Number(process.env.P3394_AGENT_TIMEOUT_MS || 8 * 60 * 1000);
 const NODE_KIND = (process.env.P3394_NODE_KIND || 'agent').trim();
 if (!['agent', 'sub_agent', 'task_agent', 'capability', 'model_runtime'].includes(NODE_KIND)) {
   console.error('[p3394-gateway] P3394_NODE_KIND must be agent|sub_agent|task_agent|capability|model_runtime');

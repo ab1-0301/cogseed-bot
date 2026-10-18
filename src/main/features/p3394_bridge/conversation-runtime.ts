@@ -100,7 +100,9 @@ export interface P3394ConversationRuntimeDeps {
 }
 
 export const P3394_CONVERSATION_DEFAULTS = {
-  replyTimeoutMs: 5 * 60 * 1000,
+  // Aligned with outbound-hub's default: gateway agent timeout (8 min) + margin,
+  // so a promotion at the deadline never competes with the hub giving up.
+  replyTimeoutMs: 12 * 60 * 1000,
 } as const;
 
 function hashString(value: string, seed: number): number {

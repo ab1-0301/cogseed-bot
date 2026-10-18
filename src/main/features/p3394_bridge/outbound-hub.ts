@@ -61,7 +61,10 @@ export class P3394OutboundHub {
 
   constructor(deps: P3394OutboundHubDeps) {
     this.listPeers = deps.listPeers;
-    this.replyTimeoutMs = deps.replyTimeoutMs ?? 5 * 60 * 1000;
+    // Must stay comfortably ABOVE the managed gateway's agent timeout
+    // (`P3394_AGENT_TIMEOUT_MS`, 8 min) so a deadline promotion still lands
+    // inside this window instead of racing the hub into a timeout.
+    this.replyTimeoutMs = deps.replyTimeoutMs ?? 12 * 60 * 1000;
   }
 
   private refreshReplyTimeout(sessionId: string, waiter: PendingReply): void {
