@@ -384,6 +384,14 @@ async function doStartExternalGateway(input: {
   }
   const alias = String(input.alias || '').trim().slice(0, 60) || mapping.id;
   const gatewayHome = path.join(variantRoot(), 'external-gateways', cli);
+  const workbuddyLite = (() => {
+    try {
+      const candidate = path.resolve(path.dirname(cliPath), '..', 'dist', 'codebuddy-lite-wb.mjs');
+      return fs.existsSync(candidate) ? candidate : null;
+    } catch {
+      return null;
+    }
+  })();
   const env: Record<string, string> = {
     ...process.env as Record<string, string>,
     ELECTRON_RUN_AS_NODE: '1',
@@ -417,6 +425,13 @@ async function doStartExternalGateway(input: {
     P3394_AGENT_ALIAS: alias,
     // 检测到的 CLI 绝对路径优先于 PATH（GUI 启动的 app 看不到 shell PATH）。
     P3394_AGENT_CLI: cliPath,
+    // WorkBuddy 5.8.x 发布的是"lite"包：`bin/codebuddy` 的完整模式会 require
+    // `../dist/codebuddy`，而 lite 包不含该文件（已对照官方 DMG 核实），于是网关
+    // 回合直接 MODULE_NOT_FOUND。若同目录的 lite 入口存在，就直接用 node 驱动它，
+    // 而不是那个会失败的启动器。
+    ...(mapping.preset === 'workbuddy' && workbuddyLite
+      ? { P3394_AGENT_CLI: 'node', P3394_AGENT_CLI_ARGS: workbuddyLite + ' -p {message}' }
+      : {}),
     P3394_HEARTBEAT_MS: '30000',
     // sscli 主导：声明过的 CLI 走 sscli 路径（claude → stream-json 包装器）。
     // sscli 主导（G-35）：任意 CLI（含未知名自接）默认经 shim 走 sscli。
