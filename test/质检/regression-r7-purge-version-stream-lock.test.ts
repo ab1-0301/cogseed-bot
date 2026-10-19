@@ -2,7 +2,7 @@ import { seedStoredAbilityAsset } from '../helpers/stored-ability-asset';
 /** 版本流终态保护：启动清扫移除 purged 或无主记录的残留流，活资产不动；
  * purge 删除后复核并再清旁路残留，merge 在目标被清除后拒绝追加快照。
  * 时序钩子只位于无锁边界，避免重入同锁造成死等。 */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -52,18 +52,25 @@ let tmpDir: string;
 let prevWs: string | undefined;
 const UID = 'reg-r7-lock';
 
-beforeEach(() => {
+// 单模块世界（2026-10-19 教训）：本文件 vi.mock 的 importOriginal 只在首个
+// 用例的模块世界捕获一次 actual；若每例 resetModules+换 tmpDir，mock 代理的
+// 真实 store 仍指向前一世界的 WS_ROOT，rm/复读会写进已删除的旧目录，用例
+// 变成「假绿」。整个文件共用一个工作区（各用例资产 id 互不重叠），mock 与
+// 断言从此同一世界。
+beforeAll(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-reg-r7lock-'));
   prevWs = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
-  g.__regR7RmHook = undefined;
-  g.__regR7ListHook = undefined;
-  vi.resetModules();
 });
 
-afterEach(() => {
+afterAll(() => {
   process.env.COGSEED_WORKSPACE_ROOT = prevWs;
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  g.__regR7RmHook = undefined;
+  g.__regR7ListHook = undefined;
 });
 
 const SECRET = 'PURGED_SECRET_r7lock_演示环境一律先打快照再执行任何写操作';
@@ -90,10 +97,13 @@ async function mkAsset(id: string, statement = SECRET) {
   }, ACT);
 }
 
-/** 用裸 store 追加模拟「修复前在途 append 落在 rm 之后」的泄漏快照（等价构造）。 */
+/** 用底层 appendJsonlAtomic 构造清除后的残留快照，验证启动补偿能移除它。
+ * recall/store 的追加入口拒绝 purged 资产写入，因此此处模拟旧数据绕过记录层
+ * 的情形，不通过受保护的业务写入入口构造。 */
 async function rebuildLeakedStream(id: string) {
-  const { appendRecallJsonlRecord } = await import('../../src/main/features/recall/store');
-  await appendRecallJsonlRecord(UID, 'ability-asset-versions', id, {
+  const { appendJsonlAtomic } = await import('../../src/main/storage');
+  const { recallJsonlPath } = await import('../../src/main/features/recall/paths');
+  await appendJsonlAtomic(recallJsonlPath(UID, 'ability-asset-versions', id), {
     schemaVersion: 1, ownerId: UID, id: `${id}-v2`, assetId: id, version: '2',
     at: new Date().toISOString(), reason: 'leaked late append', actor: 'user',
     snapshot: {

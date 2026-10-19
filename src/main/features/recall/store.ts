@@ -189,6 +189,16 @@ export async function appendRecallJsonlRecord(
   const streamPath = recallJsonlPath(userId, collection, stream);
   const recordId = typeof record?.id === 'string' ? record.id : '';
   const validated = validateRecallRecord(userId, recordId, record);
+  // 版本流追加前复核 purged 状态，拒绝清除后的迟到写入，防止正文复活。
+  // 强互斥仍在 asset-service 的主记录锁内（先锁→复核终态→追加）；这里不取
+  // 记录锁——合法调用方（appendAbilityAssetVersionLine）已持锁，重复加锁会
+  // 死锁。本闸只做锁外快照复核，拦迟到的重放/后台补写。
+  if (collection === 'ability-asset-versions') {
+    const asset = await readRecallJsonRecord(userId, 'ability-assets', stream);
+    if (asset?.status === 'purged') {
+      throw new Error('ability asset has been purged; version append refused');
+    }
+  }
   // 防拼接：流尾撕裂半行（云同步冲突/崩溃截断）时先补换行隔离再追加，
   // 新记录不拼进坏行（坏行吞掉下一条合法记录）；撕裂字节原样保留，读侧
   // listRecallJsonlRecords 逐行降级跳过。注意是「拒绝拼接」而不是「拒绝写入」：
@@ -261,7 +271,6 @@ export async function listRecallJsonlRecords(
   collection: string,
   stream: string,
   limit = 200,
-  options?: { skipMalformedLines?: boolean },
 ): Promise<RecallJsonRecord[]> {
   const streamPath = recallJsonlPath(userId, collection, stream);
   let rawText: string;
@@ -274,12 +283,8 @@ export async function listRecallJsonlRecords(
     throw error;
   }
 
-  // 默认路径遇到坏行时拒绝整流读取——kstar 证据流
-  // 的 fail-closed 契约不变（「证据不可读」与「证据缺失」必须可区分）。仅
-  // ability-asset-versions / ability-asset-audit 两个非证据判定流（版本链/台账：
-  // 展示与幂等重放语义）由调用方显式传 skipMalformedLines，坏行只作废它自己
-  // 并告警；破坏性重写（removeJsonlRecords）默认仍严格，purge 级联另走
-  // dropMalformedLines 显式 opt-in。
+  // 损坏记录须向调用方报告，不能将证据不可读当作证据缺失。
+  // 写入端修复未完成的尾行，读取端仍保留损坏检测。
   const context = `recall JSONL ${collection}/${stream}`;
   if (rawText === '') return [];
 
@@ -295,7 +300,6 @@ export async function listRecallJsonlRecords(
 
     const trimmed = line.trim();
     if (!trimmed) {
-      if (options?.skipMalformedLines) continue;
       throw new Error(`${context} line ${index + 1}: blank line`);
     }
 
@@ -303,7 +307,6 @@ export async function listRecallJsonlRecords(
     try {
       raw = JSON.parse(trimmed) as unknown;
     } catch {
-      if (options?.skipMalformedLines) continue;
       throw new Error(`${context} line ${index + 1}: invalid JSON`);
     }
 

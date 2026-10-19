@@ -69,12 +69,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r2-purge-version-stream-revival.test.ts",
-      "title": "真并发：主记录 bump 落盘后 purge 插队，迟到的 appendVersion 复活版本流",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r2-review-decision-collision.test.ts",
       "title": "targetRef 折叠同名 → B 的决定改写 A 的抑制状态",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
