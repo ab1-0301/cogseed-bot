@@ -159,12 +159,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r5-purge-earlyreturn-guard-bypass.test.ts",
-      "title": "带已应用 reviewDecisionId 的 purge：guard 被跳过、状态未变但版本流被清空",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r5-purge-nonretryable-cascade.test.ts",
       "title": "级联 IO 失败后墓碑已落盘，重试被拒且版本流正文残留",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",

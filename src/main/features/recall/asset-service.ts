@@ -1149,8 +1149,10 @@ async function setStatus(
     if (current.status === 'deleted' && status !== 'deleted' && status !== 'purged' && auditAction !== 'restored') {
       throw new Error('deleted ability asset cannot be changed');
     }
-    if (reviewDecisionId && current.appliedReviewDecisionIds?.includes(reviewDecisionId)) return current;
+    // 守卫先于幂等早退：已应用评审决定的变更重放同样必须过前置校验，否则
+    // 重放可绕过 requireDeleted/restore 保留期等条件，直接触发后续破坏性清理。
     guard?.(current);
+    if (reviewDecisionId && current.appliedReviewDecisionIds?.includes(reviewDecisionId)) return current;
     changed = current.status !== status || Boolean(reviewDecisionId);
     beforeAsset = current;
     clearedRecommendation = Boolean(current.recommendedAction && status !== 'active');
@@ -1459,6 +1461,12 @@ export async function purgeAbilityAsset(
       if (current.status !== 'deleted') throw new Error('retention purge requires a deleted asset');
     }
     : undefined);
+  // 幂等早退（已应用评审决定的重放）会让 setStatus 原样返回未清除的记录：
+  // 破坏性清理只在墓碑真正落盘后进行——活资产的版本流被清而正文仍在主记录
+  // 上，等于半次清除（版本没了、内容还在）。
+  if (asset.status !== 'purged') {
+    throw new Error('ability asset purge skipped: review decision already applied');
+  }
   // 版本快照同样含正文，留着就不算「删除内容和版本」。审计流保留：它只有
   // 动作名和时间戳，属于规范允许保留的不可识别最小项。
   await removeRecallJsonlStream(userId, 'ability-asset-versions', assetId);
