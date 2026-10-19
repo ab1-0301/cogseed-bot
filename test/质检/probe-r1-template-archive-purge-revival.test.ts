@@ -1,5 +1,6 @@
-/** 模板卸载归档不被资产清除级联扫描；重装恢复时须重新判断带 assetId
- * 标记的值是否仍可投影，防止已清除的资产正文从归档复活。
+/** 资产清除级联覆盖模板卸载归档面：`_backup_<ts>/` 归档 md 里指向已清
+ * 资产的投影值行（正文+@asset 标记）随级联一并清除，重装恢复无残留可复活；
+ * 恢复侧对带 assetId 标记的值重新判断可投影性，是第二道防线。
  * 无资产所有权标记的用户内容与模板组本身仍按原恢复契约保留。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
@@ -61,7 +62,7 @@ async function loadTemplates() {
 }
 
 describe('模板卸载归档：已清资产投影借重装复活（复活族第三面）', () => {
-  it('卸载归档→资产投影级联清（归档不扫，保持「卸载=数据保留」）→重装恢复→已清资产的投影值被过滤，不复活', async () => {
+  it('卸载归档→资产投影级联清（含卸载归档）→重装恢复→无投影残留可复活', async () => {
     const t = await loadTemplates();
 
     // ① 装模板，经生产投影通道写入带资产所有权标记的模板值。
@@ -85,19 +86,25 @@ describe('模板卸载归档：已清资产投影借重装复活（复活族第�
     expect(archivedMd).toContain('资产维护的原文-探针归档面');
     expect(archivedMd).toContain(`@asset:${ASSET}`);
 
-    // ③ 资产侧投影级联：只扫活组——归档目录零覆盖（设计如此，本修法不改级联面）。
+    // ③ 资产侧投影级联：活组零命中（removed=0，组已卸载），
+    // 但归档面被同清——归档 md 里该资产的投影值行（正文+@asset 标记）删除，
+    // 模板结构与用户内容（分节/空坑/元信息）保留。
     const purge = await t.removeTemplateFieldValuesForRecallAsset(UID, ASSET);
     expect(purge.ok).toBe(true);
-    expect(purge.removed).toBe(0); // 级联对归档面零覆盖
-    expect(fs.readFileSync(path.join(un.archive_dir!, 'probe.md'), 'utf8')).toContain('资产维护的原文-探针归档面');
+    expect(purge.removed).toBe(0); // 活组零命中（对照组口径：removed 只计活组值）
+    expect(purge.archivedScrubbed ?? 0).toBeGreaterThanOrEqual(1); // 归档面命中
+    const scrubbedMd = fs.readFileSync(path.join(un.archive_dir!, 'probe.md'), 'utf8');
+    expect(scrubbedMd).not.toContain('资产维护的原文-探针归档面');
+    expect(scrubbedMd).not.toContain(`@asset:${ASSET}`);
+    expect(scrubbedMd).toContain('> 模板: probe@1.0.0'); // 结构保留，可重装恢复
 
     // ④ 重装 + 恢复原数据（po.install 通道 restoreData 语义）。
     const re = await t.installTemplateFile(UID, 'probe', true);
     expect(re.ok).toBe(true);
 
-    // ⑤ 修复后断言（原探针断言复活为漏洞，已反转）：ASSET 的记录已不在
-    // ability-assets（从未存在=purge/物理删除同构），恢复侧过滤生效——投影
-    // 值不随重装回到文档；模板组本身正常恢复。
+    // ⑤ 恢复侧第二道防线：ASSET 的记录不在 ability-assets
+    // （从未存在=purge/物理删除同构），恢复侧过滤兜底——投影值不随重装回到
+    // 文档；模板组本身正常恢复（③已清归档 + ⑤恢复过滤双保险）。
     const doc = readDoc();
     const restored = doc.groups.find((g: any) => g.kind === 'template');
     expect(restored).toBeTruthy();
