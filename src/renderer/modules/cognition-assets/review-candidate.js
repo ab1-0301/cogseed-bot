@@ -64,12 +64,14 @@
       || candidate.ontologyHandoff || candidate.learningSignal || candidate.learningProvenance
       || ['manual', 'teaching', 'kstar'].includes(candidate.origin)) return false;
     if (!['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact'].includes(candidate.suggestedType)
-      || !String(candidate.judgment || '').trim() || !String(candidate.value || '').trim()
+      || !String(candidate.judgment || '').trim() || (!candidate.stockOrganizationProvenance && !String(candidate.value || '').trim())
       || !String(candidate.summary || '').trim() || !String(candidate.suggestedScope || '').trim()
       || !['create', 'update', 'limit_scope', 'pause', 'keep_current', 'reject'].includes(candidate.suggestedAction)) return false;
     if (caps.eligibility === 'ineligible' || (caps.ineligibleReasons || []).length
       || ['weak_evidence', 'unknown', 'ontology_in_progress'].includes(caps.displayState)
       || (candidate.statementIssues || []).length || (!saveUncertain && (caps.displayState === 'failed' || caps.canRetry))) return false;
+    if (candidate.origin === 'stock_organization' && candidate.stockOrganizationProvenance?.jobId
+      && candidate.stockOrganizationProvenance.checkedAt) return true;
     const provenance = candidate.captureProvenance;
     const judgment = provenance?.valueJudgment;
     if (provenance?.pipeline !== 'nightly_conversation' || !String(provenance.captureId || '').trim()
@@ -92,6 +94,7 @@
    *  确定性扫描线）、会话整理（capture 线，无信号）。KSTAR 两条线的徽章
    *  文案必须带 "KSTAR" 前缀，以便用户辨认。 */
   function candidateSourceBadge(candidate) {
+    if (candidate.origin === 'stock_organization') return chip(T('cognition.source_stock', '存量整理'));
     if (candidate.origin === 'manual') return chip(T('cognition.source_manual', '手动输入'));
     const signal = candidate.learningSignal;
     if (signal && String(signal.source || '') === 'preference_scan') {
@@ -800,6 +803,16 @@
     const mutating = !ontologyOnly && ['update', 'limit_scope'].includes(candidate.suggestedAction);
     const target = (S.assets || []).find(item => item.id === candidate.targetAssetId);
     const baseline = mutating ? NS.ui.versionContent(candidate.targetAssetId, candidate.targetVersionUsed || target?.activeVersion || target?.version) : null;
+    const stockChanges = candidate.stockOrganizationProvenance && baseline ? [
+      [T('cognition.asset_version_diff_title_field', '标题'), baseline.title, candidate.summary],
+      [T('cognition.asset_version_diff_statement', '正文'), baseline.statement, candidate.judgment],
+      [T('cognition.detail_future_use', '用途'), baseline.value, candidate.value],
+      [T('cognition.detail_conditions', '适用条件'), baseline.applicableWhen, candidate.applicableWhen],
+      [T('cognition.detail_exceptions', '禁止与例外'), baseline.forbiddenWhen, candidate.forbiddenWhen],
+    ].filter(([, before, after]) => JSON.stringify(before) !== JSON.stringify(after)).map(([label, before, after]) => {
+      const text = value => Array.isArray(value) ? value.join('；') : String(value || T('cognition.activity_not_recorded', '未记录'));
+      return `<div class="field"><h4>${esc(label)}</h4><div><strong>${esc(T('cognition.formation_before', '修改前'))}</strong>${foldValue(text(before))}</div><div><strong>${esc(T('cognition.formation_after', '拟保存内容'))}</strong>${foldValue(text(after))}</div></div>`;
+    }).join('') : '';
     const savedDecision = candidate.status === 'confirmed' && !ontologyOnly ? NS.ui.savedDecisionContent('candidate', candidate) : null;
     const awaitingSaved = candidate.status === 'confirmed' && !ontologyOnly && !savedDecision;
     const display = savedDecision?.content || { ...baseline, ...candidate, statement: candidate.judgment, scope: candidate.suggestedScope,
@@ -824,12 +837,12 @@
     // 重摆差异、给「按当前版本重新确认」。它只描述这一次确认的事实，不改变候选的
     // 待处理性质（候选仍可稍后处理/拒绝）。
     const conflictHtml = candidateVersionConflictBlock(candidate, canPromote);
-    const legacyEvidenceHtml = candidate.evidenceSummary
+    const legacyEvidenceHtml = !candidate.stockOrganizationProvenance && candidate.evidenceSummary
       ? `<div class="note ca-candidate-legacy-evidence"><strong>${esc(T('cognition.candidate_legacy_evidence_summary', '旧版证据说明（已保留）'))}</strong><p class="content-text">${esc(candidate.evidenceSummary)}</p></div>`
       : '';
     const evidenceHtml = `${legacyEvidenceHtml}${refs.length
       ? evidenceGroupsHtml(refs)
-      : `<span class="note">${esc(candidate.origin === 'manual'
+      : `<span class="note">${esc(candidate.stockOrganizationProvenance ? T('cognition.stock_source_unrecorded', '原始来源未记录；本次整理依据保存的内容，不补充无依据的用途或边界。') : candidate.origin === 'manual'
         ? T('cognition.candidate_manual_evidence_note', '这条内容由你直接输入，可以确认保存；没有外部引用，保存不代表效果已验证。')
         : T('cognition.candidate_no_evidence', '没有可追溯的证据引用；确认前建议先补证。'))}</span>`}`;
     // 决策动作按 capability 收敛；终态候选和缺少 capabilities 的候选均只读。
@@ -868,12 +881,12 @@
           ontologyOnly, controls: edit ? {
             statement: window.uiTextarea({ id: `ca-cand-body-${candidate.id}`, value: candidate.judgment || '', ariaLabel: T('cognition.asset_content_section', '内容'), attrs: { 'data-f': 'judgment', rows: 5, maxlength: 4000 } }),
             value: window.uiTextarea({ id: `ca-cand-use-${candidate.id}`, value: candidate.value || '', ariaLabel: T('cognition.detail_future_use', '用途'), attrs: { 'data-f': 'value', rows: 3, maxlength: 4000 } }),
-            scope: window.uiInput({ id: `ca-cand-scope-${candidate.id}`, value: candidateTaskChoices(scope).find(item => item.value === scope)?.label || scope, ariaLabel: taskLabel, required: true, attrs: { 'data-f': 'scope', maxlength: 160 } }),
+            scope: window.uiInput({ id: `ca-cand-scope-${candidate.id}`, value: candidateTaskChoices(scope).find(item => item.value === scope)?.label || scope, ariaLabel: taskLabel, required: true, attrs: { 'data-f': 'scope', maxlength: 160, ...(candidate.stockOrganizationProvenance ? { 'data-saved-scope': scope, readonly: true } : {}) } }),
             applicableWhen: window.uiTextarea({ id: `ca-cand-applicable-${candidate.id}`, value: (display.applicableWhen || []).join('\n'), ariaLabel: T('cognition.detail_conditions', '适用条件'), attrs: { 'data-f': 'applicable', rows: 2 } }),
             forbiddenWhen: window.uiTextarea({ id: `ca-cand-forbidden-${candidate.id}`, value: (display.forbiddenWhen || []).join('\n'), ariaLabel: T('cognition.detail_exceptions', '禁止与例外'), attrs: { 'data-f': 'forbidden', rows: 2 } }),
           } : {},
         })}
-        ${comparisonHtml}${statementWarningHtml(candidate)}
+        ${comparisonHtml}${candidate.stockOrganizationProvenance ? `<section class="ca-review-evidence"><h3>${esc(T('cognition.stock_changes', '整理变化与依据'))}</h3><p>${esc(candidate.evidenceSummary || '')}</p>${stockChanges}<p class="note">${esc(candidate.stockOrganizationProvenance.activeVersion ? T('cognition.stock_baseline', '依据：已保存的在用版本 v{version}。', { version: candidate.stockOrganizationProvenance.activeVersion }) : T('cognition.stock_ontology_baseline', '依据：保存的本体定义、规则或事实版本。'))}</p>${candidate.stockOrganizationProvenance.originalSourceUnrecorded ? `<p class="note">${esc(T('cognition.stock_source_unrecorded', '原始来源未记录；本次整理依据保存的内容，不补充无依据的用途或边界。'))}</p>` : ''}</section>` : ''}${statementWarningHtml(candidate)}
         ${candidate.uncertainty || edit ? `<section class="ca-review-value">${edit ? input('uncertainty', T('cognition.activity_uncertainty_label', '不确定性说明'), candidate.uncertainty, 2) : read(T('cognition.activity_uncertainty_label', '不确定性说明'), candidate.uncertainty)}</section>` : ''}
         ${mutating && !baseline && !terminal ? `<p role="status">${esc(T('cognition.detail_baseline_unavailable', '原版本内容不可用，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.targetAssetId })}` : ''}
         ${!awaitingSaved ? NS.ui.cognitionRelated(display) : ''}

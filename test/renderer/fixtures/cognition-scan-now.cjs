@@ -8,7 +8,8 @@ const root = path.resolve(__dirname, '../../..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cognition-scan-now-'));
 app.setPath('userData', path.join(temporary, 'electron'));
 const table = JSON.parse(fs.readFileSync(path.join(root, 'src/renderer/locales/zh.json'), 'utf8'));
-let completeBoot, finishScan, scanCalls = 0;
+let completeBoot, finishScan, scanCalls = 0, stopCalls = 0;
+let settings = { enabled: true, autoApproval: false, stockOrganizationEnabled: false, nightlyStart: '01:00', nightlyEnd: '05:00' };
 let stats = { ok: true, sweep: {}, runtime: { running: false } };
 const bootReady = new Promise(resolve => { completeBoot = resolve; });
 ipcMain.handle('cogseed.env', () => ({ ok: true, platform: process.platform, isDev: true }));
@@ -23,8 +24,10 @@ ipcMain.handle('cogseed.invoke', async (_event, { channel, payload }) => {
     return { ok: true };
   }
   if (channel === 'recall.captures.settings.get') return { ok: true,
-    settings: { enabled: true, autoApproval: false, nightlyStart: '01:00', nightlyEnd: '05:00' },
+    settings,
     capabilities: { autoApproval: true }, modelSelection: { configured: [] }, model: { channel: 'cli' } };
+  if (channel === 'recall.captures.settings.update') { settings = { ...settings, ...payload }; return { ok: true, settings }; }
+  if (channel === 'recall.captures.sweep.stop') { stopCalls++; stats = { ...stats, runtime: { running: false }, sweep: { ...stats.sweep, phase: 'stopped' } }; return { ok: true, stopped: true }; }
   if (channel === 'recall.captures.stats') return stats;
   if (channel === 'recall.captures.sweep.run') {
     scanCalls++;
@@ -62,6 +65,14 @@ app.whenReady().then(async () => {
     const pushStats = next => { stats = next; window.webContents.send('cognition:changed', { collection: 'capture-sweep' }); };
     await js(`(async () => { await loadRendererFeature('recall'); CogAssets.router.go({ name: 'settings' }); setView('recall'); await CogAssets.loadRoute(); })()`);
     await until(`${button} && !${button}.disabled`);
+    const stockSwitch = `document.querySelector('[data-act="stock-organization-toggle"]')`;
+    await check('stock range has a visible label', `document.querySelector('#ca-stock-organization-label')?.textContent.includes('已保存的认知与本体')`);
+    await check('stock starts off', `${stockSwitch}.getAttribute('aria-checked') === 'false'`);
+    await js(`${stockSwitch}.click()`);
+    await until(`(${visibleDialog})?.textContent.includes('200')`);
+    await js(`Array.from((${visibleDialog}).querySelectorAll('button')).find(node => node.textContent.trim() === '确认').click()`);
+    await until(`${stockSwitch}.getAttribute('aria-checked') === 'true'`);
+    if (!settings.stockOrganizationEnabled) throw new Error('Stock scope was not persisted');
     await js(`${button}.click()`);
     await until(`${button}.disabled`);
     // The old confirmation would leave the IPC counter at zero and a dialog open.
@@ -69,10 +80,14 @@ app.whenReady().then(async () => {
     if (scanCalls !== 1) throw new Error('One click must issue one scan request without another decision');
     await js(`${button}.click()`);
     if (scanCalls !== 1) throw new Error('Pending button allowed duplicate scan');
-    pushStats({ ok: true, sweep: {}, runtime: { running: true, startedAt: '2026-01-01T01:00:00Z' } });
+    pushStats({ ok: true, sweep: { phase: 'organizing', stock: { total: 2, checked: 1, proposed: 1, saved: 0, remaining: 1, noChange: 0, insufficient: 0 } }, budget: { windowKey: '2026-01-01', recorded: true, calls: 2, inputChars: 200, reportedTokens: 40, unknownUsageCalls: 0, limits: { calls: 200, stageCalls: 80 }, stock: { calls: 2, limit: 20 } }, runtime: { running: true, startedAt: '2026-01-01T01:00:00Z' } });
     finishScan({ ok: true, ran: true });
     await until(`${button}.disabled && ${button}.textContent.includes('扫描中')`);
+    await check('stock progress is visible', `document.querySelector('.ca-settings-page').textContent.includes('检查 1/2')`);
     await screenshot('scan-running-desktop');
+    await js(`document.querySelector('[data-act="nightly-scan-stop"]').click()`);
+    await until(`!${button}.disabled && document.querySelector('.ca-settings-page').textContent.includes('本次停止')`);
+    if (stopCalls !== 1 || !settings.enabled || !settings.stockOrganizationEnabled || settings.autoApproval) throw new Error('Stop altered discovery policy');
     pushStats({ ok: true, sweep: { lastResult: { finishedAt: '2026-01-01T01:01:00Z', scanned: 1, queued: 0, failed: 0 } }, runtime: { running: false } });
     await until(`!${button}.disabled`);
 

@@ -1,0 +1,375 @@
+/** Resumable single-unit organization inside the existing discovery sweep.
+ * Jobs own checkpoints and provenance; candidates own review and joint commits. */
+import { resolveRecallCaptureModelCandidates } from './capture-model-selection';
+import { readCognitionSourceBaselines } from './source-catalog';
+import { isContentCategory } from './content-category';
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
+import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
+import { prompts } from '../../prompts/loader';
+import { readOntologyDocument } from '../cognition/ontology/service';
+import { assessOntologySources, ontologyWithAdmittedSources } from '../cognition/ontology/source-admission';
+import type { OntologyDocument, OntologyRecord } from '../cognition/ontology/model';
+import { listAbilityAssets, readAbilityAssetVersionSnapshot } from './asset-service';
+import { assetVersionSnapshot } from './asset-version-journal';
+import { readRecallCaptureSettings, type RecallCaptureSettingsRecord } from './capture-settings';
+import { captureBudgetWindowKey } from './capture-model-budget';
+import { runRecallCaptureModel } from './capture-model-routing';
+import { parseCaptureAssessmentJson, parseCaptureGroundingAssessment } from './capture-grounding';
+import { readReviewEvidence, type ReviewEvidenceItem } from './review-evidence';
+import { cognitionSourceControlSnapshot } from './source-control';
+import { cognitionSourceRefKey, normalizeCognitionSourceRefs, normalizeCognitionSourceRefsForWrite, type CognitionSourceRef } from './source-service';
+import { isAssetScopeAllowed } from './scope-policy';
+import { parseOntologyFormationProposal, ontologyFormationGrammar } from './ontology-formation';
+import { candidateIdForCaptureKey, readRecallCandidate, saveRecallCandidate,
+  type RecallAbilityAssetRecord, type RecallCandidateRecord, type SaveRecallCandidateInput } from './candidate-service';
+import { withStockOrganizationWrite } from './stock-organization-provenance';
+import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
+import type { RecallJsonRecord } from './types';
+
+const POLICY_VERSION = 1;
+const RECHECK_MS = 30 * 24 * 60 * 60_000;
+const fields = ['title', 'statement', 'value', 'applicableWhen', 'forbiddenWhen'] as const;
+export interface StockOrganizationUnit {
+  key: string;
+  asset?: RecallAbilityAssetRecord;
+  headVersion?: string;
+  activeVersion?: string;
+  ontologyRevision?: number;
+  records: OntologyRecord[];
+  editableIds: string[];
+  evidence: ReviewEvidenceItem[];
+  sourceControls: string[];
+  sourceVersions?: string[];
+  sourceRefs?: CognitionSourceRef[];
+}
+export interface StockOrganizationJob extends RecallJsonRecord {
+  unit: StockOrganizationUnit;
+  fingerprint: string;
+  state: 'queued' | 'checking' | 'prepared' | 'proposed' | 'no_change' | 'insufficient' | 'failed';
+  candidateId: string;
+  draft?: StockDraft;
+  prepared?: SaveRecallCandidateInput;
+  reason?: string;
+  checkedAt?: string;
+  lastWindow?: string;
+  updatedAt: string;
+}
+export interface StockOrganizationProgress {
+  phase: 'inventory' | 'organizing' | 'checking' | 'complete' | 'stopped' | 'budget_held' | 'failed';
+  total: number; checked: number; proposed: number; saved: number; remaining: number; noChange: number; insufficient: number; failed: number; candidateIds: string[];
+  unitKey?: string;
+}
+const content = z.object({ title: z.string().trim().min(1).max(1000), statement: z.string().min(1).max(4000),
+  value: z.string().min(1).max(4000).optional(), applicableWhen: z.array(z.string().min(1)).max(32).optional(),
+  forbiddenWhen: z.array(z.string().min(1)).max(32).optional() }).strict();
+const draftSchema = z.object({ outcome: z.enum(['proposal', 'no_change', 'insufficient']), reason: z.string().trim().min(1).max(4000),
+  content: content.optional(), ontologyChanges: z.unknown().optional() }).strict();
+type StockDraft = z.infer<typeof draftSchema>;
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);
+const aborted = () => Object.assign(new Error('stock organization interrupted'), { code: 'ABORT_ERR' });
+
+/** Reuse the ontology dependency closure, excluding inaccessible dependencies.
+ * A unit with a missing dependency cannot be sent as a partial record. */
+function closure(records: Record<string, OntologyRecord>, ids: string[]): OntologyRecord[] | undefined {
+  const selected = new Map<string, OntologyRecord>();
+  const keys = new Set(['moduleId', 'typeId', 'subjectId', 'definitionId', 'targetModuleId', 'targetRecordId', 'subjectTypes', 'objectTypes', 'entityId']);
+  let missing = false;
+  const add = (id: string) => {
+    if (selected.has(id)) return;
+    const record = records[id]; if (!record) { missing = true; return; }
+    selected.set(id, record);
+    const visit = (value: unknown, key = '') => {
+      if (typeof value === 'string' && keys.has(key)) add(value);
+      else if (Array.isArray(value)) value.forEach(child => visit(child, key));
+      else if (value && typeof value === 'object') {
+        const object = value as Record<string, unknown>;
+        if (object.kind === 'entity' && typeof object.id === 'string') add(object.id);
+        if (object.kind === 'task' && object.field === 'entityId' && typeof object.equals === 'string') add(object.equals);
+        Object.entries(object).filter(([k]) => k !== 'source').forEach(([k, v]) => visit(v, k));
+      }
+    }; visit(record);
+  };
+  ids.forEach(add);
+  return missing ? undefined : [...selected.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+export async function inventoryStockOrganization(userId: string): Promise<StockOrganizationUnit[]> {
+  const doc = readOntologyDocument(userId);
+  const readable = ontologyWithAdmittedSources(doc, await assessOntologySources(userId, doc));
+  const all = await listAbilityAssets(userId);
+  // Bound records never get a second independent suggestion, including when
+  // their owning cognition is paused, restricted or source-disabled.
+  const bound = new Set(all.flatMap(asset => (asset.ontologyRefs || []).flatMap(ref => ref.recordId ? [ref.recordId] : [])));
+  const { filterRecallAssetsForAgentRead } = await import('./prompt-injection');
+  const admitted = await filterRecallAssetsForAgentRead(userId, all.filter(asset => asset.ownerId === userId
+    && asset.status === 'active' && isAssetScopeAllowed(asset.scopePolicy, {})));
+  const units: StockOrganizationUnit[] = [];
+  for (const head of admitted) {
+    const activeVersion = String(head.activeVersion || head.version);
+    const snapshot = activeVersion === String(head.version) ? assetVersionSnapshot(head)
+      : await readAbilityAssetVersionSnapshot(userId, head.id, activeVersion);
+    if (!snapshot?.statement) continue;
+    const asset = { ...head, ...snapshot, scope: head.scope, scopePolicy: head.scopePolicy, status: head.status,
+      version: head.version, activeVersion } as RecallAbilityAssetRecord;
+    if (!(await filterRecallAssetsForAgentRead(userId, [asset])).length) continue;
+    // A recorded legacy source identity is not the never-recorded case.
+    // Preserve fail-closed behavior until its canonical evidence can be resolved.
+    if (!asset.evidenceRefs.length && asset.sourceSessionIds?.length) continue;
+    const editableIds = (asset.ontologyRefs || []).flatMap(ref => ref.recordId ? [ref.recordId] : []);
+    const records = closure(readable.records, editableIds); if (!records) continue;
+    // Do not rewrite a pinned historical ontology version as though it were current.
+    if ((asset.ontologyRefs || []).some(ref => ref.versionPolicy === 'pinned')) continue;
+    const evidence = await readReviewEvidence(userId, { assetId: asset.id });
+    if (evidence.some(item => item.state === 'unavailable' || item.state === 'read_failed')) continue;
+    units.push({ key: `asset-${asset.id}`, asset, headVersion: String(head.version), activeVersion,
+      ...(records.length ? { ontologyRevision: doc.revision } : {}), records, editableIds, evidence,
+      sourceControls: asset.evidenceRefs.map(ref => cognitionSourceControlSnapshot(userId, ref)) });
+  }
+  for (const record of Object.values(readable.records)) {
+    if (bound.has(record.id) || record.kind === 'module' || record.kind === 'reference') continue;
+    const records = closure(readable.records, [record.id]); if (!records) continue;
+    units.push({ key: `ontology-${record.id}`, ontologyRevision: doc.revision, records, editableIds: [record.id], evidence: [], sourceControls: [] });
+  }
+  // Include provenance inherited by ontology dependencies. Their recorded
+  // source must not become an apparent source-less exception after organization.
+  const inherited = new Map<string, { refs: CognitionSourceRef[]; evidence: ReviewEvidenceItem[] }>();
+  const prepared: StockOrganizationUnit[] = [];
+  for (const unit of units) {
+    const refs = [...(unit.asset?.evidenceRefs || [])];
+    const evidence = [...unit.evidence];
+    const dependencies = unit.records.flatMap(record => [...(record.source.refs || []),
+      ...(record.source.kind === 'candidate' && record.source.recordId ? [{ kind: 'candidate', id: record.source.recordId }] : [])]);
+    let unavailable = false;
+    for (const ref of dependencies) {
+      if (ref.kind !== 'asset' && ref.kind !== 'candidate') continue;
+      const key = `${ref.kind}:${ref.id}`;
+      if (!inherited.has(key)) {
+        const row = ref.kind === 'asset' ? all.find(asset => asset.id === ref.id) : await readRecallCandidate(userId, ref.id);
+        if (!row || (!row.evidenceRefs.length && Array.isArray(row.sourceSessionIds) && row.sourceSessionIds.length)) { unavailable = true; break; }
+        inherited.set(key, { refs: normalizeCognitionSourceRefs([...row.evidenceRefs, ...(Array.isArray(row.sourceRefs) ? row.sourceRefs : [])]),
+          evidence: await readReviewEvidence(userId, ref.kind === 'asset' ? { assetId: ref.id } : { candidateId: ref.id }) });
+      }
+      const source = inherited.get(key)!; refs.push(...source.refs); evidence.push(...source.evidence);
+    }
+    if (unavailable || evidence.some(item => item.state === 'unavailable' || item.state === 'read_failed')) continue;
+    unit.sourceRefs = normalizeCognitionSourceRefs(refs);
+    unit.evidence = [...new Map(evidence.map(item => [cognitionSourceRefKey(item.ref), item])).values()];
+    prepared.push(unit);
+  }
+  const versions = await readCognitionSourceBaselines(userId, prepared.flatMap(unit => unit.sourceRefs!));
+  return prepared.filter(unit => {
+    if (unit.sourceRefs!.some(ref => !versions.has(cognitionSourceRefKey(ref)))) return false;
+    unit.sourceVersions = unit.sourceRefs!.map(ref => versions.get(cognitionSourceRefKey(ref))!);
+    unit.sourceControls = unit.sourceRefs!.map(ref => cognitionSourceControlSnapshot(userId, ref));
+    return true;
+  }).sort((a, b) => a.key.localeCompare(b.key));
+}
+function unitIdentity(unit: StockOrganizationUnit): unknown {
+  return { key: unit.key, asset: unit.asset ? assetVersionSnapshot(unit.asset) : undefined,
+    headVersion: unit.headVersion, activeVersion: unit.activeVersion,
+    records: unit.records, evidence: unit.evidence, sourceControls: unit.sourceControls, sourceVersions: unit.sourceVersions, sourceRefs: unit.sourceRefs, policyVersion: POLICY_VERSION,
+    contract: digest([prompts.load('recall_candidate_contract'), prompts.load('recall_stock_organization'), prompts.load('recall_stock_grounding'), ontologyFormationGrammar]) };
+}
+export async function assertStockOrganizationBaseline(userId: string, unit: StockOrganizationUnit): Promise<void> {
+  const current = (await inventoryStockOrganization(userId)).find(row => row.key === unit.key);
+  if (!current || !isDeepStrictEqual(unitIdentity(current), unitIdentity(unit)))
+    throw Object.assign(new Error('stock organization baseline or source changed; scan again'), { code: 'stock_organization_baseline_changed' });
+}
+function sourceText(unit: StockOrganizationUnit): string {
+  const asset = unit.asset;
+  return JSON.stringify({ ...(asset ? { cognition: { id: asset.id, version: unit.activeVersion,
+    title: asset.title, statement: asset.statement, value: asset.value, applicableWhen: asset.applicableWhen,
+    forbiddenWhen: asset.forbiddenWhen, scope: asset.scope, scopePolicy: asset.scopePolicy, ontologyRefs: asset.ontologyRefs } } : {}),
+    ontology: unit.records, editableOntologyIds: unit.editableIds, evidence: unit.evidence,
+    originalSourceUnrecorded: !unit.sourceRefs?.length });
+}
+function prepare(userId: string, job: StockOrganizationJob, draft: StockDraft): SaveRecallCandidateInput {
+  const unit = job.unit, asset = unit.asset;
+  if (draft.outcome !== 'proposal' || (asset && !draft.content) || (!asset && draft.content)) throw new Error('invalid stock result target');
+  if (asset && (['value', 'applicableWhen', 'forbiddenWhen'] as const).some(field =>
+    asset[field] !== undefined && draft.content![field] === undefined)) throw new Error('organization dropped a recorded field');
+  if (draft.content?.value === draft.content?.statement && draft.content?.value !== undefined)
+    throw new Error('organization purpose must not duplicate the body');
+  const refs = normalizeCognitionSourceRefsForWrite(unit.sourceRefs || asset?.evidenceRefs || []);
+  const body = draft.content?.statement || draft.reason;
+  let raw = draft.ontologyChanges as Record<string, unknown> | undefined;
+  const actions = raw?.actions;
+  if (raw && (!Array.isArray(actions) || actions.some((action: any) => {
+    const record = unit.records.find(row => row.id === action?.recordId);
+    if (!record || !unit.editableIds.includes(record.id)) return true;
+    if (action.intent === 'correct') return record.kind !== 'assertion' || record.object.kind !== 'literal'
+      || record.object.valueType !== 'text' || action.object?.kind !== 'literal' || action.object.valueType !== 'text'
+      || Object.keys(action).some(key => !['intent', 'recordId', 'object', 'expectedVersion', 'sourceLabel'].includes(key));
+    if (action.intent !== 'update' || !action.patch || typeof action.patch !== 'object') return true;
+    const allowed = record.kind === 'definition' ? ['name', 'description'] : record.kind === 'entity' ? ['description']
+      : record.kind === 'rule' ? ['name', 'requirement', 'requirementSource', 'condition', 'exception'] : [];
+    return Object.keys(action.patch).some(key => !allowed.includes(key));
+  }))) throw new Error('organization cannot change identities, permissions or lifecycle');
+  // The host owns links and evidence labels; model output cannot expand them.
+  if (raw) raw = { ...raw, refs: asset?.ontologyRefs || [], evidence: ['stored-version'] };
+  const shared = (asset?.ontologyRefs || []).filter(ref => ref.sharedBody);
+  if (shared.length && draft.content?.statement !== asset?.statement) {
+    const merged = [...(Array.isArray(actions) ? actions : [])] as any[];
+    for (const ref of shared) {
+      const index = merged.findIndex(action => action.recordId === ref.recordId);
+      const action = { intent: 'update', recordId: ref.recordId, patch: { ...(index >= 0 ? merged[index].patch : {}), requirementSource: 'cognition_body' } };
+      delete action.patch.requirement;
+      if (index >= 0) merged[index] = action; else merged.push(action);
+    }
+    raw = { reason: draft.reason, ...raw, actions: merged, refs: asset!.ontologyRefs, evidence: ['stored-version'] };
+  }
+  if (raw && Array.isArray(raw.actions)) raw.actions = raw.actions.map((action: any) => {
+    const record = unit.records.find(row => row.id === action.recordId)!;
+    if (action.expectedVersion !== undefined && action.expectedVersion !== record.version) throw new Error('stock ontology version mismatch');
+    return { ...action, expectedVersion: record.version, sourceLabel: draft.reason.slice(0, 200) };
+  });
+  const doc = readOntologyDocument(userId);
+  const plan = parseOntologyFormationProposal(doc, job.candidateId, raw, body, new Date().toISOString(), asset ? 'cognition' : 'ontology');
+  if (plan?.blockedReasons.length || (!asset && !plan?.actions.length)) throw new Error('stock ontology proposal is not reviewable');
+  if (asset && !plan?.actions.length && fields.every(field => isDeepStrictEqual(draft.content![field], asset[field])))
+    throw new Error('stock proposal has no change');
+  const checkedAt = new Date().toISOString();
+  return { proposalTarget: asset ? plan?.actions.length ? 'joint' : 'cognition' : 'ontology',
+    captureKey: job.id, judgment: body, summary: draft.content?.title || ontologyTitle(unit),
+    ...(draft.content?.value !== undefined ? { value: draft.content.value } : {}),
+    ...(draft.content?.applicableWhen !== undefined ? { applicableWhen: draft.content.applicableWhen } : {}),
+    ...(draft.content?.forbiddenWhen !== undefined ? { forbiddenWhen: draft.content.forbiddenWhen } : {}),
+    evidenceSummary: draft.reason, suggestedType: asset?.type || 'cognition', suggestedScope: asset?.scope || 'general',
+    ...(asset?.scopePolicy ? { scopePolicy: asset.scopePolicy } : {}), ...(asset?.spaceId ? { spaceId: asset.spaceId } : {}),
+    ...(isContentCategory(asset?.contentCategory) ? { contentCategory: asset.contentCategory } : {}),
+    suggestedAction: asset ? 'update' : 'create', risk: 'low', sourceRefs: refs, evidenceRefs: refs,
+    ...(asset ? { targetAssetId: asset.id, targetVersionUsed: unit.activeVersion } : {}),
+    ...(plan ? { ontologyFormation: plan } : {}),
+    stockOrganizationProvenance: { kind: 'stock_organization', schemaVersion: 1, ownerId: userId,
+      jobId: job.id, unitKey: unit.key, policyVersion: POLICY_VERSION, checkedAt,
+      ...(asset ? { assetId: asset.id, headVersion: unit.headVersion, activeVersion: unit.activeVersion } : {}),
+      originalSourceUnrecorded: !refs.length } };
+}
+function ontologyTitle(unit: StockOrganizationUnit): string {
+  const record = unit.records.find(row => row.id === unit.editableIds[0]);
+  return record && 'name' in record ? record.name : '本体事实整理';
+}
+export async function runStockOrganization(userId: string, settings: RecallCaptureSettingsRecord,
+  signal: AbortSignal, report: (progress: StockOrganizationProgress) => Promise<void>, canRun: () => Promise<boolean> = async () => true): Promise<StockOrganizationProgress> {
+  const progress: StockOrganizationProgress = { phase: 'inventory', total: 0, checked: 0, proposed: 0, saved: 0,
+    remaining: 0, noChange: 0, insufficient: 0, failed: 0, candidateIds: [] };
+  await report({ ...progress });
+  const units = await inventoryStockOrganization(userId);
+  const window = captureBudgetWindowKey(new Date(), settings.nightlyStart);
+  const jobs: StockOrganizationJob[] = [];
+  for (const unit of units) {
+    const fingerprint = digest(unitIdentity(unit)), id = `stock-${digest([unit.key, fingerprint])}`;
+    const existing = await readRecallJsonRecord(userId, 'stock-organization', id) as StockOrganizationJob | null;
+    let job: StockOrganizationJob = existing || { schemaVersion: 1, ownerId: userId, id, unit, fingerprint, state: 'queued',
+      candidateId: candidateIdForCaptureKey(id), updatedAt: new Date().toISOString() };
+    if (job.state === 'proposed') {
+      const candidate = await readRecallCandidate(userId, job.candidateId);
+      progress.checked++; progress.proposed++; progress.candidateIds.push(candidate.id);
+      if (candidate.status === 'confirmed' || candidate.status === 'integrated') progress.saved++;
+      continue;
+    }
+    if ((job.state === 'no_change' || job.state === 'insufficient') && job.checkedAt && Date.now() - Date.parse(job.checkedAt) < RECHECK_MS) {
+      progress.checked++; progress[job.state === 'no_change' ? 'noChange' : 'insufficient']++; continue;
+    }
+    if (job.state === 'failed' && job.lastWindow === window) { progress.failed++; continue; }
+    if (job.state === 'no_change' || job.state === 'insufficient') job = { ...job, state: 'queued', draft: undefined };
+    jobs.push(job);
+  }
+  progress.total = units.length; progress.remaining = jobs.length + progress.failed;
+  const shouldContinue = async () => !signal.aborted && await canRun() && (await readRecallCaptureSettings(userId)).enabled
+    && (await readRecallCaptureSettings(userId)).stockOrganizationEnabled === true;
+  for (let job of jobs) {
+    if (!await shouldContinue()) { progress.phase = 'stopped'; break; }
+    const persist = async (patch: Partial<StockOrganizationJob>) => {
+      job = { ...job, ...patch, updatedAt: new Date().toISOString() };
+      await updateRecallJsonRecord(userId, 'stock-organization', job.id, () => job);
+    };
+    const call = async (stage: 'extraction' | 'grounding', systemPrompt: string, message: string) => {
+      const { result } = await runRecallCaptureModel(userId, { sessionId: `${job.id}-${stage}`, jobContext: { jobId: job.id },
+        systemPrompt, message, modelCandidates: await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates), signal, shouldContinue, responseFormat: 'json_object',
+        maxOutputTokens: 8192, budget: { jobId: job.id, stage, source: 'stock_organization' } });
+      if (signal.aborted || result.meta.aborted) throw aborted();
+      if (result.meta.error) throw new Error('stock model unavailable');
+      return result.text;
+    };
+    try {
+      await assertStockOrganizationBaseline(userId, job.unit);
+      const source = sourceText(job.unit);
+      assertNotForbiddenToPersist([source]);
+      if (source.length > 128_000) { await persist({ state: 'insufficient', reason: 'context_too_large', checkedAt: new Date().toISOString() });
+        progress.insufficient++; progress.checked++; progress.remaining--; continue; }
+      progress.unitKey = job.unit.key;
+      if (!job.draft && !job.prepared) {
+        progress.phase = 'organizing'; await report({ ...progress }); await persist({ state: 'queued', lastWindow: window });
+        const draft = draftSchema.parse(parseCaptureAssessmentJson(await call('extraction',
+          `${prompts.load('recall_candidate_contract')}\n${ontologyFormationGrammar}\n${prompts.load('recall_stock_organization')}`, source)));
+        if (draft.outcome !== 'proposal') {
+          await persist({ state: draft.outcome, reason: draft.reason, checkedAt: new Date().toISOString() });
+          progress[draft.outcome === 'no_change' ? 'noChange' : 'insufficient']++; progress.checked++; progress.remaining--; await report({ ...progress }); continue;
+        }
+        assertNotForbiddenToPersist([JSON.stringify(draft)]);
+        await persist({ draft, state: 'checking' });
+      }
+      if (!job.prepared) {
+        const proposed = prepare(userId, job, job.draft!);
+        progress.phase = 'checking'; await report({ ...progress });
+        const assessment = parseCaptureGroundingAssessment(await call('grounding', prompts.load('recall_stock_grounding'),
+          JSON.stringify({ sources: [{ label: 'stored-version', text: source }], proposed })), [{ label: 'stored-version', text: source }]);
+        if (![assessment.supported, assessment.noUnsupportedClaims, assessment.scopePreserved, assessment.finalDecisionPreserved, assessment.priorContentPreserved].every(Boolean)) {
+          await persist({ state: 'insufficient', reason: 'meaning_not_preserved', checkedAt: new Date().toISOString(), draft: undefined });
+          progress.insufficient++; progress.checked++; progress.remaining--; await report({ ...progress }); continue;
+        }
+        await persist({ state: 'prepared', prepared: proposed, checkedAt: new Date().toISOString() });
+      }
+      if (!await shouldContinue()) throw aborted();
+      await withStockOrganizationWrite(userId, job.prepared!, () => saveRecallCandidate(userId, job.prepared!));
+      await persist({ state: 'proposed' }); progress.checked++; progress.proposed++; progress.candidateIds.push(job.candidateId); progress.remaining--;
+      await report({ ...progress });
+    } catch (error) {
+      const e = error as { code?: string; reason?: string };
+      if (e.code === 'ABORT_ERR' || signal.aborted) { progress.phase = e.reason === 'capture_budget_exhausted' ? 'budget_held' : 'stopped'; break; }
+      await persist({ state: 'failed', reason: e.code || 'organization_failed', lastWindow: window });
+      progress.failed++;
+    }
+  }
+  if (progress.phase !== 'stopped' && progress.phase !== 'budget_held') progress.phase = progress.failed ? 'failed' : 'complete';
+  delete progress.unitKey; await report({ ...progress }); return progress;
+}
+
+export async function readStockOrganizationSavedCount(userId: string, progress: StockOrganizationProgress): Promise<number> {
+  let saved = 0;
+  for (const id of progress.candidateIds || []) {
+    const candidate = await readRecallCandidate(userId, id);
+    if (candidate.status === 'confirmed' || candidate.status === 'integrated') saved++;
+  }
+  return saved;
+}
+
+/** Existing explicit recheck action, with the same stock quota and frozen source. */
+export async function recheckStockOrganization(userId: string, candidate: RecallCandidateRecord): Promise<RecallCandidateRecord> {
+  const { verifyStockOrganizationCandidate } = await import('./stock-organization-provenance');
+  await verifyStockOrganizationCandidate(userId, candidate);
+  const job = await readRecallJsonRecord(userId, 'stock-organization', candidate.stockOrganizationProvenance!.jobId) as StockOrganizationJob;
+  if (!job?.draft || !candidate.ontologyFormation || ['confirmed', 'integrated', 'rejected', 'ignored', 'expired'].includes(candidate.status))
+    throw new Error('stock organization recheck unavailable');
+  const draft: StockDraft = { ...job.draft, ...(job.unit.asset ? { content: { title: candidate.summary, statement: candidate.judgment,
+    ...(candidate.value ? { value: candidate.value } : {}),
+    ...(candidate.applicableWhen !== undefined ? { applicableWhen: candidate.applicableWhen } : {}),
+    ...(candidate.forbiddenWhen !== undefined ? { forbiddenWhen: candidate.forbiddenWhen } : {}) } } : {}) };
+  const prepared = prepare(userId, job, draft);
+  const settings = await readRecallCaptureSettings(userId);
+  const source = sourceText(job.unit);
+  assertNotForbiddenToPersist([source, JSON.stringify(prepared)]);
+  const { result } = await runRecallCaptureModel(userId, { sessionId: `${job.id}-recheck`, jobContext: { jobId: job.id },
+    modelCandidates: await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates), systemPrompt: prompts.load('recall_stock_grounding'),
+    message: JSON.stringify({ sources: [{ label: 'stored-version', text: source }], proposed: prepared }),
+    responseFormat: 'json_object', maxOutputTokens: 8192, budget: { jobId: job.id, stage: 'grounding', source: 'stock_organization' } });
+  if (result.meta.aborted) throw aborted();
+  if (result.meta.error) throw new Error('stock recheck model unavailable');
+  const check = parseCaptureGroundingAssessment(result.text, [{ label: 'stored-version', text: source }]);
+  if (![check.supported, check.noUnsupportedClaims, check.scopePreserved, check.finalDecisionPreserved, check.priorContentPreserved].every(Boolean))
+    throw new Error('stock recheck cannot preserve the recorded meaning');
+  await assertStockOrganizationBaseline(userId, job.unit);
+  return (await import('./candidate-service')).replaceRecallCandidateOntologyFormation(userId, candidate.id, prepared.ontologyFormation!, candidate);
+}

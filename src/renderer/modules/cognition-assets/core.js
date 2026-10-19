@@ -698,7 +698,7 @@
     'ability-asset-versions': ['assets', 'candidates'],
     'ability-asset-audit': ['assets', 'timeline'],
     'source-controls': ['assets', 'candidates', 'sources', 'timeline'],
-    'candidates': ['candidates'],
+    'candidates': ['candidates', 'captureStats'],
     // 旧停驻页退役：po 候选与 Recall 候选同住「待我处理」收件箱，
     // 广播改刷 candidates 区块（两个列表一并重拉），旧页面刷新入口已删除。
     'ontology-candidates': ['candidates'],
@@ -1767,6 +1767,10 @@
         // 版本冲突：这条资产在确认前被改过——**这次没有
         // 生效**（不是部分生效、更不是静默覆盖）。把结构化冲突摆到页面上，按
         // 当前在用版重新展示差异并等用户显式重新确认；不自动重试。
+        if (error?.code === 'stock_organization_baseline_changed') {
+          await alertUser(T('cognition.stock_baseline_changed', '内容、在用版本、来源或关联本体发生变化。本次没有保存，请重新扫描生成建议。'));
+          return;
+        }
         if (error && error.versionConflict) {
           await openCandidateVersionConflict(candidate, error.versionConflict);
           return;
@@ -2442,6 +2446,7 @@
       toast(T('common.saved', '已保存'));
       await NS.reload();
     },
+    async stopNightlyScan() { await api.call('recall.captures.sweep.stop', {}); await NS.reload(); },
     async runNightlyScanNow() {
       await api.call('recall.captures.sweep.run', {});
     },

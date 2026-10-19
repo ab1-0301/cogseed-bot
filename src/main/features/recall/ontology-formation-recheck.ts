@@ -17,6 +17,7 @@ function recheckError(code: string, message: string): Error & { code: string } {
 
 export async function recheckOntologyFormation(userId: string, candidateId: string): Promise<RecallCandidateRecord> {
   const candidate = await readRecallCandidate(userId, candidateId);
+  if (candidate.stockOrganizationProvenance) return (await import('./stock-organization')).recheckStockOrganization(userId, candidate);
   if (!candidate.ontologyFormation) throw recheckError('ontology_recheck_not_available', 'candidate has no ontology dependency preview');
   const proof = await verifyCaptureProvenanceForPromotion(userId, candidate);
   const groups = new Map<CognitionSourceType, string[]>();

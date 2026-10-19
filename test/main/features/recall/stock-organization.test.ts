@@ -1,0 +1,287 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
+const model = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/main/features/recall/capture-model-routing', () => ({ runRecallCaptureModel: model }));
+const user = 'stock-test-user';
+let root: string, previous: string | undefined;
+const oldBody = '提交报告前，必须核对 3 项来源；不得省略失败结果。仅当来源可读时使用；例外：离线草稿。目标：{{目标}}。';
+const newBody = '提交报告前，必须核对 3 项来源。不得省略失败结果。\n仅当来源可读时使用；例外：离线草稿。\n目标：{{目标}}。';
+const purpose = '编写报告时核对来源和失败结果，检查目标字段是否填写。';
+beforeEach(async () => {
+  vi.resetModules(); model.mockReset();
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'stock-organization-'));
+  previous = process.env.COGSEED_WORKSPACE_ROOT; process.env.COGSEED_WORKSPACE_ROOT = root;
+  const bridge = await import('../../../../src/main/features/cognition_bridge');
+  await bridge.replaceCognitionSources(user, { mode: 'unified', revision: 1,
+    records: { 'ability-assets': {}, candidates: {} }, po: { groups: [], trash: [] }, pendingProjection: false, migratedAt: new Date().toISOString() });
+});
+afterEach(async () => {
+  await drainMainRuntimeForTest(user);
+  if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+async function seed(patch: Record<string, unknown> = {}) {
+  const assets = await import('../../../../src/main/features/recall/asset-service');
+  const now = new Date().toISOString();
+  const record = { schemaVersion: 1, ownerId: user, id: 'stock-asset', candidateId: 'seed-candidate',
+    reviewDecisionId: 'rd_stockseed123', type: 'rule', title: '报告核对要求', statement: oldBody, origin: 'manual',
+    evidenceRefs: [], scope: 'general', status: 'active', lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud',
+    version: '1', createdAt: now, updatedAt: now, ...patch } as any;
+  // A pre-existing record, not a request to bypass the current creation gate.
+  await (await import('../../../../src/main/features/recall/store')).writeRecallJsonRecord(user, 'ability-assets', record.id, record);
+  await assets.initializeAbilityAsset(user, record, { actor: 'user', reason: 'Synthetic legacy fixture' });
+  return record;
+}
+function responses(proposal: unknown = { outcome: 'proposal', reason: '将报告核对条件按段落整理，保留数值、否定、例外和模板字段。',
+  content: { title: '报告核对要求', statement: newBody } }, supported = true) {
+  model.mockImplementation(async (_user, input) => {
+    if (input.budget.stage === 'extraction') return { result: { text: JSON.stringify(proposal), meta: {} } };
+    const sources = JSON.parse(input.message).sources;
+    return { result: { text: JSON.stringify({ supported, noUnsupportedClaims: supported, scopePreserved: true,
+      finalDecisionPreserved: true, priorContentPreserved: true, evidence: [{ label: 'stored-version', quote: sources[0].text.slice(0, 60) }] }), meta: {} } };
+  });
+}
+async function run(controller = new AbortController()) {
+  const settings = await import('../../../../src/main/features/recall/capture-settings');
+  await settings.updateRecallCaptureSettings(user, { stockOrganizationEnabled: true });
+  const stock = await import('../../../../src/main/features/recall/stock-organization');
+  return stock.runStockOrganization(user, await settings.readRecallCaptureSettings(user), controller.signal, async () => {});
+}
+async function candidate() {
+  const candidates = await import('../../../../src/main/features/recall/candidate-service');
+  return (await candidates.listRecallCandidates(user))[0];
+}
+describe('stored cognition organization', () => {
+  it('forms without a conversation, preserves absent purpose, confirms exact text and replays no new version', async () => {
+    await seed({ origin: undefined }); responses();
+    const result = await run(); expect(result).toMatchObject({ checked: 1, proposed: 1, remaining: 0 });
+    const row = await candidate(); expect(row.origin).toBe('stock_organization'); expect(row.value).toBeUndefined();
+    expect(row.stockOrganizationProvenance).toMatchObject({ originalSourceUnrecorded: true, activeVersion: '1' });
+    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    const caps = (await import('../../../../src/main/features/recall/candidate-capabilities')).getRecallCandidateCapabilities(row);
+    expect(caps.canPromote).toBe(true);
+    const saved = await candidates.promoteRecallCandidate(user, row.id, { actor: 'user' });
+    expect(saved.asset).toMatchObject({ statement: newBody, version: '2', evidenceRefs: [] });
+    expect(saved.asset.value).toBeUndefined();
+    expect((await candidates.promoteRecallCandidate(user, row.id, { actor: 'user' })).asset.version).toBe('2');
+    expect(model).toHaveBeenCalledTimes(2);
+    const snapshot = await (await import('../../../../src/main/features/recall/asset-service')).readAbilityAssetVersionSnapshot(user, 'stock-asset', '2');
+    expect(snapshot?.statement).toBe(newBody);
+  });
+  it('stores supported purposes and boundaries with the reviewed version', async () => {
+    await seed({ value: purpose, applicableWhen: ['来源可读'], forbiddenWhen: ['离线草稿用于正式报告'] });
+    responses({ outcome: 'proposal', reason: '保留核对条件并整理段落。', content: { title: '报告核对要求', statement: newBody,
+      value: purpose, applicableWhen: ['来源可读'], forbiddenWhen: ['离线草稿用于正式报告'] } });
+    await run(); const row = await candidate();
+    const saved = await (await import('../../../../src/main/features/recall/candidate-service')).promoteRecallCandidate(user, row.id, { actor: 'user' });
+    expect(saved.asset).toMatchObject({ value: purpose, applicableWhen: ['来源可读'], forbiddenWhen: ['离线草稿用于正式报告'], statement: newBody });
+  });
+  it('records no-change and waits 30 days without treating age as expiry', async () => {
+    await seed(); responses({ outcome: 'no_change', reason: '内容包含所需条件与例外，无整理收益。' });
+    expect(await run()).toMatchObject({ noChange: 1, proposed: 0 });
+    await run(); expect(model).toHaveBeenCalledTimes(1); expect(await candidate()).toBeUndefined();
+    const paths = await import('../../../../src/main/features/recall/paths');
+    const dir = path.dirname(paths.recallJsonRecordPath(user, 'stock-organization', 'placeholder'));
+    const id = fs.readdirSync(dir).find(name => name.endsWith('.json'))!.slice(0, -5);
+    await (await import('../../../../src/main/features/recall/store')).updateRecallJsonRecord(user, 'stock-organization', id,
+      raw => ({ ...raw!, checkedAt: new Date(Date.now() - 31 * 86400_000).toISOString() }));
+    await run(); expect(model).toHaveBeenCalledTimes(2);
+    expect((await (await import('../../../../src/main/features/recall/asset-service')).readAbilityAsset(user, 'stock-asset')).status).toBe('active');
+  });
+  it('rejects unsupported additions and does not create a half-finished review task', async () => {
+    await seed(); responses(undefined, false);
+    expect(await run()).toMatchObject({ insufficient: 1, proposed: 0 }); expect(await candidate()).toBeUndefined();
+  });
+  it('deduplicates pending and rejected proposals without another model call', async () => {
+    await seed(); responses(); await run(); await run();
+    const row = await candidate();
+    await (await import('../../../../src/main/features/recall/candidate-service')).rejectRecallCandidate(user, row.id);
+    await run(); expect(model).toHaveBeenCalledTimes(2);
+  });
+  it('blocks stale head, active-version changes, and automatic confirmation', async () => {
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    await seed(); responses(); await run(); const row = await candidate();
+    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    await expect(candidates.promoteRecallCandidate(user, row.id, { actor: 'system' })).rejects.toThrow('individual review');
+    await assets.updateAbilityAsset(user, 'stock-asset', { value: purpose, actor: 'user', reason: 'Synthetic concurrent edit' });
+    await expect(candidates.promoteRecallCandidate(user, row.id, { actor: 'user' })).rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+    await expect(candidates.promoteRecallCandidate(user, row.id, { actor: 'user', confirmBaselineVersion: '2' })).rejects.toThrow('reviewed contract');
+    expect((await assets.readAbilityAsset(user, 'stock-asset')).version).toBe('2');
+  });
+  it('resumes the generated draft after interruption without generating it again', async () => {
+    await seed(); responses(); const normal = model.getMockImplementation()!;
+    model.mockImplementation(async (...args) => {
+      if ((args[1] as any).budget.stage === 'grounding') throw Object.assign(new Error('stop'), { code: 'ABORT_ERR' });
+      return normal(...args);
+    });
+    expect(await run()).toMatchObject({ phase: 'stopped', remaining: 1 });
+    responses(); expect(await run()).toMatchObject({ proposed: 1, remaining: 0 });
+    expect(model.mock.calls.map(call => call[1].budget.stage)).toEqual(['extraction', 'grounding', 'grounding']);
+  });
+  it('refuses a forged stock producer, preserving the conversation producer contract', async () => {
+    await seed(); responses(); await run(); const row = await candidate();
+    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    await expect(candidates.saveRecallCandidate(user, row as any)).rejects.toThrow('host preparation');
+    await expect(candidates.saveRecallCandidate(user, { judgment: newBody, suggestedType: 'rule', suggestedScope: 'general', sourceRefs: [] })).rejects.toThrow();
+  });
+  it('excludes paused and scope-restricted assets before any model call', async () => {
+    await seed(); const assets = await import('../../../../src/main/features/recall/asset-service');
+    await assets.pauseAbilityAsset(user, 'stock-asset', { actor: 'user', reason: 'Synthetic pause' });
+    expect(await run()).toMatchObject({ total: 0 }); expect(model).not.toHaveBeenCalled();
+  });
+});
+async function ontologyFixture() {
+  const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+  await ontology.commitOntologyCommand(user, { commandId: 'seed-ontology', expectedRevision: 0, actions: [
+    { intent: 'create', recordId: 'personal', sourceLabel: 'Synthetic module', record: { kind: 'module', name: '示例模块', description: '', scope: { kind: 'personal' } } },
+    { intent: 'create', recordId: 'report-rule', sourceLabel: 'Synthetic rule', record: { kind: 'rule', moduleId: 'personal', name: '报告核对要求',
+      requirement: oldBody, strength: 'required', condition: null, effect: { kind: 'note' }, exception: '离线草稿' } },
+  ] });
+  return ontology;
+}
+describe('stock ontology and joint persistence', () => {
+  it('uses an independent ontology suggestion and saves no second cognition', async () => {
+    const ontology = await ontologyFixture();
+    responses({ outcome: 'proposal', reason: '按条件与例外分段，保留规则强度。', ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
+      actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: newBody } }] } });
+    expect(await run()).toMatchObject({ proposed: 1 });
+    const row = await candidate(); expect(row.proposalTarget).toBe('ontology'); expect(row.value).toBeUndefined();
+    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    await candidates.confirmRecallOntologyCandidate(user, row.id);
+    expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ requirement: newBody, strength: 'required', exception: '离线草稿' });
+    expect(await (await import('../../../../src/main/features/recall/asset-service')).listAbilityAssets(user)).toHaveLength(0);
+    await candidates.confirmRecallOntologyCandidate(user, row.id);
+    expect(ontology.readOntologyDocument(user).records['report-rule'].version).toBe(2);
+  });
+  it('makes one joint proposal, rolls back a failed asset write, and retries without duplicate versions', async () => {
+    const ontology = await ontologyFixture();
+    const formation = await import('../../../../src/main/features/recall/ontology-formation');
+    const refs = [{ moduleId: 'personal', recordId: 'report-rule', versionPolicy: 'current', sharedBody: true }];
+    const binding = formation.parseOntologyFormationProposal(ontology.readOntologyDocument(user), 'seed-candidate',
+      { reason: 'Synthetic existing binding', evidence: ['synthetic'], actions: [], refs }, oldBody)!;
+    await formation.withOntologyFormationPromotion(user, binding, 'user', () => seed({ ontologyRefs: refs }));
+    responses(); expect(await run()).toMatchObject({ total: 1, proposed: 1 });
+    const row = await candidate(); expect(row.proposalTarget).toBe('joint');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    const failure = vi.spyOn(assets, 'updateAbilityAsset').mockRejectedValueOnce(new Error('Synthetic joint write failure'));
+    await expect(candidates.promoteRecallCandidate(user, row.id, { actor: 'user' })).rejects.toThrow('Synthetic');
+    expect((await assets.readAbilityAsset(user, 'stock-asset')).version).toBe('1');
+    expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ version: 1, requirement: oldBody });
+    failure.mockRestore();
+    await candidates.promoteRecallCandidate(user, row.id, { actor: 'user' });
+    expect((await assets.readAbilityAsset(user, 'stock-asset')).statement).toBe(newBody);
+    expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ version: 2, requirement: newBody });
+    await candidates.promoteRecallCandidate(user, row.id, { actor: 'user' });
+    expect((await assets.readAbilityAsset(user, 'stock-asset')).version).toBe('2');
+  });
+  it('blocks disabled sources and restricted saved content without treating them as source-less', async () => {
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    await seed({ scopePolicy: { projectIds: ['synthetic-project'] } }); responses();
+    expect(await run()).toMatchObject({ total: 0 }); expect(model).not.toHaveBeenCalled();
+    await assets.updateAbilityAsset(user, 'stock-asset', { scopePolicy: undefined, actor: 'user', reason: 'Synthetic boundary unchanged' });
+    // The existing restriction remains; omitting it must not grant a broader scope.
+    expect(await run()).toMatchObject({ total: 0 });
+  });
+});
+it('excludes a paused original source and blocks approval after source revocation', async () => {
+  const chats = await import('../../../../src/main/features/chats');
+  await chats.createConversation(user, { conversationId: 'synthetic-stock-source', kind: 'normal', title: '合成来源' });
+  const ref = (await import('../../../../src/main/features/recall/source-service')).normalizeCognitionSourceRef({ taxonomyVersion: 2, kind: 'conversation', subtype: 'session', id: 'synthetic-stock-source' });
+  await seed({ evidenceRefs: [ref] }); responses();
+  const sources = await import('../../../../src/main/features/recall/source-control');
+  await sources.pauseCognitionSource(user, ref);
+  expect(await run()).toMatchObject({ total: 0 }); expect(model).not.toHaveBeenCalled();
+  await sources.resumeCognitionSource(user, ref); await run(); const row = await candidate();
+  expect(row.stockOrganizationProvenance?.originalSourceUnrecorded).toBe(false);
+  await sources.pauseCognitionSource(user, ref);
+  await expect((await import('../../../../src/main/features/recall/candidate-service')).promoteRecallCandidate(user, row.id, { actor: 'user' })).rejects.toThrow('source');
+});
+it('detects an active version switch even when the head version has not changed', async () => {
+  await seed(); const assets = await import('../../../../src/main/features/recall/asset-service');
+  await assets.updateAbilityAsset(user, 'stock-asset', { statement: oldBody + '\n附件另行核对。', actor: 'user', reason: 'Synthetic head' });
+  responses(); await run(); const row = await candidate();
+  await assets.selectAbilityAssetVersion(user, 'stock-asset', '1', { actor: 'user', reason: 'Synthetic selection' });
+  expect((await assets.readAbilityAsset(user, 'stock-asset')).version).toBe('2');
+  await expect((await import('../../../../src/main/features/recall/candidate-service')).promoteRecallCandidate(user, row.id, { actor: 'user' }))
+    .rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+});
+it('detects changed and removed original sources without relying on a source-control tombstone', async () => {
+  const chats = await import('../../../../src/main/features/chats');
+  await chats.createConversation(user, { conversationId: 'synthetic-stock-source', kind: 'normal', title: '合成来源' });
+  const ref = (await import('../../../../src/main/features/recall/source-service')).normalizeCognitionSourceRef({ taxonomyVersion: 2, kind: 'conversation', subtype: 'session', id: 'synthetic-stock-source' });
+  await seed({ evidenceRefs: [ref] }); responses(); await run(); const row = await candidate();
+  await chats.updateConversation(user, ref.id, { title: '修改后的合成来源' });
+  await expect((await import('../../../../src/main/features/recall/candidate-service')).promoteRecallCandidate(user, row.id, { actor: 'user' }))
+    .rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+  await run(); expect(model).toHaveBeenCalledTimes(4);
+  await chats.deleteConversation(user, ref.id);
+  expect(await (await import('../../../../src/main/features/recall/stock-organization')).inventoryStockOrganization(user)).toEqual([]);
+});
+it('does not repeat a rejected ontology suggestion because an unrelated module changed', async () => {
+  const ontology = await ontologyFixture();
+  responses({ outcome: 'proposal', reason: '按条件与例外分段。', ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: newBody } }] } });
+  await run(); const row = await candidate();
+  await (await import('../../../../src/main/features/recall/candidate-service')).rejectRecallCandidate(user, row.id);
+  await ontology.commitOntologyCommand(user, { commandId: 'unrelated-module', expectedRevision: ontology.readOntologyDocument(user).revision,
+    actions: [{ intent: 'create', recordId: 'other-module', sourceLabel: 'Synthetic unrelated module', record: { kind: 'module', name: '其他模块', description: '', scope: { kind: 'personal' } } }] });
+  await run(); expect(model).toHaveBeenCalledTimes(2);
+});
+it('reports model failure without claiming the unit was checked or completed', async () => {
+  await seed(); model.mockRejectedValue(new Error('Synthetic model unavailable'));
+  expect(await run()).toMatchObject({ phase: 'failed', checked: 0, failed: 1, remaining: 1, proposed: 0 });
+  expect(await candidate()).toBeUndefined();
+});
+it('organizes a text fact through the existing correction history without changing validity', async () => {
+  const ontology = await ontologyFixture();
+  const create = (recordId: string, record: Record<string, unknown>) => ({ intent: 'create', recordId, record, sourceLabel: 'Synthetic fact' });
+  await ontology.commitOntologyCommand(user, { commandId: 'seed-facts', expectedRevision: 1, actions: [
+    create('type', { kind: 'definition', moduleId: 'personal', name: '项目', description: '', definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject' }),
+    create('entity', { kind: 'entity', moduleId: 'personal', typeId: 'type', name: '合成项目', description: '', aliases: [], identityStatus: 'confirmed' }),
+    create('attribute', { kind: 'definition', moduleId: 'personal', name: '核对说明', description: '', definitionKind: 'attribute', subjectTypes: ['type'], objectTypes: [], valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject' }),
+    create('fact', { kind: 'assertion', moduleId: 'personal', subjectId: 'entity', definitionId: 'attribute', object: { kind: 'literal', valueType: 'text', value: oldBody }, validity: { from: '2026-01-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' } }),
+  ] });
+  responses({ outcome: 'proposal', reason: '分段保留原文含义。', ontologyChanges: { reason: '分段整理', actions: [
+    { intent: 'correct', recordId: 'fact', object: { kind: 'literal', valueType: 'text', value: newBody } } ] } });
+  const normal = model.getMockImplementation()!;
+  model.mockImplementation(async (...args) => {
+    const input = args[1] as any;
+    if (input.budget.stage === 'extraction' && JSON.parse(input.message).editableOntologyIds[0] !== 'fact')
+      return { result: { text: JSON.stringify({ outcome: 'no_change', reason: '无需修改。' }), meta: {} } };
+    return normal(...args);
+  });
+  expect(await run()).toMatchObject({ proposed: 1 }); const row = await candidate();
+  await (await import('../../../../src/main/features/recall/candidate-service')).confirmRecallOntologyCandidate(user, row.id);
+  const records = Object.values(ontology.readOntologyDocument(user).records);
+  expect(records.find(record => record.kind === 'assertion' && record.status === 'active')).toMatchObject({
+    object: { value: newBody }, subjectId: 'entity', definitionId: 'attribute',
+    validity: { from: '2026-01-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' },
+  });
+});
+it('keeps a quota-held draft for grounding on the next allowed run', async () => {
+  await seed(); responses(); const normal = model.getMockImplementation()!;
+  model.mockImplementation(async (...args) => {
+    if ((args[1] as any).budget.stage === 'grounding') throw Object.assign(new Error('Host quota'), { code: 'ABORT_ERR', reason: 'capture_budget_exhausted' });
+    return normal(...args);
+  });
+  expect(await run()).toMatchObject({ phase: 'budget_held', checked: 0, remaining: 1 });
+  responses(); expect(await run()).toMatchObject({ proposed: 1, remaining: 0 });
+  expect(model.mock.calls.map(call => call[1].budget.stage)).toEqual(['extraction', 'grounding', 'grounding']);
+});
+it('rechecks an unchanged ontology unit against a new document revision without duplicating the proposal', async () => {
+  const ontology = await ontologyFixture();
+  responses({ outcome: 'proposal', reason: '按条件与例外分段。', ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: newBody } }] } });
+  await run(); const row = await candidate();
+  await ontology.commitOntologyCommand(user, { commandId: 'other-module', expectedRevision: ontology.readOntologyDocument(user).revision,
+    actions: [{ intent: 'create', recordId: 'other-module', sourceLabel: 'Synthetic module', record: { kind: 'module', name: '其他模块', description: '', scope: { kind: 'personal' } } }] });
+  const rechecked = await (await import('../../../../src/main/features/recall/ontology-formation-recheck')).recheckOntologyFormation(user, row.id);
+  expect(rechecked.ontologyFormation?.baselineRevision).toBe(2);
+  await (await import('../../../../src/main/features/recall/candidate-service')).confirmRecallOntologyCandidate(user, row.id);
+  expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ requirement: newBody, version: 2 });
+  expect(model.mock.calls.map(call => call[1].budget.stage)).toEqual(['extraction', 'grounding', 'grounding']);
+});

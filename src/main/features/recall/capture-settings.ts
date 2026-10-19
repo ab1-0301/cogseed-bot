@@ -22,6 +22,7 @@ export interface RecallCaptureSettingsRecord extends RecallJsonRecord {
   modelCandidates: RecallCaptureModelCandidate[];
   enabled: boolean;
   autoApproval: boolean;
+  stockOrganizationEnabled?: boolean;
   autoApprovalEnabledAt?: string;
   autoApprovalEpoch?: string;
   autoApprovalPolicyVersion?: 2;
@@ -38,6 +39,7 @@ export interface UpdateRecallCaptureSettingsInput {
   modelCandidates?: RecallCaptureModelCandidate[];
   enabled?: boolean;
   autoApproval?: boolean;
+  stockOrganizationEnabled?: boolean;
   executionPolicy?: StoredRecallCaptureExecutionPolicy;
   reviewPolicy?: RecallCaptureReviewPolicy;
   quietMinutes?: number;
@@ -49,6 +51,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   modelCandidates: [] as RecallCaptureModelCandidate[],
   enabled: true,
   autoApproval: false,
+  stockOrganizationEnabled: false,
   // One nightly pipeline; automatic confirmation requires a fresh explicit opt-in.
   executionPolicy: 'nightly' as const,
   reviewPolicy: 'manual' as const,
@@ -106,6 +109,7 @@ function asSettings(value: RecallJsonRecord): RecallCaptureSettingsRecord {
     value.id !== SETTINGS_ID
     || typeof value.enabled !== 'boolean'
     || (value.autoApproval !== undefined && typeof value.autoApproval !== 'boolean')
+    || (value.stockOrganizationEnabled !== undefined && typeof value.stockOrganizationEnabled !== 'boolean')
     || !isStoredExecutionPolicy(value.executionPolicy)
     || (value.reviewPolicy !== undefined && !isReviewPolicy(value.reviewPolicy))
     || (value.quietMinutes !== undefined && !isQuietMinutes(value.quietMinutes))
@@ -123,6 +127,7 @@ function asSettings(value: RecallJsonRecord): RecallCaptureSettingsRecord {
     // A previous manual choice was an explicit opt-out. Ordinary settings
     // edits preserve it; an explicit enable writes the new nightly record.
     enabled: value.executionPolicy === 'manual' ? false : value.enabled,
+    stockOrganizationEnabled: value.stockOrganizationEnabled === true,
     modelCandidates: value.modelCandidates === undefined ? [] : validateModelCandidates(value.modelCandidates),
     executionPolicy: canonicalExecutionPolicy(value.executionPolicy),
     // Legacy auto values without an explicit grant stay disabled.
@@ -160,7 +165,7 @@ export async function updateRecallCaptureSettings(
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('invalid recall capture settings');
   }
-  const allowed = new Set(['modelCandidates', 'enabled', 'autoApproval', 'executionPolicy', 'reviewPolicy', 'quietMinutes', 'nightlyStart', 'nightlyEnd']);
+  const allowed = new Set(['modelCandidates', 'enabled', 'autoApproval', 'stockOrganizationEnabled', 'executionPolicy', 'reviewPolicy', 'quietMinutes', 'nightlyStart', 'nightlyEnd']);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) throw new Error('invalid recall capture settings field');
   }
@@ -185,6 +190,7 @@ export async function updateRecallCaptureSettings(
   if (input.quietMinutes !== undefined && !isQuietMinutes(input.quietMinutes)) {
     throw new Error('invalid recall capture quiet minutes');
   }
+  if (input.stockOrganizationEnabled !== undefined && typeof input.stockOrganizationEnabled !== 'boolean') throw new Error('invalid stock organization setting');
   const modelCandidates = input.modelCandidates === undefined ? undefined : validateModelCandidates(input.modelCandidates);
   const nightlyStart = input.nightlyStart === undefined
     ? undefined : assertTime(input.nightlyStart, 'nightly start');
@@ -210,6 +216,7 @@ export async function updateRecallCaptureSettings(
         ...(input.executionPolicy === undefined ? {} : { executionPolicy: canonicalExecutionPolicy(input.executionPolicy) }),
         reviewPolicy: 'manual',
         autoApproval,
+        ...(input.stockOrganizationEnabled === undefined ? {} : { stockOrganizationEnabled: input.stockOrganizationEnabled }),
         autoApprovalPolicyVersion: autoApproval ? 2 : undefined,
         autoApprovalEpoch: autoApproval ? (newGrant ? randomUUID() : base.autoApprovalEpoch) : undefined,
         autoApprovalEnabledAt: autoApproval ? (newGrant ? new Date().toISOString() : base.autoApprovalEnabledAt) : undefined,

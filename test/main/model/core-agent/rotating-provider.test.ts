@@ -726,3 +726,21 @@ describe('rotating-provider › Creator 输出上限(maxOutputTokens)', () => {
     ]);
   });
 });
+
+describe('host dispatch budget', () => {
+  beforeEach(() => _clearAll());
+  it.each(['stream', 'complete'] as const)('meters %s retries and prevents the next request when the host stops it', async mode => {
+    let gates = 0, requests = 0;
+    const networkError = new TypeError('fetch failed');
+    const provider = createRotatingProvider({ providerId: 'test', networkRetryDelayMs: () => 0,
+      beforeDispatch: async () => { if (++gates > 2) throw Object.assign(new Error('Host quota reached'), { code: 'ABORT_ERR' }); },
+      candidates: [{ profileId: 'budgeted', providerId: 'test', modelId: 'test-model', build: async () => ({
+        id: 'budgeted', name: 'budgeted', validateAuth: async () => true,
+        complete: async () => { requests++; throw networkError; },
+        stream: async function* () { requests++; throw networkError; },
+      }) }],
+    });
+    await expect(mode === 'stream' ? collect(provider.stream(PARAMS)) : provider.complete(PARAMS)).rejects.toMatchObject({ code: 'ABORT_ERR' });
+    expect(requests).toBe(2); expect(gates).toBe(3);
+  });
+});

@@ -31,7 +31,7 @@
 
 
     'proof-rate',
-    'nightly-toggle', 'nightly-scan-now', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset',
+    'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'stock-organization-toggle', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset',
 
     // 经验目录管理：四个管理动作 + 迁移执行；preview/status
     // 是只读扫描，不进 pending 集（与 refresh 的口径不同：它们有各自的载入态）。
@@ -58,7 +58,7 @@
     };
     return {
       suggestedType: String(card.dataset.candType || ''),
-      suggestedScope: value('scope'),
+      suggestedScope: card.querySelector('[data-f="scope"]')?.dataset.savedScope ?? value('scope'),
       summary: value('summary'),
       judgment: value('judgment'),
       ...(card.querySelector('[data-f="contentCategory"]') ? { contentCategory: value('contentCategory') } : {}),
@@ -223,6 +223,13 @@
             }
             break;
           }
+          case 'stock-organization-toggle': {
+            const on = !S.captureSettings?.stockOrganizationEnabled;
+            if (on && !await NS.confirmUser(T('cognition.settings_stock_enable_confirm', '开启后，扫描会检查获准读取的已保存认知与本体，包括没有新对话的情况。整理和核对会消耗模型额度：每窗口总上限 200 次，其中存量整理上限 20 次。建议由你确认后保存。确认开启？'))) break;
+            await A.updateCaptureSettings({ stockOrganizationEnabled: on });
+            break;
+          }
+          case 'nightly-scan-stop': await A.stopNightlyScan(); break;
           case 'nightly-scan-now': {
             await A.runNightlyScanNow();
             break;

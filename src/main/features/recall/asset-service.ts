@@ -272,9 +272,8 @@ function asAsset(value: RecallJsonRecord): RecallAbilityAssetRecord {
   if (value.contentCategory !== undefined) readContentCategory(value.contentCategory);
   const evidenceRefs = normalizeCognitionSourceRefs(value.evidenceRefs);
   // 手动新建资产没有对话证据，origin='manual' 明确标识其空证据豁免。
-  if (!evidenceRefs.length && (value as { origin?: unknown }).origin !== 'manual') {
-    throw new Error('malformed recall ability asset evidence');
-  }
+  // Legacy saved content may have no recorded original source. Read it without
+  // manufacturing evidence; new creation still requires its existing provenance gate.
   const ontologyRefs = value.ontologyRefs === undefined ? undefined : normalizeAbilityAssetOntologyRefs(value.ontologyRefs);
   const relationContract = readAbilityAssetRelationContract(value, value.id);
   const scopePolicy = normalizeAbilityAssetScopePolicy(value.scopePolicy);
@@ -694,6 +693,7 @@ export async function createAbilityAsset(
     && input.lifecycleStatus !== 'system_precipitated_unverified') {
     throw new Error('invalid ability asset lifecycle status');
   }
+  if (!input.evidenceRefs.length && input.origin !== 'manual') throw new Error('new ability asset requires evidence');
   const validated = asAsset(input);
   if (validated.ownerId !== userId) throw new Error('ability asset owner mismatch');
   if (!safeId(validated.candidateId) || !/^rd_[A-Za-z0-9_-]{8,64}$/.test(validated.reviewDecisionId)) {

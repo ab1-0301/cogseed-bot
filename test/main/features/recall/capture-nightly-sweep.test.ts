@@ -49,7 +49,8 @@ beforeEach(() => {
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
   mocks.oauthExpired = null;
   mocks.isQuiescent.mockReturnValue(true);
-  mocks.scheduleBootBackground.mockImplementation(() => ({ cancel: vi.fn(), promise: new Promise(() => {}) }));
+  // Admission fixtures execute captures explicitly below; the fake scheduler has no active work.
+  mocks.scheduleBootBackground.mockImplementation(() => ({ cancel: vi.fn(), promise: Promise.resolve() }));
   mocks.listConversations.mockResolvedValue([conversation()]);
   mocks.getConversation.mockResolvedValue(conversation());
   mocks.getMessagesPage.mockResolvedValue({ history: [row('u1'), row('a1', 11, 'assistant')], nextCursor: null });

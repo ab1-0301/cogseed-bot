@@ -2557,6 +2557,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, ran: true };
   },
 
+  'recall.captures.sweep.stop': async (_input, ctx) => ({ ok: true, ...await recallCaptures.stopRecallCaptureSweep(ctx.userId) }),
+
   'recall.captures.settings.update': async (input = {}, ctx) => {
     const settings = await recallCaptureSettings.updateRecallCaptureSettings(ctx.userId, input);
     return { ok: true, settings };

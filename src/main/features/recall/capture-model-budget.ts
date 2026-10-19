@@ -6,9 +6,11 @@ import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import type { RecallJsonRecord } from './types';
 
 export type CaptureModelStage = 'summary' | 'value' | 'extraction' | 'grounding' | 'uncertainty' | 'automatic_support';
-export interface CaptureModelBudgetContext { jobId: string; stage: CaptureModelStage }
+export interface CaptureModelBudgetContext { jobId: string; stage: CaptureModelStage; source?: 'stock_organization' }
+export const STOCK_ORGANIZATION_CALL_LIMIT = 20;
 export const CAPTURE_NIGHT_LIMITS = Object.freeze({ calls: 200, stageCalls: 80, inputChars: 6_000_000, reportedTokens: 1_000_000 });
 interface BudgetRecord extends RecallJsonRecord {
+  stockCalls?: number;
   calls: number; inputChars: number; reportedTokens: number; unknownUsageCalls: number;
   stages: Partial<Record<CaptureModelStage, { calls: number; inputChars: number; reportedTokens: number }>>;
   updatedAt: string; billingStatus: 'unavailable';
@@ -25,6 +27,7 @@ function held(): never {
 }
 function assertCounters(current: BudgetRecord): void {
   if (![current.calls, current.inputChars, current.reportedTokens, current.unknownUsageCalls].every(value => Number.isSafeInteger(value) && value >= 0)
+    || (current.stockCalls !== undefined && (!Number.isSafeInteger(current.stockCalls) || current.stockCalls < 0 || current.stockCalls > current.calls))
     || !current.stages || typeof current.stages !== 'object' || Array.isArray(current.stages)
     || current.unknownUsageCalls > current.calls) throw new Error('capture model budget unreadable');
   const totals = { calls: 0, inputChars: 0, reportedTokens: 0 };
@@ -36,17 +39,16 @@ function assertCounters(current: BudgetRecord): void {
   if (Object.entries(totals).some(([key, count]) => current[key] !== count)) throw new Error('capture model budget inconsistent');
 }
 /** Reserve before dispatch. A crash keeps the reservation: never spend again
- * merely because a provider response or usage acknowledgment was lost. Existing
- * per-model retries remain bounded by the runner and are included in its usage
- * when available; dispatch counts are not advertised as provider attempt counts. */
+ * merely because a provider response or usage acknowledgment was lost. The optional dispatch callback meters provider retries and key rotation before
+ * each request; callers without that hook retain logical-call accounting. */
 export async function withCaptureModelBudget<T>(userId: string, context: CaptureModelBudgetContext,
-  inputChars: number, run: () => Promise<T>, usage: (result: T) => { totalTokens?: number } | undefined = () => undefined): Promise<T> {
+  inputChars: number, run: (beforeDispatch?: () => Promise<void>) => Promise<T>, usage: (result: T) => { totalTokens?: number } | undefined = () => undefined): Promise<T> {
   if (!Number.isSafeInteger(inputChars) || inputChars < 0) throw new Error('invalid capture input size');
   return fileEditLock(recallJsonRecordPath(userId, 'capture-model-budgets', 'dispatch')).runExclusive(async () => {
     const settings = await readRecallCaptureSettings(userId);
     const id = 'night-' + captureBudgetWindowKey(new Date(), settings.nightlyStart);
     const now = new Date().toISOString();
-    await updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
+    const reserve = () => updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
       const row = raw as BudgetRecord | undefined;
       const current = row || { schemaVersion: 1, ownerId: userId, id, calls: 0, inputChars: 0, reportedTokens: 0,
         unknownUsageCalls: 0, stages: {}, updatedAt: now, billingStatus: 'unavailable' } as BudgetRecord;
@@ -54,13 +56,19 @@ export async function withCaptureModelBudget<T>(userId: string, context: Capture
       assertCounters(current);
       const stage = current.stages[context.stage] || { calls: 0, inputChars: 0, reportedTokens: 0 };
       if (![stage.calls, stage.inputChars, stage.reportedTokens].every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error('capture stage budget unreadable');
+      if (context.source === 'stock_organization' && (current.stockCalls || 0) >= STOCK_ORGANIZATION_CALL_LIMIT) held();
       if (current.calls >= CAPTURE_NIGHT_LIMITS.calls || stage.calls >= CAPTURE_NIGHT_LIMITS.stageCalls
         || current.inputChars + inputChars > CAPTURE_NIGHT_LIMITS.inputChars || current.reportedTokens >= CAPTURE_NIGHT_LIMITS.reportedTokens) held();
-      return { ...current, calls: current.calls + 1, inputChars: current.inputChars + inputChars,
+      return { ...current, ...(context.source === 'stock_organization' ? { stockCalls: (current.stockCalls || 0) + 1 } : {}), calls: current.calls + 1, inputChars: current.inputChars + inputChars,
         unknownUsageCalls: current.unknownUsageCalls + 1, updatedAt: now,
         stages: { ...current.stages, [context.stage]: { ...stage, calls: stage.calls + 1, inputChars: stage.inputChars + inputChars } } };
     });
-    const result = await run();
+    await reserve();
+    let firstDispatch = true;
+    const result = await run(async () => {
+      if (firstDispatch) { firstDispatch = false; return; }
+      await reserve();
+    });
     const tokens = usage(result)?.totalTokens;
     if (Number.isSafeInteger(tokens) && Number(tokens) > 0) await updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
       const current = raw as BudgetRecord, stage = current.stages[context.stage]!;
@@ -78,5 +86,5 @@ export async function readCaptureModelBudget(userId: string) {
   if (record) assertCounters(record);
   return { windowKey, recorded: !!record, limits: CAPTURE_NIGHT_LIMITS, calls: record?.calls || 0, inputChars: record?.inputChars || 0,
     reportedTokens: record?.reportedTokens || 0, unknownUsageCalls: record?.unknownUsageCalls || 0,
-    billingStatus: 'unavailable', stages: record?.stages || {} };
+    billingStatus: 'unavailable', stock: { calls: record?.stockCalls || 0, limit: STOCK_ORGANIZATION_CALL_LIMIT }, stages: record?.stages || {} };
 }

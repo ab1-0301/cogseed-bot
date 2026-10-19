@@ -1,3 +1,4 @@
+import { normalizeStockOrganizationProvenance, verifyStockOrganizationCandidate, type StockOrganizationProvenance } from './stock-organization-provenance';
 import { formationComparisonSchema, type FormationComparison } from './formation-comparison';
 import { isDeepStrictEqual } from 'node:util';
 import { bindOntologyFormationPlan, normalizeOntologyFormationPlan, withOntologyFormationPromotion, withOntologyOnlyFormation, type OntologyFormationPlan } from './ontology-formation';
@@ -114,7 +115,7 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   status: RecallCandidateStatus;
   judgment: string;
   /** Why retaining this cognition will be useful in later work. */
-  value: string;
+  value?: string;
   /** Preserved only for legacy message captures that stored evidence prose in `value`. */
   evidenceSummary?: string;
   summary: string;
@@ -133,13 +134,14 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   learningProvenance?: KstarLearningProvenance;
   captureKey?: string;
   captureProvenance?: RecallCaptureProvenance;
+  stockOrganizationProvenance?: StockOrganizationProvenance;
   humanInstructionProvenance?: HumanInstructionProvenance;
   /** 统一来源标记：读取时由 learningProvenance/
    *  captureKey 前缀/教学信号引用惰性推导，不再靠调用方拿前缀猜——
    *  'kstar'（KStar 沉淀）/ 'teaching'（用户教学）/ 'capture'（复盘·整理·
    *  capture 等系统提取的统称）；'manual'（「记一条」手动新建：
    *  保存时显式落盘，读回校验与晋升豁免都靠它识别，不由前缀推导）。 */
-  origin?: 'kstar' | 'teaching' | 'capture' | 'manual' | 'human_instruction';
+  origin?: 'kstar' | 'teaching' | 'capture' | 'manual' | 'human_instruction' | 'stock_organization';
   /** 正文规范警示（读时派生、不落盘）：确认页展示，不拦截写入。 */
   statementIssues?: Array<'empty' | 'too_long' | 'session_debris' | 'local_path'>;
   promotedAssetId?: string;
@@ -301,6 +303,7 @@ export interface SaveRecallCandidateInput {
   learningProvenance?: KstarLearningProvenance;
   captureKey?: string;
   captureProvenance?: RecallCaptureProvenance;
+  stockOrganizationProvenance?: StockOrganizationProvenance;
   humanInstructionProvenance?: HumanInstructionProvenance;
   /** 「记一条」手动新建标记：手动候选没有对话
    *  来源，sourceRefs 只能为空——证据闸防的是自动提炼线编造来源，对用户
@@ -378,11 +381,12 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
   return withRecallCandidatePromotionLock(userId, async () => {
     let saved: RecallCandidateRecord | undefined;
     const preliminary = await readRecallCandidate(userId, candidateId);
+    if (preliminary.stockOrganizationProvenance && options.actor === 'system') throw new Error('stock organization requires manual confirmation');
     if (preliminary.proposalTarget !== 'ontology') throw new Error('candidate is not an ontology-only proposal');
     if (preliminary.status === 'integrated' && preliminary.ontologyHandoff) return { candidate: preliminary, ontologyHandoff: preliminary.ontologyHandoff };
     if (isTerminalCandidate(preliminary.status)) throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'candidate is terminal', preliminary.status);
     await verifyCandidateFormationForPromotion(userId, preliminary);
-    if (!preliminary.value.trim() || !preliminary.suggestedScope.trim() || !preliminary.summary.trim())
+    if ((!preliminary.stockOrganizationProvenance && !preliminary.value?.trim()) || !preliminary.suggestedScope.trim() || !preliminary.summary.trim())
       throw new Error('ontology proposal explanation, future use and scope are required');
     if (!preliminary.ontologyFormation) throw new Error('ontology plan is missing');
     await withOntologyOnlyFormation(userId, preliminary.ontologyFormation, () => updateRecallJsonRecord(userId, 'candidates', candidateId, async raw => {
@@ -925,7 +929,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     ? normalizeCognitionSourceRefs(value.evidenceRefs)
     : sourceRefs;
   if ((!sourceRefs.length || !evidenceRefs.length) && status !== 'observed' && status !== 'weak_observation'
-    && (value as { origin?: unknown }).origin !== 'manual') {
+    && (value as { origin?: unknown }).origin !== 'manual' && !normalizeStockOrganizationProvenance(value.stockOrganizationProvenance)) {
     throw new Error('malformed recall candidate evidence');
   }
   const learningSignal = normalizeLearningSignal(value.learningSignal);
@@ -934,7 +938,8 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const ontologyHandoff = normalizeOntologyHandoff(value.ontologyHandoff);
   const captureProvenance = normalizeCaptureProvenance(value.captureProvenance);
   const humanInstructionProvenance = normalizeHumanInstructionProvenance(value.humanInstructionProvenance);
-  if (captureProvenance && humanInstructionProvenance) throw new Error('ambiguous candidate formation origin');
+  const stockOrganizationProvenance = normalizeStockOrganizationProvenance(value.stockOrganizationProvenance);
+  if ([captureProvenance, humanInstructionProvenance, stockOrganizationProvenance].filter(Boolean).length > 1) throw new Error('ambiguous candidate formation origin');
   if ((status === 'integrated') !== (ontologyHandoff?.status === 'integrated')
     || (ontologyHandoff?.status === 'in_progress' && isTerminalCandidate(status))) {
     throw new Error('malformed recall candidate ontology handoff state');
@@ -957,9 +962,9 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     : legacyBubbleEvidence;
   const candidateSummary = boundedText(value.summary, 'candidate summary', 1_000)
     || fallbackCandidateTitle(String(value.judgment || ''));
-  const candidateValue = Object.prototype.hasOwnProperty.call(value, 'value')
+  const candidateValue = stockOrganizationProvenance && value.value === undefined ? undefined : Object.prototype.hasOwnProperty.call(value, 'value')
     ? (legacyBubbleEvidence ? '' : boundedText(value.value, 'candidate value', 4_000, false, true) || '')
-    : value.judgment;
+    : stockOrganizationProvenance ? undefined : value.judgment;
   return {
     ...value,
     contentFormatVersion: 1,
@@ -983,6 +988,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     ...(ontologyHandoff ? { ontologyHandoff } : {}),
     ...(captureProvenance ? { captureProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
+    ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
     ...(origin ? { origin } : {}),
     // 读时重新派生正文警示，不落盘、不拦截写入。
     // 显式覆盖旧 statementIssues，保证正文更改后陈旧警示能够清除。
@@ -998,7 +1004,8 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
 function deriveCandidateOrigin(
   value: RecallJsonRecord,
   hasLearningProvenance: boolean,
-): 'kstar' | 'teaching' | 'capture' | 'manual' | 'human_instruction' | undefined {
+): 'kstar' | 'teaching' | 'capture' | 'manual' | 'human_instruction' | 'stock_organization' | undefined {
+  if (value.stockOrganizationProvenance) return 'stock_organization';
   if (value.humanInstructionProvenance) return 'human_instruction';
   // 手动标记优先于一切前缀推导：「记一条」候选落盘即带 origin='manual'，
   // 读回时保住它（否则会被兜底推成 'capture'），豁免链全靠这个识别。
@@ -1021,9 +1028,8 @@ function asAsset(value: RecallJsonRecord): RecallAbilityAssetRecord {
     typeof value.scope !== 'string' || typeof value.version !== 'string'
   ) throw new Error('malformed recall ability asset');
   const evidenceRefs = normalizeCognitionSourceRefs(value.evidenceRefs);
-  if (!evidenceRefs.length && (value as { origin?: unknown }).origin !== 'manual') {
-    throw new Error('malformed recall ability asset evidence');
-  }
+  // Legacy saved content may have no recorded original source. Read it without
+  // manufacturing evidence; new creation still requires its existing provenance gate.
   const learningSignal = normalizeLearningSignal(value.learningSignal);
   const learningProvenance = normalizeLearningProvenance(value.learningProvenance);
   const causalRule = value.causalRule === undefined ? undefined : normalizeCausalRule(value.causalRule);
@@ -1273,14 +1279,15 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
   if (input.manual === true || input.learningSignal !== undefined || input.learningProvenance !== undefined) {
     throw new Error('retired candidate producer cannot create a nightly suggestion');
   }
-  if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
+  if (input.stockOrganizationProvenance) await verifyStockOrganizationCandidate(userId, input, { newWrite: true });
+  else if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
   else await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, normalizeCognitionSourceRefsForWrite(input.sourceRefs));
   // 机器生成的正文先经 candidate-statement-gate 规范化。
   // 模型调用必须在文件锁外，避免阻塞候选池写入。
   const gatedJudgment = await gateCandidateStatement(userId, {
     judgment: input.judgment,
     suggestedType: requireAssetType(input.suggestedType),
-    skip: input.rawStatement === true || input.proposalTarget === 'ontology',
+    skip: Boolean(input.stockOrganizationProvenance) || input.rawStatement === true || input.proposalTarget === 'ontology',
   });
   const gatedInput = gatedJudgment === input.judgment ? input : { ...input, judgment: gatedJudgment,
     ...(input.ontologyFormation ? { ontologyFormation: { ...input.ontologyFormation,
@@ -1309,7 +1316,9 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const suggestedType = requireAssetType(input.suggestedType);
   const humanInstructionProvenance = input.humanInstructionProvenance
     ? await verifyHumanInstructionCandidate(userId, input, { newWrite: true }) : undefined;
-  const captureProvenance = humanInstructionProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
+  const stockOrganizationProvenance = input.stockOrganizationProvenance
+    ? await verifyStockOrganizationCandidate(userId, input, { newWrite: true }) : undefined;
+  const captureProvenance = humanInstructionProvenance || stockOrganizationProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
   const hasExplicitValue = Object.prototype.hasOwnProperty.call(input, 'value');
   const hasExplicitAction = Object.prototype.hasOwnProperty.call(input, 'suggestedAction');
   const suggestedAction = requireCandidateAction(input.suggestedAction);
@@ -1332,7 +1341,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const captureKey = input.captureKey === undefined
     ? undefined
     : boundedText(input.captureKey, 'capture key', 160, true);
-  const persistedOrigin = humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
+  const persistedOrigin = stockOrganizationProvenance ? 'stock_organization' as const : humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
   if (captureKey && !safeId(captureKey)) throw new Error('invalid capture key');
   if (humanInstructionProvenance && (!captureKey || candidateIdForCaptureKey(captureKey) !== humanInstructionProvenance.candidateId)) throw new Error('human creation candidate identity mismatch');
   if (captureKey) {
@@ -1342,7 +1351,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const now = new Date().toISOString();
   // value 缺省取正文 judgment，不把标题 summary 拼入资产正文。
   // promote 会去掉与 judgment 重复的 value，调用方无需存两份正文。
-  const resolvedValue = hasExplicitValue ? (value || '') : judgment;
+  const resolvedValue = hasExplicitValue ? (value || '') : stockOrganizationProvenance ? undefined : judgment;
   const expiresAt = requireIsoTimestamp(input.expiresAt, 'candidate expiry', new Date(Date.parse(now) + DEFAULT_CANDIDATE_TTL_MS).toISOString());
   const taskRunId = input.taskRunId === undefined ? undefined : boundedText(input.taskRunId, 'task run id', 160, true);
   if (taskRunId && !safeId(taskRunId)) throw new Error('invalid task run id');
@@ -1367,11 +1376,12 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(scopePolicy ? { scopePolicy } : {}),
   };
   const reviewReady = input.forceWeakObservation !== true
-    && Boolean(resolvedValue)
-    && hasReviewableCandidateEvidence({ origin: input.manual === true ? 'manual' : undefined, sourceRefs, evidenceRefs })
+    && (Boolean(stockOrganizationProvenance) || Boolean(resolvedValue))
+    && hasReviewableCandidateEvidence({ origin: persistedOrigin, stockOrganizationProvenance, sourceRefs, evidenceRefs })
     && Boolean(suggestedScope) && (hasExplicitAction || !hasExplicitValue)
     && (!candidateActionNeedsTarget(suggestedAction) || Boolean(targetAssetId));
   const existing = (await listRecallCandidates(userId)).find((candidate) => {
+    if (stockOrganizationProvenance || candidate.stockOrganizationProvenance) return false;
     if (humanInstructionProvenance) return false; // Only its exact captureKey may resume a reviewed human creation.
     // Retired manual/teaching waits must not absorb a freshly completed nightly suggestion.
     if (captureProvenance && !isTerminalCandidate(candidate.status)
@@ -1456,6 +1466,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(captureKey ? { captureKey } : {}),
     ...(captureProvenance ? { captureProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
+    ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
     // 写入侧显式落 origin：新记录落盘即带统一
     // 来源标记，读时推导只服务旧记录；与推导规则同源（provenance > 前缀 >
     // 教学引用 > capture），两处规则由 deriveCandidateOrigin 单点维护。
@@ -1609,7 +1620,7 @@ export async function updateRecallCandidate(userId: string, candidateId: string,
   ]);
   const duplicates = await listRecallCandidates(userId);
   const hasExplicitValue = Object.prototype.hasOwnProperty.call(input, 'value');
-  const resolvedValue = hasExplicitValue ? (value || '') : (currentCandidate.value && currentCandidate.value !== currentCandidate.judgment ? currentCandidate.value : judgment);
+  const resolvedValue = hasExplicitValue ? (currentCandidate.stockOrganizationProvenance ? value || undefined : value || '') : currentCandidate.stockOrganizationProvenance ? currentCandidate.value : (currentCandidate.value && currentCandidate.value !== currentCandidate.judgment ? currentCandidate.value : judgment);
   const expiresAt = input.expiresAt === undefined
     ? currentCandidate.expiresAt
     : requireIsoTimestamp(input.expiresAt, 'candidate expiry');
@@ -1665,7 +1676,7 @@ export async function updateRecallCandidate(userId: string, candidateId: string,
     assertCandidateNotInOntologyHandoff(current);
     await assertCandidateHasNoAppliedHandoff(userId, current);
     // 字段齐全且编辑后的内容通过正式资产准入门槛，才允许迁到 pending_review。
-    const reviewReady = Boolean(resolvedValue) && hasReviewableCandidateEvidence({ origin: current.origin, sourceRefs, evidenceRefs })
+    const reviewReady = (Boolean(current.stockOrganizationProvenance) || Boolean(resolvedValue)) && hasReviewableCandidateEvidence({ origin: current.origin, stockOrganizationProvenance: current.stockOrganizationProvenance, sourceRefs, evidenceRefs })
       && Boolean(suggestedScope) && (!candidateActionNeedsTarget(suggestedAction) || Boolean(targetAssetId))
       && promotionEligible;
     const now = new Date().toISOString();
@@ -2370,6 +2381,10 @@ async function promoteRecallCandidateWithGrant(
     || options.decisionType || options.ontologyRefs || options.scopePolicy || options.causalRule || options.profileTarget
     || Object.keys(optionSemantics).length || Object.keys(relationContract).length))
     throw new Error('human creation confirmation cannot override its reviewed contract');
+  if (preflight.stockOrganizationProvenance && (options.actor !== 'user' || options.confirmBaselineVersion
+    || options.ontologyRefs || options.scopePolicy || options.causalRule || options.profileTarget
+    || Object.keys(optionSemantics).length || Object.keys(relationContract).length))
+    throw new Error('stock organization requires confirmation of its reviewed contract');
   if (preflight.proposalTarget === 'ontology') throw new Error('ontology-only proposal must be confirmed into ontology');
   if (isTerminalCandidate(preflight.status) && preflight.status !== 'confirmed') {
     throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'recall candidate is terminal', preflight.status);
@@ -2487,7 +2502,7 @@ async function promoteRecallCandidateWithGrant(
       preferredTitle: preflight.summary || '',
       statement: plannedCreateStatement,
       type: preflight.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
+        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
     })
     : undefined;
   let plannedUpdate: { statement: string; title: string } | undefined;
@@ -2499,7 +2514,7 @@ async function promoteRecallCandidateWithGrant(
         preferredTitle: preflight.summary || '',
         statement: plannedUpdateStatement,
         type: preflight.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
+        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
       }),
     };
   }
@@ -2608,7 +2623,7 @@ async function promoteRecallCandidateWithGrant(
     );
     // 手动候选（「记一条」）没有对话证据：空 evidenceRefs 是它的常态而非
     // 失败——确认动作本身就是用户输入，无需来源可用性背书。
-    if ((unavailableSources.length || !candidate.evidenceRefs.length) && candidate.origin !== 'manual') {
+    if ((unavailableSources.length || (!candidate.evidenceRefs.length && !candidate.stockOrganizationProvenance)) && candidate.origin !== 'manual') {
       return {
         ...candidate,
         status: 'failed',
@@ -2698,7 +2713,7 @@ async function promoteRecallCandidateWithGrant(
           preferredTitle: candidate.summary || '',
           statement: createStatement,
           type: candidate.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (candidate.origin === 'manual' || Boolean(candidate.userModifiedAt)),
+        reviewedTitle: options.actor !== 'system' && (candidate.origin === 'stock_organization' || candidate.origin === 'manual' || Boolean(candidate.userModifiedAt)),
         });
       stored = await createAbilityAsset(userId, {
         schemaVersion: 2,
@@ -2774,7 +2789,7 @@ async function promoteRecallCandidateWithGrant(
             preferredTitle: candidate.summary || '',
             statement: updateStatement,
             type: candidate.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (candidate.origin === 'manual' || Boolean(candidate.userModifiedAt)),
+        reviewedTitle: options.actor !== 'system' && (candidate.origin === 'stock_organization' || candidate.origin === 'manual' || Boolean(candidate.userModifiedAt)),
           });
         try {
           const commitUpdate = () => updateAbilityAsset(userId, target.id, {
@@ -2785,7 +2800,8 @@ async function promoteRecallCandidateWithGrant(
             scope: candidate.suggestedScope,
             // An update adds evidence to the chain; it must not erase the
             // evidence already supporting the target asset.
-            evidenceRefs: mergeSourceRefs(target.evidenceRefs, candidate.evidenceRefs),
+            ...(!candidate.stockOrganizationProvenance || target.evidenceRefs.length || candidate.evidenceRefs.length
+              ? { evidenceRefs: mergeSourceRefs(target.evidenceRefs, candidate.evidenceRefs) } : {}),
             ...(ontologyRefs?.length ? { ontologyRefs } : {}),
             ...relationContract,
             ...semantics,
@@ -2793,7 +2809,9 @@ async function promoteRecallCandidateWithGrant(
             // 版本重检：要核的版本（候选原锚，或用户显式
             // 重锚后的当前在用版）交给资产服务，在它的锁内与当前在用版比对
             // ——不在本文件写第二处比对。
-            ...(versionPlan.expectedVersion ? { expectedVersion: versionPlan.expectedVersion } : {}),
+            ...(candidate.stockOrganizationProvenance ? { expectedVersion: candidate.stockOrganizationProvenance.headVersion,
+              expectedActiveVersion: candidate.stockOrganizationProvenance.activeVersion, expectedStatus: 'active' as const }
+              : versionPlan.expectedVersion ? { expectedVersion: versionPlan.expectedVersion } : {}),
             ...(handoffActor === 'system' ? { expectedActiveVersion: candidate.targetVersionUsed, expectedStatus: 'active' as const } : {}),
             actor: handoffActor,
             reason: handoffReason,

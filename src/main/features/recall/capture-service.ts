@@ -1,3 +1,5 @@
+import { captureBudgetWindowKey } from './capture-model-budget';
+import { runStockOrganization, readStockOrganizationSavedCount, type StockOrganizationProgress } from './stock-organization';
 import { resolveRecallCaptureModelCandidates } from './capture-model-selection';
 import { queuedNightlyFeedback, feedbackObservation, admitNightlyFeedback, type NightlyFeedbackObservation } from './nightly-feedback';
 import { isContentCategory, type CognitionContentCategory } from './content-category';
@@ -2682,6 +2684,9 @@ let captureSchedulingEnabled = true;
 
 async function nightlyCaptureCanStart(userId: string, allowOutsideWindow = false): Promise<boolean> {
   const settings = await readRecallCaptureSettings(userId);
+  const run = sweepControls.get(userId);
+  if (run?.controller.signal.aborted) return false;
+  if (!run && (await readNightlySweepRecord(userId))?.heldWindow === captureBudgetWindowKey(new Date(), settings.nightlyStart)) return false;
   return settings.enabled && settings.executionPolicy === 'nightly'
     && (allowOutsideWindow || isWithinNightlyWindow(new Date(), settings.nightlyStart, settings.nightlyEnd));
 }
@@ -2694,16 +2699,28 @@ async function scheduleKnownRecallCapture(userId: string, capture: RecallCapture
   if (!captureSchedulingEnabled || !schedulable || !await nightlyCaptureCanStart(userId, manualAdmitted)) return;
   const key = captureTaskKey(userId, capture.id);
   // Recheck after the settings read so concurrent admissions share one task.
-  if (!captureSchedulingEnabled || scheduledCaptures.has(key)) return;
-  const task = scheduleBootBackground(`recall:capture:${capture.id}`, signal => (
-    runRecallCapture(userId, capture.id, signal).then(() => undefined)
-  ), 0, { resourceClass: 'model', preferIdle: !manualAdmitted });
-  scheduledCaptures.set(key, task);
-  void task.promise.finally(() => {
-    if (scheduledCaptures.get(key) === task) scheduledCaptures.delete(key);
+  if (!captureSchedulingEnabled || sweepControls.get(userId)?.controller.signal.aborted) return;
+  if (scheduledCaptures.has(key)) {
+    const existing = scheduledCaptures.get(key)!;
+    sweepControls.get(userId)?.tasks.add(existing); return;
+  }
+  let execution: Promise<void> | undefined;
+  const task = scheduleBootBackground(`recall:capture:${capture.id}`, signal => {
+    execution = runRecallCapture(userId, capture.id, signal).then(() => undefined);
+    return execution;
+  }, 0, { resourceClass: 'model', preferIdle: !manualAdmitted });
+  // The scheduler cancellation promise may settle before the model unwinds.
+  // Keep the scan running until both admission and actual execution settle.
+  const tracked = { cancel: () => task.cancel(), promise: task.promise.then(async () => { await execution; }) };
+  scheduledCaptures.set(key, tracked);
+  const owner = sweepControls.get(userId);
+  owner?.tasks.add(tracked);
+  void tracked.promise.finally(() => owner?.tasks.delete(tracked)).catch(() => {});
+  void tracked.promise.finally(() => {
+    if (scheduledCaptures.get(key) === tracked) scheduledCaptures.delete(key);
     // No immediate self-renewal: a task deferred at the window boundary remains
     // queued until a later nightly sweep, without a daytime rescheduling loop.
-  });
+  }).catch(() => {});
 }
 
 export function scheduleRecallCapture(userId: string, id: string): void {
@@ -2897,6 +2914,10 @@ export interface RecallNightlySweepRecord extends RecallJsonRecord {
   lastRunAt?: string;
   lastResult?: RecallNightlySweepResult;
   consecutiveErrors?: number;
+  heldWindow?: string;
+  phase?: StockOrganizationProgress['phase'] | 'conversations';
+  stock?: StockOrganizationProgress;
+  remainingTasks?: number;
 }
 
 export interface RecallNightlyPendingRange {
@@ -2977,6 +2998,7 @@ async function readNightlySweepRecord(userId: string): Promise<RecallNightlySwee
 
 export async function readRecallNightlySweep(userId: string): Promise<RecallNightlySweepRecord | undefined> {
   const record = await readNightlySweepRecord(userId);
+  if (record?.stock) record.stock = { ...record.stock, saved: await readStockOrganizationSavedCount(userId, record.stock) };
   if (!record || record.lastResult?.pipelineVersion === 2) return record;
   // Old scan counts used a different time range and admission policy. Preserve
   // their stored history, but never present them as results of the new pipeline.
@@ -3074,6 +3096,19 @@ function nightSweepRunId(ranForWindow: string): string {
   return `nightly-sweep-${ranForWindow.replace(/[^0-9A-Za-z-]/g, '')}`;
 }
 
+interface SweepControl { controller: AbortController; tasks: Set<ScheduledBootBackgroundTask>; window: string }
+const sweepControls = new Map<string, SweepControl>();
+export async function stopRecallCaptureSweep(userId: string): Promise<{ stopped: boolean }> {
+  const run = sweepControls.get(userId);
+  if (!run) return { stopped: false };
+  run.controller.abort();
+  for (const task of run.tasks) task.cancel();
+  await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({
+    ...(current || { schemaVersion: 1, ownerId: userId, id: NIGHTLY_SWEEP_ID, baselineAt: new Date().toISOString(), cursors: {} }),
+    heldWindow: run.window, phase: 'stopped',
+  }));
+  return { stopped: true };
+}
 const nightlySweepsInFlight = new Set<string>();
 const nightlySweepStartedAt = new Map<string, string>();
 export function readRecallNightlySweepRuntime(userId: string) {
@@ -3090,6 +3125,13 @@ export async function runNightlyCaptureSweep(
   if (nightlySweepsInFlight.has(userId)) return { ran: false, reason: 'sweep_in_flight' };
   let day = options.reviewDay || nightlyReviewDay(ranForWindow);
   nightlySweepsInFlight.add(userId);
+  const externalSignal = signal;
+  const control: SweepControl = { controller: new AbortController(), tasks: new Set(),
+    window: captureBudgetWindowKey(new Date(), settings.nightlyStart) };
+  const cancel = () => { control.controller.abort(); for (const task of control.tasks) task.cancel(); };
+  externalSignal?.addEventListener('abort', cancel, { once: true });
+  signal = control.controller.signal;
+  sweepControls.set(userId, control);
   const startedAt = new Date().toISOString();
   nightlySweepStartedAt.set(userId, startedAt);
   notifyCognitionWrite(userId, SWEEP_COLLECTION, 'update', NIGHTLY_SWEEP_ID);
@@ -3114,6 +3156,11 @@ export async function runNightlyCaptureSweep(
     const [conversations, captures, sweep] = await Promise.all([
       chats.listConversations(userId), listAllRecallCaptures(userId), readNightlySweepRecord(userId),
     ]);
+    if (!options.manual && sweep?.heldWindow === control.window) return { ran: false, reason: 'stopped_for_window' };
+    await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({
+      ...(current || { schemaVersion: 1, ownerId: userId, id: NIGHTLY_SWEEP_ID, baselineAt: day.start.toISOString(), cursors: {} }),
+      ...(options.manual ? { heldWindow: undefined } : {}), phase: 'inventory', stock: undefined, remainingTasks: 0,
+    }));
     // scheduled 是兼容读取的退役状态，现行调度只处理 queued。
     // 对已删除、被移除或暂停的来源会话，将遗留任务收口为 cancelled，
     // 与执行入口的 source_removed/source_paused 约束一致。
@@ -3278,7 +3325,32 @@ export async function runNightlyCaptureSweep(
       // by the immutable message IDs even if the cursor write has not happened.
       await persist();
     }
-    const result: RecallNightlySweepResult = { pipelineVersion: 2, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters };
+    const progress = async (stock?: StockOrganizationProgress) => {
+      await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({ ...current!,
+        ...(stock ? { stock } : {}), phase: signal?.aborted ? 'stopped' : stock?.phase === 'complete' && control.tasks.size > 1 ? 'conversations' : stock?.phase || 'conversations',
+        remainingTasks: [...control.tasks].length + (stock?.remaining || 0),
+      }));
+    };
+    await progress();
+    // Queue stock work on the existing model lane, not on a second worker pool.
+    if (settings.stockOrganizationEnabled && await canContinue()) {
+      let execution: Promise<unknown> | undefined;
+      const task = scheduleBootBackground('recall:stock-organization', taskSignal => {
+        execution = runStockOrganization(userId, settings, AbortSignal.any([signal!, taskSignal!]), progress, canContinue);
+        return execution.then(() => undefined);
+      }, 0, { resourceClass: 'model', preferIdle: !options.manual });
+      const tracked = { cancel: () => task.cancel(), promise: task.promise.then(async () => { await execution; }) };
+      control.tasks.add(tracked);
+    }
+    const tasks = [...control.tasks];
+    const settled = await Promise.allSettled(tasks.map(async task => { try { await task.promise; } finally { control.tasks.delete(task); } }));
+    const taskFailed = settled.some(row => row.status === 'rejected');
+    await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({ ...current!,
+      phase: signal?.aborted ? 'stopped' : taskFailed ? 'failed' : (current?.stock as StockOrganizationProgress | undefined)?.phase || 'complete',
+      remainingTasks: (current?.stock as StockOrganizationProgress | undefined)?.remaining || 0,
+    }));
+    const result: RecallNightlySweepResult = { pipelineVersion: 2, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters,
+      ...(taskFailed ? { error: 'scan_task_failed' } : {}) };
     await persist(result);
     await bumpRecallCaptureStats(userId, { sweeps: 1, conversationsScanned: counters.scanned, retried: counters.retried }).catch(() => {});
     return { ran: true, ...result };
@@ -3287,6 +3359,10 @@ export async function runNightlyCaptureSweep(
     await persist(result).catch(() => {});
     return { ran: true, ...result };
   } finally {
+    externalSignal?.removeEventListener('abort', cancel);
+    if (signal.aborted) for (const task of control.tasks) task.cancel();
+    await Promise.allSettled([...control.tasks].map(task => task.promise));
+    sweepControls.delete(userId);
     nightlySweepsInFlight.delete(userId);
     nightlySweepStartedAt.delete(userId);
     notifyCognitionWrite(userId, SWEEP_COLLECTION, 'update', NIGHTLY_SWEEP_ID);
@@ -3324,7 +3400,7 @@ export function startNightlyCaptureSweepLoop(userId: string): RecallCaptureSweep
         if ((record?.consecutiveErrors || 0) >= 3 && record?.lastRunAt
           && Date.now() - Date.parse(record.lastRunAt) < 24 * 60 * 60_000) return;
         const windowKey = dueNightlyWindow(new Date(), settings, record);
-        if (!windowKey) return;
+        if (!windowKey || record?.heldWindow === captureBudgetWindowKey(new Date(), settings.nightlyStart)) return;
         await runNightlyCaptureSweep(userId, windowKey, settings, signal);
       } catch (error) {
         log.warn('recall nightly sweep tick failed', {

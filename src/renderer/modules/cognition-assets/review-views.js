@@ -415,7 +415,7 @@
           const values = {};
           for (const [field, property] of Object.entries(candidateFields)) {
             const control = card?.querySelector('[data-f="' + field + '"]');
-            if (control) values[property] = ['applicableWhen', 'forbiddenWhen'].includes(property) ? String(control.value).split(/\r?\n/).map(value => value.trim()).filter(Boolean) : String(control.value);
+            if (control) values[property] = ['applicableWhen', 'forbiddenWhen'].includes(property) ? String(control.value).split(/\r?\n/).map(value => value.trim()).filter(Boolean) : property === 'suggestedScope' ? control.dataset.savedScope ?? String(control.value) : String(control.value);
           }
           if (card?.dataset.candType) values.suggestedType = card.dataset.candType;
           if (act === 'activity-save-draft') {

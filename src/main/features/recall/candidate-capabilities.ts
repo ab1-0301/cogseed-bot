@@ -76,6 +76,7 @@ export interface RecallCandidateCapabilityInput {
   ontologyFormation?: { actions: readonly unknown[]; blockedReasons: readonly string[] };
   status: RecallCandidateStatus;
   origin?: string;
+  stockOrganizationProvenance?: { kind: string; jobId: string };
   risk?: RecallCandidateRisk;
   sourceRefs?: readonly unknown[];
   evidenceRefs?: readonly unknown[];

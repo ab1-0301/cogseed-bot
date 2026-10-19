@@ -28,6 +28,8 @@ async function availabilityFailure(error: unknown): Promise<boolean> {
  * sessions execute here, so discarded partial responses have no side effects. */
 export async function runRecallCaptureModel(userId: string, options: {
   sessionId: string;
+  /** Non-conversation analysis uses its job identity for the existing CLI execution route. */
+  jobContext?: { jobId: string };
   systemPrompt: string;
   message: string;
   modelCandidates: readonly RecallCaptureModelCandidate[];
@@ -40,7 +42,7 @@ export async function runRecallCaptureModel(userId: string, options: {
    * original API/environment contract; configured API outages never use CLI. */
   cliContext?: { conversationId: string; agentId?: string; agentName?: string };
 }): Promise<{ result: ModelResult; chosen?: RecallCaptureModelCandidate }> {
-  if (options.cliContext && !options.modelCandidates.length
+  if ((options.cliContext || options.jobContext) && !options.modelCandidates.length
     && !(await import('../auth')).hasConfiguredModelForUser(userId).configured && !process.env.ANTHROPIC_API_KEY) {
     if (options.signal?.aborted || options.shouldContinue && !await options.shouldContinue())
       throw Object.assign(new Error('Capture model run interrupted'), { code: 'ABORT_ERR' });
@@ -53,8 +55,8 @@ export async function runRecallCaptureModel(userId: string, options: {
     const dispatch = async () => {
       if (options.signal?.aborted || options.shouldContinue && !await options.shouldContinue())
         throw Object.assign(new Error('Capture model run interrupted'), { code: 'ABORT_ERR' });
-      return runCliAgent({ uid: userId, cid: options.cliContext!.conversationId,
-        agentId: options.cliContext!.agentId || 'recall-capture-analysis', agentName: options.cliContext!.agentName || 'Capture Analysis',
+      return runCliAgent({ uid: userId, cid: options.cliContext?.conversationId || options.jobContext!.jobId,
+        agentId: options.cliContext?.agentId || 'recall-capture-analysis', agentName: options.cliContext?.agentName || 'Capture Analysis',
         cli: chosen.type, prompt, cwd: os.tmpdir(), signal: options.signal, skipDispatchCheck: true, onEvent: () => {} });
     };
     const outcome = options.budget
@@ -75,19 +77,28 @@ export async function runRecallCaptureModel(userId: string, options: {
     const route = routes[index];
     let chosen: RecallCaptureModelCandidate | undefined;
     try {
-      const dispatch = async () => {
+      const dispatch = async (beforeDispatch?: () => Promise<void>) => {
         if (options.signal?.aborted || options.budget && options.shouldContinue && !await options.shouldContinue())
           throw Object.assign(new Error('Capture model run interrupted'), { code: 'ABORT_ERR' });
+        let hostDispatchError: unknown;
         const { runner } = await buildRunner({ sessionId: options.sessionId, userId,
           systemPrompt: options.systemPrompt, disableTools: true, ephemeralSession: true, skillList: [],
+          ...(options.budget ? { onModelDispatch: async () => {
+            if (options.signal?.aborted || options.shouldContinue && !await options.shouldContinue())
+              throw Object.assign(new Error('Capture model run interrupted'), { code: 'ABORT_ERR' });
+            try { await beforeDispatch?.(); } catch (error) { hostDispatchError = error; throw error; }
+          } } : {}),
           ...(options.responseFormat ? { responseFormat: options.responseFormat } : {}),
           ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
           ...(route ? { modelCandidates: [route] } : {}),
           onCandidateChosen: info => { chosen = { provider: info.providerId, model: info.modelId }; },
         });
         const thinkingLevel = getThinkingLevel(userId);
-        return runner.run({ message: options.message, signal: options.signal, cacheRetention: 'none',
+        const result = await runner.run({ message: options.message, signal: options.signal, cacheRetention: 'none',
           ...(thinkingLevel === 'auto' ? {} : { thinkingLevel }) });
+        // Runner error envelopes must not erase the host quota hold reason.
+        if (hostDispatchError) throw hostDispatchError;
+        return result;
       };
       const result = options.budget ? await withCaptureModelBudget(userId, options.budget,
         options.systemPrompt.length + options.message.length, dispatch, result => result.meta.usage) : await dispatch();

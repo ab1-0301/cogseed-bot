@@ -111,3 +111,14 @@ describe('nightly capture model routing', () => {
     expect(mocks.buildRunner.mock.calls[0][0]).toMatchObject({ maxOutputTokens: 2048 });
   });
 });
+it('preserves the stock quota checkpoint reason when the runner turns a dispatch rejection into an error envelope', async () => {
+  const held = Object.assign(new Error('Host quota reached'), { code: 'ABORT_ERR', reason: 'capture_budget_exhausted' });
+  mocks.budget.mockImplementation(async (_user, _context, _chars, run) => run(async () => { throw held; }));
+  mocks.buildRunner.mockImplementation(async params => ({ runner: { run: async () => {
+    try { await params.onModelDispatch(); } catch { return { text: '', meta: { aborted: true } }; }
+    throw new Error('Dispatch should not continue');
+  } } }));
+  await expect(runRecallCaptureModel('user', { ...options, budget: { jobId: 'stock-job', stage: 'grounding', source: 'stock_organization' } }))
+    .rejects.toBe(held);
+  expect(mocks.buildRunner).toHaveBeenCalledTimes(1);
+});
