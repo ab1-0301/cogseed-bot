@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "f7c5da3b16110e16d1c7460bdf4ae20d593fb79be1bd3a2bb737b018db38e3fc",
+  "content_tree_sha256": "86385059a964d9ad438763624d2664203b55f8720ff2fc34529e03e9fcc179c5",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -399,8 +399,8 @@
     },
     {
       "path": "marketplace/agents/f5bba047480f/agent.json",
-      "bytes": 47941,
-      "sha256": "c7a704e84f3bffdbc3d72739f7067bdb716617f1b461608640b91ca913069248"
+      "bytes": 48453,
+      "sha256": "71b461a43bccd1b67bb94cbfe4f5129aa93f0f3406e74ccaaf9590eb46b18019"
     },
     {
       "path": "marketplace/agents/fb836f8b51ca/agent.json",
@@ -7044,10 +7044,10 @@
       {
         "id": "f5bba047480f",
         "name": "智能会议Agent",
-        "version": "0.4.3-review.4",
+        "version": "0.4.3-review.5",
         "icon": "presentation",
         "color": "sky",
-        "updated_at": "2026-10-14T00:00:00",
+        "updated_at": "2026-10-18T00:00:00",
         "skill_list": [
           "meeting-minutes",
           "meeting-task-breakdown"
