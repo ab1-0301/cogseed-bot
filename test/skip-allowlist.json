@@ -45,36 +45,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r1-po-writecontent-projection-bypass.test.ts",
-      "title": "writeGroupContent 能伪造 @asset: 投影值（正常 add 通道造不出来）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r1-po-writecontent-projection-bypass.test.ts",
-      "title": "writeGroupContent 能篡改投影值文本（assetId 保留）与删除投影值",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r1-po-writecontent-projection-bypass.test.ts",
-      "title": "restoreGroupSnapshot 能把投影值回滚成旧文本（旧投影复活，无守卫）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r1-po-writecontent-projection-bypass.test.ts",
-      "title": "附带观察：writeGroupContent 的值 id 保全逻辑是死代码（每次覆写 id 全换）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r1-purge-audit-residue.test.ts",
-      "title": "delete→purge 后审计行 before 摘要仍含正文前 60 字（对照组：主记录 statement 已清空）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r1-rename-family-revoked.test.ts",
       "title": "revoked 成员被连带改 familyName + 刷新 updatedAt（对照组：deleted 成员被跳过）",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
@@ -119,12 +89,6 @@
     {
       "file": "test/质检/probe-r3-po-unbounded-store.test.ts",
       "title": "600 条 2000 字符值全部写入成功，文档超 cognition 字节上限口径仍照写",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r3-trash-projection-revival.test.ts",
-      "title": "组删除→资产级联清（trash 不扫）→组恢复→投影值复活且只读锁死",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
       "since": "2026-09-30"
     },

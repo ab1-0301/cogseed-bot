@@ -191,7 +191,7 @@ function backfillCatalogFieldMeta(template: RoleTemplate, fields: PoField[]): vo
  * 影响。记录在场但读不回（坏档/IO 错误）时保守保留——宁多勿丢，写侧另有
  * 坏档拒写防线。返回过滤条数。
  */
-async function dropRevivedValuesOfClearedAssets(uid: string, group: PoGroup): Promise<number> {
+export async function dropRevivedValuesOfClearedAssets(uid: string, group: PoGroup): Promise<number> {
   const assetIds = [...new Set(group.values.filter((v) => v.assetId).map((v) => v.assetId as string))];
   if (!assetIds.length) return 0;
   const { readRecallJsonRecord } = await import('./recall/store');
