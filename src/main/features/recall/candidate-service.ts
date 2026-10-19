@@ -2687,7 +2687,7 @@ async function promoteRecallCandidateWithGrant(
       const sourceSessionIds = sourceSessionIdsFrom(candidate.sourceRefs);
       const assetId = createdAssetId(candidate.id, decision.decision_id);
       // 标题校验和生成均以将落盘的最终正文为准。
-      // judgment 保存为正文；value 作为独立的未来用途字段保存。
+      // judgment 保存为正文；value 作为独立的用途字段保存。
       // 更新/融合仍使用 value 参与 KStar admission 的基线核对。
       const createStatement = candidate.judgment.slice(0, 4_000);
       // 标题已在锁外按 preflight 正文预计算。正文没被并发改过（与

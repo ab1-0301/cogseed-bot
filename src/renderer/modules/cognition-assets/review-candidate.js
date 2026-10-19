@@ -244,13 +244,13 @@
     // ④ 采用证据
     const adoptionField = field(T('cognition.chain_adoption_label', '采用证据'), adoptionEvidenceHtml(candidate, target));
 
-    // ⑤ 为什么改：不确定的地方 + 未来用途（候选既有字段）。
+    // ⑤ 为什么改：不确定的地方 + 用途（候选既有字段）。
     const reasonLines = [
       String(candidate.uncertainty || '').trim()
         ? foldValue(`${T('cognition.chain_uncertainty_label', '还不确定的地方')}：${String(candidate.uncertainty).trim()}`)
         : '',
       String(candidate.value || '').trim()
-        ? foldValue(`${T('cognition.detail_future_use', '未来用途')}：${String(candidate.value).trim()}`)
+        ? foldValue(`${T('cognition.detail_future_use', '用途')}：${String(candidate.value).trim()}`)
         : '',
     ].filter(Boolean).join('');
     const reasonField = field(
@@ -867,7 +867,7 @@
         ${awaitingSaved ? `<p role="status">${esc(T('cognition.detail_saved_unavailable', '保存版本尚未读到，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.promotedAssetId })}` : NS.ui.cognitionContentFields(display, {
           ontologyOnly, controls: edit ? {
             statement: window.uiTextarea({ id: `ca-cand-body-${candidate.id}`, value: candidate.judgment || '', ariaLabel: T('cognition.asset_content_section', '内容'), attrs: { 'data-f': 'judgment', rows: 5, maxlength: 4000 } }),
-            value: window.uiTextarea({ id: `ca-cand-use-${candidate.id}`, value: candidate.value || '', ariaLabel: T('cognition.detail_future_use', '未来用途'), attrs: { 'data-f': 'value', rows: 3, maxlength: 4000 } }),
+            value: window.uiTextarea({ id: `ca-cand-use-${candidate.id}`, value: candidate.value || '', ariaLabel: T('cognition.detail_future_use', '用途'), attrs: { 'data-f': 'value', rows: 3, maxlength: 4000 } }),
             scope: window.uiInput({ id: `ca-cand-scope-${candidate.id}`, value: candidateTaskChoices(scope).find(item => item.value === scope)?.label || scope, ariaLabel: taskLabel, required: true, attrs: { 'data-f': 'scope', maxlength: 160 } }),
             applicableWhen: window.uiTextarea({ id: `ca-cand-applicable-${candidate.id}`, value: (display.applicableWhen || []).join('\n'), ariaLabel: T('cognition.detail_conditions', '适用条件'), attrs: { 'data-f': 'applicable', rows: 2 } }),
             forbiddenWhen: window.uiTextarea({ id: `ca-cand-forbidden-${candidate.id}`, value: (display.forbiddenWhen || []).join('\n'), ariaLabel: T('cognition.detail_exceptions', '禁止与例外'), attrs: { 'data-f': 'forbidden', rows: 2 } }),
@@ -912,14 +912,14 @@
         ${field(ontologyOnly ? T('cognition.ontology_proposal_description', '完整变更说明') : T('cognition.capture.summary', '可复用内容'), window.uiTextarea({ id: `ca-cand-judgment-${esc(candidate.id)}`, value: candidate.judgment || '', attrs: { 'data-f': 'judgment' } }))}
         ${ontologyOnly ? '' : field(T('cognition.content_category', '分类'), contentCategorySelect(`ca-cand-category-${candidate.id}`, candidate))}
         ${statementWarningHtml(candidate)}
-        ${options.compact || chainHtml ? '' : field(T('cognition.detail_future_use', '未来用途'), window.uiTextarea({ id: `ca-cand-value-${esc(candidate.id)}`, value: candidate.value || '', attrs: { 'data-f': 'value' } }))}
+        ${options.compact || chainHtml ? '' : field(T('cognition.detail_future_use', '用途'), window.uiTextarea({ id: `ca-cand-value-${esc(candidate.id)}`, value: candidate.value || '', attrs: { 'data-f': 'value' } }))}
         <details class="details">
           <summary>${esc(T('cognition.candidate_advanced', '高级选项（通常不用改）'))}</summary>
           ${options.compact ? '' : field(T('cognition.candidate_scope_domain', '适用任务范围'), window.uiInput({ id: `ca-cand-scope-${esc(candidate.id)}`, value: candidate.suggestedScope || '', placeholder: T('cognition.candidate_scope_placeholder', '例如：仅产品工作空间'), attrs: { 'data-f': 'scope' } }))}
           <div class="note">${esc(T('cognition.candidate_scope_hint', '常用范围：跨对话通用（general）、个人偏好与身份（personal）、报告（report）、编程（code）、审查（review）、产品（product）。其他写法可能匹配不上任务，建议从这里选一个。'))}</div>
           ${options.compact ? '' : field(ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), window.uiInput({ id: `ca-cand-summary-${esc(candidate.id)}`, value: candidate.summary || '', attrs: { maxlength: 60, 'data-f': 'summary' } }))}
           ${options.compact && (candidate.suggestedType === 'rule' || candidate.applicableWhen?.length || candidate.forbiddenWhen?.length) ? `${field(T('cognition.asset_version_applicable', '适用场景'), window.uiTextarea({ id: `ca-cand-applicable-${esc(candidate.id)}`, value: (display.applicableWhen || []).join('\n'), attrs: { 'data-f': 'applicable' } }))}${field(T('cognition.asset_version_forbidden', '禁用场景'), window.uiTextarea({ id: `ca-cand-forbidden-${esc(candidate.id)}`, value: (display.forbiddenWhen || []).join('\n'), attrs: { 'data-f': 'forbidden' } }))}` : ''}
-          ${options.compact && !chainHtml ? field(T('cognition.detail_future_use', '未来用途'), window.uiTextarea({ id: `ca-cand-value-${esc(candidate.id)}`, value: candidate.value || '', attrs: { 'data-f': 'value' } })) : ''}
+          ${options.compact && !chainHtml ? field(T('cognition.detail_future_use', '用途'), window.uiTextarea({ id: `ca-cand-value-${esc(candidate.id)}`, value: candidate.value || '', attrs: { 'data-f': 'value' } })) : ''}
           ${chainHtml ? '' : field(T('cognition.chain_uncertainty_label', '仍不确定的地方'), window.uiTextarea({ id: `ca-cand-uncertainty-${esc(candidate.id)}`, value: candidate.uncertainty || '', attrs: { 'data-f': 'uncertainty' } }))}
         </details>
         <div class="ca-detail-foot">

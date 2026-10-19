@@ -10631,7 +10631,7 @@
   "cognition.adoption_report_quote_not_found": "自报引文未匹配 · 采用未确认",
   "cognition.adoption_report_result_unavailable": "成果暂不可核查 · 采用未确认",
   "cognition.adoption_report_result_changed": "成果已变化 · 采用未确认",
-  "cognition.detail_future_use": "未来用途",
+  "cognition.detail_future_use": "用途",
   "cognition.detail_not_applicable": "不适用",
   "cognition.detail_conditions": "适用条件",
   "cognition.detail_exceptions": "禁止与例外",

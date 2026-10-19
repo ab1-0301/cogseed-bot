@@ -151,7 +151,7 @@
     const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
     const read = (label, value) => `<dl class="ca-approval-fact"><dt>${esc(label)}</dt><dd class="content-text">${esc(Array.isArray(value) ? value.join('；') : value || T('cognition.activity_not_recorded', '未记录'))}</dd></dl>`;
     const labels = {
-      value: T('cognition.detail_future_use', '未来用途'),
+      value: T('cognition.detail_future_use', '用途'),
       statement: T('cognition.asset_version_diff_statement', '正文'), scope: T('cognition.asset_version_diff_scope', '适用范围'),
       applicableWhen: T('cognition.asset_version_applicable', '适用场景'), forbiddenWhen: T('cognition.asset_version_forbidden', '禁用场景'),
       tags: T('cognition.asset_edit_field_tags', '标签'),

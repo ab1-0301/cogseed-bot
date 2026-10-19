@@ -447,3 +447,20 @@ it('edits future use without changing the body, then proposes against the select
   const { proposal } = await env.editor.proposePreparedCognitionAssetEdit(uid, selected, { fields: ['value'], payload: { value: '旧版的用途' }, reason: 'synthetic proposal' });
   expect(proposal).toMatchObject({ baselineVersion: saved.version, baselineActiveVersion: '1', payload: { value: '旧版的用途' } });
 });
+
+
+it.each([
+  '请把技术说明偏好的用途改为“核对技术说明中的证据与待办”。',
+  'Change the purpose of 技术说明偏好 to "核对技术说明中的证据与待办".',
+  'Altere a finalidade de 技术说明偏好 para "核对技术说明中的证据与待办".',
+])('binds the purpose label to the value field: %s', async taskText => {
+  const env = await setup(false);
+  const result = await env.editor.editCognition(uid, host(taskText), {
+    target: { assetId: 'aa-preference' }, fields: { value: '核对技术说明中的证据与待办' }, reason: 'synthetic purpose edit',
+  });
+  expect(result.status).toBe('applied');
+  expect(interaction).not.toHaveBeenCalled();
+  expect(await env.assets.readAbilityAsset(uid, 'aa-preference')).toMatchObject({
+    value: '核对技术说明中的证据与待办', statement: original, applicableWhen: ['技术说明'], forbiddenWhen: ['日常问候'],
+  });
+});

@@ -2,7 +2,7 @@
   "cognition.create.confirm_title": "Criar este conteúdo de cognição?",
   "cognition.create.preview_intro": "O conteúdo abaixo será criado. Revise o texto completo, os limites de uso e as relações com a ontologia.",
   "cognition.create.description": "Descrição da alteração na ontologia",
-  "cognition.create.value": "Uso futuro",
+  "cognition.create.value": "Finalidade",
   "cognition.create.references": "Relações com a ontologia após salvar",
   "cognition.create.shared_body": "Compartilha o texto completo da cognição",
   "cognition.create.save_boundary": "Crie apenas o conteúdo exibido. Não altere itens existentes, valide efeitos nem conceda permissões de ferramentas. Preferências de resposta integralmente confirmadas aplicam-se a tarefas futuras apenas nas condições e limites de acesso atuais.",
@@ -368,5 +368,5 @@
   "cognition.read.inventory_no_filter": "O inventário completo aceita apenas mode, limit, cursor e expectedRevision, sem filtros de tema, módulo ou estado.",
   "cognition.read.use_boundary": "Consulta de gestão do próprio usuário: não registra adoção, não retoma o uso de conteúdo pausado e não autoriza uso em tarefas ou edição.",
   "cognition.read.inventory_boundary": "Este é um inventário completo de gestão, não uma busca para a tarefa. Os totais incluem registros privados, pausados, arquivados, corrigidos e projeções legadas. Fontes indisponíveis geram apenas marcadores. Leia todas as páginas do mesmo retrato e todos os trechos contentCursor antes de declarar revisão integral. Informe as fontes retidas separadamente; não as trate como acervo vazio ou conteúdo totalmente legível.",
-  "cognition.edit.value": "Uso futuro"
+  "cognition.edit.value": "Finalidade"
 }

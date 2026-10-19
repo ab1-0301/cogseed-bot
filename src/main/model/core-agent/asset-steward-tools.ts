@@ -1012,7 +1012,7 @@ function createEditAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool {
           properties: {
             title: { type: 'string', description: '标题（命名规范化）：非空；含汉字时 ≤16 个字，其他语言 ≤60 字符；不要整句照抄正文或截断成标题，可以保留相同的项目名、人名和术语；不以标点结尾。不合规会被拒绝。' },
             statement: { type: 'string', description: '正文（上限 4000 字）。' },
-            value: { type: 'string', description: '未来用途（上限 4000 字；空串清除；不改变使用权限）。' },
+            value: { type: 'string', description: '用途：帮助完成什么任务、判断或行动（上限 4000 字；空串清除；不改变使用权限）。' },
             scope: { type: 'string', description: '适用范围。' },
             applicableWhen: { type: 'array', items: { type: 'string' }, description: '适用场景（整体替换；传空数组=清空）。' },
             forbiddenWhen: { type: 'array', items: { type: 'string' }, description: '禁用场景（整体替换；传空数组=清空）。' },
@@ -1141,7 +1141,7 @@ function createEditAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool {
         return { content: `[asset:${assetId}] 这条资产不存在，或不属于当前用户。`, isError: true };
       }
       if (fields.value !== undefined && (typeof fields.value !== 'string' || fields.value.length > 4000)) {
-        return { content: '未来用途必须是 4000 字以内的文本；没有提交或修改。', isError: true };
+        return { content: '用途必须是 4000 字以内的文本；没有提交或修改。', isError: true };
       }
       // The legacy proposal/metadata branches share the same live source
       // boundary as direct editing. No restricted beforeValues reach a card.

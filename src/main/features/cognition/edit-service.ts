@@ -113,7 +113,7 @@ function directFieldBound(host: CognitionEditHost, target: { id: string; title?:
     [target.kind ? 'name' : 'title', /标题|名称|名字|\b(?:title|name|nome|t[ií]tulo)\b|名前/i],
     [bodyKey, /正文|内容|\b(?:body|statement|content|requirement|texto|conte[uú]do)\b|本文/i],
     ['description', /描述|说明文字|\b(?:description|descri[cç][aã]o)\b|説明文/i],
-    ['value', /未来用途|用途|\b(?:future use|intended use)\b|用途説明|uso futuro/i],
+    ['value', /用途|\b(?:purpose|future use|intended use|finalidade)\b|用途説明|uso futuro/i],
     ['tags', /标签|\b(?:tags?|etiquetas?)\b|タグ/i],
     ['applicableWhen', /适用(?:条件|场景)|\b(?:applicable|applicability)\b|適用条件/i],
     ['forbiddenWhen', /禁用(?:条件|场景)|\b(?:forbidden|exclusions?)\b|除外条件/i],
@@ -383,7 +383,7 @@ export async function editCognition(userId: string, context: Omit<CognitionEditH
     fields.statement = patchText(asset.statement, input.replaceText);
   }
   fields = checkedFields(fields, assetFields);
-  if (fields.value !== undefined && (typeof fields.value !== 'string' || fields.value.length > 4000)) throw new OntologyError('invalid_input', '未来用途必须是 4000 字以内的文本');
+  if (fields.value !== undefined && (typeof fields.value !== 'string' || fields.value.length > 4000)) throw new OntologyError('invalid_input', '用途必须是 4000 字以内的文本');
   if (fields.tags !== undefined) fields.tags = normalizeAbilityTagList(fields.tags);
   for (const key of ['applicableWhen', 'forbiddenWhen'] as const) if (fields[key] !== undefined && (!Array.isArray(fields[key]) || (fields[key] as unknown[]).some(x => typeof x !== 'string')))
     throw new OntologyError('invalid_input', `${key} 必须是字符串数组`);

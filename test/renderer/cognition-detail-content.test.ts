@@ -36,10 +36,11 @@ describe('shared complete cognition content', () => {
     expect(html).toContain('data-decision="reject"');
     expect(html).not.toContain(asset.statement);
   });
-  it('shows absent future use and boundaries without borrowing another version or inventing permission', () => {
+  it('shows absent purpose and boundaries without borrowing another version or inventing permission', () => {
     const loaded = loadCognitionAssets({ assets: [asset] });
     const html = loaded.ui.cognitionContentFields({ statement: '旧内容' });
-    expect(html).toContain('未来用途');
+    expect(html).toContain('用途');
+    expect(html).not.toContain('未来用途');
     expect(html).toContain('使用边界');
     expect(html).toContain('未记录');
     expect(html).not.toContain(asset.value);

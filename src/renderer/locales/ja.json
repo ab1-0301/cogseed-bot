@@ -8197,7 +8197,7 @@
   "cognition.adoption_report_quote_not_found": "自己申告の引用が不一致 · 採用未確認",
   "cognition.adoption_report_result_unavailable": "成果をまだ検証できません · 採用未確認",
   "cognition.adoption_report_result_changed": "成果が変更されました · 採用未確認",
-  "cognition.detail_future_use": "今後の用途",
+  "cognition.detail_future_use": "用途",
   "cognition.detail_not_applicable": "該当なし",
   "cognition.detail_conditions": "適用条件",
   "cognition.detail_exceptions": "禁止事項と例外",
