@@ -45,12 +45,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r1-po-restricted-kb-index.test.ts",
-      "title": "restricted 值原文写入 md 副本，且 search/kb 索引钩子被调用",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r1-po-writecontent-projection-bypass.test.ts",
       "title": "writeGroupContent 能伪造 @asset: 投影值（正常 add 通道造不出来）",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",

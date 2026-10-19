@@ -29,7 +29,7 @@ import * as search from '../search';
 import * as kbIndexer from '../kb_indexer';
 import { createLogger } from '../../logger';
 import { emptyPoDocument, normalizePoDocument, type PoDocument, type PoGroup } from './model';
-import { poGroupRelPath, renderGroupMarkdown } from './view';
+import { poGroupRelPath, renderGroupMarkdown, renderGroupMarkdownCopy } from './view';
 // 与 migrate 的循环依赖是函数体级的（migrate 只在函数里用 poHistoryDir，
 // store 只在函数里用 importFromV1Sync）——静态 import 在 ESM 下安全，
 // 且必须静态：require 会绕过 vitest 的模块注册表，把冻结了旧 WS_ROOT 的
@@ -176,7 +176,9 @@ function syncGroupRender(uid: string, group: PoGroup): void {
       return;
     }
     const abs = groupAbsPath(uid, relPath);
-    const rendered = renderGroupMarkdown(group);
+    // 渲染隐私边界：写盘副本 restricted 值占位化（不出现正文），索引钩子
+    // 照常——副本可继续索引。读路径/授权视图/归档仍走原文渲染。
+    const rendered = renderGroupMarkdownCopy(group);
     writeTextAtomicSync(abs, rendered);
     if (rendered.trim()) {
       search.upsertContext(uid, relPath);
