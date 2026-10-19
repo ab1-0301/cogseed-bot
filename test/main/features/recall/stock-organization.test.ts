@@ -301,3 +301,42 @@ it('rechecks an unchanged ontology unit against a new document revision without 
   expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ requirement: newBody, version: 2 });
   expect(model.mock.calls.map(call => call[1].budget.stage)).toEqual(['extraction', 'grounding', 'grounding']);
 });
+
+it('regenerates edited ontology instructions, retains the revised preview on recheck and saves the reviewed result', async () => {
+  const ontology = await ontologyFixture();
+  const proposal = (body: string) => ({ outcome: 'proposal', reason: '按核对步骤整理，保留条件。', ontologyChanges: { reason: '调整段落', evidence: ['stored-version'],
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: body } }] } });
+  responses(proposal(newBody)); await run(); const row = await candidate();
+  const candidates = await import('../../../../src/main/features/recall/candidate-service');
+  const request = '将目标字段列为独立段落，不增加检查项目。';
+  await candidates.updateRecallCandidate(user, row.id, { ...row, judgment: request });
+  const revisedBody = newBody.replace('目标：', '\n目标：'); responses(proposal(revisedBody));
+  const recheck = (await import('../../../../src/main/features/recall/ontology-formation-recheck')).recheckOntologyFormation;
+  const revised = await recheck(user, row.id);
+  expect(revised.value).toBeUndefined();
+  expect(JSON.parse(model.mock.calls[2][1].message).reviewInstructions).toBe(request);
+  expect(model.mock.calls.map(call => call[1].budget.stage)).toEqual(['extraction', 'grounding', 'extraction', 'grounding']);
+  expect(revised.ontologyFormation?.previewChanges[0].after).toMatchObject({ requirement: revisedBody });
+  expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ requirement: oldBody, version: 1 });
+  const checked = await recheck(user, row.id);
+  expect(checked.ontologyFormation?.previewChanges[0].after).toMatchObject({ requirement: revisedBody });
+  expect(model.mock.calls.at(-1)![1].budget.stage).toBe('grounding');
+  await candidates.confirmRecallOntologyCandidate(user, row.id);
+  expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ requirement: revisedBody, version: 2 });
+});
+
+it('keeps the old preview blocked when revised ontology instructions produce an unsupported change', async () => {
+  const ontology = await ontologyFixture();
+  responses({ outcome: 'proposal', reason: '分段整理。', ontologyChanges: { reason: '整理', evidence: ['stored-version'],
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: newBody } }] } });
+  await run(); const row = await candidate();
+  const candidates = await import('../../../../src/main/features/recall/candidate-service');
+  await candidates.updateRecallCandidate(user, row.id, { ...row, judgment: '改成其他检查项目。' });
+  const baseline = await candidate();
+  responses({ outcome: 'proposal', reason: '合成无依据修改。', ontologyChanges: { reason: '调整', evidence: ['stored-version'],
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: '新增 99 项检查。' } }] } }, false);
+  await expect((await import('../../../../src/main/features/recall/ontology-formation-recheck')).recheckOntologyFormation(user, row.id)).rejects.toThrow('preserve');
+  expect((await candidate()).ontologyFormation).toEqual(baseline.ontologyFormation);
+  expect((await candidate()).ontologyFormation?.blockedReasons).toContain('candidate_edited_requires_ontology_review');
+  expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ requirement: oldBody, version: 1 });
+});

@@ -8252,5 +8252,21 @@
   "cognition.organization_saved": "グループを保存し、元の項目をアーカイブしました。",
   "cognition.organization_lineage": "整理の元項目と移行先",
   "cognition.organization_record": "グループの処理履歴と取り消し",
-  "cognition.organization_restore_group": "処理履歴でグループ全体を取り消す"
+  "cognition.organization_restore_group": "処理履歴でグループ全体を取り消す",
+  "cognition.ontology_stored_basis": "保存済みのオントロジーバージョン",
+  "cognition.ontology_preview_missing": "保存予定の内容を読み取れません。更新して確認してください。",
+  "cognition.ontology_saved_content": "今回保存した内容",
+  "cognition.ontology_structure_access": "構造・範囲・利用権限",
+  "cognition.ontology_original_record": "変更前の全記録",
+  "cognition.ontology_change_basis": "整理の根拠",
+  "cognition.ontology_recheck_options": "提案を再確認",
+  "cognition.ontology_recheck_cost": "モデルを使用して提案と出典を照合します。元の記録は変わりません。",
+  "cognition.ontology_review_impact": "確認すると表示したオントロジーの変更を保存し、履歴を保持します。「私の認知」には追加しません。",
+  "cognition.ontology_edit_request": "修正内容を指定",
+  "cognition.ontology_edit_request_hint": "提案をどう修正するか記入してください。指示を保存した後、新しい結果を生成して確認します。この文章は本体の内容として保存しません。",
+  "cognition.ontology_save_request": "指示を保存",
+  "cognition.ontology_request_saved": "指示を保存しました。新しい提案を生成し、結果を確認してください。",
+  "cognition.ontology_request_changed": "修正指示は下記の結果に未反映です。モデルで新しい提案を生成してから確認してください。",
+  "cognition.ontology_generate_request": "指示に沿って提案を生成",
+  "cognition.ontology_record": "オントロジー記録"
 }

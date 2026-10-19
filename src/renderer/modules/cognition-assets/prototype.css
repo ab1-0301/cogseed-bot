@@ -411,3 +411,19 @@
   #ca-root #ca-scroll:is(.ca-layout-overview,.ca-layout-activity) :is(.ca-library-layout,.ca-activity-layout){display:flex}
   #ca-root #ca-scroll:is(.ca-layout-overview,.ca-layout-activity) :is(.ca-library-detail,.ca-activity-detail).is-drawer-open{width:min(480px,94vw)}
 }
+
+/* Independent ontology review uses the same detail shell, without cognition-only fields. */
+#ca-root #ca-scroll.ca-layout-activity .ca-review-ontology,
+#ca-root #ca-scroll.ca-layout-activity .ca-review-ontology-change {
+  display: grid;
+  gap: var(--space-6);
+}
+#ca-root #ca-scroll.ca-layout-activity .ca-review-ontology :is(h3,h4,p,dl,dd) { margin: 0; }
+#ca-root #ca-scroll.ca-layout-activity .ca-review-ontology section { display: grid; gap: var(--space-3); }
+#ca-root #ca-scroll.ca-layout-activity .ca-review-ontology dl { display: grid; gap: var(--space-2); }
+#ca-root #ca-scroll.ca-layout-activity .ca-review-ontology dt { color: var(--text-secondary); }
+#ca-root #ca-scroll.ca-layout-activity .ca-review-ontology details > dl { margin-top: var(--space-3); }
+#ca-root #ca-scroll.ca-layout-activity .ca-review-ontology-change + .ca-review-ontology-change {
+  border-top: var(--cp-px-1) solid var(--border-color);
+  padding-top: var(--space-6);
+}

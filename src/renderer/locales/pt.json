@@ -8252,5 +8252,21 @@
   "cognition.organization_saved": "Grupo salvo; itens originais arquivados.",
   "cognition.organization_lineage": "Origens e destinos da organização",
   "cognition.organization_record": "Ver histórico do grupo e desfazer",
-  "cognition.organization_restore_group": "Desfazer o grupo no registro de processamento"
+  "cognition.organization_restore_group": "Desfazer o grupo no registro de processamento",
+  "cognition.ontology_stored_basis": "Versão salva da ontologia",
+  "cognition.ontology_preview_missing": "O conteúdo proposto está indisponível. Atualize antes de confirmar.",
+  "cognition.ontology_saved_content": "Conteúdo salvo nesta alteração",
+  "cognition.ontology_structure_access": "Estrutura, escopo e acesso",
+  "cognition.ontology_original_record": "Registro original completo",
+  "cognition.ontology_change_basis": "Motivo da alteração",
+  "cognition.ontology_recheck_options": "Rever proposta",
+  "cognition.ontology_recheck_cost": "Confira a proposta com as fontes usando o modelo. O registro original permanece inalterado.",
+  "cognition.ontology_review_impact": "A confirmação salva as alterações da ontologia e preserva o histórico. Não cria um item em Minha cognição.",
+  "cognition.ontology_edit_request": "Revisar instruções",
+  "cognition.ontology_edit_request_hint": "Descreva como alterar a proposta. Após salvar as instruções, gere e confira o novo resultado. As instruções não são salvas como conteúdo da ontologia.",
+  "cognition.ontology_save_request": "Salvar instruções",
+  "cognition.ontology_request_saved": "Instruções salvas. Gere uma nova proposta e confira antes de confirmar.",
+  "cognition.ontology_request_changed": "As instruções não foram aplicadas ao resultado abaixo. Gere uma nova proposta com o modelo antes de confirmar.",
+  "cognition.ontology_generate_request": "Gerar a partir das instruções",
+  "cognition.ontology_record": "Registro da ontologia"
 }

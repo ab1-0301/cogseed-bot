@@ -10686,5 +10686,21 @@
   "cognition.organization_saved": "Group saved; original entries archived.",
   "cognition.organization_lineage": "Organization sources and destinations",
   "cognition.organization_record": "View group history and undo",
-  "cognition.organization_restore_group": "Undo the group from its processing record"
+  "cognition.organization_restore_group": "Undo the group from its processing record",
+  "cognition.ontology_stored_basis": "Saved ontology version",
+  "cognition.ontology_preview_missing": "Proposed content is unavailable. Refresh before confirming.",
+  "cognition.ontology_saved_content": "Content saved in this change",
+  "cognition.ontology_structure_access": "Structure, scope and access",
+  "cognition.ontology_original_record": "Complete original record",
+  "cognition.ontology_change_basis": "Reason for this change",
+  "cognition.ontology_recheck_options": "Recheck proposal",
+  "cognition.ontology_recheck_cost": "Check the proposal against its sources using the model. The original record remains unchanged.",
+  "cognition.ontology_review_impact": "Confirmation saves the listed ontology changes and preserves history. No My Cognition entry is created.",
+  "cognition.ontology_edit_request": "Revise instructions",
+  "cognition.ontology_edit_request_hint": "Describe how the proposal should change. After saving these instructions, generate and review the new result. These instructions are not saved as the ontology content.",
+  "cognition.ontology_save_request": "Save instructions",
+  "cognition.ontology_request_saved": "Instructions saved. Generate a new proposal and review it before confirming.",
+  "cognition.ontology_request_changed": "Your instructions have not been applied to the result below. Generate a new proposal with the model before confirming.",
+  "cognition.ontology_generate_request": "Generate from instructions",
+  "cognition.ontology_record": "Ontology record"
 }

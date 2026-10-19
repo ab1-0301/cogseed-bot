@@ -1070,7 +1070,7 @@ function candidateDirectory(userId: string): string {
 function fingerprint(input: Pick<RecallCandidateRecord, 'judgment' | 'value' | 'suggestedType' | 'suggestedScope' | 'suggestedAction' | 'targetAssetId'>
   & Pick<RecallCandidateRecord, 'scopePolicy' | 'spaceId' | 'proposalTarget' | 'ontologyFormation'>): string {
   const scopePolicy = scopePolicyIdentity(input.scopePolicy);
-  return [input.judgment, input.value, input.suggestedType, input.suggestedScope, input.suggestedAction, input.targetAssetId || '']
+  return [input.judgment, input.value ?? '', input.suggestedType, input.suggestedScope, input.suggestedAction, input.targetAssetId || '']
     .map((part) => part.trim().toLocaleLowerCase())
     .concat([input.spaceId || '', scopePolicy, input.proposalTarget || 'cognition',
       input.ontologyFormation ? JSON.stringify({ actions: input.ontologyFormation.actions, refs: input.ontologyFormation.refs }) : ''])
