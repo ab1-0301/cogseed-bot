@@ -83,19 +83,24 @@ describe('恶意 id 路径穿越', () => {
     const escapedSnapshotDir = path.join(os.tmpdir(), ESCAPE_NAME);
     expect(fs.existsSync(escapedSnapshotDir)).toBe(false);
 
-    // 应然 3：非法 id 不再被静默跳过——按 corrupt-guard 口径登记（domain 'po'）。
+    // 应然 3：非法 id 不再被静默跳过——按 corrupt-guard 口径登记（domain 'po'，
+    // 含 copy 备份 + 渲染层可见记录）。
     const { listCorruptRecords } = await import('../../src/main/util/corrupt-guard');
-    const records = listCorruptRecords();
-    expect(records.some((r) => r.domain === 'po')).toBe(true);
+    expect(listCorruptRecords().some((r) => r.domain === 'po')).toBe(true);
 
-    // 应然 4：登记即拒写 latch 生效——同一文档的后续写入被拒绝，直到走恢复通道。
+    // 应然 4：latch 生命周期沿用 corrupt-guard 口径「读成功自愈」——po 文档字节
+    // 可读，下一次 load 即清记录，因此后续编辑不整档拒写（拒写会让用户无法经
+    // 正常 UI 删除毒组，只能整档重置，反成死锁）。编辑放行 = 保留自救通道。
     const again = await store.editPoDoc(UID, (ctx) => {
       const group = ctx.touch(maliciousId);
       if (!group) return ctx.fail('group not found');
       group.entries.push({ id: 'e2', text: 'probe again', createdAt: '2026-09-30T00:00:00Z' });
       group.updatedAt = '2026-09-30T00:00:00Z';
     });
-    expect(again.ok).toBe(false);
-    expect(String(again.error)).toContain('corrupt');
+    expect(again.ok).toBe(true);
+    // 越界仍然没有发生（第二次写的渲染同样被丢弃）。
+    expect(fs.existsSync(path.join(os.tmpdir(), `${ESCAPE_NAME}.md`))).toBe(false);
+    // 触碰毒组的写会重新登记（记录 + 备份再次可见，直到毒组被移除）。
+    expect(listCorruptRecords().some((r) => r.domain === 'po')).toBe(true);
   });
 });
