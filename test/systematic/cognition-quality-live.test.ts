@@ -184,7 +184,9 @@ suite('真实模型扩展认知质量覆盖（隔离合成材料）', () => {
     vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(dayTime(14)));
     const { migrateLegacyCognition } = await import('../../src/main/features/cognition_migration');
     expect((await migrateLegacyCognition(uid, { activate: true })).errors).toEqual([]);
-    const capture = await import('../../src/main/features/recall/capture-service'); stop = capture.startRecallCaptureOrchestrator(); stop();
+    // Nightly admission requires captureSchedulingEnabled. Keep the orchestrator
+    // active for this isolated suite; afterAll cancels pending tasks.
+    const capture = await import('../../src/main/features/recall/capture-service'); stop = capture.startRecallCaptureOrchestrator();
     const { updateRecallCaptureSettings } = await import('../../src/main/features/recall/capture-settings');
     await updateRecallCaptureSettings(uid, { enabled: true, autoApproval: false, executionPolicy: 'nightly', nightlyStart: '02:00', nightlyEnd: '06:00', modelCandidates: [{ provider: 'zai', model: 'glm-5.2' }] });
     const routing = await import('../../src/main/features/recall/capture-model-routing');
