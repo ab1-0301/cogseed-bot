@@ -440,6 +440,8 @@ export async function rewriteJsonlRecords<T extends object>(
 export interface RemoveJsonlRecordsResult {
   kept: number;
   removed: number;
+  /** dropMalformedLines 模式下被丢弃的坏行数（无法解析、按"随清除移除"处理）。 */
+  droppedMalformed?: number;
 }
 
 /**
@@ -448,11 +450,17 @@ export interface RemoveJsonlRecordsResult {
  * stream: it is the physical-deletion primitive (e.g. removing an ability
  * asset version for real), so line-based locators are NOT preserved. Kept
  * records are re-serialized in order; removing everything deletes the file.
+ *
+ * 坏行默认仍抛错（破坏性重写不能静默丢弃无法解析的未知字节）。仅当调用方
+ * 显式传 dropMalformedLines（purge 级联清理：目标是移除，坏档不许把清除
+ * 永久卡死）时，无法解析的行按"随清除移除"处理并计入 droppedMalformed。
  */
 export async function removeJsonlRecords<T extends object>(
   filePath: string,
   keep: (record: T) => boolean,
+  options?: { dropMalformedLines?: boolean },
 ): Promise<RemoveJsonlRecordsResult> {
+  const dropMalformed = options?.dropMalformedLines === true;
   const lock = _getLineLock(filePath);
   return lock.runExclusive<RemoveJsonlRecordsResult>(async () => {
     let text: string;
@@ -463,14 +471,22 @@ export async function removeJsonlRecords<T extends object>(
     const hasTrailing = lines.length > 0 && lines[lines.length - 1] === '';
     const body = hasTrailing ? lines.slice(0, -1) : lines;
     const kept: T[] = [];
+    let droppedMalformed = 0;
     for (let index = 0; index < body.length; index += 1) {
-      if (!body[index].trim()) throw new Error(`line ${index} is empty`);
+      if (!body[index].trim()) {
+        if (dropMalformed) { droppedMalformed += 1; continue; }
+        throw new Error(`line ${index} is empty`);
+      }
       let record: T;
       try { record = JSON.parse(body[index]) as T; }
-      catch (err) { throw new Error(`line ${index} not JSON: ${(err as Error).message}`); }
+      catch (err) {
+        if (dropMalformed) { droppedMalformed += 1; continue; }
+        throw new Error(`line ${index} not JSON: ${(err as Error).message}`);
+      }
       if (keep(record)) kept.push(record);
     }
     const removed = body.length - kept.length;
+    const malformed = droppedMalformed;
     if (kept.length === 0) {
       try {
         await fsp.rm(filePath);
@@ -478,7 +494,7 @@ export async function removeJsonlRecords<T extends object>(
         if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
       }
       _lineCounts.set(filePath, 0);
-      return { kept: 0, removed };
+      return { kept: 0, removed, ...(malformed ? { droppedMalformed: malformed } : {}) };
     }
     const out = kept.map((record) => JSON.stringify(record)).join('\n') + '\n';
     const tmp = atomicTmpPath(filePath);
@@ -490,7 +506,7 @@ export async function removeJsonlRecords<T extends object>(
       throw err;
     }
     _lineCounts.set(filePath, kept.length);
-    return { kept: kept.length, removed };
+    return { kept: kept.length, removed, ...(malformed ? { droppedMalformed: malformed } : {}) };
   });
 }
 

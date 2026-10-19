@@ -105,12 +105,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r5-purge-nonretryable-cascade.test.ts",
-      "title": "级联 IO 失败后墓碑已落盘，重试被拒且版本流正文残留",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-sm1-purge-retry-blocked.test.ts",
       "title": "墓碑已落、级联残留未清时：重试 purge 被 assertNotPurged 挡住，投影冻结副本无通道可清",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",

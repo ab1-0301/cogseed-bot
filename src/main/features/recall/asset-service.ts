@@ -1416,6 +1416,14 @@ export async function purgeAbilityAsset(
   input: AbilityAssetUserActionInput,
   options: { requireDeleted?: boolean } = {},
 ): Promise<RecallAbilityAssetRecord> {
+  // 级联失败必须可重入重试：墓碑已落（上次级联半途失败）时，
+  // 同一入口持主记录锁复核 purged 终态后重入级联清理——assertNotPurged 只
+  // 该拦「变更」，不拦「继续清残留」。重入只重放按 id 的清理面（正文/标题
+  // 标记已随首次清除消失，按文本的候选池清理无标记可命中，天然跳过）。
+  const existing = await readRecallJsonRecord(userId, 'ability-assets', assetId);
+  if (existing?.status === 'purged') {
+    return resumePurgedAssetCascade(userId, assetId);
+  }
   // setStatus 的 mutate 会把正文清成空串，返回的墓碑不再携带
   // statement——「按文本清候选池残留」必须在清空前拿到原文。
   const beforePurge = await readRecallJsonRecord(userId, 'ability-assets', assetId);
@@ -1488,12 +1496,15 @@ export async function purgeAbilityAsset(
   if (asset.status !== 'purged') {
     throw new Error('ability asset purge skipped: review decision already applied');
   }
-  // 版本快照同样含正文，留着就不算「删除内容和版本」。审计流保留：它只有
-  // 动作名和时间戳，属于规范允许保留的不可识别最小项。
+  await sweepPurgedVersionStream(userId, assetId);
+  await cascadePurgeAssetReferences(userId, assetId, purgedStatement, purgedTitle);
+  return asset;
+}
+
+/** purge 的版本流清理段：删整流 + 删后复读复核、再清一次（双向纵深）。
+ * 复核失败不等同于干净：坏流同样不允许留在已清除资产名下。 */
+async function sweepPurgedVersionStream(userId: string, assetId: string): Promise<void> {
   await removeRecallJsonlStream(userId, 'ability-asset-versions', assetId);
-  // 双向复核（purge 侧，纵深）：删后复读一遍流——追加侧已持锁复核，正常这里
-  // 必为空；仍有行（或流已坏到读不出）说明有旁路写漏网，再清一次并留证据。
-  // 复核失败不等同于干净：坏流同样不允许留在已清除资产名下。
   try {
     const residue = await listAbilityAssetVersions(userId, assetId);
     if (residue.length) {
@@ -1504,8 +1515,24 @@ export async function purgeAbilityAsset(
     log.warn(`purge version stream unreadable, reswept assetId=${assetId}: ${error instanceof Error ? error.message : String(error)}`);
     await removeRecallJsonlStream(userId, 'ability-asset-versions', assetId);
   }
-  await cascadePurgeAssetReferences(userId, assetId, purgedStatement, purgedTitle);
-  return asset;
+}
+
+/** 墓碑已落后的级联重入：级联失败须支持重试。
+ * 终态复核持主记录锁进行；attempt 只记日志（含重放的清理段），不写新审计
+ * 行——重试不是新的治理动作，墓碑本身就是那次清除的台账。 */
+async function resumePurgedAssetCascade(userId: string, assetId: string): Promise<RecallAbilityAssetRecord> {
+  await fileEditLock(recallJsonRecordPath(userId, 'ability-assets', assetId)).runExclusive(async () => {
+    const locked = await readRecallJsonRecord(userId, 'ability-assets', assetId);
+    if (!locked) throw new Error('recall ability asset not found');
+    if (asAsset(locked).status !== 'purged') {
+      throw new Error('ability asset purge retry requires a purged tombstone');
+    }
+  });
+  log.info(`purge cascade retry re-entered assetId=${assetId}`);
+  await sweepPurgedVersionStream(userId, assetId);
+  await cascadePurgeAssetReferences(userId, assetId, '', '');
+  const raw = await readRecallJsonRecord(userId, 'ability-assets', assetId);
+  return asAsset(raw!);
 }
 
 /**
@@ -1525,9 +1552,15 @@ export async function purgeAbilityAsset(
  */
 async function cascadePurgeAssetReferences(userId: string, assetId: string, purgedStatement: string, purgedTitle = ''): Promise<void> {
   const dropAsset = (record: RecallJsonRecord) => String(record.assetId || '') !== assetId;
-  await removeRecallJsonlRecords(userId, 'usage-records', 'events', dropAsset);
-  await removeRecallJsonlRecords(userId, 'asset-usage-receipts', 'events', dropAsset);
-  await removeRecallJsonlRecords(userId, 'injection-receipts', 'events', dropAsset);
+  // 坏行按「随清除移除」处理（dropMalformedLines 为显式 opt-in，版本删版
+  // 等破坏性重写仍保持整流拒绝）：级联清理的目标是移除，一条不可解析的
+  // 坏档不应阻止清除；级联失败须支持重试。
+  for (const stream of ['usage-records', 'asset-usage-receipts', 'injection-receipts'] as const) {
+    const result = await removeRecallJsonlRecords(userId, stream, 'events', dropAsset, { dropMalformedLines: true });
+    if (result.droppedMalformed) {
+      log.warn(`purge cascade dropped malformed receipt lines assetId=${assetId} stream=${stream} lines=${result.droppedMalformed}`);
+    }
+  }
   // 动态 import：asset-service ↔ context-projection 静态互引会成环。
   const { clearAssetFromAllProjections } = await import('./context-projection');
   const cleared = await clearAssetFromAllProjections(userId, assetId);
