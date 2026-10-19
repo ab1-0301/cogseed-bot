@@ -1,0 +1,104 @@
+// Production page, controls, event delegation and preload; synthetic IPC only.
+// No scan service, user data or model is loaded by this fixture.
+const { app, BrowserWindow, ipcMain, session } = require('electron');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const root = path.resolve(__dirname, '../../..');
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cognition-scan-now-'));
+app.setPath('userData', path.join(temporary, 'electron'));
+const table = JSON.parse(fs.readFileSync(path.join(root, 'src/renderer/locales/zh.json'), 'utf8'));
+let completeBoot, finishScan, scanCalls = 0;
+let stats = { ok: true, sweep: {}, runtime: { running: false } };
+const bootReady = new Promise(resolve => { completeBoot = resolve; });
+ipcMain.handle('cogseed.env', () => ({ ok: true, platform: process.platform, isDev: true }));
+ipcMain.handle('cogseed.ping', () => ({ ok: true }));
+ipcMain.on('cogseed:bootI18n', event => { event.returnValue = { ok: true, lang: 'zh', tables: { zh: table } }; });
+ipcMain.handle('cogseed.invoke', async (_event, { channel, payload }) => {
+  if (channel === 'user.init') return { ok: true, user_id: 'synthetic-scan-user' };
+  if (channel === 'prefs.getOnboarding' || channel === 'prefs.getTourCompleted') return { ok: true, completed: true };
+  if (channel === 'config.getLanguage' || channel === 'config.getUiLanguage') return { ok: true, language: 'zh' };
+  if (channel === 'log.record') {
+    if (payload?.module === 'boot' && /^boot total/.test(payload.message)) completeBoot();
+    return { ok: true };
+  }
+  if (channel === 'recall.captures.settings.get') return { ok: true,
+    settings: { enabled: true, autoApproval: false, nightlyStart: '01:00', nightlyEnd: '05:00' },
+    capabilities: { autoApproval: true }, modelSelection: { configured: [] }, model: { channel: 'cli' } };
+  if (channel === 'recall.captures.stats') return stats;
+  if (channel === 'recall.captures.sweep.run') {
+    scanCalls++;
+    return new Promise(resolve => { finishScan = resolve; });
+  }
+  return { ok: false, error: 'Unrelated channel unavailable in isolated scan fixture' };
+});
+
+app.whenReady().then(async () => {
+  let window, failed = false;
+  try {
+    session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_details, callback) => callback({ cancel: true }));
+    window = new BrowserWindow({ show: false, width: 1440, height: 960,
+      webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, preload: path.join(root, 'src/main/preload.js') } });
+    await window.loadFile(path.join(root, 'src/renderer/index.html'));
+    await Promise.race([bootReady, new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('Renderer boot did not finish')), 10_000); timer.unref();
+    })]);
+    const js = code => window.webContents.executeJavaScript(code);
+    const until = code => js(`(async () => {
+      const end = performance.now() + 3000;
+      while (!(${code})) {
+        if (performance.now() > end) throw new Error(${JSON.stringify('Timed out: ' + code)});
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    })()`);
+    const check = async (name, code) => { if (!(await js(code))) throw new Error(name); };
+    const button = `document.querySelector('[data-act="nightly-scan-now"]')`;
+    const visibleDialog = `Array.from(document.querySelectorAll('[role="dialog"]')).find(node => node.getClientRects().length > 0)`;
+    const screenshot = async name => {
+      if (!process.env.COGSEED_SCAN_SCREENSHOTS) return;
+      fs.mkdirSync(process.env.COGSEED_SCAN_SCREENSHOTS, { recursive: true });
+      fs.writeFileSync(path.join(process.env.COGSEED_SCAN_SCREENSHOTS, name + '.png'), (await window.webContents.capturePage()).toPNG());
+    };
+    const pushStats = next => { stats = next; window.webContents.send('cognition:changed', { collection: 'capture-sweep' }); };
+    await js(`(async () => { await loadRendererFeature('recall'); CogAssets.router.go({ name: 'settings' }); setView('recall'); await CogAssets.loadRoute(); })()`);
+    await until(`${button} && !${button}.disabled`);
+    await js(`${button}.click()`);
+    await until(`${button}.disabled`);
+    // The old confirmation would leave the IPC counter at zero and a dialog open.
+    await check('scan button opens no confirmation', `!(${visibleDialog})`);
+    if (scanCalls !== 1) throw new Error('One click must issue one scan request without another decision');
+    await js(`${button}.click()`);
+    if (scanCalls !== 1) throw new Error('Pending button allowed duplicate scan');
+    pushStats({ ok: true, sweep: {}, runtime: { running: true, startedAt: '2026-01-01T01:00:00Z' } });
+    finishScan({ ok: true, ran: true });
+    await until(`${button}.disabled && ${button}.textContent.includes('扫描中')`);
+    await screenshot('scan-running-desktop');
+    pushStats({ ok: true, sweep: { lastResult: { finishedAt: '2026-01-01T01:01:00Z', scanned: 1, queued: 0, failed: 0 } }, runtime: { running: false } });
+    await until(`!${button}.disabled`);
+
+    // Resize this hidden synthetic window, never the user's running instance.
+    window.setSize(900, 760);
+    await js(`${button}.focus()`);
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
+    window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+    await until(`${button}.disabled`);
+    if (scanCalls !== 2) throw new Error('Keyboard activation did not start a scan');
+    finishScan({ ok: false, error: '合成扫描错误：请重试' });
+    await until(`(${visibleDialog})?.textContent.includes('合成扫描错误')`);
+    await screenshot('scan-error-narrow');
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await until(`!(${visibleDialog}) && !${button}.disabled`);
+    await js(`${button}.click()`);
+    await until(`${button}.disabled`);
+    if (scanCalls !== 3) throw new Error('Failure did not allow retry');
+    await check('retry opens no confirmation', `!(${visibleDialog})`);
+    finishScan({ ok: true, ran: true });
+    console.log('@@SCAN_NOW_PASSED@@');
+  } catch (error) {
+    failed = true; console.error(error.stack || error);
+  } finally {
+    window?.destroy(); app.exit(failed ? 1 : 0);
+  }
+});

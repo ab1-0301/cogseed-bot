@@ -224,8 +224,6 @@
             break;
           }
           case 'nightly-scan-now': {
-            const ok = await NS.confirmUser(T('cognition.settings_discovery_scan_confirm', '立即跑一轮发现扫描，检查尚未覆盖的新会话与新增消息；会消耗模型额度，扫描在后台进行。确认开始？'));
-            if (!ok) break;
             await A.runNightlyScanNow();
             break;
           }
