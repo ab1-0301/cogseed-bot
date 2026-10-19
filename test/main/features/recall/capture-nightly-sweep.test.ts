@@ -649,10 +649,38 @@ describe('the sole nightly cognition pipeline', () => {
       return answer(output);
     });
     const result = await capture.runRecallCapture(USER, (await records())[0].id);
-    expect(result).toMatchObject({ status: 'failed', visibility: 'internal', errorCode: 'summary_failed' });
+    expect(result).toMatchObject({ status: 'failed', visibility: 'internal', errorCode: 'summary_output_invalid',
+      reasonCode: 'quote outside submitted source' });
     expect(result.contextSummary).toBeUndefined();
     expect(mocks.runModel).not.toHaveBeenCalled();
     expect(mocks.saveCandidate).not.toHaveBeenCalled();
+  });
+  it('records a summary model failure with the host failure token instead of a generic summary failure', async () => {
+    const capture = await api();
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    await settings.updateRecallCaptureSettings(USER, { modelCandidates: [{ provider: 'openai', model: 'first' }] });
+    mocks.runSummary.mockImplementation(async () => ({ text: 'partial', meta: { error: { kind: 'provider_error', message: '503 service unavailable' } } }));
+    await capture.runNightlyCaptureSweep(USER, WINDOW, await settings.readRecallCaptureSettings(USER));
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result).toMatchObject({ status: 'failed', visibility: 'internal', errorCode: 'summary_model_failed', reasonCode: 'provider_error' });
+    expect(result.contextSummary).toBeUndefined();
+    expect(mocks.runModel).not.toHaveBeenCalled();
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    // One model failure advances the protection circuit without holding the night.
+    const budgets = await import('../../../../src/main/features/recall/capture-model-budget');
+    expect(await budgets.readCaptureModelBudget(USER)).toMatchObject({ failureGuard: { consecutiveFailures: 1, held: false } });
+  });
+  it('separates an oversized summary response from validation failures and keeps the night retryable', async () => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    mocks.runSummary.mockImplementation(async () => ({ text: 'x'.repeat(16_001), meta: {} }));
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result).toMatchObject({ status: 'failed', visibility: 'internal', errorCode: 'summary_budget_exhausted', reasonCode: 'output too large' });
+    expect(result.contextSummary).toBeUndefined();
+    expect(mocks.runModel).not.toHaveBeenCalled();
+    // The model call behind an exhausted output budget completed; validator and
+    // budget failures never advance the model-failure circuit or hold the night.
+    const budgets = await import('../../../../src/main/features/recall/capture-model-budget');
+    expect(await budgets.readCaptureModelBudget(USER)).toMatchObject({ failureGuard: { consecutiveFailures: 0, held: false } });
   });
   it('does not treat an aborted summary as completed even when it contains valid output', async () => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);

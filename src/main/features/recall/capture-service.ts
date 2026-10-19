@@ -176,6 +176,9 @@ export interface RecallCaptureRecord extends RecallJsonRecord {
   autoApprovalEnabledAt?: string;
   recallViewId?: string;
   errorCode?: string;
+  /** 失败细分（固定校验器短语或宿主失败 token，≤80 字符，非用户/模型文本）。
+   *  旧记录无此字段照常读取；与 errorCode 同步清除。 */
+  reasonCode?: string;
   recoveredAt?: string;
   startedAt?: string;
   finishedAt?: string;
@@ -407,7 +410,9 @@ interface ParsedCandidate {
 }
 
 class CaptureFailure extends Error {
-  constructor(readonly code: string, message: string) {
+  /** Optional machine-readable sub-reason (fixed validator phrase or host
+   * failure token; never user or model text) persisted beside `errorCode`. */
+  constructor(readonly code: string, message: string, readonly reasonCode?: string) {
     super(message);
   }
 }
@@ -576,6 +581,7 @@ function asCapture(value: RecallJsonRecord): RecallCaptureRecord {
       ? undefined
       : value.stage,
     ...(normalizeModelUsage(value.modelUsage) ? { modelUsage: normalizeModelUsage(value.modelUsage) } : {}),
+    ...(typeof value.reasonCode === 'string' && value.reasonCode.trim() ? { reasonCode: value.reasonCode } : {}),
   } as RecallCaptureRecord;
 }
 
@@ -933,21 +939,51 @@ export async function readRecallCaptureModelRuntime(userId?: string) {
   }
 }
 
+/** Fixed host failure token for a model-side summary/value failure; the
+ * provider's diagnostic message never enters records, logs or telemetry. */
+function captureModelFailureReasonCode(error: { kind?: unknown } | undefined): string {
+  return String((error && typeof error.kind === 'string' && error.kind) || 'aborted').slice(0, 40);
+}
+
+/** Budget-class phrases thrown by the summary validator itself
+ * (capture-context-summary.ts); a summary can outgrow its bounded output
+ * even when every model call succeeded. */
+const CAPTURE_SUMMARY_BUDGET_REASONS = new Set(['output too large', 'summary compression budget exhausted',
+  'compression input too large', 'checkpoint summary exceeds budget', 'checkpoint merge exceeds budget']);
+
+/** The summary validator rejects malformed output with fixed
+ * `invalid capture context summary: <reason>` phrases of its own — never user
+ * or model text. Surface that reason so a failure stays diagnosable. */
+function captureSummaryInvalidReason(error: unknown): string | undefined {
+  const match = /^invalid capture context summary: (.+)$/.exec(error instanceof Error ? error.message : '');
+  const reason = match?.[1].trim();
+  return reason ? reason.slice(0, 80) : undefined;
+}
+
+function captureSummaryFailure(reason: string): CaptureFailure {
+  return CAPTURE_SUMMARY_BUDGET_REASONS.has(reason)
+    ? new CaptureFailure('summary_budget_exhausted', `context summary exceeded its output budget: ${reason}`, reason)
+    : new CaptureFailure('summary_output_invalid', `context summary failed validation: ${reason}`, reason);
+}
+
 async function runCaptureAnalysisModel(
   userId: string, capture: RecallCaptureRecord, stage: 'summary' | 'value', message: string, signal?: AbortSignal, shouldContinue?: () => Promise<boolean>,
 ): Promise<string> {
-  const errorCode = stage === 'summary' ? 'summary_failed' : 'value_judgment_failed';
   const settings = await readRecallCaptureSettings(userId);
   const modelCandidates = await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates);
   const systemPrompt = prompts.load(stage === 'summary' ? 'cognition_capture_summary' : 'cognition_capture_value') + (capture.feedbackObservations?.length ? '\nobservations are authenticated user feedback about a specific prior task and exact asset version, not verbatim chat text or a new standing instruction. Preserve that attribution. Do not fabricate an evidence quote for metadata, infer a current-version defect from historical-version feedback, or generalize one click into a durable rule.' : '');
-  if (!systemPrompt.trim()) throw new CaptureFailure(errorCode, 'analysis prompt unavailable');
+  if (!systemPrompt.trim()) throw new CaptureFailure(stage === 'summary' ? 'summary_failed' : 'value_judgment_failed', 'analysis prompt unavailable');
   const { result } = await runRecallCaptureModel(userId, { sessionId: `memory-${stage}-recall-${capture.id}`,
     systemPrompt, modelCandidates, message, signal, shouldContinue: shouldContinue || (() => nightlyCaptureCanStart(userId)),
     cliContext: { conversationId: capture.conversationId, agentId: `recall-capture-${stage}`,
       agentName: stage === 'summary' ? 'Context Summary' : 'Value Screening' }, budget: { jobId: capture.id, stage } });
   if (result.meta.aborted || result.meta.error) {
-    throw new CaptureFailure(result.meta.error?.kind === 'auth' ? 'model_auth_required' : errorCode,
-      'capture analysis did not complete');
+    if (result.meta.error?.kind === 'auth') throw new CaptureFailure('model_auth_required', 'capture analysis did not complete');
+    // A model-side failure (transport error, abort without a signal) is kept
+    // apart from output-validation failures; the fixed host failure token goes
+    // to the record, never provider message text.
+    throw new CaptureFailure(stage === 'summary' ? 'summary_model_failed' : 'value_judgment_failed',
+      'capture analysis did not complete', captureModelFailureReasonCode(result.meta.error));
   }
   return result.text;
 }
@@ -1616,6 +1652,7 @@ function requeueInterruptedCapture(userId: string, id: string): Promise<RecallCa
         status: 'queued',
         stage: undefined,
         errorCode: undefined,
+        reasonCode: undefined,
         updatedAt: new Date().toISOString(),
       }
     : current);
@@ -1696,6 +1733,7 @@ async function screenQueuedRecallCapture(
             status: 'failed',
             visibility: 'internal',
             errorCode: 'source_unavailable',
+            reasonCode: undefined,
             finishedAt,
             updatedAt: finishedAt,
           }),
@@ -1897,6 +1935,7 @@ async function persistPreparedCapture(userId: string, capture: RecallCaptureReco
         autoWrite: undefined,
         candidateIds,
         errorCode: supportEvaluationFailed ? 'candidate_support_unavailable' : undefined,
+        reasonCode: undefined,
         finishedAt,
         durationMs: durationSince(current.startedAt, finishedAt),
         ...(modelUsage ? { modelUsage } : {}),
@@ -1939,7 +1978,7 @@ export async function runRecallCapture(
   const executionSettings = await readRecallCaptureSettings(userId);
   if (!executionSettings.enabled) {
     return updateCapture(userId, id, current => current.status !== 'queued' ? current : {
-      ...current, status: 'cancelled', visibility: 'internal', errorCode: 'capture_disabled', updatedAt: new Date().toISOString(),
+      ...current, status: 'cancelled', visibility: 'internal', errorCode: 'capture_disabled', reasonCode: undefined, updatedAt: new Date().toISOString(),
     });
   }
   if (!await canContinue()) return queued;
@@ -1956,6 +1995,7 @@ export async function runRecallCapture(
           visibility: 'internal',
           resumeStatus: undefined,
           errorCode: sourceControl.availability === 'removed' ? 'source_removed' : 'source_paused',
+          reasonCode: undefined,
           updatedAt: new Date().toISOString(),
         });
   }
@@ -1976,6 +2016,7 @@ export async function runRecallCapture(
         status: 'extracting' as const,
         stage: 'model_check' as const,
         errorCode: undefined,
+        reasonCode: undefined,
         startedAt,
         autoApprovalEpoch: current.feedbackRevision ? undefined : captureAutoApprovalAuthorization(executionSettings).autoApprovalEpoch,
         autoApprovalEnabledAt: current.feedbackRevision ? undefined : captureAutoApprovalAuthorization(executionSettings).autoApprovalEnabledAt,
@@ -2063,6 +2104,12 @@ export async function runRecallCapture(
           || (error as { code?: string })?.code === 'ABORT_ERR') return settleInterruptedCapture(userId, id);
         if (error instanceof CaptureFailure) throw error;
         if ((error as { code?: string }).code === 'capture_model_not_configured') throw new CaptureFailure('model_not_configured', 'capture model configuration is required');
+        // Split the former single summary_failed so logs and records tell model
+        // failures, validator rejections and output-budget exhaustion apart.
+        const invalidReason = captureSummaryInvalidReason(error);
+        if (invalidReason) throw captureSummaryFailure(invalidReason);
+        if ((error as { code?: string }).code === 'capture_model_unavailable')
+          throw new CaptureFailure('summary_model_failed', 'capture analysis model did not complete', 'capture_model_unavailable');
         throw new CaptureFailure('summary_failed', 'context summary failed validation');
       }
       capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
@@ -2650,6 +2697,7 @@ export async function runRecallCapture(
     if (signal?.aborted || (error as { code?: string })?.code === 'ABORT_ERR') return settleInterruptedCapture(userId, id);
     const code = error instanceof CaptureFailure ? error.code
       : (error as { code?: string }).code === 'capture_model_not_configured' ? 'model_not_configured' : 'capture_failed';
+    const reasonCode = error instanceof CaptureFailure ? error.reasonCode : undefined;
     const status: RecallCaptureStatus = code === 'model_not_configured' || code === 'model_auth_required'
       ? 'configuration_required'
       : 'failed';
@@ -2657,6 +2705,8 @@ export async function runRecallCapture(
       capture_id: capture.id,
       conversation_id: capture.conversationId,
       error_code: code,
+      // Fixed validator phrase or host failure token; never user/model text.
+      ...(reasonCode ? { reason_code: reasonCode } : {}),
     });
     const finishedAt = new Date().toISOString();
     void bumpRecallCaptureStats(userId, {
@@ -2671,6 +2721,8 @@ export async function runRecallCapture(
           status,
           visibility: 'internal',
           errorCode: code,
+          // Shorthand keeps a stale sub-reason from surviving a later failure.
+          reasonCode,
           finishedAt,
           durationMs: durationSince(current.startedAt, finishedAt),
           updatedAt: finishedAt,
@@ -2775,6 +2827,7 @@ export async function promoteRecallCaptureCandidate(
       stage: 'asset_write',
       writingCandidateId: candidateId,
       errorCode: undefined,
+      reasonCode: undefined,
       updatedAt: new Date().toISOString(),
     };
   });
@@ -2789,6 +2842,7 @@ export async function promoteRecallCaptureCandidate(
             stage: undefined,
             writingCandidateId: undefined,
             errorCode: undefined,
+            reasonCode: undefined,
             updatedAt: new Date().toISOString(),
           }
         : current
@@ -2803,6 +2857,7 @@ export async function promoteRecallCaptureCandidate(
             stage: undefined,
             writingCandidateId: undefined,
             errorCode: 'asset_write_failed',
+            reasonCode: undefined,
             updatedAt: new Date().toISOString(),
           }
         : current
@@ -2849,6 +2904,7 @@ export async function recoverRecallCaptures(userId: string): Promise<number> {
         stage: undefined,
         writingCandidateId: undefined,
         errorCode: 'asset_write_interrupted',
+        reasonCode: undefined,
         recoveredAt,
         updatedAt: recoveredAt,
       }));
@@ -2860,6 +2916,7 @@ export async function recoverRecallCaptures(userId: string): Promise<number> {
         status: 'queued',
         stage: undefined,
         errorCode: undefined,
+        reasonCode: undefined,
         recoveredAt,
         updatedAt: recoveredAt,
       }));
@@ -3181,6 +3238,7 @@ export async function runNightlyCaptureSweep(
             visibility: 'internal',
             resumeStatus: undefined,
             errorCode: availability === 'removed' ? 'source_removed' : 'source_paused',
+            reasonCode: undefined,
             updatedAt: new Date().toISOString(),
           });
       counters.skipped += 1;
@@ -3227,7 +3285,7 @@ export async function runNightlyCaptureSweep(
       if (!options.manual && (capture.lastAttemptReviewDay || capture.reviewDay!) >= day.key) continue;
       const retried = await updateCapture(userId, capture.id, current => !captureNeedsSupportRetry(current)
         ? current : { ...current, status: 'queued', visibility: current.candidateIds.length ? 'visible' : 'internal', reviewSnapshot: undefined, stage: undefined, attempt: current.attempt + 1, lastAttemptReviewDay: day.key,
-          errorCode: undefined, startedAt: undefined, finishedAt: undefined, updatedAt: startedAt });
+          errorCode: undefined, reasonCode: undefined, startedAt: undefined, finishedAt: undefined, updatedAt: startedAt });
       await scheduleKnownRecallCapture(userId, retried);
       counters.retried += 1;
     }
