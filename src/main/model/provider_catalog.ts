@@ -139,6 +139,9 @@ export function curatedModelsFor(providerId: string): ProviderModelEntry[] {
  * points to the same API protocol and base URL family.
  */
 export const PI_MODEL_PROVIDER_ALIAS: Readonly<Record<string, string>> = {
+  // The saved `zai` id is the China-region Zhipu Coding Plan preset above.
+  // pi-ai's `zai` catalog targets the separate international service.
+  'zai':               'zai-coding-cn',
   'minimax-portal-cn': 'minimax-cn',
   'minimax-portal':    'minimax',
 };
