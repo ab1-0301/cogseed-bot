@@ -19,7 +19,7 @@ const action = (act: string) => ({ dataset: { act, id: candidate.id }, getAttrib
 describe('独立本体建议的阅读与编辑', () => {
   it('以拟保存内容开头，不用说明文字或认知空表单代替结果', () => {
     const html = setup().render();
-    const body = html.slice(html.indexOf('class="ca-activity-detail-body"'));
+    const body = html.slice(html.indexOf('class="ca-activity-detail-body ca-detail-body"'));
     expect(body.indexOf(after.description)).toBeLessThan(body.indexOf('整理依据'));
     expect(body).toContain('修改前'); expect(body).toContain('未记录');
     expect(body).toContain('原 v1 → 新 v2'); expect(body).toContain('设备');

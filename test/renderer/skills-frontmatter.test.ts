@@ -333,7 +333,7 @@ describe('skills renderer frontmatter parsing', () => {
     expect(html).toContain('data-f="judgment"');
     expect(html).toContain('Keep every approval tied to source evidence.');
     expect(html).toContain('data-f="scope"');
-    expect(html).toContain('value="project,review"');
+    expect(html).toContain('value="原有设置：project、审查与评审"');
     expect(visibleText(html)).toContain('运行证据');
     expect(visibleText(html)).toContain('记忆证据');
     expect(html).toContain('data-act="cand-adopt-with-form"');
@@ -424,7 +424,7 @@ describe('skills renderer frontmatter parsing', () => {
     );
 
     expect(html).toContain('<h2>Second Method</h2>');
-    expect(visibleText(html.split('<aside class="ca-library-detail"')[1])).not.toContain('First Rule');
+    expect(visibleText(html.split('<aside class="ca-detail-card ca-library-detail"')[1])).not.toContain('First Rule');
   });
 
   it('normalizes structured evidence refs and only marks longer audit histories as truncated', () => {
@@ -451,7 +451,7 @@ describe('skills renderer frontmatter parsing', () => {
     expect(visibleText(html)).not.toContain('kse-episode-1');
     expect(visibleText(html)).not.toContain('conversation-1');
     expect(visibleText(html)).toContain('任务复盘：一次任务');
-    expect(visibleText(html)).toContain('不可读取');
+    expect(visibleText(html)).toContain('来源记录不可用');
     expect(html).not.toContain('data-act="open-conversation" data-id="conversation-1"');
     expect(visibleText(html)).not.toContain('[object Object]');
     expect(visibleText(html)).not.toContain('仅显示最近 12 条');

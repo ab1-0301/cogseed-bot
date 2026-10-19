@@ -40,7 +40,7 @@ describe('系统活动接入真实资产修改审批', () => {
     expect(html).toContain('ui-resource-card');
     for (const text of ['当前 v3', '提议基于 v3', '内容', '本次变化', '原正文', proposal.payload.statement, proposal.reason, '批准后更新目标资产并记录新版本']) expect(html).toContain(text);
     expect(html).not.toContain('data-f="judgment"');
-    const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer">'));
+    const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer ca-detail-footer">'));
     for (const decision of ['confirm', 'defer', 'reject']) expect(footer).toContain(`data-decision="${decision}"`);
   });
 

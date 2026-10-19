@@ -96,7 +96,26 @@ app.whenReady().then(async () => {
     await waitFor('ontology review', () => js(`!!document.querySelector('[data-act="cand-adopt-with-form"]:not([disabled])')`));
     check('read view shows actual result, previous value and update identity without empty cognition fields', await js(`(() => { const card=document.querySelector('.ca-activity-detail');return card.textContent.includes(${JSON.stringify(description)}) && card.textContent.includes('本体记录 · 建议更新') && card.textContent.includes('未记录') && !card.querySelector('input,textarea,select') && !card.textContent.includes('使用边界'); })()`));
     check('footer has four named actions and result is visible above the fold', await js(`(() => { const buttons=[...document.querySelectorAll('.ca-activity-detail-footer button')];const body=document.querySelector('.ca-review-ontology-change .content-text').getBoundingClientRect();return buttons.length===4 && buttons.every(b=>b.textContent.trim()) && body.bottom<document.querySelector('.ca-activity-detail-footer').getBoundingClientRect().top; })()`));
+    check('detail type scale and comparison spacing follow the shared contract', await js(`(() => {
+      const q=s=>document.querySelector(s), css=s=>getComputedStyle(q(s));
+      const after=q('.ca-detail-after').getBoundingClientRect(), before=q('.ca-detail-before').getBoundingClientRect();
+      return css('.ca-detail-head h2').fontSize==='18px' && css('.ca-detail-after h3').fontSize==='14px'
+        && css('.ca-detail-after .content-text').fontSize==='15px' && css('.ca-detail-after .content-text').lineHeight==='24px'
+        && getComputedStyle(q('.ca-detail-head')).marginBottom==='0px' && before.top-after.bottom<=16 && before.top>=after.bottom && !q('.ca-detail-after dt');
+    })()`));
+    outcome.geometry = await js(`['.ca-detail-head','.ca-detail-body','.ca-review-ontology','.ca-review-ontology-change'].map(s=>{const e=document.querySelector(s),c=getComputedStyle(e),r=e.getBoundingClientRect();return {selector:s,top:r.top,bottom:r.bottom,padding:c.padding,margin:c.margin,gap:c.gap,display:c.display};})`);
     await capture('ontology-review-desktop');
+    await activate('.ca-review-ontology-change details > summary');
+    check('expanded structure keeps readable labels and values with no horizontal overflow', await js(`(() => {
+      const panel=document.querySelector('.ca-detail-body'), dt=panel.querySelector('dt'), dd=panel.querySelector('dd');
+      return getComputedStyle(dt).fontSize==='13px' && getComputedStyle(dd).fontSize==='15px'
+        && panel.scrollWidth<=panel.clientWidth && dt.getBoundingClientRect().height<30
+        && getComputedStyle(panel.querySelector('details .ca-detail-group')).paddingTop==='16px';
+    })()`));
+    await js(`document.querySelector('.ca-detail-body').scrollTop=360`);
+    await capture('ontology-review-expanded');
+    await activate('.ca-review-ontology-change details > summary');
+    await js(`document.querySelector('.ca-detail-body').scrollTop=0`);
     await activate('[data-act="activity-edit"]');
     check('edit mode names the instructions and keeps confirmation out of the editor', await js(`!!document.querySelector('[data-f="judgment"]') && !document.querySelector('[data-act="cand-adopt-with-form"]') && document.activeElement.dataset.f==='judgment'`));
     await js(`(()=>{const f=document.querySelector('[data-f="judgment"]');f.value='保留设备类型，不增加频率示例。';f.dispatchEvent(new Event('input',{bubbles:true}));})()`);
@@ -126,6 +145,48 @@ app.whenReady().then(async () => {
     await waitFor('saved readonly view', () => js(`document.querySelector('.ca-activity-detail')?.textContent.includes('本次保存内容')`));
     check('processed view retains content without editing or confirmation', await js(`document.querySelector('.ca-activity-detail').textContent.includes(${JSON.stringify(description)}) && !document.querySelector('[data-act="activity-edit"],[data-act="cand-adopt-with-form"]')`));
     await capture('ontology-review-saved');
+    // Same production detail template, with long prose, boundaries and a source quote.
+    const asset = { schemaVersion: 2, ownerId: uid, id: 'detail-style-asset', candidateId: 'synthetic-style-source', type: 'cognition', contentCategory: 'rule',
+      title: '设备检查记录规范', statement: '检查前核对设备编号。\n温度超过 80°C 时停止检查，不跳过记录。', value: '安排检查任务，核对设备状态与处置记录。',
+      applicableWhen: ['设备检查与交接'], forbiddenWhen: ['缺少编号时不作出放行结论'], scope: 'general', origin: 'manual',
+      status: 'active', maturity: 'seed', version: '1', activeVersion: '1', createdAt: at, updatedAt: at,
+      evidenceRefs: [{ kind: 'conversation', id: 'detail-style-source', title: '合成检查说明', excerpt: '检查前核对设备编号。温度超过 80°C 时停止检查。' }] };
+    await load('features/chats.ts').createConversation(uid, { conversationId: 'detail-style-source', kind: 'normal', title: '合成检查说明' });
+    await store.writeRecallJsonRecord(uid, 'ability-assets', asset.id, asset);
+    await js(`(async()=>{await CogAssets.reload();CogAssets.router.go({name:'overview',assetId:'detail-style-asset'});})()`);
+    await waitFor('asset style',()=>js(`document.querySelector('.ca-library-detail .ca-asset-body')?.textContent.includes('80°C')`));
+    check('cognition detail shares prose, heading and boundary styles', await js(`(() => {
+      const card=document.querySelector('.ca-library-detail'), css=s=>getComputedStyle(card.querySelector(s));
+      return css('h2').fontSize==='18px' && css('h3').fontSize==='14px' && css('.ca-asset-body').fontSize==='15px'
+        && css('dt').fontSize==='13px' && css('dd p').fontSize==='15px' && card.querySelector('.ca-detail-body').scrollWidth<=card.querySelector('.ca-detail-body').clientWidth;
+    })()`));
+    await capture('cognition-detail-desktop');
+    await js(`(()=>{const body=document.querySelector('.ca-library-detail-body');body.scrollTop=body.scrollHeight;})()`);
+    check('sources and open history retain readable text and reachable actions', await js(`(() => {
+      const body=document.querySelector('.ca-detail-body'), quote=body.querySelector('blockquote');
+      for(const detail of body.querySelectorAll('details')) detail.open=true;
+      return !!quote && getComputedStyle(quote).fontSize==='15px' && getComputedStyle(body.querySelector('summary')).fontSize==='13px'
+        && [...document.querySelectorAll('.ca-detail-footer button')].every(b=>b.getBoundingClientRect().bottom<=innerHeight);
+    })()`));
+    await capture('cognition-detail-history');
+    await js(`CogAssets.openPersonalOntology({moduleId:'module-review',recordId:'def-review'})`);
+    await waitFor('ontology inline inspector',()=>js(`!!document.querySelector('.ont-inspector.ca-detail-card')`));
+    check('ontology inspector shares the field contract without changing its inline position',await js(`(() => {
+      const panel=document.querySelector('.ont-inspector'), row=panel.querySelector('.ontology-ws-detail-row');
+      return getComputedStyle(panel.querySelector('h2')).fontSize==='18px' && getComputedStyle(row.querySelector('b')).fontSize==='13px'
+        && getComputedStyle(row.querySelector('span')).fontSize==='15px' && getComputedStyle(panel).position!=='fixed'
+        && getComputedStyle(panel.querySelector('.ca-detail-title-row')).borderTopWidth==='0px';
+    })()`));
+    await capture('ontology-inline-detail');
+    await activate('.ont-inspector [data-ontology-action="record-details"]');
+    await waitFor('ontology history detail',()=>js(`!!document.querySelector('.ca-detail-record-page .ontology-ws-history')`));
+    check('ontology version details keep the same paragraph and label roles',await js(`(() => {
+      const page=document.querySelector('.ca-detail-record-page');
+      return getComputedStyle(page.querySelector('.ontology-ws-detail-row b')).fontSize==='13px'
+        && getComputedStyle(page.querySelector('.ontology-ws-detail-row')).fontSize==='15px'
+        && page.getBoundingClientRect().width<=860 && getComputedStyle(page).paddingLeft==='24px';
+    })()`));
+    await capture('ontology-version-detail');
   } catch (error) { outcome.failed.push(error.stack || String(error));
     if (window) { outcome.pageError = await js(`Array.from(document.querySelectorAll('[role=dialog], .ui-toast')).map(el=>el.textContent).join('\\n')`).catch(()=>''); await capture('ontology-review-failure').catch(()=>{}); }
   } finally {

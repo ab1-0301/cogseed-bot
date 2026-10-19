@@ -11,7 +11,7 @@ describe('系统活动列表与逐项审核', () => {
     expect(html).toContain('每页 50 条');
     expect(html).toContain('data-f="summary"');
     expect(html).not.toContain('data-f="type"');
-    const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer">'));
+    const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer ca-detail-footer">'));
     expect(footer).toContain('data-act="cand-adopt-with-form"');
     expect(footer).toContain('data-act="activity-save-draft"');
   });

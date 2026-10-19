@@ -22,7 +22,7 @@ const renderDetail = (asset: Record<string, unknown> = BASE, state: Record<strin
 
 const useCard = (html: string) => {
   const start = html.indexOf('ca-library-records');
-  return start < 0 ? '' : html.slice(start, html.indexOf('<footer class="ca-library-detail-footer">', start));
+  return start < 0 ? '' : html.slice(start, html.indexOf('<footer class="ca-library-detail-footer ca-detail-footer">', start));
 };
 
 describe('正式认知资产详情页', () => {
@@ -42,15 +42,15 @@ describe('正式认知资产详情页', () => {
     expect(html).toContain('ca-prototype-boundaries');
     expect(html).not.toContain('data-f="type"');
     expect(html).toContain('在用 v2');
-    expect(html).toContain('2 条来源记录');
-    expect(html.indexOf('ca-asset-body')).toBeLessThan(html.indexOf('ca-library-sources'));
+    expect((html.match(/class="ca-review-source"/g) || [])).toHaveLength(1); // Same source is shown once.
+    expect(html.indexOf('ca-asset-body')).toBeLessThan(html.indexOf('ca-review-evidence'));
     const scopeSection = html.indexOf('<section class="ca-library-scope">');
     expect(scopeSection).toBeGreaterThan(-1);
     expect(html.indexOf('ca-asset-body')).toBeLessThan(scopeSection);
-    expect(scopeSection).toBeLessThan(html.indexOf('ca-library-sources'));
-    expect(html.indexOf('ca-library-sources')).toBeLessThan(html.indexOf('ca-library-versions'));
+    expect(scopeSection).toBeLessThan(html.indexOf('ca-review-evidence'));
+    expect(html.indexOf('ca-review-evidence')).toBeLessThan(html.indexOf('ca-library-versions'));
     expect(html.indexOf('ca-library-versions')).toBeLessThan(html.indexOf('ca-library-records'));
-    const footer = html.slice(html.indexOf('<footer class="ca-library-detail-footer">'));
+    const footer = html.slice(html.indexOf('<footer class="ca-library-detail-footer ca-detail-footer">'));
     expect(footer).toContain('data-action="pause"');
     expect(footer).toContain('data-act="edit-asset"');
   });

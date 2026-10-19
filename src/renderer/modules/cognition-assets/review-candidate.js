@@ -747,10 +747,10 @@
     const intentText = intent => intent === 'correct' ? T('cognition.formation_correct_intent', '纠正记错的内容')
       : intent === 'change' ? T('cognition.formation_change_intent', '现实发生变化，保留过去')
         : intent === 'create' ? T('cognition.formation_create', '新增记录') : T('cognition.activity_operation_update', '建议更新');
-    const changeHtml = changes.map(change => `<article><h4>${esc(boxName(change.box))} · ${esc(change.after?.name || change.before?.name || T('cognition.formation_record', '关联记录'))} · ${esc(intentText(change.intent))}</h4>
+    const changeHtml = changes.map(change => `<article class="ca-detail-group"><h4>${esc(boxName(change.box))} · ${esc(change.after?.name || change.before?.name || T('cognition.formation_record', '关联记录'))} · ${esc(intentText(change.intent))}</h4>
       ${read(T('cognition.activity_target_label', '目标 / 版本'), change.before ? T('cognition.formation_versions', '原 v{before} → 新 v{after}', { before: String(change.before.version), after: String(change.after?.version) }) : T('cognition.formation_create', '新增记录'))}
       <details class="details"><summary>${esc(T('cognition.formation_before', '修改前'))}</summary>${recordHtml(change.before, beforeRecords)}</details>
-      <div><h4>${esc(T('cognition.formation_after', '拟保存内容'))}</h4>${recordHtml(change.after, afterRecords)}</div></article>`).join('');
+      <div class="ca-detail-after"><h4>${esc(T('cognition.formation_after', '拟保存内容'))}</h4>${recordHtml(change.after, afterRecords)}</div></article>`).join('');
     const standaloneChanges = standalone ? changes.map(change => {
       const before = change.before, after = change.after;
       if (!after) return `<p role="alert">${esc(T('cognition.ontology_preview_missing', '未读到拟保存内容，不能确认。请刷新后核对。'))}</p>`;
@@ -762,14 +762,18 @@
       if (before?.name !== after.name && after.name && mainFields.length) {
         mainFields.unshift('name'); labels.name = T('cognition.asset_version_diff_title_field', '标题');
       }
-      const body = mainFields.length ? mainFields.map(key => read(labels[key], renderValue(after, key, afterRecords))).join('') : recordHtml(after, afterRecords);
-      const old = mainFields.length ? mainFields.map(key => read(labels[key], renderValue(before, key, beforeRecords))).join('') : recordHtml(before, beforeRecords);
+      // One prose field needs no nested label under “proposed / previous”.
+      const mainContent = (record, records) => mainFields.length === 1
+        ? `<p class="content-text">${esc(renderValue(record, mainFields[0], records) || missing())}</p>`
+        : mainFields.length ? mainFields.map(key => read(labels[key], renderValue(record, key, records))).join('') : recordHtml(record, records);
+      const body = mainContent(after, afterRecords);
+      const old = mainContent(before, beforeRecords);
       return `<article class="ca-review-ontology-change">
         ${changes.length > 1 ? `<h3>${esc(after.name || named(after.subjectId, afterRecords))}</h3>` : ''}
         <p class="note">${esc(before ? T('cognition.formation_versions', '原 v{before} → 新 v{after}', { before: String(before.version), after: String(after.version) }) : T('cognition.formation_create', '新增记录'))}</p>
-        <section><h3>${esc(T(candidate.status === 'integrated' ? 'cognition.ontology_saved_content' : 'cognition.formation_after', candidate.status === 'integrated' ? '本次保存内容' : '拟保存内容'))}</h3>${body}</section>
-        <section><h3>${esc(T('cognition.formation_before', '修改前'))}</h3>${before ? old : `<p>${esc(T('cognition.formation_new_record', '此前没有这条记录'))}</p>`}</section>
-        ${mainFields.length ? `<details class="details"><summary>${esc(T('cognition.ontology_structure_access', '结构、范围与使用权限'))}</summary>${recordHtml(after, afterRecords)}${before ? `<h4>${esc(T('cognition.ontology_original_record', '修改前的完整记录'))}</h4>${recordHtml(before, beforeRecords)}` : ''}</details>` : ''}
+        <section class="ca-detail-after"><h3>${esc(T(candidate.status === 'integrated' ? 'cognition.ontology_saved_content' : 'cognition.formation_after', candidate.status === 'integrated' ? '本次保存内容' : '拟保存内容'))}</h3>${body}</section>
+        <section class="ca-detail-before"><h3>${esc(T('cognition.formation_before', '修改前'))}</h3>${before ? old : `<p>${esc(T('cognition.formation_new_record', '此前没有这条记录'))}</p>`}</section>
+        ${mainFields.length ? `<details class="details"><summary>${esc(T('cognition.ontology_structure_access', '结构、范围与使用权限'))}</summary>${recordHtml(after, afterRecords)}${before ? `<section class="ca-detail-group"><h4>${esc(T('cognition.ontology_original_record', '修改前的完整记录'))}</h4>${recordHtml(before, beforeRecords)}</section>` : ''}</details>` : ''}
       </article>`;
     }).join('') : '';
     const blocked = Array.isArray(plan.blockedReasons) && plan.blockedReasons.length;
@@ -848,12 +852,12 @@
         control: { kind: 'input', value: output.title, attrs: { ...attrs('title'), maxlength: 1000 } } })
         + NS.ui.cognitionContentFields({ ...output, scope: plan.sources[0].head.scope, scopePolicy: plan.sources[0].head.scopePolicy }, { controls: inputs });
     };
-    return `<section><h3>${esc(T('cognition.organization_results', '整理后的完整内容'))}</h3>${plan.draft.outputs.map((output, index) => `<section><h4>${index + 1} / ${plan.draft.outputs.length}</h4>${candidate.organizationReceipt ? `<p>${esc(T('cognition.detail_saved_version', '已保存 v{n}', { n: candidate.organizationReceipt.assets[index].version }))}</p>` : ''}${edit ? controls(output, index) : `<h4>${esc(output.title)}</h4>${NS.ui.cognitionContentFields({ ...output, scope: plan.sources[0].head.scope, scopePolicy: plan.sources[0].head.scopePolicy })}`}
+    return `<section><h3>${esc(T('cognition.organization_results', '整理后的完整内容'))}</h3>${plan.draft.outputs.map((output, index) => `<section class="ca-detail-group"><h4>${index + 1} / ${plan.draft.outputs.length}</h4>${candidate.organizationReceipt ? `<p>${esc(T('cognition.detail_saved_version', '已保存 v{n}', { n: candidate.organizationReceipt.assets[index].version }))}</p>` : ''}${edit ? controls(output, index) : `<h4>${esc(output.title)}</h4>${NS.ui.cognitionContentFields({ ...output, scope: plan.sources[0].head.scope, scopePolicy: plan.sources[0].head.scopePolicy })}`}
       ${outputOntology(output, index)}
       <p>${esc(T('cognition.organization_correspondence', '原文对应'))}</p>${output.excerpts.map(part => `<p class="content-text">${esc(plan.sources.find(source => source.head.id === part.assetId)?.head.title || part.assetId)}：${esc(part.quote)}</p>`).join('')}
       ${NS.ui.cognitionSources(plan.sources.filter(source => output.sourceAssetIds.includes(source.head.id)).flatMap(source => source.content.evidenceRefs || []), 'candidate:' + candidate.id)}
       ${candidate.organizationReceipt ? btn(T('cognition.organization_open_result', '查看结果'), 'open-asset', { id: plan.resultIds[index] }) : ''}</section>`).join('')}</section>
-<section><h3>${esc(T('cognition.organization_originals', '原条目与归档去向'))}</h3>${plan.sources.map(source => `<h4>${esc(source.content.title)} · v${esc(source.content.activeVersion || source.content.version)}</h4>${NS.ui.cognitionContentFields(source.content)}${NS.ui.cognitionSources(source.content.evidenceRefs || [], 'organization:' + source.head.id)}`).join('')}</section>
+<section><h3>${esc(T('cognition.organization_originals', '原条目与归档去向'))}</h3>${plan.sources.map(source => `<article class="ca-detail-group"><h4>${esc(source.content.title)} · v${esc(source.content.activeVersion || source.content.version)}</h4>${NS.ui.cognitionContentFields(source.content)}${NS.ui.cognitionSources(source.content.evidenceRefs || [], 'organization:' + source.head.id)}</article>`).join('')}</section>
       <section><h3>${esc(T('cognition.stock_changes', '整理变化与依据'))}</h3><p>${esc(plan.draft.reason)}</p><p>${esc(T('cognition.organization_archive_note', '确认后新建以上内容，原条目归档；原正文、版本和历史引用保留。'))}</p>
       <h3>${esc(T('cognition.organization_ontology', '本体影响'))}</h3>${plan.ontologyChanges.length ? plan.ontologyChanges.map(change => `<h4>${esc(change.after.name || change.after.id)}</h4><p>${esc(change.after.status === 'archived' ? T('cognition.organization_ontology_archive', '原共享规则归档，历史保留') : change.before ? T('cognition.organization_ontology_relink', '保留身份与有效时间，当前来源续接到新认知') : T('cognition.organization_ontology_create', '为新认知建立共享规则'))}</p><p class="content-text">${esc(change.after.requirement || change.after.description || change.after.object?.value || '')}</p>`).join('') : `<p>${esc(T('cognition.organization_no_ontology', '无本体变化'))}</p>`}</section>
       <div class="actions actions-right" data-activity-primary-actions>${edit ? btn(T('cognition.organization_confirm', '确认整组整理'), 'cand-adopt-with-form', { id: candidate.id, primary: true, disabled: !candidate.capabilities?.canPromote }) + btn(T('cognition.activity_save_draft', '保存修改并校验'), 'activity-save-draft', { id: candidate.id }) : ''}${candidate.capabilities?.canReject ? btn(T('cognition.inbox_action_reject', '拒绝'), 'cand-decide', { id: candidate.id, data: { action: 'reject' }, danger: true }) + btn(T('cognition.activity_defer', '稍后处理'), 'activity-defer', { id: candidate.id }) : ''}${candidate.organizationReceipt && !candidate.organizationReceipt.undoneAt ? btn(T('cognition.organization_undo', '撤销本次整理'), 'activity-undo-organization', { id: candidate.id }) : candidate.organizationReceipt?.undoneAt ? `<p>${esc(T('cognition.organization_undone', '本次整理已撤销'))}</p>` : ''}</div>`;

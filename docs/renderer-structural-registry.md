@@ -323,6 +323,7 @@ Review trigger: ...
 - **Status**: Proposed（等待 reviewers 审批）
 - **Scope**: 我的认知详情及系统活动的资产修改提议。
 - **Boundary**: 外壳采用 `uiCard`，候选编辑字段采用 `uiField`；使用边界与提议字段用原生 `dl/dt/dd` 纵向呈现。资产修改审批直接投影现有 `asset-approvals`，不伪装为夜间提取候选，不放宽形成门槛。详情共用认知字段模板：完整正文、用途、使用边界、变化与关联、来源及历史；修改建议在依据版本上应用改动，保存后读取对应版本记录。两页保留各自路由、草稿和动作，卡片与抽屉沿用 `uiCard` / `uiDrawerController`。宽度 ≤1100px 或高度 ≤500px 时采用 480px（不超过 94vw）抽屉，遮罩、样式及交互使用同一断点。操作调用已有版本重检审批服务。
+- **Content styling (2026-10-19)**: 现有详情壳接入 `details.css` 的同一排版契约，覆盖认知、系统活动、本体内嵌记录及版本详情。字体、间距和内容样式白名单见 [详情样式规范](cognition-detail-styles.md)；不新增外壳、控件或交互生命周期。
 - **Independent ontology review (2026-10-19)**: 在同一详情壳展示拟保存内容、修改前内容及依据，结构与权限复用原生 `details`。不渲染认知专属空字段。修改要求使用现有 `uiField` 与草稿保护，保存、取消及确认复用 `uiButton`；未确认的修改不会作为本体正文保存。不引入共享控件或新的页面外壳。
 - **Conversation integration (2026-10-16)**: `[proposal:id]` 复用共享 `uiButton`，只定位同一系统活动详情；缺失、读取失败时不回退其他项。引用与旧对话审批卡从既有读取 IPC 同步真实状态，不由模型声称结果；旧卡完整读取成功前禁用确认。没有新增审批外壳或叶子控件。
 - **Required shared seams**: `uiCard`、`uiField`、`uiButton`、已有反馈与路由、i18n、设计 token。

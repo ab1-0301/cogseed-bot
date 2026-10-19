@@ -82,7 +82,7 @@ describe('asset correction entry', () => {
 
     for (const rendered of renderedDetails) {
       const editActionIndex = rendered.indexOf('data-act="edit-asset"');
-      const footerIndex = rendered.indexOf('<footer class="ca-library-detail-footer"');
+      const footerIndex = rendered.indexOf('<footer class="ca-library-detail-footer ');
       const versionDisclosure = rendered.match(/data-act="library-show-versions"/)?.[0] || '';
       const recordsDisclosure = rendered.match(/data-act="library-show-records"/)?.[0] || '';
 
