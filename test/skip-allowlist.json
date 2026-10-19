@@ -45,12 +45,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r1-po-path-traversal.test.ts",
-      "title": "组 id 含 ../ 时，渲染副本与写前快照都写出各自沙箱与 WS_ROOT 之外",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r1-po-restricted-kb-index.test.ts",
       "title": "restricted 值原文写入 md 副本，且 search/kb 索引钩子被调用",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",

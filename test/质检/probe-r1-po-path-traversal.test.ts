@@ -46,7 +46,7 @@ async function loadStore() {
 }
 
 describe('恶意 id 路径穿越', () => {
-  it.skip('组 id 含 ../ 时，渲染副本与写前快照都写出各自沙箱与 WS_ROOT 之外', async () => {
+  it('组 id 含 ../ 时，渲染副本与写前快照都不越界：非法 id 丢弃并按 corrupt-guard 口径登记', async () => {
     const maliciousId = `../../../../../${ESCAPE_NAME}`;
     // 直接落一个被篡改/恶意同步的文档（normalizeGroup 不拒绝该 id）
     fs.mkdirSync(path.dirname(poDocFile()), { recursive: true });
@@ -75,23 +75,27 @@ describe('恶意 id 路径穿越', () => {
     });
     expect(result.ok).toBe(true);
 
-    // 越界断言 1：渲染副本写在 os.tmpdir() 根（WS_ROOT 之外）
+    // 应然 1：渲染副本未写出沙箱（os.tmpdir() 根没有探针文件——渲染写被丢弃）。
     const escapedMd = path.join(os.tmpdir(), `${ESCAPE_NAME}.md`);
-    expect(fs.existsSync(escapedMd)).toBe(true);
-    const mdText = fs.readFileSync(escapedMd, 'utf8');
-    // 普通组渲染副本只含字段区/流水区（无标题行），断言组正文确实写出
-    expect(mdText).toContain('## 字段区');
-    expect(mdText).toContain('probe');
+    expect(fs.existsSync(escapedMd)).toBe(false);
 
-    // 越界断言 2：写前快照目录同样越界（writePoGroupSnapshot 无 safeId 检查）
-    // po-history 起 5 级 `..` → os.tmpdir()（WS_ROOT 之外，与 md 同级）
+    // 应然 2：写前快照同样未越界（快照侧 safeId 守卫既有，本用例一并钉住）。
     const escapedSnapshotDir = path.join(os.tmpdir(), ESCAPE_NAME);
-    const snapshotFiles = fs.existsSync(escapedSnapshotDir)
-      ? fs.readdirSync(escapedSnapshotDir).filter((n) => n.endsWith('.json'))
-      : [];
-    expect(snapshotFiles.length).toBeGreaterThanOrEqual(1);
-    // 快照内容含改前整组状态（含 values 正文）
-    const snapText = fs.readFileSync(path.join(escapedSnapshotDir, snapshotFiles[0]), 'utf8');
-    expect(snapText).toContain('逃逸组');
+    expect(fs.existsSync(escapedSnapshotDir)).toBe(false);
+
+    // 应然 3：非法 id 不再被静默跳过——按 corrupt-guard 口径登记（domain 'po'）。
+    const { listCorruptRecords } = await import('../../src/main/util/corrupt-guard');
+    const records = listCorruptRecords();
+    expect(records.some((r) => r.domain === 'po')).toBe(true);
+
+    // 应然 4：登记即拒写 latch 生效——同一文档的后续写入被拒绝，直到走恢复通道。
+    const again = await store.editPoDoc(UID, (ctx) => {
+      const group = ctx.touch(maliciousId);
+      if (!group) return ctx.fail('group not found');
+      group.entries.push({ id: 'e2', text: 'probe again', createdAt: '2026-09-30T00:00:00Z' });
+      group.updatedAt = '2026-09-30T00:00:00Z';
+    });
+    expect(again.ok).toBe(false);
+    expect(String(again.error)).toContain('corrupt');
   });
 });

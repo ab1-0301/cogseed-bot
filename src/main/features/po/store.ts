@@ -133,11 +133,48 @@ function groupAbsPath(uid: string, relPath: string): string {
   return path.join(userOntologyGroupsDir(uid), relPath.replace('.personal_ontology_groups/', ''));
 }
 
+/**
+ * 渲染副本相对路径的安全段校验（路径穿越守卫）：必须形如
+ * `.personal_ontology_groups/<safeId>.md`。字符集权威复用 storage.safeId
+ * （与快照 / 台账 / 历史读入口同一把尺，不自造规则）；段外字符——含 `../`
+ * 穿越、路径分隔符、绝对路径——一律不进渲染写。
+ */
+function safeRenderRelPath(relPath: string): string | null {
+  const prefix = '.personal_ontology_groups/';
+  if (!relPath.startsWith(prefix) || !relPath.endsWith('.md')) return null;
+  const idSegment = relPath.slice(prefix.length, relPath.length - '.md'.length);
+  return safeId(idSegment) ? relPath : null;
+}
+
+/**
+ * 非法组 id / relPath 的统一处置：该组的渲染副本丢弃（不写盘、不进索引），
+ * 并按 corrupt-guard 同一口径登记坏档（domain 'po'：copy 备份 + 拒写 latch，
+ * 恢复通道 cognition.corrupt.*）。理由串与日志只含长度等元信息，不落 id 原文
+ * （它可能携带任意用户字节）。
+ */
+function rejectUnsafeRenderRelPath(uid: string, relPath: string): void {
+  reportCorruptFile(
+    poDocPath(uid),
+    `unsafe group render relPath rejected (id charset, relPathLen=${relPath.length})`,
+    { domain: PO_CORRUPT_DOMAIN },
+  );
+  log.warn('po render refused: unsafe group id/relPath; copy dropped', {
+    uid,
+    domain: PO_CORRUPT_DOMAIN,
+    relPathLen: relPath.length,
+  });
+}
+
 /** 写一个组的渲染副本；内容非空才收进 kb 索引（v1 口径：create/空内容
  *  不触发 reindex，只有内容写入会）。尽力而为，不阻塞主写路径。 */
 function syncGroupRender(uid: string, group: PoGroup): void {
   try {
     const relPath = poGroupRelPath(group);
+    // 渲染写前校验组 id/relPath；非法（含路径穿越）→ 副本丢弃 + 坏档登记。
+    if (!safeRenderRelPath(relPath)) {
+      rejectUnsafeRenderRelPath(uid, relPath);
+      return;
+    }
     const abs = groupAbsPath(uid, relPath);
     const rendered = renderGroupMarkdown(group);
     writeTextAtomicSync(abs, rendered);
@@ -152,6 +189,12 @@ function syncGroupRender(uid: string, group: PoGroup): void {
 
 /** 删一个组的渲染副本 + 踢出 kb 索引（尽力而为）。 */
 function dropGroupRender(uid: string, relPath: string): void {
+  // 删除路径同样先过安全段校验——非法 relPath 不做任何盘上/索引操作，
+  // 与 syncGroupRender 同口径丢弃 + 登记（rm/索引钩子都不吃穿越路径）。
+  if (!safeRenderRelPath(relPath)) {
+    rejectUnsafeRenderRelPath(uid, relPath);
+    return;
+  }
   try {
     fs.rmSync(groupAbsPath(uid, relPath), { force: true });
   } catch { /* 尽力而为 */ }
