@@ -230,7 +230,8 @@ export function collectInspectionFindings(
       key: findingKey('outdated', [asset.id]),
       category: 'outdated',
       assetIds: [asset.id],
-      title: String(asset.title || asset.id),
+      // 巡检记录是持久台账，只落 id 引用，不落资产标题。
+      title: asset.id,
       detail: `超过 ${INSPECTION_OUTDATED_DAYS} 天没有更新过（最后更新 ${String(asset.updatedAt).slice(0, 10)}），可能已经过时。`,
     });
   }
@@ -251,7 +252,8 @@ export function collectInspectionFindings(
       key: findingKey('conflict', group.map((asset) => asset.id)),
       category: 'conflict',
       assetIds: group.map((asset) => asset.id),
-      title: String(group[0].title || group[0].id),
+      // 同上，只落 id 引用。
+      title: group.map((asset) => asset.id).join('+'),
       detail: `同一句正文被归成了 ${[...types].sort().join(' / ')} 两种类型，需要你裁定它到底是哪一种。`,
     });
   }
@@ -269,7 +271,8 @@ export function collectInspectionFindings(
         key: findingKey('duplicate', [left.id, right.id]),
         category: 'duplicate',
         assetIds: [left.id, right.id],
-        title: String(left.title || left.id),
+        // 同上，只落 id 引用。
+        title: `${left.id}+${right.id}`,
         detail: `这两条看字面很像（${Math.round(score * 100)}%）：要不要合并？系统不替你判断。`,
       });
     }
@@ -390,6 +393,45 @@ export function startAssetInspectionLoop(
       scheduled = null;
     },
   };
+}
+
+/** purge 级联清理段：存量巡检运行记录里引用被清除资产的发现，
+ *  标题清成不可识别形式（新发现只落 id，本函数收存量尾巴）。无命中不写盘
+ *  （幂等，可随级联重入重试）。 */
+export async function sweepPurgedAssetFromInspectionRuns(userId: string, assetId: string): Promise<number> {
+  const REDACTED = '（内容已彻底清除）';
+  const needsSweep = (findings: InspectionFinding[]): boolean => findings
+    .some((finding) => finding.assetIds.includes(assetId) && finding.title !== REDACTED);
+  let names: string[];
+  try {
+    names = await fs.readdir(runsDirectory(userId));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  let swept = 0;
+  for (const name of names) {
+    if (!name.endsWith('.json') || !safeId(name.slice(0, -5))) continue;
+    const runId = name.slice(0, -5);
+    try {
+      // 预读只为「无命中不写盘」；改写以锁内最新 raw 为准。
+      const raw = await readRecallJsonRecord(userId, RUNS_COLLECTION, runId);
+      if (!raw || !needsSweep(asRun(raw).findings)) continue;
+      await updateRecallJsonRecord(userId, RUNS_COLLECTION, runId, (locked) => {
+        if (!locked) throw new Error('asset inspection run not found');
+        const run = asRun(locked);
+        if (!needsSweep(run.findings)) return locked;
+        const findings = run.findings.map((finding) => finding.assetIds.includes(assetId)
+          ? { ...finding, title: REDACTED }
+          : finding);
+        return { ...run, findings } as unknown as RecallJsonRecord;
+      });
+      swept += 1;
+    } catch (error) {
+      log.warn('inspection run purge sweep skipped', { runId, error: (error as Error).message });
+    }
+  }
+  return swept;
 }
 
 /** 最新一轮的发现（未处置的）→ 待确认清单条目（`id` 前缀 `inspection:`）。 */

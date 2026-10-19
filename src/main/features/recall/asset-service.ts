@@ -467,12 +467,13 @@ async function appendVersion(userId: string, asset: RecallAbilityAssetRecord, me
 
 /** 台账摘要的隐私边界。
  *
- *  正文类字段**只留字数**：台账是给用户逐条读的账，不是第二份正文副本。
- *  要逐字对比，版本流里有完整快照（版本对比视图读的就是它）。
+ *  文本类字段（正文/标题/用途/条件/自由文本 scope）**只留字数或条数**，任何
+ *  情况下不落原文或前缀：台账是给用户逐条读的账，不是第二份正文副本——
+ *  purge 之后它也是必须拿得出手的「不可识别最小项」。要逐字对比，版本流里
+ *  有完整快照（版本对比视图读的就是它）；但版本流本身随 purge 一并清除。
  */
-const AUDIT_BODY_FIELDS: ReadonlySet<string> = new Set(['statement', 'value', 'applicableWhen', 'forbiddenWhen']);
+const AUDIT_BODY_FIELDS: ReadonlySet<string> = new Set(['statement', 'value', 'title', 'scope', 'applicableWhen', 'forbiddenWhen']);
 const AUDIT_SUMMARY_MAX_CHARS = 240;
-const AUDIT_BODY_PREFIX_CHARS = 60;
 const AUDIT_VALUE_MAX_CHARS = 80;
 
 /** 参与台账前后值比对的字段：只取用户/模型能改的那几维，治理派生量
@@ -487,17 +488,12 @@ function clipAuditText(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
-/** 单个字段值 → 台账摘要文本。 */
+/** 单个字段值 → 台账摘要文本。文本类字段只报字数/条数（审计只留
+ *  字段名、字数、动作、时间）；枚举/数值类治理字段保留值本身。 */
 export function summarizeAuditValue(field: string, value: unknown): string {
   if (value === undefined || value === null || value === '') return '—';
   if (AUDIT_BODY_FIELDS.has(field)) {
-    const text = Array.isArray(value) ? value.map((entry) => String(entry)).join('；') : String(value);
-    const size = Array.isArray(value) ? `${value.length} 条` : `${text.length} 字`;
-    const flat = text.replace(/\s+/g, ' ').trim();
-    const prefix = flat.slice(0, AUDIT_BODY_PREFIX_CHARS);
-    // 短正文整段就是"前缀"——这时不给前缀等于台账什么都没说（用户看不出改了
-    // 什么），而它本来也没超出前缀预算，没有多泄露任何东西。
-    return prefix.length < flat.length ? `${size}·「${prefix}…」` : `${size}·「${prefix}」`;
+    return Array.isArray(value) ? `${value.length} 条` : `${String(value).length} 字`;
   }
   if (Array.isArray(value)) return `${value.length} 项`;
   return clipAuditText(String(value), AUDIT_VALUE_MAX_CHARS);
@@ -1424,6 +1420,7 @@ export async function purgeAbilityAsset(
   // statement——「按文本清候选池残留」必须在清空前拿到原文。
   const beforePurge = await readRecallJsonRecord(userId, 'ability-assets', assetId);
   const purgedStatement = String((beforePurge as { statement?: unknown } | undefined)?.statement || '').trim();
+  const purgedTitle = String((beforePurge as { title?: unknown } | undefined)?.title || '').trim();
   const asset = await setStatus(userId, assetId, 'purged', input, () => ({
     title: '',
     statement: '',
@@ -1507,7 +1504,7 @@ export async function purgeAbilityAsset(
     log.warn(`purge version stream unreadable, reswept assetId=${assetId}: ${error instanceof Error ? error.message : String(error)}`);
     await removeRecallJsonlStream(userId, 'ability-asset-versions', assetId);
   }
-  await cascadePurgeAssetReferences(userId, assetId, purgedStatement);
+  await cascadePurgeAssetReferences(userId, assetId, purgedStatement, purgedTitle);
   return asset;
 }
 
@@ -1526,7 +1523,7 @@ export async function purgeAbilityAsset(
  *
  * 幂等：流不存在或没有匹配行都不报错、不写新账——反复清除不会留下重复痕迹。
  */
-async function cascadePurgeAssetReferences(userId: string, assetId: string, purgedStatement: string): Promise<void> {
+async function cascadePurgeAssetReferences(userId: string, assetId: string, purgedStatement: string, purgedTitle = ''): Promise<void> {
   const dropAsset = (record: RecallJsonRecord) => String(record.assetId || '') !== assetId;
   await removeRecallJsonlRecords(userId, 'usage-records', 'events', dropAsset);
   await removeRecallJsonlRecords(userId, 'asset-usage-receipts', 'events', dropAsset);
@@ -1551,6 +1548,21 @@ async function cascadePurgeAssetReferences(userId: string, assetId: string, purg
   const rejectedByText = await rejectCandidatesByText(userId, purgedStatement, 'asset purged');
   if (rejectedByText.rejectedCount > 0) {
     log.info(`purge cascade rejected same-text candidates assetId=${assetId} count=${rejectedByText.rejectedCount}`);
+  }
+  // 报告/巡检台账不留正文——写入侧已改口径，存量残留（旧报告
+  // 引用了被清除资产的标题/正文）在此清成不可识别形式。失败上抛，由级联
+  // 的可重入通道（墓碑已落仍可重试）兜住，不吞错。
+  const { sweepPurgedAssetFromCleanupReports } = await import('./cleanup-report-service');
+  const sweptReports = await sweepPurgedAssetFromCleanupReports(
+    userId, assetId, [purgedTitle, purgedStatement].filter(Boolean),
+  );
+  if (sweptReports > 0) {
+    log.info(`purge cascade redacted cleanup report entries assetId=${assetId} reports=${sweptReports}`);
+  }
+  const { sweepPurgedAssetFromInspectionRuns } = await import('./asset-inspection-service');
+  const sweptRuns = await sweepPurgedAssetFromInspectionRuns(userId, assetId);
+  if (sweptRuns > 0) {
+    log.info(`purge cascade redacted inspection findings assetId=${assetId} runs=${sweptRuns}`);
   }
 }
 

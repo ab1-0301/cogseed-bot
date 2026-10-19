@@ -221,14 +221,15 @@ export async function runAssetCleanup(userId: string, options: RunCleanupOptions
   const uncertain: CleanupUncertainItem[] = [];
 
   try {
-    // ① 命名规范化建议：原始标题和正文保持原样。
+    // ① 命名规范化建议：原始标题和正文保持原样。报告条目保存
+    // 字段名与字数（标题全文不进报告——它是持久台账，不是内容副本）。
     for (const asset of pool) {
       const normalized = normalizeAssetTitle(asset.title);
       if (!normalized || normalized === asset.title) continue;
       const item: CleanupReportItem = { assetId: asset.id, kind: 'title_normalized', status: 'uncertain',
-        before: asset.title, after: normalized, reason: '自动检查只提出标题规范化建议，等待逐条确认' };
+        before: `标题 ${asset.title.length} 字`, after: `标题 ${normalized.length} 字`, reason: '自动检查只提出标题规范化建议，等待逐条确认' };
       items.push(item);
-      uncertain.push({ assetId: asset.id, title: asset.title, question: `是否将标题改为「${normalized}」？`, reason: item.reason });
+      uncertain.push({ assetId: asset.id, question: `标题有可规范化的空白或结尾标点（${asset.title.length} 字 → ${normalized.length} 字），是否到详情页处理？`, reason: item.reason });
       await patchReport(userId, reportId, () => ({ items: [...items], uncertain: [...uncertain] }));
       continue;
     }
@@ -252,7 +253,8 @@ export async function runAssetCleanup(userId: string, options: RunCleanupOptions
           before: '独立条目', after: `建议并入 ${target.id}`, mergedIntoAssetId: target.id,
           reason: '同正文不构成合并授权；自动检查只报告，保留双方身份与内容' };
         items.push(item);
-        uncertain.push({ assetId: source.id, title: source.title, question: `与「${target.title}」正文相同，是否需要人工核对身份与归并影响？`, reason: item.reason });
+        // 引用对端用 id，不落标题全文。
+        uncertain.push({ assetId: source.id, question: `与资产 ${target.id} 正文相同，是否需要人工核对身份与归并影响？`, reason: item.reason });
         await patchReport(userId, reportId, () => ({ items: [...items], uncertain: [...uncertain] }));
         continue;
       }
@@ -304,9 +306,10 @@ export async function runAssetCleanup(userId: string, options: RunCleanupOptions
       if (consensus.length) {
         const names = consensus.map((entry) => entry.name);
         const item: CleanupReportItem = { assetId: asset.id, kind: 'tag_added', status: 'uncertain',
-          before: '（未分类）', after: names.join('、'), reason: '自动检查只建议同源标签，等待逐条确认' };
+          // 标签名是用户手写内容（purge 墓碑同口径清理面），只落条数。
+          before: '（未分类）', after: `标签 ${names.length} 条`, reason: '自动检查只建议同源标签，等待逐条确认' };
         items.push(item);
-        uncertain.push({ assetId: asset.id, title: asset.title, question: `是否补充标签「${names.join('、')}」？`, reason: item.reason });
+        uncertain.push({ assetId: asset.id, question: `同源多数标签建议补充 ${names.length} 条，是否到详情页查看？`, reason: item.reason });
         await patchReport(userId, reportId, () => ({ items: [...items], uncertain: [...uncertain] }));
         continue;
       }
@@ -338,8 +341,8 @@ function compareAndMaybeUncertain(
   const newer = older.id === left.id ? right : left;
   uncertain.push({
     assetId: older.id,
-    ...(older.title ? { title: older.title } : {}),
-    question: `这条和「${String(newer.title || newer.id).slice(0, 40)}」看字面很像（${Math.round(score * 100)}%），要不要合并？`,
+    // 对端引用用 id，不落标题全文。
+    question: `这条和资产 ${newer.id} 看字面很像（${Math.round(score * 100)}%），要不要合并？`,
     reason: '正文不同但高度重叠：是不是同一个意思需要人来判，系统不擅自合并。',
   });
   return true;
@@ -379,6 +382,88 @@ export function pendingCleanupUncertainItems(
       ...(entry.title ? { title: entry.title } : {}),
       question: entry.question,
     })));
+}
+
+/** purge 级联清理段：把已清除资产留在报告台账里的标题/正文
+ *  残留清成不可识别形式。命中两种情况：
+ *  ① 条目属于被清除资产（assetId 相同）；
+ *  ② 条目文本字段包含被清除资产的标题/正文片段（旧报告的 question/title
+ *     会整段引用资产标题或对端资产标题）。
+ *  只清文本字段，保留结构、处置状态（decision）与 id 引用；无命中不写盘
+ *  （幂等，可随级联重入重试）。 */
+export async function sweepPurgedAssetFromCleanupReports(
+  userId: string,
+  assetId: string,
+  markers: readonly string[],
+): Promise<number> {
+  const REDACTED = '（内容已彻底清除）';
+  const hitsMarker = (text: unknown): boolean => typeof text === 'string'
+    && markers.some((marker) => marker && text.includes(marker));
+  const redactItems = (report: CleanupReport): { items: CleanupReportItem[]; changed: boolean } => {
+    let changed = false;
+    const items = report.items.map((item): CleanupReportItem => {
+      const owns = item.assetId === assetId;
+      if (!owns && !hitsMarker(item.before) && !hitsMarker(item.after) && !hitsMarker(item.note)) return item;
+      changed = true;
+      return {
+        ...item,
+        ...(owns || hitsMarker(item.before) ? { before: REDACTED } : {}),
+        ...(owns || hitsMarker(item.after) ? { after: REDACTED } : {}),
+        ...(hitsMarker(item.note) ? { note: REDACTED } : {}),
+      };
+    });
+    return { items, changed };
+  };
+  const redactUncertain = (report: CleanupReport): { uncertain: CleanupUncertainItem[]; changed: boolean } => {
+    let changed = false;
+    const uncertain = report.uncertain.map((entry): CleanupUncertainItem => {
+      const owns = entry.assetId === assetId;
+      if (!owns && !hitsMarker(entry.title) && !hitsMarker(entry.question) && !hitsMarker(entry.reason)) return entry;
+      changed = true;
+      // title 整体去掉（不落任何标题形态）；question 换成不含内容的失效说明；
+      // decision 保留——用户处置过的事实不因清除而丢账。
+      const next: CleanupUncertainItem = {
+        assetId: entry.assetId,
+        question: REDACTED,
+        reason: hitsMarker(entry.reason) ? REDACTED : entry.reason,
+        ...(entry.decision ? { decision: entry.decision } : {}),
+      };
+      return next;
+    });
+    return { uncertain, changed };
+  };
+  let names: string[];
+  try {
+    names = await fs.readdir(reportsDirectory(userId));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  let swept = 0;
+  for (const name of names) {
+    if (!name.endsWith('.json') || !safeId(name.slice(0, -5))) continue;
+    const reportId = name.slice(0, -5);
+    try {
+      const raw = await readRecallJsonRecord(userId, 'cleanup-reports', reportId);
+      if (!raw) continue;
+      const pre = asReport(raw);
+      // 预读只为「无命中不写盘」；实际改写以锁内最新 raw 为准，避免覆盖
+      // 并发 patchReport 写下的其他字段。
+      if (!redactItems(pre).changed && !redactUncertain(pre).changed) continue;
+      await updateRecallJsonRecord(userId, 'cleanup-reports', reportId, (locked) => {
+        if (!locked) throw new Error('cleanup report not found');
+        const report = asReport(locked);
+        const items = redactItems(report);
+        const uncertain = redactUncertain(report);
+        return { ...report, items: items.items, uncertain: uncertain.uncertain } as unknown as RecallJsonRecord;
+      });
+      swept += 1;
+    } catch (error) {
+      // 单份报告读坏不阻断级联（报告不是内容权威源），计数不计入。
+      log.warn('cleanup report purge sweep skipped', { reportId, error: (error as Error).message });
+    }
+  }
+  return swept;
 }
 
 /** 旧专项入口继续可调用，但不再执行模型批量改写。返回明确的只检查报告。 */
