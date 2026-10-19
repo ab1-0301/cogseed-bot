@@ -267,7 +267,13 @@ function asAsset(value: RecallJsonRecord): RecallAbilityAssetRecord {
   // 审计项。仍然要求这些键存在（上面已校验类型），但不再要求非空——否则一条被
   // 合法清除的资产会被当成损坏记录读不出来，历史回执里的 asset:<id> 就指向虚空。
   if (value.status === 'purged') {
-    return { ...value, evidenceRefs: [] } as unknown as RecallAbilityAssetRecord;
+    // 读侧同样不透传可识别内容：清理面与 purge mutate 一一对应（宁多勿漏），
+    // 老墓碑（补清落盘前已产生的）读到即归一到同一口径。
+    const tombstone = { ...value, evidenceRefs: [], scope: '' } as RecallAbilityAssetRecord & Record<string, unknown>;
+    for (const key of ['causalRule', 'tags', 'learningProvenance', 'sensitivity', 'standingPreferenceAuthority', 'userEditDecision']) {
+      delete tombstone[key];
+    }
+    return tombstone as unknown as RecallAbilityAssetRecord;
   }
   if (value.value !== undefined) normalizeFutureUse(value.value);
   if (value.contentCategory !== undefined) readContentCategory(value.contentCategory);
@@ -1453,6 +1459,24 @@ export async function purgeAbilityAsset(
     validationCount: undefined,
     consecutiveFailures: undefined,
     lastValidatedAt: undefined,
+    // 因果规则是 R-Box 教训语义本体，cause/effect/mitigation 全是用户可读
+    // 自然语言——与 statement 同级的可识别内容。
+    causalRule: undefined,
+    // 主题标签是用户手写的分类词（与 familyName 同理，元数据但可识别）。
+    tags: undefined,
+    // scope 可能被写成场景描述句（自由文本迁移前），按可识别内容清空；
+    // 字段是 string 必填，清空口径为空串。
+    scope: '',
+    // 复盘归因明细带 plan 步骤与动作清单，是内容的事实副本。
+    learningProvenance: undefined,
+    // 敏感级是对已清除内容的分级声明：内容没了，分级成了对「无」的断言；
+    // 与 maturity 清理同理（上面的注释原以它举例，这里一并落实）。
+    sensitivity: undefined,
+    // 延续授权与编辑决定内嵌 patch/内容哈希来源链（standingPreferenceAuthority
+    // 的 editDecision、userEditDecision 的 patch），对已清除内容没有任何
+    // 授权意义，且 patch 可携带正文片段。
+    standingPreferenceAuthority: undefined,
+    userEditDecision: undefined,
   } as Partial<RecallAbilityAssetRecord>),
   // 到期清扫传 requireDeleted：锁内复核仍是 deleted 才清——
   // 清扫列表是锁外读的快照，窗口期内被用户恢复的资产不许被照单清除。

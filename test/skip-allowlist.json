@@ -87,12 +87,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r1-purge-tombstone-residue.test.ts",
-      "title": "purge 后 causalRule/tags/scope/learningProvenance 原样留在墓碑上（对照组：title/statement/familyName 已清）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r1-rename-family-revoked.test.ts",
       "title": "revoked 成员被连带改 familyName + 刷新 updatedAt（对照组：deleted 成员被跳过）",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
