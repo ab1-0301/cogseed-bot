@@ -284,6 +284,7 @@ those checks and the internal records they verify are not part of public exports
 ### Development Rules
 
 - Shared Renderer changes must reuse existing APIs; do not raise the raw-control baseline in `test/renderer/shared-ui-adoption-guard.test.ts` to bypass a regression.
+- Shell header actions are rendered by `uiShellHeaderTools()`, wrapped by `uiShellHeaderSlot()`; hydrate the static `[data-shell-header-slot]` placeholders instead of duplicating header markup.
 - Renderer layers use the named `--z-*` tokens; keyboard shortcuts must ignore IME composition.
 - Visible strings use locale files and `t(...)`; dynamic chrome updates on `i18n-change`.
 - File tools enforce path sandboxing, and tool results use the existing result caps.

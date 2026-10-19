@@ -24,6 +24,24 @@ Single-process Electron app. Main is a Node backend, renderer is vanilla HTML/CS
 - macOS and Windows are primary. Platform branches need platform-specific verification.
 - New npm dependencies require prior discussion; renderer third-party JS/CSS goes under `src/renderer/vendor/`, not npm.
 
+## Runtime Kernel
+
+- Worker stdout is the JSONL protocol channel. Never `console.*` anywhere in the worker import graph; `worker-entry.ts` diverts every console channel to stderr for exactly this reason.
+- In one assistant step, read-only tools (`PARALLEL_SAFE_TOOLS` in `kernel/execution-loop.ts`) run in a bounded pool; writes, shell, skills, connector calls and delegation are barriers. Results, session history and emitted events stay in model order.
+- Every tool call has an outer deadline (`toolTimeoutMs`). A tool that ignores its abort signal must still yield `E_RUNTIME_TOOL_TIMEOUT`; no single call may own the turn.
+- The durable transcript is an append-only prompt prefix and the current request goes last, so provider prefix caching can reuse the session. Do not move the current request to the front.
+- Delegation is Commander-only (`cogseed.coordination`): the parent starts a child with a self-contained brief (`cogseed_delegate`), then reads the outcome through `cogseed_join` — never by polling `cogseed_tasks` in model rounds. Child Agents must never receive the delegation surface.
+- Every delegated brief carries the `cogseed-result` contract; the child's block is validated and stripped by `cogseed_join` (`structured`/`structuredError`). Never infer a child's status from its prose, and treat `completed` without a block as `structuredError: missing`.
+- Every task carries `traceId` (root task id; children inherit it). Runtime metrics, `cogseed_join` and `cogseed_tasks` expose it for correlation; it is observability only and never an authorization input.
+
+## Meeting Agent Flows
+
+- `publish_outputs` is the only authoritative deliverable declaration. The native host verifies every path against the runtime session's successful write records, awaits precipitation, and returns per-file `added|skipped|failed|not_written`. Never infer the deliverable set from arbitrary `write_file` arguments when a declaration exists.
+- A repeated `transcript_glossary_apply` on an already-applied source returns the idempotency receipt (`already applied for this exact source`); it must never re-run the rules and surface a second draft.
+- Knowledge-base precipitation never overwrites: identical bytes are an idempotent skip; different bytes on the same target land as the next free `_vNNN` version.
+- A user-confirmed minutes revision must be written as a new `_vNNN` with a positive `已确认` marker before `publish_outputs`; never overwrite the draft. `publish_outputs` is the only path that archives minutes/actions (the terminal sweep covers correction artifacts only).
+- Boot recovery must not convert a `waiting_user` task into `recoverable`: the confirmation token and scan snapshot are durable, and the user's reply resumes the original task. Only active orphan states (created/queued/running) are recovered.
+
 ## Layering
 
 - `ipc/`: validate args and call features; no business logic.
