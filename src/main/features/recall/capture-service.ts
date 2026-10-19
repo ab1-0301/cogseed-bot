@@ -960,6 +960,38 @@ function captureSummaryInvalidReason(error: unknown): string | undefined {
   return reason ? reason.slice(0, 80) : undefined;
 }
 
+/** Bounded repair texts for repairable summary-validator rejections. Each
+ * restates the closed output contract for ONE retry of the same frozen input;
+ * they never quote user text or echo the previous model output. */
+const CAPTURE_SUMMARY_REPAIR_INSTRUCTIONS: Readonly<Record<string, string>> = {
+  'nonempty source requires a topic': '上一次输出缺少话题。规则：只要片段含有正文，就必须给出至少一个话题；空 topics 只能表示片段没有可摘要的正文。本阶段不做价值筛选，价值判断由后续阶段负责。请对同一输入重新输出完整 JSON。',
+  'incomplete coverage': '上一次输出的覆盖不完整。规则：coveredIds 必须恰好列出全部输入片段或输入摘要的 id，不能多也不能少。请对同一输入重新输出。',
+  'dropped input topic': '上一次输出丢弃了输入话题。规则：合并时全部输入话题必须至少映射到一个输出话题的 inputIds；不得丢掉不相关话题。请对同一输入重新输出。',
+  'unknown input topic': '上一次输出的 inputIds 含未知话题。规则：inputIds 只能引用输入中真实存在的话题 id。请对同一输入重新输出。',
+  'quote outside submitted source': '上一次输出的引文不在提交的原文片段内。规则：quote 必须是本次提交片段内逐字连续的原文，不能改标点、空白或补字；chunk 阶段 evidence 只输出 messageId 和 quote。请对同一输入重新输出。',
+  'quote outside input evidence': '上一次输出的引文不在输入证据内。规则：合并或压缩只能复用输入 evidence 已有的 messageId 和 quote，不得编造新证据。请对同一输入重新输出。',
+  'fabricated quote': '上一次输出的引文未通过逐字校验。规则：quote 必须与原文逐字一致，不能改标点、空白或补字。请对同一输入重新输出。',
+  'fabricated offset': '上一次输出的引文坐标与原文不符。规则：合并或压缩阶段保留输入已有的 start/end 且不得改变；chunk 阶段不输出坐标，坐标由主程序定位。请对同一输入重新输出。',
+  'fabricated role': '上一次输出的角色与原文不符。规则：角色由输入消息决定，合并或压缩阶段保留输入已有 role 且不得改变。请对同一输入重新输出。',
+  'object shape': '上一次输出不符合封闭输出契约。规则：输出单个 JSON 对象，仅包含 coveredIds 和 topics；每个 topic 仅包含 title、content、conditions、unresolved、attribution、evidence（合并阶段另含 inputIds）。请对同一输入重新输出。',
+  'topics shape': '上一次输出的话题列表不符合契约。规则：topics 是数组，每个话题必须含 title、content、conditions、unresolved、attribution 和非空 evidence。请对同一输入重新输出。',
+  'evidence shape': '上一次输出的证据不符合契约。规则：每个话题的 evidence 是非空数组，每项只包含 messageId、quote（合并或压缩阶段可保留已有 role、start、end）。请对同一输入重新输出。',
+  'text size or shape': '上一次输出的字段长度或类型不符合契约。规则：title 至多 200 字符、content 至多 4000 字符、conditions 与 unresolved 各至多 16 项、每条引文至多 1000 字符。请对同一输入重新输出。',
+  'list shape': '上一次输出的数组不符合契约。规则：conditions、unresolved 必须是字符串数组且不超过 16 项。请对同一输入重新输出。',
+  attribution: '上一次输出的 attribution 不符合契约。规则：attribution 只能是 user_requirement、assistant_proposal、source_observation、mixed。请对同一输入重新输出。',
+  'invalid topic annotation': '上一次输出携带了无效的 topic 注解。规则：不要附加契约之外的注解字段；如提供 id 则必须是非空字符串。请对同一输入重新输出。',
+  'user attribution lacks user evidence': '上一次输出把话题标为用户要求但缺少用户消息证据。规则：标为 user_requirement 的话题必须包含来自用户消息的证据。请对同一输入重新输出。',
+  'assistant attribution lacks assistant evidence': '上一次输出把话题标为助手提议但缺少助手消息证据。规则：标为 assistant_proposal 的话题必须包含来自助手消息的证据。请对同一输入重新输出。',
+  'compression dropped evidence': '上一次压缩删掉了原有证据。规则：压缩只精简表达，原有每项 evidence（messageId、quote 及已有角色、坐标）都必须保留。请对同一输入重新输出。',
+  'output too large': '上一次输出超过了本次输出的字符预算 outputBudgetChars。规则：优先压缩重复描述，保留具体内容、条件、纠正与未解决处，输出必须低于该预算。请对同一输入重新输出更紧凑的 JSON。',
+};
+
+/** Only these validator rejections earn one bounded contract-repair retry;
+ * checkpoint, geometric and input failures surface unchanged instead. */
+export function captureSummaryRepairInstruction(reason: string): string | undefined {
+  return CAPTURE_SUMMARY_REPAIR_INSTRUCTIONS[reason];
+}
+
 function captureSummaryFailure(reason: string): CaptureFailure {
   return CAPTURE_SUMMARY_BUDGET_REASONS.has(reason)
     ? new CaptureFailure('summary_budget_exhausted', `context summary exceeded its output budget: ${reason}`, reason)
@@ -967,11 +999,13 @@ function captureSummaryFailure(reason: string): CaptureFailure {
 }
 
 async function runCaptureAnalysisModel(
-  userId: string, capture: RecallCaptureRecord, stage: 'summary' | 'value', message: string, signal?: AbortSignal, shouldContinue?: () => Promise<boolean>,
+  userId: string, capture: RecallCaptureRecord, stage: 'summary' | 'value', message: string, signal?: AbortSignal, shouldContinue?: () => Promise<boolean>, repairInstruction?: string,
 ): Promise<string> {
   const settings = await readRecallCaptureSettings(userId);
   const modelCandidates = await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates);
-  const systemPrompt = prompts.load(stage === 'summary' ? 'cognition_capture_summary' : 'cognition_capture_value') + (capture.feedbackObservations?.length ? '\nobservations are authenticated user feedback about a specific prior task and exact asset version, not verbatim chat text or a new standing instruction. Preserve that attribution. Do not fabricate an evidence quote for metadata, infer a current-version defect from historical-version feedback, or generalize one click into a durable rule.' : '');
+  const systemPrompt = prompts.load(stage === 'summary' ? 'cognition_capture_summary' : 'cognition_capture_value') + (capture.feedbackObservations?.length ? '\nobservations are authenticated user feedback about a specific prior task and exact asset version, not verbatim chat text or a new standing instruction. Preserve that attribution. Do not fabricate an evidence quote for metadata, infer a current-version defect from historical-version feedback, or generalize one click into a durable rule.' : '')
+    // Fixed contract restatement carried only by the one bounded repair retry.
+    + (repairInstruction ? `\n\n${repairInstruction}` : '');
   if (!systemPrompt.trim()) throw new CaptureFailure(stage === 'summary' ? 'summary_failed' : 'value_judgment_failed', 'analysis prompt unavailable');
   const { result } = await runRecallCaptureModel(userId, { sessionId: `memory-${stage}-recall-${capture.id}`,
     systemPrompt, modelCandidates, message, signal, shouldContinue: shouldContinue || (() => nightlyCaptureCanStart(userId)),
@@ -2086,18 +2120,32 @@ export async function runRecallCapture(
         summaryCheckpoint: checkpoint, updatedAt: new Date().toISOString(),
       });
       if (capture.status !== 'extracting') return capture;
-      try {
-        validSummary = await summarizeCaptureContext(promptMessages, {
-          checkpoint,
-          run: input => runCaptureAnalysisModel(userId, capture, 'summary', input, signal, canContinue),
-          shouldContinue: async () => capture.status === 'extracting' && !signal?.aborted && await canContinue(),
-          onCheckpoint: async progress => {
-            assertSafeCaptureSummary(progress);
-            capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
-              ...current, summaryCheckpoint: progress, updatedAt: new Date().toISOString(),
-            });
-          },
+      // One bounded contract-repair retry for validator rejections: the retry
+      // resends the same frozen source from the last persisted checkpoint with a
+      // fixed contract restatement (never user text or previous output) through
+      // the same validator; both attempts are ordinary metered model calls.
+      let summaryResume: CaptureContextCheckpoint | undefined = checkpoint;
+      const persistSummaryCheckpoint = async (progress: CaptureContextCheckpoint) => {
+        assertSafeCaptureSummary(progress);
+        summaryResume = progress;
+        capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
+          ...current, summaryCheckpoint: progress, updatedAt: new Date().toISOString(),
         });
+      };
+      const summarizeOnce = (repairInstruction?: string) => summarizeCaptureContext(promptMessages, {
+        checkpoint: summaryResume,
+        run: input => runCaptureAnalysisModel(userId, capture, 'summary', input, signal, canContinue, repairInstruction),
+        shouldContinue: async () => capture.status === 'extracting' && !signal?.aborted && await canContinue(),
+        onCheckpoint: persistSummaryCheckpoint,
+      });
+      try {
+        try {
+          validSummary = await summarizeOnce();
+        } catch (error) {
+          const repairInstruction = captureSummaryRepairInstruction(captureSummaryInvalidReason(error) || '');
+          if (!repairInstruction) throw error;
+          validSummary = await summarizeOnce(repairInstruction);
+        }
         assertSafeCaptureSummary(validSummary);
       } catch (error) {
         if (error instanceof CaptureContextInterruptedError || signal?.aborted
