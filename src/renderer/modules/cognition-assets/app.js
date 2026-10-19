@@ -31,7 +31,7 @@
 
 
     'proof-rate',
-    'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'stock-organization-toggle', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset',
+    'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset',
 
     // 经验目录管理：四个管理动作 + 迁移执行；preview/status
     // 是只读扫描，不进 pending 集（与 refresh 的口径不同：它们有各自的载入态）。
@@ -206,10 +206,10 @@
             await NS.assetSettings.modelAction(act, el, root);
             break;
           case 'nightly-toggle': {
-            // 夜间发现只管理新对话发现，不改已有资产使用状态或独立巡检策略。
+            // 夜间发现统管对话发现与已有内容整理，不改变资产使用状态。
             const on = !(S.captureSettings && S.captureSettings.enabled !== false);
             if (on) {
-              const ok = await NS.confirmUser(T('cognition.nightly_discovery_confirm', '开启后，系统会在夜间增量检查新对话，消耗模型额度；首次开启不会回扫全部历史。确认开启？'));
+              const ok = await NS.confirmUser(T('cognition.nightly_discovery_confirm', '开启夜间发现？系统将检查新对话并整理已有认知与本体，会消耗模型额度；已有内容的整理建议由你确认后保存。'));
               if (!ok) break;
             }
             const previous = S.captureSettings;
@@ -223,12 +223,6 @@
               NS.notify();
               throw error;
             }
-            break;
-          }
-          case 'stock-organization-toggle': {
-            const on = !S.captureSettings?.stockOrganizationEnabled;
-            if (on && !await NS.confirmUser(T('cognition.settings_stock_enable_confirm', '开启后，扫描会检查获准读取的已保存认知与本体，包括没有新对话的情况。整理和核对会消耗模型额度：每窗口总上限 200 次，其中存量整理上限 20 次。建议由你确认后保存。确认开启？'))) break;
-            await A.updateCaptureSettings({ stockOrganizationEnabled: on });
             break;
           }
           case 'nightly-scan-stop': await A.stopNightlyScan(); break;

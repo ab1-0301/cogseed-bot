@@ -9,7 +9,7 @@ const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cognition-scan-now-'));
 app.setPath('userData', path.join(temporary, 'electron'));
 const table = JSON.parse(fs.readFileSync(path.join(root, 'src/renderer/locales/zh.json'), 'utf8'));
 let completeBoot, finishScan, scanCalls = 0, stopCalls = 0;
-let settings = { enabled: true, autoApproval: false, stockOrganizationEnabled: false, nightlyStart: '01:00', nightlyEnd: '05:00' };
+let settings = { enabled: true, autoApproval: false, nightlyStart: '01:00', nightlyEnd: '05:00' };
 let stats = { ok: true, sweep: {}, runtime: { running: false } };
 const bootReady = new Promise(resolve => { completeBoot = resolve; });
 ipcMain.handle('cogseed.env', () => ({ ok: true, platform: process.platform, isDev: true }));
@@ -65,14 +65,18 @@ app.whenReady().then(async () => {
     const pushStats = next => { stats = next; window.webContents.send('cognition:changed', { collection: 'capture-sweep' }); };
     await js(`(async () => { await loadRendererFeature('recall'); CogAssets.router.go({ name: 'settings' }); setView('recall'); await CogAssets.loadRoute(); })()`);
     await until(`${button} && !${button}.disabled`);
-    const stockSwitch = `document.querySelector('[data-act="stock-organization-toggle"]')`;
-    await check('stock range has a visible label', `document.querySelector('#ca-stock-organization-label')?.textContent.includes('已保存的认知与本体')`);
-    await check('stock starts off', `${stockSwitch}.getAttribute('aria-checked') === 'false'`);
-    await js(`${stockSwitch}.click()`);
-    await until(`(${visibleDialog})?.textContent.includes('200')`);
+    await check('no separate saved-content switch', `!document.querySelector('[data-act="stock-organization-toggle"]')`);
+    await check('discovery describes the whole workflow', `document.querySelector('.ca-settings-page').textContent.includes('包括内容合并与拆分')`);
+    const discoverySwitch = `document.querySelector('[data-act="nightly-toggle"]')`;
+    await js(`${discoverySwitch}.click()`);
+    await until(`${button}.disabled && ${discoverySwitch}.getAttribute('aria-checked') === 'false'`);
+    if (settings.enabled || settings.autoApproval) throw new Error('Discovery switch did not persist without changing approval');
+    await js(`${discoverySwitch}.click()`);
+    await until(`(${visibleDialog})?.textContent.includes('整理已有认知与本体')`);
     await js(`Array.from((${visibleDialog}).querySelectorAll('button')).find(node => node.textContent.trim() === '确认').click()`);
-    await until(`${stockSwitch}.getAttribute('aria-checked') === 'true'`);
-    if (!settings.stockOrganizationEnabled) throw new Error('Stock scope was not persisted');
+    await until(`!${button}.disabled && ${discoverySwitch}.getAttribute('aria-checked') === 'true'`);
+    if (!settings.enabled || settings.autoApproval || 'stockOrganizationEnabled' in settings) throw new Error('Unexpected discovery settings');
+    await screenshot('scan-settings-desktop');
     await js(`${button}.click()`);
     await until(`${button}.disabled`);
     // The old confirmation would leave the IPC counter at zero and a dialog open.
@@ -87,12 +91,13 @@ app.whenReady().then(async () => {
     await screenshot('scan-running-desktop');
     await js(`document.querySelector('[data-act="nightly-scan-stop"]').click()`);
     await until(`!${button}.disabled && document.querySelector('.ca-settings-page').textContent.includes('本次停止')`);
-    if (stopCalls !== 1 || !settings.enabled || !settings.stockOrganizationEnabled || settings.autoApproval) throw new Error('Stop altered discovery policy');
+    if (stopCalls !== 1 || !settings.enabled || settings.autoApproval) throw new Error('Stop altered discovery policy');
     pushStats({ ok: true, sweep: { lastResult: { finishedAt: '2026-01-01T01:01:00Z', scanned: 1, queued: 0, failed: 0 } }, runtime: { running: false } });
     await until(`!${button}.disabled`);
 
     // Resize this hidden synthetic window, never the user's running instance.
     window.setSize(900, 760);
+    await screenshot('scan-settings-narrow');
     await js(`${button}.focus()`);
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
     window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });

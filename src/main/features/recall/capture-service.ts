@@ -3333,7 +3333,7 @@ export async function runNightlyCaptureSweep(
     };
     await progress();
     // Queue stock work on the existing model lane, not on a second worker pool.
-    if (settings.stockOrganizationEnabled && await canContinue()) {
+    if (await canContinue()) {
       let execution: Promise<unknown> | undefined;
       const task = scheduleBootBackground('recall:stock-organization', taskSignal => {
         execution = runStockOrganization(userId, settings, AbortSignal.any([signal!, taskSignal!]), progress, canContinue);

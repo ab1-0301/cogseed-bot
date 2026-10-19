@@ -38,7 +38,7 @@ function merge() { return { operation: 'merge' as const, sourceAssetIds: ['sourc
 function split() { return { operation: 'split' as const, sourceAssetIds: ['source-a'], reason: '将报告来源和结论要求分开，供两个步骤使用。', outputs: [bodyA, bodyB].map((statement, i) => ({ title: i ? '报告结论要求' : '报告来源要求', statement,
   sourceAssetIds: ['source-a'], excerpts: [{ assetId: 'source-a', quote: statement }], ontologyRecordIds: [] as string[] })) }; }
 async function proposal(draft = merge()) { const e = await env(); return e.org.submitContentOrganization(uid, await e.org.prepareContentOrganization(uid, draft, 'scan')); }
-async function run() { const settings = await import('../../../../src/main/features/recall/capture-settings'); await settings.updateRecallCaptureSettings(uid, { stockOrganizationEnabled: true }); return (await import('../../../../src/main/features/recall/stock-organization')).runStockOrganization(uid, await settings.readRecallCaptureSettings(uid), new AbortController().signal, async () => {}); }
+async function run() { const settings = await import('../../../../src/main/features/recall/capture-settings'); return (await import('../../../../src/main/features/recall/stock-organization')).runStockOrganization(uid, await settings.readRecallCaptureSettings(uid), new AbortController().signal, async () => {}); }
 function responses(draft: unknown) { model.mockImplementation(async (_user, input) => {
   if (input.budget.stage === 'extraction') return { result: { text: JSON.stringify({ outcome: 'organization', reason: 'Synthetic organization', organization: draft }), meta: {} } };
   const sources = JSON.parse(input.message).sources;

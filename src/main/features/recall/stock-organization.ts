@@ -275,8 +275,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     jobs.push(job);
   }
   progress.total = units.length; progress.remaining = jobs.length + progress.failed;
-  const shouldContinue = async () => !signal.aborted && await canRun() && (await readRecallCaptureSettings(userId)).enabled
-    && (await readRecallCaptureSettings(userId)).stockOrganizationEnabled === true;
+  const shouldContinue = async () => !signal.aborted && await canRun() && (await readRecallCaptureSettings(userId)).enabled;
   for (let job of jobs) {
     if (job.unit.asset && occupied.has(job.unit.asset.id)) { progress.checked++; progress.remaining--; continue; }
     if (!await shouldContinue()) { progress.phase = 'stopped'; break; }

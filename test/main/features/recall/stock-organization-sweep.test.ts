@@ -25,9 +25,27 @@ afterEach(async () => {
   vi.useRealTimers(); if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous;
   fs.rmSync(root, { recursive: true, force: true });
 });
+it.each(['manual', 'nightly'])('%s scanning includes saved content without a separate opt-in and respects the main switch', async (trigger) => {
+  const settings = await import('../../../../src/main/features/recall/capture-settings');
+  const store = await import('../../../../src/main/features/recall/store');
+  const defaults = await settings.readRecallCaptureSettings(user);
+  // Reproduce an existing installation that had not enabled the retired scope.
+  await store.writeRecallJsonRecord(user, 'capture-settings', 'settings', { ...defaults, stockOrganizationEnabled: false });
+  const service = await import('../../../../src/main/features/recall/capture-service');
+  service.startRecallCaptureOrchestrator();
+  mocks.stock.mockResolvedValue(undefined);
+  const run = async () => trigger === 'manual' ? service.runManualCaptureSweep(user)
+    : service.runNightlyCaptureSweep(user, new Date().toISOString(), await settings.readRecallCaptureSettings(user));
+  expect(await run()).toMatchObject({ ran: true, scanned: 0 });
+  expect(mocks.stock).toHaveBeenCalledTimes(1);
+  await settings.updateRecallCaptureSettings(user, { enabled: false });
+  expect(await run()).toMatchObject({ ran: false, reason: 'disabled' });
+  expect(mocks.stock).toHaveBeenCalledTimes(1);
+});
+
 it('keeps no-conversation scans running through model cancellation, blocks same-window self-resume, and permits explicit resumption', async () => {
   const settings = await import('../../../../src/main/features/recall/capture-settings');
-  await settings.updateRecallCaptureSettings(user, { stockOrganizationEnabled: true, autoApproval: true });
+  await settings.updateRecallCaptureSettings(user, { autoApproval: true });
   let started!: () => void, release!: () => void;
   const ready = new Promise<void>(resolve => { started = resolve; });
   const unwound = new Promise<void>(resolve => { release = resolve; });
@@ -48,7 +66,7 @@ it('keeps no-conversation scans running through model cancellation, blocks same-
   expect(service.readRecallNightlySweepRuntime(user).running).toBe(true);
   release(); await running;
   expect(service.readRecallNightlySweepRuntime(user).running).toBe(false);
-  expect(await settings.readRecallCaptureSettings(user)).toMatchObject({ enabled: true, autoApproval: true, stockOrganizationEnabled: true });
+  expect(await settings.readRecallCaptureSettings(user)).toMatchObject({ enabled: true, autoApproval: true });
   expect(await service.runNightlyCaptureSweep(user, new Date().toISOString(), await settings.readRecallCaptureSettings(user)))
     .toMatchObject({ ran: false, reason: 'stopped_for_window' });
   // Restart discards runtime maps, but not the persisted stop for this window.
@@ -61,8 +79,6 @@ it('keeps no-conversation scans running through model cancellation, blocks same-
   expect(mocks.stock).toHaveBeenCalledTimes(2);
 });
 it('exposes an interrupted stock task as a failed run, rather than a completed scan', async () => {
-  const settings = await import('../../../../src/main/features/recall/capture-settings');
-  await settings.updateRecallCaptureSettings(user, { stockOrganizationEnabled: true });
   mocks.stock.mockRejectedValue(new Error('Synthetic inventory read error'));
   const service = await import('../../../../src/main/features/recall/capture-service');
   service.startRecallCaptureOrchestrator();

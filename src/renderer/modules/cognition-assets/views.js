@@ -2822,8 +2822,8 @@
       : discovery.state === 'unknown'
         ? T('cognition.settings_discovery_read_failed', '暂时无法核实最近发现结果。')
         : discovery.state === 'running'
-          ? T('cognition.settings_discovery_in_progress', '正在检查前一完整日的新会话与新增消息，完整建议经价值判断和提取后进入需要关注。')
-          : ['stopped', 'budget_held'].includes(discovery.state) ? discoveryLabels[discovery.state] : T('cognition.settings_discovery_waiting', '尚无夜间运行记录。自动在夜间检查前一完整日的新会话与新增消息；也可手动立即扫描。');
+          ? T('cognition.settings_discovery_in_progress', '扫描对话与已有认知、本体，形成完整建议。')
+          : ['stopped', 'budget_held'].includes(discovery.state) ? discoveryLabels[discovery.state] : T('cognition.settings_discovery_waiting', '暂无扫描记录。夜间运行，或点击“立即扫描”。');
     const switchHtml = (label, checked, act, disabled) => window.uiSwitch({ label, checked, disabled, attrs: { 'data-act': act } });
     const discoveryPill = window.uiStatusPill({
       label: discovery.state === 'running' ? T('cognition.settings_discovery_running', '运行中')
@@ -2860,14 +2860,14 @@
     });
     return `<section class="ca-settings-page">${hero(
       T('cognition.organize_settings_title', '资产设置'),
-      T('cognition.settings_nightly_confirmation_flow', '夜间检查前一天的新会话和新增消息，经筛选、摘要、价值判断和提取后，按确认规则保存完整建议。'),
+      T('cognition.settings_nightly_confirmation_flow', '从对话中发现新认知，整理已有认知与本体；在系统活动查看建议和处理结果。'),
     )}<div class="ca-settings-shell">
       <div class="ca-settings-cards" aria-label="${esc(T('cognition.settings_policy_label', '认知资产设置'))}">
         ${NS.assetSettings.settingCard({
           title: T('cognition.settings_discovery_title', '夜间发现'),
-          hint: T('cognition.settings_discovery_hint', '在夜间检查前一完整日的新会话与新增消息，发现可复用的认知建议。'),
+          hint: T('cognition.settings_discovery_hint', '检查新对话与新增消息，整理已有认知与本体，包括内容合并与拆分。'),
           controls: `${discoveryPill}${switchHtml(T('cognition.settings_discovery_switch', '允许夜间发现'), nightlyOn, 'nightly-toggle', stateUnknown)}${scanButton}${discovery.state === 'running' ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : ''}`,
-          bodyHtml: `<p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p>${window.uiField({ id: 'ca-stock-organization', label: T('cognition.settings_stock_switch', '已保存的认知与本体'), showRequirement: false, control: { kind: 'switch', checked: settings.stockOrganizationEnabled === true, disabled: stateUnknown, attrs: { 'data-act': 'stock-organization-toggle' } } })}<p class="note">${esc(T('cognition.settings_stock_hint', '整理获准读取的标题、正文、用途、边界和关联本体；无新对话时也会检查。每窗口最多 20 次模型调用，建议需人工确认。停止后保留进度，下次手动扫描或下一夜间窗口续接。'))}</p>${NS.assetSettings.modelControls()}`,
+          bodyHtml: `<p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p><p class="note">${esc(T('cognition.settings_organization_hint', '没有新对话时，整理已有内容。整理建议经你确认后保存；每个夜间窗口上限 200 次模型调用，其中已有内容整理上限 20 次。'))}</p>${NS.assetSettings.modelControls()}`,
         })}
         ${NS.assetSettings.autoApprovalControls()}
         ${runtimeCard}

@@ -46,7 +46,6 @@ function responses(proposal: unknown = { outcome: 'proposal', reason: '将报告
 }
 async function run(controller = new AbortController()) {
   const settings = await import('../../../../src/main/features/recall/capture-settings');
-  await settings.updateRecallCaptureSettings(user, { stockOrganizationEnabled: true });
   const stock = await import('../../../../src/main/features/recall/stock-organization');
   return stock.runStockOrganization(user, await settings.readRecallCaptureSettings(user), controller.signal, async () => {});
 }
@@ -55,6 +54,16 @@ async function candidate() {
   return (await candidates.listRecallCandidates(user))[0];
 }
 describe('stored cognition organization', () => {
+  it('stops organization when the shared discovery switch is off', async () => {
+    await seed(); responses();
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    await settings.updateRecallCaptureSettings(user, { enabled: false });
+    expect(await run()).toMatchObject({ phase: 'stopped', proposed: 0, remaining: 1 });
+    expect(model).not.toHaveBeenCalled();
+    await settings.updateRecallCaptureSettings(user, { enabled: true });
+    expect(await run()).toMatchObject({ proposed: 1, remaining: 0 });
+  });
+
   it('forms without a conversation, preserves absent purpose, confirms exact text and replays no new version', async () => {
     await seed({ origin: undefined }); responses();
     const result = await run(); expect(result).toMatchObject({ checked: 1, proposed: 1, remaining: 0 });
