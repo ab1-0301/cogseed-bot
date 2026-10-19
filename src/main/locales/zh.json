@@ -386,5 +386,6 @@
   "cognition.read.invalid_limit": "每页条数必须为1至50的整数。",
   "cognition.read.inventory_no_filter": "全量盘点不接受主题、模块或状态筛选；请只传mode、limit、cursor和expectedRevision。",
   "cognition.read.use_boundary": "仅为本人管理查阅；不登记采用、不恢复暂停、不授予普通任务使用或修改权限。",
-  "cognition.read.inventory_boundary": "这是本人全量管理内容，不是任务检索。总数包括owner_only、暂停、归档和已纠正记录及兼容旧投影；来源不可读的记录只给占位。须核对同一快照的全部分页及超大记录所有contentCursor批次，才可称内容已读全；来源不可读数应单列，不能说为空或全部正文可读。"
+  "cognition.read.inventory_boundary": "这是本人全量管理内容，不是任务检索。总数包括owner_only、暂停、归档和已纠正记录及兼容旧投影；来源不可读的记录只给占位。须核对同一快照的全部分页及超大记录所有contentCursor批次，才可称内容已读全；来源不可读数应单列，不能说为空或全部正文可读。",
+  "cognition.edit.value": "未来用途"
 }

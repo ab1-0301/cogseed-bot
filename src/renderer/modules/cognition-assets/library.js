@@ -15,7 +15,7 @@
   const formalTypes = new Set(['cognition', ...CATEGORIES.map(([id]) => id)]);
   const formalStatuses = new Set(['active', 'paused', 'archived', 'deleted']);
   const isFormalAsset = a => !!a && typeof a.id === 'string' && !!a.id.trim() && formalTypes.has(a.type) && formalStatuses.has(statusOf(a));
-  const isNarrow = () => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 960px), (max-height: 480px)').matches;
+  const isNarrow = () => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1100px), (max-height: 500px)').matches;
   function scopeNames(a) {
     const policy = a.scopePolicy || {};
     const dirs = S.assetScopeOptions || {};
@@ -304,7 +304,7 @@
     }
   }
   if (typeof window.matchMedia === 'function') {
-    const media = window.matchMedia('(max-width: 960px), (max-height: 480px)');
+    const media = window.matchMedia('(max-width: 1100px), (max-height: 500px)');
     media.addEventListener?.('change', () => { if (S.route.name === 'overview') NS.notify(); });
   }
   NS.library = { closeFilters, hydrateFilters, render, filtered, isFormalAsset, handledActions: actions, handleClick, handleInput, handleKeydown, shouldGuard, guardNavigation, actionFinished, revealAsset, captureRenderState, restoreRenderState, state };

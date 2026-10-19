@@ -56,13 +56,13 @@
 #ca-root .ca-app .ca-activity-processing p{margin:6px 0 0;font-size:11px}
 #ca-root .ca-app .ca-activity-scrim{display:none}
 
-@media(min-width:1081px){#ca-root .ca-app .ca-activity-detail-head [data-act=activity-close]{display:none}
+@media(min-width:1101px) and (min-height:501px){#ca-root .ca-app .ca-activity-detail-head [data-act=activity-close]{display:none}
 }
 
-@media(max-width:1080px){#ca-root .ca-app .ca-activity-layout{grid-template-columns:minmax(0,1fr)}
+@media(max-width:1100px),(max-height:500px){#ca-root .ca-app .ca-activity-layout{grid-template-columns:minmax(0,1fr)}
 #ca-root .ca-app .ca-activity-detail{display:none}
-#ca-root .ca-app .ca-activity-detail.is-drawer-open{display:flex;position:fixed;right:0;top:0;bottom:0;width:min(460px,94vw);z-index:121;border-radius:0;box-shadow:-8px 0 40px #0002}
-#ca-root .ca-app .ca-activity-scrim{display:block;position:fixed;inset:0;background:#16291d55;border:0;z-index:120}
+#ca-root .ca-app .ca-activity-detail.is-drawer-open{display:flex;position:fixed;right:0;top:0;bottom:0;width:min(480px,94vw);z-index:var(--z-overlay);border-radius:0;box-shadow:-8px 0 40px #0002}
+#ca-root .ca-app .ca-activity-scrim{display:block;position:fixed;inset:0;background:var(--color-scrim);border:0;z-index:var(--z-popover)}
 #ca-root .ca-app .ca-activity-sync{max-width:200px}
 }
 
@@ -142,7 +142,7 @@
 #ca-root .ca-app .ca-review-history-body li{font-size:var(--font-size-2);margin-bottom:var(--space-3)}
 #ca-root .ca-app .ca-review-history-body time{display:block;color:var(--text-muted);font-size:var(--font-size-1)}
 #ca-root .ca-app .ca-review-history-body p{margin:var(--space-1) 0;line-height:1.7}
-@media(max-width:1080px){#ca-root .ca-app .ca-activity-layout{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1100px),(max-height:500px){#ca-root .ca-app .ca-activity-layout{grid-template-columns:minmax(0,1fr)}}
 /* 列表与详情在当前面板内滚动，避免点击底部记录时将整页标题卷走。 */
 #ca-root .ca-scroll.ca-layout-activity{overflow:hidden}
 #ca-root .ca-scroll.ca-layout-activity>.wrap{height:100%;box-sizing:border-box;padding-bottom:var(--space-4)}

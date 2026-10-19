@@ -88,6 +88,7 @@
       const el = event.target.closest('[data-act]');
       if (!el || el.getAttribute('aria-disabled') === 'true') return;
       const act = el.dataset.act;
+      if (act === 'activity-history') event.preventDefault();
       const id = el.dataset.id || '';
       if (NS.library && NS.library.shouldGuard(act) && !(await NS.library.guardNavigation())) return;
       if (NS.library && await NS.library.handleClick(el)) return;
@@ -681,7 +682,7 @@
   NS.onChange(() => {
     if (!panelVisible()) return;
     if (S.route.name === 'activity' && !S.route.captureId) {
-      const id = S.route.candidateId || (S.activityRows || [])[0]?.route?.candidateId;
+      const id = S.route.candidateId || S.activityDetailTarget?.candidateId;
       if (id) void NS.loadReviewEvidence('candidate', id);
     }
   });
@@ -701,6 +702,18 @@
     const assetId = String(S.route.assetId || '');
     if (assetId && S.route.assetEdit === '1' && (!S.assetVersions || S.assetVersions.assetId !== assetId)) {
       void NS.loadAssetVersions(assetId);
+    }
+    if (assetId) void NS.loadAssetEvidence(assetId);
+    const candidate = S.candidates.find(item => item.id === (S.route.candidateId || S.activityDetailTarget?.candidateId));
+    const candidateAssetId = candidate?.promotedAssetId || candidate?.targetAssetId;
+    if (S.route.name === 'activity' && candidateAssetId) {
+      if (S.assetVersions?.assetId !== candidateAssetId) void NS.loadAssetVersions(candidateAssetId);
+      void NS.loadAssetEvidence(candidateAssetId);
+    }
+    const approval = (S.assetApprovals || []).find(item => String(item.id) === String(S.route.approvalId || S.activityDetailTarget?.approvalId || ''));
+    if (S.route.name === 'activity' && approval && (!S.assetVersions || S.assetVersions.assetId !== approval.assetId)) {
+      void NS.loadAssetVersions(approval.assetId);
+      void NS.loadAssetEvidence(approval.assetId);
     }
     // 整理报告：进整理相关页签就补拉一次（内部有缓存判重）。沉淀设置页的
     // 大扫除 section也要最近报告摘要，一并补拉。

@@ -386,5 +386,6 @@
   "cognition.read.invalid_limit": "Page limit must be an integer from 1 to 50.",
   "cognition.read.inventory_no_filter": "A complete inventory accepts only mode, limit, cursor and expectedRevision, not topic, module or status filters.",
   "cognition.read.use_boundary": "Owner management inspection only: no adoption receipt, resumed task use or editing authority is granted.",
-  "cognition.read.inventory_boundary": "This is a complete owner management inventory, not task search. Totals include private, paused, archived, corrected and legacy projected records. Unavailable sources produce placeholders. Read every page of the same snapshot and every oversized-record contentCursor chunk before claiming complete content review; report withheld sources separately, never as an empty store."
+  "cognition.read.inventory_boundary": "This is a complete owner management inventory, not task search. Totals include private, paused, archived, corrected and legacy projected records. Unavailable sources produce placeholders. Read every page of the same snapshot and every oversized-record contentCursor chunk before claiming complete content review; report withheld sources separately, never as an empty store.",
+  "cognition.edit.value": "Future use"
 }

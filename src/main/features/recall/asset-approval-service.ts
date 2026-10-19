@@ -51,6 +51,8 @@ export interface AssetChangeProposal extends RecallJsonRecord {
   assetId: string;
   /** 提出时的资产版本：确认时拿它做重检（不一致 → 不静默覆盖）。 */
   baselineVersion: string;
+  /** Selected content at proposal time; absent on legacy proposals. */
+  baselineActiveVersion?: string;
   /** 变更前后的**摘要**（与台账同口径，不落受限正文全文）。 */
   before: string;
   after: string;
@@ -69,6 +71,7 @@ export interface AssetChangeProposal extends RecallJsonRecord {
   dedupeKey: string;
   createdAt: string;
   decidedAt?: string;
+  appliedVersion?: string;
   /** 用户编辑过卡片内容时记下编辑前的 payload（编辑本身也要进台账）。 */
   editedFrom?: Record<string, unknown>;
   /** 卡片消息 id：回执与定位用。 */
@@ -78,6 +81,8 @@ export interface AssetChangeProposal extends RecallJsonRecord {
 export interface CreateAssetChangeProposalInput {
   assetId: string;
   baselineVersion: string;
+  /** Selected content at proposal time; absent on legacy proposals. */
+  baselineActiveVersion?: string;
   fields: string[];
   payload: Record<string, unknown>;
   beforeValues?: Record<string, unknown>;
@@ -201,6 +206,7 @@ export async function createAssetChangeProposal(
     id,
     assetId: input.assetId,
     baselineVersion: input.baselineVersion,
+    ...(input.baselineActiveVersion ? { baselineActiveVersion: input.baselineActiveVersion } : {}),
     before: input.before,
     after: input.after,
     fields: [...input.fields],
@@ -403,7 +409,7 @@ export async function decideAssetChangeProposal(
   // update 显式设置，绝不允许 payload 染指。type 经白名单放行后仍有
   // updateAbilityAsset 的五枚举闸兜底。
   const APPROVAL_PAYLOAD_KEYS = new Set([
-    'title', 'statement', 'scope', 'scopePolicy', 'type',
+    'title', 'statement', 'value', 'scope', 'scopePolicy', 'type',
     'evidenceRefs', 'ontologyRefs', 'relations', 'derivedFrom',
     'applicableWhen', 'forbiddenWhen', 'tags',
   ]);
@@ -421,7 +427,7 @@ export async function decideAssetChangeProposal(
     const appliedRecord = versions.find((row) => String(row.reason || '').includes(`proposal=${proposalId}`)
       && Number(row.version) > Number(proposal.baselineVersion));
     if (appliedRecord) {
-      const confirmed = await patchProposalTransition(userId, proposalId, { state: 'confirmed', decidedAt });
+      const confirmed = await patchProposalTransition(userId, proposalId, { state: 'confirmed', decidedAt, appliedVersion: appliedRecord.version });
       await appendApprovalAudit(userId, proposal.assetId, 'approval_confirmed', {
         actor: 'user',
         reason: '对账补记：上一次确认已生效，但提议状态未落盘',
@@ -456,6 +462,7 @@ export async function decideAssetChangeProposal(
     actor: 'user',
     reason: `用户确认了 AI 提议的变更（proposal=${proposalId}）：${proposal.reason}`,
     expectedVersion: proposal.baselineVersion,
+    expectedActiveVersion: proposal.baselineActiveVersion || proposal.baselineVersion,
   };
   try {
     const applied = await updateAbilityAsset(userId, proposal.assetId, update);
@@ -464,6 +471,7 @@ export async function decideAssetChangeProposal(
       confirmed = await patchProposalTransition(userId, proposalId, {
         state: 'confirmed',
         decidedAt,
+        appliedVersion: applied.version,
         payload,
         ...(edited ? { editedFrom: proposal.editedFrom || proposal.payload } : {}),
       });
@@ -566,7 +574,7 @@ async function rollbackConfirmedApply(
   const rollbackPayload: Record<string, unknown> = {};
   let baselineSnapshot: Record<string, unknown> | null = null;
   try {
-    baselineSnapshot = await readAbilityAssetVersionSnapshot(userId, proposal.assetId, proposal.baselineVersion) as Record<string, unknown> | null;
+    baselineSnapshot = await readAbilityAssetVersionSnapshot(userId, proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion) as Record<string, unknown> | null;
   } catch {
     // 版本流不可读（资产已物理清除等）——落到 beforeValues。
   }
@@ -574,6 +582,7 @@ async function rollbackConfirmedApply(
     // 逐键取值：快照缺的键（如 tags——版本快照有意不含标签元数据）从
     // beforeValues 补，两处都没有的键只能留着不回滚（审计里如实说明）。
     if (baselineSnapshot && key in baselineSnapshot) rollbackPayload[key] = baselineSnapshot[key];
+    else if (baselineSnapshot && key === 'value') rollbackPayload[key] = '';
     else if (proposal.beforeValues && key in proposal.beforeValues) rollbackPayload[key] = proposal.beforeValues[key];
   }
   const conflictNote = `proposal=${proposal.id} 与并发的${decidedState === 'rejected' ? '拒绝' : '作废'}冲突（已应用到 v${appliedVersion}）`;

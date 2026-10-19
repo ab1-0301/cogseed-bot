@@ -204,6 +204,8 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
   contentCategory?: StoredCognitionContentCategory;
   title: string;
   statement: string;
+  /** Concrete future use; review context, not an authorization scope. */
+  value?: string;
   evidenceRefs: CognitionSourceRef[];
   /** 手动新建资产的空证据豁免标记（「记一条」晋升时从候选透传）。 */
   origin?: 'manual';
@@ -2685,7 +2687,7 @@ async function promoteRecallCandidateWithGrant(
       const sourceSessionIds = sourceSessionIdsFrom(candidate.sourceRefs);
       const assetId = createdAssetId(candidate.id, decision.decision_id);
       // 标题校验和生成均以将落盘的最终正文为准。
-      // 新建只用 judgment 作为正文；value 是候选评审辅助信息，不拼入新资产。
+      // judgment 保存为正文；value 作为独立的未来用途字段保存。
       // 更新/融合仍使用 value 参与 KStar admission 的基线核对。
       const createStatement = candidate.judgment.slice(0, 4_000);
       // 标题已在锁外按 preflight 正文预计算。正文没被并发改过（与
@@ -2708,11 +2710,8 @@ async function promoteRecallCandidateWithGrant(
         type: candidate.suggestedType,
         ...(candidate.contentCategory !== undefined ? { contentCategory: requireContentCategory(candidate.contentCategory) } : {}),
         title: promotionTitle,
-        // Substantive statement: judgment (what to retain) + value (why it
-        // matters / future value) when present — the value clause is the
-        // reusable insight, and a bare conclusion sentence alone is too thin
-        // to stand as a method/template asset body.
         statement: createStatement,
+        ...(candidate.value !== undefined ? { value: candidate.value } : {}),
         evidenceRefs: candidate.evidenceRefs,
         // 手动候选（「记一条」）没有对话证据：资产侧空证据的合法性靠这个
         // origin 标记识别（asAsset 读回与展示徽章都用它）。
@@ -2782,6 +2781,7 @@ async function promoteRecallCandidateWithGrant(
             ...(candidate.contentCategory !== undefined ? { contentCategory: requireContentCategory(candidate.contentCategory) } : {}),
             title: updateTitle,
             statement: updateStatement,
+            ...(candidate.value !== undefined ? { value: candidate.value } : {}),
             scope: candidate.suggestedScope,
             // An update adds evidence to the chain; it must not erase the
             // evidence already supporting the target asset.

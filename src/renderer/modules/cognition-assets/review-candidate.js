@@ -244,13 +244,13 @@
     // ④ 采用证据
     const adoptionField = field(T('cognition.chain_adoption_label', '采用证据'), adoptionEvidenceHtml(candidate, target));
 
-    // ⑤ 为什么改：不确定的地方 + 带来的价值（候选既有字段）。
+    // ⑤ 为什么改：不确定的地方 + 未来用途（候选既有字段）。
     const reasonLines = [
       String(candidate.uncertainty || '').trim()
         ? foldValue(`${T('cognition.chain_uncertainty_label', '还不确定的地方')}：${String(candidate.uncertainty).trim()}`)
         : '',
       String(candidate.value || '').trim()
-        ? foldValue(`${T('cognition.chain_value_label', '带来的价值')}：${String(candidate.value).trim()}`)
+        ? foldValue(`${T('cognition.detail_future_use', '未来用途')}：${String(candidate.value).trim()}`)
         : '',
     ].filter(Boolean).join('');
     const reasonField = field(
@@ -631,34 +631,9 @@
     return T('cognition.activity_impact_create', '正式保存后新建认知资产，仅按该任务范围、对象授权与状态使用；保存不代表已被任务采用。');
   }
   function activitySources(candidate) {
-    const refs = evidenceRefs(candidate);
-    const seen = new Set();
-    const rows = refs.filter(ref => {
-      const key = `${ref.kind}:${ref.id || ref.ref || ''}`;
-      if (seen.has(key)) return false;
-      seen.add(key); return true;
-    }).map(ref => {
-      const evidenceState = S.reviewEvidence?.['candidate:' + candidate.id];
-      const resolved = evidenceState?.items?.find(item => item.ref?.kind === ref.kind && item.ref?.id === ref.id);
-      const view = resolveSourceRef(resolved?.title ? { ...ref, title: resolved.title } : ref);
-      const unavailable = resolved?.state === 'unavailable' || view.state === 'unavailable' || ref.degraded === true;
-      const label = view.state === 'processing' ? T('cognition.evidence_source_processing', '来源整理中') : unavailable ? T('cognition.source_unavailable_label', '来源记录不可用')
-        : view.state === 'immediate' ? T('cognition.evidence_immediate_note', '对话中当场记（无独立会话出处）')
-          : view.name || T('cognition.evidence_fallback', '来源记录');
-      const open = !unavailable && view.openRoute === 'conversation'
-        ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-conversation', { id: view.openTarget, small: true, className: 'rnm ca-review-source-link' })
-        : !unavailable && view.openRoute === 'kstar'
-          ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-kstar-episode', { id: view.openTarget, small: true, className: 'rnm ca-review-source-link' }) : '';
-      // 摘录只能来自服务端保留的来源数据；不可用/撤权来源不展示旧摘录。
-      const excerpt = !unavailable && view.state !== 'processing' ? String(resolved ? resolved.excerpt || '' : ref.excerpt || '').trim() : '';
-      const sourceLabel = !unavailable && view.state === 'available' && view.openRoute === 'kstar' ? T('cognition.evidence_task_review', '任务复盘：{title}', { title: view.name || T('cognition.evidence_task_review_generic', '一次任务') }) : !unavailable && view.state === 'available' && view.kind === 'conversation' && view.name ? T('cognition.evidence_conversation_named', '对话：《{name}》', { name: view.name }) : label;
-      return `<div class="ca-review-source"><div class="ca-review-source-head"><span>${esc(sourceLabel)}</span>${open}</div>${excerpt ? `<blockquote class="ca-review-quote">${resolved?.excerptKind === 'conversation_context' ? `<span class="ca-review-excerpt-label">${esc(T('cognition.prototype_context_excerpt', '来源对话节选（供核对）'))}</span>` : ''}${esc(excerpt)}</blockquote>` : `<p class="note">${esc(unavailable ? T('cognition.activity_source_unavailable', '当前无法读取此来源，不能核对原文；其他可用来源仍可逐项查看。') : resolved?.state === 'read_failed' ? T('cognition.prototype_evidence_failed', '来源原文暂时无法读取，请重试或打开来源核对。') : T('cognition.activity_source_no_excerpt', '此来源未保留原文摘录，请打开来源核对。'))}</p>`}</div>`;
-    }).join('');
-    return rows || `<p class="note">${esc(candidate.origin === 'manual'
-      ? T('cognition.candidate_manual_evidence_note', '这条内容由你直接输入，可以确认保存；没有外部引用，保存不代表效果已验证。')
-      : T('cognition.candidate_no_evidence', '没有可追溯的证据引用；确认前建议先补证。'))}</p>`;
+    return NS.ui.cognitionSourceRows(evidenceRefs(candidate), 'candidate:' + candidate.id);
   }
-  function activityHistory(candidate) {
+  function activityHistory(candidate, comparison = '') {
     const state = S.activityHistory?.[candidate.id];
     const labels = {
       accept: T('cognition.activity_history_accept', '确认保存'), modify: T('cognition.activity_history_modify', '修改后保存'),
@@ -668,7 +643,7 @@
     };
     const records = state?.items || [];
     const entries = records.map(item => `<li><strong>${esc(labels[item.decision_type] || T('cognition.activity_history_decision', '审查决定'))}</strong><time>${esc(NS.fmtDate(item.timestamp))}</time><p>${esc(item.actor === 'system' ? T('cognition.activity_history_system', '系统') : item.actor === 'user' ? T('cognition.activity_history_user', '你（人工）') : T('cognition.activity_actor_unknown', '历史记录未提供'))}${item.reason ? ` · ${esc(item.reason)}` : ''}</p>${item.outcome === 'asset_failed' ? `<p class="note">${esc(T('cognition.activity_history_failed', '正式保存未成功，不能视为已生效。'))}</p>` : ''}</li>`).join('');
-    return `<section class="ca-review-history">${btn(T('cognition.activity_history_toggle', '查看本条处理记录'), 'activity-history', { id: candidate.id, small: true, className: 'o', attrs: { 'aria-expanded': state?.open ? 'true' : 'false' } })}${state?.open ? `<div class="ca-review-history-body">${state.loading ? `<p class="note">${esc(T('common.loading', '加载中…'))}</p>` : state.error ? `<p role="alert" class="note">${esc(state.error)}</p>` : `<ol>${entries || `<li>${esc(T('cognition.activity_history_empty', '没有读到本条审查决定；不代表完整历史中从未发生过操作。'))}</li>`}</ol>`}${candidate.userModifiedAt ? `<p class="note">${esc(T('cognition.activity_history_last_edit', '最近候选修改：{at}', { at: NS.fmtDate(candidate.userModifiedAt) }))}</p>` : ''}${candidate.activityDeferredAt ? `<p class="note">${esc(T('cognition.activity_history_deferred', '标记稍后处理：{at}', { at: NS.fmtDate(candidate.activityDeferredAt) }))}</p>` : ''}</div>` : ''}</section>`;
+    return NS.ui.cognitionHistory(`${comparison}${state?.open ? `${state.loading ? `<p class="note">${esc(T('common.loading', '加载中…'))}</p>` : state.error ? `<p role="alert" class="note">${esc(state.error)}</p>` : `<ol>${entries || `<li>${esc(T('cognition.activity_history_empty', '没有读到本条审查决定；不代表完整历史中从未发生过操作。'))}</li>`}</ol>`}${candidate.userModifiedAt ? `<p class="note">${esc(T('cognition.activity_history_last_edit', '最近候选修改：{at}', { at: NS.fmtDate(candidate.userModifiedAt) }))}</p>` : ''}${candidate.activityDeferredAt ? `<p class="note">${esc(T('cognition.activity_history_deferred', '标记稍后处理：{at}', { at: NS.fmtDate(candidate.activityDeferredAt) }))}</p>` : ''}` : ''}`, { candidateId: candidate.id, open: state?.open });
   }
   // One reviewed decision includes the cognition and dependent ontology changes.
   // Render named semantic fields rather than exposing a raw command or record IDs.
@@ -822,7 +797,15 @@
     const caps = terminal ? Object.assign({}, candidate.capabilities, { canEdit: false, canPromote: false, canReject: false, canContinueOntology: false }) : candidate.capabilities || {};
     const rechecking = S.formationRechecks?.[candidate.id]?.running === true;
     const canEdit = !!caps.canEdit && !rechecking;
-    const canPromote = !!caps.canPromote && !rechecking && !(candidate.ontologyFormation?.blockedReasons || []).length;
+    const mutating = !ontologyOnly && ['update', 'limit_scope'].includes(candidate.suggestedAction);
+    const target = (S.assets || []).find(item => item.id === candidate.targetAssetId);
+    const baseline = mutating ? NS.ui.versionContent(candidate.targetAssetId, candidate.targetVersionUsed || target?.activeVersion || target?.version) : null;
+    const savedDecision = candidate.status === 'confirmed' && !ontologyOnly ? NS.ui.savedDecisionContent('candidate', candidate) : null;
+    const awaitingSaved = candidate.status === 'confirmed' && !ontologyOnly && !savedDecision;
+    const display = savedDecision?.content || { ...baseline, ...candidate, statement: candidate.judgment, scope: candidate.suggestedScope,
+      applicableWhen: candidate.applicableWhen ?? baseline?.applicableWhen, forbiddenWhen: candidate.forbiddenWhen ?? baseline?.forbiddenWhen,
+      evidenceRefs: [...(baseline?.evidenceRefs || []), ...refs] };
+    const canPromote = (!options.compact || !mutating || !!baseline) && !!caps.canPromote && !rechecking && !(candidate.ontologyFormation?.blockedReasons || []).length;
     const canReject = !!caps.canReject && !rechecking;
     const edit = canEdit;
     const field = (label, inner) => `<label class="field"><span>${esc(label)}</span>${inner}</label>`;
@@ -858,8 +841,8 @@
         ${canPromote || (options.compact && canEdit) ? btn(promoteLabel, 'cand-adopt-with-form', { id: candidate.id, primary: true, disabled: !canPromote }) : ''}
         ${canEdit ? btn(T('cognition.activity_save_validate', '保存修改并校验'), 'activity-save-draft', { id: candidate.id, className: 'o' }) : ''}
         ${canReject ? btn(options.compact ? T('cognition.inbox_action_reject', '拒绝') : decisionLabels.reject, 'cand-decide', { id: candidate.id, data: { action: 'reject' }, danger: true }) : ''}
-        ${!options.compact ? extraActions : ''}
-      </div>${options.compact ? otherActions(extraActions) : ''}`;
+        ${extraActions}
+      </div>`;
 
     if (options.compact) {
       const scope = String(candidate.suggestedScope || '');
@@ -873,36 +856,33 @@
         required: key === 'judgment', control: { kind: rows ? 'textarea' : 'input', value: value || '',
           attrs: { ...(rows ? { rows } : {}), 'data-f': key, maxlength: key === 'judgment' ? 4000 : key === 'uncertainty' ? 1000 : rows ? 4000 : 80 } },
       });
-      const boundary = String(candidate.suggestedAction || '') === 'limit_scope';
-      const boundaries = candidate.suggestedType === 'rule' || candidate.applicableWhen?.length || candidate.forbiddenWhen?.length || boundary;
       const saved = S.activityDraftValidation?.[candidate.id];
       return `
         ${candidate.autoReview?.eligible === false && candidate.autoReview.reasons?.length ? `<div class="ca-review-notice"><strong>${esc(T('cognition.activity_manual_review', '保留人工确认'))}</strong><p>${esc(candidate.autoReview.reasons.map(autoReviewReasonText).join('；'))}</p></div>` : ''}
         ${terminal ? '' : `<section class="ca-review-target">${read(T('cognition.activity_target_label', '目标 / 版本'), activityTarget(candidate))}</section>`}
         ${conflictHtml}${conflictHtml ? `<p class="note">${esc(T('cognition.candidate_status_pending', '待确认'))}</p>` : ''}
         ${candidate.activityDeferredAt ? `<p class="note">${esc(T('cognition.activity_deferred_hint', '已标记稍后处理，仍保留在需要关注中。'))}</p>` : ''}
-        <section class="ca-review-content">
-          ${edit ? input('summary', ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), candidate.summary) : read(ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), candidate.summary)}
-          ${edit ? input('judgment', ontologyOnly ? T('cognition.ontology_proposal_description', '完整变更说明') : T('cognition.activity_body_label', '可复用正文 *'), candidate.judgment, 5) : read(ontologyOnly ? T('cognition.ontology_proposal_description', '完整变更说明') : T('cognition.activity_body_read', '可复用正文'), candidate.judgment)}
-          ${ontologyOnly ? '' : edit ? window.uiField({ id: `ca-cand-category-${candidate.id}`, label: T('cognition.content_category', '分类'), showRequirement: false, control: { kind: 'select', native: true, value: NS.ui.contentCategoryOf(candidate), options: NS.ui.CONTENT_CATEGORIES.map(([value, key, fallback]) => ({ value, label: T(key, fallback) })), attrs: { 'data-f': 'contentCategory' } } }) : read(T('cognition.content_category', '分类'), contentCategoryLabel(candidate))}
-          ${comparisonHtml}
-          ${statementWarningHtml(candidate)}
-        </section>
-        <div class="ca-review-usage">
-          ${edit ? field(taskLabel, window.uiInput({ id: `ca-cand-scope-${candidate.id}`, value: ({ general: T('cognition.capture.scope_general', '跨任务通用'), personal: T('cognition.capture.scope_personal', '个人偏好与身份'), report: T('cognition.capture.scope_report', '报告'), code: T('cognition.capture.scope_code', '编程'), review: T('cognition.capture.scope_review', '审查与评审'), product: T('cognition.capture.scope_product', '产品工作') })[scope] || scope, ariaLabel: taskLabel, required: true, attrs: { 'data-f': 'scope', maxlength: 160 } })) : read(taskLabel, scope ? candidateTaskChoices(scope).find(item => item.value === scope)?.label : T('cognition.candidate_scope_domain_missing', '尚未填写适用任务范围；确认保存前需要补全。'))}
-        </div>
-        <p class="note ca-review-help" id="ca-cand-scope-help-${esc(candidate.id)}">${esc(T('cognition.detail_scope_help', '适用任务帮助系统在合适的任务中选择这条认知；是否采用还取决于当前任务和使用权限。'))}</p>
-        ${boundaries ? `<${boundary ? 'section' : 'details'} class="details ca-review-boundaries">${boundary ? `<h3>${esc(T('cognition.activity_boundary_title', '适用与禁用边界'))}</h3>` : `<summary>${esc(T('cognition.activity_boundary_title', '适用与禁用边界'))}</summary>`}${edit ? input('applicable', T('cognition.asset_version_applicable', '适用场景'), (candidate.applicableWhen || []).join('\n'), 2) + input('forbidden', T('cognition.asset_version_forbidden', '禁用场景'), (candidate.forbiddenWhen || []).join('\n'), 2) : read(T('cognition.asset_version_applicable', '适用场景'), (candidate.applicableWhen || []).join('；')) + read(T('cognition.asset_version_forbidden', '禁用场景'), (candidate.forbiddenWhen || []).join('；'))}</${boundary ? 'section' : 'details'}>` : ''}
-        <details class="details ca-review-value"><summary>${esc(T('cognition.activity_value_title', '价值与不确定性'))}</summary>
-          ${edit ? input('value', T('cognition.activity_value_label', '复用价值'), candidate.value, 2) + input('uncertainty', T('cognition.activity_uncertainty_label', '不确定性说明'), candidate.uncertainty, 2) : read(T('cognition.activity_value_label', '复用价值'), candidate.value) + read(T('cognition.activity_uncertainty_label', '不确定性说明'), candidate.uncertainty)}
-        </details>
-        <section class="ca-review-evidence"><h3>${esc(T('cognition.activity_evidence_title', '来源与证据'))}</h3>
-          ${broken ? `<div class="ca-review-notice"><strong>${esc(T('cognition.candidate_evidence_weak', '来源待核对'))}</strong><p>${esc(T('cognition.detail_sources_warning_hint', '请先查看仍可打开的来源，确认内容可靠后再保存。'))}</p></div>` : ''}${activitySources(candidate)}
+        ${edit ? input('summary', ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), candidate.summary) : ''}
+        ${!ontologyOnly && edit ? window.uiField({ id: `ca-cand-category-${candidate.id}`, label: T('cognition.content_category', '分类'), showRequirement: false, control: { kind: 'select', native: true, value: NS.ui.contentCategoryOf(candidate), options: NS.ui.CONTENT_CATEGORIES.map(([value, key, fallback]) => ({ value, label: T(key, fallback) })), attrs: { 'data-f': 'contentCategory' } } }) : ''}
+        ${awaitingSaved ? `<p role="status">${esc(T('cognition.detail_saved_unavailable', '保存版本尚未读到，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.promotedAssetId })}` : NS.ui.cognitionContentFields(display, {
+          ontologyOnly, controls: edit ? {
+            statement: window.uiTextarea({ id: `ca-cand-body-${candidate.id}`, value: candidate.judgment || '', ariaLabel: T('cognition.asset_content_section', '内容'), attrs: { 'data-f': 'judgment', rows: 5, maxlength: 4000 } }),
+            value: window.uiTextarea({ id: `ca-cand-use-${candidate.id}`, value: candidate.value || '', ariaLabel: T('cognition.detail_future_use', '未来用途'), attrs: { 'data-f': 'value', rows: 3, maxlength: 4000 } }),
+            scope: window.uiInput({ id: `ca-cand-scope-${candidate.id}`, value: candidateTaskChoices(scope).find(item => item.value === scope)?.label || scope, ariaLabel: taskLabel, required: true, attrs: { 'data-f': 'scope', maxlength: 160 } }),
+            applicableWhen: window.uiTextarea({ id: `ca-cand-applicable-${candidate.id}`, value: (display.applicableWhen || []).join('\n'), ariaLabel: T('cognition.detail_conditions', '适用条件'), attrs: { 'data-f': 'applicable', rows: 2 } }),
+            forbiddenWhen: window.uiTextarea({ id: `ca-cand-forbidden-${candidate.id}`, value: (display.forbiddenWhen || []).join('\n'), ariaLabel: T('cognition.detail_exceptions', '禁止与例外'), attrs: { 'data-f': 'forbidden', rows: 2 } }),
+          } : {},
+        })}
+        ${comparisonHtml}${statementWarningHtml(candidate)}
+        ${candidate.uncertainty || edit ? `<section class="ca-review-value">${edit ? input('uncertainty', T('cognition.activity_uncertainty_label', '不确定性说明'), candidate.uncertainty, 2) : read(T('cognition.activity_uncertainty_label', '不确定性说明'), candidate.uncertainty)}</section>` : ''}
+        ${mutating && !baseline && !terminal ? `<p role="status">${esc(T('cognition.detail_baseline_unavailable', '原版本内容不可用，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.targetAssetId })}` : ''}
+        ${!awaitingSaved ? NS.ui.cognitionRelated(display) : ''}
+        ${ontologyFormationHtml(candidate, terminal)}
+        <section class="ca-review-evidence"><h3>${esc(T('cognition.detail_sources', '依据与来源'))}</h3>
+          ${broken ? `<div class="ca-review-notice"><strong>${esc(T('cognition.candidate_evidence_weak', '来源待核对'))}</strong><p>${esc(T('cognition.detail_sources_warning_hint', '请先查看仍可打开的来源，确认内容可靠后再保存。'))}</p></div>` : ''}${awaitingSaved ? '' : NS.ui.cognitionSourceRows(display.evidenceRefs, savedDecision ? 'asset:' + savedDecision.assetId : 'candidate:' + candidate.id)}
           ${legacyEvidenceHtml}
-          ${chainHtml || reviewSignalBlock(candidate) ? `<details class="details ca-review-chain"><summary>${esc(T('cognition.activity_chain_title', '依据与版本对比'))}</summary>${chainHtml || reviewSignalBlock(candidate)}</details>` : ''}
           ${kstarEpisodeSection(S.route)}
         </section>
-        ${ontologyFormationHtml(candidate, terminal)}
         ${terminal ? '' : `<section class="ca-review-impact"><h3>${esc(T('cognition.activity_impact_title', '保存的影响'))}</h3>
           <p class="note">${esc(activityImpact(candidate))}</p>
           ${candidate.scopePolicy && Object.keys(candidate.scopePolicy).length ? `<details class="details ca-review-permissions"><summary>${esc(T('cognition.detail_permissions', '查看使用权限'))}</summary>${candidateScopeField(candidate, { includeTaskConditions: false })}</details>` : ''}
@@ -912,7 +892,7 @@
           ${saved ? `<div class="ca-review-notice${canPromote ? ' is-valid' : ''}" role="status" data-draft-validation>${esc(canPromote ? T('cognition.activity_draft_valid', '草稿已保存，当前校验允许正式保存；确认时仍会再次校验。') : T('cognition.activity_draft_invalid', '草稿已保存，仍有阻断项需要处理；尚未保存为正式资产。'))}</div>` : ''}
         </section>`}
         ${terminal ? candidateAdvisoryHtml(candidate, { inline: true }) : ''}
-        ${activityHistory(candidate)}
+        ${activityHistory(candidate, chainHtml || reviewSignalBlock(candidate))}
         ${actionsHtml}`;
     }
 
@@ -932,14 +912,14 @@
         ${field(ontologyOnly ? T('cognition.ontology_proposal_description', '完整变更说明') : T('cognition.capture.summary', '可复用内容'), window.uiTextarea({ id: `ca-cand-judgment-${esc(candidate.id)}`, value: candidate.judgment || '', attrs: { 'data-f': 'judgment' } }))}
         ${ontologyOnly ? '' : field(T('cognition.content_category', '分类'), contentCategorySelect(`ca-cand-category-${candidate.id}`, candidate))}
         ${statementWarningHtml(candidate)}
-        ${options.compact || chainHtml ? '' : field(T('cognition.chain_value_label', '带来的价值'), window.uiTextarea({ id: `ca-cand-value-${esc(candidate.id)}`, value: candidate.value || '', attrs: { 'data-f': 'value' } }))}
+        ${options.compact || chainHtml ? '' : field(T('cognition.detail_future_use', '未来用途'), window.uiTextarea({ id: `ca-cand-value-${esc(candidate.id)}`, value: candidate.value || '', attrs: { 'data-f': 'value' } }))}
         <details class="details">
           <summary>${esc(T('cognition.candidate_advanced', '高级选项（通常不用改）'))}</summary>
           ${options.compact ? '' : field(T('cognition.candidate_scope_domain', '适用任务范围'), window.uiInput({ id: `ca-cand-scope-${esc(candidate.id)}`, value: candidate.suggestedScope || '', placeholder: T('cognition.candidate_scope_placeholder', '例如：仅产品工作空间'), attrs: { 'data-f': 'scope' } }))}
           <div class="note">${esc(T('cognition.candidate_scope_hint', '常用范围：跨对话通用（general）、个人偏好与身份（personal）、报告（report）、编程（code）、审查（review）、产品（product）。其他写法可能匹配不上任务，建议从这里选一个。'))}</div>
           ${options.compact ? '' : field(ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), window.uiInput({ id: `ca-cand-summary-${esc(candidate.id)}`, value: candidate.summary || '', attrs: { maxlength: 60, 'data-f': 'summary' } }))}
-          ${options.compact && (candidate.suggestedType === 'rule' || candidate.applicableWhen?.length || candidate.forbiddenWhen?.length) ? `${field(T('cognition.asset_version_applicable', '适用场景'), window.uiTextarea({ id: `ca-cand-applicable-${esc(candidate.id)}`, value: (candidate.applicableWhen || []).join('\n'), attrs: { 'data-f': 'applicable' } }))}${field(T('cognition.asset_version_forbidden', '禁用场景'), window.uiTextarea({ id: `ca-cand-forbidden-${esc(candidate.id)}`, value: (candidate.forbiddenWhen || []).join('\n'), attrs: { 'data-f': 'forbidden' } }))}` : ''}
-          ${options.compact && !chainHtml ? field(T('cognition.chain_value_label', '带来的价值'), window.uiTextarea({ id: `ca-cand-value-${esc(candidate.id)}`, value: candidate.value || '', attrs: { 'data-f': 'value' } })) : ''}
+          ${options.compact && (candidate.suggestedType === 'rule' || candidate.applicableWhen?.length || candidate.forbiddenWhen?.length) ? `${field(T('cognition.asset_version_applicable', '适用场景'), window.uiTextarea({ id: `ca-cand-applicable-${esc(candidate.id)}`, value: (display.applicableWhen || []).join('\n'), attrs: { 'data-f': 'applicable' } }))}${field(T('cognition.asset_version_forbidden', '禁用场景'), window.uiTextarea({ id: `ca-cand-forbidden-${esc(candidate.id)}`, value: (display.forbiddenWhen || []).join('\n'), attrs: { 'data-f': 'forbidden' } }))}` : ''}
+          ${options.compact && !chainHtml ? field(T('cognition.detail_future_use', '未来用途'), window.uiTextarea({ id: `ca-cand-value-${esc(candidate.id)}`, value: candidate.value || '', attrs: { 'data-f': 'value' } })) : ''}
           ${chainHtml ? '' : field(T('cognition.chain_uncertainty_label', '仍不确定的地方'), window.uiTextarea({ id: `ca-cand-uncertainty-${esc(candidate.id)}`, value: candidate.uncertainty || '', attrs: { 'data-f': 'uncertainty' } }))}
         </details>
         <div class="ca-detail-foot">

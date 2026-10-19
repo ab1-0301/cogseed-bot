@@ -40,3 +40,26 @@ it('refuses a supplied head belonging to a different user or asset', async () =>
   await expect(assets.listAbilityAssetVersions(uid, head.id, { ...head, ownerId: 'other-user' })).rejects.toThrow('identity mismatch');
   await expect(assets.listAbilityAssetVersions(uid, head.id, { ...head, id: 'aa-other' })).rejects.toThrow('identity mismatch');
 });
+it('preserves future use through versions and restores a legacy missing field without borrowing the latest value', async () => {
+  const { assets, head } = await fixture();
+  expect(head.value).toBeUndefined();
+  const updated = await assets.updateAbilityAsset(uid, head.id, { value: '用于核对来源。\n保留必要的例外。', actor: 'user', reason: 'synthetic future use' });
+  expect(updated.value).toBe('用于核对来源。\n保留必要的例外。');
+  expect(updated.scope).toBe(head.scope);
+  expect((await assets.readAbilityAssetVersionSnapshot(uid, head.id, updated.version))?.value).toBe(updated.value);
+  const old = await assets.selectAbilityAssetVersion(uid, head.id, '1', { actor: 'user', reason: 'synthetic legacy selection' });
+  expect(old.value).toBeUndefined();
+  await assets.updateAbilityAsset(uid, head.id, { value: '另一用途', actor: 'user', reason: 'synthetic selected-version edit' });
+  const restored = await assets.rollbackAbilityAsset(uid, head.id, updated.version, { actor: 'user', reason: 'synthetic rollback' });
+  expect(restored.value).toBe(updated.value);
+  const legacy = await assets.rollbackAbilityAsset(uid, head.id, '1', { actor: 'user', reason: 'synthetic legacy rollback' });
+  expect(legacy.value).toBeUndefined();
+  await assets.updateAbilityAsset(uid, head.id, { value: updated.value, actor: 'user', reason: 'synthetic restore' });
+  const cleared = await assets.updateAbilityAsset(uid, head.id, { value: '', actor: 'user', reason: 'synthetic clear' });
+  expect(cleared.value).toBeUndefined();
+  expect((await assets.readAbilityAssetVersionSnapshot(uid, head.id, cleared.version))?.value).toBeUndefined();
+  await expect(assets.updateAbilityAsset(uid, head.id, { value: 'x'.repeat(4001), actor: 'user', reason: 'synthetic invalid' })).rejects.toThrow('invalid ability asset value');
+  await assets.updateAbilityAsset(uid, head.id, { value: updated.value, actor: 'user', reason: 'synthetic purge setup' });
+  const purged = await assets.purgeAbilityAsset(uid, head.id, { actor: 'user', reason: 'synthetic purge' });
+  expect(purged.value).toBeUndefined();
+});

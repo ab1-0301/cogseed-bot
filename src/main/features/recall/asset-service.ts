@@ -54,7 +54,7 @@ export interface AbilityAssetVersionRecord extends RecallJsonRecord {
   // 敏感性不进入版本快照；受限语义在主记录与读取投影层判定。
   snapshot: Pick<
     RecallAbilityAssetRecord,
-    | 'title' | 'statement' | 'type' | 'contentCategory' | 'scope' | 'scopePolicy' | 'evidenceRefs'
+    | 'title' | 'statement' | 'value' | 'type' | 'contentCategory' | 'scope' | 'scopePolicy' | 'evidenceRefs'
     | 'status' | 'maturity' | 'version' | 'learningSignal' | 'learningProvenance'
     | 'ontologyRefs' | 'relations' | 'derivedFrom'
     | 'applicableWhen' | 'forbiddenWhen' | 'sourceSessionIds'
@@ -109,6 +109,8 @@ export interface UpdateAbilityAssetInput {
   contentCategory?: CognitionContentCategory;
   title?: string;
   statement?: string;
+  /** Omission preserves the current value; empty text clears it. */
+  value?: string;
   scope?: string;
   /** `undefined` keeps the current policy; an empty object explicitly clears
    *  every policy dimension. Empty arrays inside a non-empty policy remain
@@ -183,7 +185,7 @@ export interface CreateAbilityAssetInput extends RecallAbilityAssetRecord {}
  * binds verified outcomes to the actual body, conditions and source/access contract. */
 function proofGuidanceIdentity(asset: RecallAbilityAssetRecord): unknown {
   const fields = { ...assetVersionSnapshot(asset) };
-  for (const key of ['title', 'contentCategory', 'status', 'maturity', 'version', 'standingPreferenceAuthority',
+  for (const key of ['title', 'value', 'contentCategory', 'status', 'maturity', 'version', 'standingPreferenceAuthority',
     'relations', 'derivedFrom', 'learningSignal', 'learningProvenance', 'sourceSessionIds']) delete fields[key];
   fields.scope = resolveScopeForAsset(asset.scope);
   fields.scopePolicy = normalizeAbilityAssetScopePolicy(asset.scopePolicy);
@@ -266,6 +268,7 @@ function asAsset(value: RecallJsonRecord): RecallAbilityAssetRecord {
   if (value.status === 'purged') {
     return { ...value, evidenceRefs: [] } as unknown as RecallAbilityAssetRecord;
   }
+  if (value.value !== undefined) normalizeFutureUse(value.value);
   if (value.contentCategory !== undefined) readContentCategory(value.contentCategory);
   const evidenceRefs = normalizeCognitionSourceRefs(value.evidenceRefs);
   // 手动新建资产没有对话证据，origin='manual' 明确标识其空证据豁免。
@@ -347,6 +350,12 @@ function boundedStatement(value: unknown): string {
   const text = value.replace(/\r\n?/g, '\n').trim();
   if (!text || text.length > 4_000) throw new Error('invalid ability asset statement');
   return text;
+}
+
+/** Preserve prose layout. Empty input explicitly removes an optional future use. */
+function normalizeFutureUse(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 4_000) throw new Error('invalid ability asset value');
+  return value.trim() ? value : undefined;
 }
 
 function requireAssetAction(input: unknown): AbilityAssetUserActionInput {
@@ -455,7 +464,7 @@ async function appendVersion(userId: string, asset: RecallAbilityAssetRecord, me
  *  正文类字段**只留字数**：台账是给用户逐条读的账，不是第二份正文副本。
  *  要逐字对比，版本流里有完整快照（版本对比视图读的就是它）。
  */
-const AUDIT_BODY_FIELDS: ReadonlySet<string> = new Set(['statement', 'applicableWhen', 'forbiddenWhen']);
+const AUDIT_BODY_FIELDS: ReadonlySet<string> = new Set(['statement', 'value', 'applicableWhen', 'forbiddenWhen']);
 const AUDIT_SUMMARY_MAX_CHARS = 240;
 const AUDIT_BODY_PREFIX_CHARS = 60;
 const AUDIT_VALUE_MAX_CHARS = 80;
@@ -464,7 +473,7 @@ const AUDIT_VALUE_MAX_CHARS = 80;
  *  （validationCount、recommendedAction 等）由各自的 audit action 表达。 */
 const AUDIT_DIFF_FIELDS = [
   'title', 'statement', 'type', 'contentCategory', 'scope', 'status', 'maturity', 'version',
-  'applicableWhen', 'forbiddenWhen', 'evidenceRefs', 'deletedAt',
+  'value', 'applicableWhen', 'forbiddenWhen', 'evidenceRefs', 'deletedAt',
 ] as const;
 
 function clipAuditText(text: string, max: number): string {
@@ -615,7 +624,7 @@ export async function recordAbilityAssetAudit(
  * 治理状态与成熟度**不在其列**：按设计不随内容回滚（暂停过的不该因回滚变回在用）。
  */
 const VERSION_REVERT_CLEARABLE_FIELDS = [
-  'contentCategory', 'scopePolicy', 'applicableWhen', 'forbiddenWhen',
+  'value', 'contentCategory', 'scopePolicy', 'applicableWhen', 'forbiddenWhen',
   'ontologyRefs', 'relations', 'derivedFrom', 'learningSignal',
   'learningProvenance', 'sourceSessionIds',
 ] as const;
@@ -662,12 +671,17 @@ export async function createAbilityAsset(
   // 创建与更新共用标题边界：折叠空白、trim 并限制为 ≤120 字，再核对正文。
   // 在资产写入口校验，所有创建来源都必须经过此处。
   input = { ...input, title: bounded(input.title, 'title', 120) };
+  if (input.value !== undefined) {
+    const value = normalizeFutureUse(input.value);
+    if (value === undefined) delete input.value; else input.value = value;
+  }
   if (metadata.actor === 'user') assertReviewedAbilityAssetTitle(input.title);
   else assertCompliantAbilityAssetTitle(input.title, input.statement);
   bounded(metadata.reason, 'reason', 1_000);
   assertNotForbiddenToPersist([
     input.title,
     input.statement,
+    input.value,
     input.scope,
     JSON.stringify(input.evidenceRefs),
     input.learningSignal ? JSON.stringify(input.learningSignal) : undefined,
@@ -838,6 +852,7 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
   // 标签规范化统一在 ability-tag-service，这里不另写。
   // 缺失的库条目**先补建**再写资产（createdFrom 按调用来源：模型打标 = ai），
   // 保证"资产引用的每个名字都有 active 条目"不被写路径自己打破。
+  const futureUse = input.value === undefined ? undefined : normalizeFutureUse(input.value);
   const tagsInput = input.tags === undefined ? undefined : normalizeAbilityTagList(input.tags);
   if (tagsInput !== undefined) {
     await ensureAbilityTags(userId, tagsInput, action.actor === 'ai' ? 'ai' : 'user');
@@ -861,6 +876,7 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
   assertNotForbiddenToPersist([
     input.title,
     input.statement,
+    input.value,
     input.scope,
     // 条件同样是用户手写、会被冻进能力包并注入提示的自由文本，
     // 不过闸就等于给凭证留了一条只换字段名的旁路。
@@ -913,6 +929,7 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
       ...current,
       ...(input.title !== undefined ? { title: bounded(input.title, 'title', 120) } : {}),
       ...(input.statement !== undefined ? { statement: boundedStatement(input.statement) } : {}),
+      ...(futureUse !== undefined ? { value: futureUse } : {}),
       ...(input.scope !== undefined ? { scope: bounded(input.scope, 'scope', 500) } : {}),
       ...(input.scopePolicy !== undefined && scopePolicy ? { scopePolicy } : {}),
       ...(input.type !== undefined ? { type: input.type } : {}),
@@ -936,6 +953,7 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
     // `normalizeAbilityAssetScopePolicy({})` returns undefined to represent an
     // absent policy in stored records, so use the input-presence check to tell
     // that deliberate clear apart from an omitted update field.
+    if (input.value !== undefined && futureUse === undefined) delete next.value;
     if (input.scopePolicy !== undefined && !scopePolicy) delete next.scopePolicy;
     if (tagsInput !== undefined && !tagsInput.length) delete next.tags;
     if (tagsInput !== undefined && !sameTagList(current.tags || [], tagsInput)) tagsChanged = true;
@@ -1399,6 +1417,7 @@ export async function purgeAbilityAsset(
   const asset = await setStatus(userId, assetId, 'purged', input, () => ({
     title: '',
     statement: '',
+    value: undefined,
     evidenceRefs: [],
     purgedAt: new Date().toISOString(),
     learningSignal: undefined,
@@ -1891,6 +1910,7 @@ async function mergeAbilityAssetsInTransition(
     const merged: RecallAbilityAssetRecord = {
       ...current,
       ...content,
+      value: sourceActiveSnapshot.value,
       ...(sourceTitleCompliant ? { title: String(snapshotTitle ?? '') } : {}),
       scope: mergedScope,
       relations: mergedRelations,

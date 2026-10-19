@@ -432,3 +432,18 @@ describe('host cognition edits', () => {
     expect(await env.assets.readAbilityAsset(uid, before.id)).toMatchObject({ version: before.version, statement: before.statement, forbiddenWhen: before.forbiddenWhen });
   });
 });
+
+
+it('edits future use without changing the body, then proposes against the selected content and latest counter', async () => {
+  const env = await setup(false);
+  const value = '用于技术说明的编排与核对。';
+  const result = await env.editor.editCognition(uid, host('请修改技术说明偏好的未来用途'), { target: { assetId: 'aa-preference' }, fields: { value }, reason: 'synthetic future use' });
+  expect(result.status).toBe('applied');
+  expect(interaction.mock.calls[0][0].detail).toContain(value);
+  const saved = await env.assets.readAbilityAsset(uid, 'aa-preference');
+  expect(saved).toMatchObject({ value, statement: original, applicableWhen: ['技术说明'], forbiddenWhen: ['日常问候'] });
+  await env.assets.selectAbilityAssetVersion(uid, saved.id, '1', { actor: 'user', reason: 'synthetic selection' });
+  const selected = await env.assets.readAbilityAsset(uid, saved.id);
+  const { proposal } = await env.editor.proposePreparedCognitionAssetEdit(uid, selected, { fields: ['value'], payload: { value: '旧版的用途' }, reason: 'synthetic proposal' });
+  expect(proposal).toMatchObject({ baselineVersion: saved.version, baselineActiveVersion: '1', payload: { value: '旧版的用途' } });
+});

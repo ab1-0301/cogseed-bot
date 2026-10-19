@@ -8196,5 +8196,19 @@
   "recall.asset_approval.read_loading": "確認前に提案の全内容を読み取っています。",
   "cognition.adoption_report_quote_not_found": "自己申告の引用が不一致 · 採用未確認",
   "cognition.adoption_report_result_unavailable": "成果をまだ検証できません · 採用未確認",
-  "cognition.adoption_report_result_changed": "成果が変更されました · 採用未確認"
+  "cognition.adoption_report_result_changed": "成果が変更されました · 採用未確認",
+  "cognition.detail_future_use": "今後の用途",
+  "cognition.detail_not_applicable": "該当なし",
+  "cognition.detail_conditions": "適用条件",
+  "cognition.detail_exceptions": "禁止事項と例外",
+  "cognition.detail_related_cognition": "関連する認知",
+  "cognition.detail_related_ontology": "関連するオントロジー",
+  "cognition.detail_related": "関連する認知とオントロジー",
+  "cognition.detail_sources": "根拠と出典",
+  "cognition.detail_history": "バージョンと使用履歴",
+  "cognition.detail_baseline_unavailable": "元のバージョンを取得できません。バージョン履歴を読み込んで確認してください。",
+  "cognition.detail_changes": "今回の変更",
+  "cognition.detail_based_version": "v{n} に基づく",
+  "cognition.detail_saved_unavailable": "保存版を取得できません。履歴を読み込んで確認してください。",
+  "cognition.detail_saved_version": "保存済み v{n}"
 }

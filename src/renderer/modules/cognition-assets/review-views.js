@@ -118,7 +118,7 @@
   let activityWasNarrow = false;
   let activityQueryTimer;
   const candidateFields = { contentCategory: 'contentCategory', judgment: 'judgment', value: 'value', uncertainty: 'uncertainty', summary: 'summary', scope: 'suggestedScope', applicable: 'applicableWhen', forbidden: 'forbiddenWhen' };
-  const narrowActivity = () => !!window.matchMedia && window.matchMedia('(max-width: 960px), (max-height: 480px)').matches;
+  const narrowActivity = () => !!window.matchMedia && window.matchMedia('(max-width: 1100px), (max-height: 500px)').matches;
   const activityRoute = (patch = {}) => Object.assign({}, S.route, { name: 'activity', candidateId: '', inboxId: '', poCandidateId: '', captureId: '', approvalId: '' }, patch);
   function selectedActivityKey(route) {
     return route.approvalId ? 'approval:' + route.approvalId : route.candidateId ? 'candidate:' + route.candidateId : route.inboxId ? 'inbox:' + route.inboxId : route.poCandidateId ? 'legacy:' + route.poCandidateId : activitySelection;
@@ -140,7 +140,7 @@
     const processing = processed ? `<div class="ca-activity-processing" role="status"><strong>${esc(row.result)} · ${esc(T('cognition.activity_readonly', '本记录为只读'))}</strong><p>${esc(T('cognition.activity_actor', '处理者'))}：${esc(actor || T('cognition.activity_actor_unknown', '历史记录未提供'))}</p><p>${esc(T('cognition.activity_reason', '处理依据'))}：${esc(reason || T('cognition.activity_reason_unknown', '历史记录未提供处理依据'))}</p></div>` : '';
     return processing + NS.candidate.formCard(candidate, { compact: true }) + (row.candidateIds.length > 1 ? `<p class="note">${esc(T('cognition.activity_related_proposals', '相同建议已在列表合并，原始建议和来源仍分别保留。'))} ${esc(String(row.candidateIds.length))}</p>` : '');
   }
-  const approvalFields = ['statement', 'scope', 'applicableWhen', 'forbiddenWhen', 'tags'];
+  const approvalFields = ['value', 'statement', 'scope', 'applicableWhen', 'forbiddenWhen', 'tags'];
   function readableApproval(proposal) {
     const fields = [...new Set([...(proposal.fields || []), ...Object.keys(proposal.payload || {})])];
     return fields.length > 0 && fields.every(key => approvalFields.includes(key));
@@ -151,19 +151,25 @@
     const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
     const read = (label, value) => `<dl class="ca-approval-fact"><dt>${esc(label)}</dt><dd class="content-text">${esc(Array.isArray(value) ? value.join('；') : value || T('cognition.activity_not_recorded', '未记录'))}</dd></dl>`;
     const labels = {
+      value: T('cognition.detail_future_use', '未来用途'),
       statement: T('cognition.asset_version_diff_statement', '正文'), scope: T('cognition.asset_version_diff_scope', '适用范围'),
       applicableWhen: T('cognition.asset_version_applicable', '适用场景'), forbiddenWhen: T('cognition.asset_version_forbidden', '禁用场景'),
       tags: T('cognition.asset_edit_field_tags', '标签'),
     };
-    const target = asset ? T('cognition.activity_approval_target', '目标：{title} · 当前 v{current} · 提议基于 v{baseline}', { title: asset.title, current: asset.version, baseline: proposal.baselineVersion }) : T('cognition.activity_target_missing', '未读到目标资产');
+    const target = asset ? T('cognition.activity_approval_target', '目标：{title} · 当前 v{current} · 提议基于 v{baseline}', { title: asset.title, current: asset.version, baseline: proposal.baselineActiveVersion || proposal.baselineVersion }) : T('cognition.activity_target_missing', '未读到目标资产');
     const requestedFields = [...new Set([...proposal.fields, ...Object.keys(proposal.payload)])];
     const fields = requestedFields.filter(key => Object.prototype.hasOwnProperty.call(labels, key));
-    const canConfirm = readableApproval(proposal) && !processed && !S.loading && !S.candidatesError && !S.assetsError && asset && ['active', 'paused'].includes(asset.status) && String(asset.version) === String(proposal.baselineVersion);
+    const baseline = NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
+    const saved = proposal.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null;
+    const proposed = proposal.state === 'confirmed' ? saved?.content : baseline ? { ...baseline, ...proposal.payload } : null;
+    const canConfirm = !!baseline && readableApproval(proposal) && !processed && !S.loading && !S.candidatesError && !S.assetsError && asset && ['active', 'paused'].includes(asset.status) && String(asset.version) === String(proposal.baselineVersion) && String(asset.activeVersion || asset.version) === String(proposal.baselineActiveVersion || proposal.baselineVersion);
     return `<section class="ca-review-target">${read(T('cognition.activity_target_label', '目标 / 版本'), target)}</section>
-      <section class="ca-review-content"><h3>${esc(T('cognition.activity_approval_proposed', '拟更新内容'))}</h3>${fields.map(key => read(labels[key], proposal.payload[key])).join('')}</section>
-      <details class="details ca-review-chain"><summary>${esc(T('cognition.activity_chain_title', '依据与版本对比'))}</summary>${fields.map(key => read(labels[key], proposal.beforeValues?.[key])).join('')}</details>
+      ${proposed ? NS.ui.cognitionContentFields(proposed) : `<p role="status">${esc(T(proposal.state === 'confirmed' ? 'cognition.detail_saved_unavailable' : 'cognition.detail_baseline_unavailable', proposal.state === 'confirmed' ? '保存版本尚未读到，请读取版本记录后核对。' : '原版本内容不可用，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: proposal.assetId })}`}
+      <section class="ca-review-content"><h3>${esc(T('cognition.detail_changes', '本次变化'))}</h3>${fields.map(key => read(labels[key], proposal.payload[key])).join('')}</section>
+      ${proposed ? NS.ui.cognitionRelated(proposed) + NS.ui.cognitionSources(proposed.evidenceRefs, 'asset:' + proposal.assetId) : ''}
       <section class="ca-review-evidence"><h3>${esc(T('cognition.activity_approval_basis', '提议依据'))}</h3><p class="content-text">${esc(proposal.reason)}</p>${processed ? read(T('cognition.activity_result', '处理结果'), row.result) : ''}<p class="note">${esc(T('cognition.activity_approval_origin', 'AI 提出的资产修改建议；是否生效以审批结果与版本记录为准。'))}</p></section>
       <section class="ca-review-impact"><h3>${esc(T('cognition.activity_impact_title', '保存的影响'))}</h3><p>${esc(T('cognition.activity_approval_impact', '批准后更新目标资产并记录新版本；稍后处理保留待审批状态，拒绝会关闭此提议。'))}</p>${!processed && !canConfirm ? `<p role="status">${esc(T('cognition.activity_approval_blocked', '目标资产不可用、版本已变化或清单读取失败，请刷新核对后再处理。'))}</p>` : ''}${processed ? read(T('cognition.activity_time', '发生时间'), fmtDate(proposal.decidedAt || proposal.createdAt)) : ''}</section>
+      ${NS.ui.cognitionHistory(`<h3>${esc(T('cognition.activity_chain_title', '依据与版本对比'))}</h3>${fields.map(key => read(labels[key], baseline?.[key] ?? proposal.beforeValues?.[key])).join('')}`)}
       ${processed ? '' : `<div class="actions actions-right" data-activity-primary-actions>${btn(T('cognition.activity_save_update', '保存更新'), 'activity-approval', { id: proposal.id, data: { decision: 'confirm' }, primary: true, disabled: !canConfirm })}${btn(T('cognition.activity_defer', '稍后处理'), 'activity-approval', { id: proposal.id, data: { decision: 'defer' }, disabled: !!S.candidatesError })}${btn(T('cognition.inbox_action_reject', '拒绝'), 'activity-approval', { id: proposal.id, data: { decision: 'reject' }, danger: true, disabled: !!S.candidatesError })}</div>`}`;
   }
   function activityDetail(row, processed) {
@@ -194,8 +200,12 @@
       limit_scope: T('cognition.activity_operation_boundary', '建议补充边界'), pause: T('cognition.activity_operation_pause', '建议暂停'),
       keep_current: T('cognition.activity_history_keep', '保留现有内容'), reject: T('cognition.inbox_action_reject', '拒绝'),
     }[action] || row.result) : row.result;
-    const detailTitle = candidate ? String(candidate.summary || row.title) : row.title;
-    const subtitle = candidate ? operation : row.route.approvalId ? T('cognition.activity_operation_update', '建议更新') : row.scope;
+    const proposal = row.route.approvalId && (S.assetApprovals || []).find(item => item.id === row.route.approvalId);
+    const baseline = proposal && NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
+    const saved = processed ? (candidate?.status === 'confirmed' ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;
+    const detailTitle = saved?.content.title || (candidate ? String(candidate.summary || row.title) : baseline?.title || row.title);
+    const version = saved?.version || candidate?.targetVersionUsed || proposal?.baselineActiveVersion || proposal?.baselineVersion;
+    const subtitle = [candidate ? NS.ui.contentCategoryLabel(candidate) : baseline ? NS.ui.contentCategoryLabel(baseline) : '', candidate ? operation : row.route.approvalId ? T('cognition.activity_operation_update', '建议更新') : row.scope, version ? T(saved ? 'cognition.detail_saved_version' : 'cognition.detail_based_version', saved ? '已保存 v{n}' : '基于 v{n}', { n: String(version) }) : ''].filter(Boolean).join(' · ');
     const risk = candidate && ['medium', 'high'].includes(candidate.risk)
       ? chip(candidate.risk === 'high' ? T('cognition.activity_risk_high', '高风险候选') : T('cognition.activity_risk_medium', '需谨慎核对'), 'amber')
       : candidate ? chip(T('cognition.activity_risk_normal', '普通候选'), 'line') : '';
@@ -227,6 +237,7 @@
 
     if (!selected && !route.approvalId && !narrowActivity()) selected = rows[0];
     if (selected) activitySelection = selected.key;
+    S.activityDetailTarget = selected?.route || null;
     const showDrawer = isNarrow && (!!selected || !!route.approvalId) && activityDrawer;
     const failed = S.candidatesError;
     const incomplete = failed || S.loading;
@@ -331,7 +342,7 @@
           || !['confirm', 'defer', 'reject'].includes(decision)) return true;
         if (decision === 'confirm') {
           const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
-          if (S.assetsError || !readableApproval(proposal) || !asset || !['active', 'paused'].includes(asset.status) || String(asset.version) !== String(proposal.baselineVersion)) return true;
+          if (!NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion) || S.assetsError || !readableApproval(proposal) || !asset || !['active', 'paused'].includes(asset.status) || String(asset.version) !== String(proposal.baselineVersion) || String(asset.activeVersion || asset.version) !== String(proposal.baselineActiveVersion || proposal.baselineVersion)) return true;
         }
         const operation = this.beginDecision();
         el.setAttribute('aria-busy', 'true'); el.setAttribute('disabled', 'disabled');

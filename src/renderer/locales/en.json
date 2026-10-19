@@ -10630,5 +10630,19 @@
   "recall.asset_approval.read_loading": "Checking the complete proposal before confirmation.",
   "cognition.adoption_report_quote_not_found": "Reported quote did not match · Adoption unconfirmed",
   "cognition.adoption_report_result_unavailable": "Result cannot be checked yet · Adoption unconfirmed",
-  "cognition.adoption_report_result_changed": "Result changed · Adoption unconfirmed"
+  "cognition.adoption_report_result_changed": "Result changed · Adoption unconfirmed",
+  "cognition.detail_future_use": "Future use",
+  "cognition.detail_not_applicable": "Not applicable",
+  "cognition.detail_conditions": "Applicable conditions",
+  "cognition.detail_exceptions": "Prohibitions and exceptions",
+  "cognition.detail_related_cognition": "Related cognition",
+  "cognition.detail_related_ontology": "Related ontology",
+  "cognition.detail_related": "Related cognition and ontology",
+  "cognition.detail_sources": "Evidence and sources",
+  "cognition.detail_history": "Version and usage history",
+  "cognition.detail_baseline_unavailable": "The baseline content is unavailable. Load the version history to review it.",
+  "cognition.detail_changes": "Changes",
+  "cognition.detail_based_version": "Based on v{n}",
+  "cognition.detail_saved_unavailable": "The saved version is unavailable. Load version history to review it.",
+  "cognition.detail_saved_version": "Saved v{n}"
 }

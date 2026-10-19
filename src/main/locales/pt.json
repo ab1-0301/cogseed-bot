@@ -367,5 +367,6 @@
   "cognition.read.invalid_limit": "O limite por página deve ser um inteiro de 1 a 50.",
   "cognition.read.inventory_no_filter": "O inventário completo aceita apenas mode, limit, cursor e expectedRevision, sem filtros de tema, módulo ou estado.",
   "cognition.read.use_boundary": "Consulta de gestão do próprio usuário: não registra adoção, não retoma o uso de conteúdo pausado e não autoriza uso em tarefas ou edição.",
-  "cognition.read.inventory_boundary": "Este é um inventário completo de gestão, não uma busca para a tarefa. Os totais incluem registros privados, pausados, arquivados, corrigidos e projeções legadas. Fontes indisponíveis geram apenas marcadores. Leia todas as páginas do mesmo retrato e todos os trechos contentCursor antes de declarar revisão integral. Informe as fontes retidas separadamente; não as trate como acervo vazio ou conteúdo totalmente legível."
+  "cognition.read.inventory_boundary": "Este é um inventário completo de gestão, não uma busca para a tarefa. Os totais incluem registros privados, pausados, arquivados, corrigidos e projeções legadas. Fontes indisponíveis geram apenas marcadores. Leia todas as páginas do mesmo retrato e todos os trechos contentCursor antes de declarar revisão integral. Informe as fontes retidas separadamente; não as trate como acervo vazio ou conteúdo totalmente legível.",
+  "cognition.edit.value": "Uso futuro"
 }

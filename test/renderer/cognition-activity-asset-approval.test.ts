@@ -38,14 +38,14 @@ describe('系统活动接入真实资产修改审批', () => {
     expect(loaded.ns.activityModel().attention.map((row: any) => row.key)).toEqual(['approval:ap-a']);
     expect(html).toContain('需要关注 1');
     expect(html).toContain('ui-resource-card');
-    for (const text of ['当前 v3', '提议基于 v3', '拟更新内容', '原正文', proposal.payload.statement, proposal.reason, '批准后更新目标资产并记录新版本']) expect(html).toContain(text);
+    for (const text of ['当前 v3', '提议基于 v3', '内容', '本次变化', '原正文', proposal.payload.statement, proposal.reason, '批准后更新目标资产并记录新版本']) expect(html).toContain(text);
     expect(html).not.toContain('data-f="judgment"');
     const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer">'));
     for (const decision of ['confirm', 'defer', 'reject']) expect(footer).toContain(`data-decision="${decision}"`);
   });
 
   it('深链在窄屏打开真实提议，终态详情只读且不返回审批操作', () => {
-    const loaded = load({ assetApprovals: [{ ...proposal, state: 'confirmed', decidedAt: '2026-10-13T15:00:00Z' }] }, { approvalId: proposal.id });
+    const loaded = load({ assets: [{ ...asset, ...proposal.payload, version: '4', activeVersion: '4' }], assetVersions: { assetId: asset.id, versions: [{ version: '4', snapshot: { ...asset, ...proposal.payload, version: '4' } }] }, assetApprovals: [{ ...proposal, state: 'confirmed', appliedVersion: '4', decidedAt: '2026-10-13T15:00:00Z' }] }, { approvalId: proposal.id });
     const html = loaded.render();
     expect(loaded.ns.activityModel().attention).toHaveLength(0);
     expect(loaded.ns.activityModel().done).toHaveLength(1);
@@ -110,7 +110,7 @@ describe('系统活动接入真实资产修改审批', () => {
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).not.toContain('<img src=x');
     const library = loadCognitionAssets({ assets: [{ ...asset, applicableWhen: ['查询清单'], forbiddenWhen: ['来源不明'] }] }, { name: 'overview', assetId: asset.id }).render();
-    expect(library).toContain('<dl><dt>适用情形</dt><dd>查询清单</dd><dt>禁用与例外</dt><dd>来源不明</dd></dl>');
+    for (const text of ['<dl><dt>适用条件</dt>', '查询清单', '<dt>禁止与例外</dt>', '来源不明']) expect(library).toContain(text);
     expect(library).not.toContain('class="field ca-prototype-boundaries"');
     expect(library).toContain('ui-resource-card');
   });

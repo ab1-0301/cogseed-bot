@@ -8,7 +8,7 @@ export async function withAssetVersionMetadata<T>(metadata: { actor: 'user' | 's
   const context = { ...metadata, active: true };
   try { return await metadataContext.run(context, work); } finally { context.active = false; }
 }
-export const ASSET_VERSION_SNAPSHOT_FIELDS = ['title', 'statement', 'type', 'contentCategory', 'scope', 'scopePolicy', 'evidenceRefs',
+export const ASSET_VERSION_SNAPSHOT_FIELDS = ['title', 'statement', 'value', 'type', 'contentCategory', 'scope', 'scopePolicy', 'evidenceRefs',
   'learningSignal', 'learningProvenance', 'ontologyRefs', 'relations', 'derivedFrom', 'applicableWhen', 'forbiddenWhen',
   'sourceSessionIds', 'status', 'maturity', 'version', 'definition', 'standingPreferenceAuthority', 'userEditDecision'] as const;
 export function assetVersionSnapshot(record: Record<string, unknown>): Record<string, unknown> {

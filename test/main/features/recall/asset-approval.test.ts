@@ -574,3 +574,77 @@ describe('审批与候选的写入约束一致', () => {
     }
   });
 });
+
+describe('future use content round trip', () => {
+  it('preserves the candidate future use and confirms a value-only proposal as a new version', async () => {
+    const uid = 'synthetic-future-use';
+    const { candidates, assets, approval } = await modules();
+    const candidate = await createNightlyCandidateFixture(uid, {
+      summary: '来源核对规则', judgment: '评审前核对来源，演练除外。', value: '用于正式评审的来源核对。\n' + '保留来源和适用条件。\n'.repeat(160),
+      suggestedType: 'rule', suggestedScope: 'review', ...RULE_BOUNDARY,
+      sourceRefs: [{ kind: 'execution', id: 'synthetic-future-source' }],
+    });
+    const { asset } = await candidates.promoteRecallCandidate(uid, candidate.id, { actor: 'user' });
+    expect(asset.value).toBe(candidate.value);
+    expect(asset.statement).toBe(candidate.judgment);
+    const nextUse = '用于正式评审和交付检查的来源核对。';
+    const { proposal } = await approval.createAssetChangeProposal(uid, {
+      assetId: asset.id, baselineVersion: asset.version, fields: ['value'], payload: { value: nextUse },
+      beforeValues: { value: asset.value }, before: 'original future use', after: 'revised future use', reason: 'synthetic clarification',
+    });
+    expect((await assets.readAbilityAsset(uid, asset.id)).value).toBe(candidate.value);
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.ok).toBe(true);
+    const saved = await assets.readAbilityAsset(uid, asset.id);
+    expect(saved.value).toBe(nextUse);
+    expect(saved.statement).toBe(candidate.judgment);
+    expect(saved.scope).toBe(asset.scope);
+    expect(saved.version).not.toBe(asset.version);
+    expect((await assets.readAbilityAssetVersionSnapshot(uid, asset.id, asset.version))?.value).toBe(candidate.value);
+    expect((await assets.readAbilityAssetVersionSnapshot(uid, asset.id, saved.version))?.value).toBe(nextUse);
+  });
+});
+
+
+it('binds approval to the selected baseline as well as the latest counter', async () => {
+  const uid = 'synthetic-selected-approval';
+  const { assets, approval } = await modules();
+  const original = await seedAsset(uid);
+  const latest = await assets.updateAbilityAsset(uid, original.id, { value: '第二版用途', actor: 'user', reason: 'synthetic latest' });
+  const { proposal } = await approval.createAssetChangeProposal(uid, { assetId: original.id, baselineVersion: latest.version,
+    fields: ['value'], payload: { value: '拟保存用途' }, before: '', after: '', reason: 'synthetic proposal' });
+  await assets.selectAbilityAssetVersion(uid, original.id, original.version, { actor: 'user', reason: 'synthetic switch' });
+  const blocked = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+  expect(blocked.state).toBe('superseded');
+  const selected = await assets.readAbilityAsset(uid, original.id);
+  const next = await approval.createAssetChangeProposal(uid, { assetId: selected.id, baselineVersion: selected.version, baselineActiveVersion: selected.activeVersion, before: '', after: '', fields: ['value'], payload: { value: '旧版补用途' }, reason: 'synthetic selected proposal' });
+  expect(next.proposal.baselineVersion).toBe(latest.version);
+  expect(next.proposal.baselineActiveVersion).toBe(original.version);
+  const result = await approval.decideAssetChangeProposal(uid, next.proposal.id, 'confirm');
+  expect(result.ok).toBe(true);
+  expect((await approval.readAssetChangeProposal(uid, next.proposal.id))?.appliedVersion).toBe(result.appliedVersion);
+  expect((await assets.readAbilityAsset(uid, original.id)).value).toBe('旧版补用途');
+});
+
+it('restores an absent future use when rejection wins during confirmation', async () => {
+  const uid = 'synthetic-future-race';
+  const { assets, approval } = await modules();
+  const original = await seedAsset(uid);
+  const baseline = await assets.updateAbilityAsset(uid, original.id, { value: '', actor: 'user', reason: 'synthetic absent baseline' });
+  const { proposal } = await approval.createAssetChangeProposal(uid, { assetId: baseline.id, baselineVersion: baseline.version,
+    fields: ['value'], payload: { value: 'proposed future use' }, before: '', after: '', reason: 'synthetic concurrent decision' });
+  const apply = assets.updateAbilityAsset;
+  const intercepted = vi.spyOn(assets, 'updateAbilityAsset').mockImplementationOnce(async (...args) => {
+    const saved = await apply(...args);
+    await approval.decideAssetChangeProposal(uid, proposal.id, 'reject');
+    return saved;
+  });
+  try {
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.state).toBe('rejected');
+    const restored = await assets.readAbilityAsset(uid, baseline.id);
+    expect(restored.value).toBeUndefined();
+    expect(restored.statement).toBe(baseline.statement);
+    expect((await assets.readAbilityAssetVersionSnapshot(uid, restored.id, restored.version))?.value).toBeUndefined();
+  } finally { intercepted.mockRestore(); }
+});

@@ -8196,5 +8196,19 @@
   "recall.asset_approval.read_loading": "Verificando a proposta completa antes da confirmação.",
   "cognition.adoption_report_quote_not_found": "Citação informada não corresponde · Adoção não confirmada",
   "cognition.adoption_report_result_unavailable": "O resultado ainda não pode ser verificado · Adoção não confirmada",
-  "cognition.adoption_report_result_changed": "O resultado mudou · Adoção não confirmada"
+  "cognition.adoption_report_result_changed": "O resultado mudou · Adoção não confirmada",
+  "cognition.detail_future_use": "Uso futuro",
+  "cognition.detail_not_applicable": "Não se aplica",
+  "cognition.detail_conditions": "Condições de aplicação",
+  "cognition.detail_exceptions": "Proibições e exceções",
+  "cognition.detail_related_cognition": "Cognição relacionada",
+  "cognition.detail_related_ontology": "Ontologia relacionada",
+  "cognition.detail_related": "Cognição e ontologia relacionadas",
+  "cognition.detail_sources": "Evidências e fontes",
+  "cognition.detail_history": "Histórico de versões e uso",
+  "cognition.detail_baseline_unavailable": "O conteúdo da versão base está indisponível. Carregue o histórico para conferir.",
+  "cognition.detail_changes": "Alterações",
+  "cognition.detail_based_version": "Com base na v{n}",
+  "cognition.detail_saved_unavailable": "A versão salva está indisponível. Carregue o histórico para conferi-la.",
+  "cognition.detail_saved_version": "Salvo v{n}"
 }

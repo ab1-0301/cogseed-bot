@@ -10630,5 +10630,19 @@
   "recall.asset_approval.read_loading": "正在核对完整提议，读取完成后才能确认。",
   "cognition.adoption_report_quote_not_found": "自报引文未匹配 · 采用未确认",
   "cognition.adoption_report_result_unavailable": "成果暂不可核查 · 采用未确认",
-  "cognition.adoption_report_result_changed": "成果已变化 · 采用未确认"
+  "cognition.adoption_report_result_changed": "成果已变化 · 采用未确认",
+  "cognition.detail_future_use": "未来用途",
+  "cognition.detail_not_applicable": "不适用",
+  "cognition.detail_conditions": "适用条件",
+  "cognition.detail_exceptions": "禁止与例外",
+  "cognition.detail_related_cognition": "关联认知",
+  "cognition.detail_related_ontology": "关联本体",
+  "cognition.detail_related": "关联认知与本体",
+  "cognition.detail_sources": "依据与来源",
+  "cognition.detail_history": "版本与使用记录",
+  "cognition.detail_baseline_unavailable": "原版本内容不可用，请读取版本记录后核对。",
+  "cognition.detail_changes": "本次变化",
+  "cognition.detail_based_version": "基于 v{n}",
+  "cognition.detail_saved_unavailable": "保存版本尚未读到，请读取版本记录后核对。",
+  "cognition.detail_saved_version": "已保存 v{n}"
 }

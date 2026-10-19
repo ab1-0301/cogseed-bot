@@ -2112,6 +2112,7 @@
         ...(card.querySelector('[data-f="contentCategory"]') ? { contentCategory: raw('contentCategory') } : {}),
         title: raw('title'),
         statement: raw('statement'),
+        ...(card.querySelector('[data-f="value"]') ? { value: raw('value') } : {}),
         applicableWhen: conditionValue('applicable', 'applicableWhen'),
         forbiddenWhen: conditionValue('forbidden', 'forbiddenWhen'),
       };
@@ -2164,6 +2165,7 @@
       const unchanged = payload.title === String(asset.title || '')
         && (!Object.prototype.hasOwnProperty.call(payload, 'contentCategory') || payload.contentCategory === NS.ui.contentCategoryOf(asset))
         && payload.statement === String(asset.statement || '')
+        && (!Object.prototype.hasOwnProperty.call(payload, 'value') || payload.value === String(asset.value || ''))
         && JSON.stringify(payload.applicableWhen) === JSON.stringify((asset.applicableWhen || []))
         && JSON.stringify(payload.forbiddenWhen) === JSON.stringify((asset.forbiddenWhen || []))
         && !visibilityChanged;
