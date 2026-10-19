@@ -209,3 +209,17 @@
 #ca-root #ca-scroll .ca-detail-card .ca-detail-body .ontology-ws-detail-section,
 #ca-root #ca-scroll .ca-detail-card .ca-detail-body .ontology-ws-history { padding: var(--space-4); }
 #ca-root #ca-scroll .ca-detail-card .ca-detail-body h2 { margin: 0; font-size: var(--detail-heading); line-height: var(--line-height-body); font-weight: var(--font-weight-semibold); }
+
+/* System activity adopts the existing library card. These rules do not change
+ * asset or ontology pages. Reading/editing are states of this same card. */
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-detail-head { display: block; }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-library-detail-title { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-2); }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-library-facts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-library-facts .note { font-size: var(--detail-meta); }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card :is(.ca-candidate-detail,.ca-activity-content-stack) { display: flex; flex-direction: column; gap: var(--space-4); padding: 0; margin: 0; border: 0; background: transparent; }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-candidate-detail > * { flex-shrink: 0; }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-detail-body :is(.ca-detail-after,.ca-detail-before) { padding: 0; border: 0; border-radius: 0; background: transparent; }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-detail-body :is(.ca-review-changes,.ca-review-formation) { gap: var(--space-3); }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-detail-body .ca-detail-group:first-of-type { padding-top: 0; border-top: 0; }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-detail-body .ca-library-related { padding: 0; border: 0; }
+#ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-detail-footer [data-act="activity-defer"] { margin-left: auto; }

@@ -15,14 +15,15 @@ function renderCandidate(extra: Record<string, unknown> = {}, state: Record<stri
 describe('建议详情的内容与适用任务表单', () => {
   it('以中文解释任务范围，编辑选择内容分类而已处理详情只读', () => {
     const html = renderCandidate();
-    expect(html).toContain('data-f="contentCategory"');
+    expect(html).not.toContain('data-f=');
+    expect(html).toContain('data-act="activity-edit"');
     expect(html).not.toContain('认知类型');
     expect(html).not.toContain('data-f="type"');
     expect(html).not.toContain('模板与范例');
     expect(renderCandidate({ suggestedType: 'cognition' })).toContain('<h3>内容</h3>');
     expect(renderCandidate({ status: 'confirmed', capabilities: { isTerminal: true } })).not.toContain('认知类型');
     expect(html).toContain('使用边界');
-    expect(html).toContain('type="text" value="跨任务通用"');
+    expect(html).toContain('跨任务通用');
     expect(html).not.toContain('type="text" value="general"');
     expect(html).not.toContain('作用域');
     expect(html).not.toContain('ca-cand-type-');
@@ -31,9 +32,9 @@ describe('建议详情的内容与适用任务表单', () => {
   it('缺范围不进入关注；完整建议的旧多值范围不静默改成通用', () => {
     expect(renderCandidate({ suggestedScope: '' })).toContain('当前没有需要关注的认知变化');
     const legacy = renderCandidate({ suggestedScope: 'review,code' });
-    expect(legacy).toContain('value="原有设置：审查与评审、编程开发"');
+    expect(legacy).toContain('review,code');
     expect(legacy).not.toContain('<option value="general" selected>');
-    expect(renderCandidate({ suggestedScope: '<私有范围>' })).toContain('value="原有设置：&lt;私有范围&gt;"');
+    expect(renderCandidate({ suggestedScope: '<私有范围>' })).toContain('&lt;私有范围&gt;');
   });
 
   it('正文先于使用方式和来源核对，权限与任务类别分开展示', () => {
@@ -45,27 +46,28 @@ describe('建议详情的内容与适用任务表单', () => {
     expect(usage).toBeLessThan(evidence);
     expect(html).toContain('查看使用权限');
     expect(html).toContain('space-a');
-    expect(html).toContain('不确定性说明');
+    expect(html).not.toContain('data-f="uncertainty"');
     expect(html).toContain('保存的影响');
     expect(html).toContain('<h2>周报模板</h2>');
     expect(html).not.toContain('<h2 class="cand-title">周报模板</h2>');
   });
 });
 
-describe('HTML 原型的完整审核详情与真实状态', () => {
+describe('系统活动沿用认知资产卡的阅读结构与真实状态', () => {
   it('完整名称、操作性质和目标版本在编辑字段前显示，保存影响与记录在证据后显示', () => {
     const name = '这是一条超过列表截断长度的完整项目周报交付认知模板';
     const html = renderCandidate({ summary: name });
     expect(html).toContain(`<h2>${name}</h2>`);
     expect(html).toContain('建议新增');
     expect(html).not.toContain('模板与范例');
-    const markers = ['ca-review-target', 'ca-library-content', 'ca-prototype-boundaries', 'ca-review-value', 'ca-review-evidence', 'ca-review-impact', 'ca-review-history'];
+    const markers = ['ca-library-content', 'ca-prototype-boundaries', 'ca-review-evidence', 'ca-review-impact', 'ca-review-history'];
     const positions = markers.map(marker => html.indexOf(marker));
     expect(positions.every(position => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
     expect(html).toContain('拟新建正式资产 · 无已有资产版本');
-    expect(html).toContain('修改并保存');
-    expect(html).toContain('保存修改并校验');
+    expect(html).toContain('确认保存');
+    expect(html).toContain('修改内容');
+    expect(html).not.toContain('保存修改并校验');
     expect(html).not.toContain('<h3>使用方式</h3>');
   });
   it('更新型显示真实在用版本与候选基线；缺失时不编造版本', () => {
@@ -98,8 +100,9 @@ describe('HTML 原型的完整审核详情与真实状态', () => {
   it('补边界建议将适用与禁用条件直接展示，不折叠关键输入', () => {
     const html = renderCandidate({ suggestedType: 'rule', suggestedAction: 'limit_scope', targetAssetId: 'asset-a', applicableWhen: ['需要评审时'], forbiddenWhen: ['来源未核对时'] }, { assets: [{ id: 'asset-a', title: '周报模板', version: '1', activeVersion: '1', statement: '周报说明' }] });
     expect(html).toContain('<section class="ca-prototype-boundaries">');
-    expect(html).toContain('data-f="applicable"');
-    expect(html).toContain('data-f="forbidden"');
+    expect(html).toContain('需要评审时');
+    expect(html).not.toContain('data-f="applicable"');
+    expect(html).toContain('来源未核对时');
     expect(html).toContain('不修改全局设置');
   });
   it('版本冲突的重新确认留在冲突区，正式操作固定在底部', () => {
@@ -107,9 +110,43 @@ describe('HTML 原型的完整审核详情与真实状态', () => {
     const html = loaded.render();
     const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer ca-detail-footer">'));
     expect(footer).toContain('保存更新');
-    expect(footer).toContain('保存修改并校验');
+    expect(footer).toContain('修改内容');
     expect(footer).not.toContain('data-rebase="1"');
     expect(html).not.toContain('data-rebase="1"');
     expect(html).toMatch(/disabled[^>]*data-act="cand-adopt-with-form"/);
   });
+});
+
+
+it('显式编辑保留候选修改并返回阅读，取消不覆盖正文', async () => {
+  const { vi } = await import('vitest');
+  const candidate = { id: 'edit-reading', summary: '检查记录', judgment: '记录编号。', value: '核对编号。',
+    suggestedType: 'cognition', suggestedScope: 'general', status: 'pending_review', ...nightlyFormation(),
+    capabilities: { countsAsPending: true, canEdit: true, canPromote: true, canReject: true } };
+  const loaded = loadCognitionAssets({ candidates: [candidate] }, { name: 'activity' });
+  const control = { value: '记录编号与日期。' };
+  const action = (act: string) => ({ dataset: { act, id: candidate.id }, getAttribute: () => null,
+    setAttribute: vi.fn(), removeAttribute: vi.fn(), closest: () => ({ dataset: {}, querySelector: (s: string) => s==='[data-f="judgment"]' ? control : null }) });
+  loaded.render(); await loaded.ns.activityController.handleClick(action('activity-edit'));
+  expect(loaded.render()).toContain('data-f="contentCategory"');
+  expect(loaded.render()).not.toContain('data-act="cand-adopt-with-form"');
+  expect(loaded.render()).toContain('保留修改');
+  loaded.ns.api.call = vi.fn(async (_channel: string, body: any) => ({ candidate: { ...candidate, judgment: body.judgment } }));
+  await loaded.ns.activityController.handleClick(action('activity-save-draft'));
+  expect(loaded.ns.api.call).toHaveBeenCalledWith('recall.candidates.update', expect.objectContaining({ judgment: control.value }));
+  expect(loaded.render()).toContain(control.value); expect(loaded.render()).not.toContain('data-f=');
+  await loaded.ns.activityController.handleClick(action('activity-edit'));
+  await loaded.ns.activityController.handleClick(action('activity-edit-cancel'));
+  expect(loaded.ns.api.call).toHaveBeenCalledOnce(); expect(loaded.render()).toContain(control.value);
+});
+
+
+it('合并拆分的旧详情入口保留原编辑及确认操作', () => {
+  const loaded = loadCognitionAssets({}, { name: 'candidate' });
+  const candidate = { id: 'legacy-organization', status: 'pending_review', capabilities: { canEdit: true, canPromote: true, canReject: true },
+    contentOrganization: { operationId: 'legacy-group', resultIds: ['result-a'], sources: [{ head: { id: 'source-a', scope: 'general' }, content: { title: '检查要求', statement: '记录编号。', version: '1' } }],
+      ontologyAfter: { records: {} }, ontologyBaseline: {}, ontologyChanges: [], draft: { operation: 'merge', reason: '合成旧入口方案', outputs: [{ title: '检查要求', statement: '记录编号。', sourceAssetIds: ['source-a'], excerpts: [], ontologyRecordIds: [] }] } } };
+  const html = loaded.ns.candidate.formCard(candidate);
+  expect(html).toContain('data-org-field="statement"'); expect(html).toContain('data-act="cand-adopt-with-form"');
+  expect(html).toContain('data-act="activity-save-draft"'); expect(html).not.toContain('data-act="activity-edit-cancel"');
 });

@@ -69,7 +69,7 @@ app.whenReady().then(async () => {
     await ontology.commitOntologyCommand(uid, { commandId: 'synthetic-ontology', expectedRevision: 0, actions: [
       { intent: 'create', recordId: 'module-review', sourceLabel: '合成设备规范', record: { kind: 'module', name: '设备管理', description: '设备检查规范', scope: { kind: 'personal' } } },
       { intent: 'create', recordId: 'type-review', sourceLabel: '合成设备规范', record: { kind: 'definition', definitionKind: 'type', moduleId: 'module-review', name: '设备', description: '需要检查的设备', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject' } },
-      { intent: 'create', recordId: 'def-review', sourceLabel: '合成设备规范', record: { kind: 'definition', moduleId: 'module-review', name: '检查周期', description: '', definitionKind: 'attribute',
+      { intent: 'create', recordId: 'def-review', sourceLabel: '合成设备规范', record: { kind: 'definition', moduleId: 'module-review', name: '设备维护、交接与异常处置期间的检查周期及记录要求', description: '', definitionKind: 'attribute',
         subjectTypes: ['type-review'], objectTypes: [], valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject' } },
     ] });
     const unit = (await load('features/recall/stock-organization.ts').inventoryStockOrganization(uid)).find(unit => unit.editableIds.includes('def-review'));
@@ -94,27 +94,28 @@ app.whenReady().then(async () => {
     await Promise.race([bootReady, delay(15000).then(() => { throw new Error('Renderer boot did not complete'); })]);
     await js(`(async()=>{await loadRendererFeature('recall');setView('recall');await CogAssets.loadRoute();CogAssets.router.go({name:'activity',candidateId:${JSON.stringify(candidateId)}});})()`);
     await waitFor('ontology review', () => js(`!!document.querySelector('[data-act="cand-adopt-with-form"]:not([disabled])')`));
-    check('read view shows actual result, previous value and update identity without empty cognition fields', await js(`(() => { const card=document.querySelector('.ca-activity-detail');return card.textContent.includes(${JSON.stringify(description)}) && card.textContent.includes('本体记录 · 建议更新') && card.textContent.includes('未记录') && !card.querySelector('input,textarea,select') && !card.textContent.includes('使用边界'); })()`));
+    check('read view shows actual result, previous value and update identity without empty cognition fields', await js(`(() => { const card=document.querySelector('.ca-activity-detail');return card.textContent.includes(${JSON.stringify(description)}) && card.querySelector('.ca-library-facts').textContent.includes('本体记录') && card.querySelector('.ca-library-facts').textContent.includes('建议更新 · 基于 v1') && card.textContent.includes('未记录') && !card.querySelector('input,textarea,select') && !card.textContent.includes('使用边界') && !card.querySelector('.ca-review-changes').textContent.includes('允许的主体类型'); })()`));
     check('footer has four named actions and result is visible above the fold', await js(`(() => { const buttons=[...document.querySelectorAll('.ca-activity-detail-footer button')];const body=document.querySelector('.ca-review-ontology-change .content-text').getBoundingClientRect();return buttons.length===4 && buttons.every(b=>b.textContent.trim()) && body.bottom<document.querySelector('.ca-activity-detail-footer').getBoundingClientRect().top; })()`));
-    check('detail type scale and comparison spacing follow the shared contract', await js(`(() => {
+    check('detail type scale and white reading surface match the library contract', await js(`(() => {
       const q=s=>document.querySelector(s), css=s=>getComputedStyle(q(s));
-      const after=q('.ca-detail-after').getBoundingClientRect(), before=q('.ca-detail-before').getBoundingClientRect();
-      return css('.ca-detail-head h2').fontSize==='18px' && css('.ca-detail-after h3').fontSize==='14px'
-        && css('.ca-detail-after .content-text').fontSize==='15px' && css('.ca-detail-after .content-text').lineHeight==='24px'
-        && getComputedStyle(q('.ca-detail-head')).marginBottom==='0px' && before.top-after.bottom<=16 && before.top>=after.bottom && !q('.ca-detail-after dt');
+      const card=q('.ca-activity-detail').getBoundingClientRect(), title=q('.ca-detail-head h2').getBoundingClientRect(), facts=q('.ca-library-facts').getBoundingClientRect();
+      return card.width===400 && facts.top>=title.bottom && css('.ca-detail-head h2').fontSize==='18px'
+        && css('.ca-review-ontology h3').fontSize==='14px' && css('.ca-review-ontology-change .content-text').fontSize==='15px'
+        && css('.ca-review-ontology-change .content-text').lineHeight==='24px' && !q('.ca-detail-after,.ca-detail-before')
+        && [...q('.ca-detail-body').querySelectorAll('details')].every(el=>!el.open);
     })()`));
     outcome.geometry = await js(`['.ca-detail-head','.ca-detail-body','.ca-review-ontology','.ca-review-ontology-change'].map(s=>{const e=document.querySelector(s),c=getComputedStyle(e),r=e.getBoundingClientRect();return {selector:s,top:r.top,bottom:r.bottom,padding:c.padding,margin:c.margin,gap:c.gap,display:c.display};})`);
     await capture('ontology-review-desktop');
-    await activate('.ca-review-ontology-change details > summary');
+    await activate('.ca-activity-disclosure > summary');
     check('expanded structure keeps readable labels and values with no horizontal overflow', await js(`(() => {
-      const panel=document.querySelector('.ca-detail-body'), dt=panel.querySelector('dt'), dd=panel.querySelector('dd');
+      const panel=document.querySelector('.ca-detail-body'), dt=panel.querySelector('details dt'), dd=panel.querySelector('details dd');
       return getComputedStyle(dt).fontSize==='13px' && getComputedStyle(dd).fontSize==='15px'
-        && panel.scrollWidth<=panel.clientWidth && dt.getBoundingClientRect().height<30
-        && getComputedStyle(panel.querySelector('details .ca-detail-group')).paddingTop==='16px';
+        && panel.scrollWidth<=panel.clientWidth
+        && panel.textContent.includes('设备');
     })()`));
     await js(`document.querySelector('.ca-detail-body').scrollTop=360`);
     await capture('ontology-review-expanded');
-    await activate('.ca-review-ontology-change details > summary');
+    await activate('.ca-activity-disclosure > summary');
     await js(`document.querySelector('.ca-detail-body').scrollTop=0`);
     await activate('[data-act="activity-edit"]');
     check('edit mode names the instructions and keeps confirmation out of the editor', await js(`!!document.querySelector('[data-f="judgment"]') && !document.querySelector('[data-act="cand-adopt-with-form"]') && document.activeElement.dataset.f==='judgment'`));

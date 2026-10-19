@@ -689,6 +689,7 @@
     await Promise.all(reads);
   }
   NS.loadRoute = () => loadBlocks(routeBlocks());
+  NS.loadActivityOntology = () => loadBlocks(['ontology']);
   NS.isRouteLoading = () => routeBlocks().some(name => !store.blockStatus[name]?.loaded);
 
   /** collection → 需要刷新的区块/动作。没列出的 collection（world-model 等）

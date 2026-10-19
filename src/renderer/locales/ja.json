@@ -8078,7 +8078,7 @@
   "cognition.formation_recheck_progress": "保存した認知の編集を出典と現在のオントロジーに照らして再確認しています。完了後も変更全体の確認が必要です。",
   "cognition.formation_recheck_complete": "再確認しました。更新された変更全体を読んでから、承認して保存するか決めてください。",
   "cognition.formation_recheck_failed": "再確認が完了しませんでした。元の提案と保存した編集は保持されており、再試行できます。",
-  "cognition.formation_recheck_save_first": "まず編集を保存して検証し、その後に関連するオントロジー提案を再確認してください。",
+  "cognition.formation_recheck_save_first": "現在の編集を保持してから、関連するオントロジー提案を再確認してください。",
   "cognition.formation_scope_exceeds_cognition": "関連オントロジーの利用範囲がこの認知の範囲を超えています。変更を再比較し、出典の制限を保持してください。",
   "cognition.formation_source_changed": "原文が変更されたか、出典を利用できません。正式な保存は行われていません。出典を確認して更新してください。原文の変更は夜間の検出処理で再確認する必要があります。",
   "cognition.usage_model_assisted": "モデル補助による確認",
@@ -8268,5 +8268,9 @@
   "cognition.ontology_request_saved": "指示を保存しました。新しい提案を生成し、結果を確認してください。",
   "cognition.ontology_request_changed": "修正指示は下記の結果に未反映です。モデルで新しい提案を生成してから確認してください。",
   "cognition.ontology_generate_request": "指示に沿って提案を生成",
-  "cognition.ontology_record": "オントロジー記録"
+  "cognition.ontology_record": "オントロジー記録",
+  "cognition.activity_keep_edits": "編集を保持",
+  "cognition.activity_edit_content": "内容を編集",
+  "cognition.activity_edit_plan": "案を編集",
+  "cognition.activity_archived_version": "アーカイブ v{n}"
 }

@@ -11,6 +11,6 @@ it('reviews and saves a whole content-organization group through the production 
   const outcome = JSON.parse(line!.slice('@@ORGANIZATION_UI@@'.length));
   process.stdout.write(`ORGANIZATION_UI ${JSON.stringify(outcome)}\n`);
   expect(outcome.failed).toEqual([]);
-  expect(outcome.passed).toHaveLength(12);
+  expect(outcome.passed).toHaveLength(14);
   expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
 }, 70_000);

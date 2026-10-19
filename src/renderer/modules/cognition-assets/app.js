@@ -706,6 +706,7 @@
     }
     if (assetId) void NS.loadAssetEvidence(assetId);
     const candidate = S.candidates.find(item => item.id === (S.route.candidateId || S.activityDetailTarget?.candidateId));
+    if (S.route.name === 'activity' && candidate?.ontologyFormation) void NS.loadActivityOntology();
     const candidateAssetId = candidate?.promotedAssetId || candidate?.targetAssetId;
     if (S.route.name === 'activity' && candidateAssetId) {
       if (S.assetVersions?.assetId !== candidateAssetId) void NS.loadAssetVersions(candidateAssetId);

@@ -10427,7 +10427,7 @@
   "cognition.formation_recheck_progress": "Checking saved cognition edits against the sources and current ontology. You will still need to confirm the complete changes afterward.",
   "cognition.formation_recheck_complete": "Rechecked. Read the updated complete comparison before deciding whether to confirm and save.",
   "cognition.formation_recheck_failed": "Rechecking did not finish. The previous proposal and saved edits are retained. You can retry.",
-  "cognition.formation_recheck_save_first": "First save and validate your edits, then recheck the related ontology proposal.",
+  "cognition.formation_recheck_save_first": "Keep your current edits before rechecking the related ontology proposal.",
   "cognition.formation_scope_exceeds_cognition": "The related ontology can be used beyond this cognition’s scope. Compare the changes again and preserve the source restrictions.",
   "cognition.formation_source_changed": "The original text changed or a source is unavailable. Nothing was formally saved. Check the sources and refresh. Changes to the original text need rechecking through nightly discovery.",
   "cognition.usage_model_assisted": "Model-assisted check",
@@ -10702,5 +10702,9 @@
   "cognition.ontology_request_saved": "Instructions saved. Generate a new proposal and review it before confirming.",
   "cognition.ontology_request_changed": "Your instructions have not been applied to the result below. Generate a new proposal with the model before confirming.",
   "cognition.ontology_generate_request": "Generate from instructions",
-  "cognition.ontology_record": "Ontology record"
+  "cognition.ontology_record": "Ontology record",
+  "cognition.activity_keep_edits": "Keep edits",
+  "cognition.activity_edit_content": "Edit content",
+  "cognition.activity_edit_plan": "Edit plan",
+  "cognition.activity_archived_version": "Archived v{n}"
 }

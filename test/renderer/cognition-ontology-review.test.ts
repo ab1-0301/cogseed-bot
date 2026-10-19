@@ -20,12 +20,12 @@ describe('独立本体建议的阅读与编辑', () => {
   it('以拟保存内容开头，不用说明文字或认知空表单代替结果', () => {
     const html = setup().render();
     const body = html.slice(html.indexOf('class="ca-activity-detail-body ca-detail-body"'));
-    expect(body.indexOf(after.description)).toBeLessThan(body.indexOf('整理依据'));
+    expect(body.indexOf(after.description)).toBeLessThan(body.indexOf('依据与来源'));
     expect(body).toContain('修改前'); expect(body).toContain('未记录');
-    expect(body).toContain('原 v1 → 新 v2'); expect(body).toContain('设备');
+    expect(html).toContain('基于 v1'); expect(body).toContain('设备');
     expect(body).toContain('为 检查周期 补充说明。'); expect(body).toContain('保存的本体版本');
     for (const absent of ['data-f=', '用途', '适用条件', '完整变更说明', 'stored-version', before.id, '普通候选', '建议新增']) expect(body).not.toContain(absent);
-    expect(html).toContain('本体记录 · 建议更新');
+    expect(html).toContain('本体记录'); expect(html).toContain('建议更新');
     const footer = body.slice(body.indexOf('<footer'));
     for (const label of ['确认保存', '修改要求', '稍后处理', '拒绝']) expect(footer).toContain(label);
     expect(footer).not.toContain('保存修改并校验'); expect(footer).not.toContain('下一项');
@@ -72,4 +72,37 @@ describe('独立本体建议的阅读与编辑', () => {
     const html = done.render(); expect(html).toContain(after.description); expect(html).toContain('本次保存内容');
     expect(html).not.toContain('data-act="activity-edit"'); expect(html).not.toContain('data-act="formation-recheck"');
   });
+});
+
+
+it('本体的正文、变化、来源展开，结构与关联折叠，阻断不藏入折叠区', () => {
+  const html = setup({ ontologyFormation: { ...plan, refs: [{ recordId: before.id, moduleId: 'synthetic-module' }] } }).render();
+  const body = html.slice(html.indexOf('class="ca-activity-detail-body ca-detail-body"'));
+  const order = ['拟保存内容', '本次变化', '依据与来源', '结构、范围与使用权限', '关联已有与本次形成的对象'].map(text => body.indexOf(text));
+  expect(order.every(n=>n>=0)).toBe(true); expect(order).toEqual([...order].sort((a,b)=>a-b));
+  expect(body).toContain('<summary>结构、范围与使用权限</summary>');
+  expect(body).not.toContain('ca-detail-after'); expect(body).not.toContain('ca-detail-before');
+  const blocked = setup({ ontologyFormation: { ...plan, blockedReasons: ['baseline_changed'] } }).render();
+  expect(blocked.indexOf('role="alert"')).toBeLessThan(blocked.indexOf('<summary>结构、范围与使用权限'));
+});
+
+
+it.each([
+  { kind: 'rule', name: '检查要求', requirement: '必须记录 3 项读数；不得省略失败。目标 {{目标}}。', condition: { kind: 'task', field: 'taskKind', equals: 'inspection' }, exception: '离线草稿例外。', strength: 'required', effect: { kind: 'note' } },
+  { kind: 'assertion', subjectId: 'type-synthetic', definitionId: before.id, object: { kind: 'literal', value: 0 }, validity: { from: '2026-01-01', until: '2026-02-01', timezone: 'UTC' } },
+])('规则或事实保持字段结构，不引入认知空用途 ($kind)', record => {
+  const afterRecord = { ...record, id: 'structured-synthetic', version: 1, status: 'active', access: 'task' };
+  const html = setup({ ontologyFormation: { ...plan, previewChanges: [{ after: afterRecord, intent: 'create' }] } }).render();
+  const body = html.slice(html.indexOf('class="ca-activity-detail-body ca-detail-body"'));
+  expect(body).not.toContain('data-f='); expect(body).not.toContain('<h3>用途</h3>');
+  if (record.kind === 'rule') { expect(body).toContain(record.requirement); expect(body).toContain(record.exception); }
+  else { expect(body).toContain('>0</dd>'); expect(body).toContain('2026-01-01 · 2026-02-01 · UTC'); }
+});
+
+
+it('修改前只列受影响的字段，不因来源标签变化展开整份旧结构', () => {
+  const html = setup({ ontologyFormation: { ...plan, previewChanges: [{ before, after: { ...after, source: { label: '合成新依据' } }, intent: 'update' }] } }).render();
+  const changes = html.slice(html.indexOf('<section class="ca-review-changes">'), html.indexOf('<section class="ca-review-evidence">'));
+  expect(changes).toContain('含义与说明'); expect(changes).toContain('未记录'); expect(changes).toContain('合成检查规范');
+  expect(changes).not.toContain('允许的主体类型'); expect(changes).not.toContain('状态与使用权限');
 });
