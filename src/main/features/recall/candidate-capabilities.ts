@@ -76,6 +76,7 @@ export interface RecallCandidateCapabilityInput {
   ontologyFormation?: { actions: readonly unknown[]; blockedReasons: readonly string[] };
   status: RecallCandidateStatus;
   origin?: string;
+  contentOrganization?: { operationId: string };
   stockOrganizationProvenance?: { kind: string; jobId: string };
   risk?: RecallCandidateRisk;
   sourceRefs?: readonly unknown[];
@@ -231,7 +232,7 @@ function assessEligibility(candidate: RecallCandidateCapabilityInput): {
   ineligibleReasons: PromotionBlockReason[];
   advisories: RecallCandidateClassificationReason[];
 } {
-  if (candidate.proposalTarget === 'ontology') {
+  if (candidate.contentOrganization || candidate.proposalTarget === 'ontology') {
     // Eligibility here describes the explanation, not formal cognition. The
     // actual plan/source/version gates repeat at the atomic ontology commit.
     return { eligibility: 'eligible', ineligibleReasons: [], advisories: [] };
@@ -319,7 +320,7 @@ export function getRecallCandidateCapabilities(
     eligibility: eligibility.eligibility,
     ineligibleReasons: eligibility.ineligibleReasons,
     eligibilityAdvisories: eligibility.advisories,
-    canBatchSelect: base.canPromote && !batchBlocked && candidate.proposalTarget !== 'ontology',
+    canBatchSelect: !candidate.contentOrganization && base.canPromote && !batchBlocked && candidate.proposalTarget !== 'ontology',
     ...(candidate.proposalTarget === 'ontology' && base.canPromote
       ? { batchBlockedReason: 'candidate_ontology_needs_single_review' as const }
       : batchBlocked ? { batchBlockedReason: 'candidate_high_risk_needs_single_review' as const } : {}),

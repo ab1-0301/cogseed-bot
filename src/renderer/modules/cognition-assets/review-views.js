@@ -39,9 +39,10 @@
     keep_current: ['cognition.activity_outcome_keep_current', '已保留现有内容'], reject: ['cognition.activity_outcome_reject', '已忽略'],
   };
   function activityResult(candidate, waiting) {
+    if (candidate.organizationReceipt?.undoneAt) return T('cognition.organization_undone', '本次整理已撤销');
     if (!waiting) {
       // A proposed action describes intent, not the recorded outcome of a completed write.
-      if (candidate.status === 'confirmed' && !candidate.promotedAssetId)
+      if (candidate.status === 'confirmed' && !candidate.promotedAssetId && !candidate.organizationReceipt)
         return T('cognition.activity_result_unlocated', '保存结果待核对');
       const label = activityOutcomeLabels[candidate.status];
       return label ? T(label[0], label[1]) : T('cognition.activity_check', '需要核对');
@@ -78,7 +79,7 @@
       const row = { key: 'candidate:' + c.id, title: candidateTitle(c), detail: c.judgment || c.value || '', scope: activityScope(c.suggestedScope), rawAt: activityAt, at: fmtDate(activityAt), result: waiting && (c.activityDeferredAt || c.capabilities?.isSnoozed) ? T('cognition.activity_deferred_result', '稍后 · 待处理') + ' · ' + result : result, route: { candidateId: c.id }, candidateIds: [c.id] };
       // 只折叠完全相同、同范围且同治理边界的建议；不同冲突/版本/风险绝不能合并。
       const hasConflict = (S.inbox || []).some(item => item.candidateId === c.id && item.kind !== 'candidate_pending_review');
-      const identity = waiting && !hasConflict && !NS.candidate.saveOutcomeUncertain(c) ? JSON.stringify([normalizeActivityText(c.judgment), c.suggestedType, normalizeActivityText(c.suggestedScope), action, c.targetAssetId, c.targetVersionUsed, c.scopePolicy, c.applicableWhen, c.forbiddenWhen, c.risk, c.capabilities?.displayState, c.capabilities?.eligibility, c.ontologyFormation])
+      const identity = waiting && !hasConflict && !NS.candidate.saveOutcomeUncertain(c) ? JSON.stringify([normalizeActivityText(c.judgment), c.suggestedType, normalizeActivityText(c.suggestedScope), action, c.targetAssetId, c.targetVersionUsed, c.scopePolicy, c.applicableWhen, c.forbiddenWhen, c.risk, c.capabilities?.displayState, c.capabilities?.eligibility, c.ontologyFormation, c.contentOrganization?.operationId])
         : !waiting && c.reviewDecisionId ? JSON.stringify(['decision', c.reviewDecisionId, c.promotedAssetId || c.targetAssetId, c.suggestedType, c.suggestedScope, normalizeActivityText(c.judgment)]) : row.key;
       const previous = decisionGroups.get(identity);
       if (previous) { previous.candidateIds.push(c.id); continue; }
@@ -109,7 +110,7 @@
   NS.activityModel = activityModel;
 
   const ACTIVITY_PAGE_SIZE = 50;
-  const ACTIVITY_ACTIONS = Object.freeze(['activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-undo-automatic', 'activity-approval', 'formation-recheck']);
+  const ACTIVITY_ACTIONS = Object.freeze(['activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-undo-automatic', 'activity-undo-organization', 'activity-approval', 'formation-recheck']);
   const ACTIVITY_WRITE_ACTIONS = Object.freeze(['activity-save-draft', 'activity-defer']);
   const activityDrafts = new Map();
   let activitySelection = '';
@@ -195,14 +196,14 @@
     const original = row.route.candidateId && S.candidates.find(item => String(item.id) === String(row.route.candidateId));
     const candidate = original ? Object.assign({}, original, processed ? {} : activityDrafts.get(String(original.id)) || {}) : null;
     const action = candidate?.suggestedAction || 'create';
-    const operation = candidate ? ({
+    const operation = candidate?.contentOrganization ? (candidate.contentOrganization.draft.operation === 'merge' ? T('cognition.organization_merge', '内容合并') : T('cognition.organization_split', '内容拆分')) : candidate ? ({
       create: T('cognition.activity_operation_create', '建议新增'), update: T('cognition.activity_operation_update', '建议更新'),
       limit_scope: T('cognition.activity_operation_boundary', '建议补充边界'), pause: T('cognition.activity_operation_pause', '建议暂停'),
       keep_current: T('cognition.activity_history_keep', '保留现有内容'), reject: T('cognition.inbox_action_reject', '拒绝'),
     }[action] || row.result) : row.result;
     const proposal = row.route.approvalId && (S.assetApprovals || []).find(item => item.id === row.route.approvalId);
     const baseline = proposal && NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
-    const saved = processed ? (candidate?.status === 'confirmed' ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;
+    const saved = processed ? (candidate?.status === 'confirmed' && !candidate.contentOrganization ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;
     const detailTitle = saved?.content.title || (candidate ? String(candidate.summary || row.title) : baseline?.title || row.title);
     const version = saved?.version || candidate?.targetVersionUsed || proposal?.baselineActiveVersion || proposal?.baselineVersion;
     const subtitle = [candidate ? NS.ui.contentCategoryLabel(candidate) : baseline ? NS.ui.contentCategoryLabel(baseline) : '', candidate ? operation : row.route.approvalId ? T('cognition.activity_operation_update', '建议更新') : row.scope, version ? T(saved ? 'cognition.detail_saved_version' : 'cognition.detail_based_version', saved ? '已保存 v{n}' : '基于 v{n}', { n: String(version) }) : ''].filter(Boolean).join(' · ');
@@ -389,6 +390,17 @@
         finally { el.removeAttribute('aria-busy'); el.removeAttribute('disabled'); NS.notify(); }
         return true;
       }
+      if (act === 'activity-undo-organization') {
+        if (!(await mayLeaveActivity())) return true;
+        const response = await NS.api.call('recall.candidates.organization.undoPreview', { candidateId: id });
+        const preview = response.preview;
+        if (!preview || preview.alreadyUndone) { await NS.reload(); return true; }
+        const detail = `${T('cognition.organization_restore', '恢复原条目')}：${preview.restore.map(row => row.title).join('、')}\n${T('cognition.organization_archive_results', '归档本次结果')}：${preview.archive.map(row => row.title).join('、')}\n${T('cognition.organization_undo_note', '本体关系随本次整理恢复，版本与处理历史保留。')}`;
+        const ontologyImpact = (preview.ontologyChanges || []).map(row => `${row.before ? T('cognition.organization_restore', '恢复原条目') : T('cognition.organization_archive_results', '归档本次结果')}：${row.after.name || row.after.id}`).join('\n');
+        if (!(await NS.confirmUser([detail, ontologyImpact].filter(Boolean).join('\n')))) return true;
+        await NS.api.call('recall.candidates.organization.undo', { candidateId: id, previewToken: preview.token });
+        await NS.reload(); return true;
+      }
       if (act === 'activity-history') {
         if (!S.candidates.some(item => String(item.id) === id)) return true;
         const histories = S.activityHistory || (S.activityHistory = {});
@@ -419,7 +431,11 @@
           }
           if (card?.dataset.candType) values.suggestedType = card.dataset.candType;
           if (act === 'activity-save-draft') {
-            const result = await NS.api.call('recall.candidates.update', Object.assign({}, candidate, values, { candidateId: id, sourceRefs: candidate.sourceRefs || candidate.evidenceRefs || [], evidenceRefs: candidate.evidenceRefs || candidate.sourceRefs || [] }));
+            let result;
+            if (candidate.contentOrganization) {
+              const outputs = NS.candidate.readOrganizationOutputs(candidate, card);
+              result = await NS.api.call('recall.candidates.organization.update', { candidateId: id, outputs });
+            } else result = await NS.api.call('recall.candidates.update', Object.assign({}, candidate, values, { candidateId: id, sourceRefs: candidate.sourceRefs || candidate.evidenceRefs || [], evidenceRefs: candidate.evidenceRefs || candidate.sourceRefs || [] }));
             if (!result?.candidate?.id) throw new Error(T('cognition.activity_draft_missing', '没有读到保存后的候选，请刷新后核对。'));
             S.candidates[S.candidates.findIndex(item => String(item.id) === id)] = result.candidate;
             activityDrafts.delete(id);
@@ -437,6 +453,7 @@
         finally { el.removeAttribute('aria-busy'); el.removeAttribute('disabled'); }
         return true;
       }
+      if (act === 'activity-select' && id === activitySelection) { selectActivityRow((S.activityRows || []).find(row => row.key === id), narrowActivity()); return true; }
       if (!(await mayLeaveActivity())) return true;
       if (act === 'activity-select') selectActivityRow((S.activityRows || []).find(row => row.key === id), narrowActivity());
       else if (act === 'activity-tab') { activitySelection = ''; activityDrawer = false; NS.router.go(activityRoute({ activityView: id, activityDone: id === 'done' ? '1' : '', activityPage: '', activityQuery: '' }), { replace: true }); }
@@ -456,6 +473,15 @@
       }
       const card = field.closest?.('.ca-activity-detail .ca-candidate-detail');
       const property = candidateFields[field.dataset?.f];
+      if (card && field.dataset?.orgField) {
+        const candidateId = String(card.dataset.candId);
+        const candidate = S.candidates.find(item => item.id === candidateId);
+        if (!candidate?.contentOrganization) return false;
+        const contentOrganization = structuredClone(candidate.contentOrganization);
+        contentOrganization.draft.outputs = NS.candidate.readOrganizationOutputs(candidate, card);
+        activityDrafts.set(candidateId, { contentOrganization });
+        return true;
+      }
       if (!card || !property) return false;
       const candidateId = String(card.dataset.candId);
       const draft = Object.assign({}, activityDrafts.get(candidateId) || {}, { suggestedType: card.dataset.candType });

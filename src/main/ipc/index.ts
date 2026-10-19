@@ -2638,6 +2638,19 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.keepCurrentRecallCandidate(ctx.userId, candidateId, note))) };
   },
 
+  'recall.candidates.organization.update': async ({ candidateId, outputs } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid candidate');
+    return { ok: true, candidate: withRecallCandidateCapabilities(await (await import('../features/recall/content-organization')).updateContentOrganization(ctx.userId, candidateId, outputs)) };
+  },
+  'recall.candidates.organization.undoPreview': async ({ candidateId } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid candidate');
+    return { ok: true, preview: await (await import('../features/recall/content-organization')).previewContentOrganizationUndo(ctx.userId, candidateId) };
+  },
+  'recall.candidates.organization.undo': async ({ candidateId, previewToken } = {}, ctx) => {
+    if (!safeId(candidateId) || typeof previewToken !== 'string') throw new Error('invalid undo');
+    return { ok: true, ...(await (await import('../features/recall/content-organization')).undoContentOrganization(ctx.userId, candidateId, previewToken)) };
+  },
+
   'recall.candidates.undoAutomaticPreview': async ({ candidateId } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     const service = await import('../features/recall/automatic-formation-undo');
@@ -2654,8 +2667,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, ...(await recallCandidates.batchPromoteRecallCandidates(ctx.userId, candidateIds)) };
   },
 
-  'recall.candidates.promote': async ({ candidateId, riskAcknowledged, profileTarget, forceCreateSimilar, confirmBaselineVersion } = {}, ctx) => {
+  'recall.candidates.promote': async ({ candidateId, riskAcknowledged, profileTarget, forceCreateSimilar, confirmBaselineVersion, organizationOutputs } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    const organization = await recallCandidates.readRecallCandidate(ctx.userId, candidateId);
+    if (organization.contentOrganization) {
+      if (profileTarget || forceCreateSimilar || confirmBaselineVersion) throw new Error(t('cognition.organization.permission_overrides'));
+      if (!Array.isArray(organizationOutputs)) throw new Error(t('cognition.organization.review_all'));
+      return { ok: true, ...(await (await import('../features/recall/content-organization')).confirmContentOrganization(ctx.userId, candidateId, 'user', organizationOutputs)) };
+    }
     if (riskAcknowledged !== undefined && typeof riskAcknowledged !== 'boolean') throw new Error('invalid risk acknowledgment');
     if (forceCreateSimilar !== undefined && typeof forceCreateSimilar !== 'boolean') throw new Error('invalid force-create flag');
     // 版本冲突后的显式重锚：形状与 `recall.candidates.save` 的 targetVersionUsed

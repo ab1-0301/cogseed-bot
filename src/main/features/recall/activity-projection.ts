@@ -20,7 +20,7 @@ export function projectActivityCandidates<T extends RecallCandidateRecord & { ca
     let reason: ActivityExclusionReason | undefined;
     if (candidate.origin === 'kstar' || isKstarCognitionSource(candidate)) reason = 'isolated_source';
     // 手动保存/用户改过的候选不因文本规则失去确认入口。
-    else if (candidate.origin !== 'stock_organization' && candidate.origin !== 'manual' && candidate.origin !== 'teaching' && !candidate.userModifiedAt) {
+    else if (candidate.origin !== 'organization' && candidate.origin !== 'stock_organization' && candidate.origin !== 'manual' && candidate.origin !== 'teaching' && !candidate.userModifiedAt) {
       reason = nonRetainableActivityContent(candidate.judgment);
       if (!reason && candidate.sourceRefs.length && candidate.sourceRefs.every(ref => ref.kind === 'execution_evaluation')) reason = 'execution_record';
       if (!reason && candidate.risk === 'low' && candidate.capabilities?.eligibility !== 'ineligible' && !candidate.uncertainty && candidate.suggestedAction === 'create' && candidate.capabilities?.countsAsPending) {

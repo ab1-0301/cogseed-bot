@@ -368,5 +368,9 @@
   "cognition.read.inventory_no_filter": "全件棚卸しではmode、limit、cursor、expectedRevisionのみ指定できます。テーマ、モジュール、状態での絞り込みはできません。",
   "cognition.read.use_boundary": "本人による管理上の閲覧のみです。採用の記録、停止内容の利用再開、通常タスクでの利用や編集を許可しません。",
   "cognition.read.inventory_boundary": "これは本人用の全件管理内容であり、タスク検索ではありません。非公開、停止、アーカイブ、訂正済み、旧データの投影も数えます。出典が利用できない記録は枠のみ示します。同一スナップショットの全ページと長い記録の全contentCursorを読むまでは全文確認済みとしないでください。利用できない出典は別集計し、空の保管庫や全本文が読める状態とみなさないでください。",
-  "cognition.edit.value": "用途"
+  "cognition.edit.value": "用途",
+  "cognition.organization.unrecorded": "未記録",
+  "cognition.organization.originals": "元の項目（確認後にアーカイブ）",
+  "cognition.organization.results": "新しい内容",
+  "cognition.organization.excerpts": "原文の根拠"
 }

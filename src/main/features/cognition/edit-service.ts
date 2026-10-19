@@ -292,9 +292,11 @@ function previewText(asset: RecallAbilityAssetRecord, fields: Record<string, unk
     ...(ontology?.length ? [`${t('cognition.edit.related')}\n${ontology.map(describeOntology).join('\n\n')}`] : []),
   ].join('\n\n');
 }
-/** Existing targets only. prepare/commit stay internal so a model-provided
+/** Existing targets are edited or organized through their host-owned workflow.
+ * prepare/commit stay internal so a model-provided
  * preview or authorization flag can never mint a host permit. */
-export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput): Promise<CognitionEditResult> {
+export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput | (import('../recall/content-organization-contract').OrganizationDraft & { mode?: 'propose' | 'apply_if_authorized'; expectedVersions: Array<{ assetId: string; version: string; activeVersion: string }> })): Promise<CognitionEditResult> {
+  if ('operation' in input) return (await import('../recall/content-organization')).organizeCognitionFromConversation(userId, context, input) as Promise<CognitionEditResult>;
   const host: CognitionEditHost = { ...context, userId };
   assertCognitionManagementActive(host);
   realUser(host);

@@ -1792,7 +1792,10 @@
       const placeholders = [...new Set(String(asset.statement || '').match(/\{\{[^{}\r\n]+\}\}/g) || [])];
       const typeHint = asset.type === 'template' && placeholders.length ? `<p class="note ca-prototype-notice ca-library-template-slots">${esc(T('cognition.prototype_template_notice', '可填写字段：{slots}', { slots: placeholders.length ? placeholders.join('、') : T('cognition.prototype_no_slots', '此模板未定义槽位') }))}</p>`
         : asset.type === 'skill_method' ? `<p class="note">${esc(T('cognition.library_method_note', '这里保存方法与步骤；内容说明不代表已安装可执行技能。'))}</p>` : '';
-      const referencesAsset = item => String(item.promotedAssetId || '') === String(asset.id)
+      const organizationId = asset.organizationArchivedBy || asset.contentOrganizationId;
+      const lineageIds = asset.organizationResultIds || (asset.contentOrganizationId ? asset.derivedFrom || [] : []);
+      const lineage = organizationId ? `<section class="ca-library-related"><h3>${esc(T('cognition.organization_lineage', '整理来源与去向'))}</h3>${lineageIds.map(id => btn(S.assets.find(item => item.id === id)?.title || id, 'open-asset', { id, small: true })).join('')}${btn(T('cognition.organization_record', '查看整组处理记录与撤销'), 'open-candidate', { id: organizationId, small: true })}</section>` : '';
+      const referencesAsset = item => String(item.id) === String(organizationId || '') || item.contentOrganization?.draft.sourceAssetIds.includes(asset.id) || String(item.promotedAssetId || '') === String(asset.id)
         || String(item.id || '') === String(asset.candidateId || '')
         || (Array.isArray(asset.sourceCandidateIds) && asset.sourceCandidateIds.some(id => String(id) === String(item.id)))
         || String(item.targetAssetId || '') === String(asset.id)
@@ -1806,9 +1809,9 @@
       const formationCandidates = (S.candidates || []).filter(item => referencesAsset(item) && ['confirmed', 'integrated'].includes(String(item.status || '')));
       const formationSection = formationCandidates.length ? `<section class="ca-library-related"><h3>${esc(T('cognition.library_formation_records', '形成与保存记录'))}</h3>${formationCandidates.map(item => btn(item.summary || item.judgment || T('cognition.activity_check', '需要核对'), 'open-candidate', { id: item.id, className: 'rnm', small: true })).join('')}</section>` : '';
       const relatedSection = relatedCandidates.length || relatedInbox.length ? `<section class="ca-library-related"><h3>${esc(T('cognition.library_related_changes', '相关待确认变化'))}</h3>${relatedCandidates.map(item => btn(item.summary || item.judgment || T('cognition.activity_check', '需要核对'), 'open-candidate', { id: item.id, className: 'rnm', small: true })).join('')}${relatedInbox.map(item => btn(item.title || item.summary || T('cognition.activity_check', '需要核对'), 'library-open-inbox', { id: item.id, className: 'rnm', small: true })).join('')}</section>` : '';
-      const leftActions = statusKind === 'deleted'
+      const leftActions = asset.organizationArchivedBy ? btn(T('cognition.organization_restore_group', '到处理记录撤销整组整理'), 'open-candidate', { id: asset.organizationArchivedBy }) : statusKind === 'deleted'
         ? btn(T('cognition.asset_restore_deleted', '恢复'), 'asset-action', { id: asset.id, data: { action: 'restore' }, primary: true, disabled: !verifiedAsset || !restoreAllowed || !!S.assetsError })
-        : switchable ? `${btn(T('cognition.prototype_edit', '修改'), 'edit-asset', { id: asset.id, primary: true, disabled: !mutationReady })}${mutationReady ? btn(T('cognition.prototype_merge', '合并'), 'library-show-merge', { id: asset.id }) : ''}` : '';
+        : switchable ? `${btn(T('cognition.prototype_edit', '修改'), 'edit-asset', { id: asset.id, primary: true, disabled: !mutationReady })}${mutationReady ? btn(T('cognition.prototype_merge', '版本归组'), 'library-show-merge', { id: asset.id }) : ''}` : '';
       const rightActions = switchable && !S.assetsError ? `${btn(T(statusOn ? 'cognition.asset_pause' : 'cognition.asset_resume', statusOn ? '暂停使用' : '恢复使用'), 'asset-action', { id: asset.id, data: { action: statusOn ? 'pause' : 'resume' } })}${btn(T('cognition.asset_delete', '删除'), 'asset-action', { id: asset.id, data: { action: 'delete' }, className: 'd' })}` : '';
       return window.uiCard({ tag: 'div', readonly: true, className: 'ca-asset-page ca-library-asset-detail', attrs: { 'data-library-asset-id': asset.id }, bodyHtml: `
         <header class="ca-library-detail-head"><div class="ca-library-detail-title"><h2>${esc(asset.title || asset.id)}</h2>${btn(T('common.close', '关闭'), 'library-close', { small: true })}</div><div class="ca-library-facts">${window.uiTag({ label: contentCategoryLabel(asset) })}${chip(!verifiedAsset ? T('cognition.asset_status_unknown', '状态未知') : statusKind === 'active' ? T('cognition.library_active', '启用') : statusKind === 'paused' ? T('cognition.library_paused', '暂停') : statusKind === 'deleted' ? T('cognition.library_deleted', '已删除') : statusKind === 'archived' ? (asset.mergedInto ? T('cognition.library_merged', '已归并') : T('cognition.library_archived', '归档')) : statusKind === 'revoked' ? T('cognition.asset_status.revoked', '已撤回') : statusKind === 'purged' ? T('cognition.asset_status.purged', '已清除') : T('cognition.asset_status_unknown', '状态未知'), 'line')}<span class="note">${esc(T(switchable ? 'cognition.prototype_active_version' : 'cognition.library_saved_version', switchable ? '在用 v{n}' : '保存版本 v{n}', { n: String(asset.activeVersion || asset.version || T('cognition.activity_version_unknown', '版本未记录')) }))}</span></div></header>
@@ -1817,7 +1820,7 @@
           ${cognitionContentFields(asset)}${typeHint}
           ${cognitionRelated(asset)}${cognitionSources(asset.evidenceRefs, 'asset:' + asset.id)}
           ${switchable && !mutationReady && !S.assetsError ? `<p class="note">${esc(T('cognition.library_restart_hint', '当前后台版本较旧，重启 CogSeed 后可修改内容。'))}</p>` : ''}
-          ${formationSection}${relatedSection}
+          ${lineage}${formationSection}${relatedSection}
           ${cognitionHistory(`<div class="ca-library-deep-links">${btn(T('cognition.library_sources', '来源与证据'), 'library-show-sources', { id: asset.id })}${btn(T('cognition.library_versions', '版本与比较'), 'library-show-versions', { id: asset.id })}${btn(T('cognition.library_records', '使用与管理记录'), 'library-show-records', { id: asset.id })}</div>`)}
           ${statusKind === 'deleted' ? `<p class="note" role="status">${esc(restoreHint)}</p>` : ''}
         </div>
@@ -2023,7 +2026,7 @@
     assetDetail(asset, S.route, { compact: true });
     const titles = {
       sources: T('cognition.library_sources', '来源与证据'), versions: T('cognition.library_versions', '版本与比较'),
-      records: T('cognition.library_records', '使用与管理记录'), merge: T('cognition.prototype_merge_target', '合并到另一条认知'),
+      records: T('cognition.library_records', '使用与管理记录'), merge: T('cognition.prototype_merge_target', '归入另一条认知的版本组'),
     };
     const versions = S.assetVersions?.assetId === asset.id ? S.assetVersions.versions || [] : [];
     const active = String(asset.activeVersion || asset.version || '');
@@ -2142,10 +2145,10 @@
     if (!sameType.length) return '';
     const rows = sameType.map((other) => `<div class="row is-flat">
       <div class="tw"><div class="tt">${esc(other.title || other.id)}</div><div class="mm">v${esc(String(other.activeVersion || other.version || '1'))}</div></div>
-      <div class="sd">${btn(T('cognition.asset_merge_into', '并入这条'), 'merge-asset', { id: asset.id, data: { target: String(other.id) }, small: true })}</div>
+      <div class="sd">${btn(T('cognition.asset_merge_into', '归入版本组'), 'merge-asset', { id: asset.id, data: { target: String(other.id) }, small: true })}</div>
     </div>`).join('');
     return `<details class="details">
-      <summary>${esc(T('cognition.asset_merge_section', '与另一条合并（同一认知的重复条目）'))}</summary>
+      <summary>${esc(T('cognition.asset_merge_section', '版本归组（同一认知的重复条目）'))}</summary>
       <p class="note">${esc(T('cognition.asset_merge_hint', '把本条的全部历史版本并入所选条目：较新的内容成为其新版本，本条归档不再单独显示。'))}</p>
       ${rows}
     </details>`;
@@ -2844,7 +2847,7 @@
       budget_held: T('cognition.scan_phase_budget_held', '额度用完，等待下一窗口'),
       failed: T('cognition.settings_discovery_failed', '最近运行有失败'),
     };
-    const progressHtml = `${sweep?.phase ? `<p role="status">${esc(phaseLabels[sweep.phase] || '')}</p>` : ''}${stock ? `<p class="note">${esc(T('cognition.settings_stock_progress', '存量：检查 {checked}/{total}，建议 {proposed}，保存 {saved}，无需修改 {noChange}，依据不足 {insufficient}，失败 {failed}，剩余 {remaining}。', { ...stock, failed: stock.failed || 0 }))}</p>` : ''}${budget?.stock ? `<p class="note">${esc(T('cognition.settings_stock_budget', '存量整理额度：{calls}/{limit} 次（计入窗口总额度）。', budget.stock))}</p>` : ''}`;
+    const progressHtml = `${sweep?.phase ? `<p role="status">${esc(phaseLabels[sweep.phase] || '')}</p>` : ''}${stock ? `<p class="note">${esc(T('cognition.settings_stock_progress', '存量：检查 {checked}/{total} 条，建议 {proposed} 组，保存结果 {saved} 条，无需修改 {noChange}，依据不足 {insufficient}，失败 {failed}，剩余 {remaining}。', { ...stock, failed: stock.failed || 0 }))}</p>` : ''}${budget?.stock ? `<p class="note">${esc(T('cognition.settings_stock_budget', '存量整理额度：{calls}/{limit} 次（计入窗口总额度）。', budget.stock))}</p>` : ''}`;
     const runtimeCard = NS.assetSettings.settingCard({
       title: T('cognition.settings_recent_discovery', '最近夜间扫描'),
       hint: discovery.at ? fmtDate(discovery.at) : '',

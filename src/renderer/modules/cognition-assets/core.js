@@ -1700,6 +1700,19 @@
       const activityOperation = activityRoute ? NS.activityController?.beginDecision() : undefined;
       const candidate = store.candidates.find((c) => c.id === candidateId);
       if (!candidate) return;
+      if (candidate.contentOrganization) {
+        if (formValues?.outputs) await api.call('recall.candidates.organization.update', { candidateId, outputs: formValues.outputs });
+        const result = await api.call('recall.candidates.promote', { candidateId, organizationOutputs: formValues?.outputs || candidate.contentOrganization.draft.outputs });
+        const receipt = result.candidate?.organizationReceipt;
+        if (!receipt || receipt.assets?.length !== candidate.contentOrganization.draft.outputs.length)
+          throw new Error(T('cognition.activity_draft_missing', '没有读到保存后的候选，请刷新后核对。'));
+        NS.activityController?.clearDraft?.(candidateId);
+        await NS.reload();
+        if (activityOperation) NS.activityController.afterDecision(candidateId, false, activityOperation);
+        toast(T('cognition.organization_saved', '整组内容已保存，原条目已归档。'), 'success');
+        return;
+      }
+
       // Keep the user's edits available for alternate decisions later in this
       // flow (for example, changing a similar new item into an update). The
       // store snapshot is still the pre-edit version until reload completes.
@@ -2274,7 +2287,7 @@
       const target = requireLibraryAsset(targetAssetId);
       const source = requireLibraryAsset(sourceAssetId);
       if (source.id === target.id || source.type !== target.type) throw new Error(T('cognition.library_action_unavailable', '当前内容状态不允许此操作，请刷新核对后再试。'));
-      const ok = await confirmUser(T('cognition.asset_merge_confirm', '将把本条的全部历史版本并入「{title}」，本条归档不再单独显示。确认合并？', { title: (target && target.title) || targetAssetId }), true);
+      const ok = await confirmUser(T('cognition.asset_merge_confirm', '将把本条的全部历史版本并入「{title}」，本条归档不再单独显示。确认版本归组？', { title: (target && target.title) || targetAssetId }), true);
       if (!ok) return;
       requireLibraryAsset(sourceAssetId);
       requireLibraryAsset(targetAssetId);

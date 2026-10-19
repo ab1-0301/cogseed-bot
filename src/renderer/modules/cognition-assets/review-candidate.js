@@ -63,6 +63,7 @@
       || caps.isTerminal || caps.needsUserAction === false || candidate.activityExclusionReason
       || candidate.ontologyHandoff || candidate.learningSignal || candidate.learningProvenance
       || ['manual', 'teaching', 'kstar'].includes(candidate.origin)) return false;
+    if (candidate.contentOrganization) return caps.canPromote || caps.canEdit || caps.canReject;
     if (!['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact'].includes(candidate.suggestedType)
       || !String(candidate.judgment || '').trim() || (!candidate.stockOrganizationProvenance && !String(candidate.value || '').trim())
       || !String(candidate.summary || '').trim() || !String(candidate.suggestedScope || '').trim()
@@ -70,6 +71,7 @@
     if (caps.eligibility === 'ineligible' || (caps.ineligibleReasons || []).length
       || ['weak_evidence', 'unknown', 'ontology_in_progress'].includes(caps.displayState)
       || (candidate.statementIssues || []).length || (!saveUncertain && (caps.displayState === 'failed' || caps.canRetry))) return false;
+    if (candidate.contentOrganization) return true;
     if (candidate.origin === 'stock_organization' && candidate.stockOrganizationProvenance?.jobId
       && candidate.stockOrganizationProvenance.checkedAt) return true;
     const provenance = candidate.captureProvenance;
@@ -791,7 +793,51 @@
       || T('cognition.activity_manual_review', '保留人工确认');
     return value;
   }
+  function organizationForm(candidate, options) {
+    const plan = candidate.contentOrganization, edit = !!candidate.capabilities?.canEdit && !candidate.organizationReceipt;
+    const missing = T('cognition.activity_not_recorded', '未记录');
+    const sharedIds = new Set(plan.sources.flatMap(source => (source.content.ontologyRefs || []).filter(ref => ref.sharedBody).map(ref => ref.recordId)));
+    const outputOntology = (output, index) => {
+      const records = output.ontologyRecordIds.filter(id => !sharedIds.has(id)).map(id => plan.ontologyAfter.records[id] || plan.ontologyBaseline[id]).filter(Boolean);
+      if (plan.ontologyAfter.records[`${plan.operationId}-rule-${index + 1}`]) records.push({ name: output.title });
+      return records.length ? `<section class="ca-library-related"><h3>${esc(T('cognition.detail_related', '关联认知与本体'))}</h3>${records.map(record => `<p>${esc(record.name || [plan.ontologyBaseline[record.subjectId]?.name || record.subjectId, plan.ontologyBaseline[record.definitionId]?.name || record.definitionId, record.object?.value].filter(Boolean).join(' · ') || record.id)}</p>`).join('')}</section>` : '';
+    };
+    const controls = (output, index) => {
+      const attrs = key => ({ 'data-org-index': String(index), 'data-org-field': key, 'data-f': `org-${index}-${key}` });
+      const inputs = Object.fromEntries(['statement', 'value', 'applicableWhen', 'forbiddenWhen'].map(key => [key,
+        window.uiTextarea({ id: `org-${candidate.id}-${index}-${key}`, value: Array.isArray(output[key]) ? output[key].join('\n') : output[key] || '',
+          ariaLabel: T(key === 'statement' ? 'cognition.asset_content_section' : key === 'value' ? 'cognition.detail_future_use' : key === 'applicableWhen' ? 'cognition.detail_conditions' : 'cognition.detail_exceptions', key),
+          attrs: { ...attrs(key), rows: key === 'statement' ? 5 : 2, maxlength: 4000, placeholder: missing } })]));
+      return window.uiField({ id: `org-${candidate.id}-${index}-title`, label: T('cognition.asset_version_diff_title_field', '标题'), showRequirement: false,
+        control: { kind: 'input', value: output.title, attrs: { ...attrs('title'), maxlength: 1000 } } })
+        + NS.ui.cognitionContentFields({ ...output, scope: plan.sources[0].head.scope, scopePolicy: plan.sources[0].head.scopePolicy }, { controls: inputs });
+    };
+    return `<section><h3>${esc(T('cognition.organization_results', '整理后的完整内容'))}</h3>${plan.draft.outputs.map((output, index) => `<section><h4>${index + 1} / ${plan.draft.outputs.length}</h4>${candidate.organizationReceipt ? `<p>${esc(T('cognition.detail_saved_version', '已保存 v{n}', { n: candidate.organizationReceipt.assets[index].version }))}</p>` : ''}${edit ? controls(output, index) : `<h4>${esc(output.title)}</h4>${NS.ui.cognitionContentFields({ ...output, scope: plan.sources[0].head.scope, scopePolicy: plan.sources[0].head.scopePolicy })}`}
+      ${outputOntology(output, index)}
+      <p>${esc(T('cognition.organization_correspondence', '原文对应'))}</p>${output.excerpts.map(part => `<p class="content-text">${esc(plan.sources.find(source => source.head.id === part.assetId)?.head.title || part.assetId)}：${esc(part.quote)}</p>`).join('')}
+      ${NS.ui.cognitionSources(plan.sources.filter(source => output.sourceAssetIds.includes(source.head.id)).flatMap(source => source.content.evidenceRefs || []), 'candidate:' + candidate.id)}
+      ${candidate.organizationReceipt ? btn(T('cognition.organization_open_result', '查看结果'), 'open-asset', { id: plan.resultIds[index] }) : ''}</section>`).join('')}</section>
+<section><h3>${esc(T('cognition.organization_originals', '原条目与归档去向'))}</h3>${plan.sources.map(source => `<h4>${esc(source.content.title)} · v${esc(source.content.activeVersion || source.content.version)}</h4>${NS.ui.cognitionContentFields(source.content)}${NS.ui.cognitionSources(source.content.evidenceRefs || [], 'organization:' + source.head.id)}`).join('')}</section>
+      <section><h3>${esc(T('cognition.stock_changes', '整理变化与依据'))}</h3><p>${esc(plan.draft.reason)}</p><p>${esc(T('cognition.organization_archive_note', '确认后新建以上内容，原条目归档；原正文、版本和历史引用保留。'))}</p>
+      <h3>${esc(T('cognition.organization_ontology', '本体影响'))}</h3>${plan.ontologyChanges.length ? plan.ontologyChanges.map(change => `<h4>${esc(change.after.name || change.after.id)}</h4><p>${esc(change.after.status === 'archived' ? T('cognition.organization_ontology_archive', '原共享规则归档，历史保留') : change.before ? T('cognition.organization_ontology_relink', '保留身份与有效时间，当前来源续接到新认知') : T('cognition.organization_ontology_create', '为新认知建立共享规则'))}</p><p class="content-text">${esc(change.after.requirement || change.after.description || change.after.object?.value || '')}</p>`).join('') : `<p>${esc(T('cognition.organization_no_ontology', '无本体变化'))}</p>`}</section>
+      <div class="actions actions-right" data-activity-primary-actions>${edit ? btn(T('cognition.organization_confirm', '确认整组整理'), 'cand-adopt-with-form', { id: candidate.id, primary: true, disabled: !candidate.capabilities?.canPromote }) + btn(T('cognition.activity_save_draft', '保存修改并校验'), 'activity-save-draft', { id: candidate.id }) : ''}${candidate.capabilities?.canReject ? btn(T('cognition.inbox_action_reject', '拒绝'), 'cand-decide', { id: candidate.id, data: { action: 'reject' }, danger: true }) + btn(T('cognition.activity_defer', '稍后处理'), 'activity-defer', { id: candidate.id }) : ''}${candidate.organizationReceipt && !candidate.organizationReceipt.undoneAt ? btn(T('cognition.organization_undo', '撤销本次整理'), 'activity-undo-organization', { id: candidate.id }) : candidate.organizationReceipt?.undoneAt ? `<p>${esc(T('cognition.organization_undone', '本次整理已撤销'))}</p>` : ''}</div>`;
+  }
+  function readOrganizationOutputs(candidate, card) {
+    const outputs = structuredClone(candidate.contentOrganization.draft.outputs);
+    card?.querySelectorAll('[data-org-field]').forEach(control => {
+      const key = control.dataset.orgField, output = outputs[Number(control.dataset.orgIndex)];
+      const value = String(control.value);
+      if (['applicableWhen', 'forbiddenWhen'].includes(key)) {
+        const lines = value.split(/\r?\n/).filter(Boolean);
+        if (lines.length || output[key] !== undefined) output[key] = lines;
+      } else if (key === 'value' && !value) delete output[key];
+      else output[key] = value;
+    });
+    return outputs;
+  }
   function candidateFormBody(candidate, options = {}) {
+    if (candidate.contentOrganization) return organizationForm(candidate, options);
+
     const ontologyOnly = candidate.proposalTarget === 'ontology';
     const refs = evidenceRefs(candidate);
     const broken = evidenceMostlyUnavailable(candidate);
@@ -981,6 +1027,7 @@
 
   function candidateStatusPresentation(candidate) {
     const state = candidateDisplayState(candidate);
+    if (candidate.organizationReceipt?.undoneAt) return { state, label: T('cognition.organization_undone', '本次整理已撤销'), tone: 'gray' };
     if (candidate.automaticUndo) return { state, label: T('cognition.automatic_undo_done', '已撤销自动保存'), tone: 'gray' };
     const copy = {
       needs_review: ['cognition.candidate_status_pending', '待确认', 'amber'],
@@ -1006,7 +1053,7 @@
     const status = candidateStatusPresentation(candidate);
     const isTerminal = Boolean((candidate.capabilities || {}).isTerminal)
       || ['confirmed', 'integrated', 'rejected', 'ignored', 'expired', 'superseded'].includes(status.state);
-    const stateHint = candidate.automaticUndo ? T('cognition.automatic_undo_done_hint', '本次自动保存已撤销，原决定和版本历史继续保留。') : status.state === 'confirmed' && !candidate.promotedAssetId
+    const stateHint = candidate.organizationReceipt ? '' : candidate.automaticUndo ? T('cognition.automatic_undo_done_hint', '本次自动保存已撤销，原决定和版本历史继续保留。') : status.state === 'confirmed' && !candidate.promotedAssetId
       ? T('cognition.activity_result_unlocated_hint', '记录已标为保存，但没有提供可定位的资产结果；请刷新核对，暂不重复确认。')
       : status.state === 'confirmed'
       ? T('cognition.candidate_detail_saved_hint', '已保存为正式资产。后续修改或暂停，请到资产详情操作。')
@@ -1038,7 +1085,7 @@
       </div>`}
       ${candidate.capabilities?.canUndoAutomatic ? btn(T('cognition.automatic_undo_preview', '查看撤销影响'), 'activity-undo-automatic', { id: candidate.id, small: true, className: 'o' }) : ''}
       ${options.compact ? '' : `<h2 class="cand-title">${esc(fullTitle)}</h2>`}
-      ${isTerminal ? `<div class="note ca-candidate-state-note">${esc(stateHint)}${nextStep ? `<div class="actions">${nextStep}</div>` : ''}</div>` : ''}
+      ${isTerminal && stateHint ? `<div class="note ca-candidate-state-note">${esc(stateHint)}${nextStep ? `<div class="actions">${nextStep}</div>` : ''}</div>` : ''}
       ${candidateFormBody(candidate, options)}
     </div>`;
   }
@@ -1069,7 +1116,7 @@
     awaiting: candidateAwaiting,
     evidenceMostlyUnavailable,
     viewCandidate,
-    formCard: candidateFormCard,
+    formCard: candidateFormCard, readOrganizationOutputs,
     activityTarget, activityImpact, activityHistory,
     statusPresentation: candidateStatusPresentation,
     formationPreviewHtml: ontologyFormationHtml,

@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { requireContentCategory, readContentCategory, type CognitionContentCategory } from './content-category';
 import { verifyNightlyAssetCreation } from './formation-creation-gate';
 import { attachHumanEditMetadata, attachStandingPreferenceAuthority, readStandingPreferenceAuthorityBaseline, withHumanStandingPreferenceDetailsSave } from './standing-preference-authority';
@@ -1135,6 +1136,7 @@ async function setStatus(
     if (!raw) throw new Error('recall ability asset not found');
     const current = asAsset(raw);
     assertNotPurged(current);
+    if (current.organizationArchivedBy && ['active', 'paused'].includes(status)) throw new Error(t('cognition.organization.restore_group'));
     if (input.expectedVersion !== undefined && current.version !== input.expectedVersion) {
       throw new Error(
         `ability asset version conflict: expected v${input.expectedVersion}, current v${current.version}`,

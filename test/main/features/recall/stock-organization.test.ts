@@ -250,7 +250,7 @@ it('organizes a text fact through the existing correction history without changi
   const normal = model.getMockImplementation()!;
   model.mockImplementation(async (...args) => {
     const input = args[1] as any;
-    if (input.budget.stage === 'extraction' && JSON.parse(input.message).editableOntologyIds[0] !== 'fact')
+    if (input.budget.stage === 'extraction' && JSON.parse(input.message).primary.editableOntologyIds[0] !== 'fact')
       return { result: { text: JSON.stringify({ outcome: 'no_change', reason: '无需修改。' }), meta: {} } };
     return normal(...args);
   });

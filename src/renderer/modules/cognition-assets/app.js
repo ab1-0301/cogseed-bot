@@ -52,6 +52,8 @@
     // 只读候选（无任何表单控件）时返回 null：调用方按「未携带编辑」处理，
     // 防止一次「保存并使用」用空串覆盖已有内容。
     if (!card.querySelector('[data-f]')) return null;
+    const candidate = S.candidates.find(item => item.id === card.dataset.candId);
+    if (candidate?.contentOrganization) return { outputs: NS.candidate.readOrganizationOutputs(candidate, card) };
     const value = (name) => {
       const el = card.querySelector(`[data-f="${name}"]`);
       return el ? String(el.value || '') : '';
