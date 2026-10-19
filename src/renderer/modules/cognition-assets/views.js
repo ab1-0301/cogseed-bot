@@ -2798,22 +2798,32 @@
     const nightlyOn = settings.enabled !== false;
     const discovery = NS.assetSettings.discoveryStatus(S.captureStats, S.captureStatsError);
     const budget = !S.captureStatsError && S.captureStats?.budget;
-    const budgetNote = budget?.recorded ? T('cognition.settings_model_budget', '夜间窗口 {night}：模型调度 {calls}/{limit} 次，已报告 {tokens} token，{unknown} 次用量未知。每阶段最多 {stageLimit} 次；额度用完保留进度，次夜续接。费用未提供。', {
-      night: budget.windowKey, calls: String(budget.calls), limit: String(budget.limits.calls), tokens: String(budget.reportedTokens),
-      unknown: String(budget.unknownUsageCalls), stageLimit: String(budget.limits.stageCalls),
-    }) : budget ? T('cognition.settings_model_budget_unrecorded', '本版本尚无该夜间窗口的用量记录。每夜最多调度 {limit} 次、每阶段最多 {stageLimit} 次；额度用完保留进度，次夜续接。费用未提供。', {
-      limit: String(budget.limits.calls), stageLimit: String(budget.limits.stageCalls),
-    }) : '';
+    const budgetNote = budget?.recorded ? T('cognition.settings_model_usage', '夜间窗口 {night}：模型调用 {calls} 次，其中已有内容整理 {stockCalls} 次。已报告 {tokens} token，{unknown} 次用量未知。', {
+      night: budget.windowKey, calls: String(budget.calls), stockCalls: String(budget.stock?.calls || 0), tokens: String(budget.reportedTokens),
+      unknown: String(budget.unknownUsageCalls),
+    }) : budget ? T('cognition.settings_model_usage_unrecorded', '本窗口暂无模型调用记录。') : '';
     const discoveryLabels = {
       stopped: T('cognition.scan_phase_stopped', '本次停止'),
-      budget_held: T('cognition.scan_phase_budget_held', '额度用完，等待下一窗口'),
+      budget_held: T('cognition.scan_phase_budget_held', '上次因旧额度限制暂停'),
+      failure_held: T('cognition.scan_phase_failure_held', '模型异常，扫描暂停'),
       unknown: T('cognition.settings_discovery_unknown', '状态暂时无法读取'),
       never: T('cognition.settings_discovery_never', '尚无运行记录'),
       running: T('cognition.settings_discovery_running', '运行中'),
       failed: T('cognition.settings_discovery_failed', '最近运行有失败'),
       completed: T('cognition.settings_discovery_completed', '最近扫描已完成'),
     };
-    const discoveryNote = ['completed', 'failed'].includes(discovery.state)
+    const failureReasons = {
+      connection: T('cognition.scan_failure_connection', '模型连接失败'),
+      model_error: T('cognition.scan_failure_model_error', '模型请求失败'),
+      empty_output: T('cognition.scan_failure_empty_output', '模型返回空内容'),
+    };
+    const failureReason = failureReasons[budget?.failureGuard?.reason] || failureReasons.model_error;
+    const discoveryNote = discovery.state === 'failure_held'
+      ? T('cognition.settings_scan_failure_hold', '{reason}，连续 {count} 个处理任务未完成。检查模型设置或连接后，点击“立即扫描”重试；进度保留。', {
+        reason: failureReason, count: String(budget?.failureGuard?.consecutiveFailures || 3),
+      }) : discovery.state === 'budget_held'
+        ? T('cognition.settings_scan_legacy_hold', '旧次数上限已取消。点击“立即扫描”接续上次进度。')
+        : ['completed', 'failed'].includes(discovery.state)
       ? [T('cognition.settings_discovery_counts', '检查 {day} 的 {scanned} 场对话 · 初筛保留 {queued} 场继续价值判断。', { day: discovery.reviewDay || T('cognition.settings_discovery_previous_day', '前一完整日'), scanned: String(discovery.scanned), queued: String(discovery.queued) }),
         discovery.deferred ? T('cognition.settings_discovery_deferred', '延后 {count} 场。', { count: String(discovery.deferred) }) : '',
         discovery.failed ? T('cognition.settings_discovery_errors', '失败 {count} 场。', { count: String(discovery.failed) }) : '',
@@ -2823,7 +2833,7 @@
         ? T('cognition.settings_discovery_read_failed', '暂时无法核实最近发现结果。')
         : discovery.state === 'running'
           ? T('cognition.settings_discovery_in_progress', '扫描对话与已有认知、本体，形成完整建议。')
-          : ['stopped', 'budget_held'].includes(discovery.state) ? discoveryLabels[discovery.state] : T('cognition.settings_discovery_waiting', '暂无扫描记录。夜间运行，或点击“立即扫描”。');
+          : discovery.state === 'stopped' ? discoveryLabels[discovery.state] : T('cognition.settings_discovery_waiting', '暂无扫描记录。夜间运行，或点击“立即扫描”。');
     const switchHtml = (label, checked, act, disabled) => window.uiSwitch({ label, checked, disabled, attrs: { 'data-act': act } });
     const discoveryPill = window.uiStatusPill({
       label: discovery.state === 'running' ? T('cognition.settings_discovery_running', '运行中')
@@ -2833,7 +2843,7 @@
     });
     const runtimePill = window.uiStatusPill({
       label: discoveryLabels[discovery.state],
-      tone: discovery.state === 'failed' || discovery.state === 'running' ? 'attention' : discovery.state === 'completed' ? 'success' : 'neutral',
+      tone: ['failed', 'running', 'failure_held'].includes(discovery.state) ? 'attention' : discovery.state === 'completed' ? 'success' : 'neutral',
     });
     const scanButton = btn(discovery.state === 'running'
       ? T('cognition.settings_discovery_scanning', '扫描中…') : T('cognition.settings_discovery_scan_now', '立即扫描'),
@@ -2844,19 +2854,16 @@
       inventory: T('cognition.scan_phase_inventory', '清点'), conversations: T('cognition.scan_phase_conversations', '处理对话'),
       organizing: T('cognition.scan_phase_organizing', '整理'), checking: T('cognition.scan_phase_checking', '核对'),
       complete: T('cognition.scan_phase_complete', '完成'), stopped: T('cognition.scan_phase_stopped', '本次停止'),
-      budget_held: T('cognition.scan_phase_budget_held', '额度用完，等待下一窗口'),
+      budget_held: T('cognition.scan_phase_budget_held', '上次因旧额度限制暂停'),
+      failure_held: T('cognition.scan_phase_failure_held', '模型异常，扫描暂停'),
       failed: T('cognition.settings_discovery_failed', '最近运行有失败'),
     };
-    const progressHtml = `${sweep?.phase ? `<p role="status">${esc(phaseLabels[sweep.phase] || '')}</p>` : ''}${stock ? `<p class="note">${esc(T('cognition.settings_stock_progress', '存量：检查 {checked}/{total} 条，建议 {proposed} 组，保存结果 {saved} 条，无需修改 {noChange}，依据不足 {insufficient}，失败 {failed}，剩余 {remaining}。', { ...stock, failed: stock.failed || 0 }))}</p>` : ''}${budget?.stock ? `<p class="note">${esc(T('cognition.settings_stock_budget', '存量整理额度：{calls}/{limit} 次（计入窗口总额度）。', budget.stock))}</p>` : ''}`;
+    const progressHtml = `${sweep?.phase && !['stopped', 'budget_held', 'failure_held'].includes(discovery.state) ? `<p role="status">${esc(phaseLabels[sweep.phase] || '')}</p>` : ''}${stock ? `<p class="note">${esc(T('cognition.settings_stock_progress', '存量：检查 {checked}/{total} 条，建议 {proposed} 组，保存结果 {saved} 条，无需修改 {noChange}，依据不足 {insufficient}，失败 {failed}，剩余 {remaining}。', { ...stock, failed: stock.failed || 0 }))}</p>` : ''}`;
     const runtimeCard = NS.assetSettings.settingCard({
       title: T('cognition.settings_recent_discovery', '最近夜间扫描'),
       hint: discovery.at ? fmtDate(discovery.at) : '',
       controls: runtimePill,
-      bodyHtml: `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budget ? window.uiProgressBar({
-        ariaLabel: T('cognition.settings_budget_bar', '夜间窗口模型调度额度'),
-        value: budget.calls, max: budget.limits.calls,
-        tone: budget.calls >= budget.limits.calls ? 'attention' : 'ink',
-      }) : ''}${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}`,
+      bodyHtml: `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}`,
     });
     return `<section class="ca-settings-page">${hero(
       T('cognition.organize_settings_title', '资产设置'),
@@ -2867,7 +2874,7 @@
           title: T('cognition.settings_discovery_title', '夜间发现'),
           hint: T('cognition.settings_discovery_hint', '检查新对话与新增消息，整理已有认知与本体，包括内容合并与拆分。'),
           controls: `${discoveryPill}${switchHtml(T('cognition.settings_discovery_switch', '允许夜间发现'), nightlyOn, 'nightly-toggle', stateUnknown)}${scanButton}${discovery.state === 'running' ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : ''}`,
-          bodyHtml: `<p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p><p class="note">${esc(T('cognition.settings_organization_hint', '没有新对话时，整理已有内容。整理建议经你确认后保存；每个夜间窗口上限 200 次模型调用，其中已有内容整理上限 20 次。'))}</p>${NS.assetSettings.modelControls()}`,
+          bodyHtml: `<p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p><p class="note">${esc(T('cognition.settings_organization_hint', '没有新对话时，整理已有内容。整理建议经你确认后保存；连续 3 个模型处理任务失败时停止本轮，保留进度。'))}</p>${NS.assetSettings.modelControls()}`,
         })}
         ${NS.assetSettings.autoApprovalControls()}
         ${runtimeCard}

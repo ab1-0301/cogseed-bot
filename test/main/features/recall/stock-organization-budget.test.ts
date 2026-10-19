@@ -13,35 +13,50 @@ afterEach(() => {
   vi.useRealTimers(); if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous;
   fs.rmSync(root, { recursive: true, force: true });
 });
-it('charges formation, checks, retries and concurrent dispatches against a persistent 20/200 window', async () => {
-  const { withCaptureModelBudget: call, readCaptureModelBudget: read } = await import('../../../../src/main/features/recall/capture-model-budget');
-  let attempts = 0;
-  const context = { jobId: 'stock-job', stage: 'extraction' as const, source: 'stock_organization' as const };
-  await call(user, context, 10, async before => { await before!(); attempts++; await before!(); attempts++; return {}; });
-  await Promise.all(Array.from({ length: 18 }, (_, index) => call(user, { ...context, stage: index % 2 ? 'grounding' : 'extraction' }, 10, async () => { attempts++; return {}; })));
-  expect(await read(user)).toMatchObject({ calls: 20, stock: { calls: 20, limit: 20 } });
-  await expect(call(user, context, 10, async () => { attempts++; })).rejects.toMatchObject({ code: 'ABORT_ERR', reason: 'capture_budget_exhausted' });
-  vi.resetModules();
-  const reloaded = await import('../../../../src/main/features/recall/capture-model-budget');
-  await expect(reloaded.withCaptureModelBudget(user, context, 10, async () => { attempts++; })).rejects.toMatchObject({ reason: 'capture_budget_exhausted' });
-  expect(attempts).toBe(20);
-  // A full stock allotment does not consume the separate conversation allowance.
-  await reloaded.withCaptureModelBudget(user, { jobId: 'conversation-job', stage: 'summary' }, 10, async () => ({}));
-  expect(await read(user)).toMatchObject({ calls: 21, stock: { calls: 20 } });
-  vi.setSystemTime(new Date(2026, 9, 20, 3));
-  await reloaded.withCaptureModelBudget(user, context, 10, async () => ({}));
-  expect(await reloaded.readCaptureModelBudget(user)).toMatchObject({ calls: 1, stock: { calls: 1 } });
-});
-it('stops an internal retry before dispatch when the total window cap is reached', async () => {
-  const { captureBudgetWindowKey, withCaptureModelBudget: call } = await import('../../../../src/main/features/recall/capture-model-budget');
-  const id = 'night-' + captureBudgetWindowKey(new Date(), '02:00');
+it('records calls and provider retries beyond all former quotas without stopping successful work', async () => {
+  const budget = await import('../../../../src/main/features/recall/capture-model-budget');
+  const id = 'night-' + budget.captureBudgetWindowKey(new Date(), '02:00');
   await (await import('../../../../src/main/features/recall/store')).writeRecallJsonRecord(user, 'capture-model-budgets', id, {
-    schemaVersion: 1, ownerId: user, id, calls: 199, stockCalls: 0, inputChars: 0, reportedTokens: 0, unknownUsageCalls: 199,
-    stages: { summary: { calls: 70, inputChars: 0, reportedTokens: 0 }, value: { calls: 70, inputChars: 0, reportedTokens: 0 },
-      extraction: { calls: 59, inputChars: 0, reportedTokens: 0 } }, updatedAt: new Date().toISOString(), billingStatus: 'unavailable',
+    schemaVersion: 1, ownerId: user, id, calls: 200, stockCalls: 20, inputChars: 6_000_000, reportedTokens: 1_000_000, unknownUsageCalls: 200,
+    stages: { extraction: { calls: 200, inputChars: 6_000_000, reportedTokens: 1_000_000 } }, updatedAt: new Date().toISOString(), billingStatus: 'unavailable',
   });
   let attempts = 0;
-  await expect(call(user, { jobId: 'stock-job', source: 'stock_organization', stage: 'grounding' }, 10,
-    async before => { await before!(); attempts++; await before!(); attempts++; })).rejects.toMatchObject({ reason: 'capture_budget_exhausted' });
-  expect(attempts).toBe(1);
+  const context = { jobId: 'stock-job', source: 'stock_organization' as const, stage: 'extraction' as const };
+  await budget.withCaptureModelBudget(user, context, 10, async before => {
+    await before!(); attempts++; await before!(); attempts++; return {};
+  });
+  await budget.recordCaptureModelOutcome(user, context);
+  expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 202, inputChars: 6_000_020, stock: { calls: 22 }, failureGuard: { held: false } });
+  expect(attempts).toBe(2);
+});
+it('holds after three exhausted model tasks across restart and explicit retry preserves usage', async () => {
+  let budget = await import('../../../../src/main/features/recall/capture-model-budget');
+  const context = { jobId: 'stock-job', stage: 'extraction' as const, source: 'stock_organization' as const };
+  for (let i = 0; i < 2; i++) {
+    await budget.withCaptureModelBudget(user, context, 10, async () => ({}));
+    await budget.recordCaptureModelOutcome(user, context, 'connection');
+  }
+  vi.resetModules(); budget = await import('../../../../src/main/features/recall/capture-model-budget');
+  await budget.withCaptureModelBudget(user, context, 10, async () => ({}));
+  await expect(budget.recordCaptureModelOutcome(user, context, 'connection')).rejects.toMatchObject({ reason: 'capture_model_failure_hold' });
+  const dispatch = vi.fn();
+  await expect(budget.withCaptureModelBudget(user, context, 10, dispatch)).rejects.toMatchObject({ reason: 'capture_model_failure_hold' });
+  // Late success does not clear a persisted hold; only a deliberate retry does.
+  await expect(budget.recordCaptureModelOutcome(user, context)).rejects.toMatchObject({ reason: 'capture_model_failure_hold' });
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 3, failureGuard: { held: true, consecutiveFailures: 3, reason: 'connection' } });
+  await budget.resetCaptureModelFailureGuard(user);
+  await budget.withCaptureModelBudget(user, context, 10, async () => ({}));
+  expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 4, failureGuard: { held: false, consecutiveFailures: 0 } });
+  vi.setSystemTime(new Date(2026, 9, 20, 3));
+  expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 0, failureGuard: { held: false } });
+});
+it('counts completed no-change output as progress and does not combine isolated failures', async () => {
+  const budget = await import('../../../../src/main/features/recall/capture-model-budget');
+  const context = { jobId: 'stock-job', stage: 'extraction' as const };
+  for (let i = 0; i < 5; i++) {
+    await budget.recordCaptureModelOutcome(user, context, 'model_error');
+    await budget.recordCaptureModelOutcome(user, context);
+  }
+  expect(await budget.readCaptureModelBudget(user)).toMatchObject({ failureGuard: { held: false, consecutiveFailures: 0 } });
 });

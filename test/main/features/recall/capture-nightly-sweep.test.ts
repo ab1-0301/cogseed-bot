@@ -589,7 +589,7 @@ describe('the sole nightly cognition pipeline', () => {
     expect(mocks.runModel).toHaveBeenCalledTimes(1);
     expect(capture.captureBucket(result)).toBe('silent');
   });
-  it('submits all complete long messages and resumes budget-limited merges before value judgment', async () => {
+  it('submits all complete long messages beyond the former limits before value judgment', async () => {
     const capture = await api();
     const source = Array.from({ length: 41 }, (_, index) => row(`full-${index}`, 11,
       index === 0 ? 'user' : 'assistant', `${index}:` + 'Complete source material. '.repeat(1_600)
@@ -600,16 +600,9 @@ describe('the sole nightly cognition pipeline', () => {
     expect(record.messageIds).toEqual(source.map(message => message.id));
     expect(await records()).toHaveLength(1);
     mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
-    const held = await capture.runRecallCapture(USER, record.id);
-    expect(held).toMatchObject({ status: 'queued', summaryCheckpoint: { chunks: expect.any(Array) } });
-    expect(held.contextSummary).toBeUndefined();
-    const budgets = await import('../../../../src/main/features/recall/capture-model-budget');
-    expect(await budgets.readCaptureModelBudget(USER)).toMatchObject({
-      stages: { summary: { calls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls } },
-    });
-    expect(mocks.runModel).not.toHaveBeenCalled();
-    vi.setSystemTime(new Date(2026, 9, 13, 3));
     const result = await capture.runRecallCapture(USER, record.id);
+    const budgets = await import('../../../../src/main/features/recall/capture-model-budget');
+    expect((await budgets.readCaptureModelBudget(USER)).stages.summary?.calls).toBeGreaterThan(80);
     expect(result.status).toBe('no_candidate');
     const inputs = mocks.runSummary.mock.calls.map(call => JSON.parse(call[0].message));
     const segments = inputs.filter(input => input.stage === 'chunk').flatMap(input => input.segments);
@@ -965,7 +958,7 @@ describe('the sole nightly cognition pipeline', () => {
     expect(mocks.runModel).toHaveBeenCalledTimes(1);
     expect(mocks.saveCandidate).not.toHaveBeenCalled();
   });
-  it('keeps the completed summary checkpoint when its stage budget is exhausted and resumes next night', async () => {
+  it('continues successful summaries past a previously exhausted stage quota', async () => {
     const capture = await api();
     const text = 'Always keep decisions traceable. ' + 'Synthetic bounded context sentence. '.repeat(1_500);
     mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', text), row('a1', 11, 'assistant')], nextCursor: null });
@@ -974,23 +967,14 @@ describe('the sole nightly cognition pipeline', () => {
     const store = await import('../../../../src/main/features/recall/store');
     const key = 'night-' + budgets.captureBudgetWindowKey(new Date(), capture.settings.nightlyStart);
     await store.writeRecallJsonRecord(USER, 'capture-model-budgets', key, { schemaVersion: 1, ownerId: USER, id: key,
-      calls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls - 1, inputChars: 0, reportedTokens: 0, unknownUsageCalls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls - 1, billingStatus: 'unavailable', updatedAt: new Date().toISOString(),
-      stages: { summary: { calls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls - 1, inputChars: 0, reportedTokens: 0 } } });
-    const record = (await records())[0];
-    const held = await capture.runRecallCapture(USER, record.id);
-    expect(held).toMatchObject({ status: 'queued', summaryCheckpoint: { chunks: [expect.any(Object)] } });
-    expect(held.contextSummary).toBeUndefined();
-    expect(mocks.runSummary).toHaveBeenCalledTimes(1);
-    expect(mocks.runModel).not.toHaveBeenCalled();
-    expect(mocks.saveCandidate).not.toHaveBeenCalled();
-    const spent = await budgets.readCaptureModelBudget(USER);
-    expect(spent).toMatchObject({ calls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls, unknownUsageCalls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls, billingStatus: 'unavailable' });
-    vi.setSystemTime(new Date(2026, 9, 13, 3));
+      calls: 80, inputChars: 0, reportedTokens: 0, unknownUsageCalls: 80, billingStatus: 'unavailable', updatedAt: new Date().toISOString(),
+      stages: { summary: { calls: 80, inputChars: 0, reportedTokens: 0 } } });
     mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
-    const resumed = await capture.runRecallCapture(USER, record.id);
-    expect(resumed).toMatchObject({ status: 'no_candidate', contextSummary: { completedAt: expect.any(String) } });
-    expect(mocks.runSummary.mock.calls.length).toBeGreaterThan(1);
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result).toMatchObject({ status: 'no_candidate', contextSummary: { completedAt: expect.any(String) } });
+    expect((await budgets.readCaptureModelBudget(USER)).calls).toBeGreaterThan(80);
     expect(mocks.runModel).toHaveBeenCalledTimes(1);
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
   });
   it('refuses an inconsistent budget ledger before model dispatch instead of treating it as an empty budget', async () => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);

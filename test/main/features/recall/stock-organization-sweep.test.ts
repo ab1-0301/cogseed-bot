@@ -85,3 +85,27 @@ it('exposes an interrupted stock task as a failed run, rather than a completed s
   expect(await service.runManualCaptureSweep(user)).toMatchObject({ ran: true, error: 'scan_task_failed' });
   expect(await service.readRecallNightlySweep(user)).toMatchObject({ phase: 'failed' });
 });
+it('persists a model failure pause without self-resuming, and explicit retry clears only the failure guard', async () => {
+  const budget = await import('../../../../src/main/features/recall/capture-model-budget');
+  const settings = await import('../../../../src/main/features/recall/capture-settings');
+  const service = await import('../../../../src/main/features/recall/capture-service');
+  service.startRecallCaptureOrchestrator();
+  const context = { jobId: 'synthetic-failed-job', stage: 'extraction' as const };
+  mocks.stock.mockImplementationOnce(async () => {
+    for (let i = 0; i < 3; i++) {
+      await budget.withCaptureModelBudget(user, context, 10, async () => ({}));
+      await budget.recordCaptureModelOutcome(user, context, 'connection');
+    }
+  });
+  await service.runManualCaptureSweep(user);
+  expect(await service.readRecallNightlySweep(user)).toMatchObject({ phase: 'failure_held' });
+  expect(await service.runNightlyCaptureSweep(user, new Date().toISOString(), await settings.readRecallCaptureSettings(user)))
+    .toMatchObject({ ran: false, reason: 'model_failure_held' });
+  expect(mocks.stock).toHaveBeenCalledTimes(1);
+  mocks.stock.mockImplementationOnce(async (_user, _settings, _signal, _report, _continue, options) => {
+    expect(options.retryFailed).toBe(true);
+    expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 3, failureGuard: { held: false } });
+  });
+  expect(await service.runManualCaptureSweep(user)).toMatchObject({ ran: true });
+  expect(await service.readRecallNightlySweep(user)).toMatchObject({ phase: 'complete' });
+});

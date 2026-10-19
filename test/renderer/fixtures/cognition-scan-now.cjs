@@ -84,7 +84,7 @@ app.whenReady().then(async () => {
     if (scanCalls !== 1) throw new Error('One click must issue one scan request without another decision');
     await js(`${button}.click()`);
     if (scanCalls !== 1) throw new Error('Pending button allowed duplicate scan');
-    pushStats({ ok: true, sweep: { phase: 'organizing', stock: { total: 2, checked: 1, proposed: 1, saved: 0, remaining: 1, noChange: 0, insufficient: 0 } }, budget: { windowKey: '2026-01-01', recorded: true, calls: 2, inputChars: 200, reportedTokens: 40, unknownUsageCalls: 0, limits: { calls: 200, stageCalls: 80 }, stock: { calls: 2, limit: 20 } }, runtime: { running: true, startedAt: '2026-01-01T01:00:00Z' } });
+    pushStats({ ok: true, sweep: { phase: 'organizing', stock: { total: 2, checked: 1, proposed: 1, saved: 0, remaining: 1, noChange: 0, insufficient: 0 } }, budget: { windowKey: '2026-01-01', recorded: true, calls: 2, inputChars: 200, reportedTokens: 40, unknownUsageCalls: 0, stock: { calls: 2 }, failureGuard: { held: false, consecutiveFailures: 0, limit: 3 } }, runtime: { running: true, startedAt: '2026-01-01T01:00:00Z' } });
     finishScan({ ok: true, ran: true });
     await until(`${button}.disabled && ${button}.textContent.includes('扫描中')`);
     await check('stock progress is visible', `document.querySelector('.ca-settings-page').textContent.includes('检查 1/2')`);
@@ -115,6 +115,27 @@ app.whenReady().then(async () => {
     if (scanCalls !== 3) throw new Error('Failure did not allow retry');
     await check('retry opens no confirmation', `!(${visibleDialog})`);
     finishScan({ ok: true, ran: true });
+    await until(`!${button}.disabled`);
+    pushStats({ ok: true, sweep: { phase: 'failure_held', stock: { total: 113, checked: 0, proposed: 0, saved: 0, remaining: 113, noChange: 0, insufficient: 0, failed: 2 } },
+      budget: { windowKey: '2026-01-01', recorded: true, calls: 12, reportedTokens: 0, unknownUsageCalls: 12, stock: { calls: 12 },
+        failureGuard: { held: true, consecutiveFailures: 3, reason: 'connection', limit: 3 } }, runtime: { running: false } });
+    await until(`document.querySelector('.ca-settings-page').textContent.includes('模型连接失败')`);
+    await check('failure is not described as a spent quota', `!document.querySelector('.ca-settings-page').textContent.includes('额度用完') && !document.querySelector('.ca-settings-page [role="progressbar"]')`);
+    await js(`(async () => {
+      document.querySelector('.ca-setting-card:last-child').scrollIntoView({ block: 'center', behavior: 'instant' });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    })()`);
+    await check('failure explanation fits the viewport after scrolling', `(() => {
+      const card = document.querySelector('.ca-setting-card:last-child').getBoundingClientRect();
+      return card.top >= 0 && card.bottom <= innerHeight;
+    })()`);
+    await screenshot('scan-model-failure-narrow');
+    await js(`${button}.click()`);
+    await until(`${button}.disabled`);
+    if (scanCalls !== 4) throw new Error('Failure guard did not offer explicit retry');
+    finishScan({ ok: true, ran: true });
+    pushStats({ ok: true, sweep: { phase: 'budget_held' }, budget: { calls: 20, stock: { calls: 20 }, reportedTokens: 0, unknownUsageCalls: 20, recorded: true, windowKey: '2026-01-01' }, runtime: { running: false } });
+    await until(`document.querySelector('.ca-settings-page').textContent.includes('旧次数上限已取消')`);
     console.log('@@SCAN_NOW_PASSED@@');
   } catch (error) {
     failed = true; console.error(error.stack || error);

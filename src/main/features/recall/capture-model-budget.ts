@@ -1,4 +1,4 @@
-/** Operational limits and usage, never cognition or permission authority. */
+/** Usage accounting and a persistent model-failure circuit; no workload quota. */
 import { fileEditLock } from '../../util/locks';
 import { recallJsonRecordPath } from './paths';
 import { readRecallCaptureSettings } from './capture-settings';
@@ -7,9 +7,17 @@ import type { RecallJsonRecord } from './types';
 
 export type CaptureModelStage = 'summary' | 'value' | 'extraction' | 'grounding' | 'uncertainty' | 'automatic_support';
 export interface CaptureModelBudgetContext { jobId: string; stage: CaptureModelStage; source?: 'stock_organization' }
-export const STOCK_ORGANIZATION_CALL_LIMIT = 20;
-export const CAPTURE_NIGHT_LIMITS = Object.freeze({ calls: 200, stageCalls: 80, inputChars: 6_000_000, reportedTokens: 1_000_000 });
+export const CAPTURE_MODEL_FAILURE_LIMIT = 3;
+export type CaptureModelFailureReason = 'connection' | 'model_error' | 'empty_output';
+interface FailureGuard {
+  consecutiveFailures: number;
+  held: boolean;
+  reason?: CaptureModelFailureReason;
+  jobId?: string;
+  stage?: CaptureModelStage;
+}
 interface BudgetRecord extends RecallJsonRecord {
+  failureGuard?: FailureGuard;
   stockCalls?: number;
   calls: number; inputChars: number; reportedTokens: number; unknownUsageCalls: number;
   stages: Partial<Record<CaptureModelStage, { calls: number; inputChars: number; reportedTokens: number }>>;
@@ -22,8 +30,16 @@ export function captureBudgetWindowKey(now: Date, nightlyStart: string): string 
   return `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
 }
 function held(): never {
-  throw Object.assign(new Error('nightly capture model budget exhausted; keep checkpoint for the next night'),
-    { code: 'ABORT_ERR', reason: 'capture_budget_exhausted' });
+  throw Object.assign(new Error('capture paused after consecutive model failures; keep checkpoint for explicit retry or the next night'),
+    { code: 'ABORT_ERR', reason: 'capture_model_failure_hold' });
+}
+function emptyRecord(userId: string, id: string): BudgetRecord {
+  return { schemaVersion: 1, ownerId: userId, id, calls: 0, inputChars: 0, reportedTokens: 0,
+    unknownUsageCalls: 0, stages: {}, updatedAt: new Date().toISOString(), billingStatus: 'unavailable' };
+}
+function assertFailureGuard(guard: FailureGuard | undefined): void {
+  if (guard && (!Number.isSafeInteger(guard.consecutiveFailures) || guard.consecutiveFailures < 0
+    || guard.held !== (guard.consecutiveFailures >= CAPTURE_MODEL_FAILURE_LIMIT))) throw new Error('capture failure guard unreadable');
 }
 function assertCounters(current: BudgetRecord): void {
   if (![current.calls, current.inputChars, current.reportedTokens, current.unknownUsageCalls].every(value => Number.isSafeInteger(value) && value >= 0)
@@ -37,9 +53,20 @@ function assertCounters(current: BudgetRecord): void {
     for (const key of ['calls', 'inputChars', 'reportedTokens'] as const) totals[key] += stage[key];
   }
   if (Object.entries(totals).some(([key, count]) => current[key] !== count)) throw new Error('capture model budget inconsistent');
+  assertFailureGuard(current.failureGuard);
 }
-/** Reserve before dispatch. A crash keeps the reservation: never spend again
- * merely because a provider response or usage acknowledgment was lost. The optional dispatch callback meters provider retries and key rotation before
+
+/** Admission reads only circuit state. The dispatch boundary owns usage-ledger
+ * validation so existing stage diagnostics retain their failure handling. */
+export async function isCaptureModelFailureHeld(userId: string): Promise<boolean> {
+  const settings = await readRecallCaptureSettings(userId);
+  const id = 'night-' + captureBudgetWindowKey(new Date(), settings.nightlyStart);
+  const current = await readRecallJsonRecord(userId, 'capture-model-budgets', id) as BudgetRecord | undefined;
+  assertFailureGuard(current?.failureGuard);
+  return current?.failureGuard?.held === true;
+}
+/** Reserve before dispatch. A crash retains unknown usage rather than hiding it.
+ * The optional dispatch callback meters provider retries and key rotation before
  * each request; callers without that hook retain logical-call accounting. */
 export async function withCaptureModelBudget<T>(userId: string, context: CaptureModelBudgetContext,
   inputChars: number, run: (beforeDispatch?: () => Promise<void>) => Promise<T>, usage: (result: T) => { totalTokens?: number } | undefined = () => undefined): Promise<T> {
@@ -50,15 +77,12 @@ export async function withCaptureModelBudget<T>(userId: string, context: Capture
     const now = new Date().toISOString();
     const reserve = () => updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
       const row = raw as BudgetRecord | undefined;
-      const current = row || { schemaVersion: 1, ownerId: userId, id, calls: 0, inputChars: 0, reportedTokens: 0,
-        unknownUsageCalls: 0, stages: {}, updatedAt: now, billingStatus: 'unavailable' } as BudgetRecord;
-      // A malformed ledger is not an empty budget.
+      const current = row || emptyRecord(userId, id);
+      // Keep old usage ledgers readable, including counts beyond former quotas.
       assertCounters(current);
       const stage = current.stages[context.stage] || { calls: 0, inputChars: 0, reportedTokens: 0 };
       if (![stage.calls, stage.inputChars, stage.reportedTokens].every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error('capture stage budget unreadable');
-      if (context.source === 'stock_organization' && (current.stockCalls || 0) >= STOCK_ORGANIZATION_CALL_LIMIT) held();
-      if (current.calls >= CAPTURE_NIGHT_LIMITS.calls || stage.calls >= CAPTURE_NIGHT_LIMITS.stageCalls
-        || current.inputChars + inputChars > CAPTURE_NIGHT_LIMITS.inputChars || current.reportedTokens >= CAPTURE_NIGHT_LIMITS.reportedTokens) held();
+      if (current.failureGuard?.held) held();
       return { ...current, ...(context.source === 'stock_organization' ? { stockCalls: (current.stockCalls || 0) + 1 } : {}), calls: current.calls + 1, inputChars: current.inputChars + inputChars,
         unknownUsageCalls: current.unknownUsageCalls + 1, updatedAt: now,
         stages: { ...current.stages, [context.stage]: { ...stage, calls: stage.calls + 1, inputChars: stage.inputChars + inputChars } } };
@@ -79,12 +103,45 @@ export async function withCaptureModelBudget<T>(userId: string, context: Capture
   });
 }
 
+/** Called once after the entire configured model route, not for each transport
+ * retry or unavailable primary. A valid response is progress even if it proposes
+ * no content change. Cancellation is excluded by the routing boundary. */
+export async function recordCaptureModelOutcome(userId: string, context: CaptureModelBudgetContext, failure?: CaptureModelFailureReason): Promise<void> {
+  const settings = await readRecallCaptureSettings(userId);
+  const id = 'night-' + captureBudgetWindowKey(new Date(), settings.nightlyStart);
+  const next = await updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
+    const current = raw as BudgetRecord || emptyRecord(userId, id);
+    assertCounters(current);
+    // An in-flight success cannot reopen a circuit tripped by another task.
+    if (current.failureGuard?.held) return current;
+    const count = failure ? (current.failureGuard?.consecutiveFailures || 0) + 1 : 0;
+    return { ...current, updatedAt: new Date().toISOString(), failureGuard: {
+      consecutiveFailures: count, held: count >= CAPTURE_MODEL_FAILURE_LIMIT,
+      ...(failure ? { reason: failure, jobId: context.jobId, stage: context.stage } : {}),
+    } };
+  }) as BudgetRecord;
+  if (next.failureGuard?.held) held();
+}
+
+/** Explicit scan retry clears failure state, never usage or saved checkpoints. */
+export async function resetCaptureModelFailureGuard(userId: string): Promise<void> {
+  const settings = await readRecallCaptureSettings(userId);
+  const id = 'night-' + captureBudgetWindowKey(new Date(), settings.nightlyStart);
+  if (!(await readRecallJsonRecord(userId, 'capture-model-budgets', id))?.failureGuard) return;
+  await updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
+    const current = raw as BudgetRecord;
+    assertCounters(current);
+    return { ...current, failureGuard: { consecutiveFailures: 0, held: false }, updatedAt: new Date().toISOString() };
+  });
+}
+
 export async function readCaptureModelBudget(userId: string) {
   const settings = await readRecallCaptureSettings(userId);
   const windowKey = captureBudgetWindowKey(new Date(), settings.nightlyStart);
   const record = await readRecallJsonRecord(userId, 'capture-model-budgets', 'night-' + windowKey) as BudgetRecord | undefined;
   if (record) assertCounters(record);
-  return { windowKey, recorded: !!record, limits: CAPTURE_NIGHT_LIMITS, calls: record?.calls || 0, inputChars: record?.inputChars || 0,
+  return { windowKey, recorded: !!record, calls: record?.calls || 0, inputChars: record?.inputChars || 0,
     reportedTokens: record?.reportedTokens || 0, unknownUsageCalls: record?.unknownUsageCalls || 0,
-    billingStatus: 'unavailable', stock: { calls: record?.stockCalls || 0, limit: STOCK_ORGANIZATION_CALL_LIMIT }, stages: record?.stages || {} };
+    billingStatus: 'unavailable', stock: { calls: record?.stockCalls || 0 }, stages: record?.stages || {},
+    failureGuard: { consecutiveFailures: 0, held: false, ...record?.failureGuard, limit: CAPTURE_MODEL_FAILURE_LIMIT } };
 }

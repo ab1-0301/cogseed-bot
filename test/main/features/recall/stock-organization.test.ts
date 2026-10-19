@@ -44,16 +44,23 @@ function responses(proposal: unknown = { outcome: 'proposal', reason: '将报告
       finalDecisionPreserved: true, priorContentPreserved: true, evidence: [{ label: 'stored-version', quote: sources[0].text.slice(0, 60) }] }), meta: {} } };
   });
 }
-async function run(controller = new AbortController()) {
+async function run(controller = new AbortController(), retryFailed = false) {
   const settings = await import('../../../../src/main/features/recall/capture-settings');
   const stock = await import('../../../../src/main/features/recall/stock-organization');
-  return stock.runStockOrganization(user, await settings.readRecallCaptureSettings(user), controller.signal, async () => {});
+  return stock.runStockOrganization(user, await settings.readRecallCaptureSettings(user), controller.signal, async () => {}, async () => true, { retryFailed });
 }
 async function candidate() {
   const candidates = await import('../../../../src/main/features/recall/candidate-service');
   return (await candidates.listRecallCandidates(user))[0];
 }
 describe('stored cognition organization', () => {
+  it('retries failed jobs in the same window only on an explicit scan', async () => {
+    await seed(); model.mockRejectedValue(new Error('Synthetic connection failure'));
+    expect(await run()).toMatchObject({ failed: 1, proposed: 0 });
+    responses();
+    expect(await run()).toMatchObject({ failed: 1, proposed: 0 });
+    expect(await run(new AbortController(), true)).toMatchObject({ proposed: 1, failed: 0 });
+  });
   it('stops organization when the shared discovery switch is off', async () => {
     await seed(); responses();
     const settings = await import('../../../../src/main/features/recall/capture-settings');
@@ -271,13 +278,13 @@ it('organizes a text fact through the existing correction history without changi
     validity: { from: '2026-01-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' },
   });
 });
-it('keeps a quota-held draft for grounding on the next allowed run', async () => {
+it('keeps a failure-held draft for grounding on the next allowed run', async () => {
   await seed(); responses(); const normal = model.getMockImplementation()!;
   model.mockImplementation(async (...args) => {
-    if ((args[1] as any).budget.stage === 'grounding') throw Object.assign(new Error('Host quota'), { code: 'ABORT_ERR', reason: 'capture_budget_exhausted' });
+    if ((args[1] as any).budget.stage === 'grounding') throw Object.assign(new Error('Host model failure hold'), { code: 'ABORT_ERR', reason: 'capture_model_failure_hold' });
     return normal(...args);
   });
-  expect(await run()).toMatchObject({ phase: 'budget_held', checked: 0, remaining: 1 });
+  expect(await run()).toMatchObject({ phase: 'failure_held', checked: 0, remaining: 1 });
   responses(); expect(await run()).toMatchObject({ proposed: 1, remaining: 0 });
   expect(model.mock.calls.map(call => call[1].budget.stage)).toEqual(['extraction', 'grounding', 'grounding']);
 });

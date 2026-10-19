@@ -61,7 +61,7 @@ export interface StockOrganizationJob extends RecallJsonRecord {
   updatedAt: string;
 }
 export interface StockOrganizationProgress {
-  phase: 'inventory' | 'organizing' | 'checking' | 'complete' | 'stopped' | 'budget_held' | 'failed';
+  phase: 'inventory' | 'organizing' | 'checking' | 'complete' | 'stopped' | 'budget_held' | 'failure_held' | 'failed';
   total: number; checked: number; proposed: number; saved: number; remaining: number; noChange: number; insufficient: number; failed: number; candidateIds: string[];
   unitKey?: string;
 }
@@ -231,7 +231,8 @@ function ontologyTitle(unit: StockOrganizationUnit): string {
   return record && 'name' in record ? record.name : '本体事实整理';
 }
 export async function runStockOrganization(userId: string, settings: RecallCaptureSettingsRecord,
-  signal: AbortSignal, report: (progress: StockOrganizationProgress) => Promise<void>, canRun: () => Promise<boolean> = async () => true): Promise<StockOrganizationProgress> {
+  signal: AbortSignal, report: (progress: StockOrganizationProgress) => Promise<void>, canRun: () => Promise<boolean> = async () => true,
+  options: { retryFailed?: boolean } = {}): Promise<StockOrganizationProgress> {
   const progress: StockOrganizationProgress = { phase: 'inventory', total: 0, checked: 0, proposed: 0, saved: 0,
     remaining: 0, noChange: 0, insufficient: 0, failed: 0, candidateIds: [] };
   await report({ ...progress });
@@ -270,7 +271,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     if ((job.state === 'no_change' || job.state === 'insufficient') && job.checkedAt && Date.now() - Date.parse(job.checkedAt) < RECHECK_MS) {
       progress.checked++; progress[job.state === 'no_change' ? 'noChange' : 'insufficient']++; continue;
     }
-    if (job.state === 'failed' && job.lastWindow === window) { progress.failed++; continue; }
+    if (job.state === 'failed' && job.lastWindow === window && !options.retryFailed) { progress.failed++; continue; }
     if (job.state === 'no_change' || job.state === 'insufficient') job = { ...job, state: 'queued', draft: undefined };
     jobs.push(job);
   }
@@ -354,12 +355,15 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
       await report({ ...progress });
     } catch (error) {
       const e = error as { code?: string; reason?: string };
-      if (e.code === 'ABORT_ERR' || signal.aborted) { progress.phase = e.reason === 'capture_budget_exhausted' ? 'budget_held' : 'stopped'; break; }
+      if (e.code === 'ABORT_ERR' || signal.aborted) {
+        progress.phase = e.reason === 'capture_model_failure_hold' ? 'failure_held'
+          : e.reason === 'capture_budget_exhausted' ? 'budget_held' : 'stopped'; break;
+      }
       await persist({ state: 'failed', reason: e.code || 'organization_failed', lastWindow: window });
       progress.failed++;
     }
   }
-  if (progress.phase !== 'stopped' && progress.phase !== 'budget_held') progress.phase = progress.failed ? 'failed' : 'complete';
+  if (!['stopped', 'budget_held', 'failure_held'].includes(progress.phase)) progress.phase = progress.failed ? 'failed' : 'complete';
   delete progress.unitKey; await report({ ...progress }); return progress;
 }
 
@@ -372,7 +376,7 @@ export async function readStockOrganizationSavedCount(userId: string, progress: 
   return saved;
 }
 
-/** Existing explicit recheck action, with the same stock quota and frozen source. */
+/** Existing explicit recheck action, with the same failure circuit and frozen source. */
 export async function recheckStockOrganization(userId: string, candidate: RecallCandidateRecord): Promise<RecallCandidateRecord> {
   const { verifyStockOrganizationCandidate } = await import('./stock-organization-provenance');
   await verifyStockOrganizationCandidate(userId, candidate);

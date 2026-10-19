@@ -9,7 +9,8 @@
     const sweep = snapshot.sweep || {};
     const result = sweep.lastResult;
     if (snapshot.runtime && snapshot.runtime.running) return { state: 'running', at: snapshot.runtime.startedAt };
-    if (sweep.phase === 'stopped' || sweep.phase === 'budget_held') return { state: sweep.phase, at: result?.finishedAt };
+    if (snapshot.budget?.failureGuard?.held) return { state: 'failure_held', at: result?.finishedAt };
+    if (['stopped', 'budget_held', 'failure_held'].includes(sweep.phase)) return { state: sweep.phase, at: result?.finishedAt };
     if (!result) return { state: 'never' };
     return {
       state: sweep.phase === 'failed' || result.error || Number(result.failed) > 0 || Number(sweep.stock?.failed) > 0 ? 'failed' : 'completed',

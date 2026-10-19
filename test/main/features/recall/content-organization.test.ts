@@ -183,10 +183,10 @@ describe('organization authority and current evidence', () => {
     await e.ontology.commitOntologyCommand(uid, { commandId: 'change-definition', expectedRevision: current.revision, actions: [{ intent: 'update', recordId: 'attribute', expectedVersion: current.records.attribute.version, sourceLabel: 'Synthetic later dependency edit', patch: { description: '后续修改后的定义' } }] });
     await expect(e.org.previewContentOrganizationUndo(uid, nextCandidate.id)).rejects.toThrow('后续变化');
   });
-  it('holds a group at the budget limit and resumes grounding; concurrent confirms share the result', async () => {
+  it('holds a group after model failures and resumes grounding; concurrent confirms share the result', async () => {
     await seed('source-a', { statement: bodyA + '\n' + bodyB }); responses(split()); const normal = model.getMockImplementation()!;
-    model.mockImplementation(async (...args) => { if (args[1].budget.stage === 'grounding') throw Object.assign(new Error('Synthetic quota'), { code: 'ABORT_ERR', reason: 'capture_budget_exhausted' }); return normal(...args); });
-    expect(await run()).toMatchObject({ phase: 'budget_held', remaining: 1 }); responses(split()); expect(await run()).toMatchObject({ proposed: 1, remaining: 0 });
+    model.mockImplementation(async (...args) => { if (args[1].budget.stage === 'grounding') throw Object.assign(new Error('Synthetic model failure hold'), { code: 'ABORT_ERR', reason: 'capture_model_failure_hold' }); return normal(...args); });
+    expect(await run()).toMatchObject({ phase: 'failure_held', remaining: 1 }); responses(split()); expect(await run()).toMatchObject({ proposed: 1, remaining: 0 });
     const e = await env(), c = (await e.candidates.listRecallCandidates(uid))[0];
     const [a, b] = await Promise.all([e.org.confirmContentOrganization(uid, c.id), e.org.confirmContentOrganization(uid, c.id)]);
     expect(a.assets).toEqual(b.assets); expect(b.duplicate).toBe(true); expect((await e.assets.listAbilityAssets(uid)).filter(row => row.status === 'active')).toHaveLength(2);

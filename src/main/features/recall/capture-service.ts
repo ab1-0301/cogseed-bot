@@ -1,4 +1,4 @@
-import { captureBudgetWindowKey } from './capture-model-budget';
+import { captureBudgetWindowKey, isCaptureModelFailureHeld, resetCaptureModelFailureGuard } from './capture-model-budget';
 import { runStockOrganization, readStockOrganizationSavedCount, type StockOrganizationProgress } from './stock-organization';
 import { resolveRecallCaptureModelCandidates } from './capture-model-selection';
 import { queuedNightlyFeedback, feedbackObservation, admitNightlyFeedback, type NightlyFeedbackObservation } from './nightly-feedback';
@@ -2687,6 +2687,7 @@ async function nightlyCaptureCanStart(userId: string, allowOutsideWindow = false
   const run = sweepControls.get(userId);
   if (run?.controller.signal.aborted) return false;
   if (!run && (await readNightlySweepRecord(userId))?.heldWindow === captureBudgetWindowKey(new Date(), settings.nightlyStart)) return false;
+  if (await isCaptureModelFailureHeld(userId)) return false;
   return settings.enabled && settings.executionPolicy === 'nightly'
     && (allowOutsideWindow || isWithinNightlyWindow(new Date(), settings.nightlyStart, settings.nightlyEnd));
 }
@@ -3153,6 +3154,8 @@ export async function runNightlyCaptureSweep(
       consecutiveErrors: result.error ? Number(current?.consecutiveErrors || 0) + 1 : 0 } : {}),
   } as RecallJsonRecord));
   try {
+    if (options.manual) await resetCaptureModelFailureGuard(userId);
+    else if (await isCaptureModelFailureHeld(userId)) return { ran: false, reason: 'model_failure_held' };
     const [conversations, captures, sweep] = await Promise.all([
       chats.listConversations(userId), listAllRecallCaptures(userId), readNightlySweepRecord(userId),
     ]);
@@ -3218,10 +3221,10 @@ export async function runNightlyCaptureSweep(
     // Retry diagnostics only for this day; no automatic historical catch-up.
     for (const capture of captures.filter(item => item.reviewDay && item.executionPolicy === 'nightly')) {
       if (!await canContinue()) break;
-      if (!captureNeedsSupportRetry(capture) || capture.attempt >= NIGHTLY_AUTO_RETRY_ATTEMPT_LIMIT) continue;
+      if (!captureNeedsSupportRetry(capture) || (!options.manual && capture.attempt >= NIGHTLY_AUTO_RETRY_ATTEMPT_LIMIT)) continue;
       // Retry a persisted range on a subsequent night; never spend all attempts
       // during the same unavailable/configuration-failed window.
-      if ((capture.lastAttemptReviewDay || capture.reviewDay!) >= day.key) continue;
+      if (!options.manual && (capture.lastAttemptReviewDay || capture.reviewDay!) >= day.key) continue;
       const retried = await updateCapture(userId, capture.id, current => !captureNeedsSupportRetry(current)
         ? current : { ...current, status: 'queued', visibility: current.candidateIds.length ? 'visible' : 'internal', reviewSnapshot: undefined, stage: undefined, attempt: current.attempt + 1, lastAttemptReviewDay: day.key,
           errorCode: undefined, startedAt: undefined, finishedAt: undefined, updatedAt: startedAt });
@@ -3336,7 +3339,7 @@ export async function runNightlyCaptureSweep(
     if (await canContinue()) {
       let execution: Promise<unknown> | undefined;
       const task = scheduleBootBackground('recall:stock-organization', taskSignal => {
-        execution = runStockOrganization(userId, settings, AbortSignal.any([signal!, taskSignal!]), progress, canContinue);
+        execution = runStockOrganization(userId, settings, AbortSignal.any([signal!, taskSignal!]), progress, canContinue, { retryFailed: options.manual });
         return execution.then(() => undefined);
       }, 0, { resourceClass: 'model', preferIdle: !options.manual });
       const tracked = { cancel: () => task.cancel(), promise: task.promise.then(async () => { await execution; }) };
@@ -3345,8 +3348,9 @@ export async function runNightlyCaptureSweep(
     const tasks = [...control.tasks];
     const settled = await Promise.allSettled(tasks.map(async task => { try { await task.promise; } finally { control.tasks.delete(task); } }));
     const taskFailed = settled.some(row => row.status === 'rejected');
+    const failureHeld = await isCaptureModelFailureHeld(userId);
     await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({ ...current!,
-      phase: signal?.aborted ? 'stopped' : taskFailed ? 'failed' : (current?.stock as StockOrganizationProgress | undefined)?.phase || 'complete',
+      phase: signal?.aborted ? 'stopped' : failureHeld ? 'failure_held' : taskFailed ? 'failed' : (current?.stock as StockOrganizationProgress | undefined)?.phase || 'complete',
       remainingTasks: (current?.stock as StockOrganizationProgress | undefined)?.remaining || 0,
     }));
     const result: RecallNightlySweepResult = { pipelineVersion: 2, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters,
