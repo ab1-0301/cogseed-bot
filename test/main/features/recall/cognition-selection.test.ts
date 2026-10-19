@@ -132,7 +132,7 @@ describe('作用域白名单的三态在选择层生效', () => {
   });
 });
 
-describe('规范 10.2 矩阵在这里被真正消费', () => {
+describe('同域与跨域资产的默认使用档', () => {
   it('seed 档默认不带入', async () => {
     const { classifyInheritedAsset } = await mod();
     const a = asset({ id: 'aa-seed', maturity: 'seed' });

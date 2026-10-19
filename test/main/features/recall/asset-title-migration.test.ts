@@ -58,7 +58,7 @@ describe('legacy ability-asset title migration', () => {
     expect(await assets.migrateLegacyUserFacingTitles('user-m')).toBe(0);
   });
 
-  it('status 过滤（2026-09-28 红队补齐口径）：paused 被改写+bump，deleted/revoked 终态原样', async () => {
+  it('status 过滤：paused 被改写+bump，deleted/revoked 终态原样', async () => {
     const assets = await import('../../../../src/main/features/recall/asset-service');
     const seed = (id: string, status: string) => seedStoredAbilityAsset('user-m', {
       schemaVersion: 2, ownerId: 'user-m', id, candidateId: `cand-${id}`,

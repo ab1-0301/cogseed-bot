@@ -51,10 +51,9 @@ export interface CleanupReport extends RecallJsonRecord {
   id: string;
   trigger: 'user' | 'inspection';
   scope: { spaceId?: string; assetType?: string };
-  /** 轮次（四病整改 3.3）：'rules'＝既有规则轮（含义不变的机械整理）；
+  /** 整理类型：'rules'＝规则整理（含义不变）；
    *  'title_regen'＝标题重起轮（LLM 含义生成）。旧报告无此字段＝规则轮。
-   *  'full'＝三轮合一的完整整理（2026-09-29 拍板：日常整理/重新起标题/
-   *  改写正文合并为一个「整理」，见 runAssetFullCleanup）。 */
+   *  'full'＝规则、标题和正文的完整整理，见 runAssetFullCleanup。 */
   round?: 'rules' | 'title_regen' | 'statement_regen' | 'candidate_statement_regen' | 'full';
   /** 完整整理轮：被合并汇总的各分轮报告 id。分轮报告仍在盘上（回滚凭据、
    *  台账与版本锚点逐轮独立），列表按 supersededBy 隐藏分轮、只露合并报告。 */
@@ -71,7 +70,7 @@ export interface CleanupReport extends RecallJsonRecord {
   backupDir?: string;
   items: CleanupReportItem[];
   uncertain: CleanupUncertainItem[];
-  /** 本轮明确跳过的步骤。补标签已接线（specs/012 T025），不再因"字段未落地"跳过。 */
+  /** 本轮跳过的步骤。 */
   skippedSteps: string[];
   createdAt: string;
   finishedAt?: string;
@@ -200,9 +199,7 @@ export async function runAssetCleanup(userId: string, options: RunCleanupOptions
   if (scope.spaceId) pool = pool.filter((asset) => asset.spaceId === scope.spaceId);
   if (scope.assetType) pool = pool.filter((asset) => asset.type === scope.assetType);
 
-  // 补标签已接线（specs/012 T025，见下方步骤 ④）：不再有"待 Epic 2 / 012"的
-  // 跳过标注——机械可判定的直接写入，含义判断进 uncertain[]。字段保留给将来
-  // 真正需要"本轮明确跳过"的步骤。
+  // 标签可按规则判定时写入，需要含义判断时进入 uncertain[]。
   const skippedSteps: string[] = [];
 
   await writeRecallJsonRecord(userId, 'cleanup-reports', reportId, {

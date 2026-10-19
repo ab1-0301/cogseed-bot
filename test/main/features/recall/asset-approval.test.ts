@@ -1,10 +1,10 @@
 import { createNightlyCandidateFixture } from '../../../helpers/nightly-formation-fixture';
 /**
- * 审批提议（specs/008 US-406 / T033–T040）。
+ * 资产修改审批提议。
  *
  * 守四条：
  *   ① 实质变化**零静默发布**：`pending`/`deferred` 期间资产内容与版本分毫不动；
- *   ② 确认时**版本重检**：资产已被改过 → 保持待处理、不静默覆盖；
+ *   ② 确认时**版本重检**：资产已被改过 → 提议作废，不覆盖现有内容；
  *   ③ `defer` 进待确认清单不丢；`reject` 留档且同变更不再重复提交；
  *   ④ 卡片是提议不是锁：有待处理卡片不阻塞资产正常使用。
  *
@@ -48,7 +48,7 @@ async function seedAsset(uid: string, judgment = '发布前必须核对回滚方
   const { candidates } = await modules();
   const candidate = await createNightlyCandidateFixture(uid, {
     judgment,
-    // 标题闸门（设计 3.2）：无 summary 兜底＝正文首句，过不了闸门。
+    // 标题闸门：无 summary 兜底＝正文首句，过不了闸门。
     summary: '审批基线样本',
     suggestedType: 'rule', ...RULE_BOUNDARY, suggestedScope: 'architecture',
     sourceRefs: [{ kind: 'execution', id: 'exec-approval' }],
@@ -69,7 +69,7 @@ async function proposeStatementChange(uid: string, assetId: string, baselineVers
   });
 }
 
-describe('提议实体与状态机（T033）', () => {
+describe('提议实体与状态机', () => {
   it('建提议不改资产：pending 期间内容与版本分毫不动，也不阻塞正常使用', async () => {
     const uid = 'user-propose';
     const { assets, approval } = await modules();
@@ -126,7 +126,7 @@ describe('提议实体与状态机（T033）', () => {
   });
 });
 
-describe('三态处置（T036）', () => {
+describe('三态处置', () => {
   it('确认更新：按确认内容生效 + 台账两行（AI 提出 / 用户确认）', async () => {
     const uid = 'user-confirm';
     const { assets, approval } = await modules();
@@ -150,7 +150,7 @@ describe('三态处置（T036）', () => {
     expect(rows.find((row) => row.action === 'approval_proposed')!.actor).toBe('ai');
   });
 
-  it('确认时版本重检不一致：冲突即作废（P-r1-74）——提议置 superseded，不静默覆盖', async () => {
+  it('确认时版本重检不一致：冲突即作废——提议置 superseded，不静默覆盖', async () => {
     const uid = 'user-conflict';
     const { assets, approval } = await modules();
     const asset = await seedAsset(uid);
@@ -174,10 +174,10 @@ describe('三态处置（T036）', () => {
     expect(repropose.created).toBe(true);
   });
 
-  /** P-r1-75：decide 的 payload 此前整对象直达资产更新，治理键（actor/
+  /** decide 的 payload 此前整对象直达资产更新，治理键（actor/
    *  reason/expectedVersion/id）混入即被写路径消费。修复：键集白名单过滤，
    *  只放行内容字段；治理键由 decide 自己显式设置。 */
-  it('P-r1-75：confirm 带毒键 payload——治理键被键集过滤丢弃，只生效内容字段', async () => {
+  it('confirm 带毒键 payload——治理键被键集过滤丢弃，只生效内容字段', async () => {
     const uid = 'user-payload-keys';
     const { assets, approval } = await modules();
     const asset = await seedAsset(uid);
@@ -273,7 +273,7 @@ describe('三态处置（T036）', () => {
   });
 });
 
-describe('版本语义对齐 specs/015 US-702（T040）', () => {
+describe('审批与资产版本语义一致', () => {
   it('确认前 v1 不变；确认后形成 v2，历史引用仍读 v1、新任务读 v2', async () => {
     const uid = 'user-version-semantics';
     const { assets, approval } = await modules();
@@ -321,7 +321,7 @@ describe('版本语义对齐 specs/015 US-702（T040）', () => {
   });
 });
 
-describe('卡片载荷与下发（T034 / T038）', () => {
+describe('卡片载荷与下发', () => {
   it('载荷形状与契约一致：kind/proposalId/diff/reason/三操作', async () => {
     const uid = 'user-card';
     const { approval, card } = await modules();
@@ -341,7 +341,7 @@ describe('卡片载荷与下发（T034 / T038）', () => {
     expect(payload.actions).toEqual(['confirm', 'defer', 'reject']);
   });
 
-  it('提议带上「当前值」：卡片要能让用户对比"当前 → 拟生效"（2026-09-25 真机抓出的缺口）', async () => {
+  it('提议带上「当前值」：卡片要能让用户对比"当前 → 拟生效"', async () => {
     const uid = 'user-card-current';
     const { approval, assets } = await modules();
     const asset = await seedAsset(uid, '当前的正文内容。');
@@ -402,14 +402,13 @@ describe('卡片载荷与下发（T034 / T038）', () => {
 });
 
 /**
- * 与 008 的口径一致性（specs/015 · US-702 · T027）：本 feature 只**复用** 008
- * 的产物（写通道 / 版本语义 / 审批卡三态），所以两条线必须长得一样——
+ * 审批与候选共用写通道、版本语义和处置状态：
  *   · 版本冲突结构字段名一致（候选侧只多一个本链路的 targetVersionUsed）；
  *   · 处置三态用同一套状态词（confirmed / deferred / rejected）；
  *   · 「拒绝 = 保持原版 + 留档」两侧一致；
- *   · 008 路径的重检行为不回退，且两条线共用**同一处**锁内比对。
+ *   · 两条线共用锁内版本比对。
  */
-describe('与 008 口径一致性（specs/015 T027）', () => {
+describe('审批与候选的写入约束一致', () => {
   it('版本冲突结构字段名一致：候选侧 = 008 侧 + targetVersionUsed', async () => {
     const uid = 'user-parity-conflict';
     const { assets, approval, candidates } = await modules();
@@ -452,7 +451,7 @@ describe('与 008 口径一致性（specs/015 T027）', () => {
       expect(typeof eightConflict[key], `008 ${key}`).toBe('string');
       expect(typeof candidateConflict!.versionConflict![key], `候选 ${key}`).toBe('string');
     }
-    // 两侧冲突后各有去处：008 提议冲突即作废（P-r1-74：baseline 永不刷新，
+    // 两侧冲突后各有去处：审批提议冲突即作废（baseline 永不刷新，
     // 死路不如作废，AI 会重提），候选保持待处理（候选重检锚定最新版本，可再决定）。
     expect((await approval.readAssetChangeProposal(uid, proposal.id))!.state).toBe('superseded');
     expect((await candidates.readRecallCandidate(uid, candidate.id)).status).toBe('pending_review');
@@ -566,8 +565,8 @@ describe('与 008 口径一致性（specs/015 T027）', () => {
       ? (six as PromiseRejectedResult).reason.versionConflict
       : (eight as PromiseFulfilledResult<{ versionConflict?: unknown }>).value.versionConflict;
     expect(loserConflict).toMatchObject({ baselineVersion: '1', currentVersion: '2' });
-    // 输的那条如实收场：候选保持待处理可再决定；008 提议冲突即作废
-    // （P-r1-74：confirm 对旧 baseline 永久不可达，作废让位于 AI 的重提）。
+    // 候选保持待处理；审批提议冲突即作废
+    // （confirm 对旧 baseline 永久不可达，作废让位于 AI 的重提）。
     if (applied[0] === '008') {
       expect((await candidates.readRecallCandidate(uid, candidate.id)).status).toBe('pending_review');
     } else {

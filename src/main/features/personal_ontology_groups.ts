@@ -1,5 +1,5 @@
 /**
- * Personal Ontology Groups — 「个人本体分组」业务层（2026-09-29 重构）。
+ * Personal Ontology Groups — 「个人本体分组」业务层。
  *
  * 存储已经换成结构化 JSON 单文档（po/store.ts：`<uid>/cloud/cognition/
  * personal-ontology.json`）。本文件保留 v1 的全部导出名与返回形状——注入链
@@ -284,7 +284,7 @@ export async function appendToGroup(uid: string, groupId: string, text: string):
 
 // ── 字段值操作（全部按 id 落点、按文本兼容寻址）─────────────────────────
 
-/** 写后矛盾检查（蓝图 R32）：fire-and-forget，只报忧不报喜。 */
+/** 写后矛盾检查：fire-and-forget，只报忧不报喜。 */
 function fireConflictCheck(uid: string, groupId: string, fieldName: string, value: string, existing: Array<{ value: string; restricted: boolean }>): void {
   if (!existing.length) return;
   void import('./recall/ontology-conflicts')
@@ -417,7 +417,7 @@ export async function setFieldValueVerified(
     if (!field) return ctx.fail('field value not found');
     const targets = group.values.filter((v) => v.fieldId === field.id && v.text === val);
     if (!targets.length) return ctx.fail('field value not found');
-    // P-r1-28：资产投影值的核实档归来源资产管（与 setFieldValue/removeFieldValue 同款守卫）。
+    // 资产投影值的核实档归来源资产管（与 setFieldValue/removeFieldValue 同款守卫）。
     if (targets.some((v) => v.assetId)) return ctx.fail('asset_projection_read_only');
     const next: boolean | 'independent' | undefined = level === false ? undefined : level;
     let changed = false;
@@ -452,7 +452,7 @@ export async function cycleFieldValueRuleKind(
     if (!field) return ctx.fail('field value not found');
     const targets = group.values.filter((v) => v.fieldId === field.id && v.text === val);
     if (!targets.length) return ctx.fail('field value not found');
-    // P-r1-28：资产投影值的规则分类归来源资产管（同款守卫）。
+    // 资产投影值的规则分类归来源资产管（同款守卫）。
     if (targets.some((v) => v.assetId)) return ctx.fail('asset_projection_read_only');
     let changed = false;
     for (const v of targets) {
@@ -487,7 +487,7 @@ export async function setFieldValueSensitivity(
     if (!field) return ctx.fail('field value not found');
     const targets = group.values.filter((v) => v.fieldId === field.id && v.text === val);
     if (!targets.length) return ctx.fail('field value not found');
-    // P-r1-28：资产投影值的敏感性标记有安全语义，同样归来源资产管（同款守卫）。
+    // 资产投影值的敏感性标记有安全语义，同样归来源资产管（同款守卫）。
     // 字段级的 restricted 判定逻辑（ontology-rules / projection-knowledge）不受影响。
     if (targets.some((v) => v.assetId)) return ctx.fail('asset_projection_read_only');
     let changed = false;
@@ -681,9 +681,7 @@ export async function listGroupFields(uid: string, groupId: string): Promise<Lis
 }
 
 // ── 历史 / 回收站 / 恢复 ─────────────────────────────────────────────────
-// （P-r1-30：v1 按文本留档的兼容导出 snapshotGroupHistory 与其私有解析器
-//  parseGroupContentForSnapshot 已删——生产零调用；写前留档统一走 store 的
-//  writePoGroupSnapshot（整组状态），不再有「方言文本→组状态」的旁路。）
+// 写前留档走 store 的 writePoGroupSnapshot，保存整组状态。
 
 export function listGroupHistory(uid: string, groupId: string): GroupHistoryEntry[] {
   return listPoGroupHistory(uid, groupId);
@@ -768,11 +766,7 @@ export function readGroupAudit(uid: string, groupId: string): OntologyAuditLine[
   return readPoGroupAudit(uid, groupId);
 }
 
-// （P-r2-8，2026-10-02）v1 兼容导出 notifyGroupUpserted / notifyGroupDeleted 已删：
-// 生产零消费（2026-09-29 重构后写路径在 po/store.ts 内部经 touch/markRemoved
-// 驱动渲染副本，不再需要外部 notify），po/store 的 syncRenderForRelPath /
-// dropRenderForRelPath 作为其唯一消费链一并删除；导出面由
-// personal_ontology_groups_surface.test.ts 钉住防回流。
+// 组渲染副本由 po/store.ts 写路径内的 touch/markRemoved 更新。
 
 // 兼容：v1 的 ENTRY_SEPARATOR 再导出（模板文件流水分隔符）。
 export { ENTRY_SEPARATOR };

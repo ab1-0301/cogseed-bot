@@ -237,7 +237,7 @@ export function scanForInjection(content: string): string | null {
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
-// P-r1-43：memory 域写路径的 userId 入口校验——与同一事务另一半 cognition 的
+// memory 域写路径的 userId 入口校验——与同一事务另一半 cognition 的
 // assertUserId 同口径（safeId + 80 上限），消除「cognition 校验、memory 裸奔」
 // 的口径分裂。读路径不拦（与 cognition 读口行为一致，读侧由路径解析兜底）。
 const MEMORY_MAX_USER_ID_LENGTH = 80;
@@ -375,7 +375,7 @@ function writeStrictEntries(filePath: string, entries: MemoryEntry[], charLimit:
     : { ok: false, error: result.error || 'memory_write_failed' };
 }
 
-/** 角色模板记忆的独立活存储（2026-09-22 清单 #5·模板搬迁）：
+/** 角色模板记忆的独立活存储：
  *  cloud/memory/role-templates/<templateId>.md ——模板借住 USER/MEMORY.md 的
  *  时代结束：条目写模板自己的文件，记忆文件退役时模板数据无牵连。 */
 export function roleTemplateMemoryFile(userId: string, templateId: string): string {
@@ -916,7 +916,7 @@ export function ensureCognitionMemoryEntry(
  * Keeping the asset id in record metadata makes retries idempotent and lets a
  * later lifecycle operation detach the projection without fuzzy text matching.
  *
- * P-r1-42：画像投影桥已退役（2026-09-22 清单 #11）——生产默认走
+ * 画像投影桥已退役——生产默认走
  * personal-profile-sync 的 no-op 桩，本实现仅剩两个活消费：作为该模块
  * `writeProfileEntry` 依赖项的类型签名，以及投影桥测试注入。USER.md 的
  * 读侧（projection-knowledge / transcript 桥）仍活跃。
@@ -943,10 +943,6 @@ export function ensurePersonalProfileEntry(
     ...(result.record ? { record: result.record } : {}),
   };
 }
-
-// P-r1-42：findPersonalProfileEntry / detachPersonalProfileEntry 两个死导出
-// 已删——全仓零消费（投影退役后无人按 sourceId 查/摘 USER.md 记录；回滚走
-// git）。ensurePersonalProfileEntry 因测试与类型签名在用而保留（见上注）。
 
 export function ensureCognitionMemoryEntryLocked(
   userId: string,
@@ -1159,7 +1155,7 @@ export function formatForSystemPrompt(
   spaceId?: string,
   legacyProjectId?: string,
   activeCognitionSourceIds: ReadonlySet<string> = new Set(),
-  /** 资产库画像源（2026-09-19 清单 #7）：资产条目渲染画像；USER/MEMORY 文件里
+  /** 资产库画像源：资产条目渲染画像；USER/MEMORY 文件里
    *  尚未迁移的独立条目继续保留，关联镜像由资产状态和范围门控。 */
   assetProfileEntries: string[] = [],
   /** 资产库有 personal 记录或读取状态不明时禁止关联镜像回退，避免旧副本
@@ -1182,7 +1178,7 @@ export function formatForSystemPrompt(
     userMemoryFile(userId), activeCognitionSourceIds, profileFromAssets,
   );
   // 空间级记忆：新落点 `spaces/<sid>/MEMORY.md`；旧项目文件（`projects/<pid>/MEMORY.md`）
-  // 仅在新落点不存在时作读侧兼容回退（T4.5 空间化，项目壳废弃但旧数据仍可能只有项目文件）。
+  // 仅在新落点不存在时作读侧兼容回退（旧数据可能只有项目文件）。
   // 空文件表示用户已清空当前 Space 记忆，必须阻止旧 Project 内容复活；旧文件仍保留在原处。
   let spaceEntries: MemoryEntry[] = [];
   if (spaceId) {

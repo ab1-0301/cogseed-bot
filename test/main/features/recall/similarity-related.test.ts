@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-// 查重金字塔（2026-09-19 合并实施）：findSemanticDuplicate 在"≥0.85 重复"之外
+// 查重金字塔：findSemanticDuplicate 在"≥0.85 重复"之外
 // 必须同时报出 0.70–0.85 的最佳相关命中（related），供 L2 质量差分档与 L3
 // 归族取用。embedQuery 故意 mock 成抛错：缓存注入命中时不触发，意外走到真实
 // embedding 会直接报错暴露，测试只依赖注入的向量。

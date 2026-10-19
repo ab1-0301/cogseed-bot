@@ -108,7 +108,7 @@ export function primaryWithheldReason(reasons: WithheldReason[]): WithheldReason
 export interface CognitionSelectionContext {
   /** 目标 Agent。用来比对 scopePolicy.agentIds。 */
   agentId?: string;
-  /** 本次任务的作用域。与资产 scope 相同即同域（规范 10.2 矩阵按同域/跨域分档）。 */
+  /** 本次任务的作用域。与资产 scope 相同即同域。 */
   scope?: string;
   roleId?: string;
   projectId?: string;
@@ -130,7 +130,7 @@ export interface SelectedCognition {
   /** 原样携带，交给模型自限并展示给用户。**本模块不判定它们。** */
   applicableWhen?: string[];
   forbiddenWhen?: string[];
-  /** 规范 10.2 算出来的默认使用档，渲染侧据此决定是直接带入还是需要确认。
+  /** 默认使用档，渲染侧据此决定带入任务或请求确认。
    *  已确认跨作用域的资产在这里已经从 confirm 抬到 prompt。 */
   usePolicy: Exclude<AbilityAssetUsePolicy, 'never'>;
   /** 是否与资产同作用域。跨域一律比同域更严，渲染侧要能说明白。 */

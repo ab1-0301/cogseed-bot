@@ -240,8 +240,6 @@
           case 'activity-row': { const row = (S.activityRows || []).find(item => item.key === id); if (row) router.go(Object.assign({ name: 'activity', activityView: S.route.activityView || 'attention' }, row.route)); break; }
           case 'activity-page': router.go({ name: 'activity', activityView: S.route.activityView, activityQuery: S.route.activityQuery, activityPage: id }, { replace: true }); break;
           case 'open-candidate': router.go({ name: 'activity', candidateId: id }); break;
-          // 「记一条」：手动新建候选——列表页头/空态入口，表单卡
-          // 就地展开（candCreate 路由参数），保存走 recall.candidates.save。
           case 'open-ontology': await NS.openPersonalOntology({ moduleId: el.dataset.moduleId || '', recordId: el.dataset.recordId || '', recordVersion: el.dataset.recordVersion || '' }); break;
           case 'open-asset': router.go({ name: 'overview', assetId: id }); NS.library?.revealAsset(id); break;
           case 'open-overview': router.go({ name: 'overview' }); break;

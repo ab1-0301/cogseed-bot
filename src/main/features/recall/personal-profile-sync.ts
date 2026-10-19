@@ -13,7 +13,7 @@ import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import { ensurePersonalProfileEntry as _legacyEnsurePersonalProfileEntry } from '../memory';
 
 /**
- * 画像投影桥退役（2026-09-22 清单 #11）：背景块已从资产库渲染（profile-block），
+ * 画像投影桥退役：背景块已从资产库渲染（profile-block），
  * "把资产抄进 USER.md 供背景块读"这条投影没有消费者了——默认写入改为 no-op
  * （角色模板字段的写入不受影响）。保留 legacy 实现引用供回滚。
  */

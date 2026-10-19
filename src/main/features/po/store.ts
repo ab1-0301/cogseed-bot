@@ -66,7 +66,7 @@ function readTextSafe(filePath: string): string {
  * 全程 fs 同步 API）；v1 也没有 → 空文档。**本函数永不写盘**——迁移的持久化
  * 由写路径（editPoDoc → persistWhenMigrated）或启动钩子完成，读路径零副作用。
  *
- * 坏档三件套（P-r1-88 po 同构点，决策卡拍板）：读到坏档（非 ENOENT 读错 /
+ * 坏档保护：读到坏档（非 ENOENT 读错 /
  * JSON 解析失败）→ 先 copy `.corrupt-<ts>` 备份并登记拒写 latch，再返回空
  * 文档供展示（写侧 editPoDoc 会拒绝；恢复入口走 cognition.corrupt.*）。
  * 旧病：坏档仅 warn + 空文档，下一次成功写入把旧文档整体替换，无备份。
@@ -168,10 +168,7 @@ function renderAllGroups(uid: string, doc: PoDocument): void {
   for (const group of doc.groups) syncGroupRender(uid, group);
 }
 
-// （P-r2-8，2026-10-02）syncRenderForRelPath / dropRenderForRelPath 已删：
-// 它们是 v1 notifyGroupUpserted / notifyGroupDeleted（personal_ontology_groups.ts
-// 兼容导出）的唯一消费链，后者生产零消费随死链清理；组级渲染统一走写路径
-// 内部的 touch / markRemoved（见下方 PoEditContext），不要按 relPath 从外部重刷。
+// 组渲染由写路径内部的 touch / markRemoved 更新（见 PoEditContext）。
 
 // ── 统一写路径 ───────────────────────────────────────────────────────────
 

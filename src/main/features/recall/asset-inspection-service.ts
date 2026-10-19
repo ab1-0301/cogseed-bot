@@ -1,14 +1,12 @@
 /**
- * 后台巡检（specs/008 US-405）。
+ * 后台巡检：发现资产重复、过时与冲突，生成待处理建议。
  *
- * **只报不改**——这是本 Story 的立身之本：巡检定期扫一遍资产库，发现重复 /
+ * **只报不改**：巡检定期扫一遍资产库，发现重复 /
  * 过时 / 冲突，**只产出待办与建议（Change Candidate）**，不修改任何资产：不改
  * 状态、不改正文、不合并、不打标。用户看到的是一条条可以自己去处理的待办。
  *
- * 三条口径：
- *   ① 「重复 / 过时」的**呈现分组待 specs/010 落地**：这里只给发现类别
- *      （duplicate / outdated / conflict，取自 US-405 原文），不臆造一套分组名，
- *      也不建平行机制——呈现仍走既有 inbox 通道。
+ * 结果约束：
+ *   ① 发现类别为 duplicate / outdated / conflict，呈现走既有 inbox 通道。
  *   ② **跨轮不重复报**：发现带稳定去重键（同一条问题在两轮里是同一个 key），
  *      待办 id 由 key 派生；用户处置过（"不管它"）的 key 持久记在设置里，
  *      以后各轮不再报。
@@ -37,7 +35,7 @@ const SETTINGS_ID = 'settings';
 const RUNS_COLLECTION = 'inspection-runs';
 
 export type InspectionTrigger = 'scheduled' | 'manual';
-/** 发现类别取自 US-405 原文（重复 / 过时 / 冲突）；呈现分组待 specs/010 落地。 */
+/** 巡检发现类别：重复、过时、冲突。 */
 export type InspectionFindingCategory = 'duplicate' | 'outdated' | 'conflict';
 
 export interface InspectionFinding {
@@ -71,9 +69,7 @@ export interface InspectionSettings extends RecallJsonRecord {
   updatedAt: string;
 }
 
-// 默认关（2026-09-28 四病整改 G2 / 拍板项 #5）：巡检是低频增值能力，不该
-// 未经用户开启就后台自跑——真机 125 轮 findings 全零也说明默认开没有产出。
-// 用户在「资产设置 → 高级设置」里打开后才会写入 settings 记录（此后以记录为准）。
+// 默认关闭；用户开启后以保存的 settings 记录为准。
 const DEFAULT_SETTINGS = Object.freeze({ enabled: false });
 
 /** 巡检周期：一天两轮足够——重复/过时/冲突都不是分钟级变化的事，
@@ -116,15 +112,14 @@ export async function readInspectionSettings(userId: string): Promise<Inspection
     : []);
   return {
     ...raw,
-    // 容错方向与默认关一致（拍板项 #5）：缺 enabled 字段视为关——历史记录
-    // 若真缺过该字段，宁可不跑也不要"没说过要开却自己跑了"。
+    // 缺少 enabled 字段视为关闭，避免缺省配置触发后台巡检。
     enabled: raw.enabled === true,
     dismissedFindingKeys: keysOf(raw.dismissedFindingKeys),
     deferredFindingKeys: keysOf(raw.deferredFindingKeys),
   } as InspectionSettings;
 }
 
-/** 开关（T049）：关掉之后不再自动运行；手动触发仍可用（那是用户自己要的）。 */
+/** 开关：关掉之后不再自动运行；手动触发仍可用（那是用户自己要的）。 */
 export async function setInspectionEnabled(userId: string, enabled: boolean): Promise<InspectionSettings> {
   // 原子 patch：只改 enabled/updatedAt 两键，其余（含处置数组）从锁内最新 raw
   // 保留。先前「预读快照 + writeRecallJsonRecord 整写」会在开关切换与待办处置
@@ -330,7 +325,7 @@ export async function runAssetInspection(
 }
 
 /**
- * 定时那一轮要不要跑（T049 的开关语义）：关掉之后**不再自动运行**；
+ * 定时那一轮要不要跑：关掉之后**不再自动运行**；
  * 手动触发仍可用（那是用户自己要的，与开关无关）。
  *
  * 抽成导出函数是为了让"关掉就不再自动跑"这条能被行为测试钉住——只读代码

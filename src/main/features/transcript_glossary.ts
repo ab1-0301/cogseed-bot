@@ -1,5 +1,5 @@
 /**
- * transcript_glossary — 转写纠错词表（本体驱动的转写词汇纠错表 · P0）
+ * transcript_glossary — 转写纠错词表（本体驱动的转写词汇纠错表）
  *
  * 数据约束：
  *   - 词条是 `wrong → correct` 的**用户确认过的**纠错对；LLM/本体只能产生"候选"，

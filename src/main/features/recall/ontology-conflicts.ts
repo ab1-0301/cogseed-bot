@@ -1,10 +1,10 @@
 /**
- * ontology-conflicts — 本体分组同字段值矛盾检测（2026-09-19 本体增强）。
+ * ontology-conflicts — 本体分组同字段值矛盾检测。
  *
- * 对应蓝图 R32 conflict_policy：矛盾暴露成复核项，不静默消解——本模块
+ * 矛盾暴露成复核项，不静默消解——本模块
  * 只「查出并记账」，永不改写/删除任何字段值，删除权在用户。
  *
- * 检测两级（计划拍板 ④）：
+ * 检测分两级：
  *   1. embedding 余弦相似 ≥ 0.60（与判族 FAMILY_SEMANTIC_THRESHOLD 同值同
  *      依赖）——先「在谈同一件事」才谈得上矛盾，避免「常住北京」和「喜欢
  *      简洁」这种不相干值对浪费模型调用。
@@ -200,7 +200,7 @@ export async function checkNewValueAgainst(
 ): Promise<void> {
   try {
     if (!safeId(userId) || !safeId(groupId)) return;
-    // B5①（specs/014 T017）：受限值不送检——对含受限值的值对整对跳过，
+    // 受限值不送检——对含受限值的值对整对跳过，
     // 既不进 LLM 也不进台账（受限 = 不自动注入 LLM 的既有口径，写后检测
     // 不能成为旁路）。形态兼容旧的纯字符串数组。
     const asEntry = (v: string | { value: string; restricted?: boolean }) =>
@@ -310,7 +310,7 @@ export async function listConflicts(
   });
 }
 
-/* ═══════════ 确认动作的写入前冲突门（specs/014 US-902 / T011/T012）═══════════
+/* ═══════════ 确认动作的写入前冲突门 ═══════════
  * 与既有「写后检测」（checkNewValueAgainst → LLM judge → 台账）互补：
  * 这里是**写入时刻的只读预检**——本地 embedding 判「可能矛盾」（阈值沿用
  * CONFLICT_SEMANTIC_THRESHOLD），不发 LLM、不写盘、不触发自愈。 */
@@ -328,7 +328,7 @@ export interface PrecheckResult {
 }
 
 /**
- * T011：只读读出「两条值仍在」的矛盾对（与 listConflicts 的过滤口径一致，
+ * 只读读出「两条值仍在」的矛盾对（与 listConflicts 的过滤口径一致，
  * 但**不写回**——读取方（世界模型装配 / 注入提示）不该顺手改台账）。
  * 每端带受限标记（受限端的正文不进模型侧标记与提示，只置位）。
  */
@@ -381,7 +381,7 @@ export async function readLiveConflicts(userId: string): Promise<LiveConflictPai
 }
 
 /**
- * T012：写入时刻预检——读盘取该字段全部值（**受限值不进送检**），候选文本与
+ * 写入时刻预检——读盘取该字段全部值（**受限值不进送检**），候选文本与
  * 每条做本地 embedding 余弦；≥ CONFLICT_SEMANTIC_THRESHOLD 即「可能矛盾」。
  * 完全相等 → 跳过（既有去重路径不发门）；上限 MAX_PAIRS_PER_CHECK；
  * embedding 不可用 → 放行但 degraded:true（调用方记日志，不静默）。

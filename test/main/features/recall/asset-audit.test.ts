@@ -1,10 +1,10 @@
 import { createNightlyCandidateFixture } from '../../../helpers/nightly-formation-fixture';
 /**
- * 台账扩展（specs/008 T003/T004）：actor='ai'、before/after、reason、failureCategory。
+ * 台账字段：actor='ai'、before/after、reason、failureCategory。
  *
  * 守两条不变量：
- *   ① FR-004 —— 每次 AI 写操作有台账，四项（actor/时间/前后值/依据）齐全；
- *   ② FR-012 —— 台账只存**摘要**，正文全文不进台账文件。
+ *   ① 每次 AI 写操作记录 actor、时间、前后值摘要与依据；
+ *   ② 台账不保存正文全文。
  *
  * ② 的判据不是"看返回对象"，而是**把 JSONL 原文读出来找关键词**——摘要函数
  * 写错时返回对象仍然好看，只有盘上原文能证伪。
@@ -50,7 +50,7 @@ async function seed(uid: string) {
   const { candidates, assets } = await modules();
   const candidate = await createNightlyCandidateFixture(uid, {
     judgment: 'Prefer append-only audit trails.',
-    // 标题闸门（设计 3.2）：无 summary 兜底＝正文首句，过不了闸门。
+    // 标题闸门：无 summary 兜底＝正文首句，过不了闸门。
     summary: 'Append-only audit habit',
     suggestedType: 'rule', ...RULE_BOUNDARY, suggestedScope: 'architecture',
     sourceRefs: [{ kind: 'execution', id: 'exec-audit' }],
@@ -59,7 +59,7 @@ async function seed(uid: string) {
   return { assets, asset };
 }
 
-describe('台账扩展：actor=ai 与四项齐全（FR-004）', () => {
+describe('台账扩展：actor=ai 与四项齐全', () => {
   it('AI 的写操作留下 actor=ai + 时间 + 前后值 + 依据', async () => {
     const { assets, asset } = await seed('user-ai');
     await assets.updateAbilityAsset('user-ai', asset.id, {
@@ -123,7 +123,7 @@ describe('台账扩展：actor=ai 与四项齐全（FR-004）', () => {
   });
 });
 
-describe('台账摘要的隐私边界（FR-012）', () => {
+describe('台账摘要的隐私边界', () => {
   // 正文够长才会被截断，尾部标记用来证明"没把全文抄进台账"。
   const HEAD = '头'.repeat(80);
   const TAIL_MARK = 'TAILMARK-NEVER-IN-LEDGER';

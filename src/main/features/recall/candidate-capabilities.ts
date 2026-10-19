@@ -365,7 +365,7 @@ export function withRecallCandidateCapabilities<T extends { status: string }>(
   };
 }
 
-/* ───────────── review-queue 视图投影（2026-09-29 第 3 批·读写面收敛） ─────────────
+/* ───────────── review-queue 视图投影 ─────────────
  * 认知面板的「待我处理」不再全量拉候选池：历史 confirmed/rejected/ignored 逐年
  * 累积、页面只显示处理记录 5 条 + 已失效 8 条。视图在服务端裁剪 + 字段白名单
  * 投影；不传 view 的调用方（会话抽屉按 sourceRefs 自过滤、需要含已确认项）
@@ -426,7 +426,7 @@ export type RecallCandidateErrorCode =
   | 'recall_candidate_scope_policy_mismatch'
   /** 编辑时新加的证据引用在来源目录里查不到——不接受用户自造的 id。 */
   | 'recall_candidate_unknown_source'
-  /** 版本组防分裂（2026-09-16）：create 候选与现有资产语义高度相似，等用户
+  /** 版本组防分裂：create 候选与现有资产语义高度相似，等用户
    *  决定"保存为新条目（forceCreateSimilar 重试）还是改为更新"。 */
   | 'recall_candidate_similar_asset'
   | 'recall_capture_not_review_ready'

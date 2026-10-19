@@ -1,11 +1,11 @@
 /**
- * Review Decision Ledger — 候选审查决定的审计记录（PRD §9.1 ReviewDecision）。
+ * Review Decision Ledger — 候选审查决定的审计记录。
  *
  * 解决两个产品契约问题：
- * 1. 短确认语前指绑定（FR-REV-03）："采用/确认/是"必须绑定原建议
+ * 1. 短确认语前指绑定："采用/确认/是"必须绑定原建议
  *    （antecedent_ref）、决定类型、作用域和替代关系；无法唯一解析时
  *    不得写入（调用方必须显式传 antecedent_ref，缺省拒绝）。
- * 2. 拒绝/暂缓抑制（FR-EXT-07）：同候选被 defer/reject 后，无新 Evidence
+ * 2. 拒绝/暂缓抑制：同候选被 defer/reject 后，无新 Evidence
  *    不得重复提示——列表层通过本账本过滤（不侵入三个底层候选存储）。
  *
  * 存储：`<uid>/cloud/cogseed/review-decisions/<candidate_id>.jsonl`
@@ -136,7 +136,7 @@ export async function writeReviewDecision(
   await appendJsonlAtomic<ReviewDecision>(reviewDecisionLogPath(uid, input.targetRef), record);
   notifyCognitionWrite(uid, 'candidates', 'append', decisionId);
   log.info(`review decision actor=${input.actor || 'user'} user=${maskId(uid)} target=${maskId(input.targetRef)} type=${input.decisionType}`);
-  // 夜间筛选统计（U01/N-07）：只记决策类型计数，不落任何原文——reason 是
+  // 夜间筛选统计：只记决策类型计数，不落任何原文——reason 是
   // 用户自由文本，不能作为聚合键（统计不泄露原文）。
   void import('../recall/capture-stats').then(({ bumpRecallCaptureStats }) => (
     bumpRecallCaptureStats(uid, {
@@ -253,7 +253,7 @@ export async function listRecentReviewDecisions(
 
 /**
  * 该候选是否被"抑制"（最近决定为 defer 或 reject，且之后没有 accept 覆盖）。
- * 列表层据此过滤，避免同一 Evidence 重复提示（FR-EXT-07）。
+ * 列表层据此过滤，避免同一 Evidence 重复提示。
  */
 export async function isCandidateSuppressed(uid: string, targetRef: string): Promise<boolean> {
   const decisions = await listReviewDecisions(uid, targetRef);

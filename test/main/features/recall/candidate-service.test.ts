@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 
 // 即时直投（ingestImmediateKnowledge）的 summary 兜底＝正文首句，天然过不了
-// 标题闸门；晋升链按设计 3.2 走 LLM 起标题。单测无模型，mock 出确定性合规
+// 标题闸门；晋升链对不合规标题调用模型。单测无模型，mock 出确定性合规
 // 标题并记录调用（与 asset-title-suggestion.test.ts 的模型 mock 同一边界口径）。
 const titleSuggest = vi.hoisted(() => ({
   calls: [] as Array<{ userId: string; input: Record<string, unknown> }>,
@@ -104,8 +104,7 @@ describe('Recall candidate governance', () => {
     expect(edited.judgment).toContain('explicit decision evidence');
     expect(edited.suggestedScope).toBe('product,review');
 
-    // 「稍后处理/恢复」已整体删除（2026-10-02 子安拍板）：deferred 只剩
-    // 语义复核的系统保留态，用户侧处置只有确认/拒绝两条。
+    // deferred 用于语义复核的系统保留态；用户侧处置为确认或拒绝。
     const rejected = await candidates.rejectRecallCandidate('user-a', first.id, 'not durable');
     expect(rejected.status).toBe('rejected');
   });
@@ -555,7 +554,7 @@ describe('Recall candidate governance', () => {
     expect(await candidates.readRecallCandidate('user-a', weak.id)).toMatchObject({ status: 'failed' });
   });
 
-  it('存量用户-defer 候选被一次性迁移回待确认；语义复核保留态不动（2026-10-02）', async () => {
+  it('存量用户-defer 候选被一次性迁移回待确认；语义复核保留态不动', async () => {
     const candidates = await service();
     const userDeferred = await createNightlyCandidateFixture('user-a', {
       judgment: '用户点过稍后处理的存量候选。',
@@ -955,7 +954,7 @@ describe('Recall candidate governance', () => {
       .toHaveLength(2);
   });
 
-  it('晋升标题（设计 3.2）：summary 兜底＝正文首句（对最终正文不合规）时走 LLM 起标题，机器截断不再落库', async () => {
+  it('晋升标题：summary 兜底＝正文首句（对最终正文不合规）时走 LLM 起标题，机器截断不再落库', async () => {
     const candidates = await service();
     // 不传 summary → save 路径兜底为 makeDisplayTitle(judgment)＝正文首句
     // （含句读）——对将落盘的最终正文命中前缀重复＋标点结尾，晋升链必须改走
@@ -978,7 +977,7 @@ describe('Recall candidate governance', () => {
     expect(String(titleSuggest.calls[0].input.statement)).toBe('Legacy capture without an explicit summary.');
   });
 
-  it('晋升标题（设计 3.2）：合规 summary 沿用原值，不调起标题链', async () => {
+  it('晋升标题：合规 summary 沿用原值，不调起标题链', async () => {
     const candidates = await service();
     const saved = await createNightlyCandidateFixture('user-a', {
       judgment: 'Log the rollback plan before every release.',
@@ -992,7 +991,7 @@ describe('Recall candidate governance', () => {
     expect(titleSuggest.calls).toHaveLength(0);
   });
 
-  it('晋升标题（设计 3.2）：update 分支同样不落机器标题（summary 兜底不合规时走 LLM）', async () => {
+  it('晋升标题：update 分支同样不落机器标题（summary 兜底不合规时走 LLM）', async () => {
     const candidates = await service();
     const original = await createNightlyCandidateFixture('user-a', {
       judgment: 'Keep a release checklist before deploy.',
@@ -1623,7 +1622,7 @@ describe('Recall candidate/asset › 空间归属（spaceId）管线', () => {
     expect((await assets.readAbilityAsset(uid, asset.id)).version).toBe('1');
   });
 
-  it('「稍后处理」已删（2026-10-02）：KSTAR 更新提案不处置也不丢，稍后可确认生效 v2（T024 改写）', async () => {
+  it('「稍后处理」已删：KSTAR 更新提案不处置也不丢，稍后可确认生效 v2', async () => {
     const uid = 'user-defer-later';
     const candidates = await service();
     const assets = await import('../../../../src/main/features/recall/asset-service');

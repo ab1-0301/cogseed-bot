@@ -130,7 +130,7 @@ export interface SemanticDedupCandidate {
   structureBonus?: boolean;
 }
 
-/** 质量评分（设计 §4.9，权重未校准——命名常量便于统一调参）。 */
+/** 质量评分（权重未校准——命名常量便于统一调参）。 */
 export const QUALITY_WEIGHTS = Object.freeze({
   maturity: 0.30,
   completeness: 0.25,

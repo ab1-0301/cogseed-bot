@@ -5,21 +5,21 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 /**
- * specs/012 T026：反漂移断言（钉死「唯一处」，长出第二套就红）。
+ * 标签、排序和采用判定的单一实现边界。
  *
- * 六条源码级断言按 tasks.md T026 原文：
+ * 六条源码级断言：
  *  ① 资产 tags 的写路径只有 updateAbilityAsset 一处；
  *  ② 不存在第二处「标签字段未就位」拒绝；
  *  ③ 资产记录字段表里没有 category（它只是入参别名，归一收编一处）；
  *  ④ 排序的 sort/因子计算只出现在 asset-ranking.ts（提示词与工具两处都调它）；
  *  ⑤ 采用判定只经 listAppliedUsageReceipts（不得新写 status === 'applied' 判定）；
- *  ⑥ tool-catalog.ts 工具名字集合未变（对照 012 开工前 34b87ce8 基线全量冻结）。
+ *  ⑥ tool-catalog.ts 工具名字集合与冻结基线一致。
  *
- * 另附 T019 回执 ranking 写侧的**行为级**钉子：注入回执的因子拆解只出自
+ * 回执 ranking 写侧的行为断言：注入回执的因子拆解出自
  * 当轮目录构建的那一次 rankAssets（asset-catalog-hint 的 ranked 视图查表），
  * 写侧（bus.ts / recall-tools.ts）不重算；没有当轮视图时不带 ranking
  * （读取侧 explainable:false，如实说「没有记录」）；同回合重复写幂等；
- * 读盘原文不含资产正文（隐私边界 III1）。
+ * 读盘原文不含资产正文。
  */
 
 const root = path.resolve(__dirname, '../../../..');
@@ -43,7 +43,7 @@ function count(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
 }
 
-describe('反漂移源码级断言（T026）', () => {
+describe('反漂移源码级断言', () => {
   it('① 资产 tags 的写路径只有 updateAbilityAsset 一处（II1）', () => {
     // 标签服务（setAssetTags / batchAssetTags / 联动改写）全部转调
     // updateAbilityAsset，自己不碰资产存储。
@@ -75,7 +75,7 @@ describe('反漂移源码级断言（T026）', () => {
     for (const file of listTsFiles(mainSrc)) {
       const src = fs.readFileSync(file, 'utf8');
       expect(src).not.toContain('字段未就位');
-      // 旧拒绝分支的另一半话术（测试钉过的 US-201 提示）同样不得回潮。
+      // 旧拒绝分支的另一半话术同样不得回潮。
       expect(src).not.toContain('标签字段未就位');
     }
     // 解禁后的真实形状：tags/category 进 EDIT_ACCEPTED_FIELDS（工具面白名单），
@@ -169,7 +169,7 @@ describe('反漂移源码级断言（T026）', () => {
 
   it('⑥ tool-catalog.ts 工具名字集合按已授权的本体查询能力更新', async () => {
     const { TOOL_CATALOG } = await import('../../../../src/main/model/core-agent/tool-catalog');
-    // 2026-10-12：仅移除用户授权退休的propose_ability_asset，精确集合守卫继续冻结其余工具。
+    // 排除已退役的 propose_ability_asset，其余工具名称保持集合守卫。
     const frozen = [
       'add_custom_connector', 'archive_ability_asset', 'ask_materials', 'bash', 'briefing_get', 'briefing_schedule',
       'call_connector_tool', 'chat_read', 'chat_search', 'cognition_ontology_query', 'create_artifact', 'create_docx', 'create_pptx', 'create_xlsx',
@@ -180,10 +180,10 @@ describe('反漂移源码级断言（T026）', () => {
       'list_connector_tools', 'list_files', 'list_task_experiences', 'manage_execution_plan', 'markdown_to_pdf',
       'material_list', 'material_search', 'merge_ability_assets', 'messaging_list_targets', 'messaging_send',
       'messaging_send_file', 'metacognition', 'ocr_file', 'office_read', 'office_render', 'ontology_query',
-      // 2026-10-07：本体轴缺口对话回填（438 P2；见 cognition-kernel-tools.ts）。
+      // 外接智能体查询与消息入口。
       'p3394_peers',
       'p3394_send', 'p3394_sessions',
-      // 2026-10-02：个人字段取件/记住（对话内问答；见 cognition-kernel-tools.ts）。
+      // 对话中的个人字段查询入口。
       'personal_fields_check',
       'personal_ontology_fields', 'project_instructions', 'publish_outputs',
       'read_ability_asset', 'read_file', 'read_task_experience',
@@ -195,7 +195,7 @@ describe('反漂移源码级断言（T026）', () => {
   });
 });
 
-/* ───────────── T019 回执 ranking 写侧（行为级钉子） ───────────── */
+/* ───────────── 回执 ranking 写侧（行为级钉子） ───────────── */
 
 let tmpDir: string;
 let prevWs: string | undefined;
@@ -244,7 +244,7 @@ function injectionLines(): string[] {
   return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean);
 }
 
-describe('回执 ranking 写侧（T019 行为级钉子）', () => {
+describe('回执 ranking 写侧（行为验证）', () => {
   it('agent_read 回执带当轮拆解：与目录构建那一次 rankAssets 的解释逐字一致，不在写侧重算', async () => {
     // 注：不给资产挂 spaceId——运行时准入对空间资产有 scope 闸（与本测试
     // 无关）；scene 用「给了 turnSpaceId 但没有明确关联」保持缺席，钉住新口径。

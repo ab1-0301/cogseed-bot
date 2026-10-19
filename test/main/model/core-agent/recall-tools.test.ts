@@ -53,7 +53,7 @@ async function seedAsset(
   const candidate = await createNightlyCandidateFixture(TEST_UID, {
     judgment,
     rawStatement: true,
-    // 标题闸门（设计 3.2）：judgment 前缀兜底命中「与正文开头重复」，
+    // 标题闸门：judgment 前缀兜底命中「与正文开头重复」，
     // 改为与正文首字不同的合规样本标题。
     summary: opts.title || `检索样本${_seedSeq}`,
     suggestedType: 'rule',
@@ -426,7 +426,7 @@ describe('recall search_ability_assets tool', () => {
     expect(rows.some((row) => row.assetId === asset.id && row.channel === 'agent_read')).toBe(true);
   });
 
-  it('searches profile memory with an explicit source label (T1.3 画像进池)', async () => {
+  it('searches profile memory with an explicit source label', async () => {
     const paths = await import('../../../../src/main/paths');
     const profileFile = paths.userProfileFile(TEST_UID);
     fs.mkdirSync(path.dirname(profileFile), { recursive: true });

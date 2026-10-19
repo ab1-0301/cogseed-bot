@@ -104,7 +104,7 @@ async function rebuildLeakedStream(id: string) {
 }
 
 describe('purge×版本流三道防线', () => {
-  it('启动清扫：purged 墓碑与记录已除名（E7 足迹）的泄漏流被清，活资产的流保留', async () => {
+  it('启动清扫：purged 墓碑与记录已除名（迁移后）的泄漏流被清，活资产的流保留', async () => {
     const assets = await import('../../src/main/features/recall/asset-service');
 
     // 泄漏现场 A：purged 资产名下被重建的流（修复前在途 append 所留）。
@@ -115,7 +115,7 @@ describe('purge×版本流三道防线', () => {
     await rebuildLeakedStream(idA);
     expect(fs.existsSync(versionStreamFile(idA))).toBe(true);
 
-    // 泄漏现场 B：记录已被 E7 物理删除（记录面不存在），流却残留。
+    // 泄漏现场 B：记录已迁出并被物理删除（记录面不存在），流却残留。
     const idB = 'aa-r7sw-b';
     await mkAsset(idB);
     fs.rmSync(assetFile(idB));

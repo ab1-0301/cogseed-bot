@@ -1,9 +1,9 @@
 /**
- * AI 自主实质变化的审批提议（specs/008 US-406）。
+ * AI 提出的资产实质变化须经用户审批。
  *
- * 分级②的落地件：AI 自主提出的方法正文 / 事实判断 / 适用范围实质变化**不直接生效**，
+ * AI 提出的方法正文 / 事实判断 / 适用范围实质变化**不直接生效**，
  * 而是落成一条提议 + 对话内审批卡片，由用户三态处置：
- *   - 确认更新 → 当场生效（**重检版本**，不一致则保持待处理、不静默覆盖）
+ *   - 确认更新 → 重检版本后生效；版本不一致时作废，基于新版本重提
  *   - 稍后处理 → 保持待处理、进待确认清单，不丢失
  *   - 拒绝 → 关闭并留档，同一变更不再重复提交
  *
@@ -27,7 +27,7 @@ import { listAbilityAssetVersions, readAbilityAsset, readAbilityAssetVersionSnap
 
 const log = createLogger('recall.asset-approval');
 
-/** `superseded`（P-r1-74「冲突即作废重提」）：提议基于的 baseline 版本已被
+/** `superseded`（「冲突即作废重提」）：提议基于的 baseline 版本已被
  *  后来的改动顶掉（或资产本身已撤回/删除/清除），confirm 对这条提议**永久
  *  不可达**——与其让卡片停在「重新看一眼再决定」的死路上，不如作废关闭。
  *  作废不算「已经提过」（不进去重拦截）：AI 基于最新版本重新提议是合法的新提议。 */
@@ -38,7 +38,7 @@ const DECIDED_STATES: ReadonlySet<AssetApprovalState> = new Set(['confirmed', 'r
 /** 可处置状态（decide 三态的合法起点）。 */
 const OPEN_STATES: ReadonlySet<AssetApprovalState> = new Set(['pending', 'deferred']);
 
-/** 锁内 CAS 复核抛出（P-r2-2）：decide 开头的终态预检在锁外，并发交错时真正
+/** 锁内 CAS 复核抛出：decide 开头的终态预检在锁外，并发交错时真正
  *  拦住重复处置的是 patch 状态迁移里的这道锁内复核。 */
 class ProposalAlreadyDecidedError extends Error {
   constructor(readonly decidedState: AssetApprovalState) {
@@ -172,7 +172,7 @@ export async function readAssetChangeProposal(
  *  已确认的不算：那次已经生效，资产随后可能被改回，同一变更再提一次是合理的
  *  新提议（去重键相同但 baselineVersion 不同，是另一件事）。
  *  已作废（superseded）同样不算：版本冲突作废后，AI 基于最新版本重提同一
- *  变更正是「冲突即作废重提」要放的行（P-r1-74）。 */
+ *  变更正是「冲突即作废重提」要放的行。 */
 const DEDUPE_BLOCKING_STATES: ReadonlySet<AssetApprovalState> = new Set(['pending', 'deferred', 'rejected']);
 
 export async function findExistingAssetChangeProposal(
@@ -235,7 +235,7 @@ async function patchProposal(
   return asProposal(updated);
 }
 
-/** 状态迁移类 patch（P-r2-2 锁内 CAS）：期望状态集与写入在同一条文件锁内复核。
+/** 状态迁移类 patch（锁内 CAS）：期望状态集与写入在同一条文件锁内复核。
  *
  *  decide 开头的终态预检是锁外直读，并发 reject/confirm 交错时形同虚设——
  *  真正拦住「已处置再处置」的是这里：updater 在 fileEditLock 内先比对当前
@@ -265,7 +265,7 @@ function alreadyDecided(decidedState: AssetApprovalState): AssetApprovalDecision
 }
 
 /** 提议自己的台账行（挂在目标资产上，与写操作的台账同一处可查）。
- *  `approval_superseded`（P-r1-74）：版本冲突/资产不可达后的作废动作留痕。 */
+ *  `approval_superseded`：版本冲突/资产不可达后的作废动作留痕。 */
 async function appendApprovalAudit(
   userId: string,
   assetId: string,
@@ -322,7 +322,7 @@ export async function editAssetChangeProposal(
   const current = await readAssetChangeProposal(userId, proposalId);
   if (!current) throw new Error('asset change proposal not found');
   if (current.state !== 'pending') throw new Error('asset change proposal is not pending');
-  // 锁内复核仍 pending（P-r2-2 同则）：外层检查与写入之间提议可能已被处置。
+  // 锁内复核仍 pending：外层检查与写入之间提议可能已被处置。
   const edited = await patchProposalTransition(userId, proposalId, {
     payload,
     editedFrom: current.editedFrom || current.payload,
@@ -338,16 +338,16 @@ export async function editAssetChangeProposal(
 /**
  * 三态处置。**确认时的版本重检走 `updateAbilityAsset` 的 `expectedVersion`**——
  * 重检与写入在同一把锁内完成，不存在"检查通过之后、写入之前被改掉"的窗口。
- * 版本不一致时 `updateAbilityAsset` 抛 `version conflict`，这里按 P-r1-74
- * 「冲突即作废重提」把提议置 superseded：baseline 永不刷新，confirm 对这条
+ * 版本不一致时 `updateAbilityAsset` 抛 `version conflict`，
+ * 把提议置 superseded：baseline 不刷新，confirm 对这条
  * 提议永久不可达，留在 pending 只是死路；作废后 AI 可基于最新版本重提。
  *
- * 并发纪律（P-r2-2）：终态预检在锁外只做快速路径，真正的互斥由三道锁内
+ * 并发纪律：终态预检在锁外只做快速路径，真正的互斥由三道锁内
  * 复核保证——①写资产前的 CAS 复核（拦主窗口）、②patch 状态迁移的 CAS
  * （拦"资产已改、提议被并发处置"的交错）、③撞②时的补偿回滚（被拒绝的
  * 内容不留在资产上，回滚到提议前的值；版本号会再 bump，补偿≠抹掉历史）。
  *
- * 半提交对账（P-r2-12）：confirm 是"改资产 + 改提议"两段写，中途断在两段
+ * 半提交对账：confirm 是"改资产 + 改提议"两段写，中途断在两段
  * 之间会让提议永远卡 pending、重试必撞版本冲突死循环——对账口径是资产
  * 版本流里带 `proposal=<id>` 标记的版本行，找到即说明已生效过，补状态即可。
  */
@@ -397,11 +397,11 @@ export async function decideAssetChangeProposal(
   const payload = options.payload && Object.keys(options.payload).length ? options.payload : proposal.payload;
   const edited = payload !== proposal.payload;
 
-  // P-r1-75 键集过滤：payload 此前整对象直达资产更新（title/type/evidenceRefs
+  // 键集过滤：payload 此前整对象直达资产更新（title/type/evidenceRefs
   // 等全部可写——治理键若混入还能覆盖 actor/reason/expectedVersion）。这里
   // 只放行内容字段；治理键（actor/reason/expectedVersion/review 系）由下方
   // update 显式设置，绝不允许 payload 染指。type 经白名单放行后仍有
-  // updateAbilityAsset 的五枚举闸（P-r3-12）兜底。
+  // updateAbilityAsset 的五枚举闸兜底。
   const APPROVAL_PAYLOAD_KEYS = new Set([
     'title', 'statement', 'scope', 'scopePolicy', 'type',
     'evidenceRefs', 'ontologyRefs', 'relations', 'derivedFrom',
@@ -412,7 +412,7 @@ export async function decideAssetChangeProposal(
     if (APPROVAL_PAYLOAD_KEYS.has(key)) sanitizedPayload[key] = value;
   }
 
-  // 半提交对账（P-r2-12）：上次 confirm 若已把内容写进资产（版本流的 reason
+  // 半提交对账：上次 confirm 若已把内容写进资产（版本流的 reason
   // 带 proposal 标记）但提议状态没落盘，重试会永远撞版本冲突——补 confirmed。
   // 只认**比 baseline 更新**的版本行：同变更重提会复用同一个提议 id，上一轮
   // 确认留下的旧行版本号 ≤ 本次 baseline，那不是本次的半提交残留。
@@ -435,7 +435,7 @@ export async function decideAssetChangeProposal(
     log.warn('approval confirm reconciliation skipped', { proposalId, error: (error as Error).message });
   }
 
-  // 写资产前的锁内 CAS 复核（P-r2-2）：拦住「confirm 排队期间 reject/作废已
+  // 写资产前的锁内 CAS 复核：拦住「confirm 排队期间 reject/作废已
   // 落盘」的主窗口——拦得住就不用走补偿回滚（补偿是兜底，不是主路径）。
   try {
     await updateRecallJsonRecord(userId, 'asset-approvals', proposalId, (raw) => {
@@ -469,7 +469,7 @@ export async function decideAssetChangeProposal(
       });
     } catch (error) {
       if (!(error instanceof ProposalAlreadyDecidedError)) throw error;
-      // 补偿回滚（P-r2-2）：并发处置（reject/superseded）赢在了「资产已改、
+      // 补偿回滚：并发处置（reject/superseded）赢在了「资产已改、
       // 提议状态未写」的窗口里——被拒绝的内容不能留在资产上，按提议前的值
       // 回滚（beforeValues 记着提出时这几个字段的当前值）。
       await rollbackConfirmedApply(userId, proposal, sanitizedPayload, applied.version, error.decidedState);
@@ -489,7 +489,7 @@ export async function decideAssetChangeProposal(
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes('version conflict')) {
       let current = message.match(/current v(\d+)/)?.[1] || '';
-      // P-r3-39 兜底重读：正则绑死在 updateAbilityAsset 的英文错误措辞上，
+      // 兜底重读：正则绑死在 updateAbilityAsset 的英文错误措辞上，
       // 措辞一变就静默提取失败——渲染层拿到「v3 → v」的残缺提示。提取不到
       // 时重读资产记录拿真实版本号；资产本身也读不到（已撤回/清除）才保持
       // 空串，下游文案按残缺处理。
@@ -502,7 +502,7 @@ export async function decideAssetChangeProposal(
           });
         }
       }
-      // 冲突即作废（P-r1-74）：baseline 版本永不刷新，让用户「重新看一眼再
+      // 冲突即作废：baseline 版本永不刷新，让用户「重新看一眼再
       // 决定」是永远再冲突的死路。作废关闭这条提议；作废态不进去重拦截，
       // AI 会基于最新版本重新提议。
       try {
@@ -523,7 +523,7 @@ export async function decideAssetChangeProposal(
         message: `这条资产在你看卡片之后被改过（v${proposal.baselineVersion} → v${current}），这条提议已作废；AI 会基于最新内容重新提议。`,
       };
     }
-    // 生效对象已不可达（资产被撤回/软删除/物理清除——P-r1-74 的另一半）：
+    // 生效对象已不可达（资产被撤回/软删除/物理清除）：
     // confirm 永远无法达成，pending 只会误导；作废收口（AI 也不会再对不存在的
     // 资产重提）。严格相等匹配这四个文案，防误伤其他同缀错误。
     if (
@@ -549,7 +549,7 @@ export async function decideAssetChangeProposal(
   }
 }
 
-/** 补偿回滚（P-r2-2）：confirm 的资产写入已生效、但提议被并发处置抢先落了
+/** 补偿回滚：confirm 的资产写入已生效、但提议被并发处置抢先落了
  *  终态——把刚应用的字段按「提议前的值」写回去。取值优先级：①版本流里
  *  baseline 版本的完整快照（生效时刻冻结的，最可靠）；②提议的 beforeValues
  *  （提出时记录的当前值，老提议可能缺失）。

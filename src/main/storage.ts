@@ -218,7 +218,7 @@ export interface AtomicAppendResult<T = unknown> {
 /** Options for {@link appendJsonlAtomic}. */
 export interface AtomicAppendOptions {
   /**
-   * P-r1-87 防拼接（recall 版本流等只追加 JSONL 启用）：文件存在、非空且
+   * 防拼接（recall 版本流等只追加 JSONL 启用）：文件存在、非空且
    * 末字节不是换行（云同步冲突/崩溃截断出的撕裂半行）时，先补一个换行把
    * 撕裂行隔离成独立坏行再正常追加。不修复的话 appendFile 会把新记录直接
    * 拼进坏行——坏行吞掉下一条合法记录（撕裂前的字节全部保留，读侧逐行
@@ -294,7 +294,7 @@ export interface RemoveJsonlStreamResult {
 
 /**
  * Remove a whole JSONL stream under the same file lock as appendJsonlAtomic
- * (P-r2-3 根治的物理层)：purge 删整流必须与在途 append 互斥——裸 fs.rm 会在
+ * purge 删整流必须与在途 append 互斥——裸 fs.rm 会在
  * 行锁排队中的 append 落地前把文件删掉，让那条 append 用 appendFile 重建流
  * 文件（purged 资产的版本快照复活）。锁内删除后同步清掉行数缓存，下一次
  * append 重新计数而不是复用已删文件的 stale 计数。文件不存在视为已达成

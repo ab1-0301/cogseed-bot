@@ -1,7 +1,7 @@
 /**
  * po/model — 个人本体 v2 数据模型（结构化 JSON 单一事实源）。
  *
- * 2026-09-29 重构：告别「markdown 当数据库」。个人本体的全部状态收进一个
+ * 个人本体的全部状态存放在一个
  * JSON 文档（`<uid>/cloud/cognition/personal-ontology.json`，与本体图谱
  * ontology-graph.json 同目录、同耐久级别：参与云同步、原子写、schemaVersion）。
  *
@@ -228,7 +228,7 @@ function normalizeGroup(raw: any): PoGroup | null {
 
 /**
  * 防御性修复：任何来源（磁盘 JSON、旧版残缺、手改坏档）的输入都修成合法
- * PoDocument。绝不让一条坏记录炸掉整个个人本体（renderer-loader 事故教训）。
+ * PoDocument。绝不让一条坏记录炸掉整个个人本体。
  */
 export function normalizePoDocument(raw: any): PoDocument {
   const doc = emptyPoDocument();
