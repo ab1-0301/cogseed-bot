@@ -314,6 +314,13 @@ export async function recordAssetUsageReceipt(
 
   const streamPath = recallJsonlPath(userId, 'asset-usage-receipts', 'events');
   return fileEditLock(streamPath).runExclusive(async () => {
+    // 迟到回执复核 purged 终态：purge 级联先落墓碑、再摘除该资产的
+    // 回执行；回执晚于级联到达时墓碑必然已可见——锁内复读主记录，purged 即
+    // 拒绝，不给「已清使用痕迹」的回填复活留通道。
+    const assetNow = await readRecallJsonRecord(userId, 'ability-assets', input.assetId);
+    if (assetNow?.status === 'purged') {
+      throw new Error('ability asset has been purged; usage receipt refused');
+    }
     const existing = (await listAssetUsageReceipts(userId)).find((item) => item.id === id);
     if (existing) {
       // Only an independently persisted check may correct the model's earlier
