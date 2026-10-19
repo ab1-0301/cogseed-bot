@@ -145,6 +145,7 @@ function asRuntimeInput(
   input: StartCogSeedTaskInput & {
     runtimeSessionId?: string;
     capabilities?: string[];
+    trace_id?: string;
     toolPolicy?: import('../cogseed_runtime/kernel/types').RuntimeToolPolicy;
   },
 ): CogSeedAgentRuntimeInput {
@@ -156,6 +157,7 @@ function asRuntimeInput(
     ...(input.allowedSkillIds !== undefined ? { allowed_skill_ids: input.allowedSkillIds } : {}),
     ...(input.skillVersionPins !== undefined ? { skill_version_pins: input.skillVersionPins } : {}),
     ...(input.runtimeSessionId ? { runtime_session_id: input.runtimeSessionId } : {}),
+    ...(input.trace_id ? { trace_id: input.trace_id } : {}),
     ...(input.context ? { context: input.context } : {}),
     ...(input.attachments ? { attachments: input.attachments } : {}),
     ...(input.profileId ? { model_profile: input.profileId } : {}),
@@ -728,6 +730,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
               // and resumes. Omitting it makes normalization mint a different
               // session, which correctly fails every scoped host-tool check.
               runtimeSessionId: task.runtimeSessionId,
+              ...(task.traceId ? { trace_id: task.traceId } : {}),
               // 工具策略由主进程从持久化会话（权限模式）+ 工作区推导，随请求下发；
               // worker/模型不得自述。推导不出来时不带字段，kernel 落回 deny-all。
               toolPolicy: await resolveRuntimeToolPolicyForRun(
@@ -751,6 +754,18 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         if (terminal(current) || current.status === 'recoverable' || current.status === 'waiting_user') break;
       }
       const latest = await readCogSeedTask(userId, task.taskId);
+      // Terminal safety net: archive the transcript + corrected transcript from
+      // the session's own write records when the model never declared them.
+      // Declaration-only for minutes/actions (confirmation cannot be inferred
+      // from a file), so this never bypasses the second gate.
+      if (latest && latest.executionKind === 'cogseed-native'
+        && (latest.status === 'completed' || latest.status === 'cancelled')) {
+        void import('../meeting_kb_precipitate')
+          .then(({ sweepRuntimeCorrectionArtifacts }) => (
+            sweepRuntimeCorrectionArtifacts(userId, latest.runtimeSessionId, latest.conversationId)
+          ))
+          .catch((error) => log.warn('CogSeed correction artifact sweep failed', { error: logErrorRef(error) }));
+      }
       if (activeRuns.get(task.taskId) === controller
         && latest && !terminal(latest) && latest.status !== 'recoverable' && latest.status !== 'waiting_user') {
         const errorCode = controller.signal.aborted && controller.signal.reason === 'runtime_restart'

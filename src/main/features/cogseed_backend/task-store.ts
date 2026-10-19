@@ -230,6 +230,7 @@ function validateTask(userId: string, value: unknown, expectedTaskId?: string): 
   if (row.runtimeWorkerId !== undefined && (typeof row.runtimeWorkerId !== 'string' || !row.runtimeWorkerId.startsWith('cogseed-worker-'))) throw new Error('malformed CogSeed task');
   if (row.coordinationId !== undefined && (typeof row.coordinationId !== 'string' || !row.coordinationId.startsWith('cogseed-coord-'))) throw new Error('malformed CogSeed task');
   if (row.parentTaskId !== undefined && (typeof row.parentTaskId !== 'string' || !row.parentTaskId.startsWith('cogseed-task-'))) throw new Error('malformed CogSeed task');
+  if (row.traceId !== undefined && (typeof row.traceId !== 'string' || !row.traceId.startsWith('cogseed-task-'))) throw new Error('malformed CogSeed task trace id');
   if (row.coordinationDepth !== undefined && (!Number.isInteger(row.coordinationDepth) || Number(row.coordinationDepth) < 1)) throw new Error('malformed CogSeed task');
   if (row.kstarTaskId !== undefined && (typeof row.kstarTaskId !== 'string' || !safeId(row.kstarTaskId))) throw new Error('malformed CogSeed task');
   if (row.kstarRequirementId !== undefined && (typeof row.kstarRequirementId !== 'string' || !safeId(row.kstarRequirementId))) throw new Error('malformed CogSeed task');
@@ -996,9 +997,17 @@ export async function createCogSeedTask(userId: string, input: CreateCogSeedTask
     const abilityAssetIds = normalizeAbilityAssetIds(input.abilityAssetIds);
     const workingDir = typeof input.workingDir === 'string' ? input.workingDir.trim() : undefined;
     if (workingDir && !path.isAbsolute(workingDir)) throw new Error('CogSeed working directory must be absolute');
+    const taskId = `cogseed-task-${genId12()}`;
+    // Root of a delegation tree owns the trace; a child inherits its parent's
+    // trace so metrics and join results can be correlated across processes.
+    const parentTaskId = input.parentTaskId ? assertCogSeedTaskId(String(input.parentTaskId)) : undefined;
+    const parentTraceId = parentTaskId
+      ? ((await readCogSeedTask(userId, parentTaskId))?.traceId ?? parentTaskId)
+      : undefined;
     const taskRecord: CogSeedTaskRecord = {
       schemaVersion: COGSEED_AGENT_BACKEND_SCHEMA_VERSION,
-      taskId: `cogseed-task-${genId12()}`,
+      taskId,
+      traceId: parentTraceId ?? taskId,
       sessionId: session.sessionId,
       runtimeSessionId: session.runtimeSessionId,
       ...(initialStatus === 'created' ? { executionId: 'cogseed-exec-' + genId12() } : {}),
@@ -1046,7 +1055,7 @@ export async function createCogSeedTask(userId: string, input: CreateCogSeedTask
       ...(workingDir ? { workingDir } : {}),
       ...(input.retryOfTaskId ? { retryOfTaskId: assertCogSeedTaskId(String(input.retryOfTaskId)) } : {}),
       ...(input.coordinationId ? { coordinationId: assertCogSeedCoordinationId(String(input.coordinationId)) } : {}),
-      ...(input.parentTaskId ? { parentTaskId: assertCogSeedTaskId(String(input.parentTaskId)) } : {}),
+      ...(parentTaskId ? { parentTaskId } : {}),
       ...(input.coordinationDepth !== undefined ? { coordinationDepth: (() => { const depth = Number(input.coordinationDepth); if (!Number.isInteger(depth) || depth < 1) throw new Error('invalid CogSeed coordination depth'); return depth; })() } : {}),
       ...(input.kstarTaskId ? { kstarTaskId: safeId(String(input.kstarTaskId)) ? String(input.kstarTaskId) : (() => { throw new Error('invalid KSTAR task id'); })() } : {}),
       ...(input.kstarRequirementId ? { kstarRequirementId: safeId(String(input.kstarRequirementId)) ? String(input.kstarRequirementId) : (() => { throw new Error('invalid KSTAR requirement id'); })() } : {}),

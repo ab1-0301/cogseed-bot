@@ -31,6 +31,7 @@ export function runtimeKernelRequestFromProtocol(request: RuntimeRunRequest): Ru
     userId: request.user_id,
     requestId: request.request_id,
     runtimeSessionId: request.runtime_session_id,
+    ...(request.trace_id ? { traceId: request.trace_id } : {}),
     task: request.task,
     context: request.context,
     attachments: request.attachments,

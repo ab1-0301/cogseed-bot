@@ -39,7 +39,7 @@ import * as transcriptGlossary from './transcript_glossary';
 import * as transcriptAutoCorrect from './transcript_auto_correct';
 import * as transcriptScanCombined from './transcript_scan_combined';
 import type { GlossaryKind, RiskLevel } from './transcript_glossary';
-import { transcriptScanKey, readTranscriptScan, saveTranscriptScan, deleteTranscriptScan, persistTranscriptScan } from './transcript-scan-state';
+import { transcriptScanKey, readTranscriptScan, saveTranscriptScan, persistTranscriptScan } from './transcript-scan-state';
 import {
   buildConfirmItems,
   consumeGlossaryConfirmation,
@@ -499,7 +499,33 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
       const snapshot = readTranscriptScan(scanKey);
       if (snapshot?.blocked) return { content: 'The scan was incomplete. Scan this transcript successfully before applying corrections.',
         correction: evidenceFor('blocked') };
-      const confirmationToken = optionalString(input.confirmation_token, 'confirmation_token', 200)
+      const explicitToken = optionalString(input.confirmation_token, 'confirmation_token', 200);
+      // Idempotent replay: this exact source was already fully applied and the
+      // user has not made a new decision since. Re-running the rules here used
+      // to return a *second* draft with the previously-decided high-risk items,
+      // which the model then reported as "still pending" — a confusing loop
+      // that cost a whole extra model round. Return the receipt instead.
+      const receipt = snapshot?.appliedReceipt;
+      if (receipt
+        && !explicitToken
+        && !snapshot?.confirmationToken
+        && receipt.textSha256 === createHash('sha256').update(text).digest('hex')) {
+        const changed = receipt.entries.slice(0, MAX_LISTED).map((entry) =>
+          `- 「${entry.wrong}」→「${entry.correct}」 ×${entry.count}`);
+        const lines = [
+          'status: applied',
+          `applied: ${receipt.appliedTotal} replacement(s) across ${receipt.entries.length} entr${receipt.entries.length === 1 ? 'y' : 'ies'}; already applied for this exact source`,
+          'This correction was already applied in this Agent session. Do not scan or apply it again; continue with the next step.',
+        ];
+        if (changed.length) lines.push('', '## What changed', ...changed);
+        if (receipt.rawPath) lines.push('', `raw_path: ${receipt.rawPath}`);
+        if (receipt.correctedPath) {
+          lines.push(`corrected_path: ${receipt.correctedPath}`,
+            'The corrected transcript is saved there. Use that file; do not rewrite it with write_file.');
+        }
+        return { content: lines.join('\n'), correction: evidenceFor('applied') };
+      }
+      const confirmationToken = explicitToken
         ?? (snapshot ? snapshot.confirmationToken : findResolvedGlossaryConfirmation(userId, opts.cid, docId, text));
       if (snapshot && confirmationToken && confirmationToken !== snapshot.confirmationToken) {
         return errorResult('confirmation_stale', 'The confirmation belongs to a different scan. Apply again without the old token.');
@@ -693,6 +719,7 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
         ...(isBlank(input.rawOutputPath) && snapshot?.rawOutputPath ? { rawOutputPath: snapshot.rawOutputPath } : {}),
       };
       const written = writeApplyOutputs(outputInput, opts.files, src, state === 'applied' ? result.text : undefined);
+      const appliedTotal = result.applied.reduce((n, a) => n + a.count, 0);
       if (written.rawPath) lines.push('', `raw_path: ${written.rawPath}`);
       lines.push(...written.notes);
       if (written.correctedPath) {
@@ -702,7 +729,24 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
         lines.push('', '--- corrected transcript ---', result.text);
       }
 
-      if (result.status === 'applied') deleteTranscriptScan(scanKey);
+      if (result.status === 'applied') {
+        // Keep the scan key as an idempotency receipt for a short window
+        // instead of deleting it: a repeated apply from the same model turn
+        // must return "already applied", not a fresh draft.
+        const base = snapshot ?? { candidates: [], blocked: false, decisions: new Map<string, boolean>(), expiresAt: Date.now() + 30 * 60_000 };
+        persistTranscriptScan(scanKey, {
+          ...base,
+          appliedReceipt: {
+            at: Date.now(),
+            textSha256: createHash('sha256').update(text).digest('hex'),
+            ...(written.correctedPath ? { correctedPath: written.correctedPath } : {}),
+            ...(written.rawPath ? { rawPath: written.rawPath } : {}),
+            appliedTotal,
+            entries: result.applied.map((entry) => ({ wrong: entry.wrong, correct: entry.correct, count: entry.count })),
+          },
+          confirmationToken: undefined,
+        });
+      }
       return {
         content: lines.join('\n'),
         correction: { ...evidenceFor(state),

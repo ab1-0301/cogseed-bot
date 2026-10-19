@@ -22,6 +22,8 @@ export interface RuntimeKernelRequest {
   userId: string;
   requestId: string;
   runtimeSessionId: string;
+  /** Root task id of the delegation tree (observability only). */
+  traceId?: string;
   task: string;
   context: RuntimeContextItem[];
   attachments: RuntimeAttachment[];

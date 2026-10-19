@@ -227,4 +227,37 @@ describe('会议产物沉淀链路贯通', () => {
     expect(outcome.added.length).toBe(0);
     expect(outcome.skipped.some((s) => s.reason === 'empty')).toBe(true);
   });
+
+  it('lands a changed confirmed minutes as the next version instead of skipping the stale target', async () => {
+    const { precipitate } = await loadAll();
+    const contexts = await import('../../../src/main/features/contexts');
+    const meetingDoc = await import('../../../src/main/features/meeting_doc');
+
+    const docKey = meetingDoc.docKeyForDocId('会议/确认版本.md');
+    const dirRel = `meetings/${docKey}`;
+    const mk = contexts.createContextDir(dirRel);
+    expect(mk.ok).toBe(true);
+    const existing = contexts.writeContextFileForUser(TEST_UID, `${dirRel}/会议纪要.md`, 'OLD DRAFT');
+    expect(existing.ok).toBe(true);
+
+    const src = path.join(tmpDir, '会议纪要.md');
+    fs.writeFileSync(src, 'CONFIRMED FINAL');
+    const outcome = await precipitate.precipitateMeetingArtifact(TEST_UID, {
+      stage: 'cleaned_copy_saved',
+      uid: TEST_UID,
+      docKey,
+      artifactKind: 'minutes',
+      sourceAbsPath: src,
+      confirmed: true,
+      at: new Date().toISOString(),
+    }, 'ipc_action');
+
+    expect(outcome.added).toHaveLength(1);
+    const rel = outcome.added[0];
+    expect(rel).toContain('会议纪要_v002.md');
+    expect(fs.readFileSync(path.join(contextsRoot(), rel), 'utf8')).toBe('CONFIRMED FINAL');
+    // The pre-confirmation copy is preserved, never overwritten.
+    expect(fs.readFileSync(path.join(contextsRoot(), dirRel, '会议纪要.md'), 'utf8')).toBe('OLD DRAFT');
+  });
+
 });

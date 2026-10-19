@@ -41,6 +41,7 @@ export type PrecipitationLedgerReason =
   | 'source_missing'  // 源文件已不存在
   | 'target_unwritable'
   | 'target_unavailable'
+  | 'target_verify_failed' // 写入成功但回读字节不一致
   | 'rejected';       // 其他被拒（含越权目标）
 
 export interface PrecipitationLedgerEntry {

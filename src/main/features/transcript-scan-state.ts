@@ -19,6 +19,18 @@ export interface TranscriptScanState {
   outputPath?: string;
   rawOutputPath?: string;
   confirmationToken?: string;
+  /** Idempotency receipt: this exact source was already fully applied.
+   * A repeated apply with no new human decision returns this receipt instead
+   * of re-running the rules (which used to surface a second, smaller draft
+   * with previously-decided high-risk items and looked like a regression). */
+  appliedReceipt?: {
+    at: number;
+    textSha256: string;
+    correctedPath?: string;
+    rawPath?: string;
+    appliedTotal: number;
+    entries: Array<{ wrong: string; correct: string; count: number }>;
+  };
   expiresAt: number;
 }
 const states = new Map<string, TranscriptScanState>();

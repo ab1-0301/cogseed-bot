@@ -70,6 +70,8 @@ export interface CogSeedAgentRuntimeInput {
   skill_version_pins?: import('./protocol').RuntimeSkillVersionPin[];
   model_profile?: string;
   working_dir?: string;
+  /** Root task id of the delegation tree (observability only). */
+  trace_id?: string;
   /** Main-process-derived capability grants (Commander-only tools). */
   capabilities?: string[];
   /** Main-process-derived tool policy for this run (see

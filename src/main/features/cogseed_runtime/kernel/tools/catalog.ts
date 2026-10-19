@@ -3,7 +3,7 @@ import { MEETING_RECORD_TEMPLATE } from '../../../meeting-record-contract';
 import type { RuntimeModelToolDefinition } from '../model-adapter';
 import type { RuntimeToolPolicy } from '../types';
 
-export type RuntimeToolName = TranscriptToolName | 'stat_file' | 'read_file' | 'search_files' | 'grep_files' | 'write_file' | 'edit_file' | 'bash' | 'run_skill' | 'list_connector_tools' | 'call_connector_tool' | 'search_mate_kb' | 'read_mate_kb' | 'office_read' | 'office_create' | 'office_edit' | 'office_render' | 'browser_open' | 'browser_snapshot' | 'browser_click' | 'browser_type' | 'browser_screenshot' | 'cogseed_delegate' | 'cogseed_tasks' | 'cogseed_cancel' | 'cogseed_retry_step' | 'cogseed_skip_step' | 'cogseed_resume_workflow' | 'cogseed_workflow' | 'messaging_list_targets' | 'messaging_send' | 'p3394_send' | 'ontology_graph_read' | 'ontology_projection_apply';
+export type RuntimeToolName = TranscriptToolName | 'stat_file' | 'read_file' | 'search_files' | 'grep_files' | 'write_file' | 'edit_file' | 'bash' | 'run_skill' | 'list_connector_tools' | 'call_connector_tool' | 'search_mate_kb' | 'read_mate_kb' | 'office_read' | 'office_create' | 'office_edit' | 'office_render' | 'browser_open' | 'browser_snapshot' | 'browser_click' | 'browser_type' | 'browser_screenshot' | 'cogseed_delegate' | 'cogseed_join' | 'cogseed_tasks' | 'publish_outputs' | 'cogseed_cancel' | 'cogseed_retry_step' | 'cogseed_skip_step' | 'cogseed_resume_workflow' | 'cogseed_workflow' | 'messaging_list_targets' | 'messaging_send' | 'p3394_send' | 'ontology_graph_read' | 'ontology_projection_apply';
 
 export interface RuntimeToolCatalogEntry {
   name: RuntimeToolName;
@@ -127,8 +127,10 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
   { name: 'browser_click', summary: 'Click one numeric element reference from the latest browser snapshot.', kind: 'host', parameters: { type: 'object', properties: { ref: { type: 'integer', minimum: 1 } }, required: ['ref'], additionalProperties: false } },
   { name: 'browser_type', summary: 'Type bounded text into one numeric input reference from the latest browser snapshot.', kind: 'host', parameters: { type: 'object', properties: { ref: { type: 'integer', minimum: 1 }, text: { type: 'string' }, submit: { type: 'boolean' } }, required: ['ref', 'text'], additionalProperties: false } },
   { name: 'browser_screenshot', summary: 'Capture the current isolated browser page to a scoped writable path.', kind: 'host', parameters: { type: 'object', properties: { path: { type: 'string' } }, additionalProperties: false } },
-  { name: 'cogseed_delegate', summary: 'Delegate an explicit bounded subtask to one child CogSeed task.', kind: 'host', parameters: { type: 'object', properties: { task: { type: 'string' }, role: { type: 'string' }, context: { type: 'array' } }, required: ['task'], additionalProperties: false } },
-  { name: 'cogseed_tasks', summary: 'Read status summaries for child tasks in the current CogSeed coordination.', kind: 'host', parameters: { type: 'object', properties: { task_ids: { type: 'array', items: { type: 'string' } } }, required: ['task_ids'], additionalProperties: false } },
+  { name: 'cogseed_delegate', summary: 'Start ONE bounded child task from a self-contained brief and return its handle immediately. The child sees only that brief, never this conversation: include the goal, the exact inputs and paths, and the expected deliverable. Follow with cogseed_join to await results; never poll.', kind: 'host', parameters: { type: 'object', properties: { task: { type: 'string' }, role: { type: 'string' }, context: { type: 'array' } }, required: ['task'], additionalProperties: false } },
+  { name: 'publish_outputs', summary: 'Declare the complete set of final deliverables written in this Agent session. The host verifies every path against this session’s write records, registers the files for knowledge-base precipitation, and returns per-file added/skipped/failed/not_written status. Call it once after all files are written; a later call replaces the earlier declaration.', kind: 'host', parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, maxItems: 50, description: 'Absolute paths, or paths relative to the working directory, of every user-facing deliverable. Empty means no file deliverable.' } }, required: ['paths'], additionalProperties: false } },
+  { name: 'cogseed_join', summary: 'Wait inside the host until delegated child tasks settle (default 120s, max 600s) and return each child status, error code, final result summary and written files, plus a validated structured result (status/summary/files/open_questions) when the child followed the contract, or structuredError when it omitted or malformed it. Prefer this over repeated cogseed_tasks polling.', kind: 'host', parameters: { type: 'object', properties: { task_ids: { type: 'array', items: { type: 'string' }, description: 'Child task ids to join. Omit to join every child in this coordination.' }, timeout_ms: { type: 'integer', minimum: 1000, maximum: 600000 } }, additionalProperties: false } },
+  { name: 'cogseed_tasks', summary: 'Read a point-in-time status and latest result summary for child tasks without waiting. Use cogseed_join when you need the finished result.', kind: 'host', parameters: { type: 'object', properties: { task_ids: { type: 'array', items: { type: 'string' } } }, required: ['task_ids'], additionalProperties: false } },
   { name: 'cogseed_cancel', summary: 'Cancel one child task in the current CogSeed coordination.', kind: 'host', parameters: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'], additionalProperties: false } },
   { name: 'cogseed_retry_step', summary: 'Retry and dispatch one failed or blocked CogSeed workflow step.', kind: 'host', parameters: { type: 'object', properties: { step_id: { type: 'string' } }, required: ['step_id'], additionalProperties: false } },
   { name: 'cogseed_skip_step', summary: 'Skip one unfinished CogSeed workflow step with an auditable reason.', kind: 'host', parameters: { type: 'object', properties: { step_id: { type: 'string' }, reason: { type: 'string' } }, required: ['step_id'], additionalProperties: false } },
@@ -177,6 +179,10 @@ export const P3394_INTEROP_CAPABILITY = 'p3394.interop';
  *  “CogSeed workflow not found”，暴露出去只会让模型撞墙（真机复现）。 */
 export const COGSEED_WORKFLOW_CAPABILITY = 'cogseed.workflow';
 
+/** 委派是父任务的权力：子 Agent 拿到这组工具会形成无界 fan-out，而且它没有
+ *  结果回传通道（子任务的交付物只能经父任务 join 取回）。 */
+export const COGSEED_COORDINATION_CAPABILITY = 'cogseed.coordination';
+
 const CAPABILITY_GATED_TOOLS: ReadonlyMap<RuntimeToolName, string> = new Map([
   ['messaging_list_targets', MESSAGING_PROACTIVE_CAPABILITY],
   ['messaging_send', MESSAGING_PROACTIVE_CAPABILITY],
@@ -185,6 +191,10 @@ const CAPABILITY_GATED_TOOLS: ReadonlyMap<RuntimeToolName, string> = new Map([
   ['cogseed_retry_step', COGSEED_WORKFLOW_CAPABILITY],
   ['cogseed_skip_step', COGSEED_WORKFLOW_CAPABILITY],
   ['cogseed_resume_workflow', COGSEED_WORKFLOW_CAPABILITY],
+  ['cogseed_delegate', COGSEED_COORDINATION_CAPABILITY],
+  ['cogseed_join', COGSEED_COORDINATION_CAPABILITY],
+  ['cogseed_tasks', COGSEED_COORDINATION_CAPABILITY],
+  ['cogseed_cancel', COGSEED_COORDINATION_CAPABILITY],
 ]);
 
 /**
@@ -224,6 +234,7 @@ export function filterRuntimeToolCatalogByPolicy(
         return policy.shell !== 'none';
       case 'write_file':
       case 'edit_file':
+      case 'publish_outputs':
         return policy.fileWrite !== 'none';
       case 'run_skill':
         return policy.skillRun !== 'none';

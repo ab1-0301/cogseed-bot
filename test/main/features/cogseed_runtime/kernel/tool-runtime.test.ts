@@ -101,7 +101,7 @@ describe('CogSeed Runtime tool runtime MVP', () => {
       'read_mate_kb',
       'office_read', 'office_create', 'office_edit', 'office_render',
       'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_screenshot',
-      'cogseed_delegate', 'cogseed_tasks', 'cogseed_cancel', 'cogseed_retry_step', 'cogseed_skip_step', 'cogseed_resume_workflow', 'cogseed_workflow',
+      'cogseed_delegate', 'publish_outputs', 'cogseed_join', 'cogseed_tasks', 'cogseed_cancel', 'cogseed_retry_step', 'cogseed_skip_step', 'cogseed_resume_workflow', 'cogseed_workflow',
       'messaging_list_targets', 'messaging_send', 'p3394_send',
       'ontology_graph_read', 'ontology_projection_apply',
     ]);
@@ -147,6 +147,43 @@ describe('CogSeed Runtime tool runtime MVP', () => {
     const sent = await granted.run('messaging_send', { target: 'self', text: 'hello' });
     expect(sent.isError).toBeFalsy();
     expect(sent.content).toContain('messaging_send');
+  });
+
+  it('gates the whole delegation surface behind cogseed.coordination', async () => {
+    const root = makeRoot();
+    const hostToolClient = {
+      call: async (call: { name: string; input: Record<string, unknown> }) => ({
+        content: JSON.stringify({ name: call.name, input: call.input }),
+      }),
+    };
+    const delegatedTools = ['cogseed_delegate', 'cogseed_join', 'cogseed_tasks', 'cogseed_cancel'];
+    const denied = createRuntimeToolRunner({
+      userId: UID,
+      runtimeSessionId: SESSION,
+      allowedRoots: [root],
+      toolPolicy: DEFAULT_RUNTIME_TOOL_POLICY,
+      capabilities: ['messaging.proactive'],
+      hostToolClient: hostToolClient as never,
+    });
+    for (const name of delegatedTools) {
+      expect(denied.catalog.map((tool) => tool.name)).not.toContain(name);
+      // A model that writes the name as text still cannot reach the host.
+      const direct = await denied.run(name, {});
+      expect(direct.isError).toBe(true);
+      expect(direct.content).toContain('E_RUNTIME_UNKNOWN_TOOL');
+    }
+    const granted = createRuntimeToolRunner({
+      userId: UID,
+      runtimeSessionId: SESSION,
+      allowedRoots: [root],
+      toolPolicy: DEFAULT_RUNTIME_TOOL_POLICY,
+      capabilities: ['cogseed.coordination'],
+      hostToolClient: hostToolClient as never,
+    });
+    expect(granted.catalog.map((tool) => tool.name)).toEqual(expect.arrayContaining(delegatedTools));
+    const joined = await granted.run('cogseed_join', { timeout_ms: 1_000 });
+    expect(joined.isError).toBeFalsy();
+    expect(joined.content).toContain('cogseed_join');
   });
 
   it('stats, reads, searches, and greps files under explicit roots', async () => {

@@ -31,6 +31,9 @@ export function createCogSeedAgentKernel(deps: CogSeedAgentKernelDeps = {}): Cog
       modelAdapter: deps.modelAdapter,
       toolRunner: deps.toolRunner,
       maxToolRounds: deps.maxToolRounds,
+      ...(deps.maxParallelToolCalls !== undefined ? { maxParallelToolCalls: deps.maxParallelToolCalls } : {}),
+      ...(deps.toolTimeoutMs !== undefined ? { toolTimeoutMs: deps.toolTimeoutMs } : {}),
+      ...(deps.toolHistoryBudget !== undefined ? { toolHistoryBudget: deps.toolHistoryBudget } : {}),
     })
     : null;
   return {

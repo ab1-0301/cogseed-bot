@@ -9,7 +9,8 @@ import {
   respondActionApproval,
 } from '../../../../src/main/features/action_approval';
 
-const { resolveRuntimeCapabilities, runMessagingHostTool, shouldAutoApproveRuntimeAction, cogseedControlService } = vi.hoisted(() => ({
+const { publishRuntimeOutputs, resolveRuntimeCapabilities, runMessagingHostTool, shouldAutoApproveRuntimeAction, cogseedControlService } = vi.hoisted(() => ({
+  publishRuntimeOutputs: vi.fn(),
   resolveRuntimeCapabilities: vi.fn(),
   runMessagingHostTool: vi.fn(),
   shouldAutoApproveRuntimeAction: vi.fn(),
@@ -33,10 +34,15 @@ vi.mock('../../../../src/main/features/cogseed_backend/runtime-tool-policy', () 
 vi.mock('../../../../src/main/features/cogseed_backend/cogseed-control-service', () => ({
   cogseedControlService,
 }));
+vi.mock('../../../../src/main/features/cogseed_backend/publish-runtime-outputs', () => ({
+  runPublishRuntimeOutputs: publishRuntimeOutputs,
+}));
 
 const context: any = { request: { user_id: 'router-user', request_id: 'req-parent', runtime_session_id: 'mruntime-parent', read_only_roots: ['/tmp'], writable_roots: ['/tmp'], working_dir: '/tmp' }, signal: new AbortController().signal };
 
 beforeEach(() => {
+  publishRuntimeOutputs.mockReset();
+  publishRuntimeOutputs.mockResolvedValue({ content: '{"published":4}' });
   resolveRuntimeCapabilities.mockReset();
   runMessagingHostTool.mockReset();
   shouldAutoApproveRuntimeAction.mockReset();
@@ -52,6 +58,7 @@ afterEach(() => {
 
 describe('CogSeed host tool router', () => {
   it('routes allowlisted capabilities with request scope and caps results', async () => {
+    resolveRuntimeCapabilities.mockResolvedValue(['cogseed.coordination']);
     const office = { run: vi.fn(async () => ({ content: 'office-result' })) };
     const browser = { run: vi.fn(async () => ({ content: 'browser-result' })) };
     const coordinator = { delegate: vi.fn(async () => ({ taskId: 'cogseed-task-child', status: 'running' })), tasks: vi.fn(), cancel: vi.fn() };
@@ -192,4 +199,23 @@ describe('CogSeed host tool router', () => {
     const escaped = await router.handle({ type: 'host_tool_call', request_id: 'req-parent', runtime_session_id: 'mruntime-parent', call_id: 'host-call-o2', name: 'ontology_projection_apply', input: { record_path: '/etc/meeting.json' } }, context);
     expect(escaped).toEqual({ content: expect.stringMatching(/^\[E_PATH_OUT_OF_SCOPE\]/), isError: true });
   });
+
+  it('routes publish_outputs with the persisted request scope and writable roots', async () => {
+    const router = createCogSeedHostToolRouter({});
+    const result = await router.handle({
+      type: 'host_tool_call', request_id: 'req-parent', runtime_session_id: 'mruntime-parent',
+      call_id: 'host-publish', name: 'publish_outputs', input: { paths: ['/tmp/minutes.md'] },
+    }, context);
+
+    expect(result).toEqual({ content: '{"published":4}' });
+    expect(publishRuntimeOutputs).toHaveBeenCalledWith({
+      userId: 'router-user',
+      requestId: 'req-parent',
+      runtimeSessionId: 'mruntime-parent',
+      workingDir: '/tmp',
+      writableRoots: ['/tmp'],
+      input: { paths: ['/tmp/minutes.md'] },
+    });
+  });
+
 });

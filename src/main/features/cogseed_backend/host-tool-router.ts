@@ -147,6 +147,40 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
         return cap(await runOntologyHostTool(call.name, call.input, scope));
       }
       try {
+        // Native counterpart of the core-agent `publish_outputs` contract.
+        // The host verifies every path against this session's write records,
+        // then awaits knowledge-base precipitation so the Agent gets a
+        // per-file outcome instead of a fire-and-forget acknowledgement.
+        if (call.name === 'publish_outputs') {
+          const { runPublishRuntimeOutputs } = await import('./publish-runtime-outputs');
+          return cap(await runPublishRuntimeOutputs({
+            userId: request.user_id,
+            requestId: request.request_id,
+            runtimeSessionId: request.runtime_session_id,
+            ...(request.working_dir ? { workingDir: request.working_dir } : {}),
+            writableRoots: request.writable_roots ?? [],
+            input: call.input,
+          }));
+        }
+        // Delegation is the parent's authority. The catalog already hides it
+        // from a child, but the host re-derives the grant so a worker that
+        // fabricates a capability or calls the host directly is still denied.
+        if (call.name === 'cogseed_delegate'
+          || call.name === 'cogseed_join'
+          || call.name === 'cogseed_tasks'
+          || call.name === 'cogseed_cancel') {
+          const capabilities = await resolveRuntimeCapabilities(
+            request.user_id,
+            request.request_id,
+            request.runtime_session_id,
+          );
+          if (!capabilities.includes('cogseed.coordination')) {
+            return {
+              content: '[E_RUNTIME_HOST_TOOL_FORBIDDEN] delegation tools require a Commander coordination scope',
+              isError: true,
+            };
+          }
+        }
         if (call.name === 'cogseed_workflow'
           || call.name === 'cogseed_retry_step'
           || call.name === 'cogseed_skip_step'
@@ -174,6 +208,21 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
             ...(Array.isArray(call.input.context) ? { context: call.input.context.slice(0, 50) } : {}),
           });
           return cap({ content: JSON.stringify({ taskId: child.taskId, sessionId: child.sessionId, runtimeSessionId: child.runtimeSessionId, status: child.status }) });
+        }
+        if (call.name === 'cogseed_join') {
+          const ids = Array.isArray(call.input.task_ids)
+            ? call.input.task_ids.filter((id): id is string => typeof id === 'string').slice(0, 20)
+            : [];
+          const timeoutMs = typeof call.input.timeout_ms === 'number' && Number.isFinite(call.input.timeout_ms)
+            ? call.input.timeout_ms
+            : undefined;
+          const joined = await coordinator.join(
+            request.user_id,
+            request.request_id,
+            { ...(ids.length ? { taskIds: ids } : {}), ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
+            { signal: context.signal },
+          );
+          return cap({ content: JSON.stringify(joined) });
         }
         if (call.name === 'cogseed_tasks') {
           const ids = Array.isArray(call.input.task_ids) ? call.input.task_ids.filter((id): id is string => typeof id === 'string').slice(0, 20) : [];

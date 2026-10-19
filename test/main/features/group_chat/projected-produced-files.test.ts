@@ -33,4 +33,27 @@ describe('projectedProducedFiles', () => {
     expect(projectedProducedFiles(undefined)).toEqual([]);
     expect(projectedProducedFiles([call('read_file', { path: path.join(dir, 'x.md') })] as any)).toEqual([]);
   });
+
+  it('uses the last publish_outputs declaration and honors an explicit empty set', () => {
+    const first = path.join(dir, 'first_会议纪要_v001.md');
+    const second = path.join(dir, 'second_会议纪要_v002.md');
+    fs.writeFileSync(first, 'x');
+    fs.writeFileSync(second, 'y');
+
+    const replaced = projectedProducedFiles([
+      call('write_file', { path: first }),
+      call('publish_outputs', { paths: [first] }),
+      call('publish_outputs', { paths: [second] }),
+    ] as any);
+    expect(replaced).toEqual([second]);
+
+    // An explicit empty declaration means "no file deliverable"; it must not
+    // fall back to inferring files from write_file arguments.
+    const empty = projectedProducedFiles([
+      call('write_file', { path: first }),
+      call('publish_outputs', { paths: [] }),
+    ] as any);
+    expect(empty).toEqual([]);
+  });
+
 });

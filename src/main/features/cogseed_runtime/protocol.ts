@@ -59,6 +59,8 @@ export interface RuntimeRunRequest {
   skill_version_pins?: RuntimeSkillVersionPin[];
   model_profile?: string;
   working_dir?: string;
+  /** Root task id of the delegation tree (observability only). */
+  trace_id?: string;
   read_only_roots?: string[];
   writable_roots?: string[];
   /** Trusted capability grants derived by the main process from the persisted
@@ -90,8 +92,9 @@ export interface RuntimeHelloResponse {
   capabilities: string[];
 }
 
-/** Capability grants a Runtime run can carry. Only `messaging.proactive`
- *  exists today; it enables the Commander-only Feishu/Lark send tools. */
+/** Capability grants a Runtime run can carry. `messaging.proactive` enables
+ *  the Commander-only Feishu/Lark send tools; `cogseed.coordination` enables
+ *  the parent side of delegation (delegate / join / tasks / cancel). */
 export const RUNTIME_CAPABILITIES = Object.freeze([
   'messaging.proactive',
   'p3394.interop',
@@ -99,6 +102,9 @@ export const RUNTIME_CAPABILITIES = Object.freeze([
   // 的任务才拿得到它；否则 cogseed_workflow / retry_step / skip_step /
   // resume_workflow 这四个宿主工具既不该出现在目录里、也不该能被调用。
   'cogseed.workflow',
+  // 委派是父任务的权力，不是被委派者的：子 Agent 若也能继续委派，会形成
+  // 无界 fan-out，且它没有结果回传通道。目录过滤 + 宿主重推双重门控。
+  'cogseed.coordination',
 ] as const);
 
 export type RuntimeCapability = (typeof RUNTIME_CAPABILITIES)[number];
@@ -111,7 +117,8 @@ export const RUNTIME_HOST_TOOL_NAMES = Object.freeze([
   ...TRANSCRIPT_TOOL_DEFINITIONS.map((tool) => tool.name),
   'office_read', 'office_create', 'office_edit', 'office_render',
   'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_screenshot',
-  'cogseed_delegate', 'cogseed_tasks', 'cogseed_cancel', 'cogseed_retry_step', 'cogseed_skip_step', 'cogseed_resume_workflow', 'cogseed_workflow',
+  'cogseed_delegate', 'cogseed_join', 'cogseed_tasks', 'cogseed_cancel', 'cogseed_retry_step', 'cogseed_skip_step', 'cogseed_resume_workflow', 'cogseed_workflow',
+  'publish_outputs',
   'messaging_list_targets', 'messaging_send',
   'p3394_send',
   'ontology_graph_read', 'ontology_projection_apply',
@@ -436,6 +443,10 @@ export function normalizeRuntimeRunRequest(uid: string, raw: unknown, opts: Runt
     const normalized = normalizeFilePath(uid, workingDir, opts.allowedRoots);
     if (normalized.ok === false) return { ok: false, code: normalized.code, error: normalized.error };
   }
+  const traceId = (raw as any).trace_id;
+  if (traceId !== undefined && (typeof traceId !== 'string' || !/^cogseed-task-[A-Za-z0-9_-]{1,80}$/.test(traceId))) {
+    return fail('E_RUNTIME_INVALID_ID', 'invalid trace_id');
+  }
   const capabilities = (raw as any).capabilities;
   if (capabilities !== undefined) {
     if (!Array.isArray(capabilities) || capabilities.length > 8
@@ -456,6 +467,7 @@ export function normalizeRuntimeRunRequest(uid: string, raw: unknown, opts: Runt
     attachments: attachments.attachments,
     execution_kind: 'cogseed-native',
   };
+  if (traceId) request.trace_id = traceId;
   if (agentId) request.agent_id = agentId;
   if (modelProfile) request.model_profile = modelProfile;
   if (allowedSkillIds !== undefined) request.allowed_skill_ids = allowedSkillIds;

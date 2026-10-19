@@ -294,4 +294,21 @@ describe('接入可见性：工具必须真的进到模型视野', () => {
     expect(block).toContain('Meeting transcript correction (glossary)');
     for (const n of NAMES) expect(block, n).toContain(n);
   });
+
+  it('重复 apply 同一份原文返回幂等回执，不再重跑规则产生第二份草稿', async () => {
+    await run('transcript_glossary_upsert', { wrong: 'coxy', correct: 'Cogseed', kind: 'product' });
+    const text = '我用 coxy 做了个东西';
+    const first = await run('transcript_glossary_apply', { text, docId: 'doc_repeat' });
+    expect(first.content).toContain('status: applied');
+
+    const second = await run('transcript_glossary_apply', { text, docId: 'doc_repeat' });
+    expect(second.content).toContain('status: applied');
+    expect(second.content).toContain('already applied for this exact source');
+    expect(second.content).not.toContain('MUST confirm with the user');
+
+    // A changed source is a different key: it must still run for real.
+    const changed = await run('transcript_glossary_apply', { text: '我又用 coxy 做了个东西', docId: 'doc_repeat' });
+    expect(changed.content).not.toContain('already applied for this exact source');
+  });
+
 });

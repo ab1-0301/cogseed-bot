@@ -42,6 +42,8 @@ import {
 } from './meeting_artifact_ledger';
 import { subscribeMeetingStages } from './meeting_stage_events';
 import { subscribeProducedOutputs } from './produced_outputs_bus';
+import { readNativeRuntimeSession } from './cogseed_runtime/kernel/session-store';
+import { collectRuntimeWrittenPaths } from './cogseed_backend/runtime-written-paths';
 import type { MeetingArtifactKind, MeetingStageEvent } from './meeting_stage_events';
 
 const log = createLogger('meeting-kb-precipitate');
@@ -335,11 +337,47 @@ export async function precipitateMeetingArtifact(
       // 内容写入：走 writeContextFileForUser（文本）或临时文件 + copy（二进制安全的既有原语）。
       const write = writeIntoPersonalLibrary(uid, targetRel, body);
       if (write.ok) {
-        outcome.added.push(targetRel);
-        await recordLedger(uid, event, target, targetRel, 'added', trigger);
+        if (!verifyPersonalEntry(uid, targetRel, body)) {
+          outcome.failed.push({ rel: targetRel, error: 'target_verify_failed' });
+          await recordLedger(uid, event, target, targetRel, 'failed', trigger, 'target_verify_failed');
+        } else {
+          outcome.added.push(targetRel);
+          await recordLedger(uid, event, target, targetRel, 'added', trigger);
+        }
       } else if ((write as { reason?: string }).reason === 'exists') {
-        outcome.skipped.push({ rel: targetRel, reason: 'exists' });
-        await recordLedger(uid, event, target, targetRel, 'skipped', trigger, 'exists');
+        // A confirmed revision often keeps the same filename. Skipping the
+        // whole write left the knowledge base on the pre-confirmation copy
+        // (observed: 15:00 draft stayed while the 15:10 confirmed version was
+        // rejected as `exists`). Compare bytes: identical → genuine idempotent
+        // skip; different → land it as the next free version, never overwrite.
+        const existingBytes = readPersonalEntryBytes(uid, targetRel);
+        if (existingBytes && existingBytes.equals(body)) {
+          outcome.skipped.push({ rel: targetRel, reason: 'exists' });
+          await recordLedger(uid, event, target, targetRel, 'skipped', trigger, 'exists');
+        } else {
+          const versionRel = nextFreeVersionRel(uid, targetRel);
+          if (!versionRel) {
+            outcome.failed.push({ rel: targetRel, error: 'no free version slot' });
+            await recordLedger(uid, event, target, targetRel, 'failed', trigger, 'target_unwritable');
+          } else {
+            const versionWrite = writeIntoPersonalLibrary(uid, versionRel, body);
+            if (versionWrite.ok) {
+              if (!verifyPersonalEntry(uid, versionRel, body)) {
+                outcome.failed.push({ rel: versionRel, error: 'target_verify_failed' });
+                await recordLedger(uid, event, target, versionRel, 'failed', trigger, 'target_verify_failed');
+              } else {
+                outcome.added.push(versionRel);
+                await recordLedger(uid, event, target, versionRel, 'added', trigger);
+              }
+            } else if ('reason' in versionWrite && versionWrite.reason === 'exists') {
+              outcome.skipped.push({ rel: versionRel, reason: 'exists' });
+              await recordLedger(uid, event, target, versionRel, 'skipped', trigger, 'exists');
+            } else {
+              outcome.failed.push({ rel: targetRel, error: 'error' in versionWrite ? versionWrite.error : 'unknown' });
+              await recordLedger(uid, event, target, targetRel, 'failed', trigger, 'target_unwritable');
+            }
+          }
+        }
       } else {
         outcome.failed.push({ rel: targetRel, error: (write as { error?: string }).error || 'unknown' });
         await recordLedger(uid, event, target, targetRel, 'failed', trigger, 'target_unwritable');
@@ -398,6 +436,45 @@ function classifyWriteError(errText: string): WriteResult {
  *     天然不覆盖，已存在时返回 `target_exists`）。
  * 两者都复用既有统一入口，不自造写入路径（宪章 §II）。
  */
+/** Read an existing personal-library entry as bytes, or null when absent. */
+function readPersonalEntryBytes(uid: string, rel: string): Buffer | null {
+  try {
+    const abs = path.join(contexts.libraryRootAbsForUser(uid), ...rel.split('/'));
+    return fs.readFileSync(abs);
+  } catch {
+    return null;
+  }
+}
+
+/** Post-write read-back: a successful primitive is not proof the bytes landed. */
+function verifyPersonalEntry(uid: string, rel: string, body: Buffer): boolean {
+  const written = readPersonalEntryBytes(uid, rel);
+  return Boolean(written && written.equals(body));
+}
+
+/** `纪要.md` → `纪要_v002.md`; `纪要_v001.md` → `纪要_v002.md`. */
+function versionedRel(rel: string, version: number): string {
+  const ext = path.extname(rel);
+  const stem = rel.slice(0, rel.length - ext.length);
+  const match = stem.match(/^(.*)_v(\d{1,3})$/);
+  const base = match ? match[1] : stem;
+  return `${base}_v${String(version).padStart(3, '0')}${ext}`;
+}
+
+/** First free version slot after the existing target (bounded, never overwrites). */
+function nextFreeVersionRel(uid: string, rel: string): string | null {
+  const ext = path.extname(rel);
+  const stem = rel.slice(0, rel.length - ext.length);
+  const match = stem.match(/^(.*)_v(\d{1,3})$/);
+  const first = match ? Number(match[2]) + 1 : 2;
+  for (let version = Math.max(2, first); version <= Math.max(2, first) + 20; version += 1) {
+    const candidate = versionedRel(rel, version);
+    const abs = path.join(contexts.libraryRootAbsForUser(uid), ...candidate.split('/'));
+    if (!fs.existsSync(abs)) return candidate;
+  }
+  return null;
+}
+
 function writeIntoPersonalLibrary(uid: string, targetRel: string, body: Buffer): WriteResult {
   const ext = path.extname(targetRel).toLowerCase();
 
@@ -814,17 +891,20 @@ export function looksLikeMeetingArtifactName(name: string): boolean {
 }
 
 /** 产物类别关键词 → 会议产物类别。命中尾部才认，避免把"会议纪要模板"之类误判。 */
-const KIND_BY_TAIL: Readonly<Record<string, MeetingArtifactKind>> = Object.freeze({
-  会议纪要: 'minutes',
-  纪要: 'minutes',
-  转写: 'transcript',
-  '转写-纠错': 'corrected_transcript',
-  // 现行口径：智能会议Agent 的产物类型段用「任务清单」。
-  任务清单: 'actions',
-  // 历史兼容：早期版本用「待办」，既有库里的条目仍要认得出，不要删。
-  待办: 'actions',
-  action: 'actions',
-});
+/**
+ * Type suffixes, longest/most-specific first. Legacy runs used `转写_纠错稿`
+ * and `原始转写`; treating those as unknown defaulted them to `minutes`, which
+ * created a second archive directory (`...-转写-纠错稿/会议纪要.md`) and put the
+ * corrected transcript under a minutes filename. Recognize the aliases and
+ * strip the whole suffix so the meeting key stays identical to the other three
+ * artifacts.
+ */
+const KIND_PATTERNS: ReadonlyArray<{ pattern: RegExp; kind: MeetingArtifactKind }> = Object.freeze([
+  { pattern: /(?:^|_)(?:转写[-_]?纠错稿?|纠错稿?)$/u, kind: 'corrected_transcript' },
+  { pattern: /(?:^|_)(?:原始转写|转写)$/u, kind: 'transcript' },
+  { pattern: /(?:^|_)(?:会议纪要|纪要)$/u, kind: 'minutes' },
+  { pattern: /(?:^|_)(?:任务清单|待办)$/u, kind: 'actions' },
+]);
 
 export interface DerivedArtifactIdentity {
   /** 会议归集标识：同一场会的各版本归一到同一个值。 */
@@ -853,20 +933,25 @@ export interface DerivedArtifactIdentity {
 export function deriveArtifactIdentity(absPath: string): DerivedArtifactIdentity {
   const basename = path.basename(absPath);
   const stem = basename.replace(/\.[^.]+$/, '');
-  const rawParts = stem.split('_').filter(Boolean);
 
-  // 版本段（v1 / v01 / v001）
-  const versionParts = rawParts.filter((p) => /^v\d{1,3}$/i.test(p));
-  const version = versionParts.length ? versionParts[versionParts.length - 1] : '';
-  const rest = rawParts.filter((p) => !/^v\d{1,3}$/i.test(p));
+  // 版本段只认文件名末尾（v1 / v01 / v001）；中段出现 v1 不当作版本。
+  const versionMatch = /_v(\d{1,3})$/i.exec(stem);
+  const version = versionMatch ? `v${versionMatch[1]}` : '';
+  const core = versionMatch ? stem.slice(0, versionMatch.index) : stem;
 
-  // 类别：只认**尾部**关键词（避免"会议纪要模板"这类中段误判）
-  const tail = rest.length > 1 ? rest[rest.length - 1] : '';
-  const kind = KIND_BY_TAIL[tail] ?? KIND_BY_TAIL[tail.toLowerCase()] ?? 'minutes';
-  const named = KIND_BY_TAIL[tail] ? rest.slice(0, -1) : rest;
+  // 类别只认**尾部**关键词，并剥掉整个后缀（含 `转写_纠错稿` 这类两段式）。
+  let kind: MeetingArtifactKind = 'minutes';
+  let named = core;
+  for (const { pattern, kind: candidate } of KIND_PATTERNS) {
+    if (!pattern.test(core)) continue;
+    kind = candidate;
+    named = core.replace(pattern, '');
+    break;
+  }
 
-  const meetingKey = (named.join('-') || stem || 'meeting')
-    .replace(/[^\p{L}\p{N}._-]/gu, '-')
+  const meetingKey = (named || stem || 'meeting')
+    .replace(/_/g, '-')
+    .replace(/[^\p{L}\p{N}.-]/gu, '-')
     .replace(/-{2,}/g, '-')
     .replace(/^[._-]+/, '')
     .slice(0, 80) || 'meeting';
@@ -874,18 +959,171 @@ export function deriveArtifactIdentity(absPath: string): DerivedArtifactIdentity
   return { meetingKey, kind, version };
 }
 
+/** One published path → the stage event the precipitation engine expects. */
+export function publishedPathToStageEvent(
+  uid: string,
+  conversationId: string | undefined,
+  absPath: string,
+): MeetingStageEvent | null {
+  if (!isIndexableName(path.basename(absPath))) return null;
+  const { meetingKey, kind, version } = deriveArtifactIdentity(absPath);
+  return {
+    stage: 'cleaned_copy_saved',
+    uid,
+    docKey: meetingKey,
+    docId: absPath,
+    ...(conversationId ? { conversationId } : {}),
+    artifactKind: kind,
+    sourceAbsPath: absPath,
+    // publish_outputs validates "written by this Agent session", so the file
+    // exists and is complete by the time it is declared.
+    confirmed: false,
+    ...(version ? { version } : {}),
+    at: new Date().toISOString(),
+  };
+}
+
+export interface PublishedPrecipitationResult {
+  absPath: string;
+  basename: string;
+  artifactKind: MeetingArtifactKind;
+  meetingKey: string;
+  /** True when the extension is outside the KB index whitelist. */
+  notIndexable?: boolean;
+  target?: ArchiveTarget;
+  added: string[];
+  skipped: Array<{ rel: string; reason: SkipReason }>;
+  failed: Array<{ rel: string; error: string }>;
+}
+
 /**
- * 启动产物登记 → 知识库沉淀。
+ * Precipitate an explicit set of published outputs and return a per-file
+ * outcome. This is the single implementation shared by:
+ *   - the observer path (`publish_outputs` from the core-agent runtime), which
+ *     fires and forgets; and
+ *   - the native Runtime host tool, which awaits it so the Agent can report
+ *     exactly what reached the knowledge base (added / skipped / failed).
+ *
+ * Never throws: a failure is a per-file result, not a broken meeting flow.
+ */
+export async function precipitatePublishedOutputs(
+  uid: string,
+  conversationId: string | undefined,
+  absPaths: readonly string[],
+): Promise<PublishedPrecipitationResult[]> {
+  const results: PublishedPrecipitationResult[] = [];
+  for (const absPath of absPaths) {
+    const basename = path.basename(absPath);
+    const { meetingKey, kind } = deriveArtifactIdentity(absPath);
+    const event = publishedPathToStageEvent(uid, conversationId, absPath);
+    if (!event) {
+      results.push({ absPath, basename, artifactKind: kind, meetingKey, notIndexable: true, added: [], skipped: [], failed: [] });
+      continue;
+    }
+    try {
+      const outcome = await precipitateMeetingArtifact(uid, event, 'ipc_action');
+      results.push({
+        absPath,
+        basename,
+        artifactKind: kind,
+        meetingKey,
+        target: outcome.target,
+        added: outcome.added,
+        skipped: outcome.skipped,
+        failed: outcome.failed,
+      });
+      // 有失败就登记，等任务终态兜底再试一次。
+      if (outcome.failed.length) rememberPrecipitationFailure(uid, event);
+    } catch (err) {
+      // precipitate 自身保证不抛；这里是双保险。
+      results.push({
+        absPath,
+        basename,
+        artifactKind: kind,
+        meetingKey,
+        added: [],
+        skipped: [],
+        failed: [{ rel: basename, error: (err as Error)?.message || 'unknown' }],
+      });
+    }
+  }
+  return results;
+}
+
+export interface RuntimeCorrectionSweepReport {
+  considered: number;
+  added: string[];
+  skipped: Array<{ rel: string; reason: SkipReason }>;
+  failed: Array<{ rel: string; error: string }>;
+  skippedReason?: 'not_meeting_correction_session';
+}
+
+/**
+ * Terminal safety net for the native Runtime: when a meeting correction run
+ * ends, archive the transcript and corrected transcript from the session's
+ * own write records. This closes the "model wrote the files but never declared
+ * them" gap without trusting model prose, and without archiving unconfirmed
+ * minutes/actions.
+ *
+ * Idempotent: precipitation skips an identical existing target.
+ */
+export async function sweepRuntimeCorrectionArtifacts(
+  uid: string,
+  runtimeSessionId: string,
+  conversationId?: string,
+): Promise<RuntimeCorrectionSweepReport> {
+  const report: RuntimeCorrectionSweepReport = { considered: 0, added: [], skipped: [], failed: [] };
+  try {
+    const session = await readNativeRuntimeSession(uid, runtimeSessionId);
+    const isMeetingCorrectionSession = session.records.some((record) => (
+      record.type === 'turn'
+      && record.tool?.name === 'transcript_glossary_apply'
+      && !record.tool.result.isError
+    ));
+    if (!isMeetingCorrectionSession) {
+      report.skippedReason = 'not_meeting_correction_session';
+      return report;
+    }
+    const paths = new Set<string>();
+    // Includes host-written correction artifacts (`scan` rawOutputPath,
+    // `apply` corrected_path), not just model `write_file` calls. Identity is
+    // shared with precipitation so legacy names (`转写_纠错稿`) are recognized
+    // instead of being skipped or misfiled.
+    for (const abs of collectRuntimeWrittenPaths(session.records)) {
+      if (!path.isAbsolute(abs)) continue;
+      const { kind } = deriveArtifactIdentity(abs);
+      if (kind === 'transcript' || kind === 'corrected_transcript') paths.add(abs);
+    }
+    report.considered = paths.size;
+    if (!paths.size) return report;
+    const outcomes = await precipitatePublishedOutputs(uid, conversationId, [...paths]);
+    for (const outcome of outcomes) {
+      report.added.push(...outcome.added);
+      report.skipped.push(...outcome.skipped);
+      report.failed.push(...outcome.failed);
+    }
+    return report;
+  } catch (error) {
+    // The safety net must never break task completion. A missing session is
+    // absence (non-native kind or already swept), not a failure.
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      log.warn('runtime correction sweep failed', { error: (error as Error)?.message });
+    }
+    return report;
+  }
+}
+
+/**
+ * 启动产物登记 → 知识库沉淀（观察者路径）。
  *
  * **这是主路径**：`publish_outputs` 是模型声明"本轮产出了哪些文件"的唯一入口，
- * 与具体 Agent/技能实现无关 —— 智能会议Agent 的工作流明确要求每次出纪要都登记，
- * 实测本轮三次发布三次命中（见 verification-evidence.md）。因此它比"会议专用环节"
- * 的钩子覆盖面大得多：纠错/纪要条目/待办三条老钩子保留作为精确补充，但不再是唯一入口。
+ * 与具体 Agent/技能实现无关。Native Runtime 的宿主工具复用同一实现并等待结果，
+ * 这样 Agent 能如实报告"哪一份进了库、哪一份没进"。
  *
  * 契约：
  *   - **永不抛**：观察者异常绝不能影响会话主链路（广播层已吞，此处再吞一层）。
  *   - **异步**：不阻塞登记调用方。
- *   - **幂等**：同一文件重复发布 → 同名同内容 → 目标已存在 → 记 skipped（不产副本）。
+ *   - **幂等**：同一文件重复发布 → 目标已存在 → 记 skipped（不产副本）。
  *   - **多版本共存**：v001/v002/v003 → 文件名不同 → 各自成文件，互不覆盖（FR-005）。
  *   - **失败可兜底**：失败项登记进 failedRegistry，等任务终态重试。
  */
@@ -895,49 +1133,24 @@ export function startProducedOutputsPrecipitation(): () => void {
     if (!paths.length) return;
     // 丢到下一个 tick：登记调用方在会话主链路上，不能在这里等磁盘。
     void Promise.resolve().then(async () => {
-      for (const absPath of paths) {
-        try {
-          const basename = path.basename(absPath);
-          if (!isIndexableName(basename)) {
-            log.info('produced output skipped (not indexable)', {
-              user: maskId(event.uid), basename,
-            });
-            continue;
-          }
-          const { meetingKey, kind, version } = deriveArtifactIdentity(absPath);
-          const e: MeetingStageEvent = {
-            stage: 'cleaned_copy_saved',
-            uid: event.uid,
-            docKey: meetingKey,
-            docId: absPath,
-            ...(event.conversationId ? { conversationId: event.conversationId } : {}),
-            artifactKind: kind,
-            sourceAbsPath: absPath,
-            // publish_outputs 只接受"本轮实际写成功"的文件，故产物已存在且完整。
-            confirmed: false,
-            ...(version ? { version } : {}),
-            at: new Date().toISOString(),
-          };
-          const outcome = await precipitateMeetingArtifact(event.uid, e, 'ipc_action');
-          log.info('produced output precipitated', {
-            user: maskId(event.uid),
-            conversation_id: event.conversationId,
-            basename,
-            meeting_key: meetingKey,
-            artifact_kind: kind,
-            added: outcome.added.length,
-            skipped: outcome.skipped.length,
-            failed: outcome.failed.length,
+      const results = await precipitatePublishedOutputs(event.uid, event.conversationId, paths);
+      for (const result of results) {
+        if (result.notIndexable) {
+          log.info('produced output skipped (not indexable)', {
+            user: maskId(event.uid), basename: result.basename,
           });
-          // 有失败就登记，等任务终态兜底再试一次。
-          if (outcome.failed.length) rememberPrecipitationFailure(event.uid, e);
-        } catch (err) {
-          log.warn('produced output precipitation failed', {
-            user: maskId(event.uid),
-            basename: path.basename(absPath),
-            error: (err as Error)?.message,
-          });
+          continue;
         }
+        log.info('produced output precipitated', {
+          user: maskId(event.uid),
+          conversation_id: event.conversationId,
+          basename: result.basename,
+          meeting_key: result.meetingKey,
+          artifact_kind: result.artifactKind,
+          added: result.added.length,
+          skipped: result.skipped.length,
+          failed: result.failed.length,
+        });
       }
     });
   });
