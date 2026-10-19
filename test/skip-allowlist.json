@@ -154,32 +154,11 @@
       "restore_when": "确定词表坏档的兼容与恢复契约，并落地读写拒绝、备份及恢复入口后，启用本回归并移除此条。"
     },
     {
-      "file": "test/质检/probe-r1-versionstream-badline.test.ts",
-      "title": "版本流撕裂尾行：按行读取保留有效版本，追加与坏行隔离",
-      "reason": "用例要求版本 JSONL 按行降级；当前 store 对坏行整流拒绝，读取降级与 KSTAR fail-closed 的证据错误传播要求需先对齐。",
-      "since": "2026-10-15",
-      "restore_when": "统一版本读取、KSTAR 与破坏性重写的坏行策略，完成恢复和追加隔离实现后，按最终契约启用本用例并移除此条。"
-    },
-    {
       "file": "test/质检/probe-r3-asset-type-enum-bypass.test.ts",
       "title": "待确认投影资格：改为合法 type=personal 后，画像投影吸收该资产正文",
       "reason": "枚举校验不能阻止合法 personal 类型进入画像投影；本探针断言投影吸收的现状，而不是应保持的产品契约，投影资格治理仍未落地。",
       "since": "2026-10-15",
       "restore_when": "明确类型变更与画像投影的授权条件并实施后，将台账吸收断言改为所选授权契约、启用并移除此条。"
-    },
-    {
-      "file": "test/质检/probe-r4-audit-badline-selfheal.test.ts",
-      "title": "审计尾行撕裂：同 id 重放拒绝，主记录保留且时间线读取失败",
-      "reason": "当前 initializeAbilityAsset 整读 audit 流，坏行会阻断幂等重放；本探针断言该失败现状，坏档恢复与 fail-closed 的边界尚待统一。",
-      "since": "2026-10-15",
-      "restore_when": "落地审计坏行恢复策略后，改为验证重放可恢复且坏档证据保留，启用并移除此条。"
-    },
-    {
-      "file": "test/质检/probe-r4-audit-badline-selfheal.test.ts",
-      "title": "版本尾行撕裂：初始化读取版本流时阻断幂等重放",
-      "reason": "初始化也整读 versions 流；本探针断言版本坏行阻断重放的现状，不能当作永久正确行为启用。",
-      "since": "2026-10-15",
-      "restore_when": "版本坏行读取与初始化恢复契约落地后，按最终契约验证幂等重放，启用并移除此条。"
     },
     {
       "file": "test/质检/probe-r4-gate-unicode-bypass.test.ts",

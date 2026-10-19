@@ -271,6 +271,7 @@ export async function listRecallJsonlRecords(
   collection: string,
   stream: string,
   limit = 200,
+  options?: { skipMalformedLines?: boolean },
 ): Promise<RecallJsonRecord[]> {
   const streamPath = recallJsonlPath(userId, collection, stream);
   let rawText: string;
@@ -283,8 +284,12 @@ export async function listRecallJsonlRecords(
     throw error;
   }
 
-  // 损坏记录须向调用方报告，不能将证据不可读当作证据缺失。
-  // 写入端修复未完成的尾行，读取端仍保留损坏检测。
+  // 默认路径遇到坏行时拒绝整流读取——kstar 证据流
+  // 的 fail-closed 契约不变（「证据不可读」与「证据缺失」必须可区分）。仅
+  // ability-asset-versions / ability-asset-audit 两个非证据判定流（版本链/台账：
+  // 展示与幂等重放语义）由调用方显式传 skipMalformedLines，坏行只作废它自己；
+  // 破坏性重写（removeJsonlRecords）默认仍严格，purge 级联另走 dropMalformedLines
+  // 显式 opt-in。
   const context = `recall JSONL ${collection}/${stream}`;
   if (rawText === '') return [];
 
@@ -300,6 +305,7 @@ export async function listRecallJsonlRecords(
 
     const trimmed = line.trim();
     if (!trimmed) {
+      if (options?.skipMalformedLines) continue;
       throw new Error(`${context} line ${index + 1}: blank line`);
     }
 
@@ -307,6 +313,7 @@ export async function listRecallJsonlRecords(
     try {
       raw = JSON.parse(trimmed) as unknown;
     } catch {
+      if (options?.skipMalformedLines) continue;
       throw new Error(`${context} line ${index + 1}: invalid JSON`);
     }
 

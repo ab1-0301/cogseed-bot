@@ -432,7 +432,9 @@ async function appendAbilityAssetVersionLine(
     const raw = await readRecallJsonRecord(userId, 'ability-assets', assetId);
     if (!raw) throw new Error('recall ability asset not found');
     assertNotPurged(asAsset(raw));
-    const existing = (await listRecallJsonlRecords(userId, 'ability-asset-versions', assetId, 0)).find(row => row.version === record.version);
+    // 版本流读侧逐行降级（scope 化裁决见 store.ts b6 注释）：撕裂行只作废
+    // 它自己，好行照常参与不可变快照比对。
+    const existing = (await listRecallJsonlRecords(userId, 'ability-asset-versions', assetId, 0, { skipMalformedLines: true })).find(row => row.version === record.version);
     if (existing && !isDeepStrictEqual(existing.snapshot, record.snapshot)) throw new Error('immutable version snapshot conflict');
     try {
       if (!existing) await appendRecallJsonlRecord(userId, 'ability-asset-versions', assetId, record);
@@ -2130,7 +2132,8 @@ export async function listAbilityAssetVersions(userId: string, assetId: string, 
   // Capture pending snapshots first: recovery can append and clear them
   // between reads, so reading the ledger first could miss the same version twice.
   const raw = recordSnapshot ?? await readRecallJsonRecord(userId, 'ability-assets', assetId);
-  const persisted = await listRecallJsonlRecords(userId, 'ability-asset-versions', assetId, 0);
+  // 版本流读侧逐行降级（见 store.ts 的 skipMalformedLines 规则）：坏行只作废它自己。
+  const persisted = await listRecallJsonlRecords(userId, 'ability-asset-versions', assetId, 0, { skipMalformedLines: true });
   const versions = new Map(persisted.map(row => [String(row.version), row]));
   if (raw?.status !== 'purged') for (const row of pendingAssetVersions(raw)) if (!versions.has(String(row.version))) versions.set(String(row.version), row);
   return [...versions.values()].map(asVersion).sort((a, b) => Number(a.version) - Number(b.version));
@@ -2186,7 +2189,9 @@ export async function readAbilityAssetVersionSnapshot(
 }
 
 export async function listAbilityAssetAudit(userId: string, assetId: string): Promise<AbilityAssetAuditRecord[]> {
-  return (await listRecallJsonlRecords(userId, 'ability-asset-audit', assetId, 0)) as AbilityAssetAuditRecord[];
+  // 台账读侧逐行降级（见 store.ts 的 skipMalformedLines 规则）：坏行只作废它自己，
+  // 好行照常供时间线与幂等重放；撕裂字节保留在盘上（不做破坏性修复）。
+  return (await listRecallJsonlRecords(userId, 'ability-asset-audit', assetId, 0, { skipMalformedLines: true })) as AbilityAssetAuditRecord[];
 }
 
 /** 「已删除」列表的一行。
