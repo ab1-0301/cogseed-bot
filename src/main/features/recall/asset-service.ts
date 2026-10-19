@@ -1599,14 +1599,21 @@ async function cascadePurgeAssetReferences(userId: string, assetId: string, purg
   }
 }
 
-/** 启动期清扫已清除或已移出记录名下残留的版本流，避免保留正文副本。
- * 枚举版本流目录，只删除对应主记录为 purged 或已不存在的流。
+/** 启动期清扫已清除或已移出记录名下残留的版本流与投影冻结副本。
+ * 版本流段：枚举版本流目录，只删除对应主记录为 purged 或已不存在的流。
+ * 投影段：枚举 projections 引用的资产 id，对 purged/除名资产调
+ * clearAssetFromAllProjections 清掉冻结内容副本——此前级联清理是投影冻结
+ * 副本唯一清理点，purge 后的残留（级联中途失败/历史数据）没有任何通道。
  * 操作幂等、逐条容错；启动通过 recall:purge-version-stream-sweep 的
  * deferred/idleDisk 维护任务队列执行。 */
 export interface PurgedAssetVersionStreamSweepReport {
   sweptStreams: string[];
   /** 主记录仍可读且为 purged 墓碑的条数（其余对应主记录已不存在）。 */
   purgedTombs: number;
+  /** 投影段：被清掉引用的资产 id（purged 墓碑或记录已除名）。 */
+  sweptProjectionAssets: string[];
+  /** 投影段：实际改写过的投影条数。 */
+  clearedProjections: number;
 }
 
 export async function sweepPurgedAbilityAssetVersionStreams(
@@ -1617,10 +1624,12 @@ export async function sweepPurgedAbilityAssetVersionStreams(
   try {
     names = await fs.readdir(streamsDir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { sweptStreams: [], purgedTombs: 0 };
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { sweptStreams: [], purgedTombs: 0, sweptProjectionAssets: await sweepPurgedAbilityProjectionReferences(userId) ? [] : [], clearedProjections: 0 };
+    }
     throw error;
   }
-  const report: PurgedAssetVersionStreamSweepReport = { sweptStreams: [], purgedTombs: 0 };
+  const report: PurgedAssetVersionStreamSweepReport = { sweptStreams: [], purgedTombs: 0, sweptProjectionAssets: [], clearedProjections: 0 };
   for (const name of names) {
     if (!name.endsWith('.jsonl')) continue;
     const assetId = name.slice(0, -'.jsonl'.length);
@@ -1638,7 +1647,71 @@ export async function sweepPurgedAbilityAssetVersionStreams(
       log.warn(`startup sweep failed on an ability asset version stream assetId=${assetId}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  const projection = await sweepPurgedAbilityProjectionReferences(userId);
+  report.sweptProjectionAssets = projection.sweptAssets;
+  report.clearedProjections = projection.clearedProjections;
   return report;
+}
+
+/** 投影冻结副本清扫段：收集 projections 引用的资产 id，对 purged 墓碑或
+ * 记录已除名者清掉全部引用（含 assetVersionSnapshots 内容副本）。幂等、
+ * 逐资产容错；活资产（含 deleted 保留期）原样不动。 */
+async function sweepPurgedAbilityProjectionReferences(
+  userId: string,
+): Promise<{ sweptAssets: string[]; clearedProjections: number }> {
+  const projectionsDir = path.dirname(recallJsonRecordPath(userId, 'projections', 'placeholder'));
+  let names: string[];
+  try {
+    names = await fs.readdir(projectionsDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { sweptAssets: [], clearedProjections: 0 };
+    throw error;
+  }
+  const referenced = new Set<string>();
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const recordId = name.slice(0, -5);
+    if (!safeId(recordId)) continue;
+    try {
+      const raw = await readRecallJsonRecord(userId, 'projections', recordId);
+      if (!raw) continue;
+      const record = raw as Record<string, unknown>;
+      for (const id of Array.isArray(record.assetIds) ? record.assetIds : []) {
+        if (typeof id === 'string' && safeId(id)) referenced.add(id);
+      }
+      for (const key of ['assetVersions', 'assetVersionSnapshots'] as const) {
+        const map = record[key];
+        if (map && typeof map === 'object' && !Array.isArray(map)) {
+          for (const id of Object.keys(map as Record<string, unknown>)) {
+            if (safeId(id)) referenced.add(id);
+          }
+        }
+      }
+    } catch {
+      // 单个投影读失败不阻断清扫；clearAssetFromAllProjections 对读不回的
+      // 投影本就不改写。
+    }
+  }
+  const { clearAssetFromAllProjections } = await import('./context-projection');
+  const sweptAssets: string[] = [];
+  let clearedProjections = 0;
+  for (const assetId of referenced) {
+    try {
+      const record = await readRecallJsonRecord(userId, 'ability-assets', assetId);
+      // 与版本流段同口径：活资产（含 deleted 保留期）不动，只清 purged 墓碑
+      // 与记录已除名两种。
+      if (record && record.status !== 'purged') continue;
+      const cleared = await clearAssetFromAllProjections(userId, assetId);
+      if (cleared > 0) {
+        sweptAssets.push(assetId);
+        clearedProjections += cleared;
+        log.warn(`startup sweep cleared residual projection references assetId=${assetId} projections=${cleared}`);
+      }
+    } catch (error) {
+      log.warn(`startup sweep failed on projection references assetId=${assetId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { sweptAssets, clearedProjections };
 }
 
 /**

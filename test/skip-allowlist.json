@@ -105,12 +105,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-sm1-purge-retry-blocked.test.ts",
-      "title": "墓碑已落、级联残留未清时：重试 purge 被 assertNotPurged 挡住，投影冻结副本无通道可清",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/regression-r1-asset-lifecycle.test.ts",
       "title": "deletedAt 在未来（时钟拨快 10 天）：保留期判定恒真——restore 成功",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
