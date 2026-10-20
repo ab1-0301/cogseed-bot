@@ -55,6 +55,8 @@
  *   P3394_AGENT_CLI           自定义 CLI（覆盖预设）
  *   P3394_AGENT_CLI_ARGS      CLI 参数模板，{message} 为消息占位（oneshot；覆盖预设）
  *   P3394_AGENT_TIMEOUT_MS    Agent 单次回答上限（默认 8 分钟；须小于 hub 回复超时 12 分钟）
+ *   P3394_BACKGROUND_JOB_DEADLINE_MS  提升到后台的任务独立上限（默认 60 分钟）
+ *   P3394_BACKGROUND_JOBS_FILE        后台作业记录文件（默认 <网关 home>/background-jobs.json，0600）
  *   P3394_DISABLE_ONESHOT_STREAM  1 关闭 oneshot 模式增量输出回发（默认开启）
  */
 
@@ -1086,7 +1088,7 @@ function modelControllable() {
 
 const activeTasks = new Map(); // task_id → child
 const cancelledTasks = new Set(); // task_id → 已被 cancel 控制帧终止
-function runAgent(message, taskId, cwd, onStream, onProgress, execPrefs, extraArgs) {
+function runAgent(message, taskId, cwd, onStream, onProgress, execPrefs, extraArgs, background) {
   return new Promise((resolve, reject) => {
     const args = splitArgs(CLI_ARGS).map((part) => part.replace('{message}', message));
     // CogSeed 扩展（通用）：单轮模型选择按「模型参数模板」注入（预设声明
@@ -1145,27 +1147,45 @@ function runAgent(message, taskId, cwd, onStream, onProgress, execPrefs, extraAr
       streamedChars += visible.length;
       onProgress(visible);
     };
+    // Promotion signal (decision 2): a CLI/runner that outlives the turn emits
+    // a structured line and keeps working. Once promoted, the 60-minute
+    // background ceiling owns the run — the agent deadline must not kill it.
+    const signalTap = background ? createBackgroundSignalTap((signal) => {
+      try { background.onSignal(signal); } catch (error) {
+        console.error('[p3394-gateway] background promotion failed: ' + (error && error.message ? error.message : String(error)));
+      }
+    }) : null;
     const timer = setTimeout(() => {
+      if (background && background.promoted) return;
       timingOut = true;
       void killProcessTree(child, 'SIGTERM').then(() => {
         if (taskId && activeTasks.get(taskId) === child) activeTasks.delete(taskId);
         reject(new Error('p3394_agent_timeout'));
       });
     }, TIMEOUT_MS);
-    child.stdout.on('data', (chunk) => { if (out.length < MAX_REPLY_BYTES * 4) out += chunk; if (ONESHOT_STREAM_CHILD) forwardStream(chunk.toString('utf8')); });
+    child.stdout.on('data', (chunk) => {
+      const chunkText = chunk.toString('utf8');
+      // The promotion sentinel never reaches the visible reply/stream.
+      const visibleChunk = signalTap ? signalTap.push(chunkText) : chunkText;
+      if (out.length < MAX_REPLY_BYTES * 4) out += visibleChunk;
+      if (ONESHOT_STREAM_CHILD) forwardStream(visibleChunk);
+    });
     child.stderr.on('data', (chunk) => {
-      if (errOut.length < 8 * 1024) errOut += chunk;
+      const chunkText = chunk.toString('utf8');
+      const visibleChunk = signalTap ? signalTap.push(chunkText) : chunkText;
+      if (errOut.length < 8 * 1024) errOut += visibleChunk;
       if (PRESET_NAME === 'openclaw') {
-        ocPendingLine += chunk.toString('utf8');
+        ocPendingLine += visibleChunk;
         const lines = ocPendingLine.split(/\r?\n/);
         ocPendingLine = lines.pop() || '';
         for (const line of lines) forwardOpenclawProgress(line);
       } else if (ONESHOT_STREAM_CHILD) {
-        forwardStream(chunk.toString('utf8'));
+        forwardStream(visibleChunk);
       }
     });
     child.on('error', (error) => { if (timingOut) return; clearTimeout(timer); if (taskId) activeTasks.delete(taskId); reject(error); });
     child.on('close', (code) => {
+      if (signalTap) out += signalTap.flush();
       clearTimeout(timer);
       if (timingOut) return;
       if (taskId) activeTasks.delete(taskId);
@@ -1229,7 +1249,7 @@ const oneshotRuntime = {
         try {
           const rawReply = await runAgent(
             text + note + hint, cancelKey, opts && opts.cwd, onDelta, onProgress,
-            opts && opts.execPrefs, buildResumeArgs(cliSessionId),
+            opts && opts.execPrefs, buildResumeArgs(cliSessionId), opts && opts.background,
           );
           const reply = clipReply(rawReply);
           const nextId = extractCliSessionId(rawReply);
@@ -1250,7 +1270,7 @@ const oneshotRuntime = {
     // 消息；登记了 sessionIdPattern 的 CLI 顺手提取会话号写回（下轮生效）。
     const transcript = readTranscriptTail(sessionId);
     const prompt = (transcript ? '[会话历史]\n' + transcript + '\n\n' : '') + text + note + hint;
-    const rawReply = await runAgent(prompt, cancelKey, opts && opts.cwd, onDelta, onProgress, opts && opts.execPrefs);
+    const rawReply = await runAgent(prompt, cancelKey, opts && opts.cwd, onDelta, onProgress, opts && opts.execPrefs, undefined, opts && opts.background);
     const reply = clipReply(rawReply);
     const nextId = extractCliSessionId(rawReply);
     if (nextId) writeCliSession(sessionId, nextId);
@@ -2780,6 +2800,416 @@ function runtimeFor() {
   return oneshotRuntime;
 }
 
+
+// ── 两段式后台任务（决策 2）──────────────────────────────────────────────
+// 长任务被提升到后台时不回正文，而是先回一条 accepted 帧立即结束本次请求；
+// 任务真正结束后再向同一对 reply_endpoint/reply_token 主动推 finished 帧。
+//
+// 提升信号来自 CLI/runner（stdout/stderr 均可，独占一行）：
+//   [[p3394:background]] {"job_id":"bg-...","eta_seconds":900}
+// 或单行 JSON：{"status":"background","job_id":"..."}（B 线 runner 的形状）。
+// job_id 缺省按 bg-<peer>-<task> 推导（与宿主 backgroundJobId 一致），
+// 同一任务的重复提升因此天然幂等。作业记录落 GATEWAY_HOME/background-jobs.json
+// （0600），每次状态变更先写盘再发；网关重启后补发未投递的 finished / 重挂
+// 未到期作业的 watchdog。
+const BACKGROUND_SIGNAL_PREFIX = '[[p3394:background]]';
+// Independent ceiling of a promoted job (default 60 min). Deliberately NOT
+// bounded by P3394_AGENT_TIMEOUT_MS: the whole point of promotion is to outlive
+// the turn/reply window.
+const BACKGROUND_JOB_DEADLINE_MS = Number(process.env.P3394_BACKGROUND_JOB_DEADLINE_MS || 60 * 60 * 1000);
+const BACKGROUND_JOBS_FILE = process.env.P3394_BACKGROUND_JOBS_FILE
+  ? path.resolve(process.env.P3394_BACKGROUND_JOBS_FILE)
+  : path.join(GATEWAY_HOME, 'background-jobs.json');
+const BACKGROUND_MAX_SUMMARY_CHARS = 2000;
+const BACKGROUND_MAX_LOG_TAIL_CHARS = 2000;
+const BACKGROUND_DELIVERY_ATTEMPTS = 3;
+const backgroundJobs = new Map(); // job_id → record (mirror of the 0600 file)
+const backgroundJobTimers = new Map(); // job_id → deadline timer
+
+/** Deterministic per (peer, task), mirroring the host's `backgroundJobId`. */
+function backgroundJobId(peer, taskId) {
+  const clean = (value) => String(value || '').trim().replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+  return 'bg-' + (clean(peer) || 'peer') + '-' + (clean(taskId) || 'task');
+}
+
+function isValidBackgroundJobId(value) {
+  return typeof value === 'string' && /^bg-[A-Za-z0-9._:-]{1,120}$/.test(value);
+}
+
+/** Line tap that strips promotion sentinels from the visible reply/stream.
+ *  Only a line that can still become a sentinel is held; ordinary text passes
+ *  through immediately. */
+function createBackgroundSignalTap(onSignal) {
+  const prefix = BACKGROUND_SIGNAL_PREFIX;
+  let pending = '';
+  const emit = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith(prefix)) {
+      const rest = trimmed.slice(prefix.length).trim();
+      let payload = {};
+      if (rest) {
+        try { payload = JSON.parse(rest); } catch { return true; } // malformed sentinel stays off the wire
+      }
+      if (payload && typeof payload === 'object' && !Array.isArray(payload)) onSignal(payload);
+      return true;
+    }
+    // B-line runner shape: a single-line JSON object carrying `status:'background'`.
+    if (trimmed.startsWith('{') && trimmed.length <= 4096) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const nested = parsed.p3394_background;
+          if (parsed.status === 'background' || (nested && typeof nested === 'object')) {
+            onSignal(nested && typeof nested === 'object' ? nested : parsed);
+            return true;
+          }
+        }
+      } catch { /* ordinary JSON/agent output — keep it */ }
+    }
+    return false;
+  };
+  return {
+    push(chunk) {
+      if (!chunk) return '';
+      pending += chunk;
+      let out = '';
+      let idx;
+      while ((idx = pending.indexOf('\n')) >= 0) {
+        const line = pending.slice(0, idx);
+        pending = pending.slice(idx + 1);
+        if (!emit(line)) out += line + '\n';
+      }
+      if (!pending) return out;
+      const trimmed = pending.trimStart();
+      // Hold a partial line only when it could still turn into a sentinel.
+      if (trimmed.startsWith(prefix) || trimmed.startsWith('{') || (trimmed && prefix.startsWith(trimmed))) return out;
+      out += pending;
+      pending = '';
+      return out;
+    },
+    flush() {
+      const rest = pending;
+      pending = '';
+      if (!rest) return '';
+      return emit(rest) ? '' : rest;
+    },
+  };
+}
+
+function readBackgroundJobsFile() {
+  let text;
+  try { text = fs.readFileSync(BACKGROUND_JOBS_FILE, 'utf8'); } catch { return []; }
+  try {
+    const parsed = JSON.parse(text);
+    const rows = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.jobs) ? parsed.jobs : []);
+    return rows.filter((row) => row && typeof row === 'object' && isValidBackgroundJobId(row.job_id) && typeof row.state === 'string');
+  } catch {
+    console.error('[p3394-gateway] background-jobs.json is corrupt; starting empty');
+    return [];
+  }
+}
+
+/** Atomic 0600 write (temp + rename): a crash mid-write must not truncate the
+ *  only durable record that a promoted job exists. */
+function writeBackgroundJobsFile() {
+  const dir = path.dirname(BACKGROUND_JOBS_FILE);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = BACKGROUND_JOBS_FILE + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
+  const payload = { schema_version: 1, jobs: Array.from(backgroundJobs.values()) };
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', { mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch { /* best effort */ }
+    fs.renameSync(tmp, BACKGROUND_JOBS_FILE);
+  } catch (error) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
+    throw error;
+  }
+  try { fs.chmodSync(BACKGROUND_JOBS_FILE, 0o600); } catch { /* best effort */ }
+}
+
+/** Write-ahead: persist before sending any phase/state frame. */
+function persistBackgroundJob(job) {
+  backgroundJobs.set(job.job_id, job);
+  writeBackgroundJobsFile();
+}
+
+function patchBackgroundJob(jobId, patch) {
+  const current = backgroundJobs.get(jobId);
+  if (!current) return null;
+  const next = { ...current, ...patch, job_id: current.job_id, updated_at: new Date().toISOString() };
+  backgroundJobs.set(jobId, next);
+  writeBackgroundJobsFile();
+  return next;
+}
+
+function clearBackgroundJobDeadline(jobId) {
+  const timer = backgroundJobTimers.get(jobId);
+  if (!timer) return;
+  clearTimeout(timer);
+  backgroundJobTimers.delete(jobId);
+}
+
+function armBackgroundJobDeadline(job, onFire) {
+  clearBackgroundJobDeadline(job.job_id);
+  const deadline = Date.parse(job.deadline);
+  const delay = Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 0;
+  const timer = setTimeout(onFire, delay);
+  if (typeof timer.unref === 'function') timer.unref();
+  backgroundJobTimers.set(job.job_id, timer);
+}
+
+function backgroundTimeoutPayload(jobId) {
+  return {
+    phase: 'finished',
+    job_id: jobId,
+    outcome: 'timeout',
+    error: {
+      code: 'p3394_background_timeout',
+      message: 'background job exceeded ' + Math.round(BACKGROUND_JOB_DEADLINE_MS / 60000) + ' minutes',
+    },
+  };
+}
+
+/** POST one phase to the reply pair saved at promotion time. Retries are
+ *  bounded; a failed finished frame stays `finished` on disk for restart replay. */
+function postBackgroundEnvelope(job, background, text) {
+  const endpoint = job && typeof job.reply_endpoint === 'string' ? job.reply_endpoint : '';
+  if (!endpoint) {
+    console.error('[p3394-gateway] background phase dropped: no reply_endpoint for ' + (job && job.job_id));
+    return Promise.resolve(false);
+  }
+  const nonce = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  const envelope = {
+    spec_version: 'p3394/1.0',
+    message_id: 'msg-bg-' + String(background.phase || 'phase') + '-' + nonce,
+    session_id: job.session_id,
+    task_id: job.task_id || undefined,
+    kind: 'message',
+    performative: 'inform',
+    role: 'responder',
+    sender: { agent_id: AGENT_ID, ...(AGENT_ALIAS ? { alias: AGENT_ALIAS } : {}) },
+    recipients: [{ agent_id: job.peer }],
+    reply_to: job.message_id || undefined,
+    payload: { parts: [{ type: 'text', text: text || '' }] },
+    // The two-phase payload rides extensions.background so the envelope schema
+    // (and its strict validation) stays untouched.
+    extensions: { background },
+    idempotency_key: 'idem-bg-' + String(background.phase || 'phase') + '-' + job.job_id,
+  };
+  const url = new URL(endpoint.replace(/\/$/, '') + '/p3394/envelope');
+  const headers = { 'Content-Type': 'application/json' };
+  if (job.reply_token) headers.Authorization = 'Bearer ' + job.reply_token;
+  const body = JSON.stringify({ envelope });
+  return new Promise((resolve) => {
+    let attempt = 0;
+    const deliver = () => {
+      attempt += 1;
+      const req = http.request(url, { method: 'POST', headers }, (res) => {
+        res.resume();
+        res.on('end', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve(true);
+            return;
+          }
+          retryOrGiveUp('rejected ' + res.statusCode);
+        });
+      });
+      req.setTimeout(OUTBOUND_HTTP_TIMEOUT_MS, () => req.destroy());
+      req.on('error', (error) => retryOrGiveUp(error && error.message ? error.message : String(error)));
+      req.end(body);
+    };
+    const retryOrGiveUp = (why) => {
+      if (attempt < BACKGROUND_DELIVERY_ATTEMPTS) {
+        const timer = setTimeout(deliver, 1500 * attempt);
+        if (typeof timer.unref === 'function') timer.unref();
+        return;
+      }
+      console.error('[p3394-gateway] background ' + background.phase + ' delivery failed (' + why + ') for ' + job.job_id);
+      resolve(false);
+    };
+    deliver();
+  });
+}
+
+function normalizeFinishedFields(job, result) {
+  const outcomes = new Set(['completed', 'failed', 'timeout']);
+  const outcome = result && outcomes.has(result.outcome) ? result.outcome : 'failed';
+  const summary = result && typeof result.summary === 'string' ? result.summary.trim().slice(0, BACKGROUND_MAX_SUMMARY_CHARS) : '';
+  const logTail = result && typeof result.log_tail === 'string' ? result.log_tail.slice(-BACKGROUND_MAX_LOG_TAIL_CHARS) : '';
+  const artifacts = result && Array.isArray(result.artifacts)
+    ? result.artifacts.filter((entry) => typeof entry === 'string' && entry.trim()).slice(0, 50)
+    : [];
+  const error = result && result.error && typeof result.error.message === 'string'
+    ? {
+        ...(typeof result.error.code === 'string' ? { code: result.error.code.slice(0, 80) } : {}),
+        message: result.error.message.slice(0, 1000),
+      }
+    : undefined;
+  return {
+    phase: 'finished',
+    job_id: job.job_id,
+    outcome,
+    ...(summary ? { summary } : {}),
+    ...(artifacts.length ? { artifacts } : {}),
+    ...(logTail ? { log_tail: logTail } : {}),
+    ...(error ? { error } : {}),
+  };
+}
+
+/** Record the terminal payload, then push phase 2. On delivery success the job
+ *  becomes `delivered`; otherwise it stays `finished` for restart replay. */
+function deliverBackgroundFinished(job, result) {
+  let updated;
+  try {
+    updated = patchBackgroundJob(job.job_id, {
+      state: 'finished',
+      result: normalizeFinishedFields(job, result),
+      finished_at: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.error('[p3394-gateway] background job write failed: ' + (error && error.message ? error.message : String(error)));
+    updated = { ...job, state: 'finished', result: normalizeFinishedFields(job, result) };
+    backgroundJobs.set(job.job_id, updated);
+  }
+  if (!updated) return;
+  const payload = updated.result;
+  const text = payload.summary || (payload.error && payload.error.message) || ('[p3394_background] ' + payload.outcome + ' ' + payload.job_id);
+  void postBackgroundEnvelope(updated, payload, text).then((ok) => {
+    if (!ok) return;
+    try { patchBackgroundJob(job.job_id, { state: 'delivered', delivered_at: new Date().toISOString() }); } catch { /* replay will retry */ }
+  });
+}
+
+/** Build the per-request promotion controller used by handleEnvelope. */
+function createBackgroundController(envelope, onPromote) {
+  const ext = (envelope && envelope.extensions) || {};
+  // H-01: the saved pair is exactly the trusted pair for the original request;
+  // reply_token follows the endpoint fallback.
+  const target = trustedReplyTarget(ext.reply_endpoint, ext.reply_token);
+  const peer = (envelope.sender && envelope.sender.agent_id) || 'cogseed';
+  const taskId = envelope.task_id || envelope.message_id;
+  const derivedJobId = backgroundJobId(peer, taskId);
+  const controller = {
+    promoted: false,
+    settled: false,
+    job: null,
+  };
+  controller.onSignal = (signal) => {
+    if (controller.promoted) return;
+    const payload = signal && typeof signal === 'object' ? signal : {};
+    const claimed = isValidBackgroundJobId(payload.job_id) ? payload.job_id : derivedJobId;
+    const eta = Number(payload.eta_seconds);
+    const acceptedAt = new Date().toISOString();
+    // The same deterministic job id may already be on disk (gateway restart +
+    // duplicate promotion): keep the original record/deadline.
+    const existing = backgroundJobs.get(claimed);
+    if (existing) {
+      controller.promoted = true;
+      controller.job = existing;
+      if (existing.state === 'pending') armBackgroundJobDeadline(existing, () => fireBackgroundTimeout(controller));
+      return;
+    }
+    const job = {
+      job_id: claimed,
+      peer,
+      reply_endpoint: target.endpoint,
+      reply_token: target.token,
+      deadline: new Date(Date.now() + BACKGROUND_JOB_DEADLINE_MS).toISOString(),
+      state: 'pending',
+      accepted_at: acceptedAt,
+      updated_at: acceptedAt,
+      session_id: envelope.session_id,
+      task_id: envelope.task_id || null,
+      message_id: envelope.message_id,
+      phase1_delivered: false,
+      ...(Number.isFinite(eta) && eta > 0 && eta <= 24 * 60 * 60 ? { eta_seconds: Math.round(eta) } : {}),
+    };
+    controller.promoted = true;
+    controller.job = job;
+    if (onPromote) { try { onPromote(); } catch { /* stream already gone */ } }
+    try {
+      persistBackgroundJob(job);
+    } catch (error) {
+      console.error('[p3394-gateway] background job persist failed: ' + (error && error.message ? error.message : String(error)));
+    }
+    const accepted = {
+      phase: 'accepted',
+      job_id: job.job_id,
+      ...(job.eta_seconds ? { eta_seconds: job.eta_seconds } : {}),
+    };
+    // Keep the phase-2 send behind phase 1: an initiator that sees the result
+    // first has no waiter to resolve, and a late accepted frame would be a
+    // confusing duplicate. Ordering is best-effort but covers the common case.
+    controller.phase1 = postBackgroundEnvelope(job, accepted, '[p3394_background] accepted ' + job.job_id).then((ok) => {
+      if (!ok) return
+      try { patchBackgroundJob(job.job_id, { phase1_delivered: true }); } catch { /* replay will retry */ }
+      return undefined;
+    });
+    armBackgroundJobDeadline(job, () => fireBackgroundTimeout(controller));
+    console.log('[p3394-gateway] promoted to background ' + job.job_id + ' (deadline ' + job.deadline + ')');
+  };
+  controller.finish = (result) => {
+    if (!controller.promoted || controller.settled || !controller.job) return;
+    controller.settled = true;
+    clearBackgroundJobDeadline(controller.job.job_id);
+    const send = () => deliverBackgroundFinished(controller.job, result);
+    if (controller.phase1) void controller.phase1.then(send, send);
+    else send();
+  };
+  return controller;
+}
+
+function fireBackgroundTimeout(controller) {
+  if (!controller || !controller.promoted || controller.settled || !controller.job) return;
+  const job = controller.job;
+  console.warn('[p3394-gateway] background job timed out ' + job.job_id);
+  controller.finish(backgroundTimeoutPayload(job.job_id));
+  // The CLI can no longer report a useful result: stop it (tree kill).
+  void cancelTask(job.task_id || job.message_id);
+}
+
+/** Startup replay: finished-but-undelivered results are re-sent, pending jobs
+ *  re-arm their ceiling, already-expired jobs report timeout. Idempotent by
+ *  job_id (phase-2 envelope idempotency key + host-side job_id dedupe). */
+function resumeBackgroundJobs() {
+  for (const row of readBackgroundJobsFile()) backgroundJobs.set(row.job_id, row);
+  if (backgroundJobs.size === 0) return;
+  let pending = 0;
+  for (const job of Array.from(backgroundJobs.values())) {
+    if (!job || job.state === 'delivered' || job.state === 'isolated') continue;
+    if (job.state === 'pending') {
+      pending += 1;
+      if (!job.phase1_delivered) {
+        const accepted = {
+          phase: 'accepted',
+          job_id: job.job_id,
+          ...(job.eta_seconds ? { eta_seconds: job.eta_seconds } : {}),
+        };
+        void postBackgroundEnvelope(job, accepted, '[p3394_background] accepted ' + job.job_id).then((ok) => {
+          if (!ok) return;
+          try { patchBackgroundJob(job.job_id, { phase1_delivered: true }); } catch { /* best effort */ }
+        });
+      }
+      const deadline = Date.parse(job.deadline);
+      if (!Number.isFinite(deadline) || deadline <= Date.now()) {
+        deliverBackgroundFinished(job, backgroundTimeoutPayload(job.job_id));
+      } else {
+        armBackgroundJobDeadline(job, () => {
+          const current = backgroundJobs.get(job.job_id);
+          if (!current || current.state !== 'pending') return;
+          deliverBackgroundFinished(current, backgroundTimeoutPayload(job.job_id));
+        });
+      }
+      continue;
+    }
+    if (job.result) {
+      deliverBackgroundFinished(job, job.result);
+    }
+  }
+  console.log('[p3394-gateway] background job replay: ' + backgroundJobs.size + ' job(s), ' + pending + ' pending');
+}
+
 // ── 回复回发（可携带 resource parts） ──
 function postReply(envelope, replyText, resourceParts, turnUsage) {
   const ext = (envelope && envelope.extensions) || {};
@@ -2909,6 +3339,9 @@ function createStreamEmitter(envelope) {
   let progressTimer = null;
   let streamedChars = 0;
   let chain = Promise.resolve();
+  // Promotion hands the run to the background; the initiator already has its
+  // accepted answer, so further delta frames would be posted to nobody.
+  let stopped = false;
   const flush = (kind) => {
     const text = kind === 'progress' ? progressBuffer : buffer;
     if (!text) return;
@@ -2933,7 +3366,7 @@ function createStreamEmitter(envelope) {
   };
   return {
     push(text) {
-      if (typeof text !== 'string' || !text) return;
+      if (stopped || typeof text !== 'string' || !text) return;
       // 总量上限：失控/异常的常驻 CLI（sscli/codex）无限刷 delta 时截断帧流，
       // 而不是无限向回发端点 POST（oneshot 侧 runAgent 另有 256KB 双保险）。
       if (streamedChars >= STREAM_TOTAL_CAP_CHARS) return;
@@ -2943,7 +3376,7 @@ function createStreamEmitter(envelope) {
     },
     // openclaw 过程日志（[skills]/[tools] 等）→ progress 帧，process rail 展示。
     pushProgress(text) {
-      if (typeof text !== 'string' || !text) return;
+      if (stopped || typeof text !== 'string' || !text) return;
       if (streamedChars >= STREAM_TOTAL_CAP_CHARS) return;
       streamedChars += text.length;
       progressBuffer += (progressBuffer && !/\n$/.test(progressBuffer) ? '\n' : '') + text;
@@ -2953,11 +3386,19 @@ function createStreamEmitter(envelope) {
     // 合并器），text 只作旧宿主的降级行。事件与文本帧共用 sequence 序列，
     // chain 串行保证有序。
     pushEvent(event, fallbackText) {
-      if (!event || typeof event !== 'object') return;
+      if (stopped || !event || typeof event !== 'object') return;
       if (streamedChars >= STREAM_TOTAL_CAP_CHARS) return;
       sequence += 1;
       const seq = sequence;
       chain = chain.then(() => postStreamEvent(envelope, fallbackText || '.', seq, 'progress', event));
+    },
+    stop() {
+      stopped = true;
+      buffer = '';
+      progressBuffer = '';
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (progressTimer) { clearTimeout(progressTimer); progressTimer = null; }
+      chain = Promise.resolve();
     },
     async finish() {
       if (timer) { clearTimeout(timer); timer = null; }
@@ -3094,7 +3535,10 @@ async function handleEnvelope(envelope) {
     // 可取消键，使 cancel 控制帧（按 task_id 匹配）能真正终止运行中的 CLI。
     // execPrefs：CogSeed 扩展的单轮执行偏好（见 executionPrefsFor）；peer-call
     // hint 每会话只注一次（peerHintThisTurn 由 marker 防重，首轮失败下轮补注）。
-    const rawReply = await runtime.deliver(sessionId, envelope.message_id, text, { cwd: runtimeDir, taskId: envelope.task_id, artifactNote, peerCallHint: peerHintThisTurn, execPrefs: executionPrefsFor(envelope) }, (delta) => stream.push(delta), (line) => stream.pushProgress(line));
+    // background：决策 2 的提升信号控制器——oneshot runner 在 CLI 输出里识别到
+    // 提升信号后立即回 accepted 并停止等待；其余 runtime 不认识该回调则维持原行为。
+    const background = createBackgroundController(envelope, () => stream.stop());
+    const rawReply = await runtime.deliver(sessionId, envelope.message_id, text, { cwd: runtimeDir, taskId: envelope.task_id, artifactNote, peerCallHint: peerHintThisTurn, execPrefs: executionPrefsFor(envelope), background }, (delta) => stream.push(delta), (line) => stream.pushProgress(line));
     if (peerHintThisTurn && hintMark) {
       try { fs.writeFileSync(hintMark, String(Date.now())); } catch { /* best effort：下轮重注无害 */ }
     }
@@ -3108,11 +3552,34 @@ async function handleEnvelope(envelope) {
     const reply = replyBody.length > MAX_REPLY_BYTES ? replyBody.slice(0, MAX_REPLY_BYTES) + '\n[输出过长已截断]' : replyBody;
     // Agent 运行期间写入 workspace/out/ 的文件 → 随回复回传（Artifact 端到端）
     const outParts = collectOutParts(outDir, runStartedAt);
+    // 已被提升到后台：这一段不再回普通 reply，而是把真实结果作为第二段
+    // 主动推回第一段保存的 reply_endpoint/reply_token。
+    if (background.promoted) {
+      const artifacts = outParts.map((part) => part && part.name).filter(Boolean);
+      background.finish({ outcome: 'completed', summary: reply, artifacts });
+      console.log('[p3394-gateway] background job completed ' + background.job.job_id);
+      return;
+    }
     if (outParts.length) console.log('[p3394-gateway] attaching ' + outParts.length + ' artifact(s) to reply');
     if (idem) remember(idem, reply);
     console.log('[p3394-gateway] agent replied ' + reply.slice(0, 120));
     postReply(envelope, reply, outParts, turnUsage);
   } catch (error) {
+    // 后台任务失败/被取消：终态必须以第二段回传，不能再走普通错误 reply
+    //（第一段 waiter 早已 resolve，普通 reply 只会成为一条无主入站消息）。
+    if (background.promoted) {
+      const cancelled = Boolean(envelope.task_id && cancelledTasks.has(envelope.task_id));
+      if (cancelled) cancelledTasks.delete(envelope.task_id);
+      background.finish({
+        outcome: 'failed',
+        error: {
+          code: cancelled ? 'p3394_background_cancelled' : 'p3394_agent_error',
+          message: sanitizeStreamText(error && error.message ? error.message : String(error)),
+        },
+      });
+      console.log('[p3394-gateway] background job failed ' + background.job.job_id);
+      return;
+    }
     // 已被 cancel 控制帧终止的任务：取消回执已发，不再补发错误回信。
     if (envelope.task_id && cancelledTasks.has(envelope.task_id)) {
       cancelledTasks.delete(envelope.task_id);
@@ -3399,6 +3866,11 @@ server.listen(PORT, GATEWAY_HOST, () => {
     });
   }
   registerWithCogseed();
+  // 决策 2 · 网关重启恢复：未投递的 finished 补发、未到期作业重挂 watchdog、
+  // 已过期作业回 timeout（job_id 幂等，宿主侧重复只入站一次）。
+  try { resumeBackgroundJobs(); } catch (error) {
+    console.error('[p3394-gateway] background job replay failed: ' + (error && error.message ? error.message : String(error)));
+  }
   if (SEND_TASK) sendTaskOneShot(SEND_TASK);
   if (HEARTBEAT_MS > 0) {
     const timer = setInterval(sendHeartbeat, HEARTBEAT_MS);
