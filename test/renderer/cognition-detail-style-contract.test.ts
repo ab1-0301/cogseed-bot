@@ -19,12 +19,18 @@ it('uses defined design tokens and one style entry for every detail surface', ()
 });
 
 
-it('system activity adopts the library header and contains its own styling changes', () => {
+it('contains compact spacing in the two list-side details and activity styling in its own card', () => {
   const read = (path: string) => readFileSync(resolve('src/renderer', path), 'utf8');
   const view = read('modules/cognition-assets/review-views.js');
   expect(view).toContain('class="ca-library-detail-title"');
   expect(view).toContain('class="ca-library-facts"');
-  const rules = read('modules/cognition-assets/details.css').split('/* System activity adopts')[1];
+  const css = read('modules/cognition-assets/details.css');
+  const compact = css.split('/* Compact reading spacing')[1].split('/* System activity adopts')[0];
+  for (const rule of compact.split('}').filter(rule => rule.includes('{'))) {
+    expect(rule).toContain('.ca-detail-card:is(.ca-activity-detail,.ca-library-detail)');
+  }
+  expect(compact).not.toMatch(/font-size:|line-height:|width:|height:|display:|background:|color:/);
+  const rules = css.split('/* System activity adopts')[1];
   expect(rules).toBeTruthy();
   for (const rule of rules.split('}').filter(rule=>rule.includes('{'))) expect(rule).toContain('.ca-activity-detail.ca-detail-card');
   expect(rules).toContain('background: transparent');
