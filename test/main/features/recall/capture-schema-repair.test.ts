@@ -17,7 +17,12 @@ vi.mock('../../../../src/main/features/chats', () => ({ getMessages: mocks.getMe
   getConversation: mocks.getConversation, listConversations: mocks.listConversations }));
 vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: mocks.buildRunner }));
 vi.mock('../../../../src/main/features/kb_embed', () => ({ closeEmbedder: vi.fn(), embedQuery: async () => { throw new Error('no optional embedding needed for isolated formation'); } }));
-vi.mock('../../../../src/main/util/boot_init', () => ({ registerDeferred: () => {}, scheduleBootBackground: () => ({ cancel: vi.fn(), promise: new Promise(() => {}) }) }));
+// The nightly sweep's finally block awaits its admitted capture tasks
+// (Promise.allSettled over control.tasks). A never-resolving scheduled
+// promise therefore hangs every fixture() sweep; resolve like the sweep
+// harness does — this file never starts the rescheduling sweep loop, whose
+// anti-spin guard is the one place an unresolved promise is required.
+vi.mock('../../../../src/main/util/boot_init', () => ({ registerDeferred: () => {}, scheduleBootBackground: () => ({ cancel: vi.fn(), promise: Promise.resolve() }) }));
 const userId = 'repair-user';
 const source = '请在后续项目会议反复复用以下会议准备模板：会议目标、背景事实、三个待决策问题、负责人和下一步行动。';
 const valid = { judgment: '会议准备模板：会议目标、背景事实、三个待决策问题、负责人和下一步行动。',
@@ -187,6 +192,38 @@ it('keeps a valid partial batch without retrying or replacing its original propo
     expect(mocks.extract).toHaveBeenCalledTimes(1);
     const candidates = await f.candidates.listRecallCandidates(userId);
     expect(candidates).toHaveLength(1); expect(candidates[0].judgment).toBe(valid.judgment);
+  } finally { f.stop(); }
+});
+
+it('keeps a valid partial versioned batch without retrying and reports the model-emitted count', async () => {
+  // One proposal violates its own schema (missing suggestedScope); its valid
+  // sibling must survive without paying the bounded format repair.
+  mocks.extract.mockResolvedValueOnce({ text: JSON.stringify({ proposalVersion: 2, proposals: [
+    { id: 'incomplete', target: 'cognition', cognition: missingScope() },
+    { id: 'complete', target: 'cognition', cognition: valid },
+  ] }), meta: {} });
+  const f = await fixture();
+  try {
+    const result = await f.capture.runRecallCapture(userId, f.id);
+    expect(result.status).toBe('review_ready');
+    expect(result.extractionRepairAttempted).toBeUndefined();
+    expect(mocks.extract).toHaveBeenCalledTimes(1);
+    expect(result.formationCheckpoint).toMatchObject({ parsedCount: 1, emittedCount: 2 });
+    const candidates = await f.candidates.listRecallCandidates(userId);
+    expect(candidates).toHaveLength(1); expect(candidates[0].judgment).toBe(valid.judgment);
+  } finally { f.stop(); }
+});
+
+it('repairs once when every versioned proposal violates the contract, then settles unparsable', async () => {
+  const allInvalid = { text: JSON.stringify({ proposalVersion: 2, proposals: [
+    { id: 'incomplete', target: 'cognition', cognition: missingScope() }] }), meta: {} };
+  mocks.extract.mockResolvedValueOnce(allInvalid).mockResolvedValueOnce(allInvalid);
+  const f = await fixture();
+  try {
+    const result = await f.capture.runRecallCapture(userId, f.id);
+    expect(result).toMatchObject({ status: 'no_candidate', extractionRepairAttempted: true, filterReason: 'candidate_unparsable' });
+    expect(mocks.extract).toHaveBeenCalledTimes(2);
+    expect(await f.candidates.listRecallCandidates(userId)).toEqual([]);
   } finally { f.stop(); }
 });
 
