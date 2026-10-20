@@ -145,4 +145,7 @@ it('来源集中展示一次，长原文、行号和附件入口来自证据读�
   const changed = loaded.render();
   expect(changed).not.toContain(excerpt); expect(changed).not.toContain('data-act="open-review-source"');
   expect(changed).toContain('来源内容发生变化');
+  loaded.store.reviewEvidence['candidate:' + candidate.id] = { loaded: true, loading: false, items: [], error: '合成读取失败' };
+  expect(loaded.render()).toContain('合成读取失败');
+  expect(loaded.render()).not.toContain('加载中…');
 });

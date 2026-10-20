@@ -535,6 +535,11 @@
           dataKey: active.dataset ? active.dataset.key || (active.closest('[data-key]') && active.closest('[data-key]').dataset.key) || '' : '',
         } : null;
         NS.render();
+        // Rendering resolves the default selection on first entry and filtering.
+        if (panelVisible() && S.route.name === 'activity' && !S.route.captureId) {
+          const id = S.route.candidateId || S.activityDetailTarget?.candidateId;
+          if (id) void NS.loadReviewEvidence('candidate', id);
+        }
         const scroll = document.getElementById('ca-scroll');
         if (!scroll) return;
         const drawer = scroll.querySelector('.ca-activity-detail.is-drawer-open');
@@ -645,14 +650,6 @@
     if (nextKey === scopeOptionsRouteKey) return;
     scopeOptionsRouteKey = nextKey;
     if (nextKey) void A.loadAssetScopeOptions();
-  });
-
-  NS.onChange(() => {
-    if (!panelVisible()) return;
-    if (S.route.name === 'activity' && !S.route.captureId) {
-      const id = S.route.candidateId || S.activityDetailTarget?.candidateId;
-      if (id) void NS.loadReviewEvidence('candidate', id);
-    }
   });
 
   // 详情页兜底加载上下文：返回栈回退/深链进入时没有经过 open-capture-detail
