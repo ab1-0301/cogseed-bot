@@ -381,6 +381,15 @@ function nextVersion(version: string): string {
   return String(current + 1);
 }
 
+/** 左时间是否严格晚于右时间。按解析后的时刻比，不按字符串字典序比——
+ *  ISO 串在时区偏移/小数位精度差异下字典序会判错方向；任一侧缺失或
+ *  不可解析时返回 false（无法证明更晚，消费方按「不采纳」处理）。 */
+function isLaterInstant(left: string | undefined, right: string | undefined): boolean {
+  const leftMs = Date.parse(String(left || ''));
+  const rightMs = Date.parse(String(right || ''));
+  return Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs > rightMs;
+}
+
 function snapshot(asset: RecallAbilityAssetRecord): AbilityAssetVersionRecord['snapshot'] {
   return assetVersionSnapshot(asset) as AbilityAssetVersionRecord['snapshot'];
 }
@@ -1722,9 +1731,13 @@ async function sweepPurgedAbilityProjectionReferences(
  *
  * 保留期已过的删除不给恢复——过期后系统对外声称的就是「已经没了」，再让它复活
  * 等于那个承诺不作数。这条与 `purged` 的终态性是同一个理由。
+ *
+ * 恢复同时解除归并去向（mergedIntoAssetId）：恢复成 active 却仍挂着
+ * 「已并入他处」的标记是混合态——归并预检会永久拒绝，条目卡死。归并历史
+ * 仍留在台账（merged_into 行）与时间线里，解除的只是记录上的活体指向。
  */
 export function restoreAbilityAsset(userId: string, assetId: string, input: AbilityAssetUserActionInput): Promise<RecallAbilityAssetRecord> {
-  return setStatus(userId, assetId, 'active', input, () => ({ deletedAt: undefined }), (current) => {
+  return setStatus(userId, assetId, 'active', input, () => ({ deletedAt: undefined, mergedIntoAssetId: undefined }), (current) => {
     if (current.status !== 'archived' && current.status !== 'deleted') {
       throw new Error('ability asset is not restorable');
     }
@@ -1958,6 +1971,9 @@ async function mergeAbilityAssetsInTransition(
   const target = await readAbilityAsset(userId, targetAssetId);
   if (!target) throw new Error('recall ability asset not found');
   assertMutableAbilityAsset(target);
+  // target 侧同款门：已归并的条目再收归并会形成 m3→m1→m2 僵尸链——
+  // 中间节点 archived 不参与注入，新内容沉进死节点、最终归宿永远收不到。
+  if (target.mergedIntoAssetId) throw new Error('ability asset has already been merged');
   if (source.type !== target.type) throw new Error('ability asset merge requires the same type');
   assertSameMergeBoundary(source, target);
   const sourceVersions = (await listAbilityAssetVersions(userId, sourceAssetId))
@@ -1992,7 +2008,9 @@ async function mergeAbilityAssetsInTransition(
   const sourceActiveSnapshot = sourceActiveIndex >= 0
     ? sourceVersions[sourceActiveIndex].snapshot
     : snapshot(source);
-  const sourceNewer = String(source.updatedAt || '') > String(target.updatedAt || '');
+  // 新旧按时间序判：乱串/缺省 updatedAt 的存量档无法证明 source
+  // 更新——不铺在用内容（source 快照仍完整进版本流，可按号找回）。
+  const sourceNewer = isLaterInstant(source.updatedAt, target.updatedAt);
   // source 曾 select 旧版（在用版不是末版）时，在用内容与末版快照不同——
   // 额外 append 一条在用内容快照，保证 activeVersion 指向的快照与在用内容
   // 恒一致（注入回放按 activeVersion 读快照，分叉=注入与所见不一致）。
@@ -2023,6 +2041,9 @@ async function mergeAbilityAssetsInTransition(
     // 锁内复核三终态（与 rollback/select/update 同款）：版本搬运多次 await，
     // 锁外预检后窗口期内被 delete/revoke 的 target 不许再被铺内容或 bump 版本。
     assertMutableAbilityAsset(current);
+    // 已归并门同样要在锁内复核：预检后窗口期里 target 被并入他处时，这里的
+    // 写入会把新内容铺进一个已改道的中转节点（僵尸链的并发窗口）。
+    if (current.mergedIntoAssetId) throw new Error('ability asset has already been merged');
     assertSameMergeBoundary(sourceLive, current);
     assertSameMergeBoundary(source, sourceLive);
     beforeTarget = current;

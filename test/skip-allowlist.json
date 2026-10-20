@@ -87,12 +87,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r5-merge-zombie-target.test.ts",
-      "title": "已归并源再次作为目标时形成 m3→m1→m2 链，最终目标未收到新内容",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/regression-r1-asset-lifecycle.test.ts",
       "title": "deletedAt 在未来（时钟拨快 10 天）：保留期判定恒真——restore 成功",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
@@ -162,25 +156,11 @@
       "restore_when": "审计前缀、字段值和整行截断均使用 Unicode 安全策略后，反转边界断言，启用并移除此条。"
     },
     {
-      "file": "test/质检/probe-sm3-restore-merged-mixed-state.test.ts",
-      "title": "归并后恢复源：状态为 active 但归并去向残留，无法再次归并",
-      "reason": "restore 仅改 status/deletedAt，merge 又按 mergedIntoAssetId 拒绝重并；本探针断言该混合态，归并源可否恢复及其标记语义尚未统一。",
-      "since": "2026-10-15",
-      "restore_when": "确定归并恢复是拒绝还是解除关联并完成状态机实现后，按所选契约改写并启用，移除此条。"
-    },
-    {
       "file": "test/质检/probe-sm5-approval-audit-labels.test.ts",
       "title": "审批提议与确认后的审计动作、标签表及四语词条映射",
       "reason": "审批动作仍未接入 AUDIT_ACTION_LABELS；四语 audit_approval 词条已存在，因此旧探针的“词条全缺”断言也已过时，不能原样启用。",
       "since": "2026-10-15",
       "restore_when": "接通审批动作标签并明确时间线映射后，删除缺键现状断言，改为验证真实审批行及四语标签渲染，启用并移除此条。"
-    },
-    {
-      "file": "test/质检/probe-sm6-merge-updatedat-lexical.test.ts",
-      "title": "源 updatedAt 非法时，归并将旧源内容覆盖目标在用版",
-      "reason": "归并仍按 updatedAt 字符串比较新旧，读入尚不校验日期；本探针断言乱串使旧内容覆盖在用版，属未修复现状。",
-      "since": "2026-10-15",
-      "restore_when": "确定非法/存量时间戳的校验与归并排序策略并实现后，反转为旧内容不能凭乱串覆盖新版的回归，启用并移除此条。"
     },
     {
       "file": "test/质检/regression-b2-corrupt-guard.test.ts",
