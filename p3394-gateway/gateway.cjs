@@ -3510,6 +3510,12 @@ async function handleEnvelope(envelope) {
     artifactNote = '\n\n[附件已保存到会话工作区，路径如下]\n' + inFiles.map((file) => '- ' + file.path).join('\n');
   }
 
+  // Declared outside the try/catch: the catch still has to decide whether
+  // this run was promoted (a background failure must be reported as phase 2,
+  // not as an ordinary error reply). A block-scoped const inside `try`
+  // would raise a ReferenceError from `catch` and swallow the error reply
+  // entirely — exactly the V-03 regression.
+  let background = null;
   try {
     const stream = createStreamEmitter(envelope);
     // 统一入口：按 runtimeFor() 选中后端（sscli 主导 / codex 专有 / oneshot
@@ -3537,7 +3543,7 @@ async function handleEnvelope(envelope) {
     // hint 每会话只注一次（peerHintThisTurn 由 marker 防重，首轮失败下轮补注）。
     // background：决策 2 的提升信号控制器——oneshot runner 在 CLI 输出里识别到
     // 提升信号后立即回 accepted 并停止等待；其余 runtime 不认识该回调则维持原行为。
-    const background = createBackgroundController(envelope, () => stream.stop());
+    background = createBackgroundController(envelope, () => stream.stop());
     const rawReply = await runtime.deliver(sessionId, envelope.message_id, text, { cwd: runtimeDir, taskId: envelope.task_id, artifactNote, peerCallHint: peerHintThisTurn, execPrefs: executionPrefsFor(envelope), background }, (delta) => stream.push(delta), (line) => stream.pushProgress(line));
     if (peerHintThisTurn && hintMark) {
       try { fs.writeFileSync(hintMark, String(Date.now())); } catch { /* best effort：下轮重注无害 */ }
@@ -3567,7 +3573,7 @@ async function handleEnvelope(envelope) {
   } catch (error) {
     // 后台任务失败/被取消：终态必须以第二段回传，不能再走普通错误 reply
     //（第一段 waiter 早已 resolve，普通 reply 只会成为一条无主入站消息）。
-    if (background.promoted) {
+    if (background && background.promoted) {
       const cancelled = Boolean(envelope.task_id && cancelledTasks.has(envelope.task_id));
       if (cancelled) cancelledTasks.delete(envelope.task_id);
       background.finish({
