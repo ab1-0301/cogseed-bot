@@ -44,7 +44,9 @@ import {
 const RUNTIME_OMISSION_REASON: Partial<Record<AssetRuntimeBlockReason, OmittedAssetRef['reason']>> = {
   status_not_active: 'asset_paused',
   maturity_below_default_use: 'maturity_requires_user_selection',
-  not_applicable_context: 'not_applicable_context',
+  // not_applicable_context 不在此映射：runtime 闸门已不再产出该原因
+  // （适用性条件是自由文本，字面不匹配不能证伪——见 formal-assets/runtime），
+  // 语义适用性评估的 not_applicable_context 省略走各自直写路径。
   forbidden_context: 'forbidden_context',
   target_agent_not_allowed: 'target_agent_not_allowed',
   scope_mismatch: 'scope_mismatch',
@@ -1485,6 +1487,7 @@ async function validateFrozenProjectionAssets(
   projection: ContextProjectionRecord,
   requireCommitted: boolean,
   runtimeScope: AssetScopeContext = {},
+  assetsById?: ReadonlyMap<string, RecallAbilityAssetRecord>,
 ): Promise<Record<string, string>> {
   if (requireCommitted && !isCommittedProjection(projection)) {
     throw projectionKnowledgeError('projection_not_committed');
@@ -1500,7 +1503,9 @@ async function validateFrozenProjectionAssets(
   for (const assetId of projection.assetIds) {
     let asset: RecallAbilityAssetRecord;
     try {
-      asset = await readAbilityAsset(userId, assetId);
+      // 快照预载：调用链上游本轮已读过的记录直接复用，miss 才回退直读
+      // （预读瞬时失败而资产实际存在时，这里仍按原语义读到并继续判定）。
+      asset = assetsById?.get(assetId) ?? await readAbilityAsset(userId, assetId);
     } catch {
       throw projectionKnowledgeError('projection_asset_missing');
     }
@@ -1543,17 +1548,19 @@ export function validateProjectionAssetVersions(
   userId: string,
   projection: ContextProjectionRecord,
   runtimeScope: AssetScopeContext = {},
+  assetsById?: ReadonlyMap<string, RecallAbilityAssetRecord>,
 ): Promise<Record<string, string>> {
-  return validateFrozenProjectionAssets(userId, projection, false, runtimeScope);
+  return validateFrozenProjectionAssets(userId, projection, false, runtimeScope, assetsById);
 }
 
 export function validateCommittedProjectionAssetVersions(
   userId: string,
   projection: ContextProjectionRecord,
   runtimeScope: AssetScopeContext = {},
+  assetsById?: ReadonlyMap<string, RecallAbilityAssetRecord>,
 ): Promise<Record<string, string>> {
   // 返回当前仍可读取的版本子集；非 active 是逐条停用，正文版本或权限漂移仍整组拒绝。
-  return validateFrozenProjectionAssets(userId, projection, true, runtimeScope);
+  return validateFrozenProjectionAssets(userId, projection, true, runtimeScope, assetsById);
 }
 
 /** 系统级版本递增后同步刷新存活 committed 投影的 assetVersions。

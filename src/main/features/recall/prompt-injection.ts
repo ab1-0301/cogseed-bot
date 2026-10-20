@@ -722,6 +722,13 @@ async function buildPromptContextForCommittedProjection(
   const carriesRelations = carriesSemanticaRelations(userId, projection);
   const liveAssets = new Map<string, Awaited<ReturnType<typeof readAbilityAsset>>>();
   for (const frozenAsset of knowledge.abilityAssets) {
+    // 单次快照：knowledge 加载刚读过这批资产，这里直接复用本轮快照，
+    // 不再对同一资产各读一遍全库；快照缺席（罕见）才回退直读。
+    const snapshotHit = knowledge.loadedRecords?.get(frozenAsset.id);
+    if (snapshotHit) {
+      liveAssets.set(frozenAsset.id, snapshotHit);
+      continue;
+    }
     try {
       liveAssets.set(frozenAsset.id, await readAbilityAsset(userId, frozenAsset.id));
     } catch (error) {
