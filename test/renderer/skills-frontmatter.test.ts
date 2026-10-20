@@ -317,27 +317,32 @@ describe('skills renderer frontmatter parsing', () => {
   });
 
   it('renders Recall candidate judgment, scope, evidence, and action set', () => {
-    const html = renderCognition(
+    const candidate = cognitionCandidate({
+      sourceRefs: [
+        ...nightlyFormation().sourceRefs,
+        { kind: 'execution', id: 'run-1', title: '运行证据' },
+        { kind: 'memory', id: 'experience-1', title: '记忆证据' },
+      ],
+    });
+    const loaded = loadCognitionAssets(
+      { candidates: [candidate] },
       { name: 'review', candidateId: 'cand-review' },
-      {
-        candidates: [cognitionCandidate({
-          sourceRefs: [
-            ...nightlyFormation().sourceRefs,
-            { kind: 'execution', id: 'run-1', title: '运行证据' },
-            { kind: 'memory', id: 'experience-1', title: '记忆证据' },
-          ],
-        })],
-      },
     );
+    const html = loaded.render();
 
-    expect(html).toContain('data-f="judgment"');
+    // 只读详情展示可见正文与范围；编辑控件与原值回填只在编辑态出现。
     expect(html).toContain('Keep every approval tied to source evidence.');
-    expect(html).toContain('data-f="scope"');
-    expect(html).toContain('value="原有设置：project、审查与评审"');
+    expect(html).toContain('使用范围');
+    expect(html).toContain('project、审查与评审');
     expect(visibleText(html)).toContain('运行证据');
     expect(visibleText(html)).toContain('记忆证据');
     expect(html).toContain('data-act="cand-adopt-with-form"');
     expect(html).toContain('data-act="cand-decide"');
+
+    const editing = loaded.ns.candidate.formCard(candidate, { compact: true, editing: true });
+    expect(editing).toContain('data-f="judgment"');
+    expect(editing).toContain('data-f="scope"');
+    expect(editing).toContain('value="原有设置：project、审查与评审"');
   });
 
   it('renders current proof counts and usage records in asset detail', () => {

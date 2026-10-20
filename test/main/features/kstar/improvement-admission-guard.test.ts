@@ -35,6 +35,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAssetStewardTools } from '../../../../src/main/model/core-agent/asset-steward-tools';
 import { createPersonalOntologyTools } from '../../../../src/main/model/core-agent/personal-ontology-tools';
 import { createCognitionKernelTools } from '../../../../src/main/model/core-agent/cognition-kernel-tools';
+import { createCognitionCreateTools } from '../../../../src/main/model/core-agent/cognition-create-tools';
+import { createCognitionEditTools } from '../../../../src/main/model/core-agent/cognition-edit-tools';
 import { createRecallToolSuite } from '../../../../src/main/model/core-agent/recall-tools';
 import { createExperienceTools } from '../../../../src/main/model/core-agent/experience-tools';
 import { TOOL_CATALOG } from '../../../../src/main/model/core-agent/tool-catalog';
@@ -63,6 +65,11 @@ const F = {
   approvalService: 'src/main/features/recall/asset-approval-service.ts',
   profileSync: 'src/main/features/recall/personal-profile-sync.ts',
   cleanupReport: 'src/main/features/recall/cleanup-report-service.ts',
+  contentOrganization: 'src/main/features/recall/content-organization.ts',
+  feedbackVersionContext: 'src/main/features/recall/feedback-version-context.ts',
+  captureService: 'src/main/features/recall/capture-service.ts',
+  stockProvenance: 'src/main/features/recall/stock-organization-provenance.ts',
+  stockOrganization: 'src/main/features/recall/stock-organization.ts',
 } as const;
 
 function rel(abs: string): string {
@@ -128,9 +135,39 @@ function stripComments(source: string): string {
       i += 2;
       continue;
     }
+    // Regex literals can contain quotes (`/["\\u0000-\\u001f]/`); treating the
+    // quote as a string start swallows a following block comment. A slash after
+    // an operator/opening token starts a regex; a slash after a value is division.
+    if (ch === '/' && /[=(:,[!&|?{};>]/.test(previousSignificant(source, i))) {
+      i = skipRegex(source, i) + 1;
+      continue;
+    }
     i += 1;
   }
   return out.join('');
+}
+
+function previousSignificant(source: string, index: number): string {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (!/\s/.test(source[i])) return source[i];
+  }
+  return '';
+}
+
+function skipRegex(source: string, slashIndex: number): number {
+  let inClass = false;
+  for (let i = slashIndex + 1; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) {
+      let end = i + 1;
+      while (/[a-z]/i.test(source[end] || '')) end += 1;
+      return end - 1;
+    } else if (ch === '\n') return i;
+  }
+  return source.length - 1;
 }
 
 function skipString(source: string, quoteIndex: number): number {
@@ -311,6 +348,14 @@ describe('② 不存在第二处「采用判定」', () => {
       file: F.cleanupReport,
       why: '**另一个域**的状态枚举：大扫除条目的处置结果 `CleanupItemStatus`，与「资产被任务采用」无关。',
     },
+    {
+      file: F.candidateService,
+      why: '**另一个域**的状态枚举：候选记录启动迁移的逐条日志状态（applied/current/failed/blocked/missing），与资产采用判定和准入无关。',
+    },
+    {
+      file: F.contentOrganization,
+      why: '**另一个域**的执行结果：候选内容组织/整理的回执状态，表示组织动作是否已提交，不读取采用回执也不决定资产准入。',
+    },
   ];
 
   const APPLIED_LITERAL = /['"]applied['"]/g;
@@ -366,6 +411,11 @@ describe('② 不存在第二处「采用判定」', () => {
 describe('③ 不存在第二处版本比对', () => {
   /** 版本比对允许处：每项都写清为什么它不是「第二套重检」。 */
   const versionCompareAllowlist: Array<{ file: string; currentVersionHits: number; why: string }> = [
+    {
+      file: F.feedbackVersionContext,
+      currentVersionHits: 1,
+      why: '夜间反馈的只读上下文标注：把反馈版本与当前在用版比较后标成 current/historical，仅用于展示与后续复盘，不校验调用方基线、不做准入重检、不写资产。',
+    },
     {
       file: F.assetService,
       currentVersionHits: 7,
@@ -430,7 +480,11 @@ describe('③ 不存在第二处版本比对', () => {
     expect(userCasHits).toHaveLength(2);
     const outcomeCasHits = commitHits.filter(hit => hit.text.includes('return current'));
     expect(outcomeCasHits).toHaveLength(3);
-    expect(outcomeCasHits.every(hit => hit.text.includes('current.activeVersion || current.version'))).toBe(true);
+    // 当前在用版由 activeVersionOf() 统一收口（activeVersion || version），
+    // 不能因为辅助函数抽取而把三处成果绑定当成缺失。
+    expect(outcomeCasHits.every(hit => hit.text.includes('activeVersionOf(current) !== expectedVersion')
+      || hit.text.includes('activeVersionOf(current) !== input.expectedVersion')),
+      `成果版本绑定必须以当前在用版为基线：\n${outcomeCasHits.map(hit => `${hit.line} ${hit.text}`).join('\n')}`).toBe(true);
     const policyHits = expectationHits.filter(hit => hit.file === F.automaticPolicy);
     expect(policyHits).toHaveLength(1);
     const supportHits = expectationHits.filter(hit => hit.file === F.automaticSupport);
@@ -450,17 +504,25 @@ describe('③ 不存在第二处版本比对', () => {
     // 调用方提供的基线、不做准入重检，实际回退仍走资产 owner 的回退写锁。
     const undoHits = expectationHits.filter(hit => hit.file === F.automaticFormationUndo);
     expect(undoHits).toHaveLength(1);
-    expect(expectationHits.every(hit => [F.assetService, F.automaticPolicy, F.automaticSupport, F.standingAuthority, F.automaticFormationUndo].includes(hit.file as typeof F.assetService)), hitSummary(expectationHits)).toBe(true);
+    // 其余三处只比对已冻结的历史锚点/准备快照：形成复检把候选记录的
+    // targetVersionUsed 与准备时的版本对齐（capture-service），stock 组织
+    // 重放要求提交的 targetVersionUsed 与 job.prepared 完全一致（provenance），
+    // 本体命令则绑定 job 内记录的 expectedVersion（stock-organization）。
+    // 它们都不读取资产当前在用版，也不承担准入重检。
+    expect(expectationHits.every(hit => [F.assetService, F.automaticPolicy, F.automaticSupport, F.standingAuthority,
+      F.automaticFormationUndo, F.captureService, F.stockProvenance, F.stockOrganization].includes(hit.file as typeof F.assetService)), hitSummary(expectationHits)).toBe(true);
     const standingCode = stripComments(readSource(F.standingAuthority));
     expect(standingCode).not.toMatch(/\b(?:createAbilityAsset|updateAbilityAsset|promoteRecallCandidate|persistCognitionSource|writeRecallJsonRecord|updateRecallJsonRecord)\s*\(/);
     const supportCode = stripComments(readSource(F.automaticSupport));
     expect(supportCode).not.toMatch(/\b(?:createAbilityAsset|updateAbilityAsset|promoteRecallCandidate|revokeAbilityAsset|deleteAbilityAsset|rollbackAbilityAsset|withOntologyFormationPromotion|persistCognitionSource)\s*\(/);
     expect(supportCode).not.toMatch(/\bupdateRecallJsonRecord\s*\(/);
-    // Its single allowed persistence call stores only source-support audit
-    // coordinates/hashes, never a second asset write or publication gateway.
+    // Both persistence calls are audit/observation stores: the compact support
+    // receipt and the reusable source observation. Neither writes an asset or
+    // opens a second publication gateway.
     expect(supportCode).toContain("const COLLECTION = 'automatic-source-support'");
-    expect([...supportCode.matchAll(/\bwriteRecallJsonRecord\s*\(/g)]).toHaveLength(1);
+    expect([...supportCode.matchAll(/\bwriteRecallJsonRecord\s*\(/g)]).toHaveLength(2);
     expect(supportCode).toMatch(/\bwriteRecallJsonRecord\s*\(\s*userId,\s*COLLECTION,\s*id,\s*receipt\s*\)/);
+    expect(supportCode).toMatch(/\bwriteRecallJsonRecord\s*\(\s*userId,\s*OBSERVATIONS,\s*observation\.id,\s*observation\s*\)/);
     const policyBody = sliceFunctionBody(stripComments(readSource(F.automaticPolicy)), 'evaluateNightlyAutomaticApproval');
     expect(policyBody).not.toMatch(/(?:updateAbilityAsset|promoteRecallCandidate|writeRecallJsonRecord|updateRecallJsonRecord)\s*\(/);
     expect(policyHits.every(hit => hit.text.includes('targetVersionUsed'))).toBe(true);
@@ -518,6 +580,8 @@ describe('④ tool-catalog recall 组工具面受控扩展', () => {
     'list_ability_assets',
     'read_ability_asset',
     'list_asset_change_proposals',
+    'create_cognition',
+    'edit_cognition',
     'edit_ability_asset',
     'merge_ability_assets',
     'archive_ability_asset',
@@ -539,6 +603,8 @@ describe('④ tool-catalog recall 组工具面受控扩展', () => {
         ...createPersonalOntologyTools({ userId: 'admission-guard' }),
         ...createExperienceTools({ userId: 'admission-guard' }),
         ...createCognitionKernelTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
+        ...createCognitionCreateTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
+        ...createCognitionEditTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
       ].map((tool) => tool.name);
     } finally {
       vi.unstubAllEnvs();

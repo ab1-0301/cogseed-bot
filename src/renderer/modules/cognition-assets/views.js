@@ -2001,7 +2001,11 @@
     const available = (asset.type === 'cognition' || CATEGORIES.some(([type]) => type === asset.type)) && ['active', 'paused'].includes(asset.status);
     const selected = versions.find(item => String(item.version) === String(selectedVersion)) || versions.find(item => String(item.version) !== active) || versions[0];
     const snap = selected.snapshot || {};
-    const snapshot = (title, body) => `<div><strong>${esc(title)}</strong>${cognitionContentFields(body)}${cognitionRelated(body)}${cognitionSources(body.evidenceRefs || [], 'asset:' + asset.id)}${kstarEpisodeSection(S.route)}</div>`;
+    const snapshot = (title, body) => {
+      const refs = Array.isArray(body.evidenceRefs) ? body.evidenceRefs : [];
+      const origin = snapshotOriginText(body.learningSignal, body.learningProvenance);
+      return `<div><strong>${esc(title)}</strong>${cognitionContentFields(body)}${cognitionRelated(body)}${origin ? `<p class="note">${esc(T('cognition.asset_origin_label', '怎么来的'))}：${esc(origin)}</p>` : ''}${refs.length ? evidenceGroupsHtml(refs) : ''}${kstarEpisodeSection(S.route)}</div>`;
+    };
     const current = versions.find(item => String(item.version) === active)?.snapshot || asset;
     const titleDiff = snap.title !== current.title ? T('cognition.prototype_title_diff', '标题：{before} → {after}', { before: snap.title || '', after: current.title || '' }) + '；' : '';
     const pickerLabel = T('cognition.prototype_choose_version', '选择历史版本');

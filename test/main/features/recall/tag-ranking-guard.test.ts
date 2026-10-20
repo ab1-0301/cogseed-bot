@@ -169,11 +169,11 @@ describe('反漂移源码级断言', () => {
 
   it('⑥ tool-catalog.ts 工具名字集合按已授权的本体查询能力更新', async () => {
     const { TOOL_CATALOG } = await import('../../../../src/main/model/core-agent/tool-catalog');
-    // 排除已退役的 propose_ability_asset，其余工具名称保持集合守卫。
+    // 集合包含主动创建与编辑入口，排除已退役的 propose_ability_asset。
     const frozen = [
       'add_custom_connector', 'archive_ability_asset', 'ask_materials', 'bash', 'briefing_get', 'briefing_schedule',
-      'call_connector_tool', 'chat_read', 'chat_search', 'cognition_ontology_query', 'create_artifact', 'create_docx', 'create_pptx', 'create_xlsx',
-      'cross_session_memory', 'delete_ability_asset', 'delete_file', 'edit_ability_asset', 'edit_file', 'edit_office',
+      'call_connector_tool', 'chat_read', 'chat_search', 'cognition_ontology_query', 'create_artifact', 'create_cognition', 'create_docx', 'create_pptx', 'create_xlsx',
+      'cross_session_memory', 'delete_ability_asset', 'delete_file', 'edit_ability_asset', 'edit_cognition', 'edit_file', 'edit_office',
       'expense_case_status', 'expense_configuration_status', 'expense_precheck_case', 'feishu_dashboard', 'generate_image',
       'grep_files', 'html_to_pdf', 'interactive_cli_close', 'interactive_cli_read', 'interactive_cli_send',
       'interactive_cli_start', 'kb_list', 'kb_read', 'kb_search', 'list_ability_assets', 'list_asset_change_proposals',
