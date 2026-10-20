@@ -396,7 +396,11 @@ async function noteProjectionOmission(
       const { recordInjectionReceipt } = await import('./injection-receipt');
       const { updateRecallJsonRecord } = await import('./store');
       await recordInjectionReceipt(userId, { taskRunId: turnTaskRunId || projection.taskRunId,
-        projectionId: projection.id, assetId: asset.id, assetVersion: String(projection.assetVersions?.[asset.id] || abilityAssetActiveVersion(asset)),
+        projectionId: projection.id, assetId: asset.id,
+        // 轻量引用（只有可选 version，没有 activeVersion）不能走
+        // abilityAssetActiveVersion：投影冻结版本优先（在用版口径），回落
+        // 引用自带 version、最后 '1'——与该函数的兜底语义保持一致。
+        assetVersion: String(projection.assetVersions?.[asset.id] || asset.version || '1'),
         boundary: 'real', status: 'omitted', channel: 'projection', reason });
       await updateRecallJsonRecord(userId, 'projections', projection.id, current => current ? { ...current,
         omittedRefs: [...(Array.isArray(current.omittedRefs) ? current.omittedRefs : []).filter(ref => ref.assetId !== asset.id), { assetId: asset.id, reason }] } : current);
