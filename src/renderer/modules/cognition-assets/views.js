@@ -1908,17 +1908,18 @@
       const resolved = evidenceState?.items?.find(item => item.ref?.kind === ref.kind && item.ref?.id === ref.id);
       const view = resolveSourceRef(resolved?.title ? { ...ref, title: resolved.title } : ref);
       const activity = String(stateKey).startsWith('candidate:') && S.route?.name === 'activity';
-      if (activity && /^会话\s+[\w-]+\/[\w-]+(?:\s*·|$)|^(?:[a-z]+[-_])?[a-f0-9]{12,}(?:\/msg_[a-f0-9]+)?(?:…|\.\.\.)?$/i.test(view.name)) {
+      const detail = activity || (String(stateKey).startsWith('asset:') && S.route?.name === 'overview');
+      if (detail && /^会话\s+[\w-]+\/[\w-]+(?:\s*·|$)|^(?:[a-z]+[-_])?[a-f0-9]{12,}(?:\/msg_[a-f0-9]+)?(?:…|\.\.\.)?$/i.test(view.name)) {
         view.name = ''; view.state = 'unavailable'; view.openRoute = 'none';
       }
       const unavailable = ['unavailable', 'changed', 'ambiguous', 'unmatched'].includes(resolved?.state) || view.state === 'unavailable' || ref.degraded === true;
-      const located = activity && !!ref.locator;
+      const located = detail && !!ref.locator;
       const readableLocated = located && resolved?.state === 'available';
       const label = view.state === 'processing' ? T('cognition.evidence_source_processing', '来源整理中') : unavailable ? T('cognition.source_unavailable_label', '来源记录不可用')
         : view.state === 'immediate' ? T('cognition.evidence_immediate_note', '对话中当场记（无独立会话出处）')
           : view.name || T('cognition.evidence_fallback', '来源记录');
       const open = readableLocated && resolved.openTarget
-        ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-review-source', { id: ref.id, small: true, className: 'rnm ca-review-source-link', data: { 'evidence-key': stateKey } })
+        ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-review-source', { id: ref.id, small: true, className: 'rnm ca-review-source-link', data: { 'evidence-key': stateKey, 'source-kind': ref.kind } })
         : located ? '' : !unavailable && view.openRoute === 'conversation'
         ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-conversation', { id: view.openTarget, small: true, className: 'rnm ca-review-source-link' })
         : !unavailable && view.openRoute === 'kstar'

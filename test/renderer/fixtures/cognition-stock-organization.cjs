@@ -119,6 +119,60 @@ app.whenReady().then(async () => {
     await waitFor('saved detail', () => js(`document.querySelector('.ca-library-detail')?.textContent.includes('v2')`));
     check('saved detail displays purpose and version', await js(`document.querySelector('.ca-library-detail').textContent.includes(${JSON.stringify(value)})`));
     await capture('stock-saved-detail');
+    // Located text attachment evidence uses the same production path on both pages.
+    const chats = load('features/chats.ts'), attachments = load('features/chat_attachments.ts');
+    const sourceCid = 'synthetic-source-preview', messageId = 'synthetic-source-message', name = 'synthetic-checklist.txt';
+    const quote = '合成设备超过 80°C 时暂停检查，预计复核通过后恢复。';
+    const sourceText = '合成检查记录\n' + quote + '\n' + '记录设备编号与复核结果。'.repeat(24);
+    await chats.createConversation(uid, { conversationId: sourceCid, kind: 'normal', title: '合成设备检查记录' });
+    const uploaded = await attachments.uploadAttachment(uid, sourceCid, name, Buffer.from(sourceText));
+    if (!uploaded.ok) throw new Error('Synthetic attachment upload failed');
+    await load('storage.ts').appendJsonlAtomic(load('util/project-layout.ts').conversationMessageFile(uid, sourceCid),
+      { id: messageId, ts: new Date().toISOString(), from: 'user', to: ['commander'], text: '请核对合成附件。', attachments: [uploaded.info.name] });
+    const resolution = await load('features/recall/source-locator.ts').resolveLegacyOntologySource(uid, `会话 ${sourceCid}/${messageId} · 已确认 · ${quote}`);
+    if (resolution.refs.length !== 1) throw new Error('Synthetic source did not resolve');
+    const sourceAsset = { ...asset, id: 'synthetic-preview-asset', title: '合成设备检查与异常恢复记录规范：温度、编号和复核条件', evidenceRefs: resolution.refs };
+    await store.writeRecallJsonRecord(uid, 'ability-assets', sourceAsset.id, sourceAsset);
+    const sourceUnit = (await load('features/recall/stock-organization.ts').inventoryStockOrganization(uid)).find(row => row.asset?.id === sourceAsset.id);
+    const sourceJobId = 'synthetic-preview-job', sourceCandidateId = candidates.candidateIdForCaptureKey(sourceJobId);
+    const sourcePrepared = { ...prepared, summary: sourceAsset.title, captureKey: sourceJobId, sourceRefs: resolution.refs, evidenceRefs: resolution.refs,
+      targetAssetId: sourceAsset.id, stockOrganizationProvenance: { ...prepared.stockOrganizationProvenance, jobId: sourceJobId,
+        unitKey: sourceUnit.key, assetId: sourceAsset.id, originalSourceUnrecorded: false } };
+    await store.writeRecallJsonRecord(uid, 'stock-organization', sourceJobId, { schemaVersion: 1, ownerId: uid, id: sourceJobId,
+      unit: sourceUnit, fingerprint: 'synthetic-preview', candidateId: sourceCandidateId, prepared: sourcePrepared, state: 'prepared', updatedAt: at });
+    await load('features/recall/stock-organization-provenance.ts').withStockOrganizationWrite(uid, sourcePrepared, () => candidates.saveRecallCandidate(uid, sourcePrepared));
+    for (const page of ['activity', 'overview']) {
+      for (const narrow of [false, true]) {
+        window.setSize(narrow ? 900 : 1440, narrow ? 740 : 960); await delay(120);
+        await js(`(async()=>{await CogAssets.reload();CogAssets.router.go(${JSON.stringify(page === 'activity'
+          ? { name: page, candidateId: sourceCandidateId } : { name: page, assetId: sourceAsset.id })});})()`);
+        if (narrow) await activate(page === 'activity' ? `[data-act="activity-select"][data-id="candidate:${sourceCandidateId}"]` : `[data-act="library-select"][data-id="${sourceAsset.id}"]`);
+        await waitFor('located source link', () => js(`!!document.querySelector('[data-act="open-review-source"]')`));
+        const selector = `[data-detail-fold-key="sources"] > summary`;
+        if (!await js(`document.querySelector('[data-detail-fold-key="sources"]').open`)) {
+          await js(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+          window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
+          window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' }); await delay(100);
+        }
+        await js(`document.querySelector('[data-act="open-review-source"]').scrollIntoView({block:'center'})`);
+        check(`${page} ${narrow ? 'narrow' : 'desktop'} shows verified source position and reachable footer`, await js(`(() => {
+          const body=document.querySelector('.ca-detail-body');
+          return body.textContent.includes('原文第 2–2 行') && body.textContent.includes(${JSON.stringify(quote)})
+            && body.scrollWidth<=body.clientWidth && document.querySelector('[data-detail-fold-key="sources"]').open
+            && [...document.querySelectorAll('.ca-detail-footer button')].every(b=>b.getBoundingClientRect().bottom<=innerHeight);
+        })()`));
+        await capture(`source-${page}-${narrow ? 'narrow' : 'desktop'}`);
+        await activate('[data-act="open-review-source"]');
+        await waitFor('attachment preview', () => js(`document.querySelector('.chat-file-viewer:not([hidden])')?.textContent.includes(${JSON.stringify(quote)})`));
+        check(`${page} ${narrow ? 'narrow' : 'desktop'} opens the text attachment without a covering drawer`, await js(`!document.querySelector('.ca-detail-card.is-drawer-open')`));
+        await capture(`preview-${page}-${narrow ? 'narrow' : 'desktop'}`);
+        await activate('.chat-file-viewer-close');
+      }
+    }
+    await load('features/recall/source-control.ts').pauseCognitionSource(uid, { kind: 'conversation', id: sourceCid });
+    await js(`CogAssets.reload()`);
+    await waitFor('unavailable source', () => js(`!!document.querySelector('.ca-detail-source-alerts')`));
+    check('source pause removes the attachment action and old excerpt above the collapsed source section', await js(`!!document.querySelector('.ca-detail-source-alerts')&&!document.querySelector('[data-act="open-review-source"]')&&!document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`));
   } catch (error) { outcome.failed.push(error.stack || String(error));
     if (window) { outcome.pageError = await js(`Array.from(document.querySelectorAll('[role=dialog], .ui-toast')).map(el=>el.textContent).join('\\n')`).catch(()=>''); await capture('stock-failure').catch(()=>{}); }
   }

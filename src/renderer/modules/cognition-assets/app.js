@@ -192,15 +192,17 @@
           }
           case 'open-review-source': {
             const [kind, targetId] = String(el.dataset.evidenceKey || '').split(':');
-            if (kind !== 'candidate' || S.route.name !== 'activity') break;
-            const result = await NS.api.call('recall.reviewEvidence.read', { candidateId: targetId });
-            const evidence = result.items?.find(item => item.ref?.id === id);
+            const activity = kind === 'candidate' && S.route.name === 'activity';
+            const library = kind === 'asset' && S.route.name === 'overview';
+            if (!targetId || (!activity && !library)) break;
+            const result = await NS.api.call('recall.reviewEvidence.read', activity ? { candidateId: targetId } : { assetId: targetId });
+            const evidence = result.items?.find(item => item.ref?.id === id && item.ref?.kind === el.dataset.sourceKind);
             if (evidence?.state !== 'available' || !evidence.openTarget) throw new Error(T('cognition.activity_source_changed', '来源内容发生变化，需要重新核对原文。'));
             const target = evidence.openTarget;
             if (target.attachmentName) {
               const file = await window.cogseed.invoke('attachments.absPath', { cid: target.conversationId, name: target.attachmentName });
               if (!file?.ok || typeof openChatFileViewer !== 'function') throw new Error(T('cognition.source_unavailable_label', '来源记录不可用'));
-              NS.activityController?.closeForSourcePreview();
+              (activity ? NS.activityController : NS.library)?.closeForSourcePreview();
               await openChatFileViewer(file.path, target.attachmentName, { cid: target.conversationId });
             } else NS.openConversation(target.conversationId);
             break;

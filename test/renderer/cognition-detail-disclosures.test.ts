@@ -96,3 +96,28 @@ it.each(['library', 'activity'])('%s restores keyed folds across inserted relati
   controller.restoreRenderState(root('b', [refreshed]), opened);
   expect(refreshed.open).toBe(true);
 });
+
+it.each(['activity', 'overview'])('%s renders verified attachment locations and keeps unreadable evidence outside the source fold', page => {
+  const key = page === 'activity' ? 'candidate:synthetic-candidate' : 'asset:synthetic-asset';
+  const ref = { kind: 'artifact', id: 'synthetic-attachment', title: '合成检查记录.txt', locator: {
+    conversationId: 'synthetic-source', messageId: 'synthetic-message', attachmentName: '合成检查记录.txt' } };
+  const loaded = loadCognitionAssets({ reviewEvidence: { [key]: { loaded: true, items: [{ ref, state: 'available', title: ref.title,
+    excerpt: '合成附件中的检查要求。', location: { startLine: 2, endLine: 3 }, openTarget: ref.locator }] } } }, { name: page });
+  const html = loaded.ui.cognitionSources([ref], key, { fold: true });
+  expect(html).toContain('data-act="open-review-source"'); expect(html).toContain(`data-evidence-key="${key}"`);
+  expect(html).toContain('data-source-kind="artifact"'); expect(html).toContain('原文第 2–3 行');
+  loaded.store.reviewEvidence[key].items[0].state = 'changed';
+  const changed = loaded.ui.cognitionSources([ref], key, { fold: true });
+  expect(changed).not.toContain('data-act="open-review-source"'); expect(changed).not.toContain('合成附件中的检查要求。');
+  expect(changed.indexOf('来源内容发生变化')).toBeLessThan(changed.indexOf('<details'));
+});
+
+it('keeps cleared candidate outcomes readable without resurrecting actions or saved content', () => {
+  const cleared = { ...candidate, contentPurgedAt: '2026-10-20T04:00:00Z', judgment: '', summary: '内容已清除',
+    capabilities: { canView: true, countsAsPending: false, isTerminal: true, displayState: 'content_purged' } };
+  const loaded = loadCognitionAssets({ candidates: [cleared] }, { name: 'activity', activityView: 'done', candidateId: cleared.id });
+  const html = loaded.render();
+  expect(html).toContain('内容已清除'); expect(html).toContain('不能编辑、确认或恢复内容');
+  expect(html).not.toContain('data-act="cand-adopt-with-form"');
+  expect(loaded.ns.candidate.attentionReady(cleared)).toBe(false);
+});

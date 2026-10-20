@@ -316,5 +316,10 @@
     const media = window.matchMedia('(max-width: 1100px), (max-height: 500px)');
     media.addEventListener?.('change', () => { if (S.route.name === 'overview') NS.notify(); });
   }
-  NS.library = { closeFilters, hydrateFilters, render, filtered, isFormalAsset, handledActions: actions, handleClick, handleInput, handleKeydown, shouldGuard, guardNavigation, actionFinished, revealAsset, captureRenderState, restoreRenderState, state };
+  function closeForSourcePreview() {
+    if (!state.drawer) return;
+    state.drawer = false;
+    NS.notify();
+  }
+  NS.library = { closeFilters, hydrateFilters, render, filtered, isFormalAsset, handledActions: actions, handleClick, handleInput, handleKeydown, shouldGuard, guardNavigation, actionFinished, revealAsset, captureRenderState, restoreRenderState, closeForSourcePreview, state };
 })();

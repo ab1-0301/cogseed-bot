@@ -11,6 +11,6 @@ it('reviews and saves a stock suggestion through the production Electron page an
   const outcome = JSON.parse(line!.slice('@@STOCK_UI@@'.length));
   process.stdout.write(`STOCK_UI ${JSON.stringify(outcome)}\n`);
   expect(outcome.failed).toEqual([]);
-  expect(outcome.passed).toHaveLength(7);
+  expect(outcome.passed).toHaveLength(16);
   expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
 }, 70_000);
