@@ -178,7 +178,7 @@ import { invokeHandlers as contributionHandlers } from './contribution';
 import { invokeHandlers as memoryHandlers } from './memory';
 import { invokeHandlers as ontologyGraphHandlers } from './ontology-graph';
 import { invokeHandlers as semanticaSettingsHandlers } from './semantica-settings';
-import { invokeHandlers as cognitionHandlers } from './cognition';
+import { invokeHandlers as cognitionHandlers, ontologyErrorDetails } from './cognition';
 import { invokeHandlers as transcriptHandlers } from './transcript';
 import { invokeHandlers as meetingHandlers } from './meeting';
 import { invokeHandlers as updatesHandlers } from './updates';
@@ -7728,6 +7728,7 @@ export function register(): void {
         qualityReport?: unknown;
         promotionReasons?: string[];
         blockRule?: string;
+        details?: Record<string, unknown>;
         securityBlocked?: boolean;
         securityUnavailable?: boolean;
         securityOverridable?: boolean;
@@ -7750,6 +7751,8 @@ export function register(): void {
       // 界面要能说出"到底哪条规则拦的"。只透传标识串，不透传原因码原文与正文。
       const blockRule = (err as { blockRule?: unknown }).blockRule;
       if (typeof blockRule === 'string' && blockRule) out.blockRule = blockRule;
+      const ontologyDetails = ontologyErrorDetails(channel, err);
+      if (ontologyDetails) out.details = ontologyDetails;
       const installInfo = marketplace.getMarketplaceInstallErrorInfo(err);
       if (installInfo.kind) {
         out.marketplaceKind = installInfo.kind;

@@ -90,4 +90,19 @@ describe('cognition ontology history archive', () => {
     expect(outcome).toMatchObject({ ok: true, archivedHistory: 0, archivedReceipts: 0 });
     expect(store.loadCognitionStoreSync(uid).ontology!.history).toEqual(untouched.history);
   });
+
+  it('service wrapper rejects invalid bounds, archives through the transition and notifies once', async () => {
+    const store = await loaded();
+    await createAndEdit(store, 2);
+    const service = await import('../../../src/main/features/cognition/ontology/service');
+    await expect(service.archiveOntologyHistory(uid, -1, 1)).rejects.toMatchObject({ code: 'invalid_input' });
+    const before = store.loadCognitionStoreSync(uid).ontology!.revision;
+    const result = await service.archiveOntologyHistory(uid, 1, 1);
+    expect(result).toMatchObject({ archivedHistory: 1, archivedReceipts: 1 });
+    expect(result.archivePath && fs.existsSync(result.archivePath)).toBe(true);
+    expect(store.loadCognitionStoreSync(uid).ontology!.revision).toBe(before + 1);
+    const events = await import('../../../src/main/features/recall/store-events');
+    expect(vi.mocked(events.notifyCognitionWrite)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(events.notifyCognitionWrite)).toHaveBeenCalledWith(uid, 'ontology', 'update');
+  });
 });

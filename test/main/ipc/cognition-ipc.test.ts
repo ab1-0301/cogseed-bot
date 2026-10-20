@@ -138,6 +138,34 @@ describe('ipc cognition channels', () => {
     expect((await call('cognition.assets.list')).ok).toBe(true);
   });
 
+  it('本体历史归档接受零边界并拒绝负数、小数与超限', async () => {
+    expect(await call('cognition.ontology.history.archive', { keepHistory: 0, keepReceipts: 0 }))
+      .toMatchObject({ ok: true, archivedHistory: 0, archivedReceipts: 0 });
+    for (const payload of [
+      { keepHistory: -1 }, { keepHistory: 1.5 }, { keepHistory: 100001 },
+      { keepReceipts: -1 }, { keepReceipts: 1.5 }, { keepReceipts: 20001 },
+    ]) {
+      const result = await call('cognition.ontology.history.archive', payload);
+      expect(result.ok, JSON.stringify(payload)).toBe(false);
+      expect(result.code).toBe('invalid_input');
+    }
+  });
+
+  it('本体错误详情只转发固定计数与已知 remedy，不带路径或消息', async () => {
+    const { ontologyErrorDetails } = await import('../../../src/main/ipc/cognition');
+    const details = {
+      limit: 100000, current: 3, receipts: 2, history: 4, entries: 1, submitted: 0,
+      remedy: 'archive_history', path: '/private/store.json', message: 'secret', recordIds: ['rec-1'],
+    };
+    expect(ontologyErrorDetails('recall.assets.list', { details })).toBeUndefined();
+    expect(ontologyErrorDetails('cognition.ontology.history.archive', { details })).toEqual({
+      limit: 100000, current: 3, receipts: 2, history: 4, entries: 1, submitted: 0, remedy: 'archive_history',
+    });
+    expect(ontologyErrorDetails('cognition.ontology.history.archive', { details: {
+      current: -1, limit: 1.5, remedy: 'delete_everything', path: '/x',
+    } })).toBeUndefined();
+  });
+
   it('旧版 CognitionAsset 写通道已全部下线', async () => {
     for (const channel of [
       'cognition.assets.capture',

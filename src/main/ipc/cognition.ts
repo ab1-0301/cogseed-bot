@@ -1,5 +1,5 @@
 import { extractOntologyImportFile } from '../features/cognition/ontology/import-text';
-import { changeOntologyModuleLifecycle, commitOntologyCommand, previewOntologyCommand, readOntologyView } from '../features/cognition/ontology/service';
+import { changeOntologyModuleLifecycle, commitOntologyCommand, previewOntologyCommand, readOntologyView, archiveOntologyHistory } from '../features/cognition/ontology/service';
 import { editOntologyDocument } from '../features/cognition/ontology/document-edit';
 import { buildOntologyExport } from '../features/cognition/ontology/export';
 import { listOntologyUsageReceipts } from '../features/cognition/ontology/usage-receipt';
@@ -21,6 +21,33 @@ function positiveInteger(value: unknown, field: string, fallback: number): numbe
   const parsed = typeof value === 'number' ? value : Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < 1) throw new Error(`invalid cognition ${field}`);
   return parsed;
+}
+
+/** Archive bounds allow 0 (trim everything) but never negative or oversized. */
+function nonNegativeInteger(value: unknown, field: string, fallback: number, maximum: number): number {
+  if (value === undefined || value === null || value === '') return fallback;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > maximum) throw new OntologyError('invalid_input', `invalid ${field}`);
+  return parsed;
+}
+
+const ONTOLOGY_ERROR_DETAIL_NUMBERS = ['limit', 'current', 'receipts', 'history', 'entries', 'submitted'] as const;
+const ONTOLOGY_ERROR_REMEDIES = new Set(['archive_history', 'export_and_split']);
+
+/** Only ontology capacity diagnostics may cross the IPC boundary, and only
+ * fixed non-negative counts plus a known remedy token. No messages or paths. */
+export function ontologyErrorDetails(channel: string, error: unknown): Record<string, unknown> | undefined {
+  if (!channel.startsWith('cognition.ontology.')) return undefined;
+  const details = (error as { details?: unknown })?.details;
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
+  const source = details as Record<string, unknown>;
+  const bounded: Record<string, unknown> = {};
+  for (const key of ONTOLOGY_ERROR_DETAIL_NUMBERS) {
+    const value = source[key];
+    if (Number.isSafeInteger(value) && Number(value) >= 0) bounded[key] = value;
+  }
+  if (typeof source.remedy === 'string' && ONTOLOGY_ERROR_REMEDIES.has(source.remedy)) bounded.remedy = source.remedy;
+  return Object.keys(bounded).length ? bounded : undefined;
 }
 
 function ontologyId(value: unknown, field: string): string {
@@ -74,6 +101,11 @@ export const invokeHandlers = {
     if (version !== undefined && !snapshot) throw new OntologyError('not_found', 'ontology version unavailable');
     return { history, record: snapshot || null, usage, historyTruncated: allHistory.length > limit };
   },
+  'cognition.ontology.history.archive': async (payload: Payload, ctx: IpcContext) => archiveOntologyHistory(
+    ctx.userId,
+    nonNegativeInteger(payload.keepHistory, 'history keep', 500, 100000),
+    nonNegativeInteger(payload.keepReceipts, 'receipt keep', 500, 20000),
+  ),
   'cognition.ontology.command.preview': async (payload: Payload, ctx: IpcContext) => {
     const outcome = previewOntologyCommand(ctx.userId, payload.command);
     return { receipt: outcome.receipt, duplicate: outcome.duplicate,

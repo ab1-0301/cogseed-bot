@@ -27,6 +27,7 @@ describe('IPC 通道登记一致性', () => {
       // 本体字段编辑走主档命令、回执与回读。
       'cognition.ontology.document.edit',
       'cognition.ontology.history.get',
+      'cognition.ontology.history.archive',
       'cognition.ontology.import.file',
       'cognition.ontology.module.lifecycle',
       'cognition.ontology.search',
