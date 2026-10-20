@@ -1948,6 +1948,13 @@ if (!gotLock) {
       const { migrateLegacyFreeTextScopes } = await import('./features/recall/asset-service');
       await migrateLegacyFreeTextScopes(users.getActiveUserId());
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
+    // Candidate record maintenance: content format + legacy defer retirement.
+    // Per-record progress lives in candidate-migrations; read paths no longer
+    // trigger migrations, and a partial run resumes on the next boot.
+    registerDeferred('recall:candidate-record-migrations', async (signal) => {
+      const { runCandidateRecordMigrations } = await import('./features/recall/candidate-service');
+      await runCandidateRecordMigrations(users.getActiveUserId(), signal);
+    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     // Recover pending cognition journals and remove legacy version streams
     // whose asset is tombstoned or absent. Purge and append share a lock;
     // startup recovery is idempotent and tolerates individual failures.

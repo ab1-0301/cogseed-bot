@@ -582,14 +582,16 @@ describe('Recall candidate governance', () => {
       ...current!, status: 'deferred', failureCode: 'semantic_review_flagged',
     }));
 
-    // saveRecallCandidate 内部也会 list（查重），marker 已提前落盘——清掉再
-    // 触发，模拟「首次读口时存量 deferred 已存在」的真实时序。
-    const { recallJsonRecordPath } = await import('../../../../src/main/features/recall/paths');
-    const { userCloudRoot } = await import('../../../../src/main/paths');
-    void userCloudRoot;
-    fs.rmSync(recallJsonRecordPath('user-a', 'candidate-migrations', 'user-defer-retired-20261002'), { force: true });
+    // 启动期维护只退役旧标记时间点之前的推迟；这里用一个晚于候选 updatedAt
+    // 的标记模拟“旧存量”，语义复核保留态仍不动。
+    await store.writeRecallJsonRecord('user-a', 'candidate-migrations', 'user-defer-retired-20261002', {
+      schemaVersion: 1,
+      ownerId: 'user-a',
+      id: 'user-defer-retired-20261002',
+      at: '2099-01-01T00:00:00.000Z',
+    });
 
-    await candidates.listRecallCandidates('user-a');
+    await candidates.runCandidateRecordMigrations('user-a');
     expect(await candidates.readRecallCandidate('user-a', userDeferred.id)).toMatchObject({ status: 'pending_review' });
     expect(await candidates.readRecallCandidate('user-a', systemHeld.id)).toMatchObject({ status: 'deferred' });
   });

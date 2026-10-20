@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 
 import { createLogger } from '../../logger';
 import { evaluatePromotionPolicy } from './promotion-policy';
+import { ContentContractError, RECALL_TEXT_LIMITS, contentExceedsContract } from './content-contract';
 
 import { describePromotionBlock, validatePromotionByAssetType, type PromotionBlockReason } from './formal-assets/promotion';
 import { appendJsonlAtomic, genId12, nowIso, safeId } from '../../storage';
@@ -104,7 +105,26 @@ export type RecallCandidateRisk = 'low' | 'medium' | 'high';
 export type RecallAbilityAssetLifecycleStatus = 'user_confirmed_unverified' | 'automatically_extracted_unverified' | 'system_precipitated_unverified';
 
 const DEFAULT_CANDIDATE_TTL_MS = 90 * 24 * 60 * 60 * 1_000;
-const CANDIDATE_CONTENT_FORMAT_MIGRATION_ID = 'candidate-content-v1';
+/** Legacy aggregate markers stay on disk for audit; the boot runner below
+ *  audits actual records instead of trusting them. */
+const USER_DEFER_RETIRED_MIGRATION_ID = 'user-defer-retired-20261002';
+const CANDIDATE_RECORD_MIGRATION_ID = 'candidate-record-contract-v2';
+
+type CandidateRecordMigrationStatus = 'applied' | 'current' | 'failed' | 'blocked' | 'missing';
+
+interface CandidateRecordMigrationEntry {
+  status: CandidateRecordMigrationStatus;
+  attempts: number;
+  at: string;
+  fingerprint?: string;
+  error?: string;
+}
+
+interface CandidateRecordMigrationJournal extends RecallJsonRecord {
+  startedAt?: string;
+  completedAt?: string;
+  entries?: Record<string, CandidateRecordMigrationEntry>;
+}
 
 
 export interface RecallCandidateRecord extends RecallJsonRecord {
@@ -1141,8 +1161,6 @@ export function candidateIdForCaptureKey(captureKey: string): string {
 }
 
 export async function listRecallCandidates(userId: string): Promise<RecallCandidateRecord[]> {
-  await migrateCandidateContentFormat(userId);
-  await retireUserDeferredCandidates(userId);
   let names: string[];
   const reader = createRecallCollectionReader(userId, 'candidates');
   const unifiedIds = reader.ids;
@@ -1186,96 +1204,260 @@ export async function listRecallCandidates(userId: string): Promise<RecallCandid
   return candidates.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-/** 一次性退役迁移：用户侧「稍后处理」删除后，把**用户点出来**
- * deferred 候选（无语义复核标记）迁回 pending_review——不留一批永远隐身的
- * 存量；语义复核保留的（failureCode=semantic_review_flagged）是系统专用态，
- * 原样保留在候选列表等用户确认/拒绝。marker 模式与内容迁移同款，可安全重跑。 */
-const USER_DEFER_RETIRED_MIGRATION_ID = 'user-defer-retired-20261002';
-
-async function retireUserDeferredCandidates(userId: string): Promise<void> {
-  const migrationLockPath = recallJsonRecordPath(userId, 'candidate-locks', USER_DEFER_RETIRED_MIGRATION_ID);
-  await fileEditLock(migrationLockPath).runExclusive(async () => {
-    if (await readRecallJsonRecord(userId, 'candidate-migrations', USER_DEFER_RETIRED_MIGRATION_ID)) return;
-    let names: string[];
-    try { names = await fs.readdir(candidateDirectory(userId)); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw error;
-    }
-    const now = new Date().toISOString();
-    for (const name of names) {
-      if (!name.endsWith('.json')) continue;
-      const id = name.slice(0, -5);
-      if (!safeId(id)) continue;
-      try {
-        await updateRecallJsonRecord(userId, 'candidates', id, (current) => {
-          if (!current) return undefined;
-          if (normalizeCandidateStatus(current.status) !== 'deferred') return current;
-          if (current.failureCode === 'semantic_review_flagged') return current;
-          return { ...current, status: 'pending_review', cooldownUntil: undefined, updatedAt: now };
-        });
-      } catch (error) {
-        log.warn('user-defer retire migration skipped a candidate', { candidateId: id, error: (error as Error).message });
-      }
-    }
-    await writeRecallJsonRecord(userId, 'candidate-migrations', USER_DEFER_RETIRED_MIGRATION_ID, {
-      schemaVersion: 1,
-      ownerId: userId,
-      id: USER_DEFER_RETIRED_MIGRATION_ID,
-      at: now,
-    } as never);
-  });
+/** 启动期候选记录维护：内容格式规范化 + 旧「稍后处理」退役。
+ *
+ * 迁移不再挂在 listRecallCandidates 上——读路径不做写迁移。每条候选都有
+ * 独立进度；失败下次启动重试；内容超契约或记录自身无法规范化时记为
+ * blocked 并保存指纹，内容未变不反复尝试。旧聚合标记只作为退役策略的时间
+ * 截断依据，不再能让未迁移记录永久隐身。 */
+function candidateMigrationFingerprint(record: RecallJsonRecord): string {
+  return createHash('sha256').update(JSON.stringify({
+    judgment: record.judgment,
+    value: record.value,
+    evidenceSummary: record.evidenceSummary,
+    contentFormatVersion: record.contentFormatVersion,
+    taxonomyVersion: record.taxonomyVersion,
+    summary: record.summary,
+    evidenceRefs: record.evidenceRefs,
+    status: record.status,
+    failureCode: record.failureCode,
+    updatedAt: record.updatedAt,
+  })).digest('hex');
 }
 
-/** One-time, lossless migration for existing candidate JSON records. Old bubble
- * captures had their evidence explanation in `value`; asCandidate exposes it
- * separately so this pass can write the canonical fields without deleting text.
- * Each record is updated under its existing file lock; a marker is written only
- * after the full scan succeeds so an interrupted pass safely retries. */
-async function migrateCandidateContentFormat(userId: string): Promise<void> {
-  const migrationLockPath = recallJsonRecordPath(userId, 'candidate-locks', CANDIDATE_CONTENT_FORMAT_MIGRATION_ID);
-  await fileEditLock(migrationLockPath).runExclusive(async () => {
-    if (await readRecallJsonRecord(userId, 'candidate-migrations', CANDIDATE_CONTENT_FORMAT_MIGRATION_ID)) return;
-    let names: string[];
-    try { names = await fs.readdir(candidateDirectory(userId)); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') names = [];
-      else throw error;
+async function candidateIdsForMaintenance(userId: string): Promise<string[]> {
+  const reader = createRecallCollectionReader(userId, 'candidates');
+  if (reader.ids !== undefined) return [...new Set(reader.ids.filter(safeId))].sort();
+  let names: string[];
+  try { names = await fs.readdir(candidateDirectory(userId)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  return names
+    .filter((name) => name.endsWith('.json') && safeId(name.slice(0, -5)))
+    .map((name) => name.slice(0, -5))
+    .sort();
+}
+
+function readCandidateMigrationEntries(journal: RecallJsonRecord | undefined): Record<string, CandidateRecordMigrationEntry> {
+  const raw = journal?.entries;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries: Record<string, CandidateRecordMigrationEntry> = {};
+  for (const [id, value] of Object.entries(raw)) {
+    if (!safeId(id) || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const row = value as Record<string, unknown>;
+    const status = String(row.status || '');
+    if (!['applied', 'current', 'failed', 'blocked', 'missing'].includes(status)) continue;
+    entries[id] = {
+      status: status as CandidateRecordMigrationStatus,
+      attempts: Number.isFinite(Number(row.attempts)) ? Number(row.attempts) : 0,
+      at: typeof row.at === 'string' ? row.at : new Date(0).toISOString(),
+      ...(typeof row.fingerprint === 'string' ? { fingerprint: row.fingerprint } : {}),
+      ...(typeof row.error === 'string' ? { error: row.error } : {}),
+    };
+  }
+  return entries;
+}
+
+/** Presence and `undefined` are equivalent for optional content fields. */
+function candidateNeedsContentFormatMigration(raw: RecallJsonRecord, normalized: RecallCandidateRecord): boolean {
+  const hasStoredValue = Object.prototype.hasOwnProperty.call(raw, 'value');
+  const valueMatches = hasStoredValue ? isDeepStrictEqual(raw.value, normalized.value) : normalized.value === undefined;
+  return raw.contentFormatVersion !== 1
+    || raw.taxonomyVersion !== 2
+    || raw.summary !== normalized.summary
+    || !valueMatches
+    || !Array.isArray(raw.evidenceRefs);
+}
+
+function userDeferredRetirementCutoff(marker: RecallJsonRecord | undefined): number | undefined {
+  const at = typeof marker?.at === 'string' ? Date.parse(marker.at) : Number.NaN;
+  return Number.isFinite(at) ? at : undefined;
+}
+
+/** Only deferrals that already existed when the old one-shot policy ran are
+ *  retired; a later user deferral must stay deferred. */
+function shouldRetireUserDeferredCandidate(raw: RecallJsonRecord, cutoffMs: number | undefined): boolean {
+  if (cutoffMs === undefined || normalizeCandidateStatus(raw.status) !== 'deferred') return false;
+  if (raw.failureCode === 'semantic_review_flagged') return false;
+  const updatedAt = typeof raw.updatedAt === 'string' ? Date.parse(raw.updatedAt) : Number.NaN;
+  return Number.isFinite(updatedAt) && updatedAt <= cutoffMs;
+}
+
+class CandidateRecordBlockedError extends Error {
+  constructor(message: string, readonly fingerprint: string) {
+    super(message);
+    this.name = 'CandidateRecordBlockedError';
+  }
+}
+
+function assertCandidateContentWithinContract(record: RecallJsonRecord): void {
+  for (const [field, value] of [
+    ['statement', record.judgment],
+    ['value', record.value],
+    ['evidenceSummary', record.evidenceSummary],
+  ] as const) {
+    if (typeof value === 'string' && contentExceedsContract(value, field)) {
+      throw new CandidateRecordBlockedError(
+        `${field} exceeds ${RECALL_TEXT_LIMITS[field]} characters`,
+        candidateMigrationFingerprint(record),
+      );
     }
-    const ids = names
-      .filter((name) => name.endsWith('.json') && safeId(name.slice(0, -5)))
-      .map((name) => name.slice(0, -5));
-    for (const id of ids) {
-      try {
-        const raw = await readRecallJsonRecord(userId, 'candidates', id);
-        if (!raw) continue;
-        const normalized = asCandidate(raw);
-        const hasStoredValue = Object.prototype.hasOwnProperty.call(raw, 'value');
-        const needsMigration = raw.contentFormatVersion !== 1
-          || raw.taxonomyVersion !== 2
-          || raw.summary !== normalized.summary
-          || !hasStoredValue
-          || raw.value !== normalized.value
-          || !Array.isArray(raw.evidenceRefs);
-        if (!needsMigration) continue;
-        await updateRecallJsonRecord(userId, 'candidates', id, (current) => {
-          if (!current) return normalized;
-          return asCandidate(current);
-        });
-      } catch (error) {
-        if (typeof (error as NodeJS.ErrnoException).code === 'string') throw error;
-        log.warn('skipped an unmigratable recall candidate', {
-          candidateId: id,
-          error: error instanceof Error ? error.message : String(error),
-        });
+  }
+}
+
+async function migrateOneCandidateRecord(
+  userId: string,
+  candidateId: string,
+  retirementCutoffMs: number | undefined,
+): Promise<{ status: CandidateRecordMigrationEntry['status']; fingerprint?: string }> {
+  const raw = await readRecallJsonRecord(userId, 'candidates', candidateId);
+  if (!raw) return { status: 'missing' };
+  assertCandidateContentWithinContract(raw);
+  let normalized: RecallCandidateRecord;
+  try {
+    normalized = asCandidate(raw);
+  } catch (error) {
+    throw new CandidateRecordBlockedError(
+      error instanceof Error ? error.message : String(error),
+      candidateMigrationFingerprint(raw),
+    );
+  }
+  const retire = shouldRetireUserDeferredCandidate(raw, retirementCutoffMs);
+  if (!candidateNeedsContentFormatMigration(raw, normalized) && !retire) {
+    return { status: 'current', fingerprint: candidateMigrationFingerprint(raw) };
+  }
+  let fingerprint = candidateMigrationFingerprint(raw);
+  await updateRecallJsonRecord(userId, 'candidates', candidateId, (current) => {
+    if (!current) throw new Error('recall candidate disappeared during boot migration');
+    assertCandidateContentWithinContract(current);
+    let latest: RecallCandidateRecord;
+    try {
+      latest = asCandidate(current);
+    } catch (error) {
+      throw new CandidateRecordBlockedError(
+        error instanceof Error ? error.message : String(error),
+        candidateMigrationFingerprint(current),
+      );
+    }
+    const next = shouldRetireUserDeferredCandidate(current, retirementCutoffMs)
+      ? { ...latest, status: 'pending_review' as const, cooldownUntil: undefined, updatedAt: new Date().toISOString() }
+      : latest;
+    fingerprint = candidateMigrationFingerprint(next);
+    return next;
+  });
+  return { status: 'applied', fingerprint };
+}
+
+/** Boot maintenance entry. The caller owns uid/signal; per-record failures are
+ *  recorded and retried on the next boot, and progress is persisted after every
+ *  record. */
+export async function runCandidateRecordMigrations(userId: string, signal?: AbortSignal): Promise<void> {
+  const lock = fileEditLock(recallJsonRecordPath(userId, 'candidate-locks', CANDIDATE_RECORD_MIGRATION_ID));
+  await lock.runExclusive(async () => {
+    const existing = await readRecallJsonRecord(userId, 'candidate-migrations', CANDIDATE_RECORD_MIGRATION_ID) as CandidateRecordMigrationJournal | undefined;
+    const entries = readCandidateMigrationEntries(existing);
+    const ids = await candidateIdsForMaintenance(userId);
+    const idSet = new Set(ids);
+    const retirementMarker = await readRecallJsonRecord(userId, 'candidate-migrations', USER_DEFER_RETIRED_MIGRATION_ID);
+    const retirementCutoffMs = userDeferredRetirementCutoff(retirementMarker);
+    const startedAt = existing?.startedAt || new Date().toISOString();
+    let dirty = !existing;
+    const counts: Record<CandidateRecordMigrationStatus, number> = { applied: 0, current: 0, failed: 0, blocked: 0, missing: 0 };
+
+    const persist = async (completedAt?: string) => {
+      const journal: CandidateRecordMigrationJournal = {
+        schemaVersion: 1,
+        ownerId: userId,
+        id: CANDIDATE_RECORD_MIGRATION_ID,
+        startedAt,
+        updatedAt: new Date().toISOString(),
+        ...(completedAt ? { completedAt } : {}),
+        entries,
+      };
+      await writeRecallJsonRecord(userId, 'candidate-migrations', CANDIDATE_RECORD_MIGRATION_ID, journal);
+    };
+
+    // A failed/blocked entry whose record left the authoritative collection is resolved.
+    for (const id of Object.keys(entries)) {
+      if (idSet.has(id)) continue;
+      const entry = entries[id];
+      if (entry.status === 'failed' || entry.status === 'blocked') {
+        entries[id] = { ...entry, status: 'missing', at: new Date().toISOString() };
+        dirty = true;
       }
     }
-    await writeRecallJsonRecord(userId, 'candidate-migrations', CANDIDATE_CONTENT_FORMAT_MIGRATION_ID, {
-      schemaVersion: 1,
-      ownerId: userId,
-      id: CANDIDATE_CONTENT_FORMAT_MIGRATION_ID,
-      appliedAt: new Date().toISOString(),
-    });
+
+    for (const id of ids) {
+      if (signal?.aborted) break;
+      const entry = entries[id];
+      if (entry && ['applied', 'current', 'missing'].includes(entry.status)) {
+        counts[entry.status] += 1;
+        continue;
+      }
+      try {
+        if (entry?.status === 'blocked') {
+          const raw = await readRecallJsonRecord(userId, 'candidates', id);
+          if (!raw) {
+            entries[id] = { ...entry, status: 'missing', at: new Date().toISOString() };
+            counts.missing += 1;
+            dirty = true;
+            await persist();
+            continue;
+          }
+          if (entry.fingerprint && entry.fingerprint === candidateMigrationFingerprint(raw)) {
+            counts.blocked += 1;
+            continue;
+          }
+        }
+        const result = await migrateOneCandidateRecord(userId, id, retirementCutoffMs);
+        entries[id] = {
+          status: result.status,
+          attempts: (entry?.attempts ?? 0) + 1,
+          at: new Date().toISOString(),
+          ...(result.fingerprint ? { fingerprint: result.fingerprint } : {}),
+        };
+        counts[result.status] += 1;
+      } catch (error) {
+        const at = new Date().toISOString();
+        if (error instanceof CandidateRecordBlockedError) {
+          entries[id] = {
+            status: 'blocked',
+            attempts: (entry?.attempts ?? 0) + 1,
+            at,
+            fingerprint: error.fingerprint,
+            error: error.message.slice(0, 1_000),
+          };
+          counts.blocked += 1;
+        } else if (error instanceof ContentContractError) {
+          const raw = await readRecallJsonRecord(userId, 'candidates', id).catch(() => undefined);
+          entries[id] = {
+            status: 'blocked',
+            attempts: (entry?.attempts ?? 0) + 1,
+            at,
+            ...(raw ? { fingerprint: candidateMigrationFingerprint(raw) } : {}),
+            error: error.message,
+          };
+          counts.blocked += 1;
+        } else {
+          entries[id] = {
+            status: 'failed',
+            attempts: (entry?.attempts ?? 0) + 1,
+            at,
+            error: (error instanceof Error ? error.message : String(error)).slice(0, 1_000),
+          };
+          counts.failed += 1;
+          log.warn('candidate boot migration failed for one record', { candidateId: id, error: (error as Error).message });
+        }
+      }
+      dirty = true;
+      await persist();
+    }
+
+    const hasRetryable = Object.values(entries).some((entry) => entry.status === 'failed');
+    if (dirty) await persist(hasRetryable ? undefined : new Date().toISOString());
+    log.info('candidate record maintenance complete', { ...counts, aborted: signal?.aborted === true });
   });
 }
 
