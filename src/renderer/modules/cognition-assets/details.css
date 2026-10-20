@@ -226,6 +226,8 @@
   --detail-disclosure-icon: 14px;
   --detail-disclosure-indent: calc(var(--detail-disclosure-icon) + var(--space-2));
 }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure:is(.ca-review-evidence,.ca-library-related) { padding-top: 0; }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-source-alerts { display: flex; flex-direction: column; gap: var(--space-2); }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure > summary {
   display: flex;
   align-items: center;
@@ -260,10 +262,14 @@
   min-width: 0;
 }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure-body > * { flex-shrink: 0; min-width: 0; }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure:is(.ca-library-related,.ca-review-evidence) > .ca-detail-disclosure-body { gap: var(--space-2); }
+/* Preserve the existing related-link sizing after adding the disclosure body. */
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-library-related > .ca-detail-disclosure-body > .btn { font-size: var(--detail-meta); padding: var(--space-1) 0; }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure-body .ca-library-deep-links { border-top: 0; padding-top: 0; }
 /* These reading stacks have a 12px gap. Adjacent disclosure rows share their
  * existing top border; cancel only that stack gap, not gaps around prose. */
-#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) :is(.ca-detail-body,.ca-candidate-detail,.ca-activity-content-stack,.ca-detail-disclosure-body) > .ca-detail-disclosure + .ca-detail-disclosure { margin-top: calc(-1 * var(--space-3)); }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) :is(.ca-detail-body,.ca-candidate-detail,.ca-activity-content-stack,.ca-detail-disclosure-body) > .ca-detail-disclosure + .ca-detail-disclosure,
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-review-changes:has(> .ca-detail-group:last-child > .ca-detail-disclosure:last-child) + .ca-detail-disclosure { margin-top: calc(-1 * var(--space-3)); }
 
 /* System activity adopts the existing library card. These rules do not change
  * asset or ontology pages. Reading/editing are states of this same card. */

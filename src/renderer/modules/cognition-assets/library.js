@@ -268,9 +268,11 @@
     const page = root?.querySelector?.('.ca-library-page');
     if (!page) return null;
     const active = document.activeElement;
+    const details = Array.from(page.querySelectorAll('.ca-library-detail details'));
     return { key: page.dataset.librarySelected, drawer: !!page.querySelector('.ca-library-detail.is-drawer-open'), tableScroll: page.querySelector('.ca-library-table-wrap')?.scrollTop || 0,
       bodyScroll: page.querySelector('.ca-library-detail-body')?.scrollTop || 0,
-      open: Array.from(page.querySelectorAll('.ca-library-detail details')).map(d => d.open),
+      open: details.filter(d => !d.dataset?.detailFoldKey).map(d => d.open),
+      sections: Object.fromEntries(details.filter(d => d.dataset?.detailFoldKey).map(d => [d.dataset.detailFoldKey, d.open])),
       field: active && page.contains(active) ? { id: active.id, filterKey: active.closest?.('[data-library-filter-key]')?.dataset.libraryFilterKey, name: active.dataset?.f, start: active.selectionStart, end: active.selectionEnd, scroll: active.scrollTop, searchNode: active.id === 'ca-library-search' ? active : null } : null };
   }
   function restoreRenderState(root, before) {
@@ -279,7 +281,14 @@
     const same = before && before.key === page.dataset.librarySelected;
     const table = page.querySelector('.ca-library-table-wrap'); if (table && before) table.scrollTop = before.tableScroll;
     const body = page.querySelector('.ca-library-detail-body'); if (body) body.scrollTop = same ? before.bodyScroll : 0;
-    if (same) Array.from(page.querySelectorAll('.ca-library-detail details')).forEach((d, i) => { d.open = !!before.open[i]; });
+    if (same) {
+      let index = 0;
+      Array.from(page.querySelectorAll('.ca-library-detail details')).forEach(d => {
+        const key = d.dataset?.detailFoldKey;
+        const open = key ? before.sections?.[key] : before.open[index++];
+        if (open !== undefined) d.open = open;
+      });
+    }
     const field = before?.field;
     if (field && (same || field.id === 'ca-library-search')) {
       let el = field.filterKey ? document.getElementById(`ca-library-filter-${field.filterKey}`)?.querySelector('.ai-select-trigger') : field.id ? document.getElementById(field.id) : field.name ? Array.from(page.querySelectorAll('[data-f]')).find(n => n.dataset.f === field.name) : null;

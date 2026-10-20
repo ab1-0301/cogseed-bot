@@ -47,5 +47,8 @@ it('limits native disclosure styling to the two inspectors without changing typo
   expect(disclosure).toContain('summary:hover');
   expect(disclosure).toContain('summary::-webkit-details-marker');
   expect(disclosure).toContain('[open] > summary > .ca-detail-disclosure-icon');
-  expect(disclosure).not.toMatch(/font-size:|line-height:|!important/);
+  const relatedLinks = disclosure.match(/[^{}]*\.ca-library-related > \.ca-detail-disclosure-body > \.btn\s*\{[^}]*\}/)?.[0] || '';
+  expect(relatedLinks).toContain('font-size: var(--detail-meta)');
+  expect(relatedLinks).toContain('padding: var(--space-1) 0');
+  expect(disclosure.replace(relatedLinks, '')).not.toMatch(/font-size:|line-height:|!important/);
 });

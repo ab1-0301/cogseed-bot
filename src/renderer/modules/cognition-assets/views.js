@@ -1824,7 +1824,7 @@
         <div class="ca-library-detail-body ca-detail-body">
           ${topControl && statusKind !== 'deleted' ? topControl : ''}${recommendWarn}${!verifiedAsset ? `<p class="note" role="alert">${esc(T('cognition.library_invalid_readonly', '这条记录的类型或状态无法核对，未计入正式库；当前仅可查看原文与记录。'))}</p>` : ''}${S.assetsError ? `<p class="note" role="alert">${esc(T('cognition.library_stale_readonly', '当前显示上次读取的内容；请刷新核对后再修改。'))}</p>` : ''}
           ${cognitionContentFields(asset)}${typeHint}
-          ${cognitionRelated(asset)}${cognitionSources(asset.evidenceRefs, 'asset:' + asset.id)}
+          ${cognitionRelated(asset, { fold: true })}${cognitionSources(asset.evidenceRefs, 'asset:' + asset.id, { fold: true })}
           ${switchable && !mutationReady && !S.assetsError ? `<p class="note">${esc(T('cognition.library_restart_hint', '当前后台版本较旧，重启 CogSeed 后可修改内容。'))}</p>` : ''}
           ${lineage}${formationSection}${relatedSection}
           ${cognitionHistory(`<div class="ca-library-deep-links">${btn(T('cognition.library_sources', '来源与证据'), 'library-show-sources', { id: asset.id })}${btn(T('cognition.library_versions', '版本与比较'), 'library-show-versions', { id: asset.id })}${btn(T('cognition.library_records', '使用与管理记录'), 'library-show-records', { id: asset.id })}</div>`)}
@@ -1880,7 +1880,10 @@
         <dl><dt>${esc(T('cognition.detail_conditions', '适用条件'))}</dt><dd>${value('applicableWhen')}</dd>
         <dt>${esc(T('cognition.detail_exceptions', '禁止与例外'))}</dt><dd>${value('forbiddenWhen')}</dd></dl></section>`;
   }
-  function cognitionRelated(content) {
+  function detailFoldSection(key, label, html, options = {}) {
+    return `<details class="details ${esc(options.className || '')}" data-detail-fold-key="${esc(key)}"${options.open ? ' open' : ''}><summary>${esc(label)}</summary>${html}</details>`;
+  }
+  function cognitionRelated(content, options = {}) {
     const relations = (content.relations || []).map(ref => {
       const target = (S.assets || []).find(item => item.id === ref.assetId);
       return btn(target?.title || T('cognition.detail_related_cognition', '关联认知'), 'go-inbox-asset', { id: ref.assetId, small: true });
@@ -1889,9 +1892,12 @@
       const record = S.ontologySnapshot?.records?.[ref.recordId];
       relations.push(btn(record?.name || record?.title || T('cognition.detail_related_ontology', '关联本体'), 'open-ontology', { small: true, data: { 'module-id': ref.moduleId, 'record-id': ref.recordId } }));
     }
-    return relations.length ? `<section class="ca-library-related"><h3>${esc(T('cognition.detail_related', '关联认知与本体'))}</h3>${relations.join('')}</section>` : '';
+    if (!relations.length) return '';
+    const label = T('cognition.detail_related', '关联认知与本体');
+    return options.fold ? detailFoldSection('related', label, relations.join(''), { className: 'ca-library-related' })
+      : `<section class="ca-library-related"><h3>${esc(label)}</h3>${relations.join('')}</section>`;
   }
-  function cognitionSourceRows(refs = [], stateKey = '') {
+  function cognitionSourceParts(refs = [], stateKey = '') {
     const seen = new Set();
     const rows = refs.filter(ref => {
       const key = `${ref.kind}:${ref.id || ref.ref || ''}`;
@@ -1920,12 +1926,31 @@
       // 摘录只能来自服务端保留的来源数据；不可用/撤权来源不展示旧摘录。
       const excerpt = !unavailable && (!located || readableLocated) && view.state !== 'processing' ? String(resolved ? resolved.excerpt || '' : ref.excerpt || '').trim() : '';
       const sourceLabel = !unavailable && view.state === 'available' && view.openRoute === 'kstar' ? T('cognition.evidence_task_review', '任务复盘：{title}', { title: view.name || T('cognition.evidence_task_review_generic', '一次任务') }) : !unavailable && view.state === 'available' && view.kind === 'conversation' && view.name ? T('cognition.evidence_conversation_named', '对话：《{name}》', { name: view.name }) : label;
-      return `<div class="ca-review-source"><div class="ca-review-source-head"><span>${esc(sourceLabel)}</span>${open}</div>${readableLocated && resolved.location ? `<p class="note">${esc(T('cognition.activity_source_lines', '原文第 {start}–{end} 行', { start: String(resolved.location.startLine), end: String(resolved.location.endLine) }))}</p>` : ''}${excerpt ? `<blockquote class="ca-review-quote">${resolved?.excerptKind === 'conversation_context' ? `<span class="ca-review-excerpt-label">${esc(T('cognition.prototype_context_excerpt', '来源对话节选（供核对）'))}</span>` : ''}${esc(excerpt)}</blockquote>` : `<p class="note">${esc(located && !resolved ? evidenceState?.error || (evidenceState?.loaded ? T('cognition.source_unavailable_label', '来源记录不可用') : T('common.loading', '加载中…')) : resolved?.state === 'changed' ? T('cognition.activity_source_changed', '来源内容发生变化，需要重新核对原文。') : resolved?.state === 'ambiguous' ? T('cognition.activity_source_ambiguous', '找到多处相同原文，尚未确定引用位置。') : resolved?.state === 'unmatched' ? T('cognition.activity_source_unmatched', '来源线索已保留，但未在对应消息或附件中找到原文。') : unavailable ? T('cognition.activity_source_unavailable', '当前无法读取此来源，不能核对原文；其他可用来源仍可逐项查看。') : resolved?.state === 'read_failed' ? T('cognition.prototype_evidence_failed', '来源原文暂时无法读取，请重试或打开来源核对。') : T('cognition.activity_source_no_excerpt', '此来源未保留原文摘录，请打开来源核对。'))}</p>`}</div>`;
-    }).join('');
-    return rows || `<p class="note">${esc(T('cognition.activity_not_recorded', '未记录'))}</p>`;
+      const issue = unavailable || resolved?.state === 'read_failed' || Boolean(located && !resolved && (evidenceState?.error || evidenceState?.loaded));
+      return { issue, html: `<div class="ca-review-source"><div class="ca-review-source-head"><span>${esc(sourceLabel)}</span>${open}</div>${readableLocated && resolved.location ? `<p class="note">${esc(T('cognition.activity_source_lines', '原文第 {start}–{end} 行', { start: String(resolved.location.startLine), end: String(resolved.location.endLine) }))}</p>` : ''}${excerpt ? `<blockquote class="ca-review-quote">${resolved?.excerptKind === 'conversation_context' ? `<span class="ca-review-excerpt-label">${esc(T('cognition.prototype_context_excerpt', '来源对话节选（供核对）'))}</span>` : ''}${esc(excerpt)}</blockquote>` : `<p class="note">${esc(located && !resolved ? evidenceState?.error || (evidenceState?.loaded ? T('cognition.source_unavailable_label', '来源记录不可用') : T('common.loading', '加载中…')) : resolved?.state === 'changed' ? T('cognition.activity_source_changed', '来源内容发生变化，需要重新核对原文。') : resolved?.state === 'ambiguous' ? T('cognition.activity_source_ambiguous', '找到多处相同原文，尚未确定引用位置。') : resolved?.state === 'unmatched' ? T('cognition.activity_source_unmatched', '来源线索已保留，但未在对应消息或附件中找到原文。') : unavailable ? T('cognition.activity_source_unavailable', '当前无法读取此来源，不能核对原文；其他可用来源仍可逐项查看。') : resolved?.state === 'read_failed' ? T('cognition.prototype_evidence_failed', '来源原文暂时无法读取，请重试或打开来源核对。') : T('cognition.activity_source_no_excerpt', '此来源未保留原文摘录，请打开来源核对。'))}</p>`}</div>` };
+    });
+    const missing = `<p class="note">${esc(T('cognition.activity_not_recorded', '未记录'))}</p>`;
+    return {
+      rows: rows.map(row => row.html).join('') || missing,
+      content: rows.filter(row => !row.issue).map(row => row.html).join('') || (rows.length ? '' : missing),
+      alerts: rows.filter(row => row.issue).map(row => row.html).join(''),
+    };
   }
-  function cognitionSources(refs, stateKey) {
-    return `<section class="ca-review-evidence"><h3>${esc(T('cognition.detail_sources', '依据与来源'))}</h3>${cognitionSourceRows(refs, stateKey)}</section>`;
+  function cognitionSourceRows(refs, stateKey) {
+    return cognitionSourceParts(refs, stateKey).rows;
+  }
+  function cognitionSourceSection(content, options = {}) {
+    const label = T('cognition.detail_sources', '依据与来源');
+    if (!options.fold) return `<section class="ca-review-evidence"><h3>${esc(label)}</h3>${content}</section>`;
+    return (options.alerts ? `<div class="ca-detail-source-alerts" role="status">${options.alerts}</div>` : '')
+      + detailFoldSection('sources', label, content, { open: options.open, className: 'ca-review-evidence' });
+  }
+  function cognitionSources(refs = [], stateKey, options = {}) {
+    const parts = cognitionSourceParts(refs, stateKey);
+    const content = !refs.length && options.empty !== undefined ? options.empty : options.fold ? parts.content : parts.rows;
+    return cognitionSourceSection(`${options.before || ''}${content}${options.after || ''}`, {
+      ...options, alerts: (options.alerts || '') + parts.alerts,
+    });
   }
   function cognitionHistory(content, options = {}) {
     const trigger = options.candidateId ? ` data-act="activity-history" data-id="${esc(options.candidateId)}"` : '';
@@ -3543,5 +3568,5 @@
   // render 内部（闭包捕获每帧状态），不在此列。
   // resolveSourceRef 一并导出：五处来源展示与用例都
   // 认这一份解析结果，避免测试各自复制一套判据。
-  NS.ui = { cognitionHistory, savedDecisionContent, cognitionSourceRows, cognitionContentFields, cognitionRelated, cognitionSources, versionContent, broughtInCountFor, broughtInCountsFor, chip, assetStatusChip, resolveSourceRef, evidenceChip, btn, roleBtn, hero, empty, sectionHead, termNote, otherActions, CATEGORIES, categoryLabel, CONTENT_CATEGORIES, contentCategoryOf, contentCategoryLabel, contentCategorySelect, evidenceChipParts, isKstarEvidenceRef, isLiveKstarEvidenceRef, evidenceGroupsHtml, stripMarkdown, attributionLabel, sourceRefKind, sourceIndex, reviewOutcomeText, stripInternalIds, foldValue, kstarEpisodeSection };
+  NS.ui = { cognitionHistory, savedDecisionContent, cognitionSourceParts, cognitionSourceSection, cognitionSourceRows, cognitionContentFields, cognitionRelated, cognitionSources, versionContent, broughtInCountFor, broughtInCountsFor, chip, assetStatusChip, resolveSourceRef, evidenceChip, btn, roleBtn, hero, empty, sectionHead, termNote, otherActions, CATEGORIES, categoryLabel, CONTENT_CATEGORIES, contentCategoryOf, contentCategoryLabel, contentCategorySelect, evidenceChipParts, isKstarEvidenceRef, isLiveKstarEvidenceRef, evidenceGroupsHtml, stripMarkdown, attributionLabel, sourceRefKind, sourceIndex, reviewOutcomeText, stripInternalIds, foldValue, kstarEpisodeSection };
 })();

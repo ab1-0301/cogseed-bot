@@ -638,13 +638,15 @@
   function activityFold(label, html) {
     return html ? `<details class="details ca-activity-disclosure"><summary>${esc(label)}</summary><div class="ca-activity-content-stack">${html}</div></details>` : '';
   }
-  function activitySources(candidate) {
-    const refs = evidenceRefs(candidate).length ? evidenceRefs(candidate)
-      : (S.reviewEvidence?.['candidate:' + candidate.id]?.items || []).map(item => item.ref);
-    return refs.length ? NS.ui.cognitionSourceRows(refs, 'candidate:' + candidate.id)
-      : `<p class="note">${esc(candidate.stockOrganizationProvenance?.originalSourceUnrecorded
+  function activitySources(candidate, options = {}) {
+    const refs = options.refs || (evidenceRefs(candidate).length ? evidenceRefs(candidate)
+      : (S.reviewEvidence?.['candidate:' + candidate.id]?.items || []).map(item => item.ref));
+    return NS.ui.cognitionSources(refs, options.stateKey || 'candidate:' + candidate.id, {
+      fold: true, open: true,
+      empty: `<p class="note">${esc(candidate.stockOrganizationProvenance?.originalSourceUnrecorded
         ? T('cognition.stock_source_unrecorded', '原始来源未记录；本次整理依据保存的内容，不补充无依据的用途或边界。')
-        : T('cognition.activity_not_recorded', '未记录'))}</p>`;
+        : T('cognition.activity_not_recorded', '未记录'))}</p>`, ...options,
+    });
   }
   function activityHistory(candidate, comparison = '') {
     const state = S.activityHistory?.[candidate.id];
@@ -913,7 +915,12 @@
     const resultBody = plan.draft.outputs.map((output, index) => `<section class="ca-detail-group"><h4>${index + 1}. ${esc(output.title)}</h4>${candidate.organizationReceipt ? `<p class="note">${esc(T(candidate.organizationReceipt.undoneAt ? 'cognition.activity_archived_version' : 'cognition.detail_saved_version', candidate.organizationReceipt.undoneAt ? '归档 v{n}' : '已保存 v{n}', { n: candidate.organizationReceipt.assets[index].version }))}</p>` : ''}${edit ? controls(output, index) : NS.ui.cognitionContentFields({ ...output, scope: plan.sources[0].head.scope, scopePolicy: plan.sources[0].head.scopePolicy })}
       ${candidate.organizationReceipt ? btn(T('cognition.organization_open_result', '查看结果'), 'open-asset', { id: plan.resultIds[index] }) : ''}</section>`).join('');
     const originals = plan.sources.map(source => `<article class="ca-detail-group"><h4>${esc(source.content.title)} · v${esc(source.content.activeVersion || source.content.version)}</h4>${NS.ui.cognitionContentFields(source.content)}</article>`).join('');
-    const sources = plan.draft.outputs.map((output,index) => `<article class="ca-detail-group"><h4>${index + 1}. ${esc(output.title)}</h4>${output.excerpts.map(part => `<div class="ca-review-source"><p class="note">${esc(plan.sources.find(source => source.head.id === part.assetId)?.content.title || part.assetId)}</p><blockquote>${esc(part.quote)}</blockquote></div>`).join('')}${NS.ui.cognitionSourceRows(plan.sources.filter(source => output.sourceAssetIds.includes(source.head.id)).flatMap(source => source.content.evidenceRefs || []), 'candidate:' + candidate.id)}</article>`).join('');
+    const sourceAlerts = [];
+    const sources = plan.draft.outputs.map((output,index) => {
+      const parts = NS.ui.cognitionSourceParts(plan.sources.filter(source => output.sourceAssetIds.includes(source.head.id)).flatMap(source => source.content.evidenceRefs || []), 'candidate:' + candidate.id);
+      sourceAlerts.push(parts.alerts);
+      return `<article class="ca-detail-group"><h4>${index + 1}. ${esc(output.title)}</h4>${output.excerpts.map(part => `<div class="ca-review-source"><p class="note">${esc(plan.sources.find(source => source.head.id === part.assetId)?.content.title || part.assetId)}</p><blockquote>${esc(part.quote)}</blockquote></div>`).join('')}${options.compact ? parts.content : parts.rows}</article>`;
+    }).join('');
     const impact = plan.ontologyChanges.length ? plan.ontologyChanges.map(change => `<article class="ca-detail-group"><h4>${esc(change.after.name || change.after.id)}</h4><p>${esc(T(change.after.status === 'archived' ? 'cognition.organization_ontology_archive' : change.before ? 'cognition.organization_ontology_relink' : 'cognition.organization_ontology_create', change.after.status === 'archived' ? '原共享规则归档，历史保留' : change.before ? '保留身份与有效时间，当前来源续接到新认知' : '为新认知建立共享规则'))}</p><p class="content-text">${esc(change.after.requirement || change.after.description || change.after.object?.value || '')}</p></article>`).join('') : `<p>${esc(T('cognition.organization_no_ontology', '无本体变化'))}</p>`;
     const actions = options.compact && edit ? btn(T('cognition.activity_keep_edits', '保留修改'), 'activity-save-draft', { id: candidate.id, primary: true }) + btn(T('common.cancel', '取消'), 'activity-edit-cancel', { id: candidate.id })
       : (canEdit ? btn(T('cognition.organization_confirm', '确认整组整理'), 'cand-adopt-with-form', { id: candidate.id, primary: true, disabled: !candidate.capabilities?.canPromote }) + (options.compact ? btn(T('cognition.activity_edit_plan', '修改方案'), 'activity-edit', { id: candidate.id }) : btn(T('cognition.activity_save_validate', '保存修改并校验'), 'activity-save-draft', { id: candidate.id })) : '')
@@ -921,7 +928,7 @@
       + (candidate.organizationReceipt && !candidate.organizationReceipt.undoneAt ? btn(T('cognition.organization_undo', '撤销本次整理'), 'activity-undo-organization', { id: candidate.id }) : '');
     return `<section><h3>${esc(T('cognition.organization_results', '整理后的完整内容'))}</h3>${resultBody}</section>
       <section class="ca-review-changes"><h3>${esc(T('cognition.detail_changes', '本次变化'))}</h3><p class="content-text">${esc(plan.draft.reason)}</p><p class="note">${esc(T(candidate.organizationReceipt?.undoneAt ? 'cognition.organization_undone' : candidate.organizationReceipt ? 'cognition.organization_saved' : 'cognition.organization_archive_note', candidate.organizationReceipt?.undoneAt ? '本次整理已撤销' : candidate.organizationReceipt ? '整组内容已保存，原条目已归档。' : '确认后新建以上内容，原条目归档；原正文、版本和历史引用保留。'))}</p>${originals}</section>
-      <section class="ca-review-evidence"><h3>${esc(T('cognition.detail_sources', '依据与来源'))}</h3>${sources}</section>
+      ${NS.ui.cognitionSourceSection(sources, { fold: options.compact, open: true, alerts: sourceAlerts.join('') })}
       ${activityFold(T('cognition.detail_related', '关联认知与本体'), plan.draft.outputs.map(outputOntology).join(''))}
       ${activityFold(T('cognition.organization_ontology', '本体影响'), impact)}${activityHistory(candidate)}
       <div class="actions actions-right" data-activity-primary-actions>${actions}</div>`;
@@ -957,7 +964,7 @@
       return `${sections?.alerts || ''}${sections?.content || `<p role="alert">${esc(T('cognition.ontology_preview_missing', '未读到拟保存内容，不能确认。请刷新后核对。'))}</p>`}
         ${sections?.changes || ''}
         ${candidate.uncertainty ? `<section><h3>${esc(T('cognition.activity_uncertainty_label', '不确定性说明'))}</h3><p>${esc(candidate.uncertainty)}</p></section>` : ''}
-        <section class="ca-review-evidence"><h3>${esc(T('cognition.detail_sources', '依据与来源'))}</h3>${sections?.basis || ''}${activitySources(candidate)}</section>
+        ${activitySources(candidate, { before: sections?.basis || '' })}
         ${sections?.details || ''}
         ${activityHistory(candidate)}
         ${terminal ? '' : `<p class="note">${esc(T('cognition.ontology_review_impact', '确认后保存所列本体变化并保留历史版本，不新建“我的认知”条目。'))}</p>`}
@@ -1076,12 +1083,13 @@
         ${formation?.content || ''}${comparisonHtml || stockChanges ? `<section class="ca-review-changes"><h3>${esc(T('cognition.detail_changes', '本次变化'))}</h3>${comparisonHtml}${stockChanges ? `<h4>${esc(T('cognition.formation_before', '修改前'))}</h4>${stockChanges}` : ''}</section>` : ''}${formation?.changes || ''}${statementWarningHtml(candidate)}
         ${candidate.uncertainty || edit ? `<section class="ca-review-value">${edit ? input('uncertainty', T('cognition.activity_uncertainty_label', '不确定性说明'), candidate.uncertainty, 2) : read(T('cognition.activity_uncertainty_label', '不确定性说明'), candidate.uncertainty)}</section>` : ''}
         ${mutating && !baseline && !terminal ? `<p role="status">${esc(T('cognition.detail_baseline_unavailable', '原版本内容不可用，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.targetAssetId })}` : ''}
-        <section class="ca-review-evidence"><h3>${esc(T('cognition.detail_sources', '依据与来源'))}</h3>
-          ${formation?.basis || ''}${candidate.stockOrganizationProvenance ? `<p class="content-text">${esc(candidate.evidenceSummary || '')}</p><p class="note">${esc(candidate.stockOrganizationProvenance.activeVersion ? T('cognition.stock_baseline', '依据：已保存的在用版本 v{version}。', { version: candidate.stockOrganizationProvenance.activeVersion }) : T('cognition.stock_ontology_baseline', '依据：保存的本体定义、规则或事实版本。'))}</p>` : ''}
-          ${broken ? `<div class="ca-review-notice"><strong>${esc(T('cognition.candidate_evidence_weak', '来源待核对'))}</strong><p>${esc(T('cognition.detail_sources_warning_hint', '请先查看仍可打开的来源，确认内容可靠后再保存。'))}</p></div>` : ''}${awaitingSaved ? '' : display.evidenceRefs?.length ? NS.ui.cognitionSourceRows(display.evidenceRefs, savedDecision ? 'asset:' + savedDecision.assetId : 'candidate:' + candidate.id) : activitySources(candidate)}
-          ${legacyEvidenceHtml}
-          ${kstarEpisodeSection(S.route)}
-        </section>
+        ${activitySources(candidate, {
+          ...(awaitingSaved ? { refs: [], empty: '' } : display.evidenceRefs?.length ? { refs: display.evidenceRefs } : {}),
+          stateKey: savedDecision ? 'asset:' + savedDecision.assetId : 'candidate:' + candidate.id,
+          before: `${formation?.basis || ''}${candidate.stockOrganizationProvenance ? `<p class="content-text">${esc(candidate.evidenceSummary || '')}</p><p class="note">${esc(candidate.stockOrganizationProvenance.activeVersion ? T('cognition.stock_baseline', '依据：已保存的在用版本 v{version}。', { version: candidate.stockOrganizationProvenance.activeVersion }) : T('cognition.stock_ontology_baseline', '依据：保存的本体定义、规则或事实版本。'))}</p>` : ''}`,
+          alerts: broken ? `<div class="ca-review-notice"><strong>${esc(T('cognition.candidate_evidence_weak', '来源待核对'))}</strong><p>${esc(T('cognition.detail_sources_warning_hint', '请先查看仍可打开的来源，确认内容可靠后再保存。'))}</p></div>` : '',
+          after: legacyEvidenceHtml + kstarEpisodeSection(S.route),
+        })}
         ${formation?.details || ''}${!awaitingSaved ? activityFold(T('cognition.detail_related', '关联认知与本体'), NS.ui.cognitionRelated(display)) : ''}
         ${terminal ? '' : `<section class="ca-review-impact"><h3>${esc(T('cognition.activity_impact_title', '保存的影响'))}</h3>
           <p class="note">${esc(activityImpact(candidate))}</p>
