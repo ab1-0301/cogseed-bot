@@ -45,12 +45,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r2-po-migration-ghost-ids.test.ts",
-      "title": "两次只读 load 生成两套值 id；UI 持第一次 id 编辑必 not found；po-history 冻结的又是另一套",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r2-review-decision-collision.test.ts",
       "title": "targetRef 折叠同名 → B 的决定改写 A 的抑制状态",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",

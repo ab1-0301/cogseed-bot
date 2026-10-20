@@ -187,19 +187,20 @@ describe('po v2 store › v1 迁移', () => {
     expect(doc!.trash.length).toBe(1);
     expect(doc!.trash[0].group.id).toBe('grp999');
 
-    // 历史快照转换成 JSON 且 audit 保留
-    const store = await loadStore();
-    const hist = store.listPoGroupHistory(UID, 'grp001');
-    expect(hist.length).toBe(1);
-    expect(hist[0].audit?.action).toBe('value_add');
-
     // 备份 + 台账移除由 ensurePoDoc 完成
+    const store = await loadStore();
     await store.ensurePoDoc(UID);
     expect(fs.existsSync(poDocFile())).toBe(true);
     expect(fs.existsSync(path.join(v1Dir(), 'groups.md'))).toBe(false);
     const backups = fs.readdirSync(path.join(userRoot(), 'local')).filter((n) => n.startsWith('ontology-v1-backup-'));
     expect(backups.length).toBe(1);
     expect(fs.existsSync(path.join(userRoot(), 'local', backups[0], 'groups.md'))).toBe(true);
+
+    // 历史快照转换成 JSON 且 audit 保留（.history → po-history 的转换
+    // 挪到迁移结清步落盘，纯导入/读路径零副作用——断言随之挪到 ensurePoDoc 后）
+    const hist = store.listPoGroupHistory(UID, 'grp001');
+    expect(hist.length).toBe(1);
+    expect(hist[0].audit?.action).toBe('value_add');
   });
 
   it('无 v1 目录 = 新用户，返回空文档不落盘', async () => {

@@ -118,8 +118,10 @@ export async function ensurePoDoc(uid: string): Promise<PoDocument> {
       // 落盘失败时 v1 原文仍在，迁移可无损重试；否则空文档会被当作迁移结果固化。
       doc.migratedFromV1At = doc.migratedFromV1At || nowIso();
       await writeJson(filePath, doc);
-      const { backupV1Dir } = await import('./migrate') as typeof import('./migrate');
+      const { backupV1Dir, persistV1History } = await import('./migrate') as typeof import('./migrate');
       backupV1Dir(uid);
+      // 旧 .history → po-history 的转换只在结清步落盘（读路径零副作用）。
+      persistV1History(uid);
       renderAllGroups(uid, doc);
       log.info('po v1 import persisted', { uid, groups: doc.groups.length, trash: doc.trash.length });
     }
@@ -301,8 +303,10 @@ export async function editPoDoc(
     }
     await persistPoSource(uid, doc, () => writeJson(filePath, doc));
     if (firstPersist) {
-      const { backupV1Dir } = await import('./migrate') as typeof import('./migrate');
+      const { backupV1Dir, persistV1History } = await import('./migrate') as typeof import('./migrate');
       backupV1Dir(uid);
+      // 旧 .history → po-history 的转换只在结清步落盘（读路径零副作用）。
+      persistV1History(uid);
     }
     for (const [, { before }] of touched) {
       const after = doc.groups.find((g) => g.id === before.id);
