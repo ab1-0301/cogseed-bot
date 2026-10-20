@@ -45,12 +45,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r2-review-decision-collision.test.ts",
-      "title": "targetRef 折叠同名 → B 的决定改写 A 的抑制状态",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r3-po-import-reserved-title.test.ts",
       "title": "唯一组叫「字段区」时，导出再导入整组消失；跟在别组后则被前组吞并",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",

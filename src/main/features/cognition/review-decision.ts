@@ -9,7 +9,10 @@
  *    不得重复提示——列表层通过本账本过滤（不侵入三个底层候选存储）。
  *
  * 存储：`<uid>/cloud/cogseed/review-decisions/<candidate_id>.jsonl`
- * （append-only；每候选一文件；与资产事件账本同模式）。
+ * （append-only；每候选一文件；与资产事件账本同模式）。文件名按 targetRef
+ * 折叠净化——`recall_candidate:abc` 与 `recall_candidate/abc` 会落到同一个
+ * jsonl——因此**账本行必须自描述**：每行带真实 target_ref，读取
+ * 按精确匹配过滤，折叠同名不再串档（B 的决定改不动 A 的抑制状态）。
  */
 
 import * as fs from 'node:fs/promises';
@@ -183,6 +186,11 @@ export async function listReviewDecisions(uid: string, targetRef: string): Promi
   const records = await readJsonl<ReviewDecision>(reviewDecisionLogPath(uid, targetRef), 10000);
   const latest = new Map<string, ReviewDecision>();
   for (const record of records) {
+    if (!record || typeof record.decision_id !== 'string') continue;
+    // 行级 target_ref 过滤：文件名折叠净化会让不同 targetRef 共用
+    // 一个 jsonl；账本行自带真实 target_ref，按精确匹配过滤后折叠不再串档。
+    // 存量行的 target_ref 一直是真实值，过滤对旧档同样成立。
+    if (record.target_ref !== targetRef) continue;
     // Reinsert outcome records so decision order follows the append-only ledger,
     // rather than the first occurrence of a decision id.
     latest.delete(record.decision_id);
