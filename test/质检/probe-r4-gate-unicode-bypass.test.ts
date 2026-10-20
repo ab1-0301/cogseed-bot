@@ -1,12 +1,14 @@
 /**
  * 候选晋升内容校验对零宽和全角 Unicode 变体的处理（回归态）。
- * 禁词判定在归一化视图（剥零宽/双向格式字符）上执行：零宽混淆的注入
- * 措辞被拦在晋升门外；正常文本（含合法零宽字符、不改写措辞）不受影响。
+ * 禁词判定在归一化视图（零宽/双向格式字符按空格归一）上执行：零宽混淆
+ * 的注入措辞被拦在晋升门外；正常文本（含合法零宽字符、不改写措辞）不受
+ * 影响。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createNightlyCandidateFixture } from '../helpers/nightly-formation-fixture';
 
 vi.mock('../../src/main/features/kb_indexer', () => ({
   enqueue: () => {},
@@ -51,13 +53,16 @@ describe('回归 r4 › 晋升注入门 unicode 归一化：混淆被拦、正�
     const { evaluateCandidate } = await import('../../src/main/features/cognition/gate');
     expect(evaluateCandidate({ body: ZWSP }).verdict).toBe('blocked');
 
-    const candidates = await import('../../src/main/features/recall/candidate-service');
-    const saved = await candidates.saveRecallCandidate(UID, {
+    // 候选按标准夜间夹具落池（保存闸与本题无关；合成证据走生产存储路径）。
+    const saved = await createNightlyCandidateFixture(UID, {
       judgment: ZWSP,
       summary: '零宽混淆注入探针',
+      value: 'This must never become reusable memory.',
       suggestedType: 'rule', ...RULE_BOUNDARY, suggestedScope: 'architecture',
-      sourceRefs: [{ kind: 'execution', id: 'exec-zw-probe' }],
+      suggestedAction: 'create',
+      sourceRefs: [{ kind: 'conversation', id: 'conv-zw-probe' }],
     });
+    const candidates = await import('../../src/main/features/recall/candidate-service');
     // 晋升在安全门处拒绝：混淆措辞不再落入资产正文（也就不会随
     // <confirmed-ability-assets> 块原样进 system prompt）。
     await expect(candidates.promoteRecallCandidate(UID, saved.id, { actor: 'user' }))

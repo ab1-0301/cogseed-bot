@@ -25,7 +25,7 @@
  */
 import { scanRedFlags } from '../../quality/rules/red-flags';
 import { createLogger } from '../../logger';
-import { PROMPT_INJECTION_RULES, stripZeroWidthFormatChars } from '../../util/cognition-sensitivity';
+import { PROMPT_INJECTION_RULES, normalizeZeroWidthChars } from '../../util/cognition-sensitivity';
 import type { CognitionCandidateType, CognitionSecurityView } from './types';
 
 const log = createLogger('cognition-gate');
@@ -86,13 +86,12 @@ function _excerpt(text: string, at: number): string {
 }
 
 // Zero-width obfuscation normalization lives with the shared rule list in
-// `util/cognition-sensitivity.ts` (stripZeroWidthFormatChars): Cf format
+// `util/cognition-sensitivity.ts` (normalizeZeroWidthChars): Cf format
 // characters are not `\s`, so they could otherwise slip payloads past the
-// patterns. C0/C1/DEL stay — newlines/tabs are separators the patterns' `\s+`
-// must keep matching; stripping them would join words across lines.
+// patterns — they are spaced out, not deleted (deleting merges tokens).
 function _scanInjection(text: string, field: string): CandidateFinding[] {
   const out: CandidateFinding[] = [];
-  const normalized = stripZeroWidthFormatChars(text);
+  const normalized = normalizeZeroWidthChars(text);
   for (const { rule, pattern, fix } of INJECTION_PATTERNS) {
     const m = pattern.exec(normalized);
     if (!m) continue;

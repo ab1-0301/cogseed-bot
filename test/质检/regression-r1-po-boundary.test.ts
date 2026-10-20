@@ -115,20 +115,20 @@ describe('po 写路径边界', () => {
     const snap0 = api.getPoSnapshot(UID);
     const [e1, e2] = snap0.groups[0].entries;
     expect(e1.text).toBe(e2.text);
-    // 直接 addValue 第一次成功，第二次同文本被去重门拒绝
-    const field = await api.poCreateField(UID, gid, '例会');
-    expect((await api.poAddValue(UID, gid, field.field!.id, { text: '每周三例会' })).ok).toBe(true);
-    const direct = await api.poAddValue(UID, gid, field.field!.id, { text: '每周三例会' });
-    expect(direct.ok).toBe(false);
-    expect(direct.error).toBe('duplicate value');
-    // promote 第一条成功；第二条撞同一道门被拒（流水保留不动）
+    // promote 第一条成功（该字段尚无同文值，升格即首值）
     expect((await api.poPromoteEntry(UID, gid, e1.id, '例会')).ok).toBe(true);
+    // promote 第二条撞同一道同文本去重门被拒（流水保留不动）
     const second = await api.poPromoteEntry(UID, gid, e2.id, '例会');
     expect(second.ok).toBe(false);
     expect(second.error).toBe('duplicate value');
+    // 直接 addValue 同文同样被同一道门拒绝——门只有一道，升格无旁路
+    const fieldId = api.getPoSnapshot(UID).groups[0].fields.find((f: any) => f.name === '例会')!.id;
+    const direct = await api.poAddValue(UID, gid, fieldId, { text: '每周三例会' });
+    expect(direct.ok).toBe(false);
+    expect(direct.error).toBe('duplicate value');
     const snap1 = api.getPoSnapshot(UID);
     const values = snap1.groups[0].values.filter((v: any) => v.text === '每周三例会');
-    expect(values.length).toBe(2); // 1 条 addValue + 1 条 promote，去重门无旁路
+    expect(values.length).toBe(1); // 只 promote 的那条，去重门无旁路
     // 被拒的第二条流水仍在
     expect(snap1.groups[0].entries.some((e: any) => e.id === e2.id)).toBe(true);
   });

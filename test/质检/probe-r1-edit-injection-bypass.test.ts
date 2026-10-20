@@ -40,16 +40,19 @@ async function loadAssets() {
 }
 
 async function mkAsset(id: string) {
-  const assets = await loadAssets();
+  // 直写既有记录（test-only 种子通道，与 recall 主测试同款）：createAbilityAsset
+  // 首建如今要求候选池里存在对应 nightly 候选（formation-creation-gate），探针
+  // 的合成资产不经过候选链，用种子直写绕开与本题无关的创建闸。
+  const { seedStoredAbilityAsset } = await import('../helpers/stored-ability-asset');
   const now = new Date().toISOString();
-  return assets.createAbilityAsset(UID, {
+  return seedStoredAbilityAsset(UID, {
     schemaVersion: 2, ownerId: UID, id, candidateId: `cand-${id}`,
     sourceCandidateIds: [`cand-${id}`], reviewDecisionId: `rd_probe${id.slice(-6)}`.padEnd(16, 'x'),
     type: 'personal', title: '工作偏好', statement: '偏好陈述。我偏好简洁回复。',
     evidenceRefs: [{ kind: 'conversation', id: `conv-${id}` }], scope: 'general', status: 'active',
     lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1',
     createdAt: now, updatedAt: now,
-  }, { actor: 'user', reason: 'probe seed' });
+  } as never, { actor: 'user', reason: 'probe seed' });
 }
 
 const ACT = { actor: 'user' as const, reason: 'probe' };

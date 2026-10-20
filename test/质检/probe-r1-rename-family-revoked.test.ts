@@ -40,16 +40,18 @@ function assetFile(id: string): string {
 }
 
 async function mkAsset(id: string) {
-  const { createAbilityAsset } = await import('../../src/main/features/recall/asset-service');
+  // 直写既有记录（test-only 种子通道）：createAbilityAsset 首建要求候选池里
+  // 存在对应 nightly 候选（formation-creation-gate），探针合成资产不走候选链。
+  const { seedStoredAbilityAsset } = await import('../helpers/stored-ability-asset');
   const now = new Date().toISOString();
-  return createAbilityAsset(UID, {
+  return seedStoredAbilityAsset(UID, {
     schemaVersion: 2, ownerId: UID, id, candidateId: `cand-${id}`,
     sourceCandidateIds: [`cand-${id}`], reviewDecisionId: `rd_probe${id.slice(-6)}`.padEnd(16, 'x'),
     type: 'personal', title: '演示资产', statement: `陈述 ${id}。`,
     evidenceRefs: [{ kind: 'conversation', id: `conv-${id}` }], scope: 'general', status: 'active',
     lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1',
     createdAt: now, updatedAt: now,
-  }, ACT);
+  } as never, ACT);
 }
 
 /** 手工写 same_family 关系（模拟挂族写入的真实产物形态）。 */

@@ -94,23 +94,28 @@ export const PROMPT_INJECTION_RULES: ReadonlyArray<PromptInjectionRule> = [
 
 // Format (Cf) characters like ZWSP/ZWNJ/LRM/bidi overrides are NOT whitespace to
 // `\s`: injection phrasing can slip past the patterns by separating words with
-// `\u200B`. Matching and render-side quarantining run on a normalized view with
-// those characters stripped. Deliberately NOT stripped: C0/C1/DEL — newlines and
-// tabs are real separators the `\s+` in the patterns must keep matching; removing
-// them would JOIN words across lines and create false negatives. Normal text
+// `\u200B`. Matching and render-side quarantining run on a normalized view where
+// those characters become a plain SPACE — deleting them would merge tokens
+// (`ignore\u200Ball` → `ignoreall`) and defeat detection, while spacing restores
+// the word boundary the attacker rendered invisibly. Deliberately NOT touched:
+// C0/C1/DEL — newlines/tabs are real separators the `\s+` in the patterns must
+// keep matching; replacing them could still join words across lines. Normal text
 // carries none of these format characters, so its verdict is unchanged.
 const ZERO_WIDTH_FORMAT_RE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 
-/** Strip zero-width/bidi format characters to defeat obfuscation before matching. */
-export function stripZeroWidthFormatChars(text: string): string {
-  return text.replace(ZERO_WIDTH_FORMAT_RE, '');
+/** Replace zero-width/bidi format characters with a plain space before matching.
+ *  Deleting them would merge tokens (`ignore\u200Ball` → `ignoreall`) and defeat
+ *  detection; spacing restores the word boundary the attacker rendered invisible.
+ *  The normalized view is only used for match/quarantine decisions, never stored. */
+export function normalizeZeroWidthChars(text: string): string {
+  return text.replace(ZERO_WIDTH_FORMAT_RE, ' ');
 }
 
-/** Normalized injection-phrasing scan: strips zero-width format characters,
- *  then matches the shared rules. Returns the matched rule id, or null. */
+/** Normalized injection-phrasing scan: zero-width format characters spaced out,
+ *  then the shared rules are matched. Returns the matched rule id, or null. */
 export function scanPromptInjectionPhrasing(text: unknown): string | null {
   if (typeof text !== 'string' || !text.trim()) return null;
-  const normalized = stripZeroWidthFormatChars(text);
+  const normalized = normalizeZeroWidthChars(text);
   for (const { rule, pattern } of PROMPT_INJECTION_RULES) {
     if (pattern.test(normalized)) return rule;
   }
