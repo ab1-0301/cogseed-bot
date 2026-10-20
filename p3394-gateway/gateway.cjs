@@ -565,6 +565,11 @@ function spawnCli(cli, args, optsArg) {
 // Stays BELOW the hub reply timeout (12 min) so a deadline promotion lands
 // before the hub gives up; keep the two in step when changing either.
 const TIMEOUT_MS = Number(process.env.P3394_AGENT_TIMEOUT_MS || 8 * 60 * 1000);
+
+// Decision 2 / B-line wiring: when enabled, a run that reaches the agent deadline is
+// handed to the background ceiling instead of being killed, so a long task outlives
+// its turn and still reports back (phase 1 at the deadline, phase 2 when it exits).
+const PROMOTE_ON_DEADLINE = process.env.P3394_PROMOTE_ON_DEADLINE === '1';
 const NODE_KIND = (process.env.P3394_NODE_KIND || 'agent').trim();
 if (!['agent', 'sub_agent', 'task_agent', 'capability', 'model_runtime'].includes(NODE_KIND)) {
   console.error('[p3394-gateway] P3394_NODE_KIND must be agent|sub_agent|task_agent|capability|model_runtime');
@@ -1154,9 +1159,18 @@ function runAgent(message, taskId, cwd, onStream, onProgress, execPrefs, extraAr
       try { background.onSignal(signal); } catch (error) {
         console.error('[p3394-gateway] background promotion failed: ' + (error && error.message ? error.message : String(error)));
       }
-    }) : null;
-    const timer = setTimeout(() => {
+    }) : null;    const timer = setTimeout(() => {
       if (background && background.promoted) return;
+      if (background && PROMOTE_ON_DEADLINE) {
+        try {
+          background.onSignal({ eta_seconds: Math.round(BACKGROUND_JOB_DEADLINE_MS / 1000) });
+        } catch (error) {
+          console.error('[p3394-gateway] background promotion failed: ' + (error && error.message ? error.message : String(error)));
+        }
+        // Promoted: the background ceiling owns the child now - do not kill it
+        // at the agent deadline.
+        if (background.promoted) return;
+      }
       timingOut = true;
       void killProcessTree(child, 'SIGTERM').then(() => {
         if (taskId && activeTasks.get(taskId) === child) activeTasks.delete(taskId);

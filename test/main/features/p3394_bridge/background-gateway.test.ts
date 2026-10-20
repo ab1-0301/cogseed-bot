@@ -98,6 +98,17 @@ async function startStub(): Promise<Stub> {
   };
 }
 
+function writeSilentSlowCli(): string {
+  const file = path.join(tmpDir, 'silent-slow-cli.cjs');
+  fs.writeFileSync(file, [
+    "'use strict';",
+    "const delay = Number(process.env.FAKE_DELAY_MS || 0);",
+    "process.stdout.write('working quietly...\\n');",
+    "setTimeout(() => { process.stdout.write('LATE_RESULT\\n'); process.exit(0); }, delay);",
+  ].join('\n'));
+  return file;
+}
+
 function writeFakeCli(delayMs: number): string {
   const file = path.join(tmpDir, 'fake-cli.cjs');
   fs.writeFileSync(file, [
@@ -123,6 +134,10 @@ async function spawnGateway(opts: {
   jobDeadlineMs?: number;
   home?: string;
   deliverMs?: number;
+  /** Scales the agent deadline down so a promotion can be exercised quickly. */
+  agentTimeoutMs?: number;
+  /** Decision 2 wiring: promote on the agent deadline instead of killing. */
+  promoteOnDeadline?: boolean;
 }): Promise<SpawnedGateway> {
   const port = await freePort();
   const home = opts.home ?? path.join(tmpDir, 'gateway-home');
@@ -141,7 +156,8 @@ async function spawnGateway(opts: {
     P3394_AGENT_CLI: process.execPath,
     P3394_AGENT_CLI_ARGS: opts.fakeCli,
     P3394_AGENT_MODE: 'oneshot',
-    P3394_AGENT_TIMEOUT_MS: '30000',
+    P3394_AGENT_TIMEOUT_MS: String(opts.agentTimeoutMs ?? 30_000),
+    ...(opts.promoteOnDeadline ? { P3394_PROMOTE_ON_DEADLINE: '1' } : {}),
     P3394_DISABLE_ONESHOT_STREAM: '1',
     P3394_BACKGROUND_JOB_DEADLINE_MS: String(opts.jobDeadlineMs ?? 5000),
     FAKE_DELAY_MS: String(opts.deliverMs ?? 700),
@@ -212,7 +228,8 @@ describe('p3394 gateway › two-phase background relay', () => {
     const started = Date.now();
     await postEnvelope(gateway.port, taskEnvelope(stub));
 
-    const accepted = await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'accepted'));
+    const accepted = await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'accepted'))
+    .catch((error) => { throw new Error(String(error) + '\n--- gateway output ---\n' + gateway.output()); });
     const acceptedAt = Date.now() - started;
     expect(accepted).toMatchObject({ phase: 'accepted', job_id: 'bg-cogseed-tsk-bg-gw-1' });
     // The fake CLI sleeps 900 ms; phase 1 must not wait for it.
@@ -312,4 +329,36 @@ describe('p3394 gateway › two-phase background relay', () => {
     await sleep(700);
     expect(stub.backgroundFrames().filter((frame) => frame.phase === 'finished')).toHaveLength(2);
   }, 25_000);
+
+it('promotes at the agent deadline when enabled, without a CLI sentinel', async () => {
+  const stub = await startStub();
+  const fakeCli = writeSilentSlowCli();
+  const gateway = await spawnGateway({
+    stub,
+    fakeCli,
+    agentTimeoutMs: 400,
+    promoteOnDeadline: true,
+    deliverMs: 2_500,
+    jobDeadlineMs: 20_000,
+  });
+
+  await postEnvelope(gateway.port, taskEnvelope(stub));
+
+  // Phase 1 must come from the deadline path (~400ms), not from a CLI marker.
+  const accepted = await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'accepted'));
+  expect(accepted.job_id).toBe('bg-cogseed-tsk-bg-gw-1');
+
+  // The child was NOT killed at the deadline: it finishes later and the gateway
+  // pushes phase 2 with that result.
+  const finished = await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'finished'), 8_000);
+  expect(finished.job_id).toBe(accepted.job_id);
+  expect(finished.outcome).toBe('completed');
+  expect(String(finished.summary)).toContain('LATE_RESULT');
+
+  await waitFor(() => {
+    const rows = readJobFile(gateway.home);
+    return rows.length === 1 && rows[0].state === 'delivered' ? rows : null;
+  });
+}, 25_000);
+
 });
