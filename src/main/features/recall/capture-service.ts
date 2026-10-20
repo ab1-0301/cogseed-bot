@@ -3532,12 +3532,14 @@ export interface RecallCaptureSweepLoopHandle {
   stop(): void;
 }
 
-/** Low-frequency nightly admission; persistent message ranges prevent rework
- * while deferred/unreadable conversations resume their frozen range next night. */
+/** The bounded disk task checks admission only. The sweep coordinator owns its
+ * cancellation lifetime without holding the disk or model lane while it waits
+ * for model tasks. Re-arm the loop after that work has settled. */
 export function startNightlyCaptureSweepLoop(userId: string): RecallCaptureSweepLoopHandle {
   let scheduled: ScheduledBootBackgroundTask | null = null;
   let stopped = false;
   const scheduleNext = (delayMs: number): void => {
+    let admitted: { windowKey: string; settings: RecallCaptureSettingsRecord } | undefined;
     scheduled = scheduleBootBackground('recall:nightly-sweep', async (signal) => {
       if (stopped || signal?.aborted) return;
       try {
@@ -3549,14 +3551,33 @@ export function startNightlyCaptureSweepLoop(userId: string): RecallCaptureSweep
           && Date.now() - Date.parse(record.lastRunAt) < 24 * 60 * 60_000) return;
         const windowKey = dueNightlyWindow(new Date(), settings, record);
         if (!windowKey || record?.heldWindow === captureBudgetWindowKey(new Date(), settings.nightlyStart)) return;
-        await runNightlyCaptureSweep(userId, windowKey, settings, signal);
+        if (!stopped && !signal?.aborted) admitted = { windowKey, settings };
       } catch (error) {
         log.warn('recall nightly sweep tick failed', {
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }, delayMs, { resourceClass: 'disk', preferIdle: true, maxSliceMs: 20_000 });
-    void scheduled.promise.finally(() => {
+    void scheduled.promise.then(async () => {
+      if (stopped || !admitted) return;
+      const { windowKey, settings } = admitted;
+      let execution: Promise<unknown> | undefined;
+      scheduled = scheduleBootBackground('recall:nightly-sweep-run', signal => {
+        // Idle admission may outlast this window. Never process a different
+        // day's range using the earlier check's window.
+        if (stopped || signal?.aborted || dueNightlyWindow(new Date(), settings, undefined) !== windowKey) return;
+        execution = runNightlyCaptureSweep(userId, windowKey, settings, signal);
+        return execution.then(() => undefined);
+      }, 0, { preferIdle: true });
+      await scheduled.promise;
+      // cancel() settles the scheduler handle before the model unwinds.
+      // Keep ownership until checkpoint writes and in-flight work settle.
+      await execution;
+    }).catch(error => {
+      log.warn('recall nightly sweep run failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }).finally(() => {
       scheduled = null;
       if (!stopped) scheduleNext(NIGHTLY_SWEEP_TICK_MS);
     });

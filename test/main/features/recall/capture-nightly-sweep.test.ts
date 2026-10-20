@@ -942,16 +942,19 @@ describe('the sole nightly cognition pipeline', () => {
     await settings.updateRecallCaptureSettings(USER, { nightlyStart: '22:00', nightlyEnd: '02:00' });
     vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 12, 1));
     mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 10), row('a1', 10, 'assistant'), row('current-night', 11)], nextCursor: null });
-    // The loop's rescheduling chain rides on the scheduled task's promise. The
-    // shared default mock resolves immediately, which turns that chain into an
-    // endless microtask rescheduling loop (each lap grows the shared mock call
-    // log) and starves the awaited real sweep below. Keep the loop's own task
-    // pending while capture tasks keep resolving for the sweep's allSettled.
+    // Drive admission and execution separately; leave the coordinator handle
+    // pending so the mock cannot create an unbounded rescheduling chain.
+    let admit!: () => void;
     mocks.scheduleBootBackground.mockImplementation((label: string) => ({ cancel: vi.fn(),
-      promise: label === 'recall:nightly-sweep' ? new Promise<void>(() => {}) : Promise.resolve() }));
+      promise: label === 'recall:nightly-sweep' ? new Promise<void>(resolve => { admit = resolve; })
+        : label === 'recall:nightly-sweep-run' ? new Promise<void>(() => {}) : Promise.resolve() }));
     const stop = capture.startNightlyCaptureSweepLoop(USER);
     const callback = mocks.scheduleBootBackground.mock.calls.at(-1)![1];
     await callback(new AbortController().signal);
+    expect(await records()).toHaveLength(0);
+    admit(); await Promise.resolve();
+    const run = mocks.scheduleBootBackground.mock.calls.find(call => call[0] === 'recall:nightly-sweep-run')![1];
+    await run(new AbortController().signal);
     stop.stop(); vi.useRealTimers();
     expect((await records())[0]).toMatchObject({ reviewDay: '2026-10-10', messageIds: ['u1', 'a1'] });
   });
