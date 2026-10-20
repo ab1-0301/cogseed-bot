@@ -271,8 +271,8 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
     const source = sourceOverride ? { ...sourceOverride, label: sourceOverride.label.trim() } : { kind: 'user' as const, label: action.sourceLabel };
     if (action.intent === 'create') {
       if (Object.keys(doc.records).length >= 25000) throw new OntologyError('capacity_exceeded',
-        `ontology record capacity is full (${Object.keys(doc.records).length}/25000 records); archive unused records before adding more`,
-        { limit: 25000, current: Object.keys(doc.records).length, remedy: 'archive_records' });
+        `ontology record capacity is full (${Object.keys(doc.records).length}/25000 records); export the ontology and split it into modules before adding more`,
+        { limit: 25000, current: Object.keys(doc.records).length, remedy: 'export_and_split' });
       const id = action.recordId || newId(String(index));
       if (doc.records[id]) throw new OntologyError('already_exists', 'ontology id is already in use');
       if (['id', 'version', 'status', 'createdAt', 'updatedAt', 'source'].some(key => Object.hasOwn(action.record, key)))

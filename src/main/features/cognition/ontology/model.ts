@@ -194,11 +194,14 @@ export function validateOntologyDocument(raw: unknown): OntologyDocument {
   const result = documentSchema.safeParse(raw);
   if (!result.success) throw new OntologyError('store_corrupt', 'invalid ontology document');
   const doc = result.data as OntologyDocument;
-  if (Object.keys(doc.records).length > 25000 || Object.keys(doc.receipts).length > 20000)
+  const recordCount = Object.keys(doc.records).length;
+  const receiptCount = Object.keys(doc.receipts).length;
+  if (recordCount > 25000 || receiptCount > 20000)
     throw new OntologyError('capacity_exceeded',
-      `ontology document exceeds capacity (${Object.keys(doc.records).length}/25000 records, ${Object.keys(doc.receipts).length}/20000 commands); archive history or records before adding more`,
-      { records: { limit: 25000, current: Object.keys(doc.records).length },
-        receipts: { limit: 20000, current: Object.keys(doc.receipts).length }, remedy: 'archive_history' });
+      `ontology document exceeds capacity (${recordCount}/25000 records, ${receiptCount}/20000 commands); ${recordCount > 25000 ? 'export and split the ontology' : 'archive history'} before adding more`,
+      { records: { limit: 25000, current: recordCount },
+        receipts: { limit: 20000, current: receiptCount },
+        remedy: recordCount > 25000 ? 'export_and_split' : 'archive_history' });
   for (const [key, record] of Object.entries(doc.records)) {
     if (key !== record.id) throw new OntologyError('store_corrupt', 'ontology record identity mismatch');
     if (record.kind !== 'module' && doc.records[record.moduleId]?.kind !== 'module')
