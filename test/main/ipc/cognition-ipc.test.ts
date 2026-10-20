@@ -133,12 +133,8 @@ describe('ipc cognition channels', () => {
     }
   });
 
-  it('分页摘要校验边界并保留资产列表 channel', async () => {
-    const result = await call('cognition.assets.page', { page: '2', pageSize: '20' });
-    expect(result.ok).toBe(true);
-    expect(result.page).toEqual(expect.objectContaining({ page: 2, pageSize: 20 }));
-    expect((await call('cognition.assets.page', { page: 0, pageSize: 20 })).ok).toBe(false);
-    expect((await call('cognition.assets.page', { page: 1, pageSize: 101 })).ok).toBe(false);
+  it('保留资产列表 channel；旧版分页读入口已随死路由下线', async () => {
+    expect((await call('cognition.assets.page', { page: '2', pageSize: '20' })).ok).toBe(false);
     expect((await call('cognition.assets.list')).ok).toBe(true);
   });
 

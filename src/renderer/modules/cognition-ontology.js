@@ -996,6 +996,9 @@
     render();
   }
   async function mountCognitionOntology(container, options = {}) {
+    // Re-mounting without unmounting leaves the previous root/window listeners
+    // and controllers alive; each i18n change would then render every old tree.
+    if (state) unmountCognitionOntology();
     state = { snapshotRequest: 0, graphRequest: 0, recordRequest: 0, root: container, page: 'list', mode: 'list', moduleId: '', tab: 'document', box: 'T', modulePage: 0, recordPage: 0,
       selectedId: '', selectedEdgeId: '', graphFocusId: '', graphSearchQuery: '', graphSearchResults: [], graphZoom: 1, graphLayout: 'radial', graphScale: 'instances', graphRules: true, at: root.CogOntologyDocument.today(), graph: null, history: [] };
     state.selectionController = root.CogOntologySelection?.mount(container, { getDocument: () => state?.doc, text, esc, save: async (id, field, value, options = {}) => {

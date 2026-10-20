@@ -20,23 +20,15 @@ describe('IPC 通道登记一致性', () => {
     const sneaked = [...new Set(current)].filter((name) => !baseline.includes(name));
     const removed = baseline.filter((name) => !current.includes(name));
     const registeredPost014 = [
-      // These already registered cognition-module handlers are now included in the scan.
-      'cognition.assets.page',
-      // 2026-10-05：本体模块查询、三盒、图谱、历史、规则、变更与本机文件候选入口。
-      // 本体导出使用 JSON 时点快照、只读投影与原生保存框。
+      // 本体时点快照导出、命令、历史与文件导入入口。
       'cognition.ontology.export',
-      'cognition.ontology.box.list',
       'cognition.ontology.command.commit',
       'cognition.ontology.command.preview',
       // 本体字段编辑走主档命令、回执与回读。
       'cognition.ontology.document.edit',
-      'cognition.ontology.facts.query',
-      'cognition.ontology.graph.query',
       'cognition.ontology.history.get',
       'cognition.ontology.import.file',
       'cognition.ontology.module.lifecycle',
-      'cognition.ontology.record.get',
-      'cognition.ontology.rules.query',
       'cognition.ontology.search',
       'cognition.ontology.snapshot',
       // Manual automation execution uses the existing authenticated IPC router.
@@ -94,6 +86,11 @@ describe('IPC 通道登记一致性', () => {
       'recall.candidates.undoAutomatic',
       'recall.candidates.undoAutomaticPreview',
       'recall.captures.sweep.run',
+      'recall.captures.sweep.stop',
+      // 候选内容组织结果的可撤销预览、撤销与更新入口。
+      'recall.candidates.organization.undoPreview',
+      'recall.candidates.organization.undo',
+      'recall.candidates.organization.update',
       // 用户标记稍后，候选保留在需要关注中。
       // 独立 candidate-defer 服务保留生命周期与来源，不恢复旧 deferred 静音语义。
       'recall.candidates.defer',

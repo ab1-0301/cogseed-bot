@@ -7,13 +7,6 @@
       "reason": "此用例验证直连 CLI 的内存 PID 探活与会话持久化；当前默认网关路径由 P3394 session 保持连续性，尚未提供等价的 PID 数据源和探活接口。",
       "since": "2026-08-24",
       "restore_when": "网关侧 PID 数据源与探活语义补齐后"
-    },
-    {
-      "file": "test/质检/probe-sm5-approval-audit-labels.test.ts",
-      "title": "审批提议与确认后的审计动作、标签表及四语词条映射",
-      "reason": "审批动作仍未接入 AUDIT_ACTION_LABELS；四语 audit_approval 词条已存在，因此旧探针的“词条全缺”断言也已过时，不能原样启用。",
-      "since": "2026-10-15",
-      "restore_when": "接通审批动作标签并明确时间线映射后，删除缺键现状断言，改为验证真实审批行及四语标签渲染，启用并移除此条。"
     }
   ]
 }

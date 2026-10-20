@@ -9606,6 +9606,7 @@
   "ontologyWorkspace.openDetails": "查看详情",
   "ontologyWorkspace.legacyModuleCardHint": "旧内容只读保留。打开单条记录可送入待我处理，核对后再整理。",
   "ontologyWorkspace.export": "导出本体",
+  "ontologyWorkspace.exportDialogTitle": "导出本体 JSON 快照",
   "ontologyWorkspace.exportSaved": "已导出本体快照：{path}",
   "ontologyWorkspace.graphRange": "指向类型",
   "ontologyWorkspace.restoreRecord": "恢复停用内容",

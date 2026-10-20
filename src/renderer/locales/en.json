@@ -9606,6 +9606,7 @@
   "ontologyWorkspace.openDetails": "View details",
   "ontologyWorkspace.legacyModuleCardHint": "Legacy content is read-only. Open an individual record to send it for review before reorganizing.",
   "ontologyWorkspace.export": "Export ontology",
+  "ontologyWorkspace.exportDialogTitle": "Export ontology JSON snapshot",
   "ontologyWorkspace.exportSaved": "Ontology snapshot saved: {path}",
   "ontologyWorkspace.graphRange": "Targets type",
   "ontologyWorkspace.restoreRecord": "Restore archived content",

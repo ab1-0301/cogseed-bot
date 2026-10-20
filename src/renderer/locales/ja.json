@@ -7256,6 +7256,7 @@
   "ontologyWorkspace.openDetails": "詳細を表示",
   "ontologyWorkspace.legacyModuleCardHint": "以前の内容は読み取り専用で保持されます。個別の記録を開き、確認してから整理してください。",
   "ontologyWorkspace.export": "本体をエクスポート",
+  "ontologyWorkspace.exportDialogTitle": "本体の JSON スナップショットをエクスポート",
   "ontologyWorkspace.exportSaved": "本体のスナップショットを保存しました：{path}",
   "ontologyWorkspace.graphRange": "対象の型",
   "ontologyWorkspace.restoreRecord": "アーカイブされた内容を復元",

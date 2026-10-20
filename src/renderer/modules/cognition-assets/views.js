@@ -1722,6 +1722,12 @@
           danger_confirmed: T('cognition.audit_danger_confirmed', '危险操作已确认'),
           danger_denied: T('cognition.audit_danger_denied', '危险操作未确认'),
           attempt_blocked: T('cognition.audit_attempt_blocked', '操作被拦下'),
+          // 审批提议族的审计行（AI 提议/确认/拒绝/稍后/编辑）。
+          approval_proposed: T('cognition.audit_approval_proposed', 'AI 提议变更'),
+          approval_confirmed: T('cognition.audit_approval_confirmed', '提议已确认'),
+          approval_rejected: T('cognition.audit_approval_rejected', '提议已拒绝'),
+          approval_deferred: T('cognition.audit_approval_deferred', '提议稍后处理'),
+          approval_edited: T('cognition.audit_approval_edited', '卡片内容被编辑'),
         };
         /* 台账四项：谁（actor）/ 何时（at）/ 前后值 / 依据，
          * 四项都要在界面上看得见——只给一句"更新内容"等于没账。 */
@@ -2043,6 +2049,23 @@
     // The modal lives outside the replaced page body. Keep that actual surface
     // subscribed, re-reading only its invalidated details while it is visible.
     let refreshing = false;
+    const refreshBody = () => {
+      const body = dialog.dialog.querySelector('.ui-modal__body');
+      if (!body) return;
+      const active = document.activeElement;
+      const editing = active && body.contains(active) && active.matches('[data-f="note"], [data-prototype-version-select]')
+        ? { selector: active.matches('[data-f="note"]') ? '[data-f="note"]' : '[data-prototype-version-select]',
+          value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
+      const html = NS.renderLibraryDialog(kind, asset.id, selected, openedProofId);
+      if (body.innerHTML !== html) body.innerHTML = html;
+      if (!editing) return;
+      // A background refresh must not swallow an unsubmitted evaluation note.
+      const next = body.querySelector(editing.selector);
+      if (!next) return;
+      next.value = editing.value;
+      next.focus();
+      if (editing.start !== null && typeof next.setSelectionRange === 'function') next.setSelectionRange(editing.start, editing.end);
+    };
     const refreshDialog = () => {
       if (refreshing || !dialog.overlay.isConnected || !NS.isChangeRailVisible()) return;
       refreshing = true;
@@ -2056,9 +2079,7 @@
           void NS.loadAdoptionReceipts(asset.id);
           void NS.loadRankingWhy?.(asset.id);
         }
-        const body = dialog.dialog.querySelector('.ui-modal__body');
-        const html = NS.renderLibraryDialog(kind, asset.id, selected, openedProofId);
-        if (body.innerHTML !== html) body.innerHTML = html;
+        refreshBody();
         const description = dialog.dialog.querySelector('.ui-modal__description');
         if (description) description.textContent = kind === 'versions' ? current.title + ' · '
           + T(['active', 'paused'].includes(current.status) ? 'cognition.prototype_current_version' : 'cognition.library_saved_version',

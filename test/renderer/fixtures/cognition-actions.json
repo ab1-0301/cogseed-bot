@@ -100,13 +100,6 @@
       "pending": false
     },
     {
-      "act": "open-capture-detail",
-      "module": "cognition-assets",
-      "ipc": null,
-      "write": false,
-      "pending": false
-    },
-    {
       "act": "open-conversation",
       "module": "cognition-assets",
       "ipc": null,
@@ -226,13 +219,6 @@
       "pending": true
     },
     {
-      "act": "purge-deleted-asset",
-      "module": "cognition-assets",
-      "ipc": "recall.assets.deleted.purgeNow",
-      "write": true,
-      "pending": true
-    },
-    {
       "act": "go-inbox-asset",
       "module": "cognition-assets",
       "ipc": null,
@@ -278,6 +264,13 @@
       "act": "nightly-scan-now",
       "module": "cognition-assets",
       "ipc": "recall.captures.sweep.run",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "nightly-scan-stop",
+      "module": "cognition-assets",
+      "ipc": "recall.captures.sweep.stop",
       "write": true,
       "pending": true
     },
@@ -534,50 +527,6 @@
       "pending": false
     },
     {
-      "act": "retry-candidates",
-      "module": "cognition-assets",
-      "ipc": "recall.candidates.list",
-      "write": true,
-      "pending": true,
-      "phase": 13
-    },
-    {
-      "act": "run-maintenance",
-      "module": "cognition-assets",
-      "ipc": "recall.maintenance.run",
-      "write": true,
-      "pending": true,
-      "phase": 13
-    },
-    {
-      "act": "storage-check",
-      "module": "cognition-assets",
-      "ipc": "cognition.migration.run",
-      "write": false,
-      "pending": true
-    },
-    {
-      "act": "storage-activate",
-      "module": "cognition-assets",
-      "ipc": "cognition.migration.run",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "storage-rollback",
-      "module": "cognition-assets",
-      "ipc": "cognition.migration.run",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "storage-recover",
-      "module": "cognition-assets",
-      "ipc": "cognition.migration.run",
-      "write": true,
-      "pending": true
-    },
-    {
       "act": "activity-select",
       "module": "cognition-assets",
       "ipc": null,
@@ -632,25 +581,21 @@
       "ipc": "recall.candidates.defer",
       "write": true,
       "pending": true
+    },
+    {
+      "act": "auto-approval-toggle",
+      "module": "cognition-assets",
+      "ipc": "recall.captures.settings.update",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "formation-recheck",
+      "module": "cognition-assets",
+      "ipc": "recall.candidates.recheckOntologyFormation",
+      "write": true,
+      "pending": true
     }
-,
-{
-    "act": "auto-approval-toggle",
-    "module": "cognition-assets",
-    "ipc": "recall.captures.settings.update",
-    "write": true,
-    "pending": true,
-    "phase": 8
-}
-,
-{
-    "act": "formation-recheck",
-    "module": "cognition-assets",
-    "ipc": "recall.candidates.recheckOntologyFormation",
-    "write": true,
-    "pending": true,
-    "phase": 8
-}
   ],
   "forbidden": [
     {

@@ -7256,6 +7256,7 @@
   "ontologyWorkspace.openDetails": "Ver detalhes",
   "ontologyWorkspace.legacyModuleCardHint": "Conteúdo antigo preservado somente para leitura. Abra um registro para enviá-lo à revisão antes de reorganizar.",
   "ontologyWorkspace.export": "Exportar ontologia",
+  "ontologyWorkspace.exportDialogTitle": "Exportar snapshot JSON da ontologia",
   "ontologyWorkspace.exportSaved": "Snapshot da ontologia salvo: {path}",
   "ontologyWorkspace.graphRange": "Tipo de destino",
   "ontologyWorkspace.restoreRecord": "Restaurar conteúdo arquivado",

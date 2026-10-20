@@ -224,10 +224,12 @@ const GROUP_ORDER: ReadonlyArray<{ group: ToolGroup; title: string }> = [
   { group: 'office', title: 'Office documents' },
   { group: 'kb',    title: 'Library' },
   { group: 'chat',  title: 'Conversation history' },
+  { group: 'recall', title: 'Ability assets / cognition' },
   { group: 'image', title: 'Image' },
   { group: 'web',       title: 'Web' },
   { group: 'connector', title: 'Connectors (third-party services)' },
   { group: 'expense', title: 'Reimbursement' },
+  { group: 'p3394', title: 'P3394 peer agents' },
   { group: 'messaging', title: 'Messaging' },
   { group: 'meta',      title: 'Task / cross-session state' },
 ];
