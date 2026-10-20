@@ -53,14 +53,76 @@ async function candidate() {
   const candidates = await import('../../../../src/main/features/recall/candidate-service');
   return (await candidates.listRecallCandidates(user))[0];
 }
+function stockJobs(): Array<Record<string, any>> {
+  const dir = path.join(root, user, 'cloud', 'recall', 'records', 'stock-organization');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((name) => name.endsWith('.json'))
+    .map((name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as Record<string, any>);
+}
+const proposal = { outcome: 'proposal', reason: '将报告核对条件按段落整理，保留数值、否定、例外和模板字段。',
+  content: { title: '报告核对要求', statement: newBody } };
+function groundingResponse(input: { message: string }) {
+  const sources = JSON.parse(input.message).sources;
+  return { result: { text: JSON.stringify({ supported: true, noUnsupportedClaims: true, scopePreserved: true,
+    finalDecisionPreserved: true, priorContentPreserved: true, evidence: [{ label: 'stored-version', quote: sources[0].text.slice(0, 60) }] }), meta: {} } };
+}
 describe('stored cognition organization', () => {
   it('retries failed jobs in the same window only on an explicit scan', async () => {
     await seed(); model.mockRejectedValue(new Error('Synthetic connection failure'));
     expect(await run()).toMatchObject({ failed: 1, proposed: 0 });
+    const failed = stockJobs().find((job) => job.state === 'failed');
+    expect(failed).toMatchObject({ failureCode: 'stock_model_unavailable' });
+    expect(failed?.failureMessage).toContain('Synthetic connection failure');
     responses();
     expect(await run()).toMatchObject({ failed: 1, proposed: 0 });
     expect(await run(new AbortController(), true)).toMatchObject({ proposed: 1, failed: 0 });
+    expect(stockJobs().find((job) => job.state === 'proposed')?.failureCode).toBeUndefined();
   });
+  it('repairs one invalid extraction output with a bounded contract restatement', async () => {
+    await seed();
+    let extractions = 0;
+    let repairSeen = false;
+    model.mockImplementation(async (_user: string, input: any) => {
+      if (input.budget.stage === 'extraction') {
+        extractions += 1;
+        if (extractions === 1) return { result: { text: JSON.stringify({ outcome: 'proposal' }), meta: {} } };
+        repairSeen = input.systemPrompt.includes('上一次输出不符合 stock organization');
+        return { result: { text: JSON.stringify(proposal), meta: {} } };
+      }
+      return groundingResponse(input);
+    });
+    expect(await run()).toMatchObject({ proposed: 1, failed: 0 });
+    expect(extractions).toBe(2);
+    expect(repairSeen).toBe(true);
+  });
+
+  it('repairs one invalid grounding output with a bounded contract restatement', async () => {
+    await seed();
+    let groundings = 0;
+    let repairSeen = false;
+    model.mockImplementation(async (_user: string, input: any) => {
+      if (input.budget.stage === 'extraction') return { result: { text: JSON.stringify(proposal), meta: {} } };
+      groundings += 1;
+      if (groundings === 1) return { result: { text: 'not json', meta: {} } };
+      repairSeen = input.systemPrompt.includes('上一次输出不符合 grounding');
+      return groundingResponse(input);
+    });
+    expect(await run()).toMatchObject({ proposed: 1, failed: 0 });
+    expect(groundings).toBe(2);
+    expect(repairSeen).toBe(true);
+  });
+
+  it('holds the sweep after three consecutive model failures', async () => {
+    await seed();
+    await seed({ id: 'stock-asset-2', candidateId: 'seed-candidate-2', reviewDecisionId: 'rd_stockseed1234' });
+    await seed({ id: 'stock-asset-3', candidateId: 'seed-candidate-3', reviewDecisionId: 'rd_stockseed1235' });
+    model.mockRejectedValue(new Error('network timeout'));
+    expect(await run()).toMatchObject({ phase: 'failure_held', failed: 3 });
+    const failed = stockJobs().filter((job) => job.state === 'failed');
+    expect(failed).toHaveLength(3);
+    expect(failed.every((job) => job.failureCode === 'stock_model_unavailable')).toBe(true);
+  });
+
   it('stops organization when the shared discovery switch is off', async () => {
     await seed(); responses();
     const settings = await import('../../../../src/main/features/recall/capture-settings');

@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
+import { createLogger } from '../../logger';
 import { prompts } from '../../prompts/loader';
 import { readOntologyDocument } from '../cognition/ontology/service';
 import { assessOntologySources, ontologyWithAdmittedSources } from '../cognition/ontology/source-admission';
@@ -34,6 +35,7 @@ import type { RecallJsonRecord } from './types';
 
 const POLICY_VERSION = 1;
 const RECHECK_MS = 30 * 24 * 60 * 60_000;
+const log = createLogger('recall.stockOrganization');
 const fields = ['title', 'statement', 'value', 'applicableWhen', 'forbiddenWhen'] as const;
 export interface StockOrganizationUnit {
   key: string;
@@ -57,6 +59,9 @@ export interface StockOrganizationJob extends RecallJsonRecord {
   organizationPlan?: ContentOrganizationPlan;
   prepared?: SaveRecallCandidateInput;
   reason?: string;
+  failureCode?: string;
+  failureReasonCode?: string;
+  failureMessage?: string;
   checkedAt?: string;
   lastWindow?: string;
   updatedAt: string;
@@ -66,6 +71,51 @@ export interface StockOrganizationProgress {
   total: number; checked: number; proposed: number; saved: number; remaining: number; noChange: number; insufficient: number; failed: number; candidateIds: string[];
   unitKey?: string;
 }
+
+/** Fixed host-side classification for stock failures. Messages never include
+ *  provider diagnostics; reasonCode is a bounded provider failure kind. */
+class StockJobError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly repairable = false,
+    readonly modelFailure = false,
+    readonly reasonCode?: string,
+  ) {
+    super(message);
+    this.name = 'StockJobError';
+  }
+}
+
+/** One bounded contract restatement for repairable model output. Never quotes
+ *  user text or the previous model output. */
+const STOCK_EXTRACTION_REPAIR = '上一次输出不符合 stock organization 的封闭 JSON 契约。规则：只输出一个 JSON 对象，outcome 只能是 proposal、organization、no_change 或 insufficient；proposal 必须带完整的 content（title、statement，可带 value/applicableWhen/forbiddenWhen）或合法的 ontologyChanges（actions 只允许 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）。请对同一输入重新输出完整 JSON。';
+const STOCK_GROUNDING_REPAIR = '上一次输出不符合 grounding 的封闭评估契约。规则：只输出一个 JSON 对象，必须包含 supported、noUnsupportedClaims、scopePreserved、finalDecisionPreserved、priorContentPreserved 五个布尔值和 evidence 数组；evidence 每项只包含 label 与逐字 quote。请对同一输入重新输出完整 JSON。';
+
+function classifyStockFailure(error: unknown): { code: string; reasonCode?: string; message: string; modelFailure: boolean } {
+  if (error instanceof StockJobError) {
+    return { code: error.code, ...(error.reasonCode ? { reasonCode: error.reasonCode } : {}), message: error.message, modelFailure: error.modelFailure };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  const rawCode = (error as { code?: unknown } | undefined)?.code;
+  if (typeof rawCode === 'string' && rawCode !== 'ABORT_ERR') {
+    return { code: rawCode, message, modelFailure: rawCode.startsWith('stock_model_') || rawCode === 'stock_output_invalid' };
+  }
+  if (/connection|network|fetch|timeout|ECONN|unavailable|socket|disconnected/i.test(message)) {
+    return { code: 'stock_model_unavailable', reasonCode: 'transport', message, modelFailure: true };
+  }
+  if (/not strict json|unexpected token|invalid.*(assessment|grounding)|json/i.test(message)) {
+    return { code: 'stock_output_invalid', message, modelFailure: true };
+  }
+  if (/not reviewable|organization cannot change|invalid stock result target|dropped a recorded field|must not duplicate|stock ontology version mismatch/i.test(message)) {
+    return { code: 'stock_action_invalid', message, modelFailure: true };
+  }
+  if (/baseline|version mismatch/i.test(message)) {
+    return { code: 'stock_baseline_changed', message, modelFailure: false };
+  }
+  return { code: 'organization_failed', message, modelFailure: false };
+}
+
 const content = z.object({ title: z.string().trim().min(1).max(1000), statement: z.string().min(1).max(RECALL_TEXT_LIMITS.statement),
   value: z.string().min(1).max(RECALL_TEXT_LIMITS.value).optional(), applicableWhen: z.array(z.string().min(1)).max(32).optional(),
   forbiddenWhen: z.array(z.string().min(1)).max(32).optional() }).strict();
@@ -278,11 +328,20 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
   }
   progress.total = units.length; progress.remaining = jobs.length + progress.failed;
   const shouldContinue = async () => !signal.aborted && await canRun() && (await readRecallCaptureSettings(userId)).enabled;
+  let modelFailureStreak = 0;
   for (let job of jobs) {
     if (job.unit.asset && occupied.has(job.unit.asset.id)) { progress.checked++; progress.remaining--; continue; }
     if (!await shouldContinue()) { progress.phase = 'stopped'; break; }
     const persist = async (patch: Partial<StockOrganizationJob>) => {
       job = { ...job, ...patch, updatedAt: new Date().toISOString() };
+      if (job.state !== 'failed') {
+        delete job.failureCode;
+        delete job.failureReasonCode;
+        delete job.failureMessage;
+        // Only a completed outcome breaks the consecutive model-failure
+        // streak; queued/checking are still part of the same attempt.
+        if (['no_change', 'insufficient', 'prepared', 'proposed'].includes(job.state)) modelFailureStreak = 0;
+      }
       await updateRecallJsonRecord(userId, 'stock-organization', job.id, () => job);
     };
     const call = async (stage: 'extraction' | 'grounding', systemPrompt: string, message: string) => {
@@ -290,7 +349,8 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         systemPrompt, message, modelCandidates: await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates), signal, shouldContinue, responseFormat: 'json_object',
         maxOutputTokens: 8192, budget: { jobId: job.id, stage, source: 'stock_organization' } });
       if (signal.aborted || result.meta.aborted) throw aborted();
-      if (result.meta.error) throw new Error('stock model unavailable');
+      if (result.meta.error) throw new StockJobError('stock_model_unavailable', 'stock model unavailable', false, true,
+        String((result.meta.error as { kind?: unknown }).kind || 'unknown').slice(0, 40));
       return result.text;
     };
     try {
@@ -301,12 +361,40 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
       if (source.length > 128_000) { await persist({ state: 'insufficient', reason: 'context_too_large', checkedAt: new Date().toISOString() });
         progress.insufficient++; progress.checked++; progress.remaining--; continue; }
       progress.unitKey = job.unit.key;
+      const extractionPrompt = `${prompts.load('recall_candidate_contract')}\n${ontologyFormationGrammar}\n${prompts.load('recall_stock_organization')}`;
+      const extractDraft = async (repairInstruction?: string): Promise<StockDraft> => {
+        const response = await call('extraction', extractionPrompt + (repairInstruction ? `\n\n${repairInstruction}` : ''), source);
+        try { return draftSchema.parse(parseCaptureAssessmentJson(response)); }
+        catch { throw new StockJobError('stock_output_invalid', 'stock output incomplete, invalid, or beyond output limits', true, true); }
+      };
+      const assessGrounding = async (proposed: unknown, repairInstruction?: string) => {
+        const systemPrompt = prompts.load('recall_stock_grounding') + (repairInstruction ? `\n\n${repairInstruction}` : '');
+        try {
+          const text = await call('grounding', systemPrompt,
+            JSON.stringify({ sources: [{ label: 'stored-version', text: source }], proposed }));
+          return parseCaptureGroundingAssessment(text, [{ label: 'stored-version', text: source }]);
+        } catch (error) {
+          if (error instanceof StockJobError) throw error;
+          // ABORT_ERR / model-hold codes must survive to the sweep circuit.
+          if (typeof (error as { code?: unknown } | undefined)?.code === 'string') throw error;
+          throw new StockJobError('stock_output_invalid', 'stock grounding output invalid', true, true);
+        }
+      };
+      const assessGroundingWithRepair = async (proposed: unknown) => {
+        try { return await assessGrounding(proposed); }
+        catch (error) {
+          if (!(error instanceof StockJobError && error.repairable)) throw error;
+          return assessGrounding(proposed, STOCK_GROUNDING_REPAIR);
+        }
+      };
       if (!job.draft && !job.prepared) {
         progress.phase = 'organizing'; await report({ ...progress }); await persist({ state: 'queued', lastWindow: window });
-        const response = await call('extraction', `${prompts.load('recall_candidate_contract')}\n${ontologyFormationGrammar}\n${prompts.load('recall_stock_organization')}`, source);
         let draft: StockDraft;
-        try { draft = draftSchema.parse(parseCaptureAssessmentJson(response)); }
-        catch { throw Object.assign(new Error('stock output incomplete, invalid, or beyond output limits'), { code: 'stock_output_incomplete' }); }
+        try { draft = await extractDraft(); }
+        catch (error) {
+          if (!(error instanceof StockJobError && error.repairable)) throw error;
+          draft = await extractDraft(STOCK_EXTRACTION_REPAIR);
+        }
         if (draft.outcome === 'no_change' || draft.outcome === 'insufficient') {
           await persist({ state: draft.outcome, reason: draft.reason, checkedAt: new Date().toISOString() });
           progress[draft.outcome === 'no_change' ? 'noChange' : 'insufficient']++; progress.checked++; progress.remaining--; await report({ ...progress }); continue;
@@ -324,8 +412,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
           for (const sourceId of job.draft.organization.sourceAssetIds)
             await assertStockOrganizationBaseline(userId, [job.unit, ...related].find(unit => unit.asset?.id === sourceId)!);
           progress.phase = 'checking'; await report({ ...progress });
-          const assessment = parseCaptureGroundingAssessment(await call('grounding', prompts.load('recall_stock_grounding'),
-            JSON.stringify({ sources: [{ label: 'stored-version', text: source }], proposed: plan.draft })), [{ label: 'stored-version', text: source }]);
+          const assessment = await assessGroundingWithRepair(plan.draft);
           if (![assessment.supported, assessment.noUnsupportedClaims, assessment.scopePreserved, assessment.finalDecisionPreserved, assessment.priorContentPreserved].every(Boolean)) {
             await persist({ state: 'insufficient', reason: 'meaning_not_preserved', checkedAt: new Date().toISOString(), draft: undefined });
             progress.insufficient++; progress.checked++; progress.remaining--; continue;
@@ -340,10 +427,26 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         await report({ ...progress }); continue;
       }
       if (!job.prepared) {
-        const proposed = prepare(userId, job, job.draft!);
+        let proposed: SaveRecallCandidateInput;
+        try { proposed = prepare(userId, job, job.draft!); }
+        catch (error) {
+          const failure = classifyStockFailure(error);
+          if (failure.code !== 'stock_action_invalid') throw error;
+          // One bounded repair: the invalid draft is discarded and the same
+          // frozen source is re-extracted with a fixed contract restatement.
+          const repaired = await extractDraft(STOCK_EXTRACTION_REPAIR);
+          if (repaired.outcome === 'no_change' || repaired.outcome === 'insufficient') {
+            await persist({ state: repaired.outcome, reason: repaired.reason, checkedAt: new Date().toISOString(), draft: undefined });
+            progress[repaired.outcome === 'no_change' ? 'noChange' : 'insufficient']++;
+            progress.checked++; progress.remaining--; await report({ ...progress }); continue;
+          }
+          if (repaired.outcome !== 'proposal') throw new StockJobError('stock_action_invalid', 'stock repair returned a different target', false, true);
+          job = { ...job, draft: repaired, prepared: undefined };
+          await persist({ draft: repaired, prepared: undefined, state: 'checking' });
+          proposed = prepare(userId, job, repaired);
+        }
         progress.phase = 'checking'; await report({ ...progress });
-        const assessment = parseCaptureGroundingAssessment(await call('grounding', prompts.load('recall_stock_grounding'),
-          JSON.stringify({ sources: [{ label: 'stored-version', text: source }], proposed })), [{ label: 'stored-version', text: source }]);
+        const assessment = await assessGroundingWithRepair(proposed);
         if (![assessment.supported, assessment.noUnsupportedClaims, assessment.scopePreserved, assessment.finalDecisionPreserved, assessment.priorContentPreserved].every(Boolean)) {
           await persist({ state: 'insufficient', reason: 'meaning_not_preserved', checkedAt: new Date().toISOString(), draft: undefined });
           progress.insufficient++; progress.checked++; progress.remaining--; await report({ ...progress }); continue;
@@ -360,8 +463,24 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         progress.phase = e.reason === 'capture_model_failure_hold' ? 'failure_held'
           : e.reason === 'capture_budget_exhausted' ? 'budget_held' : 'stopped'; break;
       }
-      await persist({ state: 'failed', reason: e.code || 'organization_failed', lastWindow: window });
+      const failure = classifyStockFailure(error);
+      log.warn('stock organization job failed', {
+        jobId: job.id,
+        unitKey: job.unit?.key,
+        code: failure.code,
+        ...(failure.reasonCode ? { reasonCode: failure.reasonCode } : {}),
+        error: failure.message.slice(0, 300),
+      });
+      await persist({ state: 'failed', reason: failure.code, failureCode: failure.code,
+        ...(failure.reasonCode ? { failureReasonCode: failure.reasonCode } : {}),
+        failureMessage: failure.message.slice(0, 1_000), lastWindow: window });
       progress.failed++;
+      if (failure.modelFailure) {
+        modelFailureStreak += 1;
+        if (modelFailureStreak >= 3) { progress.phase = 'failure_held'; break; }
+      } else {
+        modelFailureStreak = 0;
+      }
     }
   }
   if (!['stopped', 'budget_held', 'failure_held'].includes(progress.phase)) progress.phase = progress.failed ? 'failed' : 'complete';
