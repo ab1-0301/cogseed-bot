@@ -919,7 +919,7 @@
     const originals = plan.sources.map(source => `<article class="ca-detail-group"><h4>${esc(source.content.title)} · v${esc(source.content.activeVersion || source.content.version)}</h4>${NS.ui.cognitionContentFields(source.content)}</article>`).join('');
     const sourceAlerts = [];
     const sources = plan.draft.outputs.map((output,index) => {
-      const parts = NS.ui.cognitionSourceParts(plan.sources.filter(source => output.sourceAssetIds.includes(source.head.id)).flatMap(source => source.content.evidenceRefs || []), 'candidate:' + candidate.id);
+      const parts = NS.ui.cognitionSourceParts(plan.sources.filter(source => output.sourceAssetIds.includes(source.head.id)).flatMap(source => source.content.evidenceRefs || []), 'candidate:' + candidate.id, !!options.compact);
       sourceAlerts.push(parts.alerts);
       return `<article class="ca-detail-group"><h4>${index + 1}. ${esc(output.title)}</h4>${output.excerpts.map(part => `<div class="ca-review-source"><p class="note">${esc(plan.sources.find(source => source.head.id === part.assetId)?.content.title || part.assetId)}</p><blockquote>${esc(part.quote)}</blockquote></div>`).join('')}${options.compact ? parts.content : parts.rows}</article>`;
     }).join('');

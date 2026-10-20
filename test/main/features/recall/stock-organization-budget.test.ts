@@ -24,7 +24,7 @@ it('records calls and provider retries beyond all former quotas without stopping
   const context = { jobId: 'stock-job', source: 'stock_organization' as const, stage: 'extraction' as const };
   await budget.withCaptureModelBudget(user, context, 10, async before => {
     await before!(); attempts++; await before!(); attempts++; return {};
-  });
+  }, undefined, { dispatchMode: 'physical' });
   await budget.recordCaptureModelOutcome(user, context);
   expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 202, inputChars: 6_000_020, stock: { calls: 22 }, failureGuard: { held: false } });
   expect(attempts).toBe(2);
@@ -87,7 +87,7 @@ it.each(['clock', 'settings', 'retry'] as const)('settles usage to the dispatche
     else vi.setSystemTime(new Date(2026, 9, 20, 2, 0, 1));
     if (boundary === 'retry') await before!();
     return { totalTokens: 23, text: 'synthetic result' };
-  }, value => value);
+  }, value => value, { dispatchMode: 'physical' });
   expect(result.text).toBe('synthetic result');
   expect(await store.readRecallJsonRecord(user, 'capture-model-budgets', oldId)).toMatchObject({
     calls: 1, reportedTokens: boundary === 'retry' ? 0 : 23, unknownUsageCalls: boundary === 'retry' ? 1 : 0,
@@ -102,4 +102,20 @@ it('retains unknown usage for failed attempts while concurrent successful calls 
   await expect(budget.withCaptureModelBudget(user, context, 3, async () => { throw new Error('synthetic cancellation'); })).rejects.toThrow('cancellation');
   await Promise.all([7, 11].map(totalTokens => budget.withCaptureModelBudget(user, context, 3, async () => ({ totalTokens }), value => value)));
   expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 3, inputChars: 9, reportedTokens: 18, unknownUsageCalls: 1 });
+});
+
+it.each(['clock','settings'] as const)('uses the first physical dispatch window after %s changes during preparation', async change => {
+  const budget=await import('../../../../src/main/features/recall/capture-model-budget');
+  vi.setSystemTime(new Date(2026,9,20,1,59,59));
+  await budget.withCaptureModelBudget(user,{jobId:'synthetic-preparation',stage:'extraction'},5,async before=>{
+    if(change==='clock') vi.setSystemTime(new Date(2026,9,20,2,0,1));
+    else await (await import('../../../../src/main/features/recall/capture-settings')).updateRecallCaptureSettings(user,{nightlyStart:'01:00'});
+    await before!(); return {totalTokens:23};
+  },value=>value,{dispatchMode:'physical'});
+  expect(await budget.readCaptureModelBudget(user)).toMatchObject({calls:1,reportedTokens:23,unknownUsageCalls:0});
+});
+it('does not record a physical request when initialization fails before dispatch', async()=>{
+ const budget=await import('../../../../src/main/features/recall/capture-model-budget');
+ await expect(budget.withCaptureModelBudget(user,{jobId:'synthetic-init',stage:'extraction'},5,async()=>{throw new Error('synthetic init failure');},undefined,{dispatchMode:'physical'})).rejects.toThrow('synthetic init failure');
+ expect(await budget.readCaptureModelBudget(user)).toMatchObject({calls:0,unknownUsageCalls:0});
 });

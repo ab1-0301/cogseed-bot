@@ -1897,7 +1897,7 @@
     return options.fold ? detailFoldSection('related', label, relations.join(''), { className: 'ca-library-related' })
       : `<section class="ca-library-related"><h3>${esc(label)}</h3>${relations.join('')}</section>`;
   }
-  function cognitionSourceParts(refs = [], stateKey = '') {
+  function cognitionSourceParts(refs = [], stateKey = '', listDetail = false) {
     const seen = new Set();
     const rows = refs.filter(ref => {
       const key = `${ref.kind}:${ref.id || ref.ref || ''}`;
@@ -1908,7 +1908,7 @@
       const resolved = evidenceState?.items?.find(item => item.ref?.kind === ref.kind && item.ref?.id === ref.id);
       const view = resolveSourceRef(resolved?.title ? { ...ref, title: resolved.title } : ref);
       const activity = String(stateKey).startsWith('candidate:') && S.route?.name === 'activity';
-      const detail = activity || (String(stateKey).startsWith('asset:') && S.route?.name === 'overview');
+      const detail = activity || (String(stateKey).startsWith('asset:') && ['overview', 'activity'].includes(S.route?.name));
       if (detail && /^会话\s+[\w-]+\/[\w-]+(?:\s*·|$)|^(?:[a-z]+[-_])?[a-f0-9]{12,}(?:\/msg_[a-f0-9]+)?(?:…|\.\.\.)?$/i.test(view.name)) {
         view.name = ''; view.state = 'unavailable'; view.openRoute = 'none';
       }
@@ -1918,9 +1918,11 @@
       const label = view.state === 'processing' ? T('cognition.evidence_source_processing', '来源整理中') : unavailable ? T('cognition.source_unavailable_label', '来源记录不可用')
         : view.state === 'immediate' ? T('cognition.evidence_immediate_note', '对话中当场记（无独立会话出处）')
           : view.name || T('cognition.evidence_fallback', '来源记录');
-      const open = readableLocated && resolved.openTarget
+      const checkedLegacy = listDetail && detail && !located && view.openRoute === 'conversation';
+      const verifiedLink = !unavailable && resolved?.state !== 'read_failed' && (readableLocated && resolved.openTarget || checkedLegacy);
+      const open = verifiedLink
         ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-review-source', { id: ref.id, small: true, className: 'rnm ca-review-source-link', data: { 'evidence-key': stateKey, 'source-kind': ref.kind } })
-        : located ? '' : !unavailable && view.openRoute === 'conversation'
+        : located || checkedLegacy ? '' : !unavailable && view.openRoute === 'conversation'
         ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-conversation', { id: view.openTarget, small: true, className: 'rnm ca-review-source-link' })
         : !unavailable && view.openRoute === 'kstar'
           ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-kstar-episode', { id: view.openTarget, small: true, className: 'rnm ca-review-source-link' }) : '';
@@ -1947,7 +1949,7 @@
       + detailFoldSection('sources', label, content, { open: options.open, className: 'ca-review-evidence' });
   }
   function cognitionSources(refs = [], stateKey, options = {}) {
-    const parts = cognitionSourceParts(refs, stateKey);
+    const parts = cognitionSourceParts(refs, stateKey, !!options.fold);
     const content = !refs.length && options.empty !== undefined ? options.empty : options.fold ? parts.content : parts.rows;
     return cognitionSourceSection(`${options.before || ''}${content}${options.after || ''}`, {
       ...options, alerts: (options.alerts || '') + parts.alerts,

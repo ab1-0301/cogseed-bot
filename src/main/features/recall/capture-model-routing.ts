@@ -126,7 +126,7 @@ async function dispatchCaptureModel(userId: string, options: CaptureModelOptions
         return result;
       };
       const result = options.budget ? await withCaptureModelBudget(userId, options.budget,
-        options.systemPrompt.length + options.message.length, dispatch, result => result.meta.usage) : await dispatch();
+        options.systemPrompt.length + options.message.length, dispatch, result => result.meta.usage, { dispatchMode: 'physical' }) : await dispatch();
       if (options.signal?.aborted || result.meta.aborted) return { result, chosen };
       if (!result.meta.error) {
         if (chosen) log.info('capture stage model completed', { provider: chosen.provider, model: chosen.model });

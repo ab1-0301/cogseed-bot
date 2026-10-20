@@ -71,7 +71,8 @@ export async function isCaptureModelFailureHeld(userId: string): Promise<boolean
  * Accounting locks cover only the reserve/settle writes: holding them across the
  * model call serialized every capture stage on the slowest network request. */
 export async function withCaptureModelBudget<T>(userId: string, context: CaptureModelBudgetContext,
-  inputChars: number, run: (beforeDispatch?: () => Promise<void>) => Promise<T>, usage: (result: T) => { totalTokens?: number } | undefined = () => undefined): Promise<T> {
+  inputChars: number, run: (beforeDispatch?: () => Promise<void>) => Promise<T>, usage: (result: T) => { totalTokens?: number } | undefined = () => undefined,
+  options: { dispatchMode?: 'logical' | 'physical' } = {}): Promise<T> {
   if (!Number.isSafeInteger(inputChars) || inputChars < 0) throw new Error('invalid capture input size');
   const accounting = <R>(work: () => Promise<R>): Promise<R> =>
     fileEditLock(recallJsonRecordPath(userId, 'capture-model-budgets', 'dispatch')).runExclusive(work);
@@ -93,17 +94,17 @@ export async function withCaptureModelBudget<T>(userId: string, context: Capture
     });
     return id;
   });
-  let firstDispatch = true;
   // The returned usage belongs to the last dispatched attempt, even when its
   // response arrives in another window or the configured start time changes.
-  let reservationId = await reserve();
+  let reservationId = options.dispatchMode === 'physical' ? undefined : await reserve();
+  let firstLogicalHook = true;
   const result = await run(async () => {
-    if (firstDispatch) { firstDispatch = false; return; }
+    if (options.dispatchMode !== 'physical' && firstLogicalHook) { firstLogicalHook = false; return; }
     reservationId = await reserve();
   });
   const tokens = usage(result)?.totalTokens;
-  if (Number.isSafeInteger(tokens) && Number(tokens) > 0) await accounting(async () => {
-    await updateRecallJsonRecord(userId, 'capture-model-budgets', reservationId, raw => {
+  if (reservationId && Number.isSafeInteger(tokens) && Number(tokens) > 0) await accounting(async () => {
+    await updateRecallJsonRecord(userId, 'capture-model-budgets', reservationId!, raw => {
       if (!raw) throw new Error('capture model reservation missing');
       const current = raw as BudgetRecord;
       assertCounters(current);

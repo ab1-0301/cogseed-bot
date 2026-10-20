@@ -83,8 +83,8 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
     const html = renderCandidate({ evidenceRefs: [{ kind: 'conversation', id: 'chat-a', title: '项目周报讨论', excerpt: '周报按进展、风险、计划组织。' }, { kind: 'conversation', id: 'chat-b', degraded: true, excerpt: '不应显示的旧摘录' }] });
     expect(html).toContain('项目周报讨论');
     expect(html).toContain('<blockquote class="ca-review-quote">周报按进展、风险、计划组织。</blockquote>');
-    expect(html).toContain('data-act="open-conversation" data-id="chat-a"');
-    expect(html).not.toContain('data-act="open-conversation" data-id="chat-b"');
+    expect(html).toContain('data-act="open-review-source" data-id="chat-a"');
+    expect(html).not.toContain('data-act="open-review-source" data-id="chat-b"');
     expect(html).not.toContain('不应显示的旧摘录');
     expect(html).toContain('当前无法读取此来源');
   });

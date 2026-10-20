@@ -11,6 +11,7 @@ for (const key of Object.keys(process.env)) if (/(?:API_KEY|AUTH_TOKEN|ACCESS_TO
 app.setPath('userData', path.join(temporary, 'electron'));
 require('tsx/cjs'); require('tsx/esm/api').register();
 const load = file => require(path.join(repo, 'src/main', file));
+const sourceOnly = process.env.COGSEED_TEST_SOURCE_RECHECK === '1';
 const uid = 'synthetic-stock-ui-user', cid = 'synthetic-detail-cache-source';
 const outcome = { dataRoot: temporary, passed: [], failed: [], screenshots: [], evidenceReads: 0, actions: [] };
 const denied = () => { throw new Error('network unavailable in isolated detail-cache acceptance'); };
@@ -22,6 +23,10 @@ const originalHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, listener) => originalHandle(channel, channel === 'cogseed.invoke' ? async (event, envelope) => {
   if (envelope?.channel === 'log.record' && envelope.payload?.module === 'boot' && /^boot total/.test(envelope.payload.message)) bootComplete();
   if (envelope?.channel === 'recall.reviewEvidence.read') outcome.evidenceReads++;
+  if (envelope?.channel === 'recall.reviewEvidence.read' && outcome.pauseOnEvidenceRead) {
+    const sourceId = outcome.pauseOnEvidenceRead; delete outcome.pauseOnEvidenceRead;
+    await load('features/recall/source-control.ts').pauseCognitionSource(uid, { kind: 'conversation', id: sourceId });
+  }
   const result = await listener(event, envelope);
   if (envelope?.channel?.startsWith('recall.candidates.')) outcome.actions.push({ channel: envelope.channel, ok: result.ok, error: result.error });
   return result;
@@ -93,6 +98,7 @@ app.whenReady().then(async () => {
     await window.loadFile(path.join(repo, 'src/renderer/index.html'));
     await Promise.race([bootReady, delay(15000).then(() => { throw new Error('Renderer boot did not complete'); })]);
     await js(`(async()=>{await loadRendererFeature('recall');setView('recall');await CogAssets.loadRoute();CogAssets.router.go({name:'activity',candidateId:${JSON.stringify(candidateId)}});})()`);
+    if (!sourceOnly) {
     await waitFor('stock activity', () => js(`!!document.querySelector('[data-act="cand-adopt-with-form"]:not([disabled])')`));
     check('activity contains full purpose, baseline and missing-source disclosure', await js(`document.querySelector('#panel-recall').textContent.includes('原始来源未记录') && !document.querySelector('[data-f]') && document.querySelector('.ca-activity-detail').textContent.includes(${JSON.stringify(value)}) && document.querySelector('.ca-activity-detail').textContent.includes(${JSON.stringify(after)})`));
     check('stock comparison shows the recorded body and the proposed body', await js(`document.querySelector('.ca-review-changes').textContent.includes(${JSON.stringify(before)}) && !document.querySelector('.ca-review-changes').textContent.includes(${JSON.stringify(after)})`));
@@ -119,6 +125,7 @@ app.whenReady().then(async () => {
     await waitFor('saved detail', () => js(`document.querySelector('.ca-library-detail')?.textContent.includes('v2')`));
     check('saved detail displays purpose and version', await js(`document.querySelector('.ca-library-detail').textContent.includes(${JSON.stringify(value)})`));
     await capture('stock-saved-detail');
+    }
     // Located text attachment evidence uses the same production path on both pages.
     const chats = load('features/chats.ts'), attachments = load('features/chat_attachments.ts');
     const sourceCid = 'synthetic-source-preview', messageId = 'synthetic-source-message', name = 'synthetic-checklist.txt';
@@ -131,6 +138,7 @@ app.whenReady().then(async () => {
       { id: messageId, ts: new Date().toISOString(), from: 'user', to: ['commander'], text: '请核对合成附件。', attachments: [uploaded.info.name] });
     const resolution = await load('features/recall/source-locator.ts').resolveLegacyOntologySource(uid, `会话 ${sourceCid}/${messageId} · 已确认 · ${quote}`);
     if (resolution.refs.length !== 1) throw new Error('Synthetic source did not resolve');
+    if (sourceOnly) resolution.refs.push({kind:'conversation',subtype:'session',id:sourceCid,title:'合成旧会话来源'});
     const sourceAsset = { ...asset, id: 'synthetic-preview-asset', title: '合成设备检查与异常恢复记录规范：温度、编号和复核条件', evidenceRefs: resolution.refs };
     await store.writeRecallJsonRecord(uid, 'ability-assets', sourceAsset.id, sourceAsset);
     const sourceUnit = (await load('features/recall/stock-organization.ts').inventoryStockOrganization(uid)).find(row => row.asset?.id === sourceAsset.id);
@@ -167,6 +175,19 @@ app.whenReady().then(async () => {
         check(`${page} ${narrow ? 'narrow' : 'desktop'} opens the text attachment without a covering drawer`, await js(`!document.querySelector('.ca-detail-card.is-drawer-open')`));
         await capture(`preview-${page}-${narrow ? 'narrow' : 'desktop'}`);
         await activate('.chat-file-viewer-close');
+        if (sourceOnly) {
+          if (narrow) await activate(page === 'activity' ? `[data-act="activity-select"][data-id="candidate:${sourceCandidateId}"]` : `[data-act="library-select"][data-id="${sourceAsset.id}"]`);
+          await waitFor('legacy source link', () => js(`!!document.querySelector('[data-act="open-review-source"][data-id="${sourceCid}"]')`));
+          await js(`document.querySelector('[data-detail-fold-key="sources"]').open=true`);
+          // Change source availability after rendering, at the click-time IPC boundary.
+          outcome.pauseOnEvidenceRead = sourceCid;
+          await activate(`[data-act="open-review-source"][data-id="${sourceCid}"]`);
+          await waitFor('legacy source blocked', () => js(`!!document.querySelector('.ca-detail-source-alerts') && !document.querySelector('[data-act="open-review-source"][data-id="${sourceCid}"]')`));
+          check(`${page} ${narrow ? 'narrow' : 'desktop'} blocks a legacy source paused between render and click`, await js(`CogAssets.store.route.name===${JSON.stringify(page)} && !!document.querySelector('.ca-detail-source-alerts')`));
+          await key('Escape');
+          await capture(`legacy-blocked-${page}-${narrow ? 'narrow' : 'desktop'}`);
+          await load('features/recall/source-control.ts').resumeCognitionSource(uid, { kind: 'conversation', id: sourceCid });
+        }
       }
     }
     await load('features/recall/source-control.ts').pauseCognitionSource(uid, { kind: 'conversation', id: sourceCid });

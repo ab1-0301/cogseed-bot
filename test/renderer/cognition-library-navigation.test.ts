@@ -118,3 +118,25 @@ describe('活动详情打开附件来源', () => {
     }
   });
 });
+
+describe('旧会话来源的点击核对', () => {
+  it.each(['activity','overview'])('%s 页面依据点击时的状态决定跳转，保留失效提示', async page => {
+    const loaded = delegatedFixture({name:page, ...(page==='activity'?{candidateId:'synthetic-review'}:{assetId:'asset-a'})});
+    const key=page==='activity'?'candidate:synthetic-review':'asset:asset-a';
+    loaded.ns.openConversation=vi.fn(); loaded.ns.alertUser=vi.fn();
+    const ref={kind:'conversation',id:'synthetic-source',title:'Synthetic legacy source'};
+    loaded.ns.api.call=vi.fn(async()=>({items:[{ref,state:'available',conversationId:'synthetic-source'}]}));
+    await loaded.click('open-review-source',ref.id,undefined,{evidenceKey:key,sourceKind:ref.kind});
+    expect(loaded.ns.openConversation).toHaveBeenCalledWith('synthetic-source');
+    loaded.ns.openConversation.mockClear();
+    for(const state of ['unavailable','read_failed']) {
+      loaded.ns.api.call.mockResolvedValue({items:[{ref,state}]});
+      await loaded.click('open-review-source',ref.id,undefined,{evidenceKey:key,sourceKind:ref.kind});
+      expect(loaded.ns.openConversation).not.toHaveBeenCalled();
+      const html=loaded.ui.cognitionSources([ref],key,{fold:true});
+      expect(html).toContain('ca-detail-source-alerts');
+      expect(html).not.toContain('data-act="open-review-source"');
+    }
+    expect(loaded.ns.alertUser).toHaveBeenCalledTimes(2);
+  });
+});

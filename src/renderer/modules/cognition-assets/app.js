@@ -192,13 +192,16 @@
           }
           case 'open-review-source': {
             const [kind, targetId] = String(el.dataset.evidenceKey || '').split(':');
-            const activity = kind === 'candidate' && S.route.name === 'activity';
+            const activity = ['candidate', 'asset'].includes(kind) && S.route.name === 'activity';
             const library = kind === 'asset' && S.route.name === 'overview';
             if (!targetId || (!activity && !library)) break;
-            const result = await NS.api.call('recall.reviewEvidence.read', activity ? { candidateId: targetId } : { assetId: targetId });
+            const result = await NS.api.call('recall.reviewEvidence.read', kind === 'candidate' ? { candidateId: targetId } : { assetId: targetId });
             const evidence = result.items?.find(item => item.ref?.id === id && item.ref?.kind === el.dataset.sourceKind);
-            if (evidence?.state !== 'available' || !evidence.openTarget) throw new Error(T('cognition.activity_source_changed', '来源内容发生变化，需要重新核对原文。'));
-            const target = evidence.openTarget;
+            S.reviewEvidence = S.reviewEvidence || {};
+            S.reviewEvidence[el.dataset.evidenceKey] = { loaded: true, items: result.items || [] };
+            NS.notify();
+            if (evidence?.state !== 'available' || !(evidence.openTarget || evidence.conversationId)) throw new Error(T('cognition.activity_source_changed', '来源内容发生变化，需要重新核对原文。'));
+            const target = evidence.openTarget || { conversationId: evidence.conversationId };
             if (target.attachmentName) {
               const file = await window.cogseed.invoke('attachments.absPath', { cid: target.conversationId, name: target.attachmentName });
               if (!file?.ok || typeof openChatFileViewer !== 'function') throw new Error(T('cognition.source_unavailable_label', '来源记录不可用'));

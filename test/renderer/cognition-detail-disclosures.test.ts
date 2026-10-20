@@ -16,7 +16,7 @@ it('collapses library relations and sources, retaining links and leaving other e
   expect(fold(html, 'related')).toBeTruthy(); expect(fold(html, 'related')).not.toContain(' open');
   expect(fold(html, 'sources')).toBeTruthy(); expect(fold(html, 'sources')).not.toContain(' open');
   expect(html).toContain('data-act="go-inbox-asset"'); expect(html).toContain('data-id="synthetic-peer"');
-  expect(html).toContain('data-act="open-conversation"'); expect(html).toContain('data-id="synthetic-source"');
+  expect(html).toContain('data-act="open-review-source"'); expect(html).toContain('data-id="synthetic-source"');
   expect(fold(loaded.ns.renderLibraryAssetDetail({ ...asset, relations: [] }), 'related')).toBeUndefined();
   expect(fold(loaded.ui.cognitionSources([source], 'asset:' + asset.id), 'sources')).toBeUndefined();
   expect(fold(loaded.ns.renderLibraryDialog('sources', asset.id), 'sources')).toBeUndefined();
@@ -36,7 +36,7 @@ it('opens source disclosures for cognition, ontology, organization and asset-app
   for (const item of [candidate, ontology, organization]) {
     const html = loaded.ns.candidate.formCard(item, { compact: true });
     expect(fold(html, 'sources')).toContain(' open');
-    expect(html).toContain('data-act="open-conversation"');
+    expect(html).toContain('data-act="open-review-source"');
     expect(html.match(/data-detail-fold-key="sources"/g)).toHaveLength(1);
   }
   expect(fold(loaded.ns.candidate.formCard(organization), 'sources')).toBeUndefined();
@@ -59,7 +59,7 @@ it.each(['unavailable', 'read_failed', 'changed', 'ambiguous', 'unmatched'])('ke
   expect(alerts).not.toContain('合成来源正文');
   expect(content).toContain('合成来源正文');
   expect(content).toContain('data-id="synthetic-readable"');
-  if (state === 'read_failed') expect(alerts).toContain('data-act="open-conversation"');
+  if (state === 'read_failed') expect(alerts).not.toContain('data-act="open-review-source"');
   expect(content).not.toContain('ca-detail-source-alerts');
 });
 
@@ -120,4 +120,19 @@ it('keeps cleared candidate outcomes readable without resurrecting actions or sa
   expect(html).toContain('内容已清除'); expect(html).toContain('不能编辑、确认或恢复内容');
   expect(html).not.toContain('data-act="cand-adopt-with-form"');
   expect(loaded.ns.candidate.attentionReady(cleared)).toBe(false);
+});
+
+it('keeps legacy sources in standalone details on their existing navigation path',()=>{
+ const loaded=loadCognitionAssets({}, {name:'overview'});
+ expect(loaded.ui.cognitionSources([source],'asset:'+asset.id)).toContain('data-act="open-conversation"');
+ expect(loaded.ui.cognitionSources([source],'asset:'+asset.id,{fold:true})).toContain('data-act="open-review-source"');
+});
+it('shows cleared approvals as history without exposing old version caches or actions',()=>{
+ const proposal={id:'synthetic-cleared-approval',assetId:asset.id,baselineVersion:'1',state:'pending',contentPurgedAt:'2026-10-20T04:00:00Z',fields:[],payload:{},reason:''};
+ const loaded=loadCognitionAssets({assets:[asset],assetApprovals:[proposal]}, {name:'activity',activityView:'done',approvalId:proposal.id});
+ const model=loaded.ns.activityModel();
+ expect(model.attention).toHaveLength(0); expect(model.done[0].result).toBe('内容已清除');
+ const html=loaded.render();
+ expect(html).toContain('不能编辑、确认或恢复内容'); expect(html).not.toContain(asset.statement);
+ expect(html).not.toContain('data-act="activity-approval"');
 });
