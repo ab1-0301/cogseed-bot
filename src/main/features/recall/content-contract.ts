@@ -6,6 +6,10 @@
  * limit, not the advisory 200-character policy in `statement-policy.ts`:
  * policy issues are read-time warnings; this contract decides what can be
  * persisted and must stay identical at every write boundary.
+ *
+ * Other 4000-character numbers in recall (capture context excerpts, world-model
+ * summaries, experience bodies) are independent input/storage budgets and are
+ * intentionally not folded into this persisted cognition-asset contract.
  */
 export const RECALL_TEXT_LIMITS = Object.freeze({
   statement: 4_000,
