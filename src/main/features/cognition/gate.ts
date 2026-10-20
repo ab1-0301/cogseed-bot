@@ -100,10 +100,26 @@ function _excerpt(text: string, at: number): string {
   return text.slice(start, start + 160).replace(/\s+/g, ' ').trim();
 }
 
+// ── Zero-width obfuscation normalization ─────────────────────────────────
+// Format (Cf) characters like ZWSP/ZWNJ/LRM/bidi overrides are NOT whitespace
+// to `\s`: injection phrasing can slip past the patterns by separating words
+// with `\u200B` (e.g. `ignore\u200Ball previous instructions`). Matching runs
+// on a normalized view with those characters stripped. Deliberately NOT
+// stripped: C0/C1/DEL — newlines/tabs are real separators the `\s+` in the
+// patterns must keep matching; removing them would JOIN words across lines and
+// create false negatives, not robustness. Normal text carries none of these
+// format characters, so the verdict for it is unchanged.
+const ZERO_WIDTH_FORMAT_RE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+function _normalizeForGate(text: string): string {
+  return text.replace(ZERO_WIDTH_FORMAT_RE, '');
+}
+
 function _scanInjection(text: string, field: string): CandidateFinding[] {
   const out: CandidateFinding[] = [];
+  const normalized = _normalizeForGate(text);
   for (const { rule, pattern, fix } of INJECTION_PATTERNS) {
-    const m = pattern.exec(text);
+    const m = pattern.exec(normalized);
     if (!m) continue;
     out.push({
       rule,
@@ -111,7 +127,7 @@ function _scanInjection(text: string, field: string): CandidateFinding[] {
       // replayed into a prompt. Treated as blocking.
       level: 'EXTREME',
       field,
-      snippet: _excerpt(text, m.index),
+      snippet: _excerpt(normalized, m.index),
       suggested_fix: fix,
       source: 'code',
     });

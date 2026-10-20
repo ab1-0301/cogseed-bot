@@ -148,13 +148,6 @@
       "restore_when": "明确类型变更与画像投影的授权条件并实施后，将台账吸收断言改为所选授权契约、启用并移除此条。"
     },
     {
-      "file": "test/质检/probe-r4-gate-unicode-bypass.test.ts",
-      "title": "零宽空格混淆注入措辞通过晋升校验并落入资产正文",
-      "reason": "候选 gate 仍按原文正则检查，没有零宽字符归一化；本探针断言混淆注入晋升成功，属缺陷现状记录。",
-      "since": "2026-10-15",
-      "restore_when": "确定并实施候选内容的不可见字符处理策略后，反转为混淆注入被拦截、正常文本不误伤的回归，启用并移除此条。"
-    },
-    {
       "file": "test/质检/probe-r9-audit-emoji-split.test.ts",
       "title": "60 码元前缀截断点位于代理对中间时，前后摘要含孤立代理",
       "reason": "summarizeAuditValue 当前仍以 UTF-16 slice 截正文前缀；本探针断言孤立代理落盘，是旧缺陷实证而非正确契约。",
