@@ -1,4 +1,8 @@
-/** 族重命名对 revoked/deleted 成员的终态保护。 */
+/**
+ * 族重命名对终态成员（revoked/deleted）的保护（回归态）：revoked
+ * 与 deleted 同口径排除——不被连带改 familyName/刷新 updatedAt；经终态成员
+ * 连接的族连通性随之断开，单活成员不再构成可改名族。
+ */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -6,7 +10,7 @@ import * as path from 'node:path';
 
 vi.mock('../../src/main/features/kb_indexer', () => ({
   enqueue: () => {},
-  kbEvents: { on: () => {}, off: () => {}, emit: () => {} },
+  kbEvents: { on: () => {}, emit: () => {}, off: () => {} },
 }));
 vi.mock('../../src/main/features/search', () => ({
   upsertContext: () => {},
@@ -48,8 +52,7 @@ async function mkAsset(id: string) {
   }, ACT);
 }
 
-/** 手工写 same_family 关系（模拟挂族写入的真实产物形态
- *  asset.relations = [{ kind: 'same_family', assetId }]，family.ts:251 的读法）。 */
+/** 手工写 same_family 关系（模拟挂族写入的真实产物形态）。 */
 function writeRelations(id: string, peerIds: string[], extra: Record<string, unknown> = {}) {
   const file = assetFile(id);
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -58,42 +61,57 @@ function writeRelations(id: string, peerIds: string[], extra: Record<string, unk
   fs.writeFileSync(file, JSON.stringify(raw));
 }
 
-describe('renameAssetFamily 改写 revoked 终态资产', () => {
-  it.skip('revoked 成员被连带改 familyName + 刷新 updatedAt（对照组：deleted 成员被跳过）', async () => {
+describe('renameAssetFamily 终态成员保护', () => {
+  it('revoked 成员被排除：不被改名不刷 updatedAt；残余单活成员不构成族；纯活族正常改名', async () => {
     const assets = await import('../../src/main/features/recall/asset-service');
     const { renameAssetFamily } = await import('../../src/main/features/recall/family');
 
-    // 族一：revoked + active 互指；族二：deleted + active 互指
+    // 族一：revoked + active 互指；族二：deleted + active 互指；族三：两个 active 互指
     await mkAsset('aa-fam-revoked');
     await mkAsset('aa-fam-live');
     await mkAsset('aa-fam-del');
     await mkAsset('aa-fam-del-live');
+    await mkAsset('aa-fam-live2');
     const revokedAt = new Date('2026-01-01T00:00:00.000Z').toISOString();
     writeRelations('aa-fam-revoked', ['aa-fam-live'], { updatedAt: revokedAt });
-    writeRelations('aa-fam-live', ['aa-fam-revoked']);
+    writeRelations('aa-fam-live', ['aa-fam-revoked', 'aa-fam-live2']);
     writeRelations('aa-fam-del', ['aa-fam-del-live']);
     writeRelations('aa-fam-del-live', ['aa-fam-del']);
+    writeRelations('aa-fam-live2', ['aa-fam-live']);
 
     await assets.revokeAbilityAsset(UID, 'aa-fam-revoked', ACT);
     await assets.deleteAbilityAsset(UID, 'aa-fam-del', ACT);
+    const tombBefore = JSON.parse(fs.readFileSync(assetFile('aa-fam-revoked'), 'utf8'));
 
-    // 以 active 资产为锚改族名（正常用户操作：给活资产族改名）
+    // 以活资产为锚改族名：有效族 = {live, live2}（revoked 断开 live—revoked 边）。
     const renamed = await renameAssetFamily(UID, 'aa-fam-live', '新族名');
+    expect(renamed).toContain('aa-fam-live');
+    expect(renamed).toContain('aa-fam-live2');
+    expect(renamed).not.toContain('aa-fam-revoked');
 
-    // 发现主体：revoked 终态资产进了改名清单并被改写
-    expect(renamed).toContain('aa-fam-revoked');
+    // revoked 墓碑不被连带改写：familyName 未被设置、updatedAt 原样。
     const tomb = await assets.readAbilityAsset(UID, 'aa-fam-revoked');
-    expect((tomb as unknown as Record<string, unknown>).familyName).toBe('新族名');
-    // updatedAt 从固 定旧值被刷新（影响 listAbilityAssets 的 updatedAt 降序排序）
-    expect(tomb.updatedAt).not.toBe(revokedAt);
+    expect((tomb as unknown as Record<string, unknown>).familyName).toBeUndefined();
+    expect(tomb.updatedAt).toBe(tombBefore.updatedAt);
 
-    // 对照组：deleted 成员被 :242 的过滤挡住，未被改写
+    // 对照组：deleted 成员同样不被改写。
     const deleted = await assets.readAbilityAsset(UID, 'aa-fam-del');
     expect((deleted as unknown as Record<string, unknown>).familyName).toBeUndefined();
 
-    // 对照组：统一终态守卫在本域的既有口径——单笔通道对 revoked 一律拒绝
+    // 对照组：统一终态守卫——单笔通道对 revoked 一律拒绝。
     await expect(assets.updateAbilityAsset(UID, 'aa-fam-revoked', {
       statement: '绕过尝试', actor: 'user', reason: 'probe',
     })).rejects.toThrow(/revoked ability asset cannot be changed/);
+  });
+
+  it('族里只剩 revoked + 单活成员：改名按无族拒绝（不再连带墓碑）', async () => {
+    const { renameAssetFamily } = await import('../../src/main/features/recall/family');
+    await mkAsset('aa-solo-revoked');
+    await mkAsset('aa-solo-live');
+    writeRelations('aa-solo-revoked', ['aa-solo-live']);
+    writeRelations('aa-solo-live', ['aa-solo-revoked']);
+    const { revokeAbilityAsset } = await import('../../src/main/features/recall/asset-service');
+    await revokeAbilityAsset(UID, 'aa-solo-revoked', ACT);
+    await expect(renameAssetFamily(UID, 'aa-solo-live', '孤族')).rejects.toThrow(/does not belong to a family/);
   });
 });

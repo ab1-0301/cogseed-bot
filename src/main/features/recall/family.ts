@@ -238,8 +238,13 @@ export async function renameAssetFamily(
 ): Promise<string[]> {
   const trimmed = String(name || '').trim().slice(0, 40);
   const { listAbilityAssets } = await import('./asset-service');
+  // 终态过滤：purged/deleted/revoked 一律排除。revoked 是终态墓碑
+  // （单笔通道对其拒绝改写），族改名是批量直写通道，不能成为绕过终态守卫的
+  // 后门——此前 revoked 被连带改 familyName 且刷新 updatedAt，污染列表排序。
+  // 与 deleted 同口径：被排除的终态成员也断开族连通性（族经过它连接的两侧
+  // 分属不同族）。
   const assets = (await listAbilityAssets(userId))
-    .filter((asset) => asset.status !== 'purged' && asset.status !== 'deleted');
+    .filter((asset) => asset.status !== 'purged' && asset.status !== 'deleted' && asset.status !== 'revoked');
   const byId = new Map(assets.map((asset) => [asset.id, asset]));
   const parent = new Map(assets.map((asset) => [asset.id, asset.id]));
   const find = (id: string): string => {

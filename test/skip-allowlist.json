@@ -27,12 +27,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r1-rename-family-revoked.test.ts",
-      "title": "revoked 成员被连带改 familyName + 刷新 updatedAt（对照组：deleted 成员被跳过）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r2-candidate-lostwrite.test.ts",
       "title": "确认的 await 窗口内 addCandidate 写入的新候选被旧快照回写吞掉（静默丢失）",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
@@ -59,42 +53,6 @@
     {
       "file": "test/质检/regression-r1-asset-lifecycle.test.ts",
       "title": "archived 非终态：内容仍可改（与 deleted 口径刻意区分）——行为记录",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/regression-r1-po-boundary.test.ts",
-      "title": "asOf 未来年月 2099-12 被接受（1899-12 被拒）——时间锚无上界校验",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/regression-r1-po-boundary.test.ts",
-      "title": "控制字符/零宽字符原样写入单一事实源 JSON 与渲染副本（sanitize 只压换行制表）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/regression-r1-po-boundary.test.ts",
-      "title": "删除幂等口径不一致：值/字段删不存在 id 静默 ok，流水删除报 entry not found",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/regression-r1-po-boundary.test.ts",
-      "title": "流水升格绕过同文本去重门：同字段同文本可产生两条值（poAddValue 会拒）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/regression-r1-po-boundary.test.ts",
-      "title": "导入同一份导出两次：第二次零写入但 applied 计数照样虚高",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/regression-r2-po-meta-sanitize.test.ts",
-      "title": "存量脏数据（末尾孤立代理）load 自愈；中间孤立代理不在自愈范围（修复注释口径）",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
       "since": "2026-09-30"
     },

@@ -71,17 +71,26 @@ function readTextSafe(filePath: string): string {
  * 文档供展示（写侧 editPoDoc 会拒绝；恢复入口走 cognition.corrupt.*）。
  * 旧病：坏档仅 warn + 空文档，下一次成功写入把旧文档整体替换，无备份。
  */
+/** 坏组登记：normalize 丢弃 title 为空的坏组时按 corrupt-guard 口径
+ *  上报——copy 备份 + 拒写 latch；读侧仍降级（好组照常展示），下一次写被
+ *  写侧门拒绝，坏组不再随写入从盘上静默永久删除。 */
+function droppedGroupCorruptGuard(uid: string, rawGroup: unknown): void {
+  const filePath = poDocPath(uid);
+  reportCorruptFile(filePath, `group row invalid (empty title, fields=${Array.isArray((rawGroup as { fields?: unknown })?.fields) ? (rawGroup as { fields: unknown[] }).fields.length : -1})`, { domain: PO_CORRUPT_DOMAIN });
+  log.warn('po group row dropped on load; corrupt-guard engaged', { uid });
+}
+
 export function loadPoDocSync(uid: string): PoDocument {
   if (!safeId(uid)) return emptyPoDocument();
   const unified = readUnifiedPoDocument(uid);
-  if (unified) return normalizePoDocument(unified);
+  if (unified) return normalizePoDocument(unified, { onDroppedGroup: (g) => droppedGroupCorruptGuard(uid, g) });
   const filePath = poDocPath(uid);
   if (fs.existsSync(filePath)) {
     const guarded = readTextGuarded(filePath, { domain: PO_CORRUPT_DOMAIN });
     if (guarded.status === 'corrupt') return emptyPoDocument();
     if (guarded.status === 'ok') {
       try {
-        return normalizePoDocument(JSON.parse(guarded.text));
+        return normalizePoDocument(JSON.parse(guarded.text), { onDroppedGroup: (g) => droppedGroupCorruptGuard(uid, g) });
       } catch (err) {
         reportCorruptFile(filePath, `bad JSON: ${(err as Error).message}`, { domain: PO_CORRUPT_DOMAIN });
         log.warn('po doc unreadable; corrupt-guard engaged', { uid, error: (err as Error).message });

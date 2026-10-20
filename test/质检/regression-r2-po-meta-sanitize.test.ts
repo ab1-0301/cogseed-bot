@@ -54,9 +54,9 @@ describe('修复复查：sanitizePoText 代理对', () => {
     expect(sanitizePoText('😀', 1)).toBe(''); // 全是高代理开头 → 空串
   });
 
-  // 分别观察末尾与中间孤立代理的读取规范化，保留两种位置的边界差异。
-  it.skip('存量脏数据（末尾孤立代理）load 自愈；中间孤立代理不在自愈范围（修复注释口径）', async () => {
-    // 末尾孤立代理：读路径 normalize → sanitize 砍掉
+  // 存量脏数据的读取收敛：孤立代理无论在末尾（截断场景的存量
+  // 形态）还是中间（撕裂/坏同步），读路径都自愈剥除。
+  it('存量脏数据 load 自愈：末尾与中间的孤立代理都被剥除', async () => {
     const api = await loadApi();
     fs.mkdirSync(path.dirname(poDocFile()), { recursive: true });
     fs.writeFileSync(poDocFile(), JSON.stringify({
@@ -65,9 +65,9 @@ describe('修复复查：sanitizePoText 代理对', () => {
         id: 'g-dirty', title: '脏档', kind: 'user', createdAt: '2026-09-01', updatedAt: '2026-09-01',
         fields: [{ id: 'f1', name: 'F', origin: 'user', createdAt: '2026-09-01' }],
         values: [
-          // v1：孤立高代理在**末尾**（截断场景的存量形态）——读路径应自愈砍掉
+          // v1：孤立高代理在**末尾**（截断场景的存量形态）——读路径自愈砍掉
           { id: 'v1', fieldId: 'f1', text: 'x'.repeat(1999) + String.fromCharCode(0xd83d), source: '手动', createdAt: '', updatedAt: '' },
-          // v2：孤立代理在**中间**——修复只砍末尾，中间保留（口径如此，记录行为）
+          // v2：孤立代理在**中间**——同样剥除（不再只砍末尾）
           { id: 'v2', fieldId: 'f1', text: 'a' + String.fromCharCode(0xd83d) + 'b', source: '手动', createdAt: '', updatedAt: '' },
         ],
         entries: [],
@@ -77,10 +77,9 @@ describe('修复复查：sanitizePoText 代理对', () => {
     const { loadPoDocSync } = await import('../../src/main/features/po/store');
     const doc = loadPoDocSync(UID);
     const texts = doc.groups[0].values.map((v) => v.text);
-    // v1：末尾孤立高代理 → normalize 的 sanitize（末尾砍 1 码元逻辑）自愈
     expect(LONE_SURROGATE.test(texts[0])).toBe(false);
-    // v2：孤立代理在中间——修复只砍末尾，中间保留（口径如此，记录行为）
-    expect(LONE_SURROGATE.test(texts[1])).toBe(true);
+    expect(LONE_SURROGATE.test(texts[1])).toBe(false);
+    expect(texts[1]).toBe('ab'); // 中间孤立代理剥除后两侧相连
     void api;
   });
 });
