@@ -177,20 +177,28 @@ describe('候选池：读错只吞真 ENOENT，其余备份+拒写+如实上报'
 });
 
 describe('词表重置出路：reset 后空初始化可写，备份保留', () => {
-  // 该用例依赖词表坏档抛错并生成备份；当前兼容读取语义不满足此前置条件。
-  // 维持跳过，待词表错误、备份与重置恢复入口的契约统一后调整断言。
-  it.skip('词表坏 JSON 重置后可重新写入，原目录保留损坏备份', async () => {
+  // 词表坏档契约：读侧降级空表保兼容，坏档登记 + copy 备份 +
+  // 写侧拒写（CorruptFileError code=cognition_file_corrupt），盘上字节不被
+  // 「空表+新条目」覆盖；reset 后真 ENOENT 空初始化，写能力恢复。
+  it('词表坏 JSON：读侧空表兼容 + 写侧拒写 + 备份在场；reset 后可重新写入', async () => {
     const uid = 'reg_glos_reset';
     const glossary = await import('../../src/main/features/transcript_glossary');
     const { userTranscriptGlossaryFile } = await import('../../src/main/paths');
     const guard = await loadGuard();
     const file = userTranscriptGlossaryFile(uid);
     glossary.upsertEntry(uid, { wrong: 'coxy', correct: 'Cogseed' });
-    fs.writeFileSync(file, '{"version":2,"uid":"' + uid + '","entries":[{"wrong":"cox');
-    expect(() => glossary.loadGlossary(uid)).toThrow(
-      expect.objectContaining({ code: 'cognition_file_corrupt' }),
-    );
+    const corruptBytes = '{"version":2,"uid":"' + uid + '","entries":[{"wrong":"cox';
+    fs.writeFileSync(file, corruptBytes);
+    // 读侧：兼容降级为空表（不抛错——面板/扫描读路径不受坏档影响）。
+    expect(glossary.loadGlossary(uid).entries).toEqual([]);
+    // 写侧：最普通的写路径抛结构化坏档错误，坏档已 copy 备份。
+    let writeErr: Error | undefined;
+    try { glossary.upsertEntry(uid, { wrong: 'moodle', correct: 'Moodle' }); } catch (err) { writeErr = err as Error; }
+    expect(writeErr).toBeTruthy();
+    expect((writeErr as { code?: string }).code).toBe('cognition_file_corrupt');
     expect(corruptBackupsOf(file)).toHaveLength(1);
+    // 盘上仍是坏档原字节（未被清成空表+新条目）。
+    expect(fs.readFileSync(file, 'utf8')).toBe(corruptBytes);
 
     expect(guard.resetCorruptFile(file).ok).toBe(true);
     expect(corruptBackupsOf(file)).toHaveLength(1); // 备份保留（外部抢救线索）

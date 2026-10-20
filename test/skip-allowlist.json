@@ -9,48 +9,6 @@
       "restore_when": "网关侧 PID 数据源与探活语义补齐后"
     },
     {
-      "file": "test/质检/probe-r1-candidate-concurrency.test.ts",
-      "title": "并发确认两条候选：池中复活一条（已写记忆的候选回到待确认）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r1-candidate-concurrency.test.ts",
-      "title": "并发确认 + 驳回：驳回可被并发确认的回写复活（用户以为已丢弃又出现）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r1-po-badjson-overwrite.test.ts",
-      "title": "磁盘 JSON 损坏后，下一次成功写入把旧文档静默替换（无坏档备份）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r2-candidate-lostwrite.test.ts",
-      "title": "确认的 await 窗口内 addCandidate 写入的新候选被旧快照回写吞掉（静默丢失）",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r2-po-firstpersist-nontransactional.test.ts",
-      "title": "firstPersist 时 writeJson 失败：台账已删，活组全体降格为回收站条目",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r3-po-unbounded-store.test.ts",
-      "title": "600 条 2000 字符值全部写入成功，文档超 cognition 字节上限口径仍照写",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r3-trash-projection-revival.test.ts",
-      "title": "对照组：普通活组中的投影值不被级联清理",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/regression-r1-asset-lifecycle.test.ts",
       "title": "archived 非终态：内容仍可改（与 deleted 口径刻意区分）——行为记录",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
@@ -62,13 +20,6 @@
       "reason": "审批动作仍未接入 AUDIT_ACTION_LABELS；四语 audit_approval 词条已存在，因此旧探针的“词条全缺”断言也已过时，不能原样启用。",
       "since": "2026-10-15",
       "restore_when": "接通审批动作标签并明确时间线映射后，删除缺键现状断言，改为验证真实审批行及四语标签渲染，启用并移除此条。"
-    },
-    {
-      "file": "test/质检/regression-b2-corrupt-guard.test.ts",
-      "title": "词表坏 JSON 重置后可重新写入，原目录保留损坏备份",
-      "reason": "词表坏档读侧采用返回空表的兼容语义，本用例依赖的抛错与 .corrupt 备份前置不成立；同文件本体及候选池坏档回归仍启用。",
-      "since": "2026-10-15",
-      "restore_when": "词表结构化坏档错误、备份及 reset 恢复链一并落地后，恢复本用例并移除此条。"
     }
   ]
 }

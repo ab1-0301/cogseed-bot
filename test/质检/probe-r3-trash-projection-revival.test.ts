@@ -104,8 +104,8 @@ describe('已删资产投影借分组回收站恢复复活', () => {
     expect(delValue.ok).toBe(true);
   });
 
-  // 普通活组中的投影值作为对照，区分模板组与普通组的清理范围。
-  it.skip('对照组：普通活组中的投影值不被级联清理', async () => {
+  // 普通活组中的投影值作为对照，区分模板组与普通组的清理范围（正确契约，启用）。
+  it('对照组：普通活组中的投影值不被级联清理', async () => {
     const groups = await loadGroups();
     const templates = await loadTemplates();
 

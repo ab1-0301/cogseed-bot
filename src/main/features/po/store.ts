@@ -46,6 +46,14 @@ export function poDocPath(uid: string): string {
 /** 坏档三件套的业务域名（恢复通道 cognition.corrupt.* 按 domain 寻址）。 */
 export const PO_CORRUPT_DOMAIN = 'po';
 
+/**
+ * 单份 po 文档写入总量上限：与 cognition 单店字节口径同值
+ * （features/cognition/index.ts COGNITION_STORE_BYTE_LIMIT = 8MB；本地常量
+ * 不跨模块取值，避免把整个 cognition 模块拉进依赖闭包）。超过上限的**增量**
+ * 写被拒绝并给可操作错误；存量超限文档不追溯（见 editPoDoc 容量门）。
+ */
+export const PO_DOC_BYTE_LIMIT = 8 * 1024 * 1024;
+
 /** 组历史目录（快照 + 摘要台账）。 */
 export function poHistoryDir(uid: string, groupId: string): string {
   return path.join(userCognitionDir(uid), 'po-history', groupId);
@@ -256,6 +264,9 @@ export async function editPoDoc(
   const filePath = poDocPath(uid);
   return withCognitionTransition(uid, () => fileEditLock(filePath).runExclusive(async () => {
     const doc = loadPoDocSync(uid);
+    // 容量门基线：编辑前的序列化字节数（紧凑口径，与下方 nextBytes
+    // 同尺，只用于「是否变大」的比较，不要求与盘上缩进字节一致）。
+    const preEditBytes = Buffer.byteLength(JSON.stringify(doc), 'utf8');
     // 坏档三件套·写侧门：load 探测到坏档（已 copy 备份 + 登记）→ 拒绝落盘。
     // 只有真 ENOENT（文件不存在）走空初始化后落盘；恢复/重置后才恢复可写。
     const corrupt = corruptRecordFor(filePath);
@@ -289,6 +300,20 @@ export async function editPoDoc(
       failure = failure || (err as Error).message || 'po edit failed';
     }
     if (failure) return { ok: false, error: failure };
+
+    // 容量门：把文档推过上限的写被拒绝并给可操作错误；存量不
+    // 追溯——已超限的文档允许「不使总量变大」的编辑（清理/删减/持平照常
+    // 可写），否则一次超限就永久锁死用户的本体。
+    const nextBytes = Buffer.byteLength(JSON.stringify(doc), 'utf8');
+    if (nextBytes > PO_DOC_BYTE_LIMIT && nextBytes > preEditBytes) {
+      log.warn('po doc over byte limit; growth write refused', {
+        uid, nextBytes, preEditBytes, limit: PO_DOC_BYTE_LIMIT,
+      });
+      return {
+        ok: false,
+        error: `po document exceeds ${PO_DOC_BYTE_LIMIT} UTF-8 bytes (${nextBytes}); remove or trim entries before adding more`,
+      };
+    }
 
     // 改前快照（有实际变化才留：touch 了但内容/标题完全没变的组跳过；
     // 改前为空的组跳过——对齐 v1「首次写入不留档」的口径）。

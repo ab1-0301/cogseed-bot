@@ -1,4 +1,7 @@
-/** 旧布局首次持久化的写入失败恢复，覆盖台账、活组、回收站及快照的一致性。 */
+/**
+ * 旧布局首次持久化的写入失败恢复（回归态）：writeJson 失败时 v1 台账仍在
+ * （先落盘再退役的顺序约束），活组不降格进回收站，重试无损结清。
+ */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -20,7 +23,7 @@ vi.mock('../../src/main/storage', async (importOriginal) => {
 });
 vi.mock('../../src/main/features/kb_indexer', () => ({
   enqueue: () => {},
-  kbEvents: { on: () => {}, off: () => {}, emit: () => {} },
+  kbEvents: { on: () => {}, emit: () => {}, off: () => {} },
 }));
 vi.mock('../../src/main/features/search', () => ({
   upsertContext: () => {},
@@ -94,8 +97,8 @@ async function loadStore() {
   return import('../../src/main/features/po/store');
 }
 
-describe('迁移结清的非事务时序', () => {
-  it.skip('firstPersist 时 writeJson 失败：台账已删，活组全体降格为回收站条目', async () => {
+describe('迁移结清的时序与恢复', () => {
+  it('firstPersist 时 writeJson 失败：台账仍在、活组不降格，重试无损结清', async () => {
     seedV1();
     const groups = await loadGroups();
 
@@ -106,33 +109,32 @@ describe('迁移结清的非事务时序', () => {
     state.failWrites = 1;
     await expect(groups.createGroup(UID, '新组')).rejects.toThrow('probe: simulated disk full');
 
-    // 断言 1：v1 台账在 writeJson 之前已被删除（backupV1Dir 先删后写）
-    expect(fs.existsSync(ledgerFile())).toBe(false);
-    // 备份已生成（cpSync 成功在 rmSync 之前）
-    const backups = fs.readdirSync(path.join(tmpDir, UID, 'local'))
-      .filter((n) => n.startsWith('ontology-v1-backup-'));
-    expect(backups.length).toBe(1);
-    expect(fs.existsSync(path.join(tmpDir, UID, 'local', backups[0], 'groups.md'))).toBe(true);
+    // 断言 1（顺序约束）：先落盘再退役——写失败时 v1 台账原样在场，
+    // 备份尚未发生（backupV1Dir 只在落盘成功后执行）。
+    expect(fs.existsSync(ledgerFile())).toBe(true);
+    const localDir = path.join(tmpDir, UID, 'local');
+    const backupsNow = fs.existsSync(localDir)
+      ? fs.readdirSync(localDir).filter((n) => n.startsWith('ontology-v1-backup-'))
+      : [];
+    expect(backupsNow.length).toBe(0);
 
-    // 断言 2：写失败后重新读——活组消失，.history 孤儿被当「已删除分组」复活进 trash
+    // 断言 2：写失败后重新读——活组照常（不降格、不进 trash），
+    // v2 JSON 未落盘（失败的写没有留下半成品）。
     const store = await loadStore();
     const doc = store.loadPoDocSync(UID);
-    expect(doc.groups.length).toBe(0);
-    expect(doc.trash.length).toBe(1);
-    expect(doc.trash[0].group.id).toBe('grp001');
-    // v2 JSON 仍未落盘（失败的写没有留下半成品）
+    expect(doc.groups.length).toBe(1);
+    expect(doc.trash.length).toBe(0);
     expect(fs.existsSync(poDocFile())).toBe(false);
 
-    // 断言 3：再次成功写 → 又一次 backupV1Dir（local/ 堆积第二份备份），
-    // 落盘文档里活组区为空、原活组只以 trash 形式存在
+    // 断言 3：再次成功写 → 结清：一份备份（不堆积）、原活组保活、
+    // 新组落盘、trash 仍空。
     const created = await groups.createGroup(UID, '重试组');
     expect(created.ok).toBe(true);
     const backupsAfter = fs.readdirSync(path.join(tmpDir, UID, 'local'))
       .filter((n) => n.startsWith('ontology-v1-backup-'));
-    expect(backupsAfter.length).toBe(2);
+    expect(backupsAfter.length).toBe(1);
     const persisted = JSON.parse(fs.readFileSync(poDocFile(), 'utf8'));
-    expect(persisted.groups.map((g: any) => g.title)).toEqual(['重试组']);
-    expect(persisted.trash.length).toBe(1);
-    expect(persisted.trash[0].group.id).toBe('grp001');
+    expect(persisted.groups.map((g: any) => g.title).sort()).toEqual(['工作偏好', '重试组']);
+    expect(persisted.trash.length).toBe(0);
   });
 });
