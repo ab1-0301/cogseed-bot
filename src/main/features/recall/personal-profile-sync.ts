@@ -427,13 +427,12 @@ export async function syncPersonalProfileFromRecallAssets(
   const listCatalog = dependencies.listCatalog || listTemplateFileCatalog;
   const routeAsset = dependencies.routeAsset || routeCandidateToField;
   const appendFieldValue = dependencies.appendFieldValue || appendRoleTemplateFieldValue;
-  const writeProfileEntry: typeof _legacyEnsurePersonalProfileEntry = dependencies.writeProfileEntry
-    || ((_userId: string, sourceId: string) => ({
-      ok: true,
-      // 退役 no-op（2026-09-22）：同步签名（与 legacy 一致），伪造最小 record
-      // 满足调用方判定；不写任何文件。
-      record: { recordId: `retired-${sourceId}`, text: '', contentSha256: '' },
-    })) as unknown as typeof _legacyEnsurePersonalProfileEntry;
+  // 画像记忆桥退役：背景块已从资产库渲染（profile-block），
+  // 真实写入器只经 dependencies 注入（单测锁旧单元行为 / 回滚用）；生产默认
+  // 路径如实记 skipped。退役期的默认实现是个 no-op——却返回 ok 并伪造 record，
+  // 于是每条 Personal 资产都落一张 'applied' 投影、profileWritten 逐年虚高：
+  // 没写任何东西却报成功。no-op 不是写入，不能再伪装成写入。
+  const writeProfileEntry: typeof _legacyEnsurePersonalProfileEntry | null = dependencies.writeProfileEntry || null;
 
   const assets = await listAssets(userId);
   // USER.md is the independent personal-profile projection. A temporary
@@ -467,7 +466,11 @@ export async function syncPersonalProfileFromRecallAssets(
   // template being installed. Role-template fields are an optional second
   // projection handled below.
   for (const asset of personalAssets) {
-    const outcome = await syncProfileMemoryAsset(userId, asset, writeProfileEntry);
+    // 未注入写入器（生产默认）：这条链路没有消费者也没有写入，直接 skipped，
+    // 不落投影、不计数——「没发生」与「发生并成功」必须分得开。
+    const outcome = writeProfileEntry
+      ? await syncProfileMemoryAsset(userId, asset, writeProfileEntry)
+      : 'skipped' as const;
     if (outcome === 'written') result.profileWritten! += 1;
     else if (outcome === 'skipped') result.profileSkipped! += 1;
     else {
