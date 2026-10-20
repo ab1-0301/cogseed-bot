@@ -197,6 +197,8 @@ suite('真实模型扩展认知质量覆盖（隔离合成材料）', () => {
       return result;
     });
     record('isolated-setup', { seededFormalCognitionCount: 0, realProvider: 'zai', realModel: 'glm-5.2' });
+    const replay = process.env.COGSEED_LIVE_CHECK_REPLAY_REPORT;
+    record('replay-policy', { enabled: Boolean(replay), reason: replay ? 'immutable report supplied' : 'immutable prior bad-JSON report not supplied; replay case skipped' });
   });
   afterEach(context => { report.cases.push({ name: context.task.name, state: context.task.result?.state, errors: context.task.result?.errors?.map(error => error.message) }); persist(); });
   afterAll(async () => {
@@ -231,9 +233,8 @@ suite('真实模型扩展认知质量覆盖（隔离合成材料）', () => {
     expect(await readAbilityAsset(uid, saved.id)).toMatchObject({ maturity: 'bud', appliedValidationIds: [] });
     record('ordinary-standing-verified', { manualPin: false, actualUiClicked: false, priorUserReview: true, unchangedMaturity: 'bud', category: saved.contentCategory, version: answer.citation.version });
   }, 0);
-  it('原真实普通偏好答复：坏 JSON 回放→一次真实语法重核→采用凭证', async () => {
-    const sourceReport = process.env.COGSEED_LIVE_CHECK_REPLAY_REPORT;
-    if (!sourceReport) throw new Error('an immutable original ordinary-use report is required');
+  it.skipIf(!process.env.COGSEED_LIVE_CHECK_REPLAY_REPORT)('原真实普通偏好答复：坏 JSON 回放→一次真实语法重核→采用凭证', async () => {
+    const sourceReport = process.env.COGSEED_LIVE_CHECK_REPLAY_REPORT!;
     const preservedReports = [sourceReport, ...(process.env.COGSEED_LIVE_PRIOR_CHECK_REPORT ? [process.env.COGSEED_LIVE_PRIOR_CHECK_REPORT] : [])].map(file => ({ file, hash: hash(fs.readFileSync(file)) }));
     const originalBytes = fs.readFileSync(sourceReport);
     const original = JSON.parse(originalBytes.toString('utf8'));
