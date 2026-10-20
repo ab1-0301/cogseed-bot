@@ -74,3 +74,32 @@ it('counts completed no-change output as progress and does not combine isolated 
   }
   expect(await budget.readCaptureModelBudget(user)).toMatchObject({ failureGuard: { held: false, consecutiveFailures: 0 } });
 });
+
+it.each(['clock', 'settings', 'retry'] as const)('settles usage to the dispatched attempt across a %s boundary', async boundary => {
+  const budget = await import('../../../../src/main/features/recall/capture-model-budget');
+  const store = await import('../../../../src/main/features/recall/store');
+  const settings = await import('../../../../src/main/features/recall/capture-settings');
+  vi.setSystemTime(new Date(2026, 9, 20, 1, 59, 59));
+  const oldId = 'night-' + budget.captureBudgetWindowKey(new Date(), '02:00');
+  const result = await budget.withCaptureModelBudget(user, { jobId: 'synthetic-boundary', stage: 'extraction' }, 10, async before => {
+    await before!();
+    if (boundary === 'settings') await settings.updateRecallCaptureSettings(user, { nightlyStart: '01:00' });
+    else vi.setSystemTime(new Date(2026, 9, 20, 2, 0, 1));
+    if (boundary === 'retry') await before!();
+    return { totalTokens: 23, text: 'synthetic result' };
+  }, value => value);
+  expect(result.text).toBe('synthetic result');
+  expect(await store.readRecallJsonRecord(user, 'capture-model-budgets', oldId)).toMatchObject({
+    calls: 1, reportedTokens: boundary === 'retry' ? 0 : 23, unknownUsageCalls: boundary === 'retry' ? 1 : 0,
+  });
+  const current = await budget.readCaptureModelBudget(user);
+  expect(current).toMatchObject({ calls: boundary === 'retry' ? 1 : 0, reportedTokens: boundary === 'retry' ? 23 : 0, unknownUsageCalls: 0 });
+});
+
+it('retains unknown usage for failed attempts while concurrent successful calls settle once', async () => {
+  const budget = await import('../../../../src/main/features/recall/capture-model-budget');
+  const context = { jobId: 'synthetic-settlement', stage: 'summary' as const };
+  await expect(budget.withCaptureModelBudget(user, context, 3, async () => { throw new Error('synthetic cancellation'); })).rejects.toThrow('cancellation');
+  await Promise.all([7, 11].map(totalTokens => budget.withCaptureModelBudget(user, context, 3, async () => ({ totalTokens }), value => value)));
+  expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 3, inputChars: 9, reportedTokens: 18, unknownUsageCalls: 1 });
+});

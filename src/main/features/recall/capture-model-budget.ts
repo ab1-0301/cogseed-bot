@@ -91,19 +91,24 @@ export async function withCaptureModelBudget<T>(userId: string, context: Capture
         unknownUsageCalls: current.unknownUsageCalls + 1, updatedAt: now,
         stages: { ...current.stages, [context.stage]: { ...stage, calls: stage.calls + 1, inputChars: stage.inputChars + inputChars } } };
     });
+    return id;
   });
   let firstDispatch = true;
-  await reserve();
+  // The returned usage belongs to the last dispatched attempt, even when its
+  // response arrives in another window or the configured start time changes.
+  let reservationId = await reserve();
   const result = await run(async () => {
     if (firstDispatch) { firstDispatch = false; return; }
-    await reserve();
+    reservationId = await reserve();
   });
   const tokens = usage(result)?.totalTokens;
   if (Number.isSafeInteger(tokens) && Number(tokens) > 0) await accounting(async () => {
-    const settings = await readRecallCaptureSettings(userId);
-    const id = 'night-' + captureBudgetWindowKey(new Date(), settings.nightlyStart);
-    await updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
-      const current = raw as BudgetRecord, stage = current.stages[context.stage]!;
+    await updateRecallJsonRecord(userId, 'capture-model-budgets', reservationId, raw => {
+      if (!raw) throw new Error('capture model reservation missing');
+      const current = raw as BudgetRecord;
+      assertCounters(current);
+      const stage = current.stages[context.stage];
+      if (!stage || current.unknownUsageCalls < 1) throw new Error('capture model reservation inconsistent');
       return { ...current, reportedTokens: current.reportedTokens + Number(tokens), unknownUsageCalls: current.unknownUsageCalls - 1,
         updatedAt: new Date().toISOString(), stages: { ...current.stages, [context.stage]: { ...stage, reportedTokens: stage.reportedTokens + Number(tokens) } } };
     });
