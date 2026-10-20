@@ -111,9 +111,19 @@ describe('已删资产投影借分组回收站恢复复活', () => {
 
     const created = await groups.createGroup(UID, '活组');
     const groupId = created.group!.group_id;
-    await groups.writeGroupContent(UID, groupId, dialect([
-      `- 资产维护的原文 [手动] @asset:${ASSET}`,
-    ]));
+    await groups.writeGroupContent(UID, groupId, dialect(['- 普通值占位 [手动]']));
+    // 存量形态构造（与主例同款）：方言写通道已不再接受 @asset 标记，投影值
+    // 按迁移遗留形态直接落在文档里（迁移 toPoValue 原样保留 assetId）。
+    const doc0 = readDoc();
+    const g0 = doc0.groups.find((g: any) => g.id === groupId);
+    const field0 = g0.fields.find((f: any) => f.name === '常用工具');
+    g0.values.push({
+      id: 'v_r3c', fieldId: field0.id, text: '资产维护的原文', source: '手动', assetId: ASSET,
+      createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z',
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, UID, 'cloud', 'cognition', 'personal-ontology.json'),
+      JSON.stringify(doc0, null, 2), 'utf8');
 
     const purge = await templates.removeTemplateFieldValuesForRecallAsset(UID, ASSET);
     expect(purge.ok).toBe(true);

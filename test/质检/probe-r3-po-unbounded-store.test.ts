@@ -76,7 +76,10 @@ function seedCapacityDoc(mode: 'near' | 'over'): { groupId: string; fieldId: str
   const sizeNow = compactBytes(values, title);
   const pad = Math.max(1, LIMIT - sizeNow - 3_000 - 250);
   values.push(mk(values.length, 'x'.repeat(pad)));
-  if (mode === 'over') values.push(mk(values.length, `${longText}#over`));
+  // 超限档多压 6 条长值（≈+35KB）：删一条后仍稳定在限上，增量必被拒。
+  if (mode === 'over') {
+    for (let k = 0; k < 6; k += 1) values.push(mk(values.length, `${longText}#over${k}`));
+  }
   fs.mkdirSync(path.dirname(poDocFile()), { recursive: true });
   fs.writeFileSync(poDocFile(), JSON.stringify(docOf(values, title)), 'utf8');
   return { groupId: 'g-big', fieldId: 'f-big', valueIds: values.map((v) => v.id) };
