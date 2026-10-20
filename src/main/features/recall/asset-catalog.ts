@@ -149,7 +149,7 @@ export async function loadAssetAdoptionStats(userId: string): Promise<Map<string
   const receipts = await listAssetUsageReceipts(userId);
   const taskRunIds = [...new Set(receipts.map((row) => String(row.taskRunId || '')).filter(Boolean))];
   if (!taskRunIds.length) return stats;
-  const applied = await listAppliedUsageReceipts(userId, { taskRunIds });
+  const applied = await listAppliedUsageReceipts(userId, { taskRunIds }, receipts);
   const createdAtById = new Map(receipts.map((row) => [row.id, String(row.createdAt || '')]));
   for (const receipt of applied) {
     const id = String(receipt.assetId || '');
