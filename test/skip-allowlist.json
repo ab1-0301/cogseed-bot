@@ -117,13 +117,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r3-asset-type-enum-bypass.test.ts",
-      "title": "待确认投影资格：改为合法 type=personal 后，画像投影吸收该资产正文",
-      "reason": "枚举校验不能阻止合法 personal 类型进入画像投影；本探针断言投影吸收的现状，而不是应保持的产品契约，投影资格治理仍未落地。",
-      "since": "2026-10-15",
-      "restore_when": "明确类型变更与画像投影的授权条件并实施后，将台账吸收断言改为所选授权契约、启用并移除此条。"
-    },
-    {
       "file": "test/质检/probe-sm5-approval-audit-labels.test.ts",
       "title": "审批提议与确认后的审计动作、标签表及四语词条映射",
       "reason": "审批动作仍未接入 AUDIT_ACTION_LABELS；四语 audit_approval 词条已存在，因此旧探针的“词条全缺”断言也已过时，不能原样启用。",

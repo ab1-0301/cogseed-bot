@@ -3,9 +3,9 @@ import { createNightlyCandidateFixture } from '../helpers/nightly-formation-fixt
  * 资产更新的 type 枚举边界：写入口必须拒绝五种合法类型以外的值，且拒绝
  * 后磁盘和读回值保持不变。读侧仍允许读取存量值，以便修复已有异常记录。
  *
- * personal 本身是合法类型，枚举校验不能决定从其他类型转为 personal 后
- * 是否具有画像投影资格。最后一个挂起用例保留该独立路径的观察断言；它不是
- * 枚举拒绝用例，也不将画像投影资格的变化算作本测试覆盖的修复。
+ * personal 本身是合法类型，枚举校验不决定画像投影资格：资格锚在评审落位
+ * （首版快照）时的类型上——事后把 type 改成 personal 的编辑不构成投影
+ * 授权，正路（评审确认的 personal 资产）不受影响。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
@@ -60,6 +60,15 @@ function profileMemoryDir(): string {
   return path.dirname(recallJsonRecordPath(UID, 'personal-profile-memory-projections', 'placeholder'));
 }
 
+/** 画像基础投影是否吸收了该资产（台账记录引用其 assetId）。 */
+function profileAbsorbed(assetId: string): boolean {
+  const dir = profileMemoryDir();
+  if (!fs.existsSync(dir)) return false;
+  return fs.readdirSync(dir).filter((n) => n.endsWith('.json'))
+    .map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')) as Record<string, unknown>)
+    .some((r) => r.assetId === assetId);
+}
+
 describe('资产 type 枚举校验与 personal 投影资格边界', () => {
   it('对照组：maturity 非法枚举被拒（同域枚举门先例在）', async () => {
     const assets = await import('../../src/main/features/recall/asset-service');
@@ -82,24 +91,33 @@ describe('资产 type 枚举校验与 personal 投影资格边界', () => {
     expect(raw.type).toBe('rule');
   });
 
-  it.skip('待确认投影资格：改为合法 type=personal 后，画像投影吸收该资产正文', async () => {
-    // personal 是合法枚举；本用例保留其投影行为的观察断言，不能用非法值
-    // 被拒绝来证明合法类型变更后的投影资格安全。
+  it('改为合法 type=personal 后：编辑不构成投影授权，画像不吸收该资产正文', async () => {
     const assets = await import('../../src/main/features/recall/asset-service');
     const asset = await seedRuleAsset();
-    // update 完成路径内 reconcile → await schedulePersonalProfileSync（:661），
-    // 返回即已同步。
-    await assets.updateAbilityAsset(UID, asset.id, { type: 'personal', ...ACT });
+    // personal 是合法枚举，type 改写本身成功——资格缺失只挡投影，不挡编辑。
+    const updated = await assets.updateAbilityAsset(UID, asset.id, { type: 'personal', ...ACT });
+    expect(updated.type).toBe('personal');
+    // 评审落位的类型是 rule：画像基础投影不吸收这条「编辑出来的 personal」。
+    expect(profileAbsorbed(asset.id)).toBe(false);
+    // 后续普通编辑（不再碰 type）也不吸收——资格锚在首版快照上，是持久判定。
+    await assets.updateAbilityAsset(UID, asset.id, { statement: '改型后的正文编辑。', reason: 'r', actor: 'user' } as any);
+    expect(profileAbsorbed(asset.id)).toBe(false);
+  });
 
-    const dir = profileMemoryDir();
-    expect(fs.existsSync(dir)).toBe(true);
-    const files = fs.readdirSync(dir).filter((n) => n.endsWith('.json'));
-    expect(files.length).toBeGreaterThan(0);
-    const records = files.map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')) as Record<string, unknown>);
-    // writeProfileEntry 不再写 USER.md，但投影记录和 syncAsset 模板字段路由
-    // 仍存在。夹具未安装角色模板，因此这里只观察台账是否吸收该资产。
-    const hit = records.find((r) => r.assetId === asset.id);
-    expect(hit).toBeTruthy();
-    expect(hit!.status).not.toBe('failed');
+  it('对照组：评审落位的 personal 资产仍被画像吸收（资格锚不误伤正路）', async () => {
+    const candidates = await import('../../src/main/features/recall/candidate-service');
+    const candidate = await createNightlyCandidateFixture(UID, {
+      judgment: '用户身份：本程序开发人员。',
+      summary: '身份定位对照',
+      suggestedType: 'personal', suggestedScope: 'general',
+      sourceRefs: [{ kind: 'execution', id: 'exec-type-probe-ctrl' }],
+    });
+    const promoted = await candidates.promoteRecallCandidate(UID, candidate.id, { actor: 'user' });
+    // 内容更新触发 reconcile：首版快照类型就是 personal → 吸收（基础投影记录落盘）。
+    const assets = await import('../../src/main/features/recall/asset-service');
+    await assets.updateAbilityAsset(UID, promoted.asset.id, {
+      statement: '用户身份：本程序开发人员（编辑后）。', reason: 'r', actor: 'user',
+    } as any);
+    expect(profileAbsorbed(promoted.asset.id)).toBe(true);
   });
 });

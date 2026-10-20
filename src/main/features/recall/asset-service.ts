@@ -765,6 +765,29 @@ export async function readAbilityAsset(userId: string, assetId: string): Promise
   return asAsset(raw);
 }
 
+/** 画像投影的类型资格锚：personal 的认定只认评审落位时的
+ *  类型——首版（v1）快照就是晋升评审定格的类型。事后把 type 改成 personal
+ *  的编辑不构成投影授权，正文本会绕过画像评审直通第二份用户数据视图；
+ *  资格要等覆盖该类型的评审确认（重新确认的 personal 资产）才会重建。
+ *  版本流缺失或快照不记类型的存量档不追溯（读侧兼容口径）；读失败按
+ *  无资格处理——投影宁可少投不可错投。 */
+async function hasReviewAnchoredPersonalType(userId: string, asset: RecallAbilityAssetRecord): Promise<boolean> {
+  try {
+    const first = (await listAbilityAssetVersions(userId, asset.id, asset)).find((row) => row.version === '1');
+    if (!first) return true;
+    const anchoredType = (first.snapshot as { type?: unknown } | null)?.type;
+    if (anchoredType === undefined) return true;
+    return String(anchoredType) === 'personal';
+  } catch (error) {
+    log.warn('personal profile type anchor unavailable', {
+      userId,
+      assetId: asset.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
 /** Keep the optional role-template view aligned with the canonical asset. The
  * prompt reader also rechecks live eligibility, so a transient cleanup failure
  * cannot make a paused or restricted asset visible to a task. */
@@ -776,7 +799,8 @@ async function reconcilePersonalProfileProjection(
     const profileSync = await import('./personal-profile-sync');
     const canProject = asset.type === 'personal'
       && asset.status === 'active'
-      && !(asset.ontologyRefs?.length);
+      && !(asset.ontologyRefs?.length)
+      && await hasReviewAnchoredPersonalType(userId, asset);
     if (canProject) {
       await profileSync.schedulePersonalProfileSync(userId, { assetId: asset.id });
       return;
