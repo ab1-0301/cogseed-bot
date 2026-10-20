@@ -506,31 +506,63 @@ export interface PoImportPreviewItem {
 }
 
 /** 解析导入文本（与导出同格式；也容忍纯「- 条目」列表或「字段： 值」行）。
- *  导出里组内还有 `## 字段区` / `## 流水区` 两个保留标题——它们属于组正文，
- *  不切组，原样留给 parseGroupContent。 */
+ *  导出里组内还有 `## 字段区` / `## 流水区` 两个保留标题——它们通常属于组
+ *  正文，不切组，原样留给 parseGroupContent；但**就叫这两个名字的组**的
+ *  组头也是同款标题，按下述结构不变量判别，保留标题组不再丢/吞。 */
 export function poImportPreview(uid: string, text: string): { items: PoImportPreviewItem[]; error?: string } {
   const raw = String(text ?? '');
   if (!raw.trim()) return { items: [], error: 'empty content' };
   const doc = loadPoDocSync(uid);
   const titles = new Set(doc.groups.map((g) => g.title));
 
+  interface Chunk { title: string; lines: string[]; seenFieldZone: boolean; seenFlowZone: boolean }
   const chunks: Array<{ title: string; body: string }> = [];
-  let current: { title: string; lines: string[] } | null = null;
+  let current: Chunk | null = null;
+  const hasBodyContent = (chunk: Chunk): boolean => chunk.lines.some((l) => l.trim().length > 0);
+  const closeCurrent = (): void => {
+    if (current) chunks.push({ title: current.title, body: current.lines.join('\n') });
+    current = null;
+  };
+  const startGroup = (title: string): void => {
+    current = { title, lines: [], seenFieldZone: false, seenFlowZone: false };
+  };
   for (const line of raw.split('\n')) {
     const m = line.match(/^##\s+(.+)$/);
     if (m) {
       const title = m[1].trim();
-      if (title === '字段区' || title === '流水区') {
-        if (current) current.lines.push(line);
+      // 保留标题判别：方言结构不变量——组正文的分区头至多各一次、
+      // 固定「字段区→流水区」顺序、且字段区头紧随组头（之间无正文）；无字段
+      // 组的正文不含分区头（serializeGroupContent 只输出裸条目）。违反不变量
+      // 的保留标题行只能是**新组的组头**。旧实现一律当分区头：唯一组叫
+      // 「字段区」时组头被吞→整组消失；「流水区」组跟在别组后被前组吞并。
+      // 残余歧义（空体组后紧跟「字段区」组）无法从文本判别，按分区头处理。
+      if (title === '字段区') {
+        if (current && !current.seenFieldZone && !current.seenFlowZone && !hasBodyContent(current)) {
+          current.seenFieldZone = true;
+          current.lines.push(line);
+          continue;
+        }
+        closeCurrent();
+        startGroup(title);
         continue;
       }
-      if (current) chunks.push({ title: current.title, body: current.lines.join('\n') });
-      current = { title, lines: [] };
+      if (title === '流水区') {
+        if (current && current.seenFieldZone && !current.seenFlowZone) {
+          current.seenFlowZone = true;
+          current.lines.push(line);
+          continue;
+        }
+        closeCurrent();
+        startGroup(title);
+        continue;
+      }
+      closeCurrent();
+      startGroup(title);
       continue;
     }
     if (current) current.lines.push(line);
   }
-  if (current) chunks.push({ title: current.title, body: current.lines.join('\n') });
+  closeCurrent();
 
   const toPreviewValue = (v: FieldValue): PoImportPreviewValue => ({
     value: v.value,
