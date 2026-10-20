@@ -14,6 +14,8 @@ import { requireContentCategory } from '../features/recall/content-category';
  * Handler tables below are the full router — add a new logical channel by
  * dropping it into `invokeHandlers` or `streamHandlers`.
  */
+import { outboxRequeueIsolated } from '../features/p3394_bridge/outbound-outbox';
+
 
 import { app, ipcMain, dialog, BrowserWindow, screen, type WebContents } from 'electron';
 
@@ -2331,6 +2333,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       await groupChat.reconcileRun(ctx.userId, cid, request.dispatch_payload.run_id);
     }
     return result;
+  },
+
+  // 运维：把被隔离的 outbox 记录放回重放集（隔离可逆，不必手改 JSONL）。
+  'p3394.requeueIsolatedOutbox': async ({ messageId }, _ctx) => {
+    if (typeof messageId !== 'string' || !messageId) throw new Error('invalid messageId');
+    return { requeued: outboxRequeueIsolated(messageId) };
   },
 
   'p3394.listProtocolEvents': async ({ cid }, ctx) => {
@@ -5442,6 +5450,35 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       const err = await shell.openPath(resolvedKb.abs);
       if (err) return { ok: false, error: err };
       return { ok: true };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: code === 'ENOENT' || msg.includes('not found:') ? 'file not found' : msg };
+    }
+  },
+
+  // 将知识库中的产物复制到用户选择的本机位置。路径解析沿用 kb.openFile，
+  // 因此个人库和共享库都经过同一套越界校验，不把绝对路径暴露给渲染层。
+  'kb.download': async ({ spaceId, path: relPath, fileName } = {}, ctx) => {
+    const p = typeof relPath === 'string' ? relPath.trim() : '';
+    if (!p) return { ok: false, error: 'missing path' };
+    try {
+      const resolvedKb = await resolveKbFileAbsPath(ctx.userId, spaceId, p);
+      if (!fs.existsSync(resolvedKb.abs) || !fs.statSync(resolvedKb.abs).isFile()) {
+        return { ok: false, error: 'file not found' };
+      }
+      const name = path.basename(String(fileName || resolvedKb.abs));
+      const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const options = {
+        title: '下载知识库产物',
+        defaultPath: path.join(app.getPath('downloads'), name),
+      };
+      const result = parent
+        ? await dialog.showSaveDialog(parent, options)
+        : await dialog.showSaveDialog(options);
+      if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+      await fs.promises.copyFile(resolvedKb.abs, result.filePath);
+      return { ok: true, canceled: false, filePath: result.filePath };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       const msg = err instanceof Error ? err.message : String(err);
