@@ -263,10 +263,10 @@
 #ca-root #ca-scroll.ca-layout-overview .ca-library-related h3{font-size:var(--cp-px-11);line-height:1.5;font-weight:500;color:var(--cp-muted);margin:0 0 var(--cp-px-6)}
 #ca-root #ca-scroll.ca-layout-overview .ca-library-related>.btn{font-size:var(--cp-px-12);padding:var(--cp-px-4) 0}
 
-/* 系统活动：标题说明并排，折叠控件与正文对齐，页签切换保持文字位置。 */
-#ca-root #ca-scroll.ca-layout-activity .ca-activity-page>.hero{display:flex;align-items:baseline;justify-content:flex-start;flex-wrap:wrap;gap:var(--cp-px-6) var(--cp-px-20)}
-#ca-root #ca-scroll.ca-layout-activity .ca-activity-page>.hero h1{margin:0;flex:none}
-#ca-root #ca-scroll.ca-layout-activity .ca-activity-page>.hero .sub{margin:0}
+/* 我的认知与系统活动：标题说明并排；系统活动折叠控件与正文对齐。 */
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview) :is(.ca-activity-page,.ca-library-page)>.hero{display:flex;align-items:baseline;justify-content:flex-start;flex-wrap:wrap;gap:var(--cp-px-6) var(--cp-px-20)}
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview) :is(.ca-activity-page,.ca-library-page)>.hero h1{margin:0;flex:none}
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview) :is(.ca-activity-page,.ca-library-page)>.hero .sub{margin:0}
 #ca-root #ca-tabs-nav .ca-tab:not(.is-disabled):hover{color:var(--cp-green)}
 #ca-root #ca-tabs-nav .ca-tab:not(.is-disabled):active{color:var(--cp-ink)}
 #ca-root #ca-tabs-nav .ca-tab:focus-visible{outline:var(--cp-px-2) solid var(--cp-color-9bbca7);outline-offset:calc(0px - var(--cp-px-5))}
