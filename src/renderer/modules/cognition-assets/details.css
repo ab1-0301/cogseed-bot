@@ -220,6 +220,51 @@
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body .ca-review-evidence { padding-top: var(--space-2); }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body .ca-review-source { gap: var(--space-1); }
 
+/* Native disclosure presentation in the two list-side inspectors. State and
+ * lazy history loading remain owned by the existing summary and controllers. */
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure {
+  --detail-disclosure-icon: 14px;
+  --detail-disclosure-indent: calc(var(--detail-disclosure-icon) + var(--space-2));
+}
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  min-height: calc(var(--control-height) + var(--space-2));
+  list-style: none;
+  padding: var(--space-2) 0;
+  margin: 0;
+}
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure > summary::-webkit-details-marker { display: none; }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure > summary::marker { content: ''; }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure > summary:hover { background: var(--surface-subtle); }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure > summary:focus-visible {
+  outline: var(--focus-width) solid var(--color-accent);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure-icon {
+  width: var(--detail-disclosure-icon);
+  height: var(--detail-disclosure-icon);
+  flex: 0 0 var(--detail-disclosure-icon);
+  color: var(--text-secondary);
+}
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure[open] > summary > .ca-detail-disclosure-icon { transform: rotate(90deg); }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure-title { min-width: 0; }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure > .ca-detail-disclosure-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0 0 var(--space-2) var(--detail-disclosure-indent);
+  min-width: 0;
+}
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure-body > * { flex-shrink: 0; min-width: 0; }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-disclosure-body .ca-library-deep-links { border-top: 0; padding-top: 0; }
+/* These reading stacks have a 12px gap. Adjacent disclosure rows share their
+ * existing top border; cancel only that stack gap, not gaps around prose. */
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) :is(.ca-detail-body,.ca-candidate-detail,.ca-activity-content-stack,.ca-detail-disclosure-body) > .ca-detail-disclosure + .ca-detail-disclosure { margin-top: calc(-1 * var(--space-3)); }
+
 /* System activity adopts the existing library card. These rules do not change
  * asset or ontology pages. Reading/editing are states of this same card. */
 #ca-root #ca-scroll .ca-activity-detail.ca-detail-card .ca-detail-head { display: block; }

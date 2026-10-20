@@ -84,6 +84,8 @@ it('本体的正文、变化、来源展开，结构与关联折叠，阻断不�
   const order = ['拟保存内容', '本次变化', '依据与来源', '结构、范围与使用权限', '关联已有与本次形成的对象'].map(text => body.indexOf(text));
   expect(order.every(n=>n>=0)).toBe(true); expect(order).toEqual([...order].sort((a,b)=>a-b));
   expect(body).toContain('<summary>结构、范围与使用权限</summary>');
+  expect(body.indexOf('版本与使用记录')).toBeLessThan(body.indexOf('确认后保存所列本体变化'));
+  expect(body.indexOf('确认后保存所列本体变化')).toBeLessThan(body.indexOf('<footer'));
   expect(body).not.toContain('ca-detail-after'); expect(body).not.toContain('ca-detail-before');
   const blocked = setup({ ontologyFormation: { ...plan, blockedReasons: ['baseline_changed'] } }).render();
   expect(blocked.indexOf('role="alert"')).toBeLessThan(blocked.indexOf('<summary>结构、范围与使用权限'));
@@ -107,7 +109,7 @@ it('修改前只列受影响的字段，不因来源标签变化展开整份旧�
   const html = setup({ ontologyFormation: { ...plan, previewChanges: [{ before, after: { ...after, source: { label: '合成新依据' } }, intent: 'update' }] } }).render();
   const changes = html.slice(html.indexOf('<section class="ca-review-changes">'), html.indexOf('<section class="ca-review-evidence">'));
   expect(changes).toContain('含义与说明'); expect(changes).toContain('未记录'); expect(changes).not.toContain('合成检查规范');
-  expect(changes).not.toContain('合成新依据'); expect(changes).toContain('<details><summary>查看修改前内容');
+  expect(changes).not.toContain('合成新依据'); expect(changes).toContain('<details><summary>修改前内容');
   expect(changes).not.toContain('允许的主体类型'); expect(changes).not.toContain('状态与使用权限');
 });
 
@@ -116,7 +118,7 @@ it('涉及确定程度或数值的旧正文保持展开，来源 ID 不作为名
     source: { label: '会话 synthetic-chat/msg_abcdef012345 · 已确认 · 原始转写' } };
   const html = setup({ ontologyFormation: { ...plan, previewChanges: [{ before: old, after, intent: 'update' }] } }).render();
   const body = html.slice(html.indexOf('class="ca-activity-detail-body ca-detail-body"'));
-  expect(body).toContain('<details open><summary>查看修改前内容');
+  expect(body).toContain('<details open><summary>修改前内容');
   expect(body).toContain(old.description); expect(body).not.toContain('msg_abcdef012345');
   expect(body).not.toContain('原始转写');
 });
@@ -125,7 +127,7 @@ it('否定变化不能藏在折叠的旧正文中', () => {
     before: { ...before, description: '测试未通过。' },
     after: { ...after, description: '测试通过。' }, intent: 'update',
   }] } }).render();
-  expect(html).toContain('<details open><summary>查看修改前内容');
+  expect(html).toContain('<details open><summary>修改前内容');
 });
 
 it('来源集中展示一次，长原文、行号和附件入口来自证据读取；失效后不展示旧摘录', () => {

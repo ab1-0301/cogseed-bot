@@ -843,7 +843,7 @@
           || JSON.stringify(safetyTerms(value(before, key, beforeRecords))) !== JSON.stringify(safetyTerms(value(after, key, afterRecords))))
           || changedStructure.length > 0;
         if (!before || changed.length || changedStructure.length) previous.push(`<article class="ca-detail-group">${heading}
-          ${before ? `<details${needsComparison ? ' open' : ''}><summary>${esc(T('cognition.activity_previous_content', '查看修改前内容'))}</summary>${changed.map(key => read(labels[key], value(before, key, beforeRecords))).join('')}${changedStructure.length ? recordHtml(before, beforeRecords, changedStructure) : ''}</details>${changedStructure.length ? `<section><h4>${esc(T('cognition.formation_after', '拟保存内容'))}</h4>${recordHtml(after, afterRecords, changedStructure)}</section>` : ''}` : `<p class="note">${esc(T('cognition.formation_new_record', '此前没有这条记录'))}</p>`}</article>`);
+          ${before ? `<details${needsComparison ? ' open' : ''}><summary>${esc(T('cognition.activity_previous_content', '修改前内容'))}</summary>${changed.map(key => read(labels[key], value(before, key, beforeRecords))).join('')}${changedStructure.length ? recordHtml(before, beforeRecords, changedStructure) : ''}</details>${changedStructure.length ? `<section><h4>${esc(T('cognition.formation_after', '拟保存内容'))}</h4>${recordHtml(after, afterRecords, changedStructure)}</section>` : ''}` : `<p class="note">${esc(T('cognition.formation_new_record', '此前没有这条记录'))}</p>`}</article>`);
         structures.push(`<article class="ca-detail-group">${heading}${recordHtml(after, afterRecords)}${before ? activityFold(T('cognition.ontology_original_record', '修改前的完整记录'), recordHtml(before, beforeRecords)) : ''}</article>`);
       }
       const content = bodies.length ? `<section class="ca-review-formation ca-review-ontology"><h3>${esc(T(standalone ? candidate.status === 'integrated' ? 'cognition.ontology_saved_content' : 'cognition.formation_after' : terminal ? 'cognition.formation_saved_title' : 'cognition.formation_title', standalone ? candidate.status === 'integrated' ? '本次保存内容' : '拟保存内容' : terminal ? '本次关联本体的处理内容' : '一起确认的本体变化'))}</h3>${bodies.join('')}</section>`
@@ -959,8 +959,8 @@
         ${candidate.uncertainty ? `<section><h3>${esc(T('cognition.activity_uncertainty_label', '不确定性说明'))}</h3><p>${esc(candidate.uncertainty)}</p></section>` : ''}
         <section class="ca-review-evidence"><h3>${esc(T('cognition.detail_sources', '依据与来源'))}</h3>${sections?.basis || ''}${activitySources(candidate)}</section>
         ${sections?.details || ''}
-        ${terminal ? '' : `<p class="note">${esc(T('cognition.ontology_review_impact', '确认后保存所列本体变化并保留历史版本，不新建“我的认知”条目。'))}</p>`}
         ${activityHistory(candidate)}
+        ${terminal ? '' : `<p class="note">${esc(T('cognition.ontology_review_impact', '确认后保存所列本体变化并保留历史版本，不新建“我的认知”条目。'))}</p>`}
         ${terminal ? '' : `<div class="actions actions-right" data-activity-primary-actions>
           ${caps.canPromote || caps.canEdit ? btn(T('cognition.activity_history_accept', '确认保存'), 'cand-adopt-with-form', { id: candidate.id, primary: true, disabled: !confirm }) : ''}
           ${caps.canEdit ? btn(T('cognition.ontology_edit_request', '修改要求'), 'activity-edit', { id: candidate.id, disabled: !!running }) : ''}

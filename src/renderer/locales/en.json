@@ -1,7 +1,7 @@
 {
   "cognition.activity_source_ambiguous": "The same passage appears in multiple locations. Its reference is unresolved.",
   "cognition.activity_source_unmatched": "The source reference is retained, but the passage was not found in its message or attachments.",
-  "cognition.activity_previous_content": "View previous content",
+  "cognition.activity_previous_content": "Previous content",
   "cognition.activity_source_lines": "Source lines {start}–{end}",
   "cognition.activity_source_changed": "The source changed. Review the original again.",
   "cognition.activity_content_review_required": "Review the sources and wording before saving this proposal.",

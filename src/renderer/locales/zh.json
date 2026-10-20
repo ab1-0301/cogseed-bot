@@ -1,7 +1,7 @@
 {
   "cognition.activity_source_ambiguous": "找到多处相同原文，尚未确定引用位置。",
   "cognition.activity_source_unmatched": "来源线索已保留，但未在对应消息或附件中找到原文。",
-  "cognition.activity_previous_content": "查看修改前内容",
+  "cognition.activity_previous_content": "修改前内容",
   "cognition.activity_source_lines": "原文第 {start}–{end} 行",
   "cognition.activity_source_changed": "来源内容发生变化，需要重新核对原文。",
   "cognition.activity_content_review_required": "这条建议需要核对来源与表述，核对完成前不能确认保存。",

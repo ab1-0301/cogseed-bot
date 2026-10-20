@@ -1931,6 +1931,27 @@
     const trigger = options.candidateId ? ` data-act="activity-history" data-id="${esc(options.candidateId)}"` : '';
     return `<details class="details ca-review-history"${options.open ? ' open' : ''}><summary${trigger}>${esc(T('cognition.detail_history', '版本与使用记录'))}</summary><div class="ca-review-history-body">${content}</div></details>`;
   }
+  // Adopt the existing native disclosures in the two list-side inspectors.
+  // Move nodes rather than recreate controls: summary actions, field values,
+  // native keyboard behavior and business-owned open state stay on their nodes.
+  function styleDetailDisclosures(root) {
+    const details = root?.querySelectorAll?.('.ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body details') || [];
+    for (const detail of details) {
+      if (detail.classList.contains('ca-detail-disclosure')) continue;
+      const summary = Array.from(detail.children).find(child => child.tagName === 'SUMMARY');
+      if (!summary) continue;
+      const title = document.createElement('span');
+      title.className = 'ca-detail-disclosure-title';
+      while (summary.firstChild) title.appendChild(summary.firstChild);
+      summary.innerHTML = window.uiIconHtml('chevron-right', 'ca-detail-disclosure-icon');
+      summary.appendChild(title);
+      const body = document.createElement('div');
+      body.className = 'ca-detail-disclosure-body';
+      while (summary.nextSibling) body.appendChild(summary.nextSibling);
+      detail.appendChild(body);
+      detail.classList.add('ca-detail-disclosure');
+    }
+  }
   function versionContent(assetId, version) {
     const asset = (S.assets || []).find(item => String(item.id) === String(assetId));
     if (!asset || asset.status === 'purged' || S.assetsError) return null;
@@ -3465,6 +3486,7 @@
       if (!preserveOntologyMount) main.innerHTML = body;
     }
     const scrollRoot = document.getElementById('ca-scroll');
+    styleDetailDisclosures(scrollRoot);
     if (settingsDisclosures) NS.assetSettings.restoreDisclosures(scrollRoot, settingsDisclosures);
     const newSearch = searchSelection ? scrollRoot?.querySelector?.('#ca-activity-search') : null;
     if (newSearch) {

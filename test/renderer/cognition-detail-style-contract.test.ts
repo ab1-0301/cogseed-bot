@@ -25,7 +25,7 @@ it('contains compact spacing in the two list-side details and activity styling i
   expect(view).toContain('class="ca-library-detail-title"');
   expect(view).toContain('class="ca-library-facts"');
   const css = read('modules/cognition-assets/details.css');
-  const compact = css.split('/* Compact reading spacing')[1].split('/* System activity adopts')[0];
+  const compact = css.split('/* Compact reading spacing')[1].split('/* Native disclosure presentation')[0];
   for (const rule of compact.split('}').filter(rule => rule.includes('{'))) {
     expect(rule).toContain('.ca-detail-card:is(.ca-activity-detail,.ca-library-detail)');
   }
@@ -35,4 +35,17 @@ it('contains compact spacing in the two list-side details and activity styling i
   for (const rule of rules.split('}').filter(rule=>rule.includes('{'))) expect(rule).toContain('.ca-activity-detail.ca-detail-card');
   expect(rules).toContain('background: transparent');
   expect(rules).not.toMatch(/font-size:\s*\d|grid-template-columns|--detail-title:/);
+});
+
+it('limits native disclosure styling to the two inspectors without changing typography', () => {
+  const css = readFileSync(resolve('src/renderer/modules/cognition-assets/details.css'), 'utf8');
+  const disclosure = css.split('/* Native disclosure presentation')[1].split('/* System activity adopts')[0];
+  for (const rule of disclosure.split('}').filter(rule => rule.includes('{'))) {
+    expect(rule).toContain('.ca-detail-card:is(.ca-activity-detail,.ca-library-detail)');
+  }
+  expect(disclosure).toContain('summary:focus-visible');
+  expect(disclosure).toContain('summary:hover');
+  expect(disclosure).toContain('summary::-webkit-details-marker');
+  expect(disclosure).toContain('[open] > summary > .ca-detail-disclosure-icon');
+  expect(disclosure).not.toMatch(/font-size:|line-height:|!important/);
 });

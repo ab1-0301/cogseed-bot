@@ -318,6 +318,9 @@
       const sameItem = state?.key && state.key === body.dataset.activityKey;
       if (sameItem) {
         Array.from(body.querySelectorAll?.('details') || []).forEach((details, index) => {
+          // History renders its open state from the lazy-load controller.
+          // A captured DOM value predates the click and must not undo it.
+          if (details.querySelector?.(':scope > summary[data-act="activity-history"]')) return;
           if (state.disclosures[index] !== undefined) details.open = state.disclosures[index];
         });
       }
