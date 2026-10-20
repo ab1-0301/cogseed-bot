@@ -1061,13 +1061,15 @@ export async function buildDispatchedAssetsPromptBlock(
     if (!asset) continue;
     const gate = await evaluateRecallAssetRuntimeEligibility(userId, asset, context);
     if (!gate.eligible) continue;
+    // The injected body is the selected active version, not the head counter.
+    const contentVersion = String(asset.activeVersion || asset.version);
     records.push({
       asset_id: asset.id,
       title: safePromptText(asset.title, 160),
       type: asset.type,
       maturity: asset.maturity,
       scope: safePromptText(asset.scope, 500),
-      version: asset.version,
+      version: contentVersion,
       statement: promptStatement(asset.statement, asset.type),
       // 派发授权注入同样带边界条件——这是被显式授予的资产，模型更要
       // 知道它的适用/禁用范围。
@@ -1076,7 +1078,7 @@ export async function buildDispatchedAssetsPromptBlock(
       source_refs: asset.evidenceRefs.map((ref) => ({ kind: ref.kind, id: ref.id })),
     });
     granted.push(asset.id);
-    grantedAssets.push({ id: asset.id, version: asset.version });
+    grantedAssets.push({ id: asset.id, version: contentVersion });
   }
   if (!records.length) return { promptBlock: '', assetIds: [], assets: [] };
   const rendered = renderPromptBlock(records, [
