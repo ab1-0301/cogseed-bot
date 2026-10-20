@@ -121,7 +121,11 @@ describe('rollback 与 purge 交错时的版本流终态保护', () => {
     expect(purged.statement).toBe('');
     expect(fs.existsSync(versionStreamFile(ASSET_ID))).toBe(false);
     expect(await assets.listAbilityAssetVersions(UID, ASSET_ID)).toEqual([]);
-    // purged 终态拒绝一切写：重试 purge 被 assertNotPurged 挡（终态口径不变）。
-    await expect(assets.purgeAbilityAsset(UID, ASSET_ID, ACT)).rejects.toThrow(/purged/);
+    // purged 终态拒绝「内容变更」；同一 purge 入口允许重入级联收尾
+    //（上次级联半途失败可重试），但不能复活正文或版本流。
+    const repeated = await assets.purgeAbilityAsset(UID, ASSET_ID, ACT);
+    expect(repeated).toMatchObject({ id: ASSET_ID, status: 'purged', statement: '', title: '' });
+    expect(fs.existsSync(versionStreamFile(ASSET_ID))).toBe(false);
+    expect(await assets.listAbilityAssetVersions(UID, ASSET_ID)).toEqual([]);
   });
 });
