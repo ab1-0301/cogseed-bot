@@ -9,6 +9,7 @@ import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import { recallJsonRecordPath } from './paths';
 import { readRecallJsonRecord, updateRecallJsonRecord, writeRecallJsonRecord } from './store';
+import { clearedReportRow, reportRowAssetIds, type ReportContentOwnership } from './report-content-lifecycle';
 import type { RecallJsonRecord } from './types';
 import { listAbilityAssets } from './asset-service';
 import type { RecallAbilityAssetRecord } from './candidate-service';
@@ -18,7 +19,7 @@ const log = createLogger('recall.asset-cleanup');
 export type CleanupItemKind = 'title_normalized' | 'merged_duplicate' | 'tag_added' | 'title_regen' | 'statement_regen' | 'candidate_statement_regen';
 export type CleanupItemStatus = 'applied' | 'skipped' | 'uncertain' | 'failed';
 
-export interface CleanupReportItem {
+export interface CleanupReportItem extends ReportContentOwnership {
   assetId: string;
   kind: CleanupItemKind;
   status: CleanupItemStatus;
@@ -35,7 +36,7 @@ export interface CleanupReportItem {
   note?: string;
 }
 
-export interface CleanupUncertainItem {
+export interface CleanupUncertainItem extends ReportContentOwnership {
   assetId: string;
   title?: string;
   /** 拿不准的是什么（用户据此决定要不要管）。 */
@@ -384,84 +385,49 @@ export function pendingCleanupUncertainItems(
     })));
 }
 
-/** purge 级联清理段：把已清除资产留在报告台账里的标题/正文
- *  残留清成不可识别形式。命中两种情况：
- *  ① 条目属于被清除资产（assetId 相同）；
- *  ② 条目文本字段包含被清除资产的标题/正文片段（旧报告的 question/title
- *     会整段引用资产标题或对端资产标题）。
- *  只清文本字段，保留结构、处置状态（decision）与 id 引用；无命中不写盘
- *  （幂等，可随级联重入重试）。 */
-export async function sweepPurgedAssetFromCleanupReports(
-  userId: string,
-  assetId: string,
-  markers: readonly string[],
-): Promise<number> {
-  const REDACTED = '（内容已彻底清除）';
-  const hitsMarker = (text: unknown): boolean => typeof text === 'string'
-    && markers.some((marker) => marker && text.includes(marker));
-  const redactItems = (report: CleanupReport): { items: CleanupReportItem[]; changed: boolean } => {
-    let changed = false;
-    const items = report.items.map((item): CleanupReportItem => {
-      const owns = item.assetId === assetId;
-      if (!owns && !hitsMarker(item.before) && !hitsMarker(item.after) && !hitsMarker(item.note)) return item;
-      changed = true;
-      return {
-        ...item,
-        ...(owns || hitsMarker(item.before) ? { before: REDACTED } : {}),
-        ...(owns || hitsMarker(item.after) ? { after: REDACTED } : {}),
-        ...(hitsMarker(item.note) ? { note: REDACTED } : {}),
-      };
-    });
-    return { items, changed };
-  };
-  const redactUncertain = (report: CleanupReport): { uncertain: CleanupUncertainItem[]; changed: boolean } => {
-    let changed = false;
-    const uncertain = report.uncertain.map((entry): CleanupUncertainItem => {
-      const owns = entry.assetId === assetId;
-      if (!owns && !hitsMarker(entry.title) && !hitsMarker(entry.question) && !hitsMarker(entry.reason)) return entry;
-      changed = true;
-      // title 整体去掉（不落任何标题形态）；question 换成不含内容的失效说明；
-      // decision 保留——用户处置过的事实不因清除而丢账。
-      const next: CleanupUncertainItem = {
-        assetId: entry.assetId,
-        question: REDACTED,
-        reason: hitsMarker(entry.reason) ? REDACTED : entry.reason,
-        ...(entry.decision ? { decision: entry.decision } : {}),
-      };
-      return next;
-    });
-    return { uncertain, changed };
-  };
+/** Persist text-derived ownership before the asset loses its title/body. The
+ * caller holds the cognition transition lock through this pass and tombstoning. */
+export async function linkCleanupReportsToAsset(userId: string, assetId: string, markers: readonly string[]): Promise<void> {
+  await sweepCleanupReportRows(userId, report => {
+    const link = (row: CleanupReportItem | CleanupUncertainItem) => {
+      const values = row as unknown as Record<string, unknown>;
+      const matches = reportRowAssetIds(row).includes(assetId) || ['before', 'after', 'note', 'reason', 'title', 'question']
+        .some(key => typeof values[key] === 'string' && markers.some(marker => marker && (values[key] as string).includes(marker)));
+      return matches ? { ...row, contentAssetIds: [...new Set([...reportRowAssetIds(row), assetId])].sort() } : row;
+    };
+    return { ...report, items: report.items.map(link), uncertain: report.uncertain.map(link) } as CleanupReport;
+  });
+}
+
+/** Failed reads or writes propagate so purge cannot report completion while a
+ * retained copy survives. Ownership makes retry independent of erased text. */
+export async function sweepPurgedAssetFromCleanupReports(userId: string, assetId: string, markers: readonly string[] = []): Promise<number> {
+  return sweepCleanupReportRows(userId, report => {
+    const clear = (group: string, row: CleanupReportItem | CleanupUncertainItem) => {
+      const values = row as unknown as Record<string, unknown>;
+      const matches = reportRowAssetIds(row).includes(assetId) || ['before', 'after', 'note', 'reason', 'title', 'question']
+        .some(key => typeof values[key] === 'string' && markers.some(marker => marker && (values[key] as string).includes(marker)));
+      return matches ? clearedReportRow(group, { ...row, contentAssetIds: [...new Set([...reportRowAssetIds(row), assetId])].sort() },
+        row.contentPurgedAt || new Date().toISOString()) : row;
+    };
+    return { ...report, items: report.items.map(row => clear('items', row)), uncertain: report.uncertain.map(row => clear('uncertain', row)) } as CleanupReport;
+  });
+}
+
+async function sweepCleanupReportRows(userId: string, transform: (report: CleanupReport) => CleanupReport): Promise<number> {
   let names: string[];
-  try {
-    names = await fs.readdir(reportsDirectory(userId));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
-    throw error;
-  }
+  try { names = await fs.readdir(reportsDirectory(userId)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error; }
   let swept = 0;
   for (const name of names) {
     if (!name.endsWith('.json') || !safeId(name.slice(0, -5))) continue;
-    const reportId = name.slice(0, -5);
-    try {
-      const raw = await readRecallJsonRecord(userId, 'cleanup-reports', reportId);
-      if (!raw) continue;
-      const pre = asReport(raw);
-      // 预读只为「无命中不写盘」；实际改写以锁内最新 raw 为准，避免覆盖
-      // 并发 patchReport 写下的其他字段。
-      if (!redactItems(pre).changed && !redactUncertain(pre).changed) continue;
-      await updateRecallJsonRecord(userId, 'cleanup-reports', reportId, (locked) => {
-        if (!locked) throw new Error('cleanup report not found');
-        const report = asReport(locked);
-        const items = redactItems(report);
-        const uncertain = redactUncertain(report);
-        return { ...report, items: items.items, uncertain: uncertain.uncertain } as unknown as RecallJsonRecord;
-      });
-      swept += 1;
-    } catch (error) {
-      // 单份报告读坏不阻断级联（报告不是内容权威源），计数不计入。
-      log.warn('cleanup report purge sweep skipped', { reportId, error: (error as Error).message });
-    }
+    const id = name.slice(0, -5), raw = await readRecallJsonRecord(userId, 'cleanup-reports', id);
+    if (!raw || JSON.stringify(transform(asReport(raw))) === JSON.stringify(asReport(raw))) continue;
+    await updateRecallJsonRecord(userId, 'cleanup-reports', id, locked => {
+      if (!locked) throw new Error('cleanup report not found');
+      return transform(asReport(locked));
+    });
+    swept++;
   }
   return swept;
 }

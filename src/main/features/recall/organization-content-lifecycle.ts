@@ -29,6 +29,7 @@ export function organizationContentAssetIds(record: RecallJsonRecord): string[] 
     for (const id of receipt.archivedIds || []) add(id);
   };
   for (const id of Array.isArray(record.contentAssetIds) ? record.contentAssetIds : []) add(id);
+  add(record.assetId);
   candidate(record); candidate(record.prepared);
   add(object(object(record.unit).asset).id);
   plan(record.plan); plan(record.organizationPlan);
@@ -45,12 +46,15 @@ export function purgedOrganizationRecord(collection: string, record: RecallJsonR
     ? ['createdAt', 'updatedAt', 'expiresAt', 'status', 'origin', 'suggestedType', 'suggestedAction', 'risk',
       'contentFormatVersion', 'taxonomyVersion', 'captureKey', 'reviewDecisionId', 'promotedAssetId', 'targetAssetId',
       'targetVersionUsed', 'processingDecisionActor', 'processingDecisionAt']
+    : collection === 'asset-approvals' ? ['assetId', 'baselineVersion', 'baselineActiveVersion', 'state', 'createdAt', 'decidedAt', 'appliedVersion', 'cardMessageId']
     : ['kind', 'candidateId', 'createdAt', 'updatedAt', 'checkedAt', 'lastWindow', 'replacesJobId', 'reviewKind'];
   for (const key of keys) if (record[key] !== undefined) retained[key] = record[key];
   if (collection === 'candidates') {
     // These empty fields mean removed content, not missing evidence. Readers
     // and capabilities must handle contentPurgedAt before normal formation.
     Object.assign(retained, { judgment: '', summary: '', suggestedScope: '', sourceRefs: [], evidenceRefs: [] });
+  } else if (collection === 'asset-approvals') {
+    Object.assign(retained, { before: '', after: '', fields: [], payload: {}, reason: '' });
   } else {
     retained.state = 'purged';
   }

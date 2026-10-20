@@ -21,6 +21,7 @@ import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import { recallJsonRecordPath } from './paths';
 import { readRecallJsonRecord, updateRecallJsonRecord, writeRecallJsonRecord } from './store';
+import { clearedReportRow, type ReportContentOwnership } from './report-content-lifecycle';
 import type { RecallJsonRecord } from './types';
 import { listAbilityAssets } from './asset-service';
 import { nearDuplicateScore } from './cleanup-report-service';
@@ -38,7 +39,7 @@ export type InspectionTrigger = 'scheduled' | 'manual';
 /** 巡检发现类别：重复、过时、冲突。 */
 export type InspectionFindingCategory = 'duplicate' | 'outdated' | 'conflict';
 
-export interface InspectionFinding {
+export interface InspectionFinding extends ReportContentOwnership {
   /** 稳定去重键：同一条问题在两轮巡检里是同一个 key（待办 id 由它派生）。 */
   key: string;
   category: InspectionFindingCategory;
@@ -399,9 +400,8 @@ export function startAssetInspectionLoop(
  *  标题清成不可识别形式（新发现只落 id，本函数收存量尾巴）。无命中不写盘
  *  （幂等，可随级联重入重试）。 */
 export async function sweepPurgedAssetFromInspectionRuns(userId: string, assetId: string): Promise<number> {
-  const REDACTED = '（内容已彻底清除）';
   const needsSweep = (findings: InspectionFinding[]): boolean => findings
-    .some((finding) => finding.assetIds.includes(assetId) && finding.title !== REDACTED);
+    .some((finding) => finding.assetIds.includes(assetId) && !finding.contentPurgedAt);
   let names: string[];
   try {
     names = await fs.readdir(runsDirectory(userId));
@@ -413,23 +413,19 @@ export async function sweepPurgedAssetFromInspectionRuns(userId: string, assetId
   for (const name of names) {
     if (!name.endsWith('.json') || !safeId(name.slice(0, -5))) continue;
     const runId = name.slice(0, -5);
-    try {
-      // 预读只为「无命中不写盘」；改写以锁内最新 raw 为准。
-      const raw = await readRecallJsonRecord(userId, RUNS_COLLECTION, runId);
-      if (!raw || !needsSweep(asRun(raw).findings)) continue;
-      await updateRecallJsonRecord(userId, RUNS_COLLECTION, runId, (locked) => {
-        if (!locked) throw new Error('asset inspection run not found');
-        const run = asRun(locked);
-        if (!needsSweep(run.findings)) return locked;
-        const findings = run.findings.map((finding) => finding.assetIds.includes(assetId)
-          ? { ...finding, title: REDACTED }
-          : finding);
-        return { ...run, findings } as unknown as RecallJsonRecord;
-      });
-      swept += 1;
-    } catch (error) {
-      log.warn('inspection run purge sweep skipped', { runId, error: (error as Error).message });
-    }
+    // 预读只为「无命中不写盘」；改写以锁内最新 raw 为准。
+    const raw = await readRecallJsonRecord(userId, RUNS_COLLECTION, runId);
+    if (!raw || !needsSweep(asRun(raw).findings)) continue;
+    await updateRecallJsonRecord(userId, RUNS_COLLECTION, runId, (locked) => {
+      if (!locked) throw new Error('asset inspection run not found');
+      const run = asRun(locked);
+      if (!needsSweep(run.findings)) return locked;
+      const findings = run.findings.map((finding) => finding.assetIds.includes(assetId)
+        ? clearedReportRow('findings', finding, finding.contentPurgedAt || new Date().toISOString()) as InspectionFinding
+        : finding);
+      return { ...run, findings } as unknown as RecallJsonRecord;
+    });
+    swept += 1;
   }
   return swept;
 }

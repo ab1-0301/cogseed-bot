@@ -461,7 +461,7 @@ export async function listCognitionInbox(userId: string): Promise<CognitionInbox
   // AI 提议的实质变化：待处理与"稍后处理"都进清单（"稍后不丢"就靠这条）。
   const pendingAssetChanges = await listAssetChangeProposals(userId)
     .then((proposals) => proposals
-      .filter((proposal) => proposal.state === 'pending' || proposal.state === 'deferred')
+      .filter((proposal) => !proposal.contentPurgedAt && (proposal.state === 'pending' || proposal.state === 'deferred'))
       .map((proposal) => ({
         proposalId: proposal.id,
         assetId: proposal.assetId,

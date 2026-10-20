@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { organizationContentAssetIds, purgedOrganizationRecord, contentPurgedError } from './organization-content-lifecycle';
+import { assertReportContentWrite } from './report-content-lifecycle';
 import { withPendingAssetVersion } from './asset-version-journal';
 import { isManagedCognitionCollection, readUnifiedCognitionRecord, readUnifiedCognitionCollection, persistCognitionSource, withCognitionTransition } from '../cognition_bridge';
 
@@ -161,7 +162,7 @@ export async function writeRecallJsonRecord(
     else await writeJson(recordPath, result);
     return result;
   });
-  const validated = await (isManagedCognitionCollection(collection) || collection === 'stock-organization' ? withCognitionTransition(userId, work) : work());
+  const validated = await (isManagedCognitionCollection(collection) || ['stock-organization', 'asset-approvals', 'cleanup-reports', 'inspection-runs'].includes(collection) ? withCognitionTransition(userId, work) : work());
   notifyCognitionWrite(userId, collection, 'write', recordId);
   return validated;
 }
@@ -182,7 +183,7 @@ export async function updateRecallJsonRecord(
     else await writeJson(recordPath, result);
     return result;
   });
-  const validated = await (isManagedCognitionCollection(collection) || collection === 'stock-organization' ? withCognitionTransition(userId, work) : work());
+  const validated = await (isManagedCognitionCollection(collection) || ['stock-organization', 'asset-approvals', 'cleanup-reports', 'inspection-runs'].includes(collection) ? withCognitionTransition(userId, work) : work());
   notifyCognitionWrite(userId, collection, 'update', recordId);
   return validated;
 }
@@ -192,7 +193,11 @@ export async function updateRecallJsonRecord(
 async function assertOrganizationContentWrite(
   userId: string, collection: string, current: RecallJsonRecord | undefined, next: RecallJsonRecord,
 ): Promise<void> {
-  if (collection !== 'candidates' && collection !== 'stock-organization') return;
+  if (collection === 'cleanup-reports' || collection === 'inspection-runs') {
+    await assertReportContentWrite(collection, current, next, async id => (await readRecallJsonRecord(userId, 'ability-assets', id))?.status === 'purged');
+    return;
+  }
+  if (!['candidates', 'stock-organization', 'asset-approvals'].includes(collection)) return;
   if (current?.contentPurgedAt) {
     if (!isDeepStrictEqual(current, next)) throw contentPurgedError();
     return;

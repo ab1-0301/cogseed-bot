@@ -22,6 +22,7 @@ import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import { recallJsonRecordPath } from './paths';
 import { appendRecallJsonlRecord, listRecallJsonlRecords, readRecallJsonRecord, updateRecallJsonRecord } from './store';
+import { contentPurgedError, purgedOrganizationRecord } from './organization-content-lifecycle';
 import type { RecallJsonRecord } from './types';
 import { listAbilityAssetVersions, readAbilityAsset, readAbilityAssetVersionSnapshot, updateAbilityAsset, type UpdateAbilityAssetInput } from './asset-service';
 
@@ -48,6 +49,7 @@ class ProposalAlreadyDecidedError extends Error {
 
 export interface AssetChangeProposal extends RecallJsonRecord {
   id: string;
+  contentPurgedAt?: string;
   assetId: string;
   /** 提出时的资产版本：确认时拿它做重检（不一致 → 不静默覆盖）。 */
   baselineVersion: string;
@@ -68,7 +70,7 @@ export interface AssetChangeProposal extends RecallJsonRecord {
   reason: string;
   state: AssetApprovalState;
   /** 同资产同变更去重键：已有待处理/已拒绝的同一变更不再重复提交。 */
-  dedupeKey: string;
+  dedupeKey?: string;
   createdAt: string;
   decidedAt?: string;
   appliedVersion?: string;
@@ -125,13 +127,22 @@ function asProposal(value: RecallJsonRecord): AssetChangeProposal {
   if (
     typeof value.assetId !== 'string' || !safeId(value.assetId)
     || typeof value.baselineVersion !== 'string' || !value.baselineVersion.trim()
-    || typeof value.dedupeKey !== 'string' || !value.dedupeKey
+    || (value.contentPurgedAt !== undefined && (typeof value.contentPurgedAt !== 'string' || !Number.isFinite(Date.parse(value.contentPurgedAt))))
+    || (!value.contentPurgedAt && (typeof value.dedupeKey !== 'string' || !value.dedupeKey))
     || typeof value.reason !== 'string'
     || !['pending', 'confirmed', 'rejected', 'deferred', 'superseded'].includes(String(value.state))
     || !Array.isArray(value.fields)
     || !value.payload || typeof value.payload !== 'object' || Array.isArray(value.payload)
   ) throw new Error('malformed asset change proposal');
   return value as AssetChangeProposal;
+}
+
+async function readableProposal(userId: string, raw: RecallJsonRecord): Promise<AssetChangeProposal> {
+  const proposal = asProposal(raw);
+  const asset = await readAbilityAsset(userId, proposal.assetId);
+  return proposal.contentPurgedAt || asset?.status === 'purged'
+    ? asProposal(purgedOrganizationRecord('asset-approvals', raw, proposal.contentPurgedAt || asset!.purgedAt || new Date().toISOString()))
+    : proposal;
 }
 
 export async function listAssetChangeProposals(
@@ -152,7 +163,7 @@ export async function listAssetChangeProposals(
   for (const raw of records) {
     if (!raw) continue;
     try {
-      const proposal = asProposal(raw);
+      const proposal = await readableProposal(userId, raw);
       if (filter.assetId && proposal.assetId !== filter.assetId) continue;
       if (filter.state && proposal.state !== filter.state) continue;
       proposals.push(proposal);
@@ -169,7 +180,7 @@ export async function readAssetChangeProposal(
 ): Promise<AssetChangeProposal | undefined> {
   if (!safeId(proposalId)) throw new Error('invalid asset change proposal id');
   const raw = await readRecallJsonRecord(userId, 'asset-approvals', proposalId);
-  return raw ? asProposal(raw) : undefined;
+  return raw ? readableProposal(userId, raw) : undefined;
 }
 
 /** 同一次变更是否已经提过（待处理/稍后/已拒绝都算"已经提过"）。
@@ -195,6 +206,7 @@ export async function createAssetChangeProposal(
 ): Promise<{ proposal: AssetChangeProposal; created: boolean }> {
   if (!safeId(input.assetId)) throw new Error('invalid ability asset id');
   if (!input.reason.trim()) throw new Error('asset change proposal requires a reason');
+  if ((await readAbilityAsset(userId, input.assetId))?.status === 'purged') throw contentPurgedError();
   const dedupeKey = assetChangeDedupeKey(input.assetId, input.payload);
   const existing = await findExistingAssetChangeProposal(userId, dedupeKey);
   if (existing) return { proposal: existing, created: false };
@@ -315,7 +327,7 @@ export function buildAssetChangeApprovalCard(
     baselineVersion: proposal.baselineVersion,
     diff: { before: proposal.before, after: proposal.after, fields: [...proposal.fields] },
     reason: proposal.reason.slice(0, 1_000),
-    actions: ['confirm', 'defer', 'reject'],
+    actions: proposal.contentPurgedAt ? [] : ['confirm', 'defer', 'reject'],
   };
 }
 
@@ -327,6 +339,7 @@ export async function editAssetChangeProposal(
 ): Promise<AssetChangeProposal> {
   const current = await readAssetChangeProposal(userId, proposalId);
   if (!current) throw new Error('asset change proposal not found');
+  if (current.contentPurgedAt) throw contentPurgedError();
   if (current.state !== 'pending') throw new Error('asset change proposal is not pending');
   // 锁内复核仍 pending：外层检查与写入之间提议可能已被处置。
   const edited = await patchProposalTransition(userId, proposalId, {
@@ -365,6 +378,7 @@ export async function decideAssetChangeProposal(
 ): Promise<AssetApprovalDecisionResult> {
   const proposal = await readAssetChangeProposal(userId, proposalId);
   if (!proposal) throw new Error('asset change proposal not found');
+  if (proposal.contentPurgedAt) throw contentPurgedError();
   if (DECIDED_STATES.has(proposal.state)) {
     return alreadyDecided(proposal.state);
   }

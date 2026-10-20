@@ -94,15 +94,15 @@
       if (!proposal?.id || !proposal.assetId || !proposal.payload || !Array.isArray(proposal.fields)
         || !['pending', 'deferred', 'confirmed', 'rejected', 'superseded'].includes(proposal.state)) continue;
       const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
-      const waiting = ['pending', 'deferred'].includes(proposal.state);
-      const label = proposal.state === 'confirmed' ? T('cognition.activity_outcome_update', '已更新')
+      const waiting = !proposal.contentPurgedAt && ['pending', 'deferred'].includes(proposal.state);
+      const label = proposal.contentPurgedAt ? T('cognition.content_purged', '内容已清除') : proposal.state === 'confirmed' ? T('cognition.activity_outcome_update', '已更新')
         : proposal.state === 'rejected' ? T('cognition.inbox_action_reject', '拒绝')
           : proposal.state === 'superseded' ? T('cognition.candidate_status_expired', '已失效')
             : proposal.state === 'deferred' ? T('cognition.activity_deferred_result', '稍后 · 待处理')
               : T('cognition.candidate_status_pending', '待确认');
       const at = waiting ? proposal.createdAt : proposal.decidedAt || proposal.createdAt;
       (waiting ? attention : done).push({ key: 'approval:' + proposal.id,
-        title: asset?.title || proposal.assetId, detail: proposal.reason, scope: activityScope(asset?.scope),
+        title: proposal.contentPurgedAt ? T('cognition.content_purged', '内容已清除') : asset?.title || proposal.assetId, detail: proposal.reason, scope: activityScope(asset?.scope),
         result: label, rawAt: at, at: fmtDate(at), route: { approvalId: proposal.id }, candidateIds: [],
       });
     }
@@ -147,12 +147,14 @@
   }
   const approvalFields = ['value', 'statement', 'scope', 'applicableWhen', 'forbiddenWhen', 'tags'];
   function readableApproval(proposal) {
+    if (proposal.contentPurgedAt) return false;
     const fields = [...new Set([...(proposal.fields || []), ...Object.keys(proposal.payload || {})])];
     return fields.length > 0 && fields.every(key => approvalFields.includes(key));
   }
   function activityApproval(row, processed) {
     const proposal = (S.assetApprovals || []).find(item => String(item.id) === String(row.route.approvalId));
     if (!proposal) return '';
+    if (proposal.contentPurgedAt) return `<p role="status">${esc(T('cognition.content_purged_note', '关联资产的内容已清除。此记录保留处理状态，不能编辑、确认或恢复内容。'))}</p>`;
     const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
     const read = (label, value) => `<dl class="ca-approval-fact"><dt>${esc(label)}</dt><dd class="content-text">${esc(Array.isArray(value) ? value.join('；') : value || T('cognition.activity_not_recorded', '未记录'))}</dd></dl>`;
     const labels = {
@@ -211,8 +213,8 @@
       keep_current: T('cognition.activity_history_keep', '保留现有内容'), reject: T('cognition.inbox_action_reject', '拒绝'),
     }[action] || row.result) : row.result;
     const proposal = row.route.approvalId && (S.assetApprovals || []).find(item => item.id === row.route.approvalId);
-    const baseline = proposal && NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
-    const saved = processed && !candidate?.contentPurgedAt ? (candidate?.status === 'confirmed' && !candidate.contentOrganization ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;
+    const baseline = proposal && !proposal.contentPurgedAt && NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
+    const saved = processed && !candidate?.contentPurgedAt && !proposal?.contentPurgedAt ? (candidate?.status === 'confirmed' && !candidate.contentOrganization ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;
     const detailTitle = saved?.content.title || (ontologyOnly && ontologyChanges.length === 1 ? ontologyChanges[0].after?.name : '') || (candidate ? String(candidate.summary || row.title) : baseline?.title || row.title);
     const version = saved?.version || (ontologyOnly && ontologyChanges.length === 1 ? processed && candidate.status === 'integrated' ? ontologyChanges[0].after?.version : ontologyChanges[0].before?.version : '') || candidate?.targetVersionUsed || proposal?.baselineActiveVersion || proposal?.baselineVersion;
     const type = ontologyOnly ? T('cognition.ontology_record', '本体记录') : candidate ? NS.ui.contentCategoryLabel(candidate) : baseline ? NS.ui.contentCategoryLabel(baseline) : '';
@@ -380,7 +382,7 @@
       if (act === 'activity-approval') {
         const proposal = (S.assetApprovals || []).find(item => String(item.id) === id);
         const decision = el.dataset.decision;
-        if (!proposal || !['pending', 'deferred'].includes(proposal.state) || S.loading || S.candidatesError
+        if (!proposal || proposal.contentPurgedAt || !['pending', 'deferred'].includes(proposal.state) || S.loading || S.candidatesError
           || !['confirm', 'defer', 'reject'].includes(decision)) return true;
         if (decision === 'confirm') {
           const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
