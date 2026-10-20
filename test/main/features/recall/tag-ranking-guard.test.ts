@@ -261,8 +261,8 @@ describe('回执 ranking 写侧（行为验证）', () => {
     expect(rankedRow.excluded).toEqual(['relevance', 'scene']);
     expect(hint.lastCatalogRankedForTurn(TEST_UID, 'conv-other').size).toBe(0);
     // 模型自取（正文模式）→ agent_read 回执带上同一份拆解（查表透传）。
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID, turnId: 'turn-guard-a', cid: 'conv-guard-1' });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, turnId: 'turn-guard-a', cid: 'conv-guard-1' }).tools;
     await tool.execute({ assetIds: [asset.id] }, {} as never);
     const { listInjectionReceipts } = await import('../../../../src/main/features/recall/injection-receipt');
     const receipts = await listInjectionReceipts(TEST_UID, 'turn-guard-a');
@@ -283,8 +283,8 @@ describe('回执 ranking 写侧（行为验证）', () => {
 
   it('没有当轮目录/会话对不上 → 回执不带 ranking（explainable:false 的数据面），且同回合重复写幂等', async () => {
     const asset = await seedOne();
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID, turnId: 'turn-guard-b', cid: 'conv-never-built' });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, turnId: 'turn-guard-b', cid: 'conv-never-built' }).tools;
     await tool.execute({ assetIds: [asset.id] }, {} as never);
     const { listInjectionReceipts } = await import('../../../../src/main/features/recall/injection-receipt');
     let receipts = await listInjectionReceipts(TEST_UID, 'turn-guard-b');

@@ -177,4 +177,23 @@ describe('findSemanticDuplicate related layer', () => {
     expect(outcome.related?.id).toBe('cand-related');
     expect(outcome.related?.kind).toBe('candidate');
   });
+
+  it('treats unequal vector dimensions as unmeasured instead of comparing a shared prefix', async () => {
+    const similarity = await import('../../../../src/main/features/recall/similarity');
+    expect(similarity.cosineScore([1, 0], [1, 0, 0])).toBeNaN();
+    expect(similarity.cosineScore([1, 0], [1, 0])).toBe(1);
+  });
+
+  it('does not serve a cached vector from a previous embedding dimension after the model changes', async () => {
+    const similarity = await import('../../../../src/main/features/recall/similarity');
+    similarity.clearEmbedCacheForTest();
+    similarity._injectEmbeddingForTest(UID, 'old-space text', [1, 0]);
+    expect(await similarity.embedForDedup(UID, 'old-space text')).toEqual([1, 0]);
+    expect(embedding.query).not.toHaveBeenCalled();
+    embedding.query.mockResolvedValue([1, 0, 0]);
+    embedding.batch.mockResolvedValue([[1, 0, 0]]);
+    expect(await similarity.embedForDedup(UID, 'new-space text')).toEqual([1, 0, 0]);
+    expect(await similarity.embedForDedup(UID, 'old-space text')).toEqual([1, 0, 0]);
+    expect(embedding.query).toHaveBeenCalledWith('old-space text');
+  });
 });

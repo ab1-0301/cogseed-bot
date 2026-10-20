@@ -5,7 +5,7 @@ import { readRecallCaptureSettings } from './capture-settings';
 import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import type { RecallJsonRecord } from './types';
 
-export type CaptureModelStage = 'summary' | 'value' | 'extraction' | 'grounding' | 'uncertainty' | 'automatic_support';
+export type CaptureModelStage = 'summary' | 'value' | 'extraction' | 'grounding' | 'uncertainty' | 'automatic_support' | 'ontology_conflict';
 export interface CaptureModelBudgetContext { jobId: string; stage: CaptureModelStage; source?: 'stock_organization' }
 export const CAPTURE_MODEL_FAILURE_LIMIT = 3;
 export type CaptureModelFailureReason = 'connection' | 'model_error' | 'empty_output';
@@ -67,15 +67,19 @@ export async function isCaptureModelFailureHeld(userId: string): Promise<boolean
 }
 /** Reserve before dispatch. A crash retains unknown usage rather than hiding it.
  * The optional dispatch callback meters provider retries and key rotation before
- * each request; callers without that hook retain logical-call accounting. */
+ * each request; callers without that hook retain logical-call accounting.
+ * Accounting locks cover only the reserve/settle writes: holding them across the
+ * model call serialized every capture stage on the slowest network request. */
 export async function withCaptureModelBudget<T>(userId: string, context: CaptureModelBudgetContext,
   inputChars: number, run: (beforeDispatch?: () => Promise<void>) => Promise<T>, usage: (result: T) => { totalTokens?: number } | undefined = () => undefined): Promise<T> {
   if (!Number.isSafeInteger(inputChars) || inputChars < 0) throw new Error('invalid capture input size');
-  return fileEditLock(recallJsonRecordPath(userId, 'capture-model-budgets', 'dispatch')).runExclusive(async () => {
+  const accounting = <R>(work: () => Promise<R>): Promise<R> =>
+    fileEditLock(recallJsonRecordPath(userId, 'capture-model-budgets', 'dispatch')).runExclusive(work);
+  const reserve = () => accounting(async () => {
     const settings = await readRecallCaptureSettings(userId);
     const id = 'night-' + captureBudgetWindowKey(new Date(), settings.nightlyStart);
     const now = new Date().toISOString();
-    const reserve = () => updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
+    await updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
       const row = raw as BudgetRecord | undefined;
       const current = row || emptyRecord(userId, id);
       // Keep old usage ledgers readable, including counts beyond former quotas.
@@ -87,20 +91,24 @@ export async function withCaptureModelBudget<T>(userId: string, context: Capture
         unknownUsageCalls: current.unknownUsageCalls + 1, updatedAt: now,
         stages: { ...current.stages, [context.stage]: { ...stage, calls: stage.calls + 1, inputChars: stage.inputChars + inputChars } } };
     });
+  });
+  let firstDispatch = true;
+  await reserve();
+  const result = await run(async () => {
+    if (firstDispatch) { firstDispatch = false; return; }
     await reserve();
-    let firstDispatch = true;
-    const result = await run(async () => {
-      if (firstDispatch) { firstDispatch = false; return; }
-      await reserve();
-    });
-    const tokens = usage(result)?.totalTokens;
-    if (Number.isSafeInteger(tokens) && Number(tokens) > 0) await updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
+  });
+  const tokens = usage(result)?.totalTokens;
+  if (Number.isSafeInteger(tokens) && Number(tokens) > 0) await accounting(async () => {
+    const settings = await readRecallCaptureSettings(userId);
+    const id = 'night-' + captureBudgetWindowKey(new Date(), settings.nightlyStart);
+    await updateRecallJsonRecord(userId, 'capture-model-budgets', id, raw => {
       const current = raw as BudgetRecord, stage = current.stages[context.stage]!;
       return { ...current, reportedTokens: current.reportedTokens + Number(tokens), unknownUsageCalls: current.unknownUsageCalls - 1,
         updatedAt: new Date().toISOString(), stages: { ...current.stages, [context.stage]: { ...stage, reportedTokens: stage.reportedTokens + Number(tokens) } } };
     });
-    return result;
   });
+  return result;
 }
 
 /** Called once after the entire configured model route, not for each transport

@@ -1090,14 +1090,16 @@ function candidateUnavailableForWorkflow(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return error.message === 'recall candidate not found'
     || error.message.startsWith('malformed recall candidate')
-    || error.message.startsWith('malformed recall record:');
+    || error.message.startsWith('malformed recall record:')
+    || error.message.startsWith('missing recall record:');
 }
 
 function abilityAssetUnavailableForWorkflow(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return error.message === 'recall ability asset not found'
     || error.message.startsWith('malformed recall ability asset')
-    || error.message.startsWith('malformed recall record:');
+    || error.message.startsWith('malformed recall record:')
+    || error.message.startsWith('missing recall record:');
 }
 
 function confirmedAssetReceipt(
@@ -2187,6 +2189,8 @@ export async function runRecallCapture(
         if (invalidReason) throw captureSummaryFailure(invalidReason);
         if ((error as { code?: string }).code === 'capture_model_unavailable')
           throw new CaptureFailure('summary_model_failed', 'capture analysis model did not complete', 'capture_model_unavailable');
+        log.warn('recall capture summary failed', { captureId: capture.id,
+          reason: (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300) });
         throw new CaptureFailure('summary_failed', 'context summary failed validation');
       }
       capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
@@ -2216,6 +2220,8 @@ export async function runRecallCapture(
         if (signal?.aborted || (error as { code?: string })?.code === 'ABORT_ERR') return settleInterruptedCapture(userId, id);
         if (error instanceof CaptureFailure) throw error;
         if ((error as { code?: string }).code === 'capture_model_not_configured') throw new CaptureFailure('model_not_configured', 'capture model configuration is required');
+        log.warn('recall capture value judgment failed', { captureId: capture.id,
+          reason: (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300) });
         throw new CaptureFailure('value_judgment_failed', 'value judgment failed validation');
       }
       if (signal?.aborted) return settleInterruptedCapture(userId, id);
@@ -2325,7 +2331,9 @@ export async function runRecallCapture(
           updatedAt: new Date().toISOString(),
         }));
       }
-    } catch {
+    } catch (error) {
+      log.warn('recall view creation failed', { captureId: capture.id,
+        reason: (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300) });
       throw new CaptureFailure('recall_view_failed', 'recall view could not be created');
     }
 
@@ -2710,7 +2718,6 @@ export async function runRecallCapture(
           ...(Object.keys(sourceScopePolicy).length ? { scopePolicy: sourceScopePolicy } : {}),
           ...(candidate.applicableWhen ? { applicableWhen: candidate.applicableWhen } : {}),
           ...(candidate.forbiddenWhen ? { forbiddenWhen: candidate.forbiddenWhen } : {}),
-          forceWeakObservation: !quality.reviewable || !classification.ok,
           captureKey: `capture-${capture.id}-${extractionIdentity}-${candidate.formationProposalId ? `v2-${candidate.formationProposalId}` : `legacy-${index}`}`,
           ...(captureSpaceId ? { spaceId: captureSpaceId } : {}),
           taskRunId: capture.terminalRunId,
@@ -3493,7 +3500,9 @@ export async function runNightlyCaptureSweep(
     await persist(result);
     await bumpRecallCaptureStats(userId, { sweeps: 1, conversationsScanned: counters.scanned, retried: counters.retried }).catch(() => {});
     return { ran: true, ...result };
-  } catch {
+  } catch (error) {
+    const reason = (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300);
+    log.warn('recall nightly sweep failed', { reason });
     const result: RecallNightlySweepResult = { pipelineVersion: 2, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters, error: 'sweep_failed' };
     await persist(result).catch(() => {});
     return { ran: true, ...result };

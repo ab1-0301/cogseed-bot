@@ -252,7 +252,8 @@ export async function checkNewValueAgainst(
       const existing = entry.value;
       const existingVec = await embedForDedup(userId, existing);
       if (!existingVec) continue;
-      if (cosineScore(newVec, existingVec) < CONFLICT_SEMANTIC_THRESHOLD) continue;
+      const similarity = cosineScore(newVec, existingVec);
+      if (!Number.isFinite(similarity) || similarity < CONFLICT_SEMANTIC_THRESHOLD) continue;
       const verdict = await Promise.race([
         Promise.resolve(judge(userId, fieldName, existing, newValue))
           .catch(() => 'unavailable' as const),

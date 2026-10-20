@@ -699,11 +699,6 @@ export function createRecallToolSuite(opts: RecallToolsOpts): RecallToolSuite {
   };
 }
 
-/** Read-only recall asset tools. No localExec needed. */
-export function createRecallTools(opts: RecallToolsOpts): AgentTool[] {
-  return createRecallToolSuite(opts).tools;
-}
-
 function createAssetUsageReportTools(opts: RecallToolsOpts): AgentTool[] {
   const tools: AgentTool[] = [];
   if (opts.onAssetUsageClaim && opts.turnId) tools.push({

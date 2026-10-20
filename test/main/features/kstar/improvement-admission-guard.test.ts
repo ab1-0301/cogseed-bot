@@ -10,7 +10,7 @@
  *      只允许在 `asset-service.ts`；且那处判定必须在 `updateAbilityAsset` 的
  *      **锁内**（`updateRecallJsonRecord` 回调里）。
  *   ④ `tool-catalog.ts` 未新增 recall 组工具：catalog 的 recall 组与三个工厂
- *      （`createRecallTools` / `createAssetStewardTools` / `createPersonalOntologyTools`）
+ *      （`createRecallToolSuite` / `createAssetStewardTools` / `createPersonalOntologyTools`）
  *      的工具面一致，且等于下面的冻结基线。
  *
  * 派生而非抄名单：
@@ -35,7 +35,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAssetStewardTools } from '../../../../src/main/model/core-agent/asset-steward-tools';
 import { createPersonalOntologyTools } from '../../../../src/main/model/core-agent/personal-ontology-tools';
 import { createCognitionKernelTools } from '../../../../src/main/model/core-agent/cognition-kernel-tools';
-import { createRecallTools } from '../../../../src/main/model/core-agent/recall-tools';
+import { createRecallToolSuite } from '../../../../src/main/model/core-agent/recall-tools';
 import { createExperienceTools } from '../../../../src/main/model/core-agent/experience-tools';
 import { TOOL_CATALOG } from '../../../../src/main/model/core-agent/tool-catalog';
 
@@ -534,7 +534,7 @@ describe('④ tool-catalog recall 组工具面受控扩展', () => {
     let factoryNames: string[];
     try {
       factoryNames = [
-        ...createRecallTools({ userId: 'admission-guard', turnId: 'guard-turn', onAssetUsageClaim: () => {} }),
+        ...createRecallToolSuite({ userId: 'admission-guard', turnId: 'guard-turn', onAssetUsageClaim: () => {} }).tools,
         ...createAssetStewardTools({ userId: 'admission-guard' }),
         ...createPersonalOntologyTools({ userId: 'admission-guard' }),
         ...createExperienceTools({ userId: 'admission-guard' }),

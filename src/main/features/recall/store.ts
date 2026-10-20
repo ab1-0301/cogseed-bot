@@ -39,6 +39,9 @@ function validateRecallRecord(
   context = 'recall record',
 ): RecallJsonRecord {
   assertSafeRecordId(recordId);
+  // Absence and corruption are different failures: callers retry or skip a
+  // missing row, but a corrupt row needs repair.
+  if (value === undefined || value === null) throw new Error(`missing ${context}: record is absent`);
   assertPlainObject(value);
 
   if (typeof value.schemaVersion !== 'number' || !Number.isInteger(value.schemaVersion)) {

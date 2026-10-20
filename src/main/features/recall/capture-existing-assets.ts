@@ -119,11 +119,18 @@ export async function selectCaptureExistingAssets(userId: string, input: Capture
     semantic = 'complete';
     const queryVector = await embedForDedup(userId, query);
     if (!queryVector) semantic = 'unavailable';
-    else for (const item of readable) {
-      const vector = await embedForDedup(userId, JSON.stringify({ statement: item.snapshot.statement,
-        applicableWhen: item.snapshot.applicableWhen, forbiddenWhen: item.snapshot.forbiddenWhen, scope: item.snapshot.scope }));
-      if (!vector) { semantic = 'unavailable'; continue; }
-      semanticScores.set(item.snapshot.id, cosineScore(queryVector, vector));
+    else {
+      let next = 0;
+      const lanes = Array.from({ length: Math.min(4, readable.length) }, async () => {
+        while (next < readable.length) {
+          const item = readable[next++];
+          const vector = await embedForDedup(userId, JSON.stringify({ statement: item.snapshot.statement,
+            applicableWhen: item.snapshot.applicableWhen, forbiddenWhen: item.snapshot.forbiddenWhen, scope: item.snapshot.scope }));
+          if (!vector || vector.length !== queryVector.length) { semantic = 'unavailable'; continue; }
+          semanticScores.set(item.snapshot.id, cosineScore(queryVector, vector));
+        }
+      });
+      await Promise.all(lanes);
     }
   }
   const ranked = readable.map(item => ({ ...item, score: score(item), semanticScore: semanticScores.get(item.snapshot.id) || 0 }))

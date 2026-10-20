@@ -29,6 +29,20 @@ it('records calls and provider retries beyond all former quotas without stopping
   expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 202, inputChars: 6_000_020, stock: { calls: 22 }, failureGuard: { held: false } });
   expect(attempts).toBe(2);
 });
+it('keeps the accounting lock out of the model call so concurrent stages overlap', async () => {
+  const budget = await import('../../../../src/main/features/recall/capture-model-budget');
+  const context = { jobId: 'parallel-job', stage: 'summary' as const };
+  const events: string[] = [];
+  const call = (id: string) => budget.withCaptureModelBudget(user, context, 10, async () => {
+    events.push(`start:${id}`);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    events.push(`end:${id}`);
+    return {};
+  });
+  await Promise.all([call('a'), call('b')]);
+  expect(events.slice(0, 2).sort()).toEqual(['start:a', 'start:b']);
+  expect(await budget.readCaptureModelBudget(user)).toMatchObject({ calls: 2 });
+});
 it('holds after three exhausted model tasks across restart and explicit retry preserves usage', async () => {
   let budget = await import('../../../../src/main/features/recall/capture-model-budget');
   const context = { jobId: 'stock-job', stage: 'extraction' as const, source: 'stock_organization' as const };

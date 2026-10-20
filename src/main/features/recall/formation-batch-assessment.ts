@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { createLogger } from '../../logger';
 /** One ambiguity check for the complete formation batch, not one call per item.
  * Keeps attribution, target identity, merged content and uncertainty together. */
 import { prompts } from '../../prompts/loader';
@@ -15,6 +16,7 @@ import { captureSourcePassages } from './capture-context-payload';
 import { ONTOLOGY_RULE_SEMANTICS, SOURCE_RULE_CONCLUSION_PROTOCOL, formationRuleContext, formationRuleContracts, formationRuleSourceRequests,
   blindFormationRuleCandidate, parseSourceRuleConclusions, deriveFormationRuleRevisions,
   type FormationRuleRevision, type SourceRuleConclusion } from './ontology-rule-semantics';
+const log = createLogger('recall.formation-assessment');
 export interface FormationBatchItem { index: number; candidate: GroundingCandidate; sources: GroundingSource[] }
 const revisionSchema = z.object({ judgment: z.string().trim().min(1).max(RECALL_TEXT_LIMITS.statement),
   applicableWhen: z.array(z.string().trim().min(1).max(500)).max(32).optional(),
@@ -136,7 +138,10 @@ export async function assessFormationBatch(userId: string, input: {
         completeConversationContext: context,
         contextCoverage: { representation: 'complete_summary_and_original_passages', sourceDigest: input.contextSummary.sourceDigest,
           ...input.contextSummary.coverage } });
-    } catch { throw new FormationBatchUnavailableError('source_unavailable'); }
+    } catch (error) {
+      log.warn('formation batch source unavailable', { reason: (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300) });
+      throw new FormationBatchUnavailableError('source_unavailable');
+    }
   }
   if (message.length > 128_000) throw new FormationBatchUnavailableError('context_too_large');
   const sourceFingerprint = createHash('sha256').update(message).digest('hex');

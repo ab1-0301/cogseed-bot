@@ -247,12 +247,12 @@ describe('recall search_ability_assets tool', () => {
   });
 
   it('采用工具只交给宿主待核验报告，版本未供应时拒绝且不写回执', async () => {
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
     const claims: unknown[] = [];
-    const report = createRecallTools({ userId: TEST_UID, turnId: 'usage-turn',
+    const report = createRecallToolSuite({ userId: TEST_UID, turnId: 'usage-turn',
       suppliedAbilityAssets: [{ assetId: 'asset-report', assetVersion: '1' }],
       onAssetUsageClaim: (claim) => { claims.push(claim); },
-    }).find((tool) => tool.name === 'report_ability_asset_usage')!;
+    }).tools.find((tool) => tool.name === 'report_ability_asset_usage')!;
     const input = { assetId: 'asset-report', assetVersion: 'v1', outputExcerpt: '每项待办都明确写出责任人以及可核对的验收条件。' };
     expect((await report.execute(input, {} as never)).content).toContain('尚未生成采用回执');
     expect(claims).toEqual([input]);
@@ -266,8 +266,8 @@ describe('recall search_ability_assets tool', () => {
     await seedAsset('竞品调研应先明确可比维度（范围/功能/定价/体验）再收集证据。', { spaceId: 'sp_b', scope: 'space' });
     await seedAsset('番茄工作法：25 分钟专注加 5 分钟休息。', { scope: 'general' });
 
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
     const result = await tool.execute({ query: '竞品调研' }, {} as never);
 
     expect(result.isError).not.toBe(true);
@@ -287,8 +287,8 @@ describe('recall search_ability_assets tool', () => {
     await seedAsset('另一个空间的经验。', { spaceId: 'sp_b', scope: 'space' });
     await seedAsset('已停用的经验。', { spaceId: 'sp_a', scope: 'space', pause: true });
 
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
 
     const filtered = await tool.execute({ query: '经验', spaceId: 'sp_a' }, {} as never);
     expect(filtered.content).toContain('只在本空间使用');
@@ -306,8 +306,8 @@ describe('recall search_ability_assets tool', () => {
     await seedAsset('已停用的经验。', { spaceId: 'sp_a', scope: 'space', pause: true });
     await seedAsset('番茄工作法：25 分钟专注加 5 分钟休息。', { scope: 'general' });
 
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
 
     const catalog = await tool.execute({}, {} as never);
     expect(catalog.isError).not.toBe(true);
@@ -395,16 +395,16 @@ describe('recall search_ability_assets tool', () => {
       const asset = await seedAsset(`第 ${i} 条经验：用于验证正文模式的条数上限。`, { scope: 'general' });
       ids.push(asset.id);
     }
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
     const receipts = await import('../../../../src/main/features/recall/injection-receipt');
-    const [tool] = createRecallTools({ userId: TEST_UID, turnId: 'turn-read0002' });
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, turnId: 'turn-read0002' }).tools;
     const read = await tool.execute({ assetIds: ids }, {} as never);
     expect(read.content).toContain('已取出 6 条资产正文');
     expect(read.content).toContain('单次最多 6 条');
     expect(await receipts.listInjectionReceipts(TEST_UID, 'turn-read0002')).toHaveLength(6);
 
     // 缺 turnId（没有回合并定位）：只读不记账，绝不写脏回执。
-    const [noTurn] = createRecallTools({ userId: TEST_UID });
+    const [noTurn] = createRecallToolSuite({ userId: TEST_UID }).tools;
     const readNoTurn = await noTurn.execute({ assetIds: [ids[0]] }, {} as never);
     expect(readNoTurn.isError).not.toBe(true);
     expect(await receipts.listInjectionReceipts(TEST_UID)).toHaveLength(6);
@@ -412,9 +412,9 @@ describe('recall search_ability_assets tool', () => {
 
   it('检索结果只记展示；按 ID 取正文后才记 agent_read', async () => {
     const asset = await seedAsset('竞品调研应先明确可比维度（范围/功能/定价/体验）再收集证据。', { scope: 'general' });
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
     const receipts = await import('../../../../src/main/features/recall/injection-receipt');
-    const [tool] = createRecallTools({ userId: TEST_UID, turnId: 'turn-search001' });
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, turnId: 'turn-search001' }).tools;
     const result = await tool.execute({ query: '竞品调研' }, {} as never);
     expect(result.content).toContain('竞品调研');
     expect(await receipts.listInjectionReceipts(TEST_UID, 'turn-search001')).toHaveLength(0);
@@ -432,8 +432,8 @@ describe('recall search_ability_assets tool', () => {
     fs.mkdirSync(path.dirname(profileFile), { recursive: true });
     fs.writeFileSync(profileFile, '用户是本程序的开发人员，技术问题按内部排查口径处理。', 'utf8');
 
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
 
     const result = await tool.execute({ query: '开发人员' }, {} as never);
     expect(result.isError).not.toBe(true);
@@ -460,8 +460,8 @@ describe('recall search_ability_assets tool', () => {
     for (let index = 0; index < 8; index += 1) {
       await seedAsset(`${longBody}（第 ${index + 1} 条）`, { scope: 'general' });
     }
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
     const catalog = await tool.execute({ k: 30 }, {} as never);
 
     const lines = catalog.content.split('\n');
@@ -488,17 +488,17 @@ describe('recall search_ability_assets tool', () => {
 
   it('目录采用次数与带入流水分开；同回合重复正文读取只记一次', async () => {
     const asset = await seedAsset('口径核对：目录里的使用次数必须与使用流水一致。', { scope: 'general' });
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
     const usage = await import('../../../../src/main/features/recall/usage-service');
 
-    const [tool] = createRecallTools({ userId: TEST_UID, turnId: 'turn-count0001' });
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, turnId: 'turn-count0001' }).tools;
     await tool.execute({ assetIds: [asset.id] }, {} as never);
     await tool.execute({ assetIds: [asset.id] }, {} as never);   // 同回合第二次取用
     const catalog1 = await tool.execute({ k: 30 }, {} as never);
     expect(catalog1.content).toContain('没用过');
     expect(await usage.listRecallUsage(TEST_UID, asset.id)).toHaveLength(1);
 
-    const [nextTurn] = createRecallTools({ userId: TEST_UID, turnId: 'turn-count0002' });
+    const [nextTurn] = createRecallToolSuite({ userId: TEST_UID, turnId: 'turn-count0002' }).tools;
     await nextTurn.execute({ assetIds: [asset.id] }, {} as never);
     const catalog2 = await nextTurn.execute({ k: 30 }, {} as never);
     expect(catalog2.content).toContain('没用过');
@@ -509,8 +509,8 @@ describe('recall search_ability_assets tool', () => {
     for (let index = 0; index < 3; index += 1) {
       await seedAsset(`分页用例第 ${index + 1} 条经验。`, { scope: 'space' });
     }
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
 
     const beyond = await tool.execute({ offset: 99 }, {} as never);
     expect(beyond.isError).not.toBe(true);
@@ -533,8 +533,8 @@ describe('recall search_ability_assets tool', () => {
   it('读取硬闸（可用性）：命中禁用场景的资产被拒且给原因；暂停资产同样被拒', async () => {
     const forbidden = await seedAsset('这条资产声明了禁用场景：只在内部快速对齐时不可用。', { scope: 'general' });
     const paused = await seedAsset('这条资产已暂停。', { scope: 'general', pause: true });
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID, taskText: '内部快速对齐：先对齐口径' });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, taskText: '内部快速对齐：先对齐口径' }).tools;
 
     const blocked = await tool.execute({ assetIds: [forbidden.id] }, {} as never);
     expect(blocked.content).toContain('当前不可使用');
@@ -547,8 +547,8 @@ describe('recall search_ability_assets tool', () => {
 
   it('读取去重与非法 id（可用性）：重复 id 只取一次；不存在与非安全 id 各给明确提示', async () => {
     const asset = await seedAsset('去重用例：同一条资产传两次只应返回一份正文。', { scope: 'general' });
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID, turnId: 'turn-dedup0001' });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, turnId: 'turn-dedup0001' }).tools;
     const usage = await import('../../../../src/main/features/recall/usage-service');
 
     const dup = await tool.execute({ assetIds: [asset.id, asset.id] }, {} as never);
@@ -563,8 +563,8 @@ describe('recall search_ability_assets tool', () => {
 
   it('关键词降级（健壮性）：embedding 不可用时仍按关键词命中，不报错', async () => {
     await seedAsset('竞品调研维度：范围、功能、定价、体验四层先定清楚。', { scope: 'general' });
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
     embedState.fail = true;
     try {
       const result = await tool.execute({ query: '竞品调研' }, {} as never);
@@ -580,9 +580,9 @@ describe('recall search_ability_assets tool', () => {
     const profileFile = paths.userProfileFile(TEST_UID);
     fs.mkdirSync(path.dirname(profileFile), { recursive: true });
     fs.writeFileSync(profileFile, '用户的画像记忆：偏好结论先行。', 'utf8');
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
     const receipts = await import('../../../../src/main/features/recall/injection-receipt');
-    const [tool] = createRecallTools({ userId: TEST_UID, turnId: 'turn-profile001' });
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, turnId: 'turn-profile001' }).tools;
     const result = await tool.execute({ query: '画像记忆' }, {} as never);
     expect(result.content).toMatch(/\[asset:onto-/);
     const rows = await receipts.listInjectionReceipts(TEST_UID, 'turn-profile001');
@@ -593,8 +593,8 @@ describe('recall search_ability_assets tool', () => {
     const asset = await seedAsset('秘密画像规则：只允许正式评审使用。', { scope: 'general' });
     const { updateRecallJsonRecord } = await import('../../../../src/main/features/recall/store');
     await updateRecallJsonRecord(TEST_UID, 'ability-assets', asset.id, (current) => ({ ...(current || {}), type: 'personal' } as never));
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID, taskText: '内部快速对齐' });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, taskText: '内部快速对齐' }).tools;
     const result = await tool.execute({ query: '秘密画像规则' }, {} as never);
     expect(result.content).not.toContain('秘密画像规则');
     expect(result.content).not.toContain(`[asset:${asset.id}]`);
@@ -606,8 +606,8 @@ describe('recall search_ability_assets tool', () => {
     const assets = await import('../../../../src/main/features/recall/asset-service');
     await assets.archiveAbilityAsset(TEST_UID, archived.id, { actor: 'user', reason: 'merge target' });
 
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
     const catalog = await tool.execute({ k: 30 }, {} as never);
     expect(catalog.content).toContain('保留资产');
     expect(catalog.content).not.toContain('归档资产');
@@ -684,16 +684,16 @@ describe('recall search_ability_assets tool', () => {
     const assets = await import('../../../../src/main/features/recall/asset-service');
     const list = (await assets.listAbilityAssets(TEST_UID)).filter((asset) => asset.status === 'active');
     const line = shared.formatCatalogEntries(list, new Map(), 1)[0];
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
     const catalog = await tool.execute({ k: 30 }, {} as never);
     expect(catalog.content).toContain(line);
   });
 
   it('模式优先级（契约）：同时给 query 与 assetIds 走正文模式；只给 k 走目录模式', async () => {
     const asset = await seedAsset('模式优先级：assetIds 优先于 query。', { scope: 'general' });
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
     const both = await tool.execute({ query: '模式优先级', assetIds: [asset.id] }, {} as never);
     expect(both.content).toContain('已取出 1 条资产正文');
     expect(both.content).not.toContain('返回最相关的');
@@ -706,9 +706,9 @@ describe('recall search_ability_assets tool', () => {
     const body = `性能类提问必须用真实日志做分层归因：先拆链路、再定位瓶颈、最后只给一个可优化项。${filler}`;
     for (let index = 0; index < 8; index += 1) await seedAsset(`${body}（第 ${index + 1} 条）`, { scope: 'general' });
 
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
     const assets = await import('../../../../src/main/features/recall/asset-service');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
     const catalog = await tool.execute({ k: 30 }, {} as never);
     const ids = (await assets.listAbilityAssets(TEST_UID)).slice(0, 6).map((asset) => asset.id);
     const fullText = await tool.execute({ assetIds: ids }, {} as never);
@@ -746,8 +746,8 @@ describe('catalog ranking parity', () => {
     await seedAsset('普通资产甲：不命中场景，靠其余因子与兜底序。', { scope: 'general' });
     await seedAsset('普通资产乙：不命中场景，靠其余因子与兜底序。', { scope: 'general' });
 
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID, spaceId: 'sp-rank-01', projectId: 'pj-rank-01' });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID, spaceId: 'sp-rank-01', projectId: 'pj-rank-01' }).tools;
     const catalog = await tool.execute({ k: 30 }, {} as never);
     expect(catalog.isError).not.toBe(true);
     const toolIds = idsOf(catalog.content);
@@ -773,8 +773,8 @@ describe('catalog ranking parity', () => {
     const first = await seedAsset('较早创建的资产：写采用回执后应在目录里升到第一。', { scope: 'general' });
     const second = await seedAsset('较晚创建的资产：兜底序（updatedAt）原本在前面。', { scope: 'general' });
 
-    const { createRecallTools } = await import('../../../../src/main/model/core-agent/recall-tools');
-    const [tool] = createRecallTools({ userId: TEST_UID });
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [tool] = createRecallToolSuite({ userId: TEST_UID }).tools;
     const searchBefore = await tool.execute({ query: '资产', k: 30 }, {} as never);
     const catalogBefore = idsOf((await tool.execute({ k: 30 }, {} as never)).content);
     expect(new Set(catalogBefore)).toEqual(new Set([first.id, second.id]));
