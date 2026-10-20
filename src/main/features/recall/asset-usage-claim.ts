@@ -25,19 +25,6 @@ function parseClaim(input: Record<string, unknown>): AssetUsageClaim {
   return { assetId, assetVersion, outputExcerpt };
 }
 
-/** Valid claims whose evidence was only emitted in intermediate/tool responses
- * cannot be recorded; count them so the persisted reply can say so explicitly. */
-export function countClaimsMissingFromFinalOutput(claims: AssetUsageClaim[], finalText: string): number {
-  const seen = new Set<string>();
-  for (const raw of claims) {
-    let claim: AssetUsageClaim;
-    try { claim = parseClaim(raw as unknown as Record<string, unknown>); } catch { continue; }
-    if (finalText.includes(claim.outputExcerpt)) continue;
-    seen.add(`${claim.assetId}:${version(claim.assetVersion)}`);
-  }
-  return seen.size;
-}
-
 /** 主动读取快照 = 本回合 channel=agent_read 的注入回执。版本是宿主按真实
  *  资产记录写入的，模型不能自报版本；experience 条目（exp-*）与遗留画像
  *  （onto-*）不属于正式资产，不进采用链。 */
