@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 
 import { genId12, safeId } from '../../storage';
 import { createLogger } from '../../logger';
-import { listAbilityAssets, readAbilityAsset, type AbilityAssetVersionRecord } from './asset-service';
+import { abilityAssetActiveVersion, listAbilityAssets, readAbilityAsset, type AbilityAssetVersionRecord } from './asset-service';
 import { recallJsonRecordPath } from './paths';
 import { listWorkspaceAssetReferences } from './workspace-refs';
 import { isAssetScopeAllowed, scopeIncludes, type AssetScopeContext, type RecallAbilityAssetScopePolicy } from './scope-policy';
@@ -1140,7 +1140,7 @@ export async function buildRecallView(userId: string, input: ProjectionInput, op
   }
   return {
     assetIds: orderedAssets.map((asset) => asset.id),
-    assetVersions: Object.fromEntries(orderedAssets.map((asset) => [asset.id, asset.version])),
+    assetVersions: Object.fromEntries(orderedAssets.map((asset) => [asset.id, abilityAssetActiveVersion(asset)])),
     ...(assetMatches ? { assetMatches } : {}),
     sourceRefs,
     omittedRefs,
@@ -1231,7 +1231,7 @@ async function buildExplicitAssetView(
   }
   return {
     assetIds: assets.map((asset) => asset.id),
-    assetVersions: Object.fromEntries(assets.map((asset) => [asset.id, String(asset.activeVersion || asset.version || '1')])),
+    assetVersions: Object.fromEntries(assets.map((asset) => [asset.id, abilityAssetActiveVersion(asset)])),
     sourceRefs: assets.flatMap((asset) => (asset.evidenceRefs || []).slice(0, 3).map((ref) => ({ kind: ref.kind, id: ref.id }))),
     omittedRefs: [] as OmittedAssetRef[],
     assetMatches: assets.map((asset) => ({ assetId: asset.id, matchScore: 1, matchMethod: 'manual' as const })),
@@ -1430,7 +1430,7 @@ export async function createAutomaticContextProjection(
     for (const ref of semanticOmissions) {
       const asset = eligibleAssets.find(asset => asset.id === ref.assetId)!;
       await recordInjectionReceipt(userId, { taskRunId, ...(selectedAssets.length ? { projectionId: id } : {}),
-        assetId: asset.id, assetVersion: String(asset.activeVersion || asset.version),
+        assetId: asset.id, assetVersion: abilityAssetActiveVersion(asset),
         status: 'omitted', boundary: 'real', channel: 'projection', reason: 'prompt_budget' });
     }
   }
@@ -1455,7 +1455,7 @@ export async function createAutomaticContextProjection(
     purpose: 'conversation_reply',
     authorization: 'not_required',
     assetIds: selectedAssets.map((asset) => asset.id),
-    assetVersions: Object.fromEntries(selectedAssets.map((asset) => [asset.id, String(asset.activeVersion || asset.version)])),
+    assetVersions: Object.fromEntries(selectedAssets.map((asset) => [asset.id, abilityAssetActiveVersion(asset)])),
     assetMatches: [...standingPreferences.filter(asset => selectedIds.has(asset.id)).map(asset => ({ assetId: asset.id, matchScore: 1, matchMethod: 'standing_preference' as const })),
       ...(selection.assetMatches || []).filter(match => selectedIds.has(match.assetId))],
     sourceRefs: sourceRefsForAssets(selectedAssets),
@@ -1469,7 +1469,7 @@ export async function createAutomaticContextProjection(
   if (overflow.length) {
     const { recordInjectionReceipt } = await import('./injection-receipt');
     for (const asset of overflow) await recordInjectionReceipt(userId, { taskRunId, projectionId: record.id,
-      assetId: asset.id, assetVersion: String(asset.activeVersion || asset.version), status: 'omitted', boundary: 'real', channel: 'projection', reason: 'prompt_budget' });
+      assetId: asset.id, assetVersion: abilityAssetActiveVersion(asset), status: 'omitted', boundary: 'real', channel: 'projection', reason: 'prompt_budget' });
   }
   return record;
 }
@@ -1511,7 +1511,10 @@ async function validateFrozenProjectionAssets(
       if (requireCommitted) continue;
       throw projectionKnowledgeError('projection_asset_inactive');
     }
-    if (expected[assetId] !== asset.version) throw projectionKnowledgeError('projection_asset_version_changed');
+    // 版本口径与写入侧一致取在用版（abilityAssetActiveVersion）：select 切过
+    // 旧版后 head 计数不动、在用版变了，此时必须报 version_changed，否则
+    // 投影会拿着旧口径继续注入。
+    if (expected[assetId] !== abilityAssetActiveVersion(asset)) throw projectionKnowledgeError('projection_asset_version_changed');
     if (!(await isAssetEligibleForProjection(userId, asset, projection, runtimeScope))) {
       // A committed projection can be presented again from a different live
       // project/space/task. Scope policy is evaluated against that runtime
@@ -1798,7 +1801,7 @@ export async function reviseContextProjection(
       ...(nextModelIds.length ? { modelSelectedAssetIds: nextModelIds } : { modelSelectedAssetIds: undefined }),
       ...(modelSelectionEvents.length ? { modelSelectionEvents } : { modelSelectionEvents: undefined }),
       assetIds: nextAssetIds,
-      assetVersions: Object.fromEntries(finalAssets.map((asset) => [asset.id, asset.version])),
+      assetVersions: Object.fromEntries(finalAssets.map((asset) => [asset.id, abilityAssetActiveVersion(asset)])),
       ...(assetMatches.length ? { assetMatches } : { assetMatches: undefined }),
       sourceRefs: sourceRefsForAssets(finalAssets),
       omittedRefs: current.omittedRefs.filter((ref) => !finalAssetIdSet.has(ref.assetId)),

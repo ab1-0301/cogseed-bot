@@ -1,5 +1,6 @@
 import { createLogger } from '../../logger';
 import { logErrorRef, maskId } from '../../util/log-redact';
+import { abilityAssetActiveVersion } from './asset-service';
 import { formatCatalogEntry, type AssetUsageStat } from './asset-catalog';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import {
@@ -29,7 +30,7 @@ function estimatedTokens(value: string): number {
   return Math.ceil(han * 1.6 + (value.length - han) / 3);
 }
 
-function assetVersion(asset: RecallAbilityAssetRecord): string { return String(asset.activeVersion || asset.version || '1'); }
+function assetVersion(asset: RecallAbilityAssetRecord): string { return abilityAssetActiveVersion(asset); }
 
 export interface CatalogPromptResult {
   text: string;

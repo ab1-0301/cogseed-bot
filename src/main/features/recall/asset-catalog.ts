@@ -1,4 +1,5 @@
 import type { RecallAbilityAssetRecord } from './candidate-service';
+import { abilityAssetActiveVersion } from './asset-service';
 import { listRecallUsage } from './usage-service';
 
 /**
@@ -68,7 +69,7 @@ export function formatCatalogEntry(
     type,
     catalogScopeLabel(asset.scope),
     maturity,
-    `v${asset.activeVersion || asset.version || '1'}`,
+    `v${abilityAssetActiveVersion(asset)}`,
     stat && stat.count ? `用${stat.count}次` : '没用过',
   ].join('·');
   const applies = (asset.applicableWhen || [])[0];
