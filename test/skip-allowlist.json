@@ -33,12 +33,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r1-inject-version-mismatch.test.ts",
-      "title": "派发注入块标 head version 配 activeVersion 内容；目录行标 activeVersion——同一资产两个版本号",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r1-po-badjson-overwrite.test.ts",
       "title": "磁盘 JSON 损坏后，下一次成功写入把旧文档静默替换（无坏档备份）",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
@@ -147,13 +141,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r1-glossary-badjson-overwrite.test.ts",
-      "title": "待统一坏档契约：坏 JSON → 结构化错误 + .corrupt 备份 + 拒写，盘上字节不被覆盖",
-      "reason": "用例要求坏词表抛 cognition_file_corrupt、备份并拒写；当前 loadGlossary 仍按既有兼容契约降级为空表，需先统一读写恢复契约。",
-      "since": "2026-10-15",
-      "restore_when": "确定词表坏档的兼容与恢复契约，并落地读写拒绝、备份及恢复入口后，启用本回归并移除此条。"
-    },
-    {
       "file": "test/质检/probe-r3-asset-type-enum-bypass.test.ts",
       "title": "待确认投影资格：改为合法 type=personal 后，画像投影吸收该资产正文",
       "reason": "枚举校验不能阻止合法 personal 类型进入画像投影；本探针断言投影吸收的现状，而不是应保持的产品契约，投影资格治理仍未落地。",
@@ -166,20 +153,6 @@
       "reason": "候选 gate 仍按原文正则检查，没有零宽字符归一化；本探针断言混淆注入晋升成功，属缺陷现状记录。",
       "since": "2026-10-15",
       "restore_when": "确定并实施候选内容的不可见字符处理策略后，反转为混淆注入被拦截、正常文本不误伤的回归，启用并移除此条。"
-    },
-    {
-      "file": "test/质检/probe-r4-glossary-control-chars.test.ts",
-      "title": "待统一字符处理：RTL override（U+202E）与 NUL（\\x00）词条全链落盘透传",
-      "reason": "词表写入 bounded 与读入 normalizeStoredEntry 仍只做类型、长度及 trim；本探针断言 RTL/NUL 落盘透传，属未修复现状。",
-      "since": "2026-10-15",
-      "restore_when": "确定词表允许字符与存量兼容策略并实现后，改为验证非法控制字符被处理及合法词条可用，启用并移除此条。"
-    },
-    {
-      "file": "test/质检/probe-r4-glossary-control-chars.test.ts",
-      "title": "待统一字符处理：替换链把含控制字符的 correct 原样写进清理版文本",
-      "reason": "替换链消费词表 correct 原文；本探针断言清理文本携带 RTL 控制符，不能作为应保持行为启用。",
-      "since": "2026-10-15",
-      "restore_when": "词表控制字符策略贯通写入、读入与替换后，反转为输出不含禁止控制符的回归，启用并移除此条。"
     },
     {
       "file": "test/质检/probe-r9-audit-emoji-split.test.ts",

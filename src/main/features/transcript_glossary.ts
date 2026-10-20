@@ -11,8 +11,9 @@
  * 存储：`<uid>/cloud/cogseed/transcript/transcript-glossary.json`（见 paths.ts）。
  *   - 用户私有可复核资产 → cloud 域；目录**非隐藏**（隐藏目录会被 KB
  *     reconcile 的 walk 跳过 → 索引行在下次启动时被 prune）。
- *   - 写入是原子替换（tmp + rename），读损坏时降级为空表并告警，避免把
- *     整份词表搞丢。
+ *   - 写入是原子替换（tmp + rename）。读到坏档（坏 JSON / 非对象载荷）按
+ *     corrupt-guard 口径 copy 备份 + 登记 + 拒写 latch；读侧仍降级空表保兼容，
+ *     但下一次全量保存会被写侧门拒绝，不会把坏档静默覆盖成「空表+新条目」。
  *
  * 本模块只做"词表数据 + 归一化 + 风险分级 + 迁移"，不含扫描/替换
  * （见 transcript_auto_correct.ts）与产物/回滚（见 transcript_correction_runs.ts）。
@@ -27,9 +28,12 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { userTranscriptGlossaryFile } from '../paths';
 import { createLogger } from '../logger';
-import { assertNotCorrupt } from '../util/corrupt-guard';
+import { assertNotCorrupt, reportCorruptFile } from '../util/corrupt-guard';
 
 const log = createLogger('transcript_glossary');
+
+/** corrupt-guard 业务域（渲染层坏档清单/恢复通道寻址用）。 */
+export const GLOSSARY_CORRUPT_DOMAIN = 'transcript-glossary';
 
 // ── 类型 ────────────────────────────────────────────────────────────────
 
@@ -178,6 +182,31 @@ export function isSingleSurnameHonorific(text: string): boolean {
   return /^[\u4e00-\u9fff](老师|总|哥|姐|先生|女士)$/.test(text.trim());
 }
 
+// ── 不可见/控制字符清洗 ──────────────────────────────────────────────────
+// 词条文本（wrong/correct/语境词）是**单词级**内容：C0/C1 控制（含 NUL、DEL）、
+// 零宽类（ZWSP/ZWNJ/ZWJ/词连接符）、双向控制（LRM/RLM/嵌入/覆盖/隔离）、行段
+// 分隔与 BOM 在词条里没有合法语义，只会造成视觉欺骗（RTL override 反转显示）
+// 或匹配/替换错位。写入与读入两侧统一剥除（存量文件读入时同样收敛，只读兼容：
+// 不改写盘上字节，条目在下次正常保存时自然落净）。字符集与 memory 通道的
+// invisible-unicode 分类（\u200B-\u200F\u2028-\u202F\u2060\uFEFF）对齐并补齐
+// C0/C1/DEL 与双向隔离（\u2066-\u2069）。
+const INVISIBLE_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202f\u2060-\u2069\ufeff]/g;
+
+/** 剥除词条文本中的控制/不可见字符（NUL、RTL override、零宽、BOM 等）。 */
+export function stripInvisibleChars(text: string): string {
+  return text.replace(INVISIBLE_CHARS_RE, '');
+}
+
+/** 词条级字符串数组收敛：剥除不可见字符 → 丢弃空串 → 截断上限。 */
+function cleanTermList(v: unknown, max = 50): string[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((t): t is string => typeof t === 'string')
+    .map((t) => stripInvisibleChars(t).trim())
+    .filter((t) => !!t)
+    .slice(0, max);
+}
+
 // ── 风险分级 ────────────────────────────────────────────────────────────
 
 /**
@@ -316,8 +345,10 @@ export function emptyGlossary(uid: string): GlossaryFile {
   return { version: GLOSSARY_VERSION, uid, entries: [], meta: { lastReconcileAt: 0, ownerNote: '' } };
 }
 
-// 读取失败维持空表降级契约；该读取路径不登记坏档锁存状态。
-// 写入仍经过 assertNotCorrupt，其他入口已登记的损坏状态会阻止覆盖。
+/** 坏档读侧契约：
+ * 坏 JSON / 非对象载荷 → copy 备份 + 登记 + 拒写 latch（saveGlossary 的
+ * assertNotCorrupt 抛 CorruptFileError），读侧**继续返回空表**保兼容——面板、
+ * 扫描、检索改写等读路径不因坏档抛错；只有真 ENOENT 才允许空初始化落盘。 */
 export function loadGlossary(userId: string): GlossaryFile {
   const file = userTranscriptGlossaryFile(userId);
   let raw: unknown;
@@ -325,12 +356,16 @@ export function loadGlossary(userId: string): GlossaryFile {
     raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (err) {
     const code = (err as { code?: string }).code;
-    if (code !== 'ENOENT') log.warn('glossary unreadable; starting from empty', { code });
+    if (code === 'ENOENT') return emptyGlossary(userId);
+    reportCorruptFile(file, `bad JSON: ${(err as Error).message}`, { domain: GLOSSARY_CORRUPT_DOMAIN });
+    log.warn('glossary unreadable; corrupt-guard engaged (read degrades to empty)', { code });
     return emptyGlossary(userId);
   }
   const record = raw as { version?: unknown; uid?: unknown } | null;
   if (!record || typeof record !== 'object') {
-    log.warn('glossary payload is not an object; starting from empty');
+    // 形状坏同样是坏档：登记 + 拒写，不当空表整写覆盖（同 pool 口径）。
+    reportCorruptFile(file, 'glossary payload is not an object', { domain: GLOSSARY_CORRUPT_DOMAIN });
+    log.warn('glossary payload is not an object; corrupt-guard engaged (read degrades to empty)');
     return emptyGlossary(userId);
   }
   // uid 落盘校验：文件里的 uid 与本会话属主不一致说明被拷错了位置，
@@ -366,8 +401,10 @@ function isEntry(e: GlossaryEntry | null): e is GlossaryEntry {
 function normalizeStoredEntry(input: unknown): GlossaryEntry | null {
   const e = input as Partial<GlossaryEntry> | null;
   if (!e || typeof e.wrong !== 'string' || typeof e.correct !== 'string') return null;
-  const wrong = e.wrong.trim();
-  const correct = e.correct.trim();
+  // 存量只读兼容：盘上残留的控制/不可见字符在读入时剥除（不改写盘上字节；
+  // 条目在下次正常保存时自然落净），替换链消费的 correct 由此外获得净文本。
+  const wrong = stripInvisibleChars(e.wrong).trim();
+  const correct = stripInvisibleChars(e.correct).trim();
   const action: GlossaryAction = e.action === 'delete' ? 'delete' : 'replace';
   // 删除类词条（口癖）**本来就没有 correct**：早先的校验把 `correct` 为空一律当脏数据
   // 丢掉，于是口癖词条能写进文件却读不回来（写一次覆盖一次，只剩最后一条）。
@@ -386,12 +423,8 @@ function normalizeStoredEntry(input: unknown): GlossaryEntry | null {
       ? e.riskLevel
       : deriveRiskLevel({ wrong, correct, action }),
     boundary: e.boundary === 'word' || e.boundary === 'substring' ? e.boundary : defaultBoundary(wrong, action),
-    contextDeny: Array.isArray(e.contextDeny)
-      ? e.contextDeny.filter((t): t is string => typeof t === 'string' && !!t.trim()).slice(0, 50)
-      : [],
-    contextAllow: Array.isArray(e.contextAllow)
-      ? e.contextAllow.filter((t): t is string => typeof t === 'string' && !!t.trim()).slice(0, 50)
-      : [],
+    contextDeny: cleanTermList(e.contextDeny),
+    contextAllow: cleanTermList(e.contextAllow),
     // 忽略留痕：可选字段，恢复时直接删键（避免在用户文件里留一堆 0）
     ...(typeof e.ignoredCount === 'number' && e.ignoredCount > 0
       ? { ignoredCount: Math.floor(e.ignoredCount) }
@@ -743,12 +776,8 @@ export function upsertEntry(userId: string, input: UpsertEntryInput): UpsertResu
     boundary: input.boundary === 'word' || input.boundary === 'substring'
       ? input.boundary
       : defaultBoundary(wrong, action),
-    contextDeny: Array.isArray(input.contextDeny)
-      ? input.contextDeny.filter((t): t is string => typeof t === 'string' && !!t.trim()).slice(0, 50)
-      : [],
-    contextAllow: Array.isArray(input.contextAllow)
-      ? input.contextAllow.filter((t): t is string => typeof t === 'string' && !!t.trim()).slice(0, 50)
-      : [],
+    contextDeny: cleanTermList(input.contextDeny),
+    contextAllow: cleanTermList(input.contextAllow),
     scope,
     freq: existingIndex >= 0 ? file.entries[existingIndex].freq : 0,
     source,
@@ -883,7 +912,8 @@ function bounded(value: unknown, field: string, max: number): string {
     if (value === undefined || value === null) return '';
     throw new Error(`transcript glossary: ${field} must be a string`);
   }
-  const text = value.trim();
+  // 先剥不可见/控制字符（RTL override、NUL、零宽）再量长：剥完才超长的才算超长。
+  const text = stripInvisibleChars(value).trim();
   if (text.length > max) throw new Error(`transcript glossary: ${field} too long`);
   return text;
 }
