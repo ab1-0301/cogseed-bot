@@ -252,6 +252,20 @@ export function isWithinDeletionRetention(
   return now.getTime() - deletedAt < ABILITY_ASSET_DELETION_RETENTION_DAYS * 86_400_000;
 }
 
+/** deletedAt 是否指向未来（时钟回拨/坏档迁移）：不可能的删除时刻
+ *  不能作为「还能恢复」的依据——恢复侧按不在保留期内拒绝，等待真实时间
+ *  追上或走人工处置。刻意不改 isWithinDeletionRetention 本身：清扫服务
+ *  （asset-retention-service）以它为 false 判「已到期」，把未来时间戳折进
+ *  去会让时间不明的记录被自动彻底清除——「时间不明 ≠ 已到期」。 */
+function hasFutureDeletedAt(
+  asset: Pick<RecallAbilityAssetRecord, 'deletedAt'>,
+  now: Date = new Date(),
+): boolean {
+  if (typeof asset.deletedAt !== 'string' || !asset.deletedAt) return false;
+  const deletedAt = Date.parse(asset.deletedAt);
+  return Number.isFinite(deletedAt) && deletedAt > now.getTime();
+}
+
 function asAsset(value: RecallJsonRecord): RecallAbilityAssetRecord {
   if (
     typeof value.candidateId !== 'string' || typeof value.title !== 'string' ||
@@ -1741,7 +1755,7 @@ export function restoreAbilityAsset(userId: string, assetId: string, input: Abil
     if (current.status !== 'archived' && current.status !== 'deleted') {
       throw new Error('ability asset is not restorable');
     }
-    if (current.status === 'deleted' && !isWithinDeletionRetention(current)) {
+    if (current.status === 'deleted' && (hasFutureDeletedAt(current) || !isWithinDeletionRetention(current))) {
       throw new Error('ability asset retention window has expired');
     }
   }, 'restored');
@@ -2241,7 +2255,10 @@ export function describeDeletedAbilityAsset(
   now: Date = new Date(),
 ): DeletedAbilityAssetView {
   const parsed = typeof asset.deletedAt === 'string' ? Date.parse(asset.deletedAt) : Number.NaN;
-  const retentionUnknown = Number.isNaN(parsed);
+  // 未来 deletedAt 与缺失/损坏同属「时间不明」：不能恢复、也不会自动到期
+  // （restorable 与 retentionDaysLeft 都不替这条记录编一个事实）。
+  const futureDeletedAt = hasFutureDeletedAt(asset, now);
+  const retentionUnknown = Number.isNaN(parsed) || futureDeletedAt;
   const expiresAt = retentionUnknown
     ? null
     : parsed + ABILITY_ASSET_DELETION_RETENTION_DAYS * 86_400_000;
@@ -2251,7 +2268,7 @@ export function describeDeletedAbilityAsset(
     type: asset.type,
     scope: asset.scope,
     ...(asset.deletedAt ? { deletedAt: asset.deletedAt } : {}),
-    restorable: asset.status === 'deleted' && isWithinDeletionRetention(asset, now),
+    restorable: asset.status === 'deleted' && !futureDeletedAt && isWithinDeletionRetention(asset, now),
     retentionDaysLeft: expiresAt === null
       ? null
       : Math.max(0, Math.ceil((expiresAt - now.getTime()) / 86_400_000)),

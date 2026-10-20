@@ -88,12 +88,6 @@
     },
     {
       "file": "test/质检/regression-r1-asset-lifecycle.test.ts",
-      "title": "deletedAt 在未来（时钟拨快 10 天）：保留期判定恒真——restore 成功",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/regression-r1-asset-lifecycle.test.ts",
       "title": "archived 非终态：内容仍可改（与 deleted 口径刻意区分）——行为记录",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
       "since": "2026-09-30"
@@ -140,20 +134,6 @@
       "reason": "枚举校验不能阻止合法 personal 类型进入画像投影；本探针断言投影吸收的现状，而不是应保持的产品契约，投影资格治理仍未落地。",
       "since": "2026-10-15",
       "restore_when": "明确类型变更与画像投影的授权条件并实施后，将台账吸收断言改为所选授权契约、启用并移除此条。"
-    },
-    {
-      "file": "test/质检/probe-r9-audit-emoji-split.test.ts",
-      "title": "60 码元前缀截断点位于代理对中间时，前后摘要含孤立代理",
-      "reason": "summarizeAuditValue 当前仍以 UTF-16 slice 截正文前缀；本探针断言孤立代理落盘，是旧缺陷实证而非正确契约。",
-      "since": "2026-10-15",
-      "restore_when": "统一审计摘要的 Unicode 安全截断实现后，反转为更新前后摘要无孤立代理、正文不变的回归，启用并移除此条。"
-    },
-    {
-      "file": "test/质检/probe-r9-audit-emoji-split.test.ts",
-      "title": "240 码元整行与 60 码元前缀截断的代理对完整性",
-      "reason": "60 码元前缀与 240 码元整行仍以 slice 截断；本探针断言两处拆开代理对，与同文件主用例属于同一未修复机制。",
-      "since": "2026-10-15",
-      "restore_when": "审计前缀、字段值和整行截断均使用 Unicode 安全策略后，反转边界断言，启用并移除此条。"
     },
     {
       "file": "test/质检/probe-sm5-approval-audit-labels.test.ts",

@@ -75,16 +75,26 @@ describe('资产状态机边界', () => {
     expect(restored.deletedAt).toBeUndefined(); // 恢复清掉 deletedAt
   });
 
-  // 未来 deletedAt 的恢复行为须与保留期清扫的时间方向语义一起核对。
-  it.skip('deletedAt 在未来（时钟拨快 10 天）：保留期判定恒真——restore 成功', async () => {
+  // 未来 deletedAt 与保留期清扫的时间方向语义已对齐：恢复侧拒绝（不可能的
+  // 删除时刻不能证明「还能恢复」），清扫侧不因它判「已到期」（时间不明 ≠ 已到期）。
+  it('deletedAt 在未来（时钟拨快 10 天）：保留期判定不再恒真——restore 拒绝，资产保留待处置', async () => {
     const assets = await loadAssets();
     await mkAsset('aa-future');
     await assets.deleteAbilityAsset(UID, 'aa-future', ACT);
     const raw = JSON.parse(fs.readFileSync(assetFile('aa-future'), 'utf8'));
     raw.deletedAt = new Date(Date.now() + 10 * 86_400_000).toISOString();
     fs.writeFileSync(assetFile('aa-future'), JSON.stringify(raw));
-    const restored = await assets.restoreAbilityAsset(UID, 'aa-future', ACT);
-    expect(restored.status).toBe('active'); // 未来时间戳未被视为异常
+    await expect(assets.restoreAbilityAsset(UID, 'aa-future', ACT))
+      .rejects.toThrow(/retention window has expired/);
+    // 视图口径同源：时间不明（既不可恢复、也无剩余天数），不是「还能恢复 40 天」。
+    const stillDeleted = await assets.readAbilityAsset(UID, 'aa-future');
+    const view = assets.describeDeletedAbilityAsset(stillDeleted);
+    expect(view.restorable).toBe(false);
+    expect(view.retentionUnknown).toBe(true);
+    expect(view.retentionDaysLeft).toBeNull();
+    // 清扫不把未来时间戳当已到期：isWithinDeletionRetention 维持原语义，
+    // 该记录不会被自动彻底清除（时间不明等人工处置）。
+    expect(assets.isWithinDeletionRetention(stillDeleted)).toBe(true);
   });
 
   it('deletedAt = epoch 0：早已过期，restore 拒绝、仅剩 purge 一条路', async () => {
