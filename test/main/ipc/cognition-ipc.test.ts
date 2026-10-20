@@ -10,6 +10,7 @@ type InvokeFn = (event: unknown, req: { channel: string; payload?: unknown }) =>
 let invokeHandler: InvokeFn | null = null;
 const TEST_UID = 'uCognitionIpc';
 const dialogMock = vi.hoisted(() => vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })));
+const saveDialogMock = vi.hoisted(() => vi.fn(async () => ({ canceled: true, filePath: undefined as string | undefined })));
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -20,7 +21,7 @@ vi.mock('electron', () => ({
   },
   shell: { openExternal: vi.fn(async () => undefined), showItemInFolder: vi.fn() },
   BrowserWindow: { getFocusedWindow: vi.fn(() => null), getAllWindows: vi.fn(() => []) },
-  dialog: { showOpenDialog: dialogMock },
+  dialog: { showOpenDialog: dialogMock, showSaveDialog: saveDialogMock },
   app: { getPath: vi.fn(() => os.tmpdir()), isPackaged: false },
 }));
 
@@ -70,6 +71,7 @@ beforeEach(async () => {
   // Keep the isolated workspace assigned by test/setup-env.ts.
   invokeHandler = null;
   dialogMock.mockReset().mockResolvedValue({ canceled: true, filePaths: [] });
+  saveDialogMock.mockReset().mockResolvedValue({ canceled: true, filePath: undefined });
   vi.resetModules();
   vi.clearAllMocks();
   vi.doMock('../../../src/main/ipc/local_agents', () => ({ invokeHandlers: {} }));
@@ -164,6 +166,15 @@ describe('ipc cognition channels', () => {
     expect(ontologyErrorDetails('cognition.ontology.history.archive', { details: {
       current: -1, limit: 1.5, remedy: 'delete_everything', path: '/x',
     } })).toBeUndefined();
+  });
+
+  it('导出对话框标题走当前界面语言的本地化表', async () => {
+    const i18n = await import('../../../src/main/i18n');
+    const expected = i18n.getRendererTables()[i18n.getCurrentUiLang()]['ontologyWorkspace.exportDialogTitle'];
+    expect(typeof expected).toBe('string');
+    expect(await call('cognition.ontology.export', {})).toMatchObject({ ok: true, canceled: true });
+    expect(saveDialogMock).toHaveBeenCalledTimes(1);
+    expect(saveDialogMock.mock.calls[0][0]).toMatchObject({ title: expected });
   });
 
   it('旧版 CognitionAsset 写通道已全部下线', async () => {
