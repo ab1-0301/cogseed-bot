@@ -595,12 +595,18 @@ export async function promoteEntryToField(uid: string, groupId: string, entryTex
     if (group.kind === 'template') return ctx.fail('template_section_required');
     const idx = group.entries.findIndex((e) => e.text === target);
     if (idx === -1) return ctx.fail('entry not found');
-    group.entries.splice(idx, 1);
     let field = group.fields.find((f) => !f.section && f.name === name);
     if (!field) {
       field = { id: `f${Math.random().toString(16).slice(2, 10)}`, name, origin: 'user', createdAt: nowIso() };
       group.fields.push(field);
     }
+    // 升格与 poAddValue/setFieldValue 同一道同文本去重门（与 po/api.ts
+    // 的 poPromoteEntry 同口径）：同字段同文本已存在值时拒绝升格，流水保留
+    // 不动，不再绕门落出第二条同文值。
+    if (group.values.some((v) => v.fieldId === field.id && v.text === target)) {
+      return ctx.fail('duplicate value');
+    }
+    group.entries.splice(idx, 1);
     group.values.push({
       id: `v${Math.random().toString(16).slice(2, 10)}`,
       fieldId: field.id,
