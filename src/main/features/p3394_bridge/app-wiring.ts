@@ -18,16 +18,17 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import { createLogger } from '../../logger';
+import { t } from '../../i18n';
 import { getActiveUserId } from '../users';
 import { p3394StateFile, variantRoot } from './runtime-paths';
 import { P3394BridgeKernel } from './bridge';
 import { P3394BridgeExecutor, isP3394LoopbackEndpoint } from './executor';
 import { buildP3394BridgeManifest } from './manifest';
 import { P3394CogseedRuntimeAdapter } from './cogseed-runtime-adapter';
-import { P3394ConversationRuntimeAdapter } from './conversation-runtime';
+import { P3394ConversationRuntimeAdapter, p3394PeerActorId, stableCid } from './conversation-runtime';
 import { P3394HttpChannel } from './http-channel';
 import { missingP3394ChannelCapabilities } from './channel-adapter';
-import { P3394OutboundHub } from './outbound-hub';
+import { P3394OutboundHub, type P3394BackgroundResultInput } from './outbound-hub';
 import { P3394PeerRegistry, type P3394Locality, type P3394NodeKind } from './registry';
 import type { P3394Envelope } from './envelope';
 import { projectP3394NodeToTeam, projectedTeamAgentId, removeProjection, suppressNodeProjection } from './team-projection';
@@ -164,6 +165,18 @@ function resolveToken(): string {
   return fresh;
 }
 
+/** Deterministic projected-message key for one background job: the same job
+ *  hit twice must reuse its bubble, while two jobs that sanitize to the same
+ *  readable prefix still get distinct turn ids. */
+function backgroundResultTurnId(jobId: string): string {
+  const readable = String(jobId || 'job').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 60);
+  let hash = 0;
+  for (let index = 0; index < jobId.length; index += 1) {
+    hash = ((hash << 5) - hash + jobId.charCodeAt(index)) | 0;
+  }
+  return 'bgjob_' + readable + '_' + Math.abs(hash).toString(36);
+}
+
 async function buildBridge(port: number, token: string, conversation: boolean): Promise<P3394AppBridgeHandle | null> {
   const resultFile = path.join(variantRoot(), 'p3394-bridge-result.jsonl');
 
@@ -233,7 +246,49 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   });
   channel.setLocalManifest(manifestOf('cogseed'));
 
-  outboundHub = new P3394OutboundHub({ listPeers: () => bridge.registry.list() });
+  // 决策 2 两段式（第二段）：后台结果走独立通道落回发起会话——按 job_id
+  // 幂等（`appendProjectedAgentMessage` 的 turn_id 即 job_id），不触发额外模型
+  // 回合；会话已被删除时返回 null → 上层按「丢弃不重试」处理。
+  const deliverBackgroundResultToConversation = async (input: P3394BackgroundResultInput): Promise<'delivered' | 'discarded'> => {
+    const uid = userId;
+    if (!uid) return 'discarded';
+    const cid = input.job.conversation_id || stableCid(input.job.session_id);
+    const actorId = projectedTeamAgentId(input.job.peer) || p3394PeerActorId(input.job.peer);
+    const headingKey = input.result.outcome === 'completed'
+      ? 'p3394.background.completed'
+      : input.result.outcome === 'timeout'
+        ? 'p3394.background.timeout'
+        : 'p3394.background.failed';
+    const heading = t(headingKey, { job_id: input.result.job_id });
+    const detail = input.result.summary
+      || input.result.error?.message
+      || (input.result.outcome === 'timeout' ? t('p3394.background.retry_hint') : '');
+    const text = [heading, detail, ...(input.result.artifacts ?? [])].filter(Boolean).join('\n');
+    const appended = await groupChatBus.appendProjectedAgentMessage({
+      uid,
+      cid,
+      agentId: actorId,
+      // Deterministic idempotency key: a duplicate phase 2 must reuse the same
+      // projected message instead of creating a second bubble.
+      turnId: backgroundResultTurnId(input.result.job_id),
+      text,
+      ...(input.result.outcome !== 'completed' ? { failureKind: 'runtime' as const } : {}),
+    });
+    return appended ? 'delivered' : 'discarded';
+  };
+  outboundHub = new P3394OutboundHub({
+    listPeers: () => bridge.registry.list(),
+    userId: () => userId,
+    deliverBackgroundResult: deliverBackgroundResultToConversation,
+    // A turn may bind its P3394 session to the user-visible conversation
+    // (`bindSessionCid`); persist that binding with the job so phase 2 reaches
+    // the same conversation after a restart.
+    conversationIdFor: (sessionId) => (
+      adapter instanceof P3394ConversationRuntimeAdapter
+        ? adapter.conversationIdForSession(sessionId)
+        : stableCid(sessionId)
+    ),
+  });
 
   // 事件游标（R-06/S-05）：记录最后确认写入 resultFile 的事件序列，
   // 断线恢复按游标续读，不重放已确认事件。
