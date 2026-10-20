@@ -34,7 +34,9 @@ const log = createLogger('recall.assets');
 
 /** Shared active-version comparison; the committing check must run under the asset record lock. */
 export function matchesAbilityAssetActiveVersion(asset: Pick<RecallAbilityAssetRecord, 'activeVersion' | 'version'>, expected: string | undefined): boolean {
-  return typeof expected === 'string' && expected.length > 0 && String(asset.activeVersion || asset.version) === expected;
+  // 在用版口径唯一：比较一律走 abilityAssetActiveVersion，不再各写
+  // 一份 `activeVersion || version` 表达式——分叉的口径迟早判错方向。
+  return typeof expected === 'string' && expected.length > 0 && abilityAssetActiveVersion(asset) === expected;
 }
 
 /** ai 表示模型工具发起的写操作；system 表示自动抽取、沉淀或迁移，使用自动评审交接。 */
@@ -954,7 +956,7 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
       );
     }
     if (input.expectedActiveVersion !== undefined && !matchesAbilityAssetActiveVersion(current, input.expectedActiveVersion)) {
-      throw new Error(`ability asset active version conflict: expected v${input.expectedActiveVersion}, current v${current.activeVersion || current.version}`);
+      throw new Error(`ability asset active version conflict: expected v${input.expectedActiveVersion}, current v${abilityAssetActiveVersion(current)}`);
     }
     if (input.expectedStatus !== undefined && current.status !== input.expectedStatus) {
       throw new Error(`ability asset status conflict: expected ${input.expectedStatus}, current ${current.status}`);
@@ -1026,7 +1028,7 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
       else assertCompliantAbilityAssetTitle(next.title, next.statement);
     }
     const standingBaseline = readStandingPreferenceAuthorityBaseline(userId, current.id);
-    if (standingBaseline && (current.version !== standingBaseline.version || String(current.activeVersion || current.version) !== standingBaseline.activeVersion)) {
+    if (standingBaseline && (current.version !== standingBaseline.version || activeVersionOf(current) !== standingBaseline.activeVersion)) {
       throw new Error('standing preference authority baseline changed');
     }
     resetChangedGuidanceOutcomes(current, next);
@@ -1302,6 +1304,9 @@ export async function migrateLegacyUserFacingTitles(userId: string): Promise<num
         if (nextTitle) current.title = nextTitle;
         if (nextStatement) current.statement = nextStatement;
         current.version = nextVersion(current.version);
+        // 迁移改写的是在用内容：activeVersion 同步指向新快照，
+        // 否则 select 过旧版的资产按在用版注入的仍是迁移前旧文。
+        current.activeVersion = current.version;
         current.updatedAt = new Date().toISOString();
         return current;
       });
@@ -1345,6 +1350,9 @@ export async function migrateLegacyFreeTextScopes(userId: string): Promise<numbe
         assertMutableAbilityAsset(current);
         current.scope = normalized;
         current.version = nextVersion(current.version);
+        // 同上：scope 是会进版本快照与注入的内容维度，在用版
+        // 指针必须跟随迁移后的新快照，不能留在 select 过的旧版上。
+        current.activeVersion = current.version;
         current.updatedAt = new Date().toISOString();
         return current;
       });
@@ -1419,7 +1427,7 @@ export async function recommendAbilityAssetAction(userId: string, assetId: strin
   const updated = await updateRecallJsonRecord(userId, 'ability-assets', assetId, (raw) => {
     if (!raw) throw new Error('recall ability asset not found');
     const current = asAsset(raw);
-    if (input.expectedVersion !== undefined && (current.version !== input.expectedVersion || String(current.activeVersion || current.version) !== input.expectedVersion)) return current;
+    if (input.expectedVersion !== undefined && (current.version !== input.expectedVersion || activeVersionOf(current) !== input.expectedVersion)) return current;
     // 推荐卡仅适用于可变更资产，与内容写路径共用终态守卫。
     assertMutableAbilityAsset(current);
     if (current.recommendedAction === input.action && current.recommendationReason === reason) return current;
@@ -1884,7 +1892,7 @@ export async function selectAbilityAssetVersion(
     if (!raw) throw new Error('recall ability asset not found');
     const current = asAsset(raw);
     assertMutableAbilityAsset(current);
-    if ((current.activeVersion || current.version) === toVersion) throw new Error('ability asset already selected');
+    if (abilityAssetActiveVersion(current) === toVersion) throw new Error('ability asset already selected');
     // 在资产锁内重新确认目标版本存在，不能让 activeVersion 指向已删除快照。
     if (!(await listAbilityAssetVersions(userId, assetId)).some((record) => record.version === toVersion)) {
       throw new Error('recall ability asset version not found');
@@ -1941,7 +1949,7 @@ export async function deleteAbilityAssetVersion(
     assertMutableAbilityAsset(current);
     const target = (await listAbilityAssetVersions(userId, assetId)).find((record) => record.version === version);
     if (!target) throw new Error('recall ability asset version not found');
-    if (String(current.activeVersion || current.version) === version) {
+    if (abilityAssetActiveVersion(current) === version) {
       throw new Error('cannot delete the active version; select another version first');
     }
     // 为全部引用该版本的 confirmed 投影冻结副本，不使用有条数上限的列表接口。
@@ -2016,7 +2024,7 @@ async function mergeAbilityAssetsInTransition(
   assertSameMergeBoundary(source, target);
   const sourceVersions = (await listAbilityAssetVersions(userId, sourceAssetId))
     .sort((left, right) => String(left.at).localeCompare(String(right.at)));
-  const sourceActiveVersion = String(source.activeVersion || source.version || '1');
+  const sourceActiveVersion = activeVersionOf(source);
   const sourceActiveIndex = sourceVersions.findIndex((v) => v.version === sourceActiveVersion);
   // source 版本快照按时间续接到 target 并重新编号，保留原时间。
   // 与前一快照 statement/title 相同的格式迁移版本不再占新号。
@@ -2105,13 +2113,14 @@ async function mergeAbilityAssetsInTransition(
       // source 较旧：在用内容不动，但版本计数器必须推进到 cursor——否则后续
       // 更新的 nextVersion 会与并入的快照撞号（JSONL 追加不去重，撞号后
       // rollback/select 按号查到错误内容）。activeVersion 显式钉在原在用版
-      // （缺省跟随会指向并入的 source 快照，与在用内容分叉）。关系上面已并入。
+      // （缺省跟随会指向并入的 source 快照，与在用内容分叉）——锁内 current
+      // 的在用版，统一走 activeVersionOf 口径。关系上面已并入。
       return {
         ...current,
         relations: mergedRelations,
         ...(mergedDerivedFrom.length ? { derivedFrom: mergedDerivedFrom } : {}),
         version: activeCursor,
-        activeVersion: String(current.activeVersion || target.version),
+        activeVersion: activeVersionOf(current),
         updatedAt: new Date().toISOString(),
       };
     }
@@ -2317,7 +2326,7 @@ export async function setAbilityAssetMaturity(userId: string, assetId: string, m
     if (!raw) throw new Error('recall ability asset not found');
     const current = asAsset(raw);
     // The proof remains valid history, but only its exact head can mature.
-    if (expectedVersion !== undefined && (current.version !== expectedVersion || String(current.activeVersion || current.version) !== expectedVersion)) return current;
+    if (expectedVersion !== undefined && (current.version !== expectedVersion || activeVersionOf(current) !== expectedVersion)) return current;
     // 资产删除后仍可能收到迟到回执，终态及保留期内不再推进成熟度。
     assertMutableAbilityAsset(current);
     if (rank[maturity] < rank[current.maturity]) {
@@ -2353,7 +2362,7 @@ export async function recordAbilityAssetValidation(
   const updated = await updateRecallJsonRecord(userId, 'ability-assets', assetId, (raw) => {
     if (!raw) throw new Error('recall ability asset not found');
     const current = asAsset(raw);
-    if (expectedVersion !== undefined && (current.version !== expectedVersion || String(current.activeVersion || current.version) !== expectedVersion)) return current;
+    if (expectedVersion !== undefined && (current.version !== expectedVersion || activeVersionOf(current) !== expectedVersion)) return current;
     if (current.status === 'purged' || current.status === 'deleted' || current.status === 'revoked') return current;
     const appliedValidationIds = current.appliedValidationIds || [];
     if (validationId && appliedValidationIds.includes(validationId)) return current;
