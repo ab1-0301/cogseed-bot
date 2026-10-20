@@ -90,6 +90,9 @@ class StockJobError extends Error {
 /** One bounded contract restatement for repairable model output. Never quotes
  *  user text or the previous model output. */
 const STOCK_EXTRACTION_REPAIR = '上一次输出不符合 stock organization 的封闭 JSON 契约。规则：只输出一个 JSON 对象，outcome 只能是 proposal、organization、no_change 或 insufficient；proposal 必须带完整的 content（title、statement，可带 value/applicableWhen/forbiddenWhen）或合法的 ontologyChanges（actions 只允许 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）。请对同一输入重新输出完整 JSON。';
+/** Ontology-only units have no cognition asset; a content block is an invalid
+ *  extra target, not a second proposal. */
+const STOCK_ONTOLOGY_EXTRACTION_REPAIR = '上一次输出不符合独立本体记录的契约。本次输入是独立本体记录，没有认知资产。规则：outcome 为 proposal 时不得输出 content；只输出 reason 和合法的 ontologyChanges（actions 只能 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）。请对同一输入重新输出完整 JSON。';
 const STOCK_GROUNDING_REPAIR = '上一次输出不符合 grounding 的封闭评估契约。规则：只输出一个 JSON 对象，必须包含 supported、noUnsupportedClaims、scopePreserved、finalDecisionPreserved、priorContentPreserved 五个布尔值和 evidence 数组；evidence 每项只包含 label 与逐字 quote。请对同一输入重新输出完整 JSON。';
 
 function classifyStockFailure(error: unknown): { code: string; reasonCode?: string; message: string; modelFailure: boolean } {
@@ -362,6 +365,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         progress.insufficient++; progress.checked++; progress.remaining--; continue; }
       progress.unitKey = job.unit.key;
       const extractionPrompt = `${prompts.load('recall_candidate_contract')}\n${ontologyFormationGrammar}\n${prompts.load('recall_stock_organization')}`;
+      const extractionRepairInstruction = job.unit.asset ? STOCK_EXTRACTION_REPAIR : STOCK_ONTOLOGY_EXTRACTION_REPAIR;
       const extractDraft = async (repairInstruction?: string): Promise<StockDraft> => {
         const response = await call('extraction', extractionPrompt + (repairInstruction ? `\n\n${repairInstruction}` : ''), source);
         try { return draftSchema.parse(parseCaptureAssessmentJson(response)); }
@@ -393,7 +397,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         try { draft = await extractDraft(); }
         catch (error) {
           if (!(error instanceof StockJobError && error.repairable)) throw error;
-          draft = await extractDraft(STOCK_EXTRACTION_REPAIR);
+          draft = await extractDraft(extractionRepairInstruction);
         }
         if (draft.outcome === 'no_change' || draft.outcome === 'insufficient') {
           await persist({ state: draft.outcome, reason: draft.reason, checkedAt: new Date().toISOString() });
@@ -434,7 +438,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
           if (failure.code !== 'stock_action_invalid') throw error;
           // One bounded repair: the invalid draft is discarded and the same
           // frozen source is re-extracted with a fixed contract restatement.
-          const repaired = await extractDraft(STOCK_EXTRACTION_REPAIR);
+          const repaired = await extractDraft(extractionRepairInstruction);
           if (repaired.outcome === 'no_change' || repaired.outcome === 'insufficient') {
             await persist({ state: repaired.outcome, reason: repaired.reason, checkedAt: new Date().toISOString(), draft: undefined });
             progress[repaired.outcome === 'no_change' ? 'noChange' : 'insufficient']++;

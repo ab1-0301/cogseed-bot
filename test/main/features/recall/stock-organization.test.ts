@@ -221,6 +221,31 @@ async function ontologyFixture() {
   return ontology;
 }
 describe('stock ontology and joint persistence', () => {
+  it('repairs an ontology-only draft that wrongly includes cognition content', async () => {
+    await ontologyFixture();
+    const ontologyProposal = { outcome: 'proposal', reason: '按条件与例外分段，保留规则强度。',
+      ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
+        actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: newBody } }] } };
+    let extractions = 0;
+    let repairSeen = false;
+    model.mockImplementation(async (_user: string, input: any) => {
+      if (input.budget.stage === 'extraction') {
+        extractions += 1;
+        if (extractions === 1) return { result: { text: JSON.stringify({
+          ...ontologyProposal, content: { title: '不应出现的认知正文', statement: oldBody } }), meta: {} } };
+        repairSeen = input.systemPrompt.includes('独立本体记录');
+        return { result: { text: JSON.stringify(ontologyProposal), meta: {} } };
+      }
+      return groundingResponse(input);
+    });
+    expect(await run()).toMatchObject({ proposed: 1, failed: 0 });
+    expect(extractions).toBe(2);
+    expect(repairSeen).toBe(true);
+    const row = await candidate();
+    expect(row.proposalTarget).toBe('ontology');
+    expect(await (await import('../../../../src/main/features/recall/asset-service')).listAbilityAssets(user)).toHaveLength(0);
+  });
+
   it('uses an independent ontology suggestion and saves no second cognition', async () => {
     const ontology = await ontologyFixture();
     responses({ outcome: 'proposal', reason: '按条件与例外分段，保留规则强度。', ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
