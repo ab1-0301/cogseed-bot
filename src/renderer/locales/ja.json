@@ -1,4 +1,6 @@
 {
+  "cognition.content_purged": "内容は消去済み",
+  "cognition.content_purged_note": "関連資産の内容は消去されました。処理状態は残りますが、編集、確認、内容の復元はできません。",
   "cognition.activity_source_ambiguous": "同じ原文が複数箇所にあり、引用位置が確定していません。",
   "cognition.activity_source_unmatched": "出典の手がかりは保持されていますが、該当するメッセージや添付ファイルに原文が見つかりません。",
   "cognition.activity_previous_content": "変更前の内容",

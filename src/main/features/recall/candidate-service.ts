@@ -1,4 +1,5 @@
 import { t } from '../../i18n';
+import { purgedOrganizationRecord } from './organization-content-lifecycle';
 import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOrganizationReceipt } from './content-organization';
 import { normalizeStockOrganizationProvenance, verifyStockOrganizationCandidate, type StockOrganizationProvenance } from './stock-organization-provenance';
 import { formationComparisonSchema, type FormationComparison } from './formation-comparison';
@@ -128,6 +129,9 @@ interface CandidateRecordMigrationJournal extends RecallJsonRecord {
 
 
 export interface RecallCandidateRecord extends RecallJsonRecord {
+  /** The content was removed with an owning asset; identity and outcome remain. */
+  contentPurgedAt?: string;
+  contentAssetIds?: string[];
   contentOrganization?: ContentOrganizationPlan;
   organizationReceipt?: ContentOrganizationReceipt;
   id: string;
@@ -827,8 +831,8 @@ function normalizeOntologyHandoff(value: unknown): RecallCandidateOntologyHandof
     ontologyRevision: Number(raw.ontologyRevision), committedAt: requireIsoTimestamp(raw.committedAt, 'ontology handoff committed at') };
 }
 
-export function isAutoCaptureEligible(candidate: Pick<RecallCandidateRecord, 'status'>): boolean {
-  return candidate.status === 'pending_review' || candidate.status === 'failed';
+export function isAutoCaptureEligible(candidate: Pick<RecallCandidateRecord, 'status' | 'contentPurgedAt'>): boolean {
+  return !candidate.contentPurgedAt && (candidate.status === 'pending_review' || candidate.status === 'failed');
 }
 
 function requireIsoTimestamp(value: unknown, field: string, fallback?: string): string {
@@ -941,6 +945,21 @@ function normalizeLearningSignal(value: unknown): KstarLearningSignal | undefine
 }
 
 function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
+  if (value.contentPurgedAt !== undefined) {
+    const at = requireIsoTimestamp(value.contentPurgedAt, 'candidate content purge');
+    return {
+      ...purgedOrganizationRecord('candidates', value, at),
+      status: normalizeCandidateStatus(value.status),
+      suggestedType: requireAssetType(value.suggestedType),
+      suggestedAction: requireCandidateAction(value.suggestedAction),
+      risk: requireCandidateRisk(value.risk),
+      contentFormatVersion: 1, taxonomyVersion: 2,
+      createdAt: requireIsoTimestamp(value.createdAt, 'candidate created at'),
+      updatedAt: requireIsoTimestamp(value.updatedAt, 'candidate updated at'),
+      expiresAt: requireIsoTimestamp(value.expiresAt, 'candidate expiry', new Date(Date.parse(String(value.createdAt)) + DEFAULT_CANDIDATE_TTL_MS).toISOString()),
+      summary: t('cognition.content_purged'), judgment: '',
+    } as RecallCandidateRecord;
+  }
   if (value.proposalTarget !== undefined && !['cognition', 'ontology', 'joint'].includes(String(value.proposalTarget)))
     throw new Error('malformed formation proposal target');
   if (value.formationProposalId !== undefined && (!safeId(value.formationProposalId) || String(value.formationProposalId).length > 160))

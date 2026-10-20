@@ -57,6 +57,7 @@
   // 系统活动只承接完整形成的夜间认知建议；能力可操作不等于形成完成。
   // provenance 由主进程核验并持久化，旧记录不能靠正文或待办能力猜测补齐。
   function attentionReady(candidate) {
+    if (candidate.contentPurgedAt) return false;
     const caps = candidate.capabilities || {};
     const saveUncertain = candidateSaveUncertain(candidate);
     if ((!['pending_review', 'deferred'].includes(candidate.status) && !saveUncertain) || !caps.countsAsPending
@@ -386,6 +387,7 @@
    *  judgment 截断 60 字优先，卡片名成了"内容前缀"看不懂；无 summary 的
    *  存量候选用类别 + 判断前 12 字克制兜底，两者皆空给未命名。 */
   const candidateTitle = (candidate) => {
+    if (candidate.contentPurgedAt) return T('cognition.content_purged', '内容已清除');
     const summary = String(candidate.summary || '').trim();
     if (summary) return summary.length > 24 ? `${summary.slice(0, 24)}…` : summary;
     const judgment = String(candidate.judgment || '').trim();
@@ -636,7 +638,7 @@
     return T('cognition.activity_impact_create', '正式保存后新建认知资产，仅按该任务范围、对象授权与状态使用；保存不代表已被任务采用。');
   }
   function activityFold(label, html) {
-    return html ? `<details class="details ca-activity-disclosure"><summary>${esc(label)}</summary><div class="ca-activity-content-stack">${html}</div></details>` : '';
+    return html ? `<details class="details" data-activity-disclosure><summary>${esc(label)}</summary><div class="ca-activity-content-stack">${html}</div></details>` : '';
   }
   function activitySources(candidate, options = {}) {
     const refs = options.refs || (evidenceRefs(candidate).length ? evidenceRefs(candidate)
@@ -1199,6 +1201,7 @@
   }
 
   function candidateFormCard(candidate, options = {}) {
+    if (candidate.contentPurgedAt) return `<section class="ca-candidate-detail"><p role="status">${esc(T('cognition.content_purged_note', '关联资产的内容已清除。此记录保留处理状态，不能编辑、确认或恢复内容。'))}</p></section>`;
     const broken = evidenceMostlyUnavailable(candidate);
     const status = candidateStatusPresentation(candidate);
     const isTerminal = Boolean((candidate.capabilities || {}).isTerminal)

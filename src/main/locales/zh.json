@@ -1,4 +1,5 @@
 {
+  "cognition.content_purged": "内容已清除",
   "cognition.create.confirm_title": "确认创建这些认知内容",
   "cognition.create.preview_intro": "将新建以下内容。请核对完整正文、使用边界与本体关联。",
   "cognition.create.description": "本体变更说明",

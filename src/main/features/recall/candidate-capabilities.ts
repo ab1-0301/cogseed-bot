@@ -22,6 +22,7 @@ import { hasReviewableCandidateEvidence } from './candidate-evidence';
 
 /** 用户可见的产品态。后端枚举不直接进 UI。 */
 export type RecallCandidateDisplayState =
+  | 'content_purged'
   | 'needs_review'
   | 'weak_evidence'
   | 'deferred'
@@ -49,6 +50,7 @@ export type RecallCandidateEligibility = 'eligible' | 'soft_warning' | 'ineligib
 
 /** disabledReason / 批量拦截原因的稳定码。UI 负责翻译，不得直接展示。 */
 export type RecallCandidateBlockedReason =
+  | 'candidate_content_purged'
   | 'candidate_confirmed'
   | 'candidate_integrated'
   | 'candidate_rejected'
@@ -69,6 +71,7 @@ export type RecallCandidateBlockedReason =
  * （外部构造、老 DTO）仍然可用，缺内容时不收紧，见 `assessEligibility`。
  */
 export interface RecallCandidateCapabilityInput {
+  contentPurgedAt?: string;
   proposalTarget?: string;
   autoReview?: { eligible?: boolean };
   processingDecisionActor?: 'user' | 'system';
@@ -271,6 +274,10 @@ function assessEligibility(candidate: RecallCandidateCapabilityInput): {
 export function getRecallCandidateCapabilities(
   candidate: RecallCandidateCapabilityInput,
 ): RecallCandidateCapabilities {
+  if (candidate.contentPurgedAt) return {
+    ...terminal('content_purged', 'candidate_content_purged'), canBatchSelect: false,
+    eligibility: 'ineligible', ineligibleReasons: [], eligibilityAdvisories: [],
+  };
   let base = BY_STATUS[candidate.status];
   if (!base) throw new Error('unknown recall candidate status');
   const evidenceBound = candidate.status === 'observed' || candidate.status === 'weak_observation';
@@ -383,17 +390,17 @@ const REVIEW_QUEUE_OMIT_FIELDS = new Set([
 ]);
 
 export function projectReviewQueueCandidates<
-  T extends { id: string; status: string; updatedAt?: string; createdAt?: string; capabilities?: RecallCandidateCapabilities },
+  T extends { id: string; status: string; contentPurgedAt?: string; updatedAt?: string; createdAt?: string; capabilities?: RecallCandidateCapabilities },
 >(candidates: readonly T[], activity = false): Array<Partial<T> & { id: string; status: string; capabilities?: RecallCandidateCapabilities }> {
   const byRecency = (a: T, b: T) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
-  const actionable = candidates.filter((c) => ['observed', 'weak_observation', 'pending_review', 'failed'].includes(String(c.status)));
+  const actionable = candidates.filter((c) => !c.contentPurgedAt && ['observed', 'weak_observation', 'pending_review', 'failed'].includes(String(c.status)));
   const actionableIds = new Set(actionable.map((c) => c.id));
   const snoozed = candidates.filter((c) => c.capabilities?.isSnoozed === true && !actionableIds.has(c.id));
   const terminal = candidates
-    .filter((c) => ['expired', 'superseded'].includes(String(c.status)))
+    .filter((c) => !c.contentPurgedAt && ['expired', 'superseded'].includes(String(c.status)))
     .sort(byRecency).slice(0, activity ? candidates.length : REVIEW_QUEUE_TERMINAL_LIMIT);
   const processed = candidates
-    .filter((c) => (['confirmed', 'rejected', 'ignored'].includes(String(c.status)) || (activity && String(c.status) === 'integrated')))
+    .filter((c) => (c.contentPurgedAt || ['confirmed', 'rejected', 'ignored'].includes(String(c.status)) || (activity && String(c.status) === 'integrated')))
     .sort(byRecency).slice(0, activity ? candidates.length : REVIEW_QUEUE_PROCESSED_LIMIT);
   const queue = [...actionable, ...snoozed, ...terminal, ...processed];
   return queue.map((candidate) => {

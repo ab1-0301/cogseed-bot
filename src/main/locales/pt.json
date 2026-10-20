@@ -1,4 +1,5 @@
 {
+  "cognition.content_purged": "Conteúdo removido",
   "cognition.create.confirm_title": "Criar este conteúdo de cognição?",
   "cognition.create.preview_intro": "O conteúdo abaixo será criado. Revise o texto completo, os limites de uso e as relações com a ontologia.",
   "cognition.create.description": "Descrição da alteração na ontologia",

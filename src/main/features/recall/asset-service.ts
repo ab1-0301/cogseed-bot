@@ -29,6 +29,7 @@ import { normalizeCausalRule } from './world-model-types';
 import { resolveExecutionEvidenceRefs } from './evidence-resolution';
 import { assertCompliantAbilityAssetTitle, assertReviewedAbilityAssetTitle, isReviewedAbilityAssetTitle, recallTitleIssue } from './title-policy';
 import { createLogger } from '../../logger';
+import { organizationContentAssetIds, purgedOrganizationRecord } from './organization-content-lifecycle';
 
 const log = createLogger('recall.assets');
 
@@ -1650,6 +1651,7 @@ async function resumePurgedAssetCascade(userId: string, assetId: string): Promis
  * 幂等：流不存在或没有匹配行都不报错、不写新账——反复清除不会留下重复痕迹。
  */
 async function cascadePurgeAssetReferences(userId: string, assetId: string, purgedStatement: string, purgedTitle = ''): Promise<void> {
+  await sweepPurgedOrganizationContent(userId, assetId);
   const dropAsset = (record: RecallJsonRecord) => String(record.assetId || '') !== assetId;
   // 坏行按「随清除移除」处理（dropMalformedLines 为显式 opt-in，版本删版
   // 等破坏性重写仍保持整流拒绝）：级联清理的目标是移除，一条不可解析的
@@ -1718,6 +1720,9 @@ export interface PurgedAssetVersionStreamSweepReport {
 export async function sweepPurgedAbilityAssetVersionStreams(
   userId: string,
 ): Promise<PurgedAssetVersionStreamSweepReport> {
+  // This pass does not depend on a version-stream directory: a crash may have
+  // removed the stream before clearing organization checkpoints.
+  await sweepPurgedOrganizationContent(userId);
   const streamsDir = path.dirname(recallJsonlPath(userId, 'ability-asset-versions', 'placeholder'));
   let names: string[];
   try {
@@ -1750,6 +1755,40 @@ export async function sweepPurgedAbilityAssetVersionStreams(
   report.sweptProjectionAssets = projection.sweptAssets;
   report.clearedProjections = projection.clearedProjections;
   return report;
+}
+
+/** Clear organization copies by asset identity, including historical jobs and
+ * completed groups. The storage boundary prevents late writes after this pass. */
+async function sweepPurgedOrganizationContent(userId: string, assetId?: string): Promise<void> {
+  await withCognitionTransition(userId, async () => {
+    const purged = new Map<string, boolean>();
+    for (const collection of ['stock-organization', 'candidates']) {
+      const reader = createRecallCollectionReader(userId, collection);
+      let ids = reader.ids;
+      if (!ids) {
+        try {
+          ids = (await fs.readdir(path.dirname(recallJsonRecordPath(userId, collection, 'snapshot'))))
+            .filter(name => name.endsWith('.json')).map(name => name.slice(0, -5));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw error;
+        }
+      }
+      for (const id of ids) {
+        const record = await reader.read(id);
+        if (!record || record.contentPurgedAt) continue;
+        const references = organizationContentAssetIds(record);
+        if (assetId && !references.includes(assetId)) continue;
+        let affected = false;
+        for (const referenced of assetId ? [assetId] : references) {
+          if (!purged.has(referenced)) purged.set(referenced, (await readRecallJsonRecord(userId, 'ability-assets', referenced))?.status === 'purged');
+          if (purged.get(referenced)) { affected = true; break; }
+        }
+        if (affected) await updateRecallJsonRecord(userId, collection, id, current =>
+          current?.contentPurgedAt ? current : purgedOrganizationRecord(collection, current!, new Date().toISOString()));
+      }
+    }
+  });
 }
 
 /** 投影冻结副本清扫段：收集 projections 引用的资产 id，对 purged 墓碑或

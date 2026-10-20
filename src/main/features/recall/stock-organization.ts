@@ -33,6 +33,7 @@ import { candidateIdForCaptureKey, listRecallCandidates, readRecallCandidate, sa
 import { withStockOrganizationWrite } from './stock-organization-provenance';
 import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import type { RecallJsonRecord } from './types';
+import { contentPurgedError } from './organization-content-lifecycle';
 
 const POLICY_VERSION = 1;
 const RECHECK_MS = 30 * 24 * 60 * 60_000;
@@ -56,7 +57,7 @@ export interface StockOrganizationUnit {
 export interface StockOrganizationJob extends RecallJsonRecord {
   unit: StockOrganizationUnit;
   fingerprint: string;
-  state: 'queued' | 'checking' | 'prepared' | 'proposed' | 'no_change' | 'insufficient' | 'failed';
+  state: 'queued' | 'checking' | 'prepared' | 'proposed' | 'no_change' | 'insufficient' | 'failed' | 'purged';
   candidateId: string;
   draft?: StockDraft;
   organizationPlan?: ContentOrganizationPlan;
@@ -372,6 +373,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     const existing = await readRecallJsonRecord(userId, 'stock-organization', id) as StockOrganizationJob | null;
     let job: StockOrganizationJob = existing || { schemaVersion: 1, ownerId: userId, id, unit, fingerprint, state: 'queued',
       candidateId: candidateIdForCaptureKey(id), updatedAt: new Date().toISOString() };
+    if (job.contentPurgedAt) { progress.checked++; continue; }
     if (job.state === 'proposed') {
       const candidate = await readRecallCandidate(userId, job.candidateId);
       progress.checked++; progress.proposed++; progress.candidateIds.push(candidate.id);
@@ -522,6 +524,10 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
       await report({ ...progress });
     } catch (error) {
       const e = error as { code?: string; reason?: string };
+      if (e.code === 'recall_content_purged') {
+        progress.checked++; progress.remaining--;
+        continue;
+      }
       if (e.code === 'ABORT_ERR' || signal.aborted) {
         progress.phase = e.reason === 'capture_model_failure_hold' ? 'failure_held'
           : e.reason === 'capture_budget_exhausted' ? 'budget_held' : 'stopped'; break;
@@ -561,6 +567,7 @@ export async function readStockOrganizationSavedCount(userId: string, progress: 
 
 /** Existing explicit recheck action, with the same failure circuit and frozen source. */
 export async function recheckStockOrganization(userId: string, candidate: RecallCandidateRecord): Promise<RecallCandidateRecord> {
+  if (candidate.contentPurgedAt) throw contentPurgedError();
   if (candidate.proposalTarget === 'ontology') return refreshStockOntologyCandidate(userId, candidate, 'content');
   const { verifyStockOrganizationCandidate } = await import('./stock-organization-provenance');
   await verifyStockOrganizationCandidate(userId, candidate);
@@ -642,6 +649,7 @@ export async function holdStockOntologyCandidate(userId: string, candidate: Reca
  * atomic pointer switch, retaining the old job for committed history/recovery. */
 export async function refreshStockOntologyCandidate(userId: string, expected: RecallCandidateRecord,
   mode: 'sources' | 'content', options: { reviewReason?: string } = {}): Promise<RecallCandidateRecord> {
+  if (expected.contentPurgedAt) throw contentPurgedError();
   // A host-reviewed explanation can be repaired without regenerating an
   // unchanged body. It shares the source/proof transaction and candidate CAS.
   const reviewReason = options.reviewReason?.trim();

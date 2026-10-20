@@ -1,4 +1,6 @@
 import * as fs from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { organizationContentAssetIds, purgedOrganizationRecord, contentPurgedError } from './organization-content-lifecycle';
 import { withPendingAssetVersion } from './asset-version-journal';
 import { isManagedCognitionCollection, readUnifiedCognitionRecord, readUnifiedCognitionCollection, persistCognitionSource, withCognitionTransition } from '../cognition_bridge';
 
@@ -153,12 +155,13 @@ export async function writeRecallJsonRecord(
   const recordPath = recallJsonRecordPath(userId, collection, recordId);
   const work = () => fileEditLock(recordPath).runExclusive(async () => {
     const current = await readRecallJsonRecord(userId, collection, recordId);
+    await assertOrganizationContentWrite(userId, collection, current, record);
     const result = validateRecallRecord(userId, recordId, collection === 'ability-assets' ? withPendingAssetVersion(current, record) : record);
     if (isManagedCognitionCollection(collection)) await persistCognitionSource(userId, collection, recordId, result, () => writeJson(recordPath, result));
     else await writeJson(recordPath, result);
     return result;
   });
-  const validated = await (isManagedCognitionCollection(collection) ? withCognitionTransition(userId, work) : work());
+  const validated = await (isManagedCognitionCollection(collection) || collection === 'stock-organization' ? withCognitionTransition(userId, work) : work());
   notifyCognitionWrite(userId, collection, 'write', recordId);
   return validated;
 }
@@ -173,14 +176,36 @@ export async function updateRecallJsonRecord(
   const work = () => fileEditLock(recordPath).runExclusive(async () => {
     const current = await readRecallJsonRecord(userId, collection, recordId);
     const next = await updater(current);
+    await assertOrganizationContentWrite(userId, collection, current, next);
     const result = validateRecallRecord(userId, recordId, collection === 'ability-assets' ? withPendingAssetVersion(current, next) : next);
     if (isManagedCognitionCollection(collection)) await persistCognitionSource(userId, collection, recordId, result, () => writeJson(recordPath, result));
     else await writeJson(recordPath, result);
     return result;
   });
-  const validated = await (isManagedCognitionCollection(collection) ? withCognitionTransition(userId, work) : work());
+  const validated = await (isManagedCognitionCollection(collection) || collection === 'stock-organization' ? withCognitionTransition(userId, work) : work());
   notifyCognitionWrite(userId, collection, 'update', recordId);
   return validated;
+}
+
+/** Called inside the transition and record locks. Purge and every organization
+ * checkpoint therefore agree on asset liveness before persisting text. */
+async function assertOrganizationContentWrite(
+  userId: string, collection: string, current: RecallJsonRecord | undefined, next: RecallJsonRecord,
+): Promise<void> {
+  if (collection !== 'candidates' && collection !== 'stock-organization') return;
+  if (current?.contentPurgedAt) {
+    if (!isDeepStrictEqual(current, next)) throw contentPurgedError();
+    return;
+  }
+  const ids = new Set([...organizationContentAssetIds(next), ...(current ? organizationContentAssetIds(current) : [])]);
+  let purged = false;
+  for (const id of ids) {
+    if ((await readRecallJsonRecord(userId, 'ability-assets', id))?.status === 'purged') { purged = true; break; }
+  }
+  if (next.contentPurgedAt !== undefined) {
+    if (!current || !purged || typeof next.contentPurgedAt !== 'string' || !Number.isFinite(Date.parse(next.contentPurgedAt))
+      || !isDeepStrictEqual(next, purgedOrganizationRecord(collection, current, next.contentPurgedAt))) throw contentPurgedError();
+  } else if (purged) throw contentPurgedError();
 }
 
 export async function appendRecallJsonlRecord(

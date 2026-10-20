@@ -1,4 +1,6 @@
 {
+  "cognition.content_purged": "Conteúdo removido",
+  "cognition.content_purged_note": "O conteúdo do ativo vinculado foi removido. O resultado permanece no registro; edição, confirmação e recuperação do conteúdo estão indisponíveis.",
   "cognition.activity_source_ambiguous": "O mesmo trecho aparece em vários locais. A referência não foi resolvida.",
   "cognition.activity_source_unmatched": "A referência foi preservada, mas o trecho não foi encontrado na mensagem ou nos anexos.",
   "cognition.activity_previous_content": "Conteúdo anterior",

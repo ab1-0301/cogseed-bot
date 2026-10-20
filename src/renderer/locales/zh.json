@@ -1,4 +1,6 @@
 {
+  "cognition.content_purged": "内容已清除",
+  "cognition.content_purged_note": "关联资产的内容已清除。此记录保留处理状态，不能编辑、确认或恢复内容。",
   "cognition.activity_source_ambiguous": "找到多处相同原文，尚未确定引用位置。",
   "cognition.activity_source_unmatched": "来源线索已保留，但未在对应消息或附件中找到原文。",
   "cognition.activity_previous_content": "修改前内容",

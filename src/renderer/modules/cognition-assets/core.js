@@ -1412,6 +1412,8 @@
    * promotion.ts::PromotionBlockReason。 */
 
   const RECALL_CANDIDATE_ERROR_TEXTS = {
+    recall_content_purged: ['cognition.content_purged_note',
+      '关联资产的内容已清除。此记录保留处理状态，不能编辑、确认或恢复内容。'],
     recall_candidate_terminal: ['cognition.candidate_error_terminal',
       '这条候选已经处理过了（已确认、已拒绝或已失效），不能再改。回「待我处理」看当前待办。'],
     recall_candidate_not_promotable: ['cognition.candidate_error_not_promotable',

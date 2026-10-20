@@ -211,3 +211,76 @@ it('does not create scan proposals for inputs occupied by a conversation group',
   expect(await run()).toMatchObject({ remaining: 0 }); expect(model).not.toHaveBeenCalled();
   expect(await e.candidates.listRecallCandidates(uid)).toHaveLength(1);
 });
+
+describe('organization content purge', () => {
+  it.each([false, true])('clears snapshots and stops replay for a group (committed=%s)', async committed => {
+    await seed(); const peer = await seed('source-b'); await seed('unrelated-asset');
+    const e = await env(), candidate = await proposal();
+    const output = committed ? await e.org.confirmContentOrganization(uid, candidate.id) : undefined;
+    const before = (await e.store.readRecallJsonRecord(uid, 'candidates', candidate.id))!;
+    const plan = candidate.contentOrganization!;
+    const job = { schemaVersion: 1, ownerId: uid, id: 'synthetic-old-job', unit: { key: 'asset-source-a', asset: plan.sources[0].content },
+      prepared: before, draft: { content: { statement: bodyA } }, state: 'prepared', candidateId: candidate.id };
+    await e.store.writeRecallJsonRecord(uid, 'stock-organization', job.id, job);
+    await e.assets.purgeAbilityAsset(uid, 'source-a', { actor: 'user', reason: 'Synthetic purge' });
+    for (const [collection, id] of [['candidates', candidate.id], ['stock-organization', job.id], ['stock-organization', plan.operationId]]) {
+      const cleared = await e.store.readRecallJsonRecord(uid, collection, id);
+      expect(cleared?.contentPurgedAt).toEqual(expect.any(String));
+      expect(JSON.stringify(cleared)).not.toContain(bodyA);
+      expect(JSON.stringify(cleared)).not.toContain(plan.draft.reason);
+      expect(cleared?.contentAssetIds).toContain('source-a');
+    }
+    const cleared = await e.candidates.readRecallCandidate(uid, candidate.id);
+    expect(cleared.status).toBe(committed ? 'confirmed' : 'pending_review');
+    const caps = (await import('../../../../src/main/features/recall/candidate-capabilities')).getRecallCandidateCapabilities(cleared);
+    expect(caps).toMatchObject({ canEdit: false, canPromote: false, canRetry: false, countsAsPending: false, displayState: 'content_purged' });
+    expect(e.candidates.isAutoCaptureEligible(cleared)).toBe(false);
+    expect((await e.candidates.listRecallCandidates(uid)).some(row => row.id === candidate.id)).toBe(true);
+    expect(await (await import('../../../../src/main/features/recall/review-evidence')).readReviewEvidence(uid, { candidateId: candidate.id })).toEqual([]);
+    await expect(e.org.confirmContentOrganization(uid, candidate.id)).rejects.toThrow();
+    await expect(e.org.previewContentOrganizationUndo(uid, candidate.id)).rejects.toThrow();
+    await expect(e.store.writeRecallJsonRecord(uid, 'candidates', candidate.id, before)).rejects.toMatchObject({ code: 'recall_content_purged' });
+    await expect(e.store.updateRecallJsonRecord(uid, 'stock-organization', job.id, () => job)).rejects.toMatchObject({ code: 'recall_content_purged' });
+    await expect(e.store.writeRecallJsonRecord(uid, 'stock-organization', 'synthetic-late-job', { ...job, id: 'synthetic-late-job' })).rejects.toMatchObject({ code: 'recall_content_purged' });
+    expect((await e.assets.readAbilityAsset(uid, 'source-b')).statement).toBe(peer.statement);
+    expect((await e.assets.readAbilityAsset(uid, 'unrelated-asset')).status).toBe('active');
+    if (output) expect((await e.assets.readAbilityAsset(uid, output.assets[0].id)).statement).toBe(bodyA + '\n' + bodyB);
+    await e.assets.purgeAbilityAsset(uid, 'source-a', { actor: 'user', reason: 'Synthetic retry' });
+  });
+
+  it.each(['retry', 'startup'])('recovers a partial cascade through %s without a version-stream directory', async recovery => {
+    await seed(); await seed('source-b'); const e = await env(), candidate = await proposal();
+    const original = e.store.updateRecallJsonRecord;
+    const failure = vi.spyOn(e.store, 'updateRecallJsonRecord').mockImplementation(async (userId, collection, id, updater) => {
+      if (collection === 'stock-organization') throw new Error('synthetic checkpoint unavailable');
+      return original(userId, collection, id, updater);
+    });
+    await expect(e.assets.purgeAbilityAsset(uid, 'source-a', { actor: 'user', reason: 'Synthetic purge' })).rejects.toThrow('synthetic checkpoint unavailable');
+    failure.mockRestore();
+    expect((await e.assets.readAbilityAsset(uid, 'source-a')).status).toBe('purged');
+    const paths = await import('../../../../src/main/features/recall/paths');
+    fs.rmSync(path.dirname(paths.recallJsonlPath(uid, 'ability-asset-versions', 'source-a')), { recursive: true, force: true });
+    if (recovery === 'retry') await e.assets.purgeAbilityAsset(uid, 'source-a', { actor: 'user', reason: 'Synthetic retry' });
+    else await e.assets.sweepPurgedAbilityAssetVersionStreams(uid);
+    expect((await e.candidates.readRecallCandidate(uid, candidate.id)).contentPurgedAt).toEqual(expect.any(String));
+    expect((await e.store.readRecallJsonRecord(uid, 'stock-organization', candidate.contentOrganization!.operationId))?.state).toBe('purged');
+  });
+
+  it('refuses a model result arriving after purge without rewriting a failed checkpoint', async () => {
+    await seed('source-a', { statement: bodyA + '\n' + bodyB }); responses(split());
+    const normal = model.getMockImplementation()!;
+    model.mockImplementation(async (...args) => {
+      const result = await normal(...args);
+      if (args[1].budget.stage === 'grounding') await (await env()).assets.purgeAbilityAsset(uid, 'source-a', { actor: 'user', reason: 'Synthetic concurrent purge' });
+      return result;
+    });
+    expect(await run()).toMatchObject({ phase: 'complete', proposed: 0, remaining: 0 });
+    const e = await env(); expect(await e.candidates.listRecallCandidates(uid)).toEqual([]);
+    const paths = await import('../../../../src/main/features/recall/paths');
+    const dir = path.dirname(paths.recallJsonRecordPath(uid, 'stock-organization', 'placeholder'));
+    for (const file of fs.readdirSync(dir).filter(file => file.endsWith('.json'))) {
+      const job = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+      expect(job.state).toBe('purged'); expect(JSON.stringify(job)).not.toContain(bodyA);
+    }
+  });
+});

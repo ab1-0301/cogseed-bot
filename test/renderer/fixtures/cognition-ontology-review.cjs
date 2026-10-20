@@ -106,7 +106,7 @@ app.whenReady().then(async () => {
     })()`));
     outcome.geometry = await js(`['.ca-detail-head','.ca-detail-body','.ca-review-ontology','.ca-review-ontology-change'].map(s=>{const e=document.querySelector(s),c=getComputedStyle(e),r=e.getBoundingClientRect();return {selector:s,top:r.top,bottom:r.bottom,padding:c.padding,margin:c.margin,gap:c.gap,display:c.display};})`);
     await capture('ontology-review-desktop');
-    await activate('.ca-activity-disclosure > summary');
+    await activate('[data-activity-disclosure] > summary');
     check('expanded structure keeps readable labels and values with no horizontal overflow', await js(`(() => {
       const panel=document.querySelector('.ca-detail-body'), dt=panel.querySelector('details dt'), dd=panel.querySelector('details dd');
       return getComputedStyle(dt).fontSize==='13px' && getComputedStyle(dd).fontSize==='15px'
@@ -115,7 +115,7 @@ app.whenReady().then(async () => {
     })()`));
     await js(`document.querySelector('.ca-detail-body').scrollTop=360`);
     await capture('ontology-review-expanded');
-    await activate('.ca-activity-disclosure > summary');
+    await activate('[data-activity-disclosure] > summary');
     await js(`document.querySelector('.ca-detail-body').scrollTop=0`);
     await activate('[data-act="activity-edit"]');
     check('edit mode names the instructions and keeps confirmation out of the editor', await js(`!!document.querySelector('[data-f="judgment"]') && !document.querySelector('[data-act="cand-adopt-with-form"]') && document.activeElement.dataset.f==='judgment'`));

@@ -1,4 +1,6 @@
 {
+  "cognition.content_purged": "Content cleared",
+  "cognition.content_purged_note": "The linked asset content was cleared. This record retains its outcome; editing, confirmation and content recovery are unavailable.",
   "cognition.activity_source_ambiguous": "The same passage appears in multiple locations. Its reference is unresolved.",
   "cognition.activity_source_unmatched": "The source reference is retained, but the passage was not found in its message or attachments.",
   "cognition.activity_previous_content": "Previous content",
