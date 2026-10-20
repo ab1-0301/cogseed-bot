@@ -952,6 +952,50 @@ describe('空返回的可解释性', () => {
   });
 });
 
+describe('版本化提案逐提案容错', () => {
+  const labels = new Set(['m1']);
+  const validCognition = { judgment: 'Always keep decisions traceable.', value: 'Future decisions remain auditable.',
+    summary: 'Traceable decisions', suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'] };
+  const envelope = (proposals: unknown[]) => JSON.stringify({ proposalVersion: 2, proposals });
+
+  it('单个提案违约只丢弃该提案，合法提案继续交付且 emittedCount 如实', async () => {
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    const result = capture.parseRecallCaptureResult(envelope([
+      { id: 'broken', target: 'cognition', cognition: { ...validCognition, suggestedScope: undefined } },
+      { id: 'kept', target: 'cognition', cognition: validCognition },
+    ]), labels);
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]).toMatchObject({ judgment: validCognition.judgment, formationProposalId: 'kept' });
+    expect(result.emittedCount).toBe(2);
+  });
+
+  it('全部提案违约时不再整批抛错：空候选 + 如实 emittedCount，交给上层判定修复', async () => {
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    const result = capture.parseRecallCaptureResult(envelope([
+      { id: 'broken', target: 'cognition', cognition: { ...validCognition, judgment: '' } },
+    ]), labels);
+    expect(result.candidates).toEqual([]);
+    expect(result.emittedCount).toBe(1);
+  });
+
+  it('重复提案 id 仍整批拒绝，批次层原因写进 reasonCode 而不带模型正文', async () => {
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    const proposal = { id: 'dup', target: 'cognition', cognition: validCognition };
+    let caught: unknown;
+    try { capture.parseRecallCaptureResult(envelope([proposal, { ...proposal }]), labels); } catch (error) { caught = error; }
+    expect(caught).toMatchObject({ code: 'invalid_model_output' });
+    expect((caught as { reasonCode?: string }).reasonCode).toBe('duplicate formation proposal id');
+  });
+
+  it('信封外壳违约（版本号错）整批拒绝并给出 schema 字段定位', async () => {
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    let caught: unknown;
+    try { capture.parseRecallCaptureResult(JSON.stringify({ proposalVersion: 3, proposals: [] }), labels); } catch (error) { caught = error; }
+    expect(caught).toMatchObject({ code: 'invalid_model_output' });
+    expect((caught as { reasonCode?: string }).reasonCode).toBe('schema proposalVersion invalid_literal');
+  });
+});
+
 describe('本体建议必须属于候选', () => {
   // A retained synthetic provider shape. Preserve its
   // separate ownership/shape faults; the host must not assign this sibling to

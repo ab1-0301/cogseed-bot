@@ -705,6 +705,20 @@ export interface RecallCaptureParseResult {
   noCandidateReason?: string;
 }
 
+/** 把批次层拒绝原因压缩成可落盘/可记日志的固定短语：zod 错误只留字段路径
+ *  与 issue code，自家批次校验抛的是固定文案——两者都不携带模型或用户正文。 */
+function rejectionReasonSummary(error: unknown): string | undefined {
+  if (error instanceof CaptureFailure) return error.message;
+  const issues = (error as { issues?: unknown } | null | undefined)?.issues;
+  if (Array.isArray(issues) && issues.length) {
+    const issue = issues[0] as { path?: unknown; code?: unknown };
+    const fieldPath = Array.isArray(issue.path) ? issue.path.map(part => String(part)).join('.') : '';
+    return `schema ${fieldPath || 'root'} ${String(issue.code ?? 'invalid')}`;
+  }
+  const message = (error as { message?: unknown } | undefined)?.message;
+  return typeof message === 'string' && message ? message.slice(0, 200) : undefined;
+}
+
 export function parseRecallCaptureResult(raw: string, validLabels: Set<string>): RecallCaptureParseResult {
   let parsed: unknown;
   try {
@@ -719,16 +733,30 @@ export function parseRecallCaptureResult(raw: string, validLabels: Set<string>):
   if (Object.hasOwn(parsed, 'proposalVersion') || Object.hasOwn(parsed, 'proposals')) {
     try {
       const envelope = parseFormationProposalEnvelope(parsed, validLabels);
-      return { emittedCount: envelope.proposals.length,
-        candidates: envelope.proposals.map(proposal => {
-          const body = proposal.target === 'ontology'
-            ? { ...proposal.explanation, judgment: proposal.explanation.description, suggestedAction: 'create' }
-            : proposal.cognition;
+      if (envelope.firstDroppedReason) {
+        log.warn('recall capture proposal skipped (malformed)', { reason: envelope.firstDroppedReason });
+      }
+      // 逐提案容错：单个提案在信封层或候选层违约只丢弃该提案，其余合法提案
+      // 继续交付——与 legacy 分支同口径；身份/依赖校验仍在批次层整批拒绝。
+      const versionedCandidates: ParsedCandidate[] = [];
+      for (const proposal of envelope.proposals) {
+        const body = proposal.target === 'ontology'
+          ? { ...proposal.explanation, judgment: proposal.explanation.description, suggestedAction: 'create' }
+          : proposal.cognition;
+        try {
           const candidate = parseOneCandidate({ ...body,
             ...(proposal.target !== 'cognition' ? { ontologyChanges: proposal.ontologyChanges } : {}) }, validLabels);
-          return { ...candidate, proposalTarget: proposal.target, formationProposalId: proposal.id };
-        }), ...(envelope.reason ? { noCandidateReason: envelope.reason } : {}) };
-    } catch { throw new CaptureFailure('invalid_model_output', 'invalid versioned formation proposal'); }
+          versionedCandidates.push({ ...candidate, proposalTarget: proposal.target, formationProposalId: proposal.id });
+        } catch (error) {
+          if (!(error instanceof CaptureFailure)) throw error;
+          log.warn('recall capture candidate skipped (malformed)', { reason: error.message });
+        }
+      }
+      return { emittedCount: envelope.emittedCount, candidates: versionedCandidates,
+        ...(envelope.reason ? { noCandidateReason: envelope.reason } : {}) };
+    } catch (error) {
+      throw new CaptureFailure('invalid_model_output', 'invalid versioned formation proposal', rejectionReasonSummary(error));
+    }
   }
   // A sibling plan has no candidate owner. Neither singleton assignment nor
   // dropping it can establish a complete jointly reviewed proposal; the
