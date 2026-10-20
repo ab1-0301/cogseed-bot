@@ -288,7 +288,7 @@ async function writeExperienceForAsset(
   provenance: KstarLearningProvenance,
 ): Promise<ExperienceRecord> {
   const kind = kindForAsset(asset);
-  const body = String(asset.statement || '').replace(/\s+/g, ' ').trim().slice(0, 4_000);
+  const body = String(asset.statement || '').replace(/\s+/g, ' ').trim();
   // 溯源 episode best-effort：读得到就用真实 userGoal/status；读不到用资产标题
   // 兜底（如实：这条经验学自哪个任务，标题就是当时的内容核心），不编造。
   let taskGoal = '';

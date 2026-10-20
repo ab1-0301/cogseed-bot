@@ -426,6 +426,8 @@ export type RecallCandidateErrorCode =
   | 'recall_candidate_non_asset_decision'
   | 'recall_candidate_security_blocked'
   | 'recall_candidate_scope_policy_mismatch'
+  /** 存量正文超过存储契约；先缩短或拆分再保存，不能静默截断。 */
+  | 'recall_candidate_content_too_long'
   /** 编辑时新加的证据引用在来源目录里查不到——不接受用户自造的 id。 */
   | 'recall_candidate_unknown_source'
   /** 版本组防分裂：create 候选与现有资产语义高度相似，等用户

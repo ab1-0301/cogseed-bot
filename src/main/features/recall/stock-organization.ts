@@ -18,6 +18,7 @@ import { listAbilityAssets, readAbilityAssetVersionSnapshot } from './asset-serv
 import { assetVersionSnapshot } from './asset-version-journal';
 import { readRecallCaptureSettings, type RecallCaptureSettingsRecord } from './capture-settings';
 import { captureBudgetWindowKey } from './capture-model-budget';
+import { RECALL_TEXT_LIMITS } from './content-contract';
 import { runRecallCaptureModel } from './capture-model-routing';
 import { parseCaptureAssessmentJson, parseCaptureGroundingAssessment } from './capture-grounding';
 import { readReviewEvidence, type ReviewEvidenceItem } from './review-evidence';
@@ -65,10 +66,10 @@ export interface StockOrganizationProgress {
   total: number; checked: number; proposed: number; saved: number; remaining: number; noChange: number; insufficient: number; failed: number; candidateIds: string[];
   unitKey?: string;
 }
-const content = z.object({ title: z.string().trim().min(1).max(1000), statement: z.string().min(1).max(4000),
-  value: z.string().min(1).max(4000).optional(), applicableWhen: z.array(z.string().min(1)).max(32).optional(),
+const content = z.object({ title: z.string().trim().min(1).max(1000), statement: z.string().min(1).max(RECALL_TEXT_LIMITS.statement),
+  value: z.string().min(1).max(RECALL_TEXT_LIMITS.value).optional(), applicableWhen: z.array(z.string().min(1)).max(32).optional(),
   forbiddenWhen: z.array(z.string().min(1)).max(32).optional() }).strict();
-const draftSchema = z.object({ outcome: z.enum(['proposal', 'organization', 'no_change', 'insufficient']), reason: z.string().trim().min(1).max(4000),
+const draftSchema = z.object({ outcome: z.enum(['proposal', 'organization', 'no_change', 'insufficient']), reason: z.string().trim().min(1).max(RECALL_TEXT_LIMITS.statement),
   organization: organizationDraftSchema.optional(), content: content.optional(), ontologyChanges: z.unknown().optional() }).strict();
 type StockDraft = z.infer<typeof draftSchema>;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);

@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import type { OntologyRecord, OntologyDocument } from '../cognition/ontology/model';
+import { RECALL_TEXT_LIMITS } from './content-contract';
 export interface OrganizationOutput {
   title: string; statement: string; value?: string; applicableWhen?: string[]; forbiddenWhen?: string[];
   sourceAssetIds: string[]; excerpts: Array<{ assetId: string; quote: string }>; ontologyRecordIds: string[];
@@ -9,7 +10,7 @@ export interface OrganizationOutput {
 export interface OrganizationDraft {
   operation: 'merge' | 'split'; sourceAssetIds: string[]; outputs: OrganizationOutput[]; reason: string;
 }
-const text = z.string().min(1).max(4000);
+const text = z.string().min(1).max(RECALL_TEXT_LIMITS.statement);
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/);
 export const organizationOutputSchema = z.object({ title: z.string().min(1).max(1000), statement: text, value: text.optional(),
   applicableWhen: z.array(text).max(32).optional(), forbiddenWhen: z.array(text).max(32).optional(),

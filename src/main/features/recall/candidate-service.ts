@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 
 import { createLogger } from '../../logger';
 import { evaluatePromotionPolicy } from './promotion-policy';
-import { ContentContractError, RECALL_TEXT_LIMITS, contentExceedsContract } from './content-contract';
+import { ContentContractError, RECALL_TEXT_LIMITS, assertContentWithinContract, contentExceedsContract, normalizeStatementText } from './content-contract';
 
 import { describePromotionBlock, validatePromotionByAssetType, type PromotionBlockReason } from './formal-assets/promotion';
 import { appendJsonlAtomic, genId12, nowIso, safeId } from '../../storage';
@@ -725,6 +725,18 @@ function boundedText(value: unknown, field: string, max: number, required = fals
   return text;
 }
 
+/** Candidate bodies use the same normalization as persisted assets: line endings
+ *  are canonicalized before the shared storage limit is applied. */
+function boundedCandidateStatement(value: unknown): string {
+  return boundedText(
+    typeof value === 'string' ? normalizeStatementText(value) : value,
+    'judgment',
+    RECALL_TEXT_LIMITS.statement,
+    true,
+    true,
+  )!;
+}
+
 function fallbackCandidateTitle(judgment: string): string {
   return makeDisplayTitle(judgment, /\p{Script=Han}/u.test(judgment) ? 16 : 60);
 }
@@ -984,15 +996,15 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     && value.suggestedScope === ''
     && sourceRefs.some((ref) => ref.kind === 'conversation' && ref.subtype === 'message')
     && evidenceRefs.some((ref) => ref.kind === 'conversation' && ref.subtype === 'session')
-    ? boundedText(value.value, 'legacy evidence summary', 4_000)
+    ? boundedText(value.value, 'legacy evidence summary', RECALL_TEXT_LIMITS.evidenceSummary)
     : undefined;
   const evidenceSummary = typeof value.evidenceSummary === 'string'
-    ? boundedText(value.evidenceSummary, 'candidate evidence summary', 4_000)
+    ? boundedText(value.evidenceSummary, 'candidate evidence summary', RECALL_TEXT_LIMITS.evidenceSummary)
     : legacyBubbleEvidence;
-  const candidateSummary = boundedText(value.summary, 'candidate summary', 1_000)
+  const candidateSummary = boundedText(value.summary, 'candidate summary', RECALL_TEXT_LIMITS.summary)
     || fallbackCandidateTitle(String(value.judgment || ''));
   const candidateValue = (stockOrganizationProvenance || value.contentOrganization) && value.value === undefined ? undefined : Object.prototype.hasOwnProperty.call(value, 'value')
-    ? (legacyBubbleEvidence ? '' : boundedText(value.value, 'candidate value', 4_000, false, true) || '')
+    ? (legacyBubbleEvidence ? '' : boundedText(value.value, 'candidate value', RECALL_TEXT_LIMITS.value, false, true) || '')
     : stockOrganizationProvenance ? undefined : value.judgment;
   return {
     ...value,
@@ -1495,13 +1507,13 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   if (input.proposalTarget === 'joint' && !input.ontologyFormation) throw new Error('joint suggestion requires ontology changes');
   if (input.proposalTarget === 'ontology' && (!input.ontologyFormation || (!input.ontologyFormation.actions.length && !input.ontologyFormation.blockedReasons.length) || input.targetAssetId
     || input.targetVersionUsed || input.ontologyFormation.refs.some(ref => ref.sharedBody))) throw new Error('invalid ontology-only suggestion');
-  const judgment = boundedText(input.judgment, 'judgment', 4_000, true, true)!;
+  const judgment = boundedCandidateStatement(input.judgment);
   // value 缺省取 judgment 全文，因此两者使用相同的长度上限。
-  const value = boundedText(input.value, 'value', 4_000, false, true);
-  const evidenceSummary = boundedText(input.evidenceSummary, 'evidence summary', 4_000);
-  const summary = boundedText(input.summary, 'summary', 1_000) || fallbackCandidateTitle(judgment);
-  const uncertainty = boundedText(input.uncertainty, 'uncertainty', 1_000);
-  const suggestedScope = boundedText(input.suggestedScope, 'suggested scope', 500) || '';
+  const value = boundedText(input.value, 'value', RECALL_TEXT_LIMITS.value, false, true);
+  const evidenceSummary = boundedText(input.evidenceSummary, 'evidence summary', RECALL_TEXT_LIMITS.evidenceSummary);
+  const summary = boundedText(input.summary, 'summary', RECALL_TEXT_LIMITS.summary) || fallbackCandidateTitle(judgment);
+  const uncertainty = boundedText(input.uncertainty, 'uncertainty', RECALL_TEXT_LIMITS.uncertainty);
+  const suggestedScope = boundedText(input.suggestedScope, 'suggested scope', RECALL_TEXT_LIMITS.scope) || '';
   const scopePolicy = normalizeAbilityAssetScopePolicy(input.scopePolicy);
   const sourceRefs = normalizeCognitionSourceRefsForWrite(input.sourceRefs);
   const evidenceRefs = normalizeCognitionSourceRefsForWrite(input.evidenceRefs || input.sourceRefs);
@@ -1772,12 +1784,12 @@ async function assertCandidateHasNoAppliedHandoff(userId: string, candidate: Rec
 }
 
 export async function updateRecallCandidate(userId: string, candidateId: string, input: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
-  const judgment = boundedText(input.judgment, 'judgment', 4_000, true, true)!;
+  const judgment = boundedCandidateStatement(input.judgment);
   // value 缺省取 judgment 全文，因此两者使用相同的长度上限。
-  const value = boundedText(input.value, 'value', 4_000, false, true);
-  const summary = boundedText(input.summary, 'summary', 1_000) || fallbackCandidateTitle(judgment);
-  const uncertainty = boundedText(input.uncertainty, 'uncertainty', 1_000);
-  const suggestedScope = boundedText(input.suggestedScope, 'suggested scope', 500) || '';
+  const value = boundedText(input.value, 'value', RECALL_TEXT_LIMITS.value, false, true);
+  const summary = boundedText(input.summary, 'summary', RECALL_TEXT_LIMITS.summary) || fallbackCandidateTitle(judgment);
+  const uncertainty = boundedText(input.uncertainty, 'uncertainty', RECALL_TEXT_LIMITS.uncertainty);
+  const suggestedScope = boundedText(input.suggestedScope, 'suggested scope', RECALL_TEXT_LIMITS.scope) || '';
   const contentCategory = input.contentCategory === undefined ? undefined : requireContentCategory(input.contentCategory);
   const suggestedType = requireAssetType(input.suggestedType);
   const sourceRefs = normalizeCognitionSourceRefsForWrite(input.sourceRefs);
@@ -1786,7 +1798,7 @@ export async function updateRecallCandidate(userId: string, candidateId: string,
   if (currentCandidate.contentOrganization) throw new Error(t('cognition.organization.edit_group'));
   const evidenceSummary = input.evidenceSummary === undefined
     ? currentCandidate.evidenceSummary
-    : boundedText(input.evidenceSummary, 'evidence summary', 4_000);
+    : boundedText(input.evidenceSummary, 'evidence summary', RECALL_TEXT_LIMITS.evidenceSummary);
   const scopePolicy = input.scopePolicy === undefined
     ? currentCandidate.scopePolicy
     : normalizeAbilityAssetScopePolicy(input.scopePolicy);
@@ -2550,6 +2562,21 @@ export async function promoteRecallCandidate(
   return promoteRecallCandidateWithGrant(userId, candidateId, options);
 }
 
+function assertPromotionContentWithinContract(candidate: RecallCandidateRecord): void {
+  if (!['create', 'update', 'limit_scope'].includes(candidate.suggestedAction || 'create')) return;
+  try {
+    assertContentWithinContract(candidate.judgment, 'statement');
+    if (typeof candidate.value === 'string') assertContentWithinContract(candidate.value, 'value', { allowEmpty: true });
+    if (typeof candidate.evidenceSummary === 'string') assertContentWithinContract(candidate.evidenceSummary, 'evidenceSummary', { allowEmpty: true });
+  } catch (error) {
+    if (!(error instanceof ContentContractError)) throw error;
+    throw recallCandidateError(
+      'recall_candidate_content_too_long',
+      `${error.field} is ${error.actual} characters; the storage limit is ${error.limit}. Shorten or split it before saving.`,
+    );
+  }
+}
+
 async function promoteRecallCandidateWithGrant(
   userId: string, candidateId: string, options: PromoteRecallCandidateOptions & AbilityAssetRelationContract,
 ): Promise<RecallCandidatePromotionResult> {
@@ -2586,6 +2613,7 @@ async function promoteRecallCandidateWithGrant(
   if (isTerminalCandidate(preflight.status) && preflight.status !== 'confirmed') {
     throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'recall candidate is terminal', preflight.status);
   }
+  assertPromotionContentWithinContract(preflight);
   try {
     await verifyCandidateFormationForPromotion(userId, preflight);
   } catch (error) {
@@ -2692,7 +2720,7 @@ async function promoteRecallCandidateWithGrant(
   // 只预计算本次动作将实际走到的分支（create 或 update/limit_scope），另一
   // 分支的标题输入根本不存在，预跑只会白调一次模型。
   const plannedCreateStatement = (preflight.suggestedAction || 'create') === 'create'
-    ? preflight.judgment.slice(0, 4_000)
+    ? preflight.judgment
     : undefined;
   const plannedCreateTitle = plannedCreateStatement !== undefined
     ? await resolvePromotionAssetTitle(userId, {
@@ -2735,6 +2763,7 @@ async function promoteRecallCandidateWithGrant(
       // 正文都会改变冲突扫描的键）。扫不到（记录被删）时 updater 自会报
       // not found，这里退回 preflight 让闸门照常先跑。
       const scanBase = (await readRecallCandidate(userId, candidateId)) || preflight;
+      assertPromotionContentWithinContract(scanBase);
       {
         // 同一句话被分成两类，说明至少一边分错了。扫一遍候选池：只看同文本、
         // 未被否决的条目，收集它们的类型。
@@ -2775,6 +2804,7 @@ async function promoteRecallCandidateWithGrant(
     if (!current) throw new Error('recall candidate not found');
     const candidate = asCandidate(current);
     if (candidate.status === 'confirmed') throw new Error('confirmed candidate has no recoverable committed asset');
+    assertPromotionContentWithinContract(candidate);
     await verifyCandidateFormationForPromotion(userId, candidate);
     const automaticReview = options.actor === 'system' ? await requireNightlyAutomaticApproval(userId, candidate) : undefined;
     assertCandidateNotInOntologyHandoff(candidate);
@@ -2901,7 +2931,7 @@ async function promoteRecallCandidateWithGrant(
       // 标题校验和生成均以将落盘的最终正文为准。
       // judgment 保存为正文；value 作为独立的用途字段保存。
       // 更新/融合仍使用 value 参与 KStar admission 的基线核对。
-      const createStatement = candidate.judgment.slice(0, 4_000);
+      const createStatement = candidate.judgment;
       // 标题已在锁外按 preflight 正文预计算。正文没被并发改过（与
       // 预计算依据一致）就直接沿用；变了才退回锁内按原口径重算（罕见竞态）。
       const promotionTitle = plannedCreateTitle !== undefined && createStatement === plannedCreateStatement

@@ -6,6 +6,7 @@ import { prompts } from '../../prompts/loader';
 import { runRecallCaptureModel } from './capture-model-routing';
 import { parseCaptureAssessmentJson, parseCaptureGroundingAssessment, type GroundingCandidate, type GroundingSource, type CaptureGroundingAssessment } from './capture-grounding';
 import { validateFormationComparison, type FormationComparison } from './formation-comparison';
+import { RECALL_TEXT_LIMITS } from './content-contract';
 import type { CaptureExistingAssetsResult } from './capture-existing-assets';
 import type { RecallCaptureModelCandidate } from './capture-settings';
 import type { CaptureModelBudgetContext } from './capture-model-budget';
@@ -15,7 +16,7 @@ import { ONTOLOGY_RULE_SEMANTICS, SOURCE_RULE_CONCLUSION_PROTOCOL, formationRule
   blindFormationRuleCandidate, parseSourceRuleConclusions, deriveFormationRuleRevisions,
   type FormationRuleRevision, type SourceRuleConclusion } from './ontology-rule-semantics';
 export interface FormationBatchItem { index: number; candidate: GroundingCandidate; sources: GroundingSource[] }
-const revisionSchema = z.object({ judgment: z.string().trim().min(1).max(4000),
+const revisionSchema = z.object({ judgment: z.string().trim().min(1).max(RECALL_TEXT_LIMITS.statement),
   applicableWhen: z.array(z.string().trim().min(1).max(500)).max(32).optional(),
   forbiddenWhen: z.array(z.string().trim().min(1).max(500)).max(32).optional(),
 }).strict();

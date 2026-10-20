@@ -147,7 +147,7 @@ export async function suggestAbilityAssetTitle(
   options: AbilityAssetTitleSuggestionOptions = {},
 ): Promise<AbilityAssetTitleSuggestion> {
   if (!safeId(userId)) throw new AbilityAssetTitleSuggestionFailure('model_failed', safeFailureMessage('model_failed'));
-  const statement = String(input.statement || '').replace(/\s+/g, ' ').trim().slice(0, 4_000);
+  const statement = String(input.statement || '').replace(/\s+/g, ' ').trim();
   if (!statement) {
     // 没有正文就没有可概括的对象：这是调用方的数据错误，不是模型失败，
     // 用 model_failed 码明示，不编造标题。

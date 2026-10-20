@@ -22,6 +22,7 @@ import { ensureAbilityTags, normalizeAbilityTagList } from './ability-tag-servic
 import { readAbilityAssetRelationContract } from './asset-relations';
 import { readAbilityAssetSemantics } from './asset-semantics';
 import { normalizeAbilityAssetScopePolicy, resolveScopeForAsset, normalizeAssetScopeValue, isRecallScopeTerm, type RecallAbilityAssetScopePolicy } from './scope-policy';
+import { RECALL_TEXT_LIMITS, normalizeStatementText } from './content-contract';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import { fileEditLock } from '../../util/locks';
 import { normalizeCausalRule } from './world-model-types';
@@ -353,14 +354,14 @@ function bounded(value: unknown, field: string, max: number): string {
 /** Body content is multiline text; single-line metadata normalization must not rewrite its structure. */
 function boundedStatement(value: unknown): string {
   if (typeof value !== 'string') throw new Error('invalid ability asset statement');
-  const text = value.replace(/\r\n?/g, '\n').trim();
-  if (!text || text.length > 4_000) throw new Error('invalid ability asset statement');
+  const text = normalizeStatementText(value);
+  if (!text || text.length > RECALL_TEXT_LIMITS.statement) throw new Error('invalid ability asset statement');
   return text;
 }
 
 /** Preserve prose layout. Empty input explicitly removes an optional future use. */
 function normalizeFutureUse(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.length > 4_000) throw new Error('invalid ability asset value');
+  if (typeof value !== 'string' || value.length > RECALL_TEXT_LIMITS.value) throw new Error('invalid ability asset value');
   return value.trim() ? value : undefined;
 }
 

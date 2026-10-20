@@ -3,6 +3,7 @@ import { runStockOrganization, readStockOrganizationSavedCount, type StockOrgani
 import { resolveRecallCaptureModelCandidates } from './capture-model-selection';
 import { queuedNightlyFeedback, feedbackObservation, admitNightlyFeedback, type NightlyFeedbackObservation } from './nightly-feedback';
 import { isContentCategory, type CognitionContentCategory } from './content-category';
+import { RECALL_TEXT_LIMITS } from './content-contract';
 import { parseFormationProposalEnvelope } from './formation-proposal';
 import { captureValueJudgmentInput, parseCaptureValueJudgment, type CaptureValueJudgment } from './capture-value-judgment';
 import { captureSummaryDecisionDigest } from './capture-provenance';
@@ -794,10 +795,10 @@ function parseOneCandidate(rawCandidate: unknown, validLabels: Set<string>): Par
   const valueProvided = Object.prototype.hasOwnProperty.call(candidate, 'value');
   const actionProvided = Object.prototype.hasOwnProperty.call(candidate, 'suggestedAction');
   return {
-    judgment: boundedRequiredText(candidate.judgment, 'judgment', 4_000, true),
+    judgment: boundedRequiredText(candidate.judgment, 'judgment', RECALL_TEXT_LIMITS.statement, true),
     value: valueProvided ? boundedRequiredText(candidate.value, 'value', 1_000) : '',
     valueProvided,
-    summary: boundedRequiredText(candidate.summary, 'summary', 1_000),
+    summary: boundedRequiredText(candidate.summary, 'summary', RECALL_TEXT_LIMITS.summary),
     ...(uncertainty ? { uncertainty } : {}),
     // New formation has one content contract. Old model labels are ignored;
     // an update's historical type is resolved from its actual target by the host.

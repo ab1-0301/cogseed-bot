@@ -851,7 +851,6 @@ describe('治理动作', () => {
 
   it('选用旧版不把 legacy scope 倒退回主记录（2026-09-17 修）：迁移不再重复 bump', async () => {    const uid = 'user-select-scope';
     const { candidates, assets } = await modules();
-    // v1 快照带词表化之前的自由文本 scope（实机 aa-34b688 场景：scope='personal'）。
     const candidate = await createNightlyCandidateFixture(uid, {
       judgment: 'Prefer concise direct answers.',
       summary: 'Concise answer habit',
@@ -859,14 +858,20 @@ describe('治理动作', () => {
       sourceRefs: [{ kind: 'execution', id: 'exec-scope' }],
     });
     const asset = (await candidates.promoteRecallCandidate(uid, candidate.id, { actor: 'user' })).asset;
+    // v1 快照模拟词表化前的自由文本 scope；主记录保持受控词表值。
+    const versionFile = path.join(tmpDir, uid, 'cloud', 'recall', 'jsonl', 'ability-asset-versions', `${asset.id}.jsonl`);
+    const rows = fs.readFileSync(versionFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    const v1 = rows.find((row) => String(row.version) === '1')!;
+    v1.snapshot = { ...(v1.snapshot as Record<string, unknown>), scope: 'legacy-free-text-scope' };
+    fs.writeFileSync(versionFile, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
     await assets.updateAbilityAsset(uid, asset.id, { statement: 'Prefer concise direct answers with reasons.', reason: 'v2', actor: 'user' });
-    // 选用 v1（快照 scope='personal'）：主记录 scope 必须保持词表值，不能被
-    // 旧快照写回——否则下次启动 legacy scope 迁移又垫一个内容不变的新版本。
+    // 选用 v1：旧快照的 legacy scope 不能写回主记录，受控词表值保持不变。
     const selected = await assets.selectAbilityAssetVersion(uid, asset.id, '1', userAction('back to v1'));
-    expect(selected.scope).not.toBe('personal');
+    expect(selected.scope).toBe('personal');
+    expect(selected.scope).not.toBe('legacy-free-text-scope');
     expect(selected.statement).toBe(asset.statement);
     expect((await assets.listAbilityAssetVersions(uid, asset.id)).map((v) => v.version)).toEqual(['1', '2']);
-    // 迁移扫描零命中（修复前这里会命中 'personal' 再迁一遍）。
+    // 迁移扫描零命中。
     expect(await assets.migrateLegacyFreeTextScopes(uid)).toBe(0);
   });
 
