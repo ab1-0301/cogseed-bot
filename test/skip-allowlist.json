@@ -9,12 +9,6 @@
       "restore_when": "网关侧 PID 数据源与探活语义补齐后"
     },
     {
-      "file": "test/质检/regression-r1-asset-lifecycle.test.ts",
-      "title": "archived 非终态：内容仍可改（与 deleted 口径刻意区分）——行为记录",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-sm5-approval-audit-labels.test.ts",
       "title": "审批提议与确认后的审计动作、标签表及四语词条映射",
       "reason": "审批动作仍未接入 AUDIT_ACTION_LABELS；四语 audit_approval 词条已存在，因此旧探针的“词条全缺”断言也已过时，不能原样启用。",

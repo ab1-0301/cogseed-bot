@@ -195,7 +195,10 @@ export function validateOntologyDocument(raw: unknown): OntologyDocument {
   if (!result.success) throw new OntologyError('store_corrupt', 'invalid ontology document');
   const doc = result.data as OntologyDocument;
   if (Object.keys(doc.records).length > 25000 || Object.keys(doc.receipts).length > 20000)
-    throw new OntologyError('capacity_exceeded', 'ontology document exceeds capacity');
+    throw new OntologyError('capacity_exceeded',
+      `ontology document exceeds capacity (${Object.keys(doc.records).length}/25000 records, ${Object.keys(doc.receipts).length}/20000 commands); archive history or records before adding more`,
+      { records: { limit: 25000, current: Object.keys(doc.records).length },
+        receipts: { limit: 20000, current: Object.keys(doc.receipts).length }, remedy: 'archive_history' });
   for (const [key, record] of Object.entries(doc.records)) {
     if (key !== record.id) throw new OntologyError('store_corrupt', 'ontology record identity mismatch');
     if (record.kind !== 'module' && doc.records[record.moduleId]?.kind !== 'module')

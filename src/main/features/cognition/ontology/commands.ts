@@ -113,6 +113,34 @@ export function intervalsOverlap(a: OntologyAssertion, b: OntologyAssertion): bo
     && intervalStart(b.validity.from) < intervalEnd(a.validity.until);
 }
 function sameValue(a: OntologyValue, b: OntologyValue): boolean { return canonical(a) === canonical(b); }
+/** One bucket per module + predicate; rebuilt per command and maintained by
+ * save(). Conflict checks stay linear instead of scanning every record. */
+interface AssertionIndex {
+  bySlot: Map<string, OntologyAssertion[]>;
+  slotById: Map<string, string>;
+}
+const assertionSlot = (record: OntologyAssertion): string => `${record.moduleId}\0${record.definitionId}`;
+function buildAssertionIndex(doc: OntologyDocument): AssertionIndex {
+  const index: AssertionIndex = { bySlot: new Map(), slotById: new Map() };
+  for (const record of Object.values(doc.records)) addAssertionToIndex(index, record);
+  return index;
+}
+function addAssertionToIndex(index: AssertionIndex, record: OntologyRecord): void {
+  if (record.kind !== 'assertion') return;
+  const slot = assertionSlot(record);
+  const bucket = index.bySlot.get(slot);
+  if (bucket) bucket.push(record); else index.bySlot.set(slot, [record]);
+  index.slotById.set(record.id, slot);
+}
+function removeAssertionFromIndex(index: AssertionIndex, id: string): void {
+  const slot = index.slotById.get(id);
+  if (slot === undefined) return;
+  const bucket = index.bySlot.get(slot);
+  const position = bucket?.findIndex(record => record.id === id) ?? -1;
+  if (bucket && position >= 0) bucket.splice(position, 1);
+  if (bucket && !bucket.length) index.bySlot.delete(slot);
+  index.slotById.delete(id);
+}
 function assertRuleCondition(doc: OntologyDocument, moduleId: string, condition: import('./model').OntologyCondition | null, access: OntologyRecord['access']): void {
   if (!condition) return;
   if (condition.kind === 'all' || condition.kind === 'any') {
@@ -133,7 +161,7 @@ function assertRuleCondition(doc: OntologyDocument, moduleId: string, condition:
       || (definition.objectTypes.length && !definition.objectTypes.includes(object.typeId))) throw new OntologyError('invalid_rule', 'rule object identity or type mismatch');
   } else if (definition.valueType !== condition.object.valueType) throw new OntologyError('invalid_rule', 'rule literal type mismatch');
 }
-function assertRecordSemantics(doc: OntologyDocument, record: OntologyRecord): void {
+function assertRecordSemantics(doc: OntologyDocument, record: OntologyRecord, assertions?: AssertionIndex): void {
   if (record.kind === 'module') return;
   const parentModule = requireRecord(doc, record.moduleId, 'module');
   if (parentModule.status !== 'active' || (record.access === 'task' && parentModule.access !== 'task'))
@@ -166,7 +194,7 @@ function assertRecordSemantics(doc: OntologyDocument, record: OntologyRecord): v
       if (definition.objectTypes.length && !definition.objectTypes.includes(object.typeId))
         throw new OntologyError('invalid_type', 'assertion object type mismatch');
     } else if (definition.valueType !== record.object.valueType) throw new OntologyError('invalid_type', 'assertion literal type mismatch');
-    const conflicts = Object.values(doc.records).filter((other): other is OntologyAssertion => {
+    const conflicts = (assertions?.bySlot.get(assertionSlot(record)) ?? Object.values(doc.records)).filter((other): other is OntologyAssertion => {
       if (other.kind !== 'assertion' || other.id === record.id || other.status !== 'active'
         || other.definitionId !== record.definitionId || other.moduleId !== record.moduleId) return false;
       const slot = definition.cardinalityAnchor === 'subject' ? other.subjectId === record.subjectId
@@ -225,11 +253,16 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
   if (command.expectedRevision !== current.revision)
     throw new OntologyError('baseline_changed', 'ontology changed since it was loaded', { expected: command.expectedRevision, actual: current.revision });
   const doc: OntologyDocument = structuredClone(current), changed = new Set<string>();
+  const assertions = buildAssertionIndex(doc);
   if (Object.keys(doc.receipts).length >= 20000 || doc.history.length + command.actions.length * 2 > 100000)
-    throw new OntologyError('capacity_exceeded', 'ontology change history has reached its capacity');
+    throw new OntologyError('capacity_exceeded',
+      `ontology change history is full (${doc.history.length}/100000 entries, ${Object.keys(doc.receipts).length}/20000 commands); archive older changes before adding more`,
+      { limit: 100000, current: doc.history.length, receipts: Object.keys(doc.receipts).length, remedy: 'archive_history' });
   function save(value: unknown, intent: string, before?: OntologyRecord, sourceBefore = before): OntologyRecord {
     const record = validateOntologyRecord(preserveEditSources(value as Record<string, unknown>, sourceBefore));
+    removeAssertionFromIndex(assertions, record.id);
     doc.records[record.id] = record;
+    addAssertionToIndex(assertions, record);
     doc.history.push({ commandId: command.commandId, revision: current.revision + 1, intent, recordedAt, ...(before ? { before } : {}), after: structuredClone(record) });
     changed.add(record.id); return record;
   }
@@ -237,7 +270,9 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
   command.actions.forEach((action, index) => {
     const source = sourceOverride ? { ...sourceOverride, label: sourceOverride.label.trim() } : { kind: 'user' as const, label: action.sourceLabel };
     if (action.intent === 'create') {
-      if (Object.keys(doc.records).length >= 25000) throw new OntologyError('capacity_exceeded', 'ontology record capacity reached');
+      if (Object.keys(doc.records).length >= 25000) throw new OntologyError('capacity_exceeded',
+        `ontology record capacity is full (${Object.keys(doc.records).length}/25000 records); archive unused records before adding more`,
+        { limit: 25000, current: Object.keys(doc.records).length, remedy: 'archive_records' });
       const id = action.recordId || newId(String(index));
       if (doc.records[id]) throw new OntologyError('already_exists', 'ontology id is already in use');
       if (['id', 'version', 'status', 'createdAt', 'updatedAt', 'source'].some(key => Object.hasOwn(action.record, key)))
@@ -312,7 +347,9 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
         if (JSON.stringify(redirected) !== JSON.stringify(record)) redirects.push({ before: structuredClone(record), after: redirected });
       }
       if (redirects.length + 2 > 100 || doc.history.length + redirects.length + 2 > 100000)
-        throw new OntologyError('capacity_exceeded', 'merge impact exceeds the safe operation limit');
+        throw new OntologyError('capacity_exceeded',
+          `merge would exceed the safe impact limit (${redirects.length} affected records, ${doc.history.length}/100000 history entries); archive older changes or split the merge`,
+          { limit: 100, current: redirects.length, history: doc.history.length, remedy: 'archive_history' });
       save({ ...targetRecord, aliases: [...new Set([...targetRecord.aliases, ...before.aliases, before.name])].filter(name => name !== targetRecord.name),
         source, version: targetRecord.version + 1, updatedAt: recordedAt }, 'merge_target', targetRecord);
       for (const redirect of redirects) save({ ...redirect.after, source, version: redirect.before.version + 1, updatedAt: recordedAt }, 'merge_redirect', redirect.before);
@@ -322,7 +359,9 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
       if (!entries.some(row => row.intent === 'merge_source' && row.after.id === before.id)
         || entries.some(row => !row.before) || before.status !== 'archived')
         throw new OntologyError('invalid_intent', 'no reversible identity merge for this record');
-      if (entries.length > 100 || doc.history.length + entries.length > 100000) throw new OntologyError('capacity_exceeded', 'merge recovery exceeds history capacity');
+      if (entries.length > 100 || doc.history.length + entries.length > 100000) throw new OntologyError('capacity_exceeded',
+        `merge recovery would exceed history capacity (${entries.length} entries to restore, ${doc.history.length}/100000 used); archive older changes first`,
+        { limit: 100000, current: doc.history.length, entries: entries.length, remedy: 'archive_history' });
       for (const entry of entries) {
         const latest = requireRecord(doc, entry.after.id);
         if (latest.version !== entry.after.version || JSON.stringify(latest) !== JSON.stringify(entry.after))
@@ -366,13 +405,13 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
   // Check the final batch, so creating a module and its definitions in one atomic group is valid.
   for (const id of changed) {
     const record = doc.records[id];
-    if (record.status === 'active') assertRecordSemantics(doc, record);
+    if (record.status === 'active') assertRecordSemantics(doc, record, assertions);
   }
   // Definition/reference edits must not invalidate any already saved active content.
   if ([...changed].some(id => ['definition', 'reference', 'entity', 'module'].includes(doc.records[id].kind))) {
     for (const record of Object.values(doc.records)) if (record.status === 'active'
       && (record.kind === 'module' || doc.records[record.moduleId]?.status === 'active')
-      && ['entity', 'assertion', 'rule'].includes(record.kind)) assertRecordSemantics(doc, record);
+      && ['entity', 'assertion', 'rule'].includes(record.kind)) assertRecordSemantics(doc, record, assertions);
   }
   doc.revision++;
   const receipt: OntologyReceipt = { commandId: command.commandId, requestHash, revision: doc.revision, recordedAt, changedIds: [...changed] };

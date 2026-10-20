@@ -151,7 +151,8 @@ describe('资产状态机边界', () => {
   });
 
   // 归档内容是否可变与删除保留期内不可变是不同的状态边界。
-  it.skip('archived 非终态：内容仍可改（与 deleted 口径刻意区分）——行为记录', async () => {
+  // 已确认口径：archived 不是终态，允许继续修改内容，状态保持 archived。
+  it('archived 非终态：内容仍可改（与 deleted 口径刻意区分）', async () => {
     const assets = await loadAssets();
     await mkAsset('aa-arch');
     await assets.archiveAbilityAsset(UID, 'aa-arch', ACT);
