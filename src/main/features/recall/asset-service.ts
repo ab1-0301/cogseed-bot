@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { safeId, writeJson } from '../../storage';
 import { recallJsonlPath, recallJsonRecordPath } from './paths';
-import { normalizeCognitionSourceRefs, type CognitionSourceRef } from './source-service';
+import { normalizeCognitionSourceRefs, cognitionSourceDependsOn, type CognitionSourceRef } from './source-service';
 import {
   appendRecallJsonlRecord, listRecallJsonlRecords, createRecallCollectionReader, readRecallJsonRecord,
   removeRecallJsonlStream, removeRecallJsonlRecords, updateRecallJsonRecord,
@@ -2478,7 +2478,7 @@ export async function pauseAbilityAssetForRevokedEvidence(
     // 证据撤销只暂停 active 资产，不改变 archived/deleted 等状态及保留期。
     if (
       current.status !== 'active'
-      || !current.evidenceRefs.some((ref) => ref.kind === source.kind && ref.id === source.id)
+      || !current.evidenceRefs.some(ref => cognitionSourceDependsOn(ref, source))
     ) return current;
     paused = true;
     return { ...current, status: 'paused', updatedAt: new Date().toISOString() };
@@ -2510,7 +2510,7 @@ export async function downgradeAbilityAssetMaturityForRevokedEvidence(
       || current.status === 'deleted'
       || current.maturity === 'seed'
       || current.maturity === 'bud'
-      || !current.evidenceRefs.some((ref) => ref.kind === source.kind && ref.id === source.id)
+      || !current.evidenceRefs.some(ref => cognitionSourceDependsOn(ref, source))
     ) return current;
     downgraded = true;
     return { ...current, maturity: 'bud', updatedAt: new Date().toISOString() };

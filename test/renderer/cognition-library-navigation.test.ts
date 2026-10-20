@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import * as vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { loadCognitionAssets } from './helpers/cognition-renderer';
+import { nightlyFormation } from './helpers/nightly-candidate';
 
 const appSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/cognition-assets/app.js'), 'utf8');
 const asset = (id: string) => ({ id, type: 'template', title: `模板 ${id}`, statement: '核对目标、事实、风险与下一步行动。', scope: 'report', status: 'active', version: '1', activeVersion: '1', updatedAt: '2026-10-11T00:00:00Z' });
@@ -27,9 +28,9 @@ function delegatedFixture(route: Record<string, unknown> = { name: 'activity' })
   vm.runInContext(instrumented, loaded.context, { filename: 'cognition-assets/app.js' });
   loaded.ns.__bindLibraryEventsForTest(root);
   delete loaded.ns.__bindLibraryEventsForTest;
-  const click = async (act: string, id: string, form?: { dataset: { assetEditId: string } }) => {
+  const click = async (act: string, id: string, form?: { dataset: { assetEditId: string } }, data = {}) => {
     const node: any = {
-      dataset: act === 'data-go-asset' ? { goAsset: id } : { act, id, kind: 'agent' },
+      dataset: act === 'data-go-asset' ? { goAsset: id } : { act, id, kind: 'agent', ...data },
       getAttribute: () => null,
       classList: { add() {}, remove() {} }, setAttribute() {}, removeAttribute() {},
       closest: (selector: string) => selector === '[data-go-asset]' ? (act === 'data-go-asset' ? node : null)
@@ -88,5 +89,32 @@ describe('我的认知外部导航与范围草稿委托', () => {
     expect(loaded.store.route).toMatchObject({ assetId: 'asset-b', assetEdit: '' });
     expect(loaded.store.assetEditDrafts).not.toHaveProperty('asset-a');
     expect(loaded.store.assets[0].scopePolicy).toEqual({ agentIds: ['agent-private'] });
+  });
+});
+
+describe('活动详情打开附件来源', () => {
+  it.each(['available', 'changed'])('%s 来源在打开前回读，只有可读附件才退出抽屉', async state => {
+    const loaded = delegatedFixture({ name: 'activity', candidateId: 'synthetic-review' });
+    loaded.store.candidates = [{ ...nightlyFormation(), id: 'synthetic-review', summary: '合成检查',
+      judgment: '预计检查通过后可用。', status: 'pending_review', suggestedType: 'cognition', suggestedScope: 'general',
+      capabilities: { countsAsPending: true, canPromote: true, canEdit: true, canReject: true } }];
+    expect(loaded.render()).toContain('ca-activity-detail is-drawer-open');
+    loaded.ns.api.call = vi.fn(async () => ({ items: [{ state, ref: { id: 'synthetic-attachment' },
+      openTarget: { conversationId: 'synthetic-chat', messageId: 'synthetic-message', attachmentName: 'synthetic.txt' } }] }));
+    loaded.window.cogseed.invoke = vi.fn(async () => ({ ok: true, path: '/synthetic/attachments/synthetic.txt' }));
+    loaded.context.openChatFileViewer = vi.fn(async () => {
+      expect(loaded.render()).not.toContain('ca-activity-detail is-drawer-open');
+    });
+    loaded.ns.alertUser = vi.fn();
+    await loaded.click('open-review-source', 'synthetic-attachment', undefined, { evidenceKey: 'candidate:synthetic-review' });
+    expect(loaded.ns.api.call).toHaveBeenCalledWith('recall.reviewEvidence.read', { candidateId: 'synthetic-review' });
+    if (state === 'available') {
+      expect(loaded.context.openChatFileViewer).toHaveBeenCalledWith('/synthetic/attachments/synthetic.txt', 'synthetic.txt', { cid: 'synthetic-chat' });
+      expect(loaded.store.route.candidateId).toBe('synthetic-review');
+    } else {
+      expect(loaded.context.openChatFileViewer).not.toHaveBeenCalled();
+      expect(loaded.render()).toContain('ca-activity-detail is-drawer-open');
+      expect(loaded.ns.alertUser).toHaveBeenCalled();
+    }
   });
 });

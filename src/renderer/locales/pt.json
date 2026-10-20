@@ -1,4 +1,12 @@
 {
+  "cognition.activity_source_ambiguous": "O mesmo trecho aparece em vários locais. A referência não foi resolvida.",
+  "cognition.activity_source_unmatched": "A referência foi preservada, mas o trecho não foi encontrado na mensagem ou nos anexos.",
+  "cognition.activity_previous_content": "Ver conteúdo anterior",
+  "cognition.activity_source_lines": "Linhas {start}–{end} da fonte",
+  "cognition.activity_source_changed": "A fonte mudou. Revise o original.",
+  "cognition.activity_content_review_required": "Revise as fontes e a redação antes de salvar.",
+  "cognition.activity_source_review_required": "Confira a mensagem e o anexo da fonte registrada.",
+
   "cognition.scan_failure_empty_output": "O modelo retornou conteúdo vazio",
   "cognition.scan_failure_model_error": "Falha na solicitação ao modelo",
   "cognition.scan_failure_connection": "Falha na conexão com o modelo",

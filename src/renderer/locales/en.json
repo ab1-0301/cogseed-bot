@@ -1,4 +1,12 @@
 {
+  "cognition.activity_source_ambiguous": "The same passage appears in multiple locations. Its reference is unresolved.",
+  "cognition.activity_source_unmatched": "The source reference is retained, but the passage was not found in its message or attachments.",
+  "cognition.activity_previous_content": "View previous content",
+  "cognition.activity_source_lines": "Source lines {start}–{end}",
+  "cognition.activity_source_changed": "The source changed. Review the original again.",
+  "cognition.activity_content_review_required": "Review the sources and wording before saving this proposal.",
+  "cognition.activity_source_review_required": "The recorded source needs review. Check its message and attachment.",
+
   "cognition.scan_failure_empty_output": "Model returned empty content",
   "cognition.scan_failure_model_error": "Model request failed",
   "cognition.scan_failure_connection": "Model connection failed",

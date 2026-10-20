@@ -1971,6 +1971,7 @@ export async function recordRecallCandidateAutomaticHold(userId: string, expecte
  * outside locks; changed candidates or an already committed handoff cannot be rebased. */
 export async function replaceRecallCandidateOntologyFormation(
   userId: string, candidateId: string, plan: OntologyFormationPlan, expectedCandidate: RecallCandidateRecord,
+  options: { actor?: 'user' | 'system' } = {},
 ): Promise<RecallCandidateRecord> {
   return withRecallCandidatePromotionLock(userId, async () => asCandidate(await updateRecallJsonRecord(userId, 'candidates', candidateId, async raw => {
     if (!raw) throw recallCandidateError('recall_candidate_not_found', 'recall candidate not found');
@@ -1980,8 +1981,34 @@ export async function replaceRecallCandidateOntologyFormation(
     await assertCandidateHasNoAppliedHandoff(userId, current);
     if (!isDeepStrictEqual(current, expectedCandidate)) throw Object.assign(new Error('candidate changed while its ontology preview was being rechecked'), { code: 'ontology_recheck_candidate_changed' });
     const now = new Date().toISOString();
-    return { ...current, ontologyFormation: normalizeOntologyFormationPlan(userId, candidateId, bindOntologyFormationPlan(candidateId, plan)),
-      reviewDecisionId: undefined, userModifiedAt: current.userModifiedAt || now, updatedAt: now };
+    const { reviewDecisionId: _decision, ...reviewable } = current;
+    return { ...reviewable, ontologyFormation: normalizeOntologyFormationPlan(userId, candidateId, bindOntologyFormationPlan(candidateId, plan)),
+      ...(options.actor === 'system' ? {} : { userModifiedAt: current.userModifiedAt || now }), updatedAt: now };
+  })));
+}
+
+/** A prepared stock job is durable before the candidate points to it. The one
+ * candidate write switches its preview, sources and host proof together. An
+ * interrupted pre-publication job grants nothing and can be retried. */
+export async function replaceStockOntologyCandidate(userId: string, expected: RecallCandidateRecord,
+  prepared: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
+  if (expected.proposalTarget !== 'ontology' || prepared.proposalTarget !== 'ontology' || !prepared.ontologyFormation)
+    throw new Error('stock replacement requires an independent ontology proposal');
+  await verifyStockOrganizationCandidate(userId, prepared, { newWrite: true });
+  return withRecallCandidatePromotionLock(userId, async () => asCandidate(await updateRecallJsonRecord(userId, 'candidates', expected.id, async raw => {
+    if (!raw) throw new Error('recall candidate not found');
+    const current = asCandidate(raw);
+    if (isTerminalCandidate(current.status) || !isDeepStrictEqual(current, expected))
+      throw Object.assign(new Error('candidate changed during stock review'), { code: 'ontology_recheck_candidate_changed' });
+    assertCandidateNotInOntologyHandoff(current);
+    await assertCandidateHasNoAppliedHandoff(userId, current);
+    await verifyStockOrganizationCandidate(userId, prepared, { newWrite: true });
+    const { reviewDecisionId: _decision, ...reviewable } = current;
+    return { ...reviewable, captureKey: prepared.captureKey, judgment: prepared.judgment, summary: prepared.summary,
+      evidenceSummary: prepared.evidenceSummary, sourceRefs: prepared.sourceRefs, evidenceRefs: prepared.evidenceRefs,
+      stockOrganizationProvenance: prepared.stockOrganizationProvenance,
+      ontologyFormation: normalizeOntologyFormationPlan(userId, current.id, bindOntologyFormationPlan(current.id, prepared.ontologyFormation!)),
+      updatedAt: new Date().toISOString() };
   })));
 }
 

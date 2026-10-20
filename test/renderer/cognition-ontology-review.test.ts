@@ -68,6 +68,9 @@ describe('独立本体建议的阅读与编辑', () => {
     const blocked = setup({ ontologyFormation: { ...plan, blockedReasons: ['candidate_edited_requires_ontology_review'] } }).render();
     expect(blocked).toContain('修改要求尚未应用'); expect(blocked).toContain('会调用模型');
     expect(blocked).toContain('按要求生成建议'); expect(blocked).toMatch(/disabled[^>]*data-act="cand-adopt-with-form"/);
+    const failed = setup({ ontologyFormation: { ...plan, blockedReasons: ['stock_recheck_failed'] } }).render();
+    expect(failed).toContain('重新核对未完成'); expect(failed).not.toContain('stock_recheck_failed');
+    expect(failed).toMatch(/disabled[^>]*data-act="cand-adopt-with-form"/);
     const done = setup({ status: 'integrated', capabilities: { isTerminal: true } }); done.store.route.activityView = 'done';
     const html = done.render(); expect(html).toContain(after.description); expect(html).toContain('本次保存内容');
     expect(html).not.toContain('data-act="activity-edit"'); expect(html).not.toContain('data-act="formation-recheck"');
@@ -103,6 +106,43 @@ it.each([
 it('修改前只列受影响的字段，不因来源标签变化展开整份旧结构', () => {
   const html = setup({ ontologyFormation: { ...plan, previewChanges: [{ before, after: { ...after, source: { label: '合成新依据' } }, intent: 'update' }] } }).render();
   const changes = html.slice(html.indexOf('<section class="ca-review-changes">'), html.indexOf('<section class="ca-review-evidence">'));
-  expect(changes).toContain('含义与说明'); expect(changes).toContain('未记录'); expect(changes).toContain('合成检查规范');
+  expect(changes).toContain('含义与说明'); expect(changes).toContain('未记录'); expect(changes).not.toContain('合成检查规范');
+  expect(changes).not.toContain('合成新依据'); expect(changes).toContain('<details><summary>查看修改前内容');
   expect(changes).not.toContain('允许的主体类型'); expect(changes).not.toContain('状态与使用权限');
+});
+
+it('涉及确定程度或数值的旧正文保持展开，来源 ID 不作为名称', () => {
+  const old = { ...before, description: '预计完成 3 项测试后可用，日期待确认。',
+    source: { label: '会话 synthetic-chat/msg_abcdef012345 · 已确认 · 原始转写' } };
+  const html = setup({ ontologyFormation: { ...plan, previewChanges: [{ before: old, after, intent: 'update' }] } }).render();
+  const body = html.slice(html.indexOf('class="ca-activity-detail-body ca-detail-body"'));
+  expect(body).toContain('<details open><summary>查看修改前内容');
+  expect(body).toContain(old.description); expect(body).not.toContain('msg_abcdef012345');
+  expect(body).not.toContain('原始转写');
+});
+it('否定变化不能藏在折叠的旧正文中', () => {
+  const html = setup({ ontologyFormation: { ...plan, previewChanges: [{
+    before: { ...before, description: '测试未通过。' },
+    after: { ...after, description: '测试通过。' }, intent: 'update',
+  }] } }).render();
+  expect(html).toContain('<details open><summary>查看修改前内容');
+});
+
+it('来源集中展示一次，长原文、行号和附件入口来自证据读取；失效后不展示旧摘录', () => {
+  const ref = { kind: 'artifact_file', id: 'att-abcdef0123456789', title: 'transcript.txt',
+    locator: { conversationId: 'synthetic-chat', messageId: 'synthetic-message', attachmentName: 'transcript.txt' } };
+  const loaded = setup({ sourceRefs: [ref, ref], evidenceRefs: [ref, ref] });
+  const excerpt = '合成转写。'.repeat(80) + '预计可用，尚待测试。';
+  loaded.store.reviewEvidence = { ['candidate:' + candidate.id]: { items: [{ ref, state: 'available', title: ref.title,
+    excerpt, location: { startLine: 2, endLine: 8 }, openTarget: ref.locator }] } };
+  const html = loaded.render();
+  expect(html.split('class="ca-review-source"')).toHaveLength(2);
+  expect(html).toContain(excerpt); expect(html).toContain('原文第 2–8 行');
+  expect(html).toContain('data-act="open-review-source"');
+  const visible = html.replace(/<[^>]*>/g, ' ');
+  expect(visible).not.toContain(ref.id);
+  loaded.store.reviewEvidence['candidate:' + candidate.id].items[0].state = 'changed';
+  const changed = loaded.render();
+  expect(changed).not.toContain(excerpt); expect(changed).not.toContain('data-act="open-review-source"');
+  expect(changed).toContain('来源内容发生变化');
 });

@@ -1,4 +1,12 @@
 {
+  "cognition.activity_source_ambiguous": "同じ原文が複数箇所にあり、引用位置が確定していません。",
+  "cognition.activity_source_unmatched": "出典の手がかりは保持されていますが、該当するメッセージや添付ファイルに原文が見つかりません。",
+  "cognition.activity_previous_content": "変更前の内容を見る",
+  "cognition.activity_source_lines": "原文 {start}〜{end} 行",
+  "cognition.activity_source_changed": "出典が変更されました。原文を再確認してください。",
+  "cognition.activity_content_review_required": "保存前に出典と表現を確認してください。",
+  "cognition.activity_source_review_required": "記録された出典のメッセージと添付ファイルを確認してください。",
+
   "cognition.scan_failure_empty_output": "モデルが空の内容を返しました",
   "cognition.scan_failure_model_error": "モデルリクエストが失敗しました",
   "cognition.scan_failure_connection": "モデルに接続できません",

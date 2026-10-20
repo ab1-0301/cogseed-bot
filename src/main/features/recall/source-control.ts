@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cognitionMessageSourceId } from './source-identity';
 import { withCognitionTransition } from '../cognition_bridge';
 import * as fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -15,6 +16,7 @@ import { recallJsonRecordPath } from './paths';
 import {
   COGNITION_SOURCE_TYPES,
   cognitionSourceRefKey,
+  cognitionSourceDependsOn,
   normalizeCognitionSourceRef,
   type CognitionSourceRef,
   type CognitionSourceType,
@@ -34,6 +36,7 @@ export interface CognitionSourceControlRecord extends RecallJsonRecord {
   scope?: CognitionSourceRef['scope'];
   title?: string;
   sourceVersion?: string;
+  locator?: CognitionSourceRef['locator'];
   availability: CognitionSourceAvailability;
   lastErrorCode?: string;
   createdAt: string;
@@ -64,10 +67,12 @@ export function cognitionSourceControlId(source: Pick<CognitionSourceRef, 'kind'
 }
 
 /** A read-boundary invalidation token, never an approval or availability grant. */
-export function cognitionSourceControlSnapshot(userId: string, source: Pick<CognitionSourceRef, 'kind' | 'id'>): string {
+export function cognitionSourceControlSnapshot(userId: string, source: Pick<CognitionSourceRef, 'kind' | 'id'> & Partial<Pick<CognitionSourceRef, 'locator'>>): string {
+  const parent = source.locator ? ':' + cognitionSourceControlSnapshot(userId, { kind: 'conversation', id: source.locator.conversationId })
+    + ':' + cognitionSourceControlSnapshot(userId, { kind: 'conversation', id: cognitionMessageSourceId(source.locator.conversationId, source.locator.messageId) }) : '';
   const file = recallJsonRecordPath(userId, SOURCE_CONTROL_COLLECTION, cognitionSourceControlId(source));
-  try { return createHash('sha256').update(readFileSync(file)).digest('hex'); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'; throw error; }
+  try { return createHash('sha256').update(readFileSync(file)).digest('hex') + parent; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing' + parent; throw error; }
 }
 
 function isSourceType(value: unknown): value is CognitionSourceType {
@@ -96,6 +101,7 @@ function asSourceControl(value: RecallJsonRecord): CognitionSourceControlRecord 
     scope: value.scope,
     title: value.title,
     sourceVersion: value.sourceVersion,
+    locator: value.locator,
   });
   if (!source || source.taxonomyVersion !== 2) throw new Error('malformed cognition source control source');
   if (cognitionSourceControlId(source) !== value.id) throw new Error('cognition source control identity mismatch');
@@ -105,6 +111,7 @@ function asSourceControl(value: RecallJsonRecord): CognitionSourceControlRecord 
     sourceId: source.id,
     subtype: source.subtype,
     ...(source.scope ? { scope: source.scope } : {}),
+    ...(source.locator ? { locator: source.locator } : {}),
     ...(source.title ? { title: source.title } : {}),
     ...(source.sourceVersion ? { sourceVersion: source.sourceVersion } : {}),
   } as CognitionSourceControlRecord;
@@ -168,6 +175,7 @@ async function setSourceControl(
       ...(source.scope ? { scope: source.scope } : {}),
       ...(source.title ? { title: source.title } : previous?.title ? { title: previous.title } : {}),
       ...(source.sourceVersion ? { sourceVersion: source.sourceVersion } : previous?.sourceVersion ? { sourceVersion: previous.sourceVersion } : {}),
+      ...(source.locator ? { locator: source.locator } : previous?.locator ? { locator: previous.locator } : {}),
       availability,
       ...(lastErrorCode ? { lastErrorCode } : {}),
       createdAt: previous?.createdAt || now,
@@ -203,10 +211,13 @@ export function clearCognitionSourceFailure(userId: string, source: CognitionSou
 
 export async function isCognitionSourceEnabled(
   userId: string,
-  source: Pick<CognitionSourceRef, 'kind' | 'id'>,
+  source: Pick<CognitionSourceRef, 'kind' | 'id'> & Partial<Pick<CognitionSourceRef, 'locator'>>,
 ): Promise<boolean> {
   const control = await readCognitionSourceControl(userId, source);
-  return !control || control.availability === 'active';
+  if (control && control.availability !== 'active') return false;
+  if (source.locator) return await isCognitionSourceEnabled(userId, { kind: 'conversation', id: source.locator.conversationId })
+    && await isCognitionSourceEnabled(userId, { kind: 'conversation', id: cognitionMessageSourceId(source.locator.conversationId, source.locator.messageId) });
+  return true;
 }
 
 export async function removeCognitionSource(
@@ -217,9 +228,7 @@ export async function removeCognitionSource(
   const source = requireCatalogSource(sourceInput);
   const control = await setSourceControl(userId, source, 'removed');
   const assets = await listAbilityAssets(userId);
-  const affected = assets.filter((asset) => asset.evidenceRefs.some((ref) => (
-    ref.kind === source.kind && ref.id === source.id
-  )));
+  const affected = assets.filter(asset => asset.evidenceRefs.some(ref => cognitionSourceDependsOn(ref, source)));
   const affectedAssetIds = affected.map((asset) => asset.id);
   if (!revokeAssets) {
     const [downgrades, pauses] = await Promise.all([
@@ -271,9 +280,7 @@ export async function previewCognitionSourceRemoval(
 ): Promise<CognitionSourceRemovalImpact> {
   const source = requireCatalogSource(sourceInput);
   const assets = await listAbilityAssets(userId);
-  const affected = assets.filter((asset) => asset.evidenceRefs.some((ref) => (
-    ref.kind === source.kind && ref.id === source.id
-  )));
+  const affected = assets.filter(asset => asset.evidenceRefs.some(ref => cognitionSourceDependsOn(ref, source)));
   return {
     affectedAssetCount: affected.length,
     revocableAssetCount: affected.filter((asset) => asset.status !== 'revoked').length,

@@ -283,6 +283,11 @@
       activityDrawer = narrowActivity();
       activityWasNarrow = narrowActivity();
     },
+    closeForSourcePreview() {
+      if (!activityDrawer) return;
+      activityDrawer = false;
+      NS.notify();
+    },
     captureRenderState(root) {
       const body = root?.querySelector?.('.ca-activity-detail-body');
       const list = root?.querySelector?.('.ca-activity-table-wrap');

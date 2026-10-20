@@ -93,7 +93,7 @@
       if (NS.library && await NS.library.handleClick(el)) return;
       if (NS.activityController && await NS.activityController.handleClick(el)) return;
       if (S.route.name === 'activity' && NS.activityController
-        && ['tab', 'go-back', 'go-organize-settings', 'open-asset', 'go-inbox-asset', 'open-conversation', 'open-cleanup', 'open-cleanup-report', 'open-candidate', 'cand-decide'].includes(act)
+        && ['tab', 'go-back', 'go-organize-settings', 'open-asset', 'go-inbox-asset', 'open-conversation', 'open-review-source', 'open-cleanup', 'open-cleanup-report', 'open-candidate', 'cand-decide'].includes(act)
         && !(await NS.activityController.guardNavigation())) return;
       const isWrite = WRITE_ACTIONS.has(act);
       if (isWrite) {
@@ -188,6 +188,21 @@
           case 'nightly-scan-stop': await A.stopNightlyScan(); break;
           case 'nightly-scan-now': {
             await A.runNightlyScanNow();
+            break;
+          }
+          case 'open-review-source': {
+            const [kind, targetId] = String(el.dataset.evidenceKey || '').split(':');
+            if (kind !== 'candidate' || S.route.name !== 'activity') break;
+            const result = await NS.api.call('recall.reviewEvidence.read', { candidateId: targetId });
+            const evidence = result.items?.find(item => item.ref?.id === id);
+            if (evidence?.state !== 'available' || !evidence.openTarget) throw new Error(T('cognition.activity_source_changed', '来源内容发生变化，需要重新核对原文。'));
+            const target = evidence.openTarget;
+            if (target.attachmentName) {
+              const file = await window.cogseed.invoke('attachments.absPath', { cid: target.conversationId, name: target.attachmentName });
+              if (!file?.ok || typeof openChatFileViewer !== 'function') throw new Error(T('cognition.source_unavailable_label', '来源记录不可用'));
+              NS.activityController?.closeForSourcePreview();
+              await openChatFileViewer(file.path, target.attachmentName, { cid: target.conversationId });
+            } else NS.openConversation(target.conversationId);
             break;
           }
           case 'open-conversation': NS.openConversation(id); break;

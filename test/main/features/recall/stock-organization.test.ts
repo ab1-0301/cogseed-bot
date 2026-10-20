@@ -324,6 +324,33 @@ it('detects changed and removed original sources without relying on a source-con
   await chats.deleteConversation(user, ref.id);
   expect(await (await import('../../../../src/main/features/recall/stock-organization')).inventoryStockOrganization(user)).toEqual([]);
 });
+it('allows expanded context for the same versioned anchor but rejects changed source bytes', async () => {
+  const chats = await import('../../../../src/main/features/chats');
+  await chats.createConversation(user, { conversationId: 'synthetic-stock-source', kind: 'normal', title: '合成来源' });
+  const page = vi.spyOn(chats, 'getMessagesPage').mockResolvedValue({ history: [
+    { id: 'synthetic-message', from: 'user', text: oldBody, ts: '2026-01-01T00:00:00Z' },
+  ], nextCursor: null } as any);
+  try {
+    const { cognitionMessageSourceId } = await import('../../../../src/main/features/recall/source-identity');
+    const { readLocatedSource } = await import('../../../../src/main/features/recall/source-locator');
+    const { normalizeCognitionSourceRef } = await import('../../../../src/main/features/recall/source-service');
+    const ref = normalizeCognitionSourceRef({ kind: 'conversation', subtype: 'message',
+      id: cognitionMessageSourceId('synthetic-stock-source', 'synthetic-message'),
+      locator: { conversationId: 'synthetic-stock-source', messageId: 'synthetic-message' } })!;
+    ref.sourceVersion = (await readLocatedSource(user, ref)).sourceVersion;
+    await seed({ evidenceRefs: [ref] });
+    const stock = await import('../../../../src/main/features/recall/stock-organization');
+    const unit = (await stock.inventoryStockOrganization(user))[0];
+    unit.evidence[0].excerpt = oldBody.slice(0, 8);
+    unit.evidence[0].location = { startLine: 1, endLine: 1 };
+    await expect(stock.assertStockOrganizationBaseline(user, unit)).resolves.toBeUndefined();
+    page.mockResolvedValue({ history: [
+      { id: 'synthetic-message', from: 'user', text: oldBody + '新增条件。', ts: '2026-01-01T00:00:00Z' },
+    ], nextCursor: null } as any);
+    await expect(stock.assertStockOrganizationBaseline(user, unit))
+      .rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+  } finally { page.mockRestore(); }
+});
 it('does not repeat a rejected ontology suggestion because an unrelated module changed', async () => {
   const ontology = await ontologyFixture();
   responses({ outcome: 'proposal', reason: '按条件与例外分段。', ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
@@ -423,7 +450,102 @@ it('keeps the old preview blocked when revised ontology instructions produce an 
   responses({ outcome: 'proposal', reason: '合成无依据修改。', ontologyChanges: { reason: '调整', evidence: ['stored-version'],
     actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: '新增 99 项检查。' } }] } }, false);
   await expect((await import('../../../../src/main/features/recall/ontology-formation-recheck')).recheckOntologyFormation(user, row.id)).rejects.toThrow('preserve');
-  expect((await candidate()).ontologyFormation).toEqual(baseline.ontologyFormation);
-  expect((await candidate()).ontologyFormation?.blockedReasons).toContain('candidate_edited_requires_ontology_review');
+  expect((await candidate()).ontologyFormation?.previewChanges).toEqual(baseline.ontologyFormation?.previewChanges);
+  expect((await candidate()).ontologyFormation?.actions).toEqual(baseline.ontologyFormation?.actions);
+  expect((await candidate()).ontologyFormation?.blockedReasons).toEqual(
+    expect.arrayContaining(['candidate_edited_requires_ontology_review', 'stock_recheck_failed']));
+  expect(stockJobs().find(job => job.replacesJobId === row.stockOrganizationProvenance?.jobId))
+    .toMatchObject({ state: 'failed', reviewKind: 'content' });
   expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ requirement: oldBody, version: 1 });
+});
+
+it('switches the stock proof and source snapshot together without a model call or clearing a content hold', async () => {
+  await ontologyFixture();
+  responses({ outcome: 'proposal', reason: '按核对步骤分段。', ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: newBody } }] } });
+  await run(); const row = await candidate();
+  const stock = await import('../../../../src/main/features/recall/stock-organization');
+  const held = await stock.holdStockOntologyCandidate(user, row, 'content_review_required');
+  const result = await stock.refreshStockOntologyCandidate(user, held, 'sources');
+  expect(result.id).toBe(row.id); expect(result.captureKey).not.toBe(row.captureKey);
+  expect(result.ontologyFormation?.actions).toEqual(row.ontologyFormation?.actions);
+  expect(result.ontologyFormation?.previewChanges[0].after).toMatchObject({ requirement: newBody, version: 2 });
+  expect(result.ontologyFormation?.previewChanges[0].before).toEqual(row.ontologyFormation?.previewChanges[0].before);
+  expect(result.ontologyFormation?.blockedReasons).toContain('content_review_required');
+  expect(result.userModifiedAt).toBeUndefined(); expect(model).toHaveBeenCalledTimes(2);
+  await expect((await import('../../../../src/main/features/recall/stock-organization-provenance')).verifyStockOrganizationCandidate(user, result)).resolves.toBeTruthy();
+  expect(stockJobs().find(job => job.id === row.stockOrganizationProvenance?.jobId)?.state).toBe('proposed');
+  expect(stockJobs().find(job => job.id === result.stockOrganizationProvenance?.jobId))
+    .toMatchObject({ state: 'proposed', replacesJobId: row.stockOrganizationProvenance?.jobId, candidateId: row.id });
+  const reviewReason = '分开核对数量与来源条件，保留离线草稿的例外。';
+  const copyRepaired = await stock.refreshStockOntologyCandidate(user, result, 'sources', { reviewReason });
+  expect(copyRepaired.ontologyFormation?.reason).toBe(reviewReason);
+  expect(copyRepaired.evidenceSummary).toBe(reviewReason);
+  expect(copyRepaired.ontologyFormation?.previewChanges[0].after).toMatchObject({ requirement: newBody, version: 2 });
+  expect(copyRepaired.ontologyFormation?.previewChanges[0].before).toEqual(row.ontologyFormation?.previewChanges[0].before);
+  expect(copyRepaired.ontologyFormation?.blockedReasons).toContain('content_review_required');
+  expect(copyRepaired.userModifiedAt).toBeUndefined(); expect(model).toHaveBeenCalledTimes(2);
+});
+
+it('refuses to overwrite a user edit made while the model is checking', async () => {
+  await ontologyFixture();
+  responses({ outcome: 'proposal', reason: '按核对步骤分段。', ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: newBody } }] } });
+  await run(); const row = await candidate();
+  const service = await import('../../../../src/main/features/recall/candidate-service');
+  const stock = await import('../../../../src/main/features/recall/stock-organization');
+  model.mockImplementation(async (_uid, input) => {
+    await service.updateRecallCandidate(user, row.id, { ...row, judgment: '用户在核对期间修改的要求。' });
+    return groundingResponse(input);
+  });
+  await expect(stock.refreshStockOntologyCandidate(user, row, 'content'))
+    .rejects.toMatchObject({ code: 'ontology_recheck_candidate_changed' });
+  const current = await candidate();
+  expect(current.judgment).toBe('用户在核对期间修改的要求。');
+  expect(current.captureKey).toBe(row.captureKey);
+  expect(current.ontologyFormation?.previewChanges).toEqual(row.ontologyFormation?.previewChanges);
+  expect(current.ontologyFormation?.blockedReasons).not.toContain('stock_recheck_failed');
+});
+
+it.each(['extra target', 'processing copy'])('repairs one invalid recheck (%s) before grounding', async invalid => {
+  await ontologyFixture();
+  const proposal = { outcome: 'proposal', reason: '按核对步骤分段。', ontologyChanges: { reason: '保留条件与例外，分段呈现步骤。', evidence: ['stored-version'],
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: newBody } }] } };
+  responses(proposal); await run();
+  const stock = await import('../../../../src/main/features/recall/stock-organization');
+  const held = await stock.holdStockOntologyCandidate(user, await candidate(), 'content_review_required');
+  let extractions = 0;
+  model.mockImplementation(async (_uid, input) => {
+    if (input.budget.stage === 'extraction') {
+      expect(input.systemPrompt).not.toContain('## Candidate content contract');
+      expect(JSON.parse(input.message).previousProposal).toEqual(held.ontologyFormation?.actions);
+      extractions++;
+      if (extractions === 1) return { result: { text: JSON.stringify(invalid === 'extra target'
+        ? { ...proposal, content: { title: '多余目标', statement: newBody } }
+        : { ...proposal, ontologyChanges: { ...proposal.ontologyChanges, reason: '改为结构化中文表述，不改变实体身份和权限。' } }), meta: {} } };
+      expect(input.systemPrompt).toContain('上一次输出不符合独立本体记录的契约');
+      return { result: { text: JSON.stringify(proposal), meta: {} } };
+    }
+    return groundingResponse(input);
+  });
+  const refreshed = await stock.refreshStockOntologyCandidate(user, held, 'content');
+  expect(extractions).toBe(2);
+  expect(refreshed.ontologyFormation?.blockedReasons).toEqual([]);
+  expect(refreshed.ontologyFormation?.previewChanges[0].after).toMatchObject({ requirement: newBody });
+});
+
+it('rejects a metadata-only recheck without replacing the old preview or calling grounding', async () => {
+  await ontologyFixture();
+  responses({ outcome: 'proposal', reason: '按核对步骤分段。', ontologyChanges: { reason: '保留条件与例外，分段呈现步骤。',
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: newBody } }] } });
+  await run();
+  const stock = await import('../../../../src/main/features/recall/stock-organization');
+  const held = await stock.holdStockOntologyCandidate(user, await candidate(), 'content_review_required');
+  model.mockClear();
+  responses({ outcome: 'proposal', reason: '整理核对步骤。', ontologyChanges: { reason: '整理核对步骤。',
+    actions: [{ intent: 'update', recordId: 'report-rule', patch: { requirement: oldBody } }] } });
+  await expect(stock.refreshStockOntologyCandidate(user, held, 'content')).rejects.toMatchObject({ code: 'stock_no_change' });
+  expect(model).toHaveBeenCalledTimes(1);
+  expect((await candidate()).ontologyFormation?.previewChanges).toEqual(held.ontologyFormation?.previewChanges);
+  expect((await candidate()).ontologyFormation?.blockedReasons).toContain('stock_recheck_failed');
 });
