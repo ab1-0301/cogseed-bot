@@ -1787,9 +1787,25 @@ class SscliRuntime {
         deltas: [],
         onDelta,
         onProgress,
-        terminating: false,
-        timer: setTimeout(() => {
+        terminating: false,        timer: setTimeout(() => {
           if (entry.terminating) return;
+          // Promotion (decision 2): hand the run to the background ceiling instead of
+          // killing the shim. The pending entry stays alive so a late `completed`
+          // frame still resolves it (handleEnvelope then sends phase 2).
+          const promoteBg = op && op.background;
+        if (promoteBg && PROMOTE_ON_DEADLINE && !promoteBg.promoted) {
+          // Tell the shim first: it owns its own deadline and would otherwise
+          // abort the CLI at the same instant this timer fires.
+          try { this._send({ op: 'promote', request_id: requestId, task_id: entry.taskId }); } catch { /* shim gone */ }
+        }
+          if (promoteBg && PROMOTE_ON_DEADLINE && !promoteBg.promoted) {
+            try {
+              promoteBg.onSignal({ eta_seconds: Math.round(BACKGROUND_JOB_DEADLINE_MS / 1000) });
+            } catch (error) {
+              console.error('[p3394-gateway] background promotion failed: ' + (error && error.message ? error.message : String(error)));
+            }
+            if (promoteBg.promoted) return;
+          }
           entry.terminating = true;
           void (async () => {
             const child = this.child;
@@ -1925,6 +1941,9 @@ class SscliRuntime {
     await this.start();
     return this._request({
       op: 'deliver',
+      // Promotion controller (decision 2): the shim backend can outlive the
+      // agent deadline too, so the deadline handler needs it.
+      background: (opts && opts.background) || null,
       session_id: sessionId,
       // PR209 评审 M6 复核返工：deliver 帧透传外部 task_id——shim 据此把
       // 取消键对齐到 cancel 帧的 task_id（此前帧里只有内部 req-N，cancel
