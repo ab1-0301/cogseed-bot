@@ -942,6 +942,13 @@ describe('the sole nightly cognition pipeline', () => {
     await settings.updateRecallCaptureSettings(USER, { nightlyStart: '22:00', nightlyEnd: '02:00' });
     vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 12, 1));
     mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 10), row('a1', 10, 'assistant'), row('current-night', 11)], nextCursor: null });
+    // The loop's rescheduling chain rides on the scheduled task's promise. The
+    // shared default mock resolves immediately, which turns that chain into an
+    // endless microtask rescheduling loop (each lap grows the shared mock call
+    // log) and starves the awaited real sweep below. Keep the loop's own task
+    // pending while capture tasks keep resolving for the sweep's allSettled.
+    mocks.scheduleBootBackground.mockImplementation((label: string) => ({ cancel: vi.fn(),
+      promise: label === 'recall:nightly-sweep' ? new Promise<void>(() => {}) : Promise.resolve() }));
     const stop = capture.startNightlyCaptureSweepLoop(USER);
     const callback = mocks.scheduleBootBackground.mock.calls.at(-1)![1];
     await callback(new AbortController().signal);
@@ -973,6 +980,11 @@ describe('the sole nightly cognition pipeline', () => {
     expect(await capture.recoverRecallCaptures(USER)).toBe(0);
     expect(await capture.runNightlyCaptureSweep(USER, WINDOW, await settings.readRecallCaptureSettings(USER)))
       .toMatchObject({ ran: false, reason: 'outside_nightly_window' });
+    // Same anti-spin guard as the cross-midnight case: the loop task must stay
+    // pending or the mock's resolved promise drives an unbounded reschedule
+    // chain that starves this test's awaited callback.
+    mocks.scheduleBootBackground.mockImplementation((label: string) => ({ cancel: vi.fn(),
+      promise: label === 'recall:nightly-sweep' ? new Promise<void>(() => {}) : Promise.resolve() }));
     const loop = capture.startNightlyCaptureSweepLoop(USER);
     const callback = mocks.scheduleBootBackground.mock.calls.at(-1)![1];
     await callback(new AbortController().signal); loop.stop();
@@ -983,26 +995,32 @@ describe('the sole nightly cognition pipeline', () => {
   });
   it('does not renew a model task after the window closes; its saved range resumes next night', async () => {
     const capture = await api();
-    let resolveTask!: () => void;
-    mocks.scheduleBootBackground.mockImplementation(() => ({ cancel: vi.fn(),
-      promise: new Promise<void>(resolve => { resolveTask = resolve; }) }));
+    // The sweep now settles only after its admitted capture tasks settle
+    // (allSettled over control.tasks). A task promise held pending until a
+    // later test step therefore deadlocks the awaited sweep below; the shared
+    // default mock resolves immediately and the no-renewal contract is still
+    // pinned by the scheduleBootBackground call counts below.
     await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
     const record = (await records())[0];
-    const callback = mocks.scheduleBootBackground.mock.calls[0][1];
+    // The sweep also queues its stock-organization task on the same lane, so
+    // the no-renewal contract is counted over capture tasks only.
+    const captureTasks = () => mocks.scheduleBootBackground.mock.calls
+      .filter(call => String(call[0]).startsWith('recall:capture:'));
+    const callback = captureTasks()[0][1];
     vi.setSystemTime(new Date(2026, 9, 12, 12));
     await callback(new AbortController().signal);
-    resolveTask(); await new Promise(resolve => setImmediate(resolve));
-    expect(mocks.scheduleBootBackground).toHaveBeenCalledTimes(1);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(captureTasks()).toHaveLength(1);
     expect(mocks.runModel).not.toHaveBeenCalled();
     expect((await records())[0]).toMatchObject({ status: 'queued', attempt: 1 });
     capture.scheduleRecallCapture(USER, record.id);
     expect(await capture.recoverRecallCaptures(USER)).toBe(0);
     await new Promise(resolve => setImmediate(resolve));
-    expect(mocks.scheduleBootBackground).toHaveBeenCalledTimes(1);
+    expect(captureTasks()).toHaveLength(1);
     mocks.listConversations.mockResolvedValue([]); mocks.getMessagesPage.mockClear();
     vi.setSystemTime(new Date(2026, 9, 13, 3));
     await capture.runNightlyCaptureSweep(USER, at(13, 3), capture.settings);
-    expect(mocks.scheduleBootBackground).toHaveBeenCalledTimes(2);
+    expect(captureTasks()).toHaveLength(2);
     expect(mocks.getMessagesPage).not.toHaveBeenCalled();
     mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
     expect(await capture.runRecallCapture(USER, record.id)).toMatchObject({ status: 'no_candidate' });
