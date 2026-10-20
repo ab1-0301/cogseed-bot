@@ -257,4 +257,62 @@ describe('P3394OutboundHub › two-phase background relay', () => {
     expect(loadBackgroundJobs(uid)[0].state).toBe('delivered');
     await hub.close();
   });
+
+  it('boot replay: finished once, expired pending as timeout, delivered not resent', async () => {
+    const endpoint = await startPeer();
+    const delivered: P3394BackgroundFinished[] = [];
+    const hub = hubFor(endpoint, {
+      deliverBackgroundResult: async ({ result }) => { delivered.push(result); return 'delivered'; },
+    });
+    const now = Date.now();
+    putBackgroundJob(uid, {
+      job_id: 'bg-replay-finished',
+      peer: 'hermes',
+      reply_endpoint: endpoint,
+      reply_token: 't',
+      deadline: new Date(now + 60_000).toISOString(),
+      state: 'finished',
+      accepted_at: new Date(now - 1000).toISOString(),
+      updated_at: new Date(now - 1000).toISOString(),
+      session_id: 'ses-replay-1',
+      result: { phase: 'finished', job_id: 'bg-replay-finished', outcome: 'completed', summary: 'replayed' },
+    });
+    putBackgroundJob(uid, {
+      job_id: 'bg-replay-timeout',
+      peer: 'hermes',
+      reply_endpoint: endpoint,
+      reply_token: 't',
+      deadline: new Date(now - 1000).toISOString(),
+      state: 'pending',
+      accepted_at: new Date(now - 61 * 60 * 1000).toISOString(),
+      updated_at: new Date(now - 61 * 60 * 1000).toISOString(),
+      session_id: 'ses-replay-2',
+    });
+    putBackgroundJob(uid, {
+      job_id: 'bg-replay-delivered',
+      peer: 'hermes',
+      reply_endpoint: endpoint,
+      reply_token: 't',
+      deadline: new Date(now + 60_000).toISOString(),
+      state: 'delivered',
+      accepted_at: new Date(now - 1000).toISOString(),
+      updated_at: new Date(now - 1000).toISOString(),
+      session_id: 'ses-replay-3',
+      result: { phase: 'finished', job_id: 'bg-replay-delivered', outcome: 'completed', summary: 'already there' },
+    });
+
+    const first = await hub.replayBackgroundJobs();
+    await hub.flushBackgroundDeliveries();
+    expect(first).toMatchObject({ replayed: 1, timedOut: 1, delivered: 2 });
+    expect(delivered.map((entry) => entry.job_id).sort()).toEqual(['bg-replay-finished', 'bg-replay-timeout']);
+    expect(delivered.find((entry) => entry.job_id === 'bg-replay-timeout')?.outcome).toBe('timeout');
+
+    // A second boot must not deliver anything again (job_id idempotency).
+    const second = await hub.replayBackgroundJobs();
+    await hub.flushBackgroundDeliveries();
+    expect(second.replayed).toBe(0);
+    expect(second.timedOut).toBe(0);
+    expect(delivered).toHaveLength(2);
+    await hub.close();
+  });
 });

@@ -547,6 +547,54 @@ export class P3394OutboundHub {
     this.backgroundRetryTimers.set(job.job_id, timer);
   }
 
+  /** Startup replay (decision 2, step 4): every job that has not entered the
+   *  conversation is revisited exactly once per boot.
+   *
+   *  - finished/timeout with a recorded result → deliver (idempotent);
+   *  - pending past its ceiling → synthesize `timeout` and deliver;
+   *  - pending within its ceiling → re-arm the watchdog.
+   */
+  async replayBackgroundJobs(): Promise<{ replayed: number; timedOut: number; delivered: number; isolated: number; deferred: number }> {
+    const uid = this.backgroundUid();
+    const outcome = { replayed: 0, timedOut: 0, delivered: 0, isolated: 0, deferred: 0 };
+    if (!uid) return outcome;
+    const replayedJobIds = listUndeliveredBackgroundJobs(uid).map((job) => job.job_id);
+    for (const job of listUndeliveredBackgroundJobs(uid)) {
+      try {
+        if (job.state === 'pending') {
+          const deadline = Date.parse(job.deadline);
+          if (!Number.isFinite(deadline) || deadline <= this.now()) {
+            const result = backgroundTimeoutResult(job.job_id);
+            const updated = patchBackgroundJob(uid, job.job_id, { state: 'timeout', result });
+            if (updated) {
+              outcome.timedOut += 1;
+              await this.startBackgroundDelivery(updated, result);
+            }
+          } else {
+            this.armBackgroundWatchdog(job);
+            outcome.deferred += 1;
+          }
+          continue;
+        }
+        if (job.result) {
+          outcome.replayed += 1;
+          await this.startBackgroundDelivery(job, job.result);
+        }
+      } catch (error) {
+        log.warn('P3394 background job replay failed', {
+          job_id: job.job_id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    for (const jobId of replayedJobIds) {
+      const current = getBackgroundJob(uid, jobId);
+      if (current?.state === 'delivered') outcome.delivered += 1;
+      else if (current?.state === 'isolated') outcome.isolated += 1;
+    }
+    return outcome;
+  }
+
   /** 桥启动重放：把 outbox 里 submitted/sent 的信封重发给对应 peer
    *  （at-least-once；对端按 idempotency_key 幂等）。不等待回复——
    *  回复到达时若没有 waiter，会照常进入会话流程。 */

@@ -598,6 +598,16 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   } catch (error) {
     log.warn('P3394 outbox replay failed', { error: error instanceof Error ? error.message : String(error) });
   }
+  // 决策 2 · 第 4 步：扫未投递的后台作业——已完成的补发一次，未完成未超时
+  // 的重挂 watchdog，超时的补发 timeout。job_id 幂等，重复不会二次入站。
+  try {
+    const outcome = await outboundHub.replayBackgroundJobs();
+    if (outcome.replayed || outcome.timedOut || outcome.delivered || outcome.isolated) {
+      log.info('P3394 background job replay done', outcome);
+    }
+  } catch (error) {
+    log.warn('P3394 background job replay failed', { error: error instanceof Error ? error.message : String(error) });
+  }
   // 托管网关恢复：应用重启会清掉所有托管网关（quit/boot 清理），这里按
   // state 文件逐 CLI respawn，否则「外接」agent 依赖手动起的网关进程，
   // 重启后必然"接入失败"。startExternalGateway 幂等（存活实例直接复用）。
