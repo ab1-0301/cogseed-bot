@@ -60,13 +60,13 @@ function profileMemoryDir(): string {
   return path.dirname(recallJsonRecordPath(UID, 'personal-profile-memory-projections', 'placeholder'));
 }
 
-/** 画像基础投影是否吸收了该资产（台账记录引用其 assetId）。 */
+/** 画像基础投影是否给该资产落过 applied 台账（退役桥按 e706993b 不再伪造记录）。 */
 function profileAbsorbed(assetId: string): boolean {
   const dir = profileMemoryDir();
   if (!fs.existsSync(dir)) return false;
   return fs.readdirSync(dir).filter((n) => n.endsWith('.json'))
     .map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')) as Record<string, unknown>)
-    .some((r) => r.assetId === assetId);
+    .some((r) => r.assetId === assetId && r.status === 'applied');
 }
 
 describe('资产 type 枚举校验与 personal 投影资格边界', () => {
@@ -91,20 +91,24 @@ describe('资产 type 枚举校验与 personal 投影资格边界', () => {
     expect(raw.type).toBe('rule');
   });
 
-  it('改为合法 type=personal 后：编辑不构成投影授权，画像不吸收该资产正文', async () => {
+  it('改为合法 type=personal 后：编辑不构成投影授权，资格锚持续判无资格', async () => {
     const assets = await import('../../src/main/features/recall/asset-service');
     const asset = await seedRuleAsset();
     // personal 是合法枚举，type 改写本身成功——资格缺失只挡投影，不挡编辑。
     const updated = await assets.updateAbilityAsset(UID, asset.id, { type: 'personal', ...ACT });
     expect(updated.type).toBe('personal');
-    // 评审落位的类型是 rule：画像基础投影不吸收这条「编辑出来的 personal」。
+    // 评审落位（首版快照）的类型是 rule：资产类型资格锚判「编辑出来的 personal」无投影资格。
+    expect(await assets.hasReviewAnchoredPersonalType(UID, updated)).toBe(false);
+    // 画像侧无 applied 台账（生产默认桥已退役记 skipped，本就不落记录——
+    // 这里锁的是资格缺失时不经 reconcile 排任何写入）。
     expect(profileAbsorbed(asset.id)).toBe(false);
-    // 后续普通编辑（不再碰 type）也不吸收——资格锚在首版快照上，是持久判定。
-    await assets.updateAbilityAsset(UID, asset.id, { statement: '改型后的正文编辑。', reason: 'r', actor: 'user' } as any);
+    // 后续普通编辑（不再碰 type）也不恢复资格——锚在首版快照上，是持久判定。
+    const edited = await assets.updateAbilityAsset(UID, asset.id, { statement: '改型后的正文编辑。', reason: 'r', actor: 'user' } as any);
+    expect(await assets.hasReviewAnchoredPersonalType(UID, edited)).toBe(false);
     expect(profileAbsorbed(asset.id)).toBe(false);
   });
 
-  it('对照组：评审落位的 personal 资产仍被画像吸收（资格锚不误伤正路）', async () => {
+  it('对照组：评审落位的 personal 资格锚放行，同步链按新契约如实记 skipped（不误伤正路）', async () => {
     const candidates = await import('../../src/main/features/recall/candidate-service');
     const candidate = await createNightlyCandidateFixture(UID, {
       judgment: '用户身份：本程序开发人员。',
@@ -113,11 +117,19 @@ describe('资产 type 枚举校验与 personal 投影资格边界', () => {
       sourceRefs: [{ kind: 'execution', id: 'exec-type-probe-ctrl' }],
     });
     const promoted = await candidates.promoteRecallCandidate(UID, candidate.id, { actor: 'user' });
-    // 内容更新触发 reconcile：首版快照类型就是 personal → 吸收（基础投影记录落盘）。
     const assets = await import('../../src/main/features/recall/asset-service');
+    // 首版快照类型就是 personal：资格锚放行（与退役桥 e706993b 的 skipped 口径正交）。
+    expect(await assets.hasReviewAnchoredPersonalType(UID, promoted.asset)).toBe(true);
+    // 内容更新触发 reconcile（资格链通过）：全量同步对这条资产 eligible=1，
+    // 生产默认写入器退役 → 如实 skipped、profileWritten=0、无 applied 台账。
     await assets.updateAbilityAsset(UID, promoted.asset.id, {
       statement: '用户身份：本程序开发人员（编辑后）。', reason: 'r', actor: 'user',
     } as any);
-    expect(profileAbsorbed(promoted.asset.id)).toBe(true);
+    const sync = await import('../../src/main/features/recall/personal-profile-sync');
+    const result = await sync.syncPersonalProfileFromRecallAssets(UID, {}, { assetId: promoted.asset.id });
+    expect(result.eligible).toBe(1);
+    expect(result.profileWritten).toBe(0);
+    expect(result.profileSkipped).toBe(1);
+    expect(profileAbsorbed(promoted.asset.id)).toBe(false);
   });
 });

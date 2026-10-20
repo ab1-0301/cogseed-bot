@@ -773,7 +773,7 @@ export async function readAbilityAsset(userId: string, assetId: string): Promise
  *  资格要等覆盖该类型的评审确认（重新确认的 personal 资产）才会重建。
  *  版本流缺失或快照不记类型的存量档不追溯（读侧兼容口径）；读失败按
  *  无资格处理——投影宁可少投不可错投。 */
-async function hasReviewAnchoredPersonalType(userId: string, asset: RecallAbilityAssetRecord): Promise<boolean> {
+export async function hasReviewAnchoredPersonalType(userId: string, asset: RecallAbilityAssetRecord): Promise<boolean> {
   try {
     const first = (await listAbilityAssetVersions(userId, asset.id, asset)).find((row) => row.version === '1');
     if (!first) return true;

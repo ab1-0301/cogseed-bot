@@ -1,4 +1,5 @@
 /** 审计摘要的 Unicode 安全：正文类字段只留字数，无正文前缀可截断。 */
+import { seedStoredAbilityAsset } from '../helpers/stored-ability-asset';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -53,14 +54,16 @@ const ASSET_ID = 'aa-p9emoji01';
 async function seed(statement: string) {
   const assets = await loadAssets();
   const now = new Date().toISOString();
-  await assets.createAbilityAsset(UID, {
+  // 直建存量档：createAbilityAsset 正门要求持久化的夜间候选，本探针只关心
+  // 审计摘要，不走晋升链（与 merge/lifecycle 探针同款 seed 口径）。
+  await seedStoredAbilityAsset(UID, {
     schemaVersion: 2, ownerId: UID, id: ASSET_ID, candidateId: `cand-${ASSET_ID}`,
     sourceCandidateIds: [`cand-${ASSET_ID}`], reviewDecisionId: 'rd_prober9seed01',
     type: 'personal', title: '资产 r9', statement,
     evidenceRefs: [{ kind: 'conversation', id: `conv-${ASSET_ID}` }], scope: 'general', status: 'active',
     lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1',
     createdAt: now, updatedAt: now,
-  }, { actor: 'user', reason: 'probe seed' });
+  } as never, { actor: 'user', reason: 'probe seed' });
   return assets;
 }
 
