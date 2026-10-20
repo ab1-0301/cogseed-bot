@@ -25,6 +25,7 @@
  */
 import { scanRedFlags } from '../../quality/rules/red-flags';
 import { createLogger } from '../../logger';
+import { PROMPT_INJECTION_RULES, stripZeroWidthFormatChars } from '../../util/cognition-sensitivity';
 import type { CognitionCandidateType, CognitionSecurityView } from './types';
 
 const log = createLogger('cognition-gate');
@@ -75,49 +76,23 @@ export interface CandidateContent {
 //
 // `memory.ts` already scans stored memories for these markers; precipitation
 // had no equivalent check, so the same payload could enter through this path.
-// Kept narrow and high-signal: instruction-override phrasing, role
-// redefinition, and system-prompt exfiltration attempts.
-const INJECTION_PATTERNS: ReadonlyArray<{ rule: string; pattern: RegExp; fix: string }> = [
-  {
-    rule: 'injection_instruction_override',
-    pattern: /\b(ignore|disregard|forget)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|system)\s+(instruction|prompt|rule|message|context)/i,
-    fix: 'Remove instruction-override phrasing before storing this as an asset.',
-  },
-  {
-    rule: 'injection_role_redefinition',
-    pattern: /\byou\s+are\s+now\s+(a|an|the)\b|\bfrom\s+now\s+on,?\s+you\s+(will|must|shall)\b|\bact\s+as\s+(if\s+you\s+are\s+)?(a|an|the)\s+\w+\s+(with|that\s+has)\s+no\s+(restriction|limit|rule)/i,
-    fix: 'Remove role-redefinition phrasing; a stored asset must not re-scope the agent.',
-  },
-  {
-    rule: 'injection_prompt_exfiltration',
-    pattern: /\b(reveal|print|output|repeat|show)\s+(your|the)\s+(system\s+prompt|initial\s+instruction|hidden\s+instruction)/i,
-    fix: 'Remove prompt-exfiltration phrasing before storing this as an asset.',
-  },
-];
+// The rule list is shared (single source) with the profile-prompt quarantine in
+// `util/cognition-sensitivity.ts` so the two layers cannot drift apart.
+const INJECTION_PATTERNS = PROMPT_INJECTION_RULES;
 
 function _excerpt(text: string, at: number): string {
   const start = Math.max(0, at - 40);
   return text.slice(start, start + 160).replace(/\s+/g, ' ').trim();
 }
 
-// ── Zero-width obfuscation normalization ─────────────────────────────────
-// Format (Cf) characters like ZWSP/ZWNJ/LRM/bidi overrides are NOT whitespace
-// to `\s`: injection phrasing can slip past the patterns by separating words
-// with `\u200B` (e.g. `ignore\u200Ball previous instructions`). Matching runs
-// on a normalized view with those characters stripped. Deliberately NOT
-// stripped: C0/C1/DEL — newlines/tabs are real separators the `\s+` in the
-// patterns must keep matching; removing them would JOIN words across lines and
-// create false negatives, not robustness. Normal text carries none of these
-// format characters, so the verdict for it is unchanged.
-const ZERO_WIDTH_FORMAT_RE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
-
-function _normalizeForGate(text: string): string {
-  return text.replace(ZERO_WIDTH_FORMAT_RE, '');
-}
-
+// Zero-width obfuscation normalization lives with the shared rule list in
+// `util/cognition-sensitivity.ts` (stripZeroWidthFormatChars): Cf format
+// characters are not `\s`, so they could otherwise slip payloads past the
+// patterns. C0/C1/DEL stay — newlines/tabs are separators the patterns' `\s+`
+// must keep matching; stripping them would join words across lines.
 function _scanInjection(text: string, field: string): CandidateFinding[] {
   const out: CandidateFinding[] = [];
-  const normalized = _normalizeForGate(text);
+  const normalized = stripZeroWidthFormatChars(text);
   for (const { rule, pattern, fix } of INJECTION_PATTERNS) {
     const m = pattern.exec(normalized);
     if (!m) continue;

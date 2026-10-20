@@ -21,18 +21,6 @@
       "since": "2026-09-30"
     },
     {
-      "file": "test/质检/probe-r1-edit-injection-bypass.test.ts",
-      "title": "资产编辑写入：同段注入措辞未被拦截并落盘",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
-      "file": "test/质检/probe-r1-edit-injection-bypass.test.ts",
-      "title": "个人背景呈现：statement 原文进入提示词而无转义或结构包裹",
-      "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
-      "since": "2026-09-30"
-    },
-    {
       "file": "test/质检/probe-r1-po-badjson-overwrite.test.ts",
       "title": "磁盘 JSON 损坏后，下一次成功写入把旧文档静默替换（无坏档备份）",
       "reason": "该历史用例的断言尚未转为应保持的边界契约；恢复前需落实标题所述边界，并按目标行为调整断言。",
