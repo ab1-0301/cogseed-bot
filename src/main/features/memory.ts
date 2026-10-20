@@ -1103,6 +1103,12 @@ export function parseImportText(text: string): ParsedImportEntry[] {
 
 // ── System prompt block (read side) ──────────────────────────────────────
 
+/** 结构化包裹用转义（与 recall/prompt-injection.ts 的 escapePromptData 同纪律）。 */
+function escapePromptDataForBlock(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/[<>&]/g, (char) => ({ '<': '\\u003c', '>': '\\u003e', '&': '\\u0026' })[char] || char);
+}
+
 /** Keep independent migration-era notes available while treating linked
  * cognition mirrors as controlled by their owning asset. When the asset
  * profile is authoritative (or its read failed), only independent records
@@ -1150,12 +1156,6 @@ function loadPromptMemoryEntries(
  * write mid-conversation is visible on the next turn (cache re-prefills only on
  * the rare write turns; writes are infrequent by design).
  */
-/** 结构化包裹用转义（与 recall/prompt-injection.ts 的 escapePromptData 同纪律）。 */
-function escapePromptDataForBlock(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/[<>&]/g, (char) => ({ '<': '\\u003c', '>': '\\u003e', '&': '\\u0026' })[char] || char);
-}
-
 export function formatForSystemPrompt(
   userId: string,
   agentId?: string,
