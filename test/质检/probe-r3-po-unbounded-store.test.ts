@@ -20,6 +20,8 @@ vi.mock('../../src/main/features/search', () => ({
 let tmpDir: string;
 let prevWs: string | undefined;
 const UID = 'probe-user-r3b';
+const LIMIT = 8 * 1024 * 1024;
+const T = '2026-09-01T00:00:00Z';
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-probe-r3b-'));
@@ -37,35 +39,47 @@ function poDocFile(): string {
   return path.join(tmpDir, UID, 'cloud', 'cognition', 'personal-ontology.json');
 }
 
-/** 直接在盘上构造一份带 N 条长值的文档（快速种入，不走逐条写路径）。 */
-function seedBigDoc(valueCount: number, at: string): { groupId: string; fieldId: string; valueIds: string[] } {
-  const groupId = 'g-big';
-  const fieldId = 'f-big';
-  const longText = '限'.repeat(1900);
-  const valueIds: string[] = [];
-  const values = [];
-  for (let i = 0; i < valueCount; i += 1) {
-    const id = `vb${i}`;
-    valueIds.push(id);
-    values.push({
-      id, fieldId, text: `${longText}#${i}`, source: '手动',
-      createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z',
-    });
-  }
-  const doc = {
+function docOf(values: unknown[], title: string): Record<string, unknown> {
+  return {
     schemaVersion: 2,
     groups: [{
-      id: groupId, title: at, kind: 'user',
-      fields: [{ id: fieldId, name: '长文本', origin: 'user', createdAt: '2026-09-01T00:00:00Z' }],
-      values,
-      entries: [],
-      createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z',
+      id: 'g-big', title, kind: 'user',
+      fields: [{ id: 'f-big', name: '长文本', origin: 'user', createdAt: T }],
+      values, entries: [], createdAt: T, updatedAt: T,
     }],
     trash: [],
   };
+}
+
+function compactBytes(values: unknown[], title: string): number {
+  return Buffer.byteLength(JSON.stringify(docOf(values, title)), 'utf8');
+}
+
+/**
+ * 盘上直接种入临界/超限档（不走逐条写路径）：长值（'限'=3 字节 UTF-8，每条
+ * ≈5.9KB）粗调到 LIMIT−12KB 以内，再用一条 ASCII 顶部值把余量收敛到 ≈LIMIT−3KB
+ *（ASCII 逐字节可控）；mode='over' 再压一条长值越过上限。
+ */
+function seedCapacityDoc(mode: 'near' | 'over'): { groupId: string; fieldId: string; valueIds: string[] } {
+  const longText = '限'.repeat(1900);
+  const mk = (i: number, text: string) => ({ id: `vb${i}`, fieldId: 'f-big', text, source: '手动', createdAt: T, updatedAt: T });
+  const title = mode === 'near' ? '临界档' : '超限档';
+  const values: Array<ReturnType<typeof mk>> = [];
+  // 先测单条增量再跳数（避免逐条全量 stringify 的 O(n²)）；再校准至多几条。
+  const base = compactBytes(values, title);
+  const per = compactBytes([mk(0, `${longText}#0`)], title) - base;
+  const count = Math.max(1, Math.floor((LIMIT - 12_000 - base) / per));
+  for (let i = 0; i < count; i += 1) values.push(mk(i, `${longText}#${i}`));
+  while (compactBytes(values, title) < LIMIT - 12_000) {
+    values.push(mk(values.length, `${longText}#${values.length}`));
+  }
+  const sizeNow = compactBytes(values, title);
+  const pad = Math.max(1, LIMIT - sizeNow - 3_000 - 250);
+  values.push(mk(values.length, 'x'.repeat(pad)));
+  if (mode === 'over') values.push(mk(values.length, `${longText}#over`));
   fs.mkdirSync(path.dirname(poDocFile()), { recursive: true });
-  fs.writeFileSync(poDocFile(), JSON.stringify(doc), 'utf8');
-  return { groupId, fieldId, valueIds };
+  fs.writeFileSync(poDocFile(), JSON.stringify(docOf(values, title)), 'utf8');
+  return { groupId: 'g-big', fieldId: 'f-big', valueIds: values.map((v) => v.id) };
 }
 
 describe('个人本体写入总量门（8MB，与 cognition 同口径）', () => {
@@ -94,13 +108,14 @@ describe('个人本体写入总量门（8MB，与 cognition 同口径）', () =>
   });
 
   it('把文档推过 8MB 的写被拒绝并给可操作错误，盘上字节不变', async () => {
-    // 盘上种入一份略低于 8MB（紧凑口径）的存量档。
-    const { groupId, fieldId } = seedBigDoc(4_300, '临界档');
+    // 盘上种入紧凑口径 ≈LIMIT−3KB 的临界档（余量小于一条长值的增量）。
+    const { groupId, fieldId } = seedCapacityDoc('near');
     const bytesBefore = fs.readFileSync(poDocFile(), 'utf8');
-    expect(Buffer.byteLength(bytesBefore, 'utf8')).toBeLessThan(8 * 1024 * 1024);
+    expect(Buffer.byteLength(bytesBefore, 'utf8')).toBeLessThan(LIMIT);
+    expect(Buffer.byteLength(bytesBefore, 'utf8')).toBeGreaterThan(LIMIT - 6_000);
 
     const api = await import('../../src/main/features/po/api');
-    const refused = await api.poAddValue(UID, groupId, fieldId, { text: '推过上限的新值' });
+    const refused = await api.poAddValue(UID, groupId, fieldId, { text: `${'限'.repeat(1900)}#push` });
     expect(refused.ok).toBe(false);
     expect(String(refused.error)).toContain('exceeds');
     expect(String(refused.error)).toContain('remove or trim');
@@ -109,9 +124,9 @@ describe('个人本体写入总量门（8MB，与 cognition 同口径）', () =>
   });
 
   it('存量超限不追溯：删减照常可写，增量仍被拒', async () => {
-    // 盘上种入一份已超 8MB（紧凑口径）的存量档。
-    const { groupId, fieldId, valueIds } = seedBigDoc(4_500, '超限档');
-    expect(Buffer.byteLength(fs.readFileSync(poDocFile(), 'utf8'), 'utf8')).toBeGreaterThan(8 * 1024 * 1024);
+    // 盘上种入紧凑口径已越过 LIMIT 的超限档。
+    const { groupId, fieldId, valueIds } = seedCapacityDoc('over');
+    expect(Buffer.byteLength(fs.readFileSync(poDocFile(), 'utf8'), 'utf8')).toBeGreaterThan(LIMIT);
 
     const api = await import('../../src/main/features/po/api');
     // 清理：删一条值（总量变小）——照常可写，不因存量超限锁死。
@@ -122,6 +137,6 @@ describe('个人本体写入总量门（8MB，与 cognition 同口径）', () =>
     expect(grow.ok).toBe(false);
     expect(String(grow.error)).toContain('exceeds');
     const doc = JSON.parse(fs.readFileSync(poDocFile(), 'utf8'));
-    expect(doc.groups[0].values).toHaveLength(4_499);
+    expect(doc.groups[0].values).toHaveLength(valueIds.length - 1);
   });
 });
