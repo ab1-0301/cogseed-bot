@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs/promises';
 
 import { nowIso, safeId } from '../../storage';
 import { fileEditLock } from '../../util/locks';
@@ -255,6 +256,50 @@ function asAssetUsageReceipt(userId: string, value: RecallJsonRecord): AssetUsag
   return { ...value, id: receiptId(input), evidenceRefs } as AssetUsageReceipt;
 }
 
+/** 按 id 直读末条回执：写路径的存在性检查不再全流 parse+validate。
+ *  字节全读一次（无索引时的下限），JSON.parse 与域校验只落在候选行上——
+ *  ① 存储行里的 `"id":"<id>"` 字面量（现行格式存储 id=逻辑 id）；② 成分
+ *  字面量 `taskRunId/projectionId/assetId/assetVersion`（legacy 行的存储 id
+ *  是旧派生、与现行逻辑 id 不同，但成分字段顺序与写入方一致，命中后重算
+ *  id 再精确比对）。同 id 多条取末条，与 listAssetUsageReceipts 的 Map 末条
+ *  去重同口径；候选行形状违规照旧抛错（一致性校验语义不变）。非候选坏行
+ *  跳过：写路径不再因无关撕裂行拒绝记账（append 侧 repairTornTail 会修复
+ *  撕裂尾），读侧 list 维持整流严格口径。 */
+async function findLatestReceiptEventById(
+  userId: string,
+  id: string,
+  input: RecordAssetUsageReceiptInput,
+): Promise<AssetUsageReceipt | undefined> {
+  const streamPath = recallJsonlPath(userId, 'asset-usage-receipts', 'events');
+  let text: string;
+  try {
+    text = await fs.readFile(streamPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  const needles = [`"id":"${id}"`];
+  // 成分含需 JSON 转义的字符时字面量不成立，退化为仅按存储 id 命中——
+  // 现行格式行仍可找到，legacy 归并兜底由读侧去重承担。
+  const plain = (value: string) => !/["\\\u0000-\u001f]/.test(value);
+  if (plain(input.taskRunId) && plain(input.projectionId) && plain(input.assetId) && plain(input.assetVersion)) {
+    needles.push(`"taskRunId":"${input.taskRunId}","projectionId":"${input.projectionId}","assetId":"${input.assetId}","assetVersion":"${input.assetVersion}"`);
+  }
+  let found: AssetUsageReceipt | undefined;
+  for (const line of text.split('\n')) {
+    if (!line || !needles.some((needle) => line.includes(needle))) continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const receipt = asAssetUsageReceipt(userId, raw as RecallJsonRecord);
+    if (receipt.id === id) found = receipt;
+  }
+  return found;
+}
+
 export async function recordAssetUsageReceipt(
   userId: string,
   input: RecordAssetUsageReceiptInput,
@@ -321,7 +366,7 @@ export async function recordAssetUsageReceipt(
     if (assetNow?.status === 'purged') {
       throw new Error('ability asset has been purged; usage receipt refused');
     }
-    const existing = (await listAssetUsageReceipts(userId)).find((item) => item.id === id);
+    const existing = await findLatestReceiptEventById(userId, id, input);
     if (existing) {
       // Only an independently persisted check may correct the model's earlier
       // self-report, and only for the same injected version and exact output.
@@ -380,7 +425,11 @@ export async function listAssetUsageReceipts(userId: string, taskRunId?: string)
  *
  *  读法复用 `listAssetUsageReceipts`（同 id 取末条：负反馈覆盖 append 的产物
  *  只留最终状态，不双计），不另写第二套判定；`taskRunIds` 为空数组返回空列表
- *  （**不是**全量）。结果顺序遵循流内首次出现顺序，不做额外排序。 */
+ *  （**不是**全量）。结果顺序遵循流内首次出现顺序，不做额外排序。
+ *
+ *  预载参数：同一请求里已经 `listAssetUsageReceipts`
+ *  读过全量回执的调用方可直接传入，省掉第二次整流读。预载的是「已读的事实」
+ *  而不是「已判定的结论」——采用判定（applied+real）仍只在这里做一遍。 */
 export interface AppliedUsageReceipt {
   id: string;
   assetId: string;
@@ -392,6 +441,7 @@ export interface AppliedUsageReceipt {
 export async function listAppliedUsageReceipts(
   userId: string,
   query: { taskRunIds: string[]; assetId?: string },
+  preloaded?: readonly AssetUsageReceipt[],
 ): Promise<AppliedUsageReceipt[]> {
   if (
     !safeId(userId)
@@ -399,10 +449,12 @@ export async function listAppliedUsageReceipts(
     || !Array.isArray(query.taskRunIds)
     || query.taskRunIds.some((taskRunId) => !safeId(taskRunId))
     || (query.assetId !== undefined && !safeId(query.assetId))
+    || (preloaded !== undefined && !Array.isArray(preloaded))
   ) throw new Error('invalid asset usage receipt query');
   const taskRunIds = new Set(query.taskRunIds);
   if (!taskRunIds.size) return [];
-  return (await listAssetUsageReceipts(userId))
+  const receipts = preloaded ?? (await listAssetUsageReceipts(userId));
+  return receipts
     .filter((receipt) => receipt.status === 'applied' && receipt.boundary === 'real')
     .filter((receipt) => taskRunIds.has(receipt.taskRunId))
     .filter((receipt) => query.assetId === undefined || receipt.assetId === query.assetId)

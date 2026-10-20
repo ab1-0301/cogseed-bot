@@ -443,6 +443,45 @@ function asVersion(value: RecallJsonRecord): AbilityAssetVersionRecord {
   } as AbilityAssetVersionRecord;
 }
 
+/** 按版本号直读既有版本行：追加前的同号存在性检查不再全流
+ *  parse。候选行=含 `"version":"<v>"` 字面量的行，命中后仍走与
+ *  listRecallJsonlRecords 相同的记录身份校验（owner/id/schema）+ asVersion
+ *  域校验再按号精确比对（不可变快照冲突语义不变）；首条命中即止（与旧
+ *  `.find` 的首匹配同口径）。非候选坏行跳过——与该流读侧 skipMalformedLines
+ *  的逐行降级同口径。 */
+async function findPersistedVersionLine(
+  userId: string,
+  assetId: string,
+  version: string,
+): Promise<AbilityAssetVersionRecord | undefined> {
+  const streamPath = recallJsonlPath(userId, 'ability-asset-versions', assetId);
+  let text: string;
+  try {
+    text = await fs.readFile(streamPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  const needle = `"version":"${version}"`;
+  for (const line of text.split('\n')) {
+    if (!line.includes(needle)) continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const record = raw as Record<string, unknown>;
+    if (
+      typeof record.schemaVersion !== 'number' || record.ownerId !== userId
+      || typeof record.id !== 'string' || !safeId(record.id)
+    ) throw new Error(`malformed recall JSONL ability-asset-versions/${assetId}: persisted version line`);
+    const candidate = asVersion(raw as RecallJsonRecord);
+    if (String(candidate.version) === String(version)) return candidate;
+  }
+  return undefined;
+}
+
 /** 版本追加持有主记录的 fileEditLock，并在锁内复核记录仍存在且未 purged。
  * 这使清除与迟到追加互斥，防止已清除正文的版本流被重建；流文件自身的互斥
  * 由 store.removeRecallJsonlStream 处理。
@@ -458,9 +497,10 @@ async function appendAbilityAssetVersionLine(
     const raw = await readRecallJsonRecord(userId, 'ability-assets', assetId);
     if (!raw) throw new Error('recall ability asset not found');
     assertNotPurged(asAsset(raw));
-    // 版本流读侧逐行降级（scope 化裁决见 store.ts b6 注释）：撕裂行只作废
-    // 它自己，好行照常参与不可变快照比对。
-    const existing = (await listRecallJsonlRecords(userId, 'ability-asset-versions', assetId, 0, { skipMalformedLines: true })).find(row => row.version === record.version);
+    // 版本流读侧逐行降级（见 store.ts 的 skipMalformedLines 规则）：撕裂行只作废
+    // 它自己，好行照常参与不可变快照比对。同号存在性按号直读，
+    // 不再为找一行同号记录全流 parse。
+    const existing = await findPersistedVersionLine(userId, assetId, record.version);
     if (existing && !isDeepStrictEqual(existing.snapshot, record.snapshot)) throw new Error('immutable version snapshot conflict');
     try {
       if (!existing) await appendRecallJsonlRecord(userId, 'ability-asset-versions', assetId, record);
@@ -683,7 +723,8 @@ export function abilityAssetActiveVersion(
 }
 
 export async function initializeAbilityAsset(userId: string, asset: RecallAbilityAssetRecord, metadata: { reason?: string; actor?: AbilityAssetActor } = {}): Promise<void> {
-  const current = await listAbilityAssetVersions(userId, asset.id);
+  // 入参 asset 即记录快照，不重读主记录。
+  const current = await listAbilityAssetVersions(userId, asset.id, asset);
   if (!current.length || pendingAssetVersions(asset).some(row => row.version === asset.version)) await appendVersion(userId, asset, metadata);
   const audit = await listAbilityAssetAudit(userId, asset.id);
   if (!audit.length) await appendAudit(userId, asset.id, 'created', metadata.reason || metadata.actor ? { note: metadata.reason, actor: metadata.actor } : {});
@@ -1808,9 +1849,11 @@ export async function rollbackAbilityAsset(
 ): Promise<RecallAbilityAssetRecord> {
   const action = requireAssetAction(input);
   // 先判终态再查版本：彻底清除会一并删掉版本流，反过来的顺序会把「已被清除」
-  // 报成「版本不存在」，让调用方以为是自己传错了版本号。
-  assertMutableAbilityAsset(await readAbilityAsset(userId, assetId));
-  const versions = await listAbilityAssetVersions(userId, assetId);
+  // 报成「版本不存在」，让调用方以为是自己传错了版本号。读过的 head 直接
+  // 作为记录快照传入：listAbilityAssetVersions 不再重读主记录。
+  const head = await readAbilityAsset(userId, assetId);
+  assertMutableAbilityAsset(head);
+  const versions = await listAbilityAssetVersions(userId, assetId, head);
   const target = versions.find((record) => record.version === toVersion);
   if (!target) throw new Error('recall ability asset version not found');
   let beforeAsset: RecallAbilityAssetRecord | undefined;
@@ -1822,8 +1865,9 @@ export async function rollbackAbilityAsset(
     assertMutableAbilityAsset(current);
     if (current.version === toVersion) throw new Error('ability asset is already at that version');
     // 目标版本可能在锁外读取后被并发删除，须在资产锁内重新确认存在。
-    // 版本快照只追加不改写，因此存在性通过后可使用已读快照。
-    if (!(await listAbilityAssetVersions(userId, assetId)).some((record) => record.version === toVersion)) {
+    // 版本快照只追加不改写，因此存在性通过后可使用已读快照。锁内 current
+    // 作记录快照传入，不再重读主记录。
+    if (!(await listAbilityAssetVersions(userId, assetId, current)).some((record) => record.version === toVersion)) {
       throw new Error('recall ability asset version not found');
     }
     beforeAsset = current;
@@ -1882,8 +1926,10 @@ export async function selectAbilityAssetVersion(
 ): Promise<RecallAbilityAssetRecord> {
   const action = requireAssetAction(input);
   // 先判终态再查版本（与 rollback 同序）：purge 后的 select 报终态而不是版本错误。
-  assertMutableAbilityAsset(await readAbilityAsset(userId, assetId));
-  const versions = await listAbilityAssetVersions(userId, assetId);
+  // 读过的 head 作记录快照传入，不重读主记录。
+  const head = await readAbilityAsset(userId, assetId);
+  assertMutableAbilityAsset(head);
+  const versions = await listAbilityAssetVersions(userId, assetId, head);
   const target = versions.find((record) => record.version === toVersion);
   if (!target) throw new Error('recall ability asset version not found');
   // 与回滚相同：旧快照标题不合规时保留在用标题，其余内容照常切换。
@@ -1947,7 +1993,8 @@ export async function deleteAbilityAssetVersion(
   await fileEditLock(recallJsonRecordPath(userId, 'ability-assets', assetId)).runExclusive(async () => {
     const current = await readAbilityAsset(userId, assetId);
     assertMutableAbilityAsset(current);
-    const target = (await listAbilityAssetVersions(userId, assetId)).find((record) => record.version === version);
+    // 锁内 current 作记录快照传入，不重读主记录。
+    const target = (await listAbilityAssetVersions(userId, assetId, current)).find((record) => record.version === version);
     if (!target) throw new Error('recall ability asset version not found');
     if (abilityAssetActiveVersion(current) === version) {
       throw new Error('cannot delete the active version; select another version first');
@@ -2022,7 +2069,8 @@ async function mergeAbilityAssetsInTransition(
   if (target.mergedIntoAssetId) throw new Error('ability asset has already been merged');
   if (source.type !== target.type) throw new Error('ability asset merge requires the same type');
   assertSameMergeBoundary(source, target);
-  const sourceVersions = (await listAbilityAssetVersions(userId, sourceAssetId))
+  // 已读的 source 作为记录快照传入，不重读主记录。
+  const sourceVersions = (await listAbilityAssetVersions(userId, sourceAssetId, source))
     .sort((left, right) => String(left.at).localeCompare(String(right.at)));
   const sourceActiveVersion = activeVersionOf(source);
   const sourceActiveIndex = sourceVersions.findIndex((v) => v.version === sourceActiveVersion);
