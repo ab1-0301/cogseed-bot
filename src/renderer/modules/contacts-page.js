@@ -73,6 +73,16 @@
     return `<div class="contacts-card" data-contact-card="${esc(contact.user_id)}">${esc(contact.name || contact.user_id)}</div>`;
   }
 
+  /** 过期文案按方向区分（AC-17）：我发出的显示「对方未响应」，收到的显示「请求已过期」。 */
+  function requestStateText(request) {
+    if (request.state === 'expired') {
+      return request.direction === 'out'
+        ? tr('contacts.state.expired_out', '对方未响应')
+        : tr('contacts.state.expired_in', '请求已过期');
+    }
+    return tr(`contacts.state.${request.state}`, request.state);
+  }
+
   function requestRow(request) {
     const incoming = request.direction === 'in';
     const action = incoming && request.state === 'pending' && typeof root.uiButton === 'function'
@@ -84,7 +94,7 @@
     return `<div class="contacts-request-row" data-request-row="${esc(request.id)}">
       <div class="contacts-request-main">
         <span class="contacts-request-name">${esc(request.peer_name || request.phone_masked || request.id)}</span>
-        <span class="contacts-request-state">${esc(tr(`contacts.state.${request.state}`, request.state))}</span>
+        <span class="contacts-request-state">${esc(requestStateText(request))}</span>
       </div>
       ${action ? `<div class="contacts-request-actions">${action}</div>` : ''}
     </div>`;

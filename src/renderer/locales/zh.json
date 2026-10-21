@@ -10774,5 +10774,9 @@
   "chat.a2a.expired": "对方未响应",
   "chat.a2a.ended": "对话已结束",
   "chat.a2a.confirming": "助理正在确认",
-  "chat.a2a.confirming_nudged": "需要本人确认，稍后回复"
+  "chat.a2a.confirming_nudged": "需要本人确认，稍后回复",
+  "composer.a2a.blocked_attachments": "A2A 对话暂不支持附件",
+  "composer.a2a.blocked_mixed_recipients": "发给对方的消息不能同时发给本方 Agent",
+  "contacts.state.expired_out": "对方未响应",
+  "contacts.state.expired_in": "请求已过期"
 }
