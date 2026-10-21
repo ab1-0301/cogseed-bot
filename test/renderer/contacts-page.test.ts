@@ -67,6 +67,7 @@ function createHarness(): Harness {
     setHistory: (rows) => { if (sandbox.contacts) sandbox.contacts.history = async () => rows; },
     selectContact: (id: string) => sandbox.window.contactsPage.selectContact(id),
     detailHtml: (contact: any, history: any[]) => sandbox.window.contactsPage.detailHtml(contact, history),
+    expiredNotice: (rows: any[]) => sandbox.window.contactsPage.expiredNotice(rows),
     render: () => sandbox.window.renderContactsPage(),
   };
 }
@@ -136,4 +137,20 @@ describe('contacts page › detail content (AC-11)', () => {
     expect(html).toContain('还没有往来记录');
     expect(html).toContain('离线');
   });
+
+describe('contacts page › expired notice (AC-17)', () => {
+  it('counts only outgoing expired requests', () => {
+    const h = createHarness();
+    expect(h.expiredNotice([
+      { id: 'a', state: 'expired', direction: 'out' },
+      { id: 'b', state: 'expired', direction: 'in' },
+      { id: 'c', state: 'pending', direction: 'out' },
+    ])).toContain('contacts.expired_notice');
+  });
+
+  it('stays empty when nothing expired so no banner appears', () => {
+    const h = createHarness();
+    expect(h.expiredNotice([{ id: 'a', state: 'pending', direction: 'out' }])).toBe('');
+  });
+});
 });

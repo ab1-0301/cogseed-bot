@@ -34098,3 +34098,13 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   display: inline-flex;
   align-items: center;
 }
+
+/* 过期提示（AC-17）：我发出的请求对方未响应 */
+.contacts-expired-notice {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--surface-raised, rgba(0, 0, 0, 0.04));
+  color: var(--text-muted, #666);
+  font-size: 12px;
+}

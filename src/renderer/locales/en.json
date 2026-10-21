@@ -10788,5 +10788,6 @@
   "contacts.delete": "Delete contact",
   "contacts.delete_title": "Delete contact",
   "contacts.delete_message": "Neither side can start again after deleting; local history is kept.",
-  "contacts.new_request": "New contact request"
+  "contacts.new_request": "New contact request",
+  "contacts.expired_notice": "{count} request(s) got no response — you can send them again"
 }

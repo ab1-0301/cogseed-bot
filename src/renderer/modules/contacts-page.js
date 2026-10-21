@@ -174,6 +174,14 @@
     return `<section class="contacts-detail" data-contact-detail="${esc(contact.user_id)}">${body}</section>`;
   }
 
+  /** 过期提示文案（AC-17）：只算「我发出的」过期请求，提示一次即可。 */
+  function expiredNotice(rows) {
+    const expired = (Array.isArray(rows) ? rows : [])
+      .filter((row) => row && row.state === 'expired' && row.direction === 'out');
+    if (!expired.length) return '';
+    return tr('contacts.expired_notice', '有 {count} 条请求对方未响应，可以重新发起', { count: expired.length });
+  }
+
   function render() {
     const host = typeof document !== 'undefined' ? document.getElementById('contacts-view') : null;
     if (!host) return;
@@ -195,9 +203,12 @@
         ],
       })
       : '';
+    const allRequests = api && typeof api.requests === 'function' ? api.requests() : [];
+    const notice = expiredNotice(allRequests);
+    const noticeHtml = notice ? `<div class="contacts-expired-notice" role="status">${esc(notice)}</div>` : '';
     const body = activeTab === 'requests' ? renderRequestsTab(api) : renderContactsTab(api);
     const detail = activeTab === 'contacts' ? renderDetail() : '';
-    host.innerHTML = `<div class="contacts-page">${header}${tabs}<div class="contacts-body" data-contacts-body="${esc(activeTab)}">${body}${detail}</div></div>`;
+    host.innerHTML = `<div class="contacts-page">${header}${noticeHtml}${tabs}<div class="contacts-body" data-contacts-body="${esc(activeTab)}">${body}${detail}</div></div>`;
     bind(host);
   }
 
@@ -325,6 +336,7 @@
     selectContact,
     deleteContact,
     detailHtml,
+    expiredNotice,
   };
 
   if (typeof root.addEventListener === 'function') {

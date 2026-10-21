@@ -137,6 +137,11 @@
     return contacts.slice();
   }
 
+  /** 全部已加载的申请（含已过期/已拒绝），页面据此给出过期提示。 */
+  function allRequests() {
+    return requests.slice();
+  }
+
   function pendingRequests() {
     return requests.filter((row) => row && row.state === 'pending');
   }
@@ -198,6 +203,7 @@
     refresh,
     list,
     pendingRequests,
+    requests: allRequests,
     lookupByPhone,
     requestAdd,
     acceptRequest,
