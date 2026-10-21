@@ -371,6 +371,7 @@ function _lazyFeaturePanel(view) {
   const panelId = view === 'skills' ? 'panel-connections'
     : view === 'recall' ? 'panel-recall'
     : view === 'spaces' || view === 'workspace' ? 'panel-workspace'
+    : view === 'contacts' ? 'panel-contacts'
     : view === 'kb' ? 'panel-kb'
     : view === 'contexts' ? 'panel-contexts'
     : view === 'settings' ? 'panel-settings'
@@ -519,6 +520,7 @@ function setView(view, cid, opts = {}) {
                 : view === 'recall' ? 'panel-recall'
                 : view === 'connections' || view === 'connectors' ? 'panel-connections'
                 : view === 'spaces' || view === 'workspace' ? 'panel-workspace'
+                : view === 'contacts' ? 'panel-contacts'
                 : view === 'kb' ? 'panel-kb'
                 : view === 'settings' ? 'panel-settings'
                 : view === 'devtools' ? 'panel-devtools'
@@ -529,6 +531,7 @@ function setView(view, cid, opts = {}) {
   document.getElementById('new-chat-btn').classList.toggle('active', view === 'new-chat');
   document.getElementById('auto-btn')?.classList.toggle('active', view === 'auto');
   document.getElementById('kb-btn')?.classList.toggle('active', view === 'kb');
+  document.getElementById('contacts-btn')?.classList.toggle('active', view === 'contacts');
   document.getElementById('run-center-btn')?.classList.toggle('active', view === 'run-center');
   document.getElementById('recall-btn')?.classList.toggle('active', view === 'recall');
   document.getElementById('connectors-btn')?.classList.toggle('active', view === 'connections' || view === 'connectors' || view === 'agents' || view === 'contexts' || view === 'skills');
@@ -545,6 +548,11 @@ function setView(view, cid, opts = {}) {
   // Memory page retired (2026-09-20): its entry card now routes to the
   // cognition-assets view; memory.js stays loaded as the export/import tool
   // (window.MemoryTools), reused from the personal-ontology subpage.
+  if (view === 'contacts') {
+    _loadViewFeature('contacts', 'contacts', () => {
+      if (typeof renderContactsPage === 'function') renderContactsPage();
+    });
+  }
   if (view === 'run-center') {
     _loadViewFeature('run-center', 'run-center', () => {
       if (typeof renderRunCenter === 'function') renderRunCenter(runCenterInitialView, opts.runCenterOptions || {});

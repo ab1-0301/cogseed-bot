@@ -349,6 +349,7 @@ function bindStaticHandlers() {
   document.getElementById('new-chat-btn').addEventListener('click', () => _setViewFromSidebar('new-chat'));
   document.getElementById('auto-btn')?.addEventListener('click', () => _setViewFromSidebar('auto'));
   document.getElementById('kb-btn')?.addEventListener('click', () => _setViewFromSidebar('kb'));
+  document.getElementById('contacts-btn')?.addEventListener('click', () => _setViewFromSidebar('contacts'));
   document.getElementById('run-center-btn')?.addEventListener('click', () => _setViewFromSidebar('run-center'));
   document.getElementById('recall-btn')?.addEventListener('click', () => _setViewFromSidebar('recall'));
   document.getElementById('connectors-btn')?.addEventListener('click', () => _setViewFromSidebar('connections'));

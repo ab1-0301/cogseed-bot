@@ -49,6 +49,7 @@
         <button class="sidebar-btn" id="recall-btn"><span data-ui-icon="git-branch" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.recall">认知资产</span></button>
         <button class="sidebar-btn" id="auto-btn"><span data-ui-icon="clock" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.auto">自动化</span></button>
         <button class="sidebar-btn" id="connectors-btn"><span data-ui-icon="plug" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.connections">智能体 / 技能 / 连接</span></button>
+          <button class="sidebar-btn" id="contacts-btn"><span data-ui-icon="users" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.contacts">通讯录</span></button>
       </div>
       <div class="sidebar-conversation-nav">
         <div class="sidebar-section sidebar-conversations-section">
@@ -951,7 +952,12 @@
       </section>
 
       <!-- Knowledge Base (知识库工作台：生态 rail + 三栏，由 kb-eco.js / kb-workbench.js 渲染) -->
-      <section class="panel" id="panel-kb">
+      
+
+        <!-- A2A 通讯录（MVP）：联系人/新的联系人，由 contacts-page.js 渲染 -->
+        <section class="panel" id="panel-contacts">
+          <div id="contacts-view"></div>
+        </section><section class="panel" id="panel-kb">
         <div class="kb-view" id="kb-view"></div>
       </section>
 
