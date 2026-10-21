@@ -1,5 +1,5 @@
 /**
- * Personal Ontology Groups — 「个人本体分组」业务层（2026-09-29 重构）。
+ * Personal Ontology Groups — 「个人本体分组」业务层。
  *
  * 存储已经换成结构化 JSON 单文档（po/store.ts：`<uid>/cloud/cognition/
  * personal-ontology.json`）。本文件保留 v1 的全部导出名与返回形状——注入链
@@ -213,6 +213,18 @@ export async function writeGroupContent(uid: string, groupId: string, content: s
   const result = await editPoDoc(uid, (ctx) => {
     const group = ctx.touch(groupId);
     if (!group) return ctx.fail('group not found');
+    // 资产投影守卫（与模板侧 writeTemplateFileContent 同口径）。提交文本
+    // 里的 @asset: 行只允许「与现盘投影逐条一致」的回显（原文编辑器原样保存
+    // 走得通）；伪造（凭空新增）、篡改（改文本/标记）、删除（漏提交）一律拒绝
+    // ——投影值由来源资产维护，不经全文覆写通道。
+    const previousProjections = assetProjectionSignaturesOf(group);
+    const submittedProjections = Object.entries(parsed.fields)
+      .flatMap(([name, fvs]) => fvs.filter((fv) => fv.recallAssetId).map((fv) => JSON.stringify([name, serializeFieldValueLine(fv)])))
+      .sort();
+    if (previousProjections.length !== submittedProjections.length
+      || previousProjections.some((sig, i) => sig !== submittedProjections[i])) {
+      return ctx.fail('asset_projection_read_only');
+    }
     // id 保全：同名字段沿用旧 id；同字段内同文本值沿用旧值 id。
     const oldByName = new Map(group.fields.map((f) => [f.name, f]));
     const nextFields: PoField[] = [];
@@ -284,7 +296,7 @@ export async function appendToGroup(uid: string, groupId: string, text: string):
 
 // ── 字段值操作（全部按 id 落点、按文本兼容寻址）─────────────────────────
 
-/** 写后矛盾检查（蓝图 R32）：fire-and-forget，只报忧不报喜。 */
+/** 写后矛盾检查：fire-and-forget，只报忧不报喜。 */
 function fireConflictCheck(uid: string, groupId: string, fieldName: string, value: string, existing: Array<{ value: string; restricted: boolean }>): void {
   if (!existing.length) return;
   void import('./recall/ontology-conflicts')
@@ -417,7 +429,7 @@ export async function setFieldValueVerified(
     if (!field) return ctx.fail('field value not found');
     const targets = group.values.filter((v) => v.fieldId === field.id && v.text === val);
     if (!targets.length) return ctx.fail('field value not found');
-    // P-r1-28：资产投影值的核实档归来源资产管（与 setFieldValue/removeFieldValue 同款守卫）。
+    // 资产投影值的核实档归来源资产管（与 setFieldValue/removeFieldValue 同款守卫）。
     if (targets.some((v) => v.assetId)) return ctx.fail('asset_projection_read_only');
     const next: boolean | 'independent' | undefined = level === false ? undefined : level;
     let changed = false;
@@ -452,7 +464,7 @@ export async function cycleFieldValueRuleKind(
     if (!field) return ctx.fail('field value not found');
     const targets = group.values.filter((v) => v.fieldId === field.id && v.text === val);
     if (!targets.length) return ctx.fail('field value not found');
-    // P-r1-28：资产投影值的规则分类归来源资产管（同款守卫）。
+    // 资产投影值的规则分类归来源资产管（同款守卫）。
     if (targets.some((v) => v.assetId)) return ctx.fail('asset_projection_read_only');
     let changed = false;
     for (const v of targets) {
@@ -487,7 +499,7 @@ export async function setFieldValueSensitivity(
     if (!field) return ctx.fail('field value not found');
     const targets = group.values.filter((v) => v.fieldId === field.id && v.text === val);
     if (!targets.length) return ctx.fail('field value not found');
-    // P-r1-28：资产投影值的敏感性标记有安全语义，同样归来源资产管（同款守卫）。
+    // 资产投影值的敏感性标记有安全语义，同样归来源资产管（同款守卫）。
     // 字段级的 restricted 判定逻辑（ontology-rules / projection-knowledge）不受影响。
     if (targets.some((v) => v.assetId)) return ctx.fail('asset_projection_read_only');
     let changed = false;
@@ -583,12 +595,18 @@ export async function promoteEntryToField(uid: string, groupId: string, entryTex
     if (group.kind === 'template') return ctx.fail('template_section_required');
     const idx = group.entries.findIndex((e) => e.text === target);
     if (idx === -1) return ctx.fail('entry not found');
-    group.entries.splice(idx, 1);
     let field = group.fields.find((f) => !f.section && f.name === name);
     if (!field) {
       field = { id: `f${Math.random().toString(16).slice(2, 10)}`, name, origin: 'user', createdAt: nowIso() };
       group.fields.push(field);
     }
+    // 升格与 poAddValue/setFieldValue 同一道同文本去重门（与 po/api.ts
+    // 的 poPromoteEntry 同口径）：同字段同文本已存在值时拒绝升格，流水保留
+    // 不动，不再绕门落出第二条同文值。
+    if (group.values.some((v) => v.fieldId === field.id && v.text === target)) {
+      return ctx.fail('duplicate value');
+    }
+    group.entries.splice(idx, 1);
     group.values.push({
       id: `v${Math.random().toString(16).slice(2, 10)}`,
       fieldId: field.id,
@@ -638,6 +656,23 @@ function poValueToLine(v: PoValue): FieldValue {
 }
 
 /**
+ * 投影签名：一条资产投影值的身份 = 所属字段名 + 方言值行（含
+ * @asset 与全部元数据标记）。整组覆写与快照回滚用它比对「提交/快照内容里
+ * 的投影集合」与「现盘投影集合」：任何新增（伪造）、改文本/标记（篡改）、
+ * 漏提交（删除）都不一致 → 拒绝。投影值由来源资产维护（宿主通道
+ * appendRoleTemplateFieldValue 专写），全文覆写通道无权改动它们。
+ */
+function assetProjectionSignaturesOf(group: PoGroup): string[] {
+  const signatures: string[] = [];
+  for (const value of group.values) {
+    if (!value.assetId) continue;
+    const field = group.fields.find((f) => f.id === value.fieldId);
+    signatures.push(JSON.stringify([field?.name || '', serializeFieldValueLine(poValueToLine(value))]));
+  }
+  return signatures.sort();
+}
+
+/**
  * 字段清单：普通组 = 实例字段；模板组 = 全部字段（含空坑）+ T-box 三态标注。
  */
 export async function listGroupFields(uid: string, groupId: string): Promise<ListGroupFieldsResult> {
@@ -681,9 +716,7 @@ export async function listGroupFields(uid: string, groupId: string): Promise<Lis
 }
 
 // ── 历史 / 回收站 / 恢复 ─────────────────────────────────────────────────
-// （P-r1-30：v1 按文本留档的兼容导出 snapshotGroupHistory 与其私有解析器
-//  parseGroupContentForSnapshot 已删——生产零调用；写前留档统一走 store 的
-//  writePoGroupSnapshot（整组状态），不再有「方言文本→组状态」的旁路。）
+// 写前留档走 store 的 writePoGroupSnapshot，保存整组状态。
 
 export function listGroupHistory(uid: string, groupId: string): GroupHistoryEntry[] {
   return listPoGroupHistory(uid, groupId);
@@ -713,11 +746,19 @@ export function listDeletedGroups(uid: string): DeletedGroupSummary[] {
 /** 从回收站恢复一个被删除的分组（整状态回活）。 */
 export async function restoreDeletedGroup(uid: string, groupId: string): Promise<SimpleResult> {
   if (!safeId(uid)) return { ok: false, error: 'invalid uid' };
-  return editPoDoc(uid, (ctx) => {
+  return editPoDoc(uid, async (ctx) => {
     const idx = ctx.doc.trash.findIndex((t) => t.group.id === groupId);
     if (idx === -1) return ctx.fail('group not found');
     const [item] = ctx.doc.trash.splice(idx, 1);
     if (ctx.doc.groups.some((g) => g.id === groupId)) return ctx.fail('group already exists');
+    // 回收站恢复不复活已清资产的投影。投影级联只扫活组是既定口径
+    // （普通组/trash 不在级联面），复活入口按资产可投影性过滤——与模板归档
+    // 恢复侧 dropRevivedValuesOfClearedAssets 同一判据，组件其余内容照常恢复。
+    const { dropRevivedValuesOfClearedAssets } = await import('./personal_ontology_template_files');
+    const dropped = await dropRevivedValuesOfClearedAssets(uid, item.group);
+    if (dropped > 0) {
+      log.warn('restore: dropped projection values of cleared assets', { uid, groupId, dropped });
+    }
     ctx.doc.groups.push(item.group);
     ctx.touch(groupId);
     appendPoAudit(uid, groupId, 'group_restore', { afterSummary: item.group.title });
@@ -734,7 +775,11 @@ export async function restoreGroupSnapshot(uid: string, groupId: string, snapsho
   const snap = readPoGroupSnapshot(uid, groupId, snapshotId);
   if (!snap) return { ok: false, error: 'snapshot not found' };
 
-  return editPoDoc(uid, (ctx) => {
+  return editPoDoc(uid, async (ctx) => {
+    // 先滤掉快照里已清资产（暂停/删除/清洗/type 改变）的投影值——
+    // 任何恢复通道都不复活死投影（判据与模板归档恢复侧一致）。
+    const { dropRevivedValuesOfClearedAssets } = await import('./personal_ontology_template_files');
+    await dropRevivedValuesOfClearedAssets(uid, snap);
     let group = ctx.doc.groups.find((g) => g.id === groupId);
     if (!group) {
       // 已删除组：优先从回收站复活整状态，再叠加快照内容。
@@ -749,6 +794,15 @@ export async function restoreGroupSnapshot(uid: string, groupId: string, snapsho
       }
     }
     ctx.touch(groupId);
+    // 快照回滚不得改写或复活投影——现盘投影集合与（已滤已清资产的）
+    // 快照投影集合不一致即拒绝整个恢复（与整组覆写同口径）；一致时投影值
+    // 身份/文本原样随组恢复。拒绝发生在任何落盘前，现场保持不变。
+    const currentSignatures = assetProjectionSignaturesOf(group);
+    const snapSignatures = assetProjectionSignaturesOf(snap);
+    if (currentSignatures.length !== snapSignatures.length
+      || currentSignatures.some((sig, i) => sig !== snapSignatures[i])) {
+      return ctx.fail('asset_projection_read_only');
+    }
     group.fields = JSON.parse(JSON.stringify(snap.fields)) as PoField[];
     group.values = JSON.parse(JSON.stringify(snap.values)) as PoValue[];
     group.entries = JSON.parse(JSON.stringify(snap.entries)) as PoEntry[];
@@ -768,11 +822,7 @@ export function readGroupAudit(uid: string, groupId: string): OntologyAuditLine[
   return readPoGroupAudit(uid, groupId);
 }
 
-// （P-r2-8，2026-10-02）v1 兼容导出 notifyGroupUpserted / notifyGroupDeleted 已删：
-// 生产零消费（2026-09-29 重构后写路径在 po/store.ts 内部经 touch/markRemoved
-// 驱动渲染副本，不再需要外部 notify），po/store 的 syncRenderForRelPath /
-// dropRenderForRelPath 作为其唯一消费链一并删除；导出面由
-// personal_ontology_groups_surface.test.ts 钉住防回流。
+// 组渲染副本由 po/store.ts 写路径内的 touch/markRemoved 更新。
 
 // 兼容：v1 的 ENTRY_SEPARATOR 再导出（模板文件流水分隔符）。
 export { ENTRY_SEPARATOR };

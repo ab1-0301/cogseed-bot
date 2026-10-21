@@ -15,7 +15,7 @@
   const formalTypes = new Set(['cognition', ...CATEGORIES.map(([id]) => id)]);
   const formalStatuses = new Set(['active', 'paused', 'archived', 'deleted']);
   const isFormalAsset = a => !!a && typeof a.id === 'string' && !!a.id.trim() && formalTypes.has(a.type) && formalStatuses.has(statusOf(a));
-  const isNarrow = () => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 960px), (max-height: 480px)').matches;
+  const isNarrow = () => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1100px), (max-height: 500px)').matches;
   function scopeNames(a) {
     const policy = a.scopePolicy || {};
     const dirs = S.assetScopeOptions || {};
@@ -124,8 +124,8 @@
       <div class="ca-library-toolbar"><div class="ca-prototype-search">${window.uiIconHtml('cognition-search')}${window.uiInput({ id: 'ca-library-search', value: state.query, type: 'search', placeholder: T('cognition.library_search', '搜索标题、正文或范围'), attrs: { 'aria-label': T('cognition.library_search', '搜索标题、正文或范围') } })}</div><span class="note"${S.assetsError ? ' role="alert"' : ''}>${esc(S.assetsError ? T('cognition.library_partial', '读取失败 · 当前显示上次读取的内容') : assetsLoading ? T('common.loading', '加载中…') : T('cognition.activity_updated', '已更新'))}</span>${btn(T('common.refresh', '刷新'), 'library-refresh', { small: true })}</div>${invalidCount ? `<p class="note" role="alert">${esc(T('cognition.library_invalid_records', '{n} 条记录的信息不完整，未计入正式库。', { n: String(invalidCount) }))}</p>` : ''}
       <div class="ca-library-filters">${filterControl('status', T('cognition.library_status', '状态'), [['library', T('cognition.library_in_library', '全部在库')], ['active', T('cognition.library_active', '启用')], ['paused', T('cognition.library_paused', '暂停')], ['archived', T('cognition.library_archived_merged', '归档 / 已归并')], ['deleted', T('cognition.library_deleted', '已删除')], ['all', T('cognition.library_all_status', '所有状态')]])}${filterControl('contentCategory', T('cognition.content_category', '分类'), [['', T('cognition.content_category_all', '所有分类')], ...CONTENT_CATEGORIES.map(([id, key, fallback]) => [id, T(key, fallback)])])}${filterControl('scope', T('cognition.library_range', '范围'), scopes)}${filterControl('sort', T('cognition.library_sort', '排序'), [['recent', T('cognition.library_recent', '最近修改')], ['name', T('cognition.library_name', '名称')], ['used', T('cognition.library_used', '带入或读取次数')]])}${hasFilter ? btn(T('cognition.library_clear', '清空筛选'), 'library-clear', { small: true, className: 'rnm' }) : ''}</div>
       
-      <div class="ca-library-layout"><div class="ca-library-list"><div class="ca-library-table-wrap" id="ca-asset-list">${table}</div><div class="ca-library-pagination"><span>${esc(totalsUnavailable ? T('cognition.library_total_unknown', '总数暂不可用') : T('cognition.library_page_count', '每页 20 条 · {start}–{end} / {total}', { start: String(rows.length ? (state.page - 1) * PAGE_SIZE + 1 : 0), end: String(Math.min(state.page * PAGE_SIZE, rows.length)), total: String(rows.length) }))}${S.assetsError && (S.assets || []).length ? ` · ${esc(T('cognition.library_cached', '上次读取'))}` : ''}</span><div>${btn(T('common.previous', '上一页'), 'library-page', { small: true, id: '-1', disabled: state.page <= 1 })}<span>${totalsUnavailable ? '—' : `${state.page}/${Math.max(1, Math.ceil(rows.length / PAGE_SIZE))}`}</span>${btn(T('common.next', '下一页'), 'library-page', { small: true, id: '1', disabled: state.page * PAGE_SIZE >= rows.length })}</div></div><p class="note ca-library-footnote">${esc(T('cognition.library_use_hint', '启用不代表所有任务自动使用；仍需满足范围、来源与任务条件。'))}</p></div>
-      ${drawer ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-library-scrim', attrs: { 'data-act': 'library-close', 'aria-hidden': 'true' } }) : ''}<aside class="ca-library-detail${drawer ? ' is-drawer-open' : ''}" role="${drawer ? 'dialog' : 'complementary'}"${drawer ? ' aria-modal="true"' : ''} aria-label="${esc(T('cognition.library_detail', '认知详情'))}">${detail}</aside></div></section>`;
+      <div class="ca-library-layout"><div class="ca-library-list"><div class="ca-library-table-wrap" id="ca-asset-list">${table}</div><div class="ca-library-pagination"><span>${esc(totalsUnavailable ? T('cognition.library_total_unknown', '总数暂不可用') : T('cognition.library_page_count', '每页 20 条 · {start}–{end} / {total}', { start: String(rows.length ? (state.page - 1) * PAGE_SIZE + 1 : 0), end: String(Math.min(state.page * PAGE_SIZE, rows.length)), total: String(rows.length) }))}${S.assetsError && (S.assets || []).length ? ` · ${esc(T('cognition.library_cached', '上次读取'))}` : ''}</span><div>${btn(T('common.previous', '上一页'), 'library-page', { small: true, id: '-1', disabled: state.page <= 1 })}<span>${totalsUnavailable ? '—' : `${state.page}/${Math.max(1, Math.ceil(rows.length / PAGE_SIZE))}`}</span>${btn(T('common.next', '下一页'), 'library-page', { small: true, id: '1', disabled: state.page * PAGE_SIZE >= rows.length })}</div></div></div>
+      ${drawer ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-library-scrim', attrs: { 'data-act': 'library-close', 'aria-hidden': 'true' } }) : ''}<aside class="ca-detail-card ca-library-detail${drawer ? ' is-drawer-open' : ''}" role="${drawer ? 'dialog' : 'complementary'}"${drawer ? ' aria-modal="true"' : ''} aria-label="${esc(T('cognition.library_detail', '认知详情'))}">${detail}</aside></div></section>`;
   }
   function resetSelection() {
     state.closed = false;
@@ -268,9 +268,11 @@
     const page = root?.querySelector?.('.ca-library-page');
     if (!page) return null;
     const active = document.activeElement;
+    const details = Array.from(page.querySelectorAll('.ca-library-detail details'));
     return { key: page.dataset.librarySelected, drawer: !!page.querySelector('.ca-library-detail.is-drawer-open'), tableScroll: page.querySelector('.ca-library-table-wrap')?.scrollTop || 0,
       bodyScroll: page.querySelector('.ca-library-detail-body')?.scrollTop || 0,
-      open: Array.from(page.querySelectorAll('.ca-library-detail details')).map(d => d.open),
+      open: details.filter(d => !d.dataset?.detailFoldKey).map(d => d.open),
+      sections: Object.fromEntries(details.filter(d => d.dataset?.detailFoldKey).map(d => [d.dataset.detailFoldKey, d.open])),
       field: active && page.contains(active) ? { id: active.id, filterKey: active.closest?.('[data-library-filter-key]')?.dataset.libraryFilterKey, name: active.dataset?.f, start: active.selectionStart, end: active.selectionEnd, scroll: active.scrollTop, searchNode: active.id === 'ca-library-search' ? active : null } : null };
   }
   function restoreRenderState(root, before) {
@@ -279,7 +281,14 @@
     const same = before && before.key === page.dataset.librarySelected;
     const table = page.querySelector('.ca-library-table-wrap'); if (table && before) table.scrollTop = before.tableScroll;
     const body = page.querySelector('.ca-library-detail-body'); if (body) body.scrollTop = same ? before.bodyScroll : 0;
-    if (same) Array.from(page.querySelectorAll('.ca-library-detail details')).forEach((d, i) => { d.open = !!before.open[i]; });
+    if (same) {
+      let index = 0;
+      Array.from(page.querySelectorAll('.ca-library-detail details')).forEach(d => {
+        const key = d.dataset?.detailFoldKey;
+        const open = key ? before.sections?.[key] : before.open[index++];
+        if (open !== undefined) d.open = open;
+      });
+    }
     const field = before?.field;
     if (field && (same || field.id === 'ca-library-search')) {
       let el = field.filterKey ? document.getElementById(`ca-library-filter-${field.filterKey}`)?.querySelector('.ai-select-trigger') : field.id ? document.getElementById(field.id) : field.name ? Array.from(page.querySelectorAll('[data-f]')).find(n => n.dataset.f === field.name) : null;
@@ -304,8 +313,13 @@
     }
   }
   if (typeof window.matchMedia === 'function') {
-    const media = window.matchMedia('(max-width: 960px), (max-height: 480px)');
+    const media = window.matchMedia('(max-width: 1100px), (max-height: 500px)');
     media.addEventListener?.('change', () => { if (S.route.name === 'overview') NS.notify(); });
   }
-  NS.library = { closeFilters, hydrateFilters, render, filtered, isFormalAsset, handledActions: actions, handleClick, handleInput, handleKeydown, shouldGuard, guardNavigation, actionFinished, revealAsset, captureRenderState, restoreRenderState, state };
+  function closeForSourcePreview() {
+    if (!state.drawer) return;
+    state.drawer = false;
+    NS.notify();
+  }
+  NS.library = { closeFilters, hydrateFilters, render, filtered, isFormalAsset, handledActions: actions, handleClick, handleInput, handleKeydown, shouldGuard, guardNavigation, actionFinished, revealAsset, captureRenderState, restoreRenderState, closeForSourcePreview, state };
 })();

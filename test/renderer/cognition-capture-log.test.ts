@@ -1381,7 +1381,8 @@ describe('资产详情（使用记录并入）', () => {
     expect(open).toContain('S1');
     expect(open).toContain('S2');
     expect(open).toContain('T2 → T1');
-    expect(open).toContain('当时范围与来源');
+    expect(open).toContain('适用边界与来源跟随各自快照展示');
+    expect(open).toContain('当前范围与来源权限不会回退');
     expect(open).not.toContain('merge-asset-version');
     // 头部下钻已随用户视角重构移除：版本信息全归版本区，
     // 头部不再出现"已有更新的版本/看最新一版改了什么"。
@@ -1552,16 +1553,23 @@ describe('候选卡适用范围呈现', () => {
     // 详情卡（route.candidateId 命中时）——断言取详情面。
     const detail = renderPage('overview', { loaded: true, loading: false, candidates: [scopeCandidate], assets: [], inbox: [], inboxGroups: null }, { name: 'review', candidateId: 'cand-scope' });
     void html;
-    expect(detail).toContain('适用范围');
-    expect(detail).toContain('原有设置：architecture');
-    expect((detail.match(/原有设置：architecture/g) || []).length).toBe(1);
-    expect(detail).toContain('<div class="content-text">发布窗口内</div>');
-    expect(detail).toContain('<div class="content-text">紧急回滚时</div>');
+    expect(detail).toContain('使用范围');
+    expect(detail).toContain('architecture');
+    expect(detail).toContain('发布窗口内');
+    expect(detail).toContain('紧急回滚时');
+    // 编辑态才出现输入控件与原值回填；只读详情不伪装成可编辑表单。
+    const editing = loadCognitionAssets({ candidates: [scopeCandidate] }, { name: 'review', candidateId: 'cand-scope' })
+      .ns.candidate.formCard({ ...scopeCandidate, capabilities: { ...scopeCandidate.capabilities, canEdit: true } }, { compact: true, editing: true });
+    expect(editing).toContain('data-f="judgment"');
+    expect(editing).toContain('data-f="scope"');
+    expect(editing).toContain('原有设置：architecture');
+    expect(editing).toContain('发布窗口内');
+    expect(editing).toContain('紧急回滚时');
   });
 
   it('没有限定时如实说没有，不编造默认范围', () => {
     const bare = { id: 'cand-bare', summary: '无范围候选', suggestedType: 'fact', capabilities: { canPromote: true } };
     const detail = renderPage('overview', { loaded: true, loading: false, candidates: [bare], assets: [], inbox: [], inboxGroups: null }, { name: 'review', candidateId: 'cand-bare' });
-    expect(detail).toContain('尚未填写适用任务范围；确认保存前需要补全。');
+    expect(detail).toContain('范围未记录');
   });
 });

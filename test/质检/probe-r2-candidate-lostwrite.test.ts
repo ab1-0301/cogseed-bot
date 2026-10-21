@@ -1,4 +1,7 @@
-/** 候选确认等待期间新增条目的并发写入保留。 */
+/**
+ * 候选池写路径丢写边界回归：写者锁内拿新鲜池，
+ * 交错窗口内的新增/驳回不再被旧快照回写吞掉。旧确认入口退役对照保留。
+ */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -6,7 +9,7 @@ import * as path from 'node:path';
 
 vi.mock('../../src/main/features/kb_indexer', () => ({
   enqueue: () => {},
-  kbEvents: { on: () => {}, off: () => {}, emit: () => {} },
+  kbEvents: { on: () => {}, emit: () => {}, off: () => {} },
 }));
 vi.mock('../../src/main/features/search', () => ({
   upsertContext: () => {},
@@ -52,15 +55,14 @@ async function seedPool(ids: string[]): Promise<void> {
   fs.writeFileSync(candidatesMd(), cands.serializeCandidatesMarkdown(list));
 }
 
-describe('候选池确认窗口丢写', () => {
-  // 在确认的 await 窗口新增候选，观察提交是否保留新增行。
-  it.skip('确认的 await 窗口内 addCandidate 写入的新候选被旧快照回写吞掉（静默丢失）', async () => {
+describe('候选池写窗口不丢写', () => {
+  it('写者锁窗口内 addCandidate 的新候选不被旧快照回写吞掉', async () => {
     await seedPool(['cand-a', 'cand-b']);
     const cands = await loadCands();
 
-    // 1) 发起确认：同步跑到第一个 await（resolveLlmRoute 调用点）让出主线程
-    const confirming = cands.confirmCandidate(UID, 'cand-a');
-    // 2) 窗口内：回流/新增候选（addCandidate 全同步，立即落盘）
+    // 1) 发起一次池写（驳回 cand-a）：写者持锁执行读改写。
+    const rejecting = cands.rejectCandidate(UID, 'cand-a', '不要');
+    // 2) 窗口内：回流/新增候选（同一把 fileEditLock，排队等锁）。
     const added = await cands.addCandidate(UID, {
       candidate_id: 'asset-backflow-x1',
       kind: 'rule',
@@ -68,16 +70,13 @@ describe('候选池确认窗口丢写', () => {
       memory_text: '回流内容',
     });
     expect(added.ok).toBe(true);
-    // 落盘瞬间：3 条都在
-    const mid = await cands.listCandidates(UID);
-    expect(mid.candidate_updates.map((c) => c.candidate_id).sort())
-      .toEqual(['asset-backflow-x1', 'cand-a', 'cand-b']);
-    // 3) confirm 恢复：基于 [a,b] 快照 splice → 整文件回写 [b]
-    const result = await confirming;
+    const result = await rejecting;
     expect(result.ok).toBe(true);
-    // 4) 回流候选凭空消失（被覆盖），确认内容却已写进记忆
+
+    // 3) 回流候选不被旧快照回写吞掉：池里 = [cand-b, 回流]。
     const after = await cands.listCandidates(UID);
-    expect(after.candidate_updates.map((c) => c.candidate_id)).toEqual(['cand-b']);
+    expect(after.candidate_updates.map((c) => c.candidate_id).sort())
+      .toEqual(['asset-backflow-x1', 'cand-b']);
   });
 
   // 无交错对照：确认旧入口不消费原行，也不覆盖新增行。
@@ -96,11 +95,11 @@ describe('候选池确认窗口丢写', () => {
   });
 
   // 保留 active（对比证据）：reject 全同步原子无交错窗口，修复后应持续绿。
-  it('rejectCandidate 全同步原子：同窗口交错不丢（与 confirm 的对比证据）', async () => {
+  it('rejectCandidate 全同步原子：同窗口交错不丢（与并发写的对比证据）', async () => {
     await seedPool(['cand-d', 'cand-e']);
     const cands = await loadCands();
     // reject 是 async 声明但函数体全同步（read→splice→write 无 await）
-    const rejecting = cands.rejectCandidate(UID, 'cand-d');
+    const rejecting = cands.rejectCandidate(UID, 'cand-d', '不要');
     await cands.addCandidate(UID, {
       candidate_id: 'asset-backflow-x3',
       kind: 'rule',

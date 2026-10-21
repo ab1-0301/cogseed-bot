@@ -1,17 +1,15 @@
 /**
- * 词表控制字符探针：观察 U+202E（RTL override）与 NUL 经写入、重读和
- * scanText→applyCorrections 替换链进入清理版文本的路径。控制字符可能造成
- * 视觉欺骗，不能将仅有长度校验等同于字符清洗。
- *
- * 干净输入对照保持启用；含控制字符的观察断言暂时挂起，待词表读写两侧的
- * 字符处理契约确定后再改为相应的拒绝或清洗断言。memory 的注入检测作为
- * 不同入口的行为对照，不替代词表自身的处理。
+ * 词表控制字符回归：RTL override（U+202E）、NUL（\x00）与零宽类字符在
+ * 写入（bounded）与读入（normalizeStoredEntry）两侧统一剥除；存量坏字符
+ * 读入时收敛（只读兼容，不改写盘上字节）；替换链消费的 correct 为净文本，
+ * 清理版文本不携带控制/不可见字符（视觉欺骗向量不复存在）。
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { upsertEntry, loadGlossary, listEntries } from '../../src/main/features/transcript_glossary';
+import { userTranscriptGlossaryFile } from '../../src/main/paths';
 import { scanText, applyCorrections } from '../../src/main/features/transcript_auto_correct';
 
 let tmpDir: string;
@@ -25,7 +23,7 @@ afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-describe('探针 r4 › 词表词条控制字符零过滤：落盘透传 + 替换链带入清理版文本', () => {
+describe('回归 r4 › 词表词条控制字符：写入/读入/替换链统一剥除', () => {
   it('对照组：正常词条读写与替换链干净', () => {
     const res = upsertEntry(uid, { wrong: 'coxy', correct: 'Cogseed' });
     expect(res.entry?.correct).toBe('Cogseed');
@@ -36,29 +34,36 @@ describe('探针 r4 › 词表词条控制字符零过滤：落盘透传 + 替�
     expect(applied.text).toBe('Cogseed 是演示词');
   });
 
-  it.skip('待统一字符处理：RTL override（U+202E）与 NUL（\\x00）词条全链落盘透传', () => {
-    // 写入口 bounded 只查类型与长度（≤80/200），无字符清洗。
+  it('RTL override 与 NUL 词条：写入即剥除，落盘重读不回流', () => {
     const rtl = upsertEntry(uid, { wrong: 'speakerx', correct: 'SpeakerX\u202Eelpmas 演示角色' });
     expect(rtl.entry).toBeTruthy();
+    expect(rtl.entry?.correct).not.toContain('\u202E');
+    expect(rtl.entry?.correct).toBe('SpeakerXelpmas 演示角色');
     const nul = upsertEntry(uid, { wrong: 'nulprobe', correct: 'A\x00B' });
     expect(nul.entry).toBeTruthy();
-    // 读侧 normalizeStoredEntry 逐字段收敛但同样不滤：读回原样。
+    expect(nul.entry?.correct).toBe('AB');
+
+    // 落盘后重读同样干净：坏字符既不在内存对象，也不再从盘上回流。
     const reloaded = loadGlossary(uid).entries;
-    expect(reloaded.some((e) => e.correct.includes('\u202E'))).toBe(true);
-    expect(reloaded.some((e) => e.correct.includes('\x00'))).toBe(true);
-    // 对照：同仓 memory 通道对同文本有 invisible-unicode 防线（两通道口径分裂）。
-    const { scanForInjection } = require('../../src/main/features/memory');
-    expect(scanForInjection('SpeakerX\u202Eelpmas')).toBeTruthy();
+    expect(reloaded.some((e) => e.correct.includes('\u202E'))).toBe(false);
+    expect(reloaded.some((e) => e.correct.includes('\x00'))).toBe(false);
   });
 
-  it.skip('待统一字符处理：替换链把含控制字符的 correct 原样写进清理版文本', () => {
-    upsertEntry(uid, { wrong: 'speakerx', correct: 'SpeakerX\u202E 演示角色' });
+  it('存量词条带控制字符：读入收敛（只读兼容），替换链输出净文本', () => {
+    // 先写一条干净词条，再在盘上手工混入 RTL override（模拟存量脏数据）。
+    upsertEntry(uid, { wrong: 'speakerx', correct: 'SpeakerX 演示角色' });
+    const file = userTranscriptGlossaryFile(uid);
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8')) as { entries: Array<{ correct: string }> };
+    doc.entries[0].correct = 'SpeakerX\u202E 演示角色';
+    fs.writeFileSync(file, JSON.stringify(doc, null, 2), 'utf8');
+
     const entries = listEntries(uid, { status: 'active' });
+    expect(entries.some((e) => e.correct.includes('\u202E'))).toBe(false);
     const scan = scanText('speakerx 为演示发言', entries);
     expect(scan.candidates.length).toBeGreaterThan(0);
     const applied = applyCorrections('speakerx 为演示发言', scan.candidates, { acceptRiskLevels: ['low', 'medium', 'high'] });
-    // 清理版文本（另存进 KB 的会议纪要）携带 RTL override——其后的文字在支持
-    // 双向算法的渲染器里反向显示（视觉欺骗向量）。
-    expect(applied.text).toContain('\u202E');
+    // 清理版文本（另存进 KB 的会议纪要）不再携带 RTL override。
+    expect(applied.text).not.toContain('\u202E');
+    expect(applied.text).toBe('SpeakerX 演示角色 为演示发言');
   });
 });

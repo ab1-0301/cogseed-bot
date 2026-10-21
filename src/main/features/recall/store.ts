@@ -1,4 +1,7 @@
 import * as fs from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { organizationContentAssetIds, purgedOrganizationRecord, contentPurgedError } from './organization-content-lifecycle';
+import { assertReportContentWrite } from './report-content-lifecycle';
 import { withPendingAssetVersion } from './asset-version-journal';
 import { isManagedCognitionCollection, readUnifiedCognitionRecord, readUnifiedCognitionCollection, persistCognitionSource, withCognitionTransition } from '../cognition_bridge';
 
@@ -39,6 +42,9 @@ function validateRecallRecord(
   context = 'recall record',
 ): RecallJsonRecord {
   assertSafeRecordId(recordId);
+  // Absence and corruption are different failures: callers retry or skip a
+  // missing row, but a corrupt row needs repair.
+  if (value === undefined || value === null) throw new Error(`missing ${context}: record is absent`);
   assertPlainObject(value);
 
   if (typeof value.schemaVersion !== 'number' || !Number.isInteger(value.schemaVersion)) {
@@ -150,12 +156,13 @@ export async function writeRecallJsonRecord(
   const recordPath = recallJsonRecordPath(userId, collection, recordId);
   const work = () => fileEditLock(recordPath).runExclusive(async () => {
     const current = await readRecallJsonRecord(userId, collection, recordId);
+    await assertOrganizationContentWrite(userId, collection, current, record);
     const result = validateRecallRecord(userId, recordId, collection === 'ability-assets' ? withPendingAssetVersion(current, record) : record);
     if (isManagedCognitionCollection(collection)) await persistCognitionSource(userId, collection, recordId, result, () => writeJson(recordPath, result));
     else await writeJson(recordPath, result);
     return result;
   });
-  const validated = await (isManagedCognitionCollection(collection) ? withCognitionTransition(userId, work) : work());
+  const validated = await (isManagedCognitionCollection(collection) || ['stock-organization', 'asset-approvals', 'cleanup-reports', 'inspection-runs'].includes(collection) ? withCognitionTransition(userId, work) : work());
   notifyCognitionWrite(userId, collection, 'write', recordId);
   return validated;
 }
@@ -170,14 +177,40 @@ export async function updateRecallJsonRecord(
   const work = () => fileEditLock(recordPath).runExclusive(async () => {
     const current = await readRecallJsonRecord(userId, collection, recordId);
     const next = await updater(current);
+    await assertOrganizationContentWrite(userId, collection, current, next);
     const result = validateRecallRecord(userId, recordId, collection === 'ability-assets' ? withPendingAssetVersion(current, next) : next);
     if (isManagedCognitionCollection(collection)) await persistCognitionSource(userId, collection, recordId, result, () => writeJson(recordPath, result));
     else await writeJson(recordPath, result);
     return result;
   });
-  const validated = await (isManagedCognitionCollection(collection) ? withCognitionTransition(userId, work) : work());
+  const validated = await (isManagedCognitionCollection(collection) || ['stock-organization', 'asset-approvals', 'cleanup-reports', 'inspection-runs'].includes(collection) ? withCognitionTransition(userId, work) : work());
   notifyCognitionWrite(userId, collection, 'update', recordId);
   return validated;
+}
+
+/** Called inside the transition and record locks. Purge and every organization
+ * checkpoint therefore agree on asset liveness before persisting text. */
+async function assertOrganizationContentWrite(
+  userId: string, collection: string, current: RecallJsonRecord | undefined, next: RecallJsonRecord,
+): Promise<void> {
+  if (collection === 'cleanup-reports' || collection === 'inspection-runs') {
+    await assertReportContentWrite(collection, current, next, async id => (await readRecallJsonRecord(userId, 'ability-assets', id))?.status === 'purged');
+    return;
+  }
+  if (!['candidates', 'stock-organization', 'asset-approvals'].includes(collection)) return;
+  if (current?.contentPurgedAt) {
+    if (!isDeepStrictEqual(current, next)) throw contentPurgedError();
+    return;
+  }
+  const ids = new Set([...organizationContentAssetIds(next), ...(current ? organizationContentAssetIds(current) : [])]);
+  let purged = false;
+  for (const id of ids) {
+    if ((await readRecallJsonRecord(userId, 'ability-assets', id))?.status === 'purged') { purged = true; break; }
+  }
+  if (next.contentPurgedAt !== undefined) {
+    if (!current || !purged || typeof next.contentPurgedAt !== 'string' || !Number.isFinite(Date.parse(next.contentPurgedAt))
+      || !isDeepStrictEqual(next, purgedOrganizationRecord(collection, current, next.contentPurgedAt))) throw contentPurgedError();
+  } else if (purged) throw contentPurgedError();
 }
 
 export async function appendRecallJsonlRecord(
@@ -189,7 +222,17 @@ export async function appendRecallJsonlRecord(
   const streamPath = recallJsonlPath(userId, collection, stream);
   const recordId = typeof record?.id === 'string' ? record.id : '';
   const validated = validateRecallRecord(userId, recordId, record);
-  // P-r1-87 防拼接：流尾撕裂半行（云同步冲突/崩溃截断）时先补换行隔离再追加，
+  // 版本流追加前复核 purged 状态，拒绝清除后的迟到写入，防止正文复活。
+  // 强互斥仍在 asset-service 的主记录锁内（先锁→复核终态→追加）；这里不取
+  // 记录锁——合法调用方（appendAbilityAssetVersionLine）已持锁，重复加锁会
+  // 死锁。本闸只做锁外快照复核，拦迟到的重放/后台补写。
+  if (collection === 'ability-asset-versions') {
+    const asset = await readRecallJsonRecord(userId, 'ability-assets', stream);
+    if (asset?.status === 'purged') {
+      throw new Error('ability asset has been purged; version append refused');
+    }
+  }
+  // 防拼接：流尾撕裂半行（云同步冲突/崩溃截断）时先补换行隔离再追加，
   // 新记录不拼进坏行（坏行吞掉下一条合法记录）；撕裂字节原样保留，读侧
   // listRecallJsonlRecords 逐行降级跳过。注意是「拒绝拼接」而不是「拒绝写入」：
   // 资产内容更新在追加版本前已 bump 主记录版本号，写侧死拒会把「记录已 v3、
@@ -202,12 +245,12 @@ export async function appendRecallJsonlRecord(
 /**
  * 删除整条 JSONL 流。
  *
- * 只为「彻底清除」而存在：规范 22.1 要求删掉内容与版本，而版本快照里同样有正文，
- * 留着就不算清除干净。除此之外没有理由调用它——普通删除走状态位，不动历史。
+ * 用于「彻底清除」：版本快照含有正文，须与内容记录一同移除。
+ * 普通删除修改状态位，保留历史。
  *
  * 流不存在视为已达成目标，不报错：清除要可重入，半路失败后重试不该被绊住。
  *
- * 物理互斥（P-r2-3 根治）：删除走 removeJsonlStream——与 appendJsonlAtomic
+ * 物理互斥：删除走 removeJsonlStream——与 appendJsonlAtomic
  * 共享同一把行锁并失效行数缓存，排队中的在途 append 不会再于 rm 之后重建
  * 流文件（purged 资产的版本快照复活窗口）。记录层的互斥（追加侧锁内复核）
  * 在 asset-service 的版本追加收口处，两层合起来才是完整防线。
@@ -238,10 +281,11 @@ export async function removeRecallJsonlRecords(
   collection: string,
   stream: string,
   keep: (record: RecallJsonRecord) => boolean,
-): Promise<{ kept: number; removed: number }> {
+  options?: { dropMalformedLines?: boolean },
+): Promise<{ kept: number; removed: number; droppedMalformed?: number }> {
   const streamPath = recallJsonlPath(userId, collection, stream);
   if (!(await fileExists(streamPath))) return { kept: 0, removed: 0 };
-  const result = await removeJsonlRecords(streamPath, keep);
+  const result = await removeJsonlRecords(streamPath, keep, options);
   if (result.removed > 0) notifyCognitionWrite(userId, collection, 'remove');
   return result;
 }
@@ -260,6 +304,7 @@ export async function listRecallJsonlRecords(
   collection: string,
   stream: string,
   limit = 200,
+  options?: { skipMalformedLines?: boolean },
 ): Promise<RecallJsonRecord[]> {
   const streamPath = recallJsonlPath(userId, collection, stream);
   let rawText: string;
@@ -272,12 +317,12 @@ export async function listRecallJsonlRecords(
     throw error;
   }
 
-  // b6 回滚（P-r1-87 读侧降级 → 恢复整流拒绝）：坏行跳过把「corrupt 必须传播」
-  // 变成「当作缺失证据」，kstar 四件（admission/association/run-evidence/
-  // task-closure 的 fail-closed 与降级审计契约）相对基线翻红；store.test.ts 四例
-  // 与 probe-r1-versionstream-badline 已随本回滚恢复基线断言。append 侧的
-  // repairTornTail 防拼接保留（不依赖读侧降级）。重新落地读侧降级时须先裁决
-  // kstar fail-closed 契约（「证据不可读」与「证据缺失」必须可区分）。
+  // 默认路径遇到坏行时拒绝整流读取——kstar 证据流
+  // 的 fail-closed 契约不变（「证据不可读」与「证据缺失」必须可区分）。仅
+  // ability-asset-versions / ability-asset-audit 两个非证据判定流（版本链/台账：
+  // 展示与幂等重放语义）由调用方显式传 skipMalformedLines，坏行只作废它自己；
+  // 破坏性重写（removeJsonlRecords）默认仍严格，purge 级联另走 dropMalformedLines
+  // 显式 opt-in。
   const context = `recall JSONL ${collection}/${stream}`;
   if (rawText === '') return [];
 
@@ -293,6 +338,7 @@ export async function listRecallJsonlRecords(
 
     const trimmed = line.trim();
     if (!trimmed) {
+      if (options?.skipMalformedLines) continue;
       throw new Error(`${context} line ${index + 1}: blank line`);
     }
 
@@ -300,6 +346,7 @@ export async function listRecallJsonlRecords(
     try {
       raw = JSON.parse(trimmed) as unknown;
     } catch {
+      if (options?.skipMalformedLines) continue;
       throw new Error(`${context} line ${index + 1}: invalid JSON`);
     }
 

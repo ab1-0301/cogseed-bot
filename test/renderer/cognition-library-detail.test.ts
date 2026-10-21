@@ -152,7 +152,7 @@ describe('我的认知：同区资产详情与编辑', () => {
     const html = loaded.ns.renderLibraryAssetDetail({ ...asset, type: 'fact', scope: 'code', scopePolicy: undefined }, {});
     const scope = html.split('class="ca-library-scope"')[1]?.split('</section>')[0] || '';
     expect(scope).toContain('编程');
-    expect(scope).toContain('未额外限定使用对象');
+    expect(scope).not.toContain('未额外限定使用对象');
     expect(scope).not.toContain('ca-prototype-kv');
   });
 

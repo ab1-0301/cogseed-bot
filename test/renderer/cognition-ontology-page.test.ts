@@ -75,6 +75,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       ] };
       if (channel === 'personalOntology.candidates.list') return { ok: true, candidate_updates: [] };
       if (channel === 'cognition.ontology.export') return { ...exportResponse };
+      if (channel === 'cognition.ontology.history.archive') return { ok: true, archivedHistory: 2, archivedReceipts: 1, archivePath: '/tmp/ontology.archive.jsonl' };
       if (channel === 'cognition.ontology.graph.query') {
         if (failNextGraph) { failNextGraph = false; return { ok: false, error: 'temporary graph failure' }; }
         const focusId = String(payload.focusId || '');
@@ -509,6 +510,25 @@ describe('本体导出页面接线', () => {
     expect(call).toBeTruthy();
     expect(call?.payload).toEqual({ moduleId: 'project-module' });
     expect(f.toasts.some(t => String(t.message).includes('/tmp/cogseed-ontology-export.json'))).toBe(true);
+  });
+});
+
+describe('本体历史归档页面接线', () => {
+  it('目录菜单归档需确认，提交保留 500/500 并刷新回执', async () => {
+    const h = pageHarness();
+    await h.context.window.mountCognitionOntology(h.container);
+    expect(h.container.innerHTML).toContain('data-ontology-action="archive-history"');
+    h.setConfirmResult(false);
+    click(h.container, 'archive-history');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(h.calls.some(c => c.channel === 'cognition.ontology.history.archive')).toBe(false);
+    h.setConfirmResult(true);
+    click(h.container, 'archive-history');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(h.calls.find(c => c.channel === 'cognition.ontology.history.archive')?.payload)
+      .toEqual({ keepHistory: 500, keepReceipts: 500 });
+    expect(h.calls.filter(c => c.channel === 'cognition.ontology.snapshot')).toHaveLength(2);
+    expect(h.toasts.some(t => String(t.message).includes('已归档 2 条历史、1 条回执'))).toBe(true);
   });
 });
 

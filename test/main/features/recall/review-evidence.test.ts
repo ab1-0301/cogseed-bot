@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ candidate: vi.fn(), asset: vi.fn(), conversation: vi.fn(), messages: vi.fn(), enabled: vi.fn() }));
+const mocks = vi.hoisted(() => ({ candidate: vi.fn(), asset: vi.fn(), conversation: vi.fn(), messages: vi.fn(), enabled: vi.fn(), located: vi.fn() }));
+vi.mock('../../../../src/main/features/recall/source-locator', () => ({ readLocatedSource: mocks.located }));
 vi.mock('../../../../src/main/features/recall/candidate-service', () => ({ readRecallCandidate: mocks.candidate }));
 vi.mock('../../../../src/main/features/recall/asset-service', () => ({ readAbilityAsset: mocks.asset }));
 vi.mock('../../../../src/main/features/chats', () => ({ getConversation: mocks.conversation, getMessages: mocks.messages }));
@@ -53,5 +54,18 @@ describe('审核详情的真实来源原文投影', () => {
     mocks.conversation.mockClear();
     expect((await readReviewEvidence('owner-a', { candidateId: 'candidate-a' }))[0].state).toBe('unrecorded');
     expect(mocks.conversation).not.toHaveBeenCalled();
+  });
+  it('定位证据显示经核对的长段落和附件入口，变化后移除旧摘录及入口', async () => {
+    const located = { kind: 'artifact_file', subtype: 'artifact', taxonomyVersion: 2, id: 'att-synthetic',
+      locator: { conversationId: 'conversation-a', messageId: 'message-a', attachmentName: 'transcript.txt' } };
+    mocks.candidate.mockResolvedValue({ evidenceRefs: [located, located] });
+    const excerpt = '合成会议转写。'.repeat(60) + '预计测试后可用，不能视为上线承诺。';
+    mocks.located.mockResolvedValue({ state: 'available', title: 'transcript.txt', excerpt, location: { startLine: 2, endLine: 8 } });
+    const result = await readReviewEvidence('owner-a', { candidateId: 'candidate-a' });
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ excerpt, openTarget: located.locator, location: { startLine: 2, endLine: 8 } });
+    mocks.located.mockResolvedValue({ state: 'changed', title: 'transcript.txt' });
+    const changed = (await readReviewEvidence('owner-a', { candidateId: 'candidate-a' }))[0];
+    expect(changed.state).toBe('changed'); expect(changed.excerpt).toBeUndefined(); expect(changed.openTarget).toBeUndefined();
   });
 });

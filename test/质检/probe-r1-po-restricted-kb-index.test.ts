@@ -48,7 +48,7 @@ async function loadApi() {
 }
 
 describe('restricted 值进入渲染副本与 KB 索引钩子', () => {
-  it.skip('restricted 值原文写入 md 副本，且 search/kb 索引钩子被调用', async () => {
+  it('restricted 值正文不进 md 副本（占位化、标记保留），副本仍继续进 search/kb 索引', async () => {
     const groups = await loadGroups();
     const api = await loadApi();
     const created = await groups.createGroup(UID, '隐私探针组');
@@ -71,16 +71,24 @@ describe('restricted 值进入渲染副本与 KB 索引钩子', () => {
     // 读渲染副本（kb 索引 / transcript 术语桥 / 会议引用检索消费的那份文件）。
     const copy = fs.readFileSync(renderCopy(groupId), 'utf8');
     expect(copy).toContain('常驻城市上海');
-    // 若副本侧有过滤，下面两条应失败——restricted 值的原文与标记都进了副本：
-    expect(copy).toContain('有慢性病史仅自己可知');
+    // 应然：受限正文被占位符替换，不出现原文；@restricted 标记保留。
+    expect(copy).not.toContain('有慢性病史仅自己可知');
+    expect(copy).toContain('[受限值]');
     expect(copy).toMatch(/@restricted/);
-    // 再验证标记确实挂在 restricted 值上（不是普通值）：
+    // 单一事实源（JSON）与授权读路径原样保留 restricted 正文与标记：
     const doc = JSON.parse(fs.readFileSync(
       path.join(tmpDir, UID, 'cloud', 'cognition', 'personal-ontology.json'), 'utf8'));
     const group = doc.groups.find((g: any) => g.id === groupId);
     expect(group.values.find((v: any) => v.restricted === true).text).toBe('有慢性病史仅自己可知');
+    // 旧副本读兼容：占位行本身仍可被方言解析器读回（历史副本全文解析不炸）。
+    const { parseGroupContent } = await import('../../src/main/features/po/dialect');
+    const parsedCopy = parseGroupContent(copy);
+    const copyValues = parsedCopy.fields['健康状况'] || [];
+    expect(copyValues.some((fv: any) => fv.value === '[受限值]' && fv.sensitivity === 'restricted')).toBe(true);
+    expect(copyValues.some((fv: any) => fv.value === '常驻城市上海')).toBe(true);
 
-    // 索引钩子：editPoDoc 写路径对副本调用 search.upsertContext + kbIndexer.enqueue。
+    // 索引钩子：editPoDoc 写路径对副本调用 search.upsertContext + kbIndexer.enqueue
+    // （副本可继续索引——占位化不是退出索引）。
     const upsertCalls = searchUpsert.mock.calls.map((c) => String(c[1]));
     const kbCalls = kbEnqueue.mock.calls.map((c) => String(c[1]));
     expect(upsertCalls).toContain(`.personal_ontology_groups/${groupId}.md`);

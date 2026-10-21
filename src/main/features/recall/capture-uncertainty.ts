@@ -2,21 +2,10 @@
  * An independent model observes the original complete proposal; it cannot
  * rewrite it, authorize storage, confirm objective facts or prove effectiveness. */
 import { createHash } from 'node:crypto';
-import { prompts } from '../../prompts/loader';
-import { runRecallCaptureModel } from './capture-model-routing';
 import { parseCaptureAssessmentJson, parseCaptureGroundingAssessment, type CaptureGroundingAssessment, type GroundingCandidate, type GroundingSource } from './capture-grounding';
-import type { RecallCaptureModelCandidate } from './capture-settings';
-import type { CaptureModelBudgetContext } from './capture-model-budget';
 
 export type CaptureUncertaintyDisposition = 'effect_unverified' | 'outside_claim_scope' | 'source_attribution_only' | 'content_unresolved';
 export interface CaptureUncertaintyContextMessage { label: string; id?: string; role: 'user' | 'assistant'; text: string; timestamp?: string }
-export interface CaptureUncertaintyInput {
-  sessionId: string; candidate: GroundingCandidate; sources: GroundingSource[];
-  contextMessages: CaptureUncertaintyContextMessage[]; summary: unknown;
-  existingTarget?: { id: string; statement: string; scope: string; version: string };
-  modelCandidates: readonly RecallCaptureModelCandidate[]; signal?: AbortSignal; shouldContinue?: () => Promise<boolean>;
-  budget?: CaptureModelBudgetContext;
-}
 export interface CaptureUncertaintyAssessment {
   method: 'model_assisted'; modelCompleted: boolean; nonBlocking: boolean;
   /** Host interruption metadata, never supplied by the checking model. */
@@ -38,7 +27,11 @@ function canonical(value: unknown): unknown {
   return value;
 }
 const digest = (value: unknown) => hash(JSON.stringify(canonical(value)));
-type UncertaintyObservationInput = Pick<CaptureUncertaintyInput, 'candidate' | 'sources' | 'contextMessages' | 'summary' | 'existingTarget'>;
+type UncertaintyObservationInput = {
+  candidate: GroundingCandidate; sources: GroundingSource[];
+  contextMessages: CaptureUncertaintyContextMessage[]; summary: unknown;
+  existingTarget?: { id: string; statement: string; scope: string; version: string };
+};
 const blockedAssessment = (): CaptureUncertaintyAssessment => ({ method: 'model_assisted', modelCompleted: false, nonBlocking: false,
   uncertaintyDisposition: 'content_unresolved', checks: { supported: false, noUnsupportedClaims: false,
     scopePreserved: false, finalDecisionPreserved: false, priorContentPreserved: false }, evidence: [] });
@@ -97,58 +90,4 @@ export function observeCaptureBatchUncertainty(input: UncertaintyObservationInpu
       uncertaintyDisposition: assessment.uncertaintyDisposition }), payload.approvedUserSources);
     return completedObservation(payload, parsed, held);
   } catch { return { ...held, reason: 'uncertainty_assessment_invalid' }; }
-}
-
-/** Caller may clear only the blocking field after nonBlocking=true, retaining
- * the original judgment/boundaries and this source-bound classification audit. */
-export async function assessRecallCaptureUncertainty(userId: string, input: CaptureUncertaintyInput): Promise<CaptureUncertaintyAssessment> {
-  const blocked = blockedAssessment();
-  try {
-    if (!input.candidate.uncertainty?.trim()) return { ...blocked, reason: 'uncertainty_missing' };
-    // Freeze the exact source/candidate snapshot sent to the independent model.
-    const { message, payload, held } = uncertaintySnapshot(input);
-    if (message.length > 96_000) return { ...held, reason: 'uncertainty_context_too_large' };
-    const context = payload.completeConversationContext;
-    const sources = payload.approvedUserSources;
-    // Context includes assistant proposals and late corrections, but only
-    // explicit approved user passages can establish newly retained content.
-    if (!Array.isArray(context) || !context.length || !Array.isArray(sources) || !sources.length
-      || new Set(context.map(row => row.label)).size !== context.length
-      || context.some(row => !row || typeof row.label !== 'string' || !row.label.trim()
-        || !['user', 'assistant'].includes(row.role) || typeof row.text !== 'string')
-      || new Set(sources.map(source => source.label)).size !== sources.length
-      || sources.some(source => !source || typeof source.label !== 'string' || typeof source.text !== 'string'
-        || !source.approvedQuotes?.length || source.approvedQuotes.some(quote => typeof quote !== 'string' || !quote.trim() || !source.text.includes(quote))
-        || !context.some(row => row.label === source.label && row.role === 'user' && row.text === source.text))) {
-      return { ...held, reason: 'uncertainty_context_unavailable' };
-    }
-    if (payload.candidate.targetAssetId && payload.existingTarget?.id !== payload.candidate.targetAssetId
-      || (payload.candidate.suggestedAction === 'update' && !payload.existingTarget)) {
-      return { ...held, reason: 'uncertainty_target_unavailable' };
-    }
-    if (input.signal?.aborted || (input.shouldContinue && !await input.shouldContinue())) return { ...held, interrupted: true, reason: 'uncertainty_model_unavailable' };
-    let text: string;
-    try {
-      const { result } = await runRecallCaptureModel(userId, { sessionId: input.sessionId,
-        systemPrompt: prompts.load('cognition_capture_uncertainty'), message, modelCandidates: input.modelCandidates,
-        signal: input.signal, shouldContinue: input.shouldContinue, budget: input.budget });
-      if (result.meta.aborted || input.signal?.aborted || (input.shouldContinue && !await input.shouldContinue())) {
-        return { ...held, interrupted: true, reason: 'uncertainty_model_unavailable' };
-      }
-      if (result.meta.error) return { ...held, reason: 'uncertainty_model_unavailable' };
-      text = result.text;
-    } catch (error) {
-      return { ...held, ...(input.signal?.aborted || (error as { code?: string })?.code === 'ABORT_ERR' ? { interrupted: true as const } : {}),
-        reason: 'uncertainty_model_unavailable' };
-    }
-    let parsed: ReturnType<typeof parseCaptureUncertaintyAssessment>;
-    try { parsed = parseCaptureUncertaintyAssessment(text, sources); }
-    catch { return { ...held, reason: 'uncertainty_assessment_invalid' }; }
-    return completedObservation(payload, parsed, held);
-  } catch (error) {
-    if (input.signal?.aborted || (error as { code?: string })?.code === 'ABORT_ERR') {
-      return { ...blocked, interrupted: true, reason: 'uncertainty_model_unavailable' };
-    }
-    return { ...blocked, reason: 'uncertainty_context_unavailable' };
-  }
 }

@@ -96,10 +96,18 @@ export async function withHumanInstructionCreation<T>(userId: string, proof: Hum
   try { return await permits.run(permit, work); } finally { permit.active = false; }
 }
 export async function verifyCandidateFormationForPromotion(userId: string, candidate: RecallCandidateRecord): Promise<void> {
-  if (candidate.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, candidate);
+  if (candidate.contentOrganization) {
+    if (!candidate.organizationReceipt) await (await import('../recall/content-organization')).verifyContentOrganization(userId, candidate);
+  }
+  else if (candidate.stockOrganizationProvenance) await (await import('../recall/stock-organization-provenance')).verifyStockOrganizationCandidate(userId, candidate);
+  else if (candidate.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, candidate);
   else await verifyCaptureProvenanceForPromotion(userId, candidate);
 }
 export async function verifyCandidateFormationForCommittedRead(userId: string, candidate: RecallCandidateRecord): Promise<void> {
-  if (candidate.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, candidate, { committed: true });
+  if (candidate.contentOrganization) {
+    if (!candidate.organizationReceipt) await (await import('../recall/content-organization')).verifyContentOrganization(userId, candidate);
+  }
+  else if (candidate.stockOrganizationProvenance) await (await import('../recall/stock-organization-provenance')).verifyStockOrganizationCandidate(userId, candidate, { committed: true });
+  else if (candidate.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, candidate, { committed: true });
   else await verifyCaptureProvenanceForCommittedCandidate(userId, candidate);
 }

@@ -127,4 +127,17 @@ describe('nightly existing-cognition comparison context', () => {
     expect(result.assets.map(a => a.id)).toEqual(['a', 'z']);
     for (const maxAssets of [0, -1, NaN, 1.5, 101]) await expect(selectCaptureExistingAssets(user, { maxAssets })).rejects.toThrow('invalid capture comparison budget');
   });
+  it('embeds comparison candidates with bounded overlap instead of one serial round trip per record', async () => {
+    list.mockResolvedValue(Array.from({ length: 8 }, (_, index) => asset('parallel-' + index)));
+    let active = 0, peak = 0;
+    embed.mockImplementation(async () => {
+      active += 1; peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active -= 1;
+      return [1, 0];
+    });
+    const result = await selectCaptureExistingAssets(user, { approvedEvidence: [{ quote: 'Pack travel accessories' }], maxAssets: 1 });
+    expect(result.coverage.semantic).toBe('complete');
+    expect(peak).toBeGreaterThan(1);
+  });
 });

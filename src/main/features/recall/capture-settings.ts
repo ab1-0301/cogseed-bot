@@ -102,6 +102,8 @@ function validateModelCandidates(value: unknown): RecallCaptureModelCandidate[] 
 }
 
 function asSettings(value: RecallJsonRecord): RecallCaptureSettingsRecord {
+  // Retired scope flag: saved-content organization follows the discovery switch.
+  const { stockOrganizationEnabled: _retiredScope, ...current } = value;
   if (
     value.id !== SETTINGS_ID
     || typeof value.enabled !== 'boolean'
@@ -119,7 +121,7 @@ function asSettings(value: RecallJsonRecord): RecallCaptureSettingsRecord {
     || Number.isNaN(Date.parse(value.updatedAt))
   ) throw new Error('malformed recall capture settings');
   return {
-    ...value,
+    ...current,
     // A previous manual choice was an explicit opt-out. Ordinary settings
     // edits preserve it; an explicit enable writes the new nightly record.
     enabled: value.executionPolicy === 'manual' ? false : value.enabled,

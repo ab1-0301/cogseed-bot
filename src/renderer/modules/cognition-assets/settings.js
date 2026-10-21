@@ -9,9 +9,11 @@
     const sweep = snapshot.sweep || {};
     const result = sweep.lastResult;
     if (snapshot.runtime && snapshot.runtime.running) return { state: 'running', at: snapshot.runtime.startedAt };
+    if (snapshot.budget?.failureGuard?.held) return { state: 'failure_held', at: result?.finishedAt };
+    if (['stopped', 'budget_held', 'failure_held'].includes(sweep.phase)) return { state: sweep.phase, at: result?.finishedAt };
     if (!result) return { state: 'never' };
     return {
-      state: result.error || Number(result.failed) > 0 ? 'failed' : 'completed',
+      state: sweep.phase === 'failed' || result.error || Number(result.failed) > 0 || Number(sweep.stock?.failed) > 0 ? 'failed' : 'completed',
       at: result.finishedAt || sweep.lastRunAt,
       reviewDay: typeof result.reviewDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(result.reviewDay) ? result.reviewDay : '',
       scanned: Math.max(0, Number(result.scanned) || 0),

@@ -2,10 +2,13 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createLogger } from '../../logger';
 import { recallJsonRecordPath } from './paths';
 import { safeId } from '../../storage';
 import { updateRecallJsonRecord, readRecallJsonRecord } from './store';
 import type { RecallJsonRecord } from './types';
+
+const log = createLogger('recall.nightly-feedback');
 
 export interface NightlyFeedbackRecord extends RecallJsonRecord {
   id: string; conversationId: string; messageId: string; assetId: string; assetVersion: string;
@@ -42,7 +45,15 @@ export function feedbackObservation(record: NightlyFeedbackRecord): NightlyFeedb
   return { id: record.id, messageId: record.messageId, assetId: record.assetId, assetVersion: record.assetVersion,
     taskRunId: record.taskRunId, feedback: record.feedback, updatedAt: record.updatedAt, ...(record.note ? { note: record.note } : {}) };
 }
-export async function admitNightlyFeedback(userId: string, observation: NightlyFeedbackObservation, captureId: string) {
-  await updateRecallJsonRecord(userId, collection, observation.id, current => !current || current.updatedAt !== observation.updatedAt ? current!
-    : { ...current, status: 'admitted', captureId });
+export async function admitNightlyFeedback(userId: string, observation: NightlyFeedbackObservation, captureId: string): Promise<boolean> {
+  const current = await readRecallJsonRecord(userId, collection, observation.id);
+  if (!current) {
+    // A queued row can be removed between queueing and admission; missing is
+    // not a malformed record and must not be retried as a transient failure.
+    log.warn('nightly feedback record missing; admission skipped', { feedbackId: observation.id, captureId });
+    return false;
+  }
+  await updateRecallJsonRecord(userId, collection, observation.id, row => !row || row.updatedAt !== observation.updatedAt ? row!
+    : { ...row, status: 'admitted', captureId });
+  return true;
 }

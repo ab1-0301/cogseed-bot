@@ -952,53 +952,97 @@ describe('空返回的可解释性', () => {
   });
 });
 
+describe('版本化提案逐提案容错', () => {
+  const labels = new Set(['m1']);
+  const validCognition = { judgment: 'Always keep decisions traceable.', value: 'Future decisions remain auditable.',
+    summary: 'Traceable decisions', suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'] };
+  const envelope = (proposals: unknown[]) => JSON.stringify({ proposalVersion: 2, proposals });
+
+  it('单个提案违约只丢弃该提案，合法提案继续交付且 emittedCount 如实', async () => {
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    const result = capture.parseRecallCaptureResult(envelope([
+      { id: 'broken', target: 'cognition', cognition: { ...validCognition, suggestedScope: undefined } },
+      { id: 'kept', target: 'cognition', cognition: validCognition },
+    ]), labels);
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]).toMatchObject({ judgment: validCognition.judgment, formationProposalId: 'kept' });
+    expect(result.emittedCount).toBe(2);
+  });
+
+  it('全部提案违约时不再整批抛错：空候选 + 如实 emittedCount，交给上层判定修复', async () => {
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    const result = capture.parseRecallCaptureResult(envelope([
+      { id: 'broken', target: 'cognition', cognition: { ...validCognition, judgment: '' } },
+    ]), labels);
+    expect(result.candidates).toEqual([]);
+    expect(result.emittedCount).toBe(1);
+  });
+
+  it('重复提案 id 仍整批拒绝，批次层原因写进 reasonCode 而不带模型正文', async () => {
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    const proposal = { id: 'dup', target: 'cognition', cognition: validCognition };
+    let caught: unknown;
+    try { capture.parseRecallCaptureResult(envelope([proposal, { ...proposal }]), labels); } catch (error) { caught = error; }
+    expect(caught).toMatchObject({ code: 'invalid_model_output' });
+    expect((caught as { reasonCode?: string }).reasonCode).toBe('duplicate formation proposal id');
+  });
+
+  it('信封外壳违约（版本号错）整批拒绝并给出 schema 字段定位', async () => {
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    let caught: unknown;
+    try { capture.parseRecallCaptureResult(JSON.stringify({ proposalVersion: 3, proposals: [] }), labels); } catch (error) { caught = error; }
+    expect(caught).toMatchObject({ code: 'invalid_model_output' });
+    expect((caught as { reasonCode?: string }).reasonCode).toBe('schema proposalVersion invalid_literal');
+  });
+});
+
 describe('本体建议必须属于候选', () => {
   // A retained synthetic provider shape. Preserve its
   // separate ownership/shape faults; the host must not assign this sibling to
   // its singleton candidate or silently drop it as unrelated metadata.
-  const actualWrongNesting = {
+  const syntheticWrongNesting = {
     candidates: [{
-      judgment: '用户自2026-10-15起更新其已保存的复杂技术回答长期偏好：一般复杂技术问题依然先直接说明结论，再解释关键理由与依据，两个部分分别使用“结论”和“关键原因”作为标题；排查故障时为例外——先列出已观察到的证据和待确认点，再给诊断结论。例外仅适用于排查故障，不改变一般问题的顺序。保留必要证据和未验证标记，不先铺很长的背景，不推断其他人的偏好，不改写引用原文。用户本人声明：这只是长期要求，没有证据表明效果已改善（效果未验证）。（此为对2026-10-14起偏好的更新，被更新的一般顺序仍然有效。）',
-      value: '回答该用户的复杂技术问题时按更新后的顺序和标题组织；排查故障场景使用证据优先的例外顺序，避免误用一般顺序。',
-      contentCategory: 'preference', summary: '复杂技术回答偏好更新：排查故障例外', suggestedScope: 'general',
-      applicableWhen: ['向该用户回答一般复杂技术问题（先结论后理由）', '向该用户排查故障（先证据与待确认点，再诊断结论）', '自2026-10-15起'],
-      forbiddenWhen: ['不推断其他人的偏好', '不改写引用原文', '不先铺很长的背景', '不将例外扩大到排查故障以外', '不作为效果已验证的规则使用'],
-      suggestedAction: 'update', targetAssetId: 'aa-a07b7ea0c00c8d7d79a1b1fb', risk: 'low', evidence: ['m1'],
-      uncertainty: '用户声明该偏好效果未验证，保留此未验证状态。',
+      judgment: '合成用户自2026-10-15起更新设备检查提醒偏好：常规检查先列设备编号，再列检查项目，分别使用“设备”和“检查”标题；温度超过80°C时为例外——先列温度读数与待核对项，再列设备编号。例外仅适用于高温检查，不改变常规检查顺序。保留原始读数和未核对标记，不推断其他设备状态，不改写传感器记录。该要求的效果未验证。（此为对2026-10-14起偏好的更新，原常规顺序仍然有效。）',
+      value: '按检查条件选择提醒顺序，避免将高温例外用于常规设备检查。',
+      contentCategory: 'preference', summary: '合成设备检查提醒偏好：高温例外', suggestedScope: 'general',
+      applicableWhen: ['向合成用户发送常规检查提醒（先设备后检查）', '温度超过80°C时发送检查提醒（先读数后设备）', '自2026-10-15起'],
+      forbiddenWhen: ['不推断其他设备状态', '不改写传感器记录', '不省略未核对标记', '不将例外扩大到高温检查以外', '不作为效果已验证的规则使用'],
+      suggestedAction: 'update', targetAssetId: 'synthetic-equipment-preference', risk: 'low', evidence: ['m1'],
+      uncertainty: '合成用户声明该提醒偏好的效果未验证，保留此状态。',
     }],
     existingAssetsCoverageNote: 'total 1 selected 1 truncated false',
-    ontologyChanges: { reason: '用户更新已保存偏好，需同步更新A断言（历史变更）与R规则正文。', evidence: ['m1'], actions: [
-      { intent: 'change', recordId: 'pref-conclusion-first-assertion', expectedVersion: 1, effectiveFrom: '2026-10-15',
-        sourceLabel: '用户2026-10-15明确更新偏好，增加排查故障例外', object: { kind: 'literal', valueType: 'text',
-          value: '从2026-10-15起，我本人的长期表达偏好是：一般复杂技术问题先直接说明结论，再解释关键理由与依据，两部分分别使用“结论”和“关键原因”标题；排查故障时先列出已观察到的证据和待确认点，再给诊断结论。例外仅适用于排查故障，不改变一般问题的顺序。保留必要证据和未验证标记，不先铺很长的背景，不推断其他人的偏好，也不改写引用原文；没有证据表明效果已改善。' } },
-      { intent: 'update', recordId: 'pref-conclusion-first-rule', expectedVersion: 2,
-        sourceLabel: '用户2026-10-15明确更新偏好，增加排查故障例外', patch: { requirementSource: 'cognition_body',
-          exception: '仅适用于向该用户回答复杂技术问题；排查故障时按例外顺序；不推断他人偏好，不改写引用原文；效果未经验证。' } },
-    ], refs: [{ moduleId: 'personal', recordId: 'pref-conclusion-first-assertion' },
-      { moduleId: 'personal', recordId: 'pref-conclusion-first-rule', versionPolicy: 'current', sharedBody: true }], identityEvidence: [] },
+    ontologyChanges: { reason: '合成用户更新检查提醒偏好，对应更新断言历史与规则正文。', evidence: ['m1'], actions: [
+      { intent: 'change', recordId: 'synthetic-equipment-assertion', expectedVersion: 1, effectiveFrom: '2026-10-15',
+        sourceLabel: '合成用户2026-10-15增加高温检查例外', object: { kind: 'literal', valueType: 'text',
+          value: '从2026-10-15起，合成用户的设备检查提醒偏好为：常规检查先列设备编号，再列检查项目，分别使用“设备”和“检查”标题；温度超过80°C时先列温度读数与待核对项，再列设备编号。例外仅适用于高温检查。保留原始读数和未核对标记，不推断其他设备状态，不改写传感器记录；效果未验证。' } },
+      { intent: 'update', recordId: 'synthetic-equipment-rule', expectedVersion: 2,
+        sourceLabel: '合成用户2026-10-15增加高温检查例外', patch: { requirementSource: 'cognition_body',
+          exception: '仅适用于合成用户的设备检查提醒；温度超过80°C时使用例外顺序；不推断其他设备状态，不改写传感器记录；效果未经验证。' } },
+    ], refs: [{ moduleId: 'personal', recordId: 'synthetic-equipment-assertion' },
+      { moduleId: 'personal', recordId: 'synthetic-equipment-rule', versionPolicy: 'current', sharedBody: true }], identityEvidence: [] },
   };
   it('对singleton顶层本体计划报格式错误，不替模型分配所属或假装已完整解析', async () => {
     const capture = await import('../../../../src/main/features/recall/capture-service');
-    expect(() => capture.parseRecallCaptureResult(JSON.stringify(actualWrongNesting), new Set(['m1'])))
+    expect(() => capture.parseRecallCaptureResult(JSON.stringify(syntheticWrongNesting), new Set(['m1'])))
       .toThrow('ontologyChanges must belong inside its candidate');
-    expect(actualWrongNesting.candidates[0]).not.toHaveProperty('ontologyChanges');
-    expect(actualWrongNesting.ontologyChanges.actions).toHaveLength(2);
+    expect(syntheticWrongNesting.candidates[0]).not.toHaveProperty('ontologyChanges');
+    expect(syntheticWrongNesting.ontologyChanges.actions).toHaveLength(2);
   });
   it.each([{}, [], '', false, 0, 'cognition_body'])('任何非空未所属计划都不能混同普通metadata：%j', async unowned => {
     const capture = await import('../../../../src/main/features/recall/capture-service');
-    for (const candidates of [actualWrongNesting.candidates, [], [...actualWrongNesting.candidates, ...actualWrongNesting.candidates]]) {
+    for (const candidates of [syntheticWrongNesting.candidates, [], [...syntheticWrongNesting.candidates, ...syntheticWrongNesting.candidates]]) {
       expect(() => capture.parseRecallCaptureResult(JSON.stringify({ candidates, ontologyChanges: unowned }), new Set(['m1'])))
         .toThrow('ontologyChanges must belong inside its candidate');
     }
   });
   it('保留明确nested计划和旧无计划输出，null顶层字段与无权metadata不引入所属猜测', async () => {
     const capture = await import('../../../../src/main/features/recall/capture-service');
-    const nested = { ...actualWrongNesting.candidates[0], ontologyChanges: actualWrongNesting.ontologyChanges };
+    const nested = { ...syntheticWrongNesting.candidates[0], ontologyChanges: syntheticWrongNesting.ontologyChanges };
     expect(capture.parseRecallCaptureResult(JSON.stringify({ candidates: [nested], ontologyChanges: null,
-      existingAssetsCoverageNote: actualWrongNesting.existingAssetsCoverageNote }), new Set(['m1'])).candidates[0])
-      .toMatchObject({ judgment: nested.judgment, ontologyChanges: actualWrongNesting.ontologyChanges });
-    const legacy = capture.parseRecallCaptureResult(JSON.stringify({ candidates: actualWrongNesting.candidates,
-      existingAssetsCoverageNote: actualWrongNesting.existingAssetsCoverageNote, commentary: 'provider annotation' }), new Set(['m1']));
+      existingAssetsCoverageNote: syntheticWrongNesting.existingAssetsCoverageNote }), new Set(['m1'])).candidates[0])
+      .toMatchObject({ judgment: nested.judgment, ontologyChanges: syntheticWrongNesting.ontologyChanges });
+    const legacy = capture.parseRecallCaptureResult(JSON.stringify({ candidates: syntheticWrongNesting.candidates,
+      existingAssetsCoverageNote: syntheticWrongNesting.existingAssetsCoverageNote, commentary: 'provider annotation' }), new Set(['m1']));
     expect(legacy.candidates).toHaveLength(1);
     expect(legacy.candidates[0]).not.toHaveProperty('ontologyChanges');
   });

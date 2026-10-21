@@ -317,27 +317,32 @@ describe('skills renderer frontmatter parsing', () => {
   });
 
   it('renders Recall candidate judgment, scope, evidence, and action set', () => {
-    const html = renderCognition(
+    const candidate = cognitionCandidate({
+      sourceRefs: [
+        ...nightlyFormation().sourceRefs,
+        { kind: 'execution', id: 'run-1', title: '运行证据' },
+        { kind: 'memory', id: 'experience-1', title: '记忆证据' },
+      ],
+    });
+    const loaded = loadCognitionAssets(
+      { candidates: [candidate] },
       { name: 'review', candidateId: 'cand-review' },
-      {
-        candidates: [cognitionCandidate({
-          sourceRefs: [
-            ...nightlyFormation().sourceRefs,
-            { kind: 'execution', id: 'run-1', title: '运行证据' },
-            { kind: 'memory', id: 'experience-1', title: '记忆证据' },
-          ],
-        })],
-      },
     );
+    const html = loaded.render();
 
-    expect(html).toContain('data-f="judgment"');
+    // 只读详情展示可见正文与范围；编辑控件与原值回填只在编辑态出现。
     expect(html).toContain('Keep every approval tied to source evidence.');
-    expect(html).toContain('data-f="scope"');
-    expect(html).toContain('value="project,review"');
+    expect(html).toContain('使用范围');
+    expect(html).toContain('project、审查与评审');
     expect(visibleText(html)).toContain('运行证据');
     expect(visibleText(html)).toContain('记忆证据');
     expect(html).toContain('data-act="cand-adopt-with-form"');
     expect(html).toContain('data-act="cand-decide"');
+
+    const editing = loaded.ns.candidate.formCard(candidate, { compact: true, editing: true });
+    expect(editing).toContain('data-f="judgment"');
+    expect(editing).toContain('data-f="scope"');
+    expect(editing).toContain('value="原有设置：project、审查与评审"');
   });
 
   it('renders current proof counts and usage records in asset detail', () => {
@@ -424,7 +429,7 @@ describe('skills renderer frontmatter parsing', () => {
     );
 
     expect(html).toContain('<h2>Second Method</h2>');
-    expect(visibleText(html.split('<aside class="ca-library-detail"')[1])).not.toContain('First Rule');
+    expect(visibleText(html.split('<aside class="ca-detail-card ca-library-detail"')[1])).not.toContain('First Rule');
   });
 
   it('normalizes structured evidence refs and only marks longer audit histories as truncated', () => {
@@ -444,14 +449,14 @@ describe('skills renderer frontmatter parsing', () => {
       },
     );
 
-    // 2026-09-25 US-603 放行修改：来源不裸 id——解析不出名字时按类型给泛称
+    // 来源不裸 id——解析不出名字时按类型给泛称
     // （kse 复盘）或「来源记录不可用」（查无的会话），内部 id 一律不上屏。
     // 原意图不变：结构化 evidenceRefs 要被归一化（不出 [object Object]），
     // 且只有更长的审计历史才标「仅显示最近 N 条」。
     expect(visibleText(html)).not.toContain('kse-episode-1');
     expect(visibleText(html)).not.toContain('conversation-1');
     expect(visibleText(html)).toContain('任务复盘：一次任务');
-    expect(visibleText(html)).toContain('不可读取');
+    expect(visibleText(html)).toContain('来源记录不可用');
     expect(html).not.toContain('data-act="open-conversation" data-id="conversation-1"');
     expect(visibleText(html)).not.toContain('[object Object]');
     expect(visibleText(html)).not.toContain('仅显示最近 12 条');
@@ -485,7 +490,7 @@ describe('skills renderer frontmatter parsing', () => {
     expect(text).toContain('statement=31 字；version=3');
     // 危险操作的安全网记录也在履历里（危险操作前留档）。
     expect(text).toContain('危险操作前留档');
-    // 台账行内一步回滚按钮已删（审计 R2，2026-09-28）：rollbackAnchor 数据
+    // 台账行内一步回滚按钮已删：rollbackAnchor 数据
     // 仍在（服务端字段），不再渲染按钮；回滚走版本区「切回此版」。
     expect(html).not.toContain('data-act="rollback-asset"');
   });
@@ -516,17 +521,14 @@ describe('skills renderer frontmatter parsing', () => {
     expect(paused).not.toContain('data-action="pause"');
 
     const archived = renderStatus('archived');
-    // 2026-09-17：归档=归并终态（只读说明块，无恢复按钮——恢复入口随归档
-    // 操作一起从界面移除，子安拍板）；deleted 态才有「恢复」。
+    // 归档显示归并说明，不提供恢复按钮；deleted 态提供恢复入口。
     expect(archived).toContain('已归并');
     expect(archived).not.toContain('data-action="archive"');
 
-    // 2026-09-29 详情重构适配：删除入口只对可切换状态（active/paused）渲染；
-    // archived 是只读归并终态（09-17 口径），仅保留「彻底清除」。
+    // 删除入口面向 active/paused；archived 详情不提供删除或清除操作。
     for (const html of [active, paused]) {
       expect(html).toContain('data-action="delete"');
-      // 「撤回使用」已随界面按钮删除（审计 R3，2026-09-28：0 使用＋终态危险）；
-      // audit_revoked 台账标签与 status==='revoked' 过滤逻辑保留（历史展示）。
+      // 界面不提供撤回操作；audit_revoked 标签和 revoked 过滤用于历史展示。
       expect(html).not.toContain('data-action="revoke"');
       expect(html).not.toContain('data-action="purge"');
     }

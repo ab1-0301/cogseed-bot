@@ -49,8 +49,8 @@ async function mkAsset(id: string) {
 
 const ACT = { actor: 'user' as const, reason: 'probe' };
 
-describe('restore 已归并 source 的混合态', () => {
-  it.skip('归并后恢复源：状态为 active 但归并去向残留，无法再次归并', async () => {
+describe('restore 已归并 source：解除关联而不是留下混合态', () => {
+  it('归并后恢复源：active 且归并去向被清除，同对条目可再次归并（历史留台账）', async () => {
     const assets = await loadAssets();
     await mkAsset('aa-msrc1');
     await mkAsset('aa-mtgt1');
@@ -59,16 +59,22 @@ describe('restore 已归并 source 的混合态', () => {
     expect(mergedSource.status).toBe('archived');
     expect(mergedSource.mergedIntoAssetId).toBe('aa-mtgt1');
 
-    // restore：archived 是合法恢复源，放行。
+    // restore 解除归并去向：不再出现「active 却声称已并入他处」的混合态。
     const restored = await assets.restoreAbilityAsset(UID, 'aa-msrc1', ACT);
     expect(restored.status).toBe('active');
-    // 混合态：active 资产身上仍挂着「已并入 aa-mtgt1」的标记。
-    expect(restored.mergedIntoAssetId).toBe('aa-mtgt1');
+    expect(restored.mergedIntoAssetId).toBeUndefined();
 
-    // 去重通道断：merge 预检按 mergedIntoAssetId 永久拒绝。
+    // 去重通道恢复：同对条目可再次归并。
     await expect(
       assets.mergeAbilityAssets(UID, 'aa-msrc1', 'aa-mtgt1', ACT),
-    ).rejects.toThrow(/already been merged/);
+    ).resolves.toBeTruthy();
+    const remergedSource = await assets.readAbilityAsset(UID, 'aa-msrc1');
+    expect(remergedSource.status).toBe('archived');
+    expect(remergedSource.mergedIntoAssetId).toBe('aa-mtgt1');
+
+    // 两次归并的去向都留在台账里：解除的是记录上的活体指向，不是历史。
+    const audit = await assets.listAbilityAssetAudit(UID, 'aa-msrc1');
+    expect(audit.filter((row) => row.action === 'merged_into').length).toBe(2);
   });
 
   it('对照组：普通（非归并）archived 资产 restore 后可正常归并（通道在）', async () => {

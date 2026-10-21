@@ -49,7 +49,8 @@ beforeEach(() => {
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
   mocks.oauthExpired = null;
   mocks.isQuiescent.mockReturnValue(true);
-  mocks.scheduleBootBackground.mockImplementation(() => ({ cancel: vi.fn(), promise: new Promise(() => {}) }));
+  // Admission fixtures execute captures explicitly below; the fake scheduler has no active work.
+  mocks.scheduleBootBackground.mockImplementation(() => ({ cancel: vi.fn(), promise: Promise.resolve() }));
   mocks.listConversations.mockResolvedValue([conversation()]);
   mocks.getConversation.mockResolvedValue(conversation());
   mocks.getMessagesPage.mockResolvedValue({ history: [row('u1'), row('a1', 11, 'assistant')], nextCursor: null });
@@ -588,7 +589,7 @@ describe('the sole nightly cognition pipeline', () => {
     expect(mocks.runModel).toHaveBeenCalledTimes(1);
     expect(capture.captureBucket(result)).toBe('silent');
   });
-  it('submits all complete long messages and resumes budget-limited merges before value judgment', async () => {
+  it('submits all complete long messages beyond the former limits before value judgment', async () => {
     const capture = await api();
     const source = Array.from({ length: 41 }, (_, index) => row(`full-${index}`, 11,
       index === 0 ? 'user' : 'assistant', `${index}:` + 'Complete source material. '.repeat(1_600)
@@ -599,16 +600,9 @@ describe('the sole nightly cognition pipeline', () => {
     expect(record.messageIds).toEqual(source.map(message => message.id));
     expect(await records()).toHaveLength(1);
     mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
-    const held = await capture.runRecallCapture(USER, record.id);
-    expect(held).toMatchObject({ status: 'queued', summaryCheckpoint: { chunks: expect.any(Array) } });
-    expect(held.contextSummary).toBeUndefined();
-    const budgets = await import('../../../../src/main/features/recall/capture-model-budget');
-    expect(await budgets.readCaptureModelBudget(USER)).toMatchObject({
-      stages: { summary: { calls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls } },
-    });
-    expect(mocks.runModel).not.toHaveBeenCalled();
-    vi.setSystemTime(new Date(2026, 9, 13, 3));
     const result = await capture.runRecallCapture(USER, record.id);
+    const budgets = await import('../../../../src/main/features/recall/capture-model-budget');
+    expect((await budgets.readCaptureModelBudget(USER)).stages.summary?.calls).toBeGreaterThan(80);
     expect(result.status).toBe('no_candidate');
     const inputs = mocks.runSummary.mock.calls.map(call => JSON.parse(call[0].message));
     const segments = inputs.filter(input => input.stage === 'chunk').flatMap(input => input.segments);
@@ -646,8 +640,9 @@ describe('the sole nightly cognition pipeline', () => {
       expect(slices.map(segment => segment.text).join('')).toBe(message.text);
     }
   });
-  it('keeps failed or fabricated context summaries internal without value judgment or candidates', async () => {
+  it('repairs a rejected summary draft with one bounded contract retry before value judgment', async () => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
     mocks.runSummary.mockImplementationOnce(async input => {
       const response = captureSummaryModelResponse(input);
       const output = JSON.parse(response.text);
@@ -655,10 +650,100 @@ describe('the sole nightly cognition pipeline', () => {
       return answer(output);
     });
     const result = await capture.runRecallCapture(USER, (await records())[0].id);
-    expect(result).toMatchObject({ status: 'failed', visibility: 'internal', errorCode: 'summary_failed' });
+    // The rejected draft never persists; only the revalidated summary does.
+    expect(result.status).toBe('no_candidate');
+    expect(result.contextSummary?.topics.length).toBeGreaterThan(0);
+    expect(JSON.stringify(result.contextSummary)).not.toContain('Fabricated quote');
+    expect(result.candidateIds).toEqual([]);
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    // Exactly one repair: only the retry call carries the fixed contract text.
+    expect(mocks.runSummary).toHaveBeenCalledTimes(2);
+    const summaryRuns = mocks.buildRunner.mock.calls.map(([params]) => params)
+      .filter(params => String(params.sessionId).startsWith('memory-summary'));
+    expect(summaryRuns).toHaveLength(2);
+    expect(summaryRuns[0].systemPrompt).not.toContain('逐字连续的原文');
+    expect(summaryRuns[1].systemPrompt).toContain('逐字连续的原文');
+  });
+  it('keeps a persistently invalid summary internal with its classified reason after the single repair', async () => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    mocks.runSummary.mockImplementation(async input => {
+      const request = JSON.parse(input.message);
+      return answer({ coveredIds: request.segments.map((segment: { id: string }) => segment.id), topics: [] });
+    });
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result).toMatchObject({ status: 'failed', visibility: 'internal', errorCode: 'summary_output_invalid',
+      reasonCode: 'nonempty source requires a topic' });
     expect(result.contextSummary).toBeUndefined();
+    // The repair is bounded at one retry even when the model repeats the fault.
+    expect(mocks.runSummary).toHaveBeenCalledTimes(2);
     expect(mocks.runModel).not.toHaveBeenCalled();
     expect(mocks.saveCandidate).not.toHaveBeenCalled();
+  });
+  it('records a summary model failure with the host failure token instead of a generic summary failure', async () => {
+    const capture = await api();
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    await settings.updateRecallCaptureSettings(USER, { modelCandidates: [{ provider: 'openai', model: 'first' }] });
+    mocks.runSummary.mockImplementation(async () => ({ text: 'partial', meta: { error: { kind: 'provider_error', message: '503 service unavailable' } } }));
+    await capture.runNightlyCaptureSweep(USER, WINDOW, await settings.readRecallCaptureSettings(USER));
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result).toMatchObject({ status: 'failed', visibility: 'internal', errorCode: 'summary_model_failed', reasonCode: 'provider_error' });
+    expect(result.contextSummary).toBeUndefined();
+    // Model-side failures never enter the contract-repair path.
+    expect(mocks.runSummary).toHaveBeenCalledTimes(1);
+    expect(mocks.runModel).not.toHaveBeenCalled();
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    // One model failure advances the protection circuit without holding the night.
+    const budgets = await import('../../../../src/main/features/recall/capture-model-budget');
+    expect(await budgets.readCaptureModelBudget(USER)).toMatchObject({ failureGuard: { consecutiveFailures: 1, held: false } });
+  });
+  it('separates an oversized summary response from validation failures and keeps the night retryable', async () => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    mocks.runSummary.mockImplementation(async () => ({ text: 'x'.repeat(16_001), meta: {} }));
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result).toMatchObject({ status: 'failed', visibility: 'internal', errorCode: 'summary_budget_exhausted', reasonCode: 'output too large' });
+    expect(result.contextSummary).toBeUndefined();
+    // The oversized answer gets exactly one budget-restated repair, then settles.
+    expect(mocks.runSummary).toHaveBeenCalledTimes(2);
+    expect(mocks.runModel).not.toHaveBeenCalled();
+    // The model call behind an exhausted output budget completed; validator and
+    // budget failures never advance the model-failure circuit or hold the night.
+    const budgets = await import('../../../../src/main/features/recall/capture-model-budget');
+    expect(await budgets.readCaptureModelBudget(USER)).toMatchObject({ failureGuard: { consecutiveFailures: 0, held: false } });
+  });
+  it('resumes the summary repair from the persisted checkpoint without resending completed chunks', async () => {
+    const capture = await api();
+    const text = 'Traceable decisions matter. ' + 'Synthetic bounded context sentence. '.repeat(600);
+    mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', text), row('a1', 11, 'assistant', text)], nextCursor: null });
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
+    let chunkCalls = 0;
+    mocks.runSummary.mockImplementation(async input => {
+      const request = JSON.parse(input.message);
+      if (request.stage !== 'chunk') return captureSummaryModelResponse(input);
+      chunkCalls += 1;
+      if (chunkCalls === 2) return answer({ coveredIds: request.segments.map((segment: { id: string }) => segment.id), topics: [] });
+      return captureSummaryModelResponse(input);
+    });
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result.status).toBe('no_candidate');
+    expect(result.contextSummary?.coverage.segmentCount).toBeGreaterThan(1);
+    // First pass: chunk1 + the rejected chunk2; repair pass: chunk2 again plus
+    // the merge — completed chunks are never resent.
+    expect(chunkCalls).toBe(3);
+    expect(mocks.runSummary).toHaveBeenCalledTimes(4);
+  });
+  it('maps only repairable validator rejections to bounded contract restatements', async () => {
+    const { captureSummaryRepairInstruction } = await import('../../../../src/main/features/recall/capture-service');
+    for (const reason of ['nonempty source requires a topic', 'incomplete coverage', 'dropped input topic',
+      'quote outside submitted source', 'quote outside input evidence', 'fabricated quote', 'fabricated offset',
+      'fabricated role', 'object shape', 'topics shape', 'evidence shape', 'text size or shape', 'list shape',
+      'attribution', 'invalid topic annotation', 'user attribution lacks user evidence',
+      'assistant attribution lacks assistant evidence', 'compression dropped evidence', 'output too large'])
+      expect(captureSummaryRepairInstruction(reason)).toBeTruthy();
+    for (const reason of ['checkpoint merges', 'checkpoint missing merge input', 'compression input too large',
+      'summary compression budget exhausted', 'merge cannot fit two summaries', 'stored source digest mismatch',
+      'unheard-of validator reason'])
+      expect(captureSummaryRepairInstruction(reason)).toBeUndefined();
   });
   it('does not treat an aborted summary as completed even when it contains valid output', async () => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
@@ -857,9 +942,19 @@ describe('the sole nightly cognition pipeline', () => {
     await settings.updateRecallCaptureSettings(USER, { nightlyStart: '22:00', nightlyEnd: '02:00' });
     vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 12, 1));
     mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 10), row('a1', 10, 'assistant'), row('current-night', 11)], nextCursor: null });
+    // Drive admission and execution separately; leave the coordinator handle
+    // pending so the mock cannot create an unbounded rescheduling chain.
+    let admit!: () => void;
+    mocks.scheduleBootBackground.mockImplementation((label: string) => ({ cancel: vi.fn(),
+      promise: label === 'recall:nightly-sweep' ? new Promise<void>(resolve => { admit = resolve; })
+        : label === 'recall:nightly-sweep-run' ? new Promise<void>(() => {}) : Promise.resolve() }));
     const stop = capture.startNightlyCaptureSweepLoop(USER);
     const callback = mocks.scheduleBootBackground.mock.calls.at(-1)![1];
     await callback(new AbortController().signal);
+    expect(await records()).toHaveLength(0);
+    admit(); await Promise.resolve();
+    const run = mocks.scheduleBootBackground.mock.calls.find(call => call[0] === 'recall:nightly-sweep-run')![1];
+    await run(new AbortController().signal);
     stop.stop(); vi.useRealTimers();
     expect((await records())[0]).toMatchObject({ reviewDay: '2026-10-10', messageIds: ['u1', 'a1'] });
   });
@@ -888,6 +983,11 @@ describe('the sole nightly cognition pipeline', () => {
     expect(await capture.recoverRecallCaptures(USER)).toBe(0);
     expect(await capture.runNightlyCaptureSweep(USER, WINDOW, await settings.readRecallCaptureSettings(USER)))
       .toMatchObject({ ran: false, reason: 'outside_nightly_window' });
+    // Same anti-spin guard as the cross-midnight case: the loop task must stay
+    // pending or the mock's resolved promise drives an unbounded reschedule
+    // chain that starves this test's awaited callback.
+    mocks.scheduleBootBackground.mockImplementation((label: string) => ({ cancel: vi.fn(),
+      promise: label === 'recall:nightly-sweep' ? new Promise<void>(() => {}) : Promise.resolve() }));
     const loop = capture.startNightlyCaptureSweepLoop(USER);
     const callback = mocks.scheduleBootBackground.mock.calls.at(-1)![1];
     await callback(new AbortController().signal); loop.stop();
@@ -898,26 +998,32 @@ describe('the sole nightly cognition pipeline', () => {
   });
   it('does not renew a model task after the window closes; its saved range resumes next night', async () => {
     const capture = await api();
-    let resolveTask!: () => void;
-    mocks.scheduleBootBackground.mockImplementation(() => ({ cancel: vi.fn(),
-      promise: new Promise<void>(resolve => { resolveTask = resolve; }) }));
+    // The sweep now settles only after its admitted capture tasks settle
+    // (allSettled over control.tasks). A task promise held pending until a
+    // later test step therefore deadlocks the awaited sweep below; the shared
+    // default mock resolves immediately and the no-renewal contract is still
+    // pinned by the scheduleBootBackground call counts below.
     await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
     const record = (await records())[0];
-    const callback = mocks.scheduleBootBackground.mock.calls[0][1];
+    // The sweep also queues its stock-organization task on the same lane, so
+    // the no-renewal contract is counted over capture tasks only.
+    const captureTasks = () => mocks.scheduleBootBackground.mock.calls
+      .filter(call => String(call[0]).startsWith('recall:capture:'));
+    const callback = captureTasks()[0][1];
     vi.setSystemTime(new Date(2026, 9, 12, 12));
     await callback(new AbortController().signal);
-    resolveTask(); await new Promise(resolve => setImmediate(resolve));
-    expect(mocks.scheduleBootBackground).toHaveBeenCalledTimes(1);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(captureTasks()).toHaveLength(1);
     expect(mocks.runModel).not.toHaveBeenCalled();
     expect((await records())[0]).toMatchObject({ status: 'queued', attempt: 1 });
     capture.scheduleRecallCapture(USER, record.id);
     expect(await capture.recoverRecallCaptures(USER)).toBe(0);
     await new Promise(resolve => setImmediate(resolve));
-    expect(mocks.scheduleBootBackground).toHaveBeenCalledTimes(1);
+    expect(captureTasks()).toHaveLength(1);
     mocks.listConversations.mockResolvedValue([]); mocks.getMessagesPage.mockClear();
     vi.setSystemTime(new Date(2026, 9, 13, 3));
     await capture.runNightlyCaptureSweep(USER, at(13, 3), capture.settings);
-    expect(mocks.scheduleBootBackground).toHaveBeenCalledTimes(2);
+    expect(captureTasks()).toHaveLength(2);
     expect(mocks.getMessagesPage).not.toHaveBeenCalled();
     mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
     expect(await capture.runRecallCapture(USER, record.id)).toMatchObject({ status: 'no_candidate' });
@@ -964,7 +1070,7 @@ describe('the sole nightly cognition pipeline', () => {
     expect(mocks.runModel).toHaveBeenCalledTimes(1);
     expect(mocks.saveCandidate).not.toHaveBeenCalled();
   });
-  it('keeps the completed summary checkpoint when its stage budget is exhausted and resumes next night', async () => {
+  it('continues successful summaries past a previously exhausted stage quota', async () => {
     const capture = await api();
     const text = 'Always keep decisions traceable. ' + 'Synthetic bounded context sentence. '.repeat(1_500);
     mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', text), row('a1', 11, 'assistant')], nextCursor: null });
@@ -973,23 +1079,14 @@ describe('the sole nightly cognition pipeline', () => {
     const store = await import('../../../../src/main/features/recall/store');
     const key = 'night-' + budgets.captureBudgetWindowKey(new Date(), capture.settings.nightlyStart);
     await store.writeRecallJsonRecord(USER, 'capture-model-budgets', key, { schemaVersion: 1, ownerId: USER, id: key,
-      calls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls - 1, inputChars: 0, reportedTokens: 0, unknownUsageCalls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls - 1, billingStatus: 'unavailable', updatedAt: new Date().toISOString(),
-      stages: { summary: { calls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls - 1, inputChars: 0, reportedTokens: 0 } } });
-    const record = (await records())[0];
-    const held = await capture.runRecallCapture(USER, record.id);
-    expect(held).toMatchObject({ status: 'queued', summaryCheckpoint: { chunks: [expect.any(Object)] } });
-    expect(held.contextSummary).toBeUndefined();
-    expect(mocks.runSummary).toHaveBeenCalledTimes(1);
-    expect(mocks.runModel).not.toHaveBeenCalled();
-    expect(mocks.saveCandidate).not.toHaveBeenCalled();
-    const spent = await budgets.readCaptureModelBudget(USER);
-    expect(spent).toMatchObject({ calls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls, unknownUsageCalls: budgets.CAPTURE_NIGHT_LIMITS.stageCalls, billingStatus: 'unavailable' });
-    vi.setSystemTime(new Date(2026, 9, 13, 3));
+      calls: 80, inputChars: 0, reportedTokens: 0, unknownUsageCalls: 80, billingStatus: 'unavailable', updatedAt: new Date().toISOString(),
+      stages: { summary: { calls: 80, inputChars: 0, reportedTokens: 0 } } });
     mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
-    const resumed = await capture.runRecallCapture(USER, record.id);
-    expect(resumed).toMatchObject({ status: 'no_candidate', contextSummary: { completedAt: expect.any(String) } });
-    expect(mocks.runSummary.mock.calls.length).toBeGreaterThan(1);
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result).toMatchObject({ status: 'no_candidate', contextSummary: { completedAt: expect.any(String) } });
+    expect((await budgets.readCaptureModelBudget(USER)).calls).toBeGreaterThan(80);
     expect(mocks.runModel).toHaveBeenCalledTimes(1);
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
   });
   it('refuses an inconsistent budget ledger before model dispatch instead of treating it as an empty budget', async () => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);

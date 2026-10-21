@@ -21,6 +21,36 @@ afterEach(() => {
 });
 
 describe('asset usage receipts', () => {
+  it('迟到回执不复活已清资产：墓碑已落（级联未完窗口）时锁内拒绝', async () => {
+    const injections = await import('../../../../src/main/features/recall/injection-receipt');
+    const usage = await import('../../../../src/main/features/recall/asset-usage-receipt');
+    const { writeRecallJsonRecord } = await import('../../../../src/main/features/recall/store');
+    // 注入发生在 purge 前：注入回执行仍在盘上。
+    const injection = await injections.recordInjectionReceipt('user-late', {
+      taskRunId: 'run-late', projectionId: 'proj-late', assetId: 'aa-late', assetVersion: '1',
+      boundary: 'real', status: 'injected', messageId: 'message-late',
+    });
+    // 等价构造「setStatus 已落墓碑、级联尚未摘除注入行」的窗口：直接写
+    // purged 墓碑。迟到回执走到流锁内时必须复核终态并拒绝。
+    const now = new Date().toISOString();
+    await writeRecallJsonRecord('user-late', 'ability-assets', 'aa-late', {
+      schemaVersion: 2, ownerId: 'user-late', id: 'aa-late', candidateId: 'cand-aa-late',
+      reviewDecisionId: 'rd_probeaa_late1', title: '', statement: '', evidenceRefs: [],
+      scope: '', status: 'purged', lifecycleStatus: 'user_confirmed_unverified',
+      version: '1', createdAt: now, updatedAt: now,
+    } as never);
+
+    await expect(usage.recordAssetUsageReceipt('user-late', {
+      taskRunId: 'run-late', projectionId: 'proj-late', assetId: 'aa-late', assetVersion: '1',
+      injectionReceiptId: injection.id,
+      status: 'applied', evidenceKind: 'tool_call',
+      evidenceRefs: [{ kind: 'execution_evaluation' as const, id: 'kse-run-late' }],
+      boundary: 'real',
+    })).rejects.toThrow(/has been purged/);
+    // 回执流保持为空：已清使用痕迹没有回填复活。
+    expect(await usage.listAssetUsageReceipts('user-late')).toEqual([]);
+  });
+
   it('persists a normalized evidence-bound applied receipt idempotently', async () => {
     const injections = await import('../../../../src/main/features/recall/injection-receipt');
     const usage = await import('../../../../src/main/features/recall/asset-usage-receipt');

@@ -7,20 +7,24 @@ vi.mock('../../../../src/main/features/auth', () => ({ listEntriesForUser: async
   { provider: 'openai', model: 'first' }, { provider: 'cp:custom', model: 'second' }, { provider: 'configured', model: 'replacement' },
 ] }) }));
 
-import {
+let {
   isWithinNightlyWindow,
   nextNightlyRunAt,
   readRecallCaptureSettings,
   updateRecallCaptureSettings,
-} from '../../../../src/main/features/recall/capture-settings';
+} = {} as typeof import('../../../../src/main/features/recall/capture-settings');
 
 let tmpDir: string;
 let previousRoot: string | undefined;
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.resetModules();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-recall-capture-settings-'));
   previousRoot = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  // paths.ts fixes its root at import time; load it after the case's temporary root.
+  ({ isWithinNightlyWindow, nextNightlyRunAt, readRecallCaptureSettings, updateRecallCaptureSettings }
+    = await import('../../../../src/main/features/recall/capture-settings'));
 });
 
 afterEach(() => {
@@ -30,6 +34,23 @@ afterEach(() => {
 });
 
 describe('Recall capture settings', () => {
+  it.each([false, true])('retires legacy stock scope %s while preserving the discovery switch and approval grant', async (legacyScope) => {
+    const store = await import('../../../../src/main/features/recall/store');
+    const granted = await updateRecallCaptureSettings('capture-user', { autoApproval: true });
+    expect(granted).not.toHaveProperty('stockOrganizationEnabled');
+    await store.writeRecallJsonRecord('capture-user', 'capture-settings', 'settings', {
+      ...granted, enabled: false, stockOrganizationEnabled: legacyScope,
+    });
+    const loaded = await readRecallCaptureSettings('capture-user');
+    expect(loaded).toMatchObject({ enabled: false, autoApproval: true, autoApprovalEpoch: granted.autoApprovalEpoch });
+    expect(loaded).not.toHaveProperty('stockOrganizationEnabled');
+    await updateRecallCaptureSettings('capture-user', { nightlyStart: '01:00' });
+    const persisted = await store.readRecallJsonRecord('capture-user', 'capture-settings', 'settings');
+    expect(persisted).toMatchObject({ enabled: false, autoApproval: true, autoApprovalEpoch: granted.autoApprovalEpoch });
+    expect(persisted).not.toHaveProperty('stockOrganizationEnabled');
+    await expect(updateRecallCaptureSettings('capture-user', { stockOrganizationEnabled: true } as never)).rejects.toThrow(/field/);
+  });
+
   it('defaults to nightly capture with a ten-minute quiet period and persists a validated manual policy', async () => {
     // 夜间发现为默认策略；终态闸和夜间增量清扫按同一策略生效。
     // 存量显式 manual/paused 配置持久保存，不被新默认覆盖。

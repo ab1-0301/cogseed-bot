@@ -113,6 +113,7 @@ function directFieldBound(host: CognitionEditHost, target: { id: string; title?:
     [target.kind ? 'name' : 'title', /标题|名称|名字|\b(?:title|name|nome|t[ií]tulo)\b|名前/i],
     [bodyKey, /正文|内容|\b(?:body|statement|content|requirement|texto|conte[uú]do)\b|本文/i],
     ['description', /描述|说明文字|\b(?:description|descri[cç][aã]o)\b|説明文/i],
+    ['value', /用途|\b(?:purpose|future use|intended use|finalidade)\b|用途説明|uso futuro/i],
     ['tags', /标签|\b(?:tags?|etiquetas?)\b|タグ/i],
     ['applicableWhen', /适用(?:条件|场景)|\b(?:applicable|applicability)\b|適用条件/i],
     ['forbiddenWhen', /禁用(?:条件|场景)|\b(?:forbidden|exclusions?)\b|除外条件/i],
@@ -162,7 +163,7 @@ export async function proposePreparedCognitionAssetEdit(userId: string, baseline
   return withPreparedCognitionAssetEdit(userId, baseline, current => {
     const summary = summarizeAuditChange(diffAbilityAssetsForAudit(current, { ...current, ...input.payload }));
     const beforeValues = Object.fromEntries(input.fields.map(key => [key, (current as unknown as Record<string, unknown>)[key]]));
-    return createAssetChangeProposal(userId, { assetId: current.id, baselineVersion: abilityAssetActiveVersion(current),
+    return createAssetChangeProposal(userId, { assetId: current.id, baselineVersion: current.version, baselineActiveVersion: abilityAssetActiveVersion(current),
       fields: [...input.fields], payload: input.payload, beforeValues, before: summary?.before || '', after: summary?.after || '', reason: input.reason });
   });
 }
@@ -192,7 +193,7 @@ export async function assertOntologyManagementSources(userId: string, record: On
     }
   }
 }
-const assetFields = new Set(['title', 'statement', 'scope', 'scopePolicy', 'applicableWhen', 'forbiddenWhen', 'tags']);
+const assetFields = new Set(['title', 'statement', 'value', 'scope', 'scopePolicy', 'applicableWhen', 'forbiddenWhen', 'tags']);
 const ontologyFields: Record<OntologyRecord['kind'], string[]> = {
   module: ['name', 'description', 'scope', 'access'],
   definition: ['name', 'description', 'subjectTypes', 'objectTypes', 'valueType', 'cardinality', 'cardinalityAnchor'],
@@ -276,23 +277,26 @@ function ontologyPreview(before: OntologyRecord | undefined, after: OntologyReco
     `${t('cognition.edit.after')}\n${after.map(describeOntology).join('\n\n')}`].join('\n\n');
 }
 function previewText(asset: RecallAbilityAssetRecord, fields: Record<string, unknown>, ontology?: OntologyRecord[]): string {
-  const section = (statement: unknown, applicable: unknown, forbidden: unknown, scope: unknown, policy: unknown) => [
+  const section = (statement: unknown, value: unknown, applicable: unknown, forbidden: unknown, scope: unknown, policy: unknown) => [
     `${t('cognition.edit.body')}\n${statement}`,
+    `${t('cognition.edit.value')}\n${textValue(value)}`,
     `${t('cognition.edit.applicable')}\n${textValue(applicable)}`,
     `${t('cognition.edit.forbidden')}\n${textValue(forbidden)}`,
     `${t('cognition.edit.scope')}\n${textValue(scope)}\n${textValue(policy)}`,
   ].join('\n\n');
   return [`${t('cognition.edit.target')}: ${asset.title} (${asset.id})`,
     `${t('cognition.edit.status')}: ${t(`cognition.edit.status_${asset.status}`)}`,
-    `${t('cognition.edit.before')}\n${section(asset.statement, asset.applicableWhen, asset.forbiddenWhen, asset.scope, asset.scopePolicy)}`,
-    `${t('cognition.edit.after')}\n${section(fields.statement ?? asset.statement, fields.applicableWhen ?? asset.applicableWhen, fields.forbiddenWhen ?? asset.forbiddenWhen, fields.scope ?? asset.scope, fields.scopePolicy ?? asset.scopePolicy)}`,
+    `${t('cognition.edit.before')}\n${section(asset.statement, asset.value, asset.applicableWhen, asset.forbiddenWhen, asset.scope, asset.scopePolicy)}`,
+    `${t('cognition.edit.after')}\n${section(fields.statement ?? asset.statement, fields.value ?? asset.value, fields.applicableWhen ?? asset.applicableWhen, fields.forbiddenWhen ?? asset.forbiddenWhen, fields.scope ?? asset.scope, fields.scopePolicy ?? asset.scopePolicy)}`,
     ...(['title', 'tags'].filter(key => Object.hasOwn(fields, key)).map(key => `${t(`cognition.edit.${key}`)}: ${textValue(fields[key])}`)),
     ...(ontology?.length ? [`${t('cognition.edit.related')}\n${ontology.map(describeOntology).join('\n\n')}`] : []),
   ].join('\n\n');
 }
-/** Existing targets only. prepare/commit stay internal so a model-provided
+/** Existing targets are edited or organized through their host-owned workflow.
+ * prepare/commit stay internal so a model-provided
  * preview or authorization flag can never mint a host permit. */
-export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput): Promise<CognitionEditResult> {
+export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput | (import('../recall/content-organization-contract').OrganizationDraft & { mode?: 'propose' | 'apply_if_authorized'; expectedVersions: Array<{ assetId: string; version: string; activeVersion: string }> })): Promise<CognitionEditResult> {
+  if ('operation' in input) return (await import('../recall/content-organization')).organizeCognitionFromConversation(userId, context, input) as Promise<CognitionEditResult>;
   const host: CognitionEditHost = { ...context, userId };
   assertCognitionManagementActive(host);
   realUser(host);
@@ -381,6 +385,7 @@ export async function editCognition(userId: string, context: Omit<CognitionEditH
     fields.statement = patchText(asset.statement, input.replaceText);
   }
   fields = checkedFields(fields, assetFields);
+  if (fields.value !== undefined && (typeof fields.value !== 'string' || fields.value.length > 4000)) throw new OntologyError('invalid_input', '用途必须是 4000 字以内的文本');
   if (fields.tags !== undefined) fields.tags = normalizeAbilityTagList(fields.tags);
   for (const key of ['applicableWhen', 'forbiddenWhen'] as const) if (fields[key] !== undefined && (!Array.isArray(fields[key]) || (fields[key] as unknown[]).some(x => typeof x !== 'string')))
     throw new OntologyError('invalid_input', `${key} 必须是字符串数组`);

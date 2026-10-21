@@ -1,3 +1,4 @@
+import { createNightlyCandidateFixture } from '../helpers/nightly-formation-fixture';
 /** 选用历史版本后，派发正文、版本标签和目录版本须保持同一身份。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
@@ -38,11 +39,11 @@ async function modules() {
 }
 
 describe('select 切旧版后注入层版本标签错位', () => {
-  it.skip('派发注入块标 head version 配 activeVersion 内容；目录行标 activeVersion——同一资产两个版本号', async () => {
+  it('派发注入块与目录行都标 activeVersion，正文与版本号保持同一身份', async () => {
     const userId = 'user-probe-ver';
     const { candidates, assets, promptInjection, catalog } = await modules();
 
-    const candidate = await candidates.saveRecallCandidate(userId, {
+    const candidate = await createNightlyCandidateFixture(userId, {
       judgment: '回复保持简洁。',
       summary: '简洁回复偏好',
       value: 'VERSION_ONE_STATEMENT_ANSWER_DIRECTLY',
@@ -72,10 +73,11 @@ describe('select 切旧版后注入层版本标签错位', () => {
     expect(selected.activeVersion).toBe('1');
     expect(selected.statement).toBe('回复保持简洁。');
 
-    // —— 断言 1：派发注入块 version 标签 = head '2'，内容 = v1 文本。 ——
+    // —— 断言 1：派发注入块 version 标签 = activeVersion '1'，内容 = v1 文本。 ——
     const dispatched = await promptInjection.buildDispatchedAssetsPromptBlock(userId, [asset.id], {});
-    expect(dispatched.assets).toEqual([{ id: asset.id, version: '2' }]);
-    expect(dispatched.promptBlock).toContain('"version":"2"');
+    expect(dispatched.assets).toEqual([{ id: asset.id, version: '1' }]);
+    expect(dispatched.promptBlock).toContain('"version":"1"');
+    expect(dispatched.promptBlock).not.toContain('"version":"2"');
     expect(dispatched.promptBlock).toContain('回复保持简洁。');
     expect(dispatched.promptBlock).not.toContain('VERSION_TWO_STATEMENT_WITH_DETAIL');
 

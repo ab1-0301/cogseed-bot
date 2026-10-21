@@ -689,6 +689,7 @@
     await Promise.all(reads);
   }
   NS.loadRoute = () => loadBlocks(routeBlocks());
+  NS.loadActivityOntology = () => loadBlocks(['ontology']);
   NS.isRouteLoading = () => routeBlocks().some(name => !store.blockStatus[name]?.loaded);
 
   /** collection → 需要刷新的区块/动作。没列出的 collection（world-model 等）
@@ -698,7 +699,7 @@
     'ability-asset-versions': ['assets', 'candidates'],
     'ability-asset-audit': ['assets', 'timeline'],
     'source-controls': ['assets', 'candidates', 'sources', 'timeline'],
-    'candidates': ['candidates'],
+    'candidates': ['candidates', 'captureStats'],
     // 旧停驻页退役：po 候选与 Recall 候选同住「待我处理」收件箱，
     // 广播改刷 candidates 区块（两个列表一并重拉），旧页面刷新入口已删除。
     'ontology-candidates': ['candidates'],
@@ -1411,6 +1412,8 @@
    * promotion.ts::PromotionBlockReason。 */
 
   const RECALL_CANDIDATE_ERROR_TEXTS = {
+    recall_content_purged: ['cognition.content_purged_note',
+      '关联资产的内容已清除。此记录保留处理状态，不能编辑、确认或恢复内容。'],
     recall_candidate_terminal: ['cognition.candidate_error_terminal',
       '这条候选已经处理过了（已确认、已拒绝或已失效），不能再改。回「待我处理」看当前待办。'],
     recall_candidate_not_promotable: ['cognition.candidate_error_not_promotable',
@@ -1652,21 +1655,6 @@
   }
 
   const actions = {
-    async cognitionStorageUpgrade(action) {
-      const previous = store.cognitionStorageUpgrade || {};
-      if (previous.running) return;
-      if (!['check', 'activate', 'rollback', 'recover'].includes(action)) throw new Error('invalid storage action');
-      store.cognitionStorageUpgrade = { ...previous, action, running: true, failed: false };
-      NS.notify();
-      try {
-        const report = await api.call('cognition.migration.run', action === 'rollback' ? { rollback: true }
-          : { dryRun: action === 'check', activate: action === 'activate' || action === 'recover' });
-        if (!report || (!Array.isArray(report.errors) && report.ok !== true)) throw new Error('invalid storage upgrade receipt');
-        store.cognitionStorageUpgrade = { report, running: false, failed: Boolean(report.errors && report.errors.length), action };
-        if (action !== 'check' && !store.cognitionStorageUpgrade.failed) await NS.reload();
-      } catch (_) { store.cognitionStorageUpgrade = { ...previous, action, running: false, failed: true }; }
-      NS.notify();
-    },
     /** 资产编辑按需加载可读的 Agent / 工作空间名称。目录失败不阻断正文
      *  编辑；保存时省略 scopePolicy，后端就会保留原策略。 */
     async loadAssetScopeOptions() {
@@ -1700,6 +1688,19 @@
       const activityOperation = activityRoute ? NS.activityController?.beginDecision() : undefined;
       const candidate = store.candidates.find((c) => c.id === candidateId);
       if (!candidate) return;
+      if (candidate.contentOrganization) {
+        if (formValues?.outputs) await api.call('recall.candidates.organization.update', { candidateId, outputs: formValues.outputs });
+        const result = await api.call('recall.candidates.promote', { candidateId, organizationOutputs: formValues?.outputs || candidate.contentOrganization.draft.outputs });
+        const receipt = result.candidate?.organizationReceipt;
+        if (!receipt || receipt.assets?.length !== candidate.contentOrganization.draft.outputs.length)
+          throw new Error(T('cognition.activity_draft_missing', '没有读到保存后的候选，请刷新后核对。'));
+        NS.activityController?.clearDraft?.(candidateId);
+        await NS.reload();
+        if (activityOperation) NS.activityController.afterDecision(candidateId, false, activityOperation);
+        toast(T('cognition.organization_saved', '整组内容已保存，原条目已归档。'), 'success');
+        return;
+      }
+
       // Keep the user's edits available for alternate decisions later in this
       // flow (for example, changing a similar new item into an update). The
       // store snapshot is still the pre-edit version until reload completes.
@@ -1767,6 +1768,10 @@
         // 版本冲突：这条资产在确认前被改过——**这次没有
         // 生效**（不是部分生效、更不是静默覆盖）。把结构化冲突摆到页面上，按
         // 当前在用版重新展示差异并等用户显式重新确认；不自动重试。
+        if (error?.code === 'stock_organization_baseline_changed') {
+          await alertUser(T('cognition.stock_baseline_changed', '内容、在用版本、来源或关联本体发生变化。本次没有保存，请重新扫描生成建议。'));
+          return;
+        }
         if (error && error.versionConflict) {
           await openCandidateVersionConflict(candidate, error.versionConflict);
           return;
@@ -2112,6 +2117,7 @@
         ...(card.querySelector('[data-f="contentCategory"]') ? { contentCategory: raw('contentCategory') } : {}),
         title: raw('title'),
         statement: raw('statement'),
+        ...(card.querySelector('[data-f="value"]') ? { value: raw('value') } : {}),
         applicableWhen: conditionValue('applicable', 'applicableWhen'),
         forbiddenWhen: conditionValue('forbidden', 'forbiddenWhen'),
       };
@@ -2164,6 +2170,7 @@
       const unchanged = payload.title === String(asset.title || '')
         && (!Object.prototype.hasOwnProperty.call(payload, 'contentCategory') || payload.contentCategory === NS.ui.contentCategoryOf(asset))
         && payload.statement === String(asset.statement || '')
+        && (!Object.prototype.hasOwnProperty.call(payload, 'value') || payload.value === String(asset.value || ''))
         && JSON.stringify(payload.applicableWhen) === JSON.stringify((asset.applicableWhen || []))
         && JSON.stringify(payload.forbiddenWhen) === JSON.stringify((asset.forbiddenWhen || []))
         && !visibilityChanged;
@@ -2268,7 +2275,7 @@
       const target = requireLibraryAsset(targetAssetId);
       const source = requireLibraryAsset(sourceAssetId);
       if (source.id === target.id || source.type !== target.type) throw new Error(T('cognition.library_action_unavailable', '当前内容状态不允许此操作，请刷新核对后再试。'));
-      const ok = await confirmUser(T('cognition.asset_merge_confirm', '将把本条的全部历史版本并入「{title}」，本条归档不再单独显示。确认合并？', { title: (target && target.title) || targetAssetId }), true);
+      const ok = await confirmUser(T('cognition.asset_merge_confirm', '将把本条的全部历史版本并入「{title}」，本条归档不再单独显示。确认版本归组？', { title: (target && target.title) || targetAssetId }), true);
       if (!ok) return;
       requireLibraryAsset(sourceAssetId);
       requireLibraryAsset(targetAssetId);
@@ -2440,6 +2447,7 @@
       toast(T('common.saved', '已保存'));
       await NS.reload();
     },
+    async stopNightlyScan() { await api.call('recall.captures.sweep.stop', {}); await NS.reload(); },
     async runNightlyScanNow() {
       await api.call('recall.captures.sweep.run', {});
     },

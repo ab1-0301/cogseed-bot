@@ -1,3 +1,7 @@
+import { t } from '../../i18n';
+import { purgedOrganizationRecord } from './organization-content-lifecycle';
+import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOrganizationReceipt } from './content-organization';
+import { normalizeStockOrganizationProvenance, verifyStockOrganizationCandidate, type StockOrganizationProvenance } from './stock-organization-provenance';
 import { formationComparisonSchema, type FormationComparison } from './formation-comparison';
 import { isDeepStrictEqual } from 'node:util';
 import { bindOntologyFormationPlan, normalizeOntologyFormationPlan, withOntologyFormationPromotion, withOntologyOnlyFormation, type OntologyFormationPlan } from './ontology-formation';
@@ -14,6 +18,7 @@ import { createHash } from 'node:crypto';
 
 import { createLogger } from '../../logger';
 import { evaluatePromotionPolicy } from './promotion-policy';
+import { ContentContractError, RECALL_TEXT_LIMITS, assertContentWithinContract, contentExceedsContract, normalizeStatementText } from './content-contract';
 
 import { describePromotionBlock, validatePromotionByAssetType, type PromotionBlockReason } from './formal-assets/promotion';
 import { appendJsonlAtomic, genId12, nowIso, safeId } from '../../storage';
@@ -101,10 +106,34 @@ export type RecallCandidateRisk = 'low' | 'medium' | 'high';
 export type RecallAbilityAssetLifecycleStatus = 'user_confirmed_unverified' | 'automatically_extracted_unverified' | 'system_precipitated_unverified';
 
 const DEFAULT_CANDIDATE_TTL_MS = 90 * 24 * 60 * 60 * 1_000;
-const CANDIDATE_CONTENT_FORMAT_MIGRATION_ID = 'candidate-content-v1';
+/** Legacy aggregate markers stay on disk for audit; the boot runner below
+ *  audits actual records instead of trusting them. */
+const USER_DEFER_RETIRED_MIGRATION_ID = 'user-defer-retired-20261002';
+const CANDIDATE_RECORD_MIGRATION_ID = 'candidate-record-contract-v2';
+
+type CandidateRecordMigrationStatus = 'applied' | 'current' | 'failed' | 'blocked' | 'missing';
+
+interface CandidateRecordMigrationEntry {
+  status: CandidateRecordMigrationStatus;
+  attempts: number;
+  at: string;
+  fingerprint?: string;
+  error?: string;
+}
+
+interface CandidateRecordMigrationJournal extends RecallJsonRecord {
+  startedAt?: string;
+  completedAt?: string;
+  entries?: Record<string, CandidateRecordMigrationEntry>;
+}
 
 
 export interface RecallCandidateRecord extends RecallJsonRecord {
+  /** The content was removed with an owning asset; identity and outcome remain. */
+  contentPurgedAt?: string;
+  contentAssetIds?: string[];
+  contentOrganization?: ContentOrganizationPlan;
+  organizationReceipt?: ContentOrganizationReceipt;
   id: string;
   proposalTarget?: 'cognition' | 'ontology' | 'joint';
   formationProposalId?: string;
@@ -114,7 +143,7 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   status: RecallCandidateStatus;
   judgment: string;
   /** Why retaining this cognition will be useful in later work. */
-  value: string;
+  value?: string;
   /** Preserved only for legacy message captures that stored evidence prose in `value`. */
   evidenceSummary?: string;
   summary: string;
@@ -133,13 +162,14 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   learningProvenance?: KstarLearningProvenance;
   captureKey?: string;
   captureProvenance?: RecallCaptureProvenance;
+  stockOrganizationProvenance?: StockOrganizationProvenance;
   humanInstructionProvenance?: HumanInstructionProvenance;
   /** 统一来源标记：读取时由 learningProvenance/
    *  captureKey 前缀/教学信号引用惰性推导，不再靠调用方拿前缀猜——
    *  'kstar'（KStar 沉淀）/ 'teaching'（用户教学）/ 'capture'（复盘·整理·
    *  capture 等系统提取的统称）；'manual'（「记一条」手动新建：
    *  保存时显式落盘，读回校验与晋升豁免都靠它识别，不由前缀推导）。 */
-  origin?: 'kstar' | 'teaching' | 'capture' | 'manual' | 'human_instruction';
+  origin?: 'kstar' | 'teaching' | 'capture' | 'manual' | 'human_instruction' | 'stock_organization' | 'organization';
   /** 正文规范警示（读时派生、不落盘）：确认页展示，不拦截写入。 */
   statementIssues?: Array<'empty' | 'too_long' | 'session_debris' | 'local_path'>;
   promotedAssetId?: string;
@@ -204,6 +234,8 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
   contentCategory?: StoredCognitionContentCategory;
   title: string;
   statement: string;
+  /** Concrete future use; review context, not an authorization scope. */
+  value?: string;
   evidenceRefs: CognitionSourceRef[];
   /** 手动新建资产的空证据豁免标记（「记一条」晋升时从候选透传）。 */
   origin?: 'manual';
@@ -251,6 +283,8 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
   maturity: 'seed' | 'bud' | 'transfer_validated' | 'effectiveness_validated';
   deletedAt?: string;
   purgedAt?: string;
+  /** 清除前正文的不可逆摘要；重试时用它继续清理同文候选，不保留正文。 */
+  purgedTextHash?: string;
   version: string;
   /** 在用版本指针：缺省=跟随最新（version）；
    *  selectAbilityAssetVersion 切换后指向所选历史版本；后续内容更新
@@ -259,6 +293,10 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
   /** 归并去向：本条已并入某条目后记录其 id；
    *  本条随之归档，历史引用不回写。 */
   mergedIntoAssetId?: string;
+  /** Semantic organization keeps original chains and records group lineage. */
+  contentOrganizationId?: string;
+  organizationArchivedBy?: string;
+  organizationResultIds?: string[];
   /** 空间归属：资产由某空间的候选确认而来（随 recall 全局存储，不随空间删）。 */
   spaceId?: string;
   /** Provenance for assets learned from conversation sources. */
@@ -273,6 +311,7 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
 }
 
 export interface SaveRecallCandidateInput {
+  contentOrganization?: ContentOrganizationPlan;
   proposalTarget?: 'cognition' | 'ontology' | 'joint';
   formationProposalId?: string;
   ontologyFormation?: OntologyFormationPlan;
@@ -299,6 +338,7 @@ export interface SaveRecallCandidateInput {
   learningProvenance?: KstarLearningProvenance;
   captureKey?: string;
   captureProvenance?: RecallCaptureProvenance;
+  stockOrganizationProvenance?: StockOrganizationProvenance;
   humanInstructionProvenance?: HumanInstructionProvenance;
   /** 「记一条」手动新建标记：手动候选没有对话
    *  来源，sourceRefs 只能为空——证据闸防的是自动提炼线编造来源，对用户
@@ -376,11 +416,12 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
   return withRecallCandidatePromotionLock(userId, async () => {
     let saved: RecallCandidateRecord | undefined;
     const preliminary = await readRecallCandidate(userId, candidateId);
+    if (preliminary.stockOrganizationProvenance && options.actor === 'system') throw new Error('stock organization requires manual confirmation');
     if (preliminary.proposalTarget !== 'ontology') throw new Error('candidate is not an ontology-only proposal');
     if (preliminary.status === 'integrated' && preliminary.ontologyHandoff) return { candidate: preliminary, ontologyHandoff: preliminary.ontologyHandoff };
     if (isTerminalCandidate(preliminary.status)) throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'candidate is terminal', preliminary.status);
     await verifyCandidateFormationForPromotion(userId, preliminary);
-    if (!preliminary.value.trim() || !preliminary.suggestedScope.trim() || !preliminary.summary.trim())
+    if ((!preliminary.stockOrganizationProvenance && !preliminary.value?.trim()) || !preliminary.suggestedScope.trim() || !preliminary.summary.trim())
       throw new Error('ontology proposal explanation, future use and scope are required');
     if (!preliminary.ontologyFormation) throw new Error('ontology plan is missing');
     await withOntologyOnlyFormation(userId, preliminary.ontologyFormation, () => updateRecallJsonRecord(userId, 'candidates', candidateId, async raw => {
@@ -690,6 +731,18 @@ function boundedText(value: unknown, field: string, max: number, required = fals
   return text;
 }
 
+/** Candidate bodies use the same normalization as persisted assets: line endings
+ *  are canonicalized before the shared storage limit is applied. */
+function boundedCandidateStatement(value: unknown): string {
+  return boundedText(
+    typeof value === 'string' ? normalizeStatementText(value) : value,
+    'judgment',
+    RECALL_TEXT_LIMITS.statement,
+    true,
+    true,
+  )!;
+}
+
 function fallbackCandidateTitle(judgment: string): string {
   return makeDisplayTitle(judgment, /\p{Script=Han}/u.test(judgment) ? 16 : 60);
 }
@@ -780,8 +833,8 @@ function normalizeOntologyHandoff(value: unknown): RecallCandidateOntologyHandof
     ontologyRevision: Number(raw.ontologyRevision), committedAt: requireIsoTimestamp(raw.committedAt, 'ontology handoff committed at') };
 }
 
-export function isAutoCaptureEligible(candidate: Pick<RecallCandidateRecord, 'status'>): boolean {
-  return candidate.status === 'pending_review' || candidate.status === 'failed';
+export function isAutoCaptureEligible(candidate: Pick<RecallCandidateRecord, 'status' | 'contentPurgedAt'>): boolean {
+  return !candidate.contentPurgedAt && (candidate.status === 'pending_review' || candidate.status === 'failed');
 }
 
 function requireIsoTimestamp(value: unknown, field: string, fallback?: string): string {
@@ -894,6 +947,21 @@ function normalizeLearningSignal(value: unknown): KstarLearningSignal | undefine
 }
 
 function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
+  if (value.contentPurgedAt !== undefined) {
+    const at = requireIsoTimestamp(value.contentPurgedAt, 'candidate content purge');
+    return {
+      ...purgedOrganizationRecord('candidates', value, at),
+      status: normalizeCandidateStatus(value.status),
+      suggestedType: requireAssetType(value.suggestedType),
+      suggestedAction: requireCandidateAction(value.suggestedAction),
+      risk: requireCandidateRisk(value.risk),
+      contentFormatVersion: 1, taxonomyVersion: 2,
+      createdAt: requireIsoTimestamp(value.createdAt, 'candidate created at'),
+      updatedAt: requireIsoTimestamp(value.updatedAt, 'candidate updated at'),
+      expiresAt: requireIsoTimestamp(value.expiresAt, 'candidate expiry', new Date(Date.parse(String(value.createdAt)) + DEFAULT_CANDIDATE_TTL_MS).toISOString()),
+      summary: t('cognition.content_purged'), judgment: '',
+    } as RecallCandidateRecord;
+  }
   if (value.proposalTarget !== undefined && !['cognition', 'ontology', 'joint'].includes(String(value.proposalTarget)))
     throw new Error('malformed formation proposal target');
   if (value.formationProposalId !== undefined && (!safeId(value.formationProposalId) || String(value.formationProposalId).length > 160))
@@ -923,7 +991,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     ? normalizeCognitionSourceRefs(value.evidenceRefs)
     : sourceRefs;
   if ((!sourceRefs.length || !evidenceRefs.length) && status !== 'observed' && status !== 'weak_observation'
-    && (value as { origin?: unknown }).origin !== 'manual') {
+    && (value as { origin?: unknown }).origin !== 'manual' && !normalizeStockOrganizationProvenance(value.stockOrganizationProvenance) && !value.contentOrganization) {
     throw new Error('malformed recall candidate evidence');
   }
   const learningSignal = normalizeLearningSignal(value.learningSignal);
@@ -932,7 +1000,8 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const ontologyHandoff = normalizeOntologyHandoff(value.ontologyHandoff);
   const captureProvenance = normalizeCaptureProvenance(value.captureProvenance);
   const humanInstructionProvenance = normalizeHumanInstructionProvenance(value.humanInstructionProvenance);
-  if (captureProvenance && humanInstructionProvenance) throw new Error('ambiguous candidate formation origin');
+  const stockOrganizationProvenance = normalizeStockOrganizationProvenance(value.stockOrganizationProvenance);
+  if ([captureProvenance, humanInstructionProvenance, stockOrganizationProvenance].filter(Boolean).length > 1) throw new Error('ambiguous candidate formation origin');
   if ((status === 'integrated') !== (ontologyHandoff?.status === 'integrated')
     || (ontologyHandoff?.status === 'in_progress' && isTerminalCandidate(status))) {
     throw new Error('malformed recall candidate ontology handoff state');
@@ -948,16 +1017,16 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     && value.suggestedScope === ''
     && sourceRefs.some((ref) => ref.kind === 'conversation' && ref.subtype === 'message')
     && evidenceRefs.some((ref) => ref.kind === 'conversation' && ref.subtype === 'session')
-    ? boundedText(value.value, 'legacy evidence summary', 4_000)
+    ? boundedText(value.value, 'legacy evidence summary', RECALL_TEXT_LIMITS.evidenceSummary)
     : undefined;
   const evidenceSummary = typeof value.evidenceSummary === 'string'
-    ? boundedText(value.evidenceSummary, 'candidate evidence summary', 4_000)
+    ? boundedText(value.evidenceSummary, 'candidate evidence summary', RECALL_TEXT_LIMITS.evidenceSummary)
     : legacyBubbleEvidence;
-  const candidateSummary = boundedText(value.summary, 'candidate summary', 1_000)
+  const candidateSummary = boundedText(value.summary, 'candidate summary', RECALL_TEXT_LIMITS.summary)
     || fallbackCandidateTitle(String(value.judgment || ''));
-  const candidateValue = Object.prototype.hasOwnProperty.call(value, 'value')
-    ? (legacyBubbleEvidence ? '' : boundedText(value.value, 'candidate value', 4_000, false, true) || '')
-    : value.judgment;
+  const candidateValue = (stockOrganizationProvenance || value.contentOrganization) && value.value === undefined ? undefined : Object.prototype.hasOwnProperty.call(value, 'value')
+    ? (legacyBubbleEvidence ? '' : boundedText(value.value, 'candidate value', RECALL_TEXT_LIMITS.value, false, true) || '')
+    : stockOrganizationProvenance ? undefined : value.judgment;
   return {
     ...value,
     contentFormatVersion: 1,
@@ -981,6 +1050,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     ...(ontologyHandoff ? { ontologyHandoff } : {}),
     ...(captureProvenance ? { captureProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
+    ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
     ...(origin ? { origin } : {}),
     // 读时重新派生正文警示，不落盘、不拦截写入。
     // 显式覆盖旧 statementIssues，保证正文更改后陈旧警示能够清除。
@@ -996,7 +1066,9 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
 function deriveCandidateOrigin(
   value: RecallJsonRecord,
   hasLearningProvenance: boolean,
-): 'kstar' | 'teaching' | 'capture' | 'manual' | 'human_instruction' | undefined {
+): 'kstar' | 'teaching' | 'capture' | 'manual' | 'human_instruction' | 'stock_organization' | 'organization' | undefined {
+  if (value.contentOrganization) return 'organization';
+  if (value.stockOrganizationProvenance) return 'stock_organization';
   if (value.humanInstructionProvenance) return 'human_instruction';
   // 手动标记优先于一切前缀推导：「记一条」候选落盘即带 origin='manual'，
   // 读回时保住它（否则会被兜底推成 'capture'），豁免链全靠这个识别。
@@ -1019,9 +1091,8 @@ function asAsset(value: RecallJsonRecord): RecallAbilityAssetRecord {
     typeof value.scope !== 'string' || typeof value.version !== 'string'
   ) throw new Error('malformed recall ability asset');
   const evidenceRefs = normalizeCognitionSourceRefs(value.evidenceRefs);
-  if (!evidenceRefs.length && (value as { origin?: unknown }).origin !== 'manual') {
-    throw new Error('malformed recall ability asset evidence');
-  }
+  // Legacy saved content may have no recorded original source. Read it without
+  // manufacturing evidence; new creation still requires its existing provenance gate.
   const learningSignal = normalizeLearningSignal(value.learningSignal);
   const learningProvenance = normalizeLearningProvenance(value.learningProvenance);
   const causalRule = value.causalRule === undefined ? undefined : normalizeCausalRule(value.causalRule);
@@ -1052,7 +1123,7 @@ function candidateDirectory(userId: string): string {
 function fingerprint(input: Pick<RecallCandidateRecord, 'judgment' | 'value' | 'suggestedType' | 'suggestedScope' | 'suggestedAction' | 'targetAssetId'>
   & Pick<RecallCandidateRecord, 'scopePolicy' | 'spaceId' | 'proposalTarget' | 'ontologyFormation'>): string {
   const scopePolicy = scopePolicyIdentity(input.scopePolicy);
-  return [input.judgment, input.value, input.suggestedType, input.suggestedScope, input.suggestedAction, input.targetAssetId || '']
+  return [input.judgment, input.value ?? '', input.suggestedType, input.suggestedScope, input.suggestedAction, input.targetAssetId || '']
     .map((part) => part.trim().toLocaleLowerCase())
     .concat([input.spaceId || '', scopePolicy, input.proposalTarget || 'cognition',
       input.ontologyFormation ? JSON.stringify({ actions: input.ontologyFormation.actions, refs: input.ontologyFormation.refs }) : ''])
@@ -1123,8 +1194,6 @@ export function candidateIdForCaptureKey(captureKey: string): string {
 }
 
 export async function listRecallCandidates(userId: string): Promise<RecallCandidateRecord[]> {
-  await migrateCandidateContentFormat(userId);
-  await retireUserDeferredCandidates(userId);
   let names: string[];
   const reader = createRecallCollectionReader(userId, 'candidates');
   const unifiedIds = reader.ids;
@@ -1168,96 +1237,260 @@ export async function listRecallCandidates(userId: string): Promise<RecallCandid
   return candidates.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-/** 一次性退役迁移：用户侧「稍后处理」删除后，把**用户点出来**
- * deferred 候选（无语义复核标记）迁回 pending_review——不留一批永远隐身的
- * 存量；语义复核保留的（failureCode=semantic_review_flagged）是系统专用态，
- * 原样保留在候选列表等用户确认/拒绝。marker 模式与内容迁移同款，可安全重跑。 */
-const USER_DEFER_RETIRED_MIGRATION_ID = 'user-defer-retired-20261002';
-
-async function retireUserDeferredCandidates(userId: string): Promise<void> {
-  const migrationLockPath = recallJsonRecordPath(userId, 'candidate-locks', USER_DEFER_RETIRED_MIGRATION_ID);
-  await fileEditLock(migrationLockPath).runExclusive(async () => {
-    if (await readRecallJsonRecord(userId, 'candidate-migrations', USER_DEFER_RETIRED_MIGRATION_ID)) return;
-    let names: string[];
-    try { names = await fs.readdir(candidateDirectory(userId)); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw error;
-    }
-    const now = new Date().toISOString();
-    for (const name of names) {
-      if (!name.endsWith('.json')) continue;
-      const id = name.slice(0, -5);
-      if (!safeId(id)) continue;
-      try {
-        await updateRecallJsonRecord(userId, 'candidates', id, (current) => {
-          if (!current) return undefined;
-          if (normalizeCandidateStatus(current.status) !== 'deferred') return current;
-          if (current.failureCode === 'semantic_review_flagged') return current;
-          return { ...current, status: 'pending_review', cooldownUntil: undefined, updatedAt: now };
-        });
-      } catch (error) {
-        log.warn('user-defer retire migration skipped a candidate', { candidateId: id, error: (error as Error).message });
-      }
-    }
-    await writeRecallJsonRecord(userId, 'candidate-migrations', USER_DEFER_RETIRED_MIGRATION_ID, {
-      schemaVersion: 1,
-      ownerId: userId,
-      id: USER_DEFER_RETIRED_MIGRATION_ID,
-      at: now,
-    } as never);
-  });
+/** 启动期候选记录维护：内容格式规范化 + 旧「稍后处理」退役。
+ *
+ * 迁移不再挂在 listRecallCandidates 上——读路径不做写迁移。每条候选都有
+ * 独立进度；失败下次启动重试；内容超契约或记录自身无法规范化时记为
+ * blocked 并保存指纹，内容未变不反复尝试。旧聚合标记只作为退役策略的时间
+ * 截断依据，不再能让未迁移记录永久隐身。 */
+function candidateMigrationFingerprint(record: RecallJsonRecord): string {
+  return createHash('sha256').update(JSON.stringify({
+    judgment: record.judgment,
+    value: record.value,
+    evidenceSummary: record.evidenceSummary,
+    contentFormatVersion: record.contentFormatVersion,
+    taxonomyVersion: record.taxonomyVersion,
+    summary: record.summary,
+    evidenceRefs: record.evidenceRefs,
+    status: record.status,
+    failureCode: record.failureCode,
+    updatedAt: record.updatedAt,
+  })).digest('hex');
 }
 
-/** One-time, lossless migration for existing candidate JSON records. Old bubble
- * captures had their evidence explanation in `value`; asCandidate exposes it
- * separately so this pass can write the canonical fields without deleting text.
- * Each record is updated under its existing file lock; a marker is written only
- * after the full scan succeeds so an interrupted pass safely retries. */
-async function migrateCandidateContentFormat(userId: string): Promise<void> {
-  const migrationLockPath = recallJsonRecordPath(userId, 'candidate-locks', CANDIDATE_CONTENT_FORMAT_MIGRATION_ID);
-  await fileEditLock(migrationLockPath).runExclusive(async () => {
-    if (await readRecallJsonRecord(userId, 'candidate-migrations', CANDIDATE_CONTENT_FORMAT_MIGRATION_ID)) return;
-    let names: string[];
-    try { names = await fs.readdir(candidateDirectory(userId)); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') names = [];
-      else throw error;
+async function candidateIdsForMaintenance(userId: string): Promise<string[]> {
+  const reader = createRecallCollectionReader(userId, 'candidates');
+  if (reader.ids !== undefined) return [...new Set(reader.ids.filter(safeId))].sort();
+  let names: string[];
+  try { names = await fs.readdir(candidateDirectory(userId)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  return names
+    .filter((name) => name.endsWith('.json') && safeId(name.slice(0, -5)))
+    .map((name) => name.slice(0, -5))
+    .sort();
+}
+
+function readCandidateMigrationEntries(journal: RecallJsonRecord | undefined): Record<string, CandidateRecordMigrationEntry> {
+  const raw = journal?.entries;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries: Record<string, CandidateRecordMigrationEntry> = {};
+  for (const [id, value] of Object.entries(raw)) {
+    if (!safeId(id) || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const row = value as Record<string, unknown>;
+    const status = String(row.status || '');
+    if (!['applied', 'current', 'failed', 'blocked', 'missing'].includes(status)) continue;
+    entries[id] = {
+      status: status as CandidateRecordMigrationStatus,
+      attempts: Number.isFinite(Number(row.attempts)) ? Number(row.attempts) : 0,
+      at: typeof row.at === 'string' ? row.at : new Date(0).toISOString(),
+      ...(typeof row.fingerprint === 'string' ? { fingerprint: row.fingerprint } : {}),
+      ...(typeof row.error === 'string' ? { error: row.error } : {}),
+    };
+  }
+  return entries;
+}
+
+/** Presence and `undefined` are equivalent for optional content fields. */
+function candidateNeedsContentFormatMigration(raw: RecallJsonRecord, normalized: RecallCandidateRecord): boolean {
+  const hasStoredValue = Object.prototype.hasOwnProperty.call(raw, 'value');
+  const valueMatches = hasStoredValue ? isDeepStrictEqual(raw.value, normalized.value) : normalized.value === undefined;
+  return raw.contentFormatVersion !== 1
+    || raw.taxonomyVersion !== 2
+    || raw.summary !== normalized.summary
+    || !valueMatches
+    || !Array.isArray(raw.evidenceRefs);
+}
+
+function userDeferredRetirementCutoff(marker: RecallJsonRecord | undefined): number | undefined {
+  const at = typeof marker?.at === 'string' ? Date.parse(marker.at) : Number.NaN;
+  return Number.isFinite(at) ? at : undefined;
+}
+
+/** Only deferrals that already existed when the old one-shot policy ran are
+ *  retired; a later user deferral must stay deferred. */
+function shouldRetireUserDeferredCandidate(raw: RecallJsonRecord, cutoffMs: number | undefined): boolean {
+  if (cutoffMs === undefined || normalizeCandidateStatus(raw.status) !== 'deferred') return false;
+  if (raw.failureCode === 'semantic_review_flagged') return false;
+  const updatedAt = typeof raw.updatedAt === 'string' ? Date.parse(raw.updatedAt) : Number.NaN;
+  return Number.isFinite(updatedAt) && updatedAt <= cutoffMs;
+}
+
+class CandidateRecordBlockedError extends Error {
+  constructor(message: string, readonly fingerprint: string) {
+    super(message);
+    this.name = 'CandidateRecordBlockedError';
+  }
+}
+
+function assertCandidateContentWithinContract(record: RecallJsonRecord): void {
+  for (const [field, value] of [
+    ['statement', record.judgment],
+    ['value', record.value],
+    ['evidenceSummary', record.evidenceSummary],
+  ] as const) {
+    if (typeof value === 'string' && contentExceedsContract(value, field)) {
+      throw new CandidateRecordBlockedError(
+        `${field} exceeds ${RECALL_TEXT_LIMITS[field]} characters`,
+        candidateMigrationFingerprint(record),
+      );
     }
-    const ids = names
-      .filter((name) => name.endsWith('.json') && safeId(name.slice(0, -5)))
-      .map((name) => name.slice(0, -5));
-    for (const id of ids) {
-      try {
-        const raw = await readRecallJsonRecord(userId, 'candidates', id);
-        if (!raw) continue;
-        const normalized = asCandidate(raw);
-        const hasStoredValue = Object.prototype.hasOwnProperty.call(raw, 'value');
-        const needsMigration = raw.contentFormatVersion !== 1
-          || raw.taxonomyVersion !== 2
-          || raw.summary !== normalized.summary
-          || !hasStoredValue
-          || raw.value !== normalized.value
-          || !Array.isArray(raw.evidenceRefs);
-        if (!needsMigration) continue;
-        await updateRecallJsonRecord(userId, 'candidates', id, (current) => {
-          if (!current) return normalized;
-          return asCandidate(current);
-        });
-      } catch (error) {
-        if (typeof (error as NodeJS.ErrnoException).code === 'string') throw error;
-        log.warn('skipped an unmigratable recall candidate', {
-          candidateId: id,
-          error: error instanceof Error ? error.message : String(error),
-        });
+  }
+}
+
+async function migrateOneCandidateRecord(
+  userId: string,
+  candidateId: string,
+  retirementCutoffMs: number | undefined,
+): Promise<{ status: CandidateRecordMigrationEntry['status']; fingerprint?: string }> {
+  const raw = await readRecallJsonRecord(userId, 'candidates', candidateId);
+  if (!raw) return { status: 'missing' };
+  assertCandidateContentWithinContract(raw);
+  let normalized: RecallCandidateRecord;
+  try {
+    normalized = asCandidate(raw);
+  } catch (error) {
+    throw new CandidateRecordBlockedError(
+      error instanceof Error ? error.message : String(error),
+      candidateMigrationFingerprint(raw),
+    );
+  }
+  const retire = shouldRetireUserDeferredCandidate(raw, retirementCutoffMs);
+  if (!candidateNeedsContentFormatMigration(raw, normalized) && !retire) {
+    return { status: 'current', fingerprint: candidateMigrationFingerprint(raw) };
+  }
+  let fingerprint = candidateMigrationFingerprint(raw);
+  await updateRecallJsonRecord(userId, 'candidates', candidateId, (current) => {
+    if (!current) throw new Error('recall candidate disappeared during boot migration');
+    assertCandidateContentWithinContract(current);
+    let latest: RecallCandidateRecord;
+    try {
+      latest = asCandidate(current);
+    } catch (error) {
+      throw new CandidateRecordBlockedError(
+        error instanceof Error ? error.message : String(error),
+        candidateMigrationFingerprint(current),
+      );
+    }
+    const next = shouldRetireUserDeferredCandidate(current, retirementCutoffMs)
+      ? { ...latest, status: 'pending_review' as const, cooldownUntil: undefined, updatedAt: new Date().toISOString() }
+      : latest;
+    fingerprint = candidateMigrationFingerprint(next);
+    return next;
+  });
+  return { status: 'applied', fingerprint };
+}
+
+/** Boot maintenance entry. The caller owns uid/signal; per-record failures are
+ *  recorded and retried on the next boot, and progress is persisted after every
+ *  record. */
+export async function runCandidateRecordMigrations(userId: string, signal?: AbortSignal): Promise<void> {
+  const lock = fileEditLock(recallJsonRecordPath(userId, 'candidate-locks', CANDIDATE_RECORD_MIGRATION_ID));
+  await lock.runExclusive(async () => {
+    const existing = await readRecallJsonRecord(userId, 'candidate-migrations', CANDIDATE_RECORD_MIGRATION_ID) as CandidateRecordMigrationJournal | undefined;
+    const entries = readCandidateMigrationEntries(existing);
+    const ids = await candidateIdsForMaintenance(userId);
+    const idSet = new Set(ids);
+    const retirementMarker = await readRecallJsonRecord(userId, 'candidate-migrations', USER_DEFER_RETIRED_MIGRATION_ID);
+    const retirementCutoffMs = userDeferredRetirementCutoff(retirementMarker);
+    const startedAt = existing?.startedAt || new Date().toISOString();
+    let dirty = !existing;
+    const counts: Record<CandidateRecordMigrationStatus, number> = { applied: 0, current: 0, failed: 0, blocked: 0, missing: 0 };
+
+    const persist = async (completedAt?: string) => {
+      const journal: CandidateRecordMigrationJournal = {
+        schemaVersion: 1,
+        ownerId: userId,
+        id: CANDIDATE_RECORD_MIGRATION_ID,
+        startedAt,
+        updatedAt: new Date().toISOString(),
+        ...(completedAt ? { completedAt } : {}),
+        entries,
+      };
+      await writeRecallJsonRecord(userId, 'candidate-migrations', CANDIDATE_RECORD_MIGRATION_ID, journal);
+    };
+
+    // A failed/blocked entry whose record left the authoritative collection is resolved.
+    for (const id of Object.keys(entries)) {
+      if (idSet.has(id)) continue;
+      const entry = entries[id];
+      if (entry.status === 'failed' || entry.status === 'blocked') {
+        entries[id] = { ...entry, status: 'missing', at: new Date().toISOString() };
+        dirty = true;
       }
     }
-    await writeRecallJsonRecord(userId, 'candidate-migrations', CANDIDATE_CONTENT_FORMAT_MIGRATION_ID, {
-      schemaVersion: 1,
-      ownerId: userId,
-      id: CANDIDATE_CONTENT_FORMAT_MIGRATION_ID,
-      appliedAt: new Date().toISOString(),
-    });
+
+    for (const id of ids) {
+      if (signal?.aborted) break;
+      const entry = entries[id];
+      if (entry && ['applied', 'current', 'missing'].includes(entry.status)) {
+        counts[entry.status] += 1;
+        continue;
+      }
+      try {
+        if (entry?.status === 'blocked') {
+          const raw = await readRecallJsonRecord(userId, 'candidates', id);
+          if (!raw) {
+            entries[id] = { ...entry, status: 'missing', at: new Date().toISOString() };
+            counts.missing += 1;
+            dirty = true;
+            await persist();
+            continue;
+          }
+          if (entry.fingerprint && entry.fingerprint === candidateMigrationFingerprint(raw)) {
+            counts.blocked += 1;
+            continue;
+          }
+        }
+        const result = await migrateOneCandidateRecord(userId, id, retirementCutoffMs);
+        entries[id] = {
+          status: result.status,
+          attempts: (entry?.attempts ?? 0) + 1,
+          at: new Date().toISOString(),
+          ...(result.fingerprint ? { fingerprint: result.fingerprint } : {}),
+        };
+        counts[result.status] += 1;
+      } catch (error) {
+        const at = new Date().toISOString();
+        if (error instanceof CandidateRecordBlockedError) {
+          entries[id] = {
+            status: 'blocked',
+            attempts: (entry?.attempts ?? 0) + 1,
+            at,
+            fingerprint: error.fingerprint,
+            error: error.message.slice(0, 1_000),
+          };
+          counts.blocked += 1;
+        } else if (error instanceof ContentContractError) {
+          const raw = await readRecallJsonRecord(userId, 'candidates', id).catch(() => undefined);
+          entries[id] = {
+            status: 'blocked',
+            attempts: (entry?.attempts ?? 0) + 1,
+            at,
+            ...(raw ? { fingerprint: candidateMigrationFingerprint(raw) } : {}),
+            error: error.message,
+          };
+          counts.blocked += 1;
+        } else {
+          entries[id] = {
+            status: 'failed',
+            attempts: (entry?.attempts ?? 0) + 1,
+            at,
+            error: (error instanceof Error ? error.message : String(error)).slice(0, 1_000),
+          };
+          counts.failed += 1;
+          log.warn('candidate boot migration failed for one record', { candidateId: id, error: (error as Error).message });
+        }
+      }
+      dirty = true;
+      await persist();
+    }
+
+    const hasRetryable = Object.values(entries).some((entry) => entry.status === 'failed');
+    if (dirty) await persist(hasRetryable ? undefined : new Date().toISOString());
+    log.info('candidate record maintenance complete', { ...counts, aborted: signal?.aborted === true });
   });
 }
 
@@ -1271,14 +1504,16 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
   if (input.manual === true || input.learningSignal !== undefined || input.learningProvenance !== undefined) {
     throw new Error('retired candidate producer cannot create a nightly suggestion');
   }
-  if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
+  if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
+  else if (input.stockOrganizationProvenance) await verifyStockOrganizationCandidate(userId, input, { newWrite: true });
+  else if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
   else await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, normalizeCognitionSourceRefsForWrite(input.sourceRefs));
   // 机器生成的正文先经 candidate-statement-gate 规范化。
   // 模型调用必须在文件锁外，避免阻塞候选池写入。
   const gatedJudgment = await gateCandidateStatement(userId, {
     judgment: input.judgment,
     suggestedType: requireAssetType(input.suggestedType),
-    skip: input.rawStatement === true || input.proposalTarget === 'ontology',
+    skip: Boolean(input.contentOrganization) || Boolean(input.stockOrganizationProvenance) || input.rawStatement === true || input.proposalTarget === 'ontology',
   });
   const gatedInput = gatedJudgment === input.judgment ? input : { ...input, judgment: gatedJudgment,
     ...(input.ontologyFormation ? { ontologyFormation: { ...input.ontologyFormation,
@@ -1293,13 +1528,13 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   if (input.proposalTarget === 'joint' && !input.ontologyFormation) throw new Error('joint suggestion requires ontology changes');
   if (input.proposalTarget === 'ontology' && (!input.ontologyFormation || (!input.ontologyFormation.actions.length && !input.ontologyFormation.blockedReasons.length) || input.targetAssetId
     || input.targetVersionUsed || input.ontologyFormation.refs.some(ref => ref.sharedBody))) throw new Error('invalid ontology-only suggestion');
-  const judgment = boundedText(input.judgment, 'judgment', 4_000, true, true)!;
+  const judgment = boundedCandidateStatement(input.judgment);
   // value 缺省取 judgment 全文，因此两者使用相同的长度上限。
-  const value = boundedText(input.value, 'value', 4_000, false, true);
-  const evidenceSummary = boundedText(input.evidenceSummary, 'evidence summary', 4_000);
-  const summary = boundedText(input.summary, 'summary', 1_000) || fallbackCandidateTitle(judgment);
-  const uncertainty = boundedText(input.uncertainty, 'uncertainty', 1_000);
-  const suggestedScope = boundedText(input.suggestedScope, 'suggested scope', 500) || '';
+  const value = boundedText(input.value, 'value', RECALL_TEXT_LIMITS.value, false, true);
+  const evidenceSummary = boundedText(input.evidenceSummary, 'evidence summary', RECALL_TEXT_LIMITS.evidenceSummary);
+  const summary = boundedText(input.summary, 'summary', RECALL_TEXT_LIMITS.summary) || fallbackCandidateTitle(judgment);
+  const uncertainty = boundedText(input.uncertainty, 'uncertainty', RECALL_TEXT_LIMITS.uncertainty);
+  const suggestedScope = boundedText(input.suggestedScope, 'suggested scope', RECALL_TEXT_LIMITS.scope) || '';
   const scopePolicy = normalizeAbilityAssetScopePolicy(input.scopePolicy);
   const sourceRefs = normalizeCognitionSourceRefsForWrite(input.sourceRefs);
   const evidenceRefs = normalizeCognitionSourceRefsForWrite(input.evidenceRefs || input.sourceRefs);
@@ -1307,7 +1542,10 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const suggestedType = requireAssetType(input.suggestedType);
   const humanInstructionProvenance = input.humanInstructionProvenance
     ? await verifyHumanInstructionCandidate(userId, input, { newWrite: true }) : undefined;
-  const captureProvenance = humanInstructionProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
+  const stockOrganizationProvenance = input.stockOrganizationProvenance
+    ? await verifyStockOrganizationCandidate(userId, input, { newWrite: true }) : undefined;
+  if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
+  const captureProvenance = input.contentOrganization || humanInstructionProvenance || stockOrganizationProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
   const hasExplicitValue = Object.prototype.hasOwnProperty.call(input, 'value');
   const hasExplicitAction = Object.prototype.hasOwnProperty.call(input, 'suggestedAction');
   const suggestedAction = requireCandidateAction(input.suggestedAction);
@@ -1330,7 +1568,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const captureKey = input.captureKey === undefined
     ? undefined
     : boundedText(input.captureKey, 'capture key', 160, true);
-  const persistedOrigin = humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
+  const persistedOrigin = input.contentOrganization ? 'organization' as const : stockOrganizationProvenance ? 'stock_organization' as const : humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
   if (captureKey && !safeId(captureKey)) throw new Error('invalid capture key');
   if (humanInstructionProvenance && (!captureKey || candidateIdForCaptureKey(captureKey) !== humanInstructionProvenance.candidateId)) throw new Error('human creation candidate identity mismatch');
   if (captureKey) {
@@ -1340,7 +1578,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const now = new Date().toISOString();
   // value 缺省取正文 judgment，不把标题 summary 拼入资产正文。
   // promote 会去掉与 judgment 重复的 value，调用方无需存两份正文。
-  const resolvedValue = hasExplicitValue ? (value || '') : judgment;
+  const resolvedValue = hasExplicitValue ? (value || '') : stockOrganizationProvenance || input.contentOrganization ? undefined : judgment;
   const expiresAt = requireIsoTimestamp(input.expiresAt, 'candidate expiry', new Date(Date.parse(now) + DEFAULT_CANDIDATE_TTL_MS).toISOString());
   const taskRunId = input.taskRunId === undefined ? undefined : boundedText(input.taskRunId, 'task run id', 160, true);
   if (taskRunId && !safeId(taskRunId)) throw new Error('invalid task run id');
@@ -1365,11 +1603,12 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(scopePolicy ? { scopePolicy } : {}),
   };
   const reviewReady = input.forceWeakObservation !== true
-    && Boolean(resolvedValue)
-    && hasReviewableCandidateEvidence({ origin: input.manual === true ? 'manual' : undefined, sourceRefs, evidenceRefs })
+    && (Boolean(input.contentOrganization) || Boolean(stockOrganizationProvenance) || Boolean(resolvedValue))
+    && hasReviewableCandidateEvidence({ origin: persistedOrigin, contentOrganization: input.contentOrganization, stockOrganizationProvenance, sourceRefs, evidenceRefs })
     && Boolean(suggestedScope) && (hasExplicitAction || !hasExplicitValue)
     && (!candidateActionNeedsTarget(suggestedAction) || Boolean(targetAssetId));
   const existing = (await listRecallCandidates(userId)).find((candidate) => {
+    if (input.contentOrganization || candidate.contentOrganization || stockOrganizationProvenance || candidate.stockOrganizationProvenance) return false;
     if (humanInstructionProvenance) return false; // Only its exact captureKey may resume a reviewed human creation.
     // Retired manual/teaching waits must not absorb a freshly completed nightly suggestion.
     if (captureProvenance && !isTerminalCandidate(candidate.status)
@@ -1452,8 +1691,10 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(learningSignal ? { learningSignal } : {}),
     ...(learningProvenance ? { learningProvenance } : {}),
     ...(captureKey ? { captureKey } : {}),
+    ...(input.contentOrganization ? { contentOrganization: input.contentOrganization } : {}),
     ...(captureProvenance ? { captureProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
+    ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
     // 写入侧显式落 origin：新记录落盘即带统一
     // 来源标记，读时推导只服务旧记录；与推导规则同源（provenance > 前缀 >
     // 教学引用 > capture），两处规则由 deriveCandidateOrigin 单点维护。
@@ -1564,20 +1805,21 @@ async function assertCandidateHasNoAppliedHandoff(userId: string, candidate: Rec
 }
 
 export async function updateRecallCandidate(userId: string, candidateId: string, input: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
-  const judgment = boundedText(input.judgment, 'judgment', 4_000, true, true)!;
+  const judgment = boundedCandidateStatement(input.judgment);
   // value 缺省取 judgment 全文，因此两者使用相同的长度上限。
-  const value = boundedText(input.value, 'value', 4_000, false, true);
-  const summary = boundedText(input.summary, 'summary', 1_000) || fallbackCandidateTitle(judgment);
-  const uncertainty = boundedText(input.uncertainty, 'uncertainty', 1_000);
-  const suggestedScope = boundedText(input.suggestedScope, 'suggested scope', 500) || '';
+  const value = boundedText(input.value, 'value', RECALL_TEXT_LIMITS.value, false, true);
+  const summary = boundedText(input.summary, 'summary', RECALL_TEXT_LIMITS.summary) || fallbackCandidateTitle(judgment);
+  const uncertainty = boundedText(input.uncertainty, 'uncertainty', RECALL_TEXT_LIMITS.uncertainty);
+  const suggestedScope = boundedText(input.suggestedScope, 'suggested scope', RECALL_TEXT_LIMITS.scope) || '';
   const contentCategory = input.contentCategory === undefined ? undefined : requireContentCategory(input.contentCategory);
   const suggestedType = requireAssetType(input.suggestedType);
   const sourceRefs = normalizeCognitionSourceRefsForWrite(input.sourceRefs);
   const evidenceRefs = normalizeCognitionSourceRefsForWrite(input.evidenceRefs || input.sourceRefs);
   const currentCandidate = await readRecallCandidate(userId, candidateId);
+  if (currentCandidate.contentOrganization) throw new Error(t('cognition.organization.edit_group'));
   const evidenceSummary = input.evidenceSummary === undefined
     ? currentCandidate.evidenceSummary
-    : boundedText(input.evidenceSummary, 'evidence summary', 4_000);
+    : boundedText(input.evidenceSummary, 'evidence summary', RECALL_TEXT_LIMITS.evidenceSummary);
   const scopePolicy = input.scopePolicy === undefined
     ? currentCandidate.scopePolicy
     : normalizeAbilityAssetScopePolicy(input.scopePolicy);
@@ -1607,7 +1849,7 @@ export async function updateRecallCandidate(userId: string, candidateId: string,
   ]);
   const duplicates = await listRecallCandidates(userId);
   const hasExplicitValue = Object.prototype.hasOwnProperty.call(input, 'value');
-  const resolvedValue = hasExplicitValue ? (value || '') : (currentCandidate.value && currentCandidate.value !== currentCandidate.judgment ? currentCandidate.value : judgment);
+  const resolvedValue = hasExplicitValue ? (currentCandidate.stockOrganizationProvenance ? value || undefined : value || '') : currentCandidate.stockOrganizationProvenance ? currentCandidate.value : (currentCandidate.value && currentCandidate.value !== currentCandidate.judgment ? currentCandidate.value : judgment);
   const expiresAt = input.expiresAt === undefined
     ? currentCandidate.expiresAt
     : requireIsoTimestamp(input.expiresAt, 'candidate expiry');
@@ -1663,7 +1905,7 @@ export async function updateRecallCandidate(userId: string, candidateId: string,
     assertCandidateNotInOntologyHandoff(current);
     await assertCandidateHasNoAppliedHandoff(userId, current);
     // 字段齐全且编辑后的内容通过正式资产准入门槛，才允许迁到 pending_review。
-    const reviewReady = Boolean(resolvedValue) && hasReviewableCandidateEvidence({ origin: current.origin, sourceRefs, evidenceRefs })
+    const reviewReady = (Boolean(current.stockOrganizationProvenance) || Boolean(resolvedValue)) && hasReviewableCandidateEvidence({ origin: current.origin, stockOrganizationProvenance: current.stockOrganizationProvenance, sourceRefs, evidenceRefs })
       && Boolean(suggestedScope) && (!candidateActionNeedsTarget(suggestedAction) || Boolean(targetAssetId))
       && promotionEligible;
     const now = new Date().toISOString();
@@ -1750,6 +1992,7 @@ export async function recordRecallCandidateAutomaticHold(userId: string, expecte
  * outside locks; changed candidates or an already committed handoff cannot be rebased. */
 export async function replaceRecallCandidateOntologyFormation(
   userId: string, candidateId: string, plan: OntologyFormationPlan, expectedCandidate: RecallCandidateRecord,
+  options: { actor?: 'user' | 'system' } = {},
 ): Promise<RecallCandidateRecord> {
   return withRecallCandidatePromotionLock(userId, async () => asCandidate(await updateRecallJsonRecord(userId, 'candidates', candidateId, async raw => {
     if (!raw) throw recallCandidateError('recall_candidate_not_found', 'recall candidate not found');
@@ -1759,8 +2002,34 @@ export async function replaceRecallCandidateOntologyFormation(
     await assertCandidateHasNoAppliedHandoff(userId, current);
     if (!isDeepStrictEqual(current, expectedCandidate)) throw Object.assign(new Error('candidate changed while its ontology preview was being rechecked'), { code: 'ontology_recheck_candidate_changed' });
     const now = new Date().toISOString();
-    return { ...current, ontologyFormation: normalizeOntologyFormationPlan(userId, candidateId, bindOntologyFormationPlan(candidateId, plan)),
-      reviewDecisionId: undefined, userModifiedAt: current.userModifiedAt || now, updatedAt: now };
+    const { reviewDecisionId: _decision, ...reviewable } = current;
+    return { ...reviewable, ontologyFormation: normalizeOntologyFormationPlan(userId, candidateId, bindOntologyFormationPlan(candidateId, plan)),
+      ...(options.actor === 'system' ? {} : { userModifiedAt: current.userModifiedAt || now }), updatedAt: now };
+  })));
+}
+
+/** A prepared stock job is durable before the candidate points to it. The one
+ * candidate write switches its preview, sources and host proof together. An
+ * interrupted pre-publication job grants nothing and can be retried. */
+export async function replaceStockOntologyCandidate(userId: string, expected: RecallCandidateRecord,
+  prepared: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
+  if (expected.proposalTarget !== 'ontology' || prepared.proposalTarget !== 'ontology' || !prepared.ontologyFormation)
+    throw new Error('stock replacement requires an independent ontology proposal');
+  await verifyStockOrganizationCandidate(userId, prepared, { newWrite: true });
+  return withRecallCandidatePromotionLock(userId, async () => asCandidate(await updateRecallJsonRecord(userId, 'candidates', expected.id, async raw => {
+    if (!raw) throw new Error('recall candidate not found');
+    const current = asCandidate(raw);
+    if (isTerminalCandidate(current.status) || !isDeepStrictEqual(current, expected))
+      throw Object.assign(new Error('candidate changed during stock review'), { code: 'ontology_recheck_candidate_changed' });
+    assertCandidateNotInOntologyHandoff(current);
+    await assertCandidateHasNoAppliedHandoff(userId, current);
+    await verifyStockOrganizationCandidate(userId, prepared, { newWrite: true });
+    const { reviewDecisionId: _decision, ...reviewable } = current;
+    return { ...reviewable, captureKey: prepared.captureKey, judgment: prepared.judgment, summary: prepared.summary,
+      evidenceSummary: prepared.evidenceSummary, sourceRefs: prepared.sourceRefs, evidenceRefs: prepared.evidenceRefs,
+      stockOrganizationProvenance: prepared.stockOrganizationProvenance,
+      ontologyFormation: normalizeOntologyFormationPlan(userId, current.id, bindOntologyFormationPlan(current.id, prepared.ontologyFormation!)),
+      updatedAt: new Date().toISOString() };
   })));
 }
 
@@ -2341,6 +2610,21 @@ export async function promoteRecallCandidate(
   return promoteRecallCandidateWithGrant(userId, candidateId, options);
 }
 
+function assertPromotionContentWithinContract(candidate: RecallCandidateRecord): void {
+  if (!['create', 'update', 'limit_scope'].includes(candidate.suggestedAction || 'create')) return;
+  try {
+    assertContentWithinContract(candidate.judgment, 'statement');
+    if (typeof candidate.value === 'string') assertContentWithinContract(candidate.value, 'value', { allowEmpty: true });
+    if (typeof candidate.evidenceSummary === 'string') assertContentWithinContract(candidate.evidenceSummary, 'evidenceSummary', { allowEmpty: true });
+  } catch (error) {
+    if (!(error instanceof ContentContractError)) throw error;
+    throw recallCandidateError(
+      'recall_candidate_content_too_long',
+      `${error.field} is ${error.actual} characters; the storage limit is ${error.limit}. Shorten or split it before saving.`,
+    );
+  }
+}
+
 async function promoteRecallCandidateWithGrant(
   userId: string, candidateId: string, options: PromoteRecallCandidateOptions & AbilityAssetRelationContract,
 ): Promise<RecallCandidatePromotionResult> {
@@ -2364,14 +2648,20 @@ async function promoteRecallCandidateWithGrant(
     return recovered;
   }
   const preflight = await readRecallCandidate(userId, candidateId);
+  if (preflight.contentOrganization) throw new Error(t('cognition.organization.confirm_group'));
   if (preflight.humanInstructionProvenance && (options.actor !== 'user' || options.forceCreateSimilar || options.confirmBaselineVersion
     || options.decisionType || options.ontologyRefs || options.scopePolicy || options.causalRule || options.profileTarget
     || Object.keys(optionSemantics).length || Object.keys(relationContract).length))
     throw new Error('human creation confirmation cannot override its reviewed contract');
+  if (preflight.stockOrganizationProvenance && (options.actor !== 'user' || options.confirmBaselineVersion
+    || options.ontologyRefs || options.scopePolicy || options.causalRule || options.profileTarget
+    || Object.keys(optionSemantics).length || Object.keys(relationContract).length))
+    throw new Error('stock organization requires confirmation of its reviewed contract');
   if (preflight.proposalTarget === 'ontology') throw new Error('ontology-only proposal must be confirmed into ontology');
   if (isTerminalCandidate(preflight.status) && preflight.status !== 'confirmed') {
     throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'recall candidate is terminal', preflight.status);
   }
+  assertPromotionContentWithinContract(preflight);
   try {
     await verifyCandidateFormationForPromotion(userId, preflight);
   } catch (error) {
@@ -2478,14 +2768,14 @@ async function promoteRecallCandidateWithGrant(
   // 只预计算本次动作将实际走到的分支（create 或 update/limit_scope），另一
   // 分支的标题输入根本不存在，预跑只会白调一次模型。
   const plannedCreateStatement = (preflight.suggestedAction || 'create') === 'create'
-    ? preflight.judgment.slice(0, 4_000)
+    ? preflight.judgment
     : undefined;
   const plannedCreateTitle = plannedCreateStatement !== undefined
     ? await resolvePromotionAssetTitle(userId, {
       preferredTitle: preflight.summary || '',
       statement: plannedCreateStatement,
       type: preflight.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
+        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
     })
     : undefined;
   let plannedUpdate: { statement: string; title: string } | undefined;
@@ -2497,7 +2787,7 @@ async function promoteRecallCandidateWithGrant(
         preferredTitle: preflight.summary || '',
         statement: plannedUpdateStatement,
         type: preflight.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
+        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
       }),
     };
   }
@@ -2521,6 +2811,7 @@ async function promoteRecallCandidateWithGrant(
       // 正文都会改变冲突扫描的键）。扫不到（记录被删）时 updater 自会报
       // not found，这里退回 preflight 让闸门照常先跑。
       const scanBase = (await readRecallCandidate(userId, candidateId)) || preflight;
+      assertPromotionContentWithinContract(scanBase);
       {
         // 同一句话被分成两类，说明至少一边分错了。扫一遍候选池：只看同文本、
         // 未被否决的条目，收集它们的类型。
@@ -2561,6 +2852,7 @@ async function promoteRecallCandidateWithGrant(
     if (!current) throw new Error('recall candidate not found');
     const candidate = asCandidate(current);
     if (candidate.status === 'confirmed') throw new Error('confirmed candidate has no recoverable committed asset');
+    assertPromotionContentWithinContract(candidate);
     await verifyCandidateFormationForPromotion(userId, candidate);
     const automaticReview = options.actor === 'system' ? await requireNightlyAutomaticApproval(userId, candidate) : undefined;
     assertCandidateNotInOntologyHandoff(candidate);
@@ -2606,7 +2898,7 @@ async function promoteRecallCandidateWithGrant(
     );
     // 手动候选（「记一条」）没有对话证据：空 evidenceRefs 是它的常态而非
     // 失败——确认动作本身就是用户输入，无需来源可用性背书。
-    if ((unavailableSources.length || !candidate.evidenceRefs.length) && candidate.origin !== 'manual') {
+    if ((unavailableSources.length || (!candidate.evidenceRefs.length && !candidate.stockOrganizationProvenance)) && candidate.origin !== 'manual') {
       return {
         ...candidate,
         status: 'failed',
@@ -2685,9 +2977,9 @@ async function promoteRecallCandidateWithGrant(
       const sourceSessionIds = sourceSessionIdsFrom(candidate.sourceRefs);
       const assetId = createdAssetId(candidate.id, decision.decision_id);
       // 标题校验和生成均以将落盘的最终正文为准。
-      // 新建只用 judgment 作为正文；value 是候选评审辅助信息，不拼入新资产。
+      // judgment 保存为正文；value 作为独立的用途字段保存。
       // 更新/融合仍使用 value 参与 KStar admission 的基线核对。
-      const createStatement = candidate.judgment.slice(0, 4_000);
+      const createStatement = candidate.judgment;
       // 标题已在锁外按 preflight 正文预计算。正文没被并发改过（与
       // 预计算依据一致）就直接沿用；变了才退回锁内按原口径重算（罕见竞态）。
       const promotionTitle = plannedCreateTitle !== undefined && createStatement === plannedCreateStatement
@@ -2696,7 +2988,7 @@ async function promoteRecallCandidateWithGrant(
           preferredTitle: candidate.summary || '',
           statement: createStatement,
           type: candidate.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (candidate.origin === 'manual' || Boolean(candidate.userModifiedAt)),
+        reviewedTitle: options.actor !== 'system' && (candidate.origin === 'stock_organization' || candidate.origin === 'manual' || Boolean(candidate.userModifiedAt)),
         });
       stored = await createAbilityAsset(userId, {
         schemaVersion: 2,
@@ -2708,11 +3000,8 @@ async function promoteRecallCandidateWithGrant(
         type: candidate.suggestedType,
         ...(candidate.contentCategory !== undefined ? { contentCategory: requireContentCategory(candidate.contentCategory) } : {}),
         title: promotionTitle,
-        // Substantive statement: judgment (what to retain) + value (why it
-        // matters / future value) when present — the value clause is the
-        // reusable insight, and a bare conclusion sentence alone is too thin
-        // to stand as a method/template asset body.
         statement: createStatement,
+        ...(candidate.value !== undefined ? { value: candidate.value } : {}),
         evidenceRefs: candidate.evidenceRefs,
         // 手动候选（「记一条」）没有对话证据：资产侧空证据的合法性靠这个
         // origin 标记识别（asAsset 读回与展示徽章都用它）。
@@ -2775,17 +3064,19 @@ async function promoteRecallCandidateWithGrant(
             preferredTitle: candidate.summary || '',
             statement: updateStatement,
             type: candidate.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (candidate.origin === 'manual' || Boolean(candidate.userModifiedAt)),
+        reviewedTitle: options.actor !== 'system' && (candidate.origin === 'stock_organization' || candidate.origin === 'manual' || Boolean(candidate.userModifiedAt)),
           });
         try {
           const commitUpdate = () => updateAbilityAsset(userId, target.id, {
             ...(candidate.contentCategory !== undefined ? { contentCategory: requireContentCategory(candidate.contentCategory) } : {}),
             title: updateTitle,
             statement: updateStatement,
+            ...(candidate.value !== undefined ? { value: candidate.value } : {}),
             scope: candidate.suggestedScope,
             // An update adds evidence to the chain; it must not erase the
             // evidence already supporting the target asset.
-            evidenceRefs: mergeSourceRefs(target.evidenceRefs, candidate.evidenceRefs),
+            ...(!candidate.stockOrganizationProvenance || target.evidenceRefs.length || candidate.evidenceRefs.length
+              ? { evidenceRefs: mergeSourceRefs(target.evidenceRefs, candidate.evidenceRefs) } : {}),
             ...(ontologyRefs?.length ? { ontologyRefs } : {}),
             ...relationContract,
             ...semantics,
@@ -2793,7 +3084,9 @@ async function promoteRecallCandidateWithGrant(
             // 版本重检：要核的版本（候选原锚，或用户显式
             // 重锚后的当前在用版）交给资产服务，在它的锁内与当前在用版比对
             // ——不在本文件写第二处比对。
-            ...(versionPlan.expectedVersion ? { expectedVersion: versionPlan.expectedVersion } : {}),
+            ...(candidate.stockOrganizationProvenance ? { expectedVersion: candidate.stockOrganizationProvenance.headVersion,
+              expectedActiveVersion: candidate.stockOrganizationProvenance.activeVersion, expectedStatus: 'active' as const }
+              : versionPlan.expectedVersion ? { expectedVersion: versionPlan.expectedVersion } : {}),
             ...(handoffActor === 'system' ? { expectedActiveVersion: candidate.targetVersionUsed, expectedStatus: 'active' as const } : {}),
             actor: handoffActor,
             reason: handoffReason,

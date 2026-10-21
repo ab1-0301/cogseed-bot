@@ -100,3 +100,12 @@ describe('认知资产按页签加载', () => {
     expect(loaded.store.assetsError).toBe('');
   });
 });
+
+
+it('activity loads ontology names through the existing cached read without changing the library route', async () => {
+  const invoke = vi.fn(async (channel: string) => channel === 'cognition.ontology.snapshot' ? { ontology: { records: { synthetic: { name: '设备' } } } } : { ok: true });
+  const loaded = setup(invoke);
+  await loaded.ns.loadActivityOntology(); await loaded.ns.loadActivityOntology();
+  expect(loaded.store.ontologySnapshot.records.synthetic.name).toBe('设备');
+  expect(invoke).toHaveBeenCalledOnce();
+});

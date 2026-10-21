@@ -1,7 +1,7 @@
 /** 本体提交与读取复用认知主档、transition → document锁和坏档拒写。 */
 import { randomUUID } from 'node:crypto';
 import { withCognitionTransition } from '../../cognition_bridge';
-import { cognitionStorePath, applyCognitionDeltas, loadCognitionStoreSync, assertCognitionCommitActive } from '../../cognition_kernel/store';
+import { cognitionStorePath, applyCognitionDeltas, loadCognitionStoreSync, assertCognitionCommitActive, archiveCognitionOntologyHistory } from '../../cognition_kernel/store';
 import { corruptRecordFor } from '../../../util/corrupt-guard';
 import { notifyCognitionWrite } from '../../recall/store-events';
 import { applyOntologyCommand, validateOntologyCommand, type OntologyCommandOutcome, type OntologyCommandSourceOverride } from './commands';
@@ -75,6 +75,33 @@ export async function commitOntologyCommand(userId: string, input: unknown, sour
   }
   if (!result.duplicate) notifyCognitionWrite(userId, 'ontology', 'update');
   return { receipt: result.receipt, duplicate: result.duplicate };
+}
+
+/**
+ * Move old ontology history/receipts to a sideline file and trim the live
+ * document. The store writes and fsyncs the sideline before replacing the main
+ * file; this wrapper adds transition locking and the renderer refresh signal.
+ */
+export async function archiveOntologyHistory(userId: string, keepHistory: number, keepReceipts: number): Promise<{
+  archivedHistory: number; archivedReceipts: number; archivePath?: string;
+}> {
+  let outcome: Awaited<ReturnType<typeof archiveCognitionOntologyHistory>>;
+  try {
+    outcome = await withCognitionTransition(userId, () => archiveCognitionOntologyHistory(userId, { keepHistory, keepReceipts }));
+  } catch (error) {
+    assertCognitionCommitActive(userId);
+    if (error instanceof OntologyError) throw error;
+    if (corruptRecordFor(cognitionStorePath(userId))) throw new OntologyError('store_corrupt', 'cognition store corrupt; archive refused');
+    throw new OntologyError('commit_failed', 'ontology history archive failed');
+  }
+  if (!outcome.ok) {
+    if (/invalid archive bounds/.test(outcome.error || '')) throw new OntologyError('invalid_input', outcome.error!);
+    if (/corrupt/.test(outcome.error || '')) throw new OntologyError('store_corrupt', outcome.error!);
+    throw new OntologyError('commit_failed', outcome.error || 'ontology history archive failed');
+  }
+  if (outcome.archivedHistory || outcome.archivedReceipts) notifyCognitionWrite(userId, 'ontology', 'update');
+  return { archivedHistory: outcome.archivedHistory, archivedReceipts: outcome.archivedReceipts,
+    ...(outcome.archivePath ? { archivePath: outcome.archivePath } : {}) };
 }
 
 /**

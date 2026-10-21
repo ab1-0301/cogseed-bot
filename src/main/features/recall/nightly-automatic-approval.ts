@@ -28,7 +28,7 @@ export async function evaluateNightlyAutomaticApproval(userId: string, candidate
   if (candidate.risk !== 'low') reasons.push('risk_requires_individual_review');
   if (candidate.uncertainty?.trim()) reasons.push('candidate_has_uncertainty');
   if (Date.parse(candidate.expiresAt) <= Date.now()) reasons.push('candidate_expired');
-  if (!candidate.judgment.trim() || !candidate.value.trim() || !candidate.suggestedScope.trim()
+  if (!candidate.judgment.trim() || !candidate.value?.trim() || !candidate.suggestedScope.trim()
     || candidate.statementIssues?.length || candidate.evidenceRefs.some(ref => ref.degraded)) reasons.push('candidate_incomplete');
   if (!['cognition', 'personal', 'rule', 'fact'].includes(candidate.suggestedType)) reasons.push('structure_requires_individual_review');
   if (!['create', 'update'].includes(candidate.suggestedAction)) reasons.push('action_requires_individual_review');

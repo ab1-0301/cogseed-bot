@@ -93,6 +93,14 @@ const MAIN_DEAD_KEYS = [
     'cognition.inbox_asset_change_pending_hint', 'p3394.wake.pending_short',
     'recall.asset_approval.version_conflict',
     'recall.asset_approval.field_sensitivity',
+    // 审批卡片迁入渲染层后遗留在 main 的重复文案与已下线采用提示。
+    'recall.asset_approval.asset_label', 'recall.asset_approval.diff_label',
+    'recall.asset_approval.reason_label', 'recall.asset_approval.edit_hint',
+    'recall.asset_approval.confirm', 'recall.asset_approval.defer',
+    'recall.asset_approval.reject', 'recall.asset_approval.state_confirmed',
+    'recall.asset_approval.state_deferred', 'recall.asset_approval.state_rejected',
+    'recall.asset_approval.pending_note', 'recall.asset_approval.applied_version',
+    'recall.asset_approval.decide_failed', 'recall.usage_claim_output_missing_notice',
 ];
 
 /** main→renderer 迁移键：审批审计标签由 renderer 持有。 */

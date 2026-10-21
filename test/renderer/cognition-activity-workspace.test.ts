@@ -4,16 +4,21 @@ import { loadCognitionAssets } from './helpers/cognition-renderer';
 const candidate = (id: string, extra = {}) => ({ ...nightlyFormation(), id, summary: `建议 ${id}`, judgment: `长期内容 ${id}`, suggestedType: 'template', suggestedScope: 'general', status: 'pending_review', createdAt: `2026-10-11T0${id === 'a' ? 2 : 1}:00:00Z`, capabilities: { countsAsPending: true, canEdit: true, canPromote: true, canReject: true }, ...extra });
 const button = (act: string, id = '', card: any = null) => ({ dataset: { act, id }, disabled: false, getAttribute: () => null, setAttribute: vi.fn(), removeAttribute: vi.fn(), closest: () => card });
 describe('系统活动列表与逐项审核', () => {
-  it('默认打开首条、保留 50 条分页，详情使用紧凑编辑字段和固定操作栏', () => {
+  it('默认阅读首条、保留 50 条分页，修改入口与确认操作在固定底栏', async () => {
     const loaded = loadCognitionAssets({ candidates: Array.from({ length: 55 }, (_, i) => candidate(String(i))) }, { name: 'activity' });
     const html = loaded.render();
     expect(loaded.store.activityRows).toHaveLength(50);
     expect(html).toContain('每页 50 条');
-    expect(html).toContain('data-f="summary"');
+    expect(html).not.toContain('data-f="summary"');
     expect(html).not.toContain('data-f="type"');
-    const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer">'));
+    const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer ca-detail-footer">'));
     expect(footer).toContain('data-act="cand-adopt-with-form"');
-    expect(footer).toContain('data-act="activity-save-draft"');
+    expect(footer).toContain('data-act="activity-edit"');
+    await loaded.ns.activityController.handleClick(button('activity-edit', '0'));
+    const editing = loaded.render();
+    expect(editing).toContain('data-f="summary"');
+    expect(editing).toContain('data-act="activity-save-draft"');
+    expect(editing).not.toContain('data-act="cand-adopt-with-form"');
   });
   it('终态即使携带陈旧可编辑能力也只读，并展示真实处理者与依据', () => {
     const loaded = loadCognitionAssets({ candidates: [candidate('a', { status: 'confirmed', processingActor: '系统自动批准', processingReason: '证据完整、低风险', promotedAssetId: 'asset-a' })] }, { name: 'activity', activityView: 'done' });
@@ -227,6 +232,36 @@ describe('系统活动列表与逐项审核', () => {
 });
 
 describe('活动详情的真实处理记录', () => {
+  it.each([true, false])('阅读位置恢复不覆盖历史加载器的展开状态：%s', open => {
+    const loaded = loadCognitionAssets({ candidates: [candidate('a')] }, { name: 'activity' });
+    const ordinary = { open: false };
+    const history = { open, querySelector: (selector: string) => selector === ':scope > summary[data-act="activity-history"]' ? {} : null };
+    const body = { dataset: { activityKey: 'candidate:a' }, scrollTop: 0,
+      querySelectorAll: (selector: string) => selector === 'details' ? [ordinary, history] : [] };
+    loaded.ns.activityController.restoreRenderState({ querySelector: (selector: string) => selector === '.ca-activity-detail-body' ? body : null },
+      { key: 'candidate:a', bodyTop: 100, disclosures: [true, !open], fields: [] });
+    expect(ordinary.open).toBe(true);
+    expect(history.open).toBe(open);
+    expect(body.scrollTop).toBe(100);
+  });
+  it('展开期间复用正在读取的历史，收起再展开不重复请求', async () => {
+    let finish!: (value: unknown) => void;
+    const invoke = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    const loaded = loadCognitionAssets({ candidates: [candidate('a')] }, { name: 'activity' }, { cogseed: { invoke } });
+    loaded.render();
+    expect(invoke).not.toHaveBeenCalled();
+    const opening = loaded.ns.activityController.handleClick(button('activity-history', 'a'));
+    expect(loaded.render()).toContain('加载中…');
+    await loaded.ns.activityController.handleClick(button('activity-history', 'a'));
+    await loaded.ns.activityController.handleClick(button('activity-history', 'a'));
+    expect(invoke).toHaveBeenCalledOnce();
+    finish({ ok: true, items: [] });
+    await opening;
+    await loaded.ns.activityController.handleClick(button('activity-history', 'a'));
+    await loaded.ns.activityController.handleClick(button('activity-history', 'a'));
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(loaded.store.activityHistory.a.open).toBe(true);
+  });
   it('仅按候选 ID 读取处理记录，不依赖示例历史，并在失败后允许重试', async () => {
     const original = candidate('a');
     let fail = true;

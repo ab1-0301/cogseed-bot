@@ -9,6 +9,7 @@ import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import { recallJsonRecordPath } from './paths';
 import { readRecallJsonRecord, updateRecallJsonRecord, writeRecallJsonRecord } from './store';
+import { clearedReportRow, reportRowAssetIds, type ReportContentOwnership } from './report-content-lifecycle';
 import type { RecallJsonRecord } from './types';
 import { listAbilityAssets } from './asset-service';
 import type { RecallAbilityAssetRecord } from './candidate-service';
@@ -18,7 +19,7 @@ const log = createLogger('recall.asset-cleanup');
 export type CleanupItemKind = 'title_normalized' | 'merged_duplicate' | 'tag_added' | 'title_regen' | 'statement_regen' | 'candidate_statement_regen';
 export type CleanupItemStatus = 'applied' | 'skipped' | 'uncertain' | 'failed';
 
-export interface CleanupReportItem {
+export interface CleanupReportItem extends ReportContentOwnership {
   assetId: string;
   kind: CleanupItemKind;
   status: CleanupItemStatus;
@@ -35,7 +36,7 @@ export interface CleanupReportItem {
   note?: string;
 }
 
-export interface CleanupUncertainItem {
+export interface CleanupUncertainItem extends ReportContentOwnership {
   assetId: string;
   title?: string;
   /** 拿不准的是什么（用户据此决定要不要管）。 */
@@ -51,10 +52,9 @@ export interface CleanupReport extends RecallJsonRecord {
   id: string;
   trigger: 'user' | 'inspection';
   scope: { spaceId?: string; assetType?: string };
-  /** 轮次（四病整改 3.3）：'rules'＝既有规则轮（含义不变的机械整理）；
+  /** 整理类型：'rules'＝规则整理（含义不变）；
    *  'title_regen'＝标题重起轮（LLM 含义生成）。旧报告无此字段＝规则轮。
-   *  'full'＝三轮合一的完整整理（2026-09-29 拍板：日常整理/重新起标题/
-   *  改写正文合并为一个「整理」，见 runAssetFullCleanup）。 */
+   *  'full'＝规则、标题和正文的完整整理，见 runAssetFullCleanup。 */
   round?: 'rules' | 'title_regen' | 'statement_regen' | 'candidate_statement_regen' | 'full';
   /** 完整整理轮：被合并汇总的各分轮报告 id。分轮报告仍在盘上（回滚凭据、
    *  台账与版本锚点逐轮独立），列表按 supersededBy 隐藏分轮、只露合并报告。 */
@@ -71,7 +71,7 @@ export interface CleanupReport extends RecallJsonRecord {
   backupDir?: string;
   items: CleanupReportItem[];
   uncertain: CleanupUncertainItem[];
-  /** 本轮明确跳过的步骤。补标签已接线（specs/012 T025），不再因"字段未落地"跳过。 */
+  /** 本轮跳过的步骤。 */
   skippedSteps: string[];
   createdAt: string;
   finishedAt?: string;
@@ -200,9 +200,7 @@ export async function runAssetCleanup(userId: string, options: RunCleanupOptions
   if (scope.spaceId) pool = pool.filter((asset) => asset.spaceId === scope.spaceId);
   if (scope.assetType) pool = pool.filter((asset) => asset.type === scope.assetType);
 
-  // 补标签已接线（specs/012 T025，见下方步骤 ④）：不再有"待 Epic 2 / 012"的
-  // 跳过标注——机械可判定的直接写入，含义判断进 uncertain[]。字段保留给将来
-  // 真正需要"本轮明确跳过"的步骤。
+  // 标签可按规则判定时写入，需要含义判断时进入 uncertain[]。
   const skippedSteps: string[] = [];
 
   await writeRecallJsonRecord(userId, 'cleanup-reports', reportId, {
@@ -224,14 +222,15 @@ export async function runAssetCleanup(userId: string, options: RunCleanupOptions
   const uncertain: CleanupUncertainItem[] = [];
 
   try {
-    // ① 命名规范化建议：原始标题和正文保持原样。
+    // ① 命名规范化建议：原始标题和正文保持原样。报告条目保存
+    // 字段名与字数（标题全文不进报告——它是持久台账，不是内容副本）。
     for (const asset of pool) {
       const normalized = normalizeAssetTitle(asset.title);
       if (!normalized || normalized === asset.title) continue;
       const item: CleanupReportItem = { assetId: asset.id, kind: 'title_normalized', status: 'uncertain',
-        before: asset.title, after: normalized, reason: '自动检查只提出标题规范化建议，等待逐条确认' };
+        before: `标题 ${asset.title.length} 字`, after: `标题 ${normalized.length} 字`, reason: '自动检查只提出标题规范化建议，等待逐条确认' };
       items.push(item);
-      uncertain.push({ assetId: asset.id, title: asset.title, question: `是否将标题改为「${normalized}」？`, reason: item.reason });
+      uncertain.push({ assetId: asset.id, question: `标题有可规范化的空白或结尾标点（${asset.title.length} 字 → ${normalized.length} 字），是否到详情页处理？`, reason: item.reason });
       await patchReport(userId, reportId, () => ({ items: [...items], uncertain: [...uncertain] }));
       continue;
     }
@@ -255,7 +254,8 @@ export async function runAssetCleanup(userId: string, options: RunCleanupOptions
           before: '独立条目', after: `建议并入 ${target.id}`, mergedIntoAssetId: target.id,
           reason: '同正文不构成合并授权；自动检查只报告，保留双方身份与内容' };
         items.push(item);
-        uncertain.push({ assetId: source.id, title: source.title, question: `与「${target.title}」正文相同，是否需要人工核对身份与归并影响？`, reason: item.reason });
+        // 引用对端用 id，不落标题全文。
+        uncertain.push({ assetId: source.id, question: `与资产 ${target.id} 正文相同，是否需要人工核对身份与归并影响？`, reason: item.reason });
         await patchReport(userId, reportId, () => ({ items: [...items], uncertain: [...uncertain] }));
         continue;
       }
@@ -307,9 +307,10 @@ export async function runAssetCleanup(userId: string, options: RunCleanupOptions
       if (consensus.length) {
         const names = consensus.map((entry) => entry.name);
         const item: CleanupReportItem = { assetId: asset.id, kind: 'tag_added', status: 'uncertain',
-          before: '（未分类）', after: names.join('、'), reason: '自动检查只建议同源标签，等待逐条确认' };
+          // 标签名是用户手写内容（purge 墓碑同口径清理面），只落条数。
+          before: '（未分类）', after: `标签 ${names.length} 条`, reason: '自动检查只建议同源标签，等待逐条确认' };
         items.push(item);
-        uncertain.push({ assetId: asset.id, title: asset.title, question: `是否补充标签「${names.join('、')}」？`, reason: item.reason });
+        uncertain.push({ assetId: asset.id, question: `同源多数标签建议补充 ${names.length} 条，是否到详情页查看？`, reason: item.reason });
         await patchReport(userId, reportId, () => ({ items: [...items], uncertain: [...uncertain] }));
         continue;
       }
@@ -341,8 +342,8 @@ function compareAndMaybeUncertain(
   const newer = older.id === left.id ? right : left;
   uncertain.push({
     assetId: older.id,
-    ...(older.title ? { title: older.title } : {}),
-    question: `这条和「${String(newer.title || newer.id).slice(0, 40)}」看字面很像（${Math.round(score * 100)}%），要不要合并？`,
+    // 对端引用用 id，不落标题全文。
+    question: `这条和资产 ${newer.id} 看字面很像（${Math.round(score * 100)}%），要不要合并？`,
     reason: '正文不同但高度重叠：是不是同一个意思需要人来判，系统不擅自合并。',
   });
   return true;
@@ -382,6 +383,53 @@ export function pendingCleanupUncertainItems(
       ...(entry.title ? { title: entry.title } : {}),
       question: entry.question,
     })));
+}
+
+/** Persist text-derived ownership before the asset loses its title/body. The
+ * caller holds the cognition transition lock through this pass and tombstoning. */
+export async function linkCleanupReportsToAsset(userId: string, assetId: string, markers: readonly string[]): Promise<void> {
+  await sweepCleanupReportRows(userId, report => {
+    const link = (row: CleanupReportItem | CleanupUncertainItem) => {
+      const values = row as unknown as Record<string, unknown>;
+      const matches = reportRowAssetIds(row).includes(assetId) || ['before', 'after', 'note', 'reason', 'title', 'question']
+        .some(key => typeof values[key] === 'string' && markers.some(marker => marker && (values[key] as string).includes(marker)));
+      return matches ? { ...row, contentAssetIds: [...new Set([...reportRowAssetIds(row), assetId])].sort() } : row;
+    };
+    return { ...report, items: report.items.map(link), uncertain: report.uncertain.map(link) } as CleanupReport;
+  });
+}
+
+/** Failed reads or writes propagate so purge cannot report completion while a
+ * retained copy survives. Ownership makes retry independent of erased text. */
+export async function sweepPurgedAssetFromCleanupReports(userId: string, assetId: string, markers: readonly string[] = []): Promise<number> {
+  return sweepCleanupReportRows(userId, report => {
+    const clear = (group: string, row: CleanupReportItem | CleanupUncertainItem) => {
+      const values = row as unknown as Record<string, unknown>;
+      const matches = reportRowAssetIds(row).includes(assetId) || ['before', 'after', 'note', 'reason', 'title', 'question']
+        .some(key => typeof values[key] === 'string' && markers.some(marker => marker && (values[key] as string).includes(marker)));
+      return matches ? clearedReportRow(group, { ...row, contentAssetIds: [...new Set([...reportRowAssetIds(row), assetId])].sort() },
+        row.contentPurgedAt || new Date().toISOString()) : row;
+    };
+    return { ...report, items: report.items.map(row => clear('items', row)), uncertain: report.uncertain.map(row => clear('uncertain', row)) } as CleanupReport;
+  });
+}
+
+async function sweepCleanupReportRows(userId: string, transform: (report: CleanupReport) => CleanupReport): Promise<number> {
+  let names: string[];
+  try { names = await fs.readdir(reportsDirectory(userId)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error; }
+  let swept = 0;
+  for (const name of names) {
+    if (!name.endsWith('.json') || !safeId(name.slice(0, -5))) continue;
+    const id = name.slice(0, -5), raw = await readRecallJsonRecord(userId, 'cleanup-reports', id);
+    if (!raw || JSON.stringify(transform(asReport(raw))) === JSON.stringify(asReport(raw))) continue;
+    await updateRecallJsonRecord(userId, 'cleanup-reports', id, locked => {
+      if (!locked) throw new Error('cleanup report not found');
+      return transform(asReport(locked));
+    });
+    swept++;
+  }
+  return swept;
 }
 
 /** 旧专项入口继续可调用，但不再执行模型批量改写。返回明确的只检查报告。 */

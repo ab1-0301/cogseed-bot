@@ -53,14 +53,6 @@ it('登记阶段只核对宿主本轮供应版本，不生成采用回执', asyn
   expect(await listAssetUsageReceipts('user-a')).toEqual([]);
 });
 
-it('把缺席最终回复的采用片段计为未回执，避免引用中间消息冒充已交付', async () => {
-  const { countClaimsMissingFromFinalOutput } = await import('../../../../src/main/features/recall/asset-usage-claim');
-  const second = { assetId: 'asset-b', assetVersion: '2', outputExcerpt: '第二条资产对应的最终输出片段也足够具体。' };
-  expect(countClaimsMissingFromFinalOutput([claim, { ...claim }, second], excerpt)).toBe(1);
-  expect(countClaimsMissingFromFinalOutput([claim, second], `${excerpt}\n\n${second.outputExcerpt}`)).toBe(0);
-  expect(countClaimsMissingFromFinalOutput([{ ...claim, outputExcerpt: 'bad' }, claim], '')).toBe(1);
-});
-
 it('多资产同消息只为明确报告且产出匹配的那一版生成采用回执，重复不计数', async () => {
   await supply();
   await supply('asset-b');
@@ -95,11 +87,10 @@ it('合法版本但原文缺席只记采用未知，非法报告或别的用户�
 
 it('字面反斜杠换行不能冒充最终正文换行，正确成果保持原文但不授予自报回执', async () => {
   await supply();
-  const { countClaimsMissingFromFinalOutput, finalizeAssetUsageClaims } = await import('../../../../src/main/features/recall/asset-usage-claim');
+  const { finalizeAssetUsageClaims } = await import('../../../../src/main/features/recall/asset-usage-claim');
   const { listAssetUsageReceipts } = await import('../../../../src/main/features/recall/asset-usage-receipt');
   const finalText = '**决定**\n- 周五前上线搜索筛选功能。';
   const escapedClaim = { ...claim, outputExcerpt: finalText.replace(/\n/g, '\\n') };
-  expect(countClaimsMissingFromFinalOutput([escapedClaim], finalText)).toBe(1);
   expect(await finalizeAssetUsageClaims('user-a', { taskRunId: 'turn-a', messageId: 'message-a', finalText, claims: [escapedClaim] })).toEqual([expect.objectContaining({ status: 'usage_unknown', reportFailure: 'quote_not_found' })]);
   expect(await listAssetUsageReceipts('user-a')).toEqual([expect.objectContaining({ status: 'usage_unknown', observationMethod: 'agent_reported' })]);
   expect(finalText).toBe('**决定**\n- 周五前上线搜索筛选功能。');

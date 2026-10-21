@@ -421,7 +421,7 @@ function createReadAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool {
 
       if (input.contentCursor !== undefined) {
         if (input.chunk !== undefined) return { content: t('cognition.read.invalid_cursor'), isError: true };
-        const fields = ['id', 'title', 'statement', 'type', 'contentCategory', 'status', 'maturity', 'lifecycleStatus', 'scope', 'scopePolicy',
+        const fields = ['id', 'title', 'statement', 'value', 'type', 'contentCategory', 'status', 'maturity', 'lifecycleStatus', 'scope', 'scopePolicy',
           'version', 'activeVersion', 'applicableWhen', 'forbiddenWhen', 'sensitivity', 'tags', 'familyName', 'targetAgents', 'evidenceRefs', 'ontologyRefs', 'relations', 'derivedFrom', 'createdAt', 'updatedAt'];
         const contract = { mode: management ? 'manage' : 'task', asset: Object.fromEntries(fields.filter(key => Object.hasOwn(asset, key)).map(key => [key, (asset as unknown as Record<string, unknown>)[key]])),
           expectedVersion: asset.version, expectedActiveVersion: abilityAssetActiveVersion(asset), useBoundary: t('cognition.read.use_boundary') };
@@ -458,6 +458,7 @@ function createReadAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool {
           ...(management ? [`管理读取不代表任务采用；关联本体=${JSON.stringify(asset.ontologyRefs || [])}`] : []),
           // 条件行不能靠"过滤空串"来拼：正文与下一批提示之间那个空行是**故意**的，
           // 一起滤掉会让提示黏在正文末尾，模型分不清哪句是内容、哪句是工具话。
+          ...(asset.value ? [`${t('cognition.edit.value')}: ${asset.value}`] : []),
           ...(applies ? [`适用于: ${applies}`] : []),
           ...(forbids ? [`禁用: ${forbids}`] : []),
           `正文（第 ${chunk + 1}/${totalChunks} 批，共 ${statement.length} 字）:`,
@@ -809,7 +810,7 @@ const FAILURE_CATEGORY_LABELS: Record<AbilityAssetFailureCategory, string> = {
  *    - `tags`：打什么标签是含义判断，"这条该归哪类"必须由
  *      用户确认；用户明确指令则直接执行。
  *  命名/标题不在此列。 */
-export const SUBSTANTIAL_FIELDS = ['statement', 'scope', 'applicableWhen', 'forbiddenWhen', 'tags'] as const;
+export const SUBSTANTIAL_FIELDS = ['statement', 'value', 'scope', 'applicableWhen', 'forbiddenWhen', 'tags'] as const;
 
 function writeReceipt(action: string, asset: RecallAbilityAssetRecord, extra: string[] = []): string {
   return [
@@ -956,7 +957,7 @@ const EDIT_FIELD_ALIASES: Record<string, string> = { body: 'statement' };
 /** 编辑允许的字段名（含别名）。**认不出的键要显式拒绝**——静默丢弃会让回执说
  *  "已改动"而实际一字未动（比报错更糟）。`tags`/`category` 均支持：category 不落字段，收编为一条标签并入 tags。 */
 const EDIT_ACCEPTED_FIELDS = new Set([
-  'title', 'statement', 'body', 'scope', 'applicableWhen', 'forbiddenWhen', 'scopePolicy', 'tags', 'category',
+  'title', 'statement', 'value', 'body', 'scope', 'applicableWhen', 'forbiddenWhen', 'scopePolicy', 'tags', 'category',
 ]);
 
 function requireReason(value: unknown): string | { error: string } {
@@ -1011,6 +1012,7 @@ function createEditAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool {
           properties: {
             title: { type: 'string', description: '标题（命名规范化）：非空；含汉字时 ≤16 个字，其他语言 ≤60 字符；不要整句照抄正文或截断成标题，可以保留相同的项目名、人名和术语；不以标点结尾。不合规会被拒绝。' },
             statement: { type: 'string', description: '正文（上限 4000 字）。' },
+            value: { type: 'string', description: '用途：帮助完成什么任务、判断或行动（上限 4000 字；空串清除；不改变使用权限）。' },
             scope: { type: 'string', description: '适用范围。' },
             applicableWhen: { type: 'array', items: { type: 'string' }, description: '适用场景（整体替换；传空数组=清空）。' },
             forbiddenWhen: { type: 'array', items: { type: 'string' }, description: '禁用场景（整体替换；传空数组=清空）。' },
@@ -1060,7 +1062,7 @@ function createEditAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool {
             `未能改动：[asset:${assetId}]`,
             `拦截规则：不认识的字段名：${unknownFields.join(' / ')}`,
             '归因：schema（入参或记录形状不合法）',
-            '可用的字段：title / statement（别名 body）/ scope / applicableWhen / forbiddenWhen / tags / category / scopePolicy。',
+            '可用的字段：title / statement（别名 body）/ value / scope / applicableWhen / forbiddenWhen / tags / category / scopePolicy。',
             '注意：fields 要传**对象**（不要传 JSON 字符串），例如 {"statement":"新正文"}。',
           ].join('\n'),
           isError: true,
@@ -1137,6 +1139,9 @@ function createEditAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool {
         asset = await readAbilityAsset(userId, assetId);
       } catch {
         return { content: `[asset:${assetId}] 这条资产不存在，或不属于当前用户。`, isError: true };
+      }
+      if (fields.value !== undefined && (typeof fields.value !== 'string' || fields.value.length > 4000)) {
+        return { content: '用途必须是 4000 字以内的文本；没有提交或修改。', isError: true };
       }
       // The legacy proposal/metadata branches share the same live source
       // boundary as direct editing. No restricted beforeValues reach a card.
@@ -1226,6 +1231,7 @@ function createEditAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool {
         expectedActiveVersion: abilityAssetActiveVersion(asset),
         ...(typeof fields.title === 'string' ? { title: fields.title } : {}),
         ...(typeof fields.statement === 'string' ? { statement: fields.statement } : {}),
+        ...(typeof fields.value === 'string' ? { value: fields.value } : {}),
         ...(typeof fields.scope === 'string' ? { scope: fields.scope } : {}),
         ...(Array.isArray(fields.applicableWhen) ? { applicableWhen: fields.applicableWhen.map(String) } : {}),
         ...(Array.isArray(fields.forbiddenWhen) ? { forbiddenWhen: fields.forbiddenWhen.map(String) } : {}),

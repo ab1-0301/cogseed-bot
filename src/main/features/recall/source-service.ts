@@ -1,4 +1,5 @@
 import { safeId } from '../../storage';
+import { cognitionMessageSourceId } from './source-identity';
 
 export const COGNITION_SOURCE_TYPES = [
   'conversation',
@@ -39,6 +40,15 @@ export const LEGACY_COGNITION_SOURCE_KINDS = [
 
 export type LegacyCognitionSourceKind = typeof LEGACY_COGNITION_SOURCE_KINDS[number];
 
+/** Owned message / attachment coordinates. Offsets refer to the versioned UTF-8
+ * text decoded as a JS string, not to a model-generated quotation. */
+export interface CognitionSourceLocator {
+  conversationId: string;
+  messageId: string;
+  attachmentName?: string;
+  range?: { start: number; end: number };
+}
+
 export interface CognitionSourceRef {
   /** New writers use v2 discriminants. Explicit legacy inputs remain legacy so
    * existing consumers can complete their own migration without losing stable
@@ -54,6 +64,7 @@ export interface CognitionSourceRef {
   excerpt?: string;
   degraded?: boolean;
   reason?: string;
+  locator?: CognitionSourceLocator;
 }
 
 export interface CognitionSourceInput {
@@ -68,6 +79,20 @@ export interface CognitionSourceInput {
   excerpt?: string;
   degraded?: boolean;
   reason?: string;
+  locator?: CognitionSourceLocator;
+}
+
+export function normalizeSourceLocator(value: unknown): CognitionSourceLocator | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const row = value as CognitionSourceLocator;
+  if (!safeId(row.conversationId) || !safeId(row.messageId)) return undefined;
+  if (row.attachmentName !== undefined && (typeof row.attachmentName !== 'string'
+    || !row.attachmentName.trim() || /[\\/\0]/.test(row.attachmentName) || ['.', '..'].includes(row.attachmentName))) return undefined;
+  if (row.range !== undefined && (!row.range || !Number.isSafeInteger(row.range.start)
+    || !Number.isSafeInteger(row.range.end) || row.range.start < 0 || row.range.end <= row.range.start)) return undefined;
+  return { conversationId: row.conversationId, messageId: row.messageId,
+    ...(row.attachmentName ? { attachmentName: row.attachmentName } : {}),
+    ...(row.range ? { range: { start: row.range.start, end: row.range.end } } : {}) };
 }
 
 const SOURCE_TYPES = new Set<string>(COGNITION_SOURCE_TYPES);
@@ -119,14 +144,14 @@ function isSourceScope(value: unknown): value is CognitionSourceScope {
   return typeof value === 'string' && SOURCE_SCOPES.has(value);
 }
 
-export function redactSourceExcerpt(value: unknown): string | undefined {
-  const compacted = compactText(value, MAX_EXCERPT_LENGTH * 3);
+export function redactSourceExcerpt(value: unknown, maxLength = MAX_EXCERPT_LENGTH): string | undefined {
+  const compacted = compactText(value, maxLength * 3);
   if (!compacted) return undefined;
   const redacted = compacted
     .replace(SECRET_VALUE_RE, '$1[REDACTED]')
     .replace(SENSITIVE_KEY_VALUE_RE, '$1[REDACTED]')
     .replace(JSON_SECRET_VALUE_RE, '$1[REDACTED]');
-  return compactText(redacted, MAX_EXCERPT_LENGTH);
+  return compactText(redacted, maxLength);
 }
 
 function parseStringRef(value: string): CognitionSourceInput | undefined {
@@ -182,6 +207,13 @@ export function cognitionSourceRefKey(ref: Pick<CognitionSourceRef, 'kind' | 'id
   return `${ref.kind}:${ref.id}`;
 }
 
+/** Removing an owning session/message also invalidates its located evidence. */
+export function cognitionSourceDependsOn(ref: CognitionSourceRef, source: Pick<CognitionSourceRef, 'kind' | 'id'>): boolean {
+  return (ref.kind === source.kind && ref.id === source.id)
+    || (source.kind === 'conversation' && !!ref.locator && (source.id === ref.locator.conversationId
+      || source.id === cognitionMessageSourceId(ref.locator.conversationId, ref.locator.messageId)));
+}
+
 export function normalizeCognitionSourceRef(input: unknown): CognitionSourceRef | undefined {
   const source = typeof input === 'string'
     ? parseStringRef(input)
@@ -197,10 +229,15 @@ export function normalizeCognitionSourceRef(input: unknown): CognitionSourceRef 
 
   const canonical = canonicalizeSource(source as CognitionSourceInput);
   if (!canonical) return undefined;
+  const locator = normalizeSourceLocator(source.locator);
+  if (source.locator !== undefined && (!locator
+    || (locator.attachmentName ? canonical.kind !== 'artifact_file' || canonical.subtype !== 'artifact'
+      : canonical.kind !== 'conversation' || canonical.subtype !== 'message'))) return undefined;
   const title = compactText(source.title, MAX_TITLE_LENGTH);
   const excerpt = redactSourceExcerpt(source.excerpt);
   const reason = compactText(canonical.reason || source.reason, MAX_TITLE_LENGTH);
   const sourceVersion = compactText(source.sourceVersion, 80);
+  if (locator?.range && !sourceVersion) return undefined;
   const authorizationRef = typeof source.authorizationRef === 'string' && safeId(source.authorizationRef)
     ? source.authorizationRef
     : undefined;
@@ -216,6 +253,7 @@ export function normalizeCognitionSourceRef(input: unknown): CognitionSourceRef 
     ...(excerpt ? { excerpt } : {}),
     ...(canonical.degraded === true || source.degraded === true ? { degraded: true } : {}),
     ...(reason ? { reason } : {}),
+    ...(locator ? { locator } : {}),
   };
 }
 
@@ -226,7 +264,19 @@ export function normalizeCognitionSourceRefs(inputs: unknown[]): CognitionSource
     const ref = normalizeCognitionSourceRef(input);
     if (!ref) continue;
     const key = cognitionSourceRefKey(ref);
-    if (seen.has(key)) continue;
+    if (seen.has(key)) {
+      const existing = out.find(row => cognitionSourceRefKey(row) === key)!;
+      const left = existing.locator, right = ref.locator;
+      if (left?.range && right?.range && existing.sourceVersion === ref.sourceVersion
+        && left.conversationId === right.conversationId && left.messageId === right.messageId
+        && left.attachmentName === right.attachmentName) {
+        existing.locator = { ...left, range: {
+          start: Math.min(left.range.start, right.range.start),
+          end: Math.max(left.range.end, right.range.end),
+        } };
+      }
+      continue;
+    }
     seen.add(key);
     out.push(ref);
   }

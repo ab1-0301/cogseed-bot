@@ -9,6 +9,7 @@ import { resolveExecutionEvidenceRefs } from './evidence-resolution';
 import { resolveScopeForAsset } from './scope-policy';
 import type { RecallAbilityAssetRecord, RecallCandidateRecord } from './candidate-service';
 import { verifyHumanInstructionCandidate } from '../cognition/human-instruction-provenance';
+import { normalizeStatementText } from './content-contract';
 
 /** Final creation boundary: actor metadata never substitutes for the persisted
  * nightly candidate and the confirmation journal for its current content.
@@ -56,7 +57,7 @@ export async function verifyNightlyAssetCreation(userId: string, asset: RecallAb
     asset_initial_state: asset.status === 'active' && asset.lifecycleStatus === (actor === 'system' ? 'automatically_extracted_unverified' : 'user_confirmed_unverified'),
     asset_type: asset.type === candidate.suggestedType,
     asset_content_category: asset.contentCategory === candidate.contentCategory,
-    asset_statement: asset.statement === candidate.judgment.slice(0, 4_000),
+    asset_statement: asset.statement === normalizeStatementText(candidate.judgment),
     asset_scope: asset.scope === resolveScopeForAsset(candidate.suggestedScope),
     asset_evidence: isDeepStrictEqual(asset.evidenceRefs, expectedEvidence),
     asset_candidate_chain: isDeepStrictEqual(asset.sourceCandidateIds, [candidate.id]),

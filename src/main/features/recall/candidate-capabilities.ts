@@ -22,6 +22,7 @@ import { hasReviewableCandidateEvidence } from './candidate-evidence';
 
 /** 用户可见的产品态。后端枚举不直接进 UI。 */
 export type RecallCandidateDisplayState =
+  | 'content_purged'
   | 'needs_review'
   | 'weak_evidence'
   | 'deferred'
@@ -49,6 +50,7 @@ export type RecallCandidateEligibility = 'eligible' | 'soft_warning' | 'ineligib
 
 /** disabledReason / 批量拦截原因的稳定码。UI 负责翻译，不得直接展示。 */
 export type RecallCandidateBlockedReason =
+  | 'candidate_content_purged'
   | 'candidate_confirmed'
   | 'candidate_integrated'
   | 'candidate_rejected'
@@ -69,6 +71,7 @@ export type RecallCandidateBlockedReason =
  * （外部构造、老 DTO）仍然可用，缺内容时不收紧，见 `assessEligibility`。
  */
 export interface RecallCandidateCapabilityInput {
+  contentPurgedAt?: string;
   proposalTarget?: string;
   autoReview?: { eligible?: boolean };
   processingDecisionActor?: 'user' | 'system';
@@ -76,6 +79,8 @@ export interface RecallCandidateCapabilityInput {
   ontologyFormation?: { actions: readonly unknown[]; blockedReasons: readonly string[] };
   status: RecallCandidateStatus;
   origin?: string;
+  contentOrganization?: { operationId: string };
+  stockOrganizationProvenance?: { kind: string; jobId: string };
   risk?: RecallCandidateRisk;
   sourceRefs?: readonly unknown[];
   evidenceRefs?: readonly unknown[];
@@ -230,7 +235,7 @@ function assessEligibility(candidate: RecallCandidateCapabilityInput): {
   ineligibleReasons: PromotionBlockReason[];
   advisories: RecallCandidateClassificationReason[];
 } {
-  if (candidate.proposalTarget === 'ontology') {
+  if (candidate.contentOrganization || candidate.proposalTarget === 'ontology') {
     // Eligibility here describes the explanation, not formal cognition. The
     // actual plan/source/version gates repeat at the atomic ontology commit.
     return { eligibility: 'eligible', ineligibleReasons: [], advisories: [] };
@@ -269,6 +274,10 @@ function assessEligibility(candidate: RecallCandidateCapabilityInput): {
 export function getRecallCandidateCapabilities(
   candidate: RecallCandidateCapabilityInput,
 ): RecallCandidateCapabilities {
+  if (candidate.contentPurgedAt) return {
+    ...terminal('content_purged', 'candidate_content_purged'), canBatchSelect: false,
+    eligibility: 'ineligible', ineligibleReasons: [], eligibilityAdvisories: [],
+  };
   let base = BY_STATUS[candidate.status];
   if (!base) throw new Error('unknown recall candidate status');
   const evidenceBound = candidate.status === 'observed' || candidate.status === 'weak_observation';
@@ -318,7 +327,7 @@ export function getRecallCandidateCapabilities(
     eligibility: eligibility.eligibility,
     ineligibleReasons: eligibility.ineligibleReasons,
     eligibilityAdvisories: eligibility.advisories,
-    canBatchSelect: base.canPromote && !batchBlocked && candidate.proposalTarget !== 'ontology',
+    canBatchSelect: !candidate.contentOrganization && base.canPromote && !batchBlocked && candidate.proposalTarget !== 'ontology',
     ...(candidate.proposalTarget === 'ontology' && base.canPromote
       ? { batchBlockedReason: 'candidate_ontology_needs_single_review' as const }
       : batchBlocked ? { batchBlockedReason: 'candidate_high_risk_needs_single_review' as const } : {}),
@@ -365,7 +374,7 @@ export function withRecallCandidateCapabilities<T extends { status: string }>(
   };
 }
 
-/* ───────────── review-queue 视图投影（2026-09-29 第 3 批·读写面收敛） ─────────────
+/* ───────────── review-queue 视图投影 ─────────────
  * 认知面板的「待我处理」不再全量拉候选池：历史 confirmed/rejected/ignored 逐年
  * 累积、页面只显示处理记录 5 条 + 已失效 8 条。视图在服务端裁剪 + 字段白名单
  * 投影；不传 view 的调用方（会话抽屉按 sourceRefs 自过滤、需要含已确认项）
@@ -381,17 +390,17 @@ const REVIEW_QUEUE_OMIT_FIELDS = new Set([
 ]);
 
 export function projectReviewQueueCandidates<
-  T extends { id: string; status: string; updatedAt?: string; createdAt?: string; capabilities?: RecallCandidateCapabilities },
+  T extends { id: string; status: string; contentPurgedAt?: string; updatedAt?: string; createdAt?: string; capabilities?: RecallCandidateCapabilities },
 >(candidates: readonly T[], activity = false): Array<Partial<T> & { id: string; status: string; capabilities?: RecallCandidateCapabilities }> {
   const byRecency = (a: T, b: T) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
-  const actionable = candidates.filter((c) => ['observed', 'weak_observation', 'pending_review', 'failed'].includes(String(c.status)));
+  const actionable = candidates.filter((c) => !c.contentPurgedAt && ['observed', 'weak_observation', 'pending_review', 'failed'].includes(String(c.status)));
   const actionableIds = new Set(actionable.map((c) => c.id));
   const snoozed = candidates.filter((c) => c.capabilities?.isSnoozed === true && !actionableIds.has(c.id));
   const terminal = candidates
-    .filter((c) => ['expired', 'superseded'].includes(String(c.status)))
+    .filter((c) => !c.contentPurgedAt && ['expired', 'superseded'].includes(String(c.status)))
     .sort(byRecency).slice(0, activity ? candidates.length : REVIEW_QUEUE_TERMINAL_LIMIT);
   const processed = candidates
-    .filter((c) => (['confirmed', 'rejected', 'ignored'].includes(String(c.status)) || (activity && String(c.status) === 'integrated')))
+    .filter((c) => (c.contentPurgedAt || ['confirmed', 'rejected', 'ignored'].includes(String(c.status)) || (activity && String(c.status) === 'integrated')))
     .sort(byRecency).slice(0, activity ? candidates.length : REVIEW_QUEUE_PROCESSED_LIMIT);
   const queue = [...actionable, ...snoozed, ...terminal, ...processed];
   return queue.map((candidate) => {
@@ -424,9 +433,11 @@ export type RecallCandidateErrorCode =
   | 'recall_candidate_non_asset_decision'
   | 'recall_candidate_security_blocked'
   | 'recall_candidate_scope_policy_mismatch'
+  /** 存量正文超过存储契约；先缩短或拆分再保存，不能静默截断。 */
+  | 'recall_candidate_content_too_long'
   /** 编辑时新加的证据引用在来源目录里查不到——不接受用户自造的 id。 */
   | 'recall_candidate_unknown_source'
-  /** 版本组防分裂（2026-09-16）：create 候选与现有资产语义高度相似，等用户
+  /** 版本组防分裂：create 候选与现有资产语义高度相似，等用户
    *  决定"保存为新条目（forceCreateSimilar 重试）还是改为更新"。 */
   | 'recall_candidate_similar_asset'
   | 'recall_capture_not_review_ready'
