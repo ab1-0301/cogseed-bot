@@ -10772,5 +10772,7 @@
   "chat.a2a.active": "Accepted",
   "chat.a2a.refused": "Declined",
   "chat.a2a.expired": "No response",
-  "chat.a2a.ended": "Conversation ended"
+  "chat.a2a.ended": "Conversation ended",
+  "chat.a2a.confirming": "Assistant is checking",
+  "chat.a2a.confirming_nudged": "Waiting for their answer"
 }

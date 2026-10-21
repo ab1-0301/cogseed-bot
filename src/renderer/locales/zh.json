@@ -10772,5 +10772,7 @@
   "chat.a2a.active": "已接受",
   "chat.a2a.refused": "对方已拒绝",
   "chat.a2a.expired": "对方未响应",
-  "chat.a2a.ended": "对话已结束"
+  "chat.a2a.ended": "对话已结束",
+  "chat.a2a.confirming": "助理正在确认",
+  "chat.a2a.confirming_nudged": "需要本人确认，稍后回复"
 }

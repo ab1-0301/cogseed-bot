@@ -71,4 +71,24 @@ describe('a2a marker › transitions (D-19: no manual end while active)', () => 
     expect(ended.state).toBe('ended');
     expect(isA2AConversation(ended)).toBe(false);
   });
+
+describe('a2a marker › confirming sub-state (PRD §8)', () => {
+  it('lets an active exchange enter and leave「确认中」', () => {
+    const confirming = transitionA2AConversation({ ...base, state: 'active' }, 'confirming');
+    expect(confirming.state).toBe('confirming');
+    // 仍然是进行中的交换，A2A 标识继续显示。
+    expect(isA2AConversation(confirming)).toBe(true);
+    expect(transitionA2AConversation(confirming, 'active').state).toBe('active');
+  });
+
+  it('labels the initiator differently once the 5-minute window passed', () => {
+    const confirming: A2AConversationMarker = { ...base, state: 'confirming' };
+    expect(a2aConversationLabelKey(confirming)).toBe('chat.a2a.confirming');
+    expect(a2aConversationLabelKey({ ...confirming, nudged: true })).toBe('chat.a2a.confirming_nudged');
+  });
+
+  it('forbids reaching「确认中」from a waiting exchange', () => {
+    expect(canTransitionA2AState('waiting', 'confirming')).toBe(false);
+  });
+});
 });

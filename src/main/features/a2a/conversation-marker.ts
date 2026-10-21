@@ -14,7 +14,7 @@
 export const A2A_CONVERSATION_ROLES = ['initiator', 'receiver'] as const;
 export type A2AConversationRole = typeof A2A_CONVERSATION_ROLES[number];
 
-export const A2A_CONVERSATION_STATES = ['waiting', 'active', 'refused', 'expired', 'ended'] as const;
+export const A2A_CONVERSATION_STATES = ['waiting', 'active', 'confirming', 'refused', 'expired', 'ended'] as const;
 export type A2AConversationState = typeof A2A_CONVERSATION_STATES[number];
 
 export interface A2AConversationMarker {
@@ -31,6 +31,8 @@ export interface A2AConversationMarker {
   state: A2AConversationState;
   /** The shared exchange id from `a2aConversationId(a, b)`. */
   exchange_id?: string;
+  /** Set when the 5-minute confirmation window passed on this exchange (D-23). */
+  nudged?: boolean;
 }
 
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -66,6 +68,7 @@ export function parseA2AConversationMarker(raw: unknown): A2AConversationMarker 
     role,
     peer_user_id: peer,
     state,
+    ...(value.nudged === true ? { nudged: true } : {}),
     ...(peerName ? { peer_name: peerName } : {}),
     ...(assistant ? { assistant_agent_id: assistant } : {}),
     ...(workspace ? { workspace } : {}),
@@ -81,13 +84,19 @@ export function isA2AConversation(marker: A2AConversationMarker | null | undefin
 /** Sidebar/A2A label key for the current state. */
 export function a2aConversationLabelKey(marker: A2AConversationMarker): string {
   if (marker.role === 'receiver') return 'chat.a2a.incoming';
+  // 确认中过了 5 分钟（D-23）就不再是「正在确认」，而是「需要本人确认，稍后回复」。
+  if (marker.state === 'confirming') {
+    return marker.nudged ? 'chat.a2a.confirming_nudged' : 'chat.a2a.confirming';
+  }
   return `chat.a2a.${marker.state}`;
 }
 
 /** Allowed transitions; anything else is a routing bug rather than a UI state. */
 const TRANSITIONS: Record<A2AConversationState, readonly A2AConversationState[]> = {
   waiting: ['active', 'refused', 'expired', 'ended'],
-  active: ['ended'],
+  // 「确认中」是进行中的子状态：助理在等本人拍板，拍完就回到进行中（PRD §8）。
+  active: ['confirming', 'ended'],
+  confirming: ['active', 'ended'],
   refused: ['ended'],
   expired: ['waiting', 'active', 'ended'],
   ended: [],
