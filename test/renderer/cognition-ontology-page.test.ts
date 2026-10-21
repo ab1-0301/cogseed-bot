@@ -177,6 +177,16 @@ function click(container: any, action: string, recordId = '', extra: Record<stri
   } };
   listeners.forEach((listener: Function) => listener({ target, preventDefault() {} }));
 }
+function clickCard(container: any, id: string) {
+  const listeners = container.listeners.get('click') || [];
+  const target: any = { dataset: { cardModule: id, recordId: id }, detail: 1, button: 0, defaultPrevented: false,
+    closest(selector: string) {
+      if (selector === '[data-card-module]') return this;
+      if (selector === 'button,a,input,select,textarea,summary') return null;
+      return null;
+    } };
+  listeners.forEach((listener: Function) => listener({ target, preventDefault() {}, detail: 1, button: 0 }));
+}
 function input(container: any, field: string, value: string) {
   const listeners = container.listeners.get('input') || [];
   const target = { value, closest(selector: string) { return selector === `[data-ontology-field="${field}"]` ? this : null; } };
@@ -287,17 +297,43 @@ describe('本体工作台页面层级与接线', () => {
     const f = pageHarness({ [personal.id]: personal });
     await f.context.window.mountCognitionOntology(f.container);
     expect(f.container.innerHTML).toContain('ont-directory-compact');
+    expect(f.container.innerHTML).toContain('ont-count-pill');
+    expect(f.container.innerHTML).toContain('ont-library-subtitle');
+    expect(f.container.innerHTML).toContain('ont-library-toolbar');
     expect(f.container.innerHTML).not.toContain('data-ontology-action="import"');
     expect(f.container.innerHTML).toContain('data-ontology-action="create-module"');
     expect(f.container.innerHTML).toContain('role="link" tabindex="0" data-card-module="personal-module"');
     expect(f.container.innerHTML).toContain('个人规则');
     expect(f.container.innerHTML).not.toContain('第二句话');
+    expect(f.container.innerHTML).not.toContain('p-1');
     expect(f.container.innerHTML).not.toContain('data-ontology-action="module-menu"');
     click(f.container, 'directory-scope', '', { scope: 'personal' });
     expect(f.container.innerHTML).toContain('data-card-module="personal-module"');
     expect(f.container.innerHTML).not.toContain('data-card-module="project-module"');
     click(f.container, 'directory-scope', '', { scope: 'all' });
     expect(f.container.innerHTML).toContain('data-card-module="project-module"');
+  });
+  it('owner_only 卡片显示仅自己，普通卡片不显示', async () => {
+    const privateModule = { id: 'private-module', kind: 'module', version: 1, status: 'active', access: 'owner_only', createdAt: null, updatedAt: null,
+      source: { kind: 'user', label: '用户确认' }, name: '私人规则', description: '只给自己用的规则。', scope: { kind: 'personal' } };
+    const f = pageHarness({ [privateModule.id]: privateModule });
+    await f.context.window.mountCognitionOntology(f.container);
+    const html = f.container.innerHTML;
+    expect(html.match(/data-card-tag="private"/g) || []).toHaveLength(1);
+    expect(html).toContain('仅自己');
+    expect(html).toContain('私人规则');
+  });
+  it('打开本体后返回目录只标一个最近打开', async () => {
+    const f = pageHarness();
+    await f.context.window.mountCognitionOntology(f.container);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    clickCard(f.container, 'project-module');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    click(f.container, 'back-list');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const html = f.container.innerHTML;
+    expect(html.match(/data-card-tag="recent"/g) || []).toHaveLength(1);
+    expect(html).toContain('最近打开');
   });
   it('候选整理旧路由只读，陈旧完成事件不写候选也不提示成功', async () => {
     const candidate = { id: 'retired-handoff', status: 'pending_review', summary: '保留候选内容', value: '保留来源正文', capabilities: { canEdit: true } };
