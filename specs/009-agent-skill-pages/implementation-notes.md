@@ -145,3 +145,5 @@ npm run test:js -- test/renderer/lazy-features.test.ts test/renderer/shared-ui-a
 
 - 产品合同与实现已对齐；组件库复用、gallery / 静态契约和真实页面接入均有覆盖。
 - `docs/renderer-structural-registry.md` 的 `S4-PV-001` 仍为 `Proposed`，需 `@bonc-ai/reviewers` 明确批准后才能视为结构边界完成。
+- 2026-10-20 追加：「全部改成 Hub 分发」——所有平台智能体与技能（含报销智能体 c045605cb916，ID 不变）都从 Hub 来；8 个系统内置技能（产品规程）与界面分类名兜底继续留在客户端。交接文档 H10 / H11、迁移文档第 5 条已同步。停用技能后依赖它的智能体用 A（照常可用 + 提示）还是 B（一起不可用），用户暂缓，现状保持（界面阻断「使用」、自动派活照常不带该技能）。
+- 2026-10-21 追加：补 Hub 待改清单 §5（Hub `docs/s4-client-change-requests-2026-10-20.md`）——`/marketplace/defaults` 下发的新格式智能体 `agent_json_url` 为空串、`agents/detail` 不再给 `agent_json`，原来只写一条空 URL 清单行、永远落不了地。现在 `ensureDefaultInstalls` 对无 URL 的智能体直接走完整安装（依赖读目录行 `skill_refs`，依赖被卸载过仍跳过，装失败不留空行）；`reconcileInstalls` 对无 URL、非随包种子的行在本机缺内容时补装（也覆盖别的设备同步来的行）。行为变化：这类行以前被静默跳过，现在 Hub 上没有该内容时每次对账记一条 `agent:<id>` 失败。验证：市场相关 42 个测试文件 / 509 个用例、`npm run typecheck`、eslint 通过；全量 `npm run test:js` 有 143 个用例失败，均在 recall / cognition / kstar / 版本一致性区域，抽样在未改动的 `0d724ba9` 上复现，与本改动无关。真实 Hub 联调未跑。
