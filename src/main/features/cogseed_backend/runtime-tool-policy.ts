@@ -17,6 +17,7 @@
 import { COGSEED_RUNTIME_TOOL_POLICY } from '../cogseed_runtime/kernel/config';
 import type { RuntimeToolPolicy } from '../cogseed_runtime/kernel/types';
 import { getConversation } from '../chats';
+import { toolPolicyForConversation } from '../a2a/reception-scope';
 import { readCogSeedSession } from './session-store';
 import { readCogSeedTaskByRequestId } from './task-store';
 
@@ -48,9 +49,13 @@ export async function resolveRuntimeToolPolicyForRun(
 ): Promise<RuntimeToolPolicy> {
   if (!conversationId) return COGSEED_RUNTIME_TOOL_POLICY;
   const conversation = await getConversation(userId, conversationId).catch(() => null);
+  // A2A 接待（D-18/R-12）：接访会话的运行只能在选定工作区内只读，写/命令/网络/
+  // 连接器/技能一律关闭；由运行时策略强制，不依赖提示词。
+    // 策略由下方 derived 统一收口（A2A 接待时收紧）。
   const raw = conversation?.permission_mode;
   const mode: PersistedPermissionMode = raw === 'full' || raw === 'auto_approve' ? raw : 'ask';
-  return deriveRuntimeToolPolicy(mode, workingDir);
+  const derived = deriveRuntimeToolPolicy(mode, workingDir);
+  return toolPolicyForConversation(derived, conversation?.a2a ?? null) || derived;
 }
 
 /** 从持久化链路推导该次运行所属会话的权限模式；任何一环对不上就返回 null。 */
