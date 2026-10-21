@@ -345,6 +345,9 @@ describe('本体工作台页面层级与接线', () => {
     expect(html).toContain('ont-card-arrow');
     expect(html).toContain('datetime="2026-10-10T09:30:00.000Z"');
     expect(html).toMatch(/<div class="ont-card-head"><h3[^>]*>有更新时间的本体<\/h3><div class="ont-card-head-side"><time datetime="2026-10-10T09:30:00.000Z">/);
+    const datedCard = html.match(/<article[^>]*data-card-module="dated-module"[\s\S]*?<\/article>/)?.[0] || '';
+    expect(datedCard.slice(0, datedCard.indexOf('ont-card-meta'))).not.toContain('ont-card-arrow');
+    expect(datedCard.indexOf('ont-card-arrow')).toBeGreaterThan(datedCard.indexOf('ont-card-stats'));
     expect(html).not.toContain('ont-card-foot');
   });
   it('打开本体后返回目录只标一个最近打开', async () => {
