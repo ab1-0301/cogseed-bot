@@ -462,6 +462,20 @@ async function mapRuntimeEvent(
       terminal(current) ? current : { ...current, runtimeRunId }
     ));
   }
+  if (event.type === 'result' && event.status === 'background') {
+    // Decision 1B: the run outlived its turn and keeps going in the background.
+    // The task stays live (`terminal()` does not include this status) and the UI
+    // shows "已转后台"; completion or failure still arrives through this loop.
+    const promotedTask = await updateCogSeedTask(userId, task.taskId, (current) => (
+      terminal(current) ? current : { ...current, status: 'background' }
+    ));
+    await projectTaskEventBestEffort(userId, promotedTask, {
+      eventId: `cogseed-event-background-${task.taskId}`,
+      type: 'task.recoverable',
+      payload: { errorCode: 'background' },
+    }, projectTaskEvent);
+    return promotedTask;
+  }
   if (event.type === 'result' && event.status === 'completed') {
     // 透传 adapter 终态信封携带的用量/模型自报（metadata.metrics）——
     // exec 投影路径落库 metrics 与回读校验的数据源。

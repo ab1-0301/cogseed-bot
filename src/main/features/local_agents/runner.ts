@@ -640,7 +640,7 @@ export interface RunCliAgentOpts {
 
 export interface RunCliAgentResult {
   runId: string;
-  status: 'completed' | 'failed' | 'cancelled' | 'timeout' | 'missing_cli';
+  status: 'completed' | 'failed' | 'cancelled' | 'timeout' | 'missing_cli' | 'background';
   output?: string;
   error?: string;
   cliError?: LocalCliEntry['error'];
@@ -1092,7 +1092,7 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
       clearInterval(idleTimer);
       return {
         runId: handle.runId,
-        status: 'timeout',
+        status: 'background',
         ...(streamedOutput ? { output: streamedOutput } : {}),
         error: `moved to background after ${raced.kind === 'idle' ? `${raced.idleMs}ms without activity` : `the ${timeoutMs}ms wall-clock cap`}; the CLI keeps running and its output stays at ${handle.outputPath}`,
         background: { runId: handle.runId, outputPath: handle.outputPath, promotedBy: raced.kind },
