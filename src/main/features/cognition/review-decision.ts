@@ -20,7 +20,7 @@ import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createLogger } from '../../logger';
-import { appendJsonlAtomic, readJsonl, nowIso, safeId } from '../../storage';
+import { appendJsonlAtomic, readJsonl, nowIso, safeId, withJsonlLineLock } from '../../storage';
 import { cogseedAgentReviewDecisionsDir } from '../../paths';
 import { maskId } from '../../util/log-redact';
 import { notifyCognitionWrite } from '../recall/store-events';
@@ -208,45 +208,49 @@ export async function redactReviewDecisionContent(
   for (const name of names) {
     if (!name.endsWith('.jsonl')) continue;
     const file = path.join(dir, name);
-    const text = await fs.readFile(file, 'utf8');
-    const rewritten: string[] = [];
-    let changed = false;
-    for (const line of text.split('\n')) {
-      if (!line.trim()) continue;
-      let record: ReviewDecision;
-      try {
-        record = JSON.parse(line) as ReviewDecision;
-      } catch {
-        changed = true;
-        continue;
+    redacted += await withJsonlLineLock(file, async () => {
+      const text = await fs.readFile(file, 'utf8');
+      const rewritten: string[] = [];
+      let changed = false;
+      let fileRedacted = 0;
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue;
+        let record: ReviewDecision;
+        try {
+          record = JSON.parse(line) as ReviewDecision;
+        } catch {
+          changed = true;
+          continue;
+        }
+        const matches = decisionIds.has(record.decision_id) || targetRefs.has(record.target_ref);
+        if (!matches) {
+          rewritten.push(line);
+          continue;
+        }
+        const next: ReviewDecision = { ...record };
+        let local = false;
+        if (next.modified_content !== undefined) {
+          delete next.modified_content;
+          local = true;
+        }
+        if (next.reason !== undefined) {
+          delete next.reason;
+          local = true;
+        }
+        if (local) {
+          changed = true;
+          fileRedacted += 1;
+          rewritten.push(JSON.stringify(next));
+        } else {
+          rewritten.push(line);
+        }
       }
-      const matches = decisionIds.has(record.decision_id) || targetRefs.has(record.target_ref);
-      if (!matches) {
-        rewritten.push(line);
-        continue;
-      }
-      const next: ReviewDecision = { ...record };
-      let local = false;
-      if (next.modified_content !== undefined) {
-        delete next.modified_content;
-        local = true;
-      }
-      if (next.reason !== undefined) {
-        delete next.reason;
-        local = true;
-      }
-      if (local) {
-        changed = true;
-        redacted += 1;
-        rewritten.push(JSON.stringify(next));
-      } else {
-        rewritten.push(line);
-      }
-    }
-    if (!changed) continue;
-    const tmp = `${file}.purge-${process.pid}.tmp`;
-    await fs.writeFile(tmp, rewritten.length ? `${rewritten.join('\n')}\n` : '', 'utf8');
-    await fs.rename(tmp, file);
+      if (!changed) return 0;
+      const tmp = `${file}.purge-${process.pid}.tmp`;
+      await fs.writeFile(tmp, rewritten.length ? `${rewritten.join('\n')}\n` : '', 'utf8');
+      await fs.rename(tmp, file);
+      return fileRedacted;
+    });
   }
   return redacted;
 }

@@ -7,7 +7,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { safeId, writeJson } from '../../storage';
+import { safeId, writeJson, withJsonlLineLock } from '../../storage';
 import { recallJsonlPath, recallJsonRecordPath } from './paths';
 import { normalizeCognitionSourceRefs, cognitionSourceDependsOn, type CognitionSourceRef } from './source-service';
 import {
@@ -1743,44 +1743,46 @@ async function sweepPurgedReviewDecisionContent(userId: string, assetId: string)
 /** 旧审计行可能带 title/statement 前缀；清除后只留动作、时间、actor 等治理坐标。 */
 async function sweepPurgedAssetAudit(userId: string, assetId: string): Promise<number> {
   const file = recallJsonlPath(userId, 'ability-asset-audit', assetId);
-  let text: string;
-  try {
-    text = await fs.readFile(file, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
-    throw error;
-  }
-  const rewritten: string[] = [];
-  let scrubbed = 0;
-  let changed = false;
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    let record: Record<string, unknown>;
+  return withJsonlLineLock(file, async () => {
+    let text: string;
     try {
-      record = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      // 坏行无法证明不含正文，随清除一起移除。
-      changed = true;
-      continue;
+      text = await fs.readFile(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+      throw error;
     }
-    let local = false;
-    for (const key of ['note', 'reason', 'before', 'after'] as const) {
-      if (record[key] !== undefined) {
-        delete record[key];
-        local = true;
+    const rewritten: string[] = [];
+    let scrubbed = 0;
+    let changed = false;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let record: Record<string, unknown>;
+      try {
+        record = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        // 坏行无法证明不含正文，随清除一起移除。
+        changed = true;
+        continue;
       }
+      let local = false;
+      for (const key of ['note', 'reason', 'before', 'after'] as const) {
+        if (record[key] !== undefined) {
+          delete record[key];
+          local = true;
+        }
+      }
+      if (local) {
+        scrubbed += 1;
+        changed = true;
+      }
+      rewritten.push(JSON.stringify(record));
     }
-    if (local) {
-      scrubbed += 1;
-      changed = true;
-    }
-    rewritten.push(JSON.stringify(record));
-  }
-  if (!changed) return 0;
-  const tmp = `${file}.purge-${process.pid}.tmp`;
-  await fs.writeFile(tmp, rewritten.length ? `${rewritten.join('\n')}\n` : '', 'utf8');
-  await fs.rename(tmp, file);
-  return scrubbed;
+    if (!changed) return 0;
+    const tmp = `${file}.purge-${process.pid}.tmp`;
+    await fs.writeFile(tmp, rewritten.length ? `${rewritten.join('\n')}\n` : '', 'utf8');
+    await fs.rename(tmp, file);
+    return scrubbed;
+  });
 }
 
 async function sweepPurgedAssetReportCopies(userId: string, assetId: string): Promise<void> {

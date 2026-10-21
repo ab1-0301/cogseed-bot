@@ -201,6 +201,12 @@ function _getLineLock(filePath: string): MutexInterface {
   return m;
 }
 
+/** Run a JSONL read/rewrite under the same per-file lock as appendJsonlAtomic.
+ *  Use for destructive redaction that must not race a concurrent append. */
+export async function withJsonlLineLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+  return _getLineLock(filePath).runExclusive(fn);
+}
+
 async function _loadLineCount(filePath: string): Promise<number> {
   try {
     const text = await fsp.readFile(filePath, 'utf8');
