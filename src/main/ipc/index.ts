@@ -5769,6 +5769,20 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // 关闭窗口时最小化到托盘（后台运行）。行为判定在
   // src/main/features/background_run.ts；这里只做入参校验 + 转发。
+  // A2A 设置（FR-33）：本机偏好；服务端权威在 consent_records（H-11/H-12）。
+  'prefs.getA2A': async () => ({
+    discoverable: appConfig.getContactsDiscoverable(),
+    assistantQuestions: appConfig.getContactsAssistantQuestions(),
+  }),
+  'prefs.setA2A': async ({ key, enabled }: { key?: string; enabled?: boolean }) => {
+    if (key === 'discoverable') {
+      return { ok: true, enabled: appConfig.setContactsDiscoverable(!!enabled) };
+    }
+    if (key === 'assistantQuestions') {
+      return { ok: true, enabled: appConfig.setContactsAssistantQuestions(!!enabled) };
+    }
+    return { ok: false, error: 'unknown a2a setting' };
+  },
   'prefs.getCloseToTray': async () => ({
     enabled: appConfig.getCloseToTrayEnabled(),
   }),

@@ -10809,5 +10809,9 @@
   "contacts.delete_hint": "删除后双方都不能再向对方发起对话。",
   "contacts.history_time": "时间",
   "contacts.history_direction": "方向",
-  "contacts.history_content": "内容"
+  "contacts.history_content": "内容",
+  "settings.a2a.title": "Agent 通信",
+  "settings.a2a.sub": "联系人向你的助理提问时，每次都需要你确认。",
+  "settings.a2a.discoverable": "允许别人通过手机号添加我",
+  "settings.a2a.questions": "接收联系人向我的助理提问"
 }

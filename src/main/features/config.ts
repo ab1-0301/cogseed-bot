@@ -73,6 +73,10 @@ export interface UserPreferences {
    * only an explicit false closes the window for real. Stored per-uid in the
    * same preferences file as every other settings toggle. */
   close_to_tray_enabled?: boolean;
+  /** A2A：允许别人通过手机号添加我（默认开）。服务端权威在 consent_records（H-11）。 */
+  contacts_discoverable?: boolean;
+  /** A2A：接收联系人向我的助理提问（默认开）。服务端权威在 consent_records（H-12）。 */
+  contacts_assistant_questions?: boolean;
   /** Creator Mode control-plane UI and draft generation. Default false. */
   creator_mode_enabled?: boolean;
   /** Publishing/materializing Creator presets. Requires Creator Mode. Default false. */
@@ -370,6 +374,26 @@ export function setMetacognitionEnabled(enabled: boolean): boolean {
 // ── Close-to-tray (background run) ───────────────────────────────────────
 // Defaults to ON: never-written = undefined → treated as true. Reads and
 // writes go through the per-uid preferences file, same as metacognition.
+
+export function getContactsDiscoverable(): boolean {
+  const v = readPreferences().contacts_discoverable;
+  return v !== false;
+}
+
+export function setContactsDiscoverable(enabled: boolean): boolean {
+  writePreferences({ contacts_discoverable: !!enabled });
+  return !!enabled;
+}
+
+export function getContactsAssistantQuestions(): boolean {
+  const v = readPreferences().contacts_assistant_questions;
+  return v !== false;
+}
+
+export function setContactsAssistantQuestions(enabled: boolean): boolean {
+  writePreferences({ contacts_assistant_questions: !!enabled });
+  return !!enabled;
+}
 
 export function getCloseToTrayEnabled(): boolean {
   const v = readPreferences().close_to_tray_enabled;
