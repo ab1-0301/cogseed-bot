@@ -211,6 +211,17 @@
   window.contacts = api;
   window.getComposerContactCandidates = getComposerContactCandidates;
 
+  // 系统通知点击后跳转通讯录（FR-21）：主进程推送 —> 切视图。
+  try {
+    if (window.cogseed && typeof window.cogseed.onPushEvent === 'function') {
+      window.cogseed.onPushEvent('contacts:open', () => {
+        try {
+          if (typeof window.setView === 'function') window.setView('contacts');
+        } catch (_) { /* 视图切换失败不影响数据 */ }
+      });
+    }
+  } catch (_) { /* 预加载未提供推送能力时忽略 */ }
+
   // 首次进页面时预热一次；失败不阻断（例如无 IPC 的静态预览）。
   refresh().catch((error) => log.warn('contacts preload failed', error));
 })();

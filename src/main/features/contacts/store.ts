@@ -103,6 +103,31 @@ const unavailableLookup: PhoneLookup = async () => ({ registered: false, discove
 
 let phoneLookup: PhoneLookup = unavailableLookup;
 
+/** 新申请到达时的观察者（主进程据此弹系统通知，AC-01/FR-11）。 */
+export type ContactRequestArrived = (userId: string, request: ContactRequestRecord) => void;
+const requestObservers: ContactRequestArrived[] = [];
+
+export function onContactRequestArrived(observer: ContactRequestArrived): () => void {
+  requestObservers.push(observer);
+  return () => {
+    const index = requestObservers.indexOf(observer);
+    if (index >= 0) requestObservers.splice(index, 1);
+  };
+}
+
+function notifyRequestArrived(userId: string, request: ContactRequestRecord): void {
+  for (const observer of [...requestObservers]) {
+    try {
+      observer(userId, request);
+    } catch { /* 观察者失败不影响入库 */ }
+  }
+}
+
+/** 测试用：清空观察者。 */
+export function resetContactRequestObservers(): void {
+  requestObservers.length = 0;
+}
+
 /** Swap the phone probe (tests, and the Hub client once it lands). */
 export function setPhoneLookup(lookup: PhoneLookup | null): void {
   phoneLookup = lookup || unavailableLookup;
@@ -174,6 +199,7 @@ export async function requestAdd(
     expiresAt: new Date(Date.parse(now) + CONTACT_REQUEST_TTL_MS).toISOString(),
   };
   await writeRequestsFile(userId, [...file.requests, record]);
+  notifyRequestArrived(userId, record);
   return record;
 }
 
