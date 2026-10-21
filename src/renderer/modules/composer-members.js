@@ -44,6 +44,7 @@
   function memberKeyOf(member) {
     if (!member) return '';
     if (member.kind === 'agent' && member.id) return String(member.id);
+    if (member.kind === 'contact' && member.id) return String(member.id);
     return COMMANDER_ID;
   }
 
@@ -51,6 +52,11 @@
     if (!raw || typeof raw !== 'object') return null;
     if (raw.kind === 'agent' && raw.id) {
       return { kind: 'agent', id: String(raw.id), name: String(raw.name || raw.id) };
+    }
+    // 联系人（A2A）：点名联系人＝点名其助理；身份用对方账号 id，不进入 agent 成员。
+    if (raw.kind === 'contact' && (raw.user_id || raw.id)) {
+      const id = String(raw.user_id || raw.id);
+      return { kind: 'contact', id, name: String(raw.name || id) };
     }
     if (raw.kind === 'commander' || raw.id === COMMANDER_ID) return commanderMember();
     return null;

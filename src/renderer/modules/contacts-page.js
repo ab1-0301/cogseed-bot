@@ -448,12 +448,28 @@
     render();
   }
 
+  /** 发起对话：打开新任务，并把该联系人作为点名写进草稿（FR-17）。
+   *  工作区不在这里选——新任务页自带的 workspace chip 负责（A2A 接待范围由接收方确认时选）。 */
   function startChat(userId) {
-    if (!userId) return;
+    const id = String(userId || '');
+    if (!id) return;
+    const list = (contactsApi() && contactsApi().list()) || [];
+    const contact = list.find((row) => row.user_id === id);
     try {
       if (typeof root.setView === 'function') root.setView('new-chat');
-      if (typeof root.insertMention === 'function') root.insertMention(userId);
-    } catch (_) { /* 入口未就绪时忽略 */ }
+    } catch (_) { /* 视图切换失败不阻断 */ }
+    const cm = root.composerMembers;
+    if (!cm || typeof cm.insertMention !== 'function') return;
+    // 视图切换后输入框才挂载，下一帧再插入令牌。
+    root.setTimeout(() => {
+      try {
+        cm.insertMention('new-chat', {
+          kind: 'contact',
+          user_id: id,
+          name: String((contact && contact.name) || id),
+        });
+      } catch (_) { /* 插入失败不抛出 */ }
+    }, 60);
   }
 
   root.renderContactsPage = render;
