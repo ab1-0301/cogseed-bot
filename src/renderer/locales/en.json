@@ -10813,5 +10813,8 @@
   "settings.a2a.title": "Agent communication",
   "settings.a2a.sub": "Every request from a contact needs your confirmation.",
   "settings.a2a.discoverable": "Let others add me by phone number",
-  "settings.a2a.questions": "Accept questions from contacts"
+  "settings.a2a.questions": "Accept questions from contacts",
+  "a2a.visible_to_peer": "Peer can see this",
+  "a2a.source_assistant": "{name}'s assistant",
+  "a2a.source_reply": "Reply to {name}"
 }

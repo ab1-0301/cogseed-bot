@@ -10813,5 +10813,8 @@
   "settings.a2a.title": "Agent 通信",
   "settings.a2a.sub": "联系人向你的助理提问时，每次都需要你确认。",
   "settings.a2a.discoverable": "允许别人通过手机号添加我",
-  "settings.a2a.questions": "接收联系人向我的助理提问"
+  "settings.a2a.questions": "接收联系人向我的助理提问",
+  "a2a.visible_to_peer": "对方可见",
+  "a2a.source_assistant": "{name} 的助理",
+  "a2a.source_reply": "回复 {name}"
 }

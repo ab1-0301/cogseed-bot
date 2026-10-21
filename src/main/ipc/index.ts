@@ -3742,6 +3742,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       proposedReply: String(proposedReply || ''),
     }),
   }),
+  // 会话的 A2A 标识（前端据此显示「确认中」等状态；关系权威仍在 Hub）。
+  'a2a.conversationMarker': async ({ conversationId } = {}, ctx) => {
+    const cid = String(conversationId || '');
+    if (!cid) return { marker: null };
+    const conversation = await chats.getConversation(ctx.userId, cid).catch(() => null);
+    return { marker: conversation?.a2a ?? null };
+  },
   // 5 分钟提示（D-23）：把仍待决且超过窗口的请示标记一次，供发起方显示「稍后回复」。
   'a2a.consultations.nudge': async (_args, ctx) => ({
     nudged: await a2aConsultations.nudgePendingConsultations(ctx.userId),

@@ -34157,3 +34157,40 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 }
 
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* A2A 会话内标识（FR-25/26/27） */
+.a2a-vis {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(22, 163, 74, 0.1);
+  color: var(--accent, #16a34a);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.a2a-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted, #666);
+  margin-bottom: 4px;
+}
+
+.a2a-source.is-reply { color: var(--text-muted, #666); }
+
+.a2a-confirming {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: rgba(217, 119, 6, 0.08);
+  color: #92400e;
+  font-size: 12px;
+}

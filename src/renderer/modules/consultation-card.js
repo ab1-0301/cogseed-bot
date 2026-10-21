@@ -33,6 +33,8 @@
 
   let currentCid = '';
   let consultations = [];
+  /** 当前会话的 A2A 标识（仅为「确认中」提示服务）。 */
+  let marker = null;
   let busy = false;
 
   function host() {
@@ -50,13 +52,19 @@
 
   async function load(conversationId) {
     const api = bridge();
-    if (!api || !conversationId) { consultations = []; render(); return; }
+    if (!api || !conversationId) { consultations = []; marker = null; render(); return; }
     try {
       const result = await api.invoke('a2a.consultations.list', { conversationId });
       const rows = result && (result.consultations || result.value);
       consultations = Array.isArray(rows) ? rows : [];
     } catch (_) {
       consultations = [];
+    }
+    try {
+      const state = await api.invoke('a2a.conversationMarker', { conversationId });
+      marker = state && state.marker ? state.marker : null;
+    } catch (_) {
+      marker = null;
     }
     render();
   }
@@ -107,8 +115,12 @@
       el.innerHTML = '';
       return;
     }
+    const hint = marker && marker.state === 'confirming'
+      && window.a2aMessageMarks && typeof window.a2aMessageMarks.confirmingHint === 'function'
+      ? window.a2aMessageMarks.confirmingHint(marker.nudged === true)
+      : '';
     el.hidden = false;
-    el.innerHTML = `<div class="a2a-consult-strip" role="status" aria-live="polite">${rows.map(cardHtml).join('')}</div>`;
+    el.innerHTML = `<div class="a2a-consult-strip" aria-live="polite">${hint}${rows.map(cardHtml).join('')}</div>`;
     bind(el);
   }
 
