@@ -5,7 +5,11 @@ import {
   type CogSeedAgentExecutionContext,
 } from './agent-execution-context';
 import { getOrCreateCogSeedAgentSession } from './session-store';
-import { readLatestCogSeedTaskForAgent } from './task-store';
+import { isRuntimeOwnedCogSeedTask, readLatestCogSeedTaskForAgent } from './task-store';
+import {
+  CogSeedFollowupNotRuntimeOwnedError,
+  isCogSeedGroupChatTaskAdmissionError,
+} from './followup-errors';
 import { assertCogSeedAgentId, assertCogSeedConversationId, assertCogSeedRequestId, assertCogSeedUserId } from './paths';
 import type { CogSeedTaskRecord } from './types';
 
@@ -44,6 +48,14 @@ export async function startCogSeedInteractiveFollowup(
   if (!task) throw new Error('CogSeed follow-up task is required');
   const session = await getOrCreateCogSeedAgentSession(userId, conversationId, agentId);
   const parent = await readLatestCogSeedTaskForAgent(userId, conversationId, agentId);
+  // Owner principle: the executor that produced the asking turn continues it.
+  // A Group Chat projection task shares the task schema but is executed by the
+  // Group Chat bus; resuming it from the Runtime would be refused downstream
+  // and turn a valid answer into a failed turn. Signal the caller to dispatch
+  // through Group Chat instead (the bus falls back to its normal path).
+  if (parent && !isRuntimeOwnedCogSeedTask(parent)) {
+    throw new CogSeedFollowupNotRuntimeOwnedError('group-chat-owned', parent.taskId);
+  }
   const resolveContext = deps.resolveExecutionContext ?? resolveCogSeedAgentExecutionContext;
   const executionContext = await resolveContext(userId, agentId, conversationId);
   const workingDir = input.workingDir || parent?.workingDir
@@ -59,12 +71,23 @@ export async function startCogSeedInteractiveFollowup(
   }
   const controller = deps.runtimeController ?? (await import('./runtime-controller')).cogseedRuntimeController;
   if (parent && ['waiting_user', 'recoverable'].includes(parent.status) && controller.resumeCogSeedTask) {
-    return controller.resumeCogSeedTask(userId, parent.taskId, {
-      requestId, continuation: task, context,
-      ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}),
-      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-      workingDir,
-    });
+    try {
+      return await controller.resumeCogSeedTask(userId, parent.taskId, {
+        requestId, continuation: task, context,
+        ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}),
+        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+        workingDir,
+      });
+    } catch (error) {
+      // Defence in depth: the pre-check above covers today's data shape; a
+      // concurrent task transition could still surface the Runtime refusal.
+      // Translate it into the same "let Group Chat own this" signal instead of
+      // failing the user's answer.
+      if (isCogSeedGroupChatTaskAdmissionError(error)) {
+        throw new CogSeedFollowupNotRuntimeOwnedError('group-chat-owned', parent.taskId);
+      }
+      throw error;
+    }
   }
   // 执行后端判定与 wake-dispatcher 对齐：runtime.kind 归一后外接智能体一律
   // 'p3394-gateway'（legacy 'cli' 兼容）——只认 'cli' 会把网关型智能体误判

@@ -864,6 +864,21 @@ export async function purgeCogSeedGroupChatTasksByConversation(
   return report;
 }
 
+/**
+ * A task is runtime-owned when its execution backend is the CogSeed Runtime.
+ *
+ * Group Chat also projects actor turns into CogSeed tasks (`executionKind:
+ * 'group-chat'`) so Run Center can show them, but those tasks are owned and
+ * executed by the Group Chat bus. Their status vocabulary overlaps the
+ * runtime's, so callers that decide whether a task may be *continued* must
+ * check the owner explicitly instead of inferring it from `status`.
+ */
+export function isRuntimeOwnedCogSeedTask(
+  task: Pick<CogSeedTaskRecord, 'executionKind'> | null | undefined,
+): boolean {
+  return !!task && task.executionKind !== 'group-chat';
+}
+
 export async function readLatestCogSeedTaskForAgent(
   userId: string,
   conversationId: string,

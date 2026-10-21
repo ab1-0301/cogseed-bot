@@ -2169,6 +2169,44 @@ describe('conversation controller settlement', () => {
     expect(context._ensureActorPlaceholder('c2', 'prd-agent')).toBeNull();
   });
 
+  it('buffers a background conversation process event instead of rendering it', () => {
+    const context = loadConversationRenderer();
+    context.currentCid = 'c1';
+    let buffered = 0;
+    let placeholders = 0;
+    context._bufferBackgroundGroupEvent = () => { buffered += 1; };
+    context._ensureActorPlaceholder = () => { placeholders += 1; return null; };
+
+    context._handleGroupBusEvent('c2', null, {
+      type: 'process',
+      actor: 'prd-agent',
+      data: { type: 'event', event: { stream: 'tool', data: { name: 'write_file', phase: 'start' } } },
+    });
+
+    expect(buffered).toBe(1);
+    expect(placeholders).toBe(0);
+  });
+
+  it('does not append a welcome placeholder into another conversation view', () => {
+    const context = loadConversationRenderer();
+    context.currentCid = 'c1';
+    const appended: any[] = [];
+    const host = {
+      appendChild: (node: any) => { appended.push(node); return node; },
+      scrollTop: 0,
+      scrollHeight: 0,
+    };
+    context.document.getElementById = () => host;
+    context.document.createElement = () => ({ dataset: {}, innerHTML: '', className: '' });
+
+    expect(context._appendWelcomeThinkingPlaceholder('c2')).toBeNull();
+    expect(appended).toHaveLength(0);
+
+    const own = context._appendWelcomeThinkingPlaceholder('c1');
+    expect(own).not.toBeNull();
+    expect(appended).toHaveLength(1);
+  });
+
   it('renders a server abort as stopped instead of a model error', () => {
     const context = loadConversationRenderer();
     context.currentCid = 'c1';

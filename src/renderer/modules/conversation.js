@@ -8710,6 +8710,9 @@ async function _showImportedConversationWelcome(cid) {
 
 /** 轻量占位气泡：commander 回复生成中（LLM 可能需要几秒），先告知用户在整理。 */
 function _appendWelcomeThinkingPlaceholder(cid) {
+  // #chat-history is shared by every conversation: never append a welcome
+  // placeholder for a conversation that is not on screen.
+  if (typeof currentCid !== 'undefined' && cid && cid !== currentCid) return null;
   const history = document.getElementById('chat-history');
   if (!history) return null;
   const el = document.createElement('div');
@@ -12701,6 +12704,12 @@ async function _submitNewChatIntent(input, raw, quotes) {
     if (!data.ok) throw new Error(data.error || t('chat.create_conv_failed'));
     const conv = data.conversation;
     convId = conv.conversation_id;
+    // The remembered space was consumed by this conversation. Keep the
+    // documented "remembers it for the NEXT new chat" semantics instead of
+    // silently binding every later normal conversation to that space.
+    if (newChatSpaceId && typeof window.clearNewChatSpaceId === 'function') {
+      try { window.clearNewChatSpaceId(); } catch (_) { /* best-effort */ }
+    }
     // Optimistic title from the user-visible text (without recipient routing).
     // Use the shared `_autoTitle` so this matches backend `autoTitle` —
     // otherwise the optimistic + backend-refreshed titles disagree and

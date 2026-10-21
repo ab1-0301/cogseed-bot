@@ -162,6 +162,8 @@ import {
   groupChatTaskBridge,
   type GroupChatTaskBridge,
 } from "../cogseed_backend/group-chat-task-bridge";
+import { shouldUseRuntimeFollowup } from "../cogseed_backend/followup-routing";
+import { isCogSeedFollowupNotRuntimeOwnedError } from "../cogseed_backend/followup-errors";
 
 // Narrowed once so TS can see the excluded 'auto' branch.
 function thinkingLevelForRun(): "off" | "low" | "high" | "auto" {
@@ -3333,22 +3335,41 @@ async function _enqueueBody(
   }
 
   let backendFollowupAgentId = '';
-  let backendFollowupTaskId = '';
-  // All user continuations of an admitted formal Agent use its owning Runtime,
-  // including composer-selected recipients, mentions and form submissions.
+  let followupAgentId = '';
+  let followupTaskId = '';
+  // All user continuations of an admitted formal Agent are routed by OWNER:
+  // a runtime-owned task continues in the CogSeed Runtime, while a Group Chat
+  // projection task stays with the Group Chat executor that produced it.
   // First contact still passes the wake gate below.
   if (fromKind === 'user' && !allowLegacyGroupChatFormalAgentExecutorForTest()
     && to.length === 1 && !RESERVED_IDS.has(to[0])) {
     const target = to[0];
     try {
       const formalAgent = await agentsFeat.getAgentForChatDispatch(uid, target);
-      const { readLatestCogSeedTaskForAgent } = await import('../cogseed_backend/task-store');
+      const {
+        isRuntimeOwnedCogSeedTask,
+        readLatestCogSeedTaskForAgent,
+      } = await import('../cogseed_backend/task-store');
       const prior = await readLatestCogSeedTaskForAgent(uid, cid, target);
       const implicitFloor = target === floorRecipient && !userHasExplicitMention
         && !params.forceTo?.length && !structuredUserRoute;
-      if (formalAgent && isAgentEnabled(uid, target) && (prior || implicitFloor)) {
-        backendFollowupAgentId = target;
-        backendFollowupTaskId = prior?.taskId || '';
+      if (formalAgent && isAgentEnabled(uid, target)) {
+        followupAgentId = target;
+        followupTaskId = prior?.taskId || '';
+        const priorIsRuntimeOwned = !!prior && isRuntimeOwnedCogSeedTask(prior);
+        if (shouldUseRuntimeFollowup({
+          hasPriorTask: !!prior,
+          priorIsRuntimeOwned,
+          implicitFloor,
+        })) {
+          backendFollowupAgentId = target;
+        } else if (prior && !priorIsRuntimeOwned) {
+          log.info('group-chat owned follow-up keeps the Group Chat executor', {
+            cid: maskId(cid),
+            agent: maskId(target),
+            task: maskId(prior.taskId),
+          });
+        }
       }
     } catch (err) {
       log.warn(`interactive Backend follow-up target failed cid=${cid}: ${(err as Error).message}`);
@@ -3373,7 +3394,13 @@ async function _enqueueBody(
         admitted.push(recipientId);
         continue;
       }
-      if (recipientId === backendFollowupAgentId || (structuredUserRoute && recipientId === structuredUserRoute.agentId)) {
+      if (recipientId === backendFollowupAgentId
+        // An Agent that already owns a turn/task in this conversation has
+        // joined it: a user follow-up (e.g. a submitted input form) continues
+        // that turn instead of asking for a new wake approval. This mirrors
+        // the membership rule used for nested dispatch.
+        || (followupTaskId && recipientId === followupAgentId)
+        || (structuredUserRoute && recipientId === structuredUserRoute.agentId)) {
         admitted.push(recipientId);
         continue;
       }
@@ -3839,16 +3866,24 @@ async function _enqueueBody(
   // chooses another actor). KStar bookkeeping is host-governed (routing /
   // projection / forecast / closure all host-side) and cannot gate this turn.
 
+
+  // Transcript glossary confirmations resolve a text reply against a pending
+  // confirmation scoped to the task that emitted it. Which executor owns the
+  // continuation is a separate question, so the hook runs for both owners. It
+  // is best-effort: a broken recovery hook must never fail the user's message.
+  if (fromKind === 'user' && followupAgentId && followupTaskId) {
+    try {
+      const { restoreLegacyGlossaryConfirmation } = await import('../transcript-confirmation-recovery');
+      await restoreLegacyGlossaryConfirmation(uid, cid, followupAgentId, followupTaskId);
+      const { resolveGlossaryTextReply } = await import('../transcript-confirmation');
+      resolveGlossaryTextReply(uid, { cid, agentId: followupAgentId, taskId: followupTaskId,
+        text: String(msg.text || '').trim() });
+    } catch (err) {
+      log.warn(`transcript confirmation reply hook failed cid=${cid}: ${(err as Error).message}`);
+    }
+  }
   let backendFollowupHandled = false;
   if (backendFollowupAgentId) {
-    backendFollowupHandled = true;
-    if (fromKind === 'user' && backendFollowupTaskId) {
-      const { restoreLegacyGlossaryConfirmation } = await import('../transcript-confirmation-recovery');
-      await restoreLegacyGlossaryConfirmation(uid, cid, backendFollowupAgentId, backendFollowupTaskId);
-      const { resolveGlossaryTextReply } = await import('../transcript-confirmation');
-      resolveGlossaryTextReply(uid, { cid, agentId: backendFollowupAgentId, taskId: backendFollowupTaskId,
-        text: String(msg.text || '').trim() });
-    }
     const priorSlice = (await readSlice(uid, cid, backendFollowupAgentId))
       .filter((row) => row.id !== msg.id && !row.deleted_at && !row.dispatch)
       .slice(-12);
@@ -3885,18 +3920,32 @@ async function _enqueueBody(
         ...(visibleContext ? { visibleContext } : {}),
         ...(attachments.length ? { attachments } : {}),
       });
+      backendFollowupHandled = true;
     } catch (err) {
-      log.warn(`interactive Backend follow-up admission failed cid=${cid}: ${(err as Error).message}`);
-      await appendProjectedAgentMessage({
-        uid,
-        cid,
-        agentId: backendFollowupAgentId,
-        turnId: `turn-followup-${msg.id}`,
-        text: t('cogseed.runtime_failed'),
-        failureKind: 'runtime',
-        failureCode: 'runtime_admission_failed',
-        terminalStatus: 'failed',
-      });
+      if (isCogSeedFollowupNotRuntimeOwnedError(err)) {
+        // The Runtime declined ownership because the asking turn belongs to
+        // the Group Chat executor. Do NOT consume the answer into a failure:
+        // leave `backendFollowupHandled` false so the recipient dispatch below
+        // continues the Agent in the executor that asked the question.
+        log.warn(`interactive Backend follow-up deferred to Group Chat cid=${cid} agent=${backendFollowupAgentId}: ${(err as Error).message}`);
+      } else {
+        log.warn(`interactive Backend follow-up admission failed cid=${cid}: ${(err as Error).message}`);
+        await appendProjectedAgentMessage({
+          uid,
+          cid,
+          agentId: backendFollowupAgentId,
+          turnId: `turn-followup-${msg.id}`,
+          // Attribute the failure to the run that carried this message so the
+          // Run summary reports `runtime_admission_failed` instead of
+          // `no_terminal` (a "missing contribution" with no cause).
+          ...(params.runId ? { runId: params.runId } : {}),
+          text: t('cogseed.runtime_failed'),
+          failureKind: 'runtime',
+          failureCode: 'runtime_admission_failed',
+          terminalStatus: 'failed',
+        });
+        backendFollowupHandled = true;
+      }
     }
   }
 

@@ -23,6 +23,7 @@ import {
   readCogSeedTask,
   updateCogSeedTask,
 } from './task-store';
+import { CogSeedGroupChatTaskAdmissionError } from './followup-errors';
 import { resolveRuntimeCapabilities } from './messaging-capability-policy';
 import { resolveRuntimeToolPolicyForRun } from './runtime-tool-policy';
 import { buildDispatchedRuntimeAssetContext, buildRuntimeAssetContext } from './runtime-asset-context';
@@ -1133,7 +1134,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
   async function retryTaskUnlocked(userId: string, taskId: string, requestId: string): Promise<CogSeedTaskRecord> {
     const operation = async (): Promise<CogSeedTaskRecord> => {
       const retried = await retryStoredCogSeedTask(userId, taskId, requestId);
-      if (retried.executionKind === 'group-chat') throw new Error('Group Chat tasks cannot run in CogSeed Runtime');
+      if (retried.executionKind === 'group-chat') throw new CogSeedGroupChatTaskAdmissionError(retried.taskId);
       if (retried.status !== 'created') return retried;
       const capabilities = await resolveRuntimeCapabilities(userId, retried.requestId, retried.runtimeSessionId);
       const retryInput: StartCogSeedTaskInput & { runtimeSessionId?: string } = {
@@ -1331,7 +1332,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         async () => {
           const current = await readCogSeedTask(userId, taskId);
           if (!current) throw new Error('CogSeed task not found');
-          if (current.executionKind === 'group-chat') throw new Error('Group Chat tasks cannot run in CogSeed Runtime');
+          if (current.executionKind === 'group-chat') throw new CogSeedGroupChatTaskAdmissionError(current.taskId);
           if (current.lastResumeRequestId === input.requestId
             && current.lastResumeRequestFingerprint
             && current.lastResumeRequestFingerprint !== requestFingerprint) {
@@ -1384,7 +1385,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
               }
               return { ...task, ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}), lastResumeRequestId: input.requestId, lastResumeRequestFingerprint: requestFingerprint };
             });
-            if (reserved.executionKind === 'group-chat') throw new Error('Group Chat tasks cannot run in CogSeed Runtime');
+            if (reserved.executionKind === 'group-chat') throw new CogSeedGroupChatTaskAdmissionError(reserved.taskId);
             const resumeInput: StartCogSeedTaskInput & { runtimeSessionId?: string } = {
               requestId: input.requestId,
               task: continuation,
