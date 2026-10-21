@@ -2285,6 +2285,7 @@
   "project.todo.title": "待办",
   "provider.kimi_coding.note_subscription": "需 Moonshot Coding Plan 月付订阅",
   "provider.moonshot.note_paygo": "Moonshot 开放平台按量付费账户",
+  "provider.zai.note_coding_plan": "需智谱 Coding Plan 订阅",
   "quality.empty": "没有发现问题。",
   "quality.fix.agent_category_invalid": "请使用 agent-creator 中安全的 marketplace 分类代码。",
   "quality.fix.agent_category_missing": "请添加 `category`，使用 agent-creator 中定义的分类代码。",

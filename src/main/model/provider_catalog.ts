@@ -85,7 +85,8 @@ export const CATALOG: readonly CatalogEntry[] = [
   { id: 'google',       label: 'Google Gemini', docsUrl: 'https://aistudio.google.com/app/apikey' },
   { id: 'anthropic',    label: 'Anthropic',     docsUrl: 'https://console.anthropic.com/settings/keys' },
 
-  { id: 'zai',                label: 'Zhipu GLM',     docsUrl: 'https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys',      region: 'cn' },
+  { id: 'zai',                label: 'Zhipu GLM',     docsUrl: 'https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys',      region: 'cn',
+    subscriptionNote: 'provider.zai.note_coding_plan' },
   // Moonshot has two independently-billed endpoints:
   //   - `moonshot` → https://api.moonshot.cn/v1 (OpenAI-compatible,
   //     pay-as-you-go open platform).

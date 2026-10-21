@@ -2161,6 +2161,7 @@
   "project.todo.status_todo": "未着手",
   "project.todo.title": "ToDo",
   "provider.kimi_coding.note_subscription": "Moonshot Coding Plan の月額サブスクリプションが必要です",
+  "provider.zai.note_coding_plan": "Zhipu Coding Plan のサブスクリプションが必要です",
   "provider.moonshot.note_paygo": "Moonshot Open Platform の従量課金アカウント",
   "quality.empty": "指摘事項はありません。",
   "quality.fix.agent_category_invalid": "agent-creator の安全な marketplace カテゴリコードを使用してください。",

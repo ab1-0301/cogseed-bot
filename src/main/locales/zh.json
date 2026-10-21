@@ -227,6 +227,7 @@
   "process.skill.metadata_updated": "▶ 更新技能元信息",
   "provider.kimi_coding.note_subscription": "Kimi Coding Plan 月付订阅专用，走 Anthropic 协议端点，与 Moonshot 按量付费 API key 独立",
   "provider.moonshot.note_paygo": "按量付费开放平台 API key，与 Kimi Coding Plan 月付订阅独立计费、不通用",
+  "provider.zai.note_coding_plan": "智谱 Coding Plan 订阅专用，走国内编码端点；与通用 API key 独立",
   "skills.errors.builtin_conflict": "技能名「{name}」与平台技能冲突，请换一个名称",
   "skills.errors.container_empty": "`<skill>` 容器为空，没有要写入的内容",
   "skills.errors.copy_failed": "复制文件失败：{message}",

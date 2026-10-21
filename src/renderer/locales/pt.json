@@ -2161,6 +2161,7 @@
   "project.todo.status_todo": "A fazer",
   "project.todo.title": "A fazer",
   "provider.kimi_coding.note_subscription": "Requer assinatura mensal do Moonshot Coding Plan",
+  "provider.zai.note_coding_plan": "Requer assinatura do Zhipu Coding Plan",
   "provider.moonshot.note_paygo": "Conta pré-paga Moonshot Open Platform",
   "quality.empty": "Nenhuma descoberta.",
   "quality.fix.agent_category_invalid": "Use um código de categoria de Marketplace seguro do agente-criador.",

@@ -227,6 +227,7 @@
   "process.skill.metadata_updated": "▶ Updated skill metadata",
   "provider.kimi_coding.note_subscription": "Kimi Coding Plan monthly subscription only — uses the Anthropic-protocol endpoint, separate from the pay-as-you-go Moonshot API key",
   "provider.moonshot.note_paygo": "Pay-as-you-go open-platform API key — billed separately from the Kimi Coding Plan subscription; the two keys are not interchangeable",
+  "provider.zai.note_coding_plan": "Zhipu Coding Plan subscription only — uses the China-region coding endpoint, separate from general API keys",
   "skills.errors.builtin_conflict": "Skill name \"{name}\" conflicts with a marketplace skill. Please choose another name.",
   "skills.errors.container_empty": "Empty `<skill>` container — nothing to write",
   "skills.errors.copy_failed": "Failed to copy files: {message}",

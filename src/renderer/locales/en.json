@@ -2304,6 +2304,7 @@
   "project.todo.title": "To-do",
   "provider.kimi_coding.note_subscription": "Requires Moonshot Coding Plan monthly subscription",
   "provider.moonshot.note_paygo": "Moonshot Open Platform pay-as-you-go account",
+  "provider.zai.note_coding_plan": "Requires Zhipu Coding Plan subscription",
   "quality.empty": "No findings.",
   "quality.fix.agent_category_invalid": "Use a safe marketplace category code from agent-creator.",
   "quality.fix.agent_category_missing": "Add `category` using the category codes defined by agent-creator.",

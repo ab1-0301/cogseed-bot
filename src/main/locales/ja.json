@@ -226,6 +226,7 @@
   "process.skill.metadata_rejected": "◯ スキルのメタ情報更新を拒否しました",
   "process.skill.metadata_updated": "▶ スキルのメタ情報を更新しました",
   "provider.kimi_coding.note_subscription": "Kimi Coding Plan 月額サブスクリプション専用です。Anthropic 互換エンドポイントを使用し、従量課金の Moonshot API キーとは別です",
+  "provider.zai.note_coding_plan": "Zhipu Coding Plan サブスクリプション専用です。中国リージョンのコーディングエンドポイントを使用し、汎用 API キーとは別です",
   "provider.moonshot.note_paygo": "従量課金のオープンプラットフォーム API キーです。Kimi Coding Plan サブスクリプションとは別課金で、2 種類のキーは互換性がありません",
   "recall.asset_approval.card_title": "AI がこの資産の変更を提案しています",
   "recall.asset_approval.card_asset": "対象資産",

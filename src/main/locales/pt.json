@@ -226,6 +226,7 @@
   "process.skill.metadata_rejected": "◯ Atualização de metadados recusada",
   "process.skill.metadata_updated": "▶ Metadados de habilidades atualizados",
   "provider.kimi_coding.note_subscription": "Apenas assinatura mensal do Kimi Coding Plan – usa o endpoint do protocolo Anthropic, separado da chave da API Moonshot pré-paga",
+  "provider.zai.note_coding_plan": "Apenas assinatura do Zhipu Coding Plan – usa o endpoint de codificação da região da China, separado das chaves de API gerais",
   "provider.moonshot.note_paygo": "Chave de API de plataforma aberta pré-paga – cobrada separadamente da assinatura do Kimi Coding Plan; as duas chaves não são intercambiáveis",
   "recall.asset_approval.card_title": "A IA propõe uma alteração neste ativo",
   "recall.asset_approval.card_asset": "Ativo",
