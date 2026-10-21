@@ -47,7 +47,7 @@ import {
 import { readMembers } from '../group_chat/state';
 import type { GroupMessage } from '../group_chat/visibility';
 import { readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
-import { readFeedbackVersionContext } from './feedback-version-context';
+import { assertFeedbackResultContextsCurrent, readFeedbackVersionContext } from './feedback-version-context';
 import {
   isAutoCaptureEligible,
   confirmRecallOntologyCandidate,
@@ -1760,7 +1760,12 @@ async function loadStoredPromptMessages(
   if (wanted.size !== selected.length || !selected.length || capture.messageIds.some(id => !byId.has(id))) {
     throw new CaptureFailure('source_unavailable', 'capture messages are unavailable');
   }
+  // A frozen worker result cannot be replaced by a later result under the same
+  // execution id when an interrupted summary or preparation resumes.
+  if (capture.feedbackVersionContexts) await assertCaptureFeedbackCurrent(userId, capture);
   const feedbackContext = await readFeedbackVersionContext(userId, capture.conversationId, capture.feedbackObservations || []);
+  if (feedbackContext.some(observation => observation.resultSource && observation.resultContext?.status !== 'available'))
+    throw new CaptureFailure('source_unavailable', 'feedback execution context is unavailable');
   if (feedbackContext.length) {
     assertNotForbiddenToPersist([JSON.stringify(feedbackContext)]);
     await updateCapture(userId, capture.id, current => ({ ...current, feedbackVersionContexts: feedbackContext }));
@@ -1774,6 +1779,13 @@ async function loadStoredPromptMessages(
       conversationId: artifact.conversationId || capture.conversationId,
     })),
   }));
+}
+
+async function assertCaptureFeedbackCurrent(userId: string, capture: RecallCaptureRecord): Promise<void> {
+  try {
+    await assertFeedbackResultContextsCurrent(userId, capture.conversationId,
+      capture.feedbackVersionContexts || capture.feedbackObservations || []);
+  } catch { throw new CaptureFailure('source_unavailable', 'feedback execution context changed or is unavailable'); }
 }
 
 /** Local shortlist only. The independent model value decision follows this
@@ -1891,6 +1903,7 @@ function hasPreparedRuleSourceAssessment(userId: string, capture: RecallCaptureR
 async function persistPreparedCapture(userId: string, capture: RecallCaptureRecord,
   checkpoint: RecallCaptureFormationCheckpoint, canContinue: () => Promise<boolean>, signal?: AbortSignal, settle = true): Promise<RecallCaptureRecord> {
   const id = capture.id;
+  await assertCaptureFeedbackCurrent(userId, capture);
   const candidates: RecallCandidateRecord[] = [];
   for (const group of checkpoint.groups) {
     if (signal?.aborted || !await canContinue()) return settleInterruptedCapture(userId, id);
@@ -1941,6 +1954,7 @@ async function persistPreparedCapture(userId: string, capture: RecallCaptureReco
         input = { ...input, ontologyFormation: { ...input.ontologyFormation,
           blockedReasons: [...new Set([...input.ontologyFormation.blockedReasons, 'ontology_baseline_changed'])] } };
       }
+      await assertCaptureFeedbackCurrent(userId, capture);
       try { candidate = await submitCognitionCandidate(userId, input); }
       catch (error) {
         if (String((error as Error).message).includes('forbidden to persist')) {
@@ -2253,6 +2267,8 @@ export async function runRecallCapture(
     // may be extracted; it must not delete contextual messages from the input.
 
     let recallView: RecallViewRecord | undefined;
+    const feedbackSourceRefs = (capture.feedbackVersionContexts || []).flatMap(observation =>
+      observation.resultContext?.status === 'available' ? observation.resultContext.sourceRefs : []);
     let activeTeachingSignals: Awaited<ReturnType<typeof listUserTeachingSignals>> = [];
     try {
       activeTeachingSignals = (await listUserTeachingSignals(userId, {
@@ -2268,6 +2284,8 @@ export async function runRecallCapture(
             !isRecallViewExpired(existing)
             && existing.purpose === 'conversation_capture'
             && existing.workspaceId === workspaceId
+            && feedbackSourceRefs.every(source => existing.sourceRefs.some(ref => ref.kind === source.kind
+              && ref.subtype === source.subtype && ref.id === source.id && ref.sourceVersion === source.sourceVersion && !ref.degraded))
             && sameIds(
               existing.sourceRefs
                 .filter((ref) => ref.kind === 'user_teaching_signal' && !ref.degraded)
@@ -2310,6 +2328,7 @@ export async function runRecallCapture(
             sourceVersion: message.ts,
           }))),
           ...executionGroups.flatMap((group) => group.items),
+          ...feedbackSourceRefs,
           ...activeTeachingSignals.map((signal) => ({
             kind: 'user_teaching_signal' as const,
             subtype: 'teaching' as const,
@@ -2447,6 +2466,7 @@ export async function runRecallCapture(
         }
       });
     }
+    await assertCaptureFeedbackCurrent(userId, capture);
     const extractionCompletedAt = capture.extractionCompletedAt || new Date().toISOString();
     // Freeze parsed proposals before the support call. A later window resumes
     // these exact identities rather than paying for another extraction.
@@ -2741,6 +2761,7 @@ export async function runRecallCapture(
                 || message.text.slice(0, 1_000),
             })),
             ...artifactRefs,
+            ...feedbackSourceRefs,
           ],
         };
         assertSafeCaptureSummary(preparedInput);

@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { safeId } from '../../storage';
 import { createLogger } from '../../logger';
 import { listInjectionReceipts, type InjectionReceipt } from './injection-receipt';
-import { AGENT_READ_PROJECTION_ID, recordAssetUsageReceipt, type AssetUsageReceipt } from './asset-usage-receipt';
+import { AGENT_READ_PROJECTION_ID, DISPATCH_PROJECTION_ID, recordAssetUsageReceipt, type AssetUsageReceipt } from './asset-usage-receipt';
 import { locatePersistedResultExcerpt, readPersistedConversationResult, type PersistedResultContent } from './persisted-result-content';
+import { readGroupExecutionResult, readDispatchBindingContext, type GroupExecutionResultSource } from './execution-result-content';
 const log = createLogger('asset-usage-claim');
 
 /** A model report is a pending claim, not a persisted adoption or effect proof. */
@@ -57,10 +58,14 @@ export async function prepareAssetUsageClaim(userId: string, taskRunId: string, 
  * callers supply cid to re-read actual deliverables. The legacy text-only path
  * retains its contract and never authorizes reading caller-named files. */
 export async function finalizeAssetUsageClaims(userId: string, input: {
-  cid?: string; taskRunId: string; messageId: string; finalText?: string; claims: AssetUsageClaim[];
+  cid?: string; taskRunId: string; messageId: string; finalText?: string; claims: AssetUsageClaim[]; resultSource?: GroupExecutionResultSource; taskText?: string;
 }): Promise<AssetUsageReceipt[]> {
   if (!safeId(input.taskRunId) || !safeId(input.messageId)) throw new Error('invalid asset usage final message');
-  const persisted = input.cid ? await readPersistedConversationResult(userId, { ...input, cid: input.cid }) : undefined;
+  const readResult = async () => input.resultSource ? readGroupExecutionResult(userId, input.resultSource)
+    : input.cid ? readPersistedConversationResult(userId, { ...input, cid: input.cid }) : undefined;
+  if (input.resultSource && (input.cid !== input.resultSource.conversationId || input.resultSource.executionId !== `turn-${input.taskRunId}`
+    || input.messageId !== `execution-result-${input.resultSource.executionId}`)) throw new Error('invalid execution claim identity');
+  const persisted = await readResult();
   if (input.cid && !persisted) return [];
   const legacyText = typeof input.finalText === 'string' ? input.finalText : '';
   const result: PersistedResultContent = persisted?.content || { text: legacyText,
@@ -69,7 +74,7 @@ export async function finalizeAssetUsageClaims(userId: string, input: {
   const injections = await listInjectionReceipts(userId, input.taskRunId);
   // All claims in one final message observe the same deliverable snapshot.
   // Recheck it once before writes, rather than re-extracting every file per asset.
-  const current = input.cid ? await readPersistedConversationResult(userId, { ...input, cid: input.cid }) : undefined;
+  const current = await readResult();
   if (input.cid && !current) return [];
   const changed = !!persisted && current?.fingerprint !== persisted.fingerprint;
   const observed = changed ? current!.content : result;
@@ -84,10 +89,17 @@ export async function finalizeAssetUsageClaims(userId: string, input: {
       && version(receipt.assetVersion) === version(claim.assetVersion)
       && receipt.messageId === input.messageId && receipt.boundary === 'real'
       && !!receipt.projectionId && receipt.status === 'injected')
+      ?? injections.find(receipt => receipt.status === 'dispatched' && receipt.dispatchBinding && receipt.assetId === claim.assetId
+        && version(receipt.assetVersion) === version(claim.assetVersion) && receipt.messageId === input.messageId && receipt.boundary === 'real')
       ?? injections.find((receipt) => isAgentReadSnapshot(receipt, claim.assetId, claim.assetVersion));
     if (!injection) continue;
-    const viaAgentRead = !injection.projectionId;
-    const projectionId = injection.projectionId || AGENT_READ_PROJECTION_ID;
+    if (injection.dispatchBinding && (!input.cid || !await readDispatchBindingContext(userId, injection, { ...input, cid: input.cid }).catch(() => undefined))) continue;
+    if (injection.dispatchBinding) {
+      const { readableCheckAsset } = await import('./cognition-output-check');
+      if (!await readableCheckAsset(userId, injection, { ...input, cid: input.cid!, taskText: input.taskText || '' }).catch(() => undefined)) continue;
+    }
+    const viaAgentRead = injection.channel === 'agent_read';
+    const projectionId = injection.projectionId || (injection.dispatchBinding ? DISPATCH_PROJECTION_ID : AGENT_READ_PROJECTION_ID);
     const key = `${projectionId}:${injection.assetId}:${injection.assetVersion}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -106,7 +118,8 @@ export async function finalizeAssetUsageClaims(userId: string, input: {
       ...(reportFailure ? { reportFailure } : {}),
       ...(input.cid ? { resultRefs: observed.refs, resultCoverage: observed.coverage,
         ...(!reportFailure && evidence ? { outputEvidence: evidence } : {}) } : {}),
-      evidenceRefs: [{ kind: 'message', id: input.messageId, title: 'Asset-specific final output' }],
+      ...(input.resultSource ? { resultSource: input.resultSource } : {}),
+      evidenceRefs: [{ kind: input.resultSource ? 'execution' : 'message', id: input.resultSource?.executionId || input.messageId, title: 'Asset-specific final output' }],
       reason: reportFailure
         ? 'The model reported adoption, but its literal output evidence could not be established in the complete, unchanged persisted deliverables. Adoption remains unknown; this is not rejection or effectiveness verification.' : viaAgentRead
         ? 'Model-reported adoption tied to a host-recorded agent_read snapshot of this asset version and the persisted final output; not effectiveness verification.'
@@ -118,4 +131,9 @@ export async function finalizeAssetUsageClaims(userId: string, input: {
     }
   }
   return recorded;
+}
+
+export async function finalizeExecutionAssetUsageClaims(userId: string, source: GroupExecutionResultSource, claims: AssetUsageClaim[], taskText = '') {
+  const result = await readGroupExecutionResult(userId, source);
+  return finalizeAssetUsageClaims(userId, { cid: source.conversationId, taskRunId: result.taskRunId, messageId: result.anchorId, claims, resultSource: source, taskText });
 }

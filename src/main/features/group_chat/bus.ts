@@ -7025,7 +7025,8 @@ async function runActorTurnBody(
           else if (turnAssetUsageClaims.length < 12) turnAssetUsageClaims.push({ ...claim });
           else throw new Error('asset usage report limit reached');
         },
-        suppliedAbilityAssets: recallCitations.map((citation) => ({ assetId: citation.assetId, assetVersion: citation.version })),
+        suppliedAbilityAssets: [...new Map([...recallCitations.map(citation => ({ assetId: citation.assetId, assetVersion: citation.version })),
+          ...dispatchedUsage].map(asset => [`${asset.assetId}:${asset.assetVersion}`, asset])).values()],
         // Every in-process turn reports its resolved runtime (actual
         // provider/model after override / fallback). Commander keeps its
         // existing collector; all actors also emit the live execution-config
@@ -8251,16 +8252,6 @@ async function runActorTurnBody(
         });
       }));
     }
-    if (!outcome.failureKind && !errText && !aborted && turnAssetUsageClaims.length) {
-      try {
-        const { finalizeAssetUsageClaims } = await import('../recall/asset-usage-claim');
-        await finalizeAssetUsageClaims(uid, {
-          cid, taskRunId: item.turnId, messageId: persistedMsg.id, claims: turnAssetUsageClaims,
-        });
-      } catch {
-        log.warn('asset-specific adoption persistence failed; final message preserved');
-      }
-    }
     if (!outcome.failureKind && !errText && !aborted && persistedMsg && String(outcome.text || '').includes('[[ontology:')) {
       try {
         const { finalizeOntologyUsageCitations } = await import('../cognition/ontology/usage-receipt');
@@ -8295,6 +8286,7 @@ async function runActorTurnBody(
     if (catalogRelevantIds.size > 0) {
       try {
         const usedThisTurn = new Set<string>(persistedRecallCitations.map((citation) => String((citation as { asset_id?: string }).asset_id || (citation as { assetId?: string }).assetId || '')));
+        for (const grant of dispatchedUsage) usedThisTurn.add(grant.assetId);
         const { listInjectionReceipts, recordInjectionReceipt } = await import('../recall/injection-receipt');
         for (const receipt of await listInjectionReceipts(uid, item.turnId)) {
           // 派发使用的回执形态是 status='dispatched' + channel='projection'
@@ -8341,6 +8333,32 @@ async function runActorTurnBody(
     });
   }
 
+  if (actor.kind === 'worker' && !errText && !aborted && workingText.trim()) {
+    try {
+      const { bindExecutionResultOutput } = await import('../recall/execution-result-content');
+      await bindExecutionResultOutput(uid, `turn-${item.turnId}`, cid, actor.id, workingText, produced);
+    } catch (error) {
+      log.warn('anonymous execution result binding unavailable', { error: logErrorRef(error) });
+    }
+  }
+
+  const successfulResult = !errText && !aborted && (actor.kind === 'worker' ? !!workingText.trim()
+    : !!persistedMsg && outcome.kind === 'persist' && !outcome.failureKind);
+  const executionSource = actor.kind === 'worker' ? { kind: 'group_execution' as const,
+    executionId: `turn-${item.turnId}`, conversationId: cid, actorId: actor.id } : undefined;
+  const resultAnchor = dispatchedMessageId || (executionSource ? `execution-result-${executionSource.executionId}` : undefined);
+  let dispatchBinding: import('../recall/execution-result-content').DispatchBinding | undefined;
+  if (successfulResult && dispatchedUsage.length && resultAnchor) {
+    const { readDispatchSourceMessage } = await import('../recall/execution-result-content');
+    const source = await readDispatchSourceMessage(uid, cid, item.runId).catch(() => undefined);
+    dispatchBinding = { executionId: `turn-${item.turnId}`, conversationId: cid, actorId: actor.id,
+      ...(item.runId ? { runId: item.runId } : {}), ...(source ? { sourceMessageId: source.id } : {}),
+      scope: { ...(turnProjectId ? { projectId: turnProjectId } : {}), ...(turnSpaceId ? { workspaceId: turnSpaceId } : {}),
+        ...(turnConversationKind ? { conversationKind: turnConversationKind } : {}),
+        ...(actor.kind === 'agent' ? { agentId: actor.id } : {}),
+        ...(turnAttachmentMetadata.attachmentTypes.length ? { fileKinds: turnAttachmentMetadata.attachmentTypes } : {}) } };
+  }
+
     // 派发与宿主注入共用使用账本，分别记 dispatched 与 injected。匿名 worker 的
     // silent 回合也要结算；仅 visible 回合提供持久化 messageId。
   if (dispatchedUsage.length) {
@@ -8362,37 +8380,32 @@ async function runActorTurnBody(
       assetId: grant.assetId,
       assetVersion: grant.assetVersion,
       taskRunId: item.turnId,
-      ...(dispatchedMessageId ? { messageId: dispatchedMessageId } : {}),
+      ...(resultAnchor ? { messageId: resultAnchor } : {}),
       boundary: 'real',
       status: 'dispatched',
       channel: 'projection',
+      ...(dispatchBinding ? { dispatchBinding } : {}),
     })));
   }
 
-  if (persistedMsg && outcome.kind === 'persist' && !outcome.failureKind && !errText && !aborted) {
+  if (successfulResult) {
+    const currentTaskText = String(item.sourceMessageText || item.llmPayload || '');
+    const outputCheckTaskText = recallTaskGoal.trim() === currentTaskText.trim() ? currentTaskText
+      : [recallTaskGoal, currentTaskText].filter(Boolean).join('\n');
+    if (turnAssetUsageClaims.length) {
+      try {
+        const { finalizeAssetUsageClaims, finalizeExecutionAssetUsageClaims } = await import('../recall/asset-usage-claim');
+        if (executionSource) await finalizeExecutionAssetUsageClaims(uid, executionSource, turnAssetUsageClaims, outputCheckTaskText);
+        else if (persistedMsg) await finalizeAssetUsageClaims(uid, { cid, taskRunId: item.turnId, messageId: persistedMsg.id,
+          claims: turnAssetUsageClaims, taskText: outputCheckTaskText });
+      } catch { log.warn('asset-specific adoption persistence failed; result preserved'); }
+    }
     try {
-      const { checkPersistedCognitionOutput } = await import('../recall/cognition-output-check');
-      const currentTaskText = String(item.sourceMessageText || item.llmPayload || '');
-      // A newly opened requirement usually repeats this exact user message.
-      // Keep one original copy so literal task evidence remains unambiguous;
-      // a genuinely different goal and follow-up must both remain available.
-      const outputCheckTaskText = recallTaskGoal.trim() === currentTaskText.trim()
-        ? currentTaskText
-        : [recallTaskGoal, currentTaskText].filter(Boolean).join('\n');
-      await checkPersistedCognitionOutput(uid, { cid, taskRunId: item.turnId, messageId: persistedMsg.id,
+      const { checkPersistedCognitionOutput, checkPersistedExecutionCognitionOutput } = await import('../recall/cognition-output-check');
+      if (executionSource) await checkPersistedExecutionCognitionOutput(uid, executionSource, outputCheckTaskText);
+      else if (persistedMsg) await checkPersistedCognitionOutput(uid, { cid, taskRunId: item.turnId, messageId: persistedMsg.id,
         taskText: outputCheckTaskText });
-    } catch {
-      log.warn('cognition result check unavailable; successful reply preserved');
-    }
-  }
-
-  if (actor.kind === 'worker' && !errText && !aborted && workingText.trim()) {
-    try {
-      const { bindExecutionResultOutput } = await import('../recall/execution-result-content');
-      await bindExecutionResultOutput(uid, `turn-${item.turnId}`, cid, actor.id, workingText, produced);
-    } catch (error) {
-      log.warn('anonymous execution result binding unavailable', { error: logErrorRef(error) });
-    }
+    } catch { log.warn('cognition result check unavailable; successful result preserved'); }
   }
 
   // Ephemeral worker (anonymous run_worker, run via runNestedDispatch) is

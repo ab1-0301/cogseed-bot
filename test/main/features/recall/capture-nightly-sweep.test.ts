@@ -86,6 +86,33 @@ async function records() {
 const answer = (value: unknown) => ({ text: JSON.stringify(value), meta: {} });
 const positive = { eligible: true, reason: 'A durable traceability rule', evidence: [{ messageId: 'u1', quote: 'Always keep decisions traceable.' }] };
 
+async function workerFeedbackFixture() {
+  const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+  const record = (await records())[0];
+  const observation = { id: 'nf-worker', messageId: 'u1', assetId: 'aa-worker', assetVersion: '1', taskRunId: 'synthetic-turn',
+    feedback: 'negative' as const, updatedAt: WINDOW,
+    resultSource: { kind: 'group_execution' as const, executionId: 'exec-worker', conversationId: 'cid', actorId: 'worker-1' } };
+  const sourceRef = { kind: 'execution_evaluation' as const, taxonomyVersion: 2 as const, subtype: 'execution' as const,
+    scope: 'conversation' as const, id: 'exec-worker', sourceVersion: WINDOW };
+  const resultContext = { status: 'available' as const, fingerprint: 'worker-result-snapshot', text: 'The delivered report omitted source references.',
+    refs: [{ kind: 'execution_output' as const, id: 'exec-worker:output', status: 'readable' as const }],
+    coverage: { complete: true, totalFiles: 0, readableFiles: 0 }, sourceRefs: [sourceRef] };
+  const context = { ...observation, resultContext, versionContext: { status: 'current' } };
+  await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!,
+    feedbackRevision: 'f'.repeat(64), feedbackObservations: [observation] }));
+  const feedback = await import('../../../../src/main/features/recall/feedback-version-context');
+  const read = vi.spyOn(feedback, 'readFeedbackVersionContext').mockResolvedValue([context]);
+  const verify = vi.spyOn(feedback, 'assertFeedbackResultContextsCurrent').mockResolvedValue();
+  const proposal = { judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions',
+    value: 'Future decisions remain auditable.', suggestedType: 'rule', suggestedScope: 'project',
+    suggestedAction: 'create', risk: 'low', evidence: ['m1'],
+    applicableWhen: ['When recording decisions'], forbiddenWhen: ['Without original evidence'] };
+  mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [proposal] }));
+  mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'worker-candidate', status: 'pending_review' }));
+  return { capture, record, observation, sourceRef, resultContext, context, read, verify,
+    restore: () => { read.mockRestore(); verify.mockRestore(); } };
+}
+
 describe('the sole nightly cognition pipeline', () => {
   it('manual sweep bypasses the nightly window and reviews the due day', async () => {
     vi.setSystemTime(new Date(at(12, 20)));
@@ -618,6 +645,75 @@ describe('the sole nightly cognition pipeline', () => {
     expect(summaryInput.segments.find((segment: any) => segment.messageId === 'a1').observations).toEqual([expect.objectContaining({ feedback: 'negative' })]);
     expect(await feedback.queuedNightlyFeedback(USER)).toEqual([]);
     expect(mocks.saveCandidate).not.toHaveBeenCalled();
+  });
+  it('stops unavailable worker feedback before any summary or value model call', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      f.read.mockResolvedValue([{ ...f.context, resultContext: { status: 'unavailable' } }]);
+      expect(await f.capture.runRecallCapture(USER, f.record.id)).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
+      expect(mocks.runSummary).not.toHaveBeenCalled(); expect(mocks.runModel).not.toHaveBeenCalled();
+      expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    } finally { f.restore(); }
+  });
+  it('carries worker feedback as supplementary result context and source refs without changing user evidence', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      const result = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(result.status).toBe('review_ready');
+      const summary = JSON.parse(mocks.runSummary.mock.calls[0][0].message);
+      expect(summary.segments.find((segment: any) => segment.messageId === 'u1')).toMatchObject({
+        text: positive.evidence[0].quote, observations: [f.context],
+      });
+      const extraction = JSON.parse(mocks.runModel.mock.calls[1][0].message);
+      expect(extraction.recallView.sourceRefs).toContainEqual({ kind: f.sourceRef.kind, subtype: f.sourceRef.subtype, id: f.sourceRef.id });
+      expect(extraction.messages[0]).toMatchObject({ id: 'u1', role: 'user', text: positive.evidence[0].quote, observations: [f.context] });
+      expect(result.formationCheckpoint!.groups[0].input.sourceRefs).toContainEqual(f.sourceRef);
+      expect(mocks.saveCandidate.mock.calls[0][1].sourceRefs).toContainEqual(f.sourceRef);
+      expect(result.valueJudgment?.evidence).toEqual([expect.objectContaining(positive.evidence[0])]);
+      expect(f.verify).toHaveBeenCalledWith(USER, 'cid', [f.context]);
+    } finally { f.restore(); }
+  });
+  it('rechecks worker feedback before a prepared group is submitted', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      let preparedChecks = 0;
+      f.verify.mockImplementation(async () => {
+        const current = await f.capture.readRecallCapture(USER, f.record.id);
+        if (current.formationCheckpoint?.groups.length && ++preparedChecks === 2) throw new Error('result changed before submission');
+      });
+      const result = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
+      expect(result.formationCheckpoint?.groups).toHaveLength(1);
+      expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    } finally { f.restore(); }
+  });
+  it('rejects changed worker feedback after extraction before freezing a preparation', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      f.verify.mockRejectedValue(new Error('worker result changed during extraction'));
+      const result = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
+      expect(mocks.runModel).toHaveBeenCalledTimes(2);
+      expect(result.formationCheckpoint).toBeUndefined();
+      expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    } finally { f.restore(); }
+  });
+  it('refuses changed worker feedback on checkpoint resume before replacing the frozen context', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      mocks.saveCandidate.mockRejectedValueOnce(new Error('candidate write unavailable'));
+      const prepared = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(prepared).toMatchObject({ status: 'failed', errorCode: 'candidate_save_failed' });
+      await f.capture.updateRecallJsonRecord(USER, 'captures', f.record.id, current => ({ ...current!, status: 'queued' }));
+      f.verify.mockRejectedValue(new Error('result file changed'));
+      f.read.mockClear(); mocks.runSummary.mockClear(); mocks.runModel.mockClear(); mocks.saveCandidate.mockClear();
+      const resumed = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(resumed).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
+      expect(resumed.feedbackVersionContexts).toEqual(prepared.feedbackVersionContexts);
+      expect(resumed.formationCheckpoint).toEqual(prepared.formationCheckpoint);
+      expect(f.read).not.toHaveBeenCalled(); expect(mocks.runSummary).not.toHaveBeenCalled();
+      expect(mocks.runModel).not.toHaveBeenCalled(); expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    } finally { f.restore(); }
   });
   it('extracts an explicit ontology-only group through the same nightly evidence gates', async () => {
     const capture = await api();
