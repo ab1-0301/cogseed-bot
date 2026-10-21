@@ -516,4 +516,24 @@ describe('联系人分组（A2A · FR-14/FR-15）', () => {
     const rows = h.members.memberRows('conversation', 'mentions');
     expect(rows.filter((row: any) => row.kind === 'contact')).toHaveLength(0);
   });
+
+describe('联系人点名令牌（A2A · D-01）', () => {
+  it('resolves a contact name to the contact account id', () => {
+    const table = h.members.mentionTableFrom(AGENTS, [{ user_id: 'cs_bob', name: 'Bob' }]);
+    const ids = h.members.mentionTokensIn('@Bob 帮我看下报价', table).map((t: any) => t.id);
+    expect(ids).toEqual(['cs_bob']);
+  });
+
+  it('keeps agent precedence when a contact shares an agent name', () => {
+    const table = h.members.mentionTableFrom(AGENTS, [{ user_id: 'cs_dup', name: 'Codex' }]);
+    const ids = h.members.mentionTokensIn('@Codex 在吗', table).map((t: any) => t.id);
+    expect(ids).toEqual(['cli-codex']);
+  });
+
+  it('does not invent contacts when none are provided', () => {
+    const table = h.members.mentionTableFrom(AGENTS, []);
+    const ids = h.members.mentionTokensIn('@Bob 你好', table).map((t: any) => t.id);
+    expect(ids).toEqual([]);
+  });
+});
 });

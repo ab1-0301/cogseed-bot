@@ -142,7 +142,7 @@
   // ─── 纯函数：正文点名标记 ─────────────────────────────────────────────────
 
   /** 名称表：CogSeed（含内建别名）+ 当前可用 Agent，长名优先匹配。 */
-  function mentionTableFrom(agents) {
+  function mentionTableFrom(agents, contacts) {
     const table = [{
       id: COMMANDER_ID,
       name: commanderName(),
@@ -152,7 +152,18 @@
       .filter((a) => a && a.agent_id && a.name)
       .sort((a, b) => String(b.name).length - String(a.name).length);
     for (const a of sorted) {
-      table.push({ id: String(a.agent_id), name: String(a.name), aliases: [] });
+      table.push({ id: String(a.agent_id), name: String(a.name), aliases: [], kind: 'agent' });
+    }
+    // 联系人（A2A）：点名联系人＝点名其助理（D-01），令牌用对方账号 id 作为身份。
+    // 与 Agent 同名时 Agent 优先——本地成员已经排在前面的位置，后者不会覆盖。
+    const contactRows = (Array.isArray(contacts) ? contacts : [])
+      .filter((c) => c && c.user_id && c.name)
+      .sort((a, b) => String(b.name).length - String(a.name).length);
+    const taken = new Set(table.map((row) => String(row.name).toLowerCase()));
+    for (const c of contactRows) {
+      const name = String(c.name);
+      if (taken.has(name.toLowerCase())) continue;
+      table.push({ id: String(c.user_id), name, aliases: [], kind: 'contact' });
     }
     return table;
   }
