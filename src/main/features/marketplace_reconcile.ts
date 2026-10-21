@@ -572,7 +572,7 @@ export async function reconcileInstalls(
   // server download URL. Exclude them before creating pull tasks so fetch never receives an
   // empty URL and the reconcile result cannot report a spurious failed pull.
   const agentsNeedingPull = manifest.agents.filter(
-    (r) => _isInstallRowAppCompatible(r, 'agent') && !!r.agent_json_url && _agentNeedsPull(uid, r),
+    (r) => _isInstallRowAppCompatible(r, 'agent') && _agentRowHasServerSource(r) && _agentNeedsPull(uid, r),
   );
   const skillsNeedingPull = manifest.skills.filter(
     (r) => _isInstallRowAppCompatible(r, 'skill') && _skillRowHasServerSource(r) && _skillNeedsPull(uid, r),
@@ -632,7 +632,18 @@ export async function reconcileInstalls(
   const agentTasks = agentsNeedingPull.map(async (row) => {
     try {
       _assertContinue(opts);
-      await _pullAgent(uid, row, opts);
+      if (row.agent_json_url) {
+        await _pullAgent(uid, row, opts);
+      } else {
+        // 新格式（`agent-package-v1`）没有可下载的 URL：与「更新」同一条完整安装路径，
+        // 按 `{content_id, version}` 经 B-02 取包、依赖一并补齐。默认安装的种子行、
+        // 别的设备同步来的行都靠这里落地（Hub 待改清单 §5）。
+        await installMarketplaceAgent(row.id, {
+          version: row.version, published_at: row.published_at,
+          ...(typeof row.updated_at === 'number' ? { updated_at: row.updated_at } : {}),
+          ...(row.min_app_version ? { min_app_version: row.min_app_version } : {}),
+        });
+      }
       clearAgentUpdateFailure(uid, row.id);
       pulled_agents++;
       bumpProgress();
@@ -918,6 +929,14 @@ function _agentPrivateSkillsExist(uid: string, id: string): boolean {
  */
 function _skillRowHasServerSource(row: SkillInstall): boolean {
   return row.seed_source !== 'builtin' && row.seed_source !== 'resource';
+}
+
+/**
+ * Agent 行是否有服务端来源：旧格式看 `agent_json_url`；没有 URL 的行只要**不是随包内置种子**，
+ * 就按新格式经完整安装取包（与 `_skillRowHasServerSource` 同一口径）。
+ */
+function _agentRowHasServerSource(row: AgentInstall): boolean {
+  return !!row.agent_json_url || (row.seed_source !== 'builtin' && row.seed_source !== 'resource');
 }
 
 function _skillNeedsPull(uid: string, row: SkillInstall): boolean {

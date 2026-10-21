@@ -2224,6 +2224,28 @@ export async function ensureDefaultInstalls(
           log.info(`skip default agent ${a.id}; requires CogSeed >= ${minAppVersion}`);
           continue;
         }
+        if (!a.agent_json_url) {
+          // 新格式（`agent-package-v1`）：Hub 的 `defaults` 不给 URL、`agents/detail` 也不出
+          // `agent_json`，只写一条空 URL 的种子行永远落不了地（Hub 待改清单 §5）。
+          // 这里直接走完整安装：依赖、私有技能、安全扫描与用户手动安装同一条路径。
+          if (installedAgents.has(a.id)) continue; // 已有行：内容缺失时由对账补装
+          const row = await _findAgentCatalogRowForInstall(a.id);
+          const refs = row ? _skillListFromCatalogRow(row) : null;
+          const removedDep = refs?.skillList.find((sid) => deletedSkills.has(sid));
+          if (removedDep) {
+            log.info(`skip default agent ${a.id}; dependency skill ${removedDep} was previously uninstalled`);
+            continue;
+          }
+          if (!canContinue()) return { seeded_agents: seededAgents, seeded_skills: seededSkills };
+          await installMarketplaceAgentForUser(uid, a.id, {
+            version: a.version || '1.0.0', published_at: a.published_at || 0,
+            ...(typeof a.updated_at === 'number' ? { updated_at: a.updated_at } : {}),
+            ...(minAppVersion ? { min_app_version: minAppVersion } : {}),
+          });
+          seededAgents++;
+          installedAgents.add(a.id);
+          continue;
+        }
         const depSeed = await _seedAgentSkillDependencies(
           uid, a.id, installedSkills, deletedSkills, canContinue,
           typeof a.version === 'string' ? a.version : undefined,
