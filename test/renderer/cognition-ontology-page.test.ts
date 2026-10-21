@@ -284,6 +284,17 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.container.innerHTML).toContain('data-ontology-action="directory-view"');
     expect(f.container.innerHTML).not.toContain('ont-module-cards');
   });
+  it('关系图中输入搜索会回到卡片搜索结果', async () => {
+    const f = pageHarness();
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('data-ontology-graph-mount');
+    input(f.container, 'search', '示例');
+    await new Promise(resolve => setTimeout(resolve, 260));
+    expect(f.container.innerHTML).toContain('ont-search-results');
+    expect(f.container.innerHTML).not.toContain('data-ontology-graph-mount');
+  });
   it('目录移除旧统计区，同时保留共同候选读取', async () => {
     const f = pageHarness();
     await f.context.window.mountCognitionOntology(f.container);
@@ -297,7 +308,7 @@ describe('本体工作台页面层级与接线', () => {
     const f = pageHarness({ [personal.id]: personal });
     await f.context.window.mountCognitionOntology(f.container);
     expect(f.container.innerHTML).toContain('ont-directory-compact');
-    expect(f.container.innerHTML).toContain('ont-count-pill');
+    expect(f.container.innerHTML).toContain('ont-count-text');
     expect(f.container.innerHTML).toContain('ont-library-subtitle');
     expect(f.container.innerHTML).toContain('ont-library-toolbar');
     expect(f.container.innerHTML).not.toContain('data-ontology-action="import"');
@@ -345,6 +356,8 @@ describe('本体工作台页面层级与接线', () => {
     expect(html).toContain('ont-module-cards');
     expect(html).not.toContain('data-ontology-graph-mount');
     expect(header).toContain('data-ontology-action="directory-view"');
+    expect(header).toContain('id="view-toggle"');
+    expect(header).toContain('ont-library-toolbar');
     expect(header).not.toContain('create-module');
     expect(header).not.toContain('ont-overflow');
     expect(html).not.toContain('ont-library-command');
