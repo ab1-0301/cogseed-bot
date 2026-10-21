@@ -71,7 +71,11 @@ function catalogPopupActions(origin, state) {
     case 'global': return { primary: 'use', secondary: [toggle] };
     case 'platform':
     // 卸载只在「已安装」页（2026-10-20 定）：弹窗只放和「用」有关的操作。
-    default: return { primary: 'use', secondary: s.updateAvailable ? ['update', toggle] : [toggle] };
+    // 随包内容不归 Hub 管、也不进「已安装」页（2026-10-21 定）：不给停用 / 更新，
+    // 只在它已被停用时留一个「启用」，免得用户再也开不回来。
+    default:
+      if (s.bundled) return { primary: 'use', secondary: s.enabled === false ? ['enable'] : [] };
+      return { primary: 'use', secondary: s.updateAvailable ? ['update', toggle] : [toggle] };
   }
 }
 

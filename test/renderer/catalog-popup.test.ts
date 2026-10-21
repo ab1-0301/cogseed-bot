@@ -60,6 +60,11 @@ describe('底部按钮（FR-007）', () => {
   it('已停用时切换按钮变成启用（FR-009）', () => {
     expect(actions('platform', { enabled: false }).secondary).toContain('enable');
   });
+  it('随包内容（2026-10-21 定）：只有使用，不给停用 / 更新；已被停用时只留启用', () => {
+    expect(actions('platform', { bundled: true })).toEqual({ primary: 'use', secondary: [] });
+    expect(actions('platform', { bundled: true, updateAvailable: true })).toEqual({ primary: 'use', secondary: [] });
+    expect(actions('platform', { bundled: true, enabled: false })).toEqual({ primary: 'use', secondary: ['enable'] });
+  });
 });
 
 describe('示例（FR-026）', () => {

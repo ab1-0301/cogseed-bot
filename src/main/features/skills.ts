@@ -27,6 +27,7 @@ import {
   userMarketplaceSkillsDir, userSystemSkillsDir, userSkillCatalogCacheFile,
 } from '../paths';
 import { currentAppVersion } from './marketplace';
+import { isBundledSkillId } from './builtin_bundled';
 import { chatAttachmentDirForConversation } from '../util/project-layout';
 import { evictSession } from '../model/core-agent/session-store';
 import { getActiveUserId } from './users';
@@ -148,6 +149,9 @@ export interface SkillListing {
   default_install?: boolean;
   /** Dev-only publishing metadata mirrored from marketplace metadata. */
   is_open_source?: boolean;
+  /** **Computed at load time, not persisted.** The packaged app ships this skill. Bundled skills
+   *  are not managed from the installed page (no disable / uninstall); see `builtin_bundled.ts`. */
+  bundled?: boolean;
   /** Marketplace review lifecycle status. Custom skills read it from SKILL.md, marketplace skills from `_install.json`. */
   status?: string;
   /** Owning agent's `agent_id` when the skill is agent-private (SKILL.md
@@ -972,6 +976,7 @@ async function _allSkillListingsCached(userId = getActiveUserId()): Promise<Skil
           ...(typeof defaultInstall === 'boolean' ? { default_install: defaultInstall } : {}),
           ...(typeof isOpenSource === 'boolean' ? { is_open_source: isOpenSource } : {}),
           ...(ownerAgent ? { ownerAgent } : {}),
+          ...(isMarketplaceSource(source) && isBundledSkillId(name) ? { bundled: true } : {}),
         });
       }
     }

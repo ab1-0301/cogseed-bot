@@ -1016,7 +1016,8 @@ function _catalogAgentCardHtml(row, lang) {
 
 /** 已安装平台智能体在 Hub 上有新版本时返回目录行（卡片「有更新」、详情「更新」）。 */
 function _agentCatalogUpdateRow(a) {
-  if (!a || _agentSource(a.source) !== 'marketplace' || typeof catalogUpdateRow !== 'function') return null;
+  // 随包智能体不由 Hub 更新（2026-10-21 定），不出「有更新」。
+  if (!a || a.bundled || _agentSource(a.source) !== 'marketplace' || typeof catalogUpdateRow !== 'function') return null;
   return catalogUpdateRow('agent', a.agent_id);
 }
 
@@ -1063,6 +1064,7 @@ function _openAgentCatalogPopup(agentId, catalogRow) {
   const lang = getLang();
   const id = String(src.agent_id || src.id || '');
   const installed = !!a;
+  const bundled = !!(a && a.bundled);
   const origin = a ? _agentCatalogOrigin(a) : 'platform';
   const catLabel = _resolveCategoryLabel(src.category, lang) || _generalCategoryLabel(lang);
   const version = src.version ? t('marketplace.version').replace('{version}', String(src.version)) : '';
@@ -1112,6 +1114,7 @@ function _openAgentCatalogPopup(agentId, catalogRow) {
     installed,
     enabled: a ? a.enabled !== false : true,
     contributable: a ? _isAgentContributable(a) : false,
+    bundled,
     installing: !a && installing,
     failed,
     updateAvailable: !!updateRow && !installing,
@@ -1149,14 +1152,16 @@ function renderAgentsGrid(agents) {
   const customAgents = agents.filter(_isAgentCustomOwned);
   const homeAgents = agents.filter((a) => !_isAgentCustomOwned(a));
   const platformInstalled = homeAgents.filter(_isAgentPlatformInstalled);
+  // 随包智能体照常出现在平台组，但不进「已安装」管理页（2026-10-21 定）。
+  const managedInstalled = platformInstalled.filter((a) => !a.bundled);
   if (_agentsSubView === 'installed') {
-    _renderAgentsChrome(customAgents.length, platformInstalled.length);
-    _renderAgentsInstalledView(platformInstalled, { gridEl, emptyEl, chipsHost });
+    _renderAgentsChrome(customAgents.length, managedInstalled.length);
+    _renderAgentsInstalledView(managedInstalled, { gridEl, emptyEl, chipsHost });
     return;
   }
   const viewAgents = isMine ? customAgents : homeAgents;
   const pendingRows = isMine ? [] : _agentsCatalogPending(platformInstalled);
-  _renderAgentsChrome(customAgents.length, platformInstalled.length);
+  _renderAgentsChrome(customAgents.length, managedInstalled.length);
   agents = viewAgents;
 
   if (!agents.length && !pendingRows.length) {

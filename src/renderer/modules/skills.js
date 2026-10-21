@@ -854,7 +854,8 @@ function _catalogSkillCardHtml(row, lang) {
 
 /** 已安装平台技能在 Hub 上有新版本时返回目录行（卡片「有更新」、详情「更新」）。 */
 function _skillCatalogUpdateRow(s) {
-  if (!_isSkillPlatformInstalled(s) || typeof catalogUpdateRow !== 'function') return null;
+  // 随包技能不由 Hub 更新（2026-10-21 定），不出「有更新」。
+  if (!_isSkillPlatformInstalled(s) || s.bundled || typeof catalogUpdateRow !== 'function') return null;
   return catalogUpdateRow('skill', s.id);
 }
 
@@ -879,6 +880,7 @@ function _openSkillCatalogPopup(id, source, catalogRow) {
   const lang = getLang();
   const sid = String(src.id || '');
   const installed = !!skill;
+  const bundled = !!(skill && skill.bundled);
   const origin = skill ? (_skillSource(skill.source) === 'marketplace' ? 'platform' : 'own') : 'platform';
   const catLabel = _resolveCategoryLabel(src.category, lang) || _generalCategoryLabel(lang);
   const version = src.version ? t('marketplace.version').replace('{version}', String(src.version)) : '';
@@ -907,6 +909,7 @@ function _openSkillCatalogPopup(id, source, catalogRow) {
     installed,
     enabled: skill ? skill.enabled !== false : true,
     contributable: canContribute,
+    bundled,
     installing: !skill && installing,
     failed,
     updateAvailable: !!updateRow && !installing,
@@ -939,14 +942,16 @@ function renderSkillsGrid(skills) {
   const allSkills = Array.isArray(skills) ? skills : [];
   const platformSkills = allSkills.filter(_isSkillPlatformInstalled);
   const mineSkills = allSkills.filter((x) => !_isSkillPlatformInstalled(x));
+  // 随包技能照常出现在平台组，但不进「已安装」管理页（2026-10-21 定）。
+  const managedSkills = platformSkills.filter((x) => !x.bundled);
   const mineCount = mineSkills.length + ((typeof _openSkillsCache !== 'undefined' && Array.isArray(_openSkillsCache)) ? _openSkillsCache.length : 0);
   if (_skillsSubView === 'installed') {
-    _renderSkillsChrome(mineCount, platformSkills.length);
-    _renderSkillsInstalledView(platformSkills, { gridEl, emptyEl, chipsHost });
+    _renderSkillsChrome(mineCount, managedSkills.length);
+    _renderSkillsInstalledView(managedSkills, { gridEl, emptyEl, chipsHost });
     return;
   }
   const pendingRows = isMine ? [] : _skillsCatalogPending(platformSkills);
-  _renderSkillsChrome(mineCount, platformSkills.length);
+  _renderSkillsChrome(mineCount, managedSkills.length);
   skills = isMine ? mineSkills : platformSkills;
 
   if (isMine) _skillsEnsureGlobalRootsState();

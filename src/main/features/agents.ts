@@ -29,6 +29,7 @@ import {
   userAgentRuntimeConfigFile, userMemoryDir, userAgentCatalogCacheFile,
 } from '../paths';
 import { currentAppVersion } from './marketplace';
+import { isBundledAgentId } from './builtin_bundled';
 import { chatAttachmentDirForConversation } from '../util/project-layout';
 import { evictSession } from '../model/core-agent/session-store';
 import { getActiveUserId } from './users';
@@ -346,6 +347,9 @@ export interface Agent {
    *  packaged fallback copy, which wins conflict arbitration over platform
    *  marketplace installs and custom agents. */
   seed_source?: string;
+  /** Derived on listing (not persisted): the packaged app ships this agent. Bundled agents are
+   *  not managed from the installed page (no disable / uninstall); see `builtin_bundled.ts`. */
+  bundled?: boolean;
   /** Derived on listing (not persisted): dependency state of an installed marketplace agent. */
   dependency_state?: AgentDependencyState;
   /** Derived from the install record's author uid: `"0"` is official, any other author is a community contribution. */
@@ -479,6 +483,7 @@ import * as avatars from './avatars';
 import { createProcessCollector } from './chat_events/process-persist';
 
 function _applyMarketplaceInstallMeta(agent: Agent, dir: string): void {
+  if (isBundledAgentId(agent.agent_id)) agent.bundled = true;
   try {
     const metaFile = path.join(dir, '_install.json');
     if (!fs.existsSync(metaFile)) return;
