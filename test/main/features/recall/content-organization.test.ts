@@ -45,6 +45,41 @@ function responses(draft: unknown) { model.mockImplementation(async (_user, inpu
   return { result: { text: JSON.stringify({ supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true, priorContentPreserved: true, evidence: [{ label: 'stored-version', quote: sources[0].text.slice(0, 60) }] }), meta: {} } };
 }); }
 describe('atomic content organization', () => {
+  it('keeps located-source plan bytes and identities compatible with the original version encoding', async () => {
+    const chats = await import('../../../../src/main/features/chats');
+    await chats.createConversation(uid, { conversationId: 'synthetic-plan-source', kind: 'normal', title: '合成来源' });
+    vi.spyOn(chats, 'getMessagesPage').mockResolvedValue({ history: [
+      { id: 'synthetic-plan-message', from: 'user', text: `${bodyA}\n${bodyB}`, ts: '2026-01-01T00:00:00Z' },
+    ], nextCursor: null } as any);
+    const refs = await import('../../../../src/main/features/recall/source-service');
+    const catalog = await import('../../../../src/main/features/recall/source-catalog');
+    const locator = { conversationId: 'synthetic-plan-source', messageId: 'synthetic-plan-message' };
+    const ref = refs.normalizeCognitionSourceRef({ kind: 'conversation', subtype: 'message',
+      id: catalog.cognitionMessageSourceId(locator.conversationId, locator.messageId), locator })!;
+    ref.sourceVersion = (await (await import('../../../../src/main/features/recall/source-locator')).readLocatedSource(uid, ref)).sourceVersion;
+    await seed('source-a', { evidenceRefs: [{ ...ref, locator: { ...locator, range: { start: 0, end: bodyA.length } } }] });
+    await seed('source-b', { evidenceRefs: [{ ...ref, locator: { ...locator, range: { start: bodyA.length + 1, end: bodyA.length + 1 + bodyB.length } } }] });
+    const e = await env();
+    const current = await e.org.prepareContentOrganization(uid, merge(), 'scan');
+    const normal = catalog.readCognitionSourceBaselines;
+    const legacy = vi.spyOn(catalog, 'readCognitionSourceBaselines').mockImplementation(async (user, inputs) => {
+      const result = await normal(user, inputs);
+      for (const source of inputs) if (source.locator) {
+        const key = refs.cognitionSourceRefKey(source);
+        result.set(key, JSON.stringify({ sourceVersion: JSON.parse(result.get(key)!).sourceVersion, locator: source.locator }));
+      }
+      return result;
+    });
+    const old = await e.org.prepareContentOrganization(uid, merge(), 'scan');
+    legacy.mockRestore();
+    expect(current.sourceState).toEqual(old.sourceState);
+    expect(current.operationId).toBe(old.operationId); expect(current.groupKey).toBe(old.groupKey);
+    const row = await e.org.submitContentOrganization(uid, old);
+    await e.org.confirmContentOrganization(uid, row.id);
+    const undo = await e.org.previewContentOrganizationUndo(uid, row.id);
+    await e.org.undoContentOrganization(uid, row.id, undo.token);
+    expect((await e.assets.readAbilityAsset(uid, 'source-a')).status).toBe('active');
+  });
   it('merges exact content into a new chain; archives originals and retries without another version', async () => {
     await seed(); await seed('source-b'); const e = await env(), c = await proposal();
     expect(c.value).toBeUndefined(); expect(c.origin).toBe('organization');

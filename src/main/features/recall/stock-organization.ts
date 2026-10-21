@@ -5,9 +5,12 @@ import { prepareContentOrganization, submitContentOrganization } from './content
  * Jobs own checkpoints and provenance; candidates own review and joint commits. */
 import { resolveRecallCaptureModelCandidates } from './capture-model-selection';
 import { readCognitionSourceBaselines } from './source-catalog';
+import { cognitionSourceBaselineForRef } from './source-baseline';
 import { isContentCategory } from './content-category';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { z } from 'zod';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import { createLogger } from '../../logger';
@@ -34,6 +37,8 @@ import { withStockOrganizationWrite } from './stock-organization-provenance';
 import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import type { RecallJsonRecord } from './types';
 import { contentPurgedError } from './organization-content-lifecycle';
+import { recallJsonRecordPath } from './paths';
+import { safeId } from '../../storage';
 
 const POLICY_VERSION = 1;
 const RECHECK_MS = 30 * 24 * 60 * 60_000;
@@ -228,12 +233,12 @@ export async function inventoryStockOrganization(userId: string, options: { reso
   const versions = await readCognitionSourceBaselines(userId, prepared.flatMap(unit => unit.sourceRefs!));
   return prepared.filter(unit => {
     if (unit.sourceRefs!.some(ref => !versions.has(cognitionSourceRefKey(ref)))) return false;
-    unit.sourceVersions = unit.sourceRefs!.map(ref => versions.get(cognitionSourceRefKey(ref))!);
+    unit.sourceVersions = unit.sourceRefs!.map(ref => cognitionSourceBaselineForRef(ref, versions.get(cognitionSourceRefKey(ref))!));
     unit.sourceControls = unit.sourceRefs!.map(ref => cognitionSourceControlSnapshot(userId, ref));
     return true;
   }).sort((a, b) => a.key.localeCompare(b.key));
 }
-function unitIdentity(unit: StockOrganizationUnit): unknown {
+function unitIdentity(unit: StockOrganizationUnit, legacyRanges = false): unknown {
   const evidence = unit.evidence.map(item => {
     if (!item.ref.locator || !item.ref.sourceVersion) return item;
     // Versioned source bytes and anchors define the baseline. Expanding its
@@ -241,16 +246,49 @@ function unitIdentity(unit: StockOrganizationUnit): unknown {
     const { excerpt: _excerpt, location: _location, ...identity } = item;
     return identity;
   });
+  if (unit.sourceVersions && unit.sourceVersions.length !== unit.sourceRefs?.length)
+    throw new Error('stock source baseline count mismatch');
+  const sourceVersions = unit.sourceVersions?.map((version, index) => cognitionSourceBaselineForRef(unit.sourceRefs![index], version));
   return { key: unit.key, asset: unit.asset ? assetVersionSnapshot(unit.asset) : undefined,
     headVersion: unit.headVersion, activeVersion: unit.activeVersion,
-    records: unit.records, evidence, sourceControls: unit.sourceControls, sourceVersions: unit.sourceVersions, sourceRefs: unit.sourceRefs, policyVersion: POLICY_VERSION,
+    records: unit.records, evidence, sourceControls: unit.sourceControls, sourceVersions: legacyRanges ? unit.sourceVersions : sourceVersions,
+    sourceRefs: unit.sourceRefs, policyVersion: POLICY_VERSION,
     legacySourcesResolved: unit.legacySourcesResolved, sourceIssues: unit.sourceIssues,
     contract: digest([prompts.load('recall_candidate_contract'), prompts.load('recall_stock_organization'), prompts.load('recall_stock_grounding'), ontologyFormationGrammar]) };
 }
 export async function assertStockOrganizationBaseline(userId: string, unit: StockOrganizationUnit): Promise<void> {
   const current = (await inventoryStockOrganization(userId, { resolveLegacy: unit.legacySourcesResolved === true, unitKey: unit.key }))[0];
-  if (!current || !isDeepStrictEqual(unitIdentity(current), unitIdentity(unit)))
+  let matches = false;
+  try { matches = !!current && isDeepStrictEqual(unitIdentity(current), unitIdentity(unit)); } catch { /* Invalid saved metadata grants no compatibility. */ }
+  if (!matches)
     throw Object.assign(new Error('stock organization baseline or source changed; scan again'), { code: 'stock_organization_baseline_changed' });
+}
+
+/** Old ontology jobs may have copied another reference's range into their
+ * version stamp. Their task/candidate identity survives that encoding repair.
+ * Asset jobs are excluded: their fingerprint also binds unstored peer inputs. */
+async function readOntologyJobsByBaseline(userId: string): Promise<Map<string, StockOrganizationJob[]>> {
+  const index = new Map<string, StockOrganizationJob[]>();
+  let names: string[];
+  try { names = await fs.readdir(path.dirname(recallJsonRecordPath(userId, 'stock-organization', 'placeholder'))); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return index; throw error; }
+  for (const name of names) {
+    if (!name.endsWith('.json') || !safeId(name.slice(0, -5))) continue;
+    try {
+      const job = await readRecallJsonRecord(userId, 'stock-organization', name.slice(0, -5)) as StockOrganizationJob | undefined;
+      if (!job?.unit || job.unit.asset || !job.unit.key?.startsWith('ontology-') || !safeId(job.candidateId)) continue;
+      const key = digest([unitIdentity(job.unit), []]);
+      // A failed job can retain its identity across extraction-contract changes:
+      // recovery discards its preparation and checks the current inputs again.
+      // Other states need their original or repaired fingerprint to match.
+      if (job.state !== 'failed' && job.fingerprint !== key && job.fingerprint !== digest([unitIdentity(job.unit, true), []])) continue;
+      const rows = index.get(key) || []; rows.push(job); index.set(key, rows);
+    } catch (error) {
+      if (typeof (error as NodeJS.ErrnoException).code === 'string') throw error;
+      log.warn('stock ontology job metadata unreadable', { jobId: name.slice(0, -5) });
+    }
+  }
+  return index;
 }
 function sourceText(unit: StockOrganizationUnit): string {
   const asset = unit.asset;
@@ -348,6 +386,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
   const window = captureBudgetWindowKey(new Date(), settings.nightlyStart);
   const jobs: StockOrganizationJob[] = [];
   const existingCandidates = await listRecallCandidates(userId);
+  let ontologyJobs: Promise<Map<string, StockOrganizationJob[]>> | undefined;
   const occupied = new Set(existingCandidates
     .filter(candidate => ['pending_review', 'deferred'].includes(candidate.status))
     .flatMap(candidate => candidate.contentOrganization?.draft.sourceAssetIds || []));
@@ -369,8 +408,18 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     const pending = existingCandidates.find(row => row.proposalTarget === 'ontology' && row.stockOrganizationProvenance?.unitKey === unit.key
       && ['pending_review', 'deferred'].includes(row.status));
     if (pending) { progress.checked++; progress.proposed++; progress.candidateIds.push(pending.id); continue; }
-    const fingerprint = digest([unitIdentity(unit), (peers.get(unit.key) || []).map(unitIdentity)]), id = `stock-${digest([unit.key, fingerprint])}`;
-    const existing = await readRecallJsonRecord(userId, 'stock-organization', id) as StockOrganizationJob | null;
+    const fingerprint = digest([unitIdentity(unit), (peers.get(unit.key) || []).map(peer => unitIdentity(peer))]), id = `stock-${digest([unit.key, fingerprint])}`;
+    let existing = await readRecallJsonRecord(userId, 'stock-organization', id) as StockOrganizationJob | undefined;
+    if (!existing && !unit.asset) {
+      ontologyJobs ||= readOntologyJobsByBaseline(userId);
+      const compatible = (await ontologyJobs).get(fingerprint) || [];
+      // Prefer the job referenced by a recorded decision over an abandoned
+      // preparation; never reopen a rejected or already published proposal.
+      const referenced = compatible.filter(job => existingCandidates.some(candidate => candidate.id === job.candidateId
+        && candidate.stockOrganizationProvenance?.jobId === job.id));
+      existing = [...(referenced.length ? referenced : compatible)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))[0];
+      if (existing && referenced.includes(existing)) existing = { ...existing, state: 'proposed' };
+    }
     let job: StockOrganizationJob = existing || { schemaVersion: 1, ownerId: userId, id, unit, fingerprint, state: 'queued',
       candidateId: candidateIdForCaptureKey(id), updatedAt: new Date().toISOString() };
     if (job.contentPurgedAt) { progress.checked++; continue; }
@@ -385,6 +434,11 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
       progress.checked++; progress[job.state === 'no_change' ? 'noChange' : 'insufficient']++; continue;
     }
     if (job.state === 'failed' && job.lastWindow === window && !options.retryFailed) { progress.failed++; continue; }
+    if (existing && ((!unit.asset && job.state === 'failed') || !isDeepStrictEqual(existing.unit.sourceVersions, unit.sourceVersions))) {
+      // The old bytes only prove the baseline, not a reviewed proposal. Retry
+      // from current inputs while retaining the existing job and candidate IDs.
+      job = { ...job, unit, fingerprint, state: 'queued', draft: undefined, prepared: undefined, organizationPlan: undefined };
+    }
     if (job.state === 'no_change' || job.state === 'insufficient') job = { ...job, state: 'queued', draft: undefined };
     jobs.push(job);
   }
