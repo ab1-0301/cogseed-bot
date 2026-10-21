@@ -3686,9 +3686,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     contacts.lookupPhone(ctx.userId, String(phone || ''))
   ),
   'contacts.requests': async (_args, ctx) => contacts.listRequests(ctx.userId),
-  'contacts.requestAdd': async ({ phone, note }, ctx) => contacts.requestAdd(ctx.userId, {
+  'contacts.requestAdd': async ({ phone, note, peerUserId, peerName }, ctx) => contacts.requestAdd(ctx.userId, {
     phone: String(phone || ''),
     ...(note ? { note: String(note).slice(0, 200) } : {}),
+    // 本地栈阶段（D-11）没有 Hub 目录可用，允许直接指定对方账号，便于同机双实例
+    // 演示；接入 Hub 后由手机号查找解析，这两个入参会被忽略。
+    ...(peerUserId ? { peerUserId: String(peerUserId) } : {}),
+    ...(peerName ? { peerName: String(peerName) } : {}),
   }),
   'contacts.acceptRequest': async ({ id }, ctx) => (
     contacts.acceptRequest(ctx.userId, String(id || ''))
