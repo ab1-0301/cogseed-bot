@@ -20,7 +20,14 @@ import {
   userContactRequestsFile,
   userContactsFile,
 } from '../../paths';
-import { hubLookupPhone } from './hub-client';
+import {
+  hubDecideRequest,
+  hubListContacts,
+  hubListRequests,
+  hubLookupPhone,
+  hubRemoveContact,
+  hubSendRequest,
+} from './hub-client';
 
 export interface ContactRecord {
   /** The other side's account id (`cs_...`), stable across renders and renames. */
@@ -161,6 +168,18 @@ async function writeRequestsFile(userId: string, requests: ContactRequestRecord[
 }
 
 export async function listContacts(userId: string): Promise<ContactRecord[]> {
+  // Hub 是关系权威（D-1）：配了就用服务端结果，同时把它写回本机缓存供离线读。
+  const remote = await hubListContacts();
+  if (remote) {
+    const contacts = remote.map((row) => ({
+      userId: row.accountId,
+      name: row.name || row.accountId,
+      online: row.online === true,
+      addedAt: new Date().toISOString(),
+    }));
+    await writeContactsFile(userId, contacts);
+    return contacts.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
   const file = await readContactsFile(userId);
   return file.contacts.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
 }
@@ -189,6 +208,22 @@ export async function requestAdd(
       : row.phoneMasked === maskPhone(phone))
   ));
   if (duplicate) return duplicate;
+  // Hub 是申请权威：配置了就由服务端去重、校验"已联系/不可被搜"。
+  const remote = await hubSendRequest(phone, input.note);
+  if (remote) {
+    const file = await readRequestsFile(userId);
+    const record: ContactRequestRecord = {
+      id: remote.requestId,
+      direction: 'out',
+      phoneMasked: maskPhone(phone),
+      ...(input.note ? { note: input.note } : {}),
+      state: 'pending',
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + CONTACT_REQUEST_TTL_MS).toISOString(),
+    };
+    await writeRequestsFile(userId, [...file.requests, record]);
+    return record;
+  }
   const now = new Date().toISOString();
   const masked = maskPhone(phone);
   const record: ContactRequestRecord = {
@@ -208,6 +243,22 @@ export async function requestAdd(
 }
 
 export async function listRequests(userId: string): Promise<ContactRequestRecord[]> {
+  // Hub 优先：服务端已经按视角投影好 direction 与过期状态。
+  const remote = await hubListRequests();
+  if (remote) {
+    const rows: ContactRequestRecord[] = remote.map((row) => ({
+      id: row.requestId,
+      direction: row.direction,
+      peerUserId: row.peerAccountId,
+      phoneMasked: row.phoneMasked,
+      ...(row.note ? { note: row.note } : {}),
+      state: row.state,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+    }));
+    await writeRequestsFile(userId, rows);
+    return rows;
+  }
   const file = await readRequestsFile(userId);
   const now = Date.now();
   return file.requests
@@ -225,6 +276,10 @@ export function isRequestExpired(request: ContactRequestRecord, now = Date.now()
 }
 
 export async function acceptRequest(userId: string, requestId: string): Promise<ContactRequestRecord | null> {
+  if (await hubDecideRequest(requestId, true)) {
+    await listContacts(userId).catch(() => []);
+    return { id: requestId, direction: 'in', state: 'accepted', createdAt: new Date().toISOString() };
+  }
   const file = await readRequestsFile(userId);
   const request = file.requests.find((row) => row.id === requestId);
   if (!request) return null;
@@ -249,6 +304,9 @@ export async function acceptRequest(userId: string, requestId: string): Promise<
 }
 
 export async function rejectRequest(userId: string, requestId: string): Promise<ContactRequestRecord | null> {
+  if (await hubDecideRequest(requestId, false)) {
+    return { id: requestId, direction: 'in', state: 'rejected', createdAt: new Date().toISOString() };
+  }
   const file = await readRequestsFile(userId);
   const request = file.requests.find((row) => row.id === requestId);
   if (!request) return null;
@@ -259,6 +317,11 @@ export async function rejectRequest(userId: string, requestId: string): Promise<
 
 /** 删除联系人：任一方删除即双向解除（H-13），本机往来记录保留（FR-08）。 */
 export async function removeContact(userId: string, contactUserId: string): Promise<boolean> {
+  if (await hubRemoveContact(contactUserId)) {
+    const cached = await readContactsFile(userId);
+    await writeContactsFile(userId, cached.contacts.filter((row) => row.userId !== contactUserId));
+    return true;
+  }
   const file = await readContactsFile(userId);
   const next = file.contacts.filter((row) => row.userId !== contactUserId);
   if (next.length === file.contacts.length) return false;

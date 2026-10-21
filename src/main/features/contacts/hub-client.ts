@@ -78,3 +78,61 @@ export async function hubLookupPhone(phone: string): Promise<HubLookupResult | n
     is_contact: data.is_contact === true,
   };
 }
+
+// ── 关系链路（申请 / 列表 / 通过 / 删除）─────────────────────────────
+// 返回 null 一律表示"Hub 未配置或不可用"，调用方回落到本地实现。
+
+export interface HubContact {
+  accountId: string;
+  name: string;
+  online: boolean;
+}
+
+export interface HubRequest {
+  requestId: string;
+  direction: 'in' | 'out';
+  peerAccountId: string;
+  phoneMasked: string;
+  note: string;
+  state: 'pending' | 'accepted' | 'rejected' | 'expired';
+  createdAt: string;
+  expiresAt: string;
+}
+
+export async function hubListContacts(): Promise<HubContact[] | null> {
+  const data = await request<{ contacts: HubContact[] }>('/api/v1/a2a/contacts');
+  return data && Array.isArray(data.contacts) ? data.contacts : null;
+}
+
+export async function hubListRequests(): Promise<HubRequest[] | null> {
+  const data = await request<{ requests: HubRequest[] }>('/api/v1/a2a/contacts/requests');
+  return data && Array.isArray(data.requests) ? data.requests : null;
+}
+
+export async function hubSendRequest(phone: string, note?: string): Promise<{ requestId: string } | null> {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return null;
+  return request<{ requestId: string }>('/api/v1/a2a/contacts/requests', {
+    body: { phone: digits, ...(note ? { note } : {}) },
+  });
+}
+
+export async function hubDecideRequest(id: string, accept: boolean): Promise<boolean> {
+  const data = await request<{ state: string }>(
+    `/api/v1/a2a/contacts/requests/${encodeURIComponent(id)}/${accept ? 'accept' : 'reject'}`,
+    { method: 'POST' },
+  );
+  return !!data && (data.state === 'accepted' || data.state === 'rejected');
+}
+
+export async function hubRemoveContact(accountId: string): Promise<boolean> {
+  const data = await request<{ removed: boolean }>(
+    `/api/v1/a2a/contacts/${encodeURIComponent(accountId)}`,
+    { method: 'DELETE' },
+  );
+  return !!data && data.removed === true;
+}
+
+export async function hubPresencePing(): Promise<void> {
+  await request('/api/v1/a2a/presence', { method: 'POST' });
+}
