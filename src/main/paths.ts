@@ -119,6 +119,12 @@ export const userRoot       = (uid: string) => path.join(WS_ROOT, uid);
 export const userCloudRoot  = (uid: string) => path.join(userRoot(uid), 'cloud');
 export const userLocalRoot  = (uid: string) => path.join(userRoot(uid), 'local');
 
+// A2A 通讯录（MVP）：联系人镜像、申请、往来记录。权威在 Hub（D-1：Hub 内做），
+// 这里只做本机缓存与「往来记录只存本机」（D-8 / PRD FR-07）。
+export const userContactsFile         = (uid: string) => path.join(userLocalRoot(uid), 'contacts.json');
+export const userContactRequestsFile  = (uid: string) => path.join(userLocalRoot(uid), 'contact-requests.json');
+export const userContactHistoryFile   = (uid: string) => path.join(userLocalRoot(uid), 'contact-history.jsonl');
+
 // Creator Mode control-plane data. Cloud stores user-authored drafts, immutable
 // versions, state pointers, and audit history; local is reserved for machine-
 // private simulation/verification artifacts. Keep every path construction here.

@@ -1,0 +1,290 @@
+/**
+ * A2A contacts — local cache, requests and history.
+ *
+ * Authority for the relationship itself is the Hub (decision D-1: built inside the
+ * account service), but the MVP runs against the local stack first (D-11), so this
+ * module owns a local store behind the same shapes the Hub API will return. Moving
+ * to the Hub client later replaces the source functions only; callers and IPC keep
+ * their contract.
+ *
+ * Two rules from the PRD shape this module:
+ * - 往来记录只存本机 (D-8 / FR-07) — history is an append-only local jsonl and is
+ *   never sent anywhere;
+ * - 手机号查找只回三个布尔 (H-02) — `lookupPhone` returns
+ *   `{registered, discoverable, is_contact}` and never profile fields.
+ */
+
+import { appendJsonl, readJson, safeId, writeJson } from '../../storage';
+import {
+  userContactHistoryFile,
+  userContactRequestsFile,
+  userContactsFile,
+} from '../../paths';
+
+export interface ContactRecord {
+  /** The other side's account id (`cs_...`), stable across renders and renames. */
+  userId: string;
+  name: string;
+  /** Server-side masked phone (`138****1234`); full numbers never reach the client. */
+  phoneMasked?: string;
+  /** Presence from the Hub heartbeat window; absent means unknown, not offline. */
+  online?: boolean;
+  /** The assistant that receives this contact's A2A questions (D-01). */
+  assistantAgentId?: string;
+  /** Default reception scope offered in the request dialog (FR-06). */
+  defaultAgentId?: string;
+  defaultWorkspace?: string;
+  addedAt: string;
+}
+
+export type ContactRequestState = 'pending' | 'accepted' | 'rejected' | 'expired';
+export type ContactRequestDirection = 'in' | 'out';
+
+export interface ContactRequestRecord {
+  id: string;
+  direction: ContactRequestDirection;
+  peerUserId?: string;
+  peerName?: string;
+  phoneMasked?: string;
+  note?: string;
+  state: ContactRequestState;
+  createdAt: string;
+  updatedAt?: string;
+  expiresAt?: string;
+}
+
+export interface ContactHistoryEntry {
+  contactUserId: string;
+  direction: 'out' | 'in';
+  summary: string;
+  at: string;
+}
+
+interface ContactsFile { version: 1; contacts: ContactRecord[] }
+interface RequestsFile { version: 1; requests: ContactRequestRecord[] }
+
+const CONTACTS_VERSION = 1 as const;
+
+/** Three booleans, nothing else (H-02). */
+export interface PhoneLookupResult {
+  registered: boolean;
+  discoverable: boolean;
+  is_contact: boolean;
+}
+
+/**
+ * The phone → account probe. The Hub answers this (H-02: a new, login-only,
+ * quota-limited endpoint); the MVP injects a local implementation so the client
+ * can be built and demonstrated before the endpoint exists.
+ */
+export type PhoneLookup = (userId: string, phone: string) => Promise<PhoneLookupResult>;
+
+function assertUserId(userId: string): string {
+  if (!userId || !safeId(userId)) throw new Error('invalid user id');
+  return userId;
+}
+
+/** 手机号脱敏：只留前 3 后 4，中间打码；完整号码从不落盘（H-02 精神）。 */
+export function maskPhone(phone: string): string {
+  const digits = normalizePhone(phone);
+  if (digits.length <= 7) return digits;
+  return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+}
+
+function normalizePhone(raw: string): string {
+  return String(raw || '').replace(/[^\d]/g, '');
+}
+
+/** The MVP stand-in: nobody is registered until the Hub exists. */
+const unavailableLookup: PhoneLookup = async () => ({ registered: false, discoverable: false, is_contact: false });
+
+let phoneLookup: PhoneLookup = unavailableLookup;
+
+/** Swap the phone probe (tests, and the Hub client once it lands). */
+export function setPhoneLookup(lookup: PhoneLookup | null): void {
+  phoneLookup = lookup || unavailableLookup;
+}
+
+async function readContactsFile(userId: string): Promise<ContactsFile> {
+  const raw = await readJson<ContactsFile>(userContactsFile(assertUserId(userId)));
+  const contacts = Array.isArray(raw?.contacts) ? raw.contacts : [];
+  return {
+    version: CONTACTS_VERSION,
+    contacts: contacts.filter((row) => row && typeof row.userId === 'string'),
+  };
+}
+
+async function writeContactsFile(userId: string, contacts: ContactRecord[]): Promise<void> {
+  await writeJson(userContactsFile(assertUserId(userId)), { version: CONTACTS_VERSION, contacts });
+}
+
+async function readRequestsFile(userId: string): Promise<RequestsFile> {
+  const raw = await readJson<RequestsFile>(userContactRequestsFile(assertUserId(userId)));
+  const requests = Array.isArray(raw?.requests) ? raw.requests : [];
+  return {
+    version: CONTACTS_VERSION,
+    requests: requests.filter((row) => row && typeof row.id === 'string'),
+  };
+}
+
+async function writeRequestsFile(userId: string, requests: ContactRequestRecord[]): Promise<void> {
+  await writeJson(userContactRequestsFile(assertUserId(userId)), { version: CONTACTS_VERSION, requests });
+}
+
+export async function listContacts(userId: string): Promise<ContactRecord[]> {
+  const file = await readContactsFile(userId);
+  return file.contacts.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+export async function lookupPhone(userId: string, phone: string): Promise<PhoneLookupResult> {
+  const normalized = normalizePhone(phone);
+  if (!normalized) return { registered: false, discoverable: false, is_contact: false };
+  return phoneLookup(assertUserId(userId), normalized);
+}
+
+export async function requestAdd(
+  userId: string,
+  input: { phone: string; note?: string; peerUserId?: string; peerName?: string },
+): Promise<ContactRequestRecord> {
+  const phone = normalizePhone(input.phone);
+  if (!phone) throw new Error('phone is required');
+  const file = await readRequestsFile(userId);
+  const duplicate = file.requests.find((row) => (
+    row.direction === 'out'
+    && row.state === 'pending'
+    && (input.peerUserId
+      ? row.peerUserId === input.peerUserId
+      : row.phoneMasked === maskPhone(phone))
+  ));
+  if (duplicate) return duplicate;
+  const now = new Date().toISOString();
+  const masked = maskPhone(phone);
+  const record: ContactRequestRecord = {
+    id: `creq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    direction: 'out',
+    phoneMasked: masked,
+    ...(input.peerUserId ? { peerUserId: input.peerUserId } : {}),
+    ...(input.peerName ? { peerName: input.peerName } : {}),
+    ...(input.note ? { note: input.note } : {}),
+    state: 'pending',
+    createdAt: now,
+  };
+  await writeRequestsFile(userId, [...file.requests, record]);
+  return record;
+}
+
+export async function listRequests(userId: string): Promise<ContactRequestRecord[]> {
+  const file = await readRequestsFile(userId);
+  return file.requests.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+/** 30 分钟未处理即过期（D-20），惰性判定，离线客户端也正确。 */
+export function isRequestExpired(request: ContactRequestRecord, now = Date.now()): boolean {
+  if (request.state !== 'pending') return false;
+  if (!request.expiresAt) return false;
+  const at = Date.parse(request.expiresAt);
+  return Number.isFinite(at) && at <= now;
+}
+
+export async function acceptRequest(userId: string, requestId: string): Promise<ContactRequestRecord | null> {
+  const file = await readRequestsFile(userId);
+  const request = file.requests.find((row) => row.id === requestId);
+  if (!request) return null;
+  if (request.state !== 'pending' || isRequestExpired(request)) {
+    return { ...request, state: request.state === 'pending' ? 'expired' : request.state };
+  }
+  const now = new Date().toISOString();
+  const updated: ContactRequestRecord = { ...request, state: 'accepted', updatedAt: now };
+  await writeRequestsFile(userId, file.requests.map((row) => (row.id === requestId ? updated : row)));
+  if (request.peerUserId) {
+    const contacts = await readContactsFile(userId);
+    if (!contacts.contacts.some((row) => row.userId === request.peerUserId)) {
+      await writeContactsFile(userId, [...contacts.contacts, {
+        userId: request.peerUserId,
+        name: request.peerName || request.peerUserId,
+        ...(request.phoneMasked ? { phoneMasked: request.phoneMasked } : {}),
+        addedAt: now,
+      }]);
+    }
+  }
+  return updated;
+}
+
+export async function rejectRequest(userId: string, requestId: string): Promise<ContactRequestRecord | null> {
+  const file = await readRequestsFile(userId);
+  const request = file.requests.find((row) => row.id === requestId);
+  if (!request) return null;
+  const updated: ContactRequestRecord = { ...request, state: 'rejected', updatedAt: new Date().toISOString() };
+  await writeRequestsFile(userId, file.requests.map((row) => (row.id === requestId ? updated : row)));
+  return updated;
+}
+
+/** 删除联系人：任一方删除即双向解除（H-13），本机往来记录保留（FR-08）。 */
+export async function removeContact(userId: string, contactUserId: string): Promise<boolean> {
+  const file = await readContactsFile(userId);
+  const next = file.contacts.filter((row) => row.userId !== contactUserId);
+  if (next.length === file.contacts.length) return false;
+  await writeContactsFile(userId, next);
+  return true;
+}
+
+export async function setDefaultScope(
+  userId: string,
+  contactUserId: string,
+  scope: { agentId?: string; workspace?: string },
+): Promise<ContactRecord | null> {
+  const file = await readContactsFile(userId);
+  let updated: ContactRecord | null = null;
+  const next = file.contacts.map((row) => {
+    if (row.userId !== contactUserId) return row;
+    updated = {
+      ...row,
+      ...(scope.agentId ? { defaultAgentId: scope.agentId } : {}),
+      ...(scope.workspace ? { defaultWorkspace: scope.workspace } : {}),
+    };
+    return updated;
+  });
+  if (!updated) return null;
+  await writeContactsFile(userId, next);
+  return updated;
+}
+
+export async function appendHistory(userId: string, entry: ContactHistoryEntry): Promise<void> {
+  await appendJsonl(userContactHistoryFile(assertUserId(userId)), entry);
+}
+
+export async function listHistory(userId: string, contactUserId?: string): Promise<ContactHistoryEntry[]> {
+  const text = await readTextSafe(userContactHistoryFile(assertUserId(userId)));
+  const rows: ContactHistoryEntry[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as ContactHistoryEntry;
+      if (!parsed || typeof parsed.summary !== 'string') continue;
+      if (contactUserId && parsed.contactUserId !== contactUserId) continue;
+      rows.push(parsed);
+    } catch { /* 单行损坏不影响其余记录 */ }
+  }
+  return rows;
+}
+
+async function readTextSafe(file: string): Promise<string> {
+  try {
+    const { readFile } = await import('node:fs/promises');
+    return await readFile(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+/** 测试用：清空本机三份数据。 */
+export async function resetContactsStore(userId: string): Promise<void> {
+  await writeContactsFile(userId, []);
+  await writeRequestsFile(userId, []);
+}
+
+export const __paths = {
+  contacts: userContactsFile,
+  requests: userContactRequestsFile,
+  history: userContactHistoryFile,
+};

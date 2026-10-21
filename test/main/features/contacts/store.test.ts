@@ -1,0 +1,127 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+/**
+ * A2A contacts store — the local half of the MVP.
+ *
+ * The relationship authority is the Hub (D-1), so these tests pin only what the
+ * client owns: the phone probe stays three booleans (H-02), requests expire lazily
+ * (D-20), deleting is one-sided locally and keeps history (FR-08), and history is
+ * append-only local data (D-8/FR-07).
+ */
+const USER = 'contacts-user';
+let tmpDir: string;
+let previousRoot: string | undefined;
+
+beforeEach(() => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'contacts-store-'));
+  previousRoot = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  vi.resetModules();
+});
+
+afterEach(() => {
+  if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = previousRoot;
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+async function store() {
+  return import('../../../../src/main/features/contacts/store');
+}
+
+describe('contacts store › phone lookup (H-02)', () => {
+  it('returns exactly the three booleans and never profile fields', async () => {
+    const s = await store();
+    s.setPhoneLookup(async () => ({ registered: true, discoverable: true, is_contact: false }));
+    const result = await s.lookupPhone(USER, '138-0000-1234');
+    expect(result).toEqual({ registered: true, discoverable: true, is_contact: false });
+    expect(Object.keys(result).sort()).toEqual(['discoverable', 'is_contact', 'registered']);
+  });
+
+  it('defaults to "unknown number" when no probe is wired, and rejects empty input', async () => {
+    const s = await store();
+    expect(await s.lookupPhone(USER, '13800001234'))
+      .toEqual({ registered: false, discoverable: false, is_contact: false });
+    expect(await s.lookupPhone(USER, '  '))
+      .toEqual({ registered: false, discoverable: false, is_contact: false });
+    // The probe receives digits only.
+    const probe = vi.fn(async () => ({ registered: true, discoverable: true, is_contact: true }));
+    s.setPhoneLookup(probe);
+    await s.lookupPhone(USER, '+86 138-0000-1234');
+    expect(probe).toHaveBeenCalledWith(USER, '8613800001234');
+  });
+});
+
+describe('contacts store › requests', () => {
+  it('creates one pending outgoing request and reuses it on retry', async () => {
+    const s = await store();
+    const first = await s.requestAdd(USER, { phone: '13800001234', note: 'hi' });
+    expect(first).toMatchObject({ direction: 'out', state: 'pending', note: 'hi' });
+    const again = await s.requestAdd(USER, { phone: '13800001234' });
+    expect(again.id).toBe(first.id);
+    expect((await s.listRequests(USER)).length).toBe(1);
+  });
+
+  it('accepting adds the contact and marks the request accepted', async () => {
+    const s = await store();
+    const request = await s.requestAdd(USER, { phone: '13800001234', peerUserId: 'cs_alice', peerName: 'Alice' });
+    const accepted = await s.acceptRequest(USER, request.id);
+    expect(accepted?.state).toBe('accepted');
+    const contacts = await s.listContacts(USER);
+    expect(contacts.map((row) => row.userId)).toEqual(['cs_alice']);
+  });
+
+  it('rejects without adding a contact', async () => {
+    const s = await store();
+    const request = await s.requestAdd(USER, { phone: '13800001234', peerUserId: 'cs_bob' });
+    await s.rejectRequest(USER, request.id);
+    expect(await s.listContacts(USER)).toEqual([]);
+  });
+
+  it('treats a pending request past its expiry as expired (D-20)', async () => {
+    const s = await store();
+    const request = await s.requestAdd(USER, { phone: '13800001234', peerUserId: 'cs_carol' });
+    const requests = (await s.listRequests(USER)).map((row) => (
+      row.id === request.id ? { ...row, expiresAt: new Date(Date.now() - 1000).toISOString() } : row
+    ));
+    const file = JSON.parse(fs.readFileSync(s.__paths.requests(USER), 'utf8'));
+    fs.writeFileSync(s.__paths.requests(USER), JSON.stringify({ ...file, requests }));
+    const result = await s.acceptRequest(USER, request.id);
+    expect(result?.state).toBe('expired');
+    expect(await s.listContacts(USER)).toEqual([]);
+  });
+});
+
+describe('contacts store › relationship and history', () => {
+  it('removes a contact but keeps history (FR-08)', async () => {
+    const s = await store();
+    const request = await s.requestAdd(USER, { phone: '13800001234', peerUserId: 'cs_alice', peerName: 'Alice' });
+    await s.acceptRequest(USER, request.id);
+    await s.appendHistory(USER, { contactUserId: 'cs_alice', direction: 'out', summary: '问了报价', at: new Date().toISOString() });
+    expect(await s.removeContact(USER, 'cs_alice')).toBe(true);
+    expect(await s.removeContact(USER, 'cs_alice')).toBe(false);
+    expect(await s.listContacts(USER)).toEqual([]);
+    expect((await s.listHistory(USER, 'cs_alice')).map((row) => row.summary)).toEqual(['问了报价']);
+  });
+
+  it('stores the default reception scope used by the request dialog (FR-06)', async () => {
+    const s = await store();
+    const request = await s.requestAdd(USER, { phone: '13800001234', peerUserId: 'cs_alice', peerName: 'Alice' });
+    await s.acceptRequest(USER, request.id);
+    const updated = await s.setDefaultScope(USER, 'cs_alice', { agentId: 'agent-1', workspace: '/w' });
+    expect(updated).toMatchObject({ defaultAgentId: 'agent-1', defaultWorkspace: '/w' });
+    const [contact] = await s.listContacts(USER);
+    expect(contact).toMatchObject({ defaultAgentId: 'agent-1', defaultWorkspace: '/w' });
+  });
+
+  it('ignores a corrupt history line instead of failing the whole read', async () => {
+    const s = await store();
+    fs.mkdirSync(path.dirname(s.__paths.history(USER)), { recursive: true });
+    fs.writeFileSync(s.__paths.history(USER), '{"contactUserId":"cs_a","summary":"ok","at":"t"}\nnot json\n');
+    const rows = await s.listHistory(USER);
+    expect(rows.map((row) => row.summary)).toEqual(['ok']);
+  });
+});
