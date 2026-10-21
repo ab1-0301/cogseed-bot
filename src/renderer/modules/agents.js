@@ -1115,6 +1115,7 @@ function _openAgentCatalogPopup(agentId, catalogRow) {
     enabled: a ? a.enabled !== false : true,
     contributable: a ? _isAgentContributable(a) : false,
     bundled,
+    hubDisabled: !!(a && a.hub_disabled),
     installing: !a && installing,
     failed,
     updateAvailable: !!updateRow && !installing,

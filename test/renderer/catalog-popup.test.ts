@@ -65,6 +65,9 @@ describe('底部按钮（FR-007）', () => {
     expect(actions('platform', { bundled: true, updateAvailable: true })).toEqual({ primary: 'use', secondary: [] });
     expect(actions('platform', { bundled: true, enabled: false })).toEqual({ primary: 'use', secondary: ['enable'] });
   });
+  it('随包内容被 Hub 停用：不给「启用」（用户的启用改不动 Hub 的停用）', () => {
+    expect(actions('platform', { bundled: true, enabled: false, hubDisabled: true })).toEqual({ primary: 'use', secondary: [] });
+  });
 });
 
 describe('示例（FR-026）', () => {

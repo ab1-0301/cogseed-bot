@@ -910,6 +910,7 @@ function _openSkillCatalogPopup(id, source, catalogRow) {
     enabled: skill ? skill.enabled !== false : true,
     contributable: canContribute,
     bundled,
+    hubDisabled: !!hubDisabled,
     installing: !skill && installing,
     failed,
     updateAvailable: !!updateRow && !installing,
