@@ -631,6 +631,24 @@ describe('Recall personal profile projection', () => {
     ]);
   });
 
+  it('removes source-tagged template values when the projection record is missing', async () => {
+    const { templates, row } = await installStudentTemplate();
+    const contract = await import('../../../../src/main/features/personal_ontology_contract');
+    const sync = await loadSync();
+    const fieldRef = (await contract.buildRoleTemplateFieldRef(UID, 'student', '学习背景', '教育阶段'))!;
+    const fieldFileRef = templates.buildContentRef(row.group_id, '学习背景');
+    await templates.appendFieldValueToRef(UID, fieldFileRef, '教育阶段', '本科', '手动');
+    expect((await templates.appendExistingTemplateFieldValueToRef(
+      UID, fieldFileRef, '教育阶段', '历史投影原文', '手动', undefined, 'aa-legacy-projection')).ok).toBe(true);
+
+    const retired = await sync.removePersonalProfileProjectionForAsset(UID, 'aa-legacy-projection');
+    expect(retired).toMatchObject({ ok: true, removed: 1 });
+    const fields = await templates.listFieldsByRef(UID, fieldFileRef);
+    expect(fields.fields?.find((field) => field.name === '教育阶段')?.values).toEqual([
+      { value: '本科', source: '手动' },
+    ]);
+  });
+
   it('caches a stable no-match decision for the same asset and template catalog', async () => {
     await installStudentTemplate();
     const sync = await loadSync();

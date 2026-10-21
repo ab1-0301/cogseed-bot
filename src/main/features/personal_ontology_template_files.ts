@@ -945,13 +945,15 @@ export async function appendExistingTemplateFieldValueToRef(
  * `.memory.md`（全局记忆归档，无 @asset 投影行）。逐文件尽力而为：单文件
  * 失败只记日志不阻塞其余清理；返回成功清除的行数。
  */
-function scrubArchivedTemplateFilesForAsset(uid: string, recallAssetId: string): number {
+function scrubArchivedTemplateFilesForAsset(uid: string, recallAssetId: string): { scrubbed: number; errors: number } {
   let scrubbed = 0;
+  let errors = 0;
   for (const dir of listArchiveDirs(uid)) {
     let names: string[];
     try {
       names = fs.readdirSync(dir);
     } catch {
+      errors += 1;
       continue;
     }
     for (const name of names) {
@@ -961,6 +963,7 @@ function scrubArchivedTemplateFilesForAsset(uid: string, recallAssetId: string):
       try {
         text = fs.readFileSync(file, 'utf8');
       } catch {
+        errors += 1;
         continue;
       }
       // 快路径：不含该资产标记的归档不动（零字节重写也免了）。
@@ -980,13 +983,14 @@ function scrubArchivedTemplateFilesForAsset(uid: string, recallAssetId: string):
         writeTextAtomicSync(file, kept.join('\n'));
         scrubbed += fileScrubbed;
       } catch (err) {
+        errors += 1;
         log.warn('archive projection scrub failed', {
           uid, assetId: recallAssetId, file: path.basename(file), error: (err as Error).message,
         });
       }
     }
   }
-  return scrubbed;
+  return { scrubbed, errors };
 }
 
 /** 只清除带该资产所有权标记的模板值；手写/导入/无标记值一律不动。
@@ -997,7 +1001,7 @@ function scrubArchivedTemplateFilesForAsset(uid: string, recallAssetId: string):
 export async function removeTemplateFieldValuesForRecallAsset(
   uid: string,
   recallAssetId: string,
-): Promise<{ ok: boolean; removed: number; archivedScrubbed?: number; error?: string }> {
+): Promise<{ ok: boolean; removed: number; archivedScrubbed?: number; archiveErrors?: number; error?: string }> {
   if (!safeId(uid)) return { ok: false, removed: 0, error: 'invalid uid' };
   if (!safeId(recallAssetId)) return { ok: false, removed: 0, error: 'invalid recall asset id' };
 
@@ -1007,9 +1011,15 @@ export async function removeTemplateFieldValuesForRecallAsset(
   for (const group of templateGroups) {
     removed += group.values.filter((v) => v.assetId === recallAssetId).length;
   }
-  const archivedScrubbed = scrubArchivedTemplateFilesForAsset(uid, recallAssetId);
+  const archive = scrubArchivedTemplateFilesForAsset(uid, recallAssetId);
+  const archivedScrubbed = archive.scrubbed;
+  const archiveError = archive.errors > 0
+    ? { archiveErrors: archive.errors, error: 'archive projection cleanup incomplete' }
+    : {};
   if (!removed) {
-    return { ok: true, removed: 0, ...(archivedScrubbed ? { archivedScrubbed } : {}) };
+    return archive.errors > 0
+      ? { ok: false, removed: 0, ...(archivedScrubbed ? { archivedScrubbed } : {}), ...archiveError }
+      : { ok: true, removed: 0, ...(archivedScrubbed ? { archivedScrubbed } : {}) };
   }
   const result = await editPoDoc(uid, (ctx) => {
     for (const group of ctx.doc.groups) {
@@ -1022,8 +1032,9 @@ export async function removeTemplateFieldValuesForRecallAsset(
       }
     }
   });
-  if (result.ok) return { ok: true, removed, ...(archivedScrubbed ? { archivedScrubbed } : {}) };
-  return { ok: false, removed: 0, ...(archivedScrubbed ? { archivedScrubbed } : {}), error: result.error };
+  if (result.ok && archive.errors === 0) return { ok: true, removed, ...(archivedScrubbed ? { archivedScrubbed } : {}) };
+  if (result.ok) return { ok: false, removed, ...(archivedScrubbed ? { archivedScrubbed } : {}), ...archiveError };
+  return { ok: false, removed: 0, ...(archivedScrubbed ? { archivedScrubbed } : {}), ...archiveError, error: result.error };
 }
 
 /** 流水追加：复合 id → 分节流水；普通组 id → 转发 appendToGroup。 */

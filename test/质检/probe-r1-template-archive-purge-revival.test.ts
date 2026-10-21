@@ -128,3 +128,26 @@ describe('模板卸载归档：已清资产投影借重装复活（复活族第�
     expect(after.values.some((v: any) => v.assetId === ASSET)).toBe(false);
   });
 });
+
+it('reports archive cleanup failure instead of claiming purge success', async () => {
+  const t = await loadTemplates();
+  expect((await t.installTemplateFile(UID, 'probe')).ok).toBe(true);
+  const group = readDoc().groups.find((g: any) => g.kind === 'template');
+  const ref = t.buildContentRef(group.id, '学习背景');
+  expect((await t.appendExistingTemplateFieldValueToRef(
+    UID, ref, '专业', '资产原文失败探针', '手动', undefined, ASSET)).ok).toBe(true);
+  const un = await t.uninstallTemplateFile(UID, 'probe');
+  expect(un.ok).toBe(true);
+  const archiveDir = String(un.archive_dir);
+  fs.chmodSync(archiveDir, 0o555);
+  try {
+    const purge = await t.removeTemplateFieldValuesForRecallAsset(UID, ASSET);
+    expect(purge.ok).toBe(false);
+    expect(purge.archiveErrors || 0).toBeGreaterThan(0);
+  } finally {
+    fs.chmodSync(archiveDir, 0o755);
+  }
+  const retry = await t.removeTemplateFieldValuesForRecallAsset(UID, ASSET);
+  expect(retry.ok).toBe(true);
+  expect(retry.archivedScrubbed || 0).toBeGreaterThan(0);
+});

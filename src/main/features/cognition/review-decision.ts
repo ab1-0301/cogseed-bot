@@ -20,7 +20,7 @@ import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createLogger } from '../../logger';
-import { appendJsonlAtomic, readJsonl, nowIso } from '../../storage';
+import { appendJsonlAtomic, readJsonl, nowIso, safeId } from '../../storage';
 import { cogseedAgentReviewDecisionsDir } from '../../paths';
 import { maskId } from '../../util/log-redact';
 import { notifyCognitionWrite } from '../recall/store-events';
@@ -179,6 +179,76 @@ export async function recordReviewDecisionOutcome(
   await appendJsonlAtomic<ReviewDecision>(reviewDecisionLogPath(uid, targetRef), updated);
   notifyCognitionWrite(uid, 'candidates', 'append', decisionId);
   return updated;
+}
+
+/** 清除资产正文时同步抹掉审查账本里的用户文本。
+ *
+ * 账本本身按决定保留（id、类型、时间、结果、目标），只移除可识别的
+ * `modified_content` 与自由文本 `reason`。匹配既支持决定 id（资产记录了
+ * reviewDecisionId/appliedReviewDecisionIds），也支持候选 targetRef（同一候选
+ * 的编辑历史可能有多条决定）。匹配行按原顺序重写；坏行属于不可读残留，
+ * 直接丢弃，避免清除后仍能从撕裂字节里还原正文。 */
+export async function redactReviewDecisionContent(
+  uid: string,
+  scope: { decisionIds?: readonly string[]; targetRefs?: readonly string[] },
+): Promise<number> {
+  if (!safeId(uid)) throw new Error('invalid uid');
+  const decisionIds = new Set((scope.decisionIds || []).filter((id): id is string => typeof id === 'string' && id.trim() !== ''));
+  const targetRefs = new Set((scope.targetRefs || []).filter((ref): ref is string => typeof ref === 'string' && ref.trim() !== ''));
+  if (!decisionIds.size && !targetRefs.size) return 0;
+  const dir = cogseedAgentReviewDecisionsDir(uid);
+  let names: string[];
+  try {
+    names = await fs.readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  let redacted = 0;
+  for (const name of names) {
+    if (!name.endsWith('.jsonl')) continue;
+    const file = path.join(dir, name);
+    const text = await fs.readFile(file, 'utf8');
+    const rewritten: string[] = [];
+    let changed = false;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let record: ReviewDecision;
+      try {
+        record = JSON.parse(line) as ReviewDecision;
+      } catch {
+        changed = true;
+        continue;
+      }
+      const matches = decisionIds.has(record.decision_id) || targetRefs.has(record.target_ref);
+      if (!matches) {
+        rewritten.push(line);
+        continue;
+      }
+      const next: ReviewDecision = { ...record };
+      let local = false;
+      if (next.modified_content !== undefined) {
+        delete next.modified_content;
+        local = true;
+      }
+      if (next.reason !== undefined) {
+        delete next.reason;
+        local = true;
+      }
+      if (local) {
+        changed = true;
+        redacted += 1;
+        rewritten.push(JSON.stringify(next));
+      } else {
+        rewritten.push(line);
+      }
+    }
+    if (!changed) continue;
+    const tmp = `${file}.purge-${process.pid}.tmp`;
+    await fs.writeFile(tmp, rewritten.length ? `${rewritten.join('\n')}\n` : '', 'utf8');
+    await fs.rename(tmp, file);
+  }
+  return redacted;
 }
 
 /** 某候选的全部审查决定（按追加顺序）。 */

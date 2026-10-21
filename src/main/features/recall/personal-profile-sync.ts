@@ -397,17 +397,17 @@ export async function removePersonalProfileProjectionForAsset(
   assetId: string,
 ): Promise<{ ok: boolean; removed: number; error?: string }> {
   if (!safeId(userId) || !safeId(assetId)) return { ok: false, removed: 0, error: 'invalid profile projection identity' };
+  // 投影记录缺失/非 applied 也可能是历史投影；按资产所有权标记扫模板值，
+  // 不因回执缺失就把副本留在 USER.md/角色模板里。
   const existing = await readRecallJsonRecord(userId, PROJECTION_COLLECTION, projectionIdFor(assetId));
-  if (!existing || existing.status !== 'applied') return { ok: true, removed: 0 };
-  if (Number(existing.projectionVersion || 1) < 2) {
-    return { ok: false, removed: 0, error: 'legacy profile projection needs review before cleanup' };
-  }
   const result = await removeRoleTemplateValuesForRecallAsset(userId, assetId);
   if (!result.ok) return result;
-  await updateRecallJsonRecord(userId, PROJECTION_COLLECTION, projectionIdFor(assetId), (current) => {
-    if (!current) throw new Error('profile projection record not found');
-    return { ...current, status: 'removed', updatedAt: new Date().toISOString() } as PersonalProfileProjectionRecord;
-  });
+  if (existing) {
+    await updateRecallJsonRecord(userId, PROJECTION_COLLECTION, projectionIdFor(assetId), (current) => {
+      if (!current) throw new Error('profile projection record not found');
+      return { ...current, status: 'removed', updatedAt: new Date().toISOString() } as PersonalProfileProjectionRecord;
+    });
+  }
   return result;
 }
 

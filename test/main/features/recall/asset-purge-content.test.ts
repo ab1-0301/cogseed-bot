@@ -125,3 +125,51 @@ it('keeps the legacy marker-based cleanup entry callable after the owning asset 
  await cleanup.sweepPurgedAssetFromCleanupReports(uid,aid,[marker]);
  expect(JSON.stringify(await e.store.readRecallJsonRecord(uid,'cleanup-reports','synthetic-legacy-report'))).not.toContain(marker);
 });
+
+it('redacts review decision text when the owning asset is purged',async()=>{
+ const e=await setupReport(); e.fault.mockRestore();
+ const decisions=await import('../../../../src/main/features/cognition/review-decision');
+ const decision=await decisions.writeReviewDecision(uid,{targetRef:'recall_candidate:synthetic-candidate',decisionType:'modify',decision:'modify',actor:'user',reason:'reason '+marker,modifiedContent:'body '+marker});
+ await e.assets.purgeAbilityAsset(uid,aid,{actor:'user',reason:'Synthetic purge'});
+ const raw=fs.readFileSync(decisions.reviewDecisionLogPath(uid,'recall_candidate:synthetic-candidate'),'utf8');
+ expect(raw).not.toContain(marker);
+ const latest=await decisions.readReviewDecision(uid,'recall_candidate:synthetic-candidate',decision.decision_id);
+ expect(latest).toMatchObject({decision_id:decision.decision_id,target_ref:'recall_candidate:synthetic-candidate',decision_type:'modify'});
+ expect(latest?.modified_content).toBeUndefined();
+ expect(latest?.reason).toBeUndefined();
+});
+
+it('scrubs legacy audit text while keeping action coordinates',async()=>{
+ const e=await setupReport(); e.fault.mockRestore();
+ await e.store.appendRecallJsonlRecord(uid,'ability-asset-audit',aid,{schemaVersion:1,ownerId:uid,id:'synthetic-legacy-audit',assetId:aid,action:'updated',at:new Date().toISOString(),note:'note '+marker,reason:'reason '+marker,before:'statement=「'+marker+'…」',after:'title=「'+marker+'…」'});
+ await e.assets.purgeAbilityAsset(uid,aid,{actor:'user',reason:'Synthetic purge'});
+ const audit=await e.assets.listAbilityAssetAudit(uid,aid);
+ expect(JSON.stringify(audit)).not.toContain(marker);
+ expect(audit.find(row=>row.id==='synthetic-legacy-audit')).toMatchObject({action:'updated',assetId:aid});
+});
+
+it('retry clears a late same-text candidate using the tombstone hash',async()=>{
+ const e=await setupReport(); e.fault.mockRestore();
+ await e.assets.purgeAbilityAsset(uid,aid,{actor:'user',reason:'Synthetic purge'});
+ const candidates=await import('../../../../src/main/features/personal_ontology_candidates');
+ await candidates.addCandidate(uid,{candidate_id:'synthetic-late-same-text',summary:'Synthetic late',memory_text:marker+' synthetic body.'});
+ await e.assets.purgeAbilityAsset(uid,aid,{actor:'user',reason:'Synthetic retry'});
+ const data=await candidates.listCandidates(uid);
+ expect(data.candidate_updates.some(row=>row.candidate_id==='synthetic-late-same-text')).toBe(false);
+});
+
+it('startup compensation sweeps version streams even when a retained run cannot be cleared',async()=>{
+ const e=await setupReport(); e.fault.mockRestore();
+ await e.store.writeRecallJsonRecord(uid,'inspection-runs','synthetic-inspection',{schemaVersion:1,ownerId:uid,id:'synthetic-inspection',trigger:'manual',scope:{statuses:['active']},startedAt:new Date().toISOString(),scanned:1,findings:[{key:'synthetic-finding',category:'conflict',assetIds:[aid],title:marker,detail:marker+' detail'}]});
+ const original=e.store.updateRecallJsonRecord;
+ const fault=vi.spyOn(e.store,'updateRecallJsonRecord').mockImplementation(async (u,c,i,fn)=>{if(c==='inspection-runs')throw new Error('synthetic inspection failure');return original(u,c,i,fn);});
+ await expect(e.assets.purgeAbilityAsset(uid,aid,{actor:'user',reason:'Synthetic purge'})).rejects.toThrow('synthetic inspection failure');
+ // Simulate a crash residual written before the tombstone boundary was visible.
+ const paths=await import('../../../../src/main/features/recall/paths');
+ const stream=paths.recallJsonlPath(uid,'ability-asset-versions',aid);
+ fs.mkdirSync(path.dirname(stream),{recursive:true});
+ fs.writeFileSync(stream,JSON.stringify({schemaVersion:1,ownerId:uid,id:aid+'-v1',assetId:aid,version:'1',at:new Date().toISOString(),snapshot:{title:marker,statement:marker}})+'\n');
+ await expect(e.assets.sweepPurgedAbilityAssetVersionStreams(uid)).rejects.toThrow('cleanup remains incomplete');
+ expect(await e.assets.listAbilityAssetVersions(uid,aid)).toHaveLength(0);
+ fault.mockRestore(); await e.assets.sweepPurgedAbilityAssetVersionStreams(uid);
+});

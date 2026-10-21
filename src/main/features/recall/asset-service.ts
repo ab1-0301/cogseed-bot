@@ -851,6 +851,7 @@ async function reconcilePersonalProfileProjection(
     }
     const result = await profileSync.removePersonalProfileProjectionForAsset(userId, asset.id);
     if (!result.ok) {
+      if (asset.status === 'purged') throw new Error(result.error || 'personal profile projection cleanup incomplete');
       log.warn('personal profile projection cleanup needs review', {
         userId,
         assetId: asset.id,
@@ -858,6 +859,8 @@ async function reconcilePersonalProfileProjection(
       });
     }
   } catch (error) {
+    // 清除必须失败可重试：画像/模板副本还在时不能报成功。
+    if (asset.status === 'purged') throw error;
     log.warn('personal profile projection reconciliation failed', {
       userId,
       assetId: asset.id,
@@ -1531,6 +1534,8 @@ async function purgeAbilityAssetLocked(userId: string, assetId: string, input: A
   if (!beforePurge) throw new Error('recall ability asset not found');
   const purgedStatement = String(beforePurge.statement || '').trim();
   const purgedTitle = String(beforePurge.title || '').trim();
+  const { candidateTextHash } = await import('../personal_ontology_candidates');
+  const purgedTextHash = purgedStatement ? candidateTextHash(purgedStatement) : undefined;
   // Persist ownership while text is available; a failed write leaves the asset
   // intact. Report writes share this transition lock through tombstoning.
   const { linkCleanupReportsToAsset } = await import('./cleanup-report-service');
@@ -1541,6 +1546,7 @@ async function purgeAbilityAssetLocked(userId: string, assetId: string, input: A
     value: undefined,
     evidenceRefs: [],
     purgedAt: new Date().toISOString(),
+    ...(purgedTextHash ? { purgedTextHash } : {}),
     learningSignal: undefined,
     ontologyRefs: undefined,
     relations: undefined,
@@ -1627,16 +1633,18 @@ async function sweepPurgedVersionStream(userId: string, assetId: string): Promis
  * 终态复核持主记录锁进行；attempt 只记日志（含重放的清理段），不写新审计
  * 行——重试不是新的治理动作，墓碑本身就是那次清除的台账。 */
 async function resumePurgedAssetCascade(userId: string, assetId: string): Promise<RecallAbilityAssetRecord> {
+  let purgedTextHash: string | undefined;
   await fileEditLock(recallJsonRecordPath(userId, 'ability-assets', assetId)).runExclusive(async () => {
     const locked = await readRecallJsonRecord(userId, 'ability-assets', assetId);
     if (!locked) throw new Error('recall ability asset not found');
     if (asAsset(locked).status !== 'purged') {
       throw new Error('ability asset purge retry requires a purged tombstone');
     }
+    purgedTextHash = asAsset(locked).purgedTextHash;
   });
   log.info(`purge cascade retry re-entered assetId=${assetId}`);
   await sweepPurgedVersionStream(userId, assetId);
-  await cascadePurgeAssetReferences(userId, assetId, '');
+  await cascadePurgeAssetReferences(userId, assetId, '', purgedTextHash);
   const raw = await readRecallJsonRecord(userId, 'ability-assets', assetId);
   return asAsset(raw!);
 }
@@ -1656,7 +1664,17 @@ async function resumePurgedAssetCascade(userId: string, assetId: string): Promis
  *
  * 幂等：流不存在或没有匹配行都不报错、不写新账——反复清除不会留下重复痕迹。
  */
-async function cascadePurgeAssetReferences(userId: string, assetId: string, purgedStatement: string): Promise<void> {
+async function cascadePurgeAssetReferences(
+  userId: string,
+  assetId: string,
+  purgedStatement: string,
+  purgedTextHash?: string,
+): Promise<void> {
+  // 重试时正文已清空，画像/模板清理仍要按资产身份重跑一遍；失败上抛，
+  // 由墓碑重入通道继续重试。
+  const rawTombstone = await readRecallJsonRecord(userId, 'ability-assets', assetId);
+  if (!rawTombstone) throw new Error('recall ability asset not found');
+  await reconcilePersonalProfileProjection(userId, asAsset(rawTombstone));
   await sweepPurgedOrganizationContent(userId, assetId);
   const dropAsset = (record: RecallJsonRecord) => String(record.assetId || '') !== assetId;
   // 坏行按「随清除移除」处理（dropMalformedLines 为显式 opt-in，版本删版
@@ -1677,19 +1695,92 @@ async function cascadePurgeAssetReferences(userId: string, assetId: string, purg
   // 动态读取旧候选池，只为清理历史副本。rejectCandidate 按
   // candidate_id 精确移除这一条回流候选、不动池内其他候选；候选不存在时
   // 仅告警并返回 {ok:false}，不抛错不写新账——与上面各步同口径满足幂等。
-  const { rejectCandidate, rejectCandidatesByText } = await import('../personal_ontology_candidates');
+  const { rejectCandidate, rejectCandidatesByText, rejectCandidatesByTextHash } = await import('../personal_ontology_candidates');
   // The writer is retired; historical IDs remain part of purge compatibility.
   const rejected = await rejectCandidate(userId, `asset-backflow-${assetId}`, 'asset purged');
   if (rejected.ok) {
     log.info(`purge cascade rejected ontology backflow candidate assetId=${assetId}`);
   }
-  // 同正文的历史 pending 候选可能使用其他 id，按完整正文再清理一次。
-  // purgedStatement 为空时不操作候选池，避免误清其他内容。
-  const rejectedByText = await rejectCandidatesByText(userId, purgedStatement, 'asset purged');
-  if (rejectedByText.rejectedCount > 0) {
-    log.info(`purge cascade rejected same-text candidates assetId=${assetId} count=${rejectedByText.rejectedCount}`);
+  // 同正文的历史 pending 候选可能使用其他 id，按完整正文或清除时落下的
+  // 不可逆摘要清理。正文为空时用摘要，重试不再依赖已经抹掉的原文。
+  if (purgedStatement) {
+    const rejectedByText = await rejectCandidatesByText(userId, purgedStatement, 'asset purged');
+    if (rejectedByText.rejectedCount > 0) {
+      log.info(`purge cascade rejected same-text candidates assetId=${assetId} count=${rejectedByText.rejectedCount}`);
+    }
+  } else if (purgedTextHash) {
+    const rejectedByHash = await rejectCandidatesByTextHash(userId, purgedTextHash, 'asset purged');
+    if (rejectedByHash.rejectedCount > 0) {
+      log.info(`purge cascade rejected same-text candidates by hash assetId=${assetId} count=${rejectedByHash.rejectedCount}`);
+    }
+  }
+  const redactedDecisions = await sweepPurgedReviewDecisionContent(userId, assetId);
+  if (redactedDecisions > 0) {
+    log.info(`purge cascade redacted review decision content assetId=${assetId} records=${redactedDecisions}`);
+  }
+  const scrubbedAudit = await sweepPurgedAssetAudit(userId, assetId);
+  if (scrubbedAudit > 0) {
+    log.info(`purge cascade scrubbed legacy audit summaries assetId=${assetId} records=${scrubbedAudit}`);
   }
   await sweepPurgedAssetReportCopies(userId, assetId);
+}
+
+/** 审查账本里可能留有候选编辑全文；按资产记录的候选/决定身份抹掉用户文本。 */
+async function sweepPurgedReviewDecisionContent(userId: string, assetId: string): Promise<number> {
+  const raw = await readRecallJsonRecord(userId, 'ability-assets', assetId);
+  if (!raw) return 0;
+  const asset = asAsset(raw);
+  const decisionIds = [asset.reviewDecisionId, ...(asset.appliedReviewDecisionIds || [])]
+    .filter((id): id is string => typeof id === 'string' && id.trim() !== '');
+  const targetRefs = [
+    asset.candidateId ? `recall_candidate:${asset.candidateId}` : '',
+    ...(asset.sourceCandidateIds || []).map(id => `recall_candidate:${id}`),
+  ].filter((ref): ref is string => ref !== '');
+  const { redactReviewDecisionContent } = await import('../cognition/review-decision');
+  return redactReviewDecisionContent(userId, { decisionIds, targetRefs });
+}
+
+/** 旧审计行可能带 title/statement 前缀；清除后只留动作、时间、actor 等治理坐标。 */
+async function sweepPurgedAssetAudit(userId: string, assetId: string): Promise<number> {
+  const file = recallJsonlPath(userId, 'ability-asset-audit', assetId);
+  let text: string;
+  try {
+    text = await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  const rewritten: string[] = [];
+  let scrubbed = 0;
+  let changed = false;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let record: Record<string, unknown>;
+    try {
+      record = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      // 坏行无法证明不含正文，随清除一起移除。
+      changed = true;
+      continue;
+    }
+    let local = false;
+    for (const key of ['note', 'reason', 'before', 'after'] as const) {
+      if (record[key] !== undefined) {
+        delete record[key];
+        local = true;
+      }
+    }
+    if (local) {
+      scrubbed += 1;
+      changed = true;
+    }
+    rewritten.push(JSON.stringify(record));
+  }
+  if (!changed) return 0;
+  const tmp = `${file}.purge-${process.pid}.tmp`;
+  await fs.writeFile(tmp, rewritten.length ? `${rewritten.join('\n')}\n` : '', 'utf8');
+  await fs.rename(tmp, file);
+  return scrubbed;
 }
 
 async function sweepPurgedAssetReportCopies(userId: string, assetId: string): Promise<void> {
@@ -1732,19 +1823,23 @@ export async function sweepPurgedAbilityAssetVersionStreams(
 ): Promise<PurgedAssetVersionStreamSweepReport> {
   // This pass does not depend on a version-stream directory: a crash may have
   // removed the stream before clearing organization checkpoints.
-  await sweepPurgedOrganizationContent(userId);
+  const failures: unknown[] = [];
+  try {
+    await sweepPurgedOrganizationContent(userId);
+  } catch (error) {
+    // 一条坏组织档不能阻断后续版本流/投影清扫；失败在末尾聚合上报。
+    failures.push(error);
+  }
   const tombs = createRecallCollectionReader(userId, 'ability-assets');
   const tombIds = tombs.ids || await fs.readdir(path.dirname(recallJsonRecordPath(userId, 'ability-assets', 'snapshot')))
     .then(names => names.filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)))
     .catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-  const failures: unknown[] = [];
   for (const id of tombIds) {
     if (!safeId(id)) continue;
     try {
       if ((await tombs.read(id))?.status === 'purged') await withCognitionTransition(userId, () => sweepPurgedAssetReportCopies(userId, id));
     } catch (error) { failures.push(error); }
   }
-  if (failures.length) throw new AggregateError(failures, 'purged asset cleanup remains incomplete');
   const streamsDir = path.dirname(recallJsonlPath(userId, 'ability-asset-versions', 'placeholder'));
   let names: string[];
   try {
@@ -1752,6 +1847,7 @@ export async function sweepPurgedAbilityAssetVersionStreams(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       const projection = await sweepPurgedAbilityProjectionReferences(userId);
+      if (failures.length) throw new AggregateError(failures, 'purged asset cleanup remains incomplete');
       return { sweptStreams: [], purgedTombs: 0, sweptProjectionAssets: projection.sweptAssets, clearedProjections: projection.clearedProjections };
     }
     throw error;
@@ -1777,6 +1873,7 @@ export async function sweepPurgedAbilityAssetVersionStreams(
   const projection = await sweepPurgedAbilityProjectionReferences(userId);
   report.sweptProjectionAssets = projection.sweptAssets;
   report.clearedProjections = projection.clearedProjections;
+  if (failures.length) throw new AggregateError(failures, 'purged asset cleanup remains incomplete');
   return report;
 }
 

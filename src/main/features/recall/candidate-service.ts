@@ -283,6 +283,8 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
   maturity: 'seed' | 'bud' | 'transfer_validated' | 'effectiveness_validated';
   deletedAt?: string;
   purgedAt?: string;
+  /** 清除前正文的不可逆摘要；重试时用它继续清理同文候选，不保留正文。 */
+  purgedTextHash?: string;
   version: string;
   /** 在用版本指针：缺省=跟随最新（version）；
    *  selectAbilityAssetVersion 切换后指向所选历史版本；后续内容更新

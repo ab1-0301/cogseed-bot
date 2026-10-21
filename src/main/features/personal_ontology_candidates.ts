@@ -198,6 +198,12 @@ function flattenInline(value: unknown): string {
   return String(value ?? '').replace(/[\r\n]+/g, ' ').replace(/[\t ]+/g, ' ').trim();
 }
 
+/** 正文清除后的不可逆匹配键：候选池只存这个键，不存正文副本。 */
+export function candidateTextHash(value: unknown): string {
+  const flat = flattenInline(value);
+  return flat ? crypto.createHash('sha256').update(flat).digest('hex') : '';
+}
+
 /** 把候选数组序列化成人读 markdown。技能产出内容也应遵循这个格式。
  *  所有自由文本字段值先经 flattenInline 拍平：落盘即单行，往返不再截断。 */
 export function serializeCandidatesMarkdown(candidates: CandidateUpdate[]): string {
@@ -484,6 +490,24 @@ async function rejectCandidatesByTextUnlocked(
   return { ok: true, rejectedCount };
 }
 
+async function rejectCandidatesByTextHashUnlocked(
+  uid: string,
+  hash: string,
+  reason?: string,
+): Promise<{ ok: boolean; rejectedCount: number }> {
+  if (!safeId(uid)) throw new Error('invalid uid');
+  const target = String(hash || '').trim();
+  if (!/^[a-f0-9]{64}$/.test(target)) return { ok: true, rejectedCount: 0 };
+  const candidates = readCandidates(uid);
+  const remaining = candidates.filter(c => candidateTextHash(c.memory_text) !== target);
+  const rejectedCount = candidates.length - remaining.length;
+  if (rejectedCount > 0) {
+    await writeCandidates(uid, remaining);
+    log.info('candidates rejected by text hash (purge cascade)', { uid, rejectedCount, reason });
+  }
+  return { ok: true, rejectedCount };
+}
+
 /** 同一候选池读改写串行化；确认跨 await 不再覆盖期间新增/驳回。 */
 export const addCandidate = (...args: Parameters<typeof addCandidateUnlocked>): ReturnType<typeof addCandidateUnlocked> => {
   if (!safeId(args[0])) return Promise.reject(new Error('invalid uid'));
@@ -506,4 +530,9 @@ export const rejectCandidates = (...args: Parameters<typeof rejectCandidatesUnlo
 export const rejectCandidatesByText = (...args: Parameters<typeof rejectCandidatesByTextUnlocked>): ReturnType<typeof rejectCandidatesByTextUnlocked> => {
   if (!safeId(args[0])) return Promise.reject(new Error('invalid uid'));
   return fileEditLock(candidatesMdPath(args[0])).runExclusive(() => rejectCandidatesByTextUnlocked(...args));
+};
+
+export const rejectCandidatesByTextHash = (...args: Parameters<typeof rejectCandidatesByTextHashUnlocked>): ReturnType<typeof rejectCandidatesByTextHashUnlocked> => {
+  if (!safeId(args[0])) return Promise.reject(new Error('invalid uid'));
+  return fileEditLock(candidatesMdPath(args[0])).runExclusive(() => rejectCandidatesByTextHashUnlocked(...args));
 };
