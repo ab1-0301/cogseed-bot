@@ -101,4 +101,39 @@ describe('CogSeed Runtime tool policy derivation', () => {
     await expect(shouldAutoApproveRuntimeAction(UID, full.requestId, 'mruntime-other')).resolves.toBe(false);
     await expect(shouldAutoApproveRuntimeAction(UID, 'req-unknown', full.runtimeSessionId)).resolves.toBe(false);
   });
+
+  it('narrows the run policy inside an active receiving A2A conversation', async () => {
+    makeWorkspace();
+    await conversationWithMode('full');
+    await chats.updateConversation(UID, CID, {
+      a2a: { role: 'receiver', peer_user_id: 'cs_alice', state: 'active' },
+    });
+    const policy = await resolveRuntimeToolPolicyForRun(UID, CID, workspace);
+    expect(policy).toMatchObject({
+      fileRead: 'explicit_roots',
+      fileWrite: 'none',
+      shell: 'none',
+      skillRun: 'none',
+      network: 'none',
+      connectors: 'none',
+    });
+  });
+
+  it('never auto-approves inside a reception conversation, even at full permission', async () => {
+    makeWorkspace();
+    await conversationWithMode('full');
+    const task = await commanderTask('req-a2a-reception');
+    await expect(shouldAutoApproveRuntimeAction(UID, task.requestId, task.runtimeSessionId)).resolves.toBe(true);
+
+    await chats.updateConversation(UID, CID, {
+      a2a: { role: 'receiver', peer_user_id: 'cs_alice', state: 'active' },
+    });
+    // 对端的请求不是本人授权：每次都要接收方本人点（R-03）。
+    await expect(shouldAutoApproveRuntimeAction(UID, task.requestId, task.runtimeSessionId)).resolves.toBe(false);
+
+    await chats.updateConversation(UID, CID, {
+      a2a: { role: 'initiator', peer_user_id: 'cs_bob', state: 'active' },
+    });
+    await expect(shouldAutoApproveRuntimeAction(UID, task.requestId, task.runtimeSessionId)).resolves.toBe(true);
+  });
 });

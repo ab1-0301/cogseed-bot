@@ -17,7 +17,7 @@
 import { COGSEED_RUNTIME_TOOL_POLICY } from '../cogseed_runtime/kernel/config';
 import type { RuntimeToolPolicy } from '../cogseed_runtime/kernel/types';
 import { getConversation } from '../chats';
-import { toolPolicyForConversation } from '../a2a/reception-scope';
+import { isReceptionRun, toolPolicyForConversation } from '../a2a/reception-scope';
 import { readCogSeedSession } from './session-store';
 import { readCogSeedTaskByRequestId } from './task-store';
 
@@ -79,12 +79,28 @@ async function persistedPermissionMode(
   return mode === 'full' || mode === 'auto_approve' || mode === 'ask' ? mode : 'ask';
 }
 
-/** 'full' / 'auto_approve' 表示用户已经选择「不用逐条问我」，高风险动作直接放行。 */
-export async function shouldAutoApproveRuntimeAction(
-  userId: string,
-  requestId: string,
-  runtimeSessionId: string,
-): Promise<boolean> {
-  const mode = await persistedPermissionMode(userId, requestId, runtimeSessionId);
-  return mode === 'full' || mode === 'auto_approve';
-}
+  /** 'full' / 'auto_approve' 表示用户已经选择「不用逐条问我」，高风险动作直接放行。 */
+  export async function shouldAutoApproveRuntimeAction(
+    userId: string,
+    requestId: string,
+    runtimeSessionId: string,
+  ): Promise<boolean> {
+    const mode = await persistedPermissionMode(userId, requestId, runtimeSessionId);
+    if (mode !== 'full' && mode !== 'auto_approve') return false;
+    // A2A 接待（R-03）：接访会话即便设了 full/auto_approve，写文件、执行命令、调
+    // 连接器也必须由接收方本人逐次批准——对端的请求不是本人授权。
+    if (await isA2AReceptionRequest(userId, requestId, runtimeSessionId)) return false;
+    return true;
+  }
+
+  /** 这次运行是否属于一个「进行中的接访会话」。任何一环对不上都按否处理。 */
+  async function isA2AReceptionRequest(
+    userId: string,
+    requestId: string,
+    runtimeSessionId: string,
+  ): Promise<boolean> {
+    const task = await readCogSeedTaskByRequestId(userId, requestId);
+    if (!task || task.runtimeSessionId !== runtimeSessionId || !task.conversationId) return false;
+    const conversation = await getConversation(userId, task.conversationId).catch(() => null);
+    return isReceptionRun(conversation?.a2a ?? null);
+  }
