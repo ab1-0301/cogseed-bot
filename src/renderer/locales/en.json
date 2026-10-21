@@ -10778,5 +10778,14 @@
   "composer.a2a.blocked_attachments": "A2A conversations don't support attachments yet",
   "composer.a2a.blocked_mixed_recipients": "A message to a contact can't also go to your own agent",
   "contacts.state.expired_out": "No response",
-  "contacts.state.expired_in": "Request expired"
+  "contacts.state.expired_in": "Request expired",
+  "contacts.detail": "Contact details",
+  "contacts.history": "History",
+  "contacts.history_empty": "No history yet",
+  "contacts.history_out": "Started",
+  "contacts.history_in": "Received",
+  "contacts.close_detail": "Close",
+  "contacts.delete": "Delete contact",
+  "contacts.delete_title": "Delete contact",
+  "contacts.delete_message": "Neither side can start again after deleting; local history is kept."
 }

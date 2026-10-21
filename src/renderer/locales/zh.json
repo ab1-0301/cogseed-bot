@@ -10778,5 +10778,14 @@
   "composer.a2a.blocked_attachments": "A2A 对话暂不支持附件",
   "composer.a2a.blocked_mixed_recipients": "发给对方的消息不能同时发给本方 Agent",
   "contacts.state.expired_out": "对方未响应",
-  "contacts.state.expired_in": "请求已过期"
+  "contacts.state.expired_in": "请求已过期",
+  "contacts.detail": "联系人详情",
+  "contacts.history": "往来记录",
+  "contacts.history_empty": "还没有往来记录",
+  "contacts.history_out": "发起",
+  "contacts.history_in": "来访",
+  "contacts.close_detail": "收起",
+  "contacts.delete": "删除联系人",
+  "contacts.delete_title": "删除联系人",
+  "contacts.delete_message": "删除后双方都不能再向对方发起；本机往来记录会保留。"
 }

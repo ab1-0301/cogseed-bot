@@ -34,6 +34,9 @@
   }
 
   let activeTab = 'contacts';
+  /** 当前展开详情的联系人（AC-11：往来记录 / 删除入口）。 */
+  let selectedUserId = '';
+  let selectedHistory = [];
 
   function contactsApi() {
     return root.contacts && typeof root.contacts.list === 'function' ? root.contacts : null;
@@ -127,6 +130,50 @@
     return `<div class="contacts-requests">${rows.map(requestRow).join('')}</div>`;
   }
 
+  /** 详情内容（纯函数，便于直接测试）：掩码手机号 + 往来记录 + 删除入口。 */
+  function detailHtml(contact, history) {
+    const rows = (Array.isArray(history) ? history : []);
+    const meta = [
+      contact && contact.phone_masked ? String(contact.phone_masked) : '',
+      contact && contact.online === false ? tr('contacts.offline', '离线') : tr('contacts.online', '在线'),
+    ].filter(Boolean).join(' · ');
+    const items = rows.length
+      ? rows.map((row) => `<li class="contacts-history-row">
+          <span class="contacts-history-time">${esc(String(row.at || '').slice(0, 16).replace('T', ' '))}</span>
+          <span class="contacts-history-dir">${esc(row.direction === 'out' ? tr('contacts.history_out', '发起') : tr('contacts.history_in', '来访'))}</span>
+          <span class="contacts-history-summary">${esc(row.summary || '')}</span>
+        </li>`).join('')
+      : `<li class="contacts-history-empty">${esc(tr('contacts.history_empty', '还没有往来记录'))}</li>`;
+    const title = esc(tr('contacts.history', '往来记录'));
+    return `<div class="contacts-detail">
+        <p class="contacts-detail-meta">${esc(meta)}</p>
+        <p class="contacts-detail-label">${title}</p>
+        <ul class="contacts-history">${items}</ul>
+      </div>`;
+  }
+
+  function renderDetail() {
+    if (!selectedUserId) return '';
+    const list = (contactsApi() && contactsApi().list()) || [];
+    const contact = list.find((row) => row.user_id === selectedUserId);
+    if (!contact) return '';
+    const body = detailHtml(contact, selectedHistory);
+    const actions = [
+      { label: tr('contacts.delete', '删除联系人'), attrs: { 'data-contact-delete': contact.user_id } },
+      { label: tr('contacts.close_detail', '收起'), attrs: { 'data-contact-close': '1' } },
+    ];
+    if (typeof root.uiResourceCard === 'function') {
+      return root.uiResourceCard({
+        title: String(contact.name || contact.user_id),
+        description: tr('contacts.detail', '联系人详情'),
+        bodyHtml: body,
+        actions,
+        attrs: { 'data-contact-detail': contact.user_id },
+      });
+    }
+    return `<section class="contacts-detail" data-contact-detail="${esc(contact.user_id)}">${body}</section>`;
+  }
+
   function render() {
     const host = typeof document !== 'undefined' ? document.getElementById('contacts-view') : null;
     if (!host) return;
@@ -149,7 +196,8 @@
       })
       : '';
     const body = activeTab === 'requests' ? renderRequestsTab(api) : renderContactsTab(api);
-    host.innerHTML = `<div class="contacts-page">${header}${tabs}<div class="contacts-body" data-contacts-body="${esc(activeTab)}">${body}</div></div>`;
+    const detail = activeTab === 'contacts' ? renderDetail() : '';
+    host.innerHTML = `<div class="contacts-page">${header}${tabs}<div class="contacts-body" data-contacts-body="${esc(activeTab)}">${body}${detail}</div></div>`;
     bind(host);
   }
 
@@ -171,6 +219,26 @@
     });
     host.querySelectorAll('[data-request-reject]').forEach((node) => {
       node.addEventListener('click', () => { void reject(node.dataset.requestReject); });
+    });
+    host.querySelectorAll('[data-contact-card]').forEach((node) => {
+      node.addEventListener('click', (event) => {
+        if (event.target && event.target.closest && event.target.closest('button')) return;
+        void selectContact(node.dataset.contactCard);
+      });
+    });
+    host.querySelectorAll('[data-contact-close]').forEach((node) => {
+      node.addEventListener('click', (event) => {
+        event.preventDefault();
+        selectedUserId = '';
+        selectedHistory = [];
+        render();
+      });
+    });
+    host.querySelectorAll('[data-contact-delete]').forEach((node) => {
+      node.addEventListener('click', (event) => {
+        event.preventDefault();
+        void deleteContact(node.dataset.contactDelete);
+      });
     });
     host.querySelectorAll('[data-contact-start]').forEach((node) => {
       node.addEventListener('click', () => { startChat(node.dataset.contactStart); });
@@ -207,6 +275,40 @@
     await api.rejectRequest(id);
   }
 
+  async function selectContact(userId) {
+    if (!userId) return;
+    selectedUserId = String(userId);
+    selectedHistory = [];
+    render();
+    const api = contactsApi();
+    if (api && typeof api.history === 'function') {
+      try {
+        const rows = await api.history(selectedUserId);
+        selectedHistory = Array.isArray(rows) ? rows : [];
+      } catch (_) { selectedHistory = []; }
+    }
+    if (selectedUserId) render();
+  }
+
+  async function deleteContact(userId) {
+    const api = contactsApi();
+    if (!api || typeof api.remove !== 'function' || !userId) return;
+    const confirmed = typeof root.uiConfirmDanger === 'function'
+      ? await root.uiConfirmDanger({
+        title: tr('contacts.delete_title', '删除联系人'),
+        message: tr('contacts.delete_message', '删除后双方都不能再向对方发起；本机往来记录会保留。'),
+        confirmLabel: tr('contacts.delete', '删除联系人'),
+      })
+      : true;
+    if (!confirmed) return;
+    await api.remove(userId);
+    if (selectedUserId === userId) {
+      selectedUserId = '';
+      selectedHistory = [];
+    }
+    render();
+  }
+
   function startChat(userId) {
     if (!userId) return;
     // 本期只把点名预置到新任务草稿（FR-17）；会话创建走现有入口。
@@ -217,7 +319,13 @@
   }
 
   root.renderContactsPage = render;
-  root.contactsPage = { render, setTab: (tab) => { activeTab = tab; render(); } };
+  root.contactsPage = {
+    render,
+    setTab: (tab) => { activeTab = tab; render(); },
+    selectContact,
+    deleteContact,
+    detailHtml,
+  };
 
   if (typeof root.addEventListener === 'function') {
     root.addEventListener('contacts-changed', () => { render(); });

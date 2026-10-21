@@ -64,6 +64,9 @@ function createHarness(): Harness {
     html: () => html,
     setContacts: (rows) => { contacts = rows as any[]; },
     setRequests: (rows) => { requests = rows as any[]; },
+    setHistory: (rows) => { if (sandbox.contacts) sandbox.contacts.history = async () => rows; },
+    selectContact: (id: string) => sandbox.window.contactsPage.selectContact(id),
+    detailHtml: (contact: any, history: any[]) => sandbox.window.contactsPage.detailHtml(contact, history),
     render: () => sandbox.window.renderContactsPage(),
   };
 }
@@ -108,5 +111,29 @@ describe('contacts page › rendering', () => {
     (vm as any); // keep types quiet
     const hostHtml = h.html();
     expect(hostHtml).toContain('新的联系人');
+  });
+});
+
+describe('contacts page › detail content (AC-11)', () => {
+  it('renders masked phone, direction and summary for each history row', () => {
+    const h = createHarness();
+    const html = h.detailHtml(
+      { user_id: 'cs_alice', name: 'Alice', phone_masked: '138****1234', online: true },
+      [
+        { direction: 'out', summary: '问了报价', at: '2026-10-20T10:00:00Z' },
+        { direction: 'in', summary: '回复了九折', at: '2026-10-20T10:05:00Z' },
+      ],
+    );
+    expect(html).toContain('138****1234');
+    expect(html).toContain('问了报价');
+    expect(html).toContain('回复了九折');
+    expect(html).toContain('2026-10-20 10:0');
+  });
+
+  it('shows the empty state when there is no history yet', () => {
+    const h = createHarness();
+    const html = h.detailHtml({ user_id: 'cs_bob', name: 'Bob', online: false }, []);
+    expect(html).toContain('还没有往来记录');
+    expect(html).toContain('离线');
   });
 });
