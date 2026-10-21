@@ -1670,11 +1670,6 @@ async function cascadePurgeAssetReferences(
   purgedStatement: string,
   purgedTextHash?: string,
 ): Promise<void> {
-  // 重试时正文已清空，画像/模板清理仍要按资产身份重跑一遍；失败上抛，
-  // 由墓碑重入通道继续重试。
-  const rawTombstone = await readRecallJsonRecord(userId, 'ability-assets', assetId);
-  if (!rawTombstone) throw new Error('recall ability asset not found');
-  await reconcilePersonalProfileProjection(userId, asAsset(rawTombstone));
   await sweepPurgedOrganizationContent(userId, assetId);
   const dropAsset = (record: RecallJsonRecord) => String(record.assetId || '') !== assetId;
   // 坏行按「随清除移除」处理（dropMalformedLines 为显式 opt-in，版本删版
@@ -1714,6 +1709,15 @@ async function cascadePurgeAssetReferences(
       log.info(`purge cascade rejected same-text candidates by hash assetId=${assetId} count=${rejectedByHash.rejectedCount}`);
     }
   }
+  await sweepPurgedAssetRetainedCopies(userId, assetId);
+}
+
+/** 墓碑级残留副本的统一补偿入口：画像/模板、审查账本、旧审计、报告/巡检。
+ *  purge 级联、用户重试与启动补偿共用，失败统一上抛给调用方重试。 */
+async function sweepPurgedAssetRetainedCopies(userId: string, assetId: string): Promise<void> {
+  const raw = await readRecallJsonRecord(userId, 'ability-assets', assetId);
+  if (!raw) return;
+  await reconcilePersonalProfileProjection(userId, asAsset(raw));
   const redactedDecisions = await sweepPurgedReviewDecisionContent(userId, assetId);
   if (redactedDecisions > 0) {
     log.info(`purge cascade redacted review decision content assetId=${assetId} records=${redactedDecisions}`);
@@ -1839,7 +1843,7 @@ export async function sweepPurgedAbilityAssetVersionStreams(
   for (const id of tombIds) {
     if (!safeId(id)) continue;
     try {
-      if ((await tombs.read(id))?.status === 'purged') await withCognitionTransition(userId, () => sweepPurgedAssetReportCopies(userId, id));
+      if ((await tombs.read(id))?.status === 'purged') await withCognitionTransition(userId, () => sweepPurgedAssetRetainedCopies(userId, id));
     } catch (error) { failures.push(error); }
   }
   const streamsDir = path.dirname(recallJsonlPath(userId, 'ability-asset-versions', 'placeholder'));
