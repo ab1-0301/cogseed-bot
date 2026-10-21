@@ -334,6 +334,19 @@ describe('本体工作台页面层级与接线', () => {
     expect(html).toContain('仅自己');
     expect(html).toContain('私人规则');
   });
+  it('卡片更新时间与箭头位于标题行，底部不再有 footer', async () => {
+    const dated = { id: 'dated-module', kind: 'module', version: 1, status: 'active', access: 'task', createdAt: null, updatedAt: '2026-10-10T09:30:00.000Z',
+      source: { kind: 'user', label: '用户确认' }, name: '有更新时间的本体', description: '用途说明。', scope: { kind: 'personal' } };
+    const f = pageHarness({ [dated.id]: dated });
+    await f.context.window.mountCognitionOntology(f.container);
+    const html = f.container.innerHTML;
+    expect(html).toContain('ont-card-head');
+    expect(html).toContain('ont-card-head-side');
+    expect(html).toContain('ont-card-arrow');
+    expect(html).toContain('datetime="2026-10-10T09:30:00.000Z"');
+    expect(html).toMatch(/<div class="ont-card-head"><h3[^>]*>有更新时间的本体<\/h3><div class="ont-card-head-side"><time datetime="2026-10-10T09:30:00.000Z">/);
+    expect(html).not.toContain('ont-card-foot');
+  });
   it('打开本体后返回目录只标一个最近打开', async () => {
     const f = pageHarness();
     await f.context.window.mountCognitionOntology(f.container);
@@ -360,6 +373,16 @@ describe('本体工作台页面层级与接线', () => {
     expect(header).toContain('ont-library-toolbar');
     expect(header).not.toContain('create-module');
     expect(header).not.toContain('ont-overflow');
+    const mainStart = header.indexOf('ont-toolbar-main');
+    const endStart = header.indexOf('ont-toolbar-end');
+    expect(mainStart).toBeGreaterThan(-1);
+    expect(endStart).toBeGreaterThan(mainStart);
+    const toolbarMain = header.slice(mainStart, endStart);
+    const toolbarEnd = header.slice(endStart);
+    expect(toolbarMain).toContain('id="view-toggle"');
+    expect(toolbarMain).toContain('ont-scope');
+    expect(toolbarEnd).toContain('ont-search-line');
+    expect(toolbarEnd).toContain('data-ontology-action="refresh-directory"');
     expect(html).not.toContain('ont-library-command');
     expect(html).not.toContain('ont-scope-tabs');
     expect(html).not.toContain('ont-sync');
