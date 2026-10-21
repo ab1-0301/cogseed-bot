@@ -141,4 +141,22 @@ describe('contacts store › relationship and history', () => {
     const [row] = await s.listRequests(USER);
     expect(row.state).toBe('expired');
   });
+
+  it('clears a default scope when given an empty value', async () => {
+    const s = await store();
+    const request = await s.requestAdd(USER, { phone: '13800001234', peerUserId: 'cs_alice', peerName: 'Alice' });
+    await s.acceptRequest(USER, request.id);
+    await s.setDefaultScope(USER, 'cs_alice', { agentId: 'agent-1', workspace: '/w' });
+
+    // 空串＝「按接待时选择」，必须真的清掉，而不是被 falsy 判断忽略。
+    const cleared = await s.setDefaultScope(USER, 'cs_alice', { agentId: '', workspace: '' });
+    expect(cleared && 'defaultAgentId' in cleared).toBe(false);
+    expect(cleared && 'defaultWorkspace' in cleared).toBe(false);
+
+    // 只清一个维度时，另一个保持不变。
+    await s.setDefaultScope(USER, 'cs_alice', { agentId: 'agent-2', workspace: '/w2' });
+    const partial = await s.setDefaultScope(USER, 'cs_alice', { agentId: '' });
+    expect(partial?.defaultAgentId).toBeUndefined();
+    expect(partial?.defaultWorkspace).toBe('/w2');
+  });
 });

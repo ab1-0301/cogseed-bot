@@ -271,12 +271,18 @@ export async function setDefaultScope(
   let updated: ContactRecord | null = null;
   const next = file.contacts.map((row) => {
     if (row.userId !== contactUserId) return row;
-    updated = {
-      ...row,
-      ...(scope.agentId ? { defaultAgentId: scope.agentId } : {}),
-      ...(scope.workspace ? { defaultWorkspace: scope.workspace } : {}),
-    };
-    return updated;
+    const next: ContactRecord = { ...row };
+    // 空字符串表示「按接待时选择」＝清除该默认值，不能用 falsy 判断跳过。
+    if (scope.agentId !== undefined) {
+      if (scope.agentId) next.defaultAgentId = scope.agentId;
+      else delete next.defaultAgentId;
+    }
+    if (scope.workspace !== undefined) {
+      if (scope.workspace) next.defaultWorkspace = scope.workspace;
+      else delete next.defaultWorkspace;
+    }
+    updated = next;
+    return next;
   });
   if (!updated) return null;
   await writeContactsFile(userId, next);

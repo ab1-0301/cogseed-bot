@@ -3716,8 +3716,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'contacts.setDefaultScope': async ({ userId, agentId, workspace }, ctx) => (
     {
       contact: await contacts.setDefaultScope(ctx.userId, String(userId || ''), {
-        ...(agentId ? { agentId: String(agentId) } : {}),
-        ...(workspace ? { workspace: String(workspace) } : {}),
+        // 传空串表示「按接待时选择」：必须原样透传，否则清不掉默认值。
+        ...(agentId !== undefined ? { agentId: String(agentId) } : {}),
+        ...(workspace !== undefined ? { workspace: String(workspace) } : {}),
       }),
     }
   ),

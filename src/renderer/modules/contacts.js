@@ -187,8 +187,9 @@
   async function setDefaultScope(userId, scope) {
     const updated = field(await invoke('contacts.setDefaultScope', {
       userId: String(userId || ''),
-      ...(scope && scope.agentId ? { agentId: String(scope.agentId) } : {}),
-      ...(scope && scope.workspace ? { workspace: String(scope.workspace) } : {}),
+      // 空串是把默认值清回「按接待时选择」的有效输入，不能过滤掉。
+      ...(scope && scope.agentId !== undefined ? { agentId: String(scope.agentId) } : {}),
+      ...(scope && scope.workspace !== undefined ? { workspace: String(scope.workspace) } : {}),
     }), 'contact');
     await refresh();
     return updated;
