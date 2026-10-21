@@ -145,7 +145,7 @@ export interface RecallCaptureRecord extends RecallJsonRecord {
   terminalRunId: string;
   anchorMessageId: string;
   messageIds: string[];
-  /** Earlier messages used only to understand this day's new content. */
+  /** Non-discovery messages retained in source order to explain new content. */
   contextMessageIds?: string[];
   status: RecallCaptureStatus;
   visibility: 'internal' | 'visible';
@@ -880,6 +880,7 @@ function extractionSystemPrompt(): string {
     `Return {"proposalVersion":2,"proposals":[...]}, up to ${MAX_MODEL_CANDIDATES} independently decidable groups. Each group has a unique safe ASCII id and target "cognition", "ontology" or "joint". Do not stop after the first three. When nothing durable is supported, return an empty proposals array and a short reason.`,
     'A cognition group contains cognition:{judgment,value,summary,contentCategory,suggestedScope,suggestedAction,risk,evidence,applicableWhen?,forbiddenWhen?,uncertainty?,targetAssetId?}. A joint group contains the same cognition object plus its own ontologyChanges. An ontology-only group contains explanation:{description,value,summary,suggestedScope,risk,evidence,applicableWhen?,forbiddenWhen?,uncertainty?} plus nonempty ontologyChanges.actions. explanation describes the actual supported change, its future use and limits; it is not cognition and will not become a cognition asset. Do not invent a reusable insight merely to retain a new object or fact. Omit absent optional properties. Each dependent change must be inside the same group; do not use cross-group dependencies.',
     'Every candidate must cite at least one approved user message label from newly discovered content. Greetings, status checks, repeated queries and the mere completion or failure of one operation are not candidates. A failed operation may still yield a supported, bounded lesson; preserve that lesson without inventing causes or successful verification.',
+    'When newly discovered content qualifies or adopts an earlier statement, include the relevant contextual user labels in the candidate evidence alongside the approved new label. Context with discovery false explains the approved topic and its rule fields but never establishes new value by itself. ontologyChanges.evidence must retain approved new user labels; contextual field citations belong in the source assessment, not in that approval list.',
     'Do not invent a new person or project for each mention, equate people by shared names, infer authority from roles, or widen a project-specific requirement to every project. Preserve exact subjects, time, conditions and uncertainty. Do not claim to have created ontology records or executable skills; this stage only prepares reviewable content.',
     'When a statement contains relative time ("last week", "from next quarter"), anchor it against the message timestamp and write the resolved absolute date into judgment; never store a bare relative phrase.',
     'Preserve explicit negation and reversal. Distinguish an earlier mistake from a later real-world change. A historical statement alone does not establish the current state; when the current state is not supplied, retain that uncertainty instead of inventing the opposite preference.',
@@ -2466,9 +2467,14 @@ export async function runRecallCapture(
     const approved = capture.valueJudgment?.evidence || [];
     const sourcesFor = (candidate: ParsedCandidate) => candidate.evidence.flatMap(label => {
       const message = bySourceLabel.get(label);
-      return message?.role === 'user' ? [{ label, text: message.text,
-        approvedQuotes: approved.filter(ref => ref.messageId === message.id).map(ref => ref.quote) }] : [];
-    }).filter(source => source.approvedQuotes.length);
+      if (message?.role !== 'user') return [];
+      const approvedQuotes = approved.filter(ref => ref.messageId === message.id).map(ref => ref.quote);
+      // Context can establish fields of the newly approved topic, not approve
+      // a topic itself. An explicit empty list preserves that distinction in
+      // the grounding and rule-source validators.
+      return approvedQuotes.length || message.discovery === false
+        ? [{ label, text: message.text, approvedQuotes }] : [];
+    });
     const qualitySourcesFor = (candidate: ParsedCandidate) => candidate.evidence.map(label => bySourceLabel.get(label)!)
       .map(message => message.role !== 'user' ? message : { ...message,
         text: approved.filter(ref => ref.messageId === message.id).map(ref => ref.quote).join('\n') });
@@ -2483,7 +2489,8 @@ export async function runRecallCapture(
     const ambiguity = drafts.flatMap(({ candidate, index }) => {
       if (itemFailures.has(index)) return [];
       const evidenceMessages = candidate.evidence.map(label => bySourceLabel.get(label)!);
-      if (!sourcesFor(candidate).length || isTaskLocalRuleProposal(candidate, evidenceMessages) || nonRetainableActivityContent(candidate.judgment)) return [];
+      if (!sourcesFor(candidate).some(source => source.approvedQuotes.length)
+        || isTaskLocalRuleProposal(candidate, evidenceMessages) || nonRetainableActivityContent(candidate.judgment)) return [];
       let comparisonValid = false;
       if (candidate.comparison) try {
         candidate.comparison = validateFormationComparison(candidate.comparison, extractionAssets, comparisonCoverage);
@@ -3414,7 +3421,7 @@ export async function runNightlyCaptureSweep(
         cursors[cursorKey] = { ...(cursors[cursorKey] || {}), state: 'deferred', errorCode: 'source_unavailable', updatedAt: startedAt };
         await persist(); counters.deferred += 1; continue;
       }
-      const contextMessages = dayMessages.filter(message => timestampMs(message.ts) < rangeDay.start.getTime());
+      const sourceMessages = dayMessages;
       dayMessages = dayMessages.filter(message => timestampMs(message.ts) >= rangeDay.start.getTime());
       const covered = new Set(captures.filter(capture => capture.conversationId === cid
         && capture.executionPolicy === 'nightly' && capture.reviewDay === rangeDay.key
@@ -3439,8 +3446,12 @@ export async function runNightlyCaptureSweep(
       // Model budgets are enforced by the complete-source summary chunker.
       {
         const range = fresh;
-        const selected = selectCaptureMessages([...contextMessages, ...range], 0, Number.MAX_SAFE_INTEGER)
-          .map(message => ({ ...message, discovery: range.some(freshMessage => freshMessage.id === message.id) }));
+        const discoveredIds = new Set(range.map(message => message.id));
+        const contextMessages = sourceMessages.filter(message => !discoveredIds.has(message.id));
+        // Covered messages remain context, including same-day manual captures.
+        // Preserve source order when a new message precedes covered messages.
+        const selected = selectCaptureMessages(sourceMessages, 0, Number.MAX_SAFE_INTEGER)
+          .map(message => ({ ...message, discovery: discoveredIds.has(message.id) }));
         const newMessages = selected.filter(message => message.discovery);
         const screening = screenRecallCaptureValue(newMessages.some(message => message.role === 'user') ? newMessages : selected);
         const now = new Date().toISOString();
