@@ -109,6 +109,25 @@ function writeSilentSlowCli(): string {
   return file;
 }
 
+/** Same silent/slow shape, but leaves its exit timestamp on disk so the test can
+ *  prove phase 2 was sent after the CLI ended (not at promotion time). */
+function writeSilentSlowCliWithExitStamp(): { file: string; stampFile: string } {
+  const file = path.join(tmpDir, 'silent-slow-cli-sscli.cjs');
+  const stampFile = path.join(tmpDir, 'silent-slow-cli-sscli.exit');
+  fs.writeFileSync(file, [
+    "'use strict';",
+    "const fs = require('fs');",
+    "const delay = Number(process.env.FAKE_DELAY_MS || 0);",
+    "process.stdout.write('working quietly...\\n');",
+    "setTimeout(() => {",
+    "  fs.writeFileSync(" + JSON.stringify(stampFile) + ", String(Date.now()));",
+    "  process.stdout.write('LATE_RESULT\\n');",
+    "  process.exit(0);",
+    "}, delay);",
+  ].join('\n'));
+  return { file, stampFile };
+}
+
 function writeFakeCli(delayMs: number): string {
   const file = path.join(tmpDir, 'fake-cli.cjs');
   fs.writeFileSync(file, [
@@ -364,10 +383,55 @@ it('promotes at the agent deadline when enabled, without a CLI sentinel', async 
 }, 25_000);
 
 
-it.skip('promotes through the sscli shim too (phase 2 currently has no summary — shim does not hand back the CLI text)', async () => {
-  // TODO(decision 2, sscli): the promote frame stops the shim deadline and the
-  // gateway does emit phase 2, but the payload arrives without the CLI's final
-  // text. Fix the shim's completion plumbing, then un-skip.
-}, 1_000);
+it('promotes through the sscli shim too, carrying the CLI text into phase 2', async () => {
+  const stub = await startStub();
+  const { file: fakeCli, stampFile } = writeSilentSlowCliWithExitStamp();
+  const gateway = await spawnGateway({
+    stub,
+    fakeCli,
+    agentMode: 'sscli',
+    agentTimeoutMs: 400,
+    promoteOnDeadline: true,
+    deliverMs: 2_500,
+    jobDeadlineMs: 20_000,
+  });
+
+  await postEnvelope(gateway.port, taskEnvelope(stub));
+
+  // Phase 1 comes from the sscli deadline path (the shim's own deadline is
+  // TIMEOUT_MS + 5s, so the CLI outlives the promotion).
+  const accepted = await waitFor(
+    () => stub.backgroundFrames().find((frame) => frame.phase === 'accepted'),
+    8_000,
+  );
+  expect(accepted).toMatchObject({ phase: 'accepted', job_id: 'bg-cogseed-tsk-bg-gw-1' });
+  // The promote ack echoes the deliver's request_id. If the gateway resolves the
+  // deliver on that ack, this frame lands within milliseconds — long before the
+  // CLI exits — and the summary is empty.
+  expect(stub.backgroundFrames().some((frame) => frame.phase === 'finished')).toBe(false);
+
+  const finished = await waitFor(
+    () => stub.backgroundFrames().find((frame) => frame.phase === 'finished'),
+    10_000,
+  );
+  const finishedAt = Date.now();
+  expect(finished).toMatchObject({
+    phase: 'finished',
+    job_id: accepted.job_id,
+    outcome: 'completed',
+  });
+  expect(finished.summary).toContain('LATE_RESULT');
+
+  const exitStamp = Number(fs.readFileSync(stampFile, 'utf8'));
+  // Phase 2 must follow the CLI's own exit, not the promotion instant.
+  expect(finishedAt).toBeGreaterThanOrEqual(exitStamp);
+  expect(finishedAt - exitStamp).toBeLessThan(2_000);
+
+  const rows = await waitFor(() => {
+    const jobs = readJobFile(gateway.home);
+    return jobs.length === 1 && jobs[0].state === 'delivered' ? jobs : null;
+  });
+  expect(rows[0]).toMatchObject({ job_id: accepted.job_id, state: 'delivered' });
+}, 25_000);
 
 });

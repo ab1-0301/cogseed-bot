@@ -1765,6 +1765,10 @@ class SscliRuntime {
   constructor() {
     this.child = null;
     this.pending = new Map(); // request_id → {resolve, reject, deltas, timer}
+    // request_ids of promote frames awaiting their ack. The shim echoes the
+    // deliver's request_id on that ack (its only correlation key); tracking it
+    // keeps _parseLine from mistaking "deadline dropped" for "run finished".
+    this.promoteAcks = new Set();
     this.sessions = new Set();
     this.reqSeq = 0;
     this.lineBuf = '';
@@ -1795,7 +1799,11 @@ class SscliRuntime {
           const promoteBg = op && op.background;
         if (promoteBg && PROMOTE_ON_DEADLINE && !promoteBg.promoted) {
           // Tell the shim first: it owns its own deadline and would otherwise
-          // abort the CLI at the same instant this timer fires.
+          // abort the CLI at the same instant this timer fires. Its ack will
+          // carry this same request_id; record it so the ack is not taken as
+          // the deliver's completion (the entry must stay pending for the real
+          // `completed`/`failed` event that still follows).
+          this.promoteAcks.add(requestId);
           try { this._send({ op: 'promote', request_id: requestId, task_id: entry.taskId }); } catch { /* shim gone */ }
         }
           if (promoteBg && PROMOTE_ON_DEADLINE && !promoteBg.promoted) {
@@ -1841,6 +1849,7 @@ class SscliRuntime {
         entry.onProgress?.(parsed.text);
       }
       if (parsed.event === 'completed') {
+        this.promoteAcks.delete(parsed.request_id);
         this.pending.delete(parsed.request_id);
         clearTimeout(entry.timer);
         // completed 带 text（shim 已提取的终态全文，含信封型 CLI 的
@@ -1850,6 +1859,7 @@ class SscliRuntime {
           : entry.deltas.join('');
         entry.resolve(finalText);
       } else if (parsed.event === 'failed') {
+        this.promoteAcks.delete(parsed.request_id);
         this.pending.delete(parsed.request_id);
         clearTimeout(entry.timer);
         entry.reject(new Error(parsed.error || 'p3394_sscli_failed'));
@@ -1857,6 +1867,12 @@ class SscliRuntime {
       return;
     }
     if (parsed.ok !== undefined && parsed.request_id) {
+      // A promote ack shares the deliver's request_id (the shim has only that
+      // key) but means "the shim dropped its own deadline", not "the run
+      // finished". Resolving the deliver entry here posts an empty phase 2
+      // milliseconds after `accepted` while the CLI is still working; the
+      // real reply text arrives later in the `completed` event.
+      if (this.promoteAcks.delete(parsed.request_id)) return;
       const entry = this.pending.get(parsed.request_id);
       if (!entry) return;
       this.pending.delete(parsed.request_id);
@@ -1866,6 +1882,7 @@ class SscliRuntime {
     }
   }
   _failAll(error) {
+    this.promoteAcks.clear();
     for (const [requestId, entry] of this.pending) {
       if (entry.terminating) continue;
       clearTimeout(entry.timer);

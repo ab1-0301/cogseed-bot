@@ -7,13 +7,6 @@
       "reason": "此用例验证直连 CLI 的内存 PID 探活与会话持久化；当前默认网关路径由 P3394 session 保持连续性，尚未提供等价的 PID 数据源和探活接口。",
       "since": "2026-08-24",
       "restore_when": "网关侧 PID 数据源与探活语义补齐后"
-    },
-    {
-      "file": "test/main/features/p3394_bridge/background-gateway.test.ts",
-      "title": "promotes through the sscli shim too (phase 2 currently has no summary — shim does not hand back the CLI text)",
-      "reason": "决策 2 的 sscli 路径：网关在 agent deadline 提升后，sscli-shim 仍未把被提升这一轮的 CLI 最终文本回传，第二段载荷为空且提前送达；网关/任务两侧的两段式与 background→completed 结算已由其他用例与真机覆盖，这里只等 shim 的完成回传补齐。",
-      "since": "2026-10-21",
-      "restore_when": "sscli-shim 在被提升的一轮真正结束后以 completed 事件回传 CLI 文本时"
     }
   ]
 }
