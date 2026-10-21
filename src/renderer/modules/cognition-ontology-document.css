@@ -480,8 +480,11 @@
 #ca-root .ontology-workspace.ont-prototype .cog-og{--og-bg:#fbfdf8;--og-line:#dfe6db;--og-green:#78946a;--og-soft:#f0f5e8;border-radius:12px;box-shadow:0 3px 8px #20382004}
 #ca-root .ontology-workspace.ont-prototype .cog-og-body{display:flex;flex-direction:column;min-height:0}
 #ca-root .ontology-workspace.ont-prototype .cog-og-canvas{height:clamp(360px,58vh,570px);background-color:#fbfdf8;background-image:radial-gradient(#dbe5d2 .7px,transparent .7px);background-size:18px 18px}
-#ca-root .ontology-workspace.ont-prototype .cog-og-toolbar{padding:14px 20px;min-height:63px;font-size:13px;color:#476346}
-#ca-root .ontology-workspace.ont-prototype .cog-og-toolbar-actions button{border-color:transparent;background:transparent;color:#7d9077;font-size:10px;padding:4px 9px}
+#ca-root .ontology-workspace.ont-prototype .cog-og:not(.cog-og--global) .cog-og-toolbar{padding:14px 20px;min-height:63px;font-size:13px;color:#476346}
+#ca-root .ontology-workspace.ont-prototype .cog-og:not(.cog-og--global) .cog-og-toolbar-actions button{border-color:transparent;background:transparent;color:#7d9077;font-size:10px;padding:4px 9px}
+/* 页面通用按钮皮肤优先级高于图组件，这里把全局缩放浮层压回紧凑尺寸。 */
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-toolbar-actions button{height:24px;min-height:0;padding:2px 6px;border-color:transparent;background:transparent;color:#7d9077;font-size:10px;line-height:1}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-toolbar-actions [data-og-zoom-value]{min-width:34px;font-size:10px}
 #ca-root .ontology-workspace.ont-prototype .cog-og-inspector{width:100%;border:0;border-top:1px solid #e7eedf;padding:20px;max-height:none;background:#fff}
 #ca-root .ontology-workspace.ont-prototype .cog-og-node circle{stroke:#b4cda0;fill:#f0f5e8;stroke-width:1.3;filter:drop-shadow(0 6px 10px #3c652a0b)}
 #ca-root .ontology-workspace.ont-prototype .cog-og-node--entity circle{fill:#e5f0e9;stroke:#aecab7}
@@ -521,6 +524,8 @@
 #ca-root .ontology-workspace.ont-prototype .ont-directory-graph .ont-library-scroll{display:flex;flex-direction:column;overflow:hidden;padding-bottom:16px}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-graph .ont-library-heading,
 #ca-root .ontology-workspace.ont-prototype .ont-directory-graph .ont-library-command{flex-shrink:0}
+#ca-root .ontology-workspace.ont-prototype .ont-directory-graph .ont-library-heading{margin-bottom:10px}
+#ca-root .ontology-workspace.ont-prototype .ont-directory-graph .ontology-document-graph{margin-top:0}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-graph [data-ontology-directory-content]{display:flex;flex-direction:column;flex:1;min-height:0}
 #ca-root .ontology-workspace.ont-prototype .ont-is-graph .ont-document-scroll{display:flex;flex-direction:column;overflow:hidden;padding:20px clamp(15px,2vw,28px) 16px}
 #ca-root .ontology-workspace.ont-prototype .ont-is-graph .ont-graph-title{flex-shrink:0}
