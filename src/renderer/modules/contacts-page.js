@@ -42,6 +42,37 @@
   let keyword = '';
   let onlineOnly = false;
 
+  /** 默认接待范围的可选项：Agent 与工作空间（异步加载，缓存一次）。 */
+  const scopeOptions = { agents: [], spaces: [], loaded: false, loading: null };
+
+  async function loadScopeOptions() {
+    if (scopeOptions.loaded) return scopeOptions;
+    if (scopeOptions.loading) return scopeOptions.loading;
+    const bridge = root.cogseed;
+    if (!bridge || typeof bridge.invoke !== 'function') return scopeOptions;
+    scopeOptions.loading = (async () => {
+      try {
+        const [agentsRes, spacesRes] = await Promise.all([
+          bridge.invoke('agents.list', { summary: true }).catch(() => null),
+          bridge.invoke('spaces.list', {}).catch(() => null),
+        ]);
+        const agents = (agentsRes && agentsRes.agents) || [];
+        const spaces = (spacesRes && spacesRes.spaces) || [];
+        scopeOptions.agents = agents
+          .map((row) => ({ value: String(row.agent_id || ''), label: String(row.name || row.agent_id || '') }))
+          .filter((row) => row.value);
+        scopeOptions.spaces = spaces
+          .map((row) => ({ value: String(row.space_id || row.id || ''), label: String(row.name || row.space_id || '') }))
+          .filter((row) => row.value);
+        scopeOptions.loaded = true;
+      } catch (_) {
+        scopeOptions.loaded = true;
+      }
+      return scopeOptions;
+    })();
+    return scopeOptions.loading;
+  }
+
   function contactsApi() {
     return root.contacts && typeof root.contacts.list === 'function' ? root.contacts : null;
   }
@@ -245,7 +276,10 @@
         native: true,
         ariaLabel: tr('contacts.default_agent', 'Agent'),
         value: contact.default_agent_id || '',
-        options: [{ value: '', label: tr('contacts.default_agent_auto', '按接待时选择') }],
+        options: [
+          { value: '', label: tr('contacts.default_agent_auto', '按接待时选择') },
+          ...scopeOptions.agents,
+        ],
         attrs: { 'data-contact-default-agent': contact.user_id },
       })
       : '';
@@ -255,7 +289,10 @@
         native: true,
         ariaLabel: tr('contacts.default_workspace', '工作区'),
         value: contact.default_workspace || '',
-        options: [{ value: '', label: tr('contacts.default_workspace_auto', '按接待时选择') }],
+        options: [
+          { value: '', label: tr('contacts.default_workspace_auto', '按接待时选择') },
+          ...scopeOptions.spaces,
+        ],
         attrs: { 'data-contact-default-workspace': contact.user_id },
       })
       : '';
@@ -374,6 +411,18 @@
         void selectContact(node.dataset.contactCard);
       });
     });
+    const agentSel = host.querySelector('[data-contact-default-agent]');
+    if (agentSel) {
+      agentSel.addEventListener('change', () => {
+        void saveScope(agentSel.getAttribute('data-contact-default-agent'), { agentId: agentSel.value });
+      });
+    }
+    const wsSel = host.querySelector('[data-contact-default-workspace]');
+    if (wsSel) {
+      wsSel.addEventListener('change', () => {
+        void saveScope(wsSel.getAttribute('data-contact-default-workspace'), { workspace: wsSel.value });
+      });
+    }
     host.querySelectorAll('[data-contact-start]').forEach((node) => {
       node.addEventListener('click', (event) => {
         event.preventDefault();
@@ -388,6 +437,7 @@
     selectedHistory = [];
     detailOpen = true;
     render();
+    void loadScopeOptions().then(() => { if (detailOpen && selectedUserId === String(userId)) render(); }).catch(() => {});
     const api = contactsApi();
     if (api && typeof api.history === 'function') {
       try {
@@ -450,6 +500,16 @@
 
   /** 发起对话：打开新任务，并把该联系人作为点名写进草稿（FR-17）。
    *  工作区不在这里选——新任务页自带的 workspace chip 负责（A2A 接待范围由接收方确认时选）。 */
+  /** 保存默认接待范围（FR-06）：只写本机缓存，Hub 就绪后再同步服务端。 */
+  async function saveScope(userId, scope) {
+    const api = contactsApi();
+    if (!api || typeof api.setDefaultScope !== 'function' || !userId) return;
+    try {
+      await api.setDefaultScope(userId, scope);
+    } catch (_) { /* 失败保留旧值，下次进入详情重新读取 */ }
+    if (detailOpen && selectedUserId === String(userId)) render();
+  }
+
   function startChat(userId) {
     const id = String(userId || '');
     if (!id) return;

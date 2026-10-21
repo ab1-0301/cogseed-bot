@@ -44,6 +44,7 @@ function createHarness(): Harness {
     ),
     uiBadge: (o: any) => `<badge>${o.label}</badge>`,
     uiStatusDot: (o: any) => `<dot data-tone="${o.tone}">${o.label}</dot>`,
+    uiSelect: (o: any) => `<select data-select-id="${o.id}">${(o.options || []).map((opt: any) => `<option value="${opt.value}">${opt.label}</option>`).join('')}</select>`,
     uiResourceGrid: (o: any) => `<grid>${o.bodyHtml || ''}</grid>`,
     uiStatusPill: (o: any) => `<pill>${o.label}</pill>`,
     uiCard: (o: any) => `<card data-id="${(o.attrs || {})['data-contact-card'] || (o.attrs || {})['data-request-row'] || ''}">${o.bodyHtml || ''}</card>`,
