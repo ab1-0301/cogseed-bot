@@ -3,8 +3,8 @@
  *
  * 2026-10-21 定：随包内容继续随安装包分发，Hub 只记名单、不管理（不下架、不停用），
  * 「已安装」页也不列出、不提供停用 / 卸载。判据是**安装包里有没有这个 ID**，而不是
- * 清单行的 `seed_source`——联网后 `resolveBuiltinMarketplaceInstalls` 会把随包行换成
- * 普通的 Hub 行，`seed_source` 就没了，但它仍然是随包内容。
+ * 安装记录的 `seed_source`：「随包」本来就由安装包定义，而较早的随包记录不一定带这个
+ * 标记（`builtin_marketplace.ts` 另用 `create_uid` / `published_at` 推断）。
  *
  * 只依赖 `paths`：`builtin_marketplace.ts` 依赖 `marketplace.ts`，`agents.ts` / `skills.ts`
  * 引它会成环。安装包内容在进程内不变，读一次即可。
