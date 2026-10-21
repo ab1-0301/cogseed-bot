@@ -154,8 +154,8 @@
         ariaLabel: tr('contacts.filter', '筛选联系人'),
         value: onlineOnly ? 'online' : 'all',
         items: [
-          { value: 'all', label: tr('contacts.filter_all', '全部'), count: all.length },
-          { value: 'online', label: tr('contacts.filter_online', '在线'), count: onlineCount },
+          { value: 'all', label: tr('contacts.filter_all', '全部'), count: all.length, attrs: { 'data-value': 'all' } },
+          { value: 'online', label: tr('contacts.filter_online', '在线'), count: onlineCount, attrs: { 'data-value': 'online' } },
         ],
       })
       : '';
@@ -169,9 +169,15 @@
       })
       : '';
     const cards = list.map(contactCard).join('');
+    const searching = String(keyword || '').trim().length > 0;
     const body = cards
       ? grid(cards)
-      : emptyState('contacts.empty_online', all.length ? '没有在线的联系人' : '还没有联系人。添加同事的手机号后，就可以在任务里 @ 对方。');
+      : (searching
+        ? emptyState('contacts.no_match', '没有匹配的联系人')
+        : emptyState(
+          all.length ? 'contacts.empty_online' : 'contacts.empty',
+          all.length ? '没有在线的联系人' : '还没有联系人。添加同事的手机号后，就可以在任务里 @ 对方。',
+        ));
     return `<div class="contacts-toolbar">${search}${seg}</div><div class="contacts-list-body">${body}</div>`;
   }
 
@@ -299,8 +305,8 @@
         role: 'tablist',
         value: activeTab,
         items: [
-          { value: 'contacts', label: tr('contacts.tab.contacts', '联系人'), count: api ? api.list().length : 0 },
-          { value: 'requests', label: tr('contacts.tab.requests', '新的联系人'), count: pendingCount },
+          { value: 'contacts', label: tr('contacts.tab.contacts', '联系人'), count: api ? api.list().length : 0, attrs: { 'data-value': 'contacts' } },
+          { value: 'requests', label: tr('contacts.tab.requests', '新的联系人'), count: pendingCount, attrs: { 'data-value': 'requests' } },
         ],
       })
       : '';
