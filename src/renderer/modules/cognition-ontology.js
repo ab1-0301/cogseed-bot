@@ -350,7 +350,7 @@
       }).join('');
       const updated = updatedTimeLabel(m);
       const updatedMarkup = updated ? `<div class="ont-card-head-side"><time datetime="${esc(m.updatedAt)}">${root.uiIconHtml('clock', 'ont-card-clock')}${esc(updated)}</time></div>` : '';
-      return `<article class="ont-module-card" role="link" tabindex="0" data-card-module="${esc(m.id)}" data-record-id="${esc(m.id)}" aria-label="${esc(text('openModuleDocument', '打开{name}本体文档', { name: m.name }))}"><div class="ont-card-head"><h3 title="${esc(m.name)}">${esc(m.name)}</h3>${updatedMarkup}</div><div class="ont-card-meta">${tags}</div><p class="ont-card-purpose">${esc(description)}</p><div class="ont-card-stats">${stats}</div><span class="ont-card-arrow" aria-hidden="true">${root.uiIconHtml('arrow-right', 'ont-card-arrow-icon')}</span></article>`;
+      return `<article class="ont-module-card" role="link" tabindex="0" data-card-module="${esc(m.id)}" data-record-id="${esc(m.id)}" aria-label="${esc(text('openModuleDocument', '打开{name}本体文档', { name: m.name }))}"><div class="ont-card-head"><h3 title="${esc(m.name)}">${esc(m.name)}</h3>${updatedMarkup}</div><div class="ont-card-meta">${tags}</div><p class="ont-card-purpose">${esc(description)}</p><div class="ont-card-stats">${stats}<span class="ont-card-arrow" aria-hidden="true">${root.uiIconHtml('arrow-right', 'ont-card-arrow-icon')}</span></div></article>`;
     };
     const createCard = () => root.uiCard({
       className: 'ont-module-card ont-create-card',

@@ -372,13 +372,13 @@
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-tag.is-recent{background:#e9f4ec;color:#3f7454}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-tag.is-private{background:#f2f5f2;color:#63796b}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-tag-icon{width:10px;height:10px;flex:none}
-#ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-top:12px;padding-top:11px;border-top:1px solid #edf2ee}
+#ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-stats{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-top:12px;padding-top:11px;border-top:1px solid #edf2ee}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-stat{min-width:0}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-stat b{display:block;color:#2a4935;font-size:16px;line-height:1.1;font-weight:650;font-variant-numeric:tabular-nums}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-stat span{display:block;margin-top:3px;color:#8b9c90;font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-stat.is-zero b{color:#b5c2b8;font-weight:500}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-clock{width:11px;height:11px;flex:none}
-#ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-arrow{align-self:flex-end;margin-top:auto;padding-top:8px;display:inline-flex;align-items:center;color:#8aa795}
+#ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-arrow{position:absolute;right:0;bottom:0;display:inline-flex;align-items:center;color:#8aa795}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-card-arrow-icon{width:13px;height:13px;transition:transform .15s,color .15s}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-module-card:hover .ont-card-arrow-icon{transform:translateX(2px);color:#3f7a58}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-compact .ont-count-text{margin-left:5px;color:#718a7b;font-size:14px;font-weight:500;letter-spacing:0}
