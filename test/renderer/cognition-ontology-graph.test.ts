@@ -58,6 +58,31 @@ describe('ontology relationship projection', () => {
     expect(closest).toBeGreaterThan(80);
     const moved = new Map([['n0', { x: 777, y: 333 }]]);
     expect(api._positionsFor(nodes, [], moved).get('n0')).toEqual({ x: 777, y: 333 });
+    const compact = api._positionsFor(nodes, [], new Map(), true);
+    let compactClosest = Infinity;
+    for (let a = 0; a < nodes.length; a++) for (let b = a + 1; b < nodes.length; b++) {
+      const first = compact.get(nodes[a].id), second = compact.get(nodes[b].id);
+      compactClosest = Math.min(compactClosest, Math.hypot(first.x - second.x, first.y - second.y));
+    }
+    expect(compactClosest).toBeGreaterThan(80);
+  });
+
+  it('labels module nodes without a box and shortens CogSeed module names', () => {
+    const api = graphApi();
+    expect(api._displayModuleName('CogSeed · 产品与系统')).toBe('产品与系统');
+    expect(api._nodeSubtitle({ kind: 'module' }, (key: string, fallback: string) => key === 'module' ? '本体' : fallback)).toBe('本体');
+    expect(api._nodeSubtitle({ kind: 'entity', box: 'A' }, (_key: string, fallback: string) => fallback === 'entity' ? '对象' : fallback)).toBe('A · 对象');
+    const records = { m: { ...moduleRecord('m'), name: 'CogSeed · 产品与系统' } };
+    const node = api._project({ records }, '', '2026-10-10').nodes[0];
+    expect(node.label).toBe('产品与系统');
+    expect(node.fullLabel).toBe('CogSeed · 产品与系统');
+  });
+
+  it('caps the global fit scale at 120% without changing local scale', () => {
+    const api = graphApi();
+    expect(api._fitScale(1, true)).toBe(1.2);
+    expect(api._fitScale(1, false)).toBe(1);
+    expect(api._fitScale(0.5, true)).toBeCloseTo(0.6);
   });
 
   it('keeps product-system nodes and relation labels apart, including reciprocal and parallel edges', () => {

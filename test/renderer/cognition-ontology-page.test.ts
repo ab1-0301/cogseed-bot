@@ -335,6 +335,36 @@ describe('本体工作台页面层级与接线', () => {
     expect(html.match(/data-card-tag="recent"/g) || []).toHaveLength(1);
     expect(html).toContain('最近打开');
   });
+  it('目录默认卡片、唯一创建卡、范围菜单与停用视图', async () => {
+    const inactive = { id: 'inactive-module', kind: 'module', version: 1, status: 'paused', access: 'task', createdAt: null, updatedAt: null,
+      source: { kind: 'user', label: '用户确认' }, name: '停用本体', description: '停用内容。', scope: { kind: 'personal' } };
+    const f = pageHarness({ [inactive.id]: inactive });
+    await f.context.window.mountCognitionOntology(f.container);
+    const html = f.container.innerHTML;
+    const header = html.match(/<header class="ont-library-heading"[\s\S]*?<\/header>/)?.[0] || '';
+    expect(html).toContain('ont-module-cards');
+    expect(html).not.toContain('data-ontology-graph-mount');
+    expect(header).toContain('data-ontology-action="directory-view"');
+    expect(header).not.toContain('create-module');
+    expect(header).not.toContain('ont-overflow');
+    expect(html).not.toContain('ont-library-command');
+    expect(html).not.toContain('ont-scope-tabs');
+    expect(html).not.toContain('ont-sync');
+    expect(html).not.toContain('ont-sort-label');
+    expect(html).toContain('ont-scope');
+    expect(html.match(/data-ontology-action="create-module"/g) || []).toHaveLength(1);
+    expect(html).toContain('ont-create-card');
+    expect(html.indexOf('ont-create-card')).toBeGreaterThan(html.indexOf('data-card-module="project-module"'));
+    expect(html).toContain('data-ontology-action="archive-history"');
+    expect(html).not.toContain('data-card-module="inactive-module"');
+    click(f.container, 'toggle-inactive');
+    expect(f.container.innerHTML).toContain('data-card-module="inactive-module"');
+    expect(f.container.innerHTML).not.toContain('data-card-module="project-module"');
+    expect(f.container.innerHTML).toContain('已停用本体');
+    click(f.container, 'directory-scope', '', { scope: 'all' });
+    expect(f.container.innerHTML).toContain('data-card-module="project-module"');
+    expect(f.container.innerHTML).not.toContain('data-card-module="inactive-module"');
+  });
   it('候选整理旧路由只读，陈旧完成事件不写候选也不提示成功', async () => {
     const candidate = { id: 'retired-handoff', status: 'pending_review', summary: '保留候选内容', value: '保留来源正文', capabilities: { canEdit: true } };
     const f = pageHarness({}, undefined, candidate);

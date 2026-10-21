@@ -17,3 +17,8 @@
 .cog-og-canvas { height:clamp(560px, calc(100vh - 205px), 900px); }
 .cog-og-body { min-height:0; }
 .cog-og-inspector { max-height:clamp(560px, calc(100vh - 205px), 900px); }
+
+.cog-og.cog-og--global{position:relative}
+.cog-og--global .cog-og-toolbar{position:absolute;top:12px;right:12px;left:auto;width:auto;min-height:0;justify-content:flex-end;padding:4px 6px;border:1px solid var(--og-line);border-radius:8px;background:var(--og-paper);box-shadow:0 2px 8px rgba(20,50,32,.08);z-index:var(--z-raised,10)}
+.cog-og--global .cog-og-toolbar>span{display:none}
+.cog-og--global .cog-og-toolbar-actions{gap:4px}
