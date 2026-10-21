@@ -53,6 +53,8 @@ const COGSEED_TASK_STATUSES = new Set<string>([
   'failed',
   'cancelled',
   'recoverable',
+    // Decision 1B: a promoted run keeps going outside the turn.
+    'background',
 ]);
 
 export {
@@ -230,6 +232,7 @@ function validateTask(userId: string, value: unknown, expectedTaskId?: string): 
   if (row.runtimeWorkerId !== undefined && (typeof row.runtimeWorkerId !== 'string' || !row.runtimeWorkerId.startsWith('cogseed-worker-'))) throw new Error('malformed CogSeed task');
   if (row.coordinationId !== undefined && (typeof row.coordinationId !== 'string' || !row.coordinationId.startsWith('cogseed-coord-'))) throw new Error('malformed CogSeed task');
   if (row.parentTaskId !== undefined && (typeof row.parentTaskId !== 'string' || !row.parentTaskId.startsWith('cogseed-task-'))) throw new Error('malformed CogSeed task');
+  if (row.backgroundJobId !== undefined && (typeof row.backgroundJobId !== 'string' || !row.backgroundJobId.startsWith('bg-'))) throw new Error('malformed CogSeed task');
   if (row.coordinationDepth !== undefined && (!Number.isInteger(row.coordinationDepth) || Number(row.coordinationDepth) < 1)) throw new Error('malformed CogSeed task');
   if (row.kstarTaskId !== undefined && (typeof row.kstarTaskId !== 'string' || !safeId(row.kstarTaskId))) throw new Error('malformed CogSeed task');
   if (row.kstarRequirementId !== undefined && (typeof row.kstarRequirementId !== 'string' || !safeId(row.kstarRequirementId))) throw new Error('malformed CogSeed task');

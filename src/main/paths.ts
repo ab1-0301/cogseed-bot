@@ -249,6 +249,13 @@ export const sessionCloudToolResultsDir = (uid: string, sessionId: string) =>
 export const userLocalSessionsDir   = (uid: string) => path.join(userLocalRoot(uid), 'sessions');
 export const userLocalSessionFile   = (uid: string, sessionId: string) => path.join(userLocalSessionsDir(uid), `${sessionId}.jsonl`);
 
+// Long-running external-CLI runs that outlived their turn ("promoted to
+// background"). Machine-private like every other local/ domain: a promoted run
+// is bound to the machine that owns its child process, so it must never sync.
+export const userBackgroundRunsDir  = (uid: string) => path.join(userLocalRoot(uid), 'background_runs');
+export const userBackgroundRunFile  = (uid: string, runId: string) =>
+  path.join(userBackgroundRunsDir(uid), `${runId.replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+
 // CogSeed Runtime — machine-private execution boundary. Runtime sessions,
 // context mirrors, memory, and run logs stay under local/cogseed_runtime so they
 // never sync with CogSeed cloud chats/sessions and cannot be mistaken for

@@ -88,6 +88,9 @@ export const DEEP_RESEARCH_AGENT_IDS = [
 
 export const TOOL_CATALOG: ToolCatalogEntry[] = [
   // Files / workspace
+  { name: 'background_list',   group: 'meta', summary: 'List CLI runs moved to the background because they hit their wall-clock or idle deadline; shows liveness and where the output goes.' },
+  { name: 'background_output', group: 'meta', summary: 'Read the bounded tail of a background run output.' },
+  { name: 'background_stop',   group: 'meta', summary: 'Stop a still-running background run and its child processes; output stays readable.' },
   { name: 'read_file',     group: 'fs', summary: 'Read a slice of text from a workspace or attachment file (PDF/modern Office text or image as multimodal).' },
   { name: 'write_file',    group: 'fs', permission: 'localExec', summary: 'Write text/code/markdown into the workspace; resolves under $working_dir.' },
   { name: 'edit_file',     group: 'fs', permission: 'localExec', summary: 'In-place `old_string → new_string` replacement on an existing text file (instead of rewriting the whole file).' },

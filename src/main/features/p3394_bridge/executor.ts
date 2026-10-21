@@ -43,8 +43,13 @@ export interface P3394BridgeExecutorDeps {
   sessions?: P3394BridgeSessionManager;
   tasks?: P3394BridgeTaskManager;
   kstar?: P3394BridgeKstarCloseHook;
-  /** Outbound reply matcher: called when an inbound envelope may be a peer's reply. */
-  outboundHub?: { tryResolveReply(envelope: P3394Envelope): boolean };
+  /** Outbound reply matcher: called when an inbound envelope may be a peer's reply.
+   *  `deliverBackgroundResult` is the decision-2 phase-2 channel: a terminal
+   *  `background.finished` must never match a reply waiter. */
+  outboundHub?: {
+    tryResolveReply(envelope: P3394Envelope): boolean;
+    deliverBackgroundResult?(envelope: P3394Envelope): boolean;
+  };
   /** Sink for streamed runtime events (channel reply / caller hook). */
   onEvent?: (sessionId: string, event: P3394RuntimeEvent) => void | Promise<void>;
   /** §11 result auto-reply: when the peer speaks first and its envelope
@@ -84,7 +89,7 @@ export class P3394BridgeExecutor {
   readonly tasks: P3394BridgeTaskManager;
   readonly kstar: P3394BridgeKstarCloseHook;
   private readonly onEvent: ((sessionId: string, event: P3394RuntimeEvent) => void | Promise<void>) | undefined;
-  private readonly outboundHub: { tryResolveReply(envelope: P3394Envelope): boolean } | undefined;
+  private readonly outboundHub: P3394BridgeExecutorDeps['outboundHub'];
   private readonly autoReply: P3394AutoReplyOptions;
   private readonly selfIdentity: P3394EnvelopeParticipant;
   private readonly now: () => string;
@@ -169,6 +174,22 @@ export class P3394BridgeExecutor {
       });
       const replay = buildApprovedReplay(approved);
       return this.runApprovedReplay(replay);
+    }
+    // 决策 2 两段式：`background.finished` 是终态通知，走独立通道（按 job_id
+    // 幂等、落对应会话），绝不参与 reply waiter 匹配——否则会被当成普通
+    // 对端回复错配给同一 session 上的新请求。`accepted` 仍由 tryResolveReply
+    // 处理（它只解析出 kind:'background' 后立即 resolve）。
+    if (envelope.extensions && envelope.extensions.background !== undefined) {
+      const consumedBackground = this.outboundHub?.deliverBackgroundResult?.(envelope) ?? false;
+      if (consumedBackground) {
+        this.bridge.audit.append({
+          event: 'inbound.background.consumed',
+          actor_id: envelope.sender.agent_id,
+          status: 'accepted',
+          metadata: { session_id: envelope.session_id, reply_to: envelope.reply_to },
+        });
+        return { ok: true, receipt: sent.receipt, executed: false };
+      }
     }
     // A peer's reply may resolve a waiting outbound call; it still flows
     // into the conversation below so the exchange stays visible in the UI.

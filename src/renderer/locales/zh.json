@@ -6610,6 +6610,8 @@
   "run_center.status_planned": "待办",
   "run_center.status_queued": "已排队",
   "run_center.status_running": "运行中",
+  "run_center.status_background": "已转后台",
+
   "run_center.status_waiting_user": "等待你处理",
   "run_center.status_recoverable": "可恢复",
   "run_center.status_failed": "失败",

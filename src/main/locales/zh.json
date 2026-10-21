@@ -431,5 +431,10 @@
   "cognition.organization.edit_group": "请编辑整组整理结果",
   "cognition.organization.confirm_group": "内容整理需要整组确认",
   "cognition.organization.permission_overrides": "整组整理不能覆盖原权限或版本依据",
-  "cognition.organization.review_all": "请核对全部整理结果后确认"
+  "cognition.organization.review_all": "请核对全部整理结果后确认",
+  "p3394.background.completed": "后台任务已完成。",
+  "p3394.background.failed": "后台任务失败。",
+  "p3394.background.timeout": "后台任务超时。",
+  "p3394.background.retry_hint": "任务未回传结果，可重试。",
+  "p3394.background.accepted": "任务已转后台，完成后单独回传。"
 }

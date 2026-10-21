@@ -10,11 +10,13 @@
 
 import { detectOne } from '../local_agents/registry.js';
 import { gatewayDispatchBlock } from './gateway-dispatch-gate.js';
-import { getP3394OutboundHub } from './app-wiring';
+import { getP3394BridgeHandle, getP3394OutboundHub } from './app-wiring';
 import { buildP3394OutboundEnvelope } from '../cogseed_backend/p3394-host-adapter';
 import type { P3394OutboundReference } from '../cogseed_backend/p3394-host-adapter';
 import { p3394ExternalGatewayIdFor, startExternalGateway } from './external-gateways';
 import { createLogger } from '../../logger';
+import { t } from '../../i18n';
+import type { P3394BackgroundAccepted } from './background-jobs';
 
 const log = createLogger('p3394-bridge:gateway-turn');
 
@@ -46,6 +48,10 @@ export interface P3394GatewayTurnResult {
   failureKind?: string;
   failureCode?: string;
   infrastructureFailure?: boolean;
+  /** Set when the peer accepted the task as a background job instead of holding
+   *  the turn open. `text` then carries the acceptance notice; the result is
+   *  delivered later through the hub's phase-2 channel. */
+  background?: P3394BackgroundAccepted;
   /** Settled-reply metrics from the reply envelope's CLI-reported usage
    *  (payload.metadata.usage — claude gateway runtime) plus local timing.
    *  Absent when the gateway/cli reported no usage (older gateways, CLIs
@@ -209,7 +215,7 @@ export async function runP3394GatewayTurn(input: P3394GatewayTurnInput): Promise
   // hub 同一时刻只允许该会话一条在途信封。若上一条 turn 还没收到回复，本条
   // sendAndWait 会抛 p3394_session_conflict —— 不能立刻判死（用户看到的就是
   // "第二条消息不回复/失败"），应等待上一轮排空后再发。等待上限独立封顶
-  // （hub 回复超时是 5 分钟，排队不该让用户空等这么久），且与用户的 abort
+  // （hub 回复超时是 12 分钟，排队不该让用户空等这么久），且与用户的 abort
   // 联动：取消立即返回，不拖满等待窗口。
   const SESSION_CONFLICT_WAIT_CAP_MS = 60_000;
   // 回合计时/用量：startedAt 在首轮发送前打点；firstTokenAt 以首个 delta 帧
@@ -238,7 +244,7 @@ export async function runP3394GatewayTurn(input: P3394GatewayTurnInput): Promise
       ...(model ? { model } : {}),
     };
   };
-  const send = async (): Promise<{ text: string; replyEnvelope?: unknown }> => {
+  const send = async (): Promise<{ text: string; replyEnvelope?: unknown; background?: P3394BackgroundAccepted }> => {
     let waited = false;
     for (;;) {
       if (input.signal?.aborted) {
@@ -247,6 +253,10 @@ export async function runP3394GatewayTurn(input: P3394GatewayTurnInput): Promise
         throw abortError;
       }
       try {
+        // The background phase-2 sink must land in this turn's conversation,
+        // not a second P3394-derived one. Bind before sending; the hub also
+        // persists the mapping with the job so replay survives a restart.
+        try { getP3394BridgeHandle()?.bindSessionCid?.(envelope.session_id, input.cid); } catch { /* best-effort */ }
         const reply = await hub.sendAndWait(nodeId, envelope, (event) => {
           if (input.signal?.aborted) return;
           // progress 帧（openclaw 的 [skills]/[tools] 过程日志、claude 的
@@ -266,7 +276,7 @@ export async function runP3394GatewayTurn(input: P3394GatewayTurnInput): Promise
           streamed = true;
           input.onProcess?.({ type: 'delta', text: event.text });
         });
-        return { text: reply.text.trim(), replyEnvelope: reply.envelope };
+        return { text: reply.text.trim(), replyEnvelope: reply.envelope, ...(reply.background ? { background: reply.background } : {}) };
       } catch (firstError) {
         const message = firstError instanceof Error ? firstError.message : String(firstError);
         if (message === 'p3394_session_conflict' && !waited) {
@@ -288,7 +298,7 @@ export async function runP3394GatewayTurn(input: P3394GatewayTurnInput): Promise
     }
   };
   try {
-    let result: { text: string; replyEnvelope?: unknown };
+    let result: { text: string; replyEnvelope?: unknown; background?: P3394BackgroundAccepted };
     try {
       result = await send();
     } catch (firstError) {
@@ -299,6 +309,17 @@ export async function runP3394GatewayTurn(input: P3394GatewayTurnInput): Promise
       if (recoveryError) return recoveryError;
       envelope = buildEnvelope(); // 网关重启后重发：换新信封，避免旧幂等键
       result = await send();
+    }
+    // 决策 2 两段式：第一段 accepted 不是任务结果，回合以「已转后台」收尾；
+    // 第二段由 hub 的独立通道回填到同一会话，不占用本条 waiter 的 12 分钟。
+    if (result.background) {
+      const note = result.text || t('p3394.background.accepted', { job_id: result.background.job_id });
+      input.onProcess?.({ type: 'final', text: note });
+      return {
+        text: note,
+        background: result.background,
+        metrics: extractReplyMetrics(Date.now(), result.replyEnvelope),
+      };
     }
     // 网关错误信不是成果：先转失败，再谈 delta/final 与用量。
     const gatewayError = gatewayErrorDetail(result.text);

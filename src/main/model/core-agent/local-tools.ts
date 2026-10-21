@@ -44,6 +44,7 @@
  */
 
 import * as crypto from 'node:crypto';
+import { createBackgroundRunTools } from './background-run-tools.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -3632,6 +3633,9 @@ export function createLocalTools(opts: LocalToolsOpts = {}): AgentTool[] {
     createDeleteFileTool(opts),
     createMarkdownToPdfTool(opts),
     createHtmlToPdfTool(opts),
+    // Promoted (background) CLI runs: a run that outlived its turn is only
+    // reachable through these, so they ship from the same factory.
+    ...createBackgroundRunTools({ ...(opts.userId ? { userId: opts.userId } : {}) }),
   ];
   if (opts.onOutputsPublished) tools.push(createPublishOutputsTool(opts));
   // `create_artifact` only makes sense on a conversation surface that

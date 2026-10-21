@@ -6670,6 +6670,8 @@
   "run_center.status_planned": "To do",
   "run_center.status_queued": "Queued",
   "run_center.status_running": "Running",
+  "run_center.status_background": "Running in background",
+
   "run_center.status_waiting_user": "Waiting for you",
   "run_center.status_recoverable": "Recoverable",
   "run_center.status_failed": "Failed",
