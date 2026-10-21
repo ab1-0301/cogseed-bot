@@ -32,6 +32,7 @@ interface Harness {
   setAgents: (agents: unknown[]) => void;
   setCandidates: (agents: unknown[] | null) => void;
   setOutOfScope: (agents: unknown[]) => void;
+  setContacts: (contacts: unknown[]) => void;
   textarea: { value: string; selectionStart: number; selectionEnd: number; setSelectionRange: (a: number, b: number) => void };
   events: any[];
 }
@@ -43,6 +44,7 @@ function createHarness(existingStore?: Map<string, string>): Harness {
   let agents: unknown[] = AGENTS;
   let candidates: unknown[] | null = null;
   let outOfScope: unknown[] = [];
+  let contacts: unknown[] = [];
   const textarea = {
     value: '',
     selectionStart: 0,
@@ -72,6 +74,7 @@ function createHarness(existingStore?: Map<string, string>): Harness {
     getComposerAgentList: () => agents,
     getComposerAgentCandidates: () => (candidates || agents),
     getComposerOutOfScopeAgents: () => outOfScope,
+    getComposerContactCandidates: () => contacts,
     refreshExecConfigChip: () => {},
     escapeHtml: (value: unknown) => String(value == null ? '' : value),
     t: (key: string, vars?: Record<string, unknown>) => (
@@ -91,6 +94,7 @@ function createHarness(existingStore?: Map<string, string>): Harness {
     setAgents: (next: unknown[]) => { agents = next; },
     setCandidates: (next: unknown[] | null) => { candidates = next; },
     setOutOfScope: (next: unknown[]) => { outOfScope = next; },
+    setContacts: (next: unknown[]) => { contacts = next; },
   };
 }
 
@@ -479,5 +483,37 @@ describe('标记插入与整块删除（FR-002/005）', () => {
     h.members.removeMentions('conversation', 'cli-codex');
     // 标记被整块删除，只留下原先的分隔空白（不误删任务文字）。
     expect(h.textarea.value.trim()).toBe('看这个');
+  });
+});
+
+describe('联系人分组（A2A · FR-14/FR-15）', () => {
+  it('联系人排在 Task Agent 之后，且点名行带 contact 分组与助理说明', () => {
+    h.setContacts([
+      { user_id: 'cs_alice', name: 'Alice', online: true },
+      { user_id: 'cs_bob', name: 'Bob', online: false },
+    ]);
+    const rows = h.members.memberRows('conversation', 'mentions');
+    const contacts = rows.filter((row: any) => row.kind === 'contact');
+    expect(contacts.map((row: any) => row.key)).toEqual(['cs_alice', 'cs_bob']);
+    expect(contacts[0]).toMatchObject({ group: 'contact', name: 'Alice' });
+    expect(String(contacts[0].description)).toContain('Alice');
+    expect(contacts[1].unavailable).toBe(true);
+    expect(contacts[0].unavailable).toBeFalsy();
+  });
+
+  it('分组顺序：CogSeed → 外接 Agent → Task Agent → 联系人', () => {
+    const ordered = h.members.orderRowsByGroup([
+      { key: 'c', group: 'contact' },
+      { key: 't', group: 'task' },
+      { key: 'e', group: 'external' },
+      { key: '', group: '' },
+    ]);
+    expect(ordered.map((row: any) => row.group)).toEqual(['', 'external', 'task', 'contact']);
+  });
+
+  it('没有联系人时不产生联系人行（行为与改动前一致）', () => {
+    h.setContacts([]);
+    const rows = h.members.memberRows('conversation', 'mentions');
+    expect(rows.filter((row: any) => row.kind === 'contact')).toHaveLength(0);
   });
 });

@@ -304,6 +304,17 @@
     return agentList();
   }
 
+  /** 联系人（A2A）候选：由 contacts 模块注入；未加载时为空，列表不出现「联系人」
+   *  分组。点名联系人＝点名该联系人的助理（PRD D-01/FR-14）。 */
+  function candidateContactList() {
+    try {
+      if (typeof window.getComposerContactCandidates === 'function') {
+        return window.getComposerContactCandidates() || [];
+      }
+    } catch (_) { /* contacts 模块未加载 */ }
+    return [];
+  }
+
   /** 被空间作用域排除的内部 Task Agent：仍然出现在列表里并说明原因，
    *  不允许静默消失（PRD AC-04）。外接 Agent 不在此集合内——它们与主进程
    *  派发侧同口径恒可用。 */
@@ -890,6 +901,23 @@
     // 已选成员但不在候选里（被空间排除 / 已停用 / 已删除）：仍保留一行可取消的
     // 选中项。否则成员在列表里彻底消失，用户既看不到也无法移除。
     const listed = new Set(rows.map((row) => String(row.key)));
+    // 联系人（A2A）：点名联系人＝点名该联系人的助理；离线按不可选处理，
+    // 与现有不可选成员的锁图标路径一致（PRD FR-14/FR-15）。
+    for (const contact of candidateContactList()) {
+      const key = contact && contact.user_id ? String(contact.user_id) : '';
+      if (!key || listed.has(key)) continue;
+      const contactName = String(contact.name || key);
+      rows.push({
+        key,
+        kind: 'contact',
+        group: 'contact',
+        name: contactName,
+        description: tr('composer.members.contact_hint', '{name} 的助理', { name: contactName }),
+        checked: checked.has(key),
+        ...(contact.online === false ? { unavailable: true } : {}),
+      });
+      listed.add(key);
+    }
     const index = agentIndex();
     for (const member of members) {
       const key = memberKeyOf(member);
@@ -939,7 +967,7 @@
   }
 
   /** 分组顺序与原型一致：CogSeed → 外接 Agent → Task Agent（组内保持原序）。 */
-  const GROUP_RANK = { '': 0, external: 1, task: 2 };
+  const GROUP_RANK = { '': 0, external: 1, task: 2, contact: 3 };
   function orderRowsByGroup(rows) {
     return rows
       .map((row, index) => ({ row, index }))
@@ -1013,6 +1041,7 @@
     cogseed: () => tr('composer.members.group_cogseed', 'CogSeed'),
     external: () => tr('composer.members.group_external', '外接 Agent'),
     task: () => tr('composer.members.group_task', 'Task Agent'),
+    contact: () => tr('composer.members.group_contact', '联系人'),
   };
 
   function buildPickerList(target, mode, filter) {
