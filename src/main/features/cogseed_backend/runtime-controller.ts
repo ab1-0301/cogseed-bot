@@ -6,6 +6,7 @@ import {
 import type { RuntimeEventEnvelope } from '../cogseed_runtime/protocol';
 import { genId12, nowIso, writeJson } from '../../storage';
 import { createLogger } from '../../logger';
+import { onBackgroundJobFinished } from '../background-job-settler';
 import { logErrorRef } from '../../util/log-redact';
 import { fileEditLock } from '../../util/locks';
 import {
@@ -466,8 +467,15 @@ async function mapRuntimeEvent(
     // Decision 1B: the run outlived its turn and keeps going in the background.
     // The task stays live (`terminal()` does not include this status) and the UI
     // shows "已转后台"; completion or failure still arrives through this loop.
+    const jobId = String((event.metadata as { background?: { job_id?: string } } | undefined)?.background?.job_id || '');
     const promotedTask = await updateCogSeedTask(userId, task.taskId, (current) => (
-      terminal(current) ? current : { ...current, status: 'background' }
+      terminal(current) ? current : {
+        ...current,
+        status: 'background',
+        // Remember which job this task was promoted into: phase 2 carries the same
+        // job id, and that is how the finishing link finds the task again.
+        ...(jobId ? { backgroundJobId: jobId } : {}),
+      }
     ));
     await projectTaskEventBestEffort(userId, promotedTask, {
       eventId: `cogseed-event-background-${task.taskId}`,
@@ -580,6 +588,27 @@ async function mapRuntimeEvent(
 }
 
 export function createCogSeedRuntimeController(options: CogSeedRuntimeControllerOptions = {}): CogSeedRuntimeController {
+
+  // Decision 1B/2: close the loop for a promoted task. The p3394 bridge delivers
+  // phase 2 into the conversation and reports it here; the task then moves out of
+  // `background` instead of staying there forever.
+  onBackgroundJobFinished(async ({ uid, job_id, outcome, summary, errorMessage }) => {
+    if (!uid || !job_id) return;
+    const tasks = await listCogSeedTasks(uid);
+    const promoted = tasks.find((task) => task.status === 'background' && task.backgroundJobId === job_id);
+    if (!promoted) return;
+    const nextStatus = outcome === 'completed' ? 'completed' : 'failed';
+    try {
+      await transitionCogSeedTask(uid, promoted.taskId, nextStatus, {
+        ...(outcome === 'completed'
+          ? { text: summary || '' }
+          : { errorCode: 'p3394_background_' + outcome }),
+      });
+    } catch (error) {
+      log.warn('background task settle failed', { taskId: promoted.taskId, error: logErrorRef(error) });
+    }
+  });
+
   const runtime = options.runtime ?? cogseedAgentRuntime;
   const activeRuns = new Map<string, AbortController>();
   const activeRunPromises = new Map<string, Promise<void>>();

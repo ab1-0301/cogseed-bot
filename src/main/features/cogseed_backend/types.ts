@@ -78,6 +78,8 @@ export interface CogSeedTaskRecord {
   spaceId?: string;
   worktreeName?: string;
   conversationId?: string;
+  /** Decision 1B/2: the p3394 background job this task was promoted into. */
+  backgroundJobId?: string;
   agentId?: string;
   executionKind?: CogSeedTaskExecutionKind;
   /** Delivery of the terminal result into the bound CogSeed conversation.

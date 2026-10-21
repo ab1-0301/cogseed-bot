@@ -18,6 +18,7 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import { createLogger } from '../../logger';
+import { settleBackgroundJob } from '../background-job-settler';
 import { t } from '../../i18n';
 import { getActiveUserId } from '../users';
 import { p3394StateFile, variantRoot } from './runtime-paths';
@@ -273,6 +274,16 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
       turnId: backgroundResultTurnId(input.result.job_id),
       text,
       ...(input.result.outcome !== 'completed' ? { failureKind: 'runtime' as const } : {}),
+    });
+    // Decision 1B/2: tell the backend the job finished so it can close the task
+    // (`background` → completed/failed). Delivery already happened; this must not
+    // fail the turn if the task is gone.
+    await settleBackgroundJob({
+      uid,
+      job_id: input.result.job_id,
+      outcome: input.result.outcome,
+      ...(input.result.summary ? { summary: input.result.summary } : {}),
+      ...(input.result.error?.message ? { errorMessage: input.result.error.message } : {}),
     });
     return appended ? 'delivered' : 'discarded';
   };
