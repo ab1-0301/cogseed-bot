@@ -5,6 +5,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { readRecallJsonRecord } from './store';
 import { isCognitionSourceEnabled } from './source-control';
+import { withCognitionTransition } from '../cognition_bridge';
+import { readOntologyDocument } from '../cognition/ontology/service';
+import type { OntologyFormationPlan } from './ontology-formation';
 import type { RecallCandidateRecord, SaveRecallCandidateInput } from './candidate-service';
 import type { StockOrganizationJob } from './stock-organization';
 
@@ -38,7 +41,7 @@ export async function verifyStockOrganizationCandidate(userId: string, input: Sa
     || input.suggestedAction !== job.prepared.suggestedAction || input.suggestedType !== job.prepared.suggestedType
     || input.suggestedScope !== job.prepared.suggestedScope || !isDeepStrictEqual(input.scopePolicy, job.prepared.scopePolicy)
     || !isDeepStrictEqual(input.sourceRefs, job.prepared.sourceRefs) || !isDeepStrictEqual(input.evidenceRefs, job.prepared.evidenceRefs))
-    throw new Error('stock organization contract changed');
+    throw Object.assign(new Error('stock organization contract changed'), { code: 'stock_organization_baseline_changed' });
   if (options.newWrite) {
     const permit = permits.getStore();
     if (!permit?.active || permit.userId !== userId || !isDeepStrictEqual(permit.input, input))
@@ -57,4 +60,35 @@ export async function verifyStockOrganizationCandidate(userId: string, input: Sa
     throw new Error('stock organization has no committed result');
   }
   return proof;
+}
+
+/** This permit exists only while the confirmation holds the cognition transition
+ * lock. It authorizes the checked plan, not a caller-selected document revision. */
+const confirmations = new AsyncLocalStorage<{
+  userId: string; plan: OntologyFormationPlan; revision: number; active: boolean;
+}>();
+export async function withStockOrganizationConfirmation<T>(userId: string, candidate: RecallCandidateRecord,
+  work: () => Promise<T>): Promise<T> {
+  if (!candidate.stockOrganizationProvenance || !candidate.ontologyFormation) return work();
+  return withCognitionTransition(userId, async () => {
+    await verifyStockOrganizationCandidate(userId, candidate);
+    const job = await readRecallJsonRecord(userId, 'stock-organization', candidate.stockOrganizationProvenance!.jobId) as StockOrganizationJob | null;
+    const { bindOntologyFormationPlan, normalizeOntologyFormationPlan } = await import('./ontology-formation');
+    const prepared = job?.prepared;
+    const expectedPlan = prepared?.ontologyFormation && normalizeOntologyFormationPlan(userId, candidate.id,
+      bindOntologyFormationPlan(candidate.id, prepared.ontologyFormation));
+    const plan = normalizeOntologyFormationPlan(userId, candidate.id, candidate.ontologyFormation)!;
+    if (!expectedPlan || !isDeepStrictEqual(plan, expectedPlan)
+      || ['judgment', 'summary', 'value', 'evidenceSummary', 'applicableWhen', 'forbiddenWhen'].some(field =>
+        !isDeepStrictEqual(candidate[field as keyof RecallCandidateRecord], prepared![field as keyof SaveRecallCandidateInput])))
+      throw Object.assign(new Error('stock organization reviewed proposal changed'), { code: 'stock_organization_baseline_changed' });
+    const context = { userId, plan, revision: readOntologyDocument(userId).revision, active: true };
+    try { return await confirmations.run(context, work); } finally { context.active = false; }
+  });
+}
+/** Called from the fresh authoritative draft, before any ontology action. */
+export function checkedStockOrganizationRevision(userId: string, plan: OntologyFormationPlan, revision: number): number | undefined {
+  const context = confirmations.getStore();
+  return context?.active && context.userId === userId && context.revision === revision && isDeepStrictEqual(context.plan, plan)
+    ? context.revision : undefined;
 }

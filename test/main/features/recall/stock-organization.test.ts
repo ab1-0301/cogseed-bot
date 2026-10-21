@@ -220,6 +220,89 @@ async function ontologyFixture() {
   ] });
   return ontology;
 }
+async function independentSuggestions() {
+  const ontology = await ontologyFixture();
+  await ontology.commitOntologyCommand(user, { commandId: 'second-rule', expectedRevision: 1, actions: [
+    { intent: 'create', recordId: 'other-rule', sourceLabel: 'Synthetic independent rule', record: {
+      kind: 'rule', moduleId: 'personal', name: '附件核对要求', requirement: oldBody,
+      strength: 'required', condition: null, effect: { kind: 'note' }, exception: '离线草稿' } },
+  ] });
+  model.mockImplementation(async (_user: string, input: any) => {
+    if (input.budget.stage !== 'extraction') return groundingResponse(input);
+    const target = JSON.parse(input.message).primary.editableOntologyIds[0];
+    return { result: { text: JSON.stringify({ outcome: 'proposal', reason: '按条件与例外分段。',
+      ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
+        actions: [{ intent: 'update', recordId: target, patch: { requirement: newBody } }] } }), meta: {} } };
+  });
+  expect(await run()).toMatchObject({ proposed: 2 });
+  const candidates = await import('../../../../src/main/features/recall/candidate-service');
+  return { ontology, candidates, rows: await candidates.listRecallCandidates(user) };
+}
+async function unrelatedUpdate(ontology: Awaited<ReturnType<typeof ontologyFixture>>, id = 'unrelated-module') {
+  await ontology.commitOntologyCommand(user, { commandId: id, expectedRevision: ontology.readOntologyDocument(user).revision,
+    actions: [{ intent: 'create', recordId: id, sourceLabel: 'Synthetic unrelated update', record: {
+      kind: 'module', name: '独立模块', description: '', scope: { kind: 'personal' } } }] });
+}
+describe('checked stock confirmation revisions', () => {
+  it.each([false, true])('confirms independent suggestions after an unrelated write (concurrent=%s)', async concurrent => {
+    const { ontology, candidates, rows } = await independentSuggestions();
+    await unrelatedUpdate(ontology);
+    const calls = model.mock.calls.length;
+    if (concurrent) await Promise.all(rows.map(row => candidates.confirmRecallOntologyCandidate(user, row.id)));
+    else for (const row of rows) await candidates.confirmRecallOntologyCandidate(user, row.id);
+    const doc = ontology.readOntologyDocument(user);
+    expect(doc.revision).toBe(5);
+    expect(doc.records['report-rule'].version).toBe(2); expect(doc.records['other-rule'].version).toBe(2);
+    for (const row of rows) {
+      const saved = await candidates.readRecallCandidate(user, row.id);
+      expect(saved.ontologyFormation).toEqual(row.ontologyFormation);
+      expect(saved.ontologyHandoff?.ontologyRevision).toBe(doc.receipts[row.ontologyFormation!.commandId].revision);
+      await candidates.confirmRecallOntologyCandidate(user, row.id);
+    }
+    expect(ontology.readOntologyDocument(user).revision).toBe(5);
+    expect(model).toHaveBeenCalledTimes(calls);
+  });
+  it.each(['report-rule', 'personal'])('rejects a changed target or dependency: %s', async recordId => {
+    const { ontology, candidates, rows } = await independentSuggestions();
+    const row = rows.find(row => row.ontologyFormation!.actions[0].recordId === 'report-rule')!;
+    await ontology.commitOntologyCommand(user, { commandId: 'conflicting-edit', expectedRevision: 2, actions: [
+      { intent: 'update', recordId, expectedVersion: 1, sourceLabel: 'Synthetic concurrent edit', patch: { name: '修改后的名称' } },
+    ] });
+    const before = ontology.readOntologyDocument(user);
+    await expect(candidates.confirmRecallOntologyCandidate(user, row.id)).rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+    expect(ontology.readOntologyDocument(user)).toEqual(before);
+    expect((await candidates.readRecallCandidate(user, row.id)).ontologyFormation).toEqual(row.ontologyFormation);
+    expect((await candidates.readRecallCandidate(user, row.id)).status).toBe('pending_review');
+  });
+  it('refuses edited actions and missing preparation instead of granting a current revision', async () => {
+    const { ontology, candidates, rows } = await independentSuggestions();
+    const store = await import('../../../../src/main/features/recall/store');
+    const formation = await import('../../../../src/main/features/recall/ontology-formation');
+    const row = rows[0];
+    const altered = formation.parseOntologyFormationProposal(ontology.readOntologyDocument(user), row.id, {
+      reason: 'Synthetic altered action', evidence: ['stored-version'], actions: [{ intent: 'update',
+        recordId: row.ontologyFormation!.actions[0].recordId, expectedVersion: 1, sourceLabel: 'Synthetic altered action', patch: { requirement: '不同的正文。' } }],
+    }, '', undefined, 'ontology')!;
+    await store.updateRecallJsonRecord(user, 'candidates', row.id, raw => ({ ...raw!, ontologyFormation: altered }));
+    await unrelatedUpdate(ontology);
+    await expect(candidates.confirmRecallOntologyCandidate(user, row.id)).rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+    await store.updateRecallJsonRecord(user, 'stock-organization', rows[1].stockOrganizationProvenance!.jobId, raw => ({ ...raw!, prepared: undefined }));
+    await expect(candidates.confirmRecallOntologyCandidate(user, rows[1].id)).rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+    expect(ontology.readOntologyDocument(user).revision).toBe(3);
+  });
+  it('replays the rebased request from its receipt without changing the command identity', async () => {
+    const { ontology, candidates, rows } = await independentSuggestions();
+    await unrelatedUpdate(ontology);
+    const row = rows[0], saved = await candidates.confirmRecallOntologyCandidate(user, row.id);
+    await unrelatedUpdate(ontology, 'later-module');
+    const formation = await import('../../../../src/main/features/recall/ontology-formation');
+    const store = await import('../../../../src/main/features/recall/store');
+    const before = ontology.readOntologyDocument(user);
+    await formation.withOntologyOnlyFormation(user, row.ontologyFormation!, () => store.updateRecallJsonRecord(user, 'candidates', row.id, raw => raw!));
+    expect(ontology.readOntologyDocument(user)).toEqual(before);
+    expect((await candidates.readRecallCandidate(user, row.id)).ontologyHandoff).toEqual(saved.ontologyHandoff);
+  });
+});
 describe('stock ontology and joint persistence', () => {
   it('repairs an ontology-only draft that wrongly includes cognition content', async () => {
     await ontologyFixture();
@@ -268,6 +351,7 @@ describe('stock ontology and joint persistence', () => {
     await formation.withOntologyFormationPromotion(user, binding, 'user', () => seed({ ontologyRefs: refs }));
     responses(); expect(await run()).toMatchObject({ total: 1, proposed: 1 });
     const row = await candidate(); expect(row.proposalTarget).toBe('joint');
+    await unrelatedUpdate(ontology);
     const assets = await import('../../../../src/main/features/recall/asset-service');
     const candidates = await import('../../../../src/main/features/recall/candidate-service');
     const failure = vi.spyOn(assets, 'updateAbilityAsset').mockRejectedValueOnce(new Error('Synthetic joint write failure'));
@@ -275,11 +359,34 @@ describe('stock ontology and joint persistence', () => {
     expect((await assets.readAbilityAsset(user, 'stock-asset')).version).toBe('1');
     expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ version: 1, requirement: oldBody });
     failure.mockRestore();
-    await candidates.promoteRecallCandidate(user, row.id, { actor: 'user' });
+    const decisions = await import('../../../../src/main/features/cognition/review-decision');
+    const receiptFailure = vi.spyOn(decisions, 'recordReviewDecisionOutcome').mockRejectedValueOnce(new Error('Synthetic receipt interruption'));
+    await expect(candidates.promoteRecallCandidate(user, row.id, { actor: 'user' })).rejects.toThrow('Synthetic receipt interruption');
+    receiptFailure.mockRestore();
     expect((await assets.readAbilityAsset(user, 'stock-asset')).statement).toBe(newBody);
     expect(ontology.readOntologyDocument(user).records['report-rule']).toMatchObject({ version: 2, requirement: newBody });
     await candidates.promoteRecallCandidate(user, row.id, { actor: 'user' });
     expect((await assets.readAbilityAsset(user, 'stock-asset')).version).toBe('2');
+    expect(ontology.readOntologyDocument(user).revision).toBe(3);
+    expect((await candidates.readRecallCandidate(user, row.id)).status).toBe('confirmed');
+  });
+  it('blocks a revoked source of a joint suggestion before changing either body', async () => {
+    const ontology = await ontologyFixture();
+    const chats = await import('../../../../src/main/features/chats');
+    await chats.createConversation(user, { conversationId: 'synthetic-joint-source', kind: 'normal', title: '合成联合来源' });
+    const ref = (await import('../../../../src/main/features/recall/source-service')).normalizeCognitionSourceRef({ kind: 'conversation', subtype: 'session', id: 'synthetic-joint-source' });
+    const formation = await import('../../../../src/main/features/recall/ontology-formation');
+    const refs = [{ moduleId: 'personal', recordId: 'report-rule', versionPolicy: 'current', sharedBody: true }];
+    const binding = formation.parseOntologyFormationProposal(ontology.readOntologyDocument(user), 'seed-candidate',
+      { reason: 'Synthetic existing binding', evidence: ['synthetic'], actions: [], refs }, oldBody)!;
+    await formation.withOntologyFormationPromotion(user, binding, 'user', () => seed({ ontologyRefs: refs, evidenceRefs: [ref] }));
+    responses(); await run(); const row = await candidate();
+    await unrelatedUpdate(ontology);
+    await (await import('../../../../src/main/features/recall/source-control')).pauseCognitionSource(user, ref);
+    await expect((await import('../../../../src/main/features/recall/candidate-service')).promoteRecallCandidate(user, row.id, { actor: 'user' }))
+      .rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+    expect(ontology.readOntologyDocument(user).records['report-rule'].version).toBe(1);
+    expect((await (await import('../../../../src/main/features/recall/asset-service')).readAbilityAsset(user, 'stock-asset')).version).toBe('1');
   });
   it('blocks disabled sources and restricted saved content without treating them as source-less', async () => {
     const assets = await import('../../../../src/main/features/recall/asset-service');

@@ -1,7 +1,7 @@
 import { t } from '../../i18n';
 import { purgedOrganizationRecord } from './organization-content-lifecycle';
 import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOrganizationReceipt } from './content-organization';
-import { normalizeStockOrganizationProvenance, verifyStockOrganizationCandidate, type StockOrganizationProvenance } from './stock-organization-provenance';
+import { normalizeStockOrganizationProvenance, verifyStockOrganizationCandidate, withStockOrganizationConfirmation, type StockOrganizationProvenance } from './stock-organization-provenance';
 import { formationComparisonSchema, type FormationComparison } from './formation-comparison';
 import { isDeepStrictEqual } from 'node:util';
 import { bindOntologyFormationPlan, normalizeOntologyFormationPlan, withOntologyFormationPromotion, withOntologyOnlyFormation, type OntologyFormationPlan } from './ontology-formation';
@@ -424,10 +424,11 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
     if ((!preliminary.stockOrganizationProvenance && !preliminary.value?.trim()) || !preliminary.suggestedScope.trim() || !preliminary.summary.trim())
       throw new Error('ontology proposal explanation, future use and scope are required');
     if (!preliminary.ontologyFormation) throw new Error('ontology plan is missing');
-    await withOntologyOnlyFormation(userId, preliminary.ontologyFormation, () => updateRecallJsonRecord(userId, 'candidates', candidateId, async raw => {
+    await withStockOrganizationConfirmation(userId, preliminary, () => withOntologyOnlyFormation(userId, preliminary.ontologyFormation, () => updateRecallJsonRecord(userId, 'candidates', candidateId, async raw => {
       if (!raw) throw new Error('candidate is unavailable');
       const candidate = asCandidate(raw);
-      if (!isDeepStrictEqual(candidate, preliminary)) throw new Error('candidate changed; review the current proposal');
+      if (!isDeepStrictEqual(candidate, preliminary)) throw Object.assign(new Error('candidate changed; review the current proposal'),
+        preliminary.stockOrganizationProvenance ? { code: 'stock_organization_baseline_changed' } : {});
       await verifyCandidateFormationForPromotion(userId, candidate);
       if (Date.parse(candidate.expiresAt) <= Date.now()) throw new Error('candidate expired');
       if (candidate.uncertainty?.trim()) throw recallCandidateError('ontology_meaning_unresolved', 'ontology proposal has unresolved meaning');
@@ -445,7 +446,7 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
           moduleIds: [], recordIds: [], ontologyRevision: candidate.ontologyFormation!.baselineRevision,
           committedAt: now }, cooldownUntil: undefined, failureCode: undefined, failureMessage: undefined, failedAt: undefined, updatedAt: now };
       return saved;
-    }), options.actor === 'system' ? 'system' : 'user');
+    }), options.actor === 'system' ? 'system' : 'user'));
     if (!saved?.ontologyHandoff) throw new Error('ontology confirmation did not commit');
     const candidate = await readRecallCandidate(userId, candidateId);
     notifyCognitionWrite(userId, 'ontology', 'update', candidate.ontologyHandoff!.commandId);
@@ -2811,6 +2812,8 @@ async function promoteRecallCandidateWithGrant(
       // 正文都会改变冲突扫描的键）。扫不到（记录被删）时 updater 自会报
       // not found，这里退回 preflight 让闸门照常先跑。
       const scanBase = (await readRecallCandidate(userId, candidateId)) || preflight;
+      if (scanBase.stockOrganizationProvenance && !isDeepStrictEqual(scanBase, preflight))
+        throw Object.assign(new Error('stock organization candidate changed during confirmation'), { code: 'stock_organization_baseline_changed' });
       assertPromotionContentWithinContract(scanBase);
       {
         // 同一句话被分成两类，说明至少一边分错了。扫一遍候选池：只看同文本、
@@ -2848,9 +2851,11 @@ async function promoteRecallCandidateWithGrant(
           throw new PromotionBlockedError(validation.reasons);
         }
       }
-      return await withOntologyFormationPromotion(userId, scanBase.ontologyFormation, options.actor!, () => updateRecallJsonRecord(userId, 'candidates', candidateId, async (current) => {
+      return await withStockOrganizationConfirmation(userId, scanBase, () => withOntologyFormationPromotion(userId, scanBase.ontologyFormation, options.actor!, () => updateRecallJsonRecord(userId, 'candidates', candidateId, async (current) => {
     if (!current) throw new Error('recall candidate not found');
     const candidate = asCandidate(current);
+    if (scanBase.stockOrganizationProvenance && !isDeepStrictEqual(candidate, scanBase))
+      throw Object.assign(new Error('stock organization candidate changed'), { code: 'stock_organization_baseline_changed' });
     if (candidate.status === 'confirmed') throw new Error('confirmed candidate has no recoverable committed asset');
     assertPromotionContentWithinContract(candidate);
     await verifyCandidateFormationForPromotion(userId, candidate);
@@ -3157,14 +3162,14 @@ async function promoteRecallCandidateWithGrant(
       failedAt: undefined,
       updatedAt: now,
     };
-    }));
+    })));
     })());
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // 版本冲突不使候选落终态，也不修改资产；版本比对由资产服务在锁内执行。
     // 台账仅记录未生效的确认尝试，不将并发冲突记成候选失败。
     const versionConflict = recallCandidateVersionConflictOf(error);
-    const reviewHeld = ['nightly_automatic_approval_held', 'baseline_changed', 'formation_blocked', 't_review_required', 'shared_body_mismatch', 'shared_body_owner_conflict', 'invalid_reference'].includes(String((error as { code?: string }).code || ''));
+    const reviewHeld = ['nightly_automatic_approval_held', 'baseline_changed', 'stock_organization_baseline_changed', 'formation_blocked', 't_review_required', 'shared_body_mismatch', 'shared_body_owner_conflict', 'invalid_reference'].includes(String((error as { code?: string }).code || ''));
     if (decision) {
       await recordReviewDecisionOutcome(
         userId,
