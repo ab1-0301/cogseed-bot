@@ -4554,6 +4554,7 @@ const CHAT_ATTACH_ACCEPT = [
   '.png', '.jpg', '.jpeg', '.webp', '.gif',
   '.mp4', '.webm', '.mov', '.m4v', '.ogv',
   '.mp3', '.wav', '.ogg', '.opus', '.m4a', '.aac', '.flac',
+  '.zip',
 ];
 
 const CHAT_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
@@ -4575,11 +4576,27 @@ function _chatAttachKindFromExt(ext) {
   if (CHAT_IMAGE_EXTS.includes(ext)) return 'image';
   if (CHAT_VIDEO_EXTS.includes(ext)) return 'video';
   if (CHAT_AUDIO_EXTS.includes(ext)) return 'audio';
+  if (ext === '.zip') return 'archive';
   if (ext === '.pdf') return 'pdf';
   if (ext === '.docx' || ext === '.docm') return 'docx';
   if (ext === '.xlsx' || ext === '.xlsm') return 'spreadsheet';
   if (ext === '.pptx' || ext === '.pptm') return 'presentation';
   return 'text';
+}
+
+function _chatFolderAttachmentName(value) {
+  const raw = String(value || '');
+  if (!raw.startsWith('folder:')) return '';
+  const marker = raw.indexOf(':', 'folder:'.length);
+  if (marker < 0) return '';
+  try {
+    const name = decodeURIComponent(raw.slice(marker + 1));
+    return name && !/[\\/\x00]/.test(name) ? name : '';
+  } catch (_) { return ''; }
+}
+
+function _chatAttachKindForName(name) {
+  return _chatFolderAttachmentName(name) ? 'folder' : _chatAttachKindFromExt(_chatAttachExtOf(name));
 }
 
 function _chatAttachTargetOf(cid) {
@@ -4836,7 +4853,7 @@ async function _chatAttachUpload(cid, fileList, source = 'drop') {
   const current = _chatAttachList(cid).slice();
   for (const item of prepared) {
     const { file, ext, buf, sha256 } = item;
-    const kind = _chatAttachKindFromExt(ext);
+      const kind = _chatAttachKindFromExt(ext);
     const tempId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let localPreview = null;
     if (kind === 'image' || kind === 'audio') {
@@ -4902,13 +4919,13 @@ async function _chatAttachUpload(cid, fileList, source = 'drop') {
   }
 }
 
-async function _chatAttachPickAndUpload(cid, source = 'picker') {
+async function _chatAttachPickAndUpload(cid, source = 'picker', channel = 'conversations.attachments.pickAndUpload') {
   if (!cid) return;
   const basePayload = { source, target: _chatAttachTargetOf(cid) };
   _convTrackClick('chat_attachment_upload', basePayload);
   let data;
   try {
-    data = await window.cogseed.invoke('conversations.attachments.pickAndUpload', { cid });
+    data = await window.cogseed.invoke(channel, { cid });
   } catch (err) {
     _convLog.warn('native attachment picker failed', err);
     _convTrackEvent('chat_attachment_upload_result', {
@@ -4954,6 +4971,9 @@ async function _chatAttachPickAndUpload(cid, source = 'picker') {
       reason: x.error || t('chat.attach_upload_generic_fail'),
     }));
     await uiAlert(t('chat.attach_rejected_prefix', { list: list.join('\n') }));
+  }
+  if (data && data.limited && typeof uiToast === 'function') {
+    uiToast(t('chat.attach_folder_limit', { count: data.scanned || picked.length }), { variant: 'warning' });
   }
 }
 
@@ -5213,7 +5233,15 @@ async function _chatAttachRefreshFromServer(cid) {
       const dataUrl = (info.kind === 'image' || info.kind === 'video' || info.kind === 'audio')
         ? _chatMediaUrl(cid, info.name)
         : null;
-      return { name: info.name, kind: info.kind, bytes: info.bytes, dataUrl, status: 'ready' };
+      return {
+        name: info.name,
+        displayName: info.displayName || info.name,
+        kind: info.kind,
+        bytes: info.bytes,
+        fileCount: info.fileCount,
+        dataUrl,
+        status: 'ready',
+      };
     });
     _chatAttachSet(cid, items);
     _convLog.info('conversation detail attachments ready', {
@@ -5228,10 +5256,16 @@ async function _chatAttachRefreshFromServer(cid) {
 
 function _renderMessageAttachmentsHtml(names, cid) {
   const items = names.map((n) => {
-    const ext = _chatAttachExtOf(n);
-    const kind = _chatAttachKindFromExt(ext);
-    const icon = _chatFileIconHtml(n, kind);
-    const label = escapeHtml(n);
+    const displayName = _chatFolderAttachmentName(n) || n;
+    const kind = _chatAttachKindForName(n);
+    const icon = _chatFileIconHtml(displayName, kind);
+    const label = escapeHtml(displayName);
+    if (kind === 'folder') {
+      return `<span class="chat-msg-attach is-folder" title="${label}">
+        <span class="chat-msg-attach-icon">${icon}</span>
+        <span class="chat-msg-attach-label">${label}</span>
+      </span>`;
+    }
     if (kind === 'image' && cid) {
       const url = _chatMediaUrl(cid, n);
       return `<span class="chat-msg-attach is-image" data-attach-name="${label}" data-attach-cid="${escapeHtml(cid)}" title="${label}">
@@ -5967,11 +6001,18 @@ function _bindChatDropAttach(wrapSelector, getCid) {
 
 function _initChatAttachInput() {
   const btn = document.getElementById('chat-attach-btn');
+  const folderBtn = document.getElementById('chat-attach-folder-btn');
   if (!btn || btn.dataset.bound === '1') return;
   btn.addEventListener('click', () => {
     if (!currentCid) return;
     _chatAttachPickAndUpload(currentCid, 'picker');
   });
+  if (folderBtn && folderBtn.dataset.bound !== '1') {
+    folderBtn.addEventListener('click', () => {
+      if (currentCid) _chatAttachPickAndUpload(currentCid, 'folder_picker', 'conversations.attachments.pickAndUploadDir');
+    });
+    folderBtn.dataset.bound = '1';
+  }
   _bindChatPasteAttach('#chat-input', () => currentCid);
   _bindChatDropAttach('.chat-input-area', () => currentCid);
   btn.dataset.bound = '1';
@@ -5986,8 +6027,13 @@ function _initChatAttachInput() {
 
 function _initNewChatAttachInput() {
   const btn = document.getElementById('new-chat-attach-btn');
+  const folderBtn = document.getElementById('new-chat-attach-folder-btn');
   if (!btn || btn.dataset.bound === '1') return;
   btn.addEventListener('click', () => _chatAttachPickAndUpload(DRAFT_CID, 'picker'));
+  if (folderBtn && folderBtn.dataset.bound !== '1') {
+    folderBtn.addEventListener('click', () => _chatAttachPickAndUpload(DRAFT_CID, 'folder_picker', 'conversations.attachments.pickAndUploadDir'));
+    folderBtn.dataset.bound = '1';
+  }
   _bindChatPasteAttach('#new-chat-input', () => DRAFT_CID);
   _bindChatDropAttach('.new-chat-input-area', () => DRAFT_CID);
   btn.dataset.bound = '1';

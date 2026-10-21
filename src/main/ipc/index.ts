@@ -3823,6 +3823,22 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { items, failed };
   },
 
+  'conversations.attachments.pickAndUploadDir': async ({ cid } = {}, ctx) => {
+    if (!safeId(cid)) throw new Error('invalid cid');
+    const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const res = parent
+      ? await dialog.showOpenDialog(parent, { title: 'Choose folder', properties: ['openDirectory'] })
+      : await dialog.showOpenDialog({ title: 'Choose folder', properties: ['openDirectory'] });
+    if (res.canceled || !res.filePaths?.length) return { items: [], failed: [], canceled: true };
+
+    const sourcePath = res.filePaths[0];
+    const result = await chatAttachments.importFolderAttachment(ctx.userId, cid, sourcePath);
+    if (!result.ok) {
+      return { items: [], failed: [{ name: path.basename(sourcePath), error: (result as { error: string }).error }] };
+    }
+    return { items: [{ displayName: result.info.displayName || result.info.name, info: result.info }], failed: [] };
+  },
+
   'conversations.attachments.import': async (payload, ctx) => {
     const cid = payload?.cid;
     const sourcePath = payload?.path;
@@ -3842,7 +3858,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'conversations.attachments.delete': async ({ cid, name }, ctx) => {
     if (!safeId(cid)) throw new Error('invalid cid');
     await chatAttachments.warmConversationSpace(ctx.userId, cid);
-    if (!chatAttachments.isDraftAttachmentCid(cid)) {
+    if (!chatAttachments.isDraftAttachmentCid(cid) && !chatAttachments.isFolderAttachmentReference(name || '')) {
       await recycleBin.createAppRecycleBatchForCloudEntry(
         ctx.userId,
         chatAttachmentRelPath(ctx.userId, cid, name || '', null, chatAttachments.cachedConversationSpace(ctx.userId, cid)),

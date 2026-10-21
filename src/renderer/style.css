@@ -8368,6 +8368,10 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   line-height: 1;
 }
 .chat-message.user .chat-msg-attach-icon { color: var(--color-ink-2); }
+.chat-msg-attach.is-folder {
+  border-color: rgba(180, 83, 9, 0.24);
+  background: rgba(254, 243, 199, 0.72);
+}
 .chat-msg-attach.is-image {
   padding: 4px;
   flex-direction: column;
