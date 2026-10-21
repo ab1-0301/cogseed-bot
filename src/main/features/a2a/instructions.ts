@@ -14,6 +14,7 @@ import { userLocalRoot } from '../../paths';
 import * as path from 'node:path';
 import type { RuntimeTextContext } from '../cogseed_runtime/protocol';
 import type { A2AConversationMarker } from './conversation-marker';
+import { getConversation } from '../chats';
 
 export interface A2AInstructionRecord {
   conversationId: string;
@@ -69,6 +70,26 @@ export async function listInstructions(userId: string, conversationId: string): 
     } catch { /* 单行损坏不影响其余 */ }
   }
   return rows;
+}
+
+/**
+ * Load the instruction context for a conversation, deciding from the stored marker.
+ *
+ * This is the seam the run assembly calls: it resolves "is this a reception run?"
+ * itself, so a caller that forgets to check the marker cannot leak the receiver's
+ * private orders into an ordinary conversation.
+ */
+export async function loadInstructionContext(
+  userId: string,
+  conversationId?: string | null,
+): Promise<RuntimeTextContext | null> {
+  const cid = String(conversationId || '').trim();
+  if (!cid) return null;
+  const conversation = await getConversation(userId, cid).catch(() => null);
+  const marker = conversation?.a2a ?? null;
+  if (!marker || marker.role !== 'receiver' || marker.state !== 'active') return null;
+  const rows = await listInstructions(userId, cid);
+  return buildInstructionContext(marker, rows);
 }
 
 /**

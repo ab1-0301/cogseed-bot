@@ -89,4 +89,32 @@ describe('a2a instructions › context injection (D-21)', () => {
     expect(item.content).toContain('指示 7');
     expect(item.content).not.toContain('指示 0');
   });
+
+describe('a2a instructions › loading from a conversation (D-21)', () => {
+  it('returns the context for an active receiving conversation only', async () => {
+    const m = await mod();
+    const chats = await import('../../../../src/main/features/chats');
+    await m.appendInstruction(UID, 'conv-live', '不要透露报价');
+
+    await chats.createConversation(UID, { conversationId: 'conv-live', title: 'live' });
+    await chats.updateConversation(UID, 'conv-live', {
+      a2a: { role: 'receiver', peer_user_id: 'cs_alice', state: 'active' },
+    });
+    const item = await m.loadInstructionContext(UID, 'conv-live');
+    expect(item?.content).toContain('不要透露报价');
+
+    // 发起方会话：绝不注入对方的私下指示。
+    await chats.createConversation(UID, { conversationId: 'conv-out', title: 'out' });
+    await chats.updateConversation(UID, 'conv-out', {
+      a2a: { role: 'initiator', peer_user_id: 'cs_bob', state: 'active' },
+    });
+    expect(await m.loadInstructionContext(UID, 'conv-out')).toBeNull();
+
+    // 普通会话、无会话、空 id 都不注入。
+    await chats.createConversation(UID, { conversationId: 'conv-plain', title: 'plain' });
+    expect(await m.loadInstructionContext(UID, 'conv-plain')).toBeNull();
+    expect(await m.loadInstructionContext(UID, 'conv-missing')).toBeNull();
+    expect(await m.loadInstructionContext(UID, '')).toBeNull();
+  });
+});
 });
