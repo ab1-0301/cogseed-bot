@@ -107,7 +107,7 @@ it.each([
 
 it('修改前只列受影响的字段，不因来源标签变化展开整份旧结构', () => {
   const html = setup({ ontologyFormation: { ...plan, previewChanges: [{ before, after: { ...after, source: { label: '合成新依据' } }, intent: 'update' }] } }).render();
-  const changes = html.slice(html.indexOf('<section class="ca-review-changes">'), html.indexOf('<section class="ca-review-evidence">'));
+  const changes = html.slice(html.indexOf('<section class="ca-review-changes">'), html.indexOf('<details class="details ca-review-evidence"'));
   expect(changes).toContain('含义与说明'); expect(changes).toContain('未记录'); expect(changes).not.toContain('合成检查规范');
   expect(changes).not.toContain('合成新依据'); expect(changes).toContain('<details><summary>修改前内容');
   expect(changes).not.toContain('允许的主体类型'); expect(changes).not.toContain('状态与使用权限');
@@ -150,4 +150,56 @@ it('来源集中展示一次，长原文、行号和附件入口来自证据读�
   loaded.store.reviewEvidence['candidate:' + candidate.id] = { loaded: true, loading: false, items: [], error: '合成读取失败' };
   expect(loaded.render()).toContain('合成读取失败');
   expect(loaded.render()).not.toContain('加载中…');
+});
+
+
+it.each(['baseline_changed', 'stock_organization_baseline_changed'])('refreshes %s without losing drafts or invoking model recheck', async code => {
+  const loaded = setup(); loaded.render();
+  await loaded.ns.activityController.handleClick(action('activity-edit'));
+  const card = { dataset: { candId: candidate.id, candType: 'cognition' } };
+  loaded.ns.activityController.handleInput({ target: { dataset: { f: 'judgment' }, value: '保留合成编辑草稿。', closest: () => card } });
+  const events: string[] = [];
+  loaded.ns.api.call = vi.fn(async (channel: string) => {
+    events.push(channel);
+    if (channel === 'recall.candidates.promote') throw Object.assign(new Error('synthetic internal record id'), { code });
+    if (channel === 'recall.candidates.read') return { candidate: { ...candidate, updatedAt: '2026-10-21T00:00:00Z' } };
+    if (channel === 'recall.reviewEvidence.read') return { items: [] };
+    throw new Error('unexpected operation ' + channel);
+  });
+  const alerts: string[] = [];
+  loaded.window.uiAlert = vi.fn(async (text: string) => { alerts.push(text); });
+  const focus = vi.spyOn(loaded.ns.activityController, 'focusFormationRecovery');
+  await loaded.ns.actions.adoptCandidate(candidate.id);
+  expect(events).toEqual(['recall.candidates.promote', 'recall.candidates.read', 'recall.reviewEvidence.read']);
+  expect(alerts.join(' ')).toContain('本次没有保存'); expect(alerts.join(' ')).toContain('原建议保留');
+  expect(alerts.join(' ')).not.toContain('稍后重试'); expect(alerts.join(' ')).not.toContain('synthetic internal');
+  expect(focus).toHaveBeenCalledWith(candidate.id, expect.any(Object));
+  expect(loaded.render()).toContain('保留合成编辑草稿。');
+  expect(loaded.store.candidates[0].updatedAt).toBe('2026-10-21T00:00:00Z');
+  expect(loaded.store.formationRechecks[candidate.id]).toMatchObject({ running: false, completed: false });
+});
+
+it('opens the containing disclosure and focuses recovery only for the selected suggestion', () => {
+  const loaded = setup(); loaded.render();
+  const fold = { tagName: 'DETAILS', open: false, parentElement: null };
+  const button = { dataset: { id: candidate.id }, parentElement: fold, scrollIntoView: vi.fn(), focus: vi.fn() };
+  loaded.context.document.querySelector = () => button;
+  loaded.ns.activityController.focusFormationRecovery(candidate.id, loaded.ns.activityController.beginDecision());
+  expect(fold.open).toBe(true); expect(button.focus).toHaveBeenCalledOnce();
+  loaded.store.route.name = 'overview';
+  loaded.ns.activityController.focusFormationRecovery(candidate.id);
+  expect(button.focus).toHaveBeenCalledOnce();
+});
+
+
+it.each(['zh', 'en', 'ja', 'pt'])('maps confirmation conflicts in %s without internal identifiers', async locale => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const table = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../src/renderer/locales', locale + '.json'), 'utf8'));
+  const loaded = loadCognitionAssets({}, {}, { t: (key: string) => table[key] || key });
+  for (const [code, key] of [['baseline_changed', 'cognition.ontology_baseline_changed'], ['stock_organization_baseline_changed', 'cognition.stock_baseline_changed']]) {
+    expect(table[key]).toBeTruthy();
+    expect(loaded.ns.recallErrorText(Object.assign(new Error('internal synthetic-id'), { code }))).toBe(table[key]);
+    expect(loaded.ns.recallErrorText({ code, error: 'internal synthetic-id' })).toBe(table[key]);
+  }
 });

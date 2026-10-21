@@ -293,6 +293,24 @@
       activityDrawer = false;
       NS.notify();
     },
+    focusFormationRecovery(candidateId, operation) {
+      const focus = () => {
+        if (S.route.name !== 'activity' || activitySelection !== 'candidate:' + candidateId
+          || (operation && activitySelection !== operation.selection)) return;
+        // Retain an in-flight edit; saving the draft reveals the existing recheck action.
+        const button = document.querySelector?.('.ca-activity-detail [data-act="formation-recheck"]')
+          || document.querySelector?.('.ca-activity-detail [data-act="activity-save-draft"]');
+        if (!button || button.dataset.id !== candidateId) return;
+        for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+          if (parent.tagName === 'DETAILS') parent.open = true;
+        }
+        button.scrollIntoView?.({ block: 'nearest' });
+        button.focus({ preventScroll: true });
+      };
+      // notify batches DOM replacement into a frame; focus its resulting control.
+      if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(focus);
+      else focus();
+    },
     captureRenderState(root) {
       const body = root?.querySelector?.('.ca-activity-detail-body');
       const list = root?.querySelector?.('.ca-activity-table-wrap');
@@ -488,7 +506,8 @@
             NS.toast(candidate.proposalTarget === 'ontology' ? T('cognition.ontology_request_saved', '要求已保存。请重新生成建议，核对结果后确认。') : T('cognition.activity_draft_saved', '修改已保存；正式保存仍以最新校验结果为准。'), 'success'); NS.notify();
             const body = document.querySelector?.('.ca-activity-detail-body');
             if (body) body.scrollTop = activityReadingPositions.get(id) || 0;
-            document.querySelector?.(candidate.proposalTarget === 'ontology' ? '.ca-activity-detail [data-act="formation-recheck"]' : '.ca-activity-detail [data-act="activity-edit"]')?.focus({ preventScroll: candidate.proposalTarget !== 'ontology' });
+            if (candidate.proposalTarget === 'ontology') this.focusFormationRecovery(id, operation);
+            else document.querySelector?.('.ca-activity-detail [data-act="activity-edit"]')?.focus({ preventScroll: true });
           } else {
             if (!(await mayLeaveActivity())) return true;
             const result = await NS.api.call('recall.candidates.defer', { candidateId: id });

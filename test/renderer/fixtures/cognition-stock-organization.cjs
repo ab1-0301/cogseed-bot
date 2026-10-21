@@ -27,6 +27,7 @@ ipcMain.handle = (channel, listener) => originalHandle(channel, channel === 'cog
     const sourceId = outcome.pauseOnEvidenceRead; delete outcome.pauseOnEvidenceRead;
     await load('features/recall/source-control.ts').pauseCognitionSource(uid, { kind: 'conversation', id: sourceId });
   }
+  if (envelope?.channel === 'recall.candidates.promote' && outcome.beforePromotion) await outcome.beforePromotion();
   const result = await listener(event, envelope);
   if (envelope?.channel?.startsWith('recall.candidates.')) outcome.actions.push({ channel: envelope.channel, ok: result.ok, error: result.error });
   return result;
@@ -98,6 +99,10 @@ app.whenReady().then(async () => {
     await window.loadFile(path.join(repo, 'src/renderer/index.html'));
     await Promise.race([bootReady, delay(15000).then(() => { throw new Error('Renderer boot did not complete'); })]);
     await js(`(async()=>{await loadRendererFeature('recall');setView('recall');await CogAssets.loadRoute();CogAssets.router.go({name:'activity',candidateId:${JSON.stringify(candidateId)}});})()`);
+    if (process.env.COGSEED_TEST_CONFIRMATION_CONFLICTS === '1') {
+      await require('./cognition-confirmation-scenario.cjs')({ load, uid, window, js, check, waitFor, key, activate, capture, delay, outcome });
+      return;
+    }
     if (!sourceOnly) {
     await waitFor('stock activity', () => js(`!!document.querySelector('[data-act="cand-adopt-with-form"]:not([disabled])')`));
     check('activity contains full purpose, baseline and missing-source disclosure', await js(`document.querySelector('#panel-recall').textContent.includes('原始来源未记录') && !document.querySelector('[data-f]') && document.querySelector('.ca-activity-detail').textContent.includes(${JSON.stringify(value)}) && document.querySelector('.ca-activity-detail').textContent.includes(${JSON.stringify(after)})`));
