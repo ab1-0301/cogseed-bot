@@ -436,5 +436,5 @@
   "p3394.background.failed": "后台任务失败。",
   "p3394.background.timeout": "后台任务超时。",
   "p3394.background.retry_hint": "任务未回传结果，可重试。",
-  "p3394.background.accepted": "任务已转后台，完成后单独回传。",
+  "p3394.background.accepted": "任务已转后台，完成后单独回传。"
 }
