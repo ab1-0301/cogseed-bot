@@ -54,7 +54,10 @@ beforeEach(() => {
   mocks.listConversations.mockResolvedValue([conversation()]);
   mocks.getConversation.mockResolvedValue(conversation());
   mocks.getMessagesPage.mockResolvedValue({ history: [row('u1'), row('a1', 11, 'assistant')], nextCursor: null });
-  mocks.buildRunner.mockImplementation(async (options) => ({ runner: { run: options.sessionId.startsWith('memory-summary-') ? mocks.runSummary : mocks.runModel } }));
+  mocks.buildRunner.mockImplementation(async (options) => ({ runner: { run: async input => {
+    await options.onModelDispatch?.();
+    return (options.sessionId.startsWith('memory-summary-') ? mocks.runSummary : mocks.runModel)(input);
+  } } }));
   mocks.runSummary.mockReset().mockImplementation(captureSummaryModelResponse);
   mocks.runModel.mockReset();
   mocks.saveCandidate.mockReset();
@@ -1028,17 +1031,118 @@ describe('the sole nightly cognition pipeline', () => {
     mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
     expect(await capture.runRecallCapture(USER, record.id)).toMatchObject({ status: 'no_candidate' });
   });
-  it('night startup recovers a previously persisted interrupted range without daytime model admission', async () => {
+  it('daytime startup requeues an interrupted checkpoint for the next nightly sweep without a second recovery call', async () => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const record = (await records())[0];
+    const proposal = { judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions',
+      value: 'Future decisions remain auditable.', suggestedType: 'rule', suggestedScope: 'project',
+      suggestedAction: 'create', risk: 'low', evidence: ['m1'] };
+    mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [proposal] }));
+    mocks.saveCandidate.mockRejectedValueOnce(new Error('interrupted candidate write'));
+    const prepared = await capture.runRecallCapture(USER, record.id);
+    expect(prepared.formationCheckpoint?.groups).toHaveLength(1);
+    await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: 'extracting', stage: 'candidate_save' }));
+    vi.setSystemTime(new Date(2026, 9, 12, 12));
+    expect(await capture.recoverRecallCaptures(USER)).toBe(0);
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: 'queued', attempt: 1,
+      formationCheckpoint: prepared.formationCheckpoint, valueJudgment: prepared.valueJudgment, contextSummary: prepared.contextSummary });
+    expect(mocks.runModel).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(new Date(2026, 9, 13, 3));
+    mocks.listConversations.mockResolvedValue([]);
+    mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'resumed-candidate', status: 'pending_review' }));
+    await capture.runNightlyCaptureSweep(USER, at(13, 3), capture.settings);
+    const tasks = mocks.scheduleBootBackground.mock.calls.filter(call => String(call[0]).startsWith('recall:capture:'));
+    expect(tasks).toHaveLength(2);
+    await tasks.at(-1)![1](new AbortController().signal);
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: 'review_ready', attempt: 1,
+      candidateIds: ['resumed-candidate'], extractionCompletedAt: prepared.extractionCompletedAt });
+    expect(mocks.runModel).toHaveBeenCalledTimes(2);
+    expect(mocks.runSummary).toHaveBeenCalledTimes(1);
+  });
+  it.each(['disabled', 'stopped'] as const)('repairs orphaned extraction state without dispatch when discovery is %s', async gate => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
     const record = (await records())[0];
     await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: 'extracting' }));
-    vi.setSystemTime(new Date(2026, 9, 12, 12));
+    if (gate === 'disabled') {
+      const settings = await import('../../../../src/main/features/recall/capture-settings');
+      await settings.updateRecallCaptureSettings(USER, { enabled: false });
+    } else {
+      const { captureBudgetWindowKey } = await import('../../../../src/main/features/recall/capture-model-budget');
+      await capture.updateRecallJsonRecord(USER, 'capture-sweep', 'nightly', current => ({ ...current!,
+        heldWindow: captureBudgetWindowKey(new Date(), capture.settings.nightlyStart) }));
+    }
+    mocks.scheduleBootBackground.mockClear();
     expect(await capture.recoverRecallCaptures(USER)).toBe(0);
-    expect((await records())[0].status).toBe('extracting');
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: 'queued', attempt: 1 });
+    expect(mocks.scheduleBootBackground).not.toHaveBeenCalled();
     expect(mocks.runModel).not.toHaveBeenCalled();
-    vi.setSystemTime(new Date(2026, 9, 13, 3));
+  });
+  it('preserves manual daytime recovery authority without enabling ordinary nightly work', async () => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const record = (await records())[0];
+    await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: 'extracting',
+      terminalRunId: 'nightly-sweep-manual-20261012' }));
+    vi.setSystemTime(new Date(at(12, 12)));
+    mocks.scheduleBootBackground.mockClear();
     expect(await capture.recoverRecallCaptures(USER)).toBe(1);
-    expect((await records())[0].status).toBe('queued');
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: 'queued', attempt: 1,
+      terminalRunId: 'nightly-sweep-manual-20261012' });
+    expect(mocks.scheduleBootBackground).toHaveBeenCalledTimes(1);
+    expect(mocks.runModel).not.toHaveBeenCalled();
+  });
+  it('does not requeue an active capture and isolates same-id recovery for another user', async () => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const record = (await records())[0];
+    let admitted!: () => void;
+    const admission = new Promise<void>(resolve => { admitted = resolve; });
+    const releases: Array<() => void> = [];
+    mocks.scheduleBootBackground.mockImplementation(() => {
+      let release!: () => void;
+      const promise = new Promise<void>(resolve => { release = resolve; });
+      releases.push(release); admitted();
+      return { cancel: release, promise };
+    });
+    capture.scheduleRecallCapture(USER, record.id);
+    await admission;
+    await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: 'extracting', stage: 'context_summary' }));
+    const active = await capture.readRecallCapture(USER, record.id);
+    expect(await capture.recoverRecallCaptures(USER)).toBe(0);
+    expect(await capture.readRecallCapture(USER, record.id)).toEqual(active);
+    const otherUser = 'other-nightly-user';
+    await capture.updateRecallJsonRecord(otherUser, 'captures', record.id, () => ({ ...active, ownerId: otherUser }));
+    expect(await capture.recoverRecallCaptures(otherUser)).toBe(1);
+    expect(await capture.readRecallCapture(otherUser, record.id)).toMatchObject({ ownerId: otherUser, status: 'queued' });
+    expect(await capture.readRecallCapture(USER, record.id)).toEqual(active);
+    releases.forEach(release => release());
+  });
+  it.each([
+    ['extracting', 'completed'], ['extracting', 'cancelled'], ['writing', 'completed'], ['writing', 'cancelled'],
+  ] as const)('does not overwrite %s becoming %s after the recovery inventory read', async (initial, terminal) => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const record = (await records())[0];
+    await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: initial }));
+    let entered!: () => void, finish!: () => void;
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    const finishWrite = new Promise<void>(resolve => { finish = resolve; });
+    const completion = capture.updateRecallJsonRecord(USER, 'captures', record.id, async current => {
+      entered(); await finishWrite;
+      return { ...current!, status: terminal, stage: undefined };
+    });
+    await writing;
+    const store = await import('../../../../src/main/features/recall/store');
+    const read = store.readRecallJsonRecord;
+    let inventoried!: () => void;
+    const inventory = new Promise<void>(resolve => { inventoried = resolve; });
+    const spy = vi.spyOn(store, 'readRecallJsonRecord').mockImplementation(async (userId, collection, id) => {
+      const value = await read(userId, collection, id);
+      if (collection === 'captures' && id === record.id) inventoried();
+      return value;
+    });
+    const recovery = capture.recoverRecallCaptures(USER);
+    await inventory; finish(); await completion; await recovery;
+    spy.mockRestore();
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: terminal });
+    expect(mocks.runModel).not.toHaveBeenCalled();
   });
   it('does not start extraction in daytime when the value model crosses the window boundary', async () => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);

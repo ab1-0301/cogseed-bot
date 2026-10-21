@@ -2975,31 +2975,32 @@ export async function recoverRecallCaptures(userId: string): Promise<number> {
   let recovered = 0;
   for (const item of captures) {
     if (item.executionPolicy !== 'nightly' || !item.reviewDay) continue;
-    const canRunNightly = await nightlyCaptureCanStart(userId, isManuallyAdmittedCapture(item));
+    const key = captureTaskKey(userId, item.id);
+    if (scheduledCaptures.has(key)) continue;
     let capture = item;
+    if (capture.status === 'extracting') {
+      const recoveredAt = new Date().toISOString();
+      capture = await updateCapture(userId, capture.id, current => current.status !== 'extracting' || scheduledCaptures.has(key)
+        ? current : {
+          ...current, status: 'queued', stage: undefined, errorCode: undefined, reasonCode: undefined,
+          recoveredAt, updatedAt: recoveredAt,
+        });
+    }
+    // Recovery fixes orphaned state even outside the window. Model admission
+    // remains owned by the existing window, settings and cancellation gates.
+    if (scheduledCaptures.has(key)) continue;
+    const canRunNightly = await nightlyCaptureCanStart(userId, isManuallyAdmittedCapture(capture));
     if (canRunNightly && capture.status === 'review_ready' && capture.autoApprovalEpoch) {
       capture = await automaticallyReviewCompletedCapture(userId, capture);
     }
     if (capture.status === 'writing') {
       const recoveredAt = new Date().toISOString();
-      capture = await updateCapture(userId, capture.id, (current) => ({
+      capture = await updateCapture(userId, capture.id, (current) => current.status !== 'writing' || scheduledCaptures.has(key) ? current : ({
         ...current,
         status: current.autoWrite ? 'failed' : 'review_ready',
         stage: undefined,
         writingCandidateId: undefined,
         errorCode: 'asset_write_interrupted',
-        reasonCode: undefined,
-        recoveredAt,
-        updatedAt: recoveredAt,
-      }));
-    }
-    if (canRunNightly && (capture.status === 'extracting' || capture.status === 'queued')) {
-      const recoveredAt = new Date().toISOString();
-      capture = await updateCapture(userId, capture.id, (current) => ({
-        ...current,
-        status: 'queued',
-        stage: undefined,
-        errorCode: undefined,
         reasonCode: undefined,
         recoveredAt,
         updatedAt: recoveredAt,
