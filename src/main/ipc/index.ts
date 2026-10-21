@@ -39,6 +39,7 @@ import * as spaceImport from '../features/space_import';
 import * as spaceFiles from '../features/project_files';
 import * as spaceLibraryIndexer from '../features/project_library_indexer';
 import * as groupChat from '../features/group_chat';
+import * as contacts from '../features/contacts/store';
 import * as confirmCards from '../features/group_chat/confirm-cards';
 import { GroupEventChatProjector } from '../features/chat_events/project-group-event';
 import {
@@ -3676,6 +3677,37 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }
     return groupChat.listMembers(ctx.userId, cid, conv.project_id ?? null);
   },
+
+  // ── A2A 通讯录（MVP）────────────────────────────────────────────
+  // 关系权威在 Hub（D-1），本机 store 只做缓存/申请/往来记录；接口形状与 Hub
+  // 一致，接 Hub 时只替换 store 内部实现（D-11 先用本地栈）。
+  'contacts.list': async (_args, ctx) => contacts.listContacts(ctx.userId),
+  'contacts.lookupByPhone': async ({ phone }, ctx) => (
+    contacts.lookupPhone(ctx.userId, String(phone || ''))
+  ),
+  'contacts.requests': async (_args, ctx) => contacts.listRequests(ctx.userId),
+  'contacts.requestAdd': async ({ phone, note }, ctx) => contacts.requestAdd(ctx.userId, {
+    phone: String(phone || ''),
+    ...(note ? { note: String(note).slice(0, 200) } : {}),
+  }),
+  'contacts.acceptRequest': async ({ id }, ctx) => (
+    contacts.acceptRequest(ctx.userId, String(id || ''))
+  ),
+  'contacts.rejectRequest': async ({ id }, ctx) => (
+    contacts.rejectRequest(ctx.userId, String(id || ''))
+  ),
+  'contacts.remove': async ({ userId }, ctx) => (
+    contacts.removeContact(ctx.userId, String(userId || ''))
+  ),
+  'contacts.setDefaultScope': async ({ userId, agentId, workspace }, ctx) => (
+    contacts.setDefaultScope(ctx.userId, String(userId || ''), {
+      ...(agentId ? { agentId: String(agentId) } : {}),
+      ...(workspace ? { workspace: String(workspace) } : {}),
+    })
+  ),
+  'contacts.history': async ({ userId }, ctx) => (
+    contacts.listHistory(ctx.userId, userId ? String(userId) : undefined)
+  ),
 
   'groupChat.runtimeStatus': async (args, ctx) => {
     const { cid } = args;
