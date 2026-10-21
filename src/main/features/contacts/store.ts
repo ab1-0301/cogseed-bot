@@ -20,6 +20,7 @@ import {
   userContactRequestsFile,
   userContactsFile,
 } from '../../paths';
+import { hubLookupPhone } from './hub-client';
 
 export interface ContactRecord {
   /** The other side's account id (`cs_...`), stable across renders and renames. */
@@ -167,6 +168,9 @@ export async function listContacts(userId: string): Promise<ContactRecord[]> {
 export async function lookupPhone(userId: string, phone: string): Promise<PhoneLookupResult> {
   const normalized = normalizePhone(phone);
   if (!normalized) return { registered: false, discoverable: false, is_contact: false };
+  // 配了 Hub 就先问服务端（权威数据）；Hub 未配置或不可用时回落到本地实现。
+  const fromHub = await hubLookupPhone(normalized);
+  if (fromHub) return fromHub;
   return phoneLookup(assertUserId(userId), normalized);
 }
 
