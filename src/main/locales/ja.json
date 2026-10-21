@@ -41,6 +41,7 @@
   "cognition.effect_result_unavailable": "成果メッセージまたは実際のファイルが欠落、変更、または読み取り不完全のため、改善は判断できません。",
   "ontology.operation.required_sections_missing": "ファイルは書き込まれていません。本文のある必須セクションが不足しています：{sections}。内容を補って再試行してください。",
   "ontology.operation.conditions_unresolved": "ファイルは書き込まれていません。この操作の必須条件または例外が未確認です。先にルールを確認し、保存済みと報告しないでください。",
+  "ontology.operation.adapter_missing": "操作はブロックされました。この要件を検査する機能がありません。適用要件を確認し、検査を回避したり成功したと報告したりしないでください。",
   "ontology.operation.preflight_unavailable": "ファイルは書き込まれていません。適用ルールを確認できませんでした。後で再試行し、検査を回避したり保存済みと報告したりしないでください。",
   "agent.cli.project_dir.label": "プロジェクトディレクトリ",
   "agent.default_name": "無題のエージェント",

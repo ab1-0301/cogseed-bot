@@ -41,6 +41,7 @@
   "cognition.effect_result_unavailable": "成果消息或实际文件缺失、发生变化或无法完整读取，暂不能判断是否有改善。",
   "ontology.operation.required_sections_missing": "本次没有写入文件：内容缺少必须包含且有正文的章节「{sections}」。请补齐内容后重试。",
   "ontology.operation.conditions_unresolved": "本次没有写入文件：适用于此操作的必要条件或例外尚未核清。请先核对规则，不能把未写入的内容称为已保存。",
+  "ontology.operation.adapter_missing": "操作被阻止：此要求缺少检查能力。请核对适用要求，不能绕过检查或声称操作成功。",
   "ontology.operation.preflight_unavailable": "本次没有写入文件：暂时无法核对适用规则。请稍后重试，不能绕过检查后声称已保存。",
   "agent.cli.project_dir.label": "项目目录",
   "agent.default_name": "未命名智能体",
