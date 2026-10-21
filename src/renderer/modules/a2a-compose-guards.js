@@ -45,6 +45,21 @@
   }
 
   /**
+   * How many of the mentioned ids belong to contacts. Mention ids are agent ids and
+   * contact account ids in one list, so the caller passes both sets and gets the
+   * intersection size — no name matching, no guessing from text.
+   */
+  function countContactMentions(mentionIds, contactIds) {
+    const mentions = Array.isArray(mentionIds) ? mentionIds : [];
+    const contacts = new Set((Array.isArray(contactIds) ? contactIds : []).map((id) => String(id)));
+    let count = 0;
+    for (const id of mentions) {
+      if (contacts.has(String(id))) count += 1;
+    }
+    return count;
+  }
+
+  /**
    * Resolve the block reason plus its localized message, so the caller does not need
    * to know the key mapping.
    */
@@ -62,7 +77,7 @@
     return { ...result, message };
   }
 
-  const api = { checkCompose, checkComposeLocalized, REASONS };
+  const api = { checkCompose, checkComposeLocalized, countContactMentions, REASONS };
   if (typeof window !== 'undefined') {
     window.a2aComposeGuards = api;
   }

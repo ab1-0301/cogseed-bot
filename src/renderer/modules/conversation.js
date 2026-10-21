@@ -16555,6 +16555,30 @@ function createChatController(config) {
       return { started: false, aborted: false, errored: false, reason: 'model_not_configured' };
 
     }
+    // A2A 守卫（FR-19/FR-20）：点名联系人时不能带附件，也不能同时点名本方 Agent。
+    // 被拦时保留草稿并提示，不进入发送流程。
+    try {
+      const guards = typeof window !== 'undefined' ? window.a2aComposeGuards : null;
+      if (guards && typeof guards.checkComposeLocalized === 'function') {
+        const contactRows = typeof window.getComposerContactCandidates === 'function'
+          ? (window.getComposerContactCandidates() || [])
+          : [];
+        const contactIds = contactRows.map((row) => row && row.user_id).filter(Boolean);
+        const mentioned = Array.isArray(extraBody && extraBody.mention_agent_ids)
+          ? extraBody.mention_agent_ids
+          : [];
+        const result = guards.checkComposeLocalized({
+          contactMentions: guards.countContactMentions(mentioned, contactIds),
+          agentMentions: mentioned.filter((id) => !contactIds.includes(id)).length,
+          attachments: Array.isArray(extraBody && extraBody.attachments) ? extraBody.attachments.length : 0,
+        }, (key) => (typeof t === 'function' ? t(key) : key));
+        if (result && result.blocked) {
+          if (typeof uiToast === 'function') uiToast(result.message, { variant: 'warning' });
+          return { started: false, aborted: false, errored: false, reason: result.reason };
+        }
+      }
+    } catch (_) { /* 守卫失败不阻断发送 */ }
+
     if (hooks.beforeSend) {
       const transformed = await hooks.beforeSend(content, id);
       if (transformed === null || transformed === undefined) {

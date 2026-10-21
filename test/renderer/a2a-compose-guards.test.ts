@@ -57,4 +57,23 @@ describe('a2a compose guards › localized message', () => {
     expect(guards.checkComposeLocalized({ contactMentions: 1, attachments: 1 }, null).message)
       .toContain('附件');
   });
+
+describe('a2a compose guards › mention ids', () => {
+  it('counts only the mentioned ids that are contacts', () => {
+    const guards = load();
+    expect(guards.countContactMentions(['cs_bob', 'cli-codex', 'cs_alice'], ['cs_bob', 'cs_alice'])).toBe(2);
+    expect(guards.countContactMentions(['cli-codex'], ['cs_bob'])).toBe(0);
+    expect(guards.countContactMentions(null, ['cs_bob'])).toBe(0);
+  });
+
+  it('derives the mixed-recipient block from those counts', () => {
+    const guards = load();
+    const mentioned = ['cs_bob', 'cli-codex'];
+    const contactIds = ['cs_bob'];
+    const contacts = guards.countContactMentions(mentioned, contactIds);
+    const agents = mentioned.filter((id) => !contactIds.includes(id)).length;
+    expect(guards.checkCompose({ contactMentions: contacts, agentMentions: agents }))
+      .toMatchObject({ blocked: true, reason: 'mixed_recipients' });
+  });
+});
 });
