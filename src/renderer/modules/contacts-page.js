@@ -40,6 +40,8 @@
   /** 搜索与在线筛选（FR-04）。 */
   let keyword = '';
   let onlineOnly = false;
+  /** 是否处于「详情独立页」（PRD 形态 B：整宽列表 → 点进入详情，可返回）。 */
+  let detailOpen = false;
 
   function contactsApi() {
     return root.contacts && typeof root.contacts.list === 'function' ? root.contacts : null;
@@ -164,13 +166,15 @@
       </div>`;
   }
 
-  function detailPaneHtml(contact) {
-    if (!contact) {
-      return `<div class="contacts-detail-pane is-empty">
-        <p class="contacts-detail-hint">${esc(tr('contacts.select_hint', '选择左侧联系人查看详情与往来记录'))}</p>
-      </div>`;
-    }
+  /** 详情独立页（形态 B）：页头带返回，正文整宽。 */
+  function detailPageHtml(contact) {
     const online = contact.online !== false;
+    const header = typeof root.uiPageHeader === 'function'
+      ? root.uiPageHeader({
+        title: String(contact.name || contact.user_id),
+        actions: [{ label: tr('contacts.back', '返回'), attrs: { 'data-contacts-back': '1' } }],
+      })
+      : `<h1 class="contacts-title">${esc(contact.name || contact.user_id)}</h1>`;
     const actions = [
       root.uiButton
         ? root.uiButton({
@@ -187,18 +191,17 @@
     const body = `<div class="contacts-detail">
         <div class="contacts-detail-head">
           <span class="contacts-row-status ${online ? 'is-online' : 'is-offline'}" aria-hidden="true"></span>
-          <span class="contacts-detail-name">${esc(contact.name || contact.user_id)}</span>
           <span class="contacts-detail-state">${esc(online ? tr('contacts.online', '在线') : tr('contacts.offline', '离线'))}</span>
+          ${contact.phone_masked ? `<span class="contacts-detail-meta">${esc(contact.phone_masked)}</span>` : ''}
         </div>
-        ${contact.phone_masked ? `<p class="contacts-detail-meta">${esc(contact.phone_masked)}</p>` : ''}
         <p class="contacts-detail-label">${esc(tr('contacts.history', '往来记录'))}</p>
         ${historyListHtml(selectedHistory)}
         <div class="contacts-detail-actions">${actions}</div>
       </div>`;
-    if (typeof root.uiCard === 'function') {
-      return root.uiCard({ bodyHtml: body, className: 'contacts-detail-card', attrs: { 'data-contact-detail': contact.user_id } });
-    }
-    return `<section class="contacts-detail" data-contact-detail="${esc(contact.user_id)}">${body}</section>`;
+    const card = typeof root.uiCard === 'function'
+      ? root.uiCard({ bodyHtml: body, className: 'contacts-detail-card', attrs: { 'data-contact-detail': contact.user_id } })
+      : `<section class="contacts-detail" data-contact-detail="${esc(contact.user_id)}">${body}</section>`;
+    return `<div class="contacts-page contacts-detail-page">${header}${card}</div>`;
   }
 
   function emptyState(titleKey, fallback, action) {
@@ -239,7 +242,7 @@
           '还没有联系人。添加同事的手机号后，就可以在任务里 @ 对方。',
           { label: tr('contacts.add', '添加联系人'), attrs: { 'data-contacts-add': '1' } },
         ));
-    return `${toolbar}${body}`;
+    return `${toolbar}<div class="contacts-list-body">${body}</div>`;
   }
 
   function renderRequestsTab(api) {
@@ -256,6 +259,16 @@
     const api = contactsApi();
     const allRequests = api && typeof api.requests === 'function' ? api.requests() : [];
     const pendingCount = allRequests.filter((row) => row.state === 'pending').length;
+    const contact = api ? api.list().find((row) => row.user_id === selectedUserId) : null;
+
+    // 形态 B：详情是独立一页，带返回；找不到联系人时退回列表。
+    if (detailOpen && contact) {
+      host.innerHTML = detailPageHtml(contact);
+      bind(host);
+      return;
+    }
+    if (detailOpen && !contact) detailOpen = false;
+
     const notice = expiredNotice(allRequests);
     const header = typeof root.uiPageHeader === 'function'
       ? root.uiPageHeader({
@@ -274,16 +287,8 @@
       })
       : '';
     const noticeHtml = notice ? `<div class="contacts-expired-notice" role="status">${esc(notice)}</div>` : '';
-    const contact = activeTab === 'contacts'
-      ? (api ? api.list().find((row) => row.user_id === selectedUserId) : null)
-      : null;
-    const panes = activeTab === 'contacts'
-      ? `<div class="contacts-layout">
-           <div class="contacts-list-pane">${renderContactsTab(api)}</div>
-           <div class="contacts-detail-pane">${detailPaneHtml(contact)}</div>
-         </div>`
-      : `<div class="contacts-requests">${renderRequestsTab(api)}</div>`;
-    host.innerHTML = `<div class="contacts-page">${header}${noticeHtml}${tabs}${panes}</div>`;
+    const body = activeTab === 'contacts' ? renderContactsTab(api) : `<div class="contacts-requests">${renderRequestsTab(api)}</div>`;
+    host.innerHTML = `<div class="contacts-page">${header}${noticeHtml}${tabs}${body}</div>`;
     bind(host);
   }
 
@@ -310,10 +315,10 @@
       search.addEventListener('input', () => {
         keyword = String(search.value || '');
         // 重渲染会丢焦点：只更新列表区域，输入框保持原样。
-        const listPane = host.querySelector('.contacts-list-pane');
+        const listPane = host.querySelector('.contacts-list-body');
         const api = contactsApi();
         if (listPane && api) listPane.innerHTML = renderContactsTab(api);
-        bind(host.querySelector('.contacts-list-pane') || host);
+        bind(host.querySelector('.contacts-list-body') || host);
       });
     }
     host.querySelectorAll('[data-contacts-add]').forEach((node) => {
@@ -329,6 +334,13 @@
       node.addEventListener('click', (event) => {
         event.preventDefault();
         void deleteContact(node.dataset.contactDelete);
+      });
+    });
+    host.querySelectorAll('[data-contacts-back]').forEach((node) => {
+      node.addEventListener('click', (event) => {
+        event.preventDefault();
+        detailOpen = false;
+        render();
       });
     });
     host.querySelectorAll('[data-contact-card]').forEach((node) => {
@@ -349,6 +361,7 @@
     if (!userId) return;
     selectedUserId = String(userId);
     selectedHistory = [];
+    detailOpen = true;
     render();
     const api = contactsApi();
     if (api && typeof api.history === 'function') {
@@ -405,6 +418,7 @@
     if (selectedUserId === userId) {
       selectedUserId = '';
       selectedHistory = [];
+      detailOpen = false;
     }
     render();
   }
@@ -420,6 +434,7 @@
   root.renderContactsPage = render;
   root.contactsPage = {
     render,
+    showList: () => { detailOpen = false; render(); },
     setTab: (tab) => { activeTab = tab; render(); },
     selectContact,
     deleteContact,

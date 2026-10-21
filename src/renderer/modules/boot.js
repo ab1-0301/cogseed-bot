@@ -550,7 +550,12 @@ function setView(view, cid, opts = {}) {
   // (window.MemoryTools), reused from the personal-ontology subpage.
   if (view === 'contacts') {
     _loadViewFeature('contacts', 'contacts', () => {
-      if (typeof renderContactsPage === 'function') renderContactsPage();
+      // 进入视图总是先回列表（详情是独立一页，形态 B）。
+      if (window.contactsPage && typeof window.contactsPage.showList === 'function') {
+        window.contactsPage.showList();
+      } else if (typeof renderContactsPage === 'function') {
+        renderContactsPage();
+      }
     });
   }
   if (view === 'run-center') {

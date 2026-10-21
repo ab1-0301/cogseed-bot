@@ -34064,7 +34064,7 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   white-space: nowrap;
 }
 
-/* A2A 通讯录页（主从两栏） */
+/* A2A 通讯录页（形态 B：整宽列表 + 独立详情页） */
 .contacts-page {
   display: flex;
   flex-direction: column;
@@ -34083,21 +34083,6 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   font-size: 12px;
 }
 
-.contacts-layout {
-  display: grid;
-  grid-template-columns: minmax(300px, 420px) minmax(320px, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.contacts-list-pane,
-.contacts-detail-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
 .contacts-toolbar {
   display: flex;
   gap: 8px;
@@ -34106,19 +34091,22 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 }
 
 .contacts-toolbar .ui-input {
-  flex: 1 1 160px;
-  min-width: 140px;
+  flex: 0 1 320px;
+  min-width: 200px;
 }
 
+.contacts-list-body,
 .contacts-rows {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-/* 紧凑行：一行放姓名/状态/操作，不做大面积留白 */
-.contacts-row-card {
-  padding: 10px 12px;
+/* 紧凑行：整宽一行放姓名/状态/操作。
+   选择器要压过 ui-components.css 的 .ui-resource-card（同权重、更晚加载）。 */
+.contacts-page .contacts-row-card {
+  padding: 10px 14px;
+  max-width: none;
 }
 
 .contacts-row-inner {
@@ -34163,49 +34151,28 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   text-overflow: ellipsis;
 }
 
-.contacts-row-actions {
-  display: flex;
-  gap: 8px;
-  flex: 0 0 auto;
-}
+.contacts-row-actions { display: flex; gap: 8px; flex: 0 0 auto; }
 
-/* 选中行：与右侧详情建立主从关系 */
-.contacts-rows [data-contact-card][data-contact-current="1"] {
-  outline: 2px solid var(--accent, #16a34a);
-  outline-offset: -1px;
-  border-radius: 8px;
-}
+/* 列表行可点：给出明确的悬停反馈（整行进入详情） */
+.contacts-page .contacts-row-card { cursor: pointer; }
+.contacts-page .contacts-row-card:hover { background: rgba(0, 0, 0, 0.02); }
 
-.contacts-detail-pane.is-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 160px;
-  border: 1px dashed rgba(0, 0, 0, 0.12);
-  border-radius: 8px;
-}
-
-.contacts-detail-hint {
-  margin: 0;
-  color: var(--text-muted, #888);
-  font-size: 13px;
-}
-
-.contacts-detail-card { padding: 14px 16px; }
+/* 详情独立页 */
+.contacts-detail-page { max-width: 880px; }
+.contacts-page .contacts-detail-card { padding: 16px 18px; max-width: none; }
 
 .contacts-detail-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
-.contacts-detail-name { font-size: 15px; font-weight: 600; }
-.contacts-detail-state { font-size: 12px; color: var(--text-muted, #888); }
+.contacts-detail-state { font-size: 13px; }
+.contacts-detail-meta { margin: 0; color: var(--text-muted, #888); font-size: 12px; }
 
-.contacts-detail-meta,
 .contacts-detail-label {
-  margin: 8px 0 6px;
+  margin: 14px 0 6px;
   color: var(--text-muted, #888);
   font-size: 12px;
 }
@@ -34229,5 +34196,5 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   display: flex;
   gap: 8px;
   justify-content: flex-end;
-  margin-top: 14px;
+  margin-top: 18px;
 }

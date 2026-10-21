@@ -10796,5 +10796,6 @@
   "contacts.filter_online": "Online",
   "contacts.no_match": "No matching contacts",
   "contacts.select_hint": "Pick a contact to see details and history",
-  "contacts.unknown_peer": "Unknown contact"
+  "contacts.unknown_peer": "Unknown contact",
+  "contacts.back": "Back"
 }

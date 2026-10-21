@@ -10796,5 +10796,6 @@
   "contacts.filter_online": "在线",
   "contacts.no_match": "没有匹配的联系人",
   "contacts.select_hint": "选择左侧联系人查看详情与往来记录",
-  "contacts.unknown_peer": "未知联系人"
+  "contacts.unknown_peer": "未知联系人",
+  "contacts.back": "返回"
 }
