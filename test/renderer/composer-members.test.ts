@@ -496,7 +496,9 @@ describe('联系人分组（A2A · FR-14/FR-15）', () => {
     const contacts = rows.filter((row: any) => row.kind === 'contact');
     expect(contacts.map((row: any) => row.key)).toEqual(['cs_alice', 'cs_bob']);
     expect(contacts[0]).toMatchObject({ group: 'contact', name: 'Alice' });
-    expect(String(contacts[0].description)).toContain('Alice');
+    // 原型口径：在线显示「向 TA 的助理提问」，离线显示「离线」。
+    expect(String(contacts[0].description)).toContain('助理');
+    expect(String(contacts[1].description)).toContain('离线');
     expect(contacts[1].unavailable).toBe(true);
     expect(contacts[0].unavailable).toBeFalsy();
   });

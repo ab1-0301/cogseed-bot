@@ -8508,7 +8508,7 @@
   "composer.members.group_external": "External agents",
   "composer.members.group_task": "Task Agents",
   "composer.members.group_contact": "Contacts",
-  "composer.members.contact_hint": "{name}'s assistant",
+  "composer.members.contact_hint": "Ask their assistant",
   "composer.members.no_match": "No matching agents",
   "composer.members.count": "Session members: {n}",
   "composer.members.mention_count": "Mentioned in this message: {n}",
@@ -10816,5 +10816,6 @@
   "settings.a2a.questions": "Accept questions from contacts",
   "a2a.visible_to_peer": "Peer can see this",
   "a2a.source_assistant": "{name}'s assistant",
-  "a2a.source_reply": "Reply to {name}"
+  "a2a.source_reply": "Reply to {name}",
+  "composer.members.contact_offline": "Offline"
 }

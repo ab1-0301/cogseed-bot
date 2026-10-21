@@ -929,7 +929,10 @@
         kind: 'contact',
         group: 'contact',
         name: contactName,
-        description: tr('composer.members.contact_hint', '{name} 的助理', { name: contactName }),
+        // 原型口径：在线＝「向 TA 的助理提问」，离线＝「离线」。
+        description: contact.online === false
+          ? tr('composer.members.contact_offline', '离线')
+          : tr('composer.members.contact_hint', '向 TA 的助理提问'),
         checked: checked.has(key),
         ...(contact.online === false ? { unavailable: true } : {}),
       });

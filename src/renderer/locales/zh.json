@@ -8440,7 +8440,7 @@
   "composer.members.group_external": "外接 Agent",
   "composer.members.group_task": "Task Agent",
   "composer.members.group_contact": "联系人",
-  "composer.members.contact_hint": "{name} 的助理",
+  "composer.members.contact_hint": "向 TA 的助理提问",
   "composer.members.no_match": "未找到匹配的智能体",
   "composer.members.count": "会话成员 {n} 个",
   "composer.members.mention_count": "本条点名 {n} 个",
@@ -10816,5 +10816,6 @@
   "settings.a2a.questions": "接收联系人向我的助理提问",
   "a2a.visible_to_peer": "对方可见",
   "a2a.source_assistant": "{name} 的助理",
-  "a2a.source_reply": "回复 {name}"
+  "a2a.source_reply": "回复 {name}",
+  "composer.members.contact_offline": "离线"
 }
