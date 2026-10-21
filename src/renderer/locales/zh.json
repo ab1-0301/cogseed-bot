@@ -10765,5 +10765,12 @@
   "a2a.consultation.decline": "不答",
   "a2a.consultation.from": "来自 {name}",
   "a2a.consultation.revise_prompt": "改成怎么回复",
-  "a2a.consultation.answer_failed": "没能记录这次决定，请重试。"
+  "a2a.consultation.answer_failed": "没能记录这次决定，请重试。",
+  "chat.a2a.badge": "A2A",
+  "chat.a2a.incoming": "A2A 来访",
+  "chat.a2a.waiting": "等待对方接受",
+  "chat.a2a.active": "已接受",
+  "chat.a2a.refused": "对方已拒绝",
+  "chat.a2a.expired": "对方未响应",
+  "chat.a2a.ended": "对话已结束"
 }

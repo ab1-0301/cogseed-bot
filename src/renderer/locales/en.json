@@ -10765,5 +10765,12 @@
   "a2a.consultation.decline": "Don't answer",
   "a2a.consultation.from": "From {name}",
   "a2a.consultation.revise_prompt": "How should it reply?",
-  "a2a.consultation.answer_failed": "Could not record that decision. Please retry."
+  "a2a.consultation.answer_failed": "Could not record that decision. Please retry.",
+  "chat.a2a.badge": "A2A",
+  "chat.a2a.incoming": "A2A visit",
+  "chat.a2a.waiting": "Waiting for them",
+  "chat.a2a.active": "Accepted",
+  "chat.a2a.refused": "Declined",
+  "chat.a2a.expired": "No response",
+  "chat.a2a.ended": "Conversation ended"
 }

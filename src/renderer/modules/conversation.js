@@ -6392,6 +6392,20 @@ function _renderConversationTimeBucketList(items, itemOpts = {}) {
   return parts.join('');
 }
 
+/** A2A 会话标识（PRD FR-18/§8）：列表里标出这是跨账号会话及其当前状态。
+ *  已结束的会话不再打标（D-19：删除联系人后才结束）。 */
+function _convA2aBadge(conversation) {
+  const marker = conversation && conversation.a2a;
+  if (!marker || !marker.state || marker.state === 'ended') return '';
+  const label = marker.role === 'receiver' ? t('chat.a2a.incoming') : t('chat.a2a.badge');
+  const stateText = t(`chat.a2a.${marker.state}`);
+  const tone = marker.state === 'waiting' ? 'warning' : (marker.state === 'active' ? 'info' : 'neutral');
+  const badge = typeof uiBadge === 'function'
+    ? uiBadge({ label, tone, className: 'conv-item-a2a-badge' })
+    : `<span class="conv-item-a2a-badge">${escapeHtml(label)}</span>`;
+  return `<span class="conv-item-a2a" title="${escapeHtml(stateText)}">${badge}<span class="conv-item-a2a-state">${escapeHtml(stateText)}</span></span>`;
+}
+
 function _renderConversationSidebarItem(c, opts = {}) {
   const cid = escapeHtml(c.conversation_id);
   const rawTitle = c.title || t('chat.new_conv_title');
@@ -6410,6 +6424,7 @@ function _renderConversationSidebarItem(c, opts = {}) {
     ? `<span class="conv-item-time" data-time-iso="${escapeHtml(_conversationActivityIso(c) || '')}" title="${escapeHtml(_conversationAbsoluteTime(c))}">${escapeHtml(timeText)}</span>`
     : '';
   const runningHtml = _convTaskStatusLine(c.conversation_id);
+  const a2aBadgeHtml = _convA2aBadge(c);
   const titleNode = editing
     ? uiInput({
         id: `conv-item-title-input-${c.conversation_id}`,
@@ -6442,6 +6457,7 @@ function _renderConversationSidebarItem(c, opts = {}) {
     <div class="${classes}" data-cid="${cid}">
       <div class="conv-item-row">
         ${selectionHtml}
+        ${a2aBadgeHtml}
         ${runningHtml}
         ${titleNode}
         ${timeHtml}

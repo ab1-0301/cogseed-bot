@@ -34048,3 +34048,18 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   font-size: var(--font-size-ui);
   line-height: var(--line-height-body);
 }
+
+/* A2A 会话标识（PRD FR-18）：列表行内的跨账号标记 + 状态文案 */
+.conv-item-a2a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  flex: 0 0 auto;
+}
+
+.conv-item-a2a-state {
+  font-size: 11px;
+  color: var(--text-muted, #888);
+  white-space: nowrap;
+}
