@@ -548,6 +548,34 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.container.innerHTML).toContain('交付负责人');
     expect(f.calls.some(call => call.channel === 'cognition.ontology.history.get')).toBe(false);
   });
+  it('搜索结果以整宽行展示类型、摘要、所属本体与动作', async () => {
+    const entity = { id: 'focus-person', kind: 'entity', moduleId: 'project-module', typeId: 'person-type', name: '示例负责人乙', description: '交付负责人', aliases: [], identityStatus: 'confirmed',
+      version: 1, status: 'active', access: 'task', source: { kind: 'user', label: '用户确认' }, createdAt: null, updatedAt: null };
+    const type = { id: 'person-type', kind: 'definition', moduleId: 'project-module', name: '人物', description: '', definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject',
+      version: 1, status: 'active', access: 'task', source: { kind: 'user', label: '用户确认' }, createdAt: null, updatedAt: null };
+    const f = pageHarness({ [entity.id]: entity, [type.id]: type });
+    await f.context.window.mountCognitionOntology(f.container);
+    input(f.container, 'search', 'CogSeed');
+    await new Promise(resolve => setTimeout(resolve, 260));
+    const html = f.container.innerHTML;
+    expect(html).toContain('ont-result-type');
+    expect(html).toContain('ont-result-title');
+    expect(html).toContain('ont-result-snippet');
+    expect(html).toContain('ont-result-source');
+    expect(html).toContain('ont-result-action');
+    expect(html).not.toContain('ont-result-meta');
+    expect(html).not.toContain('ont-result-arrow');
+    const moduleRow = html.match(/<article class="ont-search-result"[^>]*data-search-kind="module"[\s\S]*?<\/article>/)?.[0] || '';
+    const entityRow = html.match(/<article class="ont-search-result"[^>]*data-search-kind="entity"[\s\S]*?<\/article>/)?.[0] || '';
+    expect(moduleRow).toContain('打开本体');
+    expect(moduleRow).not.toContain('所属本体');
+    expect(moduleRow).not.toContain('ui-resource-card');
+    expect(entityRow).toContain('打开记录');
+    expect(entityRow).toContain('所属本体 · CogSeed项目');
+    expect(entityRow).toContain('交付负责人');
+    expect(entityRow).toContain('data-module-id="project-module"');
+    expect(entityRow).not.toContain('ui-resource-card');
+  });
   it('按日期浏览时正文只读，返回当前后恢复修改入口', async () => {
     const f = pageHarness();
     await f.context.window.mountCognitionOntology(f.container);
