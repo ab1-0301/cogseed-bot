@@ -1483,6 +1483,12 @@
     if (code === 'model_not_configured') {
       return T('cognition.candidate_error_model_required', '当前没有可用模型，自动整理步骤无法完成，本次正式保存未完成。候选修改仍保留，可调整认知名称或在应用设置中配置模型后重试。');
     }
+    if (code === 'baseline_changed') {
+      return T('cognition.ontology_baseline_changed', '本体版本发生变化，本次没有保存，原建议保留。请核对目标记录及关联内容，再点击“重新核对关联建议”。');
+    }
+    if (code === 'stock_organization_baseline_changed') {
+      return T('cognition.stock_baseline_changed', '整理依据发生变化，本次没有保存，原建议保留。请核对当前内容、在用版本、来源及关联记录后更新建议。');
+    }
     if (code === 'ontology_meaning_unresolved') {
       return T('cognition.ontology_meaning_unresolved', '本体建议仍有未明确的含义，本次没有保存。请核对“价值与不确定性”，明确说明后保存修改并重新核对建议。');
     }
@@ -1768,8 +1774,23 @@
         // 版本冲突：这条资产在确认前被改过——**这次没有
         // 生效**（不是部分生效、更不是静默覆盖）。把结构化冲突摆到页面上，按
         // 当前在用版重新展示差异并等用户显式重新确认；不自动重试。
-        if (error?.code === 'stock_organization_baseline_changed') {
-          await alertUser(T('cognition.stock_baseline_changed', '内容、在用版本、来源或关联本体发生变化。本次没有保存，请重新扫描生成建议。'));
+        if (['baseline_changed', 'stock_organization_baseline_changed'].includes(error?.code)) {
+          const message = NS.recallErrorText(error);
+          const states = store.formationRechecks || (store.formationRechecks = {});
+          if (candidate.ontologyFormation) states[candidateId] = { running: false, error: message, completed: false };
+          try {
+            const read = await api.call('recall.candidates.read', { candidateId });
+            if (read?.candidate?.id !== candidateId) throw new Error('candidate refresh unavailable');
+            const index = store.candidates.findIndex(item => item.id === candidateId);
+            if (index >= 0) store.candidates[index] = read.candidate;
+          } catch (_) {
+            if (candidate.ontologyFormation) states[candidateId].error += ' ' + T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。');
+          }
+          // Refresh source warnings without clearing the detail controller's drafts.
+          await NS.loadReviewEvidence('candidate', candidateId, true);
+          NS.notify();
+          await alertUser(message);
+          if (activityRoute) NS.activityController?.focusFormationRecovery(candidateId, activityOperation);
           return;
         }
         if (error && error.versionConflict) {
