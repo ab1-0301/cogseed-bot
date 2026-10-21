@@ -562,6 +562,8 @@ function setView(view, cid, opts = {}) {
     currentCid = cid;
     lastConversationCid = cid;
     if (typeof onEnterConversationView === 'function') onEnterConversationView();
+    // A2A 请示条：进入会话时按 cid 拉一次（D-7）。
+    try { window.consultationStrip?.setConversation(cid); } catch { /* 模块未加载 */ }
     if (opts.openRunContext && window.ConversationInfo?.openAndSetTab) {
       window.ConversationInfo.openAndSetTab(opts.openRunContext);
     }

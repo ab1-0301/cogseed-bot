@@ -10756,5 +10756,14 @@
   "cognition.activity_keep_edits": "Keep edits",
   "cognition.activity_edit_content": "Edit content",
   "cognition.activity_edit_plan": "Edit plan",
-  "cognition.activity_archived_version": "Archived v{n}"
+  "cognition.activity_archived_version": "Archived v{n}",
+  "a2a.consultation.title": "Your assistant needs your call",
+  "a2a.consultation.question": "What they asked",
+  "a2a.consultation.proposed": "Prepared reply",
+  "a2a.consultation.approve": "Send it",
+  "a2a.consultation.revise": "Change wording",
+  "a2a.consultation.decline": "Don't answer",
+  "a2a.consultation.from": "From {name}",
+  "a2a.consultation.revise_prompt": "How should it reply?",
+  "a2a.consultation.answer_failed": "Could not record that decision. Please retry."
 }

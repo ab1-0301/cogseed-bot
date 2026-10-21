@@ -272,6 +272,7 @@
             <div id="chat-history" class="chat-history">
               <div class="empty" data-i18n="chat.empty">No messages yet...</div>
             </div>
+              <div id="a2a-consultation-strip" hidden></div>
             <div class="chat-input-wrapper">
               <div class="chat-queue" id="chat-queue" style="display:none">
                 <div class="chat-queue-header">
@@ -1892,6 +1893,7 @@
   <!-- 多 Agent 选择：会话成员 / 正文点名标记 / 按来源模型配置。加载在
        conversation.js 与 agents.js 之前——两者在初始化时直接读 window.composerMembers。 -->
   <script src="./modules/contacts.js"></script>
+  <script src="./modules/consultation-card.js"></script>
   <script src="./modules/composer-members.js"></script>
   <script src="./modules/member-work-state.js"></script>
   <!-- 资产审批卡片：conversation.js 的两个挂载点按名字调用

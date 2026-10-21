@@ -10756,5 +10756,14 @@
   "cognition.activity_keep_edits": "保留修改",
   "cognition.activity_edit_content": "修改内容",
   "cognition.activity_edit_plan": "修改方案",
-  "cognition.activity_archived_version": "归档 v{n}"
+  "cognition.activity_archived_version": "归档 v{n}",
+  "a2a.consultation.title": "助理在等你决定",
+  "a2a.consultation.question": "对方的问题",
+  "a2a.consultation.proposed": "准备这样回复",
+  "a2a.consultation.approve": "同意",
+  "a2a.consultation.revise": "改口径",
+  "a2a.consultation.decline": "不答",
+  "a2a.consultation.from": "来自 {name}",
+  "a2a.consultation.revise_prompt": "改成怎么回复",
+  "a2a.consultation.answer_failed": "没能记录这次决定，请重试。"
 }
