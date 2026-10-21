@@ -3681,36 +3681,47 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // ── A2A 通讯录（MVP）────────────────────────────────────────────
   // 关系权威在 Hub（D-1），本机 store 只做缓存/申请/往来记录；接口形状与 Hub
   // 一致，接 Hub 时只替换 store 内部实现（D-11 先用本地栈）。
-  'contacts.list': async (_args, ctx) => contacts.listContacts(ctx.userId),
-  'contacts.lookupByPhone': async ({ phone }, ctx) => (
-    contacts.lookupPhone(ctx.userId, String(phone || ''))
+  // 注意：IPC 结果按 preload 约定加 `ok`，数组必须包在字段里返回，否则会被展开。
+  'contacts.list': async (_args, ctx) => (
+    { contacts: await contacts.listContacts(ctx.userId) }
   ),
-  'contacts.requests': async (_args, ctx) => contacts.listRequests(ctx.userId),
-  'contacts.requestAdd': async ({ phone, note, peerUserId, peerName }, ctx) => contacts.requestAdd(ctx.userId, {
-    phone: String(phone || ''),
-    ...(note ? { note: String(note).slice(0, 200) } : {}),
-    // 本地栈阶段（D-11）没有 Hub 目录可用，允许直接指定对方账号，便于同机双实例
-    // 演示；接入 Hub 后由手机号查找解析，这两个入参会被忽略。
-    ...(peerUserId ? { peerUserId: String(peerUserId) } : {}),
-    ...(peerName ? { peerName: String(peerName) } : {}),
-  }),
+  'contacts.lookupByPhone': async ({ phone }, ctx) => (
+    { lookup: await contacts.lookupPhone(ctx.userId, String(phone || '')) }
+  ),
+  'contacts.requests': async (_args, ctx) => (
+    { requests: await contacts.listRequests(ctx.userId) }
+  ),
+  'contacts.requestAdd': async ({ phone, note, peerUserId, peerName }, ctx) => (
+    {
+      request: await contacts.requestAdd(ctx.userId, {
+        phone: String(phone || ''),
+        ...(note ? { note: String(note).slice(0, 200) } : {}),
+        // 本地栈阶段（D-11）没有 Hub 目录可用，允许直接指定对方账号，便于同机双实例
+        // 演示；接入 Hub 后由手机号查找解析，这两个入参会被忽略。
+        ...(peerUserId ? { peerUserId: String(peerUserId) } : {}),
+        ...(peerName ? { peerName: String(peerName) } : {}),
+      }),
+    }
+  ),
   'contacts.acceptRequest': async ({ id }, ctx) => (
-    contacts.acceptRequest(ctx.userId, String(id || ''))
+    { request: await contacts.acceptRequest(ctx.userId, String(id || '')) }
   ),
   'contacts.rejectRequest': async ({ id }, ctx) => (
-    contacts.rejectRequest(ctx.userId, String(id || ''))
+    { request: await contacts.rejectRequest(ctx.userId, String(id || '')) }
   ),
   'contacts.remove': async ({ userId }, ctx) => (
-    contacts.removeContact(ctx.userId, String(userId || ''))
+    { removed: await contacts.removeContact(ctx.userId, String(userId || '')) }
   ),
   'contacts.setDefaultScope': async ({ userId, agentId, workspace }, ctx) => (
-    contacts.setDefaultScope(ctx.userId, String(userId || ''), {
-      ...(agentId ? { agentId: String(agentId) } : {}),
-      ...(workspace ? { workspace: String(workspace) } : {}),
-    })
+    {
+      contact: await contacts.setDefaultScope(ctx.userId, String(userId || ''), {
+        ...(agentId ? { agentId: String(agentId) } : {}),
+        ...(workspace ? { workspace: String(workspace) } : {}),
+      }),
+    }
   ),
   'contacts.history': async ({ userId }, ctx) => (
-    contacts.listHistory(ctx.userId, userId ? String(userId) : undefined)
+    { history: await contacts.listHistory(ctx.userId, userId ? String(userId) : undefined) }
   ),
 
   'groupChat.runtimeStatus': async (args, ctx) => {

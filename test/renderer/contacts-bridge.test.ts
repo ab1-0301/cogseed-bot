@@ -24,8 +24,8 @@ function createHarness(responses: Record<string, unknown> = {}): Harness {
   const invoke = vi.fn(async (channel: string, payload: unknown) => {
     calls.push({ channel, payload });
     if (channel in responses) return responses[channel];
-    if (channel === 'contacts.requests') return [];
-    return [];
+    if (channel === 'contacts.requests') return { ok: true, requests: [] };
+    return { ok: true };
   });
   const sandbox: Record<string, any> = {
     console: { warn: () => {} },
@@ -54,10 +54,10 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe('contacts bridge › composer seam', () => {
   it('publishes only the fields the picker needs, keeping offline contacts unselectable', async () => {
     const h = createHarness({
-      'contacts.list': [
+      'contacts.list': { ok: true, contacts: [
         { userId: 'cs_alice', name: 'Alice', online: true, assistantName: 'Alice 的助理' },
         { userId: 'cs_bob', name: 'Bob', online: false },
-      ],
+      ] },
     });
     await flush();
     const rows = h.candidates();
@@ -68,7 +68,7 @@ describe('contacts bridge › composer seam', () => {
   });
 
   it('stays empty when no contacts exist (pre-A2A picker behaviour)', async () => {
-    const h = createHarness({ 'contacts.list': [] });
+    const h = createHarness({ 'contacts.list': { ok: true, contacts: [] } });
     await flush();
     expect(h.candidates()).toEqual([]);
   });
@@ -76,7 +76,7 @@ describe('contacts bridge › composer seam', () => {
 
 describe('contacts bridge › mutations refresh the cache', () => {
   it('re-reads the list after a request is accepted', async () => {
-    const h = createHarness({ 'contacts.list': [{ userId: 'cs_carol', name: 'Carol' }] });
+    const h = createHarness({ 'contacts.list': { ok: true, contacts: [{ userId: 'cs_carol', name: 'Carol' }] } });
     await flush();
     const before = h.invoke.mock.calls.length;
     await h.api.acceptRequest('creq-1');
@@ -86,7 +86,7 @@ describe('contacts bridge › mutations refresh the cache', () => {
   });
 
   it('coalesces concurrent refreshes into one round trip', async () => {
-    const h = createHarness({ 'contacts.requestAdd': { id: 'creq-2' }, 'contacts.list': [] });
+    const h = createHarness({ 'contacts.requestAdd': { ok: true, request: { id: 'creq-2' } }, 'contacts.list': { ok: true, contacts: [] } });
     await flush();
     const before = h.invoke.mock.calls.length;
     await h.api.requestAdd('13800001234', 'hi');
@@ -96,7 +96,7 @@ describe('contacts bridge › mutations refresh the cache', () => {
 
   it('returns three booleans from the phone probe', async () => {
     const h = createHarness({
-      'contacts.lookupByPhone': { registered: true, discoverable: true, is_contact: false, nickname: 'leak' },
+      'contacts.lookupByPhone': { ok: true, lookup: { registered: true, discoverable: true, is_contact: false, nickname: 'leak' } },
     });
     await flush();
     const result = await h.api.lookupByPhone('13800001234');

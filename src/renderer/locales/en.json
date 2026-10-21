@@ -8507,6 +8507,8 @@
   "composer.members.group_cogseed": "CogSeed",
   "composer.members.group_external": "External agents",
   "composer.members.group_task": "Task Agents",
+  "composer.members.group_contact": "Contacts",
+  "composer.members.contact_hint": "{name}'s assistant",
   "composer.members.no_match": "No matching agents",
   "composer.members.count": "Session members: {n}",
   "composer.members.mention_count": "Mentioned in this message: {n}",

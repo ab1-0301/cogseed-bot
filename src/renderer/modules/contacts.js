@@ -60,12 +60,21 @@
       }));
   }
 
+  /** IPC 结果按 preload 约定是 `{ ok, ...fields }`，数组都放在字段里。 */
+  function field(result, name) {
+    if (!result || typeof result !== 'object') return null;
+    const value = result[name];
+    return value === undefined ? null : value;
+  }
+
   async function load() {
-    const [list, pending] = await Promise.all([
+    const [listResult, requestsResult] = await Promise.all([
       invoke('contacts.list'),
-      invoke('contacts.requests').catch(() => []),
+      invoke('contacts.requests').catch(() => null),
     ]);
+    const list = field(listResult, 'contacts');
     contacts = (Array.isArray(list) ? list : []).map(normalizeContact).filter(Boolean);
+    const pending = field(requestsResult, 'requests');
     requests = Array.isArray(pending) ? pending : [];
     notifyChanged();
     return contacts;
@@ -96,7 +105,7 @@
   }
 
   async function lookupByPhone(phone) {
-    const result = await invoke('contacts.lookupByPhone', { phone: String(phone || '') });
+    const result = field(await invoke('contacts.lookupByPhone', { phone: String(phone || '') }), 'lookup');
     return result && typeof result === 'object'
       ? {
         registered: !!result.registered,
@@ -107,44 +116,44 @@
   }
 
   async function requestAdd(phone, note) {
-    const created = await invoke('contacts.requestAdd', {
+    const created = field(await invoke('contacts.requestAdd', {
       phone: String(phone || ''),
       ...(note ? { note: String(note) } : {}),
-    });
+    }), 'request');
     await refresh();
     return created;
   }
 
   async function acceptRequest(id) {
-    const result = await invoke('contacts.acceptRequest', { id: String(id || '') });
+    const result = field(await invoke('contacts.acceptRequest', { id: String(id || '') }), 'request');
     await refresh();
     return result;
   }
 
   async function rejectRequest(id) {
-    const result = await invoke('contacts.rejectRequest', { id: String(id || '') });
+    const result = field(await invoke('contacts.rejectRequest', { id: String(id || '') }), 'request');
     await refresh();
     return result;
   }
 
   async function remove(userId) {
-    const removed = await invoke('contacts.remove', { userId: String(userId || '') });
+    const removed = field(await invoke('contacts.remove', { userId: String(userId || '') }), 'removed');
     await refresh();
     return removed;
   }
 
   async function setDefaultScope(userId, scope) {
-    const updated = await invoke('contacts.setDefaultScope', {
+    const updated = field(await invoke('contacts.setDefaultScope', {
       userId: String(userId || ''),
       ...(scope && scope.agentId ? { agentId: String(scope.agentId) } : {}),
       ...(scope && scope.workspace ? { workspace: String(scope.workspace) } : {}),
-    });
+    }), 'contact');
     await refresh();
     return updated;
   }
 
   async function history(userId) {
-    const rows = await invoke('contacts.history', userId ? { userId: String(userId) } : {});
+    const rows = field(await invoke('contacts.history', userId ? { userId: String(userId) } : {}), 'history');
     return Array.isArray(rows) ? rows : [];
   }
 

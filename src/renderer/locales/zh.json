@@ -8439,6 +8439,8 @@
   "composer.members.group_cogseed": "CogSeed",
   "composer.members.group_external": "外接 Agent",
   "composer.members.group_task": "Task Agent",
+  "composer.members.group_contact": "联系人",
+  "composer.members.contact_hint": "{name} 的助理",
   "composer.members.no_match": "未找到匹配的智能体",
   "composer.members.count": "会话成员 {n} 个",
   "composer.members.mention_count": "本条点名 {n} 个",

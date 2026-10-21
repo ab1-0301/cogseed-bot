@@ -60,7 +60,8 @@
     if (typeof root.uiResourceCard === 'function') {
       return root.uiResourceCard({
         title: String(contact.name || contact.user_id),
-        description: `${onlineDot(online)}${esc(meta)}`,
+        // uiResourceCard 会 escape description，所以这里只能是文本，不能是图标 HTML。
+      description: meta,
         actions: [{
           label: tr('contacts.start_chat', '发起对话'),
           attrs: { 'data-contact-start': contact.user_id },
