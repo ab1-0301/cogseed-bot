@@ -68,6 +68,10 @@ describe('底部按钮（FR-007）', () => {
   it('随包内容被 Hub 停用：不给「启用」（用户的启用改不动 Hub 的停用）', () => {
     expect(actions('platform', { bundled: true, enabled: false, hubDisabled: true })).toEqual({ primary: 'use', secondary: [] });
   });
+  it('平台内容被 Hub 停用：不放开关、也不给更新（与智能体行菜单同一口径）', () => {
+    expect(actions('platform', { enabled: false, hubDisabled: true })).toEqual({ primary: 'use', secondary: [] });
+    expect(actions('platform', { enabled: false, hubDisabled: true, updateAvailable: true })).toEqual({ primary: 'use', secondary: [] });
+  });
 });
 
 describe('示例（FR-026）', () => {

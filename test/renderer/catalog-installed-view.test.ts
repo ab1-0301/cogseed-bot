@@ -18,7 +18,7 @@ function load(invoke: (channel: string, payload?: any) => Promise<any> = async (
     t: (key: string, vars?: Record<string, unknown>) => (vars ? `${key}:${JSON.stringify(vars)}` : key),
     escapeHtml: (v: string) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'),
     uiButton: (o: any) => `<button ${Object.entries(o.attrs || {}).map(([k, v]) => `${k}="${v}"`).join(' ')}>${o.label}</button>`,
-    uiSwitch: (o: any) => `<button role="switch" aria-checked="${o.checked}" ${Object.entries(o.attrs || {}).map(([k, v]) => `${k}="${v}"`).join(' ')}></button>`,
+    uiSwitch: (o: any) => `<button role="switch" aria-checked="${o.checked}"${o.disabled ? ' disabled' : ''} ${Object.entries(o.attrs || {}).map(([k, v]) => `${k}="${v}"`).join(' ')}></button>`,
     uiStatusPill: (o: any) => `<span class="pill">${o.label}</span>`,
   };
   context.uiModal = async (opts: any) => { modals.push(opts); return { value: context.modalValue }; };
@@ -65,6 +65,18 @@ describe('已安装页（2026-10-20 改版：一行头部、状态筛选、一�
     expect(html).toContain('catalog-installed-card is-off');
     expect(html).toMatch(/报销助手[\s\S]*有更新/);
     expect(html).toContain('catalog.no_desc'); // 没有说明时有占位
+  });
+
+  it('被 Hub 停用的行：开关置灰不可拨，显示为关', () => {
+    const ctx = load();
+    ctx.uiIconButton = () => '';
+    const html = ctx.catalogInstalledGridHtml([
+      { id: 'h', name: 'HubOff', enabled: false, hubDisabled: true },
+      { id: 'u', name: 'UserOff', enabled: false },
+    ], 'skill') as string;
+    const card = (id: string) => html.slice(html.indexOf(`data-catalog-row="${id}"`), html.indexOf('</div>', html.indexOf(`data-catalog-row="${id}"`)) + 200);
+    expect(card('h')).toMatch(/role="switch" aria-checked="false" disabled/);
+    expect(card('u')).not.toMatch(/role="switch" aria-checked="false" disabled/);
   });
 
   it('名字里的 HTML 被转义', () => {

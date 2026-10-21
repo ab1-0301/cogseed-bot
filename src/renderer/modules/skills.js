@@ -640,8 +640,10 @@ function _skillInstalledRow(sk, lang) {
     id: sk.id,
     name,
     desc: String(pickDesc(sk, lang) || '').trim(),
-    enabled: sk.enabled !== false,
+    // 与智能体一致：被 Hub 停用就算「已停用」（开关显示为关、计入「已停用」筛选）。
+    enabled: sk.enabled !== false && !hubDisabled,
     updateVersion: updateRow ? String(updateRow.version || '') || '?' : '',
+    hubDisabled: !!hubDisabled,
     blocked: hubDisabled || withheld,
     pills,
     avatarHtml: `<span class="skill-card-avatar" aria-hidden="true">${escapeHtml(Array.from(name.trim())[0] || '?')}</span>`,
@@ -697,6 +699,7 @@ function _renderSkillsInstalledView(list, { gridEl, emptyEl, chipsHost }) {
       const action = actionEl && actionEl.dataset.catalogRowAction;
       if (action === 'toggle') {
         e.stopPropagation();
+        if (row && row.hubDisabled) return;
         void _flipSkillEnabled(id, !(row && row.enabled));
         return;
       }
@@ -907,7 +910,7 @@ function _openSkillCatalogPopup(id, source, catalogRow) {
     does: Array.isArray(src.does) ? src.does : [],
     iconHtml: `<span class="skill-card-avatar" aria-hidden="true">${escapeHtml(Array.from(name.trim())[0] || '?')}</span>`,
     installed,
-    enabled: skill ? skill.enabled !== false : true,
+    enabled: skill ? skill.enabled !== false && !hubDisabled : true,
     contributable: canContribute,
     bundled,
     hubDisabled: !!hubDisabled,

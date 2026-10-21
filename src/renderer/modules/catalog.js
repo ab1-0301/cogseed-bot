@@ -76,6 +76,8 @@ function catalogPopupActions(origin, state) {
     // 用户的启用改不动 Hub 的停用（与智能体行菜单同一口径）。
     default:
       if (s.bundled) return { primary: 'use', secondary: s.enabled === false && !s.hubDisabled ? ['enable'] : [] };
+      // 被 Hub 停用：用户的启停改不动它，Hub 也不再给装新版本，弹窗不放开关和更新。
+      if (s.hubDisabled) return { primary: 'use', secondary: [] };
       return { primary: 'use', secondary: s.updateAvailable ? ['update', toggle] : [toggle] };
   }
 }
@@ -393,9 +395,11 @@ function catalogInstalledGridHtml(rows, kind) {
     const on = r.enabled !== false;
     const name = String(r.name || r.id);
     const pills = (Array.isArray(r.pills) ? r.pills : []).filter((p) => p && p.label).map(pill).join('');
+    // 被 Hub 停用的行开关置灰：用户的启停改不动 Hub 的停用（与智能体行菜单同一口径）。
     const toggle = typeof uiSwitch === 'function' ? uiSwitch({
       label: `${t(on ? 'catalog.disable' : 'catalog.enable')} ${name}`,
       checked: on,
+      disabled: !!r.hubDisabled,
       attrs: { 'data-catalog-row-action': 'toggle' },
     }) : '';
     const more = typeof uiIconButton === 'function' ? uiIconButton({

@@ -849,6 +849,7 @@ function _agentInstalledRow(a, lang) {
     desc: _agentSummary(a, lang),
     enabled: a.enabled !== false,
     updateVersion: updateRow ? String(updateRow.version || '') || '?' : '',
+    hubDisabled: !!a.hub_disabled,
     blocked: !!a.hub_disabled || depsBlocked,
     pills,
     avatarHtml: renderAvatarHtml(a.icon, a.color, { size: 32, seed: a.agent_id, extraClass: 'agent-card-avatar' }),
@@ -899,6 +900,7 @@ function _renderAgentsInstalledView(list, { gridEl, emptyEl, chipsHost }) {
       const action = actionEl && actionEl.dataset.catalogRowAction;
       if (action === 'toggle') {
         e.stopPropagation();
+        if (row && row.hubDisabled) return;
         void _flipAgentEnabled(id, !(row && row.enabled));
         return;
       }
@@ -1037,7 +1039,7 @@ async function _installCatalogAgent(row, opts = {}) {
 }
 
 /** 统一详情弹窗（spec FR-006/007）：installed agent 传 agentId；目录里还没装的传 catalogRow。 */
-function _openAgentCatalogPopup(agentId, catalogRow) {
+async function _openAgentCatalogPopup(agentId, catalogRow) {
   const a = agentId
     ? ((_agentsCache || []).find((x) => x && x.agent_id === agentId) || (_isCommanderAgent(agentId) ? _buildCommanderAgent() : null))
     : null;
@@ -1085,6 +1087,10 @@ function _openAgentCatalogPopup(agentId, catalogRow) {
     : (catalogSkillIds.length
       ? catalogSkillIds
       : (Array.isArray(src.skill_list) ? src.skill_list.map(normalizeDisplayText).filter(Boolean) : []));
+  // 技能名字来自技能列表；没进过技能页时列表还没加载，「会用到的技能」会显示成 ID。先补一次。
+  if (skillIds.some((sid) => _agentSkillNameForId(sid) === sid)) {
+    await _maybeLoadAgentSkillNames(skillIds, id, { refresh: false });
+  }
   const depState = a && a.dependency_state && typeof a.dependency_state === 'object' ? a.dependency_state : null;
   const reasons = depState && depState.reasons && typeof depState.reasons === 'object' ? depState.reasons : {};
   const userOffIds = Object.keys(reasons).filter((sid) => reasons[sid] === 'user_disabled');
