@@ -10787,5 +10787,6 @@
   "contacts.close_detail": "Close",
   "contacts.delete": "Delete contact",
   "contacts.delete_title": "Delete contact",
-  "contacts.delete_message": "Neither side can start again after deleting; local history is kept."
+  "contacts.delete_message": "Neither side can start again after deleting; local history is kept.",
+  "contacts.new_request": "New contact request"
 }

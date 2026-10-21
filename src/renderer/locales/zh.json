@@ -10787,5 +10787,6 @@
   "contacts.close_detail": "收起",
   "contacts.delete": "删除联系人",
   "contacts.delete_title": "删除联系人",
-  "contacts.delete_message": "删除后双方都不能再向对方发起；本机往来记录会保留。"
+  "contacts.delete_message": "删除后双方都不能再向对方发起；本机往来记录会保留。",
+  "contacts.new_request": "收到新的联系人申请"
 }

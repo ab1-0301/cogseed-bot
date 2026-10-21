@@ -34091,3 +34091,10 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 .contacts-history-dir { flex: 0 0 auto; }
 .contacts-history-summary { flex: 1 1 auto; }
 .contacts-history-empty { color: var(--text-muted, #888); font-size: 12px; }
+
+/* 通讯录侧栏角标（AC-01）：未处理的联系人申请数量 */
+.sidebar-btn-badge {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+}

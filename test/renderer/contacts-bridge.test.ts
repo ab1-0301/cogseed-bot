@@ -16,9 +16,20 @@ interface Harness {
   invoke: ReturnType<typeof vi.fn>;
   candidates: () => any[];
   events: any[];
+  badge: () => number;
+  toasts: any[];
 }
 
-function createHarness(responses: Record<string, unknown> = {}): Harness {
+interface BadgeHost {
+  children: any[];
+  appendChild: (node: any) => void;
+  querySelector: (sel: string) => any | null;
+}
+
+function createHarness(
+  responses: Record<string, unknown> = {},
+  options: { badgeHost?: boolean } = {},
+): Harness {
   const calls: Array<{ channel: string; payload: unknown }> = [];
   const events: any[] = [];
   const invoke = vi.fn(async (channel: string, payload: unknown) => {
@@ -38,10 +49,39 @@ function createHarness(responses: Record<string, unknown> = {}): Harness {
     dispatchEvent: (event: any) => { events.push(event); return true; },
     cogseed: { invoke },
   };
+  const toasts: any[] = [];
+  let badgeNode: any = null;
+  const badgeHost: BadgeHost = {
+    children: [],
+    appendChild(node: any) { badgeNode = node; this.children.push(node); },
+    querySelector: () => badgeNode,
+  };
+  const doc: Record<string, any> = {
+    getElementById: (id: string) => (options.badgeHost && id === 'contacts-btn' ? badgeHost : null),
+    createElement: () => {
+      const node: any = {
+        className: '',
+        innerHTML: '',
+        attrs: {} as Record<string, string>,
+        setAttribute(k: string, v: string) { this.attrs[k] = v; },
+        remove() { badgeNode = null; },
+      };
+      return node;
+    },
+  };
+  sandbox.document = doc;
+  sandbox.uiToast = (message: string, opts?: unknown) => { toasts.push({ message, opts }); };
+  sandbox.uiBadge = (o: any) => `<badge>${o.label}</badge>`;
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: 'contacts.js' });
   return {
+    badge: () => {
+      if (!badgeNode) return 0;
+      const match = String(badgeNode.innerHTML || '').match(/>(\d+)</);
+      return match ? Number(match[1]) : 0;
+    },
+    toasts,
     api: sandbox.window.contacts,
     invoke,
     candidates: () => sandbox.window.getComposerContactCandidates(),
@@ -102,4 +142,26 @@ describe('contacts bridge › mutations refresh the cache', () => {
     const result = await h.api.lookupByPhone('13800001234');
     expect(result).toEqual({ registered: true, discoverable: true, is_contact: false });
   });
+
+describe('contacts bridge › sidebar badge (AC-01)', () => {
+  it('adds a count badge when a request is pending and clears it when not', () => {
+    const h = createHarness({ 'contacts.requests': { ok: true, requests: [{ id: 'r1', state: 'pending' }] } }, {
+      badgeHost: true,
+    });
+    h.api.updateNavBadge(2);
+    expect(h.badge()).toBe(2);
+    h.api.updateNavBadge(0);
+    expect(h.badge()).toBe(0);
+  });
+
+  it('toasts only when the pending count grows', () => {
+    const h = createHarness({}, { badgeHost: true });
+    h.api.updateNavBadge(1);
+    expect(h.toasts.length).toBe(1);
+    h.api.updateNavBadge(1);
+    expect(h.toasts.length).toBe(1);
+    h.api.updateNavBadge(3);
+    expect(h.toasts.length).toBe(2);
+  });
+});
 });

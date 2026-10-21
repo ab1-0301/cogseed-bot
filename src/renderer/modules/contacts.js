@@ -23,6 +23,8 @@
   /** Pending requests (incoming), for the "新的联系人" badge. */
   let requests = [];
   let loadingPromise = null;
+  /** 上一次看到的待处理数量：变大时才提示（AC-01）。 */
+  let lastPendingCount = 0;
 
   function invoke(channel, payload) {
     const bridge = typeof window !== 'undefined' ? window.cogseed : null;
@@ -76,6 +78,7 @@
     contacts = (Array.isArray(list) ? list : []).map(normalizeContact).filter(Boolean);
     const pending = field(requestsResult, 'requests');
     requests = Array.isArray(pending) ? pending : [];
+    updateNavBadge(pendingRequests().length);
     notifyChanged();
     return contacts;
   }
@@ -86,6 +89,40 @@
       loadingPromise = load().finally(() => { loadingPromise = null; });
     }
     return loadingPromise;
+  }
+
+  /** 侧栏「通讯录」角标：有未处理申请时显示数量（AC-01 / FR-01）。 */
+  function updateNavBadge(count) {
+    const badgeHost = typeof document !== 'undefined' ? document.getElementById('contacts-btn') : null;
+    if (badgeHost) {
+      const existing = badgeHost.querySelector('[data-contacts-badge]');
+      if (!count) {
+        if (existing) existing.remove();
+      } else {
+        const html = typeof window.uiBadge === 'function'
+          ? window.uiBadge({ label: String(count), tone: 'info' })
+          : `<span>${count}</span>`;
+        if (existing) existing.innerHTML = html;
+        else {
+          const holder = document.createElement('span');
+          holder.className = 'sidebar-btn-badge';
+          holder.setAttribute('data-contacts-badge', '1');
+          holder.innerHTML = html;
+          badgeHost.appendChild(holder);
+        }
+      }
+    }
+    if (count > lastPendingCount) {
+      try {
+        if (typeof window.uiToast === 'function') {
+          window.uiToast(
+            (typeof window.t === 'function' && window.t('contacts.new_request')) || '收到新的联系人申请',
+            { variant: 'info' },
+          );
+        }
+      } catch (_) { /* 提示失败不影响数据 */ }
+    }
+    lastPendingCount = count;
   }
 
   function notifyChanged() {
@@ -168,6 +205,7 @@
     remove,
     setDefaultScope,
     history,
+    updateNavBadge,
   };
 
   window.contacts = api;
