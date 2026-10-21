@@ -37,6 +37,7 @@ import {
   readJson, writeJson, invalidateLineCount, readJsonl, readJsonlPage, readJsonlWindow, appendJsonlAtomic,
 } from '../storage';
 import { createLogger } from '../logger';
+import { parseA2AConversationMarker, type A2AConversationMarker } from './a2a/conversation-marker';
 import { t } from '../i18n';
 import {
   ZH_FILLER_RE, EN_FILLER_RE, TITLE_MAX, findTitleClauseBoundary,
@@ -113,6 +114,8 @@ export interface Conversation {
    *  default sidebar group). The project itself is just metadata —
    *  `<cid>.jsonl`, `groupChatDir`, `chat_attachments`, and `session_id`
    *  paths stay verbatim, so cid uniqueness + §5 isolation are unaffected. */
+  /** A2A 会话标识（MVP）：本方角色、对方、接待范围与状态；关系权威仍在 Hub。 */
+  a2a?: A2AConversationMarker;
   project_id?: string;
   /** 空间化重构（删项目层）：会话直接挂空间。缺失/空 = orphan 会话，不算任何
    *  空间（任务/产物列表不纳入）。阶段 0 与 project_id 双字段兼容并存。 */
@@ -313,6 +316,10 @@ function _normaliseConversation(raw: any, fallbackCid = ''): Conversation | null
     out.permission_mode = raw.permission_mode as Conversation['permission_mode'];
   }
   if (typeof raw.project_id === 'string' && raw.project_id) out.project_id = raw.project_id;
+  {
+    const marker = parseA2AConversationMarker(raw.a2a);
+    if (marker) out.a2a = marker;
+  }
   if (typeof raw.space_id === 'string' && raw.space_id) out.space_id = raw.space_id;
   if (typeof raw.origin_auto_task_id === 'string' && raw.origin_auto_task_id) out.origin_auto_task_id = raw.origin_auto_task_id;
   if (typeof raw.channel_platform === 'string' && raw.channel_platform) out.channel_platform = raw.channel_platform;

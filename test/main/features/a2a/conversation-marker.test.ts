@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import {
+  a2aConversationLabelKey,
+  canTransitionA2AState,
+  isA2AConversation,
+  parseA2AConversationMarker,
+  transitionA2AConversation,
+  type A2AConversationMarker,
+} from '../../../../src/main/features/a2a/conversation-marker';
+
+/**
+ * The marker decides whether a conversation is labelled A2A and what it may do
+ * next. Two invariants matter: a corrupt field must not make an ordinary
+ * conversation look like A2A, and「进行中」has no exit while the relationship holds
+ * (D-19) — only removing the contact ends it.
+ */
+const base: A2AConversationMarker = {
+  role: 'initiator',
+  peer_user_id: 'cs_bob',
+  peer_name: 'Bob',
+  state: 'waiting',
+};
+
+describe('a2a marker › parsing', () => {
+  it('keeps a well-formed marker', () => {
+    expect(parseA2AConversationMarker(base)).toMatchObject({ role: 'initiator', peer_user_id: 'cs_bob', state: 'waiting' });
+  });
+
+  it('returns null for anything that is not a marker', () => {
+    expect(parseA2AConversationMarker(null)).toBeNull();
+    expect(parseA2AConversationMarker('a2a')).toBeNull();
+    expect(parseA2AConversationMarker({ ...base, role: 'owner' })).toBeNull();
+    expect(parseA2AConversationMarker({ ...base, peer_user_id: '' })).toBeNull();
+    expect(parseA2AConversationMarker({ ...base, state: 'closed' })).toBeNull();
+  });
+
+  it('drops an exchange id that is not in the a2a namespace', () => {
+    const parsed = parseA2AConversationMarker({ ...base, exchange_id: 'conv-1' });
+    expect(parsed?.exchange_id).toBeUndefined();
+    expect(parseA2AConversationMarker({ ...base, exchange_id: 'a2a-abc' })?.exchange_id).toBe('a2a-abc');
+  });
+});
+
+describe('a2a marker › labels', () => {
+  it('labels the receiver as incoming and the initiator by state', () => {
+    expect(isA2AConversation({ ...base, role: 'receiver' })).toBe(true);
+    expect(a2aConversationLabelKey({ ...base, role: 'receiver' })).toBe('chat.a2a.incoming');
+    expect(a2aConversationLabelKey({ ...base, state: 'active' })).toBe('chat.a2a.active');
+  });
+
+  it('stops labelling a conversation once the exchange ended', () => {
+    expect(isA2AConversation({ ...base, state: 'ended' })).toBe(false);
+  });
+});
+
+describe('a2a marker › transitions (D-19: no manual end while active)', () => {
+  it('allows the accept path and the expiry path', () => {
+    expect(canTransitionA2AState('waiting', 'active')).toBe(true);
+    expect(canTransitionA2AState('waiting', 'expired')).toBe(true);
+    expect(canTransitionA2AState('expired', 'active')).toBe(true);
+  });
+
+  it('forbids going back to waiting or reviving an ended exchange', () => {
+    expect(canTransitionA2AState('active', 'waiting')).toBe(false);
+    expect(canTransitionA2AState('ended', 'active')).toBe(false);
+    expect(() => transitionA2AConversation({ ...base, state: 'ended' }, 'active')).toThrow(/invalid a2a transition/);
+  });
+
+  it('only ends an active exchange when the contact is removed', () => {
+    const ended = transitionA2AConversation({ ...base, state: 'active' }, 'ended');
+    expect(ended.state).toBe('ended');
+    expect(isA2AConversation(ended)).toBe(false);
+  });
+});
