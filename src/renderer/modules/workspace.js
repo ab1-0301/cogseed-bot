@@ -3141,7 +3141,16 @@
     // 本地项目目录：选择 / 清除（整行为可点击选择区；取消对话框 → 保持未选择，不报错）
     root.querySelectorAll('[data-ws="pick-project-dir"]').forEach((el) => el.addEventListener('click', async () => {
       const res = await _invoke('common.pickDirectory', { title: _t('ws.project_dir_pick', '选择本地项目目录') });
-      if (res && !res.cancelled && res.path) { _createProjectDir = res.path; _reRender(); }
+      if (!res || res.cancelled || !res.path) return;
+      const trusted = await _wsConfirm({
+        title: _t('ws.project_dir_trust_title', '信任这个工作空间？'),
+        message: _t('ws.project_dir_trust_message', '确认后，Agent 会在该目录读写文件、执行命令，并读取其中的 Skill 与 AGENTS.md。只选择你信任的目录。'),
+        okLabel: _t('ws.project_dir_trust_ok', '信任并继续'),
+        cancelLabel: _t('ws.cancel', '取消'),
+      });
+      if (!trusted) return;
+      _createProjectDir = res.path;
+      _reRender();
     }));
     root.querySelectorAll('[data-ws="pick-project-dir"]').forEach((el) => el.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }

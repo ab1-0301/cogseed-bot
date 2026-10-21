@@ -2123,8 +2123,55 @@ describe('conversation controller settlement', () => {
     }
   });
 
+  it.each([
+    [false, 0],
+    [true, 1],
+  ])('renders a stream event only when the conversation is the active view (isViewActive=%s)', async (active, expected) => {
+    const context = loadConversationRenderer();
+    context.TextDecoder = TextDecoder;
+    context.AbortController = AbortController;
+    context.performance = performance;
+    context.ensureModelConfigured = () => true;
+    context.nowIsoLocal = () => '2026-07-17T00:00:00';
+    context._createStreamingAssistantMessage = () => ({ dataset: {} });
+    context._makeStreamPaintYield = () => () => null;
+    let handled = 0;
+    context._handleStreamEvent = () => { handled += 1; };
+    const encoded = new TextEncoder().encode(`data: ${JSON.stringify({ type: 'progress', text: 'x' })}\n\n`);
+    let readCount = 0;
+    context.apiFetch = async () => ({
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: async () => (readCount++ === 0
+            ? { done: false, value: encoded }
+            : { done: true, value: undefined }),
+        }),
+      },
+    });
+    const controller = context.createChatController({
+      historyEl: { dataset: {} },
+      getCurrentId: () => 'c1',
+      isViewActive: () => active,
+      streamEndpoint: () => '/stream',
+      features: { bindInput: false, scrollPin: false },
+      hooks: { appendHistoryMessage: () => ({ dataset: {} }) },
+    });
+
+    await controller.send('hello');
+
+    expect(handled).toBe(expected);
+  });
+
+  it('does not mint an actor placeholder for a non-visible conversation', () => {
+    const context = loadConversationRenderer();
+    context.currentCid = 'c1';
+    expect(context._ensureActorPlaceholder('c2', 'prd-agent')).toBeNull();
+  });
+
   it('renders a server abort as stopped instead of a model error', () => {
     const context = loadConversationRenderer();
+    context.currentCid = 'c1';
     let stopped = 0;
     let errors = 0;
     context._streamingMarkAborted = () => { stopped += 1; };

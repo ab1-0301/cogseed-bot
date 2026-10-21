@@ -104,7 +104,7 @@ export interface Conversation {
    *  `--permission-mode` (Claude Code / Codex). `full` = bypass permissions
    *  (current default); `auto_approve` / `ask` require the interactive
    *  approval UI (phase 2) before they are enforced. */
-  permission_mode?: 'full' | 'auto_approve' | 'ask';
+  permission_mode?: 'full' | 'auto_approve' | 'ask' | 'danger_full_access';
   /** Commander session id (`<uid>-gconv-<cid>`). Stored for cleanup;
    * agents in the group have their own per-(conv,agent) session ids derived
    * via state.buildGmemberSessionId. */
@@ -310,7 +310,7 @@ function _normaliseConversation(raw: any, fallbackCid = ''): Conversation | null
     created_at: createdAt,
     updated_at: updatedAt,
   };
-  if (typeof raw.permission_mode === 'string' && ['full', 'auto_approve', 'ask'].includes(raw.permission_mode)) {
+  if (typeof raw.permission_mode === 'string' && ['full', 'auto_approve', 'ask', 'danger_full_access'].includes(raw.permission_mode)) {
     out.permission_mode = raw.permission_mode as Conversation['permission_mode'];
   }
   if (typeof raw.project_id === 'string' && raw.project_id) out.project_id = raw.project_id;

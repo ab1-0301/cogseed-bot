@@ -20,6 +20,8 @@ export interface RuntimeToolRunnerOptions {
   agentId?: string;
   allowedRoots: readonly string[];
   writableRoots?: readonly string[];
+  /** Canonical workspace root; default cwd for shell/skill when absent. */
+  workspaceRoot?: string;
   pcDir?: string;
   toolPolicy: RuntimeToolPolicy;
   /** Main-process-derived capability grants; gates Commander-only tools. */
@@ -61,6 +63,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
     runtimeSessionId: options.runtimeSessionId,
     allowedRoots,
     writableRoots,
+    ...(options.workspaceRoot ? { workspaceRoot: options.workspaceRoot } : {}),
     pcDir: options.pcDir ?? process.cwd(),
     toolPolicy: options.toolPolicy,
     allowedSkillIds: options.allowedSkillIds ?? [],

@@ -564,7 +564,16 @@ async function _ipcFileSandboxAllowedRoots(userId: string, payload: any): Promis
   if (att) roots.push(att);
   const pf = _projectFileScopeForUser(userId, projectId);
   if (pf) roots.push(pf);
-  return roots;
+  if (payload && typeof payload.cid === 'string' && safeId(payload.cid)) {
+    try {
+      const { getConversationWorkspacePath } = await import('../features/group_chat/conv_workspace');
+      const conversationRoot = await getConversationWorkspacePath(userId, payload.cid);
+      if (conversationRoot && path.isAbsolute(conversationRoot)) roots.push(conversationRoot);
+    } catch {
+      // Fail closed: an unresolvable conversation workspace must not broaden scope.
+    }
+  }
+  return Array.from(new Set(roots));
 }
 
 /** Test-only export — see `test/main/ipc/{produced-readText,workspace-reveal}.test.ts`. */
@@ -1159,7 +1168,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'conversations.setPermissionMode': async (args, ctx) => {
     const { cid, permission_mode } = args;
     if (!safeId(cid)) throw new Error('invalid cid');
-    if (permission_mode !== 'full' && permission_mode !== 'auto_approve' && permission_mode !== 'ask') {
+    if (permission_mode !== 'full' && permission_mode !== 'auto_approve' && permission_mode !== 'ask' && permission_mode !== 'danger_full_access') {
       throw new Error('invalid permission mode');
     }
     const conv = await chats.updateConversation(ctx.userId, cid, { permission_mode }, conversationProjectHint(args));

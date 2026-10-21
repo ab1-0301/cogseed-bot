@@ -61,6 +61,18 @@ describe('CogSeed Runtime tool policy derivation', () => {
     }
   });
 
+  it('maps danger_full_access to all-file read/write without changing approval semantics', () => {
+    const policy = deriveRuntimeToolPolicy('danger_full_access', '/tmp/cogseed-workspace');
+    expect(policy).toMatchObject({
+      fileRead: 'all',
+      fileWrite: 'all',
+      shell: 'allow_with_confirmation',
+      skillRun: 'none',
+      network: 'none',
+      connectors: 'enabled',
+    });
+  });
+
   it('does not advertise write tools when the run has no writable workspace', () => {
     expect(deriveRuntimeToolPolicy('full', undefined).fileWrite).toBe('none');
   });

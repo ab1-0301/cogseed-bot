@@ -5413,7 +5413,7 @@ async function runActorTurnBody(
     const _kind = (_conv as any)?.kind;
     if (typeof _kind === "string" && _kind) turnConversationKind = _kind;
     const _mode = (_conv as any)?.permission_mode;
-    if (_mode === 'full' || _mode === 'auto_approve' || _mode === 'ask') turnPermissionMode = _mode;
+    if (_mode === 'full' || _mode === 'auto_approve' || _mode === 'ask' || _mode === 'danger_full_access') turnPermissionMode = _mode;
   } catch {
     /* default scope */
   }

@@ -8168,10 +8168,12 @@ function _historyRequestUrl(cid, before = null, limit = HISTORY_PAGE_SIZE, aroun
 // full = 完全访问（bypass）；auto_approve = 帮我批准（敏感操作自动放行）；
 // ask = 请求批准（敏感操作弹窗确认）。三档都在执行层（bash-permissions）生效。
 const _PERMISSION_MODES = [
-  { id: 'full', labelKey: 'chat.permission.full', label: '完全访问' },
+  { id: 'full', labelKey: 'chat.permission.full', label: '完全访问（仅工作区）' },
   { id: 'auto_approve', labelKey: 'chat.permission.auto_approve', label: '帮我批准' },
   { id: 'ask', labelKey: 'chat.permission.ask', label: '请求批准' },
+  { id: 'danger_full_access', labelKey: 'chat.permission.danger', label: '全盘访问（危险）' },
 ];
+const _PERMISSION_MODE_IDS = _PERMISSION_MODES.map((mode) => mode.id);
 
 let _permissionModeSelectBound = false;
 let _permissionModeSelectApi = null;
@@ -8209,7 +8211,7 @@ function _ensurePermissionModeSelect() {
 function _renderPermissionModeSelect(convMeta) {
   const select = _ensurePermissionModeSelect();
   if (!select) return;
-  const current = convMeta && ['full', 'auto_approve', 'ask'].includes(convMeta.permission_mode)
+  const current = convMeta && _PERMISSION_MODE_IDS.includes(convMeta.permission_mode)
     ? convMeta.permission_mode
     : 'ask';
   select.setOptions(_permissionModeOptions(), { value: current });
@@ -8221,7 +8223,21 @@ function _bindPermissionModeSelect() {
   if (!select) return;
   _permissionModeSelectBound = true;
   select.onChange(async (mode) => {
-    if (!currentCid || !['full', 'auto_approve', 'ask'].includes(mode)) return;
+    if (!currentCid || !_PERMISSION_MODE_IDS.includes(mode)) return;
+    if (mode === 'danger_full_access') {
+      const approved = typeof uiConfirmDanger === 'function'
+        ? await uiConfirmDanger({
+          title: (typeof t === 'function' && t('chat.permission.danger_title')) || '开启全盘访问？',
+          message: (typeof t === 'function' && t('chat.permission.danger_message')) || 'Agent 将可以读写整台电脑上的文件，不再局限于当前工作区。只在你完全信任当前任务时开启。',
+          okLabel: (typeof t === 'function' && t('chat.permission.danger_ok')) || '开启全盘访问',
+          cancelLabel: (typeof t === 'function' && t('common.cancel')) || '取消',
+        })
+        : typeof confirm === 'function' && confirm('Agent 将可以读写整台电脑上的文件。确认开启全盘访问？');
+      if (!approved) {
+        select.setOptions(_permissionModeOptions(), { value: 'ask' });
+        return;
+      }
+    }
     try {
       await window.cogseed.invoke('conversations.setPermissionMode', { cid: currentCid, permission_mode: mode });
     } catch (err) {
@@ -13516,7 +13532,12 @@ function _makeConvChatController(cid, options = {}) {
     historyEl: 'chat-history',
     inputEl: 'chat-input',
     sendBtnEl: 'chat-send-btn',
+    // Identity for endpoints/queue; NOT the currently viewed conversation.
     getCurrentId: () => cid,
+    // The shared #chat-history DOM must only receive the conversation that is
+    // actually on screen. `getCurrentId` is a captured id and must never be
+    // used as the "am I still visible?" test (see createChatController).
+    isViewActive: (id) => id === currentCid,
     historyEndpoint: (id) => _historyRequestUrl(id),
     streamEndpoint: (id) => `/api/conversations/${id}/send/stream`,
     features: {
@@ -15995,6 +16016,10 @@ function _pinMessageToTopWithDynamicSpacer(msgEl, container) {
 //   inputEl:         HTMLTextArea  — the send textarea
 //   sendBtnEl:       HTMLElement   — send/stop button
 //   getCurrentId():  returns the target id (cid / skill id / agent id)
+//   isViewActive(id): optional; true when `id` may render into the shared view.
+//                     Defaults to true for single-view editors. Conversation
+//                     chat passes `id === currentCid`; getCurrentId is a
+//                     captured identity and is NOT a visibility check.
 //   streamEndpoint(id): returns the URL string for the streaming POST
 //   historyEndpoint(id): returns the URL for GET history
 //   clearEndpoint(id):   (optional) URL for DELETE history
@@ -16474,7 +16499,14 @@ function createChatController(config) {
             // running server-side and switch-back rebuilds from disk, so we just
             // skip the render while off-view — do NOT abort (that would stop the
             // agent's turn). Scene hooks still run so edit-scene state is intact.
-            if (id === config.getCurrentId()) {
+            //
+            // `getCurrentId()` is the controller's captured identity, not the
+            // visible conversation. Comparing id to it is always true; the
+            // view-scope predicate is the only correct cross-cid guard.
+            const viewActive = typeof config.isViewActive === 'function'
+              ? config.isViewActive(id) === true
+              : true;
+            if (viewActive) {
               _handleStreamEvent(id, msgEl, ev, { archive: features.archive, actorIdentity: !!features.actorIdentity });
             }
             if (hooks.onStreamEvent) hooks.onStreamEvent(ev, msgEl, id);
@@ -16632,6 +16664,10 @@ function createChatController(config) {
 }
 
 function _handleStreamEvent(cid, msg, ev, { archive = false, actorIdentity = false } = {}) {
+  // NOTE: do not gate on `currentCid` here. createChatController is also used
+  // by the Agent/Skill editors, whose ids are not conversation cids. The
+  // conversation controller passes `isViewActive`; _ensureActorPlaceholder
+  // keeps the shared chat-history writers scoped.
   if (ev.type === 'progress') {
     const evt = ev.event && ev.event.stream ? ev.event : null;
     const line = evt ? (_formatEventLine(evt) || ev.text) : ev.text;
@@ -16872,6 +16908,10 @@ function _refreshActorPlaceholders(cid, actorId) {
 }
 
 function _ensureActorPlaceholder(cid, actorId, fallbackPh, turnId, triggerMsgId, startedAtMs, opts = {}) {
+  // Never mint or revive a placeholder for a conversation that is not on
+  // screen. The #chat-history node is shared, so a background run's process
+  // event would otherwise appear under the new conversation's header.
+  if (typeof currentCid !== 'undefined' && cid !== currentCid) return null;
   const tid = _normaliseTurnId(turnId);
   const sourceMsgId = _normaliseTurnId(triggerMsgId);
   const k = _phKey(cid, actorId, tid);

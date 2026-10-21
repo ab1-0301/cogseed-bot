@@ -121,15 +121,24 @@ export const cogseedWakeDispatcher: WakeDispatcher = {
           prewarmExternalGateway({
             cli: localCli.cli,
             ...(executionContext.agentName ? { alias: executionContext.agentName } : {}),
+            ...(workingDir ? { workspaceRoot: workingDir } : {}),
           });
         } catch { /* 预热失败不阻塞——发送时 recoverGateway 会兜底 */ }
       }
+      const conversation = await (await import('../chats')).getConversation(
+        userId,
+        request.conversation_id,
+      ).catch(() => null);
+      const spaceId = typeof conversation?.space_id === 'string' && conversation.space_id
+        ? conversation.space_id
+        : undefined;
       const task = await runtime.startCogSeedTask(userId, {
         requestId: `req-wake-${request.id}`,
         task: taskText(request),
         sessionId: `gconv-${request.conversation_id}`,
         agentId: request.agent_id,
         conversationId: request.conversation_id,
+        ...(spaceId ? { spaceId } : {}),
         executionKind: localCli ? 'local-cli' : 'cogseed-native',
         ...(request.dispatch_payload.run_id
           ? { groupChatRunId: request.dispatch_payload.run_id }

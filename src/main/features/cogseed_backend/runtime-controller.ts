@@ -4,6 +4,8 @@ import {
   type CogSeedAgentRuntimeInput,
 } from '../cogseed_runtime';
 import type { RuntimeEventEnvelope } from '../cogseed_runtime/protocol';
+import * as path from 'node:path';
+
 import { genId12, nowIso, writeJson } from '../../storage';
 import { createLogger } from '../../logger';
 import { logErrorRef } from '../../util/log-redact';
@@ -59,6 +61,8 @@ export interface StartCogSeedTaskInput {
   /** Product Agent identity passed to Runtime tools; never use this as a model profile id. */
   agentId?: string;
   conversationId?: string;
+  /** Space scope persisted on the task for isolation/analytics; never inferred from text. */
+  spaceId?: string;
   executionKind?: 'cogseed-native' | 'local-cli';
   /** Optional Group Chat collaboration ledger correlation for wake-gated tasks. */
   groupChatRunId?: string;
@@ -186,6 +190,24 @@ function cancellationOrder(tasks: CogSeedTaskRecord[]): CogSeedTaskRecord[] {
     }
   }
   return ordered;
+}
+
+function classifyRuntimeFailure(error: unknown): string {
+  if (error instanceof CogSeedTerminalResultRetentionError) return 'result_retention_failed';
+  const code = typeof (error as { code?: unknown })?.code === 'string'
+    ? String((error as { code: string }).code)
+    : '';
+  if (code.startsWith('E_WORKSPACE_')) return runtimeErrorCode(code);
+  if (code === 'E_RUNTIME_PATH_DENIED' || code === 'E_RUNTIME_TRANSCRIPT_PATH') {
+    return 'E_WORKSPACE_OUTSIDE_DECLARED_ROOTS';
+  }
+  const message = error instanceof Error ? error.message : String(error || '');
+  const workspaceCode = message.match(/\b(E_WORKSPACE_[A-Z_]+)\b/);
+  if (workspaceCode) return runtimeErrorCode(workspaceCode[1]);
+  if (/outside the explicit sandbox|outside the allowed workspace/i.test(message)) {
+    return 'E_WORKSPACE_OUTSIDE_DECLARED_ROOTS';
+  }
+  return 'runtime_worker_error';
 }
 
 function runtimeErrorCode(value: unknown): string {
@@ -700,6 +722,39 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
           async () => undefined,
         );
       }
+      const runWorkingDir = input.workingDir ?? task.workingDir;
+      const runtimeAllowedRoots = [
+        runWorkingDir,
+        ...(Array.isArray(input.attachments) ? input.attachments : [])
+          .map((attachment) => (attachment && typeof attachment === 'object'
+            ? (attachment as { path?: unknown }).path
+            : null))
+          .filter((value): value is string => typeof value === 'string' && path.isAbsolute(value)),
+        ...(Array.isArray(input.context) ? input.context : [])
+          .filter((item) => item && typeof item === 'object' && (item as { type?: unknown }).type === 'file')
+          .map((item) => (item as { path?: unknown }).path)
+          .filter((value): value is string => typeof value === 'string' && path.isAbsolute(value)),
+      ].filter((value): value is string => typeof value === 'string' && path.isAbsolute(value))
+        .filter((value, index, all) => all.indexOf(value) === index);
+      if (runWorkingDir && process.env.COGSEED_WORKSPACE_DIAGNOSTIC === '1') {
+        // Phase 0 read-only diagnostic: resolve the root but never use it for
+        // execution. Off by default so task behavior and latency are unchanged.
+        void import('../workspace-context')
+          .then(({ resolveWorkspaceContext }) => resolveWorkspaceContext(userId, {
+            task: { taskId: task.taskId, workspaceRoot: runWorkingDir },
+          }))
+          .then((context) => log.info('workspace context diagnostic', {
+            taskId: task.taskId,
+            status: context.status,
+            source: context.source,
+            code: context.diagnostics.code,
+            sameRoot: context.root === runWorkingDir,
+          }))
+          .catch((error) => log.warn('workspace context diagnostic failed', {
+            taskId: task.taskId,
+            error: logErrorRef(error),
+          }));
+      }
       const stream = task.executionKind === 'local-cli'
         ? (await localCliAdapter()).run({
             userId,
@@ -725,7 +780,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
               // Library paths the Commander cites in prose are unreadable to
               // the Agent; copy them into its workspace first.
               task: (await import('./library-staging')).stageLibraryReferences(
-                userId, input.task, input.workingDir ?? task.workingDir).task,
+                userId, input.task, runWorkingDir).task,
               // The persisted task owns the session for initial runs, retries
               // and resumes. Omitting it makes normalization mint a different
               // session, which correctly fails every scoped host-tool check.
@@ -736,10 +791,17 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
               toolPolicy: await resolveRuntimeToolPolicyForRun(
                 userId,
                 task.conversationId,
-                input.workingDir ?? task.workingDir,
+                runWorkingDir,
               ),
             }),
-            { signal: controller.signal },
+            {
+              signal: controller.signal,
+              // The selected Run Center workspace and the conversation's
+              // attachment/context files are main-derived and must extend the
+              // runtime sandbox; otherwise normalization rejects them before
+              // the worker starts.
+              ...(runtimeAllowedRoots.length ? { allowedRoots: runtimeAllowedRoots } : {}),
+            },
           );
       for await (const event of stream) {
         current = await mapRuntimeEvent(
@@ -779,14 +841,13 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         }, projectTaskEvent);
       }
     } catch (error) {
+      log.warn('CogSeed Runtime run failed', { taskId: task.taskId, error: logErrorRef(error) });
       const latest = await readCogSeedTask(userId, task.taskId);
       if (activeRuns.get(task.taskId) === controller
         && latest && !terminal(latest) && latest.status !== 'recoverable' && latest.status !== 'waiting_user') {
         const errorCode = controller.signal.aborted && controller.signal.reason === 'runtime_restart'
           ? 'runtime_restart'
-          : error instanceof CogSeedTerminalResultRetentionError
-            ? 'result_retention_failed'
-            : 'runtime_worker_error';
+          : classifyRuntimeFailure(error);
         try {
           const recoverable = await markCogSeedTaskRecoverable(userId, task.taskId, errorCode);
           await projectTaskEventBestEffort(userId, recoverable, {

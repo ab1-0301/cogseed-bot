@@ -49,7 +49,9 @@ export function runtimeKernelRequestFromProtocol(request: RuntimeRunRequest): Ru
     skillVersionPins: request.skill_version_pins ?? [],
     ...(request.agent_id ? { agentId: request.agent_id } : {}),
     ...(request.model_profile ? { modelProfile: request.model_profile } : {}),
-    ...(request.working_dir ? { workingDir: request.working_dir } : {}),
+    ...(request.workspace_root || request.working_dir
+      ? { workingDir: request.workspace_root || request.working_dir, workspaceRoot: request.workspace_root || request.working_dir }
+      : {}),
   };
 }
 
@@ -144,6 +146,7 @@ export function createDefaultNativeRuntimeExecutor(
       ...(request.agentId ? { agentId: request.agentId } : {}),
       allowedRoots: request.readOnlyRoots,
       writableRoots: request.writableRoots,
+      ...(request.workspaceRoot ? { workspaceRoot: request.workspaceRoot } : {}),
       pcDir: PC_ROOT,
       toolPolicy: request.toolPolicy,
       capabilities: request.capabilities,

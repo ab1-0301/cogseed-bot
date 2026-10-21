@@ -793,12 +793,22 @@ export const invokeHandlers = {
   // The renderer opens/writes/resizes/closes a real shell session. Output is
   // streamed back over the `terminal.stream` stream channel (see ipc/index.ts).
   'terminal.create': async (
-    payload: { cwd?: unknown; cols?: unknown; rows?: unknown },
+    payload: { cwd?: unknown; cid?: unknown; cols?: unknown; rows?: unknown },
     ctx: { userId: string },
   ) => {
+    const cid = typeof payload?.cid === 'string' && payload.cid ? payload.cid : undefined;
+    let requestedCwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : undefined;
+    let allowedRoots: string[] = [];
+    if (cid) {
+      const { getConversationWorkspacePath } = await import('../features/group_chat/conv_workspace');
+      const workspace = await getConversationWorkspacePath(ctx.userId, cid);
+      allowedRoots = [workspace];
+      if (!requestedCwd) requestedCwd = workspace;
+    }
     const session = startTerminalSession({
       uid: ctx.userId,
-      cwd: typeof payload?.cwd === 'string' ? payload.cwd : undefined,
+      cwd: requestedCwd,
+      allowedRoots,
       cols: typeof payload?.cols === 'number' ? payload.cols : undefined,
       rows: typeof payload?.rows === 'number' ? payload.rows : undefined,
     });

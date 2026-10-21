@@ -8,6 +8,7 @@ import { cogseedRuntimeSessionToolResultsDir, userRoot } from '../../../../paths
 import { normalizeRuntimePath } from './permissions';
 import type { RuntimeToolCallContext, RuntimeToolResult, RuntimeToolResultOptions } from './file-tools';
 import { runWithRuntimeActionApproval } from './action-approval';
+import { wrapBashForOsSandbox } from './os-sandbox';
 
 function formatError(code: string, message: string): RuntimeToolResult {
   return { content: `[${code}] ${message}`, isError: true };
@@ -34,20 +35,38 @@ async function capRuntimeResult(
 }
 
 function resolveCwd(input: unknown, ctx: RuntimeToolCallContext): string {
-  const fallback = ctx.allowedRoots[0] || process.cwd();
+  const fallback = ctx.workspaceRoot || ctx.allowedRoots[0] || process.cwd();
   if (typeof input !== 'string' || !input.trim()) return fallback;
+  if (ctx.toolPolicy.fileWrite === 'all') {
+    const abs = path.resolve(input);
+    if (path.isAbsolute(abs)) return abs;
+  }
   return normalizeRuntimePath(input, ctx.allowedRoots);
 }
 
-function runProcess(command: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs?: number): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean }> {
+function runProcess(
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs?: number,
+  argv?: { file: string; args: string[] },
+): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = spawn(command, {
-      cwd,
-      env,
-      shell: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    const child = argv
+      ? spawn(argv.file, argv.args, {
+        cwd,
+        env,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+      : spawn(command, {
+        cwd,
+        env,
+        shell: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -114,10 +133,24 @@ export async function runRuntimeBashTool(
       COGSEED_NODE: process.execPath,
       COGSEED_PC_DIR: ctx.pcDir,
       COGSEED_WORKSPACE_ROOT: path.dirname(userRoot(ctx.userId)),
+      ...(ctx.workspaceRoot ? { COGSEED_WORKSPACE_DIR: ctx.workspaceRoot } : {}),
       COGSEED_UID: ctx.userId,
       ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE || '1',
     };
-    const result = await runProcess(command, cwd, env, input.timeoutMs);
+    const osSandboxRequested = process.env.COGSEED_OS_SANDBOX === '1' && ctx.toolPolicy.fileWrite !== 'all';
+    if (osSandboxRequested && process.platform === 'win32') {
+      return formatError('E_RUNTIME_OS_SANDBOX_UNSUPPORTED', 'OS sandbox is not available on Windows; refusing to run bash unconfined');
+    }
+    const wrapped = osSandboxRequested
+      ? wrapBashForOsSandbox(command, {
+        ...(ctx.workspaceRoot ? { workspaceRoot: ctx.workspaceRoot } : {}),
+        writableRoots: ctx.writableRoots,
+        ...(ctx.workspaceRoot ? { protectedPaths: [path.join(ctx.workspaceRoot, '.git')] } : {}),
+      })
+      : null;
+    const result = wrapped
+      ? await runProcess(command, cwd, env, input.timeoutMs, wrapped)
+      : await runProcess(command, cwd, env, input.timeoutMs);
     if (result.timedOut) return formatError('E_RUNTIME_TIMEOUT', 'runtime bash timed out');
     if (result.code !== 0) {
       const output = result.stderr || result.stdout || `shell exited with code ${result.code}`;

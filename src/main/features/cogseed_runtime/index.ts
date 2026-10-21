@@ -92,7 +92,7 @@ export interface CogSeedAgentRuntimeOptions {
 }
 
 export interface CogSeedAgentRuntimeFacade {
-  run(uid: string, raw: CogSeedAgentRuntimeInput, opts?: { signal?: AbortSignal | null }): AsyncGenerator<RuntimeEventEnvelope, void, unknown>;
+  run(uid: string, raw: CogSeedAgentRuntimeInput, opts?: { signal?: AbortSignal | null; allowedRoots?: readonly string[] }): AsyncGenerator<RuntimeEventEnvelope, void, unknown>;
   shutdown(): Promise<void>;
 }
 
@@ -106,9 +106,16 @@ export function createCogSeedAgentRuntime(options: CogSeedAgentRuntimeOptions = 
   const captureClosure = options.captureClosure || captureRuntimeKstarClosure;
   const log = createLogger('cogseed-runtime');
 
-  async function* run(uid: string, raw: CogSeedAgentRuntimeInput, opts: { signal?: AbortSignal | null } = {}): AsyncGenerator<RuntimeEventEnvelope, void, unknown> {
-    const normalized = normalizeRuntimeRunRequest(uid, raw, { allowedRoots: allowedRootsForUser(uid) });
-    if (normalized.ok === false) throw new Error(normalized.error);
+  async function* run(uid: string, raw: CogSeedAgentRuntimeInput, opts: { signal?: AbortSignal | null; allowedRoots?: readonly string[] } = {}): AsyncGenerator<RuntimeEventEnvelope, void, unknown> {
+    // The Run Center workspace is chosen by the user and persisted on the task.
+    // It is main-derived, not model input, so it may extend the default roots.
+    const allowedRoots = [...allowedRootsForUser(uid), ...(opts.allowedRoots ?? [])];
+    const normalized = normalizeRuntimeRunRequest(uid, raw, { allowedRoots });
+    if (normalized.ok === false) {
+      const error = new Error(normalized.error) as Error & { code?: string };
+      error.code = normalized.code;
+      throw error;
+    }
     const request = normalized.request;
     const runId = `run_${genId12()}`;
     const createdAt = nowIso();

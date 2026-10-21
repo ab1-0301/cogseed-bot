@@ -35,8 +35,12 @@ describe('新建空间：本地项目目录 = 绑定，不是导入', () => {
     expect(wsSource).toContain('let _createProjectDir = null;');
     const pick = wsSource.indexOf('[data-ws="pick-project-dir"]');
     expect(pick).toBeGreaterThan(-1);
-    const pickBody = wsSource.slice(pick, pick + 600);
+    const pickBody = wsSource.slice(pick, pick + 1200);
     expect(pickBody).toContain("_invoke('common.pickDirectory'");
+    // External folders require an explicit trust confirmation before the
+    // directory is recorded (ADR-001/004).
+    expect(pickBody).toContain("_t('ws.project_dir_trust_title'");
+    expect(pickBody).toContain('await _wsConfirm(');
     expect(pickBody).toContain('_createProjectDir = res.path;');
     const clear = wsSource.indexOf('[data-ws="clear-project-dir"]');
     expect(clear).toBeGreaterThan(-1);
