@@ -10797,5 +10797,17 @@
   "contacts.no_match": "No matching contacts",
   "contacts.select_hint": "Pick a contact to see details and history",
   "contacts.unknown_peer": "Unknown contact",
-  "contacts.back": "Back"
+  "contacts.back": "Back",
+  "contacts.empty_online": "No contacts online",
+  "contacts.received_requests": "Received requests",
+  "contacts.sent_requests": "Requests you sent",
+  "contacts.default_scope": "Defaults when they send a request",
+  "contacts.default_agent": "Agent",
+  "contacts.default_workspace": "Workspace",
+  "contacts.default_agent_auto": "Choose on receipt",
+  "contacts.default_workspace_auto": "Choose on receipt",
+  "contacts.delete_hint": "Neither side can start a conversation after deleting.",
+  "contacts.history_time": "Time",
+  "contacts.history_direction": "Direction",
+  "contacts.history_content": "Summary"
 }

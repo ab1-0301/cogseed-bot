@@ -34,14 +34,13 @@
   }
 
   let activeTab = 'contacts';
-  /** 当前展开详情的联系人（AC-11：往来记录 / 删除入口）。 */
+  /** 详情是独立一页（原型 viewDetail + 返回），不是并排面板。 */
+  let detailOpen = false;
   let selectedUserId = '';
   let selectedHistory = [];
-  /** 搜索与在线筛选（FR-04）。 */
+  /** 搜索与在线筛选（原型 toolbar：search + 全部/在线 带数量）。 */
   let keyword = '';
   let onlineOnly = false;
-  /** 是否处于「详情独立页」（PRD 形态 B：整宽列表 → 点进入详情，可返回）。 */
-  let detailOpen = false;
 
   function contactsApi() {
     return root.contacts && typeof root.contacts.list === 'function' ? root.contacts : null;
@@ -54,82 +53,63 @@
       .filter((row) => (!q ? true : `${row.name || ''} ${row.phone_masked || ''}`.toLowerCase().includes(q)));
   }
 
-  /** 列表行：共享卡片壳 + 业务内容（紧凑一行：姓名 / 状态 / 操作）。 */
-  function contactRow(contact) {
+  /** 联系人卡（原型 viewContacts：uiResourceCard + icon + status + 发起对话）。 */
+  function contactCard(contact) {
     const online = contact.online !== false;
-    const meta = [
-      online ? tr('contacts.online', '在线') : tr('contacts.offline', '离线'),
-      contact.phone_masked || '',
-    ].filter(Boolean).join(' · ');
-    const action = typeof root.uiButton === 'function'
-      ? root.uiButton({
+    if (typeof root.uiResourceCard !== 'function') {
+      return `<div data-contact-card="${esc(contact.user_id)}">${esc(contact.name || contact.user_id)}</div>`;
+    }
+    return root.uiResourceCard({
+      title: String(contact.name || contact.user_id),
+      icon: 'user',
+      status: online ? { label: tr('contacts.online', '在线'), tone: 'success' } : { label: tr('contacts.offline', '离线'), tone: 'neutral' },
+      actions: [{
         label: tr('contacts.start_chat', '发起对话'),
-        role: 'secondary',
-        size: 'sm',
-        attrs: { 'data-contact-start': contact.user_id, ...(online ? {} : { disabled: 'disabled' }) },
-      })
-      : '';
-    const inner = `<div class="contacts-row-inner">
-        <span class="contacts-row-status ${online ? 'is-online' : 'is-offline'}" aria-hidden="true"></span>
-        <span class="contacts-row-main">
-          <span class="contacts-row-name">${esc(contact.name || contact.user_id)}</span>
-          <span class="contacts-row-meta">${esc(meta)}</span>
-        </span>
-        ${action}
-      </div>`;
-    if (typeof root.uiCard === 'function') {
-      return root.uiCard({
-        bodyHtml: inner,
-        className: 'contacts-row-card',
-        attrs: {
-          'data-contact-card': contact.user_id,
-          'data-contact-current': contact.user_id === selectedUserId ? '1' : '0',
-        },
-      });
-    }
-    return `<div class="contacts-row" data-contact-card="${esc(contact.user_id)}">${inner}</div>`;
+        role: 'primary',
+        icon: 'at-sign',
+        disabled: !online,
+        attrs: { 'data-contact-start': contact.user_id },
+      }],
+      attrs: { 'data-contact-card': contact.user_id },
+    });
   }
 
-  function requestRow(request) {
-    const incoming = request.direction === 'in';
-    const dirLabel = incoming ? tr('contacts.history_in', '来访') : tr('contacts.history_out', '发起');
+  /** 往来记录表（原型：uiDataTable，列＝时间/方向/内容）。 */
+  function historyTable(history) {
+    const rows = (Array.isArray(history) ? history : []).map((row) => ({
+      time: String(row.at || '').slice(0, 16).replace('T', ' '),
+      direction: row.direction === 'out' ? tr('contacts.history_out', '发起') : tr('contacts.history_in', '来访'),
+      summary: String(row.summary || ''),
+    }));
+    if (!rows.length) {
+      return typeof root.uiEmptyState === 'function'
+        ? root.uiEmptyState({ title: tr('contacts.history_empty', '还没有往来记录') })
+        : '';
+    }
+    if (typeof root.uiDataTable === 'function') {
+      return root.uiDataTable({
+        label: tr('contacts.history', '往来记录'),
+        columns: [
+          { key: 'time', label: tr('contacts.history_time', '时间') },
+          { key: 'direction', label: tr('contacts.history_direction', '方向') },
+          { key: 'summary', label: tr('contacts.history_content', '内容') },
+        ],
+        rows,
+      });
+    }
+    return `<ul class="contacts-history">${rows.map((row) => `<li>${esc(row.time)} · ${esc(row.direction)} · ${esc(row.summary)}</li>`).join('')}</ul>`;
+  }
+
+  /** 详情内容（纯函数，测试入口）：手机号 + 往来记录表。 */
+  function detailHtml(contact, history) {
     const meta = [
-      dirLabel,
-      request.phone_masked || '',
-      request.note ? `“${request.note}”` : '',
-      requestStateText(request),
+      contact && contact.phone_masked ? String(contact.phone_masked) : '',
+      contact && contact.online === false ? tr('contacts.offline', '离线') : tr('contacts.online', '在线'),
     ].filter(Boolean).join(' · ');
-    const actions = incoming && request.state === 'pending' && typeof root.uiButton === 'function'
-      ? [
-        root.uiButton({ label: tr('contacts.accept', '通过'), role: 'primary', size: 'sm', attrs: { 'data-request-accept': request.id } }),
-        root.uiButton({ label: tr('contacts.reject', '拒绝'), role: 'secondary', size: 'sm', attrs: { 'data-request-reject': request.id } }),
-      ].join('')
-      : '';
-    const inner = `<div class="contacts-row-inner">
-        <span class="contacts-row-main">
-          <span class="contacts-row-name">${esc(request.peer_name || request.phone_masked || tr('contacts.unknown_peer', '未知联系人'))}</span>
-          <span class="contacts-row-meta">${esc(meta)}</span>
-        </span>
-        ${actions ? `<span class="contacts-row-actions">${actions}</span>` : ''}
+    return `<div class="contacts-detail">
+        <p class="contacts-detail-meta">${esc(meta)}</p>
+        ${historyTable(history)}
       </div>`;
-    if (typeof root.uiCard === 'function') {
-      return root.uiCard({
-        bodyHtml: inner,
-        className: 'contacts-row-card',
-        attrs: { 'data-request-row': request.id },
-      });
-    }
-    return `<div class="contacts-request-row" data-request-row="${esc(request.id)}">${inner}</div>`;
-  }
-
-  /** 过期文案按方向区分（AC-17）：我发出的显示「对方未响应」，收到的显示「请求已过期」。 */
-  function requestStateText(request) {
-    if (request.state === 'expired') {
-      return request.direction === 'out'
-        ? tr('contacts.state.expired_out', '对方未响应')
-        : tr('contacts.state.expired_in', '请求已过期');
-    }
-    return tr(`contacts.state.${request.state}`, request.state);
   }
 
   /** 过期提示文案（AC-17）：只算「我发出的」过期请求。 */
@@ -140,117 +120,155 @@
     return tr('contacts.expired_notice', '有 {count} 条请求对方未响应，可以重新发起', { count: expired.length });
   }
 
-  /** 往来记录列表（纯函数，便于直接测试）。 */
-  function historyListHtml(history) {
-    const rows = (Array.isArray(history) ? history : []);
-    const items = rows.length
-      ? rows.map((row) => `<li class="contacts-history-row">
-          <span class="contacts-history-time">${esc(String(row.at || '').slice(0, 16).replace('T', ' '))}</span>
-          <span class="contacts-history-dir">${esc(row.direction === 'out' ? tr('contacts.history_out', '发起') : tr('contacts.history_in', '来访'))}</span>
-          <span class="contacts-history-summary">${esc(row.summary || '')}</span>
-        </li>`).join('')
-      : `<li class="contacts-history-empty">${esc(tr('contacts.history_empty', '还没有往来记录'))}</li>`;
-    return `<ul class="contacts-history">${items}</ul>`;
+  /** 过期文案按方向区分（AC-17）。 */
+  function requestStateText(request) {
+    if (request.state === 'expired') {
+      return request.direction === 'out'
+        ? tr('contacts.state.expired_out', '对方未响应')
+        : tr('contacts.state.expired_in', '请求已过期');
+    }
+    return tr(`contacts.state.${request.state}`, request.state);
   }
 
-  /** 详情内容（纯函数，测试入口）。 */
-  function detailHtml(contact, history) {
-    const meta = [
-      contact && contact.phone_masked ? String(contact.phone_masked) : '',
-      contact && contact.online === false ? tr('contacts.offline', '离线') : tr('contacts.online', '在线'),
-    ].filter(Boolean).join(' · ');
-    return `<div class="contacts-detail">
-        <p class="contacts-detail-meta">${esc(meta)}</p>
-        <p class="contacts-detail-label">${esc(tr('contacts.history', '往来记录'))}</p>
-        ${historyListHtml(history)}
-      </div>`;
+  function section(title, bodyHtml) {
+    return `<section class="ui-settings-section"><div class="ui-settings-section__header"><h3 class="ui-settings-section__title">${esc(title)}</h3></div><div class="ui-settings-section__body">${bodyHtml}</div></section>`;
   }
 
-  /** 详情独立页（形态 B）：页头带返回，正文整宽。 */
+  function emptyState(titleKey, fallback) {
+    if (typeof root.uiEmptyState !== 'function') return `<div class="contacts-empty">${esc(tr(titleKey, fallback))}</div>`;
+    return root.uiEmptyState({ title: tr(titleKey, fallback) });
+  }
+
+  function grid(cards) {
+    if (typeof root.uiResourceGrid === 'function') return root.uiResourceGrid({ bodyHtml: cards });
+    return `<div class="contacts-grid">${cards}</div>`;
+  }
+
+  /** 联系人 tab（原型 viewContacts）。 */
+  function renderContactsTab(api) {
+    const all = api ? api.list() : [];
+    const list = visibleContacts(all);
+    const onlineCount = all.filter((row) => row.online !== false).length;
+    const seg = typeof root.uiSegmentedControl === 'function'
+      ? root.uiSegmentedControl({
+        ariaLabel: tr('contacts.filter', '筛选联系人'),
+        value: onlineOnly ? 'online' : 'all',
+        items: [
+          { value: 'all', label: tr('contacts.filter_all', '全部'), count: all.length },
+          { value: 'online', label: tr('contacts.filter_online', '在线'), count: onlineCount },
+        ],
+      })
+      : '';
+    const search = typeof root.uiInput === 'function'
+      ? root.uiInput({
+        id: 'contact-search',
+        type: 'search',
+        value: keyword,
+        placeholder: tr('contacts.search_placeholder', '搜索联系人'),
+        attrs: { 'data-contacts-search': '1' },
+      })
+      : '';
+    const cards = list.map(contactCard).join('');
+    const body = cards
+      ? grid(cards)
+      : emptyState('contacts.empty_online', all.length ? '没有在线的联系人' : '还没有联系人。添加同事的手机号后，就可以在任务里 @ 对方。');
+    return `<div class="contacts-toolbar">${search}${seg}</div><div class="contacts-list-body">${body}</div>`;
+  }
+
+  /** 新的联系人 tab（原型 viewRequests：收到的申请 / 我发出的申请）。 */
+  function renderRequestsTab(api) {
+    const rows = api && typeof api.requests === 'function' ? api.requests() : [];
+    const incoming = rows.filter((row) => row.direction === 'in' && row.state === 'pending');
+    const outgoing = rows.filter((row) => row.direction === 'out');
+    const incomingCards = incoming.map((request) => {
+      if (typeof root.uiResourceCard !== 'function') return '';
+      return root.uiResourceCard({
+        title: String(request.peer_name || request.phone_masked || tr('contacts.unknown_peer', '未知联系人')),
+        description: request.note ? String(request.note) : '',
+        icon: 'user',
+        bodyHtml: `<div class="contact-meta"><span class="mono">${esc(request.phone_masked || '')}</span><span>${esc(String(request.createdAt || '').slice(0, 16).replace('T', ' '))}</span></div>`,
+        actions: [
+          { label: tr('contacts.reject', '拒绝'), role: 'secondary', attrs: { 'data-request-reject': request.id } },
+          { label: tr('contacts.accept', '通过'), role: 'primary', attrs: { 'data-request-accept': request.id } },
+        ],
+        attrs: { 'data-request-row': request.id },
+      });
+    }).join('');
+    const outgoingCards = outgoing.map((request) => {
+      if (typeof root.uiResourceCard !== 'function') return '';
+      const state = requestStateText(request);
+      const tone = request.state === 'pending' ? 'attention' : (request.state === 'accepted' ? 'success' : 'neutral');
+      return root.uiResourceCard({
+        title: String(request.peer_name || request.phone_masked || tr('contacts.unknown_peer', '未知联系人')),
+        icon: 'user',
+        status: { label: state, tone },
+        attrs: { 'data-request-row': request.id },
+      });
+    }).join('');
+    return [
+      `<p class="section-title">${esc(tr('contacts.received_requests', '收到的申请'))}</p>`,
+      incomingCards ? grid(incomingCards) : emptyState('contacts.requests_empty', '没有待处理的申请'),
+      outgoingCards ? `<p class="section-title">${esc(tr('contacts.sent_requests', '我发出的申请'))}</p>${grid(outgoingCards)}` : '',
+    ].join('');
+  }
+
+  /** 详情页（原型 viewDetail）：返回 + 默认接待范围 + 往来记录 + 删除。 */
   function detailPageHtml(contact) {
     const online = contact.online !== false;
     const header = typeof root.uiPageHeader === 'function'
       ? root.uiPageHeader({
         title: String(contact.name || contact.user_id),
-        actions: [{ label: tr('contacts.back', '返回'), attrs: { 'data-contacts-back': '1' } }],
+        actions: [{ label: tr('contacts.back', '返回'), icon: 'chevron-left', attrs: { 'data-contacts-back': '1' } }],
       })
       : `<h1 class="contacts-title">${esc(contact.name || contact.user_id)}</h1>`;
-    const actions = [
-      root.uiButton
-        ? root.uiButton({
-          label: tr('contacts.start_chat', '发起对话'),
-          role: 'primary',
-          size: 'sm',
-          attrs: { 'data-contact-start': contact.user_id, ...(online ? {} : { disabled: 'disabled' }) },
-        })
-        : '',
-      root.uiButton
-        ? root.uiButton({ label: tr('contacts.delete', '删除联系人'), role: 'secondary', size: 'sm', attrs: { 'data-contact-delete': contact.user_id } })
-        : '',
-    ].filter(Boolean).join('');
-    const body = `<div class="contacts-detail">
-        <div class="contacts-detail-head">
-          <span class="contacts-row-status ${online ? 'is-online' : 'is-offline'}" aria-hidden="true"></span>
-          <span class="contacts-detail-state">${esc(online ? tr('contacts.online', '在线') : tr('contacts.offline', '离线'))}</span>
-          ${contact.phone_masked ? `<span class="contacts-detail-meta">${esc(contact.phone_masked)}</span>` : ''}
-        </div>
-        <p class="contacts-detail-label">${esc(tr('contacts.history', '往来记录'))}</p>
-        ${historyListHtml(selectedHistory)}
-        <div class="contacts-detail-actions">${actions}</div>
+    const dot = typeof root.uiStatusDot === 'function'
+      ? root.uiStatusDot({ label: online ? tr('contacts.online', '在线') : tr('contacts.offline', '离线'), tone: online ? 'success' : 'idle' })
+      : '';
+    const startBtn = typeof root.uiButton === 'function'
+      ? root.uiButton({
+        label: tr('contacts.start_chat', '发起对话'),
+        role: 'primary',
+        icon: 'at-sign',
+        disabled: !online,
+        attrs: { 'data-contact-start': contact.user_id },
+      })
+      : '';
+    const agentSelect = typeof root.uiSelect === 'function'
+      ? root.uiSelect({
+        id: 'contact-default-agent',
+        native: true,
+        ariaLabel: tr('contacts.default_agent', 'Agent'),
+        value: contact.default_agent_id || '',
+        options: [{ value: '', label: tr('contacts.default_agent_auto', '按接待时选择') }],
+        attrs: { 'data-contact-default-agent': contact.user_id },
+      })
+      : '';
+    const wsSelect = typeof root.uiSelect === 'function'
+      ? root.uiSelect({
+        id: 'contact-default-workspace',
+        native: true,
+        ariaLabel: tr('contacts.default_workspace', '工作区'),
+        value: contact.default_workspace || '',
+        options: [{ value: '', label: tr('contacts.default_workspace_auto', '按接待时选择') }],
+        attrs: { 'data-contact-default-workspace': contact.user_id },
+      })
+      : '';
+    const deleteBtn = typeof root.uiButton === 'function'
+      ? root.uiButton({ label: tr('contacts.delete', '删除联系人'), role: 'danger', attrs: { 'data-contact-delete': contact.user_id } })
+      : '';
+    const head = `<div class="contacts-detail-head">
+        ${dot}
+        ${contact.phone_masked ? `<span class="contacts-detail-phone mono">${esc(contact.phone_masked)}</span>` : ''}
+        <span class="contacts-detail-spacer"></span>
+        ${startBtn}
       </div>`;
-    const card = typeof root.uiCard === 'function'
-      ? root.uiCard({ bodyHtml: body, className: 'contacts-detail-card', attrs: { 'data-contact-detail': contact.user_id } })
-      : `<section class="contacts-detail" data-contact-detail="${esc(contact.user_id)}">${body}</section>`;
-    return `<div class="contacts-page contacts-detail-page">${header}${card}</div>`;
-  }
-
-  function emptyState(titleKey, fallback, action) {
-    if (typeof root.uiEmptyState !== 'function') return `<div class="contacts-empty">${esc(tr(titleKey, fallback))}</div>`;
-    return root.uiEmptyState({ kind: 'actionable', title: tr(titleKey, fallback), action: action || undefined });
-  }
-
-  function renderContactsTab(api) {
-    const all = api ? api.list() : [];
-    const list = visibleContacts(all);
-    const toolbar = `
-      <div class="contacts-toolbar">
-        ${typeof root.uiInput === 'function'
-          ? root.uiInput({
-            id: 'contacts-search',
-            type: 'search',
-            value: keyword,
-            placeholder: tr('contacts.search_placeholder', '搜索联系人'),
-            attrs: { 'data-contacts-search': '1' },
-          })
-          : ''}
-        ${typeof root.uiSegmentedControl === 'function'
-          ? root.uiSegmentedControl({
-            ariaLabel: tr('contacts.filter', '筛选联系人'),
-            items: [
-              { id: 'all', label: tr('contacts.filter_all', '全部'), active: !onlineOnly },
-              { id: 'online', label: tr('contacts.filter_online', '在线'), active: onlineOnly },
-            ],
-          })
-          : ''}
-      </div>`;
-    const body = list.length
-      ? `<div class="contacts-rows">${list.map(contactRow).join('')}</div>`
-      : (all.length
-        ? emptyState('contacts.no_match', '没有匹配的联系人')
-        : emptyState(
-          'contacts.empty',
-          '还没有联系人。添加同事的手机号后，就可以在任务里 @ 对方。',
-          { label: tr('contacts.add', '添加联系人'), attrs: { 'data-contacts-add': '1' } },
-        ));
-    return `${toolbar}<div class="contacts-list-body">${body}</div>`;
-  }
-
-  function renderRequestsTab(api) {
-    const rows = api && typeof api.requests === 'function'
-      ? api.requests().filter((row) => row.state === 'pending')
-      : (api && typeof api.pendingRequests === 'function' ? api.pendingRequests() : []);
-    if (!rows.length) return emptyState('contacts.requests_empty', '没有新的联系人申请。');
-    return `<div class="contacts-rows">${rows.map(requestRow).join('')}</div>`;
+    const defaultScope = section(
+      tr('contacts.default_scope', '对方发来请求时默认使用'),
+      `<dl class="contacts-kv"><dt>${esc(tr('contacts.default_agent', 'Agent'))}</dt><dd>${agentSelect}</dd><dt>${esc(tr('contacts.default_workspace', '工作区'))}</dt><dd>${wsSelect}</dd></dl>`,
+    );
+    const history = section(tr('contacts.history', '往来记录'), historyTable(selectedHistory));
+    const danger = section('', `<div class="contacts-danger-row"><span class="contacts-danger-hint">${esc(tr('contacts.delete_hint', '删除后双方都不能再向对方发起对话。'))}</span>${deleteBtn}</div>`);
+    return `<div class="contacts-page contacts-detail-page">${header}<div class="contacts-detail-body">${head}${defaultScope}${history}${danger}</div></div>`;
   }
 
   function render() {
@@ -261,7 +279,6 @@
     const pendingCount = allRequests.filter((row) => row.state === 'pending').length;
     const contact = api ? api.list().find((row) => row.user_id === selectedUserId) : null;
 
-    // 形态 B：详情是独立一页，带返回；找不到联系人时退回列表。
     if (detailOpen && contact) {
       host.innerHTML = detailPageHtml(contact);
       bind(host);
@@ -273,39 +290,40 @@
     const header = typeof root.uiPageHeader === 'function'
       ? root.uiPageHeader({
         title: tr('contacts.title', '通讯录'),
-        actions: [{ label: tr('contacts.add', '添加联系人'), attrs: { 'data-contacts-add': '1' } }],
+        actions: [{ label: tr('contacts.add', '添加联系人'), icon: 'plus', attrs: { 'data-contacts-add': '1' } }],
       })
       : `<h1 class="contacts-title">${esc(tr('contacts.title', '通讯录'))}</h1>`;
     const tabs = typeof root.uiSegmentedControl === 'function'
       ? root.uiSegmentedControl({
         ariaLabel: tr('contacts.title', '通讯录'),
         role: 'tablist',
+        value: activeTab,
         items: [
-          { id: 'contacts', label: tr('contacts.tab.contacts', '联系人'), active: activeTab === 'contacts' },
-          { id: 'requests', label: pendingCount ? `${tr('contacts.tab.requests', '新的联系人')} (${pendingCount})` : tr('contacts.tab.requests', '新的联系人'), active: activeTab === 'requests' },
+          { value: 'contacts', label: tr('contacts.tab.contacts', '联系人'), count: api ? api.list().length : 0 },
+          { value: 'requests', label: tr('contacts.tab.requests', '新的联系人'), count: pendingCount },
         ],
       })
       : '';
     const noticeHtml = notice ? `<div class="contacts-expired-notice" role="status">${esc(notice)}</div>` : '';
-    const body = activeTab === 'contacts' ? renderContactsTab(api) : `<div class="contacts-requests">${renderRequestsTab(api)}</div>`;
+    const body = activeTab === 'contacts' ? renderContactsTab(api) : renderRequestsTab(api);
     host.innerHTML = `<div class="contacts-page">${header}${noticeHtml}${tabs}${body}</div>`;
     bind(host);
   }
 
   function bind(host) {
-    host.querySelectorAll('.ui-segmented-item, [data-contacts-tab]').forEach((node) => {
+    host.querySelectorAll('.ui-segmented-control button[data-value]').forEach((node) => {
       node.addEventListener('click', (event) => {
-        const id = node.dataset.contactsTab || node.dataset.value || node.getAttribute('data-id');
-        if (!id) return;
-        if (id === 'all' || id === 'online') {
+        const value = node.getAttribute('data-value');
+        if (!value) return;
+        if (value === 'all' || value === 'online') {
           event.preventDefault();
-          onlineOnly = id === 'online';
+          onlineOnly = value === 'online';
           render();
           return;
         }
-        if (id === activeTab) return;
+        if (value === activeTab) return;
         event.preventDefault();
-        activeTab = id;
+        activeTab = value;
         render();
       });
     });
@@ -314,15 +332,23 @@
       search.value = keyword;
       search.addEventListener('input', () => {
         keyword = String(search.value || '');
-        // 重渲染会丢焦点：只更新列表区域，输入框保持原样。
         const listPane = host.querySelector('.contacts-list-body');
         const api = contactsApi();
-        if (listPane && api) listPane.innerHTML = renderContactsTab(api);
-        bind(host.querySelector('.contacts-list-body') || host);
+        if (listPane && api) {
+          listPane.innerHTML = renderContactsTab(api);
+          bind(host.querySelector('.contacts-list-body') || host);
+        }
       });
     }
     host.querySelectorAll('[data-contacts-add]').forEach((node) => {
       node.addEventListener('click', () => { void addContact(); });
+    });
+    host.querySelectorAll('[data-contacts-back]').forEach((node) => {
+      node.addEventListener('click', (event) => {
+        event.preventDefault();
+        detailOpen = false;
+        render();
+      });
     });
     host.querySelectorAll('[data-request-accept]').forEach((node) => {
       node.addEventListener('click', () => { void accept(node.dataset.requestAccept); });
@@ -336,16 +362,9 @@
         void deleteContact(node.dataset.contactDelete);
       });
     });
-    host.querySelectorAll('[data-contacts-back]').forEach((node) => {
-      node.addEventListener('click', (event) => {
-        event.preventDefault();
-        detailOpen = false;
-        render();
-      });
-    });
     host.querySelectorAll('[data-contact-card]').forEach((node) => {
       node.addEventListener('click', (event) => {
-        if (event.target && event.target.closest && event.target.closest('button')) return;
+        if (event.target && event.target.closest && event.target.closest('button, a')) return;
         void selectContact(node.dataset.contactCard);
       });
     });

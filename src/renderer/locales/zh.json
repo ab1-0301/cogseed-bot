@@ -10797,5 +10797,17 @@
   "contacts.no_match": "没有匹配的联系人",
   "contacts.select_hint": "选择左侧联系人查看详情与往来记录",
   "contacts.unknown_peer": "未知联系人",
-  "contacts.back": "返回"
+  "contacts.back": "返回",
+  "contacts.empty_online": "没有在线的联系人",
+  "contacts.received_requests": "收到的申请",
+  "contacts.sent_requests": "我发出的申请",
+  "contacts.default_scope": "对方发来请求时默认使用",
+  "contacts.default_agent": "Agent",
+  "contacts.default_workspace": "工作区",
+  "contacts.default_agent_auto": "按接待时选择",
+  "contacts.default_workspace_auto": "按接待时选择",
+  "contacts.delete_hint": "删除后双方都不能再向对方发起对话。",
+  "contacts.history_time": "时间",
+  "contacts.history_direction": "方向",
+  "contacts.history_content": "内容"
 }

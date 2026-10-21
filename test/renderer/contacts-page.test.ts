@@ -44,8 +44,10 @@ function createHarness(): Harness {
     ),
     uiBadge: (o: any) => `<badge>${o.label}</badge>`,
     uiStatusDot: (o: any) => `<dot data-tone="${o.tone}">${o.label}</dot>`,
+    uiResourceGrid: (o: any) => `<grid>${o.bodyHtml || ''}</grid>`,
+    uiStatusPill: (o: any) => `<pill>${o.label}</pill>`,
     uiCard: (o: any) => `<card data-id="${(o.attrs || {})['data-contact-card'] || (o.attrs || {})['data-request-row'] || ''}">${o.bodyHtml || ''}</card>`,
-    uiResourceCard: (o: any) => `<card data-id="${o.attrs && o.attrs['data-contact-card']}">${o.title}${o.description || ''}${(o.actions || []).map((a: any) => `<btn data-attrs="${JSON.stringify(a.attrs || {})}"${a.disabled ? ' disabled' : ''}>${a.label}</btn>`).join('')}</card>`,
+    uiResourceCard: (o: any) => `<card data-id="${(o.attrs || {})['data-contact-card'] || (o.attrs || {})['data-request-row'] || ''}">${o.title}${o.description || ''}${o.status ? `<pill>${o.status.label}</pill>` : ''}${o.bodyHtml || ''}${(o.actions || []).map((a: any) => `<btn data-attrs="${JSON.stringify(a.attrs || {})}"${a.disabled ? ' disabled' : ''}>${a.label}</btn>`).join('')}</card>`,
     uiButton: (o: any) => `<button data-attrs="${JSON.stringify(o.attrs || {})}">${o.label}</button>`,
     uiEmptyState: (o: any) => `<empty>${o.title}</empty>`,
     uiPageHeader: (o: any) => `<header>${o.title}${(o.actions || []).map((a: any) => `<btn data-attrs="${JSON.stringify(a.attrs || {})}">${a.label}</btn>`).join('')}</header>`,
@@ -93,7 +95,7 @@ describe('contacts page › rendering', () => {
     const html = h.html();
     expect(html).toContain('data-id="cs_alice"');
     expect(html).toContain('data-id="cs_bob"');
-    expect(html).toContain('138****1234');
+    expect(html).toContain('在线');
     // Offline card carries the disabled attribute on its start-chat button.
     const bobCard = html.split('<card').find((chunk) => chunk.includes('cs_bob')) || '';
     expect(bobCard).toContain('disabled');

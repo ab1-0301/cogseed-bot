@@ -34064,7 +34064,7 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   white-space: nowrap;
 }
 
-/* A2A 通讯录页（形态 B：整宽列表 + 独立详情页） */
+/* A2A 通讯录（对齐原型：网格卡片列表 + 详情三区块） */
 .contacts-page {
   display: flex;
   flex-direction: column;
@@ -34072,15 +34072,6 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   padding: 16px 20px 24px;
   min-height: 0;
   overflow: auto;
-}
-
-.contacts-expired-notice {
-  padding: 8px 12px;
-  border-left: 3px solid var(--warning, #d97706);
-  border-radius: 4px;
-  background: rgba(217, 119, 6, 0.06);
-  color: var(--text-muted, #666);
-  font-size: 12px;
 }
 
 .contacts-toolbar {
@@ -34095,87 +34086,65 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   min-width: 200px;
 }
 
-.contacts-list-body,
-.contacts-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-/* 紧凑行：整宽一行放姓名/状态/操作。
-   选择器要压过 ui-components.css 的 .ui-resource-card（同权重、更晚加载）。 */
-.contacts-page .contacts-row-card {
-  padding: 10px 14px;
-  max-width: none;
-}
-
-.contacts-row-inner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.contacts-row-status {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-muted, #bbb);
-}
-
-.contacts-row-status.is-online { background: var(--success, #16a34a); }
-.contacts-row-status.is-offline { background: var(--text-muted, #bbb); }
-
-.contacts-row-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.contacts-row-name {
-  font-size: 14px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.contacts-row-meta {
+.contacts-expired-notice {
+  padding: 8px 12px;
+  border-left: 3px solid var(--warning, #d97706);
+  border-radius: 4px;
+  background: rgba(217, 119, 6, 0.06);
+  color: var(--text-muted, #666);
   font-size: 12px;
-  color: var(--text-muted, #888);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.contacts-row-actions { display: flex; gap: 8px; flex: 0 0 auto; }
+.contacts-page .section-title {
+  margin: 8px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong, #333);
+}
 
-/* 列表行可点：给出明确的悬停反馈（整行进入详情） */
-.contacts-page .contacts-row-card { cursor: pointer; }
-.contacts-page .contacts-row-card:hover { background: rgba(0, 0, 0, 0.02); }
+/* 卡片可点进详情 */
+.contacts-page [data-contact-card] { cursor: pointer; }
 
-/* 详情独立页 */
-.contacts-detail-page { max-width: 880px; }
-.contacts-page .contacts-detail-card { padding: 16px 18px; max-width: none; }
+/* 详情页 */
+.contacts-detail-page { max-width: 900px; }
+
+.contacts-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 
 .contacts-detail-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: 10px;
+  padding: 4px 0 2px;
 }
 
-.contacts-detail-state { font-size: 13px; }
-.contacts-detail-meta { margin: 0; color: var(--text-muted, #888); font-size: 12px; }
+.contacts-detail-phone { font-size: 13px; color: var(--text-muted, #666); }
+.contacts-detail-spacer { flex: 1 1 auto; }
 
-.contacts-detail-label {
-  margin: 14px 0 6px;
-  color: var(--text-muted, #888);
-  font-size: 12px;
+.contacts-detail-meta { margin: 0 0 8px; color: var(--text-muted, #888); font-size: 12px; }
+
+.contacts-kv {
+  display: grid;
+  grid-template-columns: 88px 1fr;
+  gap: 8px 12px;
+  align-items: center;
+  margin: 0;
 }
+
+.contacts-kv dt { color: var(--text-muted, #888); font-size: 12px; }
+.contacts-kv dd { margin: 0; min-width: 0; }
+
+.contacts-danger-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.contacts-danger-hint { color: var(--text-muted, #888); font-size: 12px; flex: 1 1 auto; }
 
 .contacts-history {
   list-style: none;
@@ -34184,17 +34153,7 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   display: flex;
   flex-direction: column;
   gap: 6px;
+  font-size: 12px;
 }
 
-.contacts-history-row { display: flex; gap: 10px; font-size: 12px; }
-.contacts-history-time { color: var(--text-muted, #888); flex: 0 0 auto; }
-.contacts-history-dir { flex: 0 0 auto; }
-.contacts-history-summary { flex: 1 1 auto; }
-.contacts-history-empty { color: var(--text-muted, #888); font-size: 12px; }
-
-.contacts-detail-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 18px;
-}
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
