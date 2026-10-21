@@ -124,4 +124,21 @@ describe('contacts store › relationship and history', () => {
     const rows = await s.listHistory(USER);
     expect(rows.map((row) => row.summary)).toEqual(['ok']);
   });
+
+  it('creates requests with a 30-minute expiry and reports them expired lazily', async () => {
+    const s = await store();
+    const created = await s.requestAdd(USER, { phone: '13800001234', peerUserId: 'cs_dan' });
+    const ttl = Date.parse(created.expiresAt || '') - Date.parse(created.createdAt);
+    expect(ttl).toBe(s.CONTACT_REQUEST_TTL_MS);
+    expect((await s.listRequests(USER))[0].state).toBe('pending');
+
+    const file = JSON.parse(fs.readFileSync(s.__paths.requests(USER), 'utf8'));
+    const past = new Date(Date.now() - 1000).toISOString();
+    fs.writeFileSync(s.__paths.requests(USER), JSON.stringify({
+      ...file,
+      requests: file.requests.map((row: any) => (row.id === created.id ? { ...row, expiresAt: past } : row)),
+    }));
+    const [row] = await s.listRequests(USER);
+    expect(row.state).toBe('expired');
+  });
 });

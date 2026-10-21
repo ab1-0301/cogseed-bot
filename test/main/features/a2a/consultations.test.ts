@@ -101,4 +101,17 @@ describe('a2a consultations › 5-minute nudge (D-23)', () => {
     const answered = await c.answerConsultation(UID, created.id, 'decline');
     expect(c.needsNudge(answered!, later + 60000)).toBe(false);
   });
+
+  it('marks the nudge once and does not repeat it', async () => {
+    const c = await mod();
+    const created = await c.createConsultation(UID, base);
+    const later = Date.parse(created.createdAt) + c.A2A_CONSULTATION_NUDGE_MS + 1;
+    const first = await c.nudgePendingConsultations(UID, later);
+    expect(first.map((row) => row.id)).toEqual([created.id]);
+    expect(first[0].nudgedAt).toBeTruthy();
+    expect(await c.nudgePendingConsultations(UID, later + 60000)).toEqual([]);
+
+    const fresh = await c.createConsultation(UID, { ...base, conversationId: 'conv-a2a-2' });
+    expect(await c.nudgePendingConsultations(UID, Date.parse(fresh.createdAt) + 1000)).toEqual([]);
+  });
 });

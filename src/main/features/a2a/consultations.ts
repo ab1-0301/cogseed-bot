@@ -34,6 +34,8 @@ export interface A2AConsultationRecord {
   answeredAt?: string;
   /** The receiver's final wording when they revised; otherwise the proposed text. */
   finalReply?: string;
+  /** When the 5-minute nudge fired (D-23); set once so it is not re-sent. */
+  nudgedAt?: string;
 }
 
 interface ConsultationsFile { version: 1; consultations: A2AConsultationRecord[] }
@@ -150,6 +152,26 @@ export function needsNudge(record: A2AConsultationRecord, now = Date.now()): boo
   if (record.state !== 'pending') return false;
   const createdAt = Date.parse(record.createdAt);
   return Number.isFinite(createdAt) && now - createdAt >= A2A_CONSULTATION_NUDGE_MS;
+}
+
+/**
+ * Mark pending consultations whose 5-minute window has passed (D-23).
+ *
+ * The flag is what the initiator's side turns into「需要 B 本人确认，稍后回复」and
+ * what makes the receiver's strip show that the peer is waiting. It is written once
+ * (`nudgedAt`) so re-reading does not re-notify.
+ */
+export async function nudgePendingConsultations(userId: string, now = Date.now()): Promise<A2AConsultationRecord[]> {
+  const file = await readFile(userId);
+  const nudged: A2AConsultationRecord[] = [];
+  const next = file.consultations.map((row) => {
+    if (row.nudgedAt || !needsNudge(row, now)) return row;
+    const updated: A2AConsultationRecord = { ...row, nudgedAt: new Date(now).toISOString() };
+    nudged.push(updated);
+    return updated;
+  });
+  if (nudged.length) await writeFile(userId, next);
+  return nudged;
 }
 
 /** The text that may be sent to the peer, if any. */

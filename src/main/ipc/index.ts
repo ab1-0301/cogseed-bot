@@ -3742,6 +3742,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       proposedReply: String(proposedReply || ''),
     }),
   }),
+  // 5 分钟提示（D-23）：把仍待决且超过窗口的请示标记一次，供发起方显示「稍后回复」。
+  'a2a.consultations.nudge': async (_args, ctx) => ({
+    nudged: await a2aConsultations.nudgePendingConsultations(ctx.userId),
+  }),
   'a2a.consultations.answer': async ({ id, decision, text }, ctx) => ({
     consultation: await a2aConsultations.answerConsultation(
       ctx.userId,

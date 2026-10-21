@@ -65,6 +65,9 @@ interface RequestsFile { version: 1; requests: ContactRequestRecord[] }
 
 const CONTACTS_VERSION = 1 as const;
 
+/** 对话请求 30 分钟未处理即作废（D-20）。 */
+export const CONTACT_REQUEST_TTL_MS = 30 * 60 * 1000;
+
 /** Three booleans, nothing else (H-02). */
 export interface PhoneLookupResult {
   registered: boolean;
@@ -168,6 +171,7 @@ export async function requestAdd(
     ...(input.note ? { note: input.note } : {}),
     state: 'pending',
     createdAt: now,
+    expiresAt: new Date(Date.parse(now) + CONTACT_REQUEST_TTL_MS).toISOString(),
   };
   await writeRequestsFile(userId, [...file.requests, record]);
   return record;
@@ -175,7 +179,11 @@ export async function requestAdd(
 
 export async function listRequests(userId: string): Promise<ContactRequestRecord[]> {
   const file = await readRequestsFile(userId);
-  return file.requests.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const now = Date.now();
+  return file.requests
+    // 读时惰性判过期：不依赖定时器，客户端离线期间也正确（D-20）。
+    .map((row) => (isRequestExpired(row, now) ? { ...row, state: 'expired' as const } : row))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
 /** 30 分钟未处理即过期（D-20），惰性判定，离线客户端也正确。 */
