@@ -34064,10 +34064,148 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   white-space: nowrap;
 }
 
-/* 联系人详情（AC-11）：往来记录列表 */
+/* A2A 通讯录页（主从两栏） */
+.contacts-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px 24px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.contacts-expired-notice {
+  padding: 8px 12px;
+  border-left: 3px solid var(--warning, #d97706);
+  border-radius: 4px;
+  background: rgba(217, 119, 6, 0.06);
+  color: var(--text-muted, #666);
+  font-size: 12px;
+}
+
+.contacts-layout {
+  display: grid;
+  grid-template-columns: minmax(300px, 420px) minmax(320px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.contacts-list-pane,
+.contacts-detail-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.contacts-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.contacts-toolbar .ui-input {
+  flex: 1 1 160px;
+  min-width: 140px;
+}
+
+.contacts-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 紧凑行：一行放姓名/状态/操作，不做大面积留白 */
+.contacts-row-card {
+  padding: 10px 12px;
+}
+
+.contacts-row-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.contacts-row-status {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted, #bbb);
+}
+
+.contacts-row-status.is-online { background: var(--success, #16a34a); }
+.contacts-row-status.is-offline { background: var(--text-muted, #bbb); }
+
+.contacts-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.contacts-row-name {
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.contacts-row-meta {
+  font-size: 12px;
+  color: var(--text-muted, #888);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.contacts-row-actions {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+/* 选中行：与右侧详情建立主从关系 */
+.contacts-rows [data-contact-card][data-contact-current="1"] {
+  outline: 2px solid var(--accent, #16a34a);
+  outline-offset: -1px;
+  border-radius: 8px;
+}
+
+.contacts-detail-pane.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  border: 1px dashed rgba(0, 0, 0, 0.12);
+  border-radius: 8px;
+}
+
+.contacts-detail-hint {
+  margin: 0;
+  color: var(--text-muted, #888);
+  font-size: 13px;
+}
+
+.contacts-detail-card { padding: 14px 16px; }
+
+.contacts-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.contacts-detail-name { font-size: 15px; font-weight: 600; }
+.contacts-detail-state { font-size: 12px; color: var(--text-muted, #888); }
+
 .contacts-detail-meta,
 .contacts-detail-label {
-  margin: 0 0 6px;
+  margin: 8px 0 6px;
   color: var(--text-muted, #888);
   font-size: 12px;
 }
@@ -34078,33 +34216,18 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
-.contacts-history-row {
-  display: flex;
-  gap: 8px;
-  font-size: 12px;
-}
-
+.contacts-history-row { display: flex; gap: 10px; font-size: 12px; }
 .contacts-history-time { color: var(--text-muted, #888); flex: 0 0 auto; }
 .contacts-history-dir { flex: 0 0 auto; }
 .contacts-history-summary { flex: 1 1 auto; }
 .contacts-history-empty { color: var(--text-muted, #888); font-size: 12px; }
 
-/* 通讯录侧栏角标（AC-01）：未处理的联系人申请数量 */
-.sidebar-btn-badge {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-}
-
-/* 过期提示（AC-17）：我发出的请求对方未响应 */
-.contacts-expired-notice {
-  margin: 8px 0;
-  padding: 8px 12px;
-  border-radius: 6px;
-  background: var(--surface-raised, rgba(0, 0, 0, 0.04));
-  color: var(--text-muted, #666);
-  font-size: 12px;
+.contacts-detail-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 14px;
 }

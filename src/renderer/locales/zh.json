@@ -10789,5 +10789,12 @@
   "contacts.delete_title": "删除联系人",
   "contacts.delete_message": "删除后双方都不能再向对方发起；本机往来记录会保留。",
   "contacts.new_request": "收到新的联系人申请",
-  "contacts.expired_notice": "有 {count} 条请求对方未响应，可以重新发起"
+  "contacts.expired_notice": "有 {count} 条请求对方未响应，可以重新发起",
+  "contacts.search_placeholder": "搜索联系人",
+  "contacts.filter": "筛选联系人",
+  "contacts.filter_all": "全部",
+  "contacts.filter_online": "在线",
+  "contacts.no_match": "没有匹配的联系人",
+  "contacts.select_hint": "选择左侧联系人查看详情与往来记录",
+  "contacts.unknown_peer": "未知联系人"
 }

@@ -10789,5 +10789,12 @@
   "contacts.delete_title": "Delete contact",
   "contacts.delete_message": "Neither side can start again after deleting; local history is kept.",
   "contacts.new_request": "New contact request",
-  "contacts.expired_notice": "{count} request(s) got no response — you can send them again"
+  "contacts.expired_notice": "{count} request(s) got no response — you can send them again",
+  "contacts.search_placeholder": "Search contacts",
+  "contacts.filter": "Filter contacts",
+  "contacts.filter_all": "All",
+  "contacts.filter_online": "Online",
+  "contacts.no_match": "No matching contacts",
+  "contacts.select_hint": "Pick a contact to see details and history",
+  "contacts.unknown_peer": "Unknown contact"
 }

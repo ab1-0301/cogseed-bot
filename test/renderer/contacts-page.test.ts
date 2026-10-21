@@ -26,6 +26,7 @@ function createHarness(): Harness {
     set innerHTML(value: string) { html = value; },
     get innerHTML() { return html; },
     querySelectorAll: () => [],
+    querySelector: () => null,
     addEventListener: () => {},
   };
   const sandbox: Record<string, any> = {
@@ -43,6 +44,7 @@ function createHarness(): Harness {
     ),
     uiBadge: (o: any) => `<badge>${o.label}</badge>`,
     uiStatusDot: (o: any) => `<dot data-tone="${o.tone}">${o.label}</dot>`,
+    uiCard: (o: any) => `<card data-id="${(o.attrs || {})['data-contact-card'] || (o.attrs || {})['data-request-row'] || ''}">${o.bodyHtml || ''}</card>`,
     uiResourceCard: (o: any) => `<card data-id="${o.attrs && o.attrs['data-contact-card']}">${o.title}${o.description || ''}${(o.actions || []).map((a: any) => `<btn data-attrs="${JSON.stringify(a.attrs || {})}"${a.disabled ? ' disabled' : ''}>${a.label}</btn>`).join('')}</card>`,
     uiButton: (o: any) => `<button data-attrs="${JSON.stringify(o.attrs || {})}">${o.label}</button>`,
     uiEmptyState: (o: any) => `<empty>${o.title}</empty>`,
