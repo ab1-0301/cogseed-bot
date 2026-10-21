@@ -124,6 +124,8 @@ export const userLocalRoot  = (uid: string) => path.join(userRoot(uid), 'local')
 export const userContactsFile         = (uid: string) => path.join(userLocalRoot(uid), 'contacts.json');
 export const userContactRequestsFile  = (uid: string) => path.join(userLocalRoot(uid), 'contact-requests.json');
 export const userContactHistoryFile   = (uid: string) => path.join(userLocalRoot(uid), 'contact-history.jsonl');
+// A2A 请示（D-7）：接收方本人对助理拟回复的裁决，只存本机。
+export const userA2AConsultationsFile   = (uid: string) => path.join(userLocalRoot(uid), 'a2a-consultations.json');
 
 // Creator Mode control-plane data. Cloud stores user-authored drafts, immutable
 // versions, state pointers, and audit history; local is reserved for machine-

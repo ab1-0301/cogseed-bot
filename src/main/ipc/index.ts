@@ -40,6 +40,7 @@ import * as spaceFiles from '../features/project_files';
 import * as spaceLibraryIndexer from '../features/project_library_indexer';
 import * as groupChat from '../features/group_chat';
 import * as contacts from '../features/contacts/store';
+import * as a2aConsultations from '../features/a2a/consultations';
 import * as confirmCards from '../features/group_chat/confirm-cards';
 import { GroupEventChatProjector } from '../features/chat_events/project-group-event';
 import {
@@ -3723,6 +3724,32 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'contacts.history': async ({ userId }, ctx) => (
     { history: await contacts.listHistory(ctx.userId, userId ? String(userId) : undefined) }
   ),
+
+  // ── A2A 请示（D-7）─────────────────────────────────────────────
+  // 接收方本人对助理拟回复的裁决；只在本机，永不过 Hub（D-10）。
+  'a2a.consultations.list': async ({ conversationId, state } = {}, ctx) => ({
+    consultations: await a2aConsultations.listConsultations(ctx.userId, {
+      ...(conversationId ? { conversationId: String(conversationId) } : {}),
+      ...(state ? { state: String(state) as never } : {}),
+    }),
+  }),
+  'a2a.consultations.create': async ({ conversationId, peerUserId, peerName, question, proposedReply }, ctx) => ({
+    consultation: await a2aConsultations.createConsultation(ctx.userId, {
+      conversationId: String(conversationId || ''),
+      peerUserId: String(peerUserId || ''),
+      ...(peerName ? { peerName: String(peerName) } : {}),
+      question: String(question || ''),
+      proposedReply: String(proposedReply || ''),
+    }),
+  }),
+  'a2a.consultations.answer': async ({ id, decision, text }, ctx) => ({
+    consultation: await a2aConsultations.answerConsultation(
+      ctx.userId,
+      String(id || ''),
+      String(decision || '') as never,
+      text ? String(text) : undefined,
+    ),
+  }),
 
   'groupChat.runtimeStatus': async (args, ctx) => {
     const { cid } = args;
