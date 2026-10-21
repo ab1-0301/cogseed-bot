@@ -43,10 +43,10 @@ function createHarness(): Harness {
     ),
     uiBadge: (o: any) => `<badge>${o.label}</badge>`,
     uiStatusDot: (o: any) => `<dot data-tone="${o.tone}">${o.label}</dot>`,
-    uiCard: (o: any) => `<card data-id="${o.attrs && o.attrs['data-contact-card']}">${o.title}${o.body}${(o.actions || []).join('')}</card>`,
+    uiResourceCard: (o: any) => `<card data-id="${o.attrs && o.attrs['data-contact-card']}">${o.title}${o.description || ''}${(o.actions || []).map((a: any) => `<btn data-attrs="${JSON.stringify(a.attrs || {})}"${a.disabled ? ' disabled' : ''}>${a.label}</btn>`).join('')}</card>`,
     uiButton: (o: any) => `<button data-attrs="${JSON.stringify(o.attrs || {})}">${o.label}</button>`,
     uiEmptyState: (o: any) => `<empty>${o.title}</empty>`,
-    uiPageHeader: (o: any) => `<header>${o.title}${(o.actions || []).join('')}</header>`,
+    uiPageHeader: (o: any) => `<header>${o.title}${(o.actions || []).map((a: any) => `<btn data-attrs="${JSON.stringify(a.attrs || {})}">${a.label}</btn>`).join('')}</header>`,
     uiSegmentedControl: (o: any) => `<tabs>${o.items.map((i: any) => i.label).join('|')}</tabs>`,
     contacts: {
       list: () => contacts,
@@ -90,7 +90,7 @@ describe('contacts page › rendering', () => {
     expect(html).toContain('138****1234');
     // Offline card carries the disabled attribute on its start-chat button.
     const bobCard = html.split('<card').find((chunk) => chunk.includes('cs_bob')) || '';
-    expect(bobCard).toContain('"disabled":"disabled"');
+    expect(bobCard).toContain('disabled');
   });
 
   it('exposes accept/reject only for a pending incoming request', () => {

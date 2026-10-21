@@ -52,26 +52,24 @@
   }
 
   function contactCard(contact) {
-    if (typeof root.uiCard !== 'function') return '';
-    const action = typeof root.uiButton === 'function'
-      ? root.uiButton({
-        label: tr('contacts.start_chat', '发起对话'),
-        role: 'secondary',
-        size: 'sm',
-        attrs: { 'data-contact-start': contact.user_id, ...(contact.online === false ? { disabled: 'disabled' } : {}) },
-      })
-      : '';
-    const title = `<span class="contacts-card-title">${esc(contact.name)}</span>`;
+    const online = contact.online !== false;
     const meta = [
-      onlineDot(contact.online !== false),
-      contact.phone_masked ? `<span class="contacts-card-phone">${esc(contact.phone_masked)}</span>` : '',
-    ].filter(Boolean).join('');
-    return root.uiCard({
-      title,
-      body: `<div class="contacts-card-meta">${meta}</div>`,
-      actions: action ? [action] : [],
-      attrs: { 'data-contact-card': contact.user_id },
-    });
+      online ? tr('contacts.online', '在线') : tr('contacts.offline', '离线'),
+      contact.phone_masked || '',
+    ].filter(Boolean).join(' · ');
+    if (typeof root.uiResourceCard === 'function') {
+      return root.uiResourceCard({
+        title: String(contact.name || contact.user_id),
+        description: `${onlineDot(online)}${esc(meta)}`,
+        actions: [{
+          label: tr('contacts.start_chat', '发起对话'),
+          attrs: { 'data-contact-start': contact.user_id },
+          disabled: !online,
+        }],
+        attrs: { 'data-contact-card': contact.user_id },
+      });
+    }
+    return `<div class="contacts-card" data-contact-card="${esc(contact.user_id)}">${esc(contact.name || contact.user_id)}</div>`;
   }
 
   function requestRow(request) {
@@ -106,9 +104,7 @@
       return emptyState(
         'contacts.empty',
         '还没有联系人。添加同事的手机号后，就可以在任务里 @ 对方。',
-        typeof root.uiButton === 'function'
-          ? { label: tr('contacts.add', '添加联系人'), attrs: { 'data-contacts-add': '1' } }
-          : undefined,
+        { label: tr('contacts.add', '添加联系人'), attrs: { 'data-contacts-add': '1' } },
       );
     }
     return `<div class="contacts-list">${rows.map(contactCard).filter(Boolean).join('')}</div>`;
@@ -128,9 +124,7 @@
     const header = typeof root.uiPageHeader === 'function'
       ? root.uiPageHeader({
         title: tr('contacts.title', '通讯录'),
-        actions: typeof root.uiButton === 'function'
-          ? [root.uiButton({ label: tr('contacts.add', '添加联系人'), role: 'primary', attrs: { 'data-contacts-add': '1' } })]
-          : [],
+        actions: [{ label: tr('contacts.add', '添加联系人'), attrs: { 'data-contacts-add': '1' } }],
       })
       : `<h1 class="contacts-title">${esc(tr('contacts.title', '通讯录'))}</h1>`;
     const tabs = typeof root.uiSegmentedControl === 'function'
