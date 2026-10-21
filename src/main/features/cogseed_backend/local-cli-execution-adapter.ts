@@ -363,6 +363,20 @@ async function* runViaP3394Gateway(
     yield { type: 'error', ...base, status: 'failed', error: 'p3394 gateway execution ended without a result' };
     return;
   }
+  if (result.background) {
+    // Decision 2 phase 1: the gateway accepted the run as a background job. This
+    // is NOT the task result — report a non-terminal `background` status so the
+    // task stays live and the UI shows "已转后台"; phase 2 arrives later through
+    // the hub's independent channel.
+    yield {
+      type: 'result',
+      ...base,
+      status: 'background',
+      text: result.text || '',
+      metadata: { background: result.background, p3394: true },
+    };
+    return;
+  }
   if (result.failureCode || result.error) {
     yield {
       type: 'error',

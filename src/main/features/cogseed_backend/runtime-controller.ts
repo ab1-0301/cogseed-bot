@@ -738,7 +738,10 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
       }
       const latest = await readCogSeedTask(userId, task.taskId);
       if (activeRuns.get(task.taskId) === controller
-        && latest && !terminal(latest) && latest.status !== 'recoverable') {
+        && latest && !terminal(latest) && latest.status !== 'recoverable'
+        // Decision 1B: a promoted run legitimately outlives its stream / turn — the
+        // background job owns it now, so this is not a lost run.
+        && latest.status !== 'background') {
         const errorCode = controller.signal.aborted && controller.signal.reason === 'runtime_restart'
           ? 'runtime_restart'
           : 'runtime_stream_ended';
