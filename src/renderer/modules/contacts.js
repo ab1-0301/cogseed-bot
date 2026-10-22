@@ -215,6 +215,17 @@
     updateNavBadge,
   };
 
+  /** 每隔一分钟重读一次联系人（在线状态会自然变化）。 */
+  const AUTO_REFRESH_MS = 60_000;
+  let autoRefreshTimer = null;
+  function startAutoRefresh() {
+    if (autoRefreshTimer) return;
+    if (typeof window.setInterval !== 'function') return;
+    autoRefreshTimer = window.setInterval(() => {
+      refresh().catch(() => { /* 后台刷新失败保留旧数据 */ });
+    }, AUTO_REFRESH_MS);
+  }
+
   window.contacts = api;
   window.getComposerContactCandidates = getComposerContactCandidates;
 
@@ -231,4 +242,8 @@
 
   // 首次进页面时预热一次；失败不阻断（例如无 IPC 的静态预览）。
   refresh().catch((error) => log.warn('contacts preload failed', error));
+
+  // 在线状态由服务端按心跳窗口判定，会自己变；缓存必须定期刷新，否则 @ 面板里的
+  // 「离线」会一直停在启动那一刻——而离线联系人在 PRD 里不可选，等于发不出去。
+  startAutoRefresh();
 })();

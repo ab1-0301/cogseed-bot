@@ -18,6 +18,8 @@ interface Harness {
   events: any[];
   badge: () => number;
   toasts: any[];
+  /** 模块注册的定时刷新回调（在线状态会变，缓存不能停在启动那一刻）。 */
+  intervals: Array<() => void>;
 }
 
 interface BadgeHost {
@@ -50,6 +52,7 @@ function createHarness(
     cogseed: { invoke },
   };
   const toasts: any[] = [];
+  const intervals: Array<() => void> = [];
   let badgeNode: any = null;
   const badgeHost: BadgeHost = {
     children: [],
@@ -70,6 +73,8 @@ function createHarness(
     },
   };
   sandbox.document = doc;
+  sandbox.setInterval = (fn: () => void) => { intervals.push(fn); return intervals.length; };
+  sandbox.clearInterval = () => {};
   sandbox.uiToast = (message: string, opts?: unknown) => { toasts.push({ message, opts }); };
   sandbox.uiBadge = (o: any) => `<badge>${o.label}</badge>`;
   sandbox.window = sandbox;
@@ -82,6 +87,7 @@ function createHarness(
       return match ? Number(match[1]) : 0;
     },
     toasts,
+    intervals,
     api: sandbox.window.contacts,
     invoke,
     candidates: () => sandbox.window.getComposerContactCandidates(),
@@ -164,4 +170,19 @@ describe('contacts bridge › sidebar badge (AC-01)', () => {
     expect(h.toasts.length).toBe(2);
   });
 });
+});
+
+describe('contacts bridge › stale presence', () => {
+  it('re-reads the roster on a timer so a contact does not stay 「离线」 forever', async () => {
+    const h = createHarness({
+      'contacts.list': { ok: true, contacts: [{ userId: 'cs_alice', name: 'Alice', online: false }] },
+    });
+    await flush();
+    const listCalls = () => h.invoke.mock.calls.filter((call) => call[0] === 'contacts.list').length;
+    const before = listCalls();
+    expect(h.intervals.length).toBeGreaterThan(0);
+    for (const tick of h.intervals) tick();
+    await flush();
+    expect(listCalls()).toBeGreaterThan(before);
+  });
 });
