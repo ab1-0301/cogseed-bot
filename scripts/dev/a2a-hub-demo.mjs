@@ -69,7 +69,7 @@ log('A 查号 →', JSON.stringify(r.json.data));
 r = await call('/api/v1/a2a/contacts/requests', { method: 'POST', token: A.token, body: { phone: B.phone, note: 'A2A demo' } });
 log('A 发申请 →', JSON.stringify(r.json.data));
 if (!r.json.ok) throw new Error(`发起申请失败 ${JSON.stringify(r.json.error)}`);
-const requestId = r.json.data.request_id;
+const requestId = r.json.data.requestId || r.json.data.request_id;
 
 // 3) B 看到收到
 r = await call('/api/v1/a2a/contacts/requests', { token: B.token });
@@ -98,7 +98,7 @@ log('A 查 B 在线 →', JSON.stringify(r.json.data.presence));
 // 8) 对话请求：A 发起 → B 收到 → B 接受
 r = await call('/api/v1/a2a/requests', { method: 'POST', token: A.token, body: { to: B.accountId } });
 log('A 发起对话 →', JSON.stringify(r.json.data));
-const convId = r.json.data.requestId;
+const convId = r.json.data.requestId || r.json.data.request_id;
 r = await call(`/api/v1/a2a/requests/${convId}/accept`, { method: 'POST', token: B.token });
 log('B 接受对话 →', JSON.stringify(r.json.data));
 
