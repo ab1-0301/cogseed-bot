@@ -162,7 +162,20 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
           execution: { connector_id: connectorId, tool_name: toolName, arguments: args },
         }, async () => {
           try {
-            return capRuntimeResult('call_connector_tool', { content: JSON.stringify(await options.connectorManager!.callTool(options.userId, connectorId, toolName, args, _opts)) });
+            const raw = await options.connectorManager!.callTool(options.userId, connectorId, toolName, args, _opts);
+            // Meeting transcripts arrive twice (paragraph objects + flat text) and
+            // quickly exceed the inline cap. Persist the flat text in the task
+            // workspace and return transcript_path so the correction tools can
+            // read it by path instead of the model re-reading spilled chunks.
+            const { spillConnectorTranscript } = await import('../../../cogseed_backend/connector-transcript-spill');
+            const spilled = spillConnectorTranscript(
+              { content: JSON.stringify(raw) },
+              {
+                workingDir: options.workspaceRoot ?? options.allowedRoots[0] ?? '',
+                writableRoots: options.writableRoots ?? options.allowedRoots,
+              },
+            );
+            return capRuntimeResult('call_connector_tool', spilled);
           } catch (error) {
             return { content: (error instanceof Error ? error.message : String(error)), isError: true };
           }
