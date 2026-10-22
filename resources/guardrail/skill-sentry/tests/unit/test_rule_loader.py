@@ -63,6 +63,22 @@ class TestRulesetIsActuallyLoaded:
             "vendor/yaml 缺失：完整规则集的可用性又变成「取决于运行环境」"
         )
 
+    def test_default_ruleset_comes_from_current(self):
+        """默认版本必须读 CURRENT，否则新增规则包会「写了但没生效」。"""
+        current = (ROOT / "engine" / "rulesets" / "CURRENT").read_text("utf-8").strip()
+        assert rule_loader.DEFAULT_RULESET_VERSION == current
+
+    def test_current_ruleset_ships_native_detection_backends(self):
+        """当前规则包必须带漏洞快照与 YARA 签名包。
+
+        这两份文件是 2.3.0 两项能力的交付物；升规则包时漏掉它们，能力页会
+        重新退化成「需要额外工具 / 部分实现」，而扫描器本身不会报错。
+        """
+        directory = rule_loader.ruleset_dir(rule_loader.DEFAULT_RULESET_VERSION)
+        assert directory is not None
+        assert (directory / "vulnerabilities.jsonl").is_file()
+        assert list((directory / "yara").glob("*.yar"))
+
     def test_report_exposes_the_real_rules_source(self):
         """端到端：报告里那行字必须反映真相（UI 与集成方都读它）。"""
         coverage = scan(SAFE)["coverage"]

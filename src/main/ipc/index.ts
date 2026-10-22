@@ -4384,6 +4384,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { result: await skillReverify.reverifySkillDeep(ctx.userId, skillId) };
   },
 
+  /** Cancel an in-flight deep re-verify for one skill. A cancelled scan writes
+   *  no receipt: "we stopped" must never become a verdict. */
+  'skills.trust.cancel': async ({ skillId } = {}, ctx) => {
+    if (!skills.isScannableSkillId(skillId)) throw new Error('invalid skill id');
+    return { canceled: skillReverify.cancelReverify(ctx.userId, skillId) };
+  },
+
   /** Receipts on record, for a trust/audit surface. */
   'skills.trust.list': async (_args, ctx) => {
     // Display projection: the panel shows a security verdict, so it needs
@@ -4437,10 +4444,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
    *  path on demand (the install path deliberately does not carry findings)
    *  and returns a renderer-safe shape. Read-only: it never changes a verdict.
    */
-  'skills.security.report': async ({ skillId } = {}) => {
+  'skills.security.report': async ({ skillId } = {}, ctx) => {
     if (!skills.isScannableSkillId(skillId)) throw new Error('invalid skill id');
     const { reportForSkill } = await import('../features/security/security-report');
-    return reportForSkill(skillId);
+    return reportForSkill(ctx.userId, skillId);
   },
 
   /** Accept one finding's risk, with a reason and an expiry. */
@@ -4466,10 +4473,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   /** Risk acceptances on record for one skill. */
-  'skills.security.acceptances': async ({ skillId } = {}) => {
+  'skills.security.acceptances': async ({ skillId } = {}, ctx) => {
     if (!skills.isScannableSkillId(skillId)) throw new Error('invalid skill id');
     const { listAcceptances } = await import('../features/security/security-report');
-    return { acceptances: listAcceptances(skillId) };
+    return { acceptances: listAcceptances(ctx.userId, skillId) };
   },
 
   /** Serialize one skill's report for download (json / sarif / csv / markdown).
@@ -4478,12 +4485,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
    *  via a Blob, and adding a second file-writing surface in main for an
    *  export button would widen the paths that can write to disk for no gain.
    */
-  'skills.security.export': async ({ skillId, format } = {}) => {
+  'skills.security.export': async ({ skillId, format } = {}, ctx) => {
     if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
     const wanted = String(format || 'json');
     if (!['json', 'sarif', 'csv', 'markdown'].includes(wanted)) throw new Error('invalid format');
     const { reportForSkill, serializeReport } = await import('../features/security/security-report');
-    const result = await reportForSkill(skillId);
+    const result = await reportForSkill(ctx.userId, skillId);
     if (!result.ok || !result.evidence) return { ok: false, reason: result.reason || 'scan_failed' };
     return { ok: true, ...serializeReport(result.evidence, wanted as 'json') };
   },

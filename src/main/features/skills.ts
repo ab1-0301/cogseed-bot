@@ -213,6 +213,8 @@ export interface SkillListing {
      * would tell the user a `local` pass is as strong as a `deep` one.
      */
     scanner?: 'deep' | 'local';
+    /** Which check produced a `withheld` verdict: the deep scan or local rules. */
+    verdictSource?: 'local' | 'deep';
     /**
      * Attack-surface counts from the scan. Counts only, never matched text.
      *
@@ -1079,6 +1081,7 @@ async function _overlaySkillSecurity(list: SkillListing[], userId = getActiveUse
         // of unknown depth, and guessing the weaker value would put a "coverage
         // is weaker" caveat on skills that may well have had a full scan.
         ...(receipt.scanner ? { scanner: receipt.scanner } : {}),
+        ...(receipt.verdictSource ? { verdictSource: receipt.verdictSource } : {}),
         ...(receipt.attackSurface ? { attackSurface: { ...receipt.attackSurface } } : {}),
         ...(receipt.instructionRisk ? { instructionRisk: receipt.instructionRisk } : {}),
         ...(receipt.declarationCheck ? { declarationCheck: receipt.declarationCheck } : {}),
