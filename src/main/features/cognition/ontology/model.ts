@@ -15,9 +15,15 @@ export interface OntologyBase {
   source: { kind: 'user' | 'candidate' | 'legacy'; label: string; recordId?: string;
     refs?: OntologySourceRef[] };
 }
+export interface OntologySummaryPoint {
+  text: string;
+  evidenceIds: string[];
+}
 export interface OntologyModule extends OntologyBase {
   kind: 'module'; name: string; description: string;
   scope: { kind: 'personal' | 'project' | 'workspace'; id?: string };
+  summaryPoints?: OntologySummaryPoint[];
+  scopeNote?: string;
 }
 export interface OntologyDefinition extends OntologyBase {
   kind: 'definition'; moduleId: string; name: string; description: string;
@@ -125,10 +131,17 @@ const base = {
   source: z.object({ kind: z.enum(['user', 'candidate', 'legacy']), label: name, recordId: id.optional(),
     refs: z.array(z.object({ kind: z.enum(['asset', 'candidate', 'legacy']), id }).strict()).max(100).optional() }).strict(),
 };
+const summaryPoint = z.object({
+  text: z.string().trim().min(1).max(600),
+  evidenceIds: z.array(id).min(1).max(30)
+    .refine(ids => new Set(ids).size === ids.length, 'duplicate evidence id'),
+}).strict();
 const recordSchema = z.discriminatedUnion('kind', [
   z.object({ ...base, kind: z.literal('module'), name, description: text(),
     scope: z.object({ kind: z.enum(['personal', 'project', 'workspace']), id: id.optional() }).strict()
       .refine(scope => scope.kind === 'personal' ? scope.id === undefined : scope.id !== undefined),
+    summaryPoints: z.array(summaryPoint).max(5).optional(),
+    scopeNote: z.string().trim().max(300).optional(),
   }).strict(),
   z.object({ ...base, kind: z.literal('definition'), moduleId: id, name, description: text(),
     definitionKind: z.enum(['type', 'relation', 'attribute']), subjectTypes: z.array(id).max(32), objectTypes: z.array(id).max(32),

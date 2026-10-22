@@ -200,7 +200,7 @@ export async function assertOntologyManagementSources(userId: string, record: On
 }
 const assetFields = new Set(['title', 'statement', 'value', 'scope', 'scopePolicy', 'applicableWhen', 'forbiddenWhen', 'tags']);
 const ontologyFields: Record<OntologyRecord['kind'], string[]> = {
-  module: ['name', 'description', 'scope', 'access'],
+  module: ['name', 'description', 'scope', 'access', 'scopeNote', 'summaryPoints'],
   definition: ['name', 'description', 'subjectTypes', 'objectTypes', 'valueType', 'cardinality', 'cardinalityAnchor'],
   entity: ['name', 'description', 'aliases'], assertion: ['object', 'subjectId', 'certainty'],
   rule: ['name', 'requirement', 'condition', 'effect', 'strength', 'exception'],

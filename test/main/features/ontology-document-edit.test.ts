@@ -126,4 +126,23 @@ describe('canonical ontology document editing', () => {
     expect(service.readOntologyDocument(uid).revision).toBe(1);
     expect(service.readOntologyDocument(uid).records['legacy-module']).toMatchObject({ name: '旧模块', version: 1 });
   });
+
+  it('edits module scope notes and summary points, and rejects unavailable evidence', async () => {
+    const { service, editOntologyDocument } = await harness();
+    const result = await editOntologyDocument(uid, { commandId: 'edit-summary', recordId: 'module', expectedRevision: 1,
+      expectedVersion: 1, changes: {
+        scopeNote: '这份本体描述项目，不是个人偏好。',
+        summaryPoints: [{ text: '甲有年龄。', evidenceIds: ['fact'] }],
+      } });
+    expect(result.ontology.records.module).toMatchObject({
+      scopeNote: '这份本体描述项目，不是个人偏好。',
+      summaryPoints: [{ text: '甲有年龄。', evidenceIds: ['fact'] }],
+      version: 2,
+    });
+    await expect(editOntologyDocument(uid, { commandId: 'bad-summary', recordId: 'module', expectedRevision: 2,
+      expectedVersion: 2, changes: { summaryPoints: [{ text: '坏依据', evidenceIds: ['missing'] }] } }))
+      .rejects.toMatchObject({ code: 'invalid_reference' });
+    expect(service.readOntologyDocument(uid).records.module).toMatchObject({ version: 2,
+      summaryPoints: [{ text: '甲有年龄。', evidenceIds: ['fact'] }] });
+  });
 });
