@@ -10836,5 +10836,12 @@
   "a2a.reception.busy": "正在开始…",
   "a2a.reception.cancel": "取消",
   "a2a.reception.confirm_failed": "没能开始接待，请重试。",
-  "composer.members.contact_offline": "离线"
+  "composer.members.contact_offline": "离线",
+  "composer.a2a.sent": "已发给对方的助理，回答会出现在这条会话里",
+  "composer.a2a.send_failed": "没能发给对方，请稍后重试",
+  "composer.a2a.send_failed_not_contact": "对方已不是你的联系人，不能再提问",
+  "composer.a2a.send_failed_no_account": "还没连上账号服务，暂时不能跨方发送",
+  "composer.a2a.blocked_many_contacts": "一次只能问一个联系人，请只保留一个收件人",
+  "composer.a2a.blocked_attachments": "A2A 对话暂不支持附件",
+  "composer.a2a.blocked_mixed_recipients": "发给对方的消息不能同时发给本方 Agent"
 }

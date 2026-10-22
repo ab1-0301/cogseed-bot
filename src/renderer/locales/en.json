@@ -10836,5 +10836,12 @@
   "a2a.reception.busy": "Starting…",
   "a2a.reception.cancel": "Cancel",
   "a2a.reception.confirm_failed": "Could not start the reception. Please try again.",
-  "composer.members.contact_offline": "Offline"
+  "composer.members.contact_offline": "Offline",
+  "composer.a2a.sent": "Sent to the peer's assistant; the reply will appear in this conversation",
+  "composer.a2a.send_failed": "Could not reach the other side. Please try again.",
+  "composer.a2a.send_failed_not_contact": "That person is no longer a contact, so questions cannot be sent",
+  "composer.a2a.send_failed_no_account": "The account service is not connected yet, so cross-side sending is unavailable",
+  "composer.a2a.blocked_many_contacts": "Ask one contact at a time — keep a single recipient",
+  "composer.a2a.blocked_attachments": "A2A messages do not support attachments yet",
+  "composer.a2a.blocked_mixed_recipients": "A message to a contact cannot also be addressed to your own agent"
 }

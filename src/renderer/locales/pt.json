@@ -8318,5 +8318,12 @@
   "a2a.reception.submit": "Iniciar atendimento",
   "a2a.reception.busy": "Iniciando…",
   "a2a.reception.cancel": "Cancelar",
-  "a2a.reception.confirm_failed": "Não foi possível iniciar o atendimento. Tente novamente."
+  "a2a.reception.confirm_failed": "Não foi possível iniciar o atendimento. Tente novamente.",
+  "composer.a2a.sent": "Enviado ao assistente da outra pessoa; a resposta aparecerá nesta conversa",
+  "composer.a2a.send_failed": "Não foi possível alcançar a outra pessoa. Tente novamente.",
+  "composer.a2a.send_failed_not_contact": "Essa pessoa não é mais um contato, então não é possível enviar perguntas",
+  "composer.a2a.send_failed_no_account": "O serviço de conta ainda não está conectado, então o envio entre lados não está disponível",
+  "composer.a2a.blocked_many_contacts": "Pergunte a um contato por vez — mantenha um único destinatário",
+  "composer.a2a.blocked_attachments": "Mensagens A2A ainda não aceitam anexos",
+  "composer.a2a.blocked_mixed_recipients": "Uma mensagem para um contato não pode ser endereçada também ao seu próprio agente"
 }

@@ -19,6 +19,7 @@ import { handleInboundQuestion } from './reception-service';
 import { runReception } from './reception-run';
 import { scheduleReceptionNudge } from './reception-nudge';
 import { getCachedContact } from '../contacts/store';
+import { appendIncomingAnswer } from './outbound';
 
 const log = createLogger('a2a-relay-pump');
 
@@ -80,6 +81,12 @@ export async function receiveRelayMessage(
 ): Promise<void> {
   const kind = message.kind;
   if (kind !== 'question') {
+    // 对方助理的回答：落进发起方那条 A2A 会话，再推给界面。
+    await appendIncomingAnswer(userId, message).catch((error) => {
+      log.warn('relay answer append failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
     emit(deps, { type: 'message', message });
     return;
   }

@@ -100,6 +100,28 @@ export interface HubRequest {
   expiresAt: string;
 }
 
+/**
+ * 本方账号 id（GET /account/me）。A2A 交换 id 由「双方账号」派生，发起侧必须知道自己是谁。
+ * 按 token 缓存：token 变了就是另一个账号，不能复用旧值。
+ */
+let _selfAccountCache: { token: string; accountId: string } | null = null;
+
+export async function hubSelfAccountId(): Promise<string | null> {
+  const cfg = config();
+  if (!cfg) return null;
+  if (_selfAccountCache && _selfAccountCache.token === cfg.token) return _selfAccountCache.accountId;
+  const data = await request<{ account?: { account_id?: string } }>('/api/v1/account/me');
+  const accountId = String(data?.account?.account_id || '').trim();
+  if (!accountId) return null;
+  _selfAccountCache = { token: cfg.token, accountId };
+  return accountId;
+}
+
+/** 测试用：清掉账号缓存（token 由环境变量注入，换账号时用）。 */
+export function _resetHubSelfAccountCache(): void {
+  _selfAccountCache = null;
+}
+
 export async function hubListContacts(): Promise<HubContact[] | null> {
   const data = await request<{ contacts: HubContact[] }>('/api/v1/a2a/contacts');
   return data && Array.isArray(data.contacts) ? data.contacts : null;

@@ -12819,6 +12819,9 @@ async function handleNewChatSubmit() {
 /** 首页提交主体（模型检查 → 会话创建 → 首条消息派发）。
  *  只由 handleNewChatSubmit 在提交保护内调用；锁语义见那里。 */
 async function _submitNewChatIntent(input, raw, quotes) {
+  // A2A 发送侧（AC-04）：首页点名联系人同样直接发给对方，不需要本方模型。
+  const a2aSend = await _tryA2AContactSend('new-chat', DRAFT_CID, raw);
+  if (a2aSend && a2aSend.handled) return;
   if (!(await _ensureModelOrCliFallback(DRAFT_CID, 'new-chat', raw))) return;
 
   const references = _referenceSnapshotsForQuotes(quotes);
@@ -13208,6 +13211,88 @@ function _composerMemberPayload(target, text) {
   return out;
 }
 
+/**
+ * A2A 发送侧（AC-04）：这条消息是不是「只点名了联系人」。
+ *
+ * 返回 null＝不是发给联系人的消息，走原来的本地流程；返回 { handled } 时调用方
+ * 直接结束提交（已经发出去了，或者被守卫拦下了并给了提示）。
+ *
+ * 判断只看结构化信息：点名 id 是否命中联系人列表、有没有附件、有没有同时点名本
+ * 方 Agent——不做名字正则匹配，避免把普通文字当成收件人。
+ */
+async function _tryA2AContactSend(target, cid, raw) {
+  const cm = window.composerMembers;
+  const contacts = typeof window.getComposerContactCandidates === 'function'
+    ? (window.getComposerContactCandidates() || [])
+    : [];
+  if (!cm || !contacts.length) return null;
+  const mentionIds = typeof cm.mentionIdsForTarget === 'function'
+    ? (cm.mentionIdsForTarget(target, raw || '') || [])
+    : [];
+  const contactIds = contacts.map((row) => String((row && row.user_id) || '')).filter(Boolean);
+  const mentionedContacts = mentionIds.filter((id) => contactIds.includes(String(id)));
+  if (!mentionedContacts.length) return null;
+
+  const toastBlocked = (key, fallback) => {
+    const text = typeof t === 'function' ? t(key) : key;
+    if (typeof uiToast === 'function') uiToast(text && text !== key ? text : fallback, { variant: 'warning' });
+    return { handled: true };
+  };
+  const attachments = (typeof _chatAttachList === 'function' ? _chatAttachList(target === 'new-chat' ? DRAFT_CID : cid) : [])
+    .filter((item) => item.status !== 'error');
+  if (attachments.length) return toastBlocked('composer.a2a.blocked_attachments', 'A2A 对话暂不支持附件');
+  if (mentionIds.some((id) => !contactIds.includes(String(id)))) {
+    return toastBlocked('composer.a2a.blocked_mixed_recipients', '发给对方的消息不能同时发给本方 Agent');
+  }
+  if (mentionedContacts.length > 1) {
+    return toastBlocked('composer.a2a.blocked_many_contacts', '一次只能问一个联系人，请只保留一个收件人');
+  }
+
+  // 去掉点名令牌：对方看到的应该是问题本身，而不是本方的 @ 地址。
+  let text = String(raw || '');
+  if (typeof cm.mentionTokensForTarget === 'function') {
+    for (const token of cm.mentionTokensForTarget(target, text).slice().reverse()) {
+      text = text.slice(0, token.start) + text.slice(token.end);
+    }
+  }
+  text = text.trim().replace(/[ \t]{2,}/g, ' ');
+  if (!text) return null;
+
+  const contactId = String(mentionedContacts[0]);
+  let result = null;
+  try {
+    result = await window.cogseed.invoke('a2a.question.send', { contactUserId: contactId, text });
+  } catch (err) {
+    _convLog.warn('a2a question send failed', err);
+  }
+  const input = document.getElementById(target === 'new-chat' ? 'new-chat-input' : 'chat-input');
+  if (!result || !result.sent) {
+    const reason = (result && result.error) || 'delivery_failed';
+    const key = `composer.a2a.send_failed_${reason}`;
+    let message = typeof t === 'function' ? t(key) : key;
+    if (!message || message === key) message = t('composer.a2a.send_failed', '没能发给对方，请稍后重试');
+    if (typeof uiAlert === 'function') await uiAlert(message);
+    return { handled: true };
+  }
+
+  // 已发出：清空输入与草稿，切到这条 A2A 会话（问题和回答都落在那里）。
+  if (input) { input.value = ''; autoGrow(input, target === 'new-chat' ? 260 : 200); }
+  if (typeof _clearDraft === 'function') _clearDraft(cid || DRAFT_CID);
+  _clearQuotes(cid || DRAFT_CID);
+  if (cm && typeof cm.resetDraftTracking === 'function') cm.resetDraftTracking(target);
+  if (typeof loadConversations === 'function') {
+    try { await loadConversations({ startup: false }); } catch (_) { /* 侧栏刷新失败不影响发送结果 */ }
+  }
+  if (result.conversationId && typeof setView === 'function') {
+    setView('conversation', result.conversationId);
+  }
+  const sentToast = typeof t === 'function' ? t('composer.a2a.sent') : '';
+  if (sentToast && sentToast !== 'composer.a2a.sent' && typeof uiToast === 'function') {
+    uiToast(sentToast, { variant: 'info' });
+  }
+  return { handled: true };
+}
+
 async function handleChatSubmit() {
   _convLog.info('[cli-fallback] handleChatSubmit entered', { currentCid });
   const input = document.getElementById('chat-input');
@@ -13223,6 +13308,9 @@ async function handleChatSubmit() {
     await uiAlert(t('run_center.create_task_required'));
     return;
   }
+  // A2A 发送侧（AC-04）：点名联系人 ＝ 问对方的助理，不走本地运行，也不需要本方模型。
+  const a2aSend = await _tryA2AContactSend('conversation', currentCid, raw);
+  if (a2aSend && a2aSend.handled) return;
   // Template handoff reply: when the user sends a handoff/continue prompt on an
   // imported conversation, answer instantly from real CogSeed data (three-part
   // template) instead of running a slow CLI/LLM turn. Only when this

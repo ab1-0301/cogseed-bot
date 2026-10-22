@@ -46,6 +46,7 @@ import { handleInboundQuestion, confirmReception, declineReception } from '../fe
 import { runReception, type ReceptionQuestion } from '../features/a2a/reception-run';
 import { scheduleReceptionNudge, cancelReceptionNudge } from '../features/a2a/reception-nudge';
 import { startRelayPump } from '../features/a2a/relay-pump';
+import * as outbound from '../features/a2a/outbound';
 import * as confirmCards from '../features/group_chat/confirm-cards';
 import { GroupEventChatProjector } from '../features/chat_events/project-group-event';
 import {
@@ -3789,6 +3790,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     cancelReceptionNudge(ctx.userId, String(conversationId || ''));
     return { declined: true, marker: declined.marker };
   },
+  // A2A 发送侧（AC-04）：输入框点名联系人 → 建/复用发起方会话并走 relay。
+  'a2a.question.send': async ({ contactUserId, text }, ctx) => (
+    await outbound.sendA2AQuestion(ctx.userId, {
+      contactUserId: String(contactUserId || ''),
+      text: String(text || ''),
+    })
+  ),
   // A2A 消息中转（H-04）：客户端经 Hub 互发跨方消息。
   'a2a.relay.send': async ({ to, conversationId, kind, text }) => ({
     sent: await a2aRelay.sendRelayMessage({

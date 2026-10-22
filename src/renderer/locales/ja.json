@@ -8318,5 +8318,12 @@
   "a2a.reception.submit": "対応を開始",
   "a2a.reception.busy": "開始しています…",
   "a2a.reception.cancel": "キャンセル",
-  "a2a.reception.confirm_failed": "対応を開始できませんでした。もう一度お試しください。"
+  "a2a.reception.confirm_failed": "対応を開始できませんでした。もう一度お試しください。",
+  "composer.a2a.sent": "相手のアシスタントに送信しました。返信はこの会話に表示されます",
+  "composer.a2a.send_failed": "相手に届きませんでした。しばらくしてから再度お試しください。",
+  "composer.a2a.send_failed_not_contact": "相手はもう連絡先ではないため、質問を送れません",
+  "composer.a2a.send_failed_no_account": "アカウントサービスに未接続のため、相手への送信はできません",
+  "composer.a2a.blocked_many_contacts": "一度に質問できる相手は 1 人だけです。受信者を 1 人にしてください",
+  "composer.a2a.blocked_attachments": "A2A のメッセージは添付に対応していません",
+  "composer.a2a.blocked_mixed_recipients": "相手へのメッセージと自分のエージェント宛てを同時に指定できません"
 }
