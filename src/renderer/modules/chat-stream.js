@@ -248,6 +248,9 @@ function _csUpgradeFlowForLive(flow, startedAtMs) {
   }
   _csSetBadgeLive(flow, true);
   _csStartTicker(flow, startedAtMs);
+  // 重放流被 live 事件复活时补上运行中的默认紧凑态（首次升级才设，之后
+  // 用户手动展开的选择不被事件流覆盖）。
+  if (flow.dataset.csCompact === undefined) _csSetCompact(flow, true);
 }
 
 /** 活动流里的工具调用行数——徽章「N 次工具调用」的唯一口径。 */
@@ -290,11 +293,30 @@ function _csSetCollapsed(flow, collapsed) {
   if (!body) return;
   body.style.display = collapsed ? 'none' : '';
   flow.dataset.csCollapsed = collapsed ? '1' : '0';
+  // 展开即恢复完整过程：紧凑只是「运行中的默认收起」，用户手动展开后
+  // 不该再被紧凑规则藏掉工具行。
+  if (!collapsed) _csSetCompact(flow, false);
   const badge = flow._csBadge;
   if (badge) {
     badge.dataset.csCollapsed = collapsed ? '1' : '0';
     badge.setAttribute('aria-expanded', String(!collapsed));
     badge.setAttribute('aria-label', collapsed ? '展开过程' : '收起过程');
+  }
+}
+
+/** 运行中紧凑态（COGSEED-497）：过程行收在徽章后面，正文段与审批/提问卡保留。
+ *  不能直接复用 _csSetCollapsed——运行中的回答是边生成边写进 .cs-flow-body 的
+ *  （回合收尾才交回气泡渲染），整块 display:none 会把正在生成的正文一起藏掉。 */
+function _csSetCompact(flow, compact) {
+  if (!flow) return;
+  const on = !!compact;
+  flow.classList.toggle('cs-compact', on);
+  flow.dataset.csCompact = on ? '1' : '0';
+  const badge = flow._csBadge;
+  // 收起态已整块隐藏，aria 跟随显隐即可；紧凑态下过程行确实不可见。
+  if (badge && flow.dataset.csCollapsed !== '1') {
+    badge.setAttribute('aria-expanded', String(!on));
+    badge.setAttribute('aria-label', on ? '展开过程' : '收起过程');
   }
 }
 
@@ -354,7 +376,11 @@ function _csCreateBadge(flow, opts) {
     badge.appendChild(elapsed);
   }
   badge.addEventListener('click', () => {
-    _csSetCollapsed(flow, flow.dataset.csCollapsed !== '1');
+    // 三态：紧凑（运行中默认）→ 展开 → 收起 → 展开…
+    // 紧凑态点一次先展开过程行；再点整块收起（用户明确要求让开版面）。
+    if (flow.dataset.csCollapsed === '1') { _csSetCollapsed(flow, false); return; }
+    if (flow.dataset.csCompact === '1') { _csSetCompact(flow, false); return; }
+    _csSetCollapsed(flow, true);
   });
   flow._csBadge = badge;
   // 运行态徽章自带旋转指示（历史/终态徽章没有）。
@@ -439,6 +465,8 @@ function _csCreateFlow(cid, turnId, opts) {
     // 停止按钮已覆盖完整 abort 链，此副本平时不可达）；徽章单独挂载。
     _csMountBadgeInHost(host, badge, null);
     _csStartTicker(flow, opts && opts.startedAtMs);
+    // 运行中默认紧凑：思考/工具行收进徽章，正文与交互卡照常可见（COGSEED-497）。
+    _csSetCompact(flow, true);
   } else {
     // 历史/完成态：徽章只做收起开关（无计时数据不编造时长）。
     _csMountBadgeInHost(host, _csCreateBadge(flow, { terminalLabel: true, noElapsed: true }), null);
@@ -578,8 +606,13 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
       elapsed.textContent = effT0 ? _csFmtTaskDur(Math.max(0, end - effT0)) : '';
     }
   }
-  if (status !== 'completed') return;
-  // 完成即收尾（交互设计 2026-09-08）：过程区块默认收起——运行中展开跟踪、
+  if (status !== 'completed') {
+    // 失败/取消保留展开：需要能看出是哪一步挂的，所以把紧凑态的过程行放出来
+    // （收起态是用户自己的选择，不替用户展开）。
+    _csSetCompact(flow, false);
+    return;
+  }
+  // 完成即收尾：过程区块默认收起——运行中展开跟踪、
   // 完成后自动折叠成徽章摘要行，点击徽章可再展开回看。
   if (flow.dataset.csCollapsed !== '1') _csSetCollapsed(flow, true);
   // 纯文字回合（无任何动作行）连流壳+徽章一起撤，不留空壳。
@@ -853,25 +886,99 @@ function _csThinkDurText(row) {
 // 注：重放推导计时（历史思考行时长）在 chatItem 重放循环里按
 // 「上一锚点→下一锚点」窗口写回 csT0/csDur——见该处的推导注释。
 
+/** 思考行摘要（对齐 DeepSeek Harness 的 reasoning disclosure）：
+ *  收起时只留一行——运行中取最后一个非空行（当前想到哪），收行取首行
+ *  （「这段在想什么」，而不是结尾）；去掉 ** 标记，截断交给 CSS 省略号。 */
+function _csThinkSummary(text, running) {
+  const plain = String(text || '').replaceAll('**', '');
+  const lines = plain.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  return running ? lines[lines.length - 1] : lines[0];
+}
+
+/** 开合思考全文：行本身是 disclosure 开关（点击 / Enter / Space）。 */
+function _csToggleThinkRow(row) {
+  row.classList.toggle('cs-open');
+  const open = row.classList.contains('cs-open');
+  const line = row._csThink && row._csThink.line;
+  if (line) line.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+/** 建一次结构，之后只改文本节点：增量到达时重建 innerHTML 会把扫光
+ *  动画每帧重置，表现为一直闪在左端。 */
+function _csBuildThinkRow(row) {
+  const line = document.createElement('div');
+  line.className = 'cs-row-line cs-think-head';
+  line.setAttribute('role', 'button');
+  line.setAttribute('tabindex', '0');
+  line.setAttribute('aria-expanded', 'false');
+
+  // 悬停把思考图标换成开合箭头（DSH 的 leading 行为）。
+  const ico = document.createElement('span');
+  ico.className = 'cs-ico cs-think-ico';
+  ico.innerHTML = `<span class="cs-think-ico-idle">${_csIco('brain-circuit')}</span>`
+    + `<span class="cs-think-ico-chevron">${_csIco('chevron-down')}</span>`;
+
+  const verb = document.createElement('span');
+  verb.className = 'cs-verb';
+  verb.textContent = '思考';
+
+  const dur = document.createElement('span');
+  dur.className = 'cs-row-dim cs-think-dur';
+
+  const sep = document.createElement('span');
+  sep.className = 'cs-think-sep';
+  sep.setAttribute('aria-hidden', 'true');
+
+  const live = document.createElement('span');
+  live.className = 'cs-think-live';
+  const liveText = document.createElement('span');
+  liveText.className = 'cs-think-live-text';
+  // 扫光层：同一段摘要用亮色再画一遍，mask 只露出扫过的一条带（DSH 同款）。
+  const shimmer = document.createElement('span');
+  shimmer.className = 'cs-think-shimmer';
+  shimmer.setAttribute('aria-hidden', 'true');
+  const sweep = document.createElement('span');
+  sweep.className = 'cs-think-shimmer-sweep';
+  const sweepText = document.createElement('span');
+  sweepText.className = 'cs-think-sweep-text';
+  sweep.appendChild(sweepText);
+  shimmer.appendChild(sweep);
+  live.appendChild(liveText);
+  live.appendChild(shimmer);
+
+  line.appendChild(ico);
+  line.appendChild(verb);
+  line.appendChild(dur);
+  line.appendChild(sep);
+  line.appendChild(live);
+
+  const body = document.createElement('div');
+  body.className = 'cs-think-full';
+
+  row.appendChild(line);
+  row.appendChild(body);
+  return { line, dur, live, liveText, sweepText, body };
+}
+
 function _csRenderThinkRow(row) {
-  // 单行预览常显（2026-09-11 方案 C）：不管运行中还是已收行，都显示思考
-  // 内容的一行预览（最后一个非空行，尾部截断）——收行后内容不再消失。
-  let live = '';
-  if (row.dataset.csFull) {
-    const tl = String(row.dataset.csFull).split('\n').filter(Boolean).pop() || '';
-    if (tl) live = `<span class="cs-think-live">${_csEscapeHtml(tl.slice(-90))}</span>`;
+  const full = String(row.dataset.csFull || '');
+  const running = row.dataset.csClosed !== '1';
+  if (!row._csThink) row._csThink = _csBuildThinkRow(row);
+  const parts = row._csThink;
+  const summary = _csThinkSummary(full, running);
+  parts.dur.textContent = _csThinkDurText(row);
+  parts.liveText.textContent = summary;
+  parts.sweepText.textContent = summary;
+  parts.body.textContent = full;
+  if (running) {
+    parts.live.dataset.streaming = '1';
+    // 紧凑态唯一保留的过程行：正在流式的那条思考（DSH 运行中也是一行实时思考）。
+    row.dataset.csLive = '1';
+  } else {
+    delete parts.live.dataset.streaming;
+    delete row.dataset.csLive;
   }
-  // 点击行展开全文：纯文本块，无边框/底色/圆角（不算卡片）。
-  const full = row.dataset.csFull
-    ? `<div class="cs-think-full">${_csEscapeHtml(row.dataset.csFull)}</div>` : '';
-  row.innerHTML = `
-    <div class="cs-row-line">
-      <span class="cs-ico">${_csIco('brain-circuit')}</span>
-      <span class="cs-verb">思考</span>
-      <span class="cs-row-dim cs-think-dur">${_csThinkDurText(row)}</span>
-      ${live}
-    </div>
-    ${full}`;
 }
 
 /** 文字段实时 markdown 渲染（交互设计 2026-09-08：流式期间 # ** 等符号裸露）。
@@ -912,8 +1019,18 @@ function _csAppendReasoning(body, text) {
     row = document.createElement('div');
     row.className = 'cs-row cs-row-think';
     row.dataset.csT0 = String(Date.now());
-    // 点击行展开/收起全文（方案 C：纯文本块，无卡片样式）。
-    row.addEventListener('click', () => row.classList.toggle('cs-open'));
+    // 行即 disclosure：点击/Enter/Space 开合全文；正文里点（选词）不收起。
+    row.addEventListener('click', (e) => {
+      const bodyEl = row._csThink && row._csThink.body;
+      if (bodyEl && e && e.target && (e.target === bodyEl
+        || (typeof bodyEl.contains === 'function' && bodyEl.contains(e.target)))) return;
+      _csToggleThinkRow(row);
+    });
+    row.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      _csToggleThinkRow(row);
+    });
     body.appendChild(row);
   }
   if (text) row.dataset.csFull = (row.dataset.csFull || '') + text;
@@ -1297,6 +1414,29 @@ function _csReplyBridgePermission(requestId, decision) {
     }));
 }
 
+/** 审批卡摘要：单行化 + 截断。
+ *  命令正文可能包含长 URL、多行 shell/Python 脚本；整条塞进摘要行会让卡片的
+ *  min-content 宽度超过对话区宽度（COGSEED-486）。全文留在下方 detail 块里
+ *  可滚动查看，摘要行只负责「这是一条什么命令」。 */
+const _CS_APPROVAL_SUMMARY_MAX = 80;
+function _csApprovalSummary(raw) {
+  const text = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  return text.length > _CS_APPROVAL_SUMMARY_MAX
+    ? `${text.slice(0, _CS_APPROVAL_SUMMARY_MAX)}…`
+    : text;
+}
+
+/** 风险原因码走与全屏审批弹窗同一套 i18n 键（bash.permission.reason.*），
+ *  取不到翻译时退回原始码——宁可显示 network_egress，也不能吞掉风险信息。 */
+function _csApprovalReasonText(reasons) {
+  const list = Array.isArray(reasons) ? reasons : [];
+  return list
+    .map((r) => _csT(`bash.permission.reason.${r}`, String(r)))
+    .filter(Boolean)
+    .join(_csT('bash.permission.reason_sep', '、'));
+}
+
 window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(info, opts) {
   const source = opts && opts.source === 'bridge' ? 'bridge' : 'bash';
   if (!info || typeof info !== 'object' || !info.request_id) return;
@@ -1325,7 +1465,8 @@ window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(
     ico.innerHTML = _csIco('shield');
     const promptEl = document.createElement('span');
     promptEl.className = 'cs-interaction-prompt';
-    const what = info.command || info.operation || '敏感操作';
+    // 摘要只取单行截断版本；完整命令（含长 URL / 多行脚本）由下方 detail 承载。
+    const what = _csApprovalSummary(info.command || info.operation) || '敏感操作';
     promptEl.textContent = `${info.agent_name || info.agent_id || 'agent'} 请求：${what}`;
     head.appendChild(ico);
     head.appendChild(promptEl);
@@ -1340,7 +1481,7 @@ window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(
     if (Array.isArray(info.reasons) && info.reasons.length) {
       const reasons = document.createElement('div');
       reasons.className = 'cs-interaction-reasons';
-      reasons.textContent = `风险：${info.reasons.join('、')}`;
+      reasons.textContent = `风险：${_csApprovalReasonText(info.reasons)}`;
       card.appendChild(reasons);
     }
 

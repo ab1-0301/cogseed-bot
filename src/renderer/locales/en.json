@@ -3025,6 +3025,8 @@
   "sidebar.devtools_title": "Visible in dev mode only",
   "sidebar.space_open_folder": "Show in Folder",
   "sidebar.load_more_conversations": "Load more",
+  "sidebar.expand_remaining": "Show {n} more conversations",
+  "sidebar.collapse_tasks": "Collapse",
   "sidebar.new_chat": "New task",
   "sidebar.personal_ontology": "Ontology",
   "sidebar.project_conv_empty": "(no tasks)",

@@ -2150,10 +2150,25 @@
     patchSkillsRow();
   }
 
-  async function loadAll() {
+  /**
+   * 点「刷新」后，忙态至少可见这么久（毫秒）。
+   *
+   * 一次读取多数命中缓存，几十毫秒就回来了：按钮闪一下、页面没变化、时间戳
+   * 还是「刚刚」，用户会判定这一下没生效——「太快」在这里比「慢」更像 bug。
+   * 只给按钮触发的刷新用：切 tab 时的静默重读不人为拖长，首屏骨架也不受影响。
+   */
+  const REFRESH_MIN_VISIBLE_MS = 600;
+
+  /**
+   * @param {{ holdMs?: number }} [options] `holdMs` 只由「刷新」按钮传入，
+   *   给忙态一个可见下限；其余调用方（切 tab、选择器）不传，保持原来的即时性。
+   */
+  async function loadAll(options) {
     // 连点「刷新」、反复切设置 tab 都会进这里：同一时刻只允许一次读取，
     // 否则后回来的旧结果会覆盖新结果，用户看到的是回滚的页面。
     if (state.refreshing) return;
+    const holdMs = options && Number(options.holdMs) > 0 ? Number(options.holdMs) : 0;
+    const startedAt = Date.now();
     const firstLoad = !state.status;
     state.refreshing = true;
     if (firstLoad) {
@@ -2200,6 +2215,12 @@
     state.loadError = (statusFailed || receiptsFailed)
       ? { status: statusFailed, receipts: receiptsFailed }
       : null;
+    // 忙态撑满下限：命中缓存的刷新只有这一段能让人看见「它真的读了一次」。
+    // 真实耗时超过下限时 remaining <= 0，不额外等待。
+    if (holdMs) {
+      const remaining = holdMs - (Date.now() - startedAt);
+      if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
+    }
     state.loading = false;
     state.refreshing = false;
     render();
@@ -2436,7 +2457,8 @@
       } else if (action === 'detail') {
         if (el.dataset.skill) openDrawer(el.dataset.skill);
       } else if (action === 'refresh') {
-        loadAll();
+        // 用户点的这一下必须有可见回执：读取常常几十毫秒就返回，不加下限会像没反应。
+        loadAll({ holdMs: REFRESH_MIN_VISIBLE_MS });
       } else if (action === 'export') {
         exportReceipts();
       } else if (action === 'toggle-all') {
