@@ -33,7 +33,7 @@
 
 两个共同风险：
 
-1. **全部改动仍在工作区，没有 commit**（`git diff HEAD` 非空，分支 `develop`）。「做完」目前只等于「本机工作区里跑通」，换机器、切分支、合并 develop 都会丢。落库前应先开分支提交。
+1. **已提交到 `feat/renderer-486-496-551`（2026-10-22）**：代码提交 `86860d250`、文档提交 `377270439`，已推送到 `internal`（`bonc-ai/cogseed-internal`），PR 待创建。此前「只在本机工作区」的状态已经解除。
 2. **MeshSeed 侧四项仍是 未指派 / Backlog / 0%**，且当前浏览器桥接超时（`opencli meshseed task` 60s TIMEOUT），状态推送要等桥接恢复或在网页侧手工改。
 
 ## 1. COGSEED-486：横向溢出
@@ -326,13 +326,13 @@ i18n 新增 `sidebar.expand_remaining`（`{n}` 复数文案）与 `sidebar.colla
 | 3 | 496 | 已定位 | **代码完成**；实机未验 | 中（动了侧栏首行结构） |
 | 4 | 497 | 完成态已收起，**待确认截图属于「运行中」还是回归** | 未开始（待确认） | 高（不确认就开工会打偏） |
 
-三项已完成的改动都还在工作区未提交，见 §0.1 风险 1。
+三项已完成的改动已在 `feat/renderer-486-496-551` 分支提交并推送，见 §0.1 风险 1。
 
 486 与 497 有交叠但不相干，原文档已注明 497 关注纵向空间、486 关注横向溢出，不要合并成一个任务。
 
 ## 6. 仍需补充 / 待确认
 
-1. **提交落库**（新增，最优先）：486 / 496 / 551 的改动还在工作区（`git diff HEAD` 非空，分支 `develop`）。先开分支提交，再谈任务状态——否则「做完」只存在于本机。
+1. **PR 创建**（已推进）：486 / 496 / 551 的改动已提交到 `feat/renderer-486-496-551` 并推送到 `internal`。万事俱备，只差在 GitHub 上点一次「Create pull request」——本机浏览器会话连不上 github.com（`ERR_CONNECTION_CLOSED`），环境里也没有 `gh`。
 2. **MeshSeed 指派**：**适配器改不了 assignee** —— `task-update` 只支持 status / progress / 周期 / 工时，assignee 只能在 `task-create` 时设置。需要到 MeshSeed 网页上手动指派，或换一个有写权限的通道。
 3. **MeshSeed 桥接超时**（2026-10-22 复核）：`opencli doctor` 显示 daemon/extension 均已连接，但 `meshseed task` 报 `Failed to fetch` → `TIMEOUT`。状态回写前需先确认 Chrome 侧 MeshSeed 已登录、刷新页面后重试。
 4. **计划完成时间**：仍需本人提供，本文不代填（给日期后可写进任务的周期字段）。
