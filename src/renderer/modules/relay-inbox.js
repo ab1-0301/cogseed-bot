@@ -43,6 +43,17 @@
     return bridge && typeof bridge.invoke === 'function' ? bridge : null;
   }
 
+  /** 问题行带「回复 / 不回答」；回答行只展示（AC-04 闭环）。 */
+  function questionActions(message) {
+    if (message.kind !== 'question') return '';
+    const replyLabel = tr('a2a.relay.reply', '回复');
+    const skipLabel = tr('a2a.relay.skip', '不回答');
+    const button = (label, attr) => (typeof root.uiButton === 'function'
+      ? root.uiButton({ label, role: 'secondary', size: 'sm', attrs: { [attr]: message.messageId } })
+      : `<button ${attr}="${esc(message.messageId)}">${esc(label)}</button>`);
+    return `<div class="a2a-relay-actions">${button(replyLabel, 'data-relay-reply')}${button(skipLabel, 'data-relay-skip')}</div>`;
+  }
+
   function rowHtml(message) {
     const marks = root.a2aMessageMarks;
     const source = message.kind === 'answer'
@@ -54,6 +65,7 @@
         ${source.replace(/<span class="a2a-vis">[\s\S]*?<\/span>/g, '')}
         <div class="a2a-relay-body">${esc(message.text)}</div>
         ${badge}
+        ${questionActions(message)}
       </div>`;
   }
 
@@ -70,6 +82,40 @@
       <div class="a2a-relay-head">${esc(tr('a2a.relay.title', '来自对方的消息'))}</div>
       ${messages.map(rowHtml).join('')}
     </div>`;
+    bind(el);
+  }
+
+  function bind(el) {
+    el.querySelectorAll('[data-relay-reply]').forEach((node) => {
+      node.addEventListener('click', () => { void reply(node.getAttribute('data-relay-reply')); });
+    });
+    el.querySelectorAll('[data-relay-skip]').forEach((node) => {
+      node.addEventListener('click', () => {
+        const id = node.getAttribute('data-relay-skip');
+        messages = messages.filter((row) => row.messageId !== id);
+        render();
+      });
+    });
+  }
+
+  /** 回复：把答案经 Hub relay 发回发起方（AC-04 的第二段）。 */
+  async function reply(messageId) {
+    const bridge = api();
+    const message = messages.find((row) => row.messageId === messageId);
+    if (!bridge || !message) return;
+    if (typeof root.uiPrompt !== 'function') return;
+    const text = await root.uiPrompt(tr('a2a.relay.reply_prompt', '回复对方'), '');
+    if (!text) return;
+    const sent = await bridge.invoke('a2a.relay.send', {
+      to: message.fromAccount,
+      conversationId: message.conversationId,
+      kind: 'answer',
+      text: String(text),
+    });
+    if (sent && sent.sent) {
+      messages = messages.filter((row) => row.messageId !== messageId);
+      render();
+    }
   }
 
   async function poll() {

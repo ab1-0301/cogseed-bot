@@ -34223,3 +34223,10 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* relay 收件箱的动作行（AC-04 回复/不回答） */
+.a2a-relay-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
