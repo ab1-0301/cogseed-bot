@@ -92,6 +92,7 @@ export interface HubRequest {
   requestId: string;
   direction: 'in' | 'out';
   peerAccountId: string;
+  peerName?: string;
   phoneMasked: string;
   note: string;
   state: 'pending' | 'accepted' | 'rejected' | 'expired';

@@ -250,6 +250,7 @@ export async function listRequests(userId: string): Promise<ContactRequestRecord
       id: row.requestId,
       direction: row.direction,
       peerUserId: row.peerAccountId,
+      ...(row.peerName ? { peerName: row.peerName } : {}),
       phoneMasked: row.phoneMasked,
       ...(row.note ? { note: row.note } : {}),
       state: row.state,
