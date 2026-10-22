@@ -91,15 +91,19 @@
     const keyOf = (e) => `${fold(e?.wrong)}|${fold(e?.correct)}`;
     const existing = new Set((current || []).map(keyOf));
     const list = (incoming || []).filter((e) => e && e.wrong && e.correct);
-    const added = list.filter((e) => !existing.has(keyOf(e)));
-    const updated = list.filter((e) => existing.has(keyOf(e)));
+    // 「错词 = 正确写法」不会产生任何纠错，导入预览单独计数并默认跳过。
+    const noEffect = list.filter((e) => fold(e.wrong) === fold(e.correct));
+    const usable = list.filter((e) => fold(e.wrong) !== fold(e.correct));
+    const added = usable.filter((e) => !existing.has(keyOf(e)));
+    const updated = usable.filter((e) => existing.has(keyOf(e)));
     const invalid = (incoming || []).length - list.length;
     return {
       mode: mode === 'replace' ? 'replace' : 'merge',
-      total: list.length,
+      total: usable.length,
       added: added.length,
       updated: updated.length,
       invalid,
+      noEffect: noEffect.length,
       /** replace 模式下"会被清掉的现有词条数"——这是破坏性操作，必须显式提示。 */
       replacedExisting: mode === 'replace' ? (current || []).length : 0,
     };
@@ -112,6 +116,19 @@
 
   function riskKeyOf(level) {
     return RISKS.includes(level) ? level : 'low';
+  }
+
+  /** 错词与正确写法相同的条目不会产生任何替换，只增加列表噪音。 */
+  function isNoEffect(entry) {
+    return String(entry?.wrong || '') === String(entry?.correct || '');
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   function formatWhen(value) {
@@ -211,6 +228,7 @@
       meetingMetrics: null,
       packReview: null,
       packScope: 'personal',
+      healthOnly: false,
       exportText: '',
       exportIncludePeople: false,
       importText: '',
@@ -226,12 +244,14 @@
       bodyHtml: [
         '<div class="kb-glo">',
         '  <div class="kb-glo__meta" data-glo-meta></div>',
+        '  <div class="kb-glo__toolbar" data-glo-toolbar></div>',
         '  <div class="kb-glo__metrics" data-glo-metrics></div>',
+        '  <div class="kb-glo__health" data-glo-health hidden></div>',
         '  <div class="kb-glo__filters" data-glo-filters></div>',
         '  <div class="kb-glo__status" data-glo-status hidden></div>',
         '  <div class="kb-glo__bulk" data-glo-bulk></div>',
         '  <div class="kb-glo__list" data-glo-list></div>',
-        '  <details class="kb-glo__io" data-glo-io>',
+        '  <details class="kb-glo__io" data-glo-io hidden>',
         '    <summary data-glo-io-summary></summary>',
         '    <div class="kb-glo__io-body" data-glo-io-body></div>',
         '  </details>',
@@ -271,6 +291,163 @@
      * 并明说"为什么有的词不会自动改" —— 用户改完发现不自动生效时，
      * 最需要的是一句解释，而不是一个能改却没用的开关。
      */
+    /** 详情抽屉：所有系统记账字段都收在这里，首屏列表不再平铺。 */
+    function openDetail(entry) {
+      if (typeof root.uiDrawer !== 'function') return;
+      const risk = riskKeyOf(entry.riskLevel);
+      const riskNote = risk === 'high'
+        ? t('kb.glossary.risk_note_high', '命中不自动改，需你确认')
+        : risk === 'medium'
+          ? t('kb.glossary.risk_note_medium', '命中先给候选再确认')
+          : t('kb.glossary.risk_note_low', '命中可直接替换');
+      const source = entry.source === 'ontology_seed'
+        ? t('kb.glossary.source_ontology', '来源：本体分组')
+        : entry.source === 'import'
+          ? t('kb.glossary.source_import', '来源：导入')
+          : entry.source === 'meeting_accept'
+            ? t('kb.glossary.source_meeting', '来源：会议确认')
+            : t('kb.glossary.source_manual', '来源：手工');
+      const rows = [
+        [t('kb.glossary.detail_risk', '风险'), `${t(`kb.transcriptCorrect.risk_${risk}`, risk)} · ${riskNote}`],
+        [t('kb.glossary.detail_scope', '作用域'), entry.scope?.global === false
+          ? t('kb.glossary.scope_limited', '作用域：受限')
+          : t('kb.glossary.scope_global', '作用域：全局')],
+        [t('kb.glossary.detail_source', '来源'), source],
+        ...(Number(entry.freq || 0) > 0
+          ? [[t('kb.glossary.detail_freq', '已确认'), t('kb.glossary.freq', '确认 {count} 次', { count: Number(entry.freq) })]]
+          : []),
+        [t('kb.glossary.detail_updated', '维护时间'), formatWhen(entry.updatedAt)],
+        ...(Array.isArray(entry.contextAllow) && entry.contextAllow.length
+          ? [[t('kb.glossary.detail_allow', '加白'), t('kb.glossary.allow_listed', '加白 {count} 个', { count: entry.contextAllow.length })]] : []),
+        ...((entry.ignoredCount || 0) > 0
+          ? [[t('kb.glossary.detail_ignored', '已忽略'), t('kb.glossary.ignored_times', '已忽略 {count} 次', { count: entry.ignoredCount })]] : []),
+      ];
+      if (isNoEffect(entry)) rows.push([t('kb.glossary.detail_status', '状态'), t('kb.glossary.no_effect_long', '无效果：错词和正确写法相同')]);
+      const bodyHtml = [
+        '<div class="kb-glo-detail">',
+        `<div class="kb-glo__pair kb-glo-detail__pair"><span class="kb-atc__wrong">${escapeHtml(entry.wrong)}</span><span class="kb-atc__arrow">→</span><span class="kb-atc__correct">${escapeHtml(entry.correct)}</span></div>`,
+        `<p class="kb-glo-detail__sub">${escapeHtml(t(`kb.transcriptCorrect.kind_${kindKey(entry.kind)}`, kindKey(entry.kind)))} · ${escapeHtml(entry.status === 'paused' ? t('kb.glossary.status_paused', '已暂停') : t('kb.glossary.status_active', '启用中'))}</p>`,
+        '<dl class="kb-glo-detail__list">',
+        ...rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`),
+        '</dl>',
+        `<p class="ui-field__hint">${escapeHtml(t('kb.glossary.detail_risk_hint', '低风险命中后直接替换；中风险先给候选；高风险逐条确认。风险由引擎派生，不能手动调低。'))}</p>`,
+        '<div class="kb-glo-detail__actions">',
+        button({ label: t('kb.glossary.edit', '编辑'), role: 'secondary', size: 'sm', attrs: { 'data-detail-action': 'edit' } }),
+        button({
+          label: entry.status === 'paused' ? t('kb.glossary.resume', '启用') : t('kb.glossary.pause', '暂停'),
+          role: 'ghost', size: 'sm', attrs: { 'data-detail-action': 'toggle' },
+        }),
+        button({ label: t('kb.glossary.delete', '删除'), role: 'danger', size: 'sm', attrs: { 'data-detail-action': 'delete' } }),
+        '</div>',
+        '</div>',
+      ].join('');
+      const drawer = root.uiDrawer({
+        title: t('kb.glossary.detail_title', '词条详情'),
+        closeLabel: t('kb.transcriptCorrect.close', '关闭'),
+        bodyHtml,
+      });
+      drawer.drawer.addEventListener('click', (event) => {
+        const action = event.target.closest?.('[data-detail-action]')?.getAttribute('data-detail-action');
+        if (!action) return;
+        drawer.close('action');
+        if (action === 'edit') openEdit(entry);
+        else if (action === 'toggle') void toggleStatus(entry.id, entry.status);
+        else if (action === 'delete') void deleteOne(entry.id);
+      });
+    }
+
+    /** 新增词条：默认个人全局（以后所有转写生效），作用域留在高级里。 */
+    function openAdd() {
+      if (typeof root.uiFormModal !== 'function') {
+        setStatus(t('kb.glossary.unavailable', '词表管理暂不可用。'), 'warning');
+        return;
+      }
+      const ids = { wrong: 'glo-add-wrong', correct: 'glo-add-correct', kind: 'glo-add-kind' };
+      const bodyHtml = root.uiForm({
+        columns: 1,
+        fields: [
+          {
+            wide: true,
+            html: root.uiField({
+              id: ids.wrong,
+              label: t('kb.glossary.add_wrong', '错词'),
+              showRequirement: false,
+              control: { kind: 'input', value: '', placeholder: t('kb.glossary.add_wrong_placeholder', '转写里被写错的词') },
+            }),
+          },
+          {
+            wide: true,
+            html: root.uiField({
+              id: ids.correct,
+              label: t('kb.glossary.add_correct', '正确写法'),
+              showRequirement: false,
+              control: { kind: 'input', value: '', placeholder: t('kb.glossary.add_correct_placeholder', '应该写成什么') },
+            }),
+          },
+          {
+            wide: true,
+            html: root.uiField({
+              id: ids.kind,
+              label: t('kb.glossary.add_kind', '类别'),
+              showRequirement: false,
+              control: {
+                kind: 'select', value: 'term',
+                options: KINDS.map((k) => ({ value: k, label: t(`kb.transcriptCorrect.kind_${k}`, k) })),
+              },
+            }),
+          },
+          {
+            wide: true,
+            html: `<p class="ui-field__hint">${t('kb.glossary.add_scope_hint', '保存后默认对所有转写生效；只想对某一次转写生效，请在该次纠错面板里加入。')}</p>`,
+          },
+        ],
+      });
+      const modal = root.uiFormModal({
+        title: t('kb.glossary.add_title', '添加词条'),
+        size: 'md',
+        bodyHtml,
+        closeLabel: t('kb.transcriptCorrect.close', '关闭'),
+        cancelLabel: t('common.cancel', '取消'),
+        submitLabel: t('kb.glossary.add_save', '保存'),
+        busyLabel: t('kb.glossary.add_saving', '保存中…'),
+        initialFocus: `#${ids.wrong}`,
+        feedbackAttrs: { 'data-glo-add-feedback': 'true' },
+        onSubmit: async () => {
+          const read = (id) => modal.dialog.querySelector(`#${id}`);
+          const wrong = String(read(ids.wrong)?.value || '').trim();
+          const correct = String(read(ids.correct)?.value || '').trim();
+          const kindHost = read(ids.kind);
+          const kind = String(kindHost?._uiSelectApi?.getValue?.() || kindHost?.value || 'term');
+          if (!wrong || !correct) {
+            modal.setFeedback(t('kb.glossary.add_need_both', '错词和正确写法都要填。'));
+            return;
+          }
+          if (wrong === correct) {
+            modal.setFeedback(t('kb.glossary.add_no_effect', '错词和正确写法相同，不会产生纠错效果。'));
+            return;
+          }
+          modal.setBusy(true);
+          try {
+            const result = await root.cogseed.invoke('transcript.glossary.upsert', { wrong, correct, kind });
+            if (result?.skippedReason) {
+              modal.setBusy(false);
+              modal.setFeedback(t('kb.glossary.add_rejected', '这条不能加入词表：{reason}', { reason: result.skippedReason }));
+              return;
+            }
+            modal.close('saved');
+            setStatus(t('kb.glossary.add_saved', '已添加：{wrong} → {correct}', { wrong, correct }), '');
+            await reload();
+            opts.onChanged?.();
+          } catch (error) {
+            log?.warn('glossary add failed', { error: error?.message || String(error) });
+            modal.setBusy(false);
+            modal.setFeedback(t('kb.glossary.add_failed', '保存失败，请稍后重试。'));
+          }
+        },
+      });
+      return modal;
+    }
+
     function openEdit(entry) {
       const fieldIds = { wrong: 'glo-edit-wrong', correct: 'glo-edit-correct', kind: 'glo-edit-kind' };
       const riskLabel = entry.status === 'paused'
@@ -488,6 +665,8 @@
           try { node.remove(); } catch (_) { /* 非节点形态忽略 */ }
         }
       }
+      // 转写指标还没有样本时，会议引用口径也不占首屏；等有真实纠错记录再一起折叠展示。
+      if (!state.metrics || Number(state.metrics.runs || 0) <= 0) return;
       const lines = meetingMetricsLines(state.meetingMetrics);
       if (!lines.length) return;
       const block = document.createElement('p');
@@ -502,16 +681,72 @@
     function renderMeta() {
       const host = q('[data-glo-meta]');
       if (!host) return;
-      const owner = String(state.meta?.ownerNote || '').trim();
-      host.textContent = [
-        t('kb.glossary.count', '共 {count} 条', { count: state.entries.length }),
-        owner
-          ? t('kb.glossary.owner_named', '词表 owner：{owner}', { owner })
-          : t('kb.glossary.owner_unnamed', '词表 owner：未指定'),
-        t('kb.glossary.maintained_at', '最后维护：{when}', {
-          when: formatWhen(state.meta?.lastReconcileAt || state.entries.reduce((max, e) => Math.max(max, Number(e.updatedAt || 0)), 0)),
+      // 首屏只保留条数。owner/维护时间是内部记账，移动到设置/详情。
+      host.textContent = t('kb.glossary.count', '共 {count} 条', { count: state.entries.length });
+    }
+
+    function renderMetrics() {
+      const host = q('[data-glo-metrics]');
+      if (!host) return;
+      const m = state.metrics;
+      host.textContent = '';
+      // 没有可统计的纠错记录时不占用首屏；空话不是空状态。
+      if (!m || Number(m.runs || 0) <= 0) return;
+
+      const details = [
+        t('kb.glossary.metrics_runs', '已记录 {count} 次清理', { count: m.runs }),
+        m.confirmLatency.median === null
+          ? t('kb.glossary.metrics_no_latency', '确认耗时：暂无样本')
+          : t('kb.glossary.metrics_latency', '确认耗时中位数 {seconds}s（目标 <{target}s：{verdict}）', {
+            seconds: (m.confirmLatency.median / 1000).toFixed(1),
+            target: (m.confirmLatency.targetMs / 1000).toFixed(0),
+            verdict: m.confirmLatency.withinTarget ? t('kb.glossary.metrics_ok', '达标') : t('kb.glossary.metrics_over', '偏慢'),
+          }),
+        t('kb.glossary.metrics_retention', '保留率分布：区间内 {inRange} · 低于 55% {below} · 高于 85% {above}', {
+          inRange: m.retention.inRange, below: m.retention.belowRange, above: m.retention.aboveRange,
         }),
-      ].join(' · ');
+        t('kb.glossary.metrics_glossary', '词表 {entries} 条（里程碑 ≥{milestone}：{verdict}）', {
+          entries: m.glossary.entries, milestone: m.glossary.milestone,
+          verdict: m.glossary.reached ? t('kb.glossary.metrics_reached', '已达成') : t('kb.glossary.metrics_not_reached', '未达成'),
+        }),
+      ];
+
+      const summary = document.createElement('div');
+      summary.className = 'kb-glo__metrics-summary';
+      summary.textContent = t('kb.glossary.metrics_status_active', '词表已参与 {count} 次会议的转写纠错。', { count: m.runs });
+      host.appendChild(summary);
+
+      const fold = document.createElement('details');
+      fold.className = 'kb-glo__metrics-more';
+      const label = t('kb.glossary.metrics_details', '查看指标口径');
+      fold.innerHTML = `<summary>${label}</summary>`
+        + `<p class="kb-glo__metrics-line">${details.join(' · ')}</p>`
+        + `<p class="kb-glo__metrics-line">${t('kb.glossary.metrics_not_measurable', '测不了的指标（不编数字）：{list}', { list: (m.notMeasurable || []).join('；') })}</p>`;
+      host.appendChild(fold);
+    }
+
+    /** 首屏数据体检：只提示真正会影响纠错的“无效果”条目，不做静默删除。 */
+    function renderHealth() {
+      const host = q('[data-glo-health]');
+      if (!host) return;
+      const count = state.entries.filter(isNoEffect).length;
+      if (!count) { host.hidden = true; host.textContent = ''; return; }
+      host.hidden = false;
+      host.innerHTML = `<div class="kb-glo__health-text">${t('kb.glossary.health_no_effect', '有 {count} 条「错词 = 正确写法」，不会产生纠错效果。', { count })}</div>`
+        + '<div class="kb-glo__health-actions">'
+        + button({
+          label: state.healthOnly
+            ? t('kb.glossary.health_show_all', '看全部')
+            : t('kb.glossary.health_show', '只看这些'),
+          role: 'ghost', size: 'sm',
+          attrs: { 'data-glo-action': 'health-toggle' },
+        })
+        + button({
+          label: t('kb.glossary.health_clean', '清理这些'),
+          role: 'danger', size: 'sm',
+          attrs: { 'data-glo-action': 'health-clean' },
+        })
+        + '</div>';
     }
 
     function renderFilters() {
@@ -541,21 +776,25 @@
           root.uiField({
             id: 'glo-search',
             label: t('kb.glossary.search', '搜索'),
+            showRequirement: false,
             control: { kind: 'input', value: state.filter.search, placeholder: t('kb.glossary.search_placeholder', '错词或正确写法') },
           }),
           root.uiField({
             id: 'glo-kind',
             label: t('kb.glossary.kind', '类别'),
+            showRequirement: false,
             control: { kind: 'select', value: state.filter.kind, options: kindOptions },
           }),
           root.uiField({
             id: 'glo-risk',
             label: t('kb.glossary.risk', '风险'),
+            showRequirement: false,
             control: { kind: 'select', value: state.filter.riskLevel, options: riskOptions },
           }),
           root.uiField({
             id: 'glo-status',
             label: t('kb.glossary.status', '状态'),
+            showRequirement: false,
             control: { kind: 'select', value: state.filter.status, options: statusOptions },
           }),
         ].join('');
@@ -572,59 +811,64 @@
     }
 
     function visibleEntries() {
-      return sortEntries(filterEntries(state.entries, state.filter));
+      const rows = sortEntries(filterEntries(state.entries, state.filter));
+      return state.healthOnly ? rows.filter(isNoEffect) : rows;
+    }
+
+    function renderToolbar() {
+      const host = q('[data-glo-toolbar]');
+      if (!host) return;
+      const more = typeof root.uiIconButton === 'function'
+        ? root.uiIconButton({
+          label: t('kb.glossary.more', '更多操作'),
+          icon: 'more-horizontal',
+          className: 'kb-glo__more',
+          attrs: { 'data-glo-action': 'more' },
+        })
+        : '';
+      host.innerHTML = [
+        button({
+          label: t('kb.glossary.add', '添加词条'),
+          role: 'primary', size: 'sm',
+          attrs: { 'data-glo-action': 'add' },
+        }),
+        button({
+          label: t('kb.glossary.import_action', '导入'),
+          role: 'secondary', size: 'sm',
+          attrs: { 'data-glo-action': 'open-io' },
+        }),
+        more,
+      ].join('');
     }
 
     function renderBulk() {
       const host = q('[data-glo-bulk]');
       if (!host) return;
-      const rows = visibleEntries();
       const count = state.selected.size;
-      // 用户视角：勾选的用途必须写出来。
-      // 实测（2026-10-15）用户看着行里的「选择」按钮问"这个选择是啥意思？"——
-      // 按钮只说了动作，没说选了能干什么，也没说和"暂停/启用"是两个不同维度。
-      // 所以这里在批量条最前面放一句随勾选状态切换的说明，让用途和结果都可见。
-      const helper = count > 0
-        ? t('kb.glossary.bulk_help_active', '已勾选 {count} 条。可以批量暂停或启用它们；也可以只改某一条——用那一行的「编辑」。', { count })
-        : t('kb.glossary.bulk_help_idle', '勾选多条后可批量暂停或启用（暂停的条目不再参与转写纠错）。只想改某一条，用那一行的「编辑」。');
+      // 未选中时不给批量按钮，也不给常驻说明；选中后才出现动作条。
+      if (count === 0) { host.innerHTML = ''; return; }
+      const rows = visibleEntries();
       host.innerHTML = [
-        `<p class="kb-glo__bulk-help" data-glo-bulk-help>${helper}</p>`,
+        `<span class="kb-glo__bulk-count">${t('kb.glossary.bulk_selected', '已选 {count} 条', { count })}</span>`,
         button({
           label: t('kb.glossary.select_all', '全选（{count}）', { count: rows.length }),
           role: 'ghost', size: 'sm', disabled: state.busy || rows.length === 0,
           attrs: { 'data-glo-action': 'select-all' },
         }),
         button({
-          label: t('kb.glossary.clear_selection', '取消全部勾选'),
-          role: 'ghost', size: 'sm', disabled: state.busy || count === 0,
-          attrs: { 'data-glo-action': 'clear-selection' },
-        }),
-        button({
-          label: t('kb.glossary.pause_selected', '批量暂停（{count}）', { count }),
-          role: 'ghost', size: 'sm', disabled: state.busy || count === 0,
+          label: t('kb.glossary.pause_selected_short', '暂停'),
+          role: 'ghost', size: 'sm', disabled: state.busy,
           attrs: { 'data-glo-action': 'pause-selected' },
         }),
         button({
-          label: t('kb.glossary.resume_selected', '批量启用（{count}）', { count }),
-          role: 'ghost', size: 'sm', disabled: state.busy || count === 0,
+          label: t('kb.glossary.resume_selected_short', '启用'),
+          role: 'ghost', size: 'sm', disabled: state.busy,
           attrs: { 'data-glo-action': 'resume-selected' },
         }),
         button({
-          label: t('kb.glossary.owner_note', '词表 owner 备注'),
+          label: t('kb.glossary.clear_selection_short', '取消选择'),
           role: 'ghost', size: 'sm', disabled: state.busy,
-          attrs: { 'data-glo-action': 'owner-note' },
-        }),
-        button({
-          label: state.queryRewrite
-            ? t('kb.glossary.qrw_on', '检索改写：开')
-            : t('kb.glossary.qrw_off', '检索改写：关'),
-          role: state.queryRewrite ? 'primary' : 'ghost', size: 'sm', disabled: state.busy,
-          attrs: { 'data-glo-action': 'toggle-qrw' },
-        }),
-        button({
-          label: t('kb.glossary.seed_initial', '导入产品词表（可选）'),
-          role: 'ghost', size: 'sm', disabled: state.busy,
-          attrs: { 'data-glo-action': 'seed-initial' },
+          attrs: { 'data-glo-action': 'clear-selection' },
         }),
       ].join('');
     }
@@ -632,6 +876,7 @@
     function rowElement(entry) {
       const el = document.createElement('div');
       el.className = 'kb-glo__row';
+      el.dataset.gloRow = entry.id;
       el.dataset.risk = riskKeyOf(entry.riskLevel);
       if (entry.status === 'paused') el.dataset.paused = '1';
       if (state.selected.has(entry.id)) el.classList.add('is-selected');
@@ -653,78 +898,43 @@
 
       const meta = document.createElement('div');
       meta.className = 'kb-glo__row-meta';
-      meta.textContent = [
-        t(`kb.transcriptCorrect.kind_${kindKey(entry.kind)}`, kindKey(entry.kind)),
-        // 风险等级后面**就地给出它的实际后果**（2026-10-15）。
-        // 此前列表只有一个「高风险」标签，而"命中后不会自动替换、需要逐条确认"
-        // 这层含义藏在编辑弹窗里 —— 用户不会为了搞懂一个标签去点开每一条。
-        // 这正是本项要求的"能看到为什么某些词不能自动改"，所以提到列表上。
-        [
-          t(`kb.transcriptCorrect.risk_${riskKeyOf(entry.riskLevel)}`, riskKeyOf(entry.riskLevel)),
-          riskKeyOf(entry.riskLevel) === 'high'
-            ? t('kb.glossary.risk_note_high', '命中不自动改，需你确认')
-            : riskKeyOf(entry.riskLevel) === 'medium'
-              ? t('kb.glossary.risk_note_medium', '命中先给候选再确认')
-              : t('kb.glossary.risk_note_low', '命中可直接替换'),
-        ].join('·'),
-        t('kb.glossary.freq', '确认 {count} 次', { count: Number(entry.freq || 0) }),
-        t('kb.glossary.owner_scope', '归属：{scope}', { scope: entry.ownerScope || 'personal' }),
-        entry.source === 'ontology_seed'
-          ? t('kb.glossary.source_ontology', '来源：本体分组')
-          : entry.source === 'import'
-            ? t('kb.glossary.source_import', '来源：导入')
-            : entry.source === 'meeting_accept'
-              ? t('kb.glossary.source_meeting', '来源：会议确认')
-              : t('kb.glossary.source_manual', '来源：手工'),
-        t('kb.glossary.updated_at', '维护：{when}', { when: formatWhen(entry.updatedAt) }),
-        entry.scope?.global === false
-          ? t('kb.glossary.scope_limited', '作用域：受限')
-          : t('kb.glossary.scope_global', '作用域：全局'),
-        ...(Array.isArray(entry.contextAllow) && entry.contextAllow.length
-          ? [t('kb.glossary.allow_listed', '加白 {count} 个', { count: entry.contextAllow.length })]
-          : []),
-        ...((entry.ignoredCount || 0) > 0
-          ? [t('kb.glossary.ignored_times', '已忽略 {count} 次', { count: entry.ignoredCount })]
-          : []),
-        ...(entry.status === 'paused' ? [t('kb.glossary.status_paused', '已暂停')] : []),
-      ].join(' · ');
+      const kindLabel = t(`kb.transcriptCorrect.kind_${kindKey(entry.kind)}`, kindKey(entry.kind));
+      const risk = riskKeyOf(entry.riskLevel);
+      const bits = [kindLabel];
+      // 低风险是默认路径，不占视觉；中/高才提示“这次不会直接改”。
+      if (risk !== 'low') {
+        bits.push(t('kb.glossary.risk_badge', '{risk}，需确认', { risk: t(`kb.transcriptCorrect.risk_${risk}`, risk) }));
+      }
+      if (entry.status === 'paused') bits.push(t('kb.glossary.status_paused', '已暂停'));
+      if (entry.scope?.global === false) bits.push(t('kb.glossary.scope_limited', '作用域：受限'));
+      if (isNoEffect(entry)) bits.push(t('kb.glossary.no_effect', '无效果'));
+      meta.textContent = bits.join(' · ');
       main.append(pair, meta);
+
+      const select = document.createElement('label');
+      select.className = 'kb-glo__select';
+      if (typeof root.uiCheckbox === 'function') {
+        select.innerHTML = root.uiCheckbox({
+          id: `glo-sel-${entry.id}`,
+          label: t('kb.glossary.select', '选择'),
+          checked: state.selected.has(entry.id),
+          className: 'kb-glo__checkbox',
+          attrs: { 'data-glo-select': entry.id },
+        });
+      }
 
       const actions = document.createElement('div');
       actions.className = 'kb-glo__row-actions';
-      actions.innerHTML = [
-        button({
-          // 用户视角：这个按钮是"把这条挑出来，好和别的条目一起处理"，
-          // 不是"这条生效/不生效"。旧文案「选择」二字没说选了干什么，
-          // 实测被问"这个选择是啥意思？"（2026-10-15）。
-          label: state.selected.has(entry.id)
-            ? t('kb.glossary.selected', '已选')
-            : t('kb.glossary.pick', '勾选'),
-          role: state.selected.has(entry.id) ? 'primary' : 'ghost',
-          size: 'sm',
-          disabled: state.busy,
-          attrs: { 'data-glo-select': entry.id },
-        }),
-        button({
-          label: t('kb.glossary.edit', '编辑'),
-          role: 'ghost', size: 'sm', disabled: state.busy,
-          attrs: { 'data-glo-edit': entry.id },
-        }),
-        button({
-          label: entry.status === 'paused'
-            ? t('kb.glossary.resume', '启用')
-            : t('kb.glossary.pause', '暂停'),
-          role: 'ghost', size: 'sm', disabled: state.busy,
-          attrs: { 'data-glo-toggle': entry.id, 'data-glo-status': entry.status },
-        }),
-        button({
-          label: t('kb.glossary.delete', '删除'),
-          role: 'ghost', size: 'sm', disabled: state.busy,
-          attrs: { 'data-glo-delete': entry.id },
-        }),
-      ].join('');
+      if (typeof root.uiIconButton === 'function') {
+        actions.innerHTML = root.uiIconButton({
+          label: t('kb.glossary.row_menu', '更多操作'),
+          icon: 'more-horizontal',
+          className: 'kb-glo__row-menu',
+          attrs: { 'data-glo-menu': entry.id },
+        });
+      }
 
-      el.append(main, actions);
+      el.append(select, main, actions);
       return el;
     }
 
@@ -735,16 +945,36 @@
       host.textContent = '';
       const rows = visibleEntries();
       if (rows.length === 0) {
+        if (state.entries.length === 0) {
+          const wrap = document.createElement('div');
+          wrap.className = 'kb-glo__empty';
+          wrap.innerHTML = [
+            `<h3 class="kb-glo__empty-title">${t('kb.glossary.empty_title', '还没有纠错词表')}</h3>`,
+            `<p class="kb-glo__empty-hint">${t('kb.glossary.empty_hint', '导入现有词表，或先添加一条经常被转错的词。')}</p>`,
+            '<div class="kb-glo__empty-actions">',
+            button({
+              label: t('kb.glossary.add', '添加词条'),
+              role: 'primary', size: 'sm',
+              attrs: { 'data-glo-action': 'add' },
+            }),
+            button({
+              label: t('kb.glossary.import_action', '导入'),
+              role: 'secondary', size: 'sm',
+              attrs: { 'data-glo-action': 'open-io' },
+            }),
+            '</div>',
+          ].join('');
+          host.appendChild(wrap);
+          return;
+        }
         const empty = typeof root.uiEmptyState === 'function'
           ? root.uiEmptyState({
             kind: 'quiet',
-            title: state.entries.length
-              ? t('kb.glossary.no_match', '没有符合条件的词条')
-              : t('kb.glossary.empty', '词表还是空的：可以从 CSV/JSON 导入，或在转写纠错面板里新增词条。'),
+            title: t('kb.glossary.no_match', '没有符合条件的词条'),
           })
           : '';
         host.innerHTML = empty;
-        if (!empty) host.textContent = t('kb.glossary.empty', '词表还是空的。');
+        if (!empty) host.textContent = t('kb.glossary.no_match', '没有符合条件的词条');
         return;
       }
       for (const entry of rows.slice(0, 300)) host.appendChild(rowElement(entry));
@@ -844,11 +1074,14 @@
           preview
             ? `<p class="kb-glo__preview" data-tone="${preview.mode === 'replace' ? 'warning' : 'plain'}">${t(
               'kb.glossary.import_preview',
-              '将新增 {added} 条、更新 {updated} 条、跳过 {invalid} 条{replaceHint}',
+              '将新增 {added} 条、更新 {updated} 条、跳过 {invalid} 条{noEffectHint}{replaceHint}',
               {
                 added: preview.added,
                 updated: preview.updated,
                 invalid: preview.invalid,
+                noEffectHint: preview.noEffect > 0
+                  ? `；无效果 ${preview.noEffect} 条（默认跳过）`
+                  : '',
                 replaceHint: preview.mode === 'replace'
                   ? t('kb.glossary.import_replace_hint', '；替换模式会先清掉现有 {count} 条', { count: preview.replacedExisting })
                   : '',
@@ -897,7 +1130,7 @@
 
     function render() {
       for (const step of [
-        renderMeta, renderMetrics, renderMeetingMetrics, renderFilters, renderStatus, renderBulk, renderList, renderIo,
+        renderMeta, renderToolbar, renderMetrics, renderMeetingMetrics, renderHealth, renderFilters, renderStatus, renderBulk, renderList, renderIo,
       ]) {
         try { step(); } catch (error) {
           log?.warn('glossary manager render step failed', { step: step.name, error: error?.message || String(error) });
@@ -1200,8 +1433,13 @@
       state.busy = true;
       try {
         render();
+        const usable = state.importEntries.filter((e) => String(e?.wrong || '').trim() !== String(e?.correct || '').trim());
+        if (!usable.length) {
+          setStatus(t('kb.glossary.import_all_no_effect', '这些条目的错词和正确写法都相同，没有可导入的有效词条。'), 'warning');
+          return;
+        }
         const result = await root.cogseed.invoke('transcript.glossary.import', {
-          payload: { entries: state.importEntries },
+          payload: { entries: usable },
           mode: state.importMode,
         });
         setStatus(t('kb.glossary.import_done', '导入完成：新增 {added} 条、更新 {updated} 条、跳过 {invalid} 条。', {
@@ -1379,13 +1617,147 @@
       }
     }
 
-    function onClick(event) {
-      const select = event.target.closest('[data-glo-select]');
-      if (select) {
-        const id = select.getAttribute('data-glo-select');
-        if (state.selected.has(id)) state.selected.delete(id);
-        else state.selected.add(id);
-        render();
+    async function openLearningSettings() {
+      if (typeof root.uiModal !== 'function') return;
+      let stateResult;
+      try {
+        stateResult = await root.cogseed.invoke('transcript.glossary.learning.get', {});
+      } catch (error) {
+        log?.warn('learning settings load failed', { error: error?.message || String(error) });
+        setStatus(t('kb.glossary.learning_load_failed', '读取自动学习设置失败。'), 'warning');
+        return;
+      }
+      const settings = stateResult?.settings || { enabled: true, threshold: 3, notify: true };
+      const recent = Array.isArray(stateResult?.recent) ? stateResult.recent : [];
+      const modal = root.uiModal({
+        title: t('kb.glossary.learning_title', '自动学习'),
+        size: 'md',
+        closeLabel: t('kb.transcriptCorrect.close', '关闭'),
+        bodyHtml: [
+          '<div class="kb-glo-learn">',
+          `<p class="ui-field__hint">${t('kb.glossary.learning_hint', '同一对词被确认达到设定次数后，自动加入词表，以后所有转写都生效。可以随时关闭或撤销。')}</p>`,
+          root.uiField({
+            id: 'glo-learn-enabled',
+            label: t('kb.glossary.learning_enabled', '开启自动学习'),
+            showRequirement: false,
+            control: { kind: 'checkbox', checked: settings.enabled === true, value: '1' },
+          }),
+          root.uiField({
+            id: 'glo-learn-threshold',
+            label: t('kb.glossary.learning_threshold', '确认几次后加入'),
+            showRequirement: false,
+            control: {
+              kind: 'select', value: String(settings.threshold || 3),
+              options: [2, 3, 5].map((n) => ({ value: String(n), label: t('kb.glossary.learning_times', '{count} 次', { count: n }) })),
+            },
+          }),
+          root.uiField({
+            id: 'glo-learn-notify',
+            label: t('kb.glossary.learning_notify', '自动加入时告诉我'),
+            showRequirement: false,
+            control: { kind: 'checkbox', checked: settings.notify !== false, value: '1' },
+          }),
+          '<div class="kb-glo-learn__recent" data-glo-learn-recent></div>',
+          '<div class="kb-glo-learn__actions">',
+          button({ label: t('common.cancel', '取消'), role: 'ghost', size: 'sm', attrs: { 'data-learn-action': 'cancel' } }),
+          button({ label: t('kb.glossary.learning_save', '保存设置'), role: 'primary', size: 'sm', attrs: { 'data-learn-action': 'save' } }),
+          '</div>',
+          '</div>',
+        ].join(''),
+      });
+      const host = modal.dialog.querySelector('[data-glo-learn-recent]');
+      const renderRecent = () => {
+        if (!host) return;
+        host.innerHTML = recent.length
+          ? `<p class="kb-glo-learn__title">${t('kb.glossary.learning_recent', '最近自动加入')}</p>`
+            + recent.map((r, index) => `<div class="kb-glo-learn__row"><span>${escapeHtml(r.wrong)} → ${escapeHtml(r.correct)}</span>`
+              + button({ label: t('kb.glossary.learning_undo', '撤销'), role: 'ghost', size: 'sm', attrs: { 'data-learn-undo': r.learnedEntryId || String(index) } })
+              + '</div>').join('')
+          : `<p class="ui-field__hint">${t('kb.glossary.learning_none', '还没有自动加入的词。')}</p>`;
+      };
+      renderRecent();
+      modal.dialog.addEventListener('click', async (event) => {
+        const action = event.target.closest?.('[data-learn-action]')?.getAttribute('data-learn-action');
+        const undo = event.target.closest?.('[data-learn-undo]')?.getAttribute('data-learn-undo');
+        if (undo) {
+          try {
+            await root.cogseed.invoke('transcript.glossary.learning.undo', { entryId: undo });
+            const idx = recent.findIndex((r) => r.learnedEntryId === undo);
+            if (idx >= 0) recent.splice(idx, 1);
+            renderRecent();
+            setStatus(t('kb.glossary.learning_undone', '已撤销这条自动学习。'), '');
+            await reload();
+          } catch (error) {
+            log?.warn('learning undo failed', { error: error?.message || String(error) });
+            setStatus(t('kb.glossary.learning_undo_failed', '撤销失败，请稍后重试。'), 'warning');
+          }
+          return;
+        }
+        if (action === 'cancel') { modal.close('cancel'); return; }
+        if (action !== 'save') return;
+        const read = (id) => modal.dialog.querySelector(`#${id}`);
+        const enabled = read('glo-learn-enabled')?.checked === true;
+        const notify = read('glo-learn-notify')?.checked === true;
+        const thresholdHost = read('glo-learn-threshold');
+        const threshold = Number(thresholdHost?._uiSelectApi?.getValue?.() || thresholdHost?.value || 3);
+        try {
+          await root.cogseed.invoke('transcript.glossary.learning.set', { enabled, notify, threshold });
+          modal.close('saved');
+          setStatus(t('kb.glossary.learning_saved', '自动学习设置已保存。'), '');
+          await reload();
+        } catch (error) {
+          log?.warn('learning settings save failed', { error: error?.message || String(error) });
+          setStatus(t('kb.glossary.learning_save_failed', '保存设置失败，请稍后重试。'), 'warning');
+        }
+      });
+    }
+
+    function openMoreMenu(event) {
+      if (typeof root.showContextMenu !== 'function') return;
+      root.showContextMenu(event, [
+        {
+          label: t('kb.glossary.owner_note_short', '词表备注'),
+          onClick: () => { void editOwnerNote(); },
+        },
+        {
+          label: state.queryRewrite
+            ? t('kb.glossary.qrw_on', '检索改写：开')
+            : t('kb.glossary.qrw_off', '检索改写：关'),
+          onClick: () => { void toggleQueryRewrite(); },
+        },
+        {
+          label: t('kb.glossary.learning_title', '自动学习'),
+          onClick: () => { void openLearningSettings(); },
+        },
+        {
+          label: t('kb.glossary.seed_initial', '导入产品词表（可选）'),
+          onClick: () => { void seedInitial(); },
+        },
+        { separatorBefore: true, label: t('kb.glossary.clear_all', '清空词表'), danger: true, onClick: () => { void clearAll(); } },
+      ], { trigger: event.currentTarget || event.target });
+    }
+
+    async function onClick(event) {
+      const row = event.target.closest?.('[data-glo-row]');
+      if (row && !event.target.closest('[data-glo-select], [data-glo-menu], .kb-glo__select')) {
+        const target = state.entries.find((e) => e.id === row.getAttribute('data-glo-row'));
+        if (target) { openDetail(target); return; }
+      }
+      const menu = event.target.closest('[data-glo-menu]');
+      if (menu) {
+        const id = menu.getAttribute('data-glo-menu');
+        const target = state.entries.find((e) => e.id === id);
+        if (!target) { setStatus(t('kb.glossary.edit_missing', '这条词条已经不存在了（可能在别处被删掉）。关闭后刷新列表即可。'), 'warning'); void reload(); return; }
+        if (typeof root.showContextMenu === 'function') {
+          root.showContextMenu(event, [
+            { label: t('kb.glossary.edit', '编辑'), onClick: () => openEdit(target) },
+            {
+              label: target.status === 'paused' ? t('kb.glossary.resume', '启用') : t('kb.glossary.pause', '暂停'),
+              onClick: () => { void toggleStatus(target.id, target.status); },
+            },
+            { separatorBefore: true, label: t('kb.glossary.delete', '删除'), danger: true, onClick: () => { void deleteOne(target.id); } },
+          ], { trigger: menu });
+        }
         return;
       }
       const toggle = event.target.closest('[data-glo-toggle]');
@@ -1423,6 +1795,40 @@
       const action = event.target.closest('[data-glo-action]');
       if (!action) return;
       const kind = action.getAttribute('data-glo-action');
+      if (kind === 'add') { try { openAdd(); } catch (error) { log?.warn('open glossary add failed', { error: error?.message || String(error) }); setStatus(t('kb.glossary.edit_open_failed', '打不开编辑框，请重开面板再试。'), 'warning'); } return; }
+      if (kind === 'open-io') {
+        const io = q('[data-glo-io]');
+        if (io) { io.hidden = false; io.open = true; io.scrollIntoView?.({ block: 'nearest' }); }
+        return;
+      }
+      if (kind === 'more') { openMoreMenu(event); return; }
+      if (kind === 'health-toggle') {
+        state.healthOnly = !state.healthOnly;
+        renderHealth(); renderList(); renderBulk();
+        return;
+      }
+      if (kind === 'health-clean') {
+        const targets = state.entries.filter(isNoEffect);
+        if (!targets.length) return;
+        const ask = typeof root.confirm === 'function'
+          ? root.confirm.bind(root)
+          : (typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm.bind(window) : null);
+        if (ask && !ask(t('kb.glossary.health_clean_confirm', '清理 {count} 条不会生效的词条？', { count: targets.length }))) return;
+        state.busy = true;
+        try {
+          for (const entry of targets) await root.cogseed.invoke('transcript.glossary.delete', { id: entry.id });
+          setStatus(t('kb.glossary.health_cleaned', '已清理 {count} 条无效果词条。', { count: targets.length }), '');
+          state.healthOnly = false;
+        } catch (error) {
+          log?.warn('health clean failed', { error: error?.message || String(error) });
+          setStatus(t('kb.glossary.health_clean_failed', '清理失败，请稍后重试。'), 'warning');
+        } finally {
+          state.busy = false;
+          await reload();
+          opts.onChanged?.();
+        }
+        return;
+      }
       if (kind === 'select-all') {
         for (const entry of visibleEntries()) state.selected.add(entry.id);
         render();
@@ -1464,6 +1870,15 @@
     }
 
     function onFilterChange(event) {
+      const select = event.target.closest?.('[data-glo-select]');
+      if (select) {
+        const id = select.getAttribute('data-glo-select');
+        if (state.selected.has(id)) state.selected.delete(id);
+        else state.selected.add(id);
+        renderBulk();
+        renderList();
+        return;
+      }
       if (event.target.id === 'glo-search') {
         state.filter.search = String(event.target.value || '');
         renderBulk();

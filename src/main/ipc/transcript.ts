@@ -296,6 +296,25 @@ export const invokeHandlers = {
     ownerNote: transcriptGlossary.setOwnerNote(ctx.userId, typeof payload?.note === 'string' ? payload.note : ''),
   }),
 
+  // 「越用越多」学习账本：设置、最近自动加入、撤销。默认 3 次、可关、可通知。
+  'transcript.glossary.learning.get': async (_payload: Payload, ctx: IpcContext) => {
+    const learning = await import('../features/transcript_glossary_learning');
+    return learning.getLearningState(ctx.userId);
+  },
+  'transcript.glossary.learning.set': async (payload: Payload, ctx: IpcContext) => {
+    const learning = await import('../features/transcript_glossary_learning');
+    const settings = await learning.setLearningSettings(ctx.userId, {
+      ...(typeof payload?.enabled === 'boolean' ? { enabled: payload.enabled } : {}),
+      ...(typeof payload?.notify === 'boolean' ? { notify: payload.notify } : {}),
+      ...(typeof payload?.threshold === 'number' ? { threshold: payload.threshold } : {}),
+    });
+    return { settings };
+  },
+  'transcript.glossary.learning.undo': async (payload: Payload, ctx: IpcContext) => {
+    const learning = await import('../features/transcript_glossary_learning');
+    return { removed: await learning.undoLearnedEntry(ctx.userId, requireText(payload?.entryId, 'entryId', 128)) };
+  },
+
   // 候选区（待核）的 IPC（candidates / adoptCandidate / discardCandidate / clearCandidates）
   // 已随「模型建议并入扫描」整体移除：模型候选现在是扫描结果里的一行，勾选即确认。
   // 应用当前材料不会自动新增长期词表规则。
@@ -940,9 +959,20 @@ export const invokeHandlers = {
       result.applied.map((a) => a.entryRef),
       { docId, runId: run.runId },
     );
-    // Applying current material never learns a lasting correction pair.
+    // 用户确认过的「新错形 → 正确写法」进入学习账本；达到阈值后升级为全局词。
+    // 已在词表里的条目不会重复学习；学习失败不影响本次正文应用。
+    const learning = await import('../features/transcript_glossary_learning');
+    const learned = await learning.recordConfirmedCorrections(ctx.userId,
+      result.applied
+        .filter((a) => a.action === 'replace' && (acceptedIds ?? []).includes(a.entryRef))
+        .map((a) => ({
+          wrong: a.wrong,
+          correct: a.correct,
+          kind: entries.find((e) => e.id === a.entryRef)?.kind || 'term',
+        })));
     const glossaryWrites = { created: 0, updated: 0, skipped: 0 };
-    return { run, result, denied: scan.denied, glossaryWrites, droppedModels, receipts };
+    return { run, result, denied: scan.denied, glossaryWrites, droppedModels, receipts,
+      learned: learned.learned, learningSettings: learned.settings };
   },
 
   /**
