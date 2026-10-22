@@ -10851,5 +10851,6 @@
   "a2a.reception.assistant": "由谁接待",
   "a2a.reception.assistant_default": "CogSeed 助理（默认）",
   "a2a.reception.assistant_hint": "只有本机 Agent 可以接待；外部 CLI Agent 不会接访。",
-  "a2a.reception.assistant_unavailable": "这个 Agent 不能接访（未启用或运行在本机之外），请换一个"
+  "a2a.reception.assistant_unavailable": "这个 Agent 不能接访（未启用或运行在本机之外），请换一个",
+  "action_approval.reason.file_write": "写入接收方工作区"
 }

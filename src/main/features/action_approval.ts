@@ -15,7 +15,10 @@ import { createLogger, redact } from '../logger';
 const log = createLogger('action-approval');
 export const ACTION_APPROVAL_TTL_MS = 10 * 60 * 1000;
 
-export type ActionApprovalKind = 'bash' | 'run_skill' | 'connector_call';
+// write_file/edit_file 也走同一个审批闸门：A2A 接待里「写」必须由接收方逐次批准
+// （设计 §3.6 L3），而运行时内核的写工具本身没有审批客户端，所以由宿主侧的
+// ontology_operation_preflight 在接待会话里发起这次审批。
+export type ActionApprovalKind = 'bash' | 'run_skill' | 'connector_call' | 'write_file' | 'edit_file';
 export type ActionApprovalRisk = 'high' | 'critical';
 export type ActionApprovalDecision = 'approve' | 'deny';
 export type ActionApprovalExecutionPhase = 'started' | 'succeeded' | 'failed';
@@ -90,7 +93,8 @@ function compact(value: unknown, max = 500): string {
 }
 
 function isApprovalKind(value: unknown): value is ActionApprovalKind {
-  return value === 'bash' || value === 'run_skill' || value === 'connector_call';
+  return value === 'bash' || value === 'run_skill' || value === 'connector_call'
+    || value === 'write_file' || value === 'edit_file';
 }
 
 function isRisk(value: unknown): value is ActionApprovalRisk {

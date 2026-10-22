@@ -70,8 +70,27 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
         if (!toolName || !call.input.arguments || typeof call.input.arguments !== 'object' || Array.isArray(call.input.arguments))
           return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] invalid action payload', isError: true };
         try {
-          return await ontologyPreflight(toolName, call.input.arguments as Record<string, unknown>, true)
-            || { content: JSON.stringify({ allowed: true }) };
+          const arguments_ = call.input.arguments as Record<string, unknown>;
+          const denied = await ontologyPreflight(toolName, arguments_, true);
+          if (denied) return denied;
+          // 接访会话的写：逐次由接收方本人批准（设计 §3.6 L3）。运行时内核的写工具
+          // 没有审批客户端，这一层是它唯一的闸门；普通会话的写路径完全不变。
+          if (toolName === 'write_file' || toolName === 'edit_file') {
+            const { requestReceptionWriteApproval } = await import('../a2a/reception-approval');
+            const refusal = await requestReceptionWriteApproval({
+              userId: request.user_id,
+              requestId: request.request_id,
+              runtimeSessionId: request.runtime_session_id,
+              toolName,
+              path: String(arguments_.path ?? ''),
+              content: String(arguments_.content ?? ''),
+              ...(request.working_dir ? { workingDir: request.working_dir } : {}),
+            });
+            if (refusal) {
+              return { content: `[${refusal}] 这次写操作没有得到接收方批准，未执行`, isError: true };
+            }
+          }
+          return { content: JSON.stringify({ allowed: true }) };
         } catch { return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] current required conditions unavailable', isError: true }; }
       }
       if (call.name === 'desktop_connector_list_tools' || call.name === 'desktop_connector_call_tool') {

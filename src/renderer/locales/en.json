@@ -10851,5 +10851,6 @@
   "a2a.reception.assistant": "Who answers",
   "a2a.reception.assistant_default": "The built-in assistant (default)",
   "a2a.reception.assistant_hint": "Only local agents can receive visitors; external CLI agents never do.",
-  "a2a.reception.assistant_unavailable": "That agent cannot receive visitors (disabled or running outside this machine). Pick another one."
+  "a2a.reception.assistant_unavailable": "That agent cannot receive visitors (disabled or running outside this machine). Pick another one.",
+  "action_approval.reason.file_write": "write into the receiver workspace"
 }

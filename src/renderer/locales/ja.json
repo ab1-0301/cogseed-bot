@@ -8333,5 +8333,6 @@
   "a2a.reception.assistant": "対応する担当",
   "a2a.reception.assistant_default": "標準アシスタント（既定）",
   "a2a.reception.assistant_hint": "対応できるのはローカルのエージェントだけです。外部 CLI エージェントは対応しません。",
-  "a2a.reception.assistant_unavailable": "このエージェントは対応できません（無効、またはこのマシン外で動作）。別のエージェントを選んでください。"
+  "a2a.reception.assistant_unavailable": "このエージェントは対応できません（無効、またはこのマシン外で動作）。別のエージェントを選んでください。",
+  "action_approval.reason.file_write": "受信者ワークスペースへの書き込み"
 }

@@ -8333,5 +8333,6 @@
   "a2a.reception.assistant": "Quem responde",
   "a2a.reception.assistant_default": "O assistente interno (padrão)",
   "a2a.reception.assistant_hint": "Só agentes locais podem receber visitantes; agentes CLI externos nunca recebem.",
-  "a2a.reception.assistant_unavailable": "Esse agente não pode receber visitantes (desativado ou rodando fora desta máquina). Escolha outro."
+  "a2a.reception.assistant_unavailable": "Esse agente não pode receber visitantes (desativado ou rodando fora desta máquina). Escolha outro.",
+  "action_approval.reason.file_write": "gravação no workspace do destinatário"
 }

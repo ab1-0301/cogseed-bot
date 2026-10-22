@@ -17,9 +17,14 @@ import type { A2AConversationMarker } from '../../../../src/main/features/a2a/co
 const receiver: A2AConversationMarker = { role: 'receiver', peer_user_id: 'cs_alice', state: 'active' };
 
 describe('a2a reception › scope ceiling', () => {
-  it('closes write, shell, network, connectors and skills', () => {
+  it('allows write and shell only behind per-action approval, and keeps the rest closed', () => {
+    // 设计 §5 L2/§3.6 L3：写与执行可以做，但每次都要接收方本人批准；网络/连接器/技能仍关。
     expect(A2A_RECEPTION_TOOL_POLICY).toMatchObject({
-      fileWrite: 'none', shell: 'none', network: 'none', connectors: 'none', skillRun: 'none',
+      fileWrite: 'explicit_writable_roots',
+      shell: 'allow_with_confirmation',
+      network: 'none',
+      connectors: 'none',
+      skillRun: 'none',
     });
   });
 
@@ -38,10 +43,12 @@ describe('a2a reception › scope ceiling', () => {
       network: 'none' as const, connectors: 'enabled' as const,
     };
     expect(applyA2AReceptionScope(permissive)).toEqual({
-      fileRead: 'explicit_roots', fileWrite: 'none', shell: 'none',
+      fileRead: 'explicit_roots', fileWrite: 'explicit_writable_roots', shell: 'allow_with_confirmation',
       skillRun: 'none', network: 'none', connectors: 'none',
     });
-    expect(applyA2AReceptionScope(null)).toMatchObject({ fileRead: 'explicit_roots', fileWrite: 'none' });
+    expect(applyA2AReceptionScope(null)).toMatchObject({
+      fileRead: 'explicit_roots', fileWrite: 'explicit_writable_roots', shell: 'allow_with_confirmation',
+    });
   });
 });
 
@@ -67,7 +74,7 @@ describe('a2a reception › which conversations are scoped', () => {
 
   it('tightens the receiving conversation', () => {
     const scoped = toolPolicyForConversation(base, receiver);
-    expect(scoped).toMatchObject({ fileWrite: 'none', shell: 'none', connectors: 'none' });
+    expect(scoped).toMatchObject({ fileWrite: 'explicit_writable_roots', shell: 'allow_with_confirmation', connectors: 'none' });
   });
 });
 
@@ -79,5 +86,18 @@ describe('a2a reception › read roots', () => {
   it('falls back to the run workspace when none was granted', () => {
     expect(receptionReadRoots(receiver, '/fallback')).toEqual(['/fallback']);
     expect(receptionReadRoots(receiver, null)).toEqual([]);
+  });
+});
+
+describe('a2a reception › stricter base stays stricter', () => {
+  it('keeps a low_risk_only base instead of widening it to allow_with_confirmation', () => {
+    const base = {
+      fileRead: 'explicit_roots' as const, fileWrite: 'none' as const, shell: 'low_risk_only' as const,
+      skillRun: 'none' as const, network: 'none' as const, connectors: 'none' as const,
+    };
+    const scoped = applyA2AReceptionScope(base);
+    expect(scoped.shell).toBe('low_risk_only');
+    // 写：基策略关着就不放开。
+    expect(scoped.fileWrite).toBe('none');
   });
 });

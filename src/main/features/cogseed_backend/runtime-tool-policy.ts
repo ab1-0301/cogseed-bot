@@ -94,7 +94,7 @@ async function persistedPermissionMode(
   }
 
   /** 这次运行是否属于一个「进行中的接访会话」。任何一环对不上都按否处理。 */
-  async function isA2AReceptionRequest(
+  export async function isA2AReceptionRequest(
     userId: string,
     requestId: string,
     runtimeSessionId: string,

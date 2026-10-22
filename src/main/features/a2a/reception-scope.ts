@@ -7,30 +7,40 @@
  * derived from the receiving conversation (permission mode + workspace) and
  * narrows it for an A2A run.
  *
- * What is deliberately *not* here:
- * - writes and shell are off. PRD R-03 wants in-scope writes to ask the receiver
- *   per action; the runtime has no "ask" value for `fileWrite`, so the MVP takes
- *   the safe half (deny) and leaves approval routing to the follow-up slice
- *   rather than pretending a prompt enforces it;
- * - personal assets and memory stay readable (D-22). Those are not expressible in
- *   `RuntimeToolPolicy` at all today, so this module cannot grant them and does
- *   not pretend to restrict them either.
+ * 口径（设计 §5 L2 + §3.6 L3）：
+ * - 读：只在授权工作区内（`explicit_roots`）；
+ * - 写 / 执行：**可以发生，但每一次都由宿主弹审批并路由给接收方本人**。这里给的是
+ *   `explicit_writable_roots` / `allow_with_confirmation`——即"能问人，不能自己做主"；
+ *   真正拦住自动放行的是 `runtime-tool-policy.ts::shouldAutoApproveRuntimeAction`
+ *   （接待会话永不自动批准），不是把能力改成 none。把能力改成 none 会让验收点
+ *   AC-07（要求执行命令 → 弹审批）永远没有触发条件；
+ * - 网络 / 连接器 / 技能脚本仍然关闭：连接器与网络在设计里就是 none；技能脚本没有
+ *   逐次审批闸门，接待里放开等于绕开 L3，等有闸门再开。
  */
 
 import type { RuntimeToolPolicy } from '../cogseed_runtime/kernel/types';
 import type { A2AConversationMarker } from './conversation-marker';
 
 /**
- * The ceiling for a reception run: read inside the granted roots only, no write, no
- * shell, no network, no connectors, no skills.
+ * The ceiling for a reception run: read inside the granted roots, write/execute only
+ * through the receiver's per-action approval, no network, no connectors, no skills.
  */
 export const A2A_RECEPTION_TOOL_POLICY: RuntimeToolPolicy = {
   fileRead: 'explicit_roots',
-  fileWrite: 'none',
-  shell: 'none',
+  // 写只在授权工作区内，且逐次审批（L3 路由给接收方本人）。
+  fileWrite: 'explicit_writable_roots',
+  // 低风险命令直接跑、高风险命令弹审批；"永不自动批准"由宿主侧保证。
+  shell: 'allow_with_confirmation',
   skillRun: 'none',
   network: 'none',
   connectors: 'none',
+};
+
+/** shell 的严格程度：用来判断基策略是否比接待上限更严（更严就保持不变）。 */
+const SHELL_STRICTNESS: Record<RuntimeToolPolicy['shell'], number> = {
+  none: 0,
+  low_risk_only: 1,
+  allow_with_confirmation: 2,
 };
 
 function isPolicy(value: unknown): value is RuntimeToolPolicy {
@@ -46,12 +56,16 @@ function isPolicy(value: unknown): value is RuntimeToolPolicy {
  */
 export function applyA2AReceptionScope(base: RuntimeToolPolicy | null | undefined): RuntimeToolPolicy {
   const source = isPolicy(base) ? base : A2A_RECEPTION_TOOL_POLICY;
+  // 只在基策略允许时才保留读写/执行；更严的基策略不被放宽。
+  const shell = (SHELL_STRICTNESS[source.shell] ?? 0) <= SHELL_STRICTNESS[A2A_RECEPTION_TOOL_POLICY.shell]
+    ? source.shell
+    : A2A_RECEPTION_TOOL_POLICY.shell;
   return {
     // Reads stay enabled only if the base allowed them at all; the roots themselves
     // are enforced by the path sandbox, which the run already carries.
     fileRead: source.fileRead === 'explicit_roots' ? 'explicit_roots' : 'none',
-    fileWrite: 'none',
-    shell: 'none',
+    fileWrite: source.fileWrite === 'explicit_writable_roots' ? 'explicit_writable_roots' : 'none',
+    shell,
     skillRun: 'none',
     network: 'none',
     connectors: 'none',

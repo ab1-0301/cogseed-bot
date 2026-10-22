@@ -92,7 +92,7 @@ describe('a2a exchange simulation › both sides on one machine', () => {
       { fileRead: 'explicit_roots', fileWrite: 'explicit_writable_roots', shell: 'allow_with_confirmation', skillRun: 'none', network: 'none', connectors: 'enabled' },
       stored?.a2a,
     );
-    expect(receptionPolicy).toMatchObject({ fileWrite: 'none', shell: 'none', connectors: 'none' });
+    expect(receptionPolicy).toMatchObject({ fileWrite: 'explicit_writable_roots', shell: 'allow_with_confirmation', connectors: 'none' });
     expect(scope.receptionReadRoots(stored?.a2a, null)).toEqual([workspace]);
 
     // ④ 助理遇到要 B 拍板的问题 → 开请示；未作答前什么都不发（AC-16）。

@@ -109,10 +109,11 @@ describe('CogSeed Runtime tool policy derivation', () => {
       a2a: { role: 'receiver', peer_user_id: 'cs_alice', state: 'active' },
     });
     const policy = await resolveRuntimeToolPolicyForRun(UID, CID, workspace);
+    // 写与执行按设计保留，但只能经由接收方逐次审批；网络/连接器/技能仍关。
     expect(policy).toMatchObject({
       fileRead: 'explicit_roots',
-      fileWrite: 'none',
-      shell: 'none',
+      fileWrite: 'explicit_writable_roots',
+      shell: 'allow_with_confirmation',
       skillRun: 'none',
       network: 'none',
       connectors: 'none',
