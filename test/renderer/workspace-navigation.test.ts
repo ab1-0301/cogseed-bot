@@ -231,6 +231,38 @@ describe('workspace navigation and asynchronous ownership', () => {
     expect(h.html()).not.toContain('data-ws="retry-catalog"');
   });
 
+  it('filters Space Skills by catalog category in the capability dialog', async () => {
+    const h = loadWorkspace();
+    h.answers.set('skills.list:', {
+      skills: [
+        { id: 'meeting-actions', name: 'Meeting actions', description_zh: '整理会议纪要和待办', category: 'office' },
+        { id: 'video-studio', name: 'Video studio', description_zh: '生成短视频', category: 'creation' },
+        { id: 'source-extraction', name: 'Source extraction', description_zh: '提取资料要点', category: 'data' },
+      ],
+    });
+    await h.enter(); await h.open('a'); await h.click('space-settings'); await flush();
+    await h.click('edit-ability', 'kind', 'skill');
+    expect(h.html()).toContain('data-ws="edit-skill-search"');
+    expect(h.html()).toContain('data-category="office"');
+    expect(h.html()).toContain('meeting-actions');
+    expect(h.html()).toContain('video-studio');
+
+    const search = h.control('edit-skill-search');
+    search.value = '视频';
+    search.fire('input');
+    await new Promise((resolve) => setTimeout(resolve, 140)); await flush();
+    expect(h.html()).toContain('video-studio');
+    expect(h.html()).not.toContain('meeting-actions');
+
+    search.value = '';
+    search.fire('input');
+    await new Promise((resolve) => setTimeout(resolve, 140)); await flush();
+    await h.click('edit-skill-category', 'category', 'office');
+    expect(h.html()).toContain('meeting-actions');
+    expect(h.html()).not.toContain('video-studio');
+    expect(h.html()).not.toContain('source-extraction');
+  });
+
   it('does not reopen a canceled create dialog or repaint a hidden page when capabilities arrive late', async () => {
     const h = loadWorkspace(); await h.visit(); const skills = deferred(); const agents = deferred();
     h.answers.set('skills.list:', skills.promise); h.answers.set('agents.list:', agents.promise);

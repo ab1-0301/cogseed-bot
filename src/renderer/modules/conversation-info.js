@@ -557,6 +557,7 @@ const ConversationInfo = (() => {
         displayName: item.displayName ? String(item.displayName) : '',
         kind: item.kind || _kindForName(item.name || item.displayName || ''),
         bytes: Number(item.bytes) || 0,
+        fileCount: Number(item.fileCount) || 0,
         mtime: item.mtime,
         status: item.status || '',
       }))
@@ -811,6 +812,7 @@ const ConversationInfo = (() => {
 
   function _ciThumbForKind(kind, name) {
     const n = String(name || '').toLowerCase();
+    if (kind === 'folder') return { cls: 'is-doc', label: 'DIR' };
     if (kind === 'image' || /\.(png|jpe?g|gif|webp|svg)$/i.test(n)) return { cls: 'is-image', label: 'IMG' };
     if (kind === 'pdf' || /\.pdf$/i.test(n)) return { cls: '', label: 'PDF' };
     if (/\.(docx?|docm)$/i.test(n)) return { cls: 'is-doc', label: 'DOC' };
@@ -830,7 +832,8 @@ const ConversationInfo = (() => {
       const label = String(item.displayName || item.name || '');
       const size = _formatBytes(item.bytes);
       const time = item.time ? new Date(item.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-      const meta = [size, time].filter(Boolean).join(' · ');
+      const count = item.kind === 'folder' && item.fileCount > 0 ? `${item.fileCount} files` : '';
+      const meta = [count, size, time].filter(Boolean).join(' · ');
       const thumb = _ciThumbForKind(item.kind, label);
       return `
         <button type="button" class="ci-attach-row" data-attachment-name="${escapeHtml(name)}" title="${escapeHtml(label)}">
@@ -2394,6 +2397,7 @@ const ConversationInfo = (() => {
 
   async function _openAttachment(name) {
     if (!_cid || !name || typeof openChatFileViewer !== 'function') return;
+    if (String(name).startsWith('folder:')) return;
     try {
       const res = await window.cogseed.invoke('attachments.absPath', { cid: _cid, name });
       if (!res || !res.ok || !res.path) {

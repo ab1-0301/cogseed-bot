@@ -279,7 +279,7 @@
     };
     const results = (state.searchResults || []).filter(row => allModules.some(m => m.id === (row.moduleId || row.id)));
     return `<section class="ontology-page ont-premium ont-directory-compact${state.mode === 'graph' ? ' ont-directory-graph' : ''}"><div class="ont-library-scroll" data-ontology-scroll>
-      <header class="ont-library-heading"><h1>${esc(heading)}<span>· ${query ? results.length + matching.filter(m => !results.some(r => r.id === m.id)).length : allModules.length}</span></h1><div class="ont-library-actions">${button('＋ ' + text('createModule', '创建本体'), 'create-module', 'primary')}<details class="ont-overflow"><summary aria-label="${esc(text('directoryMore', '本体目录更多选项'))}">···</summary><div class="ont-menu">${button(state.mode === 'graph' ? text('backModules', '返回本体列表') : text('moduleReferences', '查看本体间引用'), 'directory-view', 'ghost', { 'data-view': state.mode === 'graph' ? 'list' : 'graph' })}${button(state.showInactive ? text('showActive', '返回有效本体') : text('showInactive', '查看停用本体'), 'toggle-inactive', 'ghost')}${button(text('refresh', '重新读取'), 'refresh-directory', 'ghost')}</div></details></div></header>
+      <header class="ont-library-heading"><h1>${esc(heading)}<span>· ${query ? results.length + matching.filter(m => !results.some(r => r.id === m.id)).length : allModules.length}</span></h1><div class="ont-library-actions">${button('＋ ' + text('createModule', '创建本体'), 'create-module', 'primary')}<details class="ont-overflow"><summary aria-label="${esc(text('directoryMore', '本体目录更多选项'))}">···</summary><div class="ont-menu">${button(state.mode === 'graph' ? text('backModules', '返回本体列表') : text('moduleReferences', '查看本体间引用'), 'directory-view', 'ghost', { 'data-view': state.mode === 'graph' ? 'list' : 'graph' })}${button(state.showInactive ? text('showActive', '返回有效本体') : text('showInactive', '查看停用本体'), 'toggle-inactive', 'ghost')}${button(text('archiveHistory', '归档旧历史…'), 'archive-history', 'ghost')}${button(text('refresh', '重新读取'), 'refresh-directory', 'ghost')}</div></details></div></header>
       <div class="ont-library-command"><div class="ont-library-view-toggle" aria-label="${esc(text('viewMode', '本体展示方式'))}">${toggle(text('cards', '卡片'), 'directory-view', state.mode !== 'graph', { 'data-view': 'list' })}${toggle(text('graph', '关系图'), 'directory-view', state.mode === 'graph', { 'data-view': 'graph' })}</div><div class="ont-scope-tabs">${[['all', '全部'], ['personal', '个人'], ['project', '项目'], ['workspace', '工作空间']].map(([value, label]) => toggle(text(value === 'workspace' ? 'workspaceScopeLabel' : value, label), 'directory-scope', (state.scopeFilter || 'all') === value, { 'data-scope': value })).join('')}</div>
       <div class="ont-search-line ontology-ws-search"><label class="sr-only" for="ontology-search-input">${esc(text('search', '搜索本体、人物、项目或关系'))}</label><div class="search">${root.uiIconHtml('search', 'ont-search-glyph')}${root.uiInput({ id: 'ontology-search-input', type: 'search', value: state.searchQuery || '', placeholder: text('directorySearchPlaceholder', '搜索本体或其中的内容'), attrs: { 'data-ontology-field': 'search' } })}<span${query ? '' : ' hidden'}>${pageControl(text('clearSearch', '清空本体搜索'), 'directory-clear-search', 'search-clear')}</span></div></div></div>
       <div data-ontology-directory-content>${state.mode === 'graph' ? graphCanvas(state.graph, false) : query ? `<div class="ont-search-results">${[...matching.filter(m => !results.some(r => r.id === m.id)).map(m => ({ id: m.id, name: m.name, kind: 'module', moduleId: m.id })), ...results].map(row => root.uiCard({ readonly: true, className: 'ont-search-result', bodyHtml: `<span class="ont-result-meta">${esc(text(row.kind, row.kind))} · ${esc(moduleName(row.moduleId || row.id))}</span><strong>${esc(row.name)}</strong><p>${esc(searchResultContext(row))}</p>${pageControl(text('open', '打开'), 'search-result', 'ont-result-arrow', { 'data-record-id': row.id, 'data-module-id': row.moduleId || row.id }, 'external-link')}` })).join('') || `<div class="ontology-ws-search-empty">${esc(text('noSearchResults', '没有找到匹配内容。'))}</div>`}</div>` : `<div class="ont-module-cards">${visibleModules.map(card).join('') || `<div class="empty"><h3>${esc(text('emptyTitle', '从一个领域开始'))}</h3><p>${esc(text('directoryEmptyHint', '人物、项目、事实与规则，都可以从这里建立联系。'))}</p>${button(text('createModule', '创建本体'), 'create-module')}</div>`}</div>${pageControls('modules', state.modulePage, matching.length, modulePageSize)}`}</div>
@@ -300,7 +300,7 @@
     const readonly = state.at !== root.CogOntologyDocument.today() || record.source?.kind === 'legacy' || record.status !== 'active' || state.doc.records[record.moduleId]?.status !== 'active';
     const attrs = { 'data-record-id': record.id };
     const actions = readonly ? '' : (record.kind === 'assertion' ? `${button(text('correctFact', '以前记错了 · 纠正'), 'correct-fact', 'primary', attrs)}${button(text('changeFact', '从某天起变化了'), 'change-fact', 'secondary', attrs)}` : button(text('editDetails', '编辑字段'), 'edit-record', 'secondary', attrs)) + button(text('archiveKeepHistory', '停用并保留历史'), 'archive-record', 'ghost', attrs);
-    return `<aside class="ont-inspector" role="region" aria-label="${esc(text('recordDetails', '本体记录详情'))}"><header class="detail-head"><div class="row between"><h2>${esc(recordName(record))}</h2>${pageControl(text('closeDetails', '关闭记录详情'), 'document-disclosure', '', { 'data-record-id': record.id })}</div><p>${esc(text(record.kind, record.kind))} · v${record.version}</p></header><div class="detail-body">${detailRows(record)}${provenance(record)}${button(text('history', '查看版本与管理记录'), 'record-details', 'ghost', attrs)}${record.kind === 'entity' ? button(text('viewObjectGraph', '查看邻近关系'), 'object-graph', 'secondary', attrs) : ''}</div><footer class="detail-actions">${actions}</footer></aside>`;
+    return `<aside class="ont-inspector ca-detail-card" role="region" aria-label="${esc(text('recordDetails', '本体记录详情'))}"><header class="detail-head ca-detail-head"><div class="ca-detail-title-row"><h2>${esc(recordName(record))}</h2>${pageControl(text('closeDetails', '关闭记录详情'), 'document-disclosure', '', { 'data-record-id': record.id })}</div><p>${esc(text(record.kind, record.kind))} · v${record.version}</p></header><div class="detail-body ca-detail-body">${detailRows(record)}${provenance(record)}${button(text('history', '查看版本与管理记录'), 'record-details', 'ghost', attrs)}${record.kind === 'entity' ? button(text('viewObjectGraph', '查看邻近关系'), 'object-graph', 'secondary', attrs) : ''}</div><footer class="detail-actions ca-detail-footer">${actions}</footer></aside>`;
   }
   function candidateScopeAllowsModule(candidate, module) {
     if (!module || module.kind !== 'module' || module.source.kind === 'legacy') return false;
@@ -383,8 +383,8 @@
     const summary = record.kind === 'assertion'
       ? `<section class="ontology-ws-detail-section"><h2>${esc(record.status === 'corrected' || record.status === 'archived' || record.validity.until && state.at >= record.validity.until ? text('historicalFact', '历史事实') : text('currentFact', '当前事实'))}</h2><p>${esc(recordName(record))}</p><p>${esc(record.validity.from || text('unknownDate', '开始时间未确认'))} → ${esc(record.validity.until || text('ongoing', '持续有效'))}</p>${provenance(record)}<p>${esc(text(record.status, record.status))}</p>${isLegacy || record.status !== 'active' ? '' : `<div class="ontology-ws-detail-actions">${button(text('changeFact', '从某天起变更'), 'change-fact', 'primary')}${button(text('correctFact', '纠正记错的事实'), 'correct-fact')}</div>`}</section>`
       : `<section class="ontology-ws-detail-section"><h2>${esc(text('details', '详情'))}</h2>${record.kind === 'entity' && !state.recordVersion ? '' : detailRows(record)}${provenance(record)}</section><div class="ontology-ws-detail-actions">${!isLegacy && !merged && ['entity', 'definition', 'rule', 'reference'].includes(record.kind) ? button(text('edit', '编辑'), 'edit-record', 'primary') : ''}${!isLegacy && record.status === 'active' ? button(text('archive', '停用'), 'archive-record', 'danger') : ''}${!isLegacy && record.kind === 'entity' && record.status === 'active' ? button(text('mergeIdentity', '合并确认为同一对象的身份'), 'merge-identity', 'secondary', {}, 'git-merge') : ''}</div>`;
-    return `${pageHeader({ kicker: text(record.kind, record.kind === 'entity' ? '具体对象' : record.kind === 'assertion' ? '关系或事实' : '本体定义'), title: recordName(record), back: button(text('backModule', '← 返回本体'), 'back-module'), actions: '' })}
-      ${!isLegacy && record.status === 'archived' ? merged ? button(text('undoMerge', '撤销身份合并'), 'undo-merge', 'secondary', {}, 'undo') : button(text('restoreRecord', '恢复停用内容'), 'restore-record', 'secondary') : ''}${state.recordVersion ? `<p role="status">${esc(text('historicalReadOnly', '正在查看当时版本，当前内容未改变。'))} v${record.version} ${button(text('viewCurrentVersion', '查看当前版本'), 'used-current', 'secondary', { 'data-record-id': record.id })}</p>` : ''}${record.kind === 'entity' && !state.recordVersion ? entityContent(record) : ''}${summary}${!isLegacy && record.status === 'active' ? `<div class="ontology-ws-detail-actions">${button(text('deleteRecoverable', '删除（可恢复）'), 'delete-record', 'danger', {}, 'trash-2')}</div>` : ''}${state.recordVersion ? '' : legacyAction}<section class="ontology-ws-history"><h2>${esc(text('history', '变更记录'))}</h2>${state.historyTruncated ? `<p role="status">${esc(text('historyTruncated', '当前显示最近100条变更，完整历史仍保留在主档。'))}</p>` : ''}${history.length ? history.map(entry => `<article><time>${esc(entry.recordedAt)}</time><strong>${esc(text(entry.intent, entry.intent))}</strong><p>${esc(entry.before ? recordName(entry.before) : text('created', '创建记录'))} → ${esc(recordName(entry.after))}</p><p>${esc(entry.after.source.label)} · v${entry.after.version}</p></article>`).join('') : `<p>${esc(isLegacy ? text('legacyHistory', '旧资料没有提供可验证的版本历史。') : text('noHistory', '暂无变更记录'))}</p>`}</section>`;
+    return `<div class="ca-detail-card ca-detail-record-page">${pageHeader({ kicker: text(record.kind, record.kind === 'entity' ? '具体对象' : record.kind === 'assertion' ? '关系或事实' : '本体定义'), title: recordName(record), back: button(text('backModule', '← 返回本体'), 'back-module'), actions: '' })}
+      <div class="ca-detail-body">${!isLegacy && record.status === 'archived' ? merged ? button(text('undoMerge', '撤销身份合并'), 'undo-merge', 'secondary', {}, 'undo') : button(text('restoreRecord', '恢复停用内容'), 'restore-record', 'secondary') : ''}${state.recordVersion ? `<p role="status">${esc(text('historicalReadOnly', '正在查看当时版本，当前内容未改变。'))} v${record.version} ${button(text('viewCurrentVersion', '查看当前版本'), 'used-current', 'secondary', { 'data-record-id': record.id })}</p>` : ''}${record.kind === 'entity' && !state.recordVersion ? entityContent(record) : ''}${summary}${!isLegacy && record.status === 'active' ? `<div class="ontology-ws-detail-actions">${button(text('deleteRecoverable', '删除（可恢复）'), 'delete-record', 'danger', {}, 'trash-2')}</div>` : ''}${state.recordVersion ? '' : legacyAction}<section class="ontology-ws-history"><h2>${esc(text('history', '变更记录'))}</h2>${state.historyTruncated ? `<p role="status">${esc(text('historyTruncated', '当前显示最近100条变更，完整历史仍保留在主档。'))}</p>` : ''}${history.length ? history.map(entry => `<article><time>${esc(entry.recordedAt)}</time><strong>${esc(text(entry.intent, entry.intent))}</strong><p>${esc(entry.before ? recordName(entry.before) : text('created', '创建记录'))} → ${esc(recordName(entry.after))}</p><p>${esc(entry.after.source.label)} · v${entry.after.version}</p></article>`).join('') : `<p>${esc(isLegacy ? text('legacyHistory', '旧资料没有提供可验证的版本历史。') : text('noHistory', '暂无变更记录'))}</p>`}</section></div></div>`;
   }
 
   async function loadGraph() {
@@ -449,6 +449,7 @@
       if (action === 'dialog-cancel') { dialogState.pendingCommand = null; dialogState.rebaseApproved = false; dialogState.candidateBatchId = ''; modal.close('cancel', 'close'); return; }
       if (action === 'view-import-source') return handleAction(action, control);
       if (action === 'open-review') { modal.close('cancel', 'close'); return handleAction(action, control); }
+      if (action === 'archive-history') { modal.close('cancel', 'close'); return handleAction(action, control); }
       if (action !== 'dialog-save' || control.disabled) return;
       if (state !== dialogState) { modal.close('cancel', 'close'); return; }
       event.preventDefault();
@@ -478,6 +479,9 @@
           try { await refresh(); } catch (_) { /* Keep the user's form even when reloading fails. */ }
         }
         error.hidden = false; error.textContent = err.message || text('error', '操作未完成，请稍后重试。');
+        if (err.code === 'capacity_exceeded' && err.details?.remedy === 'archive_history') {
+          error.innerHTML = `${esc(err.message || text('error', '操作未完成，请稍后重试。'))} ${button(text('archiveHistory', '归档旧历史…'), 'archive-history', 'secondary')}`;
+        }
         if (err.code === 'import_partial' && err.details?.sourceId) error.innerHTML = `${esc(err.message)} ${button(text('viewOriginalSource', '查看完整原文'), 'view-import-source', 'secondary', { 'data-source-id': err.details.sourceId })}${button(text('viewPending', '查看待处理事项'), 'open-review')}`;
         control.disabled = false; }
     });
@@ -725,6 +729,33 @@
       return;
     }
     if (action === 'create-module') return openModuleDialog(target);
+    if (action === 'archive-history') {
+      const current = state;
+      if (!current || current.archiveBusy) return;
+      const history = current.doc.history.length;
+      const receipts = Object.keys(current.doc.receipts || {}).length;
+      const approved = await root.uiConfirm?.({
+        title: text('archiveHistoryTitle', '归档本体历史'),
+        message: text('archiveHistoryConfirm', '将较早的历史与未被保留历史引用的回执移到同步侧文件；主档 revision 会递增。归档后旧命令的撤销和来源准入可能不可用，记录与主档大小不变。当前 {history} 条历史、{receipts} 条回执。继续？', { history: String(history), receipts: String(receipts) }),
+        okLabel: text('archiveHistoryConfirmOk', '归档'),
+      });
+      if (!approved || state !== current) return;
+      current.archiveBusy = true;
+      try {
+        await current.editor?.flush();
+        const result = await invoke('cognition.ontology.history.archive', { keepHistory: 500, keepReceipts: 500 });
+        if (state !== current) return;
+        await refresh();
+        root.uiToast?.(text('archiveHistoryDone', '已归档 {history} 条历史、{receipts} 条回执。', {
+          history: String(result.archivedHistory ?? 0), receipts: String(result.archivedReceipts ?? 0),
+        }), { variant: 'success' });
+      } catch (error) {
+        root.uiToast?.(text('archiveHistoryFailed', '归档未完成：{message}', {
+          message: error?.message || text('error', '操作未完成，请稍后重试。'),
+        }), { variant: 'error' });
+      } finally { current.archiveBusy = false; }
+      return;
+    }
     if (action === 'export') {
       const result = await invoke('cognition.ontology.export', state.page === 'module' ? { moduleId: state.moduleId } : {});
       if (result.canceled) return;
@@ -844,7 +875,9 @@
     const conflict = item.error.code === 'baseline_changed';
     const message = conflict ? text('documentConflict', '内容已被其他操作更新。你的修改已保留，请核对后选择如何保存。')
       : text(`error_${item.error.code}`, item.error.message || text('error', '保存未完成，请重试。'));
-    error.innerHTML = `<div class="ontology-document-error" role="alert"><span>${esc(message)}</span>${button(conflict ? text('documentRebase', '按最新版本保存我的修改') : text('retry', '重试'), conflict ? 'document-rebase' : 'document-retry', 'secondary', { 'data-record-id': item.recordId })}${button(text('documentDiscard', '恢复已保存内容'), 'document-discard', 'secondary', { 'data-record-id': item.recordId })}</div>`;
+    const archiveAction = item.error.code === 'capacity_exceeded' && item.error.details?.remedy === 'archive_history'
+      ? button(text('archiveHistory', '归档旧历史…'), 'archive-history', 'secondary') : '';
+    error.innerHTML = `<div class="ontology-document-error" role="alert"><span>${esc(message)}</span>${button(conflict ? text('documentRebase', '按最新版本保存我的修改') : text('retry', '重试'), conflict ? 'document-rebase' : 'document-retry', 'secondary', { 'data-record-id': item.recordId })}${button(text('documentDiscard', '恢复已保存内容'), 'document-discard', 'secondary', { 'data-record-id': item.recordId })}${archiveAction}</div>`;
   }
   function ensureDocumentEditor(current) {
     if (current.editor || !current.doc || !root.CogOntologyEditor) return;
@@ -996,6 +1029,9 @@
     render();
   }
   async function mountCognitionOntology(container, options = {}) {
+    // Re-mounting without unmounting leaves the previous root/window listeners
+    // and controllers alive; each i18n change would then render every old tree.
+    if (state) unmountCognitionOntology();
     state = { snapshotRequest: 0, graphRequest: 0, recordRequest: 0, root: container, page: 'list', mode: 'list', moduleId: '', tab: 'document', box: 'T', modulePage: 0, recordPage: 0,
       selectedId: '', selectedEdgeId: '', graphFocusId: '', graphSearchQuery: '', graphSearchResults: [], graphZoom: 1, graphLayout: 'radial', graphScale: 'instances', graphRules: true, at: root.CogOntologyDocument.today(), graph: null, history: [] };
     state.selectionController = root.CogOntologySelection?.mount(container, { getDocument: () => state?.doc, text, esc, save: async (id, field, value, options = {}) => {

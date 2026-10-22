@@ -1,5 +1,5 @@
 /**
- * Personal Ontology Template Files — 角色模板子域（2026-09-29 重构）。
+ * Personal Ontology Template Files — 角色模板子域。
  *
  * 一个已安装角色模板 = PoDocument 里一个 kind='template' 的组（po/model.ts）：
  * 分节（原 preset_group）承载在字段的 `section` 列上，字段分 T-box 声明的坑
@@ -30,6 +30,7 @@ import { poGroupRelPath, poGroupToMeta, renderTemplateGroupMarkdown } from './po
 import {
   isTemplateFileText,
   normalizeSource,
+  parseFieldValueLine,
   parseTemplateContent,
   resolveAsOfControl,
   serializeSection,
@@ -157,7 +158,7 @@ function groupContentFromTemplateText(
 }
 
 /**
- * P-r1-32：catalog 元数据回填。模板方言文本不携带 T-box 元数据，裸重建
+ * catalog 元数据回填。模板方言文本不携带 T-box 元数据，裸重建
  * （groupContentFromTemplateText）会把全部字段造成 origin='user'——归档恢复
  * 与 raw editor 保存两个入口都整体替换 fields，T-box 身份（origin/isRelation/
  * description）随之永久丢失，且 origin==='schema' 只读守卫（poRenameField/
@@ -181,7 +182,7 @@ function backfillCatalogFieldMeta(template: RoleTemplate, fields: PoField[]): vo
 }
 
 /**
- * P-r1-90：恢复侧过滤已清资产的投影值。投影级联
+ * 恢复侧过滤已清资产的投影值。投影级联
  * （removeTemplateFieldValuesForRecallAsset）只扫活模板组——卸载归档目录
  * （`_backup_<ts>/`，「卸载=数据保留」设计）不在级联面内：canonical 资产被
  * 暂停/删除/清洗/type 改变后，归档里的投影值无从清理，重装恢复会把它们原样
@@ -191,7 +192,7 @@ function backfillCatalogFieldMeta(template: RoleTemplate, fields: PoField[]): vo
  * 影响。记录在场但读不回（坏档/IO 错误）时保守保留——宁多勿丢，写侧另有
  * 坏档拒写防线。返回过滤条数。
  */
-async function dropRevivedValuesOfClearedAssets(uid: string, group: PoGroup): Promise<number> {
+export async function dropRevivedValuesOfClearedAssets(uid: string, group: PoGroup): Promise<number> {
   const assetIds = [...new Set(group.values.filter((v) => v.assetId).map((v) => v.assetId as string))];
   if (!assetIds.length) return 0;
   const { readRecallJsonRecord } = await import('./recall/store');
@@ -282,7 +283,7 @@ function templateGroupFromArchiveText(uid: string, templateId: string, text: str
   group.installedAt = content.installed_at || group.installedAt;
   // 归档恢复 = **原样**（v1 语义）：结构以归档为准，不并入当前 catalog 的
   // 空坑——新版本补坑是 install 之后 reconcile（真迁移）的职责；提前并入
-  // 会把「检测到需要迁移」这个事实抹掉。P-r1-32：原样指结构（坑位/值/流水），
+  // 会把「检测到需要迁移」这个事实抹掉。原样指结构（坑位/值/流水），
   // T-box 元数据（origin/isRelation/description）仍按 catalog 回填——方言
   // 文本不携带它们，不回填则 seed 骨架被裸文本重建覆盖、只读守卫失效。
   const rebuilt = groupContentFromTemplateText(text);
@@ -326,7 +327,7 @@ export async function installTemplateFile(
 
   let restored_from_archive = false;
   let restored_memory_count = 0;
-  // P-r3-13：归档记忆的期望恢复条数——全成功才允许清归档（见下方清档条件）。
+  // 归档记忆的期望恢复条数——全成功才允许清归档（见下方清档条件）。
   let memory_restore_expected = 0;
   let newGroup: PoGroup | undefined;
   if (restoreData) {
@@ -340,7 +341,7 @@ export async function installTemplateFile(
   if (!newGroup) newGroup = seedTemplateGroup(templateId);
   if (!newGroup) return { ok: false, error: 'template not found' };
 
-  // P-r1-90：归档面不在投影级联扫描面内，已清资产（暂停/删除/清洗/type 改变
+  // 归档面不在投影级联扫描面内，已清资产（暂停/删除/清洗/type 改变
   // 的 canonical 资产）的投影值在恢复入口过滤，防「重装+恢复」复活。
   if (restored_from_archive && newGroup) {
     const dropped = await dropRevivedValuesOfClearedAssets(uid, newGroup);
@@ -388,13 +389,13 @@ export async function installTemplateFile(
   // 归档清理必须在 editPoDoc 落盘成功之后：此刻归档是旧数据的唯一磁盘副本，
   // 写失败/崩溃窗口里删掉它 = 旧数据永久丢失（与卸载侧「先写归档 → 再删活
   // 数据」的次序原则对齐，恢复侧反序：先落活数据 → 再删归档）。
-  // P-r3-13：**全成功才清**。存储模型对同源记忆是「同源单条」硬约束
+  // **全成功才清**。存储模型对同源记忆是「同源单条」硬约束
   // （memory-records ensureSourcedMemoryRecordWithKind），归档却是多条数组——
   // legacy 双源存量恢复时第二条必被 source_content_mismatch 拒，照旧清归档
   // 会让未恢复条目永久丢失（回执仍 ok）。两类失败都保留归档（数据在盘上，
   // 重装可再试）：① 记忆恢复条数 < 归档条数；② 组归档存在但没恢复成功
   // （解析失败回落空装）——此时若因记忆恢复 >0 而清档，会把组旧数据一并
-  // 抹掉。保留归档意味着归档目录继续驻留（隐私残留换数据安全，产品已拍板）。
+  // 抹掉。保留归档可供恢复未完成的条目。
   const groupArchiveRestorePending = restoreData && templateHasArchive(uid, templateId) && !restored_from_archive;
   const memoryRestoreComplete = restored_memory_count === memory_restore_expected;
   if (!groupArchiveRestorePending && memoryRestoreComplete && (restored_from_archive || restored_memory_count > 0)) {
@@ -411,7 +412,7 @@ export async function installTemplateFile(
       log.warn('install: post-restore archive cleanup failed', { uid, templateId, error: (err as Error).message });
     }
   } else if (groupArchiveRestorePending || !memoryRestoreComplete) {
-    // P-r3-13：部分失败时归档保留（见上注释），必须留痕让失败可发现。
+    // 部分失败时归档保留（见上注释），必须留痕让失败可发现。
     log.warn('install: restore incomplete; archives kept for retry', {
       uid, templateId,
       group_archive_pending: groupArchiveRestorePending,
@@ -559,7 +560,7 @@ export async function uninstallTemplateFile(
     } catch (err) {
       return ctx.fail(`archive write failed: ${(err as Error).message}`);
     }
-    // P-r2-9：记忆分支移进同一临界区、后置于组归档成功——修复前它在锁外
+    // 记忆分支移进同一临界区、后置于组归档成功——修复前它在锁外
     // 先删活记忆再进锁删组，组归档写失败即成分裂态（模板还在、活记忆已删、
     // 只剩归档副本、产品内无恢复入口）。现在组归档失败时 ctx.fail 先行返回，
     // 活记忆原样保留。收集/归档/删除整体再包一层 memory 事务（独立锁真正
@@ -719,7 +720,7 @@ export async function writeTemplateFileContent(
     }
     const previousProjections = assetProjectionSignatures(group);
     const submittedGroupState = groupContentFromTemplateText(body);
-    // P-r1-32 双入口之二：raw editor 保存同样按 catalog 回填 T-box 元数据，
+    // raw editor 保存同样按 catalog 回填 T-box 元数据，
     // 防止 schema 坑被整组替换降级成 user（只读守卫失效、R-box/用途说明丢失）。
     const catalog = group.templateId ? getRoleTemplate(group.templateId) : undefined;
     if (catalog) backfillCatalogFieldMeta(catalog, submittedGroupState.fields);
@@ -938,11 +939,69 @@ export async function appendExistingTemplateFieldValueToRef(
   });
 }
 
-/** 只清除带该资产所有权标记的模板值；手写/导入/无标记值一律不动。 */
+/**
+ * 归档面投影清理：扫全部 `_backup_<ts>/` 归档目录里的模板 md，删掉
+ * 指向该资产的方言投影值行（正文与 @asset 标记一起走）。跳过
+ * `.memory.md`（全局记忆归档，无 @asset 投影行）。逐文件尽力而为：单文件
+ * 失败只记日志不阻塞其余清理；返回成功清除的行数。
+ */
+function scrubArchivedTemplateFilesForAsset(uid: string, recallAssetId: string): { scrubbed: number; errors: number } {
+  let scrubbed = 0;
+  let errors = 0;
+  for (const dir of listArchiveDirs(uid)) {
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      errors += 1;
+      continue;
+    }
+    for (const name of names) {
+      if (!name.endsWith('.md') || name.endsWith('.memory.md')) continue;
+      const file = path.join(dir, name);
+      let text: string;
+      try {
+        text = fs.readFileSync(file, 'utf8');
+      } catch {
+        errors += 1;
+        continue;
+      }
+      // 快路径：不含该资产标记的归档不动（零字节重写也免了）。
+      if (!text.includes(`@asset:${recallAssetId}`)) continue;
+      const kept: string[] = [];
+      let fileScrubbed = 0;
+      for (const line of text.split('\n')) {
+        const fv = parseFieldValueLine(line);
+        if (fv && fv.recallAssetId === recallAssetId) {
+          fileScrubbed += 1;
+          continue;
+        }
+        kept.push(line);
+      }
+      if (!fileScrubbed) continue;
+      try {
+        writeTextAtomicSync(file, kept.join('\n'));
+        scrubbed += fileScrubbed;
+      } catch (err) {
+        errors += 1;
+        log.warn('archive projection scrub failed', {
+          uid, assetId: recallAssetId, file: path.basename(file), error: (err as Error).message,
+        });
+      }
+    }
+  }
+  return { scrubbed, errors };
+}
+
+/** 只清除带该资产所有权标记的模板值；手写/导入/无标记值一律不动。
+ *  级联同时扩到归档面——活组清完后，`_backup_<ts>/` 归档 md 里的
+ *  投影值行一并清除（资产已清，归档残留即泄漏/复活面；恢复侧
+ *  dropRevivedValuesOfClearedAssets 仍作第二道防线）。归档清理与活组编辑
+ *  相互独立：活组编辑失败也照清归档。 */
 export async function removeTemplateFieldValuesForRecallAsset(
   uid: string,
   recallAssetId: string,
-): Promise<{ ok: boolean; removed: number; error?: string }> {
+): Promise<{ ok: boolean; removed: number; archivedScrubbed?: number; archiveErrors?: number; error?: string }> {
   if (!safeId(uid)) return { ok: false, removed: 0, error: 'invalid uid' };
   if (!safeId(recallAssetId)) return { ok: false, removed: 0, error: 'invalid recall asset id' };
 
@@ -952,7 +1011,16 @@ export async function removeTemplateFieldValuesForRecallAsset(
   for (const group of templateGroups) {
     removed += group.values.filter((v) => v.assetId === recallAssetId).length;
   }
-  if (!removed) return { ok: true, removed: 0 };
+  const archive = scrubArchivedTemplateFilesForAsset(uid, recallAssetId);
+  const archivedScrubbed = archive.scrubbed;
+  const archiveError = archive.errors > 0
+    ? { archiveErrors: archive.errors, error: 'archive projection cleanup incomplete' }
+    : {};
+  if (!removed) {
+    return archive.errors > 0
+      ? { ok: false, removed: 0, ...(archivedScrubbed ? { archivedScrubbed } : {}), ...archiveError }
+      : { ok: true, removed: 0, ...(archivedScrubbed ? { archivedScrubbed } : {}) };
+  }
   const result = await editPoDoc(uid, (ctx) => {
     for (const group of ctx.doc.groups) {
       if (group.kind !== 'template') continue;
@@ -964,7 +1032,9 @@ export async function removeTemplateFieldValuesForRecallAsset(
       }
     }
   });
-  return result.ok ? { ok: true, removed } : { ok: false, removed: 0, error: result.error };
+  if (result.ok && archive.errors === 0) return { ok: true, removed, ...(archivedScrubbed ? { archivedScrubbed } : {}) };
+  if (result.ok) return { ok: false, removed, ...(archivedScrubbed ? { archivedScrubbed } : {}), ...archiveError };
+  return { ok: false, removed: 0, ...(archivedScrubbed ? { archivedScrubbed } : {}), ...archiveError, error: result.error };
 }
 
 /** 流水追加：复合 id → 分节流水；普通组 id → 转发 appendToGroup。 */

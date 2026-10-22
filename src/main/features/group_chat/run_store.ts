@@ -88,7 +88,7 @@ export interface RunAttachmentDescriptor {
   /** Current attachment storage uses the conversation-relative filename as its stable id. */
   id: string;
   name: string;
-  kind?: 'text' | 'pdf' | 'docx' | 'spreadsheet' | 'presentation' | 'image' | 'video' | 'audio';
+  kind?: 'text' | 'pdf' | 'docx' | 'spreadsheet' | 'presentation' | 'image' | 'video' | 'audio' | 'archive' | 'folder';
   bytes?: number;
   mtime?: number;
 }
@@ -215,7 +215,7 @@ const RUN_STATUSES = new Set<RunRecord['status']>([
   'running', 'completed', 'failed', 'blocked', 'stopped',
 ]);
 const ATTACHMENT_KINDS = new Set<NonNullable<RunAttachmentDescriptor['kind']>>([
-  'text', 'pdf', 'docx', 'spreadsheet', 'presentation', 'image', 'video', 'audio',
+  'text', 'pdf', 'docx', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'archive', 'folder',
 ]);
 
 function plainObject(value: unknown): value is Record<string, unknown> {
@@ -227,7 +227,11 @@ function validIso(value: unknown): value is string {
 }
 
 function validAttachmentLocator(value: unknown): value is string {
-  return typeof value === 'string'
+  if (typeof value !== 'string') return false;
+  if (value.startsWith('folder:')) {
+    return /^folder:folder-[A-Za-z0-9_-]{8,80}:[^/\\\x00]{1,200}$/.test(value);
+  }
+  return value
     && value.length > 0
     && value.length <= 200
     && value !== '.'

@@ -116,7 +116,7 @@ describe('cognition_kernel/pool — 统一候选池', () => {
     expect(await pool.decidePoolItem(UID, s1.itemId as string, 'reject', { note: '不要' })).toMatchObject({ ok: true });
     expect((await pool.decidePoolItem(UID, s2.itemId as string, 'defer', { resumeAt: '2026-10-02T00:00:00Z' })).ok).toBe(true);
 
-    const resumed = pool.resumeDuePoolItems(UID, '2026-10-03T00:00:00Z');
+    const resumed = await pool.resumeDuePoolItems(UID, '2026-10-03T00:00:00Z');
     expect(resumed).toBe(1);
     const item = pool.loadPoolSync(UID).items.find((i) => i.id === s2.itemId);
     expect(item?.status).toBe('pending');
@@ -167,5 +167,37 @@ describe('cognition_kernel/pool — 统一候选池', () => {
     expect(r.ok).toBe(false);
     expect(r.error).toContain('corrupt');
     expect(fs.readFileSync(poolFile(), 'utf8')).toBe('{broken');
+  });
+
+  it('坏档不整写：schemaVersion 不符 → 空池展示 + 登记坏档 + 写侧拒写不覆盖', async () => {
+    fs.mkdirSync(path.dirname(poolFile()), { recursive: true });
+    // 合法 JSON 但整档形状不符（未来版本/手改）：此前被当空池，下一次 submit
+    // 会以空池整写覆盖——待确认提议静默全丢。
+    const legacy = { schemaVersion: 99, items: [{ id: 'pi-pending-1', status: 'pending' }], unrouted: [], updatedAt: '2026-10-01T00:00:00Z' };
+    fs.writeFileSync(poolFile(), JSON.stringify(legacy), 'utf8');
+    const { pool } = await mods();
+    // 读侧降级空池仅供展示；坏档已登记（写侧拒写）。
+    expect(pool.loadPoolSync(UID).items).toEqual([]);
+    const d = await proposed({ op: 'add', home: 'rule', after: 'x', origin: 'gap' });
+    const r = await pool.submitToPool(UID, d);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('corrupt');
+    // 盘上原档不被整写覆盖（legacy items 仍在，等人工/迁移处置）。
+    expect(JSON.parse(fs.readFileSync(poolFile(), 'utf8'))).toEqual(legacy);
+    // resume 同款坏档门：不触碰坏档，返回 0。
+    expect(await pool.resumeDuePoolItems(UID, '2026-10-03T00:00:00Z')).toBe(0);
+    expect(JSON.parse(fs.readFileSync(poolFile(), 'utf8'))).toEqual(legacy);
+  });
+
+  it('resume 走锁与原子写：到期条目回 pending 且坏档门内不落盘', async () => {
+    const { pool } = await mods();
+    const d = await proposed({ op: 'add', home: 'rule', after: '到期恢复条目', origin: 'gap' });
+    const s = await pool.submitToPool(UID, d);
+    expect((await pool.decidePoolItem(UID, s.itemId as string, 'defer', { resumeAt: '2026-10-02T00:00:00Z' })).ok).toBe(true);
+    // resume 现与 submit/decide 同款 fileEditLock + storage 原子写，且幂等。
+    expect(await pool.resumeDuePoolItems(UID, '2026-10-03T00:00:00Z')).toBe(1);
+    expect(await pool.resumeDuePoolItems(UID, '2026-10-03T00:00:00Z')).toBe(0);
+    const item = pool.loadPoolSync(UID).items.find((i) => i.id === s.itemId);
+    expect(item?.status).toBe('pending');
   });
 });

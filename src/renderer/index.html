@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="./modules/cognition-activity.css" />
   <link rel="stylesheet" href="./modules/cognition-assets/library.css" />
   <link rel="stylesheet" href="./modules/cognition-assets/prototype.css" />
+  <link rel="stylesheet" href="./modules/cognition-assets/details.css" />
   <link rel="stylesheet" href="./ui-components.css" />
   <link rel="stylesheet" href="./shell-navigation.css" />
   <link rel="stylesheet" href="./plugins.css" />
@@ -120,7 +121,8 @@
                    P11: [+] | divider | [@agent] | [workspace - JS-injected] |
                    [skill] | spacer | [model+effort] [mic] [send]. -->
               <div class="chat-bottom-bar">
-                <button type="button" class="chat-attach-btn" id="new-chat-attach-btn" data-i18n-title="new_chat.attach_title" title="Upload attachment (text / PDF / Word / image / video)">+</button>
+                <button type="button" class="chat-attach-btn" id="new-chat-attach-btn" data-i18n-title="new_chat.attach_title" title="Upload attachment (text / PDF / Word / image / video / ZIP)"><span data-ui-icon="plus"></span></button>
+                <button type="button" class="chat-attach-btn" id="new-chat-attach-folder-btn" data-i18n-title="new_chat.attach_folder_title" title="Upload folder"><span data-ui-icon="folder"></span></button>
                 <span class="chat-composer-divider" aria-hidden="true"></span>
                 <button type="button" class="chat-recipient-chip" id="new-chat-recipient-chip" data-i18n-title="chat.recipient_picker_title_with_library" title="Choose agent, skill, connector, or Library file">
                   <span class="chat-recipient-prefix" data-i18n="chat.recipient_label">@</span>
@@ -308,7 +310,8 @@
                      P11: [+] | divider | [@agent] | [workspace - JS-injected] |
                      [skill] | spacer | [send].                      by `chat-send-btn { margin-left: auto }`. -->
                 <div class="chat-bottom-bar">
-                  <button type="button" class="chat-attach-btn" id="chat-attach-btn" data-i18n-title="chat.attach_title" title="Upload attachment (text / PDF / Word / image / video)">+</button>
+                  <button type="button" class="chat-attach-btn" id="chat-attach-btn" data-i18n-title="chat.attach_title" title="Upload attachment (text / PDF / Word / image / video / ZIP)"><span data-ui-icon="plus"></span></button>
+                  <button type="button" class="chat-attach-btn" id="chat-attach-folder-btn" data-i18n-title="chat.attach_folder_title" title="Upload folder"><span data-ui-icon="folder"></span></button>
                   <span class="chat-composer-divider" aria-hidden="true"></span>
                   <button type="button" class="chat-recipient-chip" id="chat-recipient-chip" data-i18n-title="chat.recipient_picker_title" title="Choose agent, skill, or connector">
                     <span class="chat-recipient-prefix" data-i18n="chat.recipient_label">@</span>
@@ -940,7 +943,7 @@
       <!-- Run Center: private Task/Event projections only, loaded on demand. -->
       <section class="panel" id="panel-run-center">
         <div class="app-top-drag-strip" aria-hidden="true"></div>
-        <!-- 唤醒审批控制中心（conv-core T3）：跨会话 pending wake 请求聚合。
+        <!-- 唤醒审批控制中心：跨会话 pending wake 请求聚合。
              无待审批时整条隐藏；有则置顶显示，批准/拒绝/跳会话与聊天内审批卡等效。 -->
         <div class="wake-approvals-strip" id="wake-approvals-strip" hidden>
           <h3 class="wake-approvals-title" data-i18n="dashboard.control_section">控制中心</h3>
@@ -1895,7 +1898,7 @@
        conversation.js 与 agents.js 之前——两者在初始化时直接读 window.composerMembers。 -->
   <script src="./modules/composer-members.js"></script>
   <script src="./modules/member-work-state.js"></script>
-  <!-- 资产审批卡片（specs/008 US-406）：conversation.js 的两个挂载点按名字调用
+  <!-- 资产审批卡片：conversation.js 的两个挂载点按名字调用
        window.ChatAssetApproval，须在其之前加载。 -->
   <script src="./modules/chat-asset-approval.js"></script>
   <script src="./modules/conversation.js"></script>

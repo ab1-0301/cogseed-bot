@@ -152,8 +152,8 @@ describe('认知稳定化：真实业务边界', () => {
   const candidate = await createNightlyCandidateFixture(uid, { judgment: '# {{活动}}\n责任人：{{负责人}}', summary: '活动验收模板',
     suggestedType: 'template', suggestedScope: 'global', sourceRefs: [], rawStatement: true });
   const { asset } = await candidates.promoteRecallCandidate(uid, candidate.id, { actor: 'user' });
-  const { createRecallTools } = await import('../../../src/main/model/core-agent/recall-tools');
-  const tool = createRecallTools({ userId: uid, turnId: 'turn-template-fill' }).find(t => t.name === 'search_ability_assets')!;
+  const { createRecallToolSuite } = await import('../../../src/main/model/core-agent/recall-tools');
+  const tool = createRecallToolSuite({ userId: uid, turnId: 'turn-template-fill' }).tools.find(t => t.name === 'search_ability_assets')!;
   const failedFill = await tool.execute({ assetIds: [asset.id], templateValues: { 活动: '虚构活动' } });
   expect(failedFill.content).toContain('模板填写失败');
   expect(failedFill.isError).toBe(true);
@@ -169,8 +169,8 @@ describe('认知稳定化：真实业务边界', () => {
   await store.writeRecallJsonRecord(uid, 'skill-bindings', id, { schemaVersion: 1, ownerId: uid, id, assetId: id, skillId: 'test-skill',
     installedAssetVersion: '1', currentSkillVersion: '1', currentRevisionId: 'test-revision', currentManifestHash: 'test-manifest',
     createdAt: '2026-10-04T00:00:00Z', updatedAt: '2026-10-04T00:00:00Z', decisions: [] });
-  const { createRecallTools } = await import('../../../src/main/model/core-agent/recall-tools');
-  const tool = createRecallTools({ userId: uid, turnId: 'turn-method-read' }).find(t => t.name === 'search_ability_assets')!;
+  const { createRecallToolSuite } = await import('../../../src/main/model/core-agent/recall-tools');
+  const tool = createRecallToolSuite({ userId: uid, turnId: 'turn-method-read' }).tools.find(t => t.name === 'search_ability_assets')!;
   expect((await tool.execute({ assetIds: [id] })).content).toContain('"skillId":"test-skill"');
   const payload = await import('../../../src/main/features/recall/formal-assets/payload');
   expect(await payload.resolveFormalAssetPayload(uid, seed({ type: 'skill_method', version: '3', activeVersion: '2' }) as never)).toMatchObject({ skillReference: { stale: true } });

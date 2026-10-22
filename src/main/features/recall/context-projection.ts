@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 
 import { genId12, safeId } from '../../storage';
 import { createLogger } from '../../logger';
-import { listAbilityAssets, readAbilityAsset, type AbilityAssetVersionRecord } from './asset-service';
+import { abilityAssetActiveVersion, listAbilityAssets, readAbilityAsset, type AbilityAssetVersionRecord } from './asset-service';
 import { recallJsonRecordPath } from './paths';
 import { listWorkspaceAssetReferences } from './workspace-refs';
 import { isAssetScopeAllowed, scopeIncludes, type AssetScopeContext, type RecallAbilityAssetScopePolicy } from './scope-policy';
@@ -44,7 +44,9 @@ import {
 const RUNTIME_OMISSION_REASON: Partial<Record<AssetRuntimeBlockReason, OmittedAssetRef['reason']>> = {
   status_not_active: 'asset_paused',
   maturity_below_default_use: 'maturity_requires_user_selection',
-  not_applicable_context: 'not_applicable_context',
+  // not_applicable_context 不在此映射：runtime 闸门已不再产出该原因
+  // （适用性条件是自由文本，字面不匹配不能证伪——见 formal-assets/runtime），
+  // 语义适用性评估的 not_applicable_context 省略走各自直写路径。
   forbidden_context: 'forbidden_context',
   target_agent_not_allowed: 'target_agent_not_allowed',
   scope_mismatch: 'scope_mismatch',
@@ -1140,7 +1142,7 @@ export async function buildRecallView(userId: string, input: ProjectionInput, op
   }
   return {
     assetIds: orderedAssets.map((asset) => asset.id),
-    assetVersions: Object.fromEntries(orderedAssets.map((asset) => [asset.id, asset.version])),
+    assetVersions: Object.fromEntries(orderedAssets.map((asset) => [asset.id, abilityAssetActiveVersion(asset)])),
     ...(assetMatches ? { assetMatches } : {}),
     sourceRefs,
     omittedRefs,
@@ -1231,7 +1233,7 @@ async function buildExplicitAssetView(
   }
   return {
     assetIds: assets.map((asset) => asset.id),
-    assetVersions: Object.fromEntries(assets.map((asset) => [asset.id, String(asset.activeVersion || asset.version || '1')])),
+    assetVersions: Object.fromEntries(assets.map((asset) => [asset.id, abilityAssetActiveVersion(asset)])),
     sourceRefs: assets.flatMap((asset) => (asset.evidenceRefs || []).slice(0, 3).map((ref) => ({ kind: ref.kind, id: ref.id }))),
     omittedRefs: [] as OmittedAssetRef[],
     assetMatches: assets.map((asset) => ({ assetId: asset.id, matchScore: 1, matchMethod: 'manual' as const })),
@@ -1430,7 +1432,7 @@ export async function createAutomaticContextProjection(
     for (const ref of semanticOmissions) {
       const asset = eligibleAssets.find(asset => asset.id === ref.assetId)!;
       await recordInjectionReceipt(userId, { taskRunId, ...(selectedAssets.length ? { projectionId: id } : {}),
-        assetId: asset.id, assetVersion: String(asset.activeVersion || asset.version),
+        assetId: asset.id, assetVersion: abilityAssetActiveVersion(asset),
         status: 'omitted', boundary: 'real', channel: 'projection', reason: 'prompt_budget' });
     }
   }
@@ -1455,7 +1457,7 @@ export async function createAutomaticContextProjection(
     purpose: 'conversation_reply',
     authorization: 'not_required',
     assetIds: selectedAssets.map((asset) => asset.id),
-    assetVersions: Object.fromEntries(selectedAssets.map((asset) => [asset.id, String(asset.activeVersion || asset.version)])),
+    assetVersions: Object.fromEntries(selectedAssets.map((asset) => [asset.id, abilityAssetActiveVersion(asset)])),
     assetMatches: [...standingPreferences.filter(asset => selectedIds.has(asset.id)).map(asset => ({ assetId: asset.id, matchScore: 1, matchMethod: 'standing_preference' as const })),
       ...(selection.assetMatches || []).filter(match => selectedIds.has(match.assetId))],
     sourceRefs: sourceRefsForAssets(selectedAssets),
@@ -1469,7 +1471,7 @@ export async function createAutomaticContextProjection(
   if (overflow.length) {
     const { recordInjectionReceipt } = await import('./injection-receipt');
     for (const asset of overflow) await recordInjectionReceipt(userId, { taskRunId, projectionId: record.id,
-      assetId: asset.id, assetVersion: String(asset.activeVersion || asset.version), status: 'omitted', boundary: 'real', channel: 'projection', reason: 'prompt_budget' });
+      assetId: asset.id, assetVersion: abilityAssetActiveVersion(asset), status: 'omitted', boundary: 'real', channel: 'projection', reason: 'prompt_budget' });
   }
   return record;
 }
@@ -1485,6 +1487,7 @@ async function validateFrozenProjectionAssets(
   projection: ContextProjectionRecord,
   requireCommitted: boolean,
   runtimeScope: AssetScopeContext = {},
+  assetsById?: ReadonlyMap<string, RecallAbilityAssetRecord>,
 ): Promise<Record<string, string>> {
   if (requireCommitted && !isCommittedProjection(projection)) {
     throw projectionKnowledgeError('projection_not_committed');
@@ -1500,7 +1503,9 @@ async function validateFrozenProjectionAssets(
   for (const assetId of projection.assetIds) {
     let asset: RecallAbilityAssetRecord;
     try {
-      asset = await readAbilityAsset(userId, assetId);
+      // 快照预载：调用链上游本轮已读过的记录直接复用，miss 才回退直读
+      // （预读瞬时失败而资产实际存在时，这里仍按原语义读到并继续判定）。
+      asset = assetsById?.get(assetId) ?? await readAbilityAsset(userId, assetId);
     } catch {
       throw projectionKnowledgeError('projection_asset_missing');
     }
@@ -1511,7 +1516,10 @@ async function validateFrozenProjectionAssets(
       if (requireCommitted) continue;
       throw projectionKnowledgeError('projection_asset_inactive');
     }
-    if (expected[assetId] !== asset.version) throw projectionKnowledgeError('projection_asset_version_changed');
+    // 版本口径与写入侧一致取在用版（abilityAssetActiveVersion）：select 切过
+    // 旧版后 head 计数不动、在用版变了，此时必须报 version_changed，否则
+    // 投影会拿着旧口径继续注入。
+    if (expected[assetId] !== abilityAssetActiveVersion(asset)) throw projectionKnowledgeError('projection_asset_version_changed');
     if (!(await isAssetEligibleForProjection(userId, asset, projection, runtimeScope))) {
       // A committed projection can be presented again from a different live
       // project/space/task. Scope policy is evaluated against that runtime
@@ -1540,17 +1548,19 @@ export function validateProjectionAssetVersions(
   userId: string,
   projection: ContextProjectionRecord,
   runtimeScope: AssetScopeContext = {},
+  assetsById?: ReadonlyMap<string, RecallAbilityAssetRecord>,
 ): Promise<Record<string, string>> {
-  return validateFrozenProjectionAssets(userId, projection, false, runtimeScope);
+  return validateFrozenProjectionAssets(userId, projection, false, runtimeScope, assetsById);
 }
 
 export function validateCommittedProjectionAssetVersions(
   userId: string,
   projection: ContextProjectionRecord,
   runtimeScope: AssetScopeContext = {},
+  assetsById?: ReadonlyMap<string, RecallAbilityAssetRecord>,
 ): Promise<Record<string, string>> {
   // 返回当前仍可读取的版本子集；非 active 是逐条停用，正文版本或权限漂移仍整组拒绝。
-  return validateFrozenProjectionAssets(userId, projection, true, runtimeScope);
+  return validateFrozenProjectionAssets(userId, projection, true, runtimeScope, assetsById);
 }
 
 /** 系统级版本递增后同步刷新存活 committed 投影的 assetVersions。
@@ -1798,7 +1808,7 @@ export async function reviseContextProjection(
       ...(nextModelIds.length ? { modelSelectedAssetIds: nextModelIds } : { modelSelectedAssetIds: undefined }),
       ...(modelSelectionEvents.length ? { modelSelectionEvents } : { modelSelectionEvents: undefined }),
       assetIds: nextAssetIds,
-      assetVersions: Object.fromEntries(finalAssets.map((asset) => [asset.id, asset.version])),
+      assetVersions: Object.fromEntries(finalAssets.map((asset) => [asset.id, abilityAssetActiveVersion(asset)])),
       ...(assetMatches.length ? { assetMatches } : { assetMatches: undefined }),
       sourceRefs: sourceRefsForAssets(finalAssets),
       omittedRefs: current.omittedRefs.filter((ref) => !finalAssetIdSet.has(ref.assetId)),

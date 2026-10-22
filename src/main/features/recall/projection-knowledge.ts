@@ -40,6 +40,9 @@ export interface CommittedProjectionKnowledge {
   assetVersions: Record<string, string>;
   /** Whole assets omitted from the knowledge budget; never partial bodies. */
   omittedAssetIds?: string[];
+  /** 本次加载实际读到的资产记录快照：注入层据此免于
+   *  对同一资产再各读一遍全库——快照即本轮事实，miss 罕见时才回退直读。 */
+  loadedRecords?: ReadonlyMap<string, RecallAbilityAssetRecord>;
   rules: WorldModelCausalRuleRef[];
   /** Runtime-eligible personal assets as background profile context. */
   ontologyAssets: WorldModelAbilityAsset[];
@@ -285,14 +288,25 @@ export async function loadCommittedProjectionKnowledge(
     ...(context.conversationKind !== undefined ? { conversationKind: context.conversationKind } : {}),
     ...(context.fileKinds !== undefined ? { fileKinds: context.fileKinds } : {}),
   };
-  const assetVersions = await validateCommittedProjectionAssetVersions(userId, projection, runtimeScope);
-  const assets = [];
+  // 单次快照：validate、knowledge、prompt 注入此前对同一资产各做一次
+  // 全库读；这里先读一遍建快照传给 validate 复用，并随返回值带给注入层。
+  // 读不到的条目不进快照——validate 的回退重读会按原语义（missing/停用）处理。
+  const assetSnapshot = new Map<string, RecallAbilityAssetRecord>();
+  for (const assetId of projection.assetIds.slice(0, MAX_ASSETS)) {
+    try {
+      assetSnapshot.set(assetId, await readAbilityAsset(userId, assetId));
+    } catch {
+      // 快照缺席交给 validate 的回退读取判定，不在预读层另行分类。
+    }
+  }
+  const assetVersions = await validateCommittedProjectionAssetVersions(userId, projection, runtimeScope, assetSnapshot);
+  const assets: RecallAbilityAssetRecord[] = [];
   for (const assetId of projection.assetIds.slice(0, MAX_ASSETS)) {
     // validateCommittedProjectionAssetVersions 会省略当前已停用的资产；只读
     // 仍有效且版本一致的子集，避免同一投影中的单条暂停使其他资产也不可用。
     if (!Object.prototype.hasOwnProperty.call(assetVersions, assetId)) continue;
-    const asset = await readAbilityAsset(userId, assetId);
-    assets.push(asset);
+    // 快照命中是常态；miss（预读瞬时失败而 validate 回退成功）罕见，才回退直读。
+    assets.push(assetSnapshot.get(assetId) ?? await readAbilityAsset(userId, assetId));
   }
   const completeAssets: WorldModelAbilityAsset[] = assets.map((asset) => ({
     id: asset.id,
@@ -339,6 +353,7 @@ export async function loadCommittedProjectionKnowledge(
     abilityAssetRefs: abilityAssets.map((asset) => asset.id),
     abilityAssets,
     assetVersions: Object.fromEntries(abilityAssets.map((asset) => [asset.id, assetVersions[asset.id]])),
+    loadedRecords: assetSnapshot,
     ...(omittedAssetIds.length ? { omittedAssetIds } : {}),
     rules,
     ontologyAssets,

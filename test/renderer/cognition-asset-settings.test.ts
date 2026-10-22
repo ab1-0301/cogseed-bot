@@ -67,11 +67,10 @@ function settingsHtml(patch: Record<string, unknown> = {}) {
 describe('资产设置只承接夜间发现', () => {
   it('提供夜间开关和模型顺序，不支持自动确认的运行版本禁用开关', () => {
     const html = settingsHtml({ captureSettings: { enabled: true, nightlyStart: '01:00', nightlyEnd: '05:00' }, captureCapabilities: null,
-      cognitionStorageUpgrade: { report: { mode: 'unified', projectionPending: true, errors: [] } },
       legacyMemoryMigration: { preview: { items: [{ id: 'legacy' }], sources: {} } } });
     expect(html).toContain('data-act="nightly-toggle"');
     expect(html).toMatch(/<button[^>]*disabled[^>]*data-act="auto-approval-toggle"/);
-    for (const action of ['auto-approval-boundary', 'run-maintenance', 'open-cleanup', 'storage-check', 'storage-recover']) expect(html).not.toContain(`data-act="${action}"`);
+    for (const action of ['auto-approval-boundary', 'run-maintenance', 'open-cleanup']) expect(html).not.toContain(`data-act="${action}"`);
     expect(html).toContain('完整建议进入');
     expect(html).not.toContain('旧记忆迁移');
   });
@@ -115,9 +114,7 @@ describe('设置不再触发旧迁移或自动批准流程', () => {
     const { NS } = setup();
     NS.onChange = vi.fn();
     NS.store.route = { name: 'settings' };
-    NS.actions.cognitionStorageUpgrade = vi.fn();
     runInNewContext(source, { window: { CogAssets: NS } });
-    expect(NS.actions.cognitionStorageUpgrade).not.toHaveBeenCalled();
     expect(NS.actions.updateCaptureSettings).not.toHaveBeenCalled();
   });
 });

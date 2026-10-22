@@ -41,7 +41,8 @@ it('six-node closure: retrieves full asset content and accepts a long ordinary t
   await assets.setAbilityAssetMaturity('user-a', other.asset.id, 'transfer_validated');
   const task = 'Read the supplied context. '.repeat(100) + 'Review the signed decision; preserve rollback evidence.';
   const embedTexts = vi.fn(async (texts: string[]) => texts.map(text => text.includes('Plan mountain routes') ? [0, 1] : [1, 0]));
-  const result = await projection.createAutomaticContextProjection('user-a', { taskRunId: 'long-task', taskText: task }, { embedTexts });
+  const result = await projection.createAutomaticContextProjection('user-a', { taskRunId: 'long-task', taskText: task },
+    { embedTexts, assessApplicability: fakeApplicabilityAssessment });
   expect(result?.assetIds).toEqual([saved.asset.id]);
   expect(result?.omittedRefs).toContainEqual({ assetId: other.asset.id, reason: 'low_relevance' });
   const embedded = embedTexts.mock.calls[0][0];
@@ -102,6 +103,25 @@ async function createAutomaticAssetWith(input: {
   return promoted;
 }
 
+/** 歧义裁决双打：未在任务文本中字面命中的 applicable/forbidden 条件会被判为
+ * 歧义并交模型裁决；单测没有模型，不补双打就 fail-closed 成
+ * semantic_applicability_unresolved、整次自动投影返回 undefined。
+ * decisions 需逐字引用任务与资产内容各恰好一处（解析器的字面证据校验），
+ * 故引用任务与 statement 的收尾片段（夹具的结尾句均只出现一次）。 */
+const fakeApplicabilityAssessment = async (message: string) => {
+  const request = JSON.parse(message) as { currentTask: string;
+    candidates: Array<{ assetId: string; version: string; statement: string }> };
+  const taskQuote = request.currentTask.slice(-60) || request.currentTask;
+  return JSON.stringify({ decisions: request.candidates.map((candidate, index) => ({
+    assetId: candidate.assetId,
+    version: candidate.version,
+    verdict: 'applicable',
+    reason: 'Synthetic fixture adjudication for automatic projection tests.',
+    taskQuote,
+    assetQuote: candidate.statement.slice(-60) || candidate.statement,
+    rank: index,
+  })) });
+};
 const fakeSemanticOptions = {
   embedTexts: async (texts: string[]) => texts.map((text) => {
     const lower = text.toLowerCase();
@@ -109,6 +129,7 @@ const fakeSemanticOptions = {
     if (lower.includes('database')) return [0, 1];
     return [0.2, 0.2];
   }),
+  assessApplicability: fakeApplicabilityAssessment,
 };
 
 describe('Recall context projection scope policy', () => {

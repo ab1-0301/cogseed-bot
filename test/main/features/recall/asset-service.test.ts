@@ -44,8 +44,7 @@ describe('Recall ability assets', () => {
 
     const candidate = await createNightlyCandidateFixture(userId, {
       judgment: '后续回答先给结论。',
-      // 标题闸门（设计 3.2）后晋升链的 title 必须合规：显式给一份合规 summary，
-      // 不再吃「正文首句」兜底（那正是四病整改要堵的写入形态）。
+      // 晋升链的 title 须通过标题校验；提供合规 summary，不以正文首句兜底。
       summary: '先给结论的习惯',
       value: '先给出明确结论，再补充解释。',
       suggestedType: 'personal',
@@ -108,7 +107,7 @@ describe('Recall ability assets', () => {
     expect(versions.map((entry) => entry.version)).toEqual(['1', '2']);
     expect(versions[0].snapshot.statement).toBe(asset.statement);
     expect(versions[1].snapshot.scope).toBe('architecture-review');
-    // P-r1-25 回归：版本快照不版本化 sensitivity（snapshot() 从不写入，
+    // 回归：版本快照不版本化 sensitivity（snapshot() 从不写入，
     // 类型已同步收缩——幽灵字段不再回流）。
     for (const entry of versions) {
       expect('sensitivity' in entry.snapshot).toBe(false);
@@ -156,9 +155,7 @@ describe('Recall ability assets', () => {
     const { asset } = await candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user' });
     expect(asset.applicableWhen).toEqual(['performing governed work']);
 
-    // 修复前（2026-09-21 审查）：readAbilityAssetSemantics 把 [] 折叠为键缺席，
-    // `...semantics` 展开合并后旧条件静默复活——用户在编辑界面删光所有
-    // 适用/禁用条件保存，条件会原样回来。
+    // [] 表示用户清空条件，不能折叠为键缺席后由旧条件覆盖。
     const cleared = await assets.updateAbilityAsset('user-a', asset.id, {
       applicableWhen: [], forbiddenWhen: [], actor: 'user', reason: 'conditions removed',
     });
@@ -499,7 +496,7 @@ describe('治理状态模型', () => {
     return (await candidates.promoteRecallCandidate(uid, candidate.id, { actor: 'user' })).asset;
   }
 
-  it('接受规范 22.1 的全部治理状态，并拒绝编造的状态', async () => {
+  it('接受支持的治理状态，并拒绝编造的状态', async () => {
     const { assets } = await modules();
     const { updateRecallJsonRecord } = await import('../../../../src/main/features/recall/store');
     const asset = await seedAsset('user-gov');
@@ -727,7 +724,7 @@ describe('治理动作', () => {
   });
 
   it('回滚生成新版本而不改写历史，且不动治理状态与成熟度', async () => {
-    // 规范 10.4：回滚只影响后续默认引用；已引用旧版本的 TaskRun 仍指向当时的版本。
+    // 回滚影响后续默认引用；已引用旧版本的 TaskRun 保留当时的版本。
     const { assets, asset } = await seed('user-rollback');
     await assets.updateAbilityAsset('user-rollback', asset.id, {
       title: 'Version two name', reason: 'Rename for v2.', actor: 'user',
@@ -854,7 +851,6 @@ describe('治理动作', () => {
 
   it('选用旧版不把 legacy scope 倒退回主记录（2026-09-17 修）：迁移不再重复 bump', async () => {    const uid = 'user-select-scope';
     const { candidates, assets } = await modules();
-    // v1 快照带词表化之前的自由文本 scope（实机 aa-34b688 场景：scope='personal'）。
     const candidate = await createNightlyCandidateFixture(uid, {
       judgment: 'Prefer concise direct answers.',
       summary: 'Concise answer habit',
@@ -862,18 +858,24 @@ describe('治理动作', () => {
       sourceRefs: [{ kind: 'execution', id: 'exec-scope' }],
     });
     const asset = (await candidates.promoteRecallCandidate(uid, candidate.id, { actor: 'user' })).asset;
+    // v1 快照模拟词表化前的自由文本 scope；主记录保持受控词表值。
+    const versionFile = path.join(tmpDir, uid, 'cloud', 'recall', 'jsonl', 'ability-asset-versions', `${asset.id}.jsonl`);
+    const rows = fs.readFileSync(versionFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    const v1 = rows.find((row) => String(row.version) === '1')!;
+    v1.snapshot = { ...(v1.snapshot as Record<string, unknown>), scope: 'legacy-free-text-scope' };
+    fs.writeFileSync(versionFile, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
     await assets.updateAbilityAsset(uid, asset.id, { statement: 'Prefer concise direct answers with reasons.', reason: 'v2', actor: 'user' });
-    // 选用 v1（快照 scope='personal'）：主记录 scope 必须保持词表值，不能被
-    // 旧快照写回——否则下次启动 legacy scope 迁移又垫一个内容不变的新版本。
+    // 选用 v1：旧快照的 legacy scope 不能写回主记录，受控词表值保持不变。
     const selected = await assets.selectAbilityAssetVersion(uid, asset.id, '1', userAction('back to v1'));
-    expect(selected.scope).not.toBe('personal');
+    expect(selected.scope).toBe('personal');
+    expect(selected.scope).not.toBe('legacy-free-text-scope');
     expect(selected.statement).toBe(asset.statement);
     expect((await assets.listAbilityAssetVersions(uid, asset.id)).map((v) => v.version)).toEqual(['1', '2']);
-    // 迁移扫描零命中（修复前这里会命中 'personal' 再迁一遍）。
+    // 迁移扫描零命中。
     expect(await assets.migrateLegacyFreeTextScopes(uid)).toBe(0);
   });
 
-  it('已删除资产不可被 update（2026-09-17 守卫对齐）：与 select/rollback/merge 同口径', async () => {
+  it('已删除资产不可被 update：与 select/rollback/merge 同口径', async () => {
     const uid = 'user-upd-guard';
     const { assets, asset } = await seed(uid);
     await assets.deleteAbilityAsset(uid, asset.id, userAction('进入删除保留期'));
@@ -912,7 +914,7 @@ describe('治理动作', () => {
     expect(actions).toContain('merged_from');
   });
 
-  it('版本链带按版本的使用效果聚合（2026-09-16 M8）：applied/contradicted 计数', async () => {
+  it('版本链带按版本的使用效果聚合：applied/contradicted 计数', async () => {
     const { candidates, assets } = await modules();
     const receipts = await import('../../../../src/main/features/recall/asset-usage-receipt');
     const cCand = await createNightlyCandidateFixture('user-usage-agg', {
@@ -983,7 +985,7 @@ describe('治理动作', () => {
     } finally { scan.mockRestore(); }
   });
 
-  it('归并的检修回归（2026-09-16 审查）：版本号一致性/旧版在用/幂等/revoked 守卫', async () => {
+  it('归并的检修回归：版本号一致性/旧版在用/幂等/revoked 守卫', async () => {
     const { assets } = await modules();
     const U = 'user-mrg-x';
     let seq = 0;
@@ -1003,7 +1005,7 @@ describe('治理动作', () => {
       }, { actor: 'user', reason: 'merge regression seed' });
       return { asset: created };
     };
-    // P0-2（source 较新且曾 select 旧版）：merge 后在用内容必须与 activeVersion
+    // （source 较新且曾 select 旧版）：merge 后在用内容必须与 activeVersion
     // 指向的快照一致（额外 append 一条在用内容快照，不指向 source 末版）。
     const src = await mk('较新的身份陈述，含新信息。', '身份A');
     await assets.updateAbilityAsset(U, src.asset.id, { statement: '第二版内容。', reason: 'bump', actor: 'user' });
@@ -1021,12 +1023,12 @@ describe('治理动作', () => {
     const activeSnapshot = await readAbilityAssetVersionSnapshot(U, tgtOld.asset.id, String(merged.activeVersion));
     expect(activeSnapshot?.statement).toBe(merged.statement);
     expect(merged.statement).toBe('第一版内容的修订。');
-    // P0-1：merge 后再更新——版本号不与并入的快照撞号（链内版本唯一）。
+    // merge 后再更新——版本号不与并入的快照撞号（链内版本唯一）。
     const updated = await assets.updateAbilityAsset(U, tgtOld.asset.id, { statement: '归并后的新修订。', reason: 'post-merge edit', actor: 'user' });
     const versions = await assets.listAbilityAssetVersions(U, tgtOld.asset.id);
     expect(new Set(versions.map((v) => v.version)).size).toBe(versions.length);
     expect(updated.activeVersion).toBe(updated.version);
-    // P0-1（source 较旧方向）：计数器推进且在用内容/指针不漂移。
+    // （source 较旧方向）：计数器推进且在用内容/指针不漂移。
     const srcOld = await mk('更旧的一条内容。', '身份E');
     const tgtNew = await mk('新目标，晚于 source 创建。', '身份F');
     const mergedOld = await assets.mergeAbilityAssets(U, srcOld.asset.id, tgtNew.asset.id, userAction('merge old'));
@@ -1036,10 +1038,10 @@ describe('治理动作', () => {
     expect(Number(mergedOld.version)).toBeGreaterThan(1);
     const oldActiveSnapshot = await readAbilityAssetVersionSnapshot(U, tgtNew.asset.id, String(mergedOld.activeVersion));
     expect(oldActiveSnapshot?.statement).toBe(mergedOld.statement);
-    // P1-1：二次 merge 同一 source 被拒（幂等守卫）。
+    // 二次 merge 同一 source 被拒（幂等守卫）。
     await expect(assets.mergeAbilityAssets(U, src.asset.id, tgtOld.asset.id, userAction('again')))
       .rejects.toThrow('already been merged');
-    // P1-1/P2-2：revoked 资产不可 merge/select/rollback。
+    // revoked 资产不可 merge/select/rollback。
     const rev = await mk('将被撤回的条目。', '身份C');
     await assets.revokeAbilityAsset(U, rev.asset.id, userAction('revoke'));
     const other = await mk('另一条。', '身份D');
@@ -1051,7 +1053,7 @@ describe('治理动作', () => {
       .rejects.toThrow('revoked ability asset cannot be changed');
   });
 
-  it('merge 不丢族关系（2026-09-21 审查修复）：source 较旧也并入、挂族直写读 live', async () => {
+  it('merge 不丢族关系：source 较旧也并入、挂族直写读 live', async () => {
     const { assets } = await modules();
     const U = 'user-mrg-family';
     const base = Date.now();
@@ -1233,9 +1235,8 @@ describe('版本真删（2026-09-17）：物理删除 + 引用快照冻结', () 
     expect(listed?.assetVersionSnapshots?.[asset.id]?.snapshot.statement).toContain('v2 statement');
   });
 
-  it('投影存量超过 listContextProjections 条数上限（P0 回归）：老投影照样被冻结，一个不漏', async () => {
-    // 2026-09-17 审查 P0：冻结枚举曾走 listContextProjections（默认 clamp 20 条），
-    // 第 21 条及更早的 confirmed 投影引用的版本删除前不冻结副本——注入静默丢失。
+  it('投影存量超过 listContextProjections 条数上限：老投影照样被冻结，一个不漏', async () => {
+    // 删除版本前须冻结全部 confirmed 投影，不能受列表默认 20 条上限约束。
     const uid = 'user-vdel-overflow';
     const { assets, store, asset } = await seedVersioned(uid, '2');
     // 再种 30 个引用 v2 的老投影（id 排序在 proj-del-1 之前，createdAt 更早）。
@@ -1322,10 +1323,10 @@ describe('存量自由文本 scope 迁移（A 轨道 2026-09-13）', () => {
     expect((await assets2.readAbilityAsset('user-scope-keep', asset2.id)).scope).toBe('仅产品工作空间');
   });
 
-  it('status 过滤（2026-09-28 红队补齐口径）：revoked 终态不改写不 bump，archived 被归一+bump', async () => {
+  it('status 过滤：revoked 终态不改写不 bump，archived 被归一+bump', async () => {
     // 真实存量终态脏数据须绕过写入直改盘模拟（promote 出来的资产是 active）。
     // 两个方向各用独立 uid：promote 对同内容候选有去重合并语义，同 uid 种
-    // 两条会并成一条（本轮实跑踩到的坑）。
+    // 两条会并成一条。
     const seedTerminal = async (uid: string, status: string) => {
       const seeded = await seedWithScope(uid, 'general');
       const { updateRecallJsonRecord } = await import('../../../../src/main/features/recall/store');

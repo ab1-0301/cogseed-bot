@@ -1,4 +1,5 @@
 /** 幂等决定重放与 requireDeleted 清除前置条件的执行顺序。 */
+import { seedStoredAbilityAsset } from '../helpers/stored-ability-asset';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -34,9 +35,10 @@ async function loadAssets() {
 }
 
 async function mkAsset(id: string) {
-  const assets = await loadAssets();
   const now = new Date().toISOString();
-  return assets.createAbilityAsset(UID, {
+  // 直接落历史记录（test-only 种子）：本探针考的是状态机的执行顺序，
+  // 不是创建门；正式创建路径见 createAbilityAsset 的探针。
+  return seedStoredAbilityAsset(UID, {
     schemaVersion: 2, ownerId: UID, id, candidateId: `cand-${id}`,
     sourceCandidateIds: [`cand-${id}`], reviewDecisionId: `rd_probe${id.slice(-6)}`.padEnd(16, 'x'),
     type: 'personal', title: `资产 ${id}`, statement: `陈述 ${id}。`,
@@ -46,8 +48,8 @@ async function mkAsset(id: string) {
   }, { actor: 'user', reason: 'probe seed' });
 }
 
-describe('purge 幂等早退跳过 requireDeleted 守卫', () => {
-  it.skip('带已应用 reviewDecisionId 的 purge：guard 被跳过、状态未变但版本流被清空', async () => {
+describe('purge 幂等早退先过 requireDeleted 守卫', () => {
+  it('带已应用 reviewDecisionId 的 purge：守卫照跑、拒绝清除且版本流原样保留', async () => {
     const assets = await loadAssets();
     await mkAsset('aa-p5b');
     const RD = 'rd_probeR5Guard01';
@@ -64,14 +66,39 @@ describe('purge 幂等早退跳过 requireDeleted 守卫', () => {
       assets.purgeAbilityAsset(UID, 'aa-p5b', { actor: 'system', reason: '清扫' }, { requireDeleted: true }),
     ).rejects.toThrow(/retention purge requires a deleted asset/);
 
-    // 主探针：带已应用 rd → setStatus 幂等早退（guard 跳过）→ 破坏性后续照跑
-    const result = await assets.purgeAbilityAsset(
-      UID, 'aa-p5b',
-      { actor: 'system', reason: '清扫', reviewDecisionId: RD, sourceCandidateId: SC },
-      { requireDeleted: true },
-    );
-    expect(result.status).toBe('paused');   // 状态没变（未清成墓碑）
-    expect(result.statement).toContain('陈述'); // 内容没清
-    expect(await assets.listAbilityAssetVersions(UID, 'aa-p5b')).toEqual([]); // 版本流却被清空
+    // 主探针（应然契约）：守卫先于幂等早退——带已应用 rd 的重放同样被守卫拒绝，
+    // 不再出现「状态未变但版本流被清空」的半次清除。
+    await expect(
+      assets.purgeAbilityAsset(
+        UID, 'aa-p5b',
+        { actor: 'system', reason: '清扫', reviewDecisionId: RD, sourceCandidateId: SC },
+        { requireDeleted: true },
+      ),
+    ).rejects.toThrow(/retention purge requires a deleted asset/);
+    const after = await assets.readAbilityAsset(UID, 'aa-p5b');
+    expect(after.status).toBe('paused');
+    expect(after.statement).toContain('陈述');
+    expect((await assets.listAbilityAssetVersions(UID, 'aa-p5b')).length).toBeGreaterThan(0);
+  });
+
+  it('用户 purge 重放已应用 rd：记录未成墓碑时拒绝执行破坏性清理', async () => {
+    const assets = await loadAssets();
+    await mkAsset('aa-p5c');
+    const RD = 'rd_probeR5Guard02';
+    const SC = 'cand-aa-p5c';
+    await assets.pauseAbilityAsset(UID, 'aa-p5c', { actor: 'system', reason: '评审暂停', reviewDecisionId: RD, sourceCandidateId: SC });
+
+    // 已应用的 rd 重放：setStatus 幂等早退返回原记录，purge 必须整体拒绝，
+    // 而不是清掉活资产的版本流、把「内容还在」的半清除状态留给用户。
+    await expect(
+      assets.purgeAbilityAsset(
+        UID, 'aa-p5c',
+        { actor: 'user', reason: '重放清除', reviewDecisionId: RD, sourceCandidateId: SC },
+      ),
+    ).rejects.toThrow(/review decision already applied/);
+    const after = await assets.readAbilityAsset(UID, 'aa-p5c');
+    expect(after.status).toBe('paused');
+    expect(after.statement).toContain('陈述');
+    expect((await assets.listAbilityAssetVersions(UID, 'aa-p5c')).length).toBeGreaterThan(0);
   });
 });

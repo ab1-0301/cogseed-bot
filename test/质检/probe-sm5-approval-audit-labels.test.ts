@@ -45,8 +45,8 @@ async function mkAsset(id: string) {
 
 const APPROVAL_ACTIONS = ['approval_proposed', 'approval_confirmed', 'approval_rejected', 'approval_deferred', 'approval_edited'];
 
-describe('审批审计动作的渲染契约缺口', () => {
-  it.skip('审批提议与确认后的审计动作、标签表及四语词条映射', async () => {
+describe('审批审计动作的渲染契约', () => {
+  it('审批提议与确认后的审计动作、标签表及四语词条映射', async () => {
     await mkAsset('aa-ap5audit1');
     const approval = await import('../../src/main/features/recall/asset-approval-service');
     const { proposal } = await approval.createAssetChangeProposal(UID, {
@@ -64,18 +64,19 @@ describe('审批审计动作的渲染契约缺口', () => {
     expect(actions).toContain('approval_proposed');
     expect(actions).toContain('approval_confirmed');
 
-    // 渲染面 1：views.js 台账区标签表不含这五个 action → 裸英文键直出。
+    // 渲染面 1：views.js 台账标签表覆盖全部审批 action，不再裸出英文键。
     const viewsSrc = fs.readFileSync(path.resolve(__dirname, '../../src/renderer/modules/cognition-assets/views.js'), 'utf8');
     const labelBlock = viewsSrc.slice(viewsSrc.indexOf('AUDIT_ACTION_LABELS'), viewsSrc.indexOf('AUDIT_ACTOR_LABELS'));
-    const missing = APPROVAL_ACTIONS.filter((action) => !labelBlock.includes(`${action}:`));
-    expect(missing).toEqual(APPROVAL_ACTIONS); // 五键全缺
+    const missingLabels = APPROVAL_ACTIONS.filter((action) => !labelBlock.includes(`${action}:`));
+    expect(missingLabels).toEqual([]);
 
-    // 渲染面 2：四语 locale 无 cognition.audit_approval_* 键。
+    // 渲染面 2：四语 locale 具备 approval action 对应的审计词条。
+    const localeKeys = APPROVAL_ACTIONS.map((action) => `cognition.audit_${action}`);
     for (const locale of ['zh', 'en', 'ja', 'pt']) {
       const localeJson = JSON.parse(fs.readFileSync(
         path.resolve(__dirname, `../../src/renderer/locales/${locale}.json`), 'utf8'));
       const keys = Object.keys(localeJson);
-      expect(keys.filter((key) => key.startsWith('cognition.audit_approval')).length).toBe(0);
+      expect(localeKeys.filter((key) => !keys.includes(key)), locale).toEqual([]);
     }
   });
 

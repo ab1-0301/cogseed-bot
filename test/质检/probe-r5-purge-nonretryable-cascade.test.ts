@@ -61,7 +61,7 @@ async function mkAsset(id: string) {
 const ACT = { actor: 'user' as const, reason: 'probe' };
 
 describe('purge 级联中途失败后的可重入性', () => {
-  it.skip('级联 IO 失败后墓碑已落盘，重试被拒且版本流正文残留', async () => {
+  it('级联 IO 失败后墓碑已落盘：重试可重入并清掉残留版本流', async () => {
     const assets = await loadAssets();
     await mkAsset('aa-p5a');
     // 追加第二个版本，让版本流里有正文本可被清除
@@ -79,18 +79,16 @@ describe('purge 级联中途失败后的可重入性', () => {
     expect(raw.status).toBe('purged');
     expect(raw.statement).toBe('');
 
-    // 恢复可写后重试：入口终态守卫拒绝（与 store.ts「清除要可重入」注释相悖）
+    // 应然契约（级联失败必须可重入重试）：恢复可写后重试同一 purge
+    // 入口——墓碑已落仍可持锁复核终态后重入级联清理，残留版本流被清空。
     fs.chmodSync(versionsDir(), 0o755);
-    await expect(assets.purgeAbilityAsset(UID, 'aa-p5a', ACT)).rejects.toThrow(/has been purged/);
+    const retried = await assets.purgeAbilityAsset(UID, 'aa-p5a', ACT);
+    expect(retried.status).toBe('purged');
+    expect(fs.existsSync(stream)).toBe(false);
+    expect(await assets.listAbilityAssetVersions(UID, 'aa-p5a')).toEqual([]);
 
-    // 保留期清扫只扫 status==='deleted'：purged 残留永远不会再被触碰
-    const retention = await import('../../src/main/features/recall/asset-retention-service');
-    const sweep = await retention.runAbilityAssetRetentionSweep(UID);
-    expect(sweep.purged).not.toContain('aa-p5a');
-    expect(sweep.failed.map((f) => f.assetId)).not.toContain('aa-p5a');
-
-    // 正文仍残留在版本流里，且无任何产品路径可再清除它
-    expect(fs.readFileSync(stream, 'utf8')).toContain('版本二正文r5。');
+    // 重试后的墓碑不可再次变更：正文清除是终态，重放不再产生新账。
+    await expect(assets.purgeAbilityAsset(UID, 'aa-p5a', ACT)).resolves.toBeTruthy();
   });
 
   it('对照组：无 IO 故障时 purge 正常清空版本流（证明上例残留是失败+不可重试所致）', async () => {

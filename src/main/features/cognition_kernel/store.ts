@@ -18,7 +18,7 @@ import * as fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { applyOntologyCommand, type OntologyCommandOutcome, type OntologyCommandSourceOverride } from '../cognition/ontology/commands';
-import { emptyOntologyDocument, OntologyError } from '../cognition/ontology/model';
+import { emptyOntologyDocument, OntologyError, validateOntologyDocument } from '../cognition/ontology/model';
 import type { CognitionEditDecision } from '../cognition/edit-decision';
 import * as path from 'node:path';
 import { fileEditLock } from '../../util/locks';
@@ -429,6 +429,84 @@ function writeStoreFileSync(filePath: string, doc: CognitionStoreDocument): void
     const directory = fs.openSync(path.dirname(filePath), 'r');
     try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
   }
+}
+
+export interface ArchiveOntologyHistoryOptions { keepHistory: number; keepReceipts: number }
+export interface ArchiveOntologyHistoryOutcome {
+  ok: boolean;
+  error?: string;
+  archivedHistory: number;
+  archivedReceipts: number;
+  archivePath?: string;
+  pendingHistory?: boolean;
+}
+
+/**
+ * Move old ontology history and its unreferenced command receipts into a
+ * sideline JSONL file, then trim the live document. Nothing is deleted: the
+ * archive is written and fsynced before the main store is replaced. Receipts
+ * referenced by retained history always stay, regardless of keepReceipts.
+ */
+export async function archiveCognitionOntologyHistory(
+  uid: string,
+  options: ArchiveOntologyHistoryOptions,
+): Promise<ArchiveOntologyHistoryOutcome> {
+  const empty = { archivedHistory: 0, archivedReceipts: 0 };
+  if (!safeId(uid)) return { ok: false, error: 'invalid uid', ...empty };
+  const { keepHistory, keepReceipts } = options;
+  if (!Number.isSafeInteger(keepHistory) || keepHistory < 0 || keepHistory > 100000
+    || !Number.isSafeInteger(keepReceipts) || keepReceipts < 0 || keepReceipts > 20000)
+    return { ok: false, error: 'invalid archive bounds (history 0..100000, receipts 0..20000)', ...empty };
+  const filePath = cognitionStorePath(uid);
+  return fileEditLock(filePath).runExclusive(async () => {
+    assertCognitionCommitActive(uid);
+    const doc = loadCognitionStoreSync(uid);
+    if (corruptRecordFor(filePath)) return { ok: false, error: 'cognition store corrupt; write refused', ...empty };
+    const ontology = doc.ontology;
+    if (!ontology) return { ok: true, ...empty };
+    const cut = Math.max(0, ontology.history.length - keepHistory);
+    const removedHistory = ontology.history.slice(0, cut);
+    const keptHistory = ontology.history.slice(cut);
+    const neededReceipts = new Set(keptHistory.map(entry => entry.commandId));
+    const newestReceipts = Object.entries(ontology.receipts)
+      .sort((left, right) => right[1].revision - left[1].revision)
+      .slice(0, keepReceipts).map(([commandId]) => commandId);
+    const retainedReceipts = new Set([...neededReceipts, ...newestReceipts]);
+    const removedReceipts = Object.entries(ontology.receipts).filter(([commandId]) => !retainedReceipts.has(commandId));
+    if (!removedHistory.length && !removedReceipts.length) return { ok: true, ...empty };
+    const archivePath = `${filePath}.archive-${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}.jsonl`;
+    const lines = [
+      ...removedHistory.map(entry => JSON.stringify({ kind: 'history', entry })),
+      ...removedReceipts.map(([commandId, receipt]) => JSON.stringify({ kind: 'receipt', commandId, receipt })),
+    ];
+    fs.mkdirSync(path.dirname(archivePath), { recursive: true });
+    const archive = fs.openSync(archivePath, 'wx');
+    try {
+      fs.writeFileSync(archive, lines.join('\n') + '\n', 'utf8');
+      fs.fsyncSync(archive);
+    } finally { fs.closeSync(archive); }
+
+    const draft: CognitionStoreDocument = structuredClone(doc);
+    const next = draft.ontology!;
+    next.history = keptHistory.map(entry => structuredClone(entry));
+    next.receipts = Object.fromEntries([...retainedReceipts]
+      .sort((left, right) => ontology.receipts[left].revision - ontology.receipts[right].revision)
+      .map(commandId => [commandId, structuredClone(ontology.receipts[commandId])]));
+    next.revision += 1;
+    validateOntologyDocument(next);
+    draft.pendingJournal ??= [];
+    draft.pendingJournal.push({ key: `ontology-archive-${next.revision}-${Date.now()}`, line: {
+      at: nowIso(), kind: 'ontology_archive', revision: next.revision,
+      archivedHistory: removedHistory.length, archivedReceipts: removedReceipts.length,
+      keepHistory, keepReceipts, archivePath,
+    } });
+    draft.updatedAt = nowIso();
+    beginCognitionCommit(uid);
+    writeStoreFileSync(filePath, draft);
+    const pendingHistory = drainJournal(uid, draft);
+    try { writeStoreFileSync(filePath, draft); } catch (error) { log.warn('cognition archive journal cleanup pending', { uid, error: String(error) }); }
+    return { ok: true, archivedHistory: removedHistory.length, archivedReceipts: removedReceipts.length, archivePath, pendingHistory };
+  });
 }
 
 // ── 家注册表写口 ─────────────────────────────────────────────────────────

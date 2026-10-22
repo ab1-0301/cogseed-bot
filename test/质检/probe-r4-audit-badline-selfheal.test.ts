@@ -53,7 +53,7 @@ function payload(now: string) {
   } as any;
 }
 
-describe('探针 r4 › audit 流坏行：timeline 断 + 幂等重放自愈阻断（半初始化态）', () => {
+describe('探针 r4 › audit/版本流坏行：读侧逐行降级 + 幂等重放自愈', () => {
   it('对照组：好 audit 流下同 id 重放幂等成功，不追加重复 created 行', async () => {
     const { assets } = await setup();
     const now = new Date().toISOString();
@@ -68,7 +68,7 @@ describe('探针 r4 › audit 流坏行：timeline 断 + 幂等重放自愈阻�
     expect(audit2.length).toBe(audit1.length); // 不重复补 created
   });
 
-  it.skip('审计尾行撕裂：同 id 重放拒绝，主记录保留且时间线读取失败', async () => {
+  it('审计尾行撕裂：读侧逐行降级（好行可读、坏行跳过），幂等重放自愈', async () => {
     const { assets, recallJsonlPath, recallJsonRecordPath } = await setup();
     const now = new Date().toISOString();
     await seedStoredAbilityAsset(UID, payload(now), { actor: 'user', reason: '探针创建' });
@@ -78,21 +78,24 @@ describe('探针 r4 › audit 流坏行：timeline 断 + 幂等重放自愈阻�
     expect(fs.existsSync(auditPath)).toBe(true);
     fs.appendFileSync(auditPath, '{"schemaVersion":1,"ownerId":"torn', 'utf8');
 
-    // ① timeline 读口：整流拒绝。
-    await expect(assets.listAbilityAssetAudit(UID, ASSET)).rejects.toThrow(/invalid JSON/i);
+    // ① timeline 读口：逐行降级——好行照常读出，坏行只作废它自己。
+    const audit1 = await assets.listAbilityAssetAudit(UID, ASSET);
+    expect(audit1.length).toBeGreaterThanOrEqual(1);
+    // 坏档证据保留：撕裂字节原样在盘上（读侧降级不做破坏性修复）。
+    expect(fs.readFileSync(auditPath, 'utf8')).toContain('"ownerId":"torn');
 
-    // ② 幂等重放（晋升重试/审批卡重放语义）：主记录已在前一次落盘，
-    //    initializeAbilityAsset 读 audit 流即 throw——重放永远失败。
-    //    修复后：重放应成功（audit 读侧逐条降级或 initialize 不再整读）。
-    await expect(
-      assets.createAbilityAsset(UID, payload(now), { actor: 'user', reason: '幂等重放被坏行阻断' }),
-    ).rejects.toThrow(/invalid JSON/i);
+    // ② 幂等重放（晋升重试/审批卡重放语义）：读侧降级后不再被坏行阻断，
+    //    且不重复补 created 行。
+    const replay = await assets.createAbilityAsset(UID, payload(now), { actor: 'user', reason: '幂等重放自愈' });
+    expect(replay.id).toBe(ASSET);
+    const audit2 = await assets.listAbilityAssetAudit(UID, ASSET);
+    expect(audit2.length).toBe(audit1.length);
 
-    // ③ 半初始化态证据：主记录仍在盘上（第一次创建落的），资产「存在」。
+    // ③ 主记录仍在盘上（第一次创建落的），资产「存在」。
     expect(fs.existsSync(recallJsonRecordPath(UID, 'ability-assets', ASSET))).toBe(true);
   });
 
-  it.skip('版本尾行撕裂：初始化读取版本流时阻断幂等重放', async () => {
+  it('版本尾行撕裂：读侧逐行降级，幂等重放不再被阻断', async () => {
     const { assets, recallJsonlPath } = await setup();
     const now = new Date().toISOString();
     await seedStoredAbilityAsset(UID, payload(now), { actor: 'user', reason: '探针创建' });
@@ -101,9 +104,9 @@ describe('探针 r4 › audit 流坏行：timeline 断 + 幂等重放自愈阻�
     expect(fs.existsSync(versionsPath)).toBe(true);
     fs.appendFileSync(versionsPath, '{"schemaVersion":1,"torn', 'utf8');
 
-    // 初始化读取 versions 流时，同样核对坏尾行对幂等重放的影响。
-    await expect(
-      assets.createAbilityAsset(UID, payload(now), { actor: 'user', reason: '版本流坏行阻断重放' }),
-    ).rejects.toThrow(/invalid JSON/i);
+    // 初始化读取 versions 流（listAbilityAssetVersions）逐行降级：v1 好行
+    // 可读 → 不补快照、不阻断，重放幂等成功。
+    const replay = await assets.createAbilityAsset(UID, payload(now), { actor: 'user', reason: '版本流坏行重放自愈' });
+    expect(replay.id).toBe(ASSET);
   });
 });

@@ -223,6 +223,8 @@ export interface BuildRunnerParams {
   /** Optional per-call output ceiling. It can only narrow model/runtime caps;
    * utility callers use it to bound spend without changing account settings. */
   maxOutputTokens?: number;
+  /** Budgeted utility jobs reserve quota before each provider request, including retries. */
+  onModelDispatch?: () => Promise<void>;
   /** Use an in-memory Session so utility model calls leave no resumable transcript. */
   ephemeralSession?: boolean;
   /** Explicit syntax-only JSON mode for tool-free ephemeral utility calls.
@@ -1472,6 +1474,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   }
   const config: CoreAgentConfig = mod.createConfig({
     agent: {
+      ...(params.onModelDispatch && !primary ? { maxRetries: 0 } : {}),
       defaultProvider: providerId,
       defaultModel: modelId,
       ...(resolvedSystemPrompt ? { systemPrompt: resolvedSystemPrompt } : {}),
@@ -1712,7 +1715,7 @@ async function buildRotatingProvider(
   onNativeSearchInjected?: (info: NativeSearchInjectedInfo) => void,
   onCandidateChosen?: (info: { profileId: string; providerId: string; modelId: string; entryId?: string }) => void,
   firstEventTimeoutMs?: number,
-  utilityOptions: UtilityResponseFormatOptions & { toolAllowlist?: readonly string[] } = {},
+  utilityOptions: UtilityResponseFormatOptions & { toolAllowlist?: readonly string[]; onModelDispatch?: () => Promise<void> } = {},
   maxOutputTokensCeiling?: number,
 ): Promise<LLMProvider> {
   const candidates: RotatingCandidate[] = group.map((choice) => {
@@ -1765,6 +1768,7 @@ async function buildRotatingProvider(
   });
 
   return createRotatingProvider({
+    ...(utilityOptions.onModelDispatch ? { beforeDispatch: utilityOptions.onModelDispatch } : {}),
     ...(userId ? { userId } : {}),
     providerId,
     candidates,

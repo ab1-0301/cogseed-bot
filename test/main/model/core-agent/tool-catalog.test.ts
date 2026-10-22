@@ -19,7 +19,7 @@ import { createCrossSessionMemoryTool } from '../../../../src/core-agent/src/too
 import { createMetacognitionTool } from '../../../../src/core-agent/src/tools/metacognition-tool';
 import { createLocalTools, createFileTools } from '../../../../src/main/model/core-agent/local-tools';
 import { createKbTools } from '../../../../src/main/model/core-agent/kb-tools';
-import { createRecallTools } from '../../../../src/main/model/core-agent/recall-tools';
+import { createRecallToolSuite } from '../../../../src/main/model/core-agent/recall-tools';
 import { createAssetStewardTools } from '../../../../src/main/model/core-agent/asset-steward-tools';
 import { createCognitionCreateTools } from '../../../../src/main/model/core-agent/cognition-create-tools';
 import { createCognitionEditTools } from '../../../../src/main/model/core-agent/cognition-edit-tools';
@@ -112,7 +112,7 @@ function enumerateAllInjectedTools(): AgentTool[] {
   const previousSemantica = process.env.COGSEED_SEMANTICA_ENABLED;
   process.env.COGSEED_SEMANTICA_ENABLED = '1';
   try {
-    tools.push(...createRecallTools({ userId: 'testuid', turnId: 'catalog-turn', onAssetUsageClaim: () => {} }));
+    tools.push(...createRecallToolSuite({ userId: 'testuid', turnId: 'catalog-turn', onAssetUsageClaim: () => {} }).tools);
   } finally {
     if (previousSemantica === undefined) delete process.env.COGSEED_SEMANTICA_ENABLED;
     else process.env.COGSEED_SEMANTICA_ENABLED = previousSemantica;

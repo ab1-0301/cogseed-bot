@@ -130,11 +130,53 @@ export async function recordInjectionReceipt(
     ...(input.ranking ? { ranking: input.ranking } : {}),
     createdAt: new Date().toISOString(),
   };
-  const existing = (await listInjectionReceipts(userId))
-    .find((item) => item.id === record.id);
+  const existing = await findExistingReceiptById(userId, record.id);
   if (existing) return existing;
   await appendRecallJsonlRecord(userId, 'injection-receipts', 'events', record);
+  noteReceiptIdIndexed(userId, record.id);
   return record;
+}
+
+/** 回执 id 的进程内索引：一轮 K 条注入此前要做 K 次全流读幂等检查，
+ *  现在只有进程内首次（建索引）付一次全读，之后 O(1) 判存在；本模块是这条
+ *  append-only 流的唯一写入方，append 后同步登记即可保持索引准确。purge
+ *  清空流后旧 id 仍留在索引里——方向是 fail-closed（拒绝重写已删除的回执），
+ *  可接受。极端量级设熔断：超限丢弃索引，下一次调用重建（多付一次全读）。 */
+const RECEIPT_ID_INDEX_LIMIT = 100_000;
+const receiptIdIndex = new Map<string, { ids: Set<string>; loading?: Promise<InjectionReceipt[]> }>();
+
+export function resetInjectionReceiptIdIndexForTest(): void {
+  receiptIdIndex.clear();
+}
+
+async function findExistingReceiptById(userId: string, receiptId: string): Promise<InjectionReceipt | undefined> {
+  let entry = receiptIdIndex.get(userId);
+  if (!entry) {
+    // 首次：一次全读同时建索引并完成本次查找（并发调用共享同一次读）。
+    entry = { ids: new Set() };
+    receiptIdIndex.set(userId, entry);
+    const bootstrap = listInjectionReceipts(userId).then((records) => {
+      for (const record of records) entry!.ids.add(record.id);
+      return records;
+    });
+    entry.loading = bootstrap.finally(() => { entry!.loading = undefined; });
+    const records = await bootstrap;
+    return records.find((item) => item.id === receiptId);
+  }
+  if (entry.loading) {
+    const records = await entry.loading;
+    return records.find((item) => item.id === receiptId);
+  }
+  if (!entry.ids.has(receiptId)) return undefined;
+  // 索引命中（同轮重试等罕见路径）：按需从流里取回完整记录，保持返回契约。
+  return (await listInjectionReceipts(userId)).find((item) => item.id === receiptId);
+}
+
+function noteReceiptIdIndexed(userId: string, receiptId: string): void {
+  const entry = receiptIdIndex.get(userId);
+  if (!entry) return;
+  if (entry.ids.size >= RECEIPT_ID_INDEX_LIMIT) entry.ids.clear();
+  entry.ids.add(receiptId);
 }
 
 export async function listInjectionReceipts(userId: string, taskRunId?: string): Promise<InjectionReceipt[]> {

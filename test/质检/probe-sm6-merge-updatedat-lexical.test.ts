@@ -45,8 +45,8 @@ async function mkAsset(id: string, statement: string) {
 
 const ACT = { actor: 'user' as const, reason: 'probe' };
 
-describe('merge sourceNewer 字符串比较对乱串 updatedAt 方向判错', () => {
-  it.skip('源 updatedAt 非法时，归并将旧源内容覆盖目标在用版', async () => {
+describe('merge sourceNewer 按时间序判向：乱串 updatedAt 不采纳', () => {
+  it('源 updatedAt 非法时，归并不把旧源内容铺上目标在用版（快照仍进版本流）', async () => {
     const assets = await import('../../src/main/features/recall/asset-service');
     const { writeRecallJsonRecord, readRecallJsonRecord } = await import('../../src/main/features/recall/store');
     await mkAsset('aa-ux-src1', 'source 的旧正文。');
@@ -58,8 +58,11 @@ describe('merge sourceNewer 字符串比较对乱串 updatedAt 方向判错', ()
     await assets.mergeAbilityAssets(UID, 'aa-ux-src1', 'aa-ux-tgt1', ACT);
 
     const target = await assets.readAbilityAsset(UID, 'aa-ux-tgt1');
-    // 'zzz' > '2026-...' 字符串比较判 source 较新 → 旧正文铺上在用版（内容回退）。
-    expect(target.statement).toBe('source 的旧正文。');
+    // 'zzz' 解析失败 → 无法证明 source 更新 → 在用内容保持 target 的，不发生内容回退。
+    expect(target.statement).toBe('target 的新正文。');
+    // source 快照仍完整并入 target 版本流：内容不丢，按版本号可找回。
+    const versions = await assets.listAbilityAssetVersions(UID, 'aa-ux-tgt1');
+    expect(versions.some((row) => row.snapshot.statement === 'source 的旧正文。')).toBe(true);
   });
 
   it('对照组：正常 ISO 时间戳、source 确实更旧时，merge 不铺 source 正文（方向机制正确）', async () => {

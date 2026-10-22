@@ -1,4 +1,5 @@
-/** 墓碑已提交但冻结副本未清理时的重试恢复边界。 */
+/** 墓碑已提交但冻结副本未清理时的重试恢复边界（重入 + 通道）。 */
+import { seedStoredAbilityAsset } from '../helpers/stored-ability-asset';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -34,9 +35,9 @@ async function loadAssets() {
 }
 
 async function mkAsset(id: string) {
-  const assets = await loadAssets();
   const now = new Date().toISOString();
-  return assets.createAbilityAsset(UID, {
+  // 直接落历史记录（test-only 种子）：本探针考重试通道，不考创建门。
+  return seedStoredAbilityAsset(UID, {
     schemaVersion: 2, ownerId: UID, id, candidateId: `cand-${id}`,
     sourceCandidateIds: [`cand-${id}`], reviewDecisionId: `rd_probe${id.slice(-6)}`.padEnd(16, 'x'),
     type: 'personal', title: `资产 ${id}`, statement: `陈述 ${id}。`,
@@ -48,8 +49,26 @@ async function mkAsset(id: string) {
 
 const ACT = { actor: 'user' as const, reason: 'probe' };
 
-describe('purge 生命周期断链', () => {
-  it.skip('墓碑已落、级联残留未清时：重试 purge 被 assertNotPurged 挡住，投影冻结副本无通道可清', async () => {
+/** 构造「级联中途失败」的等价残留：一个引用该资产的投影，冻结副本里带正文。 */
+function seedResidueProjection(id: string, suffix: string): string {
+  const projDir = path.join(tmpDir, UID, 'cloud', 'recall', 'records', 'projections');
+  fs.mkdirSync(projDir, { recursive: true });
+  const projPath = path.join(projDir, `pj-sm1-${suffix}.json`);
+  fs.writeFileSync(projPath, JSON.stringify({
+    schemaVersion: 1, ownerId: UID, id: `pj-sm1-${suffix}`,
+    taskRunId: `tr-sm1-${suffix}`, purpose: 'task', assetIds: [id],
+    // asProjection 必需字段：缺这三个会被整条跳过（清理面读不进来的投影
+    // 等于没构造出残留现场——原探针从未跑过，夹具一直缺这几项）。
+    sourceRefs: [], omittedRefs: [], authorization: 'user',
+    assetVersions: { [id]: '1' },
+    assetVersionSnapshots: { [id]: { version: '1', snapshot: { statement: '正文残留' } } },
+    status: 'confirmed', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  }));
+  return projPath;
+}
+
+describe('purge 后冻结副本的重试与清扫通道', () => {
+  it('墓碑已落、投影冻结副本残留：同入口重试可重入并把副本清掉', async () => {
     const assets = await loadAssets();
     await mkAsset('aa-sm1');
     await assets.deleteAbilityAsset(UID, 'aa-sm1', ACT);
@@ -57,26 +76,33 @@ describe('purge 生命周期断链', () => {
     const purged = await assets.purgeAbilityAsset(UID, 'aa-sm1', ACT);
     expect(purged.status).toBe('purged');
 
-    // 构造「级联中途失败」的等价残留：一个引用该资产的投影文件，冻结副本里
-    // 带正文（对应第一次 purge 的 cascadePurgeAssetReferences 未完成状态）。
-    const projDir = path.join(tmpDir, UID, 'cloud', 'recall', 'records', 'projections');
-    fs.mkdirSync(projDir, { recursive: true });
-    const projPath = path.join(projDir, 'pj-sm1.json');
-    fs.writeFileSync(projPath, JSON.stringify({
-      schemaVersion: 1, ownerId: UID, id: 'pj-sm1',
-      taskRunId: 'tr-sm1', purpose: 'task', assetIds: ['aa-sm1'],
-      assetVersions: { 'aa-sm1': '1' },
-      assetVersionSnapshots: { 'aa-sm1': { version: '1', snapshot: { statement: '正文残留' } } },
-      status: 'confirmed', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    }));
+    const projPath = seedResidueProjection('aa-sm1', 'a');
 
-    // 重试 purge：在 setStatus 的 assertNotPurged 即被拒——级联段（含
-    // clearAssetFromAllProjections）永远执行不到。
-    await expect(assets.purgeAbilityAsset(UID, 'aa-sm1', ACT))
-      .rejects.toThrow(/has been purged/);
+    // 应然契约：重试同一 purge 入口不再被 assertNotPurged 挡住——墓碑已落
+    // 仍可重入级联清理，clearAssetFromAllProjections 随重入执行。
+    const retried = await assets.purgeAbilityAsset(UID, 'aa-sm1', ACT);
+    expect(retried.status).toBe('purged');
+    const left = JSON.parse(fs.readFileSync(projPath, 'utf8')) as Record<string, unknown>;
+    expect(left.assetIds).toEqual([]);
+    expect(left.assetVersionSnapshots).toBeUndefined();
+    expect(JSON.stringify(left)).not.toContain('正文残留');
+  });
 
-    // 残留原样滞留：没有第二个产品入口能清它。
-    const left = JSON.parse(fs.readFileSync(projPath, 'utf8'));
-    expect(left.assetVersionSnapshots['aa-sm1'].snapshot.statement).toBe('正文残留');
+  it('启动清扫兜底：purge 后仍残留的投影冻结副本被 sweep 清除（无人工入口也收口）', async () => {
+    const assets = await loadAssets();
+    await mkAsset('aa-sm1b');
+    await assets.deleteAbilityAsset(UID, 'aa-sm1b', ACT);
+    await assets.purgeAbilityAsset(UID, 'aa-sm1b', ACT);
+
+    // 模拟旁路残留（历史数据/级联半途失败的等价现场）：purge 完成后落进来的
+    // 引用该资产的投影冻结副本。
+    const projPath = seedResidueProjection('aa-sm1b', 'b');
+
+    const report = await assets.sweepPurgedAbilityAssetVersionStreams(UID);
+    expect(report.sweptProjectionAssets).toContain('aa-sm1b');
+    expect(report.clearedProjections).toBeGreaterThan(0);
+    const left = JSON.parse(fs.readFileSync(projPath, 'utf8')) as Record<string, unknown>;
+    expect(left.assetVersionSnapshots).toBeUndefined();
+    expect(JSON.stringify(left)).not.toContain('正文残留');
   });
 });

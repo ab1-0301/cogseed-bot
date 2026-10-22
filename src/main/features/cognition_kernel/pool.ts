@@ -22,7 +22,7 @@ import * as path from 'node:path';
 import { fileEditLock } from '../../util/locks';
 import { corruptRecordFor, readTextGuarded, reportCorruptFile } from '../../util/corrupt-guard';
 import { userCognitionDir } from '../../paths';
-import { genId12, nowIso, safeId } from '../../storage';
+import { genId12, nowIso, safeId, writeJsonSync } from '../../storage';
 import { createLogger } from '../../logger';
 import type { CognitionDelta } from './types';
 import { validateDelta } from './delta';
@@ -113,33 +113,33 @@ function normalizeItem(raw: unknown): PoolItem | null {
   };
 }
 
-function normalizePool(raw: unknown): PoolDocument {
-  const doc = emptyPool();
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return doc;
+/** 整档归一。返回 null＝整档坏（非对象 / schemaVersion 不符 / 缺 items 或
+ *  unrouted 数组）：调用方按 corrupt-guard 登记并阻止空池覆盖坏档，
+ *  避免丢失待确认提议。条目级坏行逐条降级。 */
+function normalizePool(raw: unknown): PoolDocument | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  if (r.schemaVersion !== POOL_SCHEMA_VERSION) return doc;
-  if (Array.isArray(r.items)) {
-    for (const item of r.items) {
-      const normalized = normalizeItem(item);
-      if (normalized) doc.items.push(normalized);
-    }
+  if (r.schemaVersion !== POOL_SCHEMA_VERSION) return null;
+  if (!Array.isArray(r.items) || !Array.isArray(r.unrouted)) return null;
+  const doc = emptyPool();
+  for (const item of r.items) {
+    const normalized = normalizeItem(item);
+    if (normalized) doc.items.push(normalized);
   }
-  if (Array.isArray(r.unrouted)) {
-    for (const item of r.unrouted) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-      const u = item as Record<string, unknown>;
-      const id = typeof u.id === 'string' ? u.id.trim() : '';
-      const statement = typeof u.statement === 'string' ? u.statement.trim() : '';
-      if (!id || !statement) continue;
-      doc.unrouted.push({
-        id,
-        statement,
-        sourceKind: (typeof u.sourceKind === 'string' ? u.sourceKind : 'user') as PoolSourceKind,
-        createdAt: typeof u.createdAt === 'string' ? u.createdAt : nowIso(),
-      });
-    }
-    doc.unrouted = doc.unrouted.slice(-UNROUTED_MAX);
+  for (const item of r.unrouted) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const u = item as Record<string, unknown>;
+    const id = typeof u.id === 'string' ? u.id.trim() : '';
+    const statement = typeof u.statement === 'string' ? u.statement.trim() : '';
+    if (!id || !statement) continue;
+    doc.unrouted.push({
+      id,
+      statement,
+      sourceKind: (typeof u.sourceKind === 'string' ? u.sourceKind : 'user') as PoolSourceKind,
+      createdAt: typeof u.createdAt === 'string' ? u.createdAt : nowIso(),
+    });
   }
+  doc.unrouted = doc.unrouted.slice(-UNROUTED_MAX);
   doc.updatedAt = typeof r.updatedAt === 'string' ? r.updatedAt : doc.updatedAt;
   return doc;
 }
@@ -151,19 +151,29 @@ export function loadPoolSync(uid: string): PoolDocument {
   if (!fs.existsSync(filePath)) return emptyPool();
   const guarded = readTextGuarded(filePath, { domain: POOL_CORRUPT_DOMAIN });
   if (guarded.status !== 'ok') return emptyPool();
+  let parsed: unknown;
   try {
-    return normalizePool(JSON.parse(guarded.text));
+    parsed = JSON.parse(guarded.text);
   } catch (err) {
     reportCorruptFile(filePath, `bad JSON: ${(err as Error).message}`, { domain: POOL_CORRUPT_DOMAIN });
     log.warn('cognition pool unreadable; corrupt-guard engaged', { uid, error: (err as Error).message });
     return emptyPool();
   }
+  const doc = normalizePool(parsed);
+  if (!doc) {
+    // 形状/版本不符同样是坏档——登记 + 拒写 latch（写侧 corruptRecordFor
+    // 拒绝整写），读侧降级空池仅供展示；绝不当作空池整写覆盖。
+    reportCorruptFile(filePath, 'pool document shape or schemaVersion mismatch', { domain: POOL_CORRUPT_DOMAIN });
+    log.warn('cognition pool malformed; corrupt-guard engaged', { uid });
+    return emptyPool();
+  }
+  return doc;
 }
 
+/** 统一 storage 原子写原语（同目录 tmp + rename 带重试，与主档同纪律）；
+ *  调用方必须已持有 poolPath 的 fileEditLock。 */
 function writePoolSync(filePath: string, doc: PoolDocument): void {
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(doc, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+  writeJsonSync(filePath, doc);
 }
 
 // ── 提交（生产者入口）──────────────────────────────────────────────────
@@ -340,30 +350,35 @@ export async function decidePoolItem(
   });
 }
 
-/** deferred 到期扫描（消费面轮询用）：到点条目回 pending。 */
-export function resumeDuePoolItems(uid: string, now: string = nowIso()): number {
+/** deferred 到期扫描（消费面轮询用）：到点条目回 pending。
+ * 与 submit/decide 同款写纪律：fileEditLock 串行 + corrupt latch 拒写——
+ * 此前无锁整写，与并发 submit/decide 互覆会丢对方的条目状态。 */
+export async function resumeDuePoolItems(uid: string, now: string = nowIso()): Promise<number> {
   if (!safeId(uid)) return 0;
   const filePath = poolPath(uid);
-  const doc = loadPoolSync(uid);
-  let resumed = 0;
-  for (const item of doc.items) {
-    if (item.status === 'deferred' && item.resumeAt && item.resumeAt <= now) {
-      item.status = 'pending';
-      item.updatedAt = now;
-      resumed += 1;
+  return fileEditLock(filePath).runExclusive(async () => {
+    const doc = loadPoolSync(uid);
+    if (corruptRecordFor(filePath)) return 0;
+    let resumed = 0;
+    for (const item of doc.items) {
+      if (item.status === 'deferred' && item.resumeAt && item.resumeAt <= now) {
+        item.status = 'pending';
+        item.updatedAt = now;
+        resumed += 1;
+      }
     }
-  }
-  if (resumed > 0) {
-    doc.updatedAt = now;
-    try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      writePoolSync(filePath, doc);
-    } catch (err) {
-      log.warn('pool resume persist failed', { uid, error: (err as Error).message });
-      return 0;
+    if (resumed > 0) {
+      doc.updatedAt = now;
+      try {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        writePoolSync(filePath, doc);
+      } catch (err) {
+        log.warn('pool resume persist failed', { uid, error: (err as Error).message });
+        return 0;
+      }
     }
-  }
-  return resumed;
+    return resumed;
+  });
 }
 // ── 未分类出口（判定为空的内容：有出口、不给黑洞）──────────────────────
 

@@ -25,6 +25,7 @@
  */
 
 import * as path from 'node:path';
+import { killAllPromotedRuns } from './features/local_agents/background_run_registry';
 import { pathToFileURL } from 'node:url';
 import * as fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -950,7 +951,7 @@ const marketplaceDefaultsRetryTimers = new Map<string, ReturnType<typeof setTime
 let marketplaceCheckRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
- * 安排一次失败重试（FR-034）。
+ * 安排一次失败重试。
  *
  * **只重试一次**：重试自身产生的失败不再安排新的重试，等下一个 6 小时周期。
  */
@@ -968,7 +969,7 @@ function scheduleMarketplaceCheckRetry(reason: string): void {
 const marketplaceDefaultsRetryAttempts = new Map<string, number>();
 
 function subscribeMarketplaceReconcileStatus(m: typeof import('./features/marketplace_reconcile')): void {
-  // 目录页打开时的检查触发点（FR-034）：编排在本文件，IPC 够不到，故在此注册进接缝。
+  // 目录页打开时的检查触发点：编排在本文件，IPC 够不到，故在此注册进接缝。
   // 与状态订阅同一时机注册——两者都只需要「reconcile 模块已装载」这一个前提。
   m.setInstallReconcileRunner((reason) => runMarketplaceInstallReconcile(reason));
   if (marketplaceReconcileStatusSubscribed) return;
@@ -1755,6 +1756,11 @@ if (!gotLock) {
     app.once('before-quit', () => { for (const stop of kstarClosureStoppers) stop(); });
     const stopGroupChatRecallTerminalProofs = startGroupChatRecallTerminalProofs();
     app.once('before-quit', stopGroupChatRecallTerminalProofs);
+    // Promoted (background) CLI runs outlive their turn on purpose, so nothing in
+    // the dispatch path can reach them any more — and Node would refuse to exit
+    // while their children live. Stop their process trees here; each one's
+    // detached continuation still records the terminal state afterwards.
+    app.once('before-quit', () => { killAllPromotedRuns('app-quit'); });
     const stopTaskAutoArchive = startTaskAutoArchiveOrchestrator();
     app.once('before-quit', stopTaskAutoArchive);
     clientConfigFeature.clientConfig.subscribeAll((keys) => {
@@ -1898,7 +1904,7 @@ if (!gotLock) {
       MARKETPLACE_STARTUP_CHECK_DELAY_MS,
     );
     // 保守回收：启动期一次。**不挂在 6 小时检查周期上**——回收无时效性，
-    // 且三条删除条件任一不满足即不删、任何异常本轮删 0（FR-052 / FR-053）。
+    // 且三条删除条件任一不满足即不删、任何异常本轮删 0。
     registerDeferred(
       'marketplace:version-gc',
       async () => {
@@ -1947,6 +1953,13 @@ if (!gotLock) {
     registerDeferred('recall:migrate-legacy-scopes', async () => {
       const { migrateLegacyFreeTextScopes } = await import('./features/recall/asset-service');
       await migrateLegacyFreeTextScopes(users.getActiveUserId());
+    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
+    // Candidate record maintenance: content format + legacy defer retirement.
+    // Per-record progress lives in candidate-migrations; read paths no longer
+    // trigger migrations, and a partial run resumes on the next boot.
+    registerDeferred('recall:candidate-record-migrations', async (signal) => {
+      const { runCandidateRecordMigrations } = await import('./features/recall/candidate-service');
+      await runCandidateRecordMigrations(users.getActiveUserId(), signal);
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     // Recover pending cognition journals and remove legacy version streams
     // whose asset is tombstoned or absent. Purge and append share a lock;

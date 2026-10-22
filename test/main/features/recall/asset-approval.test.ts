@@ -1,10 +1,10 @@
 import { createNightlyCandidateFixture } from '../../../helpers/nightly-formation-fixture';
 /**
- * 审批提议（specs/008 US-406 / T033–T040）。
+ * 资产修改审批提议。
  *
  * 守四条：
  *   ① 实质变化**零静默发布**：`pending`/`deferred` 期间资产内容与版本分毫不动；
- *   ② 确认时**版本重检**：资产已被改过 → 保持待处理、不静默覆盖；
+ *   ② 确认时**版本重检**：资产已被改过 → 提议作废，不覆盖现有内容；
  *   ③ `defer` 进待确认清单不丢；`reject` 留档且同变更不再重复提交；
  *   ④ 卡片是提议不是锁：有待处理卡片不阻塞资产正常使用。
  *
@@ -48,7 +48,7 @@ async function seedAsset(uid: string, judgment = '发布前必须核对回滚方
   const { candidates } = await modules();
   const candidate = await createNightlyCandidateFixture(uid, {
     judgment,
-    // 标题闸门（设计 3.2）：无 summary 兜底＝正文首句，过不了闸门。
+    // 标题闸门：无 summary 兜底＝正文首句，过不了闸门。
     summary: '审批基线样本',
     suggestedType: 'rule', ...RULE_BOUNDARY, suggestedScope: 'architecture',
     sourceRefs: [{ kind: 'execution', id: 'exec-approval' }],
@@ -69,7 +69,7 @@ async function proposeStatementChange(uid: string, assetId: string, baselineVers
   });
 }
 
-describe('提议实体与状态机（T033）', () => {
+describe('提议实体与状态机', () => {
   it('建提议不改资产：pending 期间内容与版本分毫不动，也不阻塞正常使用', async () => {
     const uid = 'user-propose';
     const { assets, approval } = await modules();
@@ -126,7 +126,7 @@ describe('提议实体与状态机（T033）', () => {
   });
 });
 
-describe('三态处置（T036）', () => {
+describe('三态处置', () => {
   it('确认更新：按确认内容生效 + 台账两行（AI 提出 / 用户确认）', async () => {
     const uid = 'user-confirm';
     const { assets, approval } = await modules();
@@ -150,7 +150,7 @@ describe('三态处置（T036）', () => {
     expect(rows.find((row) => row.action === 'approval_proposed')!.actor).toBe('ai');
   });
 
-  it('确认时版本重检不一致：冲突即作废（P-r1-74）——提议置 superseded，不静默覆盖', async () => {
+  it('确认时版本重检不一致：冲突即作废——提议置 superseded，不静默覆盖', async () => {
     const uid = 'user-conflict';
     const { assets, approval } = await modules();
     const asset = await seedAsset(uid);
@@ -174,10 +174,10 @@ describe('三态处置（T036）', () => {
     expect(repropose.created).toBe(true);
   });
 
-  /** P-r1-75：decide 的 payload 此前整对象直达资产更新，治理键（actor/
+  /** decide 的 payload 此前整对象直达资产更新，治理键（actor/
    *  reason/expectedVersion/id）混入即被写路径消费。修复：键集白名单过滤，
    *  只放行内容字段；治理键由 decide 自己显式设置。 */
-  it('P-r1-75：confirm 带毒键 payload——治理键被键集过滤丢弃，只生效内容字段', async () => {
+  it('confirm 带毒键 payload——治理键被键集过滤丢弃，只生效内容字段', async () => {
     const uid = 'user-payload-keys';
     const { assets, approval } = await modules();
     const asset = await seedAsset(uid);
@@ -273,7 +273,7 @@ describe('三态处置（T036）', () => {
   });
 });
 
-describe('版本语义对齐 specs/015 US-702（T040）', () => {
+describe('审批与资产版本语义一致', () => {
   it('确认前 v1 不变；确认后形成 v2，历史引用仍读 v1、新任务读 v2', async () => {
     const uid = 'user-version-semantics';
     const { assets, approval } = await modules();
@@ -321,7 +321,7 @@ describe('版本语义对齐 specs/015 US-702（T040）', () => {
   });
 });
 
-describe('卡片载荷与下发（T034 / T038）', () => {
+describe('卡片载荷与下发', () => {
   it('载荷形状与契约一致：kind/proposalId/diff/reason/三操作', async () => {
     const uid = 'user-card';
     const { approval, card } = await modules();
@@ -341,7 +341,7 @@ describe('卡片载荷与下发（T034 / T038）', () => {
     expect(payload.actions).toEqual(['confirm', 'defer', 'reject']);
   });
 
-  it('提议带上「当前值」：卡片要能让用户对比"当前 → 拟生效"（2026-09-25 真机抓出的缺口）', async () => {
+  it('提议带上「当前值」：卡片要能让用户对比"当前 → 拟生效"', async () => {
     const uid = 'user-card-current';
     const { approval, assets } = await modules();
     const asset = await seedAsset(uid, '当前的正文内容。');
@@ -402,14 +402,13 @@ describe('卡片载荷与下发（T034 / T038）', () => {
 });
 
 /**
- * 与 008 的口径一致性（specs/015 · US-702 · T027）：本 feature 只**复用** 008
- * 的产物（写通道 / 版本语义 / 审批卡三态），所以两条线必须长得一样——
+ * 审批与候选共用写通道、版本语义和处置状态：
  *   · 版本冲突结构字段名一致（候选侧只多一个本链路的 targetVersionUsed）；
  *   · 处置三态用同一套状态词（confirmed / deferred / rejected）；
  *   · 「拒绝 = 保持原版 + 留档」两侧一致；
- *   · 008 路径的重检行为不回退，且两条线共用**同一处**锁内比对。
+ *   · 两条线共用锁内版本比对。
  */
-describe('与 008 口径一致性（specs/015 T027）', () => {
+describe('审批与候选的写入约束一致', () => {
   it('版本冲突结构字段名一致：候选侧 = 008 侧 + targetVersionUsed', async () => {
     const uid = 'user-parity-conflict';
     const { assets, approval, candidates } = await modules();
@@ -452,7 +451,7 @@ describe('与 008 口径一致性（specs/015 T027）', () => {
       expect(typeof eightConflict[key], `008 ${key}`).toBe('string');
       expect(typeof candidateConflict!.versionConflict![key], `候选 ${key}`).toBe('string');
     }
-    // 两侧冲突后各有去处：008 提议冲突即作废（P-r1-74：baseline 永不刷新，
+    // 两侧冲突后各有去处：审批提议冲突即作废（baseline 永不刷新，
     // 死路不如作废，AI 会重提），候选保持待处理（候选重检锚定最新版本，可再决定）。
     expect((await approval.readAssetChangeProposal(uid, proposal.id))!.state).toBe('superseded');
     expect((await candidates.readRecallCandidate(uid, candidate.id)).status).toBe('pending_review');
@@ -566,12 +565,86 @@ describe('与 008 口径一致性（specs/015 T027）', () => {
       ? (six as PromiseRejectedResult).reason.versionConflict
       : (eight as PromiseFulfilledResult<{ versionConflict?: unknown }>).value.versionConflict;
     expect(loserConflict).toMatchObject({ baselineVersion: '1', currentVersion: '2' });
-    // 输的那条如实收场：候选保持待处理可再决定；008 提议冲突即作废
-    // （P-r1-74：confirm 对旧 baseline 永久不可达，作废让位于 AI 的重提）。
+    // 候选保持待处理；审批提议冲突即作废
+    // （confirm 对旧 baseline 永久不可达，作废让位于 AI 的重提）。
     if (applied[0] === '008') {
       expect((await candidates.readRecallCandidate(uid, candidate.id)).status).toBe('pending_review');
     } else {
       expect((await approval.readAssetChangeProposal(uid, proposal.id))!.state).toBe('superseded');
     }
   });
+});
+
+describe('future use content round trip', () => {
+  it('preserves the candidate future use and confirms a value-only proposal as a new version', async () => {
+    const uid = 'synthetic-future-use';
+    const { candidates, assets, approval } = await modules();
+    const candidate = await createNightlyCandidateFixture(uid, {
+      summary: '来源核对规则', judgment: '评审前核对来源，演练除外。', value: '用于正式评审的来源核对。\n' + '保留来源和适用条件。\n'.repeat(160),
+      suggestedType: 'rule', suggestedScope: 'review', ...RULE_BOUNDARY,
+      sourceRefs: [{ kind: 'execution', id: 'synthetic-future-source' }],
+    });
+    const { asset } = await candidates.promoteRecallCandidate(uid, candidate.id, { actor: 'user' });
+    expect(asset.value).toBe(candidate.value);
+    expect(asset.statement).toBe(candidate.judgment);
+    const nextUse = '用于正式评审和交付检查的来源核对。';
+    const { proposal } = await approval.createAssetChangeProposal(uid, {
+      assetId: asset.id, baselineVersion: asset.version, fields: ['value'], payload: { value: nextUse },
+      beforeValues: { value: asset.value }, before: 'original future use', after: 'revised future use', reason: 'synthetic clarification',
+    });
+    expect((await assets.readAbilityAsset(uid, asset.id)).value).toBe(candidate.value);
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.ok).toBe(true);
+    const saved = await assets.readAbilityAsset(uid, asset.id);
+    expect(saved.value).toBe(nextUse);
+    expect(saved.statement).toBe(candidate.judgment);
+    expect(saved.scope).toBe(asset.scope);
+    expect(saved.version).not.toBe(asset.version);
+    expect((await assets.readAbilityAssetVersionSnapshot(uid, asset.id, asset.version))?.value).toBe(candidate.value);
+    expect((await assets.readAbilityAssetVersionSnapshot(uid, asset.id, saved.version))?.value).toBe(nextUse);
+  });
+});
+
+
+it('binds approval to the selected baseline as well as the latest counter', async () => {
+  const uid = 'synthetic-selected-approval';
+  const { assets, approval } = await modules();
+  const original = await seedAsset(uid);
+  const latest = await assets.updateAbilityAsset(uid, original.id, { value: '第二版用途', actor: 'user', reason: 'synthetic latest' });
+  const { proposal } = await approval.createAssetChangeProposal(uid, { assetId: original.id, baselineVersion: latest.version,
+    fields: ['value'], payload: { value: '拟保存用途' }, before: '', after: '', reason: 'synthetic proposal' });
+  await assets.selectAbilityAssetVersion(uid, original.id, original.version, { actor: 'user', reason: 'synthetic switch' });
+  const blocked = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+  expect(blocked.state).toBe('superseded');
+  const selected = await assets.readAbilityAsset(uid, original.id);
+  const next = await approval.createAssetChangeProposal(uid, { assetId: selected.id, baselineVersion: selected.version, baselineActiveVersion: selected.activeVersion, before: '', after: '', fields: ['value'], payload: { value: '旧版补用途' }, reason: 'synthetic selected proposal' });
+  expect(next.proposal.baselineVersion).toBe(latest.version);
+  expect(next.proposal.baselineActiveVersion).toBe(original.version);
+  const result = await approval.decideAssetChangeProposal(uid, next.proposal.id, 'confirm');
+  expect(result.ok).toBe(true);
+  expect((await approval.readAssetChangeProposal(uid, next.proposal.id))?.appliedVersion).toBe(result.appliedVersion);
+  expect((await assets.readAbilityAsset(uid, original.id)).value).toBe('旧版补用途');
+});
+
+it('restores an absent future use when rejection wins during confirmation', async () => {
+  const uid = 'synthetic-future-race';
+  const { assets, approval } = await modules();
+  const original = await seedAsset(uid);
+  const baseline = await assets.updateAbilityAsset(uid, original.id, { value: '', actor: 'user', reason: 'synthetic absent baseline' });
+  const { proposal } = await approval.createAssetChangeProposal(uid, { assetId: baseline.id, baselineVersion: baseline.version,
+    fields: ['value'], payload: { value: 'proposed future use' }, before: '', after: '', reason: 'synthetic concurrent decision' });
+  const apply = assets.updateAbilityAsset;
+  const intercepted = vi.spyOn(assets, 'updateAbilityAsset').mockImplementationOnce(async (...args) => {
+    const saved = await apply(...args);
+    await approval.decideAssetChangeProposal(uid, proposal.id, 'reject');
+    return saved;
+  });
+  try {
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.state).toBe('rejected');
+    const restored = await assets.readAbilityAsset(uid, baseline.id);
+    expect(restored.value).toBeUndefined();
+    expect(restored.statement).toBe(baseline.statement);
+    expect((await assets.readAbilityAssetVersionSnapshot(uid, restored.id, restored.version))?.value).toBeUndefined();
+  } finally { intercepted.mockRestore(); }
 });

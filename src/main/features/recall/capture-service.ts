@@ -1,6 +1,9 @@
+import { captureBudgetWindowKey, isCaptureModelFailureHeld, resetCaptureModelFailureGuard } from './capture-model-budget';
+import { runStockOrganization, readStockOrganizationSavedCount, type StockOrganizationProgress } from './stock-organization';
 import { resolveRecallCaptureModelCandidates } from './capture-model-selection';
 import { queuedNightlyFeedback, feedbackObservation, admitNightlyFeedback, type NightlyFeedbackObservation } from './nightly-feedback';
 import { isContentCategory, type CognitionContentCategory } from './content-category';
+import { RECALL_TEXT_LIMITS } from './content-contract';
 import { parseFormationProposalEnvelope } from './formation-proposal';
 import { captureValueJudgmentInput, parseCaptureValueJudgment, type CaptureValueJudgment } from './capture-value-judgment';
 import { captureSummaryDecisionDigest } from './capture-provenance';
@@ -174,6 +177,9 @@ export interface RecallCaptureRecord extends RecallJsonRecord {
   autoApprovalEnabledAt?: string;
   recallViewId?: string;
   errorCode?: string;
+  /** 失败细分（固定校验器短语或宿主失败 token，≤80 字符，非用户/模型文本）。
+   *  旧记录无此字段照常读取；与 errorCode 同步清除。 */
+  reasonCode?: string;
   recoveredAt?: string;
   startedAt?: string;
   finishedAt?: string;
@@ -405,7 +411,9 @@ interface ParsedCandidate {
 }
 
 class CaptureFailure extends Error {
-  constructor(readonly code: string, message: string) {
+  /** Optional machine-readable sub-reason (fixed validator phrase or host
+   * failure token; never user or model text) persisted beside `errorCode`. */
+  constructor(readonly code: string, message: string, readonly reasonCode?: string) {
     super(message);
   }
 }
@@ -574,6 +582,7 @@ function asCapture(value: RecallJsonRecord): RecallCaptureRecord {
       ? undefined
       : value.stage,
     ...(normalizeModelUsage(value.modelUsage) ? { modelUsage: normalizeModelUsage(value.modelUsage) } : {}),
+    ...(typeof value.reasonCode === 'string' && value.reasonCode.trim() ? { reasonCode: value.reasonCode } : {}),
   } as RecallCaptureRecord;
 }
 
@@ -696,6 +705,20 @@ export interface RecallCaptureParseResult {
   noCandidateReason?: string;
 }
 
+/** 把批次层拒绝原因压缩成可落盘/可记日志的固定短语：zod 错误只留字段路径
+ *  与 issue code，自家批次校验抛的是固定文案——两者都不携带模型或用户正文。 */
+function rejectionReasonSummary(error: unknown): string | undefined {
+  if (error instanceof CaptureFailure) return error.message;
+  const issues = (error as { issues?: unknown } | null | undefined)?.issues;
+  if (Array.isArray(issues) && issues.length) {
+    const issue = issues[0] as { path?: unknown; code?: unknown };
+    const fieldPath = Array.isArray(issue.path) ? issue.path.map(part => String(part)).join('.') : '';
+    return `schema ${fieldPath || 'root'} ${String(issue.code ?? 'invalid')}`;
+  }
+  const message = (error as { message?: unknown } | undefined)?.message;
+  return typeof message === 'string' && message ? message.slice(0, 200) : undefined;
+}
+
 export function parseRecallCaptureResult(raw: string, validLabels: Set<string>): RecallCaptureParseResult {
   let parsed: unknown;
   try {
@@ -710,16 +733,30 @@ export function parseRecallCaptureResult(raw: string, validLabels: Set<string>):
   if (Object.hasOwn(parsed, 'proposalVersion') || Object.hasOwn(parsed, 'proposals')) {
     try {
       const envelope = parseFormationProposalEnvelope(parsed, validLabels);
-      return { emittedCount: envelope.proposals.length,
-        candidates: envelope.proposals.map(proposal => {
-          const body = proposal.target === 'ontology'
-            ? { ...proposal.explanation, judgment: proposal.explanation.description, suggestedAction: 'create' }
-            : proposal.cognition;
+      if (envelope.firstDroppedReason) {
+        log.warn('recall capture proposal skipped (malformed)', { reason: envelope.firstDroppedReason });
+      }
+      // 逐提案容错：单个提案在信封层或候选层违约只丢弃该提案，其余合法提案
+      // 继续交付——与 legacy 分支同口径；身份/依赖校验仍在批次层整批拒绝。
+      const versionedCandidates: ParsedCandidate[] = [];
+      for (const proposal of envelope.proposals) {
+        const body = proposal.target === 'ontology'
+          ? { ...proposal.explanation, judgment: proposal.explanation.description, suggestedAction: 'create' }
+          : proposal.cognition;
+        try {
           const candidate = parseOneCandidate({ ...body,
             ...(proposal.target !== 'cognition' ? { ontologyChanges: proposal.ontologyChanges } : {}) }, validLabels);
-          return { ...candidate, proposalTarget: proposal.target, formationProposalId: proposal.id };
-        }), ...(envelope.reason ? { noCandidateReason: envelope.reason } : {}) };
-    } catch { throw new CaptureFailure('invalid_model_output', 'invalid versioned formation proposal'); }
+          versionedCandidates.push({ ...candidate, proposalTarget: proposal.target, formationProposalId: proposal.id });
+        } catch (error) {
+          if (!(error instanceof CaptureFailure)) throw error;
+          log.warn('recall capture candidate skipped (malformed)', { reason: error.message });
+        }
+      }
+      return { emittedCount: envelope.emittedCount, candidates: versionedCandidates,
+        ...(envelope.reason ? { noCandidateReason: envelope.reason } : {}) };
+    } catch (error) {
+      throw new CaptureFailure('invalid_model_output', 'invalid versioned formation proposal', rejectionReasonSummary(error));
+    }
   }
   // A sibling plan has no candidate owner. Neither singleton assignment nor
   // dropping it can establish a complete jointly reviewed proposal; the
@@ -786,10 +823,10 @@ function parseOneCandidate(rawCandidate: unknown, validLabels: Set<string>): Par
   const valueProvided = Object.prototype.hasOwnProperty.call(candidate, 'value');
   const actionProvided = Object.prototype.hasOwnProperty.call(candidate, 'suggestedAction');
   return {
-    judgment: boundedRequiredText(candidate.judgment, 'judgment', 4_000, true),
+    judgment: boundedRequiredText(candidate.judgment, 'judgment', RECALL_TEXT_LIMITS.statement, true),
     value: valueProvided ? boundedRequiredText(candidate.value, 'value', 1_000) : '',
     valueProvided,
-    summary: boundedRequiredText(candidate.summary, 'summary', 1_000),
+    summary: boundedRequiredText(candidate.summary, 'summary', RECALL_TEXT_LIMITS.summary),
     ...(uncertainty ? { uncertainty } : {}),
     // New formation has one content contract. Old model labels are ignored;
     // an update's historical type is resolved from its actual target by the host.
@@ -931,21 +968,85 @@ export async function readRecallCaptureModelRuntime(userId?: string) {
   }
 }
 
+/** Fixed host failure token for a model-side summary/value failure; the
+ * provider's diagnostic message never enters records, logs or telemetry. */
+function captureModelFailureReasonCode(error: { kind?: unknown } | undefined): string {
+  return String((error && typeof error.kind === 'string' && error.kind) || 'aborted').slice(0, 40);
+}
+
+/** Budget-class phrases thrown by the summary validator itself
+ * (capture-context-summary.ts); a summary can outgrow its bounded output
+ * even when every model call succeeded. */
+const CAPTURE_SUMMARY_BUDGET_REASONS = new Set(['output too large', 'summary compression budget exhausted',
+  'compression input too large', 'checkpoint summary exceeds budget', 'checkpoint merge exceeds budget']);
+
+/** The summary validator rejects malformed output with fixed
+ * `invalid capture context summary: <reason>` phrases of its own — never user
+ * or model text. Surface that reason so a failure stays diagnosable. */
+function captureSummaryInvalidReason(error: unknown): string | undefined {
+  const match = /^invalid capture context summary: (.+)$/.exec(error instanceof Error ? error.message : '');
+  const reason = match?.[1].trim();
+  return reason ? reason.slice(0, 80) : undefined;
+}
+
+/** Bounded repair texts for repairable summary-validator rejections. Each
+ * restates the closed output contract for ONE retry of the same frozen input;
+ * they never quote user text or echo the previous model output. */
+const CAPTURE_SUMMARY_REPAIR_INSTRUCTIONS: Readonly<Record<string, string>> = {
+  'nonempty source requires a topic': '上一次输出缺少话题。规则：只要片段含有正文，就必须给出至少一个话题；空 topics 只能表示片段没有可摘要的正文。本阶段不做价值筛选，价值判断由后续阶段负责。请对同一输入重新输出完整 JSON。',
+  'incomplete coverage': '上一次输出的覆盖不完整。规则：coveredIds 必须恰好列出全部输入片段或输入摘要的 id，不能多也不能少。请对同一输入重新输出。',
+  'dropped input topic': '上一次输出丢弃了输入话题。规则：合并时全部输入话题必须至少映射到一个输出话题的 inputIds；不得丢掉不相关话题。请对同一输入重新输出。',
+  'unknown input topic': '上一次输出的 inputIds 含未知话题。规则：inputIds 只能引用输入中真实存在的话题 id。请对同一输入重新输出。',
+  'quote outside submitted source': '上一次输出的引文不在提交的原文片段内。规则：quote 必须是本次提交片段内逐字连续的原文，不能改标点、空白或补字；chunk 阶段 evidence 只输出 messageId 和 quote。请对同一输入重新输出。',
+  'quote outside input evidence': '上一次输出的引文不在输入证据内。规则：合并或压缩只能复用输入 evidence 已有的 messageId 和 quote，不得编造新证据。请对同一输入重新输出。',
+  'fabricated quote': '上一次输出的引文未通过逐字校验。规则：quote 必须与原文逐字一致，不能改标点、空白或补字。请对同一输入重新输出。',
+  'fabricated offset': '上一次输出的引文坐标与原文不符。规则：合并或压缩阶段保留输入已有的 start/end 且不得改变；chunk 阶段不输出坐标，坐标由主程序定位。请对同一输入重新输出。',
+  'fabricated role': '上一次输出的角色与原文不符。规则：角色由输入消息决定，合并或压缩阶段保留输入已有 role 且不得改变。请对同一输入重新输出。',
+  'object shape': '上一次输出不符合封闭输出契约。规则：输出单个 JSON 对象，仅包含 coveredIds 和 topics；每个 topic 仅包含 title、content、conditions、unresolved、attribution、evidence（合并阶段另含 inputIds）。请对同一输入重新输出。',
+  'topics shape': '上一次输出的话题列表不符合契约。规则：topics 是数组，每个话题必须含 title、content、conditions、unresolved、attribution 和非空 evidence。请对同一输入重新输出。',
+  'evidence shape': '上一次输出的证据不符合契约。规则：每个话题的 evidence 是非空数组，每项只包含 messageId、quote（合并或压缩阶段可保留已有 role、start、end）。请对同一输入重新输出。',
+  'text size or shape': '上一次输出的字段长度或类型不符合契约。规则：title 至多 200 字符、content 至多 4000 字符、conditions 与 unresolved 各至多 16 项、每条引文至多 1000 字符。请对同一输入重新输出。',
+  'list shape': '上一次输出的数组不符合契约。规则：conditions、unresolved 必须是字符串数组且不超过 16 项。请对同一输入重新输出。',
+  attribution: '上一次输出的 attribution 不符合契约。规则：attribution 只能是 user_requirement、assistant_proposal、source_observation、mixed。请对同一输入重新输出。',
+  'invalid topic annotation': '上一次输出携带了无效的 topic 注解。规则：不要附加契约之外的注解字段；如提供 id 则必须是非空字符串。请对同一输入重新输出。',
+  'user attribution lacks user evidence': '上一次输出把话题标为用户要求但缺少用户消息证据。规则：标为 user_requirement 的话题必须包含来自用户消息的证据。请对同一输入重新输出。',
+  'assistant attribution lacks assistant evidence': '上一次输出把话题标为助手提议但缺少助手消息证据。规则：标为 assistant_proposal 的话题必须包含来自助手消息的证据。请对同一输入重新输出。',
+  'compression dropped evidence': '上一次压缩删掉了原有证据。规则：压缩只精简表达，原有每项 evidence（messageId、quote 及已有角色、坐标）都必须保留。请对同一输入重新输出。',
+  'output too large': '上一次输出超过了本次输出的字符预算 outputBudgetChars。规则：优先压缩重复描述，保留具体内容、条件、纠正与未解决处，输出必须低于该预算。请对同一输入重新输出更紧凑的 JSON。',
+};
+
+/** Only these validator rejections earn one bounded contract-repair retry;
+ * checkpoint, geometric and input failures surface unchanged instead. */
+export function captureSummaryRepairInstruction(reason: string): string | undefined {
+  return CAPTURE_SUMMARY_REPAIR_INSTRUCTIONS[reason];
+}
+
+function captureSummaryFailure(reason: string): CaptureFailure {
+  return CAPTURE_SUMMARY_BUDGET_REASONS.has(reason)
+    ? new CaptureFailure('summary_budget_exhausted', `context summary exceeded its output budget: ${reason}`, reason)
+    : new CaptureFailure('summary_output_invalid', `context summary failed validation: ${reason}`, reason);
+}
+
 async function runCaptureAnalysisModel(
-  userId: string, capture: RecallCaptureRecord, stage: 'summary' | 'value', message: string, signal?: AbortSignal, shouldContinue?: () => Promise<boolean>,
+  userId: string, capture: RecallCaptureRecord, stage: 'summary' | 'value', message: string, signal?: AbortSignal, shouldContinue?: () => Promise<boolean>, repairInstruction?: string,
 ): Promise<string> {
-  const errorCode = stage === 'summary' ? 'summary_failed' : 'value_judgment_failed';
   const settings = await readRecallCaptureSettings(userId);
   const modelCandidates = await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates);
-  const systemPrompt = prompts.load(stage === 'summary' ? 'cognition_capture_summary' : 'cognition_capture_value') + (capture.feedbackObservations?.length ? '\nobservations are authenticated user feedback about a specific prior task and exact asset version, not verbatim chat text or a new standing instruction. Preserve that attribution. Do not fabricate an evidence quote for metadata, infer a current-version defect from historical-version feedback, or generalize one click into a durable rule.' : '');
-  if (!systemPrompt.trim()) throw new CaptureFailure(errorCode, 'analysis prompt unavailable');
+  const systemPrompt = prompts.load(stage === 'summary' ? 'cognition_capture_summary' : 'cognition_capture_value') + (capture.feedbackObservations?.length ? '\nobservations are authenticated user feedback about a specific prior task and exact asset version, not verbatim chat text or a new standing instruction. Preserve that attribution. Do not fabricate an evidence quote for metadata, infer a current-version defect from historical-version feedback, or generalize one click into a durable rule.' : '')
+    // Fixed contract restatement carried only by the one bounded repair retry.
+    + (repairInstruction ? `\n\n${repairInstruction}` : '');
+  if (!systemPrompt.trim()) throw new CaptureFailure(stage === 'summary' ? 'summary_failed' : 'value_judgment_failed', 'analysis prompt unavailable');
   const { result } = await runRecallCaptureModel(userId, { sessionId: `memory-${stage}-recall-${capture.id}`,
     systemPrompt, modelCandidates, message, signal, shouldContinue: shouldContinue || (() => nightlyCaptureCanStart(userId)),
     cliContext: { conversationId: capture.conversationId, agentId: `recall-capture-${stage}`,
       agentName: stage === 'summary' ? 'Context Summary' : 'Value Screening' }, budget: { jobId: capture.id, stage } });
   if (result.meta.aborted || result.meta.error) {
-    throw new CaptureFailure(result.meta.error?.kind === 'auth' ? 'model_auth_required' : errorCode,
-      'capture analysis did not complete');
+    if (result.meta.error?.kind === 'auth') throw new CaptureFailure('model_auth_required', 'capture analysis did not complete');
+    // A model-side failure (transport error, abort without a signal) is kept
+    // apart from output-validation failures; the fixed host failure token goes
+    // to the record, never provider message text.
+    throw new CaptureFailure(stage === 'summary' ? 'summary_model_failed' : 'value_judgment_failed',
+      'capture analysis did not complete', captureModelFailureReasonCode(result.meta.error));
   }
   return result.text;
 }
@@ -989,14 +1090,16 @@ function candidateUnavailableForWorkflow(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return error.message === 'recall candidate not found'
     || error.message.startsWith('malformed recall candidate')
-    || error.message.startsWith('malformed recall record:');
+    || error.message.startsWith('malformed recall record:')
+    || error.message.startsWith('missing recall record:');
 }
 
 function abilityAssetUnavailableForWorkflow(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return error.message === 'recall ability asset not found'
     || error.message.startsWith('malformed recall ability asset')
-    || error.message.startsWith('malformed recall record:');
+    || error.message.startsWith('malformed recall record:')
+    || error.message.startsWith('missing recall record:');
 }
 
 function confirmedAssetReceipt(
@@ -1614,6 +1717,7 @@ function requeueInterruptedCapture(userId: string, id: string): Promise<RecallCa
         status: 'queued',
         stage: undefined,
         errorCode: undefined,
+        reasonCode: undefined,
         updatedAt: new Date().toISOString(),
       }
     : current);
@@ -1694,6 +1798,7 @@ async function screenQueuedRecallCapture(
             status: 'failed',
             visibility: 'internal',
             errorCode: 'source_unavailable',
+            reasonCode: undefined,
             finishedAt,
             updatedAt: finishedAt,
           }),
@@ -1895,6 +2000,7 @@ async function persistPreparedCapture(userId: string, capture: RecallCaptureReco
         autoWrite: undefined,
         candidateIds,
         errorCode: supportEvaluationFailed ? 'candidate_support_unavailable' : undefined,
+        reasonCode: undefined,
         finishedAt,
         durationMs: durationSince(current.startedAt, finishedAt),
         ...(modelUsage ? { modelUsage } : {}),
@@ -1937,7 +2043,7 @@ export async function runRecallCapture(
   const executionSettings = await readRecallCaptureSettings(userId);
   if (!executionSettings.enabled) {
     return updateCapture(userId, id, current => current.status !== 'queued' ? current : {
-      ...current, status: 'cancelled', visibility: 'internal', errorCode: 'capture_disabled', updatedAt: new Date().toISOString(),
+      ...current, status: 'cancelled', visibility: 'internal', errorCode: 'capture_disabled', reasonCode: undefined, updatedAt: new Date().toISOString(),
     });
   }
   if (!await canContinue()) return queued;
@@ -1954,6 +2060,7 @@ export async function runRecallCapture(
           visibility: 'internal',
           resumeStatus: undefined,
           errorCode: sourceControl.availability === 'removed' ? 'source_removed' : 'source_paused',
+          reasonCode: undefined,
           updatedAt: new Date().toISOString(),
         });
   }
@@ -1974,6 +2081,7 @@ export async function runRecallCapture(
         status: 'extracting' as const,
         stage: 'model_check' as const,
         errorCode: undefined,
+        reasonCode: undefined,
         startedAt,
         autoApprovalEpoch: current.feedbackRevision ? undefined : captureAutoApprovalAuthorization(executionSettings).autoApprovalEpoch,
         autoApprovalEnabledAt: current.feedbackRevision ? undefined : captureAutoApprovalAuthorization(executionSettings).autoApprovalEnabledAt,
@@ -2043,24 +2151,46 @@ export async function runRecallCapture(
         summaryCheckpoint: checkpoint, updatedAt: new Date().toISOString(),
       });
       if (capture.status !== 'extracting') return capture;
-      try {
-        validSummary = await summarizeCaptureContext(promptMessages, {
-          checkpoint,
-          run: input => runCaptureAnalysisModel(userId, capture, 'summary', input, signal, canContinue),
-          shouldContinue: async () => capture.status === 'extracting' && !signal?.aborted && await canContinue(),
-          onCheckpoint: async progress => {
-            assertSafeCaptureSummary(progress);
-            capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
-              ...current, summaryCheckpoint: progress, updatedAt: new Date().toISOString(),
-            });
-          },
+      // One bounded contract-repair retry for validator rejections: the retry
+      // resends the same frozen source from the last persisted checkpoint with a
+      // fixed contract restatement (never user text or previous output) through
+      // the same validator; both attempts are ordinary metered model calls.
+      let summaryResume: CaptureContextCheckpoint | undefined = checkpoint;
+      const persistSummaryCheckpoint = async (progress: CaptureContextCheckpoint) => {
+        assertSafeCaptureSummary(progress);
+        summaryResume = progress;
+        capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
+          ...current, summaryCheckpoint: progress, updatedAt: new Date().toISOString(),
         });
+      };
+      const summarizeOnce = (repairInstruction?: string) => summarizeCaptureContext(promptMessages, {
+        checkpoint: summaryResume,
+        run: input => runCaptureAnalysisModel(userId, capture, 'summary', input, signal, canContinue, repairInstruction),
+        shouldContinue: async () => capture.status === 'extracting' && !signal?.aborted && await canContinue(),
+        onCheckpoint: persistSummaryCheckpoint,
+      });
+      try {
+        try {
+          validSummary = await summarizeOnce();
+        } catch (error) {
+          const repairInstruction = captureSummaryRepairInstruction(captureSummaryInvalidReason(error) || '');
+          if (!repairInstruction) throw error;
+          validSummary = await summarizeOnce(repairInstruction);
+        }
         assertSafeCaptureSummary(validSummary);
       } catch (error) {
         if (error instanceof CaptureContextInterruptedError || signal?.aborted
           || (error as { code?: string })?.code === 'ABORT_ERR') return settleInterruptedCapture(userId, id);
         if (error instanceof CaptureFailure) throw error;
         if ((error as { code?: string }).code === 'capture_model_not_configured') throw new CaptureFailure('model_not_configured', 'capture model configuration is required');
+        // Split the former single summary_failed so logs and records tell model
+        // failures, validator rejections and output-budget exhaustion apart.
+        const invalidReason = captureSummaryInvalidReason(error);
+        if (invalidReason) throw captureSummaryFailure(invalidReason);
+        if ((error as { code?: string }).code === 'capture_model_unavailable')
+          throw new CaptureFailure('summary_model_failed', 'capture analysis model did not complete', 'capture_model_unavailable');
+        log.warn('recall capture summary failed', { captureId: capture.id,
+          reason: (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300) });
         throw new CaptureFailure('summary_failed', 'context summary failed validation');
       }
       capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
@@ -2090,6 +2220,8 @@ export async function runRecallCapture(
         if (signal?.aborted || (error as { code?: string })?.code === 'ABORT_ERR') return settleInterruptedCapture(userId, id);
         if (error instanceof CaptureFailure) throw error;
         if ((error as { code?: string }).code === 'capture_model_not_configured') throw new CaptureFailure('model_not_configured', 'capture model configuration is required');
+        log.warn('recall capture value judgment failed', { captureId: capture.id,
+          reason: (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300) });
         throw new CaptureFailure('value_judgment_failed', 'value judgment failed validation');
       }
       if (signal?.aborted) return settleInterruptedCapture(userId, id);
@@ -2199,7 +2331,9 @@ export async function runRecallCapture(
           updatedAt: new Date().toISOString(),
         }));
       }
-    } catch {
+    } catch (error) {
+      log.warn('recall view creation failed', { captureId: capture.id,
+        reason: (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300) });
       throw new CaptureFailure('recall_view_failed', 'recall view could not be created');
     }
 
@@ -2584,7 +2718,6 @@ export async function runRecallCapture(
           ...(Object.keys(sourceScopePolicy).length ? { scopePolicy: sourceScopePolicy } : {}),
           ...(candidate.applicableWhen ? { applicableWhen: candidate.applicableWhen } : {}),
           ...(candidate.forbiddenWhen ? { forbiddenWhen: candidate.forbiddenWhen } : {}),
-          forceWeakObservation: !quality.reviewable || !classification.ok,
           captureKey: `capture-${capture.id}-${extractionIdentity}-${candidate.formationProposalId ? `v2-${candidate.formationProposalId}` : `legacy-${index}`}`,
           ...(captureSpaceId ? { spaceId: captureSpaceId } : {}),
           taskRunId: capture.terminalRunId,
@@ -2648,6 +2781,7 @@ export async function runRecallCapture(
     if (signal?.aborted || (error as { code?: string })?.code === 'ABORT_ERR') return settleInterruptedCapture(userId, id);
     const code = error instanceof CaptureFailure ? error.code
       : (error as { code?: string }).code === 'capture_model_not_configured' ? 'model_not_configured' : 'capture_failed';
+    const reasonCode = error instanceof CaptureFailure ? error.reasonCode : undefined;
     const status: RecallCaptureStatus = code === 'model_not_configured' || code === 'model_auth_required'
       ? 'configuration_required'
       : 'failed';
@@ -2655,6 +2789,8 @@ export async function runRecallCapture(
       capture_id: capture.id,
       conversation_id: capture.conversationId,
       error_code: code,
+      // Fixed validator phrase or host failure token; never user/model text.
+      ...(reasonCode ? { reason_code: reasonCode } : {}),
     });
     const finishedAt = new Date().toISOString();
     void bumpRecallCaptureStats(userId, {
@@ -2669,6 +2805,8 @@ export async function runRecallCapture(
           status,
           visibility: 'internal',
           errorCode: code,
+          // Shorthand keeps a stale sub-reason from surviving a later failure.
+          reasonCode,
           finishedAt,
           durationMs: durationSince(current.startedAt, finishedAt),
           updatedAt: finishedAt,
@@ -2682,6 +2820,10 @@ let captureSchedulingEnabled = true;
 
 async function nightlyCaptureCanStart(userId: string, allowOutsideWindow = false): Promise<boolean> {
   const settings = await readRecallCaptureSettings(userId);
+  const run = sweepControls.get(userId);
+  if (run?.controller.signal.aborted) return false;
+  if (!run && (await readNightlySweepRecord(userId))?.heldWindow === captureBudgetWindowKey(new Date(), settings.nightlyStart)) return false;
+  if (await isCaptureModelFailureHeld(userId)) return false;
   return settings.enabled && settings.executionPolicy === 'nightly'
     && (allowOutsideWindow || isWithinNightlyWindow(new Date(), settings.nightlyStart, settings.nightlyEnd));
 }
@@ -2694,16 +2836,28 @@ async function scheduleKnownRecallCapture(userId: string, capture: RecallCapture
   if (!captureSchedulingEnabled || !schedulable || !await nightlyCaptureCanStart(userId, manualAdmitted)) return;
   const key = captureTaskKey(userId, capture.id);
   // Recheck after the settings read so concurrent admissions share one task.
-  if (!captureSchedulingEnabled || scheduledCaptures.has(key)) return;
-  const task = scheduleBootBackground(`recall:capture:${capture.id}`, signal => (
-    runRecallCapture(userId, capture.id, signal).then(() => undefined)
-  ), 0, { resourceClass: 'model', preferIdle: !manualAdmitted });
-  scheduledCaptures.set(key, task);
-  void task.promise.finally(() => {
-    if (scheduledCaptures.get(key) === task) scheduledCaptures.delete(key);
+  if (!captureSchedulingEnabled || sweepControls.get(userId)?.controller.signal.aborted) return;
+  if (scheduledCaptures.has(key)) {
+    const existing = scheduledCaptures.get(key)!;
+    sweepControls.get(userId)?.tasks.add(existing); return;
+  }
+  let execution: Promise<void> | undefined;
+  const task = scheduleBootBackground(`recall:capture:${capture.id}`, signal => {
+    execution = runRecallCapture(userId, capture.id, signal).then(() => undefined);
+    return execution;
+  }, 0, { resourceClass: 'model', preferIdle: !manualAdmitted });
+  // The scheduler cancellation promise may settle before the model unwinds.
+  // Keep the scan running until both admission and actual execution settle.
+  const tracked = { cancel: () => task.cancel(), promise: task.promise.then(async () => { await execution; }) };
+  scheduledCaptures.set(key, tracked);
+  const owner = sweepControls.get(userId);
+  owner?.tasks.add(tracked);
+  void tracked.promise.finally(() => owner?.tasks.delete(tracked)).catch(() => {});
+  void tracked.promise.finally(() => {
+    if (scheduledCaptures.get(key) === tracked) scheduledCaptures.delete(key);
     // No immediate self-renewal: a task deferred at the window boundary remains
     // queued until a later nightly sweep, without a daytime rescheduling loop.
-  });
+  }).catch(() => {});
 }
 
 export function scheduleRecallCapture(userId: string, id: string): void {
@@ -2757,6 +2911,7 @@ export async function promoteRecallCaptureCandidate(
       stage: 'asset_write',
       writingCandidateId: candidateId,
       errorCode: undefined,
+      reasonCode: undefined,
       updatedAt: new Date().toISOString(),
     };
   });
@@ -2771,6 +2926,7 @@ export async function promoteRecallCaptureCandidate(
             stage: undefined,
             writingCandidateId: undefined,
             errorCode: undefined,
+            reasonCode: undefined,
             updatedAt: new Date().toISOString(),
           }
         : current
@@ -2785,6 +2941,7 @@ export async function promoteRecallCaptureCandidate(
             stage: undefined,
             writingCandidateId: undefined,
             errorCode: 'asset_write_failed',
+            reasonCode: undefined,
             updatedAt: new Date().toISOString(),
           }
         : current
@@ -2831,6 +2988,7 @@ export async function recoverRecallCaptures(userId: string): Promise<number> {
         stage: undefined,
         writingCandidateId: undefined,
         errorCode: 'asset_write_interrupted',
+        reasonCode: undefined,
         recoveredAt,
         updatedAt: recoveredAt,
       }));
@@ -2842,6 +3000,7 @@ export async function recoverRecallCaptures(userId: string): Promise<number> {
         status: 'queued',
         stage: undefined,
         errorCode: undefined,
+        reasonCode: undefined,
         recoveredAt,
         updatedAt: recoveredAt,
       }));
@@ -2897,6 +3056,10 @@ export interface RecallNightlySweepRecord extends RecallJsonRecord {
   lastRunAt?: string;
   lastResult?: RecallNightlySweepResult;
   consecutiveErrors?: number;
+  heldWindow?: string;
+  phase?: StockOrganizationProgress['phase'] | 'conversations';
+  stock?: StockOrganizationProgress;
+  remainingTasks?: number;
 }
 
 export interface RecallNightlyPendingRange {
@@ -2977,6 +3140,7 @@ async function readNightlySweepRecord(userId: string): Promise<RecallNightlySwee
 
 export async function readRecallNightlySweep(userId: string): Promise<RecallNightlySweepRecord | undefined> {
   const record = await readNightlySweepRecord(userId);
+  if (record?.stock) record.stock = { ...record.stock, saved: await readStockOrganizationSavedCount(userId, record.stock) };
   if (!record || record.lastResult?.pipelineVersion === 2) return record;
   // Old scan counts used a different time range and admission policy. Preserve
   // their stored history, but never present them as results of the new pipeline.
@@ -3074,6 +3238,19 @@ function nightSweepRunId(ranForWindow: string): string {
   return `nightly-sweep-${ranForWindow.replace(/[^0-9A-Za-z-]/g, '')}`;
 }
 
+interface SweepControl { controller: AbortController; tasks: Set<ScheduledBootBackgroundTask>; window: string }
+const sweepControls = new Map<string, SweepControl>();
+export async function stopRecallCaptureSweep(userId: string): Promise<{ stopped: boolean }> {
+  const run = sweepControls.get(userId);
+  if (!run) return { stopped: false };
+  run.controller.abort();
+  for (const task of run.tasks) task.cancel();
+  await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({
+    ...(current || { schemaVersion: 1, ownerId: userId, id: NIGHTLY_SWEEP_ID, baselineAt: new Date().toISOString(), cursors: {} }),
+    heldWindow: run.window, phase: 'stopped',
+  }));
+  return { stopped: true };
+}
 const nightlySweepsInFlight = new Set<string>();
 const nightlySweepStartedAt = new Map<string, string>();
 export function readRecallNightlySweepRuntime(userId: string) {
@@ -3090,6 +3267,13 @@ export async function runNightlyCaptureSweep(
   if (nightlySweepsInFlight.has(userId)) return { ran: false, reason: 'sweep_in_flight' };
   let day = options.reviewDay || nightlyReviewDay(ranForWindow);
   nightlySweepsInFlight.add(userId);
+  const externalSignal = signal;
+  const control: SweepControl = { controller: new AbortController(), tasks: new Set(),
+    window: captureBudgetWindowKey(new Date(), settings.nightlyStart) };
+  const cancel = () => { control.controller.abort(); for (const task of control.tasks) task.cancel(); };
+  externalSignal?.addEventListener('abort', cancel, { once: true });
+  signal = control.controller.signal;
+  sweepControls.set(userId, control);
   const startedAt = new Date().toISOString();
   nightlySweepStartedAt.set(userId, startedAt);
   notifyCognitionWrite(userId, SWEEP_COLLECTION, 'update', NIGHTLY_SWEEP_ID);
@@ -3111,9 +3295,16 @@ export async function runNightlyCaptureSweep(
       consecutiveErrors: result.error ? Number(current?.consecutiveErrors || 0) + 1 : 0 } : {}),
   } as RecallJsonRecord));
   try {
+    if (options.manual) await resetCaptureModelFailureGuard(userId);
+    else if (await isCaptureModelFailureHeld(userId)) return { ran: false, reason: 'model_failure_held' };
     const [conversations, captures, sweep] = await Promise.all([
       chats.listConversations(userId), listAllRecallCaptures(userId), readNightlySweepRecord(userId),
     ]);
+    if (!options.manual && sweep?.heldWindow === control.window) return { ran: false, reason: 'stopped_for_window' };
+    await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({
+      ...(current || { schemaVersion: 1, ownerId: userId, id: NIGHTLY_SWEEP_ID, baselineAt: day.start.toISOString(), cursors: {} }),
+      ...(options.manual ? { heldWindow: undefined } : {}), phase: 'inventory', stock: undefined, remainingTasks: 0,
+    }));
     // scheduled 是兼容读取的退役状态，现行调度只处理 queued。
     // 对已删除、被移除或暂停的来源会话，将遗留任务收口为 cancelled，
     // 与执行入口的 source_removed/source_paused 约束一致。
@@ -3131,6 +3322,7 @@ export async function runNightlyCaptureSweep(
             visibility: 'internal',
             resumeStatus: undefined,
             errorCode: availability === 'removed' ? 'source_removed' : 'source_paused',
+            reasonCode: undefined,
             updatedAt: new Date().toISOString(),
           });
       counters.skipped += 1;
@@ -3171,13 +3363,13 @@ export async function runNightlyCaptureSweep(
     // Retry diagnostics only for this day; no automatic historical catch-up.
     for (const capture of captures.filter(item => item.reviewDay && item.executionPolicy === 'nightly')) {
       if (!await canContinue()) break;
-      if (!captureNeedsSupportRetry(capture) || capture.attempt >= NIGHTLY_AUTO_RETRY_ATTEMPT_LIMIT) continue;
+      if (!captureNeedsSupportRetry(capture) || (!options.manual && capture.attempt >= NIGHTLY_AUTO_RETRY_ATTEMPT_LIMIT)) continue;
       // Retry a persisted range on a subsequent night; never spend all attempts
       // during the same unavailable/configuration-failed window.
-      if ((capture.lastAttemptReviewDay || capture.reviewDay!) >= day.key) continue;
+      if (!options.manual && (capture.lastAttemptReviewDay || capture.reviewDay!) >= day.key) continue;
       const retried = await updateCapture(userId, capture.id, current => !captureNeedsSupportRetry(current)
         ? current : { ...current, status: 'queued', visibility: current.candidateIds.length ? 'visible' : 'internal', reviewSnapshot: undefined, stage: undefined, attempt: current.attempt + 1, lastAttemptReviewDay: day.key,
-          errorCode: undefined, startedAt: undefined, finishedAt: undefined, updatedAt: startedAt });
+          errorCode: undefined, reasonCode: undefined, startedAt: undefined, finishedAt: undefined, updatedAt: startedAt });
       await scheduleKnownRecallCapture(userId, retried);
       counters.retried += 1;
     }
@@ -3278,15 +3470,47 @@ export async function runNightlyCaptureSweep(
       // by the immutable message IDs even if the cursor write has not happened.
       await persist();
     }
-    const result: RecallNightlySweepResult = { pipelineVersion: 2, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters };
+    const progress = async (stock?: StockOrganizationProgress) => {
+      await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({ ...current!,
+        ...(stock ? { stock } : {}), phase: signal?.aborted ? 'stopped' : stock?.phase === 'complete' && control.tasks.size > 1 ? 'conversations' : stock?.phase || 'conversations',
+        remainingTasks: [...control.tasks].length + (stock?.remaining || 0),
+      }));
+    };
+    await progress();
+    // Queue stock work on the existing model lane, not on a second worker pool.
+    if (await canContinue()) {
+      let execution: Promise<unknown> | undefined;
+      const task = scheduleBootBackground('recall:stock-organization', taskSignal => {
+        execution = runStockOrganization(userId, settings, AbortSignal.any([signal!, taskSignal!]), progress, canContinue, { retryFailed: options.manual });
+        return execution.then(() => undefined);
+      }, 0, { resourceClass: 'model', preferIdle: !options.manual });
+      const tracked = { cancel: () => task.cancel(), promise: task.promise.then(async () => { await execution; }) };
+      control.tasks.add(tracked);
+    }
+    const tasks = [...control.tasks];
+    const settled = await Promise.allSettled(tasks.map(async task => { try { await task.promise; } finally { control.tasks.delete(task); } }));
+    const taskFailed = settled.some(row => row.status === 'rejected');
+    const failureHeld = await isCaptureModelFailureHeld(userId);
+    await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({ ...current!,
+      phase: signal?.aborted ? 'stopped' : failureHeld ? 'failure_held' : taskFailed ? 'failed' : (current?.stock as StockOrganizationProgress | undefined)?.phase || 'complete',
+      remainingTasks: (current?.stock as StockOrganizationProgress | undefined)?.remaining || 0,
+    }));
+    const result: RecallNightlySweepResult = { pipelineVersion: 2, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters,
+      ...(taskFailed ? { error: 'scan_task_failed' } : {}) };
     await persist(result);
     await bumpRecallCaptureStats(userId, { sweeps: 1, conversationsScanned: counters.scanned, retried: counters.retried }).catch(() => {});
     return { ran: true, ...result };
-  } catch {
+  } catch (error) {
+    const reason = (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300);
+    log.warn('recall nightly sweep failed', { reason });
     const result: RecallNightlySweepResult = { pipelineVersion: 2, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters, error: 'sweep_failed' };
     await persist(result).catch(() => {});
     return { ran: true, ...result };
   } finally {
+    externalSignal?.removeEventListener('abort', cancel);
+    if (signal.aborted) for (const task of control.tasks) task.cancel();
+    await Promise.allSettled([...control.tasks].map(task => task.promise));
+    sweepControls.delete(userId);
     nightlySweepsInFlight.delete(userId);
     nightlySweepStartedAt.delete(userId);
     notifyCognitionWrite(userId, SWEEP_COLLECTION, 'update', NIGHTLY_SWEEP_ID);
@@ -3308,12 +3532,14 @@ export interface RecallCaptureSweepLoopHandle {
   stop(): void;
 }
 
-/** Low-frequency nightly admission; persistent message ranges prevent rework
- * while deferred/unreadable conversations resume their frozen range next night. */
+/** The bounded disk task checks admission only. The sweep coordinator owns its
+ * cancellation lifetime without holding the disk or model lane while it waits
+ * for model tasks. Re-arm the loop after that work has settled. */
 export function startNightlyCaptureSweepLoop(userId: string): RecallCaptureSweepLoopHandle {
   let scheduled: ScheduledBootBackgroundTask | null = null;
   let stopped = false;
   const scheduleNext = (delayMs: number): void => {
+    let admitted: { windowKey: string; settings: RecallCaptureSettingsRecord } | undefined;
     scheduled = scheduleBootBackground('recall:nightly-sweep', async (signal) => {
       if (stopped || signal?.aborted) return;
       try {
@@ -3324,15 +3550,34 @@ export function startNightlyCaptureSweepLoop(userId: string): RecallCaptureSweep
         if ((record?.consecutiveErrors || 0) >= 3 && record?.lastRunAt
           && Date.now() - Date.parse(record.lastRunAt) < 24 * 60 * 60_000) return;
         const windowKey = dueNightlyWindow(new Date(), settings, record);
-        if (!windowKey) return;
-        await runNightlyCaptureSweep(userId, windowKey, settings, signal);
+        if (!windowKey || record?.heldWindow === captureBudgetWindowKey(new Date(), settings.nightlyStart)) return;
+        if (!stopped && !signal?.aborted) admitted = { windowKey, settings };
       } catch (error) {
         log.warn('recall nightly sweep tick failed', {
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }, delayMs, { resourceClass: 'disk', preferIdle: true, maxSliceMs: 20_000 });
-    void scheduled.promise.finally(() => {
+    void scheduled.promise.then(async () => {
+      if (stopped || !admitted) return;
+      const { windowKey, settings } = admitted;
+      let execution: Promise<unknown> | undefined;
+      scheduled = scheduleBootBackground('recall:nightly-sweep-run', signal => {
+        // Idle admission may outlast this window. Never process a different
+        // day's range using the earlier check's window.
+        if (stopped || signal?.aborted || dueNightlyWindow(new Date(), settings, undefined) !== windowKey) return;
+        execution = runNightlyCaptureSweep(userId, windowKey, settings, signal);
+        return execution.then(() => undefined);
+      }, 0, { preferIdle: true });
+      await scheduled.promise;
+      // cancel() settles the scheduler handle before the model unwinds.
+      // Keep ownership until checkpoint writes and in-flight work settle.
+      await execution;
+    }).catch(error => {
+      log.warn('recall nightly sweep run failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }).finally(() => {
       scheduled = null;
       if (!stopped) scheduleNext(NIGHTLY_SWEEP_TICK_MS);
     });

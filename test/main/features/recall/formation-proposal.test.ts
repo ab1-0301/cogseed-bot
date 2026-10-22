@@ -26,13 +26,22 @@ describe('explicit formation proposal ownership', () => {
     { ...ontology, cognition },
     { ...ontology, ontologyChanges: { ...ontologyChanges, actions: [] } },
     { ...ontology, explanation: { ...ontology.explanation, evidence: ['missing'] } },
-    { ...ontology, ontologyChanges: { ...ontologyChanges, evidence: ['m2'] } },
     { ...ontology, dependsOn: ['another-group'] },
-  ])('rejects ambiguous or unsupported ownership %#', invalid => {
-    expect(() => parse([invalid])).toThrow();
+  ])('drops one malformed proposal without voiding its valid siblings %#', invalid => {
+    const result = parse([invalid, { id: 'report-check', target: 'cognition', cognition }]);
+    expect(result.proposals.map(item => item.id)).toEqual(['report-check']);
+    expect(result.emittedCount).toBe(2);
+    expect(result.firstDroppedReason).toBeTruthy();
   });
-  it('rejects duplicate proposal identities and never borrows an unowned legacy plan', () => {
+  it('drops a malformed duplicate: identity applies to the surviving proposals', () => {
+    const result = parse([{ ...ontology, dependsOn: ['later'] }, ontology]);
+    expect(result.proposals.map(item => item.id)).toEqual(['owner-change']);
+    expect(result.emittedCount).toBe(2);
+  });
+  it('keeps identity and dependency checks batch-level: duplicate ids and unowned ontology evidence still reject the envelope', () => {
     expect(() => parse([ontology, ontology])).toThrow('duplicate');
+    expect(() => parse([{ ...ontology, ontologyChanges: { ...ontologyChanges, evidence: ['m2'] } }]))
+      .toThrow('ontology evidence must belong to its proposal');
     expect(() => parseFormationProposalEnvelope({ candidates: [cognition], ontologyChanges }, labels)).toThrow();
     expect(() => parseFormationProposalEnvelope({ proposalVersion: 2, proposals: [ontology], ontologyChanges }, labels)).toThrow();
   });

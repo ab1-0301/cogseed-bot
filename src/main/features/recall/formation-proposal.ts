@@ -36,27 +36,61 @@ const proposal = z.discriminatedUnion('target', [
   z.object({ id, target: z.literal('joint'), cognition,
     ontologyChanges: ontologyChanges.refine(value => value.actions.length > 0 || Boolean(value.refs?.length), 'joint proposal requires ontology changes or references') }).strict(),
 ]);
-const envelope = z.object({ proposalVersion: z.literal(2), proposals: z.array(proposal).max(64), reason: text(1000).optional() }).strict();
+// The shell keeps the batch contract hard: exact version, a bounded proposals
+// array and no stray top-level fields. Proposal bodies are validated
+// individually so one malformed group cannot void its valid siblings.
+const envelopeShell = z.object({
+  proposalVersion: z.literal(2), proposals: z.array(z.unknown()).max(64), reason: text(1000).optional(),
+}).strict();
 
 export type FormationProposal = z.infer<typeof proposal>;
-export type FormationProposalEnvelope = z.infer<typeof envelope>;
+
+export interface FormationProposalEnvelopeResult {
+  /** Proposals that passed their own schema and evidence checks. */
+  proposals: FormationProposal[];
+  /** Raw proposal count the model emitted, including dropped ones. */
+  emittedCount: number;
+  /** Reason the model may attach to an explicitly empty extraction. */
+  reason?: string;
+  /** First per-proposal violation as a schema path plus issue code (or a
+   * fixed check phrase). Never carries model or user text. */
+  firstDroppedReason?: string;
+}
 
 /** No legacy top-level plan can be guessed into this versioned protocol.
  * Each proposal is an independently decidable group; dependencies inside one
  * group are committed together. Cross-group dependencies are unsupported and
- * rejected as unknown fields instead of silently losing their atomicity. */
-export function parseFormationProposalEnvelope(raw: unknown, validLabels: ReadonlySet<string>): FormationProposalEnvelope {
-  const parsed = envelope.parse(raw);
+ * rejected as unknown fields instead of silently losing their atomicity.
+ *
+ * A single malformed proposal is dropped while its valid siblings survive,
+ * mirroring the legacy per-candidate tolerance; identity (duplicate ids) and
+ * dependency (ontology evidence ownership) checks stay batch-level and still
+ * reject the whole envelope. */
+export function parseFormationProposalEnvelope(raw: unknown, validLabels: ReadonlySet<string>): FormationProposalEnvelopeResult {
+  const parsed = envelopeShell.parse(raw);
+  const proposals: FormationProposal[] = [];
   const ids = new Set<string>();
+  let firstDroppedReason: string | undefined;
+  const drop = (reason: string) => { firstDroppedReason ??= reason; };
   for (const item of parsed.proposals) {
-    if (ids.has(item.id)) throw new Error('duplicate formation proposal id');
-    ids.add(item.id);
-    const content = item.target === 'ontology' ? item.explanation : item.cognition;
-    const evidence = new Set(content.evidence);
-    if (content.evidence.some(label => !validLabels.has(label))) throw new Error('unknown formation evidence label');
-    if (item.target !== 'cognition') {
-      if (item.ontologyChanges.evidence.some(label => !evidence.has(label))) throw new Error('ontology evidence must belong to its proposal');
+    const checked = proposal.safeParse(item);
+    if (!checked.success) {
+      const issue = checked.error.issues[0];
+      drop(`proposal schema ${issue.path.map(part => String(part)).join('.') || 'root'} ${issue.code}`);
+      continue;
     }
+    const value = checked.data;
+    const content = value.target === 'ontology' ? value.explanation : value.cognition;
+    if (content.evidence.some(label => !validLabels.has(label))) { drop('unknown formation evidence label'); continue; }
+    if (ids.has(value.id)) throw new Error('duplicate formation proposal id');
+    ids.add(value.id);
+    if (value.target !== 'cognition') {
+      const evidence = new Set(content.evidence);
+      if (value.ontologyChanges.evidence.some(label => !evidence.has(label))) throw new Error('ontology evidence must belong to its proposal');
+    }
+    proposals.push(value);
   }
-  return parsed;
+  return { proposals, emittedCount: parsed.proposals.length,
+    ...(parsed.reason ? { reason: parsed.reason } : {}),
+    ...(firstDroppedReason ? { firstDroppedReason } : {}) };
 }

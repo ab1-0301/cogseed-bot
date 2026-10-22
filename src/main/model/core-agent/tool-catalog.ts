@@ -88,6 +88,9 @@ export const DEEP_RESEARCH_AGENT_IDS = [
 
 export const TOOL_CATALOG: ToolCatalogEntry[] = [
   // Files / workspace
+  { name: 'background_list',   group: 'meta', summary: 'List CLI runs moved to the background because they hit their wall-clock or idle deadline; shows liveness and where the output goes.' },
+  { name: 'background_output', group: 'meta', summary: 'Read the bounded tail of a background run output.' },
+  { name: 'background_stop',   group: 'meta', summary: 'Stop a still-running background run and its child processes; output stays readable.' },
   { name: 'read_file',     group: 'fs', summary: 'Read a slice of text from a workspace or attachment file (PDF/modern Office text or image as multimodal).' },
   { name: 'write_file',    group: 'fs', permission: 'localExec', summary: 'Write text/code/markdown into the workspace; resolves under $working_dir.' },
   { name: 'edit_file',     group: 'fs', permission: 'localExec', summary: 'In-place `old_string → new_string` replacement on an existing text file (instead of rewriting the whole file).' },
@@ -156,7 +159,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
   { name: 'report_ability_asset_usage', group: 'recall', summary: 'Report adoption of one supplied asset version with an exact final-output excerpt; the host verifies the persisted message before recording adoption, never effectiveness.' },
   { name: 'list_asset_change_proposals', group: 'recall', summary: 'List AI-proposed asset changes still awaiting the user (approval cards): proposed values, current values, reason, state — read-only, because only the user may confirm/reject.' },
   { name: 'create_cognition', group: 'recall', summary: 'Create user-requested durable cognition, ontology records or a joint shared rule through one complete host confirmation and the governed storage pipeline; returns actual saved IDs and receipt.' },
-  { name: 'edit_cognition', group: 'recall', summary: 'Edit an existing user-named cognition or ontology record, preserving source/access boundaries, reviewed user intent and shared rule bodies in one commit; AI rewrites require one complete preview confirmation.' },
+  { name: 'edit_cognition', group: 'recall', summary: 'Edit an existing user-named cognition or ontology record, or merge/split named cognitions with complete outputs and archive the originals, preserving source/access boundaries, reviewed user intent and shared rule bodies in one commit; AI rewrites require one complete preview confirmation.' },
   { name: 'edit_ability_asset', group: 'recall', summary: 'Submit a pending asset improvement with mode=propose (writes a real approval proposal, keeps the current version); or edit on verified user instruction. Only a returned proposal receipt establishes submission; listing proposals is read-only.' },
   { name: 'merge_ability_assets', group: 'recall', summary: 'Merge a duplicate ability asset into a target asset: both share one version group, the source is archived with a pointer, history stays traceable.' },
   { name: 'archive_ability_asset', group: 'recall', summary: 'Archive an ability asset: removed from daily lists and recommendations, content + evidence + history kept, restorable.' },
@@ -224,10 +227,12 @@ const GROUP_ORDER: ReadonlyArray<{ group: ToolGroup; title: string }> = [
   { group: 'office', title: 'Office documents' },
   { group: 'kb',    title: 'Library' },
   { group: 'chat',  title: 'Conversation history' },
+  { group: 'recall', title: 'Ability assets / cognition' },
   { group: 'image', title: 'Image' },
   { group: 'web',       title: 'Web' },
   { group: 'connector', title: 'Connectors (third-party services)' },
   { group: 'expense', title: 'Reimbursement' },
+  { group: 'p3394', title: 'P3394 peer agents' },
   { group: 'messaging', title: 'Messaging' },
   { group: 'meta',      title: 'Task / cross-session state' },
 ];

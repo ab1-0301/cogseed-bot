@@ -1,5 +1,6 @@
 /** Source-grounded ontology proposals; materialization shares the cognition commit. */
 import { createHash } from 'node:crypto';
+import { checkedStockOrganizationRevision } from './stock-organization-provenance';
 import { z } from 'zod';
 import { withCognitionSourceDependency } from '../cognition_bridge';
 import { applyOntologyCommand, moduleCanUse, validateOntologyCommand, type OntologyAction } from '../cognition/ontology/commands';
@@ -264,6 +265,16 @@ export function normalizeOntologyFormationPlan(userId: string, candidateId: stri
   return plan;
 }
 
+/** Receipts bind the full request, including its actual pre-commit revision.
+ * Replays retain that revision even when later commands advanced the document. */
+function confirmationRevision(userId: string, plan: OntologyFormationPlan, current: OntologyDocument): number {
+  const receipt = current.receipts[plan.commandId];
+  if (receipt) return receipt.revision - 1;
+  const expected = checkedStockOrganizationRevision(userId, plan, current.revision) ?? plan.baselineRevision;
+  if (current.revision !== expected) throw new OntologyError('baseline_changed', 'ontology changed; compare the proposal again');
+  return expected;
+}
+
 export async function withOntologyFormationPromotion<T>(userId: string, input: OntologyFormationPlan | undefined,
   actor: 'user' | 'system', work: () => Promise<T>): Promise<T> {
   if (!input) return work();
@@ -280,9 +291,8 @@ export async function withOntologyFormationPromotion<T>(userId: string, input: O
       ? ['module', 'definition', 'reference'].includes(String(action.record.kind))
       : ['module', 'definition', 'reference'].includes(current.records[action.recordId]?.kind)))
       throw new OntologyError('t_review_required', 'ontology structure requires user confirmation');
-    const receipt = current.receipts[plan.commandId];
-    if (!receipt && current.revision !== plan.baselineRevision) throw new OntologyError('baseline_changed', 'ontology changed; compare the proposal again');
-    const result = plan.actions.length ? applyOntologyCommand(current, { commandId: plan.commandId, expectedRevision: plan.baselineRevision, actions: plan.actions }, new Date().toISOString(),
+    const expectedRevision = confirmationRevision(userId, plan, current);
+    const result = plan.actions.length ? applyOntologyCommand(current, { commandId: plan.commandId, expectedRevision, actions: plan.actions }, new Date().toISOString(),
       { kind: 'candidate', recordId: plan.candidateId, label: '认知形成关联本体' }) : undefined;
     const next = result?.document ?? current;
     const violations = scopeViolations(next, (result?.receipt.changedIds ?? []).map(id => next.records[id]), asset.scopePolicy as RecallAbilityAssetScopePolicy | undefined);
@@ -335,8 +345,7 @@ export async function withOntologyOnlyFormation<T>(userId: string, input: Ontolo
     if (candidate.id !== plan.candidateId || candidate.proposalTarget !== 'ontology' || candidate.status !== 'integrated')
       throw new OntologyError('invalid_input', 'ontology-only commit must finalize its own candidate');
     const current = store.ontology ?? emptyOntologyDocument(userId);
-    const receipt = current.receipts[plan.commandId];
-    if (!receipt && current.revision !== plan.baselineRevision) throw new OntologyError('baseline_changed', 'ontology changed; compare the proposal again');
+    const expectedRevision = confirmationRevision(userId, plan, current);
     for (const action of plan.actions) {
       const record = action.intent === 'create' ? undefined : current.records[action.recordId];
       if (actor === 'system' && ['module', 'definition', 'reference'].includes(action.intent === 'create' ? String(action.record.kind) : record?.kind))
@@ -345,7 +354,7 @@ export async function withOntologyOnlyFormation<T>(userId: string, input: Ontolo
         throw new OntologyError('shared_body_owner_conflict', 'bound rule changes require their cognition in the same group');
     }
     const now = new Date().toISOString();
-    const result = applyOntologyCommand(current, { commandId: plan.commandId, expectedRevision: plan.baselineRevision, actions: plan.actions }, now,
+    const result = applyOntologyCommand(current, { commandId: plan.commandId, expectedRevision, actions: plan.actions }, now,
       { kind: 'candidate', recordId: plan.candidateId, label: '本体独立形成与更新' });
     const violations = scopeViolations(result.document, result.receipt.changedIds.map(id => result.document.records[id]),
       candidate.scopePolicy as RecallAbilityAssetScopePolicy | undefined);
@@ -365,7 +374,7 @@ export async function withOntologyOnlyFormation<T>(userId: string, input: Ontolo
     if (!result.receipt.changedIds.length || moduleIds.length > 20)
       throw new OntologyError('capacity_exceeded', 'ontology group exceeds confirmation receipt bounds');
     candidate.ontologyHandoff = { status: 'integrated', commandId: plan.commandId,
-      recordIds: result.receipt.changedIds, moduleIds, ontologyRevision: result.document.revision, committedAt: now };
+      recordIds: result.receipt.changedIds, moduleIds, ontologyRevision: result.receipt.revision, committedAt: result.receipt.recordedAt };
     if (!result.duplicate) {
       store.pendingJournal ??= [];
       store.pendingJournal.push({ key: `ontology-${plan.commandId}`, line: { at: now, kind: 'ontology', receipt: result.receipt } });

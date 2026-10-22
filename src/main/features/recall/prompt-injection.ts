@@ -2,7 +2,7 @@ import { readJsonl } from '../../storage';
 import { conversationMessageReadFile } from '../../util/project-layout';
 import { createLogger } from '../../logger';
 import { logErrorRef, maskId } from '../../util/log-redact';
-import { listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
+import { abilityAssetActiveVersion, listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import {
   createAutomaticContextProjection,
@@ -396,7 +396,11 @@ async function noteProjectionOmission(
       const { recordInjectionReceipt } = await import('./injection-receipt');
       const { updateRecallJsonRecord } = await import('./store');
       await recordInjectionReceipt(userId, { taskRunId: turnTaskRunId || projection.taskRunId,
-        projectionId: projection.id, assetId: asset.id, assetVersion: String(projection.assetVersions?.[asset.id] || asset.version),
+        projectionId: projection.id, assetId: asset.id,
+        // 轻量引用（只有可选 version，没有 activeVersion）不能走
+        // abilityAssetActiveVersion：投影冻结版本优先（在用版口径），回落
+        // 引用自带 version、最后 '1'——与该函数的兜底语义保持一致。
+        assetVersion: String(projection.assetVersions?.[asset.id] || asset.version || '1'),
         boundary: 'real', status: 'omitted', channel: 'projection', reason });
       await updateRecallJsonRecord(userId, 'projections', projection.id, current => current ? { ...current,
         omittedRefs: [...(Array.isArray(current.omittedRefs) ? current.omittedRefs : []).filter(ref => ref.assetId !== asset.id), { assetId: asset.id, reason }] } : current);
@@ -450,7 +454,7 @@ async function buildPromptContextForProjections(
         // standing default must retain current human intent and current sources,
         // so it cannot enter that frozen-only compatibility branch.
         if (standingRoute && (!liveAsset || liveMigratedOut
-          || confirmedVersion !== String(liveAsset.activeVersion || liveAsset.version)
+          || confirmedVersion !== abilityAssetActiveVersion(liveAsset)
           || !(await hasUserAuthorizedStandingPreference(userId, liveAsset)))) {
           await noteProjectionOmission(userId, projection, { id: assetId, version: confirmedVersion }, 'version_changed', runtimeContext.taskRunId);
           continue;
@@ -718,6 +722,13 @@ async function buildPromptContextForCommittedProjection(
   const carriesRelations = carriesSemanticaRelations(userId, projection);
   const liveAssets = new Map<string, Awaited<ReturnType<typeof readAbilityAsset>>>();
   for (const frozenAsset of knowledge.abilityAssets) {
+    // 单次快照：knowledge 加载刚读过这批资产，这里直接复用本轮快照，
+    // 不再对同一资产各读一遍全库；快照缺席（罕见）才回退直读。
+    const snapshotHit = knowledge.loadedRecords?.get(frozenAsset.id);
+    if (snapshotHit) {
+      liveAssets.set(frozenAsset.id, snapshotHit);
+      continue;
+    }
     try {
       liveAssets.set(frozenAsset.id, await readAbilityAsset(userId, frozenAsset.id));
     } catch (error) {
@@ -746,7 +757,7 @@ async function buildPromptContextForCommittedProjection(
     lifecycle_status: liveAssets.get(asset.id)?.lifecycleStatus,
     maturity: liveAssets.get(asset.id)?.maturity ?? asset.maturity,
     scope: safePromptText(asset.scope, 500),
-    version: asset.version,
+    version: abilityAssetActiveVersion(asset),
     statement: promptStatement(asset.statement, asset.type),
     // committed 投影同样带边界条件（优先 live asset 的治理态——
     // 边界是运行时约束，与 governance 同源，不随快照冻结）。
@@ -763,7 +774,7 @@ async function buildPromptContextForCommittedProjection(
     type: asset.type,
     maturity: asset.maturity,
     scope: safePromptText(asset.scope, 500),
-    version: asset.version,
+    version: abilityAssetActiveVersion(asset),
     statement: promptStatement(asset.statement, asset.type),
     ...(asset.applicableWhen?.length ? { applicable_when: [...asset.applicableWhen] } : {}),
     ...(asset.forbiddenWhen?.length ? { forbidden_when: [...asset.forbiddenWhen] } : {}),
@@ -799,7 +810,7 @@ async function buildPromptContextForCommittedProjection(
     ? renderedAbilityAssets.map((asset) => ({
       assetId: asset.id,
       title: asset.title,
-      version: asset.version,
+      version: abilityAssetActiveVersion(asset),
       statement: asset.statement,
     }))
     : [];
@@ -819,7 +830,7 @@ async function buildPromptContextForCommittedProjection(
       assetId: asset.id,
       title: safePromptText(asset.title, 160),
       type: asset.type,
-      version: asset.version,
+      version: abilityAssetActiveVersion(asset),
       scope: safePromptText(asset.scope, 500),
       projectionId: knowledge.projectionId,
       ...(input.forecastId ? { forecastId: input.forecastId } : {}),
@@ -1061,13 +1072,15 @@ export async function buildDispatchedAssetsPromptBlock(
     if (!asset) continue;
     const gate = await evaluateRecallAssetRuntimeEligibility(userId, asset, context);
     if (!gate.eligible) continue;
+    // The injected body is the selected active version, not the head counter.
+    const contentVersion = abilityAssetActiveVersion(asset);
     records.push({
       asset_id: asset.id,
       title: safePromptText(asset.title, 160),
       type: asset.type,
       maturity: asset.maturity,
       scope: safePromptText(asset.scope, 500),
-      version: asset.version,
+      version: contentVersion,
       statement: promptStatement(asset.statement, asset.type),
       // 派发授权注入同样带边界条件——这是被显式授予的资产，模型更要
       // 知道它的适用/禁用范围。
@@ -1076,7 +1089,7 @@ export async function buildDispatchedAssetsPromptBlock(
       source_refs: asset.evidenceRefs.map((ref) => ({ kind: ref.kind, id: ref.id })),
     });
     granted.push(asset.id);
-    grantedAssets.push({ id: asset.id, version: asset.version });
+    grantedAssets.push({ id: asset.id, version: contentVersion });
   }
   if (!records.length) return { promptBlock: '', assetIds: [], assets: [] };
   const rendered = renderPromptBlock(records, [

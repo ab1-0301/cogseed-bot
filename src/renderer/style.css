@@ -8372,6 +8372,10 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   line-height: 1;
 }
 .chat-message.user .chat-msg-attach-icon { color: var(--color-ink-2); }
+.chat-msg-attach.is-folder {
+  border-color: rgba(180, 83, 9, 0.24);
+  background: rgba(254, 243, 199, 0.72);
+}
 .chat-msg-attach.is-image {
   padding: 4px;
   flex-direction: column;
@@ -28533,6 +28537,7 @@ body.is-terminal-resizing {
 .run-center-channel-role { justify-self: end; color: var(--muted); font-size: var(--font-size-1); text-align: right; }
 .run-center-status { display: inline-flex; align-items: center; min-height: 20px; padding: 1px 6px; border-radius: var(--radius-1); background: color-mix(in srgb, var(--muted) 12%, transparent); color: var(--text-2); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .run-center-status.is-running { color: var(--primary-text); background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.run-center-status.is-background { color: var(--info, var(--primary-text)); background: color-mix(in srgb, var(--info, var(--primary)) 12%, transparent); }
 .run-center-status.is-needs_review { color: var(--warning, var(--color-warning)); background: color-mix(in srgb, var(--warning, var(--color-warning)) 12%, transparent); }
 .run-center-status.is-failed, .run-center-status.is-recoverable, .run-center-status.is-waiting_user, .run-center-status.is-blocked { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .run-center-status.is-completed { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }

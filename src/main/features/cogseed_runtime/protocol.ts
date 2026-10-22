@@ -14,7 +14,14 @@ import type { RuntimeToolPolicy } from './kernel/types';
 
 export const COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION = 2;
 
-export type RuntimeStatus = 'started' | 'running' | 'completed' | 'failed' | 'cancelled';
+/**
+ * `background` (decision 1B) marks a run that outlived its turn: the CLI process
+ * was promoted instead of killed (see the B line / `promoteOnDeadline`), so the
+ * run is still alive but no longer owns the foreground turn. It is deliberately
+ * NOT terminal — completion/failure still arrives later as `completed`/`failed`,
+ * and readers must treat it like `running` for liveness purposes.
+ */
+export type RuntimeStatus = 'started' | 'running' | 'background' | 'completed' | 'failed' | 'cancelled';
 
 export interface RuntimeTextContext {
   type: 'text';

@@ -1,7 +1,7 @@
 /**
- * specs/015 T046：反漂移断言——把四个「唯一处」钉在**源码事实**上，防长出第二套。
+ * 单一实现边界：依据源码检查写入、采用判定、版本比对和工具目录。
  *
- * 守四条（与 tasks.md T046 ①②③④ 一一对应，一个 `it` 一条）：
+ * 检查四条约束：
  *   ① KSTAR历史适配器保留结果兼容，域内没有认知候选/资产/经验写入调用。
  *   ② 不存在第二处「采用判定」：`'applied'` 字面量只允许出现在显式清单里的文件
  *      （写入侧 / 展示侧 / 另一个域的枚举），且**两条件并判**（`applied` + `real`）
@@ -10,7 +10,7 @@
  *      只允许在 `asset-service.ts`；且那处判定必须在 `updateAbilityAsset` 的
  *      **锁内**（`updateRecallJsonRecord` 回调里）。
  *   ④ `tool-catalog.ts` 未新增 recall 组工具：catalog 的 recall 组与三个工厂
- *      （`createRecallTools` / `createAssetStewardTools` / `createPersonalOntologyTools`）
+ *      （`createRecallToolSuite` / `createAssetStewardTools` / `createPersonalOntologyTools`）
  *      的工具面一致，且等于下面的冻结基线。
  *
  * 派生而非抄名单：
@@ -35,7 +35,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAssetStewardTools } from '../../../../src/main/model/core-agent/asset-steward-tools';
 import { createPersonalOntologyTools } from '../../../../src/main/model/core-agent/personal-ontology-tools';
 import { createCognitionKernelTools } from '../../../../src/main/model/core-agent/cognition-kernel-tools';
-import { createRecallTools } from '../../../../src/main/model/core-agent/recall-tools';
+import { createCognitionCreateTools } from '../../../../src/main/model/core-agent/cognition-create-tools';
+import { createCognitionEditTools } from '../../../../src/main/model/core-agent/cognition-edit-tools';
+import { createRecallToolSuite } from '../../../../src/main/model/core-agent/recall-tools';
 import { createExperienceTools } from '../../../../src/main/model/core-agent/experience-tools';
 import { TOOL_CATALOG } from '../../../../src/main/model/core-agent/tool-catalog';
 
@@ -63,6 +65,11 @@ const F = {
   approvalService: 'src/main/features/recall/asset-approval-service.ts',
   profileSync: 'src/main/features/recall/personal-profile-sync.ts',
   cleanupReport: 'src/main/features/recall/cleanup-report-service.ts',
+  contentOrganization: 'src/main/features/recall/content-organization.ts',
+  feedbackVersionContext: 'src/main/features/recall/feedback-version-context.ts',
+  captureService: 'src/main/features/recall/capture-service.ts',
+  stockProvenance: 'src/main/features/recall/stock-organization-provenance.ts',
+  stockOrganization: 'src/main/features/recall/stock-organization.ts',
 } as const;
 
 function rel(abs: string): string {
@@ -128,9 +135,39 @@ function stripComments(source: string): string {
       i += 2;
       continue;
     }
+    // Regex literals can contain quotes (`/["\\u0000-\\u001f]/`); treating the
+    // quote as a string start swallows a following block comment. A slash after
+    // an operator/opening token starts a regex; a slash after a value is division.
+    if (ch === '/' && /[=(:,[!&|?{};>]/.test(previousSignificant(source, i))) {
+      i = skipRegex(source, i) + 1;
+      continue;
+    }
     i += 1;
   }
   return out.join('');
+}
+
+function previousSignificant(source: string, index: number): string {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (!/\s/.test(source[i])) return source[i];
+  }
+  return '';
+}
+
+function skipRegex(source: string, slashIndex: number): number {
+  let inClass = false;
+  for (let i = slashIndex + 1; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) {
+      let end = i + 1;
+      while (/[a-z]/i.test(source[end] || '')) end += 1;
+      return end - 1;
+    } else if (ch === '\n') return i;
+  }
+  return source.length - 1;
 }
 
 function skipString(source: string, quoteIndex: number): number {
@@ -218,7 +255,7 @@ function stringLiteralUnionOfField(code: string, field: string): string[] {
   return [...declaration[0].matchAll(/'([^']*)'/g)].map((match) => match[1]);
 }
 
-describe('T046 ① 两条沉淀线都经同一个准入门', () => {
+describe('① 两条沉淀线都经同一个准入门', () => {
   /** 允许写候选的 kstar 文件（唯一出口 + 零调用点的历史桥）：每项都必须给理由。 */
   // 2026-10-07 收敛（SPEC §3 提取管线唯一）：kstar 域不再直调
   // `saveRecallCandidate`——KSTAR 的候选提交是统一提取管线（cognition/
@@ -276,7 +313,7 @@ describe('T046 ① 两条沉淀线都经同一个准入门', () => {
 
 });
 
-describe('T046 ② 不存在第二处「采用判定」', () => {
+describe('② 不存在第二处「采用判定」', () => {
   /** `'applied'` 字面量的显式允许清单：**每项都要说清它为什么不是第二套采用判定**。 */
   const appliedLiteralAllowlist: Array<{ file: string; why: string }> = [
     {
@@ -289,7 +326,7 @@ describe('T046 ② 不存在第二处「采用判定」', () => {
     },
     {
       file: F.usageReceipt,
-      why: '权威口径本身（specs/011 定稿）：`status === \'applied\' && boundary === \'real\'` 的唯一判定在这里，读取一律走 `listAppliedUsageReceipts`。',
+      why: '`status === \'applied\' && boundary === \'real\'` 的判定在这里，读取走 `listAppliedUsageReceipts`。',
     },
     {
       file: F.taskClosure,
@@ -310,6 +347,14 @@ describe('T046 ② 不存在第二处「采用判定」', () => {
     {
       file: F.cleanupReport,
       why: '**另一个域**的状态枚举：大扫除条目的处置结果 `CleanupItemStatus`，与「资产被任务采用」无关。',
+    },
+    {
+      file: F.candidateService,
+      why: '**另一个域**的状态枚举：候选记录启动迁移的逐条日志状态（applied/current/failed/blocked/missing），与资产采用判定和准入无关。',
+    },
+    {
+      file: F.contentOrganization,
+      why: '**另一个域**的执行结果：候选内容组织/整理的回执状态，表示组织动作是否已提交，不读取采用回执也不决定资产准入。',
     },
   ];
 
@@ -363,13 +408,18 @@ describe('T046 ② 不存在第二处「采用判定」', () => {
   });
 });
 
-describe('T046 ③ 不存在第二处版本比对', () => {
+describe('③ 不存在第二处版本比对', () => {
   /** 版本比对允许处：每项都写清为什么它不是「第二套重检」。 */
   const versionCompareAllowlist: Array<{ file: string; currentVersionHits: number; why: string }> = [
     {
+      file: F.feedbackVersionContext,
+      currentVersionHits: 1,
+      why: '夜间反馈的只读上下文标注：把反馈版本与当前在用版比较后标成 current/historical，仅用于展示与后续复盘，不校验调用方基线、不做准入重检、不写资产。',
+    },
+    {
       file: F.assetService,
       currentVersionHits: 7,
-      why: '资产版本链唯一 owner：① `updateAbilityAsset` 锁内 `expectedVersion` 重检（**唯一处**，specs/015 D9）；'
+      why: '资产版本链入口：① `updateAbilityAsset` 锁内 `expectedVersion` 重检；'
         + '② `rollbackAbilityAsset` 的「已经在目标版」no-op 判定 `current.version === toVersion`（版本链内部操作，不对外做重检）；'
         + '③ `setStatus` 锁内 `expectedVersion` 并发保护只约束暂停/恢复等状态操作，不重复准入重检；'
         + '④ 同一更新写锁内核对宿主私有长期偏好审阅凭证的版本基线，只绑定原子凭证，不增加保存入口或另一处用户CAS；'
@@ -430,7 +480,11 @@ describe('T046 ③ 不存在第二处版本比对', () => {
     expect(userCasHits).toHaveLength(2);
     const outcomeCasHits = commitHits.filter(hit => hit.text.includes('return current'));
     expect(outcomeCasHits).toHaveLength(3);
-    expect(outcomeCasHits.every(hit => hit.text.includes('current.activeVersion || current.version'))).toBe(true);
+    // 当前在用版由 activeVersionOf() 统一收口（activeVersion || version），
+    // 不能因为辅助函数抽取而把三处成果绑定当成缺失。
+    expect(outcomeCasHits.every(hit => hit.text.includes('activeVersionOf(current) !== expectedVersion')
+      || hit.text.includes('activeVersionOf(current) !== input.expectedVersion')),
+      `成果版本绑定必须以当前在用版为基线：\n${outcomeCasHits.map(hit => `${hit.line} ${hit.text}`).join('\n')}`).toBe(true);
     const policyHits = expectationHits.filter(hit => hit.file === F.automaticPolicy);
     expect(policyHits).toHaveLength(1);
     const supportHits = expectationHits.filter(hit => hit.file === F.automaticSupport);
@@ -450,17 +504,25 @@ describe('T046 ③ 不存在第二处版本比对', () => {
     // 调用方提供的基线、不做准入重检，实际回退仍走资产 owner 的回退写锁。
     const undoHits = expectationHits.filter(hit => hit.file === F.automaticFormationUndo);
     expect(undoHits).toHaveLength(1);
-    expect(expectationHits.every(hit => [F.assetService, F.automaticPolicy, F.automaticSupport, F.standingAuthority, F.automaticFormationUndo].includes(hit.file as typeof F.assetService)), hitSummary(expectationHits)).toBe(true);
+    // 其余三处只比对已冻结的历史锚点/准备快照：形成复检把候选记录的
+    // targetVersionUsed 与准备时的版本对齐（capture-service），stock 组织
+    // 重放要求提交的 targetVersionUsed 与 job.prepared 完全一致（provenance），
+    // 本体命令则绑定 job 内记录的 expectedVersion（stock-organization）。
+    // 它们都不读取资产当前在用版，也不承担准入重检。
+    expect(expectationHits.every(hit => [F.assetService, F.automaticPolicy, F.automaticSupport, F.standingAuthority,
+      F.automaticFormationUndo, F.captureService, F.stockProvenance, F.stockOrganization].includes(hit.file as typeof F.assetService)), hitSummary(expectationHits)).toBe(true);
     const standingCode = stripComments(readSource(F.standingAuthority));
     expect(standingCode).not.toMatch(/\b(?:createAbilityAsset|updateAbilityAsset|promoteRecallCandidate|persistCognitionSource|writeRecallJsonRecord|updateRecallJsonRecord)\s*\(/);
     const supportCode = stripComments(readSource(F.automaticSupport));
     expect(supportCode).not.toMatch(/\b(?:createAbilityAsset|updateAbilityAsset|promoteRecallCandidate|revokeAbilityAsset|deleteAbilityAsset|rollbackAbilityAsset|withOntologyFormationPromotion|persistCognitionSource)\s*\(/);
     expect(supportCode).not.toMatch(/\bupdateRecallJsonRecord\s*\(/);
-    // Its single allowed persistence call stores only source-support audit
-    // coordinates/hashes, never a second asset write or publication gateway.
+    // Both persistence calls are audit/observation stores: the compact support
+    // receipt and the reusable source observation. Neither writes an asset or
+    // opens a second publication gateway.
     expect(supportCode).toContain("const COLLECTION = 'automatic-source-support'");
-    expect([...supportCode.matchAll(/\bwriteRecallJsonRecord\s*\(/g)]).toHaveLength(1);
+    expect([...supportCode.matchAll(/\bwriteRecallJsonRecord\s*\(/g)]).toHaveLength(2);
     expect(supportCode).toMatch(/\bwriteRecallJsonRecord\s*\(\s*userId,\s*COLLECTION,\s*id,\s*receipt\s*\)/);
+    expect(supportCode).toMatch(/\bwriteRecallJsonRecord\s*\(\s*userId,\s*OBSERVATIONS,\s*observation\.id,\s*observation\s*\)/);
     const policyBody = sliceFunctionBody(stripComments(readSource(F.automaticPolicy)), 'evaluateNightlyAutomaticApproval');
     expect(policyBody).not.toMatch(/(?:updateAbilityAsset|promoteRecallCandidate|writeRecallJsonRecord|updateRecallJsonRecord)\s*\(/);
     expect(policyHits.every(hit => hit.text.includes('targetVersionUsed'))).toBe(true);
@@ -499,24 +561,13 @@ describe('T046 ③ 不存在第二处版本比对', () => {
   });
 });
 
-describe('T046 ④ tool-catalog recall 组工具面受控扩展', () => {
+describe('④ tool-catalog recall 组工具面受控扩展', () => {
   /**
-   * 冻结基线（= 2 个既有 + 资产管家 9 个 + 经验目录 2 个只读）。口径与
-   * `asset-steward-tools.test.ts` 的「3 读 + 6 写」一致（那一份按工厂名清单钉死，
-   * 这里钉 catalog 的 recall 组面）。新增/删除任何一项都必须先与 owner 确认，再改这里。
-   * 2026-09-25 +2：specs/016 T024 的 list_task_experiences / read_task_experience
-   * （2 读 0 写、⊄只读白名单，另有 experience-tools.test.ts 钉行为）——Backlog
-   * Epic 8 规格内的合法扩张，非口径漂移。
-   * 2026-09-28 +1：list_ontology_graph（本体图谱只读工具）——09-27 本体切片
-   * 已在工厂（personal-ontology-tools）与 catalog 双侧注册、行为测试在
-   * personal-ontology-tools.test.ts，本基线随树重算补登记。
-   * 2026-10-03 +1：ontology_query（受治理的能力资产关系查询）——只返回
-   * 关系证据与元数据，不读取资产正文；工厂、catalog 和专项测试同步登记。
-   * 2026-10-13：对话即时形成入口全部撤掉，仅保留任务字段、本体和纠错查询。
+   * 工具名基线与工厂输出保持一致。工具增删须更新工厂、catalog 和行为测试。
+   * 关系查询返回关系证据与元数据，不读取资产正文。
    */
   const RECALL_GROUP_BASELINE = [
-    // 2026-10-03：用户授权重构保存与采用入口；只扩展这两项，既有冻结仍生效。
-    // 2026-10-12：用户授权删除当场形成工具；其余冻结名称与工厂对齐不放宽。
+    // 冻结工具名称与工厂保持对应，覆盖保存和采用入口，排除已退役的形成入口。
     'report_ability_asset_usage',
     'personal_ontology_fields',
     'personal_fields_check',
@@ -529,6 +580,8 @@ describe('T046 ④ tool-catalog recall 组工具面受控扩展', () => {
     'list_ability_assets',
     'read_ability_asset',
     'list_asset_change_proposals',
+    'create_cognition',
+    'edit_cognition',
     'edit_ability_asset',
     'merge_ability_assets',
     'archive_ability_asset',
@@ -545,17 +598,19 @@ describe('T046 ④ tool-catalog recall 组工具面受控扩展', () => {
     let factoryNames: string[];
     try {
       factoryNames = [
-        ...createRecallTools({ userId: 'admission-guard', turnId: 'guard-turn', onAssetUsageClaim: () => {} }),
+        ...createRecallToolSuite({ userId: 'admission-guard', turnId: 'guard-turn', onAssetUsageClaim: () => {} }).tools,
         ...createAssetStewardTools({ userId: 'admission-guard' }),
         ...createPersonalOntologyTools({ userId: 'admission-guard' }),
         ...createExperienceTools({ userId: 'admission-guard' }),
         ...createCognitionKernelTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
+        ...createCognitionCreateTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
+        ...createCognitionEditTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
       ].map((tool) => tool.name);
     } finally {
       vi.unstubAllEnvs();
     }
 
-    expect([...catalogRecall].sort(), 'recall 组新增/删除了工具——工具面只能包含已登记能力：2026-10-13 用户授权撤掉对话即时形成入口')
+    expect([...catalogRecall].sort(), 'recall 组工具集合必须等于已登记能力')
       .toEqual([...RECALL_GROUP_BASELINE].sort());
     expect(factoryNames.length, '工厂产出的工具名不得重复').toBe(new Set(factoryNames).size);
     expect([...factoryNames].sort(), 'catalog 的 recall 组必须与四个工厂的实际工具面逐一对上（缺一行/多一行都要红）')

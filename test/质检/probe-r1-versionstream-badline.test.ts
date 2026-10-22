@@ -65,8 +65,9 @@ describe('探针 r1 › 版本流坏行：版本管理整流拒绝且无自愈',
     expect(recallJsonlPath(UID, 'ability-asset-versions', a.id)).toContain('ability-asset-versions');
   });
 
-  // 此用例要求按行读取降级；恢复前须对齐证据不可读与证据缺失的错误语义。
-  it.skip('版本流撕裂尾行：按行读取保留有效版本，追加与坏行隔离', async () => {
+  // 2026-10-19 裁决落地：版本流读侧逐行降级（skipMalformedLines 为该流
+  // 显式 opt-in；kstar 证据流保持整流拒绝，「证据不可读≠证据缺失」不变）。
+  it('版本流撕裂尾行：按行读取保留有效版本，追加与坏行隔离', async () => {
     const { assets, recallJsonlPath } = await mod();
     const victim = await mkRuleAsset('aa-vs-bad', '受害资产正文 v1');
     await assets.updateAbilityAsset(UID, victim.id, { title: '演示纪律', statement: '受害资产正文 v2', ...ACT });

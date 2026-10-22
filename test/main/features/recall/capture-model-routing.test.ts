@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ buildRunner: vi.fn(), run: vi.fn(), cli: vi.fn(), detect: vi.fn(), budget: vi.fn(),
+const mocks = vi.hoisted(() => ({ buildRunner: vi.fn(), run: vi.fn(), cli: vi.fn(), detect: vi.fn(), budget: vi.fn(), outcome: vi.fn(),
   configured: true, thinking: 'auto' as 'auto' | 'high' }));
 vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: mocks.buildRunner }));
 vi.mock('../../../../src/main/features/config', () => ({ getThinkingLevel: () => mocks.thinking }));
 vi.mock('../../../../src/main/features/auth', () => ({ hasConfiguredModelForUser: () => ({ configured: mocks.configured }) }));
 vi.mock('../../../../src/main/features/local_agents/registry', () => ({ detectAll: mocks.detect }));
 vi.mock('../../../../src/main/features/local_agents/runner', () => ({ run: mocks.cli }));
-vi.mock('../../../../src/main/features/recall/capture-model-budget', () => ({ withCaptureModelBudget: mocks.budget }));
+vi.mock('../../../../src/main/features/recall/capture-model-budget', () => ({ withCaptureModelBudget: mocks.budget, recordCaptureModelOutcome: mocks.outcome }));
 import { runRecallCaptureModel } from '../../../../src/main/features/recall/capture-model-routing';
 const routes = [{ provider: 'openai', model: 'first' }, { provider: 'anthropic', model: 'second' }];
 const options = { sessionId: 'memory-test', systemPrompt: 'analyze', message: 'source', modelCandidates: routes };
 const success = { text: 'complete response', meta: { aborted: false } };
 beforeEach(() => {
+  mocks.outcome.mockReset().mockResolvedValue(undefined);
   mocks.thinking = 'auto';
   mocks.configured = true;
   mocks.cli.mockReset().mockResolvedValue({ status: 'completed', output: 'CLI complete' });
@@ -110,4 +111,31 @@ describe('nightly capture model routing', () => {
     await runRecallCaptureModel('user', { ...options, maxOutputTokens: 2048 });
     expect(mocks.buildRunner.mock.calls[0][0]).toMatchObject({ maxOutputTokens: 2048 });
   });
+});
+it('preserves the model failure checkpoint reason when the runner turns a dispatch rejection into an error envelope', async () => {
+  const held = Object.assign(new Error('Host failure guard tripped'), { code: 'ABORT_ERR', reason: 'capture_model_failure_hold' });
+  mocks.budget.mockImplementation(async (_user, _context, _chars, run) => run(async () => { throw held; }));
+  mocks.buildRunner.mockImplementation(async params => ({ runner: { run: async () => {
+    try { await params.onModelDispatch(); } catch { return { text: '', meta: { aborted: true } }; }
+    throw new Error('Dispatch should not continue');
+  } } }));
+  await expect(runRecallCaptureModel('user', { ...options, budget: { jobId: 'stock-job', stage: 'grounding', source: 'stock_organization' } }))
+    .rejects.toBe(held);
+  expect(mocks.buildRunner).toHaveBeenCalledTimes(1);
+});
+
+it('counts one task outcome after fallback, not each unavailable route; cancellation is excluded', async () => {
+  const budget = { jobId: 'stock-job', stage: 'extraction' as const, source: 'stock_organization' as const };
+  mocks.run.mockResolvedValueOnce({ text: '', meta: { error: { kind: 'provider_error', message: 'Connection error.' } } });
+  await runRecallCaptureModel('user', { ...options, budget });
+  expect(mocks.buildRunner).toHaveBeenCalledTimes(2);
+  expect(mocks.outcome).toHaveBeenCalledExactlyOnceWith('user', budget, undefined);
+  mocks.outcome.mockClear();
+  mocks.run.mockResolvedValue({ text: '', meta: { error: { kind: 'provider_error', message: 'Connection error.' } } });
+  await runRecallCaptureModel('user', { ...options, budget });
+  expect(mocks.outcome).toHaveBeenCalledExactlyOnceWith('user', budget, 'connection');
+  mocks.outcome.mockClear();
+  const controller = new AbortController(); controller.abort();
+  await expect(runRecallCaptureModel('user', { ...options, budget, signal: controller.signal })).rejects.toMatchObject({ code: 'ABORT_ERR' });
+  expect(mocks.outcome).not.toHaveBeenCalled();
 });

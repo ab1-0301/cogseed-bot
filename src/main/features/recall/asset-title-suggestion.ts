@@ -1,13 +1,13 @@
 /**
- * LLM 起标题共享函数（设计《认知资产-四病整改设计-20260928》3.2/3.5 配套）。
+ * LLM 起标题共享函数。
  *
- * 输入 statement + type，输出一个**过 3.1 判定**的合规标题。供晋升线（不合规
- * summary 兜底）、存量「标题重起」轮（3.3）、跨会话记忆修正线（旧标题缺失或
+ * 输入 statement + type，输出通过标题校验的标题。供晋升线（不合规
+ * summary 兜底）、存量标题整理、跨会话记忆修正线（旧标题缺失或
  * 不合规时）调用；本文件只交付函数，不接调用方。
  *
  * 模型链与失败口径与 capture/skill-draft 同款：buildRunner（ephemeral、
  * disableTools）+ 严格 JSON 解析 + 分类失败码；开跑前 `hasConfiguredModelForUser`
- * 预检，不通过**明示失败**、不静默跳过（设计 3.3 模型预检口径）。输出不合规
+ * 预检，不通过时返回失败。输出不合规
  * （含非 JSON、超长、抄正文开头、标点结尾）按可重试处理：携带失败原因重试，
  * 总尝试次数（默认 3）耗尽后抛 `invalid_model_output`。
  */
@@ -147,7 +147,7 @@ export async function suggestAbilityAssetTitle(
   options: AbilityAssetTitleSuggestionOptions = {},
 ): Promise<AbilityAssetTitleSuggestion> {
   if (!safeId(userId)) throw new AbilityAssetTitleSuggestionFailure('model_failed', safeFailureMessage('model_failed'));
-  const statement = String(input.statement || '').replace(/\s+/g, ' ').trim().slice(0, 4_000);
+  const statement = String(input.statement || '').replace(/\s+/g, ' ').trim();
   if (!statement) {
     // 没有正文就没有可概括的对象：这是调用方的数据错误，不是模型失败，
     // 用 model_failed 码明示，不编造标题。
@@ -157,7 +157,7 @@ export async function suggestAbilityAssetTitle(
     ? Number(options.attempts)
     : 3;
 
-  // 模型预检（设计 3.3）：不通过则明示失败、勿静默跳过——模型配置在加密文件
+  // 模型预检：不通过则明示失败、勿静默跳过——模型配置在加密文件
   // 里无法离线确证，开跑前必须探测。
   if (!hasConfiguredModelForUser(userId).configured) {
     throw new AbilityAssetTitleSuggestionFailure('model_not_configured', safeFailureMessage('model_not_configured'));

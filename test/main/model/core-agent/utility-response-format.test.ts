@@ -78,10 +78,11 @@ describe('explicit utility JSON response format', () => {
       });
     }));
     const core = await import('#core-agent');
-    // Simulate a catalog version missing this configured model, while using
+    // Simulate a catalog version missing this configured model on the aliased
+    // catalog provider (`zai` resolves through `zai-coding-cn`), while using
     // the real configured template resolver and SDK for the resulting call.
     const actualGetModel = core.getPiModel;
-    vi.spyOn(core, 'getPiModel').mockImplementation((provider, model) => provider === 'zai' && model === 'glm-5.2'
+    vi.spyOn(core, 'getPiModel').mockImplementation((provider, model) => provider === 'zai-coding-cn' && model === 'glm-5.2'
       ? undefined : actualGetModel(provider, model));
     const catalog = await import('../../../../src/main/model/provider_catalog');
     expect(catalog.resolveConfiguredPiModel(core, 'zai', 'glm-5.2')).toMatchObject({ isConfiguredFallback: true, model: { api: 'openai-completions', id: 'glm-5.2' } });

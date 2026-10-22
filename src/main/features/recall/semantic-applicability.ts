@@ -67,6 +67,26 @@ export async function assessSemanticApplicability(userId: string, task: string, 
   const messageFor = (batch: RecallAbilityAssetRecord[]) => JSON.stringify({ currentTask: task, hostScope: context,
     currentTime: at, timeZone, candidates: batch.filter(asset => requested.has(asset.id)).map(candidate),
     comparisonCandidates: batch.filter(asset => !requested.has(asset.id)).map(candidate) });
+  // Length accounting stays incremental: serializing the whole batch again for
+  // every conflict group made packing O(n²) in the number of comparable assets.
+  const candidateJson = new Map<string, string>();
+  const candidateLength = (asset: RecallAbilityAssetRecord): number => {
+    let value = candidateJson.get(asset.id);
+    if (value === undefined) { value = JSON.stringify(candidate(asset)); candidateJson.set(asset.id, value); }
+    return value.length;
+  };
+  const emptyLength = JSON.stringify({ currentTask: task, hostScope: context, currentTime: at, timeZone,
+    candidates: [], comparisonCandidates: [] }).length;
+  const arrayLength = (count: number, total: number): number => count ? 1 + total + count : 2;
+  const messageLength = (batch: RecallAbilityAssetRecord[]): number => {
+    let requestedCount = 0, requestedLength = 0, comparisonCount = 0, comparisonLength = 0;
+    for (const asset of batch) {
+      const length = candidateLength(asset);
+      if (requested.has(asset.id)) { requestedCount += 1; requestedLength += length; }
+      else { comparisonCount += 1; comparisonLength += length; }
+    }
+    return emptyLength - 4 + arrayLength(requestedCount, requestedLength) + arrayLength(comparisonCount, comparisonLength);
+  };
   const batch: RecallAbilityAssetRecord[] = [], visited = new Set<string>();
   const unassessed: SemanticApplicabilityResult['unassessed'] = [];
   // Ranking comes from the host. Pack complete connected conflict groups into
@@ -78,7 +98,7 @@ export async function assessSemanticApplicability(userId: string, task: string, 
       if (!visited.has(other.id) && conflicts(group[i], other)) { visited.add(other.id); group.push(other); }
     }
     const next = [...batch, ...group];
-    const reason = next.length > 12 ? 'candidate_limit' : messageFor(next).length > 96_000 ? 'context_limit' : undefined;
+    const reason = next.length > 12 ? 'candidate_limit' : messageLength(next) > 96_000 ? 'context_limit' : undefined;
     if (reason) for (const asset of group.filter(asset => requested.has(asset.id)))
       unassessed.push({ assetId: asset.id, version: version(asset), reason });
     else batch.push(...group);

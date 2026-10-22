@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-// 查重金字塔（2026-09-19 合并实施）：findSemanticDuplicate 在"≥0.85 重复"之外
+// 查重金字塔：findSemanticDuplicate 在"≥0.85 重复"之外
 // 必须同时报出 0.70–0.85 的最佳相关命中（related），供 L2 质量差分档与 L3
 // 归族取用。embedQuery 故意 mock 成抛错：缓存注入命中时不触发，意外走到真实
 // embedding 会直接报错暴露，测试只依赖注入的向量。
@@ -176,5 +176,24 @@ describe('findSemanticDuplicate related layer', () => {
     if (outcome.status !== 'no_match') return;
     expect(outcome.related?.id).toBe('cand-related');
     expect(outcome.related?.kind).toBe('candidate');
+  });
+
+  it('treats unequal vector dimensions as unmeasured instead of comparing a shared prefix', async () => {
+    const similarity = await import('../../../../src/main/features/recall/similarity');
+    expect(similarity.cosineScore([1, 0], [1, 0, 0])).toBeNaN();
+    expect(similarity.cosineScore([1, 0], [1, 0])).toBe(1);
+  });
+
+  it('does not serve a cached vector from a previous embedding dimension after the model changes', async () => {
+    const similarity = await import('../../../../src/main/features/recall/similarity');
+    similarity.clearEmbedCacheForTest();
+    similarity._injectEmbeddingForTest(UID, 'old-space text', [1, 0]);
+    expect(await similarity.embedForDedup(UID, 'old-space text')).toEqual([1, 0]);
+    expect(embedding.query).not.toHaveBeenCalled();
+    embedding.query.mockResolvedValue([1, 0, 0]);
+    embedding.batch.mockResolvedValue([[1, 0, 0]]);
+    expect(await similarity.embedForDedup(UID, 'new-space text')).toEqual([1, 0, 0]);
+    expect(await similarity.embedForDedup(UID, 'old-space text')).toEqual([1, 0, 0]);
+    expect(embedding.query).toHaveBeenCalledWith('old-space text');
   });
 });
