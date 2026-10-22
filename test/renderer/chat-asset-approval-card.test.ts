@@ -285,6 +285,20 @@ describe('chat asset approval card — 编辑回传', () => {
     });
   });
 
+  it('标签在决定期间被改过：落作废终态并说明原因', async () => {
+    const el = fakeCard();
+    card.render(el, payloadFixture(), viewFixture());
+    const port = fakePort({
+      ok: false,
+      state: 'superseded',
+      tagConflict: { baselineTags: [], currentTags: ['重要'] },
+    });
+    await card.resolve(el, payloadFixture(), 'confirm', port);
+    expect(el.dataset.status).toBe('superseded');
+    expect(el.innerHTML).not.toContain('data-asset-approval-action');
+    expect(port.alert).toHaveBeenCalledWith(locale['recall.asset_approval.tag_conflict_superseded']);
+  });
+
   it('确认时把编辑后的内容一起回传，并按结果落到已确认状态', async () => {
     const el = fakeCard([
       { dataset: { assetApprovalField: 'statement' }, value: '用户改过的正文' },

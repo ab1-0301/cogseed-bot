@@ -1599,6 +1599,9 @@
     if (code === 'version_conflict') {
       return T('cognition.inbox_error_version_conflict', '这条资产刚被别的改动更新过（版本冲突），请重试。');
     }
+    if (code === 'tags_conflict') {
+      return T('cognition.inbox_error_tags_conflict', '这条资产的标签在你看过之后被改过，这条提议已作废；AI 会基于最新内容重新提议。');
+    }
     if (code === 'promotion_gate_rejected') {
       // 2026-09-29 第 2 批：冲突选边后半程——另一边已出局，保留侧没过晋升
       // 闸门。主进程 message 已是人话（含原因与去向），这里只保证兜底文案。

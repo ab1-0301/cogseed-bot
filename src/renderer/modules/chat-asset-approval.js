@@ -541,7 +541,17 @@
             { a: String(result.versionConflict.baselineVersion || ''), b: String(result.versionConflict.currentVersion || '') }));
           return;
         }
-        // 已处置、并发回滚或资产不可达也可能返回 {ok:false, state, message}。
+        // 标签在提议后别处被改过：标签不 bump 版本，版本重检看不见它；
+        // 主进程的标签 CAS 已把提议作废，这里按同一终态收口并说明原因。
+        if (result && result.tagConflict) {
+          card.dataset.busy = '';
+          card.classList.remove('is-busy');
+          card._assetApprovalPendingHydration = null;
+          render(card, payload, { ...(card._assetApprovalView || {}), state: String(result.state || 'superseded') });
+          await io.alert(tr('recall.asset_approval.tag_conflict_superseded',
+            '这条资产的标签在你看卡片之后被改过，这条提议已作废；AI 会基于最新内容重新提议。'));
+          return;
+        }
         // 按真实终态关闭卡片，保留回执说明，避免把已结束的提议恢复为可操作。
         if (result && result.state && String(result.state) !== 'pending') {
           card.dataset.busy = '';
