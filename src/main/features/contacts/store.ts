@@ -171,17 +171,43 @@ export async function listContacts(userId: string): Promise<ContactRecord[]> {
   // Hub 是关系权威（D-1）：配了就用服务端结果，同时把它写回本机缓存供离线读。
   const remote = await hubListContacts();
   if (remote) {
-    const contacts = remote.map((row) => ({
-      userId: row.accountId,
-      name: row.name || row.accountId,
-      online: row.online === true,
-      addedAt: new Date().toISOString(),
-    }));
+    // 关系来自 Hub，但「默认接待范围」只是本机偏好——Hub 不存它。直接覆盖会把
+    // 用户选的 agent/工作区清空（下次接待只剩默认值），所以按 userId 合并回来。
+    const cached = await readContactsFile(userId).catch(() => ({ version: CONTACTS_VERSION, contacts: [] as ContactRecord[] }));
+    const preferences = new Map(cached.contacts.map((row) => [row.userId, row]));
+    const contacts = remote.map((row) => {
+      const previous = preferences.get(row.accountId);
+      return {
+        userId: row.accountId,
+        name: row.name || row.accountId,
+        online: row.online === true,
+        addedAt: previous?.addedAt || new Date().toISOString(),
+        ...(previous?.assistantAgentId ? { assistantAgentId: previous.assistantAgentId } : {}),
+        ...(previous?.defaultAgentId ? { defaultAgentId: previous.defaultAgentId } : {}),
+        ...(previous?.defaultWorkspace ? { defaultWorkspace: previous.defaultWorkspace } : {}),
+      };
+    });
     await writeContactsFile(userId, contacts);
     return contacts.sort((a, b) => String(a.name).localeCompare(String(b.name)));
   }
   const file = await readContactsFile(userId);
   return file.contacts.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+/**
+ * Read one contact from the local cache only (no Hub round trip).
+ *
+ * Used on a hot path — every inbound A2A question — where the answer must be
+ * synchronous with the message and a 5 s Hub timeout would stall the reception.
+ * The cache is refreshed whenever the roster is listed (contacts page, accepting a
+ * request), which is exactly when a relationship can appear.
+ */
+export async function getCachedContact(userId: string, contactUserId: string): Promise<ContactRecord | null> {
+  const target = String(contactUserId || '').trim();
+  if (!target) return null;
+  const file = await readContactsFile(assertUserId(userId)).catch(() => null);
+  if (!file) return null;
+  return file.contacts.find((row) => row.userId === target) || null;
 }
 
 export async function lookupPhone(userId: string, phone: string): Promise<PhoneLookupResult> {

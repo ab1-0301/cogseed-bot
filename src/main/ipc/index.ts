@@ -42,7 +42,10 @@ import * as groupChat from '../features/group_chat';
 import * as contacts from '../features/contacts/store';
 import * as a2aConsultations from '../features/a2a/consultations';
 import * as a2aRelay from '../features/a2a/relay-client';
-import { handleInboundQuestion } from '../features/a2a/reception-service';
+import { handleInboundQuestion, confirmReception, declineReception } from '../features/a2a/reception-service';
+import { runReception, type ReceptionQuestion } from '../features/a2a/reception-run';
+import { scheduleReceptionNudge, cancelReceptionNudge } from '../features/a2a/reception-nudge';
+import { startRelayPump } from '../features/a2a/relay-pump';
 import * as confirmCards from '../features/group_chat/confirm-cards';
 import { GroupEventChatProjector } from '../features/chat_events/project-group-event';
 import {
@@ -3745,15 +3748,47 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       proposedReply: String(proposedReply || ''),
     }),
   }),
-  // A2A 接待（AC-04/05）：把一条入站问题落成一个接访会话（首问停在 waiting）。
-  'a2a.reception.handle': async ({ messageId, fromAccount, conversationId, text }, ctx) => ({
-    outcome: await handleInboundQuestion(ctx.userId, {
-      messageId: String(messageId || ''),
-      fromAccount: String(fromAccount || ''),
-      conversationId: String(conversationId || ''),
-      text: String(text || ''),
-    }),
-  }),
+  // A2A 接待（AC-04/05）：一条入站问题 → 决策（首问停在 waiting）+ 必要时开跑。
+  // 运行不在这里等：一次接待可能跑几分钟，IPC 只回「开始了没有」。
+  'a2a.reception.receive': async ({ messageId, fromAccount, conversationId, text, fromName }, ctx) => {
+    const question = _a2aReceptionQuestion({ messageId, fromAccount, conversationId, text, fromName });
+    const decision = await handleInboundQuestion(ctx.userId, question);
+    if (decision.accepted === false) return { accepted: false, reason: decision.reason };
+    const { outcome } = decision;
+    if (outcome.awaitingConfirmation) {
+      // 本人还没确认：5 分钟后代说一句「稍后回复」（D-23），确认/拒绝时取消。
+      scheduleReceptionNudge(ctx.userId, outcome.conversationId, question.fromAccount);
+      // 联系人详情里设过的默认接待范围预填进确认弹窗（FR-06）；仍要本人点确认。
+      const contact = await contacts.getCachedContact(ctx.userId, question.fromAccount).catch(() => null);
+      return {
+        accepted: true,
+        awaitingConfirmation: true,
+        conversationId: outcome.conversationId,
+        marker: outcome.marker,
+        ...(contact?.defaultWorkspace ? { defaultWorkspace: contact.defaultWorkspace } : {}),
+      };
+    }
+    _startA2AReceptionAnswer(ctx.userId, question);
+    return { accepted: true, awaitingConfirmation: false, started: true, conversationId: outcome.conversationId, marker: outcome.marker };
+  },
+  // 接收方确认接待（D-04）：waiting → active，然后按这次确认的范围开跑。
+  'a2a.reception.confirm': async ({ conversationId, workspace, messageId, fromAccount, text, fromName }, ctx) => {
+    const confirmed = await confirmReception(ctx.userId, { conversationId: String(conversationId || ''), workspace });
+    if ('error' in confirmed) return { confirmed: false, error: confirmed.error };
+    cancelReceptionNudge(ctx.userId, String(conversationId || ''));
+    const question = _a2aReceptionQuestion({ messageId, fromAccount, conversationId, text, fromName });
+    // 没有原文就无法回答（例如界面已刷新丢掉那条消息）；确认本身仍然生效。
+    if (!question.text) return { confirmed: true, started: false, marker: confirmed.marker };
+    _startA2AReceptionAnswer(ctx.userId, question);
+    return { confirmed: true, started: true, marker: confirmed.marker };
+  },
+  // 接收方拒绝这次来访（不回答，也不替本人编话）。
+  'a2a.reception.decline': async ({ conversationId }, ctx) => {
+    const declined = await declineReception(ctx.userId, String(conversationId || ''));
+    if ('error' in declined) return { declined: false, error: declined.error };
+    cancelReceptionNudge(ctx.userId, String(conversationId || ''));
+    return { declined: true, marker: declined.marker };
+  },
   // A2A 消息中转（H-04）：客户端经 Hub 互发跨方消息。
   'a2a.relay.send': async ({ to, conversationId, kind, text }) => ({
     sent: await a2aRelay.sendRelayMessage({
@@ -3763,9 +3798,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       text: String(text || ''),
     }),
   }),
-  'a2a.relay.poll': async ({ since } = {}) => ({
-    messages: (await a2aRelay.pollRelayMessages(since ? String(since) : undefined)) || [],
-  }),
+  // 注意：没有 `a2a.relay.poll`。relay 投递即删，轮询只能有一个消费者，那就是
+  // 主进程的 relay 泵（`a2a/relay-pump.ts`）；渲染层收 `a2a:relay` 推送。
   // 会话的 A2A 标识（前端据此显示「确认中」等状态；关系权威仍在 Hub）。
   'a2a.conversationMarker': async ({ conversationId } = {}, ctx) => {
     const cid = String(conversationId || '');
@@ -7058,6 +7092,46 @@ setInteractionBroadcast((uid, event) => {
   if (push) push(event);
 });
 
+/** A2A 接待：把 IPC 入参收敛成一条问题（形状与长度在边界上挡住）。 */
+function _a2aReceptionQuestion(raw: Record<string, unknown>): ReceptionQuestion {
+  const name = String(raw.fromName || '').trim();
+  return {
+    messageId: String(raw.messageId || '').trim().slice(0, 128),
+    fromAccount: String(raw.fromAccount || '').trim().slice(0, 128),
+    conversationId: String(raw.conversationId || '').trim().slice(0, 128),
+    text: String(raw.text || '').trim().slice(0, 16_000),
+    ...(name ? { fromName: name.slice(0, 120) } : {}),
+  };
+}
+
+/**
+ * 后台跑一次接待：IPC 不等结果，结果经 `a2a:relay` 推回渲染层。
+ *
+ * 失败不重试——relay 投递即删，没有可重放的消息；台账已经把这条记成 failed，
+ * 对端在运行侧也会收到一句失败说明（不会挂着）。
+ */
+function _startA2AReceptionAnswer(userId: string, question: ReceptionQuestion): void {
+  void (async () => {
+    let status = 'failed';
+    try {
+      const result = await runReception(userId, question);
+      status = result.status;
+    } catch (error) {
+      log.warn('a2a reception run crashed', {
+        conversationId: question.conversationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    // 与 `relay-pump` 用同一个事件通道：渲染层只认 `a2a:relay`。
+    broadcastToRenderer('a2a:relay', {
+      type: 'reception-result',
+      conversationId: question.conversationId,
+      messageId: question.messageId,
+      status,
+    });
+  })();
+}
+
 /** 多 Agent 名单的形状检查：`undefined` → 缺省；非法项 → null（调用方拒绝整条）。 */
 function _safeAgentIdList(raw: unknown): string[] | null {
   if (raw === undefined || raw === null) return [];
@@ -7814,6 +7888,19 @@ export const p3394BridgeIpcPort = new P3394IpcChannel('ipc', {
 });
 
 export function register(): void {
+  // A2A relay 泵：relay 投递即删，主进程是唯一消费者，渲染层只收 `a2a:relay`
+  // 推送（AC-04/05 的接待不依赖用户正开在某个会话里）。
+  try {
+    startRelayPump({
+      activeUserId: async () => (await users.getOrCreateSelfUser()).user_id,
+      onEvent: (event) => broadcastToRenderer('a2a:relay', event),
+    });
+  } catch (error) {
+    log.warn('a2a relay pump failed to start', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   // Desktop live-refresh rail: every persisted group-chat message (external
   // channel inbound included — nothing in the renderer holds a stream for
   // those conversations) is pushed to all windows so the sidebar and the

@@ -360,5 +360,7 @@
   "cognition.organization.unrecorded": "Não registrado",
   "cognition.organization.originals": "Itens originais (arquivados após confirmação)",
   "cognition.organization.results": "Novo conteúdo",
-  "cognition.organization.excerpts": "Trechos de origem"
+  "cognition.organization.excerpts": "Trechos de origem",
+  "a2a.reception.answer_failed": "Não consegui responder isso agora — pergunte novamente mais tarde.",
+  "a2a.reception.pending_reply": "Este assunto precisa da minha confirmação; respondo em breve."
 }

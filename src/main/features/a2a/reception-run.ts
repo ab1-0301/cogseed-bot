@@ -1,0 +1,421 @@
+/**
+ * A2A 接待运行（AC-04/05/16/18）—— 把一条入站问题交给接收方的助理，并把回答送回去。
+ *
+ * 与 `reception-service.ts` 的分工：那边只决定「要不要问本人、会话该是什么状态」，
+ * 这边只做已经决定要做的事：在**已有会话**里跑一次普通助理回合，然后把最终回答经
+ * relay 发回发起方。两者分开是为了让「首问需确认」这条规则可以被单独验证。
+ *
+ * 三条边界，都是硬要求而不是提示词：
+ * - 只有 `role=receiver` 且 `state=active` 的会话能跑（D-04/D-11）——没有本人接受过
+ *   这次接访，助理就不回答，对端也就永远收不到「自动」的回音（AC-16）；
+ * - 回复走 group-chat bus 的普通入站路径（对端作为自己的 actor 说话），不新建派发
+ *   通道；接待工具策略由会话 marker 在运行侧自动收口（L2），这里不再重复裁剪；
+ * - 一条 relay 消息只回答一次：先落台账再跑，重复投递/重复点确认都是空操作。
+ *
+ * 运行失败或超时必须给对端一个答案（哪怕内容是「暂时答不上」）：relay 投递即删，
+ * 让它无限等等于把提问人挂死。
+ */
+
+import { createLogger } from '../../logger';
+import { readJson, safeId, writeJson, nowIso } from '../../storage';
+import { userA2AReceptionLedgerFile } from '../../paths';
+import { fileEditLock } from '../../util/locks';
+import { t } from '../../i18n';
+import { getConversation } from '../chats';
+import { parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
+import { isReceptionRun } from './reception-scope';
+import { sendRelayMessage, type RelayMessage } from './relay-client';
+
+const log = createLogger('a2a-reception');
+
+/** 一次接待运行的等待上限。超过就回一句「暂时答不上」，不让对端空等。 */
+export const A2A_RECEPTION_TIMEOUT_MS = 3 * 60 * 1000;
+/** 台账保留条数：只用来挡住重复投递，不需要长期历史。 */
+export const A2A_RECEPTION_LEDGER_LIMIT = 200;
+
+/** 本模块只认的保留 actor id（与 group_chat/state 一致，避免静态依赖）。 */
+const COMMANDER_ACTOR_ID = 'commander';
+const USER_ACTOR_ID = 'user';
+
+export interface ReceptionQuestion {
+  messageId: string;
+  fromAccount: string;
+  conversationId: string;
+  text: string;
+  /** 对端显示名（Hub 联表带回）；缺失时用账号兜底。 */
+  fromName?: string;
+}
+
+export type ReceptionRunStatus = 'answered' | 'failed' | 'not_active' | 'duplicate' | 'skipped';
+
+export interface ReceptionRunResult {
+  status: ReceptionRunStatus;
+  /** 实际发给对端的正文（失败时是失败说明）。 */
+  text?: string;
+  error?: string;
+}
+
+/** 只描述本模块用到的那部分 bus 事件（GroupEvent 的 message 分支）。 */
+export interface ReceptionBusEvent {
+  type: string;
+  turn_end?: boolean;
+  msg?: { from?: string; to?: unknown; text?: string };
+}
+
+export interface ReceptionEnqueueInput {
+  uid: string;
+  cid: string;
+  fromActorId: string;
+  /** 气泡上显示的对端原话。 */
+  text: string;
+  /** 模型看到的那一份（原话 + 接待口径 + 本人私下指示）。 */
+  model_text?: string;
+  forceTo: string[];
+  skipKstarRouting: boolean;
+  externalInbound: boolean;
+}
+
+/** 运行侧依赖；缺省走真实 bus / relay，测试注入替身。 */
+export interface ReceptionRunDeps {
+  enqueue?: (input: ReceptionEnqueueInput) => Promise<unknown>;
+  subscribe?: (userId: string, conversationId: string, listener: (ev: ReceptionBusEvent) => void) => Promise<() => void>;
+  addMember?: (userId: string, conversationId: string, actor: { kind: 'agent'; id: string; name: string }) => Promise<unknown>;
+  send?: (input: { to: string; conversationId: string; kind: RelayMessage['kind']; text: string }) => Promise<{ messageId: string } | null>;
+  timeoutMs?: number;
+}
+
+async function defaultEnqueue(input: ReceptionEnqueueInput): Promise<unknown> {
+  const bus = await import('../group_chat/bus');
+  return bus.enqueue(input as never);
+}
+
+async function defaultSubscribe(
+  userId: string,
+  conversationId: string,
+  listener: (ev: ReceptionBusEvent) => void,
+): Promise<() => void> {
+  const bus = await import('../group_chat/bus');
+  return bus.subscribe(userId, conversationId, listener as never);
+}
+
+async function defaultAddMember(
+  userId: string,
+  conversationId: string,
+  actor: { kind: 'agent'; id: string; name: string },
+): Promise<unknown> {
+  const state = await import('../group_chat/state');
+  return state.addMember(userId, conversationId, actor);
+}
+
+/** 对端在本会话里的 actor id：前缀 + 白名单字符，稳定且不会撞保留 id。 */
+export function a2aPeerActorId(accountId: string): string {
+  const sanitized = String(accountId || '')
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return `a2a_${sanitized || 'peer'}`;
+}
+
+/**
+ * 回复正文 → 可跨方的纯文本。
+ *
+ * 会话消息里允许出现 HTML（气泡渲染用），但 relay 只传文字：把标签与常见实体
+ * 折回文本，避免对端看到 `<span style=…>`。KStar 自评块是宿主内部信号，整段丢弃。
+ */
+export function toRelayPlainText(raw: unknown): string {
+  let text = typeof raw === 'string' ? raw : '';
+  if (!text) return '';
+  text = text.replace(/<kstar-review>[\s\S]*?<\/kstar-review>/gi, '');
+  text = text.replace(/<br\s*\/?>/gi, '\n');
+  text = text.replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
+  text = text.replace(/<[^>]+>/g, '');
+  text = text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&amp;/gi, '&');
+  return text.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+const ANSWER_FAILED_KEY = 'a2a.reception.answer_failed';
+const ANSWER_FAILED_FALLBACK = '这件事暂时没能回答，稍后再问我一次。';
+
+/** 失败时也要给对端一句话（relay 投递即删，不能让人无限等）。 */
+export function receptionFailureText(): string {
+  const text = t(ANSWER_FAILED_KEY);
+  return text && text !== ANSWER_FAILED_KEY ? text : ANSWER_FAILED_FALLBACK;
+}
+
+// ── 台账：一条 relay 消息只回答一次 ────────────────────────────────────────
+
+interface ReceptionLedgerEntry {
+  messageId: string;
+  conversationId: string;
+  peerUserId: string;
+  status: 'running' | 'answered' | 'failed';
+  at: string;
+}
+
+interface ReceptionLedgerFile { version: 1; entries: ReceptionLedgerEntry[] }
+
+const LEDGER_VERSION = 1 as const;
+
+function assertUserId(userId: string): string {
+  if (!userId || !safeId(userId)) throw new Error('invalid user id');
+  return userId;
+}
+
+async function readLedger(userId: string): Promise<ReceptionLedgerFile> {
+  const raw = await readJson<ReceptionLedgerFile>(userA2AReceptionLedgerFile(assertUserId(userId)));
+  const entries = Array.isArray(raw?.entries) ? raw.entries : [];
+  return {
+    version: LEDGER_VERSION,
+    entries: entries.filter((row) => row && typeof row.messageId === 'string'),
+  };
+}
+
+/** 占用一条消息；已经在台账里则返回 false（幂等键就在这里兑现）。 */
+async function reserveReception(
+  userId: string,
+  question: { messageId: string; conversationId: string; fromAccount: string },
+): Promise<boolean> {
+  const file = userA2AReceptionLedgerFile(assertUserId(userId));
+  return fileEditLock(file).runExclusive(async () => {
+    const ledger = await readLedger(userId);
+    if (ledger.entries.some((row) => row.messageId === question.messageId)) return false;
+    const next = [...ledger.entries, {
+      messageId: question.messageId,
+      conversationId: question.conversationId,
+      peerUserId: question.fromAccount,
+      status: 'running' as const,
+      at: nowIso(),
+    }];
+    await writeJson(file, { version: LEDGER_VERSION, entries: next.slice(-A2A_RECEPTION_LEDGER_LIMIT) });
+    return true;
+  });
+}
+
+/** 写回结果（覆盖同一 messageId 的 running 占位）。 */
+async function recordReceptionResult(
+  userId: string,
+  question: { messageId: string; conversationId: string; fromAccount: string },
+  status: 'answered' | 'failed',
+): Promise<void> {
+  const file = userA2AReceptionLedgerFile(assertUserId(userId));
+  await fileEditLock(file).runExclusive(async () => {
+    const ledger = await readLedger(userId);
+    const entry: ReceptionLedgerEntry = {
+      messageId: question.messageId,
+      conversationId: question.conversationId,
+      peerUserId: question.fromAccount,
+      status,
+      at: nowIso(),
+    };
+    const next = ledger.entries.filter((row) => row.messageId !== question.messageId);
+    next.push(entry);
+    await writeJson(file, { version: LEDGER_VERSION, entries: next.slice(-A2A_RECEPTION_LEDGER_LIMIT) });
+  });
+}
+
+// ── 运行 ────────────────────────────────────────────────────────────────
+
+/** 读会话的 A2A marker；读不到/不是接访会话都返回 null。 */
+async function readReceptionMarker(userId: string, conversationId: string): Promise<A2AConversationMarker | null> {
+  const conversation = await getConversation(userId, conversationId).catch(() => null);
+  const marker = parseA2AConversationMarker(conversation?.a2a);
+  return marker && isReceptionRun(marker) ? marker : null;
+}
+
+/**
+ * 等这次接待运行的收尾回答。
+ *
+ * 只收「说给本人」的 end-of-turn（`to` 含 user）：commander→agent 的过程汇报也是
+ * end-of-turn，但它不是给对端的答案。订阅先于入队完成，快回答不会漏。
+ */
+async function waitForAnswer(
+  subscribe: (listener: (ev: ReceptionBusEvent) => void) => Promise<() => void>,
+  excludedActors: Set<string>,
+  timeoutMs: number,
+): Promise<{ promise: Promise<string | null>; cancel: () => void }> {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let unsubscribe: (() => void) | null = null;
+  let resolveFn: (value: string | null) => void = () => {};
+
+  const finish = (value: string | null) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    unsubscribe?.();
+    unsubscribe = null;
+    resolveFn(value);
+  };
+
+  const promise = new Promise<string | null>((resolve) => {
+    resolveFn = resolve;
+  });
+
+  unsubscribe = await subscribe((ev) => {
+    if (settled) return;
+    if (!ev || ev.type !== 'message' || ev.turn_end !== true || !ev.msg) return;
+    const from = String(ev.msg.from || '');
+    if (!from || excludedActors.has(from)) return;
+    const to = Array.isArray(ev.msg.to) ? ev.msg.to.map((row) => String(row)) : [];
+    if (!to.includes(USER_ACTOR_ID)) return;
+    finish(typeof ev.msg.text === 'string' ? ev.msg.text : '');
+  });
+  timer = setTimeout(() => finish(null), Math.max(1, timeoutMs));
+
+  return { promise, cancel: () => finish(null) };
+}
+
+/**
+ * 这次运行模型该看到的消息正文（对端原话 + 接待口径）。
+ *
+ * `model_text` 是 bus 既有的「模型视角」字段：气泡上仍是对方的原话，模型看到的
+ * 是同一句前面多了接待规则与本人的私下指示（D-21/FR-32）。规则放提示词文件里，
+ * 只有易变的那部分（范围、对面是谁）在运行期拼进去。
+ */
+export async function buildReceptionModelText(input: {
+  userId: string;
+  conversationId: string;
+  peerName: string;
+  question: string;
+  workspace?: string;
+}): Promise<string> {
+  const parts: string[] = [];
+  try {
+    const { prompts } = await import('../../prompts/loader');
+    const scope = [
+      `- Visitor display name: ${input.peerName}`,
+      input.workspace
+        ? `- Read root (the only directory you may read): ${input.workspace}`
+        : '- No directory was granted for this visit; answer from general knowledge and the user\'s own instructions only.',
+      '- Writes, shell commands, skill scripts, connectors and network access are unavailable in this run.',
+    ].join('\n');
+    const guide = prompts.load('a2a_reception', { reception_scope: scope }).trim();
+    if (guide) parts.push(guide);
+  } catch (error) {
+    log.warn('reception prompt unavailable', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  // 接收方本人在会话里写下的私下指示：只对他自己的助理可见，绝不能发给对端。
+  try {
+    const { loadInstructionContext } = await import('./instructions');
+    const instructions = await loadInstructionContext(input.userId, input.conversationId);
+    if (instructions?.content) parts.push(instructions.content);
+  } catch (error) {
+    log.warn('reception instructions unavailable', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  parts.push(`<a2a-visitor-message>\n${input.question}\n</a2a-visitor-message>`);
+  return parts.join('\n\n');
+}
+
+/**
+ * 跑一次接待：对端的问题以对端自己的身份进入会话，助理的收尾回答被捕获后发回。
+ *
+ * 返回 `not_active` 而不是抛错，是因为调用方（IPC）要在「还没接受接访」时安静地
+ * 什么都不做；真正的失败（超时/relay 发不出去）才记为 `failed`。
+ */
+export async function runReception(
+  userId: string,
+  question: ReceptionQuestion,
+  deps: ReceptionRunDeps = {},
+): Promise<ReceptionRunResult> {
+  const cid = String(question.conversationId || '').trim();
+  const messageId = String(question.messageId || '').trim();
+  const peerUserId = String(question.fromAccount || '').trim();
+  const text = String(question.text || '').trim();
+  if (!safeId(cid) || !messageId || !peerUserId || !text) {
+    return { status: 'skipped', error: 'invalid question' };
+  }
+
+  const marker = await readReceptionMarker(userId, cid);
+  if (!marker) {
+    // 未经本人接受的来访不回答（D-04/AC-16）。
+    return { status: 'not_active' };
+  }
+
+  const normalized = { messageId, conversationId: cid, fromAccount: peerUserId };
+  if (!(await reserveReception(userId, normalized))) {
+    return { status: 'duplicate' };
+  }
+
+  const enqueue = deps.enqueue ?? defaultEnqueue;
+  const addMember = deps.addMember ?? defaultAddMember;
+  const send = deps.send ?? sendRelayMessage;
+  const subscribe = deps.subscribe ?? defaultSubscribe;
+  const peerName = String(question.fromName || '').trim() || peerUserId;
+  const peerActorId = a2aPeerActorId(peerUserId);
+
+  // 对端以自己身份出现在会话里：气泡显示对方名字，而不是「我」说的。
+  try {
+    await addMember(userId, cid, { kind: 'agent', id: peerActorId, name: peerName });
+  } catch (error) {
+    log.warn('reception peer actor registration failed', {
+      cid,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  let answer: string | null = null;
+  let waiter: { promise: Promise<string | null>; cancel: () => void } | null = null;
+  try {
+    waiter = await waitForAnswer(
+      (listener) => subscribe(userId, cid, listener),
+      // 对端自己的话和本人的话都不是「助理的回答」。
+      new Set([peerActorId, USER_ACTOR_ID]),
+      deps.timeoutMs ?? A2A_RECEPTION_TIMEOUT_MS,
+    );
+    const modelText = await buildReceptionModelText({
+      userId,
+      conversationId: cid,
+      peerName,
+      question: text.slice(0, 16_000),
+      ...(marker.workspace ? { workspace: marker.workspace } : {}),
+    });
+    await enqueue({
+      uid: userId,
+      cid,
+      fromActorId: peerActorId,
+      // 气泡显示对端原话；模型看到同一句 + 接待口径（D-21/FR-32）。
+      text: text.slice(0, 16_000),
+      model_text: modelText,
+      // 只有 CogSeed 本人（Commander）接待：外接 CLI 运行不经过 L2 工具策略，
+      // 把对端消息直接派给它们会绕过接待隔离（§15 边界）。
+      forceTo: [COMMANDER_ACTOR_ID],
+      skipKstarRouting: true,
+      externalInbound: true,
+    });
+    answer = toRelayPlainText(await waiter.promise);
+  } catch (error) {
+    log.warn('reception run failed', {
+      cid,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  } finally {
+    waiter?.cancel();
+  }
+
+  const ok = !!answer;
+  const outbound = answer || receptionFailureText();
+  let sent: { messageId: string } | null = null;
+  try {
+    sent = await send({ to: peerUserId, conversationId: cid, kind: 'answer', text: outbound });
+  } catch (error) {
+    log.warn('reception answer relay failed', {
+      cid,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  await recordReceptionResult(userId, normalized, ok && sent ? 'answered' : 'failed');
+  if (!sent) return { status: 'failed', text: outbound, error: 'relay unavailable' };
+  return ok ? { status: 'answered', text: outbound } : { status: 'failed', text: outbound, error: 'no answer' };
+}

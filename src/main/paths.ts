@@ -126,6 +126,8 @@ export const userContactRequestsFile  = (uid: string) => path.join(userLocalRoot
 export const userContactHistoryFile   = (uid: string) => path.join(userLocalRoot(uid), 'contact-history.jsonl');
 // A2A 请示（D-7）：接收方本人对助理拟回复的裁决，只存本机。
 export const userA2AConsultationsFile   = (uid: string) => path.join(userLocalRoot(uid), 'a2a-consultations.json');
+// A2A 接待运行台账（AC-04）：受理过的 relay 消息与结果，挡住重复投递与重复运行。
+export const userA2AReceptionLedgerFile = (uid: string) => path.join(userLocalRoot(uid), 'a2a-reception-ledger.json');
 
 // Creator Mode control-plane data. Cloud stores user-authored drafts, immutable
 // versions, state pointers, and audit history; local is reserved for machine-

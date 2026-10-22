@@ -360,5 +360,7 @@
   "cognition.organization.unrecorded": "未記録",
   "cognition.organization.originals": "元の項目（確認後にアーカイブ）",
   "cognition.organization.results": "新しい内容",
-  "cognition.organization.excerpts": "原文の根拠"
+  "cognition.organization.excerpts": "原文の根拠",
+  "a2a.reception.answer_failed": "いまはこの件に回答できませんでした。後でもう一度お尋ねください。",
+  "a2a.reception.pending_reply": "この件は本人の確認が必要です。追って返信します。"
 }

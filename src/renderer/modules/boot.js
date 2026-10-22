@@ -139,6 +139,9 @@ async function bootApp() {
   // chat render finds the commander avatar warm; one cheap IPC, worth
   // it to avoid a default-avatar flash on the first frame.
   _restoreLastView();
+  // A2A relay 收件箱（H-04）：订阅主进程推送。relay 只有一个消费者（主进程），
+  // 而接待可能在任何页面发生，所以不能等用户进会话才订阅。
+  try { window.a2aRelayInbox?.start(); } catch { /* 模块未加载 */ }
   // Warm code and data only. Hidden DOM must not compete with an explicit
   // workspace destination or reset the space selected while data is loading.
   {

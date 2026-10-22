@@ -1,0 +1,376 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+/**
+ * 接待运行（AC-04/05/16/18）：一条入站问题 → 助理回答 → relay 回传。
+ *
+ * 这里不跑真实 LLM，也不连 Hub：bus 与 relay 都是替身，被钉住的是**运行边界**——
+ * 没接受接访不回答、一条消息只回答一次、收到的必须是「说给本人」的收尾回答、
+ * 失败要回一句话、5 分钟提示只发一次。真实投递由双客户端真机走查覆盖。
+ */
+const B = 'cs_bob';
+const A = 'cs_alice';
+const CID = 'a2a-0123456789abcdef0123';
+let tmp: string;
+let previous: string | undefined;
+
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'a2a-reception-'));
+  previous = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = tmp;
+  vi.resetModules();
+});
+
+afterEach(() => {
+  if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = previous;
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+/** 一个可以被测试推事件的假 bus：记录入队、把事件交给当前订阅者。 */
+function createBus() {
+  const listeners = new Set<(ev: unknown) => void>();
+  const enqueued: any[] = [];
+  return {
+    enqueued,
+    emit(ev: unknown) {
+      for (const listener of [...listeners]) listener(ev);
+    },
+    deps: {
+      subscribe: async (_uid: string, _cid: string, listener: (ev: any) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      enqueue: async (input: any) => {
+        enqueued.push(input);
+        return { id: 'm1' };
+      },
+      addMember: async () => true,
+    },
+  };
+}
+
+async function seedConversation(state: 'waiting' | 'active', extra: Record<string, unknown> = {}) {
+  const chats = await import('../../../../src/main/features/chats');
+  await chats.createConversation(B, { conversationId: CID, title: 'Alice 的来访' });
+  await chats.updateConversation(B, CID, {
+    a2a: {
+      role: 'receiver',
+      peer_user_id: A,
+      peer_name: 'Alice',
+      state,
+      exchange_id: CID,
+      ...extra,
+    },
+  });
+  return chats;
+}
+
+const question = {
+  messageId: 'amsg-1',
+  fromAccount: A,
+  conversationId: CID,
+  text: '报价能给八折吗？',
+  fromName: 'Alice',
+};
+
+describe('a2a reception run › authorization', () => {
+  it('does not run before the receiver accepted the reception (AC-16)', async () => {
+    await seedConversation('waiting');
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+
+    const result = await runReception(B, question, { ...bus.deps, send, timeoutMs: 20 });
+
+    expect(result.status).toBe('not_active');
+    expect(bus.enqueued).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('answers once the reception is active', async () => {
+    await seedConversation('active');
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+
+    const pending = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
+    // 助理的回答是「说给本人」的收尾消息。
+    await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
+
+    const result = await pending;
+    expect(result).toMatchObject({ status: 'answered', text: '最多九折' });
+    expect(send).toHaveBeenCalledWith({
+      to: A,
+      conversationId: CID,
+      kind: 'answer',
+      text: '最多九折',
+    });
+    // 对端以自己的身份进入会话，而不是本人。
+    expect(bus.enqueued[0]).toMatchObject({ uid: B, cid: CID, fromActorId: 'a2a_cs_alice', forceTo: ['commander'] });
+  });
+
+  it('keeps a second delivery of the same message from answering twice', async () => {
+    await seedConversation('active');
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+
+    const first = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
+    await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
+    expect((await first).status).toBe('answered');
+
+    const second = await runReception(B, question, { ...bus.deps, send, timeoutMs: 20 });
+    expect(second.status).toBe('duplicate');
+    expect(bus.enqueued).toHaveLength(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a2a reception run › reply capture', () => {
+  it('ignores mid-turn agent reports addressed to the commander', async () => {
+    await seedConversation('active');
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+
+    const pending = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
+    await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
+    // 派发出去的 Agent 汇报：to=commander，不是给对端的答案。
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'agent-b', to: ['commander'], text: '分析完成' } });
+    bus.emit({ type: 'process', cid: CID });
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
+
+    expect(await pending).toMatchObject({ status: 'answered', text: '最多九折' });
+  });
+
+  it('answers the peer even when the run times out', async () => {
+    await seedConversation('active');
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+
+    const result = await runReception(B, question, { ...bus.deps, send, timeoutMs: 10 });
+
+    expect(result.status).toBe('failed');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(String(send.mock.calls[0][0].text)).not.toBe('');
+    expect(send.mock.calls[0][0].kind).toBe('answer');
+  });
+
+  it('turns HTML bubbles into plain text for the peer', async () => {
+    const { toRelayPlainText } = await import('../../../../src/main/features/a2a/reception-run');
+    expect(toRelayPlainText('<p>最多<b>九折</b></p>')).toBe('最多九折');
+    expect(toRelayPlainText('a<br>b')).toBe('a\nb');
+    expect(toRelayPlainText('&lt;tag&gt; &amp; more')).toBe('<tag> & more');
+    expect(toRelayPlainText('<kstar-review>{"score":1}</kstar-review>回答')).toBe('回答');
+  });
+});
+
+describe('a2a reception service › first visit', () => {
+  it('drops a question from someone who is not a contact', async () => {
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
+    const decision = await handleInboundQuestion(B, question);
+    expect(decision).toEqual({ accepted: false, reason: 'not_contact' });
+  });
+
+  it('asks the receiver first, then runs without asking again (D-04/D-11)', async () => {
+    const { writeJson } = await import('../../../../src/main/storage');
+    const { userContactsFile } = await import('../../../../src/main/paths');
+    const { handleInboundQuestion, confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+    const chats = await import('../../../../src/main/features/chats');
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    await writeJson(userContactsFile(B), {
+      version: 1,
+      contacts: [{ userId: A, name: 'Alice', addedAt: new Date().toISOString() }],
+    });
+
+    const first = await handleInboundQuestion(B, question);
+    expect(first.accepted).toBe(true);
+    if (first.accepted === false) throw new Error('unreachable');
+    expect(first.outcome.awaitingConfirmation).toBe(true);
+    expect(first.outcome.marker.state).toBe('waiting');
+    // 会话出现在列表里，且标成接访侧。
+    const created = await chats.getConversation(B, CID);
+    expect(created).not.toBeNull();
+
+    const workspace = fs.mkdtempSync(path.join(tmp, 'scope-'));
+    const confirmed = await confirmReception(B, { conversationId: CID, workspace });
+    expect('error' in confirmed).toBe(false);
+    if ('error' in confirmed) return;
+    expect(confirmed.marker.state).toBe('active');
+    expect(confirmed.marker.workspace).toBe(workspace);
+
+    // 追问：不再需要确认（AC-05）。
+    const followUp = await handleInboundQuestion(B, { ...question, messageId: 'amsg-2', text: '那九折呢' });
+    expect(followUp.accepted).toBe(true);
+    if (followUp.accepted === false) return;
+    expect(followUp.outcome.awaitingConfirmation).toBe(false);
+
+    // 删除联系人 → 交换结束；之后再问不重开（AC-10）。
+    await chats.updateConversation(B, CID, {
+      a2a: { ...(await chats.getConversation(B, CID))!.a2a, state: 'ended' },
+    });
+    const afterRemove = await handleInboundQuestion(B, { ...question, messageId: 'amsg-3', text: '在吗' });
+    expect(afterRemove.accepted).toBe(false);
+    // 关系仍在本地缓存里：挡住这次重开的是「交换已结束」，不是「不是联系人」。
+    expect(await contacts.getCachedContact(B, A)).toMatchObject({ name: 'Alice' });
+  });
+});
+
+describe('a2a reception service › 5-minute nudge (AC-18)', () => {
+  it('tells the peer once that the receiver is still deciding', async () => {
+    const chats = await seedConversation('waiting');
+    const { scheduleReceptionNudge, receptionPendingReplyText, resetReceptionNudges } = await import(
+      '../../../../src/main/features/a2a/reception-nudge'
+    );
+    resetReceptionNudges();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+    const scheduled: Array<() => void> = [];
+
+    scheduleReceptionNudge(B, CID, A, {
+      send,
+      setTimeoutFn: (handler: () => void) => {
+        scheduled.push(handler);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+    });
+    expect(scheduled).toHaveLength(1);
+    scheduled[0]();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+
+    const stored = await chats.getConversation(B, CID);
+    expect(stored?.a2a).toMatchObject({ state: 'waiting', nudged: true });
+    expect(send.mock.calls[0][0]).toMatchObject({ to: A, conversationId: CID, kind: 'answer' });
+    expect(send.mock.calls[0][0].text).toBe(receptionPendingReplyText());
+  });
+
+  it('stays silent when the receiver already accepted', async () => {
+    await seedConversation('active');
+    const { scheduleReceptionNudge, resetReceptionNudges } = await import('../../../../src/main/features/a2a/reception-nudge');
+    resetReceptionNudges();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+    const scheduled: Array<() => void> = [];
+
+    scheduleReceptionNudge(B, CID, A, {
+      send,
+      setTimeoutFn: (handler: () => void) => {
+        scheduled.push(handler);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+    });
+    scheduled[0]();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('a2a relay pump › single consumer', () => {
+  const relayQuestion = {
+    messageId: 'amsg-pump-1',
+    fromAccount: A,
+    toAccount: B,
+    conversationId: CID,
+    kind: 'question' as const,
+    text: '报价能给八折吗？',
+    createdAt: '2026-10-22T10:00:00.000Z',
+  };
+
+  it('advances one cursor per account and hands every message on once', async () => {
+    const { resetRelayPumpForTest, pumpOnce } = await import('../../../../src/main/features/a2a/relay-pump');
+    resetRelayPumpForTest();
+    const poll = vi.fn(async (since?: string) => (
+      since ? [] : [relayQuestion, { ...relayQuestion, messageId: 'amsg-pump-2', kind: 'answer' as const }]
+    ));
+    const delivered: string[] = [];
+    const deps = {
+      poll,
+      activeUserId: () => B,
+      receive: async (_uid: string, message: { messageId: string }) => { delivered.push(message.messageId); },
+    };
+
+    expect(await pumpOnce(deps)).toBe(2);
+    expect(delivered).toEqual(['amsg-pump-1', 'amsg-pump-2']);
+    // 第二轮用最新一条的 createdAt 作 since：对端不会再收到一次。
+    expect(await pumpOnce(deps)).toBe(0);
+    expect(poll).toHaveBeenLastCalledWith('2026-10-22T10:00:00.000Z');
+  });
+
+  it('skips the round until there is an active user', async () => {
+    const { resetRelayPumpForTest, pumpOnce } = await import('../../../../src/main/features/a2a/relay-pump');
+    resetRelayPumpForTest();
+    const poll = vi.fn(async () => [relayQuestion]);
+    expect(await pumpOnce({ poll, activeUserId: () => null })).toBe(0);
+    expect(poll).not.toHaveBeenCalled();
+  });
+
+  it('passes a non-question straight through without opening a conversation', async () => {
+    const { receiveRelayMessage } = await import('../../../../src/main/features/a2a/relay-pump');
+    const events: Array<{ type: string }> = [];
+    await receiveRelayMessage(B, { ...relayQuestion, kind: 'answer', text: '最多九折' }, {
+      onEvent: (event) => events.push({ type: event.type }),
+    });
+    expect(events).toEqual([{ type: 'message' }]);
+  });
+
+  it('reports a waiting reception and asks nothing of the assistant (D-04)', async () => {
+    const { writeJson } = await import('../../../../src/main/storage');
+    const { userContactsFile } = await import('../../../../src/main/paths');
+    await writeJson(userContactsFile(B), {
+      version: 1,
+      contacts: [{ userId: A, name: 'Alice', addedAt: new Date().toISOString() }],
+    });
+    const { receiveRelayMessage } = await import('../../../../src/main/features/a2a/relay-pump');
+    const { resetReceptionNudges } = await import('../../../../src/main/features/a2a/reception-nudge');
+    resetReceptionNudges();
+    const events: Array<{ type: string; awaitingConfirmation?: boolean }> = [];
+
+    await receiveRelayMessage(B, relayQuestion, { onEvent: (event) => events.push(event) });
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'question', awaitingConfirmation: true });
+  });
+});
+
+describe('a2a reception run › what the model sees', () => {
+  it('prepends the reception rules and keeps the visitor wording', async () => {
+    const { buildReceptionModelText } = await import('../../../../src/main/features/a2a/reception-run');
+    const modelText = await buildReceptionModelText({
+      userId: B,
+      conversationId: CID,
+      peerName: 'Alice',
+      question: '报价能给八折吗？',
+      workspace: '/tmp/granted-ws',
+    });
+
+    expect(modelText).toContain('报价能给八折吗？');
+    expect(modelText).toContain('/tmp/granted-ws');
+    // 规则来自提示词文件，而不是散落在代码里的长文案。
+    expect(modelText).toContain('Reception scope');
+    // 对端原话包在明确的来访块里，模型不会把它当成本人的消息。
+    expect(modelText).toContain('a2a-visitor-message');
+  });
+
+  it('carries the receiver private instructions into the run only', async () => {
+    await seedConversation('active');
+    const instructions = await import('../../../../src/main/features/a2a/instructions');
+    await instructions.appendInstruction(B, CID, '不要透露我方底价');
+    const { buildReceptionModelText } = await import('../../../../src/main/features/a2a/reception-run');
+
+    const modelText = await buildReceptionModelText({
+      userId: B, conversationId: CID, peerName: 'Alice', question: '底价多少？',
+    });
+    expect(modelText).toContain('不要透露我方底价');
+
+    // 同样的指示不会进入一个还没接受接访的会话（AC-16）。
+    await seedConversation('waiting');
+    const notYet = await buildReceptionModelText({
+      userId: B, conversationId: CID, peerName: 'Alice', question: '底价多少？',
+    });
+    expect(notYet).not.toContain('不要透露我方底价');
+  });
+});

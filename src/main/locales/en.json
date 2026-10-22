@@ -431,5 +431,7 @@
   "cognition.organization.edit_group": "Edit the complete organization group.",
   "cognition.organization.confirm_group": "Content organization requires confirmation of the entire group.",
   "cognition.organization.permission_overrides": "Group organization cannot override the original permissions or version baselines.",
-  "cognition.organization.review_all": "Review every organization result before confirming."
+  "cognition.organization.review_all": "Review every organization result before confirming.",
+  "a2a.reception.answer_failed": "I couldn't answer that just now — please ask again later.",
+  "a2a.reception.pending_reply": "This one needs my own confirmation; I will reply shortly."
 }
