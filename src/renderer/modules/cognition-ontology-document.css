@@ -43,8 +43,13 @@
 .ontology-doc-fact-actions button:hover { text-decoration:underline; }
 .ontology-doc-sources ul { margin:6px 0 10px; padding-left:22px; list-style:disc; }
 .ontology-doc-sources ul li { padding:2px 0; border:0; }
-.ontology-doc-sources details { margin-top:7px; color:var(--onto-muted,var(--text-secondary)); font-size:12px; }
-.ontology-doc-sources summary { cursor:pointer; }
+.ontology-doc-sources .ont-source-row { display:block; margin:0; }
+.ontology-doc-sources .ont-source-summary { display:flex; align-items:baseline; justify-content:space-between; gap:12px; list-style:none; cursor:pointer; }
+.ontology-doc-sources .ont-source-summary::-webkit-details-marker { display:none; }
+.ontology-doc-sources .ont-source-title { display:inline-flex; flex-wrap:wrap; align-items:baseline; min-width:0; }
+.ontology-doc-sources .ont-source-chevron { display:inline-flex; align-items:center; color:#8a978c; }
+.ontology-doc-sources .ont-source-row[open]>summary .ont-source-chevron svg { transform:rotate(90deg); }
+.ontology-doc-sources .ont-source-body { padding-top:6px; color:var(--onto-muted,var(--text-secondary)); font-size:12px; }
 .ontology-doc-sources button { padding:0; border:0; background:transparent; font:inherit; cursor:pointer; text-decoration:underline; }
 @media (max-width:650px) { .ontology-doc { padding:18px 0 40px; } .ontology-doc h1 { font-size:25px; } .ontology-doc h2 { font-size:20px; } .ontology-doc-table { min-width:580px; } }
 .ontology-doc-provenance button { margin-left:8px; padding:0; border:0; background:transparent; color:var(--onto-accent,var(--color-accent)); font:inherit; cursor:pointer; }

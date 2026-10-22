@@ -49,6 +49,10 @@ describe('ontology document projection', () => {
     expect(html).not.toContain('<script>');
     expect(html.match(/<li id="ontology-doc-source-/g)).toHaveLength(1);
     expect(html.match(/href="#ontology-doc-source-1"/g)).toHaveLength(1);
+    expect(html).toContain('class="ont-source-row"');
+    expect(html).toMatch(/<summary class="ont-source-summary">[\s\S]*?ont-source-chevron/);
+    expect(html).toContain('关联记录与时间');
+    expect(html).not.toContain('<summary>关联记录与时间</summary>');
   });
 
   it('shows numeric, boolean and corrected facts while protecting historical and legacy fields', () => {
