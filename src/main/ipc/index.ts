@@ -41,6 +41,7 @@ import * as spaceLibraryIndexer from '../features/project_library_indexer';
 import * as groupChat from '../features/group_chat';
 import * as contacts from '../features/contacts/store';
 import * as a2aConsultations from '../features/a2a/consultations';
+import * as a2aRelay from '../features/a2a/relay-client';
 import * as confirmCards from '../features/group_chat/confirm-cards';
 import { GroupEventChatProjector } from '../features/chat_events/project-group-event';
 import {
@@ -3742,6 +3743,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       question: String(question || ''),
       proposedReply: String(proposedReply || ''),
     }),
+  }),
+  // A2A 消息中转（H-04）：客户端经 Hub 互发跨方消息。
+  'a2a.relay.send': async ({ to, conversationId, kind, text }) => ({
+    sent: await a2aRelay.sendRelayMessage({
+      to: String(to || ''),
+      conversationId: String(conversationId || ''),
+      kind: (String(kind || 'question') as 'question' | 'answer' | 'correction'),
+      text: String(text || ''),
+    }),
+  }),
+  'a2a.relay.poll': async ({ since } = {}) => ({
+    messages: (await a2aRelay.pollRelayMessages(since ? String(since) : undefined)) || [],
   }),
   // 会话的 A2A 标识（前端据此显示「确认中」等状态；关系权威仍在 Hub）。
   'a2a.conversationMarker': async ({ conversationId } = {}, ctx) => {
