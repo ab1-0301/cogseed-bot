@@ -219,6 +219,8 @@ async function markdownWritePreflight(opts: LocalToolsOpts, operation: 'write_fi
     const missing = decision.checks.filter(check => check.status === 'blocked' && check.reasonCode === 'required_section_missing')
       .flatMap(check => check.sectionName ? [check.sectionName] : []);
     const message = missing.length ? t('ontology.operation.required_sections_missing', { sections: [...new Set(missing)].join('、') })
+      : decision.checks.some(check => check.status === 'blocked' && check.reasonCode === 'operation_adapter_missing')
+        ? t('ontology.operation.adapter_missing')
       : t('ontology.operation.conditions_unresolved');
     return { content: errText('E_ONTOLOGY_OPERATION_PRECONDITION', message), isError: true };
   } catch {

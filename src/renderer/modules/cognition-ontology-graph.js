@@ -12,6 +12,14 @@
   };
   const compare = (a, b) => String(a.id).localeCompare(String(b.id));
   const short = value => String(value || '').length > 15 ? `${String(value).slice(0, 14)}…` : String(value || '');
+  const displayModuleName = value => String(value || '').replace(/^CogSeed\s*·\s*/i, '');
+  const nodeSubtitle = (node, translate) => {
+    const key = node.kind === 'assertion' ? 'graphAssertionKind' : node.kind === 'entity' ? 'graphEntityKind' : node.kind;
+    const fallback = node.kind === 'module' ? '本体' : node.kind;
+    const label = typeof translate === 'function' ? translate(key, fallback) : fallback;
+    return node.box ? `${node.box} · ${label}` : label;
+  };
+  const fitScale = (fitted, global) => global ? Math.min(1.2, fitted * 1.2) : fitted;
   const today = () => {
     const date = new Date();
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -35,7 +43,7 @@
     if (!moduleId) {
       const modules = Object.values(records).filter(record => record.kind === 'module' && record.status === 'active').sort(compare);
       const ids = new Set(modules.map(record => record.id));
-      for (const module of modules) nodes.push({ id: module.id, record: module, label: module.name, kind: 'module' });
+      for (const module of modules) nodes.push({ id: module.id, record: module, label: displayModuleName(module.name), fullLabel: module.name, kind: 'module' });
       for (const record of Object.values(records)) if (record.kind === 'reference' && active(record)
         && ids.has(record.moduleId) && ids.has(record.targetModuleId)) {
         edges.push({ id: record.id, from: record.moduleId, to: record.targetModuleId, record,
@@ -111,7 +119,7 @@
   const NODE_RADIUS = 48;
   const labelWidth = label => Math.max(42, [...String(label)].reduce((sum, char) => sum + (/[\u2e80-\uffff]/.test(char) ? 13 : 7), 0) + 18);
 
-  function positionsFor(nodes, edges, saved) {
+  function positionsFor(nodes, edges, saved, compactIsolated = false) {
     const positions = new Map();
     if (!nodes.length) return positions;
     const connected = new Set(edges.flatMap(edge => [edge.from, edge.to]));
@@ -163,13 +171,14 @@
       if (!saved.has(ordered[j].id)) { b.x += dx * force; b.y += dy * force; }
     }
     const values = [...positions.values()];
-    const width = values.length ? Math.max(480, Math.max(...values.map(p => p.x)) - Math.min(...values.map(p => p.x))) : Math.max(480, Math.sqrt(isolated.length * 2) * 180);
-    const columns = Math.max(1, Math.floor(width / 180));
+    const gapX = compactIsolated ? 160 : 180, gapY = compactIsolated ? 132 : 150, offset = compactIsolated ? 140 : 180;
+    const width = values.length ? Math.max(480, Math.max(...values.map(p => p.x)) - Math.min(...values.map(p => p.x))) : Math.max(480, Math.sqrt(isolated.length * 2) * gapX);
+    const columns = Math.max(1, Math.floor(width / gapX));
     const middle = values.length ? (Math.min(...values.map(p => p.x)) + Math.max(...values.map(p => p.x))) / 2 : 0;
-    const bottom = values.length ? Math.max(...values.map(p => p.y)) + 180 : 0;
+    const bottom = values.length ? Math.max(...values.map(p => p.y)) + offset : 0;
     isolated.forEach((node, index) => {
       const rowCount = Math.min(columns, isolated.length - Math.floor(index / columns) * columns);
-      positions.set(node.id, saved.get(node.id) || { x: middle + (index % columns - (rowCount - 1) / 2) * 180, y: bottom + Math.floor(index / columns) * 150 });
+      positions.set(node.id, saved.get(node.id) || { x: middle + (index % columns - (rowCount - 1) / 2) * gapX, y: bottom + Math.floor(index / columns) * gapY });
     });
     return positions;
   }
@@ -223,7 +232,7 @@
       if (!current.prototype) return project(current.doc, current.moduleId || '', current.at || today());
       if (!current.moduleId) {
         const records = Object.values(current.doc?.records || {});
-        const nodes = records.filter(record => record.kind === 'module').sort(compare).map(record => ({ id: record.id, record, label: record.name, kind: 'module' }));
+        const nodes = records.filter(record => record.kind === 'module').sort(compare).map(record => ({ id: record.id, record, label: displayModuleName(record.name), fullLabel: record.name, kind: 'module' }));
         const ids = new Set(nodes.map(node => node.id));
         const edges = records.filter(record => record.kind === 'reference' && record.status === 'active' && ids.has(record.moduleId) && ids.has(record.targetModuleId)).map(record => ({ id: record.id, from: record.moduleId, to: record.targetModuleId, record, label: text('reference', '引用'), kind: 'reference' }));
         return { nodes, edges, literalFacts: new Map() };
@@ -321,7 +330,8 @@
       const values = [...shown.nodes.flatMap(node => { const p = saved.get(node.id); return [{ x: p.x - NODE_RADIUS, y: p.y - NODE_RADIUS }, { x: p.x + NODE_RADIUS, y: p.y + NODE_RADIUS }]; }), ...[...routes.values()].flatMap(box => [{ x: box.x - box.width / 2, y: box.y - box.height / 2 }, { x: box.x + box.width / 2, y: box.y + box.height / 2 }])];
       const left = Math.min(...values.map(p => p.x)) - 24, right = Math.max(...values.map(p => p.x)) + 24;
       const top = Math.min(...values.map(p => p.y)) - 24, bottom = Math.max(...values.map(p => p.y)) + 24;
-      scale = Math.min(1, Math.max(.08, Math.min((bounds.width - 60) / (right - left), (bounds.height - 60) / (bottom - top))));
+      const fitted = Math.min(1, Math.max(.08, Math.min((bounds.width - 60) / (right - left), (bounds.height - 60) / (bottom - top))));
+      scale = fitScale(fitted, !current.moduleId);
       pan = { x: bounds.width / 2 - (left + right) / 2 * scale, y: bounds.height / 2 - (top + bottom) / 2 * scale };
       svg.setAttribute('viewBox', `0 0 ${Math.max(1, bounds.width)} ${Math.max(1, bounds.height)}`);
       paint();
@@ -341,7 +351,7 @@
       }
       const item = selection.kind === 'node' ? shown.nodes.find(node => node.id === selection.id) : shown.edges.find(edge => edge.id === selection.id);
       if (!item) { selection = null; inspector(); return; }
-      const record = item.record, name = selection.kind === 'edge' ? relationLabel(item) : item.label;
+      const record = item.record, name = selection.kind === 'edge' ? relationLabel(item) : (item.fullLabel || item.label);
       const canEdit = editableRecord(current.doc?.records, record);
       const field = (key, value, tag = 'p') => canEdit
         ? `<${tag} contenteditable="true" role="textbox" aria-label="${escapeHtml(text(key, key))}" data-ontology-edit="${key}" data-record-id="${escapeHtml(record.id)}">${escapeHtml(value || '')}</${tag}>`
@@ -370,8 +380,9 @@
     function render(preserveCamera = false) {
       projected = projection();
       shown = visibleSemantic(projected);
+      const globalGraph = !current.moduleId;
       if (current.prototype && layoutFocus !== focusId) { saved.clear(); layoutFocus = focusId; }
-      const positions = positionsFor(shown.nodes, shown.edges, saved);
+      const positions = positionsFor(shown.nodes, shown.edges, saved, globalGraph);
       if (current.prototype && current.moduleId && !saved.has(focusId)) {
         positions.set(focusId, { x: 450, y: 280 });
         const neighbors = shown.nodes.filter(node => node.id !== focusId);
@@ -381,10 +392,10 @@
       if (selection && !shown.nodes.some(node => selection.kind === 'node' && node.id === selection.id)
         && !shown.edges.some(edge => selection.kind === 'edge' && edge.id === selection.id)) selection = null;
       const count = `${shown.nodes.length}/${projected.nodes.length} ${text('nodes', '个节点')} · ${shown.edges.length}/${projected.edges.length} ${text('edges', '条关系')}`;
-      container.innerHTML = `<div class="cog-og"><div class="cog-og-toolbar"><span>${current.prototype ? `<strong>${escapeHtml(text(current.moduleId ? 'internalGraphTitle' : 'modulesGraphTitle', current.moduleId ? '本体内部图' : '本体间引用'))}</strong> <small>${escapeHtml(shown.nodes.find(node => node.id === focusId)?.label || count)} · ${escapeHtml(text('graphOverviewShort', '简图'))}</small>` : escapeHtml(count)}</span><div class="cog-og-toolbar-actions">${current.prototype && current.moduleId ? button(text('graphReturnOverview', '返回概览'), 'cog-og-control', { 'data-og-control': 'overview' }, 'ghost') : ''}${button('−', 'cog-og-control', { 'data-og-control': 'out', 'aria-label': text('zoomOut', '缩小') }, 'ghost')}<span data-og-zoom-value></span>${button('+', 'cog-og-control', { 'data-og-control': 'in', 'aria-label': text('zoomIn', '放大') }, 'ghost')}${button(text(current.prototype ? 'graphResetView' : 'zoomReset', current.prototype ? '重置视图' : '适应画面'), 'cog-og-control', { 'data-og-control': 'fit' }, 'ghost')}${current.prototype ? '' : button(collapsed ? text('showDetails', '展开详情') : text('hideDetails', '收起详情'), 'cog-og-control', { 'data-og-control': 'details', 'aria-expanded': String(!collapsed) }, 'ghost')}</div></div>`
+      container.innerHTML = `<div class="cog-og${globalGraph ? ' cog-og--global' : ''}"><div class="cog-og-toolbar"><span>${current.prototype ? `<strong>${escapeHtml(text(current.moduleId ? 'internalGraphTitle' : 'modulesGraphTitle', current.moduleId ? '本体内部图' : '本体间引用'))}</strong> <small>${escapeHtml(shown.nodes.find(node => node.id === focusId)?.label || count)} · ${escapeHtml(text('graphOverviewShort', '简图'))}</small>` : escapeHtml(count)}</span><div class="cog-og-toolbar-actions">${current.prototype && current.moduleId ? button(text('graphReturnOverview', '返回概览'), 'cog-og-control', { 'data-og-control': 'overview' }, 'ghost') : ''}${button('−', 'cog-og-control', { 'data-og-control': 'out', 'aria-label': text('zoomOut', '缩小') }, 'ghost')}<span data-og-zoom-value></span>${button('+', 'cog-og-control', { 'data-og-control': 'in', 'aria-label': text('zoomIn', '放大') }, 'ghost')}${button(text(current.prototype ? 'graphResetView' : 'zoomReset', current.prototype ? '重置视图' : '适应画面'), 'cog-og-control', { 'data-og-control': 'fit' }, 'ghost')}${current.prototype ? '' : button(collapsed ? text('showDetails', '展开详情') : text('hideDetails', '收起详情'), 'cog-og-control', { 'data-og-control': 'details', 'aria-expanded': String(!collapsed) }, 'ghost')}</div></div>`
         + (!current.prototype && shown.hidden ? `<div class="cog-og-limit" role="status">${escapeHtml(text('graphLimited', '图谱共 {total} 个节点，当前显示 {shown} 个；其余内容请在本体列表中查找。', { total: projected.nodes.length, shown: shown.nodes.length }))}</div>` : '')
-        + (current.prototype && current.moduleId ? `<div class="ont-graph-navigator"><div class="ont-graph-lenses" aria-label="${escapeHtml(text('graphContents', '选择本体内容'))}">${[['all', text('all', '全部')], ['T', 'T · ' + text('concepts', '概念')], ['R', 'R · ' + text('graphRulesLegend', '规则 / 约束')], ['A', 'A · ' + text('graphObjectsLegend', '对象 / 断言')]].map(([value, label]) => root.uiButton({ label: label + (value === 'all' ? '' : ' ' + projected.nodes.filter(node => matchesLens(node, value)).length), role: 'ghost', size: 'sm', attrs: { 'data-og-lens': value, 'aria-pressed': String(lens === value) } })).join('')}</div><label>${escapeHtml(text('focus', '聚焦'))}${root.uiSelect({ native: true, value: focusId, ariaLabel: text('chooseGraphFocus', '选择要聚焦的记录'), attrs: { 'data-og-center': '' }, options: projected.nodes.filter(node => matchesLens(node, lens)).map(node => ({ value: node.id, label: node.label })) })}</label></div>` : '')
-        + `<div class="cog-og-body${collapsed ? ' is-collapsed' : ''}"><svg class="cog-og-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(edge => `<g class="cog-og-edge cog-og-edge--${escapeHtml(edge.kind)}${edge.uncertain ? ' is-uncertain' : ''}" data-og-edge="${escapeHtml(edge.id)}" tabindex="0" role="button" aria-label="${escapeHtml(edgeLabel(edge))}"><path marker-end="url(#cog-og-arrow)"/><g class="cog-og-edge-label"><rect x="-55" y="-13" width="110" height="26" rx="5"/><text text-anchor="middle" dominant-baseline="middle">${escapeHtml(edgeLabel(edge))}</text></g></g>`).join('')}${shown.nodes.map(node => `<g class="cog-og-node cog-og-node--${escapeHtml(node.kind)}${node.referenced ? ' is-referenced' : ''}${current.prototype && node.id === focusId ? ' is-focus' : ''}" data-og-node="${escapeHtml(node.id)}" tabindex="0" role="button" aria-label="${escapeHtml(node.label)}"><circle r="48"/><text text-anchor="middle" dominant-baseline="middle">${nodeLabelMarkup(node.label)}</text>${current.prototype ? `<text class="ont-graph-node-kind" y="65" text-anchor="middle">${escapeHtml(node.box + ' · ' + text(node.kind === 'assertion' ? 'graphAssertionKind' : node.kind === 'entity' ? 'graphEntityKind' : node.kind, node.kind))}</text>` : ''}</g>`).join('')}</g></svg><aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div>${!shown.nodes.length ? `<p class="cog-og-empty">${escapeHtml(text('graphEmpty', '还没有可展示的关系。'))}</p>` : ''}</div>`;
+        + (current.prototype && current.moduleId ? `<div class="ont-graph-navigator"><div class="ont-graph-lenses" aria-label="${escapeHtml(text('graphContents', '选择本体内容'))}">${[['all', text('all', '全部')], ['T', 'T · ' + text('concepts', '概念')], ['R', 'R · ' + text('graphRulesLegend', '规则 / 约束')], ['A', 'A · ' + text('graphObjectsLegend', '对象 / 断言')]].map(([value, label]) => root.uiButton({ label: label + (value === 'all' ? '' : ' ' + projected.nodes.filter(node => matchesLens(node, value)).length), role: 'ghost', size: 'sm', attrs: { 'data-og-lens': value, 'aria-pressed': String(lens === value) } })).join('')}</div><label>${escapeHtml(text('focus', '聚焦'))}${root.uiSelect({ id: 'cog-og-focus', native: true, value: focusId, ariaLabel: text('chooseGraphFocus', '选择要聚焦的记录'), attrs: { 'data-og-center': '' }, options: projected.nodes.filter(node => matchesLens(node, lens)).map(node => ({ value: node.id, label: node.label })) })}</label></div>` : '')
+        + `<div class="cog-og-body${collapsed ? ' is-collapsed' : ''}"><svg class="cog-og-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(edge => `<g class="cog-og-edge cog-og-edge--${escapeHtml(edge.kind)}${edge.uncertain ? ' is-uncertain' : ''}" data-og-edge="${escapeHtml(edge.id)}" tabindex="0" role="button" aria-label="${escapeHtml(edgeLabel(edge))}"><path marker-end="url(#cog-og-arrow)"/><g class="cog-og-edge-label"><rect x="-55" y="-13" width="110" height="26" rx="5"/><text text-anchor="middle" dominant-baseline="middle">${escapeHtml(edgeLabel(edge))}</text></g></g>`).join('')}${shown.nodes.map(node => `<g class="cog-og-node cog-og-node--${escapeHtml(node.kind)}${node.referenced ? ' is-referenced' : ''}${current.prototype && node.id === focusId ? ' is-focus' : ''}" data-og-node="${escapeHtml(node.id)}" tabindex="0" role="button" aria-label="${escapeHtml(node.fullLabel || node.label)}"><circle r="48"/><text text-anchor="middle" dominant-baseline="middle">${nodeLabelMarkup(node.label)}</text>${current.prototype ? `<text class="ont-graph-node-kind" y="65" text-anchor="middle">${escapeHtml(nodeSubtitle(node, text))}</text>` : ''}</g>`).join('')}</g></svg><aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div>${!shown.nodes.length ? `<p class="cog-og-empty">${escapeHtml(text('graphEmpty', '还没有可展示的关系。'))}</p>` : ''}</div>`;
       inspector();
       if (preserveCamera) requestAnimationFrame(paint);
       else requestAnimationFrame(fit);
@@ -494,7 +505,7 @@
           if (!element) continue;
           const label = element.querySelector('text');
           if (label) label.innerHTML = nodeLabelMarkup(node.label);
-          element.setAttribute('aria-label', node.label);
+          element.setAttribute('aria-label', node.fullLabel || node.label);
         }
         for (const edge of shown.edges) {
           const element = [...container.querySelectorAll('[data-og-edge]')].find(item => item.dataset.ogEdge === edge.id);
@@ -531,5 +542,6 @@
     update(options) { active?.update(options); },
     destroy() { active?.destroy(); active = null; },
     _project: project, _visibleProjection: visibleProjection, _positionsFor: positionsFor, _edgeRoutes: edgeRoutes, _editableRecord: editableRecord, _today: today,
+    _displayModuleName: displayModuleName, _nodeSubtitle: nodeSubtitle, _fitScale: fitScale,
   };
 })(window);

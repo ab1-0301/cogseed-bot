@@ -1,4 +1,5 @@
 import { buildBoundedPreview } from '../../util/tool-result-cap';
+import { t } from '../../i18n';
 import { isRuntimeHostToolName, type RuntimeHostToolCall } from '../cogseed_runtime/protocol';
 import type { RuntimeHostToolHandlerContext } from '../cogseed_runtime/worker-process';
 import { cogseedOfficeAdapter, type CogSeedHostToolResult, type CogSeedHostToolScope } from './office-adapter';
@@ -61,7 +62,9 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
             ? await guard.checkOntologyMarkdownWrite(request.user_id, { operation: toolName as 'write_file' | 'edit_file', path: input.path, content: input.content, context: taskContext })
             : await guard.checkOntologyUnverifiedAction(request.user_id, { operationKinds: capability.operationKinds, context: taskContext });
         if (context.signal?.aborted) return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] action cancelled', isError: true };
-        return decision && !decision.allowed ? { content: JSON.stringify({ code: decision.code, checks: decision.checks }), isError: true } : undefined;
+        return decision && !decision.allowed ? { content: JSON.stringify({ code: decision.code, checks: decision.checks,
+          ...(decision.checks.some(check => check.reasonCode === 'operation_adapter_missing')
+            ? { message: t('ontology.operation.adapter_missing') } : {}) }), isError: true } : undefined;
       };
       // This bridge is internal, absent from the model's tool catalog. Owner,
       // project and current request are re-derived from persisted host records.

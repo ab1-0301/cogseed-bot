@@ -1091,6 +1091,10 @@ it('omits complete dispatched cognition records when the shared prompt budget is
   expect(result.assetIds.length).toBeLessThan(ids.length);
   expect(result.assets.map(asset => asset.id)).toEqual(result.assetIds);
   expect(result.omittedAssetIds).toEqual(ids.slice(result.assetIds.length));
+  const { prepareAssetUsageClaim } = await import('../../../../src/main/features/recall/asset-usage-claim');
+  await expect(prepareAssetUsageClaim('user-a', 'turn-budget', { assetId: result.omittedAssetIds![0], assetVersion: '1',
+    outputExcerpt: 'The omitted asset cannot support adoption.' }, result.assets.map(asset => ({ assetId: asset.id, assetVersion: asset.version }))))
+    .rejects.toThrow('not supplied');
   for (let index = 0; index < ids.length; index++) {
     expect(result.promptBlock.includes(`局限末尾标记${index}`)).toBe(result.assetIds.includes(ids[index]));
   }

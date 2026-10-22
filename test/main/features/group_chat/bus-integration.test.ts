@@ -183,6 +183,7 @@ const _recordedCalls = vi.hoisted(
       message: string;
       systemPrompt?: string;
       sourceMessageText?: string;
+      suppliedAbilityAssets?: Array<{ assetId: string; assetVersion: string }>;
     }>,
 );
 // Records the result each tool's execute() returned — lets a test assert that a
@@ -218,6 +219,7 @@ vi.mock("../../../../src/main/model/client", () => ({
     _recordedCalls.push({
       sid,
       message: String(opts.message || ""),
+      suppliedAbilityAssets: opts.suppliedAbilityAssets,
       ...(opts.systemPrompt ? { systemPrompt: String(opts.systemPrompt) } : {}),
       ...(opts.sourceMessageText ? { sourceMessageText: String(opts.sourceMessageText) } : {}),
     });
@@ -236,6 +238,11 @@ vi.mock("../../../../src/main/model/client", () => ({
       }
       if (ev?.type === "__emit_cognition_save_receipt__") {
         await opts.onCognitionSaveReceipt?.(ev.receipt);
+        continue;
+      }
+      if (ev?.type === "__complete_execution__") {
+        await opts.executionLifecycle?.started();
+        await opts.executionLifecycle?.terminal({ status: 'completed', output: ev.text });
         continue;
       }
       if (ev?.type === "__emit_asset_usage_claim__") {
@@ -3141,8 +3148,10 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
     });
   });
 
-  it("grants ability assets ONLY via Commander dispatch — no host-side injection into agents", async () => {
-    const cid = newCid();
+  it.each([false, true])("grants and settles dispatched ability assets (worker=%s)", async worker => {
+    const conversation = await (await import('../../../../src/main/features/chats')).createConversation(TEST_UID, { title: 'Synthetic dispatch adoption' });
+    const cid = conversation.conversation_id;
+    cidsToDrop.add(cid);
     const state = await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
     const candidates = await import("../../../../src/main/features/recall/candidate-service");
@@ -3154,7 +3163,8 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
     const candidate = await createNightlyCandidateFixture(TEST_UID, {
       judgment: "Never leak asset context into delegated turns unless the Commander grants it.",
       summary: "Commander-gated asset grant rule",
-      suggestedType: "rule",
+      suggestedType: "cognition",
+      contentCategory: "rule",
       suggestedScope: "review",
       sourceRefs: [{ kind: "execution", id: "exec-gate" }],
     });
@@ -3177,13 +3187,21 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
     _setScript(state.buildGconvSessionId(cid), [
       {
         type: "__call_tool__",
-        name: "dispatch_to",
-        input: { to: AGENT_NAME, message: "audit the flow", ability_assets: [asset.id] },
+        name: worker ? "run_worker" : "dispatch_to",
+        input: worker ? { task: "audit the flow", ability_assets: [asset.id] } : { to: AGENT_NAME, message: "audit the flow", ability_assets: [asset.id] },
       },
       { type: "final", text: "Synthesised." },
     ]);
     const agentSid = state.buildGmemberSessionId(cid, AGENT_ID);
-    _setScript(agentSid, [{ type: "final", text: AGENT_REPLY }]);
+    _setScript(worker ? 'gworker-*' : agentSid, [
+      { type: '__complete_execution__', text: AGENT_REPLY },
+      { type: '__emit_asset_usage_claim__', claim: { assetId: asset.id, assetVersion: asset.version, outputExcerpt: AGENT_REPLY } },
+      { type: 'final', text: AGENT_REPLY },
+    ]);
+    const routing = await import('../../../../src/main/features/recall/capture-model-routing');
+    const resultCheck = vi.spyOn(routing, 'runRecallCaptureModel').mockResolvedValue({ result: { text: JSON.stringify({ checks: [
+      { assetId: asset.id, version: asset.version, status: 'complied', outputEvidence: { quote: AGENT_REPLY } },
+    ] }), meta: {} } } as any);
 
     bus.subscribe(TEST_UID, cid, () => {});
     await bus.enqueue({
@@ -3196,8 +3214,9 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
     await waitForQuiescent(TEST_UID, cid);
 
     // The agent's system prompt received the Commander-granted asset block...
-    const agentCall = _recordedCalls.find((c) => c.sid === agentSid);
+    const agentCall = _recordedCalls.find((c) => worker ? c.sid.startsWith("gworker-") : c.sid === agentSid);
     expect(agentCall).toBeTruthy();
+    expect(agentCall!.suppliedAbilityAssets).toContainEqual({ assetId: asset.id, assetVersion: asset.version });
     expect(agentCall!.systemPrompt).toContain("<commander-dispatched-assets>");
     expect(agentCall!.systemPrompt).toContain(asset.title);
     // ...and NEVER the host-side confirmed-assets block.
@@ -3217,6 +3236,17 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
       assetVersion: asset.version,
       boundary: "real",
     });
+    const injections = await (await import('../../../../src/main/features/recall/injection-receipt')).listInjectionReceipts(TEST_UID);
+    const dispatched = injections.find(row => row.assetId === asset.id && row.status === 'dispatched');
+    expect(dispatched?.dispatchBinding).toMatchObject({ conversationId: cid });
+    expect(injections.filter(row => row.taskRunId === dispatched!.taskRunId && row.assetId === asset.id
+      && row.status === 'omitted' && row.channel === 'catalog_hint')).toEqual([]);
+    const observations = await (await import('../../../../src/main/features/recall/asset-usage-receipt')).listAssetUsageReceipts(TEST_UID);
+    expect(observations.filter(row => row.taskRunId === dispatched!.taskRunId)).toEqual([
+      expect.objectContaining({ assetId: asset.id, status: 'applied', projectionId: 'dispatch-turn' }),
+    ]);
+    expect(resultCheck.mock.calls.some(([, input]) => String(input.message).includes(AGENT_REPLY))).toBe(true);
+    resultCheck.mockRestore();
   }, BUS_TEST_TIMEOUT_MS);
 
   it("授予不存在的资产 id 仍被拒，且错误不回显 id", async () => {

@@ -10,8 +10,9 @@ import { createLogger } from '../../logger';
 import { prompts } from '../../prompts/loader';
 import { readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
 import { listInjectionReceipts, type InjectionReceipt } from './injection-receipt';
-import { AGENT_READ_PROJECTION_ID, RUNTIME_PROJECTION_ID, recordAssetUsageReceipt } from './asset-usage-receipt';
-import { readRuntimeResultContent, type RuntimeResultSource } from './runtime-result-content';
+import { AGENT_READ_PROJECTION_ID, RUNTIME_PROJECTION_ID, DISPATCH_PROJECTION_ID, recordAssetUsageReceipt } from './asset-usage-receipt';
+import { readRuntimeResultContent } from './runtime-result-content';
+import { readGroupExecutionResult, readDispatchBindingContext, type GroupExecutionResultSource, type CognitionResultSource } from './execution-result-content';
 import { readRecallCaptureSettings } from './capture-settings';
 import { runRecallCaptureModel } from './capture-model-routing';
 import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
@@ -28,7 +29,7 @@ export interface CognitionOutputCheck {
 export interface CognitionOutputCheckReceipt extends RecallJsonRecord {
   id: string; taskRunId: string; messageId: string; outputHash: string; taskHash: string;
   resultRefs?: PersistedResultContent['refs']; resultCoverage?: PersistedResultContent['coverage'];
-  resultSource?: RuntimeResultSource;
+  resultSource?: CognitionResultSource;
   method: 'model_assisted'; checks: CognitionOutputCheck[];
   modelCompleted: boolean; createdAt: string;
 }
@@ -92,6 +93,7 @@ export function parseCognitionOutputChecks(raw: string, assets: OutputCheckAsset
 function eligibleInjection(injection: InjectionReceipt, messageId: string, runtime = false): boolean {
   if (runtime) return injection.boundary === 'real' && injection.status === 'injected'
     && injection.channel === 'runtime' && injection.messageId === messageId;
+  if (injection.status === 'dispatched') return injection.boundary === 'real' && !!injection.dispatchBinding && injection.messageId === messageId;
   return injection.boundary === 'real' && injection.status === 'injected'
     && (!injection.channel || ['projection', 'agent_read'].includes(injection.channel))
     && (injection.messageId === messageId || injection.channel === 'agent_read')
@@ -132,11 +134,15 @@ async function projectionHasHostTurnBinding(userId: string,
 
 /** Re-read current access plus the exact supplied snapshot. A receipt is an
  * audit trail, never a continuing source grant or a license to use today's body. */
-async function readableCheckAsset(userId: string, injection: InjectionReceipt, input: { cid: string; taskRunId: string; messageId: string; taskText: string;
+export async function readableCheckAsset(userId: string, injection: InjectionReceipt, input: { cid: string; taskRunId: string; messageId: string; taskText: string;
   runtime?: Awaited<ReturnType<typeof readRuntimeResultContent>> }) {
   const context: import('./prompt-injection').RecallAgentReadContext = { ...input.runtime?.scope, taskText: input.taskText };
   if (input.runtime && !injection.projectionId) {
     if (!input.runtime.abilityAssetIds.includes(injection.assetId)) return undefined;
+  } else if (injection.dispatchBinding) {
+    const scope = await readDispatchBindingContext(userId, injection, input);
+    if (!scope) return undefined;
+    Object.assign(context, scope);
   } else if (injection.channel !== 'agent_read') {
     const { readContextProjection } = await import('./context-projection');
     const projection = await readContextProjection(userId, injection.projectionId!);
@@ -177,12 +183,15 @@ export async function checkPersistedCognitionOutput(userId: string, input: {
   cid: string; taskRunId: string; messageId: string; taskText: string; signal?: AbortSignal;
   /** Internal host entry only; reads persisted Runtime facts, never caller text. */
   runtimeTaskId?: string;
+  executionSource?: GroupExecutionResultSource;
 }): Promise<CognitionOutputCheckReceipt | undefined> {
   if (![userId, input.cid, input.taskRunId, input.messageId].every(safeId) || typeof input.taskText !== 'string') throw new Error('invalid cognition output check reference');
   input = { ...input };
   if (input.signal?.aborted) return undefined;
   const eligible = (row: InjectionReceipt) => eligibleInjection(row, input.messageId, !!input.runtimeTaskId);
-  const injections = (await listInjectionReceipts(userId, input.taskRunId)).filter(eligible);
+  // Match self-report precedence so an active reread cannot double-count the same supplied version.
+  const priority = (row: InjectionReceipt) => row.projectionId ? 0 : row.dispatchBinding ? 1 : 2;
+  const injections = (await listInjectionReceipts(userId, input.taskRunId)).filter(eligible).sort((a, b) => priority(a) - priority(b));
   if (!injections.length) return undefined;
   const readResult = async () => {
     if (input.runtimeTaskId) {
@@ -190,18 +199,24 @@ export async function checkPersistedCognitionOutput(userId: string, input: {
       if (runtime.cid !== input.cid || runtime.taskRunId !== input.taskRunId || runtime.anchorId !== input.messageId || runtime.taskText !== input.taskText) return undefined;
       return { content: runtime.content, fingerprint: runtime.fingerprint, runtime };
     }
+    if (input.executionSource) {
+      const result = await readGroupExecutionResult(userId, input.executionSource);
+      if (input.executionSource.conversationId !== input.cid || result.taskRunId !== input.taskRunId || result.anchorId !== input.messageId) return undefined;
+      return { ...result, runtime: undefined };
+    }
     const result = await readPersistedConversationResult(userId, input);
     return result ? { ...result, runtime: undefined } : undefined;
   };
   const initialResult = await readResult();
   if (!initialResult) return undefined;
+  const resultSource = initialResult.runtime?.source || input.executionSource;
   const resultContent = initialResult.content;
   const checkInput = { ...input, runtime: initialResult.runtime };
   const output = resultContent.text;
   const resultFingerprint = hash(JSON.stringify([resultContent.refs, resultContent.coverage]));
   if (!output.trim()) return undefined;
   const id = `coc-${hash(JSON.stringify([input.taskRunId, input.messageId, hash(output), hash(input.taskText), ...(resultContent.coverage.totalFiles ? [resultFingerprint] : []),
-    ...(initialResult.runtime ? [initialResult.runtime.source] : [])])).slice(0, 24)}`;
+    ...(resultSource ? [resultSource] : [])])).slice(0, 24)}`;
   const existing = await readRecallJsonRecord(userId, 'output-checks', id);
   const selected = new Map<string, { injection: InjectionReceipt; asset: OutputCheckAsset; fingerprint: string }>();
   const supplied = new Map<string, InjectionReceipt>();
@@ -224,7 +239,7 @@ export async function checkPersistedCognitionOutput(userId: string, input: {
   // Do not silently truncate the task or result: omitted exceptions could turn
   // a partial reading into a false compliance claim.
   const payload = JSON.stringify({ task: input.taskText, output, resultRefs: resultContent.refs, assets });
-  const injectionFingerprint = (rows: InjectionReceipt[]) => hash(JSON.stringify(rows.map(row => [row.id, row.assetId, row.assetVersion, row.projectionId]).sort((left, right) => String(left[0]).localeCompare(String(right[0])))));
+  const injectionFingerprint = (rows: InjectionReceipt[]) => hash(JSON.stringify(rows.map(row => [row.id, row.assetId, row.assetVersion, row.projectionId, row.dispatchBinding]).sort((left, right) => String(left[0]).localeCompare(String(right[0])))));
   const initialInjections = injectionFingerprint(injections);
   const immutableContextAvailable = async () => {
     if (input.signal?.aborted) return false;
@@ -287,7 +302,7 @@ export async function checkPersistedCognitionOutput(userId: string, input: {
   const receipt: CognitionOutputCheckReceipt = { schemaVersion: 1, ownerId: userId, id,
     taskRunId: input.taskRunId, messageId: input.messageId, outputHash: hash(output), taskHash: hash(input.taskText),
     resultRefs: resultContent.refs, resultCoverage: resultContent.coverage,
-    ...(initialResult.runtime ? { resultSource: initialResult.runtime.source } : {}),
+    ...(resultSource ? { resultSource } : {}),
     method: 'model_assisted', checks, modelCompleted, createdAt: new Date().toISOString() };
   // Provider failures remain retryable. A completed observation is immutable,
   // including a model's completed "unknown" judgment; concurrent successful
@@ -307,7 +322,7 @@ export async function checkPersistedCognitionOutput(userId: string, input: {
     if (!injection) continue;
     try {
       await recordAssetUsageReceipt(userId, { taskRunId: input.taskRunId,
-        projectionId: injection.projectionId || (initialResult.runtime ? RUNTIME_PROJECTION_ID : AGENT_READ_PROJECTION_ID),
+        projectionId: injection.projectionId || (initialResult.runtime ? RUNTIME_PROJECTION_ID : injection.dispatchBinding ? DISPATCH_PROJECTION_ID : AGENT_READ_PROJECTION_ID),
         assetId: check.assetId, assetVersion: check.version, injectionReceiptId: injection.id,
         // Failure to follow guidance is an execution observation, not user
         // rejection of the guidance or evidence that its content is wrong.
@@ -317,8 +332,8 @@ export async function checkPersistedCognitionOutput(userId: string, input: {
         status: check.status === 'complied' ? 'applied' : 'usage_unknown', evidenceKind: 'final_output', boundary: 'real',
         observationMethod: saved.resultCoverage?.complete === false ? 'result_coverage' : 'model_assisted', messageId: saved.messageId, outputHash: saved.outputHash,
         outputCheckReceiptId: saved.id,
-        ...(initialResult.runtime ? { resultSource: initialResult.runtime.source } : {}),
-        evidenceRefs: initialResult.runtime ? [{ kind: 'execution', id: initialResult.runtime.source.runId }] : [{ kind: 'message', id: input.messageId }],
+        ...(resultSource ? { resultSource } : {}),
+        evidenceRefs: resultSource ? [{ kind: 'execution', id: resultSource.kind === 'group_execution' ? resultSource.executionId : resultSource.runId }] : [{ kind: 'message', id: input.messageId }],
         reason: initialResult.runtime ? 'Model-assisted observation of the persisted isolated Runtime reply only. File contents, external actions and effectiveness remain unverified.'
           : saved.resultCoverage?.complete === false ? 'Final deliverables could not be read completely in the current scope and budget. Actual use remains unknown; this is neither a contradiction nor an effectiveness proof.' : check.status === 'complied'
           ? 'Model-assisted check found actual use consistent with the exact supplied cognition in the persisted result; consistency with stored understanding, not external fact verification and not an effectiveness proof.'
@@ -338,4 +353,10 @@ export async function checkPersistedRuntimeCognitionOutput(userId: string, taskI
   const result = await readRuntimeResultContent(userId, taskId);
   return checkPersistedCognitionOutput(userId, { cid: result.cid, taskRunId: taskId, messageId: result.anchorId,
     taskText: result.taskText, runtimeTaskId: taskId, signal });
+}
+
+export async function checkPersistedExecutionCognitionOutput(userId: string, source: GroupExecutionResultSource, taskText: string, signal?: AbortSignal) {
+  const result = await readGroupExecutionResult(userId, source);
+  return checkPersistedCognitionOutput(userId, { cid: source.conversationId, taskRunId: result.taskRunId,
+    messageId: result.anchorId, taskText, executionSource: source, signal });
 }

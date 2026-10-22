@@ -41,6 +41,7 @@
   "cognition.effect_result_unavailable": "A mensagem ou os arquivos reais estão ausentes, alterados ou incompletos; ainda não é possível avaliar a melhoria.",
   "ontology.operation.required_sections_missing": "O arquivo não foi gravado: faltam seções obrigatórias com conteúdo: {sections}. Complete o conteúdo e tente novamente.",
   "ontology.operation.conditions_unresolved": "O arquivo não foi gravado: uma condição obrigatória ou exceção desta operação ainda não foi esclarecida. Verifique a regra antes e não informe que o conteúdo foi salvo.",
+  "ontology.operation.adapter_missing": "A ação foi bloqueada: não há verificação disponível para este requisito. Revise o requisito aplicável; não ignore a verificação nem informe sucesso.",
   "ontology.operation.preflight_unavailable": "O arquivo não foi gravado: não foi possível verificar as regras aplicáveis. Tente novamente mais tarde; não ignore a verificação nem informe que o arquivo foi salvo.",
   "agent.cli.project_dir.label": "Diretório do projeto",
   "agent.default_name": "Agente sem título",

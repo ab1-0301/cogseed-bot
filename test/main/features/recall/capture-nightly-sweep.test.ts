@@ -54,7 +54,10 @@ beforeEach(() => {
   mocks.listConversations.mockResolvedValue([conversation()]);
   mocks.getConversation.mockResolvedValue(conversation());
   mocks.getMessagesPage.mockResolvedValue({ history: [row('u1'), row('a1', 11, 'assistant')], nextCursor: null });
-  mocks.buildRunner.mockImplementation(async (options) => ({ runner: { run: options.sessionId.startsWith('memory-summary-') ? mocks.runSummary : mocks.runModel } }));
+  mocks.buildRunner.mockImplementation(async (options) => ({ runner: { run: async input => {
+    await options.onModelDispatch?.();
+    return (options.sessionId.startsWith('memory-summary-') ? mocks.runSummary : mocks.runModel)(input);
+  } } }));
   mocks.runSummary.mockReset().mockImplementation(captureSummaryModelResponse);
   mocks.runModel.mockReset();
   mocks.saveCandidate.mockReset();
@@ -83,6 +86,33 @@ async function records() {
 const answer = (value: unknown) => ({ text: JSON.stringify(value), meta: {} });
 const positive = { eligible: true, reason: 'A durable traceability rule', evidence: [{ messageId: 'u1', quote: 'Always keep decisions traceable.' }] };
 
+async function workerFeedbackFixture() {
+  const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+  const record = (await records())[0];
+  const observation = { id: 'nf-worker', messageId: 'u1', assetId: 'aa-worker', assetVersion: '1', taskRunId: 'synthetic-turn',
+    feedback: 'negative' as const, updatedAt: WINDOW,
+    resultSource: { kind: 'group_execution' as const, executionId: 'exec-worker', conversationId: 'cid', actorId: 'worker-1' } };
+  const sourceRef = { kind: 'execution_evaluation' as const, taxonomyVersion: 2 as const, subtype: 'execution' as const,
+    scope: 'conversation' as const, id: 'exec-worker', sourceVersion: WINDOW };
+  const resultContext = { status: 'available' as const, fingerprint: 'worker-result-snapshot', text: 'The delivered report omitted source references.',
+    refs: [{ kind: 'execution_output' as const, id: 'exec-worker:output', status: 'readable' as const }],
+    coverage: { complete: true, totalFiles: 0, readableFiles: 0 }, sourceRefs: [sourceRef] };
+  const context = { ...observation, resultContext, versionContext: { status: 'current' } };
+  await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!,
+    feedbackRevision: 'f'.repeat(64), feedbackObservations: [observation] }));
+  const feedback = await import('../../../../src/main/features/recall/feedback-version-context');
+  const read = vi.spyOn(feedback, 'readFeedbackVersionContext').mockResolvedValue([context]);
+  const verify = vi.spyOn(feedback, 'assertFeedbackResultContextsCurrent').mockResolvedValue();
+  const proposal = { judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions',
+    value: 'Future decisions remain auditable.', suggestedType: 'rule', suggestedScope: 'project',
+    suggestedAction: 'create', risk: 'low', evidence: ['m1'],
+    applicableWhen: ['When recording decisions'], forbiddenWhen: ['Without original evidence'] };
+  mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [proposal] }));
+  mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'worker-candidate', status: 'pending_review' }));
+  return { capture, record, observation, sourceRef, resultContext, context, read, verify,
+    restore: () => { read.mockRestore(); verify.mockRestore(); } };
+}
+
 describe('the sole nightly cognition pipeline', () => {
   it('manual sweep bypasses the nightly window and reviews the due day', async () => {
     vi.setSystemTime(new Date(at(12, 20)));
@@ -100,6 +130,75 @@ describe('the sole nightly cognition pipeline', () => {
     const captureTasks = mocks.scheduleBootBackground.mock.calls.filter(call => String(call[0]).startsWith('recall:capture:'));
     expect(captureTasks.length).toBeGreaterThan(0);
     expect(captureTasks.every(call => (call[3] as { preferIdle?: boolean }).preferIdle === false)).toBe(true);
+  });
+  it.each(['manual', 'nightly'] as const)('retains covered same-day messages as context for the next %s admission', async secondEntry => {
+    const morning = { ...row('morning', 12, 'user', 'Always keep decisions traceable.'), ts: at(12, 10) };
+    const afternoon = { ...row('afternoon', 12, 'user', 'That requirement applies only to Project Alpha.'), ts: at(12, 15) };
+    vi.setSystemTime(new Date(at(12, 11)));
+    const capture = await api();
+    mocks.listConversations.mockResolvedValue([conversation('cid', 12)]);
+    mocks.getConversation.mockResolvedValue(conversation('cid', 12));
+    mocks.getMessagesPage.mockResolvedValue({ history: [morning], nextCursor: null });
+    mocks.runSummary.mockImplementation(input => captureSummaryModelResponseWithEvidence(input, [morning.text, afternoon.text]));
+    await capture.runManualCaptureSweep(USER);
+    const [first] = await records();
+    mocks.runModel.mockResolvedValueOnce(answer({ ...positive, evidence: [{ messageId: morning.id, quote: morning.text }] }))
+      .mockResolvedValueOnce(answer({ candidates: [{ judgment: morning.text, summary: 'Preserve traceable decisions in future work.',
+        value: 'Makes future decisions auditable through their original source.', suggestedType: 'rule',
+        suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'] }] }));
+    mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'morning-candidate', status: 'pending_review' }));
+    const before = await capture.runRecallCapture(USER, first.id);
+    expect(before.status).toBe('review_ready');
+
+    vi.setSystemTime(new Date(secondEntry === 'manual' ? at(12, 16) : at(13, 3)));
+    mocks.getMessagesPage.mockResolvedValue({ history: [morning, afternoon], nextCursor: null });
+    const sweep = () => secondEntry === 'manual' ? capture.runManualCaptureSweep(USER)
+      : capture.runNightlyCaptureSweep(USER, at(13, 3), capture.settings);
+    await sweep();
+    const second = (await records()).find(record => record.id !== first.id)!;
+    expect(second).toMatchObject({ messageIds: [afternoon.id], contextMessageIds: [morning.id] });
+    mocks.runModel.mockResolvedValueOnce(answer({ eligible: true, reason: 'A scope correction for future decisions',
+      evidence: [{ messageId: afternoon.id, quote: afternoon.text }] })).mockResolvedValueOnce(answer({ candidates: [] }));
+    expect((await capture.runRecallCapture(USER, second.id)).status).toBe('no_candidate');
+    const summaryInput = JSON.parse(mocks.runSummary.mock.calls.at(-1)![0].message);
+    expect(summaryInput.segments).toEqual([
+      expect.objectContaining({ messageId: morning.id, text: morning.text, discovery: false }),
+      expect.objectContaining({ messageId: afternoon.id, text: afternoon.text, discovery: true }),
+    ]);
+    const extractionInput = JSON.parse(mocks.runModel.mock.calls.at(-1)![0].message);
+    expect(extractionInput.messages.map((message: any) => [message.id, message.discovery])).toEqual([
+      [morning.id, false], [afternoon.id, true],
+    ]);
+    expect(await capture.readRecallCapture(USER, first.id)).toEqual(before);
+    expect(mocks.saveCandidate).toHaveBeenCalledTimes(1);
+    mocks.runModel.mockClear(); mocks.runSummary.mockClear();
+    await sweep();
+    expect(await records()).toHaveLength(2);
+    expect(mocks.runModel).not.toHaveBeenCalled();
+    expect(mocks.runSummary).not.toHaveBeenCalled();
+  });
+  it('preserves source order when a late new message precedes covered same-day context', async () => {
+    vi.setSystemTime(new Date(at(12, 16)));
+    const capture = await api();
+    const first = { ...row('covered', 12), ts: at(12, 15) };
+    mocks.listConversations.mockResolvedValue([conversation('cid', 12)]);
+    mocks.getMessagesPage.mockResolvedValue({ history: [first], nextCursor: null });
+    await capture.runManualCaptureSweep(USER);
+    const [covered] = await records();
+    await capture.updateRecallJsonRecord(USER, 'captures', covered.id, current => ({ ...current!, status: 'no_candidate' }));
+    // A late-arriving earlier message is not consumed by an old cursor.
+    await capture.updateRecallJsonRecord(USER, 'capture-sweep', 'nightly', current => ({ ...current!, cursors: {} }));
+    const late = { ...row('late', 12, 'user', 'For later reports, preserve the original decision source.'), ts: at(12, 14) };
+    mocks.getMessagesPage.mockResolvedValue({ history: [late, first], nextCursor: null });
+    await capture.runManualCaptureSweep(USER);
+    const admitted = (await records()).find(record => record.id !== covered.id)!;
+    expect(admitted).toMatchObject({ messageIds: [late.id], contextMessageIds: [first.id] });
+    mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No new understanding', evidence: [] }));
+    await capture.runRecallCapture(USER, admitted.id);
+    const input = JSON.parse(mocks.runSummary.mock.calls[0][0].message);
+    expect(input.segments.map((segment: any) => [segment.messageId, segment.discovery])).toEqual([
+      [late.id, true], [first.id, false],
+    ]);
   });
   it('uses the same explicit model sequence in summary, judgment and extraction despite an unrelated expired OAuth account', async () => {
     const capture = await api();
@@ -547,6 +646,75 @@ describe('the sole nightly cognition pipeline', () => {
     expect(await feedback.queuedNightlyFeedback(USER)).toEqual([]);
     expect(mocks.saveCandidate).not.toHaveBeenCalled();
   });
+  it('stops unavailable worker feedback before any summary or value model call', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      f.read.mockResolvedValue([{ ...f.context, resultContext: { status: 'unavailable' } }]);
+      expect(await f.capture.runRecallCapture(USER, f.record.id)).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
+      expect(mocks.runSummary).not.toHaveBeenCalled(); expect(mocks.runModel).not.toHaveBeenCalled();
+      expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    } finally { f.restore(); }
+  });
+  it('carries worker feedback as supplementary result context and source refs without changing user evidence', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      const result = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(result.status).toBe('review_ready');
+      const summary = JSON.parse(mocks.runSummary.mock.calls[0][0].message);
+      expect(summary.segments.find((segment: any) => segment.messageId === 'u1')).toMatchObject({
+        text: positive.evidence[0].quote, observations: [f.context],
+      });
+      const extraction = JSON.parse(mocks.runModel.mock.calls[1][0].message);
+      expect(extraction.recallView.sourceRefs).toContainEqual({ kind: f.sourceRef.kind, subtype: f.sourceRef.subtype, id: f.sourceRef.id });
+      expect(extraction.messages[0]).toMatchObject({ id: 'u1', role: 'user', text: positive.evidence[0].quote, observations: [f.context] });
+      expect(result.formationCheckpoint!.groups[0].input.sourceRefs).toContainEqual(f.sourceRef);
+      expect(mocks.saveCandidate.mock.calls[0][1].sourceRefs).toContainEqual(f.sourceRef);
+      expect(result.valueJudgment?.evidence).toEqual([expect.objectContaining(positive.evidence[0])]);
+      expect(f.verify).toHaveBeenCalledWith(USER, 'cid', [f.context]);
+    } finally { f.restore(); }
+  });
+  it('rechecks worker feedback before a prepared group is submitted', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      let preparedChecks = 0;
+      f.verify.mockImplementation(async () => {
+        const current = await f.capture.readRecallCapture(USER, f.record.id);
+        if (current.formationCheckpoint?.groups.length && ++preparedChecks === 2) throw new Error('result changed before submission');
+      });
+      const result = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
+      expect(result.formationCheckpoint?.groups).toHaveLength(1);
+      expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    } finally { f.restore(); }
+  });
+  it('rejects changed worker feedback after extraction before freezing a preparation', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      f.verify.mockRejectedValue(new Error('worker result changed during extraction'));
+      const result = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
+      expect(mocks.runModel).toHaveBeenCalledTimes(2);
+      expect(result.formationCheckpoint).toBeUndefined();
+      expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    } finally { f.restore(); }
+  });
+  it('refuses changed worker feedback on checkpoint resume before replacing the frozen context', async () => {
+    const f = await workerFeedbackFixture();
+    try {
+      mocks.saveCandidate.mockRejectedValueOnce(new Error('candidate write unavailable'));
+      const prepared = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(prepared).toMatchObject({ status: 'failed', errorCode: 'candidate_save_failed' });
+      await f.capture.updateRecallJsonRecord(USER, 'captures', f.record.id, current => ({ ...current!, status: 'queued' }));
+      f.verify.mockRejectedValue(new Error('result file changed'));
+      f.read.mockClear(); mocks.runSummary.mockClear(); mocks.runModel.mockClear(); mocks.saveCandidate.mockClear();
+      const resumed = await f.capture.runRecallCapture(USER, f.record.id);
+      expect(resumed).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
+      expect(resumed.feedbackVersionContexts).toEqual(prepared.feedbackVersionContexts);
+      expect(resumed.formationCheckpoint).toEqual(prepared.formationCheckpoint);
+      expect(f.read).not.toHaveBeenCalled(); expect(mocks.runSummary).not.toHaveBeenCalled();
+      expect(mocks.runModel).not.toHaveBeenCalled(); expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    } finally { f.restore(); }
+  });
   it('extracts an explicit ontology-only group through the same nightly evidence gates', async () => {
     const capture = await api();
     await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
@@ -580,6 +748,65 @@ describe('the sole nightly cognition pipeline', () => {
     }));
     expect(mocks.runModel).toHaveBeenCalledTimes(3);
     expect(mocks.buildRunner.mock.calls.at(-1)![0].sessionId).toMatch(/^memory-formation-recall-/);
+  });
+  it('uses contextual user text for R fields while the new message retains the formation topic authority', async () => {
+    const earlier = { ...row('requirement', 12, 'user', 'Deployment reviews must include risks and rollback conditions.'), ts: at(12, 10) };
+    const latest = { ...row('scope', 12, 'user', 'That requirement applies to Project Alpha; ordinary meetings are exempt.'), ts: at(12, 15) };
+    const body = 'Project Alpha deployment reviews must include risks and rollback conditions; ordinary meetings are exempt.';
+    vi.setSystemTime(new Date(at(12, 11)));
+    const capture = await api();
+    mocks.listConversations.mockResolvedValue([conversation('cid', 12)]);
+    mocks.getConversation.mockResolvedValue(conversation('cid', 12));
+    mocks.getMessagesPage.mockResolvedValue({ history: [earlier], nextCursor: null });
+    await capture.runManualCaptureSweep(USER);
+    const [first] = await records();
+    await capture.updateRecallJsonRecord(USER, 'captures', first.id, current => ({ ...current!, status: 'no_candidate' }));
+    vi.setSystemTime(new Date(at(12, 16)));
+    mocks.getMessagesPage.mockResolvedValue({ history: [earlier, latest], nextCursor: null });
+    mocks.runSummary.mockImplementation(input => captureSummaryModelResponseWithEvidence(input, [earlier.text, latest.text]));
+    await capture.runManualCaptureSweep(USER);
+    const second = (await records()).find(record => record.id !== first.id)!;
+    mocks.runModel.mockResolvedValueOnce(answer({ eligible: true, reason: 'Defines the future scope and exception of the review requirement.',
+      evidence: [{ messageId: latest.id, quote: latest.text }] })).mockResolvedValueOnce(answer({ proposalVersion: 2, proposals: [{
+      id: 'scoped-review', target: 'ontology', explanation: { description: body, summary: 'Project review requirements',
+        value: 'Future project reviews preserve risk evidence without imposing the review format on ordinary meetings.',
+        suggestedScope: 'project', risk: 'low', evidence: ['m1', 'm2'] },
+      ontologyChanges: { reason: 'A new scope qualification of the earlier review requirement.', evidence: ['m2'], actions: [
+        { intent: 'create', recordId: 'project-module', sourceLabel: 'Project Alpha scope',
+          record: { kind: 'module', name: 'Project Alpha', description: '', scope: { kind: 'project', id: 'project-1' } } },
+        { intent: 'create', recordId: 'review-rule', sourceLabel: 'Review requirement with scope qualification',
+          record: { kind: 'rule', moduleId: 'project-module', name: 'Deployment review', requirement: body,
+            strength: 'default', condition: null, effect: { kind: 'note' }, exception: 'ordinary meetings are exempt' } },
+      ] },
+    }] })).mockResolvedValueOnce(answer({ assessments: [{ index: 0, uncertaintyDisposition: 'none',
+      checks: { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+        priorContentPreserved: true, evidence: [{ label: 'm2', quote: latest.text }] },
+      sourceRuleConclusions: [{ recordId: 'review-rule', status: 'resolved',
+        expectedContract: { strength: 'required', condition: null, effect: { kind: 'note' }, exception: 'ordinary meetings are exempt' },
+        topicEvidence: [{ label: 'm2', quote: latest.text }], fieldEvidence: {
+          strength: [{ label: 'm1', quote: earlier.text }], condition: [], effect: [],
+          exception: [{ label: 'm2', quote: 'ordinary meetings are exempt' }] } }],
+    }] }));
+    mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'scoped-rule-candidate', status: 'pending_review' }));
+    const result = await capture.runRecallCapture(USER, second.id);
+    expect(result).toMatchObject({ status: 'review_ready', candidateIds: ['scoped-rule-candidate'] });
+    const assessmentInput = JSON.parse(mocks.runModel.mock.calls.at(-1)![0].message);
+    expect(assessmentInput.candidates[0].sources).toEqual([
+      { label: 'm1', text: earlier.text, approvedQuotes: [] },
+      { label: 'm2', text: latest.text, approvedQuotes: [latest.text] },
+    ]);
+    const saved = mocks.saveCandidate.mock.calls[0][1];
+    expect(saved.captureProvenance.messageIds).toEqual([latest.id]);
+    expect(saved.captureProvenance.valueJudgment.evidence.map((evidence: any) => evidence.messageId)).toEqual([latest.id]);
+    expect(saved.ontologyFormation.blockedReasons).toEqual([]);
+    expect(saved.ontologyFormation.previewChanges).toContainEqual(expect.objectContaining({
+      after: expect.objectContaining({ id: 'review-rule', strength: 'required' }),
+    }));
+    expect(result.formationCheckpoint?.groups[0].ruleSourceAssessment).toMatchObject({ conclusions: [
+      expect.objectContaining({ topicEvidence: [{ label: 'm2', quote: latest.text }], fieldEvidence: expect.objectContaining({
+        strength: [{ label: 'm1', quote: earlier.text }],
+      }) }),
+    ] });
   });
   it('keeps invalid/fabricated value decisions internal and does not invoke extraction', async () => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
@@ -1028,17 +1255,118 @@ describe('the sole nightly cognition pipeline', () => {
     mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
     expect(await capture.runRecallCapture(USER, record.id)).toMatchObject({ status: 'no_candidate' });
   });
-  it('night startup recovers a previously persisted interrupted range without daytime model admission', async () => {
+  it('daytime startup requeues an interrupted checkpoint for the next nightly sweep without a second recovery call', async () => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const record = (await records())[0];
+    const proposal = { judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions',
+      value: 'Future decisions remain auditable.', suggestedType: 'rule', suggestedScope: 'project',
+      suggestedAction: 'create', risk: 'low', evidence: ['m1'] };
+    mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [proposal] }));
+    mocks.saveCandidate.mockRejectedValueOnce(new Error('interrupted candidate write'));
+    const prepared = await capture.runRecallCapture(USER, record.id);
+    expect(prepared.formationCheckpoint?.groups).toHaveLength(1);
+    await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: 'extracting', stage: 'candidate_save' }));
+    vi.setSystemTime(new Date(2026, 9, 12, 12));
+    expect(await capture.recoverRecallCaptures(USER)).toBe(0);
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: 'queued', attempt: 1,
+      formationCheckpoint: prepared.formationCheckpoint, valueJudgment: prepared.valueJudgment, contextSummary: prepared.contextSummary });
+    expect(mocks.runModel).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(new Date(2026, 9, 13, 3));
+    mocks.listConversations.mockResolvedValue([]);
+    mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'resumed-candidate', status: 'pending_review' }));
+    await capture.runNightlyCaptureSweep(USER, at(13, 3), capture.settings);
+    const tasks = mocks.scheduleBootBackground.mock.calls.filter(call => String(call[0]).startsWith('recall:capture:'));
+    expect(tasks).toHaveLength(2);
+    await tasks.at(-1)![1](new AbortController().signal);
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: 'review_ready', attempt: 1,
+      candidateIds: ['resumed-candidate'], extractionCompletedAt: prepared.extractionCompletedAt });
+    expect(mocks.runModel).toHaveBeenCalledTimes(2);
+    expect(mocks.runSummary).toHaveBeenCalledTimes(1);
+  });
+  it.each(['disabled', 'stopped'] as const)('repairs orphaned extraction state without dispatch when discovery is %s', async gate => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
     const record = (await records())[0];
     await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: 'extracting' }));
-    vi.setSystemTime(new Date(2026, 9, 12, 12));
+    if (gate === 'disabled') {
+      const settings = await import('../../../../src/main/features/recall/capture-settings');
+      await settings.updateRecallCaptureSettings(USER, { enabled: false });
+    } else {
+      const { captureBudgetWindowKey } = await import('../../../../src/main/features/recall/capture-model-budget');
+      await capture.updateRecallJsonRecord(USER, 'capture-sweep', 'nightly', current => ({ ...current!,
+        heldWindow: captureBudgetWindowKey(new Date(), capture.settings.nightlyStart) }));
+    }
+    mocks.scheduleBootBackground.mockClear();
     expect(await capture.recoverRecallCaptures(USER)).toBe(0);
-    expect((await records())[0].status).toBe('extracting');
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: 'queued', attempt: 1 });
+    expect(mocks.scheduleBootBackground).not.toHaveBeenCalled();
     expect(mocks.runModel).not.toHaveBeenCalled();
-    vi.setSystemTime(new Date(2026, 9, 13, 3));
+  });
+  it('preserves manual daytime recovery authority without enabling ordinary nightly work', async () => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const record = (await records())[0];
+    await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: 'extracting',
+      terminalRunId: 'nightly-sweep-manual-20261012' }));
+    vi.setSystemTime(new Date(at(12, 12)));
+    mocks.scheduleBootBackground.mockClear();
     expect(await capture.recoverRecallCaptures(USER)).toBe(1);
-    expect((await records())[0].status).toBe('queued');
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: 'queued', attempt: 1,
+      terminalRunId: 'nightly-sweep-manual-20261012' });
+    expect(mocks.scheduleBootBackground).toHaveBeenCalledTimes(1);
+    expect(mocks.runModel).not.toHaveBeenCalled();
+  });
+  it('does not requeue an active capture and isolates same-id recovery for another user', async () => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const record = (await records())[0];
+    let admitted!: () => void;
+    const admission = new Promise<void>(resolve => { admitted = resolve; });
+    const releases: Array<() => void> = [];
+    mocks.scheduleBootBackground.mockImplementation(() => {
+      let release!: () => void;
+      const promise = new Promise<void>(resolve => { release = resolve; });
+      releases.push(release); admitted();
+      return { cancel: release, promise };
+    });
+    capture.scheduleRecallCapture(USER, record.id);
+    await admission;
+    await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: 'extracting', stage: 'context_summary' }));
+    const active = await capture.readRecallCapture(USER, record.id);
+    expect(await capture.recoverRecallCaptures(USER)).toBe(0);
+    expect(await capture.readRecallCapture(USER, record.id)).toEqual(active);
+    const otherUser = 'other-nightly-user';
+    await capture.updateRecallJsonRecord(otherUser, 'captures', record.id, () => ({ ...active, ownerId: otherUser }));
+    expect(await capture.recoverRecallCaptures(otherUser)).toBe(1);
+    expect(await capture.readRecallCapture(otherUser, record.id)).toMatchObject({ ownerId: otherUser, status: 'queued' });
+    expect(await capture.readRecallCapture(USER, record.id)).toEqual(active);
+    releases.forEach(release => release());
+  });
+  it.each([
+    ['extracting', 'completed'], ['extracting', 'cancelled'], ['writing', 'completed'], ['writing', 'cancelled'],
+  ] as const)('does not overwrite %s becoming %s after the recovery inventory read', async (initial, terminal) => {
+    const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const record = (await records())[0];
+    await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!, status: initial }));
+    let entered!: () => void, finish!: () => void;
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    const finishWrite = new Promise<void>(resolve => { finish = resolve; });
+    const completion = capture.updateRecallJsonRecord(USER, 'captures', record.id, async current => {
+      entered(); await finishWrite;
+      return { ...current!, status: terminal, stage: undefined };
+    });
+    await writing;
+    const store = await import('../../../../src/main/features/recall/store');
+    const read = store.readRecallJsonRecord;
+    let inventoried!: () => void;
+    const inventory = new Promise<void>(resolve => { inventoried = resolve; });
+    const spy = vi.spyOn(store, 'readRecallJsonRecord').mockImplementation(async (userId, collection, id) => {
+      const value = await read(userId, collection, id);
+      if (collection === 'captures' && id === record.id) inventoried();
+      return value;
+    });
+    const recovery = capture.recoverRecallCaptures(USER);
+    await inventory; finish(); await completion; await recovery;
+    spy.mockRestore();
+    expect(await capture.readRecallCapture(USER, record.id)).toMatchObject({ status: terminal });
+    expect(mocks.runModel).not.toHaveBeenCalled();
   });
   it('does not start extraction in daytime when the value model crosses the window boundary', async () => {
     const capture = await api(); await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);

@@ -71,6 +71,7 @@
     const result = await invoke('cognition.ontology.snapshot');
     if (state !== current || request !== current.snapshotRequest) return;
     current.doc = result.ontology;
+    current.lastLoadedAt = Date.now();
     void loadPending(current);
     render();
   }
@@ -95,6 +96,47 @@
     if (module.scope.kind === 'project') return { kind: 'project', icon: 'folder', label: text('project', '项目') };
     if (module.scope.kind === 'workspace') return { kind: 'workspace', icon: 'users', label: text('workspace', '工作区') };
     return { kind: 'personal', icon: 'user', label: text('personal', '个人') };
+  }
+  function intlLocale() {
+    try {
+      if (typeof root.getLocaleMeta === 'function' && typeof root.getLang === 'function') {
+        return root.getLocaleMeta(root.getLang()).intlLocale || 'zh-CN';
+      }
+    } catch (_) { /* Fall back to a stable locale. */ }
+    return 'zh-CN';
+  }
+  function loadedTimeLabel() {
+    if (!state?.lastLoadedAt) return '';
+    try { return new Intl.DateTimeFormat(intlLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(state.lastLoadedAt)); }
+    catch (_) { return ''; }
+  }
+  function updatedTimeLabel(module) {
+    if (!module?.updatedAt) return '';
+    const date = new Date(module.updatedAt);
+    if (Number.isNaN(date.getTime())) return '';
+    try {
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+      const days = Math.round((day.getTime() - today.getTime()) / 86400000);
+      if (days <= 0 && days >= -7) return new Intl.RelativeTimeFormat(intlLocale(), { numeric: 'auto' }).format(days, 'day');
+      const options = date.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' };
+      return new Intl.DateTimeFormat(intlLocale(), options).format(date);
+    } catch (_) { return ''; }
+  }
+  function rememberRecentModule(id) {
+    const record = state?.doc?.records?.[id];
+    if (!record || record.kind !== 'module') return;
+    state.recentModuleIds = [id, ...(state.recentModuleIds || []).filter(item => item !== id)].slice(0, 20);
+    try { root.localStorage?.setItem(`ontology-recent-modules:${state.doc.ownerId}`, JSON.stringify(state.recentModuleIds)); }
+    catch (_) { /* Recent modules are optional layout preferences. */ }
+  }
+  function latestRecentModuleId() {
+    for (const id of state?.recentModuleIds || []) {
+      const record = state.doc.records[id];
+      if (record?.kind === 'module' && record.status === 'active') return id;
+    }
+    return '';
   }
   function moduleAccess() { return state.doc.records[state.moduleId]?.access || 'task'; }
   function recordsIn(moduleId, kind) {
@@ -154,6 +196,18 @@
       const disambiguator = duplicate ? context || row.id.slice(-8) : text(row.kind, row.kind);
       return `<div class="ontology-ws-search-result">${button(`${row.name} · ${disambiguator}`, action, 'ghost', { 'data-record-id': row.id, 'data-module-id': row.moduleId || '' })}${context ? `<small>${esc(context)}</small>` : ''}</div>`;
     }).join('');
+  }
+  function searchResultRow(row) {
+    const isModule = row.kind === 'module';
+    const source = isModule ? '' : moduleName(row.moduleId || row.id);
+    let snippet = searchResultContext(row);
+    if (isModule && row.name && snippet.startsWith(row.name + ' · ')) snippet = snippet.slice(row.name.length + 3);
+    if (!isModule && source && snippet.startsWith(source + ' · ')) snippet = snippet.slice(source.length + 3);
+    if (!isModule && snippet === source) snippet = '';
+    const kindClass = /^(module|reference|entity|assertion|definition|rule|value|asset|candidate|legacy)$/.test(row.kind) ? row.kind : 'other';
+    const action = root.uiButton({ label: isModule ? text('open', '打开本体') : text('openRecord', '打开记录'), role: 'secondary', size: 'sm', iconEnd: 'arrow-right', className: 'ont-result-action',
+      attrs: { 'data-ontology-action': 'search-result', 'data-record-id': row.id, 'data-module-id': row.moduleId || row.id } });
+    return `<article class="ont-search-result" data-search-kind="${esc(row.kind)}"><span class="ont-result-type is-${esc(kindClass)}">${esc(text(row.kind, row.kind))}</span><div class="ont-result-main"><h3 class="ont-result-title">${esc(row.name)}</h3>${snippet ? `<p class="ont-result-snippet">${esc(snippet)}</p>` : ''}${source ? `<div class="ont-result-source">${esc(text('sourceOntology', '所属本体'))} · ${esc(source)}</div>` : ''}</div>${action}</article>`;
   }
   function valueLabel(value) {
     if (value?.kind === 'entity') return state.doc.records[value.id]?.name || text('unavailableObject', '当前不可用的对象');
@@ -268,21 +322,57 @@
     const modulePageSize = 20, pageCount = Math.max(1, Math.ceil(matching.length / modulePageSize));
     state.modulePage = Math.min(state.modulePage || 0, pageCount - 1);
     const visibleModules = matching.slice(state.modulePage * modulePageSize, (state.modulePage + 1) * modulePageSize);
+    const baseModules = modules(true);
+    const activeModules = baseModules.filter(m => m.status === 'active');
+    const scopeCounts = {
+      all: activeModules.length,
+      personal: activeModules.filter(m => m.scope.kind === 'personal').length,
+      project: activeModules.filter(m => m.scope.kind === 'project').length,
+      workspace: activeModules.filter(m => m.scope.kind === 'workspace').length,
+      inactive: baseModules.filter(m => m.status !== 'active').length,
+    };
+    const scopeOptions = [
+      ['all', text('all', '全部')],
+      ['personal', text('personal', '个人')],
+      ['project', text('project', '项目')],
+      ['workspace', text('workspaceScopeLabel', '工作空间')],
+    ];
+    const currentScopeLabel = state.showInactive
+      ? text('inactiveModules', '已停用本体')
+      : (scopeOptions.find(([value]) => value === (state.scopeFilter || 'all'))?.[1] || scopeOptions[0][1]);
     const toggle = (label, action, selected, attrs = {}) => pageControl(label, action, selected ? 'active' : '', { 'aria-pressed': String(selected), ...attrs });
     const heading = query ? text('searchResults', '搜索结果') : state.showInactive ? text('inactiveModules', '已停用本体') : text('title', '本体');
+    const results = (state.searchResults || []).filter(row => allModules.some(m => m.id === (row.moduleId || row.id)));
+    const headingCount = query ? results.length + matching.filter(m => !results.some(r => r.id === m.id)).length : allModules.length;
+    const subtitle = !query && !state.showInactive ? `<p class="ont-library-subtitle">${esc(text('subtitle', '组织你理解世界的方式，连接人物、项目、事实与规则。'))}</p>` : '';
+    const recentModuleId = latestRecentModuleId();
+    const loadedAt = loadedTimeLabel();
     const card = m => {
       const records = Object.values(state.doc.records).filter(r => r.moduleId === m.id && r.status === 'active');
       const description = moduleDescription(m).split(/[。；\n]/)[0];
-      const scope = m.source.kind === 'legacy' ? text('legacyDocumentReadOnlyShort', '旧来源 · 只读')
-        : `${text(m.scope.kind === 'workspace' ? 'workspaceScopeLabel' : m.scope.kind, ({ personal: '个人', project: '项目', workspace: '工作空间' })[m.scope.kind])}${m.scope.id ? ` · ${m.scope.id}` : ''}`;
-      return `<article class="ont-module-card" role="link" tabindex="0" data-card-module="${esc(m.id)}" data-record-id="${esc(m.id)}" aria-label="${esc(text('openModuleDocument', '打开{name}本体文档', { name: m.name }))}"><h3>${esc(m.name)}</h3><p class="ont-card-purpose">${esc(description.length > 70 ? description.slice(0, 70) + '…' : description)}</p><div class="ont-card-footer"><span class="ont-card-scope-label">${esc(scope)}</span><div class="ont-card-counts">${[['definition', '定义'], ['rule', '规则'], ['entity', '对象'], ['assertion', '事实']].map(([kind, label]) => `<span><b>${records.filter(r => r.kind === kind).length}</b>${esc(text(kind + 'CountLabel', label))}</span>`).join('')}</div></div></article>`;
+      const scope = m.source.kind === 'legacy'
+        ? { kind: 'legacy', label: text('legacyDocumentReadOnlyShort', '旧来源 · 只读') }
+        : { kind: m.scope.kind, label: text(m.scope.kind === 'workspace' ? 'workspaceScopeLabel' : m.scope.kind, ({ personal: '个人', project: '项目', workspace: '工作空间' })[m.scope.kind]) };
+      const tags = `<span class="ont-card-tag is-${esc(scope.kind)}" data-card-tag="scope">${esc(scope.label)}</span>`
+        + (m.id === recentModuleId ? `<span class="ont-card-tag is-recent" data-card-tag="recent">${esc(text('recentlyOpened', '最近打开'))}</span>` : '')
+        + (m.access === 'owner_only' ? `<span class="ont-card-tag is-private" data-card-tag="private" title="${esc(text('privateAccess', '仅自己查看，不提供给任务'))}">${root.uiIconHtml('lock', 'ont-card-tag-icon')}${esc(text('privateAccessShort', '仅自己'))}</span>` : '');
+      const stats = [['definition', '定义'], ['rule', '规则'], ['entity', '对象'], ['assertion', '事实']].map(([kind, label]) => {
+        const value = records.filter(r => r.kind === kind).length;
+        return `<div class="ont-card-stat${value ? '' : ' is-zero'}"><b>${value}</b><span>${esc(text(kind + 'CountLabel', label))}</span></div>`;
+      }).join('');
+      const updated = updatedTimeLabel(m);
+      const updatedMarkup = updated ? `<div class="ont-card-head-side"><time datetime="${esc(m.updatedAt)}">${root.uiIconHtml('clock', 'ont-card-clock')}${esc(updated)}</time></div>` : '';
+      return `<article class="ont-module-card" role="link" tabindex="0" data-card-module="${esc(m.id)}" data-record-id="${esc(m.id)}" aria-label="${esc(text('openModuleDocument', '打开{name}本体文档', { name: m.name }))}"><div class="ont-card-head"><h3 title="${esc(m.name)}">${esc(m.name)}</h3>${updatedMarkup}</div><div class="ont-card-meta">${tags}</div><p class="ont-card-purpose">${esc(description)}</p><div class="ont-card-stats">${stats}</div></article>`;
     };
-    const results = (state.searchResults || []).filter(row => allModules.some(m => m.id === (row.moduleId || row.id)));
+    const createCard = () => root.uiCard({
+      className: 'ont-module-card ont-create-card',
+      bodyHtml: `${root.uiButton({ label: text('createModule', '创建本体'), role: 'ghost', icon: 'plus', className: 'ont-create-button', attrs: { 'data-ontology-action': 'create-module' } })}<p class="ont-create-hint">${esc(text('directoryEmptyHint', '人物、项目、事实与规则，都可以从这里建立联系。'))}</p>`,
+    });
+    const scopePicker = `<details class="ont-scope" data-ontology-scope><summary class="ont-scope-trigger"><span class="ont-scope-label">${esc(text('scopeShort', '范围'))}</span><span class="ont-scope-current">${esc(currentScopeLabel)}</span><span class="ont-scope-caret">${root.uiIconHtml('chevron-down', 'ont-scope-caret-icon')}</span></summary><div class="ont-scope-menu"><div class="ont-scope-options" id="scope-tabs">${scopeOptions.map(([value, label]) => toggle(`${label} ${scopeCounts[value]}`, 'directory-scope', !state.showInactive && (state.scopeFilter || 'all') === value, { 'data-scope': value })).join('')}</div><div class="ont-scope-divider" role="separator"></div>${toggle(`${text('inactiveModules', '已停用本体')} ${scopeCounts.inactive}`, 'toggle-inactive', state.showInactive)}${pageControl(text('archiveHistory', '归档旧历史…'), 'archive-history', 'ont-scope-archive')}</div></details>`;
+    const viewToggle = `<div class="ont-library-view-toggle" id="view-toggle" aria-label="${esc(text('viewMode', '本体展示方式'))}">${toggle(text('cards', '卡片'), 'directory-view', state.mode !== 'graph', { 'data-view': 'list' })}${toggle(text('graph', '关系图'), 'directory-view', state.mode === 'graph', { 'data-view': 'graph' })}</div>`;
     return `<section class="ontology-page ont-premium ont-directory-compact${state.mode === 'graph' ? ' ont-directory-graph' : ''}"><div class="ont-library-scroll" data-ontology-scroll>
-      <header class="ont-library-heading"><h1>${esc(heading)}<span>· ${query ? results.length + matching.filter(m => !results.some(r => r.id === m.id)).length : allModules.length}</span></h1><div class="ont-library-actions">${button('＋ ' + text('createModule', '创建本体'), 'create-module', 'primary')}<details class="ont-overflow"><summary aria-label="${esc(text('directoryMore', '本体目录更多选项'))}">···</summary><div class="ont-menu">${button(state.mode === 'graph' ? text('backModules', '返回本体列表') : text('moduleReferences', '查看本体间引用'), 'directory-view', 'ghost', { 'data-view': state.mode === 'graph' ? 'list' : 'graph' })}${button(state.showInactive ? text('showActive', '返回有效本体') : text('showInactive', '查看停用本体'), 'toggle-inactive', 'ghost')}${button(text('archiveHistory', '归档旧历史…'), 'archive-history', 'ghost')}${button(text('refresh', '重新读取'), 'refresh-directory', 'ghost')}</div></details></div></header>
-      <div class="ont-library-command"><div class="ont-library-view-toggle" aria-label="${esc(text('viewMode', '本体展示方式'))}">${toggle(text('cards', '卡片'), 'directory-view', state.mode !== 'graph', { 'data-view': 'list' })}${toggle(text('graph', '关系图'), 'directory-view', state.mode === 'graph', { 'data-view': 'graph' })}</div><div class="ont-scope-tabs">${[['all', '全部'], ['personal', '个人'], ['project', '项目'], ['workspace', '工作空间']].map(([value, label]) => toggle(text(value === 'workspace' ? 'workspaceScopeLabel' : value, label), 'directory-scope', (state.scopeFilter || 'all') === value, { 'data-scope': value })).join('')}</div>
-      <div class="ont-search-line ontology-ws-search"><label class="sr-only" for="ontology-search-input">${esc(text('search', '搜索本体、人物、项目或关系'))}</label><div class="search">${root.uiIconHtml('search', 'ont-search-glyph')}${root.uiInput({ id: 'ontology-search-input', type: 'search', value: state.searchQuery || '', placeholder: text('directorySearchPlaceholder', '搜索本体或其中的内容'), attrs: { 'data-ontology-field': 'search' } })}<span${query ? '' : ' hidden'}>${pageControl(text('clearSearch', '清空本体搜索'), 'directory-clear-search', 'search-clear')}</span></div></div></div>
-      <div data-ontology-directory-content>${state.mode === 'graph' ? graphCanvas(state.graph, false) : query ? `<div class="ont-search-results">${[...matching.filter(m => !results.some(r => r.id === m.id)).map(m => ({ id: m.id, name: m.name, kind: 'module', moduleId: m.id })), ...results].map(row => root.uiCard({ readonly: true, className: 'ont-search-result', bodyHtml: `<span class="ont-result-meta">${esc(text(row.kind, row.kind))} · ${esc(moduleName(row.moduleId || row.id))}</span><strong>${esc(row.name)}</strong><p>${esc(searchResultContext(row))}</p>${pageControl(text('open', '打开'), 'search-result', 'ont-result-arrow', { 'data-record-id': row.id, 'data-module-id': row.moduleId || row.id }, 'external-link')}` })).join('') || `<div class="ontology-ws-search-empty">${esc(text('noSearchResults', '没有找到匹配内容。'))}</div>`}</div>` : `<div class="ont-module-cards">${visibleModules.map(card).join('') || `<div class="empty"><h3>${esc(text('emptyTitle', '从一个领域开始'))}</h3><p>${esc(text('directoryEmptyHint', '人物、项目、事实与规则，都可以从这里建立联系。'))}</p>${button(text('createModule', '创建本体'), 'create-module')}</div>`}</div>${pageControls('modules', state.modulePage, matching.length, modulePageSize)}`}</div>
+      <header class="ont-library-heading"><div class="ont-library-title"><h1>${esc(heading)}<span class="ont-count-text">${headingCount}</span></h1>${subtitle}</div><div class="ont-library-toolbar"><div class="ont-toolbar-main">${viewToggle}${scopePicker}</div><div class="ont-toolbar-end"><div class="ont-search-line ontology-ws-search"><label class="sr-only" for="ontology-search-input">${esc(text('search', '搜索本体、人物、项目或关系'))}</label><div class="search">${root.uiIconHtml('search', 'ont-search-glyph')}${root.uiInput({ id: 'ontology-search-input', type: 'search', value: state.searchQuery || '', placeholder: text('directorySearchPlaceholder', '搜索本体或其中的内容'), attrs: { 'data-ontology-field': 'search' } })}<span${query ? '' : ' hidden'}>${root.uiIconButton({ label: text('clearSearch', '清空本体搜索'), icon: 'x', size: 'sm', className: 'search-clear', attrs: { 'data-ontology-action': 'directory-clear-search' } })}</span></div></div>${button(text('refresh', '刷新'), 'refresh-directory', 'secondary', { title: `${text('updatedAt', '更新时间')} ${loadedAt}`.trim() }, 'refresh')}</div></div></header>
+      <div data-ontology-directory-content>${state.mode === 'graph' ? graphCanvas(state.graph, false) : query ? `<div class="ont-search-results">${[...matching.filter(m => !results.some(r => r.id === m.id)).map(m => ({ id: m.id, name: m.name, kind: 'module', moduleId: m.id })), ...results].map(searchResultRow).join('') || `<div class="ontology-ws-search-empty">${esc(text('noSearchResults', '没有找到匹配内容。'))}</div>`}</div>` : `<div class="ont-module-cards">${visibleModules.map(card).join('')}${!query && state.modulePage === 0 && visibleModules.length ? createCard() : ''}${visibleModules.length ? '' : `<div class="empty"><h3>${esc(text('emptyTitle', '从一个领域开始'))}</h3><p>${esc(text('directoryEmptyHint', '人物、项目、事实与规则，都可以从这里建立联系。'))}</p>${button(text('createModule', '创建本体'), 'create-module')}</div>`}</div>${pageControls('modules', state.modulePage, matching.length, modulePageSize)}`}</div>
       </div></section>`;
   }
   function modulePage() {
@@ -606,6 +696,7 @@
   async function openRecord(recordId, version, options = {}) {
     const item = state.doc.records[recordId];
     if (item && !version && !state.candidateDraft && !options.details) {
+      if (item.kind === 'module') rememberRecentModule(item.id);
       state.recordId = recordId; state.documentExpandedId = recordId; state.moduleId = item.kind === 'module' ? item.id : item.moduleId;
       state.page = 'module'; state.tab = 'document'; render();
       revealDocument(state.root.querySelector?.(`[data-record-id="${recordId}"]`));
@@ -634,6 +725,7 @@
   }
   async function handleAction(action, target) {
     if (!state) return;
+    state.root.querySelector?.('.ont-scope')?.removeAttribute('open');
     const current = state;
     if (state.selectionController?.hasDraft() && !state.selectionController.close(false, () => { if (state === current) void handleAction(action, target).catch(showError); })) return;
     if (['back-list', 'back-module', 'open-module', 'open-record', 'search-result', 'select-box', 'candidate-back'].includes(action)) { state.graphRequest++; state.recordRequest++; }
@@ -645,7 +737,7 @@
     if (action === 'document-add-toggle') { state.documentAddOpen = !state.documentAddOpen; render(); return; }
     if (action === 'document-view-toggle') { await state.editor?.flush(); state.tab = target.dataset.view || (state.tab === 'graph' ? 'document' : 'graph'); state.documentAddOpen = false; render(); return; }
     if (action === 'directory-view') { if (target.dataset.view === 'graph') await enterGraph(true); else { state.mode = 'list'; render(); } return; }
-    if (action === 'directory-scope') { state.scopeFilter = target.dataset.scope; state.modulePage = 0; render(); return; }
+    if (action === 'directory-scope') { state.scopeFilter = target.dataset.scope; state.showInactive = false; state.modulePage = 0; render(); return; }
     if (action === 'directory-clear-search') { state.searchQuery = ''; state.searchResults = []; state.modulePage = 0; render(); return; }
     if (action === 'refresh-directory') return refresh();
     if (action === 'document-source') {
@@ -709,7 +801,7 @@
       const result = await invoke('cognition.ontology.import.file', { sourceId: target.dataset.sourceId });
       const modal = root.uiModal({ title: result.name, closeLabel: text('close', '关闭'), size: 'lg', bodyHtml: `<pre class="ontology-ws-source-text">${esc(result.text)}</pre>` }); void modal.catch(() => {}); return;
     }
-    if (action === 'toggle-inactive') { state.showInactive = !state.showInactive; state.mode = 'list'; render(); return; }
+    if (action === 'toggle-inactive') { state.showInactive = !state.showInactive; state.mode = 'list'; if (state.showInactive) state.scopeFilter = 'all'; render(); return; }
     if (action === 'module-menu') { state.moduleMenuId = state.moduleMenuId === id ? '' : id; render(); return; }
     if (['delete-module', 'archive-module', 'resume-module'].includes(action)) {
       const module = state.doc.records[id];
@@ -778,6 +870,7 @@
     }
     if (action === 'open-module') {
       await state.editor?.flush();
+      rememberRecentModule(id);
       if (state.page === 'list' && state.mode === 'graph') state.workspaceReturn = { zoom: state.graphZoom, pan: state.graphPan,
         layout: state.graphLayout, fullscreen: state.graphFullscreen, selectedId: state.selectedId || id, edgeId: state.selectedEdgeId,
         showInactive: state.showInactive, searchQuery: state.searchQuery };
@@ -801,7 +894,7 @@
       const moduleId = target.dataset.moduleId;
       if (moduleId) state.moduleId = moduleId;
       const record = state.doc.records[id];
-      if (record?.kind === 'module') { state.moduleId = record.id; state.page = 'module'; state.tab = 'document'; render(); return; }
+      if (record?.kind === 'module') { rememberRecentModule(record.id); state.moduleId = record.id; state.page = 'module'; state.tab = 'document'; render(); return; }
       return openRecord(id);
     }
     if (action === 'create-reference') return openReferenceDialog(target);
@@ -1007,8 +1100,10 @@
     const result = await invoke('cognition.ontology.snapshot');
     if (state !== current || request !== current.snapshotRequest) return;
     state.doc = result.ontology;
+    state.lastLoadedAt = Date.now();
     ensureDocumentEditor(state);
     try { state.recentIds = JSON.parse(root.localStorage?.getItem(`ontology-recent:${state.doc.ownerId}`) || '[]'); if (!Array.isArray(state.recentIds)) state.recentIds = []; } catch (_) { state.recentIds = []; }
+    try { state.recentModuleIds = JSON.parse(root.localStorage?.getItem(`ontology-recent-modules:${state.doc.ownerId}`) || '[]'); if (!Array.isArray(state.recentModuleIds)) state.recentModuleIds = []; } catch (_) { state.recentModuleIds = []; }
     void loadPending(current);
     if (!options.resetToOverview && options.candidateId) {
       const loaded = await invoke('recall.candidates.read', { candidateId: String(options.candidateId) });
@@ -1021,6 +1116,7 @@
     }
     const moduleId = String(options.moduleId || '');
     if (!options.resetToOverview && moduleId && state.doc.records[moduleId]?.kind === 'module') {
+      rememberRecentModule(moduleId);
       state.moduleId = moduleId; state.page = 'module'; state.tab = 'document';
       if (options.recordId) { await openRecord(String(options.recordId), options.recordVersion ? Number(options.recordVersion) : undefined); return; }
     } else if (!options.resetToOverview && options.recordId) {
@@ -1032,7 +1128,7 @@
     // Re-mounting without unmounting leaves the previous root/window listeners
     // and controllers alive; each i18n change would then render every old tree.
     if (state) unmountCognitionOntology();
-    state = { snapshotRequest: 0, graphRequest: 0, recordRequest: 0, root: container, page: 'list', mode: 'list', moduleId: '', tab: 'document', box: 'T', modulePage: 0, recordPage: 0,
+    state = { snapshotRequest: 0, graphRequest: 0, recordRequest: 0, root: container, page: 'list', mode: 'list', moduleId: '', tab: 'document', box: 'T', modulePage: 0, recordPage: 0, lastLoadedAt: 0, recentModuleIds: [],
       selectedId: '', selectedEdgeId: '', graphFocusId: '', graphSearchQuery: '', graphSearchResults: [], graphZoom: 1, graphLayout: 'radial', graphScale: 'instances', graphRules: true, at: root.CogOntologyDocument.today(), graph: null, history: [] };
     state.selectionController = root.CogOntologySelection?.mount(container, { getDocument: () => state?.doc, text, esc, save: async (id, field, value, options = {}) => {
       const current = state;
@@ -1065,6 +1161,7 @@
     catch (error) { if (state !== current) return; state.root.innerHTML = `<main class="ontology-workspace"><div class="ontology-ws-error" role="alert"><h1>${esc(text('loadFailed', '本体暂时无法加载'))}</h1><p>${esc(error.message)}</p>${button(text('retry', '重试'), 'retry', 'primary')}</div></main>`; }
   }
   function onClick(event) {
+    if (state && !event.target.closest?.('.ont-scope')) state.root.querySelector?.('.ont-scope[open]')?.removeAttribute('open');
     const card = event.target.closest?.('[data-card-module]');
     if (card && !event.target.closest?.('button,a,input,select,textarea,summary')) {
       if (event.defaultPrevented || event.detail > 1 || event.button > 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || state?.cardPointer?.moved) return;
@@ -1084,6 +1181,7 @@
     if (!state || event.isComposing || event.keyCode === 229) return;
     const input = event.target.closest('[data-ontology-field="search"]');
     if (!input || !state || state.page !== 'list') return;
+    if (state.mode === 'graph') { state.mode = 'list'; state.modulePage = 0; }
     state.searchQuery = input.value.trim();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(async () => {

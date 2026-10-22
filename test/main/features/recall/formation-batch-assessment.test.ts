@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { assessFormationBatch, analyzeFormationDependencies } from '../../../../src/main/features/recall/formation-batch-assessment';
 import { validateFormationComparison } from '../../../../src/main/features/recall/formation-comparison';
-import { reviseFormationRuleSemantics, formationRuleContracts, validateFormationRuleChecks } from '../../../../src/main/features/recall/ontology-rule-semantics';
+import { reviseFormationRuleSemantics, formationRuleContracts, validateFormationRuleChecks, parseSourceRuleConclusions } from '../../../../src/main/features/recall/ontology-rule-semantics';
 const { run } = vi.hoisted(() => ({ run: vi.fn() }));
 vi.mock('../../../../src/main/features/recall/capture-model-routing', () => ({ runRecallCaptureModel: run }));
 const sources = [{ label: 'm1', text: '按刚才那套结构作为以后周报的默认格式，临时简报除外。', approvedQuotes: ['按刚才那套结构作为以后周报的默认格式，临时简报除外。'] }];
@@ -12,6 +12,23 @@ const item = (index: number) => ({ index, candidate: { judgment: '周报先列�
 const input = () => ({ sessionId: 'one-shot-formation', items: [item(0), item(1)], contextMessages: [{ label: 'm0', role: 'assistant', text: '周报先列结论再列事实。' }, { label: 'm1', role: 'user', text: sources[0].text }], summary: [], existing: { assets: [], coverage }, ontology: {}, feedback: [], modelCandidates: [] });
 const rows = () => [0, 1].map(index => ({ index, checks, uncertaintyDisposition: 'effect_unverified', comparison: { relation: 'new', reason: '来源对象与范围明确，当前可读池为空。' } }));
 beforeEach(() => { run.mockReset(); });
+it('permits contextual R field evidence but rejects context-only topic authority', () => {
+  const earlier = 'Deployment reviews must include risks.';
+  const latest = 'That requirement applies to Project Alpha.';
+  const admittedSources = [
+    { label: 'm1', text: earlier, approvedQuotes: [] },
+    { label: 'm2', text: latest, approvedQuotes: [latest] },
+  ];
+  const contract = { recordId: 'review-rule', strength: 'required' as const, condition: null, effect: { kind: 'note' as const }, exception: '' };
+  const conclusion = { recordId: contract.recordId, status: 'resolved',
+    expectedContract: { strength: contract.strength, condition: contract.condition, effect: contract.effect, exception: contract.exception },
+    topicEvidence: [{ label: 'm2', quote: latest }],
+    fieldEvidence: { strength: [{ label: 'm1', quote: earlier }], condition: [], effect: [], exception: [] },
+  };
+  expect(parseSourceRuleConclusions([conclusion], [contract], admittedSources)[0]).toMatchObject(conclusion);
+  expect(() => parseSourceRuleConclusions([{ ...conclusion, topicEvidence: [{ label: 'm1', quote: earlier }] }],
+    [contract], admittedSources)).toThrow('supported grounding needs approved topic evidence');
+});
 describe('single merged formation adjudication', () => {
   it('checks all ambiguous proposals once, preserving assistant context and explicit user adoption, and reuses the same source snapshot', async () => {
     run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: rows() }), meta: {} } });

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 const model = vi.hoisted(() => vi.fn());
 vi.mock('../../../../src/main/features/recall/capture-model-routing', () => ({ runRecallCaptureModel: model }));
@@ -655,4 +656,171 @@ it('rejects a metadata-only recheck without replacing the old preview or calling
   expect(model).toHaveBeenCalledTimes(1);
   expect((await candidate()).ontologyFormation?.previewChanges).toEqual(held.ontologyFormation?.previewChanges);
   expect((await candidate()).ontologyFormation?.blockedReasons).toContain('stock_recheck_failed');
+});
+
+async function locatedOntologyUnits() {
+  const chats = await import('../../../../src/main/features/chats');
+  await chats.createConversation(user, { conversationId: 'synthetic-range-source', kind: 'normal', title: '合成来源' });
+  const text = `${oldBody}\n另一条规则：${oldBody}`;
+  const page = vi.spyOn(chats, 'getMessagesPage').mockResolvedValue({ history: [
+    { id: 'synthetic-range-message', from: 'user', text, ts: '2026-01-01T00:00:00Z' },
+  ], nextCursor: null } as any);
+  const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+  await ontology.commitOntologyCommand(user, { commandId: 'seed-ranges', expectedRevision: 0, actions: [
+    { intent: 'create', recordId: 'personal', sourceLabel: 'Synthetic module', record: { kind: 'module', name: '合成模块', description: '', scope: { kind: 'personal' } } },
+    ...['rule-a', 'rule-b'].map((recordId, i) => ({ intent: 'create' as const, recordId,
+      sourceLabel: `会话 synthetic-range-source/synthetic-range-message · 已确认 · ${i ? '另一条规则：' + oldBody : oldBody + '\n另一条规则：'}`,
+      record: { kind: 'rule' as const, moduleId: 'personal', name: recordId, requirement: oldBody, strength: 'required' as const,
+        condition: null, effect: { kind: 'note' as const }, exception: '离线草稿' } })),
+  ] });
+  const stock = await import('../../../../src/main/features/recall/stock-organization');
+  return { stock, ontology, page, units: await stock.inventoryStockOrganization(user) };
+}
+
+function legacyRangeJob(unit: any, other: any) {
+  const oldUnit = structuredClone(unit);
+  oldUnit.sourceVersions[0] = JSON.stringify({ ...JSON.parse(oldUnit.sourceVersions[0]), locator: other.sourceRefs[0].locator });
+  // Historical on-disk identity: the embedded range was not normalized.
+  const evidence = oldUnit.evidence.map((item: any) => {
+    if (!item.ref.locator || !item.ref.sourceVersion) return item;
+    const { excerpt: _excerpt, location: _location, ...identity } = item; return identity;
+  });
+  const identity = { key: oldUnit.key, asset: undefined, headVersion: undefined, activeVersion: undefined,
+    records: oldUnit.records, evidence, sourceControls: oldUnit.sourceControls, sourceVersions: oldUnit.sourceVersions,
+    sourceRefs: oldUnit.sourceRefs, policyVersion: 1, legacySourcesResolved: oldUnit.legacySourcesResolved, sourceIssues: oldUnit.sourceIssues,
+    contract: '' };
+  return { oldUnit, identity };
+}
+
+describe('located source baseline compatibility', () => {
+  it('keeps ranges on their references and checks batch units against the same source version', async () => {
+    const { stock, units, page } = await locatedOntologyUnits();
+    try {
+      expect(units).toHaveLength(2);
+      expect(units[0].sourceRefs![0].locator!.range).not.toEqual(units[1].sourceRefs![0].locator!.range);
+      for (const unit of units) {
+        expect(JSON.parse(unit.sourceVersions![0]).locator).toEqual(unit.sourceRefs![0].locator);
+        await expect(stock.assertStockOrganizationBaseline(user, unit)).resolves.toBeUndefined();
+      }
+      const { readCognitionSourceBaselines } = await import('../../../../src/main/features/recall/source-catalog');
+      const refs = units.flatMap(unit => unit.sourceRefs!);
+      const forward = await readCognitionSourceBaselines(user, refs), backward = await readCognitionSourceBaselines(user, [...refs].reverse());
+      expect(forward).toEqual(backward);
+      expect(JSON.parse([...forward.values()][0]).locator.range).toBeUndefined();
+      const { oldUnit } = legacyRangeJob(units[0], units[1]);
+      await expect(stock.assertStockOrganizationBaseline(user, oldUnit)).resolves.toBeUndefined();
+      for (const change of ['version', 'identity', 'reference-range', 'record']) {
+        const altered = structuredClone(oldUnit);
+        if (change === 'reference-range') altered.sourceRefs[0].locator.range = units[1].sourceRefs![0].locator!.range;
+        else if (change === 'record') altered.records[0].name += ' changed';
+        else { const stamp = JSON.parse(altered.sourceVersions[0]);
+          if (change === 'version') stamp.sourceVersion = 'changed-version'; else stamp.locator.messageId = 'other-message';
+          altered.sourceVersions[0] = JSON.stringify(stamp); }
+        await expect(stock.assertStockOrganizationBaseline(user, altered)).rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+      }
+    } finally { page.mockRestore(); }
+  });
+
+  it('resumes a legacy failed identity next window without its old draft or a duplicate rejected proposal', async () => {
+    const { units, page } = await locatedOntologyUnits();
+    try {
+      const { oldUnit, identity } = legacyRangeJob(units[0], units[1]);
+      const prompts = (await import('../../../../src/main/prompts/loader')).prompts;
+      const grammar = (await import('../../../../src/main/features/recall/ontology-formation')).ontologyFormationGrammar;
+      const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);
+      identity.contract = digest([prompts.load('recall_candidate_contract'), prompts.load('recall_stock_organization'), prompts.load('recall_stock_grounding'), grammar]);
+      const fingerprint = digest([identity, []]), id = `stock-${digest([oldUnit.key, fingerprint])}`;
+      const candidates = await import('../../../../src/main/features/recall/candidate-service');
+      const candidateId = candidates.candidateIdForCaptureKey(id);
+      const store = await import('../../../../src/main/features/recall/store');
+      const settings = await (await import('../../../../src/main/features/recall/capture-settings')).readRecallCaptureSettings(user);
+      const window = (await import('../../../../src/main/features/recall/capture-model-budget')).captureBudgetWindowKey(new Date(), settings.nightlyStart);
+      await store.writeRecallJsonRecord(user, 'stock-organization', id, { schemaVersion: 1, ownerId: user, id, unit: oldUnit, fingerprint,
+        candidateId, state: 'failed', lastWindow: window, failureCode: 'stock_organization_baseline_changed', updatedAt: new Date().toISOString(),
+        draft: { outcome: 'no_change', reason: 'Stale draft must not be restored.' }, prepared: { invalid: true }, organizationPlan: { invalid: true } });
+      model.mockImplementation(async (_uid, input) => {
+        if (input.budget.stage !== 'extraction') return groundingResponse(input);
+        const target = JSON.parse(input.message).primary.editableOntologyIds[0];
+        return { result: { text: JSON.stringify(target === 'rule-a' ? { outcome: 'proposal', reason: '按条件与例外分段。', ontologyChanges: {
+          reason: '分段整理', evidence: ['stored-version'], actions: [{ intent: 'update', recordId: target, patch: { requirement: newBody } }] } }
+          : { outcome: 'no_change', reason: '无需修改。' }), meta: {} } };
+      });
+      expect(await run()).toMatchObject({ failed: 1, noChange: 1, proposed: 0 });
+      expect(model).toHaveBeenCalledTimes(1);
+      const correctIdentity = legacyRangeJob(units[1], units[1]).identity;
+      correctIdentity.contract = identity.contract;
+      const correctFingerprint = digest([correctIdentity, []]);
+      expect(stockJobs().find(job => job.unit?.key === units[1].key)?.id).toBe(`stock-${digest([units[1].key, correctFingerprint])}`);
+      await store.updateRecallJsonRecord(user, 'stock-organization', id, raw => ({ ...raw!, lastWindow: '2000-01-01' }));
+      expect(await run()).toMatchObject({ failed: 0, proposed: 1, noChange: 1 });
+      expect(model.mock.calls.map(call => call[1].budget.stage)).toEqual(['extraction', 'extraction', 'grounding']);
+      expect(await candidate()).toMatchObject({ id: candidateId, stockOrganizationProvenance: { jobId: id } });
+      const savedJob = await store.readRecallJsonRecord(user, 'stock-organization', id);
+      expect(savedJob).toMatchObject({ id, candidateId, state: 'proposed' });
+      expect(savedJob?.organizationPlan).toBeUndefined();
+      expect(stockJobs().filter(job => job.unit?.key === oldUnit.key)).toHaveLength(1);
+      await candidates.rejectRecallCandidate(user, candidateId);
+      await store.updateRecallJsonRecord(user, 'stock-organization', id, raw => ({ ...raw!, unit: oldUnit }));
+      await run(); expect(model).toHaveBeenCalledTimes(3);
+      expect(await candidates.listRecallCandidates(user)).toHaveLength(1);
+      expect((await candidates.readRecallCandidate(user, candidateId)).status).toBe('rejected');
+    } finally { page.mockRestore(); }
+  });
+
+  it.each([
+    { case: 'changed record keeps the old failed job isolated', state: 'failed', change: 'record', range: true, reuse: false },
+    { case: 'changed contract retries a range-mismatched failure with its original identity', state: 'failed', change: 'contract', range: true, reuse: true },
+    { case: 'changed contract retries an equal-range failure with its original identity', state: 'failed', change: 'contract', range: false, reuse: true },
+    { case: 'unchanged contract discards the exact failed job preparation', state: 'failed', change: 'none', range: false, reuse: true },
+    { case: 'changed contract does not borrow an old prepared job', state: 'prepared', change: 'contract', range: true, reuse: false },
+  ])('$case', async scenario => {
+    const { stock, ontology, units, page } = await locatedOntologyUnits();
+    try {
+      const { oldUnit, identity } = legacyRangeJob(units[0], units[scenario.range ? 1 : 0]);
+      const prompts = (await import('../../../../src/main/prompts/loader')).prompts;
+      const grammar = (await import('../../../../src/main/features/recall/ontology-formation')).ontologyFormationGrammar;
+      const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);
+      const currentContract = digest([prompts.load('recall_candidate_contract'), prompts.load('recall_stock_organization'), prompts.load('recall_stock_grounding'), grammar]);
+      identity.contract = scenario.change === 'contract' ? digest(['previous extraction contract']) : currentContract;
+      const fingerprint = digest([identity, []]), id = `stock-${digest([oldUnit.key, fingerprint])}`;
+      const store = await import('../../../../src/main/features/recall/store');
+      const candidateId = (await import('../../../../src/main/features/recall/candidate-service')).candidateIdForCaptureKey(id);
+      const original = { schemaVersion: 1, ownerId: user, id, unit: oldUnit, fingerprint,
+        candidateId, state: scenario.state, lastWindow: '2000-01-01', failureCode: 'stock_organization_baseline_changed', updatedAt: new Date().toISOString(),
+        draft: { outcome: 'no_change', reason: 'Stale draft must not be restored.' }, prepared: { invalid: true }, organizationPlan: { invalid: true } };
+      await store.writeRecallJsonRecord(user, 'stock-organization', id, original);
+      if (scenario.change === 'record') {
+        await ontology.commitOntologyCommand(user, { commandId: 'changed-record', expectedRevision: 1, actions: [
+          { intent: 'update', recordId: 'rule-a', expectedVersion: 1, sourceLabel: 'Synthetic later edit', patch: { name: '后续名称' } },
+        ] });
+        await expect(stock.assertStockOrganizationBaseline(user, oldUnit)).rejects.toMatchObject({ code: 'stock_organization_baseline_changed' });
+      }
+      model.mockImplementation(async (_uid, input) => {
+        if (input.budget.stage !== 'extraction') return groundingResponse(input);
+        const target = JSON.parse(input.message).primary.editableOntologyIds[0];
+        return { result: { text: JSON.stringify(scenario.reuse && target === 'rule-a'
+          ? { outcome: 'proposal', reason: '按条件与例外分段。', ontologyChanges: { reason: '分段整理', evidence: ['stored-version'],
+            actions: [{ intent: 'update', recordId: target, patch: { requirement: newBody } }] } }
+          : { outcome: 'no_change', reason: '当前内容无需修改。' }), meta: {} } };
+      });
+      if (scenario.reuse) {
+        expect(await run()).toMatchObject({ proposed: 1, noChange: 1, failed: 0 });
+        expect(model.mock.calls.map(call => call[1].budget.stage)).toEqual(['extraction', 'grounding', 'extraction']);
+        expect(await candidate()).toMatchObject({ id: candidateId, stockOrganizationProvenance: { jobId: id } });
+        const correctIdentity = legacyRangeJob(units[0], units[0]).identity; correctIdentity.contract = currentContract;
+        const savedJob = await store.readRecallJsonRecord(user, 'stock-organization', id);
+        expect(savedJob).toMatchObject({ id, candidateId, fingerprint: digest([correctIdentity, []]), state: 'proposed',
+          unit: { sourceVersions: units[0].sourceVersions }, draft: { outcome: 'proposal' } });
+        expect(savedJob?.organizationPlan).toBeUndefined();
+        expect(savedJob?.prepared).not.toEqual(original.prepared);
+        expect(stockJobs().filter(job => job.unit?.key === oldUnit.key)).toHaveLength(1);
+      } else {
+        expect(await run()).toMatchObject({ noChange: 2, failed: 0 });
+        expect(model).toHaveBeenCalledTimes(2);
+        expect(await store.readRecallJsonRecord(user, 'stock-organization', id)).toEqual(original);
+        expect(stockJobs().filter(job => job.unit?.key === oldUnit.key)).toHaveLength(2);
+        expect(await candidate()).toBeUndefined();
+      }
+    } finally { page.mockRestore(); }
+  });
 });

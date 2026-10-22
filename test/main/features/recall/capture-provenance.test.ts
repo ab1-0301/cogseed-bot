@@ -39,6 +39,15 @@ async function fixture(quote = '以后先说明结论，再说明理由。') {
   await store.writeRecallJsonRecord('alice', 'captures', 'rcap-a', capture);
   return { store, service, proof, refs, capture };
 }
+function workerFeedbackContext() {
+  const observation = { id: 'nf-worker', messageId: 'msg-a', assetId: 'aa-worker', assetVersion: '1', taskRunId: 'synthetic-turn',
+    feedback: 'negative' as const, updatedAt: '2026-10-11T02:00:00.000Z',
+    resultSource: { kind: 'group_execution' as const, executionId: 'exec-worker', conversationId: 'conv-a', actorId: 'worker-1' } };
+  const context = { ...observation, resultContext: { status: 'available', fingerprint: 'frozen-worker-result',
+    text: 'The delivered report omitted source references.', refs: [], coverage: { complete: true, totalFiles: 0, readableFiles: 0 },
+    sourceRefs: [{ kind: 'execution_evaluation', taxonomyVersion: 2, subtype: 'execution', id: 'exec-worker' }] } };
+  return { observation, context };
+}
 describe('夜间两阶段形成证明', () => {
   it('要求真实夜间范围及同一次完整摘要、价值判断和提取完成记录', async () => {
     const f = await fixture();
@@ -82,6 +91,23 @@ describe('夜间两阶段形成证明', () => {
       expect(() => f.service.normalizeCaptureProvenance({ ...f.proof, ...change })).toThrow();
     }
   });
+  it.each(['write', 'promotion'] as const)('revalidates frozen worker feedback at the %s boundary', async boundary => {
+    const f = await fixture();
+    const { observation, context } = workerFeedbackContext();
+    const candidate = { id: 'cand-worker', ownerId: 'alice', status: 'pending_review' as const,
+      captureProvenance: f.proof, sourceRefs: f.refs, evidenceRefs: [f.refs[1]!] };
+    await f.store.writeRecallJsonRecord('alice', 'captures', f.capture.id, { ...f.capture,
+      status: boundary === 'write' ? 'extracting' : 'review_ready',
+      candidateIds: boundary === 'write' ? [] : [candidate.id], feedbackObservations: [observation], feedbackVersionContexts: [context] });
+    const feedback = await import('../../../../src/main/features/recall/feedback-version-context');
+    const verify = vi.spyOn(feedback, 'assertFeedbackResultContextsCurrent').mockRejectedValue(new Error('worker result changed'));
+    try {
+      const result = boundary === 'write' ? f.service.verifyCaptureProvenanceForWrite('alice', f.proof, f.refs)
+        : f.service.verifyCaptureProvenanceForPromotion('alice', candidate);
+      await expect(result).rejects.toBeInstanceOf(f.service.CaptureFormationSourceUnavailableError);
+      expect(verify).toHaveBeenCalledWith('alice', 'conv-a', [context]);
+    } finally { verify.mockRestore(); }
+  });
 });
 
 async function historicalSourceFixture() {
@@ -102,6 +128,25 @@ async function historicalSourceFixture() {
 }
 
 describe('已保存认知的来源只读复核', () => {
+  it('reads committed worker feedback without a new current-result prerequisite', async () => {
+    const f = await historicalSourceFixture();
+    const { observation, context } = workerFeedbackContext();
+    const summaryService = await import('../../../../src/main/features/recall/capture-context-summary');
+    const contextSummary = { ...f.capture.contextSummary, sourceDigest: summaryService.captureContextSourceDigest(f.rows.map(row => ({
+      id: row.id, role: row.from === 'user' ? 'user' : 'assistant', text: row.text, discovery: true,
+      ...(row.id === observation.messageId ? { observations: [context] } : {}),
+    }))) };
+    const valueJudgment = { ...f.proof.valueJudgment, summaryDigest: f.service.captureSummaryDecisionDigest(contextSummary) };
+    const proof = { ...f.proof, valueJudgment };
+    await f.store.updateRecallJsonRecord('alice', 'captures', f.capture.id, current => ({ ...current!,
+      contextSummary, valueJudgment, feedbackObservations: [observation], feedbackVersionContexts: [context] }));
+    const feedback = await import('../../../../src/main/features/recall/feedback-version-context');
+    const verify = vi.spyOn(feedback, 'assertFeedbackResultContextsCurrent').mockRejectedValue(new Error('worker result unavailable'));
+    try {
+      await expect(f.service.verifyCaptureProvenanceForCommittedCandidate('alice', { ...f.candidate, captureProvenance: proof })).resolves.toEqual(proof);
+      expect(verify).not.toHaveBeenCalled();
+    } finally { verify.mockRestore(); }
+  });
   it('允许核对已完成capture原文，却仍拒绝已确认候选再次获得新写权限', async () => {
     const f = await historicalSourceFixture();
     await expect(f.service.verifyCaptureProvenanceForCommittedCandidate('alice', f.candidate)).resolves.toEqual(f.proof);

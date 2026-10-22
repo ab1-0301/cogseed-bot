@@ -680,7 +680,10 @@ export async function readCognitionSourceBaselines(userId: string, refs: readonl
   }
   for (const ref of refs.filter(ref => ref.locator)) {
     const read = await readLocatedSource(userId, ref);
-    if (read.state === 'available') result.set(cognitionSourceRefKey(ref), JSON.stringify({ sourceVersion: read.sourceVersion, locator: ref.locator }));
+    if (read.state === 'available') {
+      const { range: _range, ...locator } = ref.locator!;
+      result.set(cognitionSourceRefKey(ref), JSON.stringify({ sourceVersion: read.sourceVersion, locator }));
+    }
   }
   const kinds = [...new Set(refs.filter(ref => ref.taxonomyVersion === 2 && !ref.locator && !(ref.kind === 'conversation' && ref.subtype === 'session'))
     .map(ref => ref.kind as CognitionCatalogKind))];

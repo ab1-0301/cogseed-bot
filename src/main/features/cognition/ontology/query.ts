@@ -115,9 +115,11 @@ export function queryOntologyRules(doc: OntologyDocument, input: { moduleId: str
   if (!module || module.kind !== 'module' || module.status !== 'active' || module.access !== 'task') throw new OntologyError('not_found', 'ontology module unavailable');
   return Object.values(records).filter((r): r is OntologyRecord & { kind: 'rule' } => r.kind === 'rule'
     && r.status === 'active' && r.access !== 'owner_only' && records[r.moduleId]?.status === 'active'
-    && records[r.moduleId]?.access === 'task' && moduleCanUse(view, input.moduleId, r)).map(rule => ({
-    rule, match: rule.certainty && rule.certainty !== 'confirmed' ? 'unknown' : evaluateCondition(view, input.moduleId, rule.condition, input.task),
-  }));
+    && records[r.moduleId]?.access === 'task' && moduleCanUse(view, input.moduleId, r)).map(rule => {
+    const applicability = evaluateCondition(view, input.moduleId, rule.condition, input.task);
+    return { rule, match: applicability === 'not_matched' ? applicability
+      : rule.certainty && rule.certainty !== 'confirmed' ? 'unknown' as const : applicability };
+  });
 }
 
 export interface OntologyGraphProjection {
