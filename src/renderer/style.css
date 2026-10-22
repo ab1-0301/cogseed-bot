@@ -7545,18 +7545,21 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
      spacer (`.chat-scroll-spacer`) doesn't bloat the flex child past
      its parent and break internal overflow scrolling. */
   min-height: 0;
-  /* Bottom: 80px **inside** the scroll viewport so when the user
-     scrolls all the way down the last bubble has breathing room above
-     the floating input area / attachment chips. The margin-bottom follows
-     the measured floating input wrapper height so quote previews / queues
-     keep the scrollbar track clear of the composer. We use padding-bottom (NOT bigger margin)
-     because the goal is more whitespace inside the scroll view, not
-     pushing the viewport upward — that was the wrong fix earlier.
+  /* Bottom air: one small step **inside** the scroll viewport, so after the
+     last bubble there is a short breath before the floating composer. The real
+     clearance already comes from `margin-bottom: var(--chat-input-reserve)`
+     — that reserve is measured from the floating input wrapper (composer +
+     status strip + its fade zone), so anything added here stacks on top of
+     it. 80px used to stack into a ~100px dead band under every finished
+     answer; DeepSeek Harness keeps only a small gap above its composer, so
+     match that budget here. We use padding-bottom (NOT bigger margin)
+     because the goal is whitespace inside the scroll view, not pushing the
+     viewport upward — that was the wrong fix earlier.
      The docked terminal (#terminal-panel) is an in-flow flex sibling of
      .chat-history, so it already lifts the history — do NOT add
      --terminal-height to this margin: reserving it twice collapses the
      history to ~100px and leaves a white void in the middle of the pane. */
-  padding: var(--space-6) max(var(--space-6), calc((100% - var(--layout-thread-width)) / 2)) 80px;
+  padding: var(--space-6) max(var(--space-6), calc((100% - var(--layout-thread-width)) / 2)) var(--space-4);
   margin-bottom: var(--chat-input-reserve, 140px);
   overflow-y: auto;
   display: flex;
