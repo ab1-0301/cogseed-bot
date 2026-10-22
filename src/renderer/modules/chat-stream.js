@@ -882,25 +882,99 @@ function _csThinkDurText(row) {
 // 注：重放推导计时（历史思考行时长）在 chatItem 重放循环里按
 // 「上一锚点→下一锚点」窗口写回 csT0/csDur——见该处的推导注释。
 
+/** 思考行摘要（对齐 DeepSeek Harness 的 reasoning disclosure）：
+ *  收起时只留一行——运行中取最后一个非空行（当前想到哪），收行取首行
+ *  （「这段在想什么」，而不是结尾）；去掉 ** 标记，截断交给 CSS 省略号。 */
+function _csThinkSummary(text, running) {
+  const plain = String(text || '').replaceAll('**', '');
+  const lines = plain.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  return running ? lines[lines.length - 1] : lines[0];
+}
+
+/** 开合思考全文：行本身是 disclosure 开关（点击 / Enter / Space）。 */
+function _csToggleThinkRow(row) {
+  row.classList.toggle('cs-open');
+  const open = row.classList.contains('cs-open');
+  const line = row._csThink && row._csThink.line;
+  if (line) line.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+/** 建一次结构，之后只改文本节点：增量到达时重建 innerHTML 会把扫光
+ *  动画每帧重置，表现为一直闪在左端。 */
+function _csBuildThinkRow(row) {
+  const line = document.createElement('div');
+  line.className = 'cs-row-line cs-think-head';
+  line.setAttribute('role', 'button');
+  line.setAttribute('tabindex', '0');
+  line.setAttribute('aria-expanded', 'false');
+
+  // 悬停把思考图标换成开合箭头（DSH 的 leading 行为）。
+  const ico = document.createElement('span');
+  ico.className = 'cs-ico cs-think-ico';
+  ico.innerHTML = `<span class="cs-think-ico-idle">${_csIco('brain-circuit')}</span>`
+    + `<span class="cs-think-ico-chevron">${_csIco('chevron-down')}</span>`;
+
+  const verb = document.createElement('span');
+  verb.className = 'cs-verb';
+  verb.textContent = '思考';
+
+  const dur = document.createElement('span');
+  dur.className = 'cs-row-dim cs-think-dur';
+
+  const sep = document.createElement('span');
+  sep.className = 'cs-think-sep';
+  sep.setAttribute('aria-hidden', 'true');
+
+  const live = document.createElement('span');
+  live.className = 'cs-think-live';
+  const liveText = document.createElement('span');
+  liveText.className = 'cs-think-live-text';
+  // 扫光层：同一段摘要用亮色再画一遍，mask 只露出扫过的一条带（DSH 同款）。
+  const shimmer = document.createElement('span');
+  shimmer.className = 'cs-think-shimmer';
+  shimmer.setAttribute('aria-hidden', 'true');
+  const sweep = document.createElement('span');
+  sweep.className = 'cs-think-shimmer-sweep';
+  const sweepText = document.createElement('span');
+  sweepText.className = 'cs-think-sweep-text';
+  sweep.appendChild(sweepText);
+  shimmer.appendChild(sweep);
+  live.appendChild(liveText);
+  live.appendChild(shimmer);
+
+  line.appendChild(ico);
+  line.appendChild(verb);
+  line.appendChild(dur);
+  line.appendChild(sep);
+  line.appendChild(live);
+
+  const body = document.createElement('div');
+  body.className = 'cs-think-full';
+
+  row.appendChild(line);
+  row.appendChild(body);
+  return { line, dur, live, liveText, sweepText, body };
+}
+
 function _csRenderThinkRow(row) {
-  // 单行预览常显：不管运行中还是已收行，都显示思考
-  // 内容的一行预览（最后一个非空行，尾部截断）——收行后内容不再消失。
-  let live = '';
-  if (row.dataset.csFull) {
-    const tl = String(row.dataset.csFull).split('\n').filter(Boolean).pop() || '';
-    if (tl) live = `<span class="cs-think-live">${_csEscapeHtml(tl.slice(-90))}</span>`;
+  const full = String(row.dataset.csFull || '');
+  const running = row.dataset.csClosed !== '1';
+  if (!row._csThink) row._csThink = _csBuildThinkRow(row);
+  const parts = row._csThink;
+  const summary = _csThinkSummary(full, running);
+  parts.dur.textContent = _csThinkDurText(row);
+  parts.liveText.textContent = summary;
+  parts.sweepText.textContent = summary;
+  parts.body.textContent = full;
+  if (running) {
+    parts.live.dataset.streaming = '1';
+    // 紧凑态唯一保留的过程行：正在流式的那条思考（DSH 运行中也是一行实时思考）。
+    row.dataset.csLive = '1';
+  } else {
+    delete parts.live.dataset.streaming;
+    delete row.dataset.csLive;
   }
-  // 点击行展开全文：纯文本块，无边框/底色/圆角（不算卡片）。
-  const full = row.dataset.csFull
-    ? `<div class="cs-think-full">${_csEscapeHtml(row.dataset.csFull)}</div>` : '';
-  row.innerHTML = `
-    <div class="cs-row-line">
-      <span class="cs-ico">${_csIco('brain-circuit')}</span>
-      <span class="cs-verb">思考</span>
-      <span class="cs-row-dim cs-think-dur">${_csThinkDurText(row)}</span>
-      ${live}
-    </div>
-    ${full}`;
 }
 
 /** 文字段实时 markdown 渲染。
@@ -939,8 +1013,18 @@ function _csAppendReasoning(body, text) {
     row = document.createElement('div');
     row.className = 'cs-row cs-row-think';
     row.dataset.csT0 = String(Date.now());
-    // 点击行展开/收起全文（纯文本块，无卡片样式）。
-    row.addEventListener('click', () => row.classList.toggle('cs-open'));
+    // 行即 disclosure：点击/Enter/Space 开合全文；正文里点（选词）不收起。
+    row.addEventListener('click', (e) => {
+      const bodyEl = row._csThink && row._csThink.body;
+      if (bodyEl && e && e.target && (e.target === bodyEl
+        || (typeof bodyEl.contains === 'function' && bodyEl.contains(e.target)))) return;
+      _csToggleThinkRow(row);
+    });
+    row.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      _csToggleThinkRow(row);
+    });
     body.appendChild(row);
   }
   if (text) row.dataset.csFull = (row.dataset.csFull || '') + text;

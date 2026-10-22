@@ -430,11 +430,14 @@ describe('chat-stream module', () => {
     const thinks = body.children.filter((c) => String(c.className).includes('cs-row-think'));
     expect(thinks).toHaveLength(1);
     expect(thinks[0].dataset.csFull).toBe('先想一下');
-    expect(thinks[0].innerHTML).toContain('思考');
+    // DSH 形态：结构一次建好，标题/摘要/全文各就各位。
+    expect(thinks[0].querySelector('.cs-verb')!.textContent).toBe('思考');
+    expect(thinks[0].querySelector('.cs-think-live-text')!.textContent).toBe('先想一下');
+    expect(thinks[0].querySelector('.cs-think-full')!.textContent).toBe('先想一下');
 
     handle({ type: 'chat.item', turnId: 'T1', itemId: 't1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'bash', argsSummary: 'ls' } });
     expect(thinks[0].dataset.csClosed).toBe('1');
-    expect(thinks[0].innerHTML).toContain('持续了');
+    expect(String(thinks[0].querySelector('.cs-think-dur')!.textContent)).toContain('持续了');
   });
 
   it('思考实时流式（2026-09-11 需求变更）：inProgress 增量逐段落入但行默认折叠，completed 前缀去重不重复', () => {
@@ -466,19 +469,63 @@ describe('chat-stream module', () => {
     const body = bodyOf(flow);
     let thinks = body.children.filter((c) => String(c.className).includes('cs-row-think'));
     expect(thinks).toHaveLength(1);
-    // 运行中：单行预览在。
-    expect(thinks[0].innerHTML).toContain('cs-think-live');
+    // 运行中：单行预览在，且标了 streaming（CSS 据此加右端渐隐与扫光）。
+    const live = thinks[0].querySelector('.cs-think-live')!;
+    expect(live).toBeTruthy();
+    expect(live.dataset.streaming).toBe('1');
     // 收行（后续工具行到来）：预览不再消失，全文块存在但默认收起。
     handle({ type: 'chat.item', turnId: 'T2', itemId: 't1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'bash', argsSummary: 'ls' } });
     thinks = body.children.filter((c) => String(c.className).includes('cs-row-think'));
     expect(thinks[0].dataset.csClosed).toBe('1');
     // 回归锚点：收行后内容必须仍可见（071bd064 曾把这里清空为只剩时长）。
-    expect(thinks[0].innerHTML).toContain('cs-think-live');
-    expect(thinks[0].innerHTML).toContain('cs-think-full');
+    expect(thinks[0].querySelector('.cs-think-live')).toBeTruthy();
+    expect(thinks[0].querySelector('.cs-think-full')!.textContent).toBe('核对 131072 的来源与回退链路');
+    // 收行后不再 streaming：渐隐/扫光停掉，摘要换成「首行」。
+    expect(thinks[0].querySelector('.cs-think-live')!.dataset.streaming).toBeUndefined();
     expect(String(thinks[0].className)).not.toContain('cs-open');
     // 点击行 → 展开纯文本全文（fake DOM 用记录的 handler 触发）。
     (thinks[0].handlers.click!)();
     expect(String(thinks[0].className)).toContain('cs-open');
+  });
+
+  it('思考行是 DSH 式 disclosure：单行摘要 + 圆点 + 扫光层，键盘可开合（COGSEED-497 形态）', () => {
+    handle({ type: 'chat.turn.started', turnId: 'TD', cid: 'c-1', actorId: 'a', startedAt: '' });
+    const flow = inserts[0].node;
+    handle({ type: 'chat.item', turnId: 'TD', itemId: 'r1', kind: 'reasoning', status: 'inProgress', payload: { delta: '第一段：先核对需求\n\n第二段：再看实现' } });
+    const think = bodyOf(flow).children.find((c) => String(c.className).includes('cs-row-think'))!;
+
+    // 收起态只有一行：标题 + 用时 + 圆点 + 摘要，正文块默认不显示。
+    const head = think.querySelector('.cs-think-head')!;
+    expect(head).toBeTruthy();
+    expect(head.getAttribute('role')).toBe('button');
+    expect(head.getAttribute('tabindex')).toBe('0');
+    expect(head.getAttribute('aria-expanded')).toBe('false');
+    expect(think.querySelector('.cs-think-sep')).toBeTruthy();
+    expect(think.querySelector('.cs-think-shimmer-sweep')).toBeTruthy();
+    // 运行中摘要取最后一行（当前想到哪）；扫光层与摘要同文。
+    expect(think.querySelector('.cs-think-live-text')!.textContent).toBe('第二段：再看实现');
+    expect(think.querySelector('.cs-think-sweep-text')!.textContent).toBe('第二段：再看实现');
+    // 紧凑态只留这一条：运行中的思考行带 data-cs-live，收行后摘掉。
+    expect(think.dataset.csLive).toBe('1');
+    // 键盘开合：Enter/Space 走同一条 disclosure 路径。
+    const keydown = think.handlers.keydown as unknown as (e: { key: string; preventDefault(): void }) => void;
+    keydown({ key: 'Enter', preventDefault() {} });
+    expect(String(think.className)).toContain('cs-open');
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+    keydown({ key: ' ', preventDefault() {} });
+    expect(String(think.className)).not.toContain('cs-open');
+    expect(head.getAttribute('aria-expanded')).toBe('false');
+    // 展开后在正文里拖选文字不该把行收起来（点击正文不算开关）。
+    const click = think.handlers.click as unknown as (e: unknown) => void;
+    click({ target: think.querySelector('.cs-think-full') });
+    expect(String(think.className)).not.toContain('cs-open');
+    click({ target: head });
+    expect(String(think.className)).toContain('cs-open');
+    // 收行：摘要换成首行（『这段在想什么』），不再 streaming。
+    handle({ type: 'chat.item', turnId: 'TD', itemId: 't1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'bash', argsSummary: 'ls' } });
+    expect(think.querySelector('.cs-think-live-text')!.textContent).toBe('第一段：先核对需求');
+    expect(think.querySelector('.cs-think-live')!.dataset.streaming).toBeUndefined();
+    expect(think.dataset.csLive).toBeUndefined();
   });
 
   it('prewarm 发送即起计（2026-09-09）：面板与计时立即存在，真 turnId 首事件迁移接管', () => {

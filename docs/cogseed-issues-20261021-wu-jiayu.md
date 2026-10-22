@@ -29,7 +29,7 @@
 | 486 | 已完成（摘要截断 + 风险码本地化 + 宽度约束，见 §1.5） | `chat-stream` 44 passed | **未做**；headless 量宽已通过（§1.5） | 代码完成，待实机 |
 | 496 | 已完成（§2.4） | `conversation-sidebar` 106 passed | **未做**（窄侧栏文案待看） | 代码完成，待实机 |
 | 551 | 已完成（最近任务 + 空间组，§4.3-4.7） | 同上 106 passed | **通过**（4.7 修完已重启客户端） | 完成，仅「每页 5 条 vs 验收 10 条」待确认 |
-| 497 | 已完成（运行中紧凑，§3.4） | `chat-stream` 46 passed | **未做** | 代码完成，待实机 |
+| 497 | 已完成（运行中紧凑 + DSH 形态思考行，§3.4） | `chat-stream` 47 passed | **未做** | 代码完成，待实机 |
 
 两个共同风险：
 
@@ -211,6 +211,17 @@
 | 展开 | 全部可见 | 点徽章一次 |
 | 收起 | 整块 hidden（终态默认） | 再点一次；完成或移交时自动进入 |
 
+**思考行改用 DSH 的 reasoning disclosure 形态**（对照 `@deepseek-ai/dsh-client-ui-chat` 的 `ReasoningRow`）：
+
+- 收起态一行 24px：思考图标（14px）+「思考」+ 用时 + 2px 圆点 + 单行摘要（13px 次要色、末尾省略号）。
+- 运行中：摘要右端 48px 渐隐，并叠一条 1.5s 循环的扫光带（同文重绘 + mask，`prefers-reduced-motion` 下关闭）。
+- 摘要口径：运行中取最后一个非空行（当前想到哪），收行取首行（「这段在想什么」）；`**` 标记剥掉，截断交给 CSS。
+- 展开：表头吸顶，正文缩进 22px、次要色、无卡片；悬停把图标换成开合箭头。
+- 行即 disclosure（点击 / Enter / Space），展开后在正文里拖选不收起。
+- **紧凑态保留正在流式的那一条思考行**（`data-cs-live`），其余过程行照旧收起：运行中仍看得到「在想什么」，但只占一行。
+
+> 结构一次建好、增量只改文本节点：每个 delta 重写 `innerHTML` 会把扫光动画重置在左端，看上去一直闪。对比图见 [cogseed-497-think.png](cogseed-497-think.png)。
+
 配套规则：
 
 - 完成仍整块收起；**失败 / 取消放开紧凑态**（要能看出是哪一步挂的），保持展开。
@@ -219,14 +230,14 @@
 
 | 文件 | 改动 |
 |---|---|
-| `src/renderer/modules/chat-stream.js` | 新增 `_csSetCompact`；`_csSetCollapsed(false)` 同时退出紧凑；徽章点击三态；`_csCreateFlow` 运行态默认紧凑；`_csSetFlowState` 失败/取消放开；`_csUpgradeFlowForLive` 复活时补默认 |
-| `src/renderer/chat-stream.css` | `.cs-flow.cs-compact .cs-flow-body > .cs-row { display: none }` |
-| `test/renderer/chat-stream.test.ts` | 改 4 条旧默认断言，新增 2 条（紧凑只收过程行、失败放开紧凑）+ 三态点击断言 |
+| `src/renderer/modules/chat-stream.js` | 新增 `_csSetCompact`；`_csSetCollapsed(false)` 同时退出紧凑；徽章点击三态；`_csCreateFlow` 运行态默认紧凑；`_csSetFlowState` 失败/取消放开；`_csUpgradeFlowForLive` 复活时补默认；思考行改为 `_csBuildThinkRow`（一次建结构）+ `_csThinkSummary`（运行取末行、收行取首行）+ `_csToggleThinkRow`（点击/键盘 + 正文点击排除） |
+| `src/renderer/chat-stream.css` | `.cs-flow.cs-compact .cs-flow-body > .cs-row:not([data-cs-live="1"]) { display: none }`；思考行 disclosure 样式（24px 行 / 圆点 / 渐隐 + 扫光 / 展开缩进 22px + 吸顶） |
+| `test/renderer/chat-stream.test.ts` | 改 4 条旧默认断言，新增 3 条（紧凑只收过程行、失败放开紧凑、思考行 DSH 形态含键盘开合与正文点击排除）+ 三态点击断言 |
 
 验证结果：
 
-- 单元/集成：`chat-stream` **46 passed**（原 44 + 新增 2）。
-- 计算样式验证（真实 `tokens.css` / `style.css` / `chat-stream.css`）：3 条过程行 + 2 段正文 + 1 张审批卡 → 紧凑态下 `rows hidden=true`、`texts visible=true`、`card visible=true`、`loading visible=true`。对比图见 [cogseed-497-compact-process.png](cogseed-497-compact-process.png)。
+- 单元/集成：`chat-stream` **47 passed**（原 44 + 新增 3）。
+- 计算样式验证（真实 `tokens.css` / `style.css` / `chat-stream.css`）：3 条过程行 + 2 段正文 + 1 张审批卡 → 紧凑态下 `rows hidden=true`、`texts visible=true`、`card visible=true`、`loading visible=true`。对比图见 [cogseed-497-compact-process.png](cogseed-497-compact-process.png)；思考行三态（运行 / 展开 / 紧凑）见 [cogseed-497-think.png](cogseed-497-think.png)。
 - 类型检查通过；改动文件 eslint 干净；`check:line-endings` 无新增违规。
 - **实机验收未做**：需要在客户端真实跑一个回合（思考 + 工具调用 + 正文），确认过程行收起、正文持续可见、徽章点击三态正常。
 
