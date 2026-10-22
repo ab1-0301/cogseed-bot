@@ -35,6 +35,9 @@ describe('IPC 通道登记一致性', () => {
       // Manual automation execution uses the existing authenticated IPC router.
       'autoTasks.runNow',
       // po.* 使用 JSON 单文档存储和 id 寻址，保留兼容入口。
+      // 2026-10-19 S4 智能体 / 技能页（specs/009）：「我的技能」顶部的全局技能文件夹总开关。
+      'skills.getGlobalRootsEnabled',
+      'skills.setGlobalRootsEnabled',
       'po.snapshot',
       'po.groups.create',
       'po.groups.rename',
