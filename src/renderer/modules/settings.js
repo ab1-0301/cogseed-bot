@@ -478,11 +478,12 @@ function _settingsRenderMetacognition() {
 async function _settingsRefreshA2A() {
   try {
     const res = await window.cogseed.invoke('prefs.getA2A');
-    _settingsState.a2aDiscoverable = res && res.discoverable !== false;
-    _settingsState.a2aQuestions = res && res.assistantQuestions !== false;
+    // 默认关（PRD FR-33）：读不到就按「关」显示，别把没开过说成已开启。
+    _settingsState.a2aDiscoverable = !!(res && res.discoverable === true);
+    _settingsState.a2aQuestions = !!(res && res.assistantQuestions === true);
   } catch (_) {
-    _settingsState.a2aDiscoverable = true;
-    _settingsState.a2aQuestions = true;
+    _settingsState.a2aDiscoverable = false;
+    _settingsState.a2aQuestions = false;
   }
 }
 

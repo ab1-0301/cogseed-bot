@@ -44,3 +44,14 @@ describe('a2a presence heartbeat', () => {
     expect(ok).toBe(false);
   });
 });
+
+describe('consent state › absent means not granted', () => {
+  it('reads only an explicit grant as on', async () => {
+    const { consentState } = await import('../../../../src/main/features/contacts/hub-client');
+    // Hub 侧缺记录＝没开过（默认关），客户端读出同一个结论，别把「没开过」说成「没关过」。
+    expect(consentState({}, 'contacts.discoverable')).toBe(false);
+    expect(consentState(null, 'contacts.discoverable')).toBe(false);
+    expect(consentState({ 'contacts.discoverable': false }, 'contacts.discoverable')).toBe(false);
+    expect(consentState({ 'contacts.discoverable': true }, 'contacts.discoverable')).toBe(true);
+  });
+});

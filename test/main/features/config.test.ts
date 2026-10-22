@@ -347,3 +347,22 @@ describe('features/config › per-model thinking strength (Option C)', () => {
     expect(second.appConfig.getModelThinkingLevel('cp:a', 'm1')).toBe('low');
   });
 });
+
+describe('config › A2A switches default closed (FR-33 / 设计 §2.1)', () => {
+  it('treats a missing preference as "off", not as "not turned off"', async () => {
+    const { appConfig } = await load();
+    // 默认开等于默认允许被手机号搜到、默认允许联系人叫起助理——越过 PRD 的隐私边界。
+    expect(appConfig.getContactsDiscoverable()).toBe(false);
+    expect(appConfig.getContactsAssistantQuestions()).toBe(false);
+  });
+
+  it('round-trips an explicit choice', async () => {
+    const { appConfig } = await load();
+    expect(appConfig.setContactsDiscoverable(true)).toBe(true);
+    expect(appConfig.setContactsAssistantQuestions(true)).toBe(true);
+    expect(appConfig.getContactsDiscoverable()).toBe(true);
+    expect(appConfig.getContactsAssistantQuestions()).toBe(true);
+    appConfig.setContactsAssistantQuestions(false);
+    expect(appConfig.getContactsAssistantQuestions()).toBe(false);
+  });
+});

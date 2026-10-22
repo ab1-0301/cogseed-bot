@@ -45,6 +45,13 @@ const stamp = String(Date.now()).slice(-8);
 const A = await login(`137${stamp}`, 'A-reception');
 const B = await login(`136${stamp}`, 'B-reception');
 
+// 两个开关默认关（PRD FR-33）：这个 fixture 代表「两位用户都主动把开关打开了」，
+// 否则新账号既搜不到也问不了（这正是默认关的含义）。
+for (const who of [A, B]) {
+  await call('/api/v1/consent/contacts.discoverable', { method: 'PUT', token: who.token });
+  await call('/api/v1/consent/contacts.assistant_questions', { method: 'PUT', token: who.token });
+}
+
 // A 申请 B → B 通过（关系权威在 Hub）
 const sent = await call('/api/v1/a2a/contacts/requests', { method: 'POST', token: A.token, body: { phone: B.phone, note: 'reception fixture' } });
 const requestId = sent.data.requestId || sent.data.request_id;

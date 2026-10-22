@@ -10847,7 +10847,7 @@
   "contacts.not_discoverable": "对方不接受新的联系人申请。",
   "contacts.request_failed": "发起申请失败，请稍后重试。",
   "settings.a2a.sync_failed": "这个开关要同步到账号服务才生效，刚才没有同步成功",
-  "composer.a2a.send_failed_questions_disabled": "对方关闭了「接收联系人提问」，这条消息没有发出",
+  "composer.a2a.send_failed_questions_disabled": "对方没有开启「接收联系人提问」，这条消息没有发出",
   "a2a.reception.assistant": "由谁接待",
   "a2a.reception.assistant_default": "CogSeed 助理（默认）",
   "a2a.reception.assistant_hint": "只有本机 Agent 可以接待；外部 CLI Agent 不会接访。",

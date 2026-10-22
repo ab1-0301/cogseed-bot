@@ -375,9 +375,11 @@ export function setMetacognitionEnabled(enabled: boolean): boolean {
 // Defaults to ON: never-written = undefined → treated as true. Reads and
 // writes go through the per-uid preferences file, same as metacognition.
 
+// A2A 两个开关（FR-33）**默认关**：没有这条偏好就是没开过，不是「没关过」。
+// 这与设计 §2.1、Hub 的 consent 口径一致；默认开等于默认允许被手机号搜到、
+// 默认允许联系人叫起助理，越过了 PRD 的隐私边界。
 export function getContactsDiscoverable(): boolean {
-  const v = readPreferences().contacts_discoverable;
-  return v !== false;
+  return readPreferences().contacts_discoverable === true;
 }
 
 export function setContactsDiscoverable(enabled: boolean): boolean {
@@ -386,8 +388,7 @@ export function setContactsDiscoverable(enabled: boolean): boolean {
 }
 
 export function getContactsAssistantQuestions(): boolean {
-  const v = readPreferences().contacts_assistant_questions;
-  return v !== false;
+  return readPreferences().contacts_assistant_questions === true;
 }
 
 export function setContactsAssistantQuestions(enabled: boolean): boolean {

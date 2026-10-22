@@ -149,6 +149,15 @@ export const A2A_CONSENT_SCOPES = {
   assistantQuestions: 'contacts.assistant_questions',
 } as const;
 
+/**
+ * consent 记录的判定：**显式 granted=1 才算开**，缺记录＝没开过（默认关）。
+ * 纯函数，界面与测试共用同一口径，避免「缺记录」在某一层被读成「没关过」。
+ */
+export function consentState(records: Record<string, boolean> | null | undefined, scope: string): boolean {
+  if (!records || typeof records !== 'object') return false;
+  return records[scope] === true;
+}
+
 export async function hubGetConsents(): Promise<Record<string, boolean> | null> {
   const detailed = await requestDetailed<Array<{ scope: string; granted: number | boolean }>>('/api/v1/consent');
   if (detailed.ok === false) return null;

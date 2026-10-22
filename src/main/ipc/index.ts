@@ -5859,8 +5859,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'prefs.getA2A': async () => {
     const remote = await contactsHub.hubGetConsents().catch(() => null);
     if (remote) {
-      const discoverable = remote[contactsHub.A2A_CONSENT_SCOPES.discoverable] !== false;
-      const assistantQuestions = remote[contactsHub.A2A_CONSENT_SCOPES.assistantQuestions] !== false;
+      // 缺记录＝没开过（默认关，与 Hub 的 consentGranted 同口径）。
+      const discoverable = contactsHub.consentState(remote, contactsHub.A2A_CONSENT_SCOPES.discoverable);
+      const assistantQuestions = contactsHub.consentState(remote, contactsHub.A2A_CONSENT_SCOPES.assistantQuestions);
       appConfig.setContactsDiscoverable(discoverable);
       appConfig.setContactsAssistantQuestions(assistantQuestions);
       return { discoverable, assistantQuestions, source: 'hub' };
