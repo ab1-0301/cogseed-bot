@@ -451,3 +451,43 @@ describe('a2a instructions › what counts as a private instruction (FR-32)', ()
     expect(await instructions.rememberReceiverInstruction(B, 'no-such-cid', '随便聊聊', false)).toBeNull();
   });
 });
+
+describe('a2a exchange lifecycle › removing a contact ends its exchanges (AC-10)', () => {
+  it('ends every conversation with that peer and leaves other peers alone', async () => {
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    const chats = await import('../../../../src/main/features/chats');
+    await seedConversation('active');                        // CID ↔ A（接访）
+    await chats.createConversation(B, { conversationId: 'a2a-abcdefabcdefabcdef01', title: '与 Alice 的对话' });
+    await chats.updateConversation(B, 'a2a-abcdefabcdefabcdef01', {
+      a2a: { role: 'initiator', peer_user_id: A, state: 'active', exchange_id: 'a2a-abcdefabcdefabcdef01' },
+    });
+    await chats.createConversation(B, { conversationId: 'a2a-11112222333344445555', title: '别人的来访' });
+    await chats.updateConversation(B, 'a2a-11112222333344445555', {
+      a2a: { role: 'receiver', peer_user_id: 'cs_other', state: 'waiting', exchange_id: 'a2a-11112222333344445555' },
+    });
+
+    expect(await endExchangesWithPeer(B, A)).toBe(2);
+    expect((await chats.getConversation(B, CID))?.a2a).toMatchObject({ state: 'ended' });
+    expect((await chats.getConversation(B, 'a2a-abcdefabcdefabcdef01'))?.a2a).toMatchObject({ state: 'ended' });
+    // 别的联系人的交换完全不受影响。
+    expect((await chats.getConversation(B, 'a2a-11112222333344445555'))?.a2a).toMatchObject({ state: 'waiting' });
+    // 幂等：再收尾一次不报错、也不多算。
+    expect(await endExchangesWithPeer(B, A)).toBe(0);
+  });
+
+  it('does not reopen an ended exchange when the peer asks again', async () => {
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
+    const { writeJson } = await import('../../../../src/main/storage');
+    const { userContactsFile } = await import('../../../../src/main/paths');
+    await writeJson(userContactsFile(B), {
+      version: 1,
+      contacts: [{ userId: A, name: 'Alice', addedAt: new Date().toISOString() }],
+    });
+    await seedConversation('active');
+    await endExchangesWithPeer(B, A);
+
+    const decision = await handleInboundQuestion(B, { ...question, messageId: 'amsg-after-remove' });
+    expect(decision).toEqual({ accepted: false, reason: 'rejected' });
+  });
+});

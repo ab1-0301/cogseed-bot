@@ -47,6 +47,8 @@ import { runReception, type ReceptionQuestion } from '../features/a2a/reception-
 import { scheduleReceptionNudge, cancelReceptionNudge } from '../features/a2a/reception-nudge';
 import { startRelayPump } from '../features/a2a/relay-pump';
 import * as outbound from '../features/a2a/outbound';
+import { endExchangesWithPeer } from '../features/a2a/end-exchange';
+import { startPresenceHeartbeat } from '../features/contacts/presence';
 import * as contactsHub from '../features/contacts/hub-client';
 import * as confirmCards from '../features/group_chat/confirm-cards';
 import { GroupEventChatProjector } from '../features/chat_events/project-group-event';
@@ -3717,9 +3719,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'contacts.rejectRequest': async ({ id }, ctx) => (
     { request: await contacts.rejectRequest(ctx.userId, String(id || '')) }
   ),
-  'contacts.remove': async ({ userId }, ctx) => (
-    { removed: await contacts.removeContact(ctx.userId, String(userId || '')) }
-  ),
+  // 删除联系人（AC-10）：关系结束，双方在本机的 A2A 会话也一起收尾。
+  'contacts.remove': async ({ userId }, ctx) => {
+    const peer = String(userId || '');
+    const removed = await contacts.removeContact(ctx.userId, peer);
+    if (!removed) return { removed: false, ended: 0 };
+    const ended = await endExchangesWithPeer(ctx.userId, peer).catch(() => 0);
+    return { removed: true, ended };
+  },
   'contacts.setDefaultScope': async ({ userId, agentId, workspace }, ctx) => (
     {
       contact: await contacts.setDefaultScope(ctx.userId, String(userId || ''), {
@@ -7929,6 +7936,16 @@ export const p3394BridgeIpcPort = new P3394IpcChannel('ipc', {
 });
 
 export function register(): void {
+  // A2A 在线心跳（D-3/FR-25）：没心跳所有人都离线，而离线联系人在 @ 面板里不可选
+  // （AC-03），所以发送侧必须先让自己「在线」。
+  try {
+    startPresenceHeartbeat();
+  } catch (error) {
+    log.warn('a2a presence heartbeat failed to start', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   // A2A relay 泵：relay 投递即删，主进程是唯一消费者，渲染层只收 `a2a:relay`
   // 推送（AC-04/05 的接待不依赖用户正开在某个会话里）。
   try {
