@@ -109,8 +109,29 @@
   font-weight: var(--font-weight-semibold);
   line-height: 16px;
   text-align: center;
-  pointer-events: none;
+  /* 计数徽标是执行入口（COGSEED-496）：点它按运行中的会话数直接进入或弹列表。
+     徽标是按钮的兄弟节点、绝对定位压在按钮角上，必须能接收点击，否则点下去只会
+     命中下面的「任务」按钮。 */
+  pointer-events: auto;
+  cursor: pointer;
 }
+
+/* 徽标里的执行入口按钮：视觉上它就是徽标本身，按钮的边框/底色/内边距全部压掉，
+   只保留可点与可聚焦。COGSEED-496 的点击行为挂在按钮上（单个直达、多个弹列表）。 */
+.app-rail-badge .sidebar-btn-running-chip.ui-button {
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+}
+.app-rail-badge .sidebar-btn-running-chip.ui-button:hover { background: transparent; }
+.app-rail-badge .sidebar-btn-running-chip .ui-button__icon { display: none; }
 
 .app-rail-badge[data-state="attention"] { background: var(--danger); }
 .app-rail-badge[hidden] { display: none; }

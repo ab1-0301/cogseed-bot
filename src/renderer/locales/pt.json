@@ -2828,6 +2828,8 @@
   "sidebar.devtools_title": "Visível apenas no modo de desenvolvimento",
   "sidebar.space_open_folder": "Mostrar na pasta",
   "sidebar.load_more_conversations": "Carregar mais",
+  "sidebar.expand_remaining": "Mostrar mais {n} conversas",
+  "sidebar.collapse_tasks": "Recolher",
   "sidebar.new_chat": "Nova tarefa",
   "sidebar.personal_ontology": "Ontologia",
   "sidebar.project_conv_empty": "(sem tarefas)",

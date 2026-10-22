@@ -2374,3 +2374,327 @@ describe('conversation sidebar relative time refresh', () => {
     expect(container.innerHTML).toContain('conv-item-time');
   });
 });
+
+describe('sidebar recent tasks pagination (COGSEED-551)', () => {
+  const isoAgo = (ms: number) => new Date(Date.now() - ms).toISOString();
+  // 12 条按活跃时间倒序的普通任务（无置顶、无空间），标题 Task 1 最新。
+  const recentTasks = (n: number) => Array.from({ length: n }, (_, i) => ({
+    conversation_id: `recent-${i + 1}`,
+    title: `Task ${i + 1}`,
+    updated_at: isoAgo((i + 1) * 60_000),
+  }));
+
+  // 容器级委托容器：链接点击经 container 的 click 监听派发（解 closest 后命中的节点）。
+  function makeDelegatingContainer() {
+    const container: any = {
+      innerHTML: '',
+      dataset: {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: () => true,
+      addEventListener(type: string, fn: (e: any) => void) { if (type === 'click') container._click = fn; },
+    };
+    return container;
+  }
+
+  function clickPager(container: any, attr: string, value = '1') {
+    const hit: any = { dataset: { [attr]: value } };
+    container._click({ target: { closest: () => hit }, preventDefault() {}, stopPropagation() {} });
+  }
+
+  function renderSidebar(context: any, count: number) {
+    const container = makeDelegatingContainer();
+    context.document.getElementById = (id: string) => (id === 'conversation-list' ? container : null);
+    vm.runInContext('_sidebarSpacesLoaded = true; _sidebarSpaces = []; _sidebarCollapse.recent = false;', context);
+    context.conversations = recentTasks(count);
+    context.renderConversationList();
+    return container;
+  }
+
+  const rowCount = (html: string) => (html.match(/class="conv-item-title/g) || []).length;
+  const hasExpand = (html: string) => html.includes('data-sidebar-recent-more="1"');
+  const hasCollapse = (html: string) => html.includes('data-sidebar-recent-collapse="1"');
+
+  it('首屏只铺 5 条，第 6 条起不渲染，链接显示「展开其余 7 个会话」', () => {
+    const context = loadConversationRenderer();
+    const html = renderSidebar(context, 12).innerHTML;
+    expect(rowCount(html)).toBe(5);
+    expect(html).toContain('Task 5');
+    expect(html).not.toContain('Task 6');
+    expect(hasExpand(html)).toBe(true);
+    expect(html).toContain('展开其余 7 个会话');
+    // 首屏还没展开过，不出现「收起」。
+    expect(hasCollapse(html)).toBe(false);
+  });
+
+  it('5 条及以内全量展示，且不出现任何分页入口', () => {
+    for (const count of [0, 4, 5]) {
+      const context = loadConversationRenderer();
+      const html = renderSidebar(context, count).innerHTML;
+      expect(rowCount(html)).toBe(count);
+      expect(hasExpand(html)).toBe(false);
+      expect(hasCollapse(html)).toBe(false);
+    }
+  });
+
+  it('展开追加下一页、出现「收起」，收起后回到首屏 5 条', () => {
+    const context = loadConversationRenderer();
+    const container = renderSidebar(context, 12);
+    expect(rowCount(container.innerHTML)).toBe(5);
+
+    clickPager(container, 'sidebarRecentMore');
+    const paged = container.innerHTML;
+    expect(rowCount(paged)).toBe(10);
+    expect(paged).toContain('Task 10');
+    // 已展开 → 补充入口换成「收起」，剩余数也同步变小。
+    expect(hasCollapse(paged)).toBe(true);
+    expect(paged).toContain('展开其余 2 个会话');
+
+    clickPager(container, 'sidebarRecentCollapse');
+    const collapsed = container.innerHTML;
+    expect(rowCount(collapsed)).toBe(5);
+    expect(hasCollapse(collapsed)).toBe(false);
+    expect(collapsed).toContain('展开其余 7 个会话');
+  });
+
+  it('展开两次后连续收起两次都能生效（真实鼠标跨重渲染的回归）', () => {
+    const context = loadConversationRenderer();
+    const container = renderSidebar(context, 12);
+
+    clickPager(container, 'sidebarRecentMore');
+    clickPager(container, 'sidebarRecentMore');
+    expect(rowCount(container.innerHTML)).toBe(12);
+
+    clickPager(container, 'sidebarRecentCollapse');
+    expect(rowCount(container.innerHTML)).toBe(5);
+
+    // 第二轮：再展开两次、收起两次，都必须回到 5 条。
+    clickPager(container, 'sidebarRecentMore');
+    clickPager(container, 'sidebarRecentMore');
+    expect(rowCount(container.innerHTML)).toBe(12);
+    clickPager(container, 'sidebarRecentCollapse');
+    expect(rowCount(container.innerHTML)).toBe(5);
+    clickPager(container, 'sidebarRecentMore');
+    clickPager(container, 'sidebarRecentCollapse');
+    expect(rowCount(container.innerHTML)).toBe(5);
+  });
+
+  it('翻完全部任务后不再显示「展开」，仍保留「收起」', () => {
+    const context = loadConversationRenderer();
+    const container = renderSidebar(context, 12);
+
+    clickPager(container, 'sidebarRecentMore');
+    clickPager(container, 'sidebarRecentMore');
+
+    const html = container.innerHTML;
+    expect(rowCount(html)).toBe(12);
+    expect(hasExpand(html)).toBe(false);
+    expect(hasCollapse(html)).toBe(true);
+  });
+});
+
+describe('commander running chip navigates to running tasks (COGSEED-496)', () => {
+  // 挂载点 + 内部按钮的假 DOM：innerHTML 赋值会「造出」button，
+  // 这样才走得通 _refreshCommanderRunningChip 的首建 / 仅更新文案两条分支。
+  function makeChipMount() {
+    const labelEl = { textContent: '' };
+    const btn: any = {
+      hidden: false,
+      textContent: '',
+      handlers: {} as Record<string, (e: any) => void>,
+      labelEl,
+      addEventListener(type: string, fn: (e: any) => void) { btn.handlers[type] = fn; },
+      querySelector: (sel: string) => (sel === '.ui-button__label' ? labelEl : null),
+    };
+    const mount: any = {
+      hidden: true,
+      _html: '',
+      _hasButton: false,
+      get innerHTML() { return mount._html; },
+      set innerHTML(v: string) {
+        mount._html = v;
+        mount._hasButton = /<button/.test(v);
+      },
+    };
+    mount.querySelector = (sel: string) => (sel === 'button' && mount._hasButton ? btn : null);
+    return { mount, btn };
+  }
+
+  const click = (btn: any, ev: any = { preventDefault() {}, stopPropagation() {} }) => {
+    btn.handlers.click(ev);
+    return ev;
+  };
+
+  it('单个任务执行中：徽标可点并直接进入该会话', () => {
+    const context = loadConversationRenderer();
+    const { mount, btn } = makeChipMount();
+    const navigations: string[] = [];
+    context.document.getElementById = (id: string) => (id === 'commander-running-chip' ? mount : null);
+    context.setView = (_view: string, cid: string) => { navigations.push(cid); };
+    context.pendingConvs.set('c-solo', {});
+
+    context._refreshCommanderRunningChip();
+
+    expect(mount.hidden).toBe(false);
+    // 文案仍走 sidebar.commander_running；harness 未提供该键时退回英文兜底。
+    expect(mount.innerHTML).toContain('<button');
+    expect(mount.innerHTML).toContain('>1<');
+    click(btn);
+    // 旧行为是点击冒泡去「新建任务」；现在必须直进执行中的会话。
+    expect(navigations).toEqual(['c-solo']);
+  });
+
+  it('多个任务执行中：点击弹出任务列表，选中项进入对应会话', () => {
+    const context = loadConversationRenderer();
+    const { mount, btn } = makeChipMount();
+    const navigations: string[] = [];
+    let menuItems: any[] = [];
+    context.document.getElementById = (id: string) => (id === 'commander-running-chip' ? mount : null);
+    context.setView = (_view: string, cid: string) => { navigations.push(cid); };
+    context.showContextMenu = (_ev: any, items: any[]) => { menuItems = items; };
+    context.conversations = [
+      { conversation_id: 'c-a', title: 'Task A', updated_at: new Date().toISOString() },
+      { conversation_id: 'c-b', title: 'Task B', updated_at: new Date().toISOString() },
+    ];
+    context.pendingConvs.set('c-a', {});
+    context.pendingConvs.set('c-b', {});
+
+    context._refreshCommanderRunningChip();
+    expect(mount.innerHTML).toContain('>2<');
+    click(btn);
+
+    // 两个任务 → 不再直接跳转，而是给出可选的列表。
+    expect(navigations).toEqual([]);
+    expect(menuItems.map((it: any) => it.label)).toEqual(['Task A', 'Task B']);
+    menuItems[1].onClick();
+    expect(navigations).toEqual(['c-b']);
+  });
+
+  it('没有任务执行中时隐藏徽标，缩到 1 个时只更新文案不重建按钮', () => {
+    const context = loadConversationRenderer();
+    const { mount, btn } = makeChipMount();
+    context.document.getElementById = (id: string) => (id === 'commander-running-chip' ? mount : null);
+    context.pendingConvs.set('c-a', {});
+    context.pendingConvs.set('c-b', {});
+
+    context._refreshCommanderRunningChip();
+    const htmlAfterFirstPaint = mount.innerHTML;
+    expect(mount.innerHTML).toContain('>2<');
+
+    // 一个结束：只改变量文案，节点不重建（否则每次流式事件都掉焦点）。
+    context.pendingConvs.delete('c-b');
+    context._refreshCommanderRunningChip();
+    expect(mount.innerHTML).toBe(htmlAfterFirstPaint);
+    expect(btn.labelEl.textContent).toBe('1');
+
+    context.pendingConvs.delete('c-a');
+    context._refreshCommanderRunningChip();
+    expect(mount.hidden).toBe(true);
+  });
+
+  it('已中止的会话不计入执行数量', () => {
+    const context = loadConversationRenderer();
+    const { mount } = makeChipMount();
+    context.document.getElementById = (id: string) => (id === 'commander-running-chip' ? mount : null);
+    context.pendingConvs.set('c-aborted', { aborted: true });
+
+    context._refreshCommanderRunningChip();
+    expect(mount.hidden).toBe(true);
+  });
+});
+
+describe('space group task pagination (COGSEED-551)', () => {
+  const isoAgo = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const SID = 'sp-aaa';
+
+  function spaceTasks(count: number) {
+    return Array.from({ length: count }, (_, i) => ({
+      conversation_id: `${SID}-c${i + 1}`,
+      title: `Space Task ${i + 1}`,
+      space_id: SID,
+      updated_at: isoAgo((i + 1) * 60_000),
+    }));
+  }
+
+  const rowCount = (html: string) => (html.match(/class="conv-item-title/g) || []).length;
+
+  function makeDelegatingContainer() {
+    const container: any = {
+      innerHTML: '',
+      dataset: {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: () => true,
+      addEventListener(type: string, fn: (e: any) => void) { if (type === 'click') container._click = fn; },
+    };
+    return container;
+  }
+
+  function clickPager(container: any, attr: string, value: string) {
+    const hit: any = { dataset: { [attr]: value } };
+    container._click({ target: { closest: () => hit }, preventDefault() {}, stopPropagation() {} });
+  }
+
+  function renderSpace(context: any, count: number) {
+    const container = makeDelegatingContainer();
+    context.document.getElementById = (id: string) => (id === 'conversation-list' ? container : null);
+    vm.runInContext(
+      `_sidebarSpacesLoaded = true; _sidebarSpaces = [{ space_id: '${SID}', name: '空间A' }];`
+      + ' _sidebarCollapse.spaces = false; _sidebarCollapse.spaceGroups = {}; _sidebarCollapse.recent = false;',
+      context,
+    );
+    context.conversations = spaceTasks(count);
+    context.renderConversationList();
+    return container;
+  }
+
+  it('空间组 14 条任务只铺 5 条，组头计数仍是 14，链接显示「展开其余 9 个会话」', () => {
+    const context = loadConversationRenderer();
+    const html = renderSpace(context, 14).innerHTML;
+
+    expect(rowCount(html)).toBe(5);
+    // 组头计数是空间总数，不是可见行数——否则用户会以为任务丢了。
+    expect(html).toContain('<span class="conv-list-section-count">14</span>');
+    expect(html).toContain('data-conv-space-more-tasks="sp-aaa"');
+    expect(html).toContain('展开其余 9 个会话');
+    expect(html).not.toContain('data-conv-space-collapse-tasks');
+  });
+
+  it('空间组 5 条及以内全量展示且不出现分页入口', () => {
+    for (const count of [3, 5]) {
+      const context = loadConversationRenderer();
+      const html = renderSpace(context, count).innerHTML;
+      expect(rowCount(html)).toBe(count);
+      expect(html).not.toContain('data-conv-space-more-tasks');
+      expect(html).not.toContain('data-conv-space-collapse-tasks');
+    }
+  });
+
+  it('展开两次再收起两次都生效，组头计数始终不变', () => {
+    const context = loadConversationRenderer();
+    const container = renderSpace(context, 14);
+    expect(rowCount(container.innerHTML)).toBe(5);
+
+    // 第一次展开：10 条 + 收起入口。
+    clickPager(container, 'convSpaceMoreTasks', SID);
+    expect(rowCount(container.innerHTML)).toBe(10);
+    expect(container.innerHTML).toContain('data-conv-space-collapse-tasks="sp-aaa"');
+    expect(container.innerHTML).toContain('<span class="conv-list-section-count">14</span>');
+
+    // 第二次展开：14 条，展开入口消失、只剩收起。
+    clickPager(container, 'convSpaceMoreTasks', SID);
+    expect(rowCount(container.innerHTML)).toBe(14);
+    expect(container.innerHTML).not.toContain('data-conv-space-more-tasks');
+
+    clickPager(container, 'convSpaceCollapseTasks', SID);
+    expect(rowCount(container.innerHTML)).toBe(5);
+
+    // 第二轮重来一次，覆盖「第二次收起失效」这个真实反馈。
+    clickPager(container, 'convSpaceMoreTasks', SID);
+    clickPager(container, 'convSpaceMoreTasks', SID);
+    clickPager(container, 'convSpaceCollapseTasks', SID);
+    expect(rowCount(container.innerHTML)).toBe(5);
+    expect(container.innerHTML).toContain('data-conv-space-more-tasks="sp-aaa"');
+    expect(container.innerHTML).toContain('<span class="conv-list-section-count">14</span>');
+  });
+});
