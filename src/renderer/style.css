@@ -746,20 +746,36 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   font-weight: var(--font-weight-regular);
 }
 
-/* Commander running-count chip — only visible when ≥1 group_chat is streaming
-   (driven by _refreshCommanderRunningChip in conversation.js, which reads from
-   the same pendingConvs map the conv-list streaming dot already uses). */
-.sidebar-btn-running-chip {
-  margin-left: auto;
+/* 「新建任务」+ 执行计数并排一行（COGSEED-496）。计数原先塞在按钮内部，
+   点击冒泡到「新建任务」直接又开一个会话；现在拆成同行的独立控件。 */
+.sidebar-action-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sidebar-action-row > .sidebar-btn { flex: 1 1 auto; min-width: 0; }
+.sidebar-running-chip-slot { flex: none; }
+.sidebar-running-chip-slot[hidden] { display: none; }
+
+/* Commander running-count chip — 可定位任务的执行入口：1 个在跑时直接进会话，
+   多个时弹出任务列表。只显示状态是旧行为。（驱动方仍是 conversation.js 的
+   _refreshCommanderRunningChip，数据源是 pendingConvs。）
+   按钮本体由 uiButton 渲染，这里把 ghost 按钮压回原来的计数胶囊外观。 */
+.sidebar-action-row .sidebar-btn-running-chip {
+  flex: none;
   padding: 0 6px;
+  min-height: 0;
+  height: 18px;
+  border: 0;
   border-radius: 99px;
   background: rgba(91, 87, 214, 0.18);
   color: var(--primary-text);
   font-size: 11px;
   font-weight: 600;
   line-height: 18px;
+  white-space: nowrap;
 }
-.sidebar-btn-running-chip[hidden] { display: none; }
+.sidebar-action-row .sidebar-btn-running-chip:hover { background: rgba(91, 87, 214, 0.28); }
 
 /* The legacy Run Center target remains in the DOM for deep-link compatibility,
    but its primary entry lives in the global toolbar now. */
@@ -2898,6 +2914,35 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   width: 100%;
   margin: var(--space-2) 0 0;
   color: var(--color-muted);
+}
+
+/* 侧栏分区块的「展开其余 N 个会话 / 收起」：纯文本链接，不是按钮。
+   改版前是整行 ghost 按钮，视觉重量和会话行同级，折叠入口反而抢注意力。 */
+.conv-list-pager {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 2px 0 2px 10px;
+  min-width: 0;
+}
+.conv-list-pager .conv-list-pager-link.ui-button {
+  width: auto;
+  min-height: 0;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--font-size-2);
+  font-weight: var(--font-weight-regular);
+  line-height: 1.6;
+}
+.conv-list-pager .conv-list-pager-link.ui-button:hover {
+  background: transparent;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .conv-item {

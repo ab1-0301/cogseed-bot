@@ -252,6 +252,18 @@
 .cs-interaction-actions, .cs-interactions-input-row {
   display: flex; gap: 6px; margin-top: 6px; align-items: center;
 }
+/* ── 审批卡宽度约束（COGSEED-486）──────────────────────────────────────────
+   摘要行是 flex 项，默认 min-width:auto = min-content；长 URL / 多行脚本被压成
+   一行后是不可断词的连续串，min-content 直接等于整串宽度，会把卡片撑出对话区，
+   对话区因此出现横向滚动条。只约束 .approval：提问卡复用同一个
+   .cs-interaction-prompt，它的一句话 prompt 需要正常换行，不能被压成单行。 */
+.cs-card.cs-interaction.approval { max-width: 100%; min-width: 0; }
+.cs-interaction.approval .cs-interaction-prompt {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cs-interaction.approval .cs-interaction-reasons { overflow-wrap: anywhere; }
+.cs-interaction.approval .cs-interaction-actions { flex-wrap: wrap; }
 .cs-btn {
   border: 1px solid var(--color-stream-guide-3); border-radius: var(--radius-1);
   background: var(--color-stream-white); padding: 4px 12px; font-size: var(--font-size-2); cursor: pointer;

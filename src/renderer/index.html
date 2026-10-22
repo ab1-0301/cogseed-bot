@@ -42,7 +42,12 @@
         <div class="logo-text" data-i18n="brand.name">CogSeed</div>
       </div>
       <div class="sidebar-actions">
-        <button class="sidebar-btn primary" id="new-chat-btn"><span data-ui-icon="plus" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.new_chat">新建任务</span><span class="sidebar-btn-running-chip" id="commander-running-chip" hidden></span></button>
+        <!-- 「新建任务」与执行计数并排：计数是独立按钮（HTML 不允许 button 嵌 button），
+             内部由 conversation.js 用 uiButton 渲染，这里只是挂载点。 -->
+        <div class="sidebar-action-row">
+          <button class="sidebar-btn primary" id="new-chat-btn"><span data-ui-icon="plus" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.new_chat">新建任务</span></button>
+          <span class="sidebar-running-chip-slot" id="commander-running-chip" hidden></span>
+        </div>
         <button class="sidebar-btn" id="workspace-btn"><span data-ui-icon="folder" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.workspace">空间中心</span></button>
         <button class="sidebar-btn" id="kb-btn"><span data-ui-icon="book-open" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.kb">知识库</span></button>
         <button class="sidebar-btn" id="run-center-btn" hidden aria-hidden="true"><span data-ui-icon="activity" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.run_center">运行与协作</span></button>

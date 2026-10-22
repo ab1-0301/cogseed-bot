@@ -46,6 +46,14 @@ function _saveSidebarCollapse() {
 // 「最近任务」分区内联新建任务输入条（＋ 展开，回车即建）
 let _sidebarNewTaskOpen = false;
 let _sidebarNewTaskValue = '';
+// 「最近任务」条数分页（COGSEED-551）：首屏只铺 5 条，其余按页揭示。
+// 置顶与渠道聚合不在此列——它们有各自的分区，不占这份配额。
+const _SIDEBAR_RECENT_PAGE = 5;
+let _sidebarRecentLimit = _SIDEBAR_RECENT_PAGE;
+// 空间组内同样按页铺：组头计数是空间总数，组内每页 5 条，
+// 按 space_id 记住各自已揭示到第几页。
+const _SPACE_TASKS_PAGE = 5;
+const _spaceTaskLimit = new Map();
 
 function _convTrackClick(action, data) {
   try { if (window.Monitor) (() => {})(action, data || {}); } catch (_) {}
@@ -7790,6 +7798,15 @@ function _bindConversationSidebarItems(container, opts = {}) {
       renderConversationList();
     });
   });
+  // 空间组内「展开其余 N 个会话 / 收起」与「最近任务」的同名入口。
+  //
+  // 这四个入口走容器级事件委托，不逐元素绑定：链接节点每次 renderConversationList
+  // 都会被 innerHTML 重建，而侧栏还会被异步刷新（空间列表回填、会话列表更新）。
+  // 逐元素绑定时，真实鼠标的 mousedown 与 mouseup 若跨过一次重渲染，浏览器会把
+  // click 派发到两者的共同祖先，绑在旧节点上的处理器就永远收不到——表现为
+  // 「点了没反应」，且只在第二次点、也就是重渲染恰好插进来时复现。
+  // 委托绑在稳定的容器上，一次绑定长期有效。
+  _bindConvListPagerDelegation(container);
   // 侧栏「消息渠道」折叠组切换（飞书/微信等；状态持久化 localStorage）
   container.querySelectorAll('[data-conv-channel-toggle="1"]').forEach((btn) => {
     if (btn.dataset.channelBound === '1') return;
@@ -8001,6 +8018,86 @@ function _invalidateSidebarSpaces() {
   _ensureSidebarSpaces();
 }
 
+/** 侧栏分区块共用的「展开其余 N 个会话 / 收起」链接行。
+ *  对齐 CLI 侧栏的空态文案形态：折叠后的补充入口是纯文本链接，
+ *  不占按钮重量；展开过就同时给出「收起」，避免只能一路往下翻。 */
+function _renderConvListPager(opts) {
+  const visibleCount = Math.max(0, Number(opts && opts.visibleCount) || 0);
+  const totalCount = Math.max(0, Number(opts && opts.totalCount) || 0);
+  const page = Math.max(1, Number(opts && opts.page) || 1);
+  const canExpand = totalCount > visibleCount;
+  const canCollapse = visibleCount > page;
+  if (!canExpand && !canCollapse) return '';
+  const links = [];
+  if (canExpand) {
+    const n = totalCount - visibleCount;
+    const key = 'sidebar.expand_remaining';
+    const raw = t(key, { n });
+    links.push(uiButton({
+      label: raw === key ? `展开其余 ${n} 个会话` : raw,
+      role: 'ghost',
+      size: 'sm',
+      className: 'conv-list-pager-link',
+      attrs: opts.expandAttrs || {},
+    }));
+  }
+  if (canCollapse) {
+    const key = 'sidebar.collapse_tasks';
+    const raw = t(key);
+    links.push(uiButton({
+      label: raw === key ? '收起' : raw,
+      role: 'ghost',
+      size: 'sm',
+      className: 'conv-list-pager-link',
+      attrs: opts.collapseAttrs || {},
+    }));
+  }
+  return `<div class="conv-list-pager">${links.join('')}</div>`;
+}
+
+const _CONV_PAGER_SELECTOR = '[data-conv-space-more-tasks],[data-conv-space-collapse-tasks],'
+  + '[data-sidebar-recent-more],[data-sidebar-recent-collapse]';
+
+/** 侧栏分页链接的容器级事件委托（只绑一次）。
+ *  链接节点每次 renderConversationList 都会重建，侧栏还会被异步刷新回填；
+ *  逐元素绑定时真实鼠标的 mousedown/mouseup 跨过一次重渲染，click 会被派发到
+ *  共同祖先，旧节点上的处理器收不到——表现为「点了没反应」。 */
+function _bindConvListPagerDelegation(container) {
+  if (!container || typeof container.addEventListener !== 'function') return;
+  const ds = container.dataset || null;
+  if (ds && ds.convPagerDelegated === '1') return;
+  if (ds) ds.convPagerDelegated = '1';
+  container.addEventListener('click', (e) => {
+    const raw = e && e.target;
+    const hit = raw && typeof raw.closest === 'function' ? raw.closest(_CONV_PAGER_SELECTOR) : null;
+    if (!hit) return;
+    if (typeof container.contains === 'function' && !container.contains(hit)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const data = hit.dataset || {};
+    if (data.convSpaceMoreTasks) {
+      const sid = data.convSpaceMoreTasks;
+      _spaceTaskLimit.set(sid, (_spaceTaskLimit.get(sid) || _SPACE_TASKS_PAGE) + _SPACE_TASKS_PAGE);
+      renderConversationList();
+      return;
+    }
+    if (data.convSpaceCollapseTasks) {
+      _spaceTaskLimit.set(data.convSpaceCollapseTasks, _SPACE_TASKS_PAGE);
+      renderConversationList();
+      return;
+    }
+    if (data.sidebarRecentMore !== undefined) {
+      _sidebarRecentLimit += _SIDEBAR_RECENT_PAGE;
+      renderConversationList();
+      return;
+    }
+    if (data.sidebarRecentCollapse !== undefined) {
+      _sidebarRecentLimit = _SIDEBAR_RECENT_PAGE;
+      renderConversationList();
+    }
+  }, true);
+}
+
 /** 按空间分组当前缓存会话：{ spaceId: Conversation[] }（按最近活跃倒序）。 */
 function _spaceConversationMap() {
   const map = new Map();
@@ -8028,6 +8125,22 @@ function _renderSpaceSidebarGroup(sp, convs) {
         attrs: { 'data-conv-space-rename-input': sp.space_id, autocomplete: 'off', spellcheck: 'false' },
       })
     : `<span class="conv-list-section-label" title="${escapeHtml(name)}">${escapeHtml(name)}</span>`;
+  // 组内条数分页：每个空间组首屏只铺 5 条，组头计数保留该空间的真实总数，
+  // 多出来的靠组内「展开其余 N 个会话」揭示，展开过就给出「收起」。
+  const allTasks = Array.isArray(convs) ? convs : [];
+  const taskLimit = _spaceTaskLimit.get(sp.space_id) || _SPACE_TASKS_PAGE;
+  const visibleTasks = allTasks.slice(0, taskLimit);
+  const rowsHtml = collapsed ? '' : visibleTasks.map((c) => _renderConversationSidebarItem(c, {
+    bucketScope: `space:${sp.space_id}`,
+    nested: true,
+  })).join('');
+  const moreHtml = collapsed ? '' : _renderConvListPager({
+    visibleCount: visibleTasks.length,
+    totalCount: allTasks.length,
+    page: _SPACE_TASKS_PAGE,
+    expandAttrs: { 'data-conv-space-more-tasks': escapeHtml(sp.space_id) },
+    collapseAttrs: { 'data-conv-space-collapse-tasks': escapeHtml(sp.space_id) },
+  });
   return `
     <button type="button" class="conv-list-section-header is-collapsible${collapsed ? ' is-collapsed' : ''}${renaming ? ' is-renaming' : ''}"
       data-conv-space-toggle="1" data-conv-space="${escapeHtml(sp.space_id)}"
@@ -8035,7 +8148,7 @@ function _renderSpaceSidebarGroup(sp, convs) {
       <span class="conv-list-section-caret" aria-hidden="true">${_uiIconHtml(collapsed ? 'chevron-right' : 'chevron-down', 'conv-list-section-caret-icon')}</span>
       <span class="conv-space-group-icon" aria-hidden="true">${_uiIconHtml('space', 'conv-space-group-icon-svg')}</span>
       ${labelHtml}
-      <span class="conv-list-section-count">${convs.length}</span>
+      <span class="conv-list-section-count">${allTasks.length}</span>
       <span class="conv-space-quick-task" role="button" tabindex="0" data-conv-space-quick-task="${escapeHtml(sp.space_id)}"
         title="${escapeHtml(t('sidebar.space_new_task', '在该空间下新建任务'))}" aria-label="${escapeHtml(t('sidebar.space_new_task', '在该空间下新建任务'))}">
         ${_uiIconHtml('plus', 'conv-space-quick-task-icon')}</span>
@@ -8043,10 +8156,7 @@ function _renderSpaceSidebarGroup(sp, convs) {
         title="${escapeHtml(moreTitle)}" aria-label="${escapeHtml(moreTitle)}">
         ${_uiIconHtml('more-horizontal', 'conv-space-more-icon')}</span>
     </button>
-    ${collapsed ? '' : convs.map((c) => _renderConversationSidebarItem(c, {
-      bucketScope: `space:${sp.space_id}`,
-      nested: true,
-    })).join('')}`;
+    ${rowsHtml}${moreHtml}`;
 }
 
 // ── 消息渠道分组（飞书/微信等渠道会话在「最近任务」tab 的聚合展示）──
@@ -8279,11 +8389,23 @@ function renderConversationList() {
       actionIcon: 'plus',
     }));
     if (!_sidebarCollapse.recent) {
+      // 条数分页优先于时间桶：先把已加载的最近任务按页铺开，翻完了才用
+      // 原来的「加载更多」去拉 last30/older（否则会跳过中间的任务）。
+      const visibleRecent = plainRecent.slice(0, _sidebarRecentLimit);
+      const hasMoreRecent = plainRecent.length > visibleRecent.length;
       if (_sidebarNewTaskOpen) parts.push(_renderSidebarNewTaskComposer());
-      parts.push(_renderConversationFlatList(plainRecent, {
+      parts.push(_renderConversationFlatList(visibleRecent, {
         bucketScope: 'sidebar',
-        loadMore: _sidebarHasMoreOld(),
+        // 条数还有得翻时不出时间桶按钮，两个入口并存会互相打断。
+        loadMore: !hasMoreRecent && _sidebarHasMoreOld(),
         loadMoreBucket: 'last30',
+      }));
+      parts.push(_renderConvListPager({
+        visibleCount: visibleRecent.length,
+        totalCount: plainRecent.length,
+        page: _SIDEBAR_RECENT_PAGE,
+        expandAttrs: { 'data-sidebar-recent-more': '1' },
+        collapseAttrs: { 'data-sidebar-recent-collapse': '1' },
       }));
       if (channelConvs.length) parts.push(_renderChannelSidebarGroups(channelConvs));
     }
@@ -8305,7 +8427,8 @@ function renderConversationList() {
   _bindConversationSidebarItems(container, {
     onBucketLoadMore(scope, bucket) {
       if (scope !== 'sidebar') return;
-      // 平铺后只有一个「加载更多」：优先加载 last30，完了再 older
+      // 条数分页由 _renderConvListPager 的「展开其余 N 个会话」承担；
+      // 这个按钮只剩时间桶取数：优先加载 last30，完了再 older。
       const pick = () => {
         if (_sidebarHasMoreOld()) {
           const p = _oldConversationPages[bucket];
@@ -19057,25 +19180,85 @@ function _refreshAllConvBadges() {
   }
 }
 
+// 正在执行的会话（cid 列表）。pendingConvs 是唯一数据源：侧栏行流式点、
+// 顶栏计数、跳转入口都读它，不另算一套。
+function _runningConversationIds() {
+  const ids = [];
+  pendingConvs.forEach((state, cid) => {
+    if (state && state.aborted) return;
+    if (typeof cid === 'string' && cid) ids.push(cid);
+  });
+  return ids;
+}
+
+function _runningConversationTitle(cid) {
+  const list = Array.isArray(conversations) ? conversations : [];
+  const conv = list.find((c) => c && c.conversation_id === cid);
+  const title = conv && conv.title;
+  return title || t('chat.new_conv_title');
+}
+
+// 执行计数入口的点击行为（COGSEED-496）：单个任务直接进入会话，多个任务
+// 弹任务列表让用户选。菜单复用共享的 showContextMenu，不新造浮层。
+function _openRunningConversationMenu(ev) {
+  const ids = _runningConversationIds();
+  if (!ids.length) return;
+  if (ids.length === 1) {
+    if (typeof setView === 'function') setView('conversation', ids[0]);
+    return;
+  }
+  if (typeof showContextMenu !== 'function') return;
+  showContextMenu(ev, ids.map((cid) => ({
+    label: _runningConversationTitle(cid),
+    icon: 'activity',
+    onClick: () => {
+      if (typeof setView === 'function') setView('conversation', cid);
+    },
+  })));
+}
+
 // Right-aligned chip on the Commander sidebar button that surfaces "N in
 // flight" while group_chat streams are running. Source = pendingConvs Map
 // (same backing store the conv-item streaming dot reads), so chip + dot stay
 // in sync without a separate event channel.
+// 徽标本身是可点的执行入口（COGSEED-496）：挂在 #commander-running-chip
+// 挂载点内，用共享 uiButton 渲染——HTML 不允许 button 嵌 button，所以它必须
+// 是「新建任务」的兄弟节点。内容不变时只更新文案，避免每次流式事件重建节点。
 function _refreshCommanderRunningChip() {
-  const chip = document.getElementById('commander-running-chip');
-  if (!chip) return;
-  let count = 0;
-  pendingConvs.forEach((state) => { if (!(state && state.aborted)) count++; });
-  if (count <= 0) {
-    chip.hidden = true;
-    chip.textContent = '';
+  const mount = document.getElementById('commander-running-chip');
+  if (!mount) return;
+  const ids = _runningConversationIds();
+  if (!ids.length) {
+    mount.hidden = true;
     return;
   }
-  chip.hidden = false;
-  const label = t('sidebar.commander_running', { n: count });
+  const label = t('sidebar.commander_running', { n: ids.length });
   // t() returns the raw key on miss — when the i18n table doesn't carry this
   // string, fall back to a neutral English form.
-  chip.textContent = (label && label !== 'sidebar.commander_running') ? label : `${count} running`;
+  const text = (label && label !== 'sidebar.commander_running') ? label : `${ids.length} running`;
+  let btn = mount.querySelector('button');
+  if (!btn) {
+    mount.innerHTML = uiButton({
+      label: text,
+      role: 'ghost',
+      size: 'sm',
+      className: 'sidebar-btn-running-chip',
+      attrs: { 'data-running-chip': '1' },
+    });
+    btn = mount.querySelector('button');
+    if (btn) {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        _openRunningConversationMenu(e);
+      });
+    }
+  } else {
+    const labelEl = btn.querySelector('.ui-button__label');
+    if (labelEl) labelEl.textContent = text;
+    else btn.textContent = text;
+  }
+  mount.hidden = false;
 }
 
 // ─── Chat-history right-click menu (selection-only) ───────────────────────
