@@ -7405,5 +7405,10 @@
   "ontologyWorkspace.conclusionsExpandHint": "各項目をクリックすると、引用している記録を展開できます。",
   "ontologyWorkspace.structureTitle": "構造",
   "ontologyWorkspace.ruleStatements": "ルール本文",
-  "ontologyWorkspace.rulesNotExecutedFlag": "説明のみ・自動実行なし"
+  "ontologyWorkspace.rulesNotExecutedFlag": "説明のみ・自動実行なし",
+  "ontologyWorkspace.factsSameStart": "すべて {date} から",
+  "ontologyWorkspace.strengthUniform": "すべて{strength}",
+  "ontologyWorkspace.conditionsAllTasks": "すべてのタスクに適用",
+  "ontologyWorkspace.conditionChip": "条件：{condition}",
+  "ontologyWorkspace.sourceNote": "出典 {sources}"
 }

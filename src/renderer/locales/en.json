@@ -9951,5 +9951,10 @@
   "ontologyWorkspace.conclusionsExpandHint": "Open any point to check the records it cites.",
   "ontologyWorkspace.structureTitle": "Structure",
   "ontologyWorkspace.ruleStatements": "Rule statements",
-  "ontologyWorkspace.rulesNotExecutedFlag": "Notes only, not executed"
+  "ontologyWorkspace.rulesNotExecutedFlag": "Notes only, not executed",
+  "ontologyWorkspace.factsSameStart": "All start {date}",
+  "ontologyWorkspace.strengthUniform": "All {strength}",
+  "ontologyWorkspace.conditionsAllTasks": "Applies to all tasks",
+  "ontologyWorkspace.conditionChip": "Condition: {condition}",
+  "ontologyWorkspace.sourceNote": "Source: {sources}"
 }

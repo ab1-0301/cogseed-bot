@@ -36,7 +36,7 @@ function fixture() {
 describe('ontology document projection', () => {
   it('renders TBox, RBox and ABox, escapes prose and groups identical provenance once', () => {
     const records = fixture();
-    records.a.description = '<script>alert(1)</script>';
+    records.relation.description = '<script>alert(1)</script>';
     const html = render(records);
     expect(html).toContain('id="ontology-doc-tbox"');
     expect(html).toContain('id="ontology-doc-rbox"');
@@ -48,7 +48,7 @@ describe('ontology document projection', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('<script>');
     expect(html.match(/<li id="ontology-doc-source-/g)).toHaveLength(1);
-    expect(html.match(/href="#ontology-doc-source-1"/g)).toHaveLength(Object.keys(records).length);
+    expect(html.match(/href="#ontology-doc-source-1"/g)).toHaveLength(1);
   });
 
   it('shows numeric, boolean and corrected facts while protecting historical and legacy fields', () => {
@@ -59,8 +59,9 @@ describe('ontology document projection', () => {
     const html = render(records);
     expect(html).toContain('data-record-id="number"');
     expect(html).toContain('>21</span>');
-    expect(html).toContain('data-edit-type="boolean"');
+    expect(html).toContain('ont-scan-value-entry');
     expect(html).toContain('>否</span>');
+    expect(html).not.toContain('data-edit-type="boolean"');
     expect(html).toContain('已纠正');
     expect(html).toContain('旧内容只读');
     expect(html).not.toMatch(/data-ontology-edit="object.value" data-record-id="number"/);
@@ -69,18 +70,20 @@ describe('ontology document projection', () => {
   });
 
   it('keeps an unsaved draft visible for the same record without changing other fields', () => {
-    const html = render(fixture(), { a: { changes: { name: '新名字', description: '新说明' } } });
+    const html = render(fixture(), { a: { changes: { name: '新名字' } }, relation: { changes: { description: '新说明' } } });
     expect(html).toContain('>新名字</span>');
     expect(html).toContain('>新说明</span>');
     expect(html).toContain('>乙</span>');
   });
 
-  it('uses the visible column count for detail rows and keeps an object detail slot ready', () => {
+  it('keeps a record detail slot for every record type without tables', () => {
     const html = render(fixture());
-    expect(html).toMatch(/data-ontology-panel="type" hidden><td colspan="4">/);
-    expect(html).toMatch(/data-ontology-panel="relation" hidden><td colspan="5">/);
-    expect(html).toMatch(/data-ontology-panel="rule" hidden><td colspan="4">/);
+    expect(html).toMatch(/data-ontology-panel="type" hidden/);
+    expect(html).toMatch(/data-ontology-panel="relation" hidden/);
+    expect(html).toMatch(/data-ontology-panel="rule" hidden/);
     expect(html).toMatch(/class="ont-object-record-extra"[^>]*data-ontology-panel="a" hidden/);
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain('colspan');
   });
 
   it('shared disclosure and edit controls preserve action routing, accessible names and their panel IDs', () => {
@@ -89,12 +92,13 @@ describe('ontology document projection', () => {
     expect(disclosure).toContain('aria-expanded="false"');
     expect(disclosure).toContain('aria-label=');
     expect(html).toContain('id="ontology-record-panel-a"');
-    const edit = html.match(/<button[^>]*data-ontology-action="selection-edit"[^>]*data-record-id="a"[^>]*data-field="description"[^>]*>/)?.[0] || '';
+    const edit = html.match(/<button[^>]*data-ontology-action="selection-edit"[^>]*data-record-id="relation"[^>]*data-field="description"[^>]*>/)?.[0] || '';
     expect(edit).toContain('aria-label=');
     expect(html).toContain('is-sparkles');
-    const objectToggle = html.match(/<button[^>]*data-ontology-action="object-description"[^>]*id="ontology-object-trigger-a"[^>]*>/)?.[0] || '';
-    expect(objectToggle).toContain('aria-controls="ontology-object-detail-a"');
-    expect(html).toContain('id="ontology-object-detail-a"');
+    const objectEntry = html.match(/<button[^>]*data-ontology-action="document-disclosure"[^>]*data-record-id="a"[^>]*>/)?.[0] || '';
+    expect(objectEntry).toContain('aria-controls="ontology-record-panel-a"');
+    expect(html).not.toContain('object-description');
+    expect(html).toContain('id="ontology-record-panel-a"');
   });
 
   it('renders curated summary points with same-module evidence and T/R/A tags', () => {
@@ -157,6 +161,21 @@ describe('ontology document projection', () => {
     expect(html).toContain('「甲 · 协作 · 乙」是一条事实。');
     expect(html).toContain('添加概念');
     expect(html).toContain('添加对象');
+  });
+
+  it('renders records as entries and writes repeated source and start dates once', () => {
+    const records = fixture();
+    records.fact2 = { ...records.fact, id: 'fact2', object: { kind: 'entity', id: 'a' } };
+    const html = render(records);
+    expect(html).not.toContain('<table');
+    expect(html).toContain('class="ont-scan-rec"');
+    expect(html).toContain('来源 S1');
+    expect(html).toContain('均自 2026-01-01 起');
+    expect(html.match(/ont-scan-fact-pred/g)).toHaveLength(1);
+    expect(html.match(/ont-scan-value-entry/g)).toHaveLength(2);
+    expect(html).toContain('均为必须遵守');
+    expect(html).toContain('适用所有任务');
+    expect(html).toContain('仅说明，不自动执行');
   });
 
   it('opens the right box for openDetails and restores an expanded conclusion', () => {

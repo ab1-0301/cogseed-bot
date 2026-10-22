@@ -9952,5 +9952,10 @@
   "ontologyWorkspace.conclusionsExpandHint": "点击任一条可以展开它引用的记录。",
   "ontologyWorkspace.structureTitle": "结构",
   "ontologyWorkspace.ruleStatements": "规则原文",
-  "ontologyWorkspace.rulesNotExecutedFlag": "仅说明，不自动执行"
+  "ontologyWorkspace.rulesNotExecutedFlag": "仅说明，不自动执行",
+  "ontologyWorkspace.factsSameStart": "均自 {date} 起",
+  "ontologyWorkspace.strengthUniform": "均为{strength}",
+  "ontologyWorkspace.conditionsAllTasks": "适用所有任务",
+  "ontologyWorkspace.conditionChip": "条件：{condition}",
+  "ontologyWorkspace.sourceNote": "来源 {sources}"
 }

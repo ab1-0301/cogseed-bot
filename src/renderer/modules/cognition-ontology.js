@@ -757,14 +757,6 @@
       while (parent && parent !== state.root) { if (parent.tagName === 'DETAILS') parent.open = true; parent = parent.parentElement; }
       revealDocument(section); return;
     }
-    if (action === 'object-description' || action === 'object-description-close') {
-      const detail = state.root.querySelector?.('#ontology-object-detail-' + id.replace(/[^a-zA-Z0-9_-]/g, character => '\\' + character));
-      const trigger = state.root.querySelector?.('#ontology-object-trigger-' + id.replace(/[^a-zA-Z0-9_-]/g, character => '\\' + character));
-      keepDocumentAnchor(trigger, () => {
-        if (detail) { detail.open = action === 'object-description' ? !detail.open : false; trigger?.setAttribute('aria-expanded', String(detail.open)); }
-      });
-      if (action === 'object-description-close') trigger?.focus({ preventScroll: true }); return;
-    }
     if (action === 'document-disclosure') {
       toggleDocumentDisclosure(id, target);
       return;
@@ -1206,9 +1198,6 @@
     if (card && event.target === card && ['Enter', ' '].includes(event.key) && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); void handleAction('open-module', card).catch(showError); return; }
     if (event.key === 'Escape') {
       if (event.defaultPrevented) return;
-      const objectId = event.target.closest?.('[data-ontology-action="object-description"]')?.dataset.recordId;
-      const detail = event.target.closest?.('.ont-scan-object-detail[open]') || (objectId && [...state.root.querySelectorAll('.ont-scan-object-detail[open]')].find(node => node.dataset.objectId === objectId));
-      if (detail) { event.preventDefault(); void handleAction('object-description-close', { dataset: { recordId: detail.dataset.objectId } }); return; }
     }
     if (event.isComposing || event.keyCode === 229) return;
     const edit = event.target.closest?.('[data-ontology-edit]');

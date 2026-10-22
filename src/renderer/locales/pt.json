@@ -7405,5 +7405,10 @@
   "ontologyWorkspace.conclusionsExpandHint": "Clique em qualquer conclusão para ver os registros citados.",
   "ontologyWorkspace.structureTitle": "Estrutura",
   "ontologyWorkspace.ruleStatements": "Texto das regras",
-  "ontologyWorkspace.rulesNotExecutedFlag": "Somente nota, sem execução automática"
+  "ontologyWorkspace.rulesNotExecutedFlag": "Somente nota, sem execução automática",
+  "ontologyWorkspace.factsSameStart": "Todas desde {date}",
+  "ontologyWorkspace.strengthUniform": "Todas {strength}",
+  "ontologyWorkspace.conditionsAllTasks": "Aplica-se a todas as tarefas",
+  "ontologyWorkspace.conditionChip": "Condição: {condition}",
+  "ontologyWorkspace.sourceNote": "Fonte: {sources}"
 }

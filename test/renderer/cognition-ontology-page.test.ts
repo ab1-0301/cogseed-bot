@@ -472,14 +472,14 @@ describe('本体工作台页面层级与接线', () => {
     await f.context.window.mountCognitionOntology(f.container);
     click(f.container, 'open-module', f.module.id);
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(f.container.innerHTML).toContain('data-ontology-edit="description" data-record-id="person"');
+    expect(f.container.innerHTML).toContain('data-ontology-edit="description" data-record-id="type"');
     expect(f.calls.some(call => call.channel === 'cognition.ontology.document.edit')).toBe(false);
-    await adopt('person', 'description', '新说明');
+    await adopt('type', 'description', '新说明');
     click(f.container, 'document-view-toggle');
     await new Promise(resolve => setTimeout(resolve, 0));
     const saved = f.calls.find(call => call.channel === 'cognition.ontology.document.edit');
-    expect(saved?.payload).toMatchObject({ recordId: 'person', expectedRevision: 0, expectedVersion: 1, changes: { description: '新说明' } });
-    expect(f.graphMounts.at(-1)?.records.person).toMatchObject({ description: '新说明', version: 2 });
+    expect(saved?.payload).toMatchObject({ recordId: 'type', expectedRevision: 0, expectedVersion: 1, changes: { description: '新说明' } });
+    expect(f.graphMounts.at(-1)?.records.type).toMatchObject({ description: '新说明', version: 2 });
     click(f.container, 'document-view-toggle');
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.container.innerHTML).toContain('>新说明</span>');
@@ -538,7 +538,7 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.container.innerHTML.match(/data-card-module=/g)).toHaveLength(20);
     click(f.container, 'open-module', 'project-module');
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(f.container.innerHTML.match(/<tr data-record-id="page-definition-/g)).toHaveLength(105);
+    expect(f.container.innerHTML.match(/class="ont-scan-rec" data-record-id="page-definition-/g)).toHaveLength(105);
     expect(f.container.innerHTML).toContain('<span class="ont-save-caption" data-document-save role="status" aria-live="polite"></span>');
     expect(f.container.innerHTML).not.toContain('ont-document-contents');
     expect(f.container.innerHTML).toContain('定义 104');
