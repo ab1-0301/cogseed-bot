@@ -33,7 +33,7 @@
 
 两个共同风险：
 
-1. **已提交到 `feat/renderer-486-496-551`（2026-10-22）**：代码提交 `86860d250`、文档提交 `377270439`，已推送到 `internal`（`bonc-ai/cogseed-internal`），PR 待创建。此前「只在本机工作区」的状态已经解除。
+1. **已提交到 `feat/renderer-486-496-551`（2026-10-22）**：代码提交 `86860d250`、文档提交 `377270439`，已推送到 `internal`（`bonc-ai/cogseed-internal`），PR 已开：[#146](https://github.com/bonc-ai/cogseed-internal/pull/146)（base `develop`）。此前「只在本机工作区」的状态已经解除。
 2. **MeshSeed 侧四项仍是 未指派 / Backlog / 0%**，且当前浏览器桥接超时（`opencli meshseed task` 60s TIMEOUT），状态推送要等桥接恢复或在网页侧手工改。
 
 ## 1. COGSEED-486：横向溢出
@@ -332,7 +332,7 @@ i18n 新增 `sidebar.expand_remaining`（`{n}` 复数文案）与 `sidebar.colla
 
 ## 6. 仍需补充 / 待确认
 
-1. **PR 创建**（已推进）：486 / 496 / 551 的改动已提交到 `feat/renderer-486-496-551` 并推送到 `internal`。万事俱备，只差在 GitHub 上点一次「Create pull request」——本机浏览器会话连不上 github.com（`ERR_CONNECTION_CLOSED`），环境里也没有 `gh`。
+1. **PR 评审**：486 / 496 / 551 的改动已提交到 `feat/renderer-486-496-551` 并推送，PR [#146](https://github.com/bonc-ai/cogseed-internal/pull/146) 已开（base `develop`）。下一步是等 CI 与评审，不进则退回补正。
 2. **MeshSeed 指派**：**适配器改不了 assignee** —— `task-update` 只支持 status / progress / 周期 / 工时，assignee 只能在 `task-create` 时设置。需要到 MeshSeed 网页上手动指派，或换一个有写权限的通道。
 3. **MeshSeed 桥接超时**（2026-10-22 复核）：`opencli doctor` 显示 daemon/extension 均已连接，但 `meshseed task` 报 `Failed to fetch` → `TIMEOUT`。状态回写前需先确认 Chrome 侧 MeshSeed 已登录、刷新页面后重试。
 4. **计划完成时间**：仍需本人提供，本文不代填（给日期后可写进任务的周期字段）。
