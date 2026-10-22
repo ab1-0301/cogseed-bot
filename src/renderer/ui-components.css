@@ -203,6 +203,10 @@
   content: "";
   animation: ui-component-spin 0.8s linear infinite;
 }
+/* 由工厂渲染的 loading 按钮本来就不生成图标，所以只看到转圈。但页面也可以给一个
+   **已渲染** 的按钮补 `is-loading`（原地刷新时不想整块重绘），那时静态图标还在，
+   不隐藏就会出现「图标 + 转圈」并排两个图形。这条规则让两种进入方式看起来一致。 */
+.ui-button.is-loading .ui-button__icon { display: none; }
 .ui-button__icon {
   width: 14px;
   height: 14px;

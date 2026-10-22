@@ -29,8 +29,33 @@ from pathlib import Path
 from typing import Any
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_RULESET_VERSION = "v1.1.0"
 RULESETS_DIR = ENGINE_DIR / "rulesets"
+
+
+def _current_ruleset_version() -> str:
+    """从 ``rulesets/CURRENT`` 读当前版本，而不是在代码里写死。
+
+    2.2.0 的文档说「版本由 CURRENT 声明（不是硬编码在代码里）」，但引擎这边
+    一直写死 ``v1.1.0``：新增 v1.2.0 规则包、改了 CURRENT，引擎仍会加载旧包，
+    而覆盖信息会显示「ruleset v1.1.0」——版本升级静默失效，正是这份文档要
+    防住的那类失败。
+    """
+    try:
+        declared = (RULESETS_DIR / "CURRENT").read_text("utf-8").strip()
+    except OSError:
+        declared = ""
+    if declared and (RULESETS_DIR / declared).is_dir():
+        return declared
+    return "v1.1.0"
+
+
+DEFAULT_RULESET_VERSION = _current_ruleset_version()
+
+
+def ruleset_dir(version: str) -> Path | None:
+    """该版本的规则包目录；不存在返回 None（调用方必须把 None 当覆盖缺口）。"""
+    path = RULESETS_DIR / version
+    return path if path.is_dir() else None
 
 #: skill 自带的 PyYAML 副本（随 skill 一起发布，见 vendor/PyYAML-LICENSE）。
 VENDOR_DIR = ENGINE_DIR.parent / "vendor"
