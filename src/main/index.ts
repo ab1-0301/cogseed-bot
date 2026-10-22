@@ -227,7 +227,6 @@ import * as autoTasks from './features/auto_tasks';
 import * as systemSkills from './features/system_skills';
 import * as builtinMarketplaceStartup from './features/builtin_marketplace_startup';
 import * as builtinPackagesStartup from './features/builtin_packages_startup';
-import * as transcriptGlossaryBoot from './features/transcript_glossary_boot';
 import type { BuiltinMarketplaceSeedResult } from './features/builtin_marketplace';
 import * as chatAttachments from './features/chat_attachments';
 import * as spacesFeature from './features/spaces';
@@ -1991,12 +1990,6 @@ if (!gotLock) {
     }, 'serial', BOOT_POST_STARTUP_DELAY_MS);
     registerDeferred('builtin-marketplace:seed', () => seedBuiltinMarketplaceForCurrentUser('startup'));
     registerDeferred('builtin-packages:seed', () => seedBuiltinPackagesForCurrentUser('startup'));
-    // 转写纠错词表：出厂术语（方案附 A）+ 个人名册自动入册。
-    // 此前只有词表面板里那个按钮能入册，新装用户点开面板是空的 —— 见模块头注释。
-    // 幂等；失败不抛，不影响启动。
-    registerDeferred('transcript-glossary:seed', async () => {
-      await transcriptGlossaryBoot.seedTranscriptGlossaryForActiveUser('startup');
-    });
     registerDeferred('auto-tasks:scheduler', () => autoTasks.startScheduler());
     registerDeferred('recall:capture-recovery', async () => {
       const uid = users.getActiveUserId();

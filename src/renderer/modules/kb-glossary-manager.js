@@ -214,6 +214,7 @@
       exportText: '',
       exportIncludePeople: false,
       importText: '',
+      importEntries: [],
       importMode: 'merge',
       importPreview: null,
     };
@@ -621,7 +622,7 @@
           attrs: { 'data-glo-action': 'toggle-qrw' },
         }),
         button({
-          label: t('kb.glossary.seed_initial', '补全初始词表（方案附 A）'),
+          label: t('kb.glossary.seed_initial', '导入产品词表（可选）'),
           role: 'ghost', size: 'sm', disabled: state.busy,
           attrs: { 'data-glo-action': 'seed-initial' },
         }),
@@ -739,7 +740,7 @@
             kind: 'quiet',
             title: state.entries.length
               ? t('kb.glossary.no_match', '没有符合条件的词条')
-              : t('kb.glossary.empty', '词表还是空的：在转写纠错面板里新增词条，或从本体分组同步。'),
+              : t('kb.glossary.empty', '词表还是空的：可以从 CSV/JSON 导入，或在转写纠错面板里新增词条。'),
           })
           : '';
         host.innerHTML = empty;
@@ -807,8 +808,8 @@
           '<div class="kb-glo__io-block">',
           root.uiField({
             id: 'glo-import-text',
-            label: t('kb.glossary.import', '导入（粘贴 JSON）'),
-            control: { kind: 'textarea', value: state.importText, rows: 5, placeholder: '{"version":2,"entries":[…]}' },
+            label: t('kb.glossary.import', '导入（粘贴 CSV / JSON）'),
+            control: { kind: 'textarea', value: state.importText, rows: 5, placeholder: 'wrong,correct,kind,riskLevel\n或 {"entries":[…]}' },
           }),
           root.uiField({
             id: 'glo-import-mode',
@@ -855,6 +856,16 @@
             )}</p>`
             : '',
           '<div class="kb-glo__io-actions">',
+          button({
+            label: t('kb.glossary.import_file', '选择文件'),
+            role: 'ghost', size: 'sm', disabled: state.busy,
+            attrs: { 'data-glo-action': 'import-file' },
+          }),
+          button({
+            label: t('kb.glossary.clear_all', '清空词表'),
+            role: 'ghost', size: 'sm', disabled: state.busy || state.entries.length === 0,
+            attrs: { 'data-glo-action': 'clear-all' },
+          }),
           button({
             label: t('kb.glossary.import_preview_btn', '预览导入结果'),
             role: 'ghost', size: 'sm', disabled: state.busy || !state.importText,
@@ -1076,46 +1087,110 @@
       }
     }
 
-    function parseImportText() {
+    async function parseImportText() {
       const raw = String(dialog.querySelector('#glo-import-text')?.value || '').trim();
       state.importText = raw;
       if (!raw) return null;
+      // 解析放在主进程：CSV 引号/转义/表头等边界只维护一份，预览与导入同口径。
+      const parsed = await root.cogseed.invoke('transcript.glossary.parseImport', { text: raw });
+      if (!parsed || parsed.ok === false) throw new Error('invalid import text');
+      return {
+        entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+        skipped: Number(parsed.skipped || 0),
+        format: parsed.format === 'json' ? 'json' : 'csv',
+      };
+    }
+
+    async function previewImport() {
+      if (state.busy) return;
+      state.busy = true;
       try {
-        const parsed = JSON.parse(raw);
-        return parsed?.payload && Array.isArray(parsed.payload.entries) ? parsed.payload : parsed;
-      } catch (_) {
-        return undefined; // 解析失败
+        render();
+        const parsed = await parseImportText();
+        if (!parsed) {
+          state.importPreview = null;
+          state.importEntries = [];
+          setStatus(t('kb.glossary.import_empty', '这段内容里没有可导入的词条。'), 'warning');
+          return;
+        }
+        if (!parsed.entries.length) {
+          state.importPreview = null;
+          state.importEntries = [];
+          setStatus(t('kb.glossary.import_empty', '这段内容里没有可导入的词条。'), 'warning');
+          return;
+        }
+        state.importEntries = parsed.entries;
+        const preview = summarizeImport(state.entries, parsed.entries, state.importMode);
+        preview.invalid += parsed.skipped;
+        state.importPreview = preview;
+        setStatus('', '');
+      } catch (error) {
+        log?.warn('glossary import preview failed', { error: error?.message || String(error) });
+        state.importPreview = null;
+        state.importEntries = [];
+        setStatus(t('kb.glossary.import_invalid', '导入内容不是合法的 CSV 或 JSON。'), 'warning');
+      } finally {
+        state.busy = false;
+        render();
       }
     }
 
-    function previewImport() {
-      const parsed = parseImportText();
-      if (parsed === undefined) {
-        state.importPreview = null;
-        setStatus(t('kb.glossary.import_invalid_json', '导入内容不是合法 JSON。'), 'warning');
+    async function pickImportFile() {
+      if (state.busy) return;
+      state.busy = true;
+      try {
         render();
-        return;
-      }
-      if (!parsed) {
+        const picked = await root.cogseed.invoke('transcript.glossary.pickImportFile', {});
+        if (!picked || picked.canceled) return;
+        if (picked.ok === false) throw new Error(String(picked.error || 'read failed'));
+        state.importText = String(picked.text || '');
+        state.importEntries = [];
         state.importPreview = null;
-        setStatus(t('kb.glossary.import_empty', '这段内容里没有可导入的词条。'), 'warning');
+        const textarea = dialog.querySelector('#glo-import-text');
+        if (textarea) textarea.value = state.importText;
+        setStatus(t('kb.glossary.import_file_loaded', '已读取：{path}', { path: String(picked.path || '') }), '');
+      } catch (error) {
+        log?.warn('glossary import file failed', { error: error?.message || String(error) });
+        setStatus(t('kb.glossary.import_file_failed', '读取文件失败：{error}', { error: error?.message || '' }), 'warning');
+      } finally {
+        state.busy = false;
         render();
-        return;
       }
-      const incoming = Array.isArray(parsed.entries) ? parsed.entries : [];
-      state.importPreview = summarizeImport(state.entries, incoming, state.importMode);
-      setStatus('', '');
-      render();
+    }
+
+    async function clearAll() {
+      if (state.busy || !state.entries.length) return;
+      const ask = typeof root.confirm === 'function'
+        ? root.confirm.bind(root)
+        : (typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm.bind(window) : null);
+      if (ask && !ask(t('kb.glossary.clear_confirm', '清空词表前会先备份到本机。确定清空？'))) return;
+      state.busy = true;
+      try {
+        render();
+        const result = await root.cogseed.invoke('transcript.glossary.clear', {});
+        setStatus(t('kb.glossary.clear_done', '已清空 {count} 条；备份：{path}', {
+          count: Number(result?.cleared || 0),
+          path: String(result?.backupPath || ''),
+        }), '');
+        state.selected = new Set();
+        state.importPreview = null;
+        state.importEntries = [];
+      } catch (error) {
+        log?.warn('glossary clear failed', { error: error?.message || String(error) });
+        setStatus(t('kb.glossary.clear_failed', '清空失败，请稍后重试。'), 'warning');
+      } finally {
+        state.busy = false;
+        await reload();
+        opts.onChanged?.();
+      }
     }
 
     async function applyImport() {
       if (state.busy) return;
-      const parsed = parseImportText();
-      if (parsed === undefined) {
-        setStatus(t('kb.glossary.import_invalid_json', '导入内容不是合法 JSON。'), 'warning');
+      if (!state.importEntries.length) {
+        setStatus(t('kb.glossary.import_empty', '这段内容里没有可导入的词条。'), 'warning');
         return;
       }
-      if (!parsed) return;
       const blocked = guardReason('apply-import', { hasImportPreview: Boolean(state.importPreview) });
       if (blocked) {
         setStatus(t(blocked.key, blocked.fallback), 'warning');
@@ -1126,7 +1201,7 @@
       try {
         render();
         const result = await root.cogseed.invoke('transcript.glossary.import', {
-          payload: parsed,
+          payload: { entries: state.importEntries },
           mode: state.importMode,
         });
         setStatus(t('kb.glossary.import_done', '导入完成：新增 {added} 条、更新 {updated} 条、跳过 {invalid} 条。', {
@@ -1135,6 +1210,7 @@
           invalid: Number(result?.invalid || result?.skipped || 0),
         }), '');
         state.importText = '';
+        state.importEntries = [];
         state.importPreview = null;
       } catch (error) {
         log?.warn('glossary import failed', { error: error?.message || String(error) });
@@ -1267,7 +1343,7 @@
         render();
         const result = await root.cogseed.invoke('transcript.glossary.seedInitial', {});
         const excluded = Array.isArray(result?.excluded) ? result.excluded : [];
-        setStatus(t('kb.glossary.seed_initial_done', '初始词表已补全：新增 {created} 条、更新 {updated} 条{excluded}', {
+        setStatus(t('kb.glossary.seed_initial_done', '产品词表已导入：新增 {created} 条、更新 {updated} 条{excluded}', {
           created: Number(result?.created || 0),
           updated: Number(result?.updated || 0),
           excluded: excluded.length
@@ -1276,7 +1352,7 @@
         }), '');
       } catch (error) {
         log?.warn('seed initial failed', { error: error?.message || String(error) });
-        setStatus(t('kb.glossary.seed_initial_failed', '补全初始词表失败，请稍后重试。'), 'warning');
+        setStatus(t('kb.glossary.seed_initial_failed', '导入产品词表失败，请稍后重试。'), 'warning');
       } finally {
         state.busy = false;
         await reload();
@@ -1376,8 +1452,12 @@
         render();
       } else if (kind === 'export-save') {
         void saveExport();
+      } else if (kind === 'import-file') {
+        void pickImportFile();
+      } else if (kind === 'clear-all') {
+        void clearAll();
       } else if (kind === 'import-preview') {
-        previewImport();
+        void previewImport();
       } else if (kind === 'import-apply') {
         void applyImport();
       }
@@ -1392,6 +1472,7 @@
       }
       if (event.target.id === 'glo-import-text') {
         state.importText = String(event.target.value || '');
+        state.importEntries = [];
         state.importPreview = null;
         renderIo();
         return;

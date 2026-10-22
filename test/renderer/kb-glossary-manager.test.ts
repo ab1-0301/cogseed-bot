@@ -174,6 +174,10 @@ describe('源码契约', () => {
       // delete + upsert 两次调用会在中途失败时丢掉用户刚改的词条。
       // 所以这里**必须**新开一条通道，不能复用 delete。
       'transcript.glossary.update',
+      // 2026-10-21：CSV/JSON 导入预览、文件选择、清空前备份。
+      'transcript.glossary.parseImport',
+      'transcript.glossary.pickImportFile',
+      'transcript.glossary.clear',
       'transcript.metrics.summary',
       // specs/013 T057 / D16：指标区第二分区「会议引用」读会议指标——**只读**通道，
       // 与既有 transcript.metrics.summary 两数据源两读口（互不混流），不是写入。

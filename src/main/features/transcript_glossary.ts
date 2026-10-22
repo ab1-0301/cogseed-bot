@@ -29,7 +29,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { userTranscriptGlossaryFile } from '../paths';
+import { userTranscriptGlossaryDir, userTranscriptGlossaryFile } from '../paths';
 import { createLogger } from '../logger';
 
 const log = createLogger('transcript_glossary');
@@ -1108,6 +1108,33 @@ export function importGlossary(
     }
   }
   return { imported, skipped };
+}
+
+/**
+ * 清空前先落一份完整备份（含人名），返回备份路径。
+ *
+ * 备份写在词表同目录的 `backups/` 下，纯本地文件，不走知识库；
+ * 写备份失败会抛错，调用方**不得**继续清空——先有备份，才允许清。
+ */
+export function backupGlossary(userId: string): { backupPath: string; entries: number } {
+  const file = loadGlossary(userId);
+  const dir = path.join(userTranscriptGlossaryDir(userId), 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupPath = path.join(dir, `transcript-glossary-${stamp}.json`);
+  // 原样复制词表文件：备份要能**完整还原**（含 replacedIn 台账、ownerNote、id），
+  // 所以不能用导出包——导出包为隐私会剥掉这些字段。
+  const source = userTranscriptGlossaryFile(userId);
+  if (fs.existsSync(source)) fs.copyFileSync(source, backupPath);
+  else fs.writeFileSync(backupPath, JSON.stringify(emptyGlossary(userId), null, 2), 'utf8');
+  return { backupPath, entries: file.entries.length };
+}
+
+/** 清空词表（个人级）。先备份；备份失败则不清空。 */
+export function clearGlossary(userId: string): { cleared: number; backupPath: string } {
+  const backup = backupGlossary(userId);
+  saveGlossary(userId, emptyGlossary(userId));
+  return { cleared: backup.entries, backupPath: backup.backupPath };
 }
 
 function bounded(value: unknown, field: string, max: number): string {
