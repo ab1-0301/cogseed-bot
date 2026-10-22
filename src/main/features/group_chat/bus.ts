@@ -5411,7 +5411,10 @@ async function runActorTurnBody(
     // A2A 接访（设计 §3.6 L3）：写要逐次得到接收方本人批准；且即便会话权限是
     // full / auto_approve，这一回合也只按 'ask' 走——接待永不自动批准。
     const { receptionWriteApprovalForConversation } = await import("../a2a/reception-approval");
-    const _receptionApproval = await receptionWriteApprovalForConversation(uid, cid).catch(() => null);
+    const _receptionApproval = await receptionWriteApprovalForConversation(uid, cid).catch((error) => {
+      log.warn(`reception write-approval hook unavailable cid=${cid}: ${(error as Error).message}`);
+      return null;
+    });
     if (_receptionApproval) {
       turnPermissionMode = 'ask';
       turnWriteApproval = _receptionApproval;

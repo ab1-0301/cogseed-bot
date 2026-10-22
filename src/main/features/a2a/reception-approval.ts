@@ -50,6 +50,10 @@ export async function receptionWriteApprovalForConversation(
     path: input.path,
     content: input.content,
     ...(marker.workspace ? { workingDir: marker.workspace } : {}),
+  }, {
+    // 这里已经按会话 marker 判定过是接访运行；不能再走任务/会话表的二次判定
+    // （群聊回合没有对应的 CogSeed task，二次判定会把接访误判成普通会话）。
+    isReception: async () => true,
   });
 }
 
