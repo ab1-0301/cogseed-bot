@@ -99,33 +99,22 @@ async function holdConversationAdmission(conversationId: string): Promise<{
   };
 }
 
-function runtimeFrom(events: RuntimeEventEnvelope[]): CogSeedAgentRuntimeFacade & { inputs: unknown[] } {
+function runtimeFrom(events: RuntimeEventEnvelope[]): CogSeedAgentRuntimeFacade & { inputs: unknown[]; options: unknown[] } {
   const inputs: unknown[] = [];
+  const options: unknown[] = [];
   return {
     inputs,
-    async *run(_userId: string, input: unknown) {
+    options,
+    async *run(_userId: string, input: unknown, opts?: { signal?: AbortSignal | null; allowedRoots?: readonly string[] }) {
       inputs.push(input);
+      options.push(opts);
       for (const event of events) yield event;
     },
     async shutdown() {},
-  } as CogSeedAgentRuntimeFacade & { inputs: unknown[] };
+  } as CogSeedAgentRuntimeFacade & { inputs: unknown[]; options: unknown[] };
 }
 
 describe('CogSeed Runtime controller', () => {
-  it('consumes the persisted Runtime terminal text after completion without making text checking a delivery prerequisite', async () => {
-    const checks = await import('../../../../src/main/features/recall/cognition-output-check');
-    const check = vi.spyOn(checks, 'checkPersistedRuntimeCognitionOutput').mockRejectedValue(new Error('source unavailable'));
-    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
-    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
-    const controller = trackController(createCogSeedRuntimeController({ runtime: runtimeFrom([
-      { type: 'result', status: 'completed', request_id: 'req-text-check', runtime_session_id: 'runtime-text-check', text: '实际终态文本。' },
-    ]), projectTaskEvent: vi.fn(async () => undefined) } as any));
-    try {
-      const started = await controller.startCogSeedTask(USER, { requestId: 'req-text-check', task: 'Explain this choice.' });
-      await eventually(() => expect(check).toHaveBeenCalledWith(USER, started.taskId, expect.any(AbortSignal)));
-      expect(await tasks.readCogSeedTask(USER, started.taskId)).toMatchObject({ status: 'completed' });
-    } finally { check.mockRestore(); }
-  });
   it('starts one planned task in place and single-flights concurrent launch attempts', async () => {
     const runtime = runtimeFrom([]);
     const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
@@ -2517,7 +2506,7 @@ describe('CogSeed Runtime controller', () => {
     expect(runs).toBe(2);
   });
 
-  it('injects confirmed recall assets into the runtime context when a conversation is bound', async () => {
+  it('injects confirmed recall assets into the runtime context when a conversation is bound (M-1 / Decision 2)', async () => {
     // Seed a confirmed projection for the conversation, exactly like the
     // recall prompt-injection tests do.
     const [candidates, refs, projection, storage, layout] = await Promise.all([
@@ -2527,6 +2516,7 @@ describe('CogSeed Runtime controller', () => {
       import('../../../../src/main/storage'),
       import('../../../../src/main/util/project-layout'),
     ]);
+    const { createNightlyCandidateFixture } = await import('../../../helpers/nightly-formation-fixture');
     const candidate = await createNightlyCandidateFixture(USER, {
       judgment: 'Keep runtime boundaries explicit before changing them.',
       summary: 'Runtime boundary decision log',
@@ -2589,6 +2579,7 @@ describe('CogSeed Runtime controller', () => {
 
   it('injects the live Commander-granted asset body into the runtime prompt', async () => {
     const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    const { createNightlyCandidateFixture } = await import('../../../helpers/nightly-formation-fixture');
     const candidate = await createNightlyCandidateFixture(USER, {
       judgment: 'Always include the acceptance criteria in the implementation report.',
       summary: 'Implementation report acceptance criteria',
@@ -2618,4 +2609,95 @@ describe('CogSeed Runtime controller', () => {
     });
   });
 
+  it('passes the selected task workspace as an additional runtime root', async () => {
+    await createConversation('cid-workspace-root');
+    const runtime = runtimeFrom([
+      { type: 'result', request_id: 'req-workspace-root', runtime_session_id: 'mruntime-workspace-root', status: 'completed', text: 'done' },
+    ]);
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const controller = trackController(createCogSeedRuntimeController({
+      runtime,
+      projectTaskEvent: vi.fn(async () => undefined),
+    } as any));
+    const workingDir = '/Users/zhanghao/Downloads/智能会议';
+
+    const task = await controller.startCogSeedTask(USER, {
+      requestId: 'req-workspace-root',
+      task: 'Work in the selected meeting workspace.',
+      conversationId: 'cid-workspace-root',
+      agentId: 'agent-workspace-root',
+      workingDir,
+    });
+
+    await eventually(async () => {
+      const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+      await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: 'completed' });
+    });
+    expect(runtime.options[0]).toMatchObject({ allowedRoots: [workingDir] });
+  });
+
+  it('preserves a workspace error code when the runtime rejects the root', async () => {
+    await createConversation('cid-workspace-error');
+    const runtime = {
+      async *run() {
+        const error = new Error('workspace is outside the declared roots');
+        (error as Error & { code?: string }).code = 'E_WORKSPACE_OUTSIDE_DECLARED_ROOTS';
+        throw error;
+      },
+      async shutdown() {},
+    } as unknown as CogSeedAgentRuntimeFacade;
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const controller = trackController(createCogSeedRuntimeController({
+      runtime,
+      projectTaskEvent: vi.fn(async () => undefined),
+    } as any));
+
+    const task = await controller.startCogSeedTask(USER, {
+      requestId: 'req-workspace-error',
+      task: 'Run from an invalid workspace.',
+      conversationId: 'cid-workspace-error',
+      agentId: 'agent-workspace-error',
+    });
+
+    await eventually(async () => {
+      const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+      await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({
+        status: 'recoverable',
+        errorCode: 'E_WORKSPACE_OUTSIDE_DECLARED_ROOTS',
+      });
+    });
+  });
+
+  it('passes attachment files as runtime allowed roots', async () => {
+    await createConversation('cid-attachment-root');
+    const attachment = path.join(tmpDir, 'attachment.txt');
+    fs.writeFileSync(attachment, 'attachment');
+    const runtime = runtimeFrom([
+      { type: 'result', request_id: 'req-attachment-root', runtime_session_id: 'mruntime-attachment-root', status: 'completed', text: 'done' },
+    ]);
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const controller = trackController(createCogSeedRuntimeController({
+      runtime,
+      projectTaskEvent: vi.fn(async () => undefined),
+    } as any));
+    const workingDir = path.join(tmpDir, 'workspace');
+    fs.mkdirSync(workingDir, { recursive: true });
+
+    const task = await controller.startCogSeedTask(USER, {
+      requestId: 'req-attachment-root',
+      task: 'Read the attached file.',
+      conversationId: 'cid-attachment-root',
+      agentId: 'agent-attachment-root',
+      workingDir,
+      attachments: [{ type: 'file', path: attachment, name: 'attachment.txt' }],
+    });
+
+    await eventually(async () => {
+      const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+      await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: 'completed' });
+    });
+    expect(runtime.options[0]).toMatchObject({
+      allowedRoots: expect.arrayContaining([workingDir, attachment]),
+    });
+  });
 });

@@ -47,16 +47,7 @@ function _uiMountDialog({ title, ariaLabel, bodyHtml, actionsHtml, initialFocus,
         <footer class="ui-modal__footer">${actionsHtml}</footer>
       </section>
     `;
-    // Cognition's user-supplied prototype owns its dialog appearance too.
-    // Keep the shared focus/runtime behavior; other application panels retain
-    // their existing dialog host and theme.
-    const cognitionRoot = document.getElementById('ca-root');
-    const cognitionPanel = document.getElementById('panel-recall');
-    const cognitionRoute = window.CogAssets?.store?.route?.name;
-    const prototypeHost = cognitionRoot && cognitionPanel?.classList.contains('active')
-      && ['overview', 'activity', 'settings'].includes(cognitionRoute) ? cognitionRoot : null;
-    if (prototypeHost) overlay.classList.add('ca-prototype-modal');
-    (prototypeHost || document.body).appendChild(overlay);
+    document.body.appendChild(overlay);
 
     const dialog = overlay.querySelector('[role="dialog"]');
     let settled = false;
@@ -108,7 +99,7 @@ function _uiMountDialog({ title, ariaLabel, bodyHtml, actionsHtml, initialFocus,
   });
 }
 
-function _uiShowDialog({ message, showCancel, okLabel, cancelLabel, title }) {
+function _uiShowDialog({ message, showCancel, okLabel, cancelLabel }) {
   const plainMessage = String(message || '');
   const msgHtml = escapeHtml(plainMessage).replace(/\n/g, '<br />');
   const cancelText = cancelLabel || _dialogLabel('common.cancel', 'Cancel');
@@ -123,8 +114,6 @@ function _uiShowDialog({ message, showCancel, okLabel, cancelLabel, title }) {
     actionsHtml,
     initialFocus: '[data-act="ok"]',
     cancelValue: false,
-    // `_uiMountDialog` 只在 title 为真时渲染标题栏；未传时行为与从前一致。
-    title,
   });
 }
 
@@ -140,18 +129,13 @@ function uiConfirm(arg) {
       showCancel: true,
       okLabel: arg.okLabel,
       cancelLabel: arg.cancelLabel,
-      title: arg.title,
     });
   }
   return _uiShowDialog({ message: arg, showCancel: true });
 }
 
-function uiAlert(message, title) {
-  // 第二参数是标题：安全拦截弹窗用它说明「为什么被拦」。此前该参数被静默丢弃，
-  // `marketplace.security_blocked_title` / `security_unavailable_title` 因此在四份
-  // 语言文件里成了死键，弹窗只剩正文、标题栏不渲染（2026-10-15 实测）。
-  // 不传标题时行为与从前一致（`_uiMountDialog` 只在 title 为真时输出标题栏）。
-  return _uiShowDialog({ message, showCancel: false, title }).then(() => {});
+function uiAlert(message) {
+  return _uiShowDialog({ message, showCancel: false }).then(() => {});
 }
 
 let _uiToastHost = null;

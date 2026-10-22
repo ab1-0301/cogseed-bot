@@ -231,10 +231,10 @@ export async function runtimeStatus(
         active.map((t) => t.agentId).filter((a): a is string => !!a),
       ));
       backendTurns = active.map((t) => {
-        const startedMs = Date.parse(String(t.createdAt || ''));
+        const startedMs = Date.parse(String(t.executionStartedAt || (t.lastResumeRequestId ? t.updatedAt : t.createdAt) || ''));
         return {
           actor: String(t.agentId || ''),
-          turn_id: t.taskId,
+          turn_id: (t.executionId || t.taskId) + (t.lastResumeRequestId ? '-' + t.lastResumeRequestId : ''),
           started_at_ms: Number.isFinite(startedMs) ? startedMs : 0,
         };
       }).filter((t) => t.actor && t.turn_id);

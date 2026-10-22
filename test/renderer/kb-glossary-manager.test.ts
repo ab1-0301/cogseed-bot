@@ -1,5 +1,5 @@
 /**
- * kb-glossary-manager — 词表管理页
+ * kb-glossary-manager — 词表管理页（方案 §七）
  *
  * 覆盖：
  *   1. 纯函数不变量：搜索/筛选/排序、导入预览（尤其是 replace 的破坏性提示）；
@@ -135,7 +135,7 @@ describe('locale 覆盖（词表管理页）', () => {
     'pack_import', 'pack_imported', 'pack_import_failed', 'pack_invalid',
     'metrics_runs', 'metrics_no_latency', 'metrics_latency', 'metrics_ok',
     'metrics_over', 'metrics_retention', 'metrics_glossary', 'metrics_reached',
-    'metrics_not_reached', 'metrics_not_measurable',
+    'metrics_not_reached', 'metrics_not_measurable', 'candidates_title',
     // develop #307 的拦截原因（guardReason）：合并后代码仍会发出这些文案，必须四语齐全
     'select_required', 'entry_missing', 'delete_missing', 'status_paused_one', 'status_resumed_one',
     'export_generate_required', 'import_preview_required', 'import_empty',
@@ -169,18 +169,46 @@ describe('源码契约', () => {
       'transcript.glossary.setStatus', 'transcript.glossary.delete', 'transcript.glossary.setOwnerNote',
       'transcript.glossary.seedInitial', 'transcript.queryRewrite.set',
       'transcript.glossary.exportPack', 'transcript.glossary.reviewPack', 'transcript.glossary.importPack',
+      // 单条编辑（方案 §七人工维护，2026-10-15 补）。主进程侧一次完成替换：
+      // 词条身份是 wrong+correct，改了 wrong 就等于换了一条 —— 前端拆成
+      // delete + upsert 两次调用会在中途失败时丢掉用户刚改的词条。
+      // 所以这里**必须**新开一条通道，不能复用 delete。
+      'transcript.glossary.update',
+      // 2026-10-21：CSV/JSON 导入预览、文件选择、清空前备份。
+      'transcript.glossary.parseImport',
+      'transcript.glossary.pickImportFile',
+      'transcript.glossary.clear',
       'transcript.metrics.summary',
-      // 指标区第二分区「会议引用」读会议指标——**只读**通道，
+      // specs/013 T057 / D16：指标区第二分区「会议引用」读会议指标——**只读**通道，
       // 与既有 transcript.metrics.summary 两数据源两读口（互不混流），不是写入。
       'meeting.metrics.summary',
       'library.writeText',
-      // 坏档恢复入口：
-      // 词表文件损坏时主进程已 copy 备份并拒绝写，面板凭这三个通道提供出路。
-      'cognition.corrupt.list',
-      'cognition.corrupt.restore',
-      'cognition.corrupt.reset',
     ]);
     for (const channel of channels) expect(allowed.has(channel)).toBe(true);
+  });
+
+  /**
+   * 编辑弹窗的构造参数契约。
+   *
+   * 真实事故（2026-10-15）：`uiModal` 对**可关闭**模态强制要求本地化 `closeLabel`，
+   * 漏传直接抛 `uiModal requires a localized closeLabel when dismissible`。
+   * 该异常发生在点击事件处理器里，被浏览器吞掉，用户看到的只是"点了没反应" ——
+   * 面板上没有任何提示。这条测试把"必须传 closeLabel"钉住，避免同样的静默失败。
+   */
+  it('编辑弹窗必须给 uiModal 传本地化 closeLabel（漏传会静默打不开）', () => {
+    const call = source.match(/uiFormModal\(\{[\s\S]*?\n\s*\}\);/);
+    expect(call, '源码里应存在 uiFormModal 调用').toBeTruthy();
+    const block = call![0];
+    expect(block).toContain('closeLabel:');
+    // 同时校验其余 uiFormModal 必填项，一次把契约钉全
+    expect(block).toContain('submitLabel:');
+    expect(block).toContain('busyLabel:');
+    expect(block).toContain('onSubmit');
+  });
+
+  it('打开编辑弹窗必须被 try/catch 兜住（失败要能看见，不能静默）', () => {
+    expect(source).toMatch(/try\s*\{\s*openEdit\(/);
+    expect(source).toContain('edit_open_failed');
   });
 
   // 原先这里还有两条「待核候选区」契约（候选走 transcript.glossary.candidates /
@@ -369,7 +397,7 @@ describe('语言切换（i18n-change）', () => {
   });
 });
 
-// ── 指标区新增「会议引用」分区（口径与数字一起呈现）──────────
+// ── T057 / US-506：指标区新增「会议引用」分区（口径与数字一起呈现）──────────
 
 /** meeting.metrics.summary 的 MeetingMetricsSummary 形态（五口径 + notMeasurable）。 */
 const MEETING_SUMMARY = {
@@ -386,7 +414,7 @@ const MEETING_SUMMARY = {
   notMeasurable: ['无对照环境，不宣称因果', '仅有本机数据，不做跨账号推断', '手动改回发生在产品之外', '第四条如实列出'],
 };
 
-describe('会议引用指标行（纯函数）', () => {
+describe('会议引用指标行（T057 纯函数）', () => {
   it('三口径 + 实体级两项都带分子/分母与样本数（不只裸数），口径说明随行给出', () => {
     const text = manager.meetingMetricsLines(MEETING_SUMMARY).join('\n');
     // 数值 + 分母 + 样本数同现
@@ -440,7 +468,7 @@ describe('会议引用指标行（纯函数）', () => {
   });
 });
 
-describe('会议引用指标分区渲染（vm 级）', () => {
+describe('会议引用指标分区渲染（T057，vm 级）', () => {
   /**
    * 仿 loadGlossaryManagerForI18n，mock invoke 按 channel 分发：
    * transcript 指标缺 summary（既有区因此不渲染——它一行没改），
@@ -510,7 +538,11 @@ describe('会议引用指标分区渲染（vm 级）', () => {
     await Promise.resolve();
     const block = appended.find((node) => node?.dataset?.gloMeeting === 'metrics');
     expect(block).toBeTruthy();
-    expect(block.className).toContain('kb-glo__meeting-metrics');
+    // 2026-10-15：会议引用口径与转写口径**并进同一个折叠区**（`kb-glo__metrics-line`
+    // 挂在 `.kb-glo__metrics-more` 里）。此前它平铺在面板顶部，实测用户读到的
+    // 是一屏诊断口径而不是自己的词表状况。锚点 `data-glo-meeting="metrics"` 不变，
+    // 只换承载样式，断言随之更新。
+    expect(block.className).toContain('kb-glo__metrics-line');
     expect(block.textContent).toContain('会议引用指标');
     expect(block.textContent).toContain('2/4');
     expect(block.textContent).toContain('样本 4');

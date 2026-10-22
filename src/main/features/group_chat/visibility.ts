@@ -116,6 +116,7 @@ export interface GroupMessageMetrics {
 }
 
 export interface GroupMessage {
+  terminal_status?: 'completed' | 'failed' | 'waiting_input';
   /** Stable per-message id (not jsonl line index). Used by visibility +
    * dedupe. */
   id: string;

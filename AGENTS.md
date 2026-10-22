@@ -24,6 +24,24 @@ Single-process Electron app. Main is a Node backend, renderer is vanilla HTML/CS
 - macOS and Windows are primary. Platform branches need platform-specific verification.
 - New npm dependencies require prior discussion; renderer third-party JS/CSS goes under `src/renderer/vendor/`, not npm.
 
+## Runtime Kernel
+
+- Worker stdout is the JSONL protocol channel. Never `console.*` anywhere in the worker import graph; `worker-entry.ts` diverts every console channel to stderr for exactly this reason.
+- In one assistant step, read-only tools (`PARALLEL_SAFE_TOOLS` in `kernel/execution-loop.ts`) run in a bounded pool; writes, shell, skills, connector calls and delegation are barriers. Results, session history and emitted events stay in model order.
+- Every tool call has an outer deadline (`toolTimeoutMs`). A tool that ignores its abort signal must still yield `E_RUNTIME_TOOL_TIMEOUT`; no single call may own the turn.
+- The durable transcript is an append-only prompt prefix and the current request goes last, so provider prefix caching can reuse the session. Do not move the current request to the front.
+- Delegation is Commander-only (`cogseed.coordination`): the parent starts a child with a self-contained brief (`cogseed_delegate`), then reads the outcome through `cogseed_join` — never by polling `cogseed_tasks` in model rounds. Child Agents must never receive the delegation surface.
+- Every delegated brief carries the `cogseed-result` contract; the child's block is validated and stripped by `cogseed_join` (`structured`/`structuredError`). Never infer a child's status from its prose, and treat `completed` without a block as `structuredError: missing`.
+- Every task carries `traceId` (root task id; children inherit it). Runtime metrics, `cogseed_join` and `cogseed_tasks` expose it for correlation; it is observability only and never an authorization input.
+
+## Meeting Agent Flows
+
+- `publish_outputs` is the only authoritative deliverable declaration. The native host verifies every path against the runtime session's successful write records, awaits precipitation, and returns per-file `added|skipped|failed|not_written`. Never infer the deliverable set from arbitrary `write_file` arguments when a declaration exists.
+- A repeated `transcript_glossary_apply` on an already-applied source returns the idempotency receipt (`already applied for this exact source`); it must never re-run the rules and surface a second draft.
+- Knowledge-base precipitation never overwrites: identical bytes are an idempotent skip; different bytes on the same target land as the next free `_vNNN` version.
+- A user-confirmed minutes revision must be written as a new `_vNNN` with a positive `已确认` marker before `publish_outputs`; never overwrite the draft. `publish_outputs` is the only path that archives minutes/actions (the terminal sweep covers correction artifacts only).
+- Boot recovery must not convert a `waiting_user` task into `recoverable`: the confirmation token and scan snapshot are durable, and the user's reply resumes the original task. Only active orphan states (created/queued/running) are recovered.
+
 ## Layering
 
 - `ipc/`: validate args and call features; no business logic.
@@ -153,7 +171,7 @@ Attachments:
 - Shared Renderer APIs are grouped by role; extend these seams instead of adding page-local variants:
   - Actions and forms: `uiButton(...)`, `uiIconButton(...)`, `uiInput(...)`, `uiCheckbox(...)`, `uiSwitch(...)`, `uiTextarea(...)`, `uiSelect(...)`, `uiDateRangePicker(...)`, `uiField(...)`, and `uiForm(...)`.
   - Feedback and decisions: `uiEmptyState(...)`, `uiToast(...)`, `uiAlert(...)`, `uiConfirm(...)`, `uiConfirmDanger(...)`, `uiChoice(...)`, and `uiPrompt(...)`.
-  - Navigation and shell: `uiSegmentedControl(...)` for compact filters, `uiTabs(...)` plus `hydrateUiTabs(...)` for same-object views, `uiPageHeader(...)`, `uiSidebarTools(...)`, `uiUserMenuTrigger(...)`, and `uiUserMenuPanel(...)`.
+  - Navigation and shell: `uiSegmentedControl(...)` for compact filters, `uiTabs(...)` plus `hydrateUiTabs(...)` for same-object views, `uiPageHeader(...)` (every top-level page header; starts with the shell slot, `shell: false` only for nested headers), `uiAppRail(...)` for the top-level module rail (shell state in `modules/app-shell.js`), `uiSidebarTools(...)`, `uiUserMenuTrigger(...)`, and `uiUserMenuPanel(...)`. Icon-only controls that must name themselves instantly (the rail) use `data-ui-tooltip` (`modules/ui-tooltip.js`, text from `aria-label`) with `uiIconButton({ title: false })`; do not rely on the ~1s native `title` tooltip there.
   - Data and status: `uiTag(...)` for non-interactive metadata, `uiChip(...)` for interactive filters, `uiBadge(...)` for compact counts or labels, `uiStatusPill(...)` and `uiStatusDot(...)` for state, `uiProgressBar(...)` for measurable work, and `uiSkeleton(...)` for unknown-duration content loading.
   - Structure: `uiCard(...)` adopts business-owned card content into the shared shell, `uiResourceCard(...)` renders the standard titled resource card, and `uiResourceGrid(...)` owns the responsive card grid.
   - Structured data: `uiDataTable(...)` for native tabular data, `uiAccordion(...)` for independent disclosure sections, and `uiTree(...)` plus `hydrateUiTrees(...)` for hierarchical navigation with shared keyboard behavior. Business-specific graph or mind-map canvases remain page-owned.
@@ -206,6 +224,18 @@ Attachments:
 
 - Sync baseline is `origin/develop`; keep local branches rebased on it.
 - Never push to protected mainlines directly; land changes through merge requests.
+- **Ask the user before every push to GitHub.** Committing locally is fine to do
+  proactively; publishing is not. A general "help me do it" (`你帮我弄`) authorises
+  local work only — it does **not** authorise a push. Confirm each time, even on a
+  branch that has already been pushed once.
+  - Rationale: a push is externally visible and effectively irreversible; a
+    colleague may already have based work on the branch. In 2026-10-14 this rule
+    was missing and four pushes landed without explicit approval, requiring the
+    user to ask for them to be undone — reverted, then un-reverted, i.e. pure
+    churn on a shared remote.
+  - Undoing a pushed commit is never free: `git reset` + force-push rewrites
+    shared history, while `git revert` leaves the churn visible. Both are worse
+    than asking first.
 
 ## Do Not
 
@@ -217,3 +247,4 @@ Attachments:
 - Add eager attachment extraction or automatic pdf/docx fallback in `read_file`.
 - Add LLM total wall-clock timeouts or lock wait timeouts; use the existing idle/watchdog semantics.
 - Reintroduce aggregate project indexes, uid-bearing session ids, flat connector tool injection, or parallel group-chat dispatch paths.
+- Push to any remote without asking the user first (see `## Version Control`).

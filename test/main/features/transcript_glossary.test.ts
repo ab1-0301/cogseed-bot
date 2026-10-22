@@ -43,6 +43,7 @@ import {
   setEntryStatus,
   deleteEntry,
   upsertEntry,
+  updateEntry,
 } from '../../../src/main/features/transcript_glossary';
 import { scanText } from '../../../src/main/features/transcript_auto_correct';
 import { userTranscriptGlossaryFile } from '../../../src/main/paths';
@@ -451,5 +452,123 @@ describe('新词条默认作用域（不得静默成为全局规则）', () => {
     const again = upsertEntry(uid, { wrong: 'baz term', correct: 'Baz Term' }).entry!;
     expect(again.id).toBe(first.id);
     expect(again.scope).toEqual({ docIds: ['doc-A'], scenarioTags: [], global: false });
+  });
+});
+
+/**
+ * updateEntry —— 词表面板的「编辑」入口（方案 §七人工维护）。
+ *
+ * 真实反馈（2026-10-15）：「发现有个地方明显有问题，但其实不能改，那这个路径是不通的」。
+ * 守的不变量：
+ *   - 编辑必须原子（一次读写），不能出现"删掉了但没建成"的中间态；
+ *   - 身份没变时走 retargetEntry 的语义（写法修正 ≠ 一次新确认，台账/统计不许动）；
+ *   - 身份变了时台账与统计必须跟着走（用户是在改这一条，不是新建一条）；
+ *   - 风险等级只升不降；
+ *   - 撞已有词条要拒绝，不静默合并。
+ */
+describe('updateEntry：编辑一条已有词条', () => {
+  it('只改正确写法 → 原地更新，id/createdAt 不变，台账与 freq 不动', () => {
+    const created = upsertEntry(uid, { wrong: '健全', correct: '鉴权', docId: 'doc-A' }).entry!;
+    recordReplacement(uid, [created.id], { docId: 'doc-A', runId: 'r1' });
+    const before = findEntry(uid, created.id)!;
+    expect(before.freq).toBe(1);
+
+    const res = updateEntry(uid, created.id, { correct: '权限校验' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.replacedId).toBeNull();
+    expect(res.entry.id).toBe(created.id);
+    expect(res.entry.correct).toBe('权限校验');
+    expect(res.entry.wrong).toBe('健全');
+    expect(res.entry.createdAt).toBe(before.createdAt);
+    // 写法修正不等于一次新确认：台账与统计必须原样
+    expect(res.entry.freq).toBe(1);
+    expect(res.entry.replacedIn.length).toBe(before.replacedIn.length);
+  });
+
+  it('改了错误写法 → 换身份，台账/freq/createdAt 全部继承过来', () => {
+    const created = upsertEntry(uid, { wrong: '章浩', correct: '张浩', docId: 'doc-A' }).entry!;
+    recordReplacement(uid, [created.id], { docId: 'doc-A', runId: 'r1' });
+    const before = findEntry(uid, created.id)!;
+
+    const res = updateEntry(uid, created.id, { wrong: '阿浩' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.replacedId).toBe(created.id);
+    expect(res.entry.wrong).toBe('阿浩');
+    expect(res.entry.correct).toBe('张浩');
+    // 是"改这一条"，不是"新建一条"：统计与台账跟着走
+    expect(res.entry.freq).toBe(before.freq);
+    expect(res.entry.replacedIn.length).toBe(before.replacedIn.length);
+    expect(res.entry.createdAt).toBe(before.createdAt);
+    // 旧身份必须消失，不能新旧并存
+    expect(listEntries(uid).filter((e) => e.wrong === '章浩')).toHaveLength(0);
+    expect(listEntries(uid)).toHaveLength(1);
+  });
+
+  it('风险等级只升不降：把高危短词改成更危险的形态，等级跟着升', () => {
+    const created = upsertEntry(uid, { wrong: 'redmi', correct: 'README', docId: 'doc-A' }).entry!;
+    expect(created.riskLevel).toBe('high');
+    const res = updateEntry(uid, created.id, { wrong: '模型' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    // 中文两字必然是 high；不允许降到 low/medium
+    expect(res.entry.riskLevel).toBe('high');
+  });
+
+  it('改出来的新身份撞上已有词条 → 拒绝，不静默合并', () => {
+    const a = upsertEntry(uid, { wrong: 'coxy', correct: 'Cogseed', docId: 'doc-A' }).entry!;
+    upsertEntry(uid, { wrong: 'cox', correct: 'Cogseed', docId: 'doc-A' });
+    const res = updateEntry(uid, a.id, { wrong: 'cox' });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.reason).toBe('duplicate');
+    // 原词条必须原样还在
+    expect(findEntry(uid, a.id)!.wrong).toBe('coxy');
+  });
+
+  it('纯数字变体被拒（与 upsert 同一条红线），且原词条不受影响', () => {
+    const created = upsertEntry(uid, { wrong: 'coxy', correct: 'Cogseed', docId: 'doc-A' }).entry!;
+    const res = updateEntry(uid, created.id, { wrong: '12345' });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.reason).toBe('pure_digit_variant');
+    expect(findEntry(uid, created.id)!.wrong).toBe('coxy');
+  });
+
+  it('词条不存在 → not_found（不抛异常，界面好处理）', () => {
+    const res = updateEntry(uid, 'no-such-id', { correct: 'X' });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.reason).toBe('not_found');
+  });
+
+  it('改成空串 → empty，不落盘', () => {
+    const created = upsertEntry(uid, { wrong: 'coxy', correct: 'Cogseed', docId: 'doc-A' }).entry!;
+    const res = updateEntry(uid, created.id, { correct: '   ' });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.reason).toBe('empty');
+    expect(findEntry(uid, created.id)!.correct).toBe('Cogseed');
+  });
+
+  it('只改类别 → 其余字段不动', () => {
+    const created = upsertEntry(uid, { wrong: 'coxy', correct: 'Cogseed', kind: 'product', docId: 'doc-A' }).entry!;
+    const res = updateEntry(uid, created.id, { kind: 'term' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.entry.kind).toBe('term');
+    expect(res.entry.wrong).toBe('coxy');
+    expect(res.entry.correct).toBe('Cogseed');
+    expect(res.entry.id).toBe(created.id);
+  });
+
+  it('原子性：被拒的编辑不产生任何中间态（词条数与内容都不变）', () => {
+    const created = upsertEntry(uid, { wrong: 'coxy', correct: 'Cogseed', docId: 'doc-A' }).entry!;
+    const snapshot = JSON.stringify(listEntries(uid));
+    updateEntry(uid, created.id, { wrong: '999' });      // 纯数字，必被拒
+    updateEntry(uid, created.id, { correct: '' });        // 空，必被拒
+    updateEntry(uid, 'ghost', { correct: 'X' });          // 不存在
+    expect(JSON.stringify(listEntries(uid))).toBe(snapshot);
   });
 });

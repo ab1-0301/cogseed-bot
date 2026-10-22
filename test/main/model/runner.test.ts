@@ -412,3 +412,63 @@ describe('splitCommanderOrchestrationBlock (cache-prefix hygiene)', () => {
     expect(stable).toBe(prompt);
   });
 });
+
+// ── connectorAllowlistForAgent：per-agent 连接器权限解析 ──────────────────
+//
+// 这是"配置两个 MCP 的访问权限"（腾讯会议 + MeshSeed）的运行时入口。
+// 三态语义必须精确：`undefined` 表示**继承 commander**（存量行为不变），
+// `[]` 表示**零连接器**。把两者混为一谈，会让所有未声明的 agent 突然失去全部
+// 连接器（回归事故），或让想收权的 agent 白拿全部权限（fail-open）。
+describe('connectorAllowlistForAgent', () => {
+  const UID = 'u-allowlist';
+
+  function mockAgents(getAgent: unknown) {
+    vi.doMock('../../../src/main/features/agents', () => ({
+      appendAgentSkill: vi.fn(),
+      listAgentSummaries: vi.fn(async () => []),
+      getAgentForChatDispatch: getAgent,
+    }));
+  }
+
+  afterEach(() => {
+    vi.doUnmock('../../../src/main/features/agents');
+  });
+
+  it('returns undefined when the agent declares nothing (inherit commander)', async () => {
+    mockAgents(vi.fn(async () => ({ agent_id: 'a1', name: 'A' })));
+    const { connectorAllowlistForAgent } = await loadRunner();
+    expect(await connectorAllowlistForAgent(UID, 'a1')).toBeUndefined();
+  });
+
+  it('returns [] when the agent explicitly declares zero connectors', async () => {
+    mockAgents(vi.fn(async () => ({ agent_id: 'a1', name: 'A', enabled_connectors: [] })));
+    const { connectorAllowlistForAgent } = await loadRunner();
+    expect(await connectorAllowlistForAgent(UID, 'a1')).toEqual([]);
+  });
+
+  it('returns the declared allowlist verbatim (会议 Agent 只允许腾讯会议 + MeshSeed)', async () => {
+    mockAgents(vi.fn(async () => ({
+      agent_id: 'a1', name: 'A', enabled_connectors: ['tencent-meeting', 'meshseed'],
+    })));
+    const { connectorAllowlistForAgent } = await loadRunner();
+    expect(await connectorAllowlistForAgent(UID, 'a1')).toEqual(['tencent-meeting', 'meshseed']);
+  });
+
+  it('returns undefined for an empty agentId (commander scope)', async () => {
+    const { connectorAllowlistForAgent } = await loadRunner();
+    expect(await connectorAllowlistForAgent(UID, '')).toBeUndefined();
+  });
+
+  it('falls back to inherit (and does not throw) when the agent spec cannot be read', async () => {
+    mockAgents(vi.fn(async () => { throw new Error('spec unreadable'); }));
+    const { connectorAllowlistForAgent } = await loadRunner();
+    // 一次规格读取失败不该让用户在某个 agent 里失去全部连接器。
+    expect(await connectorAllowlistForAgent(UID, 'a1')).toBeUndefined();
+  });
+
+  it('returns undefined when the agent does not exist', async () => {
+    mockAgents(vi.fn(async () => null));
+    const { connectorAllowlistForAgent } = await loadRunner();
+    expect(await connectorAllowlistForAgent(UID, 'missing')).toBeUndefined();
+  });
+});

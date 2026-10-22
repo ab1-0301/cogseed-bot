@@ -34,7 +34,7 @@ const log = createLogger('p3394-bridge:external-gateways');
 // 主动停止（stopExternalGateway / stopAllExternalGateways / 应用退出）会
 // 解除守护：exit 时若已 detach 则不再自动恢复。
 const watched = new Map<string, ChildProcess>();
-const watchedStartInput = new Map<string, { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null }>();
+const watchedStartInput = new Map<string, { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null; workspaceRoot?: string }>();
 const restartCounts = new Map<string, number>();
 const WATCHDOG_RESTART_DELAY_MS = Number(process.env.COGSEED_P3394_WATCHDOG_DELAY_MS || 5_000);
 const WATCHDOG_MAX_CONSECUTIVE_FAILURES = 3;
@@ -60,7 +60,7 @@ export function detachWatch(cli: string): void {
   }
 }
 
-function scheduleRestart(cli: string, input: { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null }): void {
+function scheduleRestart(cli: string, input: { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null; workspaceRoot?: string }): void {
   const failures = restartCounts.get(cli) ?? 0;
   if (failures >= WATCHDOG_MAX_CONSECUTIVE_FAILURES) {
     log.warn('P3394 external gateway auto-restart giving up', { cli, attempts: failures });
@@ -82,6 +82,7 @@ function scheduleRestart(cli: string, input: { binPath?: string; alias?: string;
       ...(input.binPath ? { binPath: input.binPath } : {}),
       ...(input.alias ? { alias: input.alias } : {}),
       ...(input.bridgeInfo !== undefined ? { bridgeInfo: input.bridgeInfo } : {}),
+      ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
     }).then((result) => {
       if (result.ok) {
         restartCounts.delete(cli);
@@ -95,9 +96,9 @@ function scheduleRestart(cli: string, input: { binPath?: string; alias?: string;
   if (typeof timer.unref === 'function') timer.unref();
 }
 
-function watchGateway(cli: string, child: ChildProcess, input: { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null }): void {
+function watchGateway(cli: string, child: ChildProcess, input: { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null; workspaceRoot?: string }): void {
   watched.set(cli, child);
-  watchedStartInput.set(cli, { binPath: input.binPath, alias: input.alias, bridgeInfo: input.bridgeInfo });
+  watchedStartInput.set(cli, { binPath: input.binPath, alias: input.alias, bridgeInfo: input.bridgeInfo, workspaceRoot: input.workspaceRoot });
   child.once('exit', (code) => {
     // 已被主动停止 / 被新实例替换 → 不自动恢复。
     if (watched.get(cli) !== child) return;
@@ -145,6 +146,8 @@ export interface P3394ExternalGatewayState {
   port: number;
   pid: number;
   started_at: string;
+  /** Workspace root used for this gateway's allowlist (ADR-003). */
+  workspace_root?: string;
   /** Live check: pid exists and answers signals (best effort). */
   running: boolean;
 }
@@ -303,6 +306,8 @@ export function startExternalGateway(input: {
   cli: string;
   binPath?: string;
   alias?: string;
+  /** Conversation workspace to add to the gateway allowlist (ADR-003). */
+  workspaceRoot?: string;
   /** Test seam: bridge endpoint/token override (defaults to the live bridge). */
   bridgeInfo?: { endpoint: string; token: string } | null;
 }): Promise<P3394ExternalGatewayResult<P3394ExternalGatewayState>> {
@@ -318,6 +323,7 @@ async function doStartExternalGateway(input: {
   cli: string;
   binPath?: string;
   alias?: string;
+  workspaceRoot?: string;
   /** Test seam: bridge endpoint/token override (defaults to the live bridge). */
   bridgeInfo?: { endpoint: string; token: string } | null;
 }): Promise<P3394ExternalGatewayResult<P3394ExternalGatewayState>> {
@@ -327,9 +333,23 @@ async function doStartExternalGateway(input: {
   const bridgeInfo = input.bridgeInfo === undefined ? getP3394BridgeInfo() : input.bridgeInfo;
   if (!bridgeInfo) return { ok: false, error: 'p3394_bridge_unavailable' };
 
-  // Reuse a live gateway of the same CLI type.
+  // Reuse a live gateway of the same CLI type only when its workspace root
+  // matches. A long-lived gateway carries its allowlist from spawn time, so a
+  // different workspace must stop and respawn it rather than silently reuse
+  // the old boundary.
+  const desiredWorkspaceRoot = input.workspaceRoot && path.isAbsolute(input.workspaceRoot)
+    ? path.resolve(input.workspaceRoot)
+    : undefined;
   const existing = listExternalGateways().find((g) => g.cli === cli && g.running);
-  if (existing) return { ok: true, value: existing };
+  if (existing) {
+    const existingRoot = existing.workspace_root && path.isAbsolute(existing.workspace_root)
+      ? path.resolve(existing.workspace_root)
+      : undefined;
+    if (!desiredWorkspaceRoot || existingRoot === desiredWorkspaceRoot) {
+      return { ok: true, value: existing };
+    }
+    await stopExternalGateway(cli);
+  }
 
   // 内置网关脚本缺失是安装缺陷，先于 CLI 探测报出：此时换任何 CLI 都起不来，
   // 报 `p3394_gateway_script_missing` 比误报 CLI 未安装更准确（既有契约，见
@@ -414,7 +434,12 @@ async function doStartExternalGateway(input: {
     // 校验"主进程下发的 working_dir 在允许根内"，自身不主动越权读——
     // 数据隔离由主进程派发时的 working_dir 选取保证。
     ...(process.env.COGSEED_WORKSPACE_ROOT ? {
-      P3394_GATEWAY_ALLOWED_ROOTS: [process.env.COGSEED_WORKSPACE_ROOT, DEFAULT_USER_WORKSPACE, gatewayHome]
+      P3394_GATEWAY_ALLOWED_ROOTS: [
+        process.env.COGSEED_WORKSPACE_ROOT,
+        DEFAULT_USER_WORKSPACE,
+        gatewayHome,
+        ...(input.workspaceRoot && path.isAbsolute(input.workspaceRoot) ? [input.workspaceRoot] : []),
+      ]
         .filter(Boolean)
         .join(path.delimiter),
     } : {}),
@@ -494,13 +519,14 @@ async function doStartExternalGateway(input: {
       port,
       pid: child.pid ?? 0,
       started_at: new Date().toISOString(),
+      ...(desiredWorkspaceRoot ? { workspace_root: desiredWorkspaceRoot } : {}),
     };
     state.gateways = state.gateways.filter((g) => g.cli !== cli);
     state.gateways.push(record);
     writeStateFile(state);
     log.info('P3394 external gateway started', { cli, agent_id: mapping.id, port, pid: child.pid });
     // Auto-restart must inherit the resolved absolute path, not re-derive it.
-    watchGateway(cli, child, { binPath: cliPath, alias, bridgeInfo: input.bridgeInfo });
+    watchGateway(cli, child, { binPath: cliPath, alias, bridgeInfo: input.bridgeInfo, ...(desiredWorkspaceRoot ? { workspaceRoot: desiredWorkspaceRoot } : {}) });
     return { ok: true, value: { ...record, running: true } };
   } catch (error) {
     if (child && child.exitCode === null) await killProcessTree(child, 'SIGTERM');
@@ -515,6 +541,7 @@ async function doStartExternalGateway(input: {
 export function prewarmExternalGateway(input: {
   cli: string;
   alias?: string;
+  workspaceRoot?: string;
 }): void {
   const cli = String(input.cli || '').trim();
   if (!cli) return;
@@ -527,6 +554,7 @@ export function prewarmExternalGateway(input: {
         cli,
         ...(detected && detected.path ? { binPath: detected.path } : {}),
         ...(input.alias ? { alias: input.alias } : {}),
+        ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
       });
     } catch { /* 预热失败不阻塞——发送时 recoverGateway 会兜底 */ }
   })();
@@ -738,6 +766,7 @@ export async function respawnManagedGateways(
       cli: record.cli,
       alias: record.alias,
       binPath,
+      ...(record.workspace_root ? { workspaceRoot: record.workspace_root } : {}),
       // Test seam: defaults to the live bridge.
       ...(opts.bridgeInfo !== undefined ? { bridgeInfo: opts.bridgeInfo } : {}),
     });

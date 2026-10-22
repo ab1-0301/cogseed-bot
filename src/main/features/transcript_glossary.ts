@@ -26,7 +26,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { userTranscriptGlossaryFile } from '../paths';
+import { userTranscriptGlossaryDir, userTranscriptGlossaryFile } from '../paths';
 import { createLogger } from '../logger';
 import { assertNotCorrupt, reportCorruptFile } from '../util/corrupt-guard';
 
@@ -215,6 +215,33 @@ function cleanTermList(v: unknown, max = 50): string[] {
 const HIGH_RISK_TOKENS = new Set([
   'for', 'model', 'contact', 'redmi', 'readme', 'cloud', 'moodle', 'context',
   'code', 'data', 'test', 'all', 'new', 'open', 'name', 'type', 'list',
+  /**
+   * 2026-10-15 追加：`maas` / `mhc` / `msc`。
+   *
+   * 团队在这几个音上说的是 **MeshSeed**（见当次会议：`maas`/`mhc`/`msc`
+   * 都是它的误读），要写成词条。但**这三个同时都是真实存在的缩写**：
+   *
+   *   - `MaaS` = Model as a Service（模型即服务）
+   *   - `MHC`  = 主要组织相容性复合体（免疫学）
+   *   - `MSC`  = 移动交换中心 / 间充质干细胞
+   *
+   * 若不在这里钉成 high，它们会被派生为 `low` 并**无条件自动替换** ——
+   * 而"长度比 ≥4"那条启发式拦不住（`MeshSeed`.length 8 < 3×4），
+   * 实测三条全是 low、整句被自动改写。
+   *
+   * 放进这个集合 ⇒ `high` ⇒ **永不自动应用，必须逐条人工确认**。
+   * 这是"少数几个音的误读"与"真实缩写满天飞"之间必须付的代价，
+   * 宁可多问一次，也不要把正文里真实的 MaaS/MSC 改掉。
+   */
+  'maas', 'mhc', 'msc',
+  /**
+   * 谐音形同样钉 high（2026-10-15）：`magic c` / `mary c` 是同事说
+   * **MeshSeed** 时的转写结果（`mesh` 被听成 `magic`/`mary`，`seed` 听成 `C`）。
+   *
+   * 不钉 high 的话会被自动应用 —— 而"magic"/"mary"都是常见英文词，
+   * 正文里真出现时不该被改掉。
+   */
+  'magic c', 'mary c',
 ]);
 
 export interface RiskContext {
@@ -231,11 +258,54 @@ export function deriveRiskLevel(
   if (input.action === 'delete') return 'low';
   if (isSingleSurnameHonorific(input.wrong)) return 'high';
   if (foldedWrong.length <= 2) return 'high';
-  if (/^[a-z]+$/.test(foldedWrong) && HIGH_RISK_TOKENS.has(foldedWrong)) return 'high';
+  /**
+   * 命中"自我保护词表" ⇒ high。
+   *
+   * 去掉原先的 `^[a-z]+$` 守卫：那个正则的唯一作用是**挡掉含空格的条目**
+   * （`magic c` / `mary c` 折叠后带空格），而它们正是需要钉 high 的
+   * MeshSeed 谐音形。集合本身已经只有 ASCII，中文词不会命中，
+   * 所以那个守卫是冗余的 —— 留着只会让加进集合的条目静默失效，
+   * 表现为"明明写了保护名单，词条还是被自动应用"。
+   */
+  if (HIGH_RISK_TOKENS.has(foldedWrong)) return 'high';
   if (input.correct.length >= input.wrong.length * 4 && foldedWrong.length <= 3) return 'high';
   const others = (ctx.otherCorrects ?? []).map((c) => foldText(c).trim());
   if (others.length > 0 && !others.every((c) => c === foldText(input.correct).trim())) return 'high';
   return 'low';
+}
+
+/**
+ * 含 CJK 字符（判断"这是不是一个中文词"而不是"这是个编号"）。
+ * `K2`/`PID` 这类纯 ASCII 短词不在此列：它们是结构化代号，短不代表危险。
+ */
+function hasCjk(text: string): boolean {
+  return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(text);
+}
+
+const RISK_ORDER: Record<RiskLevel, number> = { low: 0, medium: 1, high: 2 };
+
+/**
+ * 风险定级：**派生值是不可下调的安全下限**，显式声明只能更严。
+ *
+ * 为什么需要这个下限：`deriveRiskLevel` 是引擎自己的护栏——`foldedWrong.length <= 2`
+ * 一律判 high，因为中文没有词间空格，两个字的错形几乎必然落在某个真实词内部。
+ * 但 `upsertEntry` 与贡献包导入都接受调用方显式传入的 riskLevel 并**直接覆盖**派生值，
+ * 于是 `{健全 → 鉴权, riskLevel: 'medium'}` 这种条目会被自动应用，把
+ * 「建立健全的机制」改成「建立鉴权的机制」（已实测复现）。
+ *
+ * 下限只对**含 CJK 的短词**生效，因为那正是 `<= 2` 这条规则要保护的形态；
+ * 纯 ASCII 代号（如 `K2 → KSTAR` 这类"部分形态、限本场景"的有意设计）仍尊重调用方声明。
+ * 调用方有正当理由要放宽时，应改用更窄的 boundary/scope/contextAllow，而不是降风险下限。
+ */
+export function effectiveRiskLevel(
+  input: { wrong: string; correct: string; action: GlossaryAction; partial?: boolean },
+  declared: RiskLevel | undefined | null,
+  ctx: RiskContext = {},
+): RiskLevel {
+  const derived = deriveRiskLevel(input, ctx);
+  if (!declared) return derived;
+  if (!hasCjk(input.wrong)) return declared;
+  return RISK_ORDER[declared] < RISK_ORDER[derived] ? derived : declared;
 }
 
 export function defaultBoundary(wrong: string, action: GlossaryAction): BoundaryMode {
@@ -726,13 +796,12 @@ export function upsertEntry(userId: string, input: UpsertEntryInput): UpsertResu
     .filter((e) => e.status === 'active' && foldText(e.wrong).trim() === foldedWrong)
     .map((e) => e.correct);
   const explicitRisk = input.riskLevel;
-  const derived = deriveRiskLevel(
+  // 显式风险等级只能更严，不能突破派生下限——见 effectiveRiskLevel 的说明。
+  const riskLevel: RiskLevel = effectiveRiskLevel(
     { wrong, correct, action, partial: input.partial === true },
+    explicitRisk === 'high' || explicitRisk === 'medium' || explicitRisk === 'low' ? explicitRisk : null,
     { otherCorrects: others },
   );
-  const riskLevel: RiskLevel = explicitRisk === 'high' || explicitRisk === 'medium' || explicitRisk === 'low'
-    ? explicitRisk
-    : derived;
   const now = Date.now();
   const existingIndex = file.entries.findIndex(
     (e) => foldText(e.wrong).trim() === foldedWrong && foldText(e.correct).trim() === foldedCorrect,
@@ -814,6 +883,117 @@ export function deleteEntry(userId: string, id: string): boolean {
   file.entries = next;
   saveGlossary(userId, file);
   return true;
+}
+
+export type UpdateEntryResult =
+  | { ok: true; entry: GlossaryEntry; replacedId: string | null }
+  | { ok: false; reason: 'not_found' | 'pure_digit_variant' | 'duplicate' | 'empty' };
+
+/**
+ * 编辑一条已有词条（方案 §七「词表管理」的人工维护入口）。
+ *
+ * 用户场景（2026-10-15 反馈）：「发现有个地方明显有问题，但其实不能改，那这个路径是不通的」。
+ * 此前 `correct` 只能走本体对齐改（`retargetEntry`），`wrong` 根本改不了。
+ *
+ * **为什么必须在主进程一次做完，而不是前端「先删后加」**：
+ *   词条的**身份是 `wrong + correct`**（见 `upsertEntry` 的 `existingIndex` 匹配）。
+ *   改了 `wrong` 就等于换了一条词条 —— 拆成 delete + upsert 两次调用，
+ *   中途失败（崩溃、IPC 中断、新写法被 `pure_digit_variant` 拒绝）会**直接丢掉词条**。
+ *   这里一次 `loadGlossary` + 一次 `saveGlossary`（tmp+rename 原子写），
+ *   编辑**要么全成、要么全不动**。
+ *
+ * 三条分支，严格按"改动语义最小"路由，避免破坏审计口径：
+ *
+ *   1. `wrong` 没变 → 委托 `retargetEntry`。它是既有的写法修正路径，
+ *      已经保证了"写法修正 ≠ 一次新确认"（不碰 `replacedIn` 台账与 `freq`）。
+ *      这里**绝不自己重算**，否则 `retargetEntry` 的语义会在编辑入口被绕过。
+ *   2. `wrong` 变了 → 换身份：用新身份生成新 `id`，替换掉旧行，并**继承**
+ *      `createdAt` / `freq` / `replacedIn` / `status`。用户是在"改这一条"，
+ *      不是"新建一条"，台账与统计必须跟着走，否则审计断链。
+ *      风险等级取 `max(原等级, 新派生等级)` —— 与 `effectiveRiskLevel`
+ *      同一条纪律：只能更严，不能因为编辑就把高危词降级。
+ *   3. `kind` 改了 → 与上面两支正交，单独落。
+ */
+export function updateEntry(
+  userId: string,
+  id: string,
+  changes: { wrong?: unknown; correct?: unknown; kind?: unknown },
+): UpdateEntryResult {
+  const prev = findEntry(userId, id);
+  if (!prev) return { ok: false, reason: 'not_found' };
+
+  const hasWrong = changes.wrong !== undefined;
+  const hasCorrect = changes.correct !== undefined;
+  const hasKind = changes.kind !== undefined;
+
+  const wrong = hasWrong ? bounded(changes.wrong, 'wrong', MAX_WRONG_LEN) : prev.wrong;
+  const correct = hasCorrect ? bounded(changes.correct, 'correct', MAX_CORRECT_LEN) : prev.correct;
+  if (!wrong || !correct) return { ok: false, reason: 'empty' };
+
+  const foldedWrong = foldText(wrong).trim();
+  const wrongChanged = foldedWrong !== foldText(prev.wrong).trim();
+  const correctChanged = foldText(correct).trim() !== foldText(prev.correct).trim();
+
+  // 纯数字变体是 upsert 的既有红线（无法与真实数字区分）；编辑入口不得绕过。
+  if (wrongChanged && isPureDigits(wrong)) return { ok: false, reason: 'pure_digit_variant' };
+
+  // ── 分支 1：身份没变 → 交给 retargetEntry（保住"写法修正 ≠ 新确认"的台账语义）──
+  if (!wrongChanged) {
+    if (correctChanged) {
+      const retargeted = retargetEntry(userId, id, correct);
+      if (!retargeted) return { ok: false, reason: 'not_found' };
+    }
+    if (hasKind) {
+      const file = loadGlossary(userId);
+      const entry = file.entries.find((e) => e.id === id);
+      if (!entry) return { ok: false, reason: 'not_found' };
+      entry.kind = normalizeKind(changes.kind);
+      entry.updatedAt = Date.now();
+      saveGlossary(userId, file);
+    }
+    const entry = findEntry(userId, id);
+    if (!entry) return { ok: false, reason: 'not_found' };
+    return { ok: true, entry, replacedId: null };
+  }
+
+  // ── 分支 2：wrong 变了 → 换身份，一次读写完成替换 ──
+  const file = loadGlossary(userId);
+  const index = file.entries.findIndex((e) => e.id === id);
+  if (index < 0) return { ok: false, reason: 'not_found' };
+  const current = file.entries[index];
+
+  const foldedCorrect = foldText(correct).trim();
+  // 新身份撞上另一条已有词条 → 拒绝，让用户先处理那一条，不静默合并。
+  const clash = file.entries.some(
+    (e, i) => i !== index
+      && foldText(e.wrong).trim() === foldedWrong
+      && foldText(e.correct).trim() === foldedCorrect,
+  );
+  if (clash) return { ok: false, reason: 'duplicate' };
+
+  const action: GlossaryAction = current.action;
+  const others = file.entries
+    .filter((e, i) => i !== index && e.status === 'active' && foldText(e.wrong).trim() === foldedWrong)
+    .map((e) => e.correct);
+  // 原等级作为不可下调的下限：编辑不得把高危词降级。
+  const derived = effectiveRiskLevel({ wrong, correct, action }, current.riskLevel, { otherCorrects: others });
+  const riskLevel: RiskLevel = RISK_ORDER[derived] > RISK_ORDER[current.riskLevel] ? derived : current.riskLevel;
+
+  const entry: GlossaryEntry = {
+    ...current,
+    id: entryId(wrong, correct),
+    wrong,
+    correct,
+    kind: hasKind ? normalizeKind(changes.kind) : current.kind,
+    riskLevel,
+    boundary: defaultBoundary(wrong, action),
+    updatedAt: Date.now(),
+  };
+
+  const replacedId = current.id;
+  file.entries[index] = entry;
+  saveGlossary(userId, file);
+  return { ok: true, entry, replacedId };
 }
 
 export function markVerified(userId: string, id: string, at = Date.now()): GlossaryEntry | null {
@@ -905,6 +1085,33 @@ export function importGlossary(
     }
   }
   return { imported, skipped };
+}
+
+/**
+ * 清空前先落一份完整备份（含人名），返回备份路径。
+ *
+ * 备份写在词表同目录的 `backups/` 下，纯本地文件，不走知识库；
+ * 写备份失败会抛错，调用方**不得**继续清空——先有备份，才允许清。
+ */
+export function backupGlossary(userId: string): { backupPath: string; entries: number } {
+  const file = loadGlossary(userId);
+  const dir = path.join(userTranscriptGlossaryDir(userId), 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupPath = path.join(dir, `transcript-glossary-${stamp}.json`);
+  // 原样复制词表文件：备份要能**完整还原**（含 replacedIn 台账、ownerNote、id），
+  // 所以不能用导出包——导出包为隐私会剥掉这些字段。
+  const source = userTranscriptGlossaryFile(userId);
+  if (fs.existsSync(source)) fs.copyFileSync(source, backupPath);
+  else fs.writeFileSync(backupPath, JSON.stringify(emptyGlossary(userId), null, 2), 'utf8');
+  return { backupPath, entries: file.entries.length };
+}
+
+/** 清空词表（个人级）。先备份；备份失败则不清空。 */
+export function clearGlossary(userId: string): { cleared: number; backupPath: string } {
+  const backup = backupGlossary(userId);
+  saveGlossary(userId, emptyGlossary(userId));
+  return { cleared: backup.entries, backupPath: backup.backupPath };
 }
 
 function bounded(value: unknown, field: string, max: number): string {

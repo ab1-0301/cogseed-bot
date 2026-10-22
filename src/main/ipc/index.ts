@@ -161,6 +161,7 @@ import * as stt from '../features/stt/stt-service';
 import { getRendererTables, isLang, isUiLang, t } from '../i18n';
 import { isPathAllowed } from '../util/path-sandbox';
 import * as userWorkspace from '../features/user_workspace';
+import { candidatePathsForHint } from '../features/workspace_path_hint';
 import { invokeHandlers as localAgentsHandlers } from './local_agents';
 import { p3394ExternalHandlers } from './p3394_external';
 import {
@@ -192,6 +193,14 @@ import {
   markConfirmationVisible as markDeleteConfirmationVisible,
   resolveConfirmation as resolveDeleteConfirmation,
 } from '../model/core-agent/delete-file-confirm';
+// 转写纠错的高危候选确认卡片。**必须静态导入**：动态 `await import()` 与别处的
+// 静态 import 在 tsx/ESM 下会解析成两个模块实例，于是 IPC 翻的是 Map A、而工具
+// 读的是 Map B，token 永远停在 pending（delete-file-confirm 明确记录过这个坑）。
+import {
+  markGlossaryConfirmationVisible,
+  resolveGlossaryConfirmation,
+} from '../model/core-agent/glossary-confirm';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { shell } from 'electron';
@@ -562,7 +571,16 @@ async function _ipcFileSandboxAllowedRoots(userId: string, payload: any): Promis
   if (att) roots.push(att);
   const pf = _projectFileScopeForUser(userId, projectId);
   if (pf) roots.push(pf);
-  return roots;
+  if (payload && typeof payload.cid === 'string' && safeId(payload.cid)) {
+    try {
+      const { getConversationWorkspacePath } = await import('../features/group_chat/conv_workspace');
+      const conversationRoot = await getConversationWorkspacePath(userId, payload.cid);
+      if (conversationRoot && path.isAbsolute(conversationRoot)) roots.push(conversationRoot);
+    } catch {
+      // Fail closed: an unresolvable conversation workspace must not broaden scope.
+    }
+  }
+  return Array.from(new Set(roots));
 }
 
 /** Test-only export — see `test/main/ipc/{produced-readText,workspace-reveal}.test.ts`. */
@@ -584,6 +602,8 @@ async function _isConversationRecordedFile(userId: string, cid: string, absPath:
 
   return false;
 }
+
+const MAX_PATH_HINTS_PER_CALL = 50;
 
 async function _isAllowedFileActionPath(userId: string, payload: any, absPath: string): Promise<boolean> {
   if (isPathAllowed(absPath, await _ipcFileSandboxAllowedRoots(userId, payload))) return true;
@@ -980,6 +1000,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'cogseed.task.events': async (payload, ctx) => cogseedBackend.cogseedIpcService.events(ctx.userId, payload),
   'cogseed.task.list': async (_payload, ctx) => cogseedBackend.cogseedIpcService.board(ctx.userId),
   'cogseed.agent.list': async (_payload, ctx) => cogseedBackend.cogseedIpcService.agents(ctx.userId),
+  // 消费；dashboard/decideCognitionCandidate 的服务文件已随通道退役删除。
   'cogseed.dashboard.diagnostics': async (_payload, ctx) => cogseedBackend.cogseedIpcService.diagnostics(ctx.userId),
   'cogseed.worktree.list': async (_payload, ctx) => cogseedBackend.cogseedIpcService.worktrees(ctx.userId),
   'cogseed.worktree.create': async (payload, ctx) => cogseedBackend.cogseedIpcService.createWorktree(ctx.userId, payload),
@@ -1135,7 +1156,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'conversations.setPermissionMode': async (args, ctx) => {
     const { cid, permission_mode } = args;
     if (!safeId(cid)) throw new Error('invalid cid');
-    if (permission_mode !== 'full' && permission_mode !== 'auto_approve' && permission_mode !== 'ask') {
+    if (permission_mode !== 'full' && permission_mode !== 'auto_approve' && permission_mode !== 'ask' && permission_mode !== 'danger_full_access') {
       throw new Error('invalid permission mode');
     }
     const conv = await chats.updateConversation(ctx.userId, cid, { permission_mode }, conversationProjectHint(args));
@@ -1474,8 +1495,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { skills: skillRows, agents: filteredAgents };
   },
 
-  'spaces.create': async ({ name, system_name_key, template_id, primary_template_id, secondary_template_ids, icon, space_type, sustained_outcome, instructions, base_agent, base_agents, main_skill_ref, shared, join_mode, member_permission, description, cover, recommended_questions } = {}, ctx) => {
-    const result = await spaces.createSpace(ctx.userId, { name, system_name_key, template_id, primary_template_id, secondary_template_ids, icon, space_type, sustained_outcome, instructions, base_agent, base_agents, main_skill_ref, shared, join_mode, member_permission, description, cover, recommended_questions });
+  'spaces.create': async ({ name, system_name_key, template_id, primary_template_id, secondary_template_ids, icon, space_type, sustained_outcome, instructions, base_agent, base_agents, main_skill_ref, shared, join_mode, member_permission, description, cover, recommended_questions, projectDir } = {}, ctx) => {
+    const result = await spaces.createSpace(ctx.userId, { name, system_name_key, template_id, primary_template_id, secondary_template_ids, icon, space_type, sustained_outcome, instructions, base_agent, base_agents, main_skill_ref, shared, join_mode, member_permission, description, cover, recommended_questions, projectDir });
     if (!result.ok) throw new Error((result as { error: string }).error);
     return { space: result.space };
   },
@@ -1539,8 +1560,25 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // 在系统文件管理器中打开空间文件夹（macOS 访达 / Windows 资源管理器）。
   // 路径由主进程从 spaceId 解析，渲染端不提供任意路径。
+  //
+  // 空间绑定了本地项目目录时打开**用户自己的项目目录**：那才是这个空间干活的
+  // 地方，打开 CogSeed 家里的内部目录对用户毫无意义（历史空间未绑定 → 行为不变）。
   'spaces.openInFinder': async ({ spaceId }, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
+    try {
+      const space = await spaces.getSpace(ctx.userId, spaceId);
+      const bound = space?.project_dir;
+      if (bound && fs.statSync(bound).isDirectory()) {
+        const boundErr = await shell.openPath(bound);
+        if (boundErr) throw new Error(boundErr);
+        return { ok: true, path: bound };
+      }
+    } catch (err) {
+      // 绑定目录已消失（外接盘未挂载等）→ 回落到空间内部目录，不要让按钮变成哑的
+      if (err instanceof Error && !/ENOENT|ENOTDIR/.test(err.message)) {
+        log.warn(`spaces.openInFinder project_dir failed sid=${spaceId}: ${err.message}`);
+      }
+    }
     const { spaceContentDir } = await import('../paths');
     const target = spaceContentDir(ctx.userId, spaceId);
     try {
@@ -1670,8 +1708,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, path: victim };
   },
 
-  // 本地文件夹导入：新建空间时本地文件夹整体导入（复制进空间内容目录 imports/，保留目录结构）。
+  // 本地文件夹导入（复制进空间内容目录 imports/，保留目录结构）。
   // 进度经 broadcastToRenderer 推送 'workspace-import:progress'（preload PUSH_EVENT_PREFIXES 白名单内）。
+  //
+  // ⚠️ 新建空间弹窗**不再调用**它：那里的"本地文件夹"现在表示"绑定项目目录、
+  // 就地干活"（spaces.create 的 projectDir）。这里保留的是复制式导入能力本身
+  // ——老空间 `imports/` 的数据仍要能扫、能打开（见 spaces_artifacts.scanImportedFiles
+  // 与 _isAllowedFileActionPath 的空间内容目录放行），将来做显式的「导入资料」
+  // 入口时也直接复用，不必重写一遍带限额/跳过清单/进度回调的实现。
   'workspace.importFolder': async ({ spaceId, sourceDir } = {}, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
     if (typeof sourceDir !== 'string' || !path.isAbsolute(sourceDir)) throw new Error('invalid sourceDir');
@@ -6456,6 +6500,73 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const ui = await import('../features/plugin_ui');
     return ui.savePluginRuntimeConfig(ctx.userId, payload.name, payload.config);
   },
+  // ── Plugin platform authorization (module A) ────────────────────────────
+  // Replaces the pasted-API-key onboarding with "log in, then authorize".
+  // The renderer only ever sees masked state; tokens live in main and are
+  // injected into the plugin child process at command time.
+  'packages.auth.status': async (payload: { name?: unknown }, ctx: { userId: string }) => {
+    if (typeof payload?.name !== 'string') throw new Error('invalid name');
+    const flow = await import('../features/plugin_oauth_flow');
+    const ui = await import('../features/plugin_ui');
+    const config = ui.readPluginRuntimeConfig(ctx.userId, payload.name);
+    return flow.getPluginAuthStatus(ctx.userId, payload.name, {
+      apiKey: config.api_key,
+      serverUrl: config.server_url,
+    });
+  },
+  'packages.auth.start': async (payload: { name?: unknown; serverUrl?: unknown }, ctx: { userId: string }) => {
+    if (typeof payload?.name !== 'string') throw new Error('invalid name');
+    const flow = await import('../features/plugin_oauth_flow');
+    const ui = await import('../features/plugin_ui');
+    const packages = await import('../features/packages');
+    // 只允许给**已安装**的包发起授权：否则会写下一个永远不会被回调匹配到的
+    // 待处理流程（用户看到"去浏览器确认"，却永远回不来）。
+    const installed = packages.readPackagesRegistry(ctx.userId).packages.some((p) => p.name === payload.name);
+    if (!installed) return { ok: false, error: 'PACKAGE_NOT_INSTALLED', message: '插件未安装，无法发起授权' };
+    const config = ui.readPluginRuntimeConfig(ctx.userId, payload.name);
+    // 🔴 平台地址**只取已存的配置**，不再接受渲染层传参（安全审计 2026-09-21）。
+    //
+    //    原实现是 `payload.serverUrl ?? config.server_url`，而 `serverUrl` 会一路拼进
+    //    `…/api/oauth/authorize?…&hub_token=<Hub 访问令牌>` 并由 `shell.openExternal` 打开 ——
+    //    也就是说**渲染层内任意一段 JS** 只要调一次 IPC，就能把用户的 Hub 令牌送到任意主机
+    //    （`platformApiBase` 只校验协议与"无账号密码"，任何主机都过）。
+    //    renderer 是作者自己定义的"最不可信面"，而它本来只看得到掩码令牌 ——
+    //    这条链路等于把"渲染层 XSS"升级成"Hub 账号级失陷"。
+    //
+    //    现在只信 `config.server_url`（用户通过界面显式设置、已落盘的值）；
+    //    没有配置时由 `startPluginAuthorization` 走构建通道默认值。
+    //    我们自己的渲染层本来就只传 `{ name }`（plugins.js），所以功能零影响。
+    const serverUrl = config.server_url;
+    const started = await flow.startPluginAuthorization(ctx.userId, payload.name, { serverUrl });
+    if (started.ok === false || !started.authorizeUrl) return started;
+    // Opening the browser is the shell's job, not the flow module's — that
+    // keeps the flow fully testable offline. `shell.openExternal` runs here.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      const { shell } = require('electron') as typeof import('electron');
+      await shell.openExternal(started.authorizeUrl);
+    } catch (err) {
+      // 🔴 只回 message，**不回 authorizeUrl**（安全审计 2026-09-21）。
+      //    那个 URL 带 `hub_token`，而紧跟其后的注释自己就写着"Never return the URL to the
+      //    renderer" —— 原实现在这一行自相矛盾地把令牌交给了最不可信的面。
+      return { ok: false, error: 'OPEN_BROWSER_FAILED', message: `无法打开浏览器：${(err as Error).message}` };
+    }
+    // Never return the URL to the renderer: it carries `hub_token`, and the
+    // renderer is the least trusted surface in the app.
+    return { ok: true };
+  },
+  'packages.auth.disconnect': async (payload: { name?: unknown; revokeAll?: unknown }, ctx: { userId: string }) => {
+    if (typeof payload?.name !== 'string') throw new Error('invalid name');
+    const flow = await import('../features/plugin_oauth_flow');
+    return flow.disconnectPluginAuthorization(ctx.userId, payload.name, { revokeAll: payload.revokeAll === true });
+  },
+  'packages.auth.callback': async (payload: { url?: unknown }, ctx: { userId: string }) => {
+    // Test/dev affordance: lets a harness feed a callback URL without OS deep
+    // links. Validation inside the flow is identical to the real path.
+    if (typeof payload?.url !== 'string') throw new Error('invalid url');
+    const flow = await import('../features/plugin_oauth_flow');
+    return flow.handlePluginAuthorizeCallbackUrl(payload.url, { uid: ctx.userId });
+  },
   // Open-tier skills (external packages + global folders) for the read-only
   // "From packages & global folders" group in the skills panel. External and
   // global are listed independently (no cross-tier display-name dedupe) so a
@@ -6508,6 +6619,30 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'delete_file.visible': async ({ confirm_id }: { confirm_id: string }) => {
     const ok = markDeleteConfirmationVisible(String(confirm_id || ''));
+    return { ok };
+  },
+
+  // ── 转写纠错：高危候选确认卡片 ────────────────────────────────────────
+  // 卡片由 `transcript_glossary_apply` 工具发出（广播
+  // `transcript_glossary.confirmation_required`），用户在卡片上勾选后回到这里。
+  // 这里只落"用户勾了哪些 entryRef"，不碰正文——正文与应用的唯一入口仍是那个工具，
+  // 所以渲染层无法绕过 `pendingTotal` 那道闸（见 glossary-confirm.ts 的不变量）。
+  'transcript_glossary.pending': async ({ cid }: { cid: string }, ctx) => {
+    const { listPendingGlossaryConfirmations } = await import('../features/transcript-confirmation');
+    return { confirmations: listPendingGlossaryConfirmations(ctx.userId, String(cid || '')) };
+  },
+  'transcript_glossary.confirm': async ({ confirm_id, accepted, accept_all }: {
+    confirm_id: string; accepted?: string[]; accept_all?: boolean;
+  }, ctx) => {
+    const { submitGlossaryConfirmation } = await import('../features/transcript-confirmation');
+    return submitGlossaryConfirmation(ctx.userId, String(confirm_id || ''),
+      Array.isArray(accepted) ? accepted.map(String) : [], accept_all === true);
+  },
+
+  // 渲染层回执：卡片**确实挂载到可见容器**后才允许调用。工具会短暂等待这个回执，
+  // 以便如实告诉模型"卡片已经给用户看了"还是"没显示出来，改用文字问"。
+  'transcript_glossary.visible': async ({ confirm_id }: { confirm_id: string }) => {
+    const ok = markGlossaryConfirmationVisible(String(confirm_id || ''));
     return { ok };
   },
 
@@ -6627,6 +6762,52 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const openErr = await shell.openPath(norm);
     if (openErr) throw new Error(openErr);
     return { ok: true, path: norm };
+  },
+
+  // Resolve file names / paths an agent cited in its reply (bare names, or
+  // shortened to `.../<dir>/<file>`) so the renderer links only real files.
+  // Read-only and batched per message: every hit passes the same sandbox as
+  // statPath; misses map to null instead of throwing.
+  'workspace.resolvePathHints': async (payload, ctx) => {
+    const raw: unknown[] = Array.isArray(payload?.hints) ? payload.hints : [];
+    const hints = [...new Set(raw
+      .filter((h): h is string => typeof h === 'string')
+      .map((h) => h.trim())
+      .filter(Boolean))].slice(0, MAX_PATH_HINTS_PER_CALL);
+    const results: Record<string, string | null> = {};
+    if (!hints.length) return { results };
+    const cid = typeof payload?.cid === 'string' && safeId(payload.cid) ? payload.cid : '';
+    const bases = await _ipcFileSandboxAllowedRoots(ctx.userId, payload);
+    const recordedPaths: string[] = [];
+    if (cid) {
+      try {
+        const state = await readGroupChatState(ctx.userId, cid);
+        if (state.workspace_dir && bases[0]) bases.unshift(path.join(bases[0], state.workspace_dir));
+      } catch { /* conversation dir is a convenience base only */ }
+      try {
+        const messages = await chats.getMessages(ctx.userId, cid, 2000);
+        for (const msg of messages as any[]) {
+          for (const p of Array.isArray(msg?.produced) ? msg.produced : []) {
+            if (typeof p === 'string' && p) recordedPaths.push(p);
+          }
+        }
+      } catch { /* recorded paths only sharpen the match */ }
+    }
+    const hintCtx = { homeDir: os.homedir(), bases, recordedPaths };
+    for (const hint of hints) {
+      results[hint] = null;
+      for (const candidate of candidatePathsForHint(hint, hintCtx)) {
+        // Stat first: most candidates don't exist, and the sandbox gate may
+        // scan conversation history.
+        let isFile = false;
+        try { isFile = fs.statSync(candidate).isFile(); } catch { /* missing */ }
+        if (!isFile) continue;
+        if (!await _isAllowedFileActionPath(ctx.userId, payload, candidate)) continue;
+        results[hint] = candidate;
+        break;
+      }
+    }
+    return { results };
   },
 
   // Lightweight existence check for renderer previews. Same scope as

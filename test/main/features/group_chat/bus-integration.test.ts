@@ -10069,7 +10069,83 @@ describe("group_chat bus integration › Wake rejection", () => {
   });
 });
 
-describe("group_chat bus integration › anonymous resume capability", () => {
+describe("group_chat bus integration › wake-gated hand-off ends the commander turn", () => {
+  // Regression: a wake-gated hand_off_to used to return the pending-wake result
+  // WITHOUT endTurn, so the Commander's turn kept running, tripped the core
+  // runner's premature-completion guard on unfinished plan steps, and did the
+  // delegated work itself in parallel with the Agent's Wake execution.
+  async function writeWakeAgent(agentId: string, agentName: string) {
+    const paths = await import("../../../../src/main/paths");
+    const agentDir = paths.agentDir(TEST_UID, agentId);
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agentDir, "agent.json"),
+      JSON.stringify({
+        agent_id: agentId,
+        name: agentName,
+        description: "wake end-turn test agent",
+        workflow: "test",
+        created_at: "t",
+        updated_at: "t",
+      }),
+    );
+  }
+
+  async function runWakeGatedTool(tool: "hand_off_to" | "dispatch_to") {
+    process.env.COGSEED_P3394_WAKE_GATE = "1";
+    const cid = newCid();
+    const state =
+      await import("../../../../src/main/features/group_chat/state");
+    const bus = await import("../../../../src/main/features/group_chat/bus");
+    const wakeService =
+      await import("../../../../src/main/features/p3394/wake-service");
+    const agentId = "wakeendturn01";
+    const agentName = "WakeEndTurnAgent";
+    await writeWakeAgent(agentId, agentName);
+    _setScript(state.buildGconvSessionId(cid), [
+      {
+        type: "__call_tool__",
+        name: tool,
+        input: { to: agentName, message: "Write the meeting minutes" },
+      },
+    ]);
+    await bus.enqueue({
+      uid: TEST_UID,
+      cid,
+      fromActorId: "user",
+      text: "Produce the meeting minutes",
+    });
+    await waitForQuiescent(TEST_UID, cid);
+    const [request] = await wakeService.listWakeRequests(TEST_UID, cid);
+    const result = _recordedToolResults.find((entry) => entry.name === tool);
+    return { request, result };
+  }
+
+  it("hand_off_to through the wake gate returns endTurn with the pending-wake result", async () => {
+    const { request, result } = await runWakeGatedTool("hand_off_to");
+    expect(request?.source).toBe("hand_off_to");
+    expect(request?.status).toBe("pending");
+    expect(result?.endTurn).toBe(true);
+    const payload = JSON.parse(result!.content);
+    expect(payload).toMatchObject({
+      status: "pending_wake_approval",
+      request_id: request!.id,
+    });
+    expect(payload.instruction).toContain("Your turn has ended");
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it("dispatch_to through the wake gate keeps the caller in the loop (no endTurn)", async () => {
+    const { request, result } = await runWakeGatedTool("dispatch_to");
+    expect(request?.source).toBe("dispatch_to");
+    expect(request?.status).toBe("pending");
+    expect(result?.endTurn).toBeUndefined();
+    const payload = JSON.parse(result!.content);
+    expect(payload.status).toBe("pending_wake_approval");
+    expect(payload.instruction).not.toContain("Your turn has ended");
+  }, BUS_TEST_TIMEOUT_MS);
+});
+
+describe("group_chat bus integration › Task 5 anonymous resume capability", () => {
   it("rejects a cross-swapped anonymous resume token and step pair", async () => {
     const cid = newCid();
     const state =

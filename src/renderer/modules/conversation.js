@@ -46,14 +46,6 @@ function _saveSidebarCollapse() {
 // 「最近任务」分区内联新建任务输入条（＋ 展开，回车即建）
 let _sidebarNewTaskOpen = false;
 let _sidebarNewTaskValue = '';
-// 「最近任务」条数分页（COGSEED-551）：首屏只铺 5 条，其余按页揭示。
-// 置顶与渠道聚合不在此列——它们有各自的分区，不占这份配额。
-const _SIDEBAR_RECENT_PAGE = 5;
-let _sidebarRecentLimit = _SIDEBAR_RECENT_PAGE;
-// 空间组内同样按页铺：组头计数是空间总数，组内每页 5 条，
-// 按 space_id 记住各自已揭示到第几页。
-const _SPACE_TASKS_PAGE = 5;
-const _spaceTaskLimit = new Map();
 
 function _convTrackClick(action, data) {
   try { if (window.Monitor) (() => {})(action, data || {}); } catch (_) {}
@@ -348,41 +340,22 @@ function _renderMessageMarkdown(text) {
   // marker was plain text. Protect it through markdown and turn it into an
   // actionable button below, beside the existing asset citation handling.
   const candidateRefIds = [];
-  const candidateText = protectedText.replace(/\[candidate:([A-Za-z0-9_-]{1,64})\]/g, (m, id) => {
+  const markdownInput = protectedText.replace(/\[candidate:([A-Za-z0-9_-]{1,64})\]/g, (m, id) => {
     const idx = candidateRefIds.length;
     candidateRefIds.push(id);
     return `\x00CANDIDATEREF${idx}\x00`;
-  });
-  const proposalRefIds = [];
-  const proposalText = candidateText.replace(/\[proposal:([A-Za-z0-9_-]{1,64})\]/g, (_marker, id) => {
-    const index = proposalRefIds.length;
-    proposalRefIds.push(id);
-    return `\uE000PROPOSALREF${index}\uE001`;
-  });
-  const ontologyRefs = [];
-  const markdownInput = proposalText.replace(/\[\[ontology:([A-Za-z0-9_-]{1,160})\/([A-Za-z0-9_-]{1,160})@([1-9]\d{0,8})\]\]/g, (_marker, moduleId, recordId, version) => {
-    const index = ontologyRefs.length;
-    ontologyRefs.push({ moduleId, recordId, version: Number(version) });
-    return `\uE000ONTOLOGYREF${index}\uE001`;
   });
   const html = renderMarkdownFull(markdownInput);
   const needsSkillRewrite = _htmlMayContainKnownSkillIdForDisplay(html, skills);
   // Mention highlighting requires DOM walking — do it on a detached
   // container, then return its innerHTML for the bubble to embed.
-  if (!html || (html.indexOf('@') < 0 && !needsSkillRewrite && !assetRefIds.length && !candidateRefIds.length && !proposalRefIds.length && !ontologyRefs.length)) return html;
+  if (!html || (html.indexOf('@') < 0 && !needsSkillRewrite && !assetRefIds.length && !candidateRefIds.length)) return html;
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
   if (needsSkillRewrite) _replaceKnownSkillIdsIn(tmp, skills);
   _highlightMentionsIn(tmp);
   if (assetRefIds.length) _replaceAssetCitationsIn(tmp, assetRefIds);
   if (candidateRefIds.length) _replaceCandidateCitationsIn(tmp, candidateRefIds);
-  if (proposalRefIds.length) {
-    _replaceProposalCitationsIn(tmp, proposalRefIds);
-    // The caller attaches this HTML synchronously. Read host state only after
-    // attachment; rendering a marker never creates or decides a proposal.
-    Promise.resolve().then(() => window.ChatAssetApproval?.refreshVisible());
-  }
-  if (ontologyRefs.length) _replaceOntologyCitationsIn(tmp, ontologyRefs);
   return tmp.innerHTML;
 }
 
@@ -404,7 +377,7 @@ async function _ensureAbilityAssetTitles() {
   } finally {
     _abilityAssetTitleLoading = false;
     // 首次调用发生在渲染中（同步拿不到结果），那批引用卡当时只能显示原始 id；
-    // 缓存就绪后就地补上真实标题。
+    // 缓存就绪后就地补上真实标题（2026-09-28 修，841 次真实使用的旧链首屏观感）。
     // 前缀复用节点里已有的图钉 emoji（slice 到首个空格），不引入新的 emoji 字面量
     //（shared-ui-adoption-guard 的 emoji-as-icon 基线不许抬高）。
     if (_abilityAssetTitleCache) {
@@ -503,72 +476,6 @@ function _replaceCandidateCitationsIn(container, ids) {
     }
     if (last < node.nodeValue.length) frag.appendChild(document.createTextNode(node.nodeValue.slice(last)));
     node.parentNode.replaceChild(frag, node);
-  }
-}
-
-// 本体标记仅提供精确版本阅读入口，采用与效果仍以主进程回执为准。
-function _replaceProposalCitationsIn(container, ids) {
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-  const nodes = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode);
-  for (const node of nodes) {
-    const pattern = /\uE000PROPOSALREF(\d+)\uE001/g;
-    if (!pattern.test(node.nodeValue)) continue;
-    pattern.lastIndex = 0;
-    const fragment = document.createDocumentFragment();
-    let last = 0, match;
-    while ((match = pattern.exec(node.nodeValue))) {
-      if (match.index > last) fragment.appendChild(document.createTextNode(node.nodeValue.slice(last, match.index)));
-      const id = ids[Number(match[1])];
-      if (node.parentElement?.closest('pre, code') || !id) {
-        fragment.appendChild(document.createTextNode(`[proposal:${id || '?'}]`));
-      } else {
-        const template = document.createElement('template');
-        template.innerHTML = uiButton({ label: t('chat.proposal_citation_open'), role: 'ghost', size: 'sm',
-          attrs: { 'data-proposal-citation': id } });
-        fragment.appendChild(template.content.cloneNode(true));
-      }
-      last = match.index + match[0].length;
-    }
-    if (last < node.nodeValue.length) fragment.appendChild(document.createTextNode(node.nodeValue.slice(last)));
-    node.parentNode.replaceChild(fragment, node);
-  }
-}
-
-function _replaceOntologyCitationsIn(container, refs) {
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
-  const nodes = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode);
-  for (const node of nodes) {
-    const pattern = /\uE000ONTOLOGYREF(\d+)\uE001/g;
-    if (!pattern.test(node.nodeValue)) continue;
-    pattern.lastIndex = 0;
-    const fragment = document.createDocumentFragment();
-    let last = 0;
-    let match;
-    while ((match = pattern.exec(node.nodeValue))) {
-      if (match.index > last) fragment.appendChild(document.createTextNode(node.nodeValue.slice(last, match.index)));
-      const ref = refs[Number(match[1])];
-      if (ref && node.parentElement?.closest('pre, code')) {
-        fragment.appendChild(document.createTextNode(`[[ontology:${ref.moduleId}/${ref.recordId}@${ref.version}]]`));
-      } else if (ref) {
-        const key = 'chat.ontology_citation_open';
-        const translated = typeof t === 'function' ? t(key) : key;
-        const label = translated && translated !== key ? translated : 'View ontology record';
-        const template = document.createElement('template');
-        template.innerHTML = uiButton({ label: `${label} · v${ref.version}`, role: 'ghost', size: 'sm',
-          attrs: { 'data-ontology-citation': ref.recordId, 'data-ontology-module': ref.moduleId, 'data-ontology-version': String(ref.version) },
-        });
-        fragment.appendChild(template.content.cloneNode(true));
-      }
-      last = match.index + match[0].length;
-    }
-    if (last < node.nodeValue.length) fragment.appendChild(document.createTextNode(node.nodeValue.slice(last)));
-    node.parentNode.replaceChild(fragment, node);
   }
 }
 
@@ -1280,7 +1187,7 @@ function _chatRichCreateApi(textarea, editor) {
     api.renderFromTextarea();
     // 浏览器在 focus 事件**之后**才放置默认 caret（落在开头）：同步阶段的恢复会被它
     // 覆盖，若此刻就同步 textarea，还会把"假的开头"写成权威插入点——随后 api.focus()
-    // 读到 0，光标就停在最左边。
+    // 读到 0，光标就停在最左边（真机现象：选完 agent 光标跳回开头）。
     //
     // 因此分两步：先记下 focus 前的权威插入点，再把校正推迟到浏览器的默认 caret 就位
     // 之后（宏任务 + 帧各试一次，函数本身幂等：只在当前插入点无效时才恢复），最后才
@@ -1323,59 +1230,6 @@ function _chatRichCreateApi(textarea, editor) {
     _chatRichNormalizeMentionGaps(editor);
     api.syncFromEditor(true);
   });
-  /** M3: delete a mention chip as ONE unit.
-   *  Chips are `contenteditable=false` atoms, and Chromium's default
-   *  Backspace/Delete did not reliably remove them at the boundary — the user
-   *  was left with a name that could not be edited or deleted. When the caret
-   *  sits immediately before (Backspace) or after (Delete) a chip, remove the
-   *  whole node plus the single separating space, and keep the caret where the
-   *  chip used to be. Returns true when it handled the key. */
-  function _deleteAdjacentMentionChip(editor, direction) {
-    try {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount !== 1 || !sel.isCollapsed) return false;
-      const range = sel.getRangeAt(0);
-      const node = range.startContainer;
-      const offset = range.startOffset;
-      const isChip = (el) => !!el && el.nodeType === Node.ELEMENT_NODE
-        && el.classList && el.classList.contains('chat-rich-mention-chip');
-      const skipBlank = (el, back) => {
-        let cur = el;
-        while (cur && cur.nodeType === Node.TEXT_NODE && !(cur.textContent || '').trim()) {
-          cur = back ? cur.previousSibling : cur.nextSibling;
-        }
-        return cur;
-      };
-      let chip = null;
-      if (direction === 'backward') {
-        if (node.nodeType === Node.ELEMENT_NODE) chip = offset > 0 ? node.childNodes[offset - 1] : null;
-        else if (offset === 0) chip = node.previousSibling;
-        chip = skipBlank(chip, true);
-      } else {
-        if (node.nodeType === Node.ELEMENT_NODE) chip = node.childNodes[offset] || null;
-        else if (offset === (node.textContent || '').length) chip = node.nextSibling;
-        chip = skipBlank(chip, false);
-      }
-      if (!isChip(chip)) return false;
-      const parent = chip.parentNode;
-      const index = Array.prototype.indexOf.call(parent.childNodes, chip);
-      const after = chip.nextSibling;
-      parent.removeChild(chip);
-      if (after && after.nodeType === Node.TEXT_NODE && (after.textContent || '').startsWith(' ')) {
-        after.textContent = after.textContent.slice(1);
-      }
-      const caret = document.createRange();
-      if (index < parent.childNodes.length) caret.setStart(parent, index);
-      else caret.selectNodeContents(parent || (editor || parent));
-      caret.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(caret);
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
   editor.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     api.syncTextareaSelectionFromEditor();
@@ -1384,12 +1238,6 @@ function _chatRichCreateApi(textarea, editor) {
       if (typeof _deleteChatUseTokenAtCaret === 'function'
         && _deleteChatUseTokenAtCaret(textarea, direction)) {
         e.preventDefault();
-        return;
-      }
-      // M3: whole-chip deletion (see _deleteAdjacentMentionChip).
-      if (_deleteAdjacentMentionChip(editor, direction)) {
-        e.preventDefault();
-        try { api.syncFromEditor(true); } catch (_) { /* non-fatal */ }
         return;
       }
       // Mention chips are contenteditable=false atoms. Chromium must own their
@@ -1501,7 +1349,7 @@ function _initMentionMirror(textarea) {
   if (chipId && typeof bindRecipientAnchor === 'function') {
     try { bindRecipientAnchor(chipId, textarea.id); } catch (_) {}
   }
-  // 会话成员与正文标记联动：只有用户真实编辑草稿才可能取消成员；
+  // 会话成员与正文标记联动（FR-002）：只有用户真实编辑草稿才可能取消成员；
   // 发送后的自动清空走 resetDraftTracking，不算手动删除标记。
   const memberTarget = _chatRichInputTarget(textarea.id);
   if (memberTarget !== 'auto' && window.composerMembers) {
@@ -1592,7 +1440,7 @@ if (typeof window !== 'undefined') {
   }
 }
 
-// ── Fast import: background extraction events ─────────────────────────────
+// ── B+ fast import: background extraction events ──────────────────────────
 // `sessionImport.events` fires when a background extraction finishes. We
 // swap the "正在提炼" placeholder welcome panel for the real carry details
 // (and toast the user) — the user opened the conversation while extraction
@@ -1776,18 +1624,11 @@ function setExecOverride(target, patch) {
 function _executionConfigForSend(target, snapshot) {
   const snap = snapshot || _activeRecipient(target);
   const ov = _activeExecOverride(target) || {};
-  // 该模型持久化的档位是比全局偏好更具体的一层。发送侧只在没有任务级
-  // 覆盖时用它，且**不**把全局偏好写进 execution_config（否则全局会盖过 agent
-  // 默认）。外接 CLI 来源读不到（模型设置不适用于 CLI 协商的强度）。
-  const persistedEffort = (typeof window !== 'undefined' && typeof window.getPersistedModelEffort === 'function')
-    ? (window.getPersistedModelEffort(target) || '')
-    : '';
-  const effectiveEffort = ov.effort || persistedEffort;
   if (snap && snap.kind === 'model' && snap.provider && snap.model) {
     return {
       provider: snap.provider,
       model: snap.model,
-      ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+      ...(ov.effort ? { effort: ov.effort } : {}),
     };
   }
   const cfg = {};
@@ -1810,7 +1651,7 @@ function _executionConfigForSend(target, snapshot) {
   // effort：CLI 智能体按网关协商（effort_controllable，自建智能体经
   // P3394_AGENT_EFFORT_ARGS 声明即 true）下发；未协商走兜底表（未知 CLI
   // 乐观放开）。网关无模板时信封字段安全忽略——与 model 同一模式。
-  if (effectiveEffort && (!isCliAgentRecipient || cliExec)) cfg.effort = effectiveEffort;
+  if (ov.effort && (!isCliAgentRecipient || cliExec)) cfg.effort = ov.effort;
   return Object.keys(cfg).length ? cfg : undefined;
 }
 // The conversation "floor": server-authoritative `StateFile.active_recipient`,
@@ -1911,7 +1752,8 @@ function setChatRecipient(target, next, _opts = {}) {
   const r = _normRecipient(next);
   if (!r) return;
   // 任务级执行配置跟随「当前选中的接收者」：换执行者（含切回指挥官）即清空
-  // 旧的临时覆盖，避免上一个目标的模型/强度被新目标继承。三个 target 统一处理，
+  // 旧的临时覆盖，否则「给上一个目标调的模型/强度」会被新目标继承——验收中
+  // 「选中 ClaudeCode 却显示 deepseek」就是这条泄漏。三个 target 统一处理，
   // auto（楼层驱动）切换不动用户的手动配置。
   if (_opts.auto !== true) {
     const prev = _activeRecipient(target);
@@ -1986,7 +1828,7 @@ function _transferNewChatRecipientTo(cid) {
   }
 }
 
-/** `A +2` 摘要里的 `+N`：一位成员时不渲染，零位时移除残留。 */
+/** `A +2` 摘要里的 `+N`：一位成员时不渲染（FR-003），零位时移除残留。 */
 function _renderRecipientMoreBadge(chipHost, extra) {
   if (!chipHost) return;
   const badge = chipHost.querySelector('.chat-recipient-more');
@@ -2002,7 +1844,7 @@ function _renderRecipientMoreBadge(chipHost, extra) {
 
 /** 成员名单变化 → 回写单接收者语义，并重绘入口摘要。
  *  1 位 agent 成员＝该成员（沿用既有单接收者路由）；2 位以上＝commander 按
- *  分工编排。 */
+ *  分工编排（FR-017：选择顺序不代表执行顺序，独立工作可并行）。 */
 function _syncRecipientFromMembers(target) {
   const cm = window.composerMembers;
   if (!cm || typeof cm.getMembers !== 'function') return;
@@ -2017,8 +1859,9 @@ function _syncRecipientFromMembers(target) {
 }
 
 if (typeof window !== 'undefined') {
-  // 会话成员仅在下一次提交生效；当次成员与配置在提交时冻结。
-  // 这里只同步底部入口的接收者显示。停止当前工作走显式停止入口，
+  // 会话成员只在**下一次提交**生效：取消/新增成员不改变已提交运行（PRD FR-014
+  // 「提交冻结当次成员与配置，后续修改不改变已提交运行」；验收报告 MA-02）。
+  // 这里只同步底部入口的接收者显示。停止当前工作走显式停止入口（FR-020），
   // 不再由成员编辑联动触发——否则「编辑下一条消息」会被误当成「停止当前工作」。
   window.addEventListener('composer-members-change', (event) => {
     const detail = event && event.detail ? event.detail : {};
@@ -2036,7 +1879,7 @@ function _renderRecipientChip(target) {
     // on agent/commander renders — reset first, model branch re-sets it.
     nameEl.closest('.chat-recipient-chip')?.removeAttribute('title');
     const chipHost = nameEl.closest('.chat-recipient-chip');
-    // 会话成员名单优先：底部入口显示首位成员 + 其余人数。
+    // 会话成员名单优先：底部入口显示首位成员 + 其余人数（FR-002/FR-008）。
     // 名单为空时保留原有单接收者渲染（默认由 CogSeed 接收）。
     const memberList = (window.composerMembers && tg !== 'auto')
       ? window.composerMembers.getMembers(tg)
@@ -2127,7 +1970,7 @@ function onEnterNewChatView() {
     // a fresh visit starts from defaults (unified execution entry).
     _newChatExecOverride = null;
     // 新建任务恢复默认：CogSeed 接收 + 既有默认模型配置；旧会话的选择不受
-    // 影响。草稿仍在时保留用户已选成员与配置。
+    // 影响（FR-016 / US3-08）。草稿仍在时保留用户已选成员与配置。
     if (window.composerMembers && typeof window.composerMembers.resetTarget === 'function') {
       window.composerMembers.resetTarget('new-chat');
     }
@@ -2140,7 +1983,7 @@ function onEnterNewChatView() {
 }
 
 // ── Empty-state landing helpers ──────────────────────────────────────────
-// The time-of-day greeting
+// Surface B per PC/docs/design/PATTERNS.md. The time-of-day greeting
 // (early-morning / morning / afternoon / evening) refreshes every 60s
 // while the panel is visible so it stays current across midnight.
 
@@ -2171,7 +2014,7 @@ const _SCENARIO_CONFIGS = {
     agentId: 'a316881746f9',
     agentNames: ['ProductDeveloper'],
   },
-  // 目标模式不绑定智能体（_scenarioApplyAgent 落 commander 收件人）。
+  // T4 目标模式：不绑智能体（_scenarioApplyAgent 落 commander 收件人）。
   // 模板激活"目标→拆解→审核→派发"链：KStar 自动追踪 goalText、
   // commander 出子任务计划（manage_execution_plan → plan rail 展示）、
   // 每次派发的智能体唤醒经用户审批（wake gate）。
@@ -2180,7 +2023,7 @@ const _SCENARIO_CONFIGS = {
   },
 };
 // English fallback templates — used when the i18n table doesn't yet carry
-// the scenario template key. Each template
+// the scenario template key (Step 9 backfills the full set). Each template
 // has at least one `[...]` placeholder that scenario-click jumps the caret to.
 const _SCENARIO_TEMPLATES_FALLBACK_EN = {
   data: 'Deep research [topic]: gather recent sources, compare evidence, cite links, and produce a structured report.',
@@ -2222,7 +2065,7 @@ function _refreshEmptyStateGreeting() {
   const vars = { name: name || (t('common.user_fallback') !== 'common.user_fallback' ? t('common.user_fallback') : 'there') };
   const raw = t(key, vars);
   // i18n miss: render a stable English fallback so the prefix doesn't show
-  // the raw key.
+  // the raw key. Step 9 adds the keys and this branch becomes dead code.
   if (raw && raw !== key) { el.textContent = raw; return; }
   const fallbacks = {
     'new_chat.greeting_early':      `Up early, ${vars.name}`,
@@ -2247,7 +2090,7 @@ function _refreshEmptyStateAll() {
 
 window.addEventListener('i18n-change', _refreshEmptyStateGreeting);
 
-// ── Conversation header ────────────────────────────────────────────────
+// ── Conversation header (Surface C top) ─────────────────────────────────
 // Title + project swatch + project name + stacked agent avatars
 // + message count + 详情 toggle. Driven by the same data sources the sidebar
 // already consumes (conversations[] cache, _groupMembersCache, pendingConvs)
@@ -2740,7 +2583,7 @@ function _renderWelcomeCarryHtml(carry, resumeJson) {
   </div>`;
 }
 
-/** 快速导入：后台提炼尚未完成时，欢迎回复渲染「正在提炼」占位条。
+/** B+ 快速导入：后台提炼尚未完成时，欢迎回复渲染「正在提炼」占位条。
  *  提炼完成事件（sessionImport.events → extraction_done）携带真实
  *  welcome 数据，renderer 用 _renderWelcomeCarryHtml 原地替换。 */
 function _renderWelcomePendingHtml(resumeJson) {
@@ -2972,30 +2815,6 @@ document.addEventListener('click', (e) => {
   if (typeof loader === 'function') loader('recall').then(open).catch(() => {});
 });
 
-// [proposal:<id>] opens an existing governed decision; never resubmit it as an edit.
-document.addEventListener('click', (event) => {
-  const el = event.target?.closest?.('[data-proposal-citation]');
-  const id = el?.dataset.proposalCitation;
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id || '')) return;
-  const open = () => window.openCognitionApprovalById?.(id);
-  if (typeof window.openCognitionApprovalById === 'function') { open(); return; }
-  const loader = typeof loadRendererFeature === 'function' ? loadRendererFeature : window.loadRendererFeature;
-  if (typeof loader === 'function') loader('recall').then(open).catch(error => _convLog.warn('approval navigation failed', { error }));
-});
-
-// [[ontology:module/record@version]] → 同一权威记录的只读历史版本。
-document.addEventListener('click', (event) => {
-  const el = event.target?.closest?.('[data-ontology-citation]');
-  if (!el) return;
-  const { ontologyCitation: recordId, ontologyModule: moduleId, ontologyVersion } = el.dataset;
-  if (!/^[A-Za-z0-9_-]{1,160}$/.test(recordId || '') || !/^[A-Za-z0-9_-]{1,160}$/.test(moduleId || '')
-    || !/^[1-9]\d{0,8}$/.test(ontologyVersion || '')) return;
-  const open = () => window.openCognitionOntologyRecord?.(moduleId, recordId, Number(ontologyVersion));
-  if (typeof window.openCognitionOntologyRecord === 'function') { open(); return; }
-  const loader = typeof loadRendererFeature === 'function' ? loadRendererFeature : window.loadRendererFeature;
-  if (typeof loader === 'function') loader('recall').then(open).catch(() => {});
-});
-
 async function _startSpaceBuilderConversation() {
   // 复用"进行中"的空间模式会话（用户再点卡片回到上次未完成的搭建）。
   // 已产出空间（space_builder_completed）或已删除的会话不复用——上次搭建
@@ -3042,7 +2861,6 @@ async function _startSpaceBuilderConversation() {
 }
 
 function onEnterConversationView() {
-  window.ChatAssetApproval?.refreshVisible();
   if (_messageSelectionState && _messageSelectionState.cid !== currentCid) _exitMessageSelection();
   // 空间模式会话：确保资产名映射就绪（草稿卡显示中文名，加载完自动刷新）。
   if (typeof currentCid === 'string' && currentCid && typeof conversations !== 'undefined' && Array.isArray(conversations)
@@ -3311,27 +3129,7 @@ function _bufferBackgroundGroupEvent(cid, evData) {
     }
   }
 
-  const buffered = _cloneGroupEventForBuffer(evData);
-  const terminalActor = _groupTerminalActor(evData);
-  if (terminalActor) {
-    // End ownership now, not when the user returns. The buffered event owns
-    // this detached tree until history or replay claims it, even for segments
-    // that reuse a turn id. A replay must never consume the next live segment.
-    const ph = _consumeGroupTerminalPlaceholder(cid, evData);
-    _bufferedTerminalPlaceholders.set(buffered, ph);
-    if (ph) {
-      // Legacy process events are buffered rather than painted in the
-      // background. Bind only this segment's preceding events to its node;
-      // replay must not annex a newer same-actor turn to render old progress.
-      for (let i = buf.length - 1; i >= 0; i--) {
-        const previous = buf[i];
-        if (_eventTurnId(previous) !== _eventTurnId(evData)) continue;
-        if (_groupTerminalActor(previous) === terminalActor) break;
-        if (previous.type === 'process' && previous.actor === terminalActor) _bufferedTerminalPlaceholders.set(previous, ph);
-      }
-    }
-  }
-  buf.push(buffered);
+  buf.push(_cloneGroupEventForBuffer(evData));
   while (buf.length > BACKGROUND_GROUP_EVENT_BUFFER_LIMIT) buf.shift();
 }
 
@@ -3506,23 +3304,14 @@ async function _syncPendingActorsFromRuntime(cid, opts = {}) {
   // Names/avatars are local data; warm members before revealing so the
   // placeholder does not flash as an unknown agent.
   try { await _refreshGroupMembers(cid); } catch (_) { /* best effort */ }
-  // 服务端活跃回合不受本地 pending 窗口限制；派发的 worker 可能在主回合收尾后继续执行。
-  // 这里仅增量补建占位，不改变调用方的 pending 语义。
-  if (hasActiveTurnsField && activeTurns.length > 0 && cid === currentCid) {
-    // commander 占位清理由 pending 生命周期负责；此处不能连带删除已有执行过程。
-    for (const turn of activeTurns) {
-      const ph = _ensureActorPlaceholder(cid, turn.actor, loadingEl, turn.turn_id, turn.msg_id, turn.started_at_ms);
-      // 占位随时可能被 stream-end 的悬空清理摘掉，而服务端仍说这个 actor
-      // 在跑。每次扫描（state_changed 频率 <1s）重新点亮一次运行态，于是状态会自愈，
-      // 且不干预节点生命周期 —— 过程内容照旧能并进来。
-      _reassertActorLive(ph);
-    }
-  }
   if (!isConvPending(cid) || pendingConvs.get(cid)?.aborted) return false;
   if (cid !== currentCid) return true;
   if (hasActiveTurnsField) {
     const activeCommander = activeTurns.some((t) => t.actor === 'commander');
     if (!activeCommander) _removeEmptyActorPlaceholder(cid, 'commander');
+    for (const turn of activeTurns) {
+      _ensureActorPlaceholder(cid, turn.actor, loadingEl, turn.turn_id, turn.msg_id, turn.started_at_ms);
+    }
   } else {
     if (!inFlight.includes('commander')) _removeEmptyActorPlaceholder(cid, 'commander');
     for (const actorId of inFlight) {
@@ -4219,26 +4008,6 @@ function _repaintPendingActorHeaders(cid) {
     delete bubble.dataset.actorPending;
   }
 }
-      /** M1: seed the composer's own member list from the backend roster.
-       *  The composer keeps `chat.membersByCid` in localStorage and that list is what
-       *  `_composerMemberPayload` sends as `member_agent_ids`; the backend
-       *  members.json is authoritative, so unknown agents are added here (idempotent). */
-      function _seedComposerFromBackendActors(actors) {
-        if (!Array.isArray(actors) || !window.composerMembers) return;
-        const cm = window.composerMembers;
-        if (typeof cm.addMember !== 'function' || typeof cm.getMembers !== 'function') return;
-        const existing = cm.getMembers('conversation') || [];
-        const have = new Set(existing.map((m) => `${m.kind || m.type || 'agent'}:${m.id}`));
-        for (const actor of actors) {
-          const id = String(actor && actor.id ? actor.id : '').trim();
-          if (!id || id === 'commander' || id === 'user') continue;
-          if (have.has(`agent:${id}`)) continue;
-          try {
-            cm.addMember('conversation', { kind: 'agent', id, name: actor.name || id });
-          } catch (_) { /* non-fatal: composer stays usable */ }
-        }
-      }
-
 
 async function _refreshGroupMembers(cid) {
   if (!cid) return [];
@@ -4268,7 +4037,6 @@ async function _refreshGroupMembers(cid) {
       if (cid === currentCid) {
         try { _ensureConvCreateAgentInline(); } catch (_) { /* non-fatal */ }
       }
-      _seedComposerFromBackendActors(data.actors);
       return data.actors;
     }
   } catch (_) { /* non-fatal */ }
@@ -4562,7 +4330,6 @@ const CHAT_ATTACH_ACCEPT = [
   '.png', '.jpg', '.jpeg', '.webp', '.gif',
   '.mp4', '.webm', '.mov', '.m4v', '.ogv',
   '.mp3', '.wav', '.ogg', '.opus', '.m4a', '.aac', '.flac',
-  '.zip',
 ];
 
 const CHAT_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
@@ -4584,27 +4351,11 @@ function _chatAttachKindFromExt(ext) {
   if (CHAT_IMAGE_EXTS.includes(ext)) return 'image';
   if (CHAT_VIDEO_EXTS.includes(ext)) return 'video';
   if (CHAT_AUDIO_EXTS.includes(ext)) return 'audio';
-  if (ext === '.zip') return 'archive';
   if (ext === '.pdf') return 'pdf';
   if (ext === '.docx' || ext === '.docm') return 'docx';
   if (ext === '.xlsx' || ext === '.xlsm') return 'spreadsheet';
   if (ext === '.pptx' || ext === '.pptm') return 'presentation';
   return 'text';
-}
-
-function _chatFolderAttachmentName(value) {
-  const raw = String(value || '');
-  if (!raw.startsWith('folder:')) return '';
-  const marker = raw.indexOf(':', 'folder:'.length);
-  if (marker < 0) return '';
-  try {
-    const name = decodeURIComponent(raw.slice(marker + 1));
-    return name && !/[\\/\x00]/.test(name) ? name : '';
-  } catch (_) { return ''; }
-}
-
-function _chatAttachKindForName(name) {
-  return _chatFolderAttachmentName(name) ? 'folder' : _chatAttachKindFromExt(_chatAttachExtOf(name));
 }
 
 function _chatAttachTargetOf(cid) {
@@ -4861,7 +4612,7 @@ async function _chatAttachUpload(cid, fileList, source = 'drop') {
   const current = _chatAttachList(cid).slice();
   for (const item of prepared) {
     const { file, ext, buf, sha256 } = item;
-      const kind = _chatAttachKindFromExt(ext);
+    const kind = _chatAttachKindFromExt(ext);
     const tempId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let localPreview = null;
     if (kind === 'image' || kind === 'audio') {
@@ -4927,13 +4678,13 @@ async function _chatAttachUpload(cid, fileList, source = 'drop') {
   }
 }
 
-async function _chatAttachPickAndUpload(cid, source = 'picker', channel = 'conversations.attachments.pickAndUpload') {
+async function _chatAttachPickAndUpload(cid, source = 'picker') {
   if (!cid) return;
   const basePayload = { source, target: _chatAttachTargetOf(cid) };
   _convTrackClick('chat_attachment_upload', basePayload);
   let data;
   try {
-    data = await window.cogseed.invoke(channel, { cid });
+    data = await window.cogseed.invoke('conversations.attachments.pickAndUpload', { cid });
   } catch (err) {
     _convLog.warn('native attachment picker failed', err);
     _convTrackEvent('chat_attachment_upload_result', {
@@ -4979,9 +4730,6 @@ async function _chatAttachPickAndUpload(cid, source = 'picker', channel = 'conve
       reason: x.error || t('chat.attach_upload_generic_fail'),
     }));
     await uiAlert(t('chat.attach_rejected_prefix', { list: list.join('\n') }));
-  }
-  if (data && data.limited && typeof uiToast === 'function') {
-    uiToast(t('chat.attach_folder_limit', { count: data.scanned || picked.length }), { variant: 'warning' });
   }
 }
 
@@ -5241,15 +4989,7 @@ async function _chatAttachRefreshFromServer(cid) {
       const dataUrl = (info.kind === 'image' || info.kind === 'video' || info.kind === 'audio')
         ? _chatMediaUrl(cid, info.name)
         : null;
-      return {
-        name: info.name,
-        displayName: info.displayName || info.name,
-        kind: info.kind,
-        bytes: info.bytes,
-        fileCount: info.fileCount,
-        dataUrl,
-        status: 'ready',
-      };
+      return { name: info.name, kind: info.kind, bytes: info.bytes, dataUrl, status: 'ready' };
     });
     _chatAttachSet(cid, items);
     _convLog.info('conversation detail attachments ready', {
@@ -5264,16 +5004,10 @@ async function _chatAttachRefreshFromServer(cid) {
 
 function _renderMessageAttachmentsHtml(names, cid) {
   const items = names.map((n) => {
-    const displayName = _chatFolderAttachmentName(n) || n;
-    const kind = _chatAttachKindForName(n);
-    const icon = _chatFileIconHtml(displayName, kind);
-    const label = escapeHtml(displayName);
-    if (kind === 'folder') {
-      return `<span class="chat-msg-attach is-folder" title="${label}">
-        <span class="chat-msg-attach-icon">${icon}</span>
-        <span class="chat-msg-attach-label">${label}</span>
-      </span>`;
-    }
+    const ext = _chatAttachExtOf(n);
+    const kind = _chatAttachKindFromExt(ext);
+    const icon = _chatFileIconHtml(n, kind);
+    const label = escapeHtml(n);
     if (kind === 'image' && cid) {
       const url = _chatMediaUrl(cid, n);
       return `<span class="chat-msg-attach is-image" data-attach-name="${label}" data-attach-cid="${escapeHtml(cid)}" title="${label}">
@@ -5495,7 +5229,7 @@ function _mountMessageProducedFooter(msgDiv, absPaths, opts = {}) {
   });
   const node = wrap.firstElementChild;
   if (!node) return;
-  // 中间区「Receipt 结果块」：产物回执统一收进「回执」块
+  // 9.1 统一框架 · 中间区「Receipt 结果块」：产物回执统一收进「回执」块
   // （数量角标 = 产物数），默认展开——产物是结果的一部分，不折叠藏起来。
   const body = _mountCompactResultBlock(bubble, {
     label: t('chat.result_block.receipt'),
@@ -5580,11 +5314,9 @@ function _renderCognitionSaveReceiptsHtml(receipts) {
     return value && value !== key ? value : fallback;
   };
   return `<div class="chat-cognition-save-receipts">${receipts.map((receipt) => {
-    // taught-pending-review：教学回执并入保存
+    // taught-pending-review（2026-09-28 四病整改 7.0 修7）：教学回执并入保存
     // 回执后的新态——用户教了一条记忆，信号落库时建了候选、等审核。
-    const outcomeKey = receipt.target === 'ontology'
-      ? receipt.outcome === 'ontology-pending' ? 'chat.cognition_save.ontology_pending' : 'chat.cognition_save.ontology_saved'
-      : receipt.outcome === 'created'
+    const outcomeKey = receipt.outcome === 'created'
       ? 'chat.cognition_save.state_active'
       : receipt.outcome === 'already-confirmed'
         ? 'chat.cognition_save.state_existing'
@@ -5606,7 +5338,7 @@ function _renderCognitionSaveReceiptsHtml(receipts) {
           : receipt.outcome === 'taught-pending-review'
             ? '已记住 · 待审核'
             : 'Awaiting your review · not active yet';
-    const label = receipt.target === 'ontology' ? copy('chat.cognition_save.open_ontology', '查看本体') : receipt.outcome === 'already-confirmed'
+    const label = receipt.outcome === 'already-confirmed'
       ? copy('chat.cognition_save.open_existing', 'View record')
       : receipt.target === 'asset'
         ? copy('chat.cognition_save.open_asset', 'View and edit')
@@ -5616,9 +5348,7 @@ function _renderCognitionSaveReceiptsHtml(receipts) {
       role: 'ghost',
       size: 'sm',
       className: 'chat-cognition-save-open',
-      attrs: receipt.target === 'ontology'
-        ? { 'data-ontology-citation': receipt.id, 'data-ontology-module': receipt.moduleId || receipt.id, 'data-ontology-version': String(receipt.version || 1) }
-        : receipt.target === 'asset'
+      attrs: receipt.target === 'asset'
         ? { 'data-asset-citation': receipt.id }
         : { 'data-candidate-citation': receipt.id },
     });
@@ -5634,8 +5364,8 @@ function _renderCognitionSaveReceiptsHtml(receipts) {
 
 
 
-// ── Recall 使用反馈 →「本轮资产检索与带入状态」合并卡─────────
-// 带入回执与投影卡（事前面板）合并为一张状态卡；
+// ── Recall 使用反馈 →「本轮资产检索与带入状态」合并卡（拍板项 #8）─────────
+// 2026-09-28 四病整改：带入回执与投影卡（事前面板）合并为一张状态卡；
 // 它证明资产被选中或进入提示词，不单独证明最终回答实际采用。卡片实现收在
 // recall-projection-card.js（同步
 // 骨架 recallMemoryCardHtml + 投影数据异步补全 mountRecallProjectionCard）；
@@ -5654,7 +5384,7 @@ function _hydrateRecallCitations(messageEl, cid, messageId) {
   // 替换 host.innerHTML），按按钮绑定会在重画后失效——事件挂在 host 上才稳。
   host.dataset.feedbackBound = '1';
   host.addEventListener('click', async (event) => {
-    // 折叠热区 = 整个头部：箭头只是指示图标，点头部任意处
+    // 折叠热区 = 整个头部（2026-09-29 二轮）：箭头只是指示图标，点头部任意处
     // 翻转。同一颗 host 上 hydrate 与 mount 两个委托都在听，翻转只在 hydrate
     // 认领（实现收在卡模块 recallCardToggleCollapsed），mount 不认头部点击——
     // 否则翻两次等于没翻。
@@ -5665,46 +5395,32 @@ function _hydrateRecallCitations(messageEl, cid, messageId) {
     const button = event.target?.closest?.('[data-recall-feedback]');
     if (!button || button.disabled) return;
     const feedback = button.dataset.recallFeedback;
-    // 逐行反馈：按钮钉在自己行的资产上——反馈只记给用户
-    // 点的那条资产，不再连带同消息其他引用。行取包含按钮的已引用行（按钮自身
-    // 也带 data-recall-asset-id，closest 从按钮起会只命中按钮自己）。
-    const assetId = String(button.dataset.recallAssetId || '');
-    if (!cid || !resolvedMessageId || !assetId || (feedback !== 'positive' && feedback !== 'negative')) return;
-    const row = button.closest('.chat-recall-citation[data-recall-asset-id]');
-    if (!row) return;
-    if (row.dataset.feedbackBusy === '1' || row.dataset.feedbackSent === '1') return;
-    row.dataset.feedbackBusy = '1';
-    row.querySelectorAll('[data-recall-feedback]').forEach((item) => { item.disabled = true; });
+    if (!cid || !resolvedMessageId || (feedback !== 'positive' && feedback !== 'negative')) return;
+    if (host.dataset.feedbackBusy === '1' || host.dataset.feedbackSent === '1') return;
+    host.dataset.feedbackBusy = '1';
+    host.querySelectorAll('[data-recall-feedback]').forEach((item) => { item.disabled = true; });
     try {
       const result = await window.cogseed.invoke('recall.usage.feedback', {
         cid,
         messageId: resolvedMessageId,
         feedback,
-        assetId,
       });
       if (!result?.ok) throw new Error(result?.error || 'Recall feedback failed');
-      // 负反馈后认知资产面板的刷新不再走 window CustomEvent（
+      // 负反馈后认知资产面板的刷新不再走 window CustomEvent（2026-09-27
       // 刷新机制重写）：主进程写回执时经 recall store 广播 cognition:changed
       // （asset-usage-receipts → timeline 区块），面板订阅中枢自己重拉。
-      const sent = new Set(String(host.dataset.feedbackAssets || '').split(',').filter(Boolean));
-      sent.add(assetId);
-      host.dataset.feedbackAssets = [...sent].join(',');
-      // 整卡可能在请求期间被投影补全重画：按 assetId 重查当前渲染的行再落
-      // 状态，不依赖请求前捕获的节点（CodeRabbit 校正）；行不在（极端重画）
-      // 时 dataset 已记账，重画自然呈现已反馈态。
-      const currentRow = host.querySelector(`.chat-recall-citation[data-recall-asset-id="${assetId}"]`);
-      const targetRow = currentRow || row;
-      targetRow.dataset.feedbackSent = '1';
-      targetRow.classList.add('is-feedback-sent');
-      const status = targetRow.querySelector('[data-recall-feedback-status]');
+      host.dataset.feedbackSent = '1';
+      host.dataset.feedback = feedback;
+      host.classList.add('is-feedback-sent');
+      const status = host.querySelector('[data-recall-feedback-status]');
       const key = 'chat.recall.feedback_thanks';
       const value = typeof t === 'function' ? t(key) : key;
       if (status) status.textContent = value && value !== key ? value : 'Thanks for the feedback';
     } catch (error) {
-      row.querySelectorAll('[data-recall-feedback]').forEach((item) => { item.disabled = false; });
+      host.querySelectorAll('[data-recall-feedback]').forEach((item) => { item.disabled = false; });
       if (typeof uiAlert === 'function') await uiAlert((error && error.message) || String(error));
     } finally {
-      row.dataset.feedbackBusy = '0';
+      host.dataset.feedbackBusy = '0';
     }
   });
   // 头部带 role="button"：键盘等效入口（Enter/Space 翻转折叠），忽略 IME 组合期。
@@ -6009,18 +5725,11 @@ function _bindChatDropAttach(wrapSelector, getCid) {
 
 function _initChatAttachInput() {
   const btn = document.getElementById('chat-attach-btn');
-  const folderBtn = document.getElementById('chat-attach-folder-btn');
   if (!btn || btn.dataset.bound === '1') return;
   btn.addEventListener('click', () => {
     if (!currentCid) return;
     _chatAttachPickAndUpload(currentCid, 'picker');
   });
-  if (folderBtn && folderBtn.dataset.bound !== '1') {
-    folderBtn.addEventListener('click', () => {
-      if (currentCid) _chatAttachPickAndUpload(currentCid, 'folder_picker', 'conversations.attachments.pickAndUploadDir');
-    });
-    folderBtn.dataset.bound = '1';
-  }
   _bindChatPasteAttach('#chat-input', () => currentCid);
   _bindChatDropAttach('.chat-input-area', () => currentCid);
   btn.dataset.bound = '1';
@@ -6035,13 +5744,8 @@ function _initChatAttachInput() {
 
 function _initNewChatAttachInput() {
   const btn = document.getElementById('new-chat-attach-btn');
-  const folderBtn = document.getElementById('new-chat-attach-folder-btn');
   if (!btn || btn.dataset.bound === '1') return;
   btn.addEventListener('click', () => _chatAttachPickAndUpload(DRAFT_CID, 'picker'));
-  if (folderBtn && folderBtn.dataset.bound !== '1') {
-    folderBtn.addEventListener('click', () => _chatAttachPickAndUpload(DRAFT_CID, 'folder_picker', 'conversations.attachments.pickAndUploadDir'));
-    folderBtn.dataset.bound = '1';
-  }
   _bindChatPasteAttach('#new-chat-input', () => DRAFT_CID);
   _bindChatDropAttach('.new-chat-input-area', () => DRAFT_CID);
   btn.dataset.bound = '1';
@@ -6320,7 +6024,7 @@ function startRelayActivitySubscription() {
 
 // `timeBucket` + `_BUCKET_ORDER` live in modules/conv-bucket.js (loaded
 // ahead of this file in index.html). Kept as a separate file so its pure
-// helper can be fixture-tested via the CJS bridge without dragging the
+// helper can be fixture-tested via the §9 CJS bridge without dragging the
 // whole renderer-side global graph (createLogger / IPC) into vitest.
 
 // Move a conversation to the top of the sidebar list and re-render.
@@ -6521,7 +6225,7 @@ function _applyWaitingApprovalFromRows(rows) {
 }
 
 // 绝对同步：以 main 的索引为准，对**全部已知行**增/删标记。只增不减会让标签在
-// 用户批准/中止之后一直挂着。兜底轮询 60s 一次，且只在窗口可见时。
+// 用户批准/中止之后一直挂着（真机反馈）。兜底轮询 60s 一次，且只在窗口可见时。
 let _waitingApprovalSyncTimer = null;
 async function _syncWaitingApprovalFlags() {
   try {
@@ -6546,7 +6250,7 @@ async function _syncWaitingApprovalFlags() {
     for (const cid of [..._latestWaitingApproval.keys()]) {
       if (!known.has(cid)) { _latestWaitingApproval.delete(cid); changed.push(cid); }
     }
-    // 只增量刷新受影响的行：整树重绘会牵动分页/懒加载流程。
+    // 只增量刷新受影响的行：整树重绘会牵动分页/懒加载流程（测试与真机都验证过）。
     for (const cid of changed) {
       if (typeof _refreshConvTaskLine === 'function') _refreshConvTaskLine(cid);
     }
@@ -7378,7 +7082,7 @@ function _conversationActionItems(cid, opts = {}) {
     label: t('chat.conv_copy_title'),
     onClick: () => _cloneConversationWithConfirm(cid),
   });
-  // 把已有会话绑定到空间。已绑 → 「移至其他空间/移出空间」。
+  // 空间化重构：把已有会话绑定到空间（问题 A 补齐）。已绑 → 「移至其他空间/移出空间」。
   items.push({
     action: 'setSpace',
     label: t(conv && conv.space_id ? 'chat.conv_move_space_title' : 'chat.conv_set_space_title'),
@@ -7798,15 +7502,6 @@ function _bindConversationSidebarItems(container, opts = {}) {
       renderConversationList();
     });
   });
-  // 空间组内「展开其余 N 个会话 / 收起」与「最近任务」的同名入口。
-  //
-  // 这四个入口走容器级事件委托，不逐元素绑定：链接节点每次 renderConversationList
-  // 都会被 innerHTML 重建，而侧栏还会被异步刷新（空间列表回填、会话列表更新）。
-  // 逐元素绑定时，真实鼠标的 mousedown 与 mouseup 若跨过一次重渲染，浏览器会把
-  // click 派发到两者的共同祖先，绑在旧节点上的处理器就永远收不到——表现为
-  // 「点了没反应」，且只在第二次点、也就是重渲染恰好插进来时复现。
-  // 委托绑在稳定的容器上，一次绑定长期有效。
-  _bindConvListPagerDelegation(container);
   // 侧栏「消息渠道」折叠组切换（飞书/微信等；状态持久化 localStorage）
   container.querySelectorAll('[data-conv-channel-toggle="1"]').forEach((btn) => {
     if (btn.dataset.channelBound === '1') return;
@@ -8018,86 +7713,6 @@ function _invalidateSidebarSpaces() {
   _ensureSidebarSpaces();
 }
 
-/** 侧栏分区块共用的「展开其余 N 个会话 / 收起」链接行。
- *  对齐 CLI 侧栏的空态文案形态：折叠后的补充入口是纯文本链接，
- *  不占按钮重量；展开过就同时给出「收起」，避免只能一路往下翻。 */
-function _renderConvListPager(opts) {
-  const visibleCount = Math.max(0, Number(opts && opts.visibleCount) || 0);
-  const totalCount = Math.max(0, Number(opts && opts.totalCount) || 0);
-  const page = Math.max(1, Number(opts && opts.page) || 1);
-  const canExpand = totalCount > visibleCount;
-  const canCollapse = visibleCount > page;
-  if (!canExpand && !canCollapse) return '';
-  const links = [];
-  if (canExpand) {
-    const n = totalCount - visibleCount;
-    const key = 'sidebar.expand_remaining';
-    const raw = t(key, { n });
-    links.push(uiButton({
-      label: raw === key ? `展开其余 ${n} 个会话` : raw,
-      role: 'ghost',
-      size: 'sm',
-      className: 'conv-list-pager-link',
-      attrs: opts.expandAttrs || {},
-    }));
-  }
-  if (canCollapse) {
-    const key = 'sidebar.collapse_tasks';
-    const raw = t(key);
-    links.push(uiButton({
-      label: raw === key ? '收起' : raw,
-      role: 'ghost',
-      size: 'sm',
-      className: 'conv-list-pager-link',
-      attrs: opts.collapseAttrs || {},
-    }));
-  }
-  return `<div class="conv-list-pager">${links.join('')}</div>`;
-}
-
-const _CONV_PAGER_SELECTOR = '[data-conv-space-more-tasks],[data-conv-space-collapse-tasks],'
-  + '[data-sidebar-recent-more],[data-sidebar-recent-collapse]';
-
-/** 侧栏分页链接的容器级事件委托（只绑一次）。
- *  链接节点每次 renderConversationList 都会重建，侧栏还会被异步刷新回填；
- *  逐元素绑定时真实鼠标的 mousedown/mouseup 跨过一次重渲染，click 会被派发到
- *  共同祖先，旧节点上的处理器收不到——表现为「点了没反应」。 */
-function _bindConvListPagerDelegation(container) {
-  if (!container || typeof container.addEventListener !== 'function') return;
-  const ds = container.dataset || null;
-  if (ds && ds.convPagerDelegated === '1') return;
-  if (ds) ds.convPagerDelegated = '1';
-  container.addEventListener('click', (e) => {
-    const raw = e && e.target;
-    const hit = raw && typeof raw.closest === 'function' ? raw.closest(_CONV_PAGER_SELECTOR) : null;
-    if (!hit) return;
-    if (typeof container.contains === 'function' && !container.contains(hit)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const data = hit.dataset || {};
-    if (data.convSpaceMoreTasks) {
-      const sid = data.convSpaceMoreTasks;
-      _spaceTaskLimit.set(sid, (_spaceTaskLimit.get(sid) || _SPACE_TASKS_PAGE) + _SPACE_TASKS_PAGE);
-      renderConversationList();
-      return;
-    }
-    if (data.convSpaceCollapseTasks) {
-      _spaceTaskLimit.set(data.convSpaceCollapseTasks, _SPACE_TASKS_PAGE);
-      renderConversationList();
-      return;
-    }
-    if (data.sidebarRecentMore !== undefined) {
-      _sidebarRecentLimit += _SIDEBAR_RECENT_PAGE;
-      renderConversationList();
-      return;
-    }
-    if (data.sidebarRecentCollapse !== undefined) {
-      _sidebarRecentLimit = _SIDEBAR_RECENT_PAGE;
-      renderConversationList();
-    }
-  }, true);
-}
-
 /** 按空间分组当前缓存会话：{ spaceId: Conversation[] }（按最近活跃倒序）。 */
 function _spaceConversationMap() {
   const map = new Map();
@@ -8125,22 +7740,6 @@ function _renderSpaceSidebarGroup(sp, convs) {
         attrs: { 'data-conv-space-rename-input': sp.space_id, autocomplete: 'off', spellcheck: 'false' },
       })
     : `<span class="conv-list-section-label" title="${escapeHtml(name)}">${escapeHtml(name)}</span>`;
-  // 组内条数分页：每个空间组首屏只铺 5 条，组头计数保留该空间的真实总数，
-  // 多出来的靠组内「展开其余 N 个会话」揭示，展开过就给出「收起」。
-  const allTasks = Array.isArray(convs) ? convs : [];
-  const taskLimit = _spaceTaskLimit.get(sp.space_id) || _SPACE_TASKS_PAGE;
-  const visibleTasks = allTasks.slice(0, taskLimit);
-  const rowsHtml = collapsed ? '' : visibleTasks.map((c) => _renderConversationSidebarItem(c, {
-    bucketScope: `space:${sp.space_id}`,
-    nested: true,
-  })).join('');
-  const moreHtml = collapsed ? '' : _renderConvListPager({
-    visibleCount: visibleTasks.length,
-    totalCount: allTasks.length,
-    page: _SPACE_TASKS_PAGE,
-    expandAttrs: { 'data-conv-space-more-tasks': escapeHtml(sp.space_id) },
-    collapseAttrs: { 'data-conv-space-collapse-tasks': escapeHtml(sp.space_id) },
-  });
   return `
     <button type="button" class="conv-list-section-header is-collapsible${collapsed ? ' is-collapsed' : ''}${renaming ? ' is-renaming' : ''}"
       data-conv-space-toggle="1" data-conv-space="${escapeHtml(sp.space_id)}"
@@ -8148,7 +7747,7 @@ function _renderSpaceSidebarGroup(sp, convs) {
       <span class="conv-list-section-caret" aria-hidden="true">${_uiIconHtml(collapsed ? 'chevron-right' : 'chevron-down', 'conv-list-section-caret-icon')}</span>
       <span class="conv-space-group-icon" aria-hidden="true">${_uiIconHtml('space', 'conv-space-group-icon-svg')}</span>
       ${labelHtml}
-      <span class="conv-list-section-count">${allTasks.length}</span>
+      <span class="conv-list-section-count">${convs.length}</span>
       <span class="conv-space-quick-task" role="button" tabindex="0" data-conv-space-quick-task="${escapeHtml(sp.space_id)}"
         title="${escapeHtml(t('sidebar.space_new_task', '在该空间下新建任务'))}" aria-label="${escapeHtml(t('sidebar.space_new_task', '在该空间下新建任务'))}">
         ${_uiIconHtml('plus', 'conv-space-quick-task-icon')}</span>
@@ -8156,7 +7755,10 @@ function _renderSpaceSidebarGroup(sp, convs) {
         title="${escapeHtml(moreTitle)}" aria-label="${escapeHtml(moreTitle)}">
         ${_uiIconHtml('more-horizontal', 'conv-space-more-icon')}</span>
     </button>
-    ${rowsHtml}${moreHtml}`;
+    ${collapsed ? '' : convs.map((c) => _renderConversationSidebarItem(c, {
+      bucketScope: `space:${sp.space_id}`,
+      nested: true,
+    })).join('')}`;
 }
 
 // ── 消息渠道分组（飞书/微信等渠道会话在「最近任务」tab 的聚合展示）──
@@ -8335,7 +7937,7 @@ function renderConversationList() {
   const container = document.getElementById('conversation-list');
   _ensureConversationTimeTicker();
   _sortConversationCacheForSidebar();
-  // 三段结构：置顶（pinned）→ 最近（无 space_id，含纯 project_id 旧孤立记录）→ 空间（space_id）。
+  // 三段结构：置顶（pinned）→ 最近（无 space_id，含纯 project_id 旧孤儿 F2-A）→ 空间（space_id）。
   // pin 的会话只在置顶区出现（不重复进空间/最近区）。
   const all = (conversations || []).filter(Boolean);
   const pinned = all.filter((c) => c.pinned_at);
@@ -8389,23 +7991,11 @@ function renderConversationList() {
       actionIcon: 'plus',
     }));
     if (!_sidebarCollapse.recent) {
-      // 条数分页优先于时间桶：先把已加载的最近任务按页铺开，翻完了才用
-      // 原来的「加载更多」去拉 last30/older（否则会跳过中间的任务）。
-      const visibleRecent = plainRecent.slice(0, _sidebarRecentLimit);
-      const hasMoreRecent = plainRecent.length > visibleRecent.length;
       if (_sidebarNewTaskOpen) parts.push(_renderSidebarNewTaskComposer());
-      parts.push(_renderConversationFlatList(visibleRecent, {
+      parts.push(_renderConversationFlatList(plainRecent, {
         bucketScope: 'sidebar',
-        // 条数还有得翻时不出时间桶按钮，两个入口并存会互相打断。
-        loadMore: !hasMoreRecent && _sidebarHasMoreOld(),
+        loadMore: _sidebarHasMoreOld(),
         loadMoreBucket: 'last30',
-      }));
-      parts.push(_renderConvListPager({
-        visibleCount: visibleRecent.length,
-        totalCount: plainRecent.length,
-        page: _SIDEBAR_RECENT_PAGE,
-        expandAttrs: { 'data-sidebar-recent-more': '1' },
-        collapseAttrs: { 'data-sidebar-recent-collapse': '1' },
       }));
       if (channelConvs.length) parts.push(_renderChannelSidebarGroups(channelConvs));
     }
@@ -8427,8 +8017,7 @@ function renderConversationList() {
   _bindConversationSidebarItems(container, {
     onBucketLoadMore(scope, bucket) {
       if (scope !== 'sidebar') return;
-      // 条数分页由 _renderConvListPager 的「展开其余 N 个会话」承担；
-      // 这个按钮只剩时间桶取数：优先加载 last30，完了再 older。
+      // 平铺后只有一个「加载更多」：优先加载 last30，完了再 older
       const pick = () => {
         if (_sidebarHasMoreOld()) {
           const p = _oldConversationPages[bucket];
@@ -8579,10 +8168,12 @@ function _historyRequestUrl(cid, before = null, limit = HISTORY_PAGE_SIZE, aroun
 // full = 完全访问（bypass）；auto_approve = 帮我批准（敏感操作自动放行）；
 // ask = 请求批准（敏感操作弹窗确认）。三档都在执行层（bash-permissions）生效。
 const _PERMISSION_MODES = [
-  { id: 'full', labelKey: 'chat.permission.full', label: '完全访问' },
+  { id: 'full', labelKey: 'chat.permission.full', label: '完全访问（仅工作区）' },
   { id: 'auto_approve', labelKey: 'chat.permission.auto_approve', label: '帮我批准' },
   { id: 'ask', labelKey: 'chat.permission.ask', label: '请求批准' },
+  { id: 'danger_full_access', labelKey: 'chat.permission.danger', label: '全盘访问（危险）' },
 ];
+const _PERMISSION_MODE_IDS = _PERMISSION_MODES.map((mode) => mode.id);
 
 let _permissionModeSelectBound = false;
 let _permissionModeSelectApi = null;
@@ -8620,7 +8211,7 @@ function _ensurePermissionModeSelect() {
 function _renderPermissionModeSelect(convMeta) {
   const select = _ensurePermissionModeSelect();
   if (!select) return;
-  const current = convMeta && ['full', 'auto_approve', 'ask'].includes(convMeta.permission_mode)
+  const current = convMeta && _PERMISSION_MODE_IDS.includes(convMeta.permission_mode)
     ? convMeta.permission_mode
     : 'ask';
   select.setOptions(_permissionModeOptions(), { value: current });
@@ -8632,7 +8223,21 @@ function _bindPermissionModeSelect() {
   if (!select) return;
   _permissionModeSelectBound = true;
   select.onChange(async (mode) => {
-    if (!currentCid || !['full', 'auto_approve', 'ask'].includes(mode)) return;
+    if (!currentCid || !_PERMISSION_MODE_IDS.includes(mode)) return;
+    if (mode === 'danger_full_access') {
+      const approved = typeof uiConfirmDanger === 'function'
+        ? await uiConfirmDanger({
+          title: (typeof t === 'function' && t('chat.permission.danger_title')) || '开启全盘访问？',
+          message: (typeof t === 'function' && t('chat.permission.danger_message')) || 'Agent 将可以读写整台电脑上的文件，不再局限于当前工作区。只在你完全信任当前任务时开启。',
+          okLabel: (typeof t === 'function' && t('chat.permission.danger_ok')) || '开启全盘访问',
+          cancelLabel: (typeof t === 'function' && t('common.cancel')) || '取消',
+        })
+        : typeof confirm === 'function' && confirm('Agent 将可以读写整台电脑上的文件。确认开启全盘访问？');
+      if (!approved) {
+        select.setOptions(_permissionModeOptions(), { value: 'ask' });
+        return;
+      }
+    }
     try {
       await window.cogseed.invoke('conversations.setPermissionMode', { cid: currentCid, permission_mode: mode });
     } catch (err) {
@@ -8796,7 +8401,7 @@ async function _loadOlderConversationHistory(cid, before) {
       // older page lands immediately after it and before the already-mounted
       // transcript, preserving chronological order across repeated loads.
       container.insertBefore(fragment, row.nextSibling);
-      // 更早历史也是离屏 fragment 装载，插入后补刷会话统计行。
+      // 更早历史也是离屏 fragment 装载，插入后补刷会话统计行（Task 8）。
       _refreshSessionStats();
       _removeSupersededInterruptionBubbles(container);
       _setLoadEarlierHistory(container, cid, nextCursor);
@@ -9105,6 +8710,9 @@ async function _showImportedConversationWelcome(cid) {
 
 /** 轻量占位气泡：commander 回复生成中（LLM 可能需要几秒），先告知用户在整理。 */
 function _appendWelcomeThinkingPlaceholder(cid) {
+  // #chat-history is shared by every conversation: never append a welcome
+  // placeholder for a conversation that is not on screen.
+  if (typeof currentCid !== 'undefined' && cid && cid !== currentCid) return null;
   const history = document.getElementById('chat-history');
   if (!history) return null;
   const el = document.createElement('div');
@@ -9123,7 +8731,7 @@ async function loadConversationHistory(cid, opts = {}) {
   // the previous cid before the new transcript starts loading.
   _wakeRequestHost(cid, { create: false });
   _cancelActiveUserMessageEdit({ focus: false });
-  // 切换会话时复位顶部执行计划轨道（plan-rail.js）。
+  // 9.1 会话区域统一框架：切换会话时复位顶部执行计划轨道（plan-rail.js）。
   // 无该会话的 plan 时轨道自隐藏；历史恢复由 _renderPersistedProcess 喂入。
   if (typeof window.planRail !== 'undefined' && typeof window.planRail.setCid === 'function') {
     window.planRail.setCid(cid);
@@ -9212,7 +8820,7 @@ async function loadConversationHistory(cid, opts = {}) {
     // agent's visibility slice still carries dispatches so the agent has the
     // dispatch text in its own context.
     const renderStartedAt = performance.now();
-    // 教学回执已并入保存回执：历史消息不再
+    // 教学回执已并入保存回执（2026-09-28 四病整改 7.0 修7）：历史消息不再
     // 补拉教学信号对账撤销态——教学卡已删，新教学走 cognition_save_receipts
     // （taught-pending-review），旧消息上的 teaching_receipts 只作数据留存、
     // 不再渲染。
@@ -9259,18 +8867,10 @@ async function loadConversationHistory(cid, opts = {}) {
       // incremental insertion path below.
       const historyFragment = document.createDocumentFragment();
       // 单条消息渲染失败只丢该条并记日志——一条坏消息不能把整个会话
-      // 炸成"加载失败"。
+      // 炸成"加载失败"（2026-09-11 codex 会话 usage 缺失事故的教训）。
       let renderFailures = 0;
       history.forEach((msg) => {
         try {
-          const gm = visibleGroupHistory.find(row => row.id === msg._msg_id);
-          const settled = gm && _takeBufferedTerminalForHistory(cid, gm);
-          if (settled) {
-            historyFragment.appendChild(settled);
-            if (Number.isSafeInteger(msg._history_index)) settled.dataset.msgIndex = String(msg._history_index);
-            _finalizeActorPlaceholder(settled, gm, cid, true);
-            return;
-          }
           appendChatMessage(msg, false, {
             cid,
             // Only stamp authoritative source indexes returned by an anchored
@@ -9296,7 +8896,7 @@ async function loadConversationHistory(cid, opts = {}) {
     }
     // 历史重载汇合点（空/非空分支都经过）：fragment 离屏装载期间
     // appendChatMessage 里的刷新查不到已挂载消息，插入完成后统一刷一次
-    // 会话统计行。统计/协作卡属聚合侧功能：失败降级隐藏，不拖垮历史加载。
+    // 会话统计行（Task 8）。统计/协作卡属聚合侧功能：失败降级隐藏，不拖垮历史加载。
     try {
       _refreshSessionStats();
       _mountCollaborationStatusCard(container, convMeta.collaboration || null);
@@ -9321,6 +8921,9 @@ async function loadConversationHistory(cid, opts = {}) {
       rows: history.length,
     });
     await _evaluateAutoRecipient(cid);
+    if (typeof window.restoreTranscriptGlossaryConfirmations === 'function') {
+      void window.restoreTranscriptGlossaryConfirmations(cid);
+    }
 
     // Detect unanswered user message (e.g. after page refresh while server was processing).
     // Only show the "thinking…" bubble while the authoritative runtime still
@@ -9466,8 +9069,8 @@ async function loadConversationHistory(cid, opts = {}) {
     if (!preserveScroll) {
       container.innerHTML = `<div class="empty">${escapeHtml(t('chat.load_failed', { msg: e.message || '' }))}</div>`;
     }
-    // 加载失败只剩占位时隐藏统计行，避免残留上个会话的数据。
-    // preserveScroll 部分重载保留现有消息，刷新结果不变。
+    // 加载失败时消息区只剩占位——统计行随之隐藏，避免残留上个会话的数据
+    // （Task 8）。preserveScroll 的部分重载保留现有消息，刷新结果不变。
     _refreshSessionStats();
     if (window.ConversationInfo) window.ConversationInfo.refreshFiles(cid);
   }
@@ -9489,12 +9092,13 @@ function _messageRecordHasMountedSidecars(gm, el, opts = {}) {
   if (Array.isArray(gm.marketplace_requests) && gm.marketplace_requests.length && !el.querySelector('.chat-marketplace-request')) return false;
   if (gm.kstar_review_card && !el.querySelector('.chat-kstar-result-review')) return false;
   if (gm.asset_change_approval_card && !el.querySelector('.chat-asset-approval')) return false;
-  // 合并卡挂载标记：投影补全后 host 带 data-projection-id。
+  // 合并卡（拍板项 #8）挂载标记：投影补全后 host 带 data-projection-id。
   if (gm.recall_projection_card && !el.querySelector('.chat-recall-citations[data-projection-id]')) return false;
   // conv-core：过程显示已由 chat-stream 面板（.cs-flow）接管，老 details
   // 折叠卡（.stream-process）退役。两者任一在挂即算已挂载——只认老卡会让
   // 带过程的消息永远判"缺挂件"，触发 loadConversationHistory 全量重载循环，
-  // 历史消息的过程面板会在重载循环中被反复清除。
+  // 历史消息的过程面板在循环中被反复清除（真机踩坑 2026-09-08：历史回复
+  // 的「已完成」徽章全部丢失，仅最新一条幸存）。
   const _hasProcessSidecar = Array.isArray(gm?.process) && gm.process.length
     ? !!(el.querySelector('.stream-process') || el.querySelector('.cs-flow'))
     : true;
@@ -10016,6 +9620,15 @@ function _streamingRestoreStableMedia(nextRoot, stable) {
 
 function _setStreamingFinalHtml(finalEl, html) {
   if (!finalEl) return;
+  _replaceStreamingFinalHtml(finalEl, html);
+  // Every live paint (deltas, finalize, deferred math) lands here; cached
+  // resolutions re-apply synchronously, new file names resolve once per batch.
+  if (typeof window !== 'undefined' && typeof window.decorateChatPathCodes === 'function') {
+    void window.decorateChatPathCodes(finalEl);
+  }
+}
+
+function _replaceStreamingFinalHtml(finalEl, html) {
   if (
     typeof document === 'undefined'
     || !document.createElement
@@ -10119,7 +9732,7 @@ if (typeof document !== 'undefined') {
   });
 }
 
-// ─── 会话统计行（输入框下方）────────────────────────────────────
+// ─── 会话统计行（输入框下方，Task 8）────────────────────────────────────
 // 折叠当前会话所有带 metrics 的 assistant 消息：轮数/步数、LLM 总耗时、
 // 首 token 平均与速率、缓存命中、上下文占用、token 合计与费用。常驻显示
 // （不受消息级 .chat-msg-meta 的 hover 显隐影响）；无带 metrics 的消息整行
@@ -10197,7 +9810,7 @@ function _dominantCliTypeForStats() {
 
 // 渲染 #chat-session-stats：段顺序固定 counts → llm → speed → cache →
 // ctx → tokens → cost；ctx 超阈值（≥80%）整段标 .seg-hot 警示色。i18n 走
-// 经典 script 全局 t()（渲染层的 i18n 助手不在 window 上）。
+// 经典 script 全局 t()（渲染层的 i18n 助手不在 window 上，见 Task 7 教训）。
 function _refreshSessionStats() {
   const box = document.getElementById('chat-session-stats');
   if (!box || !window.conversationMetrics) return;
@@ -10229,7 +9842,7 @@ function _refreshSessionStats() {
     segs.push({ k: t('chat.stats.speedK'), v: f.ttftAvgText });
   }
   if (f.cacheHitText) segs.push({ k: t('chat.stats.cacheK'), v: f.cacheHitText });
-  // 上下文段独立加框突出：总窗口 + 占用量一眼可辨。
+  // 上下文段独立加框突出（2026-09-11 需求）：总窗口 + 占用量一眼可辨。
   if (f.ctxText) segs.push({ k: t('chat.stats.ctxK'), v: f.ctxText, hot: f.ctxHot, cls: 'ctx' });
   segs.push({
     k: t('chat.stats.tokK'),
@@ -10268,7 +9881,7 @@ function _refreshSessionStats() {
   _syncStatsWidthToComposer();
 }
 
-// 统计行与输入卡左右边缘实时对齐。卡宽随内容收缩
+// 统计行与输入卡左右边缘实时对齐（2026-08-27 反馈）。卡宽随内容收缩
 // （chip 增删、附件条出现都会变），CSS 定宽追不上；此处每次刷新直读卡宽
 // 同步一次，并挂 ResizeObserver 让后续卡片尺寸变化即时跟随（首次 observe
 // 也会回调一次）。vm 测试环境无 ResizeObserver，守卫跳过。
@@ -10287,8 +9900,8 @@ function _syncStatsWidthToComposer() {
 
 // 消息级用量信息条：悬停显示（与 chat-msg-actions 同节奏）。数据来自
 // gm.metrics（可选字段），无数据不渲染。数字与时间戳，无正文无凭证。
-// 挂在操作行（[data-role=msg-actions]）内右对齐，与复制/引用图标同一行。
-// 行不存在就懒创建，与
+// 挂在操作行（[data-role=msg-actions]）内右对齐——与复制/引用图标同一行
+// （2026-08-27 反馈：独立成行位置不对）。行不存在就懒创建，与
 // _attachBubbleActions 共用同一行；flex order 保证图标永远在左。
 function _mountMsgMeta(ph, metrics) {
   // VCache 模板已标注缓存读时不再叠加命中 badge（信息重复）。
@@ -10315,9 +9928,9 @@ function _mountMsgMeta(ph, metrics) {
   parts.push({ k: t('chat.metrics.durationK'), v: window.conversationMetrics.formatDuration(line.durationMs) });
   if (line.latencyText) parts.push({ k: t('chat.metrics.ttftK'), v: `${line.latencyText}s` });
   if (line.inText) {
-    // 主读数 = 纯 fresh 输入：
+    // 主读数 = 纯 fresh 输入（2026-09-08 分层定稿 + PR198 4a 合并）：
     // 缓存读取是前缀复用非新增输入，并入会让数值虚大。有缓存读时走
-    //  拆分模板 tokensVCache（fresh 输入 + 括注缓存读全量与命中率
+    // PR198 拆分模板 tokensVCache（fresh 输入 + 括注缓存读全量与命中率
     // ——一眼可核对，数值仍以 fresh 为主）；无缓存回退 tokensV。
     const hasCacheRead = !!line.cacheReadText;
     parts.push({
@@ -10327,7 +9940,7 @@ function _mountMsgMeta(ph, metrics) {
         : t('chat.metrics.tokensV', { i: line.inFreshText || line.inText, o: line.outText }),
     });
   }
-  // 缓存命中正向标记（≥50% 才显示）：VCache 模板
+  // 缓存命中正向标记（≥50% 才显示，2026-09-08 分层定稿）：VCache 模板
   // 已带缓存读全量时 badge 只补命中率达标场景；无 VCache 时 badge 的
   // title 带缓存读全量——主界面保持小数值，审计明细收在悬停。
   if (line.cacheBadgeText && !hasCacheReadLabelled(parts)) {
@@ -10354,7 +9967,7 @@ function _mountMsgMeta(ph, metrics) {
   });
   if (line.titleLines.length) meta.title = line.titleLines.join('\n');
   // 消息级 meta 更新后同步刷会话统计行（覆盖流式 finalize 路径——它不走
-  // appendChatMessage 尾部）。
+  // appendChatMessage 尾部；Task 8）。
   _refreshSessionStats();
 }
 
@@ -10459,7 +10072,7 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const coalescedProjectionCard = coalescedProjectionMatch
     ? { projectionId: coalescedProjectionMatch.projectionId, authorization: 'model_selected' }
     : null;
-  // 两卡互斥抑制已删：投影与带入回执合并进同一张状态卡
+  // 两卡互斥抑制已删（拍板项 #8）：投影与带入回执合并进同一张状态卡
   // 卡，引用行不再因投影卡在场而被抑制。
   const projectionCardForBubble = _projectionReceiptForMessage(message)
     || message.recall_projection_card
@@ -10512,8 +10125,8 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const cognitionSaveReceiptsHtml = role === 'assistant'
     ? _renderCognitionSaveReceiptsHtml(message.cognition_save_receipts)
     : '';
-  // 中间区「Evidence 结果块」：来源引用 +
-  // 保存回执（含教学回执）统一收进一个
+  // 9.1 统一框架 · 中间区「Evidence 结果块」（恢复自 e88275e1）：来源引用 +
+  // 保存回执（含并入的教学回执，2026-09-28 四病整改 7.0 修7）统一收进一个
   // 默认展开的「证据」块（数量角标 = 引用数 + 回执数），放在正文之前，与
   // Artifact / Receipt 同一视觉语言。
   const evidenceRefCount = Array.isArray(message.references) ? message.references.length : 0;
@@ -10634,16 +10247,22 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   else _insertByTimestamp(container, msgDiv);
   if (role === 'user') _moveUserBeforeOrphanLivePlaceholder(container, msgDiv);
   // Token 用量信息条（悬停显示）：历史 gm.metrics 经 _groupMsgToLegacy 透传，
-  // 无 metrics 不产生节点；`msgDiv._msgMetrics` 供会话级统计行读取。
+  // 无 metrics 不产生节点；`msgDiv._msgMetrics` 供会话级统计行（Task 8）读取。
   msgDiv._msgMetrics = message.metrics || null;
   msgDiv._msgExecMeta = message.exec_meta || null;
   _mountMsgMeta(msgDiv, message.metrics);
   // 挂载完成后直刷会话统计行（历史重载也覆盖；无 metrics 的消息也走到
-  // 这里，保证清空会话/切换会话时统计行随最新 DOM 状态更新）。
+  // 这里，保证清空会话/切换会话时统计行随最新 DOM 状态更新。Task 8）。
   _refreshSessionStats();
   if (!isHtmlSnippet && typeof typesetMath === 'function') {
     const md = msgDiv.querySelector('.markdown-body');
     if (md) typesetMath(md);
+  }
+  if (!isHtmlSnippet && role !== 'user' && typeof window.decorateChatPathCodes === 'function') {
+    void window.decorateChatPathCodes(msgDiv.querySelector('.markdown-body'), {
+      fresh: true,
+      cid: opts.cid || currentCid || '',
+    });
   }
   if (attachmentsHtml) _hydrateMessageAttachmentThumbs(msgDiv, attachmentCid);
   if (referencesHtml) _hydrateMessageReferenceFiles(msgDiv);
@@ -10695,10 +10314,11 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
     if (bubble) _mountAssetApprovalCard(bubble, message.asset_change_approval_card);
   }
 
-  // 资产检索与带入状态卡补全：带入回执与投影卡
+  // 资产检索与带入状态卡补全（拍板项 #8，2026-09-28）：带入回执与投影卡
   // 合并为一张——有引用数据时同步骨架已随气泡渲染（recallCitationsHtml），
   // 这里把投影数据（带入/省略/状态/撤销口）补进同一张卡；没有骨架时（仅投影
-  // 无引用）创建空 host 交给合并卡填充。其它授权维持不挂卡，onlyModelSelected 门在卡模块内判定。
+  // 无引用）创建空 host 交给合并卡填充。其它授权维持"不挂卡"现状（2026-08-17
+  // 决策不动，onlyModelSelected 门在卡模块内判定）。
   if (role === 'assistant' && projectionCardForBubble?.projectionId
       && message.recall_projection_card?.presentation !== 'sidecar'
       && typeof window.mountRecallProjectionCard === 'function') {
@@ -10766,6 +10386,7 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
     // （摘要行，点开看全程），仅空正文异常回合 expanded:true 展开。
     if (typeof window.chatStreamRenderPersisted === 'function'
         && window.chatStreamRenderPersisted(currentCid, msgDiv, message.process, {
+          finalText: bodyText,
           actorName: String(message.from || message._from || message.actor || ''),
           turnId: message.turn_id || (message._msg_id ? `m:${message._msg_id}` : undefined),
           expanded,
@@ -11026,14 +10647,14 @@ function _renderMarketplaceInstallCard(card, req, cid, msgId) {
   _hydrateMarketplaceRequestMeta(card, { ...req, kind }, cid, msgId);
 }
 
-/* ── 复盘卡─────────────
+/* ── 复盘卡（specs/015 US-704 / contracts/renderer-seams.md §一）─────────────
  * 三档措辞按主进程**始终下发**的 `expectedSource`（`user` / `inferred` / `none`）
  * 分档，不按"有没有 expectedResult"猜档：`none` 档省掉的是字段，而字段还在的档位
  * 不能被读成"用户做过预测"。把系统推断的预期说成用户自述，是这张卡最要命的失真。
  *
  * 这两个函数保持**自包含**（不借本文件里的其它函数/常量）：`kstar-review-card.test.ts`
  * 把它们从源码里切出来、单独喂进一个只有 t/escapeHtml/uiButton 的沙箱里真跑，
- * 因此不能引用沙箱未提供的外部名字，否则会抛出 ReferenceError。 */
+ * 引用外部名字会当场 ReferenceError——而那两条断言是锁定的，不许改。 */
 function _renderKstarResultReviewCard(card, review) {
   if (!card || !review) return;
   const declaredSource = String(review.expectedSource || '');
@@ -11065,7 +10686,7 @@ function _renderKstarResultReviewCard(card, review) {
   const actual = review.actualResult
     ? `<div class="chat-kstar-status"><strong>${escapeHtml(t('kstar.review.actual'))}</strong> ${escapeHtml(review.actualResult)}</div>` : '';
   // 没有预期可比时不摆"Agent 评估"（`none` 档，或声明了来源却没有正文）：
-  // 此时只显示实际结果和处置，不呈现缺少比较依据的差异判定。
+  // 这时"系统已根据预期与实际判定差异"这句本身就是空话（契约 §一：只显示实际结果 + 处置）。
   const evaluation = hasExpected
     ? `<div class="chat-kstar-status"><strong>${escapeHtml(t('kstar.review.agent_eval', 'Agent 评估'))}</strong> ${escapeHtml(t('kstar.review.agent_eval_hint', '系统已根据预期与实际自动判定差异；你只需确认事实是否准确。'))}</div>`
     : '';
@@ -11106,8 +10727,10 @@ async function _resolveKstarResultReview(card, review, action) {
   }
 }
 
-/* 资产审批卡片：渲染、编辑和处置由 modules/chat-asset-approval.js 提供，
- * 这里负责挂载。模块缺失必须报告错误，不能留下无提示的空白区域。 */
+/* ── 资产审批卡片（specs/008 US-406）──────────────────────────────────────
+ * 卡片本体（渲染 / 编辑 / 三态处置）在 `modules/chat-asset-approval.js`——它得能被
+ * 真实调用测试，而不是只靠"源码里有这一行"的断言（真机吃过一次亏：卡片渲染抛错被
+ * 吞掉，界面上只剩一块空白）。这里只留挂载点，模块缺席要吵，不要静默不挂。 */
 function _mountAssetApprovalCard(host, payload) {
   if (typeof ChatAssetApproval === 'undefined' || !ChatAssetApproval) {
     _convLog.warn('chat-asset-approval module missing; approval card not mounted');
@@ -11300,7 +10923,7 @@ async function _resolveWakeRequest(card, request, cid, decision) {
     });
     const data = await res.json();
     if (!data || data.ok === false) throw new Error(data?.error || 'wake decision failed');
-    // 需求口径：批准之后这张卡就可以退场——授权已经生效，
+    // 需求口径（2026-10-14 需求方）：批准之后这张卡就可以退场——授权已经生效，
     // 「点击生效了」的回执由工人气泡上的运行指示给出（过程徽章常显旋转/计时），
     // 留一张「已启动」的卡反而挡住输入区。拒绝没有别的信号能说明，保留定格回执
     // （已拒绝），否则用户点完就再无痕迹。
@@ -11558,7 +11181,7 @@ function _cleanupSlowSwitchForCid(cid) {
 
 
 
-// 中间区紧凑结果块：
+// 9.1 统一框架 · 中间区紧凑结果块（恢复自 e88275e1）：
 // 静态版结果块 HTML（用于 appendChatMessage 的字符串组合路径），供 Evidence /
 // Receipt 等内联内容使用；动态挂载用 _mountCompactResultBlock。
 function _compactResultBlockHtml(opts = {}) {
@@ -11661,7 +11284,7 @@ async function _resolveMarketplaceInstallRequest(card, req, cid, msgId, decision
 function _renderPersistedProcess(msgDiv, items, { expanded = false } = {}) {
   const bubble = msgDiv.querySelector('.chat-bubble');
   if (!bubble) return;
-  // 需求变更：过程轨迹不再用 details 折叠卡容器包裹，改普通
+  // 2026-09-11 需求变更：过程轨迹不再用 details 折叠卡容器包裹，改普通
   // div 平铺纯文本行（与流式路径同形态）。expanded 参数保留签名兼容但
   // 平铺恒显，无折叠语义。
   void expanded;
@@ -11674,7 +11297,7 @@ function _renderPersistedProcess(msgDiv, items, { expanded = false } = {}) {
     const itemEvent = item && item.type === 'event'
       ? item.event
       : (item && item.type === 'progress' ? item.event : null);
-    // 历史消息中的 plan 事件喂给顶部执行计划轨道
+    // 9.1 会话区域统一框架：历史消息中的 plan 事件喂给顶部执行计划轨道
     // （plan-rail.js，按当前会话幂等合并，重放不重复）。
     if (itemEvent && itemEvent.stream === 'plan' && typeof window.planRail !== 'undefined'
         && typeof window.planRail.restorePlanEvent === 'function') {
@@ -12602,6 +12225,40 @@ function _syncBubbleReferenceActionState(msgDiv) {
 // Attach small action buttons below the bubble. Kept outside the bubble so
 // they never overlap content. `getContent` is a callback so it can return the
 // latest text after streaming completes.
+async function _openCognitionCaptureFromBubble(msgDiv, getContent, cognitionBtn) {
+  const text = typeof getContent === 'function' ? String(getContent() || '') : '';
+  const messageId = String(msgDiv?.dataset?.msgId || '').trim();
+  if (!cognitionBtn || !text.trim() || !messageId || cognitionBtn.disabled) return false;
+
+  // The feature can load after the user has navigated elsewhere. Preserve the
+  // source task at click time so the evidence is never attributed to that
+  // later task.
+  const sourceCid = currentCid;
+  const loader = typeof loadRendererFeature === 'function'
+    ? loadRendererFeature
+    : window.loadRendererFeature;
+  if (typeof window.openCognitionCapture !== 'function' && typeof loader === 'function') {
+    cognitionBtn.disabled = true;
+    try {
+      await loader('personal-ontology');
+    } catch (error) {
+      _convLog.warn('cognition capture feature load failed', { error: error?.message || String(error) });
+    } finally {
+      cognitionBtn.disabled = false;
+    }
+  }
+  if (typeof window.openCognitionCapture !== 'function') return false;
+  try {
+    return window.openCognitionCapture({
+      conversationId: sourceCid,
+      messageId,
+    }) !== false;
+  } catch (error) {
+    _convLog.warn('cognition capture open failed', { error: error?.message || String(error) });
+    return false;
+  }
+}
+
 function _attachBubbleActions(msgDiv, getContent, opts = {}) {
   const includeArchive = opts.archive !== false;
   const includeRetry = opts.retry === true;
@@ -12634,6 +12291,7 @@ function _attachBubbleActions(msgDiv, getContent, opts = {}) {
   const copyButton = uiIconButton({ label: copyLabel, icon: 'copy', className: 'bubble-action-btn bubble-copy-btn' });
   const asideButton = uiIconButton({ label: asideLabel, icon: 'message-square', className: 'bubble-action-btn bubble-aside-btn' });
   const overflowItems = `${uiButton({ label: t('chat.message_select'), role: 'ghost', size: 'sm', icon: 'list', className: 'chat-bubble-menu-item bubble-select-btn', attrs: { role: 'menuitem', title: t('chat.message_select_title') } })}
+    ${includeArchive && !includeRetry ? uiButton({ label: t('cognition.capture.menu'), role: 'ghost', size: 'sm', icon: 'brain-circuit', className: 'chat-bubble-menu-item bubble-cognition-btn', attrs: { role: 'menuitem', title: t('cognition.capture.menu_title') } }) : ''}
     ${includeArchive ? uiButton({ label: t('chat.archive_btn'), role: 'ghost', size: 'sm', icon: 'book-open', className: 'chat-bubble-menu-item bubble-archive-btn', attrs: { role: 'menuitem', title: t('chat.archive_btn_title') } }) : ''}`;
   actions.innerHTML = `
     <span class="chat-bubble-direct-actions">${copyButton}${quoteButton}${asideButton}</span>
@@ -12647,6 +12305,7 @@ function _attachBubbleActions(msgDiv, getContent, opts = {}) {
   const copyBtn = actions.querySelector('.bubble-copy-btn');
   const quoteBtn = actions.querySelector('.bubble-quote-btn');
   const selectBtn = actions.querySelector('.bubble-select-btn');
+  const cognitionBtn = actions.querySelector('.bubble-cognition-btn');
   const asideBtn = actions.querySelector('.bubble-aside-btn');
   if (includeRetry) _attachBubbleRetryBtn(directActions, msgDiv);
   _wireBubbleActionMenu(actions);
@@ -12724,6 +12383,10 @@ function _attachBubbleActions(msgDiv, getContent, opts = {}) {
     e.stopPropagation();
     if (selectBtn.disabled) return;
     _enterMessageSelection(msgDiv);
+  });
+  cognitionBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void _openCognitionCaptureFromBubble(msgDiv, getContent, cognitionBtn);
   });
   copyBtn?.addEventListener('click', async (e) => {
     e.stopPropagation();
@@ -12905,7 +12568,7 @@ function _trackChatSendResult(result, data = {}) {
 
 /** 「新任务」：像市面主流 AI 助手一样，直接进入一个空的会话界面。
  *  后端创建一个 normal 会话，前端立即进入该会话（无需先输入）。 */
-/** 去掉结构化点名标记与标点后是否还剩任务文字。
+/** 去掉结构化点名标记与标点后是否还剩任务文字（FR-015 / EC-06；验收报告 MA-08）。
  *
  *  仅 @ 成员、仅标点或空白都不构成任务：首页原先只看「正文非空」，于是只 @ 两个
  *  成员也会创建会话、启动模型，模型只能回一句「你只 @ 了我，但没说要做什么」。
@@ -12938,7 +12601,7 @@ async function handleNewChatSubmit() {
     await uiAlert(t('oss.task_required'));
     return;
   }
-  // 仅 @ 成员 / 仅标点 / 空白不启动：先在输入框旁提示补充任务，不要
+  // 仅 @ 成员 / 仅标点 / 空白不启动（MA-08）：先在输入框旁提示补充任务，不要
   // 创建会话并调用模型。引用与有效附件按原有规则放行。
   const intentAttachments = (typeof _chatAttachList === 'function' ? _chatAttachList(DRAFT_CID) : [])
     .filter((item) => item.status !== 'error');
@@ -12946,7 +12609,7 @@ async function handleNewChatSubmit() {
     await uiAlert(t('run_center.create_task_required'));
     return;
   }
-  // 首页提交保护：连按 Enter 或双击发送时，
+  // 首页提交保护（FR-016 / SC-004；验收报告 MA-04）：连按 Enter 或双击发送时，
   // 第二次进入必须在**首个 await 之前**被挡下——模型检查与会话创建都在 await 之后，
   // 只靠禁用按钮太晚，两次调用会各自创建一个会话、拿到不同 cid，后端幂等无法补救。
   // 失败在 finally 里恢复：改完草稿可以立即重试。
@@ -13041,6 +12704,12 @@ async function _submitNewChatIntent(input, raw, quotes) {
     if (!data.ok) throw new Error(data.error || t('chat.create_conv_failed'));
     const conv = data.conversation;
     convId = conv.conversation_id;
+    // The remembered space was consumed by this conversation. Keep the
+    // documented "remembers it for the NEXT new chat" semantics instead of
+    // silently binding every later normal conversation to that space.
+    if (newChatSpaceId && typeof window.clearNewChatSpaceId === 'function') {
+      try { window.clearNewChatSpaceId(); } catch (_) { /* best-effort */ }
+    }
     // Optimistic title from the user-visible text (without recipient routing).
     // Use the shared `_autoTitle` so this matches backend `autoTitle` —
     // otherwise the optimistic + backend-refreshed titles disagree and
@@ -13118,7 +12787,8 @@ async function _submitNewChatIntent(input, raw, quotes) {
   // Carry the new-chat recipient pick into the new conv's per-cid state so
   // the chip keeps the chosen agent instead of snapping back to commander.
   _transferNewChatRecipientTo(convId);
-  // 多 Agent：落地页选择的会话成员与按来源配置随首条消息进入新会话。
+  // 多 Agent：落地页选的会话成员与按来源配置跟随这条消息进入新会话
+  // （FR-016：接受后成员与模型保留，用户无需重新选择）。
   if (window.composerMembers && typeof window.composerMembers.transferTarget === 'function') {
     window.composerMembers.transferTarget('new-chat', convId);
   }
@@ -13133,9 +12803,10 @@ async function _submitNewChatIntent(input, raw, quotes) {
   // execution-config override) follows the message. Recipient + override were
   // already transferred to convId above, so resolve against the new cid.
   const newChatExecConfig = _executionConfigForSend('conversation', recipientSnapshot);
-  // 幂等键同样覆盖落地页首条消息：失败重发复用同一 id。
+  // 幂等键同样覆盖落地页首条消息（EC-07）：失败重发复用同一 id。
   const newChatSubmitRequestId = _submitRequestIdFor(convId, raw);
-  // 首页与会话路径使用相同的成员、点名和按来源配置载荷。
+  // 首页路径同样携带成员/点名/按来源配置载荷（复盘 2026-09-20：
+  // 之前只有会话路径接了这个，首页手打 @ 的提交把结构化逻辑全绕过了）。
   const newChatMemberPayload = _composerMemberPayload('conversation', content);
   const newChatHasMembers = Array.isArray(newChatMemberPayload.member_agent_ids)
     && newChatMemberPayload.member_agent_ids.length > 0;
@@ -13204,11 +12875,11 @@ async function _tryTemplateHandoffReply(cid, raw) {
   }
 }
 
-// ─── 多 Agent 提交载荷 ──────────────────────────────────────
+// ─── 多 Agent 提交载荷（FR-016/017） ──────────────────────────────────────
 // 一次提交记录：正文（含点名标记）、点名身份、会话成员快照、本条分工（点名∩成员）
 // 与按来源的模型配置。成员为空时完全沿用旧单接收者载荷。
 
-// 提交幂等键：一次「提交意图」一个 id；未被接受时保留，重发复用同一个
+// 提交幂等键（EC-07）：一次「提交意图」一个 id；未被接受时保留，重发复用同一个
 // id，让主进程确认原提交而不是新建一次运行。草稿文字变了＝新的意图，换新 id。
 const _submitIntentByCid = new Map();   // cid → { id, text }
 const _pendingSubmitDraftByCid = new Map(); // cid → { id, draft }; kept until explicit acceptance
@@ -13299,6 +12970,10 @@ function _submitRequestIdFor(cid, text) {
   return _newSubmitRequestId(cid, text);
 }
 
+function _mintSubmitRequestId() {
+  return `req_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function _newSubmitRequestId(cid, text) {
   const key = String(cid || '');
   const id = `req_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
@@ -13312,7 +12987,7 @@ function _clearSubmitIntent(cid, id) {
   if (current && (!id || current.id === id)) _submitIntentByCid.delete(key);
 }
 
-/** 去掉点名标记后的「任务意图」文本：只剩成员/空白/标点＝没有明确意图。 */
+/** 去掉点名标记后的「任务意图」文本：只剩成员/空白/标点＝没有明确意图（EC-06）。 */
 function _composerIntentText(text, target = 'conversation') {
   let out = String(text || '');
   const cm = window.composerMembers;
@@ -13342,11 +13017,11 @@ function _composerMemberPayload(target, text) {
   // 没有显式成员、正文里也没有点名 → 完全走旧路径，不发成员载荷。
   if (!members.length && !mentions.length) return {};
   const out = {};
-  // 手打 @ 也算本条点名：只留痕（审计 / 顺序协作判定），不因此自动增员。
+  // 手打 @ 也算本条点名：只留痕（审计 / 顺序协作判定），不因此自动增员（FR-004）。
   if (mentions.length) out.mention_agent_ids = mentions;
   if (!members.length) return out;
   // 协调者（CogSeed）不是 agent 成员：把它塞进 member_agent_ids 会让主进程按
-  // agent 校验失败并整条拒绝提交，所以这里只发真正的执行者 id。
+  // agent 校验失败并整条拒绝提交，所以这里只发真正的执行者 id（FR-003）。
   const agentIds = cm.agentMemberIds ? cm.agentMemberIds(members) : [];
   if (agentIds.length) out.member_agent_ids = agentIds;
   const groups = cm.configGroups(target);
@@ -13355,7 +13030,7 @@ function _composerMemberPayload(target, text) {
     // 单一来源：沿用既有单套 execution_config 语义（内部共享或唯一外接）。
     out.execution_config = configs[groups[0].id];
   } else if (groups.length > 1 && configs) {
-    // 多来源：按来源下发，绝不把内部连接/模型串到外接实例。
+    // 多来源：按来源下发，绝不把内部连接/模型串到外接实例（FR-007/SC-002）。
     out.execution_configs = configs;
   }
   return out;
@@ -13369,7 +13044,7 @@ async function handleChatSubmit() {
   // A bare quote with no extra text is a legitimate "look at this" forward;
   // only reject when both the textarea AND the quote are empty.
   if (!raw && !_getQuotes(currentCid).length) return;
-  // 首页与会话用同一条意图检查：仅 @、仅标点或空白不启动模型。
+  // 首页与会话用同一条意图检查（MA-08）：仅 @、仅标点或空白不启动模型。
   const convIntentAttachments = (typeof _chatAttachList === 'function' ? _chatAttachList(currentCid) : [])
     .filter((item) => item.status !== 'error');
   if (!_getQuotes(currentCid).length && !convIntentAttachments.length && !_hasTaskIntent(raw, 'conversation')) {
@@ -13419,7 +13094,7 @@ async function handleChatSubmit() {
     return;
   }
   const attachments = attachList.filter((a) => a.status !== 'error').map((a) => a.name);
-  // 正文只剩成员标记 / 空白 / 标点时没有明确任务意图，不启动运行；
+  // EC-06：正文只剩成员标记 / 空白 / 标点时没有明确任务意图，不启动运行；
   // 附件或引用仍在时沿用既有规则（引用本身就是「看这个」的有效意图）。
   if (!_composerIntentText(raw) && !attachments.length && !quotes.length) {
     uiToast(t('composer.members.need_task'), { variant: 'warning' });
@@ -13448,7 +13123,7 @@ async function handleChatSubmit() {
       return;
     }
     const queuedExecConfig = _executionConfigForSend('conversation', recipientSnapshot);
-    // 排队消息同样要冻结本次成员 / 点名 / 按来源配置：排到队列末尾才真正
+    // 排队消息同样要冻结本次成员 / 点名 / 按来源配置（FR-016）：排到队列末尾才真正
     // 发送，若只带 legacy 单套配置，多成员快照就会丢。
     const queuedMemberPayload = _composerMemberPayload('conversation', requestText);
     const queuedHasMemberConfig = !!(queuedMemberPayload.execution_config
@@ -13546,7 +13221,8 @@ async function handleChatSubmit() {
   };
   // 发送即清 composer 引用条（视觉反馈：引用已随消息发出）
   if (typeof window !== 'undefined' && typeof window.clearChatTaskRefChips === 'function') window.clearChatTaskRefChips();
-  // 「发送后自动清空」不是手动删除标记：仅重置标记基线，保留会话成员与模型配置。
+  // 「发送后自动清空」不是手动删除标记：重置标记基线，会话成员与模型配置保留
+  // （FR-002/FR-016）。
   if (window.composerMembers) window.composerMembers.resetDraftTracking('conversation');
   let sendResult = null;
   try {
@@ -13865,7 +13541,12 @@ function _makeConvChatController(cid, options = {}) {
     historyEl: 'chat-history',
     inputEl: 'chat-input',
     sendBtnEl: 'chat-send-btn',
+    // Identity for endpoints/queue; NOT the currently viewed conversation.
     getCurrentId: () => cid,
+    // The shared #chat-history DOM must only receive the conversation that is
+    // actually on screen. `getCurrentId` is a captured id and must never be
+    // used as the "am I still visible?" test (see createChatController).
+    isViewActive: (id) => id === currentCid,
     historyEndpoint: (id) => _historyRequestUrl(id),
     streamEndpoint: (id) => `/api/conversations/${id}/send/stream`,
     features: {
@@ -13905,7 +13586,7 @@ function _makeConvChatController(cid, options = {}) {
         if (msgEl && Number.isFinite(options.sendWallMs)) {
           msgEl.dataset.localSendMs = String(options.sendWallMs);
         }
-        // 发送即起计：面板与计时器在发送这一刻创建
+        // 发送即起计（交互设计 2026-09-09）：面板与计时器在发送这一刻创建
         // 并开始走秒，不等模型首事件（首 token 前的数秒空窗里用户就有
         // 「已发出、正在跑」的反馈）。预热失败不阻塞发送链路。
         if (msgEl && typeof window.chatStreamPrewarm === 'function') {
@@ -14542,7 +14223,7 @@ async function _cliFallbackGuideUser() {
 async function sendInConversation(cid, content, extra, options = {}) {
   if (!cid) return { started: false, aborted: false, errored: false, result: 'failure' };
   const startedAt = performance.now();
-  // 任务耗时本地计时：用户点击发送的瞬间（渲染
+  // 任务耗时本地计时（交互设计 2026-09-08 需求）：用户点击发送的瞬间（渲染
   // 进程墙钟）——计时完全本地，不含 IPC/网络往返，不依赖模型侧任何数据
   // （模型收到消息时间/开始思考时刻/吞吐等）。挂到当前会话 pending 记录，
   // 由首个流事件转移到面板（chat-stream 的 ticker/终态都读它）。
@@ -14608,7 +14289,14 @@ async function sendInConversation(cid, content, extra, options = {}) {
     }
     // Queued input starts a new execution stream after the current one ends,
     // so it must not be merged into the active task-turn sample.
-    enqueueMessage(cid, content, '', { direct: true, extra });
+    // The queue only dequeues on an exact acceptance receipt, which needs a
+    // request id; callers like form submit don't mint one, and without it the
+    // head item replays after every stream end. Mint without touching the
+    // composer's submit intent — this text isn't the composer draft.
+    const queuedExtra = String(extra?.submit_request_id || '').trim()
+      ? extra
+      : { ...(extra || {}), submit_request_id: _mintSubmitRequestId() };
+    enqueueMessage(cid, content, '', { direct: true, extra: queuedExtra });
     return { started: false, queued: true, aborted: false, errored: false };
   }
 
@@ -14721,22 +14409,6 @@ function _removeEmptyStreamingPlaceholder(ph) {
   ph.remove();
 }
 
-/** 幂等地把"运行中"重新点亮到该 actor 占位的折叠入口上（活跃回合每拍调用一次）。
- *  与 chat-stream 的活跃态共用同一套类名与文案 key，不新造第二套视觉。 */
-function _reassertActorLive(ph) {
-  try {
-    if (!ph || !ph.parentElement || !ph.querySelector) return;
-    const badge = ph.querySelector('.cs-badge');
-    if (!badge || badge.querySelector('.cs-badge-live')) return;
-    const el = document.createElement('span');
-    el.className = 'cs-badge-live';
-    el.setAttribute('role', 'status');
-    el.innerHTML = '<span class="cs-loading-spinner"></span>'
-      + `<span class="cs-badge-live-label">${text('run_center.action_working')}</span>`;
-    badge.insertBefore(el, badge.firstChild);
-  } catch (_) { /* 运行态是提示，不允许它打断渲染 */ }
-}
-
 function _removeEmptyActorPlaceholder(cid, actorId, turnId) {
   if (!cid || !actorId) return;
   const targetKey = _phKey(cid, actorId, turnId);
@@ -14770,8 +14442,9 @@ function _settleDanglingActorPlaceholders(cid, opts = {}) {
   // the file was actually written. The two diverge whenever an LLM emits a
   // real `<<<skill-file>>>` block inside a markdown fence (occurs sometimes
   // mid-skill-create): bus persists the clean summary, renderer's streamBuf
-  // still carries the in-fence body. Re-stripping with the same code guard
-  // preserves that divergence, so settlement must remove the orphan instead.
+  // still carries the in-fence body. Settle's old `_streamingSetFinal`
+  // re-strip used the same code-guard, so the body kept leaking; the patch
+  // at 944c3409 didn't fix the underlying mismatch.
   //
   // Removing the orphan ends the divergence — the persisted bubble (matched
   // by `data-msg-id`) carries the canonical text + created-agent / skill
@@ -14853,8 +14526,9 @@ function _observeConversationRunFromPlanAction(cid, opts = {}) {
 
   // The observer opens a second `groupChat.events` subscription for this cid,
   // which runs alongside the primary `conversations.sendStream` and relays the
-  // same event volume. Record the caller so duplicate subscriptions can be
-  // traced to the code path that opened them.
+  // same event volume. We could not tell from the logs which code path starts
+  // it in the common send flow (the 2s `_scheduleBackendRunRediscovery` debounce
+  // did not match the observed 229ms gap), so record the caller here.
   _convLog.info('conversation run observer started', {
     cid,
     source: String(opts.source || 'unspecified'),
@@ -15861,6 +15535,7 @@ function _activityDurationMs(msg) {
 }
 
 function _activityTerminalText(msg, state, errorDetail = '') {
+  if (state === 'waiting_input') return t('chat.stream_waiting_input');
   const summary = msg && msg._activitySummary && typeof msg._activitySummary === 'object'
     ? msg._activitySummary
     : null;
@@ -16075,7 +15750,8 @@ function _cancelPendingStreamRaf(msg) {
 // agent edit chats skip it by design).
 function _streamingSetFinal(msg, text, { archive = false } = {}) {
   _hideThinking(msg);
-  _streamingFinishActivity(msg, _activityTerminalText(msg, 'completed'), 'completed');
+  const terminalStatus = msg.dataset.terminalStatus || 'completed';
+  _streamingFinishActivity(msg, _activityTerminalText(msg, terminalStatus), terminalStatus);
   const finalEl = msg.querySelector('[data-role="final"]');
   if (!finalEl) return;
   _cancelPendingStreamRaf(msg);
@@ -16090,6 +15766,10 @@ function _streamingSetFinal(msg, text, { archive = false } = {}) {
     _paintStreamingFinalMarkdown(msg, finalEl, display);
   }
   finalEl.style.display = '';
+  // The agent may have written a file it named mid-stream: re-check misses.
+  if (typeof window !== 'undefined' && typeof window.decorateChatPathCodes === 'function') {
+    void window.decorateChatPathCodes(finalEl, { fresh: true });
+  }
   msg.dataset.finalText = display || '';
   delete msg.dataset.streamBuf;
   delete msg.dataset.streamDisplay;
@@ -16107,7 +15787,7 @@ function _streamingSetFinal(msg, text, { archive = false } = {}) {
   // line (e.g. the model answered in one shot with no reasoning / tool
   // calls), keep the initial display:none so we don't render an empty
   // "process info" bubble.
-  // 需求变更：过程轨迹已平铺（无折叠卡），finalize 只按"有无
+  // 2026-09-11 需求变更：过程轨迹已平铺（无折叠卡），finalize 只按"有无
   // 过程行"控制显隐——空回合（中断桩）与正常回合同形态恒显，无展开态可谈。
   const details = msg.querySelector('.stream-process');
   if (details) {
@@ -16251,7 +15931,7 @@ function _finishStreamingMsg(cid) {
   // failures are safe here: the backend task is cancelled/terminal by then,
   // so the re-check finds nothing to re-establish.
   _scheduleBackendRunRediscovery(cid);
-  // 状态自愈兜底：turn 结束信号与 UI 状态机竞态
+  // 状态自愈兜底（2026-09-14 Bug3 修复）：turn 结束信号与 UI 状态机竞态
   // 可能残留 busy 标记 → 队列永远停在"待发送"。延迟 1.2s 再跑一次保险丝
   // （_healStaleGroupBusy 自带活跃控制器守卫，幂等）。
   setTimeout(() => _healStaleGroupBusy(cid), 1200);
@@ -16345,6 +16025,10 @@ function _pinMessageToTopWithDynamicSpacer(msgEl, container) {
 //   inputEl:         HTMLTextArea  — the send textarea
 //   sendBtnEl:       HTMLElement   — send/stop button
 //   getCurrentId():  returns the target id (cid / skill id / agent id)
+//   isViewActive(id): optional; true when `id` may render into the shared view.
+//                     Defaults to true for single-view editors. Conversation
+//                     chat passes `id === currentCid`; getCurrentId is a
+//                     captured identity and is NOT a visibility check.
 //   streamEndpoint(id): returns the URL string for the streaming POST
 //   historyEndpoint(id): returns the URL for GET history
 //   clearEndpoint(id):   (optional) URL for DELETE history
@@ -16818,10 +16502,20 @@ function createChatController(config) {
             // its buffer — drop them so the bubble stays frozen at the "stopped" state
             // instead of accumulating more deltas / a final reply behind it.
             if (pending?.aborted) continue;
-            // Scene controllers may change their active id. Main-chat controllers
-            // instead own a fixed cid: their handlers must retain background
-            // content without inserting it into another task's shared history.
-            if (id === config.getCurrentId()) {
+            // Switched away mid-stream: the placeholder bubble was detached by
+            // the new view's history reset, so rendering deltas into it is wasted
+            // work on an orphan node (markdown / typeset / strip). The turn keeps
+            // running server-side and switch-back rebuilds from disk, so we just
+            // skip the render while off-view — do NOT abort (that would stop the
+            // agent's turn). Scene hooks still run so edit-scene state is intact.
+            //
+            // `getCurrentId()` is the controller's captured identity, not the
+            // visible conversation. Comparing id to it is always true; the
+            // view-scope predicate is the only correct cross-cid guard.
+            const viewActive = typeof config.isViewActive === 'function'
+              ? config.isViewActive(id) === true
+              : true;
+            if (viewActive) {
               _handleStreamEvent(id, msgEl, ev, { archive: features.archive, actorIdentity: !!features.actorIdentity });
             }
             if (hooks.onStreamEvent) hooks.onStreamEvent(ev, msgEl, id);
@@ -16962,8 +16656,8 @@ function createChatController(config) {
       inputEl.dataset.ctrlBound = '1';
       inputEl.addEventListener('keydown', (e) => {
         // Plain Enter sends; Shift/Cmd/Ctrl+Enter inserts a newline. Skip IME
-        // composition; keyCode 229 covers older Electron / Safari builds
-        // where `isComposing` is occasionally inaccurate.
+        // (CLAUDE.md §8 — keyCode 229 catches older Electron / Safari builds
+        // where `isComposing` is occasionally inaccurate).
         if (e.isComposing || e.keyCode === 229) return;
         if (_handleModifiedComposerEnter(e)) return;
         if (_isPlainComposerEnter(e)) {
@@ -16979,6 +16673,10 @@ function createChatController(config) {
 }
 
 function _handleStreamEvent(cid, msg, ev, { archive = false, actorIdentity = false } = {}) {
+  // NOTE: do not gate on `currentCid` here. createChatController is also used
+  // by the Agent/Skill editors, whose ids are not conversation cids. The
+  // conversation controller passes `isViewActive`; _ensureActorPlaceholder
+  // keeps the shared chat-history writers scoped.
   if (ev.type === 'progress') {
     const evt = ev.event && ev.event.stream ? ev.event : null;
     const line = evt ? (_formatEventLine(evt) || ev.text) : ev.text;
@@ -17024,6 +16722,10 @@ function _handleStreamEvent(cid, msg, ev, { archive = false, actorIdentity = fal
       && window.chatStreamHasPanel(cid);
     if (!_csTL) _streamingAppendFinalDelta(msg, ev.text || '');
   } else if (ev.type === 'final') {
+    // Group messages are authoritative and carry actor/turn identity. The
+    // request-level final aggregates the last actor and must never overwrite
+    // the initial placeholder (which may already belong to another actor).
+    if (actorIdentity) return;
     _streamingSetFinal(msg, ev.text, { archive });
     // Attach input-form widget if the final event carries one. Main
     // already stripped the fenced block from `ev.text`, so the bubble
@@ -17054,9 +16756,6 @@ function _handleStreamEvent(cid, msg, ev, { archive = false, actorIdentity = fal
 // globally. Falling back to actor id is legacy-only for older events/history
 // reconciliation paths that cannot know the original turn id.
 const _groupPlaceholders = new Map(); // key = `${cid}:turn:${turnId}` or `${cid}:actor:${actorId}` → element
-// Buffered terminal/process events retain their own node for replay. null means
-// history claimed a terminal node; replay must not fall back to a new turn.
-const _bufferedTerminalPlaceholders = new WeakMap();
 
 function _normaliseTurnId(turnId) { return turnId == null ? '' : String(turnId); }
 function _phKey(cid, actorId, turnId) {
@@ -17073,7 +16772,7 @@ function _eventTurnId(evData) {
 // 上（而不是共用的发送占位）；后续 `chat.item` / `chat.turn.completed` 只带
 // turnId，用本表回查同一锚点。不这么做时派单链里 commander 与 worker 的活动
 // 流会同挂发送占位 → 折叠条归属错（看起来像主 Agent 在执行）、一次任务画成
-// 两条并行线。
+// 两条并行线（2026-10-13 需求方截图）。
 const _chatStreamAnchors = new Map(); // key = `${cid}::turn:${turnId}` → { el, actorId }
 
 function _chatAnchorKey(cid, turnId) {
@@ -17092,17 +16791,14 @@ function _resolveChatStreamAnchor(cid, chatEvent, fallbackEl, turnIdHint) {
   if (!cid || !chatEvent || typeof chatEvent !== 'object') return fallbackEl;
   const tid = _normaliseTurnId(turnIdHint || chatEvent.turnId);
   const key = _chatAnchorKey(cid, tid);
-  // A background task owns its detached message tree. Keep streaming into it;
-  // only a detached anchor in the visible task needs history reconciliation.
-  const background = typeof currentCid !== 'undefined' && cid !== currentCid;
-  const live = (el) => !!(el && (el.parentElement || background));
+  const live = (el) => !!(el && el.parentElement);
   const bind = (anchor, actorId) => {
     if (key) _chatStreamAnchors.set(key, { el: anchor, actorId });
     return anchor;
   };
   // 轮询/历史回放会把原锚点（或发送占位）摘出 DOM：这时必须按 actor 重新领养/新建，
   // 否则活动流会画进脱树的节点——用户看不到过程，而 `chatStreamHasPanel` 仍为 true，
-  // 连已有过程 rail 也会被错误去重。
+  // 连老过程 rail 也被去重掉（真机 2026-10-14 00:30 的 30 条丢弃）。
   const remint = (actorId) => {
     if (!actorId) return fallbackEl;
     const ph = _ensureActorPlaceholder(cid, actorId, fallbackEl, tid, undefined, undefined, { contentBearing: true });
@@ -17125,8 +16821,8 @@ function _resolveChatStreamAnchor(cid, chatEvent, fallbackEl, turnIdHint) {
 }
 
 /** 话权交给「某个 agent」时返回该 agent id，其余（空 / commander / user）返回 ''。
- *  交出方（commander）据此立即终态化：它的回合还挂着（等待汇报），但此刻
- *  它没有在跑——不摘掉 spinner/计时就成了「两个执行」并行。 */
+ *  交出方（commander）据此立即终态化：它的回合还挂着（R-11 等齐汇报），但此刻
+ *  它没有在跑——不摘掉 spinner/计时就成了「两个执行」并行（2026-10-13 需求）。 */
 function _yieldedFloorActor(state) {
   const floor = String((state && state.active_recipient) || '');
   if (!floor || floor === 'commander' || floor === 'user') return '';
@@ -17221,13 +16917,16 @@ function _refreshActorPlaceholders(cid, actorId) {
 }
 
 function _ensureActorPlaceholder(cid, actorId, fallbackPh, turnId, triggerMsgId, startedAtMs, opts = {}) {
+  // Never mint or revive a placeholder for a conversation that is not on
+  // screen. The #chat-history node is shared, so a background run's process
+  // event would otherwise appear under the new conversation's header.
+  if (typeof currentCid !== 'undefined' && cid !== currentCid) return null;
   const tid = _normaliseTurnId(turnId);
   const sourceMsgId = _normaliseTurnId(triggerMsgId);
   const k = _phKey(cid, actorId, tid);
   const allowFallback = !!actorId && actorId !== 'commander';
-  const background = typeof currentCid !== 'undefined' && cid !== currentCid;
   let ph = _groupPlaceholders.get(k);
-  if (ph && (ph.parentElement || background)) {
+  if (ph && ph.parentElement) {
     _stampPlaceholderTriggerMsg(ph, sourceMsgId);
     _seedPlaceholderActivityStart(ph, startedAtMs);
     return ph;
@@ -17248,10 +16947,17 @@ function _ensureActorPlaceholder(cid, actorId, fallbackPh, turnId, triggerMsgId,
   if (actorId === 'commander') {
     const floor = _serverFloorByCid.get(cid) || '';
     if (floor && floor !== 'commander' && floor !== 'user') {
-      // Keep commander process events on its own live fallback placeholder after
-      // the floor moves. Never render worker steps into the commander bubble.
+      // The floor moving to an agent must not make the commander's own process
+      // events vanish: dropping them left the user with an empty-looking bubble and
+      // no execution detail at all (578 'group process target missing' warnings on
+      // 2026-10-13, nearly all of them actor=commander). Attach to the existing
+      // fallback placeholder when it is live; only truly targetless events are
+      // dropped. The bubble still belongs to the commander, so its steps stay its
+      // own — no worker step is ever rendered into it.
       if (fallbackPh && fallbackPh.parentElement) return fallbackPh;
-      // 历史回放可能重建并摘掉 seg 气泡，使 fallback 脱树；带内容的过程事件仍需活跃承载点。
+      // 真机 2026-10-14 00:30：commander 派单后，它的 seg 气泡会被历史回放/轮询
+      // 重建摘掉（`_finalizeActorPlaceholder` 遇到同签名已渲染消息会 remove 占位），
+      // 于是 fallback 脱树 → 收尾综合的 process 事件再次被丢（30 条）。
       // 带内容的事件不能丢：落到下面的常规路径，按该 actor 的活占位/兜底重建一条
       // 真实气泡来承载它的过程（空事件流仍由上面的 return null 拦住，mint 不出
       // 空气泡来闪）。这是「空泡防闪」与「过程不可丢」的分界：有没有内容。
@@ -17271,10 +16977,13 @@ function _ensureActorPlaceholder(cid, actorId, fallbackPh, turnId, triggerMsgId,
   // 按 dataset.fromActor 判定占位归属。
   for (const [liveK, live] of Array.from(_groupPlaceholders.entries())) {
     if (!liveK.startsWith(`${cid}:`)) continue;
+    // Never revive another conversation's placeholder into the currently
+    // displayed history — the node must wait until its own conversation is
+    // opened again (the history reload of that conversation re-attaches it).
+    if (typeof currentCid !== 'undefined' && cid !== currentCid) continue;
     if (!live || live.dataset.finalized === '1') continue;
     if (live.dataset.fromActor !== actorId) continue;
-    // Reuse detached background nodes, but attach them only to their own view.
-    if (!live.parentElement && !background) {
+    if (!live.parentElement) {
       // 视图切走时脱独的占位（map 里还在、DOM 里没了）：复活并挂回容器，
       // 而不是跳过它去新建——sendStream/observer 的事件 closure 仍指向
       // 该节点，复活它才能保住「一个 actor 一条气泡」。否则切回后
@@ -17291,10 +17000,6 @@ function _ensureActorPlaceholder(cid, actorId, fallbackPh, turnId, triggerMsgId,
       _streamingEnsureActivityTimer(live);
     }
     _groupPlaceholders.delete(liveK);
-    if (tid && live.dataset.turnId && tid !== live.dataset.turnId) {
-      if (!live._groupTurnAliases) live._groupTurnAliases = new Set();
-      live._groupTurnAliases.add(live.dataset.turnId);
-    }
     if (tid) live.dataset.turnId = tid;
     _stampPlaceholderTriggerMsg(live, sourceMsgId);
     _seedPlaceholderActivityStart(live, startedAtMs);
@@ -17326,7 +17031,7 @@ function _ensureActorPlaceholder(cid, actorId, fallbackPh, turnId, triggerMsgId,
   // turn-2 deltas. The `finalized` flag is stamped by
   // `_consumeActorPlaceholder` when a turn ends; once set, the bubble is
   // a finished history record and must not be reused as a streaming target.
-  if (fallbackPh && (fallbackPh.parentElement || background)
+  if (fallbackPh && fallbackPh.parentElement
       && fallbackPh.dataset.finalized !== '1'
       && (!fallbackPh.dataset.fromActor || fallbackPh.dataset.fromActor === actorId)
       && (!fallbackPh.dataset.turnId || !tid || fallbackPh.dataset.turnId === tid)) {
@@ -17337,11 +17042,7 @@ function _ensureActorPlaceholder(cid, actorId, fallbackPh, turnId, triggerMsgId,
     _groupPlaceholders.set(k, fallbackPh);
     return fallbackPh;
   }
-  // A worker may start after navigation, before it has any placeholder. Build
-  // its own detached tree rather than borrowing the currently visible history.
-  const container = background
-    ? document.createDocumentFragment()
-    : document.getElementById('chat-history');
+  const container = document.getElementById('chat-history');
   if (!container) return null;
   ph = _createStreamingAssistantMessage(container, { hiddenUntilActor: true, triggerMsgId: sourceMsgId });
   if (tid) ph.dataset.turnId = tid;
@@ -17394,66 +17095,6 @@ function _consumeActorPlaceholder(cid, actorId, turnId, opts = {}) {
   return ph || null;
 }
 
-function _groupTerminalActor(event) {
-  if (event.type === 'turn_silent') return String(event.actor || '');
-  const gm = event.type === 'message' && event.msg;
-  if (!gm || gm.from === 'user' || gm.dispatch) return '';
-  return event.turn_end || gm.from === 'commander' && gm.seg !== undefined
-    || _groupMessageSystemKind(gm) === 'kstar_review' ? String(gm.from || '') : '';
-}
-
-function _consumeGroupTerminalPlaceholder(cid, event) {
-  if (_bufferedTerminalPlaceholders.has(event)) {
-    const ph = _bufferedTerminalPlaceholders.get(event);
-    _bufferedTerminalPlaceholders.set(event, null);
-    return ph;
-  }
-  const actor = _groupTerminalActor(event);
-  if (!actor) return null;
-  const tid = _eventTurnId(event) || _normaliseTurnId(event.msg?.turn_id || event.msg?.turnId);
-  let ph = _groupPlaceholders.get(_phKey(cid, actor, tid));
-  // A wake/task id may have been rebound to its exec id. Only an alias recorded
-  // during adoption proves that relationship; actor identity alone does not.
-  if (!ph && tid) {
-    const legacy = _groupPlaceholders.get(_phKey(cid, actor));
-    if (legacy && !legacy.dataset.turnId) ph = legacy;
-    for (const [key, candidate] of _groupPlaceholders) {
-      if (ph) break;
-      if (key.startsWith(`${cid}:`) && candidate?.dataset.fromActor === actor
-          && candidate.dataset.finalized !== '1' && candidate._groupTurnAliases?.has(tid)) { ph = candidate; break; }
-    }
-  }
-  if (!ph || ph.dataset.fromActor !== actor || ph.dataset.finalized === '1'
-      || !tid && ph.dataset.turnId) return null;
-  const consumed = _consumeActorPlaceholder(cid, actor, ph.dataset.turnId, { allowActorFallback: false });
-  if (consumed) _streamingFinishActivity(consumed, _activityTerminalText(consumed, 'completed'), 'completed');
-  return consumed;
-}
-
-function _takeBufferedTerminalForHistory(cid, gm) {
-  if (!gm.id) return undefined;
-  for (const event of _backgroundGroupEventBuffers.get(cid) || []) {
-    if (event.type !== 'message' || event.msg?.id !== gm.id || event.msg?.from !== gm.from) continue;
-    if (_bufferedTerminalPlaceholders.has(event)) {
-      const ph = _bufferedTerminalPlaceholders.get(event);
-      _bufferedTerminalPlaceholders.set(event, null);
-      return ph;
-    }
-  }
-  return undefined;
-}
-
-function _attachSettledGroupPlaceholder(cid, ph) {
-  if (!ph || cid !== currentCid) return;
-  if (!ph.parentElement || ph.parentElement.nodeType === 11) {
-    const container = document.getElementById('chat-history');
-    if (container) {
-      container.querySelector('.empty')?.remove();
-      _insertByTimestamp(container, ph);
-    }
-  }
-}
-
 // Polling/history reconciliation has no terminal bus-event envelope to prove
 // which live placeholder a persisted row belongs to. Only claim the exact
 // actor execution recorded on the message itself. General actor-only fallback
@@ -17462,11 +17103,6 @@ function _attachSettledGroupPlaceholder(cid, ph) {
 // boot-recovery interruption claiming an actor-only placeholder that itself has
 // no turn id; it cannot collide with a process-driven, turn-keyed live bubble.
 function _consumePlaceholderForHistoryRecord(cid, gm) {
-  const settled = _takeBufferedTerminalForHistory(cid, gm);
-  if (settled !== undefined) {
-    _attachSettledGroupPlaceholder(cid, settled);
-    return settled;
-  }
   const actorId = String(gm?.from || gm?._from || '');
   const turnId = _normaliseTurnId(gm?.turn_id || gm?.turnId || gm?._turn_id);
   if (!actorId) return null;
@@ -17634,6 +17270,7 @@ function _finalizeActorPlaceholder(ph, gm, cid, archive) {
   // Final markdown body: reuses the legacy helper which preserves the
   // .stream-process rail (collapsed if non-empty, hidden if empty) so
   // tool calls stay scannable after the reply lands.
+  ph.dataset.terminalStatus = gm.terminal_status || (gm.failure_kind ? 'failed' : 'completed');
   const text = String(gm.text || '');
   const failedAssistant = _isFailedAssistantContent(text, gm);
   _streamingSetFinal(ph, text, { archive: archive && !failedAssistant });
@@ -17658,8 +17295,8 @@ function _finalizeActorPlaceholder(ph, gm, cid, archive) {
     ph.appendChild(actionsRow);
   }
 
-  // Token 用量信息条（悬停显示）：落盘 gm 带 metrics 才渲染；
-  // `ph._msgMetrics` 同步给会话级统计行读取。
+  // Token 用量信息条（悬停显示）：落盘 gm 带 metrics（Task 4/5）才渲染；
+  // `ph._msgMetrics` 同步给会话级统计行（Task 8）读取。
   ph._msgMetrics = gm.metrics || null;
   ph._msgExecMeta = gm.exec_meta || null;
   _mountMsgMeta(ph, gm.metrics);
@@ -17867,8 +17504,7 @@ function _handleGroupBusEvent(cid, streamingMsg, evData, { archive = false } = {
     // rendered as bubbles. Consume the actor placeholder so the turn still
     // settles cleanly, then skip the visible message entirely.
     if (_groupMessageSystemKind(gm) === 'kstar_review') {
-      const ph = _consumeGroupTerminalPlaceholder(cid, evData);
-      _attachSettledGroupPlaceholder(cid, ph);
+      const ph = _consumeActorPlaceholder(cid, gm.from, _eventTurnId(evData));
       if (ph && ph.parentElement) {
         _finalizeActorPlaceholder(ph, gm, cid, archive);
       }
@@ -17911,8 +17547,7 @@ function _handleGroupBusEvent(cid, streamingMsg, evData, { archive = false } = {
       // it stays readable after the reply settles. If we don't have a
       // placeholder (history-replay race, or message arrived before any
       // state_changed), fall back to a fresh appendChatMessage.
-      const ph = _consumeGroupTerminalPlaceholder(cid, evData);
-      _attachSettledGroupPlaceholder(cid, ph);
+      const ph = _consumeActorPlaceholder(cid, gm.from, _eventTurnId(evData));
       if (ph && ph.parentElement) {
         _finalizeActorPlaceholder(ph, gm, cid, archive);
       } else {
@@ -17961,10 +17596,12 @@ function _handleGroupBusEvent(cid, streamingMsg, evData, { archive = false } = {
       }
       if (bubble) bubble.dataset.fromActor = String(gm.from || '');
     }
-    // Create agent placeholders from `state_changed`, not the commander's
-    // dispatch message. Pre-seeding each `gm.to` agent would interleave
+    // (Removed pre-seed-recipient-placeholder logic.) Earlier I pre-created
+    // placeholders for each `gm.to` agent on commander's dispatch message,
+    // hoping to pin bubble order to dispatch sequence. But that interleaves
     // dispatch bubbles with placeholders in the DOM (`A_dispatch, A_ph,
-    // B_dispatch, B_ph, ...`).
+    // B_dispatch, B_ph, ...`) — exactly the "messy realtime order" the user
+    // complained about.
     //
     // Bus naturally serializes top-level turns (one per-conversation runtime
     // inbox; sync queue.push + wake → microtask), and `markInFlight` is
@@ -17991,10 +17628,8 @@ function _handleGroupBusEvent(cid, streamingMsg, evData, { archive = false } = {
       startPolling(cid);
       if (cid === currentCid) _updateConvSendUI(cid);
     }
-    const bufferedTarget = _bufferedTerminalPlaceholders.get(evData);
-    const target = bufferedTarget || _ensureActorPlaceholder(cid, actor, streamingMsg, turnId, undefined, undefined,
+    const target = _ensureActorPlaceholder(cid, actor, streamingMsg, turnId, undefined, undefined,
       { contentBearing: true });
-    if (bufferedTarget) _attachSettledGroupPlaceholder(cid, bufferedTarget);
     if (!target) {
       _convLog.warn('group process target missing', {
         cid,
@@ -18057,7 +17692,7 @@ function _handleGroupBusEvent(cid, streamingMsg, evData, { archive = false } = {
           && window.chatStreamHasPanel(cid);
         if (!_chatPanelOwnsEvt) _renderAgentEvent(target, data.event);
         const evt = data.event || {};
-        // 把 plan 事件实时转发给顶部执行计划轨道
+        // 9.1 会话区域统一框架：把 plan 事件实时转发给顶部执行计划轨道
         // （plan-rail.js）。消息流内的 plan-announce 标签保持不变。
         if (evt.stream === 'plan' && typeof window.planRail !== 'undefined'
             && typeof window.planRail.onPlanEvent === 'function') {
@@ -18120,8 +17755,8 @@ function _handleGroupBusEvent(cid, streamingMsg, evData, { archive = false } = {
     // handed-off agent's reply.
     _serverFloorByCid.set(cid, typeof st.active_recipient === 'string' ? st.active_recipient : '');
     // 话权一旦交给某个 agent，交出方（commander）的气泡必须**立即终态化**：
-    // 它的回合还挂着（等待汇报），但此刻它没有在跑——不摘掉 spinner/计时
-    // 就变成「两个执行」并行。
+    // 它的回合还挂着（R-11 等齐汇报），但此刻它没有在跑——不摘掉 spinner/计时
+    // 就变成「两个执行」并行（2026-10-13 需求方截图）。
     const _floorNow = _yieldedFloorActor(st);
     if (_floorNow && typeof window.chatStreamYieldFloor === 'function') {
       try { window.chatStreamYieldFloor(cid, _floorNow); } catch (_) { /* 终态化失败不阻塞状态同步 */ }
@@ -18216,14 +17851,10 @@ function _handleGroupBusEvent(cid, streamingMsg, evData, { archive = false } = {
     //       useful to preserve; an empty zombie bubble is just noise.
     const actorId = String(evData.actor || '');
     if (actorId) {
-      const ph = _consumeGroupTerminalPlaceholder(cid, evData);
-      _attachSettledGroupPlaceholder(cid, ph);
+      const ph = _consumeActorPlaceholder(cid, actorId, _eventTurnId(evData));
       if (ph) {
         const processBody = ph.querySelector('[data-role="process"]');
-        const procLines = [
-          ...(processBody ? Array.from(processBody.children) : []),
-          ...Array.from(ph.querySelectorAll?.('.cs-flow-body > *') || []),
-        ];
+        const procLines = processBody ? Array.from(processBody.children) : [];
         const hasProcess = procLines.length > 0;
         // A silent turn that ONLY routed (a delegation call, plus the reads the
         // commander did to decide the routing) carries nothing worth showing:
@@ -18540,6 +18171,10 @@ function _streamingAppendFinalDelta(msg, piece) {
 // the live-generating row; tool/function/message items — redundant with
 // their dedicated streams).
 //
+// Icon palette (Unicode Geometric Shapes per CLAUDE.md §8). Each glyph has
+// exactly one semantic role — stick to this table when adding new streams:
+//
+//   ▶   reasoning start      ●   reasoning done
 // Process-pane text is plain content; _eventProcessKind maps events to SVG
 // icons and semantic CSS classes.
 function _formatEventLine(evt) {
@@ -18857,6 +18492,8 @@ function _renderAgentEvent(msg, evt) {
   //                  → outputPath / output
   //   stream='tool' + data.phase='end'                         (in-process tools)
   //                  → result_path / output
+  // Same UI affordance for both — the "symmetry is the entire point"
+  // call-out in cli-richer-output plan.
   const cliResult = stream === 'cli'
       && String(data?.type || '').toLowerCase() === 'tool-event'
       && data?.phase === 'result';
@@ -19012,6 +18649,9 @@ function _resolveConvReply(cid, text, isError) {
         const md = el.querySelector('.chat-bubble .markdown-body');
         if (md) typesetMath(md);
       }
+      if (typeof window.decorateChatPathCodes === 'function') {
+        void window.decorateChatPathCodes(el.querySelector('.chat-bubble .markdown-body'), { fresh: true, cid });
+      }
     } else {
       _attachFailedAssistantActions(el, () => _messageTextForActions(el, text));
       _handleModelOutputErrorForUi(cid, el, text, {
@@ -19160,7 +18800,7 @@ function abortConvStream(cid) {
 // arg is ignored (kept for call-site compatibility) — state is computed from
 // pendingConvs / messageQueues directly so callers don't have to stay in sync.
 function _updateConvSidebarBadge(cid, _unused) {
-  // 侧栏行不显示「进行中/排队」徽标。
+  // 侧栏行不显示「进行中/排队」徽标（用户设计确认：行内无装饰状态）。
   // 仅保留全局运行计数（顶部新聊天按钮 chip）与会话头状态更新。
   _refreshCommanderRunningChip();
   if (cid === currentCid) {
@@ -19180,85 +18820,30 @@ function _refreshAllConvBadges() {
   }
 }
 
-// 正在执行的会话（cid 列表）。pendingConvs 是唯一数据源：侧栏行流式点、
-// 顶栏计数、跳转入口都读它，不另算一套。
-function _runningConversationIds() {
-  const ids = [];
-  pendingConvs.forEach((state, cid) => {
-    if (state && state.aborted) return;
-    if (typeof cid === 'string' && cid) ids.push(cid);
-  });
-  return ids;
-}
-
-function _runningConversationTitle(cid) {
-  const list = Array.isArray(conversations) ? conversations : [];
-  const conv = list.find((c) => c && c.conversation_id === cid);
-  const title = conv && conv.title;
-  return title || t('chat.new_conv_title');
-}
-
-// 执行计数入口的点击行为（COGSEED-496）：单个任务直接进入会话，多个任务
-// 弹任务列表让用户选。菜单复用共享的 showContextMenu，不新造浮层。
-function _openRunningConversationMenu(ev) {
-  const ids = _runningConversationIds();
-  if (!ids.length) return;
-  if (ids.length === 1) {
-    if (typeof setView === 'function') setView('conversation', ids[0]);
-    return;
-  }
-  if (typeof showContextMenu !== 'function') return;
-  showContextMenu(ev, ids.map((cid) => ({
-    label: _runningConversationTitle(cid),
-    icon: 'activity',
-    onClick: () => {
-      if (typeof setView === 'function') setView('conversation', cid);
-    },
-  })));
-}
-
-// Right-aligned chip on the Commander sidebar button that surfaces "N in
-// flight" while group_chat streams are running. Source = pendingConvs Map
-// (same backing store the conv-item streaming dot reads), so chip + dot stay
-// in sync without a separate event channel.
-// 徽标本身是可点的执行入口（COGSEED-496）：挂在 #commander-running-chip
-// 挂载点内，用共享 uiButton 渲染——HTML 不允许 button 嵌 button，所以它必须
-// 是「新建任务」的兄弟节点。内容不变时只更新文案，避免每次流式事件重建节点。
+// Count badge on the rail "任务" entry (specs/008-shell-rail-layout) that
+// surfaces how many conversations are in flight. Source = pendingConvs Map
+// (same backing store the conv-item streaming dot reads), so badge + dot stay
+// in sync without a separate event channel. The full "N running" sentence is
+// appended to the rail button's accessible name.
 function _refreshCommanderRunningChip() {
-  const mount = document.getElementById('commander-running-chip');
-  if (!mount) return;
-  const ids = _runningConversationIds();
-  if (!ids.length) {
-    mount.hidden = true;
+  const chip = document.getElementById('commander-running-chip');
+  if (!chip) return;
+  const button = document.getElementById('task-nav-btn');
+  const baseLabel = t('rail.task');
+  let count = 0;
+  pendingConvs.forEach((state) => { if (!(state && state.aborted)) count++; });
+  if (count <= 0) {
+    chip.hidden = true;
+    chip.textContent = '';
+    if (button) button.setAttribute('aria-label', baseLabel);
     return;
   }
-  const label = t('sidebar.commander_running', { n: ids.length });
-  // t() returns the raw key on miss — when the i18n table doesn't carry this
-  // string, fall back to a neutral English form.
-  const text = (label && label !== 'sidebar.commander_running') ? label : `${ids.length} running`;
-  let btn = mount.querySelector('button');
-  if (!btn) {
-    mount.innerHTML = uiButton({
-      label: text,
-      role: 'ghost',
-      size: 'sm',
-      className: 'sidebar-btn-running-chip',
-      attrs: { 'data-running-chip': '1' },
-    });
-    btn = mount.querySelector('button');
-    if (btn) {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        _openRunningConversationMenu(e);
-      });
-    }
-  } else {
-    const labelEl = btn.querySelector('.ui-button__label');
-    if (labelEl) labelEl.textContent = text;
-    else btn.textContent = text;
-  }
-  mount.hidden = false;
+  chip.hidden = false;
+  chip.textContent = count > 99 ? '99+' : String(count);
+  const label = t('sidebar.commander_running', { n: count });
+  // t() returns the raw key on miss — fall back to a neutral English form.
+  const running = (label && label !== 'sidebar.commander_running') ? label : `${count} running`;
+  if (button) button.setAttribute('aria-label', `${baseLabel} · ${running}`);
 }
 
 // ─── Chat-history right-click menu (selection-only) ───────────────────────

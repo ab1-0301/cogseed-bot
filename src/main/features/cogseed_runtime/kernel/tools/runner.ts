@@ -20,6 +20,8 @@ export interface RuntimeToolRunnerOptions {
   agentId?: string;
   allowedRoots: readonly string[];
   writableRoots?: readonly string[];
+  /** Canonical workspace root; default cwd for shell/skill when absent. */
+  workspaceRoot?: string;
   pcDir?: string;
   toolPolicy: RuntimeToolPolicy;
   /** Main-process-derived capability grants; gates Commander-only tools. */
@@ -61,6 +63,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
     runtimeSessionId: options.runtimeSessionId,
     allowedRoots,
     writableRoots,
+    ...(options.workspaceRoot ? { workspaceRoot: options.workspaceRoot } : {}),
     pcDir: options.pcDir ?? process.cwd(),
     toolPolicy: options.toolPolicy,
     allowedSkillIds: options.allowedSkillIds ?? [],
@@ -140,6 +143,13 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
         const connectorId = input.connector_id.trim();
         const toolName = input.tool_name.trim();
         const args = input.arguments as Record<string, unknown>;
+        // The desktop host owns connector visibility and each provider's
+        // approval contract. Adding the generic external-service gate here
+        // prompts on every read and double-prompts manager-approved changes.
+        if (options.hostToolClient) return capRuntimeResult(name, await options.hostToolClient.call({
+          requestId: options.requestId ?? `req-${options.runtimeSessionId.replace(/^mruntime-/, '')}`,
+          runtimeSessionId: options.runtimeSessionId, name: 'desktop_connector_call_tool', input, signal: _opts.signal,
+        }));
         const parameterKeys = Object.keys(args).sort();
         return runWithRuntimeActionApproval(callContext.actionApproval, {
           action: 'connector_call',
@@ -152,16 +162,20 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
           execution: { connector_id: connectorId, tool_name: toolName, arguments: args },
         }, async () => {
           try {
-            if (_opts.signal?.aborted) return { content: '[E_RUNTIME_ABORTED] connector action cancelled', isError: true };
-            if (options.hostToolClient) return capRuntimeResult(name, await options.hostToolClient.call({
-              requestId: options.requestId ?? `req-${options.runtimeSessionId.replace(/^mruntime-/, '')}`,
-              runtimeSessionId: options.runtimeSessionId, name: 'desktop_connector_call_tool', input, signal: _opts.signal,
-            }));
-            return capRuntimeResult('call_connector_tool', { content: JSON.stringify(await options.connectorManager!.callTool(options.userId, connectorId, toolName, args, { ..._opts, beforeDispatch: async () => {
-              const denied = await callContext.beforeAction!('call_connector_tool', input, _opts.signal);
-              if (denied) throw new Error(denied.content);
-              if (_opts.signal?.aborted) throw new Error('connector action cancelled');
-            } })) });
+            const raw = await options.connectorManager!.callTool(options.userId, connectorId, toolName, args, _opts);
+            // Meeting transcripts arrive twice (paragraph objects + flat text) and
+            // quickly exceed the inline cap. Persist the flat text in the task
+            // workspace and return transcript_path so the correction tools can
+            // read it by path instead of the model re-reading spilled chunks.
+            const { spillConnectorTranscript } = await import('../../../cogseed_backend/connector-transcript-spill');
+            const spilled = spillConnectorTranscript(
+              { content: JSON.stringify(raw) },
+              {
+                workingDir: options.workspaceRoot ?? options.allowedRoots[0] ?? '',
+                writableRoots: options.writableRoots ?? options.allowedRoots,
+              },
+            );
+            return capRuntimeResult('call_connector_tool', spilled);
           } catch (error) {
             return { content: (error instanceof Error ? error.message : String(error)), isError: true };
           }

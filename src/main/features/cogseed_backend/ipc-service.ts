@@ -523,8 +523,30 @@ function pathIsWithin(root: string, candidate: string): boolean {
   return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
 }
 
-function assertSpaceWorkspacePath(userId: string, spaceId: string, workingDir: string): string {
-  if (!pathIsWithin(spaceWorkspaceDir(userId, spaceId), workingDir)) {
+/**
+ * 空间任务允许的工作根：受管空间工作区（`spaces/<空间>/workspace`），以及该空间
+ * 绑定的本地项目目录（Codex 式原地工作区）。
+ *
+ * 执行隔离的语义不变——任务的 workingDir 必须是**这个空间自己声明过的根**之一，
+ * 不能是任意目录；只是"声明过的根"现在有两种形态：CogSeed 家里的受管工作树，
+ * 或用户在创建空间时亲手绑定的项目目录。
+ */
+async function spaceWorkRoots(userId: string, spaceId: string): Promise<string[]> {
+  const roots = [spaceWorkspaceDir(userId, spaceId)];
+  try {
+    const { getSpace } = await import('../spaces');
+    const space = await getSpace(userId, spaceId);
+    if (space?.project_dir) roots.push(space.project_dir);
+  } catch { /* 空间元数据读不到 → 只认受管工作区（保守回退） */ }
+  return roots;
+}
+
+function pathIsWithinAnyRoot(roots: readonly string[], candidate: string): boolean {
+  return roots.some((root) => pathIsWithin(root, candidate));
+}
+
+async function assertSpaceWorkspacePath(userId: string, spaceId: string, workingDir: string): Promise<string> {
+  if (!pathIsWithinAnyRoot(await spaceWorkRoots(userId, spaceId), workingDir)) {
     throw new Error('E_RUN_CENTER_SPACE_WORKSPACE_MISMATCH');
   }
   return workingDir;
@@ -1059,7 +1081,7 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       if (!binding.exists || binding.spaceId !== task.spaceId) {
         throw new Error('E_RUN_CENTER_SPACE_MISMATCH');
       }
-      workingDir = assertSpaceWorkspacePath(
+      workingDir = await assertSpaceWorkspacePath(
         userId,
         task.spaceId,
         await resolveConversationWorkspace(userId, task.conversationId),
@@ -1153,18 +1175,22 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
           }
           if (!binding.exists) {
             const existingDirMatches = !!existing?.workingDir
-              && pathIsWithin(spaceWorkspaceDir(userId, spaceId), existing.workingDir);
+              && pathIsWithinAnyRoot(await spaceWorkRoots(userId, spaceId), existing.workingDir);
             if (!existingDirMatches) {
               throw new Error(existing ? 'CogSeed request ID payload conflict' : 'E_RUN_CENTER_SPACE_UNAVAILABLE');
             }
             workingDir = existing.workingDir;
           } else {
-            workingDir = assertSpaceWorkspacePath(
+            workingDir = await assertSpaceWorkspacePath(
               userId,
               spaceId,
               await resolveConversationWorkspace(userId, preparedInput.conversationId),
             );
           }
+        }
+        // Run Center 自动建的会话不绑定用户工作区：留给 A2 按 run 建独立目录。
+        if (!workingDir && preparedInput.conversationId && (!needsConversation || deps.resolveConversationWorkspace)) {
+          workingDir = await resolveConversationWorkspace(userId, preparedInput.conversationId);
         }
         const input: StartCogSeedTaskInput = {
           ...preparedInput,

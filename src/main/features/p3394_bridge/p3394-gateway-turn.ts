@@ -167,6 +167,7 @@ export async function runP3394GatewayTurn(input: P3394GatewayTurnInput): Promise
       cli: input.cli,
       binPath: detected.path,
       ...(input.agent.name ? { alias: input.agent.name } : {}),
+      ...(input.workingDir ? { workspaceRoot: input.workingDir } : {}),
     });
     if (started.ok === false) {
       return {

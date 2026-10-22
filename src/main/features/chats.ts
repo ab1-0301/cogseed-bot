@@ -49,6 +49,7 @@ import {
   recordSyncRev,
 } from '../util/record_sync_fields';
 import { limitNameDisplayText } from '../util/name-limit';
+import { deviceIdFile, getOrCreateDeviceId } from '../util/device_identity';
 
 const log = createLogger('chats');
 // A boot-time stale-state sweep may run twice: once before the first window
@@ -103,7 +104,7 @@ export interface Conversation {
    *  `--permission-mode` (Claude Code / Codex). `full` = bypass permissions
    *  (current default); `auto_approve` / `ask` require the interactive
    *  approval UI (phase 2) before they are enforced. */
-  permission_mode?: 'full' | 'auto_approve' | 'ask';
+  permission_mode?: 'full' | 'auto_approve' | 'ask' | 'danger_full_access';
   /** Commander session id (`<uid>-gconv-<cid>`). Stored for cleanup;
    * agents in the group have their own per-(conv,agent) session ids derived
    * via state.buildGmemberSessionId. */
@@ -309,7 +310,7 @@ function _normaliseConversation(raw: any, fallbackCid = ''): Conversation | null
     created_at: createdAt,
     updated_at: updatedAt,
   };
-  if (typeof raw.permission_mode === 'string' && ['full', 'auto_approve', 'ask'].includes(raw.permission_mode)) {
+  if (typeof raw.permission_mode === 'string' && ['full', 'auto_approve', 'ask', 'danger_full_access'].includes(raw.permission_mode)) {
     out.permission_mode = raw.permission_mode as Conversation['permission_mode'];
   }
   if (typeof raw.project_id === 'string' && raw.project_id) out.project_id = raw.project_id;
@@ -474,25 +475,13 @@ function _lastActionMs(c: Conversation | null | undefined): number {
 }
 
 function _recordDeviceFile(userId: string): string {
-  return path.join(userLocalConfigDir(userId), 'record-sync-device.json');
+  // 单一来源：见 util/device_identity.ts —— 模块 A 的设备绑定用同一个文件，
+  // 避免出现"两份设备身份"（安全审计 2026-09-21）。
+  return deviceIdFile(userId);
 }
 
 function _recordDeviceId(userId: string): string {
-  const file = _recordDeviceFile(userId);
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const id = typeof raw?.device_id === 'string' ? raw.device_id : '';
-    if (id) return id;
-  } catch { /* create below */ }
-  const id = randomUUID();
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, device_id: id }), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, file);
-    try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
-  } catch { /* a missing device id only weakens conflict detection */ }
-  return id;
+  return getOrCreateDeviceId(userId);
 }
 
 function _stampConversationSync(userId: string, c: Conversation): Conversation {

@@ -20,15 +20,25 @@ import { getConversation } from '../chats';
 import { readCogSeedSession } from './session-store';
 import { readCogSeedTaskByRequestId } from './task-store';
 
-export type PersistedPermissionMode = 'full' | 'auto_approve' | 'ask';
+export type PersistedPermissionMode = 'full' | 'auto_approve' | 'ask' | 'danger_full_access';
 
 /** 纯函数：权限模式 + 工作区 → 工具策略。三种模式在 shell 上都走
  *  allow_with_confirmation，差异只体现在「高风险是否还需要人点确认」，
  *  那一步由 shouldAutoApproveRuntimeAction() 在宿主侧决定。 */
 export function deriveRuntimeToolPolicy(
-  _mode: PersistedPermissionMode,
+  mode: PersistedPermissionMode,
   workingDir?: string | null,
 ): RuntimeToolPolicy {
+  if (mode === 'danger_full_access') {
+    return {
+      fileRead: 'all',
+      fileWrite: 'all',
+      shell: 'allow_with_confirmation',
+      skillRun: 'none',
+      network: 'none',
+      connectors: 'enabled',
+    };
+  }
   return {
     fileRead: 'explicit_roots',
     fileWrite: workingDir ? 'explicit_writable_roots' : 'none',
@@ -49,7 +59,9 @@ export async function resolveRuntimeToolPolicyForRun(
   if (!conversationId) return COGSEED_RUNTIME_TOOL_POLICY;
   const conversation = await getConversation(userId, conversationId).catch(() => null);
   const raw = conversation?.permission_mode;
-  const mode: PersistedPermissionMode = raw === 'full' || raw === 'auto_approve' ? raw : 'ask';
+  const mode: PersistedPermissionMode = raw === 'full' || raw === 'auto_approve' || raw === 'danger_full_access'
+    ? raw
+    : 'ask';
   return deriveRuntimeToolPolicy(mode, workingDir);
 }
 
@@ -71,7 +83,7 @@ async function persistedPermissionMode(
   if (!task.conversationId) return null;
   const conversation = await getConversation(userId, task.conversationId);
   const mode = conversation?.permission_mode;
-  return mode === 'full' || mode === 'auto_approve' || mode === 'ask' ? mode : 'ask';
+  return mode === 'full' || mode === 'auto_approve' || mode === 'ask' || mode === 'danger_full_access' ? mode : 'ask';
 }
 
 /** 'full' / 'auto_approve' 表示用户已经选择「不用逐条问我」，高风险动作直接放行。 */
@@ -81,5 +93,5 @@ export async function shouldAutoApproveRuntimeAction(
   runtimeSessionId: string,
 ): Promise<boolean> {
   const mode = await persistedPermissionMode(userId, requestId, runtimeSessionId);
-  return mode === 'full' || mode === 'auto_approve';
+  return mode === 'full' || mode === 'auto_approve' || mode === 'danger_full_access';
 }

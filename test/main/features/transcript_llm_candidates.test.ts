@@ -82,6 +82,21 @@ describe('读正文提候选：不再靠词形准入', () => {
     expect(rejected.map((r) => r.why)).toEqual(['not_in_text', 'identical_pair']);
   });
 
+  it('模型给不出正确写法（「?」这类占位目标）时不成为候选', () => {
+    const { candidates, rejected } = parseReviewResponse(
+      JSON.stringify([
+        { wrong: 'xrd', correct: '?', confidence: 0.4, reason: '无法确定' },
+        { wrong: 'xrd', correct: '？…', confidence: 0.4, reason: '' },
+        { wrong: 'xrd', correct: 'PRD', confidence: 0.8, reason: '' },
+      ]),
+      '清除原型跟 xrd 的区别',
+      0,
+      [],
+    );
+    expect(candidates.map((c) => c.correct)).toEqual(['PRD']);
+    expect(rejected.map((r) => r.why)).toEqual(['placeholder_target', 'placeholder_target']);
+  });
+
   it('模型回的片段两头带空格时，span 按正文实际长度算（不按模型字符串长度）', () => {
     const chunk = '这块是 coxyx 在跟';
     const { candidates } = parseReviewResponse(
@@ -279,8 +294,44 @@ describe('请求构造', () => {
     expect(request.message).toContain('SpeakerA、Cogseed、KSTAR');
     expect(request.message).toContain('重点线索');
     expect(request.systemPrompt).toContain('逐字');
-    // 提示词必须说清"产出只是候选"
-    expect(request.systemPrompt).toContain('给人复核的候选');
+    // 提示词必须如实说明产出的去向 —— **不能再说"不会被自动采纳"**：
+    // 高置信且指向已确认写法的建议现在会自动生效（见 applyCorrections 的入选判据）。
+    // 提示词与实现不一致会让模型按错的预期工作（此前正是如此）。
+    expect(request.systemPrompt).toContain('先给人复核');
+    expect(request.systemPrompt).toContain('可能被直接采纳');
+    expect(request.systemPrompt).not.toContain('不会被自动采纳');
+  });
+
+  /**
+   * **错写对照表**必须进提示词。
+   *
+   * 此前只把"正确写法"那一列（`knownTargets`）平铺给模型，**错形那一列完全没给**。
+   * 后果（2026-10-15 真机实测）：模型只能靠"长得像哪个已知写法"猜读音，
+   * 把 `maas` 猜成 `MaaS`（团队实际指的是 MeshSeed）、`magic C` 猜成 `MCP`。
+   * 词表的核心就是这张对照表，不给它等于让模型放弃最可靠的依据。
+   */
+  it('错写对照表进提示词，且标为最可靠依据', () => {
+    const request = buildReviewRequest(
+      'coxy 在跟', ['Cogseed'], [],
+      [{ wrong: 'coxy', correct: 'Cogseed' }, { wrong: 'cogsed', correct: 'Cogseed' }],
+    );
+    expect(request.message).toContain('团队已确认的错写对照');
+    expect(request.message).toContain('「coxy」→「Cogseed」');
+    expect(request.message).toContain('「cogsed」→「Cogseed」');
+    expect(request.message).toContain('最可靠的依据');
+    expect(request.systemPrompt).toContain('错写对照');
+  });
+
+  it('对照表剔除空值、左右相同项与超长项（提示词不被污染）', () => {
+    const request = buildReviewRequest('coxy 在跟', ['Cogseed'], [], [
+      { wrong: 'coxy', correct: 'Cogseed' },
+      { wrong: '同同', correct: '同同' },      // 左右相同 ⇒ 无对照信息
+      { wrong: '', correct: 'X' },             // 空
+      { wrong: 'x'.repeat(41), correct: 'y' }, // 超长
+    ]);
+    expect(request.message).toContain('「coxy」→「Cogseed」');
+    expect(request.message).not.toContain('「同同」');
+    expect(request.message).not.toContain('xxxxx');
   });
 
   it('没有已知写法也照常问（这正是最需要模型看一眼的情况）', () => {
@@ -314,4 +365,13 @@ describe('请求构造', () => {
     expect(result.candidates[0]).toMatchObject({ wrong: 'KSTAR', correct: 'KSTAR2', pending: true });
     expect(result.rejected.some((r) => r.why === 'identical_pair')).toBe(true);
   });
+});
+
+it.each(['No changes needed.', '["unstructured row"]', '[{"wrong":"x"}]'])('does not treat an unstructured answer as a completed review: %s', async raw => {
+  const result = await generateReviewCandidates('u', TRANSCRIPT, { runModel: async () => raw });
+  expect(result.reviewedRanges).toEqual([]);
+});
+it('records an explicit empty JSON array as a reviewed source range', async () => {
+  const result = await generateReviewCandidates('u', TRANSCRIPT, { runModel: async () => '[]' });
+  expect(result.reviewedRanges).toEqual([{ start: 0, end: TRANSCRIPT.length }]);
 });

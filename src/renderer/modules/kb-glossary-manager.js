@@ -1,14 +1,16 @@
 /**
- * 转写词表管理页——知识库里的一个模态面板。
+ * 转写词表管理页（方案 §七「词表管理」/§2.1-11 贡献包）——知识库里的一个模态面板。
  *
- * 词表管理作为模态面板，从知识库文件查看器中的转写纠错入口直接可达。
+ * 为什么做成模态而不是新页面：转写纠错的宿主是知识库文件查看器（方案 §六
+ * 的"宿主二选一"），词表管理必须从那里一步可达；新开一个顶层路由要动导航与
+ * 路由表，收益不成比例。
  *
  * 职责边界：
  *   - 只调 `transcript.glossary.*` IPC；不直接读写文件、不改原文；
  *   - 列表支持 搜索 / 按 kind·riskLevel·status 过滤 / 批量暂停·启用·删除；
  *   - 导入导出都是**显式的用户动作**（导出 JSON 文本另存知识库；导入前先给出
  *     "会新增/会更新/会跳过"的预览，不静默覆盖）；
- *   - 人名类默认不导出。
+ *   - 人名类默认不导出（方案 §5.1 红线）。
  *
  * Renderer 约束：classic script、可见文案走 i18n、控件走共享原语
  * （uiModal/uiField/uiButton/uiEmptyState），图标来自 icons.js。
@@ -35,7 +37,7 @@
   /**
    * 请知识库视图重载目录树：词表导出走 `library.writeText` 直接落盘，
    * 而库列表（contexts.js / kb-workbench.js）渲染的是各自进入视图时的树快照，
-   * 不显式通知就会出现"已另存：…"却列表里找不到文件。
+   * 不显式通知就会出现"已另存：…"却列表里找不到文件（同一个真机问题）。
    */
   function notifyLibraryChanged() {
     try {
@@ -103,7 +105,7 @@
     };
   }
 
-  /** 角色标签（filler 是"口癖删除"类，展示要能分辨）。 */
+  /** 角色标签（filler 在方案里是"口癖删除"类，展示要能分辨）。 */
   function kindKey(kind) {
     return KINDS.includes(kind) ? kind : 'term';
   }
@@ -128,7 +130,7 @@
   }
 
   /**
-   * 会议引用指标的呈现行（纯函数）。
+   * 会议引用指标的呈现行（纯函数，specs/013 T057 / US-506）。
    *
    * 纪律（不变量「指标不编数字」）：每项比率**必须**带分子/分母与样本数，
    * 口径说明与数字一起呈现（不只裸数）；`rate === null`（无样本）如实显示
@@ -212,11 +214,9 @@
       exportText: '',
       exportIncludePeople: false,
       importText: '',
+      importEntries: [],
       importMode: 'merge',
       importPreview: null,
-      /** 坏档状态：主进程已登记的损坏项会阻止写入，
-       *  这里持有 cognition.corrupt.list 回传的登记项，渲染「从备份恢复/重置」入口。 */
-      corrupt: null,
     };
 
     const modal = root.uiModal({
@@ -226,7 +226,6 @@
       bodyHtml: [
         '<div class="kb-glo">',
         '  <div class="kb-glo__meta" data-glo-meta></div>',
-        '  <div class="kb-glo__corrupt" data-glo-corrupt hidden></div>',
         '  <div class="kb-glo__metrics" data-glo-metrics></div>',
         '  <div class="kb-glo__filters" data-glo-filters></div>',
         '  <div class="kb-glo__status" data-glo-status hidden></div>',
@@ -262,7 +261,131 @@
       host.dataset.tone = state.statusTone;
     }
 
-    /** 本地埋点汇总：确认耗时中位数 / 保留率分布 / 词表里程碑。 */
+    /**
+     * 编辑一条词条（方案 §七人工维护入口）。
+     *
+     * 用户视角（2026-10-15 反馈）：「发现有个地方明显有问题，但其实不能改，
+     * 那就等于说这个路径是不通的」。此前词表面板只能暂停/删除，改不了内容。
+     *
+     * 文案原则：不出现"身份""作用域""派生"这类内部词；风险等级**只读展示**，
+     * 并明说"为什么有的词不会自动改" —— 用户改完发现不自动生效时，
+     * 最需要的是一句解释，而不是一个能改却没用的开关。
+     */
+    function openEdit(entry) {
+      const fieldIds = { wrong: 'glo-edit-wrong', correct: 'glo-edit-correct', kind: 'glo-edit-kind' };
+      const riskLabel = entry.status === 'paused'
+        ? t('kb.glossary.status_paused', '已暂停')
+        : t(`kb.transcriptCorrect.risk_${riskKeyOf(entry.riskLevel)}`, riskKeyOf(entry.riskLevel));
+      const riskNote = riskKeyOf(entry.riskLevel) === 'high'
+        ? t('kb.glossary.edit_risk_note_high', '同类词里属于高危：命中后不会自动替换，需要你逐条确认，避免把正常用词改错。')
+        : t('kb.glossary.edit_risk_note', '当前风险：{risk}。改完保存立即生效，之后的转写会按新写法纠错。', { risk: riskLabel });
+
+      const bodyHtml = root.uiForm({
+        fields: [
+          {
+            wide: true,
+            html: root.uiField({
+              id: fieldIds.wrong,
+              label: t('kb.glossary.edit_wrong', '转写里出现的错词'),
+              hint: t('kb.glossary.edit_intro', '左边是转写里出现的错词，右边是应该改成的写法。改完保存即可。'),
+              control: { kind: 'input', value: entry.wrong, attrs: { maxlength: '80' } },
+            }),
+          },
+          {
+            wide: true,
+            html: root.uiField({
+              id: fieldIds.correct,
+              label: t('kb.glossary.edit_correct', '正确写法'),
+              control: { kind: 'input', value: entry.action === 'delete' ? '' : entry.correct, attrs: { maxlength: '200' } },
+            }),
+          },
+          {
+            wide: true,
+            html: root.uiField({
+              id: fieldIds.kind,
+              label: t('kb.glossary.edit_kind', '类别（只影响分组与排序）'),
+              control: {
+                kind: 'select',
+                value: kindKey(entry.kind),
+                options: KINDS.map((k) => ({
+                  value: k,
+                  label: t(`kb.transcriptCorrect.kind_${k}`, k),
+                })),
+              },
+            }),
+          },
+          {
+            wide: true,
+            html: `<p class="ui-field__hint">${riskNote}</p>`,
+          },
+        ],
+      });
+
+      const editModal = root.uiFormModal({
+        title: t('kb.glossary.edit_title', '编辑词条'),
+        size: 'md',
+        bodyHtml,
+        // uiModal 的可关闭模态**必须**给本地化 closeLabel，否则构造直接抛
+        // `uiModal requires a localized closeLabel when dismissible`。
+        // 此前漏了它，异常又被事件处理器吞掉，用户看到的就是"点了没反应"
+        // （2026-10-15 实测日志：open glossary edit failed）。诊断兜底见 onClick。
+        closeLabel: t('kb.transcriptCorrect.close', '关闭'),
+        cancelLabel: t('common.cancel', '取消'),
+        submitLabel: t('kb.glossary.edit_save', '保存'),
+        busyLabel: t('kb.glossary.edit_saving', '保存中…'),
+        initialFocus: `#${fieldIds.wrong}`,
+        feedbackAttrs: { 'data-glo-edit-feedback': 'true' },
+        onSubmit: async () => {
+          const read = (id) => editModal.dialog.querySelector(`#${id}`);
+          const kindHost = read(fieldIds.kind);
+          const wrong = String(read(fieldIds.wrong)?.value || '').trim();
+          const correct = String(read(fieldIds.correct)?.value || '').trim();
+          const kind = String(kindHost?._uiSelectApi?.getValue?.() || kindKey(entry.kind));
+          if (!wrong || !correct) {
+            editModal.setFeedback(t('kb.glossary.edit_need_both', '错词和正确写法都要填。如果这条是「见到就删」的规则，请改用列表里的删除。'));
+            return;
+          }
+          editModal.setBusy(true);
+          try {
+            const result = await root.cogseed.invoke('transcript.glossary.update', {
+              id: entry.id, wrong, correct, kind,
+            });
+            if (!result?.ok) {
+              editModal.setBusy(false);
+              editModal.setFeedback(editFailureText(result?.reason));
+              return;
+            }
+            editModal.close('saved');
+            setStatus(t('kb.glossary.edit_saved', '已保存：{wrong} → {correct}', { wrong, correct }), '');
+            await reload();
+          } catch (error) {
+            log?.warn('glossary update failed', { error: error?.message || String(error) });
+            editModal.setBusy(false);
+            editModal.setFeedback(t('kb.glossary.edit_failed', '保存失败，请稍后重试。'));
+          }
+        },
+      });
+      return editModal;
+    }
+
+    /** 把主进程的失败原因翻成人话（主进程不拼用户文案）。 */
+    function editFailureText(reason) {
+      if (reason === 'pure_digit_variant') {
+        return t('kb.glossary.edit_reject_digits', '纯数字不能作为错词：会被当成真实的学号、分数或金额，误伤正常内容。');
+      }
+      if (reason === 'duplicate') {
+        return t('kb.glossary.edit_duplicate', '已经有一条完全一样的词条了。请先删掉旧的那条，或改成别的写法。');
+      }
+      if (reason === 'not_found') {
+        return t('kb.glossary.edit_missing', '这条词条已经不存在了（可能在别处被删掉）。关闭后刷新列表即可。');
+      }
+      if (reason === 'empty') {
+        return t('kb.glossary.edit_need_both', '错词和正确写法都要填。如果这条是「见到就删」的规则，请改用列表里的删除。');
+      }
+      return t('kb.glossary.edit_failed', '保存失败，请稍后重试。');
+    }
+
+    /** 本地埋点汇总（方案 §8.2）：确认耗时中位数 / 保留率分布 / 词表里程碑。 */
     async function loadMetrics() {
       try {
         const result = await root.cogseed.invoke('transcript.metrics.summary', {});
@@ -273,11 +396,31 @@
       }
     }
 
+    /**
+     * 指标区（方案 §8.2 本地埋点）。
+     *
+     * **首屏只放一句人话状态，全部口径细节收进可展开区。**
+     *
+     * 为什么改（2026-10-15 反馈「上面那几行字还是没有去掉」）：原实现把
+     * `已记录 0 次清理 · 确认耗时：暂无样本 · 保留率分布：… · 词表 44 条（里程碑 ≥20：已达成）`
+     * 外加一整条「测不了的指标（不编数字）：…」**全部平铺在面板顶部**。
+     * 那段文字本来是"不编数字"的诚实声明，但对用户是**诊断口径**，不是他要的信息——
+     * 打开词表的人想知道的是"我的词表有多少条、能不能用"，不是校准指标怎么算。
+     *
+     * 依据 Nielsen Norman Group 的渐进式披露（Progressive Disclosure）：
+     *   1. 首屏只放最常用的少数信息，次要信息按需展开；
+     *   2. 展开入口要显眼，且标签要能预告里面是什么。
+     * 所以这里保留一句状态 + 一个写明内容的「查看指标口径」开关，
+     * **不删除任何测量透明度**——点开就能看到原来那两行。
+     */
     function renderMetrics() {
       const host = q('[data-glo-metrics]');
-      if (!host || !state.metrics) return;
+      if (!host) return;
       const m = state.metrics;
-      const parts = [
+      host.textContent = '';
+      if (!m) return;
+
+      const details = [
         t('kb.glossary.metrics_runs', '已记录 {count} 次清理', { count: m.runs }),
         m.confirmLatency.median === null
           ? t('kb.glossary.metrics_no_latency', '确认耗时：暂无样本')
@@ -294,18 +437,27 @@
           verdict: m.glossary.reached ? t('kb.glossary.metrics_reached', '已达成') : t('kb.glossary.metrics_not_reached', '未达成'),
         }),
       ];
-      host.textContent = parts.join(' · ');
-      const notMeasurable = document.createElement('div');
-      notMeasurable.className = 'kb-glo__row-meta';
-      notMeasurable.textContent = t('kb.glossary.metrics_not_measurable', '测不了的指标（不编数字）：{list}', {
-        list: (m.notMeasurable || []).join('；'),
-      });
-      host.appendChild(notMeasurable);
+
+      // 首屏：一句用户看得懂的状态。
+      const summary = document.createElement('div');
+      summary.className = 'kb-glo__metrics-summary';
+      summary.textContent = m.runs > 0
+        ? t('kb.glossary.metrics_status_active', '词表已参与 {count} 次会议的转写纠错。', { count: m.runs })
+        : t('kb.glossary.metrics_status_idle', '词表已就绪，还没有可用于统计的纠错记录。');
+      host.appendChild(summary);
+
+      const fold = document.createElement('details');
+      fold.className = 'kb-glo__metrics-more';
+      const label = t('kb.glossary.metrics_details', '查看指标口径');
+      fold.innerHTML = `<summary>${label}</summary>`
+        + `<p class="kb-glo__metrics-line">${details.join(' · ')}</p>`
+        + `<p class="kb-glo__metrics-line">${t('kb.glossary.metrics_not_measurable', '测不了的指标（不编数字）：{list}', { list: (m.notMeasurable || []).join('；') })}</p>`;
+      host.appendChild(fold);
     }
 
     /**
-     * 会议引用指标：**独立通道独立数据源**
-     * （meeting-metrics.jsonl），与既有 transcript 指标分两区呈现。
+     * 会议引用指标（specs/013 T057 / US-506）：**独立通道独立数据源**
+     * （meeting-metrics.jsonl），与既有 transcript 指标分两区呈现（D16）。
      * 通道失败 ⇒ 置 null（分区不渲染，不编数字、不弹错误框）。
      */
     async function loadMeetingMetrics() {
@@ -320,7 +472,12 @@
 
     /**
      * 「会议引用」指标分区：挂在既有指标区（data-glo-metrics）末尾的追加节点。
-     * 只重建自己的节点（data-glo-meeting 锚点）——既有指标行的渲染一行不改。
+     * 只重建自己的节点（`data-glo-meeting` 锚点）。
+     *
+     * **并进同一个折叠区**（2026-10-15）：这段会议引用口径本身也很长，若平铺在
+     * 首屏，`renderMetrics` 刚折起来的诊断文字会由它原样补回来 —— 用户看到的
+     * 还是"上面那几行字"。两段同属"口径说明"，共用一个 `查看指标口径` 入口，
+     * 符合渐进式披露"不要多个并列的展开入口"（NN/g）。
      */
     function renderMeetingMetrics() {
       const host = q('[data-glo-metrics]');
@@ -333,11 +490,13 @@
       }
       const lines = meetingMetricsLines(state.meetingMetrics);
       if (!lines.length) return;
-      const block = document.createElement('div');
-      block.className = 'kb-glo__meeting-metrics';
+      const block = document.createElement('p');
+      block.className = 'kb-glo__metrics-line';
       block.dataset.gloMeeting = 'metrics';
       block.textContent = lines.join(' · ');
-      host.appendChild(block);
+      // 有折叠区就挂进去（与转写口径同处），否则退回直接挂指标区。
+      const fold = host.querySelector('.kb-glo__metrics-more');
+      (fold || host).appendChild(block);
     }
 
     function renderMeta() {
@@ -421,24 +580,32 @@
       if (!host) return;
       const rows = visibleEntries();
       const count = state.selected.size;
+      // 用户视角：勾选的用途必须写出来。
+      // 实测（2026-10-15）用户看着行里的「选择」按钮问"这个选择是啥意思？"——
+      // 按钮只说了动作，没说选了能干什么，也没说和"暂停/启用"是两个不同维度。
+      // 所以这里在批量条最前面放一句随勾选状态切换的说明，让用途和结果都可见。
+      const helper = count > 0
+        ? t('kb.glossary.bulk_help_active', '已勾选 {count} 条。可以批量暂停或启用它们；也可以只改某一条——用那一行的「编辑」。', { count })
+        : t('kb.glossary.bulk_help_idle', '勾选多条后可批量暂停或启用（暂停的条目不再参与转写纠错）。只想改某一条，用那一行的「编辑」。');
       host.innerHTML = [
+        `<p class="kb-glo__bulk-help" data-glo-bulk-help>${helper}</p>`,
         button({
           label: t('kb.glossary.select_all', '全选（{count}）', { count: rows.length }),
           role: 'ghost', size: 'sm', disabled: state.busy || rows.length === 0,
           attrs: { 'data-glo-action': 'select-all' },
         }),
         button({
-          label: t('kb.glossary.clear_selection', '清空选择'),
+          label: t('kb.glossary.clear_selection', '取消全部勾选'),
           role: 'ghost', size: 'sm', disabled: state.busy || count === 0,
           attrs: { 'data-glo-action': 'clear-selection' },
         }),
         button({
-          label: t('kb.glossary.pause_selected', '暂停所选（{count}）', { count }),
+          label: t('kb.glossary.pause_selected', '批量暂停（{count}）', { count }),
           role: 'ghost', size: 'sm', disabled: state.busy || count === 0,
           attrs: { 'data-glo-action': 'pause-selected' },
         }),
         button({
-          label: t('kb.glossary.resume_selected', '启用所选（{count}）', { count }),
+          label: t('kb.glossary.resume_selected', '批量启用（{count}）', { count }),
           role: 'ghost', size: 'sm', disabled: state.busy || count === 0,
           attrs: { 'data-glo-action': 'resume-selected' },
         }),
@@ -455,7 +622,7 @@
           attrs: { 'data-glo-action': 'toggle-qrw' },
         }),
         button({
-          label: t('kb.glossary.seed_initial', '补全初始词表（方案附 A）'),
+          label: t('kb.glossary.seed_initial', '导入产品词表（可选）'),
           role: 'ghost', size: 'sm', disabled: state.busy,
           attrs: { 'data-glo-action': 'seed-initial' },
         }),
@@ -488,7 +655,18 @@
       meta.className = 'kb-glo__row-meta';
       meta.textContent = [
         t(`kb.transcriptCorrect.kind_${kindKey(entry.kind)}`, kindKey(entry.kind)),
-        t(`kb.transcriptCorrect.risk_${riskKeyOf(entry.riskLevel)}`, riskKeyOf(entry.riskLevel)),
+        // 风险等级后面**就地给出它的实际后果**（2026-10-15）。
+        // 此前列表只有一个「高风险」标签，而"命中后不会自动替换、需要逐条确认"
+        // 这层含义藏在编辑弹窗里 —— 用户不会为了搞懂一个标签去点开每一条。
+        // 这正是本项要求的"能看到为什么某些词不能自动改"，所以提到列表上。
+        [
+          t(`kb.transcriptCorrect.risk_${riskKeyOf(entry.riskLevel)}`, riskKeyOf(entry.riskLevel)),
+          riskKeyOf(entry.riskLevel) === 'high'
+            ? t('kb.glossary.risk_note_high', '命中不自动改，需你确认')
+            : riskKeyOf(entry.riskLevel) === 'medium'
+              ? t('kb.glossary.risk_note_medium', '命中先给候选再确认')
+              : t('kb.glossary.risk_note_low', '命中可直接替换'),
+        ].join('·'),
         t('kb.glossary.freq', '确认 {count} 次', { count: Number(entry.freq || 0) }),
         t('kb.glossary.owner_scope', '归属：{scope}', { scope: entry.ownerScope || 'personal' }),
         entry.source === 'ontology_seed'
@@ -516,13 +694,21 @@
       actions.className = 'kb-glo__row-actions';
       actions.innerHTML = [
         button({
+          // 用户视角：这个按钮是"把这条挑出来，好和别的条目一起处理"，
+          // 不是"这条生效/不生效"。旧文案「选择」二字没说选了干什么，
+          // 实测被问"这个选择是啥意思？"（2026-10-15）。
           label: state.selected.has(entry.id)
             ? t('kb.glossary.selected', '已选')
-            : t('kb.glossary.select', '选择'),
+            : t('kb.glossary.pick', '勾选'),
           role: state.selected.has(entry.id) ? 'primary' : 'ghost',
           size: 'sm',
           disabled: state.busy,
           attrs: { 'data-glo-select': entry.id },
+        }),
+        button({
+          label: t('kb.glossary.edit', '编辑'),
+          role: 'ghost', size: 'sm', disabled: state.busy,
+          attrs: { 'data-glo-edit': entry.id },
         }),
         button({
           label: entry.status === 'paused'
@@ -554,7 +740,7 @@
             kind: 'quiet',
             title: state.entries.length
               ? t('kb.glossary.no_match', '没有符合条件的词条')
-              : t('kb.glossary.empty', '词表还是空的：在转写纠错面板里新增词条，或从本体分组同步。'),
+              : t('kb.glossary.empty', '词表还是空的：可以从 CSV/JSON 导入，或在转写纠错面板里新增词条。'),
           })
           : '';
         host.innerHTML = empty;
@@ -622,8 +808,8 @@
           '<div class="kb-glo__io-block">',
           root.uiField({
             id: 'glo-import-text',
-            label: t('kb.glossary.import', '导入（粘贴 JSON）'),
-            control: { kind: 'textarea', value: state.importText, rows: 5, placeholder: '{"version":2,"entries":[…]}' },
+            label: t('kb.glossary.import', '导入（粘贴 CSV / JSON）'),
+            control: { kind: 'textarea', value: state.importText, rows: 5, placeholder: 'wrong,correct,kind,riskLevel\n或 {"entries":[…]}' },
           }),
           root.uiField({
             id: 'glo-import-mode',
@@ -671,6 +857,16 @@
             : '',
           '<div class="kb-glo__io-actions">',
           button({
+            label: t('kb.glossary.import_file', '选择文件'),
+            role: 'ghost', size: 'sm', disabled: state.busy,
+            attrs: { 'data-glo-action': 'import-file' },
+          }),
+          button({
+            label: t('kb.glossary.clear_all', '清空词表'),
+            role: 'ghost', size: 'sm', disabled: state.busy || state.entries.length === 0,
+            attrs: { 'data-glo-action': 'clear-all' },
+          }),
+          button({
             label: t('kb.glossary.import_preview_btn', '预览导入结果'),
             role: 'ghost', size: 'sm', disabled: state.busy || !state.importText,
             attrs: { 'data-glo-action': 'import-preview' },
@@ -701,83 +897,11 @@
 
     function render() {
       for (const step of [
-        renderMeta, renderCorrupt, renderMetrics, renderMeetingMetrics, renderFilters, renderStatus, renderBulk, renderList, renderIo,
+        renderMeta, renderMetrics, renderMeetingMetrics, renderFilters, renderStatus, renderBulk, renderList, renderIo,
       ]) {
         try { step(); } catch (error) {
           log?.warn('glossary manager render step failed', { step: step.name, error: error?.message || String(error) });
         }
-      }
-    }
-
-    // ── 坏档恢复入口────
-
-    async function loadCorruptState() {
-      try {
-        const result = await root.cogseed.invoke('cognition.corrupt.list', {});
-        const items = Array.isArray(result?.items) ? result.items : [];
-        state.corrupt = items.find((it) => it && it.domain === 'transcript-glossary') || null;
-      } catch (error) {
-        log?.warn('corrupt state load failed', { error: error?.message || String(error) });
-        state.corrupt = null;
-      }
-    }
-
-    function renderCorrupt() {
-      const host = q('[data-glo-corrupt]');
-      if (!host) return;
-      const c = state.corrupt;
-      host.hidden = !c;
-      host.textContent = '';
-      if (!c) return;
-      const text = document.createElement('div');
-      text.className = 'kb-glo__corrupt-text';
-      text.textContent = t('kb.glossary.corrupt_banner', '词表文件损坏，已自动备份，写入已暂停。可从备份恢复或重置（备份文件保留）。');
-      const actions = document.createElement('div');
-      actions.className = 'kb-glo__corrupt-actions';
-      actions.innerHTML = [
-        button({
-          label: t('kb.glossary.corrupt_restore', '从备份恢复'),
-          role: 'primary', size: 'sm', disabled: state.busy,
-          attrs: { 'data-glo-corrupt-op': 'restore' },
-        }),
-        button({
-          label: t('kb.glossary.corrupt_reset', '重置词表'),
-          role: 'ghost', size: 'sm', disabled: state.busy,
-          attrs: { 'data-glo-corrupt-op': 'reset' },
-        }),
-      ].join('');
-      host.append(text, actions);
-    }
-
-    async function runCorruptRecovery(op) {
-      if (state.busy || !state.corrupt) return;
-      if (op === 'reset') {
-        // 重置丢弃损坏文件、从空表重来（.corrupt 备份保留）——破坏性动作须确认。
-        const ok = typeof uiConfirm === 'function'
-          ? await uiConfirm({ message: t('kb.glossary.corrupt_reset_confirm', '重置会丢弃当前损坏的词表文件、从空表重来（.corrupt 备份保留在原目录）。确定重置？') })
-          : true;
-        if (!ok) return;
-      }
-      state.busy = true;
-      try {
-        render();
-        const result = await root.cogseed.invoke(
-          op === 'restore' ? 'cognition.corrupt.restore' : 'cognition.corrupt.reset',
-          { domain: 'transcript-glossary' },
-        );
-        if (result && result.ok === false) {
-          setStatus(t('kb.glossary.corrupt_recover_failed', '操作失败：{error}', { error: result.error || '' }), 'warning');
-        } else if (op === 'restore') {
-          setStatus(t('kb.glossary.corrupt_restored', '已从备份恢复。若文件内容仍损坏，会再次提示。'), '');
-        } else {
-          setStatus(t('kb.glossary.corrupt_reset_done', '已重置。词表从空表开始，可正常写入。'), '');
-        }
-      } catch (error) {
-        log?.warn('corrupt recovery failed', { error: error?.message || String(error) });
-        setStatus(t('kb.glossary.corrupt_recover_failed', '操作失败：{error}', { error: error?.message || String(error) }), 'warning');
-      } finally {
-        state.busy = false;
-        await reload();
       }
     }
 
@@ -800,9 +924,6 @@
         log?.warn('glossary reload failed', { error: error?.message || String(error) });
         setStatus(t('kb.glossary.load_failed', '读取词表失败，请稍后重试。'), 'warning');
       } finally {
-        // 无论词表列表是否可读，都独立拉取坏档登记，
-        // 让「从备份恢复/重置」入口出现在面板上。
-        await loadCorruptState();
         state.busy = false;
         render();
       }
@@ -966,46 +1087,110 @@
       }
     }
 
-    function parseImportText() {
+    async function parseImportText() {
       const raw = String(dialog.querySelector('#glo-import-text')?.value || '').trim();
       state.importText = raw;
       if (!raw) return null;
+      // 解析放在主进程：CSV 引号/转义/表头等边界只维护一份，预览与导入同口径。
+      const parsed = await root.cogseed.invoke('transcript.glossary.parseImport', { text: raw });
+      if (!parsed || parsed.ok === false) throw new Error('invalid import text');
+      return {
+        entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+        skipped: Number(parsed.skipped || 0),
+        format: parsed.format === 'json' ? 'json' : 'csv',
+      };
+    }
+
+    async function previewImport() {
+      if (state.busy) return;
+      state.busy = true;
       try {
-        const parsed = JSON.parse(raw);
-        return parsed?.payload && Array.isArray(parsed.payload.entries) ? parsed.payload : parsed;
-      } catch (_) {
-        return undefined; // 解析失败
+        render();
+        const parsed = await parseImportText();
+        if (!parsed) {
+          state.importPreview = null;
+          state.importEntries = [];
+          setStatus(t('kb.glossary.import_empty', '这段内容里没有可导入的词条。'), 'warning');
+          return;
+        }
+        if (!parsed.entries.length) {
+          state.importPreview = null;
+          state.importEntries = [];
+          setStatus(t('kb.glossary.import_empty', '这段内容里没有可导入的词条。'), 'warning');
+          return;
+        }
+        state.importEntries = parsed.entries;
+        const preview = summarizeImport(state.entries, parsed.entries, state.importMode);
+        preview.invalid += parsed.skipped;
+        state.importPreview = preview;
+        setStatus('', '');
+      } catch (error) {
+        log?.warn('glossary import preview failed', { error: error?.message || String(error) });
+        state.importPreview = null;
+        state.importEntries = [];
+        setStatus(t('kb.glossary.import_invalid', '导入内容不是合法的 CSV 或 JSON。'), 'warning');
+      } finally {
+        state.busy = false;
+        render();
       }
     }
 
-    function previewImport() {
-      const parsed = parseImportText();
-      if (parsed === undefined) {
-        state.importPreview = null;
-        setStatus(t('kb.glossary.import_invalid_json', '导入内容不是合法 JSON。'), 'warning');
+    async function pickImportFile() {
+      if (state.busy) return;
+      state.busy = true;
+      try {
         render();
-        return;
-      }
-      if (!parsed) {
+        const picked = await root.cogseed.invoke('transcript.glossary.pickImportFile', {});
+        if (!picked || picked.canceled) return;
+        if (picked.ok === false) throw new Error(String(picked.error || 'read failed'));
+        state.importText = String(picked.text || '');
+        state.importEntries = [];
         state.importPreview = null;
-        setStatus(t('kb.glossary.import_empty', '这段内容里没有可导入的词条。'), 'warning');
+        const textarea = dialog.querySelector('#glo-import-text');
+        if (textarea) textarea.value = state.importText;
+        setStatus(t('kb.glossary.import_file_loaded', '已读取：{path}', { path: String(picked.path || '') }), '');
+      } catch (error) {
+        log?.warn('glossary import file failed', { error: error?.message || String(error) });
+        setStatus(t('kb.glossary.import_file_failed', '读取文件失败：{error}', { error: error?.message || '' }), 'warning');
+      } finally {
+        state.busy = false;
         render();
-        return;
       }
-      const incoming = Array.isArray(parsed.entries) ? parsed.entries : [];
-      state.importPreview = summarizeImport(state.entries, incoming, state.importMode);
-      setStatus('', '');
-      render();
+    }
+
+    async function clearAll() {
+      if (state.busy || !state.entries.length) return;
+      const ask = typeof root.confirm === 'function'
+        ? root.confirm.bind(root)
+        : (typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm.bind(window) : null);
+      if (ask && !ask(t('kb.glossary.clear_confirm', '清空词表前会先备份到本机。确定清空？'))) return;
+      state.busy = true;
+      try {
+        render();
+        const result = await root.cogseed.invoke('transcript.glossary.clear', {});
+        setStatus(t('kb.glossary.clear_done', '已清空 {count} 条；备份：{path}', {
+          count: Number(result?.cleared || 0),
+          path: String(result?.backupPath || ''),
+        }), '');
+        state.selected = new Set();
+        state.importPreview = null;
+        state.importEntries = [];
+      } catch (error) {
+        log?.warn('glossary clear failed', { error: error?.message || String(error) });
+        setStatus(t('kb.glossary.clear_failed', '清空失败，请稍后重试。'), 'warning');
+      } finally {
+        state.busy = false;
+        await reload();
+        opts.onChanged?.();
+      }
     }
 
     async function applyImport() {
       if (state.busy) return;
-      const parsed = parseImportText();
-      if (parsed === undefined) {
-        setStatus(t('kb.glossary.import_invalid_json', '导入内容不是合法 JSON。'), 'warning');
+      if (!state.importEntries.length) {
+        setStatus(t('kb.glossary.import_empty', '这段内容里没有可导入的词条。'), 'warning');
         return;
       }
-      if (!parsed) return;
       const blocked = guardReason('apply-import', { hasImportPreview: Boolean(state.importPreview) });
       if (blocked) {
         setStatus(t(blocked.key, blocked.fallback), 'warning');
@@ -1016,7 +1201,7 @@
       try {
         render();
         const result = await root.cogseed.invoke('transcript.glossary.import', {
-          payload: parsed,
+          payload: { entries: state.importEntries },
           mode: state.importMode,
         });
         setStatus(t('kb.glossary.import_done', '导入完成：新增 {added} 条、更新 {updated} 条、跳过 {invalid} 条。', {
@@ -1025,6 +1210,7 @@
           invalid: Number(result?.invalid || result?.skipped || 0),
         }), '');
         state.importText = '';
+        state.importEntries = [];
         state.importPreview = null;
       } catch (error) {
         log?.warn('glossary import failed', { error: error?.message || String(error) });
@@ -1037,11 +1223,11 @@
     }
 
     /**
-     * 装入初始词表（幂等）。高危映射（如 `for → Foo`）默认不入册，相关词条
+     * 装入方案附 A 的初始词表（幂等）。方案明写"默认不入册"的词（`for → Foo`）
      * 不在种子里，返回里会说明被排除的是哪些，避免用户以为装漏了。
      */
     /**
-     * 贡献包导出：人名默认不导；包里不含本地文档名/runId。
+     * 贡献包导出（方案 §五 P3-1）：人名默认不导；包里不含本地文档名/runId。
      * 生成后写进同一个导出文本框，用户可以直接另存或复制给别人。
      */
     async function exportPack() {
@@ -1130,7 +1316,7 @@
       }
     }
 
-    /** 检索前 query 同义改写开关：默认关，改检索行为要用户点头。 */
+    /** 检索前 query 同义改写开关（方案 §五 P2-3）：默认关，改检索行为要用户点头。 */
     async function toggleQueryRewrite() {
       if (state.busy) return;
       state.busy = true;
@@ -1157,7 +1343,7 @@
         render();
         const result = await root.cogseed.invoke('transcript.glossary.seedInitial', {});
         const excluded = Array.isArray(result?.excluded) ? result.excluded : [];
-        setStatus(t('kb.glossary.seed_initial_done', '初始词表已补全：新增 {created} 条、更新 {updated} 条{excluded}', {
+        setStatus(t('kb.glossary.seed_initial_done', '产品词表已导入：新增 {created} 条、更新 {updated} 条{excluded}', {
           created: Number(result?.created || 0),
           updated: Number(result?.updated || 0),
           excluded: excluded.length
@@ -1166,7 +1352,7 @@
         }), '');
       } catch (error) {
         log?.warn('seed initial failed', { error: error?.message || String(error) });
-        setStatus(t('kb.glossary.seed_initial_failed', '补全初始词表失败，请稍后重试。'), 'warning');
+        setStatus(t('kb.glossary.seed_initial_failed', '导入产品词表失败，请稍后重试。'), 'warning');
       } finally {
         state.busy = false;
         await reload();
@@ -1207,11 +1393,31 @@
         void toggleStatus(toggle.getAttribute('data-glo-toggle'), toggle.getAttribute('data-glo-status'));
         return;
       }
+      const edit = event.target.closest('[data-glo-edit]');
+      if (edit) {
+        const target = state.entries.find((e) => e.id === edit.getAttribute('data-glo-edit'));
+        if (!target) {
+          // 列表与数据不同步时的兜底：不弹空表单，直接说清并刷新。
+          setStatus(t('kb.glossary.edit_missing', '这条词条已经不存在了（可能在别处被删掉）。关闭后刷新列表即可。'), 'warning');
+          void reload();
+          return;
+        }
+        // 编辑弹窗构造失败时**必须让用户看见**：此前这里直接调用，一旦
+        // uiForm/uiFormModal 不可用，异常会被事件处理器吞掉，用户看到的就是
+        // "点了没反应"（2026-10-15 反馈）。
+        try {
+          openEdit(target);
+        } catch (error) {
+          log?.warn('open glossary edit failed', { error: error?.message || String(error) });
+          setStatus(t('kb.glossary.edit_open_failed', '打不开编辑框，请重开面板再试。'), 'warning');
+          if (typeof root.toast === 'function') {
+            root.toast(t('kb.glossary.edit_open_failed', '打不开编辑框，请重开面板再试。'));
+          }
+        }
+        return;
+      }
       const del = event.target.closest('[data-glo-delete]');
       if (del) { void deleteOne(del.getAttribute('data-glo-delete')); return; }
-      // 坏档恢复入口：从备份恢复 / 重置。
-      const corruptOp = event.target.closest('[data-glo-corrupt-op]');
-      if (corruptOp) { void runCorruptRecovery(corruptOp.getAttribute('data-glo-corrupt-op')); return; }
       // 候选区的采纳/丢弃入口已随「模型建议并入扫描」移除（候选在转写纠错面板里勾选即确认），
       // 这里不再有 data-glo-candidate-* 分支。
       const action = event.target.closest('[data-glo-action]');
@@ -1246,8 +1452,12 @@
         render();
       } else if (kind === 'export-save') {
         void saveExport();
+      } else if (kind === 'import-file') {
+        void pickImportFile();
+      } else if (kind === 'clear-all') {
+        void clearAll();
       } else if (kind === 'import-preview') {
-        previewImport();
+        void previewImport();
       } else if (kind === 'import-apply') {
         void applyImport();
       }
@@ -1262,6 +1472,7 @@
       }
       if (event.target.id === 'glo-import-text') {
         state.importText = String(event.target.value || '');
+        state.importEntries = [];
         state.importPreview = null;
         renderIo();
         return;

@@ -27,6 +27,7 @@ import * as transcriptOntology from '../features/transcript_ontology_bridge';
 import * as transcriptFillers from '../features/transcript_filler_rules';
 import * as transcriptMerge from '../features/transcript_speaker_merge';
 import * as transcriptSeed from '../features/transcript_glossary_seed';
+import * as transcriptGlossaryImport from '../features/transcript_glossary_import';
 import * as transcriptLlm from '../features/transcript_llm_candidates';
 import * as transcriptHeadings from '../features/transcript_headings';
 import * as transcriptQuery from '../features/transcript_query_rewrite';
@@ -316,11 +317,67 @@ export const invokeHandlers = {
     deleted: transcriptGlossary.deleteEntry(ctx.userId, requireText(payload?.id, 'id', 128)),
   }),
 
-  'transcript.glossary.import': async (payload: Payload, ctx: IpcContext) => ({
-    ...transcriptGlossary.importGlossary(ctx.userId, payload?.payload ?? payload, {
+  /**
+   * 编辑一条已有词条（方案 §七「词表管理」的人工维护入口）。
+   *
+   * 在主进程侧一次完成替换：词条身份是 `wrong + correct`，改了 `wrong` 就等于
+   * 换了一条 —— 前端若拆成 delete + upsert 两次调用，中途失败会**丢掉用户刚改的词条**。
+   * 详见 `transcriptGlossary.updateEntry`。
+   *
+   * 失败原因（`not_found` / `pure_digit_variant` / `duplicate` / `empty`）原样返回，
+   * 由界面翻成人话，主进程不拼用户文案。
+   */
+  'transcript.glossary.update': async (payload: Payload, ctx: IpcContext) => (
+    transcriptGlossary.updateEntry(
+      ctx.userId,
+      requireText(payload?.id, 'id', 128),
+      { wrong: payload?.wrong, correct: payload?.correct, kind: payload?.kind },
+    )
+  ),
+
+  'transcript.glossary.import': async (payload: Payload, ctx: IpcContext) => {
+    // 面板可以传已解析的 entries（预览后），也可以直接传 CSV/JSON 文本。
+    const text = typeof payload?.text === 'string' ? payload.text : '';
+    let body: unknown = payload?.payload ?? payload;
+    let skippedByParser = 0;
+    if (text.trim()) {
+      const parsed = transcriptGlossaryImport.parseGlossaryImportText(text);
+      body = { entries: parsed.entries };
+      skippedByParser = parsed.skipped;
+    }
+    const result = transcriptGlossary.importGlossary(ctx.userId, body, {
       mode: payload?.mode === 'replace' ? 'replace' : 'merge',
-    }),
-  }),
+    });
+    return { ...result, skipped: result.skipped + skippedByParser };
+  },
+
+  /** 导入预览：只解析，不落盘。面板用它算“会新增/更新多少”。 */
+  'transcript.glossary.parseImport': async (payload: Payload) => {
+    const text = typeof payload?.text === 'string' ? payload.text : '';
+    const parsed = transcriptGlossaryImport.parseGlossaryImportText(text);
+    return { ok: true, ...parsed };
+  },
+
+  /** 选一个本地 CSV/JSON 文件，读成文本交给面板（不直接写词表）。 */
+  'transcript.glossary.pickImportFile': async () => {
+    const { dialog } = await import('electron');
+    const fs = await import('node:fs');
+    const picked = await dialog.showOpenDialog({
+      title: '选择词表文件',
+      properties: ['openFile'],
+      filters: [{ name: 'CSV / JSON', extensions: ['csv', 'json', 'txt'] }],
+    });
+    if (picked.canceled || !picked.filePaths.length) return { ok: false, canceled: true };
+    const file = picked.filePaths[0];
+    const stat = fs.statSync(file);
+    if (stat.size > 5 * 1024 * 1024) throw new Error('glossary import file is too large (max 5 MB)');
+    return { ok: true, text: fs.readFileSync(file, 'utf8'), path: file };
+  },
+
+  /** 清空个人词表：先备份，备份失败不清空。 */
+  'transcript.glossary.clear': async (_payload: Payload, ctx: IpcContext) => (
+    transcriptGlossary.clearGlossary(ctx.userId)
+  ),
 
   'transcript.glossary.export': async (payload: Payload, ctx: IpcContext) => ({
     bundle: transcriptGlossary.exportGlossary(ctx.userId, { includePeople: payload?.includePeople === true }),

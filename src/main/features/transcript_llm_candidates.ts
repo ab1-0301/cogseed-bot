@@ -34,6 +34,13 @@ const log = createLogger('transcript-llm-candidates');
 export const LLM_CANDIDATE_MIN_CONFIDENCE = 0.7;
 /** 重点线索上限（词形可疑的位置，只作为提示，不再是准入条件）。 */
 export const LLM_CANDIDATE_MAX_HINTS = 30;
+/**
+ * 注入提示词的「错写对照」条数上限。
+ *
+ * 45 条词表实测约 1.2k 字符，可接受；设 200 是防词表长大后把提示词撑爆
+ * （对照表按 freq/风险排序由调用方决定，这里只做硬上限）。
+ */
+export const LLM_CANDIDATE_MAX_PAIRS = 200;
 /** 优先参考名单上限（提示词长度要可控）。 */
 export const LLM_CANDIDATE_MAX_ALLOWED = 200;
 /** 每段正文的字符数（太小会丢上下文，太大模型容易漏）。 */
@@ -74,6 +81,9 @@ export interface LlmCandidate {
 }
 
 export interface LlmCandidateResult {
+  /** Source spans with a parseable structured review, including explicit [].
+   * A model call returning prose is not evidence that a span needs no change. */
+  reviewedRanges?: Array<{ start: number; end: number }>;
   candidates: LlmCandidate[];
   /** 被丢掉的模型输出（可观测：模型编了什么）。 */
   rejected: Array<{ wrong: string; correct: string; why: string }>;
@@ -104,13 +114,22 @@ export const REVIEW_SYSTEM_PROMPT = [
   '你在做会议转写的"错写复核"。',
   '下面给你一段转写正文。请找出其中**看起来是语音识别写错**的地方。',
   '重点看：同音字/近音字写错、人名或术语被写成了另一个常见词、英文术语被拼错。',
-  // 这一句是防御性说明：产出不会自动生效，模型不必"为了完成任务"硬凑。
-  '你的输出只作为**给人复核的候选**，不会被自动采纳，也不会直接生效。',
+  '',
+  '**最重要的依据是「团队已确认的错写对照」**：那是团队自己攒下来的'
+    + '"这个错形其实是那个正确写法"的记录，出现同类错写时**优先按它改**。',
+  '「已知写法」列表是团队在用的规范词（人名/产品名/术语），用来判断正文里'
+    + '某个词是不是本该写成其中一个。',
+  '两者结合用：对照表告诉你"大家一般怎么读错"，已知写法告诉你"正确的词长什么样"。',
+  '',
+  // 这一句必须与实现一致：高置信且指向已知写法的会自动生效。
+  '你的输出多数会**先给人复核**；但**指向已确认写法的建议可能被直接采纳**。',
+  '所以：拿不准就不要给，宁可少给也不要猜。',
   '规则：',
   '1. wrong 字段必须**逐字**出现在给定正文里（程序会按字符串查找定位，找不到整条作废），'
     + '只给最小的那个错写片段，不要带整句；',
-  '2. correct 给出你认为正确的写法；「已知写法」列表里的词是优先参考，'
-    + '列表里没有合适的、你有把握时也可以写你自己的判断；',
+  '2. correct 给出你认为正确的写法。**如果正文里的错形与「错写对照」里某条相近，'
+    + '就用那条的正确写法**；否则用「已知写法」列表里的词；'
+    + '列表里确实没有合适的、你又有把握时，才写你自己的判断；',
   '3. 不要改标点、语序、口语词，不要做润色或风格改写——只找"写错了"；',
   '4. 拿不准就不要给（不要为了凑数瞎猜）；',
   '5. 每条给出 0~1 的置信度与一句理由；',
@@ -156,14 +175,43 @@ export function buildReviewRequest(
   chunkText: string,
   knownTargets: string[],
   hints: SuspectHint[] = [],
+  correctionPairs: Array<{ wrong: string; correct: string }> = [],
 ): { systemPrompt: string; message: string; allowed: string[] } {
   const allowed = [...new Set((knownTargets || []).map((t) => String(t || '').trim()).filter(Boolean))]
     .slice(0, LLM_CANDIDATE_MAX_ALLOWED);
   const useHints = (hints || []).slice(0, LLM_CANDIDATE_MAX_HINTS);
+  /**
+   * **错写对照表**（`错形 → 正确写法`）。
+   *
+   * 为什么必须给：词表的核心就是这张对照表，但此前只把"正确写法"那一列
+   * （`knownTargets`）平铺给模型，**错形那一列完全没给**。后果是模型只能靠
+   * "这个词长得像哪个已知写法"去猜读音，猜不准就编：
+   * 实测 `maas → MaaS`（团队实际指的是 MeshSeed）、`msc → MSC`。
+   *
+   * 给了对照表之后，模型能直接沿用团队已确认的对应关系，
+   * 也可以据此推广到**相近的**新错形（这正是"泛化"该有的形态：
+   * 沿已确认的读音关系外推，而不是凭空发明写法）。
+   *
+   * 上限保护：条数与单条长度都设限，避免提示词无限膨胀。
+   */
+  const pairs = (correctionPairs || [])
+    .map((p) => ({ wrong: String(p?.wrong ?? '').trim(), correct: String(p?.correct ?? '').trim() }))
+    .filter((p) => p.wrong && p.correct && p.wrong !== p.correct
+      && p.wrong.length <= 40 && p.correct.length <= 40)
+    .slice(0, LLM_CANDIDATE_MAX_PAIRS);
+  const pairLines = pairs.map((p) => `- 「${p.wrong}」→「${p.correct}」`);
   const message = [
-    '已知写法（优先参考，可以不限在这些里）：',
+    '已知写法（团队在用的规范词，可以不限在这些里）：',
     allowed.length ? allowed.join('、') : '（无）',
     '',
+    ...(pairLines.length
+      ? [
+        '团队已确认的错写对照（**这是最可靠的依据**：正文里出现相同或读音相近的错形，'
+        + '就用右边这个正确写法；也可以据此推广到**读音相近的**新错形）：',
+        ...pairLines,
+        '',
+      ]
+      : []),
     ...(useHints.length
       ? ['重点线索（这些位置的词形可疑，优先看看，但不限于这些）：', useHints.map((h) => h.text).join('、'), '']
       : []),
@@ -241,6 +289,12 @@ export function parseReviewResponse(
       rejected.push({ wrong, correct, why: 'identical_pair' });
       continue;
     }
+    // 「xrd → ?」: the model admits it does not know the right form. A target
+    // without any letter, digit or CJK character is never a correction.
+    if (!/[\p{L}\p{N}]/u.test(correct)) {
+      rejected.push({ wrong, correct, why: 'placeholder_target' });
+      continue;
+    }
     // 按折叠串定位（大小写/全角差异不该让候选作废；定位不到就没有 span）
     const hits = locateAll(chunkText, wrong);
     if (hits.length === 0) {
@@ -301,6 +355,14 @@ function addUsage(total: ReviewModelUsage | undefined, incoming: ReviewModelUsag
 export interface GenerateReviewOptions {
   /** 优先参考名单（词表正确写法 + 本体分组字段值）。 */
   knownTargets?: string[];
+  /**
+   * **错写对照表**（`错形 → 正确写法`），来自用户的纠错词表。
+   *
+   * 这是本模块**最可靠的依据**：团队自己确认过"这个错形其实是那个正确写法"。
+   * 不给它，模型就只能靠"长得像哪个已知写法"猜读音，猜不准就编
+   * （实测 `maas → MaaS`，团队实际指的是 MeshSeed）。
+   */
+  correctionPairs?: Array<{ wrong: string; correct: string }>;
   /** 词形判据找出的可疑位置：只作为提示。 */
   hints?: SuspectHint[];
   /**
@@ -329,6 +391,7 @@ export async function generateReviewCandidates(
   options: GenerateReviewOptions = {},
 ): Promise<LlmCandidateResult> {
   const base = {
+    reviewedRanges: [] as Array<{ start: number; end: number }>,
     candidates: [] as LlmCandidate[],
     rejected: [] as Array<{ wrong: string; correct: string; why: string }>,
     outsideAllowlist: 0,
@@ -363,7 +426,7 @@ export async function generateReviewCandidates(
     const hints = (options.hints ?? []).filter(
       (h) => h.start >= chunk.start && h.start < chunk.end,
     );
-    const request = buildReviewRequest(chunk.text, knownTargets, hints);
+    const request = buildReviewRequest(chunk.text, knownTargets, hints, options.correctionPairs ?? []);
     let raw = '';
     try {
       if (options.runModel) {
@@ -403,6 +466,12 @@ export async function generateReviewCandidates(
       continue;
     }
 
+    const reviewRows = extractJsonArray(raw);
+    if (reviewRows && reviewRows.every(row => row && typeof row === 'object'
+      && 'wrong' in row && typeof row.wrong === 'string' && row.wrong.trim()
+      && 'correct' in row && typeof row.correct === 'string' && row.correct.trim())) {
+      base.reviewedRanges.push({ start: chunk.start, end: chunk.end });
+    }
     const parsed = parseReviewResponse(raw, chunk.text, chunk.start, knownTargets);
     rejectedAll.push(...parsed.rejected);
     base.chunksScanned += 1;

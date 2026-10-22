@@ -1,3 +1,4 @@
+import type { TranscriptCorrectionEvidence } from '../../../transcript-tool-contract';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -11,6 +12,7 @@ import type { RuntimeSkillVersionPin } from '../../protocol';
 import type { RuntimeActionApprovalClient } from './action-approval';
 
 export interface RuntimeToolResult {
+  correction?: TranscriptCorrectionEvidence;
   content: string;
   isError?: boolean;
   persistedOutput?: {
@@ -26,6 +28,8 @@ export interface RuntimeToolCallContext {
   signal?: AbortSignal | null;
   allowedRoots: readonly string[];
   writableRoots: readonly string[];
+  /** Canonical workspace root; default cwd for shell/skill. */
+  workspaceRoot?: string;
   pcDir: string;
   toolPolicy: RuntimeToolPolicy;
   allowedSkillIds?: readonly string[];
@@ -146,12 +150,26 @@ async function capRuntimeResult(
   return toRuntimeResult(capped as RuntimeToolResult);
 }
 
+function normalizeReadableRuntimePath(candidate: unknown, ctx: RuntimeToolCallContext): string {
+  if (ctx.toolPolicy.fileRead === 'all') {
+    const abs = path.resolve(String(candidate ?? ''));
+    if (!path.isAbsolute(abs)) {
+      throw Object.assign(new Error('runtime file path must be absolute'), { code: 'E_RUNTIME_PATH_DENIED' });
+    }
+    if (isRuntimeTranscriptPath(abs)) {
+      throw Object.assign(new Error('Runtime request cannot read CogSeed transcript paths'), { code: 'E_RUNTIME_TRANSCRIPT_PATH' });
+    }
+    return abs;
+  }
+  return normalizeRuntimePath(String(candidate ?? ''), ctx.allowedRoots);
+}
+
 async function runStatFile(input: { path: string }, ctx: RuntimeToolCallContext): Promise<RuntimeToolResult> {
-  if (ctx.toolPolicy.fileRead !== 'explicit_roots') {
+  if (ctx.toolPolicy.fileRead === 'none') {
     return formatError('E_RUNTIME_PERMISSION_DENIED', 'runtime file read is not enabled by policy');
   }
   try {
-    const abs = normalizeRuntimePath(input.path, ctx.allowedRoots);
+    const abs = normalizeReadableRuntimePath(input.path, ctx);
     const meta = await statFile(ctx.userId, abs);
     const kind = meta.kind;
     return { content: formatStat({ absPath: abs, kind, bytes: meta.bytes, totalChars: meta.totalChars, source: meta.source }) };
@@ -161,11 +179,11 @@ async function runStatFile(input: { path: string }, ctx: RuntimeToolCallContext)
 }
 
 async function runReadFile(input: { path: string; charStart?: number; charEnd?: number }, ctx: RuntimeToolCallContext): Promise<RuntimeToolResult> {
-  if (ctx.toolPolicy.fileRead !== 'explicit_roots') {
+  if (ctx.toolPolicy.fileRead === 'none') {
     return formatError('E_RUNTIME_PERMISSION_DENIED', 'runtime file read is not enabled by policy');
   }
   try {
-    const abs = normalizeRuntimePath(input.path, ctx.allowedRoots);
+    const abs = normalizeReadableRuntimePath(input.path, ctx);
     const slice = await readRange(ctx.userId, abs, {
       charStart: typeof input.charStart === 'number' ? input.charStart : undefined,
       charEnd: typeof input.charEnd === 'number' ? input.charEnd : undefined,
@@ -264,6 +282,16 @@ async function runGrepFiles(input: { pattern: string; regex?: boolean; glob?: st
 
 
 function normalizeWritableRuntimePath(candidate: unknown, ctx: RuntimeToolCallContext): string {
+  if (ctx.toolPolicy.fileWrite === 'all') {
+    const abs = path.resolve(String(candidate ?? ''));
+    if (!path.isAbsolute(abs)) {
+      throw Object.assign(new Error('runtime file path must be absolute'), { code: 'E_RUNTIME_PATH_DENIED' });
+    }
+    if (isRuntimeTranscriptPath(abs)) {
+      throw Object.assign(new Error('Runtime request cannot write CogSeed transcript paths'), { code: 'E_RUNTIME_TRANSCRIPT_PATH' });
+    }
+    return abs;
+  }
   if (ctx.toolPolicy.fileWrite !== 'explicit_writable_roots') {
     throw Object.assign(new Error('runtime file write is not enabled by policy'), { code: 'E_RUNTIME_PERMISSION_DENIED' });
   }

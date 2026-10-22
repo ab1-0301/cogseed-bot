@@ -92,6 +92,74 @@ describe('基础命中与 span', () => {
   });
 });
 
+/**
+ * 名册短路：`wrong === correct` 的条目没有替换动作，不得产生候选。
+ *
+ * 真实事故（2026-10-15 实测同一份 18 分钟转写）：
+ *   词表 45 条里 13 条是"名册"（`张浩 → 张浩`、`樊中扬 → 樊中扬`…，本意是
+ *   "让引擎认识这些人名"）。旧实现把它们当"待替换规则"，扫出 **97 个候选、
+ *   100% 是名册**，其中 **49 条因两字中文被判 high，逼用户逐条确认** ——
+ *   而"把张浩改成张浩"在语义上什么也不会发生。用户看到的就是"每次开会
+ *   弹几十个没意义的确认"。
+ *
+ * 这里守住的不是"低风险自动过"，而是**根本不该产生候选**。
+ */
+describe('名册短路：wrong === correct 不参与扫描替换', () => {
+  it('左右一样的条目不产生候选', () => {
+    const roster = entry({ wrong: '张浩', correct: '张浩', kind: 'people', riskLevel: 'high' });
+    const res = scanText('张浩主持了会议', [roster]);
+    expect(res.candidates).toHaveLength(0);
+  });
+
+  it('名册被计入 nameRosterSkipped，且不计入 entriesScanned（口径可见）', () => {
+    const roster = entry({ wrong: '张浩', correct: '张浩', kind: 'people' });
+    const real = entry({ wrong: 'coxy', correct: 'Cogseed' });
+    const res = scanText('张浩用 coxy 上课', [roster, real]);
+    // 只有真规则参与扫描
+    expect(res.stats.entriesScanned).toBe(1);
+    expect(res.stats.nameRosterSkipped).toBe(1);
+    // 真规则照常命中
+    expect(res.candidates).toHaveLength(1);
+    expect(res.candidates[0].wrong).toBe('coxy');
+  });
+
+  it('只差大小写/全角的**真规则**不得被误判成名册（首版实现就错在这）', () => {
+    // `star → STAR` 是大小写修正，既有「重叠消解」用例依赖它必须参与扫描。
+    const caseOnly = entry({ id: 'g_star', wrong: 'star', correct: 'STAR' });
+    expect(scanText('star', [caseOnly]).candidates).toHaveLength(1);
+    expect(scanText('star', [caseOnly]).stats.nameRosterSkipped).toBe(0);
+
+    // `ＣＯＸＹ → coxy` 是全角修正，同样必须保留。
+    const wide = entry({ id: 'g_wide', wrong: 'ＣＯＸＹ', correct: 'coxy' });
+    expect(scanText('ＣＯＸＹ', [wide]).candidates).toHaveLength(1);
+    expect(scanText('ＣＯＸＹ', [wide]).stats.nameRosterSkipped).toBe(0);
+  });
+
+  it('首尾空白不算差异（` 张浩 ` 与 `张浩` 是同一件事）', () => {
+    const padded = entry({ wrong: ' 张浩 ', correct: '张浩', kind: 'people' });
+    const res = scanText('张浩主持了会议', [padded]);
+    expect(res.candidates).toHaveLength(0);
+    expect(res.stats.nameRosterSkipped).toBe(1);
+  });
+
+  it('名册短路不影响真规则：同一批条目里真规则仍然命中', () => {
+    const entries = [
+      entry({ wrong: '樊中扬', correct: '樊中扬', kind: 'people' }),
+      // boundary 用 substring：两字中文词通常嵌在更大的词里（「建健全」）
+      entry({ wrong: '健全', correct: '鉴权', boundary: 'substring' }),
+    ];
+    const res = scanText('樊中扬说要把机制建健全', entries);
+    expect(res.candidates.map((c) => c.wrong)).toEqual(['健全']);
+  });
+
+  it('删除类条目不受影响（correct 为空，不属于名册短路）', () => {
+    const filler = entry({ wrong: '嗯', correct: '', action: 'delete', kind: 'filler' });
+    const res = scanText('嗯 对', [filler], { includeDelete: true });
+    expect(res.candidates).toHaveLength(1);
+    expect(res.stats.nameRosterSkipped).toBe(0);
+  });
+});
+
 describe('护栏：边界 / 语境 / 作用域 / 保护区域', () => {
   it('子串边界：coxy 不命中 coxyx', () => {
     const res = scanText('coxyx 是个词里的一部分 coxy 是单独出现的', [coxy]);
@@ -192,6 +260,102 @@ describe('替换与偏移映射', () => {
     expect(result.pendingTotal).toBe(1);
     expect(result.status).toBe('draft');
   });
+
+  /**
+   * 模型来源候选（`fromModel`）能不能自动应用 —— 判据是**它要改成什么**，
+   * 不是"谁提的"。
+   *
+   * 目标：又快又准。既不能为绝对安全堆确认点击，也不能让引擎凭空改写正文。
+   * 所以分两层：
+   *
+   *   - **指向已知写法**（`toKnownForm: true`）—— 模型指着词表里已有的规范名说
+   *     "这里读错了"。不引入新词，最坏只是同形词换成团队规范名 ⇒ **可自动应用**。
+   *     真实例子：`coxyx → Cogseed`。
+   *   - **自创写法**（`toKnownForm` 非 true）—— 模型自己发明了一个写法 ⇒ 必须确认。
+   *     真实例子：`roadmap → 某个新词`。
+   *
+   * 判据下沉在引擎里、不靠调用方自觉：因为 `fromModel` 候选的 `riskLevel` 是
+   * `medium`，正好落在默认的 `acceptRiskLevels=['low','medium']` 里 ——
+   * 任何走 `acceptRiskLevels` 的调用方（如 agent 侧的 apply）都会直接应用它。
+   */
+  describe('模型候选：按"改成什么"分层，而不是按"谁提的"', () => {
+    /** 指向已知写法的模型建议：correct 就是词表里那条的正确写法。 */
+    function knownFormCandidate() {
+      return {
+        ...entry({ id: 'model_0', wrong: 'coxyx', correct: 'Cogseed', riskLevel: 'medium' }),
+        entryRef: 'model_0',
+        confidence: 0.9,
+        context: '近形，指向词表已有的写法',
+        span: { start: 0, end: 5 },
+        fromModel: true as const,
+        toKnownForm: true,
+      };
+    }
+
+    /** 自创写法的模型建议：correct 不在词表里。 */
+    function inventedCandidate() {
+      return {
+        ...entry({ id: 'model_1', wrong: 'roadmap', correct: 'SpeakerA', riskLevel: 'medium' }),
+        entryRef: 'model_1',
+        confidence: 0.9,
+        context: '音形都不近，模型自己判断的译名',
+        span: { start: 0, end: 7 },
+        fromModel: true as const,
+        toKnownForm: false,
+      };
+    }
+
+    it('指向已知写法 ⇒ 自动应用（不打扰用户）', () => {
+      const text = 'coxyx 讲了下进度';
+      const result = applyCorrections(text, [knownFormCandidate()]);
+      expect(result.text).toContain('Cogseed');
+      expect(result.applied).toHaveLength(1);
+      expect(result.status).toBe('applied');
+    });
+
+    it('自创写法 ⇒ 不自动应用，落进 pending 且产物变 draft', () => {
+      const text = 'roadmap 讲了下进度';
+      const result = applyCorrections(text, [inventedCandidate()]);
+      expect(result.text).toBe(text);
+      expect(result.applied).toHaveLength(0);
+      expect(result.pendingTotal).toBe(1);
+      expect(result.status).toBe('draft');
+    });
+
+    it('缺 toKnownForm 视为未知 ⇒ 保守不动（缺省必须安全）', () => {
+      const text = 'coxyx 讲了下进度';
+      const noFlag = { ...knownFormCandidate(), toKnownForm: undefined };
+      const result = applyCorrections(text, [noFlag]);
+      expect(result.text).toBe(text);
+      expect(result.status).toBe('draft');
+    });
+
+    it('用户显式勾选（acceptedIds）一律可以应用 —— 那是逐条确认本身', () => {
+      const text = 'roadmap 讲了下进度';
+      const result = applyCorrections(text, [inventedCandidate()], { acceptedIds: ['model_1'] });
+      expect(result.text).toContain('SpeakerA');
+      expect(result.applied).toHaveLength(1);
+    });
+
+    it('acceptModelCandidates=false 是显式全面关闭（连已知写法也不动）', () => {
+      const text = 'coxyx 讲了下进度';
+      const cand = knownFormCandidate();
+      // 默认放行指向已知写法的那类
+      expect(applyCorrections(text, [cand]).text).toContain('Cogseed');
+      // 显式关闭后一律不动
+      const closed = applyCorrections(text, [cand], { acceptModelCandidates: false });
+      expect(closed.text).toBe(text);
+    });
+  });
+
+  it('普通 medium 候选不受影响：照旧自动应用', () => {
+      const normal = entry({ id: 'g_idc', wrong: 'IDC', correct: 'EduSeed', riskLevel: 'medium' });
+      const text = 'IDC 那边对接';
+      const scan = scanText(text, [normal]);
+      const result = applyCorrections(text, scan.candidates);
+      expect(result.text).toContain('EduSeed');
+      expect(result.status).toBe('applied');
+    });
 
   it('显式接受 high 候选后才会替换', () => {
     const risky = entry({ id: 'g_for', wrong: 'for', correct: 'Foo', riskLevel: 'high' });

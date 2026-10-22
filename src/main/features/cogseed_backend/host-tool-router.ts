@@ -9,6 +9,7 @@ import { cogseedControlService } from './cogseed-control-service';
 import { resolveRuntimeCapabilities } from './messaging-capability-policy';
 import { grantAutoActionApproval, recordActionApprovalExecution, requestActionApproval } from '../action_approval';
 import { shouldAutoApproveRuntimeAction } from './runtime-tool-policy';
+import { isTranscriptToolName } from '../transcript-tool-contract';
 
 interface HostAdapter { run(name: any, input: Record<string, unknown>, scope: CogSeedHostToolScope, opts?: { signal?: AbortSignal | null; beforeAction?: () => Promise<void> }): Promise<CogSeedHostToolResult> }
 export interface CogSeedHostToolRouterDeps { office?: HostAdapter; browser?: HostAdapter; coordinator?: CogSeedCoordinator }
@@ -77,6 +78,12 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
             || { content: JSON.stringify({ allowed: true }) };
         } catch { return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] current required conditions unavailable', isError: true }; }
       }
+      if (isTranscriptToolName(call.name)) {
+        const { runTranscriptHostTool } = await import('./transcript-host-adapter');
+        // Keep full text until the normal Runtime cap can spill it; the generic
+        // host preview truncator would permanently discard the corrected text.
+        return runTranscriptHostTool(request.user_id, call.name, call.input, scope);
+      }
       if (call.name === 'desktop_connector_list_tools' || call.name === 'desktop_connector_call_tool') {
         try {
           const { runDesktopConnectorTool } = await import('./desktop-connectors');
@@ -84,8 +91,11 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
             const denied = await ontologyPreflight('call_connector_tool', call.input || {});
             if (denied) throw new Error(denied.content);
           };
-          return cap(await runDesktopConnectorTool(request.user_id, call.name, call.input, request, context.signal,
-            call.name === 'desktop_connector_call_tool' ? beforeDispatch : undefined));
+          const result = await runDesktopConnectorTool(request.user_id, call.name, call.input, request, context.signal,
+            call.name === 'desktop_connector_call_tool' ? beforeDispatch : undefined);
+          if (call.name !== 'desktop_connector_call_tool') return cap(result);
+          const { spillConnectorTranscript } = await import('./connector-transcript-spill');
+          return cap(spillConnectorTranscript(result, scope));
         } catch (error) {
           return { content: error instanceof Error ? error.message : 'Connector request failed', isError: true };
         }
@@ -180,7 +190,45 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
           signal: context.signal,
         }));
       }
+      if (call.name === 'ontology_graph_read' || call.name === 'ontology_projection_apply') {
+        const { runOntologyHostTool } = await import('./ontology-host-adapter');
+        return cap(await runOntologyHostTool(call.name, call.input, scope));
+      }
       try {
+        // Native counterpart of the core-agent `publish_outputs` contract.
+        // The host verifies every path against this session's write records,
+        // then awaits knowledge-base precipitation so the Agent gets a
+        // per-file outcome instead of a fire-and-forget acknowledgement.
+        if (call.name === 'publish_outputs') {
+          const { runPublishRuntimeOutputs } = await import('./publish-runtime-outputs');
+          return cap(await runPublishRuntimeOutputs({
+            userId: request.user_id,
+            requestId: request.request_id,
+            runtimeSessionId: request.runtime_session_id,
+            ...(request.working_dir ? { workingDir: request.working_dir } : {}),
+            writableRoots: request.writable_roots ?? [],
+            input: call.input,
+          }));
+        }
+        // Delegation is the parent's authority. The catalog already hides it
+        // from a child, but the host re-derives the grant so a worker that
+        // fabricates a capability or calls the host directly is still denied.
+        if (call.name === 'cogseed_delegate'
+          || call.name === 'cogseed_join'
+          || call.name === 'cogseed_tasks'
+          || call.name === 'cogseed_cancel') {
+          const capabilities = await resolveRuntimeCapabilities(
+            request.user_id,
+            request.request_id,
+            request.runtime_session_id,
+          );
+          if (!capabilities.includes('cogseed.coordination')) {
+            return {
+              content: '[E_RUNTIME_HOST_TOOL_FORBIDDEN] delegation tools require a Commander coordination scope',
+              isError: true,
+            };
+          }
+        }
         if (call.name === 'cogseed_workflow'
           || call.name === 'cogseed_retry_step'
           || call.name === 'cogseed_skip_step'
@@ -208,6 +256,21 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
             ...(Array.isArray(call.input.context) ? { context: call.input.context.slice(0, 50) } : {}),
           });
           return cap({ content: JSON.stringify({ taskId: child.taskId, sessionId: child.sessionId, runtimeSessionId: child.runtimeSessionId, status: child.status }) });
+        }
+        if (call.name === 'cogseed_join') {
+          const ids = Array.isArray(call.input.task_ids)
+            ? call.input.task_ids.filter((id): id is string => typeof id === 'string').slice(0, 20)
+            : [];
+          const timeoutMs = typeof call.input.timeout_ms === 'number' && Number.isFinite(call.input.timeout_ms)
+            ? call.input.timeout_ms
+            : undefined;
+          const joined = await coordinator.join(
+            request.user_id,
+            request.request_id,
+            { ...(ids.length ? { taskIds: ids } : {}), ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
+            { signal: context.signal },
+          );
+          return cap({ content: JSON.stringify(joined) });
         }
         if (call.name === 'cogseed_tasks') {
           const ids = Array.isArray(call.input.task_ids) ? call.input.task_ids.filter((id): id is string => typeof id === 'string').slice(0, 20) : [];

@@ -814,20 +814,6 @@ body.ui-modal-open { overflow: hidden; }
   font-size: var(--font-size-ui);
   line-height: 1.75;
 }
-/* 弹窗里的条目清单（安装确认的「将一并安装」）。此前这两个类全仓没有定义：
-   列表走 UA 默认的 40px 缩进 + 圆点，`.ui-modal__hint`（「将从 Hub 安装 / 随 Agent
-   一起安装」）与技能名同色同字重，读起来连成一句「发票字段抽取 将从 Hub 安装」
-   （2026-10-15 实测）。 */
-.ui-modal__list {
-  display: grid;
-  gap: var(--space-1);
-  margin: var(--space-2) 0 0;
-  padding-left: 1.2em;
-}
-.ui-modal__hint {
-  color: var(--text-secondary);
-  font-size: var(--font-size-meta);
-}
 .ui-modal__body {
   min-height: 0;
   padding: var(--space-4) var(--space-5) 0;
@@ -1401,6 +1387,20 @@ body.ui-modal-open { overflow: hidden; }
   .settings-check-chip { padding: 6px 10px; font-size: 12px; }
 }
 
-/* Shared table title + secondary textual description. Both values are escaped. */
-.ui-data-table__title { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.ui-data-table__description { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-muted); font-weight:var(--font-weight-regular); font-size:var(--font-size-1); margin-top:var(--space-1); }
+/* Tooltip (modules/ui-tooltip.js): instant, one fixed bubble in <body>. */
+.ui-tooltip {
+  position: fixed;
+  z-index: var(--z-modal-popover);
+  max-width: 240px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  background: var(--text-heading);
+  color: var(--color-white);
+  box-shadow: var(--shadow-dialog);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-caption);
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.ui-tooltip[hidden] { display: none; }

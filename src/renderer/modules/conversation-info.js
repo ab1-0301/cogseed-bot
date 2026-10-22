@@ -557,7 +557,6 @@ const ConversationInfo = (() => {
         displayName: item.displayName ? String(item.displayName) : '',
         kind: item.kind || _kindForName(item.name || item.displayName || ''),
         bytes: Number(item.bytes) || 0,
-        fileCount: Number(item.fileCount) || 0,
         mtime: item.mtime,
         status: item.status || '',
       }))
@@ -812,7 +811,6 @@ const ConversationInfo = (() => {
 
   function _ciThumbForKind(kind, name) {
     const n = String(name || '').toLowerCase();
-    if (kind === 'folder') return { cls: 'is-doc', label: 'DIR' };
     if (kind === 'image' || /\.(png|jpe?g|gif|webp|svg)$/i.test(n)) return { cls: 'is-image', label: 'IMG' };
     if (kind === 'pdf' || /\.pdf$/i.test(n)) return { cls: '', label: 'PDF' };
     if (/\.(docx?|docm)$/i.test(n)) return { cls: 'is-doc', label: 'DOC' };
@@ -832,8 +830,7 @@ const ConversationInfo = (() => {
       const label = String(item.displayName || item.name || '');
       const size = _formatBytes(item.bytes);
       const time = item.time ? new Date(item.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-      const count = item.kind === 'folder' && item.fileCount > 0 ? `${item.fileCount} files` : '';
-      const meta = [count, size, time].filter(Boolean).join(' · ');
+      const meta = [size, time].filter(Boolean).join(' · ');
       const thumb = _ciThumbForKind(item.kind, label);
       return `
         <button type="button" class="ci-attach-row" data-attachment-name="${escapeHtml(name)}" title="${escapeHtml(label)}">
@@ -1892,9 +1889,35 @@ const ConversationInfo = (() => {
     const settled = counts.confirmed.length + counts.extraAssets.length;
     const pending = counts.pending.length;
     if (!settled && !pending) { el.hidden = true; el.innerHTML = ''; return; }
-    el.innerHTML = window.ConversationCognitionStrip.render({ settled, pending }, {
-      label: _label, button: _button, iconButton: _iconButton, escapeHtml,
+    const settledPart = settled
+      ? _label('conversation_info.cognition_strip_settled', '已沉淀 {n} 条认知', { n: String(settled) })
+      : '';
+    const pendingPart = pending
+      ? _label('conversation_info.cognition_strip_pending', '待处理 {n} 条', { n: String(pending) })
+      : '';
+    const summary = [settledPart, pendingPart].filter(Boolean).join(' · ');
+    const dismissLabel = _label('conversation_info.cognition_strip_dismiss', '不再显示本会话的认知提示');
+    const dismissButton = _iconButton({
+      label: dismissLabel,
+      icon: 'x',
+      size: 'sm',
+      className: 'chat-cognition-strip-dismiss',
+      attrs: { 'data-cognition-strip-dismiss': '1' },
     });
+    const gotoButton = _button({
+      label: _label('conversation_info.cognition_strip_goto', '去处理'),
+      role: 'ghost',
+      size: 'sm',
+      className: 'chat-cognition-strip-goto',
+      attrs: { 'data-cognition-strip-goto': '1' },
+    });
+    el.innerHTML =
+      '<div class="chat-cognition-strip-inner" role="status">' +
+        '<span data-ui-icon="git-branch" data-ui-icon-class="ui-icon chat-cognition-strip-icon"></span>' +
+        '<span class="chat-cognition-strip-label">' + escapeHtml(summary) + '</span>' +
+        gotoButton +
+        dismissButton +
+      '</div>';
     el.hidden = false;
     if (typeof window.hydrateUiIcons === 'function') window.hydrateUiIcons(el);
   }
@@ -2397,7 +2420,6 @@ const ConversationInfo = (() => {
 
   async function _openAttachment(name) {
     if (!_cid || !name || typeof openChatFileViewer !== 'function') return;
-    if (String(name).startsWith('folder:')) return;
     try {
       const res = await window.cogseed.invoke('attachments.absPath', { cid: _cid, name });
       if (!res || !res.ok || !res.path) {

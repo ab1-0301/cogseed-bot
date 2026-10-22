@@ -18,6 +18,7 @@
  */
 import { app } from 'electron';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 import * as paths from '../../paths';
 import type { CatalogEntry, OAuthGrant, Transport } from './types';
@@ -107,7 +108,11 @@ export function applyTemplate(entry: CatalogEntry, grant: TemplateToken): Transp
     // pattern stay env-clean.
     if (_hasElectronAsNodePlaceholder(tpl)) {
       const vars = _electronAsNodeVars();
-      env = { ...env, ELECTRON_RUN_AS_NODE: '1', COGSEED_NODE: vars.node, COGSEED_PC_DIR: vars.pcDir };
+      // Adapter entrypoints are unpacked, while their npm dependencies remain
+      // in app.asar. Node does not search the sibling archive automatically.
+      // Use the canonical app root, never an inherited user NODE_PATH.
+      env = { ...env, ELECTRON_RUN_AS_NODE: '1', COGSEED_NODE: vars.node, COGSEED_PC_DIR: vars.pcDir,
+        NODE_PATH: path.join(paths.PC_ROOT, 'node_modules') };
     }
     if (entry.id === 'tencent-meeting') {
       const bundled = paths.tencentMeetingBinaryPath();

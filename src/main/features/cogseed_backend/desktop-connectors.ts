@@ -3,12 +3,32 @@
  * execution behind the existing host JSONL channel, with live actor/user/subtool checks.
  * The native Runtime connector store remains available for its own non-catalog IDs.
  */
+import * as crypto from 'node:crypto';
 import { resolveVisibleConnectors, stringifyMcpResult } from '../connectors/tools-adapter';
 import { callTool, listInstances } from '../connectors/manager';
 import { findCatalogEntry } from '../connectors/catalog';
 import { cogseedConnectorManager } from './connector-manager';
 import type { RuntimeRunRequest } from '../cogseed_runtime/protocol';
 import type { CogSeedHostToolResult } from './office-adapter';
+import { grantAutoActionApproval, recordActionApprovalExecution, requestActionApproval } from '../action_approval';
+import { shouldAutoApproveRuntimeAction } from './runtime-tool-policy';
+import { isTencentMeetingRead, isTencentMeetingWrite } from '../connectors/tencent-meeting-approval';
+
+/** The meeting connector includes a normalized transcript and a duplicate raw
+ * provider response. Keep all normalized source/pagination fields before the
+ * shared cap; otherwise raw word/avatar metadata pushes out transcript text
+ * and forces repeated partial fetches. Unknown/error shapes are unchanged. */
+function meetingResultText(result: unknown, toolName: string): string {
+  const text = stringifyMcpResult(result);
+  if (!['get_transcript', 'get_transcript_paragraphs'].includes(toolName)) return text;
+  try {
+    const value = JSON.parse(text);
+    if (!value || typeof value.record_file_id !== 'string' || !Array.isArray(value.paragraphs)
+      || typeof value.text !== 'string' || value.paragraphs.some((row: unknown) => !row || typeof row !== 'object' || typeof (row as { text?: unknown }).text !== 'string')) return text;
+    const { raw: _raw, ...transcript } = value;
+    return JSON.stringify(transcript);
+  } catch { return text; }
+}
 
 export async function runDesktopConnectorTool(userId: string, name: string, input: Record<string, unknown>,
   request: RuntimeRunRequest, signal?: AbortSignal | null, beforeDispatch?: () => Promise<void>): Promise<CogSeedHostToolResult> {
@@ -41,10 +61,45 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
   if (isDesktop(id)) {
     const connector = visible.find(v => v.instance.id === id);
     if (!connector?.tools.some(t => t.name === toolName)) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
-    const result = await callTool(userId, id, toolName, args, { signal: signal ?? undefined, ...(beforeDispatch ? { beforeDispatch } : {}) });
-    return { content: stringifyMcpResult(result), ...((result as { isError?: boolean })?.isError ? { isError: true } : {}) };
+    // Reuse the standard connector path. Reads have no additional Runtime
+    // approval; mutations retain the provider's existing manager-owned gate.
+    const execute = () => callTool(userId, id, toolName, args, { signal: signal ?? undefined });
+    if (id !== 'tencent-meeting' || (!isTencentMeetingRead(toolName) && !isTencentMeetingWrite(toolName))) {
+      return callWithConnectorApproval(userId, id, toolName, args, request, signal, execute);
+    }
+    const result = await execute();
+    return { content: meetingResultText(result, toolName), ...((result as { isError?: boolean })?.isError ? { isError: true } : {}) };
   }
   if (request.agent_id) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
-  const result = await cogseedConnectorManager.callTool(userId, id, toolName, args, { signal: signal ?? undefined, ...(beforeDispatch ? { beforeDispatch } : {}) });
-  return { content: stringifyMcpResult(result), ...((result as { isError?: boolean })?.isError ? { isError: true } : {}) };
+  return callWithConnectorApproval(userId, id, toolName, args, request, signal, () =>
+    cogseedConnectorManager.callTool(userId, id, toolName, args, { signal: signal ?? undefined }));
+}
+
+async function callWithConnectorApproval(userId: string, id: string, toolName: string, args: Record<string, unknown>,
+  request: RuntimeRunRequest, signal: AbortSignal | null | undefined, execute: () => Promise<unknown>): Promise<CogSeedHostToolResult> {
+  // Unknown connector actions keep the generic gate. Only the host-owned
+  // meeting read/mutation contract may omit this additional Runtime gate.
+  const intent = {
+    userId, runtimeSessionId: request.runtime_session_id, runtimeRequestId: request.request_id,
+    actor: request.agent_id || 'commander', action: 'connector_call' as const,
+    target: `${id} / ${toolName}`, scope: `仅调用该工具，参数字段：${Object.keys(args).sort().join('、')}`,
+    auditTarget: `Connector tool: ${id}/${toolName}`, auditScope: `argument keys: ${Object.keys(args).sort().join(', ')}`,
+    risk: 'high' as const, reasons: ['external_service_call'],
+    fingerprint: crypto.createHash('sha256').update(JSON.stringify({ id, toolName, args })).digest('hex'), signal,
+  };
+  const auto = await shouldAutoApproveRuntimeAction(userId, request.request_id, request.runtime_session_id);
+  const decision = await (auto ? grantAutoActionApproval(intent) : requestActionApproval(intent));
+  if (decision.approved === false) return { content: `[${decision.code}] sensitive action was not approved`, isError: true };
+  const execution = { userId, runtimeSessionId: request.runtime_session_id, runtimeRequestId: request.request_id, requestId: decision.requestId };
+  const started = await recordActionApprovalExecution({ ...execution, phase: 'started' });
+  if (!started.handled) return { content: '[E_ACTION_APPROVAL_NOT_ACTIVE] approval is not active', isError: true };
+  try {
+    const result = await execute();
+    const isError = !!(result as { isError?: boolean })?.isError;
+    await recordActionApprovalExecution({ ...execution, phase: isError ? 'failed' : 'succeeded' });
+    return { content: stringifyMcpResult(result), ...(isError ? { isError: true } : {}) };
+  } catch (error) {
+    await recordActionApprovalExecution({ ...execution, phase: 'failed', resultCode: 'E_RUNTIME_CONNECTOR_FAILED' });
+    throw error;
+  }
 }

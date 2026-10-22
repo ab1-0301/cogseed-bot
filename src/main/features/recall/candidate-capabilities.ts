@@ -107,6 +107,7 @@ export interface RecallCandidateCapabilities {
   canEdit: boolean;
   canConfirm: boolean;
   canPromote: boolean;
+  canDefer: boolean;
   canReject: boolean;
   canRetry: boolean;
   canContinueOntology: boolean;
@@ -142,6 +143,7 @@ const ACTIONABLE = {
   canEdit: true,
   canConfirm: true,
   canPromote: true,
+  canDefer: true,
   canReject: true,
   canRetry: false,
   canContinueOntology: false,
@@ -161,6 +163,7 @@ function terminal(
     canEdit: false,
     canConfirm: false,
     canPromote: false,
+    canDefer: false,
     canReject: false,
     canRetry: false,
     canContinueOntology: false,

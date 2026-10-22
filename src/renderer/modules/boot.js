@@ -182,6 +182,13 @@ async function bootApp() {
     startDeleteFileConfirmSubscription();
   }
 
+  // 转写纠错的高危候选确认卡片。同样在 boot 末尾就订阅、不延迟：会议流程里
+  // agent 取到转写后**立刻**发卡，晚订阅就会漏掉推送（卡片不出现，用户只看到
+  // 模型说"请看上面的卡片"）。订阅本身只是一次 IPC 监听，成本可忽略。
+  if (typeof startTranscriptGlossaryConfirmSubscription === 'function') {
+    startTranscriptGlossaryConfirmSubscription();
+  }
+
   const _bootTotalMs = Math.round(performance.now() - _bootT0);
   if (_bootTotalMs > _BOOT_TOTAL_WARN_MS) {
     _bootLog.warn(`boot total slow: ${_bootTotalMs}ms (threshold ${_BOOT_TOTAL_WARN_MS}ms) — likely a new serial await landed in bootApp; see boot stage timings above`);
@@ -351,10 +358,8 @@ function _loadViewFeature(feature, view, run) {
     return;
   }
   _clearLazyFeatureError(view);
-  const featureStartedAt = performance.now();
   Promise.resolve(loader(feature))
     .then(() => {
-      if (feature === 'recall') _bootLog.info('recall feature loaded', { ms: Math.round(performance.now() - featureStartedAt) });
       _clearLazyFeatureError(view);
       if (currentView === view) run();
     })
@@ -462,7 +467,6 @@ function setView(view, cid, opts = {}) {
     };
   }
   if (view === 'spaces') view = 'workspace';
-  if (typeof window.closeRunCenterGlobal === 'function') window.closeRunCenterGlobal();
   if (typeof window.closeModelChipMenu === 'function') window.closeModelChipMenu();
   const openPersonalOntology = view === 'personal-ontology';
   const openLegacyAgentDashboard = view === 'dashboard';
@@ -526,13 +530,9 @@ function setView(view, cid, opts = {}) {
                 : 'panel-conversation';
   document.getElementById(panelId).classList.add('active');
 
-  document.getElementById('new-chat-btn').classList.toggle('active', view === 'new-chat');
-  document.getElementById('auto-btn')?.classList.toggle('active', view === 'auto');
-  document.getElementById('kb-btn')?.classList.toggle('active', view === 'kb');
-  document.getElementById('run-center-btn')?.classList.toggle('active', view === 'run-center');
-  document.getElementById('recall-btn')?.classList.toggle('active', view === 'recall');
-  document.getElementById('connectors-btn')?.classList.toggle('active', view === 'connections' || view === 'connectors' || view === 'agents' || view === 'contexts' || view === 'skills');
-  document.getElementById('workspace-btn')?.classList.toggle('active', view === 'workspace');
+  document.getElementById('new-chat-btn')?.classList.toggle('active', view === 'new-chat');
+  // Rail highlight + contextual sidebar host (specs/008-shell-rail-layout).
+  if (window.AppShell) window.AppShell.setShellView(view);
   // 设置视图高亮同步到左下角融合面板的「设置」项（account-chip.js）。
   if (typeof window.setChipSettingsActive === 'function') {
     window.setChipSettingsActive(view === 'settings');
