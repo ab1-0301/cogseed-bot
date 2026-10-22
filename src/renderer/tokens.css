@@ -20,6 +20,10 @@
   --color-ink-3: #4C685A;
   --color-muted: #5C7064; /* WCAG：浅底(#edf3ef)上需 ≥4.5，#5E7467 为 4.48，最小加深一档（白底 4.93→5.31） */
   --color-faint: #9CAEA2;
+  /* Legacy aliases used by the plugins page; keep their colors stable. */
+  --text-primary: var(--color-ink);
+  --text-tertiary: var(--color-faint);
+  --border-soft: var(--color-border-soft);
   --color-line-subtle: rgba(20, 40, 30, 0.06);
   --color-line-hairline: rgba(20, 40, 30, 0.07);
   --color-line: rgba(20, 40, 30, 0.09);
