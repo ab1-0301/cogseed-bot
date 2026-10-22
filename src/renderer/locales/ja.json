@@ -7413,5 +7413,6 @@
   "ontologyWorkspace.sourceNote": "出典 {sources}",
   "ontologyWorkspace.graphReadingPath": "読み取り経路",
   "ontologyWorkspace.graphReadingAll": "全体",
-  "ontologyWorkspace.graphReadingEvidence": "根拠 {n} 件"
+  "ontologyWorkspace.graphReadingEvidence": "根拠 {n} 件",
+  "ontologyWorkspace.graphLegend": "凡例"
 }

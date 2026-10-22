@@ -9959,5 +9959,6 @@
   "ontologyWorkspace.sourceNote": "Source: {sources}",
   "ontologyWorkspace.graphReadingPath": "Reading path",
   "ontologyWorkspace.graphReadingAll": "All",
-  "ontologyWorkspace.graphReadingEvidence": "{n} evidence"
+  "ontologyWorkspace.graphReadingEvidence": "{n} evidence",
+  "ontologyWorkspace.graphLegend": "Legend"
 }

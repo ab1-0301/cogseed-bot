@@ -9960,5 +9960,6 @@
   "ontologyWorkspace.sourceNote": "来源 {sources}",
   "ontologyWorkspace.graphReadingPath": "阅读路径",
   "ontologyWorkspace.graphReadingAll": "全图",
-  "ontologyWorkspace.graphReadingEvidence": "{n} 条依据"
+  "ontologyWorkspace.graphReadingEvidence": "{n} 条依据",
+  "ontologyWorkspace.graphLegend": "图例"
 }

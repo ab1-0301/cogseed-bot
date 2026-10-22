@@ -566,17 +566,20 @@
       const rules = shown.nodes.filter(node => node.kind === 'rule').length;
       const definitions = shown.nodes.filter(node => node.kind === 'definition').length;
       const references = shown.nodes.filter(node => node.kind === 'reference').length;
+      const facts = shown.nodes.filter(node => node.kind === 'assertion' || node.kind === 'attribute').length;
       if (rules) items.push(`<span class="cog-og-star-legend-item"><i class="is-rule"></i>${escapeHtml(text('graphRulesLegend', '规则 / 约束'))} <b>${rules}</b></span>`);
       if (definitions) items.push(`<span class="cog-og-star-legend-item"><i class="is-definition"></i>${escapeHtml(text('concepts', '概念'))} <b>${definitions}</b></span>`);
       if (references) items.push(`<span class="cog-og-star-legend-item"><i class="is-reference"></i>${escapeHtml(text('reference', '引用'))} <b>${references}</b></span>`);
-      return items.length ? `<div class="cog-og-star-legend" aria-hidden="true">${items.join('')}</div>` : '';
+      if (facts) items.push(`<span class="cog-og-star-legend-item"><i class="is-fact"></i>${escapeHtml(text('facts', '事实'))} <b>${facts}</b></span>`);
+      if (!items.length) return '';
+      return `<button type="button" class="cog-og-star-legend-btn" data-og-legend aria-expanded="false">${escapeHtml(text('graphLegend', '图例'))}</button><div class="cog-og-star-legend" data-og-legend-pop hidden>${items.join('')}</div>`;
     }
 
     function readingMarkup() {
       const points = readingPoints(read(current.moduleId));
       if (!points.length) return '';
       const chips = points.map((point, index) => root.uiButton({
-        label: short(point.text), role: 'ghost', size: 'sm',
+        label: String(index + 1).padStart(2, '0'), role: 'ghost', size: 'sm',
         className: `cog-og-reading-chip${readingIndex === index ? ' is-active' : ''}`,
         attrs: { 'data-og-reading': String(index), title: point.text, 'aria-label': point.text, 'aria-pressed': String(readingIndex === index) },
       })).join('');
@@ -585,7 +588,7 @@
         className: `cog-og-reading-chip${readingIndex < 0 ? ' is-active' : ''}`,
         attrs: { 'data-og-reading': 'all', 'aria-pressed': String(readingIndex < 0) },
       });
-      return `<div class="cog-og-star-chips" aria-label="${escapeHtml(text('graphReadingPath', '阅读路径'))}">${chips}${all}</div><div class="cog-og-star-caption" data-og-star-caption hidden></div>`;
+      return `<div class="cog-og-star-chips" aria-label="${escapeHtml(text('graphReadingPath', '阅读路径'))}"><span class="cog-og-star-chips-label">${escapeHtml(text('graphReadingPath', '阅读路径'))}</span>${chips}${all}</div>`;
     }
 
     function starCanvasMarkup() {
@@ -593,7 +596,7 @@
       const centerLabel = center
         ? `<text class="cog-og-star-center-label" data-og-center-label="${escapeHtml(center.id)}" x="${center.labelX}" y="${center.labelY}" text-anchor="middle" dominant-baseline="middle" aria-hidden="true">${escapeHtml(center.label)}</text>`
         : '';
-      return `<div class="cog-og-star-stage">${readingMarkup()}<svg class="cog-og-canvas cog-og-star-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(starEdgeMarkup).join('')}${shown.nodes.map(starNodeMarkup).join('')}${centerLabel}</g></svg>${starLegendMarkup()}</div>`;
+      return `<div class="cog-og-star-stage"><div class="cog-og-star-view">${readingMarkup()}<svg class="cog-og-canvas cog-og-star-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(starEdgeMarkup).join('')}${shown.nodes.map(starNodeMarkup).join('')}${centerLabel}</g></svg>${starLegendMarkup()}</div><div class="cog-og-star-caption" data-og-star-caption role="status" aria-live="polite" hidden></div></div>`;
     }
 
     function legacyCanvasMarkup() {
@@ -604,6 +607,7 @@
       const points = readingPoints(read(current.moduleId));
       readingIndex = index >= 0 && index < points.length ? index : -1;
       container.querySelectorAll('[data-og-reading]').forEach(button => {
+        if (button.classList.contains('cog-og-star-caption-close')) return;
         const value = button.dataset.ogReading;
         const active = value === 'all' ? readingIndex < 0 : Number(value) === readingIndex;
         button.classList.toggle('is-active', active);
@@ -640,7 +644,7 @@
         element.classList.toggle('is-evidence', evidence.has(element.dataset.ogEdge));
       });
       if (caption) {
-        caption.innerHTML = `<span>${escapeHtml(point.text)}</span><small>${escapeHtml(text('graphReadingEvidence', '{n} 条依据', { n: point.evidenceIds.length }))}</small>`;
+        caption.innerHTML = `<div class="cog-og-star-caption-body"><b>${escapeHtml(text('conclusionsTitle', '结论'))} ${String(readingIndex + 1).padStart(2, '0')} / ${String(points.length).padStart(2, '0')}</b><p>${escapeHtml(point.text)}</p><small>${escapeHtml(text('graphReadingEvidence', '{n} 条依据', { n: point.evidenceIds.length }))}</small></div><button type="button" class="cog-og-star-caption-close" data-og-reading="all" aria-label="${escapeHtml(text('graphReadingAll', '全图'))}">×</button>`;
         caption.hidden = false;
       }
     }
@@ -821,13 +825,24 @@
       const limit = shown.hidden
         ? `<div class="cog-og-limit" role="status">${escapeHtml(text('graphLimited', '图谱共 {total} 个节点，当前显示 {shown} 个；其余内容请在本体列表中查找。', { total: projected.nodes.length, shown: shown.nodes.length }))}</div>`
         : '';
-      const navigator = current.prototype && current.moduleId
-        ? `<div class="ont-graph-navigator"><div class="ont-graph-lenses" aria-label="${escapeHtml(text('graphContents', '选择本体内容'))}">${[['all', text('all', '全部')], ['T', 'T · ' + text('concepts', '概念')], ['R', 'R · ' + text('graphRulesLegend', '规则 / 约束')], ['A', 'A · ' + text('graphObjectsLegend', '对象 / 断言')]].map(([value, label]) => root.uiButton({ label: label + (value === 'all' ? '' : ' ' + projected.nodes.filter(node => matchesLens(node, value)).length), role: 'ghost', size: 'sm', attrs: { 'data-og-lens': value, 'aria-pressed': String(lens === value) } })).join('')}</div><label>${escapeHtml(text('focus', '聚焦'))}${root.uiSelect({ id: 'cog-og-focus', native: true, value: focusId, ariaLabel: text('chooseGraphFocus', '选择要聚焦的记录'), attrs: { 'data-og-center': '' }, options: projected.nodes.filter(node => matchesLens(node, lens)).map(node => ({ value: node.id, label: node.label })) })}</label></div>`
+      const lensMarkup = `<div class="ont-graph-lenses" aria-label="${escapeHtml(text('graphContents', '选择本体内容'))}">${[['all', text('all', '全部')], ['T', 'T · ' + text('concepts', '概念')], ['R', 'R · ' + text('graphRulesLegend', '规则 / 约束')], ['A', 'A · ' + text('graphObjectsLegend', '对象 / 断言')]].map(([value, label]) => root.uiButton({ label: label + (value === 'all' ? '' : ' ' + projected.nodes.filter(node => matchesLens(node, value)).length), role: 'ghost', size: 'sm', attrs: { 'data-og-lens': value, 'aria-pressed': String(lens === value) } })).join('')}</div>`;
+      const focusMarkup = `<label class="cog-og-star-focus">${escapeHtml(text('focus', '聚焦'))}${root.uiSelect({ id: 'cog-og-focus', native: true, value: focusId, ariaLabel: text('chooseGraphFocus', '选择要聚焦的记录'), attrs: { 'data-og-center': '' }, options: projected.nodes.filter(node => matchesLens(node, lens)).map(node => ({ value: node.id, label: node.label })) })}</label>`;
+      const overview = current.prototype && current.moduleId ? button(text('graphReturnOverview', '返回概览'), 'cog-og-control', { 'data-og-control': 'overview' }, 'ghost') : '';
+      const zoomOut = button('−', 'cog-og-control', { 'data-og-control': 'out', 'aria-label': text('zoomOut', '缩小') }, 'ghost');
+      const zoomIn = button('+', 'cog-og-control', { 'data-og-control': 'in', 'aria-label': text('zoomIn', '放大') }, 'ghost');
+      const fitButton = button(text(current.prototype ? 'graphResetView' : 'zoomReset', current.prototype ? '重置视图' : '适应画面'), 'cog-og-control', { 'data-og-control': 'fit' }, 'ghost');
+      const detailsButton = current.prototype ? '' : button(collapsed ? text('showDetails', '展开详情') : text('hideDetails', '收起详情'), 'cog-og-control', { 'data-og-control': 'details', 'aria-expanded': String(!collapsed) }, 'ghost');
+      const controls = `${overview}${zoomOut}<span data-og-zoom-value></span>${zoomIn}${fitButton}${detailsButton}`;
+      const legacyToolbar = `<div class="cog-og-toolbar"><span>${current.prototype ? `<strong>${escapeHtml(text(current.moduleId ? 'internalGraphTitle' : 'modulesGraphTitle', current.moduleId ? '本体内部图' : '本体间引用'))}</strong> <small>${escapeHtml(shown.nodes.find(node => node.id === focusId)?.label || count)} · ${escapeHtml(text('graphOverviewShort', '简图'))}</small>` : escapeHtml(count)}</span><div class="cog-og-toolbar-actions">${controls}</div></div>`;
+      const navigator = !star && current.prototype && current.moduleId ? `<div class="ont-graph-navigator">${lensMarkup}${focusMarkup}</div>` : '';
+      const entityCount = projected.nodes.filter(node => node.kind === 'entity').length;
+      const factCount = projected.nodes.filter(node => node.kind === 'assertion' || node.kind === 'attribute').length;
+      const starToolbar = star
+        ? `<div class="cog-og-star-toolbar"><div class="cog-og-star-title"><b>${escapeHtml(text('graph', '关系图'))}</b><span>${entityCount} ${escapeHtml(text('objectsShort', '对象'))} · ${factCount} ${escapeHtml(text('facts', '事实'))}</span></div>${lensMarkup}${focusMarkup}<div class="cog-og-star-actions">${controls}</div></div>`
         : '';
+      const toolbar = star ? starToolbar : legacyToolbar;
       const canvasMarkup = star ? starCanvasMarkup() : legacyCanvasMarkup();
-      container.innerHTML = `<div class="cog-og${globalGraph ? ' cog-og--global' : ''}${star ? ' cog-og--star' : ''}"><div class="cog-og-toolbar"><span>${current.prototype ? `<strong>${escapeHtml(text(current.moduleId ? 'internalGraphTitle' : 'modulesGraphTitle', current.moduleId ? '本体内部图' : '本体间引用'))}</strong> <small>${escapeHtml(shown.nodes.find(node => node.id === focusId)?.label || count)} · ${escapeHtml(text('graphOverviewShort', '简图'))}</small>` : escapeHtml(count)}</span><div class="cog-og-toolbar-actions">${current.prototype && current.moduleId ? button(text('graphReturnOverview', '返回概览'), 'cog-og-control', { 'data-og-control': 'overview' }, 'ghost') : ''}${button('−', 'cog-og-control', { 'data-og-control': 'out', 'aria-label': text('zoomOut', '缩小') }, 'ghost')}<span data-og-zoom-value></span>${button('+', 'cog-og-control', { 'data-og-control': 'in', 'aria-label': text('zoomIn', '放大') }, 'ghost')}${button(text(current.prototype ? 'graphResetView' : 'zoomReset', current.prototype ? '重置视图' : '适应画面'), 'cog-og-control', { 'data-og-control': 'fit' }, 'ghost')}${current.prototype ? '' : button(collapsed ? text('showDetails', '展开详情') : text('hideDetails', '收起详情'), 'cog-og-control', { 'data-og-control': 'details', 'aria-expanded': String(!collapsed) }, 'ghost')}</div></div>`
-        + limit + navigator
-        + `<div class="cog-og-body${collapsed ? ' is-collapsed' : ''}">${canvasMarkup}<aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div>${!shown.nodes.length ? `<p class="cog-og-empty">${escapeHtml(text('graphEmpty', '还没有可展示的关系。'))}</p>` : ''}</div>`;
+      container.innerHTML = `<div class="cog-og${globalGraph ? ' cog-og--global' : ''}${star ? ' cog-og--star' : ''}">${toolbar}${limit}${navigator}<div class="cog-og-body${collapsed ? ' is-collapsed' : ''}">${canvasMarkup}<aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div>${!shown.nodes.length ? `<p class="cog-og-empty">${escapeHtml(text('graphEmpty', '还没有可展示的关系。'))}</p>` : ''}</div>`;
       canvasObserver?.disconnect();
       const canvasElement = container.querySelector('.cog-og-canvas');
       if (canvasElement) canvasObserver?.observe(canvasElement);
@@ -872,6 +887,15 @@
       if (was.id && !was.moved) select('node', was.id);
     }
     function onClick(event) {
+      const legendButton = event.target.closest('[data-og-legend]');
+      if (legendButton) {
+        const pop = container.querySelector('[data-og-legend-pop]');
+        if (pop) {
+          pop.hidden = !pop.hidden;
+          legendButton.setAttribute('aria-expanded', String(!pop.hidden));
+        }
+        return;
+      }
       const reading = event.target.closest('[data-og-reading]');
       if (reading) { const value = reading.dataset.ogReading; setReading(value === 'all' ? -1 : Number(value)); return; }
       const lensButton = event.target.closest('[data-og-lens]');
@@ -913,6 +937,14 @@
       scale = next; paint();
     }
     function onCenterChange(event) { if (!event.target.matches('[data-og-center]')) return; focusId = event.target.value; neighborhood = 1; selection = null; readingIndex = -1; render(); }
+    function onDocumentClick(event) {
+      if (!isStar()) return;
+      if (event.target.closest('[data-og-legend]') || event.target.closest('[data-og-legend-pop]')) return;
+      const pop = container.querySelector('[data-og-legend-pop]');
+      if (!pop || pop.hidden) return;
+      pop.hidden = true;
+      container.querySelector('[data-og-legend]')?.setAttribute('aria-expanded', 'false');
+    }
     function onPointerOver(event) {
       if (!isStar() || drag) return;
       const node = event.target.closest('[data-og-node]');
@@ -939,6 +971,7 @@
     container.addEventListener('pointerover', onPointerOver);
     container.addEventListener('pointerout', onPointerOut);
     container.addEventListener('wheel', onWheel, { passive: false });
+    document.addEventListener('click', onDocumentClick);
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
     observer?.observe(container);
     const canvasObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (isStar()) fit(); }) : null;
@@ -992,6 +1025,7 @@
         container.removeEventListener('pointerover', onPointerOver);
         container.removeEventListener('pointerout', onPointerOut);
         container.removeEventListener('wheel', onWheel);
+        document.removeEventListener('click', onDocumentClick);
         container.replaceChildren();
       },
     };

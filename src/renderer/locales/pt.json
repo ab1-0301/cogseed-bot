@@ -7413,5 +7413,6 @@
   "ontologyWorkspace.sourceNote": "Fonte: {sources}",
   "ontologyWorkspace.graphReadingPath": "Caminho de leitura",
   "ontologyWorkspace.graphReadingAll": "Tudo",
-  "ontologyWorkspace.graphReadingEvidence": "{n} evidências"
+  "ontologyWorkspace.graphReadingEvidence": "{n} evidências",
+  "ontologyWorkspace.graphLegend": "Legenda"
 }
