@@ -9955,5 +9955,6 @@
   "ontologyWorkspace.relatedOntologies": "相关本体",
   "ontologyWorkspace.boundary": "边界",
   "ontologyWorkspace.boundaryFootline": "规则是规格说明，不表示已经接入执行；结论是整理，不改变原始记录。",
-  "ontologyWorkspace.referencesInactiveTitle": "引用与停用记录"
+  "ontologyWorkspace.referencesInactiveTitle": "引用与停用记录",
+  "ontologyWorkspace.addRule": "添加规则"
 }

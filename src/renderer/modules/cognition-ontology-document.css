@@ -540,6 +540,7 @@
 
 /* Conclusions-first reading layer (2026-10-22). */
 #ca-root .ontology-workspace.ont-prototype .ont-doc-scope-note{margin:0 0 4px;font-size:12.5px;color:#66786a;line-height:1.7}
+#ca-root .ontology-workspace.ont-prototype .ont-doc-heading>:is(.ont-doc-scope-note,.ont-doc-purpose,.ont-doc-lead,.ont-scan-about){flex-basis:100%;min-width:0}
 #ca-root .ontology-workspace.ont-prototype .ont-doc-purpose{margin:0;font-size:13px;color:#465c49;line-height:1.75;max-width:920px}
 #ca-root .ontology-workspace.ont-prototype .ont-doc-lead{margin:7px 0 0;font-size:12.5px;color:#7b8b7d;line-height:1.7}
 #ca-root .ontology-workspace.ont-prototype .ont-section-note{margin:0 0 9px;font-size:12.5px;color:#6c7f70;line-height:1.75}
