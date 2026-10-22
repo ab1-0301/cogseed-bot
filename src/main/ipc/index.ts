@@ -42,6 +42,7 @@ import * as groupChat from '../features/group_chat';
 import * as contacts from '../features/contacts/store';
 import * as a2aConsultations from '../features/a2a/consultations';
 import * as a2aRelay from '../features/a2a/relay-client';
+import { handleInboundQuestion } from '../features/a2a/reception-service';
 import * as confirmCards from '../features/group_chat/confirm-cards';
 import { GroupEventChatProjector } from '../features/chat_events/project-group-event';
 import {
@@ -3742,6 +3743,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ...(peerName ? { peerName: String(peerName) } : {}),
       question: String(question || ''),
       proposedReply: String(proposedReply || ''),
+    }),
+  }),
+  // A2A 接待（AC-04/05）：把一条入站问题落成一个接访会话（首问停在 waiting）。
+  'a2a.reception.handle': async ({ messageId, fromAccount, conversationId, text }, ctx) => ({
+    outcome: await handleInboundQuestion(ctx.userId, {
+      messageId: String(messageId || ''),
+      fromAccount: String(fromAccount || ''),
+      conversationId: String(conversationId || ''),
+      text: String(text || ''),
     }),
   }),
   // A2A 消息中转（H-04）：客户端经 Hub 互发跨方消息。
