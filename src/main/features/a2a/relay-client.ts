@@ -14,6 +14,8 @@ export interface RelayMessage {
   conversationId: string;
   kind: 'question' | 'answer' | 'correction';
   text: string;
+  /** 发送方显示名（Hub 联表带回；缺失时界面退化为无名称）。 */
+  fromName?: string;
   createdAt: string;
 }
 
