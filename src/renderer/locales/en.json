@@ -9960,5 +9960,7 @@
   "ontologyWorkspace.graphReadingPath": "Reading path",
   "ontologyWorkspace.graphReadingAll": "All",
   "ontologyWorkspace.graphReadingEvidence": "{n} evidence",
-  "ontologyWorkspace.graphLegend": "Legend"
+  "ontologyWorkspace.graphLegend": "Legend",
+  "ontologyWorkspace.graphInspectorAll": "View all {n}",
+  "ontologyWorkspace.graphInspectorCollapse": "Collapse list"
 }

@@ -7414,5 +7414,7 @@
   "ontologyWorkspace.graphReadingPath": "読み取り経路",
   "ontologyWorkspace.graphReadingAll": "全体",
   "ontologyWorkspace.graphReadingEvidence": "根拠 {n} 件",
-  "ontologyWorkspace.graphLegend": "凡例"
+  "ontologyWorkspace.graphLegend": "凡例",
+  "ontologyWorkspace.graphInspectorAll": "すべて表示（{n}）",
+  "ontologyWorkspace.graphInspectorCollapse": "リストを閉じる"
 }

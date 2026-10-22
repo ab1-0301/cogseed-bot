@@ -7414,5 +7414,7 @@
   "ontologyWorkspace.graphReadingPath": "Caminho de leitura",
   "ontologyWorkspace.graphReadingAll": "Tudo",
   "ontologyWorkspace.graphReadingEvidence": "{n} evidências",
-  "ontologyWorkspace.graphLegend": "Legenda"
+  "ontologyWorkspace.graphLegend": "Legenda",
+  "ontologyWorkspace.graphInspectorAll": "Ver todos ({n})",
+  "ontologyWorkspace.graphInspectorCollapse": "Recolher lista"
 }

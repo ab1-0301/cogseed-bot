@@ -469,7 +469,7 @@
     let routes = new Map(), routeKey = "";
     let layoutFocus = '';
     let selection = null, collapsed = true, focusId = '', lens = 'all', neighborhood = 1, scale = 1, pan = { x: 0, y: 0 }, drag = null;
-    let readingIndex = -1, hovered = '';
+    let readingIndex = -1, hovered = '', expandedInspectorId = '';
     const saved = new Map(), text = (key, fallback, vars) => typeof current.text === 'function' ? current.text(key, fallback, vars) : fallback;
     const read = id => current.doc?.records?.[id];
     const button = (label, className, attrs, role = 'secondary') => root.uiButton({ label, role, className, attrs });
@@ -781,9 +781,27 @@
         const type = read(record.typeId);
         const facts = shown.edges.filter(edge => edge.kind === 'assertion' && (edge.from === record.id || edge.to === record.id));
         const literals = projected.literalFacts.get(record.id) || [];
-        body = `${field('description', record.description)}<p class="cog-og-muted">${escapeHtml(text('type', '类型'))}：${escapeHtml(type?.name || text('unknown', '未知'))}</p>`
-          + (literals.length ? `<h4>${escapeHtml(text('attributes', '属性'))}</h4>${literals.map(fact => button(`${read(fact.definitionId)?.name || '属性'}：${fact.object.value}`, 'cog-og-detail-link', { 'data-og-related': fact.id, 'data-og-related-kind': 'assertion' }, 'ghost')).join('')}` : '')
-          + (facts.length ? `<h4>${escapeHtml(text('relatedFacts', '相关事实'))}</h4>${facts.map(edge => button(`${read(edge.from)?.name || ''} → ${relationLabel(edge)} → ${read(edge.to)?.name || ''}`, 'cog-og-detail-link', { 'data-og-related': edge.id, 'data-og-related-kind': 'edge' }, 'ghost')).join('')}` : '');
+        if (isStar()) {
+          const expanded = expandedInspectorId === record.id;
+          const visibleFacts = expanded ? facts : facts.slice(0, 3);
+          const total = facts.length + literals.length;
+          const attributes = expanded && literals.length
+            ? `<h4>${escapeHtml(text('attributes', '属性'))}</h4>${literals.map(fact => button(`${read(fact.definitionId)?.name || '属性'}：${fact.object.value}`, 'cog-og-detail-link', { 'data-og-related': fact.id, 'data-og-related-kind': 'assertion' }, 'ghost')).join('')}`
+            : '';
+          const factRows = visibleFacts.map(edge => button(`${read(edge.from)?.name || ''} → ${relationLabel(edge)} → ${read(edge.to)?.name || ''}`, 'cog-og-detail-link', { 'data-og-related': edge.id, 'data-og-related-kind': 'edge' }, 'ghost')).join('');
+          const expand = total > 3
+            ? button(expanded ? text('graphInspectorCollapse', '收起完整列表') : text('graphInspectorAll', '查看全部 {n} 条', { n: total }), 'cog-og-inspector-expand', { 'data-og-inspector-expand': record.id }, 'ghost')
+            : '';
+          body = `${field('description', record.description)}<p class="cog-og-muted">${escapeHtml(text('type', '类型'))}：${escapeHtml(type?.name || text('unknown', '未知'))}</p>`
+            + attributes
+            + (facts.length ? `<h4>${escapeHtml(text('relatedFacts', '相关事实'))} ${facts.length}</h4>${factRows}` : '')
+            + expand
+            + button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind }, 'primary');
+        } else {
+          body = `${field('description', record.description)}<p class="cog-og-muted">${escapeHtml(text('type', '类型'))}：${escapeHtml(type?.name || text('unknown', '未知'))}</p>`
+            + (literals.length ? `<h4>${escapeHtml(text('attributes', '属性'))}</h4>${literals.map(fact => button(`${read(fact.definitionId)?.name || '属性'}：${fact.object.value}`, 'cog-og-detail-link', { 'data-og-related': fact.id, 'data-og-related-kind': 'assertion' }, 'ghost')).join('')}` : '')
+            + (facts.length ? `<h4>${escapeHtml(text('relatedFacts', '相关事实'))}</h4>${facts.map(edge => button(`${read(edge.from)?.name || ''} → ${relationLabel(edge)} → ${read(edge.to)?.name || ''}`, 'cog-og-detail-link', { 'data-og-related': edge.id, 'data-og-related-kind': 'edge' }, 'ghost')).join('')}` : '');
+        }
       } else if (record.kind === 'assertion') {
         const validity = record.validity || {};
         body = `<p>${escapeHtml(read(record.subjectId)?.name || '')} → ${escapeHtml(read(record.definitionId)?.name || '')} → ${escapeHtml(record.object.kind === 'entity' ? read(record.object.id)?.name || '' : record.object.value)}</p>`
@@ -795,7 +813,14 @@
         body = `<p>${escapeHtml(read(record.moduleId)?.name || '')} → ${escapeHtml(read(record.targetModuleId)?.name || '')}</p>`;
       } else body = record.description == null ? '' : field('description', record.description);
       const title = record.name == null ? `<h3>${escapeHtml(name)}</h3>` : field('name', record.name, 'h3');
-      panel.innerHTML = `<div class="cog-og-inspector-kind">${escapeHtml(text(record.kind, record.kind))}</div>${title}${body}<h4>${escapeHtml(text('source', '来源'))}</h4><p class="cog-og-muted">${escapeHtml(source(record))}</p>${current.prototype ? button(text('expandConnections', '展开邻近联系'), 'cog-og-open', { 'data-og-focus': record.id }) : ''}${button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind })}`;
+      const closeInspector = isStar()
+        ? `<button type="button" class="cog-og-inspector-close" data-og-inspector-close aria-label="${escapeHtml(text('closeDetails', '关闭记录详情'))}">×</button>`
+        : '';
+      if (isStar() && selection.kind === 'node' && record.kind === 'entity') {
+        panel.innerHTML = `${closeInspector}<div class="cog-og-inspector-kind">${escapeHtml(text('objects', '具体对象'))}</div>${title}${body}`;
+        return;
+      }
+      panel.innerHTML = `${closeInspector}<div class="cog-og-inspector-kind">${escapeHtml(text(record.kind, record.kind))}</div>${title}${body}<h4>${escapeHtml(text('source', '来源'))}</h4><p class="cog-og-muted">${escapeHtml(source(record))}</p>${current.prototype ? button(text('expandConnections', '展开邻近联系'), 'cog-og-open', { 'data-og-focus': record.id }) : ''}${button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind })}`;
     }
     function render(preserveCamera = false) {
       projected = projection();
@@ -821,6 +846,7 @@
       }
       if (selection && !shown.nodes.some(node => selection.kind === 'node' && node.id === selection.id)
         && !shown.edges.some(edge => selection.kind === 'edge' && edge.id === selection.id)) selection = null;
+      if (star && !selection) { collapsed = true; expandedInspectorId = ''; }
       const count = `${shown.nodes.length}/${projected.nodes.length} ${text('nodes', '个节点')} · ${shown.edges.length}/${projected.edges.length} ${text('edges', '条关系')}`;
       const limit = shown.hidden
         ? `<div class="cog-og-limit" role="status">${escapeHtml(text('graphLimited', '图谱共 {total} 个节点，当前显示 {shown} 个；其余内容请在本体列表中查找。', { total: projected.nodes.length, shown: shown.nodes.length }))}</div>`
@@ -852,6 +878,7 @@
       else requestAnimationFrame(fit);
     }
     function select(kind, id) {
+      expandedInspectorId = '';
       selection = { kind, id }; collapsed = false;
       container.querySelector('.cog-og-body')?.classList.remove('is-collapsed');
       const details = container.querySelector('[data-og-control="details"]');
@@ -909,6 +936,20 @@
         if (action === 'details') { collapsed = !collapsed; render(); }
         else if (action === 'fit') fit();
         else { scale = Math.max(.16, Math.min(3, scale * (action === 'in' ? 1.2 : 1 / 1.2))); paint(); }
+        return;
+      }
+      const closeInspector = event.target.closest('[data-og-inspector-close]');
+      if (closeInspector) {
+        selection = null; collapsed = true; expandedInspectorId = '';
+        container.querySelector('.cog-og-body')?.classList.add('is-collapsed');
+        inspector(); paint();
+        return;
+      }
+      const expandInspector = event.target.closest('[data-og-inspector-expand]');
+      if (expandInspector) {
+        const id = expandInspector.dataset.ogInspectorExpand;
+        expandedInspectorId = expandedInspectorId === id ? '' : id;
+        inspector();
         return;
       }
       const open = event.target.closest('[data-og-open]');
