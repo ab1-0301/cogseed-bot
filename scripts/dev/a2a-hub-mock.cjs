@@ -215,6 +215,60 @@ function start(options) {
     const path = url.pathname;
 
     if (path === '/health') return send(res, 200, { ok: true, ...hub.stats() });
+    // ── 客户端契约（/api/v1/a2a/*，Bearer 令牌即账号 id）──────────────
+    // 客户端 hub-client 用的是 Hub 的正式路径与 Authorization 头；这里做一层薄适配，
+    // 让同一份客户端代码既能连真 Hub，也能连这个本地 mock。
+    if (path.startsWith('/api/v1/a2a/')) {
+      const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const uid = bearer || as;
+      if (!uid) return send(res, 401, { ok: false, error: { code: 'AUTH_MISSING_TOKEN' } });
+      hub.touch(uid);
+      const rest = path.slice('/api/v1/a2a'.length);
+      if (rest === '/lookup' && req.method === 'POST') {
+        const body = await readBody(req);
+        return send(res, 200, { ok: true, data: hub.lookup(uid, body.phone) });
+      }
+      if (rest === '/contacts' && req.method === 'GET') {
+        return send(res, 200, { ok: true, data: { contacts: hub.listContacts(uid) } });
+      }
+      if (rest === '/contacts/requests' && req.method === 'POST') {
+        const body = await readBody(req);
+        const result = hub.requestAdd(uid, body.phone, body.note);
+        if (result.error) {
+          const code = result.error.toUpperCase();
+          return send(res, result.error === 'not_registered' ? 404 : 400, { ok: false, error: { code } });
+        }
+        return send(res, 200, { ok: true, data: { requestId: result.request.id, state: result.request.state } });
+      }
+      if (rest === '/contacts/requests' && req.method === 'GET') {
+        const rows = hub.listRequests(uid).map((row) => ({
+          requestId: row.id,
+          direction: row.direction,
+          peerAccountId: row.peerUserId,
+          phoneMasked: row.phoneMasked,
+          note: row.note,
+          state: row.state,
+          createdAt: row.createdAt,
+          expiresAt: row.expiresAt,
+        }));
+        return send(res, 200, { ok: true, data: { requests: rows } });
+      }
+      const decide = rest.match(/^\/contacts\/requests\/([^/]+)\/(accept|reject)$/);
+      if (decide) {
+        const result = hub.decide(uid, decodeURIComponent(decide[1]), decide[2] === 'accept');
+        if (result.error) {
+          return send(res, result.error === 'not_addressee' ? 403 : 409, { ok: false, error: { code: result.error.toUpperCase() } });
+        }
+        return send(res, 200, { ok: true, data: { requestId: result.request.id, state: result.request.state } });
+      }
+      const del = rest.match(/^\/contacts\/([^/]+)$/);
+      if (del && req.method === 'DELETE') {
+        return send(res, 200, { ok: true, data: hub.remove(uid, decodeURIComponent(del[1])) });
+      }
+      if (rest === '/presence' && req.method === 'POST') return send(res, 200, { ok: true, data: {} });
+      return send(res, 404, { ok: false, error: { code: 'NOT_FOUND' } });
+    }
+
 
     if (!as) return send(res, 401, { ok: false, error: 'missing x-a2a-user' });
     hub.touch(as);
