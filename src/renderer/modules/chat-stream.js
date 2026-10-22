@@ -1304,6 +1304,29 @@ function _csReplyBridgePermission(requestId, decision) {
     }));
 }
 
+/** 审批卡摘要：单行化 + 截断。
+ *  命令正文可能包含长 URL、多行 shell/Python 脚本；整条塞进摘要行会让卡片的
+ *  min-content 宽度超过对话区宽度（COGSEED-486）。全文留在下方 detail 块里
+ *  可滚动查看，摘要行只负责「这是一条什么命令」。 */
+const _CS_APPROVAL_SUMMARY_MAX = 80;
+function _csApprovalSummary(raw) {
+  const text = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  return text.length > _CS_APPROVAL_SUMMARY_MAX
+    ? `${text.slice(0, _CS_APPROVAL_SUMMARY_MAX)}…`
+    : text;
+}
+
+/** 风险原因码走与全屏审批弹窗同一套 i18n 键（bash.permission.reason.*），
+ *  取不到翻译时退回原始码——宁可显示 network_egress，也不能吞掉风险信息。 */
+function _csApprovalReasonText(reasons) {
+  const list = Array.isArray(reasons) ? reasons : [];
+  return list
+    .map((r) => _csT(`bash.permission.reason.${r}`, String(r)))
+    .filter(Boolean)
+    .join(_csT('bash.permission.reason_sep', '、'));
+}
+
 window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(info, opts) {
   const source = opts && opts.source === 'bridge' ? 'bridge' : 'bash';
   if (!info || typeof info !== 'object' || !info.request_id) return;
@@ -1332,7 +1355,8 @@ window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(
     ico.innerHTML = _csIco('shield');
     const promptEl = document.createElement('span');
     promptEl.className = 'cs-interaction-prompt';
-    const what = info.command || info.operation || '敏感操作';
+    // 摘要只取单行截断版本；完整命令（含长 URL / 多行脚本）由下方 detail 承载。
+    const what = _csApprovalSummary(info.command || info.operation) || '敏感操作';
     promptEl.textContent = `${info.agent_name || info.agent_id || 'agent'} 请求：${what}`;
     head.appendChild(ico);
     head.appendChild(promptEl);
@@ -1347,7 +1371,7 @@ window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(
     if (Array.isArray(info.reasons) && info.reasons.length) {
       const reasons = document.createElement('div');
       reasons.className = 'cs-interaction-reasons';
-      reasons.textContent = `风险：${info.reasons.join('、')}`;
+      reasons.textContent = `风险：${_csApprovalReasonText(info.reasons)}`;
       card.appendChild(reasons);
     }
 

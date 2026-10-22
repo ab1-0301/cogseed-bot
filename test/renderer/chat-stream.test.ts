@@ -305,6 +305,43 @@ describe('chat-stream module', () => {
     expect(flow.querySelector('.cs-flow-body')!.style.display).not.toBe('none');
   });
 
+  it('bash 审批卡摘要单行截断，完整命令留在 detail 块（COGSEED-486）', () => {
+    handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
+    const flow = inserts[0].node;
+    // 长 URL + 连续长串：正是把卡片 min-content 顶出对话区的形态。
+    const longCmd = `curl -sSL "https://api.github.com/repos/bonc-ai/cogseed/releases?x=${'a'.repeat(180)}"`;
+    const bridge = g.window.chatStreamBridgeBashPermission as (i: unknown) => void;
+    bridge({ request_id: 'bp-486', cid: 'c-1', agent_name: 'Commander', command: longCmd });
+
+    const card = flow.querySelector('[data-cs-interaction="bp-486"]')!;
+    // approval 类名是 CSS 单行截断的作用域，别名变了视觉修复就失效。
+    expect(card.className).toContain('approval');
+    const prompt = card.querySelector('.cs-interaction-prompt')!;
+    expect(prompt.textContent).toContain('Commander 请求：');
+    // 摘要受限且省略号收尾，不把全文塞进摘要行。
+    expect(prompt.textContent.length).toBeLessThan(longCmd.length);
+    expect(prompt.textContent.endsWith('…')).toBe(true);
+    expect(prompt.textContent).not.toContain(longCmd);
+    // 全文仍完整保留在 detail 块（可滚动查看），截断不丢信息。
+    expect(card.querySelector('.cs-interaction-detail')!.textContent).toBe(longCmd);
+  });
+
+  it('bash 审批卡风险码走 i18n 映射，未命中退回原始码（COGSEED-486）', () => {
+    handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
+    const flow = inserts[0].node;
+    g.t = (key: string) => (key === 'bash.permission.reason.network_egress' ? '向网络发送数据' : key);
+    try {
+      const bridge = g.window.chatStreamBridgeBashPermission as (i: unknown) => void;
+      bridge({ request_id: 'bp-risk', cid: 'c-1', command: 'curl https://x', reasons: ['network_egress', 'unmapped_code'] });
+    } finally {
+      delete g.t;
+    }
+    const reasons = flow.querySelector('[data-cs-interaction="bp-risk"]')!
+      .querySelector('.cs-interaction-reasons')!;
+    // 已映射的码显示中文短语；没有翻译的码保留原始值，不能吞掉风险信息。
+    expect(reasons.textContent).toBe('风险：向网络发送数据、unmapped_code');
+  });
+
   it('失败徽章 title 携带完整错误（悬停兜底），初始 aria/title 齐全', () => {
     handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
     const flow = inserts[0].node;
