@@ -35,7 +35,7 @@
 .plugins-loading {
   padding: 48px 0;
   text-align: center;
-  color: var(--text-secondary, #6b7280);
+  color: var(--text-secondary);
   font-size: 13px;
 }
 
@@ -180,7 +180,7 @@
 .plugins-view-detail { overflow-y: auto; padding: 16px 24px 32px; }
 
 .plugins-detail-top { margin-bottom: 12px; }
-.plugins-back { font-size: 12.5px; }
+.plugins-back { font-size: var(--font-size-caption); }
 
 .plugins-detail-card {
   border: 1px solid var(--line-default);
@@ -195,21 +195,21 @@
 .plugins-detail-head { display: flex; gap: 14px; align-items: flex-start; }
 .plugins-detail-head-text { min-width: 0; flex: 1; }
 .plugins-detail-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.plugins-detail-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--text-primary, #1f2937); }
+.plugins-detail-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--text-primary); }
 .plugins-detail-desc {
   margin: 6px 0 0;
   font-size: 13px;
   line-height: 1.55;
-  color: var(--text-secondary, #6b7280);
+  color: var(--text-secondary);
 }
 .plugins-detail-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
-.plugins-detail-section { border-top: 1px solid var(--border-soft, rgba(0,0,0,0.06)); padding-top: 14px; }
+.plugins-detail-section { border-top: 1px solid var(--border-soft); padding-top: 14px; }
 .plugins-detail-section-title {
   margin: 0 0 10px;
-  font-size: 12.5px;
+  font-size: var(--font-size-caption);
   font-weight: 600;
-  color: var(--text-secondary, #6b7280);
+  color: var(--text-secondary);
   text-transform: none;
   letter-spacing: 0.2px;
 }
@@ -219,13 +219,13 @@
   padding: 5px 0;
   font-size: 13px;
 }
-.plugins-detail-label { flex-shrink: 0; width: 88px; color: var(--text-tertiary, #9ca3af); }
+.plugins-detail-label { flex-shrink: 0; width: 88px; color: var(--text-tertiary); }
 .plugins-detail-value {
-  color: var(--text-primary, #1f2937);
+  color: var(--text-primary);
   word-break: break-all;
   min-width: 0;
 }
-.plugins-detail-empty { margin: 0; font-size: 13px; color: var(--text-tertiary, #9ca3af); }
+.plugins-detail-empty { margin: 0; font-size: 13px; color: var(--text-tertiary); }
 
 .plugins-chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .plugins-chip {
@@ -245,10 +245,10 @@
   margin: 0 0 10px;
   font-size: 12px;
   line-height: 1.55;
-  color: var(--text-tertiary, #9ca3af);
+  color: var(--text-tertiary);
 }
 .plugins-config-status { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
-.plugins-config-summary { font-size: 12.5px; color: var(--text-secondary, #6b7280); }
+.plugins-config-summary { font-size: var(--font-size-caption); color: var(--text-secondary); }
 .plugins-config-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -258,11 +258,11 @@
 
 /* ── 课程平台连接（授权主路径） ── */
 .plugins-auth {
-  border: 1px solid var(--line-default, #e5e7eb);
+  border: 1px solid var(--line-default);
   border-radius: var(--radius-card, 12px);
   padding: var(--space-3, 12px) var(--space-4, 16px);
   margin-bottom: var(--space-3, 12px);
-  background: var(--surface-subtle, #fafafa);
+  background: var(--surface-subtle);
 }
 .plugins-auth-status {
   display: flex;
@@ -271,20 +271,20 @@
   flex-wrap: wrap;
   margin-bottom: 8px;
 }
-.plugins-auth-status-text { font-size: 12.5px; color: var(--text-secondary, #6b7280); }
-.plugins-auth-identity { font-size: 12.5px; color: var(--text-heading, #111827); font-weight: var(--font-weight-medium, 500); }
+.plugins-auth-status-text { font-size: var(--font-size-caption); color: var(--text-secondary); }
+.plugins-auth-identity { font-size: var(--font-size-caption); color: var(--text-heading); font-weight: var(--font-weight-medium, 500); }
 .plugins-auth-mask {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11.5px;
-  color: var(--text-tertiary, #9ca3af);
+  font-size: var(--font-size-1);
+  color: var(--text-tertiary);
 }
 .plugins-auth-note {
   margin: 0;
   font-size: 12px;
   line-height: 1.55;
-  color: var(--text-tertiary, #9ca3af);
+  color: var(--text-tertiary);
 }
-.plugins-auth-expiry { margin: 6px 0 0; font-size: 11.5px; color: var(--text-tertiary, #9ca3af); }
+.plugins-auth-expiry { margin: 6px 0 0; font-size: var(--font-size-1); color: var(--text-tertiary); }
 /* 三步进度（原型 .authprogress）：1 登录 CogSeed → 2 确认教育身份 → 3 授权完成。
    颜色全部走 token（--color-brand / --color-ink / --color-muted），
    不再像原型那样写死 #377a54/#233f2e/#84978a —— 那正是"同一产品多个近似绿"的来源。 */
@@ -307,8 +307,8 @@
 .plugins-config-manual { margin-top: var(--space-3, 12px); }
 .plugins-config-manual > summary {
   cursor: pointer;
-  font-size: 12.5px;
-  color: var(--text-secondary, #6b7280);
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
   list-style: none;
 }
 .plugins-config-manual > summary::-webkit-details-marker { display: none; }
@@ -316,10 +316,10 @@
 .plugins-config-manual[open] > summary::before { content: '▾ '; }
 .plugins-config-manual > summary:focus-visible {
   outline: none;
-  box-shadow: var(--color-focus-halo, 0 0 0 3px rgba(59, 130, 246, 0.35));
+  box-shadow: 0 0 0 3px var(--color-focus-halo);
   border-radius: var(--radius-xs, 4px);
 }
-.plugins-config-manual > summary:hover { color: var(--text-heading, #111827); }
+.plugins-config-manual > summary:hover { color: var(--text-heading); }
 .plugins-config-manual[open] > summary { margin-bottom: var(--space-2, 8px); }
 
 /* ── 安装弹窗 ── */
@@ -329,7 +329,7 @@
   margin: 2px 0 0;
   font-size: 12px;
   line-height: 1.55;
-  color: var(--text-tertiary, #9ca3af);
+  color: var(--text-tertiary);
 }
 
 /* ── 工作台（插件自带 UI iframe） ── */
@@ -339,7 +339,7 @@
 .plugins-wb-title {
   font-size: 13.5px;
   font-weight: 600;
-  color: var(--text-primary, #1f2937);
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -348,10 +348,10 @@
 .plugins-wb-frame-wrap {
   flex: 1;
   min-height: 0;
-  border: 1px solid var(--border-soft, rgba(0,0,0,0.08));
+  border: 1px solid var(--border-soft);
   border-radius: 12px;
   overflow: hidden;
-  background: var(--surface-raised, #ffffff);
+  background: var(--surface-raised);
 }
 .plugins-wb-frame {
   width: 100%;
@@ -364,7 +364,7 @@
 .plugins-no-ui {
   padding: 48px 0;
   text-align: center;
-  color: var(--text-secondary, #6b7280);
+  color: var(--text-secondary);
   font-size: 13px;
 }
 
@@ -376,9 +376,9 @@
   margin: 4px 0 12px;
   font-size: 13px;
 }
-.plugins-config-identity-label { color: var(--text-tertiary, #9ca3af); }
+.plugins-config-identity-label { color: var(--text-tertiary); }
 .plugins-config-identity-value {
-  color: var(--text-primary, #1f2937);
+  color: var(--text-primary);
   font-weight: 600;
 }
 

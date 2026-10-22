@@ -288,6 +288,7 @@
   --z-base: 0;
   --z-raised: 5;
   --z-sticky: 20;
+  --z-sidebar-peek: 50;
   --z-popover: 1000;
   --z-tour: 9000;
   --z-overlay: 10000;
