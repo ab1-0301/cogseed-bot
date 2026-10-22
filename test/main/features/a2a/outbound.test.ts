@@ -73,14 +73,14 @@ describe('a2a outbound › the initiator conversation', () => {
   it('relays the question and opens a conversation marked as the initiator side', async () => {
     await seedContact();
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
-    const { a2aConversationId } = await import('../../../../src/main/features/a2a/extensions');
+    const { a2aDirectionalConversationId } = await import('../../../../src/main/features/a2a/extensions');
     const chats = await import('../../../../src/main/features/chats');
     const send = vi.fn(async () => ({ messageId: 'out-1' }));
     const record = vi.fn(async () => {});
 
     const result = await sendA2AQuestion(USER, { contactUserId: PEER, text: '报价能给八折吗？' }, { ...deps(), send, record });
 
-    const expectedCid = a2aConversationId(ME, PEER);
+    const expectedCid = a2aDirectionalConversationId(ME, PEER);
     expect(result).toEqual({ sent: true, conversationId: expectedCid });
     expect(send).toHaveBeenCalledWith({
       to: PEER,
@@ -189,6 +189,31 @@ describe('a2a outbound › the peer assistant reply', () => {
     const record = vi.fn(async () => {});
 
     expect(await appendIncomingAnswer(USER, answer, { record })).toBe(false);
+    expect(record).not.toHaveBeenCalled();
+  });
+});
+
+describe('a2a outbound › hub refusal codes', () => {
+  it('separates "questions disabled" and "not a contact" from a generic failure', async () => {
+    const { relayFailureReason } = await import('../../../../src/main/features/a2a/outbound');
+    expect(relayFailureReason('QUESTIONS_DISABLED')).toBe('questions_disabled');
+    expect(relayFailureReason('NOT_CONTACT')).toBe('not_contact');
+    expect(relayFailureReason('HUB_503')).toBe('delivery_failed');
+    expect(relayFailureReason('')).toBe('delivery_failed');
+  });
+
+  it('reports the refusal code when the receiver disabled questions', async () => {
+    await seedContact();
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const record = vi.fn(async () => {});
+
+    const result = await sendA2AQuestion(USER, { contactUserId: PEER, text: '在吗' }, {
+      ...deps(),
+      record,
+      sendDetailed: async () => ({ ok: false, code: 'QUESTIONS_DISABLED' }),
+    });
+
+    expect(result).toMatchObject({ sent: false, error: 'questions_disabled' });
     expect(record).not.toHaveBeenCalled();
   });
 });

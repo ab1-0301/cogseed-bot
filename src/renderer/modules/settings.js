@@ -510,8 +510,10 @@ function _settingsRenderA2A() {
         const res = await window.cogseed.invoke('prefs.setA2A', { key, enabled: next });
         if (res && res.ok) _settingsState[stateKey] = res.enabled !== false;
         else {
+          // 服务端没接受（例如授权没同步上）时回滚开关并说明原因：开关必须代表真实生效的授权。
           _settingsSetSwitchChecked(created, previous);
           _settingsLog.warn('setA2A rejected', res);
+          if (typeof uiToast === 'function') uiToast(t('settings.a2a.sync_failed'), { variant: 'warning' });
         }
       } catch (err) {
         _settingsSetSwitchChecked(created, previous);

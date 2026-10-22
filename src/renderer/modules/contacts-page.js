@@ -448,6 +448,25 @@
     if (selectedUserId) render();
   }
 
+  /**
+   * 查号结果 → 能不能发申请（AC-02/06 的界面侧判断）。
+   *
+   * 三布尔已经回答了「有没有这个人 / 是不是已经认识 / 让不让搜」，界面不该再发一次
+   * 服务器一定会拒的申请——拒绝原因必须当场说清楚。
+   */
+  function decideRequestAdd(lookup) {
+    if (!lookup || lookup.registered !== true) return { allowed: false, reason: 'not_registered' };
+    if (lookup.is_contact === true) return { allowed: false, reason: 'already_contact' };
+    if (lookup.discoverable === false) return { allowed: false, reason: 'not_discoverable' };
+    return { allowed: true };
+  }
+
+  const REQUEST_ADD_MESSAGES = {
+    not_registered: ['contacts.not_registered', '该手机号还没有注册 CogSeed。'],
+    already_contact: ['contacts.already_contact', '你们已经是联系人了。'],
+    not_discoverable: ['contacts.not_discoverable', '对方不接受新的联系人申请。'],
+  };
+
   async function addContact() {
     const api = contactsApi();
     if (!api || typeof api.requestAdd !== 'function') return;
@@ -455,15 +474,19 @@
     const phone = await root.uiPrompt(tr('contacts.add_prompt', '输入对方手机号'), '');
     if (!phone) return;
     const lookup = typeof api.lookupByPhone === 'function' ? await api.lookupByPhone(phone) : null;
-    if (lookup && !lookup.registered) {
-      if (typeof root.uiAlert === 'function') root.uiAlert(tr('contacts.not_registered', '该手机号还没有注册 CogSeed。'));
+    const decision = decideRequestAdd(lookup);
+    if (!decision.allowed) {
+      const entry = REQUEST_ADD_MESSAGES[decision.reason];
+      if (entry && typeof root.uiAlert === 'function') root.uiAlert(tr(entry[0], entry[1]));
       return;
     }
-    if (lookup && lookup.is_contact) {
-      if (typeof root.uiAlert === 'function') root.uiAlert(tr('contacts.already_contact', '你们已经是联系人了。'));
-      return;
+    try {
+      await api.requestAdd(phone, '');
+    } catch (err) {
+      // 服务端明确拒绝（开关关闭等）时把原因说出来，而不是静默失败。
+      const reason = (err && err.message) || tr('contacts.request_failed', '发起申请失败，请稍后重试。');
+      if (typeof root.uiAlert === 'function') root.uiAlert(reason);
     }
-    await api.requestAdd(phone, '');
   }
 
   async function accept(id) {
@@ -541,6 +564,8 @@
     deleteContact,
     detailHtml,
     expiredNotice,
+    // 纯判断：谁能发申请、被拒的原因是什么（界面与测试共用同一处口径）。
+    decideRequestAdd,
   };
 
   if (typeof root.addEventListener === 'function') {

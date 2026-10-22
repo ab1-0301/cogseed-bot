@@ -16,6 +16,7 @@ interface Harness {
   setContacts: (rows: unknown[]) => void;
   setRequests: (rows: unknown[]) => void;
   render: () => void;
+  decideRequestAdd: (lookup: unknown) => { allowed: boolean; reason?: string };
 }
 
 function createHarness(): Harness {
@@ -74,6 +75,7 @@ function createHarness(): Harness {
     detailHtml: (contact: any, history: any[]) => sandbox.window.contactsPage.detailHtml(contact, history),
     expiredNotice: (rows: any[]) => sandbox.window.contactsPage.expiredNotice(rows),
     render: () => sandbox.window.renderContactsPage(),
+    decideRequestAdd: (lookup: any) => sandbox.window.contactsPage.decideRequestAdd(lookup),
   };
 }
 
@@ -158,4 +160,20 @@ describe('contacts page › expired notice (AC-17)', () => {
     expect(h.expiredNotice([{ id: 'a', state: 'pending', direction: 'out' }])).toBe('');
   });
 });
+});
+
+describe('contacts page › who may be asked (AC-02/06)', () => {
+  it('refuses before sending when the three booleans already answer', () => {
+    const harness = createHarness();
+    const decide = harness.decideRequestAdd;
+    expect(decide({ registered: false, discoverable: false, is_contact: false }))
+      .toEqual({ allowed: false, reason: 'not_registered' });
+    expect(decide({ registered: true, discoverable: true, is_contact: true }))
+      .toEqual({ allowed: false, reason: 'already_contact' });
+    // 对方关了「可被搜」：不再发一次一定被拒的申请。
+    expect(decide({ registered: true, discoverable: false, is_contact: false }))
+      .toEqual({ allowed: false, reason: 'not_discoverable' });
+    expect(decide({ registered: true, discoverable: true, is_contact: false }))
+      .toEqual({ allowed: true });
+  });
 });

@@ -93,6 +93,34 @@ export async function loadInstructionContext(
 }
 
 /**
+ * 接收方在来访会话里说的话，是否要记成一条私下指示（FR-32）。
+ *
+ * 设计口径是「不 @ 的消息仅本方可见」：在 A2A 会话里直接对助理说话＝交代口径，
+ * 不是在跟对端说话。这里把它记下来供后续接待运行使用；带结构化点名的消息是发给
+ * 某个收件人的任务，不算口径。只在 `role=receiver` 的会话里生效——发起方会话里的
+ * 普通聊天与对方无关。
+ */
+export async function rememberReceiverInstruction(
+  userId: string,
+  conversationId: string | null | undefined,
+  text: string,
+  hasNamedRecipient: boolean,
+): Promise<A2AInstructionRecord | null> {
+  if (hasNamedRecipient) return null;
+  const cid = String(conversationId || '').trim();
+  const body = String(text || '').trim();
+  if (!cid || !body) return null;
+  const conversation = await getConversation(userId, cid).catch(() => null);
+  const marker = conversation?.a2a ?? null;
+  if (!marker || marker.role !== 'receiver') return null;
+  try {
+    return await appendInstruction(userId, cid, body);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Build the context item for a reception run, or null when it is not one.
  *
  * Only an active receiving conversation gets instructions injected: the initiator's

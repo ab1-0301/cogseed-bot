@@ -205,6 +205,53 @@
   }
 
   /**
+   * 可接访的助理候选：空值＝CogSeed 自己的助理（默认），其余是用户自己的 Agent。
+   * 只列 `agents.list` 返回的已启用 Agent——外接 CLI 由主进程再挡一次（不进 L2 不接访）。
+   */
+  async function receptionAgentOptions(selected) {
+    const bridge = api();
+    let rows = [];
+    if (bridge) {
+      try {
+        const res = await bridge.invoke('agents.list', { summary: true });
+        rows = (res && res.agents) || [];
+      } catch (_) { /* 取不到就只留默认项 */ }
+    }
+    const options = [{
+      value: '',
+      label: tr('a2a.reception.assistant_default', 'CogSeed 助理（默认）'),
+    }];
+    for (const row of rows) {
+      const value = String((row && row.agent_id) || '');
+      if (!value) continue;
+      options.push({ value, label: String(row.name || value) });
+    }
+    const chosen = String(selected || '');
+    if (chosen && !options.some((option) => option.value === chosen)) {
+      options.push({ value: chosen, label: chosen });
+    }
+    return options;
+  }
+
+  /** 助理字段：选择谁来接待这次来访。 */
+  function assistantField(options) {
+    if (typeof root.uiField !== 'function' || typeof root.uiSelect !== 'function') return '';
+    return root.uiField({
+      id: 'a2a-reception-assistant',
+      label: tr('a2a.reception.assistant', '由谁接待'),
+      hint: tr('a2a.reception.assistant_hint', '只有本机 Agent 可以接待；外部 CLI Agent 不会接访。'),
+      showRequirement: false,
+      control: {
+        kind: 'select',
+        native: true,
+        value: options.value || '',
+        options: options.options || [],
+        attrs: { 'data-a2a-reception-input': 'assistant' },
+      },
+    });
+  }
+
+  /**
    * 接待范围：只有工作区是必须当场定的（助理的读根）。
    * 表单只用共享控件（`uiField` + `uiInput`）；没有共享原语就不渲染这个字段，
    * 而不是手写一个输入框。
@@ -235,6 +282,7 @@
     const message = find(messageId);
     if (!bridge || !message) return;
     if (typeof root.uiFormModal !== 'function') return;
+    const agentOptions = await receptionAgentOptions(message.defaultAgentId || '');
     const modal = root.uiFormModal({
       title: tr('a2a.reception.modal_title', '确认接待'),
       closeLabel: tr('a2a.reception.cancel', '取消'),
@@ -244,23 +292,32 @@
       bodyHtml: typeof root.uiForm === 'function'
         ? root.uiForm({
           ariaLabel: tr('a2a.reception.modal_title', '确认接待'),
-          fields: [{ html: workspaceField({ value: message.defaultWorkspace || '' }) }],
+          fields: [
+            { html: assistantField({ value: message.defaultAgentId || '', options: agentOptions }) },
+            { html: workspaceField({ value: message.defaultWorkspace || '' }) },
+          ],
         })
         : workspaceField({ value: message.defaultWorkspace || '' }),
       onSubmit: async () => {
         modal.setBusy(true);
         try {
           const input = modal.dialog.querySelector('[data-a2a-reception-input="workspace"]');
+          const agentInput = modal.dialog.querySelector('[data-a2a-reception-input="assistant"]');
           const result = await bridge.invoke('a2a.reception.confirm', {
             conversationId: message.conversationId,
             workspace: input ? input.value : '',
+            assistantAgentId: agentInput ? agentInput.value : '',
             messageId: message.messageId,
             fromAccount: message.fromAccount,
             fromName: message.fromName || '',
             text: message.text,
           });
           if (!result || result.confirmed === false) {
-            modal.setFeedback((result && result.error) || tr('a2a.reception.confirm_failed', '没能开始接待，请重试。'));
+            const code = result && result.error;
+            const reason = code === 'assistant_unavailable'
+              ? tr('a2a.reception.assistant_unavailable', '这个 Agent 不能接访，请换一个')
+              : code;
+            modal.setFeedback(reason || tr('a2a.reception.confirm_failed', '没能开始接待，请重试。'));
             modal.setBusy(false);
             return;
           }
@@ -303,7 +360,10 @@
     if (!event.message) return;
     const message = event.message;
     if (event.type === 'question') {
-      const extra = event.defaultWorkspace ? { defaultWorkspace: event.defaultWorkspace } : {};
+      const extra = {
+        ...(event.defaultWorkspace ? { defaultWorkspace: event.defaultWorkspace } : {}),
+        ...(event.defaultAgentId ? { defaultAgentId: event.defaultAgentId } : {}),
+      };
       upsert(message, event.awaitingConfirmation ? 'waiting' : 'answering', extra);
       return;
     }

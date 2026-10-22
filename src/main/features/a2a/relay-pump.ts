@@ -34,6 +34,7 @@ export type RelayPumpEvent =
     /** true＝等本人确认；false＝已交助理开跑。 */
     awaitingConfirmation: boolean;
     defaultWorkspace?: string;
+    defaultAgentId?: string;
   }
   | { type: 'message'; message: RelayMessage }
   | { type: 'ignored'; message: RelayMessage; reason: string }
@@ -120,7 +121,9 @@ export async function receiveRelayMessage(
       message,
       conversationId: outcome.conversationId,
       awaitingConfirmation: true,
+      // 联系人详情里设过的默认接待范围：预填进确认弹窗，仍要本人点确认（FR-06）。
       ...(contact?.defaultWorkspace ? { defaultWorkspace: contact.defaultWorkspace } : {}),
+      ...(contact?.defaultAgentId ? { defaultAgentId: contact.defaultAgentId } : {}),
     });
     return;
   }

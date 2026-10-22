@@ -39,8 +39,17 @@ async function request<T>(
   path: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<T | null> {
+  const detailed = await requestDetailed<T>(path, init);
+  return detailed.ok ? detailed.data : null;
+}
+
+/** 带错误码的请求：开关/发送这类「失败原因要告诉用户」的路径用这个。 */
+export async function requestDetailed<T>(
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<{ ok: true; data: T | null } | { ok: false; code: string }> {
   const cfg = config();
-  if (!cfg) return null;
+  if (!cfg) return { ok: false, code: 'HUB_NOT_CONFIGURED' };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
@@ -56,11 +65,13 @@ async function request<T>(
     const json = (await res.json().catch(() => null)) as
       | { ok?: boolean; data?: T; error?: { code?: string } }
       | null;
-    if (!res.ok || !json || json.ok === false) return null;
-    return (json.data ?? null) as T | null;
+    if (!res.ok || !json || json.ok === false) {
+      return { ok: false, code: String(json?.error?.code || (res.ok ? 'HUB_BAD_RESPONSE' : `HUB_${res.status}`)) };
+    }
+    return { ok: true, data: (json.data ?? null) as T | null };
   } catch {
-    // 网络失败/超时一律回落：调用方继续用本地实现，界面不该因 Hub 不可用而报错。
-    return null;
+    // 网络失败/超时：调用方决定是回落本地实现还是把原因告诉用户。
+    return { ok: false, code: 'HUB_UNREACHABLE' };
   } finally {
     clearTimeout(timer);
   }
@@ -130,6 +141,47 @@ export async function hubListContacts(): Promise<HubContact[] | null> {
 export async function hubListRequests(): Promise<HubRequest[] | null> {
   const data = await request<{ requests: HubRequest[] }>('/api/v1/a2a/contacts/requests');
   return data && Array.isArray(data.requests) ? data.requests : null;
+}
+
+/** 两个开关的服务端权威（consent_records）。缺记录＝用户没关过（与 Hub 同口径）。 */
+export const A2A_CONSENT_SCOPES = {
+  discoverable: 'contacts.discoverable',
+  assistantQuestions: 'contacts.assistant_questions',
+} as const;
+
+export async function hubGetConsents(): Promise<Record<string, boolean> | null> {
+  const detailed = await requestDetailed<Array<{ scope: string; granted: number | boolean }>>('/api/v1/consent');
+  if (detailed.ok === false) return null;
+  const rows = Array.isArray(detailed.data) ? detailed.data : [];
+  const out: Record<string, boolean> = {};
+  for (const row of rows) {
+    if (!row || typeof row.scope !== 'string') continue;
+    out[row.scope] = Number(row.granted) === 1 || row.granted === true;
+  }
+  return out;
+}
+
+/** 授权/撤回一个 scope；返回 false 表示服务端没接受（调用方应把开关回滚）。 */
+export async function hubSetConsent(scope: string, granted: boolean): Promise<boolean> {
+  const detailed = await requestDetailed(`/api/v1/consent/${encodeURIComponent(scope)}`, {
+    method: granted ? 'PUT' : 'DELETE',
+  });
+  return detailed.ok;
+}
+
+/** 发申请；带错误码，界面据此区分「不可被搜」与「网络问题」。 */
+export async function hubSendRequestDetailed(
+  phone: string,
+  note?: string,
+): Promise<{ ok: true; requestId: string } | { ok: false; code: string }> {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return { ok: false, code: 'INVALID_PHONE' };
+  const detailed = await requestDetailed<{ requestId: string }>('/api/v1/a2a/contacts/requests', {
+    body: { phone: digits, ...(note ? { note } : {}) },
+  });
+  if (detailed.ok === false) return { ok: false, code: detailed.code };
+  const requestId = String(detailed.data?.requestId || '').trim();
+  return requestId ? { ok: true, requestId } : { ok: false, code: 'HUB_BAD_RESPONSE' };
 }
 
 export async function hubSendRequest(phone: string, note?: string): Promise<{ requestId: string } | null> {

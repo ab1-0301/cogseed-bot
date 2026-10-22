@@ -47,6 +47,7 @@ import { runReception, type ReceptionQuestion } from '../features/a2a/reception-
 import { scheduleReceptionNudge, cancelReceptionNudge } from '../features/a2a/reception-nudge';
 import { startRelayPump } from '../features/a2a/relay-pump';
 import * as outbound from '../features/a2a/outbound';
+import * as contactsHub from '../features/contacts/hub-client';
 import * as confirmCards from '../features/group_chat/confirm-cards';
 import { GroupEventChatProjector } from '../features/chat_events/project-group-event';
 import {
@@ -3773,8 +3774,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { accepted: true, awaitingConfirmation: false, started: true, conversationId: outcome.conversationId, marker: outcome.marker };
   },
   // 接收方确认接待（D-04）：waiting → active，然后按这次确认的范围开跑。
-  'a2a.reception.confirm': async ({ conversationId, workspace, messageId, fromAccount, text, fromName }, ctx) => {
-    const confirmed = await confirmReception(ctx.userId, { conversationId: String(conversationId || ''), workspace });
+  'a2a.reception.confirm': async ({ conversationId, workspace, assistantAgentId, messageId, fromAccount, text, fromName }, ctx) => {
+    const confirmed = await confirmReception(ctx.userId, {
+      conversationId: String(conversationId || ''),
+      workspace,
+      ...(assistantAgentId !== undefined ? { assistantAgentId } : {}),
+    });
     if ('error' in confirmed) return { confirmed: false, error: confirmed.error };
     cancelReceptionNudge(ctx.userId, String(conversationId || ''));
     const question = _a2aReceptionQuestion({ messageId, fromAccount, conversationId, text, fromName });
@@ -5842,19 +5847,39 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // 关闭窗口时最小化到托盘（后台运行）。行为判定在
   // src/main/features/background_run.ts；这里只做入参校验 + 转发。
-  // A2A 设置（FR-33）：本机偏好；服务端权威在 consent_records（H-11/H-12）。
-  'prefs.getA2A': async () => ({
-    discoverable: appConfig.getContactsDiscoverable(),
-    assistantQuestions: appConfig.getContactsAssistantQuestions(),
-  }),
+  // A2A 设置（FR-33）：服务端权威在 consent_records（H-11/H-12），本机只是缓存。
+  // 配了 Hub 就以服务端为准（缺记录＝没关过，与 Hub 同口径）；没配 Hub 才用本机偏好。
+  'prefs.getA2A': async () => {
+    const remote = await contactsHub.hubGetConsents().catch(() => null);
+    if (remote) {
+      const discoverable = remote[contactsHub.A2A_CONSENT_SCOPES.discoverable] !== false;
+      const assistantQuestions = remote[contactsHub.A2A_CONSENT_SCOPES.assistantQuestions] !== false;
+      appConfig.setContactsDiscoverable(discoverable);
+      appConfig.setContactsAssistantQuestions(assistantQuestions);
+      return { discoverable, assistantQuestions, source: 'hub' };
+    }
+    return {
+      discoverable: appConfig.getContactsDiscoverable(),
+      assistantQuestions: appConfig.getContactsAssistantQuestions(),
+      source: 'local',
+    };
+  },
   'prefs.setA2A': async ({ key, enabled }: { key?: string; enabled?: boolean }) => {
-    if (key === 'discoverable') {
-      return { ok: true, enabled: appConfig.setContactsDiscoverable(!!enabled) };
+    const scope = key === 'discoverable'
+      ? contactsHub.A2A_CONSENT_SCOPES.discoverable
+      : key === 'assistantQuestions'
+        ? contactsHub.A2A_CONSENT_SCOPES.assistantQuestions
+        : '';
+    if (!scope) return { ok: false, error: 'unknown a2a setting' };
+    if (contactsHub.hubConfigured()) {
+      // 服务端没接受就不改本机缓存：开关显示必须和真正生效的授权一致。
+      const synced = await contactsHub.hubSetConsent(scope, !!enabled);
+      if (!synced) return { ok: false, error: 'consent_sync_failed' };
     }
-    if (key === 'assistantQuestions') {
-      return { ok: true, enabled: appConfig.setContactsAssistantQuestions(!!enabled) };
-    }
-    return { ok: false, error: 'unknown a2a setting' };
+    const applied = key === 'discoverable'
+      ? appConfig.setContactsDiscoverable(!!enabled)
+      : appConfig.setContactsAssistantQuestions(!!enabled);
+    return { ok: true, enabled: applied };
   },
   'prefs.getCloseToTray': async () => ({
     enabled: appConfig.getCloseToTrayEnabled(),
@@ -7429,6 +7454,14 @@ const streamHandlers: Record<string, StreamHandler> = {
       }
     })();
     void sendPromise;
+    // A2A 接访会话里「不点名」的话是给本方助理的口径（FR-32/AC-14）：记下来供后续
+    // 接待运行使用。只是旁路记录，发送本身已经照常走了本地流程。
+    if (!retry_message_id && !edit_message_id) {
+      const named = Array.isArray(mentionIds) && mentionIds.length > 0;
+      void import('../features/a2a/instructions')
+        .then((mod) => mod.rememberReceiverInstruction(ctx.userId, cid, text, named))
+        .catch(() => null);
+    }
     try {
       drainLoop: while (!cancelled) {
         while (interactionBuf.length) {

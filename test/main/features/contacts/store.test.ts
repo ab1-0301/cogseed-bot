@@ -160,3 +160,41 @@ describe('contacts store › relationship and history', () => {
     expect(partial?.defaultWorkspace).toBe('/w2');
   });
 });
+
+describe('contacts store › the hub is authoritative for a request', () => {
+  /** 让 hub-client 表现得像「已配置」并返回指定结果。 */
+  async function withHub(result: { ok: true; requestId: string } | { ok: false; code: string }) {
+    vi.doMock('../../../../src/main/features/contacts/hub-client', () => ({
+      hubConfigured: () => true,
+      hubSendRequestDetailed: async () => result,
+      hubLookupPhone: async () => null,
+      hubListContacts: async () => null,
+      hubListRequests: async () => null,
+      hubDecideRequest: async () => false,
+      hubRemoveContact: async () => false,
+      hubSelfAccountId: async () => null,
+    }));
+    vi.resetModules();
+    return store();
+  }
+
+  it('surfaces an explicit refusal instead of pretending the request was sent', async () => {
+    const s = await withHub({ ok: false, code: 'NOT_DISCOVERABLE' });
+    await expect(s.requestAdd(USER, { phone: '13800001234' })).rejects.toThrow(/不接受/);
+    // 没有留下一条"看起来已发出"的本地申请。
+    expect(await s.listRequests(USER)).toEqual([]);
+  });
+
+  it('keeps the hub request id when the request is accepted', async () => {
+    const s = await withHub({ ok: true, requestId: 'creq-hub-1' });
+    const record = await s.requestAdd(USER, { phone: '13800001234' });
+    expect(record).toMatchObject({ id: 'creq-hub-1', direction: 'out', state: 'pending' });
+  });
+
+  it('still falls back locally when the hub is merely unreachable', async () => {
+    const s = await withHub({ ok: false, code: 'HUB_UNREACHABLE' });
+    const record = await s.requestAdd(USER, { phone: '13800001234' });
+    expect(record.id).toMatch(/^creq-/);
+    expect(record.id).not.toBe('creq-hub-1');
+  });
+});

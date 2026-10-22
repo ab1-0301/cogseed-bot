@@ -122,9 +122,18 @@ export function a2aPeerActorId(accountId: string): string {
  * 会话消息里允许出现 HTML（气泡渲染用），但 relay 只传文字：把标签与常见实体
  * 折回文本，避免对端看到 `<span style=…>`。KStar 自评块是宿主内部信号，整段丢弃。
  */
-export function toRelayPlainText(raw: unknown): string {
+export async function toRelayPlainText(raw: unknown): Promise<string> {
   let text = typeof raw === 'string' ? raw : '';
   if (!text) return '';
+  // 宿主内部标记不能出现在对端看到的文字里：agent-result 是运行结果统计、plan-interaction
+  // 是协作编排、agent-input-form 是给本人填的表单。复用 router 的实现，避免两处口径分叉。
+  try {
+    const router = await import('../group_chat/router');
+    text = router.extractActorResultFromFinal(text).cleanText;
+    text = router.extractPlanInteractionFromFinal(text).cleanText;
+  } catch { /* 提取器不可用时退回纯标签剥离 */ }
+  text = text.replace(/<agent-input-form\b[^>]*\/>/gi, '');
+  text = text.replace(/<agent-input-form\b[^>]*>[\s\S]*?<\/agent-input-form>/gi, '');
   text = text.replace(/<kstar-review>[\s\S]*?<\/kstar-review>/gi, '');
   text = text.replace(/<br\s*\/?>/gi, '\n');
   text = text.replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
@@ -318,6 +327,33 @@ export async function buildReceptionModelText(input: {
 }
 
 /**
+ * 这次接待由谁回答。
+ *
+ * 本人可以在确认接待时指定一个助理（FR-22），但只有**内进程** Agent 可以接访：
+ * 外接 CLI / 网关运行不经过 L2 工具策略，让它们接访等于绕过接待隔离（§15）。
+ * 任何一环对不上都回落 Commander —— 宁可换人回答，也不要让一次来访无人应答。
+ */
+export async function resolveReceptionAssistant(userId: string, requested?: string | null): Promise<string> {
+  const id = String(requested || '').trim();
+  if (!id || id === COMMANDER_ACTOR_ID) return COMMANDER_ACTOR_ID;
+  try {
+    const { isAgentEnabled } = await import('../component_enabled');
+    if (!isAgentEnabled(userId, id)) return COMMANDER_ACTOR_ID;
+    const agents = await import('../agents');
+    const agent = await agents.getAgentForChatDispatch(userId, id);
+    if (!agent) return COMMANDER_ACTOR_ID;
+    const kind = (agent.runtime as { kind?: string } | undefined)?.kind;
+    if (kind === 'cli' || kind === 'p3394-gateway') return COMMANDER_ACTOR_ID;
+    return id;
+  } catch (error) {
+    log.warn('reception assistant resolution failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return COMMANDER_ACTOR_ID;
+  }
+}
+
+/**
  * 跑一次接待：对端的问题以对端自己的身份进入会话，助理的收尾回答被捕获后发回。
  *
  * 返回 `not_active` 而不是抛错，是因为调用方（IPC）要在「还没接受接访」时安静地
@@ -364,6 +400,9 @@ export async function runReception(
     });
   }
 
+  // 接访的是本人指定的助理（内进程 Agent），没有就用 Commander。
+  const recipientId = await resolveReceptionAssistant(userId, marker.assistant_agent_id);
+
   let answer: string | null = null;
   let waiter: { promise: Promise<string | null>; cancel: () => void } | null = null;
   try {
@@ -387,13 +426,12 @@ export async function runReception(
       // 气泡显示对端原话；模型看到同一句 + 接待口径（D-21/FR-32）。
       text: text.slice(0, 16_000),
       model_text: modelText,
-      // 只有 CogSeed 本人（Commander）接待：外接 CLI 运行不经过 L2 工具策略，
-      // 把对端消息直接派给它们会绕过接待隔离（§15 边界）。
-      forceTo: [COMMANDER_ACTOR_ID],
+      // 派给选定的内进程助理；外接运行已在 resolveReceptionAssistant 里挡掉。
+      forceTo: [recipientId],
       skipKstarRouting: true,
       externalInbound: true,
     });
-    answer = toRelayPlainText(await waiter.promise);
+    answer = await toRelayPlainText(await waiter.promise);
   } catch (error) {
     log.warn('reception run failed', {
       cid,

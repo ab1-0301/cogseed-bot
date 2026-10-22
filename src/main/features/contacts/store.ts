@@ -21,12 +21,13 @@ import {
   userContactsFile,
 } from '../../paths';
 import {
+  hubConfigured,
   hubDecideRequest,
   hubListContacts,
   hubListRequests,
   hubLookupPhone,
   hubRemoveContact,
-  hubSendRequest,
+  hubSendRequestDetailed,
 } from './hub-client';
 
 export interface ContactRecord {
@@ -75,6 +76,19 @@ const CONTACTS_VERSION = 1 as const;
 
 /** 对话请求 30 分钟未处理即作废（D-20）。 */
 export const CONTACT_REQUEST_TTL_MS = 30 * 60 * 1000;
+
+/** Hub 明确拒绝（而不是暂时不可达）的错误码：这些必须让用户看到原因。 */
+const EXPLICIT_REQUEST_REFUSALS = new Set(['NOT_DISCOVERABLE', 'ALREADY_CONTACT', 'NOT_REGISTERED', 'SELF_REQUEST']);
+
+/** 申请被 Hub 拒绝时给界面看的原因（渲染层按 code 本地化，文本只是兜底）。 */
+export function requestAddFailureMessage(code: string): string {
+  const normalized = String(code || '').toUpperCase();
+  if (normalized === 'NOT_DISCOVERABLE') return '对方不接受新的联系人申请';
+  if (normalized === 'ALREADY_CONTACT') return '你们已经是联系人了';
+  if (normalized === 'NOT_REGISTERED') return '该手机号还没有注册';
+  if (normalized === 'SELF_REQUEST') return '不能添加自己';
+  return '发起申请失败，请稍后重试';
+}
 
 /** Three booleans, nothing else (H-02). */
 export interface PhoneLookupResult {
@@ -234,21 +248,31 @@ export async function requestAdd(
       : row.phoneMasked === maskPhone(phone))
   ));
   if (duplicate) return duplicate;
-  // Hub 是申请权威：配置了就由服务端去重、校验"已联系/不可被搜"。
-  const remote = await hubSendRequest(phone, input.note);
-  if (remote) {
-    const file = await readRequestsFile(userId);
-    const record: ContactRequestRecord = {
-      id: remote.requestId,
-      direction: 'out',
-      phoneMasked: maskPhone(phone),
-      ...(input.note ? { note: input.note } : {}),
-      state: 'pending',
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + CONTACT_REQUEST_TTL_MS).toISOString(),
-    };
-    await writeRequestsFile(userId, [...file.requests, record]);
-    return record;
+  // Hub 是申请权威：配置了就由服务端去重、校验「已联系/不可被搜」。
+  // 服务端**明确拒绝**必须原样抛给用户（AC-06 的「开关关闭直接拒」）；只有送不达
+  // （Hub 不可达/5xx）才沿用既有回落，避免把离线误报成对方拒绝。
+  if (hubConfigured()) {
+    const remote = await hubSendRequestDetailed(phone, input.note);
+    if (remote.ok === false) {
+      // 服务端明确拒绝 → 原样告诉用户（AC-06：开关关闭就直接拒）。
+      // 只是送不达（网络/5xx）→ 沿用既有「回落本地」的行为，不把离线说成被拒。
+      if (EXPLICIT_REQUEST_REFUSALS.has(String(remote.code || '').toUpperCase())) {
+        throw Object.assign(new Error(requestAddFailureMessage(remote.code)), { code: remote.code });
+      }
+    } else {
+      const file = await readRequestsFile(userId);
+      const record: ContactRequestRecord = {
+        id: remote.requestId,
+        direction: 'out',
+        phoneMasked: maskPhone(phone),
+        ...(input.note ? { note: input.note } : {}),
+        state: 'pending',
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + CONTACT_REQUEST_TTL_MS).toISOString(),
+      };
+      await writeRequestsFile(userId, [...file.requests, record]);
+      return record;
+    }
   }
   const now = new Date().toISOString();
   const masked = maskPhone(phone);

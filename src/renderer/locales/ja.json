@@ -8325,5 +8325,13 @@
   "composer.a2a.send_failed_no_account": "アカウントサービスに未接続のため、相手への送信はできません",
   "composer.a2a.blocked_many_contacts": "一度に質問できる相手は 1 人だけです。受信者を 1 人にしてください",
   "composer.a2a.blocked_attachments": "A2A のメッセージは添付に対応していません",
-  "composer.a2a.blocked_mixed_recipients": "相手へのメッセージと自分のエージェント宛てを同時に指定できません"
+  "composer.a2a.blocked_mixed_recipients": "相手へのメッセージと自分のエージェント宛てを同時に指定できません",
+  "contacts.not_discoverable": "相手は新しい連絡先の申請を受け付けていません。",
+  "contacts.request_failed": "申請を送信できませんでした。しばらくしてから再度お試しください。",
+  "settings.a2a.sync_failed": "このスイッチはアカウントサービスに同期されて初めて有効になりますが、同期に失敗しました",
+  "composer.a2a.send_failed_questions_disabled": "相手が「連絡先からの質問を受け取る」をオフにしているため、このメッセージは送信されませんでした",
+  "a2a.reception.assistant": "対応する担当",
+  "a2a.reception.assistant_default": "標準アシスタント（既定）",
+  "a2a.reception.assistant_hint": "対応できるのはローカルのエージェントだけです。外部 CLI エージェントは対応しません。",
+  "a2a.reception.assistant_unavailable": "このエージェントは対応できません（無効、またはこのマシン外で動作）。別のエージェントを選んでください。"
 }

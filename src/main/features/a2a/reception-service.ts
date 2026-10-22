@@ -47,7 +47,9 @@ async function ensureReceptionConversation(userId: string, message: InboundQuest
   if (existing) return existing.conversation_id;
   const cid = message.conversationId;
   const who = String(message.fromName || '').trim() || message.fromAccount;
-  await createConversation(userId, { conversationId: cid, title: `${who} 的来访` });
+  // 会话删除是软删除（回收站）：关系还在、交换没结束，对端再来问就把同一条会话
+  // 接上，而不是让这次交换永久不可达。真正「结束」只有删除联系人（AC-10）。
+  await createConversation(userId, { conversationId: cid, title: `${who} 的来访`, reviveDeleted: true });
   return cid;
 }
 
@@ -137,8 +139,8 @@ export function normalizeReceptionWorkspace(raw: unknown): string | null | 'inva
  */
 export async function confirmReception(
   userId: string,
-  input: { conversationId: string; workspace?: unknown },
-): Promise<{ marker: A2AConversationMarker; workspace?: string } | { error: string }> {
+  input: { conversationId: string; workspace?: unknown; assistantAgentId?: unknown },
+): Promise<{ marker: A2AConversationMarker; workspace?: string; assistantAgentId?: string } | { error: string }> {
   const cid = String(input.conversationId || '').trim();
   if (!cid) return { error: 'conversation id is required' };
   const conversation = await getConversation(userId, cid).catch(() => null);
@@ -150,16 +152,26 @@ export async function confirmReception(
   const workspace = normalizeReceptionWorkspace(input.workspace);
   if (workspace === 'invalid') return { error: 'workspace is not a directory' };
 
+  // 指定的助理必须是可接访的内进程 Agent；不可用时明确拒绝，而不是默默换成别人。
+  const requestedAssistant = typeof input.assistantAgentId === 'string' ? input.assistantAgentId.trim() : '';
+  let assistantAgentId = '';
+  if (requestedAssistant) {
+    const { resolveReceptionAssistant } = await import('./reception-run');
+    assistantAgentId = await resolveReceptionAssistant(userId, requestedAssistant);
+    if (assistantAgentId !== requestedAssistant) return { error: 'assistant_unavailable' };
+  }
+
   const next: A2AConversationMarker = {
     ...transitionA2AConversation(marker, 'active'),
     ...(workspace ? { workspace } : {}),
+    ...(assistantAgentId ? { assistant_agent_id: assistantAgentId } : {}),
   };
   await updateConversation(userId, cid, { a2a: next });
   if (workspace) {
     const { setCodingProjectDir } = await import('../group_chat/state');
     await setCodingProjectDir(userId, cid, workspace, { explicit: true });
   }
-  return { marker: next, ...(workspace ? { workspace } : {}) };
+  return { marker: next, ...(workspace ? { workspace } : {}), ...(assistantAgentId ? { assistantAgentId } : {}) };
 }
 
 /**

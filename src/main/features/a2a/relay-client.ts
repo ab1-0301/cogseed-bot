@@ -54,19 +54,64 @@ export function relayConfigured(): boolean {
   return config() !== null;
 }
 
+export interface RelaySendFailure {
+  /** Hub 的错误码（NOT_CONTACT / QUESTIONS_DISABLED / …）；网络类为 HUB_*。 */
+  code: string;
+}
+
+/**
+ * 发一条跨方消息；失败时把原因带出来。
+ *
+ * 发送侧要能区分「对方关了接收提问」「已不是联系人」与「网络不通」——只说"失败"
+ * 会让用户反复重试一个服务端明确拒绝的动作。
+ */
+export async function sendRelayMessageDetailed(input: {
+  to: string;
+  conversationId: string;
+  kind: RelayMessage['kind'];
+  text: string;
+}): Promise<{ ok: true; messageId: string } | { ok: false; code: string }> {
+  const to = String(input.to || '').trim();
+  const text = String(input.text || '').trim();
+  const conversationId = String(input.conversationId || '').trim();
+  if (!to || !text || !conversationId) return { ok: false, code: 'INVALID_MESSAGE' };
+  const cfg = config();
+  if (!cfg) return { ok: false, code: 'HUB_NOT_CONFIGURED' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${cfg.baseUrl}/api/v1/a2a/relay/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.token}` },
+      body: JSON.stringify({ to, conversationId, kind: input.kind, text: text.slice(0, 4000) }),
+      signal: controller.signal,
+    });
+    const json = (await res.json().catch(() => null)) as
+      | { ok?: boolean; data?: { messageId?: string }; error?: { code?: string } }
+      | null;
+    const messageId = String(json?.data?.messageId || '').trim();
+    if (!res.ok || !json || json.ok === false || !messageId) {
+      return {
+        ok: false,
+        code: String(json?.error?.code || (res.ok ? 'HUB_BAD_RESPONSE' : `HUB_${res.status}`)),
+      };
+    }
+    return { ok: true, messageId };
+  } catch {
+    return { ok: false, code: 'HUB_UNREACHABLE' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function sendRelayMessage(input: {
   to: string;
   conversationId: string;
   kind: RelayMessage['kind'];
   text: string;
 }): Promise<{ messageId: string } | null> {
-  const to = String(input.to || '').trim();
-  const text = String(input.text || '').trim();
-  const conversationId = String(input.conversationId || '').trim();
-  if (!to || !text || !conversationId) return null;
-  return request<{ messageId: string }>('/api/v1/a2a/relay/messages', {
-    body: { to, conversationId, kind: input.kind, text: text.slice(0, 4000) },
-  });
+  const sent = await sendRelayMessageDetailed(input);
+  return sent.ok ? { messageId: sent.messageId } : null;
 }
 
 export async function pollRelayMessages(since?: string): Promise<RelayMessage[] | null> {

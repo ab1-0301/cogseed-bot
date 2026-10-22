@@ -16,9 +16,9 @@ import { safeId } from '../../storage';
 import { createConversation, getConversation, updateConversation } from '../chats';
 import { appendHistory, getCachedContact } from '../contacts/store';
 import { hubSelfAccountId } from '../contacts/hub-client';
-import { a2aConversationId } from './extensions';
+import { a2aDirectionalConversationId } from './extensions';
 import { parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
-import { sendRelayMessage, type RelayMessage } from './relay-client';
+import { sendRelayMessageDetailed, type RelayMessage } from './relay-client';
 
 const log = createLogger('a2a-outbound');
 
@@ -30,8 +30,23 @@ export interface SendQuestionResult {
 
 export interface OutboundDeps {
   send?: (input: { to: string; conversationId: string; kind: RelayMessage['kind']; text: string }) => Promise<{ messageId: string } | null>;
+  /** 带错误码的发送（缺省用真实 relay）；给了它就不再用 `send`。 */
+  sendDetailed?: (input: { to: string; conversationId: string; kind: RelayMessage['kind']; text: string }) => Promise<{ ok: true; messageId: string } | { ok: false; code: string }>;
   selfAccountId?: () => Promise<string | null>;
   record?: (input: { userId: string; conversationId: string; actorId: string; actorName: string; text: string }) => Promise<void>;
+}
+
+/**
+ * Hub 的拒收原因 → 界面文案键的后半段（`composer.a2a.send_failed_<reason>`）。
+ *
+ * 「对方关了接收提问」「已不是联系人」是服务端明确拒绝，必须原样说清楚；其余都归到
+ * 一般失败，别把网络问题说成对方拒绝。
+ */
+export function relayFailureReason(code: string): string {
+  const normalized = String(code || '').trim().toUpperCase();
+  if (normalized === 'QUESTIONS_DISABLED') return 'questions_disabled';
+  if (normalized === 'NOT_CONTACT') return 'not_contact';
+  return 'delivery_failed';
 }
 
 /** 对方助理在本方会话里的 actor id：和「对方本人」区分开，气泡上才写得出「X 的助理」。 */
@@ -89,6 +104,8 @@ async function ensureInitiatorConversation(
     await createConversation(userId, {
       conversationId: input.conversationId,
       title: `与 ${input.peerName} 的对话`,
+      // 同一条交换被用户删过（软删除）时接上原会话，而不是让这个联系人再也问不了。
+      reviveDeleted: true,
     });
   }
   const next: A2AConversationMarker = {
@@ -125,13 +142,23 @@ export async function sendA2AQuestion(
     // 没有账号身份就派生不出交换 id，对方也就回不到这条会话上。
     return { sent: false, error: 'no_account' };
   }
-  const conversationId = a2aConversationId(selfAccountId, peerUserId);
+  // 有向 id：我方发起的提问与「对方来问」是两条会话，角色不会互相覆盖。
+  const conversationId = a2aDirectionalConversationId(selfAccountId, peerUserId);
   if (!safeId(conversationId)) return { sent: false, error: 'invalid_exchange' };
 
   const peerName = String(contact.name || '').trim() || peerUserId;
-  const send = deps.send ?? sendRelayMessage;
-  const sent = await send({ to: peerUserId, conversationId, kind: 'question', text }).catch(() => null);
-  if (!sent) return { sent: false, conversationId, error: 'delivery_failed' };
+  let failure: string | null = null;
+  if (deps.send) {
+    const sent = await deps.send({ to: peerUserId, conversationId, kind: 'question', text }).catch(() => null);
+    if (!sent) failure = 'delivery_failed';
+  } else {
+    const sendDetailed = deps.sendDetailed ?? sendRelayMessageDetailed;
+    const sent = await sendDetailed({ to: peerUserId, conversationId, kind: 'question', text }).catch(
+      () => ({ ok: false as const, code: 'HUB_UNREACHABLE' }),
+    );
+    if (sent.ok === false) failure = relayFailureReason(sent.code);
+  }
+  if (failure) return { sent: false, conversationId, error: failure };
 
   try {
     await ensureInitiatorConversation(userId, { conversationId, peerUserId, peerName });

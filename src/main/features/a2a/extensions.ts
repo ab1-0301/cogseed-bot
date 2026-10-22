@@ -58,6 +58,20 @@ export function a2aConversationId(a: string, b: string): string {
   return `a2a-${digest}`;
 }
 
+/**
+ * 交换 id 的**有向**形式：A 问 B 与 B 问 A 落在不同的会话里。
+ *
+ * 一条会话的 marker 只描述一个角色（initiator / receiver）。双方都用无序的交换 id
+ * 时，后发起的那一方就会在「自己发起的会话」上收到对方的问题——同一个会话既是发起
+ * 方又是接访方，角色自相矛盾，接访策略也就无从判断。两个方向各用一个 id，双方对同一
+ * 方向算出的值仍然一致（方向和参与者都在里面）。
+ */
+export function a2aDirectionalConversationId(from: string, to: string): string {
+  const pair = `${String(from || '').trim()}|${String(to || '').trim()}`;
+  const digest = createHash('sha1').update(pair).digest('hex').slice(0, 20);
+  return `a2a-${digest}`;
+}
+
 function boundedString(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }

@@ -164,10 +164,14 @@ describe('a2a reception run › reply capture', () => {
 
   it('turns HTML bubbles into plain text for the peer', async () => {
     const { toRelayPlainText } = await import('../../../../src/main/features/a2a/reception-run');
-    expect(toRelayPlainText('<p>最多<b>九折</b></p>')).toBe('最多九折');
-    expect(toRelayPlainText('a<br>b')).toBe('a\nb');
-    expect(toRelayPlainText('&lt;tag&gt; &amp; more')).toBe('<tag> & more');
-    expect(toRelayPlainText('<kstar-review>{"score":1}</kstar-review>回答')).toBe('回答');
+    expect(await toRelayPlainText('<p>最多<b>九折</b></p>')).toBe('最多九折');
+    expect(await toRelayPlainText('a<br>b')).toBe('a\nb');
+    expect(await toRelayPlainText('&lt;tag&gt; &amp; more')).toBe('<tag> & more');
+    expect(await toRelayPlainText('<kstar-review>{"score":1}</kstar-review>回答')).toBe('回答');
+    // 宿主内部标记不得到达对端：运行结果、编排状态、给本人填的表单。
+    expect(await toRelayPlainText('九折 <agent-result status="success" />')).toBe('九折');
+    expect(await toRelayPlainText('稍等 <plan-interaction status="open" />')).toBe('稍等');
+    expect(await toRelayPlainText('先填 <agent-input-form>{"fields":[]}</agent-input-form> 再说')).toBe('先填  再说');
   });
 });
 
@@ -372,5 +376,78 @@ describe('a2a reception run › what the model sees', () => {
       userId: B, conversationId: CID, peerName: 'Alice', question: '底价多少？',
     });
     expect(notYet).not.toContain('不要透露我方底价');
+  });
+});
+
+describe('a2a reception service › a deleted conversation is not a dead end', () => {
+  it('revives the exchange the user deleted (only removing the contact ends it)', async () => {
+    const { writeJson } = await import('../../../../src/main/storage');
+    const { userContactsFile } = await import('../../../../src/main/paths');
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
+    const chats = await import('../../../../src/main/features/chats');
+    await writeJson(userContactsFile(B), {
+      version: 1,
+      contacts: [{ userId: A, name: 'Alice', addedAt: new Date().toISOString() }],
+    });
+
+    // 会话被用户删掉（软删除 → 回收站），但关系仍在。
+    await chats.createConversation(B, { conversationId: CID, title: 'Alice 的来访' });
+    await chats.updateConversation(B, CID, {
+      a2a: { role: 'receiver', peer_user_id: A, state: 'waiting', exchange_id: CID },
+    });
+    await chats.deleteConversation(B, CID);
+    expect(await chats.getConversation(B, CID)).toBeNull();
+
+    const decision = await handleInboundQuestion(B, { ...question, messageId: 'amsg-revive' });
+    expect(decision.accepted).toBe(true);
+    const revived = await chats.getConversation(B, CID);
+    expect(revived).not.toBeNull();
+    expect(revived?.a2a).toMatchObject({ role: 'receiver', peer_user_id: A });
+  });
+});
+
+describe('a2a reception service › who answers', () => {
+  it('falls back to the built-in assistant for an unknown or external agent', async () => {
+    const { resolveReceptionAssistant } = await import('../../../../src/main/features/a2a/reception-run');
+    // 没有这个 Agent：回落 commander，而不是把来访派给一个不存在的收件人。
+    expect(await resolveReceptionAssistant(B, 'agent-that-does-not-exist')).toBe('commander');
+    expect(await resolveReceptionAssistant(B, '')).toBe('commander');
+    expect(await resolveReceptionAssistant(B, null)).toBe('commander');
+  });
+
+  it('stores the chosen assistant on the marker and refuses one that cannot receive', async () => {
+    const chats = await seedConversation('waiting');
+    const { confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+
+    const refused = await confirmReception(B, { conversationId: CID, assistantAgentId: 'agent-that-does-not-exist' });
+    expect(refused).toEqual({ error: 'assistant_unavailable' });
+    // 拒绝不改变状态：会话仍在等本人确认。
+    expect((await chats.getConversation(B, CID))?.a2a).toMatchObject({ state: 'waiting' });
+
+    const workspace = fs.mkdtempSync(path.join(tmp, 'scope-'));
+    const confirmed = await confirmReception(B, { conversationId: CID, workspace });
+    expect('error' in confirmed).toBe(false);
+    if ('error' in confirmed) return;
+    expect(confirmed.marker.state).toBe('active');
+    expect(confirmed.marker.assistant_agent_id).toBeUndefined();
+  });
+});
+
+describe('a2a instructions › what counts as a private instruction (FR-32)', () => {
+  it('remembers a plain message in a reception conversation, and nothing else', async () => {
+    const chats = await seedConversation('active');
+    const instructions = await import('../../../../src/main/features/a2a/instructions');
+
+    const recorded = await instructions.rememberReceiverInstruction(B, CID, '不要透露我方底价', false);
+    expect(recorded).toMatchObject({ conversationId: CID, text: '不要透露我方底价' });
+
+    // 带点名＝发给某个收件人的任务，不是口径。
+    expect(await instructions.rememberReceiverInstruction(B, CID, '@某agent 帮我看下', true)).toBeNull();
+    // 发起方会话 / 普通会话里的聊天与对端无关。
+    await chats.updateConversation(B, CID, {
+      a2a: { role: 'initiator', peer_user_id: A, state: 'active', exchange_id: CID },
+    });
+    expect(await instructions.rememberReceiverInstruction(B, CID, '随便聊聊', false)).toBeNull();
+    expect(await instructions.rememberReceiverInstruction(B, 'no-such-cid', '随便聊聊', false)).toBeNull();
   });
 });
