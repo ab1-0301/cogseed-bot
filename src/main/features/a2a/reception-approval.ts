@@ -13,6 +13,7 @@ import * as crypto from 'node:crypto';
 import { createLogger } from '../../logger';
 import { requestActionApproval, type ActionApprovalResult } from '../action_approval';
 import { isA2AReceptionRequest } from '../cogseed_backend/runtime-tool-policy';
+import { parseA2AConversationMarker } from './conversation-marker';
 
 const log = createLogger('a2a-reception-approval');
 
@@ -24,6 +25,32 @@ export interface ReceptionWriteApprovalInput {
   path: string;
   content: string;
   workingDir?: string;
+}
+
+/**
+ * 会话级入口：只有「接收方 + active」的接访会话才需要逐次审批。
+ * 返回 null 表示这次运行不是接访运行（普通会话的写路径保持不变）。
+ */
+export async function receptionWriteApprovalForConversation(
+  userId: string,
+  conversationId: string | null | undefined,
+): Promise<((input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>) | null> {
+  const cid = String(conversationId || '').trim();
+  if (!cid) return null;
+  const { getConversation } = await import('../chats');
+  const conversation = await getConversation(userId, cid).catch(() => null);
+  const marker = parseA2AConversationMarker(conversation?.a2a);
+  if (!marker || marker.role !== 'receiver' || marker.state !== 'active') return null;
+  return (input) => requestReceptionWriteApproval({
+    userId,
+    // 群聊回合没有 runtime request/session id：用会话 id 拼一个稳定值，只用于审计。
+    runtimeSessionId: `gchat:${cid}`,
+    requestId: `gchat:${cid}`,
+    toolName: input.toolName,
+    path: input.path,
+    content: input.content,
+    ...(marker.workspace ? { workingDir: marker.workspace } : {}),
+  });
 }
 
 export interface ReceptionWriteApprovalDeps {

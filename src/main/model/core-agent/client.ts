@@ -1364,6 +1364,7 @@ export async function* streamChatWithModel(opts: ChatOptions): AsyncGenerator<St
       providerFirstEventTimeoutMs: Math.max(1, streamIdleTimeout * 1000),
       ...(cid ? { cid } : {}),
       ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
+      ...(opts.beforeWriteApproval ? { beforeWriteApproval: opts.beforeWriteApproval } : {}),
       ...(turnId ? { turnId } : {}),
       ...(sourceMessageId ? { sourceMessageId } : {}),
       ...(sourceMessageFromUser ? { sourceMessageFromUser: true } : {}),

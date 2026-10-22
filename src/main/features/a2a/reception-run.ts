@@ -303,7 +303,12 @@ export async function buildReceptionModelText(input: {
       input.workspace
         ? `- Read root (the only directory you may read): ${input.workspace}`
         : '- No directory was granted for this visit; answer from general knowledge and the user\'s own instructions only.',
-      '- Writes, shell commands, skill scripts, connectors and network access are unavailable in this run.',
+      // 写/执行可以发生，但每一次都由宿主自动弹审批给接收方本人；技能脚本/连接器/网络仍不可用。
+      '- Writing a file or running a command is allowed inside the scope once the user approves it; the runtime asks them automatically for each action, so attempt it directly instead of asking anyone in chat.',
+      input.workspace
+        ? '- Writes may only target files under the read root above.'
+        : '- No directory was granted, so writes are not available for this visit.',
+      '- Skill scripts, connectors and network access are unavailable in this run.',
     ].join('\n');
     const guide = prompts.load('a2a_reception', { reception_scope: scope }).trim();
     if (guide) parts.push(guide);

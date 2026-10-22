@@ -65,3 +65,32 @@ describe('a2a reception › write approval', () => {
     expect(request).not.toHaveBeenCalled();
   });
 });
+
+describe('a2a reception › conversation-level hook', () => {
+  it('only builds a hook for an active receiving conversation', async () => {
+    const { writeJson } = await import('../../../../src/main/storage');
+    const { userContactsFile } = await import('../../../../src/main/paths');
+    const chats = await import('../../../../src/main/features/chats');
+    const { receptionWriteApprovalForConversation } = await import('../../../../src/main/features/a2a/reception-approval');
+    void userContactsFile; void writeJson;
+
+    const cid = 'a2a-0123456789abcdef0123';
+    await chats.createConversation('u1', { conversationId: cid, title: '来访' });
+    // 等待确认的接访会话：还没到"可以动"的程度。
+    await chats.updateConversation('u1', cid, {
+      a2a: { role: 'receiver', peer_user_id: 'cs_alice', state: 'waiting', exchange_id: cid },
+    });
+    expect(await receptionWriteApprovalForConversation('u1', cid)).toBeNull();
+
+    await chats.updateConversation('u1', cid, {
+      a2a: { role: 'receiver', peer_user_id: 'cs_alice', state: 'active', exchange_id: cid, workspace: '/tmp/ws' },
+    });
+    expect(typeof (await receptionWriteApprovalForConversation('u1', cid))).toBe('function');
+
+    // 发起方会话不算接访运行。
+    await chats.updateConversation('u1', cid, {
+      a2a: { role: 'initiator', peer_user_id: 'cs_alice', state: 'active', exchange_id: cid },
+    });
+    expect(await receptionWriteApprovalForConversation('u1', cid)).toBeNull();
+  });
+});

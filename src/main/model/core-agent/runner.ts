@@ -237,6 +237,9 @@ export interface BuildRunnerParams {
   /** 每会话访问权限模式（full / auto_approve / ask），由 group_chat 从会话
    *  元数据解析后传入，透传给 local-tools / file-tools 的敏感操作门。 */
   permissionMode?: 'full' | 'auto_approve' | 'ask';
+  /** 逐次写入审批（A2A 接待）：由 group_chat 在接访会话里注入，普通会话不传。
+   *  返回拒绝码表示本人没有批准这次写入。 */
+  beforeWriteApproval?: (input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>;
   /** Stable id for the current visible actor/model turn. Used by delete_file
    *  confirmation UI so batching never crosses prior conversation turns. */
   turnId?: string;
@@ -882,6 +885,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     } } : {}),
     ...(params.cid ? { cid: params.cid } : {}),
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
+    ...(params.beforeWriteApproval ? { beforeWriteApproval: params.beforeWriteApproval } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
     ...(agentId ? { agentId } : {}),
     ...(agentName ? { agentName } : {}),

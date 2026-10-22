@@ -121,6 +121,9 @@ export interface LocalToolsOpts {
   /** Host-owned deny-only check after sandbox admission and before final bytes
    * are written. It neither changes the bytes nor grants filesystem access. */
   beforeUnverifiedAction?: (toolName: string, input: Record<string, unknown>) => Promise<ToolResult | undefined>;
+  /** 宿主注入的逐次审批（A2A 接待用）：返回拒绝码表示本人没有批准这次写入。
+   *  由 group_chat 在接访会话里注入，普通会话不传——写路径行为保持不变。 */
+  beforeWriteApproval?: (input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>;
   beforeMarkdownWrite?: (input: Pick<OntologyMarkdownWriteInput, 'operation' | 'path' | 'content'>) => Promise<OntologyOperationDecision>;
   /** Host shell platform override for deterministic wrapper integration tests.
    *  Production callers omit this and use `process.platform`. */
@@ -2906,6 +2909,17 @@ function createWriteFileTool(opts: LocalToolsOpts): AgentTool {
         return { content: scopeErr, isError: true };
       }
       const { finalPath, renamed } = await uniquifyPath(inputAbs, isMineFor(opts));
+      if (opts.beforeWriteApproval) {
+        const refusal = await opts.beforeWriteApproval({
+          toolName: 'write_file',
+          path: finalPath,
+          content: String(input.content ?? ''),
+        });
+        if (refusal) {
+          log.info('write_file not approved by the receiver', { user_id: maskId(opts.userId), code: refusal });
+          return { content: errText(refusal, `${finalPath}: 这次写操作没有得到接收方批准，未执行`), isError: true };
+        }
+      }
       const rewritten = finalPath !== inputAbs
         ? { ...input, path: finalPath }
         : input;
@@ -3011,6 +3025,17 @@ function createEditFileTool(opts: LocalToolsOpts): AgentTool {
       if (scopeErr) {
         log.warn('edit_file scope reject', { user_id: maskId(opts.userId), path: logPathRef(abs) });
         return { content: scopeErr, isError: true };
+      }
+      if (opts.beforeWriteApproval) {
+        const refusal = await opts.beforeWriteApproval({
+          toolName: 'edit_file',
+          path: abs,
+          content: String(input.new_string ?? ''),
+        });
+        if (refusal) {
+          log.info('edit_file not approved by the receiver', { user_id: maskId(opts.userId), code: refusal });
+          return { content: errText(refusal, `${abs}: 这次修改没有得到接收方批准，未执行`), isError: true };
+        }
       }
 
       // Serialize the read-modify-write per file: parallel workers share this

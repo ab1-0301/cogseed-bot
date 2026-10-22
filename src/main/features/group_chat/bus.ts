@@ -5396,6 +5396,7 @@ async function runActorTurnBody(
   let turnSpaceId: string | undefined;
   let turnConversationKind: string | undefined;
   let turnPermissionMode: 'full' | 'auto_approve' | 'ask' | undefined;
+  let turnWriteApproval: ((input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>) | null = null;
   try {
     const { getConversation } = await import("../chats");
     const _conv = await getConversation(uid, cid);
@@ -5407,6 +5408,14 @@ async function runActorTurnBody(
     if (typeof _kind === "string" && _kind) turnConversationKind = _kind;
     const _mode = (_conv as any)?.permission_mode;
     if (_mode === 'full' || _mode === 'auto_approve' || _mode === 'ask') turnPermissionMode = _mode;
+    // A2A 接访（设计 §3.6 L3）：写要逐次得到接收方本人批准；且即便会话权限是
+    // full / auto_approve，这一回合也只按 'ask' 走——接待永不自动批准。
+    const { receptionWriteApprovalForConversation } = await import("../a2a/reception-approval");
+    const _receptionApproval = await receptionWriteApprovalForConversation(uid, cid).catch(() => null);
+    if (_receptionApproval) {
+      turnPermissionMode = 'ask';
+      turnWriteApproval = _receptionApproval;
+    }
   } catch {
     /* default scope */
   }
@@ -7007,6 +7016,7 @@ async function runActorTurnBody(
         ...(actor.kind === "agent" ? { agentId: actor.id } : {}),
         cid,
         ...(turnPermissionMode ? { permissionMode: turnPermissionMode } : {}),
+        ...(turnWriteApproval ? { beforeWriteApproval: turnWriteApproval } : {}),
         turnId: item.turnId,
         sourceMessageId: item.msgId,
         sourceMessageFromUser: item.fromActorId === USER_ID,

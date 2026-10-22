@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 /**
  * A2A 接待真机走查的账号准备（dev only，不提交）：
  * 两个真实账号 + 互为联系人，打印客户端需要的 token 与账号 id。
@@ -7,6 +10,8 @@
  * 输出：JSON 一行 { A: {accountId, token, phone}, B: {...} }
  */
 const BASE = process.env.A2A_HUB_URL || 'http://127.0.0.1:4202';
+// 输出落在 ~/.cogseed/a2a-dev/（/tmp 会被系统清理，之前的 token 就丢过一次）。
+const OUT_DIR = process.env.A2A_DEV_DIR || path.join(os.homedir(), '.cogseed', 'a2a-dev');
 
 async function call(path, { method = 'GET', token, body } = {}) {
   const res = await fetch(BASE + path, {
@@ -59,9 +64,16 @@ await call(`/api/v1/a2a/contacts/requests/${requestId}/accept`, { method: 'POST'
 const aContacts = await call('/api/v1/a2a/contacts', { token: A.token });
 const bContacts = await call('/api/v1/a2a/contacts', { token: B.token });
 
-console.log(JSON.stringify({
+const payload = {
   A: { accountId: A.accountId, token: A.token, phone: A.phone },
   B: { accountId: B.accountId, token: B.token, phone: B.phone },
   aSees: aContacts.data.contacts.map((row) => row.accountId),
   bSees: bContacts.data.contacts.map((row) => row.accountId),
+};
+fs.mkdirSync(OUT_DIR, { recursive: true });
+fs.writeFileSync(path.join(OUT_DIR, 'fixture.json'), JSON.stringify(payload, null, 2));
+console.log(JSON.stringify({
+  A: { accountId: A.accountId, token: A.token, phone: A.phone },
+  B: { accountId: B.accountId, token: B.token, phone: B.phone },
+  ...payload,
 }, null, 2));
