@@ -7410,5 +7410,8 @@
   "ontologyWorkspace.strengthUniform": "すべて{strength}",
   "ontologyWorkspace.conditionsAllTasks": "すべてのタスクに適用",
   "ontologyWorkspace.conditionChip": "条件：{condition}",
-  "ontologyWorkspace.sourceNote": "出典 {sources}"
+  "ontologyWorkspace.sourceNote": "出典 {sources}",
+  "ontologyWorkspace.graphReadingPath": "読み取り経路",
+  "ontologyWorkspace.graphReadingAll": "全体",
+  "ontologyWorkspace.graphReadingEvidence": "根拠 {n} 件"
 }

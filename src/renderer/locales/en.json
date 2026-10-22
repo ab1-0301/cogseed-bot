@@ -9956,5 +9956,8 @@
   "ontologyWorkspace.strengthUniform": "All {strength}",
   "ontologyWorkspace.conditionsAllTasks": "Applies to all tasks",
   "ontologyWorkspace.conditionChip": "Condition: {condition}",
-  "ontologyWorkspace.sourceNote": "Source: {sources}"
+  "ontologyWorkspace.sourceNote": "Source: {sources}",
+  "ontologyWorkspace.graphReadingPath": "Reading path",
+  "ontologyWorkspace.graphReadingAll": "All",
+  "ontologyWorkspace.graphReadingEvidence": "{n} evidence"
 }

@@ -9957,5 +9957,8 @@
   "ontologyWorkspace.strengthUniform": "均为{strength}",
   "ontologyWorkspace.conditionsAllTasks": "适用所有任务",
   "ontologyWorkspace.conditionChip": "条件：{condition}",
-  "ontologyWorkspace.sourceNote": "来源 {sources}"
+  "ontologyWorkspace.sourceNote": "来源 {sources}",
+  "ontologyWorkspace.graphReadingPath": "阅读路径",
+  "ontologyWorkspace.graphReadingAll": "全图",
+  "ontologyWorkspace.graphReadingEvidence": "{n} 条依据"
 }

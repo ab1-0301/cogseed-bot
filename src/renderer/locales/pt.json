@@ -7410,5 +7410,8 @@
   "ontologyWorkspace.strengthUniform": "Todas {strength}",
   "ontologyWorkspace.conditionsAllTasks": "Aplica-se a todas as tarefas",
   "ontologyWorkspace.conditionChip": "Condição: {condition}",
-  "ontologyWorkspace.sourceNote": "Fonte: {sources}"
+  "ontologyWorkspace.sourceNote": "Fonte: {sources}",
+  "ontologyWorkspace.graphReadingPath": "Caminho de leitura",
+  "ontologyWorkspace.graphReadingAll": "Tudo",
+  "ontologyWorkspace.graphReadingEvidence": "{n} evidências"
 }
