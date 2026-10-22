@@ -959,6 +959,17 @@ export function deriveArtifactIdentity(absPath: string): DerivedArtifactIdentity
   return { meetingKey, kind, version };
 }
 
+/** True only when the filename declares a meeting artifact kind. Arbitrary
+ * skill outputs (report.md, findings.json, preflight logs…) must not be
+ * archived as meeting minutes just because they were published in a meeting
+ * conversation. */
+export function isMeetingArtifactName(absPath: string): boolean {
+  const stem = path.basename(absPath).replace(/\.[^.]+$/, '');
+  const versionMatch = /_v(\d{1,3})$/i.exec(stem);
+  const core = versionMatch ? stem.slice(0, versionMatch.index) : stem;
+  return KIND_PATTERNS.some(({ pattern }) => pattern.test(core));
+}
+
 /** One published path → the stage event the precipitation engine expects. */
 export function publishedPathToStageEvent(
   uid: string,
@@ -966,6 +977,7 @@ export function publishedPathToStageEvent(
   absPath: string,
 ): MeetingStageEvent | null {
   if (!isIndexableName(path.basename(absPath))) return null;
+  if (!isMeetingArtifactName(absPath)) return null;
   const { meetingKey, kind, version } = deriveArtifactIdentity(absPath);
   return {
     stage: 'cleaned_copy_saved',
