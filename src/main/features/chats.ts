@@ -42,6 +42,7 @@ import {
   ZH_FILLER_RE, EN_FILLER_RE, TITLE_MAX, findTitleClauseBoundary,
 } from '../util/auto-title';
 import { isExpiredIsoTombstone, pruneExpiredDeletedRecords } from '../util/tombstone_retention';
+import { isSubstantiveTaskText, normalizeTaskRequest, parseSeedModelText } from './session_import/task-context';
 import {
   RECORD_SYNC_DEVICE_FIELD,
   RECORD_SYNC_REV_FIELD,
@@ -2889,6 +2890,29 @@ export async function sweepStaleProcessing(activeUserId?: string): Promise<{ swe
   return { swept };
 }
 
+/** Recover the seed brief + current request from the first commander message.
+ *  Uses the shared seed parser, so readers (welcome panel, snapshot) cannot
+ *  drift from the writer (`materialize` / background extraction). */
+async function readSeedContext(
+  userId: string,
+  conversationId: string,
+  projectId: string | null | undefined,
+): Promise<{ summary: string; currentRequest: string }> {
+  try {
+    const layout = conversationLayout(userId, conversationId, projectId);
+    const content = await fsp.readFile(layout.messageFile, 'utf8');
+    const lines = content.trim().split('\n').filter(Boolean);
+    if (!lines.length) return { summary: '', currentRequest: '' };
+    const firstMsg = JSON.parse(lines[0]) as GroupMessage;
+    if (firstMsg.from === 'commander' && firstMsg.model_text) {
+      return parseSeedModelText(firstMsg.model_text);
+    }
+  } catch (err) {
+    log.warn('failed to read seed message for welcome', { conversationId, error: String(err) });
+  }
+  return { summary: '', currentRequest: '' };
+}
+
 /**
  * Insert a welcome message into an imported conversation and clear the
  * needs_welcome flag. Called when the user opens an imported conversation
@@ -2903,27 +2927,9 @@ export async function insertWelcomeMessage(
     if (!conv) return { ok: false, error: 'conversation_not_found' };
     if (!conv.needs_welcome) return { ok: false, error: 'already_welcomed' };
 
-    // Read existing messages to extract the session summary from the seed message
     const layout = conversationLayout(userId, conversationId, conv.project_id);
-    let sessionSummary: string | undefined;
-    try {
-      const fs = await import('node:fs/promises');
-      const content = await fs.readFile(layout.messageFile, 'utf8');
-      const lines = content.trim().split('\n').filter(Boolean);
-      // The seed message should be the first message from commander
-      if (lines.length > 0) {
-        const firstMsg = JSON.parse(lines[0]) as GroupMessage;
-        if (firstMsg.from === 'commander' && firstMsg.model_text) {
-          // Extract the summary from model_text (it follows the preamble)
-          const match = firstMsg.model_text.match(/请把它当作已发生的上下文.*?：\n\n(.+)/s);
-          if (match) {
-            sessionSummary = match[1].trim();
-          }
-        }
-      }
-    } catch (err) {
-      log.warn('failed to read seed message for welcome', { conversationId, error: String(err) });
-    }
+    const seed = await readSeedContext(userId, conversationId, conv.project_id);
+    const sessionSummary = seed.summary || undefined;
 
     // Generate welcome message
     const { generateWelcomeMessage } = await import('./session_import/welcome-message');
@@ -2932,6 +2938,7 @@ export async function insertWelcomeMessage(
       conversationId,
       spaceId: (conv as any)?.space_id ?? null,
       sessionSummary,
+      currentRequest: seed.currentRequest || undefined,
     });
 
     // Build and append the message
@@ -2964,11 +2971,16 @@ export async function insertWelcomeMessage(
 /**
  * Build the resume welcome panel for an imported conversation (v1.6 three-part
  * template): 复述 / 准备携带 / Action Plan + boundary. Does NOT append any
- * message and does NOT clear `needs_welcome` — the renderer shows this as a
- * pre-send panel and only sends the guide sentence when the user confirms.
- */export async function getWelcomePanel(
+ * message and does NOT clear `needs_welcome`.
+ *
+ * `options.currentRequest` lets the handoff path make a request stated in THIS
+ * turn the execution target without regenerating the whole welcome a second
+ * time. `modelText` is returned for that same single-generation handoff.
+ */
+export async function getWelcomePanel(
   userId: string,
   conversationId: string,
+  options: { currentRequest?: string } = {},
 ): Promise<{
   ok: boolean;
   error?: string;
@@ -2978,6 +2990,8 @@ export async function insertWelcomeMessage(
   plan?: string[];
   boundary?: string;
   summary?: string;
+  currentRequest?: string;
+  modelText?: string;
   text?: string;
   sessionSummary?: string;
 }> {
@@ -2985,23 +2999,11 @@ export async function insertWelcomeMessage(
     const conv = await getConversation(userId, conversationId);
     if (!conv) return { ok: false, error: 'conversation_not_found' };
 
-    // Recover the session summary from the seed message (same as insertWelcomeMessage).
-    const layout = conversationLayout(userId, conversationId, conv.project_id);
-    let sessionSummary: string | undefined;
-    try {
-      const fs = await import('node:fs/promises');
-      const content = await fs.readFile(layout.messageFile, 'utf8');
-      const lines = content.trim().split('\n').filter(Boolean);
-      if (lines.length > 0) {
-        const firstMsg = JSON.parse(lines[0]) as GroupMessage;
-        if (firstMsg.from === 'commander' && firstMsg.model_text) {
-          const match = firstMsg.model_text.match(/请把它当作已发生的上下文.*?：\n\n(.+)/s);
-          if (match) sessionSummary = match[1].trim();
-        }
-      }
-    } catch (err) {
-      log.warn('failed to read seed message for welcome panel', { conversationId, error: String(err) });
-    }
+    const seed = await readSeedContext(userId, conversationId, conv.project_id);
+    const sessionSummary = seed.summary || undefined;
+    const currentRequest = String(options.currentRequest ?? '').trim()
+      || seed.currentRequest
+      || undefined;
 
     const { generateWelcomeMessage } = await import('./session_import/welcome-message');
     const data = await generateWelcomeMessage({
@@ -3009,6 +3011,7 @@ export async function insertWelcomeMessage(
       conversationId,
       spaceId: (conv as any)?.space_id ?? null,
       sessionSummary,
+      currentRequest,
     });
 
     return {
@@ -3019,6 +3022,8 @@ export async function insertWelcomeMessage(
       plan: data.plan,
       boundary: data.boundary,
       summary: data.summary,
+      currentRequest: data.currentRequest,
+      modelText: data.modelText,
       text: data.text,
       sessionSummary,
     };
@@ -3050,11 +3055,15 @@ export async function markWelcomeSeen(
 /**
  * Template-based handoff reply for an imported conversation. When the user
  * sends a handoff/continue prompt ("继续这项工作", "现在做到哪里…"), we answer
- * directly from REAL CogSeed data — no CLI turn, no LLM — so the reply is
- * instant. The three-part template (项目介绍 / 工作空间能力 / Action Plan) is
- * assembled by `generateWelcomeMessage` from the TaskContinuationSnapshot,
- * confirmed assets and space template bundle. The commander reply is appended
- * to the conversation (visible to user + commander) and returned.
+ * from REAL CogSeed data. The user's CURRENT REQUEST (this turn's text when it
+ * states a task, otherwise the request imported from the source session) is
+ * the execution target; the imported summary / snapshot are material. The
+ * user message (when provided) and the commander reply are appended to the
+ * conversation.
+ *
+ * Imported conversations only: a normal conversation must never have its
+ * turn replaced by this template (the renderer would otherwise swallow the
+ * user's task when it happens to contain a handoff phrase).
  */
 export async function handoffWelcomeReply(
   userId: string,
@@ -3069,13 +3078,12 @@ export async function handoffWelcomeReply(
   try {
     const conv = await getConversation(userId, conversationId);
     if (!conv) return { ok: false, error: 'conversation_not_found' };
-
-    const panel = await getWelcomePanel(userId, conversationId);
-    if (!panel.ok || !panel.text) return { ok: false, error: panel.error || 'no welcome template' };
+    if (conv.imported !== true) return { ok: false, error: 'not_imported' };
 
     // First handoff: if the imported summary's goal is unusable boilerplate,
     // distill a real 1-2 line project brief via a local CLI (one-time cost,
-    // cached into the snapshot). Subsequent handoffs are instant.
+    // cached into the snapshot). Run it BEFORE building the panel so the
+    // restatement uses the distilled goal.
     try {
       const { ensureProjectBrief } = await import('./task_continuation');
       await ensureProjectBrief(userId, conversationId, conv.project_id ?? null);
@@ -3083,13 +3091,19 @@ export async function handoffWelcomeReply(
       log.warn('project brief ensure failed', { conversationId, error: String(err) });
     }
 
-    const { generateWelcomeMessage } = await import('./session_import/welcome-message');
-    const data = await generateWelcomeMessage({
-      userId,
-      conversationId,
-      spaceId: (conv as any)?.space_id ?? null,
-      sessionSummary: panel.sessionSummary,
+    // A request stated in this turn is the strongest target; a bare handoff
+    // phrase ("继续这项工作") is not a task, so fall back to the imported one.
+    // Pass it into the ONE panel generation below instead of generating the
+    // welcome twice (the old path ran the plan model twice per handoff).
+    const typedRequest = typeof userText === 'string' && isSubstantiveTaskText(userText)
+      ? normalizeTaskRequest(userText)
+      : '';
+    const panel = await getWelcomePanel(userId, conversationId, {
+      currentRequest: typedRequest || undefined,
     });
+    if (!panel.ok || !panel.text || !panel.modelText) {
+      return { ok: false, error: panel.error || 'no welcome template' };
+    }
 
     const layout = conversationLayout(userId, conversationId, conv.project_id ?? null);
 
@@ -3118,22 +3132,26 @@ export async function handoffWelcomeReply(
       pendingExtraction = false;
     }
 
+    const carry = panel.carry ?? [];
     const reply: GroupMessage = {
       id: genId12(),
       ts: nowIso(),
       from: 'commander',
       to: ['user'],
-      text: data.text,
-      model_text: data.modelText,
+      text: panel.text,
+      model_text: panel.modelText,
       ...(pendingExtraction ? { welcome_pending: true } : {}),
-      ...(data.carry.length ? { welcome_carry: JSON.stringify(data.carry) } : {}),
-      // Full resume bundle for「查看依据」右栏 + 「带着这些继续」Action Plan。
+      ...(carry.length ? { welcome_carry: JSON.stringify(carry) } : {}),
+      // Full resume bundle for「查看依据」右栏 + 「带着这些继续」Action Plan.
+      // `currentRequest` is the execution target the continue action must
+      // carry; an empty value means the renderer must ask, not invent one.
       welcome_resume: JSON.stringify({
-        restatement: data.restatement,
-        carry: data.carry,
-        boundary: data.boundary,
-        plan: data.plan,
-        summary: data.summary,
+        restatement: panel.restatement,
+        carry,
+        boundary: panel.boundary,
+        plan: panel.plan,
+        summary: panel.summary,
+        currentRequest: panel.currentRequest,
       }),
     };
 
@@ -3142,7 +3160,7 @@ export async function handoffWelcomeReply(
     await updateConversation(userId, conversationId, { needs_welcome: false }, conv.project_id ?? null);
 
     log.info(`handoff welcome reply cid=${conversationId}`);
-    return { ok: true, text: data.text, modelText: data.modelText };
+    return { ok: true, text: panel.text, modelText: panel.modelText };
   } catch (err) {
     log.error('handoff welcome reply failed', { conversationId, error: String(err) });
     return { ok: false, error: String(err) };
@@ -3150,10 +3168,17 @@ export async function handoffWelcomeReply(
 }
 
 /**
- * 打开导入会话时立即发送第一条（真实消息流）：系统替用户插入
- * 「继续这项工作。先告诉我现在做到哪里、哪些约束不能丢，以及下一步准备怎么做。」
- * 只做这一步（无 LLM、无模板生成），保证用户刚进入会话就有内容、不空白。
- * commander 的三段式回复由 renderer 随后异步调 `handoffWelcomeReply` 动态生成。
+ * Validate (and thus "begin") the welcome flow for an imported conversation.
+ *
+ * It deliberately writes NOTHING. The previous implementation inserted a
+ * fixed "继续这项工作。先告诉我现在做到哪里…" sentence as a USER turn on open —
+ * the user never said it, and the model then treated it as the request. The
+ * visible first message is the commander welcome appended by
+ * `handoffWelcomeReply`, which also clears `needs_welcome`. That append +
+ * clear is the commit point: if it never happens (crash / navigation away),
+ * the flag stays set and the next open retries instead of leaving an empty
+ * conversation. Callers must therefore call `handoffWelcomeReply` after this
+ * returns ok.
  */
 export async function beginWelcome(
   userId: string,
@@ -3162,22 +3187,8 @@ export async function beginWelcome(
   try {
     const conv = await getConversation(userId, conversationId);
     if (!conv) return { ok: false, error: 'conversation_not_found' };
+    if (conv.imported !== true) return { ok: false, error: 'not_imported' };
     if (conv.needs_welcome !== true) return { ok: false, error: 'already_welcomed' };
-    const { WELCOME_GUIDE_SENTENCE } = await import('./session_import/welcome-message');
-    const layout = conversationLayout(userId, conversationId, conv.project_id ?? null);
-
-    const userMsg: GroupMessage = {
-      id: genId12(),
-      ts: nowIso(),
-      from: 'user',
-      to: ['commander'],
-      text: WELCOME_GUIDE_SENTENCE,
-    };
-    await appendJsonlAtomic(layout.messageFile, userMsg);
-    await appendVisible(userId, conversationId, userMsg, ['user', 'commander']);
-    await updateConversation(userId, conversationId, { needs_welcome: false }, conv.project_id ?? null);
-
-    log.info(`begin welcome cid=${conversationId} (user guide inserted)`);
     return { ok: true };
   } catch (err) {
     log.error('begin welcome failed', { conversationId, error: String(err) });
