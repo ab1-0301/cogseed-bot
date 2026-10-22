@@ -107,7 +107,14 @@ function loadPage(opts: {
     CSS: { escape: (s: string) => s },
     Blob: class { constructor(_a: unknown, _b: unknown) {} },
     URL: { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} },
-    setTimeout: (fn: () => void) => { void fn; return 0; },
+    // 计时器在本页只有两个用途：刷新的忙态下限，和导出后回收 blob URL。
+    // 下限必须真的能跑完（否则被测的 Promise 永远不 resolve），长延时对测试
+    // 没有意义，保持惰性以免拖着进程。
+    setTimeout: (fn: () => void, ms?: number) => {
+      if (typeof ms === 'number' && ms > 0 && ms < 1000) return globalThis.setTimeout(fn, ms);
+      void fn;
+      return 0;
+    },
     window: { addEventListener: () => {}, cogseed: { invoke } },
     t: (key: string, args?: Record<string, unknown>) => {
       // 绝大多数文案在断言里以 key 的形式出现；这里只解析少数几个用来验证
@@ -1338,6 +1345,23 @@ describe('security page › load failures and refresh feedback', () => {
     window.__securitySettingsInternals.__setState({ filter: 'pass' });
     window.__securitySettingsInternals.__render();
     expect(body.writes).toBe(before + 1);
+  });
+
+  /**
+   * 「刷新」必须留下一段看得见的忙态。
+   *
+   * 读取命中缓存时整条链路只有几十毫秒：按钮闪一下、页面没变化、时间戳还是
+   * 「刚刚」，用户会以为这一下没生效（真实报障：像 bug）。这条守卫钉住
+   * `holdMs` 的语义——传入下限时，Promise 不会早于它 resolve。
+   */
+  it('holds the busy state for the requested minimum on a refresh', async () => {
+    const { window } = loadPage({ receipts: [], skills: [] });
+    await window.loadSecuritySettings();
+
+    const startedAt = Date.now();
+    await window.loadSecuritySettings({ holdMs: 120 });
+    // 只设下界：机器慢的时候只会更久，容忍计时器抖动给 40ms 余量。
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(80);
   });
 
   it('runs one refresh at a time and shows when the page was updated', async () => {    const { window, body, invoked } = loadPage({ receipts: [], skills: [] });
