@@ -275,7 +275,15 @@ function createCallConnectorToolTool(opts: ConnectorMetaToolsOpts): AgentTool {
           const denied = await opts.beforeConnectorDispatch?.(input);
           if (denied) throw new Error(denied.content);
         } });
-        return { content: stringifyMcpResult(raw) };
+        const content = stringifyMcpResult(raw);
+        // Meeting transcripts arrive twice (paragraphs + flat text) and quickly
+        // exceed the inline cap. Persist the flat text in the task workspace and
+        // return transcript_path so correction tools read it by path instead of
+        // the model re-reading spilled chunks and exhausting the read budget.
+        const workingDir = typeof ctx.workingDir === 'string' ? ctx.workingDir : '';
+        if (!workingDir) return { content };
+        const { spillConnectorTranscript } = await import('../../features/cogseed_backend/connector-transcript-spill');
+        return spillConnectorTranscript({ content }, { workingDir, writableRoots: [workingDir] });
       } catch (err) {
         const msg = (err as Error).message;
         log.warn(`call_connector_tool failed connector=${cid} tool=${toolName}: ${msg}`);

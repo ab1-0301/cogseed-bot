@@ -9,6 +9,9 @@
  * spawned.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 import type { ConnectorInstance, ToolSchema } from '../../../../src/main/features/connectors/types';
 
@@ -528,6 +531,30 @@ describe('call_connector_tool', () => {
     expect(r.isError).toBeFalsy();
     expect(r.content).toBe('page hits: 3');
     expect(received).toEqual({ uid: UID, id: 'notion', name: 'search', args: { query: 'plan' } });
+  });
+
+  it('spills a meeting transcript to the workspace and returns transcript_path', async () => {
+    fixtures.instances = [makeInstance({ id: 'tencent-meeting', tools: [{ name: 'get_transcript', description: 'transcript', input_schema: { type: 'object', properties: {} } }] })];
+    fixtures.callTool = async () => ({
+      record_file_id: 'rec-1',
+      text: 'hello transcript '.repeat(80),
+      paragraphs: [{ pid: 0, text: 'hello transcript' }],
+      more: false,
+    });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'connector-spill-'));
+    try {
+      const { createConnectorMetaTools } = await loadModule();
+      const [, call] = await createConnectorMetaTools({ userId: UID });
+      const r = await call.execute({ connector_id: 'tencent-meeting', tool_name: 'get_transcript', args: {} }, { workingDir: dir, signal: undefined } as never);
+      expect(r.isError).toBeFalsy();
+      const payload = JSON.parse(String(r.content));
+      expect(payload.transcript_path).toBe(path.join(dir, 'transcript_rec-1.txt'));
+      expect(fs.readFileSync(payload.transcript_path, 'utf8')).toContain('hello transcript');
+      expect(payload.paragraphs).toBeUndefined();
+      expect(String(payload.preview).length).toBeLessThanOrEqual(1_201);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('connector not in actor scope → E_CONNECTOR_NOT_VISIBLE (does not invoke manager.callTool)', async () => {
