@@ -105,12 +105,16 @@ describe('ontology document projection', () => {
     expect(html).toContain('id="ontology-doc-conclusions"');
     expect(html).toContain('甲与乙通过协作相连。');
     expect(html).toContain('这是项目范围的本体。');
+    expect(html).toContain('data-document-details="conclusion:0"');
+    expect(html).toContain('class="ont-conclusion-summary"');
     expect(html).toContain('data-evidence-record-id="fact"');
     expect(html).toContain('data-evidence-record-id="relation"');
     expect(html).toContain('1 条事实');
     expect(html).toContain('1 个定义');
     expect(html).toMatch(/ont-evidence-tag">T</);
     expect(html).toMatch(/ont-evidence-tag">A</);
+    expect(html).not.toContain('ont-document-contents');
+    expect(html).not.toContain('data-document-save');
   });
 
   it('keeps the conclusion section honest when evidence is missing or no summary exists', () => {
@@ -131,29 +135,44 @@ describe('ontology document projection', () => {
     expect(empty).toContain('id="ontology-doc-abox"');
   });
 
-  it('renders the three-box skeleton with questions, derived examples and collapsed records', () => {
+  it('renders the structure rows as expandable titles with questions, examples and collapsed records', () => {
     const html = render(fixture());
-    expect(html).toContain('三个盒子');
+    expect(html).toContain('<h2>结构</h2>');
+    expect(html).not.toContain('三个盒子');
     expect(html).toContain('它回答');
     expect(html).toContain('例如');
     expect(html).toContain('data-document-box-details="T"');
     expect(html).toContain('data-document-box-details="R"');
     expect(html).toContain('data-document-box-details="A"');
-    expect(html).toContain('展开 1 个概念和 1 个关系/属性');
-    expect(html).toContain('展开 1 条规则原文');
-    expect(html).toContain('展开 2 个对象和 1 条事实');
+    expect(html).toMatch(/class="ont-box-details ont-box-merged"[^>]*data-document-box-details="T"/);
+    expect(html).toContain('class="ont-box-title"');
+    expect(html).toContain('class="ont-box-flag"');
+    expect(html).toContain('仅说明，不自动执行');
+    expect(html).not.toContain('展开 1 个概念和 1 个关系/属性');
+    expect(html).not.toContain('展开 1 条规则原文');
+    expect(html).not.toContain('展开 2 个对象和 1 条事实');
     expect(html).toContain('「人员」是一个概念类型。');
     expect(html).toContain('「协作」是它们之间的一种关系。');
     expect(html).toContain('「审批规则」要求：需要审批');
     expect(html).toContain('「甲 · 协作 · 乙」是一条事实。');
+    expect(html).toContain('添加概念');
+    expect(html).toContain('添加对象');
   });
 
-  it('opens the right box for openDetails and for an expanded record', () => {
+  it('opens the right box for openDetails and restores an expanded conclusion', () => {
     const openT = render(fixture(), {}, { openDetails: { 'box:T': true } });
     expect(openT).toMatch(/data-document-box-details="T"[^>]*open/);
     const openR = render(fixture(), {}, { expandedId: 'rule' });
     expect(openR).toMatch(/data-document-box-details="R"[^>]*open/);
     const openA = render(fixture(), {}, { expandedId: 'fact' });
     expect(openA).toMatch(/data-document-box-details="A"[^>]*open/);
+    const records = fixture();
+    records.module.summaryPoints = [
+      { text: '第一条结论。', evidenceIds: ['fact'] },
+      { text: '第二条结论。', evidenceIds: ['relation'] },
+    ];
+    const openConclusion = render(records, {}, { openDetails: { 'conclusion:1': true } });
+    expect(openConclusion).toMatch(/data-document-details="conclusion:1"[^>]*open/);
+    expect(openConclusion).not.toMatch(/data-document-details="conclusion:0"[^>]*open/);
   });
 });

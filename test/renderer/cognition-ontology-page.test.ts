@@ -539,6 +539,8 @@ describe('本体工作台页面层级与接线', () => {
     click(f.container, 'open-module', 'project-module');
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.container.innerHTML.match(/<tr data-record-id="page-definition-/g)).toHaveLength(105);
+    expect(f.container.innerHTML).toContain('<span class="ont-save-caption" data-document-save role="status" aria-live="polite"></span>');
+    expect(f.container.innerHTML).not.toContain('ont-document-contents');
     expect(f.container.innerHTML).toContain('定义 104');
     expect(f.container.innerHTML).not.toContain('data-ontology-tabs="module"');
   });

@@ -275,8 +275,7 @@
   function revealDocument(element) {
     const scroll = state?.root.querySelector?.('.ont-document-scroll');
     if (!element || !scroll?.scrollTo) return;
-    const chapterHeight = scroll.querySelector('.ont-document-contents')?.getBoundingClientRect().height || 0;
-    const top = scroll.scrollTop + element.getBoundingClientRect().top - scroll.getBoundingClientRect().top - chapterHeight - 12;
+    const top = scroll.scrollTop + element.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
     scroll.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
   }
   function keepDocumentAnchor(anchor, update) {
@@ -382,7 +381,7 @@
     const readOnly = dateView || module.source.kind === 'legacy' || module.status !== 'active';
     const isGraph = state.tab === 'graph';
     const menu = `${button(text('history', '历史与版本'), 'module-history', 'ghost')}${button(text('queryDate', '按日期查看'), 'document-date', 'ghost')}${button(text('viewSources', '查看来源'), 'document-section', 'ghost', { 'data-section': 'ontology-doc-sources' })}${button(text('export', '导出本体'), 'export', 'ghost')}${module.source.kind === 'legacy' ? '' : moduleMenu(module)}${readOnly ? '' : `${button(text('addDefinition', '添加定义'), 'create-definition', 'ghost')}${button(text('addEntity', '添加对象'), 'create-entity', 'ghost')}${button(text('addFact', '记录关系或事实'), 'create-assertion', 'ghost')}${button(text('addRule', '添加规则'), 'create-rule', 'ghost')}${button(text('createReference', '引用其他本体'), 'create-reference', 'ghost')}`}`;
-    return `<section class="ontology-document-workspace ont-premium ${isGraph ? 'ont-is-graph' : 'ont-is-document'}" data-ontology-module-view="${esc(module.id)}"><div class="ont-workbar ontology-document-toolbar">${pageControl(text('title', '本体'), 'back-list', 'ont-back-button', {}, 'arrow-left')}<span class="ont-breadcrumb-separator">/</span><span class="ont-breadcrumb-title">${esc(module.name)}</span><span class="grow"></span><div class="ont-document-view-toggle">${pageControl(text('document', '文档'), 'document-view-toggle', '', { 'data-view': 'document', 'aria-pressed': String(!isGraph) })}${pageControl(text('graph', '关系图'), 'document-view-toggle', '', { 'data-view': 'graph', 'aria-pressed': String(isGraph) })}</div><details class="ont-overflow"><summary aria-label="${esc(text('moduleMore', '本体更多操作'))}">···</summary><div class="ont-menu">${menu}</div></details></div><div data-document-error></div>
+    return `<section class="ontology-document-workspace ont-premium ${isGraph ? 'ont-is-graph' : 'ont-is-document'}" data-ontology-module-view="${esc(module.id)}"><div class="ont-workbar ontology-document-toolbar">${pageControl(text('title', '本体'), 'back-list', 'ont-back-button', {}, 'arrow-left')}<span class="ont-breadcrumb-separator">/</span><span class="ont-breadcrumb-title">${esc(module.name)}</span><span class="grow"></span><div class="ont-document-view-toggle">${pageControl(text('document', '文档'), 'document-view-toggle', '', { 'data-view': 'document', 'aria-pressed': String(!isGraph) })}${pageControl(text('graph', '关系图'), 'document-view-toggle', '', { 'data-view': 'graph', 'aria-pressed': String(isGraph) })}</div><span class="ont-save-caption" data-document-save role="status" aria-live="polite"></span><details class="ont-overflow"><summary aria-label="${esc(text('moduleMore', '本体更多操作'))}">···</summary><div class="ont-menu">${menu}</div></details></div><div data-document-error></div>
       ${dateView ? `<div class="ont-state-notice">${esc(text('asOf', '截至'))} ${esc(state.at)} · ${esc(text('readonly', '只读'))}${button(text('viewCurrentVersion', '返回当前'), 'document-current-date', 'ghost')}</div>` : readOnly ? `<p class="ont-state-notice">${esc(module.source.kind === 'legacy' ? text('legacyDocumentReadOnly', '旧来源内容以只读方式展示，来源与原始记录保持不变。') : text('archivedDocumentReadOnly', '此本体已归档，恢复后可继续编辑。'))}</p>` : ''}
       <div class="ont-workgrid"><div class="ont-document-scroll" data-ontology-scroll>${isGraph ? `<div class="ont-graph-title"><div><h1>${esc(module.name)}</h1></div><span>${esc(text('graphIntro', '从一个对象出发，逐步展开它的联系。'))}</span></div>${graphCanvas(null, true)}` : root.CogOntologyDocument.render({ doc: state.doc, moduleId: module.id, text, esc, drafts: state.editor?.getDrafts() || {}, editable: !readOnly, at: state.at, expandedId: state.documentExpandedId || '', inspector: inlineInspector, openDetails: state.documentDetails || {} })}</div></div></section>`;
   }
@@ -754,11 +753,6 @@
     }
     if (action === 'document-section') {
       const section = state.root.querySelector?.('#' + target.dataset.section);
-      const openKey = target.dataset.openDetails;
-      if (openKey) {
-        const node = state.root.querySelector?.(`[data-document-details="${openKey}"]`);
-        if (node) node.open = true;
-      }
       let parent = section?.parentElement;
       while (parent && parent !== state.root) { if (parent.tagName === 'DETAILS') parent.open = true; parent = parent.parentElement; }
       revealDocument(section); return;
