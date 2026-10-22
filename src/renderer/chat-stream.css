@@ -29,6 +29,10 @@
 }
 /* 展开态（diff/输出/思考全文）回到全宽：块级展开区需要整行宽可读。 */
 .cs-row.cs-open { align-self: stretch; }
+/* 运行中紧凑态（COGSEED-497）：思考/工具/输出行默认收在徽章后面。
+   不能整块隐藏 .cs-flow-body —— 运行中的回答边生成边写在这里，
+   回合收尾才交回气泡，所以只收过程行，正文段与审批/提问卡保留。 */
+.cs-flow.cs-compact .cs-flow-body > .cs-row { display: none; }
 /* 正文段时间线段保持全宽：markdown 段落的排版基线与消息正文一致。 */
 .cs-text { width: 100%; }
 

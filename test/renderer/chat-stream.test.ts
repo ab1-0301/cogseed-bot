@@ -237,21 +237,66 @@ describe('chat-stream module', () => {
     expect(badge.querySelector('.cs-badge-label')!.textContent).toBe('继续生成中');
   });
 
-  it('徽章点击收起/展开时间线正文', () => {
+  it('徽章点击：紧凑 → 展开 → 收起（运行中默认只留正文）', () => {
     handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
     const flow = inserts[0].node;
     handle({ type: 'chat.item', turnId: 'T1', itemId: 't1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'bash', argsSummary: 'ls' } });
     const badge = flow.querySelector('.cs-badge')!;
     const body = bodyOf(flow);
+    // 运行中默认紧凑：过程行由 class 收起，正文区本身仍可见（运行中的回答
+    // 是直接流进 body 的，整块隐藏会把它一起藏掉）。
+    expect(flow.dataset.csCompact).toBe('1');
+    expect(flow.className).toContain('cs-compact');
     expect(body.style.display).not.toBe('none');
-    // 点击 → 收起；再点 → 展开。
+    expect(badge.getAttribute('aria-expanded')).toBe('false');
+    // 点一次 → 展开过程行。
+    (badge.handlers.click!)();
+    expect(flow.dataset.csCompact).toBe('0');
+    expect(flow.className).not.toContain('cs-compact');
+    expect(badge.getAttribute('aria-expanded')).toBe('true');
+    // 再点 → 整块收起。
     (badge.handlers.click!)();
     expect(body.style.display).toBe('none');
     expect(flow.dataset.csCollapsed).toBe('1');
     expect(badge.getAttribute('aria-expanded')).toBe('false');
+    // 收起态优先恢复整块，而不是回到紧凑。
     (badge.handlers.click!)();
     expect(body.style.display).not.toBe('none');
     expect(flow.dataset.csCollapsed).toBe('0');
+    expect(flow.dataset.csCompact).toBe('0');
+  });
+
+  it('运行中紧凑态只收过程行：正文段与审批卡不进 cs-compact 隐藏范围（COGSEED-497）', () => {
+    handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
+    const flow = inserts[0].node;
+    handle({ type: 'chat.item', turnId: 'T1', itemId: 'r1', kind: 'reasoning', status: 'inProgress', payload: { delta: '先看看仓库结构' } });
+    handle({ type: 'chat.item', turnId: 'T1', itemId: 't1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'bash', argsSummary: 'ls' } });
+    handle({ type: 'chat.item', turnId: 'T1', itemId: 'x1', kind: 'text', status: 'inProgress', payload: { delta: '正在整理结论：' } });
+    const body = bodyOf(flow);
+    const rows = body.children.filter((c) => String(c.className).split(' ').includes('cs-row'));
+    const text = body.children.filter((c) => String(c.className).includes('cs-text'));
+    // 过程行（思考/工具）是 CSS 的隐藏对象；正文段不在隐藏范围里。
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(text.length).toBe(1);
+    expect(String(text[0].className)).not.toContain('cs-row');
+    // 交互卡同样保留：审批/提问不能被紧凑态困住。
+    g.window.chatStreamBridgeBashPermission!({ request_id: 'bp-497', cid: 'c-1', command: 'ls' });
+    const card = flow.querySelector('[data-cs-interaction="bp-497"]')!;
+    expect(card.className).toContain('cs-card');
+    expect(card.className).not.toContain('cs-row');
+    // 样式钩子改名即失效：class 名是 chat-stream.css 的选择器契约。
+    expect(flow.className).toContain('cs-compact');
+  });
+
+  it('失败/取消终态放开紧凑态：过程行要能看出是哪一步挂的（COGSEED-497）', () => {
+    handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
+    const flow = inserts[0].node;
+    handle({ type: 'chat.item', turnId: 'T1', itemId: 't1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'bash', argsSummary: 'ls' } });
+    expect(flow.dataset.csCompact).toBe('1');
+    handle({ type: 'chat.turn.completed', turnId: 'T1', status: 'failed', error: 'boom', endedAt: '' });
+    expect(flow.dataset.csCompact).toBe('0');
+    expect(bodyOf(flow).style.display).not.toBe('none');
+    expect(flow.querySelector('.cs-badge-label')!.textContent).toContain('失败');
   });
 
   it('消息带 chat-msg-header 时徽章挂头部主路径（不在流内）', () => {
@@ -274,11 +319,12 @@ describe('chat-stream module', () => {
     expect(header.querySelector('.cs-badge-stop')).toBeNull();
     expect(flow.querySelector('.cs-badge')).toBeNull();
     expect(flow.querySelector('.cs-badge-row')).toBeNull();
-    // 头部徽章点击同样能收起/展开流的正文。
-    (badge.handlers.click!)();
-    expect(flow.querySelector('.cs-flow-body')!.style.display).toBe('none');
+    // 头部徽章点击同样能展开/收起流的正文（运行中默认紧凑 → 展开 → 收起）。
     (badge.handlers.click!)();
     expect(flow.querySelector('.cs-flow-body')!.style.display).not.toBe('none');
+    expect(flow.dataset.csCompact).toBe('0');
+    (badge.handlers.click!)();
+    expect(flow.querySelector('.cs-flow-body')!.style.display).toBe('none');
     // 流移除时头部徽章一并清理。
     g.window.chatStreamReset();
     expect(badge.connected).toBe(false);
@@ -290,6 +336,8 @@ describe('chat-stream module', () => {
     const flow = inserts[0].node;
     handle({ type: 'chat.item', turnId: 'T1', itemId: 't1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'bash', argsSummary: 'ls' } });
     const badge = flow.querySelector('.cs-badge')!;
+    // 紧凑 → 展开 → 收起，先造出「收起」的真实前置状态。
+    (badge.handlers.click!)();
     (badge.handlers.click!)();
     expect(flow.querySelector('.cs-flow-body')!.style.display).toBe('none');
 
@@ -346,7 +394,8 @@ describe('chat-stream module', () => {
     handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
     const flow = inserts[0].node;
     const badge = flow.querySelector('.cs-badge')!;
-    expect(badge.getAttribute('aria-label')).toBe('收起过程');
+    // 运行中默认紧凑：徽章读作「展开过程」（点一次才轮到展开/收起）。
+    expect(badge.getAttribute('aria-label')).toBe('展开过程');
     expect(badge.getAttribute('title')).toBe('收起/展开过程');
     handle({ type: 'chat.item', turnId: 'T1', itemId: 'f1', kind: 'toolExecution', status: 'failed', payload: { toolName: 'bash', argsSummary: 'ls', error: 'boom' } });
     handle({ type: 'chat.turn.completed', turnId: 'T1', status: 'failed', error: 'fetch failed: timeout after 75001ms', endedAt: '' });
@@ -1037,13 +1086,15 @@ describe('chat-stream module', () => {
     expect(flow.dataset.csCollapsed).toBe('1');
   });
 
-  it('主 Agent 回合不默认折叠（collapseByDefault 缺省）：展开跟踪不受影响', () => {
+  it('主 Agent 运行中默认紧凑：过程行收起、正文区仍可见（COGSEED-497）', () => {
     const handleW = g.window.chatStreamHandleEvent as (c: string, m: unknown, e: unknown, o?: unknown) => void;
     handleW('c-1', anchor, { type: 'chat.turn.started', turnId: 'TC', cid: 'c-1', actorId: 'commander', startedAt: '' },
       { actorId: 'commander', actorName: 'cogseed', collapseByDefault: false });
     const flow = inserts[0].node;
+    // 不整块折叠（运行中的回答要能看见），但思考/工具行默认不铺开。
     expect(flow.querySelector('.cs-flow-body')!.style.display).not.toBe('none');
-    expect(flow.querySelector('.cs-badge')!.getAttribute('aria-expanded')).toBe('true');
+    expect(flow.dataset.csCompact).toBe('1');
+    expect(flow.querySelector('.cs-badge')!.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('话权交给 agent 后交出方立即终态化：去运行态/去计时/折叠为「已移交」（需求 A/断言 1）', () => {

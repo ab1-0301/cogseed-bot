@@ -248,6 +248,9 @@ function _csUpgradeFlowForLive(flow, startedAtMs) {
   }
   _csSetBadgeLive(flow, true);
   _csStartTicker(flow, startedAtMs);
+  // 重放流被 live 事件复活时补上运行中的默认紧凑态（首次升级才设，之后
+  // 用户手动展开的选择不被事件流覆盖）。
+  if (flow.dataset.csCompact === undefined) _csSetCompact(flow, true);
 }
 
 /** 活动流里的工具调用行数——徽章「N 次工具调用」的唯一口径。 */
@@ -289,11 +292,30 @@ function _csSetCollapsed(flow, collapsed) {
   if (!body) return;
   body.style.display = collapsed ? 'none' : '';
   flow.dataset.csCollapsed = collapsed ? '1' : '0';
+  // 展开即恢复完整过程：紧凑只是「运行中的默认收起」，用户手动展开后
+  // 不该再被紧凑规则藏掉工具行。
+  if (!collapsed) _csSetCompact(flow, false);
   const badge = flow._csBadge;
   if (badge) {
     badge.dataset.csCollapsed = collapsed ? '1' : '0';
     badge.setAttribute('aria-expanded', String(!collapsed));
     badge.setAttribute('aria-label', collapsed ? '展开过程' : '收起过程');
+  }
+}
+
+/** 运行中紧凑态（COGSEED-497）：过程行收在徽章后面，正文段与审批/提问卡保留。
+ *  不能直接复用 _csSetCollapsed——运行中的回答是边生成边写进 .cs-flow-body 的
+ *  （回合收尾才交回气泡渲染），整块 display:none 会把正在生成的正文一起藏掉。 */
+function _csSetCompact(flow, compact) {
+  if (!flow) return;
+  const on = !!compact;
+  flow.classList.toggle('cs-compact', on);
+  flow.dataset.csCompact = on ? '1' : '0';
+  const badge = flow._csBadge;
+  // 收起态已整块隐藏，aria 跟随显隐即可；紧凑态下过程行确实不可见。
+  if (badge && flow.dataset.csCollapsed !== '1') {
+    badge.setAttribute('aria-expanded', String(!on));
+    badge.setAttribute('aria-label', on ? '展开过程' : '收起过程');
   }
 }
 
@@ -355,7 +377,11 @@ function _csCreateBadge(flow, opts) {
     badge.appendChild(elapsed);
   }
   badge.addEventListener('click', () => {
-    _csSetCollapsed(flow, flow.dataset.csCollapsed !== '1');
+    // 三态：紧凑（运行中默认）→ 展开 → 收起 → 展开…
+    // 紧凑态点一次先展开过程行；再点整块收起（用户明确要求让开版面）。
+    if (flow.dataset.csCollapsed === '1') { _csSetCollapsed(flow, false); return; }
+    if (flow.dataset.csCompact === '1') { _csSetCompact(flow, false); return; }
+    _csSetCollapsed(flow, true);
   });
   flow._csBadge = badge;
   // 运行态徽章自带旋转指示（历史/终态徽章没有）。
@@ -436,6 +462,8 @@ function _csCreateFlow(cid, turnId, opts) {
     // 主输入区停止按钮覆盖完整 abort 链；此处只挂载徽章，避免重复停止入口。
     _csMountBadgeInHost(host, badge, null);
     _csStartTicker(flow, opts && opts.startedAtMs);
+    // 运行中默认紧凑：思考/工具行收进徽章，正文与交互卡照常可见（COGSEED-497）。
+    _csSetCompact(flow, true);
   } else {
     // 历史/完成态：徽章只做收起开关（无计时数据不编造时长）。
     _csMountBadgeInHost(host, _csCreateBadge(flow, { terminalLabel: true, noElapsed: true }), null);
@@ -573,7 +601,12 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
       elapsed.textContent = effT0 ? _csFmtTaskDur(Math.max(0, end - effT0)) : '';
     }
   }
-  if (status !== 'completed') return;
+  if (status !== 'completed') {
+    // 失败/取消保留展开：需要能看出是哪一步挂的，所以把紧凑态的过程行放出来
+    // （收起态是用户自己的选择，不替用户展开）。
+    _csSetCompact(flow, false);
+    return;
+  }
   // 完成即收尾：过程区块默认收起——运行中展开跟踪、
   // 完成后自动折叠成徽章摘要行，点击徽章可再展开回看。
   if (flow.dataset.csCollapsed !== '1') _csSetCollapsed(flow, true);
