@@ -966,7 +966,8 @@
     current.editorStatus = { value, item };
     if (state !== current) return;
     const label = current.root.querySelector?.('[data-document-save]');
-    if (label) label.textContent = text(value === 'saved' ? 'documentSaved' : value === 'saving' ? 'documentSaving' : value === 'error' ? 'documentUnsaved' : value === 'pending' ? 'documentPending' : 'documentEditHint', value === 'saved' ? '已保存到本体' : value === 'saving' ? '正在保存…' : value === 'error' ? '修改尚未保存' : value === 'pending' ? '有待保存的修改' : '点击正文直接编辑，自动保存');
+    const idle = !['saved', 'saving', 'error', 'pending'].includes(value);
+    if (label) label.textContent = idle ? '' : text(value === 'saved' ? 'documentSaved' : value === 'saving' ? 'documentSaving' : value === 'error' ? 'documentUnsaved' : 'documentPending', value === 'saved' ? '已保存到本体' : value === 'saving' ? '正在保存…' : value === 'error' ? '修改尚未保存' : '有待保存的修改');
     const error = current.root.querySelector?.('[data-document-error]');
     if (!error) return;
     if (!item?.error) { error.innerHTML = ''; return; }
