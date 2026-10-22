@@ -34194,3 +34194,32 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   color: #92400e;
   font-size: 12px;
 }
+
+/* A2A relay 收件箱（H-04）：跨方消息条 */
+.a2a-relay-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line-default, rgba(0, 0, 0, 0.1));
+  border-radius: 8px;
+  background: var(--surface-card, #fff);
+}
+
+.a2a-relay-head {
+  font-size: 12px;
+  color: var(--text-muted, #888);
+}
+
+.a2a-relay-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.a2a-relay-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}

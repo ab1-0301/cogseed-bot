@@ -272,6 +272,7 @@
             <div id="chat-history" class="chat-history">
               <div class="empty" data-i18n="chat.empty">No messages yet...</div>
             </div>
+              <div id="a2a-relay-strip" hidden></div>
               <div id="a2a-consultation-strip" hidden></div>
             <div class="chat-input-wrapper">
               <div class="chat-queue" id="chat-queue" style="display:none">
@@ -1913,6 +1914,7 @@
        conversation.js 与 agents.js 之前——两者在初始化时直接读 window.composerMembers。 -->
   <script src="./modules/contacts.js"></script>
   <script src="./modules/a2a-message-marks.js"></script>
+  <script src="./modules/relay-inbox.js"></script>
   <script src="./modules/consultation-card.js"></script>
   <script src="./modules/a2a-compose-guards.js"></script>
   <script src="./modules/composer-members.js"></script>

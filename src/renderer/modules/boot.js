@@ -569,6 +569,8 @@ function setView(view, cid, opts = {}) {
     if (typeof onEnterConversationView === 'function') onEnterConversationView();
     // A2A 请示条：进入会话时按 cid 拉一次（D-7）。
     try { window.consultationStrip?.setConversation(cid); } catch { /* 模块未加载 */ }
+    // A2A relay 收件箱（H-04）：同一入口启动轮询，把跨方消息渲染在输入框上方。
+    try { window.a2aRelayInbox?.start(); } catch { /* 模块未加载 */ }
     if (opts.openRunContext && window.ConversationInfo?.openAndSetTab) {
       window.ConversationInfo.openAndSetTab(opts.openRunContext);
     }
