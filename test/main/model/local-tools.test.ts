@@ -123,6 +123,9 @@ describe('local-tools › identity', () => {
     const tools = lt.createLocalTools({});
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        'background_list',
+        'background_output',
+        'background_stop',
         'bash',
         'delete_file',
         'edit_file',
@@ -812,6 +815,27 @@ describe('local-tools › CogSeed CLI direct execution', () => {
     const parsed = JSON.parse(String(res.content));
     expect(parsed.argv).toEqual(['calculator', 'eval', '--', '1+1']);
     expect(parsed.out).toBe(tmpDir);
+  });
+
+  it('drains an oversized direct-CLI output instead of killing the command (no spool dir)', async () => {
+    const { lt, perm } = await loadModules();
+    perm.grantLocalExec();
+    // 2 MiB stdout with no `toolResultSpoolDir`: the in-memory cap is the only
+    // budget, so this used to kill the child mid-flight and report an error.
+    const pcDir = writeFakePcScript(
+      'run-skill.cjs',
+      "process.stdout.write('x'.repeat(2 * 1024 * 1024)); process.stdout.write('\\nDONE\\n');",
+    );
+    const bash = lt.createLocalTools({}).find((t) => t.name === 'bash')!;
+
+    const res = await bash.execute({
+      command: '"$COGSEED_NODE" "$COGSEED_PC_DIR/bin/run-skill.cjs" calculator eval -- 1+1',
+      timeoutMs: SHELL_SUCCESS_TIMEOUT_MS,
+    }, makeCogSeedCtx(pcDir));
+
+    // Truncated, but the command finished with its own exit code and is not an error.
+    expect(res.isError).toBeFalsy();
+    expect(String(res.content)).toContain('[output truncated by sandbox]');
   });
 
   it('runs the PowerShell form of a standard CogSeed CLI command directly', async () => {

@@ -26,6 +26,8 @@ import {
   userSkillsDir, userSkillChatDir, userSessionFile, WS_ROOT, SRC_ROOT,
   userMarketplaceSkillsDir, userSystemSkillsDir, userSkillCatalogCacheFile,
 } from '../paths';
+import { currentAppVersion } from './marketplace';
+import { isBundledSkillId } from './builtin_bundled';
 import { chatAttachmentDirForConversation } from '../util/project-layout';
 import { evictSession } from '../model/core-agent/session-store';
 import { getActiveUserId } from './users';
@@ -48,7 +50,8 @@ import {
   appendJsonlAtomic, invalidateLineCount, readJsonl, safeId,
 } from '../storage';
 import { invalidateSkills as invalidateCoreAgentSkills } from '../model/core-agent/skill-registry';
-import { readDisabledSets, setSkillEnabled } from './component_enabled';
+import { isSkillEnabled, readDisabledSets, setSkillEnabled } from './component_enabled';
+import { recordSkillEnabled } from './marketplace/engagement-event';
 import { partitionSkillsByTrustDeep, topViolationOf } from './skill_reverify';
 import { securityNotableOf } from './skill_verdict';
 import { listReceipts, skillPayloadHash, writeInstallReceipt, type SecurityReceipt } from './skill_trust';
@@ -148,6 +151,9 @@ export interface SkillListing {
   default_install?: boolean;
   /** Dev-only publishing metadata mirrored from marketplace metadata. */
   is_open_source?: boolean;
+  /** **Computed at load time, not persisted.** The packaged app ships this skill. Bundled skills
+   *  are not managed from the installed page (no disable / uninstall); see `builtin_bundled.ts`. */
+  bundled?: boolean;
   /** Marketplace review lifecycle status. Custom skills read it from SKILL.md, marketplace skills from `_install.json`. */
   status?: string;
   /** Owning agent's `agent_id` when the skill is agent-private (SKILL.md
@@ -705,6 +711,7 @@ function _readPersistedSkillCatalog(
     const raw = JSON.parse(fs.readFileSync(_skillCatalogCacheFile(userId), 'utf8'));
     if (
       raw?.version !== SKILL_CATALOG_CACHE_VERSION
+      || raw?.appVersion !== currentAppVersion()
       || raw?.rootStamp !== rootStamp
       || typeof raw?.stamp !== 'string'
       || !Array.isArray(raw?.data)
@@ -724,6 +731,7 @@ function _writePersistedSkillCatalog(
   try {
     writeJsonSync(_skillCatalogCacheFile(userId), {
       version: SKILL_CATALOG_CACHE_VERSION,
+      appVersion: currentAppVersion(),
       rootStamp,
       stamp,
       data,
@@ -970,6 +978,7 @@ async function _allSkillListingsCached(userId = getActiveUserId()): Promise<Skil
           ...(typeof defaultInstall === 'boolean' ? { default_install: defaultInstall } : {}),
           ...(typeof isOpenSource === 'boolean' ? { is_open_source: isOpenSource } : {}),
           ...(ownerAgent ? { ownerAgent } : {}),
+          ...(isMarketplaceSource(source) && isBundledSkillId(name) ? { bundled: true } : {}),
         });
       }
     }
@@ -1287,12 +1296,10 @@ export async function listSkillsForUser(
 }
 
 /** Dev-only: the agent-private (`ownerAgent`) skills hidden from `listSkills`.
- *  Surfaced behind a dev-gated IPC so the skill panel can show an inspection
- *  section in development; gated off in production. */
-export async function listAgentPrivateSkills(): Promise<SkillListing[]> {
-  const userId = getActiveUserId();
-  return _overlaySkillEnabled((await _allSkillListingsCached(userId)).filter((s) => !!s.ownerAgent), userId);
-}
+ *  P-r3-41（2026-10-01 拍板）：配套的渲染层合并函数与其 `skills.listPrivate`
+ *  调用已按「死代码里的死通道」删除——通道从未注册、渲染守卫恒真使调用
+ *  不可达，本导出随之退役（零消费零测试）。恢复 dev 检查区需两向一起做：
+ *  注册 dev-gated 处理器 + 渲染层修活守卫。 */
 
 /** Toggle the active user's enabled override for a skill. Triggers the
  *  same invalidation chain as a custom-skill mutation so the next runner
@@ -1302,7 +1309,11 @@ export function setSkillEnabledForActiveUser(skillId: string, enabled: boolean):
 }
 
 export function setSkillEnabledForUser(userId: string, skillId: string, enabled: boolean): void {
+  // 重新启用才计一次「安装/启用」；读不到旧状态时按原本可用处理，避免误报。
+  let wasEnabled = true;
+  try { wasEnabled = isSkillEnabled(userId, skillId); } catch { /* 读不到按原本可用 */ }
   setSkillEnabled(userId, skillId, enabled);
+  if (enabled && !wasEnabled) void recordSkillEnabled(userId, skillId);
   // `enabled` is overlaid outside the catalog cache, so toggling it must not
   // discard and rebuild the unchanged SKILL.md snapshot.
   invalidateCoreAgentSkills();

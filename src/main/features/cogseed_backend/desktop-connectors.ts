@@ -31,7 +31,7 @@ function meetingResultText(result: unknown, toolName: string): string {
 }
 
 export async function runDesktopConnectorTool(userId: string, name: string, input: Record<string, unknown>,
-  request: RuntimeRunRequest, signal?: AbortSignal | null): Promise<CogSeedHostToolResult> {
+  request: RuntimeRunRequest, signal?: AbortSignal | null, beforeDispatch?: () => Promise<void>): Promise<CogSeedHostToolResult> {
   if (request.user_id !== userId || request.tool_policy?.connectors !== 'enabled') {
     return { content: '[E_RUNTIME_CONNECTOR_DISABLED] Connectors are disabled', isError: true };
   }

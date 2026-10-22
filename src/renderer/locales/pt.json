@@ -5617,7 +5617,8 @@
   "kb.glossary.import_preview": "Vai adicionar {added}, atualizar {updated}, ignorar {invalid}{replaceHint}",
   "kb.glossary.import_replace_hint": "; o modo substituir limpa antes os {count} termos atuais",
   "kb.glossary.import_preview_btn": "Pré-visualizar",
-  "kb.glossary.import_apply": "Importar agora",  "kb.glossary.import_file": "Escolher arquivo",
+  "kb.glossary.import_apply": "Importar agora",
+  "kb.glossary.import_file": "Escolher arquivo",
   "kb.glossary.import_file_loaded": "Carregado: {path}",
   "kb.glossary.import_file_failed": "Não foi possível ler o arquivo: {error}",
   "kb.glossary.import_invalid": "O conteúdo não é CSV nem JSON válido.",
@@ -5625,7 +5626,6 @@
   "kb.glossary.clear_confirm": "Um backup será salvo localmente antes de limpar. Limpar o glossário?",
   "kb.glossary.clear_done": "{count} entradas removidas; backup: {path}",
   "kb.glossary.clear_failed": "Não foi possível limpar o glossário. Tente novamente.",
-
   "kb.glossary.import_done": "Importado: {added} adicionados, {updated} atualizados, {invalid} ignorados.",
   "kb.glossary.import_failed": "Falha na importação. Tente novamente mais tarde.",
   "kb.glossary.import_invalid_json": "O conteúdo colado não é um JSON válido.",
@@ -7045,5 +7045,11 @@
   "transcript.glossary.risk.low": "risco baixo",
   "chat.run_summary.reason.transcript_correction_incomplete": "Correção da transcrição incompleta",
   "chat.run_summary.reason.transcript_confirmation_required": "Correção aguardando confirmação",
-  "chat.run_summary.reason.transcript_scope_mismatch": "Sessão da tarefa de correção incompatível"
+  "chat.run_summary.reason.transcript_scope_mismatch": "Sessão da tarefa de correção incompatível",
+  "cognition.capture_stage_context_summary": "Resumir contexto",
+  "cognition.capture_stage_value_judgment": "Avaliar valor",
+  "chat.recall.type_cognition": "Cognição",
+  "cognition.candidate_error_content_too_long": "O conteúdo é muito longo; encurte e salve novamente.",
+  "cognition.candidate_error_ontology_unresolved": "A sugestão de ontologia ainda tem significado indefinido; esclareça e salve novamente.",
+  "ontologyWorkspace.exportDialogTitle": "Exportar instantâneo JSON da ontologia"
 }

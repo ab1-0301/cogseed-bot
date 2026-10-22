@@ -5617,7 +5617,8 @@
   "kb.glossary.import_preview": "追加 {added} 件・更新 {updated} 件・スキップ {invalid} 件{replaceHint}",
   "kb.glossary.import_replace_hint": "／置換は既存 {count} 件を先に消します",
   "kb.glossary.import_preview_btn": "結果をプレビュー",
-  "kb.glossary.import_apply": "インポート実行",  "kb.glossary.import_file": "ファイルを選択",
+  "kb.glossary.import_apply": "インポート実行",
+  "kb.glossary.import_file": "ファイルを選択",
   "kb.glossary.import_file_loaded": "読み込みました：{path}",
   "kb.glossary.import_file_failed": "ファイルを読み込めませんでした：{error}",
   "kb.glossary.import_invalid": "CSV または JSON として解釈できません。",
@@ -5625,7 +5626,6 @@
   "kb.glossary.clear_confirm": "空にする前にローカルへバックアップします。よろしいですか？",
   "kb.glossary.clear_done": "{count} 件を削除しました。バックアップ：{path}",
   "kb.glossary.clear_failed": "用語集を空にできませんでした。後でもう一度お試しください。",
-
   "kb.glossary.import_done": "完了：追加 {added}、更新 {updated}、スキップ {invalid}。",
   "kb.glossary.import_failed": "インポートに失敗しました。しばらくして再試行してください。",
   "kb.glossary.import_invalid_json": "貼り付けた内容が正しい JSON ではありません。",
@@ -7045,5 +7045,11 @@
   "transcript.glossary.risk.low": "低リスク",
   "chat.run_summary.reason.transcript_correction_incomplete": "文字起こしの修正が未完了",
   "chat.run_summary.reason.transcript_confirmation_required": "文字起こしの修正は確認待ち",
-  "chat.run_summary.reason.transcript_scope_mismatch": "修正タスクのセッション不一致"
+  "chat.run_summary.reason.transcript_scope_mismatch": "修正タスクのセッション不一致",
+  "cognition.capture_stage_context_summary": "文脈を要約",
+  "cognition.capture_stage_value_judgment": "価値を判断",
+  "chat.recall.type_cognition": "認知",
+  "cognition.candidate_error_content_too_long": "内容が長すぎます。短くしてから保存してください。",
+  "cognition.candidate_error_ontology_unresolved": "本体提案に未確定の意味があります。確認してから保存してください。",
+  "ontologyWorkspace.exportDialogTitle": "オントロジーJSONを書き出す"
 }

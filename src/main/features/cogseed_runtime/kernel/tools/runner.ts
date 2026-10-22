@@ -70,6 +70,18 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
     skillVersionPins: options.skillVersionPins ?? [],
     actionApproval,
   };
+  callContext.beforeAction = async (toolName, input, signal) => {
+    if (!options.hostToolClient || !options.requestId)
+      return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] current host action scope unavailable', isError: true };
+    try {
+      const result = await options.hostToolClient.call({ requestId: options.requestId, runtimeSessionId: options.runtimeSessionId,
+        name: 'ontology_operation_preflight', input: { tool_name: toolName, arguments: input }, signal });
+      if (result.isError) return result;
+      if (JSON.parse(result.content)?.allowed !== true)
+        return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] no current action decision returned', isError: true };
+      return undefined;
+    } catch { return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] current required conditions unavailable', isError: true }; }
+  };
   const capTokens = options.maxInlineToolResultTokens ?? DEFAULT_INLINE_RESULT_TOKENS;
   const toolResultsDir = cogseedRuntimeSessionToolResultsDir(options.userId, options.runtimeSessionId);
   const capRuntimeResult = (name: string, result: RuntimeToolResult): RuntimeToolResult => capToolResult(
@@ -171,7 +183,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
       if (!isRuntimeFileTool(name)) {
         return { content: `[E_RUNTIME_UNKNOWN_TOOL] unknown runtime tool: ${name}`, isError: true };
       }
-      return runRuntimeFileTool(name, input, callContext, {
+      return runRuntimeFileTool(name, input, { ...callContext, signal: _opts.signal }, {
         userId: options.userId,
         runtimeSessionId: options.runtimeSessionId,
         maxInlineTokens: capTokens,

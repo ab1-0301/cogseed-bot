@@ -152,7 +152,9 @@ export const cogseedWakeDispatcher: WakeDispatcher = {
           ? { abilityAssetIds: request.dispatch_payload.asset_ids }
           : {}),
         ...(workingDir ? { workingDir } : {}),
-        context: buildCogSeedAgentRuntimeContext(executionContext),
+        context: [
+          ...buildCogSeedAgentRuntimeContext(executionContext),
+        ],
         ...(request.dispatch_payload.attachments?.length ? { attachments: request.dispatch_payload.attachments } : {}),
       });
       if (task.status === 'failed' || task.status === 'cancelled') {

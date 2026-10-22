@@ -53,6 +53,8 @@ const COGSEED_TASK_STATUSES = new Set<string>([
   'failed',
   'cancelled',
   'recoverable',
+    // Decision 1B: a promoted run keeps going outside the turn.
+    'background',
 ]);
 
 export {

@@ -1553,6 +1553,10 @@
       '检测到与现有资产高度相似——确认是新条目，还是同一条的修订（改为更新）。'],
     recall_capture_not_review_ready: ['cognition.candidate_error_capture_not_review_ready',
       '它所属的沉淀任务还没到可复核状态，稍后再确认。'],
+    recall_candidate_content_too_long: ['cognition.candidate_error_content_too_long',
+      '内容太长，先精简后再保存。'],
+    ontology_meaning_unresolved: ['cognition.candidate_error_ontology_unresolved',
+      '本体建议还有未明确的含义，先核对再保存。'],
     recall_capture_writing: ['cognition.candidate_error_capture_writing',
       '它所属的沉淀任务正在写入，等这一次写完再试。'],
   };

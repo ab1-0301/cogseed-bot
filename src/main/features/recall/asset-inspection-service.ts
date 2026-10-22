@@ -1,14 +1,12 @@
 /**
- * 后台巡检（specs/008 US-405）。
+ * 后台巡检：发现资产重复、过时与冲突，生成待处理建议。
  *
- * **只报不改**——这是本 Story 的立身之本：巡检定期扫一遍资产库，发现重复 /
+ * **只报不改**：巡检定期扫一遍资产库，发现重复 /
  * 过时 / 冲突，**只产出待办与建议（Change Candidate）**，不修改任何资产：不改
  * 状态、不改正文、不合并、不打标。用户看到的是一条条可以自己去处理的待办。
  *
- * 三条口径：
- *   ① 「重复 / 过时」的**呈现分组待 specs/010 落地**：这里只给发现类别
- *      （duplicate / outdated / conflict，取自 US-405 原文），不臆造一套分组名，
- *      也不建平行机制——呈现仍走既有 inbox 通道。
+ * 结果约束：
+ *   ① 发现类别为 duplicate / outdated / conflict，呈现走既有 inbox 通道。
  *   ② **跨轮不重复报**：发现带稳定去重键（同一条问题在两轮里是同一个 key），
  *      待办 id 由 key 派生；用户处置过（"不管它"）的 key 持久记在设置里，
  *      以后各轮不再报。
@@ -23,6 +21,7 @@ import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import { recallJsonRecordPath } from './paths';
 import { readRecallJsonRecord, updateRecallJsonRecord, writeRecallJsonRecord } from './store';
+import { clearedReportRow, type ReportContentOwnership } from './report-content-lifecycle';
 import type { RecallJsonRecord } from './types';
 import { listAbilityAssets } from './asset-service';
 import { nearDuplicateScore } from './cleanup-report-service';
@@ -37,10 +36,10 @@ const SETTINGS_ID = 'settings';
 const RUNS_COLLECTION = 'inspection-runs';
 
 export type InspectionTrigger = 'scheduled' | 'manual';
-/** 发现类别取自 US-405 原文（重复 / 过时 / 冲突）；呈现分组待 specs/010 落地。 */
+/** 巡检发现类别：重复、过时、冲突。 */
 export type InspectionFindingCategory = 'duplicate' | 'outdated' | 'conflict';
 
-export interface InspectionFinding {
+export interface InspectionFinding extends ReportContentOwnership {
   /** 稳定去重键：同一条问题在两轮巡检里是同一个 key（待办 id 由它派生）。 */
   key: string;
   category: InspectionFindingCategory;
@@ -71,9 +70,7 @@ export interface InspectionSettings extends RecallJsonRecord {
   updatedAt: string;
 }
 
-// 默认关（2026-09-28 四病整改 G2 / 拍板项 #5）：巡检是低频增值能力，不该
-// 未经用户开启就后台自跑——真机 125 轮 findings 全零也说明默认开没有产出。
-// 用户在「资产设置 → 高级设置」里打开后才会写入 settings 记录（此后以记录为准）。
+// 默认关闭；用户开启后以保存的 settings 记录为准。
 const DEFAULT_SETTINGS = Object.freeze({ enabled: false });
 
 /** 巡检周期：一天两轮足够——重复/过时/冲突都不是分钟级变化的事，
@@ -116,20 +113,25 @@ export async function readInspectionSettings(userId: string): Promise<Inspection
     : []);
   return {
     ...raw,
-    // 容错方向与默认关一致（拍板项 #5）：缺 enabled 字段视为关——历史记录
-    // 若真缺过该字段，宁可不跑也不要"没说过要开却自己跑了"。
+    // 缺少 enabled 字段视为关闭，避免缺省配置触发后台巡检。
     enabled: raw.enabled === true,
     dismissedFindingKeys: keysOf(raw.dismissedFindingKeys),
     deferredFindingKeys: keysOf(raw.deferredFindingKeys),
   } as InspectionSettings;
 }
 
-/** 开关（T049）：关掉之后不再自动运行；手动触发仍可用（那是用户自己要的）。 */
+/** 开关：关掉之后不再自动运行；手动触发仍可用（那是用户自己要的）。 */
 export async function setInspectionEnabled(userId: string, enabled: boolean): Promise<InspectionSettings> {
-  const current = await readInspectionSettings(userId);
-  const next: InspectionSettings = { ...current, enabled: Boolean(enabled), updatedAt: new Date().toISOString() };
-  await writeRecallJsonRecord(userId, SETTINGS_COLLECTION, SETTINGS_ID, next);
-  return next;
+  // 原子 patch：只改 enabled/updatedAt 两键，其余（含处置数组）从锁内最新 raw
+  // 保留。先前「预读快照 + writeRecallJsonRecord 整写」会在开关切换与待办处置
+  // 并发时把 dismissed/deferred 整组覆盖掉，下轮巡检重复打扰。
+  const fallback = await readInspectionSettings(userId);
+  const updated = await updateRecallJsonRecord(userId, SETTINGS_COLLECTION, SETTINGS_ID, (raw) => ({
+    ...(raw || fallback),
+    enabled: Boolean(enabled),
+    updatedAt: new Date().toISOString(),
+  }));
+  return updated as InspectionSettings;
 }
 
 /**
@@ -142,24 +144,44 @@ export async function decideInspectionFinding(
   findingKey: string,
   decision: 'dismissed' | 'deferred',
 ): Promise<InspectionSettings> {
-  const current = await readInspectionSettings(userId);
-  const dismissed = decision === 'dismissed'
-    ? [...new Set([...current.dismissedFindingKeys, findingKey])].slice(-500)
-    : current.dismissedFindingKeys.filter((key) => key !== findingKey);
-  const deferred = decision === 'deferred'
-    ? [...new Set([...current.deferredFindingKeys, findingKey])].slice(-500)
-    : current.deferredFindingKeys.filter((key) => key !== findingKey);
-  const updated = await updateRecallJsonRecord(userId, SETTINGS_COLLECTION, SETTINGS_ID, (raw) => ({
-    ...(raw || current),
-    dismissedFindingKeys: dismissed,
-    deferredFindingKeys: deferred,
-    updatedAt: new Date().toISOString(),
-  }));
-  return {
-    ...(updated as InspectionSettings),
-    dismissedFindingKeys: dismissed,
-    deferredFindingKeys: deferred,
-  };
+  // 入口 throw 与 readInspectionRun 同款：非法入参宁可炸出来。否则拼错的
+  // decision（如 'dismiss'）会让下面双三元双双走反向 filter——已处置的 key
+  // 从两数组同时移除、待办静默复活；超长 key 则原样落盘。
+  if (decision !== 'dismissed' && decision !== 'deferred') {
+    throw new Error(`invalid inspection decision: ${decision}`);
+  }
+  // 宽松长度门而非形状正则：真实 key 是 `${category}:${assetId}+…`（含 : 与
+  // +，safeId 不可用），几十字符；1024 远超真实长度、远低于已实证的 10,000
+  // 字符滥用面。
+  if (typeof findingKey !== 'string' || !findingKey.length || findingKey.length > 1024) {
+    throw new Error('invalid inspection finding key');
+  }
+  // 读-算-写整段留在 updateRecallJsonRecord 的锁内（fileEditLock 按 recordPath
+  // 串行）：处置数组从锁内最新 raw 增量而来。先前锁外预读再整组覆盖会让两个
+  // 并发处置互相抹掉——已「不管它」的待办复活回清单。
+  const updated = await updateRecallJsonRecord(userId, SETTINGS_COLLECTION, SETTINGS_ID, (raw) => {
+    const base: RecallJsonRecord = raw || {
+      schemaVersion: 1,
+      ownerId: userId,
+      id: SETTINGS_ID,
+      enabled: DEFAULT_SETTINGS.enabled,
+    };
+    // 与 readInspectionSettings 同款容错归一：磁盘上的数组可能缺字段/混入非字符串。
+    const keysOf = (value: unknown): string[] => (Array.isArray(value)
+      ? (value as string[]).filter((key) => typeof key === 'string')
+      : []);
+    return {
+      ...base,
+      dismissedFindingKeys: decision === 'dismissed'
+        ? [...new Set([...keysOf(base.dismissedFindingKeys), findingKey])].slice(-500)
+        : keysOf(base.dismissedFindingKeys).filter((key) => key !== findingKey),
+      deferredFindingKeys: decision === 'deferred'
+        ? [...new Set([...keysOf(base.deferredFindingKeys), findingKey])].slice(-500)
+        : keysOf(base.deferredFindingKeys).filter((key) => key !== findingKey),
+      updatedAt: new Date().toISOString(),
+    };
+  });
+  return updated as InspectionSettings;
 }
 
 export async function readInspectionRun(userId: string, runId: string): Promise<InspectionRun | undefined> {
@@ -209,7 +231,8 @@ export function collectInspectionFindings(
       key: findingKey('outdated', [asset.id]),
       category: 'outdated',
       assetIds: [asset.id],
-      title: String(asset.title || asset.id),
+      // 巡检记录是持久台账，只落 id 引用，不落资产标题。
+      title: asset.id,
       detail: `超过 ${INSPECTION_OUTDATED_DAYS} 天没有更新过（最后更新 ${String(asset.updatedAt).slice(0, 10)}），可能已经过时。`,
     });
   }
@@ -230,7 +253,8 @@ export function collectInspectionFindings(
       key: findingKey('conflict', group.map((asset) => asset.id)),
       category: 'conflict',
       assetIds: group.map((asset) => asset.id),
-      title: String(group[0].title || group[0].id),
+      // 同上，只落 id 引用。
+      title: group.map((asset) => asset.id).join('+'),
       detail: `同一句正文被归成了 ${[...types].sort().join(' / ')} 两种类型，需要你裁定它到底是哪一种。`,
     });
   }
@@ -248,7 +272,8 @@ export function collectInspectionFindings(
         key: findingKey('duplicate', [left.id, right.id]),
         category: 'duplicate',
         assetIds: [left.id, right.id],
-        title: String(left.title || left.id),
+        // 同上，只落 id 引用。
+        title: `${left.id}+${right.id}`,
         detail: `这两条看字面很像（${Math.round(score * 100)}%）：要不要合并？系统不替你判断。`,
       });
     }
@@ -304,7 +329,7 @@ export async function runAssetInspection(
 }
 
 /**
- * 定时那一轮要不要跑（T049 的开关语义）：关掉之后**不再自动运行**；
+ * 定时那一轮要不要跑：关掉之后**不再自动运行**；
  * 手动触发仍可用（那是用户自己要的，与开关无关）。
  *
  * 抽成导出函数是为了让"关掉就不再自动跑"这条能被行为测试钉住——只读代码
@@ -317,10 +342,8 @@ export async function runScheduledInspectionIfEnabled(
   const settings = await readInspectionSettings(userId);
   if (!settings.enabled) return undefined;
   const run = await runAssetInspection(userId, { trigger: 'scheduled', ...(options.signal ? { signal: options.signal } : {}) });
-  // 集成维护（2026-09-29 子安拍板「完全合并」）：自动维护开启时，检查轮之后
-  // 同天追加一轮完整清理（规范标题/合并重复/补标签/重写啰嗦正文，trigger
-  // =inspection，写前备份照旧）。当天已跑过则跳过（按最近一条清理报告的
-  // trigger+日期判重）；失败只记日志，不拖垮检查结果，也不影响返回值。
+  // 自动检查追加只读整理报告；规范化、归并、补标签均等待用户逐条确认。
+  // 同天只运行一次，报告失败不影响检查结果。
   try {
     const { listCleanupReports, runAssetCleanup } = await import('./cleanup-report-service');
     const reports = await listCleanupReports(userId, 1);
@@ -371,6 +394,40 @@ export function startAssetInspectionLoop(
       scheduled = null;
     },
   };
+}
+
+/** purge 级联清理段：存量巡检运行记录里引用被清除资产的发现，
+ *  标题清成不可识别形式（新发现只落 id，本函数收存量尾巴）。无命中不写盘
+ *  （幂等，可随级联重入重试）。 */
+export async function sweepPurgedAssetFromInspectionRuns(userId: string, assetId: string): Promise<number> {
+  const needsSweep = (findings: InspectionFinding[]): boolean => findings
+    .some((finding) => finding.assetIds.includes(assetId) && !finding.contentPurgedAt);
+  let names: string[];
+  try {
+    names = await fs.readdir(runsDirectory(userId));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  let swept = 0;
+  for (const name of names) {
+    if (!name.endsWith('.json') || !safeId(name.slice(0, -5))) continue;
+    const runId = name.slice(0, -5);
+    // 预读只为「无命中不写盘」；改写以锁内最新 raw 为准。
+    const raw = await readRecallJsonRecord(userId, RUNS_COLLECTION, runId);
+    if (!raw || !needsSweep(asRun(raw).findings)) continue;
+    await updateRecallJsonRecord(userId, RUNS_COLLECTION, runId, (locked) => {
+      if (!locked) throw new Error('asset inspection run not found');
+      const run = asRun(locked);
+      if (!needsSweep(run.findings)) return locked;
+      const findings = run.findings.map((finding) => finding.assetIds.includes(assetId)
+        ? clearedReportRow('findings', finding, finding.contentPurgedAt || new Date().toISOString()) as InspectionFinding
+        : finding);
+      return { ...run, findings } as unknown as RecallJsonRecord;
+    });
+    swept += 1;
+  }
+  return swept;
 }
 
 /** 最新一轮的发现（未处置的）→ 待确认清单条目（`id` 前缀 `inspection:`）。 */

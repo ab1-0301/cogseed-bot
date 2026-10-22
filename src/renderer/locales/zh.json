@@ -8064,7 +8064,8 @@
   "kb.glossary.import_preview": "将新增 {added} 条、更新 {updated} 条、跳过 {invalid} 条{replaceHint}",
   "kb.glossary.import_replace_hint": "；替换模式会先清掉现有 {count} 条",
   "kb.glossary.import_preview_btn": "预览导入结果",
-  "kb.glossary.import_apply": "确认导入",  "kb.glossary.import_file": "选择文件",
+  "kb.glossary.import_apply": "确认导入",
+  "kb.glossary.import_file": "选择文件",
   "kb.glossary.import_file_loaded": "已读取：{path}",
   "kb.glossary.import_file_failed": "读取文件失败：{error}",
   "kb.glossary.import_invalid": "导入内容不是合法的 CSV 或 JSON。",
@@ -8072,7 +8073,6 @@
   "kb.glossary.clear_confirm": "清空词表前会先备份到本机。确定清空？",
   "kb.glossary.clear_done": "已清空 {count} 条；备份：{path}",
   "kb.glossary.clear_failed": "清空失败，请稍后重试。",
-
   "kb.glossary.import_done": "导入完成：新增 {added} 条、更新 {updated} 条、跳过 {invalid} 条。",
   "kb.glossary.import_failed": "导入失败，请稍后重试。",
   "kb.glossary.import_invalid_json": "导入内容不是合法 JSON。",
@@ -9535,5 +9535,11 @@
   "transcript.glossary.risk.low": "低风险",
   "chat.run_summary.reason.transcript_correction_incomplete": "转写纠错未完成",
   "chat.run_summary.reason.transcript_confirmation_required": "转写纠错待确认",
-  "chat.run_summary.reason.transcript_scope_mismatch": "纠错任务会话不匹配"
+  "chat.run_summary.reason.transcript_scope_mismatch": "纠错任务会话不匹配",
+  "cognition.capture_stage_context_summary": "汇总会话上下文",
+  "cognition.capture_stage_value_judgment": "判断价值",
+  "chat.recall.type_cognition": "认知",
+  "cognition.candidate_error_content_too_long": "内容太长，先精简后再保存。",
+  "cognition.candidate_error_ontology_unresolved": "本体建议还有未明确的含义，先核对再保存。",
+  "ontologyWorkspace.exportDialogTitle": "导出本体 JSON 快照"
 }

@@ -25,6 +25,7 @@
  */
 
 import * as path from 'node:path';
+import { killAllPromotedRuns } from './features/local_agents/background_run_registry';
 import { pathToFileURL } from 'node:url';
 import * as fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -72,10 +73,9 @@ if (IS_PACKAGED_STT_SMOKE) {
   app.commandLine.appendSwitch('use-file-for-fake-audio-capture', PACKAGED_STT_SMOKE_WAV);
 }
 const MARKETPLACE_DEFAULTS_REFRESH_INTERVAL_MS = 12 * 60 * 60 * 1000;
-// ── Hub 内容检查节奏（specs/010 FR-034 `[FROZEN]`；PRD doc-v0.5 §7.3 第 212 行）──
-// 契约原文：「启动后 60 秒、在线期间每 6 小时、用户打开目录页时……失败 30 分钟后重试一次，
-// 再失败等下一周期。检查不打断用户，不弹阻断式窗口。」
-// ⚠️ 基线实测为 12 小时且无周期定时器、无失败重试——**未满足该冻结要求**，此处改为契约值。
+// Check Hub content 60 seconds after startup, every 6 hours while online,
+// and when opening the catalog. Retry a failed check once after 30 minutes,
+// then wait for the next cycle. Checks must not interrupt the user.
 const MARKETPLACE_SERVER_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** 启动后首次检查的延迟。 */
 const MARKETPLACE_STARTUP_CHECK_DELAY_MS = 60 * 1000;
@@ -84,7 +84,7 @@ const MARKETPLACE_CHECK_RETRY_DELAY_MS = 30 * 60 * 1000;
 /**
  * 版本副本回收的启动期延迟。
  *
- * 刻意排在检查之后：`specs/010` FR-052 要求**不在检查周期或使用高峰内触发**，
+ * 刻意排在检查之后，避免与检查或使用高峰重叠；
  * 回收是纯磁盘清理，没有任何时效性。
  */
 const MARKETPLACE_VERSION_GC_DELAY_MS = 5 * 60 * 1000;
@@ -200,6 +200,11 @@ installSdkTimeoutPatch();
 import { installSseHeaderTimeoutPatch } from './model/core-agent/sse-header-timeout-patch';
 installSseHeaderTimeoutPatch();
 
+// Install the stable fetch router before diagnostics/provider imports capture
+// fetch. Electron's system-proxy route becomes available after app-ready.
+import { installEnvProxyDispatcher, installSystemProxyDispatcher } from './util/proxy-dispatcher';
+void installEnvProxyDispatcher();
+
 // Provider-fetch diagnostics: dump the real undici cause chain for model
 // endpoint failures.
 import { installFetchDiag } from './model/core-agent/fetch-diag';
@@ -237,8 +242,20 @@ import * as messagingFeature from './features/messaging';
 import * as taskNotifications from './features/task_notifications';
 import { shouldHideOnClose, startBackgroundRun, type BackgroundRun, type TrayMenuItemSpec } from './features/background_run';
 import * as cogseedBackend from './features/cogseed_backend';
-import { recoverRecallCaptures, startRecallCaptureOrchestrator } from './features/recall/capture-service';
-import { startAutoCloseRecovery, startGroupKstarClosure } from './features/kstar/task-closure';
+import { recoverRecallCaptures, startNightlyCaptureSweepLoop, startRecallCaptureOrchestrator } from './features/recall/capture-service';
+// Load KSTAR closure orchestration dynamically so its absence does not block
+// main-process startup or cognition workflows.
+type KstarClosureStoppers = Array<() => void>;
+let kstarClosureStoppers: KstarClosureStoppers = [];
+async function startKstarClosureOrchestrators(): Promise<KstarClosureStoppers> {
+  try {
+    const { startAutoCloseRecovery, startGroupKstarClosure } = await import('./features/kstar/task-closure');
+    return [startGroupKstarClosure(), startAutoCloseRecovery()];
+  } catch (error) {
+    log.warn('kstar closure orchestrators unavailable', { error: (error as Error).message });
+    return [];
+  }
+}
 import { startGroupChatRecallTerminalProofs } from './features/group_chat/recall-terminal-proof';
 import { startTaskAutoArchiveOrchestrator } from './features/kb_task_auto_archive';
 import { subscribeTaskTerminals } from './features/group_chat/bus';
@@ -653,7 +670,7 @@ function registerIpc(): void {
     // dev 半更新检测：bootstrap.cjs 用 tsx 在进程启动时加载 src/main/**/*.ts，
     // 而渲染层的 .js 每次刷新窗口都会重读磁盘。若磁盘上的 main 源码比本进程启动
     // 还新，就说明"界面已是新代码、主进程还是旧代码"——此时新参数会被旧主进程
-    // 静默忽略（真机事故：kb.mindmap 的 doc 参数被忽略 → 整库脑图冒充本文档脑图）。
+    // 静默忽略，导致界面请求的范围与主进程实际处理的范围不一致。
     // 详见 util/source-stamp.ts。
     const staleMain = buildStaleMainReport({ pcRoot: paths.PC_ROOT, isPackaged: app.isPackaged });
     return {
@@ -941,7 +958,7 @@ const marketplaceDefaultsRetryTimers = new Map<string, ReturnType<typeof setTime
 let marketplaceCheckRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
- * 安排一次失败重试（FR-034）。
+ * 安排一次失败重试。
  *
  * **只重试一次**：重试自身产生的失败不再安排新的重试，等下一个 6 小时周期。
  */
@@ -959,7 +976,7 @@ function scheduleMarketplaceCheckRetry(reason: string): void {
 const marketplaceDefaultsRetryAttempts = new Map<string, number>();
 
 function subscribeMarketplaceReconcileStatus(m: typeof import('./features/marketplace_reconcile')): void {
-  // 目录页打开时的检查触发点（FR-034）：编排在本文件，IPC 够不到，故在此注册进接缝。
+  // 目录页打开时的检查触发点：编排在本文件，IPC 够不到，故在此注册进接缝。
   // 与状态订阅同一时机注册——两者都只需要「reconcile 模块已装载」这一个前提。
   m.setInstallReconcileRunner((reason) => runMarketplaceInstallReconcile(reason));
   if (marketplaceReconcileStatusSubscribed) return;
@@ -1137,11 +1154,18 @@ async function runMarketplaceInstallReconcile(reason: string): Promise<void> {
         return;
       }
 
-      await m.checkServerUpdatesForInstalls(uid, {
+      const serverCheck = await m.checkServerUpdatesForInstalls(uid, {
         shouldContinue,
         minIntervalMs: MARKETPLACE_SERVER_CHECK_INTERVAL_MS,
       });
       const result = await m.reconcileInstalls(uid, { shouldContinue });
+      // 只改状态（Hub 停用、要求的客户端版本变化）不会走"拉取新内容"，界面原来不刷新；
+      // 本机安装记录有任何变化都通知渲染进程重读列表，卡片才能及时显示"已停用"之类的状态。
+      // 不含 patched_*：它是对每条记录的幂等元数据补丁，每轮都非零，会让界面反复无谓刷新。
+      const installsChanged = (serverCheck.updated_agents || 0) + (serverCheck.updated_skills || 0)
+        + result.pulled_agents + result.pulled_skills + result.pruned_agents + result.pruned_skills
+        + result.restored_agents + result.restored_skills;
+      if (installsChanged > 0) ipc.broadcastToRenderer('marketplace:installs-changed', { reason, changed: installsChanged });
       if (
         result.pulled_agents || result.pulled_skills
         || result.pruned_agents || result.pruned_skills
@@ -1602,6 +1626,7 @@ if (!gotLock) {
     showMainWindow();
   });
   void app.whenReady().then(async () => {
+    await installSystemProxyDispatcher();
     await runBootSelfCheck();
 
     // 版本迁移：检测版本变化，自动清理旧数据
@@ -1732,12 +1757,17 @@ if (!gotLock) {
     }
     const stopRecallCapture = startRecallCaptureOrchestrator();
     app.once('before-quit', stopRecallCapture);
-    const stopGroupKstarClosure = startGroupKstarClosure();
-    app.once('before-quit', stopGroupKstarClosure);
-    const stopAutoCloseRecovery = startAutoCloseRecovery();
-    app.once('before-quit', stopAutoCloseRecovery);
+    void startKstarClosureOrchestrators().then((stoppers) => {
+      kstarClosureStoppers = stoppers;
+    });
+    app.once('before-quit', () => { for (const stop of kstarClosureStoppers) stop(); });
     const stopGroupChatRecallTerminalProofs = startGroupChatRecallTerminalProofs();
     app.once('before-quit', stopGroupChatRecallTerminalProofs);
+    // Promoted (background) CLI runs outlive their turn on purpose, so nothing in
+    // the dispatch path can reach them any more — and Node would refuse to exit
+    // while their children live. Stop their process trees here; each one's
+    // detached continuation still records the terminal state afterwards.
+    app.once('before-quit', () => { killAllPromotedRuns('app-quit'); });
     const stopTaskAutoArchive = startTaskAutoArchiveOrchestrator();
     app.once('before-quit', stopTaskAutoArchive);
     // 会议产物沉淀：订阅会议域环节完成事件，把四件套（转写 / 纠错转写 / 纪要 / 待办）
@@ -1901,7 +1931,7 @@ if (!gotLock) {
       MARKETPLACE_STARTUP_CHECK_DELAY_MS,
     );
     // 保守回收：启动期一次。**不挂在 6 小时检查周期上**——回收无时效性，
-    // 且三条删除条件任一不满足即不删、任何异常本轮删 0（FR-052 / FR-053）。
+    // 且三条删除条件任一不满足即不删、任何异常本轮删 0。
     registerDeferred(
       'marketplace:version-gc',
       async () => {
@@ -1938,22 +1968,41 @@ if (!gotLock) {
       void uid;
     });
 
-    // recall:correct-seed-maturity 已随出身收敛退役（2026-09-20）：一次性
-    // 历史归档修正早已空转，出身单值化后判据不复存在（见 asset-service 注释）。
-    // 2026-08-15 UI 优化：旧 KStar 线资产带英文技术标题（'Reusable experience
-    // lesson (requirement-level)' 等），迁移为中文可读。幂等，修完空转。
+    // Idempotently replace legacy KStar technical titles with readable titles.
     registerDeferred('recall:migrate-legacy-titles', async () => {
       const { migrateLegacyUserFacingTitles } = await import('./features/recall/asset-service');
       await migrateLegacyUserFacingTitles(users.getActiveUserId());
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
-    // A 轨道（2026-09-13 scope 枚举化）：存量自由文本 scope（"用户全局画像"）
-    // 归一为受控词表——否则自动投影永远 scope_mismatch，确认资产在正式通道
-    // 失效。幂等；迁移会同步刷新仍存活 committed 投影的版本快照（2026-09-14
-    // 补——此前"跳过被引用资产"的说法与实现相反，committed 校验器的版本
-    // 强校验会让注入整体失败）。
+    // Normalize legacy free-text scopes to the controlled vocabulary so
+    // confirmed assets remain eligible for automatic projection. The migration
+    // is idempotent and refreshes live committed projections' version snapshots
+    // to preserve strict version validation.
     registerDeferred('recall:migrate-legacy-scopes', async () => {
       const { migrateLegacyFreeTextScopes } = await import('./features/recall/asset-service');
       await migrateLegacyFreeTextScopes(users.getActiveUserId());
+    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
+    // Candidate record maintenance: content format + legacy defer retirement.
+    // Per-record progress lives in candidate-migrations; read paths no longer
+    // trigger migrations, and a partial run resumes on the next boot.
+    registerDeferred('recall:candidate-record-migrations', async (signal) => {
+      const { runCandidateRecordMigrations } = await import('./features/recall/candidate-service');
+      await runCandidateRecordMigrations(users.getActiveUserId(), signal);
+    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
+    // Recover pending cognition journals and remove legacy version streams
+    // whose asset is tombstoned or absent. Purge and append share a lock;
+    // startup recovery is idempotent and tolerates individual failures.
+    registerDeferred('cognition:compatibility-recovery', async () => {
+      const { recoverCognitionProjection } = await import('./features/cognition_bridge');
+      const { applyCognitionDeltas } = await import('./features/cognition_kernel/store');
+      const journal = await applyCognitionDeltas(users.getActiveUserId(), []);
+      if (!journal.ok || journal.pendingHistory) log.warn('cognition journal recovery incomplete', { error: journal.error || 'history projection pending' });
+      await recoverCognitionProjection(users.getActiveUserId());
+      const { recoverAbilityAssetVersionJournals } = await import('./features/recall/asset-service');
+      await recoverAbilityAssetVersionJournals(users.getActiveUserId());
+    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
+    registerDeferred('recall:purge-version-stream-sweep', async () => {
+      const { sweepPurgedAbilityAssetVersionStreams } = await import('./features/recall/asset-service');
+      await sweepPurgedAbilityAssetVersionStreams(users.getActiveUserId());
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     // 旧 USER.md / MEMORY.md 是用户数据，不在启动时自动归属迁移。用户须先
     // 在记忆内容页查看来源和原文、逐条选择并确认；preview 是只读，只有确认
@@ -1995,13 +2044,26 @@ if (!gotLock) {
       const uid = users.getActiveUserId();
       if (uid) await recoverRecallCaptures(uid);
     }, 'parallel', BOOT_HEAVY_DISK_DELAY_MS, { resourceClass: 'disk', preferIdle: true });
+    // 夜间增量清扫：低频自续期；窗口内/错过补跑都由内部判定，
+    // 应用未运行不假装完成，恢复可运行后续办。
+    registerDeferred('recall:nightly-sweep', () => {
+      const uid = users.getActiveUserId();
+      if (uid) startNightlyCaptureSweepLoop(uid);
+    }, 'parallel', BOOT_HEAVY_DISK_DELAY_MS, { resourceClass: 'disk', preferIdle: true });
+    // 本体整体暂停退役迁移：幂等 no-op 安全，逐版本入历史可恢复。
+    registerDeferred('recall:ontology-pause-retirement', async () => {
+      const uid = users.getActiveUserId();
+      if (!uid) return;
+      const { retireOntologyModulePause } = await import('./features/cognition/ontology/service');
+      await retireOntologyModulePause(uid);
+    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     registerDeferred('recall:validation-recovery', async () => {
       const uid = users.getActiveUserId();
       if (!uid) return;
       const { recoverValidationApplications } = await import('./features/recall/validation-service');
       await recoverValidationApplications(uid);
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
-    // 保留期到期清理（specs/008 T005）：启动后跑一轮，此后低频自续期。
+    // 保留期到期清理：启动后跑一轮，此后低频自续期。
     // 「到期自动彻底删除」的级联清理链见 features/recall/asset-retention-service。
     registerDeferred('recall:retention-sweep', async () => {
       const uid = users.getActiveUserId();
@@ -2009,7 +2071,7 @@ if (!gotLock) {
       const { startAbilityAssetRetentionLoop } = await import('./features/recall/asset-retention-service');
       startAbilityAssetRetentionLoop(uid);
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
-    // 后台巡检（specs/008 US-405）：低频自续期，**只报不改**；开关关掉后不再自动跑。
+    // 后台巡检：低频自续期，**只报不改**；开关关掉后不再自动跑。
     registerDeferred('recall:asset-inspection', async () => {
       const uid = users.getActiveUserId();
       if (!uid) return;

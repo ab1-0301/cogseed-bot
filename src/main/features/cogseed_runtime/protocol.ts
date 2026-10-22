@@ -16,7 +16,14 @@ import type { RuntimeToolPolicy } from './kernel/types';
 
 export const COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION = 2;
 
-export type RuntimeStatus = 'started' | 'running' | 'completed' | 'failed' | 'cancelled';
+/**
+ * `background` (decision 1B) marks a run that outlived its turn: the CLI process
+ * was promoted instead of killed (see the B line / `promoteOnDeadline`), so the
+ * run is still alive but no longer owns the foreground turn. It is deliberately
+ * NOT terminal — completion/failure still arrives later as `completed`/`failed`,
+ * and readers must treat it like `running` for liveness purposes.
+ */
+export type RuntimeStatus = 'started' | 'running' | 'background' | 'completed' | 'failed' | 'cancelled';
 
 export interface RuntimeTextContext {
   type: 'text';
@@ -133,7 +140,7 @@ export const RUNTIME_HOST_TOOL_NAMES = Object.freeze([
   // They let an isolated Worker wait for the main-process human approval gate
   // and append the eventual execution outcome to its local audit journal.
   'desktop_connector_list_tools', 'desktop_connector_call_tool',
-  'action_approval_request', 'action_approval_execution',
+  'action_approval_request', 'action_approval_execution', 'ontology_operation_preflight',
 ] as const);
 
 export type RuntimeHostToolName = typeof RUNTIME_HOST_TOOL_NAMES[number];

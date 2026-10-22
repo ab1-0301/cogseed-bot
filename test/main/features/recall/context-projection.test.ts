@@ -1,3 +1,4 @@
+import { createNightlyCandidateFixture } from '../../../helpers/nightly-formation-fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -25,14 +26,39 @@ async function elevateToTransferVerified(assetId: string) {
 }
 
 async function modules() { const [candidates, assets, refs, projection] = await Promise.all([import('../../../../src/main/features/recall/candidate-service'), import('../../../../src/main/features/recall/asset-service'), import('../../../../src/main/features/recall/workspace-refs'), import('../../../../src/main/features/recall/context-projection')]); return { candidates, assets, refs, projection }; }
-async function createAsset(spaceId?: string) { const { candidates } = await modules(); const candidate = await candidates.saveRecallCandidate('user-a', { judgment: 'Preserve source evidence in reviews.', summary: 'Evidence preservation rule', suggestedType: 'rule', applicableWhen: ['Formal review with traceable evidence'], forbiddenWhen: ['Informal discussion without a review decision'], suggestedScope: 'review,project', ...(spaceId ? { spaceId } : {}), sourceRefs: [{ kind: 'execution', id: 'exec-a' }, { kind: 'memory', id: 'mem-a' }] }); const promoted = await candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user', forceCreateSimilar: true });
+it('six-node closure: retrieves full asset content and accepts a long ordinary task without losing its final condition', async () => {
+  vi.stubEnv('COGSEED_RECALL_BASELINE_TOP', '1');
+  const { candidates, assets, projection } = await modules();
+  const judgment = 'Review evidence carefully. '.repeat(65) + 'Keep the signed decision and rollback evidence together.';
+  const candidate = await createNightlyCandidateFixture('user-a', { judgment, summary: 'Evidence review', value: 'Reusable source review guidance.',
+    suggestedType: 'cognition', suggestedAction: 'create', suggestedScope: 'general', sourceRefs: [],
+    applicableWhen: ['governed review'], forbiddenWhen: ['discarding a signed decision'] });
+  const saved = await candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user' });
+  await assets.setAbilityAssetMaturity('user-a', saved.asset.id, 'transfer_validated');
+  const unrelated = await createNightlyCandidateFixture('user-a', { judgment: 'Plan mountain routes before climbing.', summary: 'Mountain navigation',
+    value: 'Reusable route guidance.', suggestedType: 'cognition', suggestedScope: 'general', suggestedAction: 'create', sourceRefs: [], applicableWhen: ['mountain journeys'] });
+  const other = await candidates.promoteRecallCandidate('user-a', unrelated.id, { actor: 'user' });
+  await assets.setAbilityAssetMaturity('user-a', other.asset.id, 'transfer_validated');
+  const task = 'Read the supplied context. '.repeat(100) + 'Review the signed decision; preserve rollback evidence.';
+  const embedTexts = vi.fn(async (texts: string[]) => texts.map(text => text.includes('Plan mountain routes') ? [0, 1] : [1, 0]));
+  const result = await projection.createAutomaticContextProjection('user-a', { taskRunId: 'long-task', taskText: task },
+    { embedTexts, assessApplicability: fakeApplicabilityAssessment });
+  expect(result?.assetIds).toEqual([saved.asset.id]);
+  expect(result?.omittedRefs).toContainEqual({ assetId: other.asset.id, reason: 'low_relevance' });
+  const embedded = embedTexts.mock.calls[0][0];
+  expect(embedded[0]).toBe(task);
+  const relevantProfile = embedded.find(text => text.includes('Keep the signed decision and rollback evidence together.'));
+  expect(relevantProfile).toContain('Keep the signed decision and rollback evidence together.');
+  expect(relevantProfile).toContain('discarding a signed decision');
+});
+async function createAsset(spaceId?: string) { const { candidates } = await modules(); const candidate = await createNightlyCandidateFixture('user-a', { judgment: 'Preserve source evidence in reviews.', summary: 'Evidence preservation rule', suggestedType: 'rule', applicableWhen: ['Formal review with traceable evidence'], forbiddenWhen: ['Informal discussion without a review decision'], suggestedScope: 'review,project', ...(spaceId ? { spaceId } : {}), sourceRefs: [{ kind: 'execution', id: 'exec-a' }, { kind: 'memory', id: 'mem-a' }] }); const promoted = await candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user', forceCreateSimilar: true });
 
   await elevateToTransferVerified(promoted.asset.id);
   return promoted; }
 
 async function createAssetWith(input: { judgment: string; summary: string; scope?: string; sourceId: string; spaceId?: string }) {
   const { candidates } = await modules();
-  const candidate = await candidates.saveRecallCandidate('user-a', {
+  const candidate = await createNightlyCandidateFixture('user-a', {
     judgment: input.judgment,
     summary: input.summary,
     suggestedType: 'rule',
@@ -57,7 +83,7 @@ async function createAutomaticAssetWith(input: {
 }) {
   const { candidates } = await modules();
   const sourceKind = input.sourceKind || 'conversation';
-  const candidate = await candidates.saveRecallCandidate('user-a', {
+  const candidate = await createNightlyCandidateFixture('user-a', {
     judgment: input.judgment,
     summary: input.summary,
     suggestedType: 'rule',
@@ -77,6 +103,25 @@ async function createAutomaticAssetWith(input: {
   return promoted;
 }
 
+/** 歧义裁决双打：未在任务文本中字面命中的 applicable/forbidden 条件会被判为
+ * 歧义并交模型裁决；单测没有模型，不补双打就 fail-closed 成
+ * semantic_applicability_unresolved、整次自动投影返回 undefined。
+ * decisions 需逐字引用任务与资产内容各恰好一处（解析器的字面证据校验），
+ * 故引用任务与 statement 的收尾片段（夹具的结尾句均只出现一次）。 */
+const fakeApplicabilityAssessment = async (message: string) => {
+  const request = JSON.parse(message) as { currentTask: string;
+    candidates: Array<{ assetId: string; version: string; statement: string }> };
+  const taskQuote = request.currentTask.slice(-60) || request.currentTask;
+  return JSON.stringify({ decisions: request.candidates.map((candidate, index) => ({
+    assetId: candidate.assetId,
+    version: candidate.version,
+    verdict: 'applicable',
+    reason: 'Synthetic fixture adjudication for automatic projection tests.',
+    taskQuote,
+    assetQuote: candidate.statement.slice(-60) || candidate.statement,
+    rank: index,
+  })) });
+};
 const fakeSemanticOptions = {
   embedTexts: async (texts: string[]) => texts.map((text) => {
     const lower = text.toLowerCase();
@@ -84,12 +129,13 @@ const fakeSemanticOptions = {
     if (lower.includes('database')) return [0, 1];
     return [0.2, 0.2];
   }),
+  assessApplicability: fakeApplicabilityAssessment,
 };
 
 describe('Recall context projection scope policy', () => {
   async function promoteScopedAsset(judgment: string, sourceId: string) {
     const { candidates } = await modules();
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment,
       summary: 'Review knowledge fixture',
       suggestedType: 'rule',
@@ -200,15 +246,30 @@ describe('RecallView and ContextProjection', () => {
     const { asset } = await createAsset('workspace-a');
     const { refs, assets, projection } = await modules();
     await refs.addWorkspaceAssetReference('user-a', { assetId: asset.id, workspaceId: 'workspace-a', scope: 'review' });
-    const otherCandidate = await (await modules()).candidates.saveRecallCandidate('user-a', { judgment: 'Only use archived data with confirmation.', summary: 'Archived data confirmation', suggestedType: 'rule', applicableWhen: ['Archive restoration and audit'], forbiddenWhen: ['Live operational changes'], suggestedScope: 'archive', sourceRefs: [{ kind: 'memory', id: 'mem-b' }] });
+    const otherCandidate = await createNightlyCandidateFixture('user-a', { judgment: 'Only use archived data with confirmation.', summary: 'Archived data confirmation', suggestedType: 'rule', applicableWhen: ['Archive restoration and audit'], forbiddenWhen: ['Live operational changes'], suggestedScope: 'archive', sourceRefs: [{ kind: 'memory', id: 'mem-b' }] });
     const other = await (await modules()).candidates.promoteRecallCandidate('user-a', otherCandidate.id, { actor: 'user' });
     await assets.pauseAbilityAsset('user-a', other.asset.id, { actor: 'user', reason: 'not ready' });
 
     const preview = await projection.previewContextProjection('user-a', { taskRunId: 'task-a', workspaceId: 'workspace-a', purpose: 'review', authorization: 'user_confirmed' });
     expect(preview.status).toBe('preview');
     expect(preview.assetIds).toEqual([asset.id]);
-    expect(preview.sourceRefs.map((ref) => ref.id)).toEqual(['exec-a', 'mem-a']);
+    expect(preview.sourceRefs.map((ref) => ref.id)).toEqual(asset.evidenceRefs.map(ref => ref.id));
+    expect(preview.sourceRefs.map((ref) => ref.id)).toEqual(expect.arrayContaining(['exec-a', 'mem-a']));
     expect(preview.omittedRefs).toEqual(expect.arrayContaining([expect.objectContaining({ assetId: other.asset.id, reason: 'asset_paused' })]));
+  });
+
+  it('gives unconfirmed previews a default 7-day expiry and leaves confirmed projections without one', async () => {
+    const { projection } = await modules();
+    const preview = await projection.previewContextProjection('user-a', { taskRunId: 'task-preview-default-expiry', purpose: 'review' });
+    expect(preview.status).toBe('preview');
+    expect(preview.expiresAt).toBeDefined();
+    const ttlMs = Date.parse(preview.expiresAt!) - Date.parse(preview.createdAt);
+    expect(ttlMs).toBeGreaterThan(6.9 * 864e5);
+    expect(ttlMs).toBeLessThan(7.1 * 864e5);
+
+    const confirmed = await projection.previewContextProjection('user-a', { taskRunId: 'task-confirmed-no-expiry', purpose: 'review', confirm: true });
+    expect(confirmed.status).toBe('confirmed');
+    expect(confirmed.expiresAt).toBeUndefined();
   });
 
   it('excludes archived, deleted, and purged assets from a projection preview', async () => {
@@ -265,7 +326,7 @@ describe('RecallView and ContextProjection', () => {
     expect(preview.assetIds).not.toContain(scopeMismatch.asset.id);
   });
 
-  it('automatic full-text injection stays OFF by default (2026-09-22 反转)', async () => {
+  it('automatic full-text injection stays OFF by default', async () => {
     const { createAutomaticContextProjection } = await import('../../../../src/main/features/recall/context-projection');
     const users = await import('../../../../src/main/features/users');
     users.activateUser('user-baseline-off');
@@ -282,8 +343,8 @@ describe('RecallView and ContextProjection', () => {
   });
 
   it('creates one confirmed automatic projection from only high-relevance active assets', async () => {
-    // 2026-09-22 起正文自动注入默认关闭；这两条锁定选择机制本身的测试显式
-    // 打开旧行为（COGSEED_RECALL_BASELINE_TOP>0），机制代码保留作回滚通道。
+    // Explicitly enable baseline injection to exercise selection independently
+    // of the default-off configuration.
     vi.stubEnv('COGSEED_RECALL_BASELINE_TOP', '8');
     const oauth = await createAutomaticAssetWith({
       judgment: 'Review OAuth callback and token exchange security.',
@@ -568,12 +629,38 @@ describe('RecallView and ContextProjection', () => {
       expect.objectContaining({ id: first.id }),
     ]);
   });
+
+  it('treats an unparseable expiresAt as malformed and skips the projection fail-closed', async () => {
+    const { projection } = await modules();
+    const recallStore = await import('../../../../src/main/features/recall/store');
+    // 损坏/手改的过期串会让 Date.parse 得 NaN，使所有过期比较恒 false——
+    // confirmed 投影将永不过期、每轮继续注入。读侧必须与其他损坏字段一样 fail-closed。
+    await recallStore.writeRecallJsonRecord('user-a', 'projections', 'proj-bad-expiry', {
+      schemaVersion: 2, ownerId: 'user-a', id: 'proj-bad-expiry', taskRunId: 'task-bad-expiry',
+      purpose: 'review', authorization: 'user_confirmed', assetIds: [], sourceRefs: [], omittedRefs: [],
+      status: 'confirmed', confirmedAt: '2026-09-01T00:00:00.000Z', decidedAt: '2026-09-01T00:00:00.000Z',
+      expiresAt: 'not-a-date', createdAt: '2026-09-01T00:00:00.000Z',
+    });
+    await recallStore.writeRecallJsonRecord('user-a', 'projections', 'proj-good-expiry', {
+      schemaVersion: 2, ownerId: 'user-a', id: 'proj-good-expiry', taskRunId: 'task-good-expiry',
+      purpose: 'review', authorization: 'user_confirmed', assetIds: [], sourceRefs: [], omittedRefs: [],
+      status: 'preview', expiresAt: '2000-01-01T00:00:00.000Z', createdAt: '2026-09-02T00:00:00.000Z',
+    });
+
+    await expect(projection.listContextProjections('user-a', { includeExpired: true })).resolves.toEqual([
+      expect.objectContaining({ id: 'proj-good-expiry', status: 'expired' }),
+    ]);
+    await expect(projection.readContextProjection('user-a', 'proj-bad-expiry'))
+      .rejects.toThrow(/malformed context projection expiry/i);
+    await expect(projection.readContextProjection('user-a', 'proj-good-expiry'))
+      .resolves.toMatchObject({ id: 'proj-good-expiry', status: 'preview' });
+  });
 });
 
 describe('Recall projection auto-confirm and semantic Top-N', () => {
   async function promoteAsset(judgment: string, sourceId: string, scope: string) {
     const { candidates } = await modules();
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment,
       summary: 'Fixture lesson',
       suggestedType: 'rule',
@@ -1009,7 +1096,7 @@ describe('Recall projection auto-confirm and semantic Top-N', () => {
 describe('Recall retrieval quality regression', () => {
   async function promoteAsset(judgment: string, sourceId: string, scope: string) {
     const { candidates } = await modules();
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment,
       summary: 'Fixture lesson',
       suggestedType: 'rule',
@@ -1132,7 +1219,7 @@ describe('Recall ontology-assisted hybrid retrieval', () => {
     sourceId: string;
   }) {
     const { candidates } = await modules();
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment: input.judgment,
       summary: `${input.field}守则`,
       suggestedType: 'rule',
@@ -1186,7 +1273,7 @@ describe('Recall ontology-assisted hybrid retrieval', () => {
       judgment: '验证 OAuth 回调目标。',
       sourceId: 'exec-dual',
     });
-    const semanticOnly = await (await modules()).candidates.saveRecallCandidate('user-a', {
+    const semanticOnly = await createNightlyCandidateFixture('user-a', {
       judgment: '验证 OAuth token exchange。',
       summary: 'OAuth token exchange',
       suggestedType: 'rule',
@@ -1218,12 +1305,14 @@ describe('Recall ontology-assisted hybrid retrieval', () => {
 describe('Recall retrieval refinement', () => {
   async function promoteAsset(judgment: string, sourceId: string, scope: string, type: 'rule' | 'template' | 'skill_method' | 'personal' = 'rule') {
     const { candidates } = await modules();
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment,
       summary: 'Fixture lesson',
       suggestedType: type,
       ...(type === 'rule' ? {
-        applicableWhen: ['OAuth review and callback validation'],
+        // applicableWhen 现已进入语义匹配文本（#98 设计：内容维度参与相似度），
+        // 措辞不能撞上 type/scope 标签词（rule/review），否则标签断言自相矛盾。
+        applicableWhen: ['OAuth callback and consent validation'],
         forbiddenWhen: ['Unrelated casual conversation'],
       } : {}),
       suggestedScope: scope,
@@ -1263,7 +1352,7 @@ describe('Recall retrieval refinement', () => {
     const { candidates, projection } = await modules();
     const groups = await import('../../../../src/main/features/personal_ontology_groups');
     const group = await groups.createGroup('user-a', '代码审查规范');
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment: 'OAuth callback review must check state.',
       summary: 'Callback review checklist',
       suggestedType: 'rule',
@@ -1374,7 +1463,7 @@ describe('committed projection knowledge boundary', () => {
 
   it('includes a space-attributed asset in its own workspace without an explicit workspace reference', async () => {
     const { candidates, projection, refs } = await modules();
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment: 'Space-owned OAuth lesson injects in its own space.',
       summary: 'Lesson scoped by space',
       suggestedType: 'rule',
@@ -1400,7 +1489,7 @@ describe('committed projection knowledge boundary', () => {
 
   it('includes assets from OTHER workspaces in a space conversation (资产池全局共享)', async () => {
     const { candidates, projection, refs } = await modules();
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment: 'Workspace-B lesson is part of the shared pool for workspace-a.',
       summary: 'Shared pool lesson',
       suggestedType: 'rule',
@@ -1427,7 +1516,7 @@ describe('committed projection knowledge boundary', () => {
   it('real-world shape: scope=space / scope=general assets pass the purpose gate in previews', async () => {
     const { candidates, projection, refs } = await modules();
     // 真实资产形态：suggestedScope='space'（发布公告五段式、信息架构四层法）
-    const spaceAsset = await candidates.saveRecallCandidate('user-a', {
+    const spaceAsset = await createNightlyCandidateFixture('user-a', {
       judgment: '发布类公告应包含：背景、变更点、影响范围、生效时间、联系方式五段。',
       summary: '公告五段式规范',
       suggestedType: 'rule',
@@ -1439,7 +1528,7 @@ describe('committed projection knowledge boundary', () => {
     await elevateToTransferVerified(spacePromoted.asset.id);
     await refs.removeWorkspaceAssetReference('user-a', `war-${spacePromoted.asset.id}-workspace-a`);
     // 真实资产形态：scope='general'（KSTAR gap 资产，无空间归属）
-    const generalAsset = await candidates.saveRecallCandidate('user-a', {
+    const generalAsset = await createNightlyCandidateFixture('user-a', {
       judgment: '编号/短码缺少项目上下文时应先向用户确认所指目标。',
       summary: '待修正经验：短码缺上下文',
       suggestedType: 'rule',
@@ -1469,7 +1558,7 @@ describe('committed projection knowledge boundary', () => {
 
   it('a disabled workspace reference still blocks a space-attributed asset', async () => {
     const { candidates, projection, refs } = await modules();
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment: 'Disabled lesson stays out.',
       summary: 'Lesson that stays out',
       suggestedType: 'rule',
@@ -1493,7 +1582,7 @@ describe('committed projection knowledge boundary', () => {
   });
 });
 
-describe('模型自选投影的撤销（2026-09-18）', () => {
+describe('模型自选投影的撤销', () => {
   it('撤销幂等；不存在/非模型自选各给明确拒绝', async () => {
     const projection = await import('../../../../src/main/features/recall/context-projection');
     const created = await projection.previewContextProjection('user-a', {
@@ -1523,13 +1612,13 @@ describe('模型自选投影的撤销（2026-09-18）', () => {
       .rejects.toThrow('not model-selected');
   });
 
-describe('撤销在时间线里可见（2026-09-18）', () => {
+describe('撤销在时间线里可见', () => {
   it('已撤销的模型自选投影产生"已撤销"事件，未撤销的仍是"已带入"', async () => {
     const projection = await import('../../../../src/main/features/recall/context-projection');
     const timeline = await import('../../../../src/main/features/recall/timeline-service');
     const candidates = await import('../../../../src/main/features/recall/candidate-service');
 
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment: '撤销可见性用例：这条资产要被挂上一次再撤销。',
       summary: 'revoke-visibility',
       suggestedType: 'rule',
@@ -1554,7 +1643,7 @@ describe('撤销在时间线里可见（2026-09-18）', () => {
   });
 });
 
-describe('用户 @ 钉住投影的撤销（2026-09-25 验收修复 US-601 AC3 / US-602 AC3）', () => {
+describe('用户 @ 钉住投影的撤销', () => {
   async function pinAsset(purposeTaskRun: string) {
     const { projection } = await modules();
     const promoted = await createAsset();
@@ -1573,7 +1662,7 @@ describe('用户 @ 钉住投影的撤销（2026-09-25 验收修复 US-601 AC3 / 
     const { projection, pinned } = await pinAsset('user-attach-pin-a');
     expect(pinned.status).toBe('confirmed');
 
-    // 引用回执必须可撤销（US-601 AC3）：否则"我挂上去的就下不来"。
+    // 用户钉住的引用回执必须支持撤销。
     const first = await projection.revokeUserPinnedProjection('user-a', pinned.id);
     expect(first.status).toBe('revoked');
     // 幂等：重复撤销返回同一终态，不报错、不产生第二份状态。
@@ -1617,14 +1706,14 @@ describe('用户 @ 钉住投影的撤销（2026-09-25 验收修复 US-601 AC3 / 
   });
 });
 
-describe('注入体量对比（2026-09-18，可用高效）：模型自选的增量必须远小于整块上限', () => {  it('带一条会话投影时的提示词块，比不带多出的是"这几条资产的正文"，且整块仍 ≤ 14000', async () => {
+describe('注入体量对比：模型自选的增量必须远小于整块上限', () => {  it('带一条会话投影时的提示词块，比不带多出的是"这几条资产的正文"，且整块仍 ≤ 14000', async () => {
     const promptInjection = await import('../../../../src/main/features/recall/prompt-injection');
     const projection = await import('../../../../src/main/features/recall/context-projection');
     const candidates = await import('../../../../src/main/features/recall/candidate-service');
 
     // 造一条有正文体积的资产
     const body = '性能类提问必须用真实日志做分层归因：先拆链路、再定位瓶颈、最后只给一个可优化项。'.repeat(8);
-    const candidate = await candidates.saveRecallCandidate('user-a', {
+    const candidate = await createNightlyCandidateFixture('user-a', {
       judgment: `${body}（体积对比用例）`,
       summary: 'volume',
       suggestedType: 'rule',
@@ -1715,4 +1804,23 @@ describe('model-selected projection accounting', () => {
     const revokedCard = await buildProjectionCard('user-a', repeated.id);
     expect(revokedCard.status).toBe('revoked');
   });
+});
+
+it('records an all-unassessed semantic result without creating an empty projection or calling a model', async () => {
+  vi.stubEnv('COGSEED_RECALL_BASELINE_TOP', '1');
+  const { candidates, assets, projection } = await modules();
+  const candidate = await createNightlyCandidateFixture('user-a', { judgment: 'Review the signed evidence before deciding.',
+    summary: 'Synthetic evidence review', value: 'Reusable decision method.', suggestedType: 'cognition',
+    contentCategory: 'method', suggestedAction: 'create', suggestedScope: 'general', sourceRefs: [], applicableWhen: ['governed reviews'] });
+  const { asset } = await candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user' });
+  await assets.setAbilityAssetMaturity('user-a', asset.id, 'transfer_validated');
+  const assessApplicability = vi.fn();
+  const result = await projection.createAutomaticContextProjection('user-a', {
+    taskRunId: 'unassessed-task', taskText: 'Review the signed evidence. ' + 'Context. '.repeat(11_000),
+  }, { embedTexts: async texts => texts.map(() => [1, 0]), assessApplicability });
+  expect(result).toBeUndefined(); expect(assessApplicability).not.toHaveBeenCalled();
+  const { listInjectionReceipts } = await import('../../../../src/main/features/recall/injection-receipt');
+  expect(await listInjectionReceipts('user-a', 'unassessed-task')).toEqual([
+    expect.objectContaining({ assetId: asset.id, assetVersion: asset.version, status: 'omitted', reason: 'prompt_budget' }),
+  ]);
 });

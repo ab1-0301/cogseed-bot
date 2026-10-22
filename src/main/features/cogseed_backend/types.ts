@@ -30,7 +30,10 @@ export type CogSeedTaskStatus =
   | 'completed'
   | 'failed'
   | 'cancelled'
-  | 'recoverable';
+  | 'recoverable'
+  // Decision 1B: the run outlived its turn and keeps going in the background.
+  // Deliberately NOT terminal — a later completed/failed still supersedes it.
+  | 'background';
 
 export type CogSeedTaskExecutionKind = 'cogseed-native' | 'local-cli' | 'group-chat';
 export type CogSeedResultDeliveryState = 'not-applicable' | 'pending' | 'delivered' | 'pending-recovery';
@@ -75,6 +78,8 @@ export interface CogSeedTaskRecord {
   spaceId?: string;
   worktreeName?: string;
   conversationId?: string;
+  /** Decision 1B/2: the p3394 background job this task was promoted into. */
+  backgroundJobId?: string;
   agentId?: string;
   executionKind?: CogSeedTaskExecutionKind;
   /** Delivery of the terminal result into the bound CogSeed conversation.

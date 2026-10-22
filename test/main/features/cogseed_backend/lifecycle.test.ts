@@ -286,3 +286,12 @@ describe('CogSeed task lifecycle', () => {
     expect(retried.skillVersionPinStatus).toBe('pinned');
   });
 });
+
+describe('CogSeed task lifecycle › background runs (decision 1B)', () => {
+  it('counts a promoted run as live but not executing', async () => {
+    const lifecycle = await import('../../../../src/main/features/cogseed_backend/lifecycle');
+    expect(lifecycle.isCogSeedTaskActiveStatus('background')).toBe(true);
+    expect(lifecycle.isCogSeedTaskExecutingStatus('background')).toBe(false);
+  });
+
+});

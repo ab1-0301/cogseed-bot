@@ -201,6 +201,12 @@ function _getLineLock(filePath: string): MutexInterface {
   return m;
 }
 
+/** Run a JSONL read/rewrite under the same per-file lock as appendJsonlAtomic.
+ *  Use for destructive redaction that must not race a concurrent append. */
+export async function withJsonlLineLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+  return _getLineLock(filePath).runExclusive(fn);
+}
+
 async function _loadLineCount(filePath: string): Promise<number> {
   try {
     const text = await fsp.readFile(filePath, 'utf8');
@@ -215,6 +221,19 @@ export interface AtomicAppendResult<T = unknown> {
   msgIndex: number;
 }
 
+/** Options for {@link appendJsonlAtomic}. */
+export interface AtomicAppendOptions {
+  /**
+   * 防拼接（recall 版本流等只追加 JSONL 启用）：文件存在、非空且
+   * 末字节不是换行（云同步冲突/崩溃截断出的撕裂半行）时，先补一个换行把
+   * 撕裂行隔离成独立坏行再正常追加。不修复的话 appendFile 会把新记录直接
+   * 拼进坏行——坏行吞掉下一条合法记录（撕裂前的字节全部保留，读侧逐行
+   * 降级跳过）。默认关闭：行锁内多一次 stat+末字节读，只有需要该保证的
+   * 调用方付费。
+   */
+  repairTornTail?: boolean;
+}
+
 /**
  * Append one JSON record and return its zero-based line index atomically.
  *
@@ -222,10 +241,38 @@ export interface AtomicAppendResult<T = unknown> {
  * no "count after append" race. Used by chat/skill/agent message writers so
  * the search indexer can be told the exact position without re-scanning.
  */
-export async function appendJsonlAtomic<T>(filePath: string, record: T): Promise<AtomicAppendResult<T>> {
+export async function appendJsonlAtomic<T>(
+  filePath: string,
+  record: T,
+  options: AtomicAppendOptions = {},
+): Promise<AtomicAppendResult<T>> {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   const lock = _getLineLock(filePath);
   return lock.runExclusive(async () => {
+    if (options.repairTornTail) {
+      let size = 0;
+      let lastByte = 0x0a;
+      try {
+        const stat = await fsp.stat(filePath);
+        size = stat.size;
+        if (size > 0) {
+          const handle = await fsp.open(filePath, 'r');
+          try {
+            const tail = Buffer.alloc(1);
+            await handle.read(tail, 0, 1, size - 1);
+            lastByte = tail[0];
+          } finally {
+            await handle.close();
+          }
+        }
+      } catch {
+        // stat/open 失败按「无既有文件」处理：下面的 appendFile 自会建目录建文件。
+      }
+      if (size > 0 && lastByte !== 0x0a) {
+        await fsp.appendFile(filePath, '\n', 'utf8');
+        // 补的是换行不是内容行，行数缓存语义（非空行计数）不变。
+      }
+    }
     let count = _lineCounts.get(filePath);
     if (count === undefined) {
       count = await _loadLineCount(filePath);
@@ -244,6 +291,41 @@ export async function appendJsonlAtomic<T>(filePath: string, record: T): Promise
 export function invalidateLineCount(filePath: string): void {
   _lineCounts.delete(filePath);
   _lineLocks.delete(filePath);
+}
+
+/** Result of a locked whole-stream removal: whether the file existed. */
+export interface RemoveJsonlStreamResult {
+  existed: boolean;
+}
+
+/**
+ * Remove a whole JSONL stream under the same file lock as appendJsonlAtomic
+ * purge 删整流必须与在途 append 互斥——裸 fs.rm 会在
+ * 行锁排队中的 append 落地前把文件删掉，让那条 append 用 appendFile 重建流
+ * 文件（purged 资产的版本快照复活）。锁内删除后同步清掉行数缓存，下一次
+ * append 重新计数而不是复用已删文件的 stale 计数。文件不存在视为已达成
+ * 目标（清除要可重入），返回 existed=false 供调用方区分是否真的删过。
+ */
+export async function removeJsonlStream(
+  filePath: string,
+): Promise<RemoveJsonlStreamResult> {
+  const lock = _getLineLock(filePath);
+  let existed = true;
+  await lock.runExclusive(async () => {
+    try {
+      await fsp.rm(filePath);
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+        existed = false;
+        return;
+      }
+      throw error;
+    }
+    // 只清行数缓存、保留锁登记：锁表条目常驻与本仓其他文件锁同口径，
+    // 删锁反而会让排队中的等待者与新调用者分持两把锁失去互斥。
+    _lineCounts.delete(filePath);
+  });
+  return { existed };
 }
 
 /**
@@ -364,6 +446,8 @@ export async function rewriteJsonlRecords<T extends object>(
 export interface RemoveJsonlRecordsResult {
   kept: number;
   removed: number;
+  /** dropMalformedLines 模式下被丢弃的坏行数（无法解析、按"随清除移除"处理）。 */
+  droppedMalformed?: number;
 }
 
 /**
@@ -372,11 +456,17 @@ export interface RemoveJsonlRecordsResult {
  * stream: it is the physical-deletion primitive (e.g. removing an ability
  * asset version for real), so line-based locators are NOT preserved. Kept
  * records are re-serialized in order; removing everything deletes the file.
+ *
+ * 坏行默认仍抛错（破坏性重写不能静默丢弃无法解析的未知字节）。仅当调用方
+ * 显式传 dropMalformedLines（purge 级联清理：目标是移除，坏档不许把清除
+ * 永久卡死）时，无法解析的行按"随清除移除"处理并计入 droppedMalformed。
  */
 export async function removeJsonlRecords<T extends object>(
   filePath: string,
   keep: (record: T) => boolean,
+  options?: { dropMalformedLines?: boolean },
 ): Promise<RemoveJsonlRecordsResult> {
+  const dropMalformed = options?.dropMalformedLines === true;
   const lock = _getLineLock(filePath);
   return lock.runExclusive<RemoveJsonlRecordsResult>(async () => {
     let text: string;
@@ -387,14 +477,22 @@ export async function removeJsonlRecords<T extends object>(
     const hasTrailing = lines.length > 0 && lines[lines.length - 1] === '';
     const body = hasTrailing ? lines.slice(0, -1) : lines;
     const kept: T[] = [];
+    let droppedMalformed = 0;
     for (let index = 0; index < body.length; index += 1) {
-      if (!body[index].trim()) throw new Error(`line ${index} is empty`);
+      if (!body[index].trim()) {
+        if (dropMalformed) { droppedMalformed += 1; continue; }
+        throw new Error(`line ${index} is empty`);
+      }
       let record: T;
       try { record = JSON.parse(body[index]) as T; }
-      catch (err) { throw new Error(`line ${index} not JSON: ${(err as Error).message}`); }
+      catch (err) {
+        if (dropMalformed) { droppedMalformed += 1; continue; }
+        throw new Error(`line ${index} not JSON: ${(err as Error).message}`);
+      }
       if (keep(record)) kept.push(record);
     }
     const removed = body.length - kept.length;
+    const malformed = droppedMalformed;
     if (kept.length === 0) {
       try {
         await fsp.rm(filePath);
@@ -402,7 +500,7 @@ export async function removeJsonlRecords<T extends object>(
         if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
       }
       _lineCounts.set(filePath, 0);
-      return { kept: 0, removed };
+      return { kept: 0, removed, ...(malformed ? { droppedMalformed: malformed } : {}) };
     }
     const out = kept.map((record) => JSON.stringify(record)).join('\n') + '\n';
     const tmp = atomicTmpPath(filePath);
@@ -414,7 +512,7 @@ export async function removeJsonlRecords<T extends object>(
       throw err;
     }
     _lineCounts.set(filePath, kept.length);
-    return { kept: kept.length, removed };
+    return { kept: kept.length, removed, ...(malformed ? { droppedMalformed: malformed } : {}) };
   });
 }
 

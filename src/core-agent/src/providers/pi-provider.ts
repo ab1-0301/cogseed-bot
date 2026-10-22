@@ -12,7 +12,6 @@ import {
   stream as piStream,
   completeSimple as piCompleteSimple,
   streamSimple as piStreamSimple,
-  Type,
 } from "@earendil-works/pi-ai";
 import type {
   Model,
@@ -29,6 +28,10 @@ import type { Message, MessageContent, StreamEvent, StopReason, Usage } from "..
 import { AuthError, ProviderError, RateLimitError, ContextOverflowError } from "../shared/errors.js";
 import { createLogger } from "../shared/logger.js";
 import type { CompletionParams, CompletionResult, LLMProvider, ToolDefinition } from "./base.js";
+import {
+  TOOL_RESULT_IMAGE_BUDGET,
+  externalizeToolResultImages,
+} from "../shared/tool-result-images.js";
 
 const log = createLogger("pi-provider");
 
@@ -58,8 +61,11 @@ function cacheSafeSessionId(s: string | undefined): string | undefined {
 
 // ─── Type conversion helpers ──────────────────────────────────────────────
 
-/** Convert our internal Message[] to pi-ai Context. */
-function buildPiContext(
+/** Convert our internal Message[] to pi-ai Context.
+ *  Exported for the C1/R-09 contract test: tool-result image externalization happens
+ *  here, and pinning it through the real conversion is the only way to prove images
+ *  never leak back into a request whose model cannot take them. */
+export function buildPiContext(
   messages: Message[],
   systemPrompt?: string,
   tools?: ToolDefinition[],
@@ -86,11 +92,24 @@ function buildPiContext(
    * we accept that mid-chat switch may produce a turn the new model
    * rejects. Per-message stamping is the proper long-term fix.
    */
-  model?: { api: string; provider: string; id: string },
+  model?: { api: string; provider: string; id: string; input?: readonly string[] },
 ): PiContext {
   const piMessages: PiContext["messages"] = [];
 
-  for (const msg of messages) {
+  // C1/R-09 — tool-result image externalization (the DSH route). Images a tool
+  // produced stay attributed blocks in the session, but once a request exceeds the
+  // image budget they become text handles naming the read-only copy. A route whose
+  // model does not accept images externalizes all of them: sending them is either
+  // dropped by the converter or a 400, and the handle still tells the model how to
+  // read the file. User attachments keep their existing vision path — only blocks
+  // carrying the producing `tool_use` id take part.
+  const acceptsImages = model?.input ? model.input.includes("image") : true;
+  const projectedMessages = externalizeToolResultImages(
+    messages,
+    acceptsImages ? TOOL_RESULT_IMAGE_BUDGET : { maxImages: 0 },
+  );
+
+  for (const msg of projectedMessages) {
     if (msg.role === "system") continue;
 
     if (msg.role === "user") {
@@ -197,33 +216,10 @@ function buildPiContext(
   const piTools: PiTool[] | undefined = tools?.map((t) => ({
     name: t.name,
     description: t.description,
-    parameters: Type.Object(
-      Object.fromEntries(
-        Object.entries((t.inputSchema as Record<string, unknown>).properties ?? {}).map(
-          ([key, schema]) => {
-            const s = schema as Record<string, unknown>;
-            const required = ((t.inputSchema as Record<string, unknown>).required as string[] | undefined)?.includes(key);
-            const typeStr = s.type as string;
-            let tbType;
-            switch (typeStr) {
-              case "number":
-                tbType = Type.Number({ description: s.description as string });
-                break;
-              case "boolean":
-                tbType = Type.Boolean({ description: s.description as string });
-                break;
-              case "array":
-                tbType = Type.Array(Type.Any(), { description: s.description as string });
-                break;
-              default:
-                tbType = Type.String({ description: s.description as string });
-                break;
-            }
-            return [key, required ? tbType : Type.Optional(tbType)];
-          },
-        ),
-      ),
-    ),
+    // pi-ai accepts JSON Schema directly. Rebuilding just the top-level
+    // primitives loses nested objects, enums and constraints (and turned
+    // template slot maps into strings in real calls).
+    parameters: structuredClone(t.inputSchema) as PiTool["parameters"],
   }));
 
   return {

@@ -119,6 +119,7 @@
       : normalized === 'template' ? 'chat.recall.type_template'
       : normalized === 'skill_method' ? 'chat.recall.type_skill_method'
       : normalized === 'fact' ? 'chat.recall.type_fact'
+      : normalized === 'cognition' ? 'chat.recall.type_cognition'
       : '';
     if (!key) return String(type || '').trim();
     const value = typeof t === 'function' ? t(key) : key;

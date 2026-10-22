@@ -8064,7 +8064,8 @@
   "kb.glossary.import_preview": "Will add {added}, update {updated}, skip {invalid}{replaceHint}",
   "kb.glossary.import_replace_hint": "; replace mode first clears the current {count} entries",
   "kb.glossary.import_preview_btn": "Preview import",
-  "kb.glossary.import_apply": "Import now",  "kb.glossary.import_file": "Choose file",
+  "kb.glossary.import_apply": "Import now",
+  "kb.glossary.import_file": "Choose file",
   "kb.glossary.import_file_loaded": "Loaded: {path}",
   "kb.glossary.import_file_failed": "Could not read file: {error}",
   "kb.glossary.import_invalid": "Import content is neither valid CSV nor JSON.",
@@ -8072,7 +8073,6 @@
   "kb.glossary.clear_confirm": "A backup will be saved locally before clearing. Clear the glossary?",
   "kb.glossary.clear_done": "Cleared {count} entries; backup: {path}",
   "kb.glossary.clear_failed": "Could not clear the glossary. Please try again.",
-
   "kb.glossary.import_done": "Imported: {added} added, {updated} updated, {invalid} skipped.",
   "kb.glossary.import_failed": "Import failed. Please try again later.",
   "kb.glossary.import_invalid_json": "The pasted content is not valid JSON.",
@@ -9535,5 +9535,11 @@
   "transcript.glossary.risk.low": "low risk",
   "chat.run_summary.reason.transcript_correction_incomplete": "Transcript correction incomplete",
   "chat.run_summary.reason.transcript_confirmation_required": "Transcript correction awaiting confirmation",
-  "chat.run_summary.reason.transcript_scope_mismatch": "Correction task session mismatch"
+  "chat.run_summary.reason.transcript_scope_mismatch": "Correction task session mismatch",
+  "cognition.capture_stage_context_summary": "Summarize context",
+  "cognition.capture_stage_value_judgment": "Judge value",
+  "chat.recall.type_cognition": "Cognition",
+  "cognition.candidate_error_content_too_long": "Content is too long; shorten it and save again.",
+  "cognition.candidate_error_ontology_unresolved": "The ontology suggestion still has unresolved meaning; clarify it and save again.",
+  "ontologyWorkspace.exportDialogTitle": "Export ontology JSON snapshot"
 }

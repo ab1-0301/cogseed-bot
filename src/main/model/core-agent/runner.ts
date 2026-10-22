@@ -24,6 +24,8 @@ import {
   pickChatEntryGroup,
   pickChatEntryGroupForUser,
   pickChatEntryGroupForModelOverride,
+  pickChatEntryGroupForModelCandidates,
+  pickChatEntryGroupForModelCandidatesForUser,
   pickChatEntryGroupForModelOverrideForUser,
   bumpEntryLastUsed,
   bumpEntryLastUsedForUser,
@@ -36,20 +38,16 @@ import {
   type ChatEntryChoice,
 } from '../../features/auth';
 import { getSystemPromptBlock, getSystemSkillsPromptBlock } from './skill-registry';
+import { openBuiltinNamesOf } from '../../features/agent_builtin_capabilities';
 import { t } from '../../i18n';
 // tool-catalog.ts: TOOL_CATALOG kept as the source of truth for the drift
 // test (tool-catalog.test.ts asserts injected names ⊆ catalog) and for any
 // future targeted use; runtime no longer renders the prompt block from it.
 import { getSession, memoryScopeForSession, sessionKindOf, toolResultsDirForSession } from './session-store';
 import {
-  addEntryTransactional,
-  replaceEntryTransactional,
-  removeEntryTransactional,
   listEntries,
   listSpaceEntriesWithProjectFallback,
-  backfillProjectMemoryToSpaceForWrite,
   formatForSystemPrompt as formatMemoryForSystemPrompt,
-  type MemoryOpResult,
   type MemoryScope,
 } from '../../features/memory';
 import { listActiveCognitionSourceIds } from '../../features/cognition';
@@ -76,6 +74,8 @@ import { createTranscriptGlossaryTools } from './transcript-glossary-tools';
 import { createRecallToolSuite } from './recall-tools';
 import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontology-answer-validation';
 import { createAssetStewardTools } from './asset-steward-tools';
+import { createCognitionEditTools } from './cognition-edit-tools';
+import { createCognitionCreateTools } from './cognition-create-tools';
 import { createExperienceTools } from './experience-tools';
 import { createPersonalOntologyTools } from './personal-ontology-tools';
 import { createMeetingOntologyTools } from './meeting-ontology-tools';
@@ -86,6 +86,7 @@ import { createFeishuTools } from './feishu-tools';
 import { createImageGenTool } from './image-gen-tool';
 import { createResearchRerankTool } from './research-rerank-tool';
 import { isToolVisibleToAgent } from './tool-catalog';
+import { createToolFailureGuard, guardToolsWithFailureBreaker } from './tool-failure-guard';
 import { createWebSearchOverrideTool } from './search-tools';
 import {
   agentEvolvedSkillsDir,
@@ -120,6 +121,7 @@ import { EXTERNAL_API_PROVIDERS, resolveConfiguredPiModel } from '../provider_ca
 import { applyModelAbilityOverride, modelAbilityOverrideFor } from '../model_ability_overrides';
 import { readDisabledSets } from '../../features/component_enabled';
 import { nativeSearchToolForApi, nativeSearchToolName } from './native-search-tools';
+import { assertUtilityResponseFormat, composeUtilityResponseFormatOnPayload, type UtilityResponseFormatOptions } from './utility-response-format';
 import { hasAnySearchProfile } from '../../features/search_auth';
 import { createConnectorMetaTools, getConnectorPromptBlock } from './connector-meta-tools';
 import { createLogger } from '../../logger';
@@ -127,11 +129,7 @@ import { logErrorSummary, maskId } from '../../util/log-redact';
 import type { MemoryToolHandler } from '../../../core-agent/src/tools/memory-tool';
 import type { MetacognitionToolHandler } from '../../../core-agent/src/tools/metacognition-tool';
 import type { CognitionSaveReceipt } from '../client';
-import {
-  recordTeachingSignalAfterMemoryWrite,
-  teachingMemoryRef,
-  type UserTeachingScope,
-} from '../../features/recall/teaching-service';
+
 
 const runnerLog = createLogger('runner');
 
@@ -221,8 +219,18 @@ export interface BuildRunnerParams {
    *  entry the default group runs and the resolved runtime reports the
    *  model that actually executed. */
   modelOverride?: { provider: string; model: string };
+  /** Explicit task route. Uses the normal rotating provider; no global fallback. */
+  modelCandidates?: readonly { provider: string; model: string }[];
+  /** Optional per-call output ceiling. It can only narrow model/runtime caps;
+   * utility callers use it to bound spend without changing account settings. */
+  maxOutputTokens?: number;
+  /** Budgeted utility jobs reserve quota before each provider request, including retries. */
+  onModelDispatch?: () => Promise<void>;
   /** Use an in-memory Session so utility model calls leave no resumable transcript. */
   ephemeralSession?: boolean;
+  /** Explicit syntax-only JSON mode for tool-free ephemeral utility calls.
+   * Supported adapters opt in; ordinary chats keep their existing payload. */
+  responseFormat?: 'json_object';
   /** Conversation id. Used by file-tools to scope read_file / search_file
    *  / process_file_full calls whose path targets the attachment dir of the
    *  current conv. */
@@ -233,6 +241,9 @@ export interface BuildRunnerParams {
   /** Stable id for the current visible actor/model turn. Used by delete_file
    *  confirmation UI so batching never crosses prior conversation turns. */
   turnId?: string;
+  /** Real task-run id (group chat run) when one is active; cognition bound
+   *  receipts prefer it over turnId for run-level accounting. */
+  taskRunId?: string;
   /** Current real user text, used by tools that must bind an approval action
    * to explicit user intent rather than merely to the existence of a turn. */
   userMessage?: string;
@@ -240,6 +251,8 @@ export interface BuildRunnerParams {
   sourceMessageId?: string;
   sourceMessageFromUser?: boolean;
   onCognitionSaveReceipt?: (receipt: CognitionSaveReceipt) => void | Promise<void>;
+  onAssetUsageClaim?: (claim: import('../../features/recall/asset-usage-claim').AssetUsageClaim) => void | Promise<void>;
+  suppliedAbilityAssets?: Array<{ assetId: string; assetVersion: string }>;
   /** Project id of the conversation, when it belongs to one. Threaded
    *  through to local-tools / file-tools / image-gen-tool so workspace
    *  resolution picks up the project-scoped selection. Resolved once at
@@ -250,6 +263,13 @@ export interface BuildRunnerParams {
   spaceId?: string;
   /** Agent id bound to the conversation. Empty/undefined = default scope. */
   agentId?: string;
+  /** Optimistic-lock baseline (file mtimeMs per metacognition target)
+   *  captured when the reflection orchestrator read COMPETENCE/STRATEGIES to
+   *  build its prompt. The injected metacognition tool falls back
+   *  to it when the LLM never read the target itself, so a write based on
+   *  the orchestrator's possibly-minutes-old snapshot is refused once the
+   *  file changed in between. `0` means "file absent at read time". */
+  metacognitionBaselineMtime?: { competence?: number; strategies?: number };
   /** Human-readable actor name used in user-facing local permission prompts. */
   agentName?: string;
   /** Max tool-call rounds per turn before force-end. Undefined → core-agent
@@ -268,6 +288,9 @@ export interface BuildRunnerParams {
   disableTools?: boolean;
   /** Restrict tools to a read/search allowlist only. */
   toolAccess?: 'read-only';
+  /** Host-selected subset for a bounded task. Intersects, never widens, any
+   * creator or read-only policy; an empty list disables every tool. */
+  toolAllowlist?: readonly string[];
   /** Provider stream deadline before its first usable text/tool event. This
    * boundary is safe for fallback because no visible output has committed. */
   providerFirstEventTimeoutMs?: number;
@@ -280,7 +303,7 @@ export interface BuildRunnerParams {
    *  is `intersect(skillList, projectAllowedSkillIds)`; SkillStore (System
    *  B, agent self-evolved skills) stays gated by `skillList` alone so
    *  agents in projects retain access to their own evolved skills. See
-   *  CLAUDE.md §6 + `features/projects.ts::resolveProjectScope`. */
+   *  `features/projects.ts::resolveProjectScope`. */
   projectAllowedSkillIds?: readonly string[];
   /** User-explicit skill refs selected in the composer. These are rendered
    *  even when they live in open/global skill roots that are normally lazy. */
@@ -410,8 +433,7 @@ function splitRuntimeInjectionBlock(prompt: string): { stable: string; runtimeIn
  * ledger change invalidates the whole Anthropic cache prefix after it (~7-9K
  * tokens re-billed at full input price per turn). Relocating the whole H2
  * section to the volatile region keeps the cached prefix stable and follows
- * CLAUDE.md's "runtime-volatile prompt fields go in one trailing section"
- * rule. The header is already H2 so no heading rewrite is needed.
+ * the runtime rule that volatile prompt fields belong in one trailing section. The header is already H2 so no heading rewrite is needed.
  */
 function splitCommanderOrchestrationBlock(prompt: string): { stable: string; orchestrationBlock: string } {
   const marker = '\n\n## Orchestration state';
@@ -477,10 +499,26 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   /** UI-only agent display names collected once before the run.
    *  Not injected into model context; reused for process-log labels. */
   agentDisplayNameById: Map<string, string>;
+  /** Last deterministic-failure breaker trip of this run, or `null`. The
+   *  breaker ends the turn itself (`endTurn: true`); this accessor is the
+   *  reporting half, consulted after `runner.run()` so the turn carries a real
+   *  failure kind/code instead of an internal maintenance state. */
+  toolFailure: () => {
+    kind: string;
+    code: string;
+    reason: string;
+    failures: number;
+    tool: string;
+  } | null;
   /** Per-turn ontology evidence gate. It remains inactive until a tool reads
    *  governed asset content or returns a persisted ontology relation. */
   finalResponseGate?: import('./recall-tools').RecallFinalResponseGate;
 }> {
+  assertUtilityResponseFormat(params);
+  if (params.maxOutputTokens !== undefined
+    && (!Number.isSafeInteger(params.maxOutputTokens) || params.maxOutputTokens <= 0)) {
+    throw new Error('maxOutputTokens must be a positive integer');
+  }
   const earlyUid = params.userId || _safeActiveUserId();
   let creatorExecution: ReturnType<typeof creatorRuntimeExecutionOptions> | null = null;
   if (params.agentId) await assertAgentChatDispatchable(
@@ -497,6 +535,10 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     }
   }
 
+  const outputCaps = [params.maxOutputTokens, creatorExecution?.maxOutputTokens]
+    .filter((value): value is number => typeof value === 'number');
+  const maxOutputTokensCeiling = outputCaps.length ? Math.min(...outputCaps) : undefined;
+
   // Auth gate first — if no group has any usable candidate, fail before
   // loading core-agent / scanning skills / opening a session file. Gives
   // a clear user message instead of the Anthropic SDK's "Could not
@@ -506,8 +548,14 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // entry (credentials removed, cooled down) falls back to the default
   // priority group rather than failing the turn — the runtime resolution
   // callback then reports what actually ran, keeping the UI honest.
-  let group = earlyUid ? await pickChatEntryGroupForUser(earlyUid) : await pickChatEntryGroup();
-  if (params.modelOverride) {
+  const explicitRoute = !!params.modelCandidates?.length;
+  let group = explicitRoute
+    ? earlyUid
+      ? await pickChatEntryGroupForModelCandidatesForUser(earlyUid, params.modelCandidates!)
+      : await pickChatEntryGroupForModelCandidates(params.modelCandidates!)
+    : earlyUid ? await pickChatEntryGroupForUser(earlyUid) : await pickChatEntryGroup();
+  if (explicitRoute && !group.length) throw Object.assign(new Error(t('errors.model_config_unavailable')), { code: 'PROVIDER_AUTH_EXHAUSTED' });
+  if (!explicitRoute && params.modelOverride) {
     try {
       const overridden = earlyUid
         ? await pickChatEntryGroupForModelOverrideForUser(earlyUid, params.modelOverride)
@@ -542,7 +590,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // Per-user disabled-skill set; passed into getSystemPromptBlock so the
   // rendered `## Available skills` block excludes user-disabled skills regardless
   // of agent-level allowlist. Resolved off the active uid; session_id no longer
-  // carries the uid (CLAUDE.md §5), so callers that don't pass `params.userId`
+  // carries the uid, so callers that don't pass `params.userId`
   // fall through to the active-user singleton. Wrapped in a try/catch so ad-hoc
   // test paths that activate no user just see a null uid → empty disabled set.
   const disabledSkillIds = earlyUid ? readDisabledSets(earlyUid).skills : new Set<string>();
@@ -557,6 +605,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const renderAllowlist = _intersectRenderAllowlist(params.skillList, params.projectAllowedSkillIds);
   const skillDisplayNameById = new Map<string, string>();
   const systemSkillsVisible = systemSkillsExposureFromSessionId(params.sessionId);
+  const agentBuiltinNames = openBuiltinNamesOf(params.skillList);
   const openSkillSourcesVisible = openSkillSourcesExposureFromSessionId(params.sessionId);
   const modPromise = ca();
   const sessionPromise = params.ephemeralSession
@@ -565,7 +614,13 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const [mod, session, systemSkillsBlock, skillsBlock] = await Promise.all([
     modPromise,
     sessionPromise,
-    systemSkillsVisible ? getSystemSkillsPromptBlock(earlyUid || undefined) : Promise.resolve(''),
+    systemSkillsVisible
+      ? getSystemSkillsPromptBlock(earlyUid || undefined)
+      // Sessions that do not see every system skill still get the built-in capabilities this
+      // agent's skill_list names (`builtin:<name>`), limited to the ones the client offers.
+      : agentBuiltinNames.length
+        ? getSystemSkillsPromptBlock(earlyUid || undefined, { only: agentBuiltinNames })
+        : Promise.resolve(''),
     getSystemPromptBlock({
       ...(earlyUid ? { userId: earlyUid } : {}),
       ...(renderAllowlist === undefined ? {} : { allowlist: [...renderAllowlist] }),
@@ -670,184 +725,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       : tier === 'space'
         ? { kind: 'space' as const, id: spaceScopeId }
         : { kind: 'global' as const };
-    const teachingScope = (tier: 'agent' | 'space' | 'shared' | 'user'): UserTeachingScope => (
-      tier === 'agent' ? 'agent' : tier === 'space' ? 'project' : 'personal'
-    );
-    const recordTeaching = async (
-      tier: 'agent' | 'space' | 'shared' | 'user',
-      content: string,
-      result: Awaited<ReturnType<typeof addEntryTransactional>>,
-    ) => {
-      if (
-        !result.ok
-        || !isCommander
-        || !params.cid
-        || !params.sourceMessageId
-        || !params.sourceMessageFromUser
-        || !params.userMessage
-      ) return result;
-      try {
-        const scope = teachingScope(tier);
-        const signal = await recordTeachingSignalAfterMemoryWrite(uid, {
-          conversationId: params.cid,
-          messageId: params.sourceMessageId,
-          userMessage: params.userMessage,
-          memoryContent: content,
-          memoryScope: scope,
-          memoryRef: teachingMemoryRef(scope, content),
-        });
-        // 教学回执并入保存回执链（2026-09-28 四病整改 7.0 修7 / F39）：教学
-        // 信号落库时必建候选，回执以 candidate+taught-pending-review 走同一条
-        // onCognitionSaveReceipt 收集口径，渲染层不再有独立教学卡。
-        if (signal && signal.candidateIds.length > 0) {
-          const receipt: CognitionSaveReceipt = {
-            target: 'candidate',
-            id: signal.candidateIds[0],
-            summary: signal.summary,
-            outcome: 'taught-pending-review',
-          };
-          await params.onCognitionSaveReceipt?.(receipt);
-        }
-      } catch (error) {
-        log.warn('teaching signal persistence failed after memory write', {
-          conversation_id: maskId(params.cid),
-          error: logErrorSummary(error),
-        });
-      }
-      return result;
-    };
-    // All four memory tiers now use the same user-authorized asset/candidate
-    // path. Agent and Space targets carry hard scope-policy allowlists so the
-    // saved item cannot widen beyond the legacy store it replaces.
-    const ingestImmediate = async (tier: 'agent' | 'space' | 'shared' | 'user', content: string): Promise<MemoryOpResult> => {
-      try {
-        const { classifyMemorySaveIntent } = await import('../../features/recall/memory-save-intent');
-        const saveIntent = classifyMemorySaveIntent(
-          params.userMessage,
-          content,
-          params.sourceMessageFromUser === true,
-        );
-        if (saveIntent === 'none') {
-          return {
-            ok: false,
-            error: 'A current user save request or confirmation is required before saving cross-session memory. Nothing was persisted.',
-            entries: [],
-            usage: { current: 0, limit: 0 },
-          };
-        }
-        const { ingestImmediateKnowledge } = await import('../../features/recall/candidate-service');
-        const scopePolicy = tier === 'agent'
-          ? { agentIds: [scopeId] }
-          : tier === 'space'
-            ? { workspaceIds: [spaceScopeId] }
-            : undefined;
-        const saved = await ingestImmediateKnowledge(uid, {
-          text: content,
-          requireUserReview: saveIntent !== 'direct',
-          // 真实会话 id 是 cid（消息所在聊天会话；来源目录按裸 cid 命中）——
-          // 此前误传 runner 内部 sessionId，拼出的合成引用 id 永远查不到，
-          // 候选被误标「来源已删」（2026-09-20 修复）。传法与上方 teaching 线同款。
-          ...(params.cid ? { conversationId: String(params.cid) } : {}),
-          ...(params.cid && params.sourceMessageId ? { messageId: String(params.sourceMessageId) } : {}),
-          ...(tier === 'space' && spaceScopeId ? { spaceId: spaceScopeId } : {}),
-          ...(scopePolicy ? { scopePolicy } : {}),
-        });
-        let receipt: CognitionSaveReceipt;
-        if (saved.mode === 'created') {
-          receipt = saved.assetId
-            ? { target: 'asset', id: saved.assetId, summary: content, outcome: 'created' }
-            : { target: 'candidate', id: saved.candidateId, summary: content, outcome: 'pending-review' };
-        } else if (saved.mode === 'already-confirmed') {
-          receipt = saved.assetId
-            ? { target: 'asset', id: saved.assetId, summary: content, outcome: 'already-confirmed' }
-            : { target: 'candidate', id: saved.candidateId, summary: content, outcome: 'already-confirmed' };
-        } else {
-          receipt = { target: 'candidate', id: saved.candidateId, summary: content, outcome: saved.mode };
-        }
-        try {
-          await params.onCognitionSaveReceipt?.(receipt);
-        } catch (receiptError) {
-          log.warn('cognition save receipt callback failed after persistence', {
-            conversation_id: maskId(params.cid),
-            error: logErrorSummary(receiptError),
-          });
-        }
-        const exactWording = JSON.stringify(content);
-        const resultMessage = saved.mode === 'already-confirmed'
-          ? 'This exact memory already has a confirmed cognition record [candidate:' + saved.candidateId + ']'
-            + (saved.assetId ? ' and asset [asset:' + saved.assetId + ']' : '')
-            + '. No new review was created, and the existing asset lifecycle state was preserved. Source evidence may have been added. The asset may be active, paused, or otherwise unavailable; ask the user to open it in My Cognition to inspect its current state.'
-          : saved.mode === 'created'
-          ? `Saved as active cognition asset [asset:${saved.assetId}]. Exact wording: ${exactWording}. It remains subject to scope and runtime rules; the user can edit, pause, or archive it in My Cognition. Include the exact [asset:${saved.assetId}] marker in your user-facing reply so the user can open it.`
-          : saved.mode === 'fused-update-pending'
-            ? `Proposed update [candidate:${saved.candidateId}] is awaiting review. Exact proposed wording: ${exactWording}. The existing cognition asset has not changed; the user can review or edit it in To Review. Include the exact [candidate:${saved.candidateId}] marker in your user-facing reply so the user can open this proposal.`
-            : saved.mode === 'merged'
-              ? `This memory matched an existing suggestion [candidate:${saved.candidateId}]. Its evidence was merged, but no active asset was changed. Exact wording received: ${exactWording}. The user can review it in To Review. Include the exact [candidate:${saved.candidateId}] marker in your user-facing reply so the user can open it.`
-              : `Suggestion [candidate:${saved.candidateId}] is awaiting review and is not active memory yet. Exact proposed wording: ${exactWording}. The user can review or edit it in To Review. Include the exact [candidate:${saved.candidateId}] marker in your user-facing reply so the user can open it.`;
-        return { ok: true, entries: [resultMessage], usage: { current: 0, limit: 0 } };
-      } catch (error) {
-        // L3 敏感内容（凭据等）绝不落盘——资产管线的敏感闸拒绝的内容，不能
-        // 经由回退路径用更松的闸（旧记忆文件只有注入扫描）收下，否则两条写入
-        // 线的处置纪律互相矛盾。正式资产写入失败也不再偷偷降级写进旧记忆文件：
-        // 新内容只能进入认知资产/候选流程，避免形成用户看不到的第二份数据。
-        const messageText = error instanceof Error ? error.message : String(error);
-        if (messageText.includes('forbidden to persist')) {
-          log.warn('immediate ingest rejected: sensitive content not persisted', {
-            conversation_id: maskId(params.cid),
-            error: logErrorSummary(error),
-          });
-          return { ok: false, error: messageText, entries: [], usage: { current: 0, limit: 0 } };
-        }
-        log.warn('immediate cognition save failed; legacy memory fallback skipped', {
-          conversation_id: maskId(params.cid),
-          error: logErrorSummary(error),
-        });
-        return {
-          ok: false,
-          error: 'The cognition save did not complete. A draft may still be waiting in To Review; check there before retrying.',
-          entries: [],
-          usage: { current: 0, limit: 0 },
-        };
-      }
-    };
     const memoryHandler: MemoryToolHandler = {
-      add: async (tier, content) => ingestImmediate(tier, content),
-      replace: async (tier, oldText, content) => {
-        const { classifyMemoryReplaceIntent } = await import('../../features/recall/memory-save-intent');
-        if (classifyMemoryReplaceIntent(params.userMessage, content, params.sourceMessageFromUser === true) !== 'direct') {
-          return {
-            ok: false,
-            error: 'A current user edit request with exact replacement wording is required. Nothing was changed.',
-            entries: [],
-            usage: { current: 0, limit: 0 },
-          };
-        }
-        const { replaceCrossSessionMemoryAsset } = await import('../../features/recall/cross-session-memory-assets');
-        const assetEdit = await replaceCrossSessionMemoryAsset(uid, oldText, content, memoryAssetContext, assetTarget(tier));
-        if (assetEdit.handled) return assetEdit.result;
-        if (tier === 'space') {
-          backfillProjectMemoryToSpaceForWrite(uid, spaceScopeId, legacyProjectScopeId);
-        }
-        return recordTeaching(tier, content, await replaceEntryTransactional(uid, toScope(tier), oldText, content));
-      },
-      remove: async (tier, oldText) => {
-        const { classifyMemoryRemoveIntent } = await import('../../features/recall/memory-save-intent');
-        if (classifyMemoryRemoveIntent(params.userMessage, params.sourceMessageFromUser === true) !== 'direct') {
-          return {
-            ok: false,
-            error: 'A current user request to forget or remove this memory is required. Nothing was changed.',
-            entries: [],
-            usage: { current: 0, limit: 0 },
-          };
-        }
-        const { removeCrossSessionMemoryAsset } = await import('../../features/recall/cross-session-memory-assets');
-        const assetRemoval = await removeCrossSessionMemoryAsset(uid, oldText, memoryAssetContext, assetTarget(tier));
-        if (assetRemoval.handled) return assetRemoval.result;
-        if (tier === 'space') {
-          backfillProjectMemoryToSpaceForWrite(uid, spaceScopeId, legacyProjectScopeId);
-        }
-        return removeEntryTransactional(uid, toScope(tier), oldText);
-      },
       list: async (tier) => {
         const legacy = tier === 'space'
           ? listSpaceEntriesWithProjectFallback(uid, spaceScopeId, legacyProjectScopeId)
@@ -865,10 +743,9 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       },
     };
     const { createCrossSessionMemoryTool } = await import('../../../core-agent/src/tools/memory-tool');
-    // Space memory: commander read+write, sub-agents read-only (list only).
+    // Every actor reads existing memory only; no chat-time formation path.
     injectedTools.push(createCrossSessionMemoryTool(memoryHandler, {
       includeProjectTier: !!spaceScopeId,
-      projectTierReadOnly: !!spaceScopeId && !isCommander,
     }));
   }
 
@@ -891,9 +768,53 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
 
   // Metacognition tool (per-agent, only if enabled via env var)
   if (isMetacognitionEnabled()) {
+    // Optimistic locking: each read captures the file's mtime as the
+    // write baseline (0 = file absent at read time), and every write whose
+    // baseline no longer matches is rejected instead of silently clobbering
+    // a concurrent write (e.g. a user lesson saved in chat while a
+    // multi-minute background reflection was running). When this session
+    // never read a target, the orchestrator-supplied baseline
+    // (`params.metacognitionBaselineMtime`) applies; a target with neither
+    // keeps the legacy last-writer-wins behavior.
+    const readBaseline = new Map<'competence' | 'strategies', number>();
+    const baselineFor = (t: 'competence' | 'strategies'): number | undefined =>
+      readBaseline.has(t) ? readBaseline.get(t) : params.metacognitionBaselineMtime?.[t];
+    // The store path resolves through the *global* active user, so
+    // a user switch after this runner was built would read/write another
+    // user's self-assessment. Refuse both sides when they disagree.
+    const activeUserSwitched = (): boolean => {
+      if (!uid) return false;
+      const active = _safeActiveUserId();
+      return active !== null && active !== uid;
+    };
     const metaHandler: MetacognitionToolHandler = {
-      read: (target) => metacognition.readContent(agentId, target),
-      write: (target, content) => metacognition.writeContent(agentId, target, content),
+      read: (target) => {
+        if (activeUserSwitched()) {
+          return {
+            ok: false, content: '',
+            error: 'active user changed since this session started; metacognition store unavailable',
+            usage: { current: 0, limit: 0 },
+          };
+        }
+        const r = metacognition.readContent(agentId, target);
+        readBaseline.set(target, r.mtimeMs ?? 0);
+        return r;
+      },
+      write: (target, content) => {
+        if (activeUserSwitched()) {
+          return {
+            ok: false,
+            error: 'active user changed since this session started; write rejected',
+            usage: { current: 0, limit: 0 },
+          };
+        }
+        const baseline = baselineFor(target);
+        const r = baseline === undefined
+          ? metacognition.writeContent(agentId, target, content)
+          : metacognition.writeContent(agentId, target, content, { expectedMtimeMs: baseline });
+        if (r.ok) readBaseline.set(target, r.mtimeMs ?? 0);
+        return r;
+      },
     };
     const { createMetacognitionTool } = await import('../../../core-agent/src/tools/metacognition-tool');
     injectedTools.push(createMetacognitionTool(metaHandler, {
@@ -930,8 +851,36 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(toolResultsDir ? [toolResultsDir] : []),
   ];
 
+  const ontologyActionPreflight = uid ? async (toolName: string, input: Record<string, unknown>, finalMarkdownAdapter = false, trustedImplementation = true): Promise<ToolResult | undefined> => {
+    const { ontologyActionCapability } = await import('../../features/cognition/ontology/ontology-action-capabilities');
+    const capability = ontologyActionCapability(toolName, input, { finalMarkdownAdapter, trustedImplementation });
+    if (capability.coverage !== 'unverified_effect') return undefined;
+    try {
+      const { checkOntologyUnverifiedAction } = await import('../../features/cognition/ontology/operation-guard');
+      const result = await checkOntologyUnverifiedAction(uid, { operationKinds: capability.operationKinds, context: {
+        ...(agentId ? { agentId } : {}), ...(params.projectId ? { projectId: params.projectId } : {}),
+        ...(params.spaceId ? { workspaceId: params.spaceId } : {}), ...(params.userMessage ? { taskText: params.userMessage } : {}),
+      } });
+      if (result.allowed) return undefined;
+      return { content: JSON.stringify({ code: result.code, checks: result.checks,
+        instruction: 'A bound required condition has no verified adapter for this action. Use a structured tool that can check its final payload, or request an explicit review of the unresolved condition.' }), isError: true };
+    } catch {
+      return { content: 'E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE: The current bound conditions could not be checked. Do not execute or route around this action.', isError: true };
+    }
+  } : undefined;
+
   const localTools = params.disableTools ? [] : createLocalTools({
     ...(uid ? { userId: uid } : {}),
+    ...(ontologyActionPreflight ? { beforeUnverifiedAction: ontologyActionPreflight } : {}),
+    ...(uid ? { beforeMarkdownWrite: async input => {
+      const { checkOntologyMarkdownWrite } = await import('../../features/cognition/ontology/operation-guard');
+      return checkOntologyMarkdownWrite(uid, { ...input, context: {
+        ...(agentId ? { agentId } : {}),
+        ...(params.projectId ? { projectId: params.projectId } : {}),
+        ...(params.spaceId ? { workspaceId: params.spaceId } : {}),
+        ...(params.userMessage ? { taskText: params.userMessage } : {}),
+      } });
+    } } : {}),
     ...(params.cid ? { cid: params.cid } : {}),
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
@@ -1005,12 +954,13 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
 
   // Recall ability-asset tools (search_ability_assets: 目录 / 取正文 / 语义检索).
   // Read-only, no localExec required. Injected for every main conv + group_chat
-  // actor so the LLM can actively consult the GLOBAL asset pool (product design
-  // 2026-08-17: 注入只显示本空间资产，全局池的使用交给主动检索).
-  // 2026-09-18：带上回合上下文——模型自己取用的资产要写 agent_read 注入回执
+  // actor so the LLM can actively consult the authorized global asset pool.
+  // 模型自己取用的资产要写 agent_read 注入回执
   // 与使用流水（turnId），并以当前消息文本做适用/禁用场景匹配（taskText）。
   const recallToolSuite = uid && !params.disableTools ? createRecallToolSuite({
     userId: uid,
+    ...(params.onAssetUsageClaim ? { onAssetUsageClaim: params.onAssetUsageClaim } : {}),
+    ...(params.suppliedAbilityAssets ? { suppliedAbilityAssets: params.suppliedAbilityAssets } : {}),
     ...(agentId ? { agentId } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
     ...(params.cid ? { cid: params.cid } : {}),
@@ -1021,7 +971,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   }) : undefined;
   const recallTools = recallToolSuite?.tools || [];
 
-  // 资产管家工具（specs/008 US-401/402）：全量浏览、读全文、按用户指令改动。
+  // 资产管家工具：全量浏览、读全文、按用户指令改动。
   // 与 search_ability_assets 分开：那是任务执行期的取用（写 agent_read 回执与
   // 使用流水），这是管理视角（看全貌、改内容），读也不该记成"任务用了它"。
   // 同样注入给主会话与 group_chat 各 actor，且**不进只读白名单**（见下）。
@@ -1034,9 +984,10 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.spaceId ? { spaceId: params.spaceId } : {}),
     ...(params.userMessage ? { taskText: params.userMessage } : {}),
     sourceMessageFromUser: params.sourceMessageFromUser === true,
+    sourceMessageId: params.sourceMessageId,
   }) : [];
 
-  // 任务经验目录工具（specs/016 T024 / US-802）：list_task_experiences +
+  // 任务经验目录工具：list_task_experiences +
   // read_task_experience，2 读 0 写、无 localExec。与上面两族（资产取用/资产
   // 管家）分属两套集合（exp- vs aa-，完全隔离），但注入条件同源：主会话与
   // group_chat 各 actor 都拿到，读正文写 agent_read 回执与使用流水（turnId）、
@@ -1050,9 +1001,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.userMessage ? { taskText: params.userMessage } : {}),
   }) : [];
 
-  // Personal Ontology read-only tools (personal_ontology_fields / list_ontology_graph).
-  // Skills can inspect the saved graph and template fields through feature contracts
-  // instead of shelling out to read groups.md, graph JSON, or template files.
+  // Legacy personal-ontology template field lookup. Task ontology reads use the
+  // scope-filtered cognition_ontology_query registered with cognition-kernel tools.
   const personalOntologyTools = uid && !params.disableTools ? createPersonalOntologyTools({
     userId: uid,
   }) : [];
@@ -1088,6 +1038,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const messagingTools: AgentTool[] = uid && !params.disableTools && isCommander && params.cid
     ? createMessagingTools({
         userId: uid,
+        ...(ontologyActionPreflight ? { beforeAction: ontologyActionPreflight } : {}),
         cid: params.cid,
         ...(params.turnId ? { turnId: params.turnId } : {}),
       })
@@ -1110,6 +1061,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const feishuTools: AgentTool[] = uid && !params.disableTools && isCommander
     ? createFeishuTools({
         userId: uid,
+        ...(ontologyActionPreflight ? { beforeAction: ontologyActionPreflight } : {}),
         ...(params.cid ? { cid: params.cid } : {}),
         ...(params.projectId ? { projectId: params.projectId } : {}),
         ...(!creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
@@ -1148,6 +1100,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const officeTools: AgentTool[] = uid && !params.disableTools && officeCliAvailable()
     ? createOfficeTools({
         userId: uid,
+        ...(ontologyActionPreflight ? { beforeAction: ontologyActionPreflight } : {}),
         ...(params.cid ? { cid: params.cid } : {}),
         ...(params.projectId ? { projectId: params.projectId } : {}),
         ...(!creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
@@ -1206,6 +1159,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ? await createConnectorMetaTools(
         {
           userId: uid,
+          ...(ontologyActionPreflight ? { beforeConnectorDispatch: (input: Record<string, unknown>) => ontologyActionPreflight('call_connector_tool', input) } : {}),
           ...(params.cid ? { cid: params.cid } : {}),
           ...(declaredConnectors !== undefined ? { instanceIds: declaredConnectors } : {}),
         },
@@ -1222,6 +1176,10 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...transcriptGlossaryTools,
     ...recallTools,
     ...assetStewardTools,
+    ...(uid && !params.disableTools ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
+      sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
+    ...(uid && !params.disableTools ? createCognitionEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
+      sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...experienceTools,
     ...personalOntologyTools,
     ...meetingOntologyTools,
@@ -1244,7 +1202,11 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // never reach another actor's tools[] regardless of which injection path
   // produced it. Caller-supplied extraTools / core-agent builtins aren't in the
   // catalog, so `isToolVisibleToAgent` returns true for them (unaffected).
-  const effectiveToolAllowlist = creatorExecution?.toolAllowlist;
+  const effectiveToolAllowlist = params.toolAllowlist === undefined
+    ? creatorExecution?.toolAllowlist
+    : creatorExecution?.toolAllowlist
+      ? params.toolAllowlist.filter(name => creatorExecution!.toolAllowlist.includes(name))
+      : params.toolAllowlist;
   let visibleTools = params.disableTools
     ? []
     : allTools.filter((tool) => isToolVisibleToAgent(tool.name, agentId));
@@ -1257,6 +1219,44 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     visibleTools = visibleTools.filter((tool) => READ_ONLY_TOOL_ALLOWLIST.has(tool.name));
   }
   const visibleToolNameSet = new Set(visibleTools.map((tool) => tool.name));
+
+  // Turn-level failure breaker. core-agent counts `isError && !recoverable`
+  // results into `permanentToolErrors` (agent/runner.ts:1500-1502), and client.ts
+  // collects the count. The breaker ends the turn on repeated same-kind
+  // deterministic failures (no role template, invalid args, denied policy)
+  // using turn-count semantics only. The idle/watchdog path owns time-based stops. See
+  // tool-failure-guard.ts for the contract.
+  const toolFailureGuard = createToolFailureGuard();
+  // Last breaker trip of this run, surfaced through the builder's return so the
+  // turn owner (client.ts builds the runner and owns the failureCode channel at
+  // `terminalFailureCode` / `failureKind`) can report a real cause instead of the
+  // internal maintenance state ("organising context").
+  let lastToolFailure: {
+    kind: string;
+    code: string;
+    reason: string;
+    failures: number;
+    tool: string;
+  } | null = null;
+  visibleTools = guardToolsWithFailureBreaker(visibleTools, {
+    guard: toolFailureGuard,
+    onTrip: (event) => {
+      lastToolFailure = {
+        kind: event.kind,
+        code: event.code,
+        reason: event.reason,
+        failures: event.countedFailures,
+        tool: event.tool,
+      };
+      log.warn('tool failure breaker tripped', {
+        sessionId: params.sessionId,
+        sessionKind: sessionKindOf(params.sessionId) || undefined,
+        tool: event.tool,
+        failureCode: event.code,
+        failures: event.countedFailures,
+      });
+    },
+  });
   let builtinTools = params.disableTools ? [] : mod.getBuiltinTools();
   if (!params.disableTools && effectiveToolAllowlist) {
     const allowed = new Set(effectiveToolAllowlist);
@@ -1360,6 +1360,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ? formatSpaceInstructionsForSystemPrompt(uid, params.spaceId)
     : '';
   if (projectInstructionsBlock) parts.push(projectInstructionsBlock);
+  if (isCommander && params.cid) parts.push('Read existing ontology and confirmed transcript corrections when they help the current task. User answers and current document corrections do not directly create long-term cognition. Durable formation requires the source-bound creation or nightly extraction workflow and user confirmation.');
   if (runtimeInjectionBlock) parts.push(runtimeInjectionBlock);
   // Cross-session memory (read side): the user's stored profile + notes as
   // background context. It is more turn-volatile than resource indexes, so
@@ -1380,9 +1381,9 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       });
     }
   }
-  // 背景块内容源（2026-09-19 清单 #7）：画像从资产库渲染（personal 资产按
+  // 背景画像从资产库渲染（personal 资产按
   //  使用次数取头部）；记忆文件中尚未迁移的独立条目仍保留，关联镜像服从资产
-  //  状态和范围门控。agent/space 档仍在文件（阶段 D 退役）。
+  //  状态和范围门控。agent/space 档仍由各自记忆文件提供。
   const formatMemoryBlockWithAssetProfile = async (
     userId: string, agentId: string, spaceId?: string, projectId?: string, activeIds: ReadonlySet<string> = new Set(),
   ): Promise<string> => {
@@ -1413,7 +1414,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ? await formatMemoryBlockWithAssetProfile(uid, memoryAgentScope, params.spaceId, params.projectId, activeCognitionSourceIds)
     : '';
   if (memoryBlock) parts.push(memoryBlock);
-  // 二期「空间 = 角色」：会话挂空间 → 注入该角色模板画像（个人本体角色模板文件，
+  // 空间角色画像：会话挂空间 → 注入该角色模板画像（个人本体角色模板文件，
   // 与 memoryBlock 同层级的读侧背景上下文；异步读文件，失败静默降级为空串）。
   const roleProfileBlock = (uid && memoryAgentScope && params.spaceId)
     ? await formatRoleProfileForSystemPrompt(uid, params.spaceId, {
@@ -1425,14 +1426,14 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     : '';
   if (roleProfileBlock) parts.push(roleProfileBlock);
   const resolvedSystemPrompt = parts.join('\n\n');
-  // P2: the truly per-turn-volatile blocks — the orchestration ledger (~7-9K
+  // The truly per-turn-volatile blocks — the orchestration ledger (~7-9K
   // JSON that changes every commander turn) and the datetime tail — do NOT go
   // into the system prompt. Even peeled to the tail they bust the
   // Anthropic single-block system cache (and therefore the whole history
   // prefix) every turn. Instead they ride on THIS turn's user message
   // (core-agent AgentRunParams.turnEphemeral → getMessagesForModel), the
   // uncached tail after all history, so the system + history cache prefix stays
-  // byte-stable across turns. See Common/docs/plans/context-cost-optimization.md.
+  // byte-stable across turns.
   const turnEphemeral = [orchestrationBlock, volatileTail]
     .filter((b) => b && b.trim())
     .join('\n\n');
@@ -1445,8 +1446,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // System A path in the user UI.
   // When the evolution stanza is not passed, core-agent defaults to
   // enabled=true + skillsDir="skills" relative to cwd, which would
-  // dump into `PC/skills/` (see the fix point in
-  // docs/plans/agent-as-directory.md).
+  // create skills under the application working directory.
   const evolutionConfig = (agentId && earlyUid)
     ? { enabled: true, skillsDir: agentEvolvedSkillsDir(earlyUid, agentId) }
     : { enabled: false };
@@ -1454,10 +1454,10 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // Fill the model catalog with each model's REAL context window (+ max output
   // tokens) so core-agent's compaction trigger uses it instead of the 200K
   // fallback — otherwise a 1M-window model compacts at 0.8×200K=160K, throwing
-  // away most of its context (G7). Populate EVERY candidate in the rotating
+  // away most of its context. Populate EVERY candidate in the rotating
   // group (keyed by its modelId), not just the primary: rotating-provider can
   // fail over to a different-window model mid-run, and core-agent looks the
-  // window up by the model the stream actually reported (P1-6).
+  // window up by the model the stream actually reported.
   // resolveConfiguredPiModel returns the pi-ai Model (catalog or custom-built),
   // which carries contextWindow + maxTokens.
   // Each entry must satisfy core-agent's ModelConfigSchema, which REQUIRES
@@ -1466,8 +1466,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // here. These two are schema-required metadata only — core-agent reads the
   // catalog solely for contextWindow/maxOutputTokens and routes via
   // defaultProvider/defaultModel + the injected rotating provider, never via
-  // catalog[x].provider. (Omitting them is what crashed createConfig with a Zod
-  // "provider/model Required" error once a candidate carried a real window.)
+  // catalog[x].provider. Both fields must be present for createConfig's
+  // provider/model schema validation.
   const modelCatalog: Record<string, { provider: string; model: string; contextWindow?: number; maxOutputTokens?: number }> = {};
   for (const choice of group) {
     if (modelCatalog[choice.model]) continue;
@@ -1475,30 +1475,29 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       ? buildExternalProviderModel(uid, choice.provider, choice.model, choice.maxOutputTokens)
       : resolveConfiguredPiModel(mod, choice.provider, choice.model)?.model;
     // pi-ai 目录模型同样吃本地覆盖（窗口/输出），否则设置页改了窗口、运行时仍按
-    // 目录值预算（2026-09-14 预设详情功能的运行时半环）。
+    // 目录值预算。
     const overridden = applyModelAbilityOverride(choice.provider, {
       id: choice.model,
       ...(typeof model?.contextWindow === 'number' ? { contextWindow: model.contextWindow } : {}),
       ...(typeof model?.maxTokens === 'number' ? { maxTokens: model.maxTokens } : {}),
     });
-    // B 的 Creator 输出上限要经同一个目录项生效；同时保留私仓 2026-09-14 的
-    // 预设覆盖结果（`overridden`），否则设置页改的窗口/输出在 pi-ai 目录路径上丢失。
-    const entry = modelCatalogEntryFromModel(overridden, creatorExecution?.maxOutputTokens);
+    // Creator 输出上限须经同一目录项生效，同时保留预设覆盖结果
+    // （`overridden`），避免设置页的窗口/输出覆盖在目录路径上丢失。
+    const entry = modelCatalogEntryFromModel(overridden, maxOutputTokensCeiling);
     if (entry) modelCatalog[choice.model] = { provider: choice.provider, model: choice.model, ...entry };
   }
-  // A development environment may use the SDK's environment-key fallback,
-  // which has no auth entry in `group`. The Creator cap still belongs on the
-  // selected model in that path; otherwise the policy would disappear merely
-  // because the provider was resolved from the environment.
-  if (creatorExecution?.maxOutputTokens !== undefined && !modelCatalog[modelId]) {
+  // Environment-key fallback has no auth entry in `group`; preserve the same
+  // caller/runtime output ceiling on that selected model as well.
+  if (maxOutputTokensCeiling !== undefined && !modelCatalog[modelId]) {
     modelCatalog[modelId] = {
       provider: providerId,
       model: modelId,
-      maxOutputTokens: creatorExecution.maxOutputTokens,
+      maxOutputTokens: maxOutputTokensCeiling,
     };
   }
   const config: CoreAgentConfig = mod.createConfig({
     agent: {
+      ...(params.onModelDispatch && !primary ? { maxRetries: 0 } : {}),
       defaultProvider: providerId,
       defaultModel: modelId,
       ...(resolvedSystemPrompt ? { systemPrompt: resolvedSystemPrompt } : {}),
@@ -1514,11 +1513,9 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     // (anthropic / openai / pi-ai) on every entry and stuffs the
     // provider instance into the `providers` cache; subsequent
     // `providers.get(id)` calls hit the cache first and never reach
-    // the registerFactory-injected rotating-provider below (this
-    // includes the single-key case — the old "group.length===1 → take
-    // the legacy path" branch missed cooldown / error classification
-    // for exactly this reason). Hand all provider creation to
-    // rotating-provider; for a single key the wrapper is just one
+    // the registerFactory-injected rotating-provider below. Hand all provider
+    // creation to rotating-provider so cooldown and error classification also
+    // apply to single-key groups; for a single key the wrapper is just one
     // closure (negligible cost) and we get a uniform error path.
   });
 
@@ -1536,7 +1533,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       params.onNativeSearchInjected,
       params.onCandidateChosen,
       params.providerFirstEventTimeoutMs,
-      creatorExecution?.maxOutputTokens,
+      { ...params, toolAllowlist: effectiveToolAllowlist },
+      maxOutputTokensCeiling,
     );
     // Inject the rotating provider into BOTH the factory slot AND the
     // pre-built instance cache. ProviderRegistry.get() short-circuits on
@@ -1576,6 +1574,11 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     providers,
     session,
     ...(params.disableTools ? { disableTools: true } : {}),
+    ...(ontologyActionPreflight ? { beforeToolExecute: async (toolName: string, input: Record<string, unknown>) => {
+      const winner = [...visibleTools].reverse().find(tool => tool.name === toolName);
+      // A caller overriding a local tool does not inherit its final-write adapter.
+      return ontologyActionPreflight(toolName, input, Boolean(winner && localTools.includes(winner)), !(winner && params.extraTools?.includes(winner)));
+    } } : {}),
     ...(effectiveToolAllowlist ? { toolAllowlist: effectiveToolAllowlist } : {}),
     ...(visibleTools.length ? { tools: visibleTools } : {}),    ...(transformToolResult ? { transformToolResult } : {}),
     // `approvalContext` 让宿主侧工具能定位"这次调用属于哪个会话"。用途之一是把写操作接到
@@ -1615,6 +1618,14 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     skillDisplayNameById,
     agentDisplayNameById,
     finalResponseGate: recallToolSuite?.finalResponseGate,
+    /**
+     * Last deterministic-failure breaker trip of this run, or `null`.
+     * Consulted after `runner.run()` resolves so the turn can carry a real
+     * failure kind/code (see `client.ts` `terminalFailureCode`). The breaker
+     * itself already ended the turn via `endTurn: true`; this is the reporting
+     * half of the same signal.
+     */
+    toolFailure: () => lastToolFailure,
   };
 }
 
@@ -1631,7 +1642,7 @@ function _safeActiveUserId(): string | null {
   }
 }
 
-/** Tri-state connector exposure, gated by session kind (CLAUDE.md §5 session-id table):
+/** Tri-state connector exposure, gated by session kind:
  *   - `tools+block`:    group-chat task sessions (`gconv` commander + `gmember` agent worker)
  *     — block + both meta-tools (`list_connector_tools` + `call_connector_tool`). Full exposure.
  *   - `discover+block`: agent-edit (`agent`) — block + `list_connector_tools` ONLY. Editor LLM
@@ -1640,9 +1651,9 @@ function _safeActiveUserId(): string | null {
  *   - `none`:           skill-edit, KB-image, CLI dispatch, reflect, memory-extract, anon, and
  *     any future kind — neither block nor tools.
  *   Add a new conversation kind that needs connectors? Extend this function explicitly + add
- *   an entry to CLAUDE.md §5's session-id table.
+ *   the session-kind allowlist.
  *
- * session_id format is `<kind>-<tail>` (CLAUDE.md §5 — uid no longer in session_id), so the
+ * session_id format is `<kind>-<tail>` (uid is not encoded in session_id), so the
  * kind keyword is anchored at the start. */
 export function connectorExposureFromSessionId(sessionId: string): 'tools+block' | 'discover+block' | 'none' {
   if (/^(gconv|gmember)-/.test(sessionId)) return 'tools+block';
@@ -1752,7 +1763,7 @@ async function buildExternalProvider(userId: string | null, providerId: string, 
 /** rotating 候选的输出上限：external 候选走适配器（内部已套「预设详情」
  *  覆盖）；pi-ai 内置候选必须同样套覆盖——rotating 层的 paramsFor 会用该
  *  cap 无条件覆盖主回合参数，不套时目录原值会把用户在设置页写下的输出
- *  上限抹掉（2026-09-14 修复：此前恰好只有 external 路径被测试覆盖到）。
+ *  上限抹掉。
  *  导出供回归测试（同 bus.ts::_isDeepSeekOfficialBaseUrl 先例）。 */
 export function rotatingCandidateMaxTokens(
   userId: string | null,
@@ -1779,6 +1790,7 @@ async function buildRotatingProvider(
   onNativeSearchInjected?: (info: NativeSearchInjectedInfo) => void,
   onCandidateChosen?: (info: { profileId: string; providerId: string; modelId: string; entryId?: string }) => void,
   firstEventTimeoutMs?: number,
+  utilityOptions: UtilityResponseFormatOptions & { toolAllowlist?: readonly string[]; onModelDispatch?: () => Promise<void> } = {},
   maxOutputTokensCeiling?: number,
 ): Promise<LLMProvider> {
   const candidates: RotatingCandidate[] = group.map((choice) => {
@@ -1793,7 +1805,7 @@ async function buildRotatingProvider(
     const candMaxOutputTokens = rotatingCandidateMaxTokens(
       userId, candProviderId, candModelId, isExternal, resolvedModel, choice.maxOutputTokens,
     );
-    // [rebase 合并] B 线的输出上限意图：钳制私仓的轮换取值（不采用其旧表达式）。
+    // Clamp every rotated candidate to the caller and runtime output ceilings.
     const effectiveCandMaxOutputTokens = typeof candMaxOutputTokens === 'number'
       && candMaxOutputTokens > 0
       && typeof maxOutputTokensCeiling === 'number'
@@ -1823,13 +1835,15 @@ async function buildRotatingProvider(
           provider: candProviderId,
           ...(resolvedModel?.needsCustomModel ? { customModel: resolvedModel.model } : { model: candModelId }),
           apiKey: choice.apiKey,
-          onPayload: buildNativeSearchOnPayload(candProviderId, candModelId, onNativeSearchInjected),
+          onPayload: composeUtilityResponseFormatOnPayload(candProviderId, utilityOptions.responseFormat,
+            utilityOptions.disableTools ? undefined : buildNativeSearchOnPayload(candProviderId, candModelId, onNativeSearchInjected, utilityOptions.toolAllowlist)),
         });
       },
     };
   });
 
   return createRotatingProvider({
+    ...(utilityOptions.onModelDispatch ? { beforeDispatch: utilityOptions.onModelDispatch } : {}),
     ...(userId ? { userId } : {}),
     providerId,
     candidates,
@@ -1880,25 +1894,29 @@ export function isMetacognitionEnabled(): boolean {
  * On a miss we return params unchanged (pi-ai treats an undefined return
  * as no-op, so a no-op return is also legal).
  */
-function buildNativeSearchOnPayload(
+export function buildNativeSearchOnPayload(
   providerId: string,
   modelId: string,
   onNativeSearchInjected?: (info: NativeSearchInjectedInfo) => void,
+  toolAllowlist?: readonly string[],
 ): (params: unknown, model: { api?: string }) => unknown {
   return (params, model) => {
     if (!isNativeSearchEnabled()) return params;
-    // Don't inject the model-side native search when the user has any paid
-    // search-tool API key configured — let the overriding `web_search` tool
-    // (search-tools.ts) be the single search surface, otherwise the LLM
-    // sees two competing tools and may bypass the paid one the user paid for.
-    if (hasAnySearchProfile()) return params;
     const api = model?.api;
     if (!api) return params;
     const tool = nativeSearchToolForApi(api);
     if (!tool) return params;
     const toolName = nativeSearchToolName(tool) || 'native_web_search';
-    // Payload shape + size stamped into each injection so post-incident
-    // grepping can correlate fetch failures to body size / turn length.
+    // Provider-side tools must obey the same host subset as SDK tools. This
+    // also keeps unsupported/denied search away from global profile lookup.
+    if (toolAllowlist && !toolAllowlist.includes('web_search') && !toolAllowlist.includes(toolName)) return params;
+    // Don't inject the model-side native search when the user has any paid
+    // search-tool API key configured — let the overriding `web_search` tool
+    // (search-tools.ts) be the single search surface, otherwise the LLM
+    // sees two competing tools and may bypass the paid one the user paid for.
+    if (hasAnySearchProfile()) return params;
+    // Payload shape + size stamped into each injection so diagnostic logs
+    // can correlate fetch failures to body size / turn length.
     // Cheap — one JSON.stringify of an already-serialisable object.
     const cur = params as { tools?: unknown[]; messages?: unknown[]; input?: unknown[] } & Record<string, unknown>;
     let approxBodyBytes = -1;

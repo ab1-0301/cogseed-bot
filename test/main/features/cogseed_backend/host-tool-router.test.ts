@@ -9,11 +9,14 @@ import {
   respondActionApproval,
 } from '../../../../src/main/features/action_approval';
 
-const { publishRuntimeOutputs, resolveRuntimeCapabilities, runMessagingHostTool, shouldAutoApproveRuntimeAction, cogseedControlService } = vi.hoisted(() => ({
+const { publishRuntimeOutputs, resolveRuntimeCapabilities, runMessagingHostTool, shouldAutoApproveRuntimeAction, cogseedControlService, readTask, readSession, runDesktopConnectorTool } = vi.hoisted(() => ({
   publishRuntimeOutputs: vi.fn(),
   resolveRuntimeCapabilities: vi.fn(),
   runMessagingHostTool: vi.fn(),
   shouldAutoApproveRuntimeAction: vi.fn(),
+  readTask: vi.fn(),
+  readSession: vi.fn(),
+  runDesktopConnectorTool: vi.fn(),
   cogseedControlService: {
     retryStep: vi.fn(),
     skipStep: vi.fn(),
@@ -21,6 +24,16 @@ const { publishRuntimeOutputs, resolveRuntimeCapabilities, runMessagingHostTool,
     workflow: vi.fn(),
   },
 }));
+
+vi.mock('../../../../src/main/features/cogseed_backend/task-store', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/main/features/cogseed_backend/task-store')>(),
+  readCogSeedTaskByRequestId: readTask,
+}));
+vi.mock('../../../../src/main/features/cogseed_backend/session-store', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/main/features/cogseed_backend/session-store')>(),
+  readCogSeedSession: readSession,
+}));
+vi.mock('../../../../src/main/features/cogseed_backend/desktop-connectors', () => ({ runDesktopConnectorTool }));
 
 vi.mock('../../../../src/main/features/cogseed_backend/messaging-capability-policy', () => ({
   resolveRuntimeCapabilities,
@@ -48,6 +61,11 @@ beforeEach(() => {
   shouldAutoApproveRuntimeAction.mockReset();
   // Default: the persisted conversation mode requires the human gate.
   shouldAutoApproveRuntimeAction.mockResolvedValue(false);
+  readTask.mockReset().mockResolvedValue({ taskId: 'task-parent', sessionId: 'cogseed-session-parent',
+    runtimeSessionId: 'mruntime-parent', task: 'Use the host tools' });
+  readSession.mockReset().mockResolvedValue({ ownerId: 'router-user', lifecycleState: 'active',
+    runtimeSessionId: 'mruntime-parent', activeTaskId: 'task-parent' });
+  runDesktopConnectorTool.mockReset();
   for (const fn of Object.values(cogseedControlService)) fn.mockReset();
 });
 
@@ -57,6 +75,24 @@ afterEach(() => {
 });
 
 describe('CogSeed host tool router', () => {
+  it('rechecks the persisted task scope at final desktop connector dispatch', async () => {
+    const execute = vi.fn();
+    runDesktopConnectorTool.mockImplementation(async (_user, _name, _input, _request, _signal, beforeDispatch) => {
+      readSession.mockResolvedValueOnce({ ownerId: 'router-user', lifecycleState: 'active',
+        runtimeSessionId: 'mruntime-parent', activeTaskId: 'other-task' });
+      await beforeDispatch();
+      execute();
+      return { content: 'sent' };
+    });
+    const router = createCogSeedHostToolRouter({});
+    const result = await router.handle({ type: 'host_tool_call', request_id: 'req-parent',
+      runtime_session_id: 'mruntime-parent', call_id: 'host-connector', name: 'desktop_connector_call_tool',
+      input: { connector_id: 'tencent-survey', tool_name: 'get_survey', arguments: {} } }, context);
+    expect(result).toMatchObject({ isError: true, content: expect.stringContaining('current task scope unavailable') });
+    expect(execute).not.toHaveBeenCalled();
+    expect(readTask).toHaveBeenCalledWith('router-user', 'req-parent');
+  });
+
   it('routes allowlisted capabilities with request scope and caps results', async () => {
     resolveRuntimeCapabilities.mockResolvedValue(['cogseed.coordination']);
     const office = { run: vi.fn(async () => ({ content: 'office-result' })) };

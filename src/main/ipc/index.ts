@@ -1,3 +1,4 @@
+import { requireContentCategory } from '../features/recall/content-category';
 /**
  * IPC wiring — replaces `bridge/routes.py` for the Electron era.
  *
@@ -13,6 +14,8 @@
  * Handler tables below are the full router — add a new logical channel by
  * dropping it into `invokeHandlers` or `streamHandlers`.
  */
+import { outboxRequeueIsolated } from '../features/p3394_bridge/outbound-outbox';
+
 
 import { app, ipcMain, dialog, BrowserWindow, screen, type WebContents } from 'electron';
 
@@ -54,6 +57,8 @@ import * as executionLog from '../features/execution_log';
 import * as workbench from '../features/workbench';
 import * as cognition from '../features/cognition';
 import * as recallCandidates from '../features/recall/candidate-service';
+import { deferRecallCandidate } from '../features/recall/candidate-defer';
+import { projectActivityCandidates, projectLegacyActivityCandidates } from '../features/recall/activity-projection';
 import { withRecallCandidateCapabilities, projectReviewQueueCandidates } from '../features/recall/candidate-capabilities';
 import * as recallAssets from '../features/recall/asset-service';
 import * as recallExperiences from '../features/recall/experience-service';
@@ -93,6 +98,7 @@ import * as effectivenessFeedback from '../features/recall/effectiveness-feedbac
 import * as recallSources from '../features/recall/source-catalog';
 import * as recallCaptures from '../features/recall/capture-service';
 import * as recallCaptureSettings from '../features/recall/capture-settings';
+import { readRecallCaptureStats } from '../features/recall/capture-stats';
 import * as recallViews from '../features/recall/recall-view-service';
 import * as recallTeaching from '../features/recall/teaching-service';
 import * as personalOntologyGroups from '../features/personal_ontology_groups';
@@ -109,6 +115,7 @@ import * as skills from '../features/skills';
 import * as skillReverify from '../features/skill_reverify';
 import * as skillTrust from '../features/skill_trust';
 import * as marketplace from '../features/marketplace';
+import { recordAgentSessionStarts } from '../features/marketplace/engagement-event';
 import * as notificationPermissions from '../features/notification_permissions';
 import * as marketplaceBiz from '../features/marketplace_biz';
 import * as marketplaceCache from '../features/marketplace_cache';
@@ -175,7 +182,7 @@ import { invokeHandlers as contributionHandlers } from './contribution';
 import { invokeHandlers as memoryHandlers } from './memory';
 import { invokeHandlers as ontologyGraphHandlers } from './ontology-graph';
 import { invokeHandlers as semanticaSettingsHandlers } from './semantica-settings';
-import { invokeHandlers as cognitionHandlers } from './cognition';
+import { invokeHandlers as cognitionHandlers, ontologyErrorDetails } from './cognition';
 import { invokeHandlers as transcriptHandlers } from './transcript';
 import { invokeHandlers as meetingHandlers } from './meeting';
 import { invokeHandlers as updatesHandlers } from './updates';
@@ -296,7 +303,7 @@ function boundedCustomProviderModel(value: unknown, field: string): {
   const contextWindow = boundedInteger(raw.contextWindow, `${field}.contextWindow`, 16_777_216);
   const maxTokens = boundedInteger(raw.maxTokens, `${field}.maxTokens`, 1_048_576);
   if (maxTokens > contextWindow) throw new Error(`${field}.maxTokens must not exceed contextWindow`);
-  // 新配置字段（2026-09-13 统一模型配置表单）原样透传——严格校验在
+  // 模型能力字段原样透传——严格校验在
   // custom_providers.normalizeModel（单一口径，避免两处规则漂移）。
   return {
     id,
@@ -470,7 +477,7 @@ async function _resolveWorkspaceScope(
 
 // Resolve the cid-scoped attachment dir from a renderer payload, when present.
 // The file-tools' allowed-paths scope is "active workspace ∪ this cid's
-// attachment dir" (CLAUDE.md §5); reveal + preview must honour the same
+// attachment dir"; reveal + preview must honour the same
 // union so a user can preview an attachment they uploaded, not just files
 // the LLM wrote into the workspace.
 function _attachmentScopeForPayload(userId: string, payload: any): string | null {
@@ -732,22 +739,11 @@ export const _libraryWriteTextForTest = _writeTextToLibrary;
 export const _libraryImportProducedForTest = _importProducedToLibrary;
 
 /**
- * 把一段文本导出到**用户本机文件夹**（「另存到本地文件夹…」）。
- *
- * 为什么「另存到知识库」不够：库里的文件是从用户磁盘**复制**进来的，产物写回库内目录后，
- * 用户去自己放原稿的文件夹里翻不到（2026-09-23 真机反馈："在文件夹中显示能看到清理版，
- * 本地原文件夹却没有"）。两个落点服务两件事：库内那份喂检索/问答，本机那份给用户自己用。
- *
- * 两条路径（都看 `features/local_file_links` 里那份机器私有的对应关系台账）：
- *   - 有线索（导入来源 = 原文所在文件夹 / 用户上次亲手选过的落点）且目录还在 →
- *     直接写回那个文件夹：用户点这个按钮的意思就是"存回我这儿"，再来一个对话框只是多一次点击；
- *   - 无线索（新建/同步/剪藏来的文档）或目录已失效（换机器、删掉文件夹）→ 弹系统保存框
- *     （默认落在下载目录），让用户自己挑位置——总比只回一句"失败"强。
- *   用户挑完把选择记进台账：同一份文档下次不用再导航一遍。
- *
- * 注意与 `_writeTextToLibrary` 的分工：这里的 payload 里带的是**导出用**的字段
- * （`fileName` 纯文件名 + `sourcePath` 库内相对路径，仅用来反查本机落点），
- * 没有 `targetPath` 那种"库内目标路径"语义。
+ * 把文本导出到用户本机文件夹；知识库副本由 `_writeTextToLibrary` 管理。
+ * `features/local_file_links` 记录导入来源和用户选择过的本机落点：目录仍有效时
+ * 直接导出；无映射或目录失效时打开系统保存框，默认下载目录，并记住成功的选择。
+ * payload 的 `fileName` 是纯文件名，`sourcePath` 是用来反查本机落点的库内相对路径；
+ * 不使用库内目标路径 `targetPath`。
  */
 async function _writeTextToLocal(payload: any, ctx: IpcContext): Promise<any> {
   const content = typeof payload?.content === 'string' ? payload.content : '';
@@ -895,26 +891,11 @@ async function ensureKstarWakeProjectionConfirmed(
   return null;
 }
 
-/** 整理记录批量入口的公共校验：id 数组、逐条 safeId、上限 100。 */
-function batchRecallCaptures(
-  ctx: { userId: string },
-  captureIds: unknown,
-  run: (userId: string, ids: string[]) => Promise<{ succeeded: string[]; failed: Array<{ id: string; error: string }> }>,
-): Promise<{ succeeded: string[]; failed: Array<{ id: string; error: string }> }> {
-  if (!Array.isArray(captureIds)
-    || captureIds.length < 1
-    || captureIds.length > 100
-    || captureIds.some((id) => typeof id !== 'string' || !safeId(id))) {
-    throw new Error('invalid recall capture ids');
-  }
-  return run(ctx.userId, captureIds);
-}
-
 function _isRecipientOrigin(value: unknown): value is 'user_selection' | 'cli_fallback' | 'active_floor' {
   return value === 'user_selection' || value === 'cli_fallback' || value === 'active_floor';
 }
 
-// ── 经验目录通道的载荷投影（specs/016 契约 E1~E6）──────────────────────────
+// ── 经验目录通道的载荷投影──────────────────────────
 // 列表行是目录行：**不含 body、不含 evidenceRefs 明细**（受限正文边界）；
 // 排序不在这里做——listExperiences 已按 updatedAt 倒序给出。
 function recallExperienceListItem(exp: recallExperiences.ExperienceRecord) {
@@ -937,7 +918,7 @@ function recallExperienceListItem(exp: recallExperiences.ExperienceRecord) {
   };
 }
 
-// 详情侧（E2）：正文给（单条 ≤4000 在写入侧已硬校验），证据只回 kind/id/title
+// 详情侧：正文给（单条 ≤4000 在写入侧已硬校验），证据只回 kind/id/title
 // 且过滤绝对路径标题（可读名解析是渲染层 resolveSourceRef 的职责）；mergedFrom
 // 只回 id/title/mergedAt——source/evidenceRefs 快照留在主进程，不随详情外溢。
 function recallExperienceDetail(exp: recallExperiences.ExperienceRecord) {
@@ -960,12 +941,18 @@ function recallExperienceDetail(exp: recallExperiences.ExperienceRecord) {
   };
 }
 
+// 旧个人本体直写通道已关闭：po.* 写通道曾留给兼容层，但唯一
+// 渲染消费方（旧 personal-ontology 页）已停驻隐藏停车区，新本体工作台是唯一
+// 入口且把旧记录当只读投影＋送审候选。为防止绕过共同本体命令服务直改旧文档，
+// 与 po.candidates.confirm 同口径：结构化写通道一律拒绝并指向治理入口。
+// features 层函数不动——主进程内部合法流程（候选管道、语义审查等）照常直调。
+function legacyPoWriteClosed(): Promise<never> {
+  return Promise.reject(new Error('legacy personal ontology writes are closed; edit through the governed ontology workbench commands instead'));
+}
+
 const invokeHandlers: Record<string, InvokeHandler> = {
-  // Creator（Agent 创建师）通道：rebase 时丢了这一行 spread，导致
-  // creator.agent.run / creator.draft.verify / creator.preset.activate 三个通道
-  // 变成 unknown channel（test 直接构造 handlers，所以单测看不出来）。
   ...creatorHandlers,
-  // conv-core M2：双向交互（审批/提问）的渲染层回复入口。晚到/未知 id
+  // 双向交互（审批/提问）的渲染层回复入口。晚到/未知 id
   // 由 hub 幂等吞掉（返回 handled:false，不抛错）。
   'chat.interaction.reply': async (payload, _ctx) => {
     const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
@@ -1013,6 +1000,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'cogseed.task.events': async (payload, ctx) => cogseedBackend.cogseedIpcService.events(ctx.userId, payload),
   'cogseed.task.list': async (_payload, ctx) => cogseedBackend.cogseedIpcService.board(ctx.userId),
   'cogseed.agent.list': async (_payload, ctx) => cogseedBackend.cogseedIpcService.agents(ctx.userId),
+  // 消费；dashboard/decideCognitionCandidate 的服务文件已随通道退役删除。
   'cogseed.dashboard.diagnostics': async (_payload, ctx) => cogseedBackend.cogseedIpcService.diagnostics(ctx.userId),
   'cogseed.worktree.list': async (_payload, ctx) => cogseedBackend.cogseedIpcService.worktrees(ctx.userId),
   'cogseed.worktree.create': async (payload, ctx) => cogseedBackend.cogseedIpcService.createWorktree(ctx.userId, payload),
@@ -1117,7 +1105,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { counts: await chats.countAutoTaskConversations(ctx.userId, ids) };
   },
 
-  // 批量取会话标题（2026-09-25 验收修复 US-603）：证据来源解析要把 cid 翻成
+  // 批量取会话标题：证据来源解析要把 cid 翻成
   // 可读标题。只返回 title——不带正文、不带项目/成员信息；查无的 cid 不返回
   // 条目（渲染层据此显示「来源记录不可用」，而不是裸 id）。
   'conversations.titles': async ({ cids } = {}, ctx) => {
@@ -1213,8 +1201,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     };
   },
 
-  // 确认卡片专用通道（2026-09-14 Bug3）：幂等 + 直达总线，绕过渲染层发送队列；
-  // action: 'confirm' | 'cancel'（评审补强：取消同通道、同步落盘 cancelled）。
+  // 确认卡片专用通道：幂等并直达总线，绕过渲染层发送队列；
+  // action: 'confirm' | 'cancel'，取消也在本通道同步落盘 cancelled。
   'groupChat.sendConfirm': async ({ cid, artifactId, op, payload, action }, ctx) => {
     return confirmCards.sendConfirmAndMark({
       userId: ctx.userId,
@@ -1352,7 +1340,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { conversation: conv };
   },
 
-  // ── 把已有会话绑定到空间（问题 A：只有新建时能绑，这里补「移入/移出」）──
+  // ── 把已有会话移入或移出空间 ──
   // spaceId 合法且属于该用户 → 绑定；空/缺失 → 解绑（移出空间回到普通列表）。
   'conversations.setSpace': async (args, ctx) => {
     const { cid, spaceId } = args;
@@ -1667,7 +1655,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { scenarios: contract.listRoleScenarios() };
   },
 
-  // ── 空间三 tab 数据源（空间化重构阶段 1）──────────────────────────────
+  // ── 空间三个页签的数据源 ───────────────────────────────────────────
   'spaces.conversations.list': async ({ spaceId } = {}, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
     return { conversations: await chats.listSpaceConversations(ctx.userId, spaceId) };
@@ -1737,7 +1725,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   // ── 空间作用域（@ 选择器按空间能力过滤：agents ∪ skills = 模板 bundle ∪ extra）──
-  // 语义与 runner 一致（S1）：空间缺失/空配置/全失效 → scope=null（全局可见不过滤）。
+  // 语义与 runner 一致：空间缺失/空配置/全失效 → scope=null（全局可见不过滤）。
   'spaces.scope.resolve': async ({ spaceId } = {}, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
     if (!await spaces.spaceExists(ctx.userId, spaceId)) throw new Error('invalid spaceId');
@@ -1745,7 +1733,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { scope }; // null = 全局；否则 { skills: string[]; agents: string[] }
   },
 
-  // ── 项目 ↔ 空间绑定（工作空间一期）──────────────────────────────────────
+  // ── 项目 ↔ 空间绑定 ───────────────────────────────────────────────────
   'spaces.instructions.get': async ({ spaceId }, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
     const result = await spaces.readSpaceInstructions(ctx.userId, spaceId);
@@ -1972,12 +1960,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, name };
   },
 
-  // ── Project bindings (the strict scope of agents/skills visible inside
-  // a project conversation; see CLAUDE.md §6 outer-intersection rule) ──
-  // `bindings.list` returns the bound ids JOINED with name/description so
-  // the renderer can paint the detail page in one round-trip. Unknown ids
-  // (referent deleted) are pruned here so stale bindings never become user
-  // cleanup work.
   'autoTasks.list': async ({ projectId } = {}, ctx) => {
     const opts: { projectId?: string | null } = {};
     if (projectId === null) opts.projectId = null;
@@ -2172,13 +2154,17 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         || !_isRecipientOrigin(recipient_origin))) {
       throw new Error('invalid recipient route');
     }
-    return groupChat.send({
+    const sent = await groupChat.send({
       userId: ctx.userId, cid, text,
       ...(atts.length ? { attachments: atts } : {}),
       ...(useSelections.length ? { use_selections: useSelections } : {}),
       ...(refs.length ? { references: refs } : {}),
       ...(recipient_agent_id ? { recipient_agent_id, recipient_origin } : {}),
     });
+    if (sent.ok && recipient_agent_id) {
+      void recordAgentSessionStarts({ agentIds: [recipient_agent_id], cid, userId: ctx.userId });
+    }
+    return sent;
   },
 
   'companionRepro.getState': async ({ cid }, ctx) => {
@@ -2280,7 +2266,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, receipt: await p3394.readReceipt(ctx.userId, executionId) };
   },
 
-  // P3394 Bridge inbound port (Phase 3). The renderer may initiate an
+  // P3394 Bridge inbound port. The renderer may initiate an
   // operation, but the sender identity is always rewritten to the local
   // agent by P3394IpcChannel.handleInbound — a renderer can never declare an
   // Agent identity or capability.
@@ -2295,7 +2281,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, accepted: true, channel_id: p3394BridgeIpcPort.channel_id };
   },
 
-  // ── Workbench: complex-delivery Workspace (US-20) ─────────────────────
+  // ── Workbench: complex-delivery Workspace ─────────────────────
   // The gate decides whether the renderer may paint the Workspace body at
   // all ("未达Gate不得展示空Workspace"). The skill tree is resolved here from
   // the installed skill roots rather than accepted from the renderer, so a
@@ -2373,7 +2359,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   'p3394.listWakeRequests': async ({ cid }, ctx) => {
-    // 控制中心（T3）：cid 可选——不传返回全量（跨会话待审批聚合），
+    // 控制中心：cid 可选——不传返回全量（跨会话待审批聚合），
     // 传了按会话过滤（会话内审批卡原行为）。
     if (cid !== undefined && !safeId(cid)) throw new Error('invalid cid');
     return { ok: true, requests: await p3394.listWakeRequests(ctx.userId, cid) };
@@ -2398,6 +2384,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return result;
   },
 
+  // 运维：把被隔离的 outbox 记录放回重放集（隔离可逆，不必手改 JSONL）。
+  'p3394.requeueIsolatedOutbox': async ({ messageId }, _ctx) => {
+    if (typeof messageId !== 'string' || !messageId) throw new Error('invalid messageId');
+    return { requeued: outboxRequeueIsolated(messageId) };
+  },
+
   'p3394.listProtocolEvents': async ({ cid }, ctx) => {
     if (!safeId(cid)) throw new Error('invalid cid');
     return { ok: true, protocol_events: await p3394.listP3394ProtocolEvents(ctx.userId, cid) };
@@ -2406,7 +2398,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // 候选出 IPC 一律带 capability：渲染层不再自己解释 raw status。能力是 DTO
   // 投影，不写回存储（落盘记录仍是纯候选记录）。
-  // 2026-09-29 第 3 批·读写面收敛：`view:'review-queue'`（认知面板专用）——
+  // 候选读模型：`view:'review-queue'`（认知面板专用）——
   // 服务端裁成待处理队列（可操作候选全量 + 已稍后处理全量 + 终态/处理记录
   // 限量），并对记录做视图白名单投影（16 个零消费字段不出 IPC；capabilities
   // 整体保留——会话抽屉等不传 view 的调用方仍是全量全形状）。粗滤口径只须
@@ -2414,12 +2406,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // 细分（broken/weak/ready）仍由渲染层按 capabilities 做。
   'recall.candidates.list': async ({ view } = {}, ctx) => ({
     ok: true,
+    ...(view === 'activity-queue' ? { assetApprovals: await recallAssetApproval.listAssetChangeProposals(ctx.userId) } : {}),
     candidates: await (async () => {
       const all = await recallCandidates.listRecallCandidates(ctx.userId);
       // 冲突是跨候选判断，只有全量读口算得出来。不传的话列表会说"能确认"，
       // 而晋升闸门按同一批数据判冲突并拒绝——又是一次假审批。
       const conflicts = recallCandidates.recallCandidateConflictingTypes(all);
-      const withCaps = all.map((candidate) => withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)));
+      const withDetails = await Promise.all(all.map(candidate => recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, candidate)));
+      const withCaps = withDetails.map((candidate) => withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)));
+      if (view === 'activity-queue') return projectReviewQueueCandidates(projectActivityCandidates(withCaps, await recallAssets.listAbilityAssets(ctx.userId)), true);
       if (view === 'review-queue') return projectReviewQueueCandidates(withCaps);
       return withCaps;
     })(),
@@ -2571,145 +2566,86 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, context: await recallCaptures.readRecallCaptureContext(ctx.userId, captureId) };
   },
 
-  'recall.captures.retry': async ({ captureId } = {}, ctx) => {
-    if (!safeId(captureId)) throw new Error('invalid recall capture id');
-    return { ok: true, capture: await recallCaptures.retryRecallCapture(ctx.userId, captureId) };
-  },
-
-  'recall.captures.pause': async ({ captureId } = {}, ctx) => {
-    if (!safeId(captureId)) throw new Error('invalid recall capture id');
-    return { ok: true, capture: await recallCaptures.pauseRecallCapture(ctx.userId, captureId) };
-  },
-
-  'recall.captures.resume': async ({ captureId } = {}, ctx) => {
-    if (!safeId(captureId)) throw new Error('invalid recall capture id');
-    return { ok: true, capture: await recallCaptures.resumeRecallCapture(ctx.userId, captureId) };
-  },
-
-  'recall.captures.cancel': async ({ captureId } = {}, ctx) => {
-    if (!safeId(captureId)) throw new Error('invalid recall capture id');
-    return { ok: true, capture: await recallCaptures.cancelRecallCapture(ctx.userId, captureId) };
-  },
-
-  'recall.captures.runNow': async ({ captureId } = {}, ctx) => {
-    if (!safeId(captureId)) throw new Error('invalid recall capture id');
-    return { ok: true, capture: await recallCaptures.runRecallCaptureNow(ctx.userId, captureId) };
-  },
-
-  'recall.captures.batchRetry': async ({ captureIds } = {}, ctx) => {
-    return { ok: true, result: await batchRecallCaptures(ctx, captureIds, recallCaptures.retryRecallCapturesBatch) };
-  },
-
-  'recall.captures.batchRunNow': async ({ captureIds } = {}, ctx) => {
-    // 每条都是一次模型额度消耗：入口只收 id 列表，条数确认由前端弹窗负责
-    //（写死具体数字），这里不再二次拦截。
-    return { ok: true, result: await batchRecallCaptures(ctx, captureIds, recallCaptures.runRecallCapturesNowBatch) };
-  },
-
-  'recall.captures.manualCreate': async ({ conversationId } = {}, ctx) => {
-    if (!safeId(conversationId)) throw new Error('invalid conversation id');
-    return {
-      ok: true,
-      capture: await recallCaptures.queueManualRecallCaptureFromConversation(ctx.userId, conversationId),
-    };
-  },
-
-  'recall.captures.historicalAutoStart': async ({ conversationId } = {}, ctx) => {
-    if (!safeId(conversationId)) throw new Error('invalid conversation id');
-    return {
-      ok: true,
-      capture: await recallCaptures.startHistoricalRecallCapture(ctx.userId, conversationId),
-    };
-  },
-
-  // 存量记忆迁移：dryRun 只读盘点；真实迁移必须带用户逐条确认的内容 hash
-  // 与预览时源文件指纹。没有显式选择不执行；启动阶段不再自动迁移。
-  // 族改名（2026-09-22 快赢·族可命名）：锚资产起按 same_family 连通分量批量写。
+  // 族改名：从锚资产起按 same_family 连通分量批量写。
   'recall.families.rename': async ({ anchorAssetId, name } = {}, ctx) => {
     if (typeof anchorAssetId !== 'string' || !anchorAssetId.trim()) throw new Error('invalid family anchor asset id');
     const { renameAssetFamily } = await import('../features/recall/family');
     const updated = await renameAssetFamily(ctx.userId, anchorAssetId.trim(), String(name ?? ''));
     return { ok: true, updated };
   },
-  'recall.memory.migrate': async (payload = {}, ctx) => {
-    if (payload?.dryRun === true) {
-      const { previewLegacyMemoryMigration } = await import('../features/recall/memory-migration');
-      return previewLegacyMemoryMigration(ctx.userId);
-    }
-    const { selectedEntries, expectedFingerprints } = payload;
-    if (!Array.isArray(selectedEntries) || selectedEntries.length === 0) {
-      throw new Error('explicit migration selection is required');
-    }
-    const { migrateLegacyMemoryToAssets } = await import('../features/recall/memory-migration');
-    return migrateLegacyMemoryToAssets(ctx.userId, { selectedEntries, expectedFingerprints });
-  },
-  'recall.scopedMemoryMigration.preview': async (_payload, ctx) => {
-    const { previewLegacyScopedMemoryMigration } = await import('../features/recall/scoped-memory-migration');
-    return previewLegacyScopedMemoryMigration(ctx.userId);
-  },
-  'recall.scopedMemoryMigration.run': async ({ selectedEntries, expectedFingerprints } = {}, ctx) => {
-    if (!Array.isArray(selectedEntries) || selectedEntries.length === 0) {
-      throw new Error('explicit scoped memory migration selection is required');
-    }
-    const { migrateLegacyScopedMemoryToAssets } = await import('../features/recall/scoped-memory-migration');
-    return migrateLegacyScopedMemoryToAssets(ctx.userId, { selectedEntries, expectedFingerprints });
-  },
   'recall.captures.settings.get': async (_input, ctx) => {
-    const [settings, model] = await Promise.all([
+    const [settings, model, runtime] = await Promise.all([
       recallCaptureSettings.readRecallCaptureSettings(ctx.userId),
       auth.getConfigForUser(ctx.userId),
+      recallCaptures.readRecallCaptureModelRuntime(ctx.userId),
     ]);
+    const { readRecallCaptureModelSelection } = await import('../features/recall/capture-model-selection');
     return {
       ok: true,
       settings,
+      modelSelection: await readRecallCaptureModelSelection(ctx.userId, settings.modelCandidates),
+      capabilities: { autoApproval: true },
       model: {
         ...model,
-        configured: auth.hasConfiguredModelForUser(ctx.userId).configured,
-        authorizationRequired: Boolean(auth.getConfiguredModelOAuthExpiredMessageForUser(ctx.userId)),
+        configured: runtime.apiConfigured,
+        ...runtime,
       },
     };
   },
+
+  // 夜间筛选统计：聚合计数与原因码，不含任何原文。
+  'recall.captures.stats': async (_input, ctx) => {
+    const [totals, sweep, budget] = await Promise.all([
+      readRecallCaptureStats(ctx.userId),
+      recallCaptures.readRecallNightlySweep(ctx.userId),
+      (await import('../features/recall/capture-model-budget')).readCaptureModelBudget(ctx.userId),
+    ]);
+    return { ok: true, totals, sweep, budget, runtime: recallCaptures.readRecallNightlySweepRuntime(ctx.userId) };
+  },
+
+  // 手动触发立即返回；扫描在后台跑，进度经 sweep 集合的写通知推给渲染层。
+  'recall.captures.sweep.run': async (_input, ctx) => {
+    if (recallCaptures.readRecallNightlySweepRuntime(ctx.userId).running) {
+      return { ok: true, ran: false, reason: 'sweep_in_flight' };
+    }
+    void recallCaptures.runManualCaptureSweep(ctx.userId).catch((error) => {
+      log.warn('manual recall capture sweep failed', { error: (error as Error).message });
+    });
+    return { ok: true, ran: true };
+  },
+
+  'recall.captures.sweep.stop': async (_input, ctx) => ({ ok: true, ...await recallCaptures.stopRecallCaptureSweep(ctx.userId) }),
 
   'recall.captures.settings.update': async (input = {}, ctx) => {
     const settings = await recallCaptureSettings.updateRecallCaptureSettings(ctx.userId, input);
     return { ok: true, settings };
   },
 
-  'recall.candidates.importPersonalOntology': async ({ candidateId } = {}, ctx) => {
-    if (!safeId(candidateId)) throw new Error('invalid personal ontology candidate id');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.importPersonalOntologyCandidate(ctx.userId, candidateId)) };
-  },
-
   'recall.candidates.read': async ({ candidateId } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.readRecallCandidate(ctx.userId, candidateId)) };
+    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.readRecallCandidate(ctx.userId, candidateId))) };
   },
 
-  'recall.candidates.save': async ({ judgment, value, summary, uncertainty, suggestedType, suggestedScope, suggestedAction, risk, sourceRefs, evidenceRefs, expiresAt, taskRunId, targetAssetId, targetVersionUsed, spaceId, scopePolicy, applicableWhen, forbiddenWhen, manual } = {}, ctx) => {
-    if (typeof judgment !== 'string' || judgment.length > 4_000) throw new Error('invalid recall candidate judgment');
-    if (manual !== undefined && typeof manual !== 'boolean') throw new Error('invalid recall candidate manual flag');
-    if (summary !== undefined && (typeof summary !== 'string' || summary.length > 1_000)) throw new Error('invalid recall candidate summary');
-    if (value !== undefined && (typeof value !== 'string' || value.length > 4_000)) throw new Error('invalid recall candidate value');
-    if (uncertainty !== undefined && (typeof uncertainty !== 'string' || uncertainty.length > 1_000)) throw new Error('invalid recall candidate uncertainty');
-    if (suggestedType !== 'personal' && suggestedType !== 'rule' && suggestedType !== 'template' && suggestedType !== 'skill_method' && suggestedType !== 'fact') throw new Error('invalid recall candidate type');
-    if (typeof suggestedScope !== 'string' || suggestedScope.length > 500) throw new Error('invalid recall candidate scope');
-    if (!Array.isArray(sourceRefs) || sourceRefs.length > 100) throw new Error('invalid recall candidate source refs');
-    if (spaceId !== undefined && !safeId(spaceId)) throw new Error('invalid space id');
-    if (scopePolicy !== undefined && (!scopePolicy || typeof scopePolicy !== 'object' || Array.isArray(scopePolicy))) throw new Error('invalid recall candidate scope policy');
-    if (evidenceRefs !== undefined && (!Array.isArray(evidenceRefs) || evidenceRefs.length > 100)) throw new Error('invalid recall candidate evidence refs');
-    if (suggestedAction !== undefined && !['create', 'update', 'limit_scope', 'pause', 'keep_current', 'reject'].includes(suggestedAction)) throw new Error('invalid recall candidate action');
-    if (targetVersionUsed !== undefined && (typeof targetVersionUsed !== 'string' || !/^[0-9]{1,9}$/.test(targetVersionUsed))) throw new Error('invalid recall candidate target version');
-    if (risk !== undefined && !['low', 'medium', 'high'].includes(risk)) throw new Error('invalid recall candidate risk');
-    if (expiresAt !== undefined && (typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt)))) throw new Error('invalid recall candidate expiry');
-    if (taskRunId !== undefined && !safeId(taskRunId)) throw new Error('invalid recall candidate task run id');
-    if (targetAssetId !== undefined && !safeId(targetAssetId)) throw new Error('invalid recall candidate target asset id');
-    if (applicableWhen !== undefined && (!Array.isArray(applicableWhen) || applicableWhen.length > 32)) throw new Error('invalid recall candidate applicable range');
-    if (forbiddenWhen !== undefined && (!Array.isArray(forbiddenWhen) || forbiddenWhen.length > 32)) throw new Error('invalid recall candidate forbidden range');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.saveRecallCandidate(ctx.userId, { judgment, ...(value !== undefined ? { value } : {}), ...(summary !== undefined ? { summary } : {}), ...(uncertainty !== undefined ? { uncertainty } : {}), suggestedType, suggestedScope, ...(suggestedAction !== undefined ? { suggestedAction } : {}), ...(risk !== undefined ? { risk } : {}), sourceRefs, ...(evidenceRefs !== undefined ? { evidenceRefs } : {}), ...(expiresAt !== undefined ? { expiresAt } : {}), ...(taskRunId !== undefined ? { taskRunId } : {}), ...(targetAssetId !== undefined ? { targetAssetId } : {}), ...(targetVersionUsed !== undefined ? { targetVersionUsed } : {}), ...(spaceId ? { spaceId } : {}), ...(scopePolicy !== undefined ? { scopePolicy } : {}), ...(applicableWhen !== undefined ? { applicableWhen } : {}), ...(forbiddenWhen !== undefined ? { forbiddenWhen } : {}), ...(manual !== undefined ? { manual } : {}) })) };
+  // 逐条历史按当前用户和已存在候选寻址，不接受任意账本 target_ref。
+  'recall.reviewEvidence.read': async ({ candidateId, assetId } = {}, ctx) => {
+    const { readReviewEvidence } = await import('../features/recall/review-evidence');
+    return { ok: true, items: await readReviewEvidence(ctx.userId, { candidateId, assetId }) };
   },
 
-  'recall.candidates.update': async ({ candidateId, judgment, value, evidenceSummary, summary, uncertainty, suggestedType, suggestedScope, suggestedAction, risk, sourceRefs, evidenceRefs, expiresAt, taskRunId, targetAssetId, scopePolicy, applicableWhen, forbiddenWhen } = {}, ctx) => {
-    if (!safeId(candidateId) || typeof judgment !== 'string' || judgment.length > 4_000 || (value !== undefined && (typeof value !== 'string' || value.length > 4_000)) || (summary !== undefined && (typeof summary !== 'string' || summary.length > 1_000)) || (uncertainty !== undefined && (typeof uncertainty !== 'string' || uncertainty.length > 1_000)) || (suggestedType !== 'personal' && suggestedType !== 'rule' && suggestedType !== 'template' && suggestedType !== 'skill_method' && suggestedType !== 'fact') || typeof suggestedScope !== 'string' || suggestedScope.length > 500 || !Array.isArray(sourceRefs) || sourceRefs.length > 100) throw new Error('invalid recall candidate update');
+  'recall.candidates.history': async ({ candidateId } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    await recallCandidates.readRecallCandidate(ctx.userId, candidateId);
+    const { listReviewDecisions } = await import('../features/cognition/review-decision');
+    const decisions = await listReviewDecisions(ctx.userId, `recall_candidate:${candidateId}`);
+    return { ok: true, items: decisions.map(item => ({
+      decision_id: item.decision_id, decision_type: item.decision_type,
+      actor: item.actor, timestamp: item.timestamp, reason: item.reason,
+      outcome: item.outcome, asset_id: item.asset_id,
+    })) };
+  },
+
+  'recall.candidates.update': async ({ candidateId, judgment, value, evidenceSummary, summary, uncertainty, contentCategory, suggestedType, suggestedScope, suggestedAction, risk, sourceRefs, evidenceRefs, expiresAt, taskRunId, targetAssetId, scopePolicy, applicableWhen, forbiddenWhen } = {}, ctx) => {
+    if (!safeId(candidateId) || typeof judgment !== 'string' || judgment.length > 4_000 || (value !== undefined && (typeof value !== 'string' || value.length > 4_000)) || (summary !== undefined && (typeof summary !== 'string' || summary.length > 1_000)) || (uncertainty !== undefined && (typeof uncertainty !== 'string' || uncertainty.length > 1_000)) || (suggestedType !== 'cognition' && suggestedType !== 'personal' && suggestedType !== 'rule' && suggestedType !== 'template' && suggestedType !== 'skill_method' && suggestedType !== 'fact') || typeof suggestedScope !== 'string' || suggestedScope.length > 500 || !Array.isArray(sourceRefs) || sourceRefs.length > 100) throw new Error('invalid recall candidate update');
     if (evidenceRefs !== undefined && (!Array.isArray(evidenceRefs) || evidenceRefs.length > 100)) throw new Error('invalid recall candidate evidence refs');
     if (evidenceSummary !== undefined && (typeof evidenceSummary !== 'string' || evidenceSummary.length > 4_000)) throw new Error('invalid recall candidate evidence summary');
     if (scopePolicy !== undefined && (!scopePolicy || typeof scopePolicy !== 'object' || Array.isArray(scopePolicy))) throw new Error('invalid recall candidate scope policy');
@@ -2720,36 +2656,67 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (targetAssetId !== undefined && !safeId(targetAssetId)) throw new Error('invalid recall candidate target asset id');
     if (applicableWhen !== undefined && (!Array.isArray(applicableWhen) || applicableWhen.length > 32)) throw new Error('invalid recall candidate applicable range');
     if (forbiddenWhen !== undefined && (!Array.isArray(forbiddenWhen) || forbiddenWhen.length > 32)) throw new Error('invalid recall candidate forbidden range');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.updateRecallCandidate(ctx.userId, candidateId, { judgment, ...(value !== undefined ? { value } : {}), ...(evidenceSummary !== undefined ? { evidenceSummary } : {}), ...(summary !== undefined ? { summary } : {}), ...(uncertainty !== undefined ? { uncertainty } : {}), suggestedType, suggestedScope, ...(suggestedAction !== undefined ? { suggestedAction } : {}), ...(risk !== undefined ? { risk } : {}), sourceRefs, ...(evidenceRefs !== undefined ? { evidenceRefs } : {}), ...(expiresAt !== undefined ? { expiresAt } : {}), ...(taskRunId !== undefined ? { taskRunId } : {}), ...(targetAssetId !== undefined ? { targetAssetId } : {}), ...(scopePolicy !== undefined ? { scopePolicy } : {}), ...(applicableWhen !== undefined ? { applicableWhen } : {}), ...(forbiddenWhen !== undefined ? { forbiddenWhen } : {}) })) };
+    if (contentCategory !== undefined) requireContentCategory(contentCategory);
+    const updatedCandidate = await recallCandidates.updateRecallCandidate(ctx.userId, candidateId, { judgment, ...(contentCategory !== undefined ? { contentCategory } : {}), ...(value !== undefined ? { value } : {}), ...(evidenceSummary !== undefined ? { evidenceSummary } : {}), ...(summary !== undefined ? { summary } : {}), ...(uncertainty !== undefined ? { uncertainty } : {}), suggestedType, suggestedScope, ...(suggestedAction !== undefined ? { suggestedAction } : {}), ...(risk !== undefined ? { risk } : {}), sourceRefs, ...(evidenceRefs !== undefined ? { evidenceRefs } : {}), ...(expiresAt !== undefined ? { expiresAt } : {}), ...(taskRunId !== undefined ? { taskRunId } : {}), ...(targetAssetId !== undefined ? { targetAssetId } : {}), ...(scopePolicy !== undefined ? { scopePolicy } : {}), ...(applicableWhen !== undefined ? { applicableWhen } : {}), ...(forbiddenWhen !== undefined ? { forbiddenWhen } : {}) });
+    const conflicts = recallCandidates.recallCandidateConflictingTypes(await recallCandidates.listRecallCandidates(ctx.userId));
+    return { ok: true, candidate: withRecallCandidateCapabilities(updatedCandidate, conflicts.get(updatedCandidate.id)) };
   },
 
-  'recall.candidates.defer': async ({ candidateId, note } = {}, ctx) => {
-    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    if (note !== undefined && (typeof note !== 'string' || note.length > 1_000)) throw new Error('invalid recall candidate note');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.deferRecallCandidate(ctx.userId, candidateId, note)) };
-  },
 
-  'recall.candidates.resume': async ({ candidateId } = {}, ctx) => {
+
+  'recall.candidates.recheckOntologyFormation': async ({ candidateId } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.resumeRecallCandidate(ctx.userId, candidateId)) };
+    const { recheckOntologyFormation } = await import('../features/recall/ontology-formation-recheck');
+    const candidate = await recheckOntologyFormation(ctx.userId, candidateId);
+    const conflicts = recallCandidates.recallCandidateConflictingTypes(await recallCandidates.listRecallCandidates(ctx.userId));
+    return { ok: true, candidate: withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)) };
   },
 
   'recall.candidates.reject': async ({ candidateId, note } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     if (note !== undefined && (typeof note !== 'string' || note.length > 1_000)) throw new Error('invalid recall candidate note');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.rejectRecallCandidate(ctx.userId, candidateId, note)) };
+    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.rejectRecallCandidate(ctx.userId, candidateId, note))) };
   },
 
   'recall.candidates.ignore': async ({ candidateId, note } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     if (note !== undefined && (typeof note !== 'string' || note.length > 1_000)) throw new Error('invalid recall candidate note');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.ignoreRecallCandidate(ctx.userId, candidateId, note)) };
+    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.ignoreRecallCandidate(ctx.userId, candidateId, note))) };
+  },
+
+  'recall.candidates.defer': async ({ candidateId } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    return { ok: true, candidate: withRecallCandidateCapabilities(await deferRecallCandidate(ctx.userId, candidateId)) };
   },
 
   'recall.candidates.keepCurrent': async ({ candidateId, note } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     if (note !== undefined && (typeof note !== 'string' || note.length > 1_000)) throw new Error('invalid recall candidate note');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.keepCurrentRecallCandidate(ctx.userId, candidateId, note)) };
+    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.keepCurrentRecallCandidate(ctx.userId, candidateId, note))) };
+  },
+
+  'recall.candidates.organization.update': async ({ candidateId, outputs } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid candidate');
+    return { ok: true, candidate: withRecallCandidateCapabilities(await (await import('../features/recall/content-organization')).updateContentOrganization(ctx.userId, candidateId, outputs)) };
+  },
+  'recall.candidates.organization.undoPreview': async ({ candidateId } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid candidate');
+    return { ok: true, preview: await (await import('../features/recall/content-organization')).previewContentOrganizationUndo(ctx.userId, candidateId) };
+  },
+  'recall.candidates.organization.undo': async ({ candidateId, previewToken } = {}, ctx) => {
+    if (!safeId(candidateId) || typeof previewToken !== 'string') throw new Error('invalid undo');
+    return { ok: true, ...(await (await import('../features/recall/content-organization')).undoContentOrganization(ctx.userId, candidateId, previewToken)) };
+  },
+
+  'recall.candidates.undoAutomaticPreview': async ({ candidateId } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    const service = await import('../features/recall/automatic-formation-undo');
+    return { ok: true, preview: await service.previewAutomaticFormationUndo(ctx.userId, candidateId) };
+  },
+  'recall.candidates.undoAutomatic': async ({ candidateId, previewToken } = {}, ctx) => {
+    if (!safeId(candidateId) || typeof previewToken !== 'string' || !/^[a-f0-9]{64}$/.test(previewToken)) throw new Error('invalid automatic undo request');
+    const service = await import('../features/recall/automatic-formation-undo');
+    return { ok: true, ...(await service.undoAutomaticFormation(ctx.userId, candidateId, previewToken)) };
   },
 
   'recall.candidates.promoteBatch': async ({ candidateIds } = {}, ctx) => {
@@ -2757,12 +2724,17 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, ...(await recallCandidates.batchPromoteRecallCandidates(ctx.userId, candidateIds)) };
   },
 
-  'recall.candidates.promote': async ({ candidateId, riskAcknowledged, profileTarget, forceCreateSimilar, confirmBaselineVersion } = {}, ctx) => {
+  'recall.candidates.promote': async ({ candidateId, riskAcknowledged, profileTarget, forceCreateSimilar, confirmBaselineVersion, organizationOutputs } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    const organization = await recallCandidates.readRecallCandidate(ctx.userId, candidateId);
+    if (organization.contentOrganization) {
+      if (profileTarget || forceCreateSimilar || confirmBaselineVersion) throw new Error(t('cognition.organization.permission_overrides'));
+      if (!Array.isArray(organizationOutputs)) throw new Error(t('cognition.organization.review_all'));
+      return { ok: true, ...(await (await import('../features/recall/content-organization')).confirmContentOrganization(ctx.userId, candidateId, 'user', organizationOutputs)) };
+    }
     if (riskAcknowledged !== undefined && typeof riskAcknowledged !== 'boolean') throw new Error('invalid risk acknowledgment');
     if (forceCreateSimilar !== undefined && typeof forceCreateSimilar !== 'boolean') throw new Error('invalid force-create flag');
-    // 版本冲突后的显式重锚（specs/015 US-702，`contracts/ipc.md` §二
-    // 「实现期补充」）：形状与 `recall.candidates.save` 的 targetVersionUsed
+    // 版本冲突后的显式重锚：形状与 `recall.candidates.save` 的 targetVersionUsed
     // 同一口径（/^[0-9]{1,9}$/）。这里只校验形状与长度——"这个版本是不是当前
     // 在用版"由主进程在 updateAbilityAsset **锁内**判，IPC 层不重判版本。
     if (confirmBaselineVersion !== undefined
@@ -2781,7 +2753,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         throw new Error('invalid personal profile target');
       }
     }
-    // 版本重检不一致（specs/015 D6~D9，`contracts/ipc.md` §二）：候选确认时
+    // 版本重检不一致：候选确认时
     // 资产已被改动 → 返回结构化冲突，**候选不落终态、资产零改动**（比对发生在
     // `updateAbilityAsset` 锁内，这里只转形状，不做任何版本判定）。
     // 用户看过"对当前版差异"后带 `confirmBaselineVersion` 再确认 = 显式重锚：
@@ -2807,7 +2779,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       if (!versionConflict) throw error;
       return {
         ok: false,
-        // 与 specs/008 的审批卡同一状态名（待处理），不是候选内部状态名。
+        // 与审批卡同一状态名（待处理），不是候选内部状态名。
         state: 'pending',
         versionConflict,
         message: `这条资产在你确认之前被改过（候选基于 v${versionConflict.baselineVersion}，现在是用 v${versionConflict.currentVersion}），所以这次没有生效。请按最新在用版重新看一眼差异再确认。`,
@@ -2819,6 +2791,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // 渲染层不需要再自己辨真假。返回底层记录形状以保持读兼容。
   'recall.assets.list': async (_args, ctx) => ({
     ok: true,
+    capabilities: { versionedUpdate: true },
     assets: (await formalAssets.listFormalAssets(ctx.userId)).map((asset) => asset.record),
   }),
   'recall.assets.listForSpace': async ({ spaceId } = {}, ctx) => {
@@ -2832,16 +2805,21 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!safeId(assetId)) throw new Error('invalid recall asset id');
     const asset = await formalAssets.getFormalAsset(ctx.userId, assetId);
     if (!asset) throw new Error('recall ability asset not found');
-    return { ok: true, asset: asset.record };
+    return { ok: true, asset: asset.record, payload: asset.payload };
   },
-  'recall.assets.update': async ({ assetId, title, statement, scope, scopePolicy, type, evidenceRefs, ontologyRefs, relations, derivedFrom, applicableWhen, forbiddenWhen, reason, acknowledgeRecommendation, tags } = {}, ctx) => {
+  'recall.assets.update': async ({ assetId, title, statement, value, scope, scopePolicy, type, contentCategory, evidenceRefs, ontologyRefs, relations, derivedFrom, applicableWhen, forbiddenWhen, reason, acknowledgeRecommendation, tags, expectedVersion, expectedActiveVersion, reviewedDetails } = {}, ctx) => {
     if (!safeId(assetId)) throw new Error('invalid recall asset id');
     const note = boundedText(reason, 'recall asset update reason', 1_000);
+    for (const version of [expectedVersion, expectedActiveVersion]) {
+      if (version !== undefined && (typeof version !== 'string' || !/^[0-9]{1,9}$/.test(version))) throw new Error('invalid recall asset expected version');
+    }
+    if (contentCategory !== undefined) requireContentCategory(contentCategory);
     if (title !== undefined && (typeof title !== 'string' || title.length > 120)) throw new Error('invalid recall asset title');
     if (statement !== undefined && (typeof statement !== 'string' || statement.length > 4_000)) throw new Error('invalid recall asset statement');
+    if (value !== undefined && (typeof value !== 'string' || value.length > 4_000)) throw new Error('invalid recall asset value');
     if (scope !== undefined && (typeof scope !== 'string' || scope.length > 500)) throw new Error('invalid recall asset scope');
     if (scopePolicy !== undefined && (!scopePolicy || typeof scopePolicy !== 'object' || Array.isArray(scopePolicy))) throw new Error('invalid recall asset scope policy');
-    if (type !== undefined && !['personal', 'rule', 'template', 'skill_method', 'fact'].includes(type)) throw new Error('invalid recall asset type');
+    if (type !== undefined && !['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact'].includes(type)) throw new Error('invalid recall asset type');
     if (evidenceRefs !== undefined && !Array.isArray(evidenceRefs)) throw new Error('invalid recall asset evidence');
     if (ontologyRefs !== undefined && !Array.isArray(ontologyRefs)) throw new Error('invalid recall asset ontology refs');
     if (relations !== undefined && !Array.isArray(relations)) throw new Error('invalid recall asset relations');
@@ -2849,18 +2827,29 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (applicableWhen !== undefined && (!Array.isArray(applicableWhen) || applicableWhen.length > 32)) throw new Error('invalid recall asset applicable range');
     if (forbiddenWhen !== undefined && (!Array.isArray(forbiddenWhen) || forbiddenWhen.length > 32)) throw new Error('invalid recall asset forbidden range');
     if (acknowledgeRecommendation !== undefined && typeof acknowledgeRecommendation !== 'boolean') throw new Error('invalid recall asset recommendation acknowledgment');
-    // 标签（specs/012 T009，contracts/ipc.md §四）：只做形状闸（数组 + 每条
+    if (reviewedDetails !== undefined && typeof reviewedDetails !== 'boolean') throw new Error('invalid recall asset details review');
+    if (reviewedDetails === true && (typeof statement !== 'string' || !Array.isArray(applicableWhen) || !Array.isArray(forbiddenWhen) || expectedVersion === undefined || expectedActiveVersion === undefined)) {
+      throw new Error('reviewed recall asset details require complete content, conditions and both expected versions');
+    }
+    // 标签：只做形状闸（数组 + 每条
     // 字符串 + ≤12 条），逐条 trim/长度/去重由 ability-tag-service 的规范化
     // 唯一处判定；不传 = 不改标签（省略不是清空）。
     if (tags !== undefined && (!Array.isArray(tags) || tags.some((entry) => typeof entry !== 'string') || tags.length > abilityTags.ABILITY_ASSET_TAGS_MAX)) throw new Error('invalid recall asset tags');
-    return { ok: true, asset: await recallAssets.updateAbilityAsset(ctx.userId, assetId, { ...(title !== undefined ? { title } : {}), ...(statement !== undefined ? { statement } : {}), ...(scope !== undefined ? { scope } : {}), ...(scopePolicy !== undefined ? { scopePolicy } : {}), ...(type !== undefined ? { type } : {}), ...(evidenceRefs !== undefined ? { evidenceRefs } : {}), ...(ontologyRefs !== undefined ? { ontologyRefs } : {}), ...(relations !== undefined ? { relations } : {}), ...(derivedFrom !== undefined ? { derivedFrom } : {}), ...(applicableWhen !== undefined ? { applicableWhen } : {}), ...(forbiddenWhen !== undefined ? { forbiddenWhen } : {}), ...(tags !== undefined ? { tags } : {}), reason: note, actor: 'user', ...(acknowledgeRecommendation !== undefined ? { acknowledgeRecommendation } : {}) }) };
+    const update: recallAssets.UpdateAbilityAssetInput = { ...(contentCategory !== undefined ? { contentCategory } : {}), ...(title !== undefined ? { title } : {}), ...(statement !== undefined ? { statement } : {}), ...(value !== undefined ? { value } : {}), ...(scope !== undefined ? { scope } : {}), ...(scopePolicy !== undefined ? { scopePolicy } : {}), ...(type !== undefined ? { type } : {}), ...(evidenceRefs !== undefined ? { evidenceRefs } : {}), ...(ontologyRefs !== undefined ? { ontologyRefs } : {}), ...(relations !== undefined ? { relations } : {}), ...(derivedFrom !== undefined ? { derivedFrom } : {}), ...(applicableWhen !== undefined ? { applicableWhen } : {}), ...(forbiddenWhen !== undefined ? { forbiddenWhen } : {}), ...(tags !== undefined ? { tags } : {}), reason: note, actor: 'user', ...(expectedVersion !== undefined ? { expectedVersion } : {}), ...(expectedActiveVersion !== undefined ? { expectedActiveVersion } : {}), ...(acknowledgeRecommendation !== undefined ? { acknowledgeRecommendation } : {}) };
+    // Only the complete details-save entry point can attest to a newly reviewed
+    // body. The feature still checks the real locked baseline and semantic diff;
+    // a renderer flag or a generic actor/reason cannot create that authority.
+    const asset = reviewedDetails === true
+      ? await recallAssets.saveUserStandingPreferenceDetails(ctx.userId, assetId, { ...update, statement, applicableWhen, forbiddenWhen, expectedVersion, expectedActiveVersion, reason: note })
+      : await recallAssets.updateAbilityAsset(ctx.userId, assetId, update);
+    return { ok: true, asset };
   },
   'recall.assets.pause': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset pause'); return { ok: true, asset: await recallAssets.pauseAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user pause' }) }; },
   'recall.assets.resume': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset resume'); return { ok: true, asset: await recallAssets.resumeAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user resume' }) }; },
   'recall.assets.revoke': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset revoke'); return { ok: true, asset: await recallAssets.revokeAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user revoke' }) }; },
   'recall.assets.recommend': async ({ assetId, action, reason } = {}, ctx) => { if (!safeId(assetId) || (action !== 'pause' && action !== 'rework')) throw new Error('invalid recall asset recommendation'); return { ok: true, asset: await recallAssets.recommendAbilityAssetAction(ctx.userId, assetId, { actor: 'system', action, reason: boundedText(reason, 'recall asset recommendation reason', 1_000) }) }; },
   'recall.assets.versions': async ({ assetId } = {}, ctx) => { if (!safeId(assetId)) throw new Error('invalid recall asset id'); return { ok: true, versions: await recallAssets.listAbilityAssetVersions(ctx.userId, assetId), audit: await recallAssets.listAbilityAssetAudit(ctx.userId, assetId) }; },
-  // 规范 22.1 的其余治理动作。彻底清除不可逆，恢复受保留期约束，两者的判断都在
+  // 彻底清除不可逆，恢复受保留期约束，两者的判断都在
   // feature 层——这里只做参数校验。
   'recall.assets.archive': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset archive'); return { ok: true, asset: await recallAssets.archiveAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user archive' }) }; },
   'recall.assets.delete': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset delete'); return { ok: true, asset: await recallAssets.deleteAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user delete' }) }; },
@@ -2868,7 +2857,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.assets.restore': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset restore'); return { ok: true, asset: await recallAssets.restoreAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user restore' }) }; },
   'recall.assets.rollback': async ({ assetId, version, note } = {}, ctx) => { if (!safeId(assetId) || typeof version !== 'string' || !/^[0-9]{1,9}$/.test(version) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset rollback'); return { ok: true, asset: await recallAssets.rollbackAbilityAsset(ctx.userId, assetId, version, { actor: 'user', reason: note ?? `user rollback to v${version}` }) }; },
 
-  // ── 标签系统（specs/012 US-201，T009）────────────────────────────────────
+  // ── 标签系统────────────────────────────────────
   // IPC 只校验形状并转调 ability-tag-service（唯一业务判定处）；返回体只含
   // 标签名/id/计数/时间与逐项报告（标题），不含资产正文。批量上限在服务层
   // 收口（≤200/次），这里先挡形状。
@@ -2918,7 +2907,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }
     return { ok: true, report: await abilityTags.batchAssetTags(ctx.userId, assetIds, op) };
   },
-  // 「为什么排前」只读口（specs/012 T019，contracts/ipc.md §3.3）：读注入回执
+  // 「为什么排前」只读口：读注入回执
   // 的 ranking 字段；旧回执没有该字段 → explainable:false（如实说，不编造）。
   'recall.catalog.ranking': async ({ taskRunId, assetId, limit } = {}, ctx) => {
     if (!safeId(taskRunId)) throw new Error('invalid catalog ranking task run id');
@@ -2946,7 +2935,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     };
   },
 
-  // 排序权重（specs/012 T020）：读侧带 source/invalidReason/defaults（盘上非法时
+  // 排序权重：读侧带 source/invalidReason/defaults（盘上非法时
   // 如实告知"你的配置没生效"），写侧校验全部在服务层（非法抛错、原值保持）。
   'recall.catalog.weights.get': async (_payload, ctx) => {
     return { ok: true, ...(await rankingWeights.getRankingWeights(ctx.userId)) };
@@ -2956,12 +2945,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, ...(await rankingWeights.getRankingWeights(ctx.userId)) };
   },
 
-  // 版本组（2026-09-16）：versions.list 供资产详情版本链；versions.select 切
+  // 版本组：versions.list 供资产详情版本链；versions.select 切
   // 「在用」指针（内容同步、不 bump——与 rollback 的生成新版语义互补）。
   'recall.assets.versions.list': async ({ assetId } = {}, ctx) => {
     if (!safeId(assetId)) throw new Error('invalid recall asset id');
-    // 一并带上 audit：资产详情的「生命周期记录」读的就是它（2026-09-25 真机发现
-    // 这个口只回了 versions+usage，渲染层拿不到台账，整块审计区是死的）。
+    // audit 提供资产详情的生命周期记录。
     // chain 里的 frozen（按版本的冻结引用计数）同时透传：它是「已有更新的版本」
     // 标记的唯一判据（`...chain` 展开，勿在此重命名）。
     const [chain, audit] = await Promise.all([
@@ -2974,7 +2962,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!safeId(assetId) || typeof version !== 'string' || !/^[0-9]{1,9}$/.test(version) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset version selection');
     return { ok: true, asset: await recallAssets.selectAbilityAssetVersion(ctx.userId, assetId, version, { actor: 'user', reason: note ?? `user selected v${version}` }) };
   },
-  // 版本真删（2026-09-17）：物理移除该版本记录；删除前把快照冻结进引用它的
+  // 版本真删：物理移除该版本记录；删除前把快照冻结进引用它的
   // 已确认投影（注入按副本继续）。在用版本不可删。
   'recall.assets.versions.delete': async ({ assetId, version, note } = {}, ctx) => {
     if (!safeId(assetId) || typeof version !== 'string' || !/^[0-9]{1,9}$/.test(version) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset version deletion');
@@ -2982,14 +2970,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true };
   },
 
-  // 存量治理（2026-09-16）：同义资产归并为一个版本组（source 版本链并入
+  // 存量治理：同义资产归并为一个版本组（source 版本链并入
   // target，source 归档并记录去向）。
   'recall.assets.merge': async ({ sourceAssetId, targetAssetId, note } = {}, ctx) => {
     if (!safeId(sourceAssetId) || !safeId(targetAssetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset merge');
     return { ok: true, asset: await recallAssets.mergeAbilityAssets(ctx.userId, sourceAssetId, targetAssetId, { actor: 'user', reason: note ?? 'user merge' }) };
   },
 
-  // 「已删除」列表（specs/008 US-306 交付项，验收归 specs/010）。保留期剩余天数
+  // 「已删除」列表。保留期剩余天数
   // 与"能不能恢复/能不能立即彻底删除"三个判断全在 feature 层现算，IPC 只分页。
   'recall.assets.deleted.list': async ({ offset, limit } = {}, ctx) => {
     if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) throw new Error('invalid recall deleted offset');
@@ -3010,7 +2998,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, asset: await recallAssets.purgeAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: 'user purged from the deleted list' }) };
   },
 
-  // 审批提议（specs/008 US-406）：读状态 + 三态处置。
+  // 审批提议：读状态 + 三态处置。
   // 读状态是必须的——卡片消息在历史里是静态载荷，不查一次的话重载后
   // 已处置的卡片会又变回"待处理"，让用户以为自己没点过。
   'recall.assets.approval.read': async ({ proposalId } = {}, ctx) => {
@@ -3023,14 +3011,19 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!safeId(proposalId)) throw new Error('invalid asset change proposal id');
     if (!['confirm', 'defer', 'reject'].includes(String(decision))) throw new Error('invalid asset approval decision');
     if (payload !== undefined && (!payload || typeof payload !== 'object' || Array.isArray(payload))) throw new Error('invalid asset approval payload');
-    return { ok: true, ...(await recallAssetApproval.decideAssetChangeProposal(ctx.userId, proposalId, decision, {
+    // ok 由 decideAssetChangeProposal 的返回自带
+    // （versionConflict/已处置时为 false），此前写死 { ok:true, ...spread } 纯靠
+    // spread 顺序把 false 覆盖回来——服务层改形状即把失败伪装成成功且零护栏。
+    // 现在直接透传 AssetApprovalDecisionResult，回执键集由
+    // test/main/ipc/asset-approval-channels.test.ts 钉住。
+    return await recallAssetApproval.decideAssetChangeProposal(ctx.userId, proposalId, decision, {
       ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}),
-    })) };
+    });
   },
 
-  // ── 经验目录（specs/016 契约 E1~E6）：与 recall.assets.* 平级的独立段，
+  // ── 经验目录：与 recall.assets.* 平级的独立段，
   // 但**零调用**任何资产写函数（隔离边界）——读写全走 experience-service。
-  // E1 · 列表（只读）：目录行不含正文/证据；status 缺省 active（归档/合并后
+  // 列表（只读）：目录行不含正文/证据；status 缺省 active（归档/合并后
   // 自然零出现），'all' 才给全量；limit 上限 200、offset 只做分页不影响 total。
   'recall.experiences.list': async ({ type, taskType, status, offset, limit } = {}, ctx) => {
     if (type !== undefined && !['lesson', 'workflow', 'gap', 'uncategorized'].includes(type)) throw new Error('invalid recall experience type');
@@ -3049,28 +3042,28 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const page = filtered.slice(start, start + (limit ?? 50));
     return { ok: true, total: filtered.length, experiences: page.map(recallExperienceListItem) };
   },
-  // E2 · 详情（只读）：不存在 → ok:false 带 not found 语义（不返回空壳）。
+  // 详情（只读）：不存在 → ok:false 带 not found 语义（不返回空壳）。
   'recall.experiences.read': async ({ experienceId } = {}, ctx) => {
     if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')) throw new Error('invalid recall experience id');
     const exp = await recallExperiences.readExperience(ctx.userId, experienceId);
     if (!exp) throw new Error('experience not found');
     return { ok: true, experience: recallExperienceDetail(exp) };
   },
-  // E3 · 开关（写）：pause/resume + 台账；终态拒绝在 feature 层（错误即语义）。
+  // 开关（写）：pause/resume + 台账；终态拒绝在 feature 层（错误即语义）。
   'recall.experiences.setStatus': async ({ experienceId, action, note } = {}, ctx) => {
     if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')
       || (action !== 'pause' && action !== 'resume')
       || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall experience status action');
     return { ok: true, experience: recallExperienceListItem(await recallExperiences.setExperienceStatus(ctx.userId, experienceId, action, note)) };
   },
-  // E4 · 类型调整（写）：uncategorized 是合法目标；台账留 from/to。
+  // 类型调整（写）：uncategorized 是合法目标；台账留 from/to。
   'recall.experiences.setType': async ({ experienceId, experienceType, note } = {}, ctx) => {
     if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')
       || !['lesson', 'workflow', 'gap', 'uncategorized'].includes(experienceType)
       || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall experience type');
     return { ok: true, experience: recallExperienceListItem(await recallExperiences.setExperienceType(ctx.userId, experienceId, experienceType, note)) };
   },
-  // E5 · 同类合并（写）：同类型拒绝跨并、source 置 merged 不删；回 target
+  // 同类合并（写）：同类型拒绝跨并、source 置 merged 不删；回 target
   // （含 mergedFrom——合并后来源可见）与 source 的 {id, status}。
   'recall.experiences.merge': async ({ sourceExperienceId, targetExperienceId, note } = {}, ctx) => {
     for (const id of [sourceExperienceId, targetExperienceId]) {
@@ -3087,23 +3080,23 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       source: { id: merged.source.id, status: merged.source.status },
     };
   },
-  // E6 · 归档（写）：reason 必填（≤1000 字）——「清理=有口径可追溯」，不是删数据。
+  // 归档（写）：reason 必填（≤1000 字）——「清理=有口径可追溯」，不是删数据。
   'recall.experiences.archive': async ({ experienceId, reason } = {}, ctx) => {
     if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')
       || typeof reason !== 'string' || !reason.trim() || reason.length > 1_000) throw new Error('invalid recall experience archive');
     return { ok: true, experience: recallExperienceListItem(await recallExperiences.archiveExperience(ctx.userId, experienceId, reason)) };
   },
 
-  // ── 存量迁移（specs/016 契约 E7/E8）：存量 KSTAR 经验类资产迁入经验目录。
+  // ── 存量迁移：存量 KSTAR 经验类资产迁入经验目录。
   // run 必须显式传 assetIds（≤200）——禁止隐式「一键全迁」：迁移是用户数据
   // 形态变化，批量和范围都由用户在预览清单上逐条勾选后显式给出。
-  // 通道本身只做入参校验与转调（宪法 II）；顺序保证（冻结→写经验→迁出→
+  // 通道本身只做入参校验与转调；顺序保证（冻结→写经验→迁出→
   // 台账）全部在 experience-migration.ts，这里不复制任何迁移逻辑。
-  // E7 · preview（只读）：稳定跳过理由码（界面按码翻人话），不改盘。
+  // preview（只读）：稳定跳过理由码（界面按码翻人话），不改盘。
   'recall.experiences.migration.preview': async (_payload, ctx) => {
     return { ok: true, ...(await recallExperienceMigration.previewExperienceMigration(ctx.userId)) };
   },
-  // E7 · run（写）：显式 assetIds、≤200、逐条 safeId；不传/空/超限一律 invalid。
+  // run（写）：显式 assetIds、≤200、逐条 safeId；不传/空/超限一律 invalid。
   'recall.experiences.migration.run': async ({ assetIds } = {}, ctx) => {
     if (!Array.isArray(assetIds) || assetIds.length === 0
       || assetIds.length > recallExperienceMigration.EXPERIENCE_MIGRATION_MAX_ASSETS
@@ -3112,16 +3105,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }
     return { ok: true, ...(await recallExperienceMigration.runExperienceMigration(ctx.userId, assetIds)) };
   },
-  // E8 · status（只读）：最近一次迁移的结果与失败明细；从未跑过 → migrationId:null。
+  // status（只读）：最近一次迁移的结果与失败明细；从未跑过 → migrationId:null。
   'recall.experiences.migration.status': async (_payload, ctx) => {
     return { ok: true, ...(await recallExperienceMigration.latestExperienceMigrationStatus(ctx.userId)) };
   },
 
-  // ── 经验集引用（specs/016 契约 E9~E10 / US-802 AC2）：@ 历史任务带入其经验集。
+  // ── 经验集引用：@ 历史任务带入其经验集。
   // 通道只做入参校验与转调；准入、快照冻结、防双注入的保证全部在
   // experience-reference.ts，这里不复制任何判定。撤销复用既有
   // conversations.taskRefs.remove，不新增撤销通道。
-  // E9 · sourceTasks（只读）：episode 维度聚合（只列有经验的来源任务，非全部
+  // sourceTasks（只读）：episode 维度聚合（只列有经验的来源任务，非全部
   // 会话）；载荷不含正文；limit ≤100、缺省 50。
   'recall.experiences.sourceTasks': async ({ query, limit } = {}, ctx) => {
     if (query !== undefined && (typeof query !== 'string' || query.length > 200)) throw new Error('invalid recall experience source task query');
@@ -3133,7 +3126,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ...(limit !== undefined ? { limit } : {}),
     })) };
   },
-  // E9 · attachToTask（写）：准入在主进程跑；通过者写 task_references
+  // attachToTask（写）：准入在主进程跑；通过者写 task_references
   // （kind:'experience_set'，含快照）；全被拦 → ok:false + 稳定码 + 逐条规则名。
   // agentId 可选（接收方已知时一并送进准入，目标 Agent 白名单当场生效）。
   'recall.experiences.attachToTask': async ({ conversationId, episodeId, agentId } = {}, ctx) => {
@@ -3144,7 +3137,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ...(agentId ? { agentId } : {}),
     });
   },
-  // E10 · omissions（只读）：已挂载但最近一轮被准入拦下的经验——只回标题与
+  // omissions（只读）：已挂载但最近一轮被准入拦下的经验——只回标题与
   // 规则码（无正文）；未挂载经验集的会话返回空数组。
   'recall.experiences.omissions': async ({ cid, limit } = {}, ctx) => {
     if (typeof cid !== 'string' || !safeId(cid)) throw new Error('invalid cid');
@@ -3154,11 +3147,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, omissions: await recallExperienceReference.listExperienceOmissions(ctx.userId, cid, limit ?? recallExperienceReference.EXPERIENCE_OMISSIONS_LIMIT_DEFAULT) };
   },
 
-  // 大扫除与整理报告（specs/008 US-403）。run 是用户发起的批量整理；
+  // 大扫除与整理报告。run 是用户发起的批量整理；
   // report/list 是读口——报告要能被逐项核对，所以读口与实体同批落地。
   'recall.cleanup.run': async ({ trigger, scope, round } = {}, ctx) => {
     if (trigger !== undefined && trigger !== 'user' && trigger !== 'inspection') throw new Error('invalid cleanup trigger');
-    // 三轮合一（2026-09-29 拍板）：round 省略＝完整整理（规则轮→标题重起→
+    // 完整整理：round 省略＝完整整理（规则轮→标题重起→
     // 正文改写，round:'full' 一份合并报告；分轮照常落盘，列表按 supersededBy
     // 隐藏）。显式 round 仍可单跑专项轮；'candidate_statement_regen'＝候选池
     // 正文改写轮（存量统一处理批，内部链路，渲染层不触达）。
@@ -3201,19 +3194,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, report };
   },
 
-  // 后台巡检（specs/008 US-405）：只报不改。run 是手动触发（用户自己要的，
+  // 后台巡检：只报不改。run 是手动触发（用户自己要的，
   // 与开关无关）；settings 承载开关，关掉之后只是不再自动运行。
   'recall.inspection.run': async (_args, ctx) => ({
     ok: true,
     run: await recallInspection.runAssetInspection(ctx.userId, { trigger: 'manual' }),
   }),
 
-  // 集成维护入口（2026-09-29 子安拍板「合并成一个集成功能」）：一次跑全套
-  // = 检查资产库（只报告）+ 完整清理（规范标题/合并重复/补标签/重写啰嗦正文，
-  // 含候选池正文——full 轮 2026-09-29 补齐）。两个动作各自落自己的报告
-  // （inspection runs / cleanup-reports），前端一个按钮触发、分别展示结果；
-  // 夜间线维持「整理对话+检查+机械规则轮」，LLM 改写只在用户手动触发时跑
-  // （「睡着时改资产」未拍板）。
+  // 用户手动触发检查与完整整理，分别返回 inspection runs 和 cleanup-reports。
+  // 夜间仅执行对话整理、检查与机械规则；LLM 正文改写保留在手动入口。
   'recall.maintenance.run': async (_args, ctx) => {
     const inspection = await recallInspection.runAssetInspection(ctx.userId, { trigger: 'manual' });
     const cleanup = await recallCleanup.runAssetFullCleanup(ctx.userId, { trigger: 'user' });
@@ -3232,7 +3221,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, settings: await recallInspection.setInspectionEnabled(ctx.userId, enabled) };
   },
 
-  // 资产侧 KSTAR 溯源（2026-09-17）：证据区 kse 引用的批量摘要与单条复盘
+  // 资产侧 KSTAR 溯源：证据区 kse 引用的批量摘要与单条复盘
   // 详情——此前 KSTAR 血统只在候选卡可见，确认后沉回数据层。
   'recall.kstar.episodes.summaries': async ({ ids } = {}, ctx) => {
     if (!Array.isArray(ids) || !ids.length || ids.length > 50 || ids.some((id) => typeof id !== 'string' || !safeId(id))) throw new Error('invalid kstar episode ids');
@@ -3334,17 +3323,17 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.projections.retryForecast': async ({ projectionId, cid } = {}, ctx) => { if (!safeId(projectionId) || !safeId(cid)) throw new Error('invalid projection retry'); return { ok: true, ...(await kstarProjectionDecision.retryProjectionInCommander(ctx.userId, { projectionId, cid })) }; },
   'recall.projections.revise': async ({ projectionId, purpose, addAssetIds, removeAssetIds, decisionNote } = {}, ctx) => { if (!safeId(projectionId) || (purpose !== undefined && typeof purpose !== 'string') || (addAssetIds !== undefined && (!Array.isArray(addAssetIds) || addAssetIds.length > 100 || addAssetIds.some((id) => !safeId(id)))) || (removeAssetIds !== undefined && (!Array.isArray(removeAssetIds) || removeAssetIds.length > 100 || removeAssetIds.some((id) => !safeId(id)))) || (decisionNote !== undefined && typeof decisionNote !== 'string')) throw new Error('invalid projection revision'); return { ok: true, projection: await recallProjection.reviseContextProjection(ctx.userId, projectionId, { ...(purpose !== undefined ? { purpose } : {}), ...(addAssetIds !== undefined ? { addAssetIds } : {}), ...(removeAssetIds !== undefined ? { removeAssetIds } : {}), ...(decisionNote !== undefined ? { decisionNote } : {}) }) }; },
   'recall.projections.revoke': async ({ projectionId } = {}, ctx) => { if (!safeId(projectionId)) throw new Error('invalid projection id'); return { ok: true, projection: await recallProjection.revokeModelSelectedProjection(ctx.userId, projectionId) }; },
-  // 用户 @ 钉住的资产走独立撤销口（US-601 AC3：引用回执可撤销）。与模型自选线
+  // 用户 @ 钉住的资产走独立撤销口。与模型自选线
   // 分开是为了两条授权语义各自可审计，且既有"用户确认的语义投影不可一键撤销"
   // 的边界不被放宽。
   'recall.projections.revokePinned': async ({ projectionId } = {}, ctx) => { if (!safeId(projectionId)) throw new Error('invalid projection id'); return { ok: true, projection: await recallProjection.revokeUserPinnedProjection(ctx.userId, projectionId) }; },
-  // 用户 @ 钉住的资产（2026-09-25 US-601）：composer 引用条据此显示「名称 · vN」
+  // 用户 @ 钉住的资产：composer 引用条据此显示「名称 · vN」
   // 并支持撤销。只返回 projectionId/assetId/title/version，不含正文。
   'recall.projections.pinnedAssets': async ({ cid } = {}, ctx) => {
     if (!safeId(cid)) throw new Error('invalid conversation id');
     return { ok: true, items: await recallProjection.listUserPinnedAssets(ctx.userId, cid) };
   },
-  // 用户引用被拦的留痕（2026-09-25 US-604 AC4/AC7）：发送前重检不再静默——回执卡
+  // 用户引用被拦的留痕：发送前重检不再静默——回执卡
   // 据此说明"最近一轮为什么没带上、是哪条规则"。只返回标题 + 规则标识，不含正文。
   'recall.injections.omissions': async ({ cid, limit } = {}, ctx) => {
     if (!safeId(cid)) throw new Error('invalid conversation id');
@@ -3462,9 +3451,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.projections.previewAndPostCard': async ({ cid, taskRunId, workspaceId, purpose, taskText, authorization, expiresAt } = {}, ctx) => { if (!safeId(cid) || !safeId(taskRunId) || (workspaceId !== undefined && !safeId(workspaceId)) || typeof purpose !== 'string' || (taskText !== undefined && (typeof taskText !== 'string' || taskText.length > 2_000)) || (authorization !== undefined && authorization !== 'user_confirmed' && authorization !== 'workspace_policy' && authorization !== 'not_required') || (expiresAt !== undefined && typeof expiresAt !== 'string')) throw new Error('invalid projection message'); return { ok: true, ...(await recallProjectionMessage.previewAndPostProjectionCard(ctx.userId, { cid, taskRunId, ...(workspaceId !== undefined ? { workspaceId } : {}), purpose, ...(taskText !== undefined ? { taskText } : {}), ...(authorization !== undefined ? { authorization } : {}), ...(expiresAt !== undefined ? { expiresAt } : {}) }, { send: async (payload) => ({ id: (await groupChat.sendCommanderMessage({ userId: ctx.userId, cid, text: String(payload.text || ''), recall_projection_card: { projectionId: payload.card.projectionId, authorization: payload.card.authorization, presentation: 'sidecar' } })).msg?.id || '' }) })) }; },
   'recall.projections.previewAndPostForNextTask': async ({ cid, workspaceId, purpose, taskText, authorization, expiresAt } = {}, ctx) => { if (!safeId(cid) || (workspaceId !== undefined && !safeId(workspaceId)) || (purpose !== undefined && typeof purpose !== 'string') || (taskText !== undefined && (typeof taskText !== 'string' || taskText.length > 2_000)) || (authorization !== undefined && authorization !== 'user_confirmed' && authorization !== 'workspace_policy' && authorization !== 'not_required') || (expiresAt !== undefined && typeof expiresAt !== 'string')) throw new Error('invalid projection message'); return { ok: true, ...(await recallProjectionMessage.previewAndPostProjectionCardForNextTask(ctx.userId, { cid, ...(workspaceId !== undefined ? { workspaceId } : {}), ...(purpose !== undefined ? { purpose } : {}), ...(taskText !== undefined ? { taskText } : {}), ...(authorization !== undefined ? { authorization } : {}), ...(expiresAt !== undefined ? { expiresAt } : {}) }, { send: async (payload) => ({ id: (await groupChat.sendCommanderMessage({ userId: ctx.userId, cid, text: String(payload.text || ''), recall_projection_card: { projectionId: payload.card.projectionId, authorization: payload.card.authorization, presentation: 'sidecar' } })).msg?.id || '' }) })), }; },
   'recall.projections.reviseAndPostCard': async ({ cid, projectionId, purpose, addAssetIds, removeAssetIds, decisionNote } = {}, ctx) => { if (!safeId(cid) || !safeId(projectionId) || (purpose !== undefined && typeof purpose !== 'string') || (addAssetIds !== undefined && (!Array.isArray(addAssetIds) || addAssetIds.length > 100 || addAssetIds.some((id) => !safeId(id)))) || (removeAssetIds !== undefined && (!Array.isArray(removeAssetIds) || removeAssetIds.length > 100 || removeAssetIds.some((id) => !safeId(id)))) || (decisionNote !== undefined && typeof decisionNote !== 'string')) throw new Error('invalid projection message'); return { ok: true, ...(await recallProjectionMessage.reviseAndPostProjectionCard(ctx.userId, { cid, projectionId, ...(purpose !== undefined ? { purpose } : {}), ...(addAssetIds !== undefined ? { addAssetIds } : {}), ...(removeAssetIds !== undefined ? { removeAssetIds } : {}), ...(decisionNote !== undefined ? { decisionNote } : {}) }, { send: async (payload) => ({ id: (await groupChat.sendCommanderMessage({ userId: ctx.userId, cid, text: String(payload.text || ''), recall_projection_card: { projectionId: payload.card.projectionId, authorization: payload.card.authorization, presentation: 'sidecar' } })).msg?.id || '' }) })) }; },
-  // 用户主动使用（2026-09-19）：把用户钉住的资产以 confirmed 投影挂到指定会话
-  //  并发投影卡——下一轮起注入命中，卡上可撤销。显式资产模式（绕语义门、
-  //  过状态硬门），authorization=user_confirmed（IPC 白名单内）。
+  // 会话输入框的 @资产 共用此挂载接口；认知资产页已移除挂载入口。
+  // 保留已确认版本快照与会话卡，供下一轮注入及用户撤销。
   'recall.projections.attachToConversation': async ({ assetId, conversationId, agentId } = {}, ctx) => {
     if (!safeId(assetId) || !safeId(conversationId)) throw new Error('invalid recall projection attach');
     if (agentId !== undefined && !safeId(agentId)) throw new Error('invalid recall projection attach agent');
@@ -3479,7 +3467,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     });
     return {
       ok: true,
-      // assetVersions = 本次挂载冻结的在用版（US-601 AC2/AC3：引用 chip 与回执
+      // assetVersions = 本次挂载冻结的在用版（引用 chip 与回执
       // 要显示"名称 · vN"，且界面所见即注入所用）。
       projection: {
         id: projection.id,
@@ -3494,12 +3482,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'recall.proofs.transfer.prepare': async ({ projectionId, executionId, expectedResultSnapshot } = {}, ctx) => { if (!safeId(projectionId) || !safeId(executionId) || typeof expectedResultSnapshot !== 'string' || expectedResultSnapshot.length > 4_000) throw new Error('invalid transfer proof'); return { ok: true, proof: await recallProofs.prepareTransferProof(ctx.userId, { projectionId, executionId, expectedResultSnapshot }) }; },
   'recall.proofs.transfer.complete': async ({ proofId, status, receiptId, observedTransfer } = {}, ctx) => { if (!safeId(proofId) || (status !== 'succeeded' && status !== 'degraded' && status !== 'rejected') || receiptId !== undefined || typeof observedTransfer !== 'string' || observedTransfer.length > 4_000) throw new Error('invalid transfer completion'); return { ok: true, proof: await recallProofs.completeTransferProof(ctx.userId, proofId, { status, observedTransfer }) }; },
-  'recall.proofs.effectiveness.evaluate': async ({ transferProofId, outcome, observedResult, evidenceRefs } = {}, ctx) => { if (!safeId(transferProofId) || !['better','no_improvement','worse','insufficient_evidence','invalid','rework'].includes(outcome) || typeof observedResult !== 'string' || observedResult.length > 4_000 || !Array.isArray(evidenceRefs) || evidenceRefs.length > 100) throw new Error('invalid effectiveness proof'); return { ok: true, proof: await recallProofs.evaluateEffectivenessProof(ctx.userId, { transferProofId, outcome, observedResult, evidenceRefs }) }; },
+  'recall.proofs.effectiveness.evaluate': async ({ transferProofId, outcome, observedResult, evidenceRefs, baselineExecutionId } = {}, ctx) => { if (!safeId(transferProofId) || !['better','no_improvement','worse','insufficient_evidence','invalid','rework'].includes(outcome) || typeof observedResult !== 'string' || observedResult.length > 4_000 || !Array.isArray(evidenceRefs) || evidenceRefs.length > 100 || (baselineExecutionId !== undefined && !safeId(baselineExecutionId))) throw new Error('invalid effectiveness proof'); return { ok: true, proof: await recallProofs.evaluateEffectivenessProof(ctx.userId, { transferProofId, outcome, observedResult, evidenceRefs, ...(baselineExecutionId !== undefined ? { baselineExecutionId } : {}) }) }; },
 
-  'recall.proofs.effectiveness.feedback': async ({ transferProofId, feedback, note, evidenceRefs } = {}, ctx) => { if (!safeId(transferProofId) || !['positive', 'neutral', 'negative', 'invalid', 'rework'].includes(feedback) || (note !== undefined && typeof note !== 'string') || (evidenceRefs !== undefined && !Array.isArray(evidenceRefs))) throw new Error('invalid effectiveness feedback'); return { ok: true, proof: await effectivenessFeedback.recordEffectivenessFeedback(ctx.userId, { transferProofId, feedback, ...(note !== undefined ? { note } : {}), ...(evidenceRefs !== undefined ? { evidenceRefs } : {}) }) }; },
-  'recall.proofs.effectiveness.feedbackForTask': async ({ taskRunId, feedback, note, evidenceRefs } = {}, ctx) => { if (!safeId(taskRunId) || !['positive', 'neutral', 'negative', 'invalid', 'rework'].includes(feedback) || (note !== undefined && typeof note !== 'string') || (evidenceRefs !== undefined && !Array.isArray(evidenceRefs))) throw new Error('invalid effectiveness feedback'); return { ok: true, ...(await effectivenessFeedback.recordTaskEffectivenessFeedback(ctx.userId, { taskRunId, feedback, ...(note !== undefined ? { note } : {}), ...(evidenceRefs !== undefined ? { evidenceRefs } : {}) })) }; },
-  // 跨作用域使用的确认与撤回。规范 10.2 要求「确认」，这里是确认真正发生的地方
-  // ——没有它，confirm 档只会永远停在等待里。撤回后立刻回到需要确认的状态。
+  'recall.proofs.effectiveness.feedback': async ({ transferProofId, feedback, note, evidenceRefs, baselineExecutionId } = {}, ctx) => { if (!safeId(transferProofId) || !['positive', 'neutral', 'negative', 'invalid', 'rework'].includes(feedback) || (note !== undefined && typeof note !== 'string') || (evidenceRefs !== undefined && !Array.isArray(evidenceRefs)) || (baselineExecutionId !== undefined && !safeId(baselineExecutionId))) throw new Error('invalid effectiveness feedback'); return { ok: true, proof: await effectivenessFeedback.recordEffectivenessFeedback(ctx.userId, { transferProofId, feedback, ...(note !== undefined ? { note } : {}), ...(evidenceRefs !== undefined ? { evidenceRefs } : {}), ...(baselineExecutionId !== undefined ? { baselineExecutionId } : {}) }) }; },
+  'recall.proofs.effectiveness.feedbackForTask': async ({ taskRunId, feedback, note, evidenceRefs, baselineExecutionId } = {}, ctx) => { if (!safeId(taskRunId) || !['positive', 'neutral', 'negative', 'invalid', 'rework'].includes(feedback) || (note !== undefined && typeof note !== 'string') || (evidenceRefs !== undefined && !Array.isArray(evidenceRefs)) || (baselineExecutionId !== undefined && !safeId(baselineExecutionId))) throw new Error('invalid effectiveness feedback'); return { ok: true, ...(await effectivenessFeedback.recordTaskEffectivenessFeedback(ctx.userId, { taskRunId, feedback, ...(note !== undefined ? { note } : {}), ...(evidenceRefs !== undefined ? { evidenceRefs } : {}), ...(baselineExecutionId !== undefined ? { baselineExecutionId } : {}) })) }; },
+  // 跨作用域使用的确认与撤回；撤回后立刻回到需要确认的状态。
   'recall.assets.crossScope': async ({ assetId, confirmed, reason } = {}, ctx) => {
     if (!safeId(assetId) || typeof confirmed !== 'boolean') throw new Error('invalid cross-scope confirmation');
     return {
@@ -3529,9 +3516,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.tree.rebuild': async (_args, ctx) => ({ ok: true, tree: await recallTree.rebuildCognitionTree(ctx.userId) }),
   'recall.usage.list': async ({ assetId } = {}, ctx) => { if (assetId !== undefined && !safeId(assetId)) throw new Error('invalid recall asset id'); return { ok: true, usage: await recallUsage.listRecallUsage(ctx.userId, assetId) }; },
 
-  // 「非资产分流」的读通道。接续快照是**非资产**对象（v0.2 §7.3）：任务状态被
-  // 带到新会话，但不进四类资产、不长认知树叶片。此前只有按会话单读的
-  // `readContinuationSnapshot`，没有面向界面的列表口，那一页只能摆空壳。
+  // 接续快照把任务状态带到新会话，但不作为资产或认知树叶片。
   //
   // `total` 与 `items.length` 分开返回：limit 截断的是显示条数，不是事实条数。
   'recall.continuation.list': async ({ limit } = {}, ctx) => {
@@ -3558,7 +3543,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return {
       ok: true,
       items: await formalAssets.listFormalAssetTimeline(ctx.userId, assetId),
-      // 单一白名单随载荷下发（2026-09-25 US-602 FR-004/FR-011）：列表与详情共用
+      // 单一白名单随载荷下发：列表与详情共用
       // 同一份定义，下游也引用它——不在渲染层再写一份（那正是缺陷本体）。
       realUsageKinds: [...REAL_USAGE_KINDS],
     };
@@ -3575,7 +3560,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     };
   },
 
-  // 采用回执明细（2026-09-25 US-602 AC5/AC6）：「实际采用」的唯一权威来源。
+  // 采用回执明细：「实际采用」的唯一权威来源。
   // 只返回版本 / 同次任务 / 证据类型 / 证据 ref（kind·id·title）——不含正文，
   // 可读名由渲染层唯一解析器负责。
   'recall.assets.adoptionReceipts': async ({ assetId, limit } = {}, ctx) => {
@@ -3588,45 +3573,22 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       receipts: await listAssetUsageReceiptViews(ctx.userId, assetId, limit === undefined ? 50 : limit),
     };
   },
-  'recall.usage.feedback': async ({ cid, messageId, feedback } = {}, ctx) => {
+  'recall.usage.feedback': async ({ cid, messageId, feedback, assetId } = {}, ctx) => {
     if (!safeId(cid) || !safeId(messageId) || (feedback !== 'positive' && feedback !== 'negative')) {
       throw new Error('invalid Recall usage feedback');
     }
+    if (assetId !== undefined && !safeId(assetId)) throw new Error('invalid Recall usage feedback asset');
     return {
       ok: true,
-      result: await recallUsageFeedback.recordRecallMessageFeedback(ctx.userId, { cid, messageId, feedback }),
+      result: await recallUsageFeedback.recordRecallMessageFeedback(ctx.userId, {
+        cid, messageId, feedback, ...(assetId ? { assetId } : {}),
+      }),
     };
   },
 
-  // 2026-09-29 第 5 批·退役：cognition.dashboard.read / cognition.candidates.list /
-  // cognition.candidates.decide 三条通道移除——渲染层零调用（09-27 审计与 09-29
-  // 探索双证），且 decide 的 accept 分支即时晋升、绕过「待我处理」确认闸，
-  // 与 recall.candidates.importPersonalOntology（转待确认）语义相反（B4）。
-  // 服务函数保留：listCognitionCandidates 仍被 skill-summary/assets-adapter 内部
-  // 消费；dashboard/decideCognitionCandidate 的服务文件随「通道退役大批」处置。
-
-  'cognition.receipts.list': async ({ status, agentId, conversationId, skillId, limit } = {}, ctx) => {
-    if (status !== undefined && status !== 'prepared' && status !== 'succeeded' && status !== 'degraded' && status !== 'rejected') throw new Error('invalid cognition receipt status');
-    if (agentId !== undefined && !safeId(agentId)) throw new Error('invalid agent id');
-    if (conversationId !== undefined && !safeId(conversationId)) throw new Error('invalid conversation id');
-    if (skillId !== undefined && !safeId(skillId)) throw new Error('invalid skill id');
-    const n = limit === undefined ? undefined : Number(limit);
-    return { ok: true, receipts: await cognition.listCognitionReuseReceipts(ctx.userId, {
-      ...(status !== undefined ? { status } : {}),
-      ...(agentId !== undefined ? { agentId } : {}),
-      ...(conversationId !== undefined ? { conversationId } : {}),
-      ...(skillId !== undefined ? { skillId } : {}),
-      ...(Number.isFinite(n) && n > 0 ? { limit: Math.min(n, 200) } : {}),
-    }) };
-  },
-
-  'cognition.receipts.read': async ({ executionId } = {}, ctx) => {
-    if (!safeId(executionId)) throw new Error('invalid execution id');
-    return { ok: true, receipt: await cognition.readCognitionReuseReceipt(ctx.userId, executionId) };
-  },
-
+  // Cognition asset APIs below expose the canonical formal-asset types.
   'cognition.assets.list': async ({ type, limit } = {}, ctx) => {
-    // N-6: 类型枚举必须与 `CognitionAssetType`（= 四类正式资产）一致。
+    // 类型枚举必须与 `CognitionAssetType`（= 四类正式资产）一致。
     // 此前这里收的是上一代分类 skill/knowledge/ontology/evaluation，与适配器
     // 过滤用的 personal/rule/template/skill_method **完全不相交**——传合法类型
     // 抛错、传能通过校验的类型恒返回空列表。渲染层当时不传该参数，所以一直潜伏。
@@ -3650,12 +3612,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     // 让「items + total」在认知资产各读口上是同一个契约，渲染层不必按页
     // 记住哪个口有 total、哪个没有。
     const items = await cognition.listCognitionInbox(ctx.userId);
-    // 治理分组（specs/010 T012）：加法返回。旧渲染层/读失败侧拿不到 groups
+    // 治理分组：加法返回。旧渲染层/读失败侧拿不到 groups
     // 时按 items 平铺——降级路径在渲染层有测试钉着。
     return { ok: true, items, total: items.length, groups: cognition.groupCognitionInbox(items) };
   },
 
-  // 待办处置通道（specs/008 T007；specs/010 入参加法扩展）：入参 id 就是
+  // 待办处置通道：入参 id 就是
   // `cognition.inbox.list` 返回的 items[].id。分发与"哪些类没有一键动作"的判断在
   // features/cognition/inbox-adapter，这里只校验形状。没有动作可做的类别回
   // ok:false + code，**不计为成功**。
@@ -3663,7 +3625,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (typeof id !== 'string' || !id) throw new Error('invalid cognition inbox item id');
     if (typeof action !== 'string' || !action) throw new Error('invalid cognition inbox action');
     if (note !== undefined && (typeof note !== 'string' || note.length > 1_000)) throw new Error('invalid cognition inbox note');
-    // specs/010 的新参数全部可选：不传时既有行为逐字不变。
+    // 新增参数全部可选：不传时既有行为逐字不变。
     const asConditionList = (value: unknown, label: string): string[] | undefined => {
       if (value === undefined) return undefined;
       if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) throw new Error(`invalid ${label}`);
@@ -3682,40 +3644,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     });
   },
 
-  // 「已处理历史」：跨全部候选列出真实落账的审查决定，按处理时间倒序。
-  // 决定账本此前只有按 targetRef 的单读口（存储就是一个 targetRef 一个 jsonl），
-  // 回答不了"我一共处理过什么"，那一段历史在界面上完全看不到。
-  //
-  // 只读既有权威存储，不新增模型、不改候选状态机；`items + total` 与认知资产
-  // 其余读口同一契约。
-  'cognition.reviewDecisions.list': async ({ limit } = {}, ctx) => {
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) {
-      throw new Error('invalid review decision limit');
-    }
-    return {
-      ok: true,
-      ...(await cognition.listRecentReviewDecisions(ctx.userId, {
-        ...(limit !== undefined ? { limit } : {}),
-      })),
-    };
-  },
-
-  // 「版本与治理」问的是"这一版改了什么"。版本快照本来就存着全量内容，这里
-  // 只做比对，不新增持久化。没有 diff 的话，"回滚到此版本"对用户就是盲赌。
-  'cognition.assets.diff': async ({ assetId } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid cognition asset id');
-    return { ok: true, diffs: await cognition.listCognitionAssetDiffs(ctx.userId, assetId) };
-  },
-
   'cognition.skills.summary': async ({ skillId } = {}, ctx) => {
     if (!safeId(skillId)) throw new Error('invalid skill id');
     return { ok: true, summary: await cognition.getSkillCognitionSummary(ctx.userId, skillId) };
   },
-
-  'cognition.skills.audit': async (_args, ctx) => ({
-    ok: true,
-    audit: await cognition.getSkillVersionMigrationAudit(ctx.userId),
-  }),
 
   'cognition.skills.diff': async ({ skillId, fromVersion, toVersion } = {}, ctx) => {
     if (!safeId(skillId) || typeof fromVersion !== 'string' || !fromVersion.trim()
@@ -3940,6 +3872,22 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { items, failed };
   },
 
+  'conversations.attachments.pickAndUploadDir': async ({ cid } = {}, ctx) => {
+    if (!safeId(cid)) throw new Error('invalid cid');
+    const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const res = parent
+      ? await dialog.showOpenDialog(parent, { title: 'Choose folder', properties: ['openDirectory'] })
+      : await dialog.showOpenDialog({ title: 'Choose folder', properties: ['openDirectory'] });
+    if (res.canceled || !res.filePaths?.length) return { items: [], failed: [], canceled: true };
+
+    const sourcePath = res.filePaths[0];
+    const result = await chatAttachments.importFolderAttachment(ctx.userId, cid, sourcePath);
+    if (!result.ok) {
+      return { items: [], failed: [{ name: path.basename(sourcePath), error: (result as { error: string }).error }] };
+    }
+    return { items: [{ displayName: result.info.displayName || result.info.name, info: result.info }], failed: [] };
+  },
+
   'conversations.attachments.import': async (payload, ctx) => {
     const cid = payload?.cid;
     const sourcePath = payload?.path;
@@ -3959,7 +3907,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'conversations.attachments.delete': async ({ cid, name }, ctx) => {
     if (!safeId(cid)) throw new Error('invalid cid');
     await chatAttachments.warmConversationSpace(ctx.userId, cid);
-    if (!chatAttachments.isDraftAttachmentCid(cid)) {
+    if (!chatAttachments.isDraftAttachmentCid(cid) && !chatAttachments.isFolderAttachmentReference(name || '')) {
       await recycleBin.createAppRecycleBatchForCloudEntry(
         ctx.userId,
         chatAttachmentRelPath(ctx.userId, cid, name || '', null, chatAttachments.cachedConversationSpace(ctx.userId, cid)),
@@ -4236,55 +4184,32 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { entries: await contract.listOntologyEntries(ctx.userId) };
   },
 
-  // 可写入的角色模板字段落点（已安装 ∩ T-box）。targets[].fieldRef 是 opaque
-  // 写入句柄，调用方只回传它；label 已拼好，渲染层不重组显示名。
-  'personalOntology.templates.fieldTargets': async (_payload, ctx) => {
-    const contract = await import('../features/personal_ontology_contract');
-    return { targets: await contract.listRoleTemplateFieldTargets(ctx.userId) };
-  },
+  // Personal ontology services retain their feature-level callers; IPC exposes
+  // only the active routes below.
 
   // ── Personal Ontology Role Templates (角色模板) ──
   'personalOntology.templates.list': async (_payload, ctx) => {
     return { templates: await personalOntologyTemplateFiles.listTemplateStatus(ctx.userId) };
   },
-  'personalOntology.profile.syncRecall': async (_payload, ctx) => {
-    return { ok: true, ...(await recallProfileSync.schedulePersonalProfileSync(ctx.userId)) };
-  },
-  // 冲突台账（2026-09-20 本体界面）：读取自带自愈——值已被用户删除的
+  // 冲突台账：读取自带自愈——值已被用户删除的
   // 冲突行顺手清除，返回的每一条都仍然成立。
   'personalOntology.conflicts.list': async ({ groupId } = {}, ctx) => {
     const { listConflicts } = await import('../features/recall/ontology-conflicts');
     const conflicts = await listConflicts(ctx.userId, typeof groupId === 'string' && groupId ? groupId : undefined);
     return { ok: true, conflicts };
   },
-  // ── 本体候选池（2026-09-20 首次暴露）：此前只有写入方（转写桥/onboarding/
-  // 资产回流），读取与确认零暴露零 UI——回流闭环的确认端在这里补齐。 ──
-  'personalOntology.candidates.list': async (_payload, ctx) => {
+  // ── 旧个人本体候选只作为过渡队列展示；接受必须先转入 Recall 共同审核，不能直写 USER.md / MEMORY.md。 ──
+  'personalOntology.candidates.list': async ({ view } = {}, ctx) => {
     const data = await personalOntologyCandidates.listCandidates(ctx.userId);
-    return { ok: true, candidates: data.candidate_updates || [] };
+    // corrupt（读侧结构化错误）：池文件坏档时如实带回，渲染层据此
+    // 出「从备份恢复/重置」入口；写侧此时已被 corrupt-guard 拒绝。
+    // 同时保留 candidates 与 candidate_updates，兼容两种消费方的字段名。
+    const list = view === 'activity-queue' ? projectLegacyActivityCandidates(data.candidate_updates || []) : data.candidate_updates || [];
+    return { ok: true, candidates: list, candidate_updates: list, ...(data.corrupt ? { corrupt: data.corrupt } : {}) };
   },
-  'personalOntology.candidates.confirm': async ({ candidateId, dest, acknowledgeConflict } = {}, ctx) => {
-    if (!candidateId || typeof candidateId !== 'string') throw new Error('missing candidateId');
-    // 冲突门越过标记（specs/014 T014）：布尔校验后透传；命中冲突时返回体带
-    // conflicts[]（渲染层弹「仍然写入」对话用）。
-    if (acknowledgeConflict !== undefined && typeof acknowledgeConflict !== 'boolean') {
-      throw new Error('invalid acknowledgeConflict');
-    }
-    return personalOntologyCandidates.confirmCandidate(
-      ctx.userId,
-      candidateId,
-      dest && typeof dest === 'object' ? dest : {},
-      acknowledgeConflict === true ? { acknowledgeConflict: true } : {},
-    );
-  },
-  'personalOntology.candidates.reject': async ({ candidateId, reason } = {}, ctx) => {
-    if (!candidateId || typeof candidateId !== 'string') throw new Error('missing candidateId');
-    return personalOntologyCandidates.rejectCandidate(
-      ctx.userId,
-      candidateId,
-      typeof reason === 'string' ? reason : undefined,
-    );
-  },
+  // 旧版 personalOntology.candidates.confirm/reject 批量入口已退役；过渡候选
+  // 通过 transferToRecall 进入 Recall 共同审核，之后由统一资产/本体流程处理。
+
   'personalOntology.templates.install': async ({ templateId, restoreData }, ctx) => {
     if (!templateId || typeof templateId !== 'string') throw new Error('missing templateId');
     return personalOntologyTemplateFiles.installTemplateFile(ctx.userId, templateId, restoreData === true);
@@ -4302,15 +4227,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   // ── Personal Ontology Group Fields (挖空表单字段，兼容复合 id) ──
-  'personalOntology.groups.fields.list': async ({ groupId }, ctx) => {
-    if (!groupId || typeof groupId !== 'string') throw new Error('missing groupId');
-    return personalOntologyTemplateFiles.listFieldsByRef(ctx.userId, groupId);
-  },
+  // groups.fields.list 与 groups.fields.remove 两条老通道
+  // 已删——渲染层零调用；fields.list 的服务面 listFieldsByRef 仍被
+  // ontology-conflicts 与候选确认消费。
   'personalOntology.groups.fields.append': async ({ groupId, fieldName, value, source, asOf, clearAsOf }, ctx) => {
     if (!groupId || typeof groupId !== 'string') throw new Error('missing groupId');
     if (!fieldName || typeof fieldName !== 'string') throw new Error('missing fieldName');
     if (typeof value !== 'string') throw new Error('missing value');
-    // 时间锚三态（specs/014 T007）：只做类型校验，语义校验在 features 的
+    // 时间锚三态：只做类型校验，语义校验在 features 的
     // resolveAsOfControl 唯一处（错误码原样回渲染层）。
     if (asOf !== undefined && typeof asOf !== 'string') throw new Error('invalid asOf');
     if (clearAsOf !== undefined && typeof clearAsOf !== 'boolean') throw new Error('invalid clearAsOf');
@@ -4332,7 +4256,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       asOf === undefined && clearAsOf === undefined ? undefined : { asOf, clearAsOf },
     );
   },
-  // 断言核实档（2026-09-20；spec 007 升两档）：标记/取消一条值的核实状态。
+  // 断言核实档：标记/取消一条值的核实状态。
   // verified: false 取消 / true 有来源支持 / 'independent' 独立核实过。
   'personalOntology.groups.fields.verify': async ({ groupId, fieldName, value, verified }, ctx) => {
     if (!groupId || typeof groupId !== 'string') throw new Error('missing groupId');
@@ -4343,29 +4267,23 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ctx.userId, groupId, fieldName, value, level,
     );
   },
-  // 规则分类循环（spec 007 T301）：无 → operation → preference → constraint → 无。
+  // 规则分类循环：无 → operation → preference → constraint → 无。
   'personalOntology.groups.fields.cycleRuleKind': async ({ groupId, fieldName, value }, ctx) => {
     if (!groupId || typeof groupId !== 'string') throw new Error('missing groupId');
     if (!fieldName || typeof fieldName !== 'string') throw new Error('missing fieldName');
     if (typeof value !== 'string') throw new Error('invalid value');
     return personalOntologyGroups.cycleFieldValueRuleKind(ctx.userId, groupId, fieldName, value);
   },
-  // 组变更历史（spec 007 T304）：快照列表与恢复。
-  'personalOntology.groups.history.list': async ({ groupId }, ctx) => {
-    if (!groupId || typeof groupId !== 'string') throw new Error('missing groupId');
-    return { ok: true, history: personalOntologyGroups.listGroupHistory(ctx.userId, groupId) };
-  },
-  'personalOntology.groups.history.restore': async ({ groupId, snapshotId }, ctx) => {
-    if (!groupId || typeof groupId !== 'string') throw new Error('missing groupId');
-    if (!snapshotId || typeof snapshotId !== 'string') throw new Error('missing snapshotId');
-    return personalOntologyGroups.restoreGroupSnapshot(ctx.userId, groupId, snapshotId);
-  },
-  // 已删除分组列表（spec 009 D5b / T026，待总控确认第 7 条·选项②）：无参，
-  // 只校验转调 features（Constitution II）；恢复复用上面的 history.restore。
+  // 已删除分组列表：无参，只校验转调 features
+  // 恢复复用上面的 history.restore。
+  // Keep the deleted-group query available to protocol callers.
   'personalOntology.groups.deleted.list': async (_payload, ctx) => {
     return { ok: true, deleted: personalOntologyGroups.listDeletedGroups(ctx.userId) };
   },
-  // 敏感性（spec 007 T302）：restricted 不进任务自动注入与世界模型。
+  // 组变更历史两条老通道已删（history.list /
+  // history.restore）——渲染层 v2 面走 po.history.list /
+  // po.history.restore（deleted 随 po.snapshot 下发）。
+  // 敏感性：restricted 不进任务自动注入与世界模型。
   'personalOntology.groups.fields.sensitivity': async ({ groupId, fieldName, value, restricted }, ctx) => {
     if (!groupId || typeof groupId !== 'string') throw new Error('missing groupId');
     if (!fieldName || typeof fieldName !== 'string') throw new Error('missing fieldName');
@@ -4379,11 +4297,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!fieldName || typeof fieldName !== 'string') throw new Error('missing fieldName');
     if (typeof value !== 'string') throw new Error('missing value');
     return personalOntologyTemplateFiles.removeFieldValueToRef(ctx.userId, groupId, fieldName, value);
-  },
-  'personalOntology.groups.fields.remove': async ({ groupId, fieldName }, ctx) => {
-    if (!groupId || typeof groupId !== 'string') throw new Error('missing groupId');
-    if (!fieldName || typeof fieldName !== 'string') throw new Error('missing fieldName');
-    return personalOntologyTemplateFiles.removeFieldToRef(ctx.userId, groupId, fieldName);
   },
 
   // ── Personal Ontology Group Entries (流水区，兼容复合 id) ──
@@ -4399,102 +4312,33 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return personalOntologyTemplateFiles.promoteEntryToRef(ctx.userId, groupId, entryText, fieldName);
   },
 
-  // ── 个人本体 v2（2026-09-29 重构）：po.* 干净通道。JSON 单文档存储上的
+  // ── 个人本体 v2：po.* 干净通道。JSON 单文档存储上的
   //  全 id 寻址业务 API（src/main/features/po/api.ts）；旧 personalOntology.*
   //  通道保留（contract / @ 引用 / 候选管道等老消费方在用）。──
   'po.snapshot': async (_payload, ctx) => poApi.getPoSnapshot(ctx.userId),
 
-  'po.groups.create': async ({ title }, ctx) => {
-    if (typeof title !== 'string' || !title.trim()) throw new Error('missing title');
-    return poApi.poCreateGroup(ctx.userId, title);
-  },
-  'po.groups.rename': async ({ groupId, title }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (typeof title !== 'string' || !title.trim()) throw new Error('missing title');
-    return poApi.poRenameGroup(ctx.userId, groupId, title);
-  },
-  'po.groups.delete': async ({ groupId }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    return poApi.poDeleteGroup(ctx.userId, groupId);
-  },
-  'po.groups.restore': async ({ groupId }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    return poApi.poRestoreDeletedGroup(ctx.userId, groupId);
-  },
+  'po.groups.create': legacyPoWriteClosed,
+  'po.groups.rename': legacyPoWriteClosed,
+  'po.groups.delete': legacyPoWriteClosed,
+  'po.groups.restore': legacyPoWriteClosed,
   'po.deleted.list': async (_payload, ctx) => ({ deleted: poApi.poListDeletedGroups(ctx.userId) }),
 
-  'po.fields.create': async ({ groupId, name, isRelation, section }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (typeof name !== 'string' || !name.trim()) throw new Error('missing name');
-    return poApi.poCreateField(ctx.userId, groupId, name, {
-      isRelation: isRelation === true,
-      ...(typeof section === 'string' && section ? { section } : {}),
-    });
-  },
-  'po.fields.rename': async ({ groupId, fieldId, name }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (!safeId(fieldId)) throw new Error('missing fieldId');
-    if (typeof name !== 'string' || !name.trim()) throw new Error('missing name');
-    return poApi.poRenameField(ctx.userId, groupId, fieldId, name);
-  },
-  'po.fields.delete': async ({ groupId, fieldId }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (!safeId(fieldId)) throw new Error('missing fieldId');
-    return poApi.poDeleteField(ctx.userId, groupId, fieldId);
-  },
-  'po.fields.setRelation': async ({ groupId, fieldId, isRelation }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (!safeId(fieldId)) throw new Error('missing fieldId');
-    return poApi.poSetFieldRelationFlag(ctx.userId, groupId, fieldId, isRelation === true);
-  },
+  'po.fields.create': legacyPoWriteClosed,
+  'po.fields.rename': legacyPoWriteClosed,
+  'po.fields.delete': legacyPoWriteClosed,
+  'po.fields.setRelation': legacyPoWriteClosed,
 
-  'po.values.add': async ({ groupId, fieldId, text, asOf, ruleKind }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (!safeId(fieldId)) throw new Error('missing fieldId');
-    if (typeof text !== 'string' || !text.trim()) throw new Error('missing text');
-    if (ruleKind !== undefined && ruleKind !== null && ruleKind !== 'operation' && ruleKind !== 'preference' && ruleKind !== 'constraint') {
-      throw new Error('invalid ruleKind');
-    }
-    return poApi.poAddValue(ctx.userId, groupId, fieldId, { text, ...(typeof asOf === 'string' && asOf ? { asOf } : {}), ...(ruleKind ? { ruleKind } : {}) });
-  },
-  'po.values.update': async ({ groupId, valueId, patch }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (!safeId(valueId)) throw new Error('missing valueId');
-    if (!patch || typeof patch !== 'object') throw new Error('missing patch');
-    return poApi.poUpdateValue(ctx.userId, groupId, valueId, patch);
-  },
-  'po.values.delete': async ({ groupId, valueId }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (!safeId(valueId)) throw new Error('missing valueId');
-    return poApi.poDeleteValue(ctx.userId, groupId, valueId);
-  },
+  'po.values.add': legacyPoWriteClosed,
+  'po.values.update': legacyPoWriteClosed,
+  'po.values.delete': legacyPoWriteClosed,
 
-  'po.entries.add': async ({ groupId, text, section }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (typeof text !== 'string' || !text.trim()) throw new Error('missing text');
-    return poApi.poAddEntry(ctx.userId, groupId, text, { ...(typeof section === 'string' && section ? { section } : {}) });
-  },
-  'po.entries.delete': async ({ groupId, entryId }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (!safeId(entryId)) throw new Error('missing entryId');
-    return poApi.poDeleteEntry(ctx.userId, groupId, entryId);
-  },
-  'po.entries.promote': async ({ groupId, entryId, fieldName }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (!safeId(entryId)) throw new Error('missing entryId');
-    if (typeof fieldName !== 'string' || !fieldName.trim()) throw new Error('missing fieldName');
-    return poApi.poPromoteEntry(ctx.userId, groupId, entryId, fieldName);
-  },
+  'po.entries.add': legacyPoWriteClosed,
+  'po.entries.delete': legacyPoWriteClosed,
+  'po.entries.promote': legacyPoWriteClosed,
 
   'po.templates.status': async (_payload, ctx) => ({ templates: await poApi.poListTemplateStatus(ctx.userId) }),
-  'po.templates.install': async ({ templateId, restoreData }, ctx) => {
-    if (typeof templateId !== 'string' || !safeId(templateId)) throw new Error('missing templateId');
-    return poApi.poInstallTemplate(ctx.userId, templateId, restoreData === true);
-  },
-  'po.templates.uninstall': async ({ templateId, archiveMemory }, ctx) => {
-    if (typeof templateId !== 'string' || !safeId(templateId)) throw new Error('missing templateId');
-    return poApi.poUninstallTemplate(ctx.userId, templateId, archiveMemory === true);
-  },
+  'po.templates.install': legacyPoWriteClosed,
+  'po.templates.uninstall': legacyPoWriteClosed,
   'po.templates.archiveInfo': async ({ templateId }, ctx) => {
     if (typeof templateId !== 'string' || !safeId(templateId)) throw new Error('missing templateId');
     return poApi.poTemplateArchiveInfo(ctx.userId, templateId);
@@ -4504,16 +4348,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!safeId(groupId)) throw new Error('missing groupId');
     return { history: poApi.poListHistory(ctx.userId, groupId) };
   },
-  'po.history.restore': async ({ groupId, snapshotId }, ctx) => {
-    if (!safeId(groupId)) throw new Error('missing groupId');
-    if (typeof snapshotId !== 'string' || !snapshotId) throw new Error('missing snapshotId');
-    const { restoreGroupSnapshot } = await import('../features/personal_ontology_groups');
-    return restoreGroupSnapshot(ctx.userId, groupId, snapshotId);
-  },
+  'po.history.restore': legacyPoWriteClosed,
 
   'po.candidates.confirm': async ({ candidateId, dest, acknowledgeConflict }, ctx) => {
-    if (typeof candidateId !== 'string' || !candidateId) throw new Error('missing candidateId');
-    return personalOntologyCandidates.confirmCandidate(ctx.userId, candidateId, dest, { acknowledgeConflict: acknowledgeConflict === true });
+    void candidateId; void dest; void acknowledgeConflict; void ctx;
+    throw new Error('legacy personal ontology candidate confirmation is disabled; transfer it to the common Recall review first');
   },
   'po.candidates.reject': async ({ candidateId }, ctx) => {
     if (typeof candidateId !== 'string' || !candidateId) throw new Error('missing candidateId');
@@ -4525,10 +4364,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (typeof text !== 'string') throw new Error('missing text');
     return poApi.poImportPreview(ctx.userId, text);
   },
-  'po.data.importApply': async ({ items }, ctx) => {
-    if (!Array.isArray(items)) throw new Error('missing items');
-    return poApi.poImportApply(ctx.userId, items);
-  },
+  'po.data.importApply': legacyPoWriteClosed,
 
   // ── 桥接注册：renderer 引用但漏注册的通道（纯转发到现成能力，
   //  零逻辑变更；功能等同 renderer 期望语义）。──
@@ -4600,7 +4436,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { receipts: skillTrust.listReceiptsForDisplay(ctx.userId) };
   },
 
-  /** W5/W6: run the generation admission gate on one custom skill and return
+  /** Run the generation admission gate on one custom skill and return
    *  a renderer-safe verdict for the unified import-check popup. Source-
    *  preserving: no shape escalation, no refusal receipt — the caller decides
    *  what to do with the verdict (the import paths already rolled back or
@@ -4899,6 +4735,19 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }, { force: force === true, name: typeof name === 'string' ? name : undefined, acceptSecurityRisk: acceptSecurityRisk === true });
   },
 
+  /** "将同时安装"确认框的只读预览；与安装共用同一份依赖规划。 */
+  'marketplace.agentInstallPlan': async ({ id, version, published_at, updated_at, min_app_version }) => {
+    if (!id || typeof id !== 'string') throw new Error('id required');
+    if (typeof version !== 'string' || typeof published_at !== 'number') {
+      throw new Error('version + published_at required');
+    }
+    return marketplace.previewAgentInstallPlan(id, {
+      version, published_at,
+      ...(typeof updated_at === 'number' ? { updated_at } : {}),
+      ...(typeof min_app_version === 'string' ? { min_app_version } : {}),
+    });
+  },
+
   'marketplace.installSkill': async ({ id, name, version, published_at, updated_at, min_app_version, minAppVersion, min_version, minVersion, min_pc_version, minPcVersion, force, acceptSecurityRisk }, ctx) => {
     if (!id || typeof id !== 'string') throw new Error('id required');
     if (typeof version !== 'string' || typeof published_at !== 'number') {
@@ -4937,9 +4786,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // boot wiring + features/marketplace_reconcile.ts::subscribeReconcileStatus.
   'marketplace.reconcileStatus': async () => marketplaceReconcile.getReconcileStatus(),
 
-  // specs/010 FR-034 `[FROZEN]`：「用户打开目录页时」也是一个检查触发时机。
+  // 用户打开目录页时触发更新检查。
   // 只转达时机，不带任何参数——频率闸门（6 小时）仍在 `checkServerUpdatesForInstalls` 里，
-  // 本通道不能用来绕过它。不回检查结果：检查不打断用户（T107：只加必需通道）。
+  // 本通道不能用来绕过它。不回检查结果：检查不打断用户。
   'marketplace.requestCheck': async () => marketplaceReconcile.requestInstallReconcile('catalog-opened'),
 
   // Persistent listing-grid cache so cold starts don't show a blank panel. Renderer hydrates
@@ -5185,7 +5034,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return _writeTextToLocal(payload, ctx);
   },
 
-  // KB library summary (知识库模块 S3)：逐文档要点 + 一句话总结 + 脑图骨架。
+  // KB library summary：逐文档要点 + 一句话总结 + 脑图骨架。
   // 懒生成 + 库指纹缓存（features/kb_summary）；失败降级为文件清单。
   // dir=个人库；spaceId=空间库（共享知识库）。
   'kb.summary': async ({ dir, spaceId }, ctx) => {
@@ -5448,7 +5297,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }
   },
 
-  // KB 分享到飞书（方案 A/B：空间 → 飞书 wiki 公网链接）。
+  // KB 分享到飞书：空间 → 飞书 wiki 公网链接。
   // 复制链接/管理面板共用；need_reauthorize → 渲染层引导用 FEISHU_SHARE_SCOPES 重新授权。
   'kb.share.toFeishu': async ({ spaceId, access, force } = {}, ctx) => {
     if (typeof spaceId !== 'string' || !safeId(spaceId) || !await spaces.spaceExists(ctx.userId, spaceId)) {
@@ -5471,24 +5320,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (typeof spaceId !== 'string' || !safeId(spaceId)) return { state: null };
     return { state: await shareFeishu.getFeishuShare(ctx.userId, spaceId) };
   },
-  'kb.share.needsUpdate': async ({ spaceId } = {}, ctx) => {
-    if (typeof spaceId !== 'string' || !safeId(spaceId)) return { needed: false };
-    return shareFeishu.shareNeedsUpdate(ctx.userId, spaceId);
-  },
   // 分享应用配置（独立于消息机器人）：appId/appSecret 存本机，供分享 OAuth 使用。
-  'kb.share.appConfig.get': async (_payload, ctx) => {
-    const cfg = await personalContextManager.getFeishuShareAppConfig(ctx.userId);
-    return { configured: cfg !== null, ...(cfg ? { appId: cfg.appId } : {}) }; // 不回传 appSecret
-  },
   'kb.share.appConfig.set': async ({ appId, appSecret } = {}, ctx) => {
     const aid = typeof appId === 'string' ? appId.trim() : '';
     const secret = typeof appSecret === 'string' ? appSecret.trim() : '';
     if (!aid || !secret) return { ok: false, error: '请填写 App ID 与 App Secret' };
     await personalContextManager.setFeishuShareAppConfig(ctx.userId, { appId: aid, appSecret: secret });
-    return { ok: true };
-  },
-  'kb.share.appConfig.clear': async (_payload, ctx) => {
-    await personalContextManager.setFeishuShareAppConfig(ctx.userId, null);
     return { ok: true };
   },
   // 分享授权：用分享专用应用凭据（或回退机器人凭据）发起写权限 OAuth
@@ -5502,7 +5339,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }
   },
 
-  // ── CogSeed 共享服务（方案 C）：发布到 cogseed-share 后端，权限弹窗设置真实生效 ──
+  // ── CogSeed 共享服务：发布到 cogseed-share 后端，权限弹窗设置真实生效 ──
   'kb.share.cogseed.publish': async ({ spaceId, force } = {}, ctx) => {
     if (typeof spaceId !== 'string' || !safeId(spaceId) || !await spaces.spaceExists(ctx.userId, spaceId)) {
       return { ok: false, code: 'publish_failed', error: 'invalid spaceId' };
@@ -5517,17 +5354,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       description: sp?.description,
     }, { force: force === true });
   },
-  'kb.share.cogseed.update': async ({ spaceId } = {}, ctx) => {
-    if (typeof spaceId !== 'string' || !safeId(spaceId)) return { ok: false, code: 'publish_failed', error: 'invalid spaceId' };
-    const sp = await spaces.getSpace(ctx.userId, spaceId);
-    if (!sp) return { ok: false, code: 'publish_failed', error: 'space not found' };
-    return shareCogseed.publishSpaceToCogseedShare(ctx.userId, spaceId, {
-      name: sp.name || spaceId,
-      joinMode: sp.join_mode ?? 'direct',
-      memberPermission: sp.member_permission ?? 'view_export',
-      description: sp.description,
-    }, { force: true });
-  },
   'kb.share.cogseed.syncPolicy': async ({ spaceId } = {}, ctx) => {
     if (typeof spaceId !== 'string' || !safeId(spaceId)) return { ok: false, error: 'invalid spaceId' };
     const sp = await spaces.getSpace(ctx.userId, spaceId);
@@ -5541,14 +5367,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (typeof spaceId !== 'string' || !safeId(spaceId)) return { ok: false, error: 'invalid spaceId' };
     return shareCogseed.revokeCogseedShare(ctx.userId, spaceId);
   },
-  'kb.share.cogseed.list': async (_payload, ctx) => ({ items: await shareCogseed.listCogseedShares(ctx.userId) }),
   'kb.share.cogseed.get': async ({ spaceId } = {}, ctx) => {
     if (typeof spaceId !== 'string' || !safeId(spaceId)) return { state: null };
     return { state: await shareCogseed.getCogseedShare(ctx.userId, spaceId) };
-  },
-  'kb.share.cogseed.config.get': async (_payload, ctx) => {
-    const cfg = await shareCogseed.getCogseedShareConfig(ctx.userId);
-    return { configured: cfg !== null, ...(cfg ? { baseUrl: cfg.baseUrl } : {}) }; // 不回传 apiKey
   },
   'kb.share.cogseed.config.set': async ({ baseUrl, apiKey } = {}, ctx) => {
     const url = typeof baseUrl === 'string' ? baseUrl.trim() : '';
@@ -5694,6 +5515,35 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       const err = await shell.openPath(resolvedKb.abs);
       if (err) return { ok: false, error: err };
       return { ok: true };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: code === 'ENOENT' || msg.includes('not found:') ? 'file not found' : msg };
+    }
+  },
+
+  // 将知识库中的产物复制到用户选择的本机位置。路径解析沿用 kb.openFile，
+  // 因此个人库和共享库都经过同一套越界校验，不把绝对路径暴露给渲染层。
+  'kb.download': async ({ spaceId, path: relPath, fileName } = {}, ctx) => {
+    const p = typeof relPath === 'string' ? relPath.trim() : '';
+    if (!p) return { ok: false, error: 'missing path' };
+    try {
+      const resolvedKb = await resolveKbFileAbsPath(ctx.userId, spaceId, p);
+      if (!fs.existsSync(resolvedKb.abs) || !fs.statSync(resolvedKb.abs).isFile()) {
+        return { ok: false, error: 'file not found' };
+      }
+      const name = path.basename(String(fileName || resolvedKb.abs));
+      const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const options = {
+        title: '下载知识库产物',
+        defaultPath: path.join(app.getPath('downloads'), name),
+      };
+      const result = parent
+        ? await dialog.showSaveDialog(parent, options)
+        : await dialog.showSaveDialog(options);
+      if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+      await fs.promises.copyFile(resolvedKb.abs, result.filePath);
+      return { ok: true, canceled: false, filePath: result.filePath };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       const msg = err instanceof Error ? err.message : String(err);
@@ -5921,6 +5771,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // Thinking strength (reasoning effort) for chat model calls.
   'prefs.getThinkingLevel': async () => ({ level: appConfig.getThinkingLevel() }),
   'prefs.setThinkingLevel': async ({ level }) => ({ level: appConfig.setThinkingLevel(level) }),
+  // Per-model thinking strength: the explicit tier belongs to the model
+  // it was chosen for, so switching models falls back to Auto by construction.
+  'prefs.getModelThinkingLevels': async () => {
+    const stored = appConfig.readPreferences().model_thinking_levels;
+    return { levels: stored && typeof stored === 'object' ? { ...stored } : {} };
+  },
+  'prefs.setModelThinkingLevel': async ({ provider, model, level }) => ({
+    level: appConfig.setModelThinkingLevel(provider, model, level),
+  }),
 
   // First-run onboarding marker (machine-local, NOT cloud-synced — stored
   // under WS_ROOT/onboarding-state.json, shared across uids). The renderer's
@@ -6252,7 +6111,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     boundedText(args?.modelId, 'modelId', 200),
     boundedCustomProviderModel(args.model, 'model'),
   ),
-  // 模型级开关（S2）：关闭 = 选择器隐藏 + 阻止新绑定 + 已绑定条目跳过兜底；
+  // 模型级开关：关闭 = 选择器隐藏 + 阻止新绑定 + 已绑定条目跳过兜底；
   // 配置与绑定都保留，随时可拨回。
   'customProviders.model.setEnabled': async (args, ctx) => {
     if (typeof args?.enabled !== 'boolean') throw new Error('enabled must be boolean');
@@ -6549,7 +6408,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return actionApproval.respondActionApproval(request_id, decision);
   },
 
-  // ── User-granted folder access (plan §B2) ──────────────────────────────
+  // ── User-granted folder access ─────────────────────────────────────────
   // Extra directories the file/bash tools may touch beyond workspace +
   // attachments. Grant goes through a native folder picker; the feature
   // enforces the deny-list (credential/system dirs) + realpath.
@@ -6575,7 +6434,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true as const, removed: granted.revokeRoot(ctx.userId, payload.path) };
   },
 
-  // ── External packages management (plan §A; UI is read + manage only) ────
+  // ── External packages management (UI is read + manage only) ────────────
   // Install stays on the commander/CLI path (it needs the clone + dependency
   // consent flow). The registry's single-writer is bin/cogseed-pkg.cjs.
   'packages.list': async (_payload: unknown, ctx: { userId: string }) => {
@@ -6604,7 +6463,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     try { (await import('../model/core-agent/skill-registry')).invalidateSkills(); } catch { /* runner not loaded */ }
     return result;
   },
-  // ── Plugin-provided UI (plan §B) ────────────────────────────────────────
+  // ── Plugin-provided UI ─────────────────────────────────────────────────
   // The iframe-hosted plugin page talks to the renderer via postMessage; the
   // renderer forwards through these handlers. Only allowlisted methods exist
   // (see features/plugin_ui.ts); api keys are injected main-side and never
@@ -6708,6 +6567,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // each provenance. Disabled ids are NOT filtered here — the panel renders the
   // toggle state itself. (enable/disable is keyed by id, so a same-id skill in
   // both tiers shares one toggle state.)
+  // 「我的技能」顶部的全局技能文件夹总开关（~/.claude、~/.codex 等）。只读写偏好；写后使技能缓存失效，
+  // 下次列技能 / 构建 runner 时按新值扫描。不改任何文件夹里的文件。
+  'skills.getGlobalRootsEnabled': async () => ({ enabled: appConfig.getGlobalSkillRootsEnabled() }),
+  'skills.setGlobalRootsEnabled': async (payload: { enabled?: unknown }) => {
+    if (typeof payload?.enabled !== 'boolean') throw new Error('enabled must be boolean');
+    const enabled = appConfig.setGlobalSkillRootsEnabled(payload.enabled);
+    try { (await import('../model/core-agent/skill-registry')).invalidateSkills(); } catch { /* runner not loaded */ }
+    return { ok: true as const, enabled };
+  },
   'skills.listOpen': async (_payload: unknown, ctx: { userId: string }) => {
     const reg = await import('../model/core-agent/skill-registry');
     const componentEnabled = await import('../features/component_enabled');
@@ -7255,7 +7123,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // reuse, and growth state.
   ...(cognitionHandlers as Record<string, unknown>),
 
-  // 转写纠错词表与清理产物（方案 v0.2 P0）。词表是用户确认过的
+  // 转写纠错词表与清理产物。词表是用户确认过的
   // wrong→correct 纠错对；扫描只产候选，替换必须显式接受，原文永不就地改写
   // （apply 只产出清理版 + run 快照，见 features/transcript_correction_runs）。
   ...transcriptHandlers,
@@ -7269,7 +7137,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 // The runtime ensures a terminal `{ type: 'done' }` is always sent, even on
 // unexpected throws.
 
-// conv-core M2：活跃会话流注册表。interaction-hub 的广播按 `${uid}:${cid}`
+// 活跃会话流注册表。interaction-hub 的广播按 `${uid}:${cid}`
 // 找到当前活跃的 sendStream，把交互事件塞进它的队列（同会话并发流以后到
 // 者为准——会话串行，正常只有一条活跃流）。
 const _activeChatInteractionStreams = new Map<string, (event: unknown) => void>();
@@ -7361,7 +7229,7 @@ const streamHandlers: Record<string, StreamHandler> = {
     }
   },
 
-  // KB grounded Q&A (知识库模块 S2)：ask_materials 证据边界内流式回答。
+  // KB grounded Q&A：ask_materials 证据边界内流式回答。
   // 只读管线：不进主对话/群聊 bus，不写 chats；无资料时明说（no_material）。
   'kbqa.askStream': async function* ({ space_id, dir, question, k, attach_paths, history, model }, ctx, signal) {
     const q = String(question ?? '').trim();
@@ -7393,10 +7261,9 @@ const streamHandlers: Record<string, StreamHandler> = {
           message: opts.message,
           systemPrompt: opts.systemPrompt,
           sessionId: opts.sessionId,
-          // 单问无状态：kb-qa 的证据边界随目录/空间变化，持久 aside 会话会把
-          // 之前其它范围的检索内容"记忆"进来，导致回答引用越界内容（如本次
-          // 引用上轮别处检索到的 AST.pdf#chunk 61）。多轮上下文已由渲染层通过
-          // history 文本参数显式提供，不需要模型侧会话记忆。
+          // 单问无状态：持久会话可能带入先前目录或空间的检索内容，破坏当前
+          // 证据边界。多轮上下文由渲染层通过 history 文本参数显式提供，
+          // 不复用模型侧会话记忆。
           ephemeralSession: true,
           // 只回答问题：不给工具、不进技能（disableTools 才是真正强制项）。
           skillList: [],
@@ -7454,7 +7321,7 @@ const streamHandlers: Record<string, StreamHandler> = {
         return;
       }
     }
-    // 多 Agent（PRD FR-016）：只有形状在这里检查；「已启用 + 可派发」的逐个核验
+    // 多 Agent：只有形状在这里检查；「已启用 + 可派发」的逐个核验
     // 在 group-chat facade 内完成（任一失效即整条拒绝，不静默降级）。
     const memberIds = _safeAgentIdList(member_agent_ids);
     const mentionIds = _safeAgentIdList(mention_agent_ids);
@@ -7468,7 +7335,7 @@ const streamHandlers: Record<string, StreamHandler> = {
       yield { type: 'error', text: 'invalid execution configs' };
       return;
     }
-    // 提交幂等键（EC-07）：只做形状检查，语义在 group-chat facade。
+    // 提交幂等键：只做形状检查，语义在 group-chat facade。
     if (submit_request_id !== undefined
       && (typeof submit_request_id !== 'string' || !safeId(submit_request_id)
         || submit_request_id.length > 64)) {
@@ -7489,10 +7356,10 @@ const streamHandlers: Record<string, StreamHandler> = {
     // state, since on-disk state.json briefly shows 'idle' in the gap
     // between an actor finishing and the next one's wake.
     const buf: GroupEvent[] = [];
-    // chat.* 结构化事件（conv-core 事件契约）：与老 stream:'group' 并行下发，
+    // chat.* 结构化事件：与老 stream:'group' 并行下发，
     // 渲染层 chat-stream 组件群消费；老消费方不受影响。
     const chatProjector = new GroupEventChatProjector();
-    // 双向交互（M2）：interaction-hub 的 requested/closed 事件经活跃流
+    // 双向交互：interaction-hub 的 requested/closed 事件经活跃流
     // 注册表路由进本会话流（uid+cid 匹配），与投影事件同通道下发。
     const interactionBuf: unknown[] = [];
     const interactionStreamKey = `${ctx.userId}:${cid}`;
@@ -7560,6 +7427,20 @@ const streamHandlers: Record<string, StreamHandler> = {
                 ...(execution_configs ? { execution_configs } : {}),
                 ...(submit_request_id ? { submit_request_id } : {}),
               });
+        // 新会话里第一次把 Hub Agent 纳入成员/点名/接收者时计一次会话启动。
+        // 重试/编辑不重复计；标记文件保证同一会话同一 Agent 只发一次。
+        if (!retryMessageId && !editMessageId
+          && (sendRes as { ok?: boolean } | null)?.ok === true) {
+          void recordAgentSessionStarts({
+            agentIds: Array.from(new Set([
+              ...(memberIds ?? []),
+              ...(mentionIds ?? []),
+              ...(recipient_agent_id ? [recipient_agent_id] : []),
+            ])),
+            cid,
+            userId: ctx.userId,
+          });
+        }
       } catch (err) {
         sendErr = err;
       } finally {
@@ -7619,9 +7500,7 @@ const streamHandlers: Record<string, StreamHandler> = {
           if (groupChat.busIsQuiescent(ctx.userId, cid)) break drainLoop;
         }
         if (cancelled) break;
-        // 自唤醒泊车（2026-09-14 Bug3 修复）：原裸 await 在总线无新事件时
-        // 永不返回，流不关闭 → 渲染层 busy 标记永不清、发送队列卡死。
-        // 2s 定时兜底唤醒，让循环重新检查 quiescence/cancelled。
+        // 无事件时每 2s 唤醒，让循环重新检查 quiescence/cancelled 并关闭已结束的流。
         await new Promise<void>((resolve) => {
           let done = false;
           wake = () => { if (done) return; done = true; resolve(); };
@@ -7740,9 +7619,7 @@ const streamHandlers: Record<string, StreamHandler> = {
             }
           }
           if (cancelled) break;
-          // 自唤醒泊车（2026-09-14 Bug3 修复）：原裸 await 在总线无新事件时
-        // 永不返回，流不关闭 → 渲染层 busy 标记永不清、发送队列卡死。
-        // 2s 定时兜底唤醒，让循环重新检查 quiescence/cancelled。
+          // 无事件时每 2s 唤醒，让循环重新检查 quiescence/cancelled 并关闭已结束的流。
         await new Promise<void>((resolve) => {
           let done = false;
           wake = () => { if (done) return; done = true; resolve(); };
@@ -7783,9 +7660,7 @@ const streamHandlers: Record<string, StreamHandler> = {
           yield { type: 'event', event: ev };
         }
         if (cancelled) break;
-        // 自唤醒泊车（2026-09-14 Bug3 修复）：原裸 await 在总线无新事件时
-        // 永不返回，流不关闭 → 渲染层 busy 标记永不清、发送队列卡死。
-        // 2s 定时兜底唤醒，让循环重新检查 quiescence/cancelled。
+        // 无事件时每 2s 唤醒，让循环重新检查取消状态。
         await new Promise<void>((resolve) => {
           let done = false;
           wake = () => { if (done) return; done = true; resolve(); };
@@ -7820,9 +7695,7 @@ const streamHandlers: Record<string, StreamHandler> = {
           yield { type: 'event', event: ev };
         }
         if (cancelled) break;
-        // 自唤醒泊车（2026-09-14 Bug3 修复）：原裸 await 在总线无新事件时
-        // 永不返回，流不关闭 → 渲染层 busy 标记永不清、发送队列卡死。
-        // 2s 定时兜底唤醒，让循环重新检查 quiescence/cancelled。
+        // 无事件时每 2s 唤醒，让循环重新检查取消状态。
         await new Promise<void>((resolve) => {
           let done = false;
           wake = () => { if (done) return; done = true; resolve(); };
@@ -7848,7 +7721,7 @@ const streamHandlers: Record<string, StreamHandler> = {
     }
     const modelText = typeof model_text === 'string' ? model_text.trim() : '';
     const atts = Array.isArray(attachments) ? attachments.filter((n: any) => typeof n === 'string' && n) : [];
-    // conv-core M3.4：skills 聊天流并行下发 chat.* 结构化事件（与主会话
+    // skills 聊天流并行下发 chat.* 结构化事件（与主会话
     // 同契约），渲染层 chat-stream 面板统一消费。
     const projector = createChatEventProjectorState({ turnId: `skill-${id}-${Date.now()}`, cid: id, actorId: id });
     for await (const ev of skills.streamSendToSkillChat(ctx.userId, id, text, {
@@ -7875,7 +7748,7 @@ const streamHandlers: Record<string, StreamHandler> = {
     }
     const modelText = typeof model_text === 'string' ? model_text.trim() : '';
     const atts = Array.isArray(attachments) ? attachments.filter((n: any) => typeof n === 'string' && n) : [];
-    // conv-core M3.4：agents 聊天流同上。
+    // agents 聊天流同上。
     const projector = createChatEventProjectorState({ turnId: `agent-${id}-${Date.now()}`, cid: id, actorId: id });
     for await (const ev of agents.streamSendToAgentEditChat(ctx.userId, id, text, {
       abortSignal: signal,
@@ -8035,7 +7908,7 @@ export function broadcastToRenderer(channel: string, payload: unknown): void {
   }
 }
 
-/** P3394 Bridge IPC port (Phase 3): renderer-initiated inbound port with
+/** P3394 Bridge IPC port: renderer-initiated inbound port with
  *  sender identity pinned to the local agent, and main→renderer pushes on the
  *  `p3394.bridge.push` channel. */
 export const p3394BridgeIpcPort = new P3394IpcChannel('ipc', {
@@ -8051,7 +7924,7 @@ export function register(): void {
     broadcastToRenderer('conversations:updated', info);
   });
 
-  // Cognition change rail (2026-09-27 rewrite): every cognition/recall store
+  // Cognition change rail: every cognition/recall store
   // write broadcasts a lightweight {collection, generation} notice on
   // `cognition:changed`; renderer panels subscribe and re-read only affected
   // blocks (generation is diagnostic; debounce may coalesce sequence values).
@@ -8117,6 +7990,7 @@ export function register(): void {
         qualityReport?: unknown;
         promotionReasons?: string[];
         blockRule?: string;
+        details?: Record<string, unknown>;
         securityBlocked?: boolean;
         securityUnavailable?: boolean;
         securityOverridable?: boolean;
@@ -8135,10 +8009,12 @@ export function register(): void {
       if (Array.isArray(promotionReasons) && promotionReasons.every((reason) => typeof reason === 'string')) {
         out.promotionReasons = promotionReasons as string[];
       }
-      // 资产准入的具体规则标识（2026-09-25 验收修复 US-604 AC1）：code 只够分类，
+      // 资产准入的具体规则标识：code 只够分类，
       // 界面要能说出"到底哪条规则拦的"。只透传标识串，不透传原因码原文与正文。
       const blockRule = (err as { blockRule?: unknown }).blockRule;
       if (typeof blockRule === 'string' && blockRule) out.blockRule = blockRule;
+      const ontologyDetails = ontologyErrorDetails(channel, err);
+      if (ontologyDetails) out.details = ontologyDetails;
       const installInfo = marketplace.getMarketplaceInstallErrorInfo(err);
       if (installInfo.kind) {
         out.marketplaceKind = installInfo.kind;

@@ -1,3 +1,4 @@
+import { createNightlyCandidateFixture } from '../../../helpers/nightly-formation-fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -1050,7 +1051,7 @@ describe('CogSeed Runtime controller', () => {
       { type: 'event', request_id: 'req-controller', runtime_session_id: 'mruntime-controller', status: 'started' },
       { type: 'event', request_id: 'req-controller', runtime_session_id: 'mruntime-controller', status: 'running', text: 'thinking' },
       { type: 'event', request_id: 'req-controller', runtime_session_id: 'mruntime-controller', status: 'running', metadata: { kernel_event: 'tool_call', name: 'read_file' } },
-      { type: 'event', request_id: 'req-controller', runtime_session_id: 'mruntime-controller', status: 'running', metadata: { kernel_event: 'artifact', uri: 'p3394-object:sha256:abc', digest: 'abc', name: 'report.md', media_type: 'text/markdown', secret: 'must-not-cross' } },
+      { type: 'event', request_id: 'req-controller', runtime_session_id: 'mruntime-controller', status: 'running', metadata: { kernel_event: 'artifact', uri: 'p3394-object:sha256:abc', digest: 'abc', name: 'report.md', media_type: 'text/markdown', secret: 'synthetic-secret-must-not-cross' } },
       { type: 'result', request_id: 'req-controller', runtime_session_id: 'mruntime-controller', status: 'completed', text: 'final answer' },
     ]);
     const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
@@ -2286,9 +2287,8 @@ describe('CogSeed Runtime controller', () => {
     const controller = createCogSeedRuntimeController({ runtime: runtimeFrom([]) });
 
     const cancelling = controller.cancelCogSeedTask(USER, seeded.taskId);
-    // 让取消先真正拿到任务文件锁并完成，再启动恢复：此前用两个固定 20ms 去赌
-    // 调度顺序，满载并发下恢复会抢先（全量套件里 recoveredCount 变成 1）。
-    // 断言不变——恢复不得复活一个已取消的任务。
+    // 先等取消拿到任务文件锁并完成，再启动恢复，避免用固定延迟猜调度顺序。
+    // 恢复不得复活一个已取消的任务。
     releaseTaskFile();
     await expect(cancelling).resolves.toMatchObject({ status: 'cancelled' });
 
@@ -2516,7 +2516,8 @@ describe('CogSeed Runtime controller', () => {
       import('../../../../src/main/storage'),
       import('../../../../src/main/util/project-layout'),
     ]);
-    const candidate = await candidates.saveRecallCandidate(USER, {
+    const { createNightlyCandidateFixture } = await import('../../../helpers/nightly-formation-fixture');
+    const candidate = await createNightlyCandidateFixture(USER, {
       judgment: 'Keep runtime boundaries explicit before changing them.',
       summary: 'Runtime boundary decision log',
       suggestedType: 'rule',
@@ -2578,7 +2579,8 @@ describe('CogSeed Runtime controller', () => {
 
   it('injects the live Commander-granted asset body into the runtime prompt', async () => {
     const candidates = await import('../../../../src/main/features/recall/candidate-service');
-    const candidate = await candidates.saveRecallCandidate(USER, {
+    const { createNightlyCandidateFixture } = await import('../../../helpers/nightly-formation-fixture');
+    const candidate = await createNightlyCandidateFixture(USER, {
       judgment: 'Always include the acceptance criteria in the implementation report.',
       summary: 'Implementation report acceptance criteria',
       suggestedType: 'rule',
