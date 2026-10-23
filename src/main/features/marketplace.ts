@@ -1180,12 +1180,17 @@ export async function installMarketplaceAgentForUser(
   userId: string, agentId: string, expect: MarketplaceFreshness, opts: MarketplaceInstallOpts = {},
 ): Promise<{ ok: true; id: string }> {
   if (!agentId) throw new Error('agentId required');
-  return withMarketplaceInstallLock(
-    userId,
-    'agent',
-    agentId,
-    () => _installMarketplaceAgentLocked(userId, agentId, expect, opts),
-  );
+  try {
+    return await withMarketplaceInstallLock(
+      userId,
+      'agent',
+      agentId,
+      () => _installMarketplaceAgentLocked(userId, agentId, expect, opts),
+    );
+  } finally {
+    // 成败都可能改了安装目录（失败会回滚到旧版），统一让列表下次重读。
+    await _clearAgentListCacheForUser(userId);
+  }
 }
 
 /** "将同时安装"确认框用的只读视图：不写本机，不改任何状态。 */
@@ -2352,6 +2357,7 @@ export async function uninstallMarketplaceAgentForUser(userId: string, agentId: 
     });
     await removeAgentInstall(userId, agentId);
     clearAgentUpdateFailure(userId, agentId);
+    await _clearAgentListCacheForUser(userId);
     log.info(`uninstalled marketplace agent ${agentId} (local + cache + manifest)`);
     return { ok: true, id: agentId };
   });
@@ -2373,6 +2379,20 @@ export async function uninstallMarketplaceAgentForUser(userId: string, agentId: 
  * ⚠️ **authority boundary**：本函数只碰 marketplace 安装树。用户自定义 Skill 在
  * `<uid>/cloud/skills/`、派生副本转为 custom 之后同样在那里——本函数**触碰不到**它们。
  */
+/**
+ * Hub 安装 / 卸载改了 `<uid>/local/marketplace/agents` 后清智能体列表缓存。
+ * 不能只靠目录时间戳：持久化目录缓存在「有源文件损坏」时会保留旧快照。
+ * 动态引入：`agents.ts` 静态引用了本模块，反向静态引入会成环。
+ */
+async function _clearAgentListCacheForUser(uid: string): Promise<void> {
+  try {
+    const { clearAgentListCacheForUser } = await import('./agents');
+    clearAgentListCacheForUser(uid);
+  } catch (err) {
+    log.warn('agent list cache clear failed', { error: (err as Error).message });
+  }
+}
+
 /**
  * 卸载后触发一轮保守回收。
  *

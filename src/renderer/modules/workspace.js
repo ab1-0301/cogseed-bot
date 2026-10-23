@@ -558,7 +558,7 @@
   }
 
   // ── 能力真实数据源（与 personal-ontology 的 skills.list/agents.list 同源）──
-  let _skillCatalog = [];       // [{ id, name, desc }]（技能库）
+  let _skillCatalog = [];       // [{ id, name, desc, category }]（技能库）
   let _agentCatalog = [];       // [{ id, name, desc }]（AI 团队）
   let _abilityPicks = { role: [], task: [], skill: [] }; // 新建空间弹窗已选（raw id；task=Task Agent）
 
@@ -567,6 +567,22 @@
     if (kind === 'role') return _templates.map((t) => ({ id: t.templateId, name: t.name, desc: t.description || '' }));
     if (kind === 'task') return _agentCatalog;
     return _skillCatalog;
+  }
+
+  const _WORKSPACE_SKILL_CATEGORY_ORDER = ['education', 'ecommerce', 'rnd', 'creation', 'data', 'office', 'general', 'external'];
+
+  function _workspaceSkillCategoryCode(skill) {
+    const code = String(skill && skill.category || '').trim().toLowerCase();
+    const normalized = code === 'writing' ? 'creation' : code;
+    return _WORKSPACE_SKILL_CATEGORY_ORDER.includes(normalized) ? normalized : 'general';
+  }
+
+  function _workspaceSkillCategoryLabel(code) {
+    const zh = typeof getLang !== 'function' || getLang() === 'zh';
+    const labels = zh
+      ? { education: '教育', ecommerce: '电商', rnd: '产研', creation: '创作', data: '数据', office: '办公', general: '通用', external: '外部导入' }
+      : { education: 'Education', ecommerce: 'E-commerce', rnd: 'R&D', creation: 'Creation', data: 'Data', office: 'Office', general: 'General', external: 'External' };
+    return labels[code] || labels.general;
   }
 
   /** 解析 raw id 列表 → [{id,name,desc}]；查不到回退显示 raw id（复用 personal-ontology 的解析范式）。 */
@@ -628,7 +644,8 @@
           _scenarios = results[1].scenarios.map(_localizeScenario);
         } else if (kind === 'skills') {
           _skillCatalog = results[0].skills.map((s) => ({ id: s.id, name: s.name || s.id,
-            desc: ((uiLang === 'zh' ? s.description_zh || s.description_en : s.description_en || s.description_zh) || '').trim() }));
+            desc: ((uiLang === 'zh' ? s.description_zh || s.description_en : s.description_en || s.description_zh) || '').trim(),
+            category: s.category || '' }));
         } else {
           _agentCatalog = results[0].agents.map((a) => ({ id: a.agent_id, name: a.name || a.agent_id,
             desc: ((uiLang === 'zh' ? a.description_zh || a.description_en : a.description_en || a.description_zh) || '').trim(),
@@ -769,6 +786,8 @@
   let _editAbilityKind = 'skill';  // 'task' | 'skill'
   let _editAbilityPicks = [];      // 调整中已选 raw ids（含模板 bundle 固定项）
   let _editAbilityBefore = [];     // 打开时的 extra（用于 diff 增删）
+  let _editSkillQuery = '';
+  let _editSkillCategory = '';
   let _mainSkillOpen = false;      // 主技能选择弹窗
   let _baseAgentEditOpen = false;  // 当前对话 Agent 选择弹窗
   let _baseAgentEditPicks = [];    // 调整中已选 cli type 列表（多选）
@@ -2555,6 +2574,19 @@
       ? (kind === 'task' ? t.bundle.agentIds : t.bundle.skillIds) : [])));
     const picked = _editAbilityPicks || [];
     const kindLabel = kind === 'task' ? 'Task Agent' : 'Skill';
+    const body = kind === 'skill'
+      ? _renderEditSkillPicker(list, picked, bundleIds)
+      : `<div class="ws-ability-pane"><div class="ws-option-grid">
+          ${list.map((o) => {
+            const selected = picked.includes(o.id);
+            const bundled = bundleIds.has(o.id);
+            return `
+            <button class="ws-option-card ${selected ? 'selected' : ''}" data-ws="toggle-edit-ability" data-id="${escapeHtml(o.id)}" ${bundled ? 'data-bundled="1"' : ''}>
+              <span class="ws-check">${selected ? _icon('check', '') : ''}</span>
+              <div><strong>${escapeHtml(o.name)}</strong>${bundled ? `<em>${_t('ws.template_builtin', '模板内置')}</em>` : ''}<p>${escapeHtml(o.desc)}</p></div>
+            </button>`;
+          }).join('')}
+        </div></div>`;
     return `
     <div class="ui-modal-overlay ws-scrim ws-ability-scrim" data-ws="close-edit-ability">
       <section class="ui-modal ws-ability-dialog" role="dialog" aria-modal="true" data-ws="noop">
@@ -2563,9 +2595,45 @@
           ${window.uiIconButton({ label: _t('ws.close', '关闭'), icon: 'x', attrs: { 'data-ws': 'close-edit-ability' } })}
         </header>
         <div class="ui-modal__body ws-ability-main ws-ability-main-solo">
-          <div class="ws-ability-pane">
+          ${body}
+        </div>
+        <footer class="ui-modal__footer ws-ability-foot">
+          <div>${kind === 'skill' ? `<span class="ws-config-hint">${_t('ws.selected_skills', '已选 {count} 个 Skill', { count: picked.length })}</span>` : ''}</div>
+          <div>${window.uiButton({ label: _t('ws.cancel', '取消'), attrs: { 'data-ws': 'close-edit-ability' } })}${window.uiButton({ label: _t('ws.save_choice', '保存选择'), role: 'primary', attrs: { 'data-ws': 'save-edit-ability' } })}</div>
+        </footer>
+      </section>
+    </div>`;
+  }
+
+  function _renderEditSkillPicker(list, picked, bundleIds) {
+    const query = String(_editSkillQuery || '').trim().toLocaleLowerCase();
+    const categoryCounts = new Map();
+    for (const skill of list) {
+      const code = _workspaceSkillCategoryCode(skill);
+      categoryCounts.set(code, (categoryCounts.get(code) || 0) + 1);
+    }
+    const categories = _WORKSPACE_SKILL_CATEGORY_ORDER.filter((code) => categoryCounts.has(code));
+    if (_editSkillCategory && !categoryCounts.has(_editSkillCategory)) _editSkillCategory = '';
+    const visible = list
+      .filter((skill) => !_editSkillCategory || _workspaceSkillCategoryCode(skill) === _editSkillCategory)
+      .filter((skill) => !query || `${skill.name || ''} ${skill.id || ''} ${skill.desc || ''}`.toLocaleLowerCase().includes(query))
+      .slice()
+      .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id), typeof getLang === 'function' && getLang() === 'zh' ? 'zh' : 'en'));
+    return `
+      <div class="ws-skill-picker">
+        <div class="ws-skill-picker-search">
+          <span class="ws-skill-picker-search-icon">${_icon('search', 'ui-icon')}</span>
+          ${_formInput({ id: 'ws-edit-skill-search', type: 'search', value: _editSkillQuery, placeholder: _t('ws.skill_search_placeholder', '搜索名称、用途或关键词'), attrs: { 'data-ws': 'edit-skill-search', autocomplete: 'off', spellcheck: 'false', 'aria-label': _t('ws.skill_search_aria', '搜索 Skill') } })}
+        </div>
+        <div class="ws-skill-picker-content">
+          <nav class="ws-skill-category-nav" aria-label="${escapeHtml(_t('ws.skill_category_filter', 'Skill 分类'))}">
+            <button type="button" class="${!_editSkillCategory ? 'active' : ''}" data-ws="edit-skill-category" data-category=""><span>${_t('ws.skill_category_all', '全部')}</span><i>${list.length}</i></button>
+            ${categories.map((code) => `<button type="button" class="${_editSkillCategory === code ? 'active' : ''}" data-ws="edit-skill-category" data-category="${escapeHtml(code)}"><span>${escapeHtml(_workspaceSkillCategoryLabel(code))}</span><i>${categoryCounts.get(code)}</i></button>`).join('')}
+          </nav>
+          <div class="ws-ability-pane ws-skill-picker-results" aria-live="polite">
+            <div class="ws-skill-picker-result-count">${_t('ws.skill_result_count', '{count} 个 Skill', { count: visible.length })}</div>
             <div class="ws-option-grid">
-              ${list.map((o) => {
+              ${visible.length ? visible.map((o) => {
                 const selected = picked.includes(o.id);
                 const bundled = bundleIds.has(o.id);
                 return `
@@ -2573,16 +2641,11 @@
                   <span class="ws-check">${selected ? '✓' : ''}</span>
                   <div><strong>${escapeHtml(o.name)}</strong>${bundled ? `<em>${_t('ws.template_builtin', '模板内置')}</em>` : ''}<p>${escapeHtml(o.desc)}</p></div>
                 </button>`;
-              }).join('')}
+              }).join('') : window.uiEmptyState({ kind: 'quiet', title: _t('ws.skill_no_match', '没有匹配的 Skill') })}
             </div>
           </div>
         </div>
-        <footer class="ui-modal__footer ws-ability-foot">
-          <div></div>
-          <div>${window.uiButton({ label: _t('ws.cancel', '取消'), attrs: { 'data-ws': 'close-edit-ability' } })}${window.uiButton({ label: _t('ws.save_choice', '保存选择'), role: 'primary', attrs: { 'data-ws': 'save-edit-ability' } })}</div>
-        </footer>
-      </section>
-    </div>`;
+      </div>`;
   }
 
   /** 主技能选择弹窗（skills.list；单选，支持清除）。 */
@@ -2698,6 +2761,8 @@
     const extras = kind === 'task' ? (sp.extra_agents || []) : (sp.extra_skills || []);
     _editAbilityPicks = [...new Set([...bundleIds, ...extras])];
     _editAbilityBefore = extras.slice();
+    _editSkillQuery = '';
+    _editSkillCategory = '';
     _editAbilityOpen = true;
     _reRender();
   }
@@ -3061,6 +3126,15 @@
       _editAbilityPicks = picks.includes(id) ? picks.filter((x) => x !== id) : [...picks, id];
       _reRender();
     }));
+    root.querySelectorAll('[data-ws="edit-skill-category"]').forEach((el) => el.addEventListener('click', () => {
+      _editSkillCategory = el.dataset.category || '';
+      _reRender();
+    }));
+    const editSkillSearch = root.querySelector('[data-ws="edit-skill-search"]');
+    if (editSkillSearch) editSkillSearch.addEventListener('input', () => {
+      _editSkillQuery = editSkillSearch.value;
+      _debouncedSearchReRender();
+    });
     root.querySelectorAll('[data-ws="save-edit-ability"]').forEach((el) => el.addEventListener('click', () => _saveEditAbility()));
     // ── 主技能弹窗 ──
     root.querySelectorAll('[data-ws="close-main-skill"]').forEach((el) => el.addEventListener('click', () => { _mainSkillOpen = false; _reRender(); }));

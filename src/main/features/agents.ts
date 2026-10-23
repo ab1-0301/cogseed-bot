@@ -1450,7 +1450,11 @@ function _hasMalformedAgentSource(userId: string): boolean {
         .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'));
     } catch { continue; }
     for (const entry of entries) {
-      try { JSON.parse(fs.readFileSync(path.join(dir, entry.name, 'agent.json'), 'utf8')); }
+      // 没有 agent.json 的目录不是 Agent 源（例如 cloud/agents/<id>/ 只放运行统计与 meta），
+      // 与 `_listAgentSpecs` 的扫描规则一致跳过；否则会被误判为损坏，让目录缓存一直停在旧快照。
+      const file = path.join(dir, entry.name, 'agent.json');
+      if (!fs.existsSync(file)) continue;
+      try { JSON.parse(fs.readFileSync(file, 'utf8')); }
       catch { return true; }
     }
   }
@@ -1510,6 +1514,10 @@ export function invalidateAgentListCacheForUser(userId: string): void {
  *  `agents` sync domain dirty just to make the next list call re-read disk. */
 export function clearAgentListCache(): void {
   _invalidateAgentListCache({ markDirty: false });
+}
+
+export function clearAgentListCacheForUser(userId: string): void {
+  if (safeId(userId)) _invalidateAgentListCacheForUser(userId, { markDirty: false });
 }
 
 /** Toggle the active user's enabled override for an agent. Wrapping the
