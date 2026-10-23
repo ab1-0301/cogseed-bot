@@ -7184,5 +7184,6 @@
   "kb.glossary.source_value_ontology": "Ontologia",
   "kb.glossary.source_value_import": "Importação",
   "kb.glossary.source_value_meeting": "Confirmação na reunião",
-  "kb.glossary.source_value_manual": "Manual"
+  "kb.glossary.source_value_manual": "Manual",
+  "kb.glossary.detail": "Detalhes"
 }

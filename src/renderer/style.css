@@ -34170,3 +34170,7 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 .kb-glo [hidden] {
   display: none !important;
 }
+
+.context-menu.context-menu--above-modal {
+  z-index: var(--z-modal-popover);
+}

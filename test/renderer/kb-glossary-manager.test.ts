@@ -211,6 +211,15 @@ describe('源码契约', () => {
     expect(source).not.toContain('root.uiDrawer');
   });
 
+  it('行内三点菜单包含详情/编辑/暂停/删除，并置于弹窗之上', () => {
+    expect(source).toContain("t('kb.glossary.detail', '详情')");
+    expect(source).toContain("t('kb.glossary.edit', '编辑')");
+    expect(source).toContain("t('kb.glossary.pause', '暂停')");
+    expect(source).toContain("t('kb.glossary.delete', '删除')");
+    const contextMenu = fs.readFileSync(path.join(root, 'src/renderer/modules/context-menu.js'), 'utf8');
+    expect(contextMenu).toContain('context-menu--above-modal');
+  });
+
   it('只操作 transcript.glossary.* 与 library.writeText，不碰别的写入通道', () => {
     const channels = [...source.matchAll(/invoke\('([^']+)'/g)].map((m) => m[1]);
     expect(channels.length).toBeGreaterThan(0);

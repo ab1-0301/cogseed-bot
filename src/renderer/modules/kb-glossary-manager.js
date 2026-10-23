@@ -1812,6 +1812,7 @@
         if (!target) { setStatus(t('kb.glossary.edit_missing', '这条词条已经不存在了（可能在别处被删掉）。关闭后刷新列表即可。'), 'warning'); void reload(); return; }
         if (typeof root.showContextMenu === 'function') {
           root.showContextMenu(event, [
+            { label: t('kb.glossary.detail', '详情'), onClick: () => openDetail(target) },
             { label: t('kb.glossary.edit', '编辑'), onClick: () => openEdit(target) },
             {
               label: target.status === 'paused' ? t('kb.glossary.resume', '启用') : t('kb.glossary.pause', '暂停'),
