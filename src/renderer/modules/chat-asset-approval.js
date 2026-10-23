@@ -23,6 +23,7 @@
   // 字段与 main 的 SUBSTANTIAL_FIELDS 白名单一致；标题修改不走实质内容审批。
   const FIELD_LABELS = {
     statement: ['cognition.asset_version_diff_statement', '正文'],
+    title: ['cognition.asset_version_diff_title_field', '标题'],
     value: ['cognition.detail_future_use', '用途'],
     scope: ['cognition.asset_version_diff_scope', '适用范围'],
     applicableWhen: ['cognition.asset_edit_field_applicable', '适用场景'],
