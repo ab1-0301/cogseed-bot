@@ -100,6 +100,8 @@ export interface AssetApprovalDecisionResult {
   state: AssetApprovalState;
   /** 确认时：版本重检不一致——卡片保持待处理，**不得**静默覆盖。 */
   versionConflict?: { baselineVersion: string; currentVersion: string };
+  /** 标签基线在提议后被改动：整组替换会静默覆盖期间新增的标签，提议作废。 */
+  tagConflict?: { baselineTags: string[]; currentTags: string[] };
   /** 生效后的资产版本（确认成功时）。 */
   appliedVersion?: string;
   /** 拒绝/稍后时不适用；如实说明为什么没生效。 */
@@ -469,8 +471,17 @@ export async function decideAssetChangeProposal(
     throw error;
   }
 
+  // 标签是整组替换，但标签更新不 bump 内容版本：只靠 expectedVersion 时，
+  // 提议后有人改了标签也发现不了。把提议时的标签作为写锁内的 CAS 基线；
+  // 内容类提议没有 tags 字段，不传 expectedTags，避免被无关的标签编辑误伤。
+  const expectedTags = Array.isArray(sanitizedPayload.tags)
+    ? (Array.isArray(proposal.beforeValues?.tags)
+      ? proposal.beforeValues.tags.filter((tag): tag is string => typeof tag === 'string')
+      : [])
+    : undefined;
   const update: UpdateAbilityAssetInput = {
     ...(sanitizedPayload as unknown as UpdateAbilityAssetInput),
+    ...(expectedTags !== undefined ? { expectedTags } : {}),
     // 生效的 actor 是**用户**：AI 只是提议，是用户点了"确认更新"才落地的。
     // AI 的作者身份留在提议记录与 approval_proposed 台账行里，两件事都如实记。
     actor: 'user',
@@ -543,6 +554,39 @@ export async function decideAssetChangeProposal(
         state: 'superseded',
         versionConflict: { baselineVersion: proposal.baselineVersion, currentVersion: current },
         message: `这条资产在你看卡片之后被改过（v${proposal.baselineVersion} → v${current}），这条提议已作废；AI 会基于最新内容重新提议。`,
+      };
+    }
+    // 标签基线冲突：标签不 bump 版本，expectedVersion 拦不住期间的手动打标；
+    // 写入在 CAS 处已失败，不需要补偿回滚。与版本冲突同口径作废重提。
+    if (message.includes('ability asset tags conflict')) {
+      const baselineTags = Array.isArray(proposal.beforeValues?.tags)
+        ? proposal.beforeValues.tags.filter((tag): tag is string => typeof tag === 'string')
+        : [];
+      let currentTags: string[] = [];
+      try {
+        const latest = await readAbilityAsset(userId, proposal.assetId);
+        currentTags = Array.isArray(latest?.tags) ? latest.tags : [];
+      } catch (readError) {
+        log.warn('tag conflict current tags reread failed', {
+          proposalId, assetId: proposal.assetId, error: (readError as Error).message,
+        });
+      }
+      try {
+        await patchProposalTransition(userId, proposalId, { state: 'superseded', decidedAt });
+      } catch (decidedError) {
+        if (decidedError instanceof ProposalAlreadyDecidedError) return alreadyDecided(decidedError.decidedState);
+        throw decidedError;
+      }
+      await appendApprovalAudit(userId, proposal.assetId, 'approval_superseded', {
+        actor: 'user',
+        reason: '用户点了确认更新，但资产标签已被改动，提议作废（AI 将基于最新标签重新提议）',
+        note: `proposal=${proposalId} tags=${baselineTags.join('、') || '（无）'} → ${currentTags.join('、') || '（无）'}`,
+      });
+      return {
+        ok: false,
+        state: 'superseded',
+        tagConflict: { baselineTags, currentTags },
+        message: '这条资产的标签在你看卡片之后被改过，这条提议已作废；AI 会基于最新内容重新提议。',
       };
     }
     // 生效对象已不可达（资产被撤回/软删除/物理清除）：

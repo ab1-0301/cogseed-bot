@@ -243,6 +243,13 @@
   color: var(--primary-text);
 }
 
+.sidebar .sidebar-nav .ca-tab.is-disabled,
+.sidebar .sidebar-nav .ca-tab.is-disabled:hover {
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+
 .sidebar .sidebar-nav .ca-tab strong {
   overflow: hidden;
   font-size: inherit;

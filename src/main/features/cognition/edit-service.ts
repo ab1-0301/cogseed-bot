@@ -162,7 +162,12 @@ export async function proposePreparedCognitionAssetEdit(userId: string, baseline
   input: { payload: Record<string, unknown>; fields: readonly string[]; reason: string }) {
   return withPreparedCognitionAssetEdit(userId, baseline, current => {
     const summary = summarizeAuditChange(diffAbilityAssetsForAudit(current, { ...current, ...input.payload }));
-    const beforeValues = Object.fromEntries(input.fields.map(key => [key, (current as unknown as Record<string, unknown>)[key]]));
+    const beforeValues = Object.fromEntries(input.fields.map(key => {
+      const value = (current as unknown as Record<string, unknown>)[key];
+      // 标签缺省与空数组同义：落成 [] 才能让审批的标签 CAS 和补偿回滚
+      // 区分"原本无标签"与"字段未记录"（JSON.stringify 会丢掉 undefined 键）。
+      return [key, key === 'tags' ? (Array.isArray(value) ? value : []) : value];
+    }));
     return createAssetChangeProposal(userId, { assetId: current.id, baselineVersion: current.version, baselineActiveVersion: abilityAssetActiveVersion(current),
       fields: [...input.fields], payload: input.payload, beforeValues, before: summary?.before || '', after: summary?.after || '', reason: input.reason });
   });
@@ -195,7 +200,7 @@ export async function assertOntologyManagementSources(userId: string, record: On
 }
 const assetFields = new Set(['title', 'statement', 'value', 'scope', 'scopePolicy', 'applicableWhen', 'forbiddenWhen', 'tags']);
 const ontologyFields: Record<OntologyRecord['kind'], string[]> = {
-  module: ['name', 'description', 'scope', 'access'],
+  module: ['name', 'description', 'scope', 'access', 'scopeNote', 'summaryPoints'],
   definition: ['name', 'description', 'subjectTypes', 'objectTypes', 'valueType', 'cardinality', 'cardinalityAnchor'],
   entity: ['name', 'description', 'aliases'], assertion: ['object', 'subjectId', 'certainty'],
   rule: ['name', 'requirement', 'condition', 'effect', 'strength', 'exception'],

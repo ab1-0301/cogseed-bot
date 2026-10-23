@@ -1098,11 +1098,12 @@ function _csRenderInteractionCard(body, ev) {
   if (ev.kind === 'approval') {
     const actions = document.createElement('div');
     actions.className = 'cs-interaction-actions';
-    for (const [decision, label, tone] of [
+    const decisions = [
       ['allow', '允许', 'ok'],
-      ['allowAlways', '总是允许', ''],
+      ...(ev.allowAlways === false ? [] : [['allowAlways', '总是允许', '']]),
       ['deny', '拒绝', 'danger'],
-    ]) {
+    ];
+    for (const [decision, label, tone] of decisions) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `cs-btn ${tone}`;

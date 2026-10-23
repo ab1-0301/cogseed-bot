@@ -18,7 +18,7 @@ import type { RecallJsonRecord } from './types';
 import { assetVersionSnapshot, pendingAssetVersions, withAssetVersionMetadata } from './asset-version-journal';
 import { normalizeAbilityAssetOntologyRefs } from './ontology-refs';
 import type { RecallAbilityAssetRecord, RecallAbilityAssetLifecycleStatus } from './candidate-service';
-import { ensureAbilityTags, normalizeAbilityTagList } from './ability-tag-service';
+import { ensureAbilityTags, normalizeAbilityTagList, sameAbilityTagSet } from './ability-tag-service';
 import { readAbilityAssetRelationContract } from './asset-relations';
 import { readAbilityAssetSemantics } from './asset-semantics';
 import { normalizeAbilityAssetScopePolicy, resolveScopeForAsset, normalizeAssetScopeValue, isRecallScopeTerm, type RecallAbilityAssetScopePolicy } from './scope-policy';
@@ -141,6 +141,10 @@ export interface UpdateAbilityAssetInput {
   expectedVersion?: string;
   /** Optional active-version CAS for background writes; selecting a historical version does not bump version. */
   expectedActiveVersion?: string;
+  /** 标签维度的 CAS：标签更新不 bump 内容版本，`expectedVersion` 看不见
+   *  "期间有人改过标签"。给了就要求当前标签集合与它一致（大小写不敏感、
+   *  忽略顺序），不一致在写锁内拒绝，不静默用整组替换盖掉期间的新标签。 */
+  expectedTags?: string[];
   /** Background writes must not change a target paused after their preflight. */
   expectedStatus?: RecallAbilityAssetRecord['status'];
   acknowledgeRecommendation?: boolean;
@@ -924,7 +928,7 @@ export async function listAbilityAssetsForSpace(userId: string, spaceId: string)
 /** tags-only 更新判定：除 tags/reason/actor/expectedVersion 外
  *  没有别的字段 = 纯标签元数据更新，走不 bump 版本的路径；任何内容字段在场
  *  都走既有内容路径（版本照常 bump，标签随同写入但不进版本快照）。 */
-const TAGS_ONLY_METADATA_KEYS = new Set(['tags', 'reason', 'actor', 'expectedVersion', 'expectedActiveVersion', 'expectedStatus']);
+const TAGS_ONLY_METADATA_KEYS = new Set(['tags', 'reason', 'actor', 'expectedVersion', 'expectedActiveVersion', 'expectedTags', 'expectedStatus']);
 
 function isTagsOnlyUpdate(input: UpdateAbilityAssetInput): boolean {
   return Object.keys(input).every((key) => TAGS_ONLY_METADATA_KEYS.has(key));
@@ -954,6 +958,7 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
   // 保证"资产引用的每个名字都有 active 条目"不被写路径自己打破。
   const futureUse = input.value === undefined ? undefined : normalizeFutureUse(input.value);
   const tagsInput = input.tags === undefined ? undefined : normalizeAbilityTagList(input.tags);
+  const expectedTagsInput = input.expectedTags === undefined ? undefined : normalizeAbilityTagList(input.expectedTags);
   if (tagsInput !== undefined) {
     await ensureAbilityTags(userId, tagsInput, action.actor === 'ai' ? 'ai' : 'user');
   }
@@ -1005,6 +1010,11 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
     }
     if (input.expectedStatus !== undefined && current.status !== input.expectedStatus) {
       throw new Error(`ability asset status conflict: expected ${input.expectedStatus}, current ${current.status}`);
+    }
+    // 标签不 bump 版本：expectedVersion 对标签维度的并发改动不可见，所以
+    // 标签 CAS 必须在同一把写锁内按集合比对（顺序/大小写变化不算冲突）。
+    if (expectedTagsInput !== undefined && !sameAbilityTagSet(current.tags || [], expectedTagsInput)) {
+      throw new Error('ability asset tags conflict');
     }
     // 纯标签更新不增加内容版本，版本快照不含 tags。
     // 规范化后无变化时不写入、不记账；显式清空以键缺席落盘。

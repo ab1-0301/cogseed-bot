@@ -377,6 +377,26 @@ describe('governance resolve paths (specs/010)', () => {
     expect(String((still as unknown as { state?: string })?.state || '')).toBe('superseded');
   });
 
+  it('proposal 待办：标签在期间被改过时抛 tags_conflict，不伪装成功', async () => {
+    const { adapter, assets, approval } = await modules();
+    const asset = await seedRule();
+    const { proposal } = await approval.createAssetChangeProposal(UID, {
+      assetId: asset.id,
+      baselineVersion: asset.version,
+      fields: ['tags'],
+      payload: { tags: ['模板'] },
+      beforeValues: { tags: [] },
+      before: 'tags=0', after: 'tags=1',
+      reason: '质检样本：标签冲突',
+    });
+    // 标签更新不 bump 版本：待办里的 accept 只能靠写锁内的标签 CAS 拦住覆盖。
+    await assets.updateAbilityAsset(UID, asset.id, { tags: ['重要'], reason: '别的改动：打标', actor: 'user' });
+    await expect(adapter.resolveCognitionInboxItem(UID, { id: `proposal:${proposal.id}`, action: 'accept' }))
+      .rejects.toMatchObject({ code: 'tags_conflict' });
+    expect((await approval.readAssetChangeProposal(UID, proposal.id))!.state).toBe('superseded');
+    expect((await assets.readAbilityAsset(UID, asset.id)).tags).toEqual(['重要']);
+  });
+
   it('巡检 merge 撞已并成员（治理通道外合并后重试，2026-10-01 质检 P-r2-5/P-r1-11）：预检跳过，finding 照常收口', async () => {
     const { adapter, assets, inspection, store } = await modules();
     const original = await seedRule();

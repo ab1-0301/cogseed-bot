@@ -733,7 +733,7 @@ export function _validateExecutionConfigMapForSources(
   return Object.keys(out).length ? out : null;
 }
 
-async function _executionSourceCapabilities(
+export async function _executionSourceCapabilities(
   userId: string,
   selectedAgentIds: string[],
 ): Promise<Record<string, ExecutionSourceCapability>> {
@@ -743,18 +743,38 @@ async function _executionSourceCapabilities(
   const auth = await import('../auth');
   const { entries } = await auth.listEntries();
   const modelLists = new Map<string, Awaited<ReturnType<typeof auth.listModels>>['models']>();
+  const internalCapability = capabilities.internal as Extract<ExecutionSourceCapability, { kind: 'internal' }>;
+  const seenInternal = new Set<string>();
   for (const entry of entries) {
     let models = modelLists.get(entry.provider);
     if (!models) {
       models = (await auth.listModels(entry.provider)).models;
       modelLists.set(entry.provider, models);
     }
-    const meta = models.find((model) => model.id === entry.model);
-    (capabilities.internal as Extract<ExecutionSourceCapability, { kind: 'internal' }>).models.push({
-      provider: entry.provider,
-      model: entry.model,
-      effort: meta?.reasoning === true,
-    });
+    // internal 能力表上报 provider 的完整模型目录，而不只上报条目当前选中的模型：
+    // composer 可切换目录内任一模型（含刚加入 catalog、尚未成为条目选中模型的新模型，
+    // 如 glm-5.3-flash）。只上报选中模型会让切换后的发送在执行配置校验层被
+    // "unsupported provider/model" 拒绝，且错误在渲染层不可见，表现为点击无反应。
+    const selectedMeta = models.find((model) => model.id === entry.model);
+    const selectedKey = `${entry.provider}\0${entry.model}`;
+    if (!seenInternal.has(selectedKey)) {
+      internalCapability.models.push({
+        provider: entry.provider,
+        model: entry.model,
+        effort: selectedMeta?.reasoning === true,
+      });
+      seenInternal.add(selectedKey);
+    }
+    for (const model of models) {
+      const key = `${entry.provider}\0${model.id}`;
+      if (seenInternal.has(key)) continue;
+      seenInternal.add(key);
+      internalCapability.models.push({
+        provider: entry.provider,
+        model: model.id,
+        effort: model.reasoning === true,
+      });
+    }
   }
   const agents = await import('../agents');
   const localModels = await import('../local_agents/models');
