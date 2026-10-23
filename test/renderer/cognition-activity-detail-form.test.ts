@@ -15,10 +15,7 @@ function renderCandidate(extra: Record<string, unknown> = {}, state: Record<stri
 describe('建议详情的内容与适用任务表单', () => {
   it('以中文解释任务范围，编辑选择内容分类而已处理详情只读', () => {
     const html = renderCandidate();
-    // 阅读态默认不出现可编辑内容字段；分类是唯一允许的元数据快捷入口。
-    expect(html.replace(/data-f="contentCategory"/g, '')).not.toContain('data-f=');
-    expect(renderCandidate({ contentCategory: 'rule' })).toContain('data-f="contentCategory"');
-    expect(renderCandidate({ status: 'confirmed', capabilities: { isTerminal: true }, contentCategory: 'rule' })).not.toContain('data-f="contentCategory"');
+    expect(html).not.toContain('data-f=');
     expect(html).toContain('data-act="activity-edit"');
     expect(html).not.toContain('认知类型');
     expect(html).not.toContain('data-f="type"');

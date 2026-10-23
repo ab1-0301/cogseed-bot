@@ -856,7 +856,7 @@
         const needsComparison = changed.some(key => ['condition', 'exception', 'validity', 'object'].includes(key)
           || JSON.stringify(safetyTerms(value(before, key, beforeRecords))) !== JSON.stringify(safetyTerms(value(after, key, afterRecords))))
           || changedStructure.length > 0;
-        if (!before || changed.length || changedStructure.length) previous.push(`<article class="ca-detail-group">${heading}${versionLine}${sourceLine(before)}${sourceLine(after)}
+        if (!before || changed.length || changedStructure.length) previous.push(`<article class="ca-detail-group">${heading}${versionLine}${standalone ? '' : sourceLine(before)}${standalone ? '' : sourceLine(after)}
           ${before ? `<details${needsComparison ? ' open' : ''}><summary>${esc(T('cognition.activity_previous_content', '修改前内容'))}</summary>${changed.map(key => read(labels[key], value(before, key, beforeRecords))).join('')}${changedStructure.length ? recordHtml(before, beforeRecords, changedStructure) : ''}</details>${changedStructure.length ? `<section><h4>${esc(T('cognition.formation_after', '拟保存内容'))}</h4>${recordHtml(after, afterRecords, changedStructure)}</section>` : ''}` : `<p class="note">${esc(T('cognition.formation_new_record', '此前没有这条记录'))}</p>`}</article>`);
         structures.push(`<article class="ca-detail-group">${heading}${recordHtml(after, afterRecords)}${before ? activityFold(T('cognition.ontology_original_record', '修改前的完整记录'), recordHtml(before, beforeRecords)) : ''}</article>`);
       }
@@ -1078,12 +1078,12 @@
         </div>`;
       return `
         ${candidate.autoReview?.eligible === false && candidate.autoReview.reasons?.length ? `<div class="ca-review-notice"><strong>${esc(T('cognition.activity_manual_review', '保留人工确认'))}</strong><p>${esc(candidate.autoReview.reasons.map(autoReviewReasonText).join('；'))}</p></div>` : ''}
-        ${!ontologyOnly && (terminal || candidate.contentCategory == null) ? read(T('cognition.content_category', '分类'), NS.ui.contentCategoryLabel(candidate)) : ''}
+        ${!ontologyOnly && !edit ? read(T('cognition.content_category', '分类'), NS.ui.contentCategoryLabel(candidate)) : ''}
         ${formation?.alerts || ''}
         ${conflictHtml}${conflictHtml ? `<p class="note">${esc(T('cognition.candidate_status_pending', '待确认'))}</p>` : ''}
         ${candidate.activityDeferredAt ? `<p class="note">${esc(T('cognition.activity_deferred_hint', '已标记稍后处理，仍保留在需要关注中。'))}</p>` : ''}
         ${edit ? input('summary', ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), candidate.summary) : ''}
-        ${!ontologyOnly && !terminal && (edit || candidate.contentCategory != null) ? window.uiField({ id: `ca-cand-category-${candidate.id}`, label: T('cognition.content_category', '分类'), showRequirement: false, control: { kind: 'select', native: true, value: NS.ui.contentCategoryOf(candidate), options: NS.ui.CONTENT_CATEGORIES.map(([value, key, fallback]) => ({ value, label: T(key, fallback) })), attrs: { 'data-f': 'contentCategory' } } }) : ''}
+        ${!ontologyOnly && edit ? window.uiField({ id: `ca-cand-category-${candidate.id}`, label: T('cognition.content_category', '分类'), showRequirement: false, control: { kind: 'select', native: true, value: NS.ui.contentCategoryOf(candidate), options: NS.ui.CONTENT_CATEGORIES.map(([value, key, fallback]) => ({ value, label: T(key, fallback) })), attrs: { 'data-f': 'contentCategory' } } }) : ''}
         ${awaitingSaved ? `<p role="status">${esc(T('cognition.detail_saved_unavailable', '保存版本尚未读到，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.promotedAssetId })}` : NS.ui.cognitionContentFields(display, {
           ontologyOnly, controls: edit ? {
             statement: window.uiTextarea({ id: `ca-cand-body-${candidate.id}`, value: candidate.judgment || '', ariaLabel: T('cognition.asset_content_section', '内容'), attrs: { 'data-f': 'judgment', rows: 5, maxlength: 4000 } }),

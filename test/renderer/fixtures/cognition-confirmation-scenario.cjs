@@ -47,6 +47,7 @@ module.exports = async function confirmationScenario({ load, uid, window, js, ch
       const id = mode + '-' + suffix;
       await open(id, narrow);
       await js(`document.querySelector('[data-act="cand-adopt-with-form"]').focus()`);
+      await delay(150);
       await key('Enter');
       await waitFor('confirmed ' + id, async () => (await candidates.readRecallCandidate(uid, rows[id].id)).status === 'integrated');
       check(mode + ' ' + suffix + ' saves the reviewed body', ontology.readOntologyDocument(uid).records[id].requirement === after);

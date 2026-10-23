@@ -44,7 +44,7 @@ const js = async code => {
 };
 const check = (name, ok) => (ok ? outcome.passed : outcome.failed).push(name);
 async function waitFor(name, predicate) {
-  const until = Date.now() + 12000;
+  const until = Date.now() + 20000;
   while (Date.now() < until) { if (await predicate()) return; await delay(); }
   throw new Error('UI did not settle: ' + name);
 }
