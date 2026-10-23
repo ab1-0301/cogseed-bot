@@ -514,6 +514,8 @@ function setView(view, cid, opts = {}) {
     window.__cogseedPendingOpenSpace = null;
     if (typeof window.leaveWorkspace === 'function') window.leaveWorkspace();
   }
+  // 离开页面后，刚安装的卡片才按「已安装在前」重新排序（specs/009 FR-002）。
+  if (typeof window.catalogResetJustInstalled === 'function') window.catalogResetJustInstalled();
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
   const panelId = view === 'new-chat' ? 'panel-new-chat'
                 : view === 'auto' ? 'panel-auto'

@@ -2493,6 +2493,45 @@ describe('agents › list cache invalidation', () => {
     expect(await restarted.listAgents()).toEqual([]);
   });
 
+  it('does not treat runtime-data dirs without agent.json as malformed sources', async () => {
+    writeCustomAgent('persisted-agent', { name: 'Persisted Agent' });
+    // Using any agent creates cloud/agents/<id>/ with runtime stats only — no agent.json.
+    const runtimeDir = path.join(customAgentsDir(), 'used-hub-agent');
+    fs.mkdirSync(path.join(runtimeDir, 'meta'), { recursive: true });
+    fs.writeFileSync(path.join(runtimeDir, 'runtime_stats.json'), '{}');
+    const a = await loadAgents();
+    expect((await a.listAgents()).map((x) => x.name)).toEqual(['Persisted Agent']);
+
+    const hubDir = path.join(builtinAgentsDir(), 'hub-agent');
+    fs.mkdirSync(hubDir, { recursive: true });
+    fs.writeFileSync(path.join(hubDir, 'agent.json'), JSON.stringify({
+      agent_id: 'hub-agent', name: 'Hub Agent', description: '', workflow: '',
+    }));
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(builtinAgentsDir(), later, later);
+    expect((await a.listAgents()).map((x) => x.name).sort()).toEqual(['Hub Agent', 'Persisted Agent']);
+  });
+
+  it('Hub uninstall clears the list cache even while a malformed source keeps the snapshot', async () => {
+    writeCustomAgent('persisted-agent', { name: 'Persisted Agent' });
+    const hubDir = path.join(builtinAgentsDir(), 'hub-agent');
+    fs.mkdirSync(hubDir, { recursive: true });
+    fs.writeFileSync(path.join(hubDir, 'agent.json'), JSON.stringify({
+      agent_id: 'hub-agent', name: 'Hub Agent', description: '', workflow: '',
+    }));
+    const a = await loadAgents();
+    expect((await a.listAgents()).map((x) => x.name).sort()).toEqual(['Hub Agent', 'Persisted Agent']);
+
+    // A genuinely malformed source keeps the last known-good snapshot (cache contract above).
+    const brokenDir = path.join(customAgentsDir(), 'broken-agent');
+    fs.mkdirSync(brokenDir, { recursive: true });
+    fs.writeFileSync(path.join(brokenDir, 'agent.json'), '{not-json');
+
+    const marketplace = await import('../../../src/main/features/marketplace');
+    await marketplace.uninstallMarketplaceAgentForUser(TEST_UID, 'hub-agent');
+    expect((await a.listAgents()).map((x) => x.name)).toEqual(['Persisted Agent']);
+  });
+
   it('picks up newly created agents on next listAgents', async () => {
     const a = await loadAgents();
     expect(await a.listAgents()).toEqual([]);

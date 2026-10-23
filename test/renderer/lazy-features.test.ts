@@ -64,6 +64,7 @@ describe('renderer lazy feature loader', () => {
     await expect(context.loadRendererFeature('marketplace')).resolves.toBeUndefined();
     expect(appended.map((script) => script.src)).toEqual([
       './modules/marketplace.js',
+      './modules/catalog.js',
     ]);
   });
 
@@ -82,6 +83,7 @@ describe('renderer lazy feature loader', () => {
       './hub-contributions.css',
       './modules/hub-contributions-model.js',
       './modules/hub-contributions.js',
+      './modules/hub-agent-contributions.js',
       './modules/skills-bindings.js',
     ]);
   });
