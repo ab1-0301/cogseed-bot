@@ -91,4 +91,30 @@ describe('a2a threads › both directions share one conversation', () => {
     expect(atB?.a2a).toMatchObject({ inbound: true, state: 'waiting' });
     expect((await chats.listConversations(B)).filter((row) => String(row.conversation_id).startsWith('a2a-'))).toHaveLength(1);
   });
+
+  it('falls back to the default workspace when the receiver picks none', async () => {
+    const { handleInboundQuestion, confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+    const chats = await import('../../../../src/main/features/chats');
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    const { a2aConversationId } = await import('../../../../src/main/features/a2a/extensions');
+    const { getWorkspacePath } = await import('../../../../src/main/features/user_workspace');
+    const threadId = a2aConversationId(ACC_A, ACC_B);
+    const reqA = await contacts.requestAdd(A, { phone: '13800001234', peerUserId: ACC_B, peerName: 'Bob' });
+    await contacts.acceptRequest(A, reqA.id);
+
+    await handleInboundQuestion(A, {
+      messageId: 'm-none',
+      fromAccount: ACC_B,
+      conversationId: threadId,
+      text: '看下你的文件夹',
+      fromName: 'Bob',
+    } as never);
+
+    // 弹窗里选「默认工作区」时前端传空 workspace；后端必须落到真实目录，
+    // 否则接待运行没有任何可读根，助理只能说「没有给我权限」。
+    const confirmed = await confirmReception(A, { conversationId: threadId });
+    expect('error' in confirmed).toBe(false);
+    const marker = (await chats.getConversation(A, threadId))?.a2a;
+    expect(marker?.workspace).toBe(getWorkspacePath(A));
+  });
 });

@@ -181,7 +181,15 @@ export async function confirmReception(
     }
     if (resolved === 'invalid') return { error: 'workspace is not a directory' };
   } else {
+    // normalize 对空值返回 null（不是 undefined）。
     resolved = normalizeReceptionWorkspace(input.workspace);
+    if (resolved === null) {
+      // 「默认工作区」＝用户的默认工作区根目录（弹窗的提示就是这么写的）。
+      // 不落到一个具体目录的话，接待运行没有任何可读根，助理只能回「没有权限」。
+      const { getWorkspacePath } = await import('../user_workspace');
+      const fallback = getWorkspacePath(userId);
+      resolved = normalizeReceptionWorkspace(fallback);
+    }
   }
   const workspace = resolved === 'invalid' ? undefined : resolved;
   if (workspace === undefined && resolved === 'invalid') return { error: 'workspace is not a directory' };
