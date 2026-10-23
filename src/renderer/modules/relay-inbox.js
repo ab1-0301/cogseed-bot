@@ -68,6 +68,8 @@
   function stateLine(message) {
     const state = message.relayState;
     if (!state || state === 'ignored') return '';
+    // 对方的回答本身就是内容，不需要再标「已回复」。
+    if (message.kind === 'answer') return '';
     const map = {
       waiting: ['a2a.reception.awaiting', '等你确认是否接待', 'warning'],
       answering: ['a2a.reception.answering', '助理正在回答', 'info'],
@@ -410,7 +412,9 @@
       return;
     }
     if (event.type === 'message') {
-      upsert(message, undefined);
+      // 对方的回答没有「等谁确认」这一步，直接按已处理收：否则这类条目既不参与
+      // 已读（进会话收掉），也不会过期，会在卡片里越堆越多。
+      upsert(message, 'answered');
       return;
     }
     if (event.type === 'ignored') {
