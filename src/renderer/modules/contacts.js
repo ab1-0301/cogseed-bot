@@ -246,4 +246,14 @@
   // 在线状态由服务端按心跳窗口判定，会自己变；缓存必须定期刷新，否则 @ 面板里的
   // 「离线」会一直停在启动那一刻——而离线联系人在 PRD 里不可选，等于发不出去。
   startAutoRefresh();
+
+  // 进入通讯录时补一次刷新：60s 轮询之外，切视图（包括重复点「通讯录」）也应该
+  // 立刻看到对方刚通过的好友申请——否则页面停在旧状态，用户以为没通过。
+  try {
+    window.addEventListener('cogseed:view-changed', (event) => {
+      const detail = (event && event.detail) || {};
+      if (detail.view !== 'contacts') return;
+      refresh().catch(() => { /* 失败保留旧数据 */ });
+    });
+  } catch (_) { /* 无 DOM 环境忽略 */ }
 })();
