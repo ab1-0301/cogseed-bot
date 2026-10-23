@@ -179,9 +179,7 @@
       const refs = Array.isArray(source.refs) ? source.refs : [];
       const details = refs.map(ref => {
         const refLabel = `${t(ref.kind, ref.kind)} · ${ref.id}`;
-        const original = /^ontimport-[a-f0-9]{64}$/.test(ref.id)
-          ? ` ${actionButton(t('viewOriginalSource', '查看完整原文'), 'view-import-source', { 'data-source-id': ref.id })}` : '';
-        return `<li>${e(refLabel)}${original}</li>`;
+        return `<li>${e(refLabel)}</li>`;
       }).join('');
       const metadata = group.records.map(record => {
         const name = 'name' in record ? record.name : record.kind === 'assertion'

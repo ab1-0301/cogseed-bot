@@ -357,7 +357,7 @@
    *  引用清单仍在版本数据里，界面上不再逐枚刷灰。 */
   const evidenceGroupsHtml = (refs) => {
     const kstar = refs.filter(isKstarEvidenceRef);
-    const chat = refs.filter((ref) => !isKstarEvidenceRef(ref));
+    const chat = refs.filter((ref) => !isKstarEvidenceRef(ref) && !/^ontimport-[a-f0-9]{64}$/.test(ref.id || ''));
     const group = (titleKey, title, hintKey, hint, list) => {
       if (!list.length) return '';
       const UNAVAILABLE_TEXT = T('cognition.source_unavailable_label', '来源记录不可用');

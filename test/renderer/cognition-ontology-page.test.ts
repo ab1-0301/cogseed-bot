@@ -18,7 +18,6 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
   let candidate = candidateFixture ? structuredClone(candidateFixture) : null;
   let modalClick: Function | null = null;
   let nextFormValues: Record<string, string> = {};
-  const importFile = { name: 'project-notes.md', text: '项目负责人由示例负责人甲变更为示例负责人乙。' };
   const module = { id: 'project-module', kind: 'module', version: 1, status: 'active', access: 'task', createdAt: null, updatedAt: null,
     source: { kind: 'user', label: '用户确认' }, name: 'CogSeed项目', description: '项目事实', scope: { kind: 'project', id: 'p-1' } };
   const doc = { schemaVersion: 1, ownerId: 'test-user', revision: 0, records: { [module.id]: module, ...extraRecords }, history: [], receipts: {} };
@@ -89,7 +88,6 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       if (channel === 'cognition.ontology.module.lifecycle') return { ok: true, receipt: { changedIds: [payload.moduleId] } };
       if (channel === 'cognition.ontology.command.preview') return { ok: true, changes: [] };
       if (channel === 'cognition.ontology.history.get') return { ok: true, history: [] };
-      if (channel === 'cognition.ontology.import.file') return { ok: true, cancelled: false, ...importFile };
       if (channel === 'recall.candidates.save') return { ok: true, candidate: { id: 'candidate-1' } };
       if (channel === 'recall.candidates.read') return candidate ? { ok: true, candidate: structuredClone(candidate) } : { ok: false, error: 'candidate unavailable' };
       throw new Error(`unexpected channel ${channel}`);

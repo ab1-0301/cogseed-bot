@@ -10,7 +10,7 @@
   const invoke = async (channel, payload = {}) => {
     const result = await root.cogseed.invoke(channel, payload);
     if (!result || result.ok !== true) {
-      const codes = ['legacy_read_only', 'baseline_changed', 'not_authorized', 'conflict', 'invalid_time', 'not_found', 'store_corrupt', 'capacity_exceeded', 'command_reused', 'import_partial', 'commit_failed', 'invalid_intent', 'invalid_reference', 'conflicting_facts', 'ambiguous_identity', 'invalid_type', 'invalid_input'];
+      const codes = ['legacy_read_only', 'baseline_changed', 'not_authorized', 'conflict', 'invalid_time', 'not_found', 'store_corrupt', 'capacity_exceeded', 'command_reused', 'commit_failed', 'invalid_intent', 'invalid_reference', 'conflicting_facts', 'ambiguous_identity', 'invalid_type', 'invalid_input'];
       const message = codes.includes(result?.code) ? text(`error_${result.code}`, result?.error || '', { count: result?.details?.submitted ?? 0 }) : result?.error;
       const error = new Error(message || text('error', '操作未完成，请稍后重试。'));
       error.details = result?.details || {};
@@ -416,8 +416,7 @@
     const module = targetModuleId ? state.doc.records[targetModuleId] : null;
     const sourceText = String(candidate.value || candidate.judgment || '').slice(0, 4000);
     const sourceRefs = Array.isArray(candidate.sourceRefs) ? candidate.sourceRefs : [];
-    const originalSources = sourceRefs.filter(ref => /^ontimport-[a-f0-9]{64}$/.test(ref.id || '')).map(ref => button(text('viewOriginalSource', '查看完整原文'), 'view-import-source', 'secondary', { 'data-source-id': ref.id })).join('');
-    const sourceHtml = `<section class="ontology-ws-candidate-source"><div class="ontology-ws-candidate-source-meta"><span>${esc(text('candidateSource', '待我处理候选'))}</span>${esc(candidate.suggestedType || '')} · ${esc(candidate.suggestedScope || '')}</div><h2>${esc(candidate.summary || candidate.judgment || text('unknown', '未命名候选'))}</h2><pre>${esc(sourceText)}</pre>${originalSources}${sourceRefs.length ? `<small>${esc(text('source', '来源'))}：${sourceRefs.slice(0, 5).map(ref => esc(ref.title || `${ref.kind}:${ref.id}`)).join(' · ')}</small>` : ''}</section>`;
+    const sourceHtml = `<section class="ontology-ws-candidate-source"><div class="ontology-ws-candidate-source-meta"><span>${esc(text('candidateSource', '待我处理候选'))}</span>${esc(candidate.suggestedType || '')} · ${esc(candidate.suggestedScope || '')}</div><h2>${esc(candidate.summary || candidate.judgment || text('unknown', '未命名候选'))}</h2><pre>${esc(sourceText)}</pre>${sourceRefs.length ? `<small>${esc(text('source', '来源'))}：${sourceRefs.slice(0, 5).map(ref => esc(ref.title || `${ref.kind}:${ref.id}`)).join(' · ')}</small>` : ''}</section>`;
     const back = button(text('backToReview', '← 返回待我处理'), 'candidate-back');
     if (completed) {
       return `${pageHeader({ kicker: text('candidateSource', '待我处理候选'), title: text('candidateIntegratedTitle', '已整理到本体'), description: text('candidateIntegratedHint', '候选已转成结构化本体记录；来源与记录链接已保留。'), back, actions: '' })}${sourceHtml}<section class="ontology-ws-candidate-linked"><h2>${esc(text('candidateLinkedRecords', '整理到本体的记录'))}</h2>${renderRecordList(linked)}</section>`;
@@ -536,7 +535,6 @@
       const control = event.target.closest('[data-ontology-action]'); if (!control) return;
       const action = control.dataset.ontologyAction;
       if (action === 'dialog-cancel') { dialogState.pendingCommand = null; dialogState.rebaseApproved = false; dialogState.candidateBatchId = ''; modal.close('cancel', 'close'); return; }
-      if (action === 'view-import-source') return handleAction(action, control);
       if (action === 'open-review') { modal.close('cancel', 'close'); return handleAction(action, control); }
       if (action === 'archive-history') { modal.close('cancel', 'close'); return handleAction(action, control); }
       if (action !== 'dialog-save' || control.disabled) return;
@@ -571,7 +569,6 @@
         if (err.code === 'capacity_exceeded' && err.details?.remedy === 'archive_history') {
           error.innerHTML = `${esc(err.message || text('error', '操作未完成，请稍后重试。'))} ${button(text('archiveHistory', '归档旧历史…'), 'archive-history', 'secondary')}`;
         }
-        if (err.code === 'import_partial' && err.details?.sourceId) error.innerHTML = `${esc(err.message)} ${button(text('viewOriginalSource', '查看完整原文'), 'view-import-source', 'secondary', { 'data-source-id': err.details.sourceId })}${button(text('viewPending', '查看待处理事项'), 'open-review')}`;
         control.disabled = false; }
     });
     return modal;
@@ -742,7 +739,7 @@
     if (action === 'document-source') {
       const record = state.doc.records[id]; if (!record?.source) return;
       const source = record.source;
-      const refs = (source.refs || []).map(ref => `<li>${esc(text(ref.kind, ref.kind))} · ${esc(ref.id)}${/^ontimport-[a-f0-9]{64}$/.test(ref.id) ? button(text('viewOriginalSource', '查看完整原文'), 'view-import-source', 'ghost', { 'data-source-id': ref.id }) : ''}</li>`).join('');
+      const refs = (source.refs || []).map(ref => `<li>${esc(text(ref.kind, ref.kind))} · ${esc(ref.id)}</li>`).join('');
       const modal = root.uiModal({ title: source.label || text('source', '来源'), closeLabel: text('close', '关闭'), bodyHtml: `<div class="ontology-ws-source-text"><p>${esc(text(source.kind, source.kind))}</p>${source.recordId ? `<p>${esc(text('sourceRecord', '来源记录'))}：${esc(source.recordId)}</p>` : ''}${refs ? `<ul>${refs}</ul>` : ''}${provenance(record)}</div>` });
       modal.overlay?.addEventListener('click', event => {
         const action = event.target.closest('[data-ontology-action]');
@@ -787,10 +784,6 @@
     if (action === 'restore-record') {
       const record = state.doc.records[state.recordId];
       await commit([{ intent: 'restore', recordId: record.id, expectedVersion: record.version, sourceLabel: sourceLabel() }]); render(); return;
-    }
-    if (action === 'view-import-source') {
-      const result = await invoke('cognition.ontology.import.file', { sourceId: target.dataset.sourceId });
-      const modal = root.uiModal({ title: result.name, closeLabel: text('close', '关闭'), size: 'lg', bodyHtml: `<pre class="ontology-ws-source-text">${esc(result.text)}</pre>` }); void modal.catch(() => {}); return;
     }
     if (action === 'toggle-inactive') { state.showInactive = !state.showInactive; state.mode = 'list'; if (state.showInactive) state.scopeFilter = 'all'; render(); return; }
     if (action === 'module-menu') { state.moduleMenuId = state.moduleMenuId === id ? '' : id; render(); return; }
