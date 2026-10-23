@@ -1774,7 +1774,7 @@
       });
     }
 
-    function openMoreMenu(event) {
+    function openMoreMenu(event, trigger) {
       if (typeof root.showContextMenu !== 'function') return;
       root.showContextMenu(event, [
         {
@@ -1796,7 +1796,7 @@
           onClick: () => { void seedInitial(); },
         },
         { separatorBefore: true, label: t('kb.glossary.clear_all', '清空词表'), danger: true, onClick: () => { void clearAll(); } },
-      ], { trigger: event.currentTarget || event.target });
+      ], { trigger: trigger || event.target });
     }
 
     async function onClick(event) {
@@ -1864,7 +1864,7 @@
         if (io) { io.hidden = false; io.open = true; io.scrollIntoView?.({ block: 'nearest' }); }
         return;
       }
-      if (kind === 'more') { openMoreMenu(event); return; }
+      if (kind === 'more') { openMoreMenu(event, action); return; }
       if (kind === 'health-toggle') {
         state.healthOnly = !state.healthOnly;
         renderHealth(); renderList(); renderBulk();
