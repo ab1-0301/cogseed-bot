@@ -1016,7 +1016,11 @@
       if (!event.target.closest('.cog-og-canvas')) return;
       hideStarTip();
       event.preventDefault();
-      const point = pointer(event), next = Math.max(.16, Math.min(3, scale * (event.deltaY < 0 ? 1.1 : 1 / 1.1)));
+      const point = pointer(event);
+      // Normalize wheel distance so a trackpad gesture does not apply a full step per event.
+      const pixels = event.deltaMode === 1 ? event.deltaY * 40 : event.deltaMode === 2 ? event.deltaY * 800 : event.deltaY;
+      const delta = Math.max(-120, Math.min(120, pixels));
+      const next = Math.max(.16, Math.min(3, scale * Math.exp(-delta * .0006)));
       pan = { x: point.x - (point.x - pan.x) * next / scale, y: point.y - (point.y - pan.y) * next / scale };
       scale = next; paint();
     }
