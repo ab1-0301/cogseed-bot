@@ -74,7 +74,10 @@
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-activity-layout,#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-layout{height:auto;flex:1;min-height:0}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) :is(.ca-activity-list,.ca-library-list){background:transparent;border:0;border-radius:0;overflow:visible}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) :is(.ca-activity-table-wrap,.ca-library-table-wrap){border:var(--cp-px-1) solid var(--cp-line);border-radius:var(--cp-px-5);background:var(--cp-color-fff)}
-#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) :is(.ca-activity-pagination,.ca-library-pagination){border:0;padding:var(--cp-px-8) 0 0;background:transparent;flex:none}
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) :is(.ca-activity-pagination,.ca-library-pagination){border:0;padding:var(--cp-px-6) 0 0;background:transparent;flex:none;gap:var(--cp-px-8);font-size:var(--cp-px-11)}
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) :is(.ca-activity-pagination,.ca-library-pagination)>div{gap:var(--cp-px-6)}
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) :is(.ca-activity-pagination,.ca-library-pagination) button.btn{height:var(--cp-px-26);min-height:0;padding:0 var(--cp-px-9);font-size:inherit}
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) :is(.ca-activity-pagination,.ca-library-pagination)>div>span{min-width:var(--cp-px-28);text-align:center}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) :is(.ca-activity-list-note,.ca-library-footnote){padding:0;margin:var(--cp-px-5) 0 0;color:var(--cp-color-9bad9f);font-size:var(--cp-px-10);line-height:1.5;flex:none}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-activity-list-note>span{display:inline}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-activity-tabs{border:0;gap:var(--cp-px-7);margin:0 0 var(--cp-px-10)}
