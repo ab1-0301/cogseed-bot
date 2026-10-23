@@ -165,8 +165,13 @@
       state.drawer = false; state.closed = true;
       const id = String(S.route.assetId || '');
       NS.router.go({ ...S.route, assetEdit: '' }, { replace: true });
-      const rows = document.querySelectorAll?.('[data-act="library-select"]') || [];
-      Array.from(rows).find(row => row.dataset.id === id)?.focus();
+      const restoreRow = () => {
+        const rows = document.querySelectorAll?.('[data-act="library-select"]') || [];
+        Array.from(rows).find(row => row.dataset.id === id)?.focus();
+      };
+      // The route render replaces the table in the next frame; focus the new row.
+      if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(restoreRow);
+      else restoreRow();
     } else if (action === 'library-open-inbox') {
       NS.router.go({ name: 'activity', inboxId: el.dataset.id });
     } else {

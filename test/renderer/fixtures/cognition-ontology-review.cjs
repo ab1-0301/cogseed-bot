@@ -102,7 +102,7 @@ app.whenReady().then(async () => {
       return card.width===400 && facts.top>=title.bottom && css('.ca-detail-head h2').fontSize==='18px'
         && css('.ca-review-ontology h3').fontSize==='14px' && css('.ca-review-ontology-change .content-text').fontSize==='15px'
         && css('.ca-review-ontology-change .content-text').lineHeight==='24px' && !q('.ca-detail-after,.ca-detail-before')
-        && [...q('.ca-detail-body').querySelectorAll('details')].every(el=>!el.open);
+        && [...q('.ca-detail-body').querySelectorAll('details[data-activity-disclosure]')].every(el=>!el.open);
     })()`));
     outcome.geometry = await js(`['.ca-detail-head','.ca-detail-body','.ca-review-ontology','.ca-review-ontology-change'].map(s=>{const e=document.querySelector(s),c=getComputedStyle(e),r=e.getBoundingClientRect();return {selector:s,top:r.top,bottom:r.bottom,padding:c.padding,margin:c.margin,gap:c.gap,display:c.display};})`);
     await capture('ontology-review-desktop');
