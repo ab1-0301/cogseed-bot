@@ -492,6 +492,10 @@ function setView(view, cid, opts = {}) {
     _bootLog.info('view change', { view, cid: cid || undefined });
   }
   currentView = view;
+  // 视图变化广播（任何视图）：页面级跨方消息卡据此重算哪些消息已在当前会话里。
+  try {
+    window.dispatchEvent(new CustomEvent('cogseed:view-changed', { detail: { view, cid } }));
+  } catch (_) { /* 无 DOM 环境忽略 */ }
   if (view !== 'agents' && typeof closeExpenseWorkbench === 'function') {
     closeExpenseWorkbench();
   }
@@ -574,10 +578,6 @@ function setView(view, cid, opts = {}) {
     try { window.consultationStrip?.setConversation(cid); } catch { /* 模块未加载 */ }
     // A2A relay 收件箱（H-04）：同一入口启动轮询，把跨方消息渲染在输入框上方。
     try { window.a2aRelayInbox?.start(); } catch { /* 模块未加载 */ }
-    // 视图变化广播：被动模块（收件箱）据此重算「哪些消息属于当前会话」。
-    try {
-      window.dispatchEvent(new CustomEvent('cogseed:view-changed', { detail: { view, cid } }));
-    } catch (_) { /* 无 DOM 环境忽略 */ }
     if (opts.openRunContext && window.ConversationInfo?.openAndSetTab) {
       window.ConversationInfo.openAndSetTab(opts.openRunContext);
     }

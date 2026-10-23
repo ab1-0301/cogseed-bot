@@ -273,9 +273,8 @@
               <div class="empty" data-i18n="chat.empty">No messages yet...</div>
             </div>
             <div class="chat-input-wrapper">
-              <!-- 跨方消息/请示条放进输入区容器：容器是绝对定位在底部，
-                   放在它外面的兄弟节点会被它盖住（之前只剩一条缝）。 -->
-              <div id="a2a-relay-strip" hidden></div>
+              <!-- 请示条留在输入区（和这次会话绑定）；跨方消息卡是页面级浮层，
+                   挂在 body 上，见文件末尾。 -->
               <div id="a2a-consultation-strip" hidden></div>
               <div class="chat-queue" id="chat-queue" style="display:none">
                 <div class="chat-queue-header">
@@ -2016,5 +2015,7 @@
   </script>
   <script src="./modules/math.js"></script>
   <script src="./modules/sidebar-resize.js"></script>
+  <!-- A2A 跨方消息提示卡：页面级浮层（右上角），任何视图/会话下都在。 -->
+  <div id="a2a-relay-strip" class="a2a-inbox-host" hidden></div>
 </body>
 </html>

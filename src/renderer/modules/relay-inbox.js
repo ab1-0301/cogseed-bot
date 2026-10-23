@@ -137,7 +137,9 @@
       </div>`;
   }
 
+  let viewCid = null;
   function currentConversationId() {
+    if (viewCid !== null) return viewCid;
     try {
       return typeof root.getCurrentConversationId === 'function' ? String(root.getCurrentConversationId() || '') : '';
     } catch (_) {
@@ -452,6 +454,15 @@
         try { onRelayEvent(event); } catch (_) { /* 单条事件失败不影响收件箱 */ }
       });
     } catch (_) { /* 通道未放行 */ }
+    try {
+      root.addEventListener('cogseed:view-changed', (event) => {
+        const detail = (event && event.detail) || {};
+        // 广播早于 boot 里 currentCid 的赋值，所以这里记下来，render 用它判断
+        // 「这条消息是不是已经在当前会话里显示过了」。
+        viewCid = detail.view === 'conversation' && detail.cid ? String(detail.cid) : '';
+        if (messages.length) render();
+      });
+    } catch (_) { /* 无 DOM 事件能力 */ }
     void hydratePending(bridge);
   }
 

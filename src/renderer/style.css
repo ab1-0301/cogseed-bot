@@ -34196,13 +34196,26 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 }
 
 /* A2A relay 收件箱（H-04）：跨方消息条 */
+/* 页面级提示卡：固定在窗口右上角，不受视图/会话切换影响（原型口径）。 */
+.a2a-inbox-host {
+  position: fixed;
+  /* 让开顶部工具条与首页顶部横幅，卡片浮在内容右上角。 */
+  top: 84px;
+  right: 16px;
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  z-index: var(--z-popover);
+}
+
 .a2a-relay-strip {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  margin-bottom: 8px;
-  /* 收件箱在输入区容器里：容器自身 pointer-events:none，这里要重新接住点击。 */
+  background: var(--surface-raised, #ffffff);
+  border: 1px solid var(--color-border-soft, rgba(20, 40, 30, 0.08));
+  border-radius: var(--radius-md, 14px);
+  box-shadow: var(--shadow-card);
   pointer-events: auto;
   border: 1px solid var(--line-default, rgba(0, 0, 0, 0.1));
   border-radius: 8px;
@@ -34261,10 +34274,8 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   overflow: hidden;
 }
 
-#a2a-relay-strip { pointer-events: auto; }
-
 .a2a-relay-strip {
-  max-height: 32vh;
+  max-height: min(60vh, 520px);
   overflow: auto;
 }
 
