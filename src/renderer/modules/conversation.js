@@ -13278,6 +13278,25 @@ function _composerMemberPayload(target, text) {
  * 判断只看结构化信息：点名 id 是否命中联系人列表、有没有附件、有没有同时点名本
  * 方 Agent——不做名字正则匹配，避免把普通文字当成收件人。
  */
+/**
+ * 「@显示名 内容」的手打兜底：没有点名令牌时按名字前缀认领第一个联系人。
+ * 名字里带空格（`CogSeed 用户 xxx`）也能整段匹配，取最长的一个避免前缀吞并。
+ * 返回 `{ contactId, rest }`；内容为空（只有 @名字）时返回 null，交给常规意图检查。
+ */
+function _contactMentionFromText(raw, contacts) {
+  const text = String(raw || '').trimStart();
+  if (!text.startsWith('@')) return null;
+  const body = text.slice(1);
+  const matches = (contacts || [])
+    .filter((row) => row && row.name && body.toLowerCase().startsWith(String(row.name).toLowerCase()))
+    .sort((a, b) => String(b.name).length - String(a.name).length);
+  if (!matches.length) return null;
+  const contact = matches[0];
+  const rest = body.slice(String(contact.name).length).replace(/^[\s，,。.!！?？:：]+/, '').trim();
+  if (!rest) return null;
+  return { contactId: String(contact.user_id || contact.userId || ''), rest };
+}
+
 async function _tryA2AContactSend(target, cid, raw) {
   const cm = window.composerMembers;
   const contacts = typeof window.getComposerContactCandidates === 'function'
@@ -13288,8 +13307,15 @@ async function _tryA2AContactSend(target, cid, raw) {
     ? (cm.mentionIdsForTarget(target, raw || '') || [])
     : [];
   const contactIds = contacts.map((row) => String((row && row.user_id) || '')).filter(Boolean);
-  const mentionedContacts = mentionIds.filter((id) => contactIds.includes(String(id)));
-  if (!mentionedContacts.length) return null;
+  let mentionedContacts = mentionIds.filter((id) => contactIds.includes(String(id)));
+  // 兜底：手打「@显示名 内容」没有点选令牌时，也按联系人发。
+  // 否则消息会静默发给本机助理，用户以为已经发给对方了（走查里真踩到过）。
+  let typedContact = null;
+  if (!mentionedContacts.length) {
+    typedContact = _contactMentionFromText(raw, contacts);
+    if (!typedContact) return null;
+    mentionedContacts = [typedContact.contactId];
+  }
 
   const toastBlocked = (key, fallback) => {
     const text = typeof t === 'function' ? t(key) : key;
@@ -13308,7 +13334,9 @@ async function _tryA2AContactSend(target, cid, raw) {
 
   // 去掉点名令牌：对方看到的应该是问题本身，而不是本方的 @ 地址。
   let text = String(raw || '');
-  if (typeof cm.mentionTokensForTarget === 'function') {
+  if (typedContact) {
+    text = typedContact.rest;
+  } else if (typeof cm.mentionTokensForTarget === 'function') {
     for (const token of cm.mentionTokensForTarget(target, text).slice().reverse()) {
       text = text.slice(0, token.start) + text.slice(token.end);
     }

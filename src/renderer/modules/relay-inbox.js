@@ -30,14 +30,16 @@
   let messages = [];
   let unsubscribe = null;
 
-  function tr(key, fallback) {
+  function tr(key, fallback, vars) {
+    let text = fallback;
     try {
       if (typeof root.t === 'function') {
-        const value = root.t(key);
-        if (value && value !== key) return String(value);
+        const value = root.t(key, vars || {});
+        if (value && value !== key) text = String(value);
       }
     } catch (_) { /* i18n 未加载 */ }
-    return fallback;
+    // 有的语言包/旧版本不带插值：兜底自己替换一次。
+    return String(text).replace(/\{(\w+)\}/g, (_, name) => (vars && vars[name] != null ? String(vars[name]) : `{${name}}`));
   }
 
   function esc(value) {
@@ -79,7 +81,11 @@
     };
     const entry = map[state];
     if (!entry) return '';
-    const label = tr(entry[0], entry[1]);
+    // 确认前对方又发了几条：合成一条并标出条数。
+    const pending = state === 'waiting' && Number(message.pendingCount) > 1
+      ? ` · ${tr('a2a.reception.pending_count', '共 {n} 条', { n: Number(message.pendingCount) })}`
+      : '';
+    const label = `${tr(entry[0], entry[1])}${pending}`;
     if (typeof root.uiStatusPill === 'function') {
       return root.uiStatusPill({
         label,
@@ -231,6 +237,24 @@
     if (existing) {
       setState(message.messageId, state, extra);
       return;
+    }
+    // 同一次来访在确认前又来一条：合成一条，正文取最新，计数 +1。
+    // 一个来访只该有一个「接待」决定；留两行会让用户以为要确认两次。
+    if (state === 'waiting' && message.kind === 'question') {
+      const pendingIndex = messages.findIndex((row) => row.conversationId === message.conversationId
+        && row.relayState === 'waiting' && row.kind === 'question');
+      if (pendingIndex >= 0) {
+        const previous = messages[pendingIndex];
+        const merged = {
+          ...previous,
+          ...message,
+          relayState: 'waiting',
+          pendingCount: (Number(previous.pendingCount) || 1) + 1,
+        };
+        messages = messages.map((row, index) => (index === pendingIndex ? merged : row));
+        render();
+        return;
+      }
     }
     messages = [...messages, { ...message, ...(extra || {}), relayState: state }].slice(-MAX_ROWS);
     render();

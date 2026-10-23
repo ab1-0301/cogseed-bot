@@ -543,16 +543,20 @@
     } catch (_) { /* 视图切换失败不阻断 */ }
     const cm = root.composerMembers;
     if (!cm || typeof cm.insertMention !== 'function') return;
-    // 视图切换后输入框才挂载，下一帧再插入令牌。
-    root.setTimeout(() => {
+    const name = String((contact && contact.name) || id);
+    // 视图切换后输入框才挂载：轮询到插入成功为止（最多约 1.2s）。
+    // 之前只等一帧，冷启动时输入框还没挂载，令牌插不进去，用户手打的 @名字
+    // 又不会被当成联系人，消息就发给了本机助理。
+    let tries = 0;
+    const insert = () => {
+      tries += 1;
+      let inserted = false;
       try {
-        cm.insertMention('new-chat', {
-          kind: 'contact',
-          user_id: id,
-          name: String((contact && contact.name) || id),
-        });
-      } catch (_) { /* 插入失败不抛出 */ }
-    }, 60);
+        inserted = cm.insertMention('new-chat', { kind: 'contact', user_id: id, name }) === true;
+      } catch (_) { /* 插入失败继续重试 */ }
+      if (!inserted && tries < 20) root.setTimeout(insert, 60);
+    };
+    root.setTimeout(insert, 60);
   }
 
   root.renderContactsPage = render;

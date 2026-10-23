@@ -10819,6 +10819,7 @@
   "a2a.source_reply": "回复 {name}",
   "a2a.relay.title": "来自对方的消息",
   "a2a.relay.reply": "回复",
+  "a2a.reception.pending_count": "共 {n} 条",
   "a2a.reception.awaiting": "等你确认是否接待",
   "a2a.reception.answering": "助理正在回答",
   "a2a.reception.answered": "助理已回复",

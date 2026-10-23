@@ -8302,6 +8302,7 @@
   "cognition.activity_archived_version": "アーカイブ v{n}",
   "a2a.relay.title": "相手からのメッセージ",
   "a2a.relay.reply": "返信",
+  "a2a.reception.pending_count": "{n} 件",
   "a2a.reception.awaiting": "受け入れの確認待ち",
   "a2a.reception.answering": "アシスタントが回答中",
   "a2a.reception.answered": "アシスタントが回答しました",

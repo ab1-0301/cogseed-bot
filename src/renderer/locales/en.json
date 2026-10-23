@@ -10819,6 +10819,7 @@
   "a2a.source_reply": "Reply to {name}",
   "a2a.relay.title": "Messages from the other side",
   "a2a.relay.reply": "Reply",
+  "a2a.reception.pending_count": "{n} messages",
   "a2a.reception.awaiting": "Waiting for you to accept",
   "a2a.reception.answering": "The assistant is answering",
   "a2a.reception.answered": "The assistant replied",

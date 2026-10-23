@@ -8302,6 +8302,7 @@
   "cognition.activity_archived_version": "Arquivado v{n}",
   "a2a.relay.title": "Mensagens do outro lado",
   "a2a.relay.reply": "Responder",
+  "a2a.reception.pending_count": "{n} mensagens",
   "a2a.reception.awaiting": "Aguardando sua confirmação",
   "a2a.reception.answering": "O assistente está respondendo",
   "a2a.reception.answered": "O assistente respondeu",
