@@ -9668,5 +9668,11 @@
   "kb.glossary.risk_high": "高",
   "kb.glossary.risk_legend": "风险：低 = 命中直接改 · 中 = 先给候选 · 高 = 每次确认。可以点「编辑」按自己的判断调整。",
   "kb.glossary.risk_edit_hint": "低：命中直接改；中：先给候选；高：每次确认。按你的判断选。",
-  "kb.glossary.edit_invalid_risk": "风险等级不是有效值，请重新选择。"
+  "kb.glossary.edit_invalid_risk": "风险等级不是有效值，请重新选择。",
+  "kb.glossary.scope_value_global": "全局",
+  "kb.glossary.scope_value_limited": "受限",
+  "kb.glossary.source_value_ontology": "本体分组",
+  "kb.glossary.source_value_import": "导入",
+  "kb.glossary.source_value_meeting": "会议确认",
+  "kb.glossary.source_value_manual": "手工"
 }

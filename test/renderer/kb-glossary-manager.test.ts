@@ -205,6 +205,8 @@ describe('源码契约', () => {
     expect(source).toContain('data-glo-risk-legend');
     expect(source).toContain('risk_legend');
     expect(source).toContain('riskLevel,');
+    expect(source).toContain('hydrateUiFormSelects(editModal.dialog');
+    expect(source).toContain('hydrateUiFormSelects(modal.dialog');
   });
 
   it('只操作 transcript.glossary.* 与 library.writeText，不碰别的写入通道', () => {

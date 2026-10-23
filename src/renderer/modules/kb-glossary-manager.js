@@ -293,8 +293,14 @@
      * 文案原则：不出现"身份""作用域""派生"这类内部词。风险等级由用户最终判断：
      * 编辑框里直接可选低/中/高，同时用一句人话说明三档各自的行为。
      */
+    /** 打开任何浮层前先收掉上下文菜单，避免菜单压在弹窗/抽屉上。 */
+    function closeFloatingMenu() {
+      try { root.closeContextMenu?.(false); } catch { /* menu runtime is optional */ }
+    }
+
     /** 详情抽屉：所有系统记账字段都收在这里，首屏列表不再平铺。 */
     function openDetail(entry) {
+      closeFloatingMenu();
       if (typeof root.uiDrawer !== 'function') return;
       const risk = riskKeyOf(entry.riskLevel);
       const riskNote = risk === 'high'
@@ -303,17 +309,17 @@
           ? t('kb.glossary.risk_note_medium', '命中先给候选再确认')
           : t('kb.glossary.risk_note_low', '命中可直接替换');
       const source = entry.source === 'ontology_seed'
-        ? t('kb.glossary.source_ontology', '来源：本体分组')
+        ? t('kb.glossary.source_value_ontology', '本体分组')
         : entry.source === 'import'
-          ? t('kb.glossary.source_import', '来源：导入')
+          ? t('kb.glossary.source_value_import', '导入')
           : entry.source === 'meeting_accept'
-            ? t('kb.glossary.source_meeting', '来源：会议确认')
-            : t('kb.glossary.source_manual', '来源：手工');
+            ? t('kb.glossary.source_value_meeting', '会议确认')
+            : t('kb.glossary.source_value_manual', '手工');
       const rows = [
         [t('kb.glossary.detail_risk', '风险'), `${t(`kb.transcriptCorrect.risk_${risk}`, risk)} · ${riskNote}`],
         [t('kb.glossary.detail_scope', '作用域'), entry.scope?.global === false
-          ? t('kb.glossary.scope_limited', '作用域：受限')
-          : t('kb.glossary.scope_global', '作用域：全局')],
+          ? t('kb.glossary.scope_value_limited', '受限')
+          : t('kb.glossary.scope_value_global', '全局')],
         [t('kb.glossary.detail_source', '来源'), source],
         ...(Number(entry.freq || 0) > 0
           ? [[t('kb.glossary.detail_freq', '已确认'), t('kb.glossary.freq', '确认 {count} 次', { count: Number(entry.freq) })]]
@@ -360,6 +366,7 @@
 
     /** 新增词条：默认个人全局（以后所有转写生效），作用域留在高级里。 */
     function openAdd() {
+      closeFloatingMenu();
       if (typeof root.uiFormModal !== 'function') {
         setStatus(t('kb.glossary.unavailable', '词表管理暂不可用。'), 'warning');
         return;
@@ -462,10 +469,16 @@
           }
         },
       });
+      try {
+        if (typeof root.hydrateUiFormSelects === 'function') root.hydrateUiFormSelects(modal.dialog, {});
+      } catch (error) {
+        log?.warn('glossary add selects hydrate failed', { error: error?.message || String(error) });
+      }
       return modal;
     }
 
     function openEdit(entry) {
+      closeFloatingMenu();
       const fieldIds = { wrong: 'glo-edit-wrong', correct: 'glo-edit-correct', kind: 'glo-edit-kind', risk: 'glo-edit-risk' };
       const riskLabel = entry.status === 'paused'
         ? t('kb.glossary.status_paused', '已暂停')
@@ -480,6 +493,7 @@
               id: fieldIds.wrong,
               label: t('kb.glossary.edit_wrong', '转写里出现的错词'),
               hint: t('kb.glossary.edit_intro', '左边是转写里出现的错词，右边是应该改成的写法。改完保存即可。'),
+              showRequirement: false,
               control: { kind: 'input', value: entry.wrong, attrs: { maxlength: '80' } },
             }),
           },
@@ -488,6 +502,7 @@
             html: root.uiField({
               id: fieldIds.correct,
               label: t('kb.glossary.edit_correct', '正确写法'),
+              showRequirement: false,
               control: { kind: 'input', value: entry.action === 'delete' ? '' : entry.correct, attrs: { maxlength: '200' } },
             }),
           },
@@ -496,6 +511,7 @@
             html: root.uiField({
               id: fieldIds.kind,
               label: t('kb.glossary.edit_kind', '类别（只影响分组与排序）'),
+              showRequirement: false,
               control: {
                 kind: 'select',
                 value: kindKey(entry.kind),
@@ -569,6 +585,11 @@
           }
         },
       });
+      try {
+        if (typeof root.hydrateUiFormSelects === 'function') root.hydrateUiFormSelects(editModal.dialog, {});
+      } catch (error) {
+        log?.warn('glossary edit selects hydrate failed', { error: error?.message || String(error) });
+      }
       return editModal;
     }
 
@@ -942,7 +963,7 @@
         bits.push(t('kb.glossary.risk_badge', '{risk}，需确认', { risk: t(`kb.transcriptCorrect.risk_${risk}`, risk) }));
       }
       if (entry.status === 'paused') bits.push(t('kb.glossary.status_paused', '已暂停'));
-      if (entry.scope?.global === false) bits.push(t('kb.glossary.scope_limited', '作用域：受限'));
+      if (entry.scope?.global === false) bits.push(t('kb.glossary.scope_value_limited', '受限'));
       if (isNoEffect(entry)) bits.push(t('kb.glossary.no_effect', '无效果'));
       meta.textContent = bits.join(' · ');
       main.append(pair, meta);
@@ -1654,6 +1675,7 @@
     }
 
     async function openLearningSettings() {
+      closeFloatingMenu();
       if (typeof root.uiModal !== 'function') return;
       let stateResult;
       try {

@@ -34160,3 +34160,13 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 .kb-glo__header .kb-glo__meta {
   margin: 0;
 }
+
+/* Author display rules (flex/block) must not resurrect [hidden] hosts. */
+.kb-glo [hidden] {
+  display: none !important;
+}
+
+/* Author display rules (flex/block) must not resurrect [hidden] hosts. */
+.kb-glo [hidden] {
+  display: none !important;
+}

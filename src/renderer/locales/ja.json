@@ -7178,5 +7178,11 @@
   "kb.glossary.risk_high": "高",
   "kb.glossary.risk_legend": "リスク：低＝直接置換・中＝候補を先に提示・高＝毎回確認。「編集」から自分の判断で変更できます。",
   "kb.glossary.risk_edit_hint": "低：直接置換、中：候補を先に提示、高：毎回確認。自分の判断で選んでください。",
-  "kb.glossary.edit_invalid_risk": "リスク等級が正しくありません。もう一度選んでください。"
+  "kb.glossary.edit_invalid_risk": "リスク等級が正しくありません。もう一度選んでください。",
+  "kb.glossary.scope_value_global": "全体",
+  "kb.glossary.scope_value_limited": "制限あり",
+  "kb.glossary.source_value_ontology": "オントロジー",
+  "kb.glossary.source_value_import": "読み込み",
+  "kb.glossary.source_value_meeting": "会議で確認",
+  "kb.glossary.source_value_manual": "手動"
 }

@@ -9668,5 +9668,11 @@
   "kb.glossary.risk_high": "High",
   "kb.glossary.risk_legend": "Risk: Low = replace directly · Medium = suggest first · High = confirm every time. Use Edit to set it yourself.",
   "kb.glossary.risk_edit_hint": "Low: replace directly; Medium: suggest first; High: confirm every time. Choose what you think is right.",
-  "kb.glossary.edit_invalid_risk": "That risk level is not valid. Choose again."
+  "kb.glossary.edit_invalid_risk": "That risk level is not valid. Choose again.",
+  "kb.glossary.scope_value_global": "Global",
+  "kb.glossary.scope_value_limited": "Restricted",
+  "kb.glossary.source_value_ontology": "Ontology",
+  "kb.glossary.source_value_import": "Import",
+  "kb.glossary.source_value_meeting": "Meeting confirmation",
+  "kb.glossary.source_value_manual": "Manual"
 }
