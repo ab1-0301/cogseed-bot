@@ -301,7 +301,10 @@
     /** 详情抽屉：所有系统记账字段都收在这里，首屏列表不再平铺。 */
     function openDetail(entry) {
       closeFloatingMenu();
-      if (typeof root.uiDrawer !== 'function') return;
+      if (typeof root.uiModal !== 'function') {
+        setStatus(t('kb.glossary.unavailable', '词表管理暂不可用。'), 'warning');
+        return;
+      }
       const risk = riskKeyOf(entry.riskLevel);
       const riskNote = risk === 'high'
         ? t('kb.glossary.risk_note_high', '命中不自动改，需你确认')
@@ -349,15 +352,16 @@
         '</div>',
         '</div>',
       ].join('');
-      const drawer = root.uiDrawer({
+      const modal = root.uiModal({
         title: t('kb.glossary.detail_title', '词条详情'),
+        size: 'md',
         closeLabel: t('kb.transcriptCorrect.close', '关闭'),
         bodyHtml,
       });
-      drawer.drawer.addEventListener('click', (event) => {
+      modal.dialog.addEventListener('click', (event) => {
         const action = event.target.closest?.('[data-detail-action]')?.getAttribute('data-detail-action');
         if (!action) return;
-        drawer.close('action');
+        modal.close('action');
         if (action === 'edit') openEdit(entry);
         else if (action === 'toggle') void toggleStatus(entry.id, entry.status);
         else if (action === 'delete') void deleteOne(entry.id);

@@ -207,6 +207,8 @@ describe('源码契约', () => {
     expect(source).toContain('riskLevel,');
     expect(source).toContain('hydrateUiFormSelects(editModal.dialog');
     expect(source).toContain('hydrateUiFormSelects(modal.dialog');
+    expect(source).toContain('const modal = root.uiModal({');
+    expect(source).not.toContain('root.uiDrawer');
   });
 
   it('只操作 transcript.glossary.* 与 library.writeText，不碰别的写入通道', () => {
