@@ -315,6 +315,7 @@ describe('本体工作台页面层级与接线', () => {
     input(f.container, 'search', '示例');
     await new Promise(resolve => setTimeout(resolve, 260));
     expect(f.container.innerHTML).toContain('ont-search-results');
+    expect(f.container.innerHTML).toContain('搜索结果');
     expect(f.container.innerHTML).not.toContain('data-ontology-graph-mount');
   });
   it('目录移除旧统计区，同时保留共同候选读取', async () => {
@@ -330,8 +331,8 @@ describe('本体工作台页面层级与接线', () => {
     const f = pageHarness({ [personal.id]: personal });
     await f.context.window.mountCognitionOntology(f.container);
     expect(f.container.innerHTML).toContain('ont-directory-compact');
-    expect(f.container.innerHTML).toContain('ont-count-text');
-    expect(f.container.innerHTML).toContain('ont-library-subtitle');
+    expect(f.container.innerHTML).not.toContain('ont-library-title');
+    expect(f.container.innerHTML).not.toContain('ont-library-subtitle');
     expect(f.container.innerHTML).toContain('ont-library-toolbar');
     expect(f.container.innerHTML).not.toContain('data-ontology-action="import"');
     expect(f.container.innerHTML).toContain('data-ontology-action="create-module"');
