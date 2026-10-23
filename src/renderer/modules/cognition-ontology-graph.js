@@ -229,17 +229,6 @@
     || (value === 'R' && node.kind === 'definition' && (node.record.cardinality || node.record.subjectTypes?.length || node.record.objectTypes?.length));
   const starTextWidth = (value, size) => Math.max(size, [...String(value || '')]
     .reduce((sum, character) => sum + (/[\u2e80-\uffff]/.test(character) ? 1 : .56), 0) * size);
-  const starClipLabel = (value, maxUnits) => {
-    const text = String(value || '');
-    let units = 0, clipped = '';
-    for (const character of text) {
-      const width = /[\u2e80-\uffff]/.test(character) ? 1 : .56;
-      if (units + width > maxUnits) return `${clipped}…`;
-      clipped += character;
-      units += width;
-    }
-    return text;
-  };
 
   function starProject(doc, moduleId, at, translate) {
     const records = doc?.records || {};
@@ -417,7 +406,7 @@
     const placeLabel = (node, size, chip) => {
       const position = positions.get(node.id);
       if (!position) return;
-      const text = node.kind === 'rule' ? starClipLabel(node.label, 10) : node.label;
+      const text = node.label;
       const width = starTextWidth(text, size) + (chip ? 10 : 4);
       const height = chip ? 16 : 12;
       const gap = node.r + 10;
