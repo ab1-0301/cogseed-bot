@@ -199,3 +199,22 @@
   #ca-root .ontology-workspace.ont-prototype .cog-og--star .cog-og-body:not(.is-collapsed) .cog-og-star-legend-btn,
   #ca-root .ontology-workspace.ont-prototype .cog-og--star .cog-og-body:not(.is-collapsed) .cog-og-star-legend { display: none; }
 }
+/* SVG groups receive Chromium's native focus box; keep the canvas state as the indicator. */
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-node:focus,
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-node:focus-visible,
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-edge:focus,
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-edge:focus-visible { outline: none; }
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-node:focus-visible circle {
+  stroke: #82a861;
+  stroke-opacity: 1;
+  stroke-width: 2;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-edge:focus-visible > path {
+  stroke: var(--og-green);
+  stroke-opacity: 1;
+  stroke-width: 2.5;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-edge:focus-visible .cog-og-edge-label rect {
+  stroke: var(--og-green);
+  stroke-width: 1.5;
+}
