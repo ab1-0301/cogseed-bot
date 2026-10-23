@@ -9963,5 +9963,6 @@
   "ontologyWorkspace.graphReadingEvidence": "{n} 条依据",
   "ontologyWorkspace.graphLegend": "图例",
   "ontologyWorkspace.graphInspectorAll": "查看全部 {n} 条",
-  "ontologyWorkspace.graphInspectorCollapse": "收起完整列表"
+  "ontologyWorkspace.graphInspectorCollapse": "收起完整列表",
+  "ontologyWorkspace.graphDefinitionKind": "概念 / 关系"
 }

@@ -204,19 +204,40 @@ describe('ontology relationship projection', () => {
     expect(closest).toBeLessThan(.5);
   });
 
-  it('keeps the selected node label visible when every candidate is crowded', () => {
+  it('labels objects, concepts, rules and references in two tiers', () => {
     const api = graphApi();
     const records: Record<string, any> = {
       m: moduleRecord('m'), a: entity('a'), b: entity('b'), c: entity('c'),
-      rel: { id: 'rel', kind: 'definition', moduleId: 'm', status: 'active', name: '关系' },
+      rel: { id: 'rel', kind: 'definition', moduleId: 'm', status: 'active', name: '包含组件' },
+      type: { id: 'type', kind: 'definition', moduleId: 'm', status: 'active', name: '系统组件' },
+      rule: { id: 'rule', kind: 'rule', moduleId: 'm', status: 'active', name: '边界规则', effect: { kind: 'include_recipient', entityId: 'a' } },
+      ref: { id: 'ref', kind: 'reference', moduleId: 'm', status: 'active', name: '外部引用', targetModuleId: 'm', targetRecordId: 'b' },
+      assert: { id: 'assert', kind: 'assertion', moduleId: 'm', status: 'active', subjectId: 'a', definitionId: 'rel', object: { kind: 'entity', id: 'b' }, validity: { from: null, until: null, precision: 'day' } },
     };
     const projected = api._starProject({ records }, 'm', '2026-10-10', (_key: string, fallback: string) => fallback);
-    const saved = new Map([['a', { x: 450, y: 280 }], ['b', { x: 450, y: 280 }], ['c', { x: 450, y: 280 }]]);
-    api._starLayout(projected, 'a', saved, 'b');
-    const selected = projected.nodes.find((node: any) => node.id === 'b');
-    expect(selected.labelVisible).toBe(true);
-    expect(selected.labelText).toBeTruthy();
-    expect(selected.labelY).toBeGreaterThan(280);
+    api._starLayout(projected, 'a', new Map());
+    const labeled = projected.nodes.filter((node: any) => ['entity', 'definition', 'rule', 'reference'].includes(node.kind));
+    expect(labeled.length).toBeGreaterThan(4);
+    expect(labeled.every((node: any) => node.labelVisible)).toBe(true);
+    const object = projected.nodes.find((node: any) => node.id === 'b');
+    expect(object.labelChip).toBe(true);
+    expect(object.labelSize).toBe(9.5);
+    const concept = projected.nodes.find((node: any) => node.id === 'rel');
+    expect(concept.labelChip).toBe(false);
+    expect(concept.labelSize).toBe(8);
+    expect(concept.labelText).toBe('包含组件');
+    expect(projected.nodes.find((node: any) => node.id === 'a').labelSize).toBe(14);
+    const boxes = labeled.map((node: any) => ({
+      x: node.labelX - node.labelWidth / 2, y: node.labelY - node.labelHeight / 2,
+      width: node.labelWidth, height: node.labelHeight,
+    }));
+    for (let first = 0; first < boxes.length; first++) {
+      for (let second = first + 1; second < boxes.length; second++) {
+        const a = boxes[first], b = boxes[second];
+        expect(a.x + a.width <= b.x + 2 || b.x + b.width <= a.x + 2
+          || a.y + a.height <= b.y + 2 || b.y + b.height <= a.y + 2).toBe(true);
+      }
+    }
   });
 
   it('caps star visibility while always keeping the focus', () => {

@@ -229,6 +229,17 @@
     || (value === 'R' && node.kind === 'definition' && (node.record.cardinality || node.record.subjectTypes?.length || node.record.objectTypes?.length));
   const starTextWidth = (value, size) => Math.max(size, [...String(value || '')]
     .reduce((sum, character) => sum + (/[\u2e80-\uffff]/.test(character) ? 1 : .56), 0) * size);
+  const starClipLabel = (value, maxUnits) => {
+    const text = String(value || '');
+    let units = 0, clipped = '';
+    for (const character of text) {
+      const width = /[\u2e80-\uffff]/.test(character) ? 1 : .56;
+      if (units + width > maxUnits) return `${clipped}…`;
+      clipped += character;
+      units += width;
+    }
+    return text;
+  };
 
   function starProject(doc, moduleId, at, translate) {
     const records = doc?.records || {};
@@ -322,7 +333,7 @@
     };
   }
 
-  function starLayout(projected, focusId, saved, selectedId = '') {
+  function starLayout(projected, focusId, saved) {
     const nodes = projected.nodes;
     const byId = new Map(nodes.map(node => [node.id, node]));
     const positions = new Map();
@@ -386,46 +397,57 @@
     }
 
     const placedLabels = [];
-    const labelNodes = selectedId ? [...nodes].sort((a, b) => Number(b.id === selectedId) - Number(a.id === selectedId)) : nodes;
-    for (const node of labelNodes) {
-      if (node.kind === 'attribute' || node.kind === 'assertion') { node.labelVisible = false; continue; }
+    const centerSize = 14;
+    const centerWidth = starTextWidth(center.label, centerSize);
+    const centerLabelY = centerPosition.y + center.r + 18;
+    center.labelText = center.label;
+    center.labelVisible = true;
+    center.labelSize = centerSize;
+    center.labelWidth = centerWidth;
+    center.labelHeight = 18;
+    center.labelX = centerPosition.x;
+    center.labelY = centerLabelY;
+    center.labelDx = 0;
+    center.labelDy = center.r + 18;
+    placedLabels.push({ x: centerPosition.x - centerWidth / 2, y: centerLabelY - 9, width: centerWidth, height: 18 });
+    const nodeBoxes = nodes.filter(node => positions.get(node.id)).map(node => {
+      const point = positions.get(node.id);
+      return { x: point.x, y: point.y, r: (node.r || 4) + 4 };
+    });
+    const placeLabel = (node, size, chip) => {
       const position = positions.get(node.id);
-      if (!position) continue;
-      const centerLabel = node.isCenter;
-      const forced = node.id === selectedId;
-      const size = centerLabel ? 18 : node.kind === 'entity' ? 11.5 : 9.5;
-      const text = centerLabel ? node.label : short(node.label);
+      if (!position) return;
+      const text = node.kind === 'rule' ? starClipLabel(node.label, 10) : node.label;
+      const width = starTextWidth(text, size) + (chip ? 10 : 4);
+      const height = chip ? 16 : 12;
+      const gap = node.r + 10;
+      const candidates = [
+        { x: position.x - width / 2, y: position.y + gap, width, height },
+        { x: position.x - width / 2, y: position.y - gap - height, width, height },
+        { x: position.x + gap, y: position.y - height / 2, width, height },
+        { x: position.x - gap - width, y: position.y - height / 2, width, height },
+      ];
+      const chosen = candidates.find(box => !nodeBoxes.some(other =>
+        box.x - other.r < other.x && other.x < box.x + box.width + other.r
+        && box.y - other.r < other.y && other.y < box.y + box.height + other.r)
+        && !placedLabels.some(other => !(box.x + box.width < other.x - 2 || box.x > other.x + other.width + 2
+          || box.y + box.height < other.y - 2 || box.y > other.y + other.height + 2)));
+      if (!chosen) { node.labelVisible = false; return; }
       node.labelText = text;
       node.labelSize = size;
-      node.labelDemand = node.kind === 'rule' || node.kind === 'reference';
-      const angle = Math.atan2(position.y - centerPosition.y, position.x - centerPosition.x);
-      const width = starTextWidth(text, size) + 8;
-      const height = size + 6;
-      const place = (x, y) => ({ x, y, width, height });
-      const gap = node.r + 12;
-      const candidates = centerLabel
-        ? [place(position.x, position.y + node.r + 18), place(position.x, position.y - node.r - 18)]
-        : forced
-          ? [place(position.x, position.y + gap), place(position.x, position.y - gap), place(position.x + gap, position.y), place(position.x - gap, position.y)]
-          : [
-            place(position.x + Math.cos(angle) * gap, position.y + Math.sin(angle) * gap),
-            place(position.x + Math.cos(angle) * (node.r + 22), position.y + Math.sin(angle) * (node.r + 22)),
-            place(position.x - Math.cos(angle) * gap, position.y - Math.sin(angle) * gap),
-            place(position.x, position.y + gap),
-          ];
-      const boxes = nodes.filter(other => other.id !== node.id && positions.get(other.id)).map(other => {
-        const point = positions.get(other.id);
-        return { x: point.x, y: point.y, r: other.r || 6 };
-      });
-      const candidate = candidates.find(box => !boxes.some(other => Math.hypot(box.x - other.x, box.y - other.y) < other.r + Math.max(box.width, box.height) * .55)
-        && !placedLabels.some(other => Math.abs(box.x - other.x) < (box.width + other.width) / 2 + 4 && Math.abs(box.y - other.y) < (box.height + other.height) / 2 + 3));
-      const chosen = candidate || candidates[0];
-      node.labelX = chosen.x;
-      node.labelY = chosen.y;
-      node.labelVisible = Boolean(candidate || centerLabel || forced);
-      node.labelDx = centerLabel ? 0 : chosen.x - position.x;
-      node.labelDy = centerLabel ? node.r + 18 : chosen.y - position.y;
-      if (node.labelVisible) placedLabels.push(chosen);
+      node.labelChip = chip;
+      node.labelWidth = width;
+      node.labelHeight = height;
+      node.labelX = chosen.x + width / 2;
+      node.labelY = chosen.y + height / 2;
+      node.labelVisible = true;
+      placedLabels.push(chosen);
+    };
+    for (const kind of ['entity', 'definition', 'rule', 'reference']) {
+      for (const node of nodes) {
+        if (node.kind !== kind || node.id === center.id) continue;
+        placeLabel(node, kind === 'entity' ? 9.5 : 8, kind === 'entity');
+      }
     }
     return { positions, centerId: center.id };
   }
@@ -542,9 +564,12 @@
       const base = saved.get(node.id) || { x: 0, y: 0 };
       const lx = (node.labelX || 0) - base.x;
       const ly = (node.labelY || 0) - base.y;
-      const labelClass = `cog-og-node-label${node.labelDemand ? ' is-demand' : ''}${node.isCenter ? ' is-center-label' : ''}${node.labelVisible === false ? ' is-hidden' : ''}`;
-      const label = node.isCenter || node.kind === 'assertion' || node.kind === 'attribute' ? ''
-        : `<text class="${labelClass}" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" dominant-baseline="middle">${escapeHtml(node.labelText || short(node.label))}</text>`;
+      const chip = node.labelChip
+        ? `<rect x="${(-node.labelWidth / 2).toFixed(1)}" y="${(-node.labelHeight / 2).toFixed(1)}" width="${node.labelWidth.toFixed(1)}" height="${node.labelHeight.toFixed(1)}" rx="4"/>`
+        : '';
+      const label = node.labelVisible && !node.isCenter && node.kind !== 'assertion' && node.kind !== 'attribute'
+        ? `<g class="cog-og-star-label kind-${escapeHtml(node.kind)}${node.labelChip ? ' is-chip' : ' is-annotation'}" transform="translate(${lx.toFixed(1)} ${ly.toFixed(1)})">${chip}<text x="0" y="0" text-anchor="middle" dominant-baseline="middle">${escapeHtml(node.labelText || node.label)}</text></g>`
+        : '';
       const hit = `<circle class="cog-og-node-hit" r="${Math.max(10, node.r + 4)}"/>`;
       let shape = '';
       if (node.shape === 'disc') shape = `<circle class="cog-og-node-soft" r="${node.r + 4}"/><circle class="cog-og-node-main" r="${node.r}"/>`;
@@ -601,7 +626,7 @@
       const centerLabel = center
         ? `<text class="cog-og-star-center-label" data-og-center-label="${escapeHtml(center.id)}" x="${center.labelX}" y="${center.labelY}" text-anchor="middle" dominant-baseline="middle" aria-hidden="true">${escapeHtml(center.label)}</text>`
         : '';
-      return `<div class="cog-og-star-stage"><div class="cog-og-star-view">${readingMarkup()}<svg class="cog-og-canvas cog-og-star-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(starEdgeMarkup).join('')}${shown.nodes.map(starNodeMarkup).join('')}${centerLabel}</g></svg>${starLegendMarkup()}<aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div><div class="cog-og-star-caption" data-og-star-caption role="status" aria-live="polite" hidden></div></div>`;
+      return `<div class="cog-og-star-stage"><div class="cog-og-star-view">${readingMarkup()}<svg class="cog-og-canvas cog-og-star-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(starEdgeMarkup).join('')}${shown.nodes.map(starNodeMarkup).join('')}${centerLabel}</g></svg>${starLegendMarkup()}<div class="cog-og-star-tip" data-og-star-tip hidden></div><aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div><div class="cog-og-star-caption" data-og-star-caption role="status" aria-live="polite" hidden></div></div>`;
     }
 
     function legacyCanvasMarkup() {
@@ -665,18 +690,7 @@
         const position = starPosition(node, byId);
         const element = nodeElements.get(node.id);
         if (element && position) element.setAttribute('transform', `translate(${position.x} ${position.y})`);
-        const selectedNode = selection?.kind === 'node' && selection.id === node.id;
-        element?.classList.toggle('is-selected', selectedNode);
-        const label = element?.querySelector('.cog-og-node-label');
-        if (!label || !position) continue;
-        label.classList.toggle('is-hidden', !node.labelVisible && !selectedNode);
-        if (selectedNode) {
-          label.setAttribute('x', '0');
-          label.setAttribute('y', String(node.r + 12));
-        } else if (node.labelVisible) {
-          label.setAttribute('x', String((node.labelX || 0) - position.x));
-          label.setAttribute('y', String((node.labelY || 0) - position.y));
-        }
+        element?.classList.toggle('is-selected', selection?.kind === 'node' && selection.id === node.id);
       }
       const centerNode = shown.nodes.find(node => node.isCenter);
       const centerLabel = container.querySelector('[data-og-center-label]');
@@ -718,6 +732,10 @@
         if (!position) return;
         const pad = node.isCenter ? 42 : node.kind === 'entity' ? node.r + 34 : node.kind === 'definition' ? node.r + 22 : node.kind === 'assertion' || node.kind === 'attribute' ? 10 : node.r + 26;
         values.push({ x: position.x - pad, y: position.y - pad }, { x: position.x + pad, y: position.y + pad });
+        if (node.labelVisible && node.labelWidth) {
+          values.push({ x: node.labelX - node.labelWidth / 2, y: node.labelY - node.labelHeight / 2 });
+          values.push({ x: node.labelX + node.labelWidth / 2, y: node.labelY + node.labelHeight / 2 });
+        }
       });
       if (!values.length) return;
       const left = Math.min(...values.map(point => point.x)) - 24, right = Math.max(...values.map(point => point.x)) + 24;
@@ -855,7 +873,7 @@
         && !shown.edges.some(edge => selection.kind === 'edge' && edge.id === selection.id)) selection = null;
       if (current.prototype && layoutFocus !== focusId) { saved.clear(); layoutFocus = focusId; }
       if (star) {
-        const laidOut = starLayout(shown, focusId, saved, selection?.kind === 'node' ? selection.id : '');
+        const laidOut = starLayout(shown, focusId, saved);
         if (laidOut.centerId) focusId = laidOut.centerId;
         for (const node of shown.nodes) {
           const position = laidOut.positions.get(node.id);
@@ -903,6 +921,7 @@
       else requestAnimationFrame(fit);
     }
     function select(kind, id) {
+      hideStarTip();
       expandedInspectorId = '';
       selection = { kind, id }; collapsed = false;
       container.querySelector('.cog-og-body')?.classList.remove('is-collapsed');
@@ -918,6 +937,7 @@
         y: (event.clientY - bounds.top) * svg.viewBox.baseVal.height / Math.max(1, bounds.height) };
     }
     function onPointerDown(event) {
+      hideStarTip();
       if (event.button !== 0 || !event.target.closest('.cog-og-canvas')) return;
       const node = event.target.closest('[data-og-node]');
       if (event.target.closest('[data-og-edge]') && !node) return;
@@ -997,6 +1017,7 @@
     }
     function onWheel(event) {
       if (!event.target.closest('.cog-og-canvas')) return;
+      hideStarTip();
       event.preventDefault();
       const point = pointer(event), next = Math.max(.16, Math.min(3, scale * (event.deltaY < 0 ? 1.1 : 1 / 1.1)));
       pan = { x: point.x - (point.x - pan.x) * next / scale, y: point.y - (point.y - pan.y) * next / scale };
@@ -1011,6 +1032,47 @@
       pop.hidden = true;
       container.querySelector('[data-og-legend]')?.setAttribute('aria-expanded', 'false');
     }
+    function starTipData(node) {
+      const record = read(node.id);
+      let main = node.fullLabel || node.label;
+      if (node.kind === 'assertion') {
+        const edge = shown.edges.find(item => item.id === node.id && item.kind === 'assertion');
+        if (edge) main = `${read(edge.from)?.name || ''} → ${relationLabel(edge)} → ${read(edge.to)?.name || ''}`;
+      } else if (node.kind === 'attribute') {
+        main = [read(record?.subjectId)?.name, read(record?.definitionId)?.name || node.label, record?.object?.value].filter(Boolean).join(' · ');
+      } else if (node.kind === 'reference') {
+        const target = read(record?.targetModuleId)?.name;
+        main = target ? `${text('reference', '引用')} · ${target}` : text('reference', '引用');
+      }
+      const kind = node.kind === 'entity' ? text('objects', '具体对象')
+        : node.kind === 'definition' ? text('graphDefinitionKind', '概念 / 关系')
+        : node.kind === 'rule' ? text('graphRulesLegend', '规则 / 约束')
+        : node.kind === 'reference' ? text('reference', '引用')
+        : node.kind === 'assertion' ? text('facts', '事实')
+        : text('attributes', '属性');
+      return { main, kind };
+    }
+    function showStarTip(id, element) {
+      const tip = container.querySelector('[data-og-star-tip]');
+      const node = shown.nodes.find(item => item.id === id);
+      const hit = element?.querySelector('.cog-og-node-hit');
+      const view = container.querySelector('.cog-og-star-view');
+      if (!tip || !node || !hit || !view) return;
+      const data = starTipData(node);
+      tip.innerHTML = `<b>${escapeHtml(data.main)}</b><span>${escapeHtml(data.kind)}</span>`;
+      tip.hidden = false;
+      const hitRect = hit.getBoundingClientRect(), viewRect = view.getBoundingClientRect();
+      const width = tip.offsetWidth, height = tip.offsetHeight;
+      let left = hitRect.left - viewRect.left + hitRect.width / 2 - width / 2;
+      let top = hitRect.top - viewRect.top - height - 9;
+      if (top < 8) top = hitRect.top - viewRect.top + hitRect.height + 9;
+      tip.style.left = `${Math.max(8, Math.min(viewRect.width - width - 8, left))}px`;
+      tip.style.top = `${Math.max(8, top)}px`;
+    }
+    function hideStarTip() {
+      const tip = container.querySelector('[data-og-star-tip]');
+      if (tip) tip.hidden = true;
+    }
     function onPointerOver(event) {
       if (!isStar() || drag) return;
       const node = event.target.closest('[data-og-node]');
@@ -1019,6 +1081,7 @@
       if (prior && prior !== node) prior.classList.remove('is-hovered');
       node.classList.add('is-hovered');
       hovered = node.dataset.ogNode;
+      showStarTip(node.dataset.ogNode, node);
     }
     function onPointerOut(event) {
       const node = event.target.closest('[data-og-node]');
@@ -1026,6 +1089,21 @@
       if (event.relatedTarget && node.contains(event.relatedTarget)) return;
       node.classList.remove('is-hovered');
       if (hovered === node.dataset.ogNode) hovered = '';
+      hideStarTip();
+    }
+    function onFocusIn(event) {
+      if (!isStar()) return;
+      const node = event.target.closest('[data-og-node]');
+      if (!node) return;
+      node.classList.add('is-hovered');
+      showStarTip(node.dataset.ogNode, node);
+    }
+    function onFocusOut(event) {
+      if (!isStar()) return;
+      const node = event.target.closest('[data-og-node]');
+      if (!node) return;
+      node.classList.remove('is-hovered');
+      hideStarTip();
     }
     container.addEventListener('change', onCenterChange);
     container.addEventListener('click', onClick);
@@ -1036,6 +1114,8 @@
     container.addEventListener('pointercancel', onPointerUp);
     container.addEventListener('pointerover', onPointerOver);
     container.addEventListener('pointerout', onPointerOut);
+    container.addEventListener('focusin', onFocusIn);
+    container.addEventListener('focusout', onFocusOut);
     container.addEventListener('wheel', onWheel, { passive: false });
     document.addEventListener('click', onDocumentClick);
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
@@ -1049,20 +1129,21 @@
         if (changedModule) { saved.clear(); selection = null; focusId = ''; readingIndex = -1; }
         const priorNodeIds = shown.nodes.map(node => node.id).join('\u0000');
         const priorEdgeIds = shown.edges.map(edge => edge.id).join('\u0000');
+        const priorLabels = shown.nodes.map(node => `${node.id}:${node.label}`).join('\u0000');
         current = { ...current, ...next };
         const nextProjection = projection();
         const nextShown = visibleSemantic(nextProjection);
         const sameStructure = !changedModule && priorNodeIds === nextShown.nodes.map(node => node.id).join('\u0000')
-          && priorEdgeIds === nextShown.edges.map(edge => edge.id).join('\u0000');
+          && priorEdgeIds === nextShown.edges.map(edge => edge.id).join('\u0000')
+          && priorLabels === nextShown.nodes.map(node => `${node.id}:${node.label}`).join('\u0000');
         if (!sameStructure) { render(!changedModule); return; }
         projected = nextProjection; shown = nextShown;
         for (const node of shown.nodes) {
           const element = [...container.querySelectorAll('[data-og-node]')].find(item => item.dataset.ogNode === node.id);
           if (!element) continue;
-          const label = element.querySelector(isStar() ? '.cog-og-node-label' : 'text');
-          if (label) {
-            if (isStar()) label.textContent = element.classList.contains('is-center') ? node.label : short(node.label);
-            else label.innerHTML = nodeLabelMarkup(node.label);
+          if (!isStar()) {
+            const label = element.querySelector('text');
+            if (label) label.innerHTML = nodeLabelMarkup(node.label);
           }
           element.setAttribute('aria-label', node.fullLabel || node.label);
         }
@@ -1075,6 +1156,7 @@
           element.classList.toggle('is-uncertain', Boolean(edge.uncertain));
         }
         if (!container.querySelector('[data-ontology-edit]:focus')) inspector();
+        hideStarTip();
         paint();
       },
       destroy() {
@@ -1090,6 +1172,8 @@
         container.removeEventListener('pointercancel', onPointerUp);
         container.removeEventListener('pointerover', onPointerOver);
         container.removeEventListener('pointerout', onPointerOut);
+        container.removeEventListener('focusin', onFocusIn);
+        container.removeEventListener('focusout', onFocusOut);
         container.removeEventListener('wheel', onWheel);
         document.removeEventListener('click', onDocumentClick);
         container.replaceChildren();

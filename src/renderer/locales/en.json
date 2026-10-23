@@ -9962,5 +9962,6 @@
   "ontologyWorkspace.graphReadingEvidence": "{n} evidence",
   "ontologyWorkspace.graphLegend": "Legend",
   "ontologyWorkspace.graphInspectorAll": "View all {n}",
-  "ontologyWorkspace.graphInspectorCollapse": "Collapse list"
+  "ontologyWorkspace.graphInspectorCollapse": "Collapse list",
+  "ontologyWorkspace.graphDefinitionKind": "Concept / relation"
 }
