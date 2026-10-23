@@ -221,7 +221,7 @@
 
   const STAR = {
     width: 900, height: 560, centerX: 450, centerY: 280,
-    entity: 185, halo: 235, outer: 255, limit: 180,
+    entity: { x: 280, y: 135 }, halo: { x: 340, y: 160 }, outer: { x: 365, y: 180 }, limit: 180,
   };
   const STAR_CAPS = { entity: 60, assertion: 80, definition: 40, rule: 24, reference: 12, attribute: 40 };
   const starClamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -342,8 +342,8 @@
         const jitter = (hash(node.id) / 0xffffffff - .5) * step * .12;
         const angle = startAngle + index * step + jitter;
         positions.set(node.id, saved.get(node.id) || {
-          x: centerPosition.x + Math.cos(angle) * radius,
-          y: centerPosition.y + Math.sin(angle) * radius,
+          x: centerPosition.x + Math.cos(angle) * radius.x,
+          y: centerPosition.y + Math.sin(angle) * radius.y,
         });
       });
     };
@@ -357,12 +357,12 @@
     const ruleAngles = rules.length > 6 ? [Math.PI * .18, Math.PI * .78] : [Math.PI * .32, Math.PI * .68];
     rules.forEach((node, index) => {
       const angle = ruleAngles[0] + (rules.length <= 1 ? .5 : index / Math.max(1, rules.length - 1)) * (ruleAngles[1] - ruleAngles[0]);
-      positions.set(node.id, saved.get(node.id) || { x: centerPosition.x + Math.cos(angle) * STAR.outer, y: centerPosition.y + Math.sin(angle) * STAR.outer });
+      positions.set(node.id, saved.get(node.id) || { x: centerPosition.x + Math.cos(angle) * STAR.outer.x, y: centerPosition.y + Math.sin(angle) * STAR.outer.y });
     });
     const references = nodes.filter(node => node.kind === 'reference').sort(compare);
     references.forEach((node, index) => {
       const angle = Math.PI * 1.12 + (index + .5) * (Math.PI * .7 / Math.max(1, references.length));
-      positions.set(node.id, saved.get(node.id) || { x: centerPosition.x + Math.cos(angle) * STAR.outer, y: centerPosition.y + Math.sin(angle) * STAR.outer });
+      positions.set(node.id, saved.get(node.id) || { x: centerPosition.x + Math.cos(angle) * STAR.outer.x, y: centerPosition.y + Math.sin(angle) * STAR.outer.y });
     });
 
     const attributeCount = new Map();
@@ -733,9 +733,17 @@
       if (!values.length) return;
       const left = Math.min(...values.map(point => point.x)) - 24, right = Math.max(...values.map(point => point.x)) + 24;
       const top = Math.min(...values.map(point => point.y)) - 24, bottom = Math.max(...values.map(point => point.y)) + 24;
-      const fitted = Math.min(1, Math.max(.08, Math.min((bounds.width - 60) / (right - left), (bounds.height - 60) / (bottom - top))));
+      const chips = container.querySelector('.cog-og-star-chips');
+      const topInset = Math.max(52, (chips?.getBoundingClientRect().height || 0) + 20);
+      const sideInset = 24, bottomInset = 24;
+      const availableWidth = Math.max(1, bounds.width - sideInset * 2);
+      const availableHeight = Math.max(1, bounds.height - topInset - bottomInset);
+      const fitted = Math.min(1.6, Math.max(.08, Math.min(availableWidth / (right - left), availableHeight / (bottom - top))));
       scale = fitted;
-      pan = { x: bounds.width / 2 - (left + right) / 2 * scale, y: bounds.height / 2 - (top + bottom) / 2 * scale };
+      pan = {
+        x: sideInset + availableWidth / 2 - (left + right) / 2 * scale,
+        y: topInset + availableHeight / 2 - (top + bottom) / 2 * scale,
+      };
       svg.setAttribute('viewBox', `0 0 ${Math.max(1, bounds.width)} ${Math.max(1, bounds.height)}`);
       paintStar();
     }

@@ -517,9 +517,9 @@
 #ca-root .ontology-workspace.ont-prototype .ont-directory-graph .ont-library-heading,
 #ca-root .ontology-workspace.ont-prototype .ont-directory-graph .ont-library-command{flex-shrink:0}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-graph .ont-library-heading{margin-bottom:10px}
-#ca-root .ontology-workspace.ont-prototype .ont-directory-graph .ontology-document-graph{margin-top:0}
+#ca-root .ontology-workspace.ont-prototype :is(.ont-directory-graph,.ont-is-graph) .ontology-document-graph{margin-top:0}
 #ca-root .ontology-workspace.ont-prototype .ont-directory-graph [data-ontology-directory-content]{display:flex;flex-direction:column;flex:1;min-height:0}
-#ca-root .ontology-workspace.ont-prototype .ont-is-graph .ont-document-scroll{display:flex;flex-direction:column;overflow:hidden;padding:20px clamp(15px,2vw,28px) 16px}
+#ca-root .ontology-workspace.ont-prototype .ont-is-graph .ont-document-scroll{display:flex;flex-direction:column;overflow:hidden;padding:4px clamp(15px,2vw,28px) 16px}
 #ca-root .ontology-workspace.ont-prototype .ont-is-graph .ont-graph-title{flex-shrink:0}
 #ca-root .ontology-workspace.ont-prototype :is(.ont-directory-graph,.ont-is-graph) .ontology-document-graph,
 #ca-root .ontology-workspace.ont-prototype :is(.ont-directory-graph,.ont-is-graph) .cog-og{display:flex;flex-direction:column;flex:1;min-height:0}

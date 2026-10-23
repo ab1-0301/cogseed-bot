@@ -186,8 +186,15 @@ describe('ontology relationship projection', () => {
     const projected = api._starProject({ records }, 'm', '2026-10-10', (_key: string, fallback: string) => fallback);
     const laidOut = api._starLayout(projected, 'a', new Map());
     const center = laidOut.positions.get('a'), second = laidOut.positions.get('b'), third = laidOut.positions.get('c');
-    expect(Math.hypot(second.x - center.x, second.y - center.y)).toBeCloseTo(185, 0);
-    expect(Math.hypot(third.x - center.x, third.y - center.y)).toBeCloseTo(185, 0);
+    const onEntityRing = (point: any) => ((point.x - center.x) / 280) ** 2 + ((point.y - center.y) / 135) ** 2;
+    expect(onEntityRing(second)).toBeCloseTo(1, 2);
+    expect(onEntityRing(third)).toBeCloseTo(1, 2);
+    for (const point of laidOut.positions.values()) {
+      expect(point.x).toBeGreaterThanOrEqual(450 - 365 - 1);
+      expect(point.x).toBeLessThanOrEqual(450 + 365 + 1);
+      expect(point.y).toBeGreaterThanOrEqual(280 - 180 - 1);
+      expect(point.y).toBeLessThanOrEqual(280 + 180 + 1);
+    }
     const byId = new Map(projected.nodes.map((node: any) => [node.id, node]));
     const edge = projected.edges.find((item: any) => item.id === 'assert');
     const trim = api._starTrimEdge(edge, laidOut.positions, byId);
