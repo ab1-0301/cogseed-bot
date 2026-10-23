@@ -101,6 +101,17 @@ async function persistedPermissionMode(
   ): Promise<boolean> {
     const task = await readCogSeedTaskByRequestId(userId, requestId);
     if (!task || task.runtimeSessionId !== runtimeSessionId || !task.conversationId) return false;
+    // 一个联系人一条会话之后，会话本身不再区分「这次运行是回答来访，还是我在提问」。
+    // 判据回到这次运行的来源消息：来自对端 actor（a2a_*，且不是对方的助理）才是接待。
+    if (task.groupChatSourceMessageId) {
+      try {
+        const { getMessages } = await import('../chats');
+        const rows = await getMessages(userId, task.conversationId, 500);
+        const source = rows.find((row) => String((row as { id?: string }).id || '') === task.groupChatSourceMessageId);
+        const from = String((source as { from?: string } | undefined)?.from || '');
+        if (from) return from.startsWith('a2a_') && !from.endsWith('_assistant');
+      } catch { /* 读不到来源消息就退回 marker 判定 */ }
+    }
     const conversation = await getConversation(userId, task.conversationId).catch(() => null);
     return isReceptionRun(conversation?.a2a ?? null);
   }

@@ -1,14 +1,17 @@
 /**
  * A2A marker on a local conversation.
  *
- * An A2A exchange is two conversations — one on each side — so the marker records
- * which side this conversation is, who the counterpart is, and what the exchange is
- * currently doing. It is deliberately *not* a second relationship store: the Hub
- * stays authoritative (D-1) and the local list is a cache.
+ * One conversation per contact: the pair shares a single thread, and this marker
+ * records who the counterpart is plus *which directions the thread has seen*:
+ * `inbound` = the peer has asked me here (that is what needs my confirmation),
+ * `outgoing` = I have asked the peer here. A thread may carry both, which is why
+ * role-like direction is no longer the key: it used to force a second conversation
+ * for the opposite direction.
  *
  * The state machine follows PRD §8 minus the retired terminal states: there is no
  * 「结束」 while the relationship holds (D-19), so `ended` only appears when a
- * contact is removed (D-19/H-13).
+ * contact is removed (D-19/H-13). `state` describes the *inbound* visit; a thread
+ * with only outgoing questions stays `active`.
  */
 
 export const A2A_CONVERSATION_ROLES = ['initiator', 'receiver'] as const;
@@ -18,8 +21,15 @@ export const A2A_CONVERSATION_STATES = ['waiting', 'active', 'confirming', 'refu
 export type A2AConversationState = typeof A2A_CONVERSATION_STATES[number];
 
 export interface A2AConversationMarker {
-  /** Which side of the exchange this conversation is. */
-  role: A2AConversationRole;
+  /** 对方在这条会话里问过我（来访，需要本人确认）。 */
+  inbound?: boolean;
+  /** 我在这条会话里问过对方（提问，不需要确认）。 */
+  outgoing?: boolean;
+  /**
+   * 旧数据的字段：`receiver`/`initiator`。只读兼容——解析时折算成 inbound/outgoing，
+   * 新写入不再产生它。
+   */
+  role?: A2AConversationRole;
   /** The other account (`cs_...`). */
   peer_user_id: string;
   /** Display name captured at accept time; renamed peers refresh from the roster. */
@@ -50,8 +60,12 @@ export function parseA2AConversationMarker(raw: unknown): A2AConversationMarker 
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
 
-  const role = bounded(value.role, 20) as A2AConversationRole;
-  if (!A2A_CONVERSATION_ROLES.includes(role)) return null;
+  const legacyRole = bounded(value.role, 20) as A2AConversationRole;
+  const legacyOk = A2A_CONVERSATION_ROLES.includes(legacyRole);
+  // 新数据用 inbound/outgoing；旧数据只有 role，折算成同样的两个方向位。
+  const inbound = value.inbound === true || (legacyOk && legacyRole === 'receiver');
+  const outgoing = value.outgoing === true || (legacyOk && legacyRole === 'initiator');
+  if (!inbound && !outgoing && !legacyOk) return null;
 
   const peer = bounded(value.peer_user_id, 128);
   if (!peer || !ACCOUNT_ID.test(peer)) return null;
@@ -65,7 +79,10 @@ export function parseA2AConversationMarker(raw: unknown): A2AConversationMarker 
   const exchangeId = bounded(value.exchange_id, 120);
 
   return {
-    role,
+    ...(inbound ? { inbound: true } : {}),
+    ...(outgoing ? { outgoing: true } : {}),
+    // 旧字段继续带出去，读它的渲染层/测试不需要同时改。
+    ...(legacyOk ? { role: legacyRole } : {}),
     peer_user_id: peer,
     state,
     ...(value.nudged === true ? { nudged: true } : {}),
@@ -76,6 +93,18 @@ export function parseA2AConversationMarker(raw: unknown): A2AConversationMarker 
   };
 }
 
+/**
+ * 方向判定必须同时认旧字段：测试和运行中的临时对象常常直接构造 marker，
+ * 不走 parse 的折算，所以 `role` 还在时也要读出来。
+ */
+export function isInboundMarker(marker: A2AConversationMarker | null | undefined): boolean {
+  return !!marker && (marker.inbound === true || marker.role === 'receiver');
+}
+
+export function isOutboundMarker(marker: A2AConversationMarker | null | undefined): boolean {
+  return !!marker && (marker.outgoing === true || marker.role === 'initiator');
+}
+
 /** Whether this conversation should be labelled「A2A」in the sidebar. */
 export function isA2AConversation(marker: A2AConversationMarker | null | undefined): boolean {
   return !!marker && marker.state !== 'ended';
@@ -83,8 +112,8 @@ export function isA2AConversation(marker: A2AConversationMarker | null | undefin
 
 /** Sidebar/A2A label key for the current state. */
 export function a2aConversationLabelKey(marker: A2AConversationMarker): string {
-  // 接访会话等的是**本人**确认（D-04），读成「等待对方接受」会让用户以为在等对面。
-  if (marker.role === 'receiver') {
+  // 来访等的是**本人**确认（D-04），读成「等待对方接受」会让用户以为在等对面。
+  if (isInboundMarker(marker)) {
     return marker.state === 'waiting' ? 'chat.a2a.incoming_waiting' : 'chat.a2a.incoming';
   }
   // 确认中过了 5 分钟（D-23）就不再是「正在确认」，而是「需要本人确认，稍后回复」。

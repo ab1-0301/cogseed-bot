@@ -138,3 +138,39 @@ describe('CogSeed Runtime tool policy derivation', () => {
     await expect(shouldAutoApproveRuntimeAction(UID, task.requestId, task.runtimeSessionId)).resolves.toBe(true);
   });
 });
+
+describe('CogSeed Runtime › which runs count as a reception', () => {
+  it('classifies by the run source message, not by the conversation alone', async () => {
+    const { isA2AReceptionRequest } = await import('../../../../src/main/features/cogseed_backend/runtime-tool-policy');
+    const { userChatsDir } = await import('../../../../src/main/paths');
+    const cid = 'a2a-single-thread';
+    await chats.createConversation(UID, { conversationId: cid, title: cid });
+    await chats.updateConversation(UID, cid, {
+      a2a: { inbound: true, peer_user_id: 'cs_peer', state: 'active', exchange_id: cid },
+    });
+    const dir = userChatsDir(UID);
+    fs.mkdirSync(dir, { recursive: true });
+    const rows = [
+      { id: 'm-peer-question', from: 'a2a_cs_peer', to: ['commander'], text: '你们几点上班？', ts: new Date().toISOString() },
+      { id: 'm-my-question', from: 'user', to: ['commander'], text: '你们呢？', ts: new Date().toISOString() },
+    ];
+    fs.writeFileSync(path.join(dir, `${cid}.jsonl`), rows.map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8');
+
+    const session = await getOrCreateCogSeedCommanderSession(UID, cid);
+    const makeTask = async (requestId: string, sourceId?: string) => (await createCogSeedTask(UID, {
+      requestId,
+      task: 'answer',
+      sessionId: session.sessionId,
+      conversationId: cid,
+      ...(sourceId ? { groupChatSourceMessageId: sourceId } : {}),
+    })).task;
+
+    // 对端问我的那条触发的运行 = 接待（受 L2 收口）。
+    const peerRun = await makeTask('req-peer', 'm-peer-question');
+    await expect(isA2AReceptionRequest(UID, peerRun.requestId, peerRun.runtimeSessionId)).resolves.toBe(true);
+
+    // 我自己提问触发的运行 = 普通运行，即便这条会话里也接待过对方。
+    const mine = await makeTask('req-mine', 'm-my-question');
+    await expect(isA2AReceptionRequest(UID, mine.requestId, mine.runtimeSessionId)).resolves.toBe(false);
+  });
+});

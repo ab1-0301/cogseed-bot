@@ -13,7 +13,7 @@ import { appendJsonl, safeId } from '../../storage';
 import { userLocalRoot } from '../../paths';
 import * as path from 'node:path';
 import type { RuntimeTextContext } from '../cogseed_runtime/protocol';
-import type { A2AConversationMarker } from './conversation-marker';
+import { isInboundMarker, type A2AConversationMarker } from './conversation-marker';
 import { getConversation } from '../chats';
 
 export interface A2AInstructionRecord {
@@ -87,7 +87,7 @@ export async function loadInstructionContext(
   if (!cid) return null;
   const conversation = await getConversation(userId, cid).catch(() => null);
   const marker = conversation?.a2a ?? null;
-  if (!marker || marker.role !== 'receiver' || marker.state !== 'active') return null;
+  if (!marker || !isInboundMarker(marker) || marker.state !== 'active') return null;
   const rows = await listInstructions(userId, cid);
   return buildInstructionContext(marker, rows);
 }
@@ -112,7 +112,7 @@ export async function rememberReceiverInstruction(
   if (!cid || !body) return null;
   const conversation = await getConversation(userId, cid).catch(() => null);
   const marker = conversation?.a2a ?? null;
-  if (!marker || marker.role !== 'receiver') return null;
+  if (!marker || !isInboundMarker(marker)) return null;
   try {
     return await appendInstruction(userId, cid, body);
   } catch {
@@ -131,7 +131,7 @@ export function buildInstructionContext(
   marker: A2AConversationMarker | null | undefined,
   instructions: readonly A2AInstructionRecord[],
 ): RuntimeTextContext | null {
-  if (!marker || marker.role !== 'receiver' || marker.state !== 'active') return null;
+  if (!marker || !isInboundMarker(marker) || marker.state !== 'active') return null;
   const recent = instructions.slice(-A2A_INSTRUCTION_CONTEXT_LIMIT);
   if (!recent.length) return null;
   const content = [

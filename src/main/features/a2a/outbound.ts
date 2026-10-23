@@ -16,8 +16,8 @@ import { safeId } from '../../storage';
 import { createConversation, getConversation, updateConversation } from '../chats';
 import { appendHistory, getCachedContact } from '../contacts/store';
 import { hubSelfAccountId } from '../contacts/hub-client';
-import { a2aDirectionalConversationId } from './extensions';
-import { parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
+import { a2aConversationId } from './extensions';
+import { isOutboundMarker, parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
 import { sendRelayMessageDetailed, type RelayMessage } from './relay-client';
 
 const log = createLogger('a2a-outbound');
@@ -98,7 +98,18 @@ async function ensureInitiatorConversation(
 ): Promise<A2AConversationMarker> {
   const existing = await getConversation(userId, input.conversationId).catch(() => null);
   const marker = parseA2AConversationMarker(existing?.a2a);
-  if (marker) return marker;
+  if (marker) {
+    // 同一条线程可能同时承载「对方来访」（inbound/state/workspace）和「我提问」
+    // （outgoing）。只补方向位与名字，绝不覆盖来访状态——覆盖会让等待中的
+    // 确认流程消失。
+    const merged: A2AConversationMarker = {
+      ...marker,
+      outgoing: true,
+      peer_name: input.peerName || marker.peer_name,
+    };
+    await updateConversation(userId, input.conversationId, { a2a: merged });
+    return merged;
+  }
 
   if (!existing) {
     await createConversation(userId, {
@@ -109,7 +120,7 @@ async function ensureInitiatorConversation(
     });
   }
   const next: A2AConversationMarker = {
-    role: 'initiator',
+    outgoing: true,
     peer_user_id: input.peerUserId,
     peer_name: input.peerName,
     state: 'active',
@@ -142,8 +153,8 @@ export async function sendA2AQuestion(
     // 没有账号身份就派生不出交换 id，对方也就回不到这条会话上。
     return { sent: false, error: 'no_account' };
   }
-  // 有向 id：我方发起的提问与「对方来问」是两条会话，角色不会互相覆盖。
-  const conversationId = a2aDirectionalConversationId(selfAccountId, peerUserId);
+  // 一个联系人一条会话（无序 id）：两个方向都落在同一条线程里，不再各开一条。
+  const conversationId = a2aConversationId(selfAccountId, peerUserId);
   if (!safeId(conversationId)) return { sent: false, error: 'invalid_exchange' };
 
   const peerName = String(contact.name || '').trim() || peerUserId;
@@ -201,7 +212,9 @@ export async function appendIncomingAnswer(
   const conversation = await getConversation(userId, conversationId).catch(() => null);
   const marker = parseA2AConversationMarker(conversation?.a2a);
   // 只有「我发起的交换」才有资格把回答落进会话；接访侧收到 answer 说明对方在乱发。
-  if (!marker || marker.role !== 'initiator' || marker.peer_user_id !== message.fromAccount) return false;
+  // 只有「我在这个会话里问过对方」才收对方的回答；别人来访的会话里没有我的提问，
+  // 收到 answer 属于乱发。
+  if (!marker || !isOutboundMarker(marker) || marker.peer_user_id !== message.fromAccount) return false;
 
   const peerName = String(message.fromName || marker.peer_name || message.fromAccount).trim();
   try {

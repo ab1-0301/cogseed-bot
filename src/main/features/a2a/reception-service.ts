@@ -15,7 +15,7 @@ import { safeId } from '../../storage';
 import { createLogger } from '../../logger';
 import { createConversation, getConversation, updateConversation } from '../chats';
 import { getCachedContact } from '../contacts/store';
-import { parseA2AConversationMarker, transitionA2AConversation, type A2AConversationMarker } from './conversation-marker';
+import { isInboundMarker, parseA2AConversationMarker, transitionA2AConversation, type A2AConversationMarker } from './conversation-marker';
 import { planInboundA2A } from './inbound';
 
 const log = createLogger('a2a-reception-service');
@@ -113,7 +113,7 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
     ? { ...plan.marker, peer_name: String(message.fromName || '').trim() || contact.name }
     : (existingMarker ?? transitionA2AConversation(plan.marker, 'active'));
   await updateConversation(userId, conversationId, { a2a: marker });
-  if (marker.role === 'receiver' && plan.needsConfirmation) {
+  if (isInboundMarker(marker) && plan.needsConfirmation) {
     // 等本人确认期间把原文记进本地台账：渲染层收件箱只是内存，重启后靠它恢复。
     // 不写会话记录——确认后开跑会正常入队一条，写两处会让问题在气泡里出现两遍。
     const { rememberPendingReception } = await import('./reception-run');
@@ -162,7 +162,7 @@ export async function confirmReception(
   const conversation = await getConversation(userId, cid).catch(() => null);
   const marker = parseA2AConversationMarker(conversation?.a2a);
   if (!marker) return { error: 'not an a2a conversation' };
-  if (marker.role !== 'receiver') return { error: 'not a reception conversation' };
+  if (!isInboundMarker(marker)) return { error: 'not a reception conversation' };
   if (marker.state !== 'waiting' && marker.state !== 'expired') return { error: 'reception is not waiting' };
 
   // 接待范围按「工作空间（空间）」选，不再让本人手填路径：空间 id → 该空间的
@@ -223,7 +223,7 @@ export async function declineReception(
   const conversation = await getConversation(userId, cid).catch(() => null);
   const marker = parseA2AConversationMarker(conversation?.a2a);
   if (!marker) return { error: 'not an a2a conversation' };
-  if (marker.role !== 'receiver') return { error: 'not a reception conversation' };
+  if (!isInboundMarker(marker)) return { error: 'not a reception conversation' };
   if (marker.state !== 'waiting') return { error: 'reception is not waiting' };
   const next = transitionA2AConversation(marker, 'refused');
   await updateConversation(userId, cid, { a2a: next });
@@ -252,7 +252,7 @@ export async function listPendingReceptions(userId: string): Promise<PendingRece
   const waiting = new Map<string, A2AConversationMarker>();
   for (const conversation of conversations) {
     const marker = parseA2AConversationMarker((conversation as { a2a?: unknown }).a2a);
-    if (!marker || marker.role !== 'receiver' || marker.state !== 'waiting') continue;
+    if (!marker || !isInboundMarker(marker) || marker.state !== 'waiting') continue;
     const cid = String(conversation.conversation_id || '');
     if (cid) waiting.set(cid, marker);
   }

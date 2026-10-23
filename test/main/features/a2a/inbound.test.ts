@@ -44,7 +44,7 @@ describe('a2a inbound › confirmation rules', () => {
     if ('rejected' in plan) throw new Error('expected a plan');
     expect(plan.kind).toBe('open');
     expect(plan.needsConfirmation).toBe(true);
-    expect(plan.marker).toMatchObject({ role: 'receiver', peer_user_id: peer, state: 'waiting' });
+    expect(plan.marker).toMatchObject({ inbound: true, peer_user_id: peer, state: 'waiting' });
     expect(plan.marker.exchange_id).toBe(question.conversation_id);
   });
 
@@ -53,7 +53,7 @@ describe('a2a inbound › confirmation rules', () => {
       extension: question,
       localUserId: local,
       peerUserId: peer,
-      existingMarker: { role: 'receiver', peer_user_id: peer, state: 'active', workspace: '/ws/a' },
+      existingMarker: { inbound: true, peer_user_id: peer, state: 'active', workspace: '/ws/a' },
     });
     if ('rejected' in plan) throw new Error('expected a plan');
     expect(plan.kind).toBe('continue');
@@ -67,7 +67,7 @@ describe('a2a inbound › confirmation rules', () => {
       extension: question,
       localUserId: local,
       peerUserId: peer,
-      existingMarker: { role: 'receiver', peer_user_id: 'cs_someone_else', state: 'active' },
+      existingMarker: { inbound: true, peer_user_id: 'cs_someone_else', state: 'active' },
     })).toEqual({ rejected: 'wrong_direction' });
   });
 });

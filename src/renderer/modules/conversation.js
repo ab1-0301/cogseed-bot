@@ -6403,9 +6403,10 @@ function _renderConversationTimeBucketList(items, itemOpts = {}) {
 function _convA2aBadge(conversation) {
   const marker = conversation && conversation.a2a;
   if (!marker || !marker.state || marker.state === 'ended') return '';
-  const label = marker.role === 'receiver' ? t('chat.a2a.incoming') : t('chat.a2a.badge');
+  const inbound = marker.inbound === true || marker.role === 'receiver';
+  const label = inbound ? t('chat.a2a.incoming') : t('chat.a2a.badge');
   // 接访会话等的是本人确认：读成「等待对方接受」会让用户以为在等对面回话。
-  const stateKey = marker.role === 'receiver' && marker.state === 'waiting'
+  const stateKey = inbound && marker.state === 'waiting'
     ? 'chat.a2a.incoming_waiting'
     : `chat.a2a.${marker.state}`;
   const stateText = t(stateKey);
@@ -6826,7 +6827,10 @@ const _a2aRoleCache = new Map();
 function _a2aRoleFor(cid) {
   if (!cid) return '';
   const conversation = _conversationById(cid);
-  const role = conversation && conversation.a2a ? String(conversation.a2a.role || '') : '';
+  const a2a = conversation && conversation.a2a ? conversation.a2a : null;
+  const role = a2a
+    ? ((a2a.inbound === true || a2a.role === 'receiver') ? 'receiver' : 'initiator')
+    : '';
   if (role) {
     _a2aRoleCache.set(cid, role);
     return role;

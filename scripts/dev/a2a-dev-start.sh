@@ -4,6 +4,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+# 对端是 messaging variant 的独立 checkout（本仓库的 variant 被锁成 cogseed，
+# 同仓开不出第二个 variant）。改了跨方协议时记得把 src/main、src/renderer 同步过去。
 PEER="${A2A_PEER_DIR:-$HOME/Documents/CogSeed-2}"
 FIXTURE="$HOME/.cogseed/a2a-dev/fixture.json"
 LOGS="$HOME/.cogseed/a2a-dev/logs"

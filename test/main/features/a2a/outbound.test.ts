@@ -73,14 +73,15 @@ describe('a2a outbound › the initiator conversation', () => {
   it('relays the question and opens a conversation marked as the initiator side', async () => {
     await seedContact();
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
-    const { a2aDirectionalConversationId } = await import('../../../../src/main/features/a2a/extensions');
+    const { a2aConversationId } = await import('../../../../src/main/features/a2a/extensions');
     const chats = await import('../../../../src/main/features/chats');
     const send = vi.fn(async () => ({ messageId: 'out-1' }));
     const record = vi.fn(async () => {});
 
     const result = await sendA2AQuestion(USER, { contactUserId: PEER, text: '报价能给八折吗？' }, { ...deps(), send, record });
 
-    const expectedCid = a2aDirectionalConversationId(ME, PEER);
+    // 一个联系人一条会话：两个方向共用无序 id。
+    const expectedCid = a2aConversationId(ME, PEER);
     expect(result).toEqual({ sent: true, conversationId: expectedCid });
     expect(send).toHaveBeenCalledWith({
       to: PEER,
@@ -90,7 +91,7 @@ describe('a2a outbound › the initiator conversation', () => {
     });
     const stored = await chats.getConversation(USER, expectedCid);
     expect(stored?.a2a).toMatchObject({
-      role: 'initiator',
+      outgoing: true,
       peer_user_id: PEER,
       peer_name: 'Alice',
       state: 'active',
@@ -152,7 +153,7 @@ describe('a2a outbound › the peer assistant reply', () => {
     await chats.createConversation(USER, { conversationId: answer.conversationId, title: '与 Alice 的对话' });
     await chats.updateConversation(USER, answer.conversationId, {
       a2a: {
-        role: 'initiator',
+        outgoing: true,
         peer_user_id: PEER,
         peer_name: 'Alice',
         state,

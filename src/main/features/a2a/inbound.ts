@@ -16,7 +16,7 @@
  */
 
 import type { A2AExtension } from './extensions';
-import type { A2AConversationMarker } from './conversation-marker';
+import { isInboundMarker, type A2AConversationMarker } from './conversation-marker';
 
 export type A2AInboundRejection =
   | 'not_for_me'
@@ -67,7 +67,8 @@ export function planInboundA2A(input: A2AInboundInput): A2AInboundPlan {
 
   const workspace = samePeer ? existingMarker?.workspace : undefined;
 
-  if (samePeer && existingMarker?.state === 'active') {
+  // 只有「本人已经接受过来访」才免确认；我单向问过对方（outgoing）不算。
+  if (samePeer && isInboundMarker(existingMarker) && existingMarker?.state === 'active') {
     return {
       kind: 'continue',
       needsConfirmation: false,
@@ -80,7 +81,8 @@ export function planInboundA2A(input: A2AInboundInput): A2AInboundPlan {
     // 首次来访：等待接收方本人确认（D-04），助手此时还不会回答。
     needsConfirmation: true,
     marker: {
-      role: 'receiver',
+      ...(existingMarker || {}),
+      inbound: true,
       peer_user_id: peerUserId,
       state: 'waiting',
       ...(extension.assistant_agent_id ? { assistant_agent_id: extension.assistant_agent_id } : {}),
@@ -99,6 +101,6 @@ export function canReplyToPeer(
   marker: A2AConversationMarker | null | undefined,
   hasOutboundText: boolean,
 ): boolean {
-  if (!marker || marker.role !== 'receiver' || marker.state !== 'active') return false;
+  if (!marker || !isInboundMarker(marker) || marker.state !== 'active') return false;
   return hasOutboundText;
 }

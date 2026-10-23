@@ -13,7 +13,7 @@ import * as crypto from 'node:crypto';
 import { createLogger } from '../../logger';
 import { requestActionApproval, type ActionApprovalResult } from '../action_approval';
 import { isA2AReceptionRequest } from '../cogseed_backend/runtime-tool-policy';
-import { parseA2AConversationMarker } from './conversation-marker';
+import { isInboundMarker, parseA2AConversationMarker } from './conversation-marker';
 
 const log = createLogger('a2a-reception-approval');
 
@@ -40,7 +40,7 @@ export async function receptionWriteApprovalForConversation(
   const { getConversation } = await import('../chats');
   const conversation = await getConversation(userId, cid).catch(() => null);
   const marker = parseA2AConversationMarker(conversation?.a2a);
-  if (!marker || marker.role !== 'receiver' || marker.state !== 'active') return null;
+  if (!marker || !isInboundMarker(marker) || marker.state !== 'active') return null;
   return (input) => requestReceptionWriteApproval({
     userId,
     // 群聊回合没有 runtime request/session id：用会话 id 拼一个稳定值，只用于审计。

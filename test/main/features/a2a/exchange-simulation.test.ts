@@ -87,7 +87,7 @@ describe('a2a exchange simulation › both sides on one machine', () => {
 
     // ③ B 侧该会话的运行被收口：只读授权工作区，写/命令/连接器全关（D-18/AC-15）。
     const stored = await chats.getConversation(B, 'conv-b-incoming');
-    expect(stored?.a2a).toMatchObject({ role: 'receiver', state: 'active' });
+    expect(stored?.a2a).toMatchObject({ inbound: true, state: 'active' });
     const receptionPolicy = scope.toolPolicyForConversation(
       { fileRead: 'explicit_roots', fileWrite: 'explicit_writable_roots', shell: 'allow_with_confirmation', skillRun: 'none', network: 'none', connectors: 'enabled' },
       stored?.a2a,
@@ -122,7 +122,7 @@ describe('a2a exchange simulation › both sides on one machine', () => {
 
     // ⑦ A 自己的会话不受接待限制：它是发起方，不是接访方（AC-05）。
     const initiatorMarker = marker.parseA2AConversationMarker({
-      role: 'initiator', peer_user_id: B, state: 'active', exchange_id: exchangeId,
+      outgoing: true, peer_user_id: B, state: 'active', exchange_id: exchangeId,
     });
     const initiatorPolicy = scope.toolPolicyForConversation(
       { fileRead: 'explicit_roots', fileWrite: 'explicit_writable_roots', shell: 'allow_with_confirmation', skillRun: 'none', network: 'none', connectors: 'enabled' },

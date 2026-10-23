@@ -19,7 +19,7 @@
  */
 
 import type { RuntimeToolPolicy } from '../cogseed_runtime/kernel/types';
-import type { A2AConversationMarker } from './conversation-marker';
+import { isInboundMarker, type A2AConversationMarker } from './conversation-marker';
 
 /**
  * The ceiling for a reception run: read inside the granted roots, write/execute only
@@ -74,7 +74,7 @@ export function applyA2AReceptionScope(base: RuntimeToolPolicy | null | undefine
 
 /** Whether this conversation is a reception run at all. */
 export function isReceptionRun(marker: A2AConversationMarker | null | undefined): boolean {
-  return !!marker && marker.role === 'receiver' && marker.state === 'active';
+  return !!marker && isInboundMarker(marker) && marker.state === 'active';
 }
 
 /**

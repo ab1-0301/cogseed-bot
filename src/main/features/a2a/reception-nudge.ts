@@ -13,7 +13,7 @@
 import { createLogger } from '../../logger';
 import { t } from '../../i18n';
 import { getConversation, updateConversation } from '../chats';
-import { parseA2AConversationMarker } from './conversation-marker';
+import { isInboundMarker, parseA2AConversationMarker } from './conversation-marker';
 import { sendRelayMessage, type RelayMessage } from './relay-client';
 
 const log = createLogger('a2a-reception-nudge');
@@ -113,7 +113,7 @@ async function sendNudge(
 ): Promise<void> {
   const conversation = await getConversation(userId, conversationId).catch(() => null);
   const marker = parseA2AConversationMarker(conversation?.a2a);
-  if (!marker || marker.role !== 'receiver' || marker.state !== 'waiting' || marker.nudged) return;
+  if (!marker || !isInboundMarker(marker) || marker.state !== 'waiting' || marker.nudged) return;
 
   const send = deps.send ?? sendRelayMessage;
   const sent = await send({
