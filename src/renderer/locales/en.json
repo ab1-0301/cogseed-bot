@@ -10819,14 +10819,12 @@
   "a2a.source_reply": "Reply to {name}",
   "a2a.relay.title": "Messages from the other side",
   "a2a.relay.reply": "Reply",
-  "a2a.relay.reply_prompt": "Reply to the sender",
   "a2a.reception.awaiting": "Waiting for you to accept",
   "a2a.reception.answering": "The assistant is answering",
   "a2a.reception.answered": "The assistant replied",
   "a2a.reception.failed": "No answer was sent",
   "a2a.reception.answered_by_me": "Sent",
   "a2a.reception.confirm": "Accept reception",
-  "a2a.reception.direct_reply": "Reply myself",
   "a2a.reception.decline": "Not now",
   "a2a.reception.modal_title": "Accept reception",
   "a2a.reception.workspace": "Reception scope (workspace)",
@@ -10854,7 +10852,6 @@
   "a2a.reception.assistant_unavailable": "That agent cannot receive visitors (disabled or running outside this machine). Pick another one.",
   "action_approval.reason.file_write": "write into the receiver workspace",
   "chat.a2a.incoming_waiting": "Waiting for you",
-  "a2a.relay.open": "Open",
   "a2a.peer_assistant_generic": "The other side's assistant",
   "a2a.visitor_generic": "Visitor"
 }

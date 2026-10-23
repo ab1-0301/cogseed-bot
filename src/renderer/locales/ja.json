@@ -8302,14 +8302,12 @@
   "cognition.activity_archived_version": "アーカイブ v{n}",
   "a2a.relay.title": "相手からのメッセージ",
   "a2a.relay.reply": "返信",
-  "a2a.relay.reply_prompt": "相手に返信",
   "a2a.reception.awaiting": "受け入れの確認待ち",
   "a2a.reception.answering": "アシスタントが回答中",
   "a2a.reception.answered": "アシスタントが回答しました",
   "a2a.reception.failed": "回答できませんでした",
   "a2a.reception.answered_by_me": "返信済み",
   "a2a.reception.confirm": "受け入れを確認",
-  "a2a.reception.direct_reply": "自分で返信",
   "a2a.reception.decline": "今はしない",
   "a2a.reception.modal_title": "受け入れの確認",
   "a2a.reception.workspace": "対応範囲（ワークスペース）",
@@ -8336,7 +8334,6 @@
   "a2a.reception.assistant_unavailable": "このエージェントは対応できません（無効、またはこのマシン外で動作）。別のエージェントを選んでください。",
   "action_approval.reason.file_write": "受信者ワークスペースへの書き込み",
   "chat.a2a.incoming_waiting": "あなたの確認待ち",
-  "a2a.relay.open": "会話を開く",
   "a2a.peer_assistant_generic": "相手のアシスタント",
   "a2a.visitor_generic": "訪問者"
 }

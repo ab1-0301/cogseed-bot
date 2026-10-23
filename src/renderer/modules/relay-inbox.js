@@ -89,8 +89,7 @@
     return `<span class="a2a-relay-state" role="status">${esc(label)}</span>`;
   }
 
-  /** 问题行带接待动作；已经交给助理的就不再给人工回话入口（避免双重回答）。 */
-  /** 等待确认时只给两个选择：接待 / 暂不接待。整行点击＝打开会话（不再单列按钮）。 */
+  /** 等待确认时只给两个选择：接待 / 暂不接待。打开会话靠整行点击，不再单列按钮。 */
   function questionActions(message) {
     if (message.kind !== 'question' || message.relayState !== 'waiting') return '';
     const buttons = [
@@ -114,15 +113,19 @@
     const badge = marks ? marks.visBadge() : '';
     const sourceOnly = String(source).replace(/<span class="a2a-vis"[\s\S]*?<\/span>/g, '');
     // 已处理的条目压成两行；等本人确认的问题保留全文——判定要看完整问题。
-    // 已在当前会话里（transcript 已经把问题显示出来）时不再重复正文。
+    // 进入会话后已处理的条目会被当作已读收掉；等待确认的行留在卡片里，正文照给
+    //（等待态会话记录里没有气泡，这里是唯一能看到问题原文的地方）。
     const compact = !!message.relayState && message.relayState !== 'waiting';
-    return `<div class="a2a-relay-row${compact ? ' is-compact' : ''}" data-relay-message="${esc(message.messageId)}" data-relay-state="${esc(message.relayState || '')}"${message.conversationId ? ` data-relay-cid="${esc(message.conversationId)}"` : ''} title="${esc(tr('a2a.relay.open_hint', '打开这条会话'))}"${message.conversationId ? ' role="link" tabindex="0"' : ''}>
+    // 消息已经在当前会话里（inline）时没有「打开会话」可做；此时行不可点，
+    // 否则点一下就把等待确认的那行收起来，确认按钮跟着消失。
+    const canOpen = !!message.conversationId && !inline;
+    return `<div class="a2a-relay-row${compact ? ' is-compact' : ''}" data-relay-message="${esc(message.messageId)}" data-relay-state="${esc(message.relayState || '')}"${message.conversationId ? ` data-relay-cid="${esc(message.conversationId)}"` : ''}${canOpen ? ` title="${esc(tr('a2a.relay.open_hint', '打开这条会话'))}" role="link" tabindex="0"` : ''}>
         ${sourceOnly}
         ${badge}
         ${stateLine(message)}
         ${questionActions(message)}
-        ${inline ? '' : `<div class="a2a-relay-body">${esc(message.text)}</div>`}
-        ${message.conversationId ? `<span class="a2a-relay-open-mark" aria-hidden="true">${icon('chevron-right')}</span>` : ''}
+        ${inline && message.relayState !== 'waiting' ? '' : `<div class="a2a-relay-body">${esc(message.text)}</div>`}
+        ${canOpen ? `<span class="a2a-relay-open-mark" aria-hidden="true">${icon('chevron-right')}</span>` : ''}
       </div>`;
   }
 
@@ -167,9 +170,12 @@
       try {
         if (typeof root.setView === 'function') root.setView('conversation', cid);
       } catch (_) { /* 视图切换失败不影响收起 */ }
-      if (messageId) drop(messageId);
+      // 等待确认的那条不收起：进了会话它变成行内行（带「确认接待」），收掉就等于
+      // 把确认入口一起删了。已处理的条目才在打开后离场。
+      const row = messageId ? find(messageId) : null;
+      if (messageId && (!row || row.relayState !== 'waiting')) drop(messageId);
     };
-    el.querySelectorAll('[data-relay-cid]').forEach((node) => {
+    el.querySelectorAll('[data-relay-cid][role="link"]').forEach((node) => {
       node.addEventListener('click', () => openRow(node));
       node.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -428,7 +434,13 @@
         // 广播早于 boot 里 currentCid 的赋值，所以这里记下来，render 用它判断
         // 「这条消息是不是已经在当前会话里显示过了」。
         viewCid = detail.view === 'conversation' && detail.cid ? String(detail.cid) : '';
-        if (messages.length) render();
+        // 进入会话＝已读：这条会话里已处理的条目不再留着（否则回到首页又冒出来）。
+        // 等待确认的那条例外——确认入口就在它上面。
+        if (viewCid) {
+          messages = messages.filter((row) => !(row.conversationId === viewCid
+            && row.relayState && row.relayState !== 'waiting'));
+        }
+        render();
       });
     } catch (_) { /* 无 DOM 事件能力 */ }
     void hydratePending(bridge);

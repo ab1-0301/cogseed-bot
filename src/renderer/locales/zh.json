@@ -10819,14 +10819,12 @@
   "a2a.source_reply": "回复 {name}",
   "a2a.relay.title": "来自对方的消息",
   "a2a.relay.reply": "回复",
-  "a2a.relay.reply_prompt": "回复对方",
   "a2a.reception.awaiting": "等你确认是否接待",
   "a2a.reception.answering": "助理正在回答",
   "a2a.reception.answered": "助理已回复",
   "a2a.reception.failed": "没能回答",
   "a2a.reception.answered_by_me": "已回复",
   "a2a.reception.confirm": "确认接待",
-  "a2a.reception.direct_reply": "直接回复",
   "a2a.reception.decline": "暂不接待",
   "a2a.reception.modal_title": "确认接待",
   "a2a.reception.workspace": "接待范围（工作区）",
@@ -10854,7 +10852,6 @@
   "a2a.reception.assistant_unavailable": "这个 Agent 不能接访（未启用或运行在本机之外），请换一个",
   "action_approval.reason.file_write": "写入接收方工作区",
   "chat.a2a.incoming_waiting": "等待你确认",
-  "a2a.relay.open": "打开会话",
   "a2a.peer_assistant_generic": "对方助理",
   "a2a.visitor_generic": "来访者"
 }

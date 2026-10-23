@@ -8302,14 +8302,12 @@
   "cognition.activity_archived_version": "Arquivado v{n}",
   "a2a.relay.title": "Mensagens do outro lado",
   "a2a.relay.reply": "Responder",
-  "a2a.relay.reply_prompt": "Responder ao remetente",
   "a2a.reception.awaiting": "Aguardando sua confirmação",
   "a2a.reception.answering": "O assistente está respondendo",
   "a2a.reception.answered": "O assistente respondeu",
   "a2a.reception.failed": "Não houve resposta",
   "a2a.reception.answered_by_me": "Enviado",
   "a2a.reception.confirm": "Aceitar atendimento",
-  "a2a.reception.direct_reply": "Responder eu mesmo",
   "a2a.reception.decline": "Agora não",
   "a2a.reception.modal_title": "Aceitar atendimento",
   "a2a.reception.workspace": "Escopo do atendimento (workspace)",
@@ -8336,7 +8334,6 @@
   "a2a.reception.assistant_unavailable": "Esse agente não pode receber visitantes (desativado ou rodando fora desta máquina). Escolha outro.",
   "action_approval.reason.file_write": "gravação no workspace do destinatário",
   "chat.a2a.incoming_waiting": "Aguardando você",
-  "a2a.relay.open": "Abrir",
   "a2a.peer_assistant_generic": "Assistente da outra pessoa",
   "a2a.visitor_generic": "Visitante"
 }
