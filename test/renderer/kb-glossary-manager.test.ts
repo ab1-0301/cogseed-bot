@@ -211,6 +211,12 @@ describe('源码契约', () => {
     expect(source).not.toContain('root.uiDrawer');
   });
 
+  it('行本身不打开详情，详情里也不再放编辑/暂停/删除按钮', () => {
+    expect(source).not.toContain('const row = event.target.closest');
+    expect(source).not.toContain('data-detail-action');
+    expect(source).toContain("if (kind === 'more') { openMoreMenu(event, action); return; }");
+  });
+
   it('行内三点菜单包含详情/编辑/暂停/删除，并置于弹窗之上', () => {
     expect(source).toContain("t('kb.glossary.detail', '详情')");
     expect(source).toContain("t('kb.glossary.edit', '编辑')");

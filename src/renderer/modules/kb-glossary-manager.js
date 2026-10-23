@@ -342,14 +342,6 @@
         ...rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`),
         '</dl>',
         `<p class="ui-field__hint">${escapeHtml(t('kb.glossary.detail_risk_hint', '风险可以按你的判断调整：低=命中直接改，中=先给候选，高=每次确认。'))}</p>`,
-        '<div class="kb-glo-detail__actions">',
-        button({ label: t('kb.glossary.edit', '编辑'), role: 'secondary', size: 'sm', attrs: { 'data-detail-action': 'edit' } }),
-        button({
-          label: entry.status === 'paused' ? t('kb.glossary.resume', '启用') : t('kb.glossary.pause', '暂停'),
-          role: 'ghost', size: 'sm', attrs: { 'data-detail-action': 'toggle' },
-        }),
-        button({ label: t('kb.glossary.delete', '删除'), role: 'danger', size: 'sm', attrs: { 'data-detail-action': 'delete' } }),
-        '</div>',
         '</div>',
       ].join('');
       const modal = root.uiModal({
@@ -357,14 +349,6 @@
         size: 'md',
         closeLabel: t('kb.transcriptCorrect.close', '关闭'),
         bodyHtml,
-      });
-      modal.dialog.addEventListener('click', (event) => {
-        const action = event.target.closest?.('[data-detail-action]')?.getAttribute('data-detail-action');
-        if (!action) return;
-        modal.close('action');
-        if (action === 'edit') openEdit(entry);
-        else if (action === 'toggle') void toggleStatus(entry.id, entry.status);
-        else if (action === 'delete') void deleteOne(entry.id);
       });
     }
 
@@ -1800,11 +1784,7 @@
     }
 
     async function onClick(event) {
-      const row = event.target.closest?.('[data-glo-row]');
-      if (row && !event.target.closest('[data-glo-select], [data-glo-menu], .kb-glo__select')) {
-        const target = state.entries.find((e) => e.id === row.getAttribute('data-glo-row'));
-        if (target) { openDetail(target); return; }
-      }
+      // 行本身不再打开详情：只有行尾 ⋯ 菜单里的「详情」可以进。
       const menu = event.target.closest('[data-glo-menu]');
       if (menu) {
         const id = menu.getAttribute('data-glo-menu');
