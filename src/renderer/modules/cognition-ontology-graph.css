@@ -218,3 +218,101 @@
   stroke: var(--og-green);
   stroke-width: 1.5;
 }
+/* Global module details dock as a side column so the canvas keeps its height. */
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-body:not(.is-collapsed) {
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-canvas {
+  height: 100%;
+  min-height: 0;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector {
+  width: auto;
+  min-height: 0;
+  max-height: none;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0;
+  border-left: 1px solid #e7eedf;
+  padding: 18px;
+  background: #fff;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector-close {
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 1px 4px;
+  background: transparent;
+  color: #8a9b8e;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector-close:hover {
+  background: #f1f5f1;
+  color: #2f5f43;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #eef3ef;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector-actions .cog-og-open {
+  margin-top: 0;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector-actions [data-og-module-graph] {
+  flex-basis: 100%;
+  justify-content: center;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-body.is-collapsed .cog-og-inspector {
+  display: none;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector [contenteditable="true"]:hover {
+  background: transparent;
+}
+#ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector [contenteditable="true"]:focus {
+  background: #f6faf5;
+  box-shadow: inset 0 0 0 1px #dbe8dc;
+}
+.cog-og--global:has(.cog-og-body:not(.is-collapsed)) .cog-og-toolbar {
+  right: 352px;
+}
+@media (max-width: 900px) {
+  #ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-body:not(.is-collapsed) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  #ca-root .ontology-workspace.ont-prototype .cog-og--global .cog-og-inspector {
+    max-height: 42%;
+    border-left: 0;
+    border-top: 1px solid #e7eedf;
+  }
+  .cog-og--global:has(.cog-og-body:not(.is-collapsed)) .cog-og-toolbar {
+    right: 12px;
+  }
+}

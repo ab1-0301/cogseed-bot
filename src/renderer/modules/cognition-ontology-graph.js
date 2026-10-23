@@ -842,12 +842,8 @@
         body = `<p>${escapeHtml(read(record.moduleId)?.name || '')} → ${escapeHtml(read(record.targetModuleId)?.name || '')}</p>`;
       } else body = record.description == null ? '' : field('description', record.description);
       const title = record.name == null ? `<h3>${escapeHtml(name)}</h3>` : field('name', record.name, 'h3');
-      const closeInspector = isStar()
-        ? button('×', 'cog-og-inspector-close', { 'data-og-inspector-close': '', 'aria-label': text('closeDetails', '关闭记录详情') }, 'ghost')
-        : '';
-      const kindMarkup = kind => isStar()
-        ? `<div class="cog-og-inspector-head"><div class="cog-og-inspector-kind">${escapeHtml(kind)}</div>${closeInspector}</div>`
-        : `<div class="cog-og-inspector-kind">${escapeHtml(kind)}</div>`;
+      const closeInspector = button('×', 'cog-og-inspector-close', { 'data-og-inspector-close': '', 'aria-label': text('closeDetails', '关闭记录详情') }, 'ghost');
+      const kindMarkup = kind => `<div class="cog-og-inspector-head"><div class="cog-og-inspector-kind">${escapeHtml(kind)}</div>${closeInspector}</div>`;
       if (isStar() && selection.kind === 'node' && record.kind === 'entity') {
         panel.innerHTML = `${kindMarkup(text('objects', '具体对象'))}<div class="cog-og-inspector-body">${title}${body}</div>`;
         return;
@@ -855,10 +851,11 @@
       const moduleGraphButton = !isStar() && record.kind === 'module' && typeof current.onOpenModuleGraph === 'function'
         ? button(text('viewModuleGraph', '查看本体内关系图'), 'cog-og-open primary', { 'data-og-module-graph': record.id }, 'primary')
         : '';
-      const details = `${title}${body}<h4>${escapeHtml(text('source', '来源'))}</h4><p class="cog-og-muted">${escapeHtml(source(record))}</p>${moduleGraphButton}${current.prototype ? button(text('expandConnections', '展开邻近联系'), 'cog-og-open', { 'data-og-focus': record.id }) : ''}${button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind })}`;
+      const bodyMarkup = `${title}${body}<h4>${escapeHtml(text('source', '来源'))}</h4><p class="cog-og-muted">${escapeHtml(source(record))}</p>`;
+      const actions = `${moduleGraphButton}${current.prototype ? button(text('expandConnections', '展开邻近联系'), 'cog-og-open', { 'data-og-focus': record.id }) : ''}${button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind })}`;
       panel.innerHTML = isStar()
-        ? `${kindMarkup(text(record.kind, record.kind))}<div class="cog-og-inspector-body">${details}</div>`
-        : `${kindMarkup(text(record.kind, record.kind))}${details}`;
+        ? `${kindMarkup(text(record.kind, record.kind))}<div class="cog-og-inspector-body">${bodyMarkup}${actions}</div>`
+        : `${kindMarkup(text(record.kind, record.kind))}<div class="cog-og-inspector-body">${bodyMarkup}</div><div class="cog-og-inspector-actions">${actions}</div>`;
     }
     function render(preserveCamera = false) {
       projected = projection();
@@ -984,7 +981,7 @@
       if (closeInspector) {
         selection = null; collapsed = true; expandedInspectorId = '';
         container.querySelector('.cog-og-body')?.classList.add('is-collapsed');
-        inspector(); paint();
+        inspector(); if (isStar()) paint(); else fit();
         return;
       }
       const expandInspector = event.target.closest('[data-og-inspector-expand]');
