@@ -383,15 +383,20 @@
           activityEditors.delete(id);
         }
         NS.notify();
-        const detail = document.querySelector?.('.ca-activity-detail');
-        const body = detail?.querySelector('.ca-activity-detail-body');
-        if (body) body.scrollTop = act === 'activity-edit' ? 0 : activityReadingPositions.get(id) || 0;
-        detail?.querySelector(act === 'activity-edit' ? candidate.proposalTarget === 'ontology' ? '[data-f="judgment"]' : '[data-f]' : '[data-act="activity-edit"]')?.focus({ preventScroll: act !== 'activity-edit' });
+        const restoreFocus = () => {
+          const detail = document.querySelector?.('.ca-activity-detail');
+          const body = detail?.querySelector('.ca-activity-detail-body');
+          if (body) body.scrollTop = act === 'activity-edit' ? 0 : activityReadingPositions.get(id) || 0;
+          detail?.querySelector(act === 'activity-edit' ? candidate.proposalTarget === 'ontology' ? '[data-f="judgment"]' : '[data-f]' : '[data-act="activity-edit"]')?.focus({ preventScroll: act !== 'activity-edit' });
+        };
+        // notify replaces the detail DOM in the next frame; focus the new node.
+        if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(restoreFocus);
+        else restoreFocus();
         return true;
       }
       if (act === 'formation-recheck') {
         if (activityDrafts.has(id)) {
-          await NS.alertUser(T('cognition.formation_recheck_save_first', '请保留当前修改后，核对关联本体建议。'));
+          await NS.alertUser(T('cognition.formation_recheck_save_first', '请先点「保存修改并校验」保留当前修改，再核对关联本体建议。'));
           return true;
         }
         await NS.actions.recheckCandidateFormation(id);
@@ -504,10 +509,15 @@
             (S.activityDraftValidation || (S.activityDraftValidation = {}))[id] = true;
             if (S.activityHistory?.[id]) S.activityHistory[id].loaded = false;
             NS.toast(candidate.proposalTarget === 'ontology' ? T('cognition.ontology_request_saved', '要求已保存。请重新生成建议，核对结果后确认。') : T('cognition.activity_draft_saved', '修改已保存；正式保存仍以最新校验结果为准。'), 'success'); NS.notify();
-            const body = document.querySelector?.('.ca-activity-detail-body');
-            if (body) body.scrollTop = activityReadingPositions.get(id) || 0;
-            if (candidate.proposalTarget === 'ontology') this.focusFormationRecovery(id, operation);
-            else document.querySelector?.('.ca-activity-detail [data-act="activity-edit"]')?.focus({ preventScroll: true });
+            const restoreAfterSave = () => {
+              const body = document.querySelector?.('.ca-activity-detail-body');
+              if (body) body.scrollTop = activityReadingPositions.get(id) || 0;
+              if (candidate.proposalTarget === 'ontology') this.focusFormationRecovery(id, operation);
+              else document.querySelector?.('.ca-activity-detail [data-act="activity-edit"]')?.focus({ preventScroll: true });
+            };
+            // notify replaces the detail DOM in the next frame; restore scroll and focus there.
+            if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(restoreAfterSave);
+            else restoreAfterSave();
           } else {
             if (!(await mayLeaveActivity())) return true;
             const result = await NS.api.call('recall.candidates.defer', { candidateId: id });

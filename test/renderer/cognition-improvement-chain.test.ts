@@ -74,6 +74,8 @@ function ensureModule(): { cogAssets: Record<string, unknown>; domRoot: { innerH
         sourceIssues: 0, failedTasks: 0, coveredAssets: 0, proofCount: 0, attention: 0,
       };
     },
+    // views.js 的骨架门控；本文件只关心候选详情，直接视为已加载。
+    isRouteLoading: () => false,
     store: { loaded: true, loading: false, errors: [], route: { name: 'activity' } },
   };
   domRoot = { innerHTML: '' };

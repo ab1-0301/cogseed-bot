@@ -100,6 +100,8 @@ describe('cognition-assets a11y(Phase 10)', () => {
     expect(app3).toContain('#ca-scroll');
     expect(app3).toMatch(/preventScroll/);
     expect(app3).toContain('data-go-asset="${CSS.escape');
-    expect(app3).toContain('scroll.querySelector(\'button, [role="button"]\')');
+    // Drawer 打开时回落范围收敛到 drawer，找不到再回全域首个可聚焦控件。
+    expect(app3).toContain("first('button, [role=\"button\"]')");
+    expect(app3).toContain('const scope = drawer || scroll');
   });
 });

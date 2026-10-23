@@ -256,7 +256,7 @@
         ? foldValue(`${T('cognition.chain_uncertainty_label', '还不确定的地方')}：${String(candidate.uncertainty).trim()}`)
         : '',
       String(candidate.value || '').trim()
-        ? foldValue(`${T('cognition.detail_future_use', '用途')}：${String(candidate.value).trim()}`)
+        ? foldValue(`${T('cognition.chain_value_label', '带来的价值')}：${String(candidate.value).trim()}`)
         : '',
     ].filter(Boolean).join('');
     const reasonField = field(
@@ -835,7 +835,17 @@
           : key === 'validity' ? [record.validity?.from || missing(), record.validity?.until || T('cognition.formation_no_end', '未设结束日期'), record.validity?.timezone].filter(Boolean).join(' · ')
           : key === 'versionPolicy' ? record.versionPolicy === 'pinned' ? 'v' + record.targetVersion : T('cognition.formation_current_version', '跟随有效版本') : record[key];
         const name = after.name || named(after.subjectId, afterRecords);
-        const heading = changes.length > 1 || !standalone ? `<h4>${esc(name)}</h4>` : '';
+        const heading = changes.length > 1 || !standalone ? `<h4>${esc(boxName(change.box))} · ${esc(name)}</h4>` : '';
+        const cleanSourceLabel = value => {
+          const raw = String(value || '').trim();
+          const strip = NS.ui?.stripInternalIds;
+          return strip ? strip(raw) : raw;
+        };
+        const sourceLine = record => record?.source?.label
+          ? read(T('cognition.activity_evidence_title', '来源与证据'), cleanSourceLabel(record.source.label)) : '';
+        const versionLine = before
+          ? read(T('cognition.activity_target_label', '目标 / 版本'), T('cognition.formation_versions', '原 v{before} → 新 v{after}', { before: String(before.version), after: String(after.version) }))
+          : '';
         bodies.push(`<article class="ca-review-ontology-change">${heading}${mainKeys.length === 1
           ? `<p class="content-text">${esc(value(after, mainKeys[0], afterRecords) || missing())}</p>`
           : mainKeys.map(key => read(labels[key], value(after, key, afterRecords))).join('')}</article>`);
@@ -846,7 +856,7 @@
         const needsComparison = changed.some(key => ['condition', 'exception', 'validity', 'object'].includes(key)
           || JSON.stringify(safetyTerms(value(before, key, beforeRecords))) !== JSON.stringify(safetyTerms(value(after, key, afterRecords))))
           || changedStructure.length > 0;
-        if (!before || changed.length || changedStructure.length) previous.push(`<article class="ca-detail-group">${heading}
+        if (!before || changed.length || changedStructure.length) previous.push(`<article class="ca-detail-group">${heading}${versionLine}${sourceLine(before)}${sourceLine(after)}
           ${before ? `<details${needsComparison ? ' open' : ''}><summary>${esc(T('cognition.activity_previous_content', '修改前内容'))}</summary>${changed.map(key => read(labels[key], value(before, key, beforeRecords))).join('')}${changedStructure.length ? recordHtml(before, beforeRecords, changedStructure) : ''}</details>${changedStructure.length ? `<section><h4>${esc(T('cognition.formation_after', '拟保存内容'))}</h4>${recordHtml(after, afterRecords, changedStructure)}</section>` : ''}` : `<p class="note">${esc(T('cognition.formation_new_record', '此前没有这条记录'))}</p>`}</article>`);
         structures.push(`<article class="ca-detail-group">${heading}${recordHtml(after, afterRecords)}${before ? activityFold(T('cognition.ontology_original_record', '修改前的完整记录'), recordHtml(before, beforeRecords)) : ''}</article>`);
       }
@@ -1068,11 +1078,12 @@
         </div>`;
       return `
         ${candidate.autoReview?.eligible === false && candidate.autoReview.reasons?.length ? `<div class="ca-review-notice"><strong>${esc(T('cognition.activity_manual_review', '保留人工确认'))}</strong><p>${esc(candidate.autoReview.reasons.map(autoReviewReasonText).join('；'))}</p></div>` : ''}
+        ${!ontologyOnly && (terminal || candidate.contentCategory == null) ? read(T('cognition.content_category', '分类'), NS.ui.contentCategoryLabel(candidate)) : ''}
         ${formation?.alerts || ''}
         ${conflictHtml}${conflictHtml ? `<p class="note">${esc(T('cognition.candidate_status_pending', '待确认'))}</p>` : ''}
         ${candidate.activityDeferredAt ? `<p class="note">${esc(T('cognition.activity_deferred_hint', '已标记稍后处理，仍保留在需要关注中。'))}</p>` : ''}
         ${edit ? input('summary', ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), candidate.summary) : ''}
-        ${!ontologyOnly && edit ? window.uiField({ id: `ca-cand-category-${candidate.id}`, label: T('cognition.content_category', '分类'), showRequirement: false, control: { kind: 'select', native: true, value: NS.ui.contentCategoryOf(candidate), options: NS.ui.CONTENT_CATEGORIES.map(([value, key, fallback]) => ({ value, label: T(key, fallback) })), attrs: { 'data-f': 'contentCategory' } } }) : ''}
+        ${!ontologyOnly && !terminal && (edit || candidate.contentCategory != null) ? window.uiField({ id: `ca-cand-category-${candidate.id}`, label: T('cognition.content_category', '分类'), showRequirement: false, control: { kind: 'select', native: true, value: NS.ui.contentCategoryOf(candidate), options: NS.ui.CONTENT_CATEGORIES.map(([value, key, fallback]) => ({ value, label: T(key, fallback) })), attrs: { 'data-f': 'contentCategory' } } }) : ''}
         ${awaitingSaved ? `<p role="status">${esc(T('cognition.detail_saved_unavailable', '保存版本尚未读到，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.promotedAssetId })}` : NS.ui.cognitionContentFields(display, {
           ontologyOnly, controls: edit ? {
             statement: window.uiTextarea({ id: `ca-cand-body-${candidate.id}`, value: candidate.judgment || '', ariaLabel: T('cognition.asset_content_section', '内容'), attrs: { 'data-f': 'judgment', rows: 5, maxlength: 4000 } }),
@@ -1095,6 +1106,7 @@
         ${formation?.details || ''}${!awaitingSaved ? activityFold(T('cognition.detail_related', '关联认知与本体'), NS.ui.cognitionRelated(display)) : ''}
         ${terminal ? '' : `<section class="ca-review-impact"><h3>${esc(T('cognition.activity_impact_title', '保存的影响'))}</h3>
           <p class="note">${esc(activityImpact(candidate))}</p>
+          <p class="note">${esc(T('cognition.formation_atomic_hint', '认知和相互依赖的本体变化作为一次决定共同保存，并在保存前重新核对版本；不会只保存其中一半。保存不代表任务已采用。'))}</p>
           ${candidate.scopePolicy && Object.keys(candidate.scopePolicy).length ? `<details class="details ca-review-permissions"><summary>${esc(T('cognition.detail_permissions', '查看使用权限'))}</summary>${candidateScopeField(candidate, { includeTaskConditions: false })}</details>` : ''}
 
           ${blockReasons.length ? `<div class="ca-review-notice" role="status"><strong>${esc(T('cognition.detail_block_title', '保存前还需要处理'))}</strong><p>${esc(blockReasons.join('；'))}</p></div>` : ''}

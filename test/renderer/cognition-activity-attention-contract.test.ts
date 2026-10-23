@@ -46,7 +46,7 @@ describe('系统活动真实需要关注合同', () => {
     const html = loaded.render();
     expect(loaded.ns.activityModel().attention.map((row: any) => row.key)).toEqual(['candidate:ready']);
     expect(loaded.store.candidates).toHaveLength(13);
-    expect(html).toContain('data-act="activity-save-draft"');
+    expect(html).toContain('data-act="activity-edit"');
     expect(html).not.toContain('data-act="cand-organize-ontology"');
     loaded.store.route.candidateId = 'legacy';
     const legacy = loaded.render();
@@ -87,7 +87,7 @@ describe('系统活动真实需要关注合同', () => {
       const html = loaded.render();
       expect(loaded.ns.activityModel().attention.map((row: any) => row.key)).toEqual(['candidate:formed']);
       expect(html).toContain('保存结果待核对');
-      for (const act of ['cand-adopt-with-form', 'activity-save-draft', 'cand-decide', 'activity-defer']) expect(html).toContain(`data-act="${act}"`);
+      for (const act of ['cand-adopt-with-form', 'activity-edit', 'cand-decide', 'activity-defer']) expect(html).toContain(`data-act="${act}"`);
       expect(html).not.toContain('失败待重试');
       expect(html).not.toContain('data-act="capture-retry"');
       loaded.store.candidates[0] = { ...formed, status: 'confirmed', promotedAssetId: 'saved-asset' };

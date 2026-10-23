@@ -11235,7 +11235,7 @@
   "cognition.formation_recheck_progress": "正在结合已保存的认知修改、来源与当前本体重新核对；完成后仍需你确认整体变化。",
   "cognition.formation_recheck_complete": "已重新核对。请阅读更新后的整体差异，再决定是否确认保存。",
   "cognition.formation_recheck_failed": "重新核对未完成。原建议和已保存修改仍保留，可重试。",
-  "cognition.formation_recheck_save_first": "请保留当前修改后，核对关联本体建议。",
+  "cognition.formation_recheck_save_first": "请先点「保存修改并校验」保留当前修改，再核对关联本体建议。",
   "cognition.formation_scope_exceeds_cognition": "关联本体的可用范围超出了这条认知的范围，需重新比较并保留来源限制。",
   "cognition.formation_source_changed": "原文已变化或来源暂不可用，本次没有正式保存。请核对来源后刷新；原文变化需通过夜间发现重新核对。",
   "cognition.usage_model_assisted": "模型辅助检查",

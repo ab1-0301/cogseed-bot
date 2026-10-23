@@ -8658,7 +8658,7 @@
   "cognition.formation_recheck_progress": "Verificando as edições salvas com as fontes e a ontologia atual. Depois, você ainda precisará confirmar todas as mudanças.",
   "cognition.formation_recheck_complete": "Verificação concluída. Leia a comparação completa atualizada antes de decidir se deseja confirmar e salvar.",
   "cognition.formation_recheck_failed": "A verificação não terminou. A proposta anterior e as edições salvas foram preservadas. Você pode tentar novamente.",
-  "cognition.formation_recheck_save_first": "Mantenha as edições atuais antes de verificar a proposta de ontologia.",
+  "cognition.formation_recheck_save_first": "Use “Salvar alterações e validar” para manter suas edições e depois verifique a proposta de ontologia relacionada.",
   "cognition.formation_scope_exceeds_cognition": "O escopo de uso da ontologia relacionada excede o desta cognição. Compare as mudanças novamente e preserve as restrições das fontes.",
   "cognition.formation_source_changed": "O texto original mudou ou uma fonte está indisponível. Nada foi salvo formalmente. Confira as fontes e atualize. As mudanças no texto original precisam ser verificadas pela descoberta noturna.",
   "cognition.usage_model_assisted": "Verificação assistida por modelo",

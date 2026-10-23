@@ -1937,31 +1937,6 @@
       busy[proofId] = true;
       try {
       const details = Object.assign({}, extra || {});
-      if (feedback === 'positive' && !details.baselineExecutionId && typeof window.uiChoice === 'function') {
-        const [history, runs] = await Promise.all([
-          api.call('recall.proofs.list', { assetId: String(store.route.assetId || '') }),
-          api.call('p3394.execution.list', {}),
-        ]);
-        const transfer = (history.proofs || []).find(item => item.transfer?.id === proofId)?.transfer;
-        const current = (runs.executions || []).find(item => item.executionId === transfer?.receiptExecutionId);
-        const baselines = (runs.executions || []).filter(item => item.status === 'completed' && item.boundary === 'real'
-          && item.resultRef && item.executionId !== current?.executionId && current && item.kind === current.kind
-          && item.agentId === current.agentId && item.permissionMode === current.permissionMode
-          && String(item.completedAt || '') < String(current.completedAt || ''))
-          .sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || ''))).slice(0, 12);
-        const choice = await window.uiChoice({
-          title: T('cognition.effect_compare_title', '核对是否有帮助'),
-          message: T('cognition.effect_compare_hint', '可选择一份先前成果作对照（最近十二项）。系统按同一目标核对实际结果；无法比较时只保留评价，不提升验证程度。比较会调用模型。'),
-          leadingChoices: [{ id: 'feedback_only', label: T('cognition.effect_feedback_only', '仅记录评价'), style: '' }],
-          choices: baselines.map(item => ({ id: item.executionId, style: '', label:
-            `${store.conversationTitles?.[item.conversationId] || T('cognition.effect_prior_result', '先前任务成果')} · ${new Date(item.completedAt).toLocaleString()}` })),
-        });
-        if (!choice) return;
-        if (choice !== 'feedback_only') {
-          details.baselineExecutionId = choice;
-          toast(T('cognition.effect_comparing', '正在核对两份实际成果…'));
-        }
-      }
       const result = await api.call('recall.proofs.effectiveness.feedback', Object.assign({ transferProofId: proofId, feedback }, details));
       toast(result?.proof?.outcome === 'insufficient_evidence'
         ? T('cognition.effect_insufficient', '评价已记录；证据不足，未提升验证程度。') : T('cognition.proof_rating_done', '已记下这次评价'));
