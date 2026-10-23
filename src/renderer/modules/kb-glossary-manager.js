@@ -243,11 +243,14 @@
       closeLabel: t('kb.transcriptCorrect.close', '关闭'),
       bodyHtml: [
         '<div class="kb-glo">',
-        '  <div class="kb-glo__meta" data-glo-meta></div>',
-        '  <div class="kb-glo__toolbar" data-glo-toolbar></div>',
-        '  <div class="kb-glo__metrics" data-glo-metrics></div>',
+        '  <div class="kb-glo__header">',
+        '    <div class="kb-glo__meta" data-glo-meta></div>',
+        '    <div class="kb-glo__toolbar" data-glo-toolbar></div>',
+        '  </div>',
+        '  <div class="kb-glo__metrics" data-glo-metrics hidden></div>',
         '  <div class="kb-glo__health" data-glo-health hidden></div>',
         '  <div class="kb-glo__filters" data-glo-filters></div>',
+        '  <p class="kb-glo__risk-legend" data-glo-risk-legend></p>',
         '  <div class="kb-glo__status" data-glo-status hidden></div>',
         '  <div class="kb-glo__bulk" data-glo-bulk></div>',
         '  <div class="kb-glo__list" data-glo-list></div>',
@@ -287,9 +290,8 @@
      * 用户视角（2026-10-15 反馈）：「发现有个地方明显有问题，但其实不能改，
      * 那就等于说这个路径是不通的」。此前词表面板只能暂停/删除，改不了内容。
      *
-     * 文案原则：不出现"身份""作用域""派生"这类内部词；风险等级**只读展示**，
-     * 并明说"为什么有的词不会自动改" —— 用户改完发现不自动生效时，
-     * 最需要的是一句解释，而不是一个能改却没用的开关。
+     * 文案原则：不出现"身份""作用域""派生"这类内部词。风险等级由用户最终判断：
+     * 编辑框里直接可选低/中/高，同时用一句人话说明三档各自的行为。
      */
     /** 详情抽屉：所有系统记账字段都收在这里，首屏列表不再平铺。 */
     function openDetail(entry) {
@@ -330,7 +332,7 @@
         '<dl class="kb-glo-detail__list">',
         ...rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`),
         '</dl>',
-        `<p class="ui-field__hint">${escapeHtml(t('kb.glossary.detail_risk_hint', '低风险命中后直接替换；中风险先给候选；高风险逐条确认。风险由引擎派生，不能手动调低。'))}</p>`,
+        `<p class="ui-field__hint">${escapeHtml(t('kb.glossary.detail_risk_hint', '风险可以按你的判断调整：低=命中直接改，中=先给候选，高=每次确认。'))}</p>`,
         '<div class="kb-glo-detail__actions">',
         button({ label: t('kb.glossary.edit', '编辑'), role: 'secondary', size: 'sm', attrs: { 'data-detail-action': 'edit' } }),
         button({
@@ -362,7 +364,7 @@
         setStatus(t('kb.glossary.unavailable', '词表管理暂不可用。'), 'warning');
         return;
       }
-      const ids = { wrong: 'glo-add-wrong', correct: 'glo-add-correct', kind: 'glo-add-kind' };
+      const ids = { wrong: 'glo-add-wrong', correct: 'glo-add-correct', kind: 'glo-add-kind', risk: 'glo-add-risk' };
       const bodyHtml = root.uiForm({
         columns: 1,
         fields: [
@@ -398,6 +400,19 @@
           },
           {
             wide: true,
+            html: root.uiField({
+              id: ids.risk,
+              label: t('kb.glossary.risk', '风险'),
+              hint: t('kb.glossary.risk_edit_hint', '低：命中直接改；中：先给候选；高：每次确认。按你的判断选。'),
+              showRequirement: false,
+              control: {
+                kind: 'select', value: 'medium',
+                options: RISKS.map((risk) => ({ value: risk, label: t(`kb.transcriptCorrect.risk_${risk}`, risk) })),
+              },
+            }),
+          },
+          {
+            wide: true,
             html: `<p class="ui-field__hint">${t('kb.glossary.add_scope_hint', '保存后默认对所有转写生效；只想对某一次转写生效，请在该次纠错面板里加入。')}</p>`,
           },
         ],
@@ -418,6 +433,8 @@
           const correct = String(read(ids.correct)?.value || '').trim();
           const kindHost = read(ids.kind);
           const kind = String(kindHost?._uiSelectApi?.getValue?.() || kindHost?.value || 'term');
+          const riskHost = read(ids.risk);
+          const riskLevel = String(riskHost?._uiSelectApi?.getValue?.() || riskHost?.value || 'medium');
           if (!wrong || !correct) {
             modal.setFeedback(t('kb.glossary.add_need_both', '错词和正确写法都要填。'));
             return;
@@ -428,7 +445,7 @@
           }
           modal.setBusy(true);
           try {
-            const result = await root.cogseed.invoke('transcript.glossary.upsert', { wrong, correct, kind });
+            const result = await root.cogseed.invoke('transcript.glossary.upsert', { wrong, correct, kind, riskLevel, riskOverride: true });
             if (result?.skippedReason) {
               modal.setBusy(false);
               modal.setFeedback(t('kb.glossary.add_rejected', '这条不能加入词表：{reason}', { reason: result.skippedReason }));
@@ -449,13 +466,11 @@
     }
 
     function openEdit(entry) {
-      const fieldIds = { wrong: 'glo-edit-wrong', correct: 'glo-edit-correct', kind: 'glo-edit-kind' };
+      const fieldIds = { wrong: 'glo-edit-wrong', correct: 'glo-edit-correct', kind: 'glo-edit-kind', risk: 'glo-edit-risk' };
       const riskLabel = entry.status === 'paused'
         ? t('kb.glossary.status_paused', '已暂停')
         : t(`kb.transcriptCorrect.risk_${riskKeyOf(entry.riskLevel)}`, riskKeyOf(entry.riskLevel));
-      const riskNote = riskKeyOf(entry.riskLevel) === 'high'
-        ? t('kb.glossary.edit_risk_note_high', '同类词里属于高危：命中后不会自动替换，需要你逐条确认，避免把正常用词改错。')
-        : t('kb.glossary.edit_risk_note', '当前风险：{risk}。改完保存立即生效，之后的转写会按新写法纠错。', { risk: riskLabel });
+      const riskNote = t('kb.glossary.edit_risk_note', '当前风险：{risk}。你可以按自己的判断调整：低=命中直接改，中=先给候选，高=每次确认。', { risk: riskLabel });
 
       const bodyHtml = root.uiForm({
         fields: [
@@ -493,7 +508,17 @@
           },
           {
             wide: true,
-            html: `<p class="ui-field__hint">${riskNote}</p>`,
+            html: root.uiField({
+              id: fieldIds.risk,
+              label: t('kb.glossary.risk', '风险'),
+              hint: riskNote,
+              showRequirement: false,
+              control: {
+                kind: 'select',
+                value: riskKeyOf(entry.riskLevel),
+                options: RISKS.map((risk) => ({ value: risk, label: t(`kb.transcriptCorrect.risk_${risk}`, risk) })),
+              },
+            }),
           },
         ],
       });
@@ -518,6 +543,8 @@
           const wrong = String(read(fieldIds.wrong)?.value || '').trim();
           const correct = String(read(fieldIds.correct)?.value || '').trim();
           const kind = String(kindHost?._uiSelectApi?.getValue?.() || kindKey(entry.kind));
+          const riskHost = read(fieldIds.risk);
+          const riskLevel = String(riskHost?._uiSelectApi?.getValue?.() || riskKeyOf(entry.riskLevel));
           if (!wrong || !correct) {
             editModal.setFeedback(t('kb.glossary.edit_need_both', '错词和正确写法都要填。如果这条是「见到就删」的规则，请改用列表里的删除。'));
             return;
@@ -525,7 +552,7 @@
           editModal.setBusy(true);
           try {
             const result = await root.cogseed.invoke('transcript.glossary.update', {
-              id: entry.id, wrong, correct, kind,
+              id: entry.id, wrong, correct, kind, riskLevel,
             });
             if (!result?.ok) {
               editModal.setBusy(false);
@@ -555,6 +582,9 @@
       }
       if (reason === 'not_found') {
         return t('kb.glossary.edit_missing', '这条词条已经不存在了（可能在别处被删掉）。关闭后刷新列表即可。');
+      }
+      if (reason === 'invalid_risk') {
+        return t('kb.glossary.edit_invalid_risk', '风险等级不是有效值，请重新选择。');
       }
       if (reason === 'empty') {
         return t('kb.glossary.edit_need_both', '错词和正确写法都要填。如果这条是「见到就删」的规则，请改用列表里的删除。');
@@ -595,7 +625,8 @@
       if (!host) return;
       const m = state.metrics;
       host.textContent = '';
-      if (!m) return;
+      if (!m || Number(m.runs || 0) <= 0) { host.hidden = true; return; }
+      host.hidden = false;
 
       const details = [
         t('kb.glossary.metrics_runs', '已记录 {count} 次清理', { count: m.runs }),
@@ -618,9 +649,7 @@
       // 首屏：一句用户看得懂的状态。
       const summary = document.createElement('div');
       summary.className = 'kb-glo__metrics-summary';
-      summary.textContent = m.runs > 0
-        ? t('kb.glossary.metrics_status_active', '词表已参与 {count} 次会议的转写纠错。', { count: m.runs })
-        : t('kb.glossary.metrics_status_idle', '词表已就绪，还没有可用于统计的纠错记录。');
+      summary.textContent = t('kb.glossary.metrics_status_active', '词表已参与 {count} 次会议的转写纠错。', { count: m.runs });
       host.appendChild(summary);
 
       const fold = document.createElement('details');
@@ -841,12 +870,19 @@
       ].join('');
     }
 
+    function renderRiskLegend() {
+      const host = q('[data-glo-risk-legend]');
+      if (!host) return;
+      host.textContent = t('kb.glossary.risk_legend', '风险：低 = 命中直接改 · 中 = 先给候选 · 高 = 每次确认。可以点「编辑」按自己的判断调整。');
+    }
+
     function renderBulk() {
       const host = q('[data-glo-bulk]');
       if (!host) return;
       const count = state.selected.size;
       // 未选中时不给批量按钮，也不给常驻说明；选中后才出现动作条。
-      if (count === 0) { host.innerHTML = ''; return; }
+      if (count === 0) { host.innerHTML = ''; host.hidden = true; return; }
+      host.hidden = false;
       const rows = visibleEntries();
       host.innerHTML = [
         `<span class="kb-glo__bulk-count">${t('kb.glossary.bulk_selected', '已选 {count} 条', { count })}</span>`,
@@ -1130,7 +1166,7 @@
 
     function render() {
       for (const step of [
-        renderMeta, renderToolbar, renderMetrics, renderMeetingMetrics, renderHealth, renderFilters, renderStatus, renderBulk, renderList, renderIo,
+        renderMeta, renderToolbar, renderMetrics, renderMeetingMetrics, renderHealth, renderFilters, renderRiskLegend, renderStatus, renderBulk, renderList, renderIo,
       ]) {
         try { step(); } catch (error) {
           log?.warn('glossary manager render step failed', { step: step.name, error: error?.message || String(error) });

@@ -350,7 +350,7 @@ export const invokeHandlers = {
     transcriptGlossary.updateEntry(
       ctx.userId,
       requireText(payload?.id, 'id', 128),
-      { wrong: payload?.wrong, correct: payload?.correct, kind: payload?.kind },
+      { wrong: payload?.wrong, correct: payload?.correct, kind: payload?.kind, riskLevel: payload?.riskLevel },
     )
   ),
 

@@ -154,6 +154,7 @@ describe('locale 覆盖（词表管理页）', () => {
     'learning_title', 'learning_enabled', 'learning_threshold', 'learning_save',
     'health_no_effect', 'health_show', 'health_show_all', 'bulk_selected',
     'empty_title', 'empty_hint', 'no_effect',
+    'risk', 'risk_edit_hint', 'risk_legend', 'edit_invalid_risk',
   ];
 
   for (const lang of locales) {
@@ -185,7 +186,7 @@ describe('源码契约', () => {
   });
 
   it('批量操作只在选中后出现，导入/导出默认不占首屏', () => {
-    expect(source).toContain("if (count === 0) { host.innerHTML = ''; return; }");
+    expect(source).toContain("if (count === 0) { host.innerHTML = ''; host.hidden = true; return; }");
     expect(source).toContain('data-glo-io hidden');
     expect(source).toContain("attrs: { 'data-glo-action': 'open-io' }");
   });
@@ -195,6 +196,15 @@ describe('源码契约', () => {
     expect(source).toContain('function openDetail(entry)');
     expect(source).toContain('function openLearningSettings()');
     expect(source).toContain("'transcript.glossary.learning.get'");
+  });
+
+  it('风险可自由编辑，并且三档规则在页面上写清楚', () => {
+    expect(source).toContain("risk: 'glo-edit-risk'");
+    expect(source).toContain("id: ids.risk");
+    expect(source).toContain('riskOverride: true');
+    expect(source).toContain('data-glo-risk-legend');
+    expect(source).toContain('risk_legend');
+    expect(source).toContain('riskLevel,');
   });
 
   it('只操作 transcript.glossary.* 与 library.writeText，不碰别的写入通道', () => {

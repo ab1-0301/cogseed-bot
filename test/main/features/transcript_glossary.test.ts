@@ -516,6 +516,36 @@ describe('updateEntry：编辑一条已有词条', () => {
     expect(res.entry.riskLevel).toBe('high');
   });
 
+  it('用户显式改风险 → 按用户选择保存（可以调低）', () => {
+    const created = upsertEntry(uid, { wrong: '健全', correct: '鉴权', docId: 'doc-A' }).entry!;
+    expect(created.riskLevel).toBe('high');
+    const lowered = updateEntry(uid, created.id, { riskLevel: 'low' });
+    expect(lowered.ok).toBe(true);
+    if (!lowered.ok) return;
+    expect(lowered.entry.riskLevel).toBe('low');
+
+    const raised = updateEntry(uid, created.id, { riskLevel: 'high' });
+    expect(raised.ok).toBe(true);
+    if (!raised.ok) return;
+    expect(raised.entry.riskLevel).toBe('high');
+  });
+
+  it('非法风险值 → invalid_risk，不改动原词条', () => {
+    const created = upsertEntry(uid, { wrong: 'coxy', correct: 'Cogseed', docId: 'doc-A' }).entry!;
+    const res = updateEntry(uid, created.id, { riskLevel: 'critical' });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.reason).toBe('invalid_risk');
+    expect(findEntry(uid, created.id)!.riskLevel).toBe(created.riskLevel);
+  });
+
+  it('人工新增可以用 riskOverride 指定低风险；导入路径仍保留安全下限', () => {
+    const manual = upsertEntry(uid, { wrong: '健全', correct: '鉴权', riskLevel: 'low', riskOverride: true }).entry!;
+    expect(manual.riskLevel).toBe('low');
+    const imported = upsertEntry(uid, { wrong: '完善', correct: '完成', riskLevel: 'low' }).entry!;
+    expect(imported.riskLevel).toBe('high');
+  });
+
   it('改出来的新身份撞上已有词条 → 拒绝，不静默合并', () => {
     const a = upsertEntry(uid, { wrong: 'coxy', correct: 'Cogseed', docId: 'doc-A' }).entry!;
     upsertEntry(uid, { wrong: 'cox', correct: 'Cogseed', docId: 'doc-A' });
