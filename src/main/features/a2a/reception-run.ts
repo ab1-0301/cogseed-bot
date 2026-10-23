@@ -453,12 +453,24 @@ export async function runReception(
       new Set([peerActorId, USER_ACTOR_ID]),
       deps.timeoutMs ?? A2A_RECEPTION_TIMEOUT_MS,
     );
+    // 这次来访的授权目录：marker 上有就用它；没有（早期确认时「默认工作区」
+    // 被当成空值）就退回会话自己的工作区——否则提示词会写「没有可用目录」，
+    // 助理只能一直回「没有给我可查看的文件夹权限」。
+    let scopeDir = marker.workspace;
+    if (!scopeDir) {
+      const { getConversationWorkspacePath } = await import('../group_chat/conv_workspace');
+      scopeDir = await getConversationWorkspacePath(userId, cid).catch(() => '');
+      if (scopeDir) {
+        const { updateConversation } = await import('../chats');
+        await updateConversation(userId, cid, { a2a: { ...marker, workspace: scopeDir } }).catch(() => {});
+      }
+    }
     const modelText = await buildReceptionModelText({
       userId,
       conversationId: cid,
       peerName,
       question: text.slice(0, 16_000),
-      ...(marker.workspace ? { workspace: marker.workspace } : {}),
+      ...(scopeDir ? { workspace: scopeDir } : {}),
     });
     await enqueue({
       uid: userId,

@@ -13307,20 +13307,30 @@ async function _tryA2AContactSend(target, cid, raw) {
   const contacts = typeof window.getComposerContactCandidates === 'function'
     ? (window.getComposerContactCandidates() || [])
     : [];
-  if (!cm || !contacts.length) return null;
-  const mentionIds = typeof cm.mentionIdsForTarget === 'function'
+  const mentionIds = cm && typeof cm.mentionIdsForTarget === 'function'
     ? (cm.mentionIdsForTarget(target, raw || '') || [])
     : [];
   const contactIds = contacts.map((row) => String((row && row.user_id) || '')).filter(Boolean);
   let mentionedContacts = mentionIds.filter((id) => contactIds.includes(String(id)));
-  // 兜底：手打「@显示名 内容」没有点选令牌时，也按联系人发。
+  // 兜底一：手打「@显示名 内容」没有点选令牌时，也按联系人发。
   // 否则消息会静默发给本机助理，用户以为已经发给对方了（走查里真踩到过）。
   let typedContact = null;
   if (!mentionedContacts.length) {
     typedContact = _contactMentionFromText(raw, contacts);
-    if (!typedContact) return null;
-    mentionedContacts = [typedContact.contactId];
+    if (typedContact) mentionedContacts = [typedContact.contactId];
   }
+  // 兜底二：这条会话本身就是 A2A 会话 —— 它代表的「就是和对方的对话」，
+  // 直接说话就该发给对方，而不是掉进本机派发（那里没人能接，消息会消失且
+  // 输入框不清空）。只有显式点名本方 Agent 时才不这么走。
+  let threadPeer = '';
+  if (!mentionedContacts.length && target === 'conversation' && cid) {
+    const conversation = _conversationById(cid);
+    const marker = conversation && conversation.a2a;
+    if (marker && marker.state !== 'ended' && String(raw || '').trim()) {
+      threadPeer = String(marker.peer_user_id || '');
+    }
+  }
+  if (!mentionedContacts.length && !threadPeer) return null;
 
   const toastBlocked = (key, fallback) => {
     const text = typeof t === 'function' ? t(key) : key;
@@ -13349,7 +13359,7 @@ async function _tryA2AContactSend(target, cid, raw) {
   text = text.trim().replace(/[ \t]{2,}/g, ' ');
   if (!text) return null;
 
-  const contactId = String(mentionedContacts[0]);
+  const contactId = threadPeer || String(mentionedContacts[0]);
   let result = null;
   try {
     result = await window.cogseed.invoke('a2a.question.send', { contactUserId: contactId, text });
