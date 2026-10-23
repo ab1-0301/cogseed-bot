@@ -10473,10 +10473,11 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const _a2aRole = _a2aRoleFor(_a2aCid);
   // 「对方可见」：跨方消息必须在会话气泡上标出来（FR-27）。发起方的提问与对端助理的
   // 回答都算；接访会话里本人的话不是跨方消息，不标。
+  // 一条线程两个方向都可能转达：对端助理说的话、以及本会话里助理产出的回答，
+  // 都会经 relay 发给对方；用户自己的话只在「我发起」的线程里对外。
   const _a2aCross = (a2aPeer)
     || (role === 'user' && _a2aRole === 'initiator')
-    // 接访会话里助理说的每句话都会转达给来访者，同样要标「对方可见」。
-    || (role !== 'user' && _a2aRole === 'receiver');
+    || (role !== 'user' && !!_a2aRole);
   const a2aMarks = typeof window !== 'undefined' ? window.a2aMessageMarks : null;
   const a2aVisHtml = _a2aCross && a2aMarks && typeof a2aMarks.visBadge === 'function'
     ? `<span class="chat-msg-a2a-vis">${a2aMarks.visBadge()}</span>`
