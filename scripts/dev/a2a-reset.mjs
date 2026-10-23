@@ -15,7 +15,10 @@ function rootsForVariant(variant) {
   const dataDir = path.join(os.homedir(), '.cogseed/runtime-variants', variant, 'data');
   let entries = [];
   try { entries = fs.readdirSync(dataDir, { withFileTypes: true }); } catch { return []; }
-  return entries.filter((entry) => entry.isDirectory()).map((entry) => path.join(dataDir, entry.name));
+  return entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(dataDir, entry.name))
+    .filter((root) => fs.existsSync(path.join(root, 'cloud', 'chats', '_index.json')));
 }
 
 const UIDS = [
@@ -26,7 +29,7 @@ const UIDS = [
 for (const root of UIDS) {
   const chats = path.join(root, 'cloud', 'chats');
   const index = path.join(chats, '_index.json');
-  if (!fs.existsSync(index)) { console.log('skip (no chats):', root); continue; }
+  if (!fs.existsSync(index)) continue;
   const rows = JSON.parse(fs.readFileSync(index, 'utf8'));
   const keep = rows.filter((row) => !String(row.conversation_id || '').startsWith('a2a-'));
   let removed = 0;
