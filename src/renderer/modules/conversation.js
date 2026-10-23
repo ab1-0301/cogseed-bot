@@ -13319,6 +13319,15 @@ async function _tryA2AContactSend(target, cid, raw) {
     typedContact = _contactMentionFromText(raw, contacts);
     if (typedContact) mentionedContacts = [typedContact.contactId];
   }
+  // 收件人下拉里选的就是联系人（底部 @名字 那颗 chip 指向对方的账号）：
+  // 这就是「这条消息发给谁」的明确选择，正文里不需要再写 @名字。
+  let recipientContact = '';
+  if (!mentionedContacts.length) {
+    const recipient = typeof getChatRecipient === 'function' ? getChatRecipient(target) : null;
+    const rid = recipient && recipient.kind === 'agent' ? String(recipient.id || '') : '';
+    if (rid && contactIds.includes(rid)) recipientContact = rid;
+    if (recipientContact) mentionedContacts = [recipientContact];
+  }
   // 兜底二：这条会话本身就是 A2A 会话 —— 它代表的「就是和对方的对话」，
   // 直接说话就该发给对方，而不是掉进本机派发（那里没人能接，消息会消失且
   // 输入框不清空）。只有显式点名本方 Agent 时才不这么走。
