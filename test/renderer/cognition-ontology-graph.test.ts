@@ -204,6 +204,21 @@ describe('ontology relationship projection', () => {
     expect(closest).toBeLessThan(.5);
   });
 
+  it('keeps the selected node label visible when every candidate is crowded', () => {
+    const api = graphApi();
+    const records: Record<string, any> = {
+      m: moduleRecord('m'), a: entity('a'), b: entity('b'), c: entity('c'),
+      rel: { id: 'rel', kind: 'definition', moduleId: 'm', status: 'active', name: '关系' },
+    };
+    const projected = api._starProject({ records }, 'm', '2026-10-10', (_key: string, fallback: string) => fallback);
+    const saved = new Map([['a', { x: 450, y: 280 }], ['b', { x: 450, y: 280 }], ['c', { x: 450, y: 280 }]]);
+    api._starLayout(projected, 'a', saved, 'b');
+    const selected = projected.nodes.find((node: any) => node.id === 'b');
+    expect(selected.labelVisible).toBe(true);
+    expect(selected.labelText).toBeTruthy();
+    expect(selected.labelY).toBeGreaterThan(280);
+  });
+
   it('caps star visibility while always keeping the focus', () => {
     const api = graphApi();
     const nodes = Array.from({ length: 200 }, (_, index) => ({ id: `e${index}`, kind: 'entity', box: 'A', r: 11 }));

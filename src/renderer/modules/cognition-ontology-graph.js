@@ -322,7 +322,7 @@
     };
   }
 
-  function starLayout(projected, focusId, saved) {
+  function starLayout(projected, focusId, saved, selectedId = '') {
     const nodes = projected.nodes;
     const byId = new Map(nodes.map(node => [node.id, node]));
     const positions = new Map();
@@ -386,12 +386,14 @@
     }
 
     const placedLabels = [];
-    for (const node of nodes) {
+    const labelNodes = selectedId ? [...nodes].sort((a, b) => Number(b.id === selectedId) - Number(a.id === selectedId)) : nodes;
+    for (const node of labelNodes) {
       if (node.kind === 'attribute' || node.kind === 'assertion') { node.labelVisible = false; continue; }
       const position = positions.get(node.id);
       if (!position) continue;
       const centerLabel = node.isCenter;
-      const size = centerLabel ? 18 : node.kind === 'entity' ? 13.5 : 10.5;
+      const forced = node.id === selectedId;
+      const size = centerLabel ? 18 : node.kind === 'entity' ? 11.5 : 9.5;
       const text = centerLabel ? node.label : short(node.label);
       node.labelText = text;
       node.labelSize = size;
@@ -400,14 +402,17 @@
       const width = starTextWidth(text, size) + 8;
       const height = size + 6;
       const place = (x, y) => ({ x, y, width, height });
+      const gap = node.r + 12;
       const candidates = centerLabel
         ? [place(position.x, position.y + node.r + 18), place(position.x, position.y - node.r - 18)]
-        : [
-          place(position.x + Math.cos(angle) * (node.r + 18), position.y + Math.sin(angle) * (node.r + 18)),
-          place(position.x + Math.cos(angle) * (node.r + 30), position.y + Math.sin(angle) * (node.r + 30)),
-          place(position.x - Math.cos(angle) * (node.r + 18), position.y - Math.sin(angle) * (node.r + 18)),
-          place(position.x, position.y + node.r + 18),
-        ];
+        : forced
+          ? [place(position.x, position.y + gap), place(position.x, position.y - gap), place(position.x + gap, position.y), place(position.x - gap, position.y)]
+          : [
+            place(position.x + Math.cos(angle) * gap, position.y + Math.sin(angle) * gap),
+            place(position.x + Math.cos(angle) * (node.r + 22), position.y + Math.sin(angle) * (node.r + 22)),
+            place(position.x - Math.cos(angle) * gap, position.y - Math.sin(angle) * gap),
+            place(position.x, position.y + gap),
+          ];
       const boxes = nodes.filter(other => other.id !== node.id && positions.get(other.id)).map(other => {
         const point = positions.get(other.id);
         return { x: point.x, y: point.y, r: other.r || 6 };
@@ -417,7 +422,7 @@
       const chosen = candidate || candidates[0];
       node.labelX = chosen.x;
       node.labelY = chosen.y;
-      node.labelVisible = Boolean(candidate || centerLabel);
+      node.labelVisible = Boolean(candidate || centerLabel || forced);
       node.labelDx = centerLabel ? 0 : chosen.x - position.x;
       node.labelDy = centerLabel ? node.r + 18 : chosen.y - position.y;
       if (node.labelVisible) placedLabels.push(chosen);
@@ -572,7 +577,7 @@
       if (references) items.push(`<span class="cog-og-star-legend-item"><i class="is-reference"></i>${escapeHtml(text('reference', '引用'))} <b>${references}</b></span>`);
       if (facts) items.push(`<span class="cog-og-star-legend-item"><i class="is-fact"></i>${escapeHtml(text('facts', '事实'))} <b>${facts}</b></span>`);
       if (!items.length) return '';
-      return `<button type="button" class="cog-og-star-legend-btn" data-og-legend aria-expanded="false">${escapeHtml(text('graphLegend', '图例'))}</button><div class="cog-og-star-legend" data-og-legend-pop hidden>${items.join('')}</div>`;
+      return `${root.uiButton({ label: text('graphLegend', '图例'), role: 'ghost', size: 'sm', className: 'cog-og-star-legend-btn', attrs: { 'data-og-legend': '', 'aria-expanded': 'false' } })}<div class="cog-og-star-legend" data-og-legend-pop hidden>${items.join('')}</div>`;
     }
 
     function readingMarkup() {
@@ -596,7 +601,7 @@
       const centerLabel = center
         ? `<text class="cog-og-star-center-label" data-og-center-label="${escapeHtml(center.id)}" x="${center.labelX}" y="${center.labelY}" text-anchor="middle" dominant-baseline="middle" aria-hidden="true">${escapeHtml(center.label)}</text>`
         : '';
-      return `<div class="cog-og-star-stage"><div class="cog-og-star-view">${readingMarkup()}<svg class="cog-og-canvas cog-og-star-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(starEdgeMarkup).join('')}${shown.nodes.map(starNodeMarkup).join('')}${centerLabel}</g></svg>${starLegendMarkup()}</div><div class="cog-og-star-caption" data-og-star-caption role="status" aria-live="polite" hidden></div></div>`;
+      return `<div class="cog-og-star-stage"><div class="cog-og-star-view">${readingMarkup()}<svg class="cog-og-canvas cog-og-star-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(starEdgeMarkup).join('')}${shown.nodes.map(starNodeMarkup).join('')}${centerLabel}</g></svg>${starLegendMarkup()}<aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div><div class="cog-og-star-caption" data-og-star-caption role="status" aria-live="polite" hidden></div></div>`;
     }
 
     function legacyCanvasMarkup() {
@@ -644,7 +649,7 @@
         element.classList.toggle('is-evidence', evidence.has(element.dataset.ogEdge));
       });
       if (caption) {
-        caption.innerHTML = `<div class="cog-og-star-caption-body"><b>${escapeHtml(text('conclusionsTitle', '结论'))} ${String(readingIndex + 1).padStart(2, '0')} / ${String(points.length).padStart(2, '0')}</b><p>${escapeHtml(point.text)}</p><small>${escapeHtml(text('graphReadingEvidence', '{n} 条依据', { n: point.evidenceIds.length }))}</small></div><button type="button" class="cog-og-star-caption-close" data-og-reading="all" aria-label="${escapeHtml(text('graphReadingAll', '全图'))}">×</button>`;
+        caption.innerHTML = `<div class="cog-og-star-caption-body"><b>${escapeHtml(text('conclusionsTitle', '结论'))} ${String(readingIndex + 1).padStart(2, '0')} / ${String(points.length).padStart(2, '0')}</b><p>${escapeHtml(point.text)}</p><small>${escapeHtml(text('graphReadingEvidence', '{n} 条依据', { n: point.evidenceIds.length }))}</small></div>${root.uiButton({ label: '×', role: 'ghost', size: 'sm', className: 'cog-og-star-caption-close', attrs: { 'data-og-reading': 'all', 'aria-label': text('graphReadingAll', '全图') } })}`;
         caption.hidden = false;
       }
     }
@@ -660,7 +665,18 @@
         const position = starPosition(node, byId);
         const element = nodeElements.get(node.id);
         if (element && position) element.setAttribute('transform', `translate(${position.x} ${position.y})`);
-        element?.classList.toggle('is-selected', selection?.kind === 'node' && selection.id === node.id);
+        const selectedNode = selection?.kind === 'node' && selection.id === node.id;
+        element?.classList.toggle('is-selected', selectedNode);
+        const label = element?.querySelector('.cog-og-node-label');
+        if (!label || !position) continue;
+        label.classList.toggle('is-hidden', !node.labelVisible && !selectedNode);
+        if (selectedNode) {
+          label.setAttribute('x', '0');
+          label.setAttribute('y', String(node.r + 12));
+        } else if (node.labelVisible) {
+          label.setAttribute('x', String((node.labelX || 0) - position.x));
+          label.setAttribute('y', String((node.labelY || 0) - position.y));
+        }
       }
       const centerNode = shown.nodes.find(node => node.isCenter);
       const centerLabel = container.querySelector('[data-og-center-label]');
@@ -772,7 +788,7 @@
       const item = selection.kind === 'node' ? shown.nodes.find(node => node.id === selection.id) : shown.edges.find(edge => edge.id === selection.id);
       if (!item) { selection = null; inspector(); return; }
       const record = item.record, name = selection.kind === 'edge' ? relationLabel(item) : (item.fullLabel || item.label);
-      const canEdit = editableRecord(current.doc?.records, record);
+      const canEdit = !isStar() && editableRecord(current.doc?.records, record);
       const field = (key, value, tag = 'p') => canEdit
         ? `<${tag} contenteditable="true" role="textbox" aria-label="${escapeHtml(text(key, key))}" data-ontology-edit="${key}" data-record-id="${escapeHtml(record.id)}">${escapeHtml(value || '')}</${tag}>`
         : `<${tag}>${escapeHtml(value || '')}</${tag}>`;
@@ -783,19 +799,21 @@
         const literals = projected.literalFacts.get(record.id) || [];
         if (isStar()) {
           const expanded = expandedInspectorId === record.id;
-          const visibleFacts = expanded ? facts : facts.slice(0, 3);
           const total = facts.length + literals.length;
-          const attributes = expanded && literals.length
-            ? `<h4>${escapeHtml(text('attributes', '属性'))}</h4>${literals.map(fact => button(`${read(fact.definitionId)?.name || '属性'}：${fact.object.value}`, 'cog-og-detail-link', { 'data-og-related': fact.id, 'data-og-related-kind': 'assertion' }, 'ghost')).join('')}`
+          const visibleFacts = expanded ? facts : facts.slice(0, 3);
+          const visibleLiterals = expanded || total <= 3 ? literals : literals.slice(0, 1);
+          const attributes = literals.length
+            ? `<h4>${escapeHtml(text('attributes', '属性'))} ${literals.length}</h4>${visibleLiterals.map(fact => button(`${read(fact.definitionId)?.name || '属性'}：${fact.object.value}`, 'cog-og-detail-link', { 'data-og-related': fact.id, 'data-og-related-kind': 'assertion' }, 'ghost')).join('')}`
             : '';
           const factRows = visibleFacts.map(edge => button(`${read(edge.from)?.name || ''} → ${relationLabel(edge)} → ${read(edge.to)?.name || ''}`, 'cog-og-detail-link', { 'data-og-related': edge.id, 'data-og-related-kind': 'edge' }, 'ghost')).join('');
           const expand = total > 3
             ? button(expanded ? text('graphInspectorCollapse', '收起完整列表') : text('graphInspectorAll', '查看全部 {n} 条', { n: total }), 'cog-og-inspector-expand', { 'data-og-inspector-expand': record.id }, 'ghost')
             : '';
           body = `${field('description', record.description)}<p class="cog-og-muted">${escapeHtml(text('type', '类型'))}：${escapeHtml(type?.name || text('unknown', '未知'))}</p>`
-            + attributes
             + (facts.length ? `<h4>${escapeHtml(text('relatedFacts', '相关事实'))} ${facts.length}</h4>${factRows}` : '')
+            + attributes
             + expand
+            + `<p class="cog-og-inspector-source">${escapeHtml(text('source', '来源'))} · ${escapeHtml(source(record))}</p>`
             + button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind }, 'primary');
         } else {
           body = `${field('description', record.description)}<p class="cog-og-muted">${escapeHtml(text('type', '类型'))}：${escapeHtml(type?.name || text('unknown', '未知'))}</p>`
@@ -814,22 +832,30 @@
       } else body = record.description == null ? '' : field('description', record.description);
       const title = record.name == null ? `<h3>${escapeHtml(name)}</h3>` : field('name', record.name, 'h3');
       const closeInspector = isStar()
-        ? `<button type="button" class="cog-og-inspector-close" data-og-inspector-close aria-label="${escapeHtml(text('closeDetails', '关闭记录详情'))}">×</button>`
+        ? button('×', 'cog-og-inspector-close', { 'data-og-inspector-close': '', 'aria-label': text('closeDetails', '关闭记录详情') }, 'ghost')
         : '';
+      const kindMarkup = kind => isStar()
+        ? `<div class="cog-og-inspector-head"><div class="cog-og-inspector-kind">${escapeHtml(kind)}</div>${closeInspector}</div>`
+        : `<div class="cog-og-inspector-kind">${escapeHtml(kind)}</div>`;
       if (isStar() && selection.kind === 'node' && record.kind === 'entity') {
-        panel.innerHTML = `${closeInspector}<div class="cog-og-inspector-kind">${escapeHtml(text('objects', '具体对象'))}</div>${title}${body}`;
+        panel.innerHTML = `${kindMarkup(text('objects', '具体对象'))}<div class="cog-og-inspector-body">${title}${body}</div>`;
         return;
       }
-      panel.innerHTML = `${closeInspector}<div class="cog-og-inspector-kind">${escapeHtml(text(record.kind, record.kind))}</div>${title}${body}<h4>${escapeHtml(text('source', '来源'))}</h4><p class="cog-og-muted">${escapeHtml(source(record))}</p>${current.prototype ? button(text('expandConnections', '展开邻近联系'), 'cog-og-open', { 'data-og-focus': record.id }) : ''}${button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind })}`;
+      const details = `${title}${body}<h4>${escapeHtml(text('source', '来源'))}</h4><p class="cog-og-muted">${escapeHtml(source(record))}</p>${current.prototype ? button(text('expandConnections', '展开邻近联系'), 'cog-og-open', { 'data-og-focus': record.id }) : ''}${button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind })}`;
+      panel.innerHTML = isStar()
+        ? `${kindMarkup(text(record.kind, record.kind))}<div class="cog-og-inspector-body">${details}</div>`
+        : `${kindMarkup(text(record.kind, record.kind))}${details}`;
     }
     function render(preserveCamera = false) {
       projected = projection();
       shown = visibleSemantic(projected);
       const globalGraph = !current.moduleId;
       const star = isStar();
+      if (selection && !shown.nodes.some(node => selection.kind === 'node' && node.id === selection.id)
+        && !shown.edges.some(edge => selection.kind === 'edge' && edge.id === selection.id)) selection = null;
       if (current.prototype && layoutFocus !== focusId) { saved.clear(); layoutFocus = focusId; }
       if (star) {
-        const laidOut = starLayout(shown, focusId, saved);
+        const laidOut = starLayout(shown, focusId, saved, selection?.kind === 'node' ? selection.id : '');
         if (laidOut.centerId) focusId = laidOut.centerId;
         for (const node of shown.nodes) {
           const position = laidOut.positions.get(node.id);
@@ -844,8 +870,6 @@
         }
         for (const [id, position] of positions) saved.set(id, position);
       }
-      if (selection && !shown.nodes.some(node => selection.kind === 'node' && node.id === selection.id)
-        && !shown.edges.some(edge => selection.kind === 'edge' && edge.id === selection.id)) selection = null;
       if (star && !selection) { collapsed = true; expandedInspectorId = ''; }
       const count = `${shown.nodes.length}/${projected.nodes.length} ${text('nodes', '个节点')} · ${shown.edges.length}/${projected.edges.length} ${text('edges', '条关系')}`;
       const limit = shown.hidden
@@ -868,7 +892,8 @@
         : '';
       const toolbar = star ? starToolbar : legacyToolbar;
       const canvasMarkup = star ? starCanvasMarkup() : legacyCanvasMarkup();
-      container.innerHTML = `<div class="cog-og${globalGraph ? ' cog-og--global' : ''}${star ? ' cog-og--star' : ''}">${toolbar}${limit}${navigator}<div class="cog-og-body${collapsed ? ' is-collapsed' : ''}">${canvasMarkup}<aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div>${!shown.nodes.length ? `<p class="cog-og-empty">${escapeHtml(text('graphEmpty', '还没有可展示的关系。'))}</p>` : ''}</div>`;
+      const inspectorAside = star ? '' : `<aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside>`;
+      container.innerHTML = `<div class="cog-og${globalGraph ? ' cog-og--global' : ''}${star ? ' cog-og--star' : ''}">${toolbar}${limit}${navigator}<div class="cog-og-body${collapsed ? ' is-collapsed' : ''}">${canvasMarkup}${inspectorAside}</div>${!shown.nodes.length ? `<p class="cog-og-empty">${escapeHtml(text('graphEmpty', '还没有可展示的关系。'))}</p>` : ''}</div>`;
       canvasObserver?.disconnect();
       const canvasElement = container.querySelector('.cog-og-canvas');
       if (canvasElement) canvasObserver?.observe(canvasElement);
