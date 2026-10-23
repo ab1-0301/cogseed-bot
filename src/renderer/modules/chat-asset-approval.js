@@ -79,6 +79,18 @@
     return String(text || '').split(/[\n、；;]+/).map((part) => part.trim()).filter(Boolean);
   }
 
+  /** 读取 chip 隐藏值：新格式是 JSON 数组，旧卡片/textarea 仍按分隔符切分。 */
+  function readChipValues(control) {
+    if (!control) return [];
+    if (control.getAttribute?.('data-asset-approval-encoding') === 'json') {
+      try {
+        const parsed = JSON.parse(String(control.value || '[]'));
+        if (Array.isArray(parsed)) return parsed.filter((item) => typeof item === 'string');
+      } catch (_) { /* fall through to the legacy separator split */ }
+    }
+    return textToValue([], control.value);
+  }
+
   /** 可编辑字段只接受字符串与字符串数组。 */
   function editableKeysOf(payload) {
     return Object.keys(payload || {}).filter((key) => {
@@ -207,14 +219,15 @@
           className: 'chat-asset-approval-chip-add',
           attrs: { 'data-asset-approval-chip-add': key },
         }),
-        // canonical value：collectEdits 按 data-asset-approval-field 读 .value，
-        // chip 增删只改这里。用顿号连接，属性里的换行会被 HTML 规范化。
+        // canonical value：collectEdits 按 data-asset-approval-field 读 .value。
+        // 数组用 JSON 编码，避免标签名里的「、；;」被当成多项分隔符。
         root.uiInput({
           id: `chat-asset-approval-${uid}-${key}`,
           type: 'hidden',
-          value: values.join('、'),
+          value: JSON.stringify(values),
           attrs: {
             'data-asset-approval-field': key,
+            'data-asset-approval-encoding': 'json',
             'aria-label': fieldLabel(key),
           },
         }),
@@ -394,7 +407,7 @@
 
   function updateChipField(card, key, values) {
     const hidden = card.querySelector(`[data-asset-approval-field="${cssEscape(key)}"]`);
-    if (hidden) hidden.value = values.join('、');
+    if (hidden) hidden.value = JSON.stringify(values);
     const list = card.querySelector(`[data-asset-approval-chip-list="${cssEscape(key)}"]`);
     if (list) list.innerHTML = chipItemsHtml(key, values, true) || emptyChipHtml();
     card._assetApprovalDirty = true;
@@ -403,7 +416,7 @@
   function commitChipEntry(card, key, entry) {
     if (!key) return;
     const hidden = card.querySelector(`[data-asset-approval-field="${cssEscape(key)}"]`);
-    const current = textToValue([], hidden ? hidden.value : '');
+    const current = readChipValues(hidden);
     const next = applyChipEdit(current, { kind: 'add', text: entry ? entry.value : '' }, { caseInsensitive: key === 'tags' });
     updateChipField(card, key, next);
     if (entry) entry.value = '';
@@ -420,7 +433,7 @@
         const key = String(remove.getAttribute('data-asset-approval-chip-remove') || '');
         const index = Number(remove.getAttribute('data-asset-approval-chip-index'));
         const hidden = card.querySelector(`[data-asset-approval-field="${cssEscape(key)}"]`);
-        const current = textToValue([], hidden ? hidden.value : '');
+        const current = readChipValues(hidden);
         updateChipField(card, key, applyChipEdit(current, { kind: 'remove', index }, { caseInsensitive: key === 'tags' }));
         return;
       }
@@ -447,7 +460,9 @@
     for (const control of (controls || [])) {
       const key = String((control.dataset && control.dataset.assetApprovalField) || '');
       if (!key) continue;
-      edited[key] = textToValue(proposed[key], control.value);
+      edited[key] = control.getAttribute?.('data-asset-approval-encoding') === 'json'
+        ? readChipValues(control)
+        : textToValue(proposed[key], control.value);
     }
     return edited;
   }

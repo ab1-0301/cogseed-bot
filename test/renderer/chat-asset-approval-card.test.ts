@@ -223,7 +223,8 @@ describe('chat asset approval card — 渲染', () => {
     }));
     expect(el.innerHTML).not.toContain('<textarea');
     expect(el.innerHTML).toContain('data-asset-approval-field="tags"');
-    expect(el.innerHTML).toContain('value="沟通、决策"');
+    expect(el.innerHTML).toContain('data-asset-approval-encoding="json"');
+    expect(el.innerHTML).not.toContain('value="沟通、决策"');
     expect(el.innerHTML).toContain('data-asset-approval-chip-remove="tags"');
     expect(el.innerHTML).toContain('data-asset-approval-chip-add="tags"');
     expect(el.innerHTML).not.toContain(locale['recall.asset_approval.edit_hint']);
@@ -281,6 +282,21 @@ describe('chat asset approval card — 编辑回传', () => {
     ];
     expect(card.collectEdits(proposalFixture.payload, controls)).toEqual({
       statement: '改过的正文',
+      applicableWhen: ['写工具时', '排查报错时', '看日志时'],
+    });
+  });
+
+  it('chip 的 JSON 隐藏值原样保留标签里的分隔符', () => {
+    const controls = [
+      {
+        dataset: { assetApprovalField: 'tags' },
+        value: JSON.stringify(['沟通、协作', 'A;B']),
+        getAttribute: (name: string) => name === 'data-asset-approval-encoding' ? 'json' : null,
+      },
+      { dataset: { assetApprovalField: 'applicableWhen' }, value: '写工具时；排查报错时\n看日志时' },
+    ];
+    expect(card.collectEdits({ tags: ['占位'], applicableWhen: ['占位'] }, controls)).toEqual({
+      tags: ['沟通、协作', 'A;B'],
       applicableWhen: ['写工具时', '排查报错时', '看日志时'],
     });
   });

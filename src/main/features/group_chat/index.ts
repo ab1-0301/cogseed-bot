@@ -733,7 +733,7 @@ export function _validateExecutionConfigMapForSources(
   return Object.keys(out).length ? out : null;
 }
 
-async function _executionSourceCapabilities(
+export async function _executionSourceCapabilities(
   userId: string,
   selectedAgentIds: string[],
 ): Promise<Record<string, ExecutionSourceCapability>> {
@@ -756,12 +756,15 @@ async function _executionSourceCapabilities(
     // 如 glm-5.3-flash）。只上报选中模型会让切换后的发送在执行配置校验层被
     // "unsupported provider/model" 拒绝，且错误在渲染层不可见，表现为点击无反应。
     const selectedMeta = models.find((model) => model.id === entry.model);
-    internalCapability.models.push({
-      provider: entry.provider,
-      model: entry.model,
-      effort: selectedMeta?.reasoning === true,
-    });
-    seenInternal.add(`${entry.provider}\0${entry.model}`);
+    const selectedKey = `${entry.provider}\0${entry.model}`;
+    if (!seenInternal.has(selectedKey)) {
+      internalCapability.models.push({
+        provider: entry.provider,
+        model: entry.model,
+        effort: selectedMeta?.reasoning === true,
+      });
+      seenInternal.add(selectedKey);
+    }
     for (const model of models) {
       const key = `${entry.provider}\0${model.id}`;
       if (seenInternal.has(key)) continue;
