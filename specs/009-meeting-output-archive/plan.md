@@ -110,7 +110,7 @@ test/main/features/
 
 | 项 | 说明 | 处置 |
 |---|---|---|
-| **依赖与门禁** | 目标仓库 `/Users/zhanghao/Downloads/国信项目/cogseed+教育/cogseed-internal`（cogseed 1.3.0）依赖已安装（540 包），`packages.ts` **完好**（29,330 字节 / 755 行 / 零 NUL）→ 门禁直接可用 | `npm run typecheck` **零错误**；本次新增 27 个测试 **全绿**。**嵌入模型仍需确认**，否则 SC-001 的"可检索"部分只能标注未验证（quickstart §0.1） |
+| **依赖与门禁** | 目标仓库 `<local-checkout>`（cogseed 1.3.0）依赖已安装（540 包），`packages.ts` **完好**（29,330 字节 / 755 行 / 零 NUL）→ 门禁直接可用 | `npm run typecheck` **零错误**；本次新增 27 个测试 **全绿**。**嵌入模型仍需确认**，否则 SC-001 的"可检索"部分只能标注未验证（quickstart §0.1） |
 | **分支策略** | 目标仓库当前在分支 `feat/account-switch-deeplink`，最新提交 `50a66fcf merge: 合入 codex/meeting-minutes（录制权限申请 + 会议纪要工作流 + MeshSeed 集成）`；远端 `old` 指向本机 `cogseed-dev` | 工作区建档前**干净**（0 项改动）。为不改动所有者当前分支状态，改动保留在工作区、**不新建分支、不推送**；是否切分支或提交由所有者决定（宪章要求"通过 MR 合入"，本会话无可用远端） |
 | **待办环节当前不可达** | `meeting.actions.save` 通道缺失、`saveActionDraft` 无生产调用方 → 待办草稿**无法被创建** | 按 FR-030 明确标注该环节不可沉淀；**补齐该通道属独立缺陷/需求，不在本计划内实现**。本计划只保证：一旦该通道存在，沉淀自动生效（事件钩子就位） |
 | **Agent 与技能不在本仓库** | 运行中的「智能会议Agent」与其技能 `meeting-minutes` / `meeting-task-breakdown` 来自市场，**不在本仓库资源内**（仓库内置的是「会议纪要Agent」+ `meeting-actions`） | 本计划的沉淀**全部在宿主侧**，因此对两种 Agent 形态同样生效；**不对市场内容做任何修改**。验收时须说明所用 Agent 来源 |
@@ -122,7 +122,7 @@ test/main/features/
 
 本计划最初在另一份**损坏的仓库快照**（`~/Downloads/cogseed-internal`，其 `packages.ts` 被截断并被 NUL 填充）
 上起草，故曾记录一项使能性修复。**目标仓库已由所有者于 2026-10-14 更正为**
-`/Users/zhanghao/Downloads/国信项目/cogseed+教育/cogseed-internal`。该仓库 `packages.ts` **完好**
+`<local-checkout>`。该仓库 `packages.ts` **完好**
 （29,330 字节 / 755 行 / 零 NUL），**不存在该缺陷**，因此：
 
 - **无需任何使能性修复**；

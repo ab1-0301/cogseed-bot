@@ -1,7 +1,7 @@
 # 验证证据：会议产物沉淀链路
 
 **Feature**: `009-meeting-output-archive`
-**仓库**: `/Users/zhanghao/Downloads/国信项目/cogseed+教育/cogseed-internal`（cogseed 1.3.0）
+**仓库**: `<local-checkout>`（cogseed 1.3.0）
 **日期**: 2026-10-14
 
 ---

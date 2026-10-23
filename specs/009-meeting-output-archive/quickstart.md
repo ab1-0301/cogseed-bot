@@ -12,7 +12,7 @@
 ### 0.1 仓库与依赖
 
 ```bash
-cd "/Users/zhanghao/Downloads/国信项目/cogseed+教育/cogseed-internal"
+cd "<local-checkout>"
 npm install                 # 40 个直接依赖；postinstall 会拉嵌入模型与 sherpa-onnx
 ```
 
