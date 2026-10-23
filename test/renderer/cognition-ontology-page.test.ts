@@ -14,6 +14,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     records: Record<string, unknown>;
     initialSelection: any;
     onSelect: Function;
+    onInspectorClose?: Function;
     onOpenModuleGraph?: Function;
   }> = [];
   const buttonCalls: Array<Record<string, any>> = [];
@@ -149,6 +150,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       records: options.doc.records,
       initialSelection: options.initialSelection,
       onSelect: options.onSelect,
+      onInspectorClose: options.onInspectorClose,
       onOpenModuleGraph: options.onOpenModuleGraph,
     });
     return { update() {}, destroy() {} };
@@ -495,6 +497,21 @@ describe('本体工作台页面层级与接线', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.container.innerHTML).toContain('ont-module-cards');
     expect(f.container.innerHTML).not.toContain('data-ontology-graph-mount');
+  });
+  it('关闭外层详情时清掉记住的选中，下一次渲染不再打开', async () => {
+    const f = pageHarness();
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    f.graphMounts.at(-1)!.onSelect({ recordId: f.module.id, kind: 'module' });
+    f.dispatchWindowEvent('i18n-change');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.graphMounts.at(-1)?.initialSelection).toEqual({ kind: 'node', id: f.module.id });
+
+    f.graphMounts.at(-1)!.onInspectorClose?.();
+    f.dispatchWindowEvent('i18n-change');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.graphMounts.at(-1)?.initialSelection).toBeNull();
   });
   it('具体本体在单页完整展示 T/R/A，关系图谱切换使用同一份主档', async () => {
     const f = pageHarness();

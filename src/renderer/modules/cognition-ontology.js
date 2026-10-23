@@ -1068,6 +1068,7 @@
         if (isGlobal && kind === 'module' && recordId) current.listGraphSelection = { kind: 'node', id: recordId };
         if (open) void openRecord(recordId).catch(showError);
       },
+      onInspectorClose() { if (state === current && isGlobal) current.listGraphSelection = null; },
       onOpenModuleGraph(moduleId) { if (state === current) return openModuleGraph(moduleId).catch(showError); },
     });
   }

@@ -981,6 +981,7 @@
       if (closeInspector) {
         selection = null; collapsed = true; expandedInspectorId = '';
         container.querySelector('.cog-og-body')?.classList.add('is-collapsed');
+        current.onInspectorClose?.();
         inspector(); if (isStar()) paint(); else fit();
         return;
       }
