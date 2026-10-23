@@ -52,4 +52,32 @@ for (const root of UIDS) {
   }
   console.log(`cleaned ${removed} a2a conversation(s):`, root);
 }
+/**
+ * 本地清完还不够：Hub 的 relay 是「取走即删」，之前没被消费的消息会在客户端启动时
+ * 被拉下来，又长出一条 A2A 会话。这里顺手把两端的队列排空（Hub 不可达就跳过）。
+ */
+const FIXTURE = path.join(os.homedir(), '.cogseed', 'a2a-dev', 'fixture.json');
+const HUB = process.env.A2A_HUB_URL || 'http://127.0.0.1:4202';
+if (fs.existsSync(FIXTURE)) {
+  const fixture = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+  for (const who of ['A', 'B']) {
+    const token = fixture?.[who]?.token;
+    if (!token) continue;
+    for (let i = 0; i < 5; i += 1) {
+      try {
+        const res = await fetch(`${HUB}/api/v1/a2a/relay/messages`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        const json = await res.json().catch(() => null);
+        const count = Array.isArray(json?.data?.messages) ? json.data.messages.length : 0;
+        if (!count) break;
+        console.log(`drained ${count} queued relay message(s) for ${who}`);
+      } catch {
+        console.log(`hub unreachable; skipped drain for ${who}`);
+        break;
+      }
+    }
+  }
+}
+
 console.log('done — restart both clients before testing.');

@@ -25,8 +25,9 @@ B_TOKEN="$(token B)"
 
 stop_port() {
   local pid
-  pid="$(lsof -nP -i ":$1" 2>/dev/null | tail -1 | awk '{print $2}')"
-  [ -n "${pid:-}" ] && kill -9 "$pid" 2>/dev/null || true
+  # lsof 在没有进程占用端口时返回 1；set -e 下必须兜住，否则脚本会静默退出。
+  pid="$(lsof -nP -i ":$1" 2>/dev/null | tail -1 | awk '{print $2}' || true)"
+  if [ -n "${pid:-}" ]; then kill -9 "$pid" 2>/dev/null || true; fi
 }
 
 if [ "${1:-}" = "stop" ]; then
