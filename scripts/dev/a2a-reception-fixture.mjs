@@ -75,6 +75,9 @@ async function ensurePair(a, b) {
  * 直接失效；重新登录拿新 token 即可，账号 id 和联系人关系都不变。
  */
 const relogin = process.argv.includes('--relogin');
+// `--no-contact`：只建两个账号 + 打开两个开关，不建立联系人关系——
+// 用于手动从「添加好友」开始走一遍。
+const skipContact = process.argv.includes('--no-contact');
 let A;
 let B;
 if (relogin) {
@@ -87,9 +90,15 @@ if (relogin) {
   B = await login(`136${stamp}`, 'B-reception');
 }
 
-await ensurePair(A, B);
-const aContacts = await call('/api/v1/a2a/contacts', { token: A.token });
-const bContacts = await call('/api/v1/a2a/contacts', { token: B.token });
+if (!skipContact && !relogin) await ensurePair(A, B);
+if (!skipContact) {
+  for (const who of [A, B]) {
+    await call('/api/v1/consent/contacts.discoverable', { method: 'PUT', token: who.token });
+    await call('/api/v1/consent/contacts.assistant_questions', { method: 'PUT', token: who.token });
+  }
+}
+const aContacts = skipContact ? { data: { contacts: [] } } : await call('/api/v1/a2a/contacts', { token: A.token });
+const bContacts = skipContact ? { data: { contacts: [] } } : await call('/api/v1/a2a/contacts', { token: B.token });
 
 const payload = {
   A: { accountId: A.accountId, token: A.token, phone: A.phone },

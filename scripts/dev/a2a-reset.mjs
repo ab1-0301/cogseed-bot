@@ -50,6 +50,14 @@ for (const root of UIDS) {
     const file = path.join(root, 'local', name);
     if (fs.existsSync(file)) fs.rmSync(file, { force: true });
   }
+  // `A2A_RESET_CONTACTS=1`：连本地联系人缓存一起清（Hub 才是关系权威），
+  // 配合 `--no-contact` 的 fixture 就回到「还没加好友」的状态。
+  if (process.env.A2A_RESET_CONTACTS === '1') {
+    for (const name of ['contacts.json', 'contact-requests.json', 'contact-history.jsonl']) {
+      const file = path.join(root, 'local', name);
+      if (fs.existsSync(file)) fs.rmSync(file, { force: true });
+    }
+  }
   console.log(`cleaned ${removed} a2a conversation(s):`, root);
 }
 /**
