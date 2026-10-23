@@ -518,6 +518,11 @@
 #ca-root .hero { margin-bottom: 20px; }
 #ca-root .hero h1 { font-size: var(--font-size-6); font-weight: 700; letter-spacing: -0.2px; }
 #ca-root .hero .sub { font-size: var(--font-size-caption); color: var(--ink2); margin-top: 3px; }
+/* 新壳页头已给出当前页签标题：三个主工作页的 hero 只保留导语，避免重复；
+   子页（经验目录等）的 hero 标题仍保留。 */
+#ca-root #ca-scroll.ca-layout-overview .ca-library-page > .hero > h1,
+#ca-root #ca-scroll.ca-layout-activity .ca-activity-page > .hero > h1,
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page > .hero > h1 { display: none; }
 #ca-root .stats { display: flex; gap: 10px; margin-top: 14px; }
 #ca-root .stat { flex: 1; background: var(--color-white); border: 1px solid var(--line); border-radius: var(--rm); padding: 11px 14px; box-shadow: var(--s1); }
 #ca-root .stat .v { font-size: var(--font-size-6); font-weight: 800; }
