@@ -7417,5 +7417,7 @@
   "ontologyWorkspace.graphLegend": "Legenda",
   "ontologyWorkspace.graphInspectorAll": "Ver todos ({n})",
   "ontologyWorkspace.graphInspectorCollapse": "Recolher lista",
-  "ontologyWorkspace.graphDefinitionKind": "Conceito / relação"
+  "ontologyWorkspace.graphDefinitionKind": "Conceito / relação",
+  "ontologyWorkspace.allModules": "Todas as ontologias",
+  "ontologyWorkspace.viewModuleGraph": "Ver grafo interno desta ontologia"
 }

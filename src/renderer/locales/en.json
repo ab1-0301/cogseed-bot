@@ -9963,5 +9963,7 @@
   "ontologyWorkspace.graphLegend": "Legend",
   "ontologyWorkspace.graphInspectorAll": "View all {n}",
   "ontologyWorkspace.graphInspectorCollapse": "Collapse list",
-  "ontologyWorkspace.graphDefinitionKind": "Concept / relation"
+  "ontologyWorkspace.graphDefinitionKind": "Concept / relation",
+  "ontologyWorkspace.allModules": "All ontologies",
+  "ontologyWorkspace.viewModuleGraph": "View graph inside this ontology"
 }

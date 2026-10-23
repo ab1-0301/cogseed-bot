@@ -7417,5 +7417,7 @@
   "ontologyWorkspace.graphLegend": "凡例",
   "ontologyWorkspace.graphInspectorAll": "すべて表示（{n}）",
   "ontologyWorkspace.graphInspectorCollapse": "リストを閉じる",
-  "ontologyWorkspace.graphDefinitionKind": "概念 / 関係"
+  "ontologyWorkspace.graphDefinitionKind": "概念 / 関係",
+  "ontologyWorkspace.allModules": "すべての本体",
+  "ontologyWorkspace.viewModuleGraph": "この本体の内部グラフを表示"
 }

@@ -9964,5 +9964,7 @@
   "ontologyWorkspace.graphLegend": "图例",
   "ontologyWorkspace.graphInspectorAll": "查看全部 {n} 条",
   "ontologyWorkspace.graphInspectorCollapse": "收起完整列表",
-  "ontologyWorkspace.graphDefinitionKind": "概念 / 关系"
+  "ontologyWorkspace.graphDefinitionKind": "概念 / 关系",
+  "ontologyWorkspace.allModules": "全部本体",
+  "ontologyWorkspace.viewModuleGraph": "查看本体内关系图"
 }

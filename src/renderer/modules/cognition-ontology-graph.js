@@ -486,6 +486,10 @@
     let layoutFocus = '';
     let selection = null, collapsed = true, focusId = '', lens = 'all', neighborhood = 1, scale = 1, pan = { x: 0, y: 0 }, drag = null;
     let readingIndex = -1, hovered = '', expandedInspectorId = '';
+    if (options.initialSelection && ['node', 'edge'].includes(options.initialSelection.kind) && options.initialSelection.id) {
+      selection = { kind: options.initialSelection.kind, id: String(options.initialSelection.id) };
+      collapsed = false;
+    }
     const saved = new Map(), text = (key, fallback, vars) => typeof current.text === 'function' ? current.text(key, fallback, vars) : fallback;
     const read = id => current.doc?.records?.[id];
     const button = (label, className, attrs, role = 'secondary') => root.uiButton({ label, role, className, attrs });
@@ -848,7 +852,10 @@
         panel.innerHTML = `${kindMarkup(text('objects', '具体对象'))}<div class="cog-og-inspector-body">${title}${body}</div>`;
         return;
       }
-      const details = `${title}${body}<h4>${escapeHtml(text('source', '来源'))}</h4><p class="cog-og-muted">${escapeHtml(source(record))}</p>${current.prototype ? button(text('expandConnections', '展开邻近联系'), 'cog-og-open', { 'data-og-focus': record.id }) : ''}${button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind })}`;
+      const moduleGraphButton = !isStar() && record.kind === 'module' && typeof current.onOpenModuleGraph === 'function'
+        ? button(text('viewModuleGraph', '查看本体内关系图'), 'cog-og-open primary', { 'data-og-module-graph': record.id }, 'primary')
+        : '';
+      const details = `${title}${body}<h4>${escapeHtml(text('source', '来源'))}</h4><p class="cog-og-muted">${escapeHtml(source(record))}</p>${moduleGraphButton}${current.prototype ? button(text('expandConnections', '展开邻近联系'), 'cog-og-open', { 'data-og-focus': record.id }) : ''}${button(text('openDetails', '查看详情'), 'cog-og-open', { 'data-og-open': record.id, 'data-og-open-kind': record.kind })}`;
       panel.innerHTML = isStar()
         ? `${kindMarkup(text(record.kind, record.kind))}<div class="cog-og-inspector-body">${details}</div>`
         : `${kindMarkup(text(record.kind, record.kind))}${details}`;
@@ -860,6 +867,7 @@
       const star = isStar();
       if (selection && !shown.nodes.some(node => selection.kind === 'node' && node.id === selection.id)
         && !shown.edges.some(edge => selection.kind === 'edge' && edge.id === selection.id)) selection = null;
+      if (!selection) collapsed = true;
       if (current.prototype && layoutFocus !== focusId) { saved.clear(); layoutFocus = focusId; }
       if (star) {
         const laidOut = starLayout(shown, focusId, saved);
@@ -986,6 +994,8 @@
         inspector();
         return;
       }
+      const moduleGraph = event.target.closest('[data-og-module-graph]');
+      if (moduleGraph) { current.onOpenModuleGraph?.(moduleGraph.dataset.ogModuleGraph); return; }
       const open = event.target.closest('[data-og-open]');
       if (open) { current.onSelect?.({ recordId: open.dataset.ogOpen, kind: open.dataset.ogOpenKind, open: true }); return; }
       const related = event.target.closest('[data-og-related]');

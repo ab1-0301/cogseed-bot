@@ -9,7 +9,13 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
   const file = path.join(__dirname, '../../src/renderer/modules/cognition-ontology.js');
   const source = fs.readFileSync(file, 'utf8');
   const calls: Array<{ channel: string; payload: Record<string, unknown> }> = [];
-  const graphMounts: Array<{ moduleId: string; records: Record<string, unknown> }> = [];
+  const graphMounts: Array<{
+    moduleId: string;
+    records: Record<string, unknown>;
+    initialSelection: any;
+    onSelect: Function;
+    onOpenModuleGraph?: Function;
+  }> = [];
   const buttonCalls: Array<Record<string, any>> = [];
   const toasts: Array<{ message: string; options?: Record<string, unknown> }> = [];
   let failNextGraph = false;
@@ -138,7 +144,13 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     hydrateUiTabs() {},
   };
   root.CogOntologyGraph = { mount(_mount: unknown, options: any) {
-    graphMounts.push({ moduleId: options.moduleId, records: options.doc.records });
+    graphMounts.push({
+      moduleId: options.moduleId,
+      records: options.doc.records,
+      initialSelection: options.initialSelection,
+      onSelect: options.onSelect,
+      onOpenModuleGraph: options.onOpenModuleGraph,
+    });
     return { update() {}, destroy() {} };
   } };
   const bodySelects: Array<{ id: string; value: string }> = [];
@@ -275,6 +287,7 @@ describe('本体工作台页面层级与接线', () => {
       }
       const expectedTitle = ({ zh: '本体', en: 'Ontology', ja: '本体', pt: 'Ontologia' } as const)[locale];
       expect(table['ontologyWorkspace.title'], `${locale}.json has wrong ontology page title`).toBe(expectedTitle);
+      expect(table['ontologyWorkspace.viewModuleGraph'], `${locale}.json missing ontologyWorkspace.viewModuleGraph`).toBeTruthy();
     }
   });
   it('列表与全局图谱是同级视图，图谱从当前主档投影', async () => {
@@ -439,9 +452,49 @@ describe('本体工作台页面层级与接线', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.container.innerHTML).toContain('data-ontology-module-view="project-module"');
     expect(f.container.innerHTML).toContain('id="ontology-doc-tbox"');
+    expect(f.container.innerHTML).toContain('data-ontology-action="back-list"');
     click(f.container, 'back-list');
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.graphMounts.at(-1)?.moduleId).toBe('');
+  });
+  it('外层详情卡进入本体内关系图并在返回时恢复选中', async () => {
+    const f = pageHarness();
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    let mount = f.graphMounts.at(-1)!;
+    expect(mount.moduleId).toBe('');
+
+    mount.onSelect({ recordId: f.module.id, kind: 'module' });
+    mount.onSelect({ recordId: 'ref-x', kind: 'reference' });
+    f.dispatchWindowEvent('i18n-change');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.graphMounts.at(-1)?.initialSelection).toEqual({ kind: 'node', id: f.module.id });
+
+    mount = f.graphMounts.at(-1)!;
+    await mount.onOpenModuleGraph!(f.module.id);
+    expect(f.container.innerHTML).toContain('data-ontology-module-view="project-module"');
+    expect(f.container.innerHTML).toContain('ont-is-graph');
+    expect(f.container.innerHTML).toContain('data-ontology-action="back-graph"');
+    expect(f.container.innerHTML).not.toContain('data-ontology-action="back-list"');
+    expect(f.graphMounts.at(-1)?.moduleId).toBe(f.module.id);
+    expect(f.graphMounts.at(-1)?.initialSelection).toBeNull();
+
+    click(f.container, 'back-graph');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('ont-directory-graph');
+    expect(f.graphMounts.at(-1)?.moduleId).toBe('');
+    expect(f.graphMounts.at(-1)?.initialSelection).toEqual({ kind: 'node', id: f.module.id });
+
+    await f.graphMounts.at(-1)!.onOpenModuleGraph!(f.module.id);
+    click(f.container, 'document-view-toggle');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('data-ontology-action="back-list"');
+    expect(f.container.innerHTML).not.toContain('data-ontology-action="back-graph"');
+    click(f.container, 'back-list');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('ont-module-cards');
+    expect(f.container.innerHTML).not.toContain('data-ontology-graph-mount');
   });
   it('具体本体在单页完整展示 T/R/A，关系图谱切换使用同一份主档', async () => {
     const f = pageHarness();
@@ -452,6 +505,7 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.container.tabGroups.some((group: any) => group.dataset.ontologyTabs === 'module')).toBe(false);
     click(f.container, 'document-view-toggle');
     await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('data-ontology-action="back-graph"');
     expect(f.graphMounts.at(-1)?.moduleId).toBe(f.module.id);
     expect(f.graphMounts.at(-1)?.records).toBeDefined();
     expect(f.calls.some(call => call.channel === 'cognition.ontology.graph.query')).toBe(false);
