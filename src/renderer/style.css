@@ -34202,26 +34202,63 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   gap: 8px;
   padding: 10px 12px;
   margin-bottom: 8px;
+  /* 收件箱在输入区容器里：容器自身 pointer-events:none，这里要重新接住点击。 */
+  pointer-events: auto;
   border: 1px solid var(--line-default, rgba(0, 0, 0, 0.1));
   border-radius: 8px;
   background: var(--surface-card, #fff);
 }
 
 .a2a-relay-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 12px;
   color: var(--text-muted, #888);
 }
 
-.a2a-relay-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
+.a2a-relay-head-actions { margin-left: auto; }
+
+/* 会话气泡内的「对方可见」：跨方消息必须能一眼认出来（FR-27） */
+.chat-msg-a2a-vis {
+  display: block;
+  margin-bottom: 4px;
 }
 
+/* 一行承载「来源 + 状态 + 动作 + 可见标记」，正文单独占满下一行；
+   之前整列堆叠导致每条消息四行高，收件箱一多就挤满会话区。 */
+.a2a-relay-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.a2a-relay-row:hover { background: var(--surface-hover, rgba(0, 0, 0, 0.03)); }
+
+.a2a-relay-row .a2a-source { margin-bottom: 0; }
+
+.a2a-relay-row .a2a-vis { margin-left: 0; }
+
 .a2a-relay-body {
+  flex-basis: 100%;
   white-space: pre-wrap;
   word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+#a2a-relay-strip { pointer-events: auto; }
+
+.a2a-relay-strip {
+  max-height: 32vh;
+  overflow: auto;
 }
 
 /* relay 收件箱的动作行（AC-04 回复/不回答） */

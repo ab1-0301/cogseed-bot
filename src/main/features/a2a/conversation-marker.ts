@@ -83,7 +83,10 @@ export function isA2AConversation(marker: A2AConversationMarker | null | undefin
 
 /** Sidebar/A2A label key for the current state. */
 export function a2aConversationLabelKey(marker: A2AConversationMarker): string {
-  if (marker.role === 'receiver') return 'chat.a2a.incoming';
+  // 接访会话等的是**本人**确认（D-04），读成「等待对方接受」会让用户以为在等对面。
+  if (marker.role === 'receiver') {
+    return marker.state === 'waiting' ? 'chat.a2a.incoming_waiting' : 'chat.a2a.incoming';
+  }
   // 确认中过了 5 分钟（D-23）就不再是「正在确认」，而是「需要本人确认，稍后回复」。
   if (marker.state === 'confirming') {
     return marker.nudged ? 'chat.a2a.confirming_nudged' : 'chat.a2a.confirming';

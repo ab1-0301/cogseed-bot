@@ -112,6 +112,21 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
     ? { ...plan.marker, peer_name: String(message.fromName || '').trim() || contact.name }
     : (existingMarker ?? transitionA2AConversation(plan.marker, 'active'));
   await updateConversation(userId, conversationId, { a2a: marker });
+  if (marker.role === 'receiver' && plan.needsConfirmation) {
+    // 等本人确认期间把原文记进本地台账：渲染层收件箱只是内存，重启后靠它恢复。
+    // 不写会话记录——确认后开跑会正常入队一条，写两处会让问题在气泡里出现两遍。
+    const { rememberPendingReception } = await import('./reception-run');
+    await rememberPendingReception(userId, {
+      conversationId,
+      peerUserId: fromAccount,
+      text: String(message.text || ''),
+    }).catch((error) => {
+      log.warn('pending reception not recorded', {
+        cid: conversationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
   return {
     accepted: true,
     outcome: { conversationId, marker, awaitingConfirmation: plan.needsConfirmation },
@@ -194,4 +209,47 @@ export async function declineReception(
   const next = transitionA2AConversation(marker, 'refused');
   await updateConversation(userId, cid, { a2a: next });
   return { marker: next };
+}
+
+export interface PendingReception {
+  conversationId: string;
+  fromAccount: string;
+  peerName: string;
+  fromName: string;
+  text: string;
+  receivedAt?: string;
+}
+
+/**
+ * 重启后仍在等本人确认的来访（收件箱是渲染层内存，重启就丢了）。
+ *
+ * 持久状态只有会话 marker（receiver + waiting）和会话记录本身，所以这里从这两处
+ * 重建：marker 决定「等谁确认」，记录里最后一条对端消息就是待回答的问题原文。
+ */
+export async function listPendingReceptions(userId: string): Promise<PendingReception[]> {
+  const { listConversations } = await import('../chats');
+  const { readPendingReceptions } = await import('./reception-run');
+  const conversations = await listConversations(userId);
+  const waiting = new Map<string, A2AConversationMarker>();
+  for (const conversation of conversations) {
+    const marker = parseA2AConversationMarker((conversation as { a2a?: unknown }).a2a);
+    if (!marker || marker.role !== 'receiver' || marker.state !== 'waiting') continue;
+    const cid = String(conversation.conversation_id || '');
+    if (cid) waiting.set(cid, marker);
+  }
+  const pending: PendingReception[] = [];
+  for (const entry of await readPendingReceptions(userId)) {
+    const marker = waiting.get(entry.conversationId);
+    // 只有「确实还在等本人确认」的会话才恢复；已处理/已结束的台账条目不再冒出来。
+    if (!marker) continue;
+    pending.push({
+      conversationId: entry.conversationId,
+      fromAccount: String(marker.peer_user_id || entry.peerUserId || ''),
+      peerName: String(marker.peer_name || ''),
+      fromName: String(marker.peer_name || ''),
+      text: entry.text,
+      ...(entry.at ? { receivedAt: entry.at } : {}),
+    });
+  }
+  return pending;
 }

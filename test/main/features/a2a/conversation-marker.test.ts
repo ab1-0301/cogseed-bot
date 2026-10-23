@@ -44,7 +44,9 @@ describe('a2a marker › parsing', () => {
 describe('a2a marker › labels', () => {
   it('labels the receiver as incoming and the initiator by state', () => {
     expect(isA2AConversation({ ...base, role: 'receiver' })).toBe(true);
-    expect(a2aConversationLabelKey({ ...base, role: 'receiver' })).toBe('chat.a2a.incoming');
+    expect(a2aConversationLabelKey({ ...base, role: 'receiver', state: 'active' })).toBe('chat.a2a.incoming');
+    // 接访会话在等**本人**确认：不能读成「等待对方接受」。
+    expect(a2aConversationLabelKey({ ...base, role: 'receiver', state: 'waiting' })).toBe('chat.a2a.incoming_waiting');
     expect(a2aConversationLabelKey({ ...base, state: 'active' })).toBe('chat.a2a.active');
   });
 

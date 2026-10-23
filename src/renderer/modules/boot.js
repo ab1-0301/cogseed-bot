@@ -574,6 +574,10 @@ function setView(view, cid, opts = {}) {
     try { window.consultationStrip?.setConversation(cid); } catch { /* 模块未加载 */ }
     // A2A relay 收件箱（H-04）：同一入口启动轮询，把跨方消息渲染在输入框上方。
     try { window.a2aRelayInbox?.start(); } catch { /* 模块未加载 */ }
+    // 视图变化广播：被动模块（收件箱）据此重算「哪些消息属于当前会话」。
+    try {
+      window.dispatchEvent(new CustomEvent('cogseed:view-changed', { detail: { view, cid } }));
+    } catch (_) { /* 无 DOM 环境忽略 */ }
     if (opts.openRunContext && window.ConversationInfo?.openAndSetTab) {
       window.ConversationInfo.openAndSetTab(opts.openRunContext);
     }
@@ -733,3 +737,5 @@ function setView(view, cid, opts = {}) {
 
 // Expose setView to window for interactive tour
 window.setView = setView;
+/** 当前打开的会话 id（只读）：收件箱据此避免把「已经在会话里」的消息再列一遍。 */
+window.getCurrentConversationId = () => currentCid;

@@ -4178,6 +4178,12 @@ function _groupActorLabel(fromId) {
     const a = cached.find((x) => x.id === fromId);
     if (a && a.name) return a.name;
   }
+  // A2A 对端助理：名册还没到时先给「对方助理」，chip 会在名册刷新后升级成
+  // 「X 的助理」——用通用「智能体」会让跨方回答看起来像本地智能体说的。
+  if (typeof fromId === 'string' && fromId.startsWith('a2a_')) {
+    // 对端助理 / 来访者：同一个前缀，两种身份，别都读成「助理」。
+    return fromId.endsWith('_assistant') ? t('a2a.peer_assistant_generic') : t('a2a.visitor_generic');
+  }
   // Last resort: never leak the id. Show a neutral placeholder; the chip
   // will repaint as soon as the cache catches up (state_changed handler
   // refreshes _groupMembersCache).
@@ -6398,7 +6404,11 @@ function _convA2aBadge(conversation) {
   const marker = conversation && conversation.a2a;
   if (!marker || !marker.state || marker.state === 'ended') return '';
   const label = marker.role === 'receiver' ? t('chat.a2a.incoming') : t('chat.a2a.badge');
-  const stateText = t(`chat.a2a.${marker.state}`);
+  // 接访会话等的是本人确认：读成「等待对方接受」会让用户以为在等对面回话。
+  const stateKey = marker.role === 'receiver' && marker.state === 'waiting'
+    ? 'chat.a2a.incoming_waiting'
+    : `chat.a2a.${marker.state}`;
+  const stateText = t(stateKey);
   const tone = marker.state === 'waiting' ? 'warning' : (marker.state === 'active' ? 'info' : 'neutral');
   const badge = typeof uiBadge === 'function'
     ? uiBadge({ label, tone, className: 'conv-item-a2a-badge' })
@@ -6810,6 +6820,16 @@ async function _deleteConversationWithConfirm(cid, opts = {}) {
   if (typeof opts.afterDelete === 'function') await opts.afterDelete(cid);
 }
 
+
+/** A2A 对端 actor 第一次出现时补一次名册刷新（5s 节流），让 chip 升级成「X 的助理」。 */
+const _a2aMemberRefreshAt = new Map();
+function _scheduleA2aMemberRefresh(cid) {
+  if (!cid) return;
+  const last = _a2aMemberRefreshAt.get(cid) || 0;
+  if (Date.now() - last < 5000) return;
+  _a2aMemberRefreshAt.set(cid, Date.now());
+  Promise.resolve().then(() => _refreshGroupMembers(cid)).catch(() => { /* 名册刷新失败保留兜底文案 */ });
+}
 
 function _conversationById(cid) {
   return Array.isArray(conversations)
@@ -10408,11 +10428,16 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const p3394Fallback = typeof headerActorId === 'string' && headerActorId.startsWith('p3394_')
     ? headerActorId.slice(7)
     : '';
+  // A2A 对端助理：名册还没到就先显示「对方助理」，同时补一次名册刷新让 chip 升级成
+  // 「X 的助理」——否则第一条回答会一直顶着通用的「智能体」。
+  const a2aPeer = typeof headerActorId === 'string' && headerActorId.startsWith('a2a_');
+  const a2aFallback = a2aPeer ? t('a2a.peer_assistant_generic') : '';
+  if (a2aPeer && !resolvedActorLabel) _scheduleA2aMemberRefresh(opts.cid || currentCid);
   const headerName = role === 'user'
     ? ''
     : isSpaceBuilderCid
       ? t('chat.recipient_space_builder')
-      : resolvedActorLabel || fromLabel || p3394Fallback || t('chat.from_agent_unknown');
+      : resolvedActorLabel || fromLabel || a2aFallback || p3394Fallback || t('chat.from_agent_unknown');
   const avatarHtml = role === 'user' ? '' : _renderActorAvatarHtml(headerActorId);
   // Unified execution entry: the actual execution config persisted with the
   // message rides the header as a subtle meta chip — 发送前（composer 配置
@@ -10423,13 +10448,23 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const headerHtml = role === 'user'
     ? `<div class="chat-msg-header chat-msg-header-user"><span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span></div>`
     : `<div class="chat-msg-header">${avatarHtml}<span class="chat-msg-from${_isActorDetailTarget(headerActorId) ? ' is-agent-link' : ''}"${_actorLinkAttrs(headerActorId)}>${escapeHtml(headerName)}</span>${execMetaHtml}<span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span></div>`;
+  // 「对方可见」：跨方消息必须在会话气泡上标出来（FR-27）。发起方的提问与对端助理的
+  // 回答都算；接访会话里本人的话不是跨方消息，不标。
+  const _a2aConv = opts.cid ? _conversationById(opts.cid) : null;
+  const _a2aRole = _a2aConv && _a2aConv.a2a ? String(_a2aConv.a2a.role || '') : '';
+  const _a2aCross = (a2aPeer)
+    || (role === 'user' && _a2aRole === 'initiator');
+  const a2aMarks = typeof window !== 'undefined' ? window.a2aMessageMarks : null;
+  const a2aVisHtml = _a2aCross && a2aMarks && typeof a2aMarks.visBadge === 'function'
+    ? `<span class="chat-msg-a2a-vis">${a2aMarks.visBadge()}</span>`
+    : '';
   const planAnnHtml = message._plan_announcement
     ? `<div class="chat-plan-announce">${_uiIconHtml('clipboard-list', 'ui-icon chat-plan-announce-icon')}<span>${escapeHtml(t('chat.plan_announce'))}</span></div>` : '';
   // Deliverables mount last inside the bubble as a footer strip. The separate
   // action row remains for created-agent/skill links and message actions.
   msgDiv.innerHTML = `
     ${headerHtml}
-    <div class="chat-bubble">${planAnnHtml}${p3394BadgeHtml}${evidenceHtml}${spaceAssetRefsHtml}${contentHtml}${spaceDraftHtml}${welcomeCarryHtml}${runSummaryHtml}${attachmentsHtml}${recallCitationsHtml}</div>
+    <div class="chat-bubble">${a2aVisHtml}${planAnnHtml}${p3394BadgeHtml}${evidenceHtml}${spaceAssetRefsHtml}${contentHtml}${spaceDraftHtml}${welcomeCarryHtml}${runSummaryHtml}${attachmentsHtml}${recallCitationsHtml}</div>
     <div class="chat-msg-actions" data-role="msg-actions">${createdAgentHtml}${createdSkillHtml}</div>
   `;
   if (typeof opts.msgIndex === 'number') msgDiv.dataset.msgIndex = String(opts.msgIndex);

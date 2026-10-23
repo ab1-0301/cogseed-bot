@@ -163,8 +163,10 @@ interface ReceptionLedgerEntry {
   messageId: string;
   conversationId: string;
   peerUserId: string;
-  status: 'running' | 'answered' | 'failed';
+  status: 'pending' | 'running' | 'answered' | 'failed';
   at: string;
+  /** 只在 status='pending' 时出现：等本人确认时的问题原文（重启后恢复收件箱用）。 */
+  text?: string;
 }
 
 interface ReceptionLedgerFile { version: 1; entries: ReceptionLedgerEntry[] }
@@ -185,6 +187,37 @@ async function readLedger(userId: string): Promise<ReceptionLedgerFile> {
   };
 }
 
+/** 记下「等本人确认」的来访原文；同一会话只留最新一条。 */
+export async function rememberPendingReception(
+  userId: string,
+  input: { conversationId: string; peerUserId: string; text: string },
+): Promise<void> {
+  const file = userA2AReceptionLedgerFile(assertUserId(userId));
+  await fileEditLock(file).runExclusive(async () => {
+    const ledger = await readLedger(userId);
+    const next = ledger.entries.filter((row) => !(row.status === 'pending' && row.conversationId === input.conversationId));
+    next.push({
+      messageId: `pending:${input.conversationId}`,
+      conversationId: input.conversationId,
+      peerUserId: input.peerUserId,
+      status: 'pending',
+      at: nowIso(),
+      text: input.text.slice(0, 4_000),
+    });
+    await writeJson(file, { version: LEDGER_VERSION, entries: next.slice(-A2A_RECEPTION_LEDGER_LIMIT) });
+  });
+}
+
+/** 待确认的来访（本地台账里的 pending 条目）。 */
+export async function readPendingReceptions(
+  userId: string,
+): Promise<Array<{ conversationId: string; peerUserId: string; text: string; at: string }>> {
+  const ledger = await readLedger(userId);
+  return ledger.entries
+    .filter((row) => row.status === 'pending' && row.conversationId && row.text)
+    .map((row) => ({ conversationId: row.conversationId, peerUserId: row.peerUserId, text: String(row.text || ''), at: row.at }));
+}
+
 /** 占用一条消息；已经在台账里则返回 false（幂等键就在这里兑现）。 */
 async function reserveReception(
   userId: string,
@@ -193,8 +226,11 @@ async function reserveReception(
   const file = userA2AReceptionLedgerFile(assertUserId(userId));
   return fileEditLock(file).runExclusive(async () => {
     const ledger = await readLedger(userId);
-    if (ledger.entries.some((row) => row.messageId === question.messageId)) return false;
-    const next = [...ledger.entries, {
+    // pending 条目只是「等确认」的占位（messageId 与恢复出来的收件箱行同形），
+    // 不能算作已处理——否则重启后确认会被自己判成 duplicate。
+    if (ledger.entries.some((row) => row.status !== 'pending' && row.messageId === question.messageId)) return false;
+    // 开跑了就不再是「等确认」：pending 条目随本次占用一起清掉。
+    const next = [...ledger.entries.filter((row) => !(row.status === 'pending' && row.conversationId === question.conversationId)), {
       messageId: question.messageId,
       conversationId: question.conversationId,
       peerUserId: question.fromAccount,

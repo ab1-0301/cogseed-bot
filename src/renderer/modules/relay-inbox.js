@@ -111,26 +111,49 @@
     return `<div class="a2a-relay-actions">${buttons.join('')}</div>`;
   }
 
-  function rowHtml(message) {
+  function rowHtml(message, opts = {}) {
+    const inline = opts.inline === true;
     const marks = root.a2aMessageMarks;
     const source = message.kind === 'answer'
       ? (marks ? marks.sourceLabel('remote', message.fromName || '') : '')
       : (marks ? marks.sourceLabel('peer', message.fromName || '') : '');
-    // 去掉 sourceLabel 自带的「对方可见」，这里统一由气泡尾部给一次，避免重复。
+    // sourceLabel 自带「对方可见」；下面再补一次会重复两枚，剥掉后统一在行尾给一次。
     const badge = marks ? marks.visBadge() : '';
-    return `<div class="a2a-relay-row" data-relay-message="${esc(message.messageId)}" data-relay-state="${esc(message.relayState || '')}">
-        ${source.replace(/<span class="a2a-vis">[\s\S]*?<\/span>/g, '')}
-        <div class="a2a-relay-body">${esc(message.text)}</div>
+    const sourceOnly = String(source).replace(/<span class="a2a-vis"[\s\S]*?<\/span>/g, '');
+    // 已处理的条目压成两行；等本人确认的问题保留全文——判定要看完整问题。
+    // 已在当前会话里（transcript 已经把问题显示出来）时不再重复正文。
+    const compact = !!message.relayState && message.relayState !== 'waiting';
+    return `<div class="a2a-relay-row${compact ? ' is-compact' : ''}" data-relay-message="${esc(message.messageId)}" data-relay-state="${esc(message.relayState || '')}"${message.conversationId ? ` data-relay-cid="${esc(message.conversationId)}"` : ''} title="${esc(tr('a2a.relay.open_hint', '打开这条会话'))}">
+        ${sourceOnly}
         ${badge}
         ${stateLine(message)}
         ${questionActions(message)}
+        ${message.conversationId && !inline
+          ? button(tr('a2a.relay.open', '打开会话'), {
+            'data-relay-open': message.messageId, 'data-relay-open-cid': message.conversationId,
+          })
+          : ''}
+        ${inline ? '' : `<div class="a2a-relay-body">${esc(message.text)}</div>`}
       </div>`;
+  }
+
+  function currentConversationId() {
+    try {
+      return typeof root.getCurrentConversationId === 'function' ? String(root.getCurrentConversationId() || '') : '';
+    } catch (_) {
+      return '';
+    }
   }
 
   function render() {
     const el = host();
     if (!el) return;
-    const visible = messages.filter((row) => row.relayState !== 'ignored');
+    const openCid = currentConversationId();
+    // 当前会话里已经能看到问答气泡的，收件箱不再重复一遍（只留别的会话的）。
+    // 例外：等本人确认的那条必须一直显示——「确认接待」只在这里，藏掉就等于
+    // 打开会话后无处可确认。
+    const visible = messages.filter((row) => row.relayState !== 'ignored'
+      && (row.relayState === 'waiting' || !(openCid && row.conversationId === openCid)));
     if (!visible.length) {
       el.hidden = true;
       el.innerHTML = '';
@@ -139,21 +162,40 @@
     el.hidden = false;
     el.innerHTML = `<div class="a2a-relay-strip" role="log" aria-live="polite">
       <div class="a2a-relay-head">${esc(tr('a2a.relay.title', '来自对方的消息'))}</div>
-      ${visible.map(rowHtml).join('')}
+      ${visible.map((row) => rowHtml(row, { inline: !!openCid && row.conversationId === openCid })).join('')}
     </div>`;
     bind(el);
   }
 
   function bind(el) {
-    el.querySelectorAll('[data-relay-reply]').forEach((node) => {
-      node.addEventListener('click', () => { void reply(node.getAttribute('data-relay-reply')); });
+    // 整行可点：跳到这条消息所属的 A2A 会话（会话里才是完整问答），并把这一行收起。
+    el.querySelectorAll('[data-relay-open]').forEach((node) => node.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const cid = node.getAttribute('data-relay-open-cid');
+      if (!cid) return;
+      try {
+        if (typeof root.setView === 'function') root.setView('conversation', cid);
+      } catch (_) { /* 视图切换失败不影响收起 */ }
+      drop(node.getAttribute('data-relay-open'));
+    }));
+    el.querySelectorAll('[data-relay-cid]').forEach((node) => {
+      node.addEventListener('click', () => {
+        const cid = node.getAttribute('data-relay-cid');
+        const messageId = node.getAttribute('data-relay-message');
+        if (!cid) return;
+        try {
+          if (typeof root.setView === 'function') root.setView('conversation', cid);
+        } catch (_) { /* 视图切换失败不影响收起 */ }
+        if (messageId) drop(messageId);
+      });
     });
-    el.querySelectorAll('[data-relay-confirm]').forEach((node) => {
-      node.addEventListener('click', () => { void confirmReception(node.getAttribute('data-relay-confirm')); });
+    const stop = (fn) => (node) => node.addEventListener('click', (event) => {
+      event.stopPropagation();
+      fn(node);
     });
-    el.querySelectorAll('[data-relay-skip]').forEach((node) => {
-      node.addEventListener('click', () => { void declineReception(node.getAttribute('data-relay-skip')); });
-    });
+    el.querySelectorAll('[data-relay-reply]').forEach(stop((node) => { void reply(node.getAttribute('data-relay-reply')); }));
+    el.querySelectorAll('[data-relay-confirm]').forEach(stop((node) => { void confirmReception(node.getAttribute('data-relay-confirm')); }));
+    el.querySelectorAll('[data-relay-skip]').forEach(stop((node) => { void declineReception(node.getAttribute('data-relay-skip')); }));
   }
 
   function setState(messageId, state, extra) {
@@ -162,6 +204,18 @@
       row.messageId === messageId ? { ...row, ...(extra || {}), relayState: state } : row
     ));
     render();
+  }
+
+  /** 终态条目放久了自己离场，收件箱不留一堆已经处理过的历史。 */
+  const SETTLED_TTL_MS = 30 * 60 * 1000;
+  function pruneSettled(now = Date.now()) {
+    const before = messages.length;
+    messages = messages.filter((row) => {
+      if (!row.relayState || row.relayState === 'waiting' || row.relayState === 'answering') return true;
+      const at = Date.parse(String(row.createdAt || ''));
+      return !Number.isFinite(at) || now - at < SETTLED_TTL_MS;
+    });
+    return before !== messages.length;
   }
 
   function drop(messageId) {
@@ -221,7 +275,15 @@
       value: '',
       label: tr('a2a.reception.assistant_default', 'CogSeed 助理（默认）'),
     }];
-    for (const row of rows) {
+    // 只有内进程 Agent 能接访（外部 CLI/网关会被主进程拒绝）：先在候选里滤掉，
+    // 免得用户从四十多项里挑一个提交后才被告知不能用。
+    const kindOf = (row) => String(row && row.runtime && row.runtime.kind ? row.runtime.kind : '');
+    const eligible = (row) => !!row
+      && row.enabled !== false
+      && kindOf(row) !== 'cli'
+      && kindOf(row) !== 'p3394-gateway';
+    const sorted = rows.filter(eligible).sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    for (const row of sorted) {
       const value = String((row && row.agent_id) || '');
       if (!value) continue;
       options.push({ value, label: String(row.name || value) });
@@ -323,6 +385,10 @@
           }
           setState(messageId, result.started === false ? 'waiting' : 'answering');
           modal.close(result);
+          // 确认后直接落到这条会话：回答会出现在那里的气泡里，不用再去侧栏找。
+          try {
+            if (typeof root.setView === 'function') root.setView('conversation', message.conversationId);
+          } catch (_) { /* 视图切换失败不影响接待 */ }
         } catch (_) {
           modal.setFeedback(tr('a2a.reception.confirm_failed', '没能开始接待，请重试。'));
           modal.setBusy(false);
@@ -386,6 +452,34 @@
         try { onRelayEvent(event); } catch (_) { /* 单条事件失败不影响收件箱 */ }
       });
     } catch (_) { /* 通道未放行 */ }
+    void hydratePending(bridge);
+  }
+
+  /** 收件箱只活在内存里，重启就空；主进程按会话 marker + 记录重建待确认来访，
+   *  否则重启后「等待你确认」的来访没有任何可点的确认入口。 */
+  async function hydratePending(bridge) {
+    if (!bridge || typeof bridge.invoke !== 'function') return;
+    let result = null;
+    try { result = await bridge.invoke('a2a.reception.pending', {}); } catch (_) { return; }
+    const rows = Array.isArray(result && result.pending) ? result.pending : [];
+    let changed = false;
+    for (const row of rows) {
+      const cid = String(row.conversationId || '');
+      if (!cid) continue;
+      if (messages.some((item) => item.conversationId === cid)) continue;
+      messages = messages.concat([{
+        messageId: `pending:${cid}`,
+        conversationId: cid,
+        fromAccount: String(row.fromAccount || ''),
+        kind: 'question',
+        text: String(row.text || ''),
+        fromName: String(row.fromName || row.peerName || ''),
+        relayState: 'waiting',
+        createdAt: String(row.receivedAt || new Date().toISOString()),
+      }]);
+      changed = true;
+    }
+    if (changed) render();
   }
 
   function stop() {

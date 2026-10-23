@@ -42,7 +42,7 @@ import * as groupChat from '../features/group_chat';
 import * as contacts from '../features/contacts/store';
 import * as a2aConsultations from '../features/a2a/consultations';
 import * as a2aRelay from '../features/a2a/relay-client';
-import { handleInboundQuestion, confirmReception, declineReception } from '../features/a2a/reception-service';
+import { handleInboundQuestion, confirmReception, declineReception, listPendingReceptions } from '../features/a2a/reception-service';
 import { runReception, type ReceptionQuestion } from '../features/a2a/reception-run';
 import { scheduleReceptionNudge, cancelReceptionNudge } from '../features/a2a/reception-nudge';
 import { startRelayPump } from '../features/a2a/relay-pump';
@@ -3795,6 +3795,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     _startA2AReceptionAnswer(ctx.userId, question);
     return { confirmed: true, started: true, marker: confirmed.marker };
   },
+  // 重启后仍在等本人确认的来访：收件箱本身是渲染层内存，重启即失，主进程这边
+  // 按 marker + 会话记录重建，界面才有「确认接待」可点。
+  'a2a.reception.pending': async (_payload, ctx) => ({
+    pending: await listPendingReceptions(ctx.userId),
+  }),
   // 接收方拒绝这次来访（不回答，也不替本人编话）。
   'a2a.reception.decline': async ({ conversationId }, ctx) => {
     const declined = await declineReception(ctx.userId, String(conversationId || ''));

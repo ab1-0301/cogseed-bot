@@ -4224,6 +4224,26 @@ if (typeof window !== 'undefined' && typeof window.registerComposerPopover === '
   });
 }
 
+/** @ 面板打开时刷新一次联系人名册；刷新落地后按当前筛选重绘（最多重绘一次）。 */
+function _refreshRosterForPicker(target, composerMode, filterText) {
+  const contacts = window.contacts;
+  if (!contacts || typeof contacts.refresh !== 'function') return;
+  const picker = document.getElementById('agent-picker');
+  if (!picker || picker.style.display === 'none') return;
+  const rerender = () => {
+    const listEl = document.getElementById('agent-picker-list');
+    const search = document.getElementById('agent-picker-search');
+    if (!listEl || !window.composerMembers) return;
+    if (picker.dataset.composerMode !== composerMode) return;
+    listEl.replaceChildren(window.composerMembers.buildPickerList(target, composerMode, search ? search.value : filterText));
+    _bindComposerMemberRows(listEl, target, composerMode);
+    window.composerMembers.updatePickerChrome(picker, target, composerMode);
+  };
+  window.removeEventListener('contacts-changed', rerender);
+  window.addEventListener('contacts-changed', rerender, { once: true });
+  void contacts.refresh().catch(() => { /* 刷新失败保留现有行 */ });
+}
+
 function _renderAgentPickerList(filterText) {
   const listEl = document.getElementById('agent-picker-list');
   const picker = document.getElementById('agent-picker');
@@ -4240,6 +4260,9 @@ function _renderAgentPickerList(filterText) {
     listEl.replaceChildren(window.composerMembers.buildPickerList(target, composerMode, filterText));
     _bindComposerMemberRows(listEl, target, composerMode);
     window.composerMembers.updatePickerChrome(picker, target, composerMode);
+    // 在线状态会自己变（心跳 + 120s 窗口），名册缓存却停在启动那一刻：打开 @ 面板
+    // 时补一次刷新，到了再重绘，避免「刚加的联系人一直显示离线、选不了」。
+    _refreshRosterForPicker(target, composerMode, filterText);
     return;
   }
   if (picker) {
