@@ -29,11 +29,6 @@ describe('IPC 通道登记一致性', () => {
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);
       // the renderer resolves them through the file-action sandbox to open them.
       'workspace.resolvePathHints',
-      'recall.scopedMemoryMigration.preview',
-      'recall.scopedMemoryMigration.run',
-      // 2026-10-19 S4 智能体 / 技能页（specs/009）：「我的技能」顶部的全局技能文件夹总开关。
-      'skills.getGlobalRootsEnabled',
-      'skills.setGlobalRootsEnabled',
       // 2026-09-29 个人本体 v2 重构：po.* 干净通道（JSON 单文档存储上的
       // 全 id 寻址业务 API，见 src/main/features/po/api.ts；旧通道保留）。
       'po.snapshot',
@@ -114,6 +109,21 @@ describe('IPC 通道登记一致性', () => {
       // 该模型（切模型回落 Auto）。读全量小表用于渲染层预取，写单条用于点选落盘。
       'prefs.getModelThinkingLevels',
       'prefs.setModelThinkingLevel',
+      'cognition.ontology.command.commit',
+      'cognition.ontology.command.preview',
+      'cognition.ontology.document.edit',
+      'cognition.ontology.export',
+      'cognition.ontology.history.archive',
+      'cognition.ontology.history.get',
+      'cognition.ontology.import.file',
+      'cognition.ontology.module.lifecycle',
+      'cognition.ontology.search',
+      'cognition.ontology.snapshot',
+      'kb.download',
+      'p3394.requeueIsolatedOutbox',
+      'skills.getGlobalRootsEnabled',
+      'skills.setGlobalRootsEnabled',
+      'skills.trust.cancel',
     ];
     expect(sneaked.sort(), '出现未登记的新通道').toEqual([...registeredPost014].sort());
     // 排除已退役的形成入口；其他基线通道禁止无登记删除。

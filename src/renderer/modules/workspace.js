@@ -2582,7 +2582,7 @@
             const bundled = bundleIds.has(o.id);
             return `
             <button class="ws-option-card ${selected ? 'selected' : ''}" data-ws="toggle-edit-ability" data-id="${escapeHtml(o.id)}" ${bundled ? 'data-bundled="1"' : ''}>
-              <span class="ws-check">${selected ? '✓' : ''}</span>
+              <span class="ws-check">${selected ? _icon('check', '') : ''}</span>
               <div><strong>${escapeHtml(o.name)}</strong>${bundled ? `<em>${_t('ws.template_builtin', '模板内置')}</em>` : ''}<p>${escapeHtml(o.desc)}</p></div>
             </button>`;
           }).join('')}

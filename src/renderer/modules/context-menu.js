@@ -26,6 +26,12 @@ function showContextMenu(event, items, options = {}) {
       attrs: { ...it.attrs, role: 'menuitem', 'data-context-menu-idx': idx },
     })
   )).join('');
+  // A menu opened from a row inside a modal must sit above the modal overlay;
+  // otherwise it opens correctly but is painted behind the dimmer.
+  if (options.trigger && typeof options.trigger.closest === 'function'
+    && options.trigger.closest('.ui-modal, .ui-dialog')) {
+    menu.classList.add('context-menu--above-modal');
+  }
   document.body.appendChild(menu);
   _ctxMenuEl = menu;
   _ctxMenuOwner = options.owner || null;

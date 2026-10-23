@@ -651,6 +651,25 @@ export function createTranscriptGlossaryTools(opts: TranscriptGlossaryToolsOpts)
         }
       }
 
+      // 用户确认过的新词进入学习账本；达到阈值自动升级为个人全局词。
+      // 这是宿主强制写入，不再依赖模型下一轮调用 upsert。
+      const learning = await import('./transcript_glossary_learning');
+      const learnedResult = await learning.recordConfirmedCorrections(userId,
+        result.applied
+          .filter((a) => a.action === 'replace' && acceptedIds.includes(a.entryRef))
+          .map((a) => ({
+            wrong: a.wrong,
+            correct: a.correct,
+            kind: entries.find((e) => e.id === a.entryRef)?.kind || 'term',
+          })));
+      if (learnedResult.learned.length) {
+        lines.push('', '## Learned this turn (host-written glossary)');
+        for (const l of learnedResult.learned) lines.push(`- 「${l.wrong}」→「${l.correct}」 (confirmed ${l.count} times)`);
+        if (learnedResult.settings.notify) {
+          lines.push('Tell the user these terms will now apply to future transcripts; they can undo them in the glossary settings.');
+        }
+      }
+
       if (pending.length || result.pendingTotal > 0) {
         // 有待确认项且这次**还没**走确认卡片 → 发一张卡，把 token 交给模型。
         // 卡片是给人点的；模型要做的是"结束本轮、请用户点卡片"，不是自己替用户决定。

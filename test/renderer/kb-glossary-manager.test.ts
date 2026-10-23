@@ -97,6 +97,14 @@ describe('导入预览（先算清楚再动手）', () => {
     expect(summary.total).toBe(1);
     expect(summary.invalid).toBe(2);
   });
+
+  it('无效果条目（错词=正确写法）单独计数且不进新增/更新', () => {
+    const summary = manager.summarizeImport([], [
+      { wrong: '张浩', correct: '张浩' },
+      { wrong: 'coxy', correct: 'Cogseed' },
+    ], 'merge');
+    expect(summary).toMatchObject({ added: 1, noEffect: 1 });
+  });
 });
 
 describe('枚举兜底', () => {
@@ -140,6 +148,13 @@ describe('locale 覆盖（词表管理页）', () => {
     'select_required', 'entry_missing', 'delete_missing', 'status_paused_one', 'status_resumed_one',
     'export_generate_required', 'import_preview_required', 'import_empty',
     'pack_review_required', 'pack_content_required',
+    'add', 'add_title', 'add_wrong', 'add_correct', 'add_kind', 'add_save',
+    'add_need_both', 'add_no_effect', 'add_saved', 'more', 'row_menu',
+    'detail_title', 'detail_risk', 'detail_scope', 'detail_source',
+    'learning_title', 'learning_enabled', 'learning_threshold', 'learning_save',
+    'health_no_effect', 'health_show', 'health_show_all', 'bulk_selected',
+    'empty_title', 'empty_hint', 'no_effect',
+    'risk', 'risk_edit_hint', 'risk_legend', 'edit_invalid_risk',
   ];
 
   for (const lang of locales) {
@@ -161,6 +176,56 @@ describe('源码契约', () => {
     expect(/<button|<input|<textarea|<select/i.test(source)).toBe(false);
   });
 
+  it('首屏只保留词组/类别/状态，系统记账字段进详情', () => {
+    const row = source.slice(source.indexOf('function rowElement'), source.indexOf('function renderList'));
+    for (const internal of ['owner_scope', 'source_import', 'updated_at', 'freq', 'scope_global']) {
+      expect(row, `列表不应平铺 ${internal}`).not.toContain(internal);
+    }
+    expect(row).toContain('data-glo-menu');
+    expect(row).toContain('data-glo-select');
+  });
+
+  it('批量操作只在选中后出现，导入/导出默认不占首屏', () => {
+    expect(source).toContain("if (count === 0) { host.innerHTML = ''; host.hidden = true; return; }");
+    expect(source).toContain('data-glo-io hidden');
+    expect(source).toContain("attrs: { 'data-glo-action': 'open-io' }");
+  });
+
+  it('提供添加词条、详情抽屉与自动学习入口', () => {
+    expect(source).toContain('function openAdd()');
+    expect(source).toContain('function openDetail(entry)');
+    expect(source).toContain('function openLearningSettings()');
+    expect(source).toContain("'transcript.glossary.learning.get'");
+  });
+
+  it('风险可自由编辑，并且三档规则在页面上写清楚', () => {
+    expect(source).toContain("risk: 'glo-edit-risk'");
+    expect(source).toContain("id: ids.risk");
+    expect(source).toContain('riskOverride: true');
+    expect(source).toContain('data-glo-risk-legend');
+    expect(source).toContain('risk_legend');
+    expect(source).toContain('riskLevel,');
+    expect(source).toContain('hydrateUiFormSelects(editModal.dialog');
+    expect(source).toContain('hydrateUiFormSelects(modal.dialog');
+    expect(source).toContain('const modal = root.uiModal({');
+    expect(source).not.toContain('root.uiDrawer');
+  });
+
+  it('行本身不打开详情，详情里也不再放编辑/暂停/删除按钮', () => {
+    expect(source).not.toContain('const row = event.target.closest');
+    expect(source).not.toContain('data-detail-action');
+    expect(source).toContain("if (kind === 'more') { openMoreMenu(event, action); return; }");
+  });
+
+  it('行内三点菜单包含详情/编辑/暂停/删除，并置于弹窗之上', () => {
+    expect(source).toContain("t('kb.glossary.detail', '详情')");
+    expect(source).toContain("t('kb.glossary.edit', '编辑')");
+    expect(source).toContain("t('kb.glossary.pause', '暂停')");
+    expect(source).toContain("t('kb.glossary.delete', '删除')");
+    const contextMenu = fs.readFileSync(path.join(root, 'src/renderer/modules/context-menu.js'), 'utf8');
+    expect(contextMenu).toContain('context-menu--above-modal');
+  });
+
   it('只操作 transcript.glossary.* 与 library.writeText，不碰别的写入通道', () => {
     const channels = [...source.matchAll(/invoke\('([^']+)'/g)].map((m) => m[1]);
     expect(channels.length).toBeGreaterThan(0);
@@ -174,6 +239,10 @@ describe('源码契约', () => {
       // delete + upsert 两次调用会在中途失败时丢掉用户刚改的词条。
       // 所以这里**必须**新开一条通道，不能复用 delete。
       'transcript.glossary.update',
+      'transcript.glossary.upsert',
+      'transcript.glossary.learning.get',
+      'transcript.glossary.learning.set',
+      'transcript.glossary.learning.undo',
       // 2026-10-21：CSV/JSON 导入预览、文件选择、清空前备份。
       'transcript.glossary.parseImport',
       'transcript.glossary.pickImportFile',
@@ -529,30 +598,13 @@ describe('会议引用指标分区渲染（T057，vm 级）', () => {
     return { metricsHost, appended };
   }
 
-  it('meeting.metrics.summary 的数据渲染为 data-glo-metrics 内的追加分区（数值+分母+样本数）', async () => {
+  it('转写指标没有样本时，会议引用口径不占首屏', async () => {
     const { metricsHost, appended } = loadGlossaryManagerWithMeetingMetrics();
-    // reload() 是异步链：等 microtask + 一个 macrotask
     await Promise.resolve();
     await Promise.resolve();
     await new Promise((resolve) => setTimeout(resolve, 0));
     await Promise.resolve();
-    const block = appended.find((node) => node?.dataset?.gloMeeting === 'metrics');
-    expect(block).toBeTruthy();
-    // 2026-10-15：会议引用口径与转写口径**并进同一个折叠区**（`kb-glo__metrics-line`
-    // 挂在 `.kb-glo__metrics-more` 里）。此前它平铺在面板顶部，实测用户读到的
-    // 是一屏诊断口径而不是自己的词表状况。锚点 `data-glo-meeting="metrics"` 不变，
-    // 只换承载样式，断言随之更新。
-    expect(block.className).toContain('kb-glo__metrics-line');
-    expect(block.textContent).toContain('会议引用指标');
-    expect(block.textContent).toContain('2/4');
-    expect(block.textContent).toContain('样本 4');
-    expect(block.textContent).toContain('口径');
-    // notMeasurable 至少三条进入渲染文本
-    expect(block.textContent).toContain('无对照环境，不宣称因果');
-    expect(block.textContent).toContain('仅有本机数据，不做跨账号推断');
-    expect(block.textContent).toContain('手动改回发生在产品之外');
-    // 既有指标区（transcript.metrics.summary 无数据）不受影响：容器未被写入其它内容
-    expect(appended.filter((node) => node?.dataset?.gloMeeting !== 'metrics')).toEqual([]);
     expect(metricsHost).toBeTruthy();
+    expect(appended).toEqual([]);
   });
 });

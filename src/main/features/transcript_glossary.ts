@@ -121,6 +121,11 @@ export interface UpsertEntryInput {
   boundary?: unknown;
   /** 允许调用方（人工复核后的导入）显式指定；缺省时按规则推导。 */
   riskLevel?: unknown;
+  /**
+   * 仅人工维护入口可置 true：用户明确选择的风险等级按原值保存，不再被派生下限抬高。
+   * 导入/自动学习不得使用，避免绕过安全下限。
+   */
+  riskOverride?: unknown;
   contextDeny?: unknown;
   contextAllow?: unknown;
   scope?: unknown;
@@ -402,6 +407,10 @@ function isOntologyRef(v: unknown): v is { groupId: string; fieldId: string } {
 function normalizeKind(v: unknown): GlossaryKind {
   const allowed: GlossaryKind[] = ['product', 'people', 'org', 'term', 'venue', 'course', 'filler'];
   return typeof v === 'string' && (allowed as string[]).includes(v) ? (v as GlossaryKind) : 'term';
+}
+
+function normalizeRisk(v: unknown): RiskLevel | null {
+  return v === 'low' || v === 'medium' || v === 'high' ? v : null;
 }
 
 function normalizeSource(v: unknown): EntrySource {
@@ -797,11 +806,14 @@ export function upsertEntry(userId: string, input: UpsertEntryInput): UpsertResu
     .map((e) => e.correct);
   const explicitRisk = input.riskLevel;
   // 显式风险等级只能更严，不能突破派生下限——见 effectiveRiskLevel 的说明。
-  const riskLevel: RiskLevel = effectiveRiskLevel(
-    { wrong, correct, action, partial: input.partial === true },
-    explicitRisk === 'high' || explicitRisk === 'medium' || explicitRisk === 'low' ? explicitRisk : null,
-    { otherCorrects: others },
-  );
+  const declaredRisk = explicitRisk === 'high' || explicitRisk === 'medium' || explicitRisk === 'low' ? explicitRisk : null;
+  const riskLevel: RiskLevel = input.riskOverride === true && declaredRisk
+    ? declaredRisk
+    : effectiveRiskLevel(
+      { wrong, correct, action, partial: input.partial === true },
+      declaredRisk,
+      { otherCorrects: others },
+    );
   const now = Date.now();
   const existingIndex = file.entries.findIndex(
     (e) => foldText(e.wrong).trim() === foldedWrong && foldText(e.correct).trim() === foldedCorrect,
@@ -887,7 +899,7 @@ export function deleteEntry(userId: string, id: string): boolean {
 
 export type UpdateEntryResult =
   | { ok: true; entry: GlossaryEntry; replacedId: string | null }
-  | { ok: false; reason: 'not_found' | 'pure_digit_variant' | 'duplicate' | 'empty' };
+  | { ok: false; reason: 'not_found' | 'pure_digit_variant' | 'duplicate' | 'empty' | 'invalid_risk' };
 
 /**
  * 编辑一条已有词条（方案 §七「词表管理」的人工维护入口）。
@@ -917,7 +929,7 @@ export type UpdateEntryResult =
 export function updateEntry(
   userId: string,
   id: string,
-  changes: { wrong?: unknown; correct?: unknown; kind?: unknown },
+  changes: { wrong?: unknown; correct?: unknown; kind?: unknown; riskLevel?: unknown },
 ): UpdateEntryResult {
   const prev = findEntry(userId, id);
   if (!prev) return { ok: false, reason: 'not_found' };
@@ -925,6 +937,9 @@ export function updateEntry(
   const hasWrong = changes.wrong !== undefined;
   const hasCorrect = changes.correct !== undefined;
   const hasKind = changes.kind !== undefined;
+  const hasRisk = changes.riskLevel !== undefined;
+  const riskChoice = hasRisk ? normalizeRisk(changes.riskLevel) : null;
+  if (hasRisk && !riskChoice) return { ok: false, reason: 'invalid_risk' };
 
   const wrong = hasWrong ? bounded(changes.wrong, 'wrong', MAX_WRONG_LEN) : prev.wrong;
   const correct = hasCorrect ? bounded(changes.correct, 'correct', MAX_CORRECT_LEN) : prev.correct;
@@ -943,11 +958,12 @@ export function updateEntry(
       const retargeted = retargetEntry(userId, id, correct);
       if (!retargeted) return { ok: false, reason: 'not_found' };
     }
-    if (hasKind) {
+    if (hasKind || hasRisk) {
       const file = loadGlossary(userId);
       const entry = file.entries.find((e) => e.id === id);
       if (!entry) return { ok: false, reason: 'not_found' };
-      entry.kind = normalizeKind(changes.kind);
+      if (hasKind) entry.kind = normalizeKind(changes.kind);
+      if (riskChoice) entry.riskLevel = riskChoice;
       entry.updatedAt = Date.now();
       saveGlossary(userId, file);
     }
@@ -975,9 +991,10 @@ export function updateEntry(
   const others = file.entries
     .filter((e, i) => i !== index && e.status === 'active' && foldText(e.wrong).trim() === foldedWrong)
     .map((e) => e.correct);
-  // 原等级作为不可下调的下限：编辑不得把高危词降级。
+  // 未显式选择风险时，沿用“只能更严”的派生下限；用户显式选择则按用户判断。
   const derived = effectiveRiskLevel({ wrong, correct, action }, current.riskLevel, { otherCorrects: others });
-  const riskLevel: RiskLevel = RISK_ORDER[derived] > RISK_ORDER[current.riskLevel] ? derived : current.riskLevel;
+  // 用户显式选择 → 按原值保存；否则沿用"只能更严"的派生下限。
+  const riskLevel: RiskLevel = riskChoice ?? (RISK_ORDER[derived] > RISK_ORDER[current.riskLevel] ? derived : current.riskLevel);
 
   const entry: GlossaryEntry = {
     ...current,
