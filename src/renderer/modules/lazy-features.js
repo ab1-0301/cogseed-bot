@@ -70,6 +70,16 @@ const _rendererFeatureManifest = Object.freeze({
     { src: './modules/personal-context-review.js' },
     { src: './modules/personal-ontology.js' },
   ],
+  'cognition-ontology': [
+    { src: './modules/cognition-ontology.css', type: 'style' },
+    { src: './modules/cognition-ontology-document.css', type: 'style' },
+    { src: './modules/cognition-ontology-graph.css', type: 'style' },
+    { src: './modules/cognition-ontology-document.js' },
+    { src: './modules/cognition-ontology-editor.js' },
+    { src: './modules/cognition-ontology-graph.js' },
+    { src: './modules/cognition-ontology-selection.js' },
+    { src: './modules/cognition-ontology.js' },
+  ],
   workspace: [
     { src: './modules/workspace.js' },
   ],
