@@ -415,7 +415,7 @@
     const targetModuleId = state.candidateModuleId || linkedModuleIds[0] || '';
     const module = targetModuleId ? state.doc.records[targetModuleId] : null;
     const sourceText = String(candidate.value || candidate.judgment || '').slice(0, 4000);
-    const sourceRefs = Array.isArray(candidate.sourceRefs) ? candidate.sourceRefs : [];
+    const sourceRefs = (Array.isArray(candidate.sourceRefs) ? candidate.sourceRefs : []).filter(ref => !/^ontimport-[a-f0-9]{64}$/.test(ref.id || ''));
     const sourceHtml = `<section class="ontology-ws-candidate-source"><div class="ontology-ws-candidate-source-meta"><span>${esc(text('candidateSource', '待我处理候选'))}</span>${esc(candidate.suggestedType || '')} · ${esc(candidate.suggestedScope || '')}</div><h2>${esc(candidate.summary || candidate.judgment || text('unknown', '未命名候选'))}</h2><pre>${esc(sourceText)}</pre>${sourceRefs.length ? `<small>${esc(text('source', '来源'))}：${sourceRefs.slice(0, 5).map(ref => esc(ref.title || `${ref.kind}:${ref.id}`)).join(' · ')}</small>` : ''}</section>`;
     const back = button(text('backToReview', '← 返回待我处理'), 'candidate-back');
     if (completed) {
@@ -739,7 +739,7 @@
     if (action === 'document-source') {
       const record = state.doc.records[id]; if (!record?.source) return;
       const source = record.source;
-      const refs = (source.refs || []).map(ref => `<li>${esc(text(ref.kind, ref.kind))} · ${esc(ref.id)}</li>`).join('');
+      const refs = (source.refs || []).filter(ref => !/^ontimport-[a-f0-9]{64}$/.test(ref.id || '')).map(ref => `<li>${esc(text(ref.kind, ref.kind))} · ${esc(ref.id)}</li>`).join('');
       const modal = root.uiModal({ title: source.label || text('source', '来源'), closeLabel: text('close', '关闭'), bodyHtml: `<div class="ontology-ws-source-text"><p>${esc(text(source.kind, source.kind))}</p>${source.recordId ? `<p>${esc(text('sourceRecord', '来源记录'))}：${esc(source.recordId)}</p>` : ''}${refs ? `<ul>${refs}</ul>` : ''}${provenance(record)}</div>` });
       modal.overlay?.addEventListener('click', event => {
         const action = event.target.closest('[data-ontology-action]');

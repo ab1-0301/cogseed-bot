@@ -176,7 +176,7 @@
     const reference = record => `<li data-record-id="${e(record.id)}"><strong>${e(label(record.targetModuleId, 'unavailableModule'))}</strong>${record.targetRecordId ? ` → ${e(label(record.targetRecordId))}` : ''}<span class="ontology-doc-cell-note"> · ${e(t('versionPolicy', '引用版本方式'))}：${e(t(record.versionPolicy === 'pinned' ? 'pinnedVersion' : 'currentVersion', record.versionPolicy))}${record.targetVersion ? ` v${e(record.targetVersion)}` : ''}</span>${provenance(record)}${recordActions(record)}</li>`;
     const sourceRows = sourceGroups.map((group, index) => {
       const source = group.source;
-      const refs = Array.isArray(source.refs) ? source.refs : [];
+      const refs = (Array.isArray(source.refs) ? source.refs : []).filter(ref => !/^ontimport-[a-f0-9]{64}$/.test(ref.id || ''));
       const details = refs.map(ref => {
         const refLabel = `${t(ref.kind, ref.kind)} · ${ref.id}`;
         return `<li>${e(refLabel)}</li>`;
