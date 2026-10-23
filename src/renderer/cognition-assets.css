@@ -2070,3 +2070,10 @@
 .ca-activity-changes .ui-data-table td:last-child { color:var(--accent); }
 #ca-root .ca-activity-search { display:block; width:min(100%, 30rem); margin-block:var(--space-3); }
 .ca-activity-changes tr[tabindex]:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+/* Stable DOM hooks for library dialogs, review notices and renderer fixtures. */
+#ca-root .ca-app .ca-auto-review,
+#ca-root .ca-app .ca-formation-recheck,
+#ca-root .ca-app .ca-library-sources,
+#ca-root .ca-app .ca-library-versions,
+#ca-root .ca-app .ca-library-template-slots,
+#ca-root .ca-app .ca-review-history { display:block; }
