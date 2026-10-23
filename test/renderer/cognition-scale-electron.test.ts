@@ -11,7 +11,9 @@ it('meets the desktop scale contract through the real renderer, preload, IPC rou
     env, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
   });
   expect(result.status, `${result.stdout}\n${result.stderr}\n${result.error || result.signal || ''}`).toBe(0);
-  const outcome = JSON.parse(result.stdout.trim().split('\n').filter(Boolean).pop()!);
+  const line = result.stdout.split('\n').find(row => row.startsWith('@@COGNITION_SCALE@@'));
+  expect(line, `${result.stdout}\n${result.stderr}`).toBeTruthy();
+  const outcome = JSON.parse(line!.slice('@@COGNITION_SCALE@@'.length));
   expect(outcome.failed).toEqual([]);
   expect(outcome.inventory).toMatchObject({ persistedAssets: 1000, persistedUsageRecords: 10000, rendererAssets: 1000, immutableVersionJournalFiles: 1000 });
   expect(outcome.modelCalls).toBe(0);

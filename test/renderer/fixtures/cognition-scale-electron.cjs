@@ -332,7 +332,7 @@ app.whenReady().then(async () => {
       outcome.reportFile = path.join('/tmp', `cognition-scale-records-${path.basename(temporary)}.json`);
       fs.writeFileSync(outcome.reportFile, JSON.stringify(outcome, null, 2));
     }
-    process.stdout.write(JSON.stringify(outcome) + '\n');
+    process.stdout.write('@@COGNITION_SCALE@@' + JSON.stringify(outcome) + '\n');
     if (!recordsOnly) fs.rmSync(temporary, { recursive: true, force: true });
     app.exit(outcome.failed.length ? 1 : 0);
   }
