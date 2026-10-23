@@ -942,7 +942,7 @@ function recallExperienceDetail(exp: recallExperiences.ExperienceRecord) {
 }
 
 // 旧个人本体直写通道已关闭：po.* 写通道曾留给兼容层，但唯一
-// 渲染消费方（旧 personal-ontology 页）已停驻隐藏停车区，新本体工作台是唯一
+// 渲染消费方（旧 personal-ontology 页）已退役（深链归一化到 recall），新本体工作台是唯一
 // 入口且把旧记录当只读投影＋送审候选。为防止绕过共同本体命令服务直改旧文档，
 // 与 po.candidates.confirm 同口径：结构化写通道一律拒绝并指向治理入口。
 // features 层函数不动——主进程内部合法流程（候选管道、语义审查等）照常直调。

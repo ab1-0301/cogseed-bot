@@ -2335,8 +2335,8 @@
   }
 
   /* ────────────────────────── 视图:本体工作台 ────────────────────────── */
-  /* 新工作台以独立 classic script 懒加载到这个挂载点；旧 personal-ontology section
-   * 保留在隐藏停车区，不再嵌入本体路由。 */
+  /* 新工作台以独立 classic script 懒加载到这个挂载点；旧 personal-ontology 页
+   * 已退役（深链在 boot.js 归一化为 recall），本体工作台是唯一入口。 */
 
   function viewOntology() {
     return '<div id="ca-ontology-mount" class="ca-ontology-mount"></div>';
