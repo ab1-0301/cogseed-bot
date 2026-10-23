@@ -34248,17 +34248,34 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 /* 一行承载「来源 + 状态 + 动作 + 可见标记」，正文单独占满下一行；
    之前整列堆叠导致每条消息四行高，收件箱一多就挤满会话区。 */
 .a2a-relay-row {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px;
+  padding: 6px 20px 6px 8px;
   border-radius: 6px;
   font-size: 13px;
   cursor: pointer;
 }
 
 .a2a-relay-row:hover { background: var(--surface-hover, rgba(0, 0, 0, 0.03)); }
+
+/* 整行可点开会话：行尾一个静态 chevron 作为提示（不是按钮）。 */
+.a2a-relay-open-mark {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  transform: translateY(-50%);
+  color: var(--text-muted, #888);
+}
+
+.a2a-relay-row:focus-visible {
+  outline: 2px solid var(--color-focus-ring, rgba(20, 90, 60, 0.35));
+  outline-offset: 1px;
+}
 
 .a2a-relay-row .a2a-source { margin-bottom: 0; }
 

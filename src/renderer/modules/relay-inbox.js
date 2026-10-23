@@ -90,24 +90,17 @@
   }
 
   /** 问题行带接待动作；已经交给助理的就不再给人工回话入口（避免双重回答）。 */
+  /** 等待确认时只给两个选择：接待 / 暂不接待。整行点击＝打开会话（不再单列按钮）。 */
   function questionActions(message) {
-    if (message.kind !== 'question') return '';
-    const state = message.relayState;
-    if (state === 'answering' || state === 'answered' || state === 'answered_by_me' || state === 'ignored') return '';
-    const buttons = [];
-    if (state === 'waiting') {
-      buttons.push(button(tr('a2a.reception.confirm', '确认接待'), {
+    if (message.kind !== 'question' || message.relayState !== 'waiting') return '';
+    const buttons = [
+      button(tr('a2a.reception.confirm', '确认接待'), {
         'data-relay-confirm': message.messageId, 'data-a2a-reception-action': 'confirm',
-      }, 'primary'));
-    }
-    buttons.push(button(tr('a2a.reception.direct_reply', '直接回复'), {
-      'data-relay-reply': message.messageId, 'data-a2a-reception-action': 'reply',
-    }));
-    if (state === 'waiting') {
-      buttons.push(button(tr('a2a.reception.decline', '暂不接待'), {
+      }, 'primary'),
+      button(tr('a2a.reception.decline', '暂不接待'), {
         'data-relay-skip': message.messageId, 'data-a2a-reception-action': 'decline',
-      }));
-    }
+      }),
+    ];
     return `<div class="a2a-relay-actions">${buttons.join('')}</div>`;
   }
 
@@ -123,17 +116,13 @@
     // 已处理的条目压成两行；等本人确认的问题保留全文——判定要看完整问题。
     // 已在当前会话里（transcript 已经把问题显示出来）时不再重复正文。
     const compact = !!message.relayState && message.relayState !== 'waiting';
-    return `<div class="a2a-relay-row${compact ? ' is-compact' : ''}" data-relay-message="${esc(message.messageId)}" data-relay-state="${esc(message.relayState || '')}"${message.conversationId ? ` data-relay-cid="${esc(message.conversationId)}"` : ''} title="${esc(tr('a2a.relay.open_hint', '打开这条会话'))}">
+    return `<div class="a2a-relay-row${compact ? ' is-compact' : ''}" data-relay-message="${esc(message.messageId)}" data-relay-state="${esc(message.relayState || '')}"${message.conversationId ? ` data-relay-cid="${esc(message.conversationId)}"` : ''} title="${esc(tr('a2a.relay.open_hint', '打开这条会话'))}"${message.conversationId ? ' role="link" tabindex="0"' : ''}>
         ${sourceOnly}
         ${badge}
         ${stateLine(message)}
         ${questionActions(message)}
-        ${message.conversationId && !inline
-          ? button(tr('a2a.relay.open', '打开会话'), {
-            'data-relay-open': message.messageId, 'data-relay-open-cid': message.conversationId,
-          })
-          : ''}
         ${inline ? '' : `<div class="a2a-relay-body">${esc(message.text)}</div>`}
+        ${message.conversationId ? `<span class="a2a-relay-open-mark" aria-hidden="true">${icon('chevron-right')}</span>` : ''}
       </div>`;
   }
 
@@ -171,31 +160,27 @@
 
   function bind(el) {
     // 整行可点：跳到这条消息所属的 A2A 会话（会话里才是完整问答），并把这一行收起。
-    el.querySelectorAll('[data-relay-open]').forEach((node) => node.addEventListener('click', (event) => {
-      event.stopPropagation();
-      const cid = node.getAttribute('data-relay-open-cid');
+    const openRow = (node) => {
+      const cid = node.getAttribute('data-relay-cid');
+      const messageId = node.getAttribute('data-relay-message');
       if (!cid) return;
       try {
         if (typeof root.setView === 'function') root.setView('conversation', cid);
       } catch (_) { /* 视图切换失败不影响收起 */ }
-      drop(node.getAttribute('data-relay-open'));
-    }));
+      if (messageId) drop(messageId);
+    };
     el.querySelectorAll('[data-relay-cid]').forEach((node) => {
-      node.addEventListener('click', () => {
-        const cid = node.getAttribute('data-relay-cid');
-        const messageId = node.getAttribute('data-relay-message');
-        if (!cid) return;
-        try {
-          if (typeof root.setView === 'function') root.setView('conversation', cid);
-        } catch (_) { /* 视图切换失败不影响收起 */ }
-        if (messageId) drop(messageId);
+      node.addEventListener('click', () => openRow(node));
+      node.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        openRow(node);
       });
     });
     const stop = (fn) => (node) => node.addEventListener('click', (event) => {
       event.stopPropagation();
       fn(node);
     });
-    el.querySelectorAll('[data-relay-reply]').forEach(stop((node) => { void reply(node.getAttribute('data-relay-reply')); }));
     el.querySelectorAll('[data-relay-confirm]').forEach(stop((node) => { void confirmReception(node.getAttribute('data-relay-confirm')); }));
     el.querySelectorAll('[data-relay-skip]').forEach(stop((node) => { void declineReception(node.getAttribute('data-relay-skip')); }));
   }
@@ -241,23 +226,6 @@
     }
     messages = [...messages, { ...message, ...(extra || {}), relayState: state }].slice(-MAX_ROWS);
     render();
-  }
-
-  /** 直接回复：本人自己给答案（AC-04 的人工路径，仍然只经 Hub relay）。 */
-  async function reply(messageId) {
-    const bridge = api();
-    const message = find(messageId);
-    if (!bridge || !message) return;
-    if (typeof root.uiPrompt !== 'function') return;
-    const text = await root.uiPrompt(tr('a2a.relay.reply_prompt', '回复对方'), '');
-    if (!text) return;
-    const sent = await bridge.invoke('a2a.relay.send', {
-      to: message.fromAccount,
-      conversationId: message.conversationId,
-      kind: 'answer',
-      text: String(text),
-    });
-    if (sent && sent.sent) setState(messageId, 'answered_by_me');
   }
 
   /**
