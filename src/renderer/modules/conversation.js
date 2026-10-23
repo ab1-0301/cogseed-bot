@@ -10453,7 +10453,9 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const _a2aConv = opts.cid ? _conversationById(opts.cid) : null;
   const _a2aRole = _a2aConv && _a2aConv.a2a ? String(_a2aConv.a2a.role || '') : '';
   const _a2aCross = (a2aPeer)
-    || (role === 'user' && _a2aRole === 'initiator');
+    || (role === 'user' && _a2aRole === 'initiator')
+    // 接访会话里助理说的每句话都会转达给来访者，同样要标「对方可见」。
+    || (role !== 'user' && _a2aRole === 'receiver');
   const a2aMarks = typeof window !== 'undefined' ? window.a2aMessageMarks : null;
   const a2aVisHtml = _a2aCross && a2aMarks && typeof a2aMarks.visBadge === 'function'
     ? `<span class="chat-msg-a2a-vis">${a2aMarks.visBadge()}</span>`
