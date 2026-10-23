@@ -46,21 +46,48 @@ async function login(phone, name) {
   return { token, accountId: r.data.account_id, phone };
 }
 
-const stamp = String(Date.now()).slice(-8);
-const A = await login(`137${stamp}`, 'A-reception');
-const B = await login(`136${stamp}`, 'B-reception');
-
-// 两个开关默认关（PRD FR-33）：这个 fixture 代表「两位用户都主动把开关打开了」，
-// 否则新账号既搜不到也问不了（这正是默认关的含义）。
-for (const who of [A, B]) {
-  await call('/api/v1/consent/contacts.discoverable', { method: 'PUT', token: who.token });
-  await call('/api/v1/consent/contacts.assistant_questions', { method: 'PUT', token: who.token });
+/** 两个开关默认关（PRD FR-33）：这个 fixture 代表「两位用户都主动把开关打开了」，
+ *  否则新账号既搜不到也问不了（这正是默认关的含义）。关系权威在 Hub。 */
+async function ensurePair(a, b) {
+  for (const who of [a, b]) {
+    await call('/api/v1/consent/contacts.discoverable', { method: 'PUT', token: who.token });
+    await call('/api/v1/consent/contacts.assistant_questions', { method: 'PUT', token: who.token });
+  }
+  const idOf = (row) => String(row.accountId || row.account_id || row.userId || '');
+  const existing = await call('/api/v1/a2a/contacts', { token: a.token });
+  const already = (existing.data?.contacts || []).some((row) => idOf(row) === b.accountId);
+  if (!already) {
+    try {
+      const sent = await call('/api/v1/a2a/contacts/requests', { method: 'POST', token: a.token, body: { phone: b.phone, note: 'reception fixture' } });
+      const requestId = sent.data.requestId || sent.data.request_id;
+      await call(`/api/v1/a2a/contacts/requests/${requestId}/accept`, { method: 'POST', token: b.token });
+    } catch (error) {
+      // 已经是联系人（409 ALREADY_CONTACT）：关系已在，继续。
+      if (!/ALREADY_CONTACT/.test(String(error && error.message))) throw error;
+    }
+  }
 }
 
-// A 申请 B → B 通过（关系权威在 Hub）
-const sent = await call('/api/v1/a2a/contacts/requests', { method: 'POST', token: A.token, body: { phone: B.phone, note: 'reception fixture' } });
-const requestId = sent.data.requestId || sent.data.request_id;
-await call(`/api/v1/a2a/contacts/requests/${requestId}/accept`, { method: 'POST', token: B.token });
+/**
+ * `--relogin`：用 fixture.json 里保存的手机号重新登录同一对账号。
+ *
+ * Hub 撤销会话（客户端重启、同一设备再次登录等）后，旧 token 会 401，relay 轮询
+ * 直接失效；重新登录拿新 token 即可，账号 id 和联系人关系都不变。
+ */
+const relogin = process.argv.includes('--relogin');
+let A;
+let B;
+if (relogin) {
+  const saved = JSON.parse(fs.readFileSync(path.join(OUT_DIR, 'fixture.json'), 'utf8'));
+  A = await login(saved.A.phone, 'A-reception');
+  B = await login(saved.B.phone, 'B-reception');
+} else {
+  const stamp = String(Date.now()).slice(-8);
+  A = await login(`137${stamp}`, 'A-reception');
+  B = await login(`136${stamp}`, 'B-reception');
+}
+
+await ensurePair(A, B);
 const aContacts = await call('/api/v1/a2a/contacts', { token: A.token });
 const bContacts = await call('/api/v1/a2a/contacts', { token: B.token });
 

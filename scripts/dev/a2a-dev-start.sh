@@ -11,6 +11,14 @@ FIXTURE="$HOME/.cogseed/a2a-dev/fixture.json"
 LOGS="$HOME/.cogseed/a2a-dev/logs"
 mkdir -p "$LOGS"
 
+# Hub 会撤销旧会话（重启、再次登录都会），导致注入的 token 401、relay 轮询失效。
+# 每次启动前用保存的手机号重登同一对账号，token 保持新鲜，联系人关系不变。
+if [ -f "$FIXTURE" ] && [ "${A2A_SKIP_RELOGIN:-0}" != "1" ]; then
+  ( cd "$HERE" && node scripts/dev/a2a-reception-fixture.mjs --relogin >/dev/null ) || {
+    echo "relogin failed (hub down?); falling back to saved tokens" >&2
+  }
+fi
+
 token() { node -e "process.stdout.write(require('$FIXTURE')['$1'].token)"; }
 A_TOKEN="$(token A)"
 B_TOKEN="$(token B)"
