@@ -2452,7 +2452,7 @@ function _inheritanceItemHtml(title, meta, { excludedByUser = false } = {}) {
   // 与 `agents.js` 另外几处（记忆行、只读行）以及市场依赖行同一结构。
   return `
     <div class="agents-detail-list-item">
-      <span class="agents-detail-list-icon is-ability" aria-hidden="true">${_agentDetailListIconHtml('ability')}</span>
+      <span class="agents-detail-list-icon" aria-hidden="true">${_agentDetailListIconHtml('ability')}</span>
       <div class="agents-detail-list-main">
         <span class="agents-detail-list-text">${escapeHtml(title)}</span>
         <span class="agents-detail-list-meta${excludedByUser ? ' is-user-choice' : ''}">${escapeHtml(meta)}</span>

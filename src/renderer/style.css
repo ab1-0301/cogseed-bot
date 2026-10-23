@@ -14322,6 +14322,8 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 }
 .agents-detail-source.is-builtin { border-color: rgba(100, 116, 139, 0.22); background: rgba(100, 116, 139, 0.04); color: #475569; }
 .agents-detail-source.is-custom  { border-color: color-mix(in srgb, var(--primary) 30%, transparent); background: color-mix(in srgb, var(--primary) 7%, var(--surface)); color: var(--primary-text); }
+/* "Update failed, still usable" note in the agent detail header (same warning hue as the card chip). */
+.agents-detail-source.is-update-failed { color: var(--status-warning-text); }
 
 /* ── Body: simple vertical stack of sections, each full-width ── */
 /* Padding matches `.skills-detail-content` + `.marketplace-detail-header` so the three
@@ -18776,6 +18778,18 @@ body:has(#panel-settings.active) .main-top-actions {
   border-radius: 999px;
   background: var(--color-brand-soft);
   color: var(--color-brand-hover);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+/* 社区贡献 chip（`agents.js` 的 `is-community`）：中性底 + 次级文字色，与品牌色的 `.is-cli` 区分开。 */
+.agent-card-chip.is-community {
+  display: inline-block;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-secondary);
   white-space: nowrap;
   vertical-align: middle;
 }
