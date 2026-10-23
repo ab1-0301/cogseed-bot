@@ -34196,6 +34196,23 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 }
 
 /* A2A relay 收件箱（H-04）：跨方消息条 */
+/* 确认接待弹窗里的下拉：和表单字段同宽，不再缩成一小截。 */
+select.a2a-reception-select {
+  width: 100%;
+}
+
+.a2a-reception-custom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* 作者样式会盖掉 UA 的 [hidden]{display:none}，这里显式让位。 */
+.a2a-reception-custom[hidden] {
+  display: none;
+}
+
 /* 页面级提示卡：固定在窗口右上角，不受视图/会话切换影响（原型口径）。 */
 .a2a-inbox-host {
   position: fixed;

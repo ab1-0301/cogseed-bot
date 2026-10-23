@@ -11,6 +11,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { safeId } from '../../storage';
 import { createLogger } from '../../logger';
 import { createConversation, getConversation, updateConversation } from '../chats';
 import { getCachedContact } from '../contacts/store';
@@ -154,7 +155,7 @@ export function normalizeReceptionWorkspace(raw: unknown): string | null | 'inva
  */
 export async function confirmReception(
   userId: string,
-  input: { conversationId: string; workspace?: unknown; assistantAgentId?: unknown },
+  input: { conversationId: string; workspace?: unknown; spaceId?: unknown; assistantAgentId?: unknown },
 ): Promise<{ marker: A2AConversationMarker; workspace?: string; assistantAgentId?: string } | { error: string }> {
   const cid = String(input.conversationId || '').trim();
   if (!cid) return { error: 'conversation id is required' };
@@ -164,8 +165,26 @@ export async function confirmReception(
   if (marker.role !== 'receiver') return { error: 'not a reception conversation' };
   if (marker.state !== 'waiting' && marker.state !== 'expired') return { error: 'reception is not waiting' };
 
-  const workspace = normalizeReceptionWorkspace(input.workspace);
-  if (workspace === 'invalid') return { error: 'workspace is not a directory' };
+  // 接待范围按「工作空间（空间）」选，不再让本人手填路径：空间 id → 该空间的
+  // workspace 目录；空 = 会话默认工作区。『自定义目录』仍走 workspace 字段。
+  const requestedSpace = typeof input.spaceId === 'string' ? input.spaceId.trim() : '';
+  let resolved: string | undefined | 'invalid';
+  if (requestedSpace) {
+    if (!safeId(requestedSpace)) return { error: 'space not found' };
+    const { spaceWorkspaceDir } = await import('../../paths');
+    const dir = spaceWorkspaceDir(userId, requestedSpace);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      resolved = normalizeReceptionWorkspace(dir);
+    } catch {
+      resolved = 'invalid';
+    }
+    if (resolved === 'invalid') return { error: 'workspace is not a directory' };
+  } else {
+    resolved = normalizeReceptionWorkspace(input.workspace);
+  }
+  const workspace = resolved === 'invalid' ? undefined : resolved;
+  if (workspace === undefined && resolved === 'invalid') return { error: 'workspace is not a directory' };
 
   // 指定的助理必须是可接访的内进程 Agent；不可用时明确拒绝，而不是默默换成别人。
   const requestedAssistant = typeof input.assistantAgentId === 'string' ? input.assistantAgentId.trim() : '';

@@ -3781,10 +3781,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { accepted: true, awaitingConfirmation: false, started: true, conversationId: outcome.conversationId, marker: outcome.marker };
   },
   // 接收方确认接待（D-04）：waiting → active，然后按这次确认的范围开跑。
-  'a2a.reception.confirm': async ({ conversationId, workspace, assistantAgentId, messageId, fromAccount, text, fromName }, ctx) => {
+  'a2a.reception.confirm': async ({ conversationId, workspace, spaceId, assistantAgentId, messageId, fromAccount, text, fromName }, ctx) => {
     const confirmed = await confirmReception(ctx.userId, {
       conversationId: String(conversationId || ''),
       workspace,
+      ...(spaceId !== undefined ? { spaceId } : {}),
       ...(assistantAgentId !== undefined ? { assistantAgentId } : {}),
     });
     if ('error' in confirmed) return { confirmed: false, error: confirmed.error };

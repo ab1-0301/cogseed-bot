@@ -310,6 +310,7 @@
         native: true,
         value: options.value || '',
         options: options.options || [],
+        className: 'a2a-reception-select',
         attrs: { 'data-a2a-reception-input': 'assistant' },
       },
     });
@@ -320,33 +321,89 @@
    * 表单只用共享控件（`uiField` + `uiInput`）；没有共享原语就不渲染这个字段，
    * 而不是手写一个输入框。
    */
+  /**
+   * 接待范围：选本机已有的工作空间（空间）即可，不再让本人手填路径。
+   * 选「自定义目录…」时才展开路径输入 + 选择文件夹（兜底）。
+   * 下拉与自定义行同时渲染，靠 change 切换显示，避免整块重绘丢焦点。
+   */
   function workspaceField(options) {
     if (typeof root.uiField !== 'function') return '';
+    const custom = !!options.custom;
+    const selectField = typeof root.uiSelect === 'function'
+      ? root.uiField({
+        id: 'a2a-reception-workspace',
+        label: tr('a2a.reception.workspace', '接待范围（工作区）'),
+        hint: tr('a2a.reception.workspace_hint', '助理只能读这个工作空间里的内容；选「默认工作区」就用会话默认目录。'),
+        showRequirement: false,
+        control: {
+          kind: 'select',
+          native: true,
+          value: options.value || '',
+          options: options.options || [],
+          className: 'a2a-reception-select',
+          attrs: { 'data-a2a-reception-input': 'space' },
+        },
+      })
+      : '';
     const pick = button(tr('a2a.reception.pick', '选择文件夹'), { 'data-a2a-reception-pick': '1' });
-    return `${root.uiField({
-      id: 'a2a-reception-workspace',
-      label: tr('a2a.reception.workspace', '接待范围（工作区）'),
-      hint: tr('a2a.reception.workspace_hint', '助理只能读这个目录里的内容；留空就按会话默认工作区。'),
+    const customRow = `<div class="a2a-reception-custom"${custom ? '' : ' hidden'}>${root.uiField({
+      id: 'a2a-reception-path',
+      label: tr('a2a.reception.workspace_path', '目录路径'),
       showRequirement: false,
       control: {
         kind: 'input',
-        value: options.value || '',
+        value: options.path || '',
         placeholder: options.placeholder || '',
         attrs: { 'data-a2a-reception-input': 'workspace' },
       },
-    })}<div class="a2a-reception-pick">${pick}</div>`;
+    })}<div class="a2a-reception-pick">${pick}</div></div>`;
+    return `${selectField}${customRow}`;
+  }
+
+  /** 空间下拉的候选项：默认工作区 / 本机空间 / 自定义目录。 */
+  async function receptionSpaceOptions(bridge, defaultWorkspace) {
+    const options = [
+      { value: '', label: tr('a2a.reception.workspace_default', '默认工作区') },
+    ];
+    if (bridge) {
+      try {
+        const res = await bridge.invoke('spaces.list', {});
+        for (const space of (res && res.spaces) || []) {
+          const sid = String((space && space.space_id) || '');
+          if (!sid) continue;
+          const name = String(space.name || sid);
+          options.push({ value: `space:${sid}`, label: name });
+        }
+      } catch (_) { /* 取不到空间就只剩默认 + 自定义 */ }
+    }
+    options.push({ value: 'custom', label: tr('a2a.reception.workspace_custom', '自定义目录…') });
+    if (defaultWorkspace) {
+      return { options, value: 'custom', path: String(defaultWorkspace) };
+    }
+    return { options, value: '', path: '' };
   }
 
   /**
    * 确认接待（D-04）：选范围 → 主进程把会话切到 active 并开跑。
    * 弹窗走共享的 `uiFormModal`，提交失败把原因写回弹窗而不是静默关闭。
    */
+  /** 确认/拒绝失败的把人话写清楚；会话已经不存在的，顺手收掉这一行。 */
+  const RECEPTION_GONE = ['not an a2a conversation', 'not a reception conversation'];
+  function receptionErrorText(code) {
+    if (code === 'assistant_unavailable') return tr('a2a.reception.assistant_unavailable', '这个 Agent 不能接访，请换一个');
+    if (code === 'workspace is not a directory') return tr('a2a.reception.workspace_invalid', '这个目录不可用，请换一个工作空间');
+    if (code === 'reception is not waiting') return tr('a2a.reception.not_waiting', '这次来访已经处理过了');
+    if (RECEPTION_GONE.includes(code)) return tr('a2a.reception.gone', '这条来访已经不存在了（可能已被清理）');
+    return code || tr('a2a.reception.confirm_failed', '没能开始接待，请重试。');
+  }
+
   async function confirmReception(messageId) {
     const bridge = api();
     const message = find(messageId);
     if (!bridge || !message) return;
     if (typeof root.uiFormModal !== 'function') return;
     const agentOptions = await receptionAgentOptions(message.defaultAgentId || '');
+    const space = await receptionSpaceOptions(bridge, String(message.defaultWorkspace || ''));
     const modal = root.uiFormModal({
       title: tr('a2a.reception.modal_title', '确认接待'),
       closeLabel: tr('a2a.reception.cancel', '取消'),
@@ -358,18 +415,23 @@
           ariaLabel: tr('a2a.reception.modal_title', '确认接待'),
           fields: [
             { html: assistantField({ value: message.defaultAgentId || '', options: agentOptions }) },
-            { html: workspaceField({ value: message.defaultWorkspace || '' }) },
+            { html: workspaceField({ value: space.value, options: space.options, custom: space.value === 'custom', path: space.path }) },
           ],
         })
         : workspaceField({ value: message.defaultWorkspace || '' }),
       onSubmit: async () => {
         modal.setBusy(true);
         try {
-          const input = modal.dialog.querySelector('[data-a2a-reception-input="workspace"]');
+          const spaceSelect = modal.dialog.querySelector('[data-a2a-reception-input="space"]');
+          const pathInput = modal.dialog.querySelector('[data-a2a-reception-input="workspace"]');
+          const spaceValue = spaceSelect ? String(spaceSelect.value || '') : 'custom';
           const agentInput = modal.dialog.querySelector('[data-a2a-reception-input="assistant"]');
           const result = await bridge.invoke('a2a.reception.confirm', {
             conversationId: message.conversationId,
-            workspace: input ? input.value : '',
+            ...(spaceValue.startsWith('space:') ? { spaceId: spaceValue.slice(6) } : {}),
+            ...(!spaceValue.startsWith('space:')
+              ? { workspace: spaceValue === 'custom' && pathInput ? pathInput.value : '' }
+              : {}),
             assistantAgentId: agentInput ? agentInput.value : '',
             messageId: message.messageId,
             fromAccount: message.fromAccount,
@@ -377,12 +439,15 @@
             text: message.text,
           });
           if (!result || result.confirmed === false) {
-            const code = result && result.error;
-            const reason = code === 'assistant_unavailable'
-              ? tr('a2a.reception.assistant_unavailable', '这个 Agent 不能接访，请换一个')
-              : code;
-            modal.setFeedback(reason || tr('a2a.reception.confirm_failed', '没能开始接待，请重试。'));
+            const code = String((result && result.error) || '');
+            modal.setFeedback(receptionErrorText(code));
             modal.setBusy(false);
+            // 会话已经不在了（清场/被删）：这一行没有意义，收掉并提示一次。
+            if (RECEPTION_GONE.includes(code)) {
+              modal.close('gone');
+              drop(messageId);
+              if (typeof root.uiToast === 'function') root.uiToast(receptionErrorText(code), { variant: 'warning' });
+            }
             return;
           }
           setState(messageId, result.started === false ? 'waiting' : 'answering');
@@ -397,6 +462,14 @@
         }
       },
     });
+    // 选了「自定义目录…」才展开路径输入；切回空间就收起。
+    const spaceSelect = modal.dialog.querySelector('[data-a2a-reception-input="space"]');
+    const customRow = modal.dialog.querySelector('.a2a-reception-custom');
+    if (spaceSelect && customRow) {
+      const sync = () => { customRow.hidden = String(spaceSelect.value || '') !== 'custom'; };
+      spaceSelect.addEventListener('change', sync);
+      sync();
+    }
     modal.dialog.querySelectorAll('[data-a2a-reception-pick]').forEach((node) => {
       node.addEventListener('click', async () => {
         const input = modal.dialog.querySelector('[data-a2a-reception-input="workspace"]');
@@ -412,7 +485,12 @@
     const message = find(messageId);
     if (!bridge || !message) return;
     try {
-      await bridge.invoke('a2a.reception.decline', { conversationId: message.conversationId });
+      const res = await bridge.invoke('a2a.reception.decline', { conversationId: message.conversationId });
+      if (res && res.declined === false && RECEPTION_GONE.includes(String(res.error || ''))) {
+        drop(messageId);
+        if (typeof root.uiToast === 'function') root.uiToast(receptionErrorText(String(res.error)), { variant: 'warning' });
+        return;
+      }
     } catch (_) { /* 取消失败仍然把这一行收起 */ }
     drop(messageId);
   }
