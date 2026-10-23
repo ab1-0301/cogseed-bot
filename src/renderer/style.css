@@ -34217,12 +34217,19 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   color: var(--text-muted, #888);
 }
 
+/* 提示语贴卡片右上角（与原型一致），不占正文列的左侧。 */
+.a2a-relay-title {
+  margin-left: auto;
+  text-align: right;
+}
+
 .a2a-relay-head-actions { margin-left: auto; }
 
-/* 会话气泡内的「对方可见」：跨方消息必须能一眼认出来（FR-27） */
+/* 会话气泡头部的「对方可见」：跟在头像/名字/时间后面同一行（FR-27）。 */
 .chat-msg-a2a-vis {
-  display: block;
-  margin-bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
 }
 
 /* 一行承载「来源 + 状态 + 动作 + 可见标记」，正文单独占满下一行；

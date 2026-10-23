@@ -161,7 +161,7 @@
     }
     el.hidden = false;
     el.innerHTML = `<div class="a2a-relay-strip" role="log" aria-live="polite">
-      <div class="a2a-relay-head">${esc(tr('a2a.relay.title', '来自对方的消息'))}</div>
+      <div class="a2a-relay-head"><span class="a2a-relay-title">${esc(tr('a2a.relay.title', '来自对方的消息'))}</span></div>
       ${visible.map((row) => rowHtml(row, { inline: !!openCid && row.conversationId === openCid })).join('')}
     </div>`;
     bind(el);

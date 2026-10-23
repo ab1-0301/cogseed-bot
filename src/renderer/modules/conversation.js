@@ -6821,6 +6821,19 @@ async function _deleteConversationWithConfirm(cid, opts = {}) {
 }
 
 
+/** A2A 角色缓存：会话列表可能还没刷新到新会话，用已渲染过的对端 actor 兜底。 */
+const _a2aRoleCache = new Map();
+function _a2aRoleFor(cid) {
+  if (!cid) return '';
+  const conversation = _conversationById(cid);
+  const role = conversation && conversation.a2a ? String(conversation.a2a.role || '') : '';
+  if (role) {
+    _a2aRoleCache.set(cid, role);
+    return role;
+  }
+  return _a2aRoleCache.get(cid) || '';
+}
+
 /** A2A 对端 actor 第一次出现时补一次名册刷新（5s 节流），让 chip 升级成「X 的助理」。 */
 const _a2aMemberRefreshAt = new Map();
 function _scheduleA2aMemberRefresh(cid) {
@@ -10431,6 +10444,13 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   // A2A 对端助理：名册还没到就先显示「对方助理」，同时补一次名册刷新让 chip 升级成
   // 「X 的助理」——否则第一条回答会一直顶着通用的「智能体」。
   const a2aPeer = typeof headerActorId === 'string' && headerActorId.startsWith('a2a_');
+  if (a2aPeer) {
+    // 注意：这里不能用下面才声明的 _a2aCid（会 TDZ 抛错，整条对端气泡渲染不出来）。
+    const peerCid = opts.cid || currentCid || '';
+    if (peerCid) {
+      _a2aRoleCache.set(peerCid, String(headerActorId).endsWith('_assistant') ? 'initiator' : 'receiver');
+    }
+  }
   const a2aFallback = a2aPeer ? t('a2a.peer_assistant_generic') : '';
   if (a2aPeer && !resolvedActorLabel) _scheduleA2aMemberRefresh(opts.cid || currentCid);
   const headerName = role === 'user'
@@ -10445,13 +10465,10 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const execMetaHtml = role !== 'user' && message.exec_meta && _formatExecMetaText(message.exec_meta)
     ? `<span class="chat-msg-exec-meta">${escapeHtml(_formatExecMetaText(message.exec_meta))}</span>`
     : '';
-  const headerHtml = role === 'user'
-    ? `<div class="chat-msg-header chat-msg-header-user"><span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span></div>`
-    : `<div class="chat-msg-header">${avatarHtml}<span class="chat-msg-from${_isActorDetailTarget(headerActorId) ? ' is-agent-link' : ''}"${_actorLinkAttrs(headerActorId)}>${escapeHtml(headerName)}</span>${execMetaHtml}<span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span></div>`;
+  const _a2aCid = opts.cid || currentCid || '';
+  const _a2aRole = _a2aRoleFor(_a2aCid);
   // 「对方可见」：跨方消息必须在会话气泡上标出来（FR-27）。发起方的提问与对端助理的
   // 回答都算；接访会话里本人的话不是跨方消息，不标。
-  const _a2aConv = opts.cid ? _conversationById(opts.cid) : null;
-  const _a2aRole = _a2aConv && _a2aConv.a2a ? String(_a2aConv.a2a.role || '') : '';
   const _a2aCross = (a2aPeer)
     || (role === 'user' && _a2aRole === 'initiator')
     // 接访会话里助理说的每句话都会转达给来访者，同样要标「对方可见」。
@@ -10460,13 +10477,17 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const a2aVisHtml = _a2aCross && a2aMarks && typeof a2aMarks.visBadge === 'function'
     ? `<span class="chat-msg-a2a-vis">${a2aMarks.visBadge()}</span>`
     : '';
+
+  const headerHtml = role === 'user'
+    ? `<div class="chat-msg-header chat-msg-header-user"><span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span>${a2aVisHtml}</div>`
+    : `<div class="chat-msg-header">${avatarHtml}<span class="chat-msg-from${_isActorDetailTarget(headerActorId) ? ' is-agent-link' : ''}"${_actorLinkAttrs(headerActorId)}>${escapeHtml(headerName)}</span>${execMetaHtml}<span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span>${a2aVisHtml}</div>`;
   const planAnnHtml = message._plan_announcement
     ? `<div class="chat-plan-announce">${_uiIconHtml('clipboard-list', 'ui-icon chat-plan-announce-icon')}<span>${escapeHtml(t('chat.plan_announce'))}</span></div>` : '';
   // Deliverables mount last inside the bubble as a footer strip. The separate
   // action row remains for created-agent/skill links and message actions.
   msgDiv.innerHTML = `
     ${headerHtml}
-    <div class="chat-bubble">${a2aVisHtml}${planAnnHtml}${p3394BadgeHtml}${evidenceHtml}${spaceAssetRefsHtml}${contentHtml}${spaceDraftHtml}${welcomeCarryHtml}${runSummaryHtml}${attachmentsHtml}${recallCitationsHtml}</div>
+    <div class="chat-bubble">${planAnnHtml}${p3394BadgeHtml}${evidenceHtml}${spaceAssetRefsHtml}${contentHtml}${spaceDraftHtml}${welcomeCarryHtml}${runSummaryHtml}${attachmentsHtml}${recallCitationsHtml}</div>
     <div class="chat-msg-actions" data-role="msg-actions">${createdAgentHtml}${createdSkillHtml}</div>
   `;
   if (typeof opts.msgIndex === 'number') msgDiv.dataset.msgIndex = String(opts.msgIndex);
