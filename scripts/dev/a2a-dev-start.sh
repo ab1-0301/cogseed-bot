@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# 手动验收用的双端启动（dev only）：B=本仓库/9223（接收方），A=CogSeed-2/9224（发起方）。
+# 前置：Hub 已在 127.0.0.1:4202 运行，~/.cogseed/a2a-dev/fixture.json 里有账号 token。
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")/../.." && pwd)"
+PEER="${A2A_PEER_DIR:-$HOME/Documents/CogSeed-2}"
+FIXTURE="$HOME/.cogseed/a2a-dev/fixture.json"
+LOGS="$HOME/.cogseed/a2a-dev/logs"
+mkdir -p "$LOGS"
+
+token() { node -e "process.stdout.write(require('$FIXTURE')['$1'].token)"; }
+A_TOKEN="$(token A)"
+B_TOKEN="$(token B)"
+
+stop_port() {
+  local pid
+  pid="$(lsof -nP -i ":$1" 2>/dev/null | tail -1 | awk '{print $2}')"
+  [ -n "${pid:-}" ] && kill -9 "$pid" 2>/dev/null || true
+}
+
+if [ "${1:-}" = "stop" ]; then
+  stop_port 9223; stop_port 9224
+  echo "stopped 9223/9224"
+  exit 0
+fi
+
+stop_port 9223; stop_port 9224
+sleep 4
+
+( cd "$HERE" && COGSEED_A2A_HUB_URL=http://127.0.0.1:4202 COGSEED_A2A_HUB_TOKEN="$B_TOKEN" \
+  nohup npm run start:electron -- --cogseed-runtime-variant=cogseed --remote-debugging-port=9223 \
+  > "$LOGS/b.log" 2>&1 & )
+( cd "$PEER" && COGSEED_A2A_HUB_URL=http://127.0.0.1:4202 COGSEED_A2A_HUB_TOKEN="$A_TOKEN" \
+  nohup npm run start:electron -- --cogseed-runtime-variant=messaging --remote-debugging-port=9224 \
+  > "$LOGS/a.log" 2>&1 & )
+
+echo "starting B(9223) + A(9224); logs: $LOGS"
