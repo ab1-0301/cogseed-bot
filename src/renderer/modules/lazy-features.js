@@ -57,11 +57,12 @@ const _rendererFeatureManifest = Object.freeze({
     { src: './modules/recall-information-architecture.js' },
     { src: './modules/cognition-assets/core.js' },
     { src: './modules/cognition-assets/vocabulary.js' },
+    { src: './modules/cognition-assets/settings.js' },
     { src: './modules/cognition-assets/views.js' },
     { src: './modules/cognition-assets/review-candidate.js' },
     { src: './modules/cognition-assets/review-views.js' },
+    { src: './modules/cognition-assets/library.js' },
     { src: './modules/cognition-assets/app.js' },
-    { src: './modules/personal-ontology.js' },
   ],
   'personal-ontology': [
     { src: './modules/cognition/pages.js' },
