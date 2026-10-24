@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 const interaction = vi.hoisted(() => vi.fn());
+const confirmationLog = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock('../../../src/main/features/chat_events/interaction-hub', async original => ({ ...await original<typeof import('../../../src/main/features/chat_events/interaction-hub')>(), requestInteraction: interaction }));
-vi.mock('../../../src/main/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
+vi.mock('../../../src/main/logger', () => ({ createLogger: (scope: string) => scope === 'cognition-confirmation'
+  ? confirmationLog : { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('../../../src/main/features/recall/store-events', () => ({ notifyCognitionWrite: vi.fn() }));
 vi.mock('../../../src/main/features/kb_indexer', () => ({ enqueue: () => {}, kbEvents: { on: () => {}, off: () => {}, emit: () => {} } }));
 vi.mock('../../../src/main/features/search', () => ({ upsertContext: () => {}, dropContext: () => {}, invalidateChatDisplayCatalog: () => {} }));
@@ -16,6 +18,7 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cognition-create-'));
   previous = process.env.COGSEED_WORKSPACE_ROOT; process.env.COGSEED_WORKSPACE_ROOT = root;
   vi.resetModules(); interaction.mockReset().mockResolvedValue({ interactionId: 'human-create-interaction', reason: 'answered', decision: 'allow' });
+  vi.clearAllMocks();
   vi.stubEnv('COGSEED_RECALL_BASELINE_TOP', '0'); vi.stubEnv('COGSEED_SEMANTICA_ENABLED', '0');
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous; fs.rmSync(root, { recursive: true, force: true }); });
@@ -61,6 +64,11 @@ describe('host-confirmed conversational creation', () => {
       controller.abort();
       expect(hub.respondInteraction(id, { decision: 'allow' })).toBe(false);
       expect(await pending).toMatchObject({ isError: true, content: expect.stringContaining('blocked') });
+      expect(confirmationLog.info).toHaveBeenCalledWith('confirmation completed', {
+        cid, turnId: env.host.turnId, interactionId: id,
+        reason: 'turnCancelled', decision: 'deny', signalAborted: true, accepted: false,
+      });
+      expect(JSON.stringify(confirmationLog.info.mock.calls)).not.toContain(statement);
       expect(events).toContainEqual(expect.objectContaining({ type: 'chat.interaction.closed', interactionId: id, reason: 'turnCancelled' }));
       expect(hub.pendingInteractionCount()).toBe(0);
       expect(commitStarted).not.toHaveBeenCalled();

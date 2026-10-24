@@ -97,6 +97,8 @@ function closedEvent(interactionId: string, reason: InteractionResolved['reason'
 export function requestInteraction(input: InteractionRequestInput): Promise<InteractionResolved> {
   const interactionId = crypto.randomBytes(8).toString('hex');
   const timeoutMs = input.timeoutMs ?? DEFAULT_INTERACTION_TIMEOUT_MS;
+  const startedAt = Date.now();
+  const trace = { interactionId, cid: input.cid, turnId: input.turnId, kind: input.kind };
 
   return new Promise<InteractionResolved>((resolve) => {
     const finish = (value: InteractionResolved) => {
@@ -105,28 +107,33 @@ export function requestInteraction(input: InteractionRequestInput): Promise<Inte
         _pending.delete(interactionId);
         clearTimeout(entry.timer);
       }
+      log.info('interaction resolved', {
+        ...trace, reason: value.reason, decision: value.decision,
+        elapsedMs: Date.now() - startedAt,
+      });
       try {
         _broadcast?.(input.uid, closedEvent(interactionId, value.reason, input.cid));
-      } catch (err) {
-        log.warn('interaction closed-event broadcast failed', { error: String(err) });
+      } catch {
+        log.warn('interaction closed-event broadcast failed', trace);
       }
       resolve(value);
     };
 
     const timer = setTimeout(() => {
-      log.warn('chat interaction timed out → deny', {
-        kind: input.kind,
-        turn: input.turnId,
-      });
+      log.warn('chat interaction timed out → deny', trace);
       finish({ interactionId, reason: 'timeout', ...(input.kind === 'approval' ? { decision: 'deny' as const } : {}) });
     }, timeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
 
     _pending.set(interactionId, { input, resolve: finish, timer });
+    // Log lifecycle metadata, never prompts, detail, answers, or thrown payloads.
+    log.info('interaction requested', {
+      ...trace, timeoutMs, allowAlways: input.allowAlways, broadcasterPresent: Boolean(_broadcast),
+    });
     try {
       _broadcast?.(input.uid, requestEvent(interactionId, input));
-    } catch (err) {
-      log.warn('interaction request broadcast failed', { error: String(err) });
+    } catch {
+      log.warn('interaction request broadcast failed', trace);
       // 推送失败不等超时：立即拒绝，让调用方拿到快速反馈。
       finish({ interactionId, reason: 'timeout', ...(input.kind === 'approval' ? { decision: 'deny' as const } : {}) });
     }
@@ -139,17 +146,24 @@ export function respondInteraction(
   payload: { decision?: unknown; answer?: unknown },
 ): boolean {
   const entry = _pending.get(interactionId);
-  if (!entry) return false;
+  if (!entry) {
+    log.warn('interaction reply ignored', { interactionId, reason: 'not_pending' });
+    return false;
+  }
 
   if (entry.input.kind === 'approval') {
     const decision = payload.decision === 'allowAlways' && entry.input.allowAlways !== false ? 'allowAlways'
       : payload.decision === 'allow' ? 'allow'
       : 'deny';
+    const requestedDecision = payload.decision === 'allowAlways' || payload.decision === 'allow' || payload.decision === 'deny'
+      ? payload.decision : 'invalid';
+    log.info('interaction reply received', { interactionId, kind: entry.input.kind, requestedDecision, decision });
     entry.resolve({ interactionId, reason: 'answered', decision });
     return true;
   }
   // question：任意文本均可（空串=跳过回答）。
   const answer = typeof payload.answer === 'string' ? payload.answer : '';
+  log.info('interaction reply received', { interactionId, kind: entry.input.kind });
   entry.resolve({ interactionId, reason: 'answered', answer });
   return true;
 }

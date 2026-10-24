@@ -1061,12 +1061,18 @@ function _csReplyInteraction(interactionId, payload) {
   const invoke = window.cogseed && typeof window.cogseed.invoke === 'function'
     ? window.cogseed.invoke
     : null;
-  if (!invoke) return;
+  if (!invoke) {
+    _csLog.warn('interaction reply unavailable', { interactionId });
+    return;
+  }
+  const decision = payload.decision === 'allow' || payload.decision === 'allowAlways' || payload.decision === 'deny'
+    ? payload.decision : undefined;
+  _csLog.info('interaction reply sending', { interactionId, decision });
   invoke('chat.interaction.reply', { interaction_id: interactionId, ...payload })
-    .catch((err) => _csLog.warn('interaction reply failed', {
-      interactionId,
-      error: String(err && err.message || err),
-    }));
+    .then((result) => _csLog.info('interaction reply completed', {
+      interactionId, ok: Boolean(result && result.ok), handled: Boolean(result && result.handled),
+    }))
+    .catch(() => _csLog.warn('interaction reply failed', { interactionId }));
 }
 
 function _csRenderInteractionCard(body, ev) {
@@ -1358,10 +1364,16 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
       return;
     }
     if (chatEvent.type === 'chat.interaction.requested') {
+      const trace = { cid, interactionId: chatEvent.interactionId, turnId: chatEvent.turnId };
+      _csLog.info('interaction received', { ...trace, anchorConnected: Boolean(anchor && anchor.isConnected) });
       const { flow, body } = _csEnsureFlow(cid, anchor, chatEvent.turnId);
-      _csRenderInteractionCard(body, chatEvent);
+      const card = _csRenderInteractionCard(body, chatEvent);
       // 收起状态下到达的审批/提问卡自动展开（唯一入口，不能藏在折叠区）。
       _csExpandIfCollapsed(flow);
+      _csLog.info('interaction rendered', {
+        ...trace, cardConnected: card.isConnected,
+        collapsed: flow.dataset.csCollapsed === '1', compact: flow.dataset.csCompact === '1',
+      });
       return;
     }
     if (chatEvent.type === 'chat.interaction.closed') {
@@ -1370,13 +1382,19 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
         if (card) {
           card.classList.add('closed');
           card.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
+          _csLog.info('interaction closed', { cid, interactionId: chatEvent.interactionId, cardFound: true });
           return;
         }
       }
+      _csLog.warn('interaction closed', { cid, interactionId: chatEvent.interactionId, cardFound: false });
       return;
     }
   } catch (err) {
-    _csLog.warn('chat-stream render failed', { error: String(err && err.message || err) });
+    if (chatEvent.type === 'chat.interaction.requested' || chatEvent.type === 'chat.interaction.closed') {
+      _csLog.warn('interaction render failed', { cid, interactionId: chatEvent.interactionId, type: chatEvent.type });
+    } else {
+      _csLog.warn('chat-stream render failed', { error: String(err && err.message || err) });
+    }
   }
 };
 

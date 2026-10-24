@@ -159,6 +159,7 @@ function makeEl(tag: string): StubEl {
 }
 
 describe('chat-stream module', () => {
+  const diagnosticLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   let anchor: StubEl;
   let root: StubEl;
   let inserts: { node: StubEl; before: StubEl }[];
@@ -197,7 +198,8 @@ describe('chat-stream module', () => {
     // 计时器 stub：渲染模块的「工作中」计时行不真起 interval（防悬挂）。
     g.setInterval = () => 0;
     g.clearInterval = () => {};
-    g.createLogger = () => ({ info() {}, warn(...a: unknown[]) { console.warn('[chat-stream]', ...a); }, error() {} });
+    vi.clearAllMocks();
+    g.createLogger = () => diagnosticLog;
     await import('../../src/renderer/modules/chat-stream.js');
   });
 
@@ -902,6 +904,47 @@ describe('chat-stream module', () => {
     const card = body.children.find((c) => (c.dataset as Record<string, string>).csInteraction === 'q-1');
     expect(card).toBeTruthy();
     expect(card!.innerHTML).not.toContain('cs-interaction-actions');
+  });
+
+  it('interaction diagnostics preserve replies without logging prompt, detail or answer', async () => {
+    const invoke = vi.fn().mockResolvedValue({ ok: true, handled: true });
+    g.window.cogseed = { invoke };
+    for (const kind of ['approval', 'question']) {
+      const id = `ix-${kind}`;
+      handle({ type: 'chat.interaction.requested', turnId: 'T1', interactionId: id,
+        kind, prompt: 'private-prompt', detail: 'private-detail', allowAlways: false });
+      const card = bodyOf(inserts[0].node).querySelector(`[data-cs-interaction="${id}"]`)!;
+      const row = card.children.at(-1)!;
+      if (kind === 'question') (row.children[0] as any).value = 'private-answer';
+      row.children.at(-1)!.handlers.click();
+      await Promise.resolve();
+      expect(invoke).toHaveBeenLastCalledWith('chat.interaction.reply', {
+        interaction_id: id, ...(kind === 'approval' ? { decision: 'deny' } : { answer: 'private-answer' }),
+      });
+      expect(diagnosticLog.info).toHaveBeenCalledWith('interaction rendered', expect.objectContaining({
+        interactionId: id, cardConnected: true, collapsed: false, compact: true,
+      }));
+      expect(diagnosticLog.info).toHaveBeenCalledWith('interaction reply completed', { interactionId: id, ok: true, handled: true });
+      handle({ type: 'chat.interaction.closed', interactionId: id, reason: 'answered' });
+      expect(card.className).toContain('closed');
+    }
+    expect(JSON.stringify([diagnosticLog.info.mock.calls, diagnosticLog.warn.mock.calls])).not.toContain('private-');
+  });
+
+  it('interaction diagnostics distinguish unhandled and failed replies without logging errors', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce({ ok: true, handled: false }).mockRejectedValueOnce(new Error('private-ipc-error'));
+    g.window.cogseed = { invoke };
+    handle({ type: 'chat.interaction.requested', turnId: 'T1', interactionId: 'ix-stale', kind: 'approval', prompt: 'Approval' });
+    const card = bodyOf(inserts[0].node).querySelector('[data-cs-interaction="ix-stale"]')!;
+    const button = card.children.at(-1)!.children[0];
+    button.handlers.click();
+    await Promise.resolve();
+    expect(diagnosticLog.info).toHaveBeenCalledWith('interaction reply completed', { interactionId: 'ix-stale', ok: true, handled: false });
+    button.handlers.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(diagnosticLog.warn).toHaveBeenCalledWith('interaction reply failed', { interactionId: 'ix-stale' });
+    expect(JSON.stringify(diagnosticLog.warn.mock.calls)).not.toContain('private-ipc-error');
   });
 
   it('bash 审批桥接：镜像卡挂同 cid 流，dismiss 撤卡，无流时跳过', () => {
