@@ -7149,14 +7149,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 // 者为准——会话串行，正常只有一条活跃流）。
 const _activeChatInteractionStreams = new Map<string, (event: unknown) => void>();
 setInteractionBroadcast((uid, event) => {
-  const { cid, interactionId, type } = event as { cid?: string; interactionId?: string; type?: string };
-  const push = _activeChatInteractionStreams.get(`${uid}:${cid}`);
-  if (push) {
-    push(event);
-    log.info('interaction stream queued', { cid, interactionId, type });
-  } else {
-    log.warn('interaction stream unavailable', { cid, interactionId, type });
-  }
+  const push = _activeChatInteractionStreams.get(`${uid}:${(event as { cid?: string }).cid}`);
+  if (push) push(event);
 });
 
 /** 多 Agent 名单的形状检查：`undefined` → 缺省；非法项 → null（调用方拒绝整条）。 */
@@ -7465,9 +7459,7 @@ const streamHandlers: Record<string, StreamHandler> = {
     try {
       drainLoop: while (!cancelled) {
         while (interactionBuf.length) {
-          const interaction = interactionBuf.shift() as { interactionId?: string; type?: string };
-          log.info('interaction stream emitted', { cid, interactionId: interaction.interactionId, type: interaction.type });
-          yield { type: 'event', event: { stream: 'chat', data: interaction } };
+          yield { type: 'event', event: { stream: 'chat', data: interactionBuf.shift() } };
         }
         while (buf.length) {
           const ev = buf.shift()!;
@@ -7525,10 +7517,6 @@ const streamHandlers: Record<string, StreamHandler> = {
       }
     } finally {
       log.info(`sendStream closed cid=${cid} relayed=${relayCount} process=${processCount} sendDone=${sendDone} cancelled=${cancelled}`);
-      for (const event of interactionBuf) {
-        const { interactionId, type } = event as { interactionId?: string; type?: string };
-        log.warn('interaction stream closed before emission', { cid, interactionId, type, cancelled });
-      }
       _activeChatInteractionStreams.delete(interactionStreamKey);
       try { unsub(); } catch { /* ignore */ }
       try { signal.removeEventListener?.('abort', onAbort); } catch { /* ignore */ }
