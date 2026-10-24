@@ -260,15 +260,18 @@ async function verifiedReceipt(userId: string, current: Snapshot, epoch: string)
 /** Model execution is only allowed at the lock-free preflight. Locked promotion
  * boundaries require a matching persisted observation, never a caller boolean. */
 export async function ensureNightlySemanticSupport(userId: string, candidate: RecallCandidateRecord,
-  epoch: string, options: { cachedOnly?: boolean } = {}): Promise<NightlySemanticSupportOutcome> {
+  epoch: string, options: { cachedOnly?: boolean; signal?: AbortSignal } = {}): Promise<NightlySemanticSupportOutcome> {
   try {
+    options.signal?.throwIfAborted();
     const current = await snapshot(userId, candidate, epoch);
+    options.signal?.throwIfAborted();
     const id = `ass-${current.fingerprint.slice(0, 32)}`;
     if (await verifiedReceipt(userId, current, epoch)) return 'supported';
     if (options.cachedOnly) return 'unavailable';
     // Serialize duplicate model checks separately from candidate/settings locks.
     const assessmentId = current.ruleContracts.length ? `aso-${current.sourceFingerprint.slice(0, 32)}` : id;
     return await fileEditLock(`${recallJsonRecordPath(userId, COLLECTION, assessmentId)}.assessment`).runExclusive(async () => {
+      options.signal?.throwIfAborted();
       if (await verifiedReceipt(userId, current, epoch)) return 'supported';
       const settings = await readRecallCaptureSettings(userId);
       const summaryInstruction = current.unresolvedDigest
@@ -279,12 +282,14 @@ export async function ensureNightlySemanticSupport(userId: string, candidate: Re
         const { result } = await runRecallCaptureModel(userId, { sessionId: `one-shot-automatic-support-${id}`,
           budget: { jobId: current.candidate.captureProvenance!.captureId, stage: 'automatic_support' },
           systemPrompt: `${prompts.load(current.unresolvedDigest ? 'cognition_capture_uncertainty' : 'cognition_capture_grounding')}\nFor automatic retention inspect the entire persisted cognition and visible A/T proposal. Proposed R four-field metadata is intentionally hidden at every action/after copy. Reconstruct its expected complete contract from ruleSourceRequests, the same-topic original user text and legitimate confirmed before/pinned meaning; never claim to have checked absent fields. approvedUserSources.approvedQuotes identify value-selected topics, not word-by-word human saving authorization. The same topic's complete source preserves obligations, conditions, exceptions, final corrections, people/projects and permissions; it cannot authorize an independent topic merely sharing a label. Return the usual five body/baseline checks plus sourceRuleConclusions. No lexical-overlap threshold proves meaning. Saving permission and effectiveness are not assessed here.\n${ONTOLOGY_RULE_SEMANTICS}\n${SOURCE_RULE_CONCLUSION_PROTOCOL}\nThis persisted automatic-approval check is read-only: the host only compares and holds an original mismatch; it never repairs a saved proposal.${summaryInstruction}`,
-          message: current.message, modelCandidates: await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates),
+          message: current.message, signal: options.signal, modelCandidates: await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates),
           cliContext: { conversationId: current.conversationId },
-          shouldContinue: async () => { const now = await readRecallCaptureSettings(userId); return now.enabled && now.autoApproval && now.autoApprovalEpoch === epoch; } });
+          shouldContinue: async () => { const now = await readRecallCaptureSettings(userId); return !options.signal?.aborted && now.enabled && now.autoApproval && now.autoApprovalEpoch === epoch; } });
+        options.signal?.throwIfAborted();
         if (result.meta.aborted || result.meta.error) return 'unavailable';
         const parsed = parseObservationBody(result.text, current);
         const refreshed = await snapshot(userId, candidate, epoch);
+        options.signal?.throwIfAborted();
         if (refreshed.fingerprint !== current.fingerprint) return 'stale';
         observation = { schemaVersion: 1, ruleSemanticsPolicyVersion: 3, ownerId: userId,
           id: `aso-${current.sourceFingerprint.slice(0, 32)}`, fingerprint: current.sourceFingerprint,
@@ -307,6 +312,7 @@ export async function ensureNightlySemanticSupport(userId: string, candidate: Re
       // Source/permission/epoch/target/body/plan changes during model waiting
       // invalidate the observation before it can authorize any asset write.
       const refreshed = await snapshot(userId, candidate, epoch);
+      options.signal?.throwIfAborted();
       if (refreshed.fingerprint !== current.fingerprint) return 'stale';
       const receipt: SupportReceipt = { schemaVersion: 1, ownerId: userId, id, method: 'model_assisted', policyVersion: 1,
         candidateId: candidate.id, captureId: candidate.captureProvenance!.captureId, policyEpoch: epoch,
@@ -325,5 +331,8 @@ export async function ensureNightlySemanticSupport(userId: string, candidate: Re
       await writeRecallJsonRecord(userId, COLLECTION, id, receipt);
       return 'supported';
     });
-  } catch (error) { return (error as { code?: string }).code === 'automatic_support_stale' ? 'stale' : 'unavailable'; }
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    return (error as { code?: string }).code === 'automatic_support_stale' ? 'stale' : 'unavailable';
+  }
 }

@@ -2857,7 +2857,8 @@ async function nightlyCaptureCanStart(userId: string, allowOutsideWindow = false
 }
 
 async function scheduleKnownRecallCapture(userId: string, capture: RecallCaptureRecord): Promise<void> {
-  const schedulable = capture.status === 'queued' && capture.executionPolicy === 'nightly' && Boolean(capture.reviewDay);
+  const reviewReady = capture.status === 'review_ready' && Boolean(capture.autoApprovalEpoch);
+  const schedulable = (capture.status === 'queued' || reviewReady) && capture.executionPolicy === 'nightly' && Boolean(capture.reviewDay);
   // Captures admitted by a manual run keep processing outside the window;
   // scheduled admissions stay night-only.
   const manualAdmitted = isManuallyAdmittedCapture(capture);
@@ -2871,7 +2872,8 @@ async function scheduleKnownRecallCapture(userId: string, capture: RecallCapture
   }
   let execution: Promise<void> | undefined;
   const task = scheduleBootBackground(`recall:capture:${capture.id}`, signal => {
-    execution = runRecallCapture(userId, capture.id, signal).then(() => undefined);
+    execution = (reviewReady ? automaticallyReviewCompletedCapture(userId, capture, signal)
+      : runRecallCapture(userId, capture.id, signal)).then(() => undefined);
     return execution;
   }, 0, { resourceClass: 'model', preferIdle: !manualAdmitted });
   // The scheduler cancellation promise may settle before the model unwinds.
@@ -2980,13 +2982,16 @@ export async function promoteRecallCaptureCandidate(
 
 /** Resume only proposals from the same still-enabled grant. Policy rejection
  * keeps them in individual review and never becomes a background failure task. */
-async function automaticallyReviewCompletedCapture(userId: string, capture: RecallCaptureRecord, signal?: AbortSignal): Promise<RecallCaptureRecord> {
+async function automaticallyReviewCompletedCapture(userId: string, capture: RecallCaptureRecord, signal?: AbortSignal, recoverOnly = false): Promise<RecallCaptureRecord> {
   if (capture.status !== 'review_ready' || !capture.autoApprovalEpoch) return capture;
   const { tryAutomaticallyApproveRecallCandidate } = await import('./nightly-automatic-approval');
   for (const candidateId of capture.candidateIds) {
     if (signal?.aborted) return readRecallCapture(userId, capture.id);
-    try { await tryAutomaticallyApproveRecallCandidate(userId, candidateId); }
-    catch { log.warn('automatic cognition confirmation held; proposal retained for review'); }
+    try { await tryAutomaticallyApproveRecallCandidate(userId, candidateId, { signal, recoverOnly }); }
+    catch {
+      if (signal?.aborted) return readRecallCapture(userId, capture.id);
+      log.warn('automatic cognition confirmation held; proposal retained for review');
+    }
   }
   const current = await readRecallCapture(userId, capture.id);
   const [workflow] = await summarizeRecallCaptures(userId, [current]);
@@ -3018,8 +3023,10 @@ export async function recoverRecallCaptures(userId: string): Promise<number> {
     // remains owned by the existing window, settings and cancellation gates.
     if (scheduledCaptures.has(key)) continue;
     const canRunNightly = await nightlyCaptureCanStart(userId, isManuallyAdmittedCapture(capture));
-    if (canRunNightly && capture.status === 'review_ready' && capture.autoApprovalEpoch) {
-      capture = await automaticallyReviewCompletedCapture(userId, capture);
+    if (capture.status === 'review_ready' && capture.autoApprovalEpoch) {
+      // Boot recovery repairs committed results. Fresh approval belongs to a
+      // sweep-owned model task, so Stop has a cancellation owner.
+      capture = await automaticallyReviewCompletedCapture(userId, capture, undefined, true);
     }
     if (capture.status === 'writing') {
       const recoveredAt = new Date().toISOString();
@@ -3385,7 +3392,7 @@ export async function runNightlyCaptureSweep(
     }
     // Previously admitted ranges deferred by shutdown/window closure resume
     // only inside this night; no old conversation day is scanned again.
-    for (const capture of captures.filter(item => item.reviewDay && item.executionPolicy === 'nightly' && item.status === 'queued')) {
+    for (const capture of captures.filter(item => item.reviewDay && item.executionPolicy === 'nightly' && (item.status === 'queued' || (item.status === 'review_ready' && item.autoApprovalEpoch)))) {
       if (!await canContinue()) break;
       await scheduleKnownRecallCapture(userId, capture);
     }

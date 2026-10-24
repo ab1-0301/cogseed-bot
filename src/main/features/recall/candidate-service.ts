@@ -1,3 +1,4 @@
+import { withCognitionCommitLifetime, assertCognitionCommitActive } from '../cognition_kernel/store';
 import { t } from '../../i18n';
 import { purgedOrganizationRecord } from './organization-content-lifecycle';
 import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOrganizationReceipt } from './content-organization';
@@ -400,13 +401,14 @@ export interface RecallOntologyCandidateConfirmation {
 /** Individual confirmation uses the existing pool mutex and source checks;
  * candidate completion and all T/R/A changes are one authoritative commit. */
 export async function confirmRecallOntologyCandidate(userId: string, candidateId: string,
-  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system' } = {}): Promise<RecallOntologyCandidateConfirmation> {
+  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; signal?: AbortSignal } = {}): Promise<RecallOntologyCandidateConfirmation> {
   if (options.actor === 'system') {
     const candidate = await readRecallCandidate(userId, candidateId);
     if (candidate.status === 'integrated' && candidate.ontologyHandoff) return { candidate, ontologyHandoff: candidate.ontologyHandoff };
-    const review = await evaluateNightlyAutomaticApproval(userId, candidate);
+    const review = await evaluateNightlyAutomaticApproval(userId, candidate, { signal: options.signal });
     if (!review.eligible) throw new NightlyAutomaticApprovalHeldError(review.reasons);
-    return withRecallAutoApprovalLock(userId, () => confirmRecallOntologyCandidateWithGrant(userId, candidateId, options));
+    return withCognitionCommitLifetime(userId, options.signal, () =>
+      withRecallAutoApprovalLock(userId, () => confirmRecallOntologyCandidateWithGrant(userId, candidateId, options)));
   }
   return confirmRecallOntologyCandidateWithGrant(userId, candidateId, options);
 }
@@ -434,6 +436,7 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
       if (candidate.uncertainty?.trim()) throw recallCandidateError('ontology_meaning_unresolved', 'ontology proposal has unresolved meaning');
       if (candidate.risk === 'high' && !options.riskAcknowledged) throw new Error('high-risk ontology changes require individual acknowledgment');
       const automaticReview = options.actor === 'system' ? await requireNightlyAutomaticApproval(userId, candidate) : undefined;
+      assertCognitionCommitActive(userId);
       const decision = await writeReviewDecision(userId, { targetRef: `recall_candidate:${candidate.id}`, decisionType: 'modify',
         decision: 'integrate_to_ontology', antecedentRef: candidate.id, scope: candidate.suggestedScope,
         reason: options.actor === 'system' ? 'Explicit nightly grant and independent source checks permit this ontology change.'
@@ -593,6 +596,8 @@ export interface PromoteRecallCandidateOptions extends AbilityAssetSemantics {
    *  ——记忆的出生必须来自人确认或自动抽取线，所以这里不接受 'ai'
    *  （与 ReviewDecisionActor 使用同一角色域）。 */
   actor?: ReviewDecisionActor;
+  /** Host cancellation before the first formal commit; ignored by completed recovery. */
+  signal?: AbortSignal;
   /** 仅在 actor === 'system' 时有意义；缺省按会话自动抽取线处理。 */
   provenance?: RecallPromotionProvenance;
   ontologyRefs?: AbilityAssetOntologyRef[];
@@ -2604,9 +2609,10 @@ export async function promoteRecallCandidate(
     const recovered = await recoverRecallCandidatePromotion(userId, candidateId);
     if (recovered) return recovered;
     const candidate = await readRecallCandidate(userId, candidateId);
-    const review = await evaluateNightlyAutomaticApproval(userId, candidate);
+    const review = await evaluateNightlyAutomaticApproval(userId, candidate, { signal: options.signal });
     if (!review.eligible) throw new NightlyAutomaticApprovalHeldError(review.reasons);
-    return withRecallAutoApprovalLock(userId, () => promoteRecallCandidateWithGrant(userId, candidateId, options));
+    return withCognitionCommitLifetime(userId, options.signal, () =>
+      withRecallAutoApprovalLock(userId, () => promoteRecallCandidateWithGrant(userId, candidateId, options)));
   }
   return promoteRecallCandidateWithGrant(userId, candidateId, options);
 }
@@ -2924,6 +2930,7 @@ async function promoteRecallCandidateWithGrant(
       throw new Error('previous review decision is unavailable; confirmation cannot be retried safely');
     }
     decision = previousDecision?.actor === options.actor ? previousDecision : undefined;
+    assertCognitionCommitActive(userId);
     decision = decision || await writeReviewDecision(userId, {
       targetRef,
       decisionType: options.decisionType || (candidate.userModifiedAt ? 'modify' : 'accept'),
@@ -3165,6 +3172,7 @@ async function promoteRecallCandidateWithGrant(
     })));
     })());
   } catch (error) {
+    if ((error as Error).name === 'AbortError' || (error as { code?: string }).code === 'ABORT_ERR') throw error;
     const message = error instanceof Error ? error.message : String(error);
     // 版本冲突不使候选落终态，也不修改资产；版本比对由资产服务在锁内执行。
     // 台账仅记录未生效的确认尝试，不将并发冲突记成候选失败。
