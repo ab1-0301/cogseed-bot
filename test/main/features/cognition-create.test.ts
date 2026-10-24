@@ -230,6 +230,49 @@ describe('host-confirmed conversational creation', () => {
     const { assessOntologySources } = await import('../../../src/main/features/cognition/ontology/source-admission');
     expect((await assessOntologySources(uid, env.ontology.readOntologyDocument(uid))).get('independent-module')).toBe('allowed');
   });
+  it.each(['deleted', 'edited'] as const)('blocks task reads, injection, dispatch and shared rules when the source is %s without a control record', async change => {
+    const env = await setup();
+    const result = await env.editor.createCognition(uid, env.host, joint());
+    const asset = await env.assets.readAbilityAsset(uid, result.assetId!);
+    expect(asset.evidenceRefs.find(ref => ref.subtype === 'message')).toMatchObject({
+      locator: { conversationId: cid, messageId: mid }, sourceVersion: expect.stringMatching(/^sha256:/),
+    });
+    const { listCognitionSourceControls } = await import('../../../src/main/features/recall/source-control');
+    expect(await listCognitionSourceControls(uid)).toEqual([]);
+    const prompt = await import('../../../src/main/features/recall/prompt-injection');
+    const { assessOntologySources, ontologyWithAdmittedSources } = await import('../../../src/main/features/cognition/ontology/source-admission');
+    const { checkOntologyMarkdownWrite } = await import('../../../src/main/features/cognition/ontology/operation-guard');
+    const { createAssetStewardTools } = await import('../../../src/main/model/core-agent/asset-steward-tools');
+    const task = { taskText: '请做技术说明', agentId: 'commander' };
+    const read = createAssetStewardTools({ userId: uid, ...task }).find(tool => tool.name === 'read_ability_asset')!;
+    expect((await read.execute({ assetId: asset.id })).isError).toBeUndefined();
+    expect(await prompt.filterRecallAssetsForAgentRead(uid, [asset], task)).toHaveLength(1);
+    expect((await prompt.buildDispatchedAssetsPromptBlock(uid, [asset.id], task)).assetIds).toEqual([asset.id]);
+    expect((await checkOntologyMarkdownWrite(uid, { operation: 'write_file', path: 'synthetic.md', content: '# Example', context: task })).checks)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ recordId: 'rule-created' })]));
+    const original = fs.readFileSync(env.file, 'utf8');
+    const row = JSON.parse(original.trim());
+    fs.writeFileSync(env.file, JSON.stringify(change === 'deleted' ? { ...row, deleted_at: new Date().toISOString() }
+      : { ...row, text: row.text + ' 原文中的保存依据发生变化。' }) + '\n');
+    expect((await prompt.evaluateRecallAssetAgentReadEligibility(uid, asset, task)).reasons).toContain('source_unavailable');
+    expect((await read.execute({ assetId: asset.id })).isError).toBe(true);
+    expect(await prompt.filterRecallAssetsForAgentRead(uid, [asset], task)).toEqual([]);
+    expect((await prompt.buildDispatchedAssetsPromptBlock(uid, [asset.id], task)).assetIds).toEqual([]);
+    const injected = await prompt.buildRecallTurnPromptContext(uid, { cid: 'source-use-chat', taskRunId: 'source-use-turn', ...task });
+    expect(injected.citations).toEqual([]);
+    expect(injected.promptBlock).not.toContain(statement);
+    const doc = env.ontology.readOntologyDocument(uid);
+    const statuses = await assessOntologySources(uid, doc, task);
+    expect(statuses.get('rule-created')).toBe('disabled');
+    expect(ontologyWithAdmittedSources(doc, statuses).records['rule-created']).toBeUndefined();
+    expect((await checkOntologyMarkdownWrite(uid, { operation: 'write_file', path: 'synthetic.md', content: '# Example', context: task })).checks).toEqual([]);
+    expect(await env.assets.readAbilityAsset(uid, asset.id)).toMatchObject({ statement, version: '1', status: 'active' });
+    expect(await env.assets.listAbilityAssetVersions(uid, asset.id)).toHaveLength(1);
+    // A failed edit restores the original bytes; admission needs no separate state repair.
+    fs.writeFileSync(env.file, original);
+    expect((await prompt.evaluateRecallAssetAgentReadEligibility(uid, asset, task)).reasons).not.toContain('source_unavailable');
+    expect((await assessOntologySources(uid, doc, task)).get('rule-created')).toBe('allowed');
+  });
   it('rechecks actual source and canonical baseline after approval and rejects forged origin flags', async () => {
     const env = await setup();
     const { pauseCognitionSource } = await import('../../../src/main/features/recall/source-control');

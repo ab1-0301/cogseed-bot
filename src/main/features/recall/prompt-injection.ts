@@ -14,7 +14,7 @@ import {
   type ProjectionSemanticOptions,
 } from './context-projection';
 import type { RecallProjectionCard } from './projection-card';
-import { isCognitionSourceEnabled } from './source-control';
+import { createAssetSourceAvailability, type AssetSourceAvailability } from './asset-source-availability';
 import { loadCommittedProjectionKnowledge } from './projection-knowledge';
 import {
   evaluateAssetRuntimeEligibility,
@@ -210,14 +210,6 @@ function renderPromptBlock(records: Array<Record<string, unknown>>, prefixLines:
   };
 }
 
-async function hasEnabledSources(userId: string, evidenceRefs: Awaited<ReturnType<typeof readAbilityAsset>>['evidenceRefs']): Promise<boolean> {
-  for (const source of evidenceRefs) {
-    if (source.taxonomyVersion !== 2) continue;
-    if (!(await isCognitionSourceEnabled(userId, source))) return false;
-  }
-  return true;
-}
-
 /** 个人记忆的长期默认使用意图必须有真实用户确认回执。
  * 不信任旧 lifecycle 单值化，也不把模型自述或迁移次数当作用户授权。
  * 更新候选可能沿用资产身份，因此在来源候选中定位当前确认决定。 */
@@ -239,10 +231,11 @@ export async function evaluateRecallAssetRuntimeEligibility(
   userId: string,
   asset: Awaited<ReturnType<typeof readAbilityAsset>>,
   context: AssetRuntimeContext = {},
+  sourcesAvailable: AssetSourceAvailability = createAssetSourceAvailability(userId),
 ): Promise<AssetRuntimeEligibility> {
   const standingPreferenceAuthorized = await hasUserAuthorizedStandingPreference(userId, asset);
   const defaultUseAuthorized = standingPreferenceAuthorized || await hasUserAuthorizedPersonalDefaultUse(userId, asset);
-  const sourceAvailable = await hasEnabledSources(userId, asset.evidenceRefs);
+  const sourceAvailable = await sourcesAvailable(asset);
   const defaultOperation = context.operation === 'default_injection'
     || (!context.operation && context.silentDefaultInjection === true);
   return evaluateAssetRuntimeEligibility({
@@ -276,12 +269,13 @@ export async function evaluateRecallAssetAgentReadEligibility(
   userId: string,
   asset: Awaited<ReturnType<typeof readAbilityAsset>>,
   context: RecallAgentReadContext = {},
+  sourcesAvailable: AssetSourceAvailability = createAssetSourceAvailability(userId),
 ): Promise<AssetRuntimeEligibility> {
   return evaluateRecallAssetRuntimeEligibility(userId, asset, {
     ...context,
     purpose: context.purpose || context.taskText,
     operation: 'inspect',
-  });
+  }, sourcesAvailable);
 }
 
 export function recallAssetAgentReadBlockReasons(
@@ -298,6 +292,7 @@ export async function filterRecallAssetsForAgentRead(
   context: RecallAgentReadContext = {},
   operation: 'inspect' | 'default_injection' = 'inspect',
 ): Promise<RecallAbilityAssetRecord[]> {
+  const sourcesAvailable = createAssetSourceAvailability(userId);
   const eligible = new Array<RecallAbilityAssetRecord | null>(assets.length).fill(null);
   let next = 0;
   const workerCount = Math.min(8, assets.length);
@@ -308,10 +303,10 @@ export async function filterRecallAssetsForAgentRead(
       const asset = assets[index];
       try {
         const result = operation === 'inspect'
-          ? await evaluateRecallAssetAgentReadEligibility(userId, asset, context)
+          ? await evaluateRecallAssetAgentReadEligibility(userId, asset, context, sourcesAvailable)
           : await evaluateRecallAssetRuntimeEligibility(userId, asset, {
             ...context, purpose: context.purpose || context.taskText, operation,
-          });
+          }, sourcesAvailable);
         if (!recallAssetAgentReadBlockReasons(result).length) eligible[index] = asset;
       } catch (error) {
         log.warn('asset runtime eligibility failed during agent read', {
@@ -340,6 +335,7 @@ export async function filterRecallAssetsForCommittedProjection(
   assets: readonly RecallAbilityAssetRecord[],
   context: AssetRuntimeContext = {},
 ): Promise<RecallAbilityAssetRecord[]> {
+  const sourcesAvailable = createAssetSourceAvailability(userId);
   const eligible = new Array<RecallAbilityAssetRecord | null>(assets.length).fill(null);
   let next = 0;
   const workerCount = Math.min(8, assets.length);
@@ -353,7 +349,7 @@ export async function filterRecallAssetsForCommittedProjection(
           ...context,
           operation: 'explicit_use',
           silentDefaultInjection: false,
-        });
+        }, sourcesAvailable);
         if (result.eligible) eligible[index] = asset;
       } catch (error) {
         log.warn('asset runtime eligibility failed during committed projection read', {
@@ -418,6 +414,7 @@ async function buildPromptContextForProjections(
   excludeAssetIds: ReadonlySet<string> = new Set(),
   budget: { maxRecords?: number; maxChars?: number } = {},
 ): Promise<RecallTurnPromptContext> {
+  const sourcesAvailable = createAssetSourceAvailability(userId);
   const records: Array<Record<string, unknown>> = [];
   const citations: RecallPromptCitation[] = [];
   const answerAssets = new Map<string, AnswerAssetEvidence>();
@@ -464,7 +461,8 @@ async function buildPromptContextForProjections(
           // 副本 evidenceRefs 是迁移冻结写入的可选字段；
           // 缺失时证据引用为空——如实，不回落 live（live 已不存在）。
           const evidenceRefs = snap.evidenceRefs || projection.sourceRefs;
-          const sourceAvailable = await hasEnabledSources(userId, evidenceRefs);
+          const sourceAvailable = await sourcesAvailable({ id: assetId, candidateId: liveAsset?.candidateId || '',
+            sourceCandidateIds: liveAsset?.sourceCandidateIds, sourceSessionIds: liveAsset?.sourceSessionIds, evidenceRefs });
           const context = projectionRuntimeContext(projection, runtimeContext, false);
           // Migration freezes content, never access. The deterministic migration
           // destination remains the live governance owner after the asset moved.
@@ -474,9 +472,10 @@ async function buildPromptContextForProjections(
             scopePolicy: liveAsset?.scopePolicy || snap.scopePolicy, applicableWhen: snap.applicableWhen, forbiddenWhen: snap.forbiddenWhen },
             { ...context, operation: 'explicit_use', sourceAvailable });
           const destinationGate = destination && evaluateExperienceRuntimeEligibility(userId, destination,
-            { ...context, operation: 'explicit_use', sourceAvailable: sourceAvailable && await hasEnabledSources(userId, destination.evidenceRefs) });
+            { ...context, operation: 'explicit_use', sourceAvailable: sourceAvailable && await sourcesAvailable({ id: assetId, candidateId: liveAsset?.candidateId || '',
+              sourceCandidateIds: liveAsset?.sourceCandidateIds, sourceSessionIds: liveAsset?.sourceSessionIds, evidenceRefs: destination.evidenceRefs }) });
           const currentGate = liveAsset && await evaluateRecallAssetRuntimeEligibility(userId, liveAsset,
-            { ...context, operation: 'explicit_use' });
+            { ...context, operation: 'explicit_use' }, sourcesAvailable);
           if (!frozenGate.eligible || destinationGate && !destinationGate.eligible || currentGate && !currentGate.eligible
             || !destination && !liveAsset) {
             await noteProjectionOmission(userId, projection, { id: assetId, version: confirmedVersion },
@@ -573,8 +572,9 @@ async function buildPromptContextForProjections(
           userId,
           liveAsset,
           projectionRuntimeContext(projection, runtimeContext, matchMethod === 'semantic' || matchMethod === 'standing_preference'),
+          sourcesAvailable,
         );
-        if (snapshot && !await hasEnabledSources(userId, snapshot.evidenceRefs || liveAsset.evidenceRefs)) {
+        if (snapshot && !await sourcesAvailable({ ...liveAsset, evidenceRefs: snapshot.evidenceRefs || liveAsset.evidenceRefs })) {
           await noteProjectionOmission(userId, projection, liveAsset, 'source_unavailable', runtimeContext.taskRunId);
           continue;
         }
@@ -1058,6 +1058,7 @@ export async function buildDispatchedAssetsPromptBlock(
   assetIds: string[],
   context: AssetRuntimeContext = {},
 ): Promise<DispatchedAssetsPromptResult> {
+  const sourcesAvailable = createAssetSourceAvailability(userId);
   const records: Array<Record<string, unknown>> = [];
   const granted: string[] = [];
   const grantedAssets: Array<{ id: string; version: string }> = [];
@@ -1070,7 +1071,7 @@ export async function buildDispatchedAssetsPromptBlock(
       continue; // defensive: caller already validated, skip if gone
     }
     if (!asset) continue;
-    const gate = await evaluateRecallAssetRuntimeEligibility(userId, asset, context);
+    const gate = await evaluateRecallAssetRuntimeEligibility(userId, asset, context, sourcesAvailable);
     if (!gate.eligible) continue;
     // The injected body is the selected active version, not the head counter.
     const contentVersion = abilityAssetActiveVersion(asset);

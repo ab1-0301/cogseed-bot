@@ -1,5 +1,5 @@
 import { cognitionStableSourceId as stableId, cognitionMessageSourceId, cognitionAttachmentSourceId } from './source-identity';
-import { readLocatedSource } from './source-locator';
+import { cognitionMessageSourceRef, readLocatedSource } from './source-locator';
 export { cognitionMessageSourceId, cognitionAttachmentSourceId } from './source-identity';
 
 import { safeId } from '../../storage';
@@ -285,14 +285,8 @@ async function conversationSources(userId: string, query: Parameters<SourceAdapt
   );
   return [
     ...sessions,
-    ...messages.map(({ conversation, message }) => discovered({
-      kind: 'conversation',
-      subtype: 'message',
-      scope: 'conversation',
-      id: cognitionMessageSourceId(conversation.conversation_id, message.id),
-      locator: { conversationId: conversation.conversation_id, messageId: message.id },
-      sourceVersion: message.ts,
-    }, conversationStatus(conversation).status, conversationStatus(conversation).statusReason)),
+    ...messages.map(({ conversation, message }) => discovered(
+      cognitionMessageSourceRef(conversation.conversation_id, { id: message.id, text: message.text || '' }), conversationStatus(conversation).status, conversationStatus(conversation).statusReason)),
   ];
 }
 

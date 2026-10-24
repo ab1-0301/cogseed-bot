@@ -15,7 +15,7 @@ vi.mock('../../../../src/main/features/chats', () => ({ getMessages: mocks.getMe
 vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: mocks.buildRunner }));
 vi.mock('../../../../src/main/features/recall/asset-title-suggestion', () => ({ suggestAbilityAssetTitle: async () => ({ title: '项目会议议程' }) }));
 vi.mock('../../../../src/main/features/kb_embed', () => ({ closeEmbedder: vi.fn(), embedQuery: async (text: string) => { const digest = createHash('sha256').update(text).digest(); return Array.from({ length: 512 }, (_, i) => (digest[i % 32] / 255 - 0.5) * 0.2); } }));
-vi.mock('../../../../src/main/util/boot_init', () => ({ registerDeferred: () => {}, scheduleBootBackground: () => ({ cancel: vi.fn(), promise: new Promise(() => {}) }) }));
+vi.mock('../../../../src/main/util/boot_init', () => ({ registerDeferred: () => {}, scheduleBootBackground: () => ({ cancel: vi.fn(), promise: Promise.resolve() }) }));
 let root: string, previousRoot: string | undefined;
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks();
@@ -160,6 +160,9 @@ it('uses real candidate persistence after context summary, value judgment and ex
   expect(result.status).toBe('review_ready');
   expect(saved[0]).toMatchObject({ status: 'pending_review', scopePolicy: { workspaceIds: ['space-night'], projectIds: ['project-night'] },
     captureProvenance: { pipeline: 'nightly_conversation', valueJudgment: { eligible: true }, extractionCompletedAt: expect.any(String) } });
+  expect(saved[0].sourceRefs.find(ref => ref.subtype === 'message')).toMatchObject({
+    locator: { conversationId: 'conv-night', messageId: 'message-user' }, sourceVersion: expect.stringMatching(/^sha256:/),
+  });
   expect(saved[0].promotedAssetId).toBeUndefined();
   expect(await assets.listAbilityAssets('capture-user')).toHaveLength(0);
   expect(candidates).not.toHaveProperty('approveNewNightlyRecallCandidate');

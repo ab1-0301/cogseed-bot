@@ -33,7 +33,7 @@ import type { RecallAbilityAssetRecord } from './candidate-service';
 import type { AgentWakeRequest, WakeApproval } from '../p3394/types';
 import { approveWakeRequest, getWakeRequest } from '../p3394/wake-service';
 import { normalizeCognitionSourceRefs, type CognitionSourceRef } from './source-service';
-import { isCognitionSourceEnabled } from './source-control';
+import { createAssetSourceAvailability } from './asset-source-availability';
 import {
   assetRuntimeBlockRule,
   type AssetRuntimeBlockReason,
@@ -650,15 +650,6 @@ function automaticProjectionId(taskRunId: string, workspaceId?: string): string 
 function stableProjectionHash(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 24);
 }
-
-async function hasEnabledAutomaticSources(userId: string, asset: RecallAbilityAssetRecord): Promise<boolean> {
-  for (const source of asset.evidenceRefs) {
-    if (source.taxonomyVersion !== 2) continue;
-    if (!(await isCognitionSourceEnabled(userId, source))) return false;
-  }
-  return true;
-}
-
 
 function normalizeProjectionAssetIds(value: unknown, field: string): string[] {
   if (value === undefined) return [];
@@ -1361,6 +1352,7 @@ export async function createAutomaticContextProjection(
   const generalSelectionEnabled = !standingOnly && (baselineEnabled || isSemanticaEnabled(userId));
   const { isStandingPreferenceAsset, hasUserAuthorizedStandingPreference } = await import('./standing-preference');
 
+  const sourcesAvailable = createAssetSourceAvailability(userId);
   const allAssets = await listAbilityAssets(userId);
   const workspaceRefs = workspaceId ? await listWorkspaceAssetReferences(userId) : [];
   const workspaceRefsByAsset = new Map(
@@ -1385,7 +1377,7 @@ export async function createAutomaticContextProjection(
     }
     // 资产池全局共享：空间会话的自动注入可引用整个
     // 池子（含其它空间资产与全局资产）；tab 显示才按空间过滤。
-    if (!(await hasEnabledAutomaticSources(userId, asset))) {
+    if (!(await sourcesAvailable(asset))) {
       omittedRefs.push({ assetId: asset.id, reason: 'source_unavailable' });
       continue;
     }
@@ -1403,7 +1395,7 @@ export async function createAutomaticContextProjection(
       ...(workspaceId ? { workspaceId } : {}),
       ...(conversationKind ? { conversationKind } : {}),
       ...(fileKinds !== undefined ? { fileKinds } : {}),
-    });
+    }, sourcesAvailable);
     if (!runtime.eligible) {
       omittedRefs.push({ assetId: asset.id, reason: RUNTIME_OMISSION_REASON[runtime.reasons[0]] || 'source_unavailable' });
       continue;
@@ -1499,6 +1491,7 @@ async function validateFrozenProjectionAssets(
   if (!expected || Object.keys(expected).length !== projection.assetIds.length) {
     throw projectionKnowledgeError('projection_versions_missing');
   }
+  const sourcesAvailable = createAssetSourceAvailability(userId);
   const out: Record<string, string> = {};
   for (const assetId of projection.assetIds) {
     let asset: RecallAbilityAssetRecord;
@@ -1531,12 +1524,7 @@ async function validateFrozenProjectionAssets(
       if (isCommittedProjection(projection)) continue;
       throw projectionKnowledgeError('projection_asset_ineligible');
     }
-    for (const source of asset.evidenceRefs) {
-      if (source.taxonomyVersion !== 2) continue;
-      if (!(await isCognitionSourceEnabled(userId, source))) {
-        throw projectionKnowledgeError('projection_source_unavailable');
-      }
-    }
+    if (!await sourcesAvailable(asset)) throw projectionKnowledgeError('projection_source_unavailable');
     out[assetId] = expected[assetId];
   }
   return out;

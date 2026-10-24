@@ -1,3 +1,4 @@
+import { cognitionMessageSourceRef } from './source-locator';
 import { captureBudgetWindowKey, isCaptureModelFailureHeld, resetCaptureModelFailureGuard } from './capture-model-budget';
 import { runStockOrganization, readStockOrganizationSavedCount, type StockOrganizationProgress } from './stock-organization';
 import { resolveRecallCaptureModelCandidates } from './capture-model-selection';
@@ -2312,13 +2313,7 @@ export async function runRecallCapture(
             title: conversation.title,
             sourceVersion: conversation.updated_at,
           },
-          ...promptMessages.map((message) => ({
-            kind: 'conversation' as const,
-            subtype: 'message' as const,
-            scope: 'conversation' as const,
-            id: cognitionMessageSourceId(capture.conversationId, message.id),
-            sourceVersion: message.ts,
-          })),
+          ...promptMessages.map(message => cognitionMessageSourceRef(capture.conversationId, message)),
           ...promptMessages.flatMap((message) => message.artifacts.map((artifact) => ({
             kind: 'artifact_file' as const,
             subtype: 'artifact' as const,
@@ -2753,10 +2748,7 @@ export async function runRecallCapture(
           sourceRefs: [
             { kind: 'conversation', subtype: 'session', scope: 'conversation', id: capture.conversationId, title: conversation.title },
             ...evidenceMessages.map((message) => ({
-              kind: 'conversation' as const,
-              subtype: 'message' as const,
-              scope: 'conversation' as const,
-              id: cognitionMessageSourceId(capture.conversationId, message.id),
+              ...cognitionMessageSourceRef(capture.conversationId, message),
               excerpt: capture.valueJudgment?.evidence.find(evidence => evidence.messageId === message.id)?.quote
                 || message.text.slice(0, 1_000),
             })),
