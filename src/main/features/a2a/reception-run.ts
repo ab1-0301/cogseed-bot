@@ -246,52 +246,62 @@ export async function recoverClaimedReceptions(
   const run = deps.run ?? ((uid: string, question: ReceptionQuestion) => runReception(uid, question, { recovery: true }));
   let scheduled = 0;
   const entries = await readReceptionLedger(userId);
-  for (const entry of entries) {
-    if (activeReceptions.has(`${userA2AReceptionLedgerFile(userId)}:${entry.conversationId}`)) continue;
-    if (entry.status === 'uncertain') continue;
-    if (!validReceptionPayload(entry) || !safeId(entry.conversationId) || !entry.generation
-      || entries.filter((row) => row.messageId === entry.messageId).length !== 1) {
-      await quarantineReception(userId, entry.messageId, 'invalid or legacy reception identity');
-      continue;
-    }
-    if (entry.status === 'answered' || entry.status === 'failed') {
-      await clearReceptionBinding(userId, entry);
-      continue;
-    }
-    const question = {
-      messageId: entry.messageId, conversationId: entry.conversationId,
-      fromAccount: entry.peerUserId, text: entry.text,
-      ...(entry.peerName ? { fromName: entry.peerName } : {}),
-    };
-    if (entry.admission === 'prepared') {
-      const { handleInboundQuestion } = await import('./reception-service');
-      const admitted = await handleInboundQuestion(userId, question, { recoveryGeneration: entry.generation });
-      if (!admitted.accepted) continue;
-    }
-    const marker = await authorizedReception(userId, entry);
-    if (!marker) continue;
-    if (entry.stage === 'dispatching' || entry.stage === 'enqueued' || entry.stage === 'sending') {
-      await quarantineReception(userId, entry.messageId, entry.stage === 'sending'
-        ? 'relay acknowledgement uncertain; Hub does not deduplicate' : 'model dispatch interrupted; execution may have occurred');
-      log.warn('reception recovery retained uncertain work', { cid: entry.conversationId, stage: entry.stage });
-      continue;
-    }
-    if (entry.stage === 'answer' || entry.stage === 'sent') {
-      await deliverReceptionAnswer(userId, entry, { send: deps.send });
-      continue;
-    }
-    if (entry.stage !== 'admitted' && entry.stage !== 'reserved') {
-      await quarantineReception(userId, entry.messageId, 'unknown reception dispatch stage');
-      continue;
-    }
-    if (marker.workspace) {
-      if (deps.setCodingProjectDir) await deps.setCodingProjectDir(userId, entry.conversationId, marker.workspace);
-      else {
-        const { setCodingProjectDir } = await import('../group_chat/state');
-        await setCodingProjectDir(userId, entry.conversationId, marker.workspace, { explicit: true });
+  for (const snapshot of entries) {
+    const key = `${userA2AReceptionLedgerFile(userId)}:${snapshot.conversationId}`;
+    const question = await fileEditLock(key).runExclusive(async () => {
+      // A live reception may finish while recovery waits. Classify only its
+      // current receipt, so live work is never mistaken for a crashed dispatch.
+      const current = await readReceptionLedger(userId);
+      const matching = current.filter((row) => row.messageId === snapshot.messageId);
+      const entry = matching[0];
+      if (!entry) return null;
+      if (!validReceptionPayload(entry) || entry.conversationId !== snapshot.conversationId || matching.length !== 1) {
+        await quarantineReception(userId, entry.messageId, 'invalid or legacy reception identity');
+        return null;
       }
-    }
+      if (entry.status === 'uncertain') return null;
+      if (entry.status === 'answered' || entry.status === 'failed') {
+        await clearReceptionBinding(userId, entry);
+        return null;
+      }
+      const question = {
+        messageId: entry.messageId, conversationId: entry.conversationId,
+        fromAccount: entry.peerUserId, text: entry.text,
+        ...(entry.peerName ? { fromName: entry.peerName } : {}),
+      };
+      if (entry.admission === 'prepared') {
+        const { handleInboundQuestion } = await import('./reception-service');
+        const admitted = await handleInboundQuestion(userId, question, { recoveryGeneration: entry.generation });
+        if (!admitted.accepted) return null;
+      }
+      const marker = await authorizedReception(userId, entry);
+      if (!marker) return null;
+      if (entry.stage === 'dispatching' || entry.stage === 'enqueued' || entry.stage === 'sending') {
+        await quarantineReception(userId, entry.messageId, entry.stage === 'sending'
+          ? 'relay acknowledgement uncertain; Hub does not deduplicate' : 'model dispatch interrupted; execution may have occurred');
+        log.warn('reception recovery retained uncertain work', { cid: entry.conversationId, stage: entry.stage });
+        return null;
+      }
+      if (entry.stage === 'answer' || entry.stage === 'sent') {
+        await deliverReceptionAnswer(userId, entry, { send: deps.send });
+        return null;
+      }
+      if (entry.stage !== 'admitted' && entry.stage !== 'reserved') {
+        await quarantineReception(userId, entry.messageId, 'unknown reception dispatch stage');
+        return null;
+      }
+      if (marker.workspace) {
+        if (deps.setCodingProjectDir) await deps.setCodingProjectDir(userId, entry.conversationId, marker.workspace);
+        else {
+          const { setCodingProjectDir } = await import('../group_chat/state');
+          await setCodingProjectDir(userId, entry.conversationId, marker.workspace, { explicit: true });
+        }
+      }
+      return question;
+    });
+    if (!question) continue;
     scheduled += 1;
+    // The run wrapper acquires this same mutex and rechecks the receipt.
     await run(userId, question);
   }
   return { scheduled };
@@ -504,8 +514,6 @@ export async function resolveReceptionAssistant(userId: string, requested?: stri
  * 返回 `not_active` 而不是抛错，是因为调用方（IPC）要在「还没接受接访」时安静地
  * 什么都不做；真正的失败（超时/relay 发不出去）才记为 `failed`。
  */
-const activeReceptions = new Set<string>();
-
 export async function runReception(
   userId: string,
   question: ReceptionQuestion,
@@ -515,11 +523,7 @@ export async function runReception(
   const key = `${userA2AReceptionLedgerFile(userId)}:${question.conversationId}`;
   // The bus answer stream belongs to a conversation. Serialize its questions
   // so one model reply cannot satisfy two accepted inbox entries.
-  return fileEditLock(key).runExclusive(async () => {
-    activeReceptions.add(key);
-    try { return await runReceptionOnce(userId, question, deps); }
-    finally { activeReceptions.delete(key); }
-  });
+  return fileEditLock(key).runExclusive(() => runReceptionOnce(userId, question, deps));
 }
 
 async function runReceptionOnce(

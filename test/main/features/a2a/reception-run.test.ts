@@ -119,6 +119,61 @@ describe('a2a reception durable recovery', () => {
     expect(await recoverClaimedReceptions(B, { run })).toEqual({ scheduled: 2 });
   });
 
+  it.each(['admitted', 'reserved', 'answer'] as const)('drains persisted %s A after live B without duplicating either reception', async (stage) => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    const running = await import('../../../../src/main/features/a2a/reception-run');
+    const ledger = await import('../../../../src/main/features/a2a/reception-ledger');
+    await service.handleInboundQuestion(B, question);
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'ack' }));
+    const answerA = { type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: 'answer A' } };
+    const runDeps = {
+      ...bus.deps, send, timeoutMs: 500,
+      enqueue: async (input: any) => {
+        await bus.deps.enqueue(input);
+        if (input.text === question.text) bus.emit(answerA);
+      },
+    };
+    if (stage !== 'admitted') {
+      await expect(running.runReception(B, question, {
+        ...runDeps,
+        afterStage: async (current) => { if (current === stage) throw new Error('persisted A crash'); },
+      })).rejects.toThrow('persisted A crash');
+    }
+    const liveQuestion = { ...question, messageId: 'live-B', text: 'question B' };
+    await service.handleInboundQuestion(B, liveQuestion);
+    const live = running.runReception(B, liveQuestion, runDeps);
+    await vi.waitFor(() => expect(bus.enqueued.filter((row) => row.text === liveQuestion.text)).toHaveLength(1));
+
+    let snapshotRead!: () => void;
+    const snapshot = new Promise<void>((resolve) => { snapshotRead = resolve; });
+    const readLedger = ledger.readReceptionLedger;
+    const readSpy = vi.spyOn(ledger, 'readReceptionLedger').mockImplementationOnce(async (uid) => {
+      const entries = await readLedger(uid);
+      snapshotRead();
+      return entries;
+    });
+    const recovery = running.recoverClaimedReceptions(B, {
+      run: (uid, recovered) => running.runReception(uid, recovered, { ...runDeps, recovery: true }), send,
+    });
+    await snapshot;
+    readSpy.mockRestore();
+    expect((await receptionLedger()).find((row) => row.messageId === liveQuestion.messageId)).toMatchObject({ status: 'running' });
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: 'answer B' } });
+    expect(await live).toMatchObject({ status: 'answered', text: 'answer B' });
+    expect(await recovery).toEqual({ scheduled: stage === 'answer' ? 0 : 1 });
+    expect(await receptionLedger()).toEqual([
+      expect.objectContaining({ messageId: question.messageId, status: 'answered', answer: expect.objectContaining({ text: 'answer A' }) }),
+      expect.objectContaining({ messageId: liveQuestion.messageId, status: 'answered', answer: expect.objectContaining({ text: 'answer B' }) }),
+    ]);
+    await running.recoverClaimedReceptions(B, { run: vi.fn(), send });
+    expect(bus.enqueued.filter((row) => row.text === question.text)).toHaveLength(1);
+    expect(bus.enqueued.filter((row) => row.text === liveQuestion.text)).toHaveLength(1);
+    expect(send.mock.calls.map(([input]) => input.text).sort()).toEqual(['answer A', 'answer B']);
+  });
+
   it('reconciles a journal written before the conversation admission commit', async () => {
     await writeContacts(B, [A]);
     const service = await import('../../../../src/main/features/a2a/reception-service');
