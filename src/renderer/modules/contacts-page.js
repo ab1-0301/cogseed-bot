@@ -613,6 +613,14 @@
     });
   }
 
+  function restoreStartChatFocus(userId) {
+    const doc = root.document;
+    if (!doc || typeof doc.querySelectorAll !== 'function') return;
+    const trigger = Array.from(doc.querySelectorAll('[data-contact-start]'))
+      .find((node) => node && node.dataset && node.dataset.contactStart === userId);
+    if (trigger && typeof trigger.focus === 'function') trigger.focus({ preventScroll: true });
+  }
+
   async function startChat(userId) {
     const id = String(userId || '');
     const api = contactsApi();
@@ -734,6 +742,7 @@
       alive = false;
       if (typeof root.removeEventListener === 'function') root.removeEventListener('i18n-change', onI18nChange);
       if (result && result.reason === 'i18n-change') void startChat(id);
+      else if (result && ['escape', 'close', 'cancel', 'backdrop'].includes(result.reason)) restoreStartChatFocus(id);
     });
     await loadRows();
   }

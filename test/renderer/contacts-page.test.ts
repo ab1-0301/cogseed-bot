@@ -26,6 +26,7 @@ interface Harness {
   settledModalMutations: () => number;
   setView: ReturnType<typeof vi.fn>;
   insertMention: ReturnType<typeof vi.fn>;
+  startChatFocus: ReturnType<typeof vi.fn>;
   selectContact: (id: string) => Promise<void>;
   detailHtml: (contact: unknown, history: unknown[]) => string;
   expiredNotice: (rows: unknown[]) => string;
@@ -64,6 +65,11 @@ function createHarness({
   const eventListeners = new Map<string, Set<() => void>>();
   const setView = vi.fn();
   const insertMention = vi.fn(() => true);
+  const startChatFocus = vi.fn();
+  const startChatTrigger = {
+    dataset: { contactStart: 'cs_alice' },
+    focus: startChatFocus,
+  };
 
   const conversationModeButtons = new Map<string, any>();
   const conversationSelect = { value: '' };
@@ -111,6 +117,7 @@ function createHarness({
       readyState: 'complete',
       documentElement: { lang: locale },
       getElementById: (id: string) => (id === 'contacts-view' ? host : null),
+      querySelectorAll: (selector: string) => (selector === '[data-contact-start]' ? [startChatTrigger] : []),
       createElement: () => ({ setAttribute: () => {}, appendChild: () => {}, classList: { add: () => {}, remove: () => {} } }),
     },
     addEventListener: (type: string, listener: () => void) => {
@@ -232,6 +239,7 @@ function createHarness({
     settledModalMutations: () => settledModalMutationCount,
     setView,
     insertMention,
+    startChatFocus,
     render: () => sandbox.window.renderContactsPage(),
     decideRequestAdd: (lookup: any) => sandbox.window.contactsPage.decideRequestAdd(lookup),
   };
@@ -427,6 +435,15 @@ describe('contacts page › conversation choice', () => {
     await Promise.resolve();
     expect(h.modalHtml()).toContain('contacts.conversation_choice_title');
     expect(h.setView).not.toHaveBeenCalled();
+  });
+
+  it('restores focus to the current start button after Escape replaces the original trigger', async () => {
+    const h = createHarness({ conversationResults: [[]] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+    h.closeModal('escape');
+    await Promise.resolve();
+    expect(h.startChatFocus).toHaveBeenCalledWith({ preventScroll: true });
   });
 });
 
