@@ -322,4 +322,69 @@ describe('a2a compose guards › question route', () => {
     expect(harness.prepareRequests).toHaveLength(2);
     expect(harness.sendRequests.map((request) => request.requestId).sort()).toEqual(['req-1', 'req-2']);
   });
+
+  it('retains prepared ids for alternating failed identities on the same composer', async () => {
+    const harness = loadSendHarness([
+      { sent: false, error: 'delivery_failed' },
+      { sent: false, error: 'delivery_failed' },
+      { sent: false, error: 'delivery_failed' },
+      { sent: false, error: 'delivery_failed' },
+    ]);
+
+    await harness.tryA2ASend('new-chat', '__draft__', 'first question');
+    await harness.tryA2ASend('new-chat', '__draft__', 'second question');
+    await harness.tryA2ASend('new-chat', '__draft__', 'first question');
+    await harness.tryA2ASend('new-chat', '__draft__', 'second question');
+
+    expect(harness.prepareRequests).toHaveLength(2);
+    expect(harness.sendRequests.map((request) => request.requestId))
+      .toEqual(['req-1', 'req-2', 'req-1', 'req-2']);
+  });
+
+  it('clears only the successful prepared identity', async () => {
+    const harness = loadSendHarness([
+      { sent: false, error: 'delivery_failed' },
+      { sent: false, error: 'delivery_failed' },
+      { sent: true, conversationId: 'a2a-first' },
+      { sent: false, error: 'delivery_failed' },
+      { sent: false, error: 'delivery_failed' },
+    ]);
+
+    await harness.tryA2ASend('new-chat', '__draft__', 'first question');
+    await harness.tryA2ASend('new-chat', '__draft__', 'second question');
+    await harness.tryA2ASend('new-chat', '__draft__', 'first question');
+    await harness.tryA2ASend('new-chat', '__draft__', 'second question');
+    await harness.tryA2ASend('new-chat', '__draft__', 'first question');
+
+    expect(harness.prepareRequests).toHaveLength(3);
+    expect(harness.sendRequests.map((request) => request.requestId))
+      .toEqual(['req-1', 'req-2', 'req-1', 'req-2', 'req-3']);
+  });
+
+  it('rejects malformed prepared request ids and allows a clean retry', async () => {
+    for (const malformed of ['   ', 42, { id: 'req-object' }]) {
+      const harness = loadSendHarness(
+        [{ sent: false, error: 'delivery_failed' }],
+        {
+          prepare: (_payload, call) => ({
+            prepared: true,
+            requestId: call === 1 ? malformed : '  req-valid  ',
+          }),
+          t: (key, fallback) => (key === 'composer.a2a.send_failed' ? 'Localized send failure' : (fallback || key)),
+        },
+      );
+
+      await expect(harness.tryA2ASend('new-chat', '__draft__', 'hello'))
+        .resolves.toEqual({ handled: true });
+      expect(harness.sendRequests).toHaveLength(0);
+      expect(harness.alerts).toEqual(['Localized send failure']);
+
+      await harness.tryA2ASend('new-chat', '__draft__', 'hello');
+
+      expect(harness.prepareRequests).toHaveLength(2);
+      expect(harness.sendRequests[0]).toEqual({
+        contactUserId: 'cs_bob', mode: 'new', requestId: 'req-valid', text: 'hello',
+      });
+    }
+  });
 });

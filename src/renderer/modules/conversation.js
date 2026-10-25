@@ -13305,18 +13305,38 @@ function _contactMentionFromText(raw, contacts) {
 const _a2aPreparedNewByComposer = new Map();
 
 async function _a2aPreparedRequestId(target, cid, contactUserId, text) {
-  const key = `${target}:${String(cid || '')}`;
-  const current = _a2aPreparedNewByComposer.get(key);
-  if (current && current.contactUserId === contactUserId && current.text === text) {
+  const targetKey = String(target || '');
+  const cidKey = String(cid || '');
+  const contactKey = String(contactUserId || '');
+  const textKey = String(text || '');
+  let byCid = _a2aPreparedNewByComposer.get(targetKey);
+  if (!byCid) {
+    byCid = new Map();
+    _a2aPreparedNewByComposer.set(targetKey, byCid);
+  }
+  let byContact = byCid.get(cidKey);
+  if (!byContact) {
+    byContact = new Map();
+    byCid.set(cidKey, byContact);
+  }
+  let byText = byContact.get(contactKey);
+  if (!byText) {
+    byText = new Map();
+    byContact.set(contactKey, byText);
+  }
+  const current = byText.get(textKey);
+  if (current) {
     if (current.requestId) return current.requestId;
     if (current.preparing) return current.preparing;
   }
-  const record = { contactUserId, text, requestId: '', preparing: null };
+  const record = { requestId: '', preparing: null };
   const preparing = (async () => {
     try {
       const prepared = await window.cogseed.invoke('a2a.conversation.prepare', { contactUserId });
-      if (!prepared || prepared.prepared !== true || !prepared.requestId) return '';
-      record.requestId = String(prepared.requestId);
+      if (!prepared || prepared.prepared !== true || typeof prepared.requestId !== 'string') return '';
+      const requestId = prepared.requestId.trim();
+      if (!requestId) return '';
+      record.requestId = requestId;
       return record.requestId;
     } catch (_) {
       _convLog.warn('a2a conversation prepare failed');
@@ -13324,17 +13344,31 @@ async function _a2aPreparedRequestId(target, cid, contactUserId, text) {
     }
   })();
   record.preparing = preparing;
-  _a2aPreparedNewByComposer.set(key, record);
+  byText.set(textKey, record);
   const requestId = await preparing;
   record.preparing = null;
-  if (!requestId && _a2aPreparedNewByComposer.get(key) === record) {
-    _a2aPreparedNewByComposer.delete(key);
+  if (!requestId && byText.get(textKey) === record) {
+    byText.delete(textKey);
+    if (!byText.size) byContact.delete(contactKey);
+    if (!byContact.size) byCid.delete(cidKey);
+    if (!byCid.size) _a2aPreparedNewByComposer.delete(targetKey);
   }
   return requestId;
 }
 
-function _clearA2APreparedRequest(target, cid) {
-  _a2aPreparedNewByComposer.delete(`${target}:${String(cid || '')}`);
+function _clearA2APreparedRequest(target, cid, contactUserId, text) {
+  const targetKey = String(target || '');
+  const cidKey = String(cid || '');
+  const contactKey = String(contactUserId || '');
+  const textKey = String(text || '');
+  const byCid = _a2aPreparedNewByComposer.get(targetKey);
+  const byContact = byCid && byCid.get(cidKey);
+  const byText = byContact && byContact.get(contactKey);
+  if (!byText) return;
+  byText.delete(textKey);
+  if (!byText.size) byContact.delete(contactKey);
+  if (!byContact.size) byCid.delete(cidKey);
+  if (!byCid.size) _a2aPreparedNewByComposer.delete(targetKey);
 }
 
 async function _tryA2AContactSend(target, cid, raw) {
@@ -13437,7 +13471,7 @@ async function _tryA2AContactSend(target, cid, raw) {
     return { handled: true };
   }
 
-  _clearA2APreparedRequest(target, cid);
+  if (!threadPeer) _clearA2APreparedRequest(target, cid, contactId, text);
   if (input) { input.value = ''; autoGrow(input, target === 'new-chat' ? 260 : 200); }
   if (typeof _clearDraft === 'function') _clearDraft(cid || DRAFT_CID);
   _clearQuotes(cid || DRAFT_CID);
