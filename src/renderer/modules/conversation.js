@@ -13353,36 +13353,57 @@ function _contactMentionFromText(raw, contacts) {
   return { contactId: String(contact.user_id || contact.userId || ''), rest };
 }
 
-const _a2aQuestionSendState = window.a2aComposeGuards.createQuestionSendState({
-  maxPreparedPerComposer: 16,
-  maxPreparedRecords: 64,
-});
-const _a2aComposerFreshnessState = window.a2aComposeGuards.createComposerFreshnessState({
-  maxRevisionIdentities: 64,
-});
+let _a2aQuestionSendState = null;
+let _a2aComposerFreshnessState = null;
+
+function _getA2AQuestionSendState() {
+  if (_a2aQuestionSendState) return _a2aQuestionSendState;
+  const guards = typeof window !== 'undefined' ? window.a2aComposeGuards : null;
+  if (!guards || typeof guards.createQuestionSendState !== 'function') return null;
+  _a2aQuestionSendState = guards.createQuestionSendState({
+    maxPreparedPerComposer: 16,
+    maxPreparedRecords: 64,
+  });
+  return _a2aQuestionSendState;
+}
+
+function _getA2AComposerFreshnessState() {
+  if (_a2aComposerFreshnessState) return _a2aComposerFreshnessState;
+  const guards = typeof window !== 'undefined' ? window.a2aComposeGuards : null;
+  if (!guards || typeof guards.createComposerFreshnessState !== 'function') return null;
+  _a2aComposerFreshnessState = guards.createComposerFreshnessState({
+    maxRevisionIdentities: 64,
+  });
+  return _a2aComposerFreshnessState;
+}
 
 function _markA2AComposerChanged(target, cid) {
-  return _a2aComposerFreshnessState.bumpComposer(target, cid);
+  return _a2aComposerFreshnessState
+    ? _a2aComposerFreshnessState.bumpComposer(target, cid)
+    : 0;
 }
 
 function _markA2ASurfaceChanged() {
-  return _a2aComposerFreshnessState.bumpSurface();
+  return _a2aComposerFreshnessState ? _a2aComposerFreshnessState.bumpSurface() : 0;
 }
 
 function _captureA2AComposerFreshness(target, cid) {
-  return _a2aComposerFreshnessState.capture(target, cid);
+  const state = _getA2AComposerFreshnessState();
+  return state ? state.capture(target, cid) : null;
 }
 
 function _isA2AComposerFresh(token) {
-  return _a2aComposerFreshnessState.matches(token);
+  return !!(_a2aComposerFreshnessState && _a2aComposerFreshnessState.matches(token));
 }
 
 function _releaseA2AComposerFreshness(token) {
-  return _a2aComposerFreshnessState.release(token);
+  return !!(_a2aComposerFreshnessState && _a2aComposerFreshnessState.release(token));
 }
 
 async function _a2aPreparedRequest(target, cid, contactUserId, text) {
-  return _a2aQuestionSendState.prepare(
+  const state = _getA2AQuestionSendState();
+  if (!state) return null;
+  return state.prepare(
     { target, cid, contactUserId, text },
     () => window.cogseed.invoke('a2a.conversation.prepare', { contactUserId }),
     () => { _convLog.warn('a2a conversation prepare failed'); },
@@ -13390,7 +13411,8 @@ async function _a2aPreparedRequest(target, cid, contactUserId, text) {
 }
 
 function _clearA2APreparedRequest(target, cid, contactUserId, text, record) {
-  return _a2aQuestionSendState.clearPrepared({ target, cid, contactUserId, text }, record);
+  const state = _getA2AQuestionSendState();
+  return state ? state.clearPrepared({ target, cid, contactUserId, text }, record) : false;
 }
 
 async function _tryA2AContactSend(target, cid, raw) {
@@ -13463,6 +13485,16 @@ async function _tryA2AContactSend(target, cid, raw) {
 
   const contactId = threadPeer || String(mentionedContacts[0]);
   const guards = window.a2aComposeGuards;
+  const sendState = _getA2AQuestionSendState();
+  const freshnessState = _getA2AComposerFreshnessState();
+  if (!guards || typeof guards.questionRoute !== 'function' || !sendState || !freshnessState) {
+    _convLog.error('a2a compose guards unavailable');
+    const message = typeof t === 'function'
+      ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
+      : '没能发给对方，请稍后重试';
+    if (typeof uiAlert === 'function') await uiAlert(message);
+    return { handled: true };
+  }
   const sendIdentity = { target, cid, contactUserId: contactId, text };
   const inputId = target === 'new-chat' ? 'new-chat-input' : 'chat-input';
   const completionContext = {
@@ -13484,7 +13516,7 @@ async function _tryA2AContactSend(target, cid, raw) {
     context.submittedFreshness = null;
     context.clearedFreshness = null;
   };
-  return _a2aQuestionSendState.runSend(sendIdentity, async (claimLatestContext) => {
+  return sendState.runSend(sendIdentity, async (claimLatestContext) => {
     let preparedRecord = null;
     if (!threadPeer) {
       preparedRecord = await _a2aPreparedRequest(target, cid, contactId, text);

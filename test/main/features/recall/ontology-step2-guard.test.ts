@@ -104,6 +104,32 @@ describe('IPC 通道登记一致性', () => {
       // 该模型（切模型回落 Auto）。读全量小表用于渲染层预取，写单条用于点选落盘。
       'prefs.getModelThinkingLevels',
       'prefs.setModelThinkingLevel',
+      // A2A contacts MVP: account-level contact management, per-conversation
+      // reception/relay, explicit new/continue sends, and its two consent toggles.
+      'contacts.list',
+      'contacts.lookupByPhone',
+      'contacts.requests',
+      'contacts.requestAdd',
+      'contacts.acceptRequest',
+      'contacts.rejectRequest',
+      'contacts.remove',
+      'contacts.setDefaultScope',
+      'contacts.history',
+      'a2a.consultations.list',
+      'a2a.consultations.create',
+      'a2a.consultations.nudge',
+      'a2a.consultations.answer',
+      'a2a.reception.receive',
+      'a2a.reception.confirm',
+      'a2a.reception.pending',
+      'a2a.reception.decline',
+      'a2a.conversations.listForContact',
+      'a2a.conversation.prepare',
+      'a2a.question.send',
+      'a2a.relay.send',
+      'a2a.conversationMarker',
+      'prefs.getA2A',
+      'prefs.setA2A',
     ];
     expect(sneaked.sort(), '出现未登记的新通道').toEqual([...registeredPost014].sort());
     // 排除已退役的形成入口；其他基线通道禁止无登记删除。

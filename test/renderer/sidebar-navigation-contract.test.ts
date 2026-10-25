@@ -8,6 +8,7 @@ const style = fs.readFileSync(path.join(root, 'src/renderer/style.css'), 'utf8')
 const tokens = fs.readFileSync(path.join(root, 'src/renderer/tokens.css'), 'utf8');
 const galleryHtml = fs.readFileSync(path.join(root, 'src/renderer/component-gallery.html'), 'utf8');
 const gallerySource = fs.readFileSync(path.join(root, 'src/renderer/component-gallery.js'), 'utf8');
+const contactsSource = fs.readFileSync(path.join(root, 'src/renderer/modules/contacts.js'), 'utf8');
 const zh = JSON.parse(fs.readFileSync(path.join(root, 'src/renderer/locales/zh.json'), 'utf8')) as Record<string, string>;
 const en = JSON.parse(fs.readFileSync(path.join(root, 'src/renderer/locales/en.json'), 'utf8')) as Record<string, string>;
 
@@ -31,6 +32,13 @@ const en = JSON.parse(fs.readFileSync(path.join(root, 'src/renderer/locales/en.j
     expect(html).not.toContain('id="evolution-btn"');
     expect(html).not.toContain('id="topbar-evolution-toggle"');
     expect(html).not.toContain('id="panel-evolution"');
+  });
+
+  it('renders the contacts navigation action through the shared button primitive', () => {
+    expect(html).toContain('id="contacts-nav-host"');
+    expect(html).not.toMatch(/<button\b[^>]*\bid="contacts-btn"/);
+    expect(contactsSource).toContain('window.uiButton({');
+    expect(contactsSource).toContain("attrs: { id: 'contacts-btn' }");
   });
 
   it('uses the consolidated 6-entry navigation labels', () => {

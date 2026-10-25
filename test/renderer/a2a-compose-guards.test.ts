@@ -149,18 +149,27 @@ function loadSendHarness(
   };
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: 'a2a-compose-guards.js' });
-  const cacheDeclaration = conversationSource.includes('const _a2aQuestionSendState')
+  const lazyStateDeclarations = conversationSource.includes('function _getA2AQuestionSendState')
+    ? [
+      'let _a2aQuestionSendState = null;',
+      'let _a2aComposerFreshnessState = null;',
+      extractFunction('_getA2AQuestionSendState'),
+      extractFunction('_getA2AComposerFreshnessState'),
+    ]
+    : [];
+  const cacheDeclaration = !lazyStateDeclarations.length && conversationSource.includes('const _a2aQuestionSendState')
     ? 'const _a2aQuestionSendState = window.a2aComposeGuards.createQuestionSendState();'
     : (conversationSource.includes('const _a2aPreparedNewByComposer')
       ? 'const _a2aPreparedNewByComposer = new Map();'
       : '');
-  const freshnessDeclaration = conversationSource.includes('const _a2aComposerFreshnessState')
+  const freshnessDeclaration = !lazyStateDeclarations.length && conversationSource.includes('const _a2aComposerFreshnessState')
     ? 'const _a2aComposerFreshnessState = window.a2aComposeGuards.createComposerFreshnessState();'
     : '';
   const cacheFunctions = ['_a2aPreparedRequest', '_a2aPreparedRequestId', '_clearA2APreparedRequest']
     .filter((name) => conversationSource.includes(`function ${name}`))
     .map(extractFunction);
   vm.runInContext([
+    ...lazyStateDeclarations,
     cacheDeclaration,
     freshnessDeclaration,
     'const _chatAttachments = new Map();',

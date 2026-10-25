@@ -706,6 +706,28 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   text-align: left;
 }
 
+.sidebar-btn.ui-button {
+  height: auto;
+  justify-content: flex-start;
+  padding: 0 var(--space-2);
+  border: none;
+  line-height: normal;
+}
+
+.sidebar-btn.ui-button .ui-button__icon {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  flex: 0 0 var(--icon-size);
+}
+
+.sidebar-btn.ui-button .ui-button__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
 .sidebar-btn [data-ui-icon] {
   display: inline-flex;
   align-items: center;
