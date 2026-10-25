@@ -1512,7 +1512,18 @@ async function validateFrozenProjectionAssets(
     // 版本口径与写入侧一致取在用版（abilityAssetActiveVersion）：select 切过
     // 旧版后 head 计数不动、在用版变了，此时必须报 version_changed，否则
     // 投影会拿着旧口径继续注入。
-    if (expected[assetId] !== abilityAssetActiveVersion(asset)) throw projectionKnowledgeError('projection_asset_version_changed');
+    if (expected[assetId] !== abilityAssetActiveVersion(asset)) {
+      let frozen = projection.purpose === 'user_pinned';
+      if (frozen) {
+        const cached = projection.assetVersionSnapshots?.[assetId];
+        frozen = cached?.version === expected[assetId];
+        if (!frozen) {
+          const { readAbilityAssetVersionSnapshot } = await import('./asset-service');
+          frozen = Boolean(await readAbilityAssetVersionSnapshot(userId, assetId, expected[assetId]));
+        }
+      }
+      if (!frozen) throw projectionKnowledgeError('projection_asset_version_changed');
+    }
     if (!(await isAssetEligibleForProjection(userId, asset, projection, runtimeScope))) {
       // A committed projection can be presented again from a different live
       // project/space/task. Scope policy is evaluated against that runtime
@@ -1669,6 +1680,9 @@ export async function refreshCommittedProjectionAssetVersion(
       continue;
     }
     if (!isCommittedProjection(projection)) continue;
+    // A user-pinned projection freezes the content the user chose; a later
+    // title edit must not advance it to an unconfirmed body.
+    if (projection.purpose === 'user_pinned') continue;
     if (projection.expiresAt && Date.parse(projection.expiresAt) <= Date.now()) continue;
     if (!Array.isArray(projection.assetIds) || !projection.assetIds.includes(assetId)) continue;
     if (projection.assetVersions && projection.assetVersions[assetId] === newVersion) continue;
