@@ -443,6 +443,9 @@ export type RecallCandidateErrorCode =
   /** 版本组防分裂：create 候选与现有资产语义高度相似，等用户
    *  决定"保存为新条目（forceCreateSimilar 重试）还是改为更新"。 */
   | 'recall_candidate_similar_asset'
+  /** 确认期间候选正文/范围/条件/证据或目标被另一入口改动；
+   *  必须重新展示当前内容再确认，不能沿用旧快照落库。 */
+  | 'recall_candidate_changed_during_confirmation'
   | 'recall_capture_not_review_ready'
   | 'ontology_meaning_unresolved'
   | 'recall_capture_writing';

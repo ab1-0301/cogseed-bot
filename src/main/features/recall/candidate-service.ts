@@ -52,6 +52,7 @@ import {
   type AbilityAssetSensitivity,
 } from './asset-semantics';
 import {
+  abilityAssetActiveVersion,
   createAbilityAsset,
   listAbilityAssetVersions,
   pauseAbilityAsset,
@@ -2635,6 +2636,57 @@ function assertPromotionContentWithinContract(candidate: RecallCandidateRecord):
   }
 }
 
+/** Everything a user confirmation fixes. Timestamps and projection/admin fields
+ *  are deliberately excluded; any content, scope, condition, evidence, target,
+ *  lifecycle or provenance change must force a fresh confirmation. */
+function confirmationFields(candidate: RecallCandidateRecord) {
+  return {
+    judgment: candidate.judgment,
+    value: candidate.value,
+    summary: candidate.summary,
+    suggestedType: candidate.suggestedType,
+    suggestedScope: candidate.suggestedScope,
+    suggestedAction: candidate.suggestedAction,
+    targetAssetId: candidate.targetAssetId,
+    targetVersionUsed: candidate.targetVersionUsed,
+    applicableWhen: candidate.applicableWhen,
+    forbiddenWhen: candidate.forbiddenWhen,
+    scopePolicy: candidate.scopePolicy,
+    contentCategory: candidate.contentCategory,
+    risk: candidate.risk,
+    expiresAt: candidate.expiresAt,
+    sourceRefs: candidate.sourceRefs,
+    evidenceRefs: candidate.evidenceRefs,
+    origin: candidate.origin,
+    status: candidate.status,
+    userModifiedAt: candidate.userModifiedAt,
+    contentOrganization: candidate.contentOrganization,
+    ontologyHandoff: candidate.ontologyHandoff,
+    captureProvenance: candidate.captureProvenance,
+    stockOrganizationProvenance: candidate.stockOrganizationProvenance,
+    ontologyFormation: candidate.ontologyFormation,
+    humanInstructionProvenance: candidate.humanInstructionProvenance,
+  };
+}
+
+function targetConfirmationIdentity(target: RecallAbilityAssetRecord) {
+  return {
+    id: target.id,
+    version: target.version,
+    activeVersion: abilityAssetActiveVersion(target),
+    status: target.status,
+    type: target.type,
+    scopePolicy: target.scopePolicy,
+  };
+}
+
+function candidateChangedDuringConfirmation(): Error {
+  return recallCandidateError(
+    'recall_candidate_changed_during_confirmation',
+    'This candidate changed while its confirmation was being prepared. Review the current content and confirm again.',
+  );
+}
+
 async function promoteRecallCandidateWithGrant(
   userId: string, candidateId: string, options: PromoteRecallCandidateOptions & AbilityAssetRelationContract,
 ): Promise<RecallCandidatePromotionResult> {
@@ -2732,39 +2784,46 @@ async function promoteRecallCandidateWithGrant(
       }
     }
   }
-  let targetSemantics: AbilityAssetSemantics = {};
+  let preflightTarget: RecallAbilityAssetRecord | undefined;
+  let preflightTargetSemantics: AbilityAssetSemantics = {};
   if (preflight.targetAssetId && candidateActionNeedsTarget(preflight.suggestedAction)) {
-    const target = await readAbilityAsset(userId, preflight.targetAssetId);
+    preflightTarget = await readAbilityAsset(userId, preflight.targetAssetId);
     if (preflight.scopePolicy
-      && scopePolicyIdentity(preflight.scopePolicy) !== scopePolicyIdentity(target.scopePolicy)) {
+      && scopePolicyIdentity(preflight.scopePolicy) !== scopePolicyIdentity(preflightTarget.scopePolicy)) {
       throw recallCandidateError(
         'recall_candidate_scope_policy_mismatch',
         'A scope-restricted candidate can only update an asset with the same access boundary. Save it as a new asset or choose a matching target.',
       );
     }
-    targetSemantics = readAbilityAssetSemantics(target as unknown as Record<string, unknown>);
+    preflightTargetSemantics = readAbilityAssetSemantics(preflightTarget as unknown as Record<string, unknown>);
   }
-  const semantics: AbilityAssetSemantics = {
+  const preflightSemantics: AbilityAssetSemantics = {
     ...(optionSemantics.applicableWhen !== undefined
       ? { applicableWhen: optionSemantics.applicableWhen }
       : preflight.applicableWhen !== undefined
         ? { applicableWhen: preflight.applicableWhen }
-        : targetSemantics.applicableWhen !== undefined ? { applicableWhen: targetSemantics.applicableWhen } : {}),
+        : preflightTargetSemantics.applicableWhen !== undefined ? { applicableWhen: preflightTargetSemantics.applicableWhen } : {}),
     ...(optionSemantics.forbiddenWhen !== undefined
       ? { forbiddenWhen: optionSemantics.forbiddenWhen }
       : preflight.forbiddenWhen !== undefined
         ? { forbiddenWhen: preflight.forbiddenWhen }
-        : targetSemantics.forbiddenWhen !== undefined ? { forbiddenWhen: targetSemantics.forbiddenWhen } : {}),
+        : preflightTargetSemantics.forbiddenWhen !== undefined ? { forbiddenWhen: preflightTargetSemantics.forbiddenWhen } : {}),
   };
   // 条件是评审时新写下的自由文本，不一定走 saveRecallCandidate 那道闸，这里补上。
   assertNotForbiddenToPersist([
-    ...(semantics.applicableWhen || []),
-    ...(semantics.forbiddenWhen || []),
+    ...(preflightSemantics.applicableWhen || []),
+    ...(preflightSemantics.forbiddenWhen || []),
   ]);
   const causalRule = options.causalRule === undefined ? undefined : normalizeCausalRule(options.causalRule);
-  const scopePolicy = options.scopePolicy === undefined
+  const preflightScopePolicy = options.scopePolicy === undefined
     ? preflight.scopePolicy
     : normalizeAbilityAssetScopePolicy(options.scopePolicy);
+  // These are reassigned inside the promotion lock from scanBase; the preflight
+  // values are the confirmation snapshot shown to the user.
+  let semantics: AbilityAssetSemantics = preflightSemantics;
+  let scopePolicy = preflightScopePolicy;
+  const preflightFields = confirmationFields(preflight);
+  const preflightTargetIdentity = preflightTarget ? targetConfirmationIdentity(preflightTarget) : undefined;
 
   // 所有晋升入口共用此门控。冲突扫描与晋升提交必须在同一候选池锁内完成，
   // 并以锁内新鲜读取复核，避免不同候选并发穿过相同内容的冲突门。
@@ -2772,9 +2831,6 @@ async function promoteRecallCandidateWithGrant(
 
   // 标题和其最终正文依据先在所有锁外预计算，避免通常路径持锁调用模型。
   // 锁内正文未变则复用标题；发生并发正文变化时才按新正文重新生成。
-  const preflightTarget = preflight.targetAssetId && candidateActionNeedsTarget(preflight.suggestedAction)
-    ? await readAbilityAsset(userId, preflight.targetAssetId)
-    : undefined;
   // 只预计算本次动作将实际走到的分支（create 或 update/limit_scope），另一
   // 分支的标题输入根本不存在，预跑只会白调一次模型。
   const plannedCreateStatement = (preflight.suggestedAction || 'create') === 'create'
@@ -2823,6 +2879,45 @@ async function promoteRecallCandidateWithGrant(
       const scanBase = (await readRecallCandidate(userId, candidateId)) || preflight;
       if (scanBase.stockOrganizationProvenance && !isDeepStrictEqual(scanBase, preflight))
         throw Object.assign(new Error('stock organization candidate changed during confirmation'), { code: 'stock_organization_baseline_changed' });
+      const scanFields = confirmationFields(scanBase);
+      if (!isDeepStrictEqual(scanFields, preflightFields)) throw candidateChangedDuringConfirmation();
+      let lockTarget: RecallAbilityAssetRecord | undefined;
+      if (preflightTarget) {
+        try { lockTarget = await readAbilityAsset(userId, preflightTarget.id); }
+        catch { throw candidateChangedDuringConfirmation(); }
+        if (!isDeepStrictEqual(targetConfirmationIdentity(lockTarget), preflightTargetIdentity))
+          throw candidateChangedDuringConfirmation();
+      }
+      const lockTargetSemantics = lockTarget
+        ? readAbilityAssetSemantics(lockTarget as unknown as Record<string, unknown>) : {};
+      semantics = {
+        ...(optionSemantics.applicableWhen !== undefined
+          ? { applicableWhen: optionSemantics.applicableWhen }
+          : scanBase.applicableWhen !== undefined
+            ? { applicableWhen: scanBase.applicableWhen }
+            : lockTargetSemantics.applicableWhen !== undefined ? { applicableWhen: lockTargetSemantics.applicableWhen } : {}),
+        ...(optionSemantics.forbiddenWhen !== undefined
+          ? { forbiddenWhen: optionSemantics.forbiddenWhen }
+          : scanBase.forbiddenWhen !== undefined
+            ? { forbiddenWhen: scanBase.forbiddenWhen }
+            : lockTargetSemantics.forbiddenWhen !== undefined ? { forbiddenWhen: lockTargetSemantics.forbiddenWhen } : {}),
+      };
+      assertNotForbiddenToPersist([
+        ...(semantics.applicableWhen || []),
+        ...(semantics.forbiddenWhen || []),
+      ]);
+      scopePolicy = options.scopePolicy === undefined
+        ? scanBase.scopePolicy
+        : normalizeAbilityAssetScopePolicy(options.scopePolicy);
+      if (scanBase.scopePolicy && lockTarget
+        && scopePolicyIdentity(scanBase.scopePolicy) !== scopePolicyIdentity(lockTarget.scopePolicy)) {
+        throw recallCandidateError(
+          'recall_candidate_scope_policy_mismatch',
+          'A scope-restricted candidate can only update an asset with the same access boundary. Save it as a new asset or choose a matching target.',
+        );
+      }
+      if (!isDeepStrictEqual(semantics, preflightSemantics) || !isDeepStrictEqual(scopePolicy, preflightScopePolicy))
+        throw candidateChangedDuringConfirmation();
       assertPromotionContentWithinContract(scanBase);
       {
         // 同一句话被分成两类，说明至少一边分错了。扫一遍候选池：只看同文本、
@@ -2865,6 +2960,7 @@ async function promoteRecallCandidateWithGrant(
     const candidate = asCandidate(current);
     if (scanBase.stockOrganizationProvenance && !isDeepStrictEqual(candidate, scanBase))
       throw Object.assign(new Error('stock organization candidate changed'), { code: 'stock_organization_baseline_changed' });
+    if (!isDeepStrictEqual(confirmationFields(candidate), scanFields)) throw candidateChangedDuringConfirmation();
     if (candidate.status === 'confirmed') throw new Error('confirmed candidate has no recoverable committed asset');
     assertPromotionContentWithinContract(candidate);
     await verifyCandidateFormationForPromotion(userId, candidate);

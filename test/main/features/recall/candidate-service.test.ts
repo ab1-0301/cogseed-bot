@@ -12,10 +12,12 @@ import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 // 标题并记录调用（与 asset-title-suggestion.test.ts 的模型 mock 同一边界口径）。
 const titleSuggest = vi.hoisted(() => ({
   calls: [] as Array<{ userId: string; input: Record<string, unknown> }>,
+  gate: null as Promise<void> | null,
 }));
 vi.mock('../../../../src/main/features/recall/asset-title-suggestion', () => ({
   suggestAbilityAssetTitle: async (userId: string, input: Record<string, unknown>) => {
     titleSuggest.calls.push({ userId, input });
+    if (titleSuggest.gate) await titleSuggest.gate;
     return { title: '模型重起的样本标题' };
   },
 }));
@@ -207,6 +209,43 @@ describe('Recall candidate governance', () => {
 
     const listed = await candidates.listRecallCandidates('user-a');
     expect(listed).toEqual([expect.objectContaining({ id: candidate.id, promotedAssetId: first.asset.id })]);
+  });
+
+  it('rejects a confirmation whose candidate changes while the title is being generated', async () => {
+    const candidates = await service();
+    const judgment = '遇到同类任务时，先列出已知与未知，再补齐缺口。';
+    const candidate = await createNightlyCandidateFixture('user-a', {
+      judgment,
+      rawStatement: true,
+      summary: '这是一个超过十六个字的历史遗留超长标题样本',
+      suggestedType: 'rule',
+      suggestedScope: 'general',
+      sourceRefs: [{ kind: 'execution', id: 'exec-confirmation-race' }],
+    });
+    let release!: () => void;
+    titleSuggest.gate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const pending = candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user' });
+      await vi.waitFor(() => expect(titleSuggest.calls.length).toBeGreaterThan(0));
+      await candidates.updateRecallCandidate('user-a', candidate.id, {
+        judgment,
+        suggestedType: 'rule',
+        suggestedScope: 'general',
+        suggestedAction: 'create',
+        sourceRefs: candidate.sourceRefs,
+        applicableWhen: ['新的适用范围'],
+        forbiddenWhen: ['新的禁用条件'],
+      });
+      release();
+      await expect(pending).rejects.toMatchObject({ code: 'recall_candidate_changed_during_confirmation' });
+    } finally {
+      titleSuggest.gate = null;
+      release();
+    }
+    const after = await candidates.readRecallCandidate('user-a', candidate.id);
+    expect(after.status).toBe('pending_review');
+    expect(after.applicableWhen).toEqual(['新的适用范围']);
+    expect(after.promotedAssetId).toBeUndefined();
   });
 
   it('用户逐条确认后保存资产并记录用户授权', async () => {
