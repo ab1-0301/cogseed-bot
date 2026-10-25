@@ -5,15 +5,14 @@
  * is shared bidirectionally by both clients, while its marker independently tracks
  * inbound and outgoing directions.
  *
- * The marker records who the counterpart is plus *which directions the thread has seen*:
+ * The marker records who the counterpart is plus *which directions the instance has seen*:
  * `inbound` = the peer has asked me here (that is what needs my confirmation),
- * `outgoing` = I have asked the peer here. A thread may carry both, which is why
- * role-like direction is no longer the key: it used to force a second conversation
- * for the opposite direction.
+ * `outgoing` = I have asked the peer here. An instance may carry both; these flags
+ * are authoritative, while `role` remains read compatibility for legacy markers.
  *
  * The state machine follows PRD §8 minus the retired terminal states: there is no
  * 「结束」 while the relationship holds (D-19), so `ended` only appears when a
- * contact is removed (D-19/H-13). `state` describes the *inbound* visit; a thread
+ * contact is removed (D-19/H-13). `state` describes the *inbound* visit; an instance
  * with only outgoing questions stays `active`.
  */
 
@@ -42,7 +41,7 @@ export interface A2AConversationMarker {
   /** Reception scope chosen by the receiver (FR-22): workspace path. */
   workspace?: string;
   state: A2AConversationState;
-  /** The shared exchange id from `a2aConversationId(a, b)`. */
+  /** Current conversation-instance id, including legacy deterministic fallback ids. */
   exchange_id?: string;
   /** Set when the 5-minute confirmation window passed on this exchange (D-23). */
   nudged?: boolean;

@@ -5,12 +5,12 @@
  * is shared bidirectionally by both clients, while its marker independently tracks
  * inbound and outgoing directions.
  *
- * 与接待侧对称：发起方也有自己的 A2A 会话，问题和对方的回答都以气泡落在这个会话里，
- * 而不是只出现在收件箱条上。新建会话由双方账号和请求 id 共同派生；显式继续复用指定会话。
+ * 与接待侧对称：本方问题和对方回答都以气泡落在对应的 A2A 会话实例里，而不是只出现
+ * 在收件箱条上。发送成功后 marker 记录 `outgoing` 方向，不覆盖同一实例已有的 `inbound` 状态。
  *
  * 三条边界：
  * - 只能问联系人（关系权威在 Hub，本地缓存里没有就是没有）；
- * - 交换 id 由**本方账号 + 对方账号**派生，发起侧必须知道自己的账号 id（Hub 唯一来源）；
+ * - 新实例 id 由**本方账号 + 对方账号 + request id**派生，本方账号 id 仍以 Hub 为唯一来源；
  * - 送不出去就不在本地留一条"看起来发出去了"的气泡：先 relay，成功后才落库。
  */
 
@@ -140,7 +140,7 @@ async function recordConversationMessage(input: {
   } as never);
 }
 
-/** 发起方会话：没有就建，并把 marker 写成 initiator（同一交换复用同一个会话）。 */
+/** Ensure this instance exists and mark its outgoing direction without replacing inbound state. */
 async function ensureInitiatorConversation(
   userId: string,
   input: { conversationId: string; peerUserId: string; peerName: string },
@@ -151,7 +151,7 @@ async function ensureInitiatorConversation(
     throw new Error('invalid a2a initiator conversation');
   }
   if (marker) {
-    // 同一条线程可能同时承载「对方来访」（inbound/state/workspace）和「我提问」
+    // 同一个会话实例可能同时承载「对方来访」（inbound/state/workspace）和「我提问」
     // （outgoing）。只补方向位与名字，绝不覆盖来访状态——覆盖会让等待中的
     // 确认流程消失。
     const merged: A2AConversationMarker = {
@@ -285,10 +285,10 @@ export async function sendA2AQuestion(
 }
 
 /**
- * 对方的回答落到发起方会话里（由 relay 泵调用）。
+ * 对方的回答落到带 `outgoing` 方向的本方会话实例里（由 relay 泵调用）。
  *
- * 只在「这条交换确实是我发起的」时落库：一个答案落在没有 marker 的会话上，说明本机
- * 并不知道这次交换，宁可不显示也不要把陌生内容塞进用户的对话。
+ * 只在 marker 证明本方曾在该实例提问时落库；没有 marker 或只有 `inbound` 的实例
+ * 收到答案都不应把陌生内容塞进用户的对话。
  */
 export async function appendIncomingAnswer(
   userId: string,
@@ -299,9 +299,7 @@ export async function appendIncomingAnswer(
   if (!conversationId || !safeId(conversationId)) return false;
   const conversation = await getConversation(userId, conversationId).catch(() => null);
   const marker = parseA2AConversationMarker(conversation?.a2a);
-  // 只有「我发起的交换」才有资格把回答落进会话；接访侧收到 answer 说明对方在乱发。
-  // 只有「我在这个会话里问过对方」才收对方的回答；别人来访的会话里没有我的提问，
-  // 收到 answer 属于乱发。
+  // `outgoing` 证明本方在该实例问过对方；仅有 `inbound` 的实例收到 answer 属于乱发。
   if (!marker || !isOutboundMarker(marker) || marker.peer_user_id !== message.fromAccount) return false;
 
   const peerName = String(message.fromName || marker.peer_name || message.fromAccount).trim();

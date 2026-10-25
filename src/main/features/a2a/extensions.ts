@@ -16,8 +16,9 @@
  * is shared bidirectionally by both clients, while its marker independently tracks
  * inbound and outgoing directions.
  *
- * Conversation ids use the unordered participants, plus a request id for explicit
- * instances, so both sides compute the same id without a server round trip.
+ * Explicit instance ids use the unordered participants plus a request id, so both
+ * sides compute the same id without a server round trip. Legacy fallback ids use
+ * only the account pair.
  */
 
 import { createHash } from 'node:crypto';
@@ -51,10 +52,10 @@ export type A2AExtensionResult = { ok: true; value: A2AExtension } | A2AExtensio
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
- * Deterministic id for the exchange between two accounts.
+ * Legacy deterministic account-pair fallback id.
  *
- * Sorting the pair is what makes both clients agree; hashing keeps display and log
- * surfaces free of the counterpart id.
+ * Sorting the pair keeps callers that omit an explicit mode stable. Explicit new
+ * conversations use `a2aConversationInstanceId`, which also includes a request id.
  */
 export function a2aConversationId(a: string, b: string): string {
   const pair = [String(a || '').trim(), String(b || '').trim()].sort().join('|');
