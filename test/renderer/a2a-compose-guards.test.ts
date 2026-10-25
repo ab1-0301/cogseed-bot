@@ -367,6 +367,29 @@ describe('a2a compose guards › question route', () => {
     }]);
   });
 
+  it('keeps an ended a2a thread out of the local chat path', async () => {
+    const harness = loadSendHarness(
+      [{ sent: false, error: 'not_contact' }],
+      {
+        contacts: [],
+        conversation: { a2a: { state: 'ended', peer_user_id: 'cs_bob' } },
+        currentCid: 'a2a-ended',
+        currentView: 'conversation',
+        t: (key, fallback) => (
+          key === 'composer.a2a.send_failed_not_contact' ? 'No longer a contact' : (fallback || key)
+        ),
+      },
+    );
+
+    await expect(harness.tryA2ASend('conversation', 'a2a-ended', 'hello'))
+      .resolves.toEqual({ handled: true });
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toEqual([{
+      contactUserId: 'cs_bob', mode: 'continue', conversationId: 'a2a-ended', text: 'hello',
+    }]);
+    expect(harness.alerts).toEqual(['No longer a contact']);
+  });
+
   it('still blocks a local-agent mention inside an a2a thread', async () => {
     const harness = loadSendHarness(
       [{ sent: true, conversationId: 'a2a-live' }],

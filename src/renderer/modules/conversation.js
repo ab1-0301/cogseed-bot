@@ -13448,7 +13448,7 @@ async function _tryA2AContactSend(target, cid, raw) {
   if (target === 'conversation' && cid) {
     const conversation = _conversationById(cid);
     const marker = conversation && conversation.a2a;
-    if (marker && marker.state !== 'ended' && String(raw || '').trim()) {
+    if (marker && String(raw || '').trim()) {
       const peer = String(marker.peer_user_id || '');
       const mentionedContact = mentionedContacts.length === 1 ? String(mentionedContacts[0]) : '';
       if (!mentionedContacts.length || mentionedContact === peer) threadPeer = peer;
