@@ -204,6 +204,7 @@ async function resolveConversationId(
     const marker = parseA2AConversationMarker(conversation?.a2a);
     return marker && marker.peer_user_id === peerUserId && marker.state !== 'ended' ? cid : null;
   }
+  if (input.mode !== undefined) return null;
   return a2aConversationId(selfAccountId, peerUserId);
 }
 
@@ -234,7 +235,7 @@ export async function sendA2AQuestion(
   if (!conversationId) {
     return {
       sent: false,
-      error: input.mode === 'new' || input.mode === 'continue' ? 'invalid_conversation' : 'invalid_exchange',
+      error: input.mode !== undefined ? 'invalid_conversation' : 'invalid_exchange',
     };
   }
   if (!safeId(conversationId)) return { sent: false, error: 'invalid_exchange' };

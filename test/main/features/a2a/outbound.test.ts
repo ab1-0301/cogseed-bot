@@ -53,6 +53,39 @@ describe('a2a outbound › who may be asked', () => {
     })).resolves.toEqual({ prepared: true, requestId: 'req-main-1' });
   });
 
+  it('does not prepare a request id for a missing contact', async () => {
+    const { prepareA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const newRequestId = vi.fn(() => 'req-main-1');
+
+    await expect(prepareA2AQuestion(USER, PEER, {
+      selfAccountId: async () => ME,
+      newRequestId,
+    })).resolves.toEqual({ prepared: false, error: 'not_contact' });
+    expect(newRequestId).not.toHaveBeenCalled();
+  });
+
+  it('does not prepare a request id without the local account id', async () => {
+    await seedContact();
+    const { prepareA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const newRequestId = vi.fn(() => 'req-main-1');
+
+    await expect(prepareA2AQuestion(USER, PEER, {
+      selfAccountId: async () => null,
+      newRequestId,
+    })).resolves.toEqual({ prepared: false, error: 'no_account' });
+    expect(newRequestId).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid generated request id', async () => {
+    await seedContact();
+    const { prepareA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+
+    await expect(prepareA2AQuestion(USER, PEER, {
+      selfAccountId: async () => ME,
+      newRequestId: () => '../invalid',
+    })).resolves.toEqual({ prepared: false, error: 'invalid_request' });
+  });
+
   it('refuses to ask someone who is not a contact', async () => {
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
     const send = vi.fn(async () => ({ messageId: 'out-1' }));
@@ -128,6 +161,17 @@ describe('a2a outbound › the initiator conversation', () => {
     expect(second.conversationId).toBe(first.conversationId);
     const after = await chats.getConversation(USER, second.conversationId!);
     expect(after?.a2a).toEqual(before?.a2a);
+  });
+
+  it('rejects an unknown send mode instead of using the legacy conversation', async () => {
+    await seedContact();
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const send = vi.fn(async () => ({ messageId: 'out' }));
+
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER, text: '不能降级', mode: 'malformed' as never,
+    }, { ...deps(), send })).resolves.toMatchObject({ sent: false, error: 'invalid_conversation' });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('creates two independent conversations for two new request ids', async () => {
