@@ -262,6 +262,7 @@ export interface RecallCaptureReviewSummary {
   deferred: number;
   promoted: number;
   rejected: number;
+  integrated: number;
   missing: number;
 }
 
@@ -1251,8 +1252,8 @@ async function summarizeRecallCaptures(
     // 快照存在时仍现算 confirmed 回执——那是详情页的展示数据。
     const snapshotted = capture.status === 'completed' ? capture.reviewSnapshot : undefined;
     const reviewSummary: RecallCaptureReviewSummary = snapshotted
-      ? { ...snapshotted }
-      : { total: 0, pending: 0, deferred: 0, promoted: 0, rejected: 0, missing: 0 };
+      ? { ...snapshotted, integrated: snapshotted.integrated ?? 0 }
+      : { total: 0, pending: 0, deferred: 0, promoted: 0, rejected: 0, integrated: 0, missing: 0 };
     const linkedAssetIds = new Set<string>();
     const confirmedAssetReceipts: RecallCaptureConfirmedAssetReceipt[] = [];
     const collectConfirmedReceipt = async (candidate: RecallCandidateRecord) => {
@@ -1308,8 +1309,20 @@ async function summarizeRecallCaptures(
         reviewSummary.promoted += 1;
         linkedAssetIds.add(displayReceipt.assetId);
         confirmedAssetReceipts.push(displayReceipt);
-      } else if (candidate.status === 'ignored' || candidate.status === 'expired') reviewSummary.rejected += 1;
-      else reviewSummary[candidate.status] += 1;
+      } else if (candidate.status === 'integrated') {
+        // Ontology integration has its own receipt; it is a completed terminal
+        // outcome, not an asset promotion. A status without the receipt is an
+        // integrity gap, so keep the capture failed instead of silently done.
+        if (candidate.ontologyHandoff?.status === 'integrated') reviewSummary.integrated += 1;
+        else reviewSummary.missing += 1;
+      } else if (candidate.status === 'rejected' || candidate.status === 'ignored' || candidate.status === 'expired') {
+        reviewSummary.rejected += 1;
+      } else {
+        log.warn('capture review summary saw an unsupported candidate status', {
+          captureId: capture.id, status: candidate.status,
+        });
+        reviewSummary.missing += 1;
+      }
     }
 
     let workflowStatus: RecallCaptureWorkflowStatus = capture.status;
@@ -1329,7 +1342,7 @@ async function summarizeRecallCaptures(
       && reviewSummary.pending === 0
       && reviewSummary.deferred === 0
       && reviewSummary.missing === 0
-      && reviewSummary.promoted + reviewSummary.rejected === reviewSummary.total
+      && reviewSummary.promoted + reviewSummary.rejected + reviewSummary.integrated === reviewSummary.total
     ) {
       workflowStatus = 'completed';
     }
@@ -1388,7 +1401,7 @@ function silentRecallCaptureWorkflow(capture: RecallCaptureRecord): RecallCaptur
     // 展示归「已完成」：行上显示的就是「已完成」，
     // 筛选与计数必须一致；零读取路由（isSilentCapture）不受此影响。
     bucket: capture.status === 'no_candidate' ? 'done' : 'silent',
-    reviewSummary: { total: 0, pending: 0, deferred: 0, promoted: 0, rejected: 0, missing: 0 },
+    reviewSummary: { total: 0, pending: 0, deferred: 0, promoted: 0, rejected: 0, integrated: 0, missing: 0 },
     linkedAssetIds: [],
     confirmedAssetReceipts: [],
     // 静默记录语义上无候选（no_candidate），投影为空数组即真值。
@@ -1460,6 +1473,10 @@ export interface RecallCaptureContextMessage {
   /** evidenceRefs 用的稳定哈希 id（cognitionMessageSourceId），前端据此把
    *  候选证据关联到时间线上的具体消息。 */
   sourceId: string;
+  /** 模型输入中的上下文消息（不在本次新消息集合内）。 */
+  contextOnly?: boolean;
+  /** 冻结集合引用的消息已不可读；保留标签与位置供详情降级展示。 */
+  unavailable?: boolean;
 }
 
 export interface RecallCaptureContextRecord {
@@ -1492,47 +1509,69 @@ export async function readRecallCaptureContext(
     participants: [],
     messages: [],
   };
-  let selected: GroupMessage[];
+  let frozen: CapturePromptMessage[] = [];
+  let missingIds: string[] = [];
+  let byId = new Map<string, GroupMessage>();
   try {
     let allMessages: GroupMessage[];
   if (capture.reviewDay) {
     const { start, end } = captureReviewDayBounds(capture);
-    allMessages = await readReviewDayMessages(userId, capture.conversationId, start, end);
+    allMessages = await readReviewDayMessages(userId, capture.conversationId, start, end, true);
   } else {
     allMessages = await chats.getMessages(userId, capture.conversationId, 2_000);
   }
-  const byId = new Map(allMessages.filter(isRecallConversationMessage).map((message) => [message.id, message]));
-    selected = capture.messageIds.map((messageId) => byId.get(messageId))
-      .filter((message): message is GroupMessage => Boolean(message));
+  byId = new Map(allMessages.filter(isRecallConversationMessage).map((message) => [message.id, message]));
+    const wanted = new Set([...(capture.contextMessageIds || []), ...capture.messageIds]);
+    // Same union and selector as loadStoredPromptMessages: labels and order in
+    // the detail must be the labels and order the model actually received.
+    frozen = selectCaptureMessages(allMessages.filter((message) => wanted.has(message.id)), 0, Number.MAX_SAFE_INTEGER);
+    const present = new Set(frozen.map((message) => message.id));
+    missingIds = [...wanted].filter((messageId) => !present.has(messageId));
   } catch {
     // 会话存储不可读：上下文不可用，但任务元数据照常展示。
     return { ...base, contextUnavailable: true };
   }
-  if (!selected.length) return { ...base, contextUnavailable: true };
+  if (!frozen.length && !missingIds.length) return { ...base, contextUnavailable: true };
 
   const members = await readMembers(userId, capture.conversationId);
   const nameById = new Map(members.actors.map((actor) => [actor.id, actor.name || actor.id]));
 
-  const messages: RecallCaptureContextMessage[] = selected.map((message, index) => {
-    const text = String(message.text || '');
-    return {
-      id: message.id,
-      label: `m${index + 1}`,
-      ts: message.ts,
-      role: message.from === 'user' ? 'user' : 'assistant',
-      from: message.from,
-      to: Array.isArray(message.to) ? [...message.to] : [],
-      text: text.length > CAPTURE_CONTEXT_TEXT_LIMIT
-        ? text.slice(0, CAPTURE_CONTEXT_TEXT_LIMIT)
-        : text,
-      truncated: text.length > CAPTURE_CONTEXT_TEXT_LIMIT,
-      artifacts: (message.artifacts || []).slice(0, 10).map((artifact) => ({
-        id: artifact.id,
-        title: artifact.title,
-      })),
-      sourceId: cognitionMessageSourceId(capture.conversationId, message.id),
-    };
-  });
+  const messages: RecallCaptureContextMessage[] = [
+    ...frozen.map((message) => {
+      const raw = byId.get(message.id);
+      const text = String(raw?.text ?? message.text ?? '');
+      return {
+        id: message.id,
+        label: message.label,
+        ts: raw?.ts ?? message.ts,
+        role: message.role,
+        from: raw?.from ?? (message.role === 'user' ? 'user' : 'commander'),
+        to: raw && Array.isArray(raw.to) ? [...raw.to] : [],
+        text: text.length > CAPTURE_CONTEXT_TEXT_LIMIT ? text.slice(0, CAPTURE_CONTEXT_TEXT_LIMIT) : text,
+        truncated: text.length > CAPTURE_CONTEXT_TEXT_LIMIT,
+        artifacts: (raw?.artifacts ?? message.artifacts ?? []).slice(0, 10).map((artifact) => ({
+          id: artifact.id,
+          title: artifact.title,
+        })),
+        sourceId: cognitionMessageSourceId(capture.conversationId, message.id),
+        contextOnly: !capture.messageIds.includes(message.id),
+      };
+    }),
+    ...missingIds.map((messageId, index) => ({
+      id: messageId,
+      label: `m${frozen.length + index + 1}`,
+      ts: '',
+      role: 'user' as const,
+      from: '',
+      to: [],
+      text: '',
+      truncated: false,
+      artifacts: [],
+      sourceId: cognitionMessageSourceId(capture.conversationId, messageId),
+      contextOnly: !capture.messageIds.includes(messageId),
+      unavailable: true,
+    })),
+  ];
 
   // 参与角色：只列这段上下文里实际出现过的 actor（user 最前、指挥官次之、
   // agent 按首次出现），名字取成员名录，缺名录时用 actor id。

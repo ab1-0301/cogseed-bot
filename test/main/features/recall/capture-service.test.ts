@@ -416,6 +416,71 @@ describe('Recall conversation capture', () => {
     expect(fs.readFileSync(storedPath, 'utf8')).toBe(beforeRead);
   });
 
+  it('shows the frozen model message set with the same labels and context flags', async () => {
+    const capture = await captureModule();
+    const queued = await seedHistoricalCapture();
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.updateRecallJsonRecord('capture-user', 'captures', queued!.id, (current) => ({
+      ...current!,
+      messageIds: ['user-1'],
+      contextMessageIds: ['assistant-1'],
+      status: 'review_ready',
+    }));
+
+    const detail = await capture.readRecallCaptureContext('capture-user', queued!.id);
+    expect(detail.messages.map((message) => [message.id, message.label, message.contextOnly, message.unavailable])).toEqual([
+      ['user-1', 'm1', false, undefined],
+      ['assistant-1', 'm2', true, undefined],
+    ]);
+    expect(detail.messages[1].text).toBe('The decision log is ready.');
+  });
+
+  it('keeps a missing frozen message in the detail with its label and unavailable state', async () => {
+    const capture = await captureModule();
+    const queued = await seedHistoricalCapture();
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.updateRecallJsonRecord('capture-user', 'captures', queued!.id, (current) => ({
+      ...current!,
+      messageIds: ['user-1', 'missing-context'],
+      contextMessageIds: [],
+      status: 'review_ready',
+    }));
+
+    const detail = await capture.readRecallCaptureContext('capture-user', queued!.id);
+    expect(detail.messages.map((message) => [message.id, message.label, message.unavailable])).toEqual([
+      ['user-1', 'm1', undefined],
+      ['missing-context', 'm2', true],
+    ]);
+  });
+
+  it('counts an integrated ontology outcome as completed without NaN', async () => {
+    const capture = await captureModule();
+    const queued = await seedHistoricalCapture();
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.updateRecallJsonRecord('capture-user', 'captures', queued!.id, (current) => ({
+      ...current!,
+      status: 'review_ready',
+      visibility: 'visible',
+      screeningStatus: 'qualified',
+      stage: 'candidate_save',
+      candidateIds: ['cand-integrated', 'cand-rejected'],
+    }));
+    mocks.readCandidate.mockImplementation(async (_userId: string, candidateId: string) => (
+      candidateId === 'cand-integrated'
+        ? {
+            id: candidateId,
+            status: 'integrated',
+            ontologyHandoff: { status: 'integrated', commandId: 'cmd-integrated' },
+          }
+        : { id: candidateId, status: 'rejected' }
+    ));
+
+    await expect(capture.readRecallCaptureWorkflow('capture-user', queued!.id)).resolves.toMatchObject({
+      workflowStatus: 'completed',
+      reviewSummary: { total: 2, pending: 0, deferred: 0, promoted: 0, rejected: 1, integrated: 1, missing: 0 },
+    });
+  });
+
   it('keeps a confirmed candidate history diagnosable when its formal asset is unavailable', async () => {
     const capture = await captureModule();
     const queued = await seedHistoricalCapture();
