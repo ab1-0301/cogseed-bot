@@ -9,6 +9,14 @@ const ACC_A = 'cs_a';
 const ACC_B = 'cs_b';
 const FIXED_TIMESTAMP = '2026-10-25T00:00:00.000Z';
 
+interface CapturedQuestion {
+  messageId: string;
+  to: string;
+  conversationId: string;
+  kind: string;
+  text: string;
+}
+
 let tmp: string;
 let previous: string | undefined;
 
@@ -58,14 +66,18 @@ function writeReceptionAgent(userId: string, agentId: string): void {
 describe('a2a conversations', () => {
   it('keeps two account-pair conversations independent on both clients', async () => {
     await seedMutualContacts();
-    const users = await import('../../../../src/main/features/users');
-    users.activateUser(USER_B);
     writeReceptionAgent(USER_B, 'reception-agent');
 
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
     const { handleInboundQuestion, confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
     const chats = await import('../../../../src/main/features/chats');
-    const send = vi.fn(async () => ({ messageId: 'relay-message' }));
+    const sentQuestions: CapturedQuestion[] = [];
+    let sendSequence = 0;
+    const send = vi.fn(async (input: Omit<CapturedQuestion, 'messageId'>) => {
+      const messageId = `relay-message-${++sendSequence}`;
+      sentQuestions.push({ ...input, messageId });
+      return { messageId };
+    });
     const record = vi.fn(async () => {});
     const deps = { selfAccountId: async () => ACC_A, send, record };
 
@@ -89,17 +101,34 @@ describe('a2a conversations', () => {
 
     const cidOne = sentOne.conversationId!;
     const cidTwo = sentTwo.conversationId!;
+    expect(sentQuestions).toEqual([
+      {
+        messageId: 'relay-message-1',
+        to: ACC_B,
+        conversationId: cidOne,
+        kind: 'question',
+        text: 'First independent question',
+      },
+      {
+        messageId: 'relay-message-2',
+        to: ACC_B,
+        conversationId: cidTwo,
+        kind: 'question',
+        text: 'Second independent question',
+      },
+    ]);
+    const [questionOne, questionTwo] = sentQuestions;
     const inboundOne = await handleInboundQuestion(USER_B, {
-      messageId: 'relay-message-1',
-      conversationId: cidOne,
-      text: 'First independent question',
+      messageId: questionOne.messageId,
+      conversationId: questionOne.conversationId,
+      text: questionOne.text,
       fromAccount: ACC_A,
       fromName: 'Alice',
     });
     const inboundTwo = await handleInboundQuestion(USER_B, {
-      messageId: 'relay-message-2',
-      conversationId: cidTwo,
-      text: 'Second independent question',
+      messageId: questionTwo.messageId,
+      conversationId: questionTwo.conversationId,
+      text: questionTwo.text,
       fromAccount: ACC_A,
       fromName: 'Alice',
     });
@@ -149,18 +178,42 @@ describe('a2a conversations', () => {
       .filter((row) => row.a2a?.peer_user_id === ACC_A);
     expect(receiverConversations).toHaveLength(2);
 
-    const cidTwoMarkerBeforeContinue = (await chats.getConversation(USER_A, cidTwo))?.a2a;
-    const continued = await sendA2AQuestion(USER_A, {
-      contactUserId: ACC_B,
+    const cidTwoAtInitiatorBeforeContinue = { ...(await chats.getConversation(USER_A, cidTwo))?.a2a };
+    const cidTwoAtReceiverBeforeContinue = { ...(await chats.getConversation(USER_B, cidTwo))?.a2a };
+    const continueSend = vi.fn(async () => ({ messageId: 'relay-message-3' }));
+    const continueRecord = vi.fn(async () => {});
+    const continued = await sendA2AQuestion(USER_B, {
+      contactUserId: ACC_A,
       text: 'Continue only the first conversation',
       mode: 'continue',
       conversationId: cidOne,
-    }, deps);
+    }, {
+      selfAccountId: async () => ACC_B,
+      send: continueSend,
+      record: continueRecord,
+    });
     expect(continued).toMatchObject({ sent: true, conversationId: cidOne });
-    expect((await chats.getConversation(USER_A, cidTwo))?.a2a).toEqual(cidTwoMarkerBeforeContinue);
+    expect(continueSend).toHaveBeenCalledWith({
+      to: ACC_A,
+      conversationId: cidOne,
+      kind: 'question',
+      text: 'Continue only the first conversation',
+    });
+    expect((await chats.getConversation(USER_B, cidOne))?.a2a).toMatchObject({
+      inbound: true,
+      outgoing: true,
+      state: 'active',
+      workspace: workspaceOne,
+      assistant_agent_id: 'commander',
+    });
+    expect((await chats.getConversation(USER_A, cidTwo))?.a2a).toEqual(cidTwoAtInitiatorBeforeContinue);
+    expect((await chats.getConversation(USER_B, cidTwo))?.a2a).toEqual(cidTwoAtReceiverBeforeContinue);
     const initiatorConversations = (await chats.listConversations(USER_A))
       .filter((row) => row.a2a?.peer_user_id === ACC_B);
     expect(initiatorConversations).toHaveLength(2);
+    const receiverConversationsAfterContinue = (await chats.listConversations(USER_B))
+      .filter((row) => row.a2a?.peer_user_id === ACC_A);
+    expect(receiverConversationsAfterContinue).toHaveLength(2);
   });
 
   it('falls back to the default workspace when the receiver picks none', async () => {
