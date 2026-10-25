@@ -158,6 +158,44 @@ it('retry clears a late same-text candidate using the tombstone hash',async()=>{
  expect(data.candidate_updates.some(row=>row.candidate_id==='synthetic-late-same-text')).toBe(false);
 });
 
+it('clears unified version streams and PO history/trash copies while keeping manual values', async () => {
+ const e = await setupReport(); e.fault.mockRestore();
+ const contract = await import('../../../../src/main/features/personal_ontology_contract');
+ const tmpl = await import('../../../../src/main/features/personal_ontology_template_files');
+ const po = await import('../../../../src/main/features/po/store');
+ const kernel = await import('../../../../src/main/features/cognition_kernel/store');
+ await tmpl.installTemplateFile(uid, 'student');
+ const target = (await contract.listRoleTemplateFieldTargets(uid)).find(t => t.label.endsWith('· 教育阶段'))!;
+ expect(await contract.appendRoleTemplateFieldValue(uid, target.fieldRef, marker, '智能', undefined, aid)).toMatchObject({ ok: true });
+ const row = tmpl.readGroups(uid).find(g => g.template_id === 'student')!;
+ expect(await tmpl.appendFieldValueToRef(uid, tmpl.buildContentRef(row.group_id, '学期与课程'), '课程清单', 'Manual value kept', '手动')).toMatchObject({ ok: true });
+ const groupId = row.group_id;
+ const live = po.loadPoDocSync(uid).groups.find(g => g.id === groupId)!;
+ expect(JSON.stringify(live)).toContain(marker);
+ expect(JSON.stringify(live)).toContain('Manual value kept');
+ po.writePoGroupSnapshot(uid, groupId, live);
+ await po.editPoDoc(uid, ctx => {
+  ctx.doc.trash.push({ group: structuredClone(live), deletedAt: new Date().toISOString() });
+ });
+ const versionPath = path.join(path.dirname(kernel.cognitionStorePath(uid)), 'cognition-versions', `${aid}.jsonl`);
+ fs.mkdirSync(path.dirname(versionPath), { recursive: true });
+ fs.writeFileSync(versionPath, JSON.stringify({ statement: marker }) + '\n');
+
+ await e.assets.purgeAbilityAsset(uid, aid, { actor: 'user', reason: 'Synthetic purge' });
+
+ expect(fs.existsSync(versionPath)).toBe(false);
+ const doc = po.loadPoDocSync(uid);
+ expect(JSON.stringify(doc)).not.toContain(marker);
+ expect(JSON.stringify(doc)).toContain('Manual value kept');
+ let manualSurvivedInHistory = false;
+ for (const entry of po.listPoGroupHistory(uid, groupId)) {
+  const snapshot = po.readPoGroupSnapshot(uid, groupId, entry.id);
+  expect(JSON.stringify(snapshot)).not.toContain(marker);
+  if (JSON.stringify(snapshot).includes('Manual value kept')) manualSurvivedInHistory = true;
+ }
+ expect(manualSurvivedInHistory).toBe(true);
+});
+
 it('startup compensation sweeps version streams even when a retained run cannot be cleared',async()=>{
  const e=await setupReport(); e.fault.mockRestore();
  await e.store.writeRecallJsonRecord(uid,'inspection-runs','synthetic-inspection',{schemaVersion:1,ownerId:uid,id:'synthetic-inspection',trigger:'manual',scope:{statuses:['active']},startedAt:new Date().toISOString(),scanned:1,findings:[{key:'synthetic-finding',category:'conflict',assetIds:[aid],title:marker,detail:marker+' detail'}]});

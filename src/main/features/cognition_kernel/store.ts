@@ -431,6 +431,52 @@ function writeStoreFileSync(filePath: string, doc: CognitionStoreDocument): void
   }
 }
 
+export interface PurgeCognitionObjectOutcome {
+  removedVersions: boolean;
+  pendingRemoved: number;
+}
+
+/** Remove the unified-store history and replayable journal entries for an
+ *  ability asset. The tombstone object/record stays for ID traceability, but no
+ *  old statement may survive in the version stream or the pending journal. */
+export async function purgeCognitionObject(uid: string, objectId: string): Promise<PurgeCognitionObjectOutcome> {
+  if (!safeId(uid) || !safeId(objectId)) throw new Error('invalid cognition purge identity');
+  const filePath = cognitionStorePath(uid);
+  return fileEditLock(filePath).runExclusive(async () => {
+    assertCognitionCommitActive(uid);
+    const doc = loadCognitionStoreSync(uid);
+    if (corruptRecordFor(filePath)) throw new Error('cognition store corrupt; purge refused');
+    const next = structuredClone(doc);
+    let pendingRemoved = 0;
+    next.pendingJournal = (next.pendingJournal || []).filter(entry => {
+      if (entry.objectId !== objectId) return true;
+      pendingRemoved += 1;
+      return false;
+    });
+    const object = next.objects?.[objectId] as { statement?: string } | undefined;
+    if (object && typeof object.statement === 'string') object.statement = '';
+    // The compatibility mirror is read by older callers; never leave the body
+    // there after the canonical tombstone has been written.
+    const compatibility = next.compatibility?.records?.['ability-assets']?.[objectId] as
+      { statement?: string; title?: string } | undefined;
+    if (compatibility && typeof compatibility === 'object') {
+      if (typeof compatibility.statement === 'string') compatibility.statement = '';
+      if (typeof compatibility.title === 'string') compatibility.title = '';
+    }
+    beginCognitionCommit(uid);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    writeStoreFileSync(filePath, next);
+    const pendingHistory = drainJournal(uid, next);
+    try { writeStoreFileSync(filePath, next); } catch (error) {
+      log.warn('cognition purge journal cleanup pending', { uid, objectId, error: String(error) });
+    }
+    // Delete the per-object stream only after the journal is drained: a retry
+    // must not find a replayable entry that recreates it.
+    fs.rmSync(versionStreamPath(uid, objectId), { force: true });
+    return { removedVersions: true, pendingRemoved };
+  });
+}
+
 export interface ArchiveOntologyHistoryOptions { keepHistory: number; keepReceipts: number }
 export interface ArchiveOntologyHistoryOutcome {
   ok: boolean;
