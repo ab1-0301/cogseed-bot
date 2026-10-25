@@ -13587,9 +13587,12 @@ async function _tryA2AContactSend(target, cid, raw) {
     if (result.conversationId && typeof setView === 'function') {
       setView('conversation', result.conversationId);
     }
-    const sentToast = typeof t === 'function' ? t('composer.a2a.sent') : '';
-    if (sentToast && sentToast !== 'composer.a2a.sent' && typeof uiToast === 'function') {
-      uiToast(sentToast, { variant: 'info' });
+    const toastKey = result.error === 'not_contact'
+      ? 'composer.a2a.sent_contact_ended'
+      : 'composer.a2a.sent';
+    const sentToast = typeof t === 'function' ? t(toastKey) : '';
+    if (sentToast && sentToast !== toastKey && typeof uiToast === 'function') {
+      uiToast(sentToast, { variant: result.error === 'not_contact' ? 'warning' : 'info' });
     }
     return { handled: true };
   }, completionContext, releaseCompletionContext);

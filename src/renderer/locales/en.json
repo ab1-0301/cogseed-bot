@@ -10855,6 +10855,7 @@
   "a2a.reception.confirm_failed": "Could not start the reception. Please try again.",
   "composer.members.contact_offline": "Offline",
   "composer.a2a.sent": "Sent to the peer's assistant; the reply will appear in this conversation",
+  "composer.a2a.sent_contact_ended": "The message was delivered, but the contact relationship has since ended",
   "composer.a2a.send_failed": "Could not reach the other side. Please try again.",
   "composer.a2a.send_failed_not_contact": "That person is no longer a contact, so questions cannot be sent",
   "composer.a2a.send_failed_no_account": "The account service is not connected yet, so cross-side sending is unavailable",

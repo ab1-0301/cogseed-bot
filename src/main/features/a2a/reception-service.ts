@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { safeId } from '../../storage';
 import { createLogger } from '../../logger';
-import { createConversation, getConversation, updateConversation, updateConversationAtomic } from '../chats';
+import { createConversation, getConversation, updateConversationAtomic } from '../chats';
 import { getCachedContact } from '../contacts/store';
 import { isInboundMarker, parseA2AConversationMarker, transitionA2AConversation, type A2AConversationMarker } from './conversation-marker';
 import { planInboundA2A } from './inbound';
@@ -84,36 +84,43 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
     });
     return { accepted: false, reason: 'conversation_unavailable' };
   }
-  const conversation = await getConversation(userId, conversationId).catch(() => null);
-  const existingMarker = parseA2AConversationMarker(conversation?.a2a);
-
-  // 联系人被删除后对话就结束（AC-10）：不再重开，也不再运行。
-  if (existingMarker && existingMarker.peer_user_id === fromAccount && existingMarker.state === 'ended') {
-    log.info('a2a question dropped: exchange ended', { cid: conversationId });
-    return { accepted: false, reason: 'rejected' };
-  }
-
-  const plan = planInboundA2A({
-    extension: {
-      // 交换 id 由发起方随消息带来：双方各自从本地 uid 推定会得到两个不同的值，
-      // 那样 marker 上的 exchange_id 就永远对不上对端。
-      conversation_id: conversationId,
-      kind: 'question',
-      visibility: 'cross',
-      recipient_user: userId,
-    },
-    localUserId: userId,
-    peerUserId: fromAccount,
-    existingMarker,
+  let marker: A2AConversationMarker | null = null;
+  let needsConfirmation = false;
+  let rejection: 'not_contact' | 'rejected' = 'rejected';
+  await updateConversationAtomic(userId, conversationId, async (current) => {
+    const existingMarker = parseA2AConversationMarker(current.a2a);
+    // ended 是删除关系后的终态；即使联系人后来重新添加，同一交换也不能复活。
+    if (existingMarker?.state === 'ended') return null;
+    const currentContact = await getCachedContact(userId, fromAccount);
+    if (!currentContact) {
+      rejection = 'not_contact';
+      return null;
+    }
+    const plan = planInboundA2A({
+      extension: {
+        // 交换 id 由发起方随消息带来：双方各自从本地 uid 推定会得到两个不同的值，
+        // 那样 marker 上的 exchange_id 就永远对不上对端。
+        conversation_id: conversationId,
+        kind: 'question',
+        visibility: 'cross',
+        recipient_user: userId,
+      },
+      localUserId: userId,
+      peerUserId: fromAccount,
+      existingMarker,
+    });
+    if ('rejected' in plan) return null;
+    needsConfirmation = plan.needsConfirmation;
+    marker = plan.needsConfirmation
+      ? { ...plan.marker, peer_name: String(message.fromName || '').trim() || currentContact.name }
+      : (existingMarker ?? transitionA2AConversation(plan.marker, 'active'));
+    return { a2a: marker };
   });
-  if ('rejected' in plan) return { accepted: false, reason: 'rejected' };
-
-  // 首问：marker 停在 waiting，等本人确认；已接受：保持 active 交给运行。
-  const marker: A2AConversationMarker = plan.needsConfirmation
-    ? { ...plan.marker, peer_name: String(message.fromName || '').trim() || contact.name }
-    : (existingMarker ?? transitionA2AConversation(plan.marker, 'active'));
-  await updateConversation(userId, conversationId, { a2a: marker });
-  if (isInboundMarker(marker) && plan.needsConfirmation) {
+  if (!marker) {
+    log.info('a2a question dropped after authority recheck', { cid: conversationId, reason: rejection });
+    return { accepted: false, reason: rejection };
+  }
+  if (isInboundMarker(marker) && needsConfirmation) {
     // 等本人确认期间把原文记进本地台账：渲染层收件箱只是内存，重启后靠它恢复。
     // 不写会话记录——确认后开跑会正常入队一条，写两处会让问题在气泡里出现两遍。
     const { rememberPendingReception } = await import('./reception-run');
@@ -130,7 +137,7 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
   }
   return {
     accepted: true,
-    outcome: { conversationId, marker, awaitingConfirmation: plan.needsConfirmation },
+    outcome: { conversationId, marker, awaitingConfirmation: needsConfirmation },
   };
 }
 
@@ -206,13 +213,15 @@ export async function confirmReception(
 
   let transitionError = 'not an a2a conversation';
   let next: A2AConversationMarker | null = null;
-  await updateConversationAtomic(userId, cid, (current) => {
+  await updateConversationAtomic(userId, cid, async (current) => {
     const marker = parseA2AConversationMarker(current.a2a);
     if (!marker) return null;
     transitionError = 'not a reception conversation';
     if (!isInboundMarker(marker)) return null;
     transitionError = 'reception is not waiting';
     if (marker.state !== 'waiting' && marker.state !== 'expired') return null;
+    transitionError = 'contact not found';
+    if (!(await getCachedContact(userId, marker.peer_user_id))) return null;
     next = {
       ...transitionA2AConversation(marker, 'active'),
       ...(workspace ? { workspace } : {}),
@@ -240,13 +249,19 @@ export async function declineReception(
 ): Promise<{ marker: A2AConversationMarker } | { error: string }> {
   const cid = String(conversationId || '').trim();
   if (!cid) return { error: 'conversation id is required' };
-  const conversation = await getConversation(userId, cid).catch(() => null);
-  const marker = parseA2AConversationMarker(conversation?.a2a);
-  if (!marker) return { error: 'not an a2a conversation' };
-  if (!isInboundMarker(marker)) return { error: 'not a reception conversation' };
-  if (marker.state !== 'waiting') return { error: 'reception is not waiting' };
-  const next = transitionA2AConversation(marker, 'refused');
-  await updateConversation(userId, cid, { a2a: next });
+  let transitionError = 'not an a2a conversation';
+  let next: A2AConversationMarker | null = null;
+  await updateConversationAtomic(userId, cid, (current) => {
+    const marker = parseA2AConversationMarker(current.a2a);
+    if (!marker) return null;
+    transitionError = 'not a reception conversation';
+    if (!isInboundMarker(marker)) return null;
+    transitionError = 'reception is not waiting';
+    if (marker.state !== 'waiting') return null;
+    next = transitionA2AConversation(marker, 'refused');
+    return { a2a: next };
+  });
+  if (!next) return { error: transitionError };
   return { marker: next };
 }
 

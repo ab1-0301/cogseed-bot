@@ -796,15 +796,34 @@ describe('a2a compose guards › question route', () => {
       sent: true,
       conversationId: 'a2a-ended-after-send',
       error: 'not_contact',
-    }]);
+    }], {
+      t: (key, fallback) => {
+        if (key === 'composer.a2a.sent') return 'Sent';
+        if (key === 'composer.a2a.sent_contact_ended') return 'Delivered, but the contact relationship ended';
+        return fallback || key;
+      },
+    });
 
     await harness.tryA2ASend('new-chat', '__draft__', 'hello');
 
     expect(harness.sendRequests).toHaveLength(1);
     expect(harness.input.value).toBe('');
     expect(harness.clearedDrafts).toEqual(['__draft__']);
+    expect(harness.clearedQuotes).toEqual(['__draft__']);
+    expect(harness.resetTargets).toEqual(['new-chat']);
     expect(harness.alerts).toHaveLength(0);
     expect(harness.views).toEqual([{ view: 'conversation', cid: 'a2a-ended-after-send' }]);
+    expect(harness.toasts).toEqual([{
+      message: 'Delivered, but the contact relationship ended',
+      options: { variant: 'warning' },
+    }]);
+  });
+
+  it('defines the delivered-after-contact-loss warning in every renderer locale', () => {
+    for (const language of ['zh', 'en', 'ja', 'pt']) {
+      const locale = JSON.parse(readFileSync(resolve(__dirname, `../../src/renderer/locales/${language}.json`), 'utf8'));
+      expect(locale['composer.a2a.sent_contact_ended'], `${language} missing delivered warning`).toBeTruthy();
+    }
   });
 
   it('coalesces concurrent successful submits into one complete terminal effect', async () => {

@@ -24,6 +24,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.doUnmock('../../../../src/main/features/chats');
   if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previous;
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -68,6 +69,15 @@ async function seedConversation(state: 'waiting' | 'active', extra: Record<strin
   return chats;
 }
 
+async function writeContacts(userId: string, peerUserIds: string[]) {
+  const { writeJson } = await import('../../../../src/main/storage');
+  const { userContactsFile } = await import('../../../../src/main/paths');
+  await writeJson(userContactsFile(userId), {
+    version: 1,
+    contacts: peerUserIds.map((userId) => ({ userId, name: 'Alice', addedAt: new Date().toISOString() })),
+  });
+}
+
 const question = {
   messageId: 'amsg-1',
   fromAccount: A,
@@ -91,6 +101,7 @@ describe('a2a reception run › authorization', () => {
   });
 
   it('answers once the reception is active', async () => {
+    await writeContacts(B, [A]);
     await seedConversation('active');
     const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
     const bus = createBus();
@@ -114,6 +125,7 @@ describe('a2a reception run › authorization', () => {
   });
 
   it('keeps a second delivery of the same message from answering twice', async () => {
+    await writeContacts(B, [A]);
     await seedConversation('active');
     const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
     const bus = createBus();
@@ -133,6 +145,7 @@ describe('a2a reception run › authorization', () => {
 
 describe('a2a reception run › reply capture', () => {
   it('ignores mid-turn agent reports addressed to the commander', async () => {
+    await writeContacts(B, [A]);
     await seedConversation('active');
     const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
     const bus = createBus();
@@ -149,6 +162,7 @@ describe('a2a reception run › reply capture', () => {
   });
 
   it('answers the peer even when the run times out', async () => {
+    await writeContacts(B, [A]);
     await seedConversation('active');
     const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
     const bus = createBus();
@@ -160,6 +174,86 @@ describe('a2a reception run › reply capture', () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(String(send.mock.calls[0][0].text)).not.toBe('');
     expect(send.mock.calls[0][0].kind).toBe('answer');
+  });
+
+  it('serializes reception scope persistence so contact deletion remains terminal', async () => {
+    await writeContacts(B, [A]);
+    const chats = await seedConversation('active');
+    let markWorkspaceReady!: () => void;
+    const workspaceReady = new Promise<void>((resolve) => { markWorkspaceReady = resolve; });
+    let releaseWorkspace!: () => void;
+    const workspaceRelease = new Promise<void>((resolve) => { releaseWorkspace = resolve; });
+    let markEndedWritten!: () => void;
+    const endedWritten = new Promise<void>((resolve) => { markEndedWritten = resolve; });
+
+    vi.doMock('../../../../src/main/features/chats', () => ({
+      ...chats,
+      updateConversation: async (...args: Parameters<typeof chats.updateConversation>) => {
+        if (args[2].a2a?.state === 'active' && args[2].a2a?.workspace) {
+          markWorkspaceReady();
+          await workspaceRelease;
+        }
+        return chats.updateConversation(...args);
+      },
+      updateConversationAtomic: async (...args: any[]) => {
+        const mutate = args[2];
+        return chats.updateConversationAtomic(args[0], args[1], async (current: any) => {
+          const updates = await mutate(current);
+          if (updates?.a2a?.state === 'active' && updates.a2a.workspace) {
+            markWorkspaceReady();
+            await workspaceRelease;
+          }
+          if (updates?.a2a?.state === 'ended') markEndedWritten();
+          return updates;
+        }, args[3]);
+      },
+    }));
+    vi.resetModules();
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+
+    const pending = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
+    await workspaceReady;
+    await writeContacts(B, []);
+    const end = endExchangesWithPeer(B, A);
+    const deleteReachedWrite = await Promise.race([
+      endedWritten.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 25)),
+    ]);
+    releaseWorkspace();
+    await end;
+    expect(bus.enqueued).toHaveLength(1);
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
+
+    await expect(pending).resolves.toMatchObject({ status: 'not_active' });
+    expect(deleteReachedWrite).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect((await chats.getConversation(B, CID))?.a2a).toMatchObject({ state: 'ended' });
+  });
+
+  it('does not relay an answer when contact deletion finishes while the assistant is working', async () => {
+    await writeContacts(B, [A]);
+    const chats = await seedConversation('active', { workspace: tmp });
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+
+    const pending = runReception(B, { ...question, messageId: 'amsg-delete-during-run' }, {
+      ...bus.deps,
+      send,
+      timeoutMs: 500,
+    });
+    await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
+    await writeContacts(B, []);
+    await endExchangesWithPeer(B, A);
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
+
+    await expect(pending).resolves.toMatchObject({ status: 'not_active' });
+    expect(send).not.toHaveBeenCalled();
+    expect((await chats.getConversation(B, CID))?.a2a).toMatchObject({ state: 'ended' });
   });
 
   it('turns HTML bubbles into plain text for the peer', async () => {
@@ -228,6 +322,7 @@ describe('a2a reception service › first visit', () => {
 
 describe('a2a reception service › 5-minute nudge (AC-18)', () => {
   it('tells the peer once that the receiver is still deciding', async () => {
+    await writeContacts(B, [A]);
     const chats = await seedConversation('waiting');
     const { scheduleReceptionNudge, receptionPendingReplyText, resetReceptionNudges } = await import(
       '../../../../src/main/features/a2a/reception-nudge'
@@ -251,6 +346,74 @@ describe('a2a reception service › 5-minute nudge (AC-18)', () => {
     expect(stored?.a2a).toMatchObject({ state: 'waiting', nudged: true });
     expect(send.mock.calls[0][0]).toMatchObject({ to: A, conversationId: CID, kind: 'answer' });
     expect(send.mock.calls[0][0].text).toBe(receptionPendingReplyText());
+  });
+
+  it('sends no nudge when contact deletion completes after the initial read', async () => {
+    await writeContacts(B, [A]);
+    const chats = await seedConversation('waiting');
+    let releaseInitialRead!: () => void;
+    const initialReadRelease = new Promise<void>((resolve) => { releaseInitialRead = resolve; });
+    let markInitialRead!: () => void;
+    const initialRead = new Promise<void>((resolve) => { markInitialRead = resolve; });
+    let firstOperation: 'get' | 'atomic' | null = null;
+    let markNudgeDone!: () => void;
+    const nudgeDone = new Promise<void>((resolve) => { markNudgeDone = resolve; });
+
+    vi.doMock('../../../../src/main/features/chats', () => ({
+      ...chats,
+      getConversation: async (...args: Parameters<typeof chats.getConversation>) => {
+        const result = await chats.getConversation(...args);
+        if (!firstOperation) {
+          firstOperation = 'get';
+          markInitialRead();
+          await initialReadRelease;
+        }
+        return result;
+      },
+      updateConversation: async (...args: Parameters<typeof chats.updateConversation>) => {
+        try {
+          return await chats.updateConversation(...args);
+        } finally {
+          if (firstOperation === 'get') markNudgeDone();
+        }
+      },
+      updateConversationAtomic: async (...args: Parameters<typeof chats.updateConversationAtomic>) => {
+        const isNudgeOperation = !firstOperation;
+        if (isNudgeOperation) {
+          firstOperation = 'atomic';
+          markInitialRead();
+          await initialReadRelease;
+        }
+        try {
+          return await chats.updateConversationAtomic(...args);
+        } finally {
+          if (isNudgeOperation) markNudgeDone();
+        }
+      },
+    }));
+    vi.resetModules();
+    const { scheduleReceptionNudge, resetReceptionNudges } = await import('../../../../src/main/features/a2a/reception-nudge');
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    resetReceptionNudges();
+    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+    const scheduled: Array<() => void> = [];
+    scheduleReceptionNudge(B, CID, A, {
+      send,
+      setTimeoutFn: (handler: () => void) => {
+        scheduled.push(handler);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+    });
+
+    scheduled[0]();
+    await initialRead;
+    await writeContacts(B, []);
+    await endExchangesWithPeer(B, A);
+    releaseInitialRead();
+    await nudgeDone;
+
+    expect(send).not.toHaveBeenCalled();
+    expect((await chats.getConversation(B, CID))?.a2a).toMatchObject({ state: 'ended' });
   });
 
   it('stays silent when the receiver already accepted', async () => {
@@ -416,6 +579,7 @@ describe('a2a reception service › who answers', () => {
   });
 
   it('stores the chosen assistant on the marker and refuses one that cannot receive', async () => {
+    await writeContacts(B, [A]);
     const chats = await seedConversation('waiting');
     const { confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
 
@@ -430,6 +594,16 @@ describe('a2a reception service › who answers', () => {
     if ('error' in confirmed) return;
     expect(confirmed.marker.state).toBe('active');
     expect(confirmed.marker.assistant_agent_id).toBeUndefined();
+  });
+
+  it('does not confirm a waiting reception after contact authority disappears', async () => {
+    const chats = await seedConversation('waiting');
+    await writeContacts(B, []);
+    const { confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+
+    await expect(confirmReception(B, { conversationId: CID, workspace: tmp }))
+      .resolves.toEqual({ error: 'contact not found' });
+    expect((await chats.getConversation(B, CID))?.a2a).toMatchObject({ state: 'waiting' });
   });
 });
 

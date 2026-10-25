@@ -10855,6 +10855,7 @@
   "a2a.reception.confirm_failed": "没能开始接待，请重试。",
   "composer.members.contact_offline": "离线",
   "composer.a2a.sent": "已发给对方的助理，回答会出现在这条会话里",
+  "composer.a2a.sent_contact_ended": "消息已送达，但联系人关系随后结束，无法继续此会话",
   "composer.a2a.send_failed": "没能发给对方，请稍后重试",
   "composer.a2a.send_failed_not_contact": "对方已不是你的联系人，不能再提问",
   "composer.a2a.send_failed_no_account": "还没连上账号服务，暂时不能跨方发送",

@@ -12,7 +12,8 @@
 
 import { createLogger } from '../../logger';
 import { t } from '../../i18n';
-import { getConversation, updateConversation } from '../chats';
+import { updateConversationAtomic } from '../chats';
+import { getCachedContact } from '../contacts/store';
 import { isInboundMarker, parseA2AConversationMarker } from './conversation-marker';
 import { sendRelayMessage, type RelayMessage } from './relay-client';
 
@@ -111,18 +112,24 @@ async function sendNudge(
   peerUserId: string,
   deps: ReceptionNudgeDeps,
 ): Promise<void> {
-  const conversation = await getConversation(userId, conversationId).catch(() => null);
-  const marker = parseA2AConversationMarker(conversation?.a2a);
-  if (!marker || !isInboundMarker(marker) || marker.state !== 'waiting' || marker.nudged) return;
-
   const send = deps.send ?? sendRelayMessage;
-  const sent = await send({
-    to: peerUserId,
-    conversationId,
-    kind: 'answer',
-    text: receptionPendingReplyText(),
+  let sent = false;
+  await updateConversationAtomic(userId, conversationId, async (current) => {
+    const marker = parseA2AConversationMarker(current.a2a);
+    if (!marker || !isInboundMarker(marker) || marker.peer_user_id !== peerUserId
+      || marker.state !== 'waiting' || marker.nudged) return null;
+    // 联系人缓存是 Hub 权威名单的本地镜像。检查与 relay 同处会话写队列，
+    // 删除收尾若已完成就不会发送；若提示先拿到队列，删除只能在发送后完成。
+    if (!(await getCachedContact(userId, peerUserId))) return null;
+    const delivered = await send({
+      to: peerUserId,
+      conversationId,
+      kind: 'answer',
+      text: receptionPendingReplyText(),
+    });
+    if (!delivered) return null;
+    sent = true;
+    return { a2a: { ...marker, nudged: true } };
   });
-  if (!sent) return;
-  await updateConversation(userId, conversationId, { a2a: { ...marker, nudged: true } });
-  log.info('reception nudge sent', { conversationId });
+  if (sent) log.info('reception nudge sent', { conversationId });
 }

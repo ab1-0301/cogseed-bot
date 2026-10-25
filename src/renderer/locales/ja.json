@@ -8325,6 +8325,7 @@
   "a2a.reception.cancel": "キャンセル",
   "a2a.reception.confirm_failed": "対応を開始できませんでした。もう一度お試しください。",
   "composer.a2a.sent": "相手のアシスタントに送信しました。返信はこの会話に表示されます",
+  "composer.a2a.sent_contact_ended": "メッセージは届きましたが、その後連絡先の関係が終了しました",
   "composer.a2a.send_failed": "相手に届きませんでした。しばらくしてから再度お試しください。",
   "composer.a2a.send_failed_not_contact": "相手はもう連絡先ではないため、質問を送れません",
   "composer.a2a.send_failed_no_account": "アカウントサービスに未接続のため、相手への送信はできません",

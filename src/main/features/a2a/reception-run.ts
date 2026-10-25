@@ -21,7 +21,8 @@ import { readJson, safeId, writeJson, nowIso } from '../../storage';
 import { userA2AReceptionLedgerFile } from '../../paths';
 import { fileEditLock } from '../../util/locks';
 import { t } from '../../i18n';
-import { getConversation } from '../chats';
+import { getConversation, updateConversationAtomic } from '../chats';
+import { getCachedContact } from '../contacts/store';
 import { parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
 import { isReceptionRun } from './reception-scope';
 import { sendRelayMessage, type RelayMessage } from './relay-client';
@@ -461,8 +462,20 @@ export async function runReception(
       const { getConversationWorkspacePath } = await import('../group_chat/conv_workspace');
       scopeDir = await getConversationWorkspacePath(userId, cid).catch(() => '');
       if (scopeDir) {
-        const { updateConversation } = await import('../chats');
-        await updateConversation(userId, cid, { a2a: { ...marker, workspace: scopeDir } }).catch(() => {});
+        let scopeAuthorized = false;
+        await updateConversationAtomic(userId, cid, async (current) => {
+          const currentMarker = parseA2AConversationMarker(current.a2a);
+          if (!currentMarker || !isReceptionRun(currentMarker)
+            || currentMarker.peer_user_id !== peerUserId) return null;
+          if (!(await getCachedContact(userId, peerUserId))) return null;
+          scopeAuthorized = true;
+          return { a2a: { ...currentMarker, workspace: scopeDir } };
+        }).catch(() => {});
+        if (!scopeAuthorized) {
+          waiter.cancel();
+          await recordReceptionResult(userId, normalized, 'failed');
+          return { status: 'not_active', error: 'contact unavailable' };
+        }
       }
     }
     const modelText = await buildReceptionModelText({
@@ -496,9 +509,18 @@ export async function runReception(
 
   const ok = !!answer;
   const outbound = answer || receptionFailureText();
+  let authorized = false;
   let sent: { messageId: string } | null = null;
   try {
-    sent = await send({ to: peerUserId, conversationId: cid, kind: 'answer', text: outbound });
+    await updateConversationAtomic(userId, cid, async (current) => {
+      const currentMarker = parseA2AConversationMarker(current.a2a);
+      if (!currentMarker || !isReceptionRun(currentMarker)
+        || currentMarker.peer_user_id !== peerUserId) return null;
+      if (!(await getCachedContact(userId, peerUserId))) return null;
+      authorized = true;
+      sent = await send({ to: peerUserId, conversationId: cid, kind: 'answer', text: outbound });
+      return null;
+    });
   } catch (error) {
     log.warn('reception answer relay failed', {
       cid,
@@ -507,6 +529,7 @@ export async function runReception(
   }
 
   await recordReceptionResult(userId, normalized, ok && sent ? 'answered' : 'failed');
+  if (!authorized) return { status: 'not_active', error: 'contact unavailable' };
   if (!sent) return { status: 'failed', text: outbound, error: 'relay unavailable' };
   return ok ? { status: 'answered', text: outbound } : { status: 'failed', text: outbound, error: 'no answer' };
 }

@@ -42,7 +42,150 @@ async function seedContact() {
 }
 
 describe('a2a exchange lifecycle concurrency', () => {
+  it('does not authorize a newly created inbound conversation after the contact disappears', async () => {
+    await seedContact();
+    const chats = await import('../../../../src/main/features/chats');
+    let markCreated!: () => void;
+    const created = new Promise<void>((resolve) => { markCreated = resolve; });
+    let releaseCreated!: () => void;
+    const createdRelease = new Promise<void>((resolve) => { releaseCreated = resolve; });
+
+    vi.doMock('../../../../src/main/features/chats', () => ({
+      ...chats,
+      createConversation: async (...args: Parameters<typeof chats.createConversation>) => {
+        const result = await chats.createConversation(...args);
+        markCreated();
+        await createdRelease;
+        return result;
+      },
+    }));
+    vi.resetModules();
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
+    const { writeJson } = await import('../../../../src/main/storage');
+    const { userContactsFile } = await import('../../../../src/main/paths');
+    const inbound = handleInboundQuestion(USER, {
+      messageId: 'amsg-new-after-delete',
+      fromAccount: PEER,
+      conversationId: CID,
+      text: 'new question',
+    });
+    await created;
+    await writeJson(userContactsFile(USER), { version: 1, contacts: [] });
+    releaseCreated();
+
+    await expect(inbound).resolves.toEqual({ accepted: false, reason: 'not_contact' });
+    expect((await chats.getConversation(USER, CID))?.a2a).toBeUndefined();
+  });
+
+  it('does not let an inbound merge resurrect an exchange ended by contact deletion', async () => {
+    await seedContact();
+    const chats = await seedWaitingConversation();
+    await chats.updateConversation(USER, CID, {
+      a2a: { role: 'receiver', peer_user_id: PEER, state: 'active', exchange_id: CID },
+    });
+    let markMergeReady!: () => void;
+    const mergeReady = new Promise<void>((resolve) => { markMergeReady = resolve; });
+    let releaseMerge!: () => void;
+    const mergeRelease = new Promise<void>((resolve) => { releaseMerge = resolve; });
+    let markEndedWritten!: () => void;
+    const endedWritten = new Promise<void>((resolve) => { markEndedWritten = resolve; });
+
+    vi.doMock('../../../../src/main/features/chats', () => ({
+      ...chats,
+      updateConversation: async (...args: Parameters<typeof chats.updateConversation>) => {
+        if (args[2].a2a?.state === 'active') {
+          markMergeReady();
+          await mergeRelease;
+        }
+        return chats.updateConversation(...args);
+      },
+      updateConversationAtomic: async (...args: any[]) => {
+        const mutate = args[2];
+        return chats.updateConversationAtomic(args[0], args[1], async (current: any) => {
+          const updates = await mutate(current);
+          if (updates?.a2a?.state === 'active') {
+            markMergeReady();
+            await mergeRelease;
+          }
+          if (updates?.a2a?.state === 'ended') markEndedWritten();
+          return updates;
+        }, args[3]);
+      },
+    }));
+    vi.resetModules();
+
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    const inbound = handleInboundQuestion(USER, {
+      messageId: 'amsg-racing-inbound',
+      fromAccount: PEER,
+      conversationId: CID,
+      text: 'follow up',
+    });
+    await mergeReady;
+    const end = endExchangesWithPeer(USER, PEER);
+    const deleteReachedWrite = await Promise.race([
+      endedWritten.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 25)),
+    ]);
+    releaseMerge();
+    await Promise.all([inbound, end]);
+
+    expect(deleteReachedWrite).toBe(false);
+    expect((await chats.getConversation(USER, CID))?.a2a).toMatchObject({ state: 'ended' });
+  });
+
+  it('does not let decline replace an exchange ended by contact deletion', async () => {
+    const chats = await seedWaitingConversation();
+    let markDeclineReady!: () => void;
+    const declineReady = new Promise<void>((resolve) => { markDeclineReady = resolve; });
+    let releaseDecline!: () => void;
+    const declineRelease = new Promise<void>((resolve) => { releaseDecline = resolve; });
+    let markEndedWritten!: () => void;
+    const endedWritten = new Promise<void>((resolve) => { markEndedWritten = resolve; });
+
+    vi.doMock('../../../../src/main/features/chats', () => ({
+      ...chats,
+      updateConversation: async (...args: Parameters<typeof chats.updateConversation>) => {
+        if (args[2].a2a?.state === 'refused') {
+          markDeclineReady();
+          await declineRelease;
+        }
+        return chats.updateConversation(...args);
+      },
+      updateConversationAtomic: async (...args: any[]) => {
+        const mutate = args[2];
+        return chats.updateConversationAtomic(args[0], args[1], async (current: any) => {
+          const updates = await mutate(current);
+          if (updates?.a2a?.state === 'refused') {
+            markDeclineReady();
+            await declineRelease;
+          }
+          if (updates?.a2a?.state === 'ended') markEndedWritten();
+          return updates;
+        }, args[3]);
+      },
+    }));
+    vi.resetModules();
+
+    const { declineReception } = await import('../../../../src/main/features/a2a/reception-service');
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    const decline = declineReception(USER, CID);
+    await declineReady;
+    const end = endExchangesWithPeer(USER, PEER);
+    const deleteReachedWrite = await Promise.race([
+      endedWritten.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 25)),
+    ]);
+    releaseDecline();
+    await Promise.all([decline, end]);
+
+    expect(deleteReachedWrite).toBe(false);
+    expect((await chats.getConversation(USER, CID))?.a2a).toMatchObject({ state: 'ended' });
+  });
+
   it('serializes confirm and contact deletion so ended can never be overwritten', async () => {
+    await seedContact();
     const chats = await seedWaitingConversation();
     let markActiveReady!: () => void;
     const activeReady = new Promise<void>((resolve) => { markActiveReady = resolve; });
