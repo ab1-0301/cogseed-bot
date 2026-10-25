@@ -133,7 +133,7 @@ describe('a2a reception durable recovery', () => {
       ...bus.deps, send, timeoutMs: 500,
       enqueue: async (input: any) => {
         await bus.deps.enqueue(input);
-        if (input.text === question.text) bus.emit(answerA);
+        if (input.text === question.text) bus.emit({ ...answerA, turn_id: input.dispatchTurnId });
       },
     };
     if (stage !== 'admitted') {
@@ -161,7 +161,7 @@ describe('a2a reception durable recovery', () => {
     await snapshot;
     readSpy.mockRestore();
     expect((await receptionLedger()).find((row) => row.messageId === liveQuestion.messageId)).toMatchObject({ status: 'running' });
-    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: 'answer B' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued.at(-1).dispatchTurnId, msg: { from: 'commander', to: ['user'], text: 'answer B' } });
     expect(await live).toMatchObject({ status: 'answered', text: 'answer B' });
     expect(await recovery).toEqual({ scheduled: stage === 'answer' ? 0 : 1 });
     expect(await receptionLedger()).toEqual([
@@ -242,7 +242,7 @@ describe('a2a reception durable recovery', () => {
     });
     const rejected = expect(pending).rejects.toThrow('answer crash');
     await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
-    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: 'durable answer' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued.at(-1).dispatchTurnId, msg: { from: 'commander', to: ['user'], text: 'durable answer' } });
     await rejected;
     expect(await receptionLedger()).toEqual([expect.objectContaining({ answer: expect.objectContaining({ text: 'durable answer', requestId: expect.any(String) }) })]);
     vi.resetModules();
@@ -273,7 +273,7 @@ describe('a2a reception durable recovery', () => {
       run: (uid, recovered) => restarted.runReception(uid, recovered, { ...bus.deps, send, recovery: true, timeoutMs: 500 }),
     });
     await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
-    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: 'recovered' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued.at(-1).dispatchTurnId, msg: { from: 'commander', to: ['user'], text: 'recovered' } });
     await recovery;
     await restarted.recoverClaimedReceptions(B, { run: vi.fn() });
     expect(bus.enqueued).toHaveLength(1);
@@ -320,7 +320,7 @@ describe('a2a reception durable recovery', () => {
     const send = vi.fn(async () => null);
     const pending = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
     await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
-    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: 'answer' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued.at(-1).dispatchTurnId, msg: { from: 'commander', to: ['user'], text: 'answer' } });
     expect(await pending).toMatchObject({ status: 'uncertain' });
     await recoverClaimedReceptions(B, { send });
     expect(await runReception(B, question, { ...bus.deps, send })).toMatchObject({ status: 'uncertain' });
@@ -353,7 +353,7 @@ describe('a2a reception run › authorization', () => {
     const pending = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
     // 助理的回答是「说给本人」的收尾消息。
     await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
-    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued.at(-1).dispatchTurnId, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
 
     const result = await pending;
     expect(result).toMatchObject({ status: 'answered', text: '最多九折' });
@@ -392,7 +392,7 @@ describe('a2a reception run › authorization', () => {
 
     const first = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
     await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
-    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued.at(-1).dispatchTurnId, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
     expect((await first).status).toBe('answered');
 
     const second = await runReception(B, question, { ...bus.deps, send, timeoutMs: 20 });
@@ -403,6 +403,44 @@ describe('a2a reception run › authorization', () => {
 });
 
 describe('a2a reception run › reply capture', () => {
+  it.each(['live', 'recovery'] as const)('does not capture a timed-out B reply for %s A', async (entryPath) => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    const running = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async (_input: { text: string }) => ({ messageId: 'ack' }));
+    const liveB = { ...question, messageId: 'timed-out-B', text: 'question B' };
+    await service.handleInboundQuestion(B, question);
+    await service.handleInboundQuestion(B, liveB);
+    // The reception wait expires; the synthetic bus worker still owns B's turn.
+    expect(await running.runReception(B, liveB, { ...bus.deps, send, timeoutMs: 10 }))
+      .toMatchObject({ status: 'failed' });
+    const turnB = bus.enqueued[0].dispatchTurnId || 'unbound-B';
+    const run = (uid: string, recovered: typeof question) => running.runReception(uid, recovered, {
+      ...bus.deps, send, timeoutMs: 500, recovery: entryPath === 'recovery',
+    });
+    const pendingA = entryPath === 'recovery'
+      ? running.recoverClaimedReceptions(B, { run, send }) : run(B, question);
+    await vi.waitFor(() => expect(bus.enqueued).toHaveLength(2));
+    const turnA = bus.enqueued[1].dispatchTurnId || 'unbound-A';
+    bus.emit({ type: 'message', turn_end: true, turn_id: turnB,
+      msg: { from: 'commander', to: ['user'], text: 'late answer B' } });
+    bus.emit({ type: 'message', turn_end: true,
+      msg: { from: 'commander', to: ['user'], text: 'unbound answer' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: turnA,
+      msg: { from: 'other-agent', to: ['user'], text: 'wrong actor answer' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: turnA,
+      msg: { from: 'commander', to: ['user'], text: 'answer A' } });
+    await pendingA;
+    expect(send.mock.calls.map(([input]) => input.text)).toEqual([running.receptionFailureText(), 'answer A']);
+    expect(turnA).toMatch(/^turn-a2a-in-/);
+    expect(turnB).not.toBe(turnA);
+    expect((await receptionLedger()).find((row) => row.messageId === question.messageId))
+      .toMatchObject({ status: 'answered', answer: { text: 'answer A' } });
+    expect(bus.enqueued).toHaveLength(2);
+  });
+
   it('ignores mid-turn agent reports addressed to the commander', async () => {
     await writeContacts(B, [A]);
     await seedConversation('active');
@@ -413,9 +451,9 @@ describe('a2a reception run › reply capture', () => {
     const pending = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
     await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
     // 派发出去的 Agent 汇报：to=commander，不是给对端的答案。
-    bus.emit({ type: 'message', turn_end: true, msg: { from: 'agent-b', to: ['commander'], text: '分析完成' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued.at(-1).dispatchTurnId, msg: { from: 'agent-b', to: ['commander'], text: '分析完成' } });
     bus.emit({ type: 'process', cid: CID });
-    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued.at(-1).dispatchTurnId, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
 
     expect(await pending).toMatchObject({ status: 'answered', text: '最多九折' });
   });
@@ -508,7 +546,7 @@ describe('a2a reception run › reply capture', () => {
     await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
     await writeContacts(B, []);
     await endExchangesWithPeer(B, A);
-    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued.at(-1).dispatchTurnId, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
 
     await expect(pending).resolves.toMatchObject({ status: 'not_active' });
     expect(send).not.toHaveBeenCalled();
@@ -715,6 +753,7 @@ describe('a2a reception service › first visit', () => {
     recoveredBus.emit({
       type: 'message',
       turn_end: true,
+      turn_id: recoveredBus.enqueued.at(-1).dispatchTurnId,
       msg: { from: 'commander', to: ['user'], text: '恢复后的回答' },
     });
 

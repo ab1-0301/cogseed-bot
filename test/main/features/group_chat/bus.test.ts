@@ -1704,13 +1704,14 @@ describe('group_chat bus › enqueue routing + persistence', () => {
       const trigger = await bus.enqueue({
         uid: TEST_UID, cid: TEST_CID, fromActorId: 'user',
         text: 'ACTIVE_TURN_TEST',
+        dispatchTurnId: 'turn-a2a-in-contract',
       });
       const processEv = await Promise.race([
         progressSeen,
         new Promise((_, reject) => setTimeout(() => reject(new Error('progress event timeout')), 1000)),
       ]) as any;
 
-      expect(processEv.turn_id).toEqual(expect.any(String));
+      expect(processEv.turn_id).toBe('turn-a2a-in-contract');
       const running = bus.runtimeSnapshot(TEST_UID, TEST_CID);
       expect(running.activeTurns).toHaveLength(1);
       expect(running.activeTurns[0]).toMatchObject({

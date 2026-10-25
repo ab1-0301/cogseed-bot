@@ -68,6 +68,7 @@ export interface ReceptionRunResult {
 export interface ReceptionBusEvent {
   type: string;
   turn_end?: boolean;
+  turn_id?: string;
   msg?: { from?: string; to?: unknown; text?: string };
 }
 
@@ -83,6 +84,7 @@ export interface ReceptionEnqueueInput {
   skipKstarRouting: boolean;
   externalInbound: boolean;
   messageId?: string;
+  dispatchTurnId: string;
 }
 
 /** 运行侧依赖；缺省走真实 bus / relay，测试注入替身。 */
@@ -391,11 +393,13 @@ async function receptionStage(deps: ReceptionRunDeps, stage: Parameters<NonNulla
  * 等这次接待运行的收尾回答。
  *
  * 只收「说给本人」的 end-of-turn（`to` 含 user）：commander→agent 的过程汇报也是
- * end-of-turn，但它不是给对端的答案。订阅先于入队完成，快回答不会漏。
+ * end-of-turn，但它不是给对端的答案。只认原派发的 turn_id 与接待助理；超时
+ * 不代表底层 worker 完成，晚到的上一轮回答不能被下一轮接收。订阅先于入队。
  */
 async function waitForAnswer(
   subscribe: (listener: (ev: ReceptionBusEvent) => void) => Promise<() => void>,
-  excludedActors: Set<string>,
+  recipientId: string,
+  turnId: string,
   timeoutMs: number,
 ): Promise<{ promise: Promise<string | null>; cancel: () => void }> {
   let settled = false;
@@ -420,8 +424,7 @@ async function waitForAnswer(
   unsubscribe = await subscribe((ev) => {
     if (settled) return;
     if (!ev || ev.type !== 'message' || ev.turn_end !== true || !ev.msg) return;
-    const from = String(ev.msg.from || '');
-    if (!from || excludedActors.has(from)) return;
+    if (ev.turn_id !== turnId || ev.msg.from !== recipientId) return;
     const to = Array.isArray(ev.msg.to) ? ev.msg.to.map((row) => String(row)) : [];
     if (!to.includes(USER_ACTOR_ID)) return;
     finish(typeof ev.msg.text === 'string' ? ev.msg.text : '');
@@ -604,14 +607,15 @@ async function runReceptionOnce(
 
   // 接访的是本人指定的助理（内进程 Agent），没有就用 Commander。
   const recipientId = await resolveReceptionAssistant(userId, marker.assistant_agent_id);
+  const dispatchTurnId = `turn-${receptionMessageId(messageId)}`;
 
   let answer: string | null = null;
   let waiter: { promise: Promise<string | null>; cancel: () => void } | null = null;
   try {
     waiter = await waitForAnswer(
       (listener) => subscribe(userId, cid, listener),
-      // 对端自己的话和本人的话都不是「助理的回答」。
-      new Set([peerActorId, USER_ACTOR_ID]),
+      recipientId,
+      dispatchTurnId,
       deps.timeoutMs ?? A2A_RECEPTION_TIMEOUT_MS,
     );
     // 这次来访的授权目录：marker 上有就用它；没有（早期确认时「默认工作区」
@@ -661,6 +665,7 @@ async function runReceptionOnce(
       skipKstarRouting: true,
       externalInbound: true,
       messageId: receptionMessageId(messageId),
+      dispatchTurnId,
     });
     await updateReceptionEntry(userId, identity, (entry) => ({ ...entry, stage: 'enqueued' }));
     // Fault injection exceptions must model process exit, never a model error.
