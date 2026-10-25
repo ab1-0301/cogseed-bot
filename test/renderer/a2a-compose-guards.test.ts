@@ -59,6 +59,8 @@ function loadSendHarness(
     currentView?: string;
     mentionIds?: string[];
     mentionTokens?: Array<{ start: number; end: number }>;
+    localSubmit?: (input: Record<string, any>, raw: string, quotes: Array<Record<string, any>>) => any;
+    realSubmitIntent?: boolean;
     prepare?: (payload: Record<string, any>, call: number) => any;
     recipientId?: string;
     refresh?: () => any;
@@ -76,6 +78,7 @@ function loadSendHarness(
   const richSyncs: string[] = [];
   const views: Array<{ view: string; cid?: string }> = [];
   const toasts: Array<{ message: string; options?: Record<string, any> }> = [];
+  const localSubmissions: Array<{ raw: string; quotes: Array<Record<string, any>> }> = [];
   let prepareSequence = 0;
   let sendSequence = 0;
   const input = { value: 'hello' };
@@ -101,6 +104,17 @@ function loadSendHarness(
     syncChatRichComposerFromTextarea: (id: string) => { richSyncs.push(id); return true; },
     _clearDraft: (cid: string) => { clearedDrafts.push(cid); },
     _clearQuotes: (cid: string) => { clearedQuotes.push(cid); },
+    _getQuotes: () => [],
+    _submitNewChatIntent: async (
+      submittedInput: Record<string, any>,
+      submittedRaw: string,
+      submittedQuotes: Array<Record<string, any>>,
+    ) => {
+      localSubmissions.push({ raw: submittedRaw, quotes: submittedQuotes });
+      return options.localSubmit
+        ? options.localSubmit(submittedInput, submittedRaw, submittedQuotes)
+        : undefined;
+    },
     loadConversations: async () => (options.refresh ? options.refresh() : undefined),
     setView: (view: string, cid?: string) => {
       views.push({ view, cid });
@@ -162,7 +176,12 @@ function loadSendHarness(
       .map(extractFunction),
     extractFunction('_contactMentionFromText'),
     extractFunction('_tryA2AContactSend'),
+    options.realSubmitIntent ? extractFunction('_submitNewChatIntent') : '',
+    'let _newChatSubmitInFlight = false;',
+    extractFunction('_hasTaskIntent'),
+    extractFunction('handleNewChatSubmit'),
     'this.tryA2ASend = _tryA2AContactSend;',
+    'this.submitNewChat = handleNewChatSubmit;',
     'this.markA2AComposerChanged = typeof _markA2AComposerChanged === "function" ? _markA2AComposerChanged : null;',
     'this.markA2ASurfaceChanged = typeof _markA2ASurfaceChanged === "function" ? _markA2ASurfaceChanged : null;',
     'this.setAttachments = _chatAttachSet;',
@@ -173,6 +192,7 @@ function loadSendHarness(
   ].join('\n'), sandbox, { filename: 'conversation-a2a-send.js' });
   return {
     tryA2ASend: sandbox.tryA2ASend,
+    submitNewChat: sandbox.submitNewChat,
     prepareRequests,
     sendRequests,
     alerts,
@@ -183,6 +203,7 @@ function loadSendHarness(
     richSyncs,
     views,
     toasts,
+    localSubmissions,
     input,
     markComposerChanged(target: string, cid: string) {
       if (sandbox.markA2AComposerChanged) sandbox.markA2AComposerChanged(target, cid);
@@ -755,6 +776,58 @@ describe('a2a compose guards › question route', () => {
 
     expect(harness.prepareRequests).toHaveLength(2);
     expect(harness.sendRequests).toHaveLength(2);
+  });
+
+  it('lets the real new-chat wrapper transfer completion ownership before its local lock', async () => {
+    let resolveSend: (value: Record<string, any>) => void = () => {};
+    const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
+    const harness = loadSendHarness([], {
+      realSubmitIntent: true,
+      send: () => pendingSend,
+      t: (key, fallback) => (key === 'composer.a2a.sent' ? 'Sent' : (fallback || key)),
+    });
+
+    const first = harness.submitNewChat();
+    await flushMicrotasks();
+    harness.input.value = 'edited away';
+    harness.markComposerChanged('new-chat', '__draft__');
+    harness.input.value = 'hello';
+    harness.markComposerChanged('new-chat', '__draft__');
+    const second = harness.submitNewChat();
+    await flushMicrotasks();
+
+    expect(harness.prepareRequests).toHaveLength(1);
+    expect(harness.sendRequests).toHaveLength(1);
+    expect(harness.localSubmissions).toHaveLength(0);
+    resolveSend({ sent: true, conversationId: 'a2a-new' });
+    await Promise.all([first, second]);
+
+    expect(harness.input.value).toBe('');
+    expect(harness.richSyncs).toEqual(['new-chat-input']);
+    expect(harness.clearedDrafts).toEqual(['__draft__']);
+    expect(harness.clearedQuotes).toEqual(['__draft__']);
+    expect(harness.resetTargets).toEqual(['new-chat']);
+    expect(harness.views).toEqual([{ view: 'conversation', cid: 'a2a-new' }]);
+    expect(harness.toasts).toEqual([{ message: 'Sent', options: { variant: 'info' } }]);
+  });
+
+  it('keeps the real new-chat wrapper lock for concurrent local submits', async () => {
+    let releaseLocal: () => void = () => {};
+    const pendingLocal = new Promise<void>((resolve) => { releaseLocal = resolve; });
+    const harness = loadSendHarness([], {
+      recipientId: 'cli-local',
+      localSubmit: () => pendingLocal,
+    });
+
+    const first = harness.submitNewChat();
+    const second = harness.submitNewChat();
+    await flushMicrotasks();
+
+    expect(harness.localSubmissions).toEqual([{ raw: 'hello', quotes: [] }]);
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toHaveLength(0);
+    releaseLocal();
+    await Promise.all([first, second]);
   });
 
   it('keeps failure and success state correct when different sends finish out of order', async () => {

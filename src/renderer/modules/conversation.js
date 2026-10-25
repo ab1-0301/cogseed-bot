@@ -12883,7 +12883,7 @@ function _hasTaskIntent(text, target) {
   return body.replace(/[\s\p{P}\p{S}]+/gu, '').length > 0;
 }
 
-/** 首页提交在途标志：首个 await 之前生效，函数退出（含失败）时释放。 */
+/** 首页本地提交在途标志：A2A 候选发送由自身状态合并，不占用该锁。 */
 let _newChatSubmitInFlight = false;
 
 async function handleNewChatSubmit() {
@@ -12904,13 +12904,19 @@ async function handleNewChatSubmit() {
     await uiAlert(t('run_center.create_task_required'));
     return;
   }
-  // 首页提交保护：连按 Enter 或双击发送时，
-  // 第二次进入必须在**首个 await 之前**被挡下——模型检查与会话创建都在 await 之后，
-  // 只靠禁用按钮太晚，两次调用会各自创建一个会话、拿到不同 cid，后端幂等无法补救。
-  // 失败在 finally 里恢复：改完草稿可以立即重试。
-  if (_newChatSubmitInFlight) return;
-  _newChatSubmitInFlight = true;
+  let ownsLocalSubmitLock = false;
   try {
+    // A2A 自身按精确发送意图合并。先进入它的状态机，才能让恢复了相同文本的
+    // 新调用更新完成上下文；非 A2A 消息仍由下面的普通首页锁串行化。
+    const a2aSend = typeof _tryA2AContactSend === 'function'
+      ? await _tryA2AContactSend('new-chat', DRAFT_CID, raw)
+      : null;
+    if (a2aSend && a2aSend.handled) return;
+    // 首页本地提交保护：连按 Enter 或双击发送时，只有首个调用能进入
+    // 模型检查与会话创建。失败在 finally 里恢复，改完草稿可以立即重试。
+    if (_newChatSubmitInFlight) return;
+    _newChatSubmitInFlight = true;
+    ownsLocalSubmitLock = true;
     await _submitNewChatIntent(input, raw, quotes);
   } catch (err) {
     // 主体内部的**可预期**失败（模型检查、会话创建、附件）已经 uiAlert 后 return；
@@ -12923,16 +12929,13 @@ async function handleNewChatSubmit() {
       }
     } catch (_) { /* 提示失败不再改变提交锁语义 */ }
   } finally {
-    _newChatSubmitInFlight = false;
+    if (ownsLocalSubmitLock) _newChatSubmitInFlight = false;
   }
 }
 
 /** 首页提交主体（模型检查 → 会话创建 → 首条消息派发）。
  *  只由 handleNewChatSubmit 在提交保护内调用；锁语义见那里。 */
 async function _submitNewChatIntent(input, raw, quotes) {
-  // A2A 发送侧（AC-04）：首页点名联系人同样直接发给对方，不需要本方模型。
-  const a2aSend = await _tryA2AContactSend('new-chat', DRAFT_CID, raw);
-  if (a2aSend && a2aSend.handled) return;
   if (!(await _ensureModelOrCliFallback(DRAFT_CID, 'new-chat', raw))) return;
 
   const references = _referenceSnapshotsForQuotes(quotes);
