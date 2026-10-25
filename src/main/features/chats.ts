@@ -674,6 +674,34 @@ export async function listConversationDisplayRows(userId: string): Promise<Conve
     }));
 }
 
+export interface A2AConversationDirectoryRow {
+  conversation_id: string;
+  title: string;
+  project_id?: string;
+  updated_at: string;
+  a2a?: A2AConversationMarker;
+}
+
+/** Compact A2A directory source. Reads only aggregate indexes and leaves
+ * runtime, participant, metadata, and message enrichment to bounded callers. */
+export async function listA2AConversationDirectoryRows(
+  userId: string,
+): Promise<A2AConversationDirectoryRow[]> {
+  const { items } = _mergeNormalizedConversationRows(await _readIndexConversations(userId));
+  return items
+    .filter((row) => !isDeletedConversation(row) && !!row.a2a)
+    .map((row) => {
+      const activityMs = _conversationActivityMs(row);
+      return {
+        conversation_id: row.conversation_id,
+        title: row.title || '',
+        ...(row.project_id ? { project_id: row.project_id } : {}),
+        updated_at: activityMs ? new Date(activityMs).toISOString() : row.updated_at,
+        ...(row.a2a ? { a2a: row.a2a } : {}),
+      };
+    });
+}
+
 async function _readConversationMetas(
   userId: string,
   authoritativeIndexCids: ReadonlySet<string>,

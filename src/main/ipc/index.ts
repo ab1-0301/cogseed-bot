@@ -3816,15 +3816,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     outbound.prepareA2AQuestion(ctx.userId, String(contactUserId || ''))
   ),
   // A2A 发送侧（AC-04）：输入框点名联系人 → 建/复用发起方会话并走 relay。
-  'a2a.question.send': async ({ contactUserId, text, mode, requestId, conversationId }, ctx) => (
-    outbound.sendA2AQuestion(ctx.userId, {
+  'a2a.question.send': async ({ contactUserId, text, mode, requestId, conversationId }, ctx) => {
+    if (mode !== undefined && mode !== 'new' && mode !== 'continue') {
+      throw new Error('invalid a2a question mode');
+    }
+    return outbound.sendA2AQuestion(ctx.userId, {
       contactUserId: String(contactUserId || ''),
       text: String(text || ''),
-      ...(mode === 'new' || mode === 'continue' ? { mode } : {}),
+      ...(mode ? { mode } : {}),
       ...(requestId ? { requestId: String(requestId) } : {}),
       ...(conversationId ? { conversationId: String(conversationId) } : {}),
-    })
-  ),
+    });
+  },
   // A2A 消息中转（H-04）：客户端经 Hub 互发跨方消息。
   'a2a.relay.send': async ({ to, conversationId, kind, text }) => ({
     sent: await a2aRelay.sendRelayMessage({
