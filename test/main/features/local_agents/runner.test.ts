@@ -119,6 +119,30 @@ describe('local_agents/runner', () => {
     expect(fs.existsSync(path.join(tmpDir, TEST_UID, 'local', 'file_cache', 'local-agent-runs'))).toBe(false);
   });
 
+  it('treats a missing signal as a live signal instead of crashing', async () => {
+    mockDetect.mockResolvedValue({ type: 'claude', available: true, path: '/fake/claude', version: '1.0.0' });
+    let backendSignal: AbortSignal | undefined;
+    mockBackendImpl = async (opts) => {
+      backendSignal = opts.signal;
+      opts.onEvent({ type: 'done', status: 'completed' });
+    };
+    const runner = await loadRunner();
+    const result = await runner.run({
+      uid: TEST_UID,
+      cid: 'c',
+      agentId: 'a',
+      cli: 'claude',
+      prompt: 'x',
+      cwd: tmpDir,
+      signal: undefined as never,
+      skipDispatchCheck: true,
+      onEvent: () => {},
+    });
+
+    expect(result.status).toBe('completed');
+    expect(backendSignal).toBeInstanceOf(AbortSignal);
+  });
+
   it('builds local agent log context without raw prompts, args, resume ids, or paths', async () => {
     const runner = await loadRunner();
     const ctx = runner.localAgentRunContextForLog({

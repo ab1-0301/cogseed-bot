@@ -684,6 +684,10 @@ function backgroundStatusFor(status: RunCliAgentResult['status']): BackgroundRun
 }
 
 export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
+  // The typed contract requires a signal; internal callers are JS/dynamic
+  // imports and may omit it. A missing signal must not become a TypeError in
+  // the cancellation check below.
+  const signal = opts.signal ?? new AbortController().signal;
   const toolPolicy = opts.toolPolicy === 'none' ? 'none' : 'default';
   if (toolPolicy === 'none' && !supportsNoTools(opts.cli)) {
     const error = `E_LOCAL_AGENT_NO_TOOL_UNSUPPORTED: ${opts.cli} cannot be held to a zero-tool session`;
@@ -992,7 +996,7 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
       ...(conversation?.space_id ? { workspaceId: conversation.space_id } : {}),
     } });
     if (!decision.allowed) throw new Error('E_ONTOLOGY_OPERATION_PRECONDITION: required conditions have no verified adapter for this CLI execution');
-    if (opts.signal.aborted) throw new Error('local action cancelled');
+    if (signal.aborted) throw new Error('local action cancelled');
     // A `read-only` run (review / scan / import) must not let the child CLI
     // change the workspace. Only codex (scoped `readOnly` sandbox) and claude
     // (read-only tool surface + denied tool permissions) can be held to that;
@@ -1015,7 +1019,7 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
       customArgs,
       ...(opts.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
       resumeSessionId,
-      signal: opts.signal,
+      signal,
       toolPolicy,
       onEvent,
       timeoutMs,

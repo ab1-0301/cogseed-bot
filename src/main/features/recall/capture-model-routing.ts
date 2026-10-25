@@ -51,6 +51,9 @@ function failureReason(error: unknown): CaptureModelFailureReason {
 }
 
 export async function runRecallCaptureModel(userId: string, options: CaptureModelOptions): Promise<{ result: ModelResult; chosen?: RecallCaptureModelCandidate }> {
+  // Recheck callers have no lifecycle signal today. The CLI runner requires one,
+  // so normalize here: a missing signal means "not cancellable", not a crash.
+  options = { ...options, signal: options.signal ?? new AbortController().signal };
   let response: { result: ModelResult; chosen?: RecallCaptureModelCandidate };
   try { response = await dispatchCaptureModel(userId, options); }
   catch (error) {

@@ -105,6 +105,7 @@ describe('nightly capture model routing', () => {
     expect((await runRecallCaptureModel('user', { ...options, modelCandidates: [], budget,
       cliContext: { conversationId: 'conversation-a' } })).result.text).toBe('CLI complete');
     expect(mocks.cli).toHaveBeenCalledWith(expect.objectContaining({ uid: 'user', cid: 'conversation-a', cli: 'claude', prompt: 'analyze\n\nsource' }));
+    expect(mocks.cli.mock.calls[0][0].signal).toBeInstanceOf(AbortSignal);
     expect(mocks.budget).toHaveBeenCalledWith('user', budget, 'analyze\n\nsource'.length, expect.any(Function));
     expect(mocks.buildRunner).not.toHaveBeenCalled();
     await runRecallCaptureModel('user', { ...options, modelCandidates: [] });
