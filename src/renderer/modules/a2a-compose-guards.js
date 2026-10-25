@@ -59,6 +59,13 @@
     return count;
   }
 
+  function questionRoute({ contactUserId, threadConversationId, requestId }) {
+    const contact = String(contactUserId || '');
+    const cid = String(threadConversationId || '');
+    if (cid) return { contactUserId: contact, mode: 'continue', conversationId: cid };
+    return { contactUserId: contact, mode: 'new', requestId: String(requestId || '') };
+  }
+
   /**
    * Resolve the block reason plus its localized message, so the caller does not need
    * to know the key mapping.
@@ -77,7 +84,7 @@
     return { ...result, message };
   }
 
-  const api = { checkCompose, checkComposeLocalized, countContactMentions, REASONS };
+  const api = { checkCompose, checkComposeLocalized, countContactMentions, questionRoute, REASONS };
   if (typeof window !== 'undefined') {
     window.a2aComposeGuards = api;
   }

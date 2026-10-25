@@ -9,6 +9,37 @@ import { describe, expect, it } from 'vitest';
  * that a plain local message is untouched, and that only an A2A send can be blocked.
  */
 const source = readFileSync(resolve(__dirname, '../../src/renderer/modules/a2a-compose-guards.js'), 'utf8');
+const conversationSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/conversation.js'), 'utf8');
+
+function extractFunction(name: string): string {
+  const marker = `function ${name}`;
+  let start = conversationSource.indexOf(marker);
+  if (start < 0) throw new Error(`missing function: ${name}`);
+  if (conversationSource.slice(Math.max(0, start - 6), start) === 'async ') start -= 6;
+  const paramsStart = conversationSource.indexOf('(', start);
+  let parenDepth = 0;
+  let bodyStart = -1;
+  for (let i = paramsStart; i < conversationSource.length; i += 1) {
+    if (conversationSource[i] === '(') parenDepth += 1;
+    else if (conversationSource[i] === ')') {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        bodyStart = conversationSource.indexOf('{', i);
+        break;
+      }
+    }
+  }
+  if (bodyStart < 0) throw new Error(`missing body: ${name}`);
+  let depth = 0;
+  for (let i = bodyStart; i < conversationSource.length; i += 1) {
+    if (conversationSource[i] === '{') depth += 1;
+    else if (conversationSource[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return conversationSource.slice(start, i + 1);
+    }
+  }
+  throw new Error(`unterminated function: ${name}`);
+}
 
 function load() {
   const sandbox: Record<string, any> = { console };
@@ -16,6 +47,66 @@ function load() {
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: 'a2a-compose-guards.js' });
   return sandbox.window.a2aComposeGuards;
+}
+
+function loadSendHarness(sendResults: Array<Record<string, any>>) {
+  const prepareRequests: Array<Record<string, any>> = [];
+  const sendRequests: Array<Record<string, any>> = [];
+  let prepareSequence = 0;
+  const input = { value: 'hello' };
+  const sandbox: Record<string, any> = {
+    console,
+    DRAFT_CID: '__draft__',
+    _convLog: { warn() {} },
+    getChatRecipient: () => ({ kind: 'agent', id: 'cs_bob' }),
+    _chatAttachList: () => [],
+    document: { getElementById: () => input },
+    t: (key: string, fallback?: string) => fallback || key,
+    uiAlert: async () => {},
+    uiToast: () => {},
+    autoGrow: () => {},
+    _clearDraft: () => {},
+    _clearQuotes: () => {},
+    loadConversations: async () => {},
+    setView: () => {},
+  };
+  sandbox.window = sandbox;
+  sandbox.getComposerContactCandidates = () => [{ user_id: 'cs_bob', name: 'Bob' }];
+  sandbox.composerMembers = {
+    mentionIdsForTarget: () => [],
+    mentionTokensForTarget: () => [],
+    resetDraftTracking: () => {},
+  };
+  sandbox.cogseed = {
+    async invoke(channel: string, payload: Record<string, any>) {
+      if (channel === 'a2a.conversation.prepare') {
+        prepareRequests.push(payload);
+        prepareSequence += 1;
+        return { prepared: true, requestId: `req-${prepareSequence}` };
+      }
+      if (channel === 'a2a.question.send') {
+        sendRequests.push(payload);
+        return sendResults.shift();
+      }
+      throw new Error(`unexpected channel: ${channel}`);
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, { filename: 'a2a-compose-guards.js' });
+  const cacheDeclaration = conversationSource.includes('const _a2aPreparedNewByComposer')
+    ? 'const _a2aPreparedNewByComposer = new Map();'
+    : '';
+  const cacheFunctions = ['_a2aPreparedRequestId', '_clearA2APreparedRequest']
+    .filter((name) => conversationSource.includes(`function ${name}`))
+    .map(extractFunction);
+  vm.runInContext([
+    cacheDeclaration,
+    ...cacheFunctions,
+    extractFunction('_contactMentionFromText'),
+    extractFunction('_tryA2AContactSend'),
+    'this.tryA2ASend = _tryA2AContactSend;',
+  ].join('\n'), sandbox, { filename: 'conversation-a2a-send.js' });
+  return { tryA2ASend: sandbox.tryA2ASend, prepareRequests, sendRequests };
 }
 
 describe('a2a compose guards › FR-19 attachments', () => {
@@ -76,4 +167,48 @@ describe('a2a compose guards › mention ids', () => {
       .toMatchObject({ blocked: true, reason: 'mixed_recipients' });
   });
 });
+});
+
+describe('a2a compose guards › question route', () => {
+  it('routes a send inside an a2a thread as continue', () => {
+    const guards = load();
+    expect(guards.questionRoute({
+      contactUserId: 'cs_bob', threadConversationId: 'a2a-live', requestId: '',
+    })).toEqual({
+      contactUserId: 'cs_bob', mode: 'continue', conversationId: 'a2a-live',
+    });
+  });
+
+  it('routes a contact mention outside an a2a thread as new', () => {
+    const guards = load();
+    expect(guards.questionRoute({
+      contactUserId: 'cs_bob', threadConversationId: '', requestId: 'req-main-1',
+    })).toEqual({
+      contactUserId: 'cs_bob', mode: 'new', requestId: 'req-main-1',
+    });
+  });
+
+  it('reuses a prepared request for a failed same-draft retry and clears it after success', async () => {
+    const harness = loadSendHarness([
+      { sent: false, error: 'delivery_failed' },
+      { sent: true, conversationId: 'a2a-new-1' },
+      { sent: false, error: 'delivery_failed' },
+    ]);
+
+    await harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    await harness.tryA2ASend('new-chat', '__draft__', 'hello');
+
+    expect(harness.prepareRequests).toHaveLength(1);
+    expect(harness.sendRequests.slice(0, 2)).toEqual([
+      { contactUserId: 'cs_bob', mode: 'new', requestId: 'req-1', text: 'hello' },
+      { contactUserId: 'cs_bob', mode: 'new', requestId: 'req-1', text: 'hello' },
+    ]);
+
+    await harness.tryA2ASend('new-chat', '__draft__', 'hello');
+
+    expect(harness.prepareRequests).toHaveLength(2);
+    expect(harness.sendRequests[2]).toEqual({
+      contactUserId: 'cs_bob', mode: 'new', requestId: 'req-2', text: 'hello',
+    });
+  });
 });

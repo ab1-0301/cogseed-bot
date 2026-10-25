@@ -13302,6 +13302,22 @@ function _contactMentionFromText(raw, contacts) {
   return { contactId: String(contact.user_id || contact.userId || ''), rest };
 }
 
+const _a2aPreparedNewByComposer = new Map();
+
+async function _a2aPreparedRequestId(target, cid, contactUserId, text) {
+  const key = `${target}:${String(cid || '')}`;
+  const current = _a2aPreparedNewByComposer.get(key);
+  if (current && current.contactUserId === contactUserId && current.text === text) return current.requestId;
+  const prepared = await window.cogseed.invoke('a2a.conversation.prepare', { contactUserId });
+  if (!prepared || prepared.prepared !== true || !prepared.requestId) return '';
+  _a2aPreparedNewByComposer.set(key, { contactUserId, text, requestId: String(prepared.requestId) });
+  return String(prepared.requestId);
+}
+
+function _clearA2APreparedRequest(target, cid) {
+  _a2aPreparedNewByComposer.delete(`${target}:${String(cid || '')}`);
+}
+
 async function _tryA2AContactSend(target, cid, raw) {
   const cm = window.composerMembers;
   const contacts = typeof window.getComposerContactCandidates === 'function'
@@ -13369,9 +13385,26 @@ async function _tryA2AContactSend(target, cid, raw) {
   if (!text) return null;
 
   const contactId = threadPeer || String(mentionedContacts[0]);
+  const guards = window.a2aComposeGuards;
+  let requestId = '';
+  if (!threadPeer) {
+    requestId = await _a2aPreparedRequestId(target, cid, contactId, text);
+    if (!requestId) {
+      const message = typeof t === 'function'
+        ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
+        : '没能发给对方，请稍后重试';
+      if (typeof uiAlert === 'function') await uiAlert(message);
+      return { handled: true };
+    }
+  }
+  const route = guards.questionRoute({
+    contactUserId: contactId,
+    threadConversationId: threadPeer ? cid : '',
+    requestId,
+  });
   let result = null;
   try {
-    result = await window.cogseed.invoke('a2a.question.send', { contactUserId: contactId, text });
+    result = await window.cogseed.invoke('a2a.question.send', { ...route, text });
   } catch (err) {
     _convLog.warn('a2a question send failed', err);
   }
@@ -13385,13 +13418,13 @@ async function _tryA2AContactSend(target, cid, raw) {
     return { handled: true };
   }
 
-  // 已发出：清空输入与草稿，切到这条 A2A 会话（问题和回答都落在那里）。
+  _clearA2APreparedRequest(target, cid);
   if (input) { input.value = ''; autoGrow(input, target === 'new-chat' ? 260 : 200); }
   if (typeof _clearDraft === 'function') _clearDraft(cid || DRAFT_CID);
   _clearQuotes(cid || DRAFT_CID);
   if (cm && typeof cm.resetDraftTracking === 'function') cm.resetDraftTracking(target);
   if (typeof loadConversations === 'function') {
-    try { await loadConversations({ startup: false }); } catch (_) { /* 侧栏刷新失败不影响发送结果 */ }
+    try { await loadConversations({ startup: false }); } catch (_) { /* Sidebar refresh is best-effort. */ }
   }
   if (result.conversationId && typeof setView === 'function') {
     setView('conversation', result.conversationId);
