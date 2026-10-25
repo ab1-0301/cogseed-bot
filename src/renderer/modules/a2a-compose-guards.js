@@ -205,24 +205,59 @@
       return remove(prepared, identity, record);
     }
 
-    function runSend(identity, task) {
+    function disposeSendContext(owner) {
+      if (!owner || owner.disposed) return;
+      owner.disposed = true;
+      if (typeof owner.dispose !== 'function') return;
+      try {
+        owner.dispose(owner.value);
+      } catch (_) {
+        // Completion cleanup must not change the shared send result.
+      }
+    }
+
+    function runSend(identity, task, context, disposeContext) {
+      const nextOwner = arguments.length >= 3
+        ? { value: context, dispose: disposeContext, disposed: false }
+        : null;
       const current = get(sending, identity);
-      if (current) return current;
+      if (current) {
+        if (nextOwner) {
+          if (current.contextLocked) {
+            disposeSendContext(nextOwner);
+          } else {
+            disposeSendContext(current.context);
+            current.context = nextOwner;
+          }
+        }
+        return current.promise;
+      }
+      const entry = {
+        promise: null,
+        context: nextOwner,
+        contextLocked: false,
+      };
+      const claimLatestContext = () => {
+        if (entry.contextLocked) return null;
+        entry.contextLocked = true;
+        return entry.context ? entry.context.value : undefined;
+      };
       let run;
       try {
-        run = Promise.resolve(task());
+        run = Promise.resolve(task(claimLatestContext));
       } catch (error) {
         run = Promise.reject(error);
       }
-      let tracked;
-      tracked = run.finally(() => {
-        remove(sending, identity, tracked);
+      entry.promise = run.finally(() => {
+        remove(sending, identity, entry);
+        disposeSendContext(entry.context);
+        entry.context = null;
         const preparedRecord = get(prepared, identity);
         if (preparedRecord) preparedRecord.order = ++order;
         trimPrepared(identity);
       });
-      set(sending, identity, tracked);
-      return tracked;
+      set(sending, identity, entry);
+      return entry.promise;
     }
 
     return { prepare, clearPrepared, runSend };

@@ -716,6 +716,47 @@ describe('a2a compose guards › question route', () => {
     expect(harness.toasts).toEqual([{ message: 'Sent', options: { variant: 'info' } }]);
   });
 
+  it('adopts the latest fresh completion owner when same text is resubmitted in flight', async () => {
+    let resolveFirstSend: (value: Record<string, any>) => void = () => {};
+    const firstSend = new Promise<Record<string, any>>((resolve) => { resolveFirstSend = resolve; });
+    const harness = loadSendHarness([], {
+      send: (_payload, call) => (call === 1
+        ? firstSend
+        : { sent: false, error: 'delivery_failed' }),
+      t: (key, fallback) => (key === 'composer.a2a.sent' ? 'Sent' : (fallback || key)),
+    });
+
+    const first = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    await flushMicrotasks();
+    harness.input.value = 'edited away';
+    harness.markComposerChanged('new-chat', '__draft__');
+    harness.input.value = 'hello';
+    harness.markComposerChanged('new-chat', '__draft__');
+    const second = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    await flushMicrotasks();
+
+    expect(harness.prepareRequests).toHaveLength(1);
+    expect(harness.sendRequests).toHaveLength(1);
+    resolveFirstSend({ sent: true, conversationId: 'a2a-new' });
+    await Promise.all([first, second]);
+
+    expect(harness.input.value).toBe('');
+    expect(harness.richSyncs).toEqual(['new-chat-input']);
+    expect(harness.clearedDrafts).toEqual(['__draft__']);
+    expect(harness.clearedQuotes).toEqual(['__draft__']);
+    expect(harness.resetTargets).toEqual(['new-chat']);
+    expect(harness.views).toEqual([{ view: 'conversation', cid: 'a2a-new' }]);
+    expect(harness.toasts).toEqual([{ message: 'Sent', options: { variant: 'info' } }]);
+
+    harness.setSurface('new-chat');
+    harness.input.value = 'hello';
+    harness.markComposerChanged('new-chat', '__draft__');
+    await harness.tryA2ASend('new-chat', '__draft__', 'hello');
+
+    expect(harness.prepareRequests).toHaveLength(2);
+    expect(harness.sendRequests).toHaveLength(2);
+  });
+
   it('keeps failure and success state correct when different sends finish out of order', async () => {
     const pending = new Map<string, (value: Record<string, any>) => void>();
     const sendCounts = new Map<string, number>();
@@ -750,6 +791,46 @@ describe('a2a compose guards › question route', () => {
 describe('a2a compose guards › send state', () => {
   const identity = (text: string) => ({
     target: 'new-chat', cid: '__draft__', contactUserId: 'cs_bob', text,
+  });
+
+  it('releases superseded completion owners and adopts the latest one exactly once', async () => {
+    const state = load().createQuestionSendState();
+    let finishSend: () => void = () => {};
+    const pendingSend = new Promise<void>((resolve) => { finishSend = resolve; });
+    const disposed: string[] = [];
+    let transportRuns = 0;
+    const first = state.runSend(
+      identity('hello'),
+      async (claimLatestContext: () => string) => {
+        transportRuns += 1;
+        await pendingSend;
+        return claimLatestContext();
+      },
+      'first-owner',
+      (owner: string) => { disposed.push(owner); },
+    );
+    const second = state.runSend(
+      identity('hello'),
+      async () => { throw new Error('duplicate transport should not run'); },
+      'latest-owner',
+      (owner: string) => { disposed.push(owner); },
+    );
+
+    expect(first).toBe(second);
+    expect(transportRuns).toBe(1);
+    expect(disposed).toEqual(['first-owner']);
+    finishSend();
+    await expect(first).resolves.toBe('latest-owner');
+    expect(transportRuns).toBe(1);
+    expect(disposed).toEqual(['first-owner', 'latest-owner']);
+
+    await expect(state.runSend(
+      identity('hello'),
+      async (claimLatestContext: () => string) => claimLatestContext(),
+      'next-owner',
+      (owner: string) => { disposed.push(owner); },
+    )).resolves.toBe('next-owner');
+    expect(disposed).toEqual(['first-owner', 'latest-owner', 'next-owner']);
   });
 
   it('does not let a stale token clear its replacement record', async () => {

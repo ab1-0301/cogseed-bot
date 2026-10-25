@@ -13461,87 +13461,98 @@ async function _tryA2AContactSend(target, cid, raw) {
   const contactId = threadPeer || String(mentionedContacts[0]);
   const guards = window.a2aComposeGuards;
   const sendIdentity = { target, cid, contactUserId: contactId, text };
-  return _a2aQuestionSendState.runSend(sendIdentity, async () => {
-    const inputId = target === 'new-chat' ? 'new-chat-input' : 'chat-input';
-    const submittedInput = document.getElementById(inputId);
-    const submittedValue = submittedInput ? String(submittedInput.value || '') : null;
-    const submittedView = typeof currentView === 'undefined' ? '' : String(currentView || '');
-    const submittedCid = typeof currentCid === 'undefined' ? '' : String(currentCid || '');
-    let submittedFreshness = _captureA2AComposerFreshness(target, cid);
-    let clearedFreshness = null;
-    try {
-      const expectedView = target === 'new-chat' ? 'new-chat' : 'conversation';
-      const submittedSurfaceMatches = (expectedValue, freshness = submittedFreshness) => {
-        const activeInput = document.getElementById(inputId);
-        if (activeInput !== submittedInput || submittedView !== expectedView) return false;
-        if (String(currentView || '') !== submittedView) return false;
-        if (target === 'conversation'
-          && (submittedCid !== String(cid || '') || String(currentCid || '') !== submittedCid)) return false;
-        if (!_isA2AComposerFresh(freshness)) return false;
-        return !activeInput || String(activeInput.value || '') === expectedValue;
-      };
-
-      let preparedRecord = null;
-      if (!threadPeer) {
-        preparedRecord = await _a2aPreparedRequest(target, cid, contactId, text);
-        if (!preparedRecord) {
-          const message = typeof t === 'function'
-            ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
-            : '没能发给对方，请稍后重试';
-          if (typeof uiAlert === 'function') await uiAlert(message);
-          return { handled: true };
-        }
-      }
-      const route = guards.questionRoute({
-        contactUserId: contactId,
-        threadConversationId: threadPeer ? cid : '',
-        requestId: preparedRecord ? preparedRecord.requestId : '',
-      });
-      let result = null;
-      try {
-        result = await window.cogseed.invoke('a2a.question.send', { ...route, text });
-      } catch (err) {
-        _convLog.warn('a2a question send failed', err);
-      }
-      if (!result || !result.sent) {
-        const reason = (result && result.error) || 'delivery_failed';
-        const key = `composer.a2a.send_failed_${reason}`;
-        let message = typeof t === 'function' ? t(key) : key;
-        if (!message || message === key) message = t('composer.a2a.send_failed', '没能发给对方，请稍后重试');
+  const inputId = target === 'new-chat' ? 'new-chat-input' : 'chat-input';
+  const completionContext = {
+    inputId,
+    submittedInput: document.getElementById(inputId),
+    submittedView: typeof currentView === 'undefined' ? '' : String(currentView || ''),
+    submittedCid: typeof currentCid === 'undefined' ? '' : String(currentCid || ''),
+    submittedFreshness: _captureA2AComposerFreshness(target, cid),
+    clearedFreshness: null,
+    composerMembers: cm,
+  };
+  completionContext.submittedValue = completionContext.submittedInput
+    ? String(completionContext.submittedInput.value || '')
+    : null;
+  const releaseCompletionContext = (context) => {
+    if (!context) return;
+    _releaseA2AComposerFreshness(context.submittedFreshness);
+    _releaseA2AComposerFreshness(context.clearedFreshness);
+    context.submittedFreshness = null;
+    context.clearedFreshness = null;
+  };
+  return _a2aQuestionSendState.runSend(sendIdentity, async (claimLatestContext) => {
+    let preparedRecord = null;
+    if (!threadPeer) {
+      preparedRecord = await _a2aPreparedRequest(target, cid, contactId, text);
+      if (!preparedRecord) {
+        const message = typeof t === 'function'
+          ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
+          : '没能发给对方，请稍后重试';
         if (typeof uiAlert === 'function') await uiAlert(message);
         return { handled: true };
       }
-
-      if (preparedRecord) _clearA2APreparedRequest(target, cid, contactId, text, preparedRecord);
-      if (!submittedSurfaceMatches(submittedValue)) return { handled: true };
-      if (submittedInput) {
-        submittedInput.value = '';
-        if (typeof syncChatRichComposerFromTextarea === 'function') syncChatRichComposerFromTextarea(inputId);
-        autoGrow(submittedInput, target === 'new-chat' ? 260 : 200);
-      }
-      if (typeof _clearDraft === 'function') _clearDraft(cid || DRAFT_CID);
-      _clearQuotes(cid || DRAFT_CID);
-      if (cm && typeof cm.resetDraftTracking === 'function') cm.resetDraftTracking(target);
-      clearedFreshness = _captureA2AComposerFreshness(target, cid);
-      _releaseA2AComposerFreshness(submittedFreshness);
-      submittedFreshness = null;
-      if (typeof loadConversations === 'function') {
-        try { await loadConversations({ startup: false }); } catch (_) { /* Sidebar refresh is best-effort. */ }
-      }
-      if (!submittedSurfaceMatches('', clearedFreshness)) return { handled: true };
-      if (result.conversationId && typeof setView === 'function') {
-        setView('conversation', result.conversationId);
-      }
-      const sentToast = typeof t === 'function' ? t('composer.a2a.sent') : '';
-      if (sentToast && sentToast !== 'composer.a2a.sent' && typeof uiToast === 'function') {
-        uiToast(sentToast, { variant: 'info' });
-      }
-      return { handled: true };
-    } finally {
-      _releaseA2AComposerFreshness(submittedFreshness);
-      _releaseA2AComposerFreshness(clearedFreshness);
     }
-  });
+    const route = guards.questionRoute({
+      contactUserId: contactId,
+      threadConversationId: threadPeer ? cid : '',
+      requestId: preparedRecord ? preparedRecord.requestId : '',
+    });
+    let result = null;
+    try {
+      result = await window.cogseed.invoke('a2a.question.send', { ...route, text });
+    } catch (err) {
+      _convLog.warn('a2a question send failed', err);
+    }
+    if (!result || !result.sent) {
+      const reason = (result && result.error) || 'delivery_failed';
+      const key = `composer.a2a.send_failed_${reason}`;
+      let message = typeof t === 'function' ? t(key) : key;
+      if (!message || message === key) message = t('composer.a2a.send_failed', '没能发给对方，请稍后重试');
+      if (typeof uiAlert === 'function') await uiAlert(message);
+      return { handled: true };
+    }
+
+    if (preparedRecord) _clearA2APreparedRequest(target, cid, contactId, text, preparedRecord);
+    const context = typeof claimLatestContext === 'function' ? claimLatestContext() : null;
+    if (!context) return { handled: true };
+    const expectedView = target === 'new-chat' ? 'new-chat' : 'conversation';
+    const submittedSurfaceMatches = (expectedValue, freshness = context.submittedFreshness) => {
+      const activeInput = document.getElementById(context.inputId);
+      if (activeInput !== context.submittedInput || context.submittedView !== expectedView) return false;
+      if (String(currentView || '') !== context.submittedView) return false;
+      if (target === 'conversation'
+        && (context.submittedCid !== String(cid || '') || String(currentCid || '') !== context.submittedCid)) return false;
+      if (!_isA2AComposerFresh(freshness)) return false;
+      return !activeInput || String(activeInput.value || '') === expectedValue;
+    };
+    if (!submittedSurfaceMatches(context.submittedValue)) return { handled: true };
+    if (context.submittedInput) {
+      context.submittedInput.value = '';
+      if (typeof syncChatRichComposerFromTextarea === 'function') syncChatRichComposerFromTextarea(context.inputId);
+      autoGrow(context.submittedInput, target === 'new-chat' ? 260 : 200);
+    }
+    if (typeof _clearDraft === 'function') _clearDraft(cid || DRAFT_CID);
+    _clearQuotes(cid || DRAFT_CID);
+    if (context.composerMembers && typeof context.composerMembers.resetDraftTracking === 'function') {
+      context.composerMembers.resetDraftTracking(target);
+    }
+    context.clearedFreshness = _captureA2AComposerFreshness(target, cid);
+    _releaseA2AComposerFreshness(context.submittedFreshness);
+    context.submittedFreshness = null;
+    if (typeof loadConversations === 'function') {
+      try { await loadConversations({ startup: false }); } catch (_) { /* Sidebar refresh is best-effort. */ }
+    }
+    if (!submittedSurfaceMatches('', context.clearedFreshness)) return { handled: true };
+    if (result.conversationId && typeof setView === 'function') {
+      setView('conversation', result.conversationId);
+    }
+    const sentToast = typeof t === 'function' ? t('composer.a2a.sent') : '';
+    if (sentToast && sentToast !== 'composer.a2a.sent' && typeof uiToast === 'function') {
+      uiToast(sentToast, { variant: 'info' });
+    }
+    return { handled: true };
+  }, completionContext, releaseCompletionContext);
 }
 
 async function handleChatSubmit() {
