@@ -72,8 +72,10 @@ async function dispatchCaptureModel(userId: string, options: CaptureModelOptions
     if (options.signal?.aborted || options.shouldContinue && !await options.shouldContinue())
       throw Object.assign(new Error('Capture model run interrupted'), { code: 'ABORT_ERR' });
     const { detectAll } = await import('../local_agents/registry');
-    const { run: runCliAgent } = await import('../local_agents/runner');
-    const available = (await detectAll()).filter(entry => entry?.available);
+    const { run: runCliAgent, supportsNoTools } = await import('../local_agents/runner');
+    // This prompt carries source text. Only a CLI that can expose zero tools
+    // may run it; a read-only CLI can still read the user's files.
+    const available = (await detectAll()).filter(entry => entry?.available && supportsNoTools(entry.type));
     const chosen = available.find(entry => entry.type === 'claude') || available[0];
     if (!chosen) throw Object.assign(new Error('capture model configuration is required'), { code: 'capture_model_not_configured' });
     const prompt = `${options.systemPrompt}\n\n${options.message}`;
@@ -82,7 +84,8 @@ async function dispatchCaptureModel(userId: string, options: CaptureModelOptions
         throw Object.assign(new Error('Capture model run interrupted'), { code: 'ABORT_ERR' });
       return runCliAgent({ uid: userId, cid: options.cliContext?.conversationId || options.jobContext!.jobId,
         agentId: options.cliContext?.agentId || 'recall-capture-analysis', agentName: options.cliContext?.agentName || 'Capture Analysis',
-        cli: chosen.type, prompt, cwd: os.tmpdir(), signal: options.signal, skipDispatchCheck: true, onEvent: () => {} });
+        cli: chosen.type, prompt, cwd: os.tmpdir(), signal: options.signal, skipDispatchCheck: true,
+        toolPolicy: 'none', onEvent: () => {} });
     };
     const outcome = options.budget
       ? await withCaptureModelBudget(userId, options.budget, prompt.length, dispatch) : await dispatch();

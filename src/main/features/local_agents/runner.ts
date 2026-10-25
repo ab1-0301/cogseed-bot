@@ -170,6 +170,16 @@ const BACKENDS: Partial<Record<LocalCliType, LocalBackend>> = {
  *  `resolveCliSandboxPosture` in `backends/base.ts`). */
 const READ_ONLY_CAPABLE_CLIS: ReadonlySet<LocalCliType> = new Set<LocalCliType>(['codex', 'claude']);
 
+/** CLIs whose one-shot path can expose a true zero-tool surface. Only Claude
+ *  documents an empty `--tools` value plus strict MCP config; Codex/OpenCode
+ *  can only be narrowed to read-only (still file/shell capable), so an analysis
+ *  carrying source text must not fall back to them. */
+const NO_TOOL_CAPABLE_CLIS: ReadonlySet<LocalCliType> = new Set<LocalCliType>(['claude']);
+
+export function supportsNoTools(cli: LocalCliType): boolean {
+  return NO_TOOL_CAPABLE_CLIS.has(cli);
+}
+
 function executionKindForCli(cli: LocalCliType): ExecutionKind {
   if (cli === 'codex') return 'codex';
   if (cli === 'openclaw') return 'openclaw';
@@ -634,6 +644,10 @@ export interface RunCliAgentOpts {
    *  under `local/background_runs` follows the run to its real ending. Opt-in —
    *  internal callers (import / capture / extraction) keep the killing default. */
   promoteOnDeadline?: boolean;
+  /** `none` requires a zero-tool surface (no shell/files/skills/MCP). Used for
+   *  analyses whose prompt may contain user source text. Unsupported CLIs are
+   *  refused before any run record is created. */
+  toolPolicy?: 'default' | 'none';
   /** Forwarded each backend event verbatim, after persistence. */
   onEvent: (e: LocalEvent) => void;
 }
@@ -670,6 +684,14 @@ function backgroundStatusFor(status: RunCliAgentResult['status']): BackgroundRun
 }
 
 export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
+  const toolPolicy = opts.toolPolicy === 'none' ? 'none' : 'default';
+  if (toolPolicy === 'none' && !supportsNoTools(opts.cli)) {
+    const error = `E_LOCAL_AGENT_NO_TOOL_UNSUPPORTED: ${opts.cli} cannot be held to a zero-tool session`;
+    opts.onEvent({ type: 'done', status: 'failed', error });
+    return { runId: '', status: 'failed', error };
+  }
+  const customArgs = toolPolicy === 'none' ? undefined : opts.customArgs;
+  const resumeSessionId = toolPolicy === 'none' ? undefined : opts.resumeSessionId;
   if (!opts.skipDispatchCheck) {
     await assertAgentChatDispatchable(opts.uid, opts.agentId);
   }
@@ -689,8 +711,8 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
     projectId: opts.projectId,
     cli: opts.cli,
     model: opts.model,
-    customArgs: opts.customArgs,
-    resumeSessionId: opts.resumeSessionId,
+    customArgs,
+    resumeSessionId,
     prompt: opts.prompt,
     cwd: opts.cwd,
     bridgeSupported: _bridgeSupported(opts.cli),
@@ -712,7 +734,7 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
   const flushLifecycle = (): Promise<void> => lifecycleTail;
   const lifecycleStart = {
     kind: executionKindForCli(opts.cli),
-    ...(opts.resumeSessionId ? { sessionId: opts.resumeSessionId } : {}),
+    ...(resumeSessionId ? { sessionId: resumeSessionId } : {}),
     conversationId: opts.cid,
     agentId: opts.agentId,
     cli: opts.cli,
@@ -766,8 +788,8 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
     projectId: opts.projectId,
     cli: opts.cli,
     model: opts.model,
-    customArgs: opts.customArgs,
-    resumeSessionId: opts.resumeSessionId,
+    customArgs,
+    resumeSessionId,
     prompt: opts.prompt,
     cwd: opts.cwd,
     runId: handle.runId,
@@ -902,7 +924,7 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
   // failures never fail the dispatch — the CLI just runs without the
   // `cogseed` MCP server, same as before the bridge existed.
   let bridge: import('./bridge').BridgeHandle | null = null;
-  if (_bridgeSupported(opts.cli) && process.env.COGSEED_BRIDGE_DISABLED !== '1') {
+  if (toolPolicy !== 'none' && _bridgeSupported(opts.cli) && process.env.COGSEED_BRIDGE_DISABLED !== '1') {
     try {
       const [{ startBridge }, { buildSkillSandboxEnv }] = await Promise.all([
         import('./bridge.js'),
@@ -990,10 +1012,11 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
       prompt: opts.prompt,
       cwd: opts.cwd,
       model: opts.model,
-      customArgs: opts.customArgs,
+      customArgs,
       ...(opts.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
-      resumeSessionId: opts.resumeSessionId,
+      resumeSessionId,
       signal: opts.signal,
+      toolPolicy,
       onEvent,
       timeoutMs,
       idleKillMs,

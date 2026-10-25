@@ -95,6 +95,30 @@ describe('local_agents/runner', () => {
     expect(fs.existsSync(path.join(tmpDir, TEST_UID, 'local', 'file_cache', 'local-agent-runs'))).toBe(false);
   });
 
+  it('refuses a zero-tool run on a CLI without a zero-tool surface before detection or persistence', async () => {
+    const events: any[] = [];
+    const runner = await loadRunner();
+    const result = await runner.run({
+      uid: TEST_UID,
+      cid: 'c',
+      agentId: 'a',
+      cli: 'codex',
+      prompt: 'source text must not reach a tool-capable CLI',
+      cwd: tmpDir,
+      signal: new AbortController().signal,
+      toolPolicy: 'none',
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('E_LOCAL_AGENT_NO_TOOL_UNSUPPORTED'),
+    });
+    expect(mockDetect).not.toHaveBeenCalled();
+    expect(events.at(-1)).toMatchObject({ type: 'done', status: 'failed' });
+    expect(fs.existsSync(path.join(tmpDir, TEST_UID, 'local', 'file_cache', 'local-agent-runs'))).toBe(false);
+  });
+
   it('builds local agent log context without raw prompts, args, resume ids, or paths', async () => {
     const runner = await loadRunner();
     const ctx = runner.localAgentRunContextForLog({
