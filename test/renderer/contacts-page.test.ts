@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 /**
  * Contacts page integration: renders from the IPC bridge and only through shared
@@ -13,22 +13,86 @@ const source = readFileSync(resolve(__dirname, '../../src/renderer/modules/conta
 
 interface Harness {
   html: () => string;
+  modalHtml: () => string;
   setContacts: (rows: unknown[]) => void;
   setRequests: (rows: unknown[]) => void;
+  setHistory: (rows: unknown[]) => void;
+  startChat: (userId: string) => Promise<void>;
+  chooseMode: (mode: string) => void;
+  chooseConversation: (cid: string) => void;
+  submitModal: () => Promise<void>;
+  dispatchI18nChange: () => void;
+  setView: ReturnType<typeof vi.fn>;
+  insertMention: ReturnType<typeof vi.fn>;
+  selectContact: (id: string) => Promise<void>;
+  detailHtml: (contact: unknown, history: unknown[]) => string;
+  expiredNotice: (rows: unknown[]) => string;
   render: () => void;
   decideRequestAdd: (lookup: unknown) => { allowed: boolean; reason?: string };
 }
 
-function createHarness(): Harness {
+type ConversationResult = any[] | Error | Promise<any[]>;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function renderAttrs(attrs: Record<string, unknown> = {}) {
+  return Object.entries(attrs)
+    .map(([key, value]) => ` ${key}="${String(value)}"`)
+    .join('');
+}
+
+function createHarness({ conversationResults = [] }: { conversationResults?: ConversationResult[] } = {}): Harness {
   let contacts: any[] = [];
   let requests: any[] = [];
   let html = '';
+  let resultIndex = 0;
+  let finalConversationRows: any[] = [];
+  let modalState: any = null;
+  const eventListeners = new Map<string, Set<() => void>>();
+  const setView = vi.fn();
+  const insertMention = vi.fn(() => true);
+
+  const conversationModeButtons = new Map<string, any>();
+  const conversationSelect = { value: '' };
+  const existingField = { hidden: false };
+
+  function rebuildModalControls() {
+    conversationModeButtons.clear();
+    const bodyHtml = String(modalState?.options.bodyHtml || '');
+    for (const mode of ['continue', 'new']) {
+      if (!bodyHtml.includes(`data-contact-conversation-mode="${mode}"`)) continue;
+      const listeners: Array<() => void> = [];
+      conversationModeButtons.set(mode, {
+        dataset: { contactConversationMode: mode },
+        setAttribute: () => {},
+        addEventListener: (type: string, listener: () => void) => {
+          if (type === 'click') listeners.push(listener);
+        },
+        click: () => listeners.forEach((listener) => listener()),
+      });
+    }
+    const selected = bodyHtml.match(/<option value="([^"]*)" selected>/)
+      || bodyHtml.match(/<option value="([^"]*)">/);
+    conversationSelect.value = selected ? selected[1] : '';
+    existingField.hidden = bodyHtml.includes('data-contact-existing-field hidden');
+  }
+
   const host = {
     set innerHTML(value: string) { html = value; },
     get innerHTML() { return html; },
     querySelectorAll: () => [],
     querySelector: () => null,
-    addEventListener: () => {},
+    addEventListener: (type: string, listener: () => void) => {
+      if (!eventListeners.has(type)) eventListeners.set(type, new Set());
+      eventListeners.get(type)?.add(listener);
+    },
+    removeEventListener: (type: string, listener: () => void) => {
+      eventListeners.get(type)?.delete(listener);
+    },
   };
   const sandbox: Record<string, any> = {
     console: { warn: () => {} },
@@ -39,13 +103,20 @@ function createHarness(): Harness {
       getElementById: (id: string) => (id === 'contacts-view' ? host : null),
       createElement: () => ({ setAttribute: () => {}, appendChild: () => {}, classList: { add: () => {}, remove: () => {} } }),
     },
-    addEventListener: () => {},
-    t: (key: string, vars?: Record<string, unknown>) => (
-      vars && Object.keys(vars).length ? `${key}:${JSON.stringify(vars)}` : key
-    ),
+    addEventListener: (type: string, listener: () => void) => {
+      if (!eventListeners.has(type)) eventListeners.set(type, new Set());
+      eventListeners.get(type)?.add(listener);
+    },
+    removeEventListener: (type: string, listener: () => void) => {
+      eventListeners.get(type)?.delete(listener);
+    },
+    t: (key: string, vars?: Record<string, unknown>) => {
+      const rendered = vars && Object.keys(vars).length ? `${key}:${JSON.stringify(vars)}` : key;
+      return key.startsWith('contacts.conversation_') ? `translated:${rendered}` : rendered;
+    },
     uiBadge: (o: any) => `<badge>${o.label}</badge>`,
     uiStatusDot: (o: any) => `<dot data-tone="${o.tone}">${o.label}</dot>`,
-    uiSelect: (o: any) => `<select data-select-id="${o.id}">${(o.options || []).map((opt: any) => `<option value="${opt.value}">${opt.label}</option>`).join('')}</select>`,
+    uiSelect: (o: any) => `<select data-select-id="${o.id}"${renderAttrs(o.attrs)}>${(o.options || []).map((opt: any) => `<option value="${opt.value}"${String(opt.value) === String(o.value) ? ' selected' : ''}>${opt.label}</option>`).join('')}</select>`,
     uiResourceGrid: (o: any) => `<grid>${o.bodyHtml || ''}</grid>`,
     uiStatusPill: (o: any) => `<pill>${o.label}</pill>`,
     uiCard: (o: any) => `<card data-id="${(o.attrs || {})['data-contact-card'] || (o.attrs || {})['data-request-row'] || ''}">${o.bodyHtml || ''}</card>`,
@@ -53,7 +124,44 @@ function createHarness(): Harness {
     uiButton: (o: any) => `<button data-attrs="${JSON.stringify(o.attrs || {})}">${o.label}</button>`,
     uiEmptyState: (o: any) => `<empty>${o.title}</empty>`,
     uiPageHeader: (o: any) => `<header>${o.title}${(o.actions || []).map((a: any) => `<btn data-attrs="${JSON.stringify(a.attrs || {})}">${a.label}</btn>`).join('')}</header>`,
-    uiSegmentedControl: (o: any) => `<tabs>${o.items.map((i: any) => i.label).join('|')}</tabs>`,
+    uiSegmentedControl: (o: any) => `<tabs>${o.items.map((i: any) => `<button${renderAttrs(i.attrs)} aria-pressed="${String(i.value) === String(o.value)}">${i.label}</button>`).join('')}</tabs>`,
+    uiForm: (o: any) => `<form aria-label="${o.ariaLabel}">${(o.fields || []).map((field: any) => field.html || '').join('')}</form>`,
+    uiFormModal: (options: any) => {
+      let settle!: (value: unknown) => void;
+      const result = new Promise((resolvePromise) => { settle = resolvePromise; });
+      const modal = Object.assign(result, {
+        options: { ...options },
+        feedback: '',
+        busy: false,
+        dialog: {
+          querySelector: (selector: string) => {
+            if (selector === '[data-contact-existing-field]') return existingField;
+            if (selector === '[data-contact-conversation-select]') return conversationSelect;
+            return null;
+          },
+          querySelectorAll: (selector: string) => (
+            selector === '[data-contact-conversation-mode]'
+              ? Array.from(conversationModeButtons.values())
+              : []
+          ),
+        },
+        update: (next: any) => {
+          modal.options = { ...modal.options, ...next };
+          rebuildModalControls();
+        },
+        setFeedback: (value: string) => { modal.feedback = String(value || ''); },
+        setBusy: (value: boolean) => { modal.busy = Boolean(value); },
+        close: (value: unknown, reason = 'close') => {
+          if (modalState === modal) modalState = null;
+          settle({ value, reason });
+        },
+      });
+      modalState = modal;
+      rebuildModalControls();
+      return modal;
+    },
+    setView,
+    composerMembers: { insertMention },
     contacts: {
       list: () => contacts,
       pendingRequests: () => requests.filter((row) => row.state === 'pending'),
@@ -61,6 +169,15 @@ function createHarness(): Harness {
       acceptRequest: async () => ({}),
       rejectRequest: async () => ({}),
       lookupByPhone: async () => ({ registered: true, discoverable: true, is_contact: false }),
+      conversationsFor: async () => {
+        const next = resultIndex < conversationResults.length
+          ? conversationResults[resultIndex++]
+          : finalConversationRows;
+        if (next instanceof Error) throw next;
+        const rows = await next;
+        if (Array.isArray(rows)) finalConversationRows = rows;
+        return rows;
+      },
     },
   };
   sandbox.window = sandbox;
@@ -68,12 +185,22 @@ function createHarness(): Harness {
   vm.runInContext(source, sandbox, { filename: 'contacts-page.js' });
   return {
     html: () => html,
+    modalHtml: () => modalState
+      ? `${modalState.options.title || ''}${modalState.options.submitLabel || ''}${modalState.options.bodyHtml || ''}${modalState.feedback || ''}`
+      : '',
     setContacts: (rows) => { contacts = rows as any[]; },
     setRequests: (rows) => { requests = rows as any[]; },
     setHistory: (rows) => { if (sandbox.contacts) sandbox.contacts.history = async () => rows; },
     selectContact: (id: string) => sandbox.window.contactsPage.selectContact(id),
     detailHtml: (contact: any, history: any[]) => sandbox.window.contactsPage.detailHtml(contact, history),
     expiredNotice: (rows: any[]) => sandbox.window.contactsPage.expiredNotice(rows),
+    startChat: (id: string) => sandbox.window.contactsPage.startChat(id),
+    chooseMode: (mode: string) => conversationModeButtons.get(mode)?.click(),
+    chooseConversation: (cid: string) => { conversationSelect.value = cid; },
+    submitModal: async () => { await modalState?.options.onSubmit(); },
+    dispatchI18nChange: () => eventListeners.get('i18n-change')?.forEach((listener) => listener()),
+    setView,
+    insertMention,
     render: () => sandbox.window.renderContactsPage(),
     decideRequestAdd: (lookup: any) => sandbox.window.contactsPage.decideRequestAdd(lookup),
   };
@@ -119,6 +246,96 @@ describe('contacts page › rendering', () => {
     (vm as any); // keep types quiet
     const hostHtml = h.html();
     expect(hostHtml).toContain('新的联系人');
+  });
+});
+
+describe('contacts page › conversation choice', () => {
+  it('shows a loading state while the contact directory is pending', async () => {
+    const pending = deferred<any[]>();
+    const h = createHarness({ conversationResults: [pending.promise] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    const opening = h.startChat('cs_alice');
+    expect(h.modalHtml()).toContain('contacts.conversation_loading');
+    pending.resolve([]);
+    await opening;
+    expect(h.modalHtml()).toContain('contacts.conversation_new');
+  });
+
+  it('offers new and continue when the contact has existing conversations', async () => {
+    const h = createHarness({ conversationResults: [[
+      { conversation_id: 'a2a-existing-1', title: '报价', preview: '第一条', updated_at: '2026-10-25T10:00:00Z' },
+      { conversation_id: 'a2a-existing-2', title: '排期', preview: '第二条', updated_at: '2026-10-25T11:00:00Z' },
+    ]] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+    expect(h.modalHtml()).toContain('contacts.conversation_continue');
+    expect(h.modalHtml()).toContain('contacts.conversation_new');
+    expect(h.modalHtml()).toContain('a2a-existing-1');
+    expect(h.modalHtml()).toContain('a2a-existing-2');
+  });
+
+  it('opens the selected existing conversation without inserting a new mention', async () => {
+    const h = createHarness({ conversationResults: [[
+      { conversation_id: 'a2a-existing-2', title: '排期', preview: '', updated_at: '2026-10-25T11:00:00Z' },
+    ]] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+    h.chooseMode('continue');
+    h.chooseConversation('a2a-existing-2');
+    await h.submitModal();
+    expect(h.setView).toHaveBeenCalledWith('conversation', 'a2a-existing-2');
+    expect(h.insertMention).not.toHaveBeenCalled();
+  });
+
+  it('opens a new contact draft when new conversation is selected', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness({ conversationResults: [[]] });
+      h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+      await h.startChat('cs_alice');
+      expect(h.modalHtml()).toContain('contacts.conversation_empty');
+      h.chooseMode('new');
+      await h.submitModal();
+      vi.runAllTimers();
+      expect(h.setView).toHaveBeenCalledWith('new-chat');
+      expect(h.insertMention).toHaveBeenCalledWith('new-chat', {
+        kind: 'contact', user_id: 'cs_alice', name: 'Alice',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the chooser open and supports retry after a list failure', async () => {
+    const h = createHarness({ conversationResults: [new Error('read failed'), []] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+    expect(h.modalHtml()).toContain('contacts.conversation_load_failed');
+    expect(h.setView).not.toHaveBeenCalled();
+    await h.submitModal();
+    expect(h.modalHtml()).toContain('contacts.conversation_new');
+  });
+
+  it('does not open a conversation that became unavailable after selection', async () => {
+    const row = { conversation_id: 'a2a-existing-1', title: '报价', preview: '', updated_at: '2026-10-25T10:00:00Z' };
+    const h = createHarness({ conversationResults: [[row], []] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+    h.chooseMode('continue');
+    h.chooseConversation('a2a-existing-1');
+    await h.submitModal();
+    expect(h.modalHtml()).toContain('contacts.conversation_unavailable');
+    expect(h.setView).not.toHaveBeenCalled();
+  });
+
+  it('reopens the chooser on i18n-change so modal chrome is translated', async () => {
+    const h = createHarness({ conversationResults: [[], []] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+    h.dispatchI18nChange();
+    await Promise.resolve();
+    expect(h.modalHtml()).toContain('contacts.conversation_choice_title');
+    expect(h.setView).not.toHaveBeenCalled();
   });
 });
 

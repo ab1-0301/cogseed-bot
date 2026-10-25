@@ -3,9 +3,9 @@
  *
  * A view over `window.contacts` (the IPC bridge) built only from shared
  * components: `uiPageHeader`, `uiSegmentedControl`, `uiCard`, `uiEmptyState`,
- * `uiButton`, `uiBadge`, `uiStatusDot`. No page-local modal or raw control — the
- * add-contact flow reuses `uiPrompt`, and destructive removal reuses
- * `uiConfirmDanger`, per the renderer structural policy.
+ * `uiButton`, `uiBadge`, `uiStatusDot`, `uiForm`, `uiSelect`, `uiFormModal`.
+ * No page-local modal or raw control — the add-contact flow reuses `uiPrompt`,
+ * and destructive removal reuses `uiConfirmDanger`, per the renderer policy.
  *
  * The page owns no data: it renders what the bridge last loaded and re-renders on
  * `contacts-changed`, so the `@` picker and this page can never disagree.
@@ -426,7 +426,7 @@
     host.querySelectorAll('[data-contact-start]').forEach((node) => {
       node.addEventListener('click', (event) => {
         event.preventDefault();
-        startChat(node.dataset.contactStart);
+        void startChat(node.dataset.contactStart);
       });
     });
   }
@@ -521,8 +521,6 @@
     render();
   }
 
-  /** 发起对话：打开新任务，并把该联系人作为点名写进草稿（FR-17）。
-   *  工作区不在这里选——新任务页自带的 workspace chip 负责（A2A 接待范围由接收方确认时选）。 */
   /** 保存默认接待范围（FR-06）：只写本机缓存，Hub 就绪后再同步服务端。 */
   async function saveScope(userId, scope) {
     const api = contactsApi();
@@ -533,17 +531,15 @@
     if (detailOpen && selectedUserId === String(userId)) render();
   }
 
-  function startChat(userId) {
-    const id = String(userId || '');
-    if (!id) return;
-    const list = (contactsApi() && contactsApi().list()) || [];
-    const contact = list.find((row) => row.user_id === id);
+  /** 打开新任务，并把联系人作为点名写进草稿（FR-17）。 */
+  function openNewContactDraft(contact) {
+    const id = String(contact.user_id || '');
     try {
       if (typeof root.setView === 'function') root.setView('new-chat');
     } catch (_) { /* 视图切换失败不阻断 */ }
     const cm = root.composerMembers;
     if (!cm || typeof cm.insertMention !== 'function') return;
-    const name = String((contact && contact.name) || id);
+    const name = String(contact.name || id);
     // 视图切换后输入框才挂载：轮询到插入成功为止（最多约 1.2s）。
     // 之前只等一帧，冷启动时输入框还没挂载，令牌插不进去，用户手打的 @名字
     // 又不会被当成联系人，消息就发给了本机助理。
@@ -559,6 +555,176 @@
     root.setTimeout(insert, 60);
   }
 
+  function formatConversationTime(value) {
+    const date = new Date(String(value || ''));
+    if (!Number.isFinite(date.getTime())) return '';
+    try {
+      const locale = root.document && root.document.documentElement
+        ? root.document.documentElement.lang || undefined
+        : undefined;
+      return new Intl.DateTimeFormat(locale, {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      }).format(date);
+    } catch (_) {
+      return String(value || '').slice(0, 16).replace('T', ' ');
+    }
+  }
+
+  function conversationChoiceFormHtml(rows, mode) {
+    const options = rows.map((row) => ({
+      value: row.conversation_id,
+      label: [row.title || tr('contacts.conversation_untitled', '未命名会话'), String(row.preview || '').slice(0, 80), formatConversationTime(row.updated_at)]
+        .filter(Boolean).join(' · '),
+    }));
+    const modeControl = root.uiSegmentedControl({
+      ariaLabel: tr('contacts.conversation_choice_mode', '选择方式'),
+      role: 'group',
+      value: mode,
+      items: [
+        { value: 'continue', label: tr('contacts.conversation_continue', '继续已有会话'), attrs: { 'data-contact-conversation-mode': 'continue' } },
+        { value: 'new', label: tr('contacts.conversation_new', '创建新会话'), attrs: { 'data-contact-conversation-mode': 'new' } },
+      ],
+    });
+    const select = root.uiSelect({
+      id: 'contact-conversation-select',
+      native: true,
+      ariaLabel: tr('contacts.conversation_existing', '已有会话'),
+      value: options[0] ? options[0].value : '',
+      options,
+      attrs: { 'data-contact-conversation-select': '1' },
+    });
+    const existing = rows.length
+      ? select
+      : root.uiEmptyState({ title: tr('contacts.conversation_empty', '还没有可继续的会话') });
+    return root.uiForm({
+      ariaLabel: tr('contacts.conversation_choice_title', '发起对话'),
+      fields: [
+        { html: modeControl },
+        { html: `<div data-contact-existing-field${mode === 'continue' ? '' : ' hidden'}>${existing}</div>` },
+      ],
+    });
+  }
+
+  function conversationStatusFormHtml(key, fallback) {
+    return root.uiForm({
+      ariaLabel: tr('contacts.conversation_choice_title', '发起对话'),
+      fields: [{ html: `<p role="status">${esc(tr(key, fallback))}</p>` }],
+    });
+  }
+
+  async function startChat(userId) {
+    const id = String(userId || '');
+    const api = contactsApi();
+    const contact = api && api.list().find((row) => row.user_id === id);
+    if (!id || !contact || typeof api.conversationsFor !== 'function') return;
+    if (typeof root.uiFormModal !== 'function') return;
+    let rows = [];
+    let mode = 'new';
+    let status = 'loading';
+    const modal = root.uiFormModal({
+      title: tr('contacts.conversation_choice_title', '发起对话'),
+      closeLabel: tr('common.cancel', '取消'),
+      cancelLabel: tr('common.cancel', '取消'),
+      submitLabel: tr('contacts.conversation_confirm', '确认'),
+      busyLabel: tr('contacts.conversation_loading', '正在读取会话…'),
+      bodyHtml: conversationStatusFormHtml('contacts.conversation_loading', '正在读取会话…'),
+      onSubmit: async () => {
+        if (status === 'error') {
+          await loadRows();
+          return;
+        }
+        if (status !== 'ready') return;
+        if (mode === 'new') {
+          modal.close('new');
+          openNewContactDraft(contact);
+          return;
+        }
+        const select = modal.dialog.querySelector('[data-contact-conversation-select]');
+        const cid = select ? String(select.value || '') : '';
+        if (!cid) {
+          modal.setFeedback(tr('contacts.conversation_empty', '还没有可继续的会话'));
+          return;
+        }
+        modal.setBusy(true);
+        try {
+          const latestRows = await api.conversationsFor(id);
+          const available = latestRows.some((row) => row.conversation_id === cid);
+          if (!available) {
+            rows = latestRows;
+            mode = rows.length ? 'continue' : 'new';
+            renderReady();
+            modal.setFeedback(tr('contacts.conversation_unavailable', '这条会话已不可用，请重新选择。'));
+            return;
+          }
+          modal.close(cid);
+          if (typeof root.setView === 'function') root.setView('conversation', cid);
+        } catch (_) {
+          modal.setFeedback(tr('contacts.conversation_load_failed', '读取已有会话失败，请重试。'));
+        } finally {
+          modal.setBusy(false);
+        }
+      },
+    });
+
+    function bindChoiceControls() {
+      const existingField = modal.dialog.querySelector('[data-contact-existing-field]');
+      const modeButtons = modal.dialog.querySelectorAll('[data-contact-conversation-mode]');
+      const applyMode = (nextMode) => {
+        mode = nextMode === 'continue' ? 'continue' : 'new';
+        modeButtons.forEach((button) => {
+          button.setAttribute('aria-pressed', String(button.dataset.contactConversationMode === mode));
+        });
+        if (existingField) existingField.hidden = mode !== 'continue';
+        modal.setFeedback('');
+      };
+      modeButtons.forEach((button) => {
+        button.addEventListener('click', () => applyMode(button.dataset.contactConversationMode));
+      });
+      applyMode(mode);
+    }
+
+    function renderReady() {
+      status = 'ready';
+      modal.update({
+        submitLabel: tr('contacts.conversation_confirm', '确认'),
+        bodyHtml: conversationChoiceFormHtml(rows, mode),
+      });
+      bindChoiceControls();
+    }
+
+    async function loadRows() {
+      status = 'loading';
+      modal.update({
+        submitLabel: tr('contacts.conversation_confirm', '确认'),
+        bodyHtml: conversationStatusFormHtml('contacts.conversation_loading', '正在读取会话…'),
+      });
+      modal.setFeedback('');
+      modal.setBusy(true);
+      try {
+        rows = await api.conversationsFor(id);
+        mode = rows.length ? 'continue' : 'new';
+        renderReady();
+      } catch (_) {
+        status = 'error';
+        modal.update({
+          submitLabel: tr('contacts.conversation_retry', '重试'),
+          bodyHtml: conversationStatusFormHtml('contacts.conversation_load_failed', '读取已有会话失败，请重试。'),
+        });
+      } finally {
+        modal.setBusy(false);
+      }
+    }
+
+    const onI18nChange = () => modal.close('rerender', 'i18n-change');
+    if (typeof root.addEventListener === 'function') root.addEventListener('i18n-change', onI18nChange);
+    modal.then((result) => {
+      if (typeof root.removeEventListener === 'function') root.removeEventListener('i18n-change', onI18nChange);
+      if (result && result.reason === 'i18n-change') void startChat(id);
+    });
+    await loadRows();
+  }
+
   root.renderContactsPage = render;
   root.contactsPage = {
     render,
@@ -566,6 +732,7 @@
     setTab: (tab) => { activeTab = tab; render(); },
     selectContact,
     deleteContact,
+    startChat,
     detailHtml,
     expiredNotice,
     // 纯判断：谁能发申请、被拒的原因是什么（界面与测试共用同一处口径）。
