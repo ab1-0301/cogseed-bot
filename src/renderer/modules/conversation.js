@@ -1496,6 +1496,16 @@ function _initMentionMirror(textarea) {
   // 会话成员与正文标记联动：只有用户真实编辑草稿才可能取消成员；
   // 发送后的自动清空走 resetDraftTracking，不算手动删除标记。
   const memberTarget = _chatRichInputTarget(textarea.id);
+  if (memberTarget !== 'auto') {
+    textarea.addEventListener('input', () => {
+      if (typeof _markA2AComposerChanged === 'function') {
+        _markA2AComposerChanged(
+          memberTarget,
+          memberTarget === 'new-chat' ? DRAFT_CID : currentCid,
+        );
+      }
+    });
+  }
   if (memberTarget !== 'auto' && window.composerMembers) {
     const members = window.composerMembers;
     members.seedDraftTracking(memberTarget, textarea.value);
@@ -1886,6 +1896,12 @@ function _projectIdForConversation(cid) {
 }
 
 function _onRecipientChanged(_target) {
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(
+      _target,
+      _target === 'new-chat' ? DRAFT_CID : currentCid,
+    );
+  }
   // Unified execution entry: the exec-config chip resolves its display from
   // the active recipient (agent defaults / API model pick), so it must
   // re-render on every recipient change.
@@ -2015,6 +2031,9 @@ if (typeof window !== 'undefined') {
   window.addEventListener('composer-members-change', (event) => {
     const detail = event && event.detail ? event.detail : {};
     _syncRecipientFromMembers(detail.target);
+  });
+  window.addEventListener('cogseed:view-changed', () => {
+    _markA2ASurfaceChanged();
   });
 }
 
@@ -4688,6 +4707,9 @@ function _chatAttachList(cid) {
 
 function _chatAttachSet(cid, items) {
   _chatAttachments.set(cid, items);
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   _chatAttachRenderChips(cid);
   if (cid && cid === currentCid && window.ConversationInfo) {
     window.ConversationInfo.refreshAttachments(cid, { items });
@@ -4717,6 +4739,9 @@ async function _chatAttachClear(cid, opts = {}) {
     }
   }
   _chatAttachments.delete(cid);
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   _chatAttachRenderChips(cid);
   if (cid && cid === currentCid && window.ConversationInfo) {
     window.ConversationInfo.refreshAttachments(cid, { items: [] });
@@ -11780,6 +11805,9 @@ function _addQuote(cid, payload) {
     referenceCount: Math.max(0, Number(payload.referenceCount) || payload.references?.length || 0),
     produced: Array.isArray(payload.produced) ? payload.produced.slice() : [],
   }));
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   if (typeof _persistQuoteDraft === 'function') _persistQuoteDraft(cid);
   _renderQuotePreview(cid);
   return true;
@@ -11792,6 +11820,9 @@ function _removeQuoteAt(cid, index) {
   const next = quotes.filter((_, quoteIndex) => quoteIndex !== index);
   if (next.length) _quotesByCid.set(cid, next);
   else _quotesByCid.delete(cid);
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   if (typeof _persistQuoteDraft === 'function') _persistQuoteDraft(cid);
   _renderQuotePreview(cid);
 }
@@ -11799,6 +11830,9 @@ function _getQuotes(cid) { return cid ? _quotesByCid.get(cid) || [] : []; }
 function _clearQuotes(cid) {
   if (!cid) return;
   _quotesByCid.delete(cid);
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   if (typeof _persistQuoteDraft === 'function') _persistQuoteDraft(cid);
   _renderQuotePreview(cid);
 }
@@ -13304,7 +13338,25 @@ function _contactMentionFromText(raw, contacts) {
 
 const _a2aQuestionSendState = window.a2aComposeGuards.createQuestionSendState({
   maxPreparedPerComposer: 16,
+  maxPreparedRecords: 64,
 });
+const _a2aComposerFreshnessState = window.a2aComposeGuards.createComposerFreshnessState();
+
+function _markA2AComposerChanged(target, cid) {
+  return _a2aComposerFreshnessState.bumpComposer(target, cid);
+}
+
+function _markA2ASurfaceChanged() {
+  return _a2aComposerFreshnessState.bumpSurface();
+}
+
+function _captureA2AComposerFreshness(target, cid) {
+  return _a2aComposerFreshnessState.capture(target, cid);
+}
+
+function _isA2AComposerFresh(token) {
+  return _a2aComposerFreshnessState.matches(token);
+}
 
 async function _a2aPreparedRequest(target, cid, contactUserId, text) {
   return _a2aQuestionSendState.prepare(
@@ -13395,13 +13447,15 @@ async function _tryA2AContactSend(target, cid, raw) {
     const submittedValue = submittedInput ? String(submittedInput.value || '') : null;
     const submittedView = typeof currentView === 'undefined' ? '' : String(currentView || '');
     const submittedCid = typeof currentCid === 'undefined' ? '' : String(currentCid || '');
+    const submittedFreshness = _captureA2AComposerFreshness(target, cid);
     const expectedView = target === 'new-chat' ? 'new-chat' : 'conversation';
-    const submittedSurfaceMatches = (expectedValue) => {
+    const submittedSurfaceMatches = (expectedValue, freshness = submittedFreshness) => {
       const activeInput = document.getElementById(inputId);
       if (activeInput !== submittedInput || submittedView !== expectedView) return false;
       if (String(currentView || '') !== submittedView) return false;
       if (target === 'conversation'
         && (submittedCid !== String(cid || '') || String(currentCid || '') !== submittedCid)) return false;
+      if (!_isA2AComposerFresh(freshness)) return false;
       return !activeInput || String(activeInput.value || '') === expectedValue;
     };
 
@@ -13446,10 +13500,11 @@ async function _tryA2AContactSend(target, cid, raw) {
     if (typeof _clearDraft === 'function') _clearDraft(cid || DRAFT_CID);
     _clearQuotes(cid || DRAFT_CID);
     if (cm && typeof cm.resetDraftTracking === 'function') cm.resetDraftTracking(target);
+    const clearedFreshness = _captureA2AComposerFreshness(target, cid);
     if (typeof loadConversations === 'function') {
       try { await loadConversations({ startup: false }); } catch (_) { /* Sidebar refresh is best-effort. */ }
     }
-    if (!submittedSurfaceMatches('')) return { handled: true };
+    if (!submittedSurfaceMatches('', clearedFreshness)) return { handled: true };
     if (result.conversationId && typeof setView === 'function') {
       setView('conversation', result.conversationId);
     }

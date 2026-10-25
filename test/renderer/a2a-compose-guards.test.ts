@@ -60,6 +60,7 @@ function loadSendHarness(
     mentionTokens?: Array<{ start: number; end: number }>;
     prepare?: (payload: Record<string, any>, call: number) => any;
     recipientId?: string;
+    refresh?: () => any;
     send?: (payload: Record<string, any>, call: number) => any;
     t?: (key: string, fallback?: string) => string;
   } = {},
@@ -93,7 +94,7 @@ function loadSendHarness(
     syncChatRichComposerFromTextarea: (id: string) => { richSyncs.push(id); return true; },
     _clearDraft: (cid: string) => { clearedDrafts.push(cid); },
     _clearQuotes: (cid: string) => { clearedQuotes.push(cid); },
-    loadConversations: async () => {},
+    loadConversations: async () => (options.refresh ? options.refresh() : undefined),
     setView: (view: string, cid?: string) => {
       views.push({ view, cid });
       sandbox.currentView = view;
@@ -131,15 +132,24 @@ function loadSendHarness(
     : (conversationSource.includes('const _a2aPreparedNewByComposer')
       ? 'const _a2aPreparedNewByComposer = new Map();'
       : '');
+  const freshnessDeclaration = conversationSource.includes('const _a2aComposerFreshnessState')
+    ? 'const _a2aComposerFreshnessState = window.a2aComposeGuards.createComposerFreshnessState();'
+    : '';
   const cacheFunctions = ['_a2aPreparedRequest', '_a2aPreparedRequestId', '_clearA2APreparedRequest']
     .filter((name) => conversationSource.includes(`function ${name}`))
     .map(extractFunction);
   vm.runInContext([
     cacheDeclaration,
+    freshnessDeclaration,
     ...cacheFunctions,
+    ...['_markA2AComposerChanged', '_markA2ASurfaceChanged', '_captureA2AComposerFreshness', '_isA2AComposerFresh']
+      .filter((name) => conversationSource.includes(`function ${name}`))
+      .map(extractFunction),
     extractFunction('_contactMentionFromText'),
     extractFunction('_tryA2AContactSend'),
     'this.tryA2ASend = _tryA2AContactSend;',
+    'this.markA2AComposerChanged = typeof _markA2AComposerChanged === "function" ? _markA2AComposerChanged : null;',
+    'this.markA2ASurfaceChanged = typeof _markA2ASurfaceChanged === "function" ? _markA2ASurfaceChanged : null;',
   ].join('\n'), sandbox, { filename: 'conversation-a2a-send.js' });
   return {
     tryA2ASend: sandbox.tryA2ASend,
@@ -153,6 +163,12 @@ function loadSendHarness(
     richSyncs,
     views,
     input,
+    markComposerChanged(target: string, cid: string) {
+      if (sandbox.markA2AComposerChanged) sandbox.markA2AComposerChanged(target, cid);
+    },
+    markSurfaceChanged() {
+      if (sandbox.markA2ASurfaceChanged) sandbox.markA2ASurfaceChanged();
+    },
     setSurface(view: string, cid: string | null = null) {
       sandbox.currentView = view;
       sandbox.currentCid = cid;
@@ -496,6 +512,76 @@ describe('a2a compose guards › question route', () => {
     expect(harness.views).toHaveLength(0);
   });
 
+  it.each(['mention', 'quote', 'attachment', 'recipient'])(
+    'treats a same-text %s revision as stale',
+    async () => {
+      let resolveSend: (value: Record<string, any>) => void = () => {};
+      const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
+      const harness = loadSendHarness([], { send: () => pendingSend });
+
+      const submitting = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+      await flushMicrotasks();
+      harness.markComposerChanged('new-chat', '__draft__');
+      resolveSend({ sent: true, conversationId: 'a2a-new' });
+      await submitting;
+
+      expect(harness.input.value).toBe('hello');
+      expect(harness.clearedDrafts).toHaveLength(0);
+      expect(harness.clearedQuotes).toHaveLength(0);
+      expect(harness.resetTargets).toHaveLength(0);
+      expect(harness.richSyncs).toHaveLength(0);
+      expect(harness.views).toHaveLength(0);
+    },
+  );
+
+  it('treats leave and return to the same cid and text as stale', async () => {
+    let resolveSend: (value: Record<string, any>) => void = () => {};
+    const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
+    const harness = loadSendHarness([], {
+      currentCid: 'a2a-live',
+      currentView: 'conversation',
+      conversation: { a2a: { state: 'active', peer_user_id: 'cs_bob' } },
+      send: () => pendingSend,
+    });
+
+    const submitting = harness.tryA2ASend('conversation', 'a2a-live', 'hello');
+    await flushMicrotasks();
+    harness.setSurface('contacts');
+    harness.markSurfaceChanged();
+    harness.setSurface('conversation', 'a2a-live');
+    harness.markSurfaceChanged();
+    resolveSend({ sent: true, conversationId: 'a2a-live' });
+    await submitting;
+
+    expect(harness.input.value).toBe('hello');
+    expect(harness.clearedDrafts).toHaveLength(0);
+    expect(harness.resetTargets).toHaveLength(0);
+    expect(harness.views).toHaveLength(0);
+  });
+
+  it('rechecks freshness after sidebar refresh before navigating', async () => {
+    let resolveSend: (value: Record<string, any>) => void = () => {};
+    let resolveRefresh: () => void = () => {};
+    const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
+    const pendingRefresh = new Promise<void>((resolve) => { resolveRefresh = resolve; });
+    const harness = loadSendHarness([], {
+      send: () => pendingSend,
+      refresh: () => pendingRefresh,
+    });
+
+    const submitting = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    await flushMicrotasks();
+    resolveSend({ sent: true, conversationId: 'a2a-new' });
+    await flushMicrotasks();
+    harness.markComposerChanged('new-chat', '__draft__');
+    resolveRefresh();
+    await submitting;
+
+    expect(harness.clearedDrafts).toEqual(['__draft__']);
+    expect(harness.richSyncs).toEqual(['new-chat-input']);
+    expect(harness.views).toHaveLength(0);
+  });
+
   it('clears the current draft through the canonical rich composer sync', async () => {
     const harness = loadSendHarness([{ sent: true, conversationId: 'a2a-new' }]);
 
@@ -607,5 +693,50 @@ describe('a2a compose guards › send state', () => {
 
     expect(retry.requestId).toBe('req-1');
     expect(prepares).toBe(0);
+  });
+
+  it('bounds settled prepared records globally across cids without evicting an active send', async () => {
+    const state = load().createQuestionSendState({
+      maxPreparedPerComposer: 8,
+      maxPreparedRecords: 2,
+    });
+    const forCid = (cid: string, text: string) => ({
+      target: 'conversation', cid, contactUserId: 'cs_bob', text,
+    });
+    const activeIdentity = forCid('cid-active', 'active');
+    let finishActive: (value: Record<string, any>) => void = () => {};
+    const activeTerminal = new Promise<Record<string, any>>((resolve) => { finishActive = resolve; });
+    const activeSend = state.runSend(activeIdentity, async () => {
+      await state.prepare(activeIdentity, async () => ({ prepared: true, requestId: 'req-active' }));
+      return activeTerminal;
+    });
+    await flushMicrotasks();
+
+    for (const [cid, requestId] of [['cid-one', 'req-1'], ['cid-two', 'req-2'], ['cid-three', 'req-3']]) {
+      await state.prepare(forCid(cid, cid), async () => ({ prepared: true, requestId }));
+    }
+    let activeReprepares = 0;
+    const activeWhileSending = await state.prepare(activeIdentity, async () => {
+      activeReprepares += 1;
+      return { prepared: true, requestId: 'unexpected-active' };
+    });
+    expect(activeWhileSending.requestId).toBe('req-active');
+
+    finishActive({ sent: false });
+    await activeSend;
+    const activeAfterFailure = await state.prepare(activeIdentity, async () => {
+      activeReprepares += 1;
+      return { prepared: true, requestId: 'unexpected-retry' };
+    });
+    let evictedReprepares = 0;
+    const evicted = await state.prepare(forCid('cid-two', 'cid-two'), async () => {
+      evictedReprepares += 1;
+      return { prepared: true, requestId: 'req-2b' };
+    });
+
+    expect(activeAfterFailure.requestId).toBe('req-active');
+    expect(activeReprepares).toBe(0);
+    expect(evicted.requestId).toBe('req-2b');
+    expect(evictedReprepares).toBe(1);
   });
 });

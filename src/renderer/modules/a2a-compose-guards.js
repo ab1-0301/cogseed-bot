@@ -71,6 +71,10 @@
     const maxPreparedPerComposer = Number.isInteger(configuredMax) && configuredMax > 0
       ? configuredMax
       : 16;
+    const configuredGlobalMax = Number(options.maxPreparedRecords);
+    const maxPreparedRecords = Number.isInteger(configuredGlobalMax) && configuredGlobalMax > 0
+      ? configuredGlobalMax
+      : 64;
     const prepared = new Map();
     const sending = new Map();
     let order = 0;
@@ -119,31 +123,58 @@
       return true;
     }
 
-    function trimPrepared(identity) {
+    function recordsForComposer(identity) {
       const key = keys(identity);
       const byCid = prepared.get(key.target);
       const byContact = byCid && byCid.get(key.cid);
-      if (!byContact) return;
       const records = [];
+      if (!byContact) return records;
       for (const [contact, byText] of byContact.entries()) {
         for (const [text, record] of byText.entries()) {
           records.push({ identity: { ...key, contactUserId: contact, text }, record });
         }
       }
-      let excess = records.length - maxPreparedPerComposer;
+      return records;
+    }
+
+    function allPreparedRecords() {
+      const records = [];
+      for (const [target, byCid] of prepared.entries()) {
+        for (const [cid, byContact] of byCid.entries()) {
+          for (const [contactUserId, byText] of byContact.entries()) {
+            for (const [text, record] of byText.entries()) {
+              records.push({ identity: { target, cid, contactUserId, text }, record });
+            }
+          }
+        }
+      }
+      return records;
+    }
+
+    function trimSettled(records, limit) {
+      const settled = records.filter((item) => !item.record.preparing && !get(sending, item.identity));
+      let excess = settled.length - limit;
       if (excess <= 0) return;
-      records.sort((a, b) => a.record.order - b.record.order);
-      for (const item of records) {
+      settled.sort((a, b) => a.record.order - b.record.order);
+      for (const item of settled) {
         if (excess <= 0) break;
-        if (item.record.preparing || get(sending, item.identity)) continue;
         if (remove(prepared, item.identity, item.record)) excess -= 1;
       }
+    }
+
+    function trimPrepared(identity) {
+      trimSettled(recordsForComposer(identity), maxPreparedPerComposer);
+      trimSettled(allPreparedRecords(), maxPreparedRecords);
     }
 
     async function prepare(identity, prepareFn, onRejected) {
       const current = get(prepared, identity);
       if (current) {
-        if (current.requestId) return current;
+        if (current.requestId) {
+          current.order = ++order;
+          trimPrepared(identity);
+          return current;
+        }
         if (current.preparing) return current.preparing;
       }
       const record = { requestId: '', preparing: null, order: ++order };
@@ -197,6 +228,58 @@
     return { prepare, clearPrepared, runSend };
   }
 
+  function createComposerFreshnessState() {
+    const revisions = new Map();
+    let sequence = 0;
+    let surfaceRevision = 0;
+
+    function revisionBucket(target, create) {
+      const key = String(target || '');
+      let bucket = revisions.get(key);
+      if (!bucket && create) {
+        bucket = new Map();
+        revisions.set(key, bucket);
+      }
+      return { key, bucket };
+    }
+
+    function composerRevision(target, cid) {
+      const path = revisionBucket(target, false);
+      return path.bucket ? path.bucket.get(String(cid || '')) || 0 : 0;
+    }
+
+    function bumpComposer(target, cid) {
+      const path = revisionBucket(target, true);
+      const next = ++sequence;
+      path.bucket.set(String(cid || ''), next);
+      return next;
+    }
+
+    function bumpSurface() {
+      surfaceRevision = ++sequence;
+      return surfaceRevision;
+    }
+
+    function capture(target, cid) {
+      const targetKey = String(target || '');
+      const cidKey = String(cid || '');
+      return {
+        target: targetKey,
+        cid: cidKey,
+        composerRevision: composerRevision(targetKey, cidKey),
+        surfaceRevision,
+      };
+    }
+
+    function matches(token) {
+      if (!token || typeof token !== 'object') return false;
+      return token.surfaceRevision === surfaceRevision
+        && token.composerRevision === composerRevision(token.target, token.cid);
+    }
+
+    return { bumpComposer, bumpSurface, capture, matches };
+  }
+
   /**
    * Resolve the block reason plus its localized message, so the caller does not need
    * to know the key mapping.
@@ -221,6 +304,7 @@
     countContactMentions,
     questionRoute,
     createQuestionSendState,
+    createComposerFreshnessState,
     REASONS,
   };
   if (typeof window !== 'undefined') {
