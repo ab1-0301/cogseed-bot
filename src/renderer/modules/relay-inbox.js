@@ -433,10 +433,6 @@
               ? { workspace: spaceValue === 'custom' && pathInput ? pathInput.value : '' }
               : {}),
             assistantAgentId: agentInput ? agentInput.value : '',
-            messageId: message.messageId,
-            fromAccount: message.fromAccount,
-            fromName: message.fromName || '',
-            text: message.text,
           });
           if (!result || result.confirmed === false) {
             const code = String((result && result.error) || '');

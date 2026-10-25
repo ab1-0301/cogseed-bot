@@ -16,15 +16,20 @@ describe('a2a reception › pending after restart', () => {
         role: 'receiver', peer_user_id: 'cs_alice', peer_name: 'Alice', state: 'waiting', exchange_id: cid,
       },
     });
-    // 等待期间的原文只进本地台账（会话记录要等开跑入队时才写），重启后靠它对上。
+    // 等待期间的原文只进会话的主进程绑定（消息记录要等开跑入队时才写）。
     await rememberPendingReception('u1', {
-      conversationId: cid, peerUserId: 'cs_alice', text: '你们的标准折扣是多少？',
+      conversationId: cid,
+      messageId: 'amsg-pending-1',
+      peerUserId: 'cs_alice',
+      peerName: 'Alice',
+      text: '你们的标准折扣是多少？',
     });
 
     const pending = await listPendingReceptions('u1');
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({
       conversationId: cid,
+      messageId: 'amsg-pending-1',
       // 恢复出来的待确认来访必须带对端账号：确认后开跑要用它认「谁在问」。
       fromAccount: 'cs_alice',
       peerName: 'Alice',
@@ -38,14 +43,18 @@ describe('a2a reception › pending after restart', () => {
     await chats.updateConversation('u2', active, {
       a2a: { role: 'receiver', peer_user_id: 'cs_bob', state: 'active', exchange_id: active },
     });
-    await rememberPendingReception('u2', { conversationId: active, peerUserId: 'cs_bob', text: 'hi' });
+    await rememberPendingReception('u2', {
+      conversationId: active, messageId: 'amsg-active', peerUserId: 'cs_bob', text: 'hi',
+    });
 
     const own = 'a2a-0123456789abcdef0126';
     await chats.createConversation('u2', { conversationId: own, title: '我发起的' });
     await chats.updateConversation('u2', own, {
       a2a: { role: 'initiator', peer_user_id: 'cs_bob', state: 'waiting', exchange_id: own },
     });
-    await rememberPendingReception('u2', { conversationId: own, peerUserId: 'cs_bob', text: 'answer' });
+    await rememberPendingReception('u2', {
+      conversationId: own, messageId: 'amsg-own', peerUserId: 'cs_bob', text: 'answer',
+    });
 
     expect(await listPendingReceptions('u2')).toEqual([]);
   });

@@ -91,6 +91,18 @@ const answerMessage = {
 };
 
 describe('a2a relay inbox › reception decision on screen', () => {
+  it('submits only conversation identity and receiver selections for confirmation', () => {
+    const start = source.indexOf("bridge.invoke('a2a.reception.confirm'");
+    const end = source.indexOf('if (!result || result.confirmed === false)', start);
+    const confirmation = source.slice(start, end);
+    expect(confirmation).toContain('conversationId: message.conversationId');
+    expect(confirmation).toContain('assistantAgentId');
+    expect(confirmation).not.toContain('messageId:');
+    expect(confirmation).not.toContain('fromAccount:');
+    expect(confirmation).not.toContain('fromName:');
+    expect(confirmation).not.toContain('text:');
+  });
+
   it('asks the receiver before anything is answered', async () => {
     const harness = createHarness();
     await harness.push({ type: 'question', message: questionMessage, conversationId: questionMessage.conversationId, awaitingConfirmation: true });

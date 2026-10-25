@@ -26,6 +26,24 @@ const conversationListMock = vi.hoisted(() => ({
     preview: 'Latest',
   }])),
 }));
+const receptionMock = vi.hoisted(() => ({
+  confirmReception: vi.fn(async () => ({
+    marker: { inbound: true, peer_user_id: 'cs_alice', state: 'active' },
+    question: {
+      messageId: 'stored-message',
+      fromAccount: 'cs_alice',
+      conversationId: 'a2a-0123456789abcdef0123',
+      text: 'stored question',
+      fromName: 'Alice',
+    },
+  })),
+  handleInboundQuestion: vi.fn(async () => ({ accepted: false, reason: 'rejected' })),
+  declineReception: vi.fn(async () => ({ error: 'not waiting' })),
+  listPendingReceptions: vi.fn(async () => []),
+}));
+const receptionRunMock = vi.hoisted(() => ({
+  runReception: vi.fn(async () => ({ status: 'answered' })),
+}));
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -45,6 +63,12 @@ vi.mock('../../../src/main/logger', () => ({
 }));
 vi.mock('../../../src/main/features/a2a/outbound', () => outboundMock);
 vi.mock('../../../src/main/features/a2a/conversation-list', () => conversationListMock);
+vi.mock('../../../src/main/features/a2a/reception-service', () => receptionMock);
+vi.mock('../../../src/main/features/a2a/reception-run', () => receptionRunMock);
+vi.mock('../../../src/main/features/a2a/reception-nudge', () => ({
+  scheduleReceptionNudge: vi.fn(),
+  cancelReceptionNudge: vi.fn(),
+}));
 vi.mock('../../../src/main/features/a2a/relay-pump', () => ({ startRelayPump: vi.fn() }));
 vi.mock('../../../src/main/features/contacts/presence', () => ({ startPresenceHeartbeat: vi.fn() }));
 
@@ -56,6 +80,8 @@ beforeEach(async () => {
   outboundMock.sendA2AQuestion.mockClear();
   outboundMock.prepareA2AQuestion.mockClear();
   conversationListMock.listA2AConversationsForContact.mockClear();
+  receptionMock.confirmReception.mockClear();
+  receptionRunMock.runReception.mockClear();
   vi.resetModules();
   vi.doMock('../../../src/main/ipc/local_agents', () => ({ invokeHandlers: {} }));
   const users = await import('../../../src/main/features/users');
@@ -131,5 +157,33 @@ describe('ipc > A2A conversation directory', () => {
 
     expect(outboundMock.prepareA2AQuestion).toHaveBeenCalledWith('u1', 'cs_alice');
     expect(result).toEqual({ ok: true, prepared: true, requestId: 'request-1' });
+  });
+
+  it('ignores renderer-supplied question data and runs only the main-owned pending payload', async () => {
+    const result = await call('a2a.reception.confirm', {
+      conversationId: 'a2a-0123456789abcdef0123',
+      workspace: '',
+      assistantAgentId: '',
+      messageId: 'tampered-message',
+      fromAccount: 'cs_attacker',
+      fromName: 'Mallory',
+      text: 'tampered question',
+    });
+
+    expect(receptionMock.confirmReception).toHaveBeenCalledWith('u1', {
+      conversationId: 'a2a-0123456789abcdef0123',
+      workspace: '',
+      assistantAgentId: '',
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(receptionRunMock.runReception).toHaveBeenCalledWith('u1', {
+      messageId: 'stored-message',
+      fromAccount: 'cs_alice',
+      conversationId: 'a2a-0123456789abcdef0123',
+      text: 'stored question',
+      fromName: 'Alice',
+    });
+    expect(result).toMatchObject({ ok: true, confirmed: true, started: true });
+    expect(result).not.toHaveProperty('question');
   });
 });

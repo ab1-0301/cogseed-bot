@@ -50,6 +50,11 @@ export interface A2AExtensionError {
 export type A2AExtensionResult = { ok: true; value: A2AExtension } | A2AExtensionError;
 
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const A2A_CONVERSATION_ID = /^a2a-[0-9a-f]{20}$/;
+
+export function isA2AConversationId(value: unknown): value is string {
+  return typeof value === 'string' && A2A_CONVERSATION_ID.test(value);
+}
 
 /**
  * Legacy deterministic account-pair fallback id.
@@ -102,7 +107,7 @@ export function buildA2AExtension(input: {
   const visibility: A2AVisibility = A2A_VISIBILITIES.includes(input.visibility) ? input.visibility : 'local';
   const kind: A2AKind = A2A_KINDS.includes(input.kind) ? input.kind : 'question';
   const conversationId = boundedString(input.conversation_id, 120);
-  if (!conversationId) throw new Error('a2a conversation id is required');
+  if (!isA2AConversationId(conversationId)) throw new Error('a2a conversation id is invalid');
   const recipient = boundedString(input.recipient_user, 128);
   if (visibility === 'cross' && !recipient) throw new Error('a cross a2a message requires a recipient');
   if (visibility === 'local' && recipient) throw new Error('a local a2a message cannot name a peer recipient');
@@ -127,7 +132,7 @@ export function parseA2AExtension(extensions: unknown): A2AExtensionResult {
   const value = raw as Record<string, unknown>;
 
   const conversationId = boundedString(value.conversation_id, 120);
-  if (!conversationId.startsWith('a2a-')) return { ok: false, reason: 'a2a_conversation_id_invalid' };
+  if (!isA2AConversationId(conversationId)) return { ok: false, reason: 'a2a_conversation_id_invalid' };
 
   const kind = boundedString(value.kind, 20) as A2AKind;
   if (!A2A_KINDS.includes(kind)) return { ok: false, reason: 'a2a_kind_invalid' };

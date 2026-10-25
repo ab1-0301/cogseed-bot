@@ -1835,6 +1835,22 @@ if (!gotLock) {
       preferIdle: true,
       maxSliceMs: 20_000,
     });
+    registerDeferred('contacts:retry-a2a-deletion-cleanup', async () => {
+      const contacts = await import('./features/contacts/store');
+      await contacts.retryPendingContactCleanup(users.getActiveUserId());
+    }, 'serial', 0, {
+      resourceClass: 'disk',
+      preferIdle: true,
+      maxSliceMs: 10_000,
+    });
+    registerDeferred('a2a:recover-outbound-intents', async () => {
+      const outbound = await import('./features/a2a/outbound');
+      await outbound.recoverA2AOutboundIntents(users.getActiveUserId());
+    }, 'serial', 0, {
+      resourceClass: 'network',
+      preferIdle: true,
+      maxSliceMs: 20_000,
+    });
     // In-app update check. Silent by design: failures are logged and swallowed
     // inside the feature; a surfaced reminder is broadcast to the renderer.
     // Skipped in the packaged launch smoke so the smoke run never touches the

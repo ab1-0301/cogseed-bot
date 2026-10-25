@@ -322,9 +322,9 @@ describe('a2a compose guards › question route', () => {
   it('routes a send inside an a2a thread as continue', () => {
     const guards = load();
     expect(guards.questionRoute({
-      contactUserId: 'cs_bob', threadConversationId: 'a2a-live', requestId: '',
+      contactUserId: 'cs_bob', threadConversationId: 'a2a-live', requestId: 'req-follow-up',
     })).toEqual({
-      contactUserId: 'cs_bob', mode: 'continue', conversationId: 'a2a-live',
+      contactUserId: 'cs_bob', mode: 'continue', conversationId: 'a2a-live', requestId: 'req-follow-up',
     });
   });
 
@@ -373,9 +373,9 @@ describe('a2a compose guards › question route', () => {
 
     await harness.tryA2ASend('conversation', 'a2a-live', '@Bob hello');
 
-    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.prepareRequests).toHaveLength(1);
     expect(harness.sendRequests).toEqual([{
-      contactUserId: 'cs_bob', mode: 'continue', conversationId: 'a2a-live', text: 'hello',
+      contactUserId: 'cs_bob', mode: 'continue', conversationId: 'a2a-live', requestId: 'req-1', text: 'hello',
     }]);
   });
 

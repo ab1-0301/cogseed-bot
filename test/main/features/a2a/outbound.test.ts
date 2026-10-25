@@ -37,6 +37,14 @@ async function seedContact() {
   });
 }
 
+async function reAddContact() {
+  const contacts = await import('../../../../src/main/features/contacts/store');
+  const request = await contacts.requestAdd(USER, {
+    phone: '13800001234', peerUserId: PEER, peerName: 'Alice',
+  });
+  await contacts.acceptRequest(USER, request.id);
+}
+
 function readIndexedConversation(conversationId: string): Record<string, any> | undefined {
   const indexFile = path.join(tmp, USER, 'cloud', 'chats', '_index.json');
   const rows = JSON.parse(fs.readFileSync(indexFile, 'utf8')) as Array<Record<string, any>>;
@@ -123,20 +131,30 @@ describe('a2a outbound › the initiator conversation', () => {
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
     const { a2aConversationId } = await import('../../../../src/main/features/a2a/extensions');
     const chats = await import('../../../../src/main/features/chats');
-    const send = vi.fn(async () => ({ messageId: 'out-1' }));
+    const send = vi.fn(async (input: any) => {
+      // Local authorization and the visible message must be durable before transport starts.
+      expect((await chats.getConversation(USER, expectedCid))?.a2a).toMatchObject({
+        outgoing: true,
+        peer_user_id: PEER,
+        state: 'active',
+      });
+      expect(record).toHaveBeenCalledTimes(1);
+      return { messageId: 'out-1' };
+    });
     const record = vi.fn(async () => {});
+    const expectedCid = a2aConversationId(ME, PEER);
 
     const result = await sendA2AQuestion(USER, { contactUserId: PEER, text: '报价能给八折吗？' }, { ...deps(), send, record });
 
     // Legacy callers without mode keep the deterministic account-pair conversation.
-    const expectedCid = a2aConversationId(ME, PEER);
     expect(result).toEqual({ sent: true, conversationId: expectedCid });
-    expect(send).toHaveBeenCalledWith({
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
       to: PEER,
       conversationId: expectedCid,
       kind: 'question',
       text: '报价能给八折吗？',
-    });
+      requestId: expect.stringMatching(/^legacy-/),
+    }));
     const stored = await chats.getConversation(USER, expectedCid);
     expect(stored?.a2a).toMatchObject({
       outgoing: true,
@@ -151,6 +169,7 @@ describe('a2a outbound › the initiator conversation', () => {
       conversationId: expectedCid,
       actorId: 'user',
       text: '报价能给八折吗？',
+      messageId: expect.stringMatching(/^a2a-out-/),
     }));
   });
 
@@ -209,13 +228,13 @@ describe('a2a outbound › the initiator conversation', () => {
       });
     }
     const contacts = await import('../../../../src/main/features/contacts/store');
-    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
-    expect(await contacts.removeContact(USER, PEER)).toBe(true);
-    expect(await endExchangesWithPeer(USER, PEER)).toBe(2);
+    await expect(contacts.deleteContact(USER, PEER)).resolves.toMatchObject({
+      removed: true, ended: 2, cleanupPending: false,
+    });
     for (const cid of [legacyCid, instanceCid]) {
       await chats.deleteConversation(USER, cid);
     }
-    await seedContact();
+    await reAddContact();
     const before = JSON.stringify([readIndexedConversation(legacyCid), readIndexedConversation(instanceCid)]);
 
     await expect(sendA2AQuestion(USER, { contactUserId: PEER, text: 'legacy' }, {
@@ -257,7 +276,7 @@ describe('a2a outbound › the initiator conversation', () => {
     });
     const chats = await import('../../../../src/main/features/chats');
     const { a2aConversationId, a2aConversationInstanceId } = await import('../../../../src/main/features/a2a/extensions');
-    const { endExchangesWithPeer, reconcileExchangesWithContacts } = await import('../../../../src/main/features/a2a/end-exchange');
+    const { reconcileExchangesWithContacts } = await import('../../../../src/main/features/a2a/end-exchange');
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
     const contacts = await import('../../../../src/main/features/contacts/store');
     const legacyCid = a2aConversationId(ME, PEER);
@@ -275,8 +294,9 @@ describe('a2a outbound › the initiator conversation', () => {
     expect(await chats.getConversation(USER, legacyCid)).toBeNull();
     expect(await chats.getConversation(USER, instanceCid)).toBeNull();
 
-    expect(await contacts.removeContact(USER, PEER)).toBe(true);
-    expect(await endExchangesWithPeer(USER, PEER)).toBe(2);
+    await expect(contacts.deleteContact(USER, PEER)).resolves.toMatchObject({
+      removed: true, ended: 2, cleanupPending: false,
+    });
     expect(await reconcileExchangesWithContacts(USER, [otherPeer])).toBe(0);
     await expect(chats.reserveA2AConversationId(USER, legacyCid)).resolves.toMatchObject({
       state: 'deleted', marker: { peer_user_id: PEER, state: 'ended' },
@@ -288,14 +308,7 @@ describe('a2a outbound › the initiator conversation', () => {
       peer_user_id: otherPeer, state: 'active',
     });
 
-    await writeJson(userContactsFile(USER), {
-      version: 1,
-      contacts: [PEER, otherPeer].map((userId) => ({
-        userId,
-        name: userId === PEER ? 'Alice' : 'Bob',
-        addedAt: new Date().toISOString(),
-      })),
-    });
+    await reAddContact();
     const send = vi.fn(async () => ({ messageId: 'must-not-send' }));
     const record = vi.fn(async () => {});
     await expect(sendA2AQuestion(USER, { contactUserId: PEER, text: 'legacy' }, {
@@ -381,10 +394,28 @@ describe('a2a outbound › the initiator conversation', () => {
     await seedContact();
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
     const send = vi.fn(async () => ({ messageId: 'out' }));
+    const record = vi.fn(async () => {});
     const input = { contactUserId: PEER, text: '同一草稿', mode: 'new' as const, requestId: 'req-main-1' };
-    const first = await sendA2AQuestion(USER, input, { ...deps(), send });
-    const retry = await sendA2AQuestion(USER, input, { ...deps(), send });
+    const first = await sendA2AQuestion(USER, input, { ...deps(), send, record });
+    const retry = await sendA2AQuestion(USER, input, { ...deps(), send, record });
     expect(retry.conversationId).toBe(first.conversationId);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a request id rebound to different text before transport', async () => {
+    await seedContact();
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const send = vi.fn(async () => ({ messageId: 'out' }));
+    const record = vi.fn(async () => {});
+    const base = { contactUserId: PEER, mode: 'new' as const, requestId: 'req-bound-text' };
+
+    await expect(sendA2AQuestion(USER, { ...base, text: 'original' }, { ...deps(), send, record }))
+      .resolves.toMatchObject({ sent: true });
+    await expect(sendA2AQuestion(USER, { ...base, text: 'tampered' }, { ...deps(), send, record }))
+      .resolves.toMatchObject({ sent: false, error: 'local_persistence_failed' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(1);
   });
 
   it('does not convert an ordinary conversation on a derived-id collision', async () => {
@@ -436,18 +467,55 @@ describe('a2a outbound › the initiator conversation', () => {
     }
   });
 
-  it('keeps nothing local when delivery fails', async () => {
+  it('keeps a recoverable local intent and stable message when delivery is ambiguous', async () => {
     await seedContact();
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
     const chats = await import('../../../../src/main/features/chats');
     const record = vi.fn(async () => {});
     const send = vi.fn(async () => null);
+    const input = {
+      contactUserId: PEER,
+      text: '发不出去',
+      mode: 'new' as const,
+      requestId: 'req-ambiguous-retry',
+    };
 
-    const result = await sendA2AQuestion(USER, { contactUserId: PEER, text: '发不出去' }, { ...deps(), send, record });
+    const result = await sendA2AQuestion(USER, input, { ...deps(), send, record });
 
     expect(result).toMatchObject({ sent: false, error: 'delivery_failed' });
-    expect(record).not.toHaveBeenCalled();
-    expect(await chats.getConversation(USER, result.conversationId!)).toBeNull();
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(await chats.getConversation(USER, result.conversationId!)).toMatchObject({
+      a2a: expect.objectContaining({ outgoing: true, state: 'active' }),
+    });
+
+    // Simulate process restart: in-memory reservations disappear, durable intent remains.
+    vi.resetModules();
+    const restarted = await import('../../../../src/main/features/a2a/outbound');
+    send.mockResolvedValueOnce({ messageId: 'out-after-restart' });
+    await expect(restarted.recoverA2AOutboundIntents(USER, { ...deps(), send, record }))
+      .resolves.toEqual({ recovered: 1, pending: 0, cancelled: 0 });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls.map(([value]) => value.requestId))
+      .toEqual(['req-ambiguous-retry', 'req-ambiguous-retry']);
+  });
+
+  it('does not relay when local message persistence fails before transport', async () => {
+    await seedContact();
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const send = vi.fn(async () => ({ messageId: 'must-not-send' }));
+    const record = vi.fn(async () => { throw new Error('disk unavailable'); });
+
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER,
+      text: '先落盘再发送',
+      mode: 'new',
+      requestId: 'req-local-write-failure',
+    }, { ...deps(), send, record })).resolves.toMatchObject({
+      sent: false,
+      error: 'local_persistence_failed',
+    });
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
@@ -492,6 +560,7 @@ describe('a2a outbound › the peer assistant reply', () => {
       actorId: a2aPeerAssistantActorId(PEER),
       actorName: 'Alice 的助理',
       text: '最多九折',
+      messageId: answer.messageId,
     });
     expect(a2aPeerAssistantActorId(PEER)).not.toBe(a2aPeerAssistantActorId(ME));
   });
@@ -543,6 +612,8 @@ describe('a2a outbound › hub refusal codes', () => {
     });
 
     expect(result).toMatchObject({ sent: false, error: 'questions_disabled' });
-    expect(record).not.toHaveBeenCalled();
+    // The durable local reservation is written before transport, even when
+    // the Hub then rejects delivery explicitly.
+    expect(record).toHaveBeenCalledTimes(1);
   });
 });

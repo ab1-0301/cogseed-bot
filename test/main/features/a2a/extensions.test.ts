@@ -4,6 +4,7 @@ import {
   a2aConversationId,
   a2aConversationInstanceId,
   buildA2AExtension,
+  isA2AConversationId,
   mayCrossToPeer,
   parseA2AExtension,
   withA2AExtension,
@@ -36,6 +37,22 @@ describe('a2a extension › conversation id', () => {
   it('creates different conversation instances for different request ids', () => {
     expect(a2aConversationInstanceId('cs_alice', 'cs_bob', 'req-1'))
       .not.toBe(a2aConversationInstanceId('cs_alice', 'cs_bob', 'req-2'));
+  });
+
+  it('accepts only the exact lowercase 20-hex A2A conversation id shape', () => {
+    expect(isA2AConversationId(a2aConversationId('cs_alice', 'cs_bob'))).toBe(true);
+    expect(isA2AConversationId(a2aConversationInstanceId('cs_alice', 'cs_bob', 'req-1'))).toBe(true);
+    for (const value of [
+      '',
+      'a2a-',
+      'a2a-0123456789abcdef012',
+      'a2a-0123456789abcdef01234',
+      'a2a-0123456789ABCDEF0123',
+      'a2a-0123456789abcdef012g',
+      '../a2a-0123456789abcdef0123',
+    ]) {
+      expect(isA2AConversationId(value)).toBe(false);
+    }
   });
 });
 
@@ -82,6 +99,8 @@ describe('a2a extension › parse', () => {
   it('rejects a look-alike namespace or a malformed id', () => {
     expect(parseA2AExtension({ other: base }).ok).toBe(false);
     expect(parseA2AExtension({ [A2A_EXTENSION_KEY]: { ...base, conversation_id: 'conv-1' } }))
+      .toMatchObject({ ok: false, reason: 'a2a_conversation_id_invalid' });
+    expect(parseA2AExtension({ [A2A_EXTENSION_KEY]: { ...base, conversation_id: 'a2a-0123456789ABCDEF0123' } }))
       .toMatchObject({ ok: false, reason: 'a2a_conversation_id_invalid' });
   });
 

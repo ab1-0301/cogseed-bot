@@ -48,7 +48,6 @@ import { scheduleReceptionNudge, cancelReceptionNudge } from '../features/a2a/re
 import { startRelayPump } from '../features/a2a/relay-pump';
 import * as outbound from '../features/a2a/outbound';
 import { listA2AConversationsForContact } from '../features/a2a/conversation-list';
-import { endExchangesWithPeer } from '../features/a2a/end-exchange';
 import { startPresenceHeartbeat } from '../features/contacts/presence';
 import * as contactsHub from '../features/contacts/hub-client';
 import * as confirmCards from '../features/group_chat/confirm-cards';
@@ -3722,11 +3721,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   ),
   // 删除联系人（AC-10）：关系结束，双方在本机的 A2A 会话也一起收尾。
   'contacts.remove': async ({ userId }, ctx) => {
-    const peer = String(userId || '');
-    const removed = await contacts.removeContact(ctx.userId, peer);
-    if (!removed) return { removed: false, ended: 0 };
-    const ended = await endExchangesWithPeer(ctx.userId, peer).catch(() => 0);
-    return { removed: true, ended };
+    return contacts.deleteContact(ctx.userId, String(userId || ''));
   },
   'contacts.setDefaultScope': async ({ userId, agentId, workspace }, ctx) => (
     {
@@ -3782,7 +3777,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { accepted: true, awaitingConfirmation: false, started: true, conversationId: outcome.conversationId, marker: outcome.marker };
   },
   // 接收方确认接待（D-04）：waiting → active，然后按这次确认的范围开跑。
-  'a2a.reception.confirm': async ({ conversationId, workspace, spaceId, assistantAgentId, messageId, fromAccount, text, fromName }, ctx) => {
+  'a2a.reception.confirm': async ({ conversationId, workspace, spaceId, assistantAgentId }, ctx) => {
     const confirmed = await confirmReception(ctx.userId, {
       conversationId: String(conversationId || ''),
       workspace,
@@ -3791,10 +3786,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     });
     if ('error' in confirmed) return { confirmed: false, error: confirmed.error };
     cancelReceptionNudge(ctx.userId, String(conversationId || ''));
-    const question = _a2aReceptionQuestion({ messageId, fromAccount, conversationId, text, fromName });
-    // 没有原文就无法回答（例如界面已刷新丢掉那条消息）；确认本身仍然生效。
-    if (!question.text) return { confirmed: true, started: false, marker: confirmed.marker };
-    _startA2AReceptionAnswer(ctx.userId, question);
+    _startA2AReceptionAnswer(ctx.userId, confirmed.question);
     return { confirmed: true, started: true, marker: confirmed.marker };
   },
   // 重启后仍在等本人确认的来访：收件箱本身是渲染层内存，重启即失，主进程这边

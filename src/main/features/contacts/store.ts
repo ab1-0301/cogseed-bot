@@ -18,6 +18,7 @@ import { appendJsonl, readJson, safeId, writeJson } from '../../storage';
 import { createLogger } from '../../logger';
 import {
   userContactHistoryFile,
+  userContactDeletionFencesFile,
   userContactRequestsFile,
   userContactsFile,
 } from '../../paths';
@@ -31,6 +32,13 @@ import {
   hubSendRequestDetailed,
 } from './hub-client';
 import { endExchangesWithPeer, reconcileExchangesWithContacts } from '../a2a/end-exchange';
+import {
+  beginContactDeletionFence,
+  clearContactDeletionFenceForNewRelationship,
+  completeContactDeletionCleanup,
+  listPendingContactDeletionFences,
+  readContactDeletionFence,
+} from './deletion-fence';
 
 const log = createLogger('contacts-store');
 
@@ -193,6 +201,11 @@ export async function listContacts(userId: string): Promise<ContactRecord[]> {
     // 用户选的 agent/工作区清空（下次接待只剩默认值），所以按 userId 合并回来。
     const cached = await readContactsFile(userId).catch(() => ({ version: CONTACTS_VERSION, contacts: [] as ContactRecord[] }));
     const preferences = new Map(cached.contacts.map((row) => [row.userId, row]));
+    const remoteIds = new Set(remote.map((row) => row.accountId));
+    const removedPeers = cached.contacts
+      .map((row) => row.userId)
+      .filter((peerUserId) => !remoteIds.has(peerUserId));
+    for (const peerUserId of removedPeers) await beginContactDeletionFence(userId, peerUserId);
     const contacts = remote.map((row) => {
       const previous = preferences.get(row.accountId);
       return {
@@ -206,6 +219,10 @@ export async function listContacts(userId: string): Promise<ContactRecord[]> {
       };
     });
     await writeContactsFile(userId, contacts);
+    for (const peerUserId of removedPeers) {
+      await cleanupDeletedContact(userId, peerUserId).catch(() => null);
+    }
+    await retryPendingContactCleanup(userId);
     try {
       await reconcileExchangesWithContacts(userId, contacts.map((row) => row.userId));
     } catch {
@@ -228,6 +245,14 @@ export async function listContacts(userId: string): Promise<ContactRecord[]> {
 export async function getCachedContact(userId: string, contactUserId: string): Promise<ContactRecord | null> {
   const target = String(contactUserId || '').trim();
   if (!target) return null;
+  try {
+    if ((await readContactDeletionFence(userId, target))?.fenced) return null;
+  } catch (error) {
+    log.warn('contact deletion fence read failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
   const file = await readContactsFile(assertUserId(userId)).catch(() => null);
   if (!file) return null;
   return file.contacts.find((row) => row.userId === target) || null;
@@ -337,7 +362,14 @@ export function isRequestExpired(request: ContactRequestRecord, now = Date.now()
 
 export async function acceptRequest(userId: string, requestId: string): Promise<ContactRequestRecord | null> {
   if (await hubDecideRequest(requestId, true)) {
+    const before = new Set((await readContactsFile(userId)).contacts.map((row) => row.userId));
     await listContacts(userId).catch(() => []);
+    const after = await readContactsFile(userId);
+    for (const contact of after.contacts) {
+      if (before.has(contact.userId)) continue;
+      await retryContactCleanup(userId, contact.userId);
+      await clearContactDeletionFenceForNewRelationship(userId, contact.userId);
+    }
     return { id: requestId, direction: 'in', state: 'accepted', createdAt: new Date().toISOString() };
   }
   const file = await readRequestsFile(userId);
@@ -359,6 +391,8 @@ export async function acceptRequest(userId: string, requestId: string): Promise<
         addedAt: now,
       }]);
     }
+    await retryContactCleanup(userId, request.peerUserId);
+    await clearContactDeletionFenceForNewRelationship(userId, request.peerUserId);
   }
   return updated;
 }
@@ -375,18 +409,69 @@ export async function rejectRequest(userId: string, requestId: string): Promise<
   return updated;
 }
 
-/** 删除联系人：任一方删除即双向解除（H-13），本机往来记录保留（FR-08）。 */
-export async function removeContact(userId: string, contactUserId: string): Promise<boolean> {
-  if (await hubRemoveContact(contactUserId)) {
-    const cached = await readContactsFile(userId);
-    await writeContactsFile(userId, cached.contacts.filter((row) => row.userId !== contactUserId));
-    return true;
+async function cleanupDeletedContact(
+  userId: string,
+  contactUserId: string,
+): Promise<{ ended: number; cleanupPending: boolean }> {
+  try {
+    const ended = await endExchangesWithPeer(userId, contactUserId);
+    await completeContactDeletionCleanup(userId, contactUserId);
+    return { ended, cleanupPending: false };
+  } catch (error) {
+    log.warn('contact deletion cleanup pending', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { ended: 0, cleanupPending: true };
   }
+}
+
+async function retryContactCleanup(userId: string, contactUserId: string): Promise<boolean> {
+  const fence = await readContactDeletionFence(userId, contactUserId);
+  if (!fence?.fenced || fence.cleanup !== 'pending') return true;
+  return !(await cleanupDeletedContact(userId, contactUserId)).cleanupPending;
+}
+
+export async function retryPendingContactCleanup(
+  userId: string,
+): Promise<{ completed: number; pending: number }> {
+  let completed = 0;
+  let pending = 0;
+  for (const fence of await listPendingContactDeletionFences(userId)) {
+    if (await retryContactCleanup(userId, fence.peerUserId)) completed += 1;
+    else pending += 1;
+  }
+  return { completed, pending };
+}
+
+export async function isContactDeletionFenced(userId: string, contactUserId: string): Promise<boolean> {
+  return (await readContactDeletionFence(userId, contactUserId))?.fenced === true;
+}
+
+export { readContactDeletionFence };
+
+/** Persist the security fence before removing the relation, then finish every exchange. */
+export async function deleteContact(
+  userId: string,
+  contactUserId: string,
+): Promise<{ removed: boolean; ended: number; cleanupPending: boolean }> {
+  const peer = String(contactUserId || '').trim();
+  if (!safeId(peer)) return { removed: false, ended: 0, cleanupPending: false };
   const file = await readContactsFile(userId);
-  const next = file.contacts.filter((row) => row.userId !== contactUserId);
-  if (next.length === file.contacts.length) return false;
+  const hadLocalContact = file.contacts.some((row) => row.userId === peer);
+  if (!hadLocalContact && !hubConfigured()) return { removed: false, ended: 0, cleanupPending: false };
+  await beginContactDeletionFence(userId, peer);
+  const removedRemotely = await hubRemoveContact(peer);
+  const next = file.contacts.filter((row) => row.userId !== peer);
+  const removed = removedRemotely || next.length !== file.contacts.length;
+  if (!removed) return { removed: false, ended: 0, cleanupPending: true };
   await writeContactsFile(userId, next);
-  return true;
+  const cleanup = await cleanupDeletedContact(userId, peer);
+  return { removed: true, ...cleanup };
+}
+
+/** Compatibility shape for feature callers; deletion still uses the fenced workflow. */
+export async function removeContact(userId: string, contactUserId: string): Promise<boolean> {
+  return (await deleteContact(userId, contactUserId)).removed;
 }
 
 export async function setDefaultScope(
@@ -454,4 +539,5 @@ export const __paths = {
   contacts: userContactsFile,
   requests: userContactRequestsFile,
   history: userContactHistoryFile,
+  deletionFences: userContactDeletionFencesFile,
 };

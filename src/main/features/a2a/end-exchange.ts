@@ -18,20 +18,13 @@ export async function endExchangesWithPeer(userId: string, peerUserId: string): 
   const peer = String(peerUserId || '').trim();
   if (!peer) return 0;
   const { updateA2AMarkersIncludingDeletedAtomic } = await import('../chats');
-  try {
-    const ended = await updateA2AMarkersIncludingDeletedAtomic(userId, (marker) => {
-      if (marker.peer_user_id !== peer || marker.state === 'ended') return null;
-      if (!canTransitionA2AState(marker.state, 'ended')) return null;
-      return transitionA2AConversation(marker, 'ended');
-    });
-    if (ended) log.info('exchanges ended with a removed contact', { ended });
-    return ended;
-  } catch (error) {
-    log.warn('ending exchanges failed', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return 0;
-  }
+  const ended = await updateA2AMarkersIncludingDeletedAtomic(userId, (marker) => {
+    if (marker.peer_user_id !== peer || marker.state === 'ended') return null;
+    if (!canTransitionA2AState(marker.state, 'ended')) return null;
+    return transitionA2AConversation(marker, 'ended');
+  });
+  if (ended) log.info('exchanges ended with a removed contact', { ended });
+  return ended;
 }
 
 /** Reconcile every still-live A2A peer against the Hub-authoritative roster. */

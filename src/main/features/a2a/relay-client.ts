@@ -70,11 +70,15 @@ export async function sendRelayMessageDetailed(input: {
   conversationId: string;
   kind: RelayMessage['kind'];
   text: string;
+  requestId?: string;
 }): Promise<{ ok: true; messageId: string } | { ok: false; code: string }> {
   const to = String(input.to || '').trim();
   const text = String(input.text || '').trim();
   const conversationId = String(input.conversationId || '').trim();
-  if (!to || !text || !conversationId) return { ok: false, code: 'INVALID_MESSAGE' };
+  const requestId = String(input.requestId || '').trim();
+  if (!to || !text || !conversationId || (input.requestId !== undefined && !requestId)) {
+    return { ok: false, code: 'INVALID_MESSAGE' };
+  }
   const cfg = config();
   if (!cfg) return { ok: false, code: 'HUB_NOT_CONFIGURED' };
   const controller = new AbortController();
@@ -82,8 +86,18 @@ export async function sendRelayMessageDetailed(input: {
   try {
     const res = await fetch(`${cfg.baseUrl}/api/v1/a2a/relay/messages`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.token}` },
-      body: JSON.stringify({ to, conversationId, kind: input.kind, text: text.slice(0, 4000) }),
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${cfg.token}`,
+        ...(requestId ? { 'idempotency-key': requestId } : {}),
+      },
+      body: JSON.stringify({
+        to,
+        conversationId,
+        kind: input.kind,
+        text: text.slice(0, 4000),
+        ...(requestId ? { requestId } : {}),
+      }),
       signal: controller.signal,
     });
     const json = (await res.json().catch(() => null)) as
@@ -109,6 +123,7 @@ export async function sendRelayMessage(input: {
   conversationId: string;
   kind: RelayMessage['kind'];
   text: string;
+  requestId?: string;
 }): Promise<{ messageId: string } | null> {
   const sent = await sendRelayMessageDetailed(input);
   return sent.ok ? { messageId: sent.messageId } : null;

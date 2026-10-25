@@ -13522,21 +13522,18 @@ async function _tryA2AContactSend(target, cid, raw) {
     context.clearedFreshness = null;
   };
   return sendState.runSend(sendIdentity, async (claimLatestContext) => {
-    let preparedRecord = null;
-    if (!threadPeer) {
-      preparedRecord = await _a2aPreparedRequest(target, cid, contactId, text);
-      if (!preparedRecord) {
-        const message = typeof t === 'function'
-          ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
-          : '没能发给对方，请稍后重试';
-        if (typeof uiAlert === 'function') await uiAlert(message);
-        return { handled: true };
-      }
+    const preparedRecord = await _a2aPreparedRequest(target, cid, contactId, text);
+    if (!preparedRecord) {
+      const message = typeof t === 'function'
+        ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
+        : '没能发给对方，请稍后重试';
+      if (typeof uiAlert === 'function') await uiAlert(message);
+      return { handled: true };
     }
     const route = guards.questionRoute({
       contactUserId: contactId,
       threadConversationId: threadPeer ? cid : '',
-      requestId: preparedRecord ? preparedRecord.requestId : '',
+      requestId: preparedRecord.requestId,
     });
     let result = null;
     try {
@@ -13553,7 +13550,7 @@ async function _tryA2AContactSend(target, cid, raw) {
       return { handled: true };
     }
 
-    if (preparedRecord) _clearA2APreparedRequest(target, cid, contactId, text, preparedRecord);
+    _clearA2APreparedRequest(target, cid, contactId, text, preparedRecord);
     const context = typeof claimLatestContext === 'function' ? claimLatestContext() : null;
     if (!context) return { handled: true };
     const expectedView = target === 'new-chat' ? 'new-chat' : 'conversation';

@@ -5,7 +5,7 @@ import * as path from 'node:path';
 
 const USER = 'u-receiver';
 const PEER = 'cs_sender';
-const CID = 'a2a-concurrent-confirm';
+const CID = 'a2a-0123456789abcdef0123';
 let tmp: string;
 let previous: string | undefined;
 
@@ -28,6 +28,13 @@ async function seedWaitingConversation() {
   await chats.createConversation(USER, { conversationId: CID, title: 'incoming' });
   await chats.updateConversation(USER, CID, {
     a2a: { role: 'receiver', peer_user_id: PEER, state: 'waiting', exchange_id: CID },
+    a2a_pending_reception: {
+      messageId: 'amsg-pending',
+      conversationId: CID,
+      peerUserId: PEER,
+      text: 'pending question',
+      receivedAt: new Date().toISOString(),
+    },
   });
   return chats;
 }
@@ -52,8 +59,8 @@ describe('a2a exchange lifecycle concurrency', () => {
 
     vi.doMock('../../../../src/main/features/chats', () => ({
       ...chats,
-      createConversation: async (...args: Parameters<typeof chats.createConversation>) => {
-        const result = await chats.createConversation(...args);
+      admitInboundA2AConversationAtomic: async (...args: Parameters<typeof chats.admitInboundA2AConversationAtomic>) => {
+        const result = await chats.admitInboundA2AConversationAtomic(...args);
         markCreated();
         await createdRelease;
         return result;
@@ -74,7 +81,7 @@ describe('a2a exchange lifecycle concurrency', () => {
     releaseCreated();
 
     await expect(inbound).resolves.toEqual({ accepted: false, reason: 'not_contact' });
-    expect((await chats.getConversation(USER, CID))?.a2a).toBeUndefined();
+    expect((await chats.getConversation(USER, CID))?.a2a).toMatchObject({ state: 'ended' });
   });
 
   it('does not let an inbound merge resurrect an exchange ended by contact deletion', async () => {
@@ -82,6 +89,7 @@ describe('a2a exchange lifecycle concurrency', () => {
     const chats = await seedWaitingConversation();
     await chats.updateConversation(USER, CID, {
       a2a: { role: 'receiver', peer_user_id: PEER, state: 'active', exchange_id: CID },
+      a2a_pending_reception: undefined,
     });
     let markMergeReady!: () => void;
     const mergeReady = new Promise<void>((resolve) => { markMergeReady = resolve; });
@@ -92,25 +100,31 @@ describe('a2a exchange lifecycle concurrency', () => {
 
     vi.doMock('../../../../src/main/features/chats', () => ({
       ...chats,
-      updateConversation: async (...args: Parameters<typeof chats.updateConversation>) => {
-        if (args[2].a2a?.state === 'active') {
-          markMergeReady();
-          await mergeRelease;
-        }
-        return chats.updateConversation(...args);
+      admitInboundA2AConversationAtomic: async (...args: Parameters<typeof chats.admitInboundA2AConversationAtomic>) => {
+        const input = args[1];
+        return chats.admitInboundA2AConversationAtomic(args[0], {
+          ...input,
+          decide: async (...decideArgs: Parameters<typeof input.decide>) => {
+            const decision = await input.decide(...decideArgs);
+            if (decision?.marker.state === 'active') {
+              markMergeReady();
+              await mergeRelease;
+            }
+            return decision;
+          },
+        });
       },
-      updateConversationAtomic: async (...args: any[]) => {
-        const mutate = args[2];
-        return chats.updateConversationAtomic(args[0], args[1], async (current: any) => {
-          const updates = await mutate(current);
+      updateConversationAtomic: async (...args: any[]) => (
+        chats.updateConversationAtomic(args[0], args[1], async (current: any) => {
+          const updates = await args[2](current);
           if (updates?.a2a?.state === 'active') {
             markMergeReady();
             await mergeRelease;
           }
           if (updates?.a2a?.state === 'ended') markEndedWritten();
           return updates;
-        }, args[3]);
-      },
+        }, args[3])
+      ),
       updateA2AMarkersIncludingDeletedAtomic: async (...args: any[]) => (
         chats.updateA2AMarkersIncludingDeletedAtomic(args[0], async (marker: any) => {
           const next = await args[1](marker);

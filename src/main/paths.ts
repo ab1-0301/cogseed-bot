@@ -124,6 +124,7 @@ export const userLocalRoot  = (uid: string) => path.join(userRoot(uid), 'local')
 export const userContactsFile         = (uid: string) => path.join(userLocalRoot(uid), 'contacts.json');
 export const userContactRequestsFile  = (uid: string) => path.join(userLocalRoot(uid), 'contact-requests.json');
 export const userContactHistoryFile   = (uid: string) => path.join(userLocalRoot(uid), 'contact-history.jsonl');
+export const userContactDeletionFencesFile = (uid: string) => path.join(userLocalRoot(uid), 'contact-deletion-fences.json');
 // A2A 请示（D-7）：接收方本人对助理拟回复的裁决，只存本机。
 export const userA2AConsultationsFile   = (uid: string) => path.join(userLocalRoot(uid), 'a2a-consultations.json');
 // A2A 接待运行台账（AC-04）：受理过的 relay 消息与结果，挡住重复投递与重复运行。

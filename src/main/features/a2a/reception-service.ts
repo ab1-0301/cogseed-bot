@@ -14,14 +14,13 @@ import * as path from 'node:path';
 import { safeId } from '../../storage';
 import { createLogger } from '../../logger';
 import {
-  createConversation,
-  getConversation,
-  reserveA2AConversationId,
+  admitInboundA2AConversationAtomic,
   updateConversationAtomic,
 } from '../chats';
 import { getCachedContact } from '../contacts/store';
 import { isInboundMarker, parseA2AConversationMarker, transitionA2AConversation, type A2AConversationMarker } from './conversation-marker';
 import { planInboundA2A } from './inbound';
+import { isA2AConversationId } from './extensions';
 
 const log = createLogger('a2a-reception-service');
 
@@ -30,6 +29,7 @@ export interface InboundQuestion {
   fromAccount: string;
   conversationId: string;
   text: string;
+  createdAt?: string;
   /** 对端显示名（Hub 联表带回）；没有就退回账号。 */
   fromName?: string;
 }
@@ -47,36 +47,19 @@ export type InboundDecision =
   | { accepted: true; outcome: ReceptionOutcome }
   | { accepted: false; reason: 'not_contact' | 'rejected' | 'conversation_unavailable' };
 
-/** 找到承载这次交换的本地会话；没有就建一个，并写明它是接访侧。 */
-async function ensureReceptionConversation(userId: string, message: InboundQuestion): Promise<string> {
-  const cid = message.conversationId;
-  const reservation = await reserveA2AConversationId(userId, cid);
-  if (reservation.state === 'live') return cid;
-  if (reservation.state === 'deleted' && reservation.marker?.state === 'ended') {
-    throw new Error('terminal a2a conversation tombstone');
-  }
-  const who = String(message.fromName || '').trim() || message.fromAccount;
-  // 会话删除是软删除（回收站）：关系还在、交换没结束，对端再来问就把同一条会话
-  // 接上，而不是让这次交换永久不可达。真正「结束」只有删除联系人（AC-10）。
-  await createConversation(userId, {
-    conversationId: cid,
-    title: `${who} 的来访`,
-    reviveDeletedA2AForPeer: message.fromAccount,
-  });
-  return cid;
-}
-
 /**
  * Decide what to do with an inbound question, persisting the marker.
  *
- * `existingMarker` is re-read from the conversation rather than trusted from the
- * caller: the marker is the authorization for future runs, so it must come from
- * storage every time.
+ * Marker and pending question binding are read and written in one canonical
+ * conversation transaction; renderer data never becomes confirmation authority.
  */
 export async function handleInboundQuestion(userId: string, message: InboundQuestion): Promise<InboundDecision> {
   const fromAccount = String(message.fromAccount || '').trim();
   const cid = String(message.conversationId || '').trim();
-  if (!fromAccount || !cid) return { accepted: false, reason: 'rejected' };
+  const messageId = String(message.messageId || '').trim();
+  if (!fromAccount || !messageId || !isA2AConversationId(cid)) {
+    return { accepted: false, reason: 'rejected' };
+  }
 
   // 不是联系人 → 不建会话、不叫助理（relay 端点不校验关系，这一关必须在这里）。
   const contact = await getCachedContact(userId, fromAccount);
@@ -85,34 +68,32 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
     return { accepted: false, reason: 'not_contact' };
   }
 
-  let conversationId: string;
-  try {
-    conversationId = await ensureReceptionConversation(userId, message);
-  } catch (error) {
-    // 会话 cid 上有墓碑（本人删过这次交换）：不复活、不回答，也不当作运行失败。
-    log.info('a2a question dropped: conversation unavailable', {
-      cid,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return { accepted: false, reason: 'conversation_unavailable' };
-  }
-  let marker: A2AConversationMarker | null = null;
   let needsConfirmation = false;
-  let rejection: 'not_contact' | 'rejected' = 'rejected';
-  await updateConversationAtomic(userId, conversationId, async (current) => {
-    const existingMarker = parseA2AConversationMarker(current.a2a);
-    // ended 是删除关系后的终态；即使联系人后来重新添加，同一交换也不能复活。
-    if (existingMarker?.state === 'ended') return null;
-    const currentContact = await getCachedContact(userId, fromAccount);
-    if (!currentContact) {
-      rejection = 'not_contact';
-      return null;
-    }
-    const plan = planInboundA2A({
+  let rejection = 'rejected';
+  const who = String(message.fromName || '').trim() || contact.name || fromAccount;
+  const admission = await admitInboundA2AConversationAtomic(userId, {
+    conversationId: cid,
+    peerUserId: fromAccount,
+    title: `${who} 的来访`,
+    decide: async (existingMarker, existingPending) => {
+      const currentContact = await getCachedContact(userId, fromAccount);
+      if (!currentContact) {
+        rejection = 'not_contact';
+        return null;
+      }
+      if (existingPending) {
+        const duplicate = existingPending.messageId === messageId
+          && existingPending.peerUserId === fromAccount
+          && existingPending.text === String(message.text || '').slice(0, 4_000);
+        if (!duplicate) return null;
+        needsConfirmation = true;
+        return { marker: existingMarker!, pending: existingPending };
+      }
+      const plan = planInboundA2A({
       extension: {
         // 交换 id 由发起方随消息带来：双方各自从本地 uid 推定会得到两个不同的值，
         // 那样 marker 上的 exchange_id 就永远对不上对端。
-        conversation_id: conversationId,
+        conversation_id: cid,
         kind: 'question',
         visibility: 'cross',
         recipient_user: userId,
@@ -120,36 +101,44 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
       localUserId: userId,
       peerUserId: fromAccount,
       existingMarker,
-    });
-    if ('rejected' in plan) return null;
-    needsConfirmation = plan.needsConfirmation;
-    marker = plan.needsConfirmation
-      ? { ...plan.marker, peer_name: String(message.fromName || '').trim() || currentContact.name }
-      : (existingMarker ?? transitionA2AConversation(plan.marker, 'active'));
-    return { a2a: marker };
-  });
-  if (!marker) {
-    log.info('a2a question dropped after authority recheck', { cid: conversationId, reason: rejection });
-    return { accepted: false, reason: rejection };
-  }
-  if (isInboundMarker(marker) && needsConfirmation) {
-    // 等本人确认期间把原文记进本地台账：渲染层收件箱只是内存，重启后靠它恢复。
-    // 不写会话记录——确认后开跑会正常入队一条，写两处会让问题在气泡里出现两遍。
-    const { rememberPendingReception } = await import('./reception-run');
-    await rememberPendingReception(userId, {
-      conversationId,
-      peerUserId: fromAccount,
-      text: String(message.text || ''),
-    }).catch((error) => {
-      log.warn('pending reception not recorded', {
-        cid: conversationId,
-        error: error instanceof Error ? error.message : String(error),
       });
-    });
+      if ('rejected' in plan) return null;
+      needsConfirmation = plan.needsConfirmation;
+      const marker = plan.needsConfirmation
+        ? { ...plan.marker, peer_name: String(message.fromName || '').trim() || currentContact.name }
+        : (existingMarker ?? transitionA2AConversation(plan.marker, 'active'));
+      return {
+        marker,
+        ...(plan.needsConfirmation ? {
+          pending: {
+            messageId,
+            conversationId: cid,
+            peerUserId: fromAccount,
+            ...(who ? { peerName: who } : {}),
+            text: String(message.text || '').slice(0, 4_000),
+            receivedAt: String(message.createdAt || '').trim() || new Date().toISOString(),
+          },
+        } : { pending: null }),
+      };
+    },
+  });
+  if (!admission.accepted) {
+    const reason = rejection === 'not_contact' ? rejection : 'conversation_unavailable';
+    log.info('a2a question dropped after authority recheck', { cid, reason });
+    return { accepted: false, reason };
+  }
+  if (!(await getCachedContact(userId, fromAccount))) {
+    const { endExchangesWithPeer } = await import('./end-exchange');
+    await endExchangesWithPeer(userId, fromAccount).catch(() => null);
+    return { accepted: false, reason: 'not_contact' };
   }
   return {
     accepted: true,
-    outcome: { conversationId, marker, awaitingConfirmation: needsConfirmation },
+    outcome: {
+      conversationId: admission.conversationId,
+      marker: admission.marker,
+      awaitingConfirmation: needsConfirmation,
+    },
   };
 }
 
@@ -175,16 +164,14 @@ export function normalizeReceptionWorkspace(raw: unknown): string | null | 'inva
 export async function confirmReception(
   userId: string,
   input: { conversationId: string; workspace?: unknown; spaceId?: unknown; assistantAgentId?: unknown },
-): Promise<{ marker: A2AConversationMarker; workspace?: string; assistantAgentId?: string } | { error: string }> {
+): Promise<{
+  marker: A2AConversationMarker;
+  question: InboundQuestion;
+  workspace?: string;
+  assistantAgentId?: string;
+} | { error: string }> {
   const cid = String(input.conversationId || '').trim();
   if (!cid) return { error: 'conversation id is required' };
-  const conversation = await getConversation(userId, cid).catch(() => null);
-  const initialMarker = parseA2AConversationMarker(conversation?.a2a);
-  if (!initialMarker) return { error: 'not an a2a conversation' };
-  if (!isInboundMarker(initialMarker)) return { error: 'not a reception conversation' };
-  if (initialMarker.state !== 'waiting' && initialMarker.state !== 'expired') {
-    return { error: 'reception is not waiting' };
-  }
   // 接待范围按「工作空间（空间）」选，不再让本人手填路径：空间 id → 该空间的
   // workspace 目录；空 = 会话默认工作区。『自定义目录』仍走 workspace 字段。
   const requestedSpace = typeof input.spaceId === 'string' ? input.spaceId.trim() : '';
@@ -225,6 +212,7 @@ export async function confirmReception(
 
   let transitionError = 'not an a2a conversation';
   let next: A2AConversationMarker | null = null;
+  let question: InboundQuestion | null = null;
   await updateConversationAtomic(userId, cid, async (current) => {
     const marker = parseA2AConversationMarker(current.a2a);
     if (!marker) return null;
@@ -234,19 +222,34 @@ export async function confirmReception(
     if (marker.state !== 'waiting' && marker.state !== 'expired') return null;
     transitionError = 'contact not found';
     if (!(await getCachedContact(userId, marker.peer_user_id))) return null;
+    transitionError = 'pending reception not found';
+    const pending = current.a2a_pending_reception;
+    if (!pending || pending.conversationId !== cid || pending.peerUserId !== marker.peer_user_id) return null;
     next = {
       ...transitionA2AConversation(marker, 'active'),
       ...(workspace ? { workspace } : {}),
       ...(assistantAgentId ? { assistant_agent_id: assistantAgentId } : {}),
     };
-    return { a2a: next };
+    question = {
+      messageId: pending.messageId,
+      conversationId: pending.conversationId,
+      fromAccount: pending.peerUserId,
+      ...(pending.peerName ? { fromName: pending.peerName } : {}),
+      text: pending.text,
+    };
+    return { a2a: next, a2a_pending_reception: undefined };
   });
-  if (!next) return { error: transitionError };
+  if (!next || !question) return { error: transitionError };
   if (workspace) {
     const { setCodingProjectDir } = await import('../group_chat/state');
     await setCodingProjectDir(userId, cid, workspace, { explicit: true });
   }
-  return { marker: next, ...(workspace ? { workspace } : {}), ...(assistantAgentId ? { assistantAgentId } : {}) };
+  return {
+    marker: next,
+    question,
+    ...(workspace ? { workspace } : {}),
+    ...(assistantAgentId ? { assistantAgentId } : {}),
+  };
 }
 
 /**
@@ -271,7 +274,7 @@ export async function declineReception(
     transitionError = 'reception is not waiting';
     if (marker.state !== 'waiting') return null;
     next = transitionA2AConversation(marker, 'refused');
-    return { a2a: next };
+    return { a2a: next, a2a_pending_reception: undefined };
   });
   if (!next) return { error: transitionError };
   return { marker: next };
@@ -279,6 +282,7 @@ export async function declineReception(
 
 export interface PendingReception {
   conversationId: string;
+  messageId: string;
   fromAccount: string;
   peerName: string;
   fromName: string;
@@ -294,27 +298,22 @@ export interface PendingReception {
  */
 export async function listPendingReceptions(userId: string): Promise<PendingReception[]> {
   const { listConversations } = await import('../chats');
-  const { readPendingReceptions } = await import('./reception-run');
   const conversations = await listConversations(userId);
-  const waiting = new Map<string, A2AConversationMarker>();
+  const pending: PendingReception[] = [];
   for (const conversation of conversations) {
     const marker = parseA2AConversationMarker((conversation as { a2a?: unknown }).a2a);
     if (!marker || !isInboundMarker(marker) || marker.state !== 'waiting') continue;
-    const cid = String(conversation.conversation_id || '');
-    if (cid) waiting.set(cid, marker);
-  }
-  const pending: PendingReception[] = [];
-  for (const entry of await readPendingReceptions(userId)) {
-    const marker = waiting.get(entry.conversationId);
-    // 只有「确实还在等本人确认」的会话才恢复；已处理/已结束的台账条目不再冒出来。
-    if (!marker) continue;
+    const entry = conversation.a2a_pending_reception;
+    if (!entry || entry.conversationId !== conversation.conversation_id
+      || entry.peerUserId !== marker.peer_user_id) continue;
     pending.push({
       conversationId: entry.conversationId,
+      messageId: entry.messageId,
       fromAccount: String(marker.peer_user_id || entry.peerUserId || ''),
       peerName: String(marker.peer_name || ''),
-      fromName: String(marker.peer_name || ''),
+      fromName: String(entry.peerName || marker.peer_name || ''),
       text: entry.text,
-      ...(entry.at ? { receivedAt: entry.at } : {}),
+      ...(entry.receivedAt ? { receivedAt: entry.receivedAt } : {}),
     });
   }
   return pending;

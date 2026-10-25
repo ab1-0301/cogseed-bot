@@ -98,37 +98,66 @@ describe('contacts store › requests', () => {
 });
 
 describe('contacts store › relationship and history', () => {
-  it('retries failed exchange cleanup on the next authoritative Hub refresh', async () => {
-    const reconcileExchangesWithContacts = vi.fn()
+  it('persists a deletion fence before cleanup and retries it after restart without fencing other peers', async () => {
+    const endExchangesWithPeer = vi.fn()
       .mockRejectedValueOnce(new Error('fail once'))
-      .mockResolvedValueOnce(2);
+      .mockResolvedValue(2);
     vi.doMock('../../../../src/main/features/contacts/hub-client', () => ({
-      hubConfigured: () => true,
+      hubConfigured: () => false,
       hubSendRequestDetailed: async () => ({ ok: false, code: 'HUB_UNREACHABLE' }),
       hubLookupPhone: async () => null,
-      hubListContacts: async () => [],
+      hubListContacts: async () => null,
       hubListRequests: async () => null,
       hubDecideRequest: async () => false,
       hubRemoveContact: async () => false,
       hubSelfAccountId: async () => null,
     }));
     vi.doMock('../../../../src/main/features/a2a/end-exchange', () => ({
-      endExchangesWithPeer: vi.fn(async () => 0),
-      reconcileExchangesWithContacts,
+      endExchangesWithPeer,
+      reconcileExchangesWithContacts: vi.fn(async () => 0),
     }));
     vi.resetModules();
     const s = await store();
     fs.mkdirSync(path.dirname(s.__paths.contacts(USER)), { recursive: true });
     fs.writeFileSync(s.__paths.contacts(USER), JSON.stringify({
       version: 1,
-      contacts: [{ userId: 'cs_alice', name: 'Alice', addedAt: '2026-10-25T00:00:00Z' }],
+      contacts: [
+        { userId: 'cs_alice', name: 'Alice', addedAt: '2026-10-25T00:00:00Z' },
+        { userId: 'cs_bob', name: 'Bob', addedAt: '2026-10-25T00:00:00Z' },
+      ],
     }));
 
-    expect(await s.listContacts(USER)).toEqual([]);
-    expect(await s.listContacts(USER)).toEqual([]);
-    expect(reconcileExchangesWithContacts).toHaveBeenCalledTimes(2);
-    expect(reconcileExchangesWithContacts).toHaveBeenNthCalledWith(1, USER, []);
-    expect(reconcileExchangesWithContacts).toHaveBeenNthCalledWith(2, USER, []);
+    await expect(s.deleteContact(USER, 'cs_alice')).resolves.toMatchObject({
+      removed: true,
+      ended: 0,
+      cleanupPending: true,
+    });
+    expect(await s.isContactDeletionFenced(USER, 'cs_alice')).toBe(true);
+    expect(await s.getCachedContact(USER, 'cs_alice')).toBeNull();
+    expect(await s.getCachedContact(USER, 'cs_bob')).toMatchObject({ userId: 'cs_bob' });
+
+    // The journal is durable, not an in-memory retry flag.
+    vi.resetModules();
+    const restarted = await store();
+    await expect(restarted.retryPendingContactCleanup(USER)).resolves.toMatchObject({ completed: 1 });
+    await expect(restarted.readContactDeletionFence(USER, 'cs_alice')).resolves.toMatchObject({
+      fenced: true,
+      cleanup: 'complete',
+      generation: 1,
+    });
+    expect(endExchangesWithPeer).toHaveBeenCalledTimes(2);
+
+    // A deliberate new relationship advances generation and clears only this peer's fence.
+    const request = await restarted.requestAdd(USER, {
+      phone: '13800001234', peerUserId: 'cs_alice', peerName: 'Alice',
+    });
+    await restarted.acceptRequest(USER, request.id);
+    await expect(restarted.readContactDeletionFence(USER, 'cs_alice')).resolves.toMatchObject({
+      fenced: false,
+      cleanup: 'complete',
+      generation: 2,
+    });
+    expect(await restarted.isContactDeletionFenced(USER, 'cs_bob')).toBe(false);
   });
 
   it('removes a contact but keeps history (FR-08)', async () => {

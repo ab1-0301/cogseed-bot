@@ -120,6 +120,9 @@ export interface Conversation {
    *  paths stay verbatim, so cid uniqueness + §5 isolation are unaffected. */
   /** A2A 会话标识（MVP）：本方角色、对方、接待范围与状态；关系权威仍在 Hub。 */
   a2a?: A2AConversationMarker;
+  /** Main-owned inbound payload while an A2A reception awaits confirmation.
+   * It is claimed and removed atomically with waiting -> active. */
+  a2a_pending_reception?: A2APendingReceptionBinding;
   project_id?: string;
   /** 空间化重构（删项目层）：会话直接挂空间。缺失/空 = orphan 会话，不算任何
    *  空间（任务/产物列表不纳入）。阶段 0 与 project_id 双字段兼容并存。 */
@@ -191,6 +194,15 @@ export interface Conversation {
   /** 任务级引用（空间任务 = 空间会话）：开新任务/已有任务时引用的空间产物与资产。
    *  产物 → 发送时并入消息 references（LLM 可读文件）；资产 → 发送时并入模型上下文块。 */
   task_references?: TaskReference[];
+}
+
+export interface A2APendingReceptionBinding {
+  messageId: string;
+  conversationId: string;
+  peerUserId: string;
+  peerName?: string;
+  text: string;
+  receivedAt: string;
 }
 
 /** 空间任务引用项（持久化在会话记录上，任务级作用域）。 */
@@ -323,6 +335,26 @@ function _normaliseConversation(raw: any, fallbackCid = ''): Conversation | null
   {
     const marker = parseA2AConversationMarker(raw.a2a);
     if (marker) out.a2a = marker;
+  }
+  if (raw.a2a_pending_reception && typeof raw.a2a_pending_reception === 'object') {
+    const pending = raw.a2a_pending_reception as Record<string, unknown>;
+    const messageId = typeof pending.messageId === 'string' ? pending.messageId.trim().slice(0, 160) : '';
+    const conversationId = typeof pending.conversationId === 'string' ? pending.conversationId.trim() : '';
+    const peerUserId = typeof pending.peerUserId === 'string' ? pending.peerUserId.trim().slice(0, 128) : '';
+    const text = typeof pending.text === 'string' ? pending.text.slice(0, 4_000) : '';
+    const receivedAt = typeof pending.receivedAt === 'string' ? pending.receivedAt.trim().slice(0, 80) : '';
+    if (messageId && conversationId === cid && peerUserId && receivedAt) {
+      out.a2a_pending_reception = {
+        messageId,
+        conversationId,
+        peerUserId,
+        ...(typeof pending.peerName === 'string' && pending.peerName.trim()
+          ? { peerName: pending.peerName.trim().slice(0, 200) }
+          : {}),
+        text,
+        receivedAt,
+      };
+    }
   }
   if (typeof raw.space_id === 'string' && raw.space_id) out.space_id = raw.space_id;
   if (typeof raw.origin_auto_task_id === 'string' && raw.origin_auto_task_id) out.origin_auto_task_id = raw.origin_auto_task_id;
@@ -2207,6 +2239,102 @@ export async function reserveA2AConversationId(
   });
 }
 
+export type InboundA2AAdmission =
+  | { accepted: false }
+  | {
+    accepted: true;
+    conversationId: string;
+    marker: A2AConversationMarker;
+    pending?: A2APendingReceptionBinding;
+  };
+
+/** Create/revive/update one inbound A2A row in the canonical chat queue.
+ * Ordinary collisions, peer mismatches, and terminal tombstones are rejected
+ * before any row is changed. The pending payload is committed with the marker. */
+export async function admitInboundA2AConversationAtomic(
+  userId: string,
+  input: {
+    conversationId: string;
+    peerUserId: string;
+    title: string;
+    decide: (
+      current: A2AConversationMarker | null,
+      pending: A2APendingReceptionBinding | null,
+    ) => Promise<{ marker: A2AConversationMarker; pending?: A2APendingReceptionBinding | null } | null>,
+  },
+): Promise<InboundA2AAdmission> {
+  const cid = String(input.conversationId || '').trim();
+  if (!safeId(cid)) return { accepted: false };
+  let touchedMessages = false;
+  const result = await _withConversationIndexStore(userId, async (store) => {
+    const target = await store.findTarget(cid);
+    const current = target?.conversation;
+    const marker = parseA2AConversationMarker(current?.a2a);
+    if (current && (!marker
+      || marker.peer_user_id !== input.peerUserId
+      || marker.exchange_id !== cid
+      || marker.state === 'ended')) return { accepted: false } as const;
+    const pending = current?.a2a_pending_reception || null;
+    const decision = await input.decide(marker, pending);
+    if (!decision) return { accepted: false } as const;
+    if (decision.marker.peer_user_id !== input.peerUserId
+      || decision.marker.exchange_id !== cid
+      || decision.marker.state === 'ended') return { accepted: false } as const;
+    const now = nowIso();
+    if (target) {
+      const wasDeleted = isDeletedConversation(target.conversation);
+      const next = _stampConversationSync(userId, {
+        ...target.conversation,
+        ...(wasDeleted ? { _cogseed_result_generation: `cogseed-generation-${genId12()}` } : {}),
+        title: wasDeleted && input.title ? normaliseConversationTitle(input.title) : target.conversation.title,
+        a2a: decision.marker,
+        updated_at: now,
+      });
+      if (decision.pending === null) delete next.a2a_pending_reception;
+      else if (decision.pending) next.a2a_pending_reception = decision.pending;
+      delete next.deleted_at;
+      await store.persistTarget(target, next);
+      touchedMessages = wasDeleted;
+      return {
+        accepted: true,
+        conversationId: cid,
+        marker: decision.marker,
+        ...(next.a2a_pending_reception ? { pending: next.a2a_pending_reception } : {}),
+      } as const;
+    }
+    const created: Conversation = _stampConversationSync(userId, {
+      conversation_id: cid,
+      _cogseed_result_generation: `cogseed-generation-${genId12()}`,
+      title: normaliseConversationTitle(input.title),
+      kind: 'normal',
+      agent_id: '',
+      skill_id: '',
+      session_id: buildConversationSessionId(cid),
+      created_at: now,
+      updated_at: now,
+      agent_ids: [],
+      commander_in_chat: false,
+      participant_summary_updated_at: now,
+      a2a: decision.marker,
+      ...(decision.pending ? { a2a_pending_reception: decision.pending } : {}),
+    });
+    await store.insert('', created);
+    touchedMessages = true;
+    return {
+      accepted: true,
+      conversationId: cid,
+      marker: decision.marker,
+      ...(decision.pending ? { pending: decision.pending } : {}),
+    } as const;
+  });
+  if (result.accepted && touchedMessages) {
+    const msgFile = conversationMessageFile(userId, cid, null);
+    await fsp.mkdir(path.dirname(msgFile), { recursive: true });
+    await fsp.writeFile(msgFile, '', { flag: 'a' });
+  }
+  return result;
+}
+
 /** Mutate only valid A2A markers under the canonical per-user write queue.
  * Unlike ordinary conversation APIs this includes tombstones, while retaining
  * their deletion metadata and exposing no deleted record fields to callers. */
@@ -2229,6 +2357,7 @@ export async function updateA2AMarkersIncludingDeletedAtomic(
         a2a: nextMarker,
         updated_at: nowIso(),
       });
+      if (nextMarker.state === 'ended') delete next.a2a_pending_reception;
       await store.persistTarget(target, next);
       updated += 1;
     }

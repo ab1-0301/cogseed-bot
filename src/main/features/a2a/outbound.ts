@@ -11,7 +11,7 @@
  * 三条边界：
  * - 只能问联系人（关系权威在 Hub，本地缓存里没有就是没有）；
  * - 新实例 id 由**本方账号 + 对方账号 + request id**派生，本方账号 id 仍以 Hub 为唯一来源；
- * - 送不出去就不在本地留一条"看起来发出去了"的气泡：先 relay，成功后才落库。
+ * - 发送意图、marker 与稳定消息 id 先持久化，再以同一 request id relay；模糊失败可恢复且不重复记录。
  */
 
 import { randomUUID } from 'node:crypto';
@@ -32,6 +32,14 @@ import {
   type A2AConversationMarker,
 } from './conversation-marker';
 import { sendRelayMessageDetailed, type RelayMessage } from './relay-client';
+import {
+  beginA2AOutboundIntent,
+  finishA2AOutboundIntent,
+  legacyA2ARequestId,
+  listRecoverableA2AOutboundIntents,
+  markA2AOutboundPrepared,
+  outboundMessageId,
+} from './outbound-intent';
 
 const log = createLogger('a2a-outbound');
 
@@ -58,6 +66,7 @@ export interface OutboundDeps {
     conversationId: string;
     kind: RelayMessage['kind'];
     text: string;
+    requestId: string;
   }) => Promise<{ messageId: string } | null>;
   /** 带错误码的发送（缺省用真实 relay）；给了它就不再用 `send`。 */
   sendDetailed?: (input: {
@@ -65,6 +74,7 @@ export interface OutboundDeps {
     conversationId: string;
     kind: RelayMessage['kind'];
     text: string;
+    requestId: string;
   }) => Promise<{ ok: true; messageId: string } | { ok: false; code: string }>;
   selfAccountId?: () => Promise<string | null>;
   record?: (input: {
@@ -73,6 +83,7 @@ export interface OutboundDeps {
     actorId: string;
     actorName: string;
     text: string;
+    messageId: string;
   }) => Promise<void>;
   newRequestId?: () => string;
 }
@@ -129,6 +140,7 @@ async function recordConversationMessage(input: {
   actorId: string;
   actorName: string;
   text: string;
+  messageId: string;
   withinConversationWrite?: boolean;
 }): Promise<void> {
   const bus = await import('../group_chat/bus');
@@ -149,6 +161,7 @@ async function recordConversationMessage(input: {
     internalControl: true,
     skipKstarRouting: true,
     skipConversationActivityBump: input.withinConversationWrite === true,
+    messageId: input.messageId,
   } as never);
 }
 
@@ -236,6 +249,106 @@ async function resolveConversationId(
   return marker && marker.peer_user_id === peerUserId && marker.state !== 'ended' ? cid : null;
 }
 
+async function dispatchA2AOutboundIntent(
+  userId: string,
+  input: {
+    peerUserId: string;
+    peerName: string;
+    conversationId: string;
+    text: string;
+    requestId: string;
+    intent: Awaited<ReturnType<typeof beginA2AOutboundIntent>>;
+  },
+  deps: OutboundDeps,
+): Promise<SendQuestionResult> {
+  const { peerUserId, peerName, conversationId, text, requestId, intent } = input;
+  const messageId = outboundMessageId(requestId);
+  let marker: A2AConversationMarker;
+  try {
+    marker = await ensureInitiatorConversation(userId, { conversationId, peerUserId, peerName });
+    if (marker.state === 'ended') {
+      await finishA2AOutboundIntent(userId, intent.key, { status: 'cancelled', error: 'contact not found' });
+      return { sent: false, conversationId, error: 'not_contact' };
+    }
+    if (!intent.entry.localPreparedAt) {
+      await (deps.record ?? recordConversationMessage)({
+        userId,
+        conversationId,
+        actorId: 'user',
+        actorName: 'user',
+        text,
+        messageId,
+      });
+      await markA2AOutboundPrepared(userId, intent.key);
+      await appendHistory(userId, {
+        contactUserId: peerUserId,
+        direction: 'out',
+        summary: text.slice(0, 200),
+        at: new Date().toISOString(),
+      }).catch((error) => {
+        log.warn('outbound contact history append failed', {
+          conversationId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+  } catch (error) {
+    await finishA2AOutboundIntent(userId, intent.key, {
+      status: 'retry_pending',
+      error: error instanceof Error ? error.message : String(error),
+    }).catch(() => null);
+    log.warn('outbound question local preparation failed', {
+      conversationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { sent: false, conversationId, error: 'local_persistence_failed' };
+  }
+
+  if (!(await getCachedContact(userId, peerUserId))) {
+    const { endExchangesWithPeer } = await import('./end-exchange');
+    await endExchangesWithPeer(userId, peerUserId);
+    await finishA2AOutboundIntent(userId, intent.key, { status: 'cancelled', error: 'contact not found' });
+    return { sent: false, conversationId, error: 'not_contact' };
+  }
+
+  let failure: string | null = null;
+  let relayMessageId = '';
+  if (deps.send) {
+    const sent = await deps.send({ to: peerUserId, conversationId, kind: 'question', text, requestId }).catch(() => null);
+    if (!sent) failure = 'delivery_failed';
+    else relayMessageId = sent.messageId;
+  } else {
+    const sendDetailed = deps.sendDetailed ?? sendRelayMessageDetailed;
+    const sent = await sendDetailed({ to: peerUserId, conversationId, kind: 'question', text, requestId }).catch(
+      () => ({ ok: false as const, code: 'HUB_UNREACHABLE' }),
+    );
+    if (sent.ok === false) failure = relayFailureReason(sent.code);
+    else relayMessageId = sent.messageId;
+  }
+  if (failure) {
+    await finishA2AOutboundIntent(userId, intent.key, { status: 'retry_pending', error: failure }).catch(() => null);
+    return { sent: false, conversationId, error: failure };
+  }
+  try {
+    await finishA2AOutboundIntent(userId, intent.key, {
+      status: 'sent',
+      ...(relayMessageId ? { externalDeliveryId: relayMessageId } : {}),
+    });
+  } catch (error) {
+    log.warn('outbound relay acknowledgement persistence failed', {
+      conversationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { sent: true, conversationId, error: 'local_persistence_failed' };
+  }
+  if (!(await getCachedContact(userId, peerUserId))) {
+    const { endExchangesWithPeer } = await import('./end-exchange');
+    await endExchangesWithPeer(userId, peerUserId);
+    return { sent: true, conversationId, error: 'not_contact' };
+  }
+  return { sent: true, conversationId };
+}
+
 /**
  * 问一个联系人一个问题。
  *
@@ -269,49 +382,81 @@ export async function sendA2AQuestion(
   if (!safeId(conversationId)) return { sent: false, error: 'invalid_exchange' };
 
   const peerName = String(contact.name || '').trim() || peerUserId;
-  let failure: string | null = null;
-  if (deps.send) {
-    const sent = await deps.send({ to: peerUserId, conversationId, kind: 'question', text }).catch(() => null);
-    if (!sent) failure = 'delivery_failed';
-  } else {
-    const sendDetailed = deps.sendDetailed ?? sendRelayMessageDetailed;
-    const sent = await sendDetailed({ to: peerUserId, conversationId, kind: 'question', text }).catch(
-      () => ({ ok: false as const, code: 'HUB_UNREACHABLE' }),
-    );
-    if (sent.ok === false) failure = relayFailureReason(sent.code);
-  }
-  if (failure) return { sent: false, conversationId, error: failure };
-
+  const explicitRequestId = String(input.requestId || '').trim();
+  const requestId = safeId(explicitRequestId)
+    ? explicitRequestId
+    : legacyA2ARequestId({ conversationId, peerUserId, text });
+  let intent;
   try {
-    await ensureInitiatorConversation(userId, { conversationId, peerUserId, peerName });
-    await (deps.record ?? recordConversationMessage)({
-      userId,
-      conversationId,
-      actorId: 'user',
-      actorName: 'user',
-      text,
-    });
-    await appendHistory(userId, {
-      contactUserId: peerUserId,
-      direction: 'out',
-      summary: text.slice(0, 200),
-      at: new Date().toISOString(),
-    });
+    intent = await beginA2AOutboundIntent(userId, { requestId, conversationId, peerUserId, text });
   } catch (error) {
-    // 对方已经收到了：本地记录失败只影响显示，不能因此回滚或重发。
-    log.warn('outbound question recorded locally failed', {
+    log.warn('outbound intent persistence failed', {
       conversationId,
       error: error instanceof Error ? error.message : String(error),
     });
+    return { sent: false, conversationId, error: 'local_persistence_failed' };
   }
-  // Relay 已成功，不能把结果说成“未发送”。但若关系在发送期间消失，本地 marker
-  // 必须收尾，且返回 not_contact 让调用方知道这条交换不能继续。
-  if (!(await getCachedContact(userId, peerUserId))) {
-    const { endExchangesWithPeer } = await import('./end-exchange');
-    await endExchangesWithPeer(userId, peerUserId);
-    return { sent: true, conversationId, error: 'not_contact' };
+  if (intent.duplicate) {
+    if (intent.entry.status === 'sent') return { sent: true, conversationId };
+    return { sent: false, conversationId, error: 'delivery_in_progress' };
   }
-  return { sent: true, conversationId };
+
+  return dispatchA2AOutboundIntent(userId, {
+    peerUserId,
+    peerName,
+    conversationId,
+    text,
+    requestId,
+    intent,
+  }, deps);
+}
+
+export async function recoverA2AOutboundIntents(
+  userId: string,
+  deps: OutboundDeps = {},
+): Promise<{ recovered: number; pending: number; cancelled: number }> {
+  let recovered = 0;
+  let pending = 0;
+  let cancelled = 0;
+  for (const entry of await listRecoverableA2AOutboundIntents(userId)) {
+    const peerUserId = entry.recipientId;
+    const conversationId = String(entry.externalChatId || '');
+    const requestId = entry.sourceMessageId;
+    const text = String(entry.text || '');
+    const contact = await getCachedContact(userId, peerUserId);
+    if (!contact || !safeId(conversationId) || !safeId(requestId) || !text) {
+      await finishA2AOutboundIntent(userId, entry.key, {
+        status: 'cancelled',
+        error: contact ? 'invalid recoverable a2a intent' : 'contact not found',
+      });
+      cancelled += 1;
+      continue;
+    }
+    let intent;
+    try {
+      intent = await beginA2AOutboundIntent(userId, { requestId, conversationId, peerUserId, text });
+    } catch (error) {
+      log.warn('outbound intent recovery reservation failed', {
+        conversationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      pending += 1;
+      continue;
+    }
+    if (intent.duplicate) continue;
+    const result = await dispatchA2AOutboundIntent(userId, {
+      peerUserId,
+      peerName: String(contact.name || '').trim() || peerUserId,
+      conversationId,
+      text,
+      requestId,
+      intent,
+    }, deps);
+    if (result.sent) recovered += 1;
+    else if (result.error === 'not_contact') cancelled += 1;
+    else pending += 1;
+  }
+  return { recovered, pending, cancelled };
 }
 
 /**
@@ -344,6 +489,7 @@ export async function appendIncomingAnswer(
         actorId,
         actorName: `${peerName} 的助理`,
         text: String(message.text || '').trim().slice(0, 16_000),
+        messageId: message.messageId,
       };
       if (deps.record) await deps.record(recordInput);
       else await recordConversationMessage({ ...recordInput, withinConversationWrite: true });

@@ -62,7 +62,14 @@
   function questionRoute({ contactUserId, threadConversationId, requestId }) {
     const contact = String(contactUserId || '');
     const cid = String(threadConversationId || '');
-    if (cid) return { contactUserId: contact, mode: 'continue', conversationId: cid };
+    if (cid) {
+      return {
+        contactUserId: contact,
+        mode: 'continue',
+        conversationId: cid,
+        requestId: String(requestId || ''),
+      };
+    }
     return { contactUserId: contact, mode: 'new', requestId: String(requestId || '') };
   }
 

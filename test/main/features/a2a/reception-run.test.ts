@@ -65,6 +65,16 @@ async function seedConversation(state: 'waiting' | 'active', extra: Record<strin
       exchange_id: CID,
       ...extra,
     },
+    ...(state === 'waiting' ? {
+      a2a_pending_reception: {
+        messageId: question.messageId,
+        conversationId: CID,
+        peerUserId: A,
+        peerName: 'Alice',
+        text: question.text,
+        receivedAt: new Date().toISOString(),
+      },
+    } : {}),
   });
   return chats;
 }
@@ -270,6 +280,84 @@ describe('a2a reception run › reply capture', () => {
 });
 
 describe('a2a reception service › first visit', () => {
+  it('rejects malformed A2A conversation ids before creating any storage', async () => {
+    await writeContacts(B, [A]);
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
+    const chats = await import('../../../../src/main/features/chats');
+    for (const conversationId of [
+      '',
+      '../bad',
+      'a2a-0123456789ABCDEF0123',
+      'a2a-0123456789abcdef012',
+      'a2a-0123456789abcdef01234',
+    ]) {
+      await expect(handleInboundQuestion(B, { ...question, conversationId }))
+        .resolves.toEqual({ accepted: false, reason: 'rejected' });
+    }
+    expect(await chats.listConversations(B)).toEqual([]);
+  });
+
+  it('rejects an ordinary conversation collision without mutating it', async () => {
+    await writeContacts(B, [A]);
+    const chats = await import('../../../../src/main/features/chats');
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
+    await chats.createConversation(B, { conversationId: CID, title: 'ordinary' });
+
+    await expect(handleInboundQuestion(B, question))
+      .resolves.toEqual({ accepted: false, reason: 'conversation_unavailable' });
+    expect(await chats.getConversation(B, CID)).toMatchObject({ title: 'ordinary' });
+    expect((await chats.getConversation(B, CID))?.a2a).toBeUndefined();
+  });
+
+  it('admits a concurrent duplicate only once and keeps one authoritative pending payload', async () => {
+    await writeContacts(B, [A]);
+    const { handleInboundQuestion, listPendingReceptions } = await import(
+      '../../../../src/main/features/a2a/reception-service'
+    );
+    const chats = await import('../../../../src/main/features/chats');
+
+    const outcomes = await Promise.all([
+      handleInboundQuestion(B, question),
+      handleInboundQuestion(B, question),
+    ]);
+    expect(outcomes.every((row) => row.accepted)).toBe(true);
+    expect((await chats.listConversations(B)).filter((row) => row.conversation_id === CID)).toHaveLength(1);
+    expect(await listPendingReceptions(B)).toEqual([expect.objectContaining({
+      conversationId: CID,
+      messageId: question.messageId,
+      fromAccount: A,
+      text: question.text,
+    })]);
+  });
+
+  it('claims the stored payload for exactly one waiting conversation', async () => {
+    await writeContacts(B, [A]);
+    const { handleInboundQuestion, confirmReception } = await import(
+      '../../../../src/main/features/a2a/reception-service'
+    );
+    const secondCid = 'a2a-1123456789abcdef0123';
+    const second = { ...question, conversationId: secondCid, messageId: 'amsg-2', text: '第二个问题' };
+    await handleInboundQuestion(B, question);
+    await handleInboundQuestion(B, second);
+
+    const firstClaim = await confirmReception(B, { conversationId: CID, workspace: tmp });
+    expect(firstClaim).toMatchObject({
+      marker: { state: 'active', peer_user_id: A },
+      question: {
+        conversationId: CID,
+        messageId: question.messageId,
+        fromAccount: A,
+        text: question.text,
+      },
+    });
+    await expect(confirmReception(B, { conversationId: CID, workspace: tmp }))
+      .resolves.toEqual({ error: 'reception is not waiting' });
+    const secondClaim = await confirmReception(B, { conversationId: secondCid, workspace: tmp });
+    expect(secondClaim).toMatchObject({
+      question: { conversationId: secondCid, messageId: 'amsg-2', text: '第二个问题' },
+    });
+  });
+
   it('drops a question from someone who is not a contact', async () => {
     const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
     const decision = await handleInboundQuestion(B, question);
@@ -302,6 +390,7 @@ describe('a2a reception service › first visit', () => {
     if ('error' in confirmed) return;
     expect(confirmed.marker.state).toBe('active');
     expect(confirmed.marker.workspace).toBe(workspace);
+    expect(confirmed.question).toMatchObject(question);
 
     // 追问：不再需要确认（AC-05）。
     const followUp = await handleInboundQuestion(B, { ...question, messageId: 'amsg-2', text: '那九折呢' });
@@ -600,11 +689,14 @@ describe('a2a reception service › a deleted conversation is not a dead end', (
       a2a: { role: 'receiver', peer_user_id: A, state: 'active', exchange_id: CID },
     });
     const contacts = await import('../../../../src/main/features/contacts/store');
-    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
-    expect(await contacts.removeContact(B, A)).toBe(true);
-    expect(await endExchangesWithPeer(B, A)).toBe(1);
+    await expect(contacts.deleteContact(B, A)).resolves.toMatchObject({
+      removed: true, ended: 1, cleanupPending: false,
+    });
     await chats.deleteConversation(B, CID);
-    await writeContacts(B, [A]);
+    const request = await contacts.requestAdd(B, {
+      phone: '13800001234', peerUserId: A, peerName: 'Alice',
+    });
+    await contacts.acceptRequest(B, request.id);
     const indexFile = path.join(tmp, B, 'cloud', 'chats', '_index.json');
     const before = fs.readFileSync(indexFile, 'utf8');
 
@@ -724,6 +816,6 @@ describe('a2a exchange lifecycle › removing a contact ends its exchanges (AC-1
     await endExchangesWithPeer(B, A);
 
     const decision = await handleInboundQuestion(B, { ...question, messageId: 'amsg-after-remove' });
-    expect(decision).toEqual({ accepted: false, reason: 'rejected' });
+    expect(decision).toEqual({ accepted: false, reason: 'conversation_unavailable' });
   });
 });

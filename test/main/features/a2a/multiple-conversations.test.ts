@@ -108,6 +108,7 @@ describe('a2a conversations', () => {
         conversationId: cidOne,
         kind: 'question',
         text: 'First independent question',
+        requestId: 'req-1',
       },
       {
         messageId: 'relay-message-2',
@@ -115,6 +116,7 @@ describe('a2a conversations', () => {
         conversationId: cidTwo,
         kind: 'question',
         text: 'Second independent question',
+        requestId: 'req-2',
       },
     ]);
     const [questionOne, questionTwo] = sentQuestions;
@@ -198,6 +200,7 @@ describe('a2a conversations', () => {
       conversationId: cidOne,
       kind: 'question',
       text: 'Continue only the first conversation',
+      requestId: expect.stringMatching(/^legacy-[0-9a-f]{32}$/),
     });
     expect((await chats.getConversation(USER_B, cidOne))?.a2a).toMatchObject({
       inbound: true,

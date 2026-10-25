@@ -21,9 +21,9 @@ import { readJson, safeId, writeJson, nowIso } from '../../storage';
 import { userA2AReceptionLedgerFile } from '../../paths';
 import { fileEditLock } from '../../util/locks';
 import { t } from '../../i18n';
-import { getConversation, updateConversationAtomic } from '../chats';
+import { getConversation, listConversations, updateConversationAtomic } from '../chats';
 import { getCachedContact } from '../contacts/store';
-import { parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
+import { isInboundMarker, parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
 import { isReceptionRun } from './reception-scope';
 import { sendRelayMessage, type RelayMessage } from './relay-client';
 
@@ -191,32 +191,61 @@ async function readLedger(userId: string): Promise<ReceptionLedgerFile> {
 /** 记下「等本人确认」的来访原文；同一会话只留最新一条。 */
 export async function rememberPendingReception(
   userId: string,
-  input: { conversationId: string; peerUserId: string; text: string },
+  input: {
+    conversationId: string;
+    messageId: string;
+    peerUserId: string;
+    peerName?: string;
+    text: string;
+  },
 ): Promise<void> {
-  const file = userA2AReceptionLedgerFile(assertUserId(userId));
-  await fileEditLock(file).runExclusive(async () => {
-    const ledger = await readLedger(userId);
-    const next = ledger.entries.filter((row) => !(row.status === 'pending' && row.conversationId === input.conversationId));
-    next.push({
-      messageId: `pending:${input.conversationId}`,
-      conversationId: input.conversationId,
-      peerUserId: input.peerUserId,
-      status: 'pending',
-      at: nowIso(),
-      text: input.text.slice(0, 4_000),
-    });
-    await writeJson(file, { version: LEDGER_VERSION, entries: next.slice(-A2A_RECEPTION_LEDGER_LIMIT) });
+  await updateConversationAtomic(userId, input.conversationId, (current) => {
+    const marker = parseA2AConversationMarker(current.a2a);
+    if (!marker || !isInboundMarker(marker) || marker.state !== 'waiting'
+      || marker.peer_user_id !== input.peerUserId) return null;
+    return {
+      a2a_pending_reception: {
+        conversationId: input.conversationId,
+        messageId: input.messageId,
+        peerUserId: input.peerUserId,
+        ...(input.peerName ? { peerName: input.peerName } : {}),
+        text: input.text.slice(0, 4_000),
+        receivedAt: nowIso(),
+      },
+    };
   });
+  // Compatibility callers may try to remember a payload after the decision
+  // moved on. The atomic marker check keeps that a harmless no-op.
 }
 
 /** 待确认的来访（本地台账里的 pending 条目）。 */
 export async function readPendingReceptions(
   userId: string,
-): Promise<Array<{ conversationId: string; peerUserId: string; text: string; at: string }>> {
-  const ledger = await readLedger(userId);
-  return ledger.entries
-    .filter((row) => row.status === 'pending' && row.conversationId && row.text)
-    .map((row) => ({ conversationId: row.conversationId, peerUserId: row.peerUserId, text: String(row.text || ''), at: row.at }));
+): Promise<Array<{
+  conversationId: string;
+  messageId: string;
+  peerUserId: string;
+  peerName?: string;
+  text: string;
+  at: string;
+}>> {
+  const pending = [];
+  for (const conversation of await listConversations(userId)) {
+    const marker = parseA2AConversationMarker(conversation.a2a);
+    const entry = conversation.a2a_pending_reception;
+    if (!marker || !isInboundMarker(marker) || marker.state !== 'waiting' || !entry
+      || entry.conversationId !== conversation.conversation_id
+      || entry.peerUserId !== marker.peer_user_id) continue;
+    pending.push({
+      conversationId: entry.conversationId,
+      messageId: entry.messageId,
+      peerUserId: entry.peerUserId,
+      ...(entry.peerName ? { peerName: entry.peerName } : {}),
+      text: entry.text,
+      at: entry.receivedAt,
+    });
+  }
+  return pending;
 }
 
 /** 占用一条消息；已经在台账里则返回 false（幂等键就在这里兑现）。 */
