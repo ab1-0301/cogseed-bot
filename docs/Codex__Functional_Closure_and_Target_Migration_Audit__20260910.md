@@ -24,8 +24,7 @@ working_checkout:
   relation: behind_origin_develop_by_77
 documents_reviewed:
   - CogSeed_P3394_功能闭环真实性与新框架迁移审计任务书_v0.3.md
-  - docs/kstar/KSTAR检索复用归因与错误模式优化分析报告-2026-09-01.md
-  - docs/kstar/KSTAR侧边聊天上下文整理-2026-09-01.md
+  - （内部过程材料：KSTAR 聊天整理与分析报告已迁出代码仓库，不随开源发布）
   - docs/superpowers/plans/2026-09-03-kstar-personal-ontology-closure.md
 runtime_evidence_reviewed:
   - installed_app: CogSeed Enterprise 0.9.0
