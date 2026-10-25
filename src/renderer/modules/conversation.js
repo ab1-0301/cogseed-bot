@@ -13307,11 +13307,30 @@ const _a2aPreparedNewByComposer = new Map();
 async function _a2aPreparedRequestId(target, cid, contactUserId, text) {
   const key = `${target}:${String(cid || '')}`;
   const current = _a2aPreparedNewByComposer.get(key);
-  if (current && current.contactUserId === contactUserId && current.text === text) return current.requestId;
-  const prepared = await window.cogseed.invoke('a2a.conversation.prepare', { contactUserId });
-  if (!prepared || prepared.prepared !== true || !prepared.requestId) return '';
-  _a2aPreparedNewByComposer.set(key, { contactUserId, text, requestId: String(prepared.requestId) });
-  return String(prepared.requestId);
+  if (current && current.contactUserId === contactUserId && current.text === text) {
+    if (current.requestId) return current.requestId;
+    if (current.preparing) return current.preparing;
+  }
+  const record = { contactUserId, text, requestId: '', preparing: null };
+  const preparing = (async () => {
+    try {
+      const prepared = await window.cogseed.invoke('a2a.conversation.prepare', { contactUserId });
+      if (!prepared || prepared.prepared !== true || !prepared.requestId) return '';
+      record.requestId = String(prepared.requestId);
+      return record.requestId;
+    } catch (_) {
+      _convLog.warn('a2a conversation prepare failed');
+      return '';
+    }
+  })();
+  record.preparing = preparing;
+  _a2aPreparedNewByComposer.set(key, record);
+  const requestId = await preparing;
+  record.preparing = null;
+  if (!requestId && _a2aPreparedNewByComposer.get(key) === record) {
+    _a2aPreparedNewByComposer.delete(key);
+  }
+  return requestId;
 }
 
 function _clearA2APreparedRequest(target, cid) {
@@ -13348,7 +13367,7 @@ async function _tryA2AContactSend(target, cid, raw) {
   // 直接说话就该发给对方，而不是掉进本机派发（那里没人能接，消息会消失且
   // 输入框不清空）。只有显式点名本方 Agent 时才不这么走。
   let threadPeer = '';
-  if (!mentionedContacts.length && target === 'conversation' && cid) {
+  if (target === 'conversation' && cid) {
     const conversation = _conversationById(cid);
     const marker = conversation && conversation.a2a;
     if (marker && marker.state !== 'ended' && String(raw || '').trim()) {

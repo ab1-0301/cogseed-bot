@@ -49,20 +49,32 @@ function load() {
   return sandbox.window.a2aComposeGuards;
 }
 
-function loadSendHarness(sendResults: Array<Record<string, any>>) {
+function loadSendHarness(
+  sendResults: Array<Record<string, any>>,
+  options: {
+    conversation?: Record<string, any> | null;
+    mentionIds?: string[];
+    mentionTokens?: Array<{ start: number; end: number }>;
+    prepare?: (payload: Record<string, any>, call: number) => any;
+    t?: (key: string, fallback?: string) => string;
+  } = {},
+) {
   const prepareRequests: Array<Record<string, any>> = [];
   const sendRequests: Array<Record<string, any>> = [];
+  const alerts: string[] = [];
+  const warnings: any[][] = [];
   let prepareSequence = 0;
   const input = { value: 'hello' };
   const sandbox: Record<string, any> = {
     console,
     DRAFT_CID: '__draft__',
-    _convLog: { warn() {} },
+    _convLog: { warn(...args: any[]) { warnings.push(args); } },
+    _conversationById: () => options.conversation || null,
     getChatRecipient: () => ({ kind: 'agent', id: 'cs_bob' }),
     _chatAttachList: () => [],
     document: { getElementById: () => input },
-    t: (key: string, fallback?: string) => fallback || key,
-    uiAlert: async () => {},
+    t: options.t || ((key: string, fallback?: string) => fallback || key),
+    uiAlert: async (message: string) => { alerts.push(message); },
     uiToast: () => {},
     autoGrow: () => {},
     _clearDraft: () => {},
@@ -73,8 +85,8 @@ function loadSendHarness(sendResults: Array<Record<string, any>>) {
   sandbox.window = sandbox;
   sandbox.getComposerContactCandidates = () => [{ user_id: 'cs_bob', name: 'Bob' }];
   sandbox.composerMembers = {
-    mentionIdsForTarget: () => [],
-    mentionTokensForTarget: () => [],
+    mentionIdsForTarget: () => options.mentionIds || [],
+    mentionTokensForTarget: () => options.mentionTokens || [],
     resetDraftTracking: () => {},
   };
   sandbox.cogseed = {
@@ -82,6 +94,7 @@ function loadSendHarness(sendResults: Array<Record<string, any>>) {
       if (channel === 'a2a.conversation.prepare') {
         prepareRequests.push(payload);
         prepareSequence += 1;
+        if (options.prepare) return options.prepare(payload, prepareSequence);
         return { prepared: true, requestId: `req-${prepareSequence}` };
       }
       if (channel === 'a2a.question.send') {
@@ -106,7 +119,7 @@ function loadSendHarness(sendResults: Array<Record<string, any>>) {
     extractFunction('_tryA2AContactSend'),
     'this.tryA2ASend = _tryA2AContactSend;',
   ].join('\n'), sandbox, { filename: 'conversation-a2a-send.js' });
-  return { tryA2ASend: sandbox.tryA2ASend, prepareRequests, sendRequests };
+  return { tryA2ASend: sandbox.tryA2ASend, prepareRequests, sendRequests, alerts, warnings };
 }
 
 describe('a2a compose guards › FR-19 attachments', () => {
@@ -210,5 +223,103 @@ describe('a2a compose guards › question route', () => {
     expect(harness.sendRequests[2]).toEqual({
       contactUserId: 'cs_bob', mode: 'new', requestId: 'req-2', text: 'hello',
     });
+  });
+
+  it('continues the current a2a thread when the same contact is mentioned', async () => {
+    const harness = loadSendHarness(
+      [{ sent: false, error: 'delivery_failed' }],
+      {
+        conversation: { a2a: { state: 'active', peer_user_id: 'cs_bob' } },
+        mentionIds: ['cs_bob'],
+        mentionTokens: [{ start: 0, end: 4 }],
+      },
+    );
+
+    await harness.tryA2ASend('conversation', 'a2a-live', '@Bob hello');
+
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toEqual([{
+      contactUserId: 'cs_bob', mode: 'continue', conversationId: 'a2a-live', text: 'hello',
+    }]);
+  });
+
+  it('still blocks a local-agent mention inside an a2a thread', async () => {
+    const harness = loadSendHarness(
+      [{ sent: true, conversationId: 'a2a-live' }],
+      {
+        conversation: { a2a: { state: 'active', peer_user_id: 'cs_bob' } },
+        mentionIds: ['cs_bob', 'cli-local'],
+      },
+    );
+
+    await harness.tryA2ASend('conversation', 'a2a-live', 'hello');
+
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toHaveLength(0);
+  });
+
+  it('handles a rejected prepare and allows the next attempt to prepare again', async () => {
+    const harness = loadSendHarness(
+      [{ sent: false, error: 'delivery_failed' }],
+      {
+        prepare: (_payload, call) => {
+          if (call === 1) throw new Error('private transport detail');
+          return { prepared: true, requestId: 'req-retry' };
+        },
+        t: (key, fallback) => (key === 'composer.a2a.send_failed' ? 'Localized send failure' : (fallback || key)),
+      },
+    );
+
+    await expect(harness.tryA2ASend('new-chat', '__draft__', 'hello'))
+      .resolves.toEqual({ handled: true });
+    expect(harness.sendRequests).toHaveLength(0);
+    expect(harness.alerts).toEqual(['Localized send failure']);
+    expect(harness.warnings).toEqual([['a2a conversation prepare failed']]);
+
+    await harness.tryA2ASend('new-chat', '__draft__', 'hello');
+
+    expect(harness.prepareRequests).toHaveLength(2);
+    expect(harness.sendRequests).toEqual([{
+      contactUserId: 'cs_bob', mode: 'new', requestId: 'req-retry', text: 'hello',
+    }]);
+  });
+
+  it('coalesces simultaneous identical prepare attempts', async () => {
+    let resolvePrepare: (value: Record<string, any>) => void = () => {};
+    const pendingPrepare = new Promise<Record<string, any>>((resolve) => { resolvePrepare = resolve; });
+    const harness = loadSendHarness(
+      [
+        { sent: false, error: 'delivery_failed' },
+        { sent: false, error: 'delivery_failed' },
+      ],
+      { prepare: () => pendingPrepare },
+    );
+
+    const first = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    const second = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    await Promise.resolve();
+
+    expect(harness.prepareRequests).toHaveLength(1);
+    resolvePrepare({ prepared: true, requestId: 'req-shared' });
+    await Promise.all([first, second]);
+    expect(harness.sendRequests).toEqual([
+      { contactUserId: 'cs_bob', mode: 'new', requestId: 'req-shared', text: 'hello' },
+      { contactUserId: 'cs_bob', mode: 'new', requestId: 'req-shared', text: 'hello' },
+    ]);
+  });
+
+  it('prepares simultaneous attempts with different text independently', async () => {
+    const harness = loadSendHarness([
+      { sent: false, error: 'delivery_failed' },
+      { sent: false, error: 'delivery_failed' },
+    ]);
+
+    await Promise.all([
+      harness.tryA2ASend('new-chat', '__draft__', 'first question'),
+      harness.tryA2ASend('new-chat', '__draft__', 'second question'),
+    ]);
+
+    expect(harness.prepareRequests).toHaveLength(2);
+    expect(harness.sendRequests.map((request) => request.requestId).sort()).toEqual(['req-1', 'req-2']);
   });
 });
