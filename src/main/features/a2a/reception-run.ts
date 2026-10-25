@@ -10,15 +10,14 @@
  *   这次接访，助理就不回答，对端也就永远收不到「自动」的回音（AC-16）；
  * - 回复走 group-chat bus 的普通入站路径（对端作为自己的 actor 说话），不新建派发
  *   通道；接待工具策略由会话 marker 在运行侧自动收口（L2），这里不再重复裁剪；
- * - 一条 relay 消息只回答一次：先落台账再跑，重复投递/重复点确认都是空操作。
+ * - 先持久化接收、派发和回复阶段；不确定的派发/发送不自动重试。
  *
- * 运行失败或超时必须给对端一个答案（哪怕内容是「暂时答不上」）：relay 投递即删，
- * 让它无限等等于把提问人挂死。
+ * 未获得答案时可发送失败说明；派发或发送结果不确定时保留收据，避免重复副作用。
  */
 
 import { createLogger } from '../../logger';
 import { createHash } from 'node:crypto';
-import { readJson, safeId, writeJson, nowIso } from '../../storage';
+import { safeId, nowIso } from '../../storage';
 import { userA2AReceptionLedgerFile } from '../../paths';
 import { fileEditLock } from '../../util/locks';
 import { t } from '../../i18n';
@@ -28,13 +27,16 @@ import { isInboundMarker, parseA2AConversationMarker, type A2AConversationMarker
 import { isReceptionRun } from './reception-scope';
 import { sendRelayMessage, type RelayMessage } from './relay-client';
 import { normalizeA2AQuestionText } from './outbound-intent';
+import {
+  journalReception, matchesReception, quarantineReception, readReceptionLedger,
+  receptionAnswerHash, updateReceptionEntry, validReceptionPayload,
+  type ReceptionLedgerEntry,
+} from './reception-ledger';
 
 const log = createLogger('a2a-reception');
 
 /** 一次接待运行的等待上限。超过就回一句「暂时答不上」，不让对端空等。 */
 export const A2A_RECEPTION_TIMEOUT_MS = 3 * 60 * 1000;
-/** 台账保留条数：只用来挡住重复投递，不需要长期历史。 */
-export const A2A_RECEPTION_LEDGER_LIMIT = 200;
 
 /** 本模块只认的保留 actor id（与 group_chat/state 一致，避免静态依赖）。 */
 const COMMANDER_ACTOR_ID = 'commander';
@@ -53,7 +55,7 @@ export interface ReceptionQuestion {
   fromName?: string;
 }
 
-export type ReceptionRunStatus = 'answered' | 'failed' | 'not_active' | 'duplicate' | 'skipped';
+export type ReceptionRunStatus = 'answered' | 'failed' | 'not_active' | 'duplicate' | 'skipped' | 'uncertain';
 
 export interface ReceptionRunResult {
   status: ReceptionRunStatus;
@@ -88,10 +90,10 @@ export interface ReceptionRunDeps {
   enqueue?: (input: ReceptionEnqueueInput) => Promise<unknown>;
   subscribe?: (userId: string, conversationId: string, listener: (ev: ReceptionBusEvent) => void) => Promise<() => void>;
   addMember?: (userId: string, conversationId: string, actor: { kind: 'agent'; id: string; name: string }) => Promise<unknown>;
-  send?: (input: { to: string; conversationId: string; kind: RelayMessage['kind']; text: string }) => Promise<{ messageId: string } | null>;
+  send?: (input: { to: string; conversationId: string; kind: RelayMessage['kind']; text: string; requestId: string }) => Promise<{ messageId: string } | null>;
   timeoutMs?: number;
   recovery?: boolean;
-  afterStage?: (stage: 'reserved' | 'enqueued') => Promise<void>;
+  afterStage?: (stage: 'reserved' | 'running' | 'dispatching' | 'enqueued' | 'answer' | 'sending' | 'relay' | 'sent' | 'result') => Promise<void>;
 }
 
 async function defaultEnqueue(input: ReceptionEnqueueInput): Promise<unknown> {
@@ -169,35 +171,6 @@ export function receptionFailureText(): string {
 
 // ── 台账：一条 relay 消息只回答一次 ────────────────────────────────────────
 
-interface ReceptionLedgerEntry {
-  messageId: string;
-  conversationId: string;
-  peerUserId: string;
-  status: 'pending' | 'running' | 'answered' | 'failed';
-  at: string;
-  /** 只在 status='pending' 时出现：等本人确认时的问题原文（重启后恢复收件箱用）。 */
-  text?: string;
-  peerName?: string;
-}
-
-interface ReceptionLedgerFile { version: 1; entries: ReceptionLedgerEntry[] }
-
-const LEDGER_VERSION = 1 as const;
-
-function assertUserId(userId: string): string {
-  if (!userId || !safeId(userId)) throw new Error('invalid user id');
-  return userId;
-}
-
-async function readLedger(userId: string): Promise<ReceptionLedgerFile> {
-  const raw = await readJson<ReceptionLedgerFile>(userA2AReceptionLedgerFile(assertUserId(userId)));
-  const entries = Array.isArray(raw?.entries) ? raw.entries : [];
-  return {
-    version: LEDGER_VERSION,
-    entries: entries.filter((row) => row && typeof row.messageId === 'string'),
-  };
-}
-
 /** 记下「等本人确认」的来访原文；同一会话只留最新一条。 */
 export async function rememberPendingReception(
   userId: string,
@@ -267,99 +240,142 @@ export async function recoverClaimedReceptions(
   deps: {
     run?: (userId: string, question: ReceptionQuestion) => Promise<ReceptionRunResult>;
     setCodingProjectDir?: (userId: string, cid: string, workspace: string) => Promise<void>;
+    send?: ReceptionRunDeps['send'];
   } = {},
 ): Promise<{ scheduled: number }> {
   const run = deps.run ?? ((uid: string, question: ReceptionQuestion) => runReception(uid, question, { recovery: true }));
   let scheduled = 0;
-  for (const conversation of await listConversations(userId)) {
-    const marker = parseA2AConversationMarker(conversation.a2a);
-    const pending = conversation.a2a_pending_reception;
-    if (!marker || !isReceptionRun(marker) || !pending
-      || (pending.state !== 'claimed' && pending.state !== 'running')
-      || pending.peerUserId !== marker.peer_user_id) continue;
-    if (!(await getCachedContact(userId, marker.peer_user_id))) continue;
+  const entries = await readReceptionLedger(userId);
+  for (const entry of entries) {
+    if (activeReceptions.has(`${userA2AReceptionLedgerFile(userId)}:${entry.conversationId}`)) continue;
+    if (entry.status === 'uncertain') continue;
+    if (!validReceptionPayload(entry) || !safeId(entry.conversationId) || !entry.generation
+      || entries.filter((row) => row.messageId === entry.messageId).length !== 1) {
+      await quarantineReception(userId, entry.messageId, 'invalid or legacy reception identity');
+      continue;
+    }
+    if (entry.status === 'answered' || entry.status === 'failed') {
+      await clearReceptionBinding(userId, entry);
+      continue;
+    }
+    const question = {
+      messageId: entry.messageId, conversationId: entry.conversationId,
+      fromAccount: entry.peerUserId, text: entry.text,
+      ...(entry.peerName ? { fromName: entry.peerName } : {}),
+    };
+    if (entry.admission === 'prepared') {
+      const { handleInboundQuestion } = await import('./reception-service');
+      const admitted = await handleInboundQuestion(userId, question, { recoveryGeneration: entry.generation });
+      if (!admitted.accepted) continue;
+    }
+    const marker = await authorizedReception(userId, entry);
+    if (!marker) continue;
+    if (entry.stage === 'dispatching' || entry.stage === 'enqueued' || entry.stage === 'sending') {
+      await quarantineReception(userId, entry.messageId, entry.stage === 'sending'
+        ? 'relay acknowledgement uncertain; Hub does not deduplicate' : 'model dispatch interrupted; execution may have occurred');
+      log.warn('reception recovery retained uncertain work', { cid: entry.conversationId, stage: entry.stage });
+      continue;
+    }
+    if (entry.stage === 'answer' || entry.stage === 'sent') {
+      await deliverReceptionAnswer(userId, entry, { send: deps.send });
+      continue;
+    }
+    if (entry.stage !== 'admitted' && entry.stage !== 'reserved') {
+      await quarantineReception(userId, entry.messageId, 'unknown reception dispatch stage');
+      continue;
+    }
     if (marker.workspace) {
-      if (deps.setCodingProjectDir) await deps.setCodingProjectDir(userId, pending.conversationId, marker.workspace);
+      if (deps.setCodingProjectDir) await deps.setCodingProjectDir(userId, entry.conversationId, marker.workspace);
       else {
         const { setCodingProjectDir } = await import('../group_chat/state');
-        await setCodingProjectDir(userId, pending.conversationId, marker.workspace, { explicit: true });
+        await setCodingProjectDir(userId, entry.conversationId, marker.workspace, { explicit: true });
       }
     }
     scheduled += 1;
-    await run(userId, {
-      messageId: pending.messageId,
-      conversationId: pending.conversationId,
-      fromAccount: pending.peerUserId,
-      ...(pending.peerName ? { fromName: pending.peerName } : {}),
-      text: pending.text,
-    });
+    await run(userId, question);
   }
   return { scheduled };
 }
 
-/** 占用一条消息；已经在台账里则返回 false（幂等键就在这里兑现）。 */
-async function reserveReception(
-  userId: string,
-  question: ReceptionQuestion,
-  recovery = false,
-): Promise<boolean> {
-  const file = userA2AReceptionLedgerFile(assertUserId(userId));
-  return fileEditLock(file).runExclusive(async () => {
-    const ledger = await readLedger(userId);
-    // pending 条目只是「等确认」的占位（messageId 与恢复出来的收件箱行同形），
-    // 不能算作已处理——否则重启后确认会被自己判成 duplicate。
-    const existing = ledger.entries.find((row) => row.messageId === question.messageId);
-    if (existing && existing.status !== 'pending' && !(recovery && existing.status === 'running')) return false;
-    // 开跑了就不再是「等确认」：pending 条目随本次占用一起清掉。
-    const next = [...ledger.entries.filter((row) => !(row.status === 'pending' && row.conversationId === question.conversationId)), {
-      messageId: question.messageId,
-      conversationId: question.conversationId,
-      peerUserId: question.fromAccount,
-      status: 'running' as const,
-      at: nowIso(),
-      text: question.text,
-      ...(question.fromName ? { peerName: question.fromName.slice(0, 200) } : {}),
-    }];
-    await writeJson(file, { version: LEDGER_VERSION, entries: next.slice(-A2A_RECEPTION_LEDGER_LIMIT) });
-    return true;
-  });
+async function authorizedReception(userId: string, entry: ReceptionLedgerEntry): Promise<A2AConversationMarker | null> {
+  const conversation = await getConversation(userId, entry.conversationId).catch(() => null);
+  const marker = parseA2AConversationMarker(conversation?.a2a);
+  const pending = conversation?.a2a_pending_reception;
+  if (entry.requiresConfirmation && (!pending || pending.messageId !== entry.messageId
+    || pending.conversationId !== entry.conversationId || pending.peerUserId !== entry.peerUserId
+    || normalizeA2AQuestionText(pending.text) !== entry.text
+    || (pending.state !== 'claimed' && pending.state !== 'running'))) return null;
+  return validReceptionPayload(entry) && conversation && marker && isReceptionRun(marker)
+    && marker.exchange_id === entry.conversationId && marker.peer_user_id === entry.peerUserId
+    && conversation._cogseed_result_generation === entry.generation
+    && await getCachedContact(userId, entry.peerUserId) ? marker : null;
 }
 
-/** 写回结果（覆盖同一 messageId 的 running 占位）。 */
-async function recordReceptionResult(
-  userId: string,
-  question: { messageId: string; conversationId: string; fromAccount: string },
-  status: 'answered' | 'failed',
-): Promise<void> {
-  const file = userA2AReceptionLedgerFile(assertUserId(userId));
-  await fileEditLock(file).runExclusive(async () => {
-    const ledger = await readLedger(userId);
-    const entry: ReceptionLedgerEntry = {
-      messageId: question.messageId,
-      conversationId: question.conversationId,
-      peerUserId: question.fromAccount,
-      status,
-      at: nowIso(),
-    };
-    const next = ledger.entries.filter((row) => row.messageId !== question.messageId);
-    next.push(entry);
-    await writeJson(file, { version: LEDGER_VERSION, entries: next.slice(-A2A_RECEPTION_LEDGER_LIMIT) });
-  });
-  await updateConversationAtomic(userId, question.conversationId, (current) => {
+async function clearReceptionBinding(userId: string, entry: ReceptionLedgerEntry): Promise<void> {
+  await updateConversationAtomic(userId, entry.conversationId, (current) => {
     const pending = current.a2a_pending_reception;
-    if (!pending || pending.messageId !== question.messageId) return null;
+    if (current._cogseed_result_generation !== entry.generation || !pending
+      || pending.messageId !== entry.messageId || pending.conversationId !== entry.conversationId
+      || pending.peerUserId !== entry.peerUserId || normalizeA2AQuestionText(pending.text) !== entry.text) return null;
     return { a2a_pending_reception: undefined };
   });
 }
 
-// ── 运行 ────────────────────────────────────────────────────────────────
-
-/** 读会话的 A2A marker；读不到/不是接访会话都返回 null。 */
-async function readReceptionMarker(userId: string, conversationId: string): Promise<A2AConversationMarker | null> {
-  const conversation = await getConversation(userId, conversationId).catch(() => null);
-  const marker = parseA2AConversationMarker(conversation?.a2a);
-  return marker && isReceptionRun(marker) ? marker : null;
+/** The current Hub ignores requestId. A sending receipt is deliberately never
+ * retried: a timeout or process exit may hide an accepted external message. */
+async function deliverReceptionAnswer(userId: string, entry: ReceptionLedgerEntry, deps: ReceptionRunDeps): Promise<ReceptionRunResult> {
+  const answer = entry.answer;
+  const requestId = `a2a-answer-${createHash('sha256').update(entry.messageId).digest('hex')}`;
+  if (!answer || answer.requestId !== requestId || !answer.text || answer.text.length > 4_000
+    || answer.payloadHash !== receptionAnswerHash(entry, answer.text)) {
+    await quarantineReception(userId, entry.messageId, 'invalid answer outbox payload');
+    return { status: 'uncertain', error: 'invalid answer outbox payload' };
+  }
+  let authorized = false;
+  let sentEntry: ReceptionLedgerEntry | null = null;
+  await updateConversationAtomic(userId, entry.conversationId, async (current) => {
+    const marker = parseA2AConversationMarker(current.a2a);
+    if (!marker || !isReceptionRun(marker) || marker.exchange_id !== entry.conversationId
+      || marker.peer_user_id !== entry.peerUserId || current._cogseed_result_generation !== entry.generation
+      || !(await getCachedContact(userId, entry.peerUserId))) return null;
+    authorized = true;
+    if (entry.stage === 'sent') { sentEntry = entry; return null; }
+    const sending = await updateReceptionEntry(userId, entry, (row) => row.stage === 'answer'
+      ? { ...row, stage: 'sending' } : null);
+    if (!sending) return null;
+    await deps.afterStage?.('sending');
+    const sent = await (deps.send ?? sendRelayMessage)({
+      to: entry.peerUserId, conversationId: entry.conversationId, kind: 'answer',
+      text: answer.text, requestId: answer.requestId,
+    }).catch(() => null);
+    await deps.afterStage?.('relay');
+    if (!sent) {
+      await quarantineReception(userId, entry.messageId, 'relay acknowledgement uncertain; Hub does not deduplicate');
+      return null;
+    }
+    sentEntry = await updateReceptionEntry(userId, entry, (row) => ({
+      ...row, stage: 'sent', answer: { ...answer, relayMessageId: sent.messageId },
+    }));
+    return null;
+  });
+  if (!authorized) return { status: 'not_active', error: 'contact unavailable' };
+  if (!sentEntry) return { status: 'uncertain', text: answer.text, error: 'relay acknowledgement uncertain' };
+  await deps.afterStage?.('sent');
+  await updateReceptionEntry(userId, entry, (row) => row.stage === 'sent'
+    ? { ...row, status: answer.ok ? 'answered' : 'failed' } : null);
+  await deps.afterStage?.('result');
+  await clearReceptionBinding(userId, entry);
+  return answer.ok ? { status: 'answered', text: answer.text } : { status: 'failed', text: answer.text, error: 'no answer' };
 }
+
+async function receptionStage(deps: ReceptionRunDeps, stage: Parameters<NonNullable<ReceptionRunDeps['afterStage']>>[0]): Promise<void> {
+  try { await deps.afterStage?.(stage); }
+  catch (error) { throw Object.assign(new Error('reception interrupted', { cause: error }), {
+    message: error instanceof Error ? error.message : String(error), receptionCrash: true,
+  }); }
+}
+
+// ── 运行 ────────────────────────────────────────────────────────────────
 
 /**
  * 等这次接待运行的收尾回答。
@@ -488,7 +504,25 @@ export async function resolveReceptionAssistant(userId: string, requested?: stri
  * 返回 `not_active` 而不是抛错，是因为调用方（IPC）要在「还没接受接访」时安静地
  * 什么都不做；真正的失败（超时/relay 发不出去）才记为 `failed`。
  */
+const activeReceptions = new Set<string>();
+
 export async function runReception(
+  userId: string,
+  question: ReceptionQuestion,
+  deps: ReceptionRunDeps = {},
+): Promise<ReceptionRunResult> {
+  if (!safeId(userId) || !safeId(question.conversationId)) return { status: 'skipped', error: 'invalid question' };
+  const key = `${userA2AReceptionLedgerFile(userId)}:${question.conversationId}`;
+  // The bus answer stream belongs to a conversation. Serialize its questions
+  // so one model reply cannot satisfy two accepted inbox entries.
+  return fileEditLock(key).runExclusive(async () => {
+    activeReceptions.add(key);
+    try { return await runReceptionOnce(userId, question, deps); }
+    finally { activeReceptions.delete(key); }
+  });
+}
+
+async function runReceptionOnce(
   userId: string,
   question: ReceptionQuestion,
   deps: ReceptionRunDeps = {},
@@ -501,26 +535,55 @@ export async function runReception(
     return { status: 'skipped', error: 'invalid question' };
   }
 
-  const marker = await readReceptionMarker(userId, cid);
-  if (!marker || marker.peer_user_id !== peerUserId || !(await getCachedContact(userId, peerUserId))) {
+  const conversation = await getConversation(userId, cid).catch(() => null);
+  const marker = parseA2AConversationMarker(conversation?.a2a);
+  const generation = conversation?._cogseed_result_generation;
+  if (!marker || !isReceptionRun(marker) || !generation || marker.exchange_id !== cid
+    || marker.peer_user_id !== peerUserId || !(await getCachedContact(userId, peerUserId))) {
     // 未经本人接受的来访不回答（D-04/AC-16）。
     return { status: 'not_active' };
   }
 
-  const normalized = { messageId, conversationId: cid, fromAccount: peerUserId };
-  if (!(await reserveReception(userId, { ...question, messageId, conversationId: cid, fromAccount: peerUserId }, deps.recovery))) {
+  const identity = { messageId, conversationId: cid, peerUserId, text, generation };
+  let entries = await readReceptionLedger(userId);
+  // Compatibility for already-confirmed main-owned callers. Recovery itself
+  // never invents an identity or hash for a legacy running row.
+  if (!entries.some((row) => row.messageId === messageId) && !deps.recovery) {
+    if (!(await journalReception(userId, {
+      ...identity,
+      ...(question.fromName ? { peerName: question.fromName.slice(0, 200) } : {}),
+    }))) return { status: 'skipped', error: 'reception identity unavailable' };
+    await updateReceptionEntry(userId, identity, (entry) => ({ ...entry, admission: 'committed' }));
+    entries = await readReceptionLedger(userId);
+  }
+  const matching = entries.filter((row) => row.messageId === messageId);
+  const existing = matching[0];
+  if (matching.length !== 1 || !matchesReception(existing, identity)) return { status: 'skipped', error: 'reception identity mismatch' };
+  if (existing.status === 'uncertain') return { status: 'uncertain', error: existing.error };
+  if (existing.status === 'answered' || existing.status === 'failed') {
+    await clearReceptionBinding(userId, existing);
     return { status: 'duplicate' };
   }
+  if (!(await authorizedReception(userId, existing))) return { status: 'not_active' };
+  if (existing.stage === 'answer' || existing.stage === 'sent') return deliverReceptionAnswer(userId, existing, deps);
+  if (existing.stage === 'dispatching' || existing.stage === 'enqueued' || existing.stage === 'sending') {
+    return { status: 'uncertain', error: 'reception execution or delivery may have occurred' };
+  }
+  const reserved = await updateReceptionEntry(userId, identity, (entry) => (
+    (entry.status === 'pending' && entry.stage === 'admitted')
+    || (deps.recovery && entry.status === 'running' && entry.stage === 'reserved')
+  ) ? { ...entry, status: 'running', stage: 'reserved', admission: 'committed' } : null);
+  if (!reserved) return { status: 'duplicate' };
+  await deps.afterStage?.('reserved');
   await updateConversationAtomic(userId, cid, (current) => {
     const pending = current.a2a_pending_reception;
     if (!pending || pending.messageId !== messageId) return null;
     return { a2a_pending_reception: { ...pending, state: 'running' } };
   });
-  await deps.afterStage?.('reserved');
+  await deps.afterStage?.('running');
 
   const enqueue = deps.enqueue ?? defaultEnqueue;
   const addMember = deps.addMember ?? defaultAddMember;
-  const send = deps.send ?? sendRelayMessage;
   const subscribe = deps.subscribe ?? defaultSubscribe;
   const peerName = String(question.fromName || '').trim() || peerUserId;
   const peerActorId = a2aPeerActorId(peerUserId);
@@ -566,7 +629,6 @@ export async function runReception(
         }).catch(() => {});
         if (!scopeAuthorized) {
           waiter.cancel();
-          await recordReceptionResult(userId, normalized, 'failed');
           return { status: 'not_active', error: 'contact unavailable' };
         }
       }
@@ -578,6 +640,11 @@ export async function runReception(
       question: text,
       ...(scopeDir ? { workspace: scopeDir } : {}),
     });
+    if (!(await authorizedReception(userId, reserved))) return { status: 'not_active' };
+    const dispatching = await updateReceptionEntry(userId, identity, (entry) => entry.stage === 'reserved'
+      ? { ...entry, stage: 'dispatching' } : null);
+    if (!dispatching) return { status: 'uncertain', error: 'dispatch receipt unavailable' };
+    await receptionStage(deps, 'dispatching');
     await enqueue({
       uid: userId,
       cid,
@@ -591,40 +658,34 @@ export async function runReception(
       externalInbound: true,
       messageId: receptionMessageId(messageId),
     });
-    await deps.afterStage?.('enqueued');
+    await updateReceptionEntry(userId, identity, (entry) => ({ ...entry, stage: 'enqueued' }));
+    // Fault injection exceptions must model process exit, never a model error.
+    await receptionStage(deps, 'enqueued');
     answer = await toRelayPlainText(await waiter.promise);
   } catch (error) {
+    if ((error as { receptionCrash?: boolean })?.receptionCrash) throw error;
     log.warn('reception run failed', {
       cid,
       error: error instanceof Error ? error.message : String(error),
     });
+    const current = (await readReceptionLedger(userId)).find((entry) => entry.messageId === messageId);
+    if (current?.stage === 'dispatching' || current?.stage === 'enqueued') {
+      await quarantineReception(userId, messageId, 'model dispatch interrupted; execution may have occurred');
+      return { status: 'uncertain', error: 'model dispatch interrupted' };
+    }
   } finally {
     waiter?.cancel();
   }
 
   const ok = !!answer;
   const outbound = answer || receptionFailureText();
-  let authorized = false;
-  let sent: { messageId: string } | null = null;
-  try {
-    await updateConversationAtomic(userId, cid, async (current) => {
-      const currentMarker = parseA2AConversationMarker(current.a2a);
-      if (!currentMarker || !isReceptionRun(currentMarker)
-        || currentMarker.peer_user_id !== peerUserId) return null;
-      if (!(await getCachedContact(userId, peerUserId))) return null;
-      authorized = true;
-      sent = await send({ to: peerUserId, conversationId: cid, kind: 'answer', text: outbound });
-      return null;
-    });
-  } catch (error) {
-    log.warn('reception answer relay failed', {
-      cid,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-
-  await recordReceptionResult(userId, normalized, ok && sent ? 'answered' : 'failed');
-  if (!authorized) return { status: 'not_active', error: 'contact unavailable' };
-  if (!sent) return { status: 'failed', text: outbound, error: 'relay unavailable' };
-  return ok ? { status: 'answered', text: outbound } : { status: 'failed', text: outbound, error: 'no answer' };
+  const stored = await updateReceptionEntry(userId, identity, (entry) => ({
+    ...entry, stage: 'answer', answer: {
+      text: outbound, ok, payloadHash: receptionAnswerHash(identity, outbound),
+      requestId: `a2a-answer-${createHash('sha256').update(messageId).digest('hex')}`,
+    },
+  }));
+  if (!stored) return { status: 'uncertain', error: 'answer persistence unavailable' };
+  await deps.afterStage?.('answer');
+  return deliverReceptionAnswer(userId, stored, deps);
 }

@@ -2260,9 +2260,13 @@ export async function admitInboundA2AConversationAtomic(
     conversationId: string;
     peerUserId: string;
     title: string;
+    /** Journal reconciliation may create a missing row, but never revive or
+     * replace a different conversation generation. */
+    recoveryGeneration?: string;
     decide: (
       current: A2AConversationMarker | null,
       pending: A2APendingReceptionBinding | null,
+      generation: string,
     ) => Promise<{ marker: A2AConversationMarker; pending?: A2APendingReceptionBinding | null } | null>,
   },
 ): Promise<InboundA2AAdmission> {
@@ -2273,12 +2277,16 @@ export async function admitInboundA2AConversationAtomic(
     const target = await store.findTarget(cid);
     const current = target?.conversation;
     const marker = parseA2AConversationMarker(current?.a2a);
+    if (input.recoveryGeneration && current && (isDeletedConversation(current)
+      || current._cogseed_result_generation !== input.recoveryGeneration)) return { accepted: false } as const;
     if (current && (!marker
       || marker.peer_user_id !== input.peerUserId
       || marker.exchange_id !== cid
       || marker.state === 'ended')) return { accepted: false } as const;
     const pending = current?.a2a_pending_reception || null;
-    const decision = await input.decide(marker, pending);
+    const generation = input.recoveryGeneration || (current && !isDeletedConversation(current)
+      ? current._cogseed_result_generation : undefined) || `cogseed-generation-${genId12()}`;
+    const decision = await input.decide(marker, pending, generation);
     if (!decision) return { accepted: false } as const;
     if (decision.marker.peer_user_id !== input.peerUserId
       || decision.marker.exchange_id !== cid
@@ -2288,7 +2296,7 @@ export async function admitInboundA2AConversationAtomic(
       const wasDeleted = isDeletedConversation(target.conversation);
       const next = _stampConversationSync(userId, {
         ...target.conversation,
-        ...(wasDeleted ? { _cogseed_result_generation: `cogseed-generation-${genId12()}` } : {}),
+        _cogseed_result_generation: generation,
         title: wasDeleted && input.title ? normaliseConversationTitle(input.title) : target.conversation.title,
         a2a: decision.marker,
         updated_at: now,
@@ -2307,7 +2315,7 @@ export async function admitInboundA2AConversationAtomic(
     }
     const created: Conversation = _stampConversationSync(userId, {
       conversation_id: cid,
-      _cogseed_result_generation: `cogseed-generation-${genId12()}`,
+      _cogseed_result_generation: generation,
       title: normaliseConversationTitle(input.title),
       kind: 'normal',
       agent_id: '',

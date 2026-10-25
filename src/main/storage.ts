@@ -47,12 +47,13 @@ export function safeId(value: unknown): boolean {
 
 // ── JSON / JSONL IO ──────────────────────────────────────────────────────
 
-/** Read a JSON file. Returns {} on any error (missing, invalid, etc.). */
-export async function readJson<T = Record<string, any>>(filePath: string): Promise<T> {
+/** Read JSON, defaulting to {}. Strict callers tolerate only a missing file. */
+export async function readJson<T = Record<string, any>>(filePath: string, options: { strict?: boolean } = {}): Promise<T> {
   try {
     const text = await fsp.readFile(filePath, 'utf8');
     return JSON.parse(text) as T;
-  } catch {
+  } catch (error) {
+    if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return {} as T;
   }
 }
@@ -288,6 +289,7 @@ export async function appendJsonlAtomic<T>(
 export async function appendJsonlByIdIdempotent<T extends { id: string }>(
   filePath: string,
   record: T,
+  matches?: (current: T, incoming: T) => boolean,
 ): Promise<{ inserted: boolean; record: T; msgIndex: number }> {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   return _getLineLock(filePath).runExclusive(async () => {
@@ -296,10 +298,13 @@ export async function appendJsonlByIdIdempotent<T extends { id: string }>(
     let count = 0;
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
-      try {
-        const current = JSON.parse(line) as { id?: unknown };
-        if (current.id === record.id) return { inserted: false, record, msgIndex: count };
-      } catch { /* malformed historical line does not hide a valid append */ }
+      let current: T | undefined;
+      try { current = JSON.parse(line) as T; }
+      catch { /* malformed historical line does not hide a valid append */ }
+      if (current?.id === record.id) {
+        if (matches && !matches(current, record)) throw new Error('stable message id conflict');
+        return { inserted: false, record: current, msgIndex: count };
+      }
       count += 1;
     }
     await fsp.appendFile(filePath, JSON.stringify(record) + '\n', 'utf8');

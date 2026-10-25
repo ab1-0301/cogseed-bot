@@ -96,6 +96,184 @@ const question = {
   fromName: 'Alice',
 };
 
+async function receptionLedger() {
+  const { readJson } = await import('../../../../src/main/storage');
+  const { userA2AReceptionLedgerFile } = await import('../../../../src/main/paths');
+  return (await readJson<{ entries: any[] }>(userA2AReceptionLedgerFile(B)))?.entries || [];
+}
+
+describe('a2a reception durable recovery', () => {
+  it('retains every accepted active payload before reservation, independently of the pending slot', async () => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    for (const messageId of ['active-1', 'active-2']) {
+      expect(await service.handleInboundQuestion(B, { ...question, messageId })).toMatchObject({ accepted: true });
+    }
+    const entries = await receptionLedger();
+    expect(entries.map((row) => row.messageId)).toEqual(['active-1', 'active-2']);
+    expect(entries.every((row) => row.text === question.text && /^[a-f0-9]{64}$/.test(row.payloadHash))).toBe(true);
+    vi.resetModules();
+    const run = vi.fn(async () => ({ status: 'answered' as const }));
+    const { recoverClaimedReceptions } = await import('../../../../src/main/features/a2a/reception-run');
+    expect(await recoverClaimedReceptions(B, { run })).toEqual({ scheduled: 2 });
+  });
+
+  it('reconciles a journal written before the conversation admission commit', async () => {
+    await writeContacts(B, [A]);
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await expect(service.handleInboundQuestion(B, question, {
+      afterStage: async () => { throw new Error('admission crash'); },
+    })).rejects.toThrow('admission crash');
+    const chats = await import('../../../../src/main/features/chats');
+    expect(await chats.getConversation(B, CID)).toBeNull();
+    expect(await receptionLedger()).toHaveLength(1);
+    vi.resetModules();
+    const { recoverClaimedReceptions } = await import('../../../../src/main/features/a2a/reception-run');
+    const run = vi.fn();
+    expect(await recoverClaimedReceptions(B, { run })).toEqual({ scheduled: 0 });
+    expect(run).not.toHaveBeenCalled();
+    const { listPendingReceptions } = await import('../../../../src/main/features/a2a/reception-service');
+    expect(await listPendingReceptions(B)).toEqual([expect.objectContaining({ messageId: question.messageId, text: question.text })]);
+  });
+
+  it.each(['conversationId', 'fromAccount', 'text'] as const)('rejects a reused messageId with a different %s without replacing its row', async (field) => {
+    await writeContacts(B, [A, 'cs_other']);
+    await seedConversation('active', { workspace: tmp });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await service.handleInboundQuestion(B, question);
+    const before = await receptionLedger();
+    const values = { conversationId: 'a2a-11112222333344445555', fromAccount: 'cs_other', text: 'different payload' };
+    expect(await service.handleInboundQuestion(B, { ...question, [field]: values[field] })).toMatchObject({ accepted: false });
+    expect(await receptionLedger()).toEqual(before);
+    const bus = createBus();
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    expect(await runReception(B, { ...question, [field]: values[field] }, { ...bus.deps, recovery: true, timeoutMs: 1 }))
+      .not.toMatchObject({ status: 'answered' });
+    expect(bus.enqueued).toHaveLength(0);
+    expect(await receptionLedger()).toEqual(before);
+  });
+
+  it.each(['dispatching', 'enqueued'] as const)('retains an uncertain dispatch after %s instead of executing the model again', async (crashStage) => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await service.handleInboundQuestion(B, question);
+    const running = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    await expect(running.runReception(B, question, {
+      ...bus.deps,
+      afterStage: async (stage) => { if (stage === crashStage) throw new Error('enqueue crash'); },
+    })).rejects.toThrow('enqueue crash');
+    vi.resetModules();
+    const restarted = await import('../../../../src/main/features/a2a/reception-run');
+    const run = vi.fn();
+    expect(await restarted.recoverClaimedReceptions(B, { run })).toEqual({ scheduled: 0 });
+    expect(run).not.toHaveBeenCalled();
+    expect(await receptionLedger()).toEqual([expect.objectContaining({ status: 'uncertain', text: question.text })]);
+  });
+
+  it.each(['answer', 'sending', 'relay', 'sent', 'result'] as const)('recovers after %s persistence without rerunning the model or repeating an ambiguous send', async (crashStage) => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await service.handleInboundQuestion(B, question);
+    const running = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'answer-ack' }));
+    const pending = running.runReception(B, question, {
+      ...bus.deps, send, timeoutMs: 500,
+      afterStage: async (stage) => { if (stage === crashStage) throw new Error('answer crash'); },
+    });
+    const rejected = expect(pending).rejects.toThrow('answer crash');
+    await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: 'durable answer' } });
+    await rejected;
+    expect(await receptionLedger()).toEqual([expect.objectContaining({ answer: expect.objectContaining({ text: 'durable answer', requestId: expect.any(String) }) })]);
+    vi.resetModules();
+    const restarted = await import('../../../../src/main/features/a2a/reception-run');
+    const run = vi.fn();
+    await restarted.recoverClaimedReceptions(B, { run, send });
+    await restarted.recoverClaimedReceptions(B, { run, send });
+    expect(run).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(crashStage === 'sending' ? 0 : 1);
+    if (crashStage !== 'sending') expect(send).toHaveBeenCalledWith(expect.objectContaining({ requestId: expect.stringMatching(/^a2a-answer-/), text: 'durable answer' }));
+    expect((await receptionLedger())[0].status).toBe(crashStage === 'relay' || crashStage === 'sending' ? 'uncertain' : 'answered');
+  });
+
+  it.each(['reserved', 'running'] as const)('recovers a provably undispatched %s receipt by replacing its identity once', async (crashStage) => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await service.handleInboundQuestion(B, question);
+    const running = await import('../../../../src/main/features/a2a/reception-run');
+    await expect(running.runReception(B, question, {
+      ...createBus().deps, afterStage: async (stage) => { if (stage === crashStage) throw new Error('reservation crash'); },
+    })).rejects.toThrow('reservation crash');
+    vi.resetModules();
+    const restarted = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'ack' }));
+    const recovery = restarted.recoverClaimedReceptions(B, {
+      run: (uid, recovered) => restarted.runReception(uid, recovered, { ...bus.deps, send, recovery: true, timeoutMs: 500 }),
+    });
+    await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: 'recovered' } });
+    await recovery;
+    await restarted.recoverClaimedReceptions(B, { run: vi.fn() });
+    expect(bus.enqueued).toHaveLength(1);
+    expect(await receptionLedger()).toEqual([expect.objectContaining({ messageId: question.messageId, status: 'answered' })]);
+  });
+
+  it.each(['messageId', 'conversationId', 'peerUserId', 'text', 'payloadHash', 'generation'] as const)('does not recover a ledger with mismatched %s', async (field) => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await service.handleInboundQuestion(B, question);
+    const entries = await receptionLedger();
+    const values = { messageId: 'tampered', conversationId: 'a2a-11112222333344445555', peerUserId: 'cs_other', text: 'tampered', payloadHash: 'wrong', generation: 'wrong' };
+    entries[0][field] = values[field];
+    const { writeJson } = await import('../../../../src/main/storage');
+    const { userA2AReceptionLedgerFile } = await import('../../../../src/main/paths');
+    await writeJson(userA2AReceptionLedgerFile(B), { version: 1, entries });
+    vi.resetModules();
+    const restarted = await import('../../../../src/main/features/a2a/reception-run');
+    const run = vi.fn();
+    await restarted.recoverClaimedReceptions(B, { run });
+    expect(run).not.toHaveBeenCalled();
+    expect(await receptionLedger()).toHaveLength(1);
+  });
+
+  it('does not revive a declined question when a later visit is confirmed', async () => {
+    await writeContacts(B, [A]);
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await service.handleInboundQuestion(B, question);
+    await service.declineReception(B, CID);
+    await service.handleInboundQuestion(B, { ...question, messageId: 'later-visit' });
+    await service.confirmReception(B, { conversationId: CID, workspace: tmp }, { setCodingProjectDir: async () => {} });
+    const { recoverClaimedReceptions } = await import('../../../../src/main/features/a2a/reception-run');
+    const run = vi.fn(async () => ({ status: 'answered' as const }));
+    expect(await recoverClaimedReceptions(B, { run })).toEqual({ scheduled: 1 });
+    expect(run).toHaveBeenCalledWith(B, expect.objectContaining({ messageId: 'later-visit' }));
+  });
+
+  it('never resends an answer after a missing relay acknowledgement', async () => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const { runReception, recoverClaimedReceptions } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => null);
+    const pending = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
+    await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
+    bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: 'answer' } });
+    expect(await pending).toMatchObject({ status: 'uncertain' });
+    await recoverClaimedReceptions(B, { send });
+    expect(await runReception(B, question, { ...bus.deps, send })).toMatchObject({ status: 'uncertain' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(bus.enqueued).toHaveLength(1);
+  });
+});
+
 describe('a2a reception run › authorization', () => {
   it('does not run before the receiver accepted the reception (AC-16)', async () => {
     await seedConversation('waiting');
@@ -129,6 +307,7 @@ describe('a2a reception run › authorization', () => {
       conversationId: CID,
       kind: 'answer',
       text: '最多九折',
+      requestId: expect.stringMatching(/^a2a-answer-/),
     });
     // 对端以自己的身份进入会话，而不是本人。
     expect(bus.enqueued[0]).toMatchObject({ uid: B, cid: CID, fromActorId: 'a2a_cs_alice', forceTo: ['commander'] });
@@ -249,7 +428,7 @@ describe('a2a reception run › reply capture', () => {
     ]);
     releaseWorkspace();
     await end;
-    expect(bus.enqueued).toHaveLength(1);
+    expect(bus.enqueued).toHaveLength(0);
     bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
 
     await expect(pending).resolves.toMatchObject({ status: 'not_active' });

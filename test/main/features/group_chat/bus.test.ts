@@ -555,6 +555,28 @@ async function materializeBusCreator(includeSearchCapability: boolean) {
 }
 
 describe('group_chat bus › enqueue routing + persistence', () => {
+  it('persists stable IDs once without repeating model dispatch and preserves no-ID submissions', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const { conversationLayout } = await import('../../../../src/main/util/project-layout');
+    const storage = await import('../../../../src/main/storage');
+    const input = { uid: TEST_UID, cid: TEST_CID, fromActorId: 'user', text: 'stable question', messageId: 'stable-inbound-1' };
+    const [first, duplicate] = await Promise.all([bus.enqueue(input), bus.enqueue(input)]);
+    await waitForQuiescent(TEST_UID, TEST_CID);
+    expect(first.id).toBe(duplicate.id);
+    expect(streamProbe.messages).toHaveLength(1);
+    await expect(bus.enqueue({ ...input, text: 'collision' })).rejects.toThrow('stable message id conflict');
+    const plain = { uid: TEST_UID, cid: TEST_CID, fromActorId: 'user', text: 'ordinary repeated text' };
+    const one = await bus.enqueue(plain);
+    await waitForQuiescent(TEST_UID, TEST_CID);
+    const two = await bus.enqueue(plain);
+    await waitForQuiescent(TEST_UID, TEST_CID);
+    expect(one.id).not.toBe(two.id);
+    expect(streamProbe.messages).toHaveLength(3);
+    const rows = await storage.readJsonl<any>(conversationLayout(TEST_UID, TEST_CID).messageFile);
+    expect(rows.filter((row) => row.id === input.messageId)).toHaveLength(1);
+    expect(rows.filter((row) => row.text === plain.text)).toHaveLength(2);
+  });
+
   it('rechecks the explicit uid policy immediately before a normal Agent turn executes', async () => {
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const agents = await import('../../../../src/main/features/agents');

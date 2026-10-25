@@ -22,6 +22,7 @@ import { isInboundMarker, parseA2AConversationMarker, transitionA2AConversation,
 import { planInboundA2A } from './inbound';
 import { isA2AConversationId } from './extensions';
 import { normalizeA2AQuestionText } from './outbound-intent';
+import { journalReception, matchesReception, readReceptionLedger, updateReceptionEntry } from './reception-ledger';
 
 const log = createLogger('a2a-reception-service');
 
@@ -54,7 +55,10 @@ export type InboundDecision =
  * Marker and pending question binding are read and written in one canonical
  * conversation transaction; renderer data never becomes confirmation authority.
  */
-export async function handleInboundQuestion(userId: string, message: InboundQuestion): Promise<InboundDecision> {
+export async function handleInboundQuestion(userId: string, message: InboundQuestion, deps: {
+  afterStage?: (stage: 'journaled') => Promise<void>;
+  recoveryGeneration?: string;
+} = {}): Promise<InboundDecision> {
   const fromAccount = String(message.fromAccount || '').trim();
   const cid = String(message.conversationId || '').trim();
   const messageId = String(message.messageId || '').trim();
@@ -69,29 +73,35 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
     log.warn('a2a question dropped: sender is not a contact', { cid });
     return { accepted: false, reason: 'not_contact' };
   }
+  const journal = (await readReceptionLedger(userId)).filter((row) => row.messageId === messageId);
+  if (journal.length && (journal.length !== 1 || !matchesReception(journal[0], {
+    messageId, conversationId: cid, peerUserId: fromAccount, text,
+  }))) return { accepted: false, reason: 'rejected' };
+  const recoveryGeneration = deps.recoveryGeneration
+    || (journal[0]?.admission === 'prepared' ? journal[0].generation : undefined);
 
   let needsConfirmation = false;
+  let admittedIdentity: Parameters<typeof updateReceptionEntry>[1] | undefined;
   let rejection = 'rejected';
   const who = String(message.fromName || '').trim() || contact.name || fromAccount;
   const admission = await admitInboundA2AConversationAtomic(userId, {
     conversationId: cid,
     peerUserId: fromAccount,
     title: `${who} 的来访`,
-    decide: async (existingMarker, existingPending) => {
+    ...(recoveryGeneration ? { recoveryGeneration } : {}),
+    decide: async (existingMarker, existingPending, generation) => {
       const currentContact = await getCachedContact(userId, fromAccount);
       if (!currentContact) {
         rejection = 'not_contact';
         return null;
       }
+      if (deps.recoveryGeneration && journal[0]?.requiresConfirmation && existingMarker
+        && !existingPending && existingMarker.state !== 'waiting') return null;
       if (existingPending) {
         const duplicate = existingPending.messageId === messageId
           && existingPending.peerUserId === fromAccount
           && existingPending.text === text;
-        if (duplicate) {
-          needsConfirmation = existingMarker?.state !== 'active';
-          return { marker: existingMarker!, pending: existingPending };
-        }
-        if (existingMarker?.state !== 'active') return null;
+        if (!duplicate && existingMarker?.state !== 'active') return null;
       }
       const plan = planInboundA2A({
       extension: {
@@ -111,6 +121,17 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
       const marker = plan.needsConfirmation
         ? { ...plan.marker, peer_name: String(message.fromName || '').trim() || currentContact.name }
         : (existingMarker ?? transitionA2AConversation(plan.marker, 'active'));
+      // Journal first: either side of the following conversation commit can
+      // crash without losing an admitted active question or granting consent.
+      admittedIdentity = {
+        messageId, conversationId: cid, peerUserId: fromAccount, text, generation,
+      };
+      if (!(await journalReception(userId, {
+        ...admittedIdentity,
+        requiresConfirmation: needsConfirmation,
+        ...(who ? { peerName: who.slice(0, 200) } : {}),
+      }))) return null;
+      await deps.afterStage?.('journaled');
       return {
         marker,
         ...(plan.needsConfirmation ? {
@@ -139,6 +160,8 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
     await endExchangesWithPeer(userId, fromAccount).catch(() => null);
     return { accepted: false, reason: 'not_contact' };
   }
+  if (!admittedIdentity || !(await updateReceptionEntry(userId, admittedIdentity,
+    (entry) => ({ ...entry, admission: 'committed' })))) return { accepted: false, reason: 'rejected' };
   return {
     accepted: true,
     outcome: {

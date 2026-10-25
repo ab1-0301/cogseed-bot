@@ -33,6 +33,7 @@ import {
 } from "../../util/path-sandbox";
 import {
   appendJsonlAtomic,
+  appendJsonlByIdIdempotent,
   genId12,
   nowIso,
   readJsonl,
@@ -2330,11 +2331,22 @@ async function appendMain(
   msg: GroupMessage,
   participantActivity: import("../chats").ConversationParticipantActivity,
   skipConversationActivityBump = false,
-): Promise<void> {
+  stableId = false,
+): Promise<GroupMessage | null> {
   const layout = conversationLayout(uid, cid);
   const file = layout.messageFile;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  await appendJsonlAtomic<GroupMessage>(file, msg);
+  if (stableId) {
+    const result = await appendJsonlByIdIdempotent<GroupMessage>(file, msg, (current, incoming) => (
+      current.from === incoming.from && current.text === incoming.text
+      && current.model_text === incoming.model_text
+      && JSON.stringify(current.to) === JSON.stringify(incoming.to)
+      && JSON.stringify(current.attachments) === JSON.stringify(incoming.attachments)
+    ));
+    if (!result.inserted) return result.record;
+  } else {
+    await appendJsonlAtomic<GroupMessage>(file, msg);
+  }
   // 指挥官发言在落盘时顺手标记到 members.json（commander_spoken）。
   // 展示路径（工作空间任务列表等）据此跳过整份 jsonl 的正则扫描；
   // 老数据由读取侧懒补记。失败不阻断消息落盘流程。
@@ -2355,7 +2367,7 @@ async function appendMain(
   // when pulling from another device — see chats.ts::listConversations).
   // Dynamic import to avoid the chats ↔ group_chat circular dep.
   try {
-    if (skipConversationActivityBump) return;
+    if (skipConversationActivityBump) return null;
     const chats = await import("../chats");
     await chats.bumpConversationActivity(
       uid,
@@ -2371,6 +2383,7 @@ async function appendMain(
       error: (err as Error)?.message,
     });
   }
+  return null;
 }
 
 export interface ProjectedGroupProcessInput {
@@ -3776,11 +3789,14 @@ async function _enqueueBody(
   // Persist: main jsonl + each recipient + sender (so sender sees own history
   // when re-loading). Visibility module filters by isVisibleTo so passing
   // the union covers both groups.
-  await appendMain(uid, cid, msg, {
+  const duplicate = await appendMain(uid, cid, msg, {
     senderKind: fromKind,
     senderId: fromActorId,
     agentIds: to.filter((id) => !RESERVED_IDS.has(id)),
-  }, params.skipConversationActivityBump === true);
+  }, params.skipConversationActivityBump === true, !!params.messageId);
+  // A persisted stable ID is a receipt, not permission to replay model/tool
+  // work. A crash after this insertion remains uncertain to its caller.
+  if (duplicate) return duplicate;
   // Only the official host-settled reply may bind a completed execution. The
   // helper rechecks actor/turn identity; no paths are accepted from model text.
   if (params.turn_end && params.turn_id && fromActorId !== USER_ID) {
