@@ -47,6 +47,7 @@ import { runReception, type ReceptionQuestion } from '../features/a2a/reception-
 import { scheduleReceptionNudge, cancelReceptionNudge } from '../features/a2a/reception-nudge';
 import { startRelayPump } from '../features/a2a/relay-pump';
 import * as outbound from '../features/a2a/outbound';
+import { listA2AConversationsForContact } from '../features/a2a/conversation-list';
 import { endExchangesWithPeer } from '../features/a2a/end-exchange';
 import { startPresenceHeartbeat } from '../features/contacts/presence';
 import * as contactsHub from '../features/contacts/hub-client';
@@ -3808,11 +3809,20 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     cancelReceptionNudge(ctx.userId, String(conversationId || ''));
     return { declined: true, marker: declined.marker };
   },
+  'a2a.conversations.listForContact': async ({ contactUserId }, ctx) => ({
+    conversations: await listA2AConversationsForContact(ctx.userId, String(contactUserId || '')),
+  }),
+  'a2a.conversation.prepare': async ({ contactUserId }, ctx) => (
+    outbound.prepareA2AQuestion(ctx.userId, String(contactUserId || ''))
+  ),
   // A2A 发送侧（AC-04）：输入框点名联系人 → 建/复用发起方会话并走 relay。
-  'a2a.question.send': async ({ contactUserId, text }, ctx) => (
-    await outbound.sendA2AQuestion(ctx.userId, {
+  'a2a.question.send': async ({ contactUserId, text, mode, requestId, conversationId }, ctx) => (
+    outbound.sendA2AQuestion(ctx.userId, {
       contactUserId: String(contactUserId || ''),
       text: String(text || ''),
+      ...(mode === 'new' || mode === 'continue' ? { mode } : {}),
+      ...(requestId ? { requestId: String(requestId) } : {}),
+      ...(conversationId ? { conversationId: String(conversationId) } : {}),
     })
   ),
   // A2A 消息中转（H-04）：客户端经 Hub 互发跨方消息。
