@@ -791,6 +791,22 @@ describe('a2a compose guards › question route', () => {
     expect(harness.views).toEqual([{ view: 'conversation', cid: 'a2a-new' }]);
   });
 
+  it('clears a delivered draft when the contact disappeared after relay', async () => {
+    const harness = loadSendHarness([{
+      sent: true,
+      conversationId: 'a2a-ended-after-send',
+      error: 'not_contact',
+    }]);
+
+    await harness.tryA2ASend('new-chat', '__draft__', 'hello');
+
+    expect(harness.sendRequests).toHaveLength(1);
+    expect(harness.input.value).toBe('');
+    expect(harness.clearedDrafts).toEqual(['__draft__']);
+    expect(harness.alerts).toHaveLength(0);
+    expect(harness.views).toEqual([{ view: 'conversation', cid: 'a2a-ended-after-send' }]);
+  });
+
   it('coalesces concurrent successful submits into one complete terminal effect', async () => {
     let resolveSend: (value: Record<string, any>) => void = () => {};
     const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });

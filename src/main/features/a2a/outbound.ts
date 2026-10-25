@@ -17,16 +17,22 @@
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
-import { createConversation, getConversation, updateConversation } from '../chats';
+import { createConversation, getConversation, updateConversationAtomic } from '../chats';
 import { appendHistory, getCachedContact } from '../contacts/store';
 import { hubSelfAccountId } from '../contacts/hub-client';
 import { a2aConversationId, a2aConversationInstanceId } from './extensions';
-import { isOutboundMarker, parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
+import {
+  isOutboundMarker,
+  parseA2AConversationMarker,
+  transitionA2AConversation,
+  type A2AConversationMarker,
+} from './conversation-marker';
 import { sendRelayMessageDetailed, type RelayMessage } from './relay-client';
 
 const log = createLogger('a2a-outbound');
 
 export interface SendQuestionResult {
+  /** Relay delivery truth. An error may coexist with true when the relationship ended after delivery. */
   sent: boolean;
   conversationId?: string;
   error?: string;
@@ -146,23 +152,6 @@ async function ensureInitiatorConversation(
   input: { conversationId: string; peerUserId: string; peerName: string },
 ): Promise<A2AConversationMarker> {
   const existing = await getConversation(userId, input.conversationId).catch(() => null);
-  const marker = parseA2AConversationMarker(existing?.a2a);
-  if (existing && (!marker || marker.peer_user_id !== input.peerUserId)) {
-    throw new Error('invalid a2a initiator conversation');
-  }
-  if (marker) {
-    // 同一个会话实例可能同时承载「对方来访」（inbound/state/workspace）和「我提问」
-    // （outgoing）。只补方向位与名字，绝不覆盖来访状态——覆盖会让等待中的
-    // 确认流程消失。
-    const merged: A2AConversationMarker = {
-      ...marker,
-      outgoing: true,
-      peer_name: input.peerName || marker.peer_name,
-    };
-    await updateConversation(userId, input.conversationId, { a2a: merged });
-    return merged;
-  }
-
   if (!existing) {
     await createConversation(userId, {
       conversationId: input.conversationId,
@@ -171,15 +160,39 @@ async function ensureInitiatorConversation(
       reviveDeleted: true,
     });
   }
-  const next: A2AConversationMarker = {
-    outgoing: true,
-    peer_user_id: input.peerUserId,
-    peer_name: input.peerName,
-    state: 'active',
-    exchange_id: input.conversationId,
-  };
-  await updateConversation(userId, input.conversationId, { a2a: next });
-  return next;
+  let resolved: A2AConversationMarker | null = null;
+  await updateConversationAtomic(userId, input.conversationId, async (current) => {
+    const marker = parseA2AConversationMarker(current.a2a);
+    if (marker && marker.peer_user_id !== input.peerUserId) {
+      throw new Error('invalid a2a initiator conversation');
+    }
+    if (!marker && existing) throw new Error('invalid a2a initiator conversation');
+    // ended 是关系删除后的终态。即使 relay 已经离开本机，迟到的本地收尾也不能复活它。
+    if (marker?.state === 'ended') {
+      resolved = marker;
+      return null;
+    }
+    // 同一个会话实例可能同时承载「对方来访」（inbound/state/workspace）和「我提问」
+    // （outgoing）。只补方向位与名字，绝不覆盖来访状态。
+    let next: A2AConversationMarker = marker
+      ? { ...marker, outgoing: true, peer_name: input.peerName || marker.peer_name }
+      : {
+        outgoing: true,
+        peer_user_id: input.peerUserId,
+        peer_name: input.peerName,
+        state: 'active',
+        exchange_id: input.conversationId,
+      };
+    // 联系人删除可能已完成，而删除扫描发生在这个新会话创建之前。关系检查放在
+    // 同一会话写队列里，确保此时只能写 active 或直接写终态 ended。
+    if (!(await getCachedContact(userId, input.peerUserId))) {
+      next = transitionA2AConversation(next, 'ended');
+    }
+    resolved = next;
+    return { a2a: next };
+  });
+  if (!resolved) throw new Error('a2a initiator conversation unavailable');
+  return resolved;
 }
 
 async function resolveConversationId(
@@ -284,6 +297,13 @@ export async function sendA2AQuestion(
       conversationId,
       error: error instanceof Error ? error.message : String(error),
     });
+  }
+  // Relay 已成功，不能把结果说成“未发送”。但若关系在发送期间消失，本地 marker
+  // 必须收尾，且返回 not_contact 让调用方知道这条交换不能继续。
+  if (!(await getCachedContact(userId, peerUserId))) {
+    const { endExchangesWithPeer } = await import('./end-exchange');
+    await endExchangesWithPeer(userId, peerUserId);
+    return { sent: true, conversationId, error: 'not_contact' };
   }
   return { sent: true, conversationId };
 }

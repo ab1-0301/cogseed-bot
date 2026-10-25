@@ -210,6 +210,41 @@ describe('a2a outbound › the initiator conversation', () => {
     expect(first.conversationId).not.toBe(second.conversationId);
   });
 
+  it('ends a new exchange when the contact disappears while relay delivery is in flight', async () => {
+    await seedContact();
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const chats = await import('../../../../src/main/features/chats');
+    const record = vi.fn(async () => {});
+    const send = vi.fn(async () => {
+      expect(await contacts.removeContact(USER, PEER)).toBe(true);
+      expect(await endExchangesWithPeer(USER, PEER)).toBe(0);
+      return { messageId: 'delivered-before-removal-completed' };
+    });
+
+    const result = await sendA2AQuestion(USER, {
+      contactUserId: PEER,
+      text: '已经离开本机的问题',
+      mode: 'new',
+      requestId: 'req-delete-in-flight',
+    }, { ...deps(), send, record });
+
+    expect(result).toMatchObject({ sent: true, error: 'not_contact' });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect((await chats.getConversation(USER, result.conversationId!))?.a2a)
+      .toMatchObject({ peer_user_id: PEER, state: 'ended' });
+
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER,
+      text: '不能再发',
+      mode: 'continue',
+      conversationId: result.conversationId,
+    }, { ...deps(), send, record })).resolves.toEqual({ sent: false, error: 'not_contact' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+
   it('reuses the same new conversation when one request id is retried', async () => {
     await seedContact();
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
