@@ -17,7 +17,11 @@
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
-import { createConversation, getConversation, updateConversationAtomic } from '../chats';
+import {
+  createConversation,
+  reserveA2AConversationId,
+  updateConversationAtomic,
+} from '../chats';
 import { appendHistory, getCachedContact } from '../contacts/store';
 import { hubSelfAccountId } from '../contacts/hub-client';
 import { a2aConversationId, a2aConversationInstanceId } from './extensions';
@@ -125,6 +129,7 @@ async function recordConversationMessage(input: {
   actorId: string;
   actorName: string;
   text: string;
+  withinConversationWrite?: boolean;
 }): Promise<void> {
   const bus = await import('../group_chat/bus');
   const state = await import('../group_chat/state');
@@ -143,6 +148,7 @@ async function recordConversationMessage(input: {
     forceTo: ['user'],
     internalControl: true,
     skipKstarRouting: true,
+    skipConversationActivityBump: input.withinConversationWrite === true,
   } as never);
 }
 
@@ -151,13 +157,13 @@ async function ensureInitiatorConversation(
   userId: string,
   input: { conversationId: string; peerUserId: string; peerName: string },
 ): Promise<A2AConversationMarker> {
-  const existing = await getConversation(userId, input.conversationId).catch(() => null);
-  if (!existing) {
+  const reservation = await reserveA2AConversationId(userId, input.conversationId);
+  if (reservation.state !== 'live') {
     await createConversation(userId, {
       conversationId: input.conversationId,
       title: `与 ${input.peerName} 的对话`,
-      // 同一条交换被用户删过（软删除）时接上原会话，而不是让这个联系人再也问不了。
-      reviveDeleted: true,
+      // 非终态交换被用户删过时可以接上；ended 墓碑在同一写事务内拒绝复活。
+      reviveDeletedA2AForPeer: input.peerUserId,
     });
   }
   let resolved: A2AConversationMarker | null = null;
@@ -166,7 +172,7 @@ async function ensureInitiatorConversation(
     if (marker && marker.peer_user_id !== input.peerUserId) {
       throw new Error('invalid a2a initiator conversation');
     }
-    if (!marker && existing) throw new Error('invalid a2a initiator conversation');
+    if (!marker && reservation.state !== 'missing') throw new Error('invalid a2a initiator conversation');
     // ended 是关系删除后的终态。即使 relay 已经离开本机，迟到的本地收尾也不能复活它。
     if (marker?.state === 'ended') {
       resolved = marker;
@@ -205,9 +211,9 @@ async function resolveConversationId(
     const requestId = String(input.requestId || '').trim();
     if (!safeId(requestId)) return null;
     const cid = a2aConversationInstanceId(selfAccountId, peerUserId, requestId);
-    const existing = await getConversation(userId, cid).catch(() => null);
-    if (!existing) return cid;
-    const marker = parseA2AConversationMarker(existing.a2a);
+    const reservation = await reserveA2AConversationId(userId, cid);
+    if (reservation.state === 'missing') return cid;
+    const marker = reservation.marker;
     return marker && isOutboundMarker(marker)
       && marker.peer_user_id === peerUserId && marker.state !== 'ended'
       ? cid
@@ -216,17 +222,17 @@ async function resolveConversationId(
   if (input.mode === 'continue') {
     const cid = String(input.conversationId || '').trim();
     if (!safeId(cid)) return null;
-    const conversation = await getConversation(userId, cid).catch(() => null);
-    const marker = parseA2AConversationMarker(conversation?.a2a);
+    const reservation = await reserveA2AConversationId(userId, cid);
+    const marker = reservation.state === 'live' ? reservation.marker : null;
     return marker && marker.peer_user_id === peerUserId && marker.state !== 'ended' ? cid : null;
   }
   if (input.mode !== undefined) return null;
   // Legacy callers that omit an explicit mode retain the deterministic account-pair
   // conversation ID. New UI calls always provide new or continue explicitly.
   const cid = a2aConversationId(selfAccountId, peerUserId);
-  const conversation = await getConversation(userId, cid).catch(() => null);
-  if (!conversation) return cid;
-  const marker = parseA2AConversationMarker(conversation.a2a);
+  const reservation = await reserveA2AConversationId(userId, cid);
+  if (reservation.state === 'missing') return cid;
+  const marker = reservation.marker;
   return marker && marker.peer_user_id === peerUserId && marker.state !== 'ended' ? cid : null;
 }
 
@@ -321,27 +327,36 @@ export async function appendIncomingAnswer(
 ): Promise<boolean> {
   const conversationId = String(message.conversationId || '').trim();
   if (!conversationId || !safeId(conversationId)) return false;
-  const conversation = await getConversation(userId, conversationId).catch(() => null);
-  const marker = parseA2AConversationMarker(conversation?.a2a);
-  // `outgoing` 证明本方在该实例问过对方；仅有 `inbound` 的实例收到 answer 属于乱发。
-  if (!marker || !isOutboundMarker(marker) || marker.peer_user_id !== message.fromAccount) return false;
-
-  const peerName = String(message.fromName || marker.peer_name || message.fromAccount).trim();
+  let accepted = false;
   try {
-    await (deps.record ?? recordConversationMessage)({
-      userId,
-      conversationId,
-      actorId: a2aPeerAssistantActorId(message.fromAccount),
-      actorName: `${peerName} 的助理`,
-      text: String(message.text || '').trim().slice(0, 16_000),
+    await updateConversationAtomic(userId, conversationId, async (current) => {
+      const marker = parseA2AConversationMarker(current.a2a);
+      // `outgoing` proves this side initiated the exchange. Recheck it and
+      // contact authority at the serialized persistence point.
+      if (!marker || !isOutboundMarker(marker) || marker.state === 'ended'
+        || marker.peer_user_id !== message.fromAccount
+        || !(await getCachedContact(userId, message.fromAccount))) return null;
+      const peerName = String(message.fromName || marker.peer_name || message.fromAccount).trim();
+      const actorId = a2aPeerAssistantActorId(message.fromAccount);
+      const recordInput = {
+        userId,
+        conversationId,
+        actorId,
+        actorName: `${peerName} 的助理`,
+        text: String(message.text || '').trim().slice(0, 16_000),
+      };
+      if (deps.record) await deps.record(recordInput);
+      else await recordConversationMessage({ ...recordInput, withinConversationWrite: true });
+      await appendHistory(userId, {
+        contactUserId: message.fromAccount,
+        direction: 'in',
+        summary: String(message.text || '').trim().slice(0, 200),
+        at: message.createdAt || new Date().toISOString(),
+      });
+      accepted = true;
+      return { agent_ids: Array.from(new Set([...(current.agent_ids || []), actorId])) };
     });
-    await appendHistory(userId, {
-      contactUserId: message.fromAccount,
-      direction: 'in',
-      summary: String(message.text || '').trim().slice(0, 200),
-      at: message.createdAt || new Date().toISOString(),
-    });
-    return true;
+    return accepted;
   } catch (error) {
     log.warn('incoming answer recorded locally failed', {
       conversationId,

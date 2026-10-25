@@ -314,4 +314,59 @@ describe('a2a exchange lifecycle concurrency', () => {
     expect(deleteReachedWrite).toBe(false);
     expect((await chats.getConversation(USER, CID))?.a2a).toMatchObject({ state: 'ended' });
   });
+
+  it('serializes a delayed answer behind exchange termination', async () => {
+    await seedContact();
+    const chats = await import('../../../../src/main/features/chats');
+    await chats.createConversation(USER, { conversationId: CID, title: 'outgoing' });
+    await chats.updateConversation(USER, CID, {
+      a2a: { outgoing: true, peer_user_id: PEER, state: 'active', exchange_id: CID },
+    });
+    let markEnding!: () => void;
+    const ending = new Promise<void>((resolve) => { markEnding = resolve; });
+    let releaseEnding!: () => void;
+    const endingRelease = new Promise<void>((resolve) => { releaseEnding = resolve; });
+
+    vi.doMock('../../../../src/main/features/chats', () => ({
+      ...chats,
+      updateConversationAtomic: async (...args: any[]) => chats.updateConversationAtomic(
+        args[0],
+        args[1],
+        async (current: any) => {
+          const updates = await args[2](current);
+          if (updates?.a2a?.state === 'ended') {
+            markEnding();
+            await endingRelease;
+          }
+          return updates;
+        },
+        args[3],
+      ),
+    }));
+    vi.resetModules();
+
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    const { appendIncomingAnswer } = await import('../../../../src/main/features/a2a/outbound');
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    const record = vi.fn(async () => {});
+    const end = endExchangesWithPeer(USER, PEER);
+    await ending;
+    const answer = appendIncomingAnswer(USER, {
+      messageId: 'amsg-delayed-answer',
+      fromAccount: PEER,
+      toAccount: 'cs_self',
+      conversationId: CID,
+      kind: 'answer',
+      text: 'too late',
+    }, { record });
+    await Promise.resolve();
+    expect(record).not.toHaveBeenCalled();
+    releaseEnding();
+
+    await expect(end).resolves.toBe(1);
+    await expect(answer).resolves.toBe(false);
+    expect(record).not.toHaveBeenCalled();
+    expect(await contacts.listHistory(USER, PEER)).toEqual([]);
+    expect((await chats.getConversation(USER, CID))?.a2a).toMatchObject({ state: 'ended' });
+  });
 });

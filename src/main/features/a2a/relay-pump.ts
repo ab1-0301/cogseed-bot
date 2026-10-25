@@ -83,12 +83,13 @@ export async function receiveRelayMessage(
   const kind = message.kind;
   if (kind !== 'question') {
     // 对方助理的回答：落进发起方那条 A2A 会话，再推给界面。
-    await appendIncomingAnswer(userId, message).catch((error) => {
+    const accepted = await appendIncomingAnswer(userId, message).catch((error) => {
       log.warn('relay answer append failed', {
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     });
-    emit(deps, { type: 'message', message });
+    if (accepted) emit(deps, { type: 'message', message });
     return;
   }
   let decision: Awaited<ReturnType<typeof handleInboundQuestion>>;

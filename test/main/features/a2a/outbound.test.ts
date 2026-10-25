@@ -37,6 +37,12 @@ async function seedContact() {
   });
 }
 
+function readIndexedConversation(conversationId: string): Record<string, any> | undefined {
+  const indexFile = path.join(tmp, USER, 'cloud', 'chats', '_index.json');
+  const rows = JSON.parse(fs.readFileSync(indexFile, 'utf8')) as Array<Record<string, any>>;
+  return rows.find((row) => row.conversation_id === conversationId);
+}
+
 const deps = (overrides: Record<string, unknown> = {}) => ({
   selfAccountId: async () => ME,
   record: vi.fn(async () => {}),
@@ -184,6 +190,57 @@ describe('a2a outbound › the initiator conversation', () => {
     })).resolves.toEqual({ sent: false, error: 'invalid_exchange' });
     expect(send).not.toHaveBeenCalled();
     expect((await chats.getConversation(USER, cid))?.a2a).toMatchObject({ state: 'ended' });
+  });
+
+  it('never relays through or revives an ended tombstone after the contact is re-added', async () => {
+    await seedContact();
+    const chats = await import('../../../../src/main/features/chats');
+    const { a2aConversationId, a2aConversationInstanceId } = await import('../../../../src/main/features/a2a/extensions');
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const send = vi.fn(async () => ({ messageId: 'must-not-send' }));
+    const record = vi.fn(async () => {});
+    const legacyCid = a2aConversationId(ME, PEER);
+    const requestId = 'req-ended-tombstone';
+    const instanceCid = a2aConversationInstanceId(ME, PEER, requestId);
+    for (const cid of [legacyCid, instanceCid]) {
+      await chats.createConversation(USER, { conversationId: cid, title: 'ended exchange' });
+      await chats.updateConversation(USER, cid, {
+        a2a: { outgoing: true, peer_user_id: PEER, state: 'active', exchange_id: cid },
+      });
+    }
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    expect(await contacts.removeContact(USER, PEER)).toBe(true);
+    expect(await endExchangesWithPeer(USER, PEER)).toBe(2);
+    for (const cid of [legacyCid, instanceCid]) {
+      await chats.deleteConversation(USER, cid);
+    }
+    await seedContact();
+    const before = JSON.stringify([readIndexedConversation(legacyCid), readIndexedConversation(instanceCid)]);
+
+    await expect(sendA2AQuestion(USER, { contactUserId: PEER, text: 'legacy' }, {
+      ...deps(), send, record,
+    })).resolves.toEqual({ sent: false, error: 'invalid_exchange' });
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER, text: 'continue', mode: 'continue', conversationId: instanceCid,
+    }, { ...deps(), send, record })).resolves.toEqual({ sent: false, error: 'invalid_conversation' });
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER, text: 'reuse request', mode: 'new', requestId,
+    }, { ...deps(), send, record })).resolves.toEqual({ sent: false, error: 'invalid_conversation' });
+
+    expect(send).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
+    expect(await chats.getConversation(USER, legacyCid)).toBeNull();
+    expect(await chats.getConversation(USER, instanceCid)).toBeNull();
+    expect(JSON.stringify([readIndexedConversation(legacyCid), readIndexedConversation(instanceCid)]))
+      .toBe(before);
+
+    const fresh = await sendA2AQuestion(USER, {
+      contactUserId: PEER, text: 'fresh request', mode: 'new', requestId: 'req-fresh-after-readd',
+    }, { ...deps(), send, record });
+    expect(fresh).toMatchObject({ sent: true });
+    expect(fresh.conversationId).not.toBe(instanceCid);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('rejects an unknown send mode instead of using the legacy conversation', async () => {
@@ -346,6 +403,7 @@ describe('a2a outbound › the peer assistant reply', () => {
   }
 
   it('lands the reply in the initiator conversation under the peer assistant actor', async () => {
+    await seedContact();
     await seedInitiatorConversation();
     const { appendIncomingAnswer, a2aPeerAssistantActorId } = await import('../../../../src/main/features/a2a/outbound');
     const record = vi.fn(async () => {});
@@ -364,6 +422,7 @@ describe('a2a outbound › the peer assistant reply', () => {
   });
 
   it('never pastes an answer into a conversation this side did not start', async () => {
+    await seedContact();
     const chats = await import('../../../../src/main/features/chats');
     await chats.createConversation(USER, { conversationId: answer.conversationId, title: '来访' });
     await chats.updateConversation(USER, answer.conversationId, {
@@ -374,6 +433,17 @@ describe('a2a outbound › the peer assistant reply', () => {
 
     expect(await appendIncomingAnswer(USER, answer, { record })).toBe(false);
     expect(record).not.toHaveBeenCalled();
+  });
+
+  it('drops an answer when the peer is no longer a contact', async () => {
+    await seedInitiatorConversation();
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    const { appendIncomingAnswer } = await import('../../../../src/main/features/a2a/outbound');
+    const record = vi.fn(async () => {});
+
+    expect(await appendIncomingAnswer(USER, answer, { record })).toBe(false);
+    expect(record).not.toHaveBeenCalled();
+    expect(await contacts.listHistory(USER, PEER)).toEqual([]);
   });
 });
 

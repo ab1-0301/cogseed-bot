@@ -13,7 +13,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { safeId } from '../../storage';
 import { createLogger } from '../../logger';
-import { createConversation, getConversation, updateConversationAtomic } from '../chats';
+import {
+  createConversation,
+  getConversation,
+  reserveA2AConversationId,
+  updateConversationAtomic,
+} from '../chats';
 import { getCachedContact } from '../contacts/store';
 import { isInboundMarker, parseA2AConversationMarker, transitionA2AConversation, type A2AConversationMarker } from './conversation-marker';
 import { planInboundA2A } from './inbound';
@@ -44,13 +49,20 @@ export type InboundDecision =
 
 /** 找到承载这次交换的本地会话；没有就建一个，并写明它是接访侧。 */
 async function ensureReceptionConversation(userId: string, message: InboundQuestion): Promise<string> {
-  const existing = await getConversation(userId, message.conversationId).catch(() => null);
-  if (existing) return existing.conversation_id;
   const cid = message.conversationId;
+  const reservation = await reserveA2AConversationId(userId, cid);
+  if (reservation.state === 'live') return cid;
+  if (reservation.state === 'deleted' && reservation.marker?.state === 'ended') {
+    throw new Error('terminal a2a conversation tombstone');
+  }
   const who = String(message.fromName || '').trim() || message.fromAccount;
   // 会话删除是软删除（回收站）：关系还在、交换没结束，对端再来问就把同一条会话
   // 接上，而不是让这次交换永久不可达。真正「结束」只有删除联系人（AC-10）。
-  await createConversation(userId, { conversationId: cid, title: `${who} 的来访`, reviveDeleted: true });
+  await createConversation(userId, {
+    conversationId: cid,
+    title: `${who} 的来访`,
+    reviveDeletedA2AForPeer: message.fromAccount,
+  });
   return cid;
 }
 

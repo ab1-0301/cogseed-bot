@@ -2329,6 +2329,7 @@ async function appendMain(
   cid: string,
   msg: GroupMessage,
   participantActivity: import("../chats").ConversationParticipantActivity,
+  skipConversationActivityBump = false,
 ): Promise<void> {
   const layout = conversationLayout(uid, cid);
   const file = layout.messageFile;
@@ -2354,6 +2355,7 @@ async function appendMain(
   // when pulling from another device — see chats.ts::listConversations).
   // Dynamic import to avoid the chats ↔ group_chat circular dep.
   try {
+    if (skipConversationActivityBump) return;
     const chats = await import("../chats");
     await chats.bumpConversationActivity(
       uid,
@@ -2751,6 +2753,9 @@ export interface EnqueueParams {
    *  for routing but this is not a user action) — otherwise each control
    *  message creates a run, terminal event, and closure loop. */
   internalControl?: boolean;
+  /** Internal persistence already holds the conversation write queue and will
+   * stamp activity itself. Avoid a nested acquisition of the same queue. */
+  skipConversationActivityBump?: boolean;
   /** Structured source for a user-visible failure. This controls analytics
    * taxonomy only; the rendered text still controls failure actions/UI. */
   failure_kind?: GroupMessageFailureKind;
@@ -3775,7 +3780,7 @@ async function _enqueueBody(
     senderKind: fromKind,
     senderId: fromActorId,
     agentIds: to.filter((id) => !RESERVED_IDS.has(id)),
-  });
+  }, params.skipConversationActivityBump === true);
   // Only the official host-settled reply may bind a completed execution. The
   // helper rechecks actor/turn identity; no paths are accepted from model text.
   if (params.turn_end && params.turn_id && fromActorId !== USER_ID) {

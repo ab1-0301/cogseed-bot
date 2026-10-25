@@ -475,13 +475,36 @@ describe('a2a relay pump › single consumer', () => {
     expect(poll).not.toHaveBeenCalled();
   });
 
-  it('passes a non-question straight through without opening a conversation', async () => {
+  it('emits an accepted answer only after it is persisted', async () => {
+    await writeContacts(B, [A]);
+    const chats = await import('../../../../src/main/features/chats');
+    await chats.createConversation(B, { conversationId: CID, title: 'outgoing' });
+    await chats.updateConversation(B, CID, {
+      a2a: { outgoing: true, peer_user_id: A, state: 'active', exchange_id: CID },
+    });
     const { receiveRelayMessage } = await import('../../../../src/main/features/a2a/relay-pump');
     const events: Array<{ type: string }> = [];
     await receiveRelayMessage(B, { ...relayQuestion, kind: 'answer', text: '最多九折' }, {
       onEvent: (event) => events.push({ type: event.type }),
     });
     expect(events).toEqual([{ type: 'message' }]);
+  });
+
+  it('does not emit an answer rejected by a terminal exchange', async () => {
+    await writeContacts(B, [A]);
+    const chats = await import('../../../../src/main/features/chats');
+    await chats.createConversation(B, { conversationId: CID, title: 'ended outgoing' });
+    await chats.updateConversation(B, CID, {
+      a2a: { outgoing: true, peer_user_id: A, state: 'ended', exchange_id: CID },
+    });
+    const { receiveRelayMessage } = await import('../../../../src/main/features/a2a/relay-pump');
+    const events: Array<{ type: string }> = [];
+
+    await receiveRelayMessage(B, { ...relayQuestion, kind: 'answer', text: '迟到的回答' }, {
+      onEvent: (event) => events.push({ type: event.type }),
+    });
+
+    expect(events).toEqual([]);
   });
 
   it('reports a waiting reception and asks nothing of the assistant (D-04)', async () => {
@@ -566,6 +589,29 @@ describe('a2a reception service › a deleted conversation is not a dead end', (
     const revived = await chats.getConversation(B, CID);
     expect(revived).not.toBeNull();
     expect(revived?.a2a).toMatchObject({ role: 'receiver', peer_user_id: A });
+  });
+
+  it('does not revive an ended tombstone after the contact is re-added', async () => {
+    await writeContacts(B, [A]);
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
+    const chats = await import('../../../../src/main/features/chats');
+    await chats.createConversation(B, { conversationId: CID, title: 'ended incoming' });
+    await chats.updateConversation(B, CID, {
+      a2a: { role: 'receiver', peer_user_id: A, state: 'active', exchange_id: CID },
+    });
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
+    expect(await contacts.removeContact(B, A)).toBe(true);
+    expect(await endExchangesWithPeer(B, A)).toBe(1);
+    await chats.deleteConversation(B, CID);
+    await writeContacts(B, [A]);
+    const indexFile = path.join(tmp, B, 'cloud', 'chats', '_index.json');
+    const before = fs.readFileSync(indexFile, 'utf8');
+
+    await expect(handleInboundQuestion(B, { ...question, messageId: 'amsg-ended-tombstone' }))
+      .resolves.toEqual({ accepted: false, reason: 'conversation_unavailable' });
+    expect(await chats.getConversation(B, CID)).toBeNull();
+    expect(fs.readFileSync(indexFile, 'utf8')).toBe(before);
   });
 });
 

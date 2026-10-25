@@ -2167,6 +2167,27 @@ export async function readCogSeedConversationDeliveryBinding(
   });
 }
 
+export type A2AConversationIdReservation =
+  | { state: 'missing' }
+  | { state: 'live' | 'deleted'; marker: A2AConversationMarker | null };
+
+/** Inspect one exact A2A id inside the canonical write queue, including a
+ * retained tombstone, without exposing deleted conversation data generally. */
+export async function reserveA2AConversationId(
+  userId: string,
+  cid: string,
+): Promise<A2AConversationIdReservation> {
+  if (!safeId(cid)) return { state: 'missing' };
+  return _withConversationIndexStore(userId, async (store) => {
+    const target = await store.findTarget(cid);
+    if (!target) return { state: 'missing' } as const;
+    return {
+      state: isDeletedConversation(target.conversation) ? 'deleted' as const : 'live' as const,
+      marker: parseA2AConversationMarker(target.conversation.a2a),
+    };
+  });
+}
+
 /** Lazily fence legacy active conversations when the first v2 result is
  * retained. A deleted row is never revived by this migration. */
 export async function ensureCogSeedConversationDeliveryGeneration(
@@ -2209,6 +2230,9 @@ export interface CreateConversationOptions {
   /** Internal import-only escape hatch. Explicit ids do not normally revive a
    * user-deleted Conversation. */
   reviveDeleted?: boolean;
+  /** A2A-only revival rule, checked against the tombstone inside the same
+   * write transaction. Terminal or peer-mismatched exchanges stay deleted. */
+  reviveDeletedA2AForPeer?: string;
   /** Set by `features/auto_tasks.ts::_fireTask` so the conversation carries
    *  a back-link to the task that spawned it. Used by the renderer for the
    *  clock-icon prefix and the auto-tab expand-panel grouping. */
@@ -2237,6 +2261,7 @@ function normaliseConversationTitle(raw: unknown): string {
 export async function createConversation(userId: string, {
   kind = 'normal', agentId = '', skillId = '', title = '', projectId = '', spaceId = '', conversationId = '', originAutoTaskId = '',
   channelPlatform = '', imported = false, needs_welcome = false, reviveDeleted = false,
+  reviveDeletedA2AForPeer = '',
 }: CreateConversationOptions = {}): Promise<Conversation> {
   const explicitCid = conversationId && safeId(conversationId) ? conversationId : '';
   const conversationGuard = explicitCid
@@ -2252,7 +2277,13 @@ export async function createConversation(userId: string, {
         return { conversation: existing.conversation, action: 'existing' as const };
       }
       if (existing) {
-        if (!reviveDeleted) throw new conversationGuard!.CogSeedConversationUnavailableError();
+        const deletedMarker = parseA2AConversationMarker(existing.conversation.a2a);
+        const mayReviveA2A = !!reviveDeletedA2AForPeer
+          && deletedMarker?.peer_user_id === reviveDeletedA2AForPeer
+          && deletedMarker.state !== 'ended';
+        if (!reviveDeleted && !mayReviveA2A) {
+          throw new conversationGuard!.CogSeedConversationUnavailableError();
+        }
         const current = existing.conversation;
         const previousProjectId = current.project_id;
         const now = nowIso();
@@ -2341,7 +2372,7 @@ export async function createConversation(userId: string, {
   return conversationGuard!.withCogSeedConversationCreation(
     userId,
     explicitCid,
-    { reviveDeleted },
+    { reviveDeleted: reviveDeleted || !!reviveDeletedA2AForPeer },
     create,
   );
 }
