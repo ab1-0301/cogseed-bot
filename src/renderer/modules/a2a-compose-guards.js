@@ -66,6 +66,137 @@
     return { contactUserId: contact, mode: 'new', requestId: String(requestId || '') };
   }
 
+  function createQuestionSendState(options = {}) {
+    const configuredMax = Number(options.maxPreparedPerComposer);
+    const maxPreparedPerComposer = Number.isInteger(configuredMax) && configuredMax > 0
+      ? configuredMax
+      : 16;
+    const prepared = new Map();
+    const sending = new Map();
+    let order = 0;
+
+    function keys(identity) {
+      const value = identity || {};
+      return {
+        target: String(value.target || ''),
+        cid: String(value.cid || ''),
+        contact: String(value.contactUserId || ''),
+        text: String(value.text || ''),
+      };
+    }
+
+    function leaf(root, identity, create) {
+      const key = keys(identity);
+      let byCid = root.get(key.target);
+      if (!byCid && create) { byCid = new Map(); root.set(key.target, byCid); }
+      let byContact = byCid && byCid.get(key.cid);
+      if (!byContact && create) { byContact = new Map(); byCid.set(key.cid, byContact); }
+      let byText = byContact && byContact.get(key.contact);
+      if (!byText && create) { byText = new Map(); byContact.set(key.contact, byText); }
+      return { key, byCid, byContact, byText };
+    }
+
+    function get(root, identity) {
+      const path = leaf(root, identity, false);
+      return path.byText ? path.byText.get(path.key.text) : undefined;
+    }
+
+    function set(root, identity, value) {
+      const path = leaf(root, identity, true);
+      path.byText.set(path.key.text, value);
+      return value;
+    }
+
+    function remove(root, identity, expected) {
+      const path = leaf(root, identity, false);
+      if (!path.byText) return false;
+      const current = path.byText.get(path.key.text);
+      if (!current || (expected !== undefined && current !== expected)) return false;
+      path.byText.delete(path.key.text);
+      if (!path.byText.size) path.byContact.delete(path.key.contact);
+      if (!path.byContact.size) path.byCid.delete(path.key.cid);
+      if (!path.byCid.size) root.delete(path.key.target);
+      return true;
+    }
+
+    function trimPrepared(identity) {
+      const key = keys(identity);
+      const byCid = prepared.get(key.target);
+      const byContact = byCid && byCid.get(key.cid);
+      if (!byContact) return;
+      const records = [];
+      for (const [contact, byText] of byContact.entries()) {
+        for (const [text, record] of byText.entries()) {
+          records.push({ identity: { ...key, contactUserId: contact, text }, record });
+        }
+      }
+      let excess = records.length - maxPreparedPerComposer;
+      if (excess <= 0) return;
+      records.sort((a, b) => a.record.order - b.record.order);
+      for (const item of records) {
+        if (excess <= 0) break;
+        if (item.record.preparing || get(sending, item.identity)) continue;
+        if (remove(prepared, item.identity, item.record)) excess -= 1;
+      }
+    }
+
+    async function prepare(identity, prepareFn, onRejected) {
+      const current = get(prepared, identity);
+      if (current) {
+        if (current.requestId) return current;
+        if (current.preparing) return current.preparing;
+      }
+      const record = { requestId: '', preparing: null, order: ++order };
+      const preparing = Promise.resolve()
+        .then(() => prepareFn())
+        .then((response) => {
+          if (!response || response.prepared !== true || typeof response.requestId !== 'string') return null;
+          const requestId = response.requestId.trim();
+          if (!requestId) return null;
+          record.requestId = requestId;
+          return record;
+        })
+        .catch(() => {
+          if (typeof onRejected === 'function') onRejected();
+          return null;
+        });
+      record.preparing = preparing;
+      set(prepared, identity, record);
+      trimPrepared(identity);
+      const result = await preparing;
+      record.preparing = null;
+      if (!result) remove(prepared, identity, record);
+      trimPrepared(identity);
+      return result;
+    }
+
+    function clearPrepared(identity, record) {
+      return remove(prepared, identity, record);
+    }
+
+    function runSend(identity, task) {
+      const current = get(sending, identity);
+      if (current) return current;
+      let run;
+      try {
+        run = Promise.resolve(task());
+      } catch (error) {
+        run = Promise.reject(error);
+      }
+      let tracked;
+      tracked = run.finally(() => {
+        remove(sending, identity, tracked);
+        const preparedRecord = get(prepared, identity);
+        if (preparedRecord) preparedRecord.order = ++order;
+        trimPrepared(identity);
+      });
+      set(sending, identity, tracked);
+      return tracked;
+    }
+
+    return { prepare, clearPrepared, runSend };
+  }
+
   /**
    * Resolve the block reason plus its localized message, so the caller does not need
    * to know the key mapping.
@@ -84,7 +215,14 @@
     return { ...result, message };
   }
 
-  const api = { checkCompose, checkComposeLocalized, countContactMentions, questionRoute, REASONS };
+  const api = {
+    checkCompose,
+    checkComposeLocalized,
+    countContactMentions,
+    questionRoute,
+    createQuestionSendState,
+    REASONS,
+  };
   if (typeof window !== 'undefined') {
     window.a2aComposeGuards = api;
   }

@@ -52,10 +52,15 @@ function load() {
 function loadSendHarness(
   sendResults: Array<Record<string, any>>,
   options: {
+    contacts?: Array<{ user_id: string; name: string }>;
     conversation?: Record<string, any> | null;
+    currentCid?: string | null;
+    currentView?: string;
     mentionIds?: string[];
     mentionTokens?: Array<{ start: number; end: number }>;
     prepare?: (payload: Record<string, any>, call: number) => any;
+    recipientId?: string;
+    send?: (payload: Record<string, any>, call: number) => any;
     t?: (key: string, fallback?: string) => string;
   } = {},
 ) {
@@ -63,31 +68,44 @@ function loadSendHarness(
   const sendRequests: Array<Record<string, any>> = [];
   const alerts: string[] = [];
   const warnings: any[][] = [];
+  const clearedDrafts: string[] = [];
+  const clearedQuotes: string[] = [];
+  const resetTargets: string[] = [];
+  const richSyncs: string[] = [];
+  const views: Array<{ view: string; cid?: string }> = [];
   let prepareSequence = 0;
+  let sendSequence = 0;
   const input = { value: 'hello' };
   const sandbox: Record<string, any> = {
     console,
     DRAFT_CID: '__draft__',
+    currentCid: options.currentCid ?? null,
+    currentView: options.currentView || 'new-chat',
     _convLog: { warn(...args: any[]) { warnings.push(args); } },
     _conversationById: () => options.conversation || null,
-    getChatRecipient: () => ({ kind: 'agent', id: 'cs_bob' }),
+    getChatRecipient: () => ({ kind: 'agent', id: options.recipientId || 'cs_bob' }),
     _chatAttachList: () => [],
     document: { getElementById: () => input },
     t: options.t || ((key: string, fallback?: string) => fallback || key),
     uiAlert: async (message: string) => { alerts.push(message); },
     uiToast: () => {},
     autoGrow: () => {},
-    _clearDraft: () => {},
-    _clearQuotes: () => {},
+    syncChatRichComposerFromTextarea: (id: string) => { richSyncs.push(id); return true; },
+    _clearDraft: (cid: string) => { clearedDrafts.push(cid); },
+    _clearQuotes: (cid: string) => { clearedQuotes.push(cid); },
     loadConversations: async () => {},
-    setView: () => {},
+    setView: (view: string, cid?: string) => {
+      views.push({ view, cid });
+      sandbox.currentView = view;
+      if (view === 'conversation') sandbox.currentCid = cid || null;
+    },
   };
   sandbox.window = sandbox;
-  sandbox.getComposerContactCandidates = () => [{ user_id: 'cs_bob', name: 'Bob' }];
+  sandbox.getComposerContactCandidates = () => options.contacts || [{ user_id: 'cs_bob', name: 'Bob' }];
   sandbox.composerMembers = {
     mentionIdsForTarget: () => options.mentionIds || [],
     mentionTokensForTarget: () => options.mentionTokens || [],
-    resetDraftTracking: () => {},
+    resetDraftTracking: (target: string) => { resetTargets.push(target); },
   };
   sandbox.cogseed = {
     async invoke(channel: string, payload: Record<string, any>) {
@@ -99,6 +117,8 @@ function loadSendHarness(
       }
       if (channel === 'a2a.question.send') {
         sendRequests.push(payload);
+        sendSequence += 1;
+        if (options.send) return options.send(payload, sendSequence);
         return sendResults.shift();
       }
       throw new Error(`unexpected channel: ${channel}`);
@@ -106,10 +126,12 @@ function loadSendHarness(
   };
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: 'a2a-compose-guards.js' });
-  const cacheDeclaration = conversationSource.includes('const _a2aPreparedNewByComposer')
-    ? 'const _a2aPreparedNewByComposer = new Map();'
-    : '';
-  const cacheFunctions = ['_a2aPreparedRequestId', '_clearA2APreparedRequest']
+  const cacheDeclaration = conversationSource.includes('const _a2aQuestionSendState')
+    ? 'const _a2aQuestionSendState = window.a2aComposeGuards.createQuestionSendState();'
+    : (conversationSource.includes('const _a2aPreparedNewByComposer')
+      ? 'const _a2aPreparedNewByComposer = new Map();'
+      : '');
+  const cacheFunctions = ['_a2aPreparedRequest', '_a2aPreparedRequestId', '_clearA2APreparedRequest']
     .filter((name) => conversationSource.includes(`function ${name}`))
     .map(extractFunction);
   vm.runInContext([
@@ -119,7 +141,27 @@ function loadSendHarness(
     extractFunction('_tryA2AContactSend'),
     'this.tryA2ASend = _tryA2AContactSend;',
   ].join('\n'), sandbox, { filename: 'conversation-a2a-send.js' });
-  return { tryA2ASend: sandbox.tryA2ASend, prepareRequests, sendRequests, alerts, warnings };
+  return {
+    tryA2ASend: sandbox.tryA2ASend,
+    prepareRequests,
+    sendRequests,
+    alerts,
+    warnings,
+    clearedDrafts,
+    clearedQuotes,
+    resetTargets,
+    richSyncs,
+    views,
+    input,
+    setSurface(view: string, cid: string | null = null) {
+      sandbox.currentView = view;
+      sandbox.currentCid = cid;
+    },
+  };
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
 }
 
 describe('a2a compose guards › FR-19 attachments', () => {
@@ -284,28 +326,30 @@ describe('a2a compose guards › question route', () => {
     }]);
   });
 
-  it('coalesces simultaneous identical prepare attempts', async () => {
+  it('coalesces simultaneous identical submits into one send', async () => {
     let resolvePrepare: (value: Record<string, any>) => void = () => {};
     const pendingPrepare = new Promise<Record<string, any>>((resolve) => { resolvePrepare = resolve; });
+    let resolveSend: (value: Record<string, any>) => void = () => {};
+    const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
     const harness = loadSendHarness(
-      [
-        { sent: false, error: 'delivery_failed' },
-        { sent: false, error: 'delivery_failed' },
-      ],
-      { prepare: () => pendingPrepare },
+      [],
+      { prepare: () => pendingPrepare, send: () => pendingSend },
     );
 
     const first = harness.tryA2ASend('new-chat', '__draft__', 'hello');
     const second = harness.tryA2ASend('new-chat', '__draft__', 'hello');
-    await Promise.resolve();
+    await flushMicrotasks();
 
     expect(harness.prepareRequests).toHaveLength(1);
     resolvePrepare({ prepared: true, requestId: 'req-shared' });
+    await flushMicrotasks();
+    expect(harness.sendRequests).toHaveLength(1);
+    resolveSend({ sent: false, error: 'delivery_failed' });
     await Promise.all([first, second]);
     expect(harness.sendRequests).toEqual([
       { contactUserId: 'cs_bob', mode: 'new', requestId: 'req-shared', text: 'hello' },
-      { contactUserId: 'cs_bob', mode: 'new', requestId: 'req-shared', text: 'hello' },
     ]);
+    expect(harness.alerts).toHaveLength(1);
   });
 
   it('prepares simultaneous attempts with different text independently', async () => {
@@ -386,5 +430,182 @@ describe('a2a compose guards › question route', () => {
         contactUserId: 'cs_bob', mode: 'new', requestId: 'req-valid', text: 'hello',
       });
     }
+  });
+
+  it('routes a different contact mention in an a2a thread as a new send', async () => {
+    const harness = loadSendHarness(
+      [{ sent: false, error: 'delivery_failed' }],
+      {
+        contacts: [
+          { user_id: 'cs_bob', name: 'Bob' },
+          { user_id: 'cs_alice', name: 'Alice' },
+        ],
+        conversation: { a2a: { state: 'active', peer_user_id: 'cs_bob' } },
+        currentCid: 'a2a-bob',
+        currentView: 'conversation',
+        mentionIds: ['cs_alice'],
+        mentionTokens: [{ start: 0, end: 6 }],
+      },
+    );
+
+    await harness.tryA2ASend('conversation', 'a2a-bob', '@Alice hello');
+
+    expect(harness.prepareRequests).toEqual([{ contactUserId: 'cs_alice' }]);
+    expect(harness.sendRequests).toEqual([{
+      contactUserId: 'cs_alice', mode: 'new', requestId: 'req-1', text: 'hello',
+    }]);
+  });
+
+  it('does not clear a newer edited draft after a late success', async () => {
+    let resolveSend: (value: Record<string, any>) => void = () => {};
+    const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
+    const harness = loadSendHarness([], { send: () => pendingSend });
+
+    const submitting = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    await flushMicrotasks();
+    harness.input.value = 'newer draft';
+    resolveSend({ sent: true, conversationId: 'a2a-new' });
+    await submitting;
+
+    expect(harness.input.value).toBe('newer draft');
+    expect(harness.clearedDrafts).toHaveLength(0);
+    expect(harness.clearedQuotes).toHaveLength(0);
+    expect(harness.resetTargets).toHaveLength(0);
+    expect(harness.richSyncs).toHaveLength(0);
+    expect(harness.views).toHaveLength(0);
+  });
+
+  it('does not mutate or navigate after the active conversation changes', async () => {
+    let resolveSend: (value: Record<string, any>) => void = () => {};
+    const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
+    const harness = loadSendHarness([], {
+      currentCid: 'conv-one',
+      currentView: 'conversation',
+      send: () => pendingSend,
+    });
+
+    const submitting = harness.tryA2ASend('conversation', 'conv-one', 'hello');
+    await flushMicrotasks();
+    harness.setSurface('conversation', 'conv-two');
+    resolveSend({ sent: true, conversationId: 'a2a-new' });
+    await submitting;
+
+    expect(harness.input.value).toBe('hello');
+    expect(harness.clearedDrafts).toHaveLength(0);
+    expect(harness.resetTargets).toHaveLength(0);
+    expect(harness.views).toHaveLength(0);
+  });
+
+  it('clears the current draft through the canonical rich composer sync', async () => {
+    const harness = loadSendHarness([{ sent: true, conversationId: 'a2a-new' }]);
+
+    await harness.tryA2ASend('new-chat', '__draft__', 'hello');
+
+    expect(harness.input.value).toBe('');
+    expect(harness.richSyncs).toEqual(['new-chat-input']);
+    expect(harness.clearedDrafts).toEqual(['__draft__']);
+    expect(harness.resetTargets).toEqual(['new-chat']);
+    expect(harness.views).toEqual([{ view: 'conversation', cid: 'a2a-new' }]);
+  });
+
+  it('keeps failure and success state correct when different sends finish out of order', async () => {
+    const pending = new Map<string, (value: Record<string, any>) => void>();
+    const sendCounts = new Map<string, number>();
+    const harness = loadSendHarness([], {
+      send: (payload) => {
+        const count = (sendCounts.get(payload.text) || 0) + 1;
+        sendCounts.set(payload.text, count);
+        if (count > 1) return { sent: false, error: 'delivery_failed' };
+        return new Promise<Record<string, any>>((resolve) => { pending.set(payload.text, resolve); });
+      },
+    });
+
+    const first = harness.tryA2ASend('new-chat', '__draft__', 'first question');
+    const second = harness.tryA2ASend('new-chat', '__draft__', 'second question');
+    await flushMicrotasks();
+    pending.get('second question')?.({ sent: false, error: 'delivery_failed' });
+    await second;
+    pending.get('first question')?.({ sent: true, conversationId: 'a2a-first' });
+    await first;
+
+    harness.setSurface('new-chat');
+    harness.input.value = 'hello';
+    await harness.tryA2ASend('new-chat', '__draft__', 'second question');
+    await harness.tryA2ASend('new-chat', '__draft__', 'first question');
+
+    expect(harness.prepareRequests).toHaveLength(3);
+    expect(harness.sendRequests.map((request) => request.requestId))
+      .toEqual(['req-1', 'req-2', 'req-2', 'req-3']);
+  });
+});
+
+describe('a2a compose guards › send state', () => {
+  const identity = (text: string) => ({
+    target: 'new-chat', cid: '__draft__', contactUserId: 'cs_bob', text,
+  });
+
+  it('does not let a stale token clear its replacement record', async () => {
+    const state = load().createQuestionSendState({ maxPreparedPerComposer: 4 });
+    const first = await state.prepare(identity('hello'), async () => ({ prepared: true, requestId: 'req-old' }));
+    expect(state.clearPrepared(identity('hello'), first)).toBe(true);
+    const replacement = await state.prepare(identity('hello'), async () => ({ prepared: true, requestId: 'req-new' }));
+
+    expect(state.clearPrepared(identity('hello'), first)).toBe(false);
+    const reused = await state.prepare(identity('hello'), async () => {
+      throw new Error('replacement should remain cached');
+    });
+    expect(reused).toBe(replacement);
+  });
+
+  it('bounds settled prepared identities per composer without evicting the newest retries', async () => {
+    const state = load().createQuestionSendState({ maxPreparedPerComposer: 2 });
+    await state.prepare(identity('first'), async () => ({ prepared: true, requestId: 'req-1' }));
+    await state.prepare(identity('second'), async () => ({ prepared: true, requestId: 'req-2' }));
+    await state.prepare(identity('third'), async () => ({ prepared: true, requestId: 'req-3' }));
+    let prepares = 0;
+
+    const firstAgain = await state.prepare(identity('first'), async () => {
+      prepares += 1;
+      return { prepared: true, requestId: 'req-4' };
+    });
+    const thirdAgain = await state.prepare(identity('third'), async () => {
+      prepares += 1;
+      return { prepared: true, requestId: 'unexpected' };
+    });
+
+    expect(firstAgain.requestId).toBe('req-4');
+    expect(thirdAgain.requestId).toBe('req-3');
+    expect(prepares).toBe(1);
+  });
+
+  it('does not evict an active send before its failure can be retried', async () => {
+    const state = load().createQuestionSendState({ maxPreparedPerComposer: 2 });
+    let finishFirst: (value: Record<string, any>) => void = () => {};
+    const firstTerminal = new Promise<Record<string, any>>((resolve) => { finishFirst = resolve; });
+    const firstIdentity = identity('first');
+    const first = state.runSend(firstIdentity, async () => {
+      await state.prepare(firstIdentity, async () => ({ prepared: true, requestId: 'req-1' }));
+      return firstTerminal;
+    });
+    await flushMicrotasks();
+
+    for (const [text, requestId] of [['second', 'req-2'], ['third', 'req-3']]) {
+      const nextIdentity = identity(text);
+      await state.runSend(nextIdentity, async () => {
+        await state.prepare(nextIdentity, async () => ({ prepared: true, requestId }));
+        return { sent: false };
+      });
+    }
+    finishFirst({ sent: false });
+    await first;
+    let prepares = 0;
+
+    const retry = await state.prepare(firstIdentity, async () => {
+      prepares += 1;
+      return { prepared: true, requestId: 'unexpected' };
+    });
+
+    expect(retry.requestId).toBe('req-1');
+    expect(prepares).toBe(0);
   });
 });

@@ -13302,73 +13302,20 @@ function _contactMentionFromText(raw, contacts) {
   return { contactId: String(contact.user_id || contact.userId || ''), rest };
 }
 
-const _a2aPreparedNewByComposer = new Map();
+const _a2aQuestionSendState = window.a2aComposeGuards.createQuestionSendState({
+  maxPreparedPerComposer: 16,
+});
 
-async function _a2aPreparedRequestId(target, cid, contactUserId, text) {
-  const targetKey = String(target || '');
-  const cidKey = String(cid || '');
-  const contactKey = String(contactUserId || '');
-  const textKey = String(text || '');
-  let byCid = _a2aPreparedNewByComposer.get(targetKey);
-  if (!byCid) {
-    byCid = new Map();
-    _a2aPreparedNewByComposer.set(targetKey, byCid);
-  }
-  let byContact = byCid.get(cidKey);
-  if (!byContact) {
-    byContact = new Map();
-    byCid.set(cidKey, byContact);
-  }
-  let byText = byContact.get(contactKey);
-  if (!byText) {
-    byText = new Map();
-    byContact.set(contactKey, byText);
-  }
-  const current = byText.get(textKey);
-  if (current) {
-    if (current.requestId) return current.requestId;
-    if (current.preparing) return current.preparing;
-  }
-  const record = { requestId: '', preparing: null };
-  const preparing = (async () => {
-    try {
-      const prepared = await window.cogseed.invoke('a2a.conversation.prepare', { contactUserId });
-      if (!prepared || prepared.prepared !== true || typeof prepared.requestId !== 'string') return '';
-      const requestId = prepared.requestId.trim();
-      if (!requestId) return '';
-      record.requestId = requestId;
-      return record.requestId;
-    } catch (_) {
-      _convLog.warn('a2a conversation prepare failed');
-      return '';
-    }
-  })();
-  record.preparing = preparing;
-  byText.set(textKey, record);
-  const requestId = await preparing;
-  record.preparing = null;
-  if (!requestId && byText.get(textKey) === record) {
-    byText.delete(textKey);
-    if (!byText.size) byContact.delete(contactKey);
-    if (!byContact.size) byCid.delete(cidKey);
-    if (!byCid.size) _a2aPreparedNewByComposer.delete(targetKey);
-  }
-  return requestId;
+async function _a2aPreparedRequest(target, cid, contactUserId, text) {
+  return _a2aQuestionSendState.prepare(
+    { target, cid, contactUserId, text },
+    () => window.cogseed.invoke('a2a.conversation.prepare', { contactUserId }),
+    () => { _convLog.warn('a2a conversation prepare failed'); },
+  );
 }
 
-function _clearA2APreparedRequest(target, cid, contactUserId, text) {
-  const targetKey = String(target || '');
-  const cidKey = String(cid || '');
-  const contactKey = String(contactUserId || '');
-  const textKey = String(text || '');
-  const byCid = _a2aPreparedNewByComposer.get(targetKey);
-  const byContact = byCid && byCid.get(cidKey);
-  const byText = byContact && byContact.get(contactKey);
-  if (!byText) return;
-  byText.delete(textKey);
-  if (!byText.size) byContact.delete(contactKey);
-  if (!byContact.size) byCid.delete(cidKey);
-  if (!byCid.size) _a2aPreparedNewByComposer.delete(targetKey);
+function _clearA2APreparedRequest(target, cid, contactUserId, text, record) {
+  return _a2aQuestionSendState.clearPrepared({ target, cid, contactUserId, text }, record);
 }
 
 async function _tryA2AContactSend(target, cid, raw) {
@@ -13405,7 +13352,9 @@ async function _tryA2AContactSend(target, cid, raw) {
     const conversation = _conversationById(cid);
     const marker = conversation && conversation.a2a;
     if (marker && marker.state !== 'ended' && String(raw || '').trim()) {
-      threadPeer = String(marker.peer_user_id || '');
+      const peer = String(marker.peer_user_id || '');
+      const mentionedContact = mentionedContacts.length === 1 ? String(mentionedContacts[0]) : '';
+      if (!mentionedContacts.length || mentionedContact === peer) threadPeer = peer;
     }
   }
   if (!mentionedContacts.length && !threadPeer) return null;
@@ -13439,54 +13388,77 @@ async function _tryA2AContactSend(target, cid, raw) {
 
   const contactId = threadPeer || String(mentionedContacts[0]);
   const guards = window.a2aComposeGuards;
-  let requestId = '';
-  if (!threadPeer) {
-    requestId = await _a2aPreparedRequestId(target, cid, contactId, text);
-    if (!requestId) {
-      const message = typeof t === 'function'
-        ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
-        : '没能发给对方，请稍后重试';
+  const sendIdentity = { target, cid, contactUserId: contactId, text };
+  return _a2aQuestionSendState.runSend(sendIdentity, async () => {
+    const inputId = target === 'new-chat' ? 'new-chat-input' : 'chat-input';
+    const submittedInput = document.getElementById(inputId);
+    const submittedValue = submittedInput ? String(submittedInput.value || '') : null;
+    const submittedView = typeof currentView === 'undefined' ? '' : String(currentView || '');
+    const submittedCid = typeof currentCid === 'undefined' ? '' : String(currentCid || '');
+    const expectedView = target === 'new-chat' ? 'new-chat' : 'conversation';
+    const submittedSurfaceMatches = (expectedValue) => {
+      const activeInput = document.getElementById(inputId);
+      if (activeInput !== submittedInput || submittedView !== expectedView) return false;
+      if (String(currentView || '') !== submittedView) return false;
+      if (target === 'conversation'
+        && (submittedCid !== String(cid || '') || String(currentCid || '') !== submittedCid)) return false;
+      return !activeInput || String(activeInput.value || '') === expectedValue;
+    };
+
+    let preparedRecord = null;
+    if (!threadPeer) {
+      preparedRecord = await _a2aPreparedRequest(target, cid, contactId, text);
+      if (!preparedRecord) {
+        const message = typeof t === 'function'
+          ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
+          : '没能发给对方，请稍后重试';
+        if (typeof uiAlert === 'function') await uiAlert(message);
+        return { handled: true };
+      }
+    }
+    const route = guards.questionRoute({
+      contactUserId: contactId,
+      threadConversationId: threadPeer ? cid : '',
+      requestId: preparedRecord ? preparedRecord.requestId : '',
+    });
+    let result = null;
+    try {
+      result = await window.cogseed.invoke('a2a.question.send', { ...route, text });
+    } catch (err) {
+      _convLog.warn('a2a question send failed', err);
+    }
+    if (!result || !result.sent) {
+      const reason = (result && result.error) || 'delivery_failed';
+      const key = `composer.a2a.send_failed_${reason}`;
+      let message = typeof t === 'function' ? t(key) : key;
+      if (!message || message === key) message = t('composer.a2a.send_failed', '没能发给对方，请稍后重试');
       if (typeof uiAlert === 'function') await uiAlert(message);
       return { handled: true };
     }
-  }
-  const route = guards.questionRoute({
-    contactUserId: contactId,
-    threadConversationId: threadPeer ? cid : '',
-    requestId,
-  });
-  let result = null;
-  try {
-    result = await window.cogseed.invoke('a2a.question.send', { ...route, text });
-  } catch (err) {
-    _convLog.warn('a2a question send failed', err);
-  }
-  const input = document.getElementById(target === 'new-chat' ? 'new-chat-input' : 'chat-input');
-  if (!result || !result.sent) {
-    const reason = (result && result.error) || 'delivery_failed';
-    const key = `composer.a2a.send_failed_${reason}`;
-    let message = typeof t === 'function' ? t(key) : key;
-    if (!message || message === key) message = t('composer.a2a.send_failed', '没能发给对方，请稍后重试');
-    if (typeof uiAlert === 'function') await uiAlert(message);
-    return { handled: true };
-  }
 
-  if (!threadPeer) _clearA2APreparedRequest(target, cid, contactId, text);
-  if (input) { input.value = ''; autoGrow(input, target === 'new-chat' ? 260 : 200); }
-  if (typeof _clearDraft === 'function') _clearDraft(cid || DRAFT_CID);
-  _clearQuotes(cid || DRAFT_CID);
-  if (cm && typeof cm.resetDraftTracking === 'function') cm.resetDraftTracking(target);
-  if (typeof loadConversations === 'function') {
-    try { await loadConversations({ startup: false }); } catch (_) { /* Sidebar refresh is best-effort. */ }
-  }
-  if (result.conversationId && typeof setView === 'function') {
-    setView('conversation', result.conversationId);
-  }
-  const sentToast = typeof t === 'function' ? t('composer.a2a.sent') : '';
-  if (sentToast && sentToast !== 'composer.a2a.sent' && typeof uiToast === 'function') {
-    uiToast(sentToast, { variant: 'info' });
-  }
-  return { handled: true };
+    if (preparedRecord) _clearA2APreparedRequest(target, cid, contactId, text, preparedRecord);
+    if (!submittedSurfaceMatches(submittedValue)) return { handled: true };
+    if (submittedInput) {
+      submittedInput.value = '';
+      if (typeof syncChatRichComposerFromTextarea === 'function') syncChatRichComposerFromTextarea(inputId);
+      autoGrow(submittedInput, target === 'new-chat' ? 260 : 200);
+    }
+    if (typeof _clearDraft === 'function') _clearDraft(cid || DRAFT_CID);
+    _clearQuotes(cid || DRAFT_CID);
+    if (cm && typeof cm.resetDraftTracking === 'function') cm.resetDraftTracking(target);
+    if (typeof loadConversations === 'function') {
+      try { await loadConversations({ startup: false }); } catch (_) { /* Sidebar refresh is best-effort. */ }
+    }
+    if (!submittedSurfaceMatches('')) return { handled: true };
+    if (result.conversationId && typeof setView === 'function') {
+      setView('conversation', result.conversationId);
+    }
+    const sentToast = typeof t === 'function' ? t('composer.a2a.sent') : '';
+    if (sentToast && sentToast !== 'composer.a2a.sent' && typeof uiToast === 'function') {
+      uiToast(sentToast, { variant: 'info' });
+    }
+    return { handled: true };
+  });
 }
 
 async function handleChatSubmit() {
