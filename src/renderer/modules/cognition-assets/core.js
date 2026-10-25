@@ -1998,25 +1998,25 @@
       await NS.reload();
     },
     /** 「已删除」列表按需拉：保留期剩余天数由服务端现算。 */
-    async loadDeletedAssets() {
-      if (store.deletedAssets && !store.deletedAssets.stale) return;
-      store.deletedAssets = { loading: true, items: (store.deletedAssets && store.deletedAssets.items) || [], total: (store.deletedAssets && store.deletedAssets.total) || 0 };
+    async loadDeletedAssets(force = false) {
+      if (!force && store.deletedAssets && !store.deletedAssets.stale) return;
+      store.deletedAssets = { loading: true, items: (store.deletedAssets && store.deletedAssets.items) || [], total: (store.deletedAssets && store.deletedAssets.total) || 0, error: undefined };
       NS.notify();
       let items = [];
       let total = 0;
+      let error;
       // 失败置 stale——「没读到」不得伪装成
-      // 「没有」后被判重挡死；置 stale 后守卫放行，下一次进页/触发自愈重拉。
-      let stale = false;
+      // 「没有」后被判重挡死；置 stale 后守卫放行，用户可点重试或下次进页自愈。
       try {
         const result = await api.call('recall.assets.deleted.list', { limit: 200 });
         items = (result && result.items) || [];
         total = Number(result && result.total) || items.length;
-      } catch (error) {
+      } catch (failure) {
         items = [];
         total = 0;
-        stale = true;
+        error = (failure && failure.message) || T('cognition.deleted_read_failed', '已删除列表读取失败，请重试。');
       }
-      store.deletedAssets = { loading: false, items, total, stale };
+      store.deletedAssets = { loading: false, items, total, stale: !!error, ...(error ? { error } : {}) };
       NS.notify();
     },
     /** 保留期内的「立即彻底删除」入口。 */

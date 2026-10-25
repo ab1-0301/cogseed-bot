@@ -42,6 +42,45 @@ function delegatedFixture(route: Record<string, unknown> = { name: 'activity' })
 }
 
 describe('我的认知外部导航与范围草稿委托', () => {
+  it('routes deleted-list retention reads through the actions namespace', () => {
+    expect(appSource).not.toContain('NS.loadDeletedAssets');
+    expect(appSource).toContain('A.loadDeletedAssets');
+  });
+
+  it('records a deleted-list read failure and exposes retry state', async () => {
+    const loaded = loadCognitionAssets({ assets: [] }, { name: 'overview' });
+    loaded.window.cogseed.invoke = async () => { throw new Error('synthetic offline'); };
+    await loaded.ns.actions.loadDeletedAssets(true);
+    expect(loaded.store.deletedAssets).toMatchObject({ stale: true, error: expect.stringContaining('synthetic offline') });
+  });
+
+  it('does not save a hidden asset draft from another page or an open modal', async () => {
+    const loaded = loadCognitionAssets({ assets: [asset('asset-a')] }, { name: 'overview', assetEdit: 1 });
+    const save = vi.fn();
+    let panelActive = false;
+    let modalOpen = false;
+    loaded.context.document.querySelector = (selector: string) => {
+      if (selector === '.ca-library-page') return {};
+      if (selector === '[data-act="asset-edit-save"]') return { click: save };
+      if (selector === '.ui-modal:not([hidden]), .ca-modal:not([hidden])') return modalOpen ? {} : null;
+      return null;
+    };
+    loaded.context.document.getElementById = (id: string) => id === 'panel-recall'
+      ? { classList: { contains: () => panelActive } } : null;
+    const event = { key: 's', metaKey: true, ctrlKey: false, isComposing: false, keyCode: 0, defaultPrevented: false, preventDefault: vi.fn(), target: { closest: () => null } };
+
+    expect(await loaded.ns.library.handleKeydown(event)).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+
+    panelActive = true;
+    expect(await loaded.ns.library.handleKeydown(event)).toBe(true);
+    expect(save).toHaveBeenCalledTimes(1);
+
+    modalOpen = true;
+    expect(await loaded.ns.library.handleKeydown(event)).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['data-go-asset', 'open-asset', 'go-inbox-asset'])('%s显式资产入口清除旧筛选、定位分页并打开窄屏抽屉', async action => {
     const loaded = delegatedFixture();
     loaded.store.assets = [...Array.from({ length: 25 }, (_, index) => asset(`asset-${String(index).padStart(2, '0')}`)), asset('zz-target')];
