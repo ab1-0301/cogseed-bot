@@ -243,6 +243,81 @@ describe('a2a outbound › the initiator conversation', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('ends hidden exchanges when contact removal follows soft deletion', async () => {
+    const otherPeer = 'cs_bob';
+    const { writeJson } = await import('../../../../src/main/storage');
+    const { userContactsFile } = await import('../../../../src/main/paths');
+    await writeJson(userContactsFile(USER), {
+      version: 1,
+      contacts: [PEER, otherPeer].map((userId) => ({
+        userId,
+        name: userId === PEER ? 'Alice' : 'Bob',
+        addedAt: new Date().toISOString(),
+      })),
+    });
+    const chats = await import('../../../../src/main/features/chats');
+    const { a2aConversationId, a2aConversationInstanceId } = await import('../../../../src/main/features/a2a/extensions');
+    const { endExchangesWithPeer, reconcileExchangesWithContacts } = await import('../../../../src/main/features/a2a/end-exchange');
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    const legacyCid = a2aConversationId(ME, PEER);
+    const requestId = 'req-deleted-before-contact';
+    const instanceCid = a2aConversationInstanceId(ME, PEER, requestId);
+    const otherCid = a2aConversationId(ME, otherPeer);
+    for (const [cid, peer] of [[legacyCid, PEER], [instanceCid, PEER], [otherCid, otherPeer]]) {
+      await chats.createConversation(USER, { conversationId: cid, title: 'active exchange' });
+      await chats.updateConversation(USER, cid, {
+        a2a: { outgoing: true, peer_user_id: peer, state: 'active', exchange_id: cid },
+      });
+    }
+    await chats.deleteConversation(USER, legacyCid);
+    await chats.deleteConversation(USER, instanceCid);
+    expect(await chats.getConversation(USER, legacyCid)).toBeNull();
+    expect(await chats.getConversation(USER, instanceCid)).toBeNull();
+
+    expect(await contacts.removeContact(USER, PEER)).toBe(true);
+    expect(await endExchangesWithPeer(USER, PEER)).toBe(2);
+    expect(await reconcileExchangesWithContacts(USER, [otherPeer])).toBe(0);
+    await expect(chats.reserveA2AConversationId(USER, legacyCid)).resolves.toMatchObject({
+      state: 'deleted', marker: { peer_user_id: PEER, state: 'ended' },
+    });
+    await expect(chats.reserveA2AConversationId(USER, instanceCid)).resolves.toMatchObject({
+      state: 'deleted', marker: { peer_user_id: PEER, state: 'ended' },
+    });
+    expect((await chats.getConversation(USER, otherCid))?.a2a).toMatchObject({
+      peer_user_id: otherPeer, state: 'active',
+    });
+
+    await writeJson(userContactsFile(USER), {
+      version: 1,
+      contacts: [PEER, otherPeer].map((userId) => ({
+        userId,
+        name: userId === PEER ? 'Alice' : 'Bob',
+        addedAt: new Date().toISOString(),
+      })),
+    });
+    const send = vi.fn(async () => ({ messageId: 'must-not-send' }));
+    const record = vi.fn(async () => {});
+    await expect(sendA2AQuestion(USER, { contactUserId: PEER, text: 'legacy' }, {
+      ...deps(), send, record,
+    })).resolves.toEqual({ sent: false, error: 'invalid_exchange' });
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER, text: 'continue', mode: 'continue', conversationId: instanceCid,
+    }, { ...deps(), send, record })).resolves.toEqual({ sent: false, error: 'invalid_conversation' });
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER, text: 'reuse request', mode: 'new', requestId,
+    }, { ...deps(), send, record })).resolves.toEqual({ sent: false, error: 'invalid_conversation' });
+    expect(send).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
+    expect(await chats.getConversation(USER, legacyCid)).toBeNull();
+    expect(await chats.getConversation(USER, instanceCid)).toBeNull();
+
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER, text: 'fresh request', mode: 'new', requestId: 'req-fresh-after-hidden-end',
+    }, { ...deps(), send, record })).resolves.toMatchObject({ sent: true });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects an unknown send mode instead of using the legacy conversation', async () => {
     await seedContact();
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');

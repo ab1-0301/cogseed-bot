@@ -111,6 +111,13 @@ describe('a2a exchange lifecycle concurrency', () => {
           return updates;
         }, args[3]);
       },
+      updateA2AMarkersIncludingDeletedAtomic: async (...args: any[]) => (
+        chats.updateA2AMarkersIncludingDeletedAtomic(args[0], async (marker: any) => {
+          const next = await args[1](marker);
+          if (next?.state === 'ended') markEndedWritten();
+          return next;
+        })
+      ),
     }));
     vi.resetModules();
 
@@ -165,6 +172,13 @@ describe('a2a exchange lifecycle concurrency', () => {
           return updates;
         }, args[3]);
       },
+      updateA2AMarkersIncludingDeletedAtomic: async (...args: any[]) => (
+        chats.updateA2AMarkersIncludingDeletedAtomic(args[0], async (marker: any) => {
+          const next = await args[1](marker);
+          if (next?.state === 'ended') markEndedWritten();
+          return next;
+        })
+      ),
     }));
     vi.resetModules();
 
@@ -220,6 +234,13 @@ describe('a2a exchange lifecycle concurrency', () => {
           return updates;
         }, args[3]);
       },
+      updateA2AMarkersIncludingDeletedAtomic: async (...args: any[]) => (
+        chats.updateA2AMarkersIncludingDeletedAtomic(args[0], async (marker: any) => {
+          const next = await args[1](marker);
+          if (next?.state === 'ended') markEndedWritten();
+          return next;
+        })
+      ),
     }));
     vi.resetModules();
 
@@ -287,6 +308,13 @@ describe('a2a exchange lifecycle concurrency', () => {
           return updates;
         }, args[3]);
       },
+      updateA2AMarkersIncludingDeletedAtomic: async (...args: any[]) => (
+        chats.updateA2AMarkersIncludingDeletedAtomic(args[0], async (marker: any) => {
+          const next = await args[1](marker);
+          if (next?.state === 'ended') markEndedWritten();
+          return next;
+        })
+      ),
     }));
     vi.resetModules();
 
@@ -341,6 +369,16 @@ describe('a2a exchange lifecycle concurrency', () => {
           return updates;
         },
         args[3],
+      ),
+      updateA2AMarkersIncludingDeletedAtomic: async (...args: any[]) => (
+        chats.updateA2AMarkersIncludingDeletedAtomic(args[0], async (marker: any) => {
+          const next = await args[1](marker);
+          if (next?.state === 'ended') {
+            markEnding();
+            await endingRelease;
+          }
+          return next;
+        })
       ),
     }));
     vi.resetModules();

@@ -1880,6 +1880,25 @@ class ConversationIndexStore {
     return this.targetInRoot(winnerRoot, cid);
   }
 
+  /** A2A lifecycle mutations must also see retained tombstones, but callers
+   * never receive the underlying deleted conversation records. */
+  async listA2ATargets(): Promise<ConversationIndexTarget[]> {
+    const rootKeys = ['', ...listProjectIds(this.userId)];
+    await _runBounded(rootKeys, 8, async (rootKey) => { await this.readRoot(rootKey); });
+    const cids = new Set<string>();
+    for (const rows of this.roots.values()) {
+      for (const row of rows) {
+        if (row.a2a && safeId(row.conversation_id)) cids.add(row.conversation_id);
+      }
+    }
+    const targets: ConversationIndexTarget[] = [];
+    for (const cid of cids) {
+      const target = await this.findTarget(cid);
+      if (target && parseA2AConversationMarker(target.conversation.a2a)) targets.push(target);
+    }
+    return targets;
+  }
+
   async persistTarget(target: ConversationIndexTarget, next: Conversation): Promise<void> {
     const oldRoot = target.rootKey;
     const newRoot = _conversationRootKey(next.project_id);
@@ -2185,6 +2204,35 @@ export async function reserveA2AConversationId(
       state: isDeletedConversation(target.conversation) ? 'deleted' as const : 'live' as const,
       marker: parseA2AConversationMarker(target.conversation.a2a),
     };
+  });
+}
+
+/** Mutate only valid A2A markers under the canonical per-user write queue.
+ * Unlike ordinary conversation APIs this includes tombstones, while retaining
+ * their deletion metadata and exposing no deleted record fields to callers. */
+export async function updateA2AMarkersIncludingDeletedAtomic(
+  userId: string,
+  mutate: (
+    marker: Readonly<A2AConversationMarker>,
+  ) => A2AConversationMarker | null | Promise<A2AConversationMarker | null>,
+): Promise<number> {
+  return _withConversationIndexStore(userId, async (store) => {
+    const targets = await store.listA2ATargets();
+    let updated = 0;
+    for (const target of targets) {
+      const marker = parseA2AConversationMarker(target.conversation.a2a);
+      if (!marker) continue;
+      const nextMarker = await mutate(marker);
+      if (!nextMarker) continue;
+      const next = _stampConversationSync(userId, {
+        ...target.conversation,
+        a2a: nextMarker,
+        updated_at: nowIso(),
+      });
+      await store.persistTarget(target, next);
+      updated += 1;
+    }
+    return updated;
   });
 }
 
