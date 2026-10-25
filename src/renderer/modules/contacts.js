@@ -200,6 +200,18 @@
     return Array.isArray(rows) ? rows : [];
   }
 
+  async function conversationsFor(userId) {
+    const result = await invoke('a2a.conversations.listForContact', { contactUserId: String(userId || '') });
+    const rows = field(result, 'conversations');
+    return (Array.isArray(rows) ? rows : []).map((row) => ({
+      conversation_id: String(row.conversationId || ''),
+      title: String(row.title || ''),
+      updated_at: String(row.updatedAt || ''),
+      state: String(row.state || ''),
+      preview: String(row.preview || ''),
+    })).filter((row) => row.conversation_id);
+  }
+
   const api = {
     refresh,
     list,
@@ -212,6 +224,7 @@
     remove,
     setDefaultScope,
     history,
+    conversationsFor,
     updateNavBadge,
   };
 

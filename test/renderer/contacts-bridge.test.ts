@@ -120,6 +120,22 @@ describe('contacts bridge › composer seam', () => {
   });
 });
 
+describe('contacts bridge › conversation directory', () => {
+  it('lists only the safe conversation summary fields for one contact', async () => {
+    const h = createHarness({
+      'a2a.conversations.listForContact': { conversations: [{
+        conversationId: 'a2a-1', title: '报价', updatedAt: '2026-10-25T10:00:00Z',
+        state: 'active', preview: '最后一条', workspace: '/private/path',
+      }] },
+    });
+    await expect(h.api.conversationsFor('cs_alice')).resolves.toEqual([{
+      conversation_id: 'a2a-1', title: '报价', updated_at: '2026-10-25T10:00:00Z',
+      state: 'active', preview: '最后一条',
+    }]);
+    expect(h.invoke).toHaveBeenCalledWith('a2a.conversations.listForContact', { contactUserId: 'cs_alice' });
+  });
+});
+
 describe('contacts bridge › mutations refresh the cache', () => {
   it('re-reads the list after a request is accepted', async () => {
     const h = createHarness({ 'contacts.list': { ok: true, contacts: [{ userId: 'cs_carol', name: 'Carol' }] } });
