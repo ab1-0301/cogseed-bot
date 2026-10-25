@@ -98,8 +98,10 @@ describe('contacts store › requests', () => {
 });
 
 describe('contacts store › relationship and history', () => {
-  it('ends local exchanges when a successful Hub refresh removes the peer', async () => {
-    const endExchangesWithPeer = vi.fn(async () => 2);
+  it('retries failed exchange cleanup on the next authoritative Hub refresh', async () => {
+    const reconcileExchangesWithContacts = vi.fn()
+      .mockRejectedValueOnce(new Error('fail once'))
+      .mockResolvedValueOnce(2);
     vi.doMock('../../../../src/main/features/contacts/hub-client', () => ({
       hubConfigured: () => true,
       hubSendRequestDetailed: async () => ({ ok: false, code: 'HUB_UNREACHABLE' }),
@@ -110,7 +112,10 @@ describe('contacts store › relationship and history', () => {
       hubRemoveContact: async () => false,
       hubSelfAccountId: async () => null,
     }));
-    vi.doMock('../../../../src/main/features/a2a/end-exchange', () => ({ endExchangesWithPeer }));
+    vi.doMock('../../../../src/main/features/a2a/end-exchange', () => ({
+      endExchangesWithPeer: vi.fn(async () => 0),
+      reconcileExchangesWithContacts,
+    }));
     vi.resetModules();
     const s = await store();
     fs.mkdirSync(path.dirname(s.__paths.contacts(USER)), { recursive: true });
@@ -120,7 +125,10 @@ describe('contacts store › relationship and history', () => {
     }));
 
     expect(await s.listContacts(USER)).toEqual([]);
-    expect(endExchangesWithPeer).toHaveBeenCalledWith(USER, 'cs_alice');
+    expect(await s.listContacts(USER)).toEqual([]);
+    expect(reconcileExchangesWithContacts).toHaveBeenCalledTimes(2);
+    expect(reconcileExchangesWithContacts).toHaveBeenNthCalledWith(1, USER, []);
+    expect(reconcileExchangesWithContacts).toHaveBeenNthCalledWith(2, USER, []);
   });
 
   it('removes a contact but keeps history (FR-08)', async () => {

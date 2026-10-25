@@ -163,6 +163,29 @@ describe('a2a outbound › the initiator conversation', () => {
     expect(after?.a2a).toEqual(before?.a2a);
   });
 
+  it('does not relay through an ended legacy exchange after the contact is re-added', async () => {
+    await seedContact();
+    const chats = await import('../../../../src/main/features/chats');
+    const { writeJson } = await import('../../../../src/main/storage');
+    const { userContactsFile } = await import('../../../../src/main/paths');
+    const { a2aConversationId } = await import('../../../../src/main/features/a2a/extensions');
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const cid = a2aConversationId(ME, PEER);
+    await chats.createConversation(USER, { conversationId: cid, title: 'ended exchange' });
+    await chats.updateConversation(USER, cid, {
+      a2a: { outgoing: true, peer_user_id: PEER, state: 'ended', exchange_id: cid },
+    });
+    await writeJson(userContactsFile(USER), { version: 1, contacts: [] });
+    await seedContact();
+    const send = vi.fn(async () => ({ messageId: 'must-not-send' }));
+
+    await expect(sendA2AQuestion(USER, { contactUserId: PEER, text: '旧会话不能复活' }, {
+      ...deps(), send,
+    })).resolves.toEqual({ sent: false, error: 'invalid_exchange' });
+    expect(send).not.toHaveBeenCalled();
+    expect((await chats.getConversation(USER, cid))?.a2a).toMatchObject({ state: 'ended' });
+  });
+
   it('rejects an unknown send mode instead of using the legacy conversation', async () => {
     await seedContact();
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');

@@ -17,18 +17,20 @@ const log = createLogger('a2a-exchange-lifecycle');
 export async function endExchangesWithPeer(userId: string, peerUserId: string): Promise<number> {
   const peer = String(peerUserId || '').trim();
   if (!peer) return 0;
-  const { listConversations, updateConversation } = await import('../chats');
+  const { listConversations, updateConversationAtomic } = await import('../chats');
   const conversations = await listConversations(userId).catch(() => []);
   let ended = 0;
   for (const conversation of conversations) {
     const cid = String(conversation.conversation_id || '').trim();
     if (!cid) continue;
-    const marker = parseA2AConversationMarker(conversation.a2a);
-    if (!marker || marker.peer_user_id !== peer || marker.state === 'ended') continue;
-    if (!canTransitionA2AState(marker.state, 'ended')) continue;
     try {
-      await updateConversation(userId, cid, { a2a: transitionA2AConversation(marker, 'ended') });
-      ended += 1;
+      const updated = await updateConversationAtomic(userId, cid, (current) => {
+        const marker = parseA2AConversationMarker(current.a2a);
+        if (!marker || marker.peer_user_id !== peer || marker.state === 'ended') return null;
+        if (!canTransitionA2AState(marker.state, 'ended')) return null;
+        return { a2a: transitionA2AConversation(marker, 'ended') };
+      });
+      if (updated) ended += 1;
     } catch (error) {
       log.warn('ending an exchange failed', {
         cid,
@@ -37,5 +39,26 @@ export async function endExchangesWithPeer(userId: string, peerUserId: string): 
     }
   }
   if (ended) log.info('exchanges ended with a removed contact', { ended });
+  return ended;
+}
+
+/** Reconcile every still-live A2A peer against the Hub-authoritative roster. */
+export async function reconcileExchangesWithContacts(
+  userId: string,
+  contactPeerUserIds: readonly string[],
+): Promise<number> {
+  const contacts = new Set(contactPeerUserIds.map((value) => String(value || '').trim()).filter(Boolean));
+  const { listConversations } = await import('../chats');
+  const conversations = await listConversations(userId);
+  const removedPeers = new Set<string>();
+  for (const conversation of conversations) {
+    const marker = parseA2AConversationMarker(conversation.a2a);
+    if (!marker || marker.state === 'ended' || contacts.has(marker.peer_user_id)) continue;
+    removedPeers.add(marker.peer_user_id);
+  }
+  let ended = 0;
+  for (const peerUserId of removedPeers) {
+    ended += await endExchangesWithPeer(userId, peerUserId);
+  }
   return ended;
 }

@@ -2352,10 +2352,22 @@ export async function updateConversation(
   updates: Partial<Conversation>,
   projectIdHint?: string | null,
 ): Promise<Conversation | null> {
+  return updateConversationAtomic(userId, cid, () => updates, projectIdHint);
+}
+
+/** Read, validate and update one conversation within the canonical write queue. */
+export async function updateConversationAtomic(
+  userId: string,
+  cid: string,
+  mutate: (current: Readonly<Conversation>) => Partial<Conversation> | null | Promise<Partial<Conversation> | null>,
+  projectIdHint?: string | null,
+): Promise<Conversation | null> {
   return _withConversationIndexStore(userId, async (store) => {
     const target = await store.findTarget(cid, projectIdHint);
     if (!target || isDeletedConversation(target.conversation)) return null;
     const previous = target.conversation;
+    const updates = await mutate(previous);
+    if (!updates) return null;
     const updatedAt = nowIso();
     const summaryWasFresh = _hasFreshParticipantSummary(previous);
     const next = _stampConversationSync(userId, {

@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { safeId } from '../../storage';
 import { createLogger } from '../../logger';
-import { createConversation, getConversation, updateConversation } from '../chats';
+import { createConversation, getConversation, updateConversation, updateConversationAtomic } from '../chats';
 import { getCachedContact } from '../contacts/store';
 import { isInboundMarker, parseA2AConversationMarker, transitionA2AConversation, type A2AConversationMarker } from './conversation-marker';
 import { planInboundA2A } from './inbound';
@@ -160,11 +160,12 @@ export async function confirmReception(
   const cid = String(input.conversationId || '').trim();
   if (!cid) return { error: 'conversation id is required' };
   const conversation = await getConversation(userId, cid).catch(() => null);
-  const marker = parseA2AConversationMarker(conversation?.a2a);
-  if (!marker) return { error: 'not an a2a conversation' };
-  if (!isInboundMarker(marker)) return { error: 'not a reception conversation' };
-  if (marker.state !== 'waiting' && marker.state !== 'expired') return { error: 'reception is not waiting' };
-
+  const initialMarker = parseA2AConversationMarker(conversation?.a2a);
+  if (!initialMarker) return { error: 'not an a2a conversation' };
+  if (!isInboundMarker(initialMarker)) return { error: 'not a reception conversation' };
+  if (initialMarker.state !== 'waiting' && initialMarker.state !== 'expired') {
+    return { error: 'reception is not waiting' };
+  }
   // 接待范围按「工作空间（空间）」选，不再让本人手填路径：空间 id → 该空间的
   // workspace 目录；空 = 会话默认工作区。『自定义目录』仍走 workspace 字段。
   const requestedSpace = typeof input.spaceId === 'string' ? input.spaceId.trim() : '';
@@ -203,12 +204,23 @@ export async function confirmReception(
     if (assistantAgentId !== requestedAssistant) return { error: 'assistant_unavailable' };
   }
 
-  const next: A2AConversationMarker = {
-    ...transitionA2AConversation(marker, 'active'),
-    ...(workspace ? { workspace } : {}),
-    ...(assistantAgentId ? { assistant_agent_id: assistantAgentId } : {}),
-  };
-  await updateConversation(userId, cid, { a2a: next });
+  let transitionError = 'not an a2a conversation';
+  let next: A2AConversationMarker | null = null;
+  await updateConversationAtomic(userId, cid, (current) => {
+    const marker = parseA2AConversationMarker(current.a2a);
+    if (!marker) return null;
+    transitionError = 'not a reception conversation';
+    if (!isInboundMarker(marker)) return null;
+    transitionError = 'reception is not waiting';
+    if (marker.state !== 'waiting' && marker.state !== 'expired') return null;
+    next = {
+      ...transitionA2AConversation(marker, 'active'),
+      ...(workspace ? { workspace } : {}),
+      ...(assistantAgentId ? { assistant_agent_id: assistantAgentId } : {}),
+    };
+    return { a2a: next };
+  });
+  if (!next) return { error: transitionError };
   if (workspace) {
     const { setCodingProjectDir } = await import('../group_chat/state');
     await setCodingProjectDir(userId, cid, workspace, { explicit: true });

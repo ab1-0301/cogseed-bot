@@ -57,6 +57,7 @@ function loadSendHarness(
     conversation?: Record<string, any> | null;
     currentCid?: string | null;
     currentView?: string;
+    inputValue?: string;
     mentionIds?: string[];
     mentionTokens?: Array<{ start: number; end: number }>;
     localSubmit?: (input: Record<string, any>, raw: string, quotes: Array<Record<string, any>>) => any;
@@ -64,6 +65,7 @@ function loadSendHarness(
     prepare?: (payload: Record<string, any>, call: number) => any;
     recipientId?: string;
     refresh?: () => any;
+    quotes?: Array<Record<string, any>>;
     send?: (payload: Record<string, any>, call: number) => any;
     t?: (key: string, fallback?: string) => string;
   } = {},
@@ -79,9 +81,10 @@ function loadSendHarness(
   const views: Array<{ view: string; cid?: string }> = [];
   const toasts: Array<{ message: string; options?: Record<string, any> }> = [];
   const localSubmissions: Array<{ raw: string; quotes: Array<Record<string, any>> }> = [];
+  const modelChecks: Array<{ cid: string; target: string; raw: string }> = [];
   let prepareSequence = 0;
   let sendSequence = 0;
-  const input = { value: 'hello' };
+  const input = { value: options.inputValue ?? 'hello' };
   const sandbox: Record<string, any> = {
     console,
     DRAFT_CID: '__draft__',
@@ -104,7 +107,12 @@ function loadSendHarness(
     syncChatRichComposerFromTextarea: (id: string) => { richSyncs.push(id); return true; },
     _clearDraft: (cid: string) => { clearedDrafts.push(cid); },
     _clearQuotes: (cid: string) => { clearedQuotes.push(cid); },
-    _getQuotes: () => [],
+    _getQuotes: () => options.quotes || [],
+    _tryTemplateHandoffReply: async () => false,
+    _ensureModelOrCliFallback: async (cid: string, target: string, raw: string) => {
+      modelChecks.push({ cid, target, raw });
+      return false;
+    },
     _submitNewChatIntent: async (
       submittedInput: Record<string, any>,
       submittedRaw: string,
@@ -189,8 +197,10 @@ function loadSendHarness(
     'let _newChatSubmitInFlight = false;',
     extractFunction('_hasTaskIntent'),
     extractFunction('handleNewChatSubmit'),
+    extractFunction('handleChatSubmit'),
     'this.tryA2ASend = _tryA2AContactSend;',
     'this.submitNewChat = handleNewChatSubmit;',
+    'this.submitConversation = handleChatSubmit;',
     'this.markA2AComposerChanged = typeof _markA2AComposerChanged === "function" ? _markA2AComposerChanged : null;',
     'this.markA2ASurfaceChanged = typeof _markA2ASurfaceChanged === "function" ? _markA2ASurfaceChanged : null;',
     'this.setAttachments = _chatAttachSet;',
@@ -202,6 +212,7 @@ function loadSendHarness(
   return {
     tryA2ASend: sandbox.tryA2ASend,
     submitNewChat: sandbox.submitNewChat,
+    submitConversation: sandbox.submitConversation,
     prepareRequests,
     sendRequests,
     alerts,
@@ -213,6 +224,7 @@ function loadSendHarness(
     views,
     toasts,
     localSubmissions,
+    modelChecks,
     input,
     markComposerChanged(target: string, cid: string) {
       if (sandbox.markA2AComposerChanged) sandbox.markA2AComposerChanged(target, cid);
@@ -384,10 +396,45 @@ describe('a2a compose guards › question route', () => {
     await expect(harness.tryA2ASend('conversation', 'a2a-ended', 'hello'))
       .resolves.toEqual({ handled: true });
     expect(harness.prepareRequests).toHaveLength(0);
-    expect(harness.sendRequests).toEqual([{
-      contactUserId: 'cs_bob', mode: 'continue', conversationId: 'a2a-ended', text: 'hello',
-    }]);
+    expect(harness.sendRequests).toHaveLength(0);
     expect(harness.alerts).toEqual(['No longer a contact']);
+  });
+
+  it('blocks quote-only submit from an ended a2a thread in the real conversation wrapper', async () => {
+    const harness = loadSendHarness([], {
+      contacts: [],
+      conversation: { a2a: { state: 'ended', peer_user_id: 'cs_bob' } },
+      currentCid: 'a2a-ended',
+      currentView: 'conversation',
+      inputValue: '',
+      quotes: [{ messageId: 'quoted-message' }],
+      t: (key, fallback) => (
+        key === 'composer.a2a.send_failed_not_contact' ? 'No longer a contact' : (fallback || key)
+      ),
+    });
+
+    await harness.submitConversation();
+
+    expect(harness.alerts).toEqual(['No longer a contact']);
+    expect(harness.sendRequests).toHaveLength(0);
+    expect(harness.modelChecks).toHaveLength(0);
+  });
+
+  it('keeps quote-only submit available to an ordinary local conversation', async () => {
+    const harness = loadSendHarness([], {
+      contacts: [],
+      conversation: null,
+      currentCid: 'local-chat',
+      currentView: 'conversation',
+      inputValue: '',
+      quotes: [{ messageId: 'quoted-message' }],
+    });
+
+    await harness.submitConversation();
+
+    expect(harness.alerts).toHaveLength(0);
+    expect(harness.sendRequests).toHaveLength(0);
+    expect(harness.modelChecks).toEqual([{ cid: 'local-chat', target: 'conversation', raw: '' }]);
   });
 
   it('still blocks a local-agent mention inside an a2a thread', async () => {

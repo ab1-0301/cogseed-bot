@@ -13416,6 +13416,15 @@ function _clearA2APreparedRequest(target, cid, contactUserId, text, record) {
 }
 
 async function _tryA2AContactSend(target, cid, raw) {
+  const threadConversation = target === 'conversation' && cid ? _conversationById(cid) : null;
+  const threadMarker = threadConversation && threadConversation.a2a;
+  if (threadMarker && threadMarker.state === 'ended') {
+    const key = 'composer.a2a.send_failed_not_contact';
+    let message = typeof t === 'function' ? t(key) : key;
+    if (!message || message === key) message = '已不是联系人，无法继续发送';
+    if (typeof uiAlert === 'function') await uiAlert(message);
+    return { handled: true };
+  }
   const cm = window.composerMembers;
   const contacts = typeof window.getComposerContactCandidates === 'function'
     ? (window.getComposerContactCandidates() || [])
@@ -13445,14 +13454,10 @@ async function _tryA2AContactSend(target, cid, raw) {
   // 直接说话就该发给对方，而不是掉进本机派发（那里没人能接，消息会消失且
   // 输入框不清空）。只有显式点名本方 Agent 时才不这么走。
   let threadPeer = '';
-  if (target === 'conversation' && cid) {
-    const conversation = _conversationById(cid);
-    const marker = conversation && conversation.a2a;
-    if (marker && String(raw || '').trim()) {
-      const peer = String(marker.peer_user_id || '');
-      const mentionedContact = mentionedContacts.length === 1 ? String(mentionedContacts[0]) : '';
-      if (!mentionedContacts.length || mentionedContact === peer) threadPeer = peer;
-    }
+  if (threadMarker && String(raw || '').trim()) {
+    const peer = String(threadMarker.peer_user_id || '');
+    const mentionedContact = mentionedContacts.length === 1 ? String(mentionedContacts[0]) : '';
+    if (!mentionedContacts.length || mentionedContact === peer) threadPeer = peer;
   }
   if (!mentionedContacts.length && !threadPeer) return null;
 

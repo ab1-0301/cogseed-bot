@@ -210,7 +210,11 @@ async function resolveConversationId(
   if (input.mode !== undefined) return null;
   // Legacy callers that omit an explicit mode retain the deterministic account-pair
   // conversation ID. New UI calls always provide new or continue explicitly.
-  return a2aConversationId(selfAccountId, peerUserId);
+  const cid = a2aConversationId(selfAccountId, peerUserId);
+  const conversation = await getConversation(userId, cid).catch(() => null);
+  if (!conversation) return cid;
+  const marker = parseA2AConversationMarker(conversation.a2a);
+  return marker && marker.peer_user_id === peerUserId && marker.state !== 'ended' ? cid : null;
 }
 
 /**

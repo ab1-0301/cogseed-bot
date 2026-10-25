@@ -453,6 +453,22 @@ describe('a2a instructions › what counts as a private instruction (FR-32)', ()
 });
 
 describe('a2a exchange lifecycle › removing a contact ends its exchanges (AC-10)', () => {
+  it('reconciles every live marker against the authoritative roster without ending current contacts', async () => {
+    const { reconcileExchangesWithContacts } = await import('../../../../src/main/features/a2a/end-exchange');
+    const chats = await import('../../../../src/main/features/chats');
+    await seedConversation('active');
+    const retainedCid = 'a2a-11112222333344445555';
+    await chats.createConversation(B, { conversationId: retainedCid, title: 'retained peer' });
+    await chats.updateConversation(B, retainedCid, {
+      a2a: { role: 'receiver', peer_user_id: 'cs_retained', state: 'waiting', exchange_id: retainedCid },
+    });
+
+    expect(await reconcileExchangesWithContacts(B, ['cs_retained'])).toBe(1);
+    expect((await chats.getConversation(B, CID))?.a2a).toMatchObject({ state: 'ended' });
+    expect((await chats.getConversation(B, retainedCid))?.a2a).toMatchObject({ state: 'waiting' });
+    expect(await reconcileExchangesWithContacts(B, ['cs_retained'])).toBe(0);
+  });
+
   it('ends every conversation with that peer and leaves other peers alone', async () => {
     const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
     const chats = await import('../../../../src/main/features/chats');
