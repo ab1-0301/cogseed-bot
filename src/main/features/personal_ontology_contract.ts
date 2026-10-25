@@ -290,7 +290,7 @@ export function resolveRoleTemplateId(raw: string): string | undefined {
   return rows.find((t) => norm(t.name) === target)?.template_id;
 }
 
-/** 场景目录（纯 UX 概念，不落盘）。归属未裁决，本轮先统一从 contract 出。 */
+/** 场景目录（纯 UX 概念，不落盘）。统一从 contract 出。 */
 export interface RoleScenarioSummary {
   scenarioId: string;
   name: string;

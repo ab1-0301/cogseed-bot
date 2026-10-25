@@ -169,13 +169,11 @@ describe('证明评价文案', () => {
   });
 });
 
-// 2026-09-16 #274 压绿时删掉了「每种原因都有对应文案，不落到显示机器码」。
-// 判 A 类（契约仍成立）：字典未命中裸出原始字符串是实现缺陷而非产品取消，
-// 本批随修复恢复守卫——lookup 与各内联字典未命中一律走「其他/未知」兜底文案。
+// 契约：每种原因都有对应文案，不落到显示机器码。字典未命中裸出原始字符串是
+// 实现缺陷而非产品取消；lookup 与各内联字典未命中一律走「其他/未知」兜底文案。
 
 describe('未知枚举不落到机器码', () => {
-  // 2026-09-29 views.js 机械拆分：候选状态字典随候选族迁入 review-candidate.js /
-  // review-views.js，按加载顺序合并三源扫描（断言语义不变）。
+  // 候选状态字典随候选族迁入 review-candidate.js / review-views.js，按加载顺序合并三源扫描（断言语义不变）。
   const views = ['views.js', 'review-candidate.js', 'review-views.js']
     .map((file) => readSrc(`modules/cognition-assets/${file}`))
     .join('\n');

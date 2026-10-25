@@ -311,7 +311,7 @@ export function getRecallCandidateCapabilities(
   // 用户点确认，promoteRecallCandidate 里的同一个 validatePromotionByAssetType
   // 会再拒一次，一次认真的审批白做。
   //
-  // 编辑、拒绝、稍后一律保留：方案 B 要求不合格候选仍然可见，且用户有
+  // 编辑、拒绝、稍后一律保留：不合格候选仍然可见，且用户有
   // "改到合格"与"直接否掉"两条出路。改完后 eligibility 会重新算（这一层是
   // 纯投影，不落盘），够格了确认按钮自己会回来。
   const eligibility = assessEligibility(candidate);
