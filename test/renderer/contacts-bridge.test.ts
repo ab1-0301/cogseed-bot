@@ -123,16 +123,31 @@ describe('contacts bridge › composer seam', () => {
 describe('contacts bridge › conversation directory', () => {
   it('lists only the safe conversation summary fields for one contact', async () => {
     const h = createHarness({
-      'a2a.conversations.listForContact': { conversations: [{
-        conversationId: 'a2a-1', title: '报价', updatedAt: '2026-10-25T10:00:00Z',
-        state: 'active', preview: '最后一条', workspace: '/private/path',
-      }] },
+      'a2a.conversations.listForContact': { conversations: [
+        null,
+        undefined,
+        'malformed',
+        42,
+        { title: 'missing id' },
+        { conversationId: '', title: 'empty id' },
+        {
+          conversationId: 'a2a-1', title: '报价', updatedAt: '2026-10-25T10:00:00Z',
+          state: 'active', preview: '最后一条', workspace: '/private/path',
+        },
+      ] },
     });
     await expect(h.api.conversationsFor('cs_alice')).resolves.toEqual([{
       conversation_id: 'a2a-1', title: '报价', updated_at: '2026-10-25T10:00:00Z',
       state: 'active', preview: '最后一条',
     }]);
     expect(h.invoke).toHaveBeenCalledWith('a2a.conversations.listForContact', { contactUserId: 'cs_alice' });
+  });
+
+  it('rejects when the conversation directory IPC returns a failure envelope', async () => {
+    const h = createHarness({
+      'a2a.conversations.listForContact': { ok: false, error: 'directory unavailable' },
+    });
+    await expect(h.api.conversationsFor('cs_alice')).rejects.toThrow('directory unavailable');
   });
 });
 

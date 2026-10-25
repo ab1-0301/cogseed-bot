@@ -202,8 +202,13 @@
 
   async function conversationsFor(userId) {
     const result = await invoke('a2a.conversations.listForContact', { contactUserId: String(userId || '') });
+    if (result && typeof result === 'object' && result.ok === false) {
+      throw new Error(String(result.error || 'conversation directory unavailable'));
+    }
     const rows = field(result, 'conversations');
-    return (Array.isArray(rows) ? rows : []).map((row) => ({
+    return (Array.isArray(rows) ? rows : []).filter((row) => (
+      row && typeof row === 'object' && !Array.isArray(row)
+    )).map((row) => ({
       conversation_id: String(row.conversationId || ''),
       title: String(row.title || ''),
       updated_at: String(row.updatedAt || ''),
