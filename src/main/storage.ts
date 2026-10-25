@@ -284,6 +284,30 @@ export async function appendJsonlAtomic<T>(
   });
 }
 
+/** Append a stable-id JSONL record once under the canonical line lock. */
+export async function appendJsonlByIdIdempotent<T extends { id: string }>(
+  filePath: string,
+  record: T,
+): Promise<{ inserted: boolean; record: T; msgIndex: number }> {
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  return _getLineLock(filePath).runExclusive(async () => {
+    let text = '';
+    try { text = await fsp.readFile(filePath, 'utf8'); } catch { /* new stream */ }
+    let count = 0;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const current = JSON.parse(line) as { id?: unknown };
+        if (current.id === record.id) return { inserted: false, record, msgIndex: count };
+      } catch { /* malformed historical line does not hide a valid append */ }
+      count += 1;
+    }
+    await fsp.appendFile(filePath, JSON.stringify(record) + '\n', 'utf8');
+    _lineCounts.set(filePath, count + 1);
+    return { inserted: true, record, msgIndex: count };
+  });
+}
+
 /**
  * Drop cached line count for a file (call after the file is removed or
  * renamed, so the next appendJsonlAtomic recounts instead of reusing stale).

@@ -18,7 +18,8 @@ import { randomUUID } from 'node:crypto';
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import {
-  createConversation,
+  admitOutboundA2AConversationAtomic,
+  appendA2AConversationMessageAtomic,
   reserveA2AConversationId,
   updateConversationAtomic,
 } from '../chats';
@@ -38,6 +39,7 @@ import {
   legacyA2ARequestId,
   listRecoverableA2AOutboundIntents,
   markA2AOutboundPrepared,
+  normalizeA2AQuestionText,
   outboundMessageId,
 } from './outbound-intent';
 
@@ -86,6 +88,7 @@ export interface OutboundDeps {
     messageId: string;
   }) => Promise<void>;
   newRequestId?: () => string;
+  afterStage?: (stage: 'conversation' | 'message' | 'prepared' | 'relay') => Promise<void>;
 }
 
 export async function prepareA2AQuestion(
@@ -170,48 +173,32 @@ async function ensureInitiatorConversation(
   userId: string,
   input: { conversationId: string; peerUserId: string; peerName: string },
 ): Promise<A2AConversationMarker> {
-  const reservation = await reserveA2AConversationId(userId, input.conversationId);
-  if (reservation.state !== 'live') {
-    await createConversation(userId, {
-      conversationId: input.conversationId,
-      title: `与 ${input.peerName} 的对话`,
-      // 非终态交换被用户删过时可以接上；ended 墓碑在同一写事务内拒绝复活。
-      reviveDeletedA2AForPeer: input.peerUserId,
-    });
-  }
-  let resolved: A2AConversationMarker | null = null;
-  await updateConversationAtomic(userId, input.conversationId, async (current) => {
-    const marker = parseA2AConversationMarker(current.a2a);
-    if (marker && marker.peer_user_id !== input.peerUserId) {
-      throw new Error('invalid a2a initiator conversation');
-    }
-    if (!marker && reservation.state !== 'missing') throw new Error('invalid a2a initiator conversation');
-    // ended 是关系删除后的终态。即使 relay 已经离开本机，迟到的本地收尾也不能复活它。
-    if (marker?.state === 'ended') {
-      resolved = marker;
-      return null;
-    }
-    // 同一个会话实例可能同时承载「对方来访」（inbound/state/workspace）和「我提问」
-    // （outgoing）。只补方向位与名字，绝不覆盖来访状态。
-    let next: A2AConversationMarker = marker
-      ? { ...marker, outgoing: true, peer_name: input.peerName || marker.peer_name }
-      : {
-        outgoing: true,
-        peer_user_id: input.peerUserId,
-        peer_name: input.peerName,
-        state: 'active',
-        exchange_id: input.conversationId,
-      };
-    // 联系人删除可能已完成，而删除扫描发生在这个新会话创建之前。关系检查放在
-    // 同一会话写队列里，确保此时只能写 active 或直接写终态 ended。
-    if (!(await getCachedContact(userId, input.peerUserId))) {
-      next = transitionA2AConversation(next, 'ended');
-    }
-    resolved = next;
-    return { a2a: next };
+  const admission = await admitOutboundA2AConversationAtomic(userId, {
+    conversationId: input.conversationId,
+    peerUserId: input.peerUserId,
+    title: `与 ${input.peerName} 的对话`,
+    decide: async (marker) => {
+      // 同一个会话实例可能同时承载「对方来访」（inbound/state/workspace）和「我提问」
+      // （outgoing）。只补方向位与名字，绝不覆盖来访状态。
+      let next: A2AConversationMarker = marker
+        ? { ...marker, outgoing: true, peer_name: input.peerName || marker.peer_name }
+        : {
+            outgoing: true,
+            peer_user_id: input.peerUserId,
+            peer_name: input.peerName,
+            state: 'active',
+            exchange_id: input.conversationId,
+          };
+      // 联系人删除可能已完成，而删除扫描发生在这个新会话创建之前。关系检查放在
+      // 同一会话写队列里，确保此时只能写 active 或直接写终态 ended。
+      if (!(await getCachedContact(userId, input.peerUserId))) {
+        next = transitionA2AConversation(next, 'ended');
+      }
+      return next;
+    },
   });
-  if (!resolved) throw new Error('a2a initiator conversation unavailable');
-  return resolved;
+  if (!admission.accepted) throw new Error('a2a initiator conversation unavailable');
+  return admission.marker;
 }
 
 async function resolveConversationId(
@@ -266,20 +253,26 @@ async function dispatchA2AOutboundIntent(
   let marker: A2AConversationMarker;
   try {
     marker = await ensureInitiatorConversation(userId, { conversationId, peerUserId, peerName });
+    await deps.afterStage?.('conversation');
     if (marker.state === 'ended') {
       await finishA2AOutboundIntent(userId, intent.key, { status: 'cancelled', error: 'contact not found' });
       return { sent: false, conversationId, error: 'not_contact' };
     }
     if (!intent.entry.localPreparedAt) {
-      await (deps.record ?? recordConversationMessage)({
-        userId,
+      const persisted = await appendA2AConversationMessageAtomic(userId, {
         conversationId,
-        actorId: 'user',
-        actorName: 'user',
-        text,
+        peerUserId,
         messageId,
+        actorId: 'user',
+        text,
       });
+      if (!persisted.accepted) throw new Error('a2a conversation is no longer writable');
+      if (persisted.inserted) await deps.record?.({
+        userId, conversationId, actorId: 'user', actorName: 'user', text, messageId,
+      });
+      await deps.afterStage?.('message');
       await markA2AOutboundPrepared(userId, intent.key);
+      await deps.afterStage?.('prepared');
       await appendHistory(userId, {
         contactUserId: peerUserId,
         direction: 'out',
@@ -293,6 +286,15 @@ async function dispatchA2AOutboundIntent(
       });
     }
   } catch (error) {
+    const reservation = await reserveA2AConversationId(userId, conversationId).catch(() => null);
+    const contact = await getCachedContact(userId, peerUserId).catch(() => null);
+    if (reservation?.marker?.state === 'ended' || !contact) {
+      await finishA2AOutboundIntent(userId, intent.key, {
+        status: 'cancelled',
+        error: 'contact not found',
+      }).catch(() => null);
+      return { sent: false, conversationId, error: 'not_contact' };
+    }
     await finishA2AOutboundIntent(userId, intent.key, {
       status: 'retry_pending',
       error: error instanceof Error ? error.message : String(error),
@@ -330,6 +332,15 @@ async function dispatchA2AOutboundIntent(
     return { sent: false, conversationId, error: failure };
   }
   try {
+    await deps.afterStage?.('relay');
+  } catch (error) {
+    log.warn('outbound relay acknowledgement interrupted', {
+      conversationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { sent: true, conversationId, error: 'local_persistence_failed' };
+  }
+  try {
     await finishA2AOutboundIntent(userId, intent.key, {
       status: 'sent',
       ...(relayMessageId ? { externalDeliveryId: relayMessageId } : {}),
@@ -361,7 +372,7 @@ export async function sendA2AQuestion(
   deps: OutboundDeps = {},
 ): Promise<SendQuestionResult> {
   const peerUserId = String(input.contactUserId || '').trim();
-  const text = String(input.text || '').trim();
+  const text = normalizeA2AQuestionText(input.text);
   if (!peerUserId || !text) return { sent: false, error: 'invalid_question' };
 
   const contact = await getCachedContact(userId, peerUserId);
@@ -422,7 +433,7 @@ export async function recoverA2AOutboundIntents(
     const peerUserId = entry.recipientId;
     const conversationId = String(entry.externalChatId || '');
     const requestId = entry.sourceMessageId;
-    const text = String(entry.text || '');
+    const text = normalizeA2AQuestionText(entry.text);
     const contact = await getCachedContact(userId, peerUserId);
     if (!contact || !safeId(conversationId) || !safeId(requestId) || !text) {
       await finishA2AOutboundIntent(userId, entry.key, {

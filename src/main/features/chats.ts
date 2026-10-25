@@ -35,6 +35,7 @@ import { evictSession, deleteSessionFileForUser } from '../model/core-agent/sess
 import {
   nowIso, genConversationId, genId12, safeId,
   readJson, writeJson, invalidateLineCount, readJsonl, readJsonlPage, readJsonlWindow, appendJsonlAtomic,
+  appendJsonlByIdIdempotent,
 } from '../storage';
 import { createLogger } from '../logger';
 import {
@@ -203,6 +204,7 @@ export interface A2APendingReceptionBinding {
   peerName?: string;
   text: string;
   receivedAt: string;
+  state?: 'pending' | 'claimed' | 'running';
 }
 
 /** 空间任务引用项（持久化在会话记录上，任务级作用域）。 */
@@ -353,6 +355,7 @@ function _normaliseConversation(raw: any, fallbackCid = ''): Conversation | null
           : {}),
         text,
         receivedAt,
+        state: pending.state === 'claimed' || pending.state === 'running' ? pending.state : 'pending',
       };
     }
   }
@@ -2333,6 +2336,101 @@ export async function admitInboundA2AConversationAtomic(
     await fsp.writeFile(msgFile, '', { flag: 'a' });
   }
   return result;
+}
+
+export type OutboundA2AAdmission =
+  | { accepted: false }
+  | { accepted: true; marker: A2AConversationMarker };
+
+/** Reserve/create the sender row and marker in one canonical index write. */
+export async function admitOutboundA2AConversationAtomic(
+  userId: string,
+  input: {
+    conversationId: string;
+    peerUserId: string;
+    title: string;
+    decide: (current: A2AConversationMarker | null) => Promise<A2AConversationMarker | null>;
+  },
+): Promise<OutboundA2AAdmission> {
+  const cid = String(input.conversationId || '').trim();
+  if (!safeId(cid)) return { accepted: false };
+  return _withConversationIndexStore(userId, async (store) => {
+    const target = await store.findTarget(cid);
+    const current = target?.conversation;
+    const marker = parseA2AConversationMarker(current?.a2a);
+    if (current && (!marker || marker.peer_user_id !== input.peerUserId
+      || marker.exchange_id !== cid)) return { accepted: false } as const;
+    // Admission callers need the terminal marker to classify a deletion race
+    // as contact loss. Returning it does not revive a tombstone or invoke the
+    // mutator; the caller can only cancel the pending send.
+    if (marker?.state === 'ended') return { accepted: true, marker } as const;
+    const nextMarker = await input.decide(marker);
+    if (!nextMarker || nextMarker.peer_user_id !== input.peerUserId
+      || nextMarker.exchange_id !== cid) return { accepted: false } as const;
+    const now = nowIso();
+    if (target) {
+      const wasDeleted = isDeletedConversation(target.conversation);
+      const next = _stampConversationSync(userId, {
+        ...target.conversation,
+        ...(wasDeleted ? { _cogseed_result_generation: `cogseed-generation-${genId12()}` } : {}),
+        title: wasDeleted ? normaliseConversationTitle(input.title) : target.conversation.title,
+        a2a: nextMarker,
+        updated_at: now,
+      });
+      delete next.deleted_at;
+      await store.persistTarget(target, next);
+      return { accepted: true, marker: nextMarker } as const;
+    }
+    const created: Conversation = _stampConversationSync(userId, {
+      conversation_id: cid,
+      _cogseed_result_generation: `cogseed-generation-${genId12()}`,
+      title: normaliseConversationTitle(input.title),
+      kind: 'normal',
+      agent_id: '',
+      skill_id: '',
+      session_id: buildConversationSessionId(cid),
+      created_at: now,
+      updated_at: now,
+      agent_ids: [],
+      commander_in_chat: false,
+      participant_summary_updated_at: now,
+      a2a: nextMarker,
+    });
+    await store.insert('', created);
+    return { accepted: true, marker: nextMarker } as const;
+  });
+}
+
+/** Persist one A2A fact bubble once while marker authority is held. */
+export async function appendA2AConversationMessageAtomic(
+  userId: string,
+  input: {
+    conversationId: string;
+    peerUserId: string;
+    messageId: string;
+    actorId: string;
+    text: string;
+  },
+): Promise<{ accepted: boolean; inserted: boolean }> {
+  return _withConversationIndexStore(userId, async (store) => {
+    const target = await store.findTarget(input.conversationId);
+    const marker = parseA2AConversationMarker(target?.conversation.a2a);
+    if (!target || isDeletedConversation(target.conversation) || !marker
+      || marker.peer_user_id !== input.peerUserId || marker.state === 'ended') {
+      return { accepted: false, inserted: false };
+    }
+    const result = await appendJsonlByIdIdempotent<GroupMessage>(
+      conversationMessageFile(userId, input.conversationId, target.conversation.project_id ?? null),
+      {
+        id: input.messageId,
+        ts: nowIso(),
+        from: input.actorId,
+        to: ['user'],
+        text: input.text,
+      },
+    );
+    return { accepted: true, inserted: result.inserted };
+  });
 }
 
 /** Mutate only valid A2A markers under the canonical per-user write queue.

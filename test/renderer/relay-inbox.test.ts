@@ -48,7 +48,6 @@ function createHarness(): Harness {
     cogseed: {
       invoke: async (channel: string, payload: any) => {
         calls.push({ channel, payload });
-        if (channel === 'a2a.relay.send') return { sent: { messageId: 'out-1' } };
         return { ok: true };
       },
       onPushEvent: (_channel: string, _handler: (event: unknown) => void) => () => {},

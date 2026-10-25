@@ -7,6 +7,14 @@ export interface ContactDeletionFence {
   generation: number;
   fenced: boolean;
   cleanup: 'pending' | 'complete';
+  state: 'deleting' | 'deleted' | 'readding' | 'active';
+  readdAuthority?: 'local' | 'hub';
+  pendingContact?: {
+    userId: string;
+    name: string;
+    phoneMasked?: string;
+    addedAt: string;
+  };
   updatedAt: string;
 }
 
@@ -35,6 +43,18 @@ function normalize(raw: Partial<ContactDeletionFenceFile>): ContactDeletionFence
         : 1,
       fenced: candidate.fenced === true,
       cleanup: candidate.cleanup === 'pending' ? 'pending' : 'complete',
+      state: candidate.state === 'readding' || candidate.state === 'active'
+        || candidate.state === 'deleting' || candidate.state === 'deleted'
+        ? candidate.state
+        : candidate.fenced === true
+          ? (candidate.cleanup === 'pending' ? 'deleting' : 'deleted')
+          : 'active',
+      ...(candidate.state === 'readding'
+        ? { readdAuthority: candidate.readdAuthority === 'hub' ? 'hub' as const : 'local' as const }
+        : {}),
+      ...(candidate.pendingContact && candidate.pendingContact.userId === peerUserId
+        ? { pendingContact: candidate.pendingContact }
+        : {}),
       updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : nowIso(),
     };
   }
@@ -78,6 +98,11 @@ export async function listPendingContactDeletionFences(userId: string): Promise<
     .filter((entry) => entry.fenced && entry.cleanup === 'pending');
 }
 
+export async function listContactReAdds(userId: string): Promise<ContactDeletionFence[]> {
+  return Object.values((await readFile(userId)).entries)
+    .filter((entry) => entry.state === 'readding' && !!entry.pendingContact);
+}
+
 export async function beginContactDeletionFence(
   userId: string,
   peerUserId: string,
@@ -87,6 +112,7 @@ export async function beginContactDeletionFence(
     generation: current?.generation || 1,
     fenced: true,
     cleanup: current?.fenced && current.cleanup === 'complete' ? 'complete' : 'pending',
+    state: current?.fenced && current.cleanup === 'complete' ? 'deleted' : 'deleting',
     updatedAt: nowIso(),
   }));
 }
@@ -94,30 +120,98 @@ export async function beginContactDeletionFence(
 export async function completeContactDeletionCleanup(
   userId: string,
   peerUserId: string,
+  expectedGeneration: number,
+): Promise<{ applied: boolean; fence: ContactDeletionFence | null }> {
+  const peer = String(peerUserId || '').trim();
+  if (!safeId(peer)) throw new Error('invalid contact user id');
+  const file = userContactDeletionFencesFile(assertUserId(userId));
+  return fileEditLock(file).runExclusive(async () => {
+    const data = await readFile(userId);
+    const current = data.entries[peer];
+    if (!current || current.generation !== expectedGeneration || !current.fenced) {
+      return { applied: false, fence: current || null };
+    }
+    const next: ContactDeletionFence = {
+      ...current,
+      cleanup: 'complete',
+      state: current.state === 'readding' ? 'readding' : 'deleted',
+      updatedAt: nowIso(),
+    };
+    data.entries[peer] = next;
+    await writeJson(file, data);
+    return { applied: true, fence: next };
+  });
+}
+
+export async function beginContactReAdd(
+  userId: string,
+  peerUserId: string,
+  contact: { userId: string; name: string; phoneMasked?: string; addedAt: string },
+  authority: 'local' | 'hub' = 'local',
 ): Promise<ContactDeletionFence> {
   return mutateFence(userId, peerUserId, (current) => ({
     peerUserId: String(peerUserId).trim(),
     generation: current?.generation || 1,
     fenced: true,
-    cleanup: 'complete',
+    cleanup: current?.cleanup || 'complete',
+    state: 'readding',
+    readdAuthority: authority,
+    pendingContact: contact,
     updatedAt: nowIso(),
   }));
 }
 
-export async function clearContactDeletionFenceForNewRelationship(
+export async function cancelContactReAdd(
   userId: string,
   peerUserId: string,
-): Promise<ContactDeletionFence | null> {
-  const current = await readContactDeletionFence(userId, peerUserId);
-  if (!current?.fenced || current.cleanup !== 'complete') return current;
-  return mutateFence(userId, peerUserId, (latest) => {
-    if (!latest?.fenced || latest.cleanup !== 'complete') return latest || current;
-    return {
-      peerUserId: latest.peerUserId,
-      generation: latest.generation + 1,
-      fenced: false,
+  expectedGeneration: number,
+): Promise<{ applied: boolean; fence: ContactDeletionFence | null }> {
+  const peer = String(peerUserId || '').trim();
+  if (!safeId(peer)) throw new Error('invalid contact user id');
+  const file = userContactDeletionFencesFile(assertUserId(userId));
+  return fileEditLock(file).runExclusive(async () => {
+    const data = await readFile(userId);
+    const current = data.entries[peer];
+    if (!current || current.generation !== expectedGeneration || current.state !== 'readding') {
+      return { applied: false, fence: current || null };
+    }
+    const next: ContactDeletionFence = {
+      peerUserId: peer,
+      generation: current.generation,
+      fenced: true,
       cleanup: 'complete',
+      state: 'deleted',
       updatedAt: nowIso(),
     };
+    data.entries[peer] = next;
+    await writeJson(file, data);
+    return { applied: true, fence: next };
+  });
+}
+
+export async function completeContactReAdd(
+  userId: string,
+  peerUserId: string,
+  expectedGeneration: number,
+): Promise<{ applied: boolean; fence: ContactDeletionFence | null }> {
+  const peer = String(peerUserId || '').trim();
+  if (!safeId(peer)) throw new Error('invalid contact user id');
+  const file = userContactDeletionFencesFile(assertUserId(userId));
+  return fileEditLock(file).runExclusive(async () => {
+    const data = await readFile(userId);
+    const current = data.entries[peer];
+    if (!current || current.generation !== expectedGeneration || current.state !== 'readding'
+      || current.cleanup !== 'complete') return { applied: false, fence: current || null };
+    const next: ContactDeletionFence = {
+      peerUserId: peer,
+      generation: current.generation + 1,
+      fenced: false,
+      cleanup: 'complete',
+      state: 'active',
+      updatedAt: nowIso(),
+    };
+    data.entries[peer] = next;
+    await writeJson(file, data);
+    return { applied: true, fence: next };
   });
 }

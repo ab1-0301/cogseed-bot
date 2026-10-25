@@ -105,6 +105,13 @@ function call(channel: string, payload: unknown): ReturnType<InvokeFn> {
 }
 
 describe('ipc > A2A conversation directory', () => {
+  it.each(['a2a.reception.receive', 'a2a.relay.send'])(
+    'does not expose the main-owned %s channel to renderer invoke',
+    async (channel) => {
+      await expect(call(channel, {})).resolves.toMatchObject({ ok: false, error: `unknown channel: ${channel}` });
+    },
+  );
+
   it('rejects an explicitly malformed mode before dispatching to outbound relay', async () => {
     const result = await call('a2a.question.send', {
       contactUserId: 'cs_alice', text: 'hello', mode: 'resume',

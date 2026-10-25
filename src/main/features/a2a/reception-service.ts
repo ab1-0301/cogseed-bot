@@ -21,6 +21,7 @@ import { getCachedContact } from '../contacts/store';
 import { isInboundMarker, parseA2AConversationMarker, transitionA2AConversation, type A2AConversationMarker } from './conversation-marker';
 import { planInboundA2A } from './inbound';
 import { isA2AConversationId } from './extensions';
+import { normalizeA2AQuestionText } from './outbound-intent';
 
 const log = createLogger('a2a-reception-service');
 
@@ -57,7 +58,8 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
   const fromAccount = String(message.fromAccount || '').trim();
   const cid = String(message.conversationId || '').trim();
   const messageId = String(message.messageId || '').trim();
-  if (!fromAccount || !messageId || !isA2AConversationId(cid)) {
+  const text = normalizeA2AQuestionText(message.text);
+  if (!fromAccount || !messageId || !isA2AConversationId(cid) || !text) {
     return { accepted: false, reason: 'rejected' };
   }
 
@@ -84,10 +86,12 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
       if (existingPending) {
         const duplicate = existingPending.messageId === messageId
           && existingPending.peerUserId === fromAccount
-          && existingPending.text === String(message.text || '').slice(0, 4_000);
-        if (!duplicate) return null;
-        needsConfirmation = true;
-        return { marker: existingMarker!, pending: existingPending };
+          && existingPending.text === text;
+        if (duplicate) {
+          needsConfirmation = existingMarker?.state !== 'active';
+          return { marker: existingMarker!, pending: existingPending };
+        }
+        if (existingMarker?.state !== 'active') return null;
       }
       const plan = planInboundA2A({
       extension: {
@@ -115,10 +119,13 @@ export async function handleInboundQuestion(userId: string, message: InboundQues
             conversationId: cid,
             peerUserId: fromAccount,
             ...(who ? { peerName: who } : {}),
-            text: String(message.text || '').slice(0, 4_000),
+            text,
             receivedAt: String(message.createdAt || '').trim() || new Date().toISOString(),
+            state: 'pending',
           },
-        } : { pending: null }),
+        } : { pending: existingPending?.state === 'claimed' || existingPending?.state === 'running'
+          ? existingPending
+          : null }),
       };
     },
   });
@@ -164,9 +171,11 @@ export function normalizeReceptionWorkspace(raw: unknown): string | null | 'inva
 export async function confirmReception(
   userId: string,
   input: { conversationId: string; workspace?: unknown; spaceId?: unknown; assistantAgentId?: unknown },
+  deps: { setCodingProjectDir?: (userId: string, cid: string, workspace: string) => Promise<void> } = {},
 ): Promise<{
   marker: A2AConversationMarker;
   question: InboundQuestion;
+  duplicate?: boolean;
   workspace?: string;
   assistantAgentId?: string;
 } | { error: string }> {
@@ -213,19 +222,25 @@ export async function confirmReception(
   let transitionError = 'not an a2a conversation';
   let next: A2AConversationMarker | null = null;
   let question: InboundQuestion | null = null;
+  let duplicate = false;
   await updateConversationAtomic(userId, cid, async (current) => {
     const marker = parseA2AConversationMarker(current.a2a);
     if (!marker) return null;
     transitionError = 'not a reception conversation';
     if (!isInboundMarker(marker)) return null;
     transitionError = 'reception is not waiting';
-    if (marker.state !== 'waiting' && marker.state !== 'expired') return null;
+    if (marker.state !== 'waiting' && marker.state !== 'expired' && marker.state !== 'active') return null;
+    const pending = current.a2a_pending_reception;
+    transitionError = 'pending reception not found';
+    if (!pending || pending.conversationId !== cid || pending.peerUserId !== marker.peer_user_id) return null;
+    const alreadyClaimed = (pending.state === 'claimed' || pending.state === 'running')
+      && marker.state === 'active';
+    transitionError = 'reception is not waiting';
+    if (!alreadyClaimed && marker.state !== 'waiting' && marker.state !== 'expired') return null;
     transitionError = 'contact not found';
     if (!(await getCachedContact(userId, marker.peer_user_id))) return null;
-    transitionError = 'pending reception not found';
-    const pending = current.a2a_pending_reception;
-    if (!pending || pending.conversationId !== cid || pending.peerUserId !== marker.peer_user_id) return null;
-    next = {
+    duplicate = alreadyClaimed;
+    next = alreadyClaimed ? marker : {
       ...transitionA2AConversation(marker, 'active'),
       ...(workspace ? { workspace } : {}),
       ...(assistantAgentId ? { assistant_agent_id: assistantAgentId } : {}),
@@ -237,18 +252,27 @@ export async function confirmReception(
       ...(pending.peerName ? { fromName: pending.peerName } : {}),
       text: pending.text,
     };
-    return { a2a: next, a2a_pending_reception: undefined };
+    return {
+      a2a: next,
+      a2a_pending_reception: { ...pending, state: pending.state === 'running' ? 'running' : 'claimed' },
+    };
   });
   if (!next || !question) return { error: transitionError };
-  if (workspace) {
-    const { setCodingProjectDir } = await import('../group_chat/state');
-    await setCodingProjectDir(userId, cid, workspace, { explicit: true });
+  const confirmedMarker = next as A2AConversationMarker;
+  const confirmedWorkspace = confirmedMarker.workspace;
+  if (confirmedWorkspace) {
+    if (deps.setCodingProjectDir) await deps.setCodingProjectDir(userId, cid, confirmedWorkspace);
+    else {
+      const { setCodingProjectDir } = await import('../group_chat/state');
+      await setCodingProjectDir(userId, cid, confirmedWorkspace, { explicit: true });
+    }
   }
   return {
-    marker: next,
+    marker: confirmedMarker,
     question,
-    ...(workspace ? { workspace } : {}),
-    ...(assistantAgentId ? { assistantAgentId } : {}),
+    ...(duplicate ? { duplicate: true } : {}),
+    ...(confirmedWorkspace ? { workspace: confirmedWorkspace } : {}),
+    ...(confirmedMarker.assistant_agent_id ? { assistantAgentId: confirmedMarker.assistant_agent_id } : {}),
   };
 }
 

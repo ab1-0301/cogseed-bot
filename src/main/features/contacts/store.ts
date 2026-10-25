@@ -33,9 +33,12 @@ import {
 } from './hub-client';
 import { endExchangesWithPeer, reconcileExchangesWithContacts } from '../a2a/end-exchange';
 import {
+  beginContactReAdd,
   beginContactDeletionFence,
-  clearContactDeletionFenceForNewRelationship,
+  cancelContactReAdd,
+  completeContactReAdd,
   completeContactDeletionCleanup,
+  listContactReAdds,
   listPendingContactDeletionFences,
   readContactDeletionFence,
 } from './deletion-fence';
@@ -205,7 +208,10 @@ export async function listContacts(userId: string): Promise<ContactRecord[]> {
     const removedPeers = cached.contacts
       .map((row) => row.userId)
       .filter((peerUserId) => !remoteIds.has(peerUserId));
-    for (const peerUserId of removedPeers) await beginContactDeletionFence(userId, peerUserId);
+    const removalFences = new Map<string, Awaited<ReturnType<typeof beginContactDeletionFence>>>();
+    for (const peerUserId of removedPeers) {
+      removalFences.set(peerUserId, await beginContactDeletionFence(userId, peerUserId));
+    }
     const contacts = remote.map((row) => {
       const previous = preferences.get(row.accountId);
       return {
@@ -218,11 +224,18 @@ export async function listContacts(userId: string): Promise<ContactRecord[]> {
         ...(previous?.defaultWorkspace ? { defaultWorkspace: previous.defaultWorkspace } : {}),
       };
     });
+    for (const contact of contacts) {
+      const fence = await readContactDeletionFence(userId, contact.userId);
+      if (fence?.fenced && fence.state !== 'readding') {
+        await beginContactReAdd(userId, contact.userId, contact, 'hub');
+      }
+    }
     await writeContactsFile(userId, contacts);
     for (const peerUserId of removedPeers) {
-      await cleanupDeletedContact(userId, peerUserId).catch(() => null);
+      const fence = removalFences.get(peerUserId);
+      if (fence) await cleanupDeletedContact(userId, peerUserId, fence.generation).catch(() => null);
     }
-    await retryPendingContactCleanup(userId);
+    await retryPendingContactCleanup(userId, remoteIds);
     try {
       await reconcileExchangesWithContacts(userId, contacts.map((row) => row.userId));
     } catch {
@@ -360,15 +373,36 @@ export function isRequestExpired(request: ContactRequestRecord, now = Date.now()
   return Number.isFinite(at) && at <= now;
 }
 
-export async function acceptRequest(userId: string, requestId: string): Promise<ContactRequestRecord | null> {
+export interface ContactMutationDeps {
+  afterReAddStage?: (stage: 'journal' | 'cleanup' | 'contact' | 'clear') => Promise<void>;
+}
+
+export async function acceptRequest(
+  userId: string,
+  requestId: string,
+  deps: ContactMutationDeps = {},
+): Promise<ContactRequestRecord | null> {
   if (await hubDecideRequest(requestId, true)) {
     const before = new Set((await readContactsFile(userId)).contacts.map((row) => row.userId));
     await listContacts(userId).catch(() => []);
     const after = await readContactsFile(userId);
     for (const contact of after.contacts) {
       if (before.has(contact.userId)) continue;
+      const currentFence = await readContactDeletionFence(userId, contact.userId);
+      const transition = currentFence?.state === 'readding'
+        ? currentFence
+        : currentFence?.fenced
+          ? await beginContactReAdd(userId, contact.userId, contact, 'hub')
+          : null;
+      // listContacts owns the authoritative roster reconciliation. If it
+      // already completed this generation, accepting the request must not
+      // manufacture a second relationship generation.
+      if (!transition) continue;
+      await deps.afterReAddStage?.('journal');
       await retryContactCleanup(userId, contact.userId);
-      await clearContactDeletionFenceForNewRelationship(userId, contact.userId);
+      await deps.afterReAddStage?.('cleanup');
+      await completeContactReAdd(userId, contact.userId, transition.generation);
+      await deps.afterReAddStage?.('clear');
     }
     return { id: requestId, direction: 'in', state: 'accepted', createdAt: new Date().toISOString() };
   }
@@ -383,16 +417,22 @@ export async function acceptRequest(userId: string, requestId: string): Promise<
   await writeRequestsFile(userId, file.requests.map((row) => (row.id === requestId ? updated : row)));
   if (request.peerUserId) {
     const contacts = await readContactsFile(userId);
-    if (!contacts.contacts.some((row) => row.userId === request.peerUserId)) {
-      await writeContactsFile(userId, [...contacts.contacts, {
-        userId: request.peerUserId,
-        name: request.peerName || request.peerUserId,
-        ...(request.phoneMasked ? { phoneMasked: request.phoneMasked } : {}),
-        addedAt: now,
-      }]);
-    }
+    const contact: ContactRecord = {
+      userId: request.peerUserId,
+      name: request.peerName || request.peerUserId,
+      ...(request.phoneMasked ? { phoneMasked: request.phoneMasked } : {}),
+      addedAt: now,
+    };
+    const transition = await beginContactReAdd(userId, request.peerUserId, contact);
+    await deps.afterReAddStage?.('journal');
     await retryContactCleanup(userId, request.peerUserId);
-    await clearContactDeletionFenceForNewRelationship(userId, request.peerUserId);
+    await deps.afterReAddStage?.('cleanup');
+    if (!contacts.contacts.some((row) => row.userId === request.peerUserId)) {
+      await writeContactsFile(userId, [...contacts.contacts, contact]);
+    }
+    await deps.afterReAddStage?.('contact');
+    await completeContactReAdd(userId, request.peerUserId, transition.generation);
+    await deps.afterReAddStage?.('clear');
   }
   return updated;
 }
@@ -412,10 +452,11 @@ export async function rejectRequest(userId: string, requestId: string): Promise<
 async function cleanupDeletedContact(
   userId: string,
   contactUserId: string,
+  expectedGeneration: number,
 ): Promise<{ ended: number; cleanupPending: boolean }> {
   try {
     const ended = await endExchangesWithPeer(userId, contactUserId);
-    await completeContactDeletionCleanup(userId, contactUserId);
+    await completeContactDeletionCleanup(userId, contactUserId, expectedGeneration);
     return { ended, cleanupPending: false };
   } catch (error) {
     log.warn('contact deletion cleanup pending', {
@@ -428,18 +469,49 @@ async function cleanupDeletedContact(
 async function retryContactCleanup(userId: string, contactUserId: string): Promise<boolean> {
   const fence = await readContactDeletionFence(userId, contactUserId);
   if (!fence?.fenced || fence.cleanup !== 'pending') return true;
-  return !(await cleanupDeletedContact(userId, contactUserId)).cleanupPending;
+  return !(await cleanupDeletedContact(userId, contactUserId, fence.generation)).cleanupPending;
+}
+
+async function recoverContactReAdds(
+  userId: string,
+  authoritativePeerIds: ReadonlySet<string> | null | undefined,
+): Promise<number> {
+  let recovered = 0;
+  for (const transition of await listContactReAdds(userId)) {
+    if (transition.cleanup !== 'complete' || !transition.pendingContact) continue;
+    if (transition.readdAuthority === 'hub') {
+      if (authoritativePeerIds === null) continue;
+      if (!authoritativePeerIds?.has(transition.peerUserId)) {
+        await cancelContactReAdd(userId, transition.peerUserId, transition.generation);
+        continue;
+      }
+    }
+    const file = await readContactsFile(userId);
+    if (!file.contacts.some((row) => row.userId === transition.peerUserId)) {
+      await writeContactsFile(userId, [...file.contacts, transition.pendingContact]);
+    }
+    const completed = await completeContactReAdd(userId, transition.peerUserId, transition.generation);
+    if (completed.applied) recovered += 1;
+  }
+  return recovered;
 }
 
 export async function retryPendingContactCleanup(
   userId: string,
+  knownAuthoritativePeerIds?: ReadonlySet<string>,
 ): Promise<{ completed: number; pending: number }> {
+  let authoritativePeerIds: ReadonlySet<string> | null | undefined = knownAuthoritativePeerIds;
+  if (authoritativePeerIds === undefined && hubConfigured()) {
+    const remote = await hubListContacts();
+    authoritativePeerIds = remote ? new Set(remote.map((row) => row.accountId)) : null;
+  }
   let completed = 0;
   let pending = 0;
   for (const fence of await listPendingContactDeletionFences(userId)) {
     if (await retryContactCleanup(userId, fence.peerUserId)) completed += 1;
     else pending += 1;
   }
+  completed += await recoverContactReAdds(userId, authoritativePeerIds);
   return { completed, pending };
 }
 
@@ -459,13 +531,13 @@ export async function deleteContact(
   const file = await readContactsFile(userId);
   const hadLocalContact = file.contacts.some((row) => row.userId === peer);
   if (!hadLocalContact && !hubConfigured()) return { removed: false, ended: 0, cleanupPending: false };
-  await beginContactDeletionFence(userId, peer);
+  const fence = await beginContactDeletionFence(userId, peer);
   const removedRemotely = await hubRemoveContact(peer);
   const next = file.contacts.filter((row) => row.userId !== peer);
   const removed = removedRemotely || next.length !== file.contacts.length;
   if (!removed) return { removed: false, ended: 0, cleanupPending: true };
   await writeContactsFile(userId, next);
-  const cleanup = await cleanupDeletedContact(userId, peer);
+  const cleanup = await cleanupDeletedContact(userId, peer, fence.generation);
   return { removed: true, ...cleanup };
 }
 

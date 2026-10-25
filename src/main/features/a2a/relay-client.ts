@@ -7,6 +7,8 @@
  * null on failure so the caller can degrade instead of blocking a conversation.
  */
 
+import { A2A_QUESTION_MAX_LENGTH } from './outbound-intent';
+
 export interface RelayMessage {
   messageId: string;
   fromAccount: string;
@@ -76,7 +78,8 @@ export async function sendRelayMessageDetailed(input: {
   const text = String(input.text || '').trim();
   const conversationId = String(input.conversationId || '').trim();
   const requestId = String(input.requestId || '').trim();
-  if (!to || !text || !conversationId || (input.requestId !== undefined && !requestId)) {
+  if (!to || !text || text.length > A2A_QUESTION_MAX_LENGTH
+    || !conversationId || (input.requestId !== undefined && !requestId)) {
     return { ok: false, code: 'INVALID_MESSAGE' };
   }
   const cfg = config();
@@ -95,7 +98,7 @@ export async function sendRelayMessageDetailed(input: {
         to,
         conversationId,
         kind: input.kind,
-        text: text.slice(0, 4000),
+        text,
         ...(requestId ? { requestId } : {}),
       }),
       signal: controller.signal,

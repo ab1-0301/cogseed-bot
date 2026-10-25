@@ -1839,9 +1839,17 @@ if (!gotLock) {
       const contacts = await import('./features/contacts/store');
       await contacts.retryPendingContactCleanup(users.getActiveUserId());
     }, 'serial', 0, {
-      resourceClass: 'disk',
+      resourceClass: 'network',
       preferIdle: true,
       maxSliceMs: 10_000,
+    });
+    registerDeferred('a2a:recover-claimed-receptions', async () => {
+      const reception = await import('./features/a2a/reception-run');
+      await reception.recoverClaimedReceptions(users.getActiveUserId());
+    }, 'serial', 0, {
+      resourceClass: 'network',
+      preferIdle: true,
+      maxSliceMs: 20_000,
     });
     registerDeferred('a2a:recover-outbound-intents', async () => {
       const outbound = await import('./features/a2a/outbound');

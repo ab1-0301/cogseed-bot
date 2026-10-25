@@ -10,6 +10,12 @@ import {
 } from '../messaging/ledger';
 
 const A2A_RELAY_INSTANCE_ID = 'a2a-relay';
+export const A2A_QUESTION_MAX_LENGTH = 4_000;
+
+export function normalizeA2AQuestionText(value: unknown): string | null {
+  const text = String(value || '').trim();
+  return text && text.length <= A2A_QUESTION_MAX_LENGTH ? text : null;
+}
 
 export function legacyA2ARequestId(input: {
   conversationId: string;

@@ -17,6 +17,7 @@
  */
 
 import { createLogger } from '../../logger';
+import { createHash } from 'node:crypto';
 import { readJson, safeId, writeJson, nowIso } from '../../storage';
 import { userA2AReceptionLedgerFile } from '../../paths';
 import { fileEditLock } from '../../util/locks';
@@ -26,6 +27,7 @@ import { getCachedContact } from '../contacts/store';
 import { isInboundMarker, parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
 import { isReceptionRun } from './reception-scope';
 import { sendRelayMessage, type RelayMessage } from './relay-client';
+import { normalizeA2AQuestionText } from './outbound-intent';
 
 const log = createLogger('a2a-reception');
 
@@ -37,6 +39,10 @@ export const A2A_RECEPTION_LEDGER_LIMIT = 200;
 /** 本模块只认的保留 actor id（与 group_chat/state 一致，避免静态依赖）。 */
 const COMMANDER_ACTOR_ID = 'commander';
 const USER_ACTOR_ID = 'user';
+
+function receptionMessageId(messageId: string): string {
+  return `a2a-in-${createHash('sha256').update(messageId, 'utf8').digest('hex').slice(0, 20)}`;
+}
 
 export interface ReceptionQuestion {
   messageId: string;
@@ -74,6 +80,7 @@ export interface ReceptionEnqueueInput {
   forceTo: string[];
   skipKstarRouting: boolean;
   externalInbound: boolean;
+  messageId?: string;
 }
 
 /** 运行侧依赖；缺省走真实 bus / relay，测试注入替身。 */
@@ -83,6 +90,8 @@ export interface ReceptionRunDeps {
   addMember?: (userId: string, conversationId: string, actor: { kind: 'agent'; id: string; name: string }) => Promise<unknown>;
   send?: (input: { to: string; conversationId: string; kind: RelayMessage['kind']; text: string }) => Promise<{ messageId: string } | null>;
   timeoutMs?: number;
+  recovery?: boolean;
+  afterStage?: (stage: 'reserved' | 'enqueued') => Promise<void>;
 }
 
 async function defaultEnqueue(input: ReceptionEnqueueInput): Promise<unknown> {
@@ -168,6 +177,7 @@ interface ReceptionLedgerEntry {
   at: string;
   /** 只在 status='pending' 时出现：等本人确认时的问题原文（重启后恢复收件箱用）。 */
   text?: string;
+  peerName?: string;
 }
 
 interface ReceptionLedgerFile { version: 1; entries: ReceptionLedgerEntry[] }
@@ -199,6 +209,8 @@ export async function rememberPendingReception(
     text: string;
   },
 ): Promise<void> {
+  const text = normalizeA2AQuestionText(input.text);
+  if (!text) return;
   await updateConversationAtomic(userId, input.conversationId, (current) => {
     const marker = parseA2AConversationMarker(current.a2a);
     if (!marker || !isInboundMarker(marker) || marker.state !== 'waiting'
@@ -209,8 +221,9 @@ export async function rememberPendingReception(
         messageId: input.messageId,
         peerUserId: input.peerUserId,
         ...(input.peerName ? { peerName: input.peerName } : {}),
-        text: input.text.slice(0, 4_000),
+        text,
         receivedAt: nowIso(),
+        state: 'pending',
       },
     };
   });
@@ -234,6 +247,7 @@ export async function readPendingReceptions(
     const marker = parseA2AConversationMarker(conversation.a2a);
     const entry = conversation.a2a_pending_reception;
     if (!marker || !isInboundMarker(marker) || marker.state !== 'waiting' || !entry
+      || entry.state !== 'pending'
       || entry.conversationId !== conversation.conversation_id
       || entry.peerUserId !== marker.peer_user_id) continue;
     pending.push({
@@ -248,17 +262,54 @@ export async function readPendingReceptions(
   return pending;
 }
 
+export async function recoverClaimedReceptions(
+  userId: string,
+  deps: {
+    run?: (userId: string, question: ReceptionQuestion) => Promise<ReceptionRunResult>;
+    setCodingProjectDir?: (userId: string, cid: string, workspace: string) => Promise<void>;
+  } = {},
+): Promise<{ scheduled: number }> {
+  const run = deps.run ?? ((uid: string, question: ReceptionQuestion) => runReception(uid, question, { recovery: true }));
+  let scheduled = 0;
+  for (const conversation of await listConversations(userId)) {
+    const marker = parseA2AConversationMarker(conversation.a2a);
+    const pending = conversation.a2a_pending_reception;
+    if (!marker || !isReceptionRun(marker) || !pending
+      || (pending.state !== 'claimed' && pending.state !== 'running')
+      || pending.peerUserId !== marker.peer_user_id) continue;
+    if (!(await getCachedContact(userId, marker.peer_user_id))) continue;
+    if (marker.workspace) {
+      if (deps.setCodingProjectDir) await deps.setCodingProjectDir(userId, pending.conversationId, marker.workspace);
+      else {
+        const { setCodingProjectDir } = await import('../group_chat/state');
+        await setCodingProjectDir(userId, pending.conversationId, marker.workspace, { explicit: true });
+      }
+    }
+    scheduled += 1;
+    await run(userId, {
+      messageId: pending.messageId,
+      conversationId: pending.conversationId,
+      fromAccount: pending.peerUserId,
+      ...(pending.peerName ? { fromName: pending.peerName } : {}),
+      text: pending.text,
+    });
+  }
+  return { scheduled };
+}
+
 /** 占用一条消息；已经在台账里则返回 false（幂等键就在这里兑现）。 */
 async function reserveReception(
   userId: string,
-  question: { messageId: string; conversationId: string; fromAccount: string },
+  question: ReceptionQuestion,
+  recovery = false,
 ): Promise<boolean> {
   const file = userA2AReceptionLedgerFile(assertUserId(userId));
   return fileEditLock(file).runExclusive(async () => {
     const ledger = await readLedger(userId);
     // pending 条目只是「等确认」的占位（messageId 与恢复出来的收件箱行同形），
     // 不能算作已处理——否则重启后确认会被自己判成 duplicate。
-    if (ledger.entries.some((row) => row.status !== 'pending' && row.messageId === question.messageId)) return false;
+    const existing = ledger.entries.find((row) => row.messageId === question.messageId);
+    if (existing && existing.status !== 'pending' && !(recovery && existing.status === 'running')) return false;
     // 开跑了就不再是「等确认」：pending 条目随本次占用一起清掉。
     const next = [...ledger.entries.filter((row) => !(row.status === 'pending' && row.conversationId === question.conversationId)), {
       messageId: question.messageId,
@@ -266,6 +317,8 @@ async function reserveReception(
       peerUserId: question.fromAccount,
       status: 'running' as const,
       at: nowIso(),
+      text: question.text,
+      ...(question.fromName ? { peerName: question.fromName.slice(0, 200) } : {}),
     }];
     await writeJson(file, { version: LEDGER_VERSION, entries: next.slice(-A2A_RECEPTION_LEDGER_LIMIT) });
     return true;
@@ -291,6 +344,11 @@ async function recordReceptionResult(
     const next = ledger.entries.filter((row) => row.messageId !== question.messageId);
     next.push(entry);
     await writeJson(file, { version: LEDGER_VERSION, entries: next.slice(-A2A_RECEPTION_LEDGER_LIMIT) });
+  });
+  await updateConversationAtomic(userId, question.conversationId, (current) => {
+    const pending = current.a2a_pending_reception;
+    if (!pending || pending.messageId !== question.messageId) return null;
+    return { a2a_pending_reception: undefined };
   });
 }
 
@@ -438,21 +496,27 @@ export async function runReception(
   const cid = String(question.conversationId || '').trim();
   const messageId = String(question.messageId || '').trim();
   const peerUserId = String(question.fromAccount || '').trim();
-  const text = String(question.text || '').trim();
+  const text = normalizeA2AQuestionText(question.text);
   if (!safeId(cid) || !messageId || !peerUserId || !text) {
     return { status: 'skipped', error: 'invalid question' };
   }
 
   const marker = await readReceptionMarker(userId, cid);
-  if (!marker) {
+  if (!marker || marker.peer_user_id !== peerUserId || !(await getCachedContact(userId, peerUserId))) {
     // 未经本人接受的来访不回答（D-04/AC-16）。
     return { status: 'not_active' };
   }
 
   const normalized = { messageId, conversationId: cid, fromAccount: peerUserId };
-  if (!(await reserveReception(userId, normalized))) {
+  if (!(await reserveReception(userId, { ...question, messageId, conversationId: cid, fromAccount: peerUserId }, deps.recovery))) {
     return { status: 'duplicate' };
   }
+  await updateConversationAtomic(userId, cid, (current) => {
+    const pending = current.a2a_pending_reception;
+    if (!pending || pending.messageId !== messageId) return null;
+    return { a2a_pending_reception: { ...pending, state: 'running' } };
+  });
+  await deps.afterStage?.('reserved');
 
   const enqueue = deps.enqueue ?? defaultEnqueue;
   const addMember = deps.addMember ?? defaultAddMember;
@@ -511,7 +575,7 @@ export async function runReception(
       userId,
       conversationId: cid,
       peerName,
-      question: text.slice(0, 16_000),
+      question: text,
       ...(scopeDir ? { workspace: scopeDir } : {}),
     });
     await enqueue({
@@ -519,13 +583,15 @@ export async function runReception(
       cid,
       fromActorId: peerActorId,
       // 气泡显示对端原话；模型看到同一句 + 接待口径（D-21/FR-32）。
-      text: text.slice(0, 16_000),
+      text,
       model_text: modelText,
       // 派给选定的内进程助理；外接运行已在 resolveReceptionAssistant 里挡掉。
       forceTo: [recipientId],
       skipKstarRouting: true,
       externalInbound: true,
+      messageId: receptionMessageId(messageId),
     });
+    await deps.afterStage?.('enqueued');
     answer = await toRelayPlainText(await waiter.promise);
   } catch (error) {
     log.warn('reception run failed', {

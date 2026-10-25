@@ -160,6 +160,60 @@ describe('contacts store › relationship and history', () => {
     expect(await restarted.isContactDeletionFenced(USER, 'cs_bob')).toBe(false);
   });
 
+  it.each(['journal', 'cleanup', 'contact', 'clear'] as const)(
+    'recovers a re-add after a crash at the %s stage',
+    async (crashStage) => {
+      const s = await store();
+      const peer = `cs_readd_${crashStage}`;
+      fs.mkdirSync(path.dirname(s.__paths.contacts(USER)), { recursive: true });
+      fs.writeFileSync(s.__paths.contacts(USER), JSON.stringify({
+        version: 1,
+        contacts: [{ userId: peer, name: 'Peer', addedAt: '2026-10-25T00:00:00Z' }],
+      }));
+      await s.deleteContact(USER, peer);
+      const request = await s.requestAdd(USER, {
+        phone: '13800001234', peerUserId: peer, peerName: 'Peer',
+      });
+      let crashed = false;
+      await expect(s.acceptRequest(USER, request.id, {
+        afterReAddStage: async (stage) => {
+          if (!crashed && stage === crashStage) {
+            crashed = true;
+            throw new Error(`crash after ${stage}`);
+          }
+        },
+      })).rejects.toThrow(`crash after ${crashStage}`);
+
+      vi.resetModules();
+      const restarted = await store();
+      await restarted.retryPendingContactCleanup(USER);
+      expect(await restarted.getCachedContact(USER, peer)).toMatchObject({ userId: peer });
+      expect(await restarted.readContactDeletionFence(USER, peer)).toMatchObject({
+        fenced: false,
+        cleanup: 'complete',
+        state: 'active',
+      });
+    },
+  );
+
+  it('ignores a late cleanup completion from an older relationship generation', async () => {
+    const fences = await import('../../../../src/main/features/contacts/deletion-fence');
+    const deleting = await fences.beginContactDeletionFence(USER, 'cs_generation');
+    await fences.completeContactDeletionCleanup(USER, 'cs_generation', deleting.generation);
+    const clearing = await fences.beginContactReAdd(USER, 'cs_generation', {
+      userId: 'cs_generation', name: 'Generation Two', addedAt: '2026-10-25T00:00:00Z',
+    });
+    await fences.completeContactReAdd(USER, 'cs_generation', clearing.generation);
+
+    const stale = await fences.completeContactDeletionCleanup(USER, 'cs_generation', deleting.generation);
+    expect(stale.applied).toBe(false);
+    await expect(fences.readContactDeletionFence(USER, 'cs_generation')).resolves.toMatchObject({
+      generation: deleting.generation + 1,
+      fenced: false,
+      state: 'active',
+    });
+  });
+
   it('removes a contact but keeps history (FR-08)', async () => {
     const s = await store();
     const request = await s.requestAdd(USER, { phone: '13800001234', peerUserId: 'cs_alice', peerName: 'Alice' });
@@ -260,5 +314,65 @@ describe('contacts store › the hub is authoritative for a request', () => {
     const record = await s.requestAdd(USER, { phone: '13800001234' });
     expect(record.id).toMatch(/^creq-/);
     expect(record.id).not.toBe('creq-hub-1');
+  });
+
+  it('advances a recovered relationship generation exactly once on hub acceptance', async () => {
+    vi.doMock('../../../../src/main/features/contacts/hub-client', () => ({
+      hubConfigured: () => true,
+      hubSendRequestDetailed: async () => ({ ok: true as const, requestId: 'creq-hub-readd' }),
+      hubLookupPhone: async () => null,
+      hubListContacts: async () => [{ accountId: 'cs_hub_readd', name: 'Hub Peer', online: true }],
+      hubListRequests: async () => null,
+      hubDecideRequest: async () => true,
+      hubRemoveContact: async () => true,
+      hubSelfAccountId: async () => null,
+    }));
+    vi.resetModules();
+    const s = await store();
+    const fences = await import('../../../../src/main/features/contacts/deletion-fence');
+    const deleting = await fences.beginContactDeletionFence(USER, 'cs_hub_readd');
+    await fences.completeContactDeletionCleanup(USER, 'cs_hub_readd', deleting.generation);
+
+    await s.acceptRequest(USER, 'creq-hub-readd');
+
+    await expect(s.readContactDeletionFence(USER, 'cs_hub_readd')).resolves.toMatchObject({
+      fenced: false,
+      state: 'active',
+      generation: deleting.generation + 1,
+    });
+  });
+
+  it('does not restore a journaled hub re-add that disappeared from the authoritative roster', async () => {
+    vi.doMock('../../../../src/main/features/contacts/hub-client', () => ({
+      hubConfigured: () => true,
+      hubSendRequestDetailed: async () => ({ ok: false as const, code: 'HUB_UNREACHABLE' }),
+      hubLookupPhone: async () => null,
+      hubListContacts: async () => [],
+      hubListRequests: async () => null,
+      hubDecideRequest: async () => false,
+      hubRemoveContact: async () => false,
+      hubSelfAccountId: async () => null,
+    }));
+    vi.resetModules();
+    const s = await store();
+    const fences = await import('../../../../src/main/features/contacts/deletion-fence');
+    const peer = 'cs_stale_hub_readd';
+    const deleting = await fences.beginContactDeletionFence(USER, peer);
+    await fences.completeContactDeletionCleanup(USER, peer, deleting.generation);
+    await fences.beginContactReAdd(USER, peer, {
+      userId: peer,
+      name: 'Stale Hub Peer',
+      addedAt: '2026-10-25T00:00:00Z',
+    }, 'hub');
+
+    await s.retryPendingContactCleanup(USER);
+
+    expect(await s.getCachedContact(USER, peer)).toBeNull();
+    await expect(s.readContactDeletionFence(USER, peer)).resolves.toMatchObject({
+      fenced: true,
+      cleanup: 'complete',
+      state: 'deleted',
+      generation: deleting.generation,
+    });
   });
 });

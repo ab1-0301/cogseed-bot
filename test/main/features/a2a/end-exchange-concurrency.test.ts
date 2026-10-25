@@ -299,6 +299,21 @@ describe('a2a exchange lifecycle concurrency', () => {
 
     vi.doMock('../../../../src/main/features/chats', () => ({
       ...chats,
+      admitOutboundA2AConversationAtomic: async (
+        userId: string,
+        input: Parameters<typeof chats.admitOutboundA2AConversationAtomic>[1],
+      ) => chats.admitOutboundA2AConversationAtomic(userId, {
+        ...input,
+        decide: async (marker) => {
+          const next = await input.decide(marker);
+          if (next?.outgoing && next.state === 'active') {
+            markActiveReady();
+            await activeRelease;
+          }
+          if (next?.state === 'ended') markEndedWritten();
+          return next;
+        },
+      }),
       updateConversation: async (...args: Parameters<typeof chats.updateConversation>) => {
         const updates = args[2];
         if (updates.a2a?.outgoing && updates.a2a.state === 'active') {
@@ -351,9 +366,10 @@ describe('a2a exchange lifecycle concurrency', () => {
       new Promise<false>((resolve) => setTimeout(() => resolve(false), 25)),
     ]);
     releaseActive();
-    await Promise.all([outbound, end]);
+    const [result] = await Promise.all([outbound, end]);
 
     expect(deleteReachedWrite).toBe(false);
+    expect(result).toMatchObject({ sent: false, conversationId: CID, error: 'not_contact' });
     expect((await chats.getConversation(USER, CID))?.a2a).toMatchObject({ state: 'ended' });
   });
 

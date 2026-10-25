@@ -36,4 +36,18 @@ describe('a2a relay client › idempotent request envelope', () => {
     expect(init?.headers).toMatchObject({ 'idempotency-key': 'req-stable-1' });
     expect(JSON.parse(String(init?.body))).toMatchObject({ requestId: 'req-stable-1' });
   });
+
+  it('rejects empty and over-limit text before contacting the Hub', async () => {
+    const { sendRelayMessageDetailed } = await import('../../../../src/main/features/a2a/relay-client');
+    for (const text of ['', '   ', 'x'.repeat(4_001), 'x'.repeat(12_000)]) {
+      await expect(sendRelayMessageDetailed({
+        to: 'cs_alice',
+        conversationId: 'a2a-0123456789abcdef0123',
+        kind: 'question',
+        text,
+        requestId: 'req-invalid-text',
+      })).resolves.toEqual({ ok: false, code: 'INVALID_MESSAGE' });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

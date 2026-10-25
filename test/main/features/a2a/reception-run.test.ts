@@ -134,6 +134,21 @@ describe('a2a reception run › authorization', () => {
     expect(bus.enqueued[0]).toMatchObject({ uid: B, cid: CID, fromActorId: 'a2a_cs_alice', forceTo: ['commander'] });
   });
 
+  it('does not enqueue work when a durable contact fence is already active', async () => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const fences = await import('../../../../src/main/features/contacts/deletion-fence');
+    await fences.beginContactDeletionFence(B, A);
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'must-not-send' }));
+
+    await expect(runReception(B, question, { ...bus.deps, send, timeoutMs: 20 }))
+      .resolves.toMatchObject({ status: 'not_active' });
+    expect(bus.enqueued).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('keeps a second delivery of the same message from answering twice', async () => {
     await writeContacts(B, [A]);
     await seedConversation('active');
@@ -351,17 +366,159 @@ describe('a2a reception service › first visit', () => {
       },
     });
     await expect(confirmReception(B, { conversationId: CID, workspace: tmp }))
-      .resolves.toEqual({ error: 'reception is not waiting' });
+      .resolves.toMatchObject({ duplicate: true, question: { messageId: question.messageId, text: question.text } });
     const secondClaim = await confirmReception(B, { conversationId: secondCid, workspace: tmp });
     expect(secondClaim).toMatchObject({
       question: { conversationId: secondCid, messageId: 'amsg-2', text: '第二个问题' },
     });
   });
 
+  it('keeps the first claimed workspace when a duplicate confirmation supplies another', async () => {
+    await writeContacts(B, [A]);
+    const firstWorkspace = fs.mkdtempSync(path.join(tmp, 'first-scope-'));
+    const otherWorkspace = fs.mkdtempSync(path.join(tmp, 'other-scope-'));
+    const { handleInboundQuestion, confirmReception } = await import(
+      '../../../../src/main/features/a2a/reception-service'
+    );
+    await handleInboundQuestion(B, question);
+    const setCodingProjectDir = vi.fn(async () => {});
+
+    await confirmReception(B, { conversationId: CID, workspace: firstWorkspace }, { setCodingProjectDir });
+    await expect(confirmReception(B, { conversationId: CID, workspace: otherWorkspace }, { setCodingProjectDir }))
+      .resolves.toMatchObject({ duplicate: true, workspace: firstWorkspace });
+    expect(setCodingProjectDir).toHaveBeenLastCalledWith(B, CID, firstWorkspace);
+  });
+
+  it('retains a claimed payload when workspace persistence crashes and retries the same claim', async () => {
+    await writeContacts(B, [A]);
+    const { handleInboundQuestion, confirmReception } = await import(
+      '../../../../src/main/features/a2a/reception-service'
+    );
+    await handleInboundQuestion(B, question);
+    await expect(confirmReception(B, { conversationId: CID, workspace: tmp }, {
+      setCodingProjectDir: async () => { throw new Error('workspace disk failure'); },
+    })).rejects.toThrow('workspace disk failure');
+
+    await expect(confirmReception(B, { conversationId: CID, workspace: tmp }, {
+      setCodingProjectDir: async () => {},
+    })).resolves.toMatchObject({
+      duplicate: true,
+      question: { messageId: question.messageId, text: question.text },
+    });
+  });
+
+  it('recovers a claimed question after restart before enqueue', async () => {
+    await writeContacts(B, [A]);
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await service.handleInboundQuestion(B, question);
+    await service.confirmReception(B, { conversationId: CID, workspace: tmp }, {
+      setCodingProjectDir: async () => {},
+    });
+
+    vi.resetModules();
+    const restarted = await import('../../../../src/main/features/a2a/reception-run');
+    const run = vi.fn(async () => ({ status: 'answered' as const }));
+    await expect(restarted.recoverClaimedReceptions(B, { run }))
+      .resolves.toEqual({ scheduled: 1 });
+    expect(run).toHaveBeenCalledWith(B, expect.objectContaining({
+      messageId: question.messageId,
+      conversationId: CID,
+      text: question.text,
+    }));
+  });
+
+  it('restores the claimed workspace before boot recovery runs the question', async () => {
+    await writeContacts(B, [A]);
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await service.handleInboundQuestion(B, question);
+    await expect(service.confirmReception(B, { conversationId: CID, workspace: tmp }, {
+      setCodingProjectDir: async () => { throw new Error('crash before workspace persistence'); },
+    })).rejects.toThrow('crash before workspace persistence');
+
+    vi.resetModules();
+    const restarted = await import('../../../../src/main/features/a2a/reception-run');
+    const setCodingProjectDir = vi.fn(async () => {});
+    const run = vi.fn(async () => ({ status: 'answered' as const }));
+    await restarted.recoverClaimedReceptions(B, { run, setCodingProjectDir });
+
+    expect(setCodingProjectDir).toHaveBeenCalledWith(B, CID, tmp);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers once after durable reservation crashes before enqueue', async () => {
+    await writeContacts(B, [A]);
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    const running = await import('../../../../src/main/features/a2a/reception-run');
+    await service.handleInboundQuestion(B, question);
+    const confirmed = await service.confirmReception(B, { conversationId: CID, workspace: tmp }, {
+      setCodingProjectDir: async () => {},
+    });
+    if ('error' in confirmed) throw new Error(confirmed.error);
+
+    const beforeCrash = createBus();
+    await expect(running.runReception(B, confirmed.question, {
+      ...beforeCrash.deps,
+      send: async () => ({ messageId: 'unused' }),
+      afterStage: async (stage) => {
+        if (stage === 'reserved') throw new Error('crash before enqueue');
+      },
+    })).rejects.toThrow('crash before enqueue');
+    expect(beforeCrash.enqueued).toHaveLength(0);
+
+    vi.resetModules();
+    const restarted = await import('../../../../src/main/features/a2a/reception-run');
+    const recoveredBus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'answer-after-restart' }));
+    const recovery = restarted.recoverClaimedReceptions(B, {
+      run: (userId, recoveredQuestion) => restarted.runReception(userId, recoveredQuestion, {
+        ...recoveredBus.deps,
+        send,
+        timeoutMs: 500,
+        recovery: true,
+      }),
+    });
+    await vi.waitFor(() => expect(recoveredBus.enqueued).toHaveLength(1));
+    recoveredBus.emit({
+      type: 'message',
+      turn_end: true,
+      msg: { from: 'commander', to: ['user'], text: '恢复后的回答' },
+    });
+
+    await expect(recovery).resolves.toEqual({ scheduled: 1 });
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(restarted.recoverClaimedReceptions(B, { run: vi.fn() }))
+      .resolves.toEqual({ scheduled: 0 });
+  });
+
   it('drops a question from someone who is not a contact', async () => {
     const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
     const decision = await handleInboundQuestion(B, question);
     expect(decision).toEqual({ accepted: false, reason: 'not_contact' });
+  });
+
+  it('uses the same 4000-character inbound question boundary before storage', async () => {
+    await writeContacts(B, [A]);
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
+    const chats = await import('../../../../src/main/features/chats');
+    const acceptedCid = 'a2a-2223456789abcdef0123';
+    const rejectedCid = 'a2a-3223456789abcdef0123';
+    const accepted = await handleInboundQuestion(B, {
+      ...question,
+      conversationId: acceptedCid,
+      messageId: 'amsg-text-4000',
+      text: 'x'.repeat(4_000),
+    });
+    expect(accepted.accepted).toBe(true);
+    expect((await chats.getConversation(B, acceptedCid))?.a2a_pending_reception?.text)
+      .toHaveLength(4_000);
+
+    await expect(handleInboundQuestion(B, {
+      ...question,
+      conversationId: rejectedCid,
+      messageId: 'amsg-text-4001',
+      text: 'y'.repeat(4_001),
+    })).resolves.toEqual({ accepted: false, reason: 'rejected' });
+    expect(await chats.getConversation(B, rejectedCid)).toBeNull();
   });
 
   it('asks the receiver first, then runs without asking again (D-04/D-11)', async () => {

@@ -41,10 +41,9 @@ import * as spaceLibraryIndexer from '../features/project_library_indexer';
 import * as groupChat from '../features/group_chat';
 import * as contacts from '../features/contacts/store';
 import * as a2aConsultations from '../features/a2a/consultations';
-import * as a2aRelay from '../features/a2a/relay-client';
-import { handleInboundQuestion, confirmReception, declineReception, listPendingReceptions } from '../features/a2a/reception-service';
+import { confirmReception, declineReception, listPendingReceptions } from '../features/a2a/reception-service';
 import { runReception, type ReceptionQuestion } from '../features/a2a/reception-run';
-import { scheduleReceptionNudge, cancelReceptionNudge } from '../features/a2a/reception-nudge';
+import { cancelReceptionNudge } from '../features/a2a/reception-nudge';
 import { startRelayPump } from '../features/a2a/relay-pump';
 import * as outbound from '../features/a2a/outbound';
 import { listA2AConversationsForContact } from '../features/a2a/conversation-list';
@@ -3753,29 +3752,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       proposedReply: String(proposedReply || ''),
     }),
   }),
-  // A2A 接待（AC-04/05）：一条入站问题 → 决策（首问停在 waiting）+ 必要时开跑。
-  // 运行不在这里等：一次接待可能跑几分钟，IPC 只回「开始了没有」。
-  'a2a.reception.receive': async ({ messageId, fromAccount, conversationId, text, fromName }, ctx) => {
-    const question = _a2aReceptionQuestion({ messageId, fromAccount, conversationId, text, fromName });
-    const decision = await handleInboundQuestion(ctx.userId, question);
-    if (decision.accepted === false) return { accepted: false, reason: decision.reason };
-    const { outcome } = decision;
-    if (outcome.awaitingConfirmation) {
-      // 本人还没确认：5 分钟后代说一句「稍后回复」（D-23），确认/拒绝时取消。
-      scheduleReceptionNudge(ctx.userId, outcome.conversationId, question.fromAccount);
-      // 联系人详情里设过的默认接待范围预填进确认弹窗（FR-06）；仍要本人点确认。
-      const contact = await contacts.getCachedContact(ctx.userId, question.fromAccount).catch(() => null);
-      return {
-        accepted: true,
-        awaitingConfirmation: true,
-        conversationId: outcome.conversationId,
-        marker: outcome.marker,
-        ...(contact?.defaultWorkspace ? { defaultWorkspace: contact.defaultWorkspace } : {}),
-      };
-    }
-    _startA2AReceptionAnswer(ctx.userId, question);
-    return { accepted: true, awaitingConfirmation: false, started: true, conversationId: outcome.conversationId, marker: outcome.marker };
-  },
   // 接收方确认接待（D-04）：waiting → active，然后按这次确认的范围开跑。
   'a2a.reception.confirm': async ({ conversationId, workspace, spaceId, assistantAgentId }, ctx) => {
     const confirmed = await confirmReception(ctx.userId, {
@@ -3820,15 +3796,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ...(conversationId ? { conversationId: String(conversationId) } : {}),
     });
   },
-  // A2A 消息中转（H-04）：客户端经 Hub 互发跨方消息。
-  'a2a.relay.send': async ({ to, conversationId, kind, text }) => ({
-    sent: await a2aRelay.sendRelayMessage({
-      to: String(to || ''),
-      conversationId: String(conversationId || ''),
-      kind: (String(kind || 'question') as 'question' | 'answer' | 'correction'),
-      text: String(text || ''),
-    }),
-  }),
   // 注意：没有 `a2a.relay.poll`。relay 投递即删，轮询只能有一个消费者，那就是
   // 主进程的 relay 泵（`a2a/relay-pump.ts`）；渲染层收 `a2a:relay` 推送。
   // 会话的 A2A 标识（前端据此显示「确认中」等状态；关系权威仍在 Hub）。
@@ -7143,18 +7110,6 @@ setInteractionBroadcast((uid, event) => {
   const push = _activeChatInteractionStreams.get(`${uid}:${(event as { cid?: string }).cid}`);
   if (push) push(event);
 });
-
-/** A2A 接待：把 IPC 入参收敛成一条问题（形状与长度在边界上挡住）。 */
-function _a2aReceptionQuestion(raw: Record<string, unknown>): ReceptionQuestion {
-  const name = String(raw.fromName || '').trim();
-  return {
-    messageId: String(raw.messageId || '').trim().slice(0, 128),
-    fromAccount: String(raw.fromAccount || '').trim().slice(0, 128),
-    conversationId: String(raw.conversationId || '').trim().slice(0, 128),
-    text: String(raw.text || '').trim().slice(0, 16_000),
-    ...(name ? { fromName: name.slice(0, 120) } : {}),
-  };
-}
 
 /**
  * 后台跑一次接待：IPC 不等结果，结果经 `a2a:relay` 推回渲染层。

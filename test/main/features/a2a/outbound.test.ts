@@ -23,6 +23,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.doUnmock('../../../../src/main/features/chats');
   if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previous;
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -390,6 +391,49 @@ describe('a2a outbound › the initiator conversation', () => {
     expect(record).toHaveBeenCalledTimes(1);
   });
 
+  it('reports contact loss when an exchange ends between selection and atomic admission', async () => {
+    await seedContact();
+    const chats = await import('../../../../src/main/features/chats');
+    const cid = 'a2a-4123456789abcdef0123';
+    await chats.createConversation(USER, { conversationId: cid, title: 'race target' });
+    await chats.updateConversation(USER, cid, {
+      a2a: { outgoing: true, peer_user_id: PEER, state: 'active', exchange_id: cid },
+    });
+    let ended = false;
+    vi.doMock('../../../../src/main/features/chats', async () => ({
+      ...await vi.importActual<typeof import('../../../../src/main/features/chats')>(
+        '../../../../src/main/features/chats'
+      ),
+      reserveA2AConversationId: async (userId: string, conversationId: string) => {
+        const reservation = await chats.reserveA2AConversationId(userId, conversationId);
+        if (!ended && conversationId === cid) {
+          ended = true;
+          await chats.updateConversationAtomic(userId, conversationId, (current) => ({
+            a2a: { ...(current.a2a as Record<string, unknown>), state: 'ended' },
+          }));
+        }
+        return reservation;
+      },
+    }));
+    vi.resetModules();
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const send = vi.fn(async () => ({ messageId: 'must-not-send' }));
+
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER,
+      text: '并发删除',
+      mode: 'continue',
+      conversationId: cid,
+      requestId: 'req-ended-during-admission',
+    }, { ...deps(), send })).resolves.toMatchObject({
+      sent: false,
+      conversationId: cid,
+      error: 'not_contact',
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect((await chats.getConversation(USER, cid))?.a2a).toMatchObject({ state: 'ended' });
+  });
+
   it('reuses the same new conversation when one request id is retried', async () => {
     await seedContact();
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
@@ -516,6 +560,77 @@ describe('a2a outbound › the initiator conversation', () => {
       error: 'local_persistence_failed',
     });
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(['conversation', 'message', 'prepared', 'relay'] as const)(
+    'resumes after a crash at the %s stage without duplicating the visible message',
+    async (crashStage) => {
+      await seedContact();
+      const outbound = await import('../../../../src/main/features/a2a/outbound');
+      const chats = await import('../../../../src/main/features/chats');
+      const send = vi.fn(async () => ({ messageId: 'relay-one' }));
+      const record = vi.fn(async () => {});
+      let crashed = false;
+      const input = {
+        contactUserId: PEER,
+        text: 'durable stage message',
+        mode: 'new' as const,
+        requestId: `req-crash-${crashStage}`,
+      };
+
+      const first = await outbound.sendA2AQuestion(USER, input, {
+        ...deps(),
+        send,
+        record,
+        afterStage: async (stage) => {
+          if (!crashed && stage === crashStage) {
+            crashed = true;
+            throw new Error(`crash after ${stage}`);
+          }
+        },
+      });
+      expect(first.error).toBe('local_persistence_failed');
+      expect(first.conversationId).toBeTruthy();
+      expect((await chats.getConversation(USER, first.conversationId!))?.a2a)
+        .toMatchObject({ outgoing: true, peer_user_id: PEER });
+
+      vi.resetModules();
+      const restarted = await import('../../../../src/main/features/a2a/outbound');
+      await restarted.recoverA2AOutboundIntents(USER, { ...deps(), send, record });
+      const restartedChats = await import('../../../../src/main/features/chats');
+      const messages = await restartedChats.getMessages(USER, first.conversationId!, 20);
+      expect(messages.filter((message) => message.id.startsWith('a2a-out-'))).toHaveLength(1);
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(new Set(send.mock.calls.map(([value]) => value.requestId)))
+        .toEqual(new Set([input.requestId]));
+    },
+  );
+
+  it('uses one canonical 4000-character payload and rejects longer questions before persistence', async () => {
+    await seedContact();
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const chats = await import('../../../../src/main/features/chats');
+    const send = vi.fn(async () => ({ messageId: 'out-boundary' }));
+    const record = vi.fn(async () => {});
+    const accepted = 'x'.repeat(4_000);
+
+    const result = await sendA2AQuestion(USER, {
+      contactUserId: PEER, text: accepted, mode: 'new', requestId: 'req-text-4000',
+    }, { ...deps(), send, record });
+    expect(result.sent).toBe(true);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: accepted }));
+    expect((await chats.getMessages(USER, result.conversationId!, 10)).at(-1)?.text).toBe(accepted);
+
+    for (const [requestId, text] of [
+      ['req-text-4001', 'y'.repeat(4_001)],
+      ['req-text-12000', 'z'.repeat(12_000)],
+    ]) {
+      const calls = send.mock.calls.length;
+      await expect(sendA2AQuestion(USER, {
+        contactUserId: PEER, text, mode: 'new', requestId,
+      }, { ...deps(), send, record })).resolves.toEqual({ sent: false, error: 'invalid_question' });
+      expect(send).toHaveBeenCalledTimes(calls);
+    }
   });
 });
 
