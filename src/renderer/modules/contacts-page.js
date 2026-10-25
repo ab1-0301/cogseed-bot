@@ -622,6 +622,7 @@
     let rows = [];
     let mode = 'new';
     let status = 'loading';
+    let alive = true;
     const modal = root.uiFormModal({
       title: tr('contacts.conversation_choice_title', '发起对话'),
       closeLabel: tr('common.cancel', '取消'),
@@ -636,6 +637,7 @@
         }
         if (status !== 'ready') return;
         if (mode === 'new') {
+          alive = false;
           modal.close('new');
           openNewContactDraft(contact);
           return;
@@ -649,6 +651,7 @@
         modal.setBusy(true);
         try {
           const latestRows = await api.conversationsFor(id);
+          if (!alive) return;
           const available = latestRows.some((row) => row.conversation_id === cid);
           if (!available) {
             rows = latestRows;
@@ -657,12 +660,14 @@
             modal.setFeedback(tr('contacts.conversation_unavailable', '这条会话已不可用，请重新选择。'));
             return;
           }
+          alive = false;
           modal.close(cid);
           if (typeof root.setView === 'function') root.setView('conversation', cid);
         } catch (_) {
+          if (!alive) return;
           modal.setFeedback(tr('contacts.conversation_load_failed', '读取已有会话失败，请重试。'));
         } finally {
-          modal.setBusy(false);
+          if (alive) modal.setBusy(false);
         }
       },
     });
@@ -685,6 +690,7 @@
     }
 
     function renderReady() {
+      if (!alive) return;
       status = 'ready';
       modal.update({
         submitLabel: tr('contacts.conversation_confirm', '确认'),
@@ -702,23 +708,30 @@
       modal.setFeedback('');
       modal.setBusy(true);
       try {
-        rows = await api.conversationsFor(id);
+        const loadedRows = await api.conversationsFor(id);
+        if (!alive) return;
+        rows = loadedRows;
         mode = rows.length ? 'continue' : 'new';
         renderReady();
       } catch (_) {
+        if (!alive) return;
         status = 'error';
         modal.update({
           submitLabel: tr('contacts.conversation_retry', '重试'),
           bodyHtml: conversationStatusFormHtml('contacts.conversation_load_failed', '读取已有会话失败，请重试。'),
         });
       } finally {
-        modal.setBusy(false);
+        if (alive) modal.setBusy(false);
       }
     }
 
-    const onI18nChange = () => modal.close('rerender', 'i18n-change');
+    const onI18nChange = () => {
+      alive = false;
+      modal.close('rerender', 'i18n-change');
+    };
     if (typeof root.addEventListener === 'function') root.addEventListener('i18n-change', onI18nChange);
     modal.then((result) => {
+      alive = false;
       if (typeof root.removeEventListener === 'function') root.removeEventListener('i18n-change', onI18nChange);
       if (result && result.reason === 'i18n-change') void startChat(id);
     });

@@ -21,7 +21,9 @@ interface Harness {
   chooseMode: (mode: string) => void;
   chooseConversation: (cid: string) => void;
   submitModal: () => Promise<void>;
+  closeModal: (reason?: string) => void;
   dispatchI18nChange: () => void;
+  settledModalMutations: () => number;
   setView: ReturnType<typeof vi.fn>;
   insertMention: ReturnType<typeof vi.fn>;
   selectContact: (id: string) => Promise<void>;
@@ -45,13 +47,20 @@ function renderAttrs(attrs: Record<string, unknown> = {}) {
     .join('');
 }
 
-function createHarness({ conversationResults = [] }: { conversationResults?: ConversationResult[] } = {}): Harness {
+function createHarness({
+  conversationResults = [],
+  locale = 'en-US',
+}: {
+  conversationResults?: ConversationResult[];
+  locale?: string;
+} = {}): Harness {
   let contacts: any[] = [];
   let requests: any[] = [];
   let html = '';
   let resultIndex = 0;
   let finalConversationRows: any[] = [];
   let modalState: any = null;
+  let settledModalMutationCount = 0;
   const eventListeners = new Map<string, Set<() => void>>();
   const setView = vi.fn();
   const insertMention = vi.fn(() => true);
@@ -100,6 +109,7 @@ function createHarness({ conversationResults = [] }: { conversationResults?: Con
     Promise,
     document: {
       readyState: 'complete',
+      documentElement: { lang: locale },
       getElementById: (id: string) => (id === 'contacts-view' ? host : null),
       createElement: () => ({ setAttribute: () => {}, appendChild: () => {}, classList: { add: () => {}, remove: () => {} } }),
     },
@@ -128,6 +138,7 @@ function createHarness({ conversationResults = [] }: { conversationResults?: Con
     uiForm: (o: any) => `<form aria-label="${o.ariaLabel}">${(o.fields || []).map((field: any) => field.html || '').join('')}</form>`,
     uiFormModal: (options: any) => {
       let settle!: (value: unknown) => void;
+      let settled = false;
       const result = new Promise((resolvePromise) => { settle = resolvePromise; });
       const modal = Object.assign(result, {
         options: { ...options },
@@ -146,12 +157,30 @@ function createHarness({ conversationResults = [] }: { conversationResults?: Con
           ),
         },
         update: (next: any) => {
+          if (settled) {
+            settledModalMutationCount += 1;
+            return;
+          }
           modal.options = { ...modal.options, ...next };
           rebuildModalControls();
         },
-        setFeedback: (value: string) => { modal.feedback = String(value || ''); },
-        setBusy: (value: boolean) => { modal.busy = Boolean(value); },
+        setFeedback: (value: string) => {
+          if (settled) {
+            settledModalMutationCount += 1;
+            return;
+          }
+          modal.feedback = String(value || '');
+        },
+        setBusy: (value: boolean) => {
+          if (settled) {
+            settledModalMutationCount += 1;
+            return;
+          }
+          modal.busy = Boolean(value);
+        },
         close: (value: unknown, reason = 'close') => {
+          if (settled) return;
+          settled = true;
           if (modalState === modal) modalState = null;
           settle({ value, reason });
         },
@@ -198,7 +227,9 @@ function createHarness({ conversationResults = [] }: { conversationResults?: Con
     chooseMode: (mode: string) => conversationModeButtons.get(mode)?.click(),
     chooseConversation: (cid: string) => { conversationSelect.value = cid; },
     submitModal: async () => { await modalState?.options.onSubmit(); },
+    closeModal: (reason = 'cancel') => { modalState?.close(null, reason); },
     dispatchI18nChange: () => eventListeners.get('i18n-change')?.forEach((listener) => listener()),
+    settledModalMutations: () => settledModalMutationCount,
     setView,
     insertMention,
     render: () => sandbox.window.renderContactsPage(),
@@ -274,6 +305,30 @@ describe('contacts page › conversation choice', () => {
     expect(h.modalHtml()).toContain('a2a-existing-2');
   });
 
+  it('formats conversation option labels with title, truncated preview and localized time', async () => {
+    const preview = `${'x'.repeat(80)}TRUNCATED`;
+    const updatedAt = '2026-10-25T10:00:00Z';
+    const expectedTime = new Intl.DateTimeFormat('en-US', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(new Date(updatedAt));
+    const h = createHarness({
+      locale: 'en-US',
+      conversationResults: [[{
+        conversation_id: 'a2a-existing-1',
+        title: 'Quarterly plan',
+        preview,
+        updated_at: updatedAt,
+      }]],
+    });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+    expect(h.modalHtml()).toContain('Quarterly plan');
+    expect(h.modalHtml()).toContain('x'.repeat(80));
+    expect(h.modalHtml()).not.toContain('TRUNCATED');
+    expect(h.modalHtml()).toContain(expectedTime);
+  });
+
   it('opens the selected existing conversation without inserting a new mention', async () => {
     const h = createHarness({ conversationResults: [[
       { conversation_id: 'a2a-existing-2', title: '排期', preview: '', updated_at: '2026-10-25T11:00:00Z' },
@@ -326,6 +381,42 @@ describe('contacts page › conversation choice', () => {
     await h.submitModal();
     expect(h.modalHtml()).toContain('contacts.conversation_unavailable');
     expect(h.setView).not.toHaveBeenCalled();
+  });
+
+  it('does not continue submit revalidation after the chooser is cancelled', async () => {
+    const row = { conversation_id: 'a2a-existing-1', title: '报价', preview: '', updated_at: '2026-10-25T10:00:00Z' };
+    const pending = deferred<any[]>();
+    const h = createHarness({ conversationResults: [[row], pending.promise] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+    h.chooseMode('continue');
+    h.chooseConversation(row.conversation_id);
+    const submitting = h.submitModal();
+    h.closeModal('cancel');
+    await Promise.resolve();
+    pending.resolve([row]);
+    await submitting;
+    expect(h.setView).not.toHaveBeenCalled();
+    expect(h.settledModalMutations()).toBe(0);
+  });
+
+  it('does not let an old submit continuation affect the chooser reopened for i18n', async () => {
+    const row = { conversation_id: 'a2a-existing-1', title: '报价', preview: '', updated_at: '2026-10-25T10:00:00Z' };
+    const pending = deferred<any[]>();
+    const h = createHarness({ conversationResults: [[row], pending.promise, []] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+    h.chooseMode('continue');
+    h.chooseConversation(row.conversation_id);
+    const submitting = h.submitModal();
+    h.dispatchI18nChange();
+    await Promise.resolve();
+    pending.resolve([row]);
+    await submitting;
+    await Promise.resolve();
+    expect(h.modalHtml()).toContain('contacts.conversation_new');
+    expect(h.setView).not.toHaveBeenCalled();
+    expect(h.settledModalMutations()).toBe(0);
   });
 
   it('reopens the chooser on i18n-change so modal chrome is translated', async () => {
