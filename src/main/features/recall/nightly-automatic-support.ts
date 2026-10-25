@@ -17,6 +17,7 @@ import { runRecallCaptureModel } from './capture-model-routing';
 import { parseCaptureUncertaintyAssessment, type CaptureUncertaintyDisposition } from './capture-uncertainty';
 import { isRecallAssistantMessage, isRecallConversationMessage } from './conversation-message-policy';
 import { cognitionMessageSourceId, cognitionExistingSourceIds } from './source-catalog';
+import { listDisabledCognitionMessageIds } from './source-control';
 import { recallJsonRecordPath } from './paths';
 import { readRecallJsonRecord, writeRecallJsonRecord } from './store';
 import type { RecallCandidateRecord } from './candidate-service';
@@ -123,6 +124,7 @@ async function snapshot(userId: string, expected: RecallCandidateRecord, epoch: 
   if (!relevantUnresolved) stale();
   const unresolvedDigest = relevantUnresolved.length ? digest(relevantUnresolved) : undefined;
   const wanted = new Set([...proof.messageIds, ...((capture.contextMessageIds as string[] | undefined) || [])]);
+  if ((await listDisabledCognitionMessageIds(userId, String(capture.conversationId), [...wanted])).size) stale();
   const raw = (await readJsonl<GroupMessage>(conversationMessageReadFile(userId, String(capture.conversationId)), Number.MAX_SAFE_INTEGER))
     .filter(row => wanted.has(row.id) && isRecallConversationMessage(row));
   const context = raw.map((row, index) => ({ label: `m${index + 1}`, messageId: row.id,

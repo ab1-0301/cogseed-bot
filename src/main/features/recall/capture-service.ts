@@ -72,7 +72,7 @@ import {
   cognitionMessageSourceId,
   listCognitionSources,
 } from './source-catalog';
-import { readCognitionSourceControl } from './source-control';
+import { readCognitionSourceControl, listDisabledCognitionMessageIds } from './source-control';
 import { createRecallView, isRecallViewExpired, readRecallView, type RecallViewRecord } from './recall-view-service';
 import {
   readRecallJsonRecord,
@@ -1761,6 +1761,11 @@ async function loadStoredPromptMessages(
   if (wanted.size !== selected.length || !selected.length || capture.messageIds.some(id => !byId.has(id))) {
     throw new CaptureFailure('source_unavailable', 'capture messages are unavailable');
   }
+  const conversationControl = await readCognitionSourceControl(userId, { kind: 'conversation', id: capture.conversationId });
+  if (conversationControl && conversationControl.availability !== 'active'
+    || (await listDisabledCognitionMessageIds(userId, capture.conversationId, [...wanted])).size) {
+    throw new CaptureFailure('source_unavailable', 'capture source is paused or removed');
+  }
   // A frozen worker result cannot be replaced by a later result under the same
   // execution id when an interrupted summary or preparation resumes.
   if (capture.feedbackVersionContexts) await assertCaptureFeedbackCurrent(userId, capture);
@@ -3442,17 +3447,28 @@ export async function runNightlyCaptureSweep(
         await persist(); counters.deferred += 1; continue;
       }
       const sourceMessages = dayMessages;
-      dayMessages = dayMessages.filter(message => timestampMs(message.ts) >= rangeDay.start.getTime());
+      const rangeMessages = dayMessages.filter(message => timestampMs(message.ts) >= rangeDay.start.getTime());
+      const pausedMessageIds = await listDisabledCognitionMessageIds(userId, cid, dayMessages.map(message => message.id));
+      const firstPausedInRange = pausedMessageIds.size
+        ? rangeMessages.findIndex(message => pausedMessageIds.has(message.id)) : -1;
+      // A paused message is a hard stop for the cursor. Process only the active
+      // prefix before it so a later throughMessageId cannot silently cover the
+      // paused message; the rest waits for resume.
+      const eligibleMessages = firstPausedInRange >= 0 ? rangeMessages.slice(0, firstPausedInRange) : rangeMessages;
       const covered = new Set(captures.filter(capture => capture.conversationId === cid
         && capture.executionPolicy === 'nightly' && capture.reviewDay === rangeDay.key
         && (!pending.feedbackRevision || capture.feedbackRevision === pending.feedbackRevision)).flatMap(capture => capture.messageIds));
       const cursor = cursors[cursorKey];
       if (cursor?.throughMessageId) {
-        const through = dayMessages.findIndex(message => message.id === cursor.throughMessageId);
-        if (through >= 0) dayMessages.slice(0, through + 1).forEach(message => covered.add(message.id));
+        const through = eligibleMessages.findIndex(message => message.id === cursor.throughMessageId);
+        if (through >= 0) eligibleMessages.slice(0, through + 1).forEach(message => covered.add(message.id));
       }
-      const fresh = dayMessages.filter(message => !covered.has(message.id));
+      const fresh = eligibleMessages.filter(message => !covered.has(message.id));
       if (!fresh.length) {
+        if (pausedMessageIds.size && rangeMessages.some(message => pausedMessageIds.has(message.id))) {
+          cursors[cursorKey] = { ...(cursors[cursorKey] || {}), state: 'deferred', errorCode: 'source_paused', updatedAt: startedAt };
+          await persist(); counters.deferred += 1; continue;
+        }
         const existing = pending.feedbackRevision && captures.find(item => item.feedbackRevision === pending.feedbackRevision && item.conversationId === cid);
         if (existing) for (const observation of pending.feedbackObservations || []) await admitNightlyFeedback(userId, observation, existing.id);
         delete pendingRanges[cursorKey]; await persist(); counters.skipped += 1; continue;
@@ -3467,10 +3483,11 @@ export async function runNightlyCaptureSweep(
       {
         const range = fresh;
         const discoveredIds = new Set(range.map(message => message.id));
-        const contextMessages = sourceMessages.filter(message => !discoveredIds.has(message.id));
+        const activeContext = sourceMessages.filter(message => !pausedMessageIds.has(message.id));
+        const contextMessages = activeContext.filter(message => !discoveredIds.has(message.id));
         // Covered messages remain context, including same-day manual captures.
         // Preserve source order when a new message precedes covered messages.
-        const selected = selectCaptureMessages(sourceMessages, 0, Number.MAX_SAFE_INTEGER)
+        const selected = selectCaptureMessages(activeContext, 0, Number.MAX_SAFE_INTEGER)
           .map(message => ({ ...message, discovery: discoveredIds.has(message.id) }));
         const newMessages = selected.filter(message => message.discovery);
         const screening = screenRecallCaptureValue(newMessages.some(message => message.role === 'user') ? newMessages : selected);

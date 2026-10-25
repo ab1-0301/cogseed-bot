@@ -51,6 +51,21 @@ describe('promotion source integrity covers all frozen context', () => {
     fs.writeFileSync(f.file, messages.map(message => JSON.stringify(message)).join('\n') + '\n');
     await expect(f.provenance.verifyCaptureProvenanceForPromotion('alice', f.current)).rejects.toBeInstanceOf(f.provenance.CaptureFormationSourceUnavailableError);
   });
+  it('rejects a frozen context message whose source is paused', async () => {
+    const f = await fixture();
+    const identity = await import('../../../../src/main/features/recall/source-identity');
+    const controls = await import('../../../../src/main/features/recall/source-control');
+    const capture = await f.store.readRecallJsonRecord('alice', 'captures', f.current.captureProvenance!.captureId);
+    const conversationId = String(capture!.conversationId);
+    await controls.pauseCognitionSource('alice', {
+      kind: 'conversation', subtype: 'message', taxonomyVersion: 2, scope: 'conversation',
+      id: identity.cognitionMessageSourceId(conversationId, f.limit.id),
+      locator: { conversationId, messageId: f.limit.id },
+    });
+    await expect(f.provenance.verifyCaptureProvenanceForPromotion('alice', f.current))
+      .rejects.toBeInstanceOf(f.provenance.CaptureFormationSourceUnavailableError);
+  });
+
   it('marks a newly promoted candidate failed after source changes without rewriting its original capture', async () => {
     const f = await fixture();
     const before = await f.store.readRecallJsonRecord('alice', 'captures', f.current.captureProvenance!.captureId);

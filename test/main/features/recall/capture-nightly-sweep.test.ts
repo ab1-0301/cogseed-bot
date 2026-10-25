@@ -114,6 +114,21 @@ async function workerFeedbackFixture() {
 }
 
 describe('the sole nightly cognition pipeline', () => {
+  it('does not read a paused first message into nightly analysis', async () => {
+    const capture = await api();
+    const controls = await import('../../../../src/main/features/recall/source-control');
+    const identity = await import('../../../../src/main/features/recall/source-identity');
+    await controls.pauseCognitionSource(USER, {
+      kind: 'conversation', subtype: 'message', taxonomyVersion: 2, scope: 'conversation',
+      id: identity.cognitionMessageSourceId('cid', 'u1'),
+      locator: { conversationId: 'cid', messageId: 'u1' },
+    });
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    expect(await records()).toHaveLength(0);
+    expect(mocks.runSummary).not.toHaveBeenCalled();
+    expect(mocks.runModel).not.toHaveBeenCalled();
+  });
+
   it('manual sweep bypasses the nightly window and reviews the due day', async () => {
     vi.setSystemTime(new Date(at(12, 20)));
     const capture = await api();

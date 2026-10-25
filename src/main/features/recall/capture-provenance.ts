@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isCognitionSourceEnabled } from './source-control';
+import { isCognitionSourceEnabled, listDisabledCognitionMessageIds } from './source-control';
 import { captureContextSourceDigest, summaryCoversUserQuote, type CaptureContextSummary } from './capture-context-summary';
 import type { RecallCandidateRecord } from './candidate-service';
 import { readJsonl, safeId } from '../../storage';
@@ -113,6 +113,11 @@ async function verifyFormation(
     throw new Error('capture formation evidence does not match the completed extraction');
   }
   assertCompleteSummary(capture, proof);
+  // The summary covers every frozen message, not only direct evidence. A
+  // message paused after extraction must invalidate the whole formation.
+  const frozenMessageIds = [...proof.messageIds, ...((capture.contextMessageIds as string[] | undefined) || [])];
+  if ((await listDisabledCognitionMessageIds(userId, String(capture.conversationId), frozenMessageIds)).size)
+    throw new CaptureFormationSourceUnavailableError();
   if (purpose === 'new_write') {
     try {
       const { assertFeedbackResultContextsCurrent } = await import('./feedback-version-context');
