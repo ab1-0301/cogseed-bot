@@ -885,6 +885,7 @@ export async function appendExistingTemplateFieldValueToRef(
   source: string,
   project?: string,
   recallAssetId?: string,
+  verifyAsset?: () => Promise<boolean>,
 ): Promise<{ ok: boolean; error?: string }> {
   if (!safeId(uid)) return { ok: false, error: 'invalid uid' };
   if (recallAssetId !== undefined && !safeId(recallAssetId)) return { ok: false, error: 'invalid recall asset id' };
@@ -905,7 +906,11 @@ export async function appendExistingTemplateFieldValueToRef(
     return { ok: false, error: 'field is not declared by the role template' };
   }
 
-  return editPoDoc(uid, (ctx) => {
+  return editPoDoc(uid, async (ctx) => {
+    // A sync may have waited on model routing while the asset was purged or
+    // edited. Re-read inside the PO write lock so a stale snapshot cannot
+    // recreate the projection.
+    if (verifyAsset && !await verifyAsset()) return ctx.fail('profile_asset_changed');
     const group = ctx.touch(groupId);
     if (!group) return ctx.fail('template group not found');
     const field = findSectionField(group, section, name);

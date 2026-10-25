@@ -746,6 +746,7 @@ export async function appendRoleTemplateFieldValue(
   source: string,
   project?: string,
   recallAssetId?: string,
+  verifyAsset?: () => Promise<boolean>,
 ): Promise<AppendFieldValueResult> {
   if (!safeId(uid)) return { ok: false, error: 'invalid uid' };
   const decoded = decodeOntologyRef(fieldRef);
@@ -771,6 +772,7 @@ export async function appendRoleTemplateFieldValue(
     source,
     project,
     recallAssetId,
+    verifyAsset,
   );
   return res.ok
     ? { ok: true, templateId: decoded.t, section: slot.section, fieldName: slot.fieldName }
