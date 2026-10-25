@@ -113,6 +113,23 @@ it('falls back to an empty preview when the message file is unreadable', async (
   ]);
 });
 
+it('isolates compact marker results from later cached reads and filtering', async () => {
+  await seedContact();
+  const chats = await seedA2A('a2a-isolated', PEER, 'active', '隔离会话');
+  const first = await chats.listA2AConversationDirectoryRows(USER);
+  expect(first[0].a2a?.peer_user_id).toBe(PEER);
+  first[0].a2a!.peer_user_id = 'cs_mutated';
+
+  const { listA2AConversationsForContact } = await import(
+    '../../../../src/main/features/a2a/conversation-list'
+  );
+  const rows = await listA2AConversationsForContact(USER, PEER);
+  expect(rows.map((row) => row.conversationId)).toEqual(['a2a-isolated']);
+
+  const second = await chats.listA2AConversationDirectoryRows(USER);
+  expect(second[0].a2a).toEqual({ outgoing: true, peer_user_id: PEER, state: 'active' });
+});
+
 it('uses compact rows and bounded project-aware preview enrichment', async () => {
   const rows = Array.from({ length: 50 }, (_, index) => ({
     conversation_id: `a2a-bounded-${String(index).padStart(2, '0')}`,

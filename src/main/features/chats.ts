@@ -37,7 +37,11 @@ import {
   readJson, writeJson, invalidateLineCount, readJsonl, readJsonlPage, readJsonlWindow, appendJsonlAtomic,
 } from '../storage';
 import { createLogger } from '../logger';
-import { parseA2AConversationMarker, type A2AConversationMarker } from './a2a/conversation-marker';
+import {
+  parseA2AConversationMarker,
+  type A2AConversationMarker,
+  type A2AConversationState,
+} from './a2a/conversation-marker';
 import { t } from '../i18n';
 import {
   ZH_FILLER_RE, EN_FILLER_RE, TITLE_MAX, findTitleClauseBoundary,
@@ -679,7 +683,12 @@ export interface A2AConversationDirectoryRow {
   title: string;
   project_id?: string;
   updated_at: string;
-  a2a?: A2AConversationMarker;
+  a2a?: Readonly<{
+    inbound?: true;
+    outgoing?: true;
+    peer_user_id: string;
+    state: A2AConversationState;
+  }>;
 }
 
 /** Compact A2A directory source. Reads only aggregate indexes and leaves
@@ -692,12 +701,18 @@ export async function listA2AConversationDirectoryRows(
     .filter((row) => !isDeletedConversation(row) && !!row.a2a)
     .map((row) => {
       const activityMs = _conversationActivityMs(row);
+      const marker = row.a2a!;
       return {
         conversation_id: row.conversation_id,
         title: row.title || '',
         ...(row.project_id ? { project_id: row.project_id } : {}),
         updated_at: activityMs ? new Date(activityMs).toISOString() : row.updated_at,
-        ...(row.a2a ? { a2a: row.a2a } : {}),
+        a2a: {
+          ...(marker.inbound === true ? { inbound: true as const } : {}),
+          ...(marker.outgoing === true ? { outgoing: true as const } : {}),
+          peer_user_id: marker.peer_user_id,
+          state: marker.state,
+        },
       };
     });
 }
