@@ -510,16 +510,59 @@ export async function archiveCognitionOntologyHistory(
     if (corruptRecordFor(filePath)) return { ok: false, error: 'cognition store corrupt; write refused', ...empty };
     const ontology = doc.ontology;
     if (!ontology) return { ok: true, ...empty };
-    const cut = Math.max(0, ontology.history.length - keepHistory);
-    const removedHistory = ontology.history.slice(0, cut);
-    const keptHistory = ontology.history.slice(cut);
-    const neededReceipts = new Set(keptHistory.map(entry => entry.commandId));
+    const allHistory = ontology.history;
+    // Keep every current record's latest history, every retained receipt's
+    // complete command unit, and the newest keepHistory entries. Slicing by
+    // count alone can drop another record's latest version or a receipt's
+    // changed-id coverage, which the validator (correctly) rejects.
+    const latestIndex = new Map<string, number>();
+    for (let index = 0; index < allHistory.length; index++) latestIndex.set(allHistory[index].after.id, index);
+    const keepIndexes = new Set<number>();
+    for (const record of Object.values(ontology.records)) {
+      if (record.source.kind === 'legacy') continue;
+      const index = latestIndex.get(record.id);
+      if (index !== undefined) keepIndexes.add(index);
+    }
+    for (let index = Math.max(0, allHistory.length - keepHistory); index < allHistory.length; index++) keepIndexes.add(index);
     const newestReceipts = Object.entries(ontology.receipts)
       .sort((left, right) => right[1].revision - left[1].revision)
       .slice(0, keepReceipts).map(([commandId]) => commandId);
-    const retainedReceipts = new Set([...neededReceipts, ...newestReceipts]);
+    const retainedReceipts = new Set(newestReceipts);
+    const addCommandUnit = (commandId: string): boolean => {
+      let added = false;
+      for (let index = 0; index < allHistory.length; index++) {
+        if (allHistory[index].commandId === commandId && !keepIndexes.has(index)) {
+          keepIndexes.add(index);
+          added = true;
+        }
+      }
+      return added;
+    };
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const index of keepIndexes) {
+        const commandId = allHistory[index].commandId;
+        if (!retainedReceipts.has(commandId)) { retainedReceipts.add(commandId); changed = true; }
+      }
+      for (const commandId of [...retainedReceipts]) if (addCommandUnit(commandId)) changed = true;
+    }
+    const keptHistory = allHistory.filter((_, index) => keepIndexes.has(index));
+    const removedHistory = allHistory.filter((_, index) => !keepIndexes.has(index));
     const removedReceipts = Object.entries(ontology.receipts).filter(([commandId]) => !retainedReceipts.has(commandId));
     if (!removedHistory.length && !removedReceipts.length) return { ok: true, ...empty };
+
+    // Validate the trimmed document before writing the sideline archive: a
+    // rejected trim must not leave an archive that claims history was moved.
+    const next = structuredClone(ontology);
+    next.history = keptHistory.map(entry => structuredClone(entry));
+    next.receipts = Object.fromEntries([...retainedReceipts]
+      .filter(commandId => ontology.receipts[commandId])
+      .sort((left, right) => ontology.receipts[left].revision - ontology.receipts[right].revision)
+      .map(commandId => [commandId, structuredClone(ontology.receipts[commandId])]));
+    next.revision += 1;
+    validateOntologyDocument(next);
+
     const archivePath = `${filePath}.archive-${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}.jsonl`;
     const lines = [
       ...removedHistory.map(entry => JSON.stringify({ kind: 'history', entry })),
@@ -533,13 +576,7 @@ export async function archiveCognitionOntologyHistory(
     } finally { fs.closeSync(archive); }
 
     const draft: CognitionStoreDocument = structuredClone(doc);
-    const next = draft.ontology!;
-    next.history = keptHistory.map(entry => structuredClone(entry));
-    next.receipts = Object.fromEntries([...retainedReceipts]
-      .sort((left, right) => ontology.receipts[left].revision - ontology.receipts[right].revision)
-      .map(commandId => [commandId, structuredClone(ontology.receipts[commandId])]));
-    next.revision += 1;
-    validateOntologyDocument(next);
+    draft.ontology = next;
     draft.pendingJournal ??= [];
     draft.pendingJournal.push({ key: `ontology-archive-${next.revision}-${Date.now()}`, line: {
       at: nowIso(), kind: 'ontology_archive', revision: next.revision,

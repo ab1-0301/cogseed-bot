@@ -80,6 +80,40 @@ describe('cognition ontology history archive', () => {
     expect(store.loadCognitionStoreSync(uid).ontology!.records.people).toMatchObject({ description: '归档后继续编辑' });
   });
 
+  it('keeps every record latest history and each retained receipt command unit', async () => {
+    const store = await loaded();
+    const apply = async (command: Record<string, unknown>) => {
+      const current = store.loadCognitionStoreSync(uid).ontology;
+      const outcome = await store.applyCognitionDeltas(uid, { kind: 'ontology',
+        command: { ...command, expectedRevision: current?.revision ?? 0 } });
+      expect(outcome.ok).toBe(true);
+    };
+    const version = (recordId: string) => store.loadCognitionStoreSync(uid).ontology!.records[recordId].version;
+    await apply({ commandId: 'create-a', actions: [{ intent: 'create', recordId: 'a',
+      record: { kind: 'module', name: 'A', description: '', scope: { kind: 'personal' } }, sourceLabel: '用户确认' }] });
+    await apply({ commandId: 'create-b', actions: [{ intent: 'create', recordId: 'b',
+      record: { kind: 'module', name: 'B', description: '', scope: { kind: 'personal' } }, sourceLabel: '用户确认' }] });
+    await apply({ commandId: 'edit-a-1', actions: [{ intent: 'update', recordId: 'a', expectedVersion: version('a'),
+      patch: { description: 'A1' }, sourceLabel: '用户确认' }] });
+    await apply({ commandId: 'edit-b-1', actions: [{ intent: 'update', recordId: 'b', expectedVersion: version('b'),
+      patch: { description: 'B1' }, sourceLabel: '用户确认' }] });
+    await apply({ commandId: 'edit-a-2', actions: [{ intent: 'update', recordId: 'a', expectedVersion: version('a'),
+      patch: { description: 'A2' }, sourceLabel: '用户确认' }] });
+    expect(store.loadCognitionStoreSync(uid).ontology!.history).toHaveLength(5);
+
+    const outcome = await store.archiveCognitionOntologyHistory(uid, { keepHistory: 1, keepReceipts: 1 });
+    expect(outcome).toMatchObject({ ok: true, archivedHistory: 3, archivedReceipts: 3 });
+    const after = store.loadCognitionStoreSync(uid).ontology!;
+    expect(after.history.map(entry => entry.commandId)).toEqual(['edit-b-1', 'edit-a-2']);
+    expect(Object.keys(after.receipts).sort()).toEqual(['edit-a-2', 'edit-b-1']);
+    expect(after.records.a).toMatchObject({ description: 'A2' });
+    expect(after.records.b).toMatchObject({ description: 'B1' });
+
+    await apply({ commandId: 'edit-after', actions: [{ intent: 'update', recordId: 'a', expectedVersion: after.records.a.version,
+      patch: { description: 'after archive' }, sourceLabel: '用户确认' }] });
+    expect(store.loadCognitionStoreSync(uid).ontology!.records.a).toMatchObject({ description: 'after archive' });
+  });
+
   it('rejects invalid bounds and leaves a document below the bounds untouched', async () => {
     const store = await loaded();
     await createAndEdit(store, 2);
