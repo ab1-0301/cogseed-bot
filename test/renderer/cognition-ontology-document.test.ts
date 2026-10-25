@@ -182,6 +182,15 @@ describe('ontology document projection', () => {
     expect(html).toContain('仅说明，不自动执行');
   });
 
+  it('describes required-section rules as write-time checks instead of notes only', () => {
+    const records = fixture();
+    records.rule.effect = { kind: 'required_section', name: '审批记录' };
+    const html = render(records);
+    expect(html).toContain('操作前检查');
+    expect(html).toContain('部分规则已接入写入前检查');
+    expect(html).not.toContain('这 1 条规则目前只作为说明保存');
+  });
+
   it('opens the right box for openDetails and restores an expanded conclusion', () => {
     const openT = render(fixture(), {}, { openDetails: { 'box:T': true } });
     expect(openT).toMatch(/data-document-box-details="T"[^>]*open/);

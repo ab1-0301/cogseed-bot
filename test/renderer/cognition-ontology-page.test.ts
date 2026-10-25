@@ -17,6 +17,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     onInspectorClose?: Function;
     onOpenModuleGraph?: Function;
   }> = [];
+  const graphUpdates: Array<{ doc: any; moduleId: string }> = [];
   const buttonCalls: Array<Record<string, any>> = [];
   const toasts: Array<{ message: string; options?: Record<string, unknown> }> = [];
   let failNextGraph = false;
@@ -153,7 +154,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       onInspectorClose: options.onInspectorClose,
       onOpenModuleGraph: options.onOpenModuleGraph,
     });
-    return { update() {}, destroy() {} };
+    return { update(options: any) { graphUpdates.push({ doc: options.doc, moduleId: options.moduleId }); }, destroy() {} };
   } };
   const bodySelects: Array<{ id: string; value: string }> = [];
   root.hydrateUiFormSelects = (_form: unknown, callbacks: Record<string, (value: string) => void>) => {
@@ -165,7 +166,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../src/renderer/modules', name), 'utf8'), context, { filename: name });
   }
   vm.runInNewContext(source, context, { filename: file });
-  return { context, container, calls, graphMounts, buttonCalls, toasts, module, failNextGraph() { failNextGraph = true; }, setFormValues(values: Record<string, string>) { nextFormValues = values; },
+  return { context, container, calls, graphMounts, graphUpdates, buttonCalls, toasts, module, doc, failNextGraph() { failNextGraph = true; }, setFormValues(values: Record<string, string>) { nextFormValues = values; },
     setConfirmResult(value: boolean) { confirmResult = value; },
     releaseSnapshot() { releaseSnapshot?.(); },
     dispatchWindowEvent(type: string) { root.dispatchEvent({ type }); },
@@ -460,6 +461,26 @@ describe('本体工作台页面层级与接线', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.graphMounts.at(-1)?.moduleId).toBe('');
   });
+  it('keeps the graph scope filter when a document update arrives', async () => {
+    const personal = { id: 'personal-module', kind: 'module', version: 1, status: 'active', access: 'task',
+      createdAt: null, updatedAt: null, source: { kind: 'user', label: '用户确认' },
+      name: '个人本体', description: '', scope: { kind: 'personal' } };
+    const f = pageHarness({ [personal.id]: personal });
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-scope', '', { scope: 'project' });
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.graphMounts.at(-1)?.records['personal-module']).toBeUndefined();
+
+    f.context.window.syncCognitionOntology({
+      ...f.doc,
+      revision: 1,
+      records: { ...f.doc.records, [personal.id]: personal },
+    });
+    expect(f.graphUpdates.at(-1)?.doc.records['personal-module']).toBeUndefined();
+    expect(f.graphUpdates.at(-1)?.doc.records[f.module.id]).toBeDefined();
+  });
+
   it('外层详情卡进入本体内关系图并在返回时恢复选中', async () => {
     const f = pageHarness();
     await f.context.window.mountCognitionOntology(f.container);
