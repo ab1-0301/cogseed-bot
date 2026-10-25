@@ -12,8 +12,8 @@
  * - **text only** (D-14/R-04): attachments, reasoning and tool details have no slot
  *   in this shape at all.
  *
- * The conversation id is derived from the two participants, so both sides compute
- * the same id without a server round trip and without picking a "loser" side.
+ * Conversation ids use the unordered participants, plus a request id for explicit
+ * instances, so both sides compute the same id without a server round trip.
  */
 
 import { createHash } from 'node:crypto';
@@ -55,6 +55,13 @@ const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 export function a2aConversationId(a: string, b: string): string {
   const pair = [String(a || '').trim(), String(b || '').trim()].sort().join('|');
   const digest = createHash('sha1').update(pair).digest('hex').slice(0, 20);
+  return `a2a-${digest}`;
+}
+
+export function a2aConversationInstanceId(a: string, b: string, requestId: string): string {
+  const pair = [String(a || '').trim(), String(b || '').trim()].sort().join('|');
+  const request = String(requestId || '').trim();
+  const digest = createHash('sha256').update(`${pair}|${request}`).digest('hex').slice(0, 20);
   return `a2a-${digest}`;
 }
 

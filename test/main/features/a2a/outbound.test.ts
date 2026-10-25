@@ -44,6 +44,15 @@ const deps = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe('a2a outbound › who may be asked', () => {
+  it('prepares a main-issued request id only for a current contact', async () => {
+    await seedContact();
+    const { prepareA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    await expect(prepareA2AQuestion(USER, PEER, {
+      selfAccountId: async () => ME,
+      newRequestId: () => 'req-main-1',
+    })).resolves.toEqual({ prepared: true, requestId: 'req-main-1' });
+  });
+
   it('refuses to ask someone who is not a contact', async () => {
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
     const send = vi.fn(async () => ({ messageId: 'out-1' }));
@@ -80,7 +89,7 @@ describe('a2a outbound › the initiator conversation', () => {
 
     const result = await sendA2AQuestion(USER, { contactUserId: PEER, text: '报价能给八折吗？' }, { ...deps(), send, record });
 
-    // 一个联系人一条会话：两个方向共用无序 id。
+    // Legacy callers without mode keep the deterministic account-pair conversation.
     const expectedCid = a2aConversationId(ME, PEER);
     expect(result).toEqual({ sent: true, conversationId: expectedCid });
     expect(send).toHaveBeenCalledWith({
@@ -119,6 +128,78 @@ describe('a2a outbound › the initiator conversation', () => {
     expect(second.conversationId).toBe(first.conversationId);
     const after = await chats.getConversation(USER, second.conversationId!);
     expect(after?.a2a).toEqual(before?.a2a);
+  });
+
+  it('creates two independent conversations for two new request ids', async () => {
+    await seedContact();
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const send = vi.fn(async () => ({ messageId: 'out' }));
+    const first = await sendA2AQuestion(USER, {
+      contactUserId: PEER, text: '第一条', mode: 'new', requestId: 'req-main-1',
+    }, { ...deps(), send });
+    const second = await sendA2AQuestion(USER, {
+      contactUserId: PEER, text: '第二条', mode: 'new', requestId: 'req-main-2',
+    }, { ...deps(), send });
+    expect(first.conversationId).not.toBe(second.conversationId);
+  });
+
+  it('reuses the same new conversation when one request id is retried', async () => {
+    await seedContact();
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const send = vi.fn(async () => ({ messageId: 'out' }));
+    const input = { contactUserId: PEER, text: '同一草稿', mode: 'new' as const, requestId: 'req-main-1' };
+    const first = await sendA2AQuestion(USER, input, { ...deps(), send });
+    const retry = await sendA2AQuestion(USER, input, { ...deps(), send });
+    expect(retry.conversationId).toBe(first.conversationId);
+  });
+
+  it('does not convert an ordinary conversation on a derived-id collision', async () => {
+    await seedContact();
+    const chats = await import('../../../../src/main/features/chats');
+    const { a2aConversationInstanceId } = await import('../../../../src/main/features/a2a/extensions');
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const send = vi.fn(async () => ({ messageId: 'out' }));
+    const requestId = 'req-main-collision';
+    const collision = a2aConversationInstanceId(ME, PEER, requestId);
+    await chats.createConversation(USER, { conversationId: collision, title: '普通会话' });
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER, text: '不能覆盖', mode: 'new', requestId,
+    }, { ...deps(), send })).resolves.toMatchObject({ sent: false, error: 'invalid_conversation' });
+    expect(send).not.toHaveBeenCalled();
+    expect((await chats.getConversation(USER, collision))?.a2a).toBeUndefined();
+  });
+
+  it('continues only a live A2A conversation owned by this contact', async () => {
+    await seedContact();
+    const chats = await import('../../../../src/main/features/chats');
+    const { a2aConversationId } = await import('../../../../src/main/features/a2a/extensions');
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const send = vi.fn(async () => ({ messageId: 'out' }));
+    const live = a2aConversationId(ME, PEER);
+    const wrongPeer = 'a2a-1123456789abcdef0123';
+    const ended = 'a2a-2123456789abcdef0123';
+    const ordinary = 'a2a-3123456789abcdef0123';
+    for (const [cid, peer, state] of [
+      [live, PEER, 'active'], [wrongPeer, 'cs_other', 'active'], [ended, PEER, 'ended'],
+    ] as const) {
+      await chats.createConversation(USER, { conversationId: cid, title: cid });
+      await chats.updateConversation(USER, cid, {
+        a2a: { outgoing: true, peer_user_id: peer, state, exchange_id: cid },
+      });
+    }
+    await chats.createConversation(USER, { conversationId: ordinary, title: ordinary });
+
+    await expect(sendA2AQuestion(USER, {
+      contactUserId: PEER, text: '继续', mode: 'continue', conversationId: live,
+    }, { ...deps(), send })).resolves.toMatchObject({ sent: true, conversationId: live });
+
+    for (const conversationId of [wrongPeer, ended, ordinary, 'a2a-4123456789abcdef0123']) {
+      const calls = send.mock.calls.length;
+      await expect(sendA2AQuestion(USER, {
+        contactUserId: PEER, text: '不能继续', mode: 'continue', conversationId,
+      }, { ...deps(), send })).resolves.toMatchObject({ sent: false, error: 'invalid_conversation' });
+      expect(send).toHaveBeenCalledTimes(calls);
+    }
   });
 
   it('keeps nothing local when delivery fails', async () => {

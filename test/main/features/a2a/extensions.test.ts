@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   A2A_EXTENSION_KEY,
   a2aConversationId,
+  a2aConversationInstanceId,
   buildA2AExtension,
   mayCrossToPeer,
   parseA2AExtension,
@@ -23,6 +24,18 @@ describe('a2a extension › conversation id', () => {
   it('differs for different pairs and tolerates surrounding whitespace', () => {
     expect(a2aConversationId('cs_alice', 'cs_bob')).not.toBe(a2aConversationId('cs_alice', 'cs_carol'));
     expect(a2aConversationId(' cs_alice ', 'cs_bob')).toBe(a2aConversationId('cs_alice', 'cs_bob'));
+  });
+
+  it('derives one shared instance id from the unordered pair and request id', () => {
+    const first = a2aConversationInstanceId('cs_alice', 'cs_bob', 'req-1');
+    expect(first).toBe(a2aConversationInstanceId('cs_bob', 'cs_alice', 'req-1'));
+    expect(first).toMatch(/^a2a-[0-9a-f]{20}$/);
+    expect(first).not.toBe(a2aConversationId('cs_alice', 'cs_bob'));
+  });
+
+  it('creates different conversation instances for different request ids', () => {
+    expect(a2aConversationInstanceId('cs_alice', 'cs_bob', 'req-1'))
+      .not.toBe(a2aConversationInstanceId('cs_alice', 'cs_bob', 'req-2'));
   });
 });
 

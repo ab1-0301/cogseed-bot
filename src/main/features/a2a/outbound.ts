@@ -2,8 +2,8 @@
  * A2A 发送侧（AC-04/09）——「我在会话里点名一个联系人」变成一次跨方提问。
  *
  * 与接待侧对称：发起方也有自己的 A2A 会话（marker `role=initiator`），问题和对方的
- * 回答都以气泡落在这个会话里，而不是只出现在收件箱条上。会话 id 就是交换 id
- * （双方账号派生的 `a2a-<hash>`），所以同一个人只会有一个 A2A 会话，追问沿用同一个。
+ * 回答都以气泡落在这个会话里，而不是只出现在收件箱条上。新建会话由双方账号和请求 id 共同
+ * 派生；显式继续复用指定会话，旧调用方仍保留账号对的确定性会话。
  *
  * 三条边界：
  * - 只能问联系人（关系权威在 Hub，本地缓存里没有就是没有）；
@@ -11,12 +11,13 @@
  * - 送不出去就不在本地留一条"看起来发出去了"的气泡：先 relay，成功后才落库。
  */
 
+import { randomUUID } from 'node:crypto';
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import { createConversation, getConversation, updateConversation } from '../chats';
 import { appendHistory, getCachedContact } from '../contacts/store';
 import { hubSelfAccountId } from '../contacts/hub-client';
-import { a2aConversationId } from './extensions';
+import { a2aConversationId, a2aConversationInstanceId } from './extensions';
 import { isOutboundMarker, parseA2AConversationMarker, type A2AConversationMarker } from './conversation-marker';
 import { sendRelayMessageDetailed, type RelayMessage } from './relay-client';
 
@@ -28,12 +29,57 @@ export interface SendQuestionResult {
   error?: string;
 }
 
+export type A2AQuestionMode = 'new' | 'continue';
+
+export interface SendQuestionInput {
+  contactUserId: string;
+  text: string;
+  mode?: A2AQuestionMode;
+  requestId?: string;
+  conversationId?: string;
+}
+
 export interface OutboundDeps {
-  send?: (input: { to: string; conversationId: string; kind: RelayMessage['kind']; text: string }) => Promise<{ messageId: string } | null>;
+  send?: (input: {
+    to: string;
+    conversationId: string;
+    kind: RelayMessage['kind'];
+    text: string;
+  }) => Promise<{ messageId: string } | null>;
   /** 带错误码的发送（缺省用真实 relay）；给了它就不再用 `send`。 */
-  sendDetailed?: (input: { to: string; conversationId: string; kind: RelayMessage['kind']; text: string }) => Promise<{ ok: true; messageId: string } | { ok: false; code: string }>;
+  sendDetailed?: (input: {
+    to: string;
+    conversationId: string;
+    kind: RelayMessage['kind'];
+    text: string;
+  }) => Promise<{ ok: true; messageId: string } | { ok: false; code: string }>;
   selfAccountId?: () => Promise<string | null>;
-  record?: (input: { userId: string; conversationId: string; actorId: string; actorName: string; text: string }) => Promise<void>;
+  record?: (input: {
+    userId: string;
+    conversationId: string;
+    actorId: string;
+    actorName: string;
+    text: string;
+  }) => Promise<void>;
+  newRequestId?: () => string;
+}
+
+export async function prepareA2AQuestion(
+  userId: string,
+  contactUserId: string,
+  deps: Pick<OutboundDeps, 'selfAccountId' | 'newRequestId'> = {},
+): Promise<{ prepared: true; requestId: string } | { prepared: false; error: string }> {
+  const peerUserId = String(contactUserId || '').trim();
+  if (!peerUserId || !(await getCachedContact(userId, peerUserId))) {
+    return { prepared: false, error: 'not_contact' };
+  }
+  if (!(await (deps.selfAccountId ?? hubSelfAccountId)())) {
+    return { prepared: false, error: 'no_account' };
+  }
+  const requestId = String((deps.newRequestId ?? randomUUID)()).trim();
+  return safeId(requestId)
+    ? { prepared: true, requestId }
+    : { prepared: false, error: 'invalid_request' };
 }
 
 /**
@@ -98,6 +144,9 @@ async function ensureInitiatorConversation(
 ): Promise<A2AConversationMarker> {
   const existing = await getConversation(userId, input.conversationId).catch(() => null);
   const marker = parseA2AConversationMarker(existing?.a2a);
+  if (existing && (!marker || marker.peer_user_id !== input.peerUserId)) {
+    throw new Error('invalid a2a initiator conversation');
+  }
   if (marker) {
     // 同一条线程可能同时承载「对方来访」（inbound/state/workspace）和「我提问」
     // （outgoing）。只补方向位与名字，绝不覆盖来访状态——覆盖会让等待中的
@@ -130,6 +179,34 @@ async function ensureInitiatorConversation(
   return next;
 }
 
+async function resolveConversationId(
+  userId: string,
+  selfAccountId: string,
+  peerUserId: string,
+  input: SendQuestionInput,
+): Promise<string | null> {
+  if (input.mode === 'new') {
+    const requestId = String(input.requestId || '').trim();
+    if (!safeId(requestId)) return null;
+    const cid = a2aConversationInstanceId(selfAccountId, peerUserId, requestId);
+    const existing = await getConversation(userId, cid).catch(() => null);
+    if (!existing) return cid;
+    const marker = parseA2AConversationMarker(existing.a2a);
+    return marker && isOutboundMarker(marker)
+      && marker.peer_user_id === peerUserId && marker.state !== 'ended'
+      ? cid
+      : null;
+  }
+  if (input.mode === 'continue') {
+    const cid = String(input.conversationId || '').trim();
+    if (!safeId(cid)) return null;
+    const conversation = await getConversation(userId, cid).catch(() => null);
+    const marker = parseA2AConversationMarker(conversation?.a2a);
+    return marker && marker.peer_user_id === peerUserId && marker.state !== 'ended' ? cid : null;
+  }
+  return a2aConversationId(selfAccountId, peerUserId);
+}
+
 /**
  * 问一个联系人一个问题。
  *
@@ -138,7 +215,7 @@ async function ensureInitiatorConversation(
  */
 export async function sendA2AQuestion(
   userId: string,
-  input: { contactUserId: string; text: string },
+  input: SendQuestionInput,
   deps: OutboundDeps = {},
 ): Promise<SendQuestionResult> {
   const peerUserId = String(input.contactUserId || '').trim();
@@ -153,8 +230,13 @@ export async function sendA2AQuestion(
     // 没有账号身份就派生不出交换 id，对方也就回不到这条会话上。
     return { sent: false, error: 'no_account' };
   }
-  // 一个联系人一条会话（无序 id）：两个方向都落在同一条线程里，不再各开一条。
-  const conversationId = a2aConversationId(selfAccountId, peerUserId);
+  const conversationId = await resolveConversationId(userId, selfAccountId, peerUserId, input);
+  if (!conversationId) {
+    return {
+      sent: false,
+      error: input.mode === 'new' || input.mode === 'continue' ? 'invalid_conversation' : 'invalid_exchange',
+    };
+  }
   if (!safeId(conversationId)) return { sent: false, error: 'invalid_exchange' };
 
   const peerName = String(contact.name || '').trim() || peerUserId;
