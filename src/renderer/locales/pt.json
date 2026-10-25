@@ -7470,8 +7470,6 @@
   "cognition.effect_outcome_rework": "Requer retrabalho",
   "cognition.effect_outcome_insufficient_evidence": "Evidência insuficiente",
   "cognition.effect_outcome_invalid": "Inválido",
-  "cognition.effect_baseline": "Resultado de referência",
-  "cognition.effect_actual": "Resultado atual",
   "cognition.effect_insufficient": "Avaliação registrada; evidência insuficiente. A validação não avançou.",
   "cognition.candidate_block_fact_not_stable": "Este conteúdo pode descrever apenas o estado de uma tarefa específica. Verifique se continuará válido e ajuste o conteúdo, se necessário.",
   "cognition.candidate_advisory_prefix": "As lacunas abaixo não bloqueiam o salvamento, mas convém verificá-las primeiro (conforme a última leitura): ",

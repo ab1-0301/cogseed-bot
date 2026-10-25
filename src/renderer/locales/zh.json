@@ -9962,8 +9962,6 @@
   "cognition.effect_outcome_rework": "需返工",
   "cognition.effect_outcome_insufficient_evidence": "证据不足",
   "cognition.effect_outcome_invalid": "无效",
-  "cognition.effect_baseline": "对照成果",
-  "cognition.effect_actual": "本次成果",
   "cognition.effect_insufficient": "评价已记录；证据不足，未提升验证程度。",
   "ws.import_folder_label": "本地文件夹（可选）",
   "ws.import_folder_pick": "选择本地文件夹",

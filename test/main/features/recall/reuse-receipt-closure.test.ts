@@ -338,8 +338,7 @@ describe('补证据后重评（后端能力）', () => {
     });
 
     // 第二次：补上可回查的引用 → 后端接受这次重评并落第二条记录；
-    // 但没有 baselineExecutionId 就没有可比较的对照，正向结论仍如实降级。
-    // 带基线的升档路径由 capture-automatic-approval-integration 覆盖。
+    // 正向评价只记录评价本身，没有可对照的成果时如实降级为 insufficient_evidence。
     const second = await proofs.evaluateEffectivenessProof(USER, {
       transferProofId: transfer.id,
       outcome: 'better',

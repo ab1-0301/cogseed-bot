@@ -10016,8 +10016,6 @@
   "cognition.effect_outcome_rework": "Rework required",
   "cognition.effect_outcome_insufficient_evidence": "Insufficient evidence",
   "cognition.effect_outcome_invalid": "Invalid",
-  "cognition.effect_baseline": "Baseline result",
-  "cognition.effect_actual": "Current result",
   "cognition.effect_insufficient": "Feedback recorded; insufficient evidence. Validation was not advanced.",
   "cognition.candidate_block_fact_not_stable": "This content may describe only the state of a particular task. Check whether it remains useful over time, and revise the content if needed.",
   "cognition.candidate_advisory_prefix": "The gaps below do not block saving, but are worth checking first (as of the last read): ",

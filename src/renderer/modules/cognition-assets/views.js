@@ -947,10 +947,7 @@
         } else if (kind === 'effectiveness_recorded') {
           const outcome = String(proof.outcome || 'insufficient_evidence');
           ratingHtml = `<div class="ca-rating"><strong>${esc(T(`cognition.effect_outcome_${outcome}`, '证据不足'))}</strong>
-            <p class="note">${esc(proof.summary || '')}</p>
-            ${proof.comparison ? `<p class="note">${esc(proof.comparison.reason)}</p>
-              ${proof.comparison.baselineQuote ? `<p class="content-text">${esc(T('cognition.effect_baseline', '对照成果'))}：${esc(proof.comparison.baselineQuote)}</p>` : ''}
-              ${proof.comparison.resultQuote ? `<p class="content-text">${esc(T('cognition.effect_actual', '本次成果'))}：${esc(proof.comparison.resultQuote)}</p>` : ''}` : ''}</div>`;
+            <p class="note">${esc(proof.summary || '')}</p></div>`;
         } else {
           ratingHtml = `<div class="ca-rating"><p class="note">${esc(T('cognition.proof_rating_blocked_no_transfer', '这次还没有形成可评价的使用记录。'))}</p></div>`;
         }

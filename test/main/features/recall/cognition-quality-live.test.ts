@@ -117,7 +117,6 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated two-nigh
       const text = (await runner.run({ message: task + guidance })).text;
       await fs.writeFile(cacheFile, text); return text;
     };
-    const baselineText = await generate('quality-baseline', '');
     const resultText = await generate('quality-result', '\n本次完整已确认指导：' + saved.asset.statement);
     const persist = async (turn: string, text: string, assetRefs: string[]) => {
       const id = `turn-${turn}`; const file = path.join(layout.chatAttachmentDirForConversation(uid, cid), `${turn}.md`);
@@ -132,22 +131,14 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated two-nigh
       await binding.bindExecutionResultMessage(uid, id, cid, message);
       return { id, file };
     };
-    const baseline = await persist('quality-baseline', baselineText, []);
     const result = await persist('quality-result', resultText, [`asset:${saved.asset.id}@v1`]);
     const transfer = (await proofs.listTransferProofs(uid)).find(row => row.executionId === result.id) || await proofs.prepareTransferProof(uid, { projectionId: projection.id, executionId: result.id, expectedResultSnapshot: '会议材料具体列出目标、背景事实、待决策问题、负责人和下一步行动，不把蓝色标题或十页当作长期要求。' });
     if (transfer.status !== 'succeeded') await proofs.completeTransferProofWithReceipt(uid, transfer.id, { status: 'succeeded', receiptExecutionId: result.id, observedTransfer: '完整正文已用于产物生成。' });
-    const comparisonNote = '请按真实文件判断是否比对照更有帮助；一样好就保留无改善。';
-    const assessment = (await proofs.listEffectivenessProofs(uid)).find(row => row.transferProofId === transfer.id && row.observedResult === comparisonNote) || await feedback.recordEffectivenessFeedback(uid, { transferProofId: transfer.id, feedback: 'positive', baselineExecutionId: baseline.id, note: comparisonNote });
-    // A real model may fail the literal-evidence contract. Preserve that failed
-    // quality gate instead of repairing its quote or preventing the independent
-    // feedback/update lifecycle from being observed.
-    const comparisonGrounded = !!assessment.comparison
-      && assessment.comparison.outcome !== 'insufficient_evidence';
-    if (comparisonGrounded) expect(assessment.comparison!.evidence[0].resultRef?.kind).toBe('file');
-    else expect(assessment.outcome).toBe('insufficient_evidence');
-    await fs.writeFile(result.file, '后来变化的文件正文，不属于原成果。');
-    const changed = await feedback.recordEffectivenessFeedback(uid, { transferProofId: transfer.id, feedback: 'positive', baselineExecutionId: baseline.id, note: '文件变化后不可复用原改善结论。' });
-    expect(changed.outcome).toBe('insufficient_evidence');
+    const feedbackNote = '模板帮助补齐背景事实。';
+    const assessment = (await proofs.listEffectivenessProofs(uid)).find(row => row.transferProofId === transfer.id && row.observedResult === feedbackNote) || await feedback.recordEffectivenessFeedback(uid, { transferProofId: transfer.id, feedback: 'positive', note: feedbackNote });
+    // Positive feedback records an evaluation; without a result comparison it
+    // does not claim a verified effect.
+    expect(assessment.outcome).toBe('insufficient_evidence');
     await add('source-correction', 'user', '原来的项目会议准备结构继续保留。部署评审时必须额外列出风险和回退条件，否则讨论不出安全的上线决定；普通会议不加这两栏。这是原方法的适用例外，不是所有会议都要加长。', '2026-10-12T05:00:00.000Z');
     vi.setSystemTime(new Date(2026, 9, 13, 3));
     await capture.runNightlyCaptureSweep(uid, new Date().toISOString(), await settings.readRecallCaptureSettings(uid));
@@ -164,7 +155,7 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated two-nigh
     expect(await assets.readAbilityAssetVersionSnapshot(uid, saved.asset.id, '1')).toMatchObject({ statement: saved.asset.statement });
     const transcripts = await Promise.all((await fs.readdir(path.join(root, 'live-model-transcripts'))).map(async name => JSON.parse(await fs.readFile(path.join(root, 'live-model-transcripts', name), 'utf8'))));
     const actualResponses = transcripts.filter(row => row.response);
-    await fs.writeFile(path.join(root, 'acceptance-result.json'), JSON.stringify({ calls: actualResponses.length, reportedTokens: actualResponses.reduce((sum, row) => sum + Number(row.response.meta?.usage?.totalTokens || 0), 0), lastRunStages: live.stages, assetId: saved.asset.id, finalVersion: revised.version, comparisonGrounded, comparisonOutcome: assessment.outcome, comparisonQualityGate: comparisonGrounded ? 'passed' : 'not_passed_model_evidence_rejected', changedArtifactOutcome: changed.outcome, root }, null, 2));
+    await fs.writeFile(path.join(root, 'acceptance-result.json'), JSON.stringify({ calls: actualResponses.length, reportedTokens: actualResponses.reduce((sum, row) => sum + Number(row.response.meta?.usage?.totalTokens || 0), 0), lastRunStages: live.stages, assetId: saved.asset.id, finalVersion: revised.version, feedbackOutcome: assessment.outcome, root }, null, 2));
     process.stdout.write(`\nQUALITY_LIVE_RESULT ${root}/acceptance-result.json\n`);
   } finally { stop(); vi.useRealTimers(); await drainMainRuntimeForTest(uid); vi.unstubAllEnvs(); }
 }, 900_000);
