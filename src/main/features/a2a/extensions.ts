@@ -12,6 +12,10 @@
  * - **text only** (D-14/R-04): attachments, reasoning and tool details have no slot
  *   in this shape at all.
  *
+ * One contact relation may own multiple conversation instances. A single instance
+ * is shared bidirectionally by both clients, while its marker independently tracks
+ * inbound and outgoing directions.
+ *
  * Conversation ids use the unordered participants, plus a request id for explicit
  * instances, so both sides compute the same id without a server round trip.
  */

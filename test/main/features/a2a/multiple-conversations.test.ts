@@ -1,0 +1,193 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const USER_A = 'u-a';
+const USER_B = 'u-b';
+const ACC_A = 'cs_a';
+const ACC_B = 'cs_b';
+const FIXED_TIMESTAMP = '2026-10-25T00:00:00.000Z';
+
+let tmp: string;
+let previous: string | undefined;
+
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'a2a-multiple-conversations-'));
+  previous = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = tmp;
+  vi.resetModules();
+});
+
+afterEach(() => {
+  if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = previous;
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+async function seedMutualContacts(): Promise<void> {
+  const contacts = await import('../../../../src/main/features/contacts/store');
+  const requestA = await contacts.requestAdd(USER_A, {
+    phone: '13800001234',
+    peerUserId: ACC_B,
+    peerName: 'Bob',
+  });
+  await contacts.acceptRequest(USER_A, requestA.id);
+  const requestB = await contacts.requestAdd(USER_B, {
+    phone: '13800005678',
+    peerUserId: ACC_A,
+    peerName: 'Alice',
+  });
+  await contacts.acceptRequest(USER_B, requestB.id);
+}
+
+function writeReceptionAgent(userId: string, agentId: string): void {
+  const dir = path.join(tmp, userId, 'cloud', 'agents', agentId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'agent.json'), JSON.stringify({
+    agent_id: agentId,
+    name: 'Reception Agent',
+    description: 'Answers accepted A2A receptions.',
+    category: 'general',
+    workflow: '',
+    created_at: FIXED_TIMESTAMP,
+    updated_at: FIXED_TIMESTAMP,
+  }));
+}
+
+describe('a2a conversations', () => {
+  it('keeps two account-pair conversations independent on both clients', async () => {
+    await seedMutualContacts();
+    const users = await import('../../../../src/main/features/users');
+    users.activateUser(USER_B);
+    writeReceptionAgent(USER_B, 'reception-agent');
+
+    const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
+    const { handleInboundQuestion, confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+    const chats = await import('../../../../src/main/features/chats');
+    const send = vi.fn(async () => ({ messageId: 'relay-message' }));
+    const record = vi.fn(async () => {});
+    const deps = { selfAccountId: async () => ACC_A, send, record };
+
+    const sentOne = await sendA2AQuestion(USER_A, {
+      contactUserId: ACC_B,
+      text: 'First independent question',
+      mode: 'new',
+      requestId: 'req-1',
+    }, deps);
+    const sentTwo = await sendA2AQuestion(USER_A, {
+      contactUserId: ACC_B,
+      text: 'Second independent question',
+      mode: 'new',
+      requestId: 'req-2',
+    }, deps);
+    expect(sentOne.sent).toBe(true);
+    expect(sentTwo.sent).toBe(true);
+    expect(sentOne.conversationId).toBeTruthy();
+    expect(sentTwo.conversationId).toBeTruthy();
+    expect(sentOne.conversationId).not.toBe(sentTwo.conversationId);
+
+    const cidOne = sentOne.conversationId!;
+    const cidTwo = sentTwo.conversationId!;
+    const inboundOne = await handleInboundQuestion(USER_B, {
+      messageId: 'relay-message-1',
+      conversationId: cidOne,
+      text: 'First independent question',
+      fromAccount: ACC_A,
+      fromName: 'Alice',
+    });
+    const inboundTwo = await handleInboundQuestion(USER_B, {
+      messageId: 'relay-message-2',
+      conversationId: cidTwo,
+      text: 'Second independent question',
+      fromAccount: ACC_A,
+      fromName: 'Alice',
+    });
+    expect(inboundOne).toMatchObject({ accepted: true, outcome: { awaitingConfirmation: true } });
+    expect(inboundTwo).toMatchObject({ accepted: true, outcome: { awaitingConfirmation: true } });
+
+    expect((await chats.getConversation(USER_B, cidOne))?.a2a).toMatchObject({
+      state: 'waiting',
+      peer_user_id: ACC_A,
+    });
+    expect((await chats.getConversation(USER_B, cidTwo))?.a2a).toMatchObject({
+      state: 'waiting',
+      peer_user_id: ACC_A,
+    });
+
+    const workspaceOne = fs.mkdtempSync(path.join(tmp, 'workspace-one-'));
+    const workspaceTwo = fs.mkdtempSync(path.join(tmp, 'workspace-two-'));
+    const confirmedOne = await confirmReception(USER_B, {
+      conversationId: cidOne,
+      workspace: workspaceOne,
+      assistantAgentId: 'commander',
+    });
+    expect('error' in confirmedOne).toBe(false);
+    const stillWaiting = (await chats.getConversation(USER_B, cidTwo))?.a2a;
+    expect(stillWaiting).toMatchObject({ state: 'waiting', peer_user_id: ACC_A });
+    expect(stillWaiting?.workspace).toBeUndefined();
+    expect(stillWaiting?.assistant_agent_id).toBeUndefined();
+
+    const confirmedTwo = await confirmReception(USER_B, {
+      conversationId: cidTwo,
+      workspace: workspaceTwo,
+      assistantAgentId: 'reception-agent',
+    });
+    expect('error' in confirmedTwo).toBe(false);
+    expect((await chats.getConversation(USER_B, cidOne))?.a2a).toMatchObject({
+      state: 'active',
+      workspace: workspaceOne,
+      assistant_agent_id: 'commander',
+    });
+    expect((await chats.getConversation(USER_B, cidTwo))?.a2a).toMatchObject({
+      state: 'active',
+      workspace: workspaceTwo,
+      assistant_agent_id: 'reception-agent',
+    });
+
+    const receiverConversations = (await chats.listConversations(USER_B))
+      .filter((row) => row.a2a?.peer_user_id === ACC_A);
+    expect(receiverConversations).toHaveLength(2);
+
+    const cidTwoMarkerBeforeContinue = (await chats.getConversation(USER_A, cidTwo))?.a2a;
+    const continued = await sendA2AQuestion(USER_A, {
+      contactUserId: ACC_B,
+      text: 'Continue only the first conversation',
+      mode: 'continue',
+      conversationId: cidOne,
+    }, deps);
+    expect(continued).toMatchObject({ sent: true, conversationId: cidOne });
+    expect((await chats.getConversation(USER_A, cidTwo))?.a2a).toEqual(cidTwoMarkerBeforeContinue);
+    const initiatorConversations = (await chats.listConversations(USER_A))
+      .filter((row) => row.a2a?.peer_user_id === ACC_B);
+    expect(initiatorConversations).toHaveLength(2);
+  });
+
+  it('falls back to the default workspace when the receiver picks none', async () => {
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    const { handleInboundQuestion, confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+    const { a2aConversationId } = await import('../../../../src/main/features/a2a/extensions');
+    const { getWorkspacePath } = await import('../../../../src/main/features/user_workspace');
+    const chats = await import('../../../../src/main/features/chats');
+    const conversationId = a2aConversationId(ACC_A, ACC_B);
+    const request = await contacts.requestAdd(USER_A, {
+      phone: '13800001234',
+      peerUserId: ACC_B,
+      peerName: 'Bob',
+    });
+    await contacts.acceptRequest(USER_A, request.id);
+
+    await handleInboundQuestion(USER_A, {
+      messageId: 'legacy-message',
+      conversationId,
+      text: 'Use the default workspace',
+      fromAccount: ACC_B,
+      fromName: 'Bob',
+    });
+    const confirmed = await confirmReception(USER_A, { conversationId });
+
+    expect('error' in confirmed).toBe(false);
+    expect((await chats.getConversation(USER_A, conversationId))?.a2a?.workspace)
+      .toBe(getWorkspacePath(USER_A));
+  });
+});

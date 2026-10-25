@@ -1,8 +1,11 @@
 /**
  * A2A marker on a local conversation.
  *
- * One conversation per contact: the pair shares a single thread, and this marker
- * records who the counterpart is plus *which directions the thread has seen*:
+ * One contact relation may own multiple conversation instances. A single instance
+ * is shared bidirectionally by both clients, while its marker independently tracks
+ * inbound and outgoing directions.
+ *
+ * The marker records who the counterpart is plus *which directions the thread has seen*:
  * `inbound` = the peer has asked me here (that is what needs my confirmation),
  * `outgoing` = I have asked the peer here. A thread may carry both, which is why
  * role-like direction is no longer the key: it used to force a second conversation

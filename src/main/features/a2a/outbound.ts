@@ -1,9 +1,12 @@
 /**
  * A2A 发送侧（AC-04/09）——「我在会话里点名一个联系人」变成一次跨方提问。
  *
- * 与接待侧对称：发起方也有自己的 A2A 会话（marker `role=initiator`），问题和对方的
- * 回答都以气泡落在这个会话里，而不是只出现在收件箱条上。新建会话由双方账号和请求 id 共同
- * 派生；显式继续复用指定会话，旧调用方仍保留账号对的确定性会话。
+ * One contact relation may own multiple conversation instances. A single instance
+ * is shared bidirectionally by both clients, while its marker independently tracks
+ * inbound and outgoing directions.
+ *
+ * 与接待侧对称：发起方也有自己的 A2A 会话，问题和对方的回答都以气泡落在这个会话里，
+ * 而不是只出现在收件箱条上。新建会话由双方账号和请求 id 共同派生；显式继续复用指定会话。
  *
  * 三条边界：
  * - 只能问联系人（关系权威在 Hub，本地缓存里没有就是没有）；
@@ -205,6 +208,8 @@ async function resolveConversationId(
     return marker && marker.peer_user_id === peerUserId && marker.state !== 'ended' ? cid : null;
   }
   if (input.mode !== undefined) return null;
+  // Legacy callers that omit an explicit mode retain the deterministic account-pair
+  // conversation ID. New UI calls always provide new or continue explicitly.
   return a2aConversationId(selfAccountId, peerUserId);
 }
 
