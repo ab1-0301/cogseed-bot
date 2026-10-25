@@ -228,10 +228,15 @@
     return { prepare, clearPrepared, runSend };
   }
 
-  function createComposerFreshnessState() {
+  function createComposerFreshnessState(options = {}) {
+    const configuredMax = Number(options.maxRevisionIdentities);
+    const maxRevisionIdentities = Number.isInteger(configuredMax) && configuredMax > 0
+      ? configuredMax
+      : 64;
     const revisions = new Map();
-    let sequence = 0;
-    let surfaceRevision = 0;
+    let generationSequence = 0;
+    let accessSequence = 0;
+    let surfaceGeneration = 0;
 
     function revisionBucket(target, create) {
       const key = String(target || '');
@@ -243,41 +248,102 @@
       return { key, bucket };
     }
 
-    function composerRevision(target, cid) {
+    function getRecord(target, cid) {
       const path = revisionBucket(target, false);
-      return path.bucket ? path.bucket.get(String(cid || '')) || 0 : 0;
+      return path.bucket ? path.bucket.get(String(cid || '')) : undefined;
+    }
+
+    function ensureRecord(target, cid) {
+      const cidKey = String(cid || '');
+      const path = revisionBucket(target, true);
+      let record = path.bucket.get(cidKey);
+      if (!record) {
+        record = {
+          generation: ++generationSequence,
+          order: ++accessSequence,
+          refs: 0,
+        };
+        path.bucket.set(cidKey, record);
+      }
+      return record;
+    }
+
+    function removeRecord(target, cid, expected) {
+      const path = revisionBucket(target, false);
+      if (!path.bucket) return false;
+      const cidKey = String(cid || '');
+      if (path.bucket.get(cidKey) !== expected) return false;
+      path.bucket.delete(cidKey);
+      if (!path.bucket.size) revisions.delete(path.key);
+      return true;
+    }
+
+    function trimInactive() {
+      const inactive = [];
+      for (const [target, bucket] of revisions.entries()) {
+        for (const [cid, record] of bucket.entries()) {
+          if (record.refs === 0) inactive.push({ target, cid, record });
+        }
+      }
+      let excess = inactive.length - maxRevisionIdentities;
+      if (excess <= 0) return;
+      inactive.sort((a, b) => a.record.order - b.record.order);
+      for (const item of inactive) {
+        if (excess <= 0) break;
+        if (removeRecord(item.target, item.cid, item.record)) excess -= 1;
+      }
     }
 
     function bumpComposer(target, cid) {
-      const path = revisionBucket(target, true);
-      const next = ++sequence;
-      path.bucket.set(String(cid || ''), next);
-      return next;
+      const record = ensureRecord(target, cid);
+      record.generation = ++generationSequence;
+      record.order = ++accessSequence;
+      trimInactive();
+      return record.generation;
     }
 
     function bumpSurface() {
-      surfaceRevision = ++sequence;
-      return surfaceRevision;
+      surfaceGeneration = ++generationSequence;
+      trimInactive();
+      return surfaceGeneration;
     }
 
     function capture(target, cid) {
       const targetKey = String(target || '');
       const cidKey = String(cid || '');
+      const record = ensureRecord(targetKey, cidKey);
+      record.refs += 1;
+      record.order = ++accessSequence;
+      trimInactive();
       return {
         target: targetKey,
         cid: cidKey,
-        composerRevision: composerRevision(targetKey, cidKey),
-        surfaceRevision,
+        generation: record.generation,
+        surfaceGeneration,
+        record,
+        released: false,
       };
     }
 
     function matches(token) {
-      if (!token || typeof token !== 'object') return false;
-      return token.surfaceRevision === surfaceRevision
-        && token.composerRevision === composerRevision(token.target, token.cid);
+      if (!token || typeof token !== 'object' || token.released) return false;
+      return token.surfaceGeneration === surfaceGeneration
+        && token.record === getRecord(token.target, token.cid)
+        && token.generation === token.record.generation;
     }
 
-    return { bumpComposer, bumpSurface, capture, matches };
+    function release(token) {
+      if (!token || typeof token !== 'object' || token.released) return false;
+      token.released = true;
+      if (token.record && token.record.refs > 0) {
+        token.record.refs -= 1;
+        token.record.order = ++accessSequence;
+      }
+      trimInactive();
+      return true;
+    }
+
+    return { bumpComposer, bumpSurface, capture, matches, release };
   }
 
   /**

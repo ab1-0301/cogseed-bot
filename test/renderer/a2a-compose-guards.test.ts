@@ -52,6 +52,7 @@ function load() {
 function loadSendHarness(
   sendResults: Array<Record<string, any>>,
   options: {
+    attachmentRefreshItems?: Array<Record<string, any>>;
     contacts?: Array<{ user_id: string; name: string }>;
     conversation?: Record<string, any> | null;
     currentCid?: string | null;
@@ -74,6 +75,7 @@ function loadSendHarness(
   const resetTargets: string[] = [];
   const richSyncs: string[] = [];
   const views: Array<{ view: string; cid?: string }> = [];
+  const toasts: Array<{ message: string; options?: Record<string, any> }> = [];
   let prepareSequence = 0;
   let sendSequence = 0;
   const input = { value: 'hello' };
@@ -82,15 +84,20 @@ function loadSendHarness(
     DRAFT_CID: '__draft__',
     currentCid: options.currentCid ?? null,
     currentView: options.currentView || 'new-chat',
-    _convLog: { warn(...args: any[]) { warnings.push(args); } },
+    _convLog: { info() {}, warn(...args: any[]) { warnings.push(args); } },
     _conversationById: () => options.conversation || null,
     getChatRecipient: () => ({ kind: 'agent', id: options.recipientId || 'cs_bob' }),
-    _chatAttachList: () => [],
     document: { getElementById: () => input },
     t: options.t || ((key: string, fallback?: string) => fallback || key),
     uiAlert: async (message: string) => { alerts.push(message); },
-    uiToast: () => {},
+    uiToast: (message: string, toastOptions?: Record<string, any>) => {
+      toasts.push({ message, options: toastOptions });
+    },
     autoGrow: () => {},
+    performance: { now: () => 0 },
+    apiFetch: async () => ({
+      json: async () => ({ ok: true, items: options.attachmentRefreshItems || [] }),
+    }),
     syncChatRichComposerFromTextarea: (id: string) => { richSyncs.push(id); return true; },
     _clearDraft: (cid: string) => { clearedDrafts.push(cid); },
     _clearQuotes: (cid: string) => { clearedQuotes.push(cid); },
@@ -102,6 +109,7 @@ function loadSendHarness(
     },
   };
   sandbox.window = sandbox;
+  sandbox.dispatchEvent = () => true;
   sandbox.getComposerContactCandidates = () => options.contacts || [{ user_id: 'cs_bob', name: 'Bob' }];
   sandbox.composerMembers = {
     mentionIdsForTarget: () => options.mentionIds || [],
@@ -141,8 +149,15 @@ function loadSendHarness(
   vm.runInContext([
     cacheDeclaration,
     freshnessDeclaration,
+    'const _chatAttachments = new Map();',
+    'const _quotesByCid = new Map();',
+    'function _chatAttachRenderChips() {}',
+    'function _renderQuotePreview() {}',
     ...cacheFunctions,
-    ...['_markA2AComposerChanged', '_markA2ASurfaceChanged', '_captureA2AComposerFreshness', '_isA2AComposerFresh']
+    ...['_markA2AComposerChanged', '_markA2ASurfaceChanged', '_captureA2AComposerFreshness', '_isA2AComposerFresh', '_releaseA2AComposerFreshness']
+      .filter((name) => conversationSource.includes(`function ${name}`))
+      .map(extractFunction),
+    ...['_a2aAttachmentStateSignature', '_chatMediaUrl', '_chatAttachList', '_chatAttachSet', '_chatAttachRefreshFromServer', '_quoteIdentity', '_addQuote', '_onRecipientChanged']
       .filter((name) => conversationSource.includes(`function ${name}`))
       .map(extractFunction),
     extractFunction('_contactMentionFromText'),
@@ -150,6 +165,11 @@ function loadSendHarness(
     'this.tryA2ASend = _tryA2AContactSend;',
     'this.markA2AComposerChanged = typeof _markA2AComposerChanged === "function" ? _markA2AComposerChanged : null;',
     'this.markA2ASurfaceChanged = typeof _markA2ASurfaceChanged === "function" ? _markA2ASurfaceChanged : null;',
+    'this.setAttachments = _chatAttachSet;',
+    'this.attachmentStateSignature = _a2aAttachmentStateSignature;',
+    'this.refreshAttachments = _chatAttachRefreshFromServer;',
+    'this.addQuote = _addQuote;',
+    'this.notifyRecipientChanged = _onRecipientChanged;',
   ].join('\n'), sandbox, { filename: 'conversation-a2a-send.js' });
   return {
     tryA2ASend: sandbox.tryA2ASend,
@@ -162,12 +182,28 @@ function loadSendHarness(
     resetTargets,
     richSyncs,
     views,
+    toasts,
     input,
     markComposerChanged(target: string, cid: string) {
       if (sandbox.markA2AComposerChanged) sandbox.markA2AComposerChanged(target, cid);
     },
     markSurfaceChanged() {
       if (sandbox.markA2ASurfaceChanged) sandbox.markA2ASurfaceChanged();
+    },
+    setAttachments(cid: string, items: Array<Record<string, any>>) {
+      sandbox.setAttachments(cid, items);
+    },
+    attachmentStateSignature(items: Array<Record<string, any>>) {
+      return sandbox.attachmentStateSignature(items);
+    },
+    refreshAttachments(cid: string) {
+      return sandbox.refreshAttachments(cid);
+    },
+    addQuote(cid: string, payload: Record<string, any>) {
+      sandbox.addQuote(cid, payload);
+    },
+    notifyRecipientChanged(target: string) {
+      sandbox.notifyRecipientChanged(target);
     },
     setSurface(view: string, cid: string | null = null) {
       sandbox.currentView = view;
@@ -512,16 +548,29 @@ describe('a2a compose guards › question route', () => {
     expect(harness.views).toHaveLength(0);
   });
 
-  it.each(['mention', 'quote', 'attachment', 'recipient'])(
-    'treats a same-text %s revision as stale',
-    async () => {
+  it.each([
+    ['input/mention', (harness: ReturnType<typeof loadSendHarness>) => {
+      harness.markComposerChanged('new-chat', '__draft__');
+    }],
+    ['quote', (harness: ReturnType<typeof loadSendHarness>) => {
+      harness.addQuote('__draft__', { msgId: 'quote-1', text: 'quoted context' });
+    }],
+    ['attachment', (harness: ReturnType<typeof loadSendHarness>) => {
+      harness.setAttachments('__draft__', [{ name: 'note.txt', kind: 'text', bytes: 4, status: 'ready' }]);
+    }],
+    ['recipient', (harness: ReturnType<typeof loadSendHarness>) => {
+      harness.notifyRecipientChanged('new-chat');
+    }],
+  ] as const)(
+    'treats a same-text %s production revision as stale',
+    async (_signal, mutate) => {
       let resolveSend: (value: Record<string, any>) => void = () => {};
       const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
       const harness = loadSendHarness([], { send: () => pendingSend });
 
       const submitting = harness.tryA2ASend('new-chat', '__draft__', 'hello');
       await flushMicrotasks();
-      harness.markComposerChanged('new-chat', '__draft__');
+      mutate(harness);
       resolveSend({ sent: true, conversationId: 'a2a-new' });
       await submitting;
 
@@ -533,6 +582,54 @@ describe('a2a compose guards › question route', () => {
       expect(harness.views).toHaveLength(0);
     },
   );
+
+  it('keeps a send fresh across a semantically unchanged attachment refresh', async () => {
+    let resolveSend: (value: Record<string, any>) => void = () => {};
+    const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
+    const harness = loadSendHarness([], {
+      send: () => pendingSend,
+      t: (key, fallback) => (key === 'composer.a2a.sent' ? 'Sent' : (fallback || key)),
+    });
+
+    const submitting = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    await flushMicrotasks();
+    await harness.refreshAttachments('__draft__');
+    resolveSend({ sent: true, conversationId: 'a2a-new' });
+    await submitting;
+
+    expect(harness.input.value).toBe('');
+    expect(harness.clearedDrafts).toEqual(['__draft__']);
+    expect(harness.richSyncs).toEqual(['new-chat-input']);
+    expect(harness.views).toEqual([{ view: 'conversation', cid: 'a2a-new' }]);
+    expect(harness.toasts).toEqual([{ message: 'Sent', options: { variant: 'info' } }]);
+  });
+
+  it('ignores transport-only attachment metadata in freshness comparisons', () => {
+    const harness = loadSendHarness([]);
+    const stable = {
+      name: 'note.txt', displayName: 'note.txt', kind: 'text', bytes: 4, status: 'ready',
+    };
+
+    expect(harness.attachmentStateSignature([{
+      ...stable,
+      dataUrl: 'blob:local-preview',
+      reused: true,
+      sha256: 'local-digest',
+      tempId: 'upload-temp-id',
+    }])).toBe(harness.attachmentStateSignature([{
+      ...stable,
+      dataUrl: 'chat-media://refreshed-preview',
+    }]));
+  });
+
+  it('wires production composer lifecycle seams into freshness revisions', () => {
+    expect(extractFunction('_initMentionMirror')).toContain('_markA2AComposerChanged');
+    expect(extractFunction('_onRecipientChanged')).toContain('_markA2AComposerChanged');
+    expect(extractFunction('_addQuote')).toContain('_markA2AComposerChanged');
+    expect(extractFunction('_chatAttachSet')).toContain('_markA2AComposerChanged');
+    expect(extractFunction('_tryA2AContactSend')).toContain('_releaseA2AComposerFreshness');
+    expect(conversationSource).toMatch(/cogseed:view-changed[\s\S]{0,160}_markA2ASurfaceChanged/);
+  });
 
   it('treats leave and return to the same cid and text as stale', async () => {
     let resolveSend: (value: Record<string, any>) => void = () => {};
@@ -592,6 +689,31 @@ describe('a2a compose guards › question route', () => {
     expect(harness.clearedDrafts).toEqual(['__draft__']);
     expect(harness.resetTargets).toEqual(['new-chat']);
     expect(harness.views).toEqual([{ view: 'conversation', cid: 'a2a-new' }]);
+  });
+
+  it('coalesces concurrent successful submits into one complete terminal effect', async () => {
+    let resolveSend: (value: Record<string, any>) => void = () => {};
+    const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
+    const harness = loadSendHarness([], {
+      send: () => pendingSend,
+      t: (key, fallback) => (key === 'composer.a2a.sent' ? 'Sent' : (fallback || key)),
+    });
+
+    const first = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    const second = harness.tryA2ASend('new-chat', '__draft__', 'hello');
+    await flushMicrotasks();
+    expect(harness.sendRequests).toHaveLength(1);
+    resolveSend({ sent: true, conversationId: 'a2a-new' });
+    await Promise.all([first, second]);
+
+    expect(harness.sendRequests).toHaveLength(1);
+    expect(harness.input.value).toBe('');
+    expect(harness.richSyncs).toEqual(['new-chat-input']);
+    expect(harness.clearedDrafts).toEqual(['__draft__']);
+    expect(harness.clearedQuotes).toEqual(['__draft__']);
+    expect(harness.resetTargets).toEqual(['new-chat']);
+    expect(harness.views).toEqual([{ view: 'conversation', cid: 'a2a-new' }]);
+    expect(harness.toasts).toEqual([{ message: 'Sent', options: { variant: 'info' } }]);
   });
 
   it('keeps failure and success state correct when different sends finish out of order', async () => {
@@ -738,5 +860,39 @@ describe('a2a compose guards › send state', () => {
     expect(activeReprepares).toBe(0);
     expect(evicted.requestId).toBe('req-2b');
     expect(evictedReprepares).toBe(1);
+  });
+});
+
+describe('a2a compose guards › composer freshness state', () => {
+  it('bounds inactive revision identities across cids without reviving an evicted token', () => {
+    const state = load().createComposerFreshnessState({ maxRevisionIdentities: 2 });
+    const first = state.capture('conversation', 'cid-one');
+    state.release(first);
+    for (const cid of ['cid-two', 'cid-three']) {
+      const token = state.capture('conversation', cid);
+      state.release(token);
+    }
+
+    const recreated = state.capture('conversation', 'cid-one');
+
+    expect(recreated.generation).not.toBe(first.generation);
+    expect(state.matches(first)).toBe(false);
+    state.release(recreated);
+  });
+
+  it('exempts active freshness tokens while trimming inactive identities', () => {
+    const state = load().createComposerFreshnessState({ maxRevisionIdentities: 2 });
+    const active = state.capture('conversation', 'cid-active');
+    for (const cid of ['cid-one', 'cid-two', 'cid-three']) {
+      const token = state.capture('conversation', cid);
+      state.release(token);
+    }
+
+    expect(state.matches(active)).toBe(true);
+    const sameActive = state.capture('conversation', 'cid-active');
+    expect(sameActive.generation).toBe(active.generation);
+
+    state.release(sameActive);
+    state.release(active);
   });
 });
