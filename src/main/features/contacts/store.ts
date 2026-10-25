@@ -29,6 +29,7 @@ import {
   hubRemoveContact,
   hubSendRequestDetailed,
 } from './hub-client';
+import { endExchangesWithPeer } from '../a2a/end-exchange';
 
 export interface ContactRecord {
   /** The other side's account id (`cs_...`), stable across renders and renames. */
@@ -189,6 +190,10 @@ export async function listContacts(userId: string): Promise<ContactRecord[]> {
     // 用户选的 agent/工作区清空（下次接待只剩默认值），所以按 userId 合并回来。
     const cached = await readContactsFile(userId).catch(() => ({ version: CONTACTS_VERSION, contacts: [] as ContactRecord[] }));
     const preferences = new Map(cached.contacts.map((row) => [row.userId, row]));
+    const remoteIds = new Set(remote.map((row) => row.accountId));
+    const removedPeerIds = cached.contacts
+      .map((row) => row.userId)
+      .filter((peerUserId) => !remoteIds.has(peerUserId));
     const contacts = remote.map((row) => {
       const previous = preferences.get(row.accountId);
       return {
@@ -202,6 +207,9 @@ export async function listContacts(userId: string): Promise<ContactRecord[]> {
       };
     });
     await writeContactsFile(userId, contacts);
+    await Promise.all(removedPeerIds.map((peerUserId) => (
+      endExchangesWithPeer(userId, peerUserId).catch(() => 0)
+    )));
     return contacts.sort((a, b) => String(a.name).localeCompare(String(b.name)));
   }
   const file = await readContactsFile(userId);

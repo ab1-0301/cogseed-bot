@@ -23,6 +23,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.doUnmock('../../../../src/main/features/contacts/hub-client');
+  vi.doUnmock('../../../../src/main/features/a2a/end-exchange');
   if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previousRoot;
   fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -96,6 +98,31 @@ describe('contacts store › requests', () => {
 });
 
 describe('contacts store › relationship and history', () => {
+  it('ends local exchanges when a successful Hub refresh removes the peer', async () => {
+    const endExchangesWithPeer = vi.fn(async () => 2);
+    vi.doMock('../../../../src/main/features/contacts/hub-client', () => ({
+      hubConfigured: () => true,
+      hubSendRequestDetailed: async () => ({ ok: false, code: 'HUB_UNREACHABLE' }),
+      hubLookupPhone: async () => null,
+      hubListContacts: async () => [],
+      hubListRequests: async () => null,
+      hubDecideRequest: async () => false,
+      hubRemoveContact: async () => false,
+      hubSelfAccountId: async () => null,
+    }));
+    vi.doMock('../../../../src/main/features/a2a/end-exchange', () => ({ endExchangesWithPeer }));
+    vi.resetModules();
+    const s = await store();
+    fs.mkdirSync(path.dirname(s.__paths.contacts(USER)), { recursive: true });
+    fs.writeFileSync(s.__paths.contacts(USER), JSON.stringify({
+      version: 1,
+      contacts: [{ userId: 'cs_alice', name: 'Alice', addedAt: '2026-10-25T00:00:00Z' }],
+    }));
+
+    expect(await s.listContacts(USER)).toEqual([]);
+    expect(endExchangesWithPeer).toHaveBeenCalledWith(USER, 'cs_alice');
+  });
+
   it('removes a contact but keeps history (FR-08)', async () => {
     const s = await store();
     const request = await s.requestAdd(USER, { phone: '13800001234', peerUserId: 'cs_alice', peerName: 'Alice' });
