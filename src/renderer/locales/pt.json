@@ -8353,6 +8353,7 @@
   "a2a.reception.assistant_hint": "Só agentes locais podem receber visitantes; agentes CLI externos nunca recebem.",
   "a2a.reception.assistant_unavailable": "Esse agente não pode receber visitantes (desativado ou rodando fora desta máquina). Escolha outro.",
   "action_approval.reason.file_write": "gravação no workspace do destinatário",
+  "action_approval.reason.a2a_reception_shell": "executa um comando solicitado por um visitante externo; cada execução exige aprovação do destinatário",
   "chat.a2a.incoming_waiting": "Aguardando você",
   "a2a.peer_assistant_generic": "Assistente da outra pessoa",
   "a2a.visitor_generic": "Visitante"

@@ -362,5 +362,7 @@
   "cognition.organization.results": "新しい内容",
   "cognition.organization.excerpts": "原文の根拠",
   "a2a.reception.answer_failed": "いまはこの件に回答できませんでした。後でもう一度お尋ねください。",
-  "a2a.reception.pending_reply": "この件は本人の確認が必要です。追って返信します。"
+  "a2a.reception.pending_reply": "この件は本人の確認が必要です。追って返信します。",
+  "a2a.reception.shell_actor": "A2A 受付アシスタント",
+  "a2a.reception.shell_scope": "受付ワークスペース {workspace} でこのコマンドを1回だけ実行します。この実行にのみ有効です。"
 }

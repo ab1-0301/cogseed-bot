@@ -10871,6 +10871,7 @@
   "a2a.reception.assistant_hint": "Only local agents can receive visitors; external CLI agents never do.",
   "a2a.reception.assistant_unavailable": "That agent cannot receive visitors (disabled or running outside this machine). Pick another one.",
   "action_approval.reason.file_write": "write into the receiver workspace",
+  "action_approval.reason.a2a_reception_shell": "runs a command requested by an external visitor; receiver approval is required for each execution",
   "chat.a2a.incoming_waiting": "Waiting for you",
   "a2a.peer_assistant_generic": "The other side's assistant",
   "a2a.visitor_generic": "Visitor"

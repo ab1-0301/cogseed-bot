@@ -362,5 +362,7 @@
   "cognition.organization.results": "Novo conteúdo",
   "cognition.organization.excerpts": "Trechos de origem",
   "a2a.reception.answer_failed": "Não consegui responder isso agora — pergunte novamente mais tarde.",
-  "a2a.reception.pending_reply": "Este assunto precisa da minha confirmação; respondo em breve."
+  "a2a.reception.pending_reply": "Este assunto precisa da minha confirmação; respondo em breve.",
+  "a2a.reception.shell_actor": "Assistente de recepção A2A",
+  "a2a.reception.shell_scope": "Executar este comando uma vez no espaço de trabalho de recepção {workspace}; válido apenas para esta execução."
 }

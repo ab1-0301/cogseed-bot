@@ -438,5 +438,7 @@
   "p3394.background.retry_hint": "任务未回传结果，可重试。",
   "p3394.background.accepted": "任务已转后台，完成后单独回传。",
   "a2a.reception.answer_failed": "这件事暂时没能回答，请稍后再问我一次。",
-  "a2a.reception.pending_reply": "这件事需要我本人确认，稍后回复你。"
+  "a2a.reception.pending_reply": "这件事需要我本人确认，稍后回复你。",
+  "a2a.reception.shell_actor": "A2A 接待助理",
+  "a2a.reception.shell_scope": "仅在接待工作区 {workspace} 执行这一次命令，本次有效"
 }

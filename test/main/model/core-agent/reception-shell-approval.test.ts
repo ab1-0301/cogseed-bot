@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as childProcess from 'node:child_process';
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 vi.mock('../../../../src/main/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -30,7 +36,7 @@ afterEach(async () => {
   permissions._setBroadcastForTest(null);
   permissions._resetForTest();
   const sessions = await import('../../../../src/main/model/core-agent/interactive-cli-sessions');
-  sessions._resetInteractiveCliSessionsForTest();
+  await sessions._resetInteractiveCliSessionsForTest();
   const approvals = await import('../../../../src/main/features/action_approval');
   approvals._resetActionApprovalForTest();
   vi.restoreAllMocks();
@@ -49,6 +55,60 @@ function context(signal = new AbortController().signal) {
 }
 
 describe('SDK reception shell approval', () => {
+  it.each([true, false])('review regression: reception=%s never reuses start approval for stdin; ordinary stdin stays available', async (reception) => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.grantLocalExec();
+    const spawn = vi.mocked(childProcess.spawn).mockClear();
+    const approval = vi.fn(async () => null);
+    const tools = await toolsWithApproval(reception ? approval : undefined, 'full');
+    const started = await tools.find(tool => tool.name === 'interactive_cli_start')!.execute({ command: 'sh' }, context());
+    expect(started.isError).toBeFalsy();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const child = spawn.mock.results[0].value as childProcess.ChildProcessWithoutNullStreams;
+    const write = vi.spyOn(child.stdin, 'write');
+    const sessionId = JSON.parse(started.content).session_id;
+    const result = await tools.find(tool => tool.name === 'interactive_cli_send')!.execute({
+      session_id: sessionId, input: 'mkdir stdin-bypass',
+    }, context());
+    if (reception) {
+      expect(write).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ isError: true, content: expect.stringContaining('E_ACTION_APPROVAL_REQUIRED') });
+      expect(approval).toHaveBeenCalledTimes(1);
+    } else {
+      expect(write).toHaveBeenCalledWith('mkdir stdin-bypass\n', 'utf8');
+      expect(result.isError).toBeFalsy();
+    }
+  });
+
+  it('review regression: abort during awaited interactive preflight cannot spawn after shell approval', async () => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.grantLocalExec();
+    const spawn = vi.mocked(childProcess.spawn).mockClear();
+    const controller = new AbortController();
+    let entered!: () => void;
+    let release!: (value: null) => void;
+    const enteredPromise = new Promise<void>(resolve => { entered = resolve; });
+    const approval = vi.fn(async () => null);
+    const { createLocalTools } = await import('../../../../src/main/model/core-agent/local-tools');
+    const tools = createLocalTools({
+      userId: uid, cid: 'a2a-bidirectional', permissionMode: 'full', beforeShellApproval: approval,
+      beforeUnverifiedAction: async () => {
+        entered();
+        return new Promise<null>(resolve => { release = resolve; });
+      },
+    });
+    const pending = tools.find(tool => tool.name === 'interactive_cli_start')!.execute({ command: 'sh' }, context(controller.signal));
+    await Promise.race([enteredPromise, pending]);
+    expect(approval).toHaveBeenCalledTimes(1);
+    expect(release).toBeTypeOf('function');
+    expect(spawn).not.toHaveBeenCalled();
+    controller.abort();
+    release(null);
+    const result = await pending;
+    expect(spawn).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ isError: true, content: expect.stringContaining('E_ACTION_APPROVAL_CANCELLED') });
+  });
+
   it.each([
     ['ask', 'all_files_approval'], ['full', 'all_files_approval'], ['auto_approve', 'all_files_approval'],
     ['ask', 'all_files_auto'], ['full', 'all_files_auto'], ['auto_approve', 'all_files_auto'],

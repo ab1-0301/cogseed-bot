@@ -433,5 +433,7 @@
   "cognition.organization.permission_overrides": "Group organization cannot override the original permissions or version baselines.",
   "cognition.organization.review_all": "Review every organization result before confirming.",
   "a2a.reception.answer_failed": "I couldn't answer that just now — please ask again later.",
-  "a2a.reception.pending_reply": "This one needs my own confirmation; I will reply shortly."
+  "a2a.reception.pending_reply": "This one needs my own confirmation; I will reply shortly.",
+  "a2a.reception.shell_actor": "A2A reception assistant",
+  "a2a.reception.shell_scope": "Run this command once in the reception workspace {workspace}; valid only for this execution."
 }

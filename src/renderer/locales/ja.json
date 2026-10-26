@@ -8353,6 +8353,7 @@
   "a2a.reception.assistant_hint": "対応できるのはローカルのエージェントだけです。外部 CLI エージェントは対応しません。",
   "a2a.reception.assistant_unavailable": "このエージェントは対応できません（無効、またはこのマシン外で動作）。別のエージェントを選んでください。",
   "action_approval.reason.file_write": "受信者ワークスペースへの書き込み",
+  "action_approval.reason.a2a_reception_shell": "外部訪問者が要求したコマンドを実行するため、実行ごとに受信者の承認が必要です",
   "chat.a2a.incoming_waiting": "あなたの確認待ち",
   "a2a.peer_assistant_generic": "相手のアシスタント",
   "a2a.visitor_generic": "訪問者"

@@ -2787,6 +2787,9 @@ function createInteractiveCliStartTool(opts: LocalToolsOpts): AgentTool {
       catch { /* spawn will report the canonical error */ }
       const denied = await opts.beforeUnverifiedAction?.('interactive_cli_start', input);
       if (denied) return denied;
+      if (ctx.signal?.aborted) {
+        return { content: errText('E_ACTION_APPROVAL_CANCELLED', 'The shell action was cancelled before execution.'), isError: true };
+      }
       const view = startInteractiveCliSession({
         uid: opts.userId ?? '',
         cid: opts.cid,
@@ -2856,6 +2859,13 @@ function createInteractiveCliSendTool(opts: LocalToolsOpts): AgentTool {
     },
     async execute(input) {
       if (!getLocalExecGranted()) return deniedResult();
+      if (opts.beforeShellApproval) {
+        // Starting a shell does not authorize later commands sent through stdin.
+        return {
+          content: errText('E_ACTION_APPROVAL_REQUIRED', 'Interactive stdin is unavailable during reception. Use a separate shell action with receiver approval; do not work around this restriction.'),
+          isError: true,
+        };
+      }
       const sessionId = String(input.session_id ?? '').trim();
       if (!sessionId) return { content: errText('E_BAD_INPUT', '`session_id` is required'), isError: true };
       try {

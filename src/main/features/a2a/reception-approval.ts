@@ -11,6 +11,7 @@
 
 import * as crypto from 'node:crypto';
 import { createLogger } from '../../logger';
+import { t } from '../../i18n';
 import { requestActionApproval, type ActionApprovalResult } from '../action_approval';
 import { isA2AReceptionRequest } from '../cogseed_backend/runtime-tool-policy';
 import { isInboundMarker, parseA2AConversationMarker } from './conversation-marker';
@@ -56,8 +57,8 @@ export async function requestReceptionShellApproval(
   input: ReceptionShellApprovalInput,
   deps: Pick<ReceptionWriteApprovalDeps, 'request'> = {},
 ): Promise<string | null> {
-  const actor = 'A2A 接待助理';
-  const scope = `仅在接待工作区 ${input.workingDir} 执行这一次命令，本次有效`;
+  const actor = t('a2a.reception.shell_actor');
+  const scope = t('a2a.reception.shell_scope', { workspace: input.workingDir });
   const fingerprint = crypto.createHash('sha256').update(canonical({
     actor, action: 'bash', target: input.command, scope,
     execution: { toolName: input.toolName, command: input.command, workingDir: input.workingDir },
