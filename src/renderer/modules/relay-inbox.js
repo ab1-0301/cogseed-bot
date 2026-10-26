@@ -151,6 +151,11 @@
     const el = host();
     if (!el) return;
     const openCid = currentConversationId();
+    // 进入会话或停留期间收到终态都算已读；进行中的问题仍需留给后续结果更新。
+    if (openCid) {
+      messages = messages.filter((row) => !(row.conversationId === openCid
+        && ['answered', 'failed', 'ignored', 'answered_by_me'].includes(row.relayState)));
+    }
     // 当前会话里已经能看到问答气泡的，收件箱不再重复一遍（只留别的会话的）。
     // 例外：等本人确认的那条必须一直显示——「确认接待」只在这里，藏掉就等于
     // 打开会话后无处可确认。
@@ -170,18 +175,13 @@
   }
 
   function bind(el) {
-    // 整行可点：跳到这条消息所属的 A2A 会话（会话里才是完整问答），并把这一行收起。
+    // 整行可点：跳到所属的 A2A 会话，已读终态统一由 render 收起。
     const openRow = (node) => {
       const cid = node.getAttribute('data-relay-cid');
-      const messageId = node.getAttribute('data-relay-message');
       if (!cid) return;
       try {
         if (typeof root.setView === 'function') root.setView('conversation', cid);
-      } catch (_) { /* 视图切换失败不影响收起 */ }
-      // 等待确认的那条不收起：进了会话它变成行内行（带「确认接待」），收掉就等于
-      // 把确认入口一起删了。已处理的条目才在打开后离场。
-      const row = messageId ? find(messageId) : null;
-      if (messageId && (!row || row.relayState !== 'waiting')) drop(messageId);
+      } catch (_) { /* 切换失败时保留入口 */ }
     };
     el.querySelectorAll('[data-relay-cid][role="link"]').forEach((node) => {
       node.addEventListener('click', () => openRow(node));
@@ -536,12 +536,6 @@
         // 广播早于 boot 里 currentCid 的赋值，所以这里记下来，render 用它判断
         // 「这条消息是不是已经在当前会话里显示过了」。
         viewCid = detail.view === 'conversation' && detail.cid ? String(detail.cid) : '';
-        // 进入会话＝已读：这条会话里已处理的条目不再留着（否则回到首页又冒出来）。
-        // 等待确认的那条例外——确认入口就在它上面。
-        if (viewCid) {
-          messages = messages.filter((row) => !(row.conversationId === viewCid
-            && row.relayState && row.relayState !== 'waiting'));
-        }
         render();
       });
     } catch (_) { /* 无 DOM 事件能力 */ }

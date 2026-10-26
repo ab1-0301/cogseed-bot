@@ -17,21 +17,33 @@ const marksSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/
 interface Harness {
   stripHtml: () => string;
   stripHidden: () => boolean;
-  state: () => Array<{ messageId: string; relayState?: string }>;
   calls: Array<{ channel: string; payload: any }>;
   push: (event: unknown) => Promise<void>;
+  switchView: (view: string, cid?: string) => void;
+  clickRow: (messageId: string) => void;
 }
 
 function createHarness(): Harness {
   const calls: Array<{ channel: string; payload: any }> = [];
+  const pageEvents = new Map<string, (event: any) => void>();
+  const pushEvents = new Map<string, (event: unknown) => void>();
+  const rowClicks = new Map<string, () => void>();
   let stripHtml = '';
   let stripHidden = true;
   const strip = {
-    set innerHTML(value: string) { stripHtml = value; },
+    set innerHTML(value: string) { stripHtml = value; rowClicks.clear(); },
     get innerHTML() { return stripHtml; },
     set hidden(value: boolean) { stripHidden = value; },
     get hidden() { return stripHidden; },
-    querySelectorAll: () => [],
+    querySelectorAll: (selector: string) => {
+      if (selector !== '[data-relay-cid][role="link"]') return [];
+      return Array.from(stripHtml.matchAll(/<div\b[^>]*data-relay-message="([^"]*)"[^>]*data-relay-cid="([^"]*)"[^>]*role="link"[^>]*>/g), (match) => ({
+        getAttribute: (name: string) => ({ 'data-relay-message': match[1], 'data-relay-cid': match[2] } as Record<string, string>)[name],
+        addEventListener: (name: string, handler: () => void) => {
+          if (name === 'click') rowClicks.set(match[1], handler);
+        },
+      }));
+    },
   };
   const sandbox: Record<string, any> = {
     console: { warn: () => {} },
@@ -40,6 +52,8 @@ function createHarness(): Harness {
     document: {
       getElementById: (id: string) => (id === 'a2a-relay-strip' ? strip : null),
     },
+    addEventListener: (name: string, handler: (event: any) => void) => { pageEvents.set(name, handler); },
+    setView: (view: string, cid: string) => { pageEvents.get('cogseed:view-changed')!({ detail: { view, cid } }); },
     // 前缀让断言落在 i18n key 上，而不是某一种语言的具体文案。
     t: (key: string) => `T:${key}`,
     uiIconHtml: (name: string) => `<i data-icon="${name}"></i>`,
@@ -50,7 +64,10 @@ function createHarness(): Harness {
         calls.push({ channel, payload });
         return { ok: true };
       },
-      onPushEvent: (_channel: string, _handler: (event: unknown) => void) => () => {},
+      onPushEvent: (channel: string, handler: (event: unknown) => void) => {
+        pushEvents.set(channel, handler);
+        return () => { pushEvents.delete(channel); };
+      },
     },
   };
   sandbox.window = sandbox;
@@ -59,13 +76,15 @@ function createHarness(): Harness {
   vm.runInContext(marksSource, sandbox, { filename: 'a2a-message-marks.js' });
   vm.runInContext(source, sandbox, { filename: 'relay-inbox.js' });
   const api = sandbox.window.a2aRelayInbox;
+  api.start();
   return {
     stripHtml: () => stripHtml,
     stripHidden: () => stripHidden,
-    state: () => api._state(),
     calls,
     // 推送是同步的（渲染即刻完成）；包成 Promise 让测试读起来像异步入口。
-    push: async (event: unknown) => { api._push(event); },
+    push: async (event: unknown) => { pushEvents.get('a2a:relay')!(event); },
+    switchView: (view, cid) => { pageEvents.get('cogseed:view-changed')!({ detail: { view, cid } }); },
+    clickRow: (messageId) => { rowClicks.get(messageId)!(); },
   };
 }
 
@@ -128,7 +147,7 @@ describe('a2a relay inbox › reception decision on screen', () => {
     const harness = createHarness();
     await harness.push({ type: 'ignored', message: questionMessage, reason: 'not_contact' });
 
-    expect(harness.state()).toEqual([{ messageId: 'amsg-1', relayState: 'ignored' }]);
+    expect(harness.stripHtml()).toBe('');
     expect(harness.stripHidden()).toBe(true);
   });
 
@@ -140,7 +159,6 @@ describe('a2a relay inbox › reception decision on screen', () => {
     });
     await harness.push({ type: 'reception-result', messageId: 'amsg-1', conversationId: questionMessage.conversationId, status: 'answered' });
 
-    expect(harness.state()).toEqual([{ messageId: 'amsg-1', relayState: 'answered' }]);
     expect(harness.stripHtml()).toContain('a2a.reception.answered');
     expect(harness.stripHtml()).not.toContain('data-relay-confirm');
   });
@@ -156,5 +174,108 @@ describe('a2a relay inbox › peer marks', () => {
     expect(html).toContain('a2a.visible_to_peer');
     // 回答不需要接待决定：收件箱不会为它打开任何确认入口。
     expect(html).not.toContain('data-relay-confirm');
+  });
+});
+
+describe('a2a relay inbox › read state across page events', () => {
+  it.each(['answered', 'failed'])('consumes a question completed as %s while its conversation stays open', async (status) => {
+    const harness = createHarness();
+    harness.switchView('conversation', questionMessage.conversationId);
+    await harness.push({ type: 'question', message: questionMessage, awaitingConfirmation: false });
+    expect(harness.stripHidden()).toBe(true);
+
+    await harness.push({ type: 'reception-result', messageId: questionMessage.messageId, status });
+    expect(harness.stripHidden()).toBe(true);
+    harness.switchView('contacts');
+
+    expect(harness.stripHtml()).toBe('');
+    expect(harness.stripHidden()).toBe(true);
+  });
+
+  it('consumes a peer answer received while its conversation stays open', async () => {
+    const harness = createHarness();
+    harness.switchView('conversation', answerMessage.conversationId);
+    await harness.push({ type: 'message', message: answerMessage });
+    expect(harness.stripHidden()).toBe(true);
+    harness.switchView('contacts');
+
+    expect(harness.stripHtml()).toBe('');
+    expect(harness.stripHidden()).toBe(true);
+  });
+
+  it('keeps the waiting question and confirmation actions across views', async () => {
+    const harness = createHarness();
+    await harness.push({ type: 'question', message: questionMessage, awaitingConfirmation: true });
+
+    for (const view of ['conversation', 'contacts', 'conversation', 'contacts']) {
+      harness.switchView(view, view === 'conversation' ? questionMessage.conversationId : undefined);
+      expect(harness.stripHidden()).toBe(false);
+      expect(harness.stripHtml()).toContain(questionMessage.text);
+      expect(harness.stripHtml()).toContain('data-relay-confirm="amsg-1"');
+      expect(harness.stripHtml()).toContain('data-relay-skip="amsg-1"');
+      expect(harness.stripHtml()).toContain('data-relay-state="waiting"');
+    }
+  });
+
+  it('preserves unread rows belonging to other conversations when settling the open one', async () => {
+    const harness = createHarness();
+    const otherCid = 'a2a-abcdef0123456789abcd';
+    await harness.push({ type: 'message', message: { ...answerMessage, conversationId: otherCid } });
+    await harness.push({
+      type: 'question', message: { ...questionMessage, messageId: 'other-question', conversationId: otherCid },
+      awaitingConfirmation: false,
+    });
+    harness.switchView('conversation', questionMessage.conversationId);
+    await harness.push({ type: 'question', message: questionMessage, awaitingConfirmation: false });
+    await harness.push({ type: 'reception-result', messageId: questionMessage.messageId, status: 'answered' });
+    harness.switchView('contacts');
+
+    expect(harness.stripHidden()).toBe(false);
+    expect(harness.stripHtml()).toContain('data-relay-message="amsg-2"');
+    expect(harness.stripHtml()).toContain('data-relay-message="other-question"');
+    expect(harness.stripHtml()).toContain('data-relay-state="answered"');
+    expect(harness.stripHtml()).toContain('data-relay-state="answering"');
+    expect(harness.stripHtml()).not.toContain('data-relay-message="amsg-1"');
+    expect(harness.stripHtml().match(/data-relay-message=/g)).toHaveLength(2);
+  });
+
+  it('retains an answering question through a visit so a later completion can still update it', async () => {
+    const harness = createHarness();
+    await harness.push({ type: 'question', message: questionMessage, awaitingConfirmation: false });
+    harness.switchView('conversation', questionMessage.conversationId);
+    expect(harness.stripHidden()).toBe(true);
+    harness.switchView('contacts');
+    expect(harness.stripHtml()).toContain('data-relay-state="answering"');
+
+    await harness.push({ type: 'reception-result', messageId: questionMessage.messageId, status: 'answered' });
+    expect(harness.stripHidden()).toBe(false);
+    expect(harness.stripHtml()).toContain('data-relay-message="amsg-1"');
+    expect(harness.stripHtml()).toContain(questionMessage.text);
+    expect(harness.stripHtml()).toContain('data-relay-state="answered"');
+  });
+
+  it('consumes an unread terminal row when its conversation is opened', async () => {
+    const harness = createHarness();
+    await harness.push({ type: 'message', message: answerMessage });
+    expect(harness.stripHidden()).toBe(false);
+    harness.switchView('conversation', answerMessage.conversationId);
+    expect(harness.stripHidden()).toBe(true);
+    harness.switchView('contacts');
+
+    expect(harness.stripHtml()).toBe('');
+    expect(harness.stripHidden()).toBe(true);
+  });
+
+  it('retains completion context when clicking an answering row to open its conversation', async () => {
+    const harness = createHarness();
+    await harness.push({ type: 'question', message: questionMessage, awaitingConfirmation: false });
+    harness.clickRow(questionMessage.messageId);
+    expect(harness.stripHidden()).toBe(true);
+    harness.switchView('contacts');
+    await harness.push({ type: 'reception-result', messageId: questionMessage.messageId, status: 'answered' });
+
+    expect(harness.stripHtml()).toContain('data-relay-message="amsg-1"');
+    expect(harness.stripHtml()).toContain('data-relay-state="answered"');
+    expect(harness.stripHtml()).toContain(questionMessage.text);
   });
 });
