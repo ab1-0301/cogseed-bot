@@ -76,6 +76,34 @@ describe('系统活动列表与逐项审核', () => {
     expect(loadedNarrow.render()).not.toContain('is-drawer-open');
     expect(loadedNarrow.render()).toContain('选择一项查看详情');
   });
+  it('关闭小详情保留搜索、处理视角和页码，点击原行重开该条目', async () => {
+    const rows = Array.from({ length: 52 }, (_, i) => candidate(String(i).padStart(2, '0'), { summary: `筛选条目 ${i}`, status: 'rejected' }));
+    const loaded = loadCognitionAssets({ candidates: [
+      ...rows,
+      candidate('pending', { summary: '筛选条目 待处理' }),
+      candidate('unmatched', { summary: '其他内容', status: 'rejected' }),
+    ] }, { name: 'activity', activityView: 'done', activityDone: '1', activityQuery: '筛选条目' });
+    loaded.render();
+    await loaded.ns.activityController.handleClick(button('activity-page-select', '1'));
+    loaded.render();
+    expect(loaded.store.activityRows.map((row: any) => row.key)).toEqual(['candidate:50', 'candidate:51']);
+    await loaded.ns.activityController.handleClick(button('activity-select', 'candidate:51'));
+    expect(loaded.store.route.candidateId).toBe('51');
+    expect(loaded.render()).toContain('ca-activity-detail');
+
+    await loaded.ns.activityController.handleClick(button('activity-close'));
+    expect(loaded.store.route).toMatchObject({ candidateId: '', activityView: 'done', activityDone: '1', activityQuery: '筛选条目', activityPage: '1' });
+    expect(loaded.render()).not.toContain('ca-activity-detail');
+    expect(loaded.store.activityDetailTarget).toBeNull();
+    expect(loaded.store.activityRows.map((row: any) => row.key)).toEqual(['candidate:50', 'candidate:51']);
+
+    await loaded.ns.activityController.handleClick(button('activity-select', 'candidate:51'));
+    expect(loaded.store.route).toMatchObject({ candidateId: '51', activityView: 'done', activityDone: '1', activityQuery: '筛选条目', activityPage: '1' });
+    const reopened = loaded.render();
+    expect(reopened).toContain('ca-activity-detail');
+    expect(reopened).toContain('data-activity-key="candidate:51"');
+    expect(loaded.store.activityRows.map((row: any) => row.key)).toEqual(['candidate:50', 'candidate:51']);
+  });
   it('窄屏抽屉隔离列表，Tab 循环并在 Esc 关闭后恢复原行焦点', async () => {
     const loaded = loadCognitionAssets({ candidates: [candidate('a')] }, { name: 'activity', candidateId: 'a' }, { matchMedia: () => ({ matches: true }) });
     const html = loaded.render();
