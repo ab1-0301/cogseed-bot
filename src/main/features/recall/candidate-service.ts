@@ -2727,11 +2727,10 @@ function confirmationFields(candidate: RecallCandidateRecord) {
   };
 }
 
-function targetConfirmationIdentity(target: RecallAbilityAssetRecord) {
+function targetConfirmationIdentity(target: RecallAbilityAssetRecord, includeVersion = true) {
   return {
     id: target.id,
-    version: target.version,
-    activeVersion: abilityAssetActiveVersion(target),
+    ...(includeVersion ? { version: target.version, activeVersion: abilityAssetActiveVersion(target) } : {}),
     status: target.status,
     type: target.type,
     scopePolicy: target.scopePolicy,
@@ -2881,7 +2880,6 @@ async function promoteRecallCandidateWithGrant(
   let semantics: AbilityAssetSemantics = preflightSemantics;
   let scopePolicy = preflightScopePolicy;
   const preflightFields = confirmationFields(preflight);
-  const preflightTargetIdentity = preflightTarget ? targetConfirmationIdentity(preflightTarget) : undefined;
 
   // 所有晋升入口共用此门控。冲突扫描与晋升提交必须在同一候选池锁内完成，
   // 并以锁内新鲜读取复核，避免不同候选并发穿过相同内容的冲突门。
@@ -2943,8 +2941,18 @@ async function promoteRecallCandidateWithGrant(
       if (preflightTarget) {
         try { lockTarget = await readAbilityAsset(userId, preflightTarget.id); }
         catch { throw candidateChangedDuringConfirmation(); }
-        if (!isDeepStrictEqual(targetConfirmationIdentity(lockTarget), preflightTargetIdentity))
-          throw candidateChangedDuringConfirmation();
+        // 带 expectedVersion 的更新把版本漂移留给资产服务的唯一 CAS 报结构化
+        // 冲突；这里只拦 id/status/type/scopePolicy。没有比对面的存量候选仍
+        // 由本守卫拦版本，避免静默应用到新版本。
+        const includeTargetVersion = candidateVersionRecheckPlan(
+          scanBase.suggestedAction,
+          scanBase.targetVersionUsed,
+          options.confirmBaselineVersion,
+        ).expectedVersion === undefined;
+        if (!isDeepStrictEqual(
+          targetConfirmationIdentity(lockTarget, includeTargetVersion),
+          targetConfirmationIdentity(preflightTarget, includeTargetVersion),
+        )) throw candidateChangedDuringConfirmation();
       }
       const lockTargetSemantics = lockTarget
         ? readAbilityAssetSemantics(lockTarget as unknown as Record<string, unknown>) : {};
