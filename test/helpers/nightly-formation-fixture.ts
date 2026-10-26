@@ -104,6 +104,11 @@ export async function createNightlyCandidateFixture(userId: string, input: SaveR
   const prepared = await prepareNightlyCandidateInput(userId, input);
   const { saveRecallCandidate } = await import('../../src/main/features/recall/candidate-service');
   const candidate = await saveRecallCandidate(userId, prepared);
-  await markFixtureCaptureReady(userId, candidate);
+  // Dedup / purge-hash suppression may return an older confirmed identity whose
+  // capture fields were cleared. Still close out the synthetic capture written
+  // for this fixture attempt.
+  const captureProvenance = candidate.captureProvenance || prepared.captureProvenance;
+  if (!captureProvenance) throw new Error('fixture candidate must have nightly capture provenance');
+  await markFixtureCaptureReady(userId, { ...candidate, captureProvenance });
   return candidate;
 }

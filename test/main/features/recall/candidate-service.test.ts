@@ -697,7 +697,14 @@ describe('Recall candidate governance', () => {
     else await assets.purgeAbilityAsset('user-a', promoted.asset.id, { actor: 'user', reason: 'remove content' });
     const repeated = await createNightlyCandidateFixture('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-withdrawn-new' }] });
     expect(repeated).toMatchObject({ id: original.id, status: 'confirmed' });
-    expect(repeated.evidenceRefs).toEqual(original.evidenceRefs);
+    if (status === 'purged') {
+      // Content purge clears evidence on the candidate tombstone; suppression
+      // returns that identity rather than opening a new pending_review.
+      expect(repeated.contentPurgedAt).toEqual(expect.any(String));
+      expect(repeated.evidenceRefs).toEqual([]);
+    } else {
+      expect(repeated.evidenceRefs).toEqual(original.evidenceRefs);
+    }
     expect((await assets.readAbilityAsset('user-a', promoted.asset.id)).status).toBe(status);
   });
 

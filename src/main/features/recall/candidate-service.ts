@@ -822,6 +822,46 @@ function isSuppressedTerminalCandidate(status: RecallCandidateStatus): boolean {
   return status === 'integrated' || status === 'rejected' || status === 'ignored' || status === 'expired';
 }
 
+
+/** After purge, candidate body is cleared so fingerprint match fails. Use the
+ *  asset tombstone's purgedTextHash to keep identical re-extraction from opening
+ *  a fresh pending_review — return the prior confirmed/integrated identity. */
+async function findConfirmedCandidateSuppressedByPurge(
+  userId: string,
+  judgment: string,
+): Promise<RecallCandidateRecord | undefined> {
+  const text = String(judgment || '').trim();
+  if (!text) return undefined;
+  const { candidateTextHash } = await import('../personal_ontology_candidates');
+  const hash = candidateTextHash(text);
+  if (!hash) return undefined;
+  const { listAbilityAssets } = await import('./asset-service');
+  const purgedMatches = (await listAbilityAssets(userId))
+    .filter((asset) => asset.status === 'purged' && asset.purgedTextHash === hash);
+  if (!purgedMatches.length) return undefined;
+
+  const candidateIds = [...new Set(purgedMatches.flatMap((asset) => [
+    asset.candidateId,
+    ...(asset.sourceCandidateIds || []),
+  ]).filter((id): id is string => typeof id === 'string' && safeId(id)))];
+
+  for (const candidateId of candidateIds) {
+    const raw = await readRecallJsonRecord(userId, 'candidates', candidateId);
+    if (!raw) continue;
+    const candidate = asCandidate(raw);
+    if (candidate.status === 'confirmed' || candidate.status === 'integrated') return candidate;
+  }
+
+  const assetIds = new Set(purgedMatches.map((asset) => asset.id));
+  for (const candidate of await listRecallCandidates(userId)) {
+    if (!candidate.contentPurgedAt) continue;
+    if (!candidate.promotedAssetId || !assetIds.has(candidate.promotedAssetId)) continue;
+    if (candidate.status === 'confirmed' || candidate.status === 'integrated') return candidate;
+  }
+  return undefined;
+}
+
+
 /** Serialize ontology handoff against normal candidate promotion/rejection. */
 export function withRecallCandidateReviewLock<T>(userId: string, work: () => Promise<T>): Promise<T> {
   if (!safeId(userId)) throw new Error('invalid recall candidate owner');
@@ -1674,6 +1714,18 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
       };
     });
     return asCandidate(merged);
+  }
+  // Purge clears candidate judgment, so fingerprint dedupe cannot see the old
+  // confirmed row. Match the asset tombstone hash and keep returning that
+  // identity instead of resurrecting a pending_review for the same text.
+  if (!input.contentOrganization && !stockOrganizationProvenance && !humanInstructionProvenance) {
+    const suppressed = await findConfirmedCandidateSuppressedByPurge(userId, judgment);
+    if (suppressed) {
+      void bumpRecallCaptureStats(userId, { duplicatesSuppressed: 1 }).catch(() => {
+        // 统计失败不影响清除后同文压制。
+      });
+      return suppressed;
+    }
   }
   const record: RecallCandidateRecord = {
     schemaVersion: 1,
