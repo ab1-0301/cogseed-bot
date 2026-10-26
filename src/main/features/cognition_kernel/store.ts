@@ -431,6 +431,61 @@ function writeStoreFileSync(filePath: string, doc: CognitionStoreDocument): void
   }
 }
 
+const PURGED_AUDIT_SUMMARY = '[已清除]';
+
+/** Audit entries keep governance coordinates; only the purged object's summary loses its text. */
+function scrubAuditLine(line: Record<string, unknown>, objectId: string): boolean {
+  if (!Array.isArray(line.ops)) return false;
+  let changed = false;
+  for (const raw of line.ops) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const op = raw as Record<string, unknown>;
+    if (op.objectId !== objectId) continue;
+    if (op.summary !== PURGED_AUDIT_SUMMARY) { op.summary = PURGED_AUDIT_SUMMARY; changed = true; }
+  }
+  return changed;
+}
+
+function writeTextFileAtomicSync(filePath: string, text: string): void {
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  const fd = fs.openSync(tmp, 'w');
+  try { fs.writeFileSync(fd, text, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, filePath);
+  if (process.platform !== 'win32') {
+    const directory = fs.openSync(path.dirname(filePath), 'r');
+    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+  }
+}
+
+/** Rewrite persisted audit summaries for one purged object; malformed lines cannot
+ *  prove they are free of its text, so purge drops them. */
+function scrubCognitionAuditFile(uid: string, objectId: string): number {
+  const filePath = cognitionAuditPath(uid);
+  let text: string;
+  try { text = fs.readFileSync(filePath, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  let changed = 0;
+  let dropped = 0;
+  const kept: string[] = [];
+  for (const raw of text.split('\n')) {
+    if (!raw.trim()) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); }
+    catch { dropped += 1; continue; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { dropped += 1; continue; }
+    if (scrubAuditLine(parsed as Record<string, unknown>, objectId)) changed += 1;
+    kept.push(JSON.stringify(parsed));
+  }
+  if (!changed && !dropped) return 0;
+  if (!kept.length) fs.rmSync(filePath, { force: true });
+  else writeTextFileAtomicSync(filePath, kept.join('\n') + '\n');
+  if (dropped) log.warn('cognition audit purge dropped malformed lines', { uid, dropped });
+  return changed + dropped;
+}
+
 export interface PurgeCognitionObjectOutcome {
   removedVersions: boolean;
   pendingRemoved: number;
@@ -449,12 +504,16 @@ export async function purgeCognitionObject(uid: string, objectId: string): Promi
     const next = structuredClone(doc);
     let pendingRemoved = 0;
     next.pendingJournal = (next.pendingJournal || []).filter(entry => {
-      if (entry.objectId !== objectId) return true;
-      pendingRemoved += 1;
-      return false;
+      if (entry.objectId === objectId) {
+        pendingRemoved += 1;
+        return false;
+      }
+      if (!entry.objectId) scrubAuditLine(entry.line, objectId);
+      return true;
     });
-    const object = next.objects?.[objectId] as { statement?: string } | undefined;
+    const object = next.objects?.[objectId] as { statement?: string; title?: string } | undefined;
     if (object && typeof object.statement === 'string') object.statement = '';
+    if (object && typeof object.title === 'string') object.title = '';
     // The compatibility mirror is read by older callers; never leave the body
     // there after the canonical tombstone has been written.
     const compatibility = next.compatibility?.records?.['ability-assets']?.[objectId] as
@@ -470,6 +529,9 @@ export async function purgeCognitionObject(uid: string, objectId: string): Promi
     try { writeStoreFileSync(filePath, next); } catch (error) {
       log.warn('cognition purge journal cleanup pending', { uid, objectId, error: String(error) });
     }
+    // Audit lines carry the objectId inside ops, not at the journal-entry top
+    // level; scrub after draining so replayed and historical lines are covered.
+    scrubCognitionAuditFile(uid, objectId);
     // Delete the per-object stream only after the journal is drained: a retry
     // must not find a replayable entry that recreates it.
     fs.rmSync(versionStreamPath(uid, objectId), { force: true });
