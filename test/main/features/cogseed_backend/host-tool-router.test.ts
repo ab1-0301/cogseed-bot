@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createRuntimeToolRunner } from '../../../../src/main/features/cogseed_runtime/kernel/tools/runner';
 import { deriveRuntimeToolPolicy } from '../../../../src/main/features/cogseed_backend/runtime-tool-policy';
+import { createRuntimeActionApprovalClient } from '../../../../src/main/features/cogseed_runtime/kernel/tools/action-approval';
 
 import { createCogSeedHostToolRouter } from '../../../../src/main/features/cogseed_backend/host-tool-router';
 import * as paths from '../../../../src/main/paths';
@@ -76,6 +77,37 @@ afterEach(() => {
 });
 
 describe('CogSeed host tool router', () => {
+  it.each([
+    '/private/reception  workspace/with   spaces',
+    `/private/${'long-directory/'.repeat(90)}exact-cwd-suffix`,
+  ])('scope fidelity regression: kernel bridge displays the exact working directory %#', async cwd => {
+    const router = createCogSeedHostToolRouter();
+    const client = createRuntimeActionApprovalClient({
+      requestId: context.request.request_id, runtimeSessionId: context.request.runtime_session_id, actor: 'receiver',
+      hostToolClient: {
+        call: async (call: any) => router.handle({
+          type: 'host_tool_call', request_id: call.requestId, runtime_session_id: call.runtimeSessionId,
+          call_id: 'scope-fidelity', name: call.name, input: call.input,
+        }, context),
+      },
+    });
+    const pushed: any[] = [];
+    _setActionApprovalBroadcastForTest((_channel, payload: any) => {
+      pushed.push(payload);
+      void respondActionApproval(payload.request_id, 'deny');
+    });
+    const scope = `Run this command once in ${cwd}`;
+    expect(await client.request({
+      action: 'bash', target: 'pwd', verbatimTarget: true, scope,
+      auditTarget: 'Shell command', auditScope: 'One command', risk: 'high',
+      reasons: ['a2a_reception_shell'], execution: { command: 'pwd', cwd },
+    })).toEqual({ approved: false, code: 'E_ACTION_APPROVAL_DENIED' });
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].scope).toBe(scope);
+    expect(pushed[0].scope).toContain(cwd);
+    expect(fs.readFileSync(paths.actionApprovalAuditFile('router-user'), 'utf8')).not.toContain(cwd);
+  });
+
   function shellRunner(afterPreflight?: () => void) {
     const root = path.join(paths.userRoot('router-user'), 'local', 'shell-test');
     fs.mkdirSync(root, { recursive: true });

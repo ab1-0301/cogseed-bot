@@ -9,6 +9,35 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('reception shell action approval', () => {
   it.each([
+    '/private/reception  workspace/with   spaces',
+    `/private/${'long-directory/'.repeat(90)}exact-cwd-suffix`,
+  ])('scope fidelity regression: SDK displays the exact working directory %#', async workingDir => {
+    const fs = await import('node:fs');
+    const paths = await import('../../../../src/main/paths');
+    const i18n = await import('../../../../src/main/i18n');
+    const approvals = await import('../../../../src/main/features/action_approval');
+    const { requestReceptionShellApproval } = await import('../../../../src/main/features/a2a/reception-approval');
+    const pushed: any[] = [];
+    approvals._setActionApprovalBroadcastForTest((_channel, payload: any) => {
+      pushed.push(payload);
+      void approvals.respondActionApproval(payload.request_id, 'deny');
+    });
+    try {
+      expect(await requestReceptionShellApproval({
+        userId: 'reception-scope-user', requestId: 'scope-fidelity', runtimeSessionId: 'gchat:scope-fidelity',
+        toolName: 'bash', command: 'pwd', workingDir,
+      })).toBe('E_ACTION_APPROVAL_DENIED');
+      expect(pushed).toHaveLength(1);
+      expect(pushed[0].scope).toBe(i18n.t('a2a.reception.shell_scope', { workspace: workingDir }));
+      expect(pushed[0].scope).toContain(workingDir);
+      expect(fs.readFileSync(paths.actionApprovalAuditFile('reception-scope-user'), 'utf8')).not.toContain(workingDir);
+    } finally {
+      approvals._resetActionApprovalForTest();
+      fs.rmSync(paths.userRoot('reception-scope-user'), { recursive: true, force: true });
+    }
+  });
+
+  it.each([
     '  echo safe # comment\nmkdir hidden-after-comment  ',
     "cat <<'EOF'\nline  one\nEOF\nmkdir after-heredoc",
     `echo ${'x'.repeat(2100)}\nmkdir suffix-must-be-visible`,

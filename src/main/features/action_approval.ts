@@ -31,7 +31,7 @@ export interface ActionApprovalInput {
   action: ActionApprovalKind;
   /** Full human-readable target, delivered to the approval modal only. */
   target: string;
-  /** Shell intent only: show exact bytes instead of a compact preview. */
+  /** Shell intent only: preserve the exact command and its working-directory scope. */
   verbatimTarget?: boolean;
   /** Full human-readable least-privilege scope, delivered to the modal only. */
   scope: string;
@@ -236,7 +236,7 @@ export async function requestActionApproval(input: ActionApprovalInput): Promise
         action: input.action,
         target: input.verbatimTarget && input.action === 'bash' ? input.target : compact(input.target, 2_000),
         ...(input.verbatimTarget && input.action === 'bash' ? { target_verbatim: true } : {}),
-        scope: compact(input.scope, 1_000),
+        scope: input.verbatimTarget && input.action === 'bash' ? input.scope : compact(input.scope, 1_000),
         risk: input.risk,
         reasons: normalizedReasons(input.reasons),
         expires_at: new Date(expiresAt).toISOString(),
