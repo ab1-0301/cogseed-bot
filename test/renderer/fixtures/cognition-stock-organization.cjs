@@ -160,18 +160,19 @@ app.whenReady().then(async () => {
         await js(`(async()=>{await CogAssets.reload();CogAssets.router.go(${JSON.stringify(page === 'activity'
           ? { name: page, candidateId: sourceCandidateId } : { name: page, assetId: sourceAsset.id })});})()`);
         if (narrow) await activate(page === 'activity' ? `[data-act="activity-select"][data-id="candidate:${sourceCandidateId}"]` : `[data-act="library-select"][data-id="${sourceAsset.id}"]`);
-        await waitFor('located source link', () => js(`!!document.querySelector('[data-act="open-review-source"]')`));
-        const selector = `[data-detail-fold-key="sources"] > summary`;
-        if (!await js(`document.querySelector('[data-detail-fold-key="sources"]').open`)) {
-          await js(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+        await waitFor('located source link', () => js(`!!document.querySelector('[data-act="open-review-source"]') && document.querySelector('.ca-detail-body')?.textContent.includes('原文第 2–2 行') && document.querySelector('.ca-detail-body')?.textContent.includes(${JSON.stringify(quote)})`));
+        const folded = await js(`!!document.querySelector('[data-detail-fold-key="sources"]')`);
+        if (folded && !await js(`document.querySelector('[data-detail-fold-key="sources"]').open`)) {
+          await js(`document.querySelector('[data-detail-fold-key="sources"] > summary').focus()`);
           window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
           window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' }); await delay(100);
         }
         await js(`document.querySelector('[data-act="open-review-source"]').scrollIntoView({block:'center'})`);
         check(`${page} ${narrow ? 'narrow' : 'desktop'} shows verified source position and reachable footer`, await js(`(() => {
           const body=document.querySelector('.ca-detail-body');
+          const sourcesOpen = document.querySelector('[data-detail-fold-key="sources"]')?.open || !!document.querySelector('.ca-review-evidence:not(details)');
           return body.textContent.includes('原文第 2–2 行') && body.textContent.includes(${JSON.stringify(quote)})
-            && body.scrollWidth<=body.clientWidth && document.querySelector('[data-detail-fold-key="sources"]').open
+            && body.scrollWidth<=body.clientWidth && sourcesOpen
             && [...document.querySelectorAll('.ca-detail-footer button')].every(b=>b.getBoundingClientRect().bottom<=innerHeight);
         })()`));
         await capture(`source-${page}-${narrow ? 'narrow' : 'desktop'}`);
@@ -183,12 +184,12 @@ app.whenReady().then(async () => {
         if (sourceOnly) {
           if (narrow) await activate(page === 'activity' ? `[data-act="activity-select"][data-id="candidate:${sourceCandidateId}"]` : `[data-act="library-select"][data-id="${sourceAsset.id}"]`);
           await waitFor('legacy source link', () => js(`!!document.querySelector('[data-act="open-review-source"][data-id="${sourceCid}"]')`));
-          await js(`document.querySelector('[data-detail-fold-key="sources"]').open=true`);
+          await js(`(() => { const fold=document.querySelector('[data-detail-fold-key="sources"]'); if (fold) fold.open=true; })()`);
           // Change source availability after rendering, at the click-time IPC boundary.
           outcome.pauseOnEvidenceRead = sourceCid;
           await activate(`[data-act="open-review-source"][data-id="${sourceCid}"]`);
-          await waitFor('legacy source blocked', () => js(`!!document.querySelector('.ca-detail-source-alerts') && !document.querySelector('[data-act="open-review-source"][data-id="${sourceCid}"]')`));
-          check(`${page} ${narrow ? 'narrow' : 'desktop'} blocks a legacy source paused between render and click`, await js(`CogAssets.store.route.name===${JSON.stringify(page)} && !!document.querySelector('.ca-detail-source-alerts')`));
+          await waitFor('legacy source blocked', () => js(`!document.querySelector('[data-act="open-review-source"][data-id="${sourceCid}"]') && !!document.querySelector('.ca-detail-source-alerts, .ca-review-evidence')`));
+          check(`${page} ${narrow ? 'narrow' : 'desktop'} blocks a legacy source paused between render and click`, await js(`CogAssets.store.route.name===${JSON.stringify(page)} && !!document.querySelector('.ca-detail-source-alerts, .ca-review-evidence') && !document.querySelector('[data-act="open-review-source"][data-id="${sourceCid}"]')`));
           await key('Escape');
           await capture(`legacy-blocked-${page}-${narrow ? 'narrow' : 'desktop'}`);
           await load('features/recall/source-control.ts').resumeCognitionSource(uid, { kind: 'conversation', id: sourceCid });
@@ -196,9 +197,9 @@ app.whenReady().then(async () => {
       }
     }
     await load('features/recall/source-control.ts').pauseCognitionSource(uid, { kind: 'conversation', id: sourceCid });
-    await js(`CogAssets.reload()`);
-    await waitFor('unavailable source', () => js(`!!document.querySelector('.ca-detail-source-alerts')`));
-    check('source pause removes the attachment action and old excerpt above the collapsed source section', await js(`!!document.querySelector('.ca-detail-source-alerts')&&!document.querySelector('[data-act="open-review-source"]')&&!document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`));
+    await js(`(async()=>{await CogAssets.reload(); CogAssets.router.go({name:'overview', assetId:'synthetic-preview-asset'});})()`);
+    await waitFor('unavailable source', () => js(`!!document.querySelector('.ca-detail-body') && !document.querySelector('[data-act="open-review-source"]') && !document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`));
+    check('source pause removes the attachment action and old excerpt from the visible source section', await js(`!!document.querySelector('.ca-detail-source-alerts, .ca-review-evidence')&&!document.querySelector('[data-act="open-review-source"]')&&!document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`));
   } catch (error) { outcome.failed.push(error.stack || String(error));
     if (window) { outcome.pageError = await js(`Array.from(document.querySelectorAll('[role=dialog], .ui-toast')).map(el=>el.textContent).join('\\n')`).catch(()=>''); await capture('stock-failure').catch(()=>{}); }
   }

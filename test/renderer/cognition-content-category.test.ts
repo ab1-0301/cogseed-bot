@@ -38,7 +38,7 @@ describe('内容分类接入我的认知与系统活动', () => {
 
   it('分类详情、模型形成候选和草稿选项一致，终态只读且分类不改变能力', async () => {
     const candidate = { ...nightlyFormation(), id: 'model-a', suggestedType: 'cognition', contentCategory: 'template', summary: '周报模板', judgment: '先核对来源，再采用内容。', suggestedScope: 'general', status: 'pending_review', capabilities: { countsAsPending: true, canEdit: true, canPromote: false, canReject: true } };
-    const loaded = loadCognitionAssets({ assets: [asset('a', { contentCategory: 'rule' })], candidates: [candidate] }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ assets: [asset('a', { contentCategory: 'rule' })], candidates: [candidate] }, { name: 'activity', candidateId: 'model-a' });
     const readMode = loaded.render();
     expect(readMode).toContain('模板');
     expect(readMode).not.toContain('data-f="contentCategory"');
@@ -88,7 +88,7 @@ describe('内容分类接入我的认知与系统活动', () => {
 
   it('系统活动分类编辑进入草稿并通过既有保存修改入口传给后端', async () => {
     const candidate = { ...nightlyFormation(), id: 'candidate-a', suggestedType: 'cognition', summary: '核对方法', judgment: '先核对来源，再采用内容。', suggestedScope: 'general', status: 'pending_review', capabilities: { countsAsPending: true, canEdit: true, canPromote: true } };
-    const loaded = loadCognitionAssets({ candidates: [candidate] }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ candidates: [candidate] }, { name: 'activity', candidateId: 'candidate-a' });
     await loaded.ns.activityController.handleClick({ dataset: { act: 'activity-edit', id: candidate.id }, getAttribute: () => null });
     const card = { dataset: { candId: candidate.id, candType: 'cognition' }, querySelector: (selector: string) => selector === '[data-f="contentCategory"]' ? { value: 'method' } : null };
     loaded.ns.activityController.handleInput({ target: { dataset: { f: 'contentCategory' }, value: 'method', closest: () => card } });

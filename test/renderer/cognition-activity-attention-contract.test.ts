@@ -42,7 +42,7 @@ describe('系统活动真实需要关注合同', () => {
     const loaded = loadCognitionAssets({ candidates: [candidate('ready'), ...invalid],
       inbox: [{ id: 'orphan', kind: 'classification_conflict', title: '孤立治理问题' }],
       poCandidates: [{ candidate_id: 'old', summary: '旧内容' }],
-    }, { name: 'activity' });
+    }, { name: 'activity', candidateId: 'ready' });
     const html = loaded.render();
     expect(loaded.ns.activityModel().attention.map((row: any) => row.key)).toEqual(['candidate:ready']);
     expect(loaded.store.candidates).toHaveLength(13);
@@ -140,7 +140,7 @@ describe('系统活动真实需要关注合同', () => {
   });
 
   it('已保存只根据处理记录显示结果，缺资产结果时如实提示并保持只读', () => {
-    const loaded = loadCognitionAssets({ candidates: [candidate('saved', { status: 'confirmed', suggestedAction: 'pause' })] }, { name: 'activity', activityView: 'done' });
+    const loaded = loadCognitionAssets({ candidates: [candidate('saved', { status: 'confirmed', suggestedAction: 'pause' })] }, { name: 'activity', activityView: 'done', candidateId: 'saved' });
     const html = loaded.render();
     expect(html).toContain('保存结果待核对');
     expect(html).toContain('没有提供可定位的资产结果');

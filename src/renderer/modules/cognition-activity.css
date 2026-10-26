@@ -10,6 +10,7 @@
 #ca-root .ca-app .ca-activity-sync{margin-left:auto;font-size:12px;color:var(--text-muted,#89918c)}
 #ca-root .ca-app .ca-activity-sync[role=alert]{color:var(--color-danger,#ad4639)}
 #ca-root .ca-app .ca-activity-layout{display:grid;grid-template-columns:minmax(0,1fr) 384px;gap:20px;min-height:0;flex:1}
+#ca-root .ca-app .ca-activity-layout:not(:has(.ca-activity-detail)){grid-template-columns:minmax(0,1fr)}
 #ca-root .ca-app .ca-activity-list,#ca-root .ca-app .ca-activity-detail{border:1px solid var(--border-color,#e2e7e3);border-radius:9px;background:var(--bg-primary,#fff);min-height:0;min-width:0;overflow:hidden}
 #ca-root .ca-app .ca-activity-list{display:flex;flex-direction:column}
 #ca-root .ca-app .ca-activity-table-wrap{overflow:auto;flex:1;min-height:0}
@@ -52,8 +53,7 @@
 #ca-root .ca-app .ca-activity-processing p{margin:6px 0 0;font-size:11px}
 #ca-root .ca-app .ca-activity-scrim{display:none}
 
-@media(min-width:1101px) and (min-height:501px){#ca-root .ca-app .ca-activity-detail-head [data-act=activity-close]{display:none}
-}
+#ca-root .ca-app .ca-detail-title-actions{display:flex;align-items:center;gap:2px;flex:none}
 
 @media(max-width:1100px),(max-height:500px){#ca-root .ca-app .ca-activity-layout{grid-template-columns:minmax(0,1fr)}
 #ca-root .ca-app .ca-activity-detail{display:none}

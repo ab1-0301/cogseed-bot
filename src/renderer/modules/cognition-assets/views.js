@@ -750,7 +750,7 @@
       <rect x="${cx - 7}" y="${groundY - 24}" width="14" height="26" class="root-collar"/>`;
 
     /* 土壤：会话与采集记录的来源层。 */
-    g += `<g class="spot" ${roleBtn(`data-act="go-review" data-title="${esc(T('cognition.tree_soil_title', '系统活动：整理过程与结果都在这里'))}" data-sub="${esc(T('cognition.tree_soil_hint', '会话与记录在这里生根'))}" aria-label="${esc(T('cognition.tree_soil_label', '土壤 · 记录 {s} · 整理 {c}', { s: String(Number(info.sources || 0)), c: String(Number(info.captures || 0)) }))}"`)}>
+    g += `<g class="spot" ${roleBtn(`data-act="go-review" data-title="${esc(T('cognition.tree_soil_title', '认知生长：整理过程与结果都在这里'))}" data-sub="${esc(T('cognition.tree_soil_hint', '会话与记录在这里生根'))}" aria-label="${esc(T('cognition.tree_soil_label', '土壤 · 记录 {s} · 整理 {c}', { s: String(Number(info.sources || 0)), c: String(Number(info.captures || 0)) }))}"`)}>
       <rect x="${cx - 330}" y="${groundY + 2}" width="660" height="58" rx="12" class="soil-band"/>
       <text x="${cx}" y="${groundY + 27}" text-anchor="middle" class="soil-title">${esc(T('cognition.tree_soil_label', '土壤 · 记录 {s} · 整理 {c}', { s: String(Number(info.sources || 0)), c: String(Number(info.captures || 0)) }))}</text>
       <text x="${cx}" y="${groundY + 46}" text-anchor="middle" class="soil-sub">${esc(T('cognition.tree_soil_hint', '会话与记录在这里生根'))}</text>
@@ -1815,14 +1815,15 @@
         : switchable ? `${btn(T('cognition.prototype_edit', '修改'), 'edit-asset', { id: asset.id, primary: true, disabled: !mutationReady })}${mutationReady ? btn(T('cognition.prototype_merge', '版本归组'), 'library-show-merge', { id: asset.id }) : ''}` : '';
       const rightActions = switchable && !S.assetsError ? `${btn(T(statusOn ? 'cognition.asset_pause' : 'cognition.asset_resume', statusOn ? '暂停使用' : '恢复使用'), 'asset-action', { id: asset.id, data: { action: statusOn ? 'pause' : 'resume' } })}${btn(T('cognition.asset_delete', '删除'), 'asset-action', { id: asset.id, data: { action: 'delete' }, className: 'd' })}` : '';
       return window.uiCard({ tag: 'div', readonly: true, className: 'ca-asset-page ca-library-asset-detail', attrs: { 'data-library-asset-id': asset.id }, bodyHtml: `
-        <header class="ca-library-detail-head ca-detail-head"><div class="ca-library-detail-title"><h2>${esc(asset.title || asset.id)}</h2>${btn(T('common.close', '关闭'), 'library-close', { small: true })}</div><div class="ca-library-facts">${window.uiTag({ label: contentCategoryLabel(asset) })}${chip(!verifiedAsset ? T('cognition.asset_status_unknown', '状态未知') : statusKind === 'active' ? T('cognition.library_active', '启用') : statusKind === 'paused' ? T('cognition.library_paused', '暂停') : statusKind === 'deleted' ? T('cognition.library_deleted', '已删除') : statusKind === 'archived' ? (asset.mergedInto ? T('cognition.library_merged', '已归并') : T('cognition.library_archived', '归档')) : statusKind === 'revoked' ? T('cognition.asset_status.revoked', '已撤回') : statusKind === 'purged' ? T('cognition.asset_status.purged', '已清除') : T('cognition.asset_status_unknown', '状态未知'), 'line')}<span class="note">${esc(T(switchable ? 'cognition.prototype_active_version' : 'cognition.library_saved_version', switchable ? '在用 v{n}' : '保存版本 v{n}', { n: String(asset.activeVersion || asset.version || T('cognition.activity_version_unknown', '版本未记录')) }))}</span></div></header>
+        <header class="ca-library-detail-head ca-detail-head"><div class="ca-library-detail-title"><h2>${esc(asset.title || asset.id)}</h2>${detailTitleActions({ expandAct: options.presentation === 'expanded' ? '' : 'library-expand', closeAct: options.presentation === 'expanded' ? 'library-expand-close' : 'library-close' })}</div><div class="ca-library-facts">${window.uiTag({ label: contentCategoryLabel(asset) })}${chip(!verifiedAsset ? T('cognition.asset_status_unknown', '状态未知') : statusKind === 'active' ? T('cognition.library_active', '启用') : statusKind === 'paused' ? T('cognition.library_paused', '暂停') : statusKind === 'deleted' ? T('cognition.library_deleted', '已删除') : statusKind === 'archived' ? (asset.mergedInto ? T('cognition.library_merged', '已归并') : T('cognition.library_archived', '归档')) : statusKind === 'revoked' ? T('cognition.asset_status.revoked', '已撤回') : statusKind === 'purged' ? T('cognition.asset_status.purged', '已清除') : T('cognition.asset_status_unknown', '状态未知'), 'line')}<span class="note">${esc(T(switchable ? 'cognition.prototype_active_version' : 'cognition.library_saved_version', switchable ? '在用 v{n}' : '保存版本 v{n}', { n: String(asset.activeVersion || asset.version || T('cognition.activity_version_unknown', '版本未记录')) }))}</span></div></header>
         <div class="ca-library-detail-body ca-detail-body">
           ${topControl && statusKind !== 'deleted' ? topControl : ''}${recommendWarn}${!verifiedAsset ? `<p class="note" role="alert">${esc(T('cognition.library_invalid_readonly', '这条记录的类型或状态无法核对，未计入正式库；当前仅可查看原文与记录。'))}</p>` : ''}${S.assetsError ? `<p class="note" role="alert">${esc(T('cognition.library_stale_readonly', '当前显示上次读取的内容；请刷新核对后再修改。'))}</p>` : ''}
-          ${cognitionContentFields(asset)}${typeHint}
-          ${cognitionRelated(asset, { fold: true })}${cognitionSources(asset.evidenceRefs, 'asset:' + asset.id, { fold: true })}
+          ${cognitionContentFields(asset, { part: 'body' })}${typeHint}
+          ${cognitionContentFields(asset, { part: 'boundary', omitUseHint: true })}
+          ${cognitionSources(asset.evidenceRefs, 'asset:' + asset.id, { listDetail: true })}
+          ${cognitionRelated(asset)}
           ${switchable && !mutationReady && !S.assetsError ? `<p class="note">${esc(T('cognition.library_restart_hint', '当前后台版本较旧，重启 CogSeed 后可修改内容。'))}</p>` : ''}
-          ${lineage}${formationSection}${relatedSection}
-          ${cognitionHistory(`<div class="ca-library-deep-links">${btn(T('cognition.library_sources', '来源与证据'), 'library-show-sources', { id: asset.id })}${btn(T('cognition.library_versions', '版本与比较'), 'library-show-versions', { id: asset.id })}${btn(T('cognition.library_records', '使用与管理记录'), 'library-show-records', { id: asset.id })}</div>`)}
+          ${cognitionHistory(`<div class="ca-library-deep-links">${btn(T('cognition.library_sources', '来源与证据'), 'library-show-sources', { id: asset.id })}${btn(T('cognition.library_versions', '版本与比较'), 'library-show-versions', { id: asset.id })}${btn(T('cognition.library_records', '使用与管理记录'), 'library-show-records', { id: asset.id })}</div>${lineage}${formationSection}${relatedSection}`)}
           ${statusKind === 'deleted' ? `<p class="note" role="status">${esc(restoreHint)}</p>` : ''}
         </div>
         <footer class="ca-library-detail-footer ca-detail-footer">${leftActions ? `<div class="ca-library-footer-left">${leftActions}</div>` : ''}${rightActions ? `<div class="ca-library-footer-right">${rightActions}</div>` : ''}</footer>
@@ -1861,6 +1862,22 @@
     </div>`;
   }
 
+  function detailTitleActions(options = {}) {
+    const buttons = [];
+    if (options.expandAct && typeof window.uiIconButton === 'function') {
+      buttons.push(window.uiIconButton({
+        icon: 'expand-detail', label: T('cognition.detail_expand', '展开详情'), size: 'sm',
+        attrs: { 'data-act': options.expandAct },
+      }));
+    }
+    if (options.closeAct && typeof window.uiIconButton === 'function') {
+      buttons.push(window.uiIconButton({
+        icon: 'x', label: T('common.close', '关闭'), size: 'sm',
+        attrs: { 'data-act': options.closeAct },
+      }));
+    }
+    return `<div class="ca-detail-title-actions">${buttons.join('')}</div>`;
+  }
   // Both pages render the same version-owned content; actions remain page-owned.
   function cognitionContentFields(content, options = {}) {
     const missing = T('cognition.activity_not_recorded', '未记录');
@@ -1868,13 +1885,17 @@
     const text = value => Array.isArray(value) ? value.join('；') || missing : String(value || missing);
     const value = (key, className = '') => controls[key] || `<p class="content-text ${className}">${esc(text(content[key]))}</p>`;
     const section = (label, html, cls = '') => `<section class="ca-library-content ${cls}"><h3>${esc(label)}</h3>${html}</section>`;
-    return section(T(options.ontologyOnly ? 'cognition.ontology_proposal_description' : 'cognition.asset_content_section', options.ontologyOnly ? '完整变更说明' : '内容'), value('statement', 'ca-asset-body'))
-      + section(T('cognition.detail_future_use', '用途'), options.ontologyOnly && !content.value ? `<p>${esc(T('cognition.detail_not_applicable', '不适用'))}</p>` : value('value'))
-      + `<section class="ca-prototype-boundaries"><h3>${esc(T('cognition.asset_boundary_section', '使用边界'))}</h3>
-        <p class="note">${esc(T('cognition.library_use_hint', '启用不代表所有任务自动使用；仍需满足范围、来源与任务条件。'))}</p>
+    const part = options.part || 'all';
+    const body = section(T(options.ontologyOnly ? 'cognition.ontology_proposal_description' : 'cognition.asset_content_section', options.ontologyOnly ? '完整变更说明' : '内容'), value('statement', 'ca-asset-body'))
+      + section(T('cognition.detail_future_use', '用途'), options.ontologyOnly && !content.value ? `<p>${esc(T('cognition.detail_not_applicable', '不适用'))}</p>` : value('value'));
+    const boundary = `<section class="ca-prototype-boundaries"><h3>${esc(T('cognition.asset_boundary_section', '使用边界'))}</h3>
+        ${options.omitUseHint ? '' : `<p class="note">${esc(T('cognition.library_use_hint', '启用不代表所有任务自动使用；仍需满足范围、来源与任务条件。'))}</p>`}
         ${controls.scope ? `<div class="field"><span>${esc(T('cognition.library_scope', '使用范围'))}</span>${controls.scope}</div>` : assetLibraryScopeSection(content)}
         <dl><dt>${esc(T('cognition.detail_conditions', '适用条件'))}</dt><dd>${value('applicableWhen')}</dd>
         <dt>${esc(T('cognition.detail_exceptions', '禁止与例外'))}</dt><dd>${value('forbiddenWhen')}</dd></dl></section>`;
+    if (part === 'body') return body;
+    if (part === 'boundary') return boundary;
+    return body + boundary;
   }
   function detailFoldSection(key, label, html, options = {}) {
     return `<details class="details ${esc(options.className || '')}" data-detail-fold-key="${esc(key)}"${options.open ? ' open' : ''}><summary>${esc(label)}</summary>${html}</details>`;
@@ -1945,7 +1966,7 @@
       + detailFoldSection('sources', label, content, { open: options.open, className: 'ca-review-evidence' });
   }
   function cognitionSources(refs = [], stateKey, options = {}) {
-    const parts = cognitionSourceParts(refs, stateKey, !!options.fold);
+    const parts = cognitionSourceParts(refs, stateKey, options.listDetail != null ? !!options.listDetail : !!options.fold);
     const content = !refs.length && options.empty !== undefined ? options.empty : options.fold ? parts.content : parts.rows;
     return cognitionSourceSection(`${options.before || ''}${content}${options.after || ''}`, {
       ...options, alerts: (options.alerts || '') + parts.alerts,
@@ -1959,7 +1980,7 @@
   // Move nodes rather than recreate controls: summary actions, field values,
   // native keyboard behavior and business-owned open state stay on their nodes.
   function styleDetailDisclosures(root) {
-    const details = root?.querySelectorAll?.('.ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body details') || [];
+    const details = root?.querySelectorAll?.('.ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body details, .ca-detail-expand .ca-detail-body details') || [];
     for (const detail of details) {
       if (detail.classList.contains('ca-detail-disclosure')) continue;
       const summary = Array.from(detail.children).find(child => child.tagName === 'SUMMARY');
@@ -2210,7 +2231,7 @@
     } catch (error) { dialog.dialog.querySelector('.ui-modal__body').textContent = NS.recallErrorText(error); }
     return dialog;
   };
-  NS.renderLibraryAssetDetail = (asset, route = {}) => assetDetail(asset, route, { compact: true });
+  NS.renderLibraryAssetDetail = (asset, route = {}, options = {}) => assetDetail(asset, route, { compact: true, ...options });
 
   /** 存量治理：同义资产归并面板——同类型的其他条目可选为
    *  归并目标，本条版本链并入它（本条归档、较新内容为在用）。 */
@@ -2945,15 +2966,15 @@
     });
     return `<section class="ca-settings-page">${hero(
       T('cognition.organize_settings_title', '资产设置'),
-      T('cognition.settings_nightly_confirmation_flow', '从对话中发现新认知，整理已有认知与本体；在系统活动查看建议和处理结果。'),
+      T('cognition.settings_nightly_confirmation_flow', '从对话中发现新认知，整理已有认知与本体；在认知生长查看建议和处理结果。'),
     )}<div class="ca-settings-shell">
       <div class="ca-settings-cards" aria-label="${esc(T('cognition.settings_policy_label', '认知资产设置'))}">
-        ${NS.assetSettings.settingCard({
+        <div id="ca-settings-organize" tabindex="-1">${NS.assetSettings.settingCard({
           title: T('cognition.settings_discovery_title', '夜间发现'),
           hint: T('cognition.settings_discovery_hint', '检查新对话与新增消息，整理已有认知与本体，包括内容合并与拆分。'),
           controls: `${discoveryPill}${switchHtml(T('cognition.settings_discovery_switch', '允许夜间发现'), nightlyOn, 'nightly-toggle', stateUnknown)}${scanButton}${discovery.state === 'running' ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : ''}`,
           bodyHtml: `<p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p><p class="note">${esc(T('cognition.settings_organization_hint', '没有新对话时，整理已有内容。整理建议经你确认后保存；连续 3 个模型处理任务失败时停止本轮，保留进度。'))}</p>${NS.assetSettings.modelControls()}`,
-        })}
+        })}</div>
         ${NS.assetSettings.autoApprovalControls()}
         ${runtimeCard}
       </div>
@@ -3405,9 +3426,9 @@
       ? disclosureSelectors.filter((selector) => previousScroll.querySelector(selector)?.open)
       : [];
     lastRenderKey = key;
-    // 候选详情归「待我处理」、整理详情与大扫除报告归「系统活动」；
+    // 候选详情归「待我处理」、整理详情与大扫除报告归「认知生长」；
     // interactive-tour 靠 data-cognition-page-link="assets"/"captures" 定位 tab。
-    // 五个顶级入口（树 / 本体 / 我的认知 / 系统活动 / 设置，
+    // 五个顶级入口（树 / 本体 / 我的认知 / 认知生长 / 设置，
     // 收敛：独立待我处理下线）；activity 承接候选详情、captureId、cleanup
     // 报告与旧 review 深链；未知路由回到我的认知。
     const activeTab = route.name === 'activity' || route.name === 'cleanup' || route.captureId || route.candidateId ? 'activity'
@@ -3571,10 +3592,10 @@
     //（onChange 监听器注册顺序早于 boot 的渲染监听，不能放 app.js 的 notify 里）。
   }
   NS.render = render;
-  // 系统活动·已处理视角复用的只读分区（改进分析： 随 viewOrganizeTasks
+  // 认知生长·已处理视角复用的只读分区（改进分析： 随 viewOrganizeTasks
   // 退役自 activity 主视图迁出，仍由本文件渲染）。
   NS.improvementAnalysisSection = improvementAnalysisSection;
-  // 系统活动·已处理视角的本体保存记录区（最近保存与纠正，精确版本链接；
+  // 认知生长·已处理视角的本体保存记录区（最近保存与纠正，精确版本链接；
   // 保存不代表任务已采用）。
   NS.ontologyActivitySection = () => ontologyDirectorySection(true);
   // 共享渲染件：个人本体页复用资产页同一套
@@ -3582,5 +3603,5 @@
   // render 内部（闭包捕获每帧状态），不在此列。
   // resolveSourceRef 一并导出：五处来源展示与用例都
   // 认这一份解析结果，避免测试各自复制一套判据。
-  NS.ui = { cognitionHistory, savedDecisionContent, cognitionSourceParts, cognitionSourceSection, cognitionSourceRows, cognitionContentFields, cognitionRelated, cognitionSources, versionContent, broughtInCountFor, broughtInCountsFor, chip, assetStatusChip, resolveSourceRef, evidenceChip, btn, roleBtn, hero, empty, sectionHead, termNote, otherActions, CATEGORIES, categoryLabel, CONTENT_CATEGORIES, contentCategoryOf, contentCategoryLabel, contentCategorySelect, evidenceChipParts, isKstarEvidenceRef, isLiveKstarEvidenceRef, evidenceGroupsHtml, stripMarkdown, attributionLabel, sourceRefKind, sourceIndex, reviewOutcomeText, stripInternalIds, foldValue, kstarEpisodeSection };
+  NS.ui = { cognitionHistory, savedDecisionContent, cognitionSourceParts, cognitionSourceSection, cognitionSourceRows, cognitionContentFields, cognitionRelated, cognitionSources, versionContent, broughtInCountFor, broughtInCountsFor, chip, assetStatusChip, resolveSourceRef, evidenceChip, btn, roleBtn, hero, empty, sectionHead, termNote, otherActions, CATEGORIES, categoryLabel, CONTENT_CATEGORIES, contentCategoryOf, contentCategoryLabel, contentCategorySelect, evidenceChipParts, isKstarEvidenceRef, isLiveKstarEvidenceRef, evidenceGroupsHtml, stripMarkdown, attributionLabel, sourceRefKind, sourceIndex, reviewOutcomeText, stripInternalIds, foldValue, kstarEpisodeSection, detailTitleActions };
 })();

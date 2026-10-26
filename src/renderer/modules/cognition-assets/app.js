@@ -187,7 +187,18 @@
             }
             break;
           }
-          case 'go-organize-settings': router.go({ name: 'settings' }); break;
+          case 'go-organize-settings': {
+            router.go({ name: 'settings' });
+            const focusOrganize = () => {
+              const node = document.getElementById('ca-settings-organize');
+              if (!node) return;
+              node.scrollIntoView({ block: 'start' });
+              if (typeof node.focus === 'function') node.focus({ preventScroll: true });
+            };
+            if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(focusOrganize));
+            else focusOrganize();
+            break;
+          }
           case 'auto-approval-toggle':
             await NS.assetSettings.toggleAutoApproval();
             break;
@@ -418,7 +429,9 @@
           return;
         }
       }
-      if (event.key === 'Escape' && (S.route.assetId || S.route.experienceId)) router.back();
+      const overlay = document.querySelector?.('.ui-modal:not([hidden]), .ca-modal:not([hidden]), .chat-file-viewer.is-open');
+      const overlayOpen = !!overlay && (typeof overlay.getClientRects !== 'function' || (!overlay.closest?.('[hidden]') && overlay.getClientRects().length > 0));
+      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && (S.route.assetId || S.route.experienceId)) router.back();
     });
     // 树光斑悬停提示（原型 #tip 行为）：.spot 自带 data-title/data-sub，
     // 详情异步补数会触发整页重画；短期保存编辑中的控件值，views.js 会从

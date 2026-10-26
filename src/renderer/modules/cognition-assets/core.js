@@ -1355,9 +1355,9 @@
     { id: 'overview', titleKey: 'cognition.tab_overview', title: '我的认知' },
     { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' },
     // 认知资产全量重构：独立「待我处理」页签下线——全部
-    // 治理动作收敛到「系统活动」的需要关注/已处理；旧 review 路由在
+    // 治理动作收敛到「认知生长」的需要关注/已处理；旧 review 路由在
     // router.go 归一化到 activity，深链与历史栈不断。
-    { id: 'activity', titleKey: 'cognition.tab_activity', title: '系统活动' },
+    { id: 'activity', titleKey: 'cognition.tab_activity', title: '认知生长' },
     { id: 'settings', titleKey: 'cognition.tab_settings', title: '资产设置' },
   ];
   NS.TABS = TABS;
@@ -1368,8 +1368,8 @@
       const opts = options || {};
       const current = store.route;
       // 旧路由名归一：tree 暂时回到我的认知；
-      // organize→系统活动、organize-settings→设置、experiences→我的
-      // 认知·经验档；review（已下线的独立待我处理页）→系统活动·需要关注。
+      // organize→认知生长、organize-settings→设置、experiences→我的
+      // 认知·经验档；review（已下线的独立待我处理页）→认知生长·需要关注。
       // 在入栈/落 store 前归一，app.js 的 onChange 钩子读到的恒为新名。
       let target = next || {};
       const legacyName = String(target.name || '');
@@ -2097,7 +2097,7 @@
      *  产候选"为前提。与现值逐字段比对，无实际修改不提交——后端没有内容
      *  等价检查，相同内容也会 bump 出空版本。 */
     async editAsset(assetId) {
-      const card = document.querySelector('.ca-asset-edit');
+      const card = document.querySelector('.ca-detail-expand .ca-asset-edit') || document.querySelector('.ca-library-detail:not(.is-mirror) .ca-asset-edit') || document.querySelector('.ca-asset-edit');
       if (!card) return;
       const asset = requireLibraryAsset(assetId);
       const editDraft = (store.assetEditDrafts || {})[String(assetId)] || {};
@@ -2490,7 +2490,7 @@
   };
 
   /** 会话头部的认知衔接行落点：原「待我处理」页已
-   *  下线，统一去向＝「系统活动」需要关注（本会话的候选就在那排队）。
+   *  下线，统一去向＝「认知生长」需要关注（本会话的候选就在那排队）。
    *  conversation-info.js 调用；不依赖调用方已在认知资产页。 */
   window.openCognitionReview = function openCognitionReview() {
     showRecallPanel();

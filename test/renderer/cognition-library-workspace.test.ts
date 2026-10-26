@@ -6,7 +6,7 @@ const click = (act: string, id = '') => ({ dataset: { act, id }, disabled: false
 const tableIds = (html: string) => [...html.matchAll(/<tr role="button"[^>]*data-act="library-select"[^>]*data-id="([^"]+)"/g)].map(match => match[1]);
 
 describe('我的认知列表工作台', () => {
-  it('通过真实输入控制器搜索标题、正文和可读范围，重置分页并更新详情选择', async () => {
+  it('通过真实输入控制器搜索标题、正文和可读范围，重置分页且不预选详情', async () => {
     const loaded = loadCognitionAssets({ assets: [asset('title', { title: '项目验收' }), asset('body', { statement: '先检查证据链' }), asset('scope', { scopePolicy: { workspaceIds: ['ws-product'] } })], assetScopeOptions: { status: 'ready', agents: [], spaces: [{ space_id: 'ws-product', name: '产品工作区' }] } }, { name: 'overview' });
     for (const [query, expected] of [['项目验收', 'title'], ['证据链', 'body'], ['产品工作区', 'scope']]) {
       loaded.ns.library.state.page = 5;
@@ -14,7 +14,7 @@ describe('我的认知列表工作台', () => {
       expect(loaded.ns.library.state.page).toBe(1);
       expect(loaded.ns.library.filtered().map((a: any) => a.id)).toEqual([expected]);
       expect(tableIds(loaded.render())).toEqual([expected]);
-      expect(loaded.store.route.assetId).toBe(expected);
+      expect(loaded.store.route.assetId).toBe('');
     }
   });
 
@@ -75,12 +75,12 @@ describe('我的认知列表工作台', () => {
     expect(loaded.ns.library.filtered().map((a: any) => a.id)).toEqual(['b', 'a', 'c']);
   });
 
-  it('20条分页选择当前页第一条，过滤后页码回到有效范围', async () => {
+  it('20条分页不预选详情，过滤后页码回到有效范围', async () => {
     const loaded = loadCognitionAssets({ assets: Array.from({ length: 45 }, (_, i) => asset(String(i).padStart(2, '0'))) }, { name: 'overview' });
     expect(tableIds(loaded.render())).toHaveLength(20);
     await loaded.ns.library.handleClick(click('library-page', '1'));
     expect(tableIds(loaded.render())).toEqual(Array.from({ length: 20 }, (_, i) => String(i + 20).padStart(2, '0')));
-    expect(loaded.store.route.assetId).toBe('20');
+    expect(loaded.store.route.assetId).toBe('');
     await loaded.ns.library.handleClick(click('library-page', '1'));
     expect(tableIds(loaded.render())).toEqual(['40', '41', '42', '43', '44']);
     await loaded.ns.library.handleInput({ target: { id: 'ca-library-search', value: '正文 44' } });
@@ -143,6 +143,33 @@ describe('我的认知列表工作台', () => {
     expect(loaded.ns.library.state.drawer).toBe(false);
     expect(row.focus).toHaveBeenCalled();
     expect(loaded.render()).not.toContain('is-drawer-open');
+  });
+
+  it('未选择时列表不含详情，展开后关闭弹窗仍留小详情，再关闭才回到全宽', async () => {
+    const loaded = loadCognitionAssets({ assets: [asset('a'), asset('b')] }, { name: 'overview' });
+    expect(loaded.render()).not.toContain('ca-library-detail');
+    await loaded.ns.library.handleClick(click('library-select', 'a'));
+    let html = loaded.render();
+    expect(html).toContain('ca-library-detail');
+    expect(html).toContain('aria-label="展开详情"');
+    expect(html).toContain('data-act="library-expand"');
+    expect(html).toContain('data-act="library-close"');
+    expect(html.indexOf('data-act="library-expand"')).toBeLessThan(html.indexOf('data-act="library-close"'));
+    expect(html).not.toContain('ca-detail-expand');
+    await loaded.ns.library.handleClick(click('library-expand'));
+    html = loaded.render();
+    expect(html).toContain('class="ca-detail-expand"');
+    expect(html).toContain('data-detail-mirror="true"');
+    expect(html).toContain('正文 a');
+    await loaded.ns.library.handleClick(click('library-expand-close'));
+    html = loaded.render();
+    expect(html).not.toContain('ca-detail-expand');
+    expect(html).toContain('ca-library-detail');
+    expect(loaded.store.route.assetId).toBe('a');
+    await loaded.ns.library.handleClick(click('library-close'));
+    expect(loaded.store.route.assetId).toBe('');
+    expect(loaded.render()).not.toContain('ca-library-detail');
+    expect(loaded.ns.library.state.query).toBe('');
   });
 
   it('关闭小详情保留搜索、筛选和页码，点击原行重开该条目', async () => {
@@ -239,5 +266,13 @@ describe('正式库不会将异常或读取失败伪装成已保存的正常认�
     await loaded.ns.library.handleKeydown({ key: 's', ctrlKey: true, isComposing: true, preventDefault: vi.fn() });
     await loaded.ns.library.handleKeydown({ key: 's', ctrlKey: true, keyCode: 229, preventDefault: vi.fn() });
     expect(save.click).not.toHaveBeenCalled();
+  });
+
+  it('深链打开不在当前列表里的条目时，不用空库引导代替列表', () => {
+    const html = loadCognitionAssets({ assets: [asset('gone', { status: 'deleted' })] }, { name: 'overview', assetId: 'gone' }).render();
+    expect(html).toContain('ca-library-detail');
+    expect(html).toContain('当前筛选下无其他条目');
+    expect(html).not.toContain('这里还没有已保存的认知');
+    expect(html).not.toContain('data-act="go-review"');
   });
 });

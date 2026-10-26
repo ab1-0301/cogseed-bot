@@ -13,7 +13,7 @@ const snapshot = { records: { [module.id]: module, [before.id]: before } };
 
 describe('认知与本体共同确认的真实详情', () => {
   it('同一个保存按钮前展示R原值、新值、版本、来源、适用边界与共同保存影响', () => {
-    const loaded = loadCognitionAssets({ candidates: [candidate()], ontologySnapshot: snapshot }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ candidates: [candidate()], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' });
     const html = loaded.render();
     for (const text of ['一起确认的本体变化', 'R · 规则与约束', '原 v2 → 新 v3', before.requirement, after.requirement, '排查故障', after.exception, '表达偏好原始讨论', '后续纠正讨论', plan.reason, plan.evidence[0], '2026-10-14', '不会只保存其中一半', '未接入自动执行']) expect(html).toContain(text);
     expect(html.indexOf('ca-review-formation')).toBeLessThan(html.indexOf('ca-review-impact'));
@@ -26,13 +26,13 @@ describe('认知与本体共同确认的真实详情', () => {
     const project = { id: 'project-private-id', kind: 'entity', name: '项目甲' };
     const fact = { id: 'fact-private-id', kind: 'assertion', version: 1, status: 'active', access: 'owner_only', certainty: 'inferred', subjectId: subject.id, definitionId: relation.id, object: { kind: 'entity', id: project.id }, validity: { from: '2026-09-01', until: '2026-10-14', timezone: 'Asia/Shanghai' }, source: { label: '负责人讨论' } };
     const factPlan = { ...plan, previewChanges: [{ intent: 'change', recordId: fact.id, box: 'A', before: fact, after: { ...fact, version: 2, object: { kind: 'literal', value: '示例人员乙接手' }, validity: { ...fact.validity, from: '2026-10-14', until: null } } }] };
-    const html = loadCognitionAssets({ candidates: [candidate({ ontologyFormation: factPlan })], ontologySnapshot: { records: { [subject.id]: subject, [relation.id]: relation, [project.id]: project } } }, { name: 'activity' }).render();
+    const html = loadCognitionAssets({ candidates: [candidate({ ontologyFormation: factPlan })], ontologySnapshot: { records: { [subject.id]: subject, [relation.id]: relation, [project.id]: project } } }, { name: 'activity', candidateId: 'cognition-proposal' }).render();
     for (const text of ['A · 具体情况与依据', '示例人员甲', '负责', '项目甲', '示例人员乙接手', '2026-09-01', '未设结束日期', '仅本人查看', '推测']) expect(html).toContain(text);
     for (const privateId of [subject.id, relation.id, project.id, fact.id]) expect(html).not.toContain(privateId);
   });
   it('T变化可以人工确认；计划阻断时正式保存禁用并显示原因，不能凭旧能力绕过', () => {
     const tPlan = { ...plan, requiresTReview: true, previewChanges: [{ intent: 'create', box: 'T', after: { id: 'definition-private-id', kind: 'definition', name: '<负责人>', description: '<script>alert(1)</script>', version: 1, status: 'active', access: 'task', definitionKind: 'relation', valueType: 'entity', cardinality: 'one', cardinalityAnchor: 'subject', subjectTypes: [], objectTypes: [], source: { label: '原文说明' } } }] };
-    const loaded = loadCognitionAssets({ candidates: [candidate({ ontologyFormation: tPlan })], ontologySnapshot: snapshot }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ candidates: [candidate({ ontologyFormation: tPlan })], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' });
     let html = loaded.render();
     expect(html).toContain('必须由你人工确认');
     expect(html).toContain('&lt;负责人&gt;');
@@ -48,7 +48,7 @@ describe('认知与本体共同确认的真实详情', () => {
   it('正文相同但本体变化不同的建议不合并，已处理保留变化且只读', () => {
     const first = candidate();
     const second = candidate({ id: 'another', ontologyFormation: { ...plan, candidateId: 'another', commandId: 'another-command', previewChanges: [{ ...plan.previewChanges[0], after: { ...after, exception: '另一范围' } }] } });
-    const loaded = loadCognitionAssets({ candidates: [first, second], ontologySnapshot: snapshot }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ candidates: [first, second], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' });
     expect(loaded.ns.activityModel().attention).toHaveLength(2);
     loaded.store.candidates = [candidate({ status: 'confirmed', promotedAssetId: 'saved-asset', processingActor: '系统自动确认', processingReason: '依据完整且无冲突' })];
     loaded.store.route.activityView = 'done';
@@ -62,7 +62,7 @@ describe('认知与本体共同确认的真实详情', () => {
   it('关联已有对象以名称打开本体，新对象保存前不提供假入口；工程审核码不作为正文上屏', () => {
     const refs = [{ moduleId: module.id, recordId: before.id, versionPolicy: 'current', sharedBody: true }, { moduleId: module.id, recordId: 'new-private-id', versionPolicy: 'pinned', targetVersion: 1 }];
     const newRecord = { ...after, id: 'new-private-id', name: '新增偏好', version: 1 };
-    const loaded = loadCognitionAssets({ candidates: [candidate({ ontologyFormation: { ...plan, refs, previewChanges: [...plan.previewChanges, { box: 'R', intent: 'create', after: newRecord }] }, autoReview: { eligible: false, reasons: ['structure_requires_individual_review', '已发现明确冲突，需要核对原文'] } })], ontologySnapshot: snapshot }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ candidates: [candidate({ ontologyFormation: { ...plan, refs, previewChanges: [...plan.previewChanges, { box: 'R', intent: 'create', after: newRecord }] }, autoReview: { eligible: false, reasons: ['structure_requires_individual_review', '已发现明确冲突，需要核对原文'] } })], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' });
     const html = loaded.render();
     expect(html).toContain('与认知共用正文及有效版本');
     expect(html).toMatch(/<button(?![^>]*disabled)[^>]*data-act="open-ontology"[^>]*data-record-id="rule-private-id"/);
@@ -76,7 +76,7 @@ describe('认知与本体共同确认的真实详情', () => {
   });
   it('独立原文核查原因用人话说明，隐藏工程码和私有坐标且仍可人工确认', () => {
     const reasons = ['candidate_semantic_support_failed:private-source-id', 'candidate_semantic_support_unavailable', 'candidate_semantic_support_changed:private-candidate-id'];
-    const loaded = loadCognitionAssets({ candidates: [candidate({ autoReview: { eligible: false, reasons } })], ontologySnapshot: snapshot }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ candidates: [candidate({ autoReview: { eligible: false, reasons } })], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' });
     const html = loaded.render();
     expect(html).toContain('原文不足以支持整条认知或关联本体变化，请人工核对。');
     expect(html).toContain('暂未完成独立原文核查，请人工核对。');
@@ -88,7 +88,7 @@ describe('认知与本体共同确认的真实详情', () => {
     const original = candidate();
     const changed = candidate({ judgment: '新的用户修改', ontologyFormation: { ...plan, blockedReasons: ['candidate_edited_requires_ontology_review'] } });
     const invoke = vi.fn(async () => ({ ok: true, candidate: changed }));
-    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity' }, { cogseed: { invoke } });
+    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' }, { cogseed: { invoke } });
     await loaded.ns.actions.adoptCandidate(original.id, { judgment: '新的用户修改', suggestedScope: 'general' });
     expect(invoke).toHaveBeenCalledOnce();
     expect(invoke).toHaveBeenCalledWith('recall.candidates.update', expect.objectContaining({ judgment: '新的用户修改' }));
@@ -103,7 +103,7 @@ describe('认知与本体共同确认的真实详情', () => {
     const original = candidate({ ontologyFormation: { ...plan, blockedReasons: ['candidate_edited_requires_ontology_review'] } });
     let complete!: (value: unknown) => void;
     const invoke = vi.fn(() => new Promise(resolve => { complete = resolve; }));
-    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity' }, { cogseed: { invoke } });
+    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' }, { cogseed: { invoke } });
     const pending = loaded.ns.actions.recheckCandidateFormation(original.id);
     await loaded.ns.actions.recheckCandidateFormation(original.id);
     expect(invoke).toHaveBeenCalledOnce();
@@ -124,7 +124,7 @@ describe('认知与本体共同确认的真实详情', () => {
   it('重新核对失败与无效响应都保留完整原建议，错误可见且可重试', async () => {
     const original = candidate({ ontologyFormation: { ...plan, blockedReasons: ['baseline_changed'] } });
     const invoke = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ ok: true, candidate: { ...original, id: 'wrong-candidate' } }).mockResolvedValueOnce({ ok: true, candidate: original });
-    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity' }, { cogseed: { invoke } });
+    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' }, { cogseed: { invoke } });
     for (let i = 0; i < 2; i++) {
       await loaded.ns.actions.recheckCandidateFormation(original.id);
       expect(loaded.store.candidates[0]).toBe(original);
@@ -138,7 +138,7 @@ describe('认知与本体共同确认的真实详情', () => {
     const original = candidate();
     const invoke = vi.fn();
     const alert = vi.fn();
-    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity' }, { cogseed: { invoke }, uiAlert: alert });
+    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' }, { cogseed: { invoke }, uiAlert: alert });
     loaded.render();
     const card = { dataset: { candId: original.id, candType: 'cognition' } };
     loaded.ns.activityController.handleInput({ target: { dataset: { f: 'judgment' }, value: '未保存草稿', closest: () => card } });
@@ -154,7 +154,7 @@ describe('认知与本体共同确认的真实详情', () => {
   });
   it('范围越界阻断以人话和对象名称说明，未知私有ID不作为正文展示', () => {
     const loaded = loadCognitionAssets({ candidates: [candidate({ ontologyFormation: { ...plan,
-      blockedReasons: ['ontology_scope_exceeds_cognition:rule-private-id', 'ontology_scope_exceeds_cognition:unknown-private-id'] } })], ontologySnapshot: snapshot }, { name: 'activity' });
+      blockedReasons: ['ontology_scope_exceeds_cognition:rule-private-id', 'ontology_scope_exceeds_cognition:unknown-private-id'] } })], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' });
     const html = loaded.render();
     expect(html).toContain('关联本体的可用范围超出了这条认知的范围');
     expect(html).toContain('需重新比较并保留来源限制');
@@ -166,7 +166,7 @@ describe('认知与本体共同确认的真实详情', () => {
   it('来源摘要变化被拒后保留原建议，重核错误不暴露内部原因且普通保存失败也翻成人话', async () => {
     const original = candidate();
     const invoke = vi.fn().mockResolvedValue({ ok: false, code: 'source_digest_changed', error: 'capture formation source is unavailable' });
-    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity' }, { cogseed: { invoke } });
+    const loaded = loadCognitionAssets({ candidates: [original], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' }, { cogseed: { invoke } });
     await loaded.ns.actions.recheckCandidateFormation(original.id);
     expect(loaded.store.candidates[0]).toBe(original);
     const html = loaded.render();
@@ -184,7 +184,7 @@ describe('认知与本体共同确认的真实详情', () => {
 describe('独立本体建议的同一审阅页面', () => {
   it('展示本体变更说明与正式保存出口，不要求认知分类或伪造认知资产', () => {
     const item = candidate({ proposalTarget: 'ontology', judgment: '项目负责人从下个月改为示例人员乙。' });
-    const html = loadCognitionAssets({ candidates: [item], ontologySnapshot: snapshot }, { name: 'activity' }).render();
+    const html = loadCognitionAssets({ candidates: [item], ontologySnapshot: snapshot }, { name: 'activity', candidateId: 'cognition-proposal' }).render();
     for (const text of ['拟保存内容', '修改前', '确认保存', '修改要求', '不新建“我的认知”条目', '本体记录']) expect(html).toContain(text);
     expect(html).not.toContain('data-f="contentCategory"');
     expect(html).not.toContain('拟新建正式资产');
