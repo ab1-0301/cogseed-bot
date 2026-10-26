@@ -313,3 +313,6 @@
 #ca-root .ca-detail-expand :is(.ca-activity-detail,.ca-library-detail){display:flex !important;position:relative !important;inset:auto !important;width:100% !important;height:100% !important;max-width:none !important}
 #ca-root .ca-detail-expand :is(.ca-activity-detail-head,.ca-library-detail-head,.ca-detail-head){flex:none}
 #ca-root .ca-detail-expand :is(.ca-activity-detail-body,.ca-library-detail-body,.ca-detail-body){flex:1 1 auto;min-height:0;overflow:auto}
+/* 展开时保留镜像占位以稳定两列宽度；inert 只挡交互，必须用 visibility 挡住绘制。 */
+#ca-root #ca-scroll .ca-detail-mirror,
+#ca-root #ca-scroll :is(.ca-activity-detail,.ca-library-detail).is-mirror{visibility:hidden;pointer-events:none}

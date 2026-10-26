@@ -59,3 +59,12 @@ it('展开详情覆盖 display:contents，保持单列 head/body/footer', () => 
   expect(css).toMatch(/\.ca-detail-expand \.ca-library-asset-detail\{display:flex !important/);
 });
 
+it('hides expanded mirrors without removing their layout slot and styles review results', () => {
+  const read = (path: string) => readFileSync(resolve('src/renderer', path), 'utf8');
+  const prototype = read('modules/cognition-assets/prototype.css');
+  expect(prototype).toMatch(/\.ca-detail-mirror,\s*#ca-root #ca-scroll :is\(\.ca-activity-detail,\.ca-library-detail\)\.is-mirror\{visibility:hidden;pointer-events:none\}/);
+  const details = read('modules/cognition-assets/details.css');
+  expect(details).toMatch(/\.ca-review-content,\.ca-review-formation,\.ca-review-result,\.ca-activity-processing/);
+  expect(details).toMatch(/\.ca-review-content,\.ca-review-formation,\.ca-review-result,\.ca-prototype-boundaries/);
+});
+
