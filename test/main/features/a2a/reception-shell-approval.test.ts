@@ -1,12 +1,43 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../../src/main/logger', () => ({
+vi.mock('../../../../src/main/logger', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../src/main/logger')>(),
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('reception shell action approval', () => {
+  it.each([
+    '  echo safe # comment\nmkdir hidden-after-comment  ',
+    "cat <<'EOF'\nline  one\nEOF\nmkdir after-heredoc",
+    `echo ${'x'.repeat(2100)}\nmkdir suffix-must-be-visible`,
+  ])('quality regression: displays the full verbatim reception command %#', async command => {
+    const fs = await import('node:fs');
+    const paths = await import('../../../../src/main/paths');
+    const approvals = await import('../../../../src/main/features/action_approval');
+    const { requestReceptionShellApproval } = await import('../../../../src/main/features/a2a/reception-approval');
+    const pushed: any[] = [];
+    approvals._setActionApprovalBroadcastForTest((_channel, payload: any) => {
+      pushed.push(payload);
+      void approvals.respondActionApproval(payload.request_id, 'deny');
+    });
+    try {
+      expect(await requestReceptionShellApproval({
+        userId: 'reception-target-user', requestId: 'quality-target', runtimeSessionId: 'gchat:quality-target',
+        toolName: 'bash', command, workingDir: '/private/exact-workspace',
+      })).toBe('E_ACTION_APPROVAL_DENIED');
+      expect(pushed).toHaveLength(1);
+      expect(pushed[0]).toMatchObject({ target: command, target_verbatim: true });
+      const audit = fs.readFileSync(paths.actionApprovalAuditFile('reception-target-user'), 'utf8');
+      expect(audit).not.toContain(command);
+      expect(audit).not.toContain('/private/exact-workspace');
+    } finally {
+      approvals._resetActionApprovalForTest();
+      fs.rmSync(paths.userRoot('reception-target-user'), { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['en', 'A2A reception assistant', 'Run this command once in the reception workspace /private/workspace; valid only for this execution.'],
     ['zh', 'A2A 接待助理', '仅在接待工作区 /private/workspace 执行这一次命令，本次有效'],
@@ -22,7 +53,7 @@ describe('reception shell action approval', () => {
       expect(await requestReceptionShellApproval({
         userId: 'receiver', requestId: 'turn-localized', runtimeSessionId: 'gchat:a2a-test',
         toolName: 'bash', command: 'mkdir example', workingDir: '/private/workspace',
-      }, { request })).toBeNull();
+      }, { request })).toMatchObject({ requestId: 'localized-approval', record: expect.any(Function) });
       expect(request).toHaveBeenCalledWith(expect.objectContaining({ actor, scope }));
     } finally {
       i18n.setCurrentUiLang(previous);
@@ -46,8 +77,8 @@ describe('reception shell action approval', () => {
       toolName: 'bash' as const, command: 'mkdir private-folder', workingDir: '/private/workspace',
       signal: new AbortController().signal,
     };
-    expect(await requestReceptionShellApproval(input, { request })).toBeNull();
-    expect(await requestReceptionShellApproval({ ...input, command: 'mkdir other-folder' }, { request })).toBeNull();
+    expect(await requestReceptionShellApproval(input, { request })).toMatchObject({ requestId: 'approval-1', record: expect.any(Function) });
+    expect(await requestReceptionShellApproval({ ...input, command: 'mkdir other-folder' }, { request })).toMatchObject({ requestId: 'approval-1', record: expect.any(Function) });
     expect(request).toHaveBeenCalledTimes(2);
     const first = request.mock.calls[0][0];
     expect(first).toMatchObject({

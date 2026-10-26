@@ -96,16 +96,17 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
           if (toolName === 'bash' && !classifyBashCommand(String(arguments_.command ?? '').trim()).risky
             && await isA2AReceptionRequest(request.user_id, request.request_id, request.runtime_session_id)) {
             const { requestReceptionShellApproval } = await import('../a2a/reception-approval');
-            const refusal = await requestReceptionShellApproval({
+            const decision = await requestReceptionShellApproval({
               userId: request.user_id,
               requestId: request.request_id,
               runtimeSessionId: request.runtime_session_id,
               toolName: 'bash',
-              command: String(arguments_.command ?? '').trim(),
+              command: String(arguments_.command ?? ''),
               workingDir: String(arguments_.working_dir ?? request.working_dir ?? ''),
               signal: context.signal,
             });
-            if (refusal) return { content: `[${refusal}] Receiver approval was not granted. Do not retry or work around this decision.`, isError: true };
+            if (!decision || typeof decision === 'string') return { content: `[${decision || 'E_ACTION_APPROVAL_UNAVAILABLE'}] Receiver approval was not granted. Do not retry or work around this decision.`, isError: true };
+            return { content: JSON.stringify({ allowed: true, approval_request_id: decision.requestId }) };
           }
           return { content: JSON.stringify({ allowed: true }) };
         } catch { return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] current required conditions unavailable', isError: true }; }
@@ -136,6 +137,7 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
           actor: text(input.actor),
           action: input.action as any,
           target: text(input.target),
+          verbatimTarget: input.action === 'bash' && input.verbatim_target === true,
           scope: text(input.scope),
           auditTarget: text(input.audit_target),
           auditScope: text(input.audit_scope),

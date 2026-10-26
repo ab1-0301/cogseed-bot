@@ -76,7 +76,7 @@ afterEach(() => {
 });
 
 describe('CogSeed host tool router', () => {
-  function shellRunner() {
+  function shellRunner(afterPreflight?: () => void) {
     const root = path.join(paths.userRoot('router-user'), 'local', 'shell-test');
     fs.mkdirSync(root, { recursive: true });
     const router = createCogSeedHostToolRouter();
@@ -84,14 +84,47 @@ describe('CogSeed host tool router', () => {
       userId: 'router-user', requestId: 'req-parent', runtimeSessionId: 'mruntime-parent',
       allowedRoots: [root], writableRoots: [root], toolPolicy: deriveRuntimeToolPolicy('full', root),
       hostToolClient: {
-        call: async (call: any) => router.handle({
-          type: 'host_tool_call', request_id: call.requestId, runtime_session_id: call.runtimeSessionId,
-          call_id: 'shell-host-call', name: call.name, input: call.input,
-        }, { ...context, request: { ...context.request, read_only_roots: [root], writable_roots: [root], working_dir: root } }),
+        call: async (call: any) => {
+          const result = await router.handle({
+            type: 'host_tool_call', request_id: call.requestId, runtime_session_id: call.runtimeSessionId,
+            call_id: 'shell-host-call', name: call.name, input: call.input,
+          }, { ...context, signal: call.signal, request: { ...context.request, read_only_roots: [root], writable_roots: [root], working_dir: root } });
+          if (call.name === 'ontology_operation_preflight') afterPreflight?.();
+          return result;
+        },
       } as any,
     });
     return { tools, root };
   }
+
+  it.each(['success', 'failure', 'cancel'] as const)('quality regression: worker records the actual low-risk reception outcome %s after host preflight', async outcome => {
+    isA2AReceptionRequest.mockResolvedValue(true);
+    const controller = new AbortController();
+    const { tools, root } = shellRunner(() => {
+      const records = fs.readFileSync(paths.actionApprovalAuditFile('router-user'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      expect(records.map(record => record.event)).toEqual(['requested', 'approved']);
+      if (outcome === 'cancel') controller.abort();
+    });
+    fs.mkdirSync(path.join(root, 'already-exists'));
+    const pushed: any[] = [];
+    _setActionApprovalBroadcastForTest((_channel, payload: any) => {
+      pushed.push(payload);
+      void respondActionApproval(payload.request_id, 'approve');
+    });
+    const result = await tools.run('bash', {
+      command: outcome === 'failure' ? 'mkdir already-exists' : 'mkdir private-worker-marker',
+    }, { signal: controller.signal });
+    expect(Boolean(result.isError)).toBe(outcome !== 'success');
+    expect(pushed).toHaveLength(1);
+    const audit = fs.readFileSync(paths.actionApprovalAuditFile('router-user'), 'utf8');
+    const records = audit.trim().split('\n').map(line => JSON.parse(line));
+    expect(records.map(record => record.event)).toEqual([
+      'requested', 'approved', 'execution_started', outcome === 'success' ? 'execution_succeeded' : 'execution_failed',
+    ]);
+    expect(audit).not.toContain('private-worker-marker');
+    expect(audit).not.toContain(root);
+    expect(fs.existsSync(path.join(root, 'private-worker-marker'))).toBe(outcome === 'success');
+  });
 
   it.each(['deny', 'approve'])('Runtime reception low-risk shell requires receiver %s for every call', async decision => {
     isA2AReceptionRequest.mockResolvedValue(true);

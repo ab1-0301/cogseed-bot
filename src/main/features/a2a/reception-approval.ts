@@ -12,10 +12,10 @@
 import * as crypto from 'node:crypto';
 import { createLogger } from '../../logger';
 import { t } from '../../i18n';
-import { requestActionApproval, type ActionApprovalResult } from '../action_approval';
+import { recordActionApprovalExecution, requestActionApproval, type ActionApprovalResult } from '../action_approval';
 import { isA2AReceptionRequest } from '../cogseed_backend/runtime-tool-policy';
 import { isInboundMarker, parseA2AConversationMarker } from './conversation-marker';
-import type { ChatOptions, ShellApprovalInput } from '../../model/client';
+import type { ChatOptions, ShellApprovalInput, ShellApprovalDecision } from '../../model/client';
 
 const log = createLogger('a2a-reception-approval');
 
@@ -56,7 +56,7 @@ export interface ReceptionShellApprovalInput extends ShellApprovalInput {
 export async function requestReceptionShellApproval(
   input: ReceptionShellApprovalInput,
   deps: Pick<ReceptionWriteApprovalDeps, 'request'> = {},
-): Promise<string | null> {
+): Promise<ShellApprovalDecision> {
   const actor = t('a2a.reception.shell_actor');
   const scope = t('a2a.reception.shell_scope', { workspace: input.workingDir });
   const fingerprint = crypto.createHash('sha256').update(canonical({
@@ -71,6 +71,7 @@ export async function requestReceptionShellApproval(
       actor,
       action: 'bash',
       target: input.command,
+      verbatimTarget: true,
       scope,
       auditTarget: 'Reception shell command',
       auditScope: `tool: ${input.toolName}`,
@@ -79,7 +80,18 @@ export async function requestReceptionShellApproval(
       fingerprint,
       signal: input.signal,
     });
-    if (result.approved === true && result.requestId) return null;
+    if (result.approved === true && result.requestId) {
+      return {
+        requestId: result.requestId,
+        async record(requestId, phase, resultCode) {
+          const recorded = await recordActionApprovalExecution({
+            userId: input.userId, runtimeSessionId: input.runtimeSessionId,
+            runtimeRequestId: input.requestId, requestId, phase, resultCode,
+          });
+          if (phase === 'started' && !recorded.handled) throw new Error('E_ACTION_APPROVAL_NOT_ACTIVE');
+        },
+      };
+    }
     return result.approved === false ? result.code : 'E_ACTION_APPROVAL_UNAVAILABLE';
   } catch {
     log.warn('reception shell approval unavailable', { tool: input.toolName });

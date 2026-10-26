@@ -3,13 +3,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as childProcess from 'node:child_process';
+import type { ShellApprovalDecision } from '../../../../src/main/model/client';
 
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
 });
 
-vi.mock('../../../../src/main/logger', () => ({
+vi.mock('../../../../src/main/logger', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../src/main/logger')>(),
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
@@ -45,7 +47,7 @@ afterEach(async () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-async function toolsWithApproval(beforeShellApproval?: (input: any) => Promise<string | null>, permissionMode = 'ask') {
+async function toolsWithApproval(beforeShellApproval?: (input: any) => Promise<ShellApprovalDecision>, permissionMode = 'ask') {
   const { createLocalTools } = await import('../../../../src/main/model/core-agent/local-tools');
   return createLocalTools({ userId: uid, cid: 'a2a-bidirectional', permissionMode, beforeShellApproval } as any);
 }
@@ -55,6 +57,79 @@ function context(signal = new AbortController().signal) {
 }
 
 describe('SDK reception shell approval', () => {
+  it.each([true, false])('quality regression: cancellation after bash preflight cannot launch background execution (cwd=%s)', async (withCwd) => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.grantLocalExec();
+    const spawn = vi.mocked(childProcess.spawn).mockClear();
+    const controller = new AbortController();
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredPromise = new Promise<void>(resolve => { entered = resolve; });
+    const { createLocalTools } = await import('../../../../src/main/model/core-agent/local-tools');
+    const tools = createLocalTools({
+      userId: uid, cid: 'a2a-bidirectional', permissionMode: 'full', beforeShellApproval: async () => null,
+      beforeUnverifiedAction: async () => {
+        entered();
+        await new Promise<void>(resolve => { release = resolve; });
+        return undefined;
+      },
+    });
+    const ctx = context(controller.signal);
+    if (!withCwd) delete ctx.workingDir;
+    // Keep any red-run background logs and command effects in the disposable root.
+    ctx.state.sandboxEnv = { COGSEED_OUTPUT_DIR: workspace };
+    const marker = path.join(workspace, 'cancelled-background');
+    const pending = tools.find(tool => tool.name === 'bash')!.execute({
+      command: `mkdir ${JSON.stringify(marker)}`, run_in_background: true,
+    }, ctx);
+    await Promise.race([enteredPromise, pending]);
+    expect(release).toBeTypeOf('function');
+    expect(spawn).not.toHaveBeenCalled();
+    controller.abort();
+    release();
+    const result = await pending;
+    expect(spawn).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ isError: true, content: expect.stringContaining('E_ACTION_APPROVAL_CANCELLED') });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it.each(['success', 'failure', 'cancel', 'throw'] as const)('quality regression: SDK shell consumes its real grant and audits %s without private inputs', async outcome => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.grantLocalExec();
+    const approvals = await import('../../../../src/main/features/action_approval');
+    const { requestReceptionShellApproval } = await import('../../../../src/main/features/a2a/reception-approval');
+    const paths = await import('../../../../src/main/paths');
+    const controller = new AbortController();
+    approvals._setActionApprovalBroadcastForTest((_channel, payload: any) => {
+      void approvals.respondActionApproval(payload.request_id, 'approve');
+    });
+    fs.mkdirSync(path.join(workspace, 'already-exists'));
+    const { createLocalTools } = await import('../../../../src/main/model/core-agent/local-tools');
+    const tools = createLocalTools({
+      userId: uid, cid: 'a2a-bidirectional', permissionMode: 'full',
+      beforeShellApproval: input => requestReceptionShellApproval({
+        ...input, userId: uid, requestId: 'quality-turn', runtimeSessionId: 'gchat:a2a-bidirectional',
+      }),
+      beforeUnverifiedAction: async () => {
+        if (outcome === 'cancel') controller.abort();
+        if (outcome === 'throw') throw new Error('private-preflight-detail');
+        return undefined;
+      },
+    });
+    const result = await tools.find(tool => tool.name === 'bash')!.execute({
+      command: outcome === 'failure' ? 'mkdir already-exists' : 'mkdir private-audit-marker',
+    }, context(controller.signal)).catch(() => ({ content: 'preflight threw', isError: true }));
+    expect(Boolean(result.isError)).toBe(outcome !== 'success');
+    const audit = fs.readFileSync(paths.actionApprovalAuditFile(uid), 'utf8');
+    const records = audit.trim().split('\n').map(line => JSON.parse(line));
+    expect(records.map(record => record.event)).toEqual([
+      'requested', 'approved', 'execution_started', outcome === 'success' ? 'execution_succeeded' : 'execution_failed',
+    ]);
+    expect(audit).not.toContain('private-audit-marker');
+    expect(audit).not.toContain('private-preflight-detail');
+    expect(audit).not.toContain(workspace);
+  });
+
   it.each([true, false])('review regression: reception=%s never reuses start approval for stdin; ordinary stdin stays available', async (reception) => {
     const permissions = await import('../../../../src/main/features/permissions');
     permissions.grantLocalExec();

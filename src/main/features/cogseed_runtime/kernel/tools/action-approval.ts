@@ -9,6 +9,7 @@ export type RuntimeActionRisk = 'high' | 'critical';
 export interface RuntimeActionApprovalIntent {
   action: RuntimeSensitiveAction;
   target: string;
+  verbatimTarget?: boolean;
   scope: string;
   auditTarget: string;
   auditScope: string;
@@ -70,6 +71,7 @@ export function createRuntimeActionApprovalClient(options: {
             actor: options.actor,
             action: intent.action,
             target: intent.target,
+            ...(intent.verbatimTarget ? { verbatim_target: true } : {}),
             scope: intent.scope,
             audit_target: intent.auditTarget,
             audit_scope: intent.auditScope,
@@ -126,14 +128,28 @@ export async function runWithRuntimeActionApproval(
   if (decision.approved === false) {
     return { content: `[${decision.code}] sensitive action was not approved`, isError: true };
   }
-  await client.record(decision.requestId, 'started', undefined, signal);
+  return runWithRuntimeActionApprovalGrant(client, decision.requestId, execute, signal);
+}
+
+/** Consume a grant obtained either by the worker client or host preflight. */
+export async function runWithRuntimeActionApprovalGrant(
+  client: Pick<RuntimeActionApprovalClient, 'record'> | undefined,
+  requestId: string,
+  execute: () => Promise<RuntimeToolResult>,
+  signal?: AbortSignal | null,
+): Promise<RuntimeToolResult> {
+  if (!client) return { content: '[E_ACTION_APPROVAL_UNAVAILABLE] execution reporting is unavailable', isError: true };
   try {
-    const result = await execute();
-    await client.record(decision.requestId, result.isError ? 'failed' : 'succeeded', result.isError ? errorCode(result.content) : undefined, signal);
+    // Audit must still reach the host when the execution signal is cancelled.
+    await client.record(requestId, 'started');
+    const cancelled = () => ({ content: '[E_ACTION_APPROVAL_CANCELLED] action cancelled', isError: true });
+    let result = signal?.aborted ? cancelled() : await execute();
+    if (signal?.aborted) result = cancelled();
+    await client.record(requestId, result.isError ? 'failed' : 'succeeded', result.isError ? errorCode(result.content) : undefined);
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await client.record(decision.requestId, 'failed', 'E_RUNTIME_ACTION_THROW', signal);
+    await client.record(requestId, 'failed', 'E_RUNTIME_ACTION_THROW');
     return { content: `[E_RUNTIME_ACTION_THROW] ${message}`, isError: true };
   }
 }

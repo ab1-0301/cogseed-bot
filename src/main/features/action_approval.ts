@@ -31,6 +31,8 @@ export interface ActionApprovalInput {
   action: ActionApprovalKind;
   /** Full human-readable target, delivered to the approval modal only. */
   target: string;
+  /** Shell intent only: show exact bytes instead of a compact preview. */
+  verbatimTarget?: boolean;
   /** Full human-readable least-privilege scope, delivered to the modal only. */
   scope: string;
   /** Safe, compact labels used in the persistent audit instead of raw inputs. */
@@ -232,7 +234,8 @@ export async function requestActionApproval(input: ActionApprovalInput): Promise
         request_id: requestId,
         actor: compact(input.actor, 120),
         action: input.action,
-        target: compact(input.target, 2_000),
+        target: input.verbatimTarget && input.action === 'bash' ? input.target : compact(input.target, 2_000),
+        ...(input.verbatimTarget && input.action === 'bash' ? { target_verbatim: true } : {}),
         scope: compact(input.scope, 1_000),
         risk: input.risk,
         reasons: normalizedReasons(input.reasons),

@@ -115,7 +115,8 @@ import {
   browserRuntimeInstallRequiresExplicitRequest,
 } from './browser-automation-guard';
 
-import type { ShellApprovalInput } from '../client';
+import type { ShellApprovalInput, ShellApprovalDecision, ShellApprovalGrant } from '../client';
+import { runWithRuntimeActionApprovalGrant } from '../../features/cogseed_runtime/kernel/tools/action-approval';
 
 const log = createLogger('local-tools');
 
@@ -126,7 +127,7 @@ export interface LocalToolsOpts {
   /** 宿主注入的逐次审批（A2A 接待用）：返回拒绝码表示本人没有批准这次写入。
    *  由 group_chat 在接访会话里注入，普通会话不传——写路径行为保持不变。 */
   beforeWriteApproval?: (input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>;
-  beforeShellApproval?: (input: ShellApprovalInput) => Promise<string | null>;
+  beforeShellApproval?: (input: ShellApprovalInput) => Promise<ShellApprovalDecision>;
   beforeMarkdownWrite?: (input: Pick<OntologyMarkdownWriteInput, 'operation' | 'path' | 'content'>) => Promise<OntologyOperationDecision>;
   /** Host shell platform override for deterministic wrapper integration tests.
    *  Production callers omit this and use `process.platform`. */
@@ -1189,7 +1190,10 @@ async function executeCoreBashWithOutputTracking(
       && Array.isArray(ctx.state.sandboxAllowedDirs)
       && ctx.state.sandboxAllowedDirs.length > 0;
     const denied = await opts.beforeUnverifiedAction?.('bash', input);
-    const result = denied || (direct && !writeSandboxActive
+    const cancelled = ctx.signal?.aborted
+      ? { content: errText('E_ACTION_APPROVAL_CANCELLED', 'The shell action was cancelled before execution.'), isError: true }
+      : undefined;
+    const result = denied || cancelled || (direct && !writeSandboxActive
       ? await executeDirectCogSeedCli(direct, input, ctx, workingDir)
       : await coreBashTool.execute(input, ctx));
 
@@ -2347,26 +2351,33 @@ async function gateShellApproval(
   toolName: ShellApprovalInput['toolName'],
   command: string,
   ctx: ToolContext,
-): Promise<ToolResult | null> {
-  if (!opts.beforeShellApproval) return null;
-  let refusal: string | null = 'E_ACTION_APPROVAL_UNAVAILABLE';
+): Promise<{ refusal?: ToolResult; grant?: ShellApprovalGrant }> {
+  if (!opts.beforeShellApproval) return {};
+  let refusal: ShellApprovalDecision = 'E_ACTION_APPROVAL_UNAVAILABLE';
   try {
     if (ctx.signal?.aborted) refusal = 'E_ACTION_APPROVAL_CANCELLED';
     else {
       refusal = await opts.beforeShellApproval({
         toolName, command, workingDir: path.resolve(ctx.workingDir ?? '.'), signal: ctx.signal,
       });
+      if (refusal && typeof refusal === 'object' && refusal.requestId && typeof refusal.record === 'function') {
+        return { grant: refusal };
+      }
       if (ctx.signal?.aborted) refusal = 'E_ACTION_APPROVAL_CANCELLED';
     }
   } catch {
     // Approval transport failures must never become shell execution or leak inputs.
   }
-  if (refusal === null) return null;
-  const code = /^E_ACTION_APPROVAL_[A-Z_]+$/.test(refusal ?? '') ? refusal! : 'E_ACTION_APPROVAL_UNAVAILABLE';
-  return {
+  if (refusal === null) return {};
+  const code = typeof refusal === 'string' && /^E_ACTION_APPROVAL_[A-Z_]+$/.test(refusal) ? refusal : 'E_ACTION_APPROVAL_UNAVAILABLE';
+  return { refusal: {
     content: errText(code, 'Receiver approval is required for this shell action. Do not retry or use another tool to work around this decision.'),
     isError: true,
-  };
+  } };
+}
+
+function runWithShellGrant(grant: ShellApprovalGrant | undefined, execute: () => Promise<ToolResult>, ctx: ToolContext): Promise<ToolResult> {
+  return grant ? runWithRuntimeActionApprovalGrant(grant, grant.requestId, execute, ctx.signal) : execute();
 }
 
 /** Wrapped `bash` tool — identical schema, permission-gated, host-shell wording. */
@@ -2498,7 +2509,7 @@ function createBashTool(opts: LocalToolsOpts): AgentTool {
       const filesystemGate = await guardBashFilesystemTargets(opts, input, ctx, workingDirForGuard);
       if (filesystemGate.result) return filesystemGate.result;
       const shellApproval = await gateShellApproval(opts, 'bash', command, ctx);
-      if (shellApproval) return shellApproval;
+      if (shellApproval.refusal) return shellApproval.refusal;
       // Approval modes: classify the command and block on user confirmation
       // when it trips a sensitive category. all_files_auto skips this.
       if (!opts.beforeShellApproval && localAccessRequiresSensitiveApproval(mode) && command.trim()) {
@@ -2561,18 +2572,23 @@ function createBashTool(opts: LocalToolsOpts): AgentTool {
       //               bash on same cwd, ENOTEMPTY, EACCES) is silently
       //               swallowed.
       if (!ctx.workingDir) {
-        const denied = await opts.beforeUnverifiedAction?.('bash', input);
-        if (denied) return denied;
-        return finalizeBrowserResult(translateFixedBashError(await coreBashTool.execute(input, ctx)));
+        return runWithShellGrant(shellApproval.grant, async () => {
+          const denied = await opts.beforeUnverifiedAction?.('bash', input);
+          if (denied) return denied;
+          if (ctx.signal?.aborted) {
+            return { content: errText('E_ACTION_APPROVAL_CANCELLED', 'The shell action was cancelled before execution.'), isError: true };
+          }
+          return finalizeBrowserResult(translateFixedBashError(await coreBashTool.execute(input, ctx)));
+        }, ctx);
       }
       const workingDir = path.resolve(ctx.workingDir);
       if (fs.existsSync(workingDir)) {
-        return finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir));
+        return runWithShellGrant(shellApproval.grant, async () => finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir)), ctx);
       }
       try { fs.mkdirSync(ctx.workingDir, { recursive: true }); }
       catch { /* let spawn produce the canonical error */ }
       try {
-        return finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir));
+        return await runWithShellGrant(shellApproval.grant, async () => finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir)), ctx);
       } finally {
         try {
           if (fs.readdirSync(ctx.workingDir).length === 0) {
@@ -2780,37 +2796,39 @@ function createInteractiveCliStartTool(opts: LocalToolsOpts): AgentTool {
       if (opts.beforeShellApproval) {
         const filesystemGate = await guardBashFilesystemTargets(opts, { ...input, command }, ctx, workingDir);
         if (filesystemGate.result) return filesystemGate.result;
-        const shellApproval = await gateShellApproval(opts, 'interactive_cli_start', command, ctx);
-        if (shellApproval) return shellApproval;
       }
-      try { fs.mkdirSync(workingDir, { recursive: true }); }
-      catch { /* spawn will report the canonical error */ }
-      const denied = await opts.beforeUnverifiedAction?.('interactive_cli_start', input);
-      if (denied) return denied;
-      if (ctx.signal?.aborted) {
-        return { content: errText('E_ACTION_APPROVAL_CANCELLED', 'The shell action was cancelled before execution.'), isError: true };
-      }
-      const view = startInteractiveCliSession({
-        uid: opts.userId ?? '',
-        cid: opts.cid,
-        agentId: opts.agentId,
-        agentName: opts.agentName ?? opts.agentId,
-        purpose: typeof input.purpose === 'string' ? input.purpose : undefined,
-        command,
-        cwd: workingDir,
-        sandboxEnv: (ctx.state.sandboxEnv ?? {}) as Record<string, string>,
-        maxLifetimeMs: Number(input.max_lifetime_ms),
-      });
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      const latest = readInteractiveCliSession(opts.userId ?? '', view.session_id);
-      if (latest.status !== 'running') {
-        const result = interactiveCliToolPayload(latest);
-        return {
-          content: JSON.stringify(result, null, 2),
-          isError: latest.status === 'error',
-        };
-      }
-      return jsonToolResult(interactiveCliToolPayload(latest));
+      const shellApproval = await gateShellApproval(opts, 'interactive_cli_start', command, ctx);
+      if (shellApproval.refusal) return shellApproval.refusal;
+      return runWithShellGrant(shellApproval.grant, async () => {
+        try { fs.mkdirSync(workingDir, { recursive: true }); }
+        catch { /* spawn will report the canonical error */ }
+        const denied = await opts.beforeUnverifiedAction?.('interactive_cli_start', input);
+        if (denied) return denied;
+        if (ctx.signal?.aborted) {
+          return { content: errText('E_ACTION_APPROVAL_CANCELLED', 'The shell action was cancelled before execution.'), isError: true };
+        }
+        const view = startInteractiveCliSession({
+          uid: opts.userId ?? '',
+          cid: opts.cid,
+          agentId: opts.agentId,
+          agentName: opts.agentName ?? opts.agentId,
+          purpose: typeof input.purpose === 'string' ? input.purpose : undefined,
+          command,
+          cwd: workingDir,
+          sandboxEnv: (ctx.state.sandboxEnv ?? {}) as Record<string, string>,
+          maxLifetimeMs: Number(input.max_lifetime_ms),
+        });
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        const latest = readInteractiveCliSession(opts.userId ?? '', view.session_id);
+        if (latest.status !== 'running') {
+          const result = interactiveCliToolPayload(latest);
+          return {
+            content: JSON.stringify(result, null, 2),
+            isError: latest.status === 'error',
+          };
+        }
+        return jsonToolResult(interactiveCliToolPayload(latest));
+      }, ctx);
     },
   };
 }

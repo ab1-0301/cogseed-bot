@@ -53,7 +53,8 @@
 
   async function showRequest(info) {
     const actor = text(info.actor, tr('action_approval.actor_fallback', 'CogSeed Agent'));
-    const target = text(info.target, tr('action_approval.target_unknown', '未提供执行目标'));
+    const target = info.target_verbatim === true && typeof info.target === 'string'
+      ? info.target : text(info.target, tr('action_approval.target_unknown', '未提供执行目标'));
     const scope = text(info.scope, tr('action_approval.scope_unknown', '仅限本次明确操作'));
     const risk = info.risk === 'critical' ? 'critical' : 'high';
     const riskLabel = tr(`action_approval.risk.${risk}`, risk === 'critical' ? '高危' : '需要确认');

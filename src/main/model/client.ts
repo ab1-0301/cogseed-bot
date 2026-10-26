@@ -24,6 +24,14 @@ export interface ShellApprovalInput {
   signal?: AbortSignal | null;
 }
 
+/** Invocation-local grant; execution reporting never contains command inputs. */
+export interface ShellApprovalGrant {
+  requestId: string;
+  record(requestId: string, phase: 'started' | 'succeeded' | 'failed', resultCode?: string): Promise<void>;
+}
+
+export type ShellApprovalDecision = string | null | ShellApprovalGrant;
+
 import {
   abortActiveSession as _abortActiveSession,
   abortActiveSessionsForConversation as _abortActiveSessionsForConversation,
@@ -224,7 +232,7 @@ export interface ChatOptions {
    *  普通会话不传，写路径行为不变。 */
   beforeWriteApproval?: (input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>;
   /** Receiver approval for each shell invocation, independent of permission mode. */
-  beforeShellApproval?: (input: ShellApprovalInput) => Promise<string | null>;
+  beforeShellApproval?: (input: ShellApprovalInput) => Promise<ShellApprovalDecision>;
   /** Stable id for the visible actor turn. Group chat passes this through as
    *  part of its turn-scoped execution contract; file output now stays in the
    *  conversation workspace rather than a turn-specific subdirectory. */
