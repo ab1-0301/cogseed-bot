@@ -29,7 +29,7 @@ import {
   removeRoleTemplateValuesForRecallAsset,
 } from '../personal_ontology_contract';
 import { routeCandidateToField, type RouteDecision } from '../personal_ontology_router';
-import { listAbilityAssets, readAbilityAsset } from './asset-service';
+import { abilityAssetActiveVersion, listAbilityAssets, matchesAbilityAssetActiveVersion, readAbilityAsset } from './asset-service';
 import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import type { RecallJsonRecord } from './types';
@@ -368,7 +368,8 @@ async function syncAsset(
     if (!projectionValue) throw new Error('personal asset statement is empty');
     const write = await deps.appendFieldValue(userId, fieldRef, projectionValue, '智能', undefined, asset.id, async () => {
       const current = await deps.readAsset(userId, asset.id).catch(() => undefined);
-      return Boolean(current) && current.status === 'active' && current.type === 'personal' && current.version === asset.version;
+      return Boolean(current) && current.status === 'active' && current.type === 'personal'
+        && matchesAbilityAssetActiveVersion(current, abilityAssetActiveVersion(asset));
     });
     if (!write.ok) throw new Error(write.error || 'profile field write failed');
 
