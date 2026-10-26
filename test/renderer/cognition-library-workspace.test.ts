@@ -145,6 +145,40 @@ describe('我的认知列表工作台', () => {
     expect(loaded.render()).not.toContain('is-drawer-open');
   });
 
+  it('关闭小详情保留搜索、筛选和页码，点击原行重开该条目', async () => {
+    const rows = Array.from({ length: 22 }, (_, i) => {
+      const id = String(i).padStart(2, '0');
+      return asset(id, { title: `筛选条目 ${id}`, status: 'paused' });
+    });
+    const loaded = loadCognitionAssets({ assets: [
+      ...rows,
+      asset('active', { title: '筛选条目 启用' }),
+      asset('unmatched', { title: '其他内容', status: 'paused' }),
+    ] }, { name: 'overview' });
+    await loaded.ns.library.handleInput({ target: { id: 'ca-library-search', value: '筛选条目' } });
+    await loaded.ns.library.handleInput({ target: { dataset: { libraryFilter: 'status' }, value: 'paused' } });
+    await loaded.ns.library.handleClick(click('library-page', '1'));
+    expect(tableIds(loaded.render())).toEqual(['20', '21']);
+    await loaded.ns.library.handleClick(click('library-select', '21'));
+    expect(loaded.store.route.assetId).toBe('21');
+    expect(loaded.render()).toContain('ca-library-detail');
+
+    await loaded.ns.library.handleClick(click('library-close'));
+    expect(loaded.store.route.assetId).toBe('');
+    expect(loaded.ns.library.state).toMatchObject({ query: '筛选条目', status: 'paused', page: 2 });
+    const closed = loaded.render();
+    expect(closed).not.toContain('ca-library-detail');
+    expect(tableIds(closed)).toEqual(['20', '21']);
+
+    await loaded.ns.library.handleClick(click('library-select', '21'));
+    expect(loaded.store.route.assetId).toBe('21');
+    expect(loaded.ns.library.state).toMatchObject({ query: '筛选条目', status: 'paused', page: 2 });
+    const reopened = loaded.render();
+    expect(reopened).toContain('ca-library-detail');
+    expect(reopened).toContain('正文 21');
+    expect(tableIds(reopened)).toEqual(['20', '21']);
+  });
+
   it('方向键浏览行只移动焦点，Enter选择该条目，编辑Ctrl+S点击真实保存入口', async () => {
     const loaded = loadCognitionAssets({ assets: [asset('a'), asset('b')] }, { name: 'overview' });
     const a = { ...click('library-select', 'a'), focus: vi.fn(), closest: (selector: string) => selector === '[data-act="library-select"]' ? a : null };
