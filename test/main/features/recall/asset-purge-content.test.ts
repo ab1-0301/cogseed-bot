@@ -170,6 +170,9 @@ it('clears unified version streams and PO history/trash copies while keeping man
  const row = tmpl.readGroups(uid).find(g => g.template_id === 'student')!;
  expect(await tmpl.appendFieldValueToRef(uid, tmpl.buildContentRef(row.group_id, '学期与课程'), '课程清单', 'Manual value kept', '手动')).toMatchObject({ ok: true });
  const groupId = row.group_id;
+ po.appendPoAudit(uid, groupId, 'value_add', { field: '课程清单', afterSummary: 'SYNTHETIC_MANUAL_AUDIT' });
+ const auditBefore = po.readPoGroupAudit(uid, groupId);
+ expect(JSON.stringify(auditBefore)).toContain('SYNTHETIC_MANUAL_AUDIT');
  const live = po.loadPoDocSync(uid).groups.find(g => g.id === groupId)!;
  expect(JSON.stringify(live)).toContain(marker);
  expect(JSON.stringify(live)).toContain('Manual value kept');
@@ -194,6 +197,7 @@ it('clears unified version streams and PO history/trash copies while keeping man
   if (JSON.stringify(snapshot).includes('Manual value kept')) manualSurvivedInHistory = true;
  }
  expect(manualSurvivedInHistory).toBe(true);
+ expect(po.readPoGroupAudit(uid, groupId)).toEqual(auditBefore);
 });
 
 it('startup compensation sweeps version streams even when a retained run cannot be cleared',async()=>{

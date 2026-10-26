@@ -9,7 +9,9 @@ import {
   validateOntologyDocument,
   type OntologyCondition,
   type OntologyDocument,
+  type OntologyEffect,
   type OntologyRecord,
+  type OntologyRule,
   type OntologyValue,
 } from './model';
 
@@ -21,6 +23,9 @@ function scrubValue(value: OntologyValue): OntologyValue {
 
 function scrubCondition(condition: OntologyCondition | null): OntologyCondition | null {
   if (!condition) return condition;
+  if (condition.kind === 'task') {
+    return condition.field === 'purpose' ? { ...condition, equals: PURGED_LABEL } : condition;
+  }
   if (condition.kind === 'assertion') {
     return condition.object ? { ...condition, object: scrubValue(condition.object) } : condition;
   }
@@ -29,6 +34,12 @@ function scrubCondition(condition: OntologyCondition | null): OntologyCondition 
   }
   if (condition.kind === 'not') return { ...condition, condition: scrubCondition(condition.condition)! };
   return condition;
+}
+
+function scrubEffect(effect: OntologyEffect): OntologyEffect {
+  if (effect.kind === 'required_section') return { ...effect, name: PURGED_LABEL };
+  if (effect.kind === 'choice') return { ...effect, key: PURGED_LABEL, value: '' };
+  return effect;
 }
 
 export function scrubOntologyRecord(record: OntologyRecord, assetId: string): OntologyRecord {
@@ -43,9 +54,11 @@ export function scrubOntologyRecord(record: OntologyRecord, assetId: string): On
   }
   if (next.kind === 'entity') next.aliases = [];
   if (next.kind === 'rule') {
-    next.requirement = '';
-    next.exception = '';
-    next.condition = scrubCondition(next.condition);
+    const rule = next as OntologyRule;
+    rule.requirement = '';
+    rule.exception = '';
+    rule.condition = scrubCondition(rule.condition);
+    rule.effect = scrubEffect(rule.effect);
   }
   if (next.kind === 'assertion') next.object = scrubValue(next.object);
   return next as OntologyRecord;

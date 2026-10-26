@@ -480,7 +480,9 @@ export interface PoAssetPurgeResult {
 
 /** Remove every PO copy owned by a purged asset. Live groups, trash and the
  *  rolling history snapshots are separate stores; only values carrying the
- *  assetId are touched, so manual values and sibling assets stay intact. */
+ *  assetId are touched, so manual values and sibling assets stay intact.
+ *  `po-history/<groupId>/audit.jsonl` is a manual-action ledger: its rows have
+ *  no assetId and are deliberately not rewritten by an asset purge. */
 export async function purgePoAssetProjections(uid: string, assetId: string): Promise<PoAssetPurgeResult> {
   if (!safeId(uid) || !safeId(assetId)) throw new Error('invalid PO purge identity');
   const result: PoAssetPurgeResult = { liveValues: 0, trashValues: 0, historyFiles: 0, historyValues: 0 };
