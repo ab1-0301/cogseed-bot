@@ -6867,8 +6867,11 @@ function _a2aRoleFor(cid) {
   if (!cid) return '';
   const conversation = _conversationById(cid);
   const a2a = conversation && conversation.a2a ? conversation.a2a : null;
+  // Visibility projection: outgoing questions stay shared when inbound is also set.
   const role = a2a
-    ? ((a2a.inbound === true || a2a.role === 'receiver') ? 'receiver' : 'initiator')
+    ? ((a2a.outgoing === true || a2a.role === 'initiator')
+      ? 'initiator'
+      : ((a2a.inbound === true || a2a.role === 'receiver') ? 'receiver' : 'initiator'))
     : '';
   if (role) {
     _a2aRoleCache.set(cid, role);
@@ -10490,8 +10493,10 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   if (a2aPeer) {
     // 注意：这里不能用下面才声明的 _a2aCid（会 TDZ 抛错，整条对端气泡渲染不出来）。
     const peerCid = opts.cid || currentCid || '';
-    if (peerCid) {
-      _a2aRoleCache.set(peerCid, String(headerActorId).endsWith('_assistant') ? 'initiator' : 'receiver');
+    const peerRole = String(headerActorId).endsWith('_assistant') ? 'initiator' : 'receiver';
+    // An incoming actor cannot erase an observed outgoing direction. List metadata wins below.
+    if (peerCid && (peerRole === 'initiator' || !_a2aRoleCache.has(peerCid))) {
+      _a2aRoleCache.set(peerCid, peerRole);
     }
   }
   const a2aFallback = a2aPeer ? t('a2a.peer_assistant_generic') : '';
@@ -10510,10 +10515,9 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
     : '';
   const _a2aCid = opts.cid || currentCid || '';
   const _a2aRole = _a2aRoleFor(_a2aCid);
-  // 「对方可见」：跨方消息必须在会话气泡上标出来（FR-27）。发起方的提问与对端助理的
-  // 回答都算；接访会话里本人的话不是跨方消息，不标。
-  // 一条线程两个方向都可能转达：对端助理说的话、以及本会话里助理产出的回答，
-  // 都会经 relay 发给对方；用户自己的话只在「我发起」的线程里对外。
+  // FR-27: peer and local assistant replies are relayed. Own user bubbles are
+  // shared when this thread has an outgoing direction, including bidirectional
+  // threads; receiver-only local instructions remain private.
   const _a2aCross = (a2aPeer)
     || (role === 'user' && _a2aRole === 'initiator')
     || (role !== 'user' && !!_a2aRole);
