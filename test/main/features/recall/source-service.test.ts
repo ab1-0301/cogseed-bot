@@ -39,7 +39,7 @@ describe('Recall CognitionSourceRef normalization', () => {
   it('replaces the complete quoted JSON value, not only its first character', () => {
     expect(redactSourceExcerpt('{"password":"abc123"}')).toBe('{"password":"[REDACTED]"}');
     expect(redactSourceExcerpt('{"password":")x9"}')).toBe('{"password":"[REDACTED]"}');
-    expect(redactSourceExcerpt('{"api_key": "sk-live-123456"}')).toBe('{"api_key": "[REDACTED]"}');
+    expect(redactSourceExcerpt('{"api_key": "placeholder"}')).toBe('{"api_key": "[REDACTED]"}');
     expect(redactSourceExcerpt('{"token":"x\\"y"}')).toBe('{"token":"[REDACTED]"}');
     expect(redactSourceExcerpt('{"outer":{"password":"nested-secret"}}')).toBe('{"outer":{"password":"[REDACTED]"}}');
     expect(redactSourceExcerpt("{'password':'single-secret'}")).toBe("{'password':'[REDACTED]'}");
