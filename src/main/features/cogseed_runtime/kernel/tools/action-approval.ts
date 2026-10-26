@@ -95,9 +95,12 @@ export function createRuntimeActionApprovalClient(options: {
     },
 
     async record(requestId, phase, resultCode, signal) {
-      if (!options.hostToolClient) return;
+      if (!options.hostToolClient) {
+        if (phase === 'started') throw new Error('E_ACTION_APPROVAL_NOT_ACTIVE');
+        return;
+      }
       try {
-        await options.hostToolClient.call({
+        const response = await options.hostToolClient.call({
           requestId: options.requestId,
           runtimeSessionId: options.runtimeSessionId,
           name: 'action_approval_execution',
@@ -108,10 +111,12 @@ export function createRuntimeActionApprovalClient(options: {
           },
           signal,
         });
+        if (phase === 'started' && (response.isError || parseObject(response.content)?.ok !== true)) {
+          throw new Error('E_ACTION_APPROVAL_NOT_ACTIVE');
+        }
       } catch {
-        // The action has already been approved or executed. Do not turn a
-        // successful tool result into a retry loop solely because audit append
-        // reporting became unavailable.
+        if (phase === 'started') throw new Error('E_ACTION_APPROVAL_NOT_ACTIVE');
+        // Terminal reporting is best-effort; never retry a completed action.
       }
     },
   };
@@ -139,9 +144,13 @@ export async function runWithRuntimeActionApprovalGrant(
   signal?: AbortSignal | null,
 ): Promise<RuntimeToolResult> {
   if (!client) return { content: '[E_ACTION_APPROVAL_UNAVAILABLE] execution reporting is unavailable', isError: true };
+  // Audit must still reach the host when the execution signal is cancelled.
   try {
-    // Audit must still reach the host when the execution signal is cancelled.
     await client.record(requestId, 'started');
+  } catch {
+    return { content: '[E_ACTION_APPROVAL_NOT_ACTIVE] host did not acknowledge approval consumption; action was not executed', isError: true };
+  }
+  try {
     const cancelled = () => ({ content: '[E_ACTION_APPROVAL_CANCELLED] action cancelled', isError: true });
     let result = signal?.aborted ? cancelled() : await execute();
     if (signal?.aborted) result = cancelled();

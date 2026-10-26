@@ -187,7 +187,7 @@ async function settlePending(item: PendingApproval, decision: ActionApprovalDeci
   if (decision === 'approve') {
     const timer = setTimeout(() => {
       const grant = approved.get(item.requestId);
-      if (!grant) return;
+      if (!grant || grant.started) return;
       approved.delete(item.requestId);
       void appendAudit(grant.input, grant.requestId, 'expired', 'approval_not_consumed');
     }, Math.max(1, item.expiresAt - Date.now()));
@@ -263,7 +263,7 @@ export async function grantAutoActionApproval(input: ActionApprovalInput): Promi
   const expiresAt = Date.now() + ACTION_APPROVAL_TTL_MS;
   const timer = setTimeout(() => {
     const grant = approved.get(requestId);
-    if (!grant) return;
+    if (!grant || grant.started) return;
     approved.delete(requestId);
     void appendAudit(grant.input, grant.requestId, 'expired', 'approval_not_consumed');
   }, ACTION_APPROVAL_TTL_MS);
@@ -288,7 +288,7 @@ export async function recordActionApprovalExecution(input: {
       || grant.input.runtimeRequestId !== input.runtimeRequestId) {
     return { handled: false };
   }
-  if (Date.now() >= grant.expiresAt) {
+  if (!grant.started && Date.now() >= grant.expiresAt) {
     approved.delete(input.requestId);
     clearTimeout(grant.timer);
     await appendAudit(grant.input, grant.requestId, 'expired', 'approval_expired_before_execution');
@@ -297,6 +297,8 @@ export async function recordActionApprovalExecution(input: {
   if (input.phase === 'started') {
     if (grant.started) return { handled: false };
     grant.started = true;
+    // TTL bounds the unused authorization, not the duration of execution.
+    clearTimeout(grant.timer);
     await appendAudit(grant.input, grant.requestId, 'execution_started');
     return { handled: true };
   }
