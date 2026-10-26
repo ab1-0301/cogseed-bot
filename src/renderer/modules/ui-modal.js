@@ -276,11 +276,12 @@
       if (event.key === 'Escape') {
         if (closeTopPopover()) {
           event.preventDefault();
-          event.stopPropagation();
+          event.stopImmediatePropagation();
           return;
         }
         if (dismissible) {
           event.preventDefault();
+          event.stopImmediatePropagation();
           close(null, 'escape');
         }
         return;

@@ -710,9 +710,65 @@ it('restores an absent future use when rejection wins during confirmation', asyn
   try {
     const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
     expect(result.state).toBe('rejected');
+    expect(result.rollback).toMatchObject({ status: 'full', failedFields: [] });
+    expect(result.message).toContain('已按提议前的值回滚');
     const restored = await assets.readAbilityAsset(uid, baseline.id);
     expect(restored.value).toBeUndefined();
     expect(restored.statement).toBe(baseline.statement);
     expect((await assets.readAbilityAssetVersionSnapshot(uid, restored.id, restored.version))?.value).toBeUndefined();
+  } finally { intercepted.mockRestore(); }
+});
+
+it('reports a partial rollback when a field has no pre-proposal baseline', async () => {
+  const uid = 'synthetic-partial-rollback';
+  const { assets, approval } = await modules();
+  const asset = await seedAsset(uid);
+  const { proposal } = await approval.createAssetChangeProposal(uid, {
+    assetId: asset.id,
+    baselineVersion: asset.version,
+    fields: ['statement', 'tags'],
+    payload: { statement: '部分回滚目标正文。', tags: ['alpha'] },
+    beforeValues: { statement: asset.statement },
+    before: 'statement', after: 'statement+tags', reason: 'synthetic partial rollback',
+  });
+  const apply = assets.updateAbilityAsset;
+  const intercepted = vi.spyOn(assets, 'updateAbilityAsset').mockImplementationOnce(async (...args) => {
+    const saved = await apply(...args);
+    await approval.decideAssetChangeProposal(uid, proposal.id, 'reject');
+    return saved;
+  });
+  try {
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.rollback).toMatchObject({ status: 'partial', failedFields: ['tags'] });
+    expect(result.message).toContain('未能回滚');
+    const restored = await assets.readAbilityAsset(uid, asset.id);
+    expect(restored.statement).toBe(asset.statement);
+    expect(restored.tags).toEqual(['alpha']);
+  } finally { intercepted.mockRestore(); }
+});
+
+it('reports a failed rollback and persists the recovery state', async () => {
+  const uid = 'synthetic-failed-rollback';
+  const { assets, approval } = await modules();
+  const asset = await seedAsset(uid);
+  const { proposal } = await proposeStatementChange(uid, asset.id, asset.version, '被拒绝但仍留在资产上的修改。');
+  const apply = assets.updateAbilityAsset;
+  let calls = 0;
+  const intercepted = vi.spyOn(assets, 'updateAbilityAsset').mockImplementation(async (...args) => {
+    calls += 1;
+    if (calls === 1) {
+      const saved = await apply(...args);
+      await approval.decideAssetChangeProposal(uid, proposal.id, 'reject');
+      return saved;
+    }
+    throw new Error('synthetic rollback failure');
+  });
+  try {
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.rollback).toMatchObject({ status: 'failed', failedFields: ['statement'] });
+    expect(result.message).toContain('回滚失败');
+    expect((await assets.readAbilityAsset(uid, asset.id)).statement).toBe('被拒绝但仍留在资产上的修改。');
+    const persisted = await approval.readAssetChangeProposal(uid, proposal.id);
+    expect(persisted?.rollback).toMatchObject({ status: 'failed', appliedVersion: expect.any(String) });
   } finally { intercepted.mockRestore(); }
 });

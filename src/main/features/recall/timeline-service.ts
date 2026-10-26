@@ -63,7 +63,6 @@ export interface RecallAssetTimelineItem {
    * `outcome` 表示评价结论，渲染层分别匹配各自的词表。
    */
   outcome?: string;
-  comparison?: { reason: string; baselineQuote?: string; resultQuote?: string };
   refs?: {
     assetId?: string;
     version?: string;
@@ -429,9 +428,6 @@ async function buildAssetTimeline(userId: string, asset: Awaited<ReturnType<type
       summary: proof.observedResult,
       status: proof.status,
       outcome: proof.outcome,
-      ...(proof.comparison ? { comparison: { reason: proof.comparison.reason,
-        baselineQuote: proof.comparison.evidence.find(item => item.assetId === asset.id)?.baselineQuote,
-        resultQuote: proof.comparison.evidence.find(item => item.assetId === asset.id)?.resultQuote } } : {}),
       refs: {
         assetId: asset.id,
         // 只带自己这条记录真正持有的引用。回执号属于**迁移证明**，效果证明是

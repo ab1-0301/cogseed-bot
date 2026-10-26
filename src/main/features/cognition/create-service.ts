@@ -1,6 +1,7 @@
 /** Explicit conversational creation reuses candidate confirmation, canonical
  * commands and the single cognition master. No raw-store or nightly bypass. */
 import { z } from 'zod';
+import { cognitionMessageSourceRef } from '../recall/source-locator';
 import { t } from '../../i18n';
 import { withCognitionCommitLifetime } from '../cognition_kernel/store';
 import { withCognitionTransition } from '../cognition_bridge';
@@ -205,7 +206,7 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
   }
   const normalizedPolicy = normalizeAbilityAssetScopePolicy(policy);
   const refs = normalizeCognitionSourceRefsForWrite([{ kind: 'conversation', subtype: 'session', id: host.cid!, scope: 'conversation', title: conversation!.title },
-    { kind: 'conversation', subtype: 'message', id: cognitionMessageSourceId(host.cid!, source.id), scope: 'conversation', excerpt: source.text.slice(0, 240) }]);
+    { ...cognitionMessageSourceRef(host.cid!, source), excerpt: source.text.slice(0, 240) }]);
   let plan;
   if (input.ontologyChanges) {
     validateCreationActions(doc, input.ontologyChanges, 'statement' in body ? body.statement : body.description);

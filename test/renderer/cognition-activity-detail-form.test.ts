@@ -9,7 +9,7 @@ function renderCandidate(extra: Record<string, unknown> = {}, state: Record<stri
     status: 'pending_review', ...nightlyFormation(), createdAt: '2026-10-11T08:00:00Z',
     capabilities: { countsAsPending: true, canEdit: true, canPromote: true, canReject: true }, ...extra,
   };
-  return loadCognitionAssets({ candidates: [candidate], ...state }, { name: 'activity', ...(extra.status === 'confirmed' ? { activityView: 'done' } : {}) }).render();
+  return loadCognitionAssets({ candidates: [candidate], ...state }, { name: 'activity', candidateId: 'detail-a', ...(extra.status === 'confirmed' ? { activityView: 'done' } : {}) }).render();
 }
 
 describe('建议详情的内容与适用任务表单', () => {
@@ -30,20 +30,23 @@ describe('建议详情的内容与适用任务表单', () => {
   });
 
   it('缺范围不进入关注；完整建议的旧多值范围不静默改成通用', () => {
-    expect(renderCandidate({ suggestedScope: '' })).toContain('当前没有需要关注的认知变化');
+    const missingScope = renderCandidate({ suggestedScope: '' });
+    expect(missingScope).not.toContain('data-act="activity-select"');
+    expect(missingScope).toContain('当前筛选下无其他条目');
+    expect(missingScope).not.toContain('前往整理');
     const legacy = renderCandidate({ suggestedScope: 'review,code' });
     expect(legacy).toContain('review,code');
     expect(legacy).not.toContain('<option value="general" selected>');
     expect(renderCandidate({ suggestedScope: '<私有范围>' })).toContain('&lt;私有范围&gt;');
   });
 
-  it('正文先于使用方式和来源核对，权限与任务类别分开展示', () => {
+  it('正文先于来源，来源先于使用边界，权限与任务类别分开展示', () => {
     const html = renderCandidate({ scopePolicy: { workspaceIds: ['space-a'] } });
     const content = html.indexOf('ca-library-content');
     const usage = html.indexOf('ca-prototype-boundaries');
     const evidence = html.indexOf('ca-review-evidence');
-    expect(content).toBeLessThan(usage);
-    expect(usage).toBeLessThan(evidence);
+    expect(content).toBeLessThan(evidence);
+    expect(evidence).toBeLessThan(usage);
     expect(html).toContain('查看使用权限');
     expect(html).toContain('space-a');
     expect(html).not.toContain('data-f="uncertainty"');
@@ -59,8 +62,15 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
     const html = renderCandidate({ summary: name });
     expect(html).toContain(`<h2>${name}</h2>`);
     expect(html).toContain('建议新增');
+    expect(html).not.toContain('ca-review-action');
+    expect(html).not.toContain('<h3>建议动作</h3>');
+    const facts = html.slice(html.indexOf('class="ca-library-facts"'), html.indexOf('ca-activity-detail-body'));
+    expect(facts).toContain('建议新增');
+    expect(facts).toContain('待确认');
     expect(html).not.toContain('模板与范例');
-    const markers = ['ca-library-content', 'ca-prototype-boundaries', 'ca-review-evidence', 'ca-review-impact', 'ca-review-history'];
+    // 分类只在顶部 facts，正文不再重复「分类」只读行
+    expect(html).not.toMatch(/<div class="field"><span>分类<\/span>/);
+    const markers = ['ca-library-content', 'ca-review-evidence', 'ca-prototype-boundaries', 'ca-review-impact', 'ca-review-history'];
     const positions = markers.map(marker => html.indexOf(marker));
     expect(positions.every(position => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -71,7 +81,7 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
     expect(html).not.toContain('<h3>使用方式</h3>');
   });
   it('更新型显示真实在用版本与候选基线；缺失时不编造版本', () => {
-    const loaded = loadCognitionAssets({ candidates: [{ ...nightlyFormation(), judgment: '周报按进展风险和计划组织。', suggestedType: 'template', suggestedScope: 'general', status: 'pending_review', id: 'a', summary: '更新周报', suggestedAction: 'update', targetAssetId: 'asset-a', targetVersionUsed: '2', capabilities: { canEdit: true, canPromote: true, canReject: true, countsAsPending: true } }], assets: [{ id: 'asset-a', title: '当前周报', version: '5', activeVersion: '4', statement: '当前正文' }] }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ candidates: [{ ...nightlyFormation(), judgment: '周报按进展风险和计划组织。', suggestedType: 'template', suggestedScope: 'general', status: 'pending_review', id: 'a', summary: '更新周报', suggestedAction: 'update', targetAssetId: 'asset-a', targetVersionUsed: '2', capabilities: { canEdit: true, canPromote: true, canReject: true, countsAsPending: true } }], assets: [{ id: 'asset-a', title: '当前周报', version: '5', activeVersion: '4', statement: '当前正文' }] }, { name: 'activity', candidateId: 'a' });
     const html = loaded.render();
     expect(html).toContain('目标：当前周报 · 当前在用 v4 · 候选基于 v2');
     expect(html).toContain('原版本内容不可用');
@@ -106,7 +116,7 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
     expect(html).toContain('不修改全局设置');
   });
   it('版本冲突的重新确认留在冲突区，正式操作固定在底部', () => {
-    const loaded = loadCognitionAssets({ candidates: [{ ...nightlyFormation(), judgment: '周报按进展风险和计划组织。', suggestedType: 'template', suggestedScope: 'general', status: 'pending_review', id: 'a', summary: '更新周报', suggestedAction: 'update', targetAssetId: 'asset-a', targetVersionUsed: '2', capabilities: { canEdit: true, canPromote: true, canReject: true, countsAsPending: true } }], assets: [{ id: 'asset-a', title: '周报', activeVersion: '3', version: '3' }], candidateVersionConflict: { candidateId: 'a', baselineVersion: '2', currentVersion: '3', currentStatement: '当前正文', currentSnapshot: { statement: '当前正文' } } }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ candidates: [{ ...nightlyFormation(), judgment: '周报按进展风险和计划组织。', suggestedType: 'template', suggestedScope: 'general', status: 'pending_review', id: 'a', summary: '更新周报', suggestedAction: 'update', targetAssetId: 'asset-a', targetVersionUsed: '2', capabilities: { canEdit: true, canPromote: true, canReject: true, countsAsPending: true } }], assets: [{ id: 'asset-a', title: '周报', activeVersion: '3', version: '3' }], candidateVersionConflict: { candidateId: 'a', baselineVersion: '2', currentVersion: '3', currentStatement: '当前正文', currentSnapshot: { statement: '当前正文' } } }, { name: 'activity', candidateId: 'a' });
     const html = loaded.render();
     const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer ca-detail-footer">'));
     expect(footer).toContain('保存更新');
@@ -123,7 +133,7 @@ it('显式编辑保留候选修改并返回阅读，取消不覆盖正文', asyn
   const candidate = { id: 'edit-reading', summary: '检查记录', judgment: '记录编号。', value: '核对编号。',
     suggestedType: 'cognition', suggestedScope: 'general', status: 'pending_review', ...nightlyFormation(),
     capabilities: { countsAsPending: true, canEdit: true, canPromote: true, canReject: true } };
-  const loaded = loadCognitionAssets({ candidates: [candidate] }, { name: 'activity' });
+  const loaded = loadCognitionAssets({ candidates: [candidate] }, { name: 'activity', candidateId: candidate.id });
   const control = { value: '记录编号与日期。' };
   const action = (act: string) => ({ dataset: { act, id: candidate.id }, getAttribute: () => null,
     setAttribute: vi.fn(), removeAttribute: vi.fn(), closest: () => ({ dataset: {}, querySelector: (s: string) => s==='[data-f="judgment"]' ? control : null }) });

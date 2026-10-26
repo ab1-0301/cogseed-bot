@@ -67,6 +67,12 @@ export interface RecallToolsOpts {
   cid?: string;
   /** 当前会话空间；作为 runtime scopePolicy.workspaceIds 上下文。 */
   spaceId?: string;
+  /** 空间主角色模板；作为 runtime scopePolicy.roleIds 上下文。 */
+  roleId?: string;
+  /** 当前会话类型；作为 runtime scopePolicy.conversationKinds 上下文。 */
+  conversationKind?: string;
+  /** 当前回合附件类型；作为 runtime scopePolicy.fileKinds 上下文。 */
+  fileKinds?: readonly string[];
   /** 会话的项目归属：目录模式 scene 因子用（与提示词常驻
    *  目录同序的前提：同一份场景输入）；缺省时该维度不参与。 */
   projectId?: string;
@@ -152,8 +158,11 @@ function blockReasonText(reasons: readonly string[]): string {
 function agentReadRuntimeContext(opts: RecallToolsOpts): RecallAgentReadContext {
   return {
     ...(opts.agentId ? { agentId: opts.agentId } : {}),
+    ...(opts.roleId ? { roleId: opts.roleId } : {}),
     ...(opts.projectId ? { projectId: opts.projectId } : {}),
     ...(opts.spaceId ? { workspaceId: opts.spaceId } : {}),
+    ...(opts.conversationKind ? { conversationKind: opts.conversationKind } : {}),
+    ...(opts.fileKinds?.length ? { fileKinds: [...opts.fileKinds] } : {}),
     ...(opts.taskText ? { taskText: opts.taskText } : {}),
   };
 }
@@ -223,6 +232,9 @@ function createSearchAbilityAssetsTool(opts: RecallToolsOpts, evidence: RecallTu
     ...(opts.turnId ? { turnId: opts.turnId } : {}),
     ...(opts.taskText ? { taskText: opts.taskText } : {}),
     ...(opts.agentId ? { agentId: opts.agentId } : {}),
+    ...(opts.roleId ? { roleId: opts.roleId } : {}),
+    ...(opts.conversationKind ? { conversationKind: opts.conversationKind } : {}),
+    ...(opts.fileKinds?.length ? { fileKinds: [...opts.fileKinds] } : {}),
     scene: {
       ...(opts.projectId ? { turnProjectId: opts.projectId } : {}),
       ...(opts.spaceId ? { turnSpaceId: opts.spaceId } : {}),
@@ -602,6 +614,9 @@ function createOntologyQueryTool(opts: RecallToolsOpts, evidence: RecallTurnEvid
           ...(opts.turnId ? { turnId: opts.turnId } : {}),
           ...(opts.taskText ? { taskText: opts.taskText } : {}),
           ...(opts.agentId ? { agentId: opts.agentId } : {}),
+          ...(opts.roleId ? { roleId: opts.roleId } : {}),
+          ...(opts.conversationKind ? { conversationKind: opts.conversationKind } : {}),
+          ...(opts.fileKinds?.length ? { fileKinds: [...opts.fileKinds] } : {}),
           scene: {
             ...(opts.projectId ? { turnProjectId: opts.projectId } : {}),
             ...(opts.spaceId ? { turnSpaceId: opts.spaceId } : {}),

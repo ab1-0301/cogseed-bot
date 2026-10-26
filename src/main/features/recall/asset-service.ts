@@ -916,6 +916,37 @@ export async function listAbilityAssets(userId: string): Promise<RecallAbilityAs
   return assets.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+/** Read a bounded set of assets by id with the same per-record degradation as
+ *  listAbilityAssets: one collection snapshot for the whole set, malformed
+ *  records skipped, real IO failures propagated. */
+export async function readAbilityAssets(userId: string, assetIds: string[]): Promise<RecallAbilityAssetRecord[]> {
+  const ids = [...new Set(assetIds.filter((id): id is string => typeof id === 'string' && safeId(id)))];
+  if (!ids.length) return [];
+  const reader = createRecallCollectionReader(userId, 'ability-assets');
+  const reads = await Promise.all(ids.map(async (id) => {
+    try {
+      return { id, record: await reader.read(id) };
+    } catch (error) {
+      if (typeof (error as NodeJS.ErrnoException).code === 'string') throw error;
+      return { id, error: error as Error };
+    }
+  }));
+  const assets: RecallAbilityAssetRecord[] = [];
+  for (const read of reads) {
+    if (read.error) {
+      log.warn('skipped an unreadable recall ability asset', { assetId: read.id, error: read.error.message });
+      continue;
+    }
+    if (!read.record) continue;
+    try {
+      assets.push(asAsset(read.record));
+    } catch (error) {
+      log.warn('skipped a malformed recall ability asset', { assetId: read.id, error: (error as Error).message });
+    }
+  }
+  return assets;
+}
+
 /** 某空间沉淀的资产（按 spaceId 过滤；资产随 recall 全局存储，不随空间删）。
  *  空间能读到全局资产（引用/检索走 listAbilityAssets），但空间资产 tab 只显示本空间的。
  *  **已撤销（revoked）的资产不显示**（用户撤销后从空间资产列表消失；全局认知资产页仍可见）。 */
@@ -1544,6 +1575,8 @@ async function purgeAbilityAssetLocked(userId: string, assetId: string, input: A
   if (!beforePurge) throw new Error('recall ability asset not found');
   const purgedStatement = String(beforePurge.statement || '').trim();
   const purgedTitle = String(beforePurge.title || '').trim();
+  const purgedOntologyRecordIds = ((beforePurge as RecallAbilityAssetRecord).ontologyRefs || [])
+    .map(ref => ref.recordId).filter((id): id is string => typeof id === 'string' && id.length > 0);
   const { candidateTextHash } = await import('../personal_ontology_candidates');
   const purgedTextHash = purgedStatement ? candidateTextHash(purgedStatement) : undefined;
   // Persist ownership while text is available; a failed write leaves the asset
@@ -1557,6 +1590,7 @@ async function purgeAbilityAssetLocked(userId: string, assetId: string, input: A
     evidenceRefs: [],
     purgedAt: new Date().toISOString(),
     ...(purgedTextHash ? { purgedTextHash } : {}),
+    ...(purgedOntologyRecordIds.length ? { purgedOntologyRecordIds } : {}),
     learningSignal: undefined,
     ontologyRefs: undefined,
     relations: undefined,
@@ -1727,7 +1761,20 @@ async function cascadePurgeAssetReferences(
 async function sweepPurgedAssetRetainedCopies(userId: string, assetId: string): Promise<void> {
   const raw = await readRecallJsonRecord(userId, 'ability-assets', assetId);
   if (!raw) return;
-  await reconcilePersonalProfileProjection(userId, asAsset(raw));
+  const asset = asAsset(raw);
+  if (asset.status === 'purged') {
+    // Unified-store history is written by the tombstone itself; scrub ontology
+    // ownership and delete the per-object version stream after that commit.
+    await sweepPurgedCognitionCopies(userId, assetId, asset.purgedOntologyRecordIds || []);
+  }
+  await reconcilePersonalProfileProjection(userId, asset);
+  if (asset.status === 'purged') {
+    const { purgePoAssetProjections } = await import('../po/store');
+    const po = await purgePoAssetProjections(userId, assetId);
+    if (po.liveValues || po.trashValues || po.historyFiles) {
+      log.info(`purge cascade scrubbed PO copies assetId=${assetId} live=${po.liveValues} trash=${po.trashValues} historyFiles=${po.historyFiles} historyValues=${po.historyValues}`);
+    }
+  }
   const redactedDecisions = await sweepPurgedReviewDecisionContent(userId, assetId);
   if (redactedDecisions > 0) {
     log.info(`purge cascade redacted review decision content assetId=${assetId} records=${redactedDecisions}`);
@@ -1737,6 +1784,23 @@ async function sweepPurgedAssetRetainedCopies(userId: string, assetId: string): 
     log.info(`purge cascade scrubbed legacy audit summaries assetId=${assetId} records=${scrubbedAudit}`);
   }
   await sweepPurgedAssetReportCopies(userId, assetId);
+}
+
+/** Scrub ontology history, its sideline archives and the unified-store version
+ *  stream for one purged asset. The tombstone is already committed; any failure
+ *  propagates so the retry/startup sweep can finish the remaining copies. */
+async function sweepPurgedCognitionCopies(
+  userId: string,
+  assetId: string,
+  ontologyRecordIds: readonly string[],
+): Promise<void> {
+  const [{ purgeCognitionObject }, { purgeOntologyAssetCopies, scrubOntologyArchives }] = await Promise.all([
+    import('../cognition_kernel/store'),
+    import('../cognition/ontology/purge'),
+  ]);
+  const ontology = await purgeOntologyAssetCopies(userId, assetId, ontologyRecordIds);
+  await scrubOntologyArchives(userId, assetId, ontology.recordIds);
+  await purgeCognitionObject(userId, assetId);
 }
 
 /** 审查账本里可能留有候选编辑全文；按资产记录的候选/决定身份抹掉用户文本。 */

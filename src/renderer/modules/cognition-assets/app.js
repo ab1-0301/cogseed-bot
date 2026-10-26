@@ -187,7 +187,18 @@
             }
             break;
           }
-          case 'go-organize-settings': router.go({ name: 'settings' }); break;
+          case 'go-organize-settings': {
+            router.go({ name: 'settings' });
+            const focusOrganize = () => {
+              const node = document.getElementById('ca-settings-organize');
+              if (!node) return;
+              node.scrollIntoView({ block: 'start' });
+              if (typeof node.focus === 'function') node.focus({ preventScroll: true });
+            };
+            if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(focusOrganize));
+            else focusOrganize();
+            break;
+          }
           case 'auto-approval-toggle':
             await NS.assetSettings.toggleAutoApproval();
             break;
@@ -216,6 +227,7 @@
             break;
           }
           case 'nightly-scan-stop': await A.stopNightlyScan(); break;
+          case 'deleted-retry': await A.loadDeletedAssets(true); break;
           case 'nightly-scan-now': {
             await A.runNightlyScanNow();
             break;
@@ -417,7 +429,9 @@
           return;
         }
       }
-      if (event.key === 'Escape' && (S.route.assetId || S.route.experienceId)) router.back();
+      const overlay = document.querySelector?.('.ui-modal:not([hidden]), .ca-modal:not([hidden]), .chat-file-viewer.is-open');
+      const overlayOpen = !!overlay && (typeof overlay.getClientRects !== 'function' || (!overlay.closest?.('[hidden]') && overlay.getClientRects().length > 0));
+      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && (S.route.assetId || S.route.experienceId)) router.back();
     });
     // 树光斑悬停提示（原型 #tip 行为）：.spot 自带 data-title/data-sub，
     // 详情异步补数会触发整页重画；短期保存编辑中的控件值，views.js 会从
@@ -705,7 +719,7 @@
     // 整理报告：进整理相关页签就补拉一次（内部有缓存判重）。沉淀设置页的
     // 大扫除 section也要最近报告摘要，一并补拉。
     // 「已删除」页签：保留期剩余天数由服务端现算，进这个页签时补拉一次。
-    if (String(S.route.category || '') === 'deleted') void NS.loadDeletedAssets();
+    if (String(S.route.category || '') === 'deleted') void A.loadDeletedAssets();
     if (['cleanup', 'settings', 'activity'].includes(String(S.route.name || ''))) {
       void NS.loadCleanupReports();
     }
@@ -719,7 +733,7 @@
     if (assetId) void NS.loadConversationTitles(assetId);
     if (String(S.route.name || '') === 'overview' && !experienceRouteId) {
       if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
-      if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void NS.loadDeletedAssets();
+      if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
     }
     // 候选详情的 kse 证据 chip 也读取真实目标摘要，不能只覆盖资产详情。
     const candidateId = String(S.route.candidateId || '');

@@ -1355,9 +1355,9 @@
     { id: 'overview', titleKey: 'cognition.tab_overview', title: '我的认知' },
     { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' },
     // 认知资产全量重构：独立「待我处理」页签下线——全部
-    // 治理动作收敛到「系统活动」的需要关注/已处理；旧 review 路由在
+    // 治理动作收敛到「认知生长」的需要关注/已处理；旧 review 路由在
     // router.go 归一化到 activity，深链与历史栈不断。
-    { id: 'activity', titleKey: 'cognition.tab_activity', title: '系统活动' },
+    { id: 'activity', titleKey: 'cognition.tab_activity', title: '认知生长' },
     { id: 'settings', titleKey: 'cognition.tab_settings', title: '资产设置' },
   ];
   NS.TABS = TABS;
@@ -1368,8 +1368,8 @@
       const opts = options || {};
       const current = store.route;
       // 旧路由名归一：tree 暂时回到我的认知；
-      // organize→系统活动、organize-settings→设置、experiences→我的
-      // 认知·经验档；review（已下线的独立待我处理页）→系统活动·需要关注。
+      // organize→认知生长、organize-settings→设置、experiences→我的
+      // 认知·经验档；review（已下线的独立待我处理页）→认知生长·需要关注。
       // 在入栈/落 store 前归一，app.js 的 onChange 钩子读到的恒为新名。
       let target = next || {};
       const legacyName = String(target.name || '');
@@ -1438,6 +1438,12 @@
       '有一条证据引用在来源列表里找不到，不能保存。证据只能从真实来源中选取。'],
     recall_candidate_similar_asset: ['cognition.candidate_error_similar_asset',
       '检测到与现有资产高度相似——确认是新条目，还是同一条的修订（改为更新）。'],
+    recall_candidate_changed_during_confirmation: ['cognition.candidate_error_changed_during_confirmation',
+      '确认过程中这条候选被改动过，当前内容可能已更新。请重新核对后再确认。'],
+    recall_candidate_content_too_long: ['cognition.candidate_error_content_too_long',
+      '内容太长，先精简后再保存。'],
+    ontology_meaning_unresolved: ['cognition.ontology_meaning_unresolved',
+      '本体建议仍有未明确的含义，本次没有保存。请核对“价值与不确定性”，明确说明后保存修改并重新核对建议。'],
     recall_capture_not_review_ready: ['cognition.candidate_error_capture_not_review_ready',
       '它所属的沉淀任务还没到可复核状态，稍后再确认。'],
     recall_capture_writing: ['cognition.candidate_error_capture_writing',
@@ -1998,25 +2004,25 @@
       await NS.reload();
     },
     /** 「已删除」列表按需拉：保留期剩余天数由服务端现算。 */
-    async loadDeletedAssets() {
-      if (store.deletedAssets && !store.deletedAssets.stale) return;
-      store.deletedAssets = { loading: true, items: (store.deletedAssets && store.deletedAssets.items) || [], total: (store.deletedAssets && store.deletedAssets.total) || 0 };
+    async loadDeletedAssets(force = false) {
+      if (!force && store.deletedAssets && !store.deletedAssets.stale) return;
+      store.deletedAssets = { loading: true, items: (store.deletedAssets && store.deletedAssets.items) || [], total: (store.deletedAssets && store.deletedAssets.total) || 0, error: undefined };
       NS.notify();
       let items = [];
       let total = 0;
+      let error;
       // 失败置 stale——「没读到」不得伪装成
-      // 「没有」后被判重挡死；置 stale 后守卫放行，下一次进页/触发自愈重拉。
-      let stale = false;
+      // 「没有」后被判重挡死；置 stale 后守卫放行，用户可点重试或下次进页自愈。
       try {
         const result = await api.call('recall.assets.deleted.list', { limit: 200 });
         items = (result && result.items) || [];
         total = Number(result && result.total) || items.length;
-      } catch (error) {
+      } catch (failure) {
         items = [];
         total = 0;
-        stale = true;
+        error = (failure && failure.message) || T('cognition.deleted_read_failed', '已删除列表读取失败，请重试。');
       }
-      store.deletedAssets = { loading: false, items, total, stale };
+      store.deletedAssets = { loading: false, items, total, stale: !!error, ...(error ? { error } : {}) };
       NS.notify();
     },
     /** 保留期内的「立即彻底删除」入口。 */
@@ -2097,7 +2103,7 @@
      *  产候选"为前提。与现值逐字段比对，无实际修改不提交——后端没有内容
      *  等价检查，相同内容也会 bump 出空版本。 */
     async editAsset(assetId) {
-      const card = document.querySelector('.ca-asset-edit');
+      const card = document.querySelector('.ca-detail-expand .ca-asset-edit') || document.querySelector('.ca-library-detail:not(.is-mirror) .ca-asset-edit') || document.querySelector('.ca-asset-edit');
       if (!card) return;
       const asset = requireLibraryAsset(assetId);
       const editDraft = (store.assetEditDrafts || {})[String(assetId)] || {};
@@ -2490,7 +2496,7 @@
   };
 
   /** 会话头部的认知衔接行落点：原「待我处理」页已
-   *  下线，统一去向＝「系统活动」需要关注（本会话的候选就在那排队）。
+   *  下线，统一去向＝「认知生长」需要关注（本会话的候选就在那排队）。
    *  conversation-info.js 调用；不依赖调用方已在认知资产页。 */
   window.openCognitionReview = function openCognitionReview() {
     showRecallPanel();

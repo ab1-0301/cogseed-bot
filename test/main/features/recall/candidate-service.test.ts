@@ -12,10 +12,12 @@ import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 // 标题并记录调用（与 asset-title-suggestion.test.ts 的模型 mock 同一边界口径）。
 const titleSuggest = vi.hoisted(() => ({
   calls: [] as Array<{ userId: string; input: Record<string, unknown> }>,
+  gate: null as Promise<void> | null,
 }));
 vi.mock('../../../../src/main/features/recall/asset-title-suggestion', () => ({
   suggestAbilityAssetTitle: async (userId: string, input: Record<string, unknown>) => {
     titleSuggest.calls.push({ userId, input });
+    if (titleSuggest.gate) await titleSuggest.gate;
     return { title: '模型重起的样本标题' };
   },
 }));
@@ -207,6 +209,43 @@ describe('Recall candidate governance', () => {
 
     const listed = await candidates.listRecallCandidates('user-a');
     expect(listed).toEqual([expect.objectContaining({ id: candidate.id, promotedAssetId: first.asset.id })]);
+  });
+
+  it('rejects a confirmation whose candidate changes while the title is being generated', async () => {
+    const candidates = await service();
+    const judgment = '遇到同类任务时，先列出已知与未知，再补齐缺口。';
+    const candidate = await createNightlyCandidateFixture('user-a', {
+      judgment,
+      rawStatement: true,
+      summary: '这是一个超过十六个字的历史遗留超长标题样本',
+      suggestedType: 'rule',
+      suggestedScope: 'general',
+      sourceRefs: [{ kind: 'execution', id: 'exec-confirmation-race' }],
+    });
+    let release!: () => void;
+    titleSuggest.gate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const pending = candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user' });
+      await vi.waitFor(() => expect(titleSuggest.calls.length).toBeGreaterThan(0));
+      await candidates.updateRecallCandidate('user-a', candidate.id, {
+        judgment,
+        suggestedType: 'rule',
+        suggestedScope: 'general',
+        suggestedAction: 'create',
+        sourceRefs: candidate.sourceRefs,
+        applicableWhen: ['新的适用范围'],
+        forbiddenWhen: ['新的禁用条件'],
+      });
+      release();
+      await expect(pending).rejects.toMatchObject({ code: 'recall_candidate_changed_during_confirmation' });
+    } finally {
+      titleSuggest.gate = null;
+      release();
+    }
+    const after = await candidates.readRecallCandidate('user-a', candidate.id);
+    expect(after.status).toBe('pending_review');
+    expect(after.applicableWhen).toEqual(['新的适用范围']);
+    expect(after.promotedAssetId).toBeUndefined();
   });
 
   it('用户逐条确认后保存资产并记录用户授权', async () => {
@@ -658,8 +697,104 @@ describe('Recall candidate governance', () => {
     else await assets.purgeAbilityAsset('user-a', promoted.asset.id, { actor: 'user', reason: 'remove content' });
     const repeated = await createNightlyCandidateFixture('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-withdrawn-new' }] });
     expect(repeated).toMatchObject({ id: original.id, status: 'confirmed' });
-    expect(repeated.evidenceRefs).toEqual(original.evidenceRefs);
+    if (status === 'purged') {
+      // Content purge clears evidence on the candidate tombstone; suppression
+      // returns that identity rather than opening a new pending_review.
+      expect(repeated.contentPurgedAt).toEqual(expect.any(String));
+      expect(repeated.evidenceRefs).toEqual([]);
+    } else {
+      expect(repeated.evidenceRefs).toEqual(original.evidenceRefs);
+    }
     expect((await assets.readAbilityAsset('user-a', promoted.asset.id)).status).toBe(status);
+  });
+
+  it('suppresses same-text revival from cleared candidates without listing every asset', async () => {
+    const candidates = await service();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const input = { judgment: 'Keep a reusable deployment checklist for future releases.', summary: 'Reusable deployment checklist',
+      value: 'Avoid recreating release checks.', suggestedType: 'template' as const, suggestedScope: 'project', suggestedAction: 'create' as const };
+    const original = await createNightlyCandidateFixture('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-pool-original' }] });
+    const promoted = await candidates.promoteRecallCandidate('user-a', original.id, { actor: 'user' });
+    await assets.purgeAbilityAsset('user-a', promoted.asset.id, { actor: 'user', reason: 'remove content' });
+    const prepared = await prepareNightlyCandidateInput('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-pool-new' }] });
+    const { repeated, scanCalls } = await (async () => {
+      const scan = vi.spyOn(assets, 'listAbilityAssets');
+      try {
+        return { repeated: await candidates.saveRecallCandidate('user-a', prepared), scanCalls: scan.mock.calls.length };
+      } finally {
+        scan.mockRestore();
+      }
+    })();
+    expect(repeated).toMatchObject({ id: original.id, status: 'confirmed' });
+    expect(scanCalls).toBe(0);
+    expect(await candidates.listRecallCandidates('user-a')).toHaveLength(1);
+  });
+
+  it('opens a new candidate when the text differs from the purged content', async () => {
+    const candidates = await service();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const input = { judgment: 'Keep a reusable deployment checklist for future releases.', summary: 'Reusable deployment checklist',
+      value: 'Avoid recreating release checks.', suggestedType: 'template' as const, suggestedScope: 'project', suggestedAction: 'create' as const };
+    const original = await createNightlyCandidateFixture('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-different-original' }] });
+    const promoted = await candidates.promoteRecallCandidate('user-a', original.id, { actor: 'user' });
+    await assets.purgeAbilityAsset('user-a', promoted.asset.id, { actor: 'user', reason: 'remove content' });
+    const repeated = await createNightlyCandidateFixture('user-a', {
+      ...input, judgment: `${input.judgment} Revised.`, sourceRefs: [{ kind: 'conversation', id: 'conv-different-new' }],
+    });
+    expect(repeated.id).not.toBe(original.id);
+    expect(repeated.status).toBe('pending_review');
+    expect(await candidates.listRecallCandidates('user-a')).toHaveLength(2);
+  });
+
+  it('keeps saving when the purge-linked candidate file is malformed', async () => {
+    const candidates = await service();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const paths = await import('../../../../src/main/features/recall/paths');
+    const input = { judgment: 'Keep a reusable deployment checklist for future releases.', summary: 'Reusable deployment checklist',
+      value: 'Avoid recreating release checks.', suggestedType: 'template' as const, suggestedScope: 'project', suggestedAction: 'create' as const };
+    const original = await createNightlyCandidateFixture('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-corrupt-candidate-original' }] });
+    const promoted = await candidates.promoteRecallCandidate('user-a', original.id, { actor: 'user' });
+    await assets.purgeAbilityAsset('user-a', promoted.asset.id, { actor: 'user', reason: 'remove content' });
+    fs.writeFileSync(paths.recallJsonRecordPath('user-a', 'candidates', original.id), '{not-json');
+    const repeated = await createNightlyCandidateFixture('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-corrupt-candidate-new' }] });
+    expect(repeated.id).not.toBe(original.id);
+    expect(repeated.status).toBe('pending_review');
+  });
+
+  it('keeps saving when the purge tombstone asset file is malformed', async () => {
+    const candidates = await service();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const paths = await import('../../../../src/main/features/recall/paths');
+    const input = { judgment: 'Keep a reusable deployment checklist for future releases.', summary: 'Reusable deployment checklist',
+      value: 'Avoid recreating release checks.', suggestedType: 'template' as const, suggestedScope: 'project', suggestedAction: 'create' as const };
+    const original = await createNightlyCandidateFixture('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-corrupt-asset-original' }] });
+    const promoted = await candidates.promoteRecallCandidate('user-a', original.id, { actor: 'user' });
+    await assets.purgeAbilityAsset('user-a', promoted.asset.id, { actor: 'user', reason: 'remove content' });
+    fs.writeFileSync(paths.recallJsonRecordPath('user-a', 'ability-assets', promoted.asset.id), '{not-json');
+    const repeated = await createNightlyCandidateFixture('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-corrupt-asset-new' }] });
+    expect(repeated.id).not.toBe(original.id);
+    expect(repeated.status).toBe('pending_review');
+  });
+
+  it('suppresses a live cascade-lag candidate only when its own text matches the tombstone', async () => {
+    const candidates = await service();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const paths = await import('../../../../src/main/features/recall/paths');
+    const input = { judgment: 'Keep a reusable deployment checklist for future releases.', summary: 'Reusable deployment checklist',
+      value: 'Avoid recreating release checks.', suggestedType: 'template' as const, suggestedScope: 'project', suggestedAction: 'create' as const };
+    const original = await createNightlyCandidateFixture('user-a', { ...input, sourceRefs: [{ kind: 'conversation', id: 'conv-lag-original' }] });
+    const promoted = await candidates.promoteRecallCandidate('user-a', original.id, { actor: 'user' });
+    const candidatePath = paths.recallJsonRecordPath('user-a', 'candidates', original.id);
+    const liveCandidate = fs.readFileSync(candidatePath, 'utf8');
+    await assets.purgeAbilityAsset('user-a', promoted.asset.id, { actor: 'user', reason: 'remove content' });
+    // Simulate a purge that committed its tombstone but has not cleared the
+    // candidate body yet.
+    fs.writeFileSync(candidatePath, liveCandidate);
+    const prepared = await prepareNightlyCandidateInput('user-a', {
+      ...input, value: 'A different purpose after the purge.', sourceRefs: [{ kind: 'conversation', id: 'conv-lag-new' }],
+    });
+    const repeated = await candidates.saveRecallCandidate('user-a', prepared);
+    expect(repeated.id).toBe(original.id);
   });
 
   it('keeps the highest risk when duplicate evidence is merged', async () => {

@@ -123,9 +123,18 @@ describe('my cognition usage wording', () => {
     }));
 
     expect(html).toContain('启用不代表所有任务自动使用');
-    expect(html).toContain('还没有可核对的采用证据');
     expect(html).not.toContain('已实际采用');
     expect(html).not.toContain('有带入或读取记录 2 条');
+    const unverified = visibleText(renderCognition(
+      { name: 'overview', assetId: 'aa-unverified' },
+      { assets: [
+        { ...ASSET, id: 'aa-transfer', maturity: 'transfer_validated', status: 'active' },
+        { ...ASSET, id: 'aa-effective', maturity: 'effectiveness_validated', status: 'active' },
+        { ...ASSET, id: 'aa-unverified', maturity: 'bud', status: 'active' },
+        { ...ASSET, id: 'aa-paused', maturity: 'effectiveness_validated', status: 'paused' },
+      ] },
+    ));
+    expect(unverified).toContain('还没有可核对的采用证据');
   });
 });
 
@@ -156,8 +165,8 @@ describe('列表与详情同口径', () => {
       sources: [{ kind: 'conversation', items: [{ id: 'conv-a', kind: 'conversation', title: '季度复盘', status: 'ready' }] }],
     };
 
-    expect(visibleText(list(state))).toContain(LAST_USED_PREFIX);
     const detailHtml = visibleText(detail(state));
+    expect(detailHtml).toContain(LAST_USED_PREFIX);
     expect(detailHtml).toContain(zhPhrase('cognition.proof_projected_times', { n: '1' }));
     expect(detailHtml).toContain('对话《季度复盘》里');
   });
@@ -177,7 +186,7 @@ describe('列表与详情同口径', () => {
     const detailHtml = visibleText(detail({ proofs }));
     expect(detailHtml).toContain('撤销');
     // 撤销不是使用：不抬高最近使用，也不进任何计数。
-    expect(visibleText(list({ proofs }))).toContain(LAST_USED_PREFIX);
+    expect(detailHtml).toContain(LAST_USED_PREFIX);
     expect(detailHtml).toContain(zhPhrase('cognition.proof_projected_times', { n: '1' }));
     expect(detailHtml).not.toContain(zhPhrase('cognition.proof_projected_times', { n: '2' }));
   });
@@ -372,7 +381,7 @@ describe('同一曝光事实计算时间与次数', () => {
       { id: 'inject1', kind: 'usage_recorded', occurredAt: '2026-09-18T05:01:00.000Z', refs: { assetId: ASSET.id, projectionId: 'projection-one', usageOutcome: 'injected' } },
       { id: 'inject2', kind: 'usage_recorded', occurredAt: '2026-09-18T05:02:00.000Z', refs: { assetId: ASSET.id, projectionId: 'projection-one', usageOutcome: 'injected' } },
     ];
-    expect(visibleText(list({ proofs }))).toContain(zhPhrase('cognition.catalog_used_times', { n: '1' }));
+    expect(visibleText(detail({ proofs }))).toContain(zhPhrase('cognition.catalog_used_times', { n: '1' }));
     expect(visibleText(detail({ proofs }))).toContain(zhPhrase('cognition.proof_projected_times', { n: '1' }));
   });
 });

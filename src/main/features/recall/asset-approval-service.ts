@@ -78,6 +78,13 @@ export interface AssetChangeProposal extends RecallJsonRecord {
   editedFrom?: Record<string, unknown>;
   /** 卡片消息 id：回执与定位用。 */
   cardMessageId?: string;
+  /** 并发冲突后的补偿结果；失败时保留 appliedVersion 供人工/后续重试。 */
+  rollback?: {
+    status: 'full' | 'partial' | 'failed';
+    failedFields: string[];
+    appliedVersion: string;
+    at: string;
+  };
 }
 
 export interface CreateAssetChangeProposalInput {
@@ -104,6 +111,14 @@ export interface AssetApprovalDecisionResult {
   tagConflict?: { baselineTags: string[]; currentTags: string[] };
   /** 生效后的资产版本（确认成功时）。 */
   appliedVersion?: string;
+  /** 确认与并发处置冲突时的补偿结果；失败时让界面如实提示，不谎称已恢复。 */
+  rollback?: {
+    status: 'full' | 'partial' | 'failed';
+    failedFields: string[];
+    appliedFields: string[];
+    appliedVersion: string;
+    rolledBackVersion?: string;
+  };
   /** 拒绝/稍后时不适用；如实说明为什么没生效。 */
   message?: string;
 }
@@ -505,11 +520,32 @@ export async function decideAssetChangeProposal(
       // 补偿回滚：并发处置（reject/superseded）赢在了「资产已改、
       // 提议状态未写」的窗口里——被拒绝的内容不能留在资产上，按提议前的值
       // 回滚（beforeValues 记着提出时这几个字段的当前值）。
-      await rollbackConfirmedApply(userId, proposal, sanitizedPayload, applied.version, error.decidedState);
+      const rollback = await rollbackConfirmedApply(userId, proposal, sanitizedPayload, applied.version, error.decidedState);
+      try {
+        await updateRecallJsonRecord(userId, 'asset-approvals', proposalId, current => current ? {
+          ...current,
+          rollback: {
+            status: rollback.status,
+            failedFields: rollback.failedFields,
+            appliedVersion: rollback.appliedVersion,
+            at: new Date().toISOString(),
+          },
+        } : current);
+      } catch (persistError) {
+        log.warn('approval rollback recovery state could not be persisted', {
+          userId, proposalId, status: rollback.status, error: (persistError as Error).message,
+        });
+      }
+      const decidedLabel = error.decidedState === 'rejected' ? '拒绝' : '作废';
       return {
         ok: false,
         state: error.decidedState,
-        message: `这条提议在你确认的同时已被${error.decidedState === 'rejected' ? '拒绝' : '作废'}，刚应用的内容已按提议前的值回滚。`,
+        rollback,
+        message: rollback.status === 'full'
+          ? `这条提议在你确认的同时已被${decidedLabel}，刚应用的内容已按提议前的值回滚。`
+          : rollback.status === 'partial'
+            ? `这条提议在你确认的同时已被${decidedLabel}，已回滚可恢复字段；${rollback.failedFields.join('、')} 缺少提议前取值，未能回滚，请核对这条资产的最新内容。`
+            : `这条提议在你确认的同时已被${decidedLabel}，自动回滚失败，资产可能仍保留被拒绝的修改，请核对这条资产的最新内容。`,
       };
     }
     await appendApprovalAudit(userId, proposal.assetId, 'approval_confirmed', {
@@ -627,9 +663,16 @@ async function rollbackConfirmedApply(
   payload: Record<string, unknown>,
   appliedVersion: string,
   decidedState: AssetApprovalState,
-): Promise<void> {
+): Promise<{
+  status: 'full' | 'partial' | 'failed';
+  failedFields: string[];
+  appliedFields: string[];
+  appliedVersion: string;
+  rolledBackVersion?: string;
+}> {
   const fieldKeys = Object.keys(payload);
   const rollbackPayload: Record<string, unknown> = {};
+  const missingFields: string[] = [];
   let baselineSnapshot: Record<string, unknown> | null = null;
   try {
     baselineSnapshot = await readAbilityAssetVersionSnapshot(userId, proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion) as Record<string, unknown> | null;
@@ -642,15 +685,17 @@ async function rollbackConfirmedApply(
     if (baselineSnapshot && key in baselineSnapshot) rollbackPayload[key] = baselineSnapshot[key];
     else if (baselineSnapshot && key === 'value') rollbackPayload[key] = '';
     else if (proposal.beforeValues && key in proposal.beforeValues) rollbackPayload[key] = proposal.beforeValues[key];
+    else missingFields.push(key);
   }
   const conflictNote = `proposal=${proposal.id} 与并发的${decidedState === 'rejected' ? '拒绝' : '作废'}冲突（已应用到 v${appliedVersion}）`;
-  if (!Object.keys(rollbackPayload).length) {
+  const appliedFields = fieldKeys.filter(key => key in rollbackPayload);
+  if (!appliedFields.length) {
     await appendApprovalAudit(userId, proposal.assetId, 'approval_confirmed', {
       actor: 'user',
       reason: '确认与并发处置冲突，但提议前取值不可得（版本流与 beforeValues 均缺），无法自动回滚，请人工核对这条资产的最新内容',
       note: conflictNote,
     });
-    return;
+    return { status: 'failed', failedFields: fieldKeys, appliedFields: [], appliedVersion };
   }
   try {
     const rolledBack = await updateAbilityAsset(userId, proposal.assetId, {
@@ -659,17 +704,22 @@ async function rollbackConfirmedApply(
       reason: `审批确认与并发处置冲突，回滚刚应用的内容（proposal=${proposal.id}）`,
       expectedVersion: appliedVersion,
     });
+    const status = missingFields.length ? 'partial' : 'full';
     await appendApprovalAudit(userId, proposal.assetId, 'approval_confirmed', {
       actor: 'user',
-      reason: `确认与并发处置冲突，刚应用的内容已按提议前的值回滚（v${appliedVersion} → v${rolledBack.version}）`,
+      reason: status === 'full'
+        ? `确认与并发处置冲突，刚应用的内容已按提议前的值回滚（v${appliedVersion} → v${rolledBack.version}）`
+        : `确认与并发处置冲突，已回滚可恢复字段；以下字段缺少提议前取值，未能回滚：${missingFields.join('、')}（v${appliedVersion} → v${rolledBack.version}）`,
       note: conflictNote,
     });
+    return { status, failedFields: missingFields, appliedFields, appliedVersion, rolledBackVersion: rolledBack.version };
   } catch (error) {
     await appendApprovalAudit(userId, proposal.assetId, 'approval_confirmed', {
       actor: 'user',
       reason: '确认与并发处置冲突，且回滚失败，请人工核对这条资产的最新内容',
       note: `${conflictNote}；rollback error=${(error as Error).message}`,
     });
+    return { status: 'failed', failedFields: fieldKeys, appliedFields: [], appliedVersion };
   }
 }
 

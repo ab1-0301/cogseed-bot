@@ -1050,12 +1050,24 @@
   function onDocumentPointerStart(event) { if (state) { state.documentPointerDown = true; state.cardPointer = event.target.closest?.('[data-card-module]') ? { x: event.clientX, y: event.clientY, moved: false } : null; } }
   function onDocumentPointerMove(event) { if (state?.cardPointer && Math.hypot(event.clientX - state.cardPointer.x, event.clientY - state.cardPointer.y) > 6) state.cardPointer.moved = true; }
   function onDocumentPointerEnd() { if (state) { state.documentPointerDown = false; settleDocumentRender(state); } }
+  function graphDocFor(current, doc, moduleId) {
+    if (moduleId) return doc;
+    const allowed = new Set(modules(current.showInactive)
+      .filter(module => (!current.showInactive || module.status !== 'active')
+        && (!current.scopeFilter || current.scopeFilter === 'all' || module.scope.kind === current.scopeFilter))
+      .map(module => module.id));
+    return {
+      ...doc,
+      records: Object.fromEntries(Object.entries(doc.records)
+        .filter(([id, record]) => allowed.has(record.kind === 'module' ? id : record.moduleId))),
+    };
+  }
   function mountDocumentGraph() {
     const current = state;
     const mount = current.root.querySelector?.('[data-ontology-graph-mount]');
     if (!mount || !root.CogOntologyGraph) return;
-    const allowed = new Set(modules(current.showInactive).filter(module => (!current.showInactive || module.status !== 'active') && (!current.scopeFilter || current.scopeFilter === 'all' || module.scope.kind === current.scopeFilter)).map(module => module.id));
-    const graphDoc = mount.dataset.moduleId ? current.doc : { ...current.doc, records: Object.fromEntries(Object.entries(current.doc.records).filter(([id, record]) => allowed.has(record.kind === 'module' ? id : record.moduleId))) };
+    const graphDoc = graphDocFor(current, current.doc, mount.dataset.moduleId || '');
+    const allowed = new Set(Object.keys(graphDoc.records));
     const isGlobal = !mount.dataset.moduleId;
     let initialSelection = null;
     if (isGlobal && current.listGraphSelection) {
@@ -1265,7 +1277,15 @@
     if (doc.revision <= current.doc.revision) return;
     current.doc = doc;
     if (current.documentPointerDown || current.root.contains?.(document.activeElement) && document.activeElement?.matches?.('[data-ontology-edit]')) { current.documentNeedsRender = true; return; }
-    if (current.graphController) { current.graphController.update({ doc, moduleId: current.page === 'module' ? current.moduleId : '', at: current.at }); return; }
+    if (current.graphController) {
+      const moduleId = current.page === 'module' ? current.moduleId : '';
+      const graphDoc = graphDocFor(current, doc, moduleId);
+      current.graphController.update({ doc: graphDoc, moduleId, at: current.at });
+      const visible = new Set(Object.keys(graphDoc.records));
+      if (current.listGraphSelection && !visible.has(current.listGraphSelection.id)) current.listGraphSelection = null;
+      if (current.recordId && !visible.has(current.recordId)) current.recordId = undefined;
+      return;
+    }
     if (current.tab === 'graph' || (current.page === 'list' && current.mode === 'graph')) {
       void loadGraph(current.page === 'list' ? undefined : current.moduleId).then(() => { if (state === current) render(); }).catch(showError);
     } else render();

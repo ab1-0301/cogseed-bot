@@ -21,7 +21,6 @@ export interface RecordEffectivenessFeedbackInput {
   feedback: RecallEffectivenessFeedback;
   note?: string;
   evidenceRefs?: unknown[];
-  baselineExecutionId?: string;
 }
 
 export interface RecordTaskEffectivenessFeedbackInput {
@@ -29,7 +28,6 @@ export interface RecordTaskEffectivenessFeedbackInput {
   feedback: RecallEffectivenessFeedback;
   note?: string;
   evidenceRefs?: unknown[];
-  baselineExecutionId?: string;
 }
 
 function outcomeFor(feedback: RecallEffectivenessFeedback): EffectivenessOutcome {
@@ -123,14 +121,13 @@ export async function recoverNightlyEffectivenessFeedback(userId: string): Promi
 function evaluateFeedbackProof(
   userId: string,
   transferProofId: string,
-  input: { feedback: RecallEffectivenessFeedback; note?: string; evidenceRefs?: unknown[]; baselineExecutionId?: string },
+  input: { feedback: RecallEffectivenessFeedback; note?: string; evidenceRefs?: unknown[] },
 ): Promise<EffectivenessProofRecord> {
   return evaluateEffectivenessProof(userId, {
     transferProofId,
     outcome: outcomeFor(input.feedback),
     observedResult: observedResult(input),
     evidenceRefs: input.evidenceRefs || [],
-    ...(input.baselineExecutionId ? { baselineExecutionId: input.baselineExecutionId } : {}),
     nightlyFeedback: { feedback: input.feedback, ...(input.note ? { note: input.note } : {}) },
   }).then(async proof => {
     await enqueueProofFeedback(userId, proof);

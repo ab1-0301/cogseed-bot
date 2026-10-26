@@ -163,8 +163,8 @@ describe('系统活动与认知设置', () => {
 
   it('页首不重复显示整理设置按钮：页签「整理设置」是唯一入口', () => {
     const html = renderPage('organize', baseStore);
-    // 设置继续在页签中，页头右侧不重复摆入口。
-    expect(html).not.toContain('data-act="go-organize-settings"');
+    // 空库正文可以前往整理；页头右侧不另放设置或大扫除入口。
+    expect(html).toContain('data-act="go-organize-settings"');
     expect(html).not.toContain('is-settings');
     expect(html).not.toContain('<svg width="18"');
     expect(html).not.toContain('ca-drawer');
@@ -706,7 +706,7 @@ describe('整理详情页', () => {
     const chatAsset = { id: 'aa-chat', title: '对话沉淀资产', type: 'rule', status: 'active', version: '1', updatedAt: '2026-09-15T00:00:00.000Z', evidenceRefs: [{ kind: 'conversation', id: 'conv-1', subtype: 'session' }] };
     const kstarAsset = { id: 'aa-kstar', title: 'KSTAR 沉淀资产', type: 'personal', status: 'active', version: '1', updatedAt: '2026-09-16T00:00:00.000Z', evidenceRefs: [{ kind: 'execution', id: 'kse-9' }] };
     // 单列表两线混排：不分区，出身靠徽章。
-    const html = renderPage('overview', { assets: [chatAsset, kstarAsset], proofs: [], sources: [], kstarEpisodes: [] });
+    const html = renderPage('overview', { assets: [chatAsset, kstarAsset], proofs: [], sources: [], kstarEpisodes: [] }, { assetId: 'aa-chat' });
     expect(html).toContain('对话沉淀资产');
     expect(html).toContain('KSTAR 沉淀资产');
     // 新列表按内容类型与使用范围浏览，来源细节保留在右侧下钻。
@@ -725,7 +725,7 @@ describe('整理详情页', () => {
     const asset = { id: 'aa-v', title: '版本号显示', type: 'rule', status: 'active', version: '5', activeVersion: '2', updatedAt: '2026-09-16T00:00:00.000Z' };
     const catalog = renderPage('overview', {
       assets: [asset], proofs: [], sources: [], kstarEpisodes: [],
-    }, { assetView: 'catalog' });
+    }, { assetView: 'catalog', assetId: 'aa-v' });
     expect(catalog).toContain('在用 v2');
     expect(catalog).not.toContain('在用版本 v5');
     const detail = renderPage('overview', {
@@ -1144,7 +1144,7 @@ describe('资产详情（使用记录并入）', () => {
         loading: false, total: 1,
         items: [{ id: 'aa-del', title: '删掉的那条', type: 'rule', scope: 'general', status: 'deleted', retentionDaysLeft: 25, restorable: true, retentionUnknown: false, purgeable: true }],
       },
-    }, { category: 'deleted' });
+    }, { category: 'deleted', assetId: 'aa-del' });
     // 保留期剩余天数（由服务端现算，界面只显示）。
     expect(html).toContain('保留期还剩 25 天');
     expect(html).not.toContain('data-act="asset-action" data-id="aa-del" data-action="purge"');
@@ -1160,7 +1160,7 @@ describe('资产详情（使用记录并入）', () => {
         loading: false, total: 1,
         items: [{ id: 'aa-del2', title: '时间坏了', type: 'rule', scope: 'general', status: 'deleted', retentionDaysLeft: null, restorable: false, retentionUnknown: true, purgeable: true }],
       },
-    }, { category: 'deleted' });
+    }, { category: 'deleted', assetId: 'aa-del2' });
     expect(html).toContain('删除时间无法核实');
     expect(html).toMatch(/<button[^>]*disabled[^>]*data-action="restore"/);
     expect(html).not.toContain('保留期还剩');

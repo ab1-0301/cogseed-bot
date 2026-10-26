@@ -220,6 +220,28 @@ export async function isCognitionSourceEnabled(
   return true;
 }
 
+/** Message-level controls for one frozen capture set. Match both the stored
+ *  locator and the stable source id so controls created before the locator
+ *  field existed still invalidate the message. */
+export async function listDisabledCognitionMessageIds(
+  userId: string,
+  conversationId: string,
+  messageIds: readonly string[],
+): Promise<Set<string>> {
+  const wanted = new Set(messageIds);
+  if (!safeId(conversationId) || !wanted.size) return new Set();
+  const bySourceId = new Map([...wanted].map(id => [cognitionMessageSourceId(conversationId, id), id]));
+  const disabled = new Set<string>();
+  for (const control of await listCognitionSourceControls(userId)) {
+    if (control.kind !== 'conversation' || control.availability === 'active') continue;
+    const byLocator = control.locator?.conversationId === conversationId && wanted.has(control.locator.messageId)
+      ? control.locator.messageId : undefined;
+    const messageId = byLocator || bySourceId.get(control.sourceId);
+    if (messageId) disabled.add(messageId);
+  }
+  return disabled;
+}
+
 export async function removeCognitionSource(
   userId: string,
   sourceInput: CognitionSourceRef,

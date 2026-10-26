@@ -7,15 +7,34 @@
   const S = NS.store;
   const { btn, hero, empty, CATEGORIES, CONTENT_CATEGORIES, contentCategoryOf, contentCategoryLabel } = NS.ui;
   const PAGE_SIZE = 20;
-  const state = S.libraryView = { query: '', status: 'library', scope: '', contentCategory: '', sort: 'recent', page: 1, drawer: false, closed: false, dirty: false };
+  const state = S.libraryView = { query: '', status: 'library', scope: '', contentCategory: '', sort: 'recent', page: 1, drawer: false, closed: false, expanded: false, dirty: false };
+  let sourcePreview = false;
+  let libraryRendered = false;
+  let libraryWasNarrow = false;
   let lastCategory = '';
   let busy = false;
-  const actions = ['library-select', 'library-page', 'library-clear', 'library-close', 'library-refresh', 'library-review-conflict', 'library-open-inbox', 'library-show-sources', 'library-show-versions', 'library-show-records', 'library-show-merge'];
+  const actions = ['library-select', 'library-page', 'library-clear', 'library-close', 'library-expand', 'library-expand-close', 'library-refresh', 'library-review-conflict', 'library-open-inbox', 'library-show-sources', 'library-show-versions', 'library-show-records', 'library-show-merge'];
   const statusOf = a => String(a?.status || '');
   const formalTypes = new Set(['cognition', ...CATEGORIES.map(([id]) => id)]);
   const formalStatuses = new Set(['active', 'paused', 'archived', 'deleted']);
   const isFormalAsset = a => !!a && typeof a.id === 'string' && !!a.id.trim() && formalTypes.has(a.type) && formalStatuses.has(statusOf(a));
   const isNarrow = () => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1100px), (max-height: 500px)').matches;
+  function focusAfterFrame(run) {
+    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(run);
+    else run();
+  }
+  // Shell dialogs stay in the document without the hidden attribute. Only a visible one blocks Escape.
+  function blockingOverlay() {
+    const modal = document.querySelector?.('.ui-modal:not([hidden]), .ca-modal:not([hidden])');
+    if (modal) {
+      if (typeof modal.getClientRects !== 'function') return true;
+      if (!modal.closest?.('[hidden]') && modal.getClientRects().length) return true;
+    }
+    const viewer = document.querySelector?.('.chat-file-viewer.is-open');
+    if (!viewer) return false;
+    if (typeof viewer.getClientRects !== 'function') return true;
+    return !viewer.closest?.('[hidden]') && viewer.getClientRects().length > 0;
+  }
   function scopeNames(a) {
     const policy = a.scopePolicy || {};
     const dirs = S.assetScopeOptions || {};
@@ -66,10 +85,6 @@
       if (category === 'deleted') state.status = 'deleted';
       lastCategory = category;
     }
-    if (!route.assetId && !state.closed && !S.assetsError) {
-      const first = currentRows().pageRows[0];
-      if (first) S.route.assetId = String(first.id);
-    }
   }
   if (NS.onChange) NS.onChange(syncSelection);
   let filterApis = [];
@@ -115,17 +130,31 @@
     const assetsLoading = S.blockStatus?.assets?.loading ?? S.loading;
     const totalsUnavailable = !(S.assets || []).length && (S.assetsError || assetsLoading);
     const emptyHtml = assetsLoading && !S.assetsError && !(S.assets || []).length ? empty(T('common.loading', '加载中…'), '') : S.assetsError && !S.assets.length ? empty(T('cognition.library_read_failed', '认知内容未能读取'), T('cognition.library_read_retry', '请重试读取，已有数据不会被清空。'), { label: T('common.retry', '重试'), attrs: { 'data-act': 'library-refresh' } })
-      : empty(hasFilter ? T('cognition.library_no_match', '没有匹配内容') : T('cognition.library_empty', '这里还没有已保存的认知'), T('cognition.library_nightly_empty_hint', '夜间发现的完整建议会进入需要关注，确认后保存在这里。'), { label: hasFilter ? T('cognition.library_clear', '清空筛选') : T('cognition.settings_activity_link', '查看系统活动 ›'), attrs: { 'data-act': hasFilter ? 'library-clear' : 'go-review' } });
+      : hasFilter ? empty(T('cognition.library_no_match', '没有匹配内容'), T('cognition.library_nightly_empty_hint', '夜间发现的完整建议会进入需要关注，确认后保存在这里。'), { label: T('cognition.library_clear', '清空筛选'), attrs: { 'data-act': 'library-clear' } })
+      : selected ? empty(T('cognition.list_beside_selection', '当前筛选下无其他条目'), T('cognition.list_beside_selection_hint', '正在查看的这条不在当前列表中。'))
+      : empty(T('cognition.library_empty', '这里还没有已保存的认知'), T('cognition.library_nightly_empty_hint', '夜间发现的完整建议会进入需要关注，确认后保存在这里。'), { label: T('cognition.settings_activity_link', '查看认知生长 ›'), attrs: { 'data-act': 'go-review' } });
     const table = pageRows.length ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.library_content', '内容'))}</th><th>${esc(T('cognition.content_category', '分类'))}</th><th>${esc(T('cognition.library_range', '范围'))}</th><th>${esc(T('cognition.library_status', '状态'))}</th></tr></thead><tbody>${pageRows.map(a => `<tr role="button" tabindex="0" data-act="library-select" data-id="${esc(a.id)}" aria-label="${esc(a.title || a.id)}" aria-pressed="${String(a.id) === String(route.assetId)}" class="${String(a.id) === String(route.assetId) ? 'is-selected' : ''}"><td><strong>${esc(a.title || a.id)}</strong><p>${esc(String(a.statement || '').split('\n').filter(Boolean)[0]?.slice(0, 180) || '')}</p></td><td>${esc(contentCategoryLabel(a))}</td><td>${esc(scopeNames(a))}</td><td>${esc(statusLabel(a))}<span aria-hidden="true">›</span></td></tr>`).join('')}</tbody></table>` : emptyHtml;
-    const detail = selected ? NS.renderLibraryAssetDetail(selected, route) : `<div class="ca-library-detail-empty">${empty(T('cognition.library_select', '选择一项查看内容'), T('cognition.library_select_hint', '内容、依据与可用操作会在这里展开。'))}</div>`;
-    const drawer = isNarrow() && (state.drawer || route.assetEdit === '1');
-    return `<section class="ca-library-page" data-library-selected="${esc(`${route.assetId || ''}${route.assetEdit ? ':edit' : ''}`)}">
+    const deletedError = state.status === 'deleted' && S.deletedAssets?.error
+      ? `<p class="note" role="alert">${esc(S.deletedAssets.error)} ${btn(T('common.retry', '重试'), 'deleted-retry', { small: true })}</p>` : '';
+    const narrow = isNarrow();
+    // A wide side panel becomes a hidden detail on the next narrow paint, so the list stays clickable until the row is chosen again.
+    if (!libraryRendered && narrow && selected && !state.closed && !sourcePreview) state.drawer = true;
+    if (libraryRendered && narrow !== libraryWasNarrow) state.drawer = false;
+    libraryRendered = true;
+    libraryWasNarrow = narrow;
+    const drawer = !!(selected && narrow && !sourcePreview && (state.drawer || route.assetEdit === '1'));
+    const mirrorIds = html => html.replace(/\s(id|for|aria-controls)="([^"]+)"/g, (_, name, value) => ` ${name}="${value}-mirror"`);
+    const detail = selected ? NS.renderLibraryAssetDetail(selected, route, { presentation: state.expanded ? 'mirror' : 'panel' }) : '';
+    const expand = selected && state.expanded ? `<div class="ca-detail-expand" role="dialog" aria-modal="true" aria-label="${esc(T('cognition.detail_expand', '展开详情'))}"><div class="ca-detail-expand-panel">${NS.renderLibraryAssetDetail(selected, route, { presentation: 'expanded' })}</div></div>` : '';
+    const aside = selected ? `<aside class="ca-detail-card ca-library-detail${drawer ? ' is-drawer-open' : ''}${state.expanded ? ' is-mirror' : ''}" role="${drawer && !state.expanded ? 'dialog' : 'complementary'}"${drawer && !state.expanded ? ' aria-modal="true"' : ''}${state.expanded ? ' data-detail-mirror="true" inert' : ''} aria-label="${esc(T('cognition.library_detail', '认知详情'))}">${state.expanded ? mirrorIds(detail) : detail}</aside>` : '';
+    return `<section class="ca-library-page" data-library-selected="${esc(`${route.assetId || ''}${route.assetEdit ? ':edit' : ''}`)}">${expand}
       ${hero(T('cognition.tab_overview', '我的认知'), T('cognition.library_intro', '查找已保存的内容，理解依据，再决定如何使用。'))}
       <p class="note">${esc(T('cognition.library_use_hint', '启用不代表所有任务自动使用；仍需满足范围、来源与任务条件。'))}</p>
       <div class="ca-library-toolbar"><div class="ca-prototype-search">${window.uiIconHtml('cognition-search')}${window.uiInput({ id: 'ca-library-search', value: state.query, type: 'search', placeholder: T('cognition.library_search', '搜索标题、正文或范围'), attrs: { 'aria-label': T('cognition.library_search', '搜索标题、正文或范围') } })}</div><span class="note"${S.assetsError ? ' role="alert"' : ''}>${esc(S.assetsError ? T('cognition.library_partial', '读取失败 · 当前显示上次读取的内容') : assetsLoading ? T('common.loading', '加载中…') : T('cognition.activity_updated', '已更新'))}</span>${btn(T('common.refresh', '刷新'), 'library-refresh', { small: true })}</div>${invalidCount ? `<p class="note" role="alert">${esc(T('cognition.library_invalid_records', '{n} 条记录的信息不完整，未计入正式库。', { n: String(invalidCount) }))}</p>` : ''}
       <div class="ca-library-filters">${filterControl('status', T('cognition.library_status', '状态'), [['library', T('cognition.library_in_library', '全部在库')], ['active', T('cognition.library_active', '启用')], ['paused', T('cognition.library_paused', '暂停')], ['archived', T('cognition.library_archived_merged', '归档 / 已归并')], ['deleted', T('cognition.library_deleted', '已删除')], ['all', T('cognition.library_all_status', '所有状态')]])}${filterControl('contentCategory', T('cognition.content_category', '分类'), [['', T('cognition.content_category_all', '所有分类')], ...CONTENT_CATEGORIES.map(([id, key, fallback]) => [id, T(key, fallback)])])}${filterControl('scope', T('cognition.library_range', '范围'), scopes)}${filterControl('sort', T('cognition.library_sort', '排序'), [['recent', T('cognition.library_recent', '最近修改')], ['name', T('cognition.library_name', '名称')], ['used', T('cognition.library_used', '带入或读取次数')]])}${hasFilter ? btn(T('cognition.library_clear', '清空筛选'), 'library-clear', { small: true, className: 'rnm' }) : ''}</div>
+      ${deletedError}
       <div class="ca-library-layout"><div class="ca-library-list"><div class="ca-library-table-wrap" id="ca-asset-list">${table}</div><div class="ca-library-pagination"><span>${esc(totalsUnavailable ? T('cognition.library_total_unknown', '总数暂不可用') : T('cognition.library_page_count', '每页 20 条 · {start}–{end} / {total}', { start: String(rows.length ? (state.page - 1) * PAGE_SIZE + 1 : 0), end: String(Math.min(state.page * PAGE_SIZE, rows.length)), total: String(rows.length) }))}${S.assetsError && (S.assets || []).length ? ` · ${esc(T('cognition.library_cached', '上次读取'))}` : ''}</span><div>${btn(T('common.previous', '上一页'), 'library-page', { small: true, id: '-1', disabled: state.page <= 1 })}<span>${totalsUnavailable ? '—' : `${state.page}/${Math.max(1, Math.ceil(rows.length / PAGE_SIZE))}`}</span>${btn(T('common.next', '下一页'), 'library-page', { small: true, id: '1', disabled: state.page * PAGE_SIZE >= rows.length })}</div></div></div>
-      ${drawer ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-library-scrim', attrs: { 'data-act': 'library-close', 'aria-hidden': 'true' } }) : ''}<aside class="ca-detail-card ca-library-detail${drawer ? ' is-drawer-open' : ''}" role="${drawer ? 'dialog' : 'complementary'}"${drawer ? ' aria-modal="true"' : ''} aria-label="${esc(T('cognition.library_detail', '认知详情'))}">${detail}</aside></div></section>`;
+      ${drawer && !state.expanded ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-library-scrim', attrs: { 'data-act': 'library-close', 'aria-hidden': 'true' } }) : ''}${aside}</div></section>`;
   }
   function resetSelection() {
     state.closed = false;
@@ -153,18 +182,29 @@
       finally { delete el.dataset.pendingRead; el.classList.remove('is-pending'); el.removeAttribute('aria-busy'); }
       return true;
     }
-    if (!['library-review-conflict'].includes(action) && !(await guardNavigation())) return true;
+    if (!['library-review-conflict', 'library-expand', 'library-expand-close'].includes(action) && !(await guardNavigation())) return true;
     if (action === 'library-select') {
+      if (String(el.dataset.id) !== String(S.route.assetId)) state.expanded = false;
+      sourcePreview = false;
       state.drawer = true; state.closed = false;
       NS.router.go({ name: 'overview', assetId: el.dataset.id }, { replace: true });
+    } else if (action === 'library-expand') {
+      if (!S.route.assetId) return true;
+      state.expanded = true;
+      NS.notify();
+    } else if (action === 'library-expand-close') {
+      state.expanded = false;
+      NS.notify();
+      focusAfterFrame(() => document.querySelector?.('.ca-library-detail:not(.is-mirror) [data-act="library-expand"]')?.focus?.({ preventScroll: true }));
     } else if (action === 'library-page') {
       state.page += Number(el.dataset.id); resetSelection();
     } else if (action === 'library-clear') {
       Object.assign(state, { query: '', status: 'library', scope: '', contentCategory: '', page: 1 }); resetSelection();
     } else if (action === 'library-close') {
-      state.drawer = false; state.closed = true;
+      sourcePreview = false;
+      state.drawer = false; state.closed = true; state.expanded = false;
       const id = String(S.route.assetId || '');
-      NS.router.go({ ...S.route, assetEdit: '' }, { replace: true });
+      NS.router.go({ ...S.route, assetId: '', assetEdit: '' }, { replace: true });
       const restoreRow = () => {
         const rows = document.querySelectorAll?.('[data-act="library-select"]') || [];
         Array.from(rows).find(row => row.dataset.id === id)?.focus();
@@ -206,7 +246,8 @@
       const key = el.id === 'ca-library-search' ? 'query' : el.dataset.libraryFilter;
       state[key] = el.value; state.page = 1; resetSelection(); return true;
     }
-    const form = el.closest?.('.ca-library-detail .ca-asset-edit');
+    const form = el.closest?.('.ca-asset-edit');
+    if (form?.closest?.('[data-detail-mirror], .is-mirror')) return false;
     if (form) {
       state.dirty = true;
       form.querySelector?.('[data-library-dirty-marker]')?.removeAttribute?.('hidden');
@@ -239,18 +280,25 @@
   function revealAsset(id) {
     const asset = (S.assets || []).find(item => isFormalAsset(item) && String(item.id) === String(id));
     if (!asset) return false;
-    Object.assign(state, { query: '', scope: '', contentCategory: '', status: asset && !['active', 'paused'].includes(statusOf(asset)) ? statusOf(asset) : 'library', page: 1, drawer: true, closed: false, dirty: false });
+    Object.assign(state, { query: '', scope: '', contentCategory: '', status: asset && !['active', 'paused'].includes(statusOf(asset)) ? statusOf(asset) : 'library', page: 1, drawer: true, closed: false, expanded: false, dirty: false });
     const index = filtered().findIndex(item => String(item.id) === String(id));
     if (index >= 0) state.page = Math.floor(index / PAGE_SIZE) + 1;
     NS.notify();
   }
   async function handleKeydown(event) {
-    if (event.isComposing || event.keyCode === 229) return false;
+    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return false;
     if (S.route.name !== 'overview' || !document.querySelector?.('.ca-library-page')) return false;
+    // The recall panel stays mounted while another top-level page is active.
+    // A shortcut may only act on the visible editor, not a hidden draft.
+    const panel = document.getElementById?.('panel-recall');
+    if (panel && panel.classList && !panel.classList.contains('active')) return false;
+    if (blockingOverlay()) return false;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && (S.route.assetEdit)) {
-      event.preventDefault(); document.querySelector('[data-act="asset-edit-save"]')?.click(); return true;
+      event.preventDefault();
+      (document.querySelector('.ca-detail-expand [data-act="asset-edit-save"]') || document.querySelector('[data-act="asset-edit-save"]'))?.click();
+      return true;
     }
-    const dialog = document.querySelector('.ca-library-detail.is-drawer-open');
+    const dialog = state.expanded ? document.querySelector('.ca-detail-expand') : document.querySelector('.ca-library-detail.is-drawer-open');
     if (dialog && event.key === 'Tab') {
       const focusable = Array.from(dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex="0"]')).filter(el => el.getClientRects().length);
       const first = focusable[0], last = focusable.at(-1);
@@ -258,7 +306,8 @@
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
       return true;
     }
-    if (event.key === 'Escape') { event.preventDefault(); await handleClick({ dataset: { act: 'library-close' } }); return true; }
+    if (event.key === 'Escape' && state.expanded) { event.preventDefault(); await handleClick({ dataset: { act: 'library-expand-close' } }); return true; }
+    if (event.key === 'Escape' && (state.drawer || S.route.assetId)) { event.preventDefault(); await handleClick({ dataset: { act: 'library-close' } }); return true; }
     if (event.target.closest?.('input,textarea,select,button,summary')) return false;
     const row = event.target.closest?.('[data-act="library-select"]');
     if (!row) return false;
@@ -273,9 +322,10 @@
     const page = root?.querySelector?.('.ca-library-page');
     if (!page) return null;
     const active = document.activeElement;
-    const details = Array.from(page.querySelectorAll('.ca-library-detail details'));
+    const detailRoot = page.querySelector('.ca-detail-expand') || page.querySelector('.ca-library-detail') || page;
+    const details = Array.from(detailRoot.querySelectorAll('details') || []);
     return { key: page.dataset.librarySelected, drawer: !!page.querySelector('.ca-library-detail.is-drawer-open'), tableScroll: page.querySelector('.ca-library-table-wrap')?.scrollTop || 0,
-      bodyScroll: page.querySelector('.ca-library-detail-body')?.scrollTop || 0,
+      bodyScroll: detailRoot.querySelector('.ca-library-detail-body')?.scrollTop || page.querySelector('.ca-library-detail-body')?.scrollTop || 0,
       open: details.filter(d => !d.dataset?.detailFoldKey).map(d => d.open),
       sections: Object.fromEntries(details.filter(d => d.dataset?.detailFoldKey).map(d => [d.dataset.detailFoldKey, d.open])),
       field: active && page.contains(active) ? { id: active.id, filterKey: active.closest?.('[data-library-filter-key]')?.dataset.libraryFilterKey, name: active.dataset?.f, start: active.selectionStart, end: active.selectionEnd, scroll: active.scrollTop, searchNode: active.id === 'ca-library-search' ? active : null } : null };
@@ -285,10 +335,12 @@
     if (!page) return;
     const same = before && before.key === page.dataset.librarySelected;
     const table = page.querySelector('.ca-library-table-wrap'); if (table && before) table.scrollTop = before.tableScroll;
-    const body = page.querySelector('.ca-library-detail-body'); if (body) body.scrollTop = same ? before.bodyScroll : 0;
-    if (same) {
+    const detailRoot = page.querySelector('.ca-detail-expand') || page.querySelector('.ca-library-detail') || page;
+    const body = detailRoot.querySelector('.ca-library-detail-body') || page.querySelector('.ca-library-detail-body');
+    if (body) body.scrollTop = same && before ? before.bodyScroll : 0;
+    if (same && before) {
       let index = 0;
-      Array.from(page.querySelectorAll('.ca-library-detail details')).forEach(d => {
+      Array.from(detailRoot?.querySelectorAll('details') || []).forEach(d => {
         const key = d.dataset?.detailFoldKey;
         const open = key ? before.sections?.[key] : before.open[index++];
         if (open !== undefined) d.open = open;
@@ -322,9 +374,19 @@
     media.addEventListener?.('change', () => { if (S.route.name === 'overview') NS.notify(); });
   }
   function closeForSourcePreview() {
+    sourcePreview = true;
     if (!state.drawer) return;
     state.drawer = false;
     NS.notify();
   }
-  NS.library = { closeFilters, hydrateFilters, render, filtered, isFormalAsset, handledActions: actions, handleClick, handleInput, handleKeydown, shouldGuard, guardNavigation, actionFinished, revealAsset, captureRenderState, restoreRenderState, closeForSourcePreview, state };
+  function restoreAfterSourcePreview() {
+    if (!sourcePreview) return;
+    sourcePreview = false;
+    if (S.route.name === 'overview' && S.route.assetId && isNarrow() && !state.closed) {
+      state.drawer = true;
+      NS.notify();
+    }
+  }
+  document?.addEventListener?.('cogseed:file-viewer-closed', restoreAfterSourcePreview);
+  NS.library = { closeFilters, hydrateFilters, render, filtered, isFormalAsset, handledActions: actions, handleClick, handleInput, handleKeydown, shouldGuard, guardNavigation, actionFinished, revealAsset, captureRenderState, restoreRenderState, closeForSourcePreview, restoreAfterSourcePreview, state };
 })();

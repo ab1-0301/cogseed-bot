@@ -36,7 +36,7 @@ describe('认知收敛后的单一治理入口', () => {
   it('已保存或拒绝的建议移入已处理，列表不直接放确认按钮', () => {
     const records = [candidate('c1'), { ...candidate('c2', 'confirmed'), promotedAssetId: 'asset-c2' }, candidate('c3', 'rejected')];
     expect(renderCognition({ name: 'activity' }, { candidates: records })).not.toContain('data-act="candidate-promote"');
-    const done = renderCognition({ name: 'activity', activityView: 'done' }, { candidates: records });
+    const done = renderCognition({ name: 'activity', activityView: 'done', candidateId: 'c2' }, { candidates: records });
     expect(done).toContain('已保存');
     expect(done).toContain('已拒绝');
     expect(done).toContain('data-act="go-inbox-asset"');
@@ -68,7 +68,7 @@ describe('认知收敛后的单一治理入口', () => {
     expect(projectReviewQueueCandidates(records, true)).toHaveLength(12);
   });
   it('标题和说明分层、搜索框可读，范围与决策使用用户语言', () => {
-    const html = renderCognition({ name: 'activity' }, { candidates: [{ ...candidate('c1'), suggestedScope: 'general' }] });
+    const html = renderCognition({ name: 'activity', candidateId: 'c1' }, { candidates: [{ ...candidate('c1'), suggestedScope: 'general' }] });
     expect(html).toContain('<strong>方案比较格式</strong>');
     expect(html).toContain('<p>以后方案比较优先使用表格。</p>');
     expect(html).toContain('placeholder="搜索标题、摘要或适用范围"');

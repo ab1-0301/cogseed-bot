@@ -500,6 +500,42 @@ it('organizes a text fact through the existing correction history without changi
     validity: { from: '2026-01-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' },
   });
 });
+it('settles unresolved fact and entity actions as insufficient and keeps sweeping', async () => {
+  const ontology = await ontologyFixture();
+  const create = (recordId: string, record: Record<string, unknown>) => ({ intent: 'create', recordId, record, sourceLabel: 'Synthetic unresolved fact' });
+  await ontology.commitOntologyCommand(user, { commandId: 'seed-unresolved-facts', expectedRevision: 1, actions: [
+    create('unresolved-type', { kind: 'definition', moduleId: 'personal', name: '人物', description: '', definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject' }),
+    create('unresolved-entity', { kind: 'entity', moduleId: 'personal', typeId: 'unresolved-type', name: '未确认人员', description: '', aliases: [], identityStatus: 'unresolved' }),
+    create('unresolved-attribute', { kind: 'definition', moduleId: 'personal', name: '身份说明', description: '', definitionKind: 'attribute', subjectTypes: ['unresolved-type'], objectTypes: [], valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject' }),
+    create('unresolved-fact', { kind: 'assertion', moduleId: 'personal', subjectId: 'unresolved-entity', definitionId: 'unresolved-attribute', object: { kind: 'literal', valueType: 'text', value: '不是某个已知参会人；确切姓名未确认' }, certainty: 'unknown', validity: { from: '2026-01-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' } }),
+  ] });
+  const correct = { outcome: 'proposal', reason: '补充声音推断的依据，姓名仍未确认。', ontologyChanges: {
+    reason: '补充声音推断依据，保留姓名未确认。', evidence: ['stored-version'],
+    actions: [{ intent: 'correct', recordId: 'unresolved-fact', object: { kind: 'literal', valueType: 'text', value: '根据声音推断不是某个已知参会人，而是另一个人；确切姓名未确认' } }],
+  } };
+  const updateEntity = { outcome: 'proposal', reason: '补充实体说明。', ontologyChanges: {
+    reason: '补充实体说明。', evidence: ['stored-version'],
+    actions: [{ intent: 'update', recordId: 'unresolved-entity', patch: { description: '补充说明' } }],
+  } };
+  model.mockImplementation(async (_userId: string, input: any) => {
+    if (input.budget.stage !== 'extraction') return groundingResponse(input);
+    const editable = JSON.parse(input.message).primary.editableOntologyIds as string[];
+    if (editable.includes('unresolved-entity')) return { result: { text: JSON.stringify(updateEntity), meta: {} } };
+    if (!editable.includes('unresolved-fact')) return { result: { text: JSON.stringify({ outcome: 'no_change', reason: '无需修改。' }), meta: {} } };
+    return { result: { text: JSON.stringify(correct), meta: {} } };
+  });
+
+  expect(await run()).toMatchObject({ insufficient: 2, noChange: 3, proposed: 0, failed: 0, checked: 5, remaining: 0, phase: 'complete' });
+  expect(model.mock.calls.filter(call => (call[1] as any).budget.stage === 'extraction')).toHaveLength(5);
+  expect(model.mock.calls.every(call => (call[1] as any).budget.stage === 'extraction')).toBe(true);
+  const factJob = stockJobs().find(row => (row.unit?.editableIds || []).includes('unresolved-fact'));
+  const entityJob = stockJobs().find(row => (row.unit?.editableIds || []).includes('unresolved-entity'));
+  expect(factJob).toMatchObject({ state: 'insufficient', reason: 'target_certainty_unresolved' });
+  expect(entityJob).toMatchObject({ state: 'insufficient' });
+  expect(['target_certainty_unresolved', 'target_identity_unresolved']).toContain(entityJob?.reason);
+  expect(factJob?.failureCode).toBeUndefined();
+  expect(entityJob?.failureCode).toBeUndefined();
+});
 it('keeps a failure-held draft for grounding on the next allowed run', async () => {
   await seed(); responses(); const normal = model.getMockImplementation()!;
   model.mockImplementation(async (...args) => {

@@ -92,6 +92,7 @@ class StockJobError extends Error {
     readonly repairable = false,
     readonly modelFailure = false,
     readonly reasonCode?: string,
+    readonly detail?: string,
   ) {
     super(message);
     this.name = 'StockJobError';
@@ -100,10 +101,10 @@ class StockJobError extends Error {
 
 /** One bounded contract restatement for repairable model output. Never quotes
  *  user text or the previous model output. */
-const STOCK_EXTRACTION_REPAIR = '上一次输出不符合 stock organization 的封闭 JSON 契约。规则：只输出一个 JSON 对象，outcome 只能是 proposal、organization、no_change 或 insufficient；proposal 必须带完整的 content（title、statement，可带 value/applicableWhen/forbiddenWhen）或合法的 ontologyChanges（actions 只允许 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）。请对同一输入重新输出完整 JSON。';
+const STOCK_EXTRACTION_REPAIR = '上一次输出不符合 stock organization 的封闭 JSON 契约。规则：只输出一个 JSON 对象，outcome 只能是 proposal、organization、no_change 或 insufficient；proposal 必须带完整的 content（title、statement，可带 value/applicableWhen/forbiddenWhen）或合法的 ontologyChanges（actions 只允许 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）；若 update/correct 的目标记录 certainty 为 inferred/unknown，或其 entity/assertion 身份未解析，不要编辑，返回 insufficient。请对同一输入重新输出完整 JSON。';
 /** Ontology-only units have no cognition asset; a content block is an invalid
  *  extra target, not a second proposal. */
-const STOCK_ONTOLOGY_EXTRACTION_REPAIR = '上一次输出不符合独立本体记录的契约。本次输入是独立本体记录，没有认知资产。规则：outcome 为 proposal 时不得输出 content；只输出 reason 和合法的 ontologyChanges（actions 只能 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）。两个 reason 都应说明业务内容的具体变化，不得出现字段名、内部 ID、“结构化表述”“唯一可编辑”或“不改变身份、权限”等执行说明。例如：“区分网络连通与待测试状态，测试后的可用性保留为预期。”请对同一输入重新输出完整 JSON。';
+const STOCK_ONTOLOGY_EXTRACTION_REPAIR = '上一次输出不符合独立本体记录的契约。本次输入是独立本体记录，没有认知资产。规则：outcome 为 proposal 时不得输出 content；只输出 reason 和合法的 ontologyChanges（actions 只能 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）；若 update/correct 的目标记录 certainty 为 inferred/unknown，或其 entity/assertion 身份未解析，不要编辑，返回 insufficient。两个 reason 都应说明业务内容的具体变化，不得出现字段名、内部 ID、“结构化表述”“唯一可编辑”或“不改变身份、权限”等执行说明。例如：“区分网络连通与待测试状态，测试后的可用性保留为预期。”请对同一输入重新输出完整 JSON。';
 const STOCK_GROUNDING_REPAIR = '上一次输出不符合 grounding 的封闭评估契约。规则：只输出一个 JSON 对象，必须包含 supported、noUnsupportedClaims、scopePreserved、finalDecisionPreserved、priorContentPreserved 五个布尔值和 evidence 数组；evidence 每项只包含 label 与逐字 quote。请对同一输入重新输出完整 JSON。';
 
 function stockExtractionPrompt(unit: StockOrganizationUnit): string {
@@ -119,9 +120,10 @@ function stockExtractionPrompt(unit: StockOrganizationUnit): string {
   ].join('\n');
 }
 
-function classifyStockFailure(error: unknown): { code: string; reasonCode?: string; message: string; modelFailure: boolean } {
+function classifyStockFailure(error: unknown): { code: string; reasonCode?: string; detail?: string; message: string; modelFailure: boolean } {
   if (error instanceof StockJobError) {
-    return { code: error.code, ...(error.reasonCode ? { reasonCode: error.reasonCode } : {}), message: error.message, modelFailure: error.modelFailure };
+    return { code: error.code, ...(error.reasonCode ? { reasonCode: error.reasonCode } : {}),
+      ...(error.detail ? { detail: error.detail } : {}), message: error.message, modelFailure: error.modelFailure };
   }
   const message = error instanceof Error ? error.message : String(error);
   const rawCode = (error as { code?: unknown } | undefined)?.code;
@@ -298,6 +300,31 @@ function sourceText(unit: StockOrganizationUnit): string {
     ontology: unit.records, editableOntologyIds: unit.editableIds, evidence: unit.evidence,
     originalSourceUnrecorded: !unit.sourceRefs?.length && !unit.legacySourcesResolved });
 }
+
+/** Stock actions cannot edit a record whose certainty or identity is still
+ *  open; the parser would reject the inherited uncertainty afterwards. */
+function unresolvedActionTarget(
+  unit: StockOrganizationUnit,
+  raw: Record<string, unknown> | undefined,
+): { recordId: string; point: string; reason: string } | undefined {
+  const actions = raw?.actions;
+  if (!Array.isArray(actions)) return undefined;
+  for (const action of actions as Array<Record<string, unknown>>) {
+    const recordId = typeof action?.recordId === 'string' ? action.recordId : undefined;
+    const record = recordId ? unit.records.find(row => row.id === recordId) : undefined;
+    if (!record) continue;
+    if (record.kind === 'entity' && record.identityStatus === 'unresolved')
+      return { recordId: record.id, point: 'identityStatus:unresolved', reason: 'target_identity_unresolved' };
+    if (record.certainty === 'inferred' || record.certainty === 'unknown')
+      return { recordId: record.id, point: `certainty:${record.certainty}`, reason: 'target_certainty_unresolved' };
+    if (record.kind === 'assertion') {
+      const subject = unit.records.find(row => row.id === record.subjectId);
+      if (subject?.kind === 'entity' && subject.identityStatus === 'unresolved')
+        return { recordId: record.id, point: 'subject_identity:unresolved', reason: 'target_identity_unresolved' };
+    }
+  }
+  return undefined;
+}
 function prepare(userId: string, job: StockOrganizationJob, draft: StockDraft, options: { preserveLegacyCopy?: boolean } = {}): SaveRecallCandidateInput {
   const unit = job.unit, asset = unit.asset;
   if (unit.sourceIssues?.length) throw new Error('stock source requires review');
@@ -326,6 +353,12 @@ function prepare(userId: string, job: StockOrganizationJob, draft: StockDraft, o
       : record.kind === 'rule' ? ['name', 'requirement', 'requirementSource', 'condition', 'exception'] : [];
     return Object.keys(action.patch).some(key => !allowed.includes(key));
   }))) throw new Error('organization cannot change identities, permissions or lifecycle');
+  const unresolved = unresolvedActionTarget(unit, raw);
+  if (unresolved) {
+    log.warn('stock action target is unresolved', { jobId: job.id, recordId: unresolved.recordId });
+    throw new StockJobError('stock_unit_unresolved',
+      `stock record ${unresolved.point}; stock organization cannot resolve identity or certainty`, false, false, unresolved.reason);
+  }
   // The host owns links and evidence labels; model output cannot expand them.
   if (raw) raw = { ...raw, refs: asset?.ontologyRefs || [], evidence: ['stored-version'] };
   const shared = (asset?.ontologyRefs || []).filter(ref => ref.sharedBody);
@@ -346,7 +379,10 @@ function prepare(userId: string, job: StockOrganizationJob, draft: StockDraft, o
   });
   const doc = readOntologyDocument(userId);
   const plan = parseOntologyFormationProposal(doc, job.candidateId, raw, body, new Date().toISOString(), asset ? 'cognition' : 'ontology');
-  if (plan?.blockedReasons.length || (!asset && !plan?.actions.length)) throw new Error('stock ontology proposal is not reviewable');
+  if (plan?.blockedReasons.length || (!asset && !plan?.actions.length)) {
+    const detail = (plan?.blockedReasons || []).map(reason => reason.split(':')[0]).sort().join(',');
+    throw new StockJobError('stock_action_invalid', 'stock ontology proposal is not reviewable', false, true, undefined, detail || undefined);
+  }
   if (!asset && plan?.previewChanges.every(change => {
     if (!change.before) return false;
     const { source: _oldSource, version: _oldVersion, updatedAt: _oldTime, ...before } = change.before;
@@ -550,6 +586,12 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         try { proposed = prepare(userId, job, job.draft!); }
         catch (error) {
           const failure = classifyStockFailure(error);
+          if (failure.code === 'stock_unit_unresolved') {
+            await persist({ state: 'insufficient', reason: failure.reasonCode || 'target_certainty_unresolved',
+              checkedAt: new Date().toISOString(), draft: undefined });
+            progress.insufficient++; progress.checked++; progress.remaining--;
+            await report({ ...progress }); continue;
+          }
           if (failure.code !== 'stock_action_invalid') throw error;
           // One bounded repair: the invalid draft is discarded and the same
           // frozen source is re-extracted with a fixed contract restatement.
@@ -587,11 +629,18 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
           : e.reason === 'capture_budget_exhausted' ? 'budget_held' : 'stopped'; break;
       }
       const failure = classifyStockFailure(error);
+      if (failure.code === 'stock_unit_unresolved') {
+        await persist({ state: 'insufficient', reason: failure.reasonCode || 'target_certainty_unresolved',
+          checkedAt: new Date().toISOString(), draft: undefined });
+        progress.insufficient++; progress.checked++; progress.remaining--;
+        await report({ ...progress }); continue;
+      }
       log.warn('stock organization job failed', {
         jobId: job.id,
         unitKey: job.unit?.key,
         code: failure.code,
         ...(failure.reasonCode ? { reasonCode: failure.reasonCode } : {}),
+        ...(failure.detail ? { detail: failure.detail } : {}),
         error: failure.message.slice(0, 300),
       });
       await persist({ state: 'failed', reason: failure.code, failureCode: failure.code,
@@ -620,7 +669,7 @@ export async function readStockOrganizationSavedCount(userId: string, progress: 
 }
 
 /** Existing explicit recheck action, with the same failure circuit and frozen source. */
-export async function recheckStockOrganization(userId: string, candidate: RecallCandidateRecord): Promise<RecallCandidateRecord> {
+export async function recheckStockOrganization(userId: string, candidate: RecallCandidateRecord, signal?: AbortSignal): Promise<RecallCandidateRecord> {
   if (candidate.contentPurgedAt) throw contentPurgedError();
   if (candidate.proposalTarget === 'ontology') return refreshStockOntologyCandidate(userId, candidate, 'content');
   const { verifyStockOrganizationCandidate } = await import('./stock-organization-provenance');
@@ -644,7 +693,7 @@ export async function recheckStockOrganization(userId: string, candidate: Recall
     assertNotForbiddenToPersist([message]);
     if (message.length > 128_000) throw Object.assign(new Error('complete stock recheck input exceeds context limit'), { code: 'ontology_recheck_input_too_large' });
     const { result: revised } = await runRecallCaptureModel(userId, { sessionId: `${job.id}-revise`, jobContext: { jobId: job.id },
-      modelCandidates: await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates),
+      modelCandidates: await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates), signal,
       systemPrompt: `${prompts.load('recall_candidate_contract')}\n${ontologyFormationGrammar}\n${prompts.load('recall_stock_organization')}\nThe reviewInstructions field requests a revision of this proposal. It is not source evidence and cannot authorize new identities, facts, permissions or changes outside editableOntologyIds. Form the complete revised proposal from the supplied stored content and evidence.`,
       message, responseFormat: 'json_object', maxOutputTokens: 8192,
       budget: { jobId: job.id, stage: 'extraction', source: 'stock_organization' } });
@@ -656,7 +705,7 @@ export async function recheckStockOrganization(userId: string, candidate: Recall
   const prepared = prepare(userId, job, draft);
   assertNotForbiddenToPersist([source, JSON.stringify(prepared)]);
   const { result } = await runRecallCaptureModel(userId, { sessionId: `${job.id}-recheck`, jobContext: { jobId: job.id },
-    modelCandidates: await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates), systemPrompt: prompts.load('recall_stock_grounding'),
+    modelCandidates: await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates), signal, systemPrompt: prompts.load('recall_stock_grounding'),
     message: JSON.stringify({ sources: [{ label: 'stored-version', text: source }], proposed: prepared }),
     responseFormat: 'json_object', maxOutputTokens: 8192, budget: { jobId: job.id, stage: 'grounding', source: 'stock_organization' } });
   if (result.meta.aborted) throw aborted();
@@ -801,7 +850,9 @@ export async function refreshStockOntologyCandidate(userId: string, expected: Re
   } catch (error) {
     const failure = classifyStockFailure(error);
     await updateRecallJsonRecord(userId, 'stock-organization', id, () => ({ ...job,
-      state: failure.code === 'stock_no_change' ? 'no_change' : failure.code === 'stock_evidence_insufficient' ? 'insufficient' : 'failed',
+      state: failure.code === 'stock_no_change' ? 'no_change'
+        : failure.code === 'stock_evidence_insufficient' || failure.code === 'stock_unit_unresolved' ? 'insufficient'
+        : 'failed',
       reason: failure.code, failureCode: failure.code, failureReasonCode: failure.reasonCode,
       // Provider diagnostics are not review copy; retain the bounded failure code.
       failureMessage: undefined, updatedAt: new Date().toISOString() }));

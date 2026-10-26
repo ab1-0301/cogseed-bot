@@ -431,6 +431,114 @@ function writeStoreFileSync(filePath: string, doc: CognitionStoreDocument): void
   }
 }
 
+const PURGED_AUDIT_SUMMARY = '[已清除]';
+
+/** Audit entries keep governance coordinates; only the purged object's summary loses its text. */
+function scrubAuditLine(line: Record<string, unknown>, objectId: string): boolean {
+  if (!Array.isArray(line.ops)) return false;
+  let changed = false;
+  for (const raw of line.ops) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const op = raw as Record<string, unknown>;
+    if (op.objectId !== objectId) continue;
+    if (op.summary !== PURGED_AUDIT_SUMMARY) { op.summary = PURGED_AUDIT_SUMMARY; changed = true; }
+  }
+  return changed;
+}
+
+function writeTextFileAtomicSync(filePath: string, text: string): void {
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  const fd = fs.openSync(tmp, 'w');
+  try { fs.writeFileSync(fd, text, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, filePath);
+  if (process.platform !== 'win32') {
+    const directory = fs.openSync(path.dirname(filePath), 'r');
+    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+  }
+}
+
+/** Rewrite persisted audit summaries for one purged object; malformed lines cannot
+ *  prove they are free of its text, so purge drops them. */
+function scrubCognitionAuditFile(uid: string, objectId: string): number {
+  const filePath = cognitionAuditPath(uid);
+  let text: string;
+  try { text = fs.readFileSync(filePath, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw error;
+  }
+  let changed = 0;
+  let dropped = 0;
+  const kept: string[] = [];
+  for (const raw of text.split('\n')) {
+    if (!raw.trim()) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); }
+    catch { dropped += 1; continue; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { dropped += 1; continue; }
+    if (scrubAuditLine(parsed as Record<string, unknown>, objectId)) changed += 1;
+    kept.push(JSON.stringify(parsed));
+  }
+  if (!changed && !dropped) return 0;
+  if (!kept.length) fs.rmSync(filePath, { force: true });
+  else writeTextFileAtomicSync(filePath, kept.join('\n') + '\n');
+  if (dropped) log.warn('cognition audit purge dropped malformed lines', { uid, dropped });
+  return changed + dropped;
+}
+
+export interface PurgeCognitionObjectOutcome {
+  removedVersions: boolean;
+  pendingRemoved: number;
+}
+
+/** Remove the unified-store history and replayable journal entries for an
+ *  ability asset. The tombstone object/record stays for ID traceability, but no
+ *  old statement may survive in the version stream or the pending journal. */
+export async function purgeCognitionObject(uid: string, objectId: string): Promise<PurgeCognitionObjectOutcome> {
+  if (!safeId(uid) || !safeId(objectId)) throw new Error('invalid cognition purge identity');
+  const filePath = cognitionStorePath(uid);
+  return fileEditLock(filePath).runExclusive(async () => {
+    assertCognitionCommitActive(uid);
+    const doc = loadCognitionStoreSync(uid);
+    if (corruptRecordFor(filePath)) throw new Error('cognition store corrupt; purge refused');
+    const next = structuredClone(doc);
+    let pendingRemoved = 0;
+    next.pendingJournal = (next.pendingJournal || []).filter(entry => {
+      if (entry.objectId === objectId) {
+        pendingRemoved += 1;
+        return false;
+      }
+      if (!entry.objectId) scrubAuditLine(entry.line, objectId);
+      return true;
+    });
+    const object = next.objects?.[objectId] as { statement?: string; title?: string } | undefined;
+    if (object && typeof object.statement === 'string') object.statement = '';
+    if (object && typeof object.title === 'string') object.title = '';
+    // The compatibility mirror is read by older callers; never leave the body
+    // there after the canonical tombstone has been written.
+    const compatibility = next.compatibility?.records?.['ability-assets']?.[objectId] as
+      { statement?: string; title?: string } | undefined;
+    if (compatibility && typeof compatibility === 'object') {
+      if (typeof compatibility.statement === 'string') compatibility.statement = '';
+      if (typeof compatibility.title === 'string') compatibility.title = '';
+    }
+    beginCognitionCommit(uid);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    writeStoreFileSync(filePath, next);
+    const pendingHistory = drainJournal(uid, next);
+    try { writeStoreFileSync(filePath, next); } catch (error) {
+      log.warn('cognition purge journal cleanup pending', { uid, objectId, error: String(error) });
+    }
+    // Audit lines carry the objectId inside ops, not at the journal-entry top
+    // level; scrub after draining so replayed and historical lines are covered.
+    scrubCognitionAuditFile(uid, objectId);
+    // Delete the per-object stream only after the journal is drained: a retry
+    // must not find a replayable entry that recreates it.
+    fs.rmSync(versionStreamPath(uid, objectId), { force: true });
+    return { removedVersions: true, pendingRemoved };
+  });
+}
+
 export interface ArchiveOntologyHistoryOptions { keepHistory: number; keepReceipts: number }
 export interface ArchiveOntologyHistoryOutcome {
   ok: boolean;
@@ -464,16 +572,59 @@ export async function archiveCognitionOntologyHistory(
     if (corruptRecordFor(filePath)) return { ok: false, error: 'cognition store corrupt; write refused', ...empty };
     const ontology = doc.ontology;
     if (!ontology) return { ok: true, ...empty };
-    const cut = Math.max(0, ontology.history.length - keepHistory);
-    const removedHistory = ontology.history.slice(0, cut);
-    const keptHistory = ontology.history.slice(cut);
-    const neededReceipts = new Set(keptHistory.map(entry => entry.commandId));
+    const allHistory = ontology.history;
+    // Keep every current record's latest history, every retained receipt's
+    // complete command unit, and the newest keepHistory entries. Slicing by
+    // count alone can drop another record's latest version or a receipt's
+    // changed-id coverage, which the validator (correctly) rejects.
+    const latestIndex = new Map<string, number>();
+    for (let index = 0; index < allHistory.length; index++) latestIndex.set(allHistory[index].after.id, index);
+    const keepIndexes = new Set<number>();
+    for (const record of Object.values(ontology.records)) {
+      if (record.source.kind === 'legacy') continue;
+      const index = latestIndex.get(record.id);
+      if (index !== undefined) keepIndexes.add(index);
+    }
+    for (let index = Math.max(0, allHistory.length - keepHistory); index < allHistory.length; index++) keepIndexes.add(index);
     const newestReceipts = Object.entries(ontology.receipts)
       .sort((left, right) => right[1].revision - left[1].revision)
       .slice(0, keepReceipts).map(([commandId]) => commandId);
-    const retainedReceipts = new Set([...neededReceipts, ...newestReceipts]);
+    const retainedReceipts = new Set(newestReceipts);
+    const addCommandUnit = (commandId: string): boolean => {
+      let added = false;
+      for (let index = 0; index < allHistory.length; index++) {
+        if (allHistory[index].commandId === commandId && !keepIndexes.has(index)) {
+          keepIndexes.add(index);
+          added = true;
+        }
+      }
+      return added;
+    };
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const index of keepIndexes) {
+        const commandId = allHistory[index].commandId;
+        if (!retainedReceipts.has(commandId)) { retainedReceipts.add(commandId); changed = true; }
+      }
+      for (const commandId of [...retainedReceipts]) if (addCommandUnit(commandId)) changed = true;
+    }
+    const keptHistory = allHistory.filter((_, index) => keepIndexes.has(index));
+    const removedHistory = allHistory.filter((_, index) => !keepIndexes.has(index));
     const removedReceipts = Object.entries(ontology.receipts).filter(([commandId]) => !retainedReceipts.has(commandId));
     if (!removedHistory.length && !removedReceipts.length) return { ok: true, ...empty };
+
+    // Validate the trimmed document before writing the sideline archive: a
+    // rejected trim must not leave an archive that claims history was moved.
+    const next = structuredClone(ontology);
+    next.history = keptHistory.map(entry => structuredClone(entry));
+    next.receipts = Object.fromEntries([...retainedReceipts]
+      .filter(commandId => ontology.receipts[commandId])
+      .sort((left, right) => ontology.receipts[left].revision - ontology.receipts[right].revision)
+      .map(commandId => [commandId, structuredClone(ontology.receipts[commandId])]));
+    next.revision += 1;
+    validateOntologyDocument(next);
+
     const archivePath = `${filePath}.archive-${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}.jsonl`;
     const lines = [
       ...removedHistory.map(entry => JSON.stringify({ kind: 'history', entry })),
@@ -487,13 +638,7 @@ export async function archiveCognitionOntologyHistory(
     } finally { fs.closeSync(archive); }
 
     const draft: CognitionStoreDocument = structuredClone(doc);
-    const next = draft.ontology!;
-    next.history = keptHistory.map(entry => structuredClone(entry));
-    next.receipts = Object.fromEntries([...retainedReceipts]
-      .sort((left, right) => ontology.receipts[left].revision - ontology.receipts[right].revision)
-      .map(commandId => [commandId, structuredClone(ontology.receipts[commandId])]));
-    next.revision += 1;
-    validateOntologyDocument(next);
+    draft.ontology = next;
     draft.pendingJournal ??= [];
     draft.pendingJournal.push({ key: `ontology-archive-${next.revision}-${Date.now()}`, line: {
       at: nowIso(), kind: 'ontology_archive', revision: next.revision,

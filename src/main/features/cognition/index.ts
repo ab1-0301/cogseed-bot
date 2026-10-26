@@ -124,10 +124,10 @@ export interface CognitionAsset {
 /**
  * 认知记忆档（本文件 CognitionStore）的资产摘要行。
  *
- * P-r1-24 改名：原名 `CognitionAssetSummary` 与 `./types` 里的正式资产摘要
- * 同名——本文件的本地声明会静默遮蔽文末 `export * from './types'` 的新形状
- * （星导出被同名本地导出压住），从本模块导入该名的消费方拿到的是这份旧
- * 形状且无任何提示。改名后 `CognitionAssetSummary` 一名唯一归属 ./types。
+ * 原名 `CognitionAssetSummary` 与 `./types` 里的正式资产摘要同名——本文件
+ * 的本地声明会静默遮蔽文末 `export * from './types'` 的新形状（星导出被同名
+ * 本地导出压住），从本模块导入该名的消费方拿到的是这份旧形状且无任何提示。
+ * 改名后 `CognitionAssetSummary` 一名唯一归属 ./types。
  */
 export interface CognitionMemoryAssetSummary {
   id: string;

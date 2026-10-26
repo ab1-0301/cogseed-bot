@@ -259,6 +259,7 @@ export interface PoEditOutcome {
 export async function editPoDoc(
   uid: string,
   fn: (ctx: PoEditContext) => Promise<void> | void,
+  options: { suppressSnapshots?: boolean } = {},
 ): Promise<PoEditOutcome> {
   if (!safeId(uid)) return { ok: false, error: 'invalid uid' };
   const filePath = poDocPath(uid);
@@ -320,6 +321,7 @@ export async function editPoDoc(
     const isEmptyGroup = (g: PoGroup): boolean =>
       !g.fields.length && !g.values.length && !g.entries.length;
     for (const [groupId, { before }] of touched) {
+      if (options.suppressSnapshots) break;
       const after = doc.groups.find((g) => g.id === groupId);
       if (!after) continue; // 已被移除（进 trash）——trash 本身就是留档
       if (JSON.stringify(after) === JSON.stringify(before)) continue;
@@ -457,7 +459,7 @@ export function listPoGroupHistory(uid: string, groupId: string): PoHistoryEntry
   }
 }
 
-/** 读一版快照的完整组状态；不存在/坏档 → null。 */
+/** Read a snapshot's full group state; missing/corrupt → null. */
 export function readPoGroupSnapshot(uid: string, groupId: string, snapshotId: string): PoGroup | null {
   if (!safeId(uid) || !safeId(groupId)) return null;
   if (!/^[0-9TZ-]{20,}(?:-\d{2})?$/.test(snapshotId)) return null;
@@ -467,6 +469,75 @@ export function readPoGroupSnapshot(uid: string, groupId: string, snapshotId: st
   } catch {
     return null;
   }
+}
+
+export interface PoAssetPurgeResult {
+  liveValues: number;
+  trashValues: number;
+  historyFiles: number;
+  historyValues: number;
+}
+
+/** Remove every PO copy owned by a purged asset. Live groups, trash and the
+ *  rolling history snapshots are separate stores; only values carrying the
+ *  assetId are touched, so manual values and sibling assets stay intact.
+ *  `po-history/<groupId>/audit.jsonl` is a manual-action ledger: its rows have
+ *  no assetId and are deliberately not rewritten by an asset purge. */
+export async function purgePoAssetProjections(uid: string, assetId: string): Promise<PoAssetPurgeResult> {
+  if (!safeId(uid) || !safeId(assetId)) throw new Error('invalid PO purge identity');
+  const result: PoAssetPurgeResult = { liveValues: 0, trashValues: 0, historyFiles: 0, historyValues: 0 };
+  const edited = await editPoDoc(uid, (ctx) => {
+    for (const group of ctx.doc.groups) {
+      const before = group.values.length;
+      group.values = group.values.filter(value => value.assetId !== assetId);
+      if (group.values.length !== before) {
+        group.updatedAt = nowIso();
+        ctx.touch(group.id);
+        result.liveValues += before - group.values.length;
+      }
+    }
+    for (const item of ctx.doc.trash) {
+      const before = item.group.values.length;
+      item.group.values = item.group.values.filter(value => value.assetId !== assetId);
+      if (item.group.values.length !== before) {
+        item.group.updatedAt = nowIso();
+        result.trashValues += before - item.group.values.length;
+      }
+    }
+  }, { suppressSnapshots: true });
+  if (!edited.ok) throw new Error(edited.error || 'PO projection purge failed');
+
+  await withCognitionTransition(uid, () => fileEditLock(poDocPath(uid)).runExclusive(async () => {
+    const base = path.dirname(poHistoryDir(uid, 'placeholder'));
+    let groups: string[];
+    try { groups = fs.readdirSync(base); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    for (const groupId of groups) {
+      if (!safeId(groupId)) continue;
+      const dir = poHistoryDir(uid, groupId);
+      let files: string[];
+      try { files = fs.readdirSync(dir).filter(name => name.endsWith('.json')); } catch { continue; }
+      for (const name of files) {
+        const file = path.join(dir, name);
+        let parsed: PoSnapshotFile;
+        try { parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as PoSnapshotFile; } catch {
+          throw new Error(`PO history is unreadable: ${groupId}/${name}`);
+        }
+        if (!parsed?.group || !Array.isArray(parsed.group.values)) continue;
+        const before = parsed.group.values.length;
+        parsed.group.values = parsed.group.values.filter(value => value.assetId !== assetId);
+        if (parsed.group.values.length === before) continue;
+        const tmp = `${file}.purge-${process.pid}`;
+        fs.writeFileSync(tmp, JSON.stringify(parsed, null, 2), 'utf8');
+        fs.renameSync(tmp, file);
+        result.historyFiles += 1;
+        result.historyValues += before - parsed.group.values.length;
+      }
+    }
+  }));
+  return result;
 }
 
 // ── 摘要台账（audit.jsonl，行格式与 v1 一致）─────────────────────────────

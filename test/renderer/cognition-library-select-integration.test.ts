@@ -32,7 +32,7 @@ describe('我的认知复用共享选择组件', () => {
     await loaded.mounts[1].options.onChange('method');
     expect(loaded.ns.library.state).toMatchObject({ contentCategory: 'method', page: 1 });
     expect(loaded.ns.library.filtered().map((item: any) => item.id)).toEqual(['b']);
-    expect(loaded.store.route.assetId).toBe('b');
+    expect(loaded.store.route.assetId).toBe('');
   });
 
   it('选择后等新页面挂载再返回筛选焦点，不停留在已移除的旧按钮', async () => {
