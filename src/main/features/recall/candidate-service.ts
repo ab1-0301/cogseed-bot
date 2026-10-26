@@ -57,6 +57,7 @@ import {
   listAbilityAssetVersions,
   pauseAbilityAsset,
   readAbilityAsset,
+  readAbilityAssets,
   updateAbilityAsset,
   type AbilityAssetActor,
 } from './asset-service';
@@ -823,42 +824,43 @@ function isSuppressedTerminalCandidate(status: RecallCandidateStatus): boolean {
 }
 
 
-/** After purge, candidate body is cleared so fingerprint match fails. Use the
- *  asset tombstone's purgedTextHash to keep identical re-extraction from opening
- *  a fresh pending_review — return the prior confirmed/integrated identity. */
+/** After purge the candidate body is cleared, so fingerprint dedupe misses the
+ *  old row. Match the incoming text against live candidates (same hash) or the
+ *  asset references retained by cleared candidates, then confirm the asset
+ *  tombstone hash. Reads only referenced tombstones — no full asset listing. */
 async function findConfirmedCandidateSuppressedByPurge(
   userId: string,
   judgment: string,
+  knownCandidates: RecallCandidateRecord[],
 ): Promise<RecallCandidateRecord | undefined> {
   const text = String(judgment || '').trim();
   if (!text) return undefined;
   const { candidateTextHash } = await import('../personal_ontology_candidates');
   const hash = candidateTextHash(text);
   if (!hash) return undefined;
-  const { listAbilityAssets } = await import('./asset-service');
-  const purgedMatches = (await listAbilityAssets(userId))
-    .filter((asset) => asset.status === 'purged' && asset.purgedTextHash === hash);
-  if (!purgedMatches.length) return undefined;
 
-  const candidateIds = [...new Set(purgedMatches.flatMap((asset) => [
-    asset.candidateId,
-    ...(asset.sourceCandidateIds || []),
-  ]).filter((id): id is string => typeof id === 'string' && safeId(id)))];
+  const candidates = knownCandidates.filter((candidate) => {
+    if (candidate.status !== 'confirmed' && candidate.status !== 'integrated') return false;
+    if (!candidate.contentPurgedAt && candidateTextHash(candidate.judgment) !== hash) return false;
+    return candidateAssetIds(candidate).length > 0;
+  });
+  if (!candidates.length) return undefined;
 
-  for (const candidateId of candidateIds) {
-    const raw = await readRecallJsonRecord(userId, 'candidates', candidateId);
-    if (!raw) continue;
-    const candidate = asCandidate(raw);
-    if (candidate.status === 'confirmed' || candidate.status === 'integrated') return candidate;
-  }
+  const assets = new Map((await readAbilityAssets(userId, [...new Set(candidates.flatMap(candidateAssetIds))]))
+    .map((asset) => [asset.id, asset]));
+  const matches = candidates.filter((candidate) => candidateAssetIds(candidate).some((assetId) => {
+    const asset = assets.get(assetId);
+    return asset?.status === 'purged' && asset.purgedTextHash === hash;
+  }));
+  return matches.find((candidate) => candidate.contentPurgedAt) ?? matches[0];
+}
 
-  const assetIds = new Set(purgedMatches.map((asset) => asset.id));
-  for (const candidate of await listRecallCandidates(userId)) {
-    if (!candidate.contentPurgedAt) continue;
-    if (!candidate.promotedAssetId || !assetIds.has(candidate.promotedAssetId)) continue;
-    if (candidate.status === 'confirmed' || candidate.status === 'integrated') return candidate;
-  }
-  return undefined;
+function candidateAssetIds(candidate: RecallCandidateRecord): string[] {
+  const ids = [
+    candidate.promotedAssetId,
+    ...(candidate.contentPurgedAt ? candidate.contentAssetIds || [] : []),
+  ];
+  return [...new Set(ids.filter((id): id is string => typeof id === 'string' && safeId(id)))];
 }
 
 
@@ -1621,8 +1623,12 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const persistedOrigin = input.contentOrganization ? 'organization' as const : stockOrganizationProvenance ? 'stock_organization' as const : humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
   if (captureKey && !safeId(captureKey)) throw new Error('invalid capture key');
   if (humanInstructionProvenance && (!captureKey || candidateIdForCaptureKey(captureKey) !== humanInstructionProvenance.candidateId)) throw new Error('human creation candidate identity mismatch');
+  // One pool snapshot serves the captureKey resume, fingerprint dedupe and the
+  // purge-suppression lookup; this path holds the save lock and writes nothing
+  // to the pool before those reads.
+  const knownCandidates = await listRecallCandidates(userId);
   if (captureKey) {
-    const captured = (await listRecallCandidates(userId)).find((candidate) => candidate.captureKey === captureKey);
+    const captured = knownCandidates.find((candidate) => candidate.captureKey === captureKey);
     if (captured) return captured;
   }
   const now = new Date().toISOString();
@@ -1657,7 +1663,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     && hasReviewableCandidateEvidence({ origin: persistedOrigin, contentOrganization: input.contentOrganization, stockOrganizationProvenance, sourceRefs, evidenceRefs })
     && Boolean(suggestedScope) && (hasExplicitAction || !hasExplicitValue)
     && (!candidateActionNeedsTarget(suggestedAction) || Boolean(targetAssetId));
-  const existing = (await listRecallCandidates(userId)).find((candidate) => {
+  const existing = knownCandidates.find((candidate) => {
     if (input.contentOrganization || candidate.contentOrganization || stockOrganizationProvenance || candidate.stockOrganizationProvenance) return false;
     if (humanInstructionProvenance) return false; // Only its exact captureKey may resume a reviewed human creation.
     // Retired manual/teaching waits must not absorb a freshly completed nightly suggestion.
@@ -1719,7 +1725,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   // confirmed row. Match the asset tombstone hash and keep returning that
   // identity instead of resurrecting a pending_review for the same text.
   if (!input.contentOrganization && !stockOrganizationProvenance && !humanInstructionProvenance) {
-    const suppressed = await findConfirmedCandidateSuppressedByPurge(userId, judgment);
+    const suppressed = await findConfirmedCandidateSuppressedByPurge(userId, judgment, knownCandidates);
     if (suppressed) {
       void bumpRecallCaptureStats(userId, { duplicatesSuppressed: 1 }).catch(() => {
         // 统计失败不影响清除后同文压制。

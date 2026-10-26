@@ -916,6 +916,37 @@ export async function listAbilityAssets(userId: string): Promise<RecallAbilityAs
   return assets.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+/** Read a bounded set of assets by id with the same per-record degradation as
+ *  listAbilityAssets: one collection snapshot for the whole set, malformed
+ *  records skipped, real IO failures propagated. */
+export async function readAbilityAssets(userId: string, assetIds: string[]): Promise<RecallAbilityAssetRecord[]> {
+  const ids = [...new Set(assetIds.filter((id): id is string => typeof id === 'string' && safeId(id)))];
+  if (!ids.length) return [];
+  const reader = createRecallCollectionReader(userId, 'ability-assets');
+  const reads = await Promise.all(ids.map(async (id) => {
+    try {
+      return { id, record: await reader.read(id) };
+    } catch (error) {
+      if (typeof (error as NodeJS.ErrnoException).code === 'string') throw error;
+      return { id, error: error as Error };
+    }
+  }));
+  const assets: RecallAbilityAssetRecord[] = [];
+  for (const read of reads) {
+    if (read.error) {
+      log.warn('skipped an unreadable recall ability asset', { assetId: read.id, error: read.error.message });
+      continue;
+    }
+    if (!read.record) continue;
+    try {
+      assets.push(asAsset(read.record));
+    } catch (error) {
+      log.warn('skipped a malformed recall ability asset', { assetId: read.id, error: (error as Error).message });
+    }
+  }
+  return assets;
+}
+
 /** 某空间沉淀的资产（按 spaceId 过滤；资产随 recall 全局存储，不随空间删）。
  *  空间能读到全局资产（引用/检索走 listAbilityAssets），但空间资产 tab 只显示本空间的。
  *  **已撤销（revoked）的资产不显示**（用户撤销后从空间资产列表消失；全局认知资产页仍可见）。 */
