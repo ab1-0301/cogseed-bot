@@ -200,9 +200,12 @@
     const types = definitions.filter(record => record.definitionKind === 'type'), relations = definitions.filter(record => record.definitionKind !== 'type');
     const ruleStrength = rules.length && rules.every(record => record.strength === rules[0].strength) ? rules[0].strength : '';
     const enforcedRuleCount = rules.filter(record => record.effect?.kind === 'required_section' && record.strength === 'required').length;
+    const allRulesEnforced = enforcedRuleCount > 0 && enforcedRuleCount === rules.length;
     const ruleCapabilitySummary = enforcedRuleCount
-      ? t('rulesPartiallyExecuted', '其中 {executed} 条规则已接入写入前检查：缺少必需章节会阻断写入；其余 {remaining} 条只作为说明保存。是否遵守以任务回执和人工核对为准。', { executed: enforcedRuleCount, remaining: rules.length - enforcedRuleCount })
-      : t('rulesNotExecuted', '这 {count} 条规则目前只作为说明保存，不会自动执行。', { count: rules.length });
+      ? allRulesEnforced
+        ? t('rulesAllExecuted', '这 {count} 条规则已接入写入前检查：缺少必需章节会阻断写入。是否遵守以任务回执和人工核对为准。', { count: rules.length })
+        : t('rulesPartiallyExecuted', '其中 {executed} 条规则已接入写入前检查：缺少必需章节会阻断写入；其余 {remaining} 条未接入写入前检查，只作为任务上下文约束或说明保存。是否遵守以任务回执和人工核对为准。', { executed: enforcedRuleCount, remaining: rules.length - enforcedRuleCount })
+      : t('rulesNotExecuted', '这 {count} 条规则未接入写入前检查，只作为任务上下文约束或说明保存。', { count: rules.length });
     const ruleCalloutTitle = enforcedRuleCount
       ? t('rulesExecutionWhy', '哪些规则会参与执行？')
       : t('rulesNotExecutedWhy', '为什么说尚未接入执行？');
@@ -210,8 +213,9 @@
       ? t('rulesExecutionBody', '规则是否执行以任务回执为准；需要写入前检查的规则会在写入时校验必需章节，其余规则只作为任务上下文约束或说明。')
       : t('rulesNotExecutedBody', '本体里的规则是规格说明；是否遵守由任务执行和人工核对分别判断，不能仅凭记录声称已执行。');
     const ruleFlagText = enforcedRuleCount
-      ? t('rulesPartiallyExecutedFlag', '部分规则已接入写入前检查')
-      : t('rulesNotExecutedFlag', '仅说明，不自动执行');
+      ? t(allRulesEnforced ? 'rulesAllExecutedFlag' : 'rulesPartiallyExecutedFlag',
+        allRulesEnforced ? '规则已接入写入前检查' : '部分规则已接入写入前检查')
+      : t('rulesNotExecutedFlag', '未接入写入前检查');
     const boundaryText = enforcedRuleCount
       ? t('boundaryFootlinePartial', '规则是否执行以任务回执为准；需要写入前检查的规则会校验必需章节，其余规则不表示已经接入执行。结论是整理，不改变原始记录。')
       : t('boundaryFootline', '规则是规格说明，不表示已经接入执行；结论是整理，不改变原始记录。');

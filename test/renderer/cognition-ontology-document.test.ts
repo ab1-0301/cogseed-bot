@@ -155,7 +155,8 @@ describe('ontology document projection', () => {
     expect(html).toMatch(/class="ont-box-details ont-box-merged"[^>]*data-document-box-details="T"/);
     expect(html).toContain('class="ont-box-title"');
     expect(html).toContain('class="ont-box-flag"');
-    expect(html).toContain('仅说明，不自动执行');
+    expect(html).toContain('未接入写入前检查');
+    expect(html).toContain('这 1 条规则未接入写入前检查，只作为任务上下文约束或说明保存。');
     expect(html).not.toContain('展开 1 个概念和 1 个关系/属性');
     expect(html).not.toContain('展开 1 条规则原文');
     expect(html).not.toContain('展开 2 个对象和 1 条事实');
@@ -179,7 +180,7 @@ describe('ontology document projection', () => {
     expect(html.match(/ont-scan-value-entry/g)).toHaveLength(2);
     expect(html).toContain('均为必须遵守');
     expect(html).toContain('适用所有任务');
-    expect(html).toContain('仅说明，不自动执行');
+    expect(html).toContain('未接入写入前检查');
   });
 
   it('describes required-section rules as write-time checks instead of notes only', () => {
@@ -187,8 +188,19 @@ describe('ontology document projection', () => {
     records.rule.effect = { kind: 'required_section', name: '审批记录' };
     const html = render(records);
     expect(html).toContain('操作前检查');
+    expect(html).toContain('规则已接入写入前检查');
+    expect(html).toContain('这 1 条规则已接入写入前检查');
+    expect(html).not.toContain('部分规则已接入写入前检查');
+  });
+
+  it('describes a mixed rule list with unconnected rules as task-context constraints or notes', () => {
+    const records = fixture();
+    records.rule.effect = { kind: 'required_section', name: '审批记录' };
+    records.noteRule = { ...records.rule, id: 'noteRule', name: '说明规则', requirement: '说明',
+      effect: { kind: 'note' } };
+    const html = render(records);
     expect(html).toContain('部分规则已接入写入前检查');
-    expect(html).not.toContain('这 1 条规则目前只作为说明保存');
+    expect(html).toContain('其余 1 条未接入写入前检查，只作为任务上下文约束或说明保存');
   });
 
   it('opens the right box for openDetails and restores an expanded conclusion', () => {
