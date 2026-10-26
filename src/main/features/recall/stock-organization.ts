@@ -101,10 +101,10 @@ class StockJobError extends Error {
 
 /** One bounded contract restatement for repairable model output. Never quotes
  *  user text or the previous model output. */
-const STOCK_EXTRACTION_REPAIR = '上一次输出不符合 stock organization 的封闭 JSON 契约。规则：只输出一个 JSON 对象，outcome 只能是 proposal、organization、no_change 或 insufficient；proposal 必须带完整的 content（title、statement，可带 value/applicableWhen/forbiddenWhen）或合法的 ontologyChanges（actions 只允许 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）；若目标 fact 的 certainty 不是 confirmed，或 subject identity 未解析，不要用 correct，返回 insufficient。请对同一输入重新输出完整 JSON。';
+const STOCK_EXTRACTION_REPAIR = '上一次输出不符合 stock organization 的封闭 JSON 契约。规则：只输出一个 JSON 对象，outcome 只能是 proposal、organization、no_change 或 insufficient；proposal 必须带完整的 content（title、statement，可带 value/applicableWhen/forbiddenWhen）或合法的 ontologyChanges（actions 只允许 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）；若 update/correct 的目标记录 certainty 为 inferred/unknown，或其 entity/assertion 身份未解析，不要编辑，返回 insufficient。请对同一输入重新输出完整 JSON。';
 /** Ontology-only units have no cognition asset; a content block is an invalid
  *  extra target, not a second proposal. */
-const STOCK_ONTOLOGY_EXTRACTION_REPAIR = '上一次输出不符合独立本体记录的契约。本次输入是独立本体记录，没有认知资产。规则：outcome 为 proposal 时不得输出 content；只输出 reason 和合法的 ontologyChanges（actions 只能 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）；若目标 fact 的 certainty 不是 confirmed，或 subject identity 未解析，不要用 correct，返回 insufficient。两个 reason 都应说明业务内容的具体变化，不得出现字段名、内部 ID、“结构化表述”“唯一可编辑”或“不改变身份、权限”等执行说明。例如：“区分网络连通与待测试状态，测试后的可用性保留为预期。”请对同一输入重新输出完整 JSON。';
+const STOCK_ONTOLOGY_EXTRACTION_REPAIR = '上一次输出不符合独立本体记录的契约。本次输入是独立本体记录，没有认知资产。规则：outcome 为 proposal 时不得输出 content；只输出 reason 和合法的 ontologyChanges（actions 只能 update 定义/实体的 description，或 update/correct 断言；不得对实体使用 correct，不得引用不可编辑或不在输入中的 recordId）；若 update/correct 的目标记录 certainty 为 inferred/unknown，或其 entity/assertion 身份未解析，不要编辑，返回 insufficient。两个 reason 都应说明业务内容的具体变化，不得出现字段名、内部 ID、“结构化表述”“唯一可编辑”或“不改变身份、权限”等执行说明。例如：“区分网络连通与待测试状态，测试后的可用性保留为预期。”请对同一输入重新输出完整 JSON。';
 const STOCK_GROUNDING_REPAIR = '上一次输出不符合 grounding 的封闭评估契约。规则：只输出一个 JSON 对象，必须包含 supported、noUnsupportedClaims、scopePreserved、finalDecisionPreserved、priorContentPreserved 五个布尔值和 evidence 数组；evidence 每项只包含 label 与逐字 quote。请对同一输入重新输出完整 JSON。';
 
 function stockExtractionPrompt(unit: StockOrganizationUnit): string {
@@ -301,22 +301,27 @@ function sourceText(unit: StockOrganizationUnit): string {
     originalSourceUnrecorded: !unit.sourceRefs?.length && !unit.legacySourcesResolved });
 }
 
-/** Stock corrections cannot resolve a fact whose certainty or subject identity
- *  is still open; the parser would reject the inherited uncertainty afterwards. */
-function unresolvedCorrectionTarget(
+/** Stock actions cannot edit a record whose certainty or identity is still
+ *  open; the parser would reject the inherited uncertainty afterwards. */
+function unresolvedActionTarget(
   unit: StockOrganizationUnit,
   raw: Record<string, unknown> | undefined,
-): { recordId: string; point: string } | undefined {
+): { recordId: string; point: string; reason: string } | undefined {
   const actions = raw?.actions;
   if (!Array.isArray(actions)) return undefined;
   for (const action of actions as Array<Record<string, unknown>>) {
-    if (action?.intent !== 'correct') continue;
-    const recordId = typeof action.recordId === 'string' ? action.recordId : undefined;
+    const recordId = typeof action?.recordId === 'string' ? action.recordId : undefined;
     const record = recordId ? unit.records.find(row => row.id === recordId) : undefined;
-    if (!record || record.kind !== 'assertion') continue;
-    if (record.certainty === 'inferred' || record.certainty === 'unknown') return { recordId: record.id, point: `certainty:${record.certainty}` };
-    const subject = unit.records.find(row => row.id === record.subjectId);
-    if (subject?.kind === 'entity' && subject.identityStatus === 'unresolved') return { recordId: record.id, point: 'subject_identity:unresolved' };
+    if (!record) continue;
+    if (record.kind === 'entity' && record.identityStatus === 'unresolved')
+      return { recordId: record.id, point: 'identityStatus:unresolved', reason: 'target_identity_unresolved' };
+    if (record.certainty === 'inferred' || record.certainty === 'unknown')
+      return { recordId: record.id, point: `certainty:${record.certainty}`, reason: 'target_certainty_unresolved' };
+    if (record.kind === 'assertion') {
+      const subject = unit.records.find(row => row.id === record.subjectId);
+      if (subject?.kind === 'entity' && subject.identityStatus === 'unresolved')
+        return { recordId: record.id, point: 'subject_identity:unresolved', reason: 'target_identity_unresolved' };
+    }
   }
   return undefined;
 }
@@ -348,11 +353,11 @@ function prepare(userId: string, job: StockOrganizationJob, draft: StockDraft, o
       : record.kind === 'rule' ? ['name', 'requirement', 'requirementSource', 'condition', 'exception'] : [];
     return Object.keys(action.patch).some(key => !allowed.includes(key));
   }))) throw new Error('organization cannot change identities, permissions or lifecycle');
-  const unresolved = unresolvedCorrectionTarget(unit, raw);
+  const unresolved = unresolvedActionTarget(unit, raw);
   if (unresolved) {
-    log.warn('stock correction target is unresolved', { jobId: job.id, recordId: unresolved.recordId });
+    log.warn('stock action target is unresolved', { jobId: job.id, recordId: unresolved.recordId });
     throw new StockJobError('stock_unit_unresolved',
-      `stock fact ${unresolved.point}; stock organization cannot resolve identity or certainty`, false, false);
+      `stock record ${unresolved.point}; stock organization cannot resolve identity or certainty`, false, false, unresolved.reason);
   }
   // The host owns links and evidence labels; model output cannot expand them.
   if (raw) raw = { ...raw, refs: asset?.ontologyRefs || [], evidence: ['stored-version'] };
@@ -582,7 +587,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         catch (error) {
           const failure = classifyStockFailure(error);
           if (failure.code === 'stock_unit_unresolved') {
-            await persist({ state: 'insufficient', reason: 'target_certainty_unresolved',
+            await persist({ state: 'insufficient', reason: failure.reasonCode || 'target_certainty_unresolved',
               checkedAt: new Date().toISOString(), draft: undefined });
             progress.insufficient++; progress.checked++; progress.remaining--;
             await report({ ...progress }); continue;
@@ -625,7 +630,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
       }
       const failure = classifyStockFailure(error);
       if (failure.code === 'stock_unit_unresolved') {
-        await persist({ state: 'insufficient', reason: 'target_certainty_unresolved',
+        await persist({ state: 'insufficient', reason: failure.reasonCode || 'target_certainty_unresolved',
           checkedAt: new Date().toISOString(), draft: undefined });
         progress.insufficient++; progress.checked++; progress.remaining--;
         await report({ ...progress }); continue;

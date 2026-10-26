@@ -29,6 +29,7 @@ describe('提取 prompt 的相对时间、否定与状态变化规则', () => {
       path.join(__dirname, '../../../src/main/prompts/recall_stock_organization.md'),
       'utf8',
     );
+    expect(source, '所有 update/correct 先检查目标').toMatch(/Before any update or correct action/);
     expect(source, 'correct 只用于 confirmed fact').toMatch(/stored certainty is `confirmed`/);
     expect(source, 'inferred/unknown 不许 correct').toMatch(/certainty is `inferred` or `unknown`/);
     expect(source, '未解析 subject 不许 correct').toMatch(/identityStatus:"unresolved"/);
