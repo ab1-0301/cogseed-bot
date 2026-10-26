@@ -3522,7 +3522,15 @@ export async function runNightlyCaptureSweep(
       {
         const range = fresh;
         const discoveredIds = new Set(range.map(message => message.id));
-        const activeContext = sourceMessages.filter(message => !pausedMessageIds.has(message.id));
+        // Cut context at the first paused message inside this range: later
+        // messages may quote or answer it, so filtering only the paused row
+        // would still feed its content to the model through the context.
+        const firstPausedSourceIndex = firstPausedInRange >= 0
+          ? sourceMessages.findIndex(message => message.id === rangeMessages[firstPausedInRange].id)
+          : -1;
+        const activeContext = (firstPausedSourceIndex >= 0
+          ? sourceMessages.slice(0, firstPausedSourceIndex)
+          : sourceMessages).filter(message => !pausedMessageIds.has(message.id));
         const contextMessages = activeContext.filter(message => !discoveredIds.has(message.id));
         // Covered messages remain context, including same-day manual captures.
         // Preserve source order when a new message precedes covered messages.

@@ -129,6 +129,48 @@ describe('the sole nightly cognition pipeline', () => {
     expect(mocks.runModel).not.toHaveBeenCalled();
   });
 
+  it('stops nightly context at the first paused message and resumes after it is unpaused', async () => {
+    const capture = await api();
+    const controls = await import('../../../../src/main/features/recall/source-control');
+    const identity = await import('../../../../src/main/features/recall/source-identity');
+    const ctx = { ...row('ctx', 10, 'user', 'Earlier sealed decision context.'), ts: at(10, 23) };
+    const m1 = { ...row('m1', 11, 'user', 'Always keep decisions traceable.'), ts: at(11, 9) };
+    const p1 = { ...row('p1', 11, 'user', 'Paused private detail.'), ts: at(11, 10) };
+    const m2 = { ...row('m2', 11, 'user', 'After pause content.'), ts: at(11, 11) };
+    mocks.getMessagesPage.mockResolvedValue({ history: [ctx, m1, p1, m2], nextCursor: null });
+    mocks.runSummary.mockImplementation(input => captureSummaryModelResponseWithEvidence(input, [m1.text]));
+    mocks.runModel.mockResolvedValue(answer({ ...positive, evidence: [{ messageId: m1.id, quote: m1.text }] }));
+    mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'paused-candidate', status: 'pending_review' }));
+    const pausedSource = {
+      kind: 'conversation' as const, subtype: 'message' as const, taxonomyVersion: 2 as const, scope: 'conversation' as const,
+      id: identity.cognitionMessageSourceId('cid', p1.id), locator: { conversationId: 'cid', messageId: p1.id },
+    };
+    await controls.pauseCognitionSource(USER, pausedSource);
+
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const [first] = await records();
+    expect(first).toMatchObject({ messageIds: [m1.id], contextMessageIds: [ctx.id] });
+    await capture.runRecallCapture(USER, first.id);
+    const summaryMessages = mocks.runSummary.mock.calls
+      .map(call => JSON.parse(call[0].message))
+      .filter((request: { stage?: string }) => request.stage === 'chunk')
+      .flatMap((request: { segments: Array<{ messageId: string }> }) => request.segments.map(segment => segment.messageId));
+    expect(summaryMessages).toEqual([ctx.id, m1.id]);
+    expect(JSON.stringify(mocks.runModel.mock.calls)).not.toContain(p1.text);
+    expect(JSON.stringify(mocks.runModel.mock.calls)).not.toContain(m2.text);
+
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    expect((await capture.readRecallNightlySweep(USER))?.cursors['2026-10-11:cid']).toMatchObject({
+      state: 'deferred', errorCode: 'source_paused', throughMessageId: m1.id,
+    });
+
+    await controls.resumeCognitionSource(USER, pausedSource);
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const second = (await records()).find(record => record.id !== first.id)!;
+    expect(second).toMatchObject({ messageIds: [p1.id, m2.id], contextMessageIds: [ctx.id, m1.id] });
+    expect((await capture.readRecallNightlySweep(USER))?.cursors['2026-10-11:cid']).toMatchObject({ throughMessageId: m2.id });
+  });
+
   it('manual sweep bypasses the nightly window and reviews the due day', async () => {
     vi.setSystemTime(new Date(at(12, 20)));
     const capture = await api();
