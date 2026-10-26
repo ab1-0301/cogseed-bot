@@ -1110,6 +1110,7 @@ function confirmedAssetReceipt(
   asset: RecallAbilityAssetRecord,
   receipt: RecallAssetHandoffReceipt,
 ): RecallCaptureConfirmedAssetReceipt | undefined {
+  if (candidate.contentPurgedAt || asset.status === 'purged') return undefined;
   if (candidate.status !== 'confirmed' || !candidate.promotedAssetId || asset.id !== candidate.promotedAssetId) {
     return undefined;
   }
@@ -1256,6 +1257,9 @@ async function summarizeRecallCaptures(
       : { total: 0, pending: 0, deferred: 0, promoted: 0, rejected: 0, integrated: 0, missing: 0 };
     const linkedAssetIds = new Set<string>();
     const confirmedAssetReceipts: RecallCaptureConfirmedAssetReceipt[] = [];
+    // 已清除内容不构成一次新的沉淀：既不生成回执，也不进结果区。
+    const purgedOutcomeIds = new Set<string>();
+    let purgedPromoted = 0;
     const collectConfirmedReceipt = async (candidate: RecallCandidateRecord) => {
       if (!candidate.promotedAssetId || !candidate.reviewDecisionId) return;
       const [asset, receipt] = await Promise.all([
@@ -1284,6 +1288,21 @@ async function summarizeRecallCaptures(
       // 稍后处理是用户自己按下的静音，这份摘要里继续保持安静（既有行为）。
       if (capability.isSnoozed) continue;
       if (!capability.countsAsPending && !capability.isTerminal) continue;
+      if (candidate.contentPurgedAt) {
+        purgedOutcomeIds.add(candidate.id);
+        if (snapshotted && candidate.status === 'confirmed') purgedPromoted += 1;
+        continue;
+      }
+      // 清除级联失败/重试窗口里，候选正文可能还在，但资产墓碑已经落了；
+      // 同样按“内容已清除”处理，避免误记 missing 把 capture 翻成 failed。
+      if (candidate.status === 'confirmed' && candidate.promotedAssetId) {
+        const promotedAsset = await readAsset(candidate.promotedAssetId);
+        if (promotedAsset?.status === 'purged') {
+          purgedOutcomeIds.add(candidate.id);
+          if (snapshotted) purgedPromoted += 1;
+          continue;
+        }
+      }
       if (snapshotted) {
         if (candidate.status === 'confirmed') await collectConfirmedReceipt(candidate);
         continue;
@@ -1324,6 +1343,12 @@ async function summarizeRecallCaptures(
         reviewSummary.missing += 1;
       }
     }
+    // 冻结快照不能替已经清除的内容继续声称“已验证/已沉淀”。
+    if (snapshotted && purgedPromoted > 0) {
+      const drop = Math.min(purgedPromoted, reviewSummary.promoted);
+      reviewSummary.promoted -= drop;
+      reviewSummary.total = Math.max(0, reviewSummary.total - drop);
+    }
 
     let workflowStatus: RecallCaptureWorkflowStatus = capture.status;
     if (capture.status === 'completed') {
@@ -1353,7 +1378,7 @@ async function summarizeRecallCaptures(
     // missing 计数仍由 reviewSummary 如实反映。
     const candidateOutcomes: RecallCaptureCandidateOutcome[] = [];
     for (const candidate of candidates) {
-      if (!candidate) continue;
+      if (!candidate || purgedOutcomeIds.has(candidate.id) || candidate.contentPurgedAt) continue;
       candidateOutcomes.push({
         id: candidate.id,
         status: candidate.status,

@@ -416,6 +416,69 @@ describe('Recall conversation capture', () => {
     expect(fs.readFileSync(storedPath, 'utf8')).toBe(beforeRead);
   });
 
+  it('does not count a content-purged candidate as a saved asset', async () => {
+    const capture = await captureModule();
+    const queued = await seedHistoricalCapture('conv-purged');
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.updateRecallJsonRecord('capture-user', 'captures', queued!.id, (current) => ({
+      ...current!,
+      status: 'review_ready',
+      visibility: 'visible',
+      screeningStatus: 'qualified',
+      candidateIds: ['cand-purged', 'cand-rejected'],
+    }));
+    mocks.readCandidate.mockImplementation(async (_userId: string, candidateId: string) => (
+      candidateId === 'cand-purged'
+        ? {
+            id: candidateId, status: 'confirmed', contentPurgedAt: '2026-10-20T04:00:00.000Z',
+            promotedAssetId: 'aa-purged', reviewDecisionId: 'rd_purged000000000000000',
+            summary: '内容已清除', judgment: '', suggestedType: 'rule', suggestedScope: 'project',
+            sourceRefs: [], evidenceRefs: [],
+          }
+        : {
+            id: candidateId, status: 'rejected', summary: 'rejected', judgment: 'old',
+            suggestedType: 'rule', suggestedScope: 'project', sourceRefs: [], evidenceRefs: [],
+          }
+    ));
+
+    const workflow = await capture.readRecallCaptureWorkflow('capture-user', queued!.id);
+
+    expect(workflow.reviewSummary).toMatchObject({ total: 1, pending: 0, deferred: 0, promoted: 0, rejected: 1, missing: 0 });
+    expect(workflow.confirmedAssetReceipts).toEqual([]);
+    expect(workflow.linkedAssetIds).toEqual([]);
+    expect(workflow.candidateOutcomes.map((row) => row.id)).toEqual(['cand-rejected']);
+    expect(workflow.nextAction).toBe('none');
+    expect(workflow.actions).toEqual([]);
+    expect(mocks.readHandoffReceipt).not.toHaveBeenCalled();
+  });
+
+  it('drops a purged promotion from a frozen completed snapshot', async () => {
+    const capture = await captureModule();
+    const queued = await seedHistoricalCapture('conv-purged-snapshot');
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.updateRecallJsonRecord('capture-user', 'captures', queued!.id, (current) => ({
+      ...current!,
+      status: 'completed',
+      visibility: 'visible',
+      screeningStatus: 'qualified',
+      candidateIds: ['cand-purged', 'cand-rejected'],
+      reviewSnapshot: { total: 2, pending: 0, deferred: 0, promoted: 1, rejected: 1, missing: 0 },
+    }));
+    mocks.readCandidate.mockImplementation(async (_userId: string, candidateId: string) => (
+      candidateId === 'cand-purged'
+        ? { id: candidateId, status: 'confirmed', contentPurgedAt: '2026-10-20T04:00:00.000Z', promotedAssetId: 'aa-purged', reviewDecisionId: 'rd_purged000000000000000' }
+        : { id: candidateId, status: 'rejected' }
+    ));
+
+    const workflow = await capture.readRecallCaptureWorkflow('capture-user', queued!.id);
+
+    expect(workflow.reviewSummary).toMatchObject({ total: 1, pending: 0, deferred: 0, promoted: 0, rejected: 1, missing: 0 });
+    expect(workflow.confirmedAssetReceipts).toEqual([]);
+    expect(workflow.linkedAssetIds).toEqual([]);
+    expect(workflow.candidateOutcomes.map((row) => row.id)).toEqual(['cand-rejected']);
+    expect(workflow.workflowStatus).toBe('completed');
+  });
+
   it('shows the frozen model message set with the same labels and context flags', async () => {
     const capture = await captureModule();
     const queued = await seedHistoricalCapture();
