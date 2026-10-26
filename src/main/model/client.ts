@@ -17,6 +17,13 @@
 import type { AgentTool, HistoryResource } from '#core-agent';
 import type { OntologyAnswerEvidenceBundle } from '../features/recall/ontology-answer-validation';
 
+export interface ShellApprovalInput {
+  toolName: 'bash' | 'interactive_cli_start';
+  command: string;
+  workingDir: string;
+  signal?: AbortSignal | null;
+}
+
 import {
   abortActiveSession as _abortActiveSession,
   abortActiveSessionsForConversation as _abortActiveSessionsForConversation,
@@ -216,6 +223,8 @@ export interface ChatOptions {
   /** 逐次写入审批（A2A 接待）：调用方在接访会话里注入，返回拒绝码表示本人没有批准。
    *  普通会话不传，写路径行为不变。 */
   beforeWriteApproval?: (input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>;
+  /** Receiver approval for each shell invocation, independent of permission mode. */
+  beforeShellApproval?: (input: ShellApprovalInput) => Promise<string | null>;
   /** Stable id for the visible actor turn. Group chat passes this through as
    *  part of its turn-scoped execution contract; file output now stays in the
    *  conversation workspace rather than a turn-specific subdirectory. */

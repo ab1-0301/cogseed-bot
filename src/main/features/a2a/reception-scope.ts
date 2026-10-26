@@ -11,8 +11,8 @@
  * - 读：只在授权工作区内（`explicit_roots`）；
  * - 写 / 执行：**可以发生，但每一次都由宿主弹审批并路由给接收方本人**。这里给的是
  *   `explicit_writable_roots` / `allow_with_confirmation`——即"能问人，不能自己做主"；
- *   真正拦住自动放行的是 `runtime-tool-policy.ts::shouldAutoApproveRuntimeAction`
- *   （接待会话永不自动批准），不是把能力改成 none。把能力改成 none 会让验收点
+ *   Runtime 由 `runtime-tool-policy.ts::shouldAutoApproveRuntimeAction` 禁止自动批准；
+ *   SDK 接访回合由 `reception-approval.ts` 的逐次写入与 shell 回调审批。把能力改成 none 会让验收点
  *   AC-07（要求执行命令 → 弹审批）永远没有触发条件；
  * - 网络 / 连接器 / 技能脚本仍然关闭：连接器与网络在设计里就是 none；技能脚本没有
  *   逐次审批闸门，接待里放开等于绕开 L3，等有闸门再开。
@@ -29,7 +29,7 @@ export const A2A_RECEPTION_TOOL_POLICY: RuntimeToolPolicy = {
   fileRead: 'explicit_roots',
   // 写只在授权工作区内，且逐次审批（L3 路由给接收方本人）。
   fileWrite: 'explicit_writable_roots',
-  // 低风险命令直接跑、高风险命令弹审批；"永不自动批准"由宿主侧保证。
+  // 每次执行都需接收方批准，包括低风险命令；不能复用整轮风险类别授权。
   shell: 'allow_with_confirmation',
   skillRun: 'none',
   network: 'none',

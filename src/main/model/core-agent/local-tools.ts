@@ -115,6 +115,8 @@ import {
   browserRuntimeInstallRequiresExplicitRequest,
 } from './browser-automation-guard';
 
+import type { ShellApprovalInput } from '../client';
+
 const log = createLogger('local-tools');
 
 export interface LocalToolsOpts {
@@ -124,6 +126,7 @@ export interface LocalToolsOpts {
   /** 宿主注入的逐次审批（A2A 接待用）：返回拒绝码表示本人没有批准这次写入。
    *  由 group_chat 在接访会话里注入，普通会话不传——写路径行为保持不变。 */
   beforeWriteApproval?: (input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>;
+  beforeShellApproval?: (input: ShellApprovalInput) => Promise<string | null>;
   beforeMarkdownWrite?: (input: Pick<OntologyMarkdownWriteInput, 'operation' | 'path' | 'content'>) => Promise<OntologyOperationDecision>;
   /** Host shell platform override for deterministic wrapper integration tests.
    *  Production callers omit this and use `process.platform`. */
@@ -1908,6 +1911,9 @@ async function gateBashPathAccess(
 ): Promise<BashPathGateResult> {
   const denied = guardBashScopedPath(opts, abs, workingDir, access);
   if (denied) return { error: denied, approvedReasons: [] };
+  // The whole command will receive a single receiver decision after all path
+  // checks. This defers only the sensitive-path prompt, never sandbox admission.
+  if (opts.beforeShellApproval) return { error: null, approvedReasons: [] };
   return gateSensitiveLocalPathDetailed(opts, abs, 'bash', access, ctx);
 }
 
@@ -2336,6 +2342,33 @@ export function windowsPowerShellCompatibilityError(
   );
 }
 
+async function gateShellApproval(
+  opts: LocalToolsOpts,
+  toolName: ShellApprovalInput['toolName'],
+  command: string,
+  ctx: ToolContext,
+): Promise<ToolResult | null> {
+  if (!opts.beforeShellApproval) return null;
+  let refusal: string | null = 'E_ACTION_APPROVAL_UNAVAILABLE';
+  try {
+    if (ctx.signal?.aborted) refusal = 'E_ACTION_APPROVAL_CANCELLED';
+    else {
+      refusal = await opts.beforeShellApproval({
+        toolName, command, workingDir: path.resolve(ctx.workingDir ?? '.'), signal: ctx.signal,
+      });
+      if (ctx.signal?.aborted) refusal = 'E_ACTION_APPROVAL_CANCELLED';
+    }
+  } catch {
+    // Approval transport failures must never become shell execution or leak inputs.
+  }
+  if (refusal === null) return null;
+  const code = /^E_ACTION_APPROVAL_[A-Z_]+$/.test(refusal ?? '') ? refusal! : 'E_ACTION_APPROVAL_UNAVAILABLE';
+  return {
+    content: errText(code, 'Receiver approval is required for this shell action. Do not retry or use another tool to work around this decision.'),
+    isError: true,
+  };
+}
+
 /** Wrapped `bash` tool — identical schema, permission-gated, host-shell wording. */
 function createBashTool(opts: LocalToolsOpts): AgentTool {
   const wafBlockedCommands = new Set<string>();
@@ -2464,9 +2497,11 @@ function createBashTool(opts: LocalToolsOpts): AgentTool {
       const workingDirForGuard = path.resolve(ctx.workingDir ?? '.');
       const filesystemGate = await guardBashFilesystemTargets(opts, input, ctx, workingDirForGuard);
       if (filesystemGate.result) return filesystemGate.result;
+      const shellApproval = await gateShellApproval(opts, 'bash', command, ctx);
+      if (shellApproval) return shellApproval;
       // Approval modes: classify the command and block on user confirmation
       // when it trips a sensitive category. all_files_auto skips this.
-      if (localAccessRequiresSensitiveApproval(mode) && command.trim()) {
+      if (!opts.beforeShellApproval && localAccessRequiresSensitiveApproval(mode) && command.trim()) {
         const base = classifyBashCommand(command);
         const pathApprovalCoveredSensitive = filesystemGate.approvedReasons.includes('sensitive_path');
         const baseReasons = pathApprovalCoveredSensitive
@@ -2605,7 +2640,7 @@ async function gateInteractiveCliStart(
     });
     return { content: untrustedSkillErr, isError: true };
   }
-  if (localAccessRequiresSensitiveApproval(mode) && command.trim()) {
+  if (!opts.beforeShellApproval && localAccessRequiresSensitiveApproval(mode) && command.trim()) {
     const base = classifyBashCommand(command);
     const reasons = classifyConfiguredBashCommand(command, base.reasons);
     if (reasons.length) {
@@ -2742,6 +2777,12 @@ function createInteractiveCliStartTool(opts: LocalToolsOpts): AgentTool {
         workingDir,
       }, ctx);
       if (gate) return gate;
+      if (opts.beforeShellApproval) {
+        const filesystemGate = await guardBashFilesystemTargets(opts, { ...input, command }, ctx, workingDir);
+        if (filesystemGate.result) return filesystemGate.result;
+        const shellApproval = await gateShellApproval(opts, 'interactive_cli_start', command, ctx);
+        if (shellApproval) return shellApproval;
+      }
       try { fs.mkdirSync(workingDir, { recursive: true }); }
       catch { /* spawn will report the canonical error */ }
       const denied = await opts.beforeUnverifiedAction?.('interactive_cli_start', input);

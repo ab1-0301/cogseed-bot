@@ -67,6 +67,7 @@ import {
 import { appendAgentSkill, listAgentSummariesForUser } from '../../features/agents';
 const log = createLogger('model/runner');
 import { createLocalTools, createFileTools } from './local-tools';
+import type { ShellApprovalInput } from '../client';
 import { createOfficeTools } from './office-tools';
 import { officeCliAvailable } from '../../features/office/office_engine';
 import { createKbTools } from './kb-tools';
@@ -240,6 +241,7 @@ export interface BuildRunnerParams {
   /** 逐次写入审批（A2A 接待）：由 group_chat 在接访会话里注入，普通会话不传。
    *  返回拒绝码表示本人没有批准这次写入。 */
   beforeWriteApproval?: (input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>;
+  beforeShellApproval?: (input: ShellApprovalInput) => Promise<string | null>;
   /** Stable id for the current visible actor/model turn. Used by delete_file
    *  confirmation UI so batching never crosses prior conversation turns. */
   turnId?: string;
@@ -886,6 +888,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.cid ? { cid: params.cid } : {}),
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
     ...(params.beforeWriteApproval ? { beforeWriteApproval: params.beforeWriteApproval } : {}),
+    ...(params.beforeShellApproval ? { beforeShellApproval: params.beforeShellApproval } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
     ...(agentId ? { agentId } : {}),
     ...(agentName ? { agentName } : {}),

@@ -10,7 +10,8 @@
  *     没有工作区就退回 none）
  *   - shell     allow_with_confirmation：低风险命令直接跑，高风险走既有
  *               action-approval 确认通道；'full' / 'auto_approve' 由
- *               shouldAutoApproveRuntimeAction() 判定为「无需弹窗直接放行」。
+ *               shouldAutoApproveRuntimeAction() 判定为「无需弹窗直接放行」。接访低风险
+ *               命令也必须经宿主 preflight 逐次审批，不能走普通低风险直通。
  *   - skillRun  维持既有语义（仅当 Agent 带 skill 白名单时在 executor 升级），
  *               这里保持 none，不放大能力。
  */
@@ -49,9 +50,7 @@ export async function resolveRuntimeToolPolicyForRun(
 ): Promise<RuntimeToolPolicy> {
   if (!conversationId) return COGSEED_RUNTIME_TOOL_POLICY;
   const conversation = await getConversation(userId, conversationId).catch(() => null);
-  // A2A 接待（D-18/R-12）：接访会话的运行只能在选定工作区内只读，写/命令/网络/
-  // 连接器/技能一律关闭；由运行时策略强制，不依赖提示词。
-    // 策略由下方 derived 统一收口（A2A 接待时收紧）。
+  // A2A 接待只在授权工作区内读写；写与命令逐次审批，网络/连接器/技能关闭。
   const raw = conversation?.permission_mode;
   const mode: PersistedPermissionMode = raw === 'full' || raw === 'auto_approve' ? raw : 'ask';
   const derived = deriveRuntimeToolPolicy(mode, workingDir);
@@ -112,6 +111,6 @@ async function persistedPermissionMode(
         if (from) return from.startsWith('a2a_') && !from.endsWith('_assistant');
       } catch { /* 读不到来源消息就退回 marker 判定 */ }
     }
-    const conversation = await getConversation(userId, task.conversationId).catch(() => null);
+    const conversation = await getConversation(userId, task.conversationId);
     return isReceptionRun(conversation?.a2a ?? null);
   }

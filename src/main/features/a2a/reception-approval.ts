@@ -1,12 +1,12 @@
 /**
- * 接访会话里的写操作审批（设计 §3.6 L3）。
+ * 接访回合里的逐次写入与 shell 审批（设计 §3.6 L3）。
  *
  * 设计把「写/执行/连接器」都放进同一个审批弹窗，并路由给接收方本人。执行（bash）与
- * 连接器在运行时内核里自带审批客户端，**写工具没有**：`write_file`/`edit_file` 只跑
+ * 连接器在隔离运行时内核里自带审批客户端，**SDK shell 只有风险分类审批**，写工具只跑
  * `beforeAction` 预检。所以接待会话一旦允许写（L2 = `explicit_writable_roots`），
  * 就必须在宿主预检这一层补一次逐次审批，否则「能写」等于「不问就写」。
  *
- * 只在接收方 + active 的接访会话里触发；普通会话的写行为完全不变。
+ * SDK 从宿主入站来源绑定到具体回合；同一双向会话里的本人回合不注入审批。
  */
 
 import * as crypto from 'node:crypto';
@@ -14,8 +14,77 @@ import { createLogger } from '../../logger';
 import { requestActionApproval, type ActionApprovalResult } from '../action_approval';
 import { isA2AReceptionRequest } from '../cogseed_backend/runtime-tool-policy';
 import { isInboundMarker, parseA2AConversationMarker } from './conversation-marker';
+import type { ChatOptions, ShellApprovalInput } from '../../model/client';
 
 const log = createLogger('a2a-reception-approval');
+
+/** Only host-owned external inbound provenance (also carried into nested turns)
+ * may select this gate. A CID's inbound marker alone cannot identify the turn. */
+export async function receptionApprovalsForTurn(
+  userId: string,
+  conversationId: string,
+  turnId: string,
+  receptionSourceActorId?: string,
+): Promise<Pick<ChatOptions, 'beforeWriteApproval' | 'beforeShellApproval'> | null> {
+  if (!receptionSourceActorId) return null;
+  const { getConversation } = await import('../chats');
+  const { a2aPeerActorId } = await import('./reception-run');
+  const conversation = await getConversation(userId, conversationId);
+  const marker = parseA2AConversationMarker(conversation?.a2a);
+  if (!marker || !isInboundMarker(marker) || marker.state !== 'active'
+    || a2aPeerActorId(marker.peer_user_id) !== receptionSourceActorId) {
+    throw new Error('E_ACTION_APPROVAL_UNAVAILABLE');
+  }
+  const identity = { userId, runtimeSessionId: `gchat:${conversationId}`, requestId: turnId };
+  return {
+    beforeWriteApproval: input => requestReceptionWriteApproval({
+      ...identity, ...input, ...(marker.workspace ? { workingDir: marker.workspace } : {}),
+    }, { isReception: async () => true }),
+    beforeShellApproval: input => requestReceptionShellApproval({ ...identity, ...input }),
+  };
+}
+
+export interface ReceptionShellApprovalInput extends ShellApprovalInput {
+  userId: string;
+  requestId: string;
+  runtimeSessionId: string;
+}
+
+/** A fresh unified approval for every SDK shell invocation, including low-risk
+ * commands. No risk-category grants or conversation permission mode apply. */
+export async function requestReceptionShellApproval(
+  input: ReceptionShellApprovalInput,
+  deps: Pick<ReceptionWriteApprovalDeps, 'request'> = {},
+): Promise<string | null> {
+  const actor = 'A2A 接待助理';
+  const scope = `仅在接待工作区 ${input.workingDir} 执行这一次命令，本次有效`;
+  const fingerprint = crypto.createHash('sha256').update(canonical({
+    actor, action: 'bash', target: input.command, scope,
+    execution: { toolName: input.toolName, command: input.command, workingDir: input.workingDir },
+  })).digest('hex');
+  try {
+    const result = await (deps.request ?? requestActionApproval)({
+      userId: input.userId,
+      runtimeSessionId: input.runtimeSessionId,
+      runtimeRequestId: input.requestId,
+      actor,
+      action: 'bash',
+      target: input.command,
+      scope,
+      auditTarget: 'Reception shell command',
+      auditScope: `tool: ${input.toolName}`,
+      risk: 'high',
+      reasons: ['a2a_reception_shell'],
+      fingerprint,
+      signal: input.signal,
+    });
+    if (result.approved === true && result.requestId) return null;
+    return result.approved === false ? result.code : 'E_ACTION_APPROVAL_UNAVAILABLE';
+  } catch {
+    log.warn('reception shell approval unavailable', { tool: input.toolName });
+    return 'E_ACTION_APPROVAL_UNAVAILABLE';
+  }
+}
 
 export interface ReceptionWriteApprovalInput {
   userId: string;

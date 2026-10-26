@@ -28,6 +28,7 @@ const streamProbe = vi.hoisted(() => ({
   streamIdleTimeouts: [] as Array<number | undefined>,
   lifecycleSeen: [] as boolean[],
   realRunnerTools: [] as Array<{ message: string; definitions: string[]; lookups: Record<string, string> }>,
+  receptionApprovals: [] as Array<{ shell: unknown; write: unknown; mode: unknown }>,
 }));
 
 // Mock the model client so `runTurn` doesn't try to do a real LLM call.
@@ -57,6 +58,7 @@ vi.mock('../../../../src/main/model/client', () => ({
     streamProbe.idleTimeouts.push(typeof _opts?.idleTimeout === 'number' ? _opts.idleTimeout : undefined);
     streamProbe.streamIdleTimeouts.push(typeof _opts?.streamIdleTimeout === 'number' ? _opts.streamIdleTimeout : undefined);
     streamProbe.lifecycleSeen.push(!!_opts?.executionLifecycle);
+    streamProbe.receptionApprovals.push({ shell: _opts.beforeShellApproval, write: _opts.beforeWriteApproval, mode: _opts.permissionMode });
     if (_opts?.agentId && String(_opts?.message || '').includes('FORCED_AGENT_STREAM_THROW')) {
       throw new Error('forced worker stream failure');
     }
@@ -402,6 +404,7 @@ beforeEach(async () => {
   streamProbe.streamIdleTimeouts.length = 0;
   streamProbe.lifecycleSeen.length = 0;
   streamProbe.realRunnerTools.length = 0;
+  streamProbe.receptionApprovals.length = 0;
   streamGate.releaseActiveTurn = null;
   cidsToDrop.clear();
   const users = await import('../../../../src/main/features/users');
@@ -1336,6 +1339,48 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     expect(members.actors.some((actor) => actor.id === AGENT_ID)).toBe(false);
     expect(streamProbe.messages.some((text) => text.includes('检查这个项目'))).toBe(false);
     expect(await wake.listWakeRequests(TEST_UID, TEST_CID)).toHaveLength(1);
+  });
+
+  it('A2A reception approval follows inbound turns and leaves local outbound turns in the same CID unchanged', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const chats = await import('../../../../src/main/features/chats');
+    const cid = 'a2a-approval-bidirectional';
+    await chats.createConversation(TEST_UID, { conversationId: cid, title: 'A2A' });
+    await chats.updateConversation(TEST_UID, cid, {
+      permission_mode: 'full',
+      a2a: { inbound: true, outgoing: true, peer_user_id: 'cs_peer', state: 'active', exchange_id: cid },
+    });
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'a2a_cs_peer', text: 'inbound', forceTo: ['commander'], externalInbound: true });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(streamProbe.receptionApprovals).toEqual([{
+      shell: expect.any(Function), write: expect.any(Function), mode: 'ask',
+    }]);
+    streamProbe.receptionApprovals.length = 0;
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: 'my outbound request', forceTo: ['commander'] });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(streamProbe.receptionApprovals).toEqual([{ shell: undefined, write: undefined, mode: 'full' }]);
+  });
+
+  it.each(['dispatch_to', 'hand_off_to'])('A2A reception approval stays attached through nested %s', async (tool) => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const chats = await import('../../../../src/main/features/chats');
+    const cid = `a2a-nested-${tool}`;
+    await chats.createConversation(TEST_UID, { conversationId: cid, title: 'A2A' });
+    await chats.updateConversation(TEST_UID, cid, {
+      permission_mode: 'auto_approve',
+      a2a: { inbound: true, peer_user_id: 'cs_peer', state: 'active', exchange_id: cid },
+    });
+    const producedPath = path.join(tmpDir, 'workspace', 'nested-result.txt');
+    fs.writeFileSync(producedPath, 'result');
+    await bus.enqueue({
+      uid: TEST_UID, cid, fromActorId: 'a2a_cs_peer', forceTo: ['commander'], externalInbound: true,
+      text: `NESTED_OUTPUT_VISIBILITY_TEST:${Buffer.from(JSON.stringify({ tool, path: producedPath })).toString('base64')}`,
+    });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(streamProbe.receptionApprovals).toHaveLength(2);
+    for (const turn of streamProbe.receptionApprovals) {
+      expect(turn).toEqual({ shell: expect.any(Function), write: expect.any(Function), mode: 'ask' });
+    }
   });
 
   it('P3394 external inbound never wakes a named agent directly (no bypass; Commander mediates)', async () => {

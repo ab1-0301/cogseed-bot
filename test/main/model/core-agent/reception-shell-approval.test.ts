@@ -1,0 +1,183 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+vi.mock('../../../../src/main/logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}));
+
+let root: string;
+let workspace: string;
+let previousRoot: string | undefined;
+const uid = 'reception-shell-user';
+
+beforeEach(async () => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'reception-shell-'));
+  workspace = path.join(root, 'workspace');
+  fs.mkdirSync(workspace);
+  previousRoot = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = root;
+  vi.resetModules();
+  const users = await import('../../../../src/main/features/users');
+  users.activateUser(uid);
+  const ws = await import('../../../../src/main/features/user_workspace');
+  ws.setWorkspacePath(uid, workspace);
+});
+
+afterEach(async () => {
+  const permissions = await import('../../../../src/main/model/core-agent/bash-permissions');
+  permissions._setBroadcastForTest(null);
+  permissions._resetForTest();
+  const sessions = await import('../../../../src/main/model/core-agent/interactive-cli-sessions');
+  sessions._resetInteractiveCliSessionsForTest();
+  const approvals = await import('../../../../src/main/features/action_approval');
+  approvals._resetActionApprovalForTest();
+  vi.restoreAllMocks();
+  if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = previousRoot;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+async function toolsWithApproval(beforeShellApproval?: (input: any) => Promise<string | null>, permissionMode = 'ask') {
+  const { createLocalTools } = await import('../../../../src/main/model/core-agent/local-tools');
+  return createLocalTools({ userId: uid, cid: 'a2a-bidirectional', permissionMode, beforeShellApproval } as any);
+}
+
+function context(signal = new AbortController().signal) {
+  return { workingDir: workspace, state: {}, signal } as any;
+}
+
+describe('SDK reception shell approval', () => {
+  it.each([
+    ['ask', 'all_files_approval'], ['full', 'all_files_approval'], ['auto_approve', 'all_files_approval'],
+    ['ask', 'all_files_auto'], ['full', 'all_files_auto'], ['auto_approve', 'all_files_auto'],
+  ] as const)('holds low-risk mkdir until per-action approval in %s / %s mode', async (mode, localMode) => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.setLocalExecMode(localMode);
+    let answer!: (value: string | null) => void;
+    let requested!: () => void;
+    const requestedPromise = new Promise<void>(resolve => { requested = resolve; });
+    const approval = vi.fn(async () => {
+      requested();
+      return new Promise<string | null>(resolve => { answer = resolve; });
+    });
+    const bash = (await toolsWithApproval(approval, mode)).find(tool => tool.name === 'bash')!;
+    const ctx = context();
+    const pending = bash.execute({ command: 'mkdir accepted', timeoutMs: 5000 }, ctx);
+    // A missing gate must fail promptly instead of leaving the test waiting.
+    await Promise.race([requestedPromise, pending]);
+    expect(approval).toHaveBeenCalledTimes(1);
+    expect(approval).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'bash', command: 'mkdir accepted', workingDir: workspace, signal: ctx.signal,
+    }));
+    expect(fs.existsSync(path.join(workspace, 'accepted'))).toBe(false);
+    answer(null);
+    expect((await pending).isError).toBeFalsy();
+    expect(fs.existsSync(path.join(workspace, 'accepted'))).toBe(true);
+  });
+
+  it('requests a fresh approval for repeated identical commands and does not double-prompt for shell risk', async () => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.setLocalExecMode('all_files_approval');
+    const bashPermissions = await import('../../../../src/main/model/core-agent/bash-permissions');
+    const riskPrompt = vi.fn((_channel: string, info: any) => bashPermissions.respond(info.request_id, 'deny'));
+    bashPermissions._setBroadcastForTest(riskPrompt);
+    fs.mkdirSync(path.join(workspace, 'remove-me'));
+    const approval = vi.fn(async () => null);
+    const bash = (await toolsWithApproval(approval)).find(tool => tool.name === 'bash')!;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await bash.execute({ command: 'rmdir remove-me; mkdir remove-me', timeoutMs: 5000 }, context())).isError).toBeFalsy();
+    }
+    expect(approval).toHaveBeenCalledTimes(2);
+    expect(riskPrompt).not.toHaveBeenCalled();
+  });
+
+  it.each(['deny', 'error'])('blocks both shell entry points on approval %s without executing', async (decision) => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.grantLocalExec();
+    const approval = vi.fn(async () => {
+      if (decision === 'error') throw new Error('private approval transport detail');
+      return 'E_ACTION_APPROVAL_DENIED';
+    });
+    const tools = await toolsWithApproval(approval, 'full');
+    for (const name of ['bash', 'interactive_cli_start']) {
+      const result = await tools.find(tool => tool.name === name)!.execute({ command: 'mkdir forbidden' }, context());
+      expect(result.isError).toBe(true);
+      expect(result.content).toContain(decision === 'deny' ? 'E_ACTION_APPROVAL_DENIED' : 'E_ACTION_APPROVAL_UNAVAILABLE');
+      expect(result.content).not.toContain('private approval transport detail');
+      expect(fs.existsSync(path.join(workspace, 'forbidden'))).toBe(false);
+    }
+    expect(approval).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps filesystem rejection ahead of receiver approval', async () => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.setLocalExecMode('workspace_approval');
+    const approval = vi.fn(async () => null);
+    const bash = (await toolsWithApproval(approval)).find(tool => tool.name === 'bash')!;
+    const result = await bash.execute({ command: 'mkdir ../outside' }, context());
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain('E_BASH_PATH_OUT_OF_SCOPE');
+    expect(approval).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(root, 'outside'))).toBe(false);
+  });
+
+  it('uses one unified decision for a sensitive path and never falls back to shell-risk grants', async () => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.setLocalExecMode('all_files_approval');
+    const bashPermissions = await import('../../../../src/main/model/core-agent/bash-permissions');
+    const riskPrompt = vi.fn((_channel: string, info: any) => bashPermissions.respond(info.request_id, 'allow_run'));
+    bashPermissions._setBroadcastForTest(riskPrompt);
+    const approval = vi.fn(async () => null);
+    const bash = (await toolsWithApproval(approval)).find(tool => tool.name === 'bash')!;
+    expect((await bash.execute({ command: 'mkdir id_rsa', timeoutMs: 5000 }, context())).isError).toBeFalsy();
+    expect(approval).toHaveBeenCalledTimes(1);
+    expect(riskPrompt).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending unified receiver approval before any execution', async () => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.grantLocalExec();
+    const approvals = await import('../../../../src/main/features/action_approval');
+    const { requestReceptionShellApproval } = await import('../../../../src/main/features/a2a/reception-approval');
+    const controller = new AbortController();
+    approvals._setActionApprovalBroadcastForTest(() => { controller.abort(); });
+    const hook = (input: any) => requestReceptionShellApproval({
+      ...input, userId: uid, runtimeSessionId: 'gchat:a2a-bidirectional', requestId: 'turn-cancel',
+    });
+    const bash = (await toolsWithApproval(hook)).find(tool => tool.name === 'bash')!;
+    const result = await bash.execute({ command: 'mkdir cancelled' }, context(controller.signal));
+    expect(result).toMatchObject({ isError: true, content: expect.stringContaining('E_ACTION_APPROVAL_CANCELLED') });
+    expect(fs.existsSync(path.join(workspace, 'cancelled'))).toBe(false);
+  });
+
+  it('keeps ordinary low-risk local execution unchanged without the reception hook', async () => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.grantLocalExec();
+    const bash = (await toolsWithApproval()).find(tool => tool.name === 'bash')!;
+    expect((await bash.execute({ command: 'mkdir local-own', timeoutMs: 5000 }, context())).isError).toBeFalsy();
+    expect(fs.existsSync(path.join(workspace, 'local-own'))).toBe(true);
+  });
+
+  it('retains receiver denial when the real SDK runner assembles its shell tools', async () => {
+    const permissions = await import('../../../../src/main/features/permissions');
+    permissions.grantLocalExec();
+    const auth = await import('../../../../src/main/features/auth');
+    vi.spyOn(auth, 'pickChatEntryGroupForUser').mockResolvedValue([
+      { entryId: 'test-entry', profileId: 'test-profile', provider: 'openai', model: 'gpt-4o', apiKey: 'synthetic-key' },
+    ]);
+    const { buildRunner } = await import('../../../../src/main/model/core-agent/runner');
+    const approval = vi.fn(async () => 'E_ACTION_APPROVAL_DENIED');
+    const built = await buildRunner({
+      userId: uid, cid: 'a2a-bidirectional', sessionId: 'gconv-reception-approval',
+      ephemeralSession: true, skillList: [], permissionMode: 'full', beforeShellApproval: approval,
+    });
+    // No inference is run: exercise the assembled SDK tool at the execution boundary.
+    const bash = (built.runner as any).tools.get('bash');
+    const result = await bash.execute({ command: 'mkdir runner-denied' }, context());
+    expect(result).toMatchObject({ isError: true, content: expect.stringContaining('E_ACTION_APPROVAL_DENIED') });
+    expect(approval).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(path.join(workspace, 'runner-denied'))).toBe(false);
+  });
+});

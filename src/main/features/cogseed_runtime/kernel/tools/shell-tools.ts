@@ -106,7 +106,7 @@ export async function runRuntimeBashTool(
       COGSEED_UID: ctx.userId,
       ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE || '1',
     };
-    const denied = ctx.beforeAction ? await ctx.beforeAction('bash', input as Record<string, unknown>, opts.signal)
+    const denied = ctx.beforeAction ? await ctx.beforeAction('bash', { ...input, command, working_dir: cwd }, opts.signal)
       : formatError('E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE', 'current host conditions unavailable');
     if (denied) return denied;
     if (opts.signal?.aborted) return formatError('E_RUNTIME_ABORTED', 'action cancelled');
@@ -119,6 +119,8 @@ export async function runRuntimeBashTool(
     return capRuntimeResult('bash', { content: result.stdout }, opts);
   };
 
+  // Low-risk reception commands are approved in the host preflight inside
+  // execute(); ordinary low-risk commands retain their direct execution path.
   if (!risk.risky) return execute();
   return runWithRuntimeActionApproval(ctx.actionApproval, {
     action: 'bash',

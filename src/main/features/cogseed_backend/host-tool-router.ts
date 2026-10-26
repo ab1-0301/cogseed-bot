@@ -7,7 +7,8 @@ import { createCogSeedCoordinator, type CogSeedCoordinator } from './coordinator
 import { cogseedControlService } from './cogseed-control-service';
 import { resolveRuntimeCapabilities } from './messaging-capability-policy';
 import { grantAutoActionApproval, recordActionApprovalExecution, requestActionApproval } from '../action_approval';
-import { shouldAutoApproveRuntimeAction } from './runtime-tool-policy';
+import { isA2AReceptionRequest, shouldAutoApproveRuntimeAction } from './runtime-tool-policy';
+import { classifyBashCommand } from '../../util/bash-risk';
 
 interface HostAdapter { run(name: any, input: Record<string, unknown>, scope: CogSeedHostToolScope, opts?: { signal?: AbortSignal | null; beforeAction?: () => Promise<void> }): Promise<CogSeedHostToolResult> }
 export interface CogSeedHostToolRouterDeps { office?: HostAdapter; browser?: HostAdapter; coordinator?: CogSeedCoordinator }
@@ -89,6 +90,22 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
             if (refusal) {
               return { content: `[${refusal}] 这次写操作没有得到接收方批准，未执行`, isError: true };
             }
+          }
+          // Risky shell commands already use the kernel's action-approval client.
+          // Its low-risk fast path still needs a per-action receiver decision.
+          if (toolName === 'bash' && !classifyBashCommand(String(arguments_.command ?? '').trim()).risky
+            && await isA2AReceptionRequest(request.user_id, request.request_id, request.runtime_session_id)) {
+            const { requestReceptionShellApproval } = await import('../a2a/reception-approval');
+            const refusal = await requestReceptionShellApproval({
+              userId: request.user_id,
+              requestId: request.request_id,
+              runtimeSessionId: request.runtime_session_id,
+              toolName: 'bash',
+              command: String(arguments_.command ?? '').trim(),
+              workingDir: String(arguments_.working_dir ?? request.working_dir ?? ''),
+              signal: context.signal,
+            });
+            if (refusal) return { content: `[${refusal}] Receiver approval was not granted. Do not retry or work around this decision.`, isError: true };
           }
           return { content: JSON.stringify({ allowed: true }) };
         } catch { return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] current required conditions unavailable', isError: true }; }

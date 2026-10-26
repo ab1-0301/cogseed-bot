@@ -1365,6 +1365,7 @@ export async function* streamChatWithModel(opts: ChatOptions): AsyncGenerator<St
       ...(cid ? { cid } : {}),
       ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
       ...(opts.beforeWriteApproval ? { beforeWriteApproval: opts.beforeWriteApproval } : {}),
+      ...(opts.beforeShellApproval ? { beforeShellApproval: opts.beforeShellApproval } : {}),
       ...(turnId ? { turnId } : {}),
       ...(sourceMessageId ? { sourceMessageId } : {}),
       ...(sourceMessageFromUser ? { sourceMessageFromUser: true } : {}),

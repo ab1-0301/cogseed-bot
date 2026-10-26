@@ -1352,6 +1352,8 @@ interface QueueItem {
   turnId: string;
   msgId: string;
   fromActorId: string;
+  /** Trusted A2A inbound origin, carried through this turn's nested dispatches. */
+  receptionSourceActorId?: string;
   /** Host-internal control turn (review request etc.): routed with
    * `fromActorId: USER_ID` but must NOT behave like a user message — no
    * auto-close cancellation, no KStar host routing (see the commander turn
@@ -4011,6 +4013,8 @@ async function _enqueueBody(
       turnId: dispatchTurnId,
       msgId,
       fromActorId,
+      ...(params.externalInbound && fromActorId.startsWith('a2a_')
+        ? { receptionSourceActorId: fromActorId } : {}),
       ...(params.internalControl ? { internalControl: true } : {}),
       ...(fromActorId === USER_ID ? { sourceMessageText: msg.text } : {}),
       llmPayload: composeLlmTurnPayload(uid, fromActorId, recipientMsg, recipientId, memberScopeTemplate),
@@ -5418,6 +5422,7 @@ async function runActorTurnBody(
   let turnConversationKind: string | undefined;
   let turnPermissionMode: 'full' | 'auto_approve' | 'ask' | undefined;
   let turnWriteApproval: ((input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>) | null = null;
+  let turnShellApproval: import('../../model/client').ChatOptions['beforeShellApproval'];
   try {
     const { getConversation } = await import("../chats");
     const _conv = await getConversation(uid, cid);
@@ -5429,19 +5434,20 @@ async function runActorTurnBody(
     if (typeof _kind === "string" && _kind) turnConversationKind = _kind;
     const _mode = (_conv as any)?.permission_mode;
     if (_mode === 'full' || _mode === 'auto_approve' || _mode === 'ask') turnPermissionMode = _mode;
-    // A2A 接访（设计 §3.6 L3）：写要逐次得到接收方本人批准；且即便会话权限是
-    // full / auto_approve，这一回合也只按 'ask' 走——接待永不自动批准。
-    const { receptionWriteApprovalForConversation } = await import("../a2a/reception-approval");
-    const _receptionApproval = await receptionWriteApprovalForConversation(uid, cid).catch((error) => {
-      log.warn(`reception write-approval hook unavailable cid=${cid}: ${(error as Error).message}`);
-      return null;
-    });
-    if (_receptionApproval) {
-      turnPermissionMode = 'ask';
-      turnWriteApproval = _receptionApproval;
-    }
   } catch {
     /* default scope */
+  }
+  // Approval setup errors stop a known inbound reception before any model/tool
+  // work. A local user's turn in the same bidirectional CID keeps its own mode.
+  if (item.receptionSourceActorId) {
+    const { receptionApprovalsForTurn } = await import('../a2a/reception-approval');
+    const approvals = await receptionApprovalsForTurn(uid, cid, item.turnId, item.receptionSourceActorId);
+    if (!approvals?.beforeWriteApproval || !approvals.beforeShellApproval) {
+      throw new Error('E_ACTION_APPROVAL_UNAVAILABLE');
+    }
+    turnPermissionMode = 'ask';
+    turnWriteApproval = approvals.beforeWriteApproval;
+    turnShellApproval = approvals.beforeShellApproval;
   }
 
   // 空间作用域（删项目层后：会话直接挂空间，严格作用域 = 空间派生集 agents）。
@@ -5845,6 +5851,7 @@ async function runActorTurnBody(
           terminalHandoffCompleted = true;
           _terminalHandoffObserverForTest?.();
         },
+        item.receptionSourceActorId,
       );
     }
     // skillList stays undefined for commander — every skill is globally
@@ -7041,6 +7048,7 @@ async function runActorTurnBody(
         cid,
         ...(turnPermissionMode ? { permissionMode: turnPermissionMode } : {}),
         ...(turnWriteApproval ? { beforeWriteApproval: turnWriteApproval } : {}),
+        ...(turnShellApproval ? { beforeShellApproval: turnShellApproval } : {}),
         turnId: item.turnId,
         sourceMessageId: item.msgId,
         sourceMessageFromUser: item.fromActorId === USER_ID,
@@ -10295,6 +10303,7 @@ async function runNestedDispatch(
   workflowStepId?: string,
   dispatchedAssetIds?: string[],
   runId?: string,
+  receptionSourceActorId?: string,
 ): Promise<NestedDispatchOutcome> {
   const dispatchTurnId = genId12();
   if (runId && actor.kind === 'agent') {
@@ -10427,6 +10436,7 @@ async function runNestedDispatch(
     turnId: dispatchTurnId,
     msgId: genId12(),
     fromActorId: COMMANDER_ID,
+    ...(receptionSourceActorId ? { receptionSourceActorId } : {}),
     llmPayload: payload,
     nested: true,
     outputDelivery,
@@ -11098,6 +11108,7 @@ interface CoordinatedNestedDispatchInput {
   requiredCapabilities: string[];
   dispatchedAssetIds?: string[];
   runId?: string;
+  receptionSourceActorId?: string;
 }
 
 interface NestedRunActorAccounting {
@@ -11345,6 +11356,7 @@ async function runCoordinatedNestedDispatchAdmitted(
           input.prepared.step.id,
           input.dispatchedAssetIds,
           input.runId,
+          input.receptionSourceActorId,
         ),
     });
     const { outcome, finishedStep } = lifecycle;
@@ -12398,6 +12410,7 @@ async function buildCommanderExtraTools(
   // bookkeeping and is about to return `endTurn:true`. This is the authoritative
   // delivery signal for turn finalization; process-tool name heuristics are not.
   onTerminalHandoff?: () => void,
+  receptionSourceActorId?: string,
 ): Promise<AgentTool[]> {
   const { uid, cid } = w;
   const { getConversationWorkspacePath } = await import("./conv_workspace");
@@ -13158,6 +13171,7 @@ async function buildCommanderExtraTools(
             state,
             parentSignal: ctx?.signal,
             initialActor: dispatchActor,
+            receptionSourceActorId,
             task: message,
             attachments: currentTurnAttachments,
             outputDelivery: "process",
@@ -13381,6 +13395,7 @@ async function buildCommanderExtraTools(
             state,
             parentSignal: ctx?.signal,
             initialActor: handoffActor,
+            receptionSourceActorId,
             task: message,
             attachments: currentTurnAttachments,
             outputDelivery: "final",
@@ -13732,6 +13747,7 @@ async function buildCommanderExtraTools(
                   prepared.step.id,
                   grantedAssets.assetIds,
                   currentRunId,
+                  receptionSourceActorId,
                 ),
             }),
         });
@@ -13822,6 +13838,7 @@ async function buildCommanderExtraTools(
             state,
             parentSignal: ctx?.signal,
             initialActor: namedActor,
+            receptionSourceActorId,
             task,
             attachments: currentTurnAttachments,
             outputDelivery: "process",
