@@ -963,8 +963,7 @@
       + (candidate.capabilities?.canReject ? btn(T('cognition.activity_defer', '稍后处理'), 'activity-defer', { id: candidate.id }) + btn(T('cognition.inbox_action_reject', '拒绝'), 'cand-decide', { id: candidate.id, data: { action: 'reject' }, danger: true }) : '')
       + (candidate.organizationReceipt && !candidate.organizationReceipt.undoneAt ? btn(T('cognition.organization_undo', '撤销本次整理'), 'activity-undo-organization', { id: candidate.id }) : '');
     const relatedHtml = plan.draft.outputs.map(outputOntology).join('');
-    return `${options.compact && !candidate.organizationReceipt ? `<section class="ca-review-action"><h3>${esc(T('cognition.activity_suggested_action', '建议动作'))}</h3><p>${esc(suggestedActionLabel(candidate))}</p></section>` : ''}
-      <section><h3>${esc(T('cognition.organization_results', '整理后的完整内容'))}</h3>${resultBody}</section>
+    return `<section><h3>${esc(T('cognition.organization_results', '整理后的完整内容'))}</h3>${resultBody}</section>
       <section class="ca-review-changes"><h3>${esc(T('cognition.detail_changes', '本次变化'))}</h3><p class="content-text">${esc(plan.draft.reason)}</p><p class="note">${esc(T(candidate.organizationReceipt?.undoneAt ? 'cognition.organization_undone' : candidate.organizationReceipt ? 'cognition.organization_saved' : 'cognition.organization_archive_note', candidate.organizationReceipt?.undoneAt ? '本次整理已撤销' : candidate.organizationReceipt ? '整组内容已保存，原条目已归档。' : '确认后新建以上内容，原条目归档；原正文、版本和历史引用保留。'))}</p>${originals}</section>
       ${NS.ui.cognitionSourceSection(sources, { fold: false, alerts: options.compact ? '' : sourceAlerts.join('') })}
       ${boundaryBody}
@@ -1001,8 +1000,7 @@
       const running = S.formationRechecks?.[candidate.id]?.running;
       const confirm = !terminal && caps.canPromote && ready && !running && !plan.blockedReasons?.length;
       const sections = ontologyFormationHtml(candidate, terminal, { standalone: true, activity: true });
-      return `${terminal ? '' : `<section class="ca-review-action"><h3>${esc(T('cognition.activity_suggested_action', '建议动作'))}</h3><p>${esc(suggestedActionLabel(candidate))}</p></section>`}
-        ${sections?.content || `<p role="alert">${esc(T('cognition.ontology_preview_missing', '未读到拟保存内容，不能确认。请刷新后核对。'))}</p>`}
+      return `${sections?.content || `<p role="alert">${esc(T('cognition.ontology_preview_missing', '未读到拟保存内容，不能确认。请刷新后核对。'))}</p>`}
         ${sections?.changes || ''}
         ${activitySources(candidate, { before: sections?.basis || '' })}
         ${sections?.alerts || ''}
@@ -1124,11 +1122,9 @@
       const riskNote = candidate && ['medium', 'high'].includes(candidate.risk) ? `<div class="ca-review-notice" role="status"><strong>${esc(candidate.risk === 'high' ? T('cognition.activity_risk_high', '高风险候选') : T('cognition.activity_risk_medium', '需谨慎核对'))}</strong></div>` : '';
       const nearActions = `${formation?.alerts || ''}${conflictHtml}${sources.alerts || ''}${riskNote}${mutating && !baseline && !terminal ? `<p role="status">${esc(T('cognition.detail_baseline_unavailable', '原版本内容不可用，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.targetAssetId })}` : ''}${!terminal && blockReasons.length ? `<div class="ca-review-notice" role="status"><strong>${esc(T('cognition.detail_block_title', '保存前还需要处理'))}</strong><p>${esc(blockReasons.join('；'))}</p></div>` : ''}${terminal ? candidateAdvisoryHtml(candidate, { inline: true }) : advisory}${saved ? `<div class="ca-review-notice${canPromote ? ' is-valid' : ''}" role="status" data-draft-validation>${esc(canPromote ? T('cognition.activity_draft_valid', '草稿已保存，当前校验允许正式保存；确认时仍会再次校验。') : T('cognition.activity_draft_invalid', '草稿已保存，仍有阻断项需要处理；尚未保存为正式资产。'))}</div>` : ''}`;
       return `
-        ${terminal ? '' : `<section class="ca-review-action"><h3>${esc(T('cognition.activity_suggested_action', '建议动作'))}</h3><p>${esc(suggestedActionLabel(candidate))}</p></section>`}
         ${candidate.activityDeferredAt ? `<p class="note">${esc(T('cognition.activity_deferred_hint', '已标记稍后处理，仍保留在需要关注中。'))}</p>` : ''}
         ${edit ? input('summary', ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), candidate.summary) : ''}
         ${!ontologyOnly && edit ? window.uiField({ id: `ca-cand-category-${candidate.id}`, label: T('cognition.content_category', '分类'), showRequirement: false, control: { kind: 'select', native: true, value: NS.ui.contentCategoryOf(candidate), options: NS.ui.CONTENT_CATEGORIES.map(([value, key, fallback]) => ({ value, label: T(key, fallback) })), attrs: { 'data-f': 'contentCategory' } } }) : ''}
-        ${!ontologyOnly && !edit ? read(T('cognition.content_category', '分类'), NS.ui.contentCategoryLabel(candidate)) : ''}
         ${awaitingSaved ? `<p role="status">${esc(T('cognition.detail_saved_unavailable', '保存版本尚未读到，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.promotedAssetId })}` : NS.ui.cognitionContentFields(display, { ontologyOnly, omitUseHint: true, part: 'body', controls: contentControls })}
         ${formation?.content || ''}${comparisonHtml || stockChanges ? `<section class="ca-review-changes"><h3>${esc(T('cognition.detail_changes', '本次变化'))}</h3>${comparisonHtml}${stockChanges ? `<h4>${esc(T('cognition.formation_before', '修改前'))}</h4>${stockChanges}` : ''}</section>` : ''}${formation?.changes || ''}${statementWarningHtml(candidate)}
         ${sources.html}
@@ -1308,6 +1304,7 @@
     viewCandidate,
     formCard: candidateFormCard, readOrganizationOutputs,
     activityTarget, activityImpact, activityHistory,
+    suggestedActionLabel,
     statusPresentation: candidateStatusPresentation,
     formationPreviewHtml: ontologyFormationHtml,
   };

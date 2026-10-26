@@ -62,7 +62,14 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
     const html = renderCandidate({ summary: name });
     expect(html).toContain(`<h2>${name}</h2>`);
     expect(html).toContain('建议新增');
+    expect(html).not.toContain('ca-review-action');
+    expect(html).not.toContain('<h3>建议动作</h3>');
+    const facts = html.slice(html.indexOf('class="ca-library-facts"'), html.indexOf('ca-activity-detail-body'));
+    expect(facts).toContain('建议新增');
+    expect(facts).toContain('待确认');
     expect(html).not.toContain('模板与范例');
+    // 分类只在顶部 facts，正文不再重复「分类」只读行
+    expect(html).not.toMatch(/<div class="field"><span>分类<\/span>/);
     const markers = ['ca-library-content', 'ca-review-evidence', 'ca-prototype-boundaries', 'ca-review-impact', 'ca-review-history'];
     const positions = markers.map(marker => html.indexOf(marker));
     expect(positions.every(position => position >= 0)).toBe(true);

@@ -52,3 +52,10 @@ it('limits native disclosure styling to the two inspectors without changing typo
   expect(relatedLinks).toContain('padding: var(--space-1) 0');
   expect(disclosure.replace(relatedLinks, '')).not.toMatch(/font-size:|line-height:|!important/);
 });
+
+it('展开详情覆盖 display:contents，保持单列 head/body/footer', () => {
+  const css = readFileSync(resolve('src/renderer/modules/cognition-assets/prototype.css'), 'utf8');
+  expect(css).toMatch(/\.ca-library-asset-detail\{display:contents\}/);
+  expect(css).toMatch(/\.ca-detail-expand \.ca-library-asset-detail\{display:flex !important/);
+});
+
