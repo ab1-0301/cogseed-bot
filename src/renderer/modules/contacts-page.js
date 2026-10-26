@@ -589,6 +589,7 @@
     const select = root.uiSelect({
       id: 'contact-conversation-select',
       native: true,
+      className: 'form-input',
       ariaLabel: tr('contacts.conversation_existing', '已有会话'),
       value: options[0] ? options[0].value : '',
       options,

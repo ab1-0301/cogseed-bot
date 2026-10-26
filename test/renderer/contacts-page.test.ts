@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
  * request exposes accept/reject — without asserting on page-local classes.
  */
 const source = readFileSync(resolve(__dirname, '../../src/renderer/modules/contacts-page.js'), 'utf8');
+const formSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/ui-form.js'), 'utf8');
 
 interface Harness {
   html: () => string;
@@ -20,6 +21,7 @@ interface Harness {
   startChat: (userId: string) => Promise<void>;
   chooseMode: (mode: string) => void;
   chooseConversation: (cid: string) => void;
+  existingConversationsHidden: () => boolean;
   submitModal: () => Promise<void>;
   closeModal: (reason?: string) => void;
   dispatchI18nChange: () => void;
@@ -133,7 +135,6 @@ function createHarness({
     },
     uiBadge: (o: any) => `<badge>${o.label}</badge>`,
     uiStatusDot: (o: any) => `<dot data-tone="${o.tone}">${o.label}</dot>`,
-    uiSelect: (o: any) => `<select data-select-id="${o.id}"${renderAttrs(o.attrs)}>${(o.options || []).map((opt: any) => `<option value="${opt.value}"${String(opt.value) === String(o.value) ? ' selected' : ''}>${opt.label}</option>`).join('')}</select>`,
     uiResourceGrid: (o: any) => `<grid>${o.bodyHtml || ''}</grid>`,
     uiStatusPill: (o: any) => `<pill>${o.label}</pill>`,
     uiCard: (o: any) => `<card data-id="${(o.attrs || {})['data-contact-card'] || (o.attrs || {})['data-request-row'] || ''}">${o.bodyHtml || ''}</card>`,
@@ -142,7 +143,6 @@ function createHarness({
     uiEmptyState: (o: any) => `<empty>${o.title}</empty>`,
     uiPageHeader: (o: any) => `<header>${o.title}${(o.actions || []).map((a: any) => `<btn data-attrs="${JSON.stringify(a.attrs || {})}">${a.label}</btn>`).join('')}</header>`,
     uiSegmentedControl: (o: any) => `<tabs>${o.items.map((i: any) => `<button${renderAttrs(i.attrs)} aria-pressed="${String(i.value) === String(o.value)}">${i.label}</button>`).join('')}</tabs>`,
-    uiForm: (o: any) => `<form aria-label="${o.ariaLabel}">${(o.fields || []).map((field: any) => field.html || '').join('')}</form>`,
     uiFormModal: (options: any) => {
       let settle!: (value: unknown) => void;
       let settled = false;
@@ -218,6 +218,7 @@ function createHarness({
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(formSource, sandbox, { filename: 'ui-form.js' });
   vm.runInContext(source, sandbox, { filename: 'contacts-page.js' });
   return {
     html: () => html,
@@ -233,6 +234,7 @@ function createHarness({
     startChat: (id: string) => sandbox.window.contactsPage.startChat(id),
     chooseMode: (mode: string) => conversationModeButtons.get(mode)?.click(),
     chooseConversation: (cid: string) => { conversationSelect.value = cid; },
+    existingConversationsHidden: () => existingField.hidden,
     submitModal: async () => { await modalState?.options.onSubmit(); },
     closeModal: (reason = 'cancel') => { modalState?.close(null, reason); },
     dispatchI18nChange: () => eventListeners.get('i18n-change')?.forEach((listener) => listener()),
@@ -289,6 +291,42 @@ describe('contacts page › rendering', () => {
 });
 
 describe('contacts page › conversation choice', () => {
+  it('uses shared full-width styling for the native conversation select with long labels', async () => {
+    const titleSuffix = 'long conversation title '.repeat(12);
+    const title = `Quarterly <plan> & ${titleSuffix}`;
+    const updatedAt = '2026-10-25T10:00:00Z';
+    const expectedTime = new Intl.DateTimeFormat('en-US', {
+      dateStyle: 'short', timeStyle: 'short',
+    }).format(new Date(updatedAt));
+    const h = createHarness({ conversationResults: [[
+      { conversation_id: 'a2a-existing-1', title, preview: `${'x'.repeat(80)}TRUNCATED`, updated_at: updatedAt },
+      { conversation_id: 'a2a-existing-2', title: 'Second conversation', preview: '', updated_at: updatedAt },
+    ]] });
+    h.setContacts([{ user_id: 'cs_alice', name: 'Alice', online: true }]);
+    await h.startChat('cs_alice');
+
+    const html = h.modalHtml();
+    const select = html.match(/<select\b[^>]*id="contact-conversation-select"[^>]*>[\s\S]*?<\/select>/)?.[0] || '';
+    expect(select).toContain('class="ui-native-select form-input"');
+    expect(select).toContain('aria-label="translated:contacts.conversation_existing"');
+    expect(select).toContain('data-contact-conversation-select="1"');
+    expect(select).toContain(`<option value="a2a-existing-1" selected>Quarterly &lt;plan&gt; &amp; ${titleSuffix} · ${'x'.repeat(80)} · ${expectedTime}</option>`);
+    expect(select).toContain('<option value="a2a-existing-2">Second conversation');
+    expect(select).not.toContain('TRUNCATED');
+    expect(html).toContain('<div class="ui-form__item"><div data-contact-existing-field>');
+    expect(h.existingConversationsHidden()).toBe(false);
+
+    h.chooseMode('new');
+    expect(h.existingConversationsHidden()).toBe(true);
+    h.chooseMode('continue');
+    expect(h.existingConversationsHidden()).toBe(false);
+    h.chooseConversation('a2a-existing-2');
+    await h.submitModal();
+    expect(h.setView).toHaveBeenCalledWith('conversation', 'a2a-existing-2');
+    expect(h.insertMention).not.toHaveBeenCalled();
+    expect(h.modalHtml()).toBe('');
+  });
+
   it('shows a loading state while the contact directory is pending', async () => {
     const pending = deferred<any[]>();
     const h = createHarness({ conversationResults: [pending.promise] });
