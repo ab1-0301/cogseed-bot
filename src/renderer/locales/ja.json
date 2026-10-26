@@ -3084,7 +3084,7 @@
   "cognition.nightly_capture_quiet_hint": "会話の最後のメッセージから {minutes} 分間新着がなければ、夜間時間帯に整理を予約します。新しいメッセージが届くと待機時間をリセットします。",
   "cognition.nightly_capture_time": "開始時刻",
   "cognition.nightly_capture_title": "自動メンテナンス",
-  "cognition.maint_hint_short": "夜間に会話を整理し、資産を点検します（モデル利用料が発生します）。提案は確認待ちになり、点検は内容を変更せず結果を報告します。",
+  "cognition.maint_hint_short": "夜間に会話を整理し、資産を点検します（モデル利用料が発生します）。提案は確認待ちになり、「自動保存するか」は下のスイッチで設定します。点検は内容を変更せず結果を報告します。",
   "cognition.maint_review_title": "自動保存するか",
   "cognition.maint_review_on_tag": "オン",
   "cognition.maint_review_on_desc": "条件を満たす提案はそのまま保存：品質が十分であなたの言葉に根拠があり、モデルが確信でき、高リスクでない一一を満たす場合のみ自動保存。それ以外は「私の処理待ち」に入ります。",

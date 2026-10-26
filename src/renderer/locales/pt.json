@@ -3084,7 +3084,7 @@
   "cognition.nightly_capture_quiet_hint": "Após {minutes} minutos sem novas mensagens, a conversa pode ser programada dentro do período noturno. Uma nova mensagem reinicia a espera.",
   "cognition.nightly_capture_time": "Horário de início",
   "cognition.nightly_capture_title": "Manutenção automática",
-  "cognition.maint_hint_short": "Organize conversas e inspecione os ativos à noite (consome créditos do modelo). As sugestões entram na fila de revisão; a inspeção relata resultados sem editar o conteúdo.",
+  "cognition.maint_hint_short": "Organize conversas e inspecione os ativos à noite (consome créditos do modelo). As sugestões entram na fila de revisão; \"Salvar automaticamente?\" é controlado pelo botão abaixo; a inspeção relata resultados sem editar o conteúdo.",
   "cognition.maint_review_title": "Salvar automaticamente?",
   "cognition.maint_review_on_tag": "Ligado",
   "cognition.maint_review_on_desc": "Sugestões elegíveis entram direto: boa qualidade, baseadas nas suas palavras, modelo confiante, nada de alto risco — tudo necessário para salvar automaticamente; o resto vai para \"Para eu tratar\".",

@@ -3273,7 +3273,7 @@
   "cognition.nightly_capture_quiet_hint": "Once a conversation has had no new messages for {minutes} minutes, it can be scheduled within the nightly window. New messages restart the wait.",
   "cognition.nightly_capture_time": "Start time",
   "cognition.nightly_capture_title": "Automatic maintenance",
-  "cognition.maint_hint_short": "Organize conversations and inspect the asset library at night (uses model credits). Suggestions enter the review queue; inspection reports findings without editing content.",
+  "cognition.maint_hint_short": "Organize conversations and inspect the asset library at night (uses model credits). Suggestions enter the review queue; \"Auto-save?\" is controlled by the switch below; inspection reports findings without editing content.",
   "cognition.maint_review_title": "Auto-save?",
   "cognition.maint_review_on_tag": "On",
   "cognition.maint_review_on_desc": "Eligible suggestions go straight in: good quality, grounded in your own words, model is confident, nothing high-risk — all required for auto-save; the rest still goes to \"For me to handle\".",

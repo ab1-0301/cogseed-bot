@@ -3276,7 +3276,7 @@
   "cognition.nightly_capture_quiet_hint": "系统会等会话最后一条消息后静默 {minutes} 分钟，再在夜间时段安排整理；如有新消息，会重新计时。",
   "cognition.nightly_capture_time": "开始时间",
   "cognition.nightly_capture_title": "自动维护",
-  "cognition.maint_hint_short": "夜间整理会话并检查资产库（消耗模型额度）；生成的建议进入待我处理，检查只报告、不修改内容。",
+  "cognition.maint_hint_short": "夜间整理会话并检查资产库（消耗模型额度）；生成的建议进入待我处理，「是否自动保存」由下方开关控制；检查只报告、不修改内容。",
   "cognition.maint_review_title": "是否自动保存",
   "cognition.maint_review_on_tag": "开",
   "cognition.maint_review_on_desc": "符合条件的建议直接入库：内容质量达标、能在你的原话里找到依据、模型不拿不准、不涉高风险，同时满足才自动存；其余仍会进「待我处理」问你。",
