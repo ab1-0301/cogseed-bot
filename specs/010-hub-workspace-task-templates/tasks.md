@@ -276,6 +276,7 @@
 ## Phase 9: Polish & 联调验收
 
 - [ ] T045 Hub 答复对接回复后：按答复更新 `contracts/client-hub-templates.md` 和 `template-catalog.ts` 的映射层；如果答复改变了用户可见的行为，先改 spec.md，再改 plan.md 和 tasks.md（research R12）
+  - 待确认项已整理成 `Hub对接待确认-2026-10-27.md`：A 组 8 项（已发未答）、B 组 10 项（实施中新发现）、C 组 5 项（联调要的东西）；其中连接器数量 31 不是 28，需先更正
 - [ ] T046 本地 Hub × 客户端联调（按本机私有联调 SOP），用真实的 Hub 模板接口跑一遍 quickstart 场景 1–13
 - [ ] T047 在 macOS 真机上跑完 quickstart 全部 14 个场景，场景 14 包括月末、休眠后唤醒、应用重启；结果写进 `implementation-notes.md`，逐项标明通过、失败或没测
 - [ ] T048 在 Windows 真机上做与 T047 相同的验收
