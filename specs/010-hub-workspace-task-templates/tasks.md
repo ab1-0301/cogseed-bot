@@ -278,6 +278,7 @@
 - [ ] T045 Hub 答复对接回复后：按答复更新 `contracts/client-hub-templates.md` 和 `template-catalog.ts` 的映射层；如果答复改变了用户可见的行为，先改 spec.md，再改 plan.md 和 tasks.md（research R12）
   - 待确认项已整理成 `Hub对接待确认-2026-10-27.md`：A 组 8 项（已发未答）、B 组 10 项（实施中新发现）、C 组 5 项（联调要的东西）；其中连接器数量 31 不是 28，需先更正
 - [ ] T046 本地 Hub × 客户端联调（按本机私有联调 SOP），用真实的 Hub 模板接口跑一遍 quickstart 场景 1–13
+  - 需要 Hub 提供的东西整理成 `Hub需提供清单-2026-10-27.md`：最小可开工 3 项（test 环境接口 / 冻结版响应样例 / 停用演练能力）、P0 5 项、P1 8 项、P2 3 项，每项带验收口径
 - [ ] T047 在 macOS 真机上跑完 quickstart 全部 14 个场景，场景 14 包括月末、休眠后唤醒、应用重启；结果写进 `implementation-notes.md`，逐项标明通过、失败或没测
 - [ ] T048 在 Windows 真机上做与 T047 相同的验收
 - [x] T049 按 quickstart「自动化检查」（只用 `npm run test:js`；是否跑全量 `npm test` 按 AGENTS.md 的必要性评估决定并记录理由）和 Develop Gate 全部步骤跑一遍，与 T001 记录的基线对比，确认没有新增失败
