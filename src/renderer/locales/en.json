@@ -12057,5 +12057,14 @@
   "auto.req_incompatible": "needs a newer client",
   "auto.req_needs_action": "needs attention",
   "auto.req_more": "and {count} more",
-  "auto.req_blocked_body": "{count} requirement(s) were not ready, so this run did not happen:"
+  "auto.req_blocked_body": "{count} requirement(s) were not ready, so this run did not happen:",
+  "auto.hub_offline": "The network is unavailable, so platform task templates cannot be fetched right now.",
+  "auto.hub_forbidden": "You do not have permission to fetch platform task templates.",
+  "auto.hub_tpl_gone": "This template is no longer available.",
+  "auto.hub_tpl_invalid": "This client cannot use this template. Please update the client.",
+  "auto.hub_cached_with_reason": "{reason} Showing the platform task templates fetched last time.",
+  "auto.hub_tpl_needs_update": "Needs a newer client",
+  "auto.req_unknown_client": "This template uses something this client does not recognise. Update the client and try again.",
+  "auto.need_online": "This step downloads the missing agents or skills. Connect to the network first.",
+  "ws.need_online": "This step downloads the missing agents or skills. Connect to the network first."
 }

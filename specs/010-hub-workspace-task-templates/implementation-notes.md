@@ -106,3 +106,18 @@
 - **测试做法**：`template_refs` 用可变状态桩（同 `spaces.test.ts`），避免用例依赖本机是否真的装了内容；真解析仍由 `template_refs.test.ts` 覆盖。
 - **已知缺口**：① 通知的事件里只带标题与缺项数，不带逐项文案——系统通知正文是「N 项依赖没准备好」，逐项明细在应用内的任务行与弹窗；② 连接器状态到引用状态的映射把 `disconnected` / `auth_error` 归为 `unknown`，界面上显示「需要处理」，没有区分「去连接」和「重新授权」；③ 真机走查（场景 10）仍未做。
 
+## US4 + US5（T037–T040）：离线 / 未登录 / 停用 / 版本门槛（2026-10-27）
+
+- **错误归类**：`auto.js` 补了 `_autoHubErrorText`（signed_out / offline / forbidden / not_found / disabled / invalid_template / server_error），`auto.hub_cached_with_reason` 让「断网 + 有缓存」同时说明原因；`not_supported` 仍然直接隐藏平台入口（`st.hidden`），内置示例不受影响。空间侧本来就有这套映射（`_hubErrorText`），这次补的是缓存文案与一致性用例。
+- **断网但要下载依赖**：两个流程在开一键安装框之前先看 `navigator.onLine`，断网直接提示「要联网」，不进空转的安装框（`auto.need_online` / `ws.need_online`）。
+- **不可创建**：空间卡片原本就有「需要更新客户端」；任务卡片这次按 `blocked_reason` 区分「需要更新客户端」和「暂不可用」。`templates.refs.resolve` 返回 `state: 'unknown'` 的引用一律拦住并提示更新客户端（FR-081），不提供「不带它创建」——去掉会掩盖客户端不认识的内容。
+- **已下架**：空间流程原本就在 `not_found` / `disabled` 时强制刷新目录；任务流程在打开详情时同样刷新并提示已下架。任务创建本身没有服务端模板校验（本地数据模型不含模板状态），所以这一步落在打开详情时。
+
+| 命令 | 结果 |
+|---|---|
+| `npm run test:js -- test/main/features/template_catalog.test.ts` | 27 passed（新增：版本门槛下详情 `creatable:false`；目录读写不改内置清单） |
+| `npm run test:js -- test/renderer/workspace-template-create.test.ts test/renderer/auto-template-create.test.ts` | 25 passed（新增 4 个用例：错误归类、不可用卡片、未知引用、已下架刷新） |
+| `npm run typecheck` / `npm run lint` | 见提交前记录 |
+
+- **已知缺口**：① `not_supported` 的隐藏只有源码级断言，没有真实旧版 Hub 可测；② 断网判断用 `navigator.onLine`，它只能反映本机网卡状态，真正断网但网卡在线时仍会走到安装失败（S4 的安装失败原因会兜住）；③ 真机走查（场景 12、13）仍未做。
+

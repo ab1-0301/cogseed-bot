@@ -223,8 +223,8 @@
 
 **Independent Test**：quickstart 场景 12，加上断网和 Hub 出错两种情况。
 
-- [ ] T037 [P] [US4] 在 `test/renderer/workspace-template-create.test.ts` 和 `auto-template-create.test.ts` 增加用例：未登录只显示内置部分和登录提示；断网时显示缓存和提示；`forbidden`、服务错误、`not_supported` 各有对应的提示或隐藏行为；内置场景和内置示例在这些状态下都能正常创建
-- [ ] T038 [US4] 补齐 `src/renderer/modules/workspace.js` 和 `auto.js` 中错误归类到提示文案的映射（contracts/client-hub-templates.md §3）；创建时需要下载依赖但已断网，就明确提示需要联网；新文案写进四种语言
+- [x] T037 [P] [US4] 在 `test/renderer/workspace-template-create.test.ts` 和 `auto-template-create.test.ts` 增加用例：未登录只显示内置部分和登录提示；断网时显示缓存和提示；`forbidden`、服务错误、`not_supported` 各有对应的提示或隐藏行为；内置场景和内置示例在这些状态下都能正常创建
+- [x] T038 [US4] 补齐 `src/renderer/modules/workspace.js` 和 `auto.js` 中错误归类到提示文案的映射（contracts/client-hub-templates.md §3）；创建时需要下载依赖但已断网，就明确提示需要联网；新文案写进四种语言
 
 **Checkpoint**：T037 通过。
 
@@ -236,14 +236,14 @@
 
 **Independent Test**：quickstart 场景 13，加上 `min_app_version` 偏高的模板。
 
-- [ ] T039 [P] [US5] 在 `test/main/features/template_catalog.test.ts` 和 `spaces.test.ts` 增加用例：
+- [x] T039 [P] [US5] 在 `test/main/features/template_catalog.test.ts` 和 `spaces.test.ts` 增加用例：
   - 停用的模板不在列表里
   - 用停用的模板创建时返回 `not_found` / `disabled`
   - 已建空间和任务的配置不变
   - 版本门槛下 `creatable: false`
   - 含未知 `kind` 或未知 `availability` 的模板，渲染层显示为不可创建并提示更新客户端（FR-081，`test/renderer` 对应用例）
   - 模板更新或停用不碰内置能力，也不恢复用户已删除的内容
-- [ ] T040 [US5] 在 `src/renderer/modules/workspace.js` 和 `auto.js` 里：`creatable: false` 的模板显示为不可创建，并提示更新客户端；`templates.refs.resolve` 返回 `state: 'unknown'` 的引用（客户端不认识的类型或可用性取值）同样按不可创建处理，并提示更新客户端（FR-081）；创建时收到 `not_found` / `disabled` 就刷新列表，并提示「该模板已下架」
+- [x] T040 [US5] 在 `src/renderer/modules/workspace.js` 和 `auto.js` 里：`creatable: false` 的模板显示为不可创建，并提示更新客户端；`templates.refs.resolve` 返回 `state: 'unknown'` 的引用（客户端不认识的类型或可用性取值）同样按不可创建处理，并提示更新客户端（FR-081）；创建时收到 `not_found` / `disabled` 就刷新列表，并提示「该模板已下架」（任务侧没有服务端模板校验，下架提示落在打开详情那一步：会刷新目录并提示已下架）
 
 **Checkpoint**：T039 通过。
 

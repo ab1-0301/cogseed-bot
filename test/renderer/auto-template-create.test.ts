@@ -111,4 +111,26 @@ describe('S5 › 从 Hub 任务模板新建', () => {
       expect(locales[lang]['auto.req_connector']).toBeTruthy();
     }
   });
+
+  it('classifies Hub failures and keeps the built-in examples usable', () => {
+    expect(auto).toContain("case 'offline': return t('auto.hub_offline')");
+    expect(auto).toContain("case 'forbidden': return t('auto.hub_forbidden')");
+    expect(auto).toContain("case 'invalid_template': return t('auto.hub_tpl_invalid')");
+    expect(auto).toContain("t('auto.hub_cached_with_reason'");
+    expect(auto).toContain('if (st.hidden) return');
+    expect(auto).toContain("t('auto.need_online')");
+  });
+
+  it('treats unknown refs and withdrawn templates as update-client cases', () => {
+    expect(auto).toContain("filter((i) => i.state === 'unknown')");
+    expect(auto).toContain("t('auto.req_unknown_client')");
+    expect(auto).toContain("t('auto.hub_tpl_gone')");
+    expect(auto).toContain('void _ensureTaskTemplates(true);');
+    expect(auto).toContain("t('auto.hub_tpl_needs_update')");
+    for (const lang of ['zh', 'en', 'ja', 'pt']) {
+      expect(locales[lang]['auto.hub_tpl_gone']).toBeTruthy();
+      expect(locales[lang]['auto.req_unknown_client']).toBeTruthy();
+      expect(locales[lang]['auto.need_online']).toBeTruthy();
+    }
+  });
 });

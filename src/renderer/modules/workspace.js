@@ -1348,6 +1348,11 @@
       return false;
     };
     if (toInstall.length) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        // 需要下载依赖但已经断网：直接说清楚要联网，不进安装框。
+        _stub(_t('ws.need_online', '这一步要下载缺少的智能体或技能，请先联网。'));
+        return;
+      }
       await window.TemplateInstall.installAndCreate({ toInstall, what: _t('ws.what_space', '空间'), onCreate: doCreate });
       if (_createHub === ctx) void _refreshHubResolution();
     } else {

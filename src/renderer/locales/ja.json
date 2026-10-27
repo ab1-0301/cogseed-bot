@@ -9391,5 +9391,14 @@
   "auto.req_incompatible": "クライアントの更新が必要",
   "auto.req_needs_action": "対応が必要",
   "auto.req_more": "ほか {count} 件",
-  "auto.req_blocked_body": "{count} 件が整っていないため、今回は実行されませんでした："
+  "auto.req_blocked_body": "{count} 件が整っていないため、今回は実行されませんでした：",
+  "auto.hub_offline": "ネットワークが利用できないため、プラットフォームのタスクテンプレートを取得できません。",
+  "auto.hub_forbidden": "プラットフォームのタスクテンプレートを取得する権限がありません。",
+  "auto.hub_tpl_gone": "このテンプレートは公開を終了しました。",
+  "auto.hub_tpl_invalid": "このクライアントではこのテンプレートを使えません。クライアントを更新してください。",
+  "auto.hub_cached_with_reason": "{reason} 前回取得したプラットフォームのタスクテンプレートを表示しています。",
+  "auto.hub_tpl_needs_update": "クライアントの更新が必要",
+  "auto.req_unknown_client": "このテンプレートは現在のクライアントが認識できない機能を使っています。更新してお試しください。",
+  "auto.need_online": "この手順では不足しているエージェントやスキルをダウンロードします。先にネットワークに接続してください。",
+  "ws.need_online": "この手順では不足しているエージェントやスキルをダウンロードします。先にネットワークに接続してください。"
 }

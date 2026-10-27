@@ -9391,5 +9391,14 @@
   "auto.req_incompatible": "exige cliente mais recente",
   "auto.req_needs_action": "precisa de atenção",
   "auto.req_more": "e mais {count}",
-  "auto.req_blocked_body": "{count} requisito(s) não estavam prontos, então esta execução não aconteceu:"
+  "auto.req_blocked_body": "{count} requisito(s) não estavam prontos, então esta execução não aconteceu:",
+  "auto.hub_offline": "A rede não está disponível, então os modelos de tarefas da plataforma não podem ser obtidos agora.",
+  "auto.hub_forbidden": "Você não tem permissão para obter modelos de tarefas da plataforma.",
+  "auto.hub_tpl_gone": "Este modelo não está mais disponível.",
+  "auto.hub_tpl_invalid": "Este cliente não consegue usar este modelo. Atualize o cliente.",
+  "auto.hub_cached_with_reason": "{reason} Mostrando os modelos de tarefas da plataforma obtidos por último.",
+  "auto.hub_tpl_needs_update": "Exige um cliente mais recente",
+  "auto.req_unknown_client": "Este modelo usa algo que este cliente não reconhece. Atualize o cliente e tente de novo.",
+  "auto.need_online": "Esta etapa baixa os agentes ou habilidades que faltam. Conecte-se à rede primeiro.",
+  "ws.need_online": "Esta etapa baixa os agentes ou habilidades que faltam. Conecte-se à rede primeiro."
 }

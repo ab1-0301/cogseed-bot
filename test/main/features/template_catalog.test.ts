@@ -240,4 +240,31 @@ describe('template catalog › detail mapping', () => {
     expect(await getTemplateDetail(UID, 'workspace', 'ws-tpl-a')).toEqual({ ok: false, error: 'signed_out' });
     expect(postJson).not.toHaveBeenCalled();
   });
+
+  it('marks detail as not creatable when the client is older than the template requires', async () => {
+    const { getTemplateDetail } = await load();
+    // 同一份夹具，把最低版本抬到本机之上：详情要给出 creatable:false + 原因。
+    const strict = JSON.parse(JSON.stringify(WS));
+    strict.details['ws-tpl-a'].min_app_version = '9.0.0';
+    serve(strict);
+    appVersion = '1.4.0';
+    const res = await getTemplateDetail(UID, 'workspace', 'ws-tpl-a');
+    expect(res).toMatchObject({ ok: true, creatable: false, blocked_reason: 'client_too_old' });
+  });
+
+  it('reading and refreshing the catalog never rewrites the builtin manifest', async () => {
+    const { listTemplates, getTemplateDetail } = await load();
+    // 模板更新 / 停用只影响 Hub 内容，内置清单是发布物，不能被目录读写碰到。
+    const manifest = path.join(__dirname, '../../../src/main/features/marketplace/builtin-template-refs.json');
+    const candidates = [
+      manifest,
+      path.join(__dirname, '../../../specs/010-hub-workspace-task-templates/contracts/builtin-template-refs.json'),
+    ].filter((p) => fs.existsSync(p));
+    const before = candidates.map((p) => fs.readFileSync(p, 'utf8'));
+    serve(WS);
+    await listTemplates(UID, 'workspace');
+    await getTemplateDetail(UID, 'workspace', 'ws-tpl-a').catch(() => null);
+    const after = candidates.map((p) => fs.readFileSync(p, 'utf8'));
+    expect(after).toEqual(before);
+  });
 });

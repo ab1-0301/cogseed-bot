@@ -12057,5 +12057,14 @@
   "auto.req_incompatible": "需要更新客户端",
   "auto.req_needs_action": "需要处理",
   "auto.req_more": "等 {count} 项",
-  "auto.req_blocked_body": "还有 {count} 项没准备好，这次没有执行："
+  "auto.req_blocked_body": "还有 {count} 项没准备好，这次没有执行：",
+  "auto.hub_offline": "网络不可用，暂时无法获取平台任务模板。",
+  "auto.hub_forbidden": "没有权限获取平台任务模板。",
+  "auto.hub_tpl_gone": "该模板已下架。",
+  "auto.hub_tpl_invalid": "当前客户端无法使用这个模板，请更新客户端。",
+  "auto.hub_cached_with_reason": "{reason} 下面是上次获取到的平台任务模板。",
+  "auto.hub_tpl_needs_update": "需要更新客户端",
+  "auto.req_unknown_client": "这个模板用到当前客户端不认识的能力，请更新客户端后再试。",
+  "auto.need_online": "这一步要下载缺少的智能体或技能，请先联网。",
+  "ws.need_online": "这一步要下载缺少的智能体或技能，请先联网。"
 }

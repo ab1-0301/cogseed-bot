@@ -775,15 +775,29 @@ async function _ensureTaskTemplates(force) {
   if (tplEl && !tplEl.hidden) _autoRenderTemplates(tplEl, { compact: tplEl.classList.contains('is-compact') });
 }
 
+/** Hub 错误归类 → 文案（contracts/client-hub-templates.md §3）。`not_supported` 不在这张表里：
+ *  旧版 Hub 直接把平台入口藏起来，内置示例照常可用（FR-080）。 */
+function _autoHubErrorText(code) {
+  switch (code) {
+    case 'signed_out': return t('auto.hub_login_hint');
+    case 'offline': return t('auto.hub_offline');
+    case 'forbidden': return t('auto.hub_forbidden');
+    case 'not_found':
+    case 'disabled': return t('auto.hub_tpl_gone');
+    case 'invalid_template': return t('auto.hub_tpl_invalid');
+    default: return t('auto.hub_error');
+  }
+}
+
 function _autoHubNoteHtml() {
   const st = _taskTplState;
   if (st.hidden) return '';
-  let key = '';
-  if (st.signedOut) key = 'auto.hub_login_hint';
-  else if (st.error) key = 'auto.hub_error';
-  else if (st.fromCache) key = 'auto.hub_cached';
-  if (!key) return '';
-  return `<p class="auto-hub-note" data-auto-hub-note="${escapeHtml(st.error || (st.signedOut ? 'signed_out' : 'cached'))}">${escapeHtml(t(key))}</p>`;
+  let text = '';
+  if (st.signedOut) text = _autoHubErrorText('signed_out');
+  else if (st.error && st.fromCache) text = t('auto.hub_cached_with_reason', { reason: _autoHubErrorText(st.error) });
+  else if (st.error) text = _autoHubErrorText(st.error);
+  if (!text) return '';
+  return `<p class="auto-hub-note" data-auto-hub-note="${escapeHtml(st.error || (st.signedOut ? 'signed_out' : 'cached'))}">${escapeHtml(text)}</p>`;
 }
 
 function _autoHubCardsHtml() {
@@ -794,9 +808,12 @@ function _autoHubCardsHtml() {
     const id = String(tpl.template_id || '');
     const name = escapeHtml(tpl.name || id);
     const desc = escapeHtml(tpl.summary || '');
-    const meta = tpl.creatable === false
-      ? `<span class="auto-tpl-card-meta">${escapeHtml(t('auto.hub_unusable'))}</span>`
+    const blockedText = tpl.creatable === false
+      ? (tpl.blocked_reason === 'client_too_old' || tpl.blocked_reason === 'invalid_template'
+        ? t('auto.hub_tpl_needs_update')
+        : t('auto.hub_unusable'))
       : '';
+    const meta = blockedText ? `<span class="auto-tpl-card-meta">${escapeHtml(blockedText)}</span>` : '';
     return `<button type="button" class="auto-tpl-card ui-resource-card" data-auto-tpl="hub:${escapeHtml(id)}"${tpl.creatable === false ? ' disabled' : ''}>`
       + `<span class="auto-tpl-card-ico">${iconHtml('clipboard-list', 'auto-tpl-ico')}</span>`
       + `<span class="auto-tpl-card-body">`
@@ -890,10 +907,20 @@ async function _autoApplyHubTemplate(templateId) {
     res = null;
   }
   if (!res || !res.ok) {
-    await uiAlert(t('auto.hub_template_failed'));
+    const code = (res && (res.error || res.code)) || 'server_error';
+    if (code === 'not_found' || code === 'disabled') {
+      // 模板在列表里已经没了：刷新目录，别让用户对着下架卡片反复点。
+      void _ensureTaskTemplates(true);
+      await uiAlert(t('auto.hub_tpl_gone'));
+      return;
+    }
+    await uiAlert(code === 'invalid_template' ? t('auto.tpl_client_too_old') : _autoHubErrorText(code));
     return;
   }
-  if (res.blocked_reason === 'client_too_old') { await uiAlert(t('auto.tpl_client_too_old')); return; }
+  if (res.blocked_reason === 'client_too_old' || res.blocked_reason === 'invalid_template') {
+    await uiAlert(t('auto.tpl_client_too_old'));
+    return;
+  }
   if (res.blocked_reason === 'content_too_long') { await uiAlert(t('auto.tpl_too_long')); return; }
   const tpl = res.template || {};
   openAutoTaskDialog({});
@@ -970,7 +997,19 @@ async function _autoTaskTemplateGate(type, content, ta, dateInput, hm) {
   let resolved = await resolve();
   const what = t('auto.what_task');
 
+  // 客户端不认识的引用（未知 kind / 可用性）：去掉会掩盖问题，只能提示更新客户端。
+  const unknown = resolved.items.filter((i) => i.state === 'unknown');
+  if (unknown.length) {
+    _autoSetFormError(t('auto.req_unknown_client'), ta);
+    return null;
+  }
+
   const split = window.TemplateInstall.splitResolution(resolved.items);
+  if (split.toInstall.length && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    // 需要下载依赖但已经断网：说清楚要联网，别让进度条空转。
+    _autoSetFormError(t('auto.need_online'), ta);
+    return null;
+  }
   if (split.unavailable.length) {
     const choice = await window.TemplateInstall.confirmDropUnavailable(split.unavailable, { what });
     if (choice !== 'drop') return null;

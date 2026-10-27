@@ -105,4 +105,22 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
     }
     expect(locales.en['templates.install_title']).not.toMatch(/\p{Script=Han}/u);
   });
+
+  it('keeps built-in scenarios usable and explains each Hub failure', () => {
+    expect(ws).toContain("case 'offline':");
+    expect(ws).toContain("case 'forbidden':");
+    expect(ws).toContain("case 'invalid_template':");
+    expect(ws).toContain("case 'not_found':");
+    expect(ws).toContain('ws.hub_cached');
+    // Hub 不支持模板时入口整体隐藏，内置场景不隐藏。
+    expect(ws).toContain('if (!h.loaded || h.hidden) return');
+    expect(ws).toContain("_t('ws.need_online'");
+  });
+
+  it('shows a blocked Hub template as needing a newer client and refreshes a withdrawn one', () => {
+    expect(ws).toContain("_t('ws.hub_tpl_needs_update'");
+    expect(ws).toContain("res.blocked_reason === 'client_too_old'");
+    expect(ws).toContain("code === 'not_found' || code === 'disabled'");
+    expect(ws).toContain('void _loadHubTemplates({ force: true })');
+  });
 });
