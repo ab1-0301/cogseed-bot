@@ -176,6 +176,24 @@ export async function proposePreparedCognitionAssetEdit(userId: string, baseline
       fields: [...input.fields], payload: input.payload, beforeValues, before: summary?.before || '', after: summary?.after || '', reason: input.reason });
   });
 }
+/** An ontology record can only cite an asset, never own its lifecycle. The
+ * asset editor's status-specific messages ("revoked/deleted/purged ...") would
+ * disclose a linked source's state through an ontology-only preview, so collapse
+ * them into the same authorization failure used for any unmanageable source. */
+async function assertOntologyAssetSource(userId: string, assetId: string): Promise<void> {
+  try {
+    await assertAssetManagementSources(userId, await readAbilityAsset(userId, assetId));
+  } catch (error) {
+    if (error instanceof OntologyError) throw error;
+    const message = error instanceof Error ? error.message : '';
+    if (message === 'revoked ability asset cannot be changed'
+      || message === 'deleted ability asset cannot be changed'
+      || message === 'ability asset has been purged') {
+      throw new OntologyError('not_authorized', '该本体来源当前不可管理读取');
+    }
+    throw error;
+  }
+}
 export async function assertOntologyManagementSources(userId: string, record: OntologyRecord, visited = new Set<string>()): Promise<void> {
   if (!record) throw new OntologyError('not_found', '本体目标已变化');
   if (record.kind !== 'module' && !visited.has(`module:${record.moduleId}`)) {
@@ -189,11 +207,11 @@ export async function assertOntologyManagementSources(userId: string, record: On
     const key = `${ref.kind}:${ref.id}`;
     if (visited.has(key)) continue;
     visited.add(key);
-    if (ref.kind === 'asset') await assertAssetManagementSources(userId, await readAbilityAsset(userId, ref.id));
+    if (ref.kind === 'asset') await assertOntologyAssetSource(userId, ref.id);
     if (ref.kind === 'candidate') {
       const candidate = await readRecallCandidate(userId, ref.id);
       if (candidate.status === 'confirmed' && candidate.promotedAssetId) {
-        await assertAssetManagementSources(userId, await readAbilityAsset(userId, candidate.promotedAssetId));
+        await assertOntologyAssetSource(userId, candidate.promotedAssetId);
       } else {
         if (candidate.status !== 'integrated' || candidate.proposalTarget !== 'ontology') throw new OntologyError('source_unavailable', '本体来源不可用');
         for (const source of [...candidate.sourceRefs, ...candidate.evidenceRefs]) if (!await isCognitionSourceEnabled(userId, source))

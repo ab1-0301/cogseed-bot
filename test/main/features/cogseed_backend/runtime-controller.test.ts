@@ -2619,7 +2619,8 @@ describe('CogSeed Runtime controller', () => {
       runtime,
       projectTaskEvent: vi.fn(async () => undefined),
     } as any));
-    const workingDir = '/Users/zhanghao/Downloads/智能会议';
+    const workingDir = path.join(tmpDir, 'selected-workspace');
+    fs.mkdirSync(workingDir, { recursive: true });
 
     const task = await controller.startCogSeedTask(USER, {
       requestId: 'req-workspace-root',

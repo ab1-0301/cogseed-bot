@@ -36,6 +36,9 @@ function context(): RuntimeToolCallContext {
     writableRoots: [workspace],
     workspaceRoot: workspace,
     pcDir: process.cwd(),
+    // Kernel bash asks the host preflight on every call (reception may need a
+    // per-action approval); an ordinary session's decision is just "allowed".
+    beforeAction: async () => undefined,
     toolPolicy: {
       fileRead: 'explicit_roots',
       fileWrite: 'explicit_writable_roots',

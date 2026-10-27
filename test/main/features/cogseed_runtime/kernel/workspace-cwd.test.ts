@@ -30,6 +30,8 @@ function context(): RuntimeToolCallContext {
     writableRoots: [workspace],
     workspaceRoot: workspace,
     pcDir: process.cwd(),
+    // Host preflight is mandatory for runtime bash; ordinary runs allow it.
+    beforeAction: async () => undefined,
     toolPolicy: {
       fileRead: 'explicit_roots',
       fileWrite: 'explicit_writable_roots',

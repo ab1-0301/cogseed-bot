@@ -63,7 +63,12 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
     if (!connector?.tools.some(t => t.name === toolName)) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
     // Reuse the standard connector path. Reads have no additional Runtime
     // approval; mutations retain the provider's existing manager-owned gate.
-    const execute = () => callTool(userId, id, toolName, args, { signal: signal ?? undefined });
+    // The Runtime's last-moment dispatch check must reach the manager call, not
+    // just this adapter: task conditions can change while approval is pending.
+    const execute = () => callTool(userId, id, toolName, args, {
+      signal: signal ?? undefined,
+      ...(beforeDispatch ? { beforeDispatch } : {}),
+    });
     if (id !== 'tencent-meeting' || (!isTencentMeetingRead(toolName) && !isTencentMeetingWrite(toolName))) {
       return callWithConnectorApproval(userId, id, toolName, args, request, signal, execute);
     }
@@ -72,7 +77,10 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
   }
   if (request.agent_id) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
   return callWithConnectorApproval(userId, id, toolName, args, request, signal, () =>
-    cogseedConnectorManager.callTool(userId, id, toolName, args, { signal: signal ?? undefined }));
+    cogseedConnectorManager.callTool(userId, id, toolName, args, {
+      signal: signal ?? undefined,
+      ...(beforeDispatch ? { beforeDispatch } : {}),
+    }));
 }
 
 async function callWithConnectorApproval(userId: string, id: string, toolName: string, args: Record<string, unknown>,
