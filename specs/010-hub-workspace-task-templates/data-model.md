@@ -12,6 +12,7 @@
 | `kind` | `'role_template' \| 'agent' \| 'skill' \| 'builtin_capability' \| 'connector_type'` | 必填；不认识的值整条引用按 `unknown` 处理 |
 | `id` | string | 必填；稳定标识，不做名称匹配 |
 | `compat` | `{ min_version?: string }` | 可选；版本不满足时判为 `incompatible` |
+| `hub_availability` | `'available' \| 'disabled' \| 'unknown'` | 可选；映射层由 Hub 的 `availability` 转来，不认识的取值为 `unknown`（整条引用判为 `unknown`）；未安装且 Hub 标停用时判为 `disabled` |
 
 约束：`kind = 'connector_type'` 时，`source` 固定为 `builtin`，`id` 是连接器目录 ID。
 

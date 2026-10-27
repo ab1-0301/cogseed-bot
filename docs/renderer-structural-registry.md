@@ -430,3 +430,14 @@ Review trigger: ...
 - **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
 - **Review trigger**: 第三个页面需要同一使用弹窗，或连接器与本弹窗的行为契约收敛时。
 - **Related PR/issue**: TBD（本地实现，分支 `feat/s4-agent-skill-pages`）。
+
+### `S5-PV-001` — Hub 空间 / 任务模板的一步创建：场景组平台卡、留空提示行、一键安装确认框
+
+- **Status**: Proposed（等待 reviewers 审批）
+- **Scope**: 空间中心「从模板创建」与新建空间弹窗（`workspace.js`），以及空间 / 定时任务两处共用的一键安装确认框（`template-install.js`，`auto.js` 后续接入），specs/010-hub-workspace-task-templates。
+- **Boundary**: 平台空间模板卡沿用场景卡 `ws-template-card ws-scene-card` 与共享 `uiButton`，并入同一个 `ws-scene-grid ui-resource-grid`，不加来源标签；「角色模板」分组退出（依赖产品确认 P11-A，`_templateCardHtml` 保留以便恢复）。新建空间弹窗在指令下方加一行提示宿主 `ws-hub-fill-hint`（`aria-live="polite"`），列出剩余留空，名字是行内文字链接（原生 `button.ws-fill-link`，仅定位光标、不提交），风险预检命中的段落以 `q` 引用列出；能力条目在原 `ws-chips i` 内追加 `ws-chip-state` 弱化标记；空间设置抽屉末尾沿用 `ws-config-row` 加一行来源。确认框是共享 `uiModal`（无 footer actions）承载的业务列表 `tpl-install-list` 与行内操作区 `tpl-install-actions`（两个 `uiButton`），因为安装中需要保持弹窗打开并逐项显示进度、失败原因与重试，`uiModal` 的 action 会立即关闭弹窗。不可用项的选择沿用 `uiModal` 的 actions。仅新增 `ws-hub-*`、`ws-fill-link`、`ws-chip-state`、`tpl-install-*` 排布类，全部使用设计 token。
+- **Required shared seams**: `uiModal`、`uiButton`、`uiEmptyState`、`uiTextarea`（经 `_formTextarea`）、S4 的 `catalogInstall` / `catalogInstallFailure`（安全扫描、质量确认、登录提示原样沿用）、icons、i18n、设计 token。新增 IPC：`templates.catalog.list`、`templates.catalog.detail`、`templates.refs.resolve`、`spaces.createFromTemplate`。
+- **Rationale**: 一步创建是模板业务流程（缺依赖 → 安装 → 创建），空间与定时任务两处行为相同，所以把确认框做成两页共用的业务模块而不是共享控件；稳定后若第三处需要「带进度的批量操作弹窗」，再评估给 `uiModal` 增加不关闭的 action 或抽取共享组件。
+- **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
+- **Review trigger**: 第三个页面需要同一确认框；或 `uiModal` 提供保持打开的 footer action 时迁移到共享 footer。
+- **Related PR/issue**: TBD（本地实现，分支 `feat/s5-hub-templates`）。

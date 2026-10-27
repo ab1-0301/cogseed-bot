@@ -816,3 +816,22 @@
   .ws-art-grid-shell { grid-template-columns: 1fr; }
   .ws-art-select { min-width: 0; flex: 1 1 140px; }
 }
+
+/* ── S5：Hub 模板（空间 / 定时任务共用）────────────────────────────────── */
+.ws-hub-note { margin: 10px 0 0; color: var(--color-muted); font-size: var(--font-size-2); }
+.ws-template-card.is-blocked { opacity: 0.72; }
+.ws-hub-fill-hint { display: flex; flex-direction: column; gap: 4px; color: var(--color-muted); font-size: var(--font-size-2); }
+.ws-hub-fill-hint:empty { display: none; }
+.ws-hub-fill-hint small { margin-left: 6px; color: var(--color-faint); font-size: var(--font-size-1); }
+.ws-fill-link { padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.ws-hub-risk { color: var(--color-warning-text); }
+.ws-hub-risk q { display: block; margin-top: 2px; color: var(--color-ink-3); quotes: none; }
+.ws-chip-state { margin-left: 4px; color: var(--color-faint); font-size: var(--font-size-1); }
+.ws-chip-state.is-bad { color: var(--color-danger); }
+.tpl-install-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tpl-install-list li { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; border: 1px solid var(--color-line); border-radius: 8px; font-size: var(--font-size-3); }
+.tpl-install-list li small { color: var(--color-faint); font-size: var(--font-size-1); }
+.tpl-install-list li span { margin-left: auto; color: var(--color-muted); font-size: var(--font-size-2); text-align: right; }
+.tpl-install-list li[data-state="done"] span { color: var(--color-accent); }
+.tpl-install-list li[data-state="failed"] span { color: var(--color-danger); }
+.tpl-install-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }

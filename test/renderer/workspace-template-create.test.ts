@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+// S5：用 Hub 空间模板创建空间（spec US1）。源码级契约，风格同 workspace-project-dir.test.ts；
+// 一键安装确认框的真实交互在 template-install-dom.test.ts（Chromium）里覆盖。
+
+const root = path.join(__dirname, '../../src/renderer');
+const ws = fs.readFileSync(path.join(root, 'modules/workspace.js'), 'utf8');
+const locales = Object.fromEntries(['zh', 'en', 'ja', 'pt'].map((lang) => [
+  lang, JSON.parse(fs.readFileSync(path.join(root, `locales/${lang}.json`), 'utf8')) as Record<string, string>,
+]));
+
+const slice = (from: string, to: string) => {
+  const start = ws.indexOf(from);
+  expect(start, from).toBeGreaterThan(-1);
+  const end = ws.indexOf(to, start + from.length);
+  return ws.slice(start, end > start ? end : undefined);
+};
+
+describe('S5 workspace › Hub space templates in 从模板创建', () => {
+  it('lists platform templates in the same scene grid, without a source label or a role-template group', () => {
+    const section = slice("_t('ws.from_template'", '</section>');
+    expect(section).toContain('..._scenarios.map(_sceneCardHtml), ...hubCards.map(_hubTemplateCardHtml)');
+    expect(section).not.toContain("_t('ws.templates_group'");
+    const card = slice('function _hubTemplateCardHtml(tpl)', '/** Hub 的');
+    // 不出现用户可见的来源字样（data-ws / data-hub-tpl 只是内部钩子）。
+    expect(card).not.toMatch(/平台|platform/i);
+    expect(card).toContain("_t('ws.scene_tag', '场景')");
+  });
+
+  it('hides platform templates when signed out or unsupported, and explains errors', () => {
+    const section = slice("_t('ws.from_template'", '</section>');
+    expect(section).toContain('_hubTemplates.hidden || _hubTemplates.signedOut ? [] : _hubTemplates.items');
+    const note = slice('function _hubTemplatesNoteHtml()', 'function _hubTemplateCardHtml');
+    expect(note).toContain("_hubErrorText('signed_out')");
+    expect(note).toContain('h.fromCache');
+    expect(note).toContain('if (!h.loaded || h.hidden) return');
+  });
+
+  it('a template needing a newer client is visible but cannot be used', () => {
+    const card = slice('function _hubTemplateCardHtml(tpl)', '/** Hub 的');
+    expect(card).toContain('const blocked = tpl.creatable === false');
+    expect(card).toContain('disabled: blocked');
+    expect(ws).toContain("_t('ws.hub_tpl_client_too_old'");
+  });
+
+  it('prefills the create dialog: {{id}} placeholders become 【label】 and remaining ones are listed with locate links', () => {
+    const open = slice('async function _openCreateFromHub(templateId)', '/** Hub 模板的创建');
+    expect(open).toContain("_invoke('templates.catalog.detail', { type: 'workspace', template_id: templateId })");
+    expect(open).toContain('`【${_hubFillLabel(tpl, id)}】`');
+    expect(open).toContain('requestId: _newRequestId()');
+    const hint = slice('function _hubFillHintInner()', 'function _hubChipTag');
+    expect(hint).toContain('data-ws="locate-fill"');
+    expect(hint).toContain("_t('ws.hub_fill_note'");
+    // 有留空也能创建：创建路径里不检查剩余留空
+    const create = slice('async function _createSpaceFromHub()', 'async function _finishCreate');
+    expect(create).not.toContain('_hubRemainingFills');
+    // 输入时只刷新提示行，不整页重建（保住焦点）
+    expect(ws).toContain("const hint = root.querySelector('[data-ws=\"hub-fill-hint\"]');");
+  });
+
+  it('requires the project folder when the template says so', () => {
+    const create = slice('async function _createSpaceFromHub()', 'async function _finishCreate');
+    expect(create).toContain("tpl.project_dir === 'required' && !_createProjectDir");
+    expect(create).toContain("_t('ws.hub_project_dir_required'");
+    const modal = slice('function _renderCreateModal()', 'function _renderCreateAgentModal');
+    expect(modal).toContain("_createHub.template.project_dir === 'required'");
+  });
+
+  it('creates through one strict call after one-step install, deduped by request_id', () => {
+    const create = slice('async function _createSpaceFromHub()', 'async function _finishCreate');
+    expect(create).toContain('window.TemplateInstall.splitResolution(items)');
+    expect(create).toContain('window.TemplateInstall.confirmDropUnavailable(unavailable');
+    expect(create).toContain('window.TemplateInstall.installAndCreate({ toInstall');
+    expect(create).toContain("_invoke('spaces.createFromTemplate', {");
+    expect(create).toContain('request_id: ctx.requestId');
+    expect(create).not.toContain("_invoke('spaces.create',");
+    // 用户在「调整」里删掉的模板能力不再检查（P8-A）
+    const refs = slice('function _hubRefsForPicks()', 'async function _refreshHubResolution');
+    expect(refs).toContain('tasks.includes(r.id)');
+    expect(refs).toContain("r.kind !== 'skill' || skills.includes(r.id)");
+  });
+
+  it('marks not-installed and unavailable abilities on the chips', () => {
+    const modal = slice('function _renderCreateModal()', 'function _renderCreateAgentModal');
+    expect(modal).toContain('_hubChipTag(k, o.id)');
+    expect(ws).toContain("_t('ws.not_installed', '未安装')");
+  });
+
+  it('shows the origin only in space settings, never on the tasks tab', () => {
+    const drawer = slice('function _renderConfigDrawer(sp)', '// ── 弹窗：新建空间');
+    expect(drawer).toContain("_t('ws.origin_value'");
+    expect(drawer).not.toContain('origin.version');
+    expect(ws).toContain('void _loadSpaceOrigin(_detailSpaceId)');
+  });
+
+  it('every new string exists in all four locales', () => {
+    const keys = [...new Set([...ws.matchAll(/_t\('((?:ws\.(?:hub_[a-z_]+|not_installed|unavailable|what_space|origin|origin_value|project_dir_label_required)))'/g)].map((m) => m[1]))];
+    expect(keys.length).toBeGreaterThanOrEqual(15);
+    const install = fs.readFileSync(path.join(root, 'modules/template-install.js'), 'utf8');
+    const tplKeys = [...new Set([...install.matchAll(/_t\('(templates\.[a-z_]+)'/g)].map((m) => m[1]))];
+    for (const key of [...keys, ...tplKeys]) {
+      for (const [lang, table] of Object.entries(locales)) expect(table[key], `${lang}:${key}`).toBeTruthy();
+    }
+    expect(locales.en['templates.install_title']).not.toMatch(/\p{Script=Han}/u);
+  });
+});

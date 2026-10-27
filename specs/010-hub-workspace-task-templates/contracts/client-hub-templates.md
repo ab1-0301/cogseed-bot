@@ -11,6 +11,8 @@
 | 工作空间模板内容 | `workspace-templates` · `content` | 打开新建空间弹窗 |
 | 定时任务模板列表 / 详情 / 内容 | `scheduled-tasks` · `list` / `detail` / `content` | 「从模板快速添加」，时机同上 |
 
+- 列表响应按 S4 列表接口的 `{ list, total }` 读取，详情字段平铺在信封顶层（同 `/marketplace/agents/detail`）。【待冻结】
+- 请求体只有 `page`、`size`（列表）或 `template_id`（详情）。
 - 请求走 `marketplace.ts` 的 `postJson`，带上现有的登录态。读接口匿名可用，但客户端**未登录时不调用**（FR-034）。
 - 响应头 `Cache-Control: no-store`（D14）。客户端自己在本机保存最近一次成功的列表结果（data-model：TemplateCatalogCache）。
 - 请求体**不得**包含空间 ID、任务 ID、设备 ID、本机路径、账号标识（FR-070）。
@@ -43,7 +45,8 @@
 | `forbidden` | 提示「没有权限获取平台模板」 |
 | `not_supported` | 隐藏平台模板入口（旧版 Hub） |
 | `not_found` / `disabled` | 刷新列表，并提示「该模板已下架」 |
-| 其他服务错误 | 提示「暂时无法获取平台模板」 |
+| `invalid_template` | 模板字段客户端解析不了（周期非法、多于一个执行智能体、状态不是已发布）：提示更新客户端，不可创建 |
+| 其他服务错误（`server_error`） | 提示「暂时无法获取平台模板」 |
 
 内置部分在任何错误下都不受影响（FR-080）。
 

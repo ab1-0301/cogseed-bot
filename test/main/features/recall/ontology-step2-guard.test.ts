@@ -173,6 +173,11 @@ describe('IPC 通道登记一致性', () => {
       'skills.getGlobalRootsEnabled',
       'skills.setGlobalRootsEnabled',
       'skills.trust.cancel',
+      // S5 Hub 模板：只读的目录列表 / 详情与本机依赖检查（specs/010 contracts/ui-and-ipc.md）。
+      'templates.catalog.list',
+      'templates.catalog.detail',
+      'templates.refs.resolve',
+      'spaces.createFromTemplate',
     ];
     expect(sneaked.sort(), '出现未登记的新通道').toEqual([...registeredPost014].sort());
     // 排除已退役的形成入口；其他基线通道禁止无登记删除。

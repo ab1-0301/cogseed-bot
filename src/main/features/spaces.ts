@@ -34,6 +34,7 @@ import {
   type RoleTemplateCatalogEntry,
 } from './personal_ontology_contract';
 import type { RecallAbilityAssetRecord } from './recall/candidate-service';
+import type { RefResolution, TemplateProjectDirRequirement, TemplateRef } from './template_types';
 
 const log = createLogger('spaces');
 
@@ -576,7 +577,7 @@ async function _listSpaceIds(uid: string): Promise<string[]> {
     return [];
   }
   return entries
-    .filter((e) => e.isFile() && e.name.endsWith('.json'))
+    .filter((e) => e.isFile() && e.name.endsWith('.json') && !e.name.endsWith(SPACE_ORIGIN_SUFFIX))
     .map((e) => e.name.slice(0, -'.json'.length))
     .filter((n) => n.startsWith('sp_'));
 }
@@ -816,6 +817,133 @@ export async function createSpace(
   // 目录名跟随空间名（best-effort；失败保持旧命名，不影响读写）
   syncSpaceDirName(uid, space.space_id, name);
   log.info(`created space user=${uid} sid=${space.space_id} name=${name} type=${space.space_type} boundProject=${projectDir ? 'yes' : 'no'}`);
+  return { ok: true, space };
+}
+
+// ── Hub 空间模板 → 创建（S5：严格引用、一次调用、来源旁挂）──────────────────
+//
+// 来源写在旁挂文件 `<sid>.origin.json`，不进空间对象：`_normaliseSpace` 逐字段拼对象，
+// 已发布的旧客户端改动空间会丢未知字段。旁挂文件不含 `space_id`，旧客户端扫描到它时
+// 按 `<sid>.origin` 去读、得到 null 后跳过，不会把它当成空间（specs/010 research R3）。
+
+const SPACE_ORIGIN_SUFFIX = '.origin.json';
+const REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** 空间的模板来源；只在「空间设置」显示一行，不做来源状态、不提示更新（FR-033）。 */
+export interface SpaceOrigin {
+  template_id: string;
+  template_name: string;
+  version: string;
+  created_at: string;
+  request_id: string;
+}
+
+function spaceOriginFile(uid: string, spaceId: string): string {
+  return path.join(userSpacesDir(uid), `${spaceId}${SPACE_ORIGIN_SUFFIX}`);
+}
+
+export async function readSpaceOrigin(uid: string, spaceId: string): Promise<SpaceOrigin | null> {
+  if (!spaceId || !/^[A-Za-z0-9_-]+$/.test(spaceId)) return null;
+  const raw = await readJson<Partial<SpaceOrigin>>(spaceOriginFile(uid, spaceId));
+  if (!raw || typeof raw.template_id !== 'string' || !raw.template_id) return null;
+  return {
+    template_id: raw.template_id,
+    template_name: typeof raw.template_name === 'string' ? raw.template_name : '',
+    version: typeof raw.version === 'string' ? raw.version : '',
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : '',
+    request_id: typeof raw.request_id === 'string' ? raw.request_id : '',
+  };
+}
+
+/** 同一次创建操作的重试：按 request_id 找已建好的空间（旁挂文件在、空间也在才算）。 */
+async function _spaceIdForRequest(uid: string, requestId: string): Promise<string | null> {
+  let names: string[];
+  try { names = await fsp.readdir(ensureSpacesDir(uid)); } catch { return null; }
+  for (const name of names) {
+    if (!name.endsWith(SPACE_ORIGIN_SUFFIX)) continue;
+    const sid = name.slice(0, -SPACE_ORIGIN_SUFFIX.length);
+    const origin = await readSpaceOrigin(uid, sid);
+    if (origin?.request_id === requestId && await spaceExists(uid, sid)) return sid;
+  }
+  return null;
+}
+
+export interface CreateSpaceFromTemplateInput {
+  /** 本次创建操作的标识（渲染层生成）；重试时不变，用于去重。 */
+  request_id: string;
+  template: { template_id: string; name: string; version: string; project_dir: TemplateProjectDirRequirement };
+  name: string;
+  goal?: string;
+  instructions?: string;
+  project_dir?: string;
+  /** 第一个为主角色模板，其余为副角色模板（最多 2 个）。 */
+  role_templates: TemplateRef[];
+  extra_agents: TemplateRef[];
+  extra_skills: TemplateRef[];
+  /** 可协作的 AI 工具 Agent（cli type），与普通新建空间相同。 */
+  base_agents?: string[];
+  /** 内置能力引入版本判断用。 */
+  app_version: string;
+}
+
+export type CreateSpaceFromTemplateResult =
+  | { ok: true; space: Space; reused?: true }
+  | { ok: false; code: 'invalid_request' | 'refs_not_ready' | 'project_dir_required' | SpaceError; items?: RefResolution[] };
+
+/**
+ * 用 Hub 空间模板建空间：一次调用完成「建空间 + 写资源 + 写来源」。
+ *
+ * 与 `createSpaceFromDraft` 不同，这里不按名称纠正引用、不忽略找不到的引用：
+ * 任何引用不就绪（含角色模板展开出的能力）都拒绝创建并返回明细（FR-010、D11）。
+ * 缺的 Hub 内容由渲染层先走 S4 安装流程装齐，再调用这里；这里只再校验一次。
+ */
+export async function createSpaceFromTemplate(
+  uid: string, input: CreateSpaceFromTemplateInput,
+): Promise<CreateSpaceFromTemplateResult> {
+  if (!input || typeof input.request_id !== 'string' || !REQUEST_ID_RE.test(input.request_id)
+    || !input.template || typeof input.template.template_id !== 'string' || !input.template.template_id) {
+    return { ok: false, code: 'invalid_request' };
+  }
+  const existing = await _spaceIdForRequest(uid, input.request_id);
+  if (existing) {
+    const space = await getSpace(uid, existing);
+    if (space) return { ok: true, space, reused: true };
+  }
+  if (input.template.project_dir === 'required' && !input.project_dir) return { ok: false, code: 'project_dir_required' };
+
+  const roleRefs = (input.role_templates || []).slice(0, 3);
+  const agentRefs = input.extra_agents || [];
+  const skillRefs = input.extra_skills || [];
+  const { resolveTemplateRefs } = await import('./template_refs');
+  const notReady = resolveTemplateRefs(uid, [...roleRefs, ...agentRefs, ...skillRefs], input.app_version || '')
+    .filter((r) => r.state !== 'ready');
+  if (notReady.length) return { ok: false, code: 'refs_not_ready', items: notReady };
+
+  const created = await createSpace(uid, {
+    name: input.name,
+    primary_template_id: roleRefs[0]?.id,
+    secondary_template_ids: roleRefs.slice(1).map((r) => r.id),
+    sustained_outcome: input.goal || undefined,
+    instructions: input.instructions || undefined,
+    projectDir: input.project_dir || undefined,
+    base_agents: Array.isArray(input.base_agents) ? input.base_agents.filter((x) => typeof x === 'string') : undefined,
+  });
+  if (!created.ok) return { ok: false, code: (created as { error: SpaceError }).error };
+
+  const space = created.space;
+  space.extra_agents = [...new Set(agentRefs.map((r) => r.id))];
+  space.extra_skills = [...new Set(skillRefs.map((r) => r.id))];
+  space.updated_at = nowIso();
+  await _writeSpace(uid, space);
+  const origin: SpaceOrigin = {
+    template_id: input.template.template_id,
+    template_name: String(input.template.name || ''),
+    version: String(input.template.version || ''),
+    created_at: nowIso(),
+    request_id: input.request_id,
+  };
+  await writeJson(spaceOriginFile(uid, space.space_id), origin);
+  log.info(`created space from template user=${uid} sid=${space.space_id} template=${origin.template_id}@${origin.version}`);
   return { ok: true, space };
 }
 
@@ -1167,6 +1295,7 @@ export async function deleteSpace(
   try {
     const f = spaceMetaFile(uid, spaceId);
     if (fs.existsSync(f)) await fsp.rm(f, { force: true });
+    await fsp.rm(spaceOriginFile(uid, spaceId), { force: true });
   } catch (err) {
     log.warn(`drop space file user=${uid} sid=${spaceId}: ${(err as Error).message}`);
   }

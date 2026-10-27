@@ -33,19 +33,19 @@
 
 ### Tests
 
-- [ ] T004 [P] 编写 `test/main/features/template_refs.test.ts`，覆盖以下情况：
+- [x] T004 [P] 编写 `test/main/features/template_refs.test.ts`，覆盖以下情况：
   - 7 种 `state` 各至少一例
   - 只看 `source` 判定来源：12 位十六进制 ID 标成 `hub` 时不能被当成内置
   - 角色模板展开附带能力；智能体展开依赖技能；按 `(kind, local_id)` 去重
   - 用户关闭的内容返回 `user_disabled`，不自动恢复
   - 项目目录里的技能不算满足条件（FR-015）
   - 未知 `kind` 返回 `unknown`
-- [ ] T005 [P] 编写 `test/main/features/connectors/readiness.test.ts`，覆盖：
+- [x] T005 [P] 编写 `test/main/features/connectors/readiness.test.ts`，覆盖：
   - 目录实例按 `origin === 'catalog' && id === connector_type` 匹配
   - `origin === 'custom'` 的实例不参与匹配
   - 没有实例返回 `missing`，停用返回 `disabled`，未连接返回 `disconnected`，有 `auth_error` 返回 `auth_error`
-- [ ] T006 [P] 在 `test/main/features/security/` 下给 instruction-audit 增加用例：字符串输入的预检，结果与原来以目录为输入时一致；现有用例保持全绿
-- [ ] T007 [P] 编写 `test/main/features/template_catalog.test.ts`（模拟 `postJson`），覆盖：
+- [x] T006 [P] 在 `test/main/features/security/` 下给 instruction-audit 增加用例：字符串输入的预检，结果与原来以目录为输入时一致；现有用例保持全绿
+- [x] T007 [P] 编写 `test/main/features/template_catalog.test.ts`（模拟 `postJson`），覆盖：
   - 映射：`execution_agent` 缺省时映射为主智能体；`weekday` 0 = 周日；正文超过 8000 字时判为不可创建
   - 只展示 `status` 为已发布的模板
   - 6 类错误的归类（contracts/client-hub-templates.md §3）
@@ -56,22 +56,22 @@
 
 ### Implementation
 
-- [ ] T008 [P] 实现 `src/main/features/template_refs.ts` 的 `resolveTemplateRefs(uid, refs)`：
+- [x] T008 [P] 实现 `src/main/features/template_refs.ts` 的 `resolveTemplateRefs(uid, refs)`：
   - 内置：`isBundledAgentId` / `isBundledSkillId`（`builtin_bundled.ts`）、`getBuiltinCapability` / `isKnownBuiltinRef`（`agent_builtin_capabilities.ts`）、`getRoleTemplate`（`role_templates.ts`）
   - Hub：已安装且兼容 → `ready`，未安装 → `needs_fetch`，停用沿用 S4 的规则
   - 智能体展开复用 `planAgentDependencies`（`marketplace_agent_deps.ts`）
 
   完成后 T004 通过。
-- [ ] T009 [P] 实现 `src/main/features/connectors/readiness.ts` 的 `connectorReadyForType(uid, connectorType)`，不改 `ConnectorInstance` 的结构；完成后 T005 通过
-- [ ] T010 [P] 在 `src/main/features/security/instruction-audit.ts` 里把 `prefilterInstructionRisk` 的文本扫描部分抽成 `prefilterInstructionText(text)`，原来的目录入口改为调用它，行为不变；完成后 T006 通过
-- [ ] T011 实现 `src/main/features/marketplace/template-catalog.ts`：
+- [x] T009 [P] 实现 `src/main/features/connectors/readiness.ts` 的 `connectorReadyForType(uid, connectorType)`，不改 `ConnectorInstance` 的结构；完成后 T005 通过
+- [x] T010 [P] 在 `src/main/features/security/instruction-audit.ts` 里把 `prefilterInstructionRisk` 的文本扫描部分抽成 `prefilterInstructionText(text)`，原来的目录入口改为调用它，行为不变；完成后 T006 通过
+- [x] T011 实现 `src/main/features/marketplace/template-catalog.ts`：
   - `listTemplates(uid, type)`、`getTemplateDetail(uid, type, id)`，复用 `marketplace.ts` 的 `postJson` 和错误分类
   - 映射层：把 Hub 字段转成 `template_types.ts` 里的结构；只有这一层读 Hub 字段名
   - 缓存：存在 `<uid>/local/`，未登录时不读不写
   - 版本门槛：`min_app_version` 高于当前版本时，`creatable: false`，`blocked_reason: 'client_too_old'`
 
   完成后 T007 通过。
-- [ ] T012 在 `src/main/ipc/index.ts` 注册 `templates.catalog.list`、`templates.catalog.detail`（返回结果附带 T010 的 `risk`）、`templates.refs.resolve`；IPC 层只做参数校验。同步在 `test/main/features/recall/ontology-step2-guard.test.ts` 的通道基线里登记这 3 个通道
+- [x] T012 在 `src/main/ipc/index.ts` 注册 `templates.catalog.list`、`templates.catalog.detail`（返回结果附带 T010 的 `risk`）、`templates.refs.resolve`；IPC 层只做参数校验。同步在 `test/main/features/recall/ontology-step2-guard.test.ts` 的通道基线里登记这 3 个通道
 
 **Checkpoint**：`npm run typecheck`、`npm run lint`，以及 T004–T007 全部通过。
 
@@ -85,7 +85,7 @@
 
 ### Tests for User Story 1
 
-- [ ] T013 [P] [US1] 在 `test/main/features/spaces.test.ts` 增加以下用例：
+- [x] T013 [P] [US1] 在 `test/main/features/spaces.test.ts` 增加以下用例：
   - `createSpaceFromTemplate` 在引用都就绪时建好空间、写好资源和旁挂来源文件
   - 有引用未就绪时拒绝，返回 `refs_not_ready` 和明细
   - `project_dir: 'required'` 却没给目录时返回 `project_dir_required`；危险的根目录被拒
@@ -94,7 +94,7 @@
   - 旁挂文件里没有 `space_id` 键时，`_normaliseSpace` 返回 null（锁住旧客户端兼容的前提）
   - 删除空间时一并删除旁挂文件
   - 空间里的额外技能不会出现在智能体可用的技能里（FR-014）
-- [ ] T014 [P] [US1] 在 `test/renderer/` 下新增 `workspace-template-create.test.ts`，覆盖：
+- [x] T014 [P] [US1] 在 `test/renderer/` 下新增 `workspace-template-create.test.ts`，覆盖：
   - 平台模板与内置场景同组，不打标签，没有「角色模板」分组
   - 指令下方提示还有 N 处待补充，点名字能定位
   - 有未补充的留空也不拦创建
@@ -105,30 +105,30 @@
 
 ### Implementation for User Story 1
 
-- [ ] T015 [US1] 在 `src/main/features/spaces.ts` 实现 `createSpaceFromTemplate(uid, { request_id, template, user_inputs, project_dir })`：
+- [x] T015 [US1] 在 `src/main/features/spaces.ts` 实现 `createSpaceFromTemplate(uid, { request_id, template, user_inputs, project_dir })`：
   - 内部沿用 `createSpace` 的语义，一次调用完成建空间、写资源、写来源
   - 先调 `resolveTemplateRefs` 再校验一次，有不就绪的就拒绝
   - 项目目录用 `normaliseSpaceProjectDir` 校验
   - 以 `request_id` 做幂等键
 
   不复用 `createSpaceFromDraft`。
-- [ ] T016 [US1] 在 `src/main/features/spaces.ts` 加 `readSpaceOrigin` / `writeSpaceOrigin`，写入复用 `_writeSpace` 所用的原子写和空间锁，不另写一套文件 IO：文件为 `<space_id>.origin.json`，内容是 `{ template_id, template_name, version, created_at, request_id }`，不含 `space_id`；列表扫描跳过这类文件，删除空间时一并删除；空间详情返回 `origin` 字段。完成后 T013 通过
-- [ ] T017 [US1] 在 `src/main/ipc/index.ts` 注册 `spaces.createFromTemplate`，入参和返回按 contracts/ui-and-ipc.md §1；同步登记到通道基线
-- [ ] T018 [US1] 在 `src/renderer/modules/workspace.js` 的「从模板创建」里接入 `templates.catalog.list({ type: 'workspace' })`：平台模板并入场景组，不打标签；去掉「角色模板」分组；未登录时组内显示一行登录提示；`from_cache` 时显示缓存提示；入口隐藏标志为真时不显示平台模板
-- [ ] T019 [US1] 在 `src/renderer/modules/workspace.js` 的新建空间弹窗里实现预填，界面以 `prototype-v3` 为准：
+- [x] T016 [US1] 在 `src/main/features/spaces.ts` 加 `readSpaceOrigin` / `writeSpaceOrigin`，写入复用 `_writeSpace` 所用的原子写和空间锁，不另写一套文件 IO：文件为 `<space_id>.origin.json`，内容是 `{ template_id, template_name, version, created_at, request_id }`，不含 `space_id`；列表扫描跳过这类文件，删除空间时一并删除；空间详情返回 `origin` 字段。完成后 T013 通过（偏差：旁挂写入没有抽成 `writeSpaceOrigin`，本模块也没有空间锁；并发同 `request_id` 有竞态，见 T052）
+- [x] T017 [US1] 在 `src/main/ipc/index.ts` 注册 `spaces.createFromTemplate`，入参和返回按 contracts/ui-and-ipc.md §1；同步登记到通道基线
+- [x] T018 [US1] 在 `src/renderer/modules/workspace.js` 的「从模板创建」里接入 `templates.catalog.list({ type: 'workspace' })`：平台模板并入场景组，不打标签；去掉「角色模板」分组；未登录时组内显示一行登录提示；`from_cache` 时显示缓存提示；入口隐藏标志为真时不显示平台模板
+- [x] T019 [US1] 在 `src/renderer/modules/workspace.js` 的新建空间弹窗里实现预填，界面以 `prototype-v3` 为准：
   - 预填名称、目标、指令和能力配置
   - 指令下方提示还有 N 处留空，点名字定位到正文
   - 能力条目加「未安装」的弱化标记
   - 文本风险预检命中的内容要标出
-- [ ] T020 [US1] 在 `src/renderer/modules/workspace.js` 实现一步创建（FR-020/021）：
+- [x] T020 [US1] 在 `src/renderer/modules/workspace.js` 实现一步创建（FR-020/021）：
   - 提交时调 `templates.refs.resolve`；有 `needs_fetch` 就弹一键安装确认框
   - 安装逐项调用 S4 现有的安装入口，沿用风险卡和质量确认
   - 全部成功后调 `spaces.createFromTemplate`；任一失败就不创建，显示原因，提供「重试」，只补装没装上的
   - 引用了已停用的 Hub 内容时，让用户选「不带这几项创建」或取消（FR-062）
   - 安装途中关闭确认框：已装好的保留，不创建；下次只补缺的
   - 一键安装确认框和 FR-062 的选择逻辑抽成共享函数，供 T031 复用
-- [ ] T021 [US1] 在 `src/renderer/modules/workspace.js` 的空间设置抽屉最下面显示「由 X 模板创建 · 日期」（FR-033）；「任务」标签页里不显示任何模板相关信息
-- [ ] T022 [P] [US1] 把 US1 的新文案写进 `src/renderer/locales/{zh,en,ja,pt}.json`，四种语言的键要齐全
+- [x] T021 [US1] 在 `src/renderer/modules/workspace.js` 的空间设置抽屉最下面显示「由 X 模板创建 · 日期」（FR-033）；「任务」标签页里不显示任何模板相关信息
+- [x] T022 [P] [US1] 把 US1 的新文案写进 `src/renderer/locales/{zh,en,ja,pt}.json`，四种语言的键要齐全
 
 **Checkpoint**：T013、T014 通过；在本地客户端用模拟数据走通 quickstart 场景 1–3。
 
@@ -282,6 +282,7 @@
 - [ ] T049 按 quickstart「自动化检查」（只用 `npm run test:js`；是否跑全量 `npm test` 按 AGENTS.md 的必要性评估决定并记录理由）和 Develop Gate 全部步骤跑一遍，与 T001 记录的基线对比，确认没有新增失败
 - [ ] T050 在真实客户端确认 plan「风险」里那两处疑似样式问题是否存在：存在就记为变更候选，交给用户决定修不修，不默认顺手修
 - [ ] T051 更新 `specs/010-hub-workspace-task-templates/implementation-notes.md`：写明自动化检查、人工验收、上线分别处于什么状态，三者不互相替代；列出已知问题（例如手建任务仍会在启用时补跑，R7 不覆盖）
+- [ ] T052 [P] 收敛 `spaces.createSpaceFromTemplate` 的写入与并发：把 `<sid>.origin.json` 的写入抽成 `writeSpaceOrigin`（与 `_writeSpace` 同一套原子写并触发 `_notifyDirty`），给同 `request_id` 的并发创建加进程内串行（现在是先查再建，测试只覆盖串行重试），并把「建空间 + 写 extra_agents/extra_skills + 写来源」合成一次写，避免第二次写失败留下半成品
 
 ---
 

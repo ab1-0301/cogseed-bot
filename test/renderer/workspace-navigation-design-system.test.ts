@@ -167,7 +167,8 @@ describe('workspace navigation design-system integration', () => {
     expect(workspaceSource).not.toContain('class="ws-count"');
     expect(workspaceSource).toContain("window.uiIconButton({ label: _t('ws.more_actions_for'");
     expect(workspaceSource).toContain('<p class="ws-space-roles">');
-    expect(workspaceSource.match(/window\.uiButton\(\{ label: _t\('ws\.(enter_space|use_template|use_scene)'/g)).toHaveLength(3);
+    // S5：平台空间模板卡与场景卡同款，复用同一个共享按钮（第 4 处）。
+    expect(workspaceSource.match(/window\.uiButton\(\{ label: _t\('ws\.(enter_space|use_template|use_scene)'/g)).toHaveLength(4);
     expect(workspaceSource).toContain("education: 'book-open'");
     expect(workspaceSource).toContain("writing: 'document-pencil'");
     expect(workspaceSource).toContain("workplace: 'layout-grid'");
