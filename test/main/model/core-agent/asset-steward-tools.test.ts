@@ -64,12 +64,36 @@ async function cloneAssets(
   startIndex = 0,
 ) {
   const store = await import('../../../../src/main/features/recall/store');
+  const [{ getMessagesPage }, { cognitionMessageSourceRef }] = await Promise.all([
+    import('../../../../src/main/features/chats'),
+    import('../../../../src/main/features/recall/source-locator'),
+  ]);
+  // 克隆会改写 id/candidateId，formation proof 不再成立；给复制过来的合成
+  // 消息引用补上 locator/sourceVersion，让来源可用性按真实消息解析。
+  const baseEvidenceRefs = Array.isArray(base.evidenceRefs)
+    ? base.evidenceRefs as Array<Record<string, unknown>> : [];
+  const sessions = [...new Set([
+    ...(Array.isArray(base.sourceSessionIds) ? base.sourceSessionIds as string[] : []),
+    ...baseEvidenceRefs
+      .filter(ref => ref.kind === 'conversation' && ref.subtype === 'session' && typeof ref.id === 'string')
+      .map(ref => ref.id as string),
+  ])];
+  const evidenceRefs = await Promise.all(baseEvidenceRefs.map(async (ref) => {
+    if (ref.kind !== 'conversation' || ref.subtype !== 'message' || ref.locator || ref.sourceVersion) return ref;
+    for (const cid of sessions) {
+      const page = await getMessagesPage(TEST_UID, cid, 100);
+      const message = page.history.find(row => cognitionMessageSourceRef(cid, row).id === ref.id);
+      if (message) return cognitionMessageSourceRef(cid, message);
+    }
+    throw new Error(`fixture message source not found: ${String(ref.id)}`);
+  }));
   const ids: string[] = [];
   for (let offset = 0; offset < count; offset += 1) {
     const index = startIndex + offset;
     const id = `aa-fixture${String(index).padStart(3, '0')}`;
     await store.writeRecallJsonRecord(TEST_UID, 'ability-assets', id, {
       ...base,
+      evidenceRefs,
       id,
       candidateId: `cand-fixture${index}`,
       title: `夹具资产 ${index}`,
@@ -484,7 +508,9 @@ describe('写工具（US-402）', () => {
     expect(row.actor).toBe('ai');
     expect(row.reason).toBe('用户要求把这条改清楚点');
     expect(row.before).toContain('statement=');
-    expect(row.after).toContain('灰度范围');
+    // 台账摘要只留字段名与字数，不复写正文；新正文 17 字且版本升到 v2。
+    expect(row.after).toContain('statement=17 字');
+    expect(row.after).toContain('version=2');
   });
 
   it('仅提议模式即使正文匹配用户原话也不生效，且提议可查', async () => {

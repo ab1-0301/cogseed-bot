@@ -394,7 +394,7 @@ describe('dingtalk / wecom catalog entries', () => {
       expect(transport.args[0]).toMatch(/\/bin\/cli-bridge-mcp-server\.cjs$/);
       expect(transport.args[1]).toBe(dialect);
       // Credential-owning: nothing token-shaped is forwarded into the child env.
-      expect(Object.keys(transport.env || {}).sort()).toEqual(['COGSEED_NODE', 'COGSEED_PC_DIR', 'ELECTRON_RUN_AS_NODE']);
+      expect(Object.keys(transport.env || {}).sort()).toEqual(['COGSEED_NODE', 'COGSEED_PC_DIR', 'ELECTRON_RUN_AS_NODE', 'NODE_PATH']);
     }
   });
 

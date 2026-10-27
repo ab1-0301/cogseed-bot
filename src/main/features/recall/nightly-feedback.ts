@@ -8,23 +8,26 @@ import { safeId } from '../../storage';
 import { updateRecallJsonRecord, readRecallJsonRecord } from './store';
 import type { RecallJsonRecord } from './types';
 
+import { validGroupExecutionSource, type GroupExecutionResultSource } from './execution-result-content';
 const log = createLogger('recall.nightly-feedback');
 
 export interface NightlyFeedbackRecord extends RecallJsonRecord {
   id: string; conversationId: string; messageId: string; assetId: string; assetVersion: string;
   taskRunId: string; feedback: 'positive' | 'negative' | 'neutral' | 'invalid' | 'rework';
+  resultSource?: GroupExecutionResultSource;
   note?: string; status: 'queued' | 'admitted'; createdAt: string; updatedAt: string; captureId?: string;
 }
-export type NightlyFeedbackObservation = Pick<NightlyFeedbackRecord, 'id' | 'messageId' | 'assetId' | 'assetVersion' | 'taskRunId' | 'feedback' | 'updatedAt' | 'note'>;
+export type NightlyFeedbackObservation = Pick<NightlyFeedbackRecord, 'id' | 'messageId' | 'assetId' | 'assetVersion' | 'taskRunId' | 'feedback' | 'updatedAt' | 'note' | 'resultSource'>;
 const collection = 'nightly-feedback';
 
 export async function queueNightlyFeedback(userId: string, input: Omit<NightlyFeedbackObservation, 'id' | 'updatedAt'> & { conversationId: string; observedAt?: string }) {
   if (![userId, input.conversationId, input.messageId, input.assetId, input.taskRunId].every(safeId)
     || !/^\d{1,9}$/.test(input.assetVersion) || !['positive', 'negative', 'neutral', 'invalid', 'rework'].includes(input.feedback))
     throw new Error('invalid nightly feedback reference');
+  if (input.resultSource && (!validGroupExecutionSource(input.resultSource) || input.resultSource.conversationId !== input.conversationId)) throw new Error('invalid feedback execution source');
   if (input.note !== undefined && (typeof input.note !== 'string' || input.note.length > 4000)) throw new Error('invalid feedback note');
   if (input.observedAt !== undefined && !Number.isFinite(Date.parse(input.observedAt))) throw new Error('invalid feedback observation time');
-  const id = 'nf-' + createHash('sha256').update(JSON.stringify([input.conversationId, input.messageId, input.assetId, input.assetVersion])).digest('hex').slice(0, 24);
+  const id = 'nf-' + createHash('sha256').update(JSON.stringify([input.conversationId, input.messageId, input.assetId, input.assetVersion, ...(input.resultSource ? [input.resultSource.executionId] : [])])).digest('hex').slice(0, 24);
   const now = input.observedAt ? new Date(input.observedAt).toISOString() : new Date().toISOString();
   const { observedAt: _observedAt, ...event } = input;
   return updateRecallJsonRecord(userId, collection, id, current => current && (typeof current.updatedAt === 'string'
@@ -43,6 +46,7 @@ export async function queuedNightlyFeedback(userId: string): Promise<NightlyFeed
 }
 export function feedbackObservation(record: NightlyFeedbackRecord): NightlyFeedbackObservation {
   return { id: record.id, messageId: record.messageId, assetId: record.assetId, assetVersion: record.assetVersion,
+    ...(record.resultSource ? { resultSource: record.resultSource } : {}),
     taskRunId: record.taskRunId, feedback: record.feedback, updatedAt: record.updatedAt, ...(record.note ? { note: record.note } : {}) };
 }
 export async function admitNightlyFeedback(userId: string, observation: NightlyFeedbackObservation, captureId: string): Promise<boolean> {

@@ -94,7 +94,7 @@ app.whenReady().then(async () => {
     await Promise.race([bootReady, delay(15000).then(() => { throw new Error('Renderer boot did not complete'); })]);
     await js(`(async()=>{await loadRendererFeature('recall');setView('recall');await CogAssets.loadRoute();CogAssets.router.go({name:'activity',candidateId:${JSON.stringify(candidateId)}});})()`);
     await waitFor('ontology review', () => js(`!!document.querySelector('[data-act="cand-adopt-with-form"]:not([disabled])')`));
-    check('read view shows actual result, previous value and update identity without empty cognition fields', await js(`(() => { const card=document.querySelector('.ca-activity-detail');return card.textContent.includes(${JSON.stringify(description)}) && card.querySelector('.ca-library-facts').textContent.includes('本体记录') && card.querySelector('.ca-library-facts').textContent.includes('建议更新 · 基于 v1') && card.textContent.includes('未记录') && !card.querySelector('input,textarea,select') && !card.textContent.includes('使用边界') && !card.querySelector('.ca-review-changes').textContent.includes('允许的主体类型'); })()`));
+    check('read view shows actual result, previous value and update identity without empty cognition fields', await js(`(() => { const card=document.querySelector('.ca-activity-detail');const facts=card.querySelector('.ca-library-facts').textContent;return card.textContent.includes(${JSON.stringify(description)}) && facts.includes('本体记录') && facts.includes('基于 v1') && card.querySelector('.ca-review-action')?.textContent.includes('建议更新') && card.textContent.includes('未记录') && !card.querySelector('input,textarea,select') && !card.textContent.includes('使用边界') && !card.querySelector('.ca-review-changes').textContent.includes('允许的主体类型'); })()`));
     check('footer has four named actions and result is visible above the fold', await js(`(() => { const buttons=[...document.querySelectorAll('.ca-activity-detail-footer button')];const body=document.querySelector('.ca-review-ontology-change .content-text').getBoundingClientRect();return buttons.length===4 && buttons.every(b=>b.textContent.trim()) && body.bottom<document.querySelector('.ca-activity-detail-footer').getBoundingClientRect().top; })()`));
     check('detail type scale and white reading surface match the library contract', await js(`(() => {
       const q=s=>document.querySelector(s), css=s=>getComputedStyle(q(s));
@@ -102,7 +102,7 @@ app.whenReady().then(async () => {
       return card.width===400 && facts.top>=title.bottom && css('.ca-detail-head h2').fontSize==='18px'
         && css('.ca-review-ontology h3').fontSize==='14px' && css('.ca-review-ontology-change .content-text').fontSize==='15px'
         && css('.ca-review-ontology-change .content-text').lineHeight==='24px' && !q('.ca-detail-after,.ca-detail-before')
-        && [...q('.ca-detail-body').querySelectorAll('details')].every(el=>!el.open);
+        && [...q('.ca-detail-body').querySelectorAll('details[data-activity-disclosure]')].every(el=>!el.open);
     })()`));
     outcome.geometry = await js(`['.ca-detail-head','.ca-detail-body','.ca-review-ontology','.ca-review-ontology-change'].map(s=>{const e=document.querySelector(s),c=getComputedStyle(e),r=e.getBoundingClientRect();return {selector:s,top:r.top,bottom:r.bottom,padding:c.padding,margin:c.margin,gap:c.gap,display:c.display};})`);
     await capture('ontology-review-desktop');

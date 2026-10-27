@@ -75,6 +75,49 @@ async function _hubStatus() {
 // ── 渲染 ─────────────────────────────────────────────────────────────────
 
 let _hubRenderGeneration = 0;
+// 最近一次成功渲染的数据快照。语言切换只重绘，不重新拉取身份数据
+// （hub-account.me 昵称 / 设备 / 授权），i18n-change 不应产生网络读取。
+let _hubAccountView = null;
+
+/** 用已取到的数据绘制账号卡；文案在绘制时经 t() 解析，因此可安全重绘。 */
+function _renderHubAccountView(view) {
+  const card = document.getElementById('hub-account-card');
+  if (!card || _nicknameCtx || !view) return;
+  _hubAccountView = view;
+  if (view.kind === 'unavailable') {
+    card.innerHTML = `<div class="settings-empty">${_escapeHtml(t('hub.account.unavailable'))}</div>`;
+    return;
+  }
+  if (view.kind === 'gate') {
+    card.innerHTML = `
+      <div class="settings-section-head">${_escapeHtml(t('hub.account.title'))}</div>
+      <div class="settings-empty">${_escapeHtml(t('hub.account.release_gate_closed'))}</div>
+    `;
+    return;
+  }
+  if (view.kind === 'signed-out') {
+    card.innerHTML = _signedOutCard(view.status);
+    _bindSignIn(card);
+    return;
+  }
+  card.innerHTML = _signedInCard(view.status, view.devices, view.consents, view.displayName, view.loginId, view.phoneMasked);
+  _bindSignedIn(card, { phoneMasked: view.phoneMasked, displayName: view.displayName, accountId: view.status.account_id });
+}
+
+// i18n-change 的本地重绘入口：沿用上一次的数据快照，只替换文案；
+// 只有快照缺失（或上次是“服务不可用”）时才回源，避免语言切换重新拉取昵称。
+function _repaintHubAccount() {
+  if (_nicknameCtx) return;
+  const card = document.getElementById('hub-account-card');
+  if (!card) return;
+  if (_deletionCtx) { _renderDeletion(card); return; }
+  if (_hubAccountView && _hubAccountView.kind !== 'unavailable') {
+    _renderHubAccountView(_hubAccountView);
+    return;
+  }
+  void _renderHubAccount();
+}
+
 async function _renderHubAccount() {
   if (_nicknameCtx) return; // Preserve the shared modal's connected return-focus trigger.
   const generation = ++_hubRenderGeneration;
@@ -91,15 +134,12 @@ async function _renderHubAccount() {
   if (!status) {
     // 注销流程进行中：状态刷新失败也不打断流程（切窗口后焦点刷新的重渲染）。
     if (_deletionCtx) { _renderDeletion(card); return; }
-    card.innerHTML = `<div class="settings-empty">${_escapeHtml(t('hub.account.unavailable'))}</div>`;
+    _renderHubAccountView({ kind: 'unavailable' });
     return;
   }
 
   if (status.release_enabled === false) {
-    card.innerHTML = `
-      <div class="settings-section-head">${_escapeHtml(t('hub.account.title'))}</div>
-      <div class="settings-empty">${_escapeHtml(t('hub.account.release_gate_closed'))}</div>
-    `;
+    _renderHubAccountView({ kind: 'gate' });
     return;
   }
 
@@ -107,8 +147,7 @@ async function _renderHubAccount() {
     // 真实登出/注销（会话已失效）：丢弃进行中的注销流程，呈现未登录态。
     _stopDeletionCountdown();
     _deletionCtx = null;
-    card.innerHTML = _signedOutCard(status);
-    _bindSignIn(card);
+    _renderHubAccountView({ kind: 'signed-out', status });
     return;
   }
 
@@ -148,8 +187,7 @@ async function _renderHubAccount() {
   }
 
   if (_nicknameCtx || generation !== _hubRenderGeneration) return; // Keep the return-focus trigger.
-  card.innerHTML = _signedInCard(status, devices, consents, displayName, loginId, phoneMasked);
-  _bindSignedIn(card, { phoneMasked, displayName, accountId: status.account_id });
+  _renderHubAccountView({ kind: 'signed-in', status, devices, consents, displayName, loginId, phoneMasked });
 }
 
 function _signedOutCard(status) {
@@ -744,7 +782,7 @@ window.addEventListener('focus', () => {
 window.addEventListener('i18n-change', () => {
   _relocalizeNicknameModal();
   const pane = document.querySelector('.settings-tab-pane[data-settings-pane="account"]');
-  if (pane && !pane.hidden) void _renderHubAccount();
+  if (pane && !pane.hidden) _repaintHubAccount();
 });
 
 // deep link 登录完成的推送事件。`start_login` 在打开浏览器时就已返回，登录真正

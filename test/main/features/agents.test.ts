@@ -460,6 +460,29 @@ describe('agents › normalizeAgent', () => {
     expect(norm?.enabled_connectors).toEqual(['github', 'notion']);
   });
 
+  // 回归（fail-open）：此前 `if (filtered.length)` 会把空数组丢掉，于是
+  // "明确禁止全部连接器" 被规范化成 "未声明"，而运行时的未声明语义是
+  // "继承 commander 的可见性" —— 一个想收权的声明反而放开了全部。
+  // 空数组必须原样保留，`[]` 与 `undefined` 在连接器可见性上不同义。
+  it('keeps an explicitly empty enabled_connectors list', async () => {
+    const a = await loadAgents();
+    const norm = a.normalizeAgent({
+      agent_id: 'x', name: 'N',
+      enabled_connectors: [],
+    } as any, 'custom');
+    expect(norm?.enabled_connectors).toEqual([]);
+  });
+
+  it('drops enabled_connectors when all ids are invalid but the field was non-empty', async () => {
+    const a = await loadAgents();
+    const norm = a.normalizeAgent({
+      agent_id: 'x', name: 'N',
+      enabled_connectors: ['../evil', '', 42],
+    } as any, 'custom');
+    // 全是垃圾 id → 归零（拒绝全部），不得回退成 undefined（那会变成继承全部）
+    expect(norm?.enabled_connectors).toEqual([]);
+  });
+
   it('normalizes rich profile fields and design aliases', async () => {
     const a = await loadAgents();
     const norm = a.normalizeAgent({
@@ -2470,6 +2493,45 @@ describe('agents › list cache invalidation', () => {
     expect(await restarted.listAgents()).toEqual([]);
   });
 
+  it('does not treat runtime-data dirs without agent.json as malformed sources', async () => {
+    writeCustomAgent('persisted-agent', { name: 'Persisted Agent' });
+    // Using any agent creates cloud/agents/<id>/ with runtime stats only — no agent.json.
+    const runtimeDir = path.join(customAgentsDir(), 'used-hub-agent');
+    fs.mkdirSync(path.join(runtimeDir, 'meta'), { recursive: true });
+    fs.writeFileSync(path.join(runtimeDir, 'runtime_stats.json'), '{}');
+    const a = await loadAgents();
+    expect((await a.listAgents()).map((x) => x.name)).toEqual(['Persisted Agent']);
+
+    const hubDir = path.join(builtinAgentsDir(), 'hub-agent');
+    fs.mkdirSync(hubDir, { recursive: true });
+    fs.writeFileSync(path.join(hubDir, 'agent.json'), JSON.stringify({
+      agent_id: 'hub-agent', name: 'Hub Agent', description: '', workflow: '',
+    }));
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(builtinAgentsDir(), later, later);
+    expect((await a.listAgents()).map((x) => x.name).sort()).toEqual(['Hub Agent', 'Persisted Agent']);
+  });
+
+  it('Hub uninstall clears the list cache even while a malformed source keeps the snapshot', async () => {
+    writeCustomAgent('persisted-agent', { name: 'Persisted Agent' });
+    const hubDir = path.join(builtinAgentsDir(), 'hub-agent');
+    fs.mkdirSync(hubDir, { recursive: true });
+    fs.writeFileSync(path.join(hubDir, 'agent.json'), JSON.stringify({
+      agent_id: 'hub-agent', name: 'Hub Agent', description: '', workflow: '',
+    }));
+    const a = await loadAgents();
+    expect((await a.listAgents()).map((x) => x.name).sort()).toEqual(['Hub Agent', 'Persisted Agent']);
+
+    // A genuinely malformed source keeps the last known-good snapshot (cache contract above).
+    const brokenDir = path.join(customAgentsDir(), 'broken-agent');
+    fs.mkdirSync(brokenDir, { recursive: true });
+    fs.writeFileSync(path.join(brokenDir, 'agent.json'), '{not-json');
+
+    const marketplace = await import('../../../src/main/features/marketplace');
+    await marketplace.uninstallMarketplaceAgentForUser(TEST_UID, 'hub-agent');
+    expect((await a.listAgents()).map((x) => x.name)).toEqual(['Persisted Agent']);
+  });
+
   it('picks up newly created agents on next listAgents', async () => {
     const a = await loadAgents();
     expect(await a.listAgents()).toEqual([]);
@@ -2667,5 +2729,34 @@ describe('agents › default execution config (default_model / default_thinking)
     const agent = await a.getAgent('abc');
     expect(agent?.default_model).toBeUndefined();
     expect(agent?.default_thinking).toBeUndefined();
+  });
+});
+
+describe('agents › user-disabled dependencies (S4 FR-027)', () => {
+  it('marks an agent deps_blocked with reason user_disabled while a skill it uses is turned off', async () => {
+    writeCustomAgent('report-agent', { skill_list: ['invoice-extract', 'other'] });
+    const agents = await loadAgents();
+    const ce = await import('../../../src/main/features/component_enabled');
+    const find = async () => (await agents.listAgentsForUser(TEST_UID)).find((a) => a.agent_id === 'report-agent') as any;
+
+    expect((await find()).dependency_state).toBeUndefined();
+    ce.setSkillEnabled(TEST_UID, 'invoice-extract', false);
+    expect((await find()).dependency_state).toEqual({
+      status: 'deps_blocked', ids: ['invoice-extract'], reasons: { 'invoice-extract': 'user_disabled' },
+    });
+    ce.setSkillEnabled(TEST_UID, 'invoice-extract', true);
+    expect((await find()).dependency_state).toBeUndefined();
+  });
+
+  it('resolves a skill listed by name to its id (older agents write names)', async () => {
+    writeSkillOnDisk('invoice-extract', 'invoice-extractor');
+    writeCustomAgent('legacy-agent', { skill_list: ['invoice-extractor'] });
+    const agents = await loadAgents();
+    const ce = await import('../../../src/main/features/component_enabled');
+    ce.setSkillEnabled(TEST_UID, 'invoice-extract', false);
+    const agent = (await agents.listAgentsForUser(TEST_UID)).find((a) => a.agent_id === 'legacy-agent') as any;
+    expect(agent.dependency_state).toEqual({
+      status: 'deps_blocked', ids: ['invoice-extract'], reasons: { 'invoice-extract': 'user_disabled' },
+    });
   });
 });

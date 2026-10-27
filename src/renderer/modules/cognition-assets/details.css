@@ -53,14 +53,14 @@
 }
 /* Content has intrinsic height. Tall cards must not distribute spare height
  * between paragraphs, and short windows must scroll instead of shrinking text. */
-#ca-root #ca-scroll .ca-detail-card .ca-detail-body :is(section,article,details,dl,.card,.sect-block,.ca-review-content,.ca-review-formation,.ca-activity-processing) {
+#ca-root #ca-scroll .ca-detail-card .ca-detail-body :is(section,article,details,dl,.card,.sect-block,.ca-review-content,.ca-review-formation,.ca-review-result,.ca-activity-processing) {
   flex: 0 0 auto;
   min-width: 0;
   margin: 0;
   max-width: 100%;
 }
 #ca-root #ca-scroll .ca-detail-card .ca-detail-body > * { flex-shrink: 0; min-width: 0; max-width: 100%; }
-#ca-root #ca-scroll .ca-detail-card .ca-detail-body :is(section,article,.ca-review-content,.ca-review-formation,.ca-prototype-boundaries,.ca-detail-after,.ca-detail-before) {
+#ca-root #ca-scroll .ca-detail-card .ca-detail-body :is(section,article,.ca-review-content,.ca-review-formation,.ca-review-result,.ca-prototype-boundaries,.ca-detail-after,.ca-detail-before) {
   display: flex;
   flex-direction: column;
   align-items: stretch;

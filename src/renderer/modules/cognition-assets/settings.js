@@ -77,7 +77,7 @@
         disabled: !supported || autoApprovalSaving, attrs: { 'data-act': 'auto-approval-toggle' },
       })}`,
       bodyHtml: `<p class="note">${esc(T('cognition.settings_auto_confirmation_hint', '默认关闭。开启后，原文依据完整、范围明确且无冲突的认知和 A/R 更新可自动保存；T 结构变化、冲突和不确定内容仍需人工确认。'))}</p>
-        <p class="note">${esc(T('cognition.settings_auto_confirmation_history', '自动保存也会留下处理依据、来源和版本；可在系统活动的“已处理”查看，再到认知详情修改、暂停或撤回。'))}</p>
+        <p class="note">${esc(T('cognition.settings_auto_confirmation_history', '自动保存也会留下处理依据、来源和版本；可在认知生长的“已处理”查看，再到认知详情修改、暂停或撤回。'))}</p>
         ${known && !supported ? `<p class="note" role="status">${esc(T('cognition.settings_auto_confirmation_unavailable', '当前运行版本尚不支持自动确认；请保持逐条确认。'))}</p>` : ''}
         <p class="note">${esc(flowNote)}</p>`,
     });

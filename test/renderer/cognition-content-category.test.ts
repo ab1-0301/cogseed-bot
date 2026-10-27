@@ -36,15 +36,20 @@ describe('内容分类接入我的认知与系统活动', () => {
     expect(loaded.ns.library.filtered()).toHaveLength(17);
   });
 
-  it('分类详情、模型形成候选和草稿选项一致，终态只读且分类不改变能力', () => {
+  it('分类详情、模型形成候选和草稿选项一致，终态只读且分类不改变能力', async () => {
     const candidate = { ...nightlyFormation(), id: 'model-a', suggestedType: 'cognition', contentCategory: 'template', summary: '周报模板', judgment: '先核对来源，再采用内容。', suggestedScope: 'general', status: 'pending_review', capabilities: { countsAsPending: true, canEdit: true, canPromote: false, canReject: true } };
-    const loaded = loadCognitionAssets({ assets: [asset('a', { contentCategory: 'rule' })], candidates: [candidate] }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ assets: [asset('a', { contentCategory: 'rule' })], candidates: [candidate] }, { name: 'activity', candidateId: 'model-a' });
+    const readMode = loaded.render();
+    expect(readMode).toContain('模板');
+    expect(readMode).not.toContain('data-f="contentCategory"');
+    await loaded.ns.activityController.handleClick({ dataset: { act: 'activity-edit', id: candidate.id }, getAttribute: () => null });
     const pending = loaded.render();
     expect(categoryOption(pending, 'template')).toBe(true);
     expect(pending).toContain('data-f="contentCategory"');
     for (const value of ['rule', 'preference', 'template', 'method', 'lesson', 'unclassified']) expect(pending).toContain(`<option value="${value}"`);
     for (const value of ['understanding', 'experience_method', 'fact']) expect(pending).not.toContain(`<option value="${value}"`);
-    expect(pending.match(/<button[^>]*data-act="cand-adopt-with-form"[^>]*>/)?.[0]).toContain('disabled');
+    expect(readMode.match(/<button[^>]*data-act="cand-adopt-with-form"[^>]*>/)?.[0]).toContain('disabled');
+    expect(pending).toContain('data-act="activity-save-draft"');
     const detail = loaded.ns.renderLibraryAssetDetail(loaded.store.assets[0], {});
     expect(detail).toContain('规则');
     expect(detail).not.toContain('理解与判断');
@@ -52,10 +57,14 @@ describe('内容分类接入我的认知与系统活动', () => {
     expect(categoryOption(draft, 'rule')).toBe(true);
     Object.assign(loaded.store.assetEditDrafts.a, { contentCategory: 'unclassified' });
     expect(categoryOption(loaded.ns.renderLibraryAssetDetail(loaded.store.assets[0], { assetEdit: '1' }), 'unclassified')).toBe(true);
-    Object.assign(candidate, { status: 'confirmed', capabilities: { isTerminal: true } });
+    Object.assign(candidate, { status: 'confirmed', capabilities: { isTerminal: true }, promotedAssetId: 'asset-a' });
+    // 终态分类只在详情顶部 facts，compact formCard 正文不再重复分类行
+    const terminalPage = loadCognitionAssets({ assets: [asset('a', { contentCategory: 'rule' })], candidates: [candidate] }, { name: 'activity', activityView: 'done', candidateId: 'model-a' }).render();
+    expect(terminalPage).toContain('class="ca-library-facts"');
+    expect(terminalPage.slice(terminalPage.indexOf('class="ca-library-facts"'), terminalPage.indexOf('ca-activity-detail-body'))).toContain('模板');
     const terminal = loaded.ns.candidate.formCard(candidate, { compact: true });
-    expect(terminal).toContain('模板');
     expect(terminal).not.toContain('data-f="contentCategory"');
+    expect(terminal).not.toMatch(/<div class="field"><span>分类<\/span>/);
   });
 
   it('仅分类变化也保存新版本，传现有版本锁；冲突保留分类草稿', async () => {
@@ -83,7 +92,8 @@ describe('内容分类接入我的认知与系统活动', () => {
 
   it('系统活动分类编辑进入草稿并通过既有保存修改入口传给后端', async () => {
     const candidate = { ...nightlyFormation(), id: 'candidate-a', suggestedType: 'cognition', summary: '核对方法', judgment: '先核对来源，再采用内容。', suggestedScope: 'general', status: 'pending_review', capabilities: { countsAsPending: true, canEdit: true, canPromote: true } };
-    const loaded = loadCognitionAssets({ candidates: [candidate] }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ candidates: [candidate] }, { name: 'activity', candidateId: 'candidate-a' });
+    await loaded.ns.activityController.handleClick({ dataset: { act: 'activity-edit', id: candidate.id }, getAttribute: () => null });
     const card = { dataset: { candId: candidate.id, candType: 'cognition' }, querySelector: (selector: string) => selector === '[data-f="contentCategory"]' ? { value: 'method' } : null };
     loaded.ns.activityController.handleInput({ target: { dataset: { f: 'contentCategory' }, value: 'method', closest: () => card } });
     expect(categoryOption(loaded.render(), 'method')).toBe(true);

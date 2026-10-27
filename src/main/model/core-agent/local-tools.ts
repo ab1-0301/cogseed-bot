@@ -287,6 +287,8 @@ async function markdownWritePreflight(opts: LocalToolsOpts, operation: 'write_fi
     const missing = decision.checks.filter(check => check.status === 'blocked' && check.reasonCode === 'required_section_missing')
       .flatMap(check => check.sectionName ? [check.sectionName] : []);
     const message = missing.length ? t('ontology.operation.required_sections_missing', { sections: [...new Set(missing)].join('、') })
+      : decision.checks.some(check => check.status === 'blocked' && check.reasonCode === 'operation_adapter_missing')
+        ? t('ontology.operation.adapter_missing')
       : t('ontology.operation.conditions_unresolved');
     return { content: errText('E_ONTOLOGY_OPERATION_PRECONDITION', message), isError: true };
   } catch {
@@ -360,14 +362,22 @@ function translateFixedBashError(result: ToolResult): ToolResult {
 }
 
 const BASH_PRODUCED_SCAN_LIMIT = 5000;
+// 产出检测（bash 前后快照 diff）跳过的目录。工作区可能是用户自己的代码仓库
+// （空间绑定本地项目目录 / 会话绑定 coding_project_dir），所以名单按"仓库垃圾
+// 目录 + 构建产物目录"两类收集：前者是依赖/缓存，后者是编译输出——跑一次
+// `npm run build` / `cargo build` 会把成千上万个生成文件算成"AI 产出"，
+// 把产物列表冲垮。源码目录（src/lib/app/bin…）一律不跳。
 const BASH_PRODUCED_SKIP_DIRS = new Set([
   '.cache',
   '.cogseed-scratch',
   '.git',
+  '.gradle',
   '.hg',
   '.idea',
   '.mypy_cache',
   '.next',
+  '.nuxt',
+  '.output',
   '.parcel-cache',
   '.pytest_cache',
   '.ruff_cache',
@@ -377,7 +387,14 @@ const BASH_PRODUCED_SKIP_DIRS = new Set([
   '.vs',
   '.vscode',
   '__pycache__',
+  'build',
+  'coverage',
+  'dist',
   'node_modules',
+  'out',
+  'Pods',
+  'target',
+  'vendor',
   'venv',
 ]);
 const BASH_PRODUCED_SKIP_FILES = new Set([

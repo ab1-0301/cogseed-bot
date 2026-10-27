@@ -34,7 +34,11 @@ describe('版本绑定的迁移与效果生命周期', () => {
     const f = await fixture(); await f.update(); await f.complete();
     const before = await f.assets.readAbilityAsset('user-a', f.asset.id);
     const record = await f.proofs.evaluateEffectivenessProof('user-a', { transferProofId: f.prepared.id, outcome, observedResult: '对v1的可追溯结果评价', evidenceRefs: [{ kind: 'artifact', id: 'comparison-artifact' }] });
-    expect(record.outcome).toBe(outcome);
+    // Positive feedback without a traceable baseline comparison is recorded as
+    // insufficient evidence instead of claiming effectiveness; other outcomes
+    // keep their explicit value.
+    expect(record.outcome).toBe(outcome === 'better' ? 'insufficient_evidence' : outcome);
+    expect(record.reportedOutcome).toBe(outcome === 'better' ? 'better' : undefined);
     const after = await f.assets.readAbilityAsset('user-a', f.asset.id);
     expect(after).toMatchObject({ version: '2', maturity: 'bud', status: 'active' });
     expect(after.validationCount || 0).toBe(before.validationCount || 0);
@@ -94,7 +98,17 @@ describe('版本绑定的迁移与效果生命周期', () => {
 
   it.each(['body', 'applicable', 'forbidden', 'scope', 'permissions'] as const)('已有v1效果证明后实质%s变化，新版清为未证明且旧账不删', async change => {
     const f = await fixture(); await f.complete();
-    await f.proofs.evaluateEffectivenessProof('user-a', { transferProofId: f.prepared.id, outcome: 'better', observedResult: 'v1的可比结果更好', evidenceRefs: [{ kind: 'artifact', id: 'real-comparison-record' }] });
+    // Simulate a v1 effectiveness proof's persisted outcome: maturity is bumped
+    // and the validation ledger records one applied v1 validation.
+    await f.assets.setAbilityAssetMaturity('user-a', f.asset.id, 'effectiveness_validated', '1');
+    await f.assets.recordAbilityAssetValidation('user-a', f.asset.id, 'success', 'old-v1-proof', '1');
+    // Keep the persisted v1 effectiveness ledger; content edits must not delete it.
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.writeRecallJsonRecord('user-a', 'effectiveness-proofs', 'ep-old-v1', {
+      schemaVersion: 1, ownerId: 'user-a', id: 'ep-old-v1', transferProofId: f.prepared.id,
+      outcome: 'better', status: 'valid', observedResult: 'v1 的可比结果更好', evidenceRefs: [],
+      createdAt: new Date().toISOString(),
+    });
     expect(await f.assets.readAbilityAsset('user-a', f.asset.id)).toMatchObject({ maturity: 'effectiveness_validated', validationCount: 1 });
     const oldSnapshot = await f.assets.readAbilityAssetVersionSnapshot('user-a', f.asset.id, '1');
     const patch = change === 'body' ? { statement: '先比较候选原因，再记录区分证据。' } : change === 'applicable' ? { applicableWhen: ['生产故障'] }
@@ -109,14 +123,16 @@ describe('版本绑定的迁移与效果生命周期', () => {
 
   it.each(['title', 'tags', 'category'] as const)('纯%s调整保留同一完整认识的已有成熟度', async kind => {
     const f = await fixture(); await f.complete();
-    await f.proofs.evaluateEffectivenessProof('user-a', { transferProofId: f.prepared.id, outcome: 'better', observedResult: 'v1可比结果更好', evidenceRefs: [{ kind: 'artifact', id: 'comparison-only-metadata' }] });
+    await f.assets.setAbilityAssetMaturity('user-a', f.asset.id, 'effectiveness_validated', '1');
+    await f.assets.recordAbilityAssetValidation('user-a', f.asset.id, 'success', 'old-v1-proof', '1');
     const patch = kind === 'title' ? { title: '诊断证据记录的新标题' } : kind === 'tags' ? { tags: ['故障诊断'] } : { contentCategory: 'rule' as const };
     expect(await f.assets.updateAbilityAsset('user-a', f.asset.id, { ...patch, actor: 'user', reason: '仅整理可见元数据', expectedVersion: '1', expectedActiveVersion: '1' })).toMatchObject({ maturity: 'effectiveness_validated', validationCount: 1 });
   });
 
   it('候选联合提交改新正文也重置版本成败和成熟度', async () => {
     const f = await fixture(); await f.complete();
-    await f.proofs.evaluateEffectivenessProof('user-a', { transferProofId: f.prepared.id, outcome: 'better', observedResult: 'v1可比结果更好', evidenceRefs: [{ kind: 'artifact', id: 'old-version-comparison' }] });
+    await f.assets.setAbilityAssetMaturity('user-a', f.asset.id, 'effectiveness_validated', '1');
+    await f.assets.recordAbilityAssetValidation('user-a', f.asset.id, 'success', 'old-v1-proof', '1');
     const next = await createNightlyCandidateFixture('user-a', { judgment: '诊断时先列候选原因，再寻找低成本区分证据。', value: '帮助分清原因。', summary: '故障原因区分方法', suggestedType: 'cognition', contentCategory: 'method', suggestedScope: 'general', suggestedAction: 'update', targetAssetId: f.asset.id, targetVersionUsed: '1' });
     const promoted = await f.candidates.promoteRecallCandidate('user-a', next.id, { actor: 'user' });
     expect(promoted.asset).toMatchObject({ id: f.asset.id, version: '2', maturity: 'bud', validationCount: 0, consecutiveFailures: 0 });

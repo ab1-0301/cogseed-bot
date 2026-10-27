@@ -7,9 +7,8 @@ import type { SkillVersionRecord } from '../skills/version-store';
 import { listCognitionReuseReceipts } from './receipts-adapter';
 import type { CognitionSkillRollbackPreview, SkillCognitionSummary } from './types';
 
-// P-r1-1：原这里调候选列表适配器（{ skillId, status: 'pending' }）算
-// pendingCandidateCount——候选源不携带 skill 归因，过滤恒空、计数恒 0（且渲染
-// 零消费），死调用与恒 0 字段已一并删除。
+// 候选列表适配器（{ skillId, status: 'pending' }）不能用于 pendingCandidateCount：
+// 候选源不携带 skill 归因，过滤恒空、计数恒 0，且渲染层没有消费方。
 export async function getSkillCognitionSummary(userId: string, skillId: string): Promise<SkillCognitionSummary> {
   const [versions, receipts, bindings] = await Promise.all([
     listSkillVersions(userId, skillId),

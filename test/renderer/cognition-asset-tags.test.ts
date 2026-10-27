@@ -1,16 +1,9 @@
 /**
- * 标签系统渲染层用例（specs/012 T014，US-201 渲染段）。
+ * 标签系统渲染层退役用例（specs/012 收口）。
  *
- * 两条腿（照 chat-asset-approval-card.test.ts 先例）：
- *  1. **真实调用级**：vm 沙箱装载真的共享控件（ui-button/ui-status/ui-form/
- *     ui-empty/ui-segmented-control）+ 真的中文词条 + cognition-assets 的
- *     core/views——组件用错当场抛错；筛选、批量三语义与进度、管理三动作
- *     确认语、详情标签节都按输出断言。
- *  2. **源码级**：IME 组合回车不提交（app.js 委托层守卫）、管理弹层/
- *     批量清单不泄露资产正文（受限正文不进界面）。
- *
- * 主进程端到端（打标→筛选→联动→删除零改动）在
- * test/main/features/recall/asset-tag-system.test.ts（T015）。
+ * 断言列表筛选条、管理弹层、批量打标、详情打标入口及旧深链参数不再出现；
+ * 旧标签参数也不得暗中筛掉资产。主进程打标/批量仍由
+ * test/main/features/recall/asset-tag-system.test.ts 覆盖。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
@@ -21,7 +14,6 @@ const rendererRoot = path.resolve(__dirname, '../../src/renderer');
 const zh: Record<string, string> = JSON.parse(
   fs.readFileSync(path.join(rendererRoot, 'locales/zh.json'), 'utf8'),
 );
-const appSource = fs.readFileSync(path.join(rendererRoot, 'modules/cognition-assets/app.js'), 'utf8');
 
 const TAG_ASSETS = [
   { id: 'aa-tag-1', type: 'personal', title: '发布流程经验', statement: '正文一：走灰度发布。', status: 'active', version: '1', updatedAt: '2026-09-24T01:00:00Z', tags: ['发布'] },
@@ -95,6 +87,7 @@ function loadCognition(options: {
     errors: [],
     assets: TAG_ASSETS,
     proofs: [],
+    blockStatus: { assets: { loaded: true } },
     ...(options.state || {}),
   }, {
     route: {

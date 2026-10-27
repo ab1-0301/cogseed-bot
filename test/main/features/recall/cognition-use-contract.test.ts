@@ -60,14 +60,16 @@ describe('共同使用契约跨入口反例', () => {
     expect(await gate.filterRecallAssetsForDefaultInjection(uid, [{ ...item, reviewDecisionId: automatic.decision_id }])).toEqual([]);
   });
 
-  it('相关性与权限分开返回；可查阅不等于匹配当前任务', async () => {
+  it('相关性与权限分开返回；未知相关性不阻断默认策略', async () => {
     const gate = await import('../../../../src/main/features/recall/prompt-injection');
     const item = asset({ maturity: 'transfer_validated', applicableWhen: ['性能排查'] });
     const context = { taskText: '写一份周报' };
     const read = await gate.evaluateRecallAssetAgentReadEligibility(uid, item, context);
-    expect(read).toMatchObject({ operation: 'inspect', accessAllowed: true, relevance: 'mismatched', eligible: true, mode: 'manual_only', usePolicy: 'prompt', defaultUsePolicy: 'auto' });
+    // 未命中自由文本适用条件只证明「未知」，不证明「不适用」：相关性单独返回，
+    // 默认带入仍由 maturity/scope 契约决定（transfer_validated 同作用域可默认带入）。
+    expect(read).toMatchObject({ operation: 'inspect', accessAllowed: true, relevance: 'unknown', eligible: true, mode: 'default_allowed', usePolicy: 'auto', defaultUsePolicy: 'auto' });
     expect(await gate.filterRecallAssetsForAgentRead(uid, [item], context)).toEqual([item]);
-    expect(await gate.filterRecallAssetsForDefaultInjection(uid, [item], context)).toEqual([]);
+    expect(await gate.filterRecallAssetsForDefaultInjection(uid, [item], context)).toEqual([item]);
     expect(await gate.filterRecallAssetsForCommittedProjection(uid, [item], context)).toEqual([item]);
   });
 
@@ -90,13 +92,15 @@ describe('共同使用契约跨入口反例', () => {
     expect(result).toEqual(['高频旧偏好。', '低频新偏好。']);
   });
 
-  it('画像不能用目录宽松读取重新带回未验证或不适用内容', async () => {
+  it('画像仍排除未验证内容；未命中的适用范围不阻断已验证资产的默认带入', async () => {
     const profile = await import('../../../../src/main/features/recall/profile-block');
-    const unknown = asset({ maturity: 'bud' });
-    const unrelated = asset({ id: 'aa-use-unrelated', maturity: 'transfer_validated', applicableWhen: ['性能排查'] });
+    const unknown = asset({ maturity: 'bud', statement: '未验证的画像偏好。' });
+    const unrelated = asset({ id: 'aa-use-unrelated', maturity: 'transfer_validated', statement: '性能排查专用偏好。', applicableWhen: ['性能排查'] });
     const result = await profile.loadAssetProfileEntriesWithAvailability(uid, {
       listAssets: async () => [unknown, unrelated], readContext: { taskText: '编写周报' },
     });
-    expect(result).toEqual({ entries: [], hasPersonalAssets: true });
+    // bud 不具备默认使用资格；transfer_validated 的适用条件是软提示，文本未命中
+    // 只标 unknown，不把整条已验证偏好挡在画像之外。
+    expect(result).toEqual({ entries: ['性能排查专用偏好。'], hasPersonalAssets: true });
   });
 });

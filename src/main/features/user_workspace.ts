@@ -35,6 +35,7 @@
  */
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { dialog, BrowserWindow, shell } from 'electron';
 
@@ -145,7 +146,19 @@ function _writeEntry(cfg: WorkspaceConfig, projectId: string | undefined, entry:
 }
 
 function _isWorkspaceSelectionBlocked(dirPath: string): ReturnType<typeof macosTccWorkspaceBlockedPath> {
-  return macosTccWorkspaceBlockedPath(path.resolve(dirPath));
+  const resolved = path.resolve(dirPath);
+  const blocked = macosTccWorkspaceBlockedPath(resolved);
+  if (!blocked) return null;
+  // ADR-001: Desktop / Documents / Downloads are valid user-selected
+  // workspaces. The TCC guard still protects Library, Pictures, Movies, Music,
+  // the home root and system roots from background scanning.
+  const home = path.resolve(os.homedir());
+  const selectable = ['Desktop', 'Documents', 'Downloads']
+    .map((name) => path.join(home, name));
+  if (selectable.some((root) => resolved === root || resolved.startsWith(root + path.sep))) {
+    return null;
+  }
+  return blocked;
 }
 
 /** Effective path for a given scope: project's selection (if any) → default's

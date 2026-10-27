@@ -163,6 +163,11 @@ export async function migrateConversationWorkspace(
   } catch { /* no state */ }
   if (!workspaceDir) return { moved: false };
 
+  // 目标空间绑定了本地项目目录 → 该空间在用户自己的目录里原地工作，没有"空间
+  // 工作区子目录"可搬。搬过去只会把文件藏进一个不再被当作 cwd 的目录里。
+  if (toSpaceId && await _resolveSpaceProjectDir(uid, toSpaceId)) return { moved: false };
+
+  const { spaceWorkspaceDir } = await import('../../paths');
   const from = fromSpaceId
     ? path.join(spaceWorkspaceDir(uid, fromSpaceId), workspaceDir)
     : path.join(getWorkspacePath(uid), workspaceDir);
@@ -251,6 +256,26 @@ export async function resolveReceptionWorkspaceReadOnly(
   return { root: canonicalizePath(target), source };
 }
 
+/** 空间绑定的本地项目目录：可用时返回该绝对路径，否则 null（回退空间工作区）。
+ *
+ *  语义：空间创建时绑定、空间内所有会话共享；会话级 `coding_project_dir`
+ *  仍然更具体、优先级更高。每次解析都重读一次空间元数据（小 JSON）而不是
+ *  加缓存——绑定/解绑/目录消失必须立刻生效，宁可多一次读盘也不要陈旧工作区。 */
+async function _resolveSpaceProjectDir(uid: string, spaceId: string): Promise<string | null> {
+  try {
+    const { getSpace, isUsableSpaceProjectDir } = await import('../spaces');
+    const space = await getSpace(uid, spaceId);
+    const bound = space?.project_dir;
+    if (!bound) return null;
+    if (isUsableSpaceProjectDir(bound)) return bound;
+    log.warn(`space project_dir unusable — falling back to space workspace sid=${spaceId} dir=${bound}`);
+    return null;
+  } catch (err) {
+    log.warn(`space project_dir resolve failed sid=${spaceId}: ${(err as Error).message}`);
+    return null;
+  }
+}
+
 /** Resolve the execution directory, persisting a stable slug when needed.
  * Missing conversation records retain the legacy root-workspace contract.
  * The slug directory is created by producing tools, not by slug selection;
@@ -308,6 +333,15 @@ export async function getConversationWorkspacePath(uid: string, cid: string): Pr
     }
   } catch {
     // state unreadable — proceed with the default workspace path below
+  }
+
+  // 空间绑定的本地项目目录（Codex 式工作区）：空间级默认，在用户自己的项目里
+  // 原地工作、不复制。优先级：会话显式 coding_project_dir > 空间绑定 > 空间工作区子目录
+  // —— 显式选择永远最具体，空间绑定只是这层空间的默认值。
+  // 目录被删 / 外接盘未挂载 → 回退空间工作区：绝不让会话跑在一个不存在的 cwd 上。
+  if (spaceId) {
+    const bound = await _resolveSpaceProjectDir(uid, spaceId);
+    if (bound) return bound;
   }
 
   // Fast path: state already has a workspace_dir baked in.

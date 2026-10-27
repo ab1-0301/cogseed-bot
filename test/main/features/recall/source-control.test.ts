@@ -66,6 +66,21 @@ describe('Recall source controls', () => {
     expect(await assets.readAbilityAsset('user-a', asset.id)).toMatchObject({ status: 'paused', maturity: 'bud', evidenceRefs: [ref] });
   });
 
+  it('lists paused message controls for a frozen message set', async () => {
+    const { controls } = await modules();
+    const identity = await import('../../../../src/main/features/recall/source-identity');
+    const ref = {
+      kind: 'conversation' as const, subtype: 'message' as const, taxonomyVersion: 2 as const, scope: 'conversation' as const,
+      id: identity.cognitionMessageSourceId('conv-a', 'message-a'),
+      locator: { conversationId: 'conv-a', messageId: 'message-a' },
+    };
+    await controls.pauseCognitionSource('user-a', ref);
+    expect(await controls.listDisabledCognitionMessageIds('user-a', 'conv-a', ['message-a', 'message-b'])).toEqual(new Set(['message-a']));
+    expect(await controls.listDisabledCognitionMessageIds('user-a', 'conv-b', ['message-a'])).toEqual(new Set());
+    await controls.resumeCognitionSource('user-a', ref);
+    expect(await controls.listDisabledCognitionMessageIds('user-a', 'conv-a', ['message-a'])).toEqual(new Set());
+  });
+
   it('persists pause, resume, removal, and reconnection without deleting the source', async () => {
     const { controls } = await modules();
 

@@ -1,4 +1,4 @@
-// ─── chat-stream: 结构化会话事件的过程活动流（conv-core） ────────────────
+// ─── chat-stream: 结构化会话事件的过程活动流（conv-core M1） ────────────────
 //
 // 消费主进程 conversations.sendStream 并行下发的 stream:'chat' 事件
 // （chat.turn.started/completed、chat.item 五种 kind），渲染为当前回合的
@@ -7,7 +7,7 @@
 // 时间线。正文文本仍走老 delta 通道收尾渲染，本模块跳过 kind:text 的
 // 最终渲染、仅在流中承接。
 //
-// 事件形状的事实源在主进程
+// 契约见 design/conv-core/spec.md；事件形状的事实源在主进程
 // src/main/features/chat_events/schema.ts。
 //
 // 接入点：conversation.js `_handleStreamEvent` 的 stream:'chat' 分支调用
@@ -159,8 +159,8 @@ function _csFirstArg(args, keys) {
 }
 
 function _csFmtDur(ms) {
-  // 亚秒级显示毫秒（本地 CLI 工具普遍几十毫秒完成，整秒
-  // 取整把真实耗时吞成"0 秒"，看起来像计时坏了）。
+  // 亚秒级显示毫秒（2026-09-11：本地 CLI 工具普遍几十毫秒完成，整秒
+  // 取整把真实耗时吞成"0 秒"，看起来像计时坏了——真机两轮误报）。
   const v = Math.max(0, Number(ms) || 0);
   if (v < 1000) return `${Math.round(v)}ms`;
   const total = Math.floor(v / 1000);
@@ -168,7 +168,7 @@ function _csFmtDur(ms) {
   return `${Math.floor(total / 60)} 分 ${total % 60} 秒`;
 }
 
-/** 任务总耗时格式：整秒计数（「1 秒」「2 秒」，
+/** 任务总耗时格式（交互设计 2026-09-09 修订）：整秒计数（「1 秒」「2 秒」，
  *  不带小数位）——本地发送时刻到本地收尾时刻的纯本地差值；分位为 0 时
  *  省略分。发送瞬间即显示「0 秒」起跳。 */
 function _csFmtTaskDur(ms) {
@@ -248,6 +248,9 @@ function _csUpgradeFlowForLive(flow, startedAtMs) {
   }
   _csSetBadgeLive(flow, true);
   _csStartTicker(flow, startedAtMs);
+  // 重放流被 live 事件复活时补上运行中的默认紧凑态（首次升级才设，之后
+  // 用户手动展开的选择不被事件流覆盖）。
+  if (flow.dataset.csCompact === undefined) _csSetCompact(flow, true);
 }
 
 /** 活动流里的工具调用行数——徽章「N 次工具调用」的唯一口径。 */
@@ -262,7 +265,8 @@ function _csBadgeToolCount(flow) {
   return count;
 }
 
-/** 工具数与状态拆开展示。 */
+/** 工具数与状态拆开展示（交互设计 2026-09-08：「已完成 4个工具」混杂不清，
+ *  拆为独立「N 次工具调用」段，无工具行时整段不显示）。 */
 function _csPaintBadgeTools(flow) {
   const badge = flow && flow._csBadge;
   if (!badge) return;
@@ -289,11 +293,30 @@ function _csSetCollapsed(flow, collapsed) {
   if (!body) return;
   body.style.display = collapsed ? 'none' : '';
   flow.dataset.csCollapsed = collapsed ? '1' : '0';
+  // 展开即恢复完整过程：紧凑只是「运行中的默认收起」，用户手动展开后
+  // 不该再被紧凑规则藏掉工具行。
+  if (!collapsed) _csSetCompact(flow, false);
   const badge = flow._csBadge;
   if (badge) {
     badge.dataset.csCollapsed = collapsed ? '1' : '0';
     badge.setAttribute('aria-expanded', String(!collapsed));
     badge.setAttribute('aria-label', collapsed ? '展开过程' : '收起过程');
+  }
+}
+
+/** 运行中紧凑态（COGSEED-497）：过程行收在徽章后面，正文段与审批/提问卡保留。
+ *  不能直接复用 _csSetCollapsed——运行中的回答是边生成边写进 .cs-flow-body 的
+ *  （回合收尾才交回气泡渲染），整块 display:none 会把正在生成的正文一起藏掉。 */
+function _csSetCompact(flow, compact) {
+  if (!flow) return;
+  const on = !!compact;
+  flow.classList.toggle('cs-compact', on);
+  flow.dataset.csCompact = on ? '1' : '0';
+  const badge = flow._csBadge;
+  // 收起态已整块隐藏，aria 跟随显隐即可；紧凑态下过程行确实不可见。
+  if (badge && flow.dataset.csCollapsed !== '1') {
+    badge.setAttribute('aria-expanded', String(!on));
+    badge.setAttribute('aria-label', on ? '展开过程' : '收起过程');
   }
 }
 
@@ -303,7 +326,10 @@ function _csExpandIfCollapsed(flow) {
   if (flow && flow.dataset.csCollapsed === '1') _csSetCollapsed(flow, false);
 }
 
-/** 折叠时仍在常显徽章上展示运行状态；终态或移交时移除，话权回来时恢复。 */
+/** 徽章上的「在跑」指示：真机 2026-10-14 反馈——worker 回合默认折叠后，
+ *  唯一的动效（`.cs-loading`）随折叠区一起被隐藏，折叠状态下**什么都看不出
+ *  它在运行**。把同一个 loader 图标挂到徽章上（消息头常显），
+ *  终态/移交时移除，话权回来时恢复。 */
 function _csSetBadgeLive(flow, live) {
   const badge = flow && flow._csBadge;
   if (!badge) return;
@@ -313,15 +339,10 @@ function _csSetBadgeLive(flow, live) {
     return;
   }
   if (existing) return;
-  // 可见文字与读屏状态共用 run_center.action_working，不能只用 aria-hidden 图标。
   const el = document.createElement('span');
   el.className = 'cs-badge-live';
-  el.setAttribute('role', 'status');
-  el.setAttribute('aria-label', _csT('run_center.action_working', '工作中'));
-  // 执行状态与折叠入口合成同一条，位于头像下方
-  // （见 chat-stream.css 里 `.chat-msg-header .cs-badge { flex-basis:100% }`），
-  // 不再与名字并排、也不再出现"头像下一个孤零零的标签"。
-  el.innerHTML = `<span class="cs-loading-spinner">${_csIco('loader')}</span><span class="cs-badge-live-label">${_csT('run_center.action_working', '工作中')}</span>`;
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = `<span class="cs-loading-spinner">${_csIco('loader')}</span>`;
   badge.insertBefore(el, badge.firstChild);
 }
 
@@ -336,7 +357,7 @@ function _csCreateBadge(flow, opts) {
   badge.setAttribute('aria-expanded', 'true');
   badge.setAttribute('aria-label', '收起过程');
   badge.setAttribute('title', '收起/展开过程');
-  // 归属标题：折叠条必须写明这是**谁的**执行过程，
+  // 归属标题（2026-10-13 需求）：折叠条必须写明这是**谁的**执行过程，
   // 否则派单链里会被误读成主 Agent 的任务执行过程。
   const owner = (opts && opts.actorName) ? String(opts.actorName).trim() : '';
   if (owner) {
@@ -355,7 +376,11 @@ function _csCreateBadge(flow, opts) {
     badge.appendChild(elapsed);
   }
   badge.addEventListener('click', () => {
-    _csSetCollapsed(flow, flow.dataset.csCollapsed !== '1');
+    // 三态：紧凑（运行中默认）→ 展开 → 收起 → 展开…
+    // 紧凑态点一次先展开过程行；再点整块收起（用户明确要求让开版面）。
+    if (flow.dataset.csCollapsed === '1') { _csSetCollapsed(flow, false); return; }
+    if (flow.dataset.csCompact === '1') { _csSetCompact(flow, false); return; }
+    _csSetCollapsed(flow, true);
   });
   flow._csBadge = badge;
   // 运行态徽章自带旋转指示（历史/终态徽章没有）。
@@ -376,7 +401,10 @@ function _csBadgeHost(flow, anchor) {
   return row;
 }
 
-/** 同一消息头只保留一枚徽章：旧徽章移回各自流体并折叠，保留历史过程，冻结计时。 */
+/** 同一消息头只保留一枚徽章：新回合建流时，把同头旧徽章移回各自流体首行
+ *  并折叠收起。多回合（commander+派单链 worker）徽章横向堆满消息头且幻影
+ *  回合永久「工作中」的真机踩坑（收编轮反馈）。旧流过程行保留在体内，
+ *  展开旧徽章仍可回看；计时冻结不编造。 */
 function _csConsolidateHeaderBadges(flow, host) {
   if (!host) return;
   for (const [, oldFlow] of _csPanels) {
@@ -394,7 +422,7 @@ function _csConsolidateHeaderBadges(flow, host) {
     oldFlow.dataset.csSuperseded = '1';
   }
 }
-/** 徽章挂进消息头时与「模型名称」芯片换位：
+/** 徽章挂进消息头时与「模型名称」芯片换位（交互设计 2026-09-08 截图要求）：
  *  徽章（+停止钮）占据 exec-meta 原位置（发送者名后），exec-meta 挪到消息头
  *  末尾。exec-meta 缺省（或宿主是流内徽章行 fallback）时退化为末尾追加。 */
 function _csMountBadgeInHost(host, badge, stopBtn) {
@@ -433,9 +461,12 @@ function _csCreateFlow(cid, turnId, opts) {
     body.appendChild(loading);
 
     const badge = _csCreateBadge(flow, opts);
-    // 主输入区停止按钮覆盖完整 abort 链；此处只挂载徽章，避免重复停止入口。
+    // 就近停止按钮已移除（交互设计 2026-09-08：该按钮无实际作用——主输入区
+    // 停止按钮已覆盖完整 abort 链，此副本平时不可达）；徽章单独挂载。
     _csMountBadgeInHost(host, badge, null);
     _csStartTicker(flow, opts && opts.startedAtMs);
+    // 运行中默认紧凑：思考/工具行收进徽章，正文与交互卡照常可见（COGSEED-497）。
+    _csSetCompact(flow, true);
   } else {
     // 历史/完成态：徽章只做收起开关（无计时数据不编造时长）。
     _csMountBadgeInHost(host, _csCreateBadge(flow, { terminalLabel: true, noElapsed: true }), null);
@@ -461,9 +492,9 @@ function _csBubbleLooksEmpty(bubble) {
 function _csEnsureFlow(cid, anchor, turnId, opts) {
   const key = _csPanelKey(cid, turnId);
   let flow = _csPanels.get(key);
-  // 复用判定不能只看 isConnected：历史渲染
+  // 复用判定（真机踩坑 2026-09-08 两轮）：仅判 isConnected 不够——历史渲染
   // 在尚未挂入文档的 msgDiv 上重放，首轮建的流未 connected，后续每条
-  // chatItem 都被判「流不在」而各自新建。
+  // chatItem 都被判「流不在」而各自新建（12:12 一条消息 14 个幽灵面板事故）。
   // 「connected 或就在本 anchor 消息树内」都算活着：同一消息树里已注册的流
   // 就是可复用的那条，与它在不在文档无关。
   if (flow && (flow.isConnected || !!(anchor && anchor.contains && anchor.contains(flow)))) {
@@ -471,7 +502,8 @@ function _csEnsureFlow(cid, anchor, turnId, opts) {
     _csReviveTicker(flow);
     return { flow, body: flow.querySelector('.cs-flow-body') };
   }
-  // 发送时立即起计，不等待模型首事件。prewarm 建的流挂在同一 anchor 消息树
+  // 发送即起计的 pending 流接管（交互设计 2026-09-09 需求：计时器在发送
+  // 那一刻出现，不等模型首事件）：prewarm 建的流挂在同一 anchor 消息树
   // 内、以占位 turnId 注册——真 turnId 的首条事件到达时迁移 key 并转正。
   if (!flow && anchor) {
     for (const [pendingKey, pendingFlow] of _csPanels.entries()) {
@@ -484,7 +516,7 @@ function _csEnsureFlow(cid, anchor, turnId, opts) {
       return { flow: pendingFlow, body: pendingFlow.querySelector('.cs-flow-body') };
     }
   }
-  // 清理注册表残留：同 key 的 disconnected 旧流
+  // 注册表残留清理（真机踩坑 2026-09-08）：同 key 的 disconnected 旧流
   // 先从注册表移除，防止 size 膀胀与惰性清理误删活跃流；不调用
   // _csRemoveFlow（旧 DOM 已销毁，重复 remove 无害但多余）。
   if (flow) _csPanels.delete(key);
@@ -535,7 +567,7 @@ function _csEnsureFlow(cid, anchor, turnId, opts) {
  *  只有收到过 live 终态事件（turn.completed 等）的流才永久挡复活。 */
 function _csSetFlowState(flow, status, error, endedAtMs, opts) {
   if (!(opts && opts.replay)) flow.dataset.csTerminal = '1';
-  flow.classList.remove('running', 'done', 'failed', 'cancelled');
+  flow.classList.remove('running', 'done', 'failed', 'cancelled', 'waiting_input');
   flow.classList.add(status === 'completed' ? 'done' : status);
   _csStopTicker(flow);
   _csSetBadgeLive(flow, false);
@@ -547,9 +579,10 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
     const label = badge.querySelector('.cs-badge-label');
     if (label) {
       label.textContent = status === 'failed' ? `失败${error ? `：${error}` : ''}`
-        : status === 'cancelled' ? '已取消' : '已完成';
+        : status === 'cancelled' ? '已取消' : status === 'waiting_input' ? _csT('chat.stream_waiting_input', '等待确认') : '已完成';
     }
-    // 工具数与状态拆开展示；无工具行时不显示计数段。
+    // 工具数与状态拆开展示（交互设计 2026-09-08：「已完成 4个工具」混杂不清，
+    // 拆为独立「N 次工具调用」段，无工具行时整段不显示）。
     _csPaintBadgeTools(flow);
     // 失败详情被徽章省略号截断时，悬停 title 兜底看全文。
     if (status === 'failed' && error && label) badge.setAttribute('title', label.textContent);
@@ -564,7 +597,7 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
     }
     if (elapsed) {
       const t0 = Number(flow.dataset.csT0);
-      // 终态定格：t0 优先来自本地发送时刻
+      // 终态定格（交互设计 2026-09-08 任务耗时需求）：t0 优先来自本地发送时刻
       // （localSendMs 链路），终点用本地墙钟收尾——整段计时纯本地。
       // 展示格式「X分X.X秒」（分 0 省略，秒保留 1 位小数）。
       const localAnchor = flow._csLocalSendMs;
@@ -573,7 +606,12 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
       elapsed.textContent = effT0 ? _csFmtTaskDur(Math.max(0, end - effT0)) : '';
     }
   }
-  if (status !== 'completed') return;
+  if (status !== 'completed') {
+    // 失败/取消保留展开：需要能看出是哪一步挂的，所以把紧凑态的过程行放出来
+    // （收起态是用户自己的选择，不替用户展开）。
+    _csSetCompact(flow, false);
+    return;
+  }
   // 完成即收尾：过程区块默认收起——运行中展开跟踪、
   // 完成后自动折叠成徽章摘要行，点击徽章可再展开回看。
   if (flow.dataset.csCollapsed !== '1') _csSetCollapsed(flow, true);
@@ -587,7 +625,7 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
   }
 }
 
-/** 归属标签：`chat.turn.started` 带上 actor 显示名后写入
+/** 归属标签（2026-10-13 需求）：`chat.turn.started` 带上 actor 显示名后写入
  *  徽章；复用/接管（prewarm 迁移、历史态流升级）时补写一次。徽章缺 owner 段
  *  才补，事件密集时不重排 DOM。 */
 function _csApplyFlowOwner(flow, opts) {
@@ -602,8 +640,8 @@ function _csApplyFlowOwner(flow, opts) {
   flow._csBadge.insertBefore(ownerEl, flow._csBadge.firstChild);
 }
 
-/** 交出话权：commander 把 floor 交给某个 agent 后，它的
- *  回合还没结束（等待汇报），但此刻它没有在跑——必须立刻终态化，否则
+/** 交出话权（2026-10-13 需求 A）：commander 把 floor 交给某个 agent 后，它的
+ *  回合还没结束（R-11 等齐汇报），但此刻它没有在跑——必须立刻终态化，否则
  *  主 Agent 与 worker 同时显示运行态，看起来像两个执行。
  *  只冻结「运行中且不是新 floor」的流：新 floor 的 actor 自己不动。
  *  「运行指示 = 当前持有 floor」——话权回到该 actor 时由
@@ -734,10 +772,9 @@ function _csDiffStats(diff) {
 
 function _csRenderToolRow(row, payload, status) {
   const p = payload || {};
-  if (p.toolName) row.dataset.eventName = String(p.toolName);
   // 事件按相位增量到达：start 带参数、progress 带 message、end 带输出/错误
   // （end 不带 arguments！）。dataset 累积已见字段——后到相位重绘时不得把
-  // start 的目标抹掉，否则行会退化成光秃秃的动词。
+  // start 的目标抹掉，否则行会退化成光秃秃的动词（真机踩过的坑）。
   if (p.argsSummary) row.dataset.csArgs = String(p.argsSummary);
   if (p.output) row.dataset.csOut = String(p.output);
   const argsSummary = p.argsSummary || row.dataset.csArgs || '';
@@ -747,7 +784,7 @@ function _csRenderToolRow(row, payload, status) {
   const failed = status === 'failed';
   const target = _csTargetHtml(style.targetKind, args, argsSummary);
   const hover = [p.toolName, argsSummary].filter(Boolean).join(' ');
-  // 工具耗时不再显示：本地 CLI 工具普遍毫秒级完成，
+  // 工具耗时不再显示（2026-09-11 需求变更）：本地 CLI 工具普遍毫秒级完成，
   // 数字信息量低还占行宽；timing 数据仍随条目保留，需要时悬停/调试可查。
   // 行 = 一行内联摘要（cs-row-line）+ 块级展开区（错误/输出，点行开合）。
   const line = [
@@ -802,7 +839,7 @@ function _csRenderDiffRow(row, payload) {
 function _csRenderUsageRow(row, payload) {
   const p = payload || {};
   const bits = [];
-  // 显示分层：主显示只露裸输入+输出
+  // 显示分层（交互设计 2026-09-08 20:22 确认方案）：主显示只露裸输入+输出
   // （真实增量，数值小且直观）；缓存命中率 ≥50% 显示正向标记「缓存 xx%」
   // （大数不吓人，省钱变亮点）；四项全量明细放悬停 title。与页脚
   // messageMetricsLine 同口径。
@@ -836,7 +873,7 @@ function numOr0(v) {
 // ── 思考行（合并连续片段为一行，收行时结算时长） ──────────────────────────
 
 function _csThinkDurText(row) {
-  // 运行中：实时秒数推进；结束时定格实测值。
+  // 运行中：实时秒数推进（PRD FR-5「进行中显示 …s」）；结束时定格实测值。
   // 无 t0（历史重放无计时锚点）运行中只显示省略号——不编造时长。
   if (row.dataset.csClosed !== '1') {
     const t0 = Number(row.dataset.csT0);
@@ -849,34 +886,110 @@ function _csThinkDurText(row) {
 // 注：重放推导计时（历史思考行时长）在 chatItem 重放循环里按
 // 「上一锚点→下一锚点」窗口写回 csT0/csDur——见该处的推导注释。
 
-function _csRenderThinkRow(row) {
-  // 单行预览常显：不管运行中还是已收行，都显示思考
-  // 内容的一行预览（最后一个非空行，尾部截断）——收行后内容不再消失。
-  let live = '';
-  if (row.dataset.csFull) {
-    const tl = String(row.dataset.csFull).split('\n').filter(Boolean).pop() || '';
-    if (tl) live = `<span class="cs-think-live">${_csEscapeHtml(tl.slice(-90))}</span>`;
-  }
-  // 点击行展开全文：纯文本块，无边框/底色/圆角（不算卡片）。
-  const full = row.dataset.csFull
-    ? `<div class="cs-think-full">${_csEscapeHtml(row.dataset.csFull)}</div>` : '';
-  row.innerHTML = `
-    <div class="cs-row-line">
-      <span class="cs-ico">${_csIco('brain-circuit')}</span>
-      <span class="cs-verb">思考</span>
-      <span class="cs-row-dim cs-think-dur">${_csThinkDurText(row)}</span>
-      ${live}
-    </div>
-    ${full}`;
+/** 思考行摘要（对齐 DeepSeek Harness 的 reasoning disclosure）：
+ *  收起时只留一行——运行中取最后一个非空行（当前想到哪），收行取首行
+ *  （「这段在想什么」，而不是结尾）；去掉 ** 标记，截断交给 CSS 省略号。 */
+function _csThinkSummary(text, running) {
+  const plain = String(text || '').replaceAll('**', '');
+  const lines = plain.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  return running ? lines[lines.length - 1] : lines[0];
 }
 
-/** 文字段实时 markdown 渲染。
+/** 开合思考全文：行本身是 disclosure 开关（点击 / Enter / Space）。 */
+function _csToggleThinkRow(row) {
+  row.classList.toggle('cs-open');
+  const open = row.classList.contains('cs-open');
+  const line = row._csThink && row._csThink.line;
+  if (line) line.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+/** 建一次结构，之后只改文本节点：增量到达时重建 innerHTML 会把扫光
+ *  动画每帧重置，表现为一直闪在左端。 */
+function _csBuildThinkRow(row) {
+  const line = document.createElement('div');
+  line.className = 'cs-row-line cs-think-head';
+  line.setAttribute('role', 'button');
+  line.setAttribute('tabindex', '0');
+  line.setAttribute('aria-expanded', 'false');
+
+  // 悬停把思考图标换成开合箭头（DSH 的 leading 行为）。
+  const ico = document.createElement('span');
+  ico.className = 'cs-ico cs-think-ico';
+  ico.innerHTML = `<span class="cs-think-ico-idle">${_csIco('brain-circuit')}</span>`
+    + `<span class="cs-think-ico-chevron">${_csIco('chevron-down')}</span>`;
+
+  const verb = document.createElement('span');
+  verb.className = 'cs-verb';
+  verb.textContent = '思考';
+
+  const dur = document.createElement('span');
+  dur.className = 'cs-row-dim cs-think-dur';
+
+  const sep = document.createElement('span');
+  sep.className = 'cs-think-sep';
+  sep.setAttribute('aria-hidden', 'true');
+
+  const live = document.createElement('span');
+  live.className = 'cs-think-live';
+  const liveText = document.createElement('span');
+  liveText.className = 'cs-think-live-text';
+  // 扫光层：同一段摘要用亮色再画一遍，mask 只露出扫过的一条带（DSH 同款）。
+  const shimmer = document.createElement('span');
+  shimmer.className = 'cs-think-shimmer';
+  shimmer.setAttribute('aria-hidden', 'true');
+  const sweep = document.createElement('span');
+  sweep.className = 'cs-think-shimmer-sweep';
+  const sweepText = document.createElement('span');
+  sweepText.className = 'cs-think-sweep-text';
+  sweep.appendChild(sweepText);
+  shimmer.appendChild(sweep);
+  live.appendChild(liveText);
+  live.appendChild(shimmer);
+
+  line.appendChild(ico);
+  line.appendChild(verb);
+  line.appendChild(dur);
+  line.appendChild(sep);
+  line.appendChild(live);
+
+  const body = document.createElement('div');
+  body.className = 'cs-think-full';
+
+  row.appendChild(line);
+  row.appendChild(body);
+  return { line, dur, live, liveText, sweepText, body };
+}
+
+function _csRenderThinkRow(row) {
+  const full = String(row.dataset.csFull || '');
+  const running = row.dataset.csClosed !== '1';
+  if (!row._csThink) row._csThink = _csBuildThinkRow(row);
+  const parts = row._csThink;
+  const summary = _csThinkSummary(full, running);
+  parts.dur.textContent = _csThinkDurText(row);
+  parts.liveText.textContent = summary;
+  parts.sweepText.textContent = summary;
+  parts.body.textContent = full;
+  if (running) {
+    parts.live.dataset.streaming = '1';
+    // 紧凑态唯一保留的过程行：正在流式的那条思考（DSH 运行中也是一行实时思考）。
+    row.dataset.csLive = '1';
+  } else {
+    delete parts.live.dataset.streaming;
+    delete row.dataset.csLive;
+  }
+}
+
+/** 文字段实时 markdown 渲染（交互设计 2026-09-08：流式期间 # ** 等符号裸露）。
  *  rAF 节流逐段渲染；renderer 不可用（测试 stub）退化为纯文本。渲染失败
  *  静默回退 textContent，正文永不丢。 */
 function _csPaintTextSeg(seg) {
   const paint = () => {
-    // 帧内读最新文本：窗口遮挡或后台节流会把多个增量合入同一待刷帧，
-    // 调度前抓快照会只留下第一个增量的前缀。
+    // 帧内读最新文本，不在调度前抓快照（真机 09-12 截断事故：窗口遮挡/
+    // 后台节流时 rAF 不跑，一段叙述的增量全落在同一待刷帧里——快照读在
+    // 调度前只会画出第一个增量那一刻的前缀（如「我先」），后续增量被
+    // _csSegRaf 吞掉且帧内不重读，中间叙述就永久停在旧前缀）。
     const raw = seg.dataset.csSeg || '';
     if (typeof renderMarkdownFull === 'function') {
       try {
@@ -906,8 +1019,18 @@ function _csAppendReasoning(body, text) {
     row = document.createElement('div');
     row.className = 'cs-row cs-row-think';
     row.dataset.csT0 = String(Date.now());
-    // 点击行展开/收起全文（纯文本块，无卡片样式）。
-    row.addEventListener('click', () => row.classList.toggle('cs-open'));
+    // 行即 disclosure：点击/Enter/Space 开合全文；正文里点（选词）不收起。
+    row.addEventListener('click', (e) => {
+      const bodyEl = row._csThink && row._csThink.body;
+      if (bodyEl && e && e.target && (e.target === bodyEl
+        || (typeof bodyEl.contains === 'function' && bodyEl.contains(e.target)))) return;
+      _csToggleThinkRow(row);
+    });
+    row.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      _csToggleThinkRow(row);
+    });
     body.appendChild(row);
   }
   if (text) row.dataset.csFull = (row.dataset.csFull || '') + text;
@@ -932,7 +1055,7 @@ function _csCloseThinkRow(body, silent, endAtMs) {
   _csRenderThinkRow(last);
 }
 
-// ── 交互卡（审批/提问需要按钮或输入，保留轻边框卡） ──────────────────
+// ── 交互卡（M2：审批/提问——需要按钮/输入，保留轻边框卡） ──────────────────
 
 function _csReplyInteraction(interactionId, payload) {
   const invoke = window.cogseed && typeof window.cogseed.invoke === 'function'
@@ -952,7 +1075,6 @@ function _csRenderInteractionCard(body, ev) {
   card = document.createElement('div');
   card.className = `cs-card cs-interaction ${ev.kind}`;
   card.dataset.csInteraction = ev.interactionId;
-  if (ev.allowAlways === false) card.dataset.singleContract = 'true';
 
   const head = document.createElement('div');
   head.className = 'cs-card-head';
@@ -976,28 +1098,16 @@ function _csRenderInteractionCard(body, ev) {
   if (ev.kind === 'approval') {
     const actions = document.createElement('div');
     actions.className = 'cs-interaction-actions';
-    const decisions = ev.allowAlways === false ? [
-      ['allow', _csT('common.confirm', '确认'), 'ok'],
-      ['deny', _csT('common.cancel', '取消'), 'danger'],
-    ] : [
+    const decisions = [
       ['allow', '允许', 'ok'],
-      ['allowAlways', '总是允许', ''],
+      ...(ev.allowAlways === false ? [] : [['allowAlways', '总是允许', '']]),
       ['deny', '拒绝', 'danger'],
     ];
     for (const [decision, label, tone] of decisions) {
-      let btn;
-      if (ev.allowAlways === false) {
-        const template = document.createElement('template');
-        template.innerHTML = window.uiButton({ label, role: decision === 'allow' ? 'primary' : 'secondary',
-          size: 'sm', className: `cs-btn ${tone}` });
-        btn = template.content.firstElementChild;
-      } else {
-        // Existing three-choice permission cards retain their current contract.
-        btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `cs-btn ${tone}`;
-        btn.textContent = label;
-      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `cs-btn ${tone}`;
+      btn.textContent = label;
       btn.addEventListener('click', () => {
         _csReplyInteraction(ev.interactionId, { decision });
       });
@@ -1037,7 +1147,8 @@ function _csRenderInteractionCard(body, ev) {
 /** 回合收尾：时间线「开放段」（最终正文）交回 conversation 原管道
  *  （markdown/结构块保留），流内文字段只移除开放段——已关闭段
  *  （cs-closed=被工具/思考截断的中间叙述）保留在时间线里按原时序
- *  展示。流宿主为消息元素。 */
+ *  展示（实机反馈 2026-09-09：展开执行过程只见工具调用，AI 的中间
+ *  叙述无处可见）。流宿主=消息元素。 */
 function _csFinalizePanelText(flow) {
   // 开放段（无 cs-closed 标记）= 回合收尾时仍未被截断的最后一段 =
   // 最终正文；已关闭段是中间叙述，留在过程时间线。
@@ -1062,7 +1173,7 @@ function _csFinalizePanelText(flow) {
       removeSegs = all;
     }
   }
-  if (handBack && anchor) {
+  if (handBack && anchor && anchor.dataset.finalized !== '1') {
     try {
       if (typeof _streamingAppendFinalDelta === 'function') {
         _streamingAppendFinalDelta(anchor, handBack);
@@ -1131,10 +1242,10 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
   try {
     // 注意：不要在这里按 anchor.isConnected 拦截——历史渲染在尚未挂入
     // 文档的 msgDiv 上重放（detached 是合法中间态），拦截会把全部条目
-    // 吞掉、面板永久空壳。断链竞态由
+    // 吞掉、面板永久空壳（2026-09-08 点击徽章无反应事故）。断链竞态由
     // _csEnsureFlow 的复用判定（connected 或在本 anchor 树内）吸收。
     if (chatEvent.type === 'chat.turn.started') {
-      // 任务耗时本地计时：优先用渲染进程捕获的
+      // 任务耗时本地计时（交互设计 2026-09-08）：优先用渲染进程捕获的
       // 「用户点击发送」墙钟（anchor.dataset.localSendMs，sendInConversation
       // 在 onAssistantStart 挂载）——本地发送→本地收尾，全程不依赖模型
       // 侧时间数据（模型收到时刻/开始思考/吞吐）。缺省回退事件时间戳。
@@ -1149,7 +1260,7 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
       _csUpgradeFlowForLive(flow, startedAtMs);
       // 归属标题（折叠条写明是谁的执行过程）。
       _csApplyFlowOwner(flow, flowOpts);
-      // 工人回合的过程默认折叠：页面高度不因别人的执行
+      // 工人回合的过程默认折叠（2026-10-13 需求）：页面高度不因别人的执行
       // 过程增长，点徽章才展开；主 Agent 的运行过程保持展开可跟踪。
       // 由调用方决定（群聊里非 commander 的 actor），单聊/技能编辑器不传。
       if (streamOpts.collapseByDefault) _csSetCollapsed(flow, true);
@@ -1203,7 +1314,7 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
         const rDelta = String((payload && payload.delta) || '');
         const rFull = String((payload && payload.text) || '');
         if (status === 'inProgress') {
-          // 思考实时流式：增量逐段落入思考行。默认折叠（需求
+          // 思考实时流式：增量逐段落入思考行。默认折叠（2026-09-11 需求
           // 变更：交互过程不再自动展开全文）——行内 cs-think-live 保留单行
           // 实时预览，用户点击行才展开 cs-think-full 全文。
           if (rDelta) {
@@ -1269,7 +1380,7 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
   }
 };
 
-// ── bash 审批桥接（敏感操作审批进入消息流上下文） ────────────────────
+// ── bash 审批桥接（M2.1：敏感操作审批进入消息流上下文） ────────────────────
 //
 // bash:permission 弹窗（bash_permission.js）照常工作；本桥接把同一请求
 // 镜像成当前会话活动流里的审批卡——用户在消息流上下文里看到"哪一步
@@ -1304,6 +1415,29 @@ function _csReplyBridgePermission(requestId, decision) {
     }));
 }
 
+/** 审批卡摘要：单行化 + 截断。
+ *  命令正文可能包含长 URL、多行 shell/Python 脚本；整条塞进摘要行会让卡片的
+ *  min-content 宽度超过对话区宽度（COGSEED-486）。全文留在下方 detail 块里
+ *  可滚动查看，摘要行只负责「这是一条什么命令」。 */
+const _CS_APPROVAL_SUMMARY_MAX = 80;
+function _csApprovalSummary(raw) {
+  const text = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  return text.length > _CS_APPROVAL_SUMMARY_MAX
+    ? `${text.slice(0, _CS_APPROVAL_SUMMARY_MAX)}…`
+    : text;
+}
+
+/** 风险原因码走与全屏审批弹窗同一套 i18n 键（bash.permission.reason.*），
+ *  取不到翻译时退回原始码——宁可显示 network_egress，也不能吞掉风险信息。 */
+function _csApprovalReasonText(reasons) {
+  const list = Array.isArray(reasons) ? reasons : [];
+  return list
+    .map((r) => _csT(`bash.permission.reason.${r}`, String(r)))
+    .filter(Boolean)
+    .join(_csT('bash.permission.reason_sep', '、'));
+}
+
 window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(info, opts) {
   const source = opts && opts.source === 'bridge' ? 'bridge' : 'bash';
   if (!info || typeof info !== 'object' || !info.request_id) return;
@@ -1332,7 +1466,8 @@ window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(
     ico.innerHTML = _csIco('shield');
     const promptEl = document.createElement('span');
     promptEl.className = 'cs-interaction-prompt';
-    const what = info.command || info.operation || '敏感操作';
+    // 摘要只取单行截断版本；完整命令（含长 URL / 多行脚本）由下方 detail 承载。
+    const what = _csApprovalSummary(info.command || info.operation) || '敏感操作';
     promptEl.textContent = `${info.agent_name || info.agent_id || 'agent'} 请求：${what}`;
     head.appendChild(ico);
     head.appendChild(promptEl);
@@ -1347,7 +1482,7 @@ window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(
     if (Array.isArray(info.reasons) && info.reasons.length) {
       const reasons = document.createElement('div');
       reasons.className = 'cs-interaction-reasons';
-      reasons.textContent = `风险：${info.reasons.join('、')}`;
+      reasons.textContent = `风险：${_csApprovalReasonText(info.reasons)}`;
       card.appendChild(reasons);
     }
 
@@ -1395,7 +1530,8 @@ window.chatStreamHasPanel = function chatStreamHasPanel(cid) {
   return false;
 };
 
-/** 发送即起计。以占位 turnId 建
+/** 发送即起计（交互设计 2026-09-09 需求：计时器在用户点击发送那一刻立即
+ *  出现，不等模型首事件——首 token 前有数秒空窗）。以占位 turnId 建
  *  pending 流（徽章+计时+loading 全套挂载），真 turnId 的首条事件到达
  *  时由 _csEnsureFlow 迁移接管；发送失败无事件时 chatStreamFinalize
  *  的 cid 兜底把它收尾为 cancelled，不泄漏。 */
@@ -1430,7 +1566,7 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
       // 幻影回合收编：多回合条目统一重放进一条规范时间线——
       // turn.started/completed 不再逐回合建流/定格（那会各自发徽章
       // 且幻影永不终态），消息头只留一枚终态徽章，总耗时取末终态。
-      // turnId 选取：条目时间序首个真实 turnId 优先
+      // turnId 选取（真机踩坑 2026-09-08）：条目时间序首个真实 turnId 优先
       // 于 opts.turnId——历史 API 的消息对象常缺 turn_id，调用方只能传
       // m:<msgId> 兜底；用兜底 key 建流后，恢复/观察管线按真实 turnId 喂
       // 事件会另起 live 流，同屏两条（徽章收编一条、行在另一条，点徽章
@@ -1461,8 +1597,13 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
       const replayKey = _csPanelKey(cid, turnId);
       const old = _csPanels.get(replayKey);
       if (old) _csRemoveFlow(old);
-      // 会话切换后清理旧孤儿流。不能只判断 isConnected：历史消息在 detached
-      // fragment 中重放，合法流仍挂在 msgDiv 下；只有 parentElement 也为空才是孤儿。
+      // 同消息可能残留旧回合的孤儿流（会话切换 container.innerHTML=''
+      // 销毁后注册表未清）：重放前一并清扫，防止幽灵面板叠加（真机踩坑
+      // 2026-09-08 中午）。判定必须加 parentElement——历史加载本身就在
+      // detached fragment 上逐条重放（晚 17:40 踩坑：只判 isConnected 会把
+      // fragment 里前一条消息刚建的合法流当孤儿清掉，最终只有最新一条
+      // 回合保得住面板）。innerHTML='' 销毁的节点 parentElement 为 null，
+      // fragment 内的流挂在各自 msgDiv 下——以此区分孤儿与在树流。
       for (const [k, stale] of Array.from(_csPanels.entries())) {
         if (k.startsWith(cid + '::') && !stale.isConnected && !stale.parentElement) {
           _csPanels.delete(k);
@@ -1475,7 +1616,8 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
       if (!flow) return false;
       if (Number.isFinite(startedAtMs)) flow.dataset.csT0 = String(startedAtMs);
       else if (Number.isFinite(endedAtMs) && Number.isFinite(lastDurMs)) flow.dataset.csT0 = String(endedAtMs - lastDurMs);
-      // 思考行计时：reasoning 条目无 timing，但相邻条目有权威时间锚：
+      // 思考行推导计时（交互设计 2026-09-08 PRD A1：历史思考块旁也显示实测
+      // 耗时）。reasoning 条目无 timing，但相邻条目有权威时间锚：
       //   锚点序列 = turn.startedAt / 工具 timing.startedAtMs / 回合 endedAtMs
       // 思考行 i 的时长 = [前一锚点, 后一锚点] 窗口（思考被下一动作截断）。
       // 重放是瞬时的：先按序喂条目建行（csT0 为加载墙钟，不可信），再按
@@ -1502,12 +1644,12 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
           if (entry.type !== 'chatItem') continue;
           const ev = entry.item;
           if (!ev || typeof ev !== 'object' || ev.type !== 'chat.item') continue;
-          // 文本段：completed 的整段
+          // 文本段（交互设计 2026-09-08：展开缺 AI 中间输出）：completed 的整段
           // 条目是「被后续工具/思考截断的中间正文」——消息体只有最终段，这些
           // 不落面板就永远丢了；inProgress 增量条目（CLI 逐 token 旧格式）
           // 与最终段跳过，防与消息体重复。
           if (ev.kind === 'text' && ev.status !== 'completed') continue;
-          // 兜底：含 ::: 结构指令（dashboard/
+          // 兜底（真机踩坑 2026-09-08 16:20）：含 ::: 结构指令（dashboard/
           // chart-bar 等组件源码）的段落属于最终稿内容——面板以纯文本显示
           // 就是"源码外露"，且与正文渲染好的可视化面板重复。过程面板只收
           // 人读中间叙述，结构化成品留给正文管道。
@@ -1549,9 +1691,9 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
       }
       // 无权威终态时刻（缺 turn.completed 条目）不编造时长：清掉 csT0，
       // 否则 _csSetFlowState 会拿 Date.now() 当终点，把「回合开始至今」
-      // 算成假耗时。
+      // 算成假耗时（真机踩坑：29 秒的回合显示 47 分钟）。
       if (!Number.isFinite(endMs)) delete flow.dataset.csT0;
-      // 终态兜底：重放目标是历史消息——无论条目里
+      // 终态兜底（真机踩坑 2026-09-08）：重放目标是历史消息——无论条目里
       // 有没有 turn 终态，面板必须离开 running。detached 重放（历史渲染
       // 先建树后挂文档）同样定格：DOM 操作不依赖 connected，跳过只会留下
       // running 残壳。replay 标记：这是"按持久化数据看已完成"，不封锁 live
@@ -1573,8 +1715,24 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
 
     const flow = _csCreateFlow(cid, turnKey, { noStatus: true, anchor: msgDiv });
     const body = flow.querySelector('.cs-flow-body');
+    let terminalStatus = msgDiv.dataset.failureCode ? 'failed' : 'completed';
+    // Older native sessions persisted visible chunks before the protocol
+    // filter existed. Join adjacent chunks before stripping control markers.
+    const replayItems = [];
     for (const item of items) {
+      const previous = replayItems[replayItems.length - 1];
+      if (item && item.type === 'progress' && previous && previous.type === 'progress') previous.text += item.text || '';
+      else replayItems.push(item && item.type === 'progress' ? { ...item } : item);
+    }
+    const lastProgress = replayItems.filter(item => item && item.type === 'progress').pop();
+    for (const item of replayItems) {
       const evt = item && (item.event || null);
+      // Native Runtime process records carry task terminal events, not the
+      // chat.turn.completed envelope used by the SDK replay path.
+      if (evt && evt.stream === 'task.failed') terminalStatus = 'failed';
+      if (evt && evt.stream === 'task.cancelled') terminalStatus = 'cancelled';
+      if (evt && evt.stream === 'task.waiting_user') terminalStatus = 'waiting_input';
+      if (evt && /^task\./.test(evt.stream || '')) continue;
       const data = evt && evt.stream === 'tool' ? (evt.data || {}) : null;
       if (data && typeof data === 'object') {
         // 工具到达 = 当前思考行结束（历史无计时数据，silent 只定稿不留空时长）。
@@ -1600,13 +1758,18 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
         continue;
       }
       // progress 纯文本与其余事件流（context/compaction/runtime…）→ 思考行。
-      const text = (item && typeof item.text === 'string' && item.text)
+      const rawText = (item && typeof item.text === 'string' && item.text)
         || (evt && evt.stream ? `[${evt.stream}] ${String((evt.data && evt.data.phase) || '')}`.trim() : '');
+      const text = rawText.replace(/<context-patch>[\s\S]*?(?:<\/context-patch>|$)/gi, '')
+        .replace(/<\/?(?:agent|commander)-result\b[^>]*(?:>|$)/gi, '').trim();
       if (!text) continue;
+      // Native content deltas also end in the final reply. Do not replay that
+      // same trailing text as a second answer inside the thinking row.
+      if (item === lastProgress && opts && typeof opts.finalText === 'string' && opts.finalText.includes(text)) continue;
       _csAppendReasoning(body, text);
     }
-    if (!body.children.length) { _csRemoveFlow(flow); return false; }
-    // 思考行时长：legacy progress 落盘无逐条
+    if (!body.children.length && !items.some(item => /^task\.(failed|cancelled|completed|waiting_user)$/.test(item?.event?.stream || ''))) { _csRemoveFlow(flow); return false; }
+    // 思考行时长（交互设计 2026-09-08 PRD A1）：legacy progress 落盘无逐条
     // timing，但多数消息带权威 metrics 窗（msgDiv._msgMetrics.startedAt →
     // completedAt，由 appendChatMessage 在重放前挂载）。纯思考回合整段
     // 思考落在一个窗口内；窗口缺失（极老数据）仍只定稿不编造。
@@ -1624,7 +1787,7 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
         }
       }
     }
-    _csSetFlowState(flow, 'completed');
+    _csSetFlowState(flow, terminalStatus);
     // 历史重建流同样挂在消息内部（消息头之后、正文容器之前），与
     // 实时路径同位。
     const bubble = msgDiv.querySelector('.chat-bubble, [data-role="final"]');

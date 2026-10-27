@@ -9,6 +9,13 @@ import { normalizeCognitionSourceRef, type CognitionSourceLocator, type Cognitio
 import { cognitionAttachmentSourceId, cognitionMessageSourceId } from './source-identity';
 
 const textVersion = (text: string) => 'sha256:' + createHash('sha256').update(text).digest('hex');
+/** Bind a new message reference to its complete original text, not its timestamp. */
+export function cognitionMessageSourceRef(conversationId: string, message: { id: string; text: string }): CognitionSourceRef {
+  return { kind: 'conversation', subtype: 'message', taxonomyVersion: 2, scope: 'conversation',
+    id: cognitionMessageSourceId(conversationId, message.id), locator: { conversationId, messageId: message.id },
+    sourceVersion: textVersion(message.text) };
+}
+
 export type LocatedSourceState = 'available' | 'unavailable' | 'read_failed' | 'changed';
 export interface LocatedSource {
   state: LocatedSourceState;

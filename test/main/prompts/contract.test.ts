@@ -190,12 +190,15 @@ describe('prompts ↔ code contract', () => {
     const sharedPrompt = fs.readFileSync(path.join(PROMPTS_DIR, 'chat_shared_rules.md'), 'utf-8');
     const memoryTool = readFile('src/core-agent/src/tools/memory-tool.ts');
     const runner = readFile('src/main/model/core-agent/runner.ts');
-    expect(memoryTool).toContain('Read the existing cross-session memory inventory');
+    // The tool's LLM-facing description is the contract: it must stay read-only
+    // and keep the literal preservation wording. The wording moved from a
+    // header comment into `description` when the write actions were retired.
+    expect(memoryTool).toContain('Read-only existing cross-session memory');
     expect(memoryTool).toContain("enum: ['list']");
     expect(memoryTool).toContain('includeProjectTier');
     expect(memoryTool).toContain('caller');
     expect(memoryTool).toContain('current response language');
-    expect(memoryTool).toContain('Preserve proper nouns, commands, file paths, URLs, and quoted wording');
+    expect(memoryTool).toContain('preserve proper nouns, commands, file paths, URLs and quoted wording');
     for (const retired of ['handler.add', 'handler.replace', 'handler.remove']) expect(memoryTool).not.toContain(retired);
     expect(runner).toContain('createCrossSessionMemoryTool(memoryHandler');
     expect(runner).toContain('listCrossSessionMemoryAssets');
@@ -530,7 +533,9 @@ describe('prompts ↔ code contract', () => {
     expect(commanderPrompt).not.toMatch(/prior-chat recall only, after Library or when explicitly asked/i);
     // Worker agents receive dispatcher-selected excerpts through their
     // visibility slice; full cross-conversation browsing stays commander-only.
-    expect(runner).toMatch(/const chatHistoryTools = uid && isCommander \? createChatHistoryTools/);
+    // Reception turns are gated on the same line: a legacy inbound A2A handoff
+    // must not gain full cross-conversation browsing even when it runs natively.
+    expect(runner).toMatch(/const chatHistoryTools = uid && isCommander && !receptionMode \? createChatHistoryTools/);
     expect(runner).toMatch(/projectId: params\.projectId/);
   });
 

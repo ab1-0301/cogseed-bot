@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isCognitionSourceEnabled } from './source-control';
+import { isCognitionSourceEnabled, listDisabledCognitionMessageIds } from './source-control';
 import { captureContextSourceDigest, summaryCoversUserQuote, type CaptureContextSummary } from './capture-context-summary';
 import type { RecallCandidateRecord } from './candidate-service';
 import { readJsonl, safeId } from '../../storage';
@@ -10,6 +10,8 @@ import type { GroupMessage } from '../group_chat/visibility';
 import type { CognitionSourceRef } from './source-service';
 import { cognitionMessageSourceId } from './source-catalog';
 import { readRecallJsonRecord } from './store';
+import type { FeedbackResultContext } from './feedback-version-context';
+import type { NightlyFeedbackObservation } from './nightly-feedback';
 
 /** Evidence of the value decision and extraction; not a grant to publish. */
 export interface RecallCaptureProvenance {
@@ -111,6 +113,18 @@ async function verifyFormation(
     throw new Error('capture formation evidence does not match the completed extraction');
   }
   assertCompleteSummary(capture, proof);
+  // The summary covers every frozen message, not only direct evidence. A
+  // message paused after extraction must invalidate the whole formation.
+  const frozenMessageIds = [...proof.messageIds, ...((capture.contextMessageIds as string[] | undefined) || [])];
+  if ((await listDisabledCognitionMessageIds(userId, String(capture.conversationId), frozenMessageIds)).size)
+    throw new CaptureFormationSourceUnavailableError();
+  if (purpose === 'new_write') {
+    try {
+      const { assertFeedbackResultContextsCurrent } = await import('./feedback-version-context');
+      await assertFeedbackResultContextsCurrent(userId, String(capture.conversationId),
+        (capture.feedbackVersionContexts || capture.feedbackObservations || []) as Array<NightlyFeedbackObservation & { resultContext?: FeedbackResultContext }>);
+    } catch { throw new CaptureFormationSourceUnavailableError(); }
+  }
   for (const ref of sourceRefs) {
     // Legacy supplementary refs have no v2 source-control identity. This is
     // the same availability contract used by candidate-service.

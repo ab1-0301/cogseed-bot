@@ -1487,6 +1487,166 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     }
   });
 
+  it('keeps explicit composer recipients on the admitted native Agent session', async () => {
+    process.env.COGSEED_P3394_WAKE_GATE = '1';
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    await state.ensureAgentMember(TEST_UID, TEST_CID, AGENT_ID, AGENT_NAME);
+    await tasks.createCogSeedTask(TEST_UID, { requestId: 'req-prior-native', conversationId: TEST_CID, agentId: AGENT_ID, task: 'Summarize a meeting' });
+    const followups: any[] = [];
+    bus._setInteractiveFollowupStarterForTest(async input => { followups.push(input); return {} as any; });
+    try {
+      const before = streamProbe.messages.length;
+      await bus.enqueue({ uid: TEST_UID, cid: TEST_CID, fromActorId: 'user', forceTo: [AGENT_ID], text: 'Apply my choices.' });
+      await bus.enqueue({ uid: TEST_UID, cid: TEST_CID, fromActorId: 'user', text: `@${AGENT_NAME} Confirm existing minutes.` });
+      expect(followups).toHaveLength(2);
+      expect(followups.every(row => row.agentId === AGENT_ID)).toBe(true);
+      expect(streamProbe.messages).toHaveLength(before);
+    } finally { bus._setInteractiveFollowupStarterForTest(null); }
+  });
+
+  it('keeps a Group Chat-owned waiting_user task with the Group Chat executor', async () => {
+    process.env.COGSEED_P3394_WAKE_GATE = '1';
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const paths = await import('../../../../src/main/paths');
+    await state.ensureAgentMember(TEST_UID, TEST_CID, AGENT_ID, AGENT_NAME);
+    await state.setActiveRecipient(TEST_UID, TEST_CID, AGENT_ID);
+    // A Group Chat turn projection, exactly what the bus writes after an agent
+    // emits an interaction card. Its `waiting_user` status is display state.
+    await tasks.createCogSeedTask(TEST_UID, {
+      requestId: 'req-group-chat-form-regression',
+      task: 'Ask for the preflight directory.',
+      conversationId: TEST_CID,
+      agentId: AGENT_ID,
+      executionKind: 'group-chat',
+      groupChatRunId: 'run-group-chat-form-regression',
+      groupChatTurnId: 'turn-group-chat-form-regression',
+      groupChatSourceMessageId: 'msg-group-chat-form-regression',
+      groupChatActorKind: 'agent',
+    });
+    const followups: any[] = [];
+    bus._setInteractiveFollowupStarterForTest(async (input) => { followups.push(input); return {} as any; });
+    try {
+      // Regression: this branch used to call the Runtime follow-up starter,
+      // which refused the Group Chat task and projected a failed turn.
+      const before = streamProbe.messages.length;
+      const msg = await bus.enqueue({
+        uid: TEST_UID,
+        cid: TEST_CID,
+        fromActorId: 'user',
+        forceTo: [AGENT_ID],
+        text: `@${AGENT_NAME}\n- 待检查目录：/tmp/package`,
+      });
+      expect(followups).toHaveLength(0);
+      // An Agent that already owns a turn is admitted directly (no new wake
+      // request), and the answer reaches its Group Chat turn.
+      expect(msg.to).toEqual([AGENT_ID]);
+      expect(msg.wake_requests ?? []).toHaveLength(0);
+      await waitForQuiescent(TEST_UID, TEST_CID);
+      expect(streamProbe.messages.slice(before).some((text) => text.includes('/tmp/package'))).toBe(true);
+      const mainFile = path.join(paths.userChatsDir(TEST_UID), `${TEST_CID}.jsonl`);
+      const lines = fs.readFileSync(mainFile, 'utf-8').trim().split('\n')
+        .filter(Boolean).map((line) => JSON.parse(line));
+      expect(lines.some((row) => row.failure_code === 'runtime_admission_failed')).toBe(false);
+    } finally {
+      bus._setInteractiveFollowupStarterForTest(null);
+    }
+  });
+
+  it('falls back to normal dispatch when the Runtime declines a follow-up', async () => {
+    process.env.COGSEED_P3394_WAKE_GATE = '1';
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const errors = await import('../../../../src/main/features/cogseed_backend/followup-errors');
+    const paths = await import('../../../../src/main/paths');
+    await state.ensureAgentMember(TEST_UID, TEST_CID, AGENT_ID, AGENT_NAME);
+    await state.setActiveRecipient(TEST_UID, TEST_CID, AGENT_ID);
+    // Runtime-owned prior task: the follow-up branch is entered.
+    await tasks.createCogSeedTask(TEST_UID, {
+      requestId: 'req-runtime-owned-followup',
+      task: 'Summarize the meeting.',
+      conversationId: TEST_CID,
+      agentId: AGENT_ID,
+    });
+    bus._setInteractiveFollowupStarterForTest(async () => {
+      throw new errors.CogSeedFollowupNotRuntimeOwnedError('group-chat-owned', 'cogseed-task-raced');
+    });
+    try {
+      const before = streamProbe.messages.length;
+      await bus.enqueue({
+        uid: TEST_UID,
+        cid: TEST_CID,
+        fromActorId: 'user',
+        forceTo: [AGENT_ID],
+        text: `@${AGENT_NAME}\n- 待检查目录：/tmp/package`,
+      });
+      await waitForQuiescent(TEST_UID, TEST_CID);
+      // The answer was not consumed into a failure: it continues through the
+      // normal group-chat dispatch path and reaches the Agent.
+      expect(streamProbe.messages.slice(before).some((text) => text.includes('/tmp/package'))).toBe(true);
+      const mainFile = path.join(paths.userChatsDir(TEST_UID), `${TEST_CID}.jsonl`);
+      const lines = fs.readFileSync(mainFile, 'utf-8').trim().split('\n')
+        .filter(Boolean).map((line) => JSON.parse(line));
+      expect(lines.some((row) => row.failure_code === 'runtime_admission_failed')).toBe(false);
+    } finally {
+      bus._setInteractiveFollowupStarterForTest(null);
+    }
+  });
+
+  it('attributes an admitted-but-failed follow-up to the run that carried it', async () => {
+    process.env.COGSEED_P3394_WAKE_GATE = '1';
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const runs = await import('../../../../src/main/features/group_chat/run_store');
+    const chats = await import('../../../../src/main/features/chats');
+    const paths = await import('../../../../src/main/paths');
+    const conv = await chats.createConversation(TEST_UID, { title: 'attribution' });
+    const cid = conv.conversation_id;
+    cidsToDrop.add(cid);
+    await state.ensureAgentMember(TEST_UID, cid, AGENT_ID, AGENT_NAME);
+    await state.setActiveRecipient(TEST_UID, cid, AGENT_ID);
+    await runs.createRun({
+      uid: TEST_UID,
+      cid,
+      runId: 'run-admission-attribution',
+      submittedText: 'attribution',
+      memberAgentIds: [],
+      mentionAgentIds: [AGENT_ID],
+      externalAgentIds: [],
+    });
+    await tasks.createCogSeedTask(TEST_UID, {
+      requestId: 'req-runtime-attribution',
+      task: 'Summarize the meeting.',
+      conversationId: cid,
+      agentId: AGENT_ID,
+    });
+    bus._setInteractiveFollowupStarterForTest(async () => { throw new Error('runtime admission refused'); });
+    try {
+      await bus.enqueue({
+        uid: TEST_UID,
+        cid,
+        fromActorId: 'user',
+        forceTo: [AGENT_ID],
+        runId: 'run-admission-attribution',
+        text: `@${AGENT_NAME}\n- 待检查目录：/tmp/package`,
+      });
+      const mainFile = path.join(paths.userChatsDir(TEST_UID), `${cid}.jsonl`);
+      const lines = fs.readFileSync(mainFile, 'utf-8').trim().split('\n')
+        .filter(Boolean).map((line) => JSON.parse(line));
+      const failure = lines.find((row) => row.failure_code === 'runtime_admission_failed');
+      // Regression: the failure projection dropped the run id, so Run Center
+      // reported `no_terminal` (missing contribution) instead of the cause.
+      expect(failure?.run_id).toBe('run-admission-attribution');
+    } finally {
+      bus._setInteractiveFollowupStarterForTest(null);
+    }
+  });
+
   it('P3394 Wake Gate blocks an unapproved plan-step dispatch', async () => {
     process.env.COGSEED_P3394_WAKE_GATE = '1';
     const bus = await import('../../../../src/main/features/group_chat/bus');

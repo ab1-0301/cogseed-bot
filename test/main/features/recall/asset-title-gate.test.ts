@@ -251,14 +251,14 @@ describe('同义归并闸门：source 在用标题不合规时不铺到 target',
 
 describe('投影刷新：update 改 title 必伴随 committed 投影版本刷新', () => {
   /** raw 写一条引用该资产的 confirmed 投影（冻结 v1）。 */
-  async function seedCommittedProjection(uid: string, assetId: string) {
+  async function seedCommittedProjection(uid: string, assetId: string, purpose = 'gate test') {
     const { store } = await modules();
     const at = new Date().toISOString();
     await store.writeRecallJsonRecord(uid, 'projections', `proj-${assetId}`, {
       schemaVersion: 2, ownerId: uid, id: `proj-${assetId}`,
       assetIds: [assetId], assetVersions: { [assetId]: '1' },
       sourceRefs: [], omittedRefs: [],
-      taskRunId: 'task-gate', purpose: 'gate test', authorization: 'user-confirmed',
+      taskRunId: 'task-gate', purpose, authorization: 'user-confirmed',
       status: 'confirmed', createdAt: at, confirmedAt: at,
       expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
     } as never);
@@ -286,5 +286,19 @@ describe('投影刷新：update 改 title 必伴随 committed 投影版本刷新
     await assets.updateAbilityAsset(uid, asset.id, { statement: '只换正文，标题不动。', reason: 'body only', actor: 'user' });
     const projection = await store.readRecallJsonRecord(uid, 'projections', projectionId);
     expect((projection as { assetVersions?: Record<string, string> }).assetVersions?.[asset.id]).toBe('1');
+  });
+
+  it('user_pinned 投影不随 title 升版，并可用冻结快照通过版本校验', async () => {
+    const { assets, store } = await modules();
+    const projections = await import('../../../../src/main/features/recall/context-projection');
+    const uid = 'user-proj-pin';
+    const asset = await seedAsset(uid, 'aa-gate-proj-00000000003', '清单先行', STATEMENT);
+    const projectionId = await seedCommittedProjection(uid, asset.id, 'user_pinned');
+
+    const updated = await assets.updateAbilityAsset(uid, asset.id, { title: '先列已知未知', reason: 'retitle', actor: 'user' });
+    expect(updated.version).toBe('2');
+    const projection = await store.readRecallJsonRecord(uid, 'projections', projectionId) as any;
+    expect(projection.assetVersions[asset.id]).toBe('1');
+    await expect(projections.validateCommittedProjectionAssetVersions(uid, projection)).resolves.toBeDefined();
   });
 });

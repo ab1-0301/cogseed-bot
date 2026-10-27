@@ -11,7 +11,7 @@ import {
 } from './source-service';
 import { appendRecallJsonlRecord, listRecallJsonlRecords, readRecallJsonRecord } from './store';
 import type { RecallJsonRecord } from './types';
-import type { RuntimeResultSource } from './runtime-result-content';
+import { validGroupExecutionSource, readDispatchBindingContext, type CognitionResultSource } from './execution-result-content';
 import type { PersistedResultContent, PersistedResultEvidence } from './persisted-result-content';
 
 /** 主动读取（agent_read）没有投影授权，采用回执的 projectionId 用这个常量
@@ -19,6 +19,7 @@ import type { PersistedResultContent, PersistedResultEvidence } from './persiste
  *  回执幂等键也保持确定。 */
 export const AGENT_READ_PROJECTION_ID = 'agent-read';
 export const RUNTIME_PROJECTION_ID = 'runtime-task';
+export const DISPATCH_PROJECTION_ID = 'dispatch-turn';
 
 export type AssetUsageStatus =
   | 'applied'
@@ -44,7 +45,7 @@ export interface AssetUsageObservation {
   resultCoverage?: PersistedResultContent['coverage'];
   outputEvidence?: PersistedResultEvidence;
   /** Host Runtime coordinates, not a fabricated conversation message. */
-  resultSource?: RuntimeResultSource;
+  resultSource?: CognitionResultSource;
 }
 
 export interface AssetUsageReceipt extends RecallJsonRecord, AssetUsageObservation {
@@ -126,7 +127,7 @@ function assertObservation(input: RecordAssetUsageReceiptInput): void {
       || !Number.isSafeInteger(input.resultCoverage.readableFiles) || input.resultCoverage.readableFiles < 0
       || input.resultCoverage.readableFiles > input.resultCoverage.totalFiles) throw new Error('invalid asset usage result references');
     for (const ref of input.resultRefs) {
-      if (!ref || !['message', 'file'].includes(ref.kind) || !safeId(ref.id) || !['readable', 'unverified'].includes(ref.status)
+      if (!ref || !['message', 'execution_output', 'file'].includes(ref.kind) || !safeId(ref.id) || !['readable', 'unverified'].includes(ref.status)
         || [ref.contentHash, ref.sourceHash].some(hash => hash !== undefined && !/^[a-f0-9]{64}$/.test(hash))
         || ref.contentRange && (!Number.isSafeInteger(ref.contentRange.start) || !Number.isSafeInteger(ref.contentRange.end)
           || ref.contentRange.start < 0 || ref.contentRange.end < ref.contentRange.start)) throw new Error('invalid asset usage result reference');
@@ -139,9 +140,15 @@ function assertObservation(input: RecordAssetUsageReceiptInput): void {
         throw new Error('invalid asset usage result evidence');
     }
   }
-  if (input.resultSource && (input.resultSource.kind !== 'runtime_terminal'
-    || ![input.resultSource.taskId, input.resultSource.runId, input.resultSource.requestId, input.resultSource.runtimeSessionId].every(safeId)
-    || input.resultSource.taskId !== input.taskRunId || input.observationMethod !== 'model_assisted')) throw new Error('invalid runtime usage result source');
+  if (input.resultSource) {
+    const source = input.resultSource;
+    if (source.kind === 'group_execution') {
+      if (!validGroupExecutionSource(source) || source.executionId !== `turn-${input.taskRunId}`
+        || !input.observationMethod) throw new Error('invalid group execution usage source');
+    } else if (source.kind !== 'runtime_terminal'
+      || ![source.taskId, source.runId, source.requestId, source.runtimeSessionId].every(safeId)
+      || source.taskId !== input.taskRunId || input.observationMethod !== 'model_assisted') throw new Error('invalid runtime usage result source');
+  }
   if (input.observationMethod === undefined) {
     if (input.messageId !== undefined || input.outputHash !== undefined || input.outputCheckReceiptId !== undefined) {
       throw new Error('asset usage observation method is required');
@@ -221,7 +228,7 @@ function normalizeEvidence(input: RecordAssetUsageReceiptInput): CognitionSource
     throw new Error('asset usage evidence kind does not match evidence');
   }
   if (input.observationMethod && !(input.resultSource
-    ? evidenceRefs.some(ref => ref.kind === 'execution' && ref.id === input.resultSource!.runId)
+    ? evidenceRefs.some(ref => ref.kind === 'execution' && ref.id === (input.resultSource!.kind === 'group_execution' ? input.resultSource!.executionId : input.resultSource!.runId))
     : evidenceRefs.some(ref => ref.kind === 'message' && ref.id === input.messageId))) {
     throw new Error('asset usage observation needs its final message evidence');
   }
@@ -319,6 +326,8 @@ export async function recordAssetUsageReceipt(
     ? input.projectionId === AGENT_READ_PROJECTION_ID
     : injection.channel === 'runtime' && injection.projectionId === undefined
       ? input.projectionId === RUNTIME_PROJECTION_ID && !!input.resultSource
+    : injection.status === 'dispatched' && injection.projectionId === undefined
+      ? input.projectionId === DISPATCH_PROJECTION_ID && !!injection.dispatchBinding
     : injection.projectionId === input.projectionId;
   if (!projectionIdMatchesInjection) throw new Error('injection receipt does not match asset usage');
   if (injection.status !== 'injected' && injection.status !== 'dispatched') {
@@ -327,6 +336,13 @@ export async function recordAssetUsageReceipt(
   if (injection.boundary !== input.boundary) throw new Error('injection receipt boundary mismatch');
   if (input.observationMethod && injection.channel !== 'agent_read' && injection.messageId !== input.messageId) {
     throw new Error('injection receipt does not match final output observation');
+  }
+  if (injection.dispatchBinding) {
+    const binding = injection.dispatchBinding;
+    if (!input.messageId || !await readDispatchBindingContext(userId, injection, { cid: binding.conversationId,
+      taskRunId: input.taskRunId, messageId: input.messageId })) throw new Error('dispatch result binding unavailable');
+    if (input.resultSource?.kind === 'group_execution' && (input.resultSource.executionId !== binding.executionId
+      || input.resultSource.conversationId !== binding.conversationId || input.resultSource.actorId !== binding.actorId)) throw new Error('dispatch result identity mismatch');
   }
   await verifyOutputObservation(userId, input);
 

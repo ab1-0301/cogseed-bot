@@ -103,6 +103,8 @@ export interface CogSeedTaskRecord {
   profileId?: string;
   /** Explicit Commander-granted Recall ability assets for this task. */
   abilityAssetIds?: string[];
+  /** Root task id of the delegation tree (observability correlation only). */
+  traceId?: string;
   /** Validated CLI working directory for this task. */
   workingDir?: string;
   retryOfTaskId?: string;
@@ -114,6 +116,8 @@ export interface CogSeedTaskRecord {
   coordinationDepth?: number;
   createdAt: string;
   updatedAt: string;
+  /** Start of the current execution attempt, excluding time waiting for input. */
+  executionStartedAt?: string;
   terminalAt?: string;
   /** User-hidden timestamp. Archiving removes a terminal run from default
    * dashboard lists without rewriting its lifecycle status or history. */

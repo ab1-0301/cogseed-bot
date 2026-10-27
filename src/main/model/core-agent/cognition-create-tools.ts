@@ -65,6 +65,12 @@ export function createCognitionCreateTools(host: CognitionEditHost): AgentTool[]
                       kind: { type: 'string', enum: ['personal', 'project', 'workspace'] },
                       id: { type: 'string', description: 'project/workspace必填真实上下文ID；personal不得填。' },
                     }, required: ['kind'] },
+                    summaryPoints: { type: 'array', maxItems: 5, description: '可选：模块的阅读结论，最多5条；普通创建不要求。', items: {
+                      type: 'object', additionalProperties: false,
+                      properties: { text: { type: 'string' }, evidenceIds: { type: 'array', items: { type: 'string' } } },
+                      required: ['text', 'evidenceIds'],
+                    } },
+                    scopeNote: { type: 'string', description: '可选：模块范围说明，最多300字；普通创建不要求。' },
                     definitionKind: { type: 'string', enum: ['type', 'relation', 'attribute'] },
                     subjectTypes: { type: 'array', items: { type: 'string' } },
                     objectTypes: { type: 'array', items: { type: 'string' } },

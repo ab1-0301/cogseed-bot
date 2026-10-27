@@ -20,7 +20,11 @@ describe('IPC 通道登记一致性', () => {
     const sneaked = [...new Set(current)].filter((name) => !baseline.includes(name));
     const removed = baseline.filter((name) => !current.includes(name));
     const registeredPost014 = [
-      // 本体时点快照导出、命令、历史与文件导入入口。
+      // Restore host-owned correction choices after history repaint/restart.
+      'transcript_glossary.pending',
+      'transcript_glossary.confirm',
+      'transcript_glossary.visible',
+      // 本体时点快照导出、命令与历史入口。
       'cognition.ontology.export',
       'cognition.ontology.command.commit',
       'cognition.ontology.command.preview',
@@ -28,13 +32,16 @@ describe('IPC 通道登记一致性', () => {
       'cognition.ontology.document.edit',
       'cognition.ontology.history.get',
       'cognition.ontology.history.archive',
-      'cognition.ontology.import.file',
       'cognition.ontology.module.lifecycle',
       'cognition.ontology.search',
       'cognition.ontology.snapshot',
       // Manual automation execution uses the existing authenticated IPC router.
       'autoTasks.runNow',
-      // po.* 使用 JSON 单文档存储和 id 寻址，保留兼容入口。
+      // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);
+      // the renderer resolves them through the file-action sandbox to open them.
+      'workspace.resolvePathHints',
+      // 2026-09-29 个人本体 v2 重构：po.* 干净通道（JSON 单文档存储上的
+      // 全 id 寻址业务 API，见 src/main/features/po/api.ts；旧通道保留）。
       'po.snapshot',
       'po.groups.create',
       'po.groups.rename',
@@ -62,7 +69,16 @@ describe('IPC 通道登记一致性', () => {
       'po.data.export',
       'po.data.importPreview',
       'po.data.importApply',
-      // 关闭到托盘的偏好读取。
+      // 2026-09-21 插件平台 OAuth 授权链路（specs/001-plugin-oauth-auth，自
+      // feat/space-project-dir 迁移）：发起授权 / 查询状态 / 浏览器回调落地 / 解绑。
+      // 实现在 features/plugin_oauth_flow.ts；令牌只落本机，不进日志与聊天。
+      // 按字母序排在 po.* 之后。
+      'packages.auth.callback',
+      'packages.auth.disconnect',
+      'packages.auth.start',
+      'packages.auth.status',
+      // 2026-09-30 托盘常驻：关闭到托盘的偏好通道（7c04fded 加入 handler 表，
+      // 按字母序排在 po.* 之后、recall.* 之前）。
       'prefs.getCloseToTray',
       // waiting_approval 区分等待批准与执行中；返回会话 id 列表供页面同步。
       'conversations.waitingApproval',
@@ -119,6 +135,7 @@ describe('IPC 通道登记一致性', () => {
       'a2a.consultations.create',
       'a2a.consultations.nudge',
       'a2a.consultations.answer',
+      'a2a.reception.preview',
       'a2a.reception.confirm',
       'a2a.reception.pending',
       'a2a.reception.decline',
@@ -128,6 +145,11 @@ describe('IPC 通道登记一致性', () => {
       'a2a.conversationMarker',
       'prefs.getA2A',
       'prefs.setA2A',
+      'kb.download',
+      'p3394.requeueIsolatedOutbox',
+      'skills.getGlobalRootsEnabled',
+      'skills.setGlobalRootsEnabled',
+      'skills.trust.cancel',
     ];
     expect(sneaked.sort(), '出现未登记的新通道').toEqual([...registeredPost014].sort());
     // 排除已退役的形成入口；其他基线通道禁止无登记删除。

@@ -88,7 +88,7 @@ export interface RunAttachmentDescriptor {
   /** Current attachment storage uses the conversation-relative filename as its stable id. */
   id: string;
   name: string;
-  kind?: 'text' | 'pdf' | 'docx' | 'spreadsheet' | 'presentation' | 'image' | 'video' | 'audio';
+  kind?: 'text' | 'pdf' | 'docx' | 'spreadsheet' | 'presentation' | 'image' | 'video' | 'audio' | 'archive' | 'folder';
   bytes?: number;
   mtime?: number;
 }
@@ -215,7 +215,7 @@ const RUN_STATUSES = new Set<RunRecord['status']>([
   'running', 'completed', 'failed', 'blocked', 'stopped',
 ]);
 const ATTACHMENT_KINDS = new Set<NonNullable<RunAttachmentDescriptor['kind']>>([
-  'text', 'pdf', 'docx', 'spreadsheet', 'presentation', 'image', 'video', 'audio',
+  'text', 'pdf', 'docx', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'archive', 'folder',
 ]);
 
 function plainObject(value: unknown): value is Record<string, unknown> {
@@ -227,7 +227,11 @@ function validIso(value: unknown): value is string {
 }
 
 function validAttachmentLocator(value: unknown): value is string {
-  return typeof value === 'string'
+  if (typeof value !== 'string') return false;
+  if (value.startsWith('folder:')) {
+    return /^folder:folder-[A-Za-z0-9_-]{8,80}:[^/\\\x00]{1,200}$/.test(value);
+  }
+  return value
     && value.length > 0
     && value.length <= 200
     && value !== '.'
@@ -631,13 +635,10 @@ export function shouldEnqueueActorReport(record: RunRecord | null | undefined): 
   const actors = Array.isArray(record.actors) ? record.actors : [];
   if (actors.length === 0) return false;
   if (actors.some((actor) => actor.terminal === 'pending')) return false;
-  // Any produced result counts, including a blocked or failed actor: the report
-  // then carries the *degradation* ("X needs your input" / "X failed: reason"),
-  // which is exactly what the requirement owner asked for — degradation must
-  // exist, but the happy path (every actor `done`) must not need it. Requiring
-  // `terminal === 'done'` here silently dropped the blocked case: on 2026-10-13
-  // the worker ended `blocked/waiting_user` after a successful retry, so no
-  // report round was ever enqueued and the commander stayed silent.
+  // A user decision is a suspended workflow, not a completed contribution.
+  // The Agent already surfaced the question; waking the commander here causes
+  // premature synthesis and a second deliverable before the decision arrives.
+  if (actors.some((actor) => actor.terminal === 'blocked' && actor.reason === 'waiting_user')) return false;
   return actors.some((actor) => (
     (actor.produced?.messages ?? 0) > 0 || (actor.produced?.artifacts?.length ?? 0) > 0
   ));

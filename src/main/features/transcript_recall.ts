@@ -541,8 +541,9 @@ function build(
   // 逐字符已是规范写法 → 纯 no-op，不产出候选。
   // 注意判据必须是**精确相等（含大小写）**，不能用归一化键：`K-STAR` 与 `KSTAR`
   // 归一化后相等，但前者是需要纠正的写法；`openclaw` 与 `OpenClaw` 差大小写，
-  // 那是**有效的写法归一**，不该被挡掉。
-  if (surface === entry.correct) {
+  // 那是**有效的写法归一**（人工清理版就做了这一步），不该被挡掉。
+  if (surface === entry.correct
+    || (entry.correct.startsWith(surface) && text.slice(span.start, span.start + entry.correct.length) === entry.correct)) {
     noteDenied('already_correct');
     return null;
   }

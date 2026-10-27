@@ -689,6 +689,7 @@
     correctionSequence++;
     correctionPending = false;
     try { activeCorrection?.destroy?.(); } catch (_) { /* 关闭失败不阻塞 */ }
+    // 会议引用伴生面板（specs/013）：与纠错面板同生命周期，一并销毁。
     try { activeMeetingRefs?.destroy?.(); } catch (_) { /* 同上 */ }
     activeCorrection = null;
     activeMeetingRefs = null;
@@ -707,7 +708,7 @@
    * 打开纠错面板。文档被截断时（viewer 为省内存只给引用附近片段）先取全文：
    * 个人库走 contexts.read 全量读回；空间库文件 v1 范围外——**不再静默降级**，
    * 返回带降级原因的结果（`degradedReason: 'space_doc'`），由调用方出四语提示
-   * 「暂不支持空间库文档纠错，已按可读片段扫描」。
+   * 「暂不支持空间库文档纠错，已按可读片段扫描」（specs/013 T023）。
    */
   async function resolveCorrectionText() {
     const inline = String(activeResult?.text || '');
@@ -759,7 +760,7 @@
     if (sequence !== correctionSequence || !modalIsOpen()) return;
     correctionPending = false;
     setStatus('', '');
-    // 空间库截断时显示本地化提示，并把降级原因带给面板，
+    // 空间库截断的如实提示（specs/013 T023）：四语文案 + 把降级原因带给面板，
     // 面板顶部会在自己的降级说明区再呈现一次（恰一处，见 kb-transcript-correct）。
     const degradedNotes = resolved?.degradedReason === 'space_doc' ? ['space_doc'] : [];
     if (degradedNotes.length) {
@@ -789,14 +790,15 @@
         log?.warn('meeting refs panel mount failed', { error: error?.message || String(error) });
       }
       element('.anchored-source-viewer')?.classList.add('is-correct-open');
-      const splitter = element('[data-anchor-view-split]');
-      if (splitter) splitter.hidden = false;
-      bindSplitter();
-      const saved = readSplitWidth();
-      if (saved > 0) applySplitWidth(saved, { persist: false });
+    const splitter = element('[data-anchor-view-split]');
+    if (splitter) splitter.hidden = false;
+    bindSplitter();
+    const saved = readSplitWidth();
+    if (saved > 0) applySplitWidth(saved, { persist: false });
     } catch (error) {
       log?.warn('correction panel mount failed', { error: error?.message || String(error) });
-      destroyCorrection();
+      correctionOpen = false;
+      panel.hidden = true;
       if (typeof root.uiToast === 'function') {
         root.uiToast(t('kb.transcriptCorrect.unavailable', '转写纠错面板暂时不可用'), { variant: 'warning' });
       }
@@ -818,8 +820,9 @@
    * 不改任何文本、不做任何替换。
    *
    * 时间**必须允许 1~3 段**（`02:45` / `1:00:35` / `01:00:35`）：腾讯会议同一份
-   * 导出里，整点前给的是相对时钟 `Speaker A 02:45`，整点后才变成 `Speaker B 01:00:35`。
-   * 只认三段会漏掉整点前的块头；所有格式未识别的原文也必须保留。
+   * 导出里，整点前给的是相对时钟 `王伟 02:45`，整点后才变成 `李强 01:00:35`。
+   * 只认三段会把整点前的块头全部漏掉（真机事故 2026-09-18：一份 77 分钟的稿子，
+   * 首个被识别的块头落在 `01:00:35`，前面 77% 的内容从不进 DOM，看着像被删了）。
    */
   function splitDialogueBlocks(text) {
     const raw = String(text || '');

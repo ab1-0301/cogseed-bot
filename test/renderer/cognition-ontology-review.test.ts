@@ -12,7 +12,7 @@ const candidate = { id: 'ontology-review-synthetic', origin: 'stock_organization
   stockOrganizationProvenance: { jobId: 'synthetic-job', checkedAt: '2026-01-01T00:00:00Z' }, ontologyFormation: plan,
   sourceRefs: [], evidenceRefs: [], capabilities: { countsAsPending: true, canPromote: true, canEdit: true, canReject: true } };
 function setup(patch = {}) {
-  return loadCognitionAssets({ candidates: [{ ...candidate, ...patch }], ontologySnapshot: { records: { [before.id]: before, 'type-synthetic': { name: '设备' } } } }, { name: 'activity' });
+  return loadCognitionAssets({ candidates: [{ ...candidate, ...patch }], ontologySnapshot: { records: { [before.id]: before, 'type-synthetic': { name: '设备' } } } }, { name: 'activity', candidateId: candidate.id });
 }
 const action = (act: string) => ({ dataset: { act, id: candidate.id }, getAttribute: () => null });
 

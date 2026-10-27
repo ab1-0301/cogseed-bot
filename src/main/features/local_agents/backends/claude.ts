@@ -137,7 +137,8 @@ const claudeOneShotBackend: LocalBackend = {
     // so their tool permission requests are denied below; every other mode
     // auto-allows because an approval-bearing mode has no channel back to the
     // chat UI yet (see `resolveCliSandboxPosture`).
-    const runReadOnly = resolveCliSandboxPosture(opts.executionContext?.permissionMode) === 'read-only';
+    const runReadOnly = opts.toolPolicy === 'none'
+      || resolveCliSandboxPosture(opts.executionContext?.permissionMode) === 'read-only';
 
     /** Answer claude code's tool-use / hook permission request. This channel is
      *  the only permission hook a spawned claude gives us (schema mirrors
@@ -310,7 +311,7 @@ const claudeOneShotBackend: LocalBackend = {
 export function buildClaudeArgs(
   opts: Pick<
     BackendRunOptions,
-    'model' | 'resumeSessionId' | 'customArgs' | 'bridge' | 'executionContext'
+    'model' | 'resumeSessionId' | 'customArgs' | 'bridge' | 'executionContext' | 'toolPolicy'
   >,
 ): string[] {
   // `--include-partial-messages` is the flag that turns claude code's
@@ -319,7 +320,8 @@ export function buildClaudeArgs(
   // it the user sees nothing for tens of seconds and then everything
   // appears at once — same UX as a non-streaming request. Older claude
   // versions silently ignore the flag rather than erroring on it.
-  const readOnly = resolveCliSandboxPosture(opts.executionContext?.permissionMode) === 'read-only';
+  const noTools = opts.toolPolicy === 'none';
+  const readOnly = !noTools && resolveCliSandboxPosture(opts.executionContext?.permissionMode) === 'read-only';
   const args = [
     '-p',
     '--output-format', 'stream-json',
@@ -327,7 +329,18 @@ export function buildClaudeArgs(
     '--include-partial-messages',
     '--verbose',
   ];
-  if (readOnly) {
+  if (noTools) {
+    // `--tools ""` is the CLI-enforced zero-tool surface. `--strict-mcp-config`
+    // with an empty config keeps the user's MCP servers (and the bridge) out
+    // of a run whose prompt carries source text; `--disable-slash-commands`
+    // closes the skill/command surface that is not a tool.
+    args.push(
+      '--tools', '',
+      '--disable-slash-commands',
+      '--strict-mcp-config',
+      '--mcp-config', '{"mcpServers":{}}',
+    );
+  } else if (readOnly) {
     // `--tools` is the documented tool-surface switch (`""` = none,
     // `"default"` = all). Belt and braces with the deny in
     // `respondToControlRequest`: this one the CLI enforces itself.
@@ -336,17 +349,17 @@ export function buildClaudeArgs(
     args.push('--permission-mode', 'bypassPermissions', '--dangerously-skip-permissions');
   }
   if (opts.model) args.push('--model', opts.model);
-  if (opts.resumeSessionId) args.push('--resume', opts.resumeSessionId);
+  if (opts.resumeSessionId && !noTools) args.push('--resume', opts.resumeSessionId);
   // cogseed-bridge: ADD the per-run MCP server alongside the user's own MCP
   // config (no --strict-mcp-config — their servers must keep working), and
   // tell the agent the bridge exists via an appended system prompt.
-  if (opts.bridge) {
+  if (opts.bridge && !noTools) {
     args.push('--mcp-config', opts.bridge.mcpConfigPath);
     if (opts.bridge.appendSystemPrompt) {
       args.push('--append-system-prompt', opts.bridge.appendSystemPrompt);
     }
   }
-  if (opts.customArgs && opts.customArgs.length) args.push(...opts.customArgs);
+  if (!noTools && opts.customArgs && opts.customArgs.length) args.push(...opts.customArgs);
   return args;
 }
 
@@ -582,7 +595,9 @@ function mergeUsage(
 const wrapped = wrapPersistentBackend('claude', claudeOneShotBackend);
 export const claudeBackend: LocalBackend = {
   async run(opts: BackendRunOptions): Promise<void> {
-    if ((opts.bridge) || (opts.customArgs && opts.customArgs.length)) {
+    // The persistent adapter has no execution-context or tool-policy channel;
+    // a zero-tool run must stay on the one-shot path that carries the args.
+    if (opts.toolPolicy === 'none' || (opts.bridge) || (opts.customArgs && opts.customArgs.length)) {
       return claudeOneShotBackend.run(opts);
     }
     return wrapped.run(opts);

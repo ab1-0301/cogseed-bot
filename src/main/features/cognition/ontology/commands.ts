@@ -223,6 +223,18 @@ function assertRecordSemantics(doc: OntologyDocument, record: OntologyRecord, as
     if (record.effect.kind === 'include_recipient') usable(doc, record.moduleId, record.effect.entityId, 'entity', record.access);
   }
 }
+function assertSummaryPoints(doc: OntologyDocument, module: Extract<OntologyRecord, { kind: 'module' }>): void {
+  for (const point of module.summaryPoints || []) {
+    for (const evidenceId of point.evidenceIds) {
+      const evidence = doc.records[evidenceId];
+      if (!evidence || evidence.kind === 'module' || evidence.kind === 'reference'
+        || evidence.moduleId !== module.id)
+        throw new OntologyError('invalid_reference', 'summary evidence unavailable', { recordId: evidenceId });
+      if (module.access === 'task' && evidence.access !== 'task')
+        throw new OntologyError('not_authorized', 'summary evidence exceeds module access', { recordId: evidenceId });
+    }
+  }
+}
 export interface OntologyCommandOutcome { document: OntologyDocument; receipt: OntologyReceipt; duplicate: boolean }
 /** Editing authorship is not a replacement source grant. Keep the previous
  * candidate/asset chain on successors, lifecycle changes and merge redirects. */
@@ -253,6 +265,7 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
   if (command.expectedRevision !== current.revision)
     throw new OntologyError('baseline_changed', 'ontology changed since it was loaded', { expected: command.expectedRevision, actual: current.revision });
   const doc: OntologyDocument = structuredClone(current), changed = new Set<string>();
+  const summaryTouched = new Set<string>();
   const assertions = buildAssertionIndex(doc);
   if (Object.keys(doc.receipts).length >= 20000 || doc.history.length + command.actions.length * 2 > 100000)
     throw new OntologyError('capacity_exceeded',
@@ -278,6 +291,8 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
       if (['id', 'version', 'status', 'createdAt', 'updatedAt', 'source'].some(key => Object.hasOwn(action.record, key)))
         throw new OntologyError('invalid_input', 'record metadata is assigned by the service');
       save({ ...action.record, id, version: 1, access: action.record.access ?? 'task', status: 'active', source, createdAt: recordedAt, updatedAt: recordedAt }, action.intent);
+      const saved = doc.records[id];
+      if (saved.kind === 'module' && saved.summaryPoints?.length) summaryTouched.add(saved.id);
       return;
     }
     const before = structuredClone(requireRecord(doc, action.recordId));
@@ -378,6 +393,7 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
       // retireOntologyModulePause 迁移旧 paused 模块，恢复 active 不受此限。
       if (before.kind === 'module' && action.patch.status === 'paused')
         throw new OntologyError('invalid_intent', 'module-level pause is retired; archive individual records instead');
+      if (before.kind === 'module' && Object.hasOwn(action.patch, 'summaryPoints')) summaryTouched.add(before.id);
       save({ ...before, ...action.patch, source: { ...source, ...(before.source.refs ? { refs: before.source.refs } : {}) }, version: before.version + 1, updatedAt: recordedAt }, action.intent, before);
     } else if (action.intent === 'restore') {
       if (before.status !== 'archived') throw new OntologyError('invalid_intent', 'only archived records can be restored; corrections retain their history');
@@ -412,6 +428,10 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
     for (const record of Object.values(doc.records)) if (record.status === 'active'
       && (record.kind === 'module' || doc.records[record.moduleId]?.status === 'active')
       && ['entity', 'assertion', 'rule'].includes(record.kind)) assertRecordSemantics(doc, record, assertions);
+  }
+  for (const id of summaryTouched) {
+    const record = doc.records[id];
+    if (record?.kind === 'module' && record.status === 'active') assertSummaryPoints(doc, record);
   }
   doc.revision++;
   const receipt: OntologyReceipt = { commandId: command.commandId, requestHash, revision: doc.revision, recordedAt, changedIds: [...changed] };

@@ -201,7 +201,12 @@ describe('Commander Forecast host commit', () => {
         },
       },
     });
-    expect(record.input.k.abilityAssets[0].statement.length).toBeLessThanOrEqual(2_000);
+    // K 的知识预算以「整资产」为粒度：正文不截断，超额资产整体省略
+    // （14k 预算见 projection-knowledge）。这里验证同一契约：正文完整携带，
+    // 资产数组仍受预算约束。
+    const embeddedAssets = record.input.k.abilityAssets;
+    expect(embeddedAssets[0].statement).toBe(seeded.selectedAsset.statement);
+    expect(JSON.stringify(embeddedAssets).length).toBeLessThanOrEqual(14_000);
     expect(JSON.stringify(record.input.s)).not.toContain(tmpDir);
     expect(await requirementStore.readKstarRequirement('user-a', seeded.requirement.id))
       .toMatchObject({ forecastId: record.id });

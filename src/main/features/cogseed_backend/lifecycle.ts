@@ -95,6 +95,7 @@ export async function transitionCogSeedTask(
       ...task,
       status: nextStatus,
       updatedAt: nowIso(),
+      ...(nextStatus === 'running' ? { executionStartedAt: nowIso() } : {}),
       ...(isTerminal(nextStatus) ? { terminalAt: nowIso() } : {}),
     };
     delete next.errorCode;

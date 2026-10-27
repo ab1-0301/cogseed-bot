@@ -13,7 +13,32 @@
  * 由人点确认。
  */
 
-import { loadGlossary, saveGlossary, type GlossaryEntry, type GlossaryKind } from './transcript_glossary';
+import {
+  effectiveRiskLevel,
+  loadGlossary,
+  saveGlossary,
+  type GlossaryAction,
+  type GlossaryEntry,
+  type GlossaryKind,
+  type RiskLevel,
+} from './transcript_glossary';
+
+/**
+ * 贡献包里的 riskLevel 是**外来声明**，同样不能突破引擎的派生下限。
+ * 包可能被手工编辑过，而这里正是 `{健全 → 鉴权, riskLevel: 'medium'}`
+ * 能把本地护栏关掉的地方（详见 `effectiveRiskLevel`）。
+ */
+function packRiskLevel(entry: {
+  wrong: string;
+  correct: string;
+  action: GlossaryAction;
+  riskLevel: RiskLevel;
+}): RiskLevel {
+  return effectiveRiskLevel(
+    { wrong: entry.wrong, correct: entry.correct, action: entry.action },
+    entry.riskLevel,
+  );
+}
 
 export const CONTRIBUTION_PACK_FORMAT = 'cogseed-transcript-contribution@1';
 
@@ -259,7 +284,7 @@ export function applyContributionPack(
         correct: incoming.correct,
         action: incoming.action,
         kind: incoming.kind,
-        riskLevel: incoming.riskLevel,
+        riskLevel: packRiskLevel(incoming),
         boundary: incoming.boundary,
         contextDeny: incoming.contextDeny,
         contextAllow: incoming.contextAllow,
@@ -298,7 +323,7 @@ export function applyContributionPack(
     if (scopeRank(pack.ownerScope) > scopeRank(localHighest)) {
       for (const entry of matches) {
         entry.correct = incoming.correct;
-        entry.riskLevel = incoming.riskLevel;
+        entry.riskLevel = packRiskLevel(incoming);
         entry.contextDeny = incoming.contextDeny;
         entry.contextAllow = incoming.contextAllow;
         entry.ownerScope = pack.ownerScope;

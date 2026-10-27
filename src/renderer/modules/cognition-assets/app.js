@@ -68,6 +68,36 @@
     };
   }
 
+  // 侧栏页签（specs/008-shell-rail-layout）：页签导航迁出 #ca-root，root 上的
+  // 委托够不到，这里在侧栏宿主上单独挂点击 / 键盘激活 / 方向键漫游。
+  function bindSidebarTabs(host) {
+    if (!host || typeof host.addEventListener !== 'function') return;
+    host.addEventListener('click', (event) => {
+      const tab = event.target.closest && event.target.closest('.ca-tab[data-act="tab"]');
+      if (!tab || tab.getAttribute('aria-disabled') === 'true') return;
+      router.go({ name: tab.dataset.id || '' });
+    });
+    host.addEventListener('keydown', (event) => {
+      const tab = event.target.closest && event.target.closest('.ca-tab');
+      if (!tab || tab.getAttribute('aria-disabled') === 'true') return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        tab.click();
+        return;
+      }
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      const items = Array.from(host.querySelectorAll('.ca-tab'));
+      const idx = items.indexOf(tab);
+      if (idx < 0) return;
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
+      const next = event.key === 'Home' ? 0
+        : event.key === 'End' ? items.length - 1
+          : (idx + step + items.length) % items.length;
+      if (items[next] && typeof items[next].focus === 'function') items[next].focus();
+    });
+  }
+
   function bindEvents(root) {
     root.addEventListener('click', async (event) => {
       const openMore = root.querySelector && root.querySelector('.ca-more-wrap [data-asset-more]');
@@ -157,7 +187,18 @@
             }
             break;
           }
-          case 'go-organize-settings': router.go({ name: 'settings' }); break;
+          case 'go-organize-settings': {
+            router.go({ name: 'settings' });
+            const focusOrganize = () => {
+              const node = document.getElementById('ca-settings-organize');
+              if (!node) return;
+              node.scrollIntoView({ block: 'start' });
+              if (typeof node.focus === 'function') node.focus({ preventScroll: true });
+            };
+            if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(focusOrganize));
+            else focusOrganize();
+            break;
+          }
           case 'auto-approval-toggle':
             await NS.assetSettings.toggleAutoApproval();
             break;
@@ -186,6 +227,7 @@
             break;
           }
           case 'nightly-scan-stop': await A.stopNightlyScan(); break;
+          case 'deleted-retry': await A.loadDeletedAssets(true); break;
           case 'nightly-scan-now': {
             await A.runNightlyScanNow();
             break;
@@ -387,7 +429,9 @@
           return;
         }
       }
-      if (event.key === 'Escape' && (S.route.assetId || S.route.experienceId)) router.back();
+      const overlay = document.querySelector?.('.ui-modal:not([hidden]), .ca-modal:not([hidden]), .chat-file-viewer.is-open');
+      const overlayOpen = !!overlay && (typeof overlay.getClientRects !== 'function' || (!overlay.closest?.('[hidden]') && overlay.getClientRects().length > 0));
+      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && (S.route.assetId || S.route.experienceId)) router.back();
     });
     // 树光斑悬停提示（原型 #tip 行为）：.spot 自带 data-title/data-sub，
     // 详情异步补数会触发整页重画；短期保存编辑中的控件值，views.js 会从
@@ -519,6 +563,7 @@
     if (!root) return;
     booted = true;
     bindEvents(root);
+    bindSidebarTabs(document.getElementById('sidebar-recall-nav'));
     // 焦点保持：内容区整体重绘后键盘焦点会
     // 静默落到 body，键盘用户得重新 Tab 整页。渲染前记录焦点控件的定位特征
     // （DOM id/data-key/data-act/data-go-asset），渲染后按特征找回同一控件；找不到时
@@ -582,20 +627,6 @@
       if (typeof requestAnimationFrame === 'function') scheduledRender = requestAnimationFrame(render);
       else { scheduledRender = 1; Promise.resolve().then(render); }
     });
-    // 窄窗口按标题文本的行数切换紧凑 padding。使用 Range 测量文字，
-    // 避免 flex 子元素的 getClientRects 只能反映块级边界。
-    const fitTabs = () => {
-      const tabs = document.querySelector('#ca-root .ca-tabs');
-      if (!tabs) return;
-      const lineCount = (el) => {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        return range.getClientRects().length;
-      };
-      const folded = Array.from(tabs.querySelectorAll('.ca-tab strong')).some((el) => lineCount(el) > 1);
-      tabs.classList.toggle('is-compact', folded);
-    };
-    NS.onChange(() => requestAnimationFrame(fitTabs));
     // 认知树按容器实测像素作画（原型 drawTree 同款）：宽度变了必须重画，
     // 否则 viewBox 与容器对不上，树会被拉伸。rAF 合帧 + 抖动守卫避免拖拽
     // 窗口时每像素一次全量重绘。
@@ -610,7 +641,6 @@
       if (treeResizeFrame) cancelAnimationFrame(treeResizeFrame);
       treeResizeFrame = requestAnimationFrame(() => { treeResizeFrame = 0; NS.render(); });
     });
-    window.addEventListener('resize', () => requestAnimationFrame(fitTabs));
     NS.render();
     // 订阅主进程认知变更广播（唯一刷新入口，重写）：可见性判定
     // 由 MutationObserver 注入，后台窗口零 IPC，回前台 flush 挂起区块。
@@ -689,7 +719,7 @@
     // 整理报告：进整理相关页签就补拉一次（内部有缓存判重）。沉淀设置页的
     // 大扫除 section也要最近报告摘要，一并补拉。
     // 「已删除」页签：保留期剩余天数由服务端现算，进这个页签时补拉一次。
-    if (String(S.route.category || '') === 'deleted') void NS.loadDeletedAssets();
+    if (String(S.route.category || '') === 'deleted') void A.loadDeletedAssets();
     if (['cleanup', 'settings', 'activity'].includes(String(S.route.name || ''))) {
       void NS.loadCleanupReports();
     }
@@ -703,7 +733,7 @@
     if (assetId) void NS.loadConversationTitles(assetId);
     if (String(S.route.name || '') === 'overview' && !experienceRouteId) {
       if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
-      if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void NS.loadDeletedAssets();
+      if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
     }
     // 候选详情的 kse 证据 chip 也读取真实目标摘要，不能只覆盖资产详情。
     const candidateId = String(S.route.candidateId || '');

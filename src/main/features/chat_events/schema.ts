@@ -11,7 +11,7 @@
 import { z } from 'zod';
 
 /** 一轮执行（Turn）的终态。started 由 turnStarted 事件表达。 */
-export const CHAT_TURN_TERMINAL_STATUSES = ['completed', 'failed', 'cancelled'] as const;
+export const CHAT_TURN_TERMINAL_STATUSES = ['completed', 'failed', 'cancelled', 'waiting_input'] as const;
 
 /** 单个可视单元（Item）的三态。 */
 export const CHAT_ITEM_STATUSES = ['inProgress', 'completed', 'failed'] as const;

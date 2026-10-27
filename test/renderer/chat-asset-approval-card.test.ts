@@ -35,6 +35,7 @@ const card = loadRendererModule('chat-asset-approval.js') as {
   mount: (host: any, payload: any) => any;
   collectEdits: (payload: any, controls: any[]) => Record<string, unknown>;
   editableKeysOf: (payload: any) => string[];
+  applyChipEdit: (values: string[], edit: any, options?: any) => string[];
 };
 
 const LONG_TEXT = '合成批处理说明：同一并行组内保留每条输入与输出的绑定；读取图片、文字或其他结果时，不得把不同工具的响应归到同一条记录。'.repeat(14);
@@ -202,6 +203,75 @@ describe('chat asset approval card — 渲染', () => {
     // tags 是字符串数组：照常作为可编辑字段渲染。
     expect(el.innerHTML).toContain('data-asset-approval-field="tags"');
   });
+
+  it('加载骨架用紧凑形态，确认按钮同步渲染并禁用', () => {
+    const html = card.cardHtml(payloadFixture(), { state: 'pending', readState: 'loading' });
+    expect(html).toContain('ui-skeleton');
+    expect(html).toContain('合成并行结果绑定规则');
+    expect(html).toMatch(/disabled[^>]*data-asset-approval-action="confirm"|data-asset-approval-action="confirm"[^>]*disabled/);
+    expect(html).not.toContain('data-asset-approval-field');
+    expect(html).not.toContain('data-asset-approval-row');
+  });
+
+  it('短值字段用 chip 编辑，不再渲染整块文本框', () => {
+    const el = fakeCard();
+    card.render(el, payloadFixture({
+      diff: { before: 'tags=2 项', after: 'tags=2 项', fields: ['tags'] },
+    }), viewFixture({
+      proposed: { tags: ['沟通', '决策'] },
+      current: { tags: [] },
+    }));
+    expect(el.innerHTML).not.toContain('<textarea');
+    expect(el.innerHTML).toContain('data-asset-approval-field="tags"');
+    expect(el.innerHTML).toContain('data-asset-approval-encoding="json"');
+    expect(el.innerHTML).not.toContain('value="沟通、决策"');
+    expect(el.innerHTML).toContain('data-asset-approval-chip-remove="tags"');
+    expect(el.innerHTML).toContain('data-asset-approval-chip-add="tags"');
+    expect(el.innerHTML).not.toContain(locale['recall.asset_approval.edit_hint']);
+    expect(el.innerHTML).not.toContain(locale['recall.asset_approval.pending_note']);
+  });
+
+  it('chip 增删按分隔符切分并去重，不改原数组', () => {
+    const original = ['沟通'];
+    expect(card.applyChipEdit(original, { kind: 'add', text: '决策；沟通\n评审' }, { caseInsensitive: true }))
+      .toEqual(['沟通', '决策', '评审']);
+    expect(original).toEqual(['沟通']);
+    expect(card.applyChipEdit(['沟通', '决策'], { kind: 'remove', index: 0 }, { caseInsensitive: true }))
+      .toEqual(['决策']);
+    expect(card.applyChipEdit(['沟通'], { kind: 'remove', index: 9 }, {})).toEqual(['沟通']);
+  });
+
+  it('已处置卡收起为一行，正文仍留在 DOM 里', () => {
+    const el = fakeCard();
+    card.render(el, payloadFixture(), viewFixture({
+      state: 'confirmed',
+      appliedVersion: '4',
+      decidedAt: '2026-10-22T03:48:53.397Z',
+    }));
+    expect(el.innerHTML).toContain('<details');
+    expect(el.innerHTML).toContain('datetime="2026-10-22T03:48:53.397Z"');
+    expect(el.innerHTML).toContain('合成并行结果绑定规则');
+    expect(el.innerHTML).toContain(locale['recall.asset_approval.tag_confirmed']);
+    expect(el.innerHTML).toContain(LONG_TEXT.slice(0, 60));
+    expect(el.innerHTML).not.toContain('data-asset-approval-field');
+    expect(el.innerHTML).not.toContain('data-asset-approval-action');
+    expect(el.innerHTML).not.toContain(locale['recall.asset_approval.current_label']);
+  });
+
+  it('chip 文案四语齐全且占位符一致', () => {
+    const keys = ['chip_add', 'chip_entry', 'chip_placeholder', 'chip_remove'];
+    const locales = ['zh', 'en', 'ja', 'pt'].map(code => JSON.parse(
+      fs.readFileSync(path.join(rendererRoot, 'locales', `${code}.json`), 'utf8'),
+    ) as Record<string, string>);
+    const placeholders = (text: string) => [...String(text).matchAll(/\{([a-zA-Z]+)\}/g)]
+      .map(match => match[1]).sort().join(',');
+    for (const key of keys) {
+      const prefixed = `recall.asset_approval.${key}`;
+      for (const table of locales) expect(typeof table[prefixed]).toBe('string');
+      const expected = placeholders(locales[0][prefixed]);
+      for (const table of locales.slice(1)) expect(placeholders(table[prefixed])).toBe(expected);
+    }
+  });
 });
 
 describe('chat asset approval card — 编辑回传', () => {
@@ -214,6 +284,35 @@ describe('chat asset approval card — 编辑回传', () => {
       statement: '改过的正文',
       applicableWhen: ['写工具时', '排查报错时', '看日志时'],
     });
+  });
+
+  it('chip 的 JSON 隐藏值原样保留标签里的分隔符', () => {
+    const controls = [
+      {
+        dataset: { assetApprovalField: 'tags' },
+        value: JSON.stringify(['沟通、协作', 'A;B']),
+        getAttribute: (name: string) => name === 'data-asset-approval-encoding' ? 'json' : null,
+      },
+      { dataset: { assetApprovalField: 'applicableWhen' }, value: '写工具时；排查报错时\n看日志时' },
+    ];
+    expect(card.collectEdits({ tags: ['占位'], applicableWhen: ['占位'] }, controls)).toEqual({
+      tags: ['沟通、协作', 'A;B'],
+      applicableWhen: ['写工具时', '排查报错时', '看日志时'],
+    });
+  });
+
+  it('标签在决定期间被改过：落作废终态并说明原因', async () => {
+    const el = fakeCard();
+    card.render(el, payloadFixture(), viewFixture());
+    const port = fakePort({
+      ok: false,
+      state: 'superseded',
+      tagConflict: { baselineTags: [], currentTags: ['重要'] },
+    });
+    await card.resolve(el, payloadFixture(), 'confirm', port);
+    expect(el.dataset.status).toBe('superseded');
+    expect(el.innerHTML).not.toContain('data-asset-approval-action');
+    expect(port.alert).toHaveBeenCalledWith(locale['recall.asset_approval.tag_conflict_superseded']);
   });
 
   it('确认时把编辑后的内容一起回传，并按结果落到已确认状态', async () => {
@@ -371,7 +470,7 @@ describe('chat asset approval card — 挂载', () => {
     };
     const el = card.mount(host, payloadFixture());
     expect(el).toBeTruthy();
-    expect(el.innerHTML).toContain('AI 想改这条资产');
+    expect(el.innerHTML).toContain(payloadFixture().assetTitle);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(root.cogseed.invoke).toHaveBeenCalledWith('recall.assets.approval.read', { proposalId: PROPOSAL_ID });
     expect(el.innerHTML).toContain('<textarea');

@@ -32,6 +32,7 @@ import { createLogger } from '../logger';
 import { userMeetingRefsDir } from '../paths';
 import { docKeyForDocId, MAX_DOC_ID_CHARS } from './meeting_doc';
 import { MEETING_REF_SCHEMA_VERSION } from './meeting_refs';
+import { emitMeetingStage } from './meeting_stage_events';
 import type { MeetingAssetRef, MeetingAssetType } from './meeting_refs';
 import { parseSource } from './transcript_clean_pipeline';
 
@@ -491,7 +492,73 @@ export function confirmMeetingConclusion(uid: string, docId: string, conclusionI
     body.conclusions[index] = next;
     body.updatedAt = at;
     writeBody(uid, body);
+
+    // 会议环节完成事件：纪要条目**首次**确认时广播一次，供会议产物沉淀消费
+    // （specs/009-meeting-output-archive 契约 A4 / T018）。
+    // 只在 draft → confirmed 这个真实跃迁上发；重复确认走下面的幂等返回，不发事件。
+    // 位置纪律：writeBody 成功之后才发；emitMeetingStage 永不抛异常，不影响本函数契约。
+    //
+    // 内容边界（重要，别误解）：`transcriptRefs` 只携带**锚点**（utteranceId / blockIndex /
+    // 句内偏移），本模块不保存转写正文切片。所以沉淀出去的是一份**可回查的条目摘要**，
+    // 不是转写原文 —— 产出文本里显式标注这一点，避免读者把它当成完整纪要。
+    emitMeetingStage({
+      stage: 'conclusion_confirmed',
+      uid,
+      docKey: docKeyForDocId(id),
+      docId: id,
+      artifactKind: 'minutes',
+      sourceText: renderConfirmedConclusionForKb(next),
+      confirmed: true,
+      // 每条结论一个版本段 → 各自独立成文件，不互相覆盖（FR-005）。
+      version: next.id,
+      at,
+    });
+
     return viewOfStored(next, id);
   }
   return viewOfStored(current, id);
+}
+
+/**
+ * 把一条**已确认**的纪要条目渲染成可沉淀的 Markdown。
+ *
+ * 单独成函数是为了让单测能直接断言产出文本，不必走事件链路。
+ * 显式标注「条目摘要、非转写原文」是因为本模块只持有锚点、不持有正文 —— 标注是为了不误导读者。
+ */
+export function renderConfirmedConclusionForKb(c: MeetingConclusion): string {
+  const lines: string[] = [
+    `# 会议纪要条目（已确认）`,
+    ``,
+    `- 来源文档：\`${c.docId}\``,
+    `- 条目 id：\`${c.id}\``,
+    `- 确认时间：${c.updatedAt}`,
+    `- 条目类型：会议结论条目摘要（**非转写原文**；正文请按下方锚点回查）`,
+    ``,
+    `## 摘要`,
+    ``,
+    c.summary || '（无摘要）',
+    ``,
+  ];
+
+  lines.push(`## 转写回查锚点`, ``);
+  if (Array.isArray(c.transcriptRefs) && c.transcriptRefs.length) {
+    for (const ref of c.transcriptRefs) {
+      lines.push(`- 段落 \`${ref.utteranceId}\`（第 ${ref.blockIndex} 段，偏移 ${ref.from}–${ref.to}）`);
+    }
+  } else {
+    // 历史数据可能缺结构化引用；如实说明，不报错也不假装有。
+    lines.push(`（本条无可关联的转写锚点${c.unlinkable ? `：${c.unlinkable}` : ''}）`);
+  }
+  lines.push(``);
+
+  if (Array.isArray(c.assetRefs) && c.assetRefs.length) {
+    lines.push(`## 关联资产（引用时的冻结版）`, ``);
+    for (const a of c.assetRefs) {
+      const version = typeof a.version === 'string' ? a.version : '';
+      lines.push(`- \`${a.assetId}\`${version ? `（v${version}）` : ''}`);
+    }
+    lines.push(``);
+  }
+
+  return lines.join('\n');
 }

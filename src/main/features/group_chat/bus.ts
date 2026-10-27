@@ -163,6 +163,8 @@ import {
   groupChatTaskBridge,
   type GroupChatTaskBridge,
 } from "../cogseed_backend/group-chat-task-bridge";
+import { shouldUseRuntimeFollowup } from "../cogseed_backend/followup-routing";
+import { isCogSeedFollowupNotRuntimeOwnedError } from "../cogseed_backend/followup-errors";
 
 // Narrowed once so TS can see the excluded 'auto' branch.
 function thinkingLevelForRun(): "off" | "low" | "high" | "auto" {
@@ -263,6 +265,7 @@ import { buildRetryResumeModelText } from "./retry_resume";
 import * as HubContentStatus from '../../../shared/hub-content-status';
 import { isAgentEnabled, readDisabledSets } from "../component_enabled";
 import { finalizeProducedFile } from "../produced_output_hooks";
+import { emitProducedOutputs } from "../produced_outputs_bus";
 import { selectVisibleProducedFiles } from "../produced_files";
 import {
   buildLanguageDirective,
@@ -1621,6 +1624,7 @@ type InteractiveFollowupStarter = (input: {
   requestId: string;
   task: string;
   visibleContext?: string;
+  groupChatRunId?: string;
   attachments?: unknown[];
 }) => Promise<{ taskId: string; status: string }>;
 let _interactiveFollowupStarterForTest: InteractiveFollowupStarter | null = null;
@@ -2451,7 +2455,7 @@ export interface ProjectedAgentMessageInput {
   metrics?: unknown;
   failureKind?: GroupMessageFailureKind;
   failureCode?: string;
-  terminalStatus?: 'completed' | 'failed';
+  terminalStatus?: 'completed' | 'failed' | 'waiting_input';
 }
 
 export interface ProjectedUserTaskMessageInput {
@@ -2522,8 +2526,8 @@ async function recordProjectedMemberRunTerminal(
   const { recordRunActorTerminal } = await import('./run_store');
   const failed = input.terminalStatus === 'failed' || !!input.failureKind;
   await recordRunActorTerminal(input.uid, input.cid, input.runId, input.agentId, {
-    terminal: failed ? 'failed' : 'done',
-    ...(failed ? { reason: input.failureCode || 'runtime_failed' } : {}),
+    terminal: failed ? 'failed' : input.terminalStatus === 'waiting_input' ? 'blocked' : 'done',
+    ...(failed ? { reason: input.failureCode || 'runtime_failed' } : input.terminalStatus === 'waiting_input' ? { reason: 'waiting_user' } : {}),
     messages: message ? 1 : 0,
     artifacts: message?.produced || [],
   });
@@ -2608,6 +2612,55 @@ export async function appendProjectedUserTaskMessage(
   return msg;
 }
 
+/** Tools whose `path`-like arguments name a file the turn created or changed. */
+const PROJECTED_FILE_ARGS: Record<string, readonly string[]> = {
+  write_file: ['path'],
+  edit_file: ['path'],
+  office_create: ['path'],
+  office_edit: ['path'],
+  transcript_glossary_scan: ['rawOutputPath'],
+  transcript_glossary_apply: ['outputPath'],
+};
+
+/** Files a Backend (Runtime) turn wrote, read from its tool-call trail. The
+ * executor path tracks these as it runs; the projected path only has the
+ * trail, and without this the reply names files the user cannot open. */
+export function projectedProducedFiles(process: GroupMessage['process'] | undefined): string[] {
+  const paths: string[] = [];
+  // An explicit `publish_outputs` declaration is the complete deliverable set:
+  // the native Runtime host has already verified each path against this
+  // session's write records, so prefer it over inferring files from write args
+  // (which would also surface intermediate working files).
+  let published: string[] = [];
+  let hasPublishDeclaration = false;
+  for (const item of process || []) {
+    const event = (item as { type?: string; event?: { stream?: string; data?: any } }).event;
+    if ((item as { type?: string }).type !== 'event' || event?.stream !== 'tool' || event.data?.phase !== 'start') continue;
+    const args = event.data.arguments;
+    if (event.data?.name === 'publish_outputs' && args && Array.isArray(args.paths)) {
+      // A later declaration REPLACES the earlier one (core-agent semantics);
+      // an explicit empty array means "no file deliverable", not "fall back".
+      hasPublishDeclaration = true;
+      const next: string[] = [];
+      for (const value of args.paths) {
+        if (typeof value !== 'string' || !path.isAbsolute(value)) continue;
+        try { if (fs.statSync(value).isFile()) next.push(path.normalize(value)); } catch { /* rejected by the host */ }
+      }
+      published = next;
+      continue;
+    }
+    const keys = PROJECTED_FILE_ARGS[String(event.data.name || '')];
+    if (!keys || !args || typeof args !== 'object') continue;
+    for (const key of keys) {
+      const value = args[key];
+      if (typeof value !== 'string' || !path.isAbsolute(value)) continue;
+      try { if (fs.statSync(value).isFile()) paths.push(path.normalize(value)); } catch { /* not written */ }
+    }
+  }
+  if (hasPublishDeclaration) return selectVisibleProducedFiles(published, published);
+  return selectVisibleProducedFiles(paths);
+}
+
 /** Persist and publish one Backend-produced Agent reply without routing it
  * back through the Group Chat executor. */
 export async function appendProjectedAgentMessage(input: ProjectedAgentMessageInput): Promise<GroupMessage | null> {
@@ -2664,6 +2717,7 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
   await seedReservedActors(input.uid, input.cid, conversation.project_id || null);
   await ensureAgentMember(input.uid, input.cid, input.agentId);
   const members = await readMembers(input.uid, input.cid, conversation.project_id || null);
+  const produced = projectedProducedFiles(input.process);
   const msg: GroupMessage = existing ?? {
     id: genId12(),
     ts: nowIso(),
@@ -2671,6 +2725,8 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
     to: [USER_ID],
     text,
     turn_id: input.turnId,
+    ...(produced.length ? { produced } : {}),
+    ...(input.terminalStatus ? { terminal_status: input.terminalStatus } : {}),
     ...(input.runId ? { run_id: input.runId } : {}),
     // 终态投影本身就是该回合的结束消息：落库也带 turn_end，让重放路径
     // （history reload / 轮询 reconcile）与实时 emit 语义一致，渲染层据此
@@ -3384,18 +3440,42 @@ async function _enqueueBody(
   }
 
   let backendFollowupAgentId = '';
-  if (fromKind === 'user'
-    && floorRecipient
-    && !allowLegacyGroupChatFormalAgentExecutorForTest()
-    && !userHasExplicitMention
-    && !(params.forceTo?.length)
-    && !structuredUserRoute
-    && to.length === 1
-    && to[0] === floorRecipient
-    && !RESERVED_IDS.has(floorRecipient)) {
+  let followupAgentId = '';
+  let followupTaskId = '';
+  // All user continuations of an admitted formal Agent are routed by OWNER:
+  // a runtime-owned task continues in the CogSeed Runtime, while a Group Chat
+  // projection task stays with the Group Chat executor that produced it.
+  // First contact still passes the wake gate below.
+  if (fromKind === 'user' && !allowLegacyGroupChatFormalAgentExecutorForTest()
+    && to.length === 1 && !RESERVED_IDS.has(to[0])) {
+    const target = to[0];
     try {
-      const formalAgent = await agentsFeat.getAgentForChatDispatch(uid, floorRecipient);
-      if (formalAgent && isAgentEnabled(uid, floorRecipient)) backendFollowupAgentId = floorRecipient;
+      const formalAgent = await agentsFeat.getAgentForChatDispatch(uid, target);
+      const {
+        isRuntimeOwnedCogSeedTask,
+        readLatestCogSeedTaskForAgent,
+      } = await import('../cogseed_backend/task-store');
+      const prior = await readLatestCogSeedTaskForAgent(uid, cid, target);
+      const implicitFloor = target === floorRecipient && !userHasExplicitMention
+        && !params.forceTo?.length && !structuredUserRoute;
+      if (formalAgent && isAgentEnabled(uid, target)) {
+        followupAgentId = target;
+        followupTaskId = prior?.taskId || '';
+        const priorIsRuntimeOwned = !!prior && isRuntimeOwnedCogSeedTask(prior);
+        if (shouldUseRuntimeFollowup({
+          hasPriorTask: !!prior,
+          priorIsRuntimeOwned,
+          implicitFloor,
+        })) {
+          backendFollowupAgentId = target;
+        } else if (prior && !priorIsRuntimeOwned) {
+          log.info('group-chat owned follow-up keeps the Group Chat executor', {
+            cid: maskId(cid),
+            agent: maskId(target),
+            task: maskId(prior.taskId),
+          });
+        }
+      }
     } catch (err) {
       log.warn(`interactive Backend follow-up target failed cid=${cid}: ${(err as Error).message}`);
     }
@@ -3419,7 +3499,13 @@ async function _enqueueBody(
         admitted.push(recipientId);
         continue;
       }
-      if (recipientId === backendFollowupAgentId || (structuredUserRoute && recipientId === structuredUserRoute.agentId)) {
+      if (recipientId === backendFollowupAgentId
+        // An Agent that already owns a turn/task in this conversation has
+        // joined it: a user follow-up (e.g. a submitted input form) continues
+        // that turn instead of asking for a new wake approval. This mirrors
+        // the membership rule used for nested dispatch.
+        || (followupTaskId && recipientId === followupAgentId)
+        || (structuredUserRoute && recipientId === structuredUserRoute.agentId)) {
         admitted.push(recipientId);
         continue;
       }
@@ -3902,9 +3988,24 @@ async function _enqueueBody(
   // chooses another actor). KStar bookkeeping is host-governed (routing /
   // projection / forecast / closure all host-side) and cannot gate this turn.
 
+
+  // Transcript glossary confirmations resolve a text reply against a pending
+  // confirmation scoped to the task that emitted it. Which executor owns the
+  // continuation is a separate question, so the hook runs for both owners. It
+  // is best-effort: a broken recovery hook must never fail the user's message.
+  if (fromKind === 'user' && followupAgentId && followupTaskId) {
+    try {
+      const { restoreLegacyGlossaryConfirmation } = await import('../transcript-confirmation-recovery');
+      await restoreLegacyGlossaryConfirmation(uid, cid, followupAgentId, followupTaskId);
+      const { resolveGlossaryTextReply } = await import('../transcript-confirmation');
+      resolveGlossaryTextReply(uid, { cid, agentId: followupAgentId, taskId: followupTaskId,
+        text: String(msg.text || '').trim() });
+    } catch (err) {
+      log.warn(`transcript confirmation reply hook failed cid=${cid}: ${(err as Error).message}`);
+    }
+  }
   let backendFollowupHandled = false;
   if (backendFollowupAgentId) {
-    backendFollowupHandled = true;
     const priorSlice = (await readSlice(uid, cid, backendFollowupAgentId))
       .filter((row) => row.id !== msg.id && !row.deleted_at && !row.dispatch)
       .slice(-12);
@@ -3925,6 +4026,7 @@ async function _enqueueBody(
         agentId: input.agentId,
         requestId: input.requestId,
         task: input.task,
+        ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}),
         ...(input.visibleContext ? { visibleContext: input.visibleContext } : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       });
@@ -3935,22 +4037,37 @@ async function _enqueueBody(
         conversationId: cid,
         agentId: backendFollowupAgentId,
         requestId: `req-followup-${msg.id}`,
+        ...(params.runId ? { groupChatRunId: params.runId } : {}),
         task: String(msg.model_text || msg.text || '').trim(),
         ...(visibleContext ? { visibleContext } : {}),
         ...(attachments.length ? { attachments } : {}),
       });
+      backendFollowupHandled = true;
     } catch (err) {
-      log.warn(`interactive Backend follow-up admission failed cid=${cid}: ${(err as Error).message}`);
-      await appendProjectedAgentMessage({
-        uid,
-        cid,
-        agentId: backendFollowupAgentId,
-        turnId: `turn-followup-${msg.id}`,
-        text: t('cogseed.runtime_failed'),
-        failureKind: 'runtime',
-        failureCode: 'runtime_admission_failed',
-        terminalStatus: 'failed',
-      });
+      if (isCogSeedFollowupNotRuntimeOwnedError(err)) {
+        // The Runtime declined ownership because the asking turn belongs to
+        // the Group Chat executor. Do NOT consume the answer into a failure:
+        // leave `backendFollowupHandled` false so the recipient dispatch below
+        // continues the Agent in the executor that asked the question.
+        log.warn(`interactive Backend follow-up deferred to Group Chat cid=${cid} agent=${backendFollowupAgentId}: ${(err as Error).message}`);
+      } else {
+        log.warn(`interactive Backend follow-up admission failed cid=${cid}: ${(err as Error).message}`);
+        await appendProjectedAgentMessage({
+          uid,
+          cid,
+          agentId: backendFollowupAgentId,
+          turnId: `turn-followup-${msg.id}`,
+          // Attribute the failure to the run that carried this message so the
+          // Run summary reports `runtime_admission_failed` instead of
+          // `no_terminal` (a "missing contribution" with no cause).
+          ...(params.runId ? { runId: params.runId } : {}),
+          text: t('cogseed.runtime_failed'),
+          failureKind: 'runtime',
+          failureCode: 'runtime_admission_failed',
+          terminalStatus: 'failed',
+        });
+        backendFollowupHandled = true;
+      }
     }
   }
 
@@ -5457,7 +5574,7 @@ async function runActorTurnBody(
     const _kind = (_conv as any)?.kind;
     if (typeof _kind === "string" && _kind) turnConversationKind = _kind;
     const _mode = (_conv as any)?.permission_mode;
-    if (_mode === 'full' || _mode === 'auto_approve' || _mode === 'ask') turnPermissionMode = _mode;
+    if (_mode === 'full' || _mode === 'auto_approve' || _mode === 'ask' || _mode === 'danger_full_access') turnPermissionMode = _mode;
   } catch {
     /* default scope */
   }
@@ -5513,6 +5630,15 @@ async function runActorTurnBody(
     if (stateFile.coding_project_dir && path.isAbsolute(stateFile.coding_project_dir)) {
       if (!turnToolExtraRoots.includes(stateFile.coding_project_dir)) {
         turnToolExtraRoots.push(stateFile.coding_project_dir);
+      }
+    }
+    // 空间绑定的本地项目目录（以及任何解析出的会话工作区）同理：工作区落在
+    // 空间内容目录之外时，文件工具与 bash 的沙盒根必须包含它，否则 cwd 指向
+    // 用户项目、而 read_file/write_file/bash 在严格访问模式下一律被拒。
+    if (path.isAbsolute(workingDir)) {
+      const resolvedWorkingDir = path.resolve(workingDir);
+      if (!turnToolExtraRoots.some((r) => path.resolve(r) === resolvedWorkingDir)) {
+        turnToolExtraRoots.push(resolvedWorkingDir);
       }
     }
     turnSyncConflictResolution = Array.isArray(
@@ -5838,7 +5964,15 @@ async function runActorTurnBody(
       // 之后 hostRouteTaskTurn 的 judge 判定 continuation 决定任务去留。
       const { cancelAutoClose } = await import('../kstar/task-closure');
       await cancelAutoClose(uid, cid);
-      const routing = await hostRouteTaskTurn(uid, cid, item.sourceMessageText, item.msgId, turnSpaceId ?? turnProjectId);
+      const routing = await hostRouteTaskTurn(uid, cid, item.sourceMessageText, item.msgId, turnSpaceId ?? turnProjectId, w.abortController.signal);
+      if (w.abortController.signal.aborted) {
+        await markInFlight(uid, cid, actor.id, false);
+        emit(state, { type: 'turn_silent', cid, actor: actor.id, turn_id: item.turnId, source_msg_id: item.msgId });
+        return {
+          kind: 'completed', text: '', produced: [], outcome: { kind: 'silent' },
+          persistedMsg: null, aborted: true, terminalStatus: 'cancelled',
+        };
+      }
       // The hint must reflect what the host ACTUALLY did. The old hint
       // unconditionally claimed "the host has already tracked this task"
       // while the routing judgement could silently no-op (parser/prompt
@@ -6389,6 +6523,12 @@ async function runActorTurnBody(
     outputsPublicationDeclared = true;
     turnPublished.clear();
     for (const absPath of accepted) turnPublished.add(absPath);
+    // 产物登记成功后向外广播一次（specs/009-meeting-output-archive）。
+    // 为什么在这里：`publish_outputs` 是模型声明"本轮产出了哪些文件"的**唯一**入口，
+    // 与具体 Agent/技能实现无关 —— 智能会议Agent 的工作流明确要求每次出纪要都登记，
+    // 所以这是最稳定的收口点。此前宿主不通知任何外部模块，导致会议产物无人接手。
+    // 纪律：单向广播、观察者异常在 emit 内部吞掉，绝不影响登记结果与会话主链路。
+    emitProducedOutputs({ uid, conversationId: cid, acceptedAbsPaths: accepted });
     return accepted;
   };
   const registerFinalOutputResources = async (paths: readonly string[]) => {
@@ -7160,7 +7300,8 @@ async function runActorTurnBody(
           else if (turnAssetUsageClaims.length < 12) turnAssetUsageClaims.push({ ...claim });
           else throw new Error('asset usage report limit reached');
         },
-        suppliedAbilityAssets: recallCitations.map((citation) => ({ assetId: citation.assetId, assetVersion: citation.version })),
+        suppliedAbilityAssets: [...new Map([...recallCitations.map(citation => ({ assetId: citation.assetId, assetVersion: citation.version })),
+          ...dispatchedUsage].map(asset => [`${asset.assetId}:${asset.assetVersion}`, asset])).values()],
         // Every in-process turn reports its resolved runtime (actual
         // provider/model after override / fallback). Commander keeps its
         // existing collector; all actors also emit the live execution-config
@@ -7256,6 +7397,7 @@ async function runActorTurnBody(
           ? { historyResources: turnHistoryResources }
           : {}),
         attachmentMetadata: turnAttachmentMetadata,
+        ...(turnConversationKind ? { conversationKind: turnConversationKind } : {}),
         ...(extraTools.length ? { extraTools } : {}),
         ...(skillList !== undefined ? { skillList } : {}),
         ...(forceOpenSkillRefs.length ? { forceOpenSkillRefs } : {}),
@@ -7578,12 +7720,13 @@ async function runActorTurnBody(
         `context_patch parse warnings cid=${cid} actor=${actor.id}: ${extracted.errors.join("; ")}`,
       );
     }
+    workingText = extracted.cleanText;
     if (extracted.patches.length) {
       // Strip the patch blocks from the surfaced text regardless of whether
       // the workflow context is present — a `<context-patch>` is machine
       // metadata, never user-facing. Applying it to shared context is a
       // bonus; leaving it in the reply text is a leak (users see raw JSON).
-      workingText = extracted.cleanText || workingText;
+      workingText = extracted.cleanText;
       try {
         const activeContext = await applyActiveContextPatches(
           uid,
@@ -8386,16 +8529,6 @@ async function runActorTurnBody(
         });
       }));
     }
-    if (!outcome.failureKind && !errText && !aborted && turnAssetUsageClaims.length) {
-      try {
-        const { finalizeAssetUsageClaims } = await import('../recall/asset-usage-claim');
-        await finalizeAssetUsageClaims(uid, {
-          cid, taskRunId: item.turnId, messageId: persistedMsg.id, claims: turnAssetUsageClaims,
-        });
-      } catch {
-        log.warn('asset-specific adoption persistence failed; final message preserved');
-      }
-    }
     if (!outcome.failureKind && !errText && !aborted && persistedMsg && String(outcome.text || '').includes('[[ontology:')) {
       try {
         const { finalizeOntologyUsageCitations } = await import('../cognition/ontology/usage-receipt');
@@ -8430,6 +8563,7 @@ async function runActorTurnBody(
     if (catalogRelevantIds.size > 0) {
       try {
         const usedThisTurn = new Set<string>(persistedRecallCitations.map((citation) => String((citation as { asset_id?: string }).asset_id || (citation as { assetId?: string }).assetId || '')));
+        for (const grant of dispatchedUsage) usedThisTurn.add(grant.assetId);
         const { listInjectionReceipts, recordInjectionReceipt } = await import('../recall/injection-receipt');
         for (const receipt of await listInjectionReceipts(uid, item.turnId)) {
           // 派发使用的回执形态是 status='dispatched' + channel='projection'
@@ -8476,6 +8610,32 @@ async function runActorTurnBody(
     });
   }
 
+  if (actor.kind === 'worker' && !errText && !aborted && workingText.trim()) {
+    try {
+      const { bindExecutionResultOutput } = await import('../recall/execution-result-content');
+      await bindExecutionResultOutput(uid, `turn-${item.turnId}`, cid, actor.id, workingText, produced);
+    } catch (error) {
+      log.warn('anonymous execution result binding unavailable', { error: logErrorRef(error) });
+    }
+  }
+
+  const successfulResult = !errText && !aborted && (actor.kind === 'worker' ? !!workingText.trim()
+    : !!persistedMsg && outcome.kind === 'persist' && !outcome.failureKind);
+  const executionSource = actor.kind === 'worker' ? { kind: 'group_execution' as const,
+    executionId: `turn-${item.turnId}`, conversationId: cid, actorId: actor.id } : undefined;
+  const resultAnchor = dispatchedMessageId || (executionSource ? `execution-result-${executionSource.executionId}` : undefined);
+  let dispatchBinding: import('../recall/execution-result-content').DispatchBinding | undefined;
+  if (successfulResult && dispatchedUsage.length && resultAnchor) {
+    const { readDispatchSourceMessage } = await import('../recall/execution-result-content');
+    const source = await readDispatchSourceMessage(uid, cid, item.runId).catch(() => undefined);
+    dispatchBinding = { executionId: `turn-${item.turnId}`, conversationId: cid, actorId: actor.id,
+      ...(item.runId ? { runId: item.runId } : {}), ...(source ? { sourceMessageId: source.id } : {}),
+      scope: { ...(turnProjectId ? { projectId: turnProjectId } : {}), ...(turnSpaceId ? { workspaceId: turnSpaceId } : {}),
+        ...(turnConversationKind ? { conversationKind: turnConversationKind } : {}),
+        ...(actor.kind === 'agent' ? { agentId: actor.id } : {}),
+        ...(turnAttachmentMetadata.attachmentTypes.length ? { fileKinds: turnAttachmentMetadata.attachmentTypes } : {}) } };
+  }
+
     // 派发与宿主注入共用使用账本，分别记 dispatched 与 injected。匿名 worker 的
     // silent 回合也要结算；仅 visible 回合提供持久化 messageId。
   if (dispatchedUsage.length) {
@@ -8497,37 +8657,32 @@ async function runActorTurnBody(
       assetId: grant.assetId,
       assetVersion: grant.assetVersion,
       taskRunId: item.turnId,
-      ...(dispatchedMessageId ? { messageId: dispatchedMessageId } : {}),
+      ...(resultAnchor ? { messageId: resultAnchor } : {}),
       boundary: 'real',
       status: 'dispatched',
       channel: 'projection',
+      ...(dispatchBinding ? { dispatchBinding } : {}),
     })));
   }
 
-  if (persistedMsg && outcome.kind === 'persist' && !outcome.failureKind && !errText && !aborted) {
+  if (successfulResult) {
+    const currentTaskText = String(item.sourceMessageText || item.llmPayload || '');
+    const outputCheckTaskText = recallTaskGoal.trim() === currentTaskText.trim() ? currentTaskText
+      : [recallTaskGoal, currentTaskText].filter(Boolean).join('\n');
+    if (turnAssetUsageClaims.length) {
+      try {
+        const { finalizeAssetUsageClaims, finalizeExecutionAssetUsageClaims } = await import('../recall/asset-usage-claim');
+        if (executionSource) await finalizeExecutionAssetUsageClaims(uid, executionSource, turnAssetUsageClaims, outputCheckTaskText);
+        else if (persistedMsg) await finalizeAssetUsageClaims(uid, { cid, taskRunId: item.turnId, messageId: persistedMsg.id,
+          claims: turnAssetUsageClaims, taskText: outputCheckTaskText });
+      } catch { log.warn('asset-specific adoption persistence failed; result preserved'); }
+    }
     try {
-      const { checkPersistedCognitionOutput } = await import('../recall/cognition-output-check');
-      const currentTaskText = String(item.sourceMessageText || item.llmPayload || '');
-      // A newly opened requirement usually repeats this exact user message.
-      // Keep one original copy so literal task evidence remains unambiguous;
-      // a genuinely different goal and follow-up must both remain available.
-      const outputCheckTaskText = recallTaskGoal.trim() === currentTaskText.trim()
-        ? currentTaskText
-        : [recallTaskGoal, currentTaskText].filter(Boolean).join('\n');
-      await checkPersistedCognitionOutput(uid, { cid, taskRunId: item.turnId, messageId: persistedMsg.id,
+      const { checkPersistedCognitionOutput, checkPersistedExecutionCognitionOutput } = await import('../recall/cognition-output-check');
+      if (executionSource) await checkPersistedExecutionCognitionOutput(uid, executionSource, outputCheckTaskText);
+      else if (persistedMsg) await checkPersistedCognitionOutput(uid, { cid, taskRunId: item.turnId, messageId: persistedMsg.id,
         taskText: outputCheckTaskText });
-    } catch {
-      log.warn('cognition result check unavailable; successful reply preserved');
-    }
-  }
-
-  if (actor.kind === 'worker' && !errText && !aborted && workingText.trim()) {
-    try {
-      const { bindExecutionResultOutput } = await import('../recall/execution-result-content');
-      await bindExecutionResultOutput(uid, `turn-${item.turnId}`, cid, actor.id, workingText, produced);
-    } catch (error) {
-      log.warn('anonymous execution result binding unavailable', { error: logErrorRef(error) });
-    }
+    } catch { log.warn('cognition result check unavailable; successful result preserved'); }
   }
 
   // Ephemeral worker (anonymous run_worker, run via runNestedDispatch) is
@@ -10034,9 +10189,20 @@ async function gateNestedAgentWake(
   return summary;
 }
 
-function pendingWakeToolResult(request: WakeRequestSummary) {
+/** Tool result for a nested dispatch parked behind the Wake gate.
+ *  `endTurn` is set only by `hand_off_to`: a hand-off is the turn's last act,
+ *  and the Agent's reply is projected back into the conversation by the
+ *  backend Wake executor, so the Commander must stop here instead of being
+ *  nudged by the premature-completion guard into doing the work itself.
+ *  `dispatch_to` / `run_worker` keep the caller in the loop (no endTurn). */
+function pendingWakeToolResult(
+  request: WakeRequestSummary,
+  options: { endTurn?: boolean } = {},
+) {
   const duplicate = request.status === "approved" || request.status === "executed";
+  const endTurn = options.endTurn === true;
   return {
+    ...(endTurn ? { endTurn: true as const } : {}),
     content: JSON.stringify({
       ok: duplicate,
       status: duplicate
@@ -10050,9 +10216,13 @@ function pendingWakeToolResult(request: WakeRequestSummary) {
       ...(request.workflow_resume_token
         ? { resume_token: request.workflow_resume_token }
         : {}),
-      instruction: duplicate
-        ? "This exact approved Wake dispatch is already queued or running. Do not dispatch it again; wait for its Agent result."
-        : "Agent wake approval is pending. Do not retry this dispatch in the current turn; wait for the user decision.",
+      instruction: endTurn
+        ? duplicate
+          ? "This exact approved Wake hand-off is already queued or running. Your turn has ended; the Agent will reply to the user directly. Do not hand it off again or do the task yourself."
+          : "Agent wake approval is pending. Your turn has ended; once the user approves, the Agent will reply to the user directly. Do not retry this hand-off or do the task yourself."
+        : duplicate
+          ? "This exact approved Wake dispatch is already queued or running. Do not dispatch it again; wait for its Agent result."
+          : "Agent wake approval is pending. Do not retry this dispatch in the current turn; wait for the user decision.",
     }),
   };
 }
@@ -11769,34 +11939,43 @@ const ROUTING_JUDGE_PROMPT = [
  */
 type ModelRoutingJudgeOutcome =
   | { status: 'verdict'; verdict: ModelRoutingVerdict }
+  | { status: 'cancelled' }
   | { status: 'unavailable' }
   | { status: 'failed'; reason: 'timeout' | 'runner_error' | 'unparsable' | 'exception' };
 
 /**
- * A dedicated runner judges task intent and continuation with conversation
- * context; enqueueing this call through the busy Commander would deadlock.
- * Distinguish an explicit non-task verdict from an unavailable verdict.
+ * Model-judged routing (mixed deterministic + model): for any non-trivial
+ * user message, a dedicated model request (NOT the busy commander turn — a bus
+ * enqueue would deadlock because the current turn holds the queue) judges
+ * whether the message is a task and, when one is open, whether it continues
+ * it. Returns a discriminated outcome so the caller can tell "the model said
+ * no" apart from "we never got an answer".
  *
- * The model-call idle watchdog and SDK timeout govern the call. Do not add a
- * separate total wall-clock ceiling: a slow provider must not lose task routing
- * while its normal model turn can still succeed. No external abort signal is
- * passed, so a returned timeout is attributable to the idle watchdog.
+ * The shared model client owns cancellation, the first-content wait and the
+ * stream idle watchdog; there is no separate total wall-clock ceiling. Calling
+ * runner.run directly here used to bypass those guards and the user's Stop.
+ * A cancelled judge must never open a task or start the Commander model call.
  */
 async function judgeModelRouting(
   uid: string,
   cid: string,
   newMessage: string,
   openRequirement?: { requirementId: string; goalText: string },
+  signal?: AbortSignal,
 ): Promise<ModelRoutingJudgeOutcome> {
+  if (signal?.aborted) return { status: 'cancelled' };
   if (_hostRoutingJudgeForTest) {
     const verdict = await _hostRoutingJudgeForTest(newMessage, openRequirement);
     return verdict ? { status: 'verdict', verdict } : { status: 'failed', reason: 'runner_error' };
   }
-  // Measure auth resolution, runner construction and provider execution
-  // separately so routing critical-path cost can be attributed accurately.
+  // A0 instrumentation: the judge sits on the critical path (the main turn
+  // cannot start until the verdict lands), yet it previously logged only a
+  // total. Split it so the cost model is measurable before optimising:
+  //   auth   — dynamic import + configured-model check
+  //   run    — shared model client preflight + provider round trip; its own
+  //            logs retain the build/provider breakdown
   const startedAt = Date.now();
   let authMs = 0;
-  let buildMs = 0;
   let runMs = 0;
   try {
     const authStartedAt = Date.now();
@@ -11806,44 +11985,48 @@ async function judgeModelRouting(
       return { status: 'unavailable' };
     }
     authMs = Date.now() - authStartedAt;
-    const buildStartedAt = Date.now();
-    const { buildRunner } = await import('../../model/core-agent/runner');
-    const { runner } = await buildRunner({
+    const { streamChatWithModel } = await import('../../model/client');
+    const runStartedAt = Date.now();
+    let text = '';
+    let error: string | undefined;
+    let timedOut = false;
+    for await (const event of streamChatWithModel({
       sessionId: `kstar-routing-${cid}`,
       userId: uid,
       systemPrompt: ROUTING_JUDGE_PROMPT,
       disableTools: true,
       ephemeralSession: true,
       skillList: [],
-    });
-    buildMs = Date.now() - buildStartedAt;
-    const runStartedAt = Date.now();
-    const task = await runner.run({
       message: JSON.stringify({
         newMessage: String(newMessage || '').slice(0, 2_000),
         ...(openRequirement ? { openTaskGoal: String(openRequirement.goalText).slice(0, 1_000) } : {}),
       }),
       thinkingLevel: 'off',
       cacheRetention: 'none',
-    });
+      abortSignal: signal,
+    })) {
+      if (signal?.aborted || event.aborted) return { status: 'cancelled' };
+      if (event.type === 'final') text = event.text || '';
+      if (event.type === 'error') {
+        error = event.text || 'routing model failed';
+        timedOut = event.failureCode === 'idle_timeout' || event.failureCode === 'provider_no_first_event';
+      }
+    }
     runMs = Date.now() - runStartedAt;
-    if (!task || task.meta.aborted || task.meta.error) {
-      const errorKind = task?.meta.error?.kind;
+    if (signal?.aborted) return { status: 'cancelled' };
+    if (error) {
       log.warn('kstar model routing runner failed', {
         cid: maskId(cid),
-        aborted: task?.meta.aborted,
-        error: task?.meta.error?.message,
-        error_kind: errorKind,
+        error,
         auth_ms: authMs,
-        build_ms: buildMs,
         run_ms: runMs,
         total_ms: Date.now() - startedAt,
       });
-      return { status: 'failed', reason: errorKind === 'timeout' ? 'timeout' : 'runner_error' };
+      return { status: 'failed', reason: timedOut ? 'timeout' : 'runner_error' };
     }
-    const verdict = parseContinuationJudgement(task.text);
+    const verdict = parseContinuationJudgement(text);
     if (!verdict) {
-      log.warn('kstar model routing judge output unparsable', { cid: maskId(cid), text: String(task.text || '').slice(0, 200) });
+      log.warn('kstar model routing judge output unparsable', { cid: maskId(cid), text: text.slice(0, 200) });
       return { status: 'failed', reason: 'unparsable' };
     }
     log.info('kstar model routing verdict', {
@@ -11853,12 +12036,12 @@ async function judgeModelRouting(
       hasOpenRequirement: !!openRequirement,
       messagePreview: String(newMessage || '').replace(/\s+/g, ' ').slice(0, 80),
       auth_ms: authMs,
-      build_ms: buildMs,
       run_ms: runMs,
       total_ms: Date.now() - startedAt,
     });
     return { status: 'verdict', verdict };
   } catch (error) {
+    if (signal?.aborted) return { status: 'cancelled' };
     log.warn(`kstar model routing degraded cid=${cid}: ${(error as Error).message}`);
     return { status: 'failed', reason: 'exception' };
   }
@@ -11870,6 +12053,7 @@ async function hostRouteTaskTurn(
   messageText: string | undefined,
   sourceMessageId: string | undefined,
   workspaceId?: string,
+  signal?: AbortSignal,
 ): Promise<{ openedTask: boolean; requirementId?: string }> {
   // Mixed routing: fast deterministic filter skips OBVIOUS trivial messages
   // (greetings/status/emoji) with zero model calls and zero KStar writes;
@@ -11980,7 +12164,8 @@ async function hostRouteTaskTurn(
     const openRequirement = lifecycle.requirement && lifecycle.requirement.status === 'open'
       ? { requirementId: lifecycle.requirement.id, goalText: lifecycle.requirement.goalText }
       : undefined;
-    const outcome = await judgeModelRouting(uid, cid, messageText, openRequirement);
+    const outcome = await judgeModelRouting(uid, cid, messageText, openRequirement, signal);
+    if (signal?.aborted || outcome.status === 'cancelled') return { openedTask: false };
     if (outcome.status === 'unavailable') {
       // No configured model: routing is simply not possible. This is a normal
       // configuration state, not an anomaly, so it is still not recorded as a
@@ -13110,6 +13295,14 @@ async function buildCommanderExtraTools(
       "If the agent asks the user for missing information with a form while this is part of a broader commander-owned task, include `resume` so the system can resume you after the form is submitted and the agent completes.",
       "`to` is the agent name (recommended, matching the `name` in the \"Agents list\") or the agent_id — it must be an agent (not `commander` / `user`).",
       "`message` is the task text, sent verbatim to the agent.",
+      // 真实事故（2026-10-15）：指挥官派活时只写"读转写 → 出纪要"、没提纠错，
+      // 目标 agent 于是整段跳过它自己工作流里的转写纠错，直接在原始转写上出纪要。
+      // 根因不是 agent 偷懒 —— 它老实做了"被要求的事"，而派活那句话比工作流窄。
+      // 所以这里明确分工：派活人只说交付物与范围，流程归目标 agent 自己的工作流。
+      "State the DELIVERABLE and the scope (which meeting, which materials) — do NOT dictate the",
+      "process. A specialist agent runs its own workflow, which may include steps you did not mention",
+      "(e.g. correcting the transcript and getting user confirmation before writing minutes). Writing a",
+      "narrower instruction than its workflow makes it skip those steps.",
       "**Note**: `@<X>` written in prose is decoration, not a dispatch signal — call this tool to dispatch.",
       "For every delegated task, set `kstar` to `required` or `skip`. Use `required` for durable deliverables, reports, long writing, code changes, reviews, or decision-impacting work, and include `kstar_reason` plus `kstar_expectation`.",
       "Declare `access_mode: read` only when the task will not modify workspace state; use `write` for file, code, or configuration mutations. `write_scopes` are workspace-relative paths. Omitted `access_mode` defaults to `write` and locks the whole conversation workspace. `depends_on` values are workflow step ids returned on prior `<worker-result>` or `<worker-error>` tool results.",
@@ -13517,7 +13710,15 @@ async function buildCommanderExtraTools(
         grantedAssets.assetIds,
         currentRunId,
       );
-      if (pendingWake) return pendingWakeToolResult(pendingWake);
+      // Wake path: the hand-off is committed to the backend Wake executor, so
+      // end the Commander turn exactly like an in-process hand-off. Do NOT
+      // call onTerminalHandoff — that signal means the Agent's bubble already
+      // stands (silent Commander tail); here the reply does not exist yet, so
+      // the tool-only tail keeps its process rail. Floor / resume-ledger
+      // bookkeeping below is in-process only; `resume` travels with the wake
+      // request instead.
+      if (pendingWake)
+        return pendingWakeToolResult(pendingWake, { endTurn: true });
       const handoffExecution = await withPreparedNestedDispatchAccess({
         state,
         prepared,

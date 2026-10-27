@@ -20,6 +20,8 @@ const _rendererFeatureManifest = Object.freeze({
   ],
   marketplace: [
     { src: './modules/marketplace.js' },
+    // S4：智能体页 / 技能页的平台分组与统一详情弹窗（registry S4-PV-001），依赖 marketplace.js 的安装 / 卸载。
+    { src: './modules/catalog.js' },
   ],
   agents: [],
   auto: [
@@ -63,7 +65,10 @@ const _rendererFeatureManifest = Object.freeze({
     { src: './modules/cognition-assets/app.js' },
   ],
   'personal-ontology': [
+    { src: './modules/cognition/pages.js' },
+    { src: './modules/cognition/cognition.js' },
     { src: './modules/personal-context-review.js' },
+    { src: './modules/personal-ontology.js' },
   ],
   'cognition-ontology': [
     { src: './modules/cognition-ontology.css', type: 'style' },

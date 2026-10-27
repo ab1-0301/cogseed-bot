@@ -20,6 +20,7 @@ import { shell } from 'electron';
 import { getActiveUserId } from '../users';
 import { createLogger } from '../../logger';
 import { HubApiError, hubClient, type HubClient } from './client';
+import { ensureServiceOriginsResolved } from '../service_origins';
 import { saveHubSession, loadHubSession, clearHubSession, hubSessionGeneration, invalidateHubSessionGeneration } from './tokens';
 import { resolveBuildIdentity } from '../../util/build-identity';
 import { readHubAccountState, writeHubAccountState } from './state';
@@ -67,8 +68,15 @@ function _isExpiringSoon(session: HubSession, withinMs: number): boolean {
  * remember the returned state so the deep-link callback can be completed.
  * The caller (IPC layer) opens the browser.
  */
-export async function startLogin(userId: string, client: HubClient = hubClient()): Promise<{ authorize_url: string; state: string }> {
-  const { authorize_url, state } = await client.login('web', ACCOUNT_CALLBACK_URL);
+export async function startLogin(
+  userId: string,
+  client?: HubClient,
+): Promise<{ authorize_url: string; state: string }> {
+  // 🔴 登录前先确定 Hub 地址（生产优先 / 本地兜底）。默认参数会在函数体执行前
+  //    求值，拿不到 await 的机会，所以改成可选参数、在体内解析。
+  await ensureServiceOriginsResolved();
+  const hub = client ?? hubClient();
+  const { authorize_url, state } = await hub.login('web', ACCOUNT_CALLBACK_URL);
   _pendingState = state;
   writeHubAccountState(userId, { pending_login: { state, started_at: new Date().toISOString() } });
   return { authorize_url, state };

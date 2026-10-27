@@ -127,7 +127,8 @@ app.whenReady().then(async () => {
     })()`);
     await check('failure explanation fits the viewport after scrolling', `(() => {
       const card = document.querySelector('.ca-setting-card:last-child').getBoundingClientRect();
-      return card.top >= 0 && card.bottom <= innerHeight;
+      // 亚像素取整会让贴底卡片偶尔多出不到 1px，按 1px 容差判断是否真的溢出。
+      return card.top >= 0 && card.bottom <= innerHeight + 1;
     })()`);
     await screenshot('scan-model-failure-narrow');
     await js(`${button}.click()`);

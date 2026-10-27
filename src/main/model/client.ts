@@ -268,6 +268,8 @@ export interface ChatOptions {
    *  context-policy 系统提示词块注入 + 空间 memory 层级与 instructions 工具。
    *  由 group_chat 每 turn 从 conversation.space_id 解析一次传入。 */
   spaceId?: string;
+  /** 会话类型（conversation.kind）；作为 recall scopePolicy.conversationKinds 上下文。 */
+  conversationKind?: string;
   /** Extra absolute directory roots whitelisted for file-tools on top of
    *  workspace + attachment. Read AND write are permitted under these roots.
    *  Per-skill edit chats pass the skill dir so the LLM can read / search /

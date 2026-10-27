@@ -8,7 +8,8 @@
  *   ③ 沉淀只有 1 个候选写口（`saveRecallCandidate`），不出现第二个
  *     `save*Candidate` 实现；
  *   ④ `tool-catalog.ts` 的 `recall` 组工具数按源码常量计数（013 自身新增 0）；
- *   ⑤ 会议侧不出现 tags/category 写入、不出现 `familyName`。
+ *   ⑤ 会议侧不出现 tags/category 资产分类写入、不出现 `familyName`（2026-10
+ *     合并 develop 后，本体图谱自己的 `category` 是另一套结构，见 ⑤ 检测器）。
  *
  * T061（源码级边界断言，git 级"013 提交未触碰"的 diff 证据见
  * specs/013-会议引用层/implementation-log.md——git 历史无法在测试里派生，
@@ -21,9 +22,10 @@
  *
  * 反向自证（T059 验收"故意改坏一处应让它变红"）：下方所有检测器都实现为
  * **纯函数**（输入 `{ 相对路径 → 文件内容 }` 表），另有专门一例把真实源码的
- * **内存副本**注入违规（第二份词表定义 / familyName 写入 / meeting 工具行）
- * 后喂给检测器、断言检测器报红——不改 src/ 一行，验证的是检测器本身的判别力
- * （下一次有人在真实源码里做同样的事，同一检测器就会让本文件变红）。
+ * **内存副本**注入违规（第二份词表定义 / familyName + tags/category 写入 /
+ * meeting 工具行）后喂给检测器、断言检测器报红——不改 src/ 一行，验证的是
+ * 检测器本身的判别力（下一次有人在真实源码里做同样的事，同一检测器就会让
+ * 本文件变红）。
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
@@ -191,10 +193,23 @@ function detectFamilyNameInMeetingLine(
 }
 
 /**
- * 非注释行的对象键 `tags:` / `category:`（"写入"的形态）。T048 的合法残留只有
- * 两形：入参接口的 `tags?: unknown;` / `category?: unknown;`（类型上保留键位
- * 只为"收到了"可判定、收到即拒）与拒绝循环里的 `['tags', 'category']` 字符串
- * 数组——两形都不是写入。其余任何键形态 = 违规。
+ * 本体图谱模块（2026-10 合并 develop 新增）。它们的 `category` 是本体图谱自己的
+ * 分类（`OntologyCategory` / `CategorySpec` / 查询入参 schema），和 012 资产管家
+ * 的 tags/category/familyName **资产分类轴**是两套不同结构：前者是实体所属的
+ * 本体分类节点，后者是资产的可检索标签。⑤ 只禁止会议侧写资产分类，不把本体分类
+ * 误报成违规；`tags` / `familyName` 在这两个文件里仍按全会议线口径零容忍。
+ */
+function isOntologyCategoryModule(file: string): boolean {
+  return file === 'src/main/features/meeting_ontology_projection.ts'
+    || file === 'src/main/model/core-agent/meeting-ontology-tools.ts';
+}
+
+/**
+ * 非注释行的对象键 `tags:` / `category:`（资产分类"写入"的形态）。T048 的合法
+ * 残留只有两形：入参接口的 `tags?: unknown;` / `category?: unknown;`（类型上保留
+ * 键位只为"收到了"可判定、收到即拒）与拒绝循环里的 `['tags', 'category']` 字符串
+ * 数组——两形都不是写入。其余任何键形态 = 违规，**本体分类模块的 `category` 除外**
+ * （见 `isOntologyCategoryModule`；同一行若还写了 `tags:`，仍按 tags 违规报出）。
  */
 function detectTagKeyWritesInMeetingLine(
   files: Map<string, string>,
@@ -202,9 +217,13 @@ function detectTagKeyWritesInMeetingLine(
   const out: Array<{ file: string; line: string }> = [];
   for (const [file, source] of meetingLineFiles(files)) {
     for (const line of stripCommentLines(source).split('\n')) {
-      if (!/\b(tags|category)\s*:/.test(line)) continue;
+      const writesTags = /\btags\s*:/.test(line);
+      const writesCategory = /\bcategory\s*:/.test(line);
+      if (!writesTags && !writesCategory) continue;
       if (/tags\?\s*:\s*unknown|category\?\s*:\s*unknown/.test(line)) continue; // T048 入参键位
       if (/\[\s*'tags'\s*,\s*'category'\s*\]/.test(line)) continue; // T048 拒绝循环
+      // 本体分类 ≠ 资产分类：只豁免 category，不豁免 tags。
+      if (writesCategory && !writesTags && isOntologyCategoryModule(file)) continue;
       out.push({ file, line: line.trim() });
     }
   }
@@ -331,6 +350,10 @@ describe('T059③ 候选写口唯一（saveRecallCandidate）', () => {
     expect(callSites).toEqual([
       'src/main/features/cognition/candidate-submission.ts',
       'src/main/features/recall/candidate-service.ts',
+      // 夜间形成入口：内容整理（permit 门内）与存量整理（withStockOrganizationWrite
+      // 门内）都由受治理的夜间管线调用统一候选入口，不是新的旁路写口。
+      'src/main/features/recall/content-organization.ts',
+      'src/main/features/recall/stock-organization.ts',
     ]);
   });
 
@@ -349,10 +372,20 @@ describe('T059③ 候选写口唯一（saveRecallCandidate）', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('T059④ recall 组工具数（不新增会议模型工具）', () => {
-  it(`recall 组工具数 = 18，按源码常量 TOOL_CATALOG 计数（2026-10-07 438 P2 +1）`, () => {
+  it(`recall 组工具数 = 23，按源码常量 TOOL_CATALOG 计数（2026-10 合并 develop 本体工具 +3）`, () => {
     // 用户授权撤掉对话即时形成工具；已有认知查询、管理与使用记账继续冻结。
+    // 2026-10-27：18⇒20——受治理的 create_cognition / edit_cognition 注册进 recall 组
+    // （完整预览确认后由宿主落盘）。
+    // 2026-10-27 合并 origin/develop：20⇒23——develop 本体线新增三个**不同**工具：
+    //   ontology_graph_read / ontology_projection_apply（53aa40e2「feat(meetings):
+    //   add ontology projection tools」）与 list_ontology_graph（develop 本体/
+    //   cognition 线的既有行，经 90552d7a 合并保留；origin/develop 4be1f879 的
+    //   catalog 同样含这一行）。下面同时断言名字唯一，确保 23 是合法新增而不是
+    //   合并重复计数。
+    // 会议引用线（013）全程未改 tool-catalog.ts，自身新增 0。
     const recallTools = TOOL_CATALOG.filter((entry) => entry.group === 'recall');
-    expect(recallTools).toHaveLength(18);
+    expect(recallTools).toHaveLength(23);
+    expect(new Set(recallTools.map((tool) => tool.name)).size).toBe(23);
     expect(recallTools.map(tool => tool.name)).not.toContain('propose_ability_asset');
   });
 
@@ -367,7 +400,7 @@ describe('T059④ recall 组工具数（不新增会议模型工具）', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('T059⑤ 会议侧零 tags/category/familyName', () => {
-  it('源码派生：非注释处零 familyName；tags/category 键只出现在 T048 拒绝位', () => {
+  it('源码派生：非注释处零 familyName；tags/category 资产分类键零写入（本体分类 category 不算）', () => {
     const files = allSourceFiles();
     expect(detectFamilyNameInMeetingLine(files)).toEqual([]);
     expect(detectTagKeyWritesInMeetingLine(files)).toEqual([]);
@@ -478,12 +511,25 @@ describe('T059 反向自证（检测器判别力，src/ 零改动）', () => {
     expect(definitions.length).toBe(2); // 原唯一处 + 注入处 ⇒ 红
   });
 
-  it('注入 familyName 写入与 tags 键 ⇒ ⑤的检测器必须报出', () => {
+  it('注入 familyName 写入与 tags/category 键 ⇒ ⑤的检测器必须报出', () => {
     const files = allSourceFiles();
     const victim = 'src/main/features/meeting_conclusions.ts';
-    files.set(victim, `${files.get(victim)}\nconst tagWrite = { familyName: 'x', tags: ['急'] };\n`);
+    // 两行分开注入：一行 tags、一行 category，验证本体的 category 豁免没有把
+    // 会议记录模块里的资产分类写入一起放行。
+    files.set(victim, `${files.get(victim)}\nconst tagWrite = { familyName: 'x', tags: ['急'] };\nconst categoryWrite = { category: '工作' };\n`);
     expect(detectFamilyNameInMeetingLine(files).length).toBe(1);
-    expect(detectTagKeyWritesInMeetingLine(files).length).toBe(1);
+    expect(detectTagKeyWritesInMeetingLine(files).length).toBe(2);
+  });
+
+  it('注入 tags 到本体分类模块 ⇒ ⑤的检测器仍必须报出（category 豁免不放大到 tags）', () => {
+    const files = allSourceFiles();
+    const ontology = 'src/main/features/meeting_ontology_projection.ts';
+    files.set(ontology, `${files.get(ontology)}\nconst projection = { category: entity.categoryId, tags: ['越界'] };\n`);
+    // 同一行既写 tags 又写 category：tags 违规必须报，category 不额外豁免整行。
+    const violations = detectTagKeyWritesInMeetingLine(files);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]?.file).toBe(ontology);
+    expect(violations[0]?.line).toContain('tags');
   });
 
   it('注入 meeting 工具行 ⇒ ④的检测器必须报出（TOOL_CATALOG 层面）', () => {
@@ -491,7 +537,7 @@ describe('T059 反向自证（检测器判别力，src/ 零改动）', () => {
       ...TOOL_CATALOG,
       { name: 'list_meeting_refs', group: 'recall' as const, summary: 'injected' },
     ];
-    expect(injected.filter((entry) => entry.group === 'recall')).toHaveLength(19); // 18 current tools + one injected tool
+    expect(injected.filter((entry) => entry.group === 'recall')).toHaveLength(24); // 23 current tools + one injected tool
     expect(injected.filter((entry) => /meeting/i.test(entry.name)).map((entry) => entry.name))
       .toEqual(['list_meeting_refs']);
   });

@@ -77,7 +77,7 @@ describe('Recall cognition workspace layout', () => {
     expect(core).toContain("{ id: 'settings', titleKey: 'cognition.tab_settings'");
     // tab 由 views.js 渲染进 #ca-root 的 .ca-tabs，数据驱动（data-act="tab"）。
     const views = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/views.js'), 'utf-8');
-    expect(views).toContain('<nav class="ca-tabs" id="ca-tabs-nav">');
+    expect(views).toContain('<nav class="ca-tabs sidebar-nav" id="ca-tabs-nav"');
     expect(views).toContain('data-act="tab"');
     // 挂载点是 #panel-recall > #ca-root。
     expect(html).toContain('id="ca-root"');
@@ -187,7 +187,7 @@ describe('Recall cognition workspace layout', () => {
   // 所以它们不属于个人认知资产，移到连接页「技能」tab。个人已确认的 Skill
   // 仍以 skill_method 正式资产留在认知资产「技能与方法」分类里。
   it('hosts the skill library in the Connections 技能 tab, not inside Recall', () => {
-    expect(html).toContain('id="recall-btn"');
+    expect(html).toContain('id="sidebar-recall-nav"');
     expect(html).toContain('id="panel-recall"');
     expect(html).not.toContain('skills-cognition-my-abilities');
     expect(html).toContain('data-connections-tab="skills"');
@@ -238,7 +238,7 @@ describe('Recall cognition workspace layout', () => {
     // 2026-09-21 五页签:持久壳(ca-tabs-nav/ca-banner-slot/ca-scroll 只建一次,
     // 路由变化只重绘内容;窄窗口折行切紧凑模式)。
     const views = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/views.js'), 'utf-8');
-    expect(views).toContain('<nav class="ca-tabs" id="ca-tabs-nav">');
+    expect(views).toContain('<nav class="ca-tabs sidebar-nav" id="ca-tabs-nav"');
     expect(views).toContain('data-act="tab"');
     expect(views).toContain('T(tab.titleKey, tab.title)');
     // tab 标题 key 来自 core.js TABS 定义。
@@ -247,7 +247,8 @@ describe('Recall cognition workspace layout', () => {
       expect(core).toContain(key);
     }
     const app = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/app.js'), 'utf-8');
-    expect(app).toContain('is-compact');
+    // 页签已进外壳侧栏；旧窄窗紧凑测距随新壳退役。
+    expect(app).toContain("document.getElementById('sidebar-recall-nav')");
     const css = fs.readFileSync(path.join(__dirname, '../../src/renderer/cognition-assets.css'), 'utf-8');
     expect(css).toMatch(/\.ca-tabs\s*\{[^}]*display:\s*flex/);
     expect(css).toMatch(/\.ca-tab\s*\{[^}]*display:\s*flex/);
@@ -396,14 +397,16 @@ describe('Recall cognition workspace layout', () => {
 
   it('资产更新在无绑定控件时不传 ontologyRefs（不清空既有绑定）', () => {
     // 资产编辑器（含本体绑定控件）已随认知资产前端重建删除：新实现
-    //（cognition-assets/*）没有资产编辑表单，也不再有 ontologyRefs 的读写
-    // 路径——「无控件时误传空数组清空既有绑定」的入口不复存在。守卫：
-    // 新模块不再携带 ontologyRefs 载荷。
+    //（cognition-assets/*）没有资产编辑表单，也不再有 ontologyRefs 的写载荷。
+    // 详情仍只读展示 content.ontologyRefs 的关联本体入口；守卫只拦写形状，
+    // 不把只读展示误判成回写。
     const dir = path.join(__dirname, '../../src/renderer/modules/cognition-assets');
     for (const file of ['core.js', 'views.js', 'app.js']) {
       const source = fs.readFileSync(path.join(dir, file), 'utf8');
-      expect(source, `${file} must not carry ontologyRefs`).not.toContain('ontologyRefs');
+      expect(source, `${file} must not write ontologyRefs`).not.toMatch(/ontologyRefs\s*:/);
     }
+    const views = fs.readFileSync(path.join(dir, 'views.js'), 'utf8');
+    expect(views).toContain('content.ontologyRefs || []');
   });
 
   it('does not load internal Brain, Context Pack, or Ontology data for the four-page snapshot', () => {

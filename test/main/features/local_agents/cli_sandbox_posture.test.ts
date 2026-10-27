@@ -54,4 +54,27 @@ describe('local_agents › CLI sandbox posture', () => {
     expect(args).toContain('--dangerously-skip-permissions');
     expect(args).not.toContain('--tools');
   });
+
+  it('gives a no-tools run an empty tool surface with no MCP, bridge, resume, or custom flags', () => {
+    const args = buildClaudeArgs({
+      toolPolicy: 'none',
+      bridge: {
+        mcpConfigPath: '/runs/r1/cogseed-mcp-config.json',
+        server: { command: '/node', args: ['/bridge.cjs'], env: {} },
+        appendSystemPrompt: 'bridge prompt',
+      },
+      customArgs: ['--user-flag'],
+      resumeSessionId: 'resume-1',
+    } as never);
+    expect(args[args.indexOf('--tools') + 1]).toBe('');
+    expect(args).toContain('--disable-slash-commands');
+    expect(args).toContain('--strict-mcp-config');
+    expect(args[args.indexOf('--mcp-config') + 1]).toBe('{"mcpServers":{}}');
+    expect(args).not.toContain('--dangerously-skip-permissions');
+    expect(args).not.toContain('bypassPermissions');
+    expect(args).not.toContain('--resume');
+    expect(args).not.toContain('--user-flag');
+    expect(args).not.toContain('--append-system-prompt');
+    expect(args).not.toContain('/runs/r1/cogseed-mcp-config.json');
+  });
 });

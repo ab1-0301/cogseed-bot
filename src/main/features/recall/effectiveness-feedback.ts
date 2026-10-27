@@ -21,7 +21,6 @@ export interface RecordEffectivenessFeedbackInput {
   feedback: RecallEffectivenessFeedback;
   note?: string;
   evidenceRefs?: unknown[];
-  baselineExecutionId?: string;
 }
 
 export interface RecordTaskEffectivenessFeedbackInput {
@@ -29,7 +28,6 @@ export interface RecordTaskEffectivenessFeedbackInput {
   feedback: RecallEffectivenessFeedback;
   note?: string;
   evidenceRefs?: unknown[];
-  baselineExecutionId?: string;
 }
 
 function outcomeFor(feedback: RecallEffectivenessFeedback): EffectivenessOutcome {
@@ -54,7 +52,36 @@ async function queueEffectFeedbackForNight(userId: string, transferProofId: stri
   if (!projection.conversationId) return false;
   const { read } = await import('../execution-records');
   const execution = transfer.receiptExecutionId ? await read(userId, transfer.receiptExecutionId).catch(() => undefined) : undefined;
-  if (execution?.resultMessage === 'pending' || execution?.resultOutput) return false;
+  const { listInjectionReceipts } = await import('./injection-receipt');
+  const injections = execution?.executionId.startsWith('turn-') && (execution.resultOutput || execution.resultMessage)
+    ? await listInjectionReceipts(userId, execution.executionId.slice(5)) : [];
+  const hasBoundDispatch = injections.some(row => row.status === 'dispatched' && row.dispatchBinding?.executionId === execution?.executionId
+    && transfer.assetVersions.some(asset => asset.assetId === row.assetId && asset.version === row.assetVersion));
+  // New delegated results use their exact original submission. Unbound historical
+  // message feedback retains the existing message-only contract.
+  if (execution && (execution.resultOutput || hasBoundDispatch)) {
+    if (!execution.agentId || execution.conversationId !== projection.conversationId) return false;
+    const source = { kind: 'group_execution' as const, executionId: execution.executionId,
+      conversationId: projection.conversationId, actorId: execution.agentId };
+    const { readGroupExecutionResult, readDispatchSourceMessage } = await import('./execution-result-content');
+    await readGroupExecutionResult(userId, source);
+    const { queueNightlyFeedback } = await import('./nightly-feedback');
+    const { readFeedbackResultContext } = await import('./feedback-version-context');
+    for (const asset of transfer.assetVersions) {
+      const binding = injections.find(row => row.status === 'dispatched' && row.boundary === 'real'
+        && row.assetId === asset.assetId && row.assetVersion === asset.version && row.dispatchBinding?.executionId === execution.executionId)?.dispatchBinding;
+      if (!binding?.sourceMessageId) return false;
+      const message = await readDispatchSourceMessage(userId, projection.conversationId, binding.runId, binding.sourceMessageId);
+      if (!message) return false;
+      const observation = { messageId: message.id, assetId: asset.assetId, assetVersion: asset.version,
+        taskRunId: projection.taskRunId, feedback: input.feedback, resultSource: source };
+      await readFeedbackResultContext(userId, projection.conversationId, observation);
+      await queueNightlyFeedback(userId, { ...observation, conversationId: projection.conversationId,
+        observedAt: input.observedAt, ...(input.note ? { note: input.note } : {}) });
+    }
+    return true;
+  }
+  if (execution?.resultMessage === 'pending') return false;
   const boundMessage = execution?.resultMessage;
   const message = await findConversationMessage(userId, projection.conversationId, row => row.from !== 'user'
     && (boundMessage ? row.id === boundMessage.id
@@ -94,14 +121,13 @@ export async function recoverNightlyEffectivenessFeedback(userId: string): Promi
 function evaluateFeedbackProof(
   userId: string,
   transferProofId: string,
-  input: { feedback: RecallEffectivenessFeedback; note?: string; evidenceRefs?: unknown[]; baselineExecutionId?: string },
+  input: { feedback: RecallEffectivenessFeedback; note?: string; evidenceRefs?: unknown[] },
 ): Promise<EffectivenessProofRecord> {
   return evaluateEffectivenessProof(userId, {
     transferProofId,
     outcome: outcomeFor(input.feedback),
     observedResult: observedResult(input),
     evidenceRefs: input.evidenceRefs || [],
-    ...(input.baselineExecutionId ? { baselineExecutionId: input.baselineExecutionId } : {}),
     nightlyFeedback: { feedback: input.feedback, ...(input.note ? { note: input.note } : {}) },
   }).then(async proof => {
     await enqueueProofFeedback(userId, proof);

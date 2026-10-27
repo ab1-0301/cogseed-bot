@@ -107,6 +107,7 @@ export interface RecallCandidateCapabilities {
   canEdit: boolean;
   canConfirm: boolean;
   canPromote: boolean;
+  canDefer: boolean;
   canReject: boolean;
   canRetry: boolean;
   canContinueOntology: boolean;
@@ -142,6 +143,7 @@ const ACTIONABLE = {
   canEdit: true,
   canConfirm: true,
   canPromote: true,
+  canDefer: true,
   canReject: true,
   canRetry: false,
   canContinueOntology: false,
@@ -161,6 +163,7 @@ function terminal(
     canEdit: false,
     canConfirm: false,
     canPromote: false,
+    canDefer: false,
     canReject: false,
     canRetry: false,
     canContinueOntology: false,
@@ -308,7 +311,7 @@ export function getRecallCandidateCapabilities(
   // 用户点确认，promoteRecallCandidate 里的同一个 validatePromotionByAssetType
   // 会再拒一次，一次认真的审批白做。
   //
-  // 编辑、拒绝、稍后一律保留：方案 B 要求不合格候选仍然可见，且用户有
+  // 编辑、拒绝、稍后一律保留：不合格候选仍然可见，且用户有
   // "改到合格"与"直接否掉"两条出路。改完后 eligibility 会重新算（这一层是
   // 纯投影，不落盘），够格了确认按钮自己会回来。
   const eligibility = assessEligibility(candidate);
@@ -440,6 +443,9 @@ export type RecallCandidateErrorCode =
   /** 版本组防分裂：create 候选与现有资产语义高度相似，等用户
    *  决定"保存为新条目（forceCreateSimilar 重试）还是改为更新"。 */
   | 'recall_candidate_similar_asset'
+  /** 确认期间候选正文/范围/条件/证据或目标被另一入口改动；
+   *  必须重新展示当前内容再确认，不能沿用旧快照落库。 */
+  | 'recall_candidate_changed_during_confirmation'
   | 'recall_capture_not_review_ready'
   | 'ontology_meaning_unresolved'
   | 'recall_capture_writing';

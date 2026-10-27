@@ -301,6 +301,26 @@ describe('recall search_ability_assets tool', () => {
     expect(scopeFiltered.content).not.toContain('番茄工作法');
   });
 
+  it('applies role, conversation-kind and file-kind scope from the turn context', async () => {
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const asset = await seedAsset('受角色与会话限制的经验：仅在评审场景使用。', { scope: 'general', title: '范围上下文样本' });
+    await assets.updateAbilityAsset(TEST_UID, asset.id, {
+      scopePolicy: { roleIds: ['role-a'], conversationKinds: ['group'], fileKinds: ['pdf'] },
+      reason: 'scope context test', actor: 'user',
+    });
+
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const [allowedTool] = createRecallToolSuite({
+      userId: TEST_UID, roleId: 'role-a', conversationKind: 'group', fileKinds: ['pdf'],
+    }).tools;
+    const allowed = await allowedTool.execute({ query: '受角色与会话限制' }, {} as never);
+    expect(allowed.content).toContain(`[asset:${asset.id}]`);
+
+    const [deniedTool] = createRecallToolSuite({ userId: TEST_UID }).tools;
+    const denied = await deniedTool.execute({ query: '受角色与会话限制' }, {} as never);
+    expect(denied.content).not.toContain(`[asset:${asset.id}]`);
+  });
+
   it('目录模式：不给 query 也不给 assetIds 时返回全量目录，含判断适配需要的字段', async () => {
     const a = await seedAsset('发布类公告应包含背景、变更点、影响范围、生效时间、联系方式五段。', { spaceId: 'sp_a', scope: 'space' });
     await seedAsset('已停用的经验。', { spaceId: 'sp_a', scope: 'space', pause: true });

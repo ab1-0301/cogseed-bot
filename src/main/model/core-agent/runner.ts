@@ -57,7 +57,7 @@ import {
   formatSpaceInstructionsForSystemPrompt,
   writeSpaceInstructions,
 } from '../../features/spaces';
-import { formatRoleProfileForSystemPrompt } from '../../features/spaces';
+import { formatRoleProfileForSystemPrompt, readSpacePrimaryTemplateId } from '../../features/spaces';
 import * as metacognition from '../../features/metacognition';
 import {
   assertAgentChatDispatchable,
@@ -65,13 +65,14 @@ import {
   getAgentDispatchPolicy,
   isAgentChatDispatchable,
 } from '../../features/agent-dispatch-policy';
-import { appendAgentSkill, listAgentSummariesForUser } from '../../features/agents';
+import { appendAgentSkill, getAgentForChatDispatch, listAgentSummaries, listAgentSummariesForUser } from '../../features/agents';
 const log = createLogger('model/runner');
 import { createLocalTools, createFileTools } from './local-tools';
 import type { ShellApprovalInput, ShellApprovalDecision } from '../client';
 import { createOfficeTools } from './office-tools';
 import { officeCliAvailable } from '../../features/office/office_engine';
 import { createKbTools } from './kb-tools';
+import { createTranscriptGlossaryTools } from './transcript-glossary-tools';
 import { createRecallToolSuite } from './recall-tools';
 import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontology-answer-validation';
 import { createAssetStewardTools } from './asset-steward-tools';
@@ -79,6 +80,7 @@ import { createCognitionEditTools } from './cognition-edit-tools';
 import { createCognitionCreateTools } from './cognition-create-tools';
 import { createExperienceTools } from './experience-tools';
 import { createPersonalOntologyTools } from './personal-ontology-tools';
+import { createMeetingOntologyTools } from './meeting-ontology-tools';
 import { createCognitionKernelTools } from './cognition-kernel-tools';
 import { createChatHistoryTools } from './chat-history-tools';
 import { createMessagingTools } from './messaging-tools';
@@ -276,6 +278,12 @@ export interface BuildRunnerParams {
   /** Space id of the conversation, when it belongs to one. Threaded to
    *  kb-tools so Library retrieval resolves the space-scoped index. */
   spaceId?: string;
+  /** Space primary role template; recall scopePolicy.roleIds context. */
+  roleId?: string;
+  /** Conversation kind; recall scopePolicy.conversationKinds context. */
+  conversationKind?: string;
+  /** Current-turn attachment kinds; recall scopePolicy.fileKinds context. */
+  fileKinds?: string[];
   /** Agent id bound to the conversation. Empty/undefined = default scope. */
   agentId?: string;
   /** Optimistic-lock baseline (file mtimeMs per metacognition target)
@@ -1059,11 +1067,26 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(receptionMode ? { libraryOnly: true } : {}),
   }) : [];
 
+  // 转写纠错词表工具（transcript_glossary_scan / apply / upsert / list）。
+  // 会议工作流的一环：取到腾讯会议转写后先纠错，再生成纪要。
+  // 纠错引擎在 features/transcript_* 里早已存在，此前只经 ipc/transcript.ts
+  // 暴露给纠错面板（人点的），agent 调不到——这组工具是它唯一的 agent 入口。
+  // 与 kb-tools 同约定：uid 未知或工具被禁用时不注入。
+  const transcriptGlossaryTools = uid && !params.disableTools
+    ? createTranscriptGlossaryTools({
+      userId: uid,
+      ...(params.cid ? { cid: params.cid } : {}),
+      ...(params.turnId ? { turnId: params.turnId } : {}),
+    })
+    : [];
+
   // Recall ability-asset tools (search_ability_assets: 目录 / 取正文 / 语义检索).
   // Read-only, no localExec required. Injected for every main conv + group_chat
   // actor so the LLM can actively consult the authorized global asset pool.
   // 模型自己取用的资产要写 agent_read 注入回执
   // 与使用流水（turnId），并以当前消息文本做适用/禁用场景匹配（taskText）。
+  const recallRoleId = params.roleId
+    || (uid && params.spaceId ? await readSpacePrimaryTemplateId(uid, params.spaceId) : undefined);
   // A trusted reception turn gets none of the receiver-private read lanes below
   // (asset bodies, task experiences, personal ontology, cognition/transcript
   // queries). The contract exempts only the explicitly authorized Library KB, so
@@ -1073,6 +1096,9 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.onAssetUsageClaim ? { onAssetUsageClaim: params.onAssetUsageClaim } : {}),
     ...(params.suppliedAbilityAssets ? { suppliedAbilityAssets: params.suppliedAbilityAssets } : {}),
     ...(agentId ? { agentId } : {}),
+    ...(recallRoleId ? { roleId: recallRoleId } : {}),
+    ...(params.conversationKind ? { conversationKind: params.conversationKind } : {}),
+    ...(params.fileKinds?.length ? { fileKinds: params.fileKinds } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
     ...(params.cid ? { cid: params.cid } : {}),
     ...(params.spaceId ? { spaceId: params.spaceId } : {}),
@@ -1128,6 +1154,18 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     turnId: params.turnId, cid: params.cid, spaceId: params.spaceId,
     ...(params.taskRunId ? { taskRunId: params.taskRunId } : {}),
     context: { agentId, workspaceId: params.spaceId, projectId: params.projectId, taskText: params.userMessage },
+  }) : [];
+
+  // Meeting ontology tools (ontology_graph_read / ontology_projection_apply).
+  // Same names and behaviour as the Runtime host tools: an Agent's follow-up
+  // turns run here, so confirmation-time projection must not depend on which
+  // execution path the turn landed on.
+  const meetingOntologyTools = uid && !params.disableTools && !creatorExecution ? createMeetingOntologyTools({
+    userId: uid,
+    ...(params.projectId ? { projectId: params.projectId } : {}),
+    ...(params.cid ? { cid: params.cid } : {}),
+    ...(params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
+    ...(params.readOnlyExtraRoots?.length ? { readOnlyExtraRoots: params.readOnlyExtraRoots } : {}),
   }) : [];
 
   // Conversation-history tools (chat_search + chat_read). Commander-only:
@@ -1253,16 +1291,24 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   //                                                         produce external side effects.
   //   - everything else (skill-edit / KB-image / CLI dispatch / reflect / memory-extract /
   //     anon)                                            → none.
+  // 连接器可见性按 actor 收窄：
+  //   - agent 未声明 `enabled_connectors` → 继承 commander（存量行为不变，传 undefined）；
+  //   - agent 声明了（哪怕是 `[]`）→ 只暴露白名单内的实例，这是"配置 MCP 访问权限"的落点。
+  // Agent-edit（`agent-` 会话）仍然绕过白名单：编辑期要能看到全部已装连接器才能写出
+  // 正确的 workflow 步骤，且该会话拿不到 `call_connector_tool`，不会产生副作用。
   // Group-chat agents intentionally share the commander's connector visibility:
-  // do not pass agentId here. Agent-edit also bypasses `agent.enabled_connectors`
-  // so the editor LLM can inspect every installed connector while authoring.
+  // do not pass agentId here. A trusted reception turn has no connector/network lane
+  // at all, so its exposure stays 'none'.
   const exposure = uid && !params.disableTools && !receptionMode ? connectorExposureFromSessionId(params.sessionId) : 'none';
+  const declaredConnectors = uid && agentId && exposure === 'tools+block'
+    ? await connectorAllowlistForAgent(uid, agentId)
+    : undefined;
   const blockAgentId = undefined;
   // A trusted reception turn has no connector/network lane (policy
   // network/connectors = none), so it gets neither the prompt block nor the
   // meta-tools that could dispatch an MCP action.
   const connectorBlock = exposure !== 'none' && uid
-    ? await getConnectorPromptBlock(uid, blockAgentId)
+    ? await getConnectorPromptBlock(uid, blockAgentId, declaredConnectors)
     : '';
   const connectorMetaTools = uid && exposure !== 'none'
     ? await createConnectorMetaTools(
@@ -1270,6 +1316,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
           userId: uid,
           ...(ontologyActionPreflight ? { beforeConnectorDispatch: (input: Record<string, unknown>) => ontologyActionPreflight('call_connector_tool', input) } : {}),
           ...(params.cid ? { cid: params.cid } : {}),
+          ...(declaredConnectors !== undefined ? { instanceIds: declaredConnectors } : {}),
         },
         exposure === 'discover+block' ? 'discover' : 'full',
       )
@@ -1359,6 +1406,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...localTools,
     ...fileTools,
     ...kbTools,
+    ...transcriptGlossaryTools,
     ...recallTools,
     ...assetStewardTools,
     ...(uid && !params.disableTools && !receptionMode ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
@@ -1368,6 +1416,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...experienceTools,
     ...personalOntologyTools,
     ...cognitionKernelTools,
+    ...meetingOntologyTools,
     ...chatHistoryTools,
     ...messagingTools,
     ...p3394Tools,
@@ -1809,7 +1858,26 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     } } : {}),
     ...(runnerToolAllowlist ? { toolAllowlist: runnerToolAllowlist } : {}),
     ...(visibleTools.length ? { tools: visibleTools } : {}),    ...(transformToolResult ? { transformToolResult } : {}),
-    ...(toolResultsDir ? { toolContextState: { toolResultSpoolDir: toolResultsDir } } : {}),
+    // `approvalContext` 让宿主侧工具能定位"这次调用属于哪个会话"。用途之一是把写操作接到
+    // `features/action_approval.ts` 的人工审批闸上（该闸要求 runtimeSessionId /
+    // runtimeRequestId 才能广播确认弹窗与写审计）。
+    //
+    // 现状与边界：本字段只做**会话标识透传**，尚未有任何工具消费它——`call_connector_tool`
+    // 至今没有强制确认，靠的是 agent workflow 里的纪律。要把它变成硬闸，仍需在生成
+    // ActionApprovalInput 时补齐 runtimeRequestId（当前只在 cogseed_runtime worker 路径上
+    // 存在，核心 agent 的 ToolContext 拿不到），那是一次独立改动。
+    ...(toolResultsDir || params.sessionId || params.cid
+      ? {
+          toolContextState: {
+            ...(toolResultsDir ? { toolResultSpoolDir: toolResultsDir } : {}),
+            approvalContext: {
+              ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+              ...(params.cid ? { cid: params.cid } : {}),
+              ...(uid ? { uid } : {}),
+            },
+          },
+        }
+      : {}),
     ...(params.skillList !== undefined ? { skillAllowlist: params.skillList } : {}),
     ...(onSkillCreated ? { onSkillCreated } : {}),
     ...(onLearnedSkillAdvertised ? { onLearnedSkillAdvertised } : {}),
@@ -1879,6 +1947,39 @@ export function connectorExposureFromSessionId(sessionId: string): 'tools+block'
  *  agent workers receive the normal user skill surface, not authoring protocols. */
 export function systemSkillsExposureFromSessionId(sessionId: string): boolean {
   return /^gconv-/.test(sessionId) || /^agent-/.test(sessionId) || /^skill-/.test(sessionId);
+}
+
+/**
+ * 解析某个 agent 声明的连接器白名单，供 `getConnectorPromptBlock` /
+ * `createConnectorMetaTools` 收窄可见范围（"配置两个 MCP 的访问权限"）。
+ *
+ * 三态语义（与 `Agent.skill_list` 一致）：
+ *   - `undefined` → 该 agent 未声明 ⇒ 继承 commander 的可见性。**这是为了不改变存量行为**：
+ *     传 `undefined` 进去，`resolveVisibleConnectors` 会返回全部实例。
+ *   - `[]`        → 声明为"零连接器" ⇒ 返回空数组，`[]` 与 `undefined` 在适配器里不同义。
+ *   - 非空数组     → 收窄到这些实例 id。
+ *
+ * 为什么不能用 `enabled_connectors` 的 `|| []` 直接代替：那会让每个未声明的 agent
+ * 都从"看到全部"突变成"一个都看不到"（`_enabledInstancesForActor` 对 `agentId`
+ * 存在且白名单为空的情况返回 `[]`）。会议纪要 agent 正是靠非空白名单才能做到
+ * "只允许腾讯会议 + MeshSeed 两个 MCP"。
+ */
+export async function connectorAllowlistForAgent(
+  uid: string,
+  agentId: string,
+): Promise<string[] | undefined> {
+  if (!agentId) return undefined;
+  try {
+    const agent = await getAgentForChatDispatch(uid, agentId);
+    const declared = agent?.enabled_connectors;
+    if (!Array.isArray(declared)) return undefined;
+    return declared;
+  } catch (err) {
+    // 读不到 agent 规格时保守放行（与改动前的 commander 可见性一致），并留下日志；
+    // 不因为一次规格读取失败就让用户在所有 agent 里失去连接器。
+    log.warn(`connector allowlist lookup failed; falling back to commander visibility: ${String(err)}`);
+    return undefined;
+  }
 }
 
 /** OPEN-tier skills (external packages + global roots) render for group-chat

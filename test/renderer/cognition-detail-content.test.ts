@@ -11,12 +11,15 @@ describe('shared complete cognition content', () => {
     const loaded = loadCognitionAssets({ assets: [asset], assetApprovals: [proposal] }, { name: 'activity', approvalId: proposal.id });
     const html = loaded.render();
     for (const value of [asset.statement, proposal.payload.value, ...asset.applicableWhen, ...asset.forbiddenWhen]) expect(html).toContain(value);
-    const expected = loaded.ui.cognitionContentFields({ ...asset, ...proposal.payload });
-    expect(html).toContain(expected);
+    const merged = { ...asset, ...proposal.payload };
+    expect(html).toContain(loaded.ui.cognitionContentFields(merged, { part: 'body' }));
+    expect(html).toContain(loaded.ui.cognitionContentFields(merged, { part: 'boundary', omitUseHint: true }));
     expect(html).toContain('版本与使用记录');
     loaded.store.assets = [{ ...asset, ...proposal.payload, version: '3', activeVersion: '3' }];
     loaded.store.route = { name: 'overview', assetId: asset.id };
-    expect(loaded.render()).toContain(expected);
+    const library = loaded.render();
+    expect(library).toContain(loaded.ui.cognitionContentFields(merged, { part: 'body' }));
+    expect(library).toContain(loaded.ui.cognitionContentFields(merged, { part: 'boundary', omitUseHint: true }));
   });
   it('uses a frozen baseline rather than a changed live body, and blocks confirmation', async () => {
     const live = { ...asset, statement: '后续修改的正文', value: '后续用途', version: '3', activeVersion: '3' };
@@ -53,7 +56,8 @@ describe('shared complete cognition content', () => {
       assetApprovals: [{ ...proposal, state: 'confirmed', appliedVersion: '3' }],
       assetVersions: { assetId: asset.id, versions: [{ version: '3', snapshot: frozen }] } }, { name: 'activity', approvalId: proposal.id });
     const html = loaded.render();
-    expect(html).toContain(loaded.ui.cognitionContentFields(frozen));
+    expect(html).toContain(loaded.ui.cognitionContentFields(frozen, { part: 'body' }));
+    expect(html).toContain(loaded.ui.cognitionContentFields(frozen, { part: 'boundary', omitUseHint: true }));
     expect(html).toContain('已保存 v3');
     expect(html).not.toContain('后续正文');
   });
@@ -70,7 +74,9 @@ describe('shared complete cognition content', () => {
       capabilities: { isTerminal: true }, evidenceRefs: [] };
     const loaded = loadCognitionAssets({ assets: [{ ...asset, value: '后续用途', version: '3', activeVersion: '3' }], candidates: [candidate],
       assetVersions: { assetId: asset.id, versions: [{ version: '2', reason: 'review_decision:synthetic-decision', snapshot: asset }] } }, { name: 'activity', candidateId: candidate.id });
-    expect(loaded.render()).toContain(loaded.ui.cognitionContentFields(asset));
+    const saved = loaded.render();
+    expect(saved).toContain(loaded.ui.cognitionContentFields(asset, { part: 'body' }));
+    expect(saved).toContain(loaded.ui.cognitionContentFields(asset, { part: 'boundary', omitUseHint: true }));
     expect(loaded.render()).toContain('已保存 v2');
     expect(loaded.render()).not.toContain('后续用途');
     const source = { kind: 'conversation', id: 'synthetic-source', degraded: true, excerpt: '不可展示原文' };

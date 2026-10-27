@@ -243,6 +243,7 @@ app.whenReady().then(async () => {
         const cid = `scale-source-${n}`, title = `规模来源会议 ${String(n).padStart(2, '0')}`;
         await click(`.ca-library-table [data-act="library-select"][data-id="${id}"]`);
         await waitFor('selected records asset', () => js(`CogAssets.store.route.assetId === ${JSON.stringify(id)} && document.querySelector('.ca-library-page')?.dataset.librarySelected === ${JSON.stringify(id)}`));
+        await js(`(() => { const details = document.querySelector('.ca-review-history'); if (details) details.open = true; })()`);
         await arm('[data-act="library-show-records"]', 'click', `!!document.querySelector('.ui-modal .ca-library-records') && CogAssets.store.assetTimeline?.assetId === ${JSON.stringify(id)} && !CogAssets.store.assetTimeline.loading && CogAssets.store.conversationTitles?.[${JSON.stringify(cid)}] === ${JSON.stringify(title)}`);
         await click('[data-act="library-show-records"]'); await result('records');
         record('records-only preserves 10 reads, live v1 and actual source title', await js(`(() => {
@@ -287,6 +288,7 @@ app.whenReady().then(async () => {
       const id = await js(`document.querySelector(${JSON.stringify(selector)}).dataset.id`);
       await arm(selector, 'click', `CogAssets.store.route.assetId === ${JSON.stringify(id)} && document.querySelector('.ca-library-page')?.dataset.librarySelected === ${JSON.stringify(id)}`);
       await click(selector); await result('detail');
+      await js(`(() => { const details = document.querySelector('.ca-review-history'); if (details) details.open = true; })()`);
       await arm('[data-act="library-show-records"]', 'click', `!!document.querySelector('.ui-modal .ca-library-records') && CogAssets.store.assetTimeline?.assetId === ${JSON.stringify(id)} && !CogAssets.store.assetTimeline.loading`, `!!document.querySelector('[data-act="library-show-records"][aria-busy="true"]')`);
       await click('[data-act="library-show-records"]'); await result('records');
       const count = await js(`CogAssets.store.assetTimeline.items.filter(row => row.kind === 'usage_recorded').length`);
@@ -330,7 +332,7 @@ app.whenReady().then(async () => {
       outcome.reportFile = path.join('/tmp', `cognition-scale-records-${path.basename(temporary)}.json`);
       fs.writeFileSync(outcome.reportFile, JSON.stringify(outcome, null, 2));
     }
-    process.stdout.write(JSON.stringify(outcome) + '\n');
+    process.stdout.write('@@COGNITION_SCALE@@' + JSON.stringify(outcome) + '\n');
     if (!recordsOnly) fs.rmSync(temporary, { recursive: true, force: true });
     app.exit(outcome.failed.length ? 1 : 0);
   }

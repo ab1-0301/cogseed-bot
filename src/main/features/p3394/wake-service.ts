@@ -607,25 +607,9 @@ export async function approveWakeRequest(
     log.info(
       `wake-request-approved user=${userId} request=${requestId} agent=${request.agent_id}`,
     );
-    // The approval answers the task's `waiting_user`: converge it out of the attention
-    // set, or the sidebar keeps claiming "等待批准" after the user already approved
-    // (2026-10-13). Fire-and-forget so the state mutation keeps its sync contract; the
-    // approval result never depends on this. The wake request id is not a CogSeed task
-    // request id, so the wake's own identity (conversation + agent) is passed along —
-    // without it the resume threw `invalid CogSeed request id` and the badge stayed
-    // (live 2026-10-14 00:30).
-    void import('../cogseed_backend/task-store')
-      .then(({ resumeCogSeedTaskAfterWakeApproval }) => resumeCogSeedTaskAfterWakeApproval(userId, {
-        requestId: request.id,
-        conversationId: request.conversation_id,
-        agentId: request.agent_id,
-      }))
-      .then((resumed) => {
-        if (resumed) log.info(`wake approval resumed task ${resumed.taskId} status=${resumed.status}`);
-      })
-      .catch((err) => {
-        log.warn(`wake approval task resume failed: ${err instanceof Error ? err.message : String(err)}`);
-      });
+    // Permission does not start execution. The wake dispatcher creates/resumes
+    // its own task; mutating a conversation's earlier waiting turn here leaves
+    // a phantom running task with no executor to ever settle it.
     return { request, approval };
   });
 }

@@ -4,15 +4,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-/** 版本冲突错误不含 current vN 时，重读资产给出真实版本号，不能把
- * 英文报错措辞当作唯一契约；提议的终态作废行为保持不变。 */
-vi.mock('../../../../src/main/features/recall/asset-service', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../../src/main/features/recall/asset-service')>();
-  return {
-    ...actual,
-    updateAbilityAsset: () => Promise.reject(new Error('ability asset version conflict: stale optimistic lock, refresh and retry')),
-  };
-});
+/** 版本冲突时以资产记录的真实版本号为准，不把英文报错措辞当作唯一契约；
+ * 提议的终态作废行为保持不变。 */
 
 let tmpDir: string;
 let previousRoot: string | undefined;
@@ -32,7 +25,7 @@ afterEach(() => {
 });
 
 describe('版本提取失败兜底重读', () => {
-  it('正则失配（措辞漂移）时 currentVersion 来自资产记录的真实版本，不是空串', async () => {
+  it('版本冲突时 currentVersion 来自资产记录的真实版本，不是空串', async () => {
     const candidates = await import('../../../../src/main/features/recall/candidate-service');
     const approval = await import('../../../../src/main/features/recall/asset-approval-service');
     const candidate = await createNightlyCandidateFixture(UID, {
@@ -52,13 +45,16 @@ describe('版本提取失败兜底重读', () => {
       reason: 'AI 依据：同类任务的实际结果提示这句话该更具体',
     });
 
+    // 真实并发写入把资产推到 v2；提议仍以 v1 为基线。
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    await assets.updateAbilityAsset(UID, asset.id, { statement: '期间用户手动改成的 v2 正文。', reason: '用户手动修改', actor: 'user', expectedVersion: '1', expectedActiveVersion: '1' });
     const result = await approval.decideAssetChangeProposal(UID, proposal.id, 'confirm');
-    // 冲突即作废路径照常走通（superseded），版本号不再依赖错误文案。
+    // 冲突即作废路径照常走通（superseded），版本号来自资产记录。
     expect(result.ok).toBe(false);
     expect(result.state).toBe('superseded');
     expect(result.versionConflict).toMatchObject({
       baselineVersion: asset.version,
-      currentVersion: asset.version,
+      currentVersion: '2',
     });
     expect(result.versionConflict!.currentVersion).not.toBe('');
   });

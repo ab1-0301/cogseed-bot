@@ -88,11 +88,11 @@ function activateAssetCitation(assetId: string, options: { lazyOpener?: boolean 
 }
 
 describe('conversation Recall citations', () => {
-  it('keeps recall_citations in the persisted message record and renders the feedback footer', () => {
-    // 本地产品决定（保留版）：recall_citations 在消息透传 + 渲染「本次使用的
-    // 记忆」（2026-09-28 拍板项 #8 起与投影卡合并为一张卡，标题统一）
-    // footer（有帮助/需改进反馈走 recall.usage.feedback）。远端曾按「后端可见
-    // 即可」移除 footer，合并时保留本地版（用户实际在使用该反馈 UI）。
+  it('keeps recall_citations in the persisted message record and renders per-row feedback', () => {
+    // 本地产品决定（保留版）：recall_citations 在消息透传 + 渲染「本次关联的
+    // 认知」（与投影卡合并为一张卡，标题统一）
+    // 反馈（有帮助/需改进走 recall.usage.feedback）。远端曾按「后端可见
+    // 即可」移除反馈入口，合并时保留本地版（用户实际在使用该反馈 UI）。
     expect(source).toContain('recall_citations');
     expect(source).toContain('_renderRecallCitationsHtml');
     expect(source).toContain('_hydrateRecallCitations');
@@ -102,7 +102,8 @@ describe('conversation Recall citations', () => {
     // 渲染实现收在 recall-projection-card.js，conversation.js 只留委托入口。
     expect(source).toContain('window.recallMemoryCardHtml(citations)');
   });
-  it('骨架认知回知卡默认收起，与挂载后的缺省折叠态一致', () => {
+
+  it('骨架认知卡默认收起，与挂载后的缺省折叠态一致', () => {
     const html = renderCitations([{ asset_id: 'a1', title: 'Saved item', type: 'cognition', scope: 'general' }]);
     expect(html).toContain('<section class="chat-recall-citations is-collapsed">');
     expect(html).toContain('aria-expanded="false"');
@@ -133,7 +134,7 @@ describe('conversation Recall citations', () => {
   });
 
   it('feedback buttons live on each cited row and target that asset, not the whole message', () => {
-    // 逐行反馈（2026-10-03 待办#2）：每条已引用行一对 有帮助/需改进，按钮钉
+    // 逐行反馈：每条已引用行一对 有帮助/需改进，按钮钉
     // data-recall-asset-id；卡尾不再有整条消息级的反馈按钮。
     const html = renderCitations([
       { asset_id: 'asset-1', title: '项目复盘规则', type: 'rule', scope: 'project' },

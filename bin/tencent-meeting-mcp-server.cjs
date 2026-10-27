@@ -18,6 +18,8 @@ require('./proxy-bootstrap.cjs');
 // Meeting writes use a host-only prepare/commit protocol. Public mutation names cannot
 // execute directly. Main presents validated arguments through action_approval and only
 // then consumes the adapter's random one-use receipt. Read tools remain directly callable.
+// Recording access applications additionally bind the official preview and its expiry to that
+// receipt. Permission evidence must come from a recent meeting query, never model arguments.
 // The CLI is bundled as a pinned native resource; globally installed copies are a legacy fallback.
 // Auth and data directories are scoped to the active user's local storage by the host.
 //
@@ -189,6 +191,8 @@ const TOOLS = [
       'returns a `云录制` (audio/video) record and a `文字转写` (transcript) record. Each record ' +
       'carries record_files[], and ONLY records with at least one file can drive the transcript ' +
       'tools — prefer `preferred_transcript_records`, and treat `unusable_records` as a dead end. ' +
+      'This list excludes recordings without access; use get_meeting/list_ended_meetings to ' +
+      'discover permission_status=can_apply recordings and apply_record_permission to request access. ' +
       'Supply one of: start+end, meeting_id, or meeting_code. Time ranges are capped at 31 days.',
     inputSchema: {
       type: 'object',
@@ -260,8 +264,8 @@ const TOOLS = [
       'Preview the recording-permission application for one meeting record, WITHOUT submitting it. ' +
       'Recording permission belongs to the meeting creator by default; if a meeting cannot be read ' +
       'because the account lacks recording permission, this shows what would be requested so the ' +
-      'user can decide. Submitting the application is a write action and is deliberately NOT ' +
-      'exposed by this connector.',
+      'user can decide. To submit, use apply_record_permission; the host refreshes the preview ' +
+      'and requires explicit human confirmation.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -699,30 +703,96 @@ function _normalizeRecord(row) {
 // ── Tool dispatch ─────────────────────────────────────────────────────
 
 const pendingChanges = new Map();
+// Observed permission evidence is scoped to this user-owned adapter process. Cache meeting
+// queries briefly: get cannot page older recordings, whereas list-ended can discover them.
+const permissionRecords = new Map();
+const permissionApplications = new Set();
+function rememberPermissionRecords(payload) {
+  const meetings = _data(payload).meeting_info_list;
+  if (!Array.isArray(meetings)) return;
+  for (const meeting of meetings) {
+    for (const record of Array.isArray(meeting.records) ? meeting.records : []) {
+      const key = JSON.stringify([String(meeting.meeting_id), String(record.meeting_record_id)]);
+      permissionRecords.delete(key);
+      permissionRecords.set(key, { status: record.permission_status, state: record.state, expires: Date.now() + 60_000 });
+      if (permissionRecords.size > 256) permissionRecords.delete(permissionRecords.keys().next().value);
+    }
+  }
+}
+
+async function prepareRecordPermission(args) {
+  const key = JSON.stringify([args.meeting_id, args.meeting_record_id]);
+  let evidence = permissionRecords.get(key);
+  if (!evidence || evidence.expires <= Date.now()) {
+    rememberPermissionRecords(await tmeet('meeting', 'get', `--meeting-id=${args.meeting_id}`));
+    evidence = permissionRecords.get(key);
+  }
+  if (!evidence || evidence.expires <= Date.now()) throw new Error('Cannot verify recording permission. Query get_meeting or list_ended_meetings again; no application was submitted.');
+  if (evidence.status !== 'can_apply') throw new Error('Recording permission is not can_apply; no application was submitted.');
+  if (typeof evidence.state !== 'string' || !evidence.state.trim() || /录制中|转码中|recording|transcoding/i.test(evidence.state)) {
+    throw new Error('Recording is not ready for a permission application; wait for transcoding to complete.');
+  }
+  const started = Date.now();
+  const data = _data(await tmeet('record', 'permission-apply-prepare', `--meeting-record-id=${args.meeting_record_id}`, `--meeting-id=${args.meeting_id}`));
+  const raw = data.preview;
+  if (!raw || raw.meeting_record_id !== args.meeting_record_id) throw new Error('Recording permission preview does not match the requested recording');
+  const preview = {};
+  for (const field of ['approval_name', 'subject', 'file_owner', 'apply_note', 'applicant']) {
+    if (typeof raw[field] !== 'string' || (field !== 'apply_note' && !raw[field].trim())) throw new Error(`Invalid recording permission preview: ${field}`);
+    preview[field] = raw[field];
+  }
+  // The approval surface caps targets at 2000 characters. Never approve a truncated preview.
+  if (Object.values(preview).join('').length > 1200) throw new Error('Recording permission preview is too long to confirm safely');
+  if (!Number.isFinite(data.expires_in) || data.expires_in <= 0) throw new Error('Recording permission preview has no valid expiry');
+  const expires = started + Math.min(data.expires_in * 1000, 10 * 60 * 1000);
+  if (expires <= Date.now()) throw new Error('Recording permission preview expired; request a new preview');
+  return { preview, expires, permissionKey: key };
+}
+
+function discardChange(token) {
+  const draft = pendingChanges.get(token);
+  pendingChanges.delete(token);
+  if (draft?.permissionKey) permissionApplications.delete(draft.permissionKey);
+  return draft;
+}
+
 async function callTool(name, args = {}) {
   if (name === 'prepare_meeting_change') {
     if (!meetingActions.WRITE_NAMES.has(args.tool_name)) throw new Error('Unknown meeting mutation');
     const action = meetingActions.normalizeAction(args.tool_name, args.arguments);
-    for (const [key, draft] of pendingChanges) if (draft.expires <= Date.now()) pendingChanges.delete(key);
+    for (const [key, draft] of pendingChanges) if (draft.expires <= Date.now()) discardChange(key);
     if (pendingChanges.size >= 32) throw new Error('Too many pending meeting changes');
+    const permission = args.tool_name === 'apply_record_permission';
+    const key = JSON.stringify([action.args.meeting_id, action.args.meeting_record_id]);
+    if (permission && permissionApplications.has(key)) throw new Error('A permission application for this recording is already pending');
+    if (permission) permissionApplications.add(key);
+    let extra;
+    try { extra = permission ? await prepareRecordPermission(action.args) : {}; }
+    catch (error) { if (permission) permissionApplications.delete(key); throw error; }
     const token = crypto.randomBytes(32).toString('hex');
-    pendingChanges.set(token, { ...action, expires: Date.now() + 10 * 60 * 1000 });
-    return { token, arguments: action.args };
+    pendingChanges.set(token, { ...action, expires: Date.now() + 10 * 60 * 1000, ...extra });
+    return { token, arguments: action.args, preview: extra.preview, expires_at: extra.expires };
   }
   if (name === 'discard_meeting_change') {
-    pendingChanges.delete(args.token);
+    discardChange(args.token);
     return { discarded: true };
   }
   if (name === 'commit_meeting_change') {
     const draft = pendingChanges.get(args.token);
     // Consume before execution. A timeout or failed response must never replay a mutation.
     pendingChanges.delete(args.token);
-    if (!draft || draft.expires <= Date.now()) throw new Error('Meeting approval is missing, expired or already used');
-    return tmeet(...draft.argv);
+    try {
+      if (!draft || draft.expires <= Date.now()) throw new Error('Meeting approval is missing, expired or already used');
+      return await tmeet(...draft.argv);
+    } finally {
+      if (draft?.permissionKey) permissionApplications.delete(draft.permissionKey);
+    }
   }
   if (meetingActions.WRITE_NAMES.has(name)) throw new Error('Meeting changes require host human approval');
   if (meetingActions.TOOLS.some((tool) => tool.name === name)) {
-    return tmeet(...meetingActions.normalizeAction(name, args).argv);
+    const payload = await tmeet(...meetingActions.normalizeAction(name, args).argv);
+    if (name === 'get_meeting' || name === 'list_ended_meetings') rememberPermissionRecords(payload);
+    return payload;
   }
   if (name === 'start_login') {
     const authorization_url = await startLogin();
@@ -837,8 +907,7 @@ async function callTool(name, args = {}) {
     const payload = await tmeet('record', 'permission-apply-prepare', '--meeting-record-id', id);
     return {
       meeting_record_id: id,
-      // No `commit` path is exposed: applying is a write action the user performs themselves.
-      note: 'Preview only. Submitting a recording-permission application is a write action and is not available through this connector.',
+      note: 'Preview only. Use apply_record_permission to obtain a fresh preview and submit after host human confirmation.',
       preview: payload,
     };
   }

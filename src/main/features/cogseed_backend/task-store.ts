@@ -232,7 +232,7 @@ function validateTask(userId: string, value: unknown, expectedTaskId?: string): 
   if (row.runtimeWorkerId !== undefined && (typeof row.runtimeWorkerId !== 'string' || !row.runtimeWorkerId.startsWith('cogseed-worker-'))) throw new Error('malformed CogSeed task');
   if (row.coordinationId !== undefined && (typeof row.coordinationId !== 'string' || !row.coordinationId.startsWith('cogseed-coord-'))) throw new Error('malformed CogSeed task');
   if (row.parentTaskId !== undefined && (typeof row.parentTaskId !== 'string' || !row.parentTaskId.startsWith('cogseed-task-'))) throw new Error('malformed CogSeed task');
-  if (row.backgroundJobId !== undefined && (typeof row.backgroundJobId !== 'string' || !row.backgroundJobId.startsWith('bg-'))) throw new Error('malformed CogSeed task');
+  if (row.traceId !== undefined && (typeof row.traceId !== 'string' || !row.traceId.startsWith('cogseed-task-'))) throw new Error('malformed CogSeed task trace id');
   if (row.coordinationDepth !== undefined && (!Number.isInteger(row.coordinationDepth) || Number(row.coordinationDepth) < 1)) throw new Error('malformed CogSeed task');
   if (row.kstarTaskId !== undefined && (typeof row.kstarTaskId !== 'string' || !safeId(row.kstarTaskId))) throw new Error('malformed CogSeed task');
   if (row.kstarRequirementId !== undefined && (typeof row.kstarRequirementId !== 'string' || !safeId(row.kstarRequirementId))) throw new Error('malformed CogSeed task');
@@ -696,75 +696,6 @@ export async function convergeCogSeedTaskForRun(
 
 const TERMINALS = new Set<CogSeedTaskRecord['status']>(['completed', 'failed', 'cancelled']);
 
-/**
- * A wake approval *is* the user's answer to `waiting_user`. Leaving the task in an
- * attention status made the sidebar keep showing "等待批准" after the user had
- * already approved (2026-10-13: run-center badge counts `counts.attention`, which
- * includes `waiting_user`). Resuming the task is what makes the badge truthful.
- *
- * The wake request id and the CogSeed task request id are *different namespaces*
- * (`076f0627f697` vs `req-…`, live 2026-10-14 00:30: `wake approval task resume
- * failed: invalid CogSeed request id`), so a foreign id must fall back to the
- * wake's own identity instead of throwing. A group-chat turn task carries no
- * `agentId` (it belongs to the conversation, not one worker — live task
- * `cogseed-task-4d6dfae30cae`: `agentId: null`, `status: waiting_user`), so the
- * last resort is the conversation's own attention-state task.
- */
-export async function resumeCogSeedTaskAfterWakeApproval(
-  userId: string,
-  wake: string | { requestId?: string; conversationId?: string; agentId?: string },
-): Promise<{ taskId: string; status: CogSeedTaskRecord['status'] } | null> {
-  assertCogSeedUserId(userId);
-  const ref = typeof wake === 'string' ? { requestId: wake } : (wake || {});
-  const requestId = String(ref.requestId || '').trim();
-  const conversationId = String(ref.conversationId || '').trim();
-  const agentId = String(ref.agentId || '').trim();
-  let task: CogSeedTaskRecord | null = null;
-  if (isCogSeedRequestId(requestId)) task = await readCogSeedTaskByRequestId(userId, requestId);
-  if (!task && safeId(conversationId) && safeId(agentId)) {
-    task = await readLatestCogSeedTaskForAgent(userId, conversationId, agentId);
-  }
-  if (!task && safeId(conversationId)) {
-    task = await readAttentionCogSeedTaskForConversation(userId, conversationId);
-  }
-  if (!task) return null;
-  if (TERMINALS.has(task.status)) return null;
-  // Only an attention state is ours to clear; never resurrect a running task.
-  if (task.status !== 'waiting_user' && task.status !== 'planned') return null;
-  const now = new Date().toISOString();
-  const resumed = await updateCogSeedTaskWithEvent(
-    userId,
-    task.taskId,
-    (current) => (TERMINALS.has(current.status) || current.status === 'running'
-      ? current
-      : { ...current, status: 'running', updatedAt: now }),
-    { type: 'task.started', payload: { requestId, source: 'wake-approval' } },
-  );
-  return { taskId: resumed.taskId, status: resumed.status };
-}
-
-/** The conversation's own task that is waiting on the user (newest first).
- *  Group-chat turn tasks are conversation-scoped (`agentId` null), so an
- *  agent-scoped lookup cannot see the task a wake approval has to clear. */
-async function readAttentionCogSeedTaskForConversation(
-  userId: string,
-  conversationId: string,
-): Promise<CogSeedTaskRecord | null> {
-  const safeConversationId = assertCogSeedConversationId(conversationId);
-  const waiting = (await listCogSeedTasks(userId)).filter((task) => (
-    task.conversationId === safeConversationId
-    && (task.status === 'waiting_user' || task.status === 'planned')
-  ));
-  waiting.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-  return waiting[0] ?? null;
-}
-
-/** Same rule as `assertCogSeedRequestId`, without the throw — callers hand us
- *  ids from other namespaces (p3394 wake requests) and silence is the answer. */
-function isCogSeedRequestId(requestId: string): boolean {
-  return !!requestId && safeId(requestId) && requestId.startsWith('req-');
-}
-
 export async function readCogSeedTaskByRequestId(userId: string, requestId: string): Promise<CogSeedTaskRecord | null> {
   assertCogSeedUserId(userId);
   const claimFile = cogseedRequestClaimFile(userId, assertCogSeedRequestId(requestId));
@@ -780,7 +711,7 @@ export async function readCogSeedTaskByRequestId(userId: string, requestId: stri
     });
   } catch (error) {
     if (isEnoent(error)) {
-      const orphaned = (await listCogSeedTasks(userId)).filter((task) => task.requestId === requestId);
+      const orphaned = (await listCogSeedTasks(userId)).filter((task) => task.requestId === requestId || task.lastResumeRequestId === requestId);
       if (orphaned.length > 1) throw new Error('multiple CogSeed tasks found for request ID');
       return orphaned[0] ?? null;
     }
@@ -935,6 +866,21 @@ export async function purgeCogSeedGroupChatTasksByConversation(
   return report;
 }
 
+/**
+ * A task is runtime-owned when its execution backend is the CogSeed Runtime.
+ *
+ * Group Chat also projects actor turns into CogSeed tasks (`executionKind:
+ * 'group-chat'`) so Run Center can show them, but those tasks are owned and
+ * executed by the Group Chat bus. Their status vocabulary overlaps the
+ * runtime's, so callers that decide whether a task may be *continued* must
+ * check the owner explicitly instead of inferring it from `status`.
+ */
+export function isRuntimeOwnedCogSeedTask(
+  task: Pick<CogSeedTaskRecord, 'executionKind'> | null | undefined,
+): boolean {
+  return !!task && task.executionKind !== 'group-chat';
+}
+
 export async function readLatestCogSeedTaskForAgent(
   userId: string,
   conversationId: string,
@@ -1068,9 +1014,17 @@ export async function createCogSeedTask(userId: string, input: CreateCogSeedTask
     const abilityAssetIds = normalizeAbilityAssetIds(input.abilityAssetIds);
     const workingDir = typeof input.workingDir === 'string' ? input.workingDir.trim() : undefined;
     if (workingDir && !path.isAbsolute(workingDir)) throw new Error('CogSeed working directory must be absolute');
+    const taskId = `cogseed-task-${genId12()}`;
+    // Root of a delegation tree owns the trace; a child inherits its parent's
+    // trace so metrics and join results can be correlated across processes.
+    const parentTaskId = input.parentTaskId ? assertCogSeedTaskId(String(input.parentTaskId)) : undefined;
+    const parentTraceId = parentTaskId
+      ? ((await readCogSeedTask(userId, parentTaskId))?.traceId ?? parentTaskId)
+      : undefined;
     const taskRecord: CogSeedTaskRecord = {
       schemaVersion: COGSEED_AGENT_BACKEND_SCHEMA_VERSION,
-      taskId: `cogseed-task-${genId12()}`,
+      taskId,
+      traceId: parentTraceId ?? taskId,
       sessionId: session.sessionId,
       runtimeSessionId: session.runtimeSessionId,
       ...(initialStatus === 'created' ? { executionId: 'cogseed-exec-' + genId12() } : {}),
@@ -1118,7 +1072,7 @@ export async function createCogSeedTask(userId: string, input: CreateCogSeedTask
       ...(workingDir ? { workingDir } : {}),
       ...(input.retryOfTaskId ? { retryOfTaskId: assertCogSeedTaskId(String(input.retryOfTaskId)) } : {}),
       ...(input.coordinationId ? { coordinationId: assertCogSeedCoordinationId(String(input.coordinationId)) } : {}),
-      ...(input.parentTaskId ? { parentTaskId: assertCogSeedTaskId(String(input.parentTaskId)) } : {}),
+      ...(parentTaskId ? { parentTaskId } : {}),
       ...(input.coordinationDepth !== undefined ? { coordinationDepth: (() => { const depth = Number(input.coordinationDepth); if (!Number.isInteger(depth) || depth < 1) throw new Error('invalid CogSeed coordination depth'); return depth; })() } : {}),
       ...(input.kstarTaskId ? { kstarTaskId: safeId(String(input.kstarTaskId)) ? String(input.kstarTaskId) : (() => { throw new Error('invalid KSTAR task id'); })() } : {}),
       ...(input.kstarRequirementId ? { kstarRequirementId: safeId(String(input.kstarRequirementId)) ? String(input.kstarRequirementId) : (() => { throw new Error('invalid KSTAR requirement id'); })() } : {}),

@@ -91,7 +91,7 @@ describe('资产目录视图', () => {
     const loaded = loadCognitionAssets({ assets: [asset], proofs: [
       { kind: 'projection_confirmed', refs: { assetId: asset.id, projectionId: 'proj-cat' } },
       { kind: 'usage_recorded', refs: { assetId: asset.id, projectionId: 'proj-cat', usageOutcome: 'injected' } },
-    ] }, { name: 'overview', assetView: 'catalog' });
+    ] }, { name: 'overview', assetView: 'catalog', assetId: asset.id });
     const html = loaded.render();
     const table = html.match(/<table class="ca-library-table"[\s\S]*?<\/table>/)?.[0] || '';
     expect(table).toContain(asset.title);

@@ -71,6 +71,15 @@ describe('tool failure guard', () => {
     expect(guard.snapshot()).toMatchObject({ countedFailures: 0, sameKindStreak: 0 });
   });
 
+  it('never trips on persisted-result retrieval control errors', () => {
+    const guard = createToolFailureGuard();
+    const budgetError = '<tool-error code="E_RESULT_READ_BUDGET">The 4K-token persisted-result read budget for this model step is exhausted.</tool-error>';
+    for (let i = 0; i < 5; i += 1) {
+      expect(guard.observe(fail('tool_result_read_chunk', budgetError)).action).toBe('continue');
+    }
+    expect(guard.snapshot()).toMatchObject({ countedFailures: 0, sameKindStreak: 0 });
+  });
+
   it('resets the streak after any successful observation', () => {
     const guard = createToolFailureGuard();
     guard.observe(fail('a', ONTOLOGY_NO_TEMPLATE));

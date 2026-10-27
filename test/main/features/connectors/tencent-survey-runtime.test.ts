@@ -1,12 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const m = vi.hoisted(() => ({ visible: vi.fn(), instances: vi.fn(), call: vi.fn(), nativeList: vi.fn(), nativeCall: vi.fn() }));
+const m = vi.hoisted(() => ({ visible: vi.fn(), instances: vi.fn(), call: vi.fn(), nativeList: vi.fn(), nativeCall: vi.fn(), autoApprove: vi.fn() }));
 vi.mock('../../../../src/main/features/connectors/tools-adapter', () => ({ resolveVisibleConnectors: m.visible, stringifyMcpResult: (v: any) => JSON.stringify(v) }));
 vi.mock('../../../../src/main/features/connectors/manager', () => ({ listInstances: m.instances, callTool: m.call }));
 vi.mock('../../../../src/main/features/connectors/catalog', () => ({ findCatalogEntry: (id: string) => id === 'tencent-survey' ? { id } : null }));
 vi.mock('../../../../src/main/features/cogseed_backend/connector-manager', () => ({ cogseedConnectorManager: { listTools: m.nativeList, listAllTools: m.nativeList, callTool: m.nativeCall } }));
+// Non-meeting connector calls now pass the shared Runtime approval gate. This suite is about
+// tool routing, not the gate itself, so it pins the gate open the same way the sibling
+// `desktop-connectors.test.ts` does; the gate's own allow/deny semantics are covered there.
+vi.mock('../../../../src/main/features/cogseed_backend/runtime-tool-policy', () => ({ shouldAutoApproveRuntimeAction: m.autoApprove }));
 import { runDesktopConnectorTool } from '../../../../src/main/features/cogseed_backend/desktop-connectors';
-const request: any = { user_id: 'alice', tool_policy: { connectors: 'enabled' } };
-beforeEach(() => { vi.clearAllMocks(); m.instances.mockReturnValue([{ id: 'tencent-survey' }]); m.visible.mockResolvedValue([{ instance: { id: 'tencent-survey' }, tools: [{ name: 'get_survey', description: 'Survey', input_schema: { type: 'object' } }] }]); m.nativeList.mockResolvedValue([]); m.call.mockResolvedValue({ content: [{ text: 'data' }] }); });
+// The runtime host bridge now routes non-meeting connector calls through the shared
+// `callWithConnectorApproval` gate, which resolves the task from
+// `request.request_id` (and needs a well-formed one: `assertCogSeedRequestId`). The
+// sibling suites were updated when that gate landed; this one was missed, so the mock
+// request silently lacked the identifier.
+const request: any = { user_id: 'alice', request_id: 'req-survey', runtime_session_id: 'mruntime-survey', tool_policy: { connectors: 'enabled' } };
+beforeEach(() => { vi.clearAllMocks(); m.autoApprove.mockResolvedValue(true); m.instances.mockReturnValue([{ id: 'tencent-survey' }]); m.visible.mockResolvedValue([{ instance: { id: 'tencent-survey' }, tools: [{ name: 'get_survey', description: 'Survey', input_schema: { type: 'object' } }] }]); m.nativeList.mockResolvedValue([]); m.call.mockResolvedValue({ content: [{ text: 'data' }] }); });
 describe('new-task host bridge reaches the connector page registry', () => {
  it('lists the authorized survey tool and calls the same desktop manager', async () => {
   const listed = await runDesktopConnectorTool('alice', 'desktop_connector_list_tools', {}, request);

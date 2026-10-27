@@ -20,6 +20,10 @@
   --color-ink-3: #4C685A;
   --color-muted: #5C7064; /* WCAG：浅底(#edf3ef)上需 ≥4.5，#5E7467 为 4.48，最小加深一档（白底 4.93→5.31） */
   --color-faint: #9CAEA2;
+  /* Legacy aliases used by the plugins page; keep their colors stable. */
+  --text-primary: var(--color-ink);
+  --text-tertiary: var(--color-faint);
+  --border-soft: var(--color-border-soft);
   --color-line-subtle: rgba(20, 40, 30, 0.06);
   --color-line-hairline: rgba(20, 40, 30, 0.07);
   --color-line: rgba(20, 40, 30, 0.09);
@@ -134,6 +138,7 @@
   --radius-dialog: var(--radius-window);
 
   /* Layout and control metrics from the open-source reference. */
+  --layout-rail-width: 72px;
   --layout-sidebar-width: 280px;
   --layout-titlebar-height: 52px;
   --layout-thread-width: 760px;
@@ -141,8 +146,7 @@
   --layout-composer-width-min: 480px;
   --layout-composer-width-max: 900px;
   --layout-resource-detail-width: 880px;
-  --layout-info-panel-width: 308px;
-  --layout-settings-nav-width: 224px;
+  --layout-info-panel-width: 336px;
   --layout-card-grid-width: 1232px;
   --card-width-min: 280px;
   --card-grid-gap: var(--space-4);
@@ -288,6 +292,7 @@
   --z-base: 0;
   --z-raised: 5;
   --z-sticky: 20;
+  --z-sidebar-peek: 50;
   --z-popover: 1000;
   --z-tour: 9000;
   --z-overlay: 10000;
@@ -386,16 +391,6 @@
   --status-attention: #c58a23;
   --color-shadow-lift: rgba(0, 0, 0, 0.12);
 }
-
-
-
-
-
-
-
-
-
-
 
 /* CogSeed HTML prototype tokens */
 :root {
@@ -631,4 +626,3 @@
   --cp-color-d7e2da: #d7e2da;
   --cp-px-880: 880px;
 }
-/* End CogSeed HTML prototype tokens */

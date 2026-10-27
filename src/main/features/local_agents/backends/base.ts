@@ -119,6 +119,10 @@ export interface BackendRunOptions {
     sessionId: string; contextId?: string; readOnlyRoots: string[]; writableRoots: string[];
     permissionMode: string; receiptId: string;
   };
+  /** `none` means the run must expose no tools at all (no shell/files/skills/
+   *  MCP). Used for analyses whose prompt contains user source text. Backends
+   *  that cannot guarantee a zero-tool surface must refuse the run. */
+  toolPolicy?: CliToolPolicy;
   /** cogseed-bridge injection (plan §D — set by runner.ts when a bridge
    *  host is live for this run). Backends that support adding an MCP
    *  server pass the config through (claude: `--mcp-config`; codex:
@@ -181,6 +185,14 @@ export class StderrTail {
  *     in `claude.ts`). Until that bridge exists, `postureIsApprovalFallback()`
  *     tells callers to surface the grant instead of leaving it silent. */
 export type CliSandboxPosture = 'read-only' | 'full-access';
+
+export type CliToolPolicy = 'default' | 'none';
+
+export function resolveCliToolPolicy(
+  value: string | undefined | null,
+): CliToolPolicy {
+  return String(value ?? '').trim() === 'none' ? 'none' : 'default';
+}
 
 export function resolveCliSandboxPosture(
   permissionMode: string | undefined | null,

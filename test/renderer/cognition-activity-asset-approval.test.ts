@@ -33,12 +33,16 @@ describe('系统活动接入真实资产修改审批', () => {
     expect(selectors.some(selector => selector.includes('button:is(.ca-library-scrim,.ca-activity-scrim)'))).toBe(true);
   });
 
-  it('没有夜间候选时也展示真实提议，标准详情提供原值、拟更新值、版本和审批影响', () => {
-    const loaded = load(); const html = loaded.render();
+  it('没有夜间候选时点开真实提议，标准详情提供原值、拟更新值、版本和审批影响', () => {
+    const loaded = load({}, { approvalId: proposal.id }); const html = loaded.render();
     expect(loaded.ns.activityModel().attention.map((row: any) => row.key)).toEqual(['approval:ap-a']);
     expect(html).toContain('需要关注 1');
     expect(html).toContain('ui-resource-card');
-    for (const text of ['当前 v3', '提议基于 v3', '内容', '本次变化', '原正文', proposal.payload.statement, proposal.reason, '批准后更新目标资产并记录新版本']) expect(html).toContain(text);
+    for (const text of ['当前 v3', '提议基于 v3', '内容', '本次变化', '原正文', proposal.payload.statement, proposal.reason, '批准后更新目标资产并记录新版本', '建议更新']) expect(html).toContain(text);
+    expect(html).not.toContain('ca-review-action');
+    expect(html).not.toContain('<h3>建议动作</h3>');
+    const facts = html.slice(html.indexOf('class="ca-library-facts"'), html.indexOf('ca-activity-detail-body'));
+    expect(facts).toContain('建议更新');
     expect(html).not.toContain('data-f="judgment"');
     const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer ca-detail-footer">'));
     for (const decision of ['confirm', 'defer', 'reject']) expect(footer).toContain(`data-decision="${decision}"`);
@@ -55,7 +59,7 @@ describe('系统活动接入真实资产修改审批', () => {
 
   it('版本变化、目标缺失及读取失败禁用确认，旧快照也不能触发写入', async () => {
     for (const extra of [{ assets: [{ ...asset, version: '4' }] }, { assets: [] }, { candidatesError: 'failed' }, { assetsError: 'failed' }]) {
-      const loaded = load(extra); loaded.render();
+      const loaded = load(extra, { approvalId: proposal.id }); loaded.render();
       loaded.ns.api.call = vi.fn();
       await loaded.ns.activityController.handleClick(button('confirm'));
       expect(loaded.ns.api.call).not.toHaveBeenCalled();
@@ -105,7 +109,7 @@ describe('系统活动接入真实资产修改审批', () => {
   });
 
   it('详情使用原生定义列表和共享卡片，来源正文按文本转义', () => {
-    const loaded = load({ assetApprovals: [{ ...proposal, reason: '<img src=x onerror=alert(1)>' }] });
+    const loaded = load({ assetApprovals: [{ ...proposal, reason: '<img src=x onerror=alert(1)>' }] }, { approvalId: proposal.id });
     const html = loaded.render();
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).not.toContain('<img src=x');

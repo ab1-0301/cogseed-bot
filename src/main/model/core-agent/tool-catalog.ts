@@ -35,6 +35,7 @@ export type ToolGroup =
   | 'pdf'        // PDF rendering
   | 'office'     // Word / Excel / PowerPoint documents
   | 'kb'         // Library
+  | 'transcript' // meeting transcript correction glossary (会议转写纠错词表)
   | 'recall'     // ability assets (沉淀的认知资产)
   | 'chat'       // conversation history
   | 'image'      // image generation
@@ -132,9 +133,17 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
   { name: 'material_list', group: 'kb', summary: 'List the full material boundary for the conversation (Library + attachments + space artifacts), each marked in-scope or out-of-scope.' },
   { name: 'ask_materials', group: 'kb', summary: 'Grounded Q&A evidence service over the material set (Library + attachments): returns evidence to answer from with citations, or an explicit no-material/low-confidence marker.' },
   { name: 'research_rerank', group: 'kb', ownerAgent: DEEP_RESEARCH_AGENT_IDS, summary: 'Semantically rerank candidate research passages against a sub-question by local embedding similarity — the second stage after the deep-research compress skill\'s lexical filter, surfacing on-topic passages that share no keywords. Read-only, local, no Tool Execution Access. Owned by the deep-research + data-research agents (hidden from the commander).' },
+  // ── 会议转写纠错词表（会议工作流：取转写 → 纠错 → 核对新词 → 生成纪要）──────
+  { name: 'transcript_glossary_scan', group: 'transcript', summary: 'Scan a meeting transcript against the user\'s correction glossary and report matches WITHOUT changing the text. Run this right after fetching a Tencent Meeting transcript and before writing minutes. Reports auto-applicable (risk=low|medium) and needs-confirmation (risk=high) matches separately.' },
+  { name: 'transcript_glossary_apply', group: 'transcript', summary: 'Apply glossary corrections and return the corrected transcript text. `high` risk candidates are never auto-applied; when the result is `status: draft` you must confirm the listed items with the user (an inline card is offered) before generating minutes. Does not write files.' },
+  { name: 'transcript_glossary_upsert', group: 'transcript', summary: 'Add or update one glossary entry (mangled form → authoritative spelling) so future transcripts are corrected automatically. Use after the user confirms a correction or names a person/proper noun the transcript mangled. The engine derives risk level and can only raise it, never lower it.' },
+  { name: 'transcript_glossary_list', group: 'transcript', summary: 'List correction-glossary entries (people, products, domain terms and the mangled forms they replace) with kind, risk, scope and boundary. Use to answer what is corrected or to check a term before adding it.' },
 
   // Recall ability assets
   { name: 'personal_ontology_fields', group: 'recall', summary: 'List the fillable fields of the user\'s installed role templates (个人本体挖空表单), so a candidate can be routed to a concrete field by opaque field_ref.' },
+  { name: 'ontology_graph_read', group: 'recall', summary: 'Read the ontology graph by keyword, domain or category (descendants included), or one entity with its one-hop neighbours; returns entity ids for linking meeting records.' },
+  { name: 'ontology_projection_apply', group: 'recall', summary: 'Project one confirmed meeting_record.v1 JSON file from the visible workspace into the ontology graph; idempotent, archives instead of deleting, links people/projects/series only by given entity ids.' },
+  { name: 'list_ontology_graph', group: 'recall', summary: 'Read saved ontology categories, entities, properties, source references, and explicit relations; supports domain and keyword filters.' },
   { name: 'search_ability_assets', group: 'recall', summary: 'Semantic search over the user\'s ability asset pool (沉淀的可复用经验/规则/模板/方法；全量只读，含所有空间与全局资产).' },
   { name: 'ontology_query', group: 'recall', summary: 'Navigate governed ability-asset relations with bounded hops and return auditable evidence paths.' },
   // 个人字段读取与缺口检查；缺失字段在当前对话中补充。
@@ -226,6 +235,7 @@ const GROUP_ORDER: ReadonlyArray<{ group: ToolGroup; title: string }> = [
   { group: 'pdf',   title: 'PDF' },
   { group: 'office', title: 'Office documents' },
   { group: 'kb',    title: 'Library' },
+  { group: 'transcript', title: 'Meeting transcript correction (glossary)' },
   { group: 'chat',  title: 'Conversation history' },
   { group: 'recall', title: 'Ability assets / cognition' },
   { group: 'image', title: 'Image' },

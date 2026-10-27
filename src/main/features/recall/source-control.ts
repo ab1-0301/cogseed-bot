@@ -213,11 +213,38 @@ export async function isCognitionSourceEnabled(
   userId: string,
   source: Pick<CognitionSourceRef, 'kind' | 'id'> & Partial<Pick<CognitionSourceRef, 'locator'>>,
 ): Promise<boolean> {
+  // Legacy (taxonomyVersion 1) evidence refs predate source controls, which are
+  // keyed only by the v2 taxonomy. They cannot have a control record, so they
+  // are not disabled by one; querying the v2 control API with a legacy kind
+  // would throw and make every legacy-backed asset unmanageable.
+  if (!isSourceType(source.kind)) return true;
   const control = await readCognitionSourceControl(userId, source);
   if (control && control.availability !== 'active') return false;
   if (source.locator) return await isCognitionSourceEnabled(userId, { kind: 'conversation', id: source.locator.conversationId })
     && await isCognitionSourceEnabled(userId, { kind: 'conversation', id: cognitionMessageSourceId(source.locator.conversationId, source.locator.messageId) });
   return true;
+}
+
+/** Message-level controls for one frozen capture set. Match both the stored
+ *  locator and the stable source id so controls created before the locator
+ *  field existed still invalidate the message. */
+export async function listDisabledCognitionMessageIds(
+  userId: string,
+  conversationId: string,
+  messageIds: readonly string[],
+): Promise<Set<string>> {
+  const wanted = new Set(messageIds);
+  if (!safeId(conversationId) || !wanted.size) return new Set();
+  const bySourceId = new Map([...wanted].map(id => [cognitionMessageSourceId(conversationId, id), id]));
+  const disabled = new Set<string>();
+  for (const control of await listCognitionSourceControls(userId)) {
+    if (control.kind !== 'conversation' || control.availability === 'active') continue;
+    const byLocator = control.locator?.conversationId === conversationId && wanted.has(control.locator.messageId)
+      ? control.locator.messageId : undefined;
+    const messageId = byLocator || bySourceId.get(control.sourceId);
+    if (messageId) disabled.add(messageId);
+  }
+  return disabled;
 }
 
 export async function removeCognitionSource(

@@ -31,7 +31,23 @@ afterEach(() => {
 });
 
 async function loadSync() {
-  return import('../../../../src/main/features/recall/personal-profile-sync');
+  const mod = await import('../../../../src/main/features/recall/personal-profile-sync');
+  return {
+    ...mod,
+    // Tests inject an in-memory asset list. Give the lock-time liveness check
+    // the same source unless the test provides its own reader.
+    syncPersonalProfileFromRecallAssets: async (
+      userId: string,
+      dependencies: Record<string, any> = {},
+      options: Record<string, any> = {},
+    ) => mod.syncPersonalProfileFromRecallAssets(userId, {
+      ...dependencies,
+      ...(dependencies.readAsset || !dependencies.listAssets ? {} : {
+        readAsset: async (uid: string, assetId: string) =>
+          (await dependencies.listAssets(uid)).find((row: { id: string }) => row.id === assetId),
+      }),
+    }, options),
+  };
 }
 
 async function loadTemplates() {
@@ -136,6 +152,32 @@ describe('Recall personal profile projection', () => {
     const memory = await import('../../../../src/main/features/memory');
     expect(memory.listEntries(UID, 'user').entries).toEqual([assets[0].statement]);
     expect(assets).toEqual(originalAssets);
+  });
+
+  it('does not recreate a projection when the source asset changes while routing', async () => {
+    const { templates, row } = await installStudentTemplate();
+    const sync = await loadSync();
+    const assets = [asset('aa-personal-race', 'personal', 'Race body must not be projected.')];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const routeAsset = vi.fn(async () => {
+      await gate;
+      return { action: 'field' as const, group_title: '学习背景', field_name: '教育阶段', confidence: 'high' as const };
+    });
+
+    const pending = sync.syncPersonalProfileFromRecallAssets(UID, {
+      listAssets: async () => assets,
+      routeAsset,
+    });
+    await vi.waitFor(() => expect(routeAsset).toHaveBeenCalledTimes(1));
+    assets[0] = { ...assets[0], version: '2' };
+    release();
+    const result = await pending;
+
+    expect(result.written).toBe(0);
+    expect(result.failed).toEqual([{ assetId: 'aa-personal-race', error: 'profile_asset_changed' }]);
+    const fields = await templates.listFieldsByRef(UID, templates.buildContentRef(row.group_id, '学习背景'));
+    expect(fields.fields?.find((field) => field.name === '教育阶段')?.values || []).toEqual([]);
   });
 
   it('writes USER.md even when no role template is installed', async () => {

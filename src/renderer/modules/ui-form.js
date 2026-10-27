@@ -4,7 +4,7 @@
 (function initUiForm(root) {
   'use strict';
 
-  const INPUT_TYPES = new Set(['text', 'hidden', 'search', 'email', 'url', 'password', 'number', 'date', 'time']);
+  const INPUT_TYPES = new Set(['text', 'search', 'email', 'url', 'password', 'number', 'date', 'time']);
 
   function escapeText(value) {
     return String(value == null ? '' : value)
@@ -106,7 +106,6 @@
       const size = Number.isInteger(value.size) && value.size > 0 ? ` size="${Math.min(100, value.size)}"` : '';
       return `<select id="${escapeText(id)}" class="${escapeText(['ui-native-select', value.className || ''].filter(Boolean).join(' '))}"${multiple ? ' multiple' : ''}${size}${label ? ` aria-label="${escapeText(label)}"` : ` aria-labelledby="${escapeText(value.labelId)}"`}${controlStateAttrs(value)}${renderAttrs(value.attrs)}>${(value.options || []).map(option => `<option value="${escapeText(option.value)}"${selected.has(String(option.value)) ? ' selected' : ''}>${escapeText(option.label)}</option>`).join('')}</select>`;
     }
-
     const config = {
       value: String(value.value == null ? '' : value.value),
       placeholder: value.placeholder == null ? null : String(value.placeholder),

@@ -105,7 +105,7 @@ const captureMock = vi.hoisted(() => ({
   })),
 }));
 const captureSettingsMock = vi.hoisted(() => ({
-  readRecallCaptureSettings: vi.fn(async (uid: string) => ({ id: 'settings', ownerId: uid, enabled: true, executionPolicy: 'smart', quietMinutes: 10, nightlyStart: '02:00', nightlyEnd: '06:00', catchUpMissed: true })),
+  readRecallCaptureSettings: vi.fn(async (uid: string) => ({ id: 'settings', ownerId: uid, enabled: true, executionPolicy: 'smart', quietMinutes: 10, nightlyStart: '02:00', nightlyEnd: '06:00', catchUpMissed: true, modelCandidates: [] })),
   updateRecallCaptureSettings: vi.fn(async (uid: string, input: unknown) => ({ id: 'settings', ownerId: uid, ...input })),
 }));
 const viewMock = vi.hoisted(() => ({

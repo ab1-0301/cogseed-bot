@@ -176,6 +176,11 @@ export function createToolFailureGuard(options: ToolFailureGuardOptions = {}): T
         return { action: 'continue' };
       }
 
+      // Persisted-result retrieval errors (read budget/cursor/duplicate/ref)
+      // are usage control, not a broken tool. Ending the turn here hides the
+      // model's pending answer; let it adapt in the next step instead.
+      if (/\bE_RESULT_[A-Z_]+\b/.test(content)) return { action: 'continue' };
+
       const { kind, code } = classifyToolFailure(content);
       if (kind === 'transient') {
         // Network-shaped: leave counting to the existing retry path.

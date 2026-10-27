@@ -127,8 +127,12 @@ function directFieldBound(host: CognitionEditHost, target: { id: string; title?:
     : (!target.kind || target.kind === 'rule') && actualKey === bodyKey;
 }
 export async function assertAssetManagementSources(userId: string, asset: RecallAbilityAssetRecord): Promise<void> {
-  if (asset.ownerId !== userId || ['deleted', 'purged', 'revoked'].includes(asset.status))
-    throw new OntologyError('not_authorized', '该条目正文当前不可管理读取；删除保留期内请先恢复');
+  if (asset.ownerId !== userId) throw new OntologyError('not_authorized', '该条目正文当前不可管理读取');
+  // Keep the canonical asset-service invariant messages: callers, audit
+  // classification and the model-facing receipt key on these exact reasons.
+  if (asset.status === 'revoked') throw new Error('revoked ability asset cannot be changed');
+  if (asset.status === 'deleted') throw new Error('deleted ability asset cannot be changed');
+  if (asset.status === 'purged') throw new Error('ability asset has been purged');
   for (const source of asset.evidenceRefs) if (!await isCognitionSourceEnabled(userId, source))
     throw new OntologyError('source_unavailable', '来源已停用或撤权，正文不可读取或编辑');
 }
@@ -162,7 +166,12 @@ export async function proposePreparedCognitionAssetEdit(userId: string, baseline
   input: { payload: Record<string, unknown>; fields: readonly string[]; reason: string }) {
   return withPreparedCognitionAssetEdit(userId, baseline, current => {
     const summary = summarizeAuditChange(diffAbilityAssetsForAudit(current, { ...current, ...input.payload }));
-    const beforeValues = Object.fromEntries(input.fields.map(key => [key, (current as unknown as Record<string, unknown>)[key]]));
+    const beforeValues = Object.fromEntries(input.fields.map(key => {
+      const value = (current as unknown as Record<string, unknown>)[key];
+      // 标签缺省与空数组同义：落成 [] 才能让审批的标签 CAS 和补偿回滚
+      // 区分"原本无标签"与"字段未记录"（JSON.stringify 会丢掉 undefined 键）。
+      return [key, key === 'tags' ? (Array.isArray(value) ? value : []) : value];
+    }));
     return createAssetChangeProposal(userId, { assetId: current.id, baselineVersion: current.version, baselineActiveVersion: abilityAssetActiveVersion(current),
       fields: [...input.fields], payload: input.payload, beforeValues, before: summary?.before || '', after: summary?.after || '', reason: input.reason });
   });
@@ -195,7 +204,7 @@ export async function assertOntologyManagementSources(userId: string, record: On
 }
 const assetFields = new Set(['title', 'statement', 'value', 'scope', 'scopePolicy', 'applicableWhen', 'forbiddenWhen', 'tags']);
 const ontologyFields: Record<OntologyRecord['kind'], string[]> = {
-  module: ['name', 'description', 'scope', 'access'],
+  module: ['name', 'description', 'scope', 'access', 'scopeNote', 'summaryPoints'],
   definition: ['name', 'description', 'subjectTypes', 'objectTypes', 'valueType', 'cardinality', 'cardinalityAnchor'],
   entity: ['name', 'description', 'aliases'], assertion: ['object', 'subjectId', 'certainty'],
   rule: ['name', 'requirement', 'condition', 'effect', 'strength', 'exception'],

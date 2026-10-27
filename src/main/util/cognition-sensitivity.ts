@@ -13,7 +13,10 @@ export interface CognitionSensitivityVerdict {
 
 const CREDENTIAL_FIELD = '(?:api_?key|access_?token|refresh_?token|id_?token|session_?id|client_?secret|private_?key|password|passwd|pwd|secret|token|authorization|cookie|set-cookie)';
 const CREDENTIAL_ASSIGNMENT_RE = new RegExp(
-  `\\b${CREDENTIAL_FIELD}\\b["']?\\s*[:=]\\s*["']?[^\\s"',;]+`,
+  // A redaction placeholder is not a credential. A placeholder followed by
+  // more value characters (e.g. `[REDACTED]bc123`) is a leaked suffix and must
+  // still match, so the lookahead requires the placeholder to end the value.
+  `\\b${CREDENTIAL_FIELD}\\b["']?\\s*[:=]\\s*["']?(?!\\[(?:REDACTED|受限值)\\](?=$|[\\s"',;}\\]]))[^\\s"',;]+`,
   'i',
 );
 const PEM_BLOCK_RE = /-----BEGIN[A-Z ]*(PRIVATE KEY|RSA PRIVATE KEY|OPENSSH PRIVATE KEY|CERTIFICATE)-----/i;

@@ -27,6 +27,7 @@ import {
   userMarketplaceSkillsDir, userSystemSkillsDir, userSkillCatalogCacheFile,
 } from '../paths';
 import { currentAppVersion } from './marketplace';
+import { isBundledSkillId } from './builtin_bundled';
 import { chatAttachmentDirForConversation } from '../util/project-layout';
 import { evictSession } from '../model/core-agent/session-store';
 import { getActiveUserId } from './users';
@@ -49,7 +50,8 @@ import {
   appendJsonlAtomic, invalidateLineCount, readJsonl, safeId,
 } from '../storage';
 import { invalidateSkills as invalidateCoreAgentSkills } from '../model/core-agent/skill-registry';
-import { readDisabledSets, setSkillEnabled } from './component_enabled';
+import { isSkillEnabled, readDisabledSets, setSkillEnabled } from './component_enabled';
+import { recordSkillEnabled } from './marketplace/engagement-event';
 import { partitionSkillsByTrustDeep, topViolationOf } from './skill_reverify';
 import { securityNotableOf } from './skill_verdict';
 import { listReceipts, skillPayloadHash, writeInstallReceipt, type SecurityReceipt } from './skill_trust';
@@ -124,6 +126,8 @@ type SkillSourceInput = SkillSource | 'builtin';
 export interface SkillListing {
   id: string;
   name: string;
+  /** Absolute workspace root for workspace-local (`ws-*`) skills; absent for installed skills. */
+  workspaceRoot?: string;
   /** Bounded local icon bytes for the card. A missing or invalid icon uses the renderer text fallback. */
   icon_data_url?: string;
   source: SkillSource;
@@ -147,6 +151,9 @@ export interface SkillListing {
   default_install?: boolean;
   /** Dev-only publishing metadata mirrored from marketplace metadata. */
   is_open_source?: boolean;
+  /** **Computed at load time, not persisted.** The packaged app ships this skill. Bundled skills
+   *  are not managed from the installed page (no disable / uninstall); see `builtin_bundled.ts`. */
+  bundled?: boolean;
   /** Marketplace review lifecycle status. Custom skills read it from SKILL.md, marketplace skills from `_install.json`. */
   status?: string;
   /** Owning agent's `agent_id` when the skill is agent-private (SKILL.md
@@ -208,6 +215,8 @@ export interface SkillListing {
      * would tell the user a `local` pass is as strong as a `deep` one.
      */
     scanner?: 'deep' | 'local';
+    /** Which check produced a `withheld` verdict: the deep scan or local rules. */
+    verdictSource?: 'local' | 'deep';
     /**
      * Attack-surface counts from the scan. Counts only, never matched text.
      *
@@ -971,6 +980,7 @@ async function _allSkillListingsCached(userId = getActiveUserId()): Promise<Skil
           ...(typeof defaultInstall === 'boolean' ? { default_install: defaultInstall } : {}),
           ...(typeof isOpenSource === 'boolean' ? { is_open_source: isOpenSource } : {}),
           ...(ownerAgent ? { ownerAgent } : {}),
+          ...(isMarketplaceSource(source) && isBundledSkillId(name) ? { bundled: true } : {}),
         });
       }
     }
@@ -1073,6 +1083,7 @@ async function _overlaySkillSecurity(list: SkillListing[], userId = getActiveUse
         // of unknown depth, and guessing the weaker value would put a "coverage
         // is weaker" caveat on skills that may well have had a full scan.
         ...(receipt.scanner ? { scanner: receipt.scanner } : {}),
+        ...(receipt.verdictSource ? { verdictSource: receipt.verdictSource } : {}),
         ...(receipt.attackSurface ? { attackSurface: { ...receipt.attackSurface } } : {}),
         ...(receipt.instructionRisk ? { instructionRisk: receipt.instructionRisk } : {}),
         ...(receipt.declarationCheck ? { declarationCheck: receipt.declarationCheck } : {}),
@@ -1157,6 +1168,77 @@ async function _scanExternalSkills(): Promise<SkillListing[]> {
   return external;
 }
 
+/** Scan `<workspace>/.cogseed/skills` and `<workspace>/.claude/skills`.
+ *  Workspace-local IDs use the reserved `ws-` prefix so they cannot collide
+ *  with installed hex/name IDs. Execution is still gated by the Agent
+ *  allowlist and the runtime action approval. */
+export async function listWorkspaceSkills(workspaceRoot: string): Promise<SkillListing[]> {
+  const out: SkillListing[] = [];
+  const seen = new Set<string>();
+  const roots = [
+    path.join(workspaceRoot, '.cogseed', 'skills'),
+    path.join(workspaceRoot, '.claude', 'skills'),
+  ];
+  for (const root of roots) {
+    let entries: import('node:fs').Dirent[];
+    try { entries = await fsp.readdir(root, { withFileTypes: true }); }
+    catch { continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !SKILL_NAME_RE.test(entry.name)) continue;
+      const id = `ws-${entry.name}`;
+      if (seen.has(id)) continue;
+      try {
+        const content = await fsp.readFile(path.join(root, entry.name, 'SKILL.md'), 'utf8');
+        const meta = parseSkillFrontmatter(content);
+        const displayName = (typeof meta.name === 'string' && meta.name.trim()) || entry.name;
+        const description = (typeof meta.description === 'string' && meta.description.trim()) || '';
+        out.push({
+          id,
+          name: displayName,
+          source: 'custom',
+          description_en: description,
+          description_zh: description,
+          category: 'workspace',
+          enabled: true,
+          workspaceRoot,
+        });
+        seen.add(id);
+      } catch {
+        // A workspace skill without a readable SKILL.md is ignored.
+      }
+    }
+  }
+  return out;
+}
+
+/** Read a file from a workspace-local skill, path-confined to its directory. */
+export async function readWorkspaceSkillFile(
+  workspaceRoot: string,
+  skillId: string,
+  filepath = 'SKILL.md',
+): Promise<Result<{ content: string; ext: string; path: string }>> {
+  if (!skillId.startsWith('ws-')) return { ok: false, error: 'not a workspace skill' };
+  const name = skillId.slice(3);
+  if (!SKILL_NAME_RE.test(name)) return { ok: false, error: 'invalid workspace skill id' };
+  const candidates = [
+    path.join(workspaceRoot, '.cogseed', 'skills', name),
+    path.join(workspaceRoot, '.claude', 'skills', name),
+  ];
+  for (const skillDir of candidates) {
+    const target = path.resolve(skillDir, filepath);
+    if (target !== skillDir && !target.startsWith(skillDir + path.sep)) continue;
+    try {
+      if (!fs.statSync(skillDir).isDirectory() || !fs.statSync(target).isFile()) continue;
+      const content = fs.readFileSync(target, 'utf8');
+      const ext = path.extname(target).toLowerCase().replace(/^\./, '');
+      return { ok: true, content, ext, path: filepath };
+    } catch {
+      // Try the other root.
+    }
+  }
+  return { ok: false, error: 'file not found' };
+}
+
 /** Lightweight skill catalog for reference pickers and relationship indexes.
  *
  * This deliberately omits the deep security-receipt overlay. Callers may use
@@ -1170,19 +1252,31 @@ export async function listSkillCatalog(): Promise<SkillListing[]> {
 }
 
 /** User-scoped skill catalog used by queued and Creator control-plane work. */
-export async function listSkillCatalogForUser(userId: string): Promise<SkillListing[]> {
+export async function listSkillCatalogForUser(
+  userId: string,
+  opts: { cwd?: string } = {},
+): Promise<SkillListing[]> {
   if (!safeId(userId)) return [];
   const internal = _overlaySkillEnabled((await _allSkillListingsCached(userId)).filter((s) => !s.ownerAgent), userId);
+  const workspace = opts.cwd ? await listWorkspaceSkills(opts.cwd) : [];
 
   // Auto-detect external skills from Claude Code and Codex（带目录 stamp 缓存）
   const stamp = _externalSkillStamp();
-  if (_externalSkillCache && _externalSkillCache.stamp === stamp && Date.now() - _externalSkillCache.at < EXTERNAL_SKILL_CACHE_TTL_MS) {
-    return [...internal, ..._externalSkillCache.items];
+  const external = _externalSkillCache && _externalSkillCache.stamp === stamp
+    && Date.now() - _externalSkillCache.at < EXTERNAL_SKILL_CACHE_TTL_MS
+    ? _externalSkillCache.items
+    : await _scanExternalSkills();
+  if (!(_externalSkillCache && _externalSkillCache.stamp === stamp
+    && Date.now() - _externalSkillCache.at < EXTERNAL_SKILL_CACHE_TTL_MS)) {
+    _externalSkillCache = { at: Date.now(), stamp, items: external };
   }
-  const external: SkillListing[] = await _scanExternalSkills();
-  _externalSkillCache = { at: Date.now(), stamp, items: external };
 
-  return [...internal, ...external];
+  const merged = new Map<string, SkillListing>();
+  for (const skill of workspace) merged.set(skill.id, skill);
+  for (const skill of [...internal, ...external]) {
+    if (!merged.has(skill.id)) merged.set(skill.id, skill);
+  }
+  return [...merged.values()];
 }
 
 /** User-facing skill list — custom + marketplace + external (Claude Code, Codex),
@@ -1196,9 +1290,12 @@ export async function listSkills(): Promise<SkillListing[]> {
 }
 
 /** User-scoped skill list for queued work and Creator provenance checks. */
-export async function listSkillsForUser(userId: string): Promise<SkillListing[]> {
+export async function listSkillsForUser(
+  userId: string,
+  opts: { cwd?: string } = {},
+): Promise<SkillListing[]> {
   if (!safeId(userId)) return [];
-  return _overlaySkillSecurity(await listSkillCatalogForUser(userId), userId);
+  return _overlaySkillSecurity(await listSkillCatalogForUser(userId, opts), userId);
 }
 
 /** Dev-only: the agent-private (`ownerAgent`) skills hidden from `listSkills`.
@@ -1215,7 +1312,11 @@ export function setSkillEnabledForActiveUser(skillId: string, enabled: boolean):
 }
 
 export function setSkillEnabledForUser(userId: string, skillId: string, enabled: boolean): void {
+  // 重新启用才计一次「安装/启用」；读不到旧状态时按原本可用处理，避免误报。
+  let wasEnabled = true;
+  try { wasEnabled = isSkillEnabled(userId, skillId); } catch { /* 读不到按原本可用 */ }
   setSkillEnabled(userId, skillId, enabled);
+  if (enabled && !wasEnabled) void recordSkillEnabled(userId, skillId);
   // `enabled` is overlaid outside the catalog cache, so toggling it must not
   // discard and rebuild the unchanged SKILL.md snapshot.
   invalidateCoreAgentSkills();

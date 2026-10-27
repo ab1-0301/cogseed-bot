@@ -1,7 +1,8 @@
 /** Deny-only deterministic preflight for a bound production operation.
- * Rule text never becomes code or an authorization grant. This adapter covers
- * Markdown write_file + required_section only; unmatched/unbound actions stay
- * outside its scope, and a passed preflight proves neither execution nor effect.
+ * Rule text never becomes code or an authorization grant.
+ * Markdown section requirements are checked against the final content. Other
+ * bound required effects are denied until an operation adapter can check them.
+ * Unmatched/unbound actions stay outside this guard's scope.
  */
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -113,7 +114,7 @@ export function evaluateOntologyMarkdownWrite(doc: OntologyDocument, input: Onto
   // Prevent cross-module references from resolving hidden facts in conditions.
   const view: OntologyDocument = { ...doc, records: Object.fromEntries(Object.entries(doc.records).filter(([, record]) =>
     visibleModuleIds.has(record.kind === 'module' ? record.id : record.moduleId)).map(([id, record]) => [id,
-      record.kind === 'rule' && input.operation === 'edit_file' && record.effect.kind === 'required_section'
+      record.kind === 'rule' && input.operation === 'edit_file'
         ? { ...record, condition: inheritWriteConstraint(record.condition) } : record])) };
   const sections = markdownSections(input.content), checks = new Map<string, OntologyOperationCheck>();
   for (const moduleId of visibleModuleIds) for (const { rule, match } of queryOntologyRules(view, { moduleId, task: { at, taskKind: input.operation } })) {
@@ -121,16 +122,14 @@ export function evaluateOntologyMarkdownWrite(doc: OntologyDocument, input: Onto
     const checked: OntologyOperationCheck = { moduleId: rule.moduleId, recordId: rule.id, version: rule.version, status: 'not_machine_checkable', reasonCode: 'operation_target_unbound' };
     if (!boundToOperation(rule, input.operation)) { checks.set(rule.id, checked); continue; }
     if (rule.strength !== 'required') checked.reasonCode = 'advisory_rule';
-    else if (rule.effect.kind !== 'required_section') checked.reasonCode = 'effect_not_bound';
+    else if (match === 'unknown') { checked.status = 'blocked'; checked.reasonCode = 'rule_condition_unknown'; }
+    else if (rule.exception.trim()) { checked.status = 'blocked'; checked.reasonCode = 'rule_exception_requires_review'; }
+    else if (rule.effect.kind !== 'required_section') { checked.status = 'blocked'; checked.reasonCode = 'operation_adapter_missing'; }
     else {
       checked.sectionName = rule.effect.name;
-      if (match === 'unknown') { checked.status = 'blocked'; checked.reasonCode = 'rule_condition_unknown'; }
-      else if (rule.exception.trim()) { checked.status = 'blocked'; checked.reasonCode = 'rule_exception_requires_review'; }
-      else {
-        const present = sections.has(headingName(rule.effect.name));
-        checked.status = present ? 'satisfied' : 'blocked';
-        checked.reasonCode = present ? 'required_section_present' : 'required_section_missing';
-      }
+      const present = sections.has(headingName(rule.effect.name));
+      checked.status = present ? 'satisfied' : 'blocked';
+      checked.reasonCode = present ? 'required_section_present' : 'required_section_missing';
     }
     checks.set(rule.id, checked);
   }
@@ -159,7 +158,7 @@ export async function checkOntologyMarkdownWrite(userId: string, input: Ontology
     const scopedRecords = Object.fromEntries(Object.entries(filtered.records).filter(([, row]) => visible.has(row.kind === 'module' ? row.id : row.moduleId)));
     for (const record of Object.values(doc.records)) {
       if (record.kind !== 'rule' || record.status !== 'active' || record.access !== 'task'
-        || record.strength !== 'required' || record.effect.kind !== 'required_section'
+        || record.strength !== 'required'
         || !boundToOperation(record, input.operation) || blockedSources.has(record.id)) continue;
       const module = doc.records[record.moduleId];
       if (!module || module.kind !== 'module' || module.status !== 'active' || blockedSources.has(module.id)
@@ -200,9 +199,10 @@ export async function checkOntologyUnverifiedAction(userId: string, input: {
     const module = doc.records[record.moduleId];
     // Only the rule and visible module are retained for applicability probes;
     // unavailable assertions remain unknown rather than invented as false.
-    const probe = { ...doc, records: { ...records, [module.id]: module, [record.id]: record } };
     for (const kind of input.operationKinds) {
       if (!boundToOperation(record, kind)) continue;
+      const probe = { ...doc, records: { ...records, [module.id]: module, [record.id]: kind === 'edit_file'
+        ? { ...record, condition: inheritWriteConstraint(record.condition) } : record } };
       const result = queryOntologyRules(probe, { moduleId: record.moduleId, task: { at: localDay(), taskKind: kind } })
         .find(row => row.rule.id === record.id);
       if (!result || result.match === 'not_matched') continue;

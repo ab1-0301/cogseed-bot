@@ -6,6 +6,7 @@ import { createNightlyCandidateFixture } from '../../../helpers/nightly-formatio
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 import type { SaveRecallCandidateInput } from '../../../../src/main/features/recall/candidate-service';
 const run = vi.hoisted(() => vi.fn());
+const schedule = vi.hoisted(() => vi.fn());
 vi.mock('../../../../src/main/features/recall/capture-model-routing', () => ({ runRecallCaptureModel: run }));
 function supportedBody(input: { message: string }) {
   const payload = JSON.parse(input.message);
@@ -13,12 +14,13 @@ function supportedBody(input: { message: string }) {
   return { supported: true, noUnsupportedClaims: true, scopePreserved: true,
     finalDecisionPreserved: true, priorContentPreserved: true, evidence: [{ label: source.label, quote: source.approvedQuotes[0] }] };
 }
-vi.mock('../../../../src/main/util/boot_init', () => ({ registerDeferred: () => {} }));
+vi.mock('../../../../src/main/util/boot_init', () => ({ registerDeferred: () => {}, scheduleBootBackground: schedule }));
 vi.mock('../../../../src/main/features/recall/asset-title-suggestion', () => ({ suggestAbilityAssetTitle: async () => ({ title: '回答结构偏好' }) }));
 vi.mock('../../../../src/main/features/kb_embed', () => ({ closeEmbedder: vi.fn(), embedQuery: async () => { throw new Error('optional embedding unavailable'); } }));
 let root: string, previous: string | undefined;
 beforeEach(() => {
   vi.resetModules();
+  schedule.mockReset().mockImplementation(() => ({ cancel: vi.fn(), promise: Promise.resolve() }));
   run.mockReset().mockImplementation(async (_userId: string, input: { message: string }) => ({
     result: { text: JSON.stringify(supportedBody(input)), meta: {} },
   }));
@@ -61,6 +63,134 @@ describe('explicit nightly automatic confirmation', () => {
       expect(saved.autoReview).toBeUndefined();
       expect((await candidates.readRecallCandidate('alice', f.candidate.id)).autoReview).toBeUndefined();
     } finally { intercepted.mockRestore(); }
+  });
+  it.each([false, true])('stops an active sweep during automatic support (model honors cancellation: %s)', async honorsCancellation => {
+    const f = await fixture();
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    let modelSignal: AbortSignal | undefined;
+    run.mockImplementation(async (_uid: string, input: { message: string; signal?: AbortSignal }) => {
+      modelSignal = input.signal; entered(); await waiting;
+      if (honorsCancellation) input.signal?.throwIfAborted();
+      return { result: { text: JSON.stringify(supportedBody(input)), meta: {} } };
+    });
+    schedule.mockImplementation((_label: string, work: (signal: AbortSignal) => Promise<void>) => {
+      const controller = new AbortController();
+      return { cancel: () => controller.abort(), promise: Promise.resolve().then(() => work(controller.signal)) };
+    });
+    await f.store.updateRecallJsonRecord('alice', 'captures', f.candidate.captureProvenance!.captureId, current => ({ ...current!, terminalRunId: 'fixture-manual-run' }));
+    const pending = capture.runManualCaptureSweep('alice');
+    await Promise.race([started, pending.then(() => { throw new Error('sweep ended before automatic support'); })]);
+    expect(await capture.stopRecallCaptureSweep('alice')).toEqual({ stopped: true });
+    expect(modelSignal?.aborted).toBe(true);
+    release(); await pending;
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    expect(await assets.listAbilityAssets('alice')).toHaveLength(0);
+    expect(await candidates.readRecallCandidate('alice', f.candidate.id)).toMatchObject({ status: 'pending_review' });
+    expect((await candidates.readRecallCandidate('alice', f.candidate.id)).autoReview).toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(1);
+    await capture.recoverRecallCaptures('alice');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(await assets.listAbilityAssets('alice')).toHaveLength(0);
+  });
+  it.each(['transition', 'asset-record', 'store'] as const)('cancels approval waiting for the %s lock after support was persisted', async lockKind => {
+    const bridge = await import('../../../../src/main/features/cognition_bridge');
+    await bridge.replaceCognitionSources('alice', { mode: 'unified', revision: 1,
+      records: { 'ability-assets': {}, candidates: {} }, po: { groups: [], trash: [] }, pendingProjection: false, migratedAt: new Date().toISOString() });
+    const f = await fixture({ suggestedType: 'cognition' });
+    expect((await f.policy.evaluateNightlyAutomaticApproval('alice', f.candidate)).eligible).toBe(true);
+    const { fileEditLock } = await import('../../../../src/main/util/locks');
+    const { userCognitionDir } = await import('../../../../src/main/paths');
+    const { cognitionStorePath } = await import('../../../../src/main/features/cognition_kernel/store');
+    const controller = new AbortController();
+    let intercepted = false;
+    const original = fileEditLock;
+    const locks = await import('../../../../src/main/util/locks');
+    const spy = vi.spyOn(locks, 'fileEditLock').mockImplementation((file: string) => {
+      const lock = original(file);
+      const target = lockKind === 'store' ? file === cognitionStorePath('alice')
+        : lockKind === 'transition' ? file === path.join(userCognitionDir('alice'), 'cognition-transition')
+          : file.includes(`${path.sep}ability-assets${path.sep}`) && file.endsWith('.json');
+      if (target && !intercepted) {
+        intercepted = true;
+        const runExclusive = lock.runExclusive.bind(lock);
+        vi.spyOn(lock, 'runExclusive').mockImplementation(async (...args) => {
+          const release = await lock.acquire();
+          const pending = runExclusive(...args);
+          controller.abort(); release();
+          return pending;
+        });
+      }
+      return lock;
+    });
+    try {
+      await expect(f.policy.tryAutomaticallyApproveRecallCandidate('alice', f.candidate.id, { signal: controller.signal }))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(intercepted).toBe(true);
+      const assets = await import('../../../../src/main/features/recall/asset-service');
+      const candidates = await import('../../../../src/main/features/recall/candidate-service');
+      expect(await assets.listAbilityAssets('alice')).toHaveLength(0);
+      expect(await candidates.readRecallCandidate('alice', f.candidate.id)).toMatchObject({ status: 'pending_review' });
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally { spy.mockRestore(); vi.restoreAllMocks(); }
+  });
+  it('finishes the durable joint commit after cancellation and recovers without new approval', async () => {
+    run.mockImplementation(async (_uid: string, input: { message: string }) => {
+      const checks = supportedBody(input);
+      return { result: { text: JSON.stringify({ ...checks, sourceRuleConclusions: [{ recordId: 'answer-rule', status: 'resolved',
+        expectedContract: { strength: 'default', condition: { kind: 'task', field: 'purpose', equals: 'answer' }, effect: { kind: 'note' }, exception: '' },
+        topicEvidence: checks.evidence, fieldEvidence: { strength: checks.evidence, condition: checks.evidence, effect: [], exception: [] } }] }), meta: {} } };
+    });
+    const bridge = await import('../../../../src/main/features/cognition_bridge');
+    await bridge.replaceCognitionSources('alice', { mode: 'unified', revision: 1,
+      records: { 'ability-assets': {}, candidates: {} }, po: { groups: [], trash: [] }, pendingProjection: false, migratedAt: new Date().toISOString() });
+    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+    const formation = await import('../../../../src/main/features/recall/ontology-formation');
+    await ontology.commitOntologyCommand('alice', { commandId: 'seed-personal', expectedRevision: 0,
+      actions: [{ intent: 'create', recordId: 'personal', sourceLabel: 'Synthetic structure', record: { kind: 'module', name: 'Personal', description: '', scope: { kind: 'personal' } } }] });
+    const judgment = '以后回答时先给出结论，再说明关键理由和依据。';
+    const plan = formation.parseOntologyFormationProposal(ontology.readOntologyDocument('alice'), 'initial', {
+      reason: 'Preserve the answer preference as a shared rule.', evidence: ['m1'],
+      refs: [{ moduleId: 'personal', recordId: 'answer-rule', versionPolicy: 'current', sharedBody: true }],
+      actions: [{ intent: 'create', recordId: 'answer-rule', sourceLabel: 'Synthetic preference',
+        record: { kind: 'rule', moduleId: 'personal', name: 'Answer preference', requirement: judgment, strength: 'default',
+          condition: { kind: 'task', field: 'purpose', equals: 'answer' }, effect: { kind: 'note' }, exception: '' } }] }, judgment);
+    const f = await fixture({ ontologyFormation: plan });
+    const persist = bridge.persistCognitionSource;
+    const controller = new AbortController();
+    const spy = vi.spyOn(bridge, 'persistCognitionSource').mockImplementation(async (...args) => {
+      await persist(...args);
+      if (args[1] === 'ability-assets') controller.abort();
+    });
+    try {
+      const result = await f.policy.tryAutomaticallyApproveRecallCandidate('alice', f.candidate.id, { signal: controller.signal });
+      expect(controller.signal.aborted).toBe(true);
+      expect(result).toMatchObject({ approved: true, candidate: { status: 'confirmed', promotedAssetId: result.asset!.id } });
+      expect(ontology.readOntologyDocument('alice').records['answer-rule']).toMatchObject({ status: 'active', requirement: result.asset!.statement });
+      const { readRecallAssetHandoffReceipt } = await import('../../../../src/main/features/recall/candidate-service');
+      expect(await readRecallAssetHandoffReceipt('alice', f.candidate.id, result.candidate.reviewDecisionId!))
+        .toMatchObject({ assetId: result.asset!.id, version: result.asset!.version, reviewDecisionId: result.candidate.reviewDecisionId });
+      expect(Object.values(ontology.readOntologyDocument('alice').receipts).some(receipt => receipt.changedIds.includes('answer-rule'))).toBe(true);
+      const capture = await import('../../../../src/main/features/recall/capture-service');
+      const { captureBudgetWindowKey } = await import('../../../../src/main/features/recall/capture-model-budget');
+      const settings = await f.settings.readRecallCaptureSettings('alice');
+      await f.store.updateRecallJsonRecord('alice', 'capture-sweep', 'nightly', () => ({ schemaVersion: 1, ownerId: 'alice', id: 'nightly',
+        baselineAt: new Date().toISOString(), cursors: {}, heldWindow: captureBudgetWindowKey(new Date(), settings.nightlyStart) }));
+      await capture.recoverRecallCaptures('alice');
+      expect((await capture.readRecallCapture('alice', f.candidate.captureProvenance!.captureId)).status).toBe('completed');
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally { spy.mockRestore(); }
+  });
+  it('keeps boot recovery model-free even when a pending candidate is eligible', async () => {
+    const f = await fixture();
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    await capture.recoverRecallCaptures('alice');
+    expect(run).not.toHaveBeenCalled();
+    const { readRecallCandidate } = await import('../../../../src/main/features/recall/candidate-service');
+    expect((await readRecallCandidate('alice', f.candidate.id)).status).toBe('pending_review');
   });
   it('retains a supported preference with system audit and unverified effectiveness, and remains idempotent', async () => {
     const f = await fixture();

@@ -73,7 +73,7 @@ function createSearchTool(opts: ToolResultToolsOpts): AgentTool {
 function createReadChunkTool(opts: ToolResultToolsOpts): AgentTool {
   return {
     name: 'tool_result_read_chunk',
-    description: 'Read one exact bounded chunk from a persisted tool result. Requires a cursor; max 2K tokens. Continue with next_cursor only when exact bytes are necessary.',
+    description: 'Read one exact bounded chunk from a persisted tool result. Requires a cursor; max 2K tokens. The per-step read budget is 4K tokens: issue at most two chunk reads per step, never batch several in one message, and continue with next_cursor from the previous result.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -342,7 +342,7 @@ function commitRead(ledger: ToolResultReadLedger | null, key: string, usedTokens
 function budgetError(): ReturnType<typeof error> {
   return error(
     'E_RESULT_READ_BUDGET',
-    'The 4K-token persisted-result read budget for this model step is exhausted. Use the excerpts already loaded, continue with another task step, or synthesize the result before reading more.',
+    'The 4K-token persisted-result read budget for this model step is exhausted. Do not issue more chunk reads in this step; use the excerpts already loaded, or continue in the next step with one read.',
   );
 }
 

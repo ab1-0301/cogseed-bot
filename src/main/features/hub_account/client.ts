@@ -4,10 +4,13 @@
  * The Hub service is a separate backend (own domain / base URL), not the
  * marketplace API base. Base resolution precedence:
  *   1. `COGSEED_HUB_API_BASE` env override (local integration),
+ *   1.5 启动时的「生产优先 / 本地兜底」选择结果（`features/service_origins.ts`）。
+ *      只在 dev / unknown 通道生效；release 与 packaged-dev 不参与。
+ *      **显式 env 永远排在它前面**，所以联调时设变量即可强制指定。
  *   2. the origin baked into the package at build time (`hubApiBase` in
  *      `.build/build-info.json`, written by `scripts/write-build-info.cjs`),
- *   3. channel default — `http://localhost:3000` for dev, the on-box test
- *      service for packaged-dev, and the open-source placeholder for release.
+ *   3. channel default — dev/unknown 在解析完成前落到生产；packaged-dev 用本机
+ *      测试服务；release 用占位值。
  *
  * Step 2 is why a packaged release can reach the Hub at all: a double-clicked
  * `.app` inherits no environment, and the source tree deliberately carries no
@@ -20,6 +23,7 @@
 import { createLogger } from '../../logger';
 import { resolveBuildIdentity } from '../../util/build-identity';
 import { normalizeHttpsOrigin } from '../../util/https-origin';
+import * as serviceOrigins from '../service_origins';
 import type {
   HubAccountMe,
   HubUpdateProfileRequest,
@@ -64,8 +68,18 @@ export function resolveHubApiBase(
  *  local-integration override; packaged builds use the origin baked into
  *  `.build/build-info.json` at package time. */
 export function hubApiBase(): string {
+  // ① 启动时的"生产优先 / 本地兜底"选择结果（见 features/service_origins.ts）
+  const selected = serviceOrigins.selectedHubBase();
+  if (selected) return selected;
+
   const env = process.env.COGSEED_HUB_API_BASE;
   const { channel, hubApiBase: packagedBase } = resolveBuildIdentity();
+  // ② 开发通道且尚未解析完成：先指生产。
+  //    以前这里落到 `http://localhost:3000`，而本机没有 Hub 实现 ——
+  //    用户看到的是"无法连接 Hub 服务"，且不知道要改什么。指生产至少是"能连的那台"。
+  const { channelAllowsLocalFallback, PRODUCTION_HUB_BASE } = serviceOrigins;
+  if (!env?.trim() && channelAllowsLocalFallback(channel)) return PRODUCTION_HUB_BASE;
+
   return resolveHubApiBase(env, channel, packagedBase);
 }
 
@@ -219,8 +233,12 @@ export function createHubClient(baseUrl: string): HubClient {
 
 /** Shared client instance at the resolved base URL. */
 let _shared: HubClient | null = null;
+let _boundBase = '';
 export function hubClient(): HubClient {
-  if (!_shared) _shared = createHubClient(hubApiBase());
+  if (!_shared) {
+    _boundBase = hubApiBase();
+    _shared = createHubClient(_boundBase);
+  }
   return _shared;
 }
 
@@ -228,3 +246,18 @@ export function hubClient(): HubClient {
 export function setSharedHubClient(client: HubClient | null): void {
   _shared = client;
 }
+
+/**
+ * 共享客户端当前绑定的基址（用于判断解析完成后是否需要重绑）。
+ *
+ * 背景：服务地址在启动时**异步**探测（生产优先 / 本地兜底）。若某个模块在探测
+ * 完成之前就调用过 `hubClient()`，实例会被绑在旧地址上。解析完成后作废一次即可，
+ * 下次使用自然重绑 —— 这发生在用户点击之前，不构成"授权流程内切换服务器"。
+ */
+serviceOrigins.onServiceOriginsResolved(() => {
+  const resolved = serviceOrigins.selectedHubBase();
+  if (resolved && resolved !== _boundBase) {
+    _shared = null;
+    _boundBase = resolved;
+  }
+});

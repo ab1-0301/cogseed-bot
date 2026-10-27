@@ -9,7 +9,15 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
   const file = path.join(__dirname, '../../src/renderer/modules/cognition-ontology.js');
   const source = fs.readFileSync(file, 'utf8');
   const calls: Array<{ channel: string; payload: Record<string, unknown> }> = [];
-  const graphMounts: Array<{ moduleId: string; records: Record<string, unknown> }> = [];
+  const graphMounts: Array<{
+    moduleId: string;
+    records: Record<string, unknown>;
+    initialSelection: any;
+    onSelect: Function;
+    onInspectorClose?: Function;
+    onOpenModuleGraph?: Function;
+  }> = [];
+  const graphUpdates: Array<{ doc: any; moduleId: string }> = [];
   const buttonCalls: Array<Record<string, any>> = [];
   const toasts: Array<{ message: string; options?: Record<string, unknown> }> = [];
   let failNextGraph = false;
@@ -18,7 +26,6 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
   let candidate = candidateFixture ? structuredClone(candidateFixture) : null;
   let modalClick: Function | null = null;
   let nextFormValues: Record<string, string> = {};
-  const importFile = { name: 'project-notes.md', text: '项目负责人由示例负责人甲变更为示例负责人乙。' };
   const module = { id: 'project-module', kind: 'module', version: 1, status: 'active', access: 'task', createdAt: null, updatedAt: null,
     source: { kind: 'user', label: '用户确认' }, name: 'CogSeed项目', description: '项目事实', scope: { kind: 'project', id: 'p-1' } };
   const doc = { schemaVersion: 1, ownerId: 'test-user', revision: 0, records: { [module.id]: module, ...extraRecords }, history: [], receipts: {} };
@@ -89,7 +96,6 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       if (channel === 'cognition.ontology.module.lifecycle') return { ok: true, receipt: { changedIds: [payload.moduleId] } };
       if (channel === 'cognition.ontology.command.preview') return { ok: true, changes: [] };
       if (channel === 'cognition.ontology.history.get') return { ok: true, history: [] };
-      if (channel === 'cognition.ontology.import.file') return { ok: true, cancelled: false, ...importFile };
       if (channel === 'recall.candidates.save') return { ok: true, candidate: { id: 'candidate-1' } };
       if (channel === 'recall.candidates.read') return candidate ? { ok: true, candidate: structuredClone(candidate) } : { ok: false, error: 'candidate unavailable' };
       throw new Error(`unexpected channel ${channel}`);
@@ -140,8 +146,15 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     hydrateUiTabs() {},
   };
   root.CogOntologyGraph = { mount(_mount: unknown, options: any) {
-    graphMounts.push({ moduleId: options.moduleId, records: options.doc.records });
-    return { update() {}, destroy() {} };
+    graphMounts.push({
+      moduleId: options.moduleId,
+      records: options.doc.records,
+      initialSelection: options.initialSelection,
+      onSelect: options.onSelect,
+      onInspectorClose: options.onInspectorClose,
+      onOpenModuleGraph: options.onOpenModuleGraph,
+    });
+    return { update(options: any) { graphUpdates.push({ doc: options.doc, moduleId: options.moduleId }); }, destroy() {} };
   } };
   const bodySelects: Array<{ id: string; value: string }> = [];
   root.hydrateUiFormSelects = (_form: unknown, callbacks: Record<string, (value: string) => void>) => {
@@ -153,7 +166,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../src/renderer/modules', name), 'utf8'), context, { filename: name });
   }
   vm.runInNewContext(source, context, { filename: file });
-  return { context, container, calls, graphMounts, buttonCalls, toasts, module, failNextGraph() { failNextGraph = true; }, setFormValues(values: Record<string, string>) { nextFormValues = values; },
+  return { context, container, calls, graphMounts, graphUpdates, buttonCalls, toasts, module, doc, failNextGraph() { failNextGraph = true; }, setFormValues(values: Record<string, string>) { nextFormValues = values; },
     setConfirmResult(value: boolean) { confirmResult = value; },
     releaseSnapshot() { releaseSnapshot?.(); },
     dispatchWindowEvent(type: string) { root.dispatchEvent({ type }); },
@@ -176,6 +189,16 @@ function click(container: any, action: string, recordId = '', extra: Record<stri
     return selector === '[data-ontology-action]' ? this : null;
   } };
   listeners.forEach((listener: Function) => listener({ target, preventDefault() {} }));
+}
+function clickCard(container: any, id: string) {
+  const listeners = container.listeners.get('click') || [];
+  const target: any = { dataset: { cardModule: id, recordId: id }, detail: 1, button: 0, defaultPrevented: false,
+    closest(selector: string) {
+      if (selector === '[data-card-module]') return this;
+      if (selector === 'button,a,input,select,textarea,summary') return null;
+      return null;
+    } };
+  listeners.forEach((listener: Function) => listener({ target, preventDefault() {}, detail: 1, button: 0 }));
 }
 function input(container: any, field: string, value: string) {
   const listeners = container.listeners.get('input') || [];
@@ -251,13 +274,23 @@ describe('本体工作台页面层级与接线', () => {
 
   it('本体页面引用的动态文案在四个语言文件中都能找到', () => {
     const source = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-ontology.js'), 'utf8');
+    const documentSource = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-ontology-document.js'), 'utf8');
     const keys = new Set([...source.matchAll(/text\('([^']+)'/g)].map(match => `ontologyWorkspace.${match[1]}`));
+    const documentKeys = new Set([...documentSource.matchAll(/t\('([A-Za-z][A-Za-z0-9_]*)'/g)].map(match => `ontologyWorkspace.${match[1]}`));
+    for (const key of ['scopeNotePrivate', 'scopeNoteTask']) documentKeys.add(`ontologyWorkspace.${key}`);
     for (const kind of ['module', 'definition', 'entity', 'assertion', 'rule', 'reference', 'value', 'asset', 'candidate', 'legacy']) keys.add(`ontologyWorkspace.${kind}`);
+    const placeholders = (value: string) => [...value.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
+    const zhTable = JSON.parse(fs.readFileSync(path.join(__dirname, '../../src/renderer/locales/zh.json'), 'utf8'));
     for (const locale of ['zh', 'en', 'ja', 'pt']) {
       const table = JSON.parse(fs.readFileSync(path.join(__dirname, `../../src/renderer/locales/${locale}.json`), 'utf8'));
       for (const key of keys) expect(table[key], `${locale}.json missing ${key}`).toBeTruthy();
+      for (const key of documentKeys) {
+        expect(table[key], `${locale}.json missing ${key}`).toBeTruthy();
+        expect(placeholders(table[key]), `${locale}.json placeholder mismatch for ${key}`).toEqual(placeholders(zhTable[key]));
+      }
       const expectedTitle = ({ zh: '本体', en: 'Ontology', ja: '本体', pt: 'Ontologia' } as const)[locale];
       expect(table['ontologyWorkspace.title'], `${locale}.json has wrong ontology page title`).toBe(expectedTitle);
+      expect(table['ontologyWorkspace.viewModuleGraph'], `${locale}.json missing ontologyWorkspace.viewModuleGraph`).toBeTruthy();
     }
   });
   it('列表与全局图谱是同级视图，图谱从当前主档投影', async () => {
@@ -274,6 +307,18 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.container.innerHTML).toContain('data-ontology-action="directory-view"');
     expect(f.container.innerHTML).not.toContain('ont-module-cards');
   });
+  it('关系图中输入搜索会回到卡片搜索结果', async () => {
+    const f = pageHarness();
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('data-ontology-graph-mount');
+    input(f.container, 'search', '示例');
+    await new Promise(resolve => setTimeout(resolve, 260));
+    expect(f.container.innerHTML).toContain('ont-search-results');
+    expect(f.container.innerHTML).toContain('搜索结果');
+    expect(f.container.innerHTML).not.toContain('data-ontology-graph-mount');
+  });
   it('目录移除旧统计区，同时保留共同候选读取', async () => {
     const f = pageHarness();
     await f.context.window.mountCognitionOntology(f.container);
@@ -287,17 +332,100 @@ describe('本体工作台页面层级与接线', () => {
     const f = pageHarness({ [personal.id]: personal });
     await f.context.window.mountCognitionOntology(f.container);
     expect(f.container.innerHTML).toContain('ont-directory-compact');
+    expect(f.container.innerHTML).not.toContain('ont-library-title');
+    expect(f.container.innerHTML).not.toContain('ont-library-subtitle');
+    expect(f.container.innerHTML).toContain('ont-library-toolbar');
     expect(f.container.innerHTML).not.toContain('data-ontology-action="import"');
     expect(f.container.innerHTML).toContain('data-ontology-action="create-module"');
     expect(f.container.innerHTML).toContain('role="link" tabindex="0" data-card-module="personal-module"');
     expect(f.container.innerHTML).toContain('个人规则');
     expect(f.container.innerHTML).not.toContain('第二句话');
+    expect(f.container.innerHTML).not.toContain('p-1');
     expect(f.container.innerHTML).not.toContain('data-ontology-action="module-menu"');
     click(f.container, 'directory-scope', '', { scope: 'personal' });
     expect(f.container.innerHTML).toContain('data-card-module="personal-module"');
     expect(f.container.innerHTML).not.toContain('data-card-module="project-module"');
     click(f.container, 'directory-scope', '', { scope: 'all' });
     expect(f.container.innerHTML).toContain('data-card-module="project-module"');
+  });
+  it('owner_only 卡片显示仅自己，普通卡片不显示', async () => {
+    const privateModule = { id: 'private-module', kind: 'module', version: 1, status: 'active', access: 'owner_only', createdAt: null, updatedAt: null,
+      source: { kind: 'user', label: '用户确认' }, name: '私人规则', description: '只给自己用的规则。', scope: { kind: 'personal' } };
+    const f = pageHarness({ [privateModule.id]: privateModule });
+    await f.context.window.mountCognitionOntology(f.container);
+    const html = f.container.innerHTML;
+    expect(html.match(/data-card-tag="private"/g) || []).toHaveLength(1);
+    expect(html).toContain('仅自己');
+    expect(html).toContain('私人规则');
+  });
+  it('卡片更新时间在标题行，统计行改为四等分指标带', async () => {
+    const dated = { id: 'dated-module', kind: 'module', version: 1, status: 'active', access: 'task', createdAt: null, updatedAt: '2026-10-10T09:30:00.000Z',
+      source: { kind: 'user', label: '用户确认' }, name: '有更新时间的本体', description: '用途说明。', scope: { kind: 'personal' } };
+    const f = pageHarness({ [dated.id]: dated });
+    await f.context.window.mountCognitionOntology(f.container);
+    const html = f.container.innerHTML;
+    expect(html).toContain('ont-card-head');
+    expect(html).toContain('ont-card-head-side');
+    expect(html).not.toContain('ont-card-arrow');
+    expect(html).toContain('datetime="2026-10-10T09:30:00.000Z"');
+    expect(html).toMatch(/<div class="ont-card-head"><h3[^>]*>有更新时间的本体<\/h3><div class="ont-card-head-side"><time datetime="2026-10-10T09:30:00.000Z">/);
+    const datedCard = html.match(/<article[^>]*data-card-module="dated-module"[\s\S]*?<\/article>/)?.[0] || '';
+    expect((datedCard.match(/class="ont-card-stat(?: |")/g) || [])).toHaveLength(4);
+    expect(html).not.toContain('ont-card-foot');
+  });
+  it('打开本体后返回目录只标一个最近打开', async () => {
+    const f = pageHarness();
+    await f.context.window.mountCognitionOntology(f.container);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    clickCard(f.container, 'project-module');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    click(f.container, 'back-list');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const html = f.container.innerHTML;
+    expect(html.match(/data-card-tag="recent"/g) || []).toHaveLength(1);
+    expect(html).toContain('最近打开');
+  });
+  it('目录默认卡片、唯一创建卡、范围菜单与停用视图', async () => {
+    const inactive = { id: 'inactive-module', kind: 'module', version: 1, status: 'paused', access: 'task', createdAt: null, updatedAt: null,
+      source: { kind: 'user', label: '用户确认' }, name: '停用本体', description: '停用内容。', scope: { kind: 'personal' } };
+    const f = pageHarness({ [inactive.id]: inactive });
+    await f.context.window.mountCognitionOntology(f.container);
+    const html = f.container.innerHTML;
+    const header = html.match(/<header class="ont-library-heading"[\s\S]*?<\/header>/)?.[0] || '';
+    expect(html).toContain('ont-module-cards');
+    expect(html).not.toContain('data-ontology-graph-mount');
+    expect(header).toContain('data-ontology-action="directory-view"');
+    expect(header).toContain('id="view-toggle"');
+    expect(header).toContain('ont-library-toolbar');
+    expect(header).not.toContain('create-module');
+    expect(header).not.toContain('ont-overflow');
+    const mainStart = header.indexOf('ont-toolbar-main');
+    const endStart = header.indexOf('ont-toolbar-end');
+    expect(mainStart).toBeGreaterThan(-1);
+    expect(endStart).toBeGreaterThan(mainStart);
+    const toolbarMain = header.slice(mainStart, endStart);
+    const toolbarEnd = header.slice(endStart);
+    expect(toolbarMain).toContain('id="view-toggle"');
+    expect(toolbarMain).toContain('ont-scope');
+    expect(toolbarEnd).toContain('ont-search-line');
+    expect(toolbarEnd).toContain('data-ontology-action="refresh-directory"');
+    expect(html).not.toContain('ont-library-command');
+    expect(html).not.toContain('ont-scope-tabs');
+    expect(html).not.toContain('ont-sync');
+    expect(html).not.toContain('ont-sort-label');
+    expect(html).toContain('ont-scope');
+    expect(html.match(/data-ontology-action="create-module"/g) || []).toHaveLength(1);
+    expect(html).toContain('ont-create-card');
+    expect(html.indexOf('ont-create-card')).toBeGreaterThan(html.indexOf('data-card-module="project-module"'));
+    expect(html).toContain('data-ontology-action="archive-history"');
+    expect(html).not.toContain('data-card-module="inactive-module"');
+    click(f.container, 'toggle-inactive');
+    expect(f.container.innerHTML).toContain('data-card-module="inactive-module"');
+    expect(f.container.innerHTML).not.toContain('data-card-module="project-module"');
+    expect(f.container.innerHTML).toContain('已停用本体');
+    click(f.container, 'directory-scope', '', { scope: 'all' });
+    expect(f.container.innerHTML).toContain('data-card-module="project-module"');
+    expect(f.container.innerHTML).not.toContain('data-card-module="inactive-module"');
   });
   it('候选整理旧路由只读，陈旧完成事件不写候选也不提示成功', async () => {
     const candidate = { id: 'retired-handoff', status: 'pending_review', summary: '保留候选内容', value: '保留来源正文', capabilities: { canEdit: true } };
@@ -328,9 +456,84 @@ describe('本体工作台页面层级与接线', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.container.innerHTML).toContain('data-ontology-module-view="project-module"');
     expect(f.container.innerHTML).toContain('id="ontology-doc-tbox"');
+    expect(f.container.innerHTML).toContain('data-ontology-action="back-list"');
     click(f.container, 'back-list');
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.graphMounts.at(-1)?.moduleId).toBe('');
+  });
+  it('keeps the graph scope filter when a document update arrives', async () => {
+    const personal = { id: 'personal-module', kind: 'module', version: 1, status: 'active', access: 'task',
+      createdAt: null, updatedAt: null, source: { kind: 'user', label: '用户确认' },
+      name: '个人本体', description: '', scope: { kind: 'personal' } };
+    const f = pageHarness({ [personal.id]: personal });
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-scope', '', { scope: 'project' });
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.graphMounts.at(-1)?.records['personal-module']).toBeUndefined();
+
+    f.context.window.syncCognitionOntology({
+      ...f.doc,
+      revision: 1,
+      records: { ...f.doc.records, [personal.id]: personal },
+    });
+    expect(f.graphUpdates.at(-1)?.doc.records['personal-module']).toBeUndefined();
+    expect(f.graphUpdates.at(-1)?.doc.records[f.module.id]).toBeDefined();
+  });
+
+  it('外层详情卡进入本体内关系图并在返回时恢复选中', async () => {
+    const f = pageHarness();
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    let mount = f.graphMounts.at(-1)!;
+    expect(mount.moduleId).toBe('');
+
+    mount.onSelect({ recordId: f.module.id, kind: 'module' });
+    mount.onSelect({ recordId: 'ref-x', kind: 'reference' });
+    f.dispatchWindowEvent('i18n-change');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.graphMounts.at(-1)?.initialSelection).toEqual({ kind: 'node', id: f.module.id });
+
+    mount = f.graphMounts.at(-1)!;
+    await mount.onOpenModuleGraph!(f.module.id);
+    expect(f.container.innerHTML).toContain('data-ontology-module-view="project-module"');
+    expect(f.container.innerHTML).toContain('ont-is-graph');
+    expect(f.container.innerHTML).toContain('data-ontology-action="back-graph"');
+    expect(f.container.innerHTML).not.toContain('data-ontology-action="back-list"');
+    expect(f.graphMounts.at(-1)?.moduleId).toBe(f.module.id);
+    expect(f.graphMounts.at(-1)?.initialSelection).toBeNull();
+
+    click(f.container, 'back-graph');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('ont-directory-graph');
+    expect(f.graphMounts.at(-1)?.moduleId).toBe('');
+    expect(f.graphMounts.at(-1)?.initialSelection).toEqual({ kind: 'node', id: f.module.id });
+
+    await f.graphMounts.at(-1)!.onOpenModuleGraph!(f.module.id);
+    click(f.container, 'document-view-toggle');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('data-ontology-action="back-list"');
+    expect(f.container.innerHTML).not.toContain('data-ontology-action="back-graph"');
+    click(f.container, 'back-list');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('ont-module-cards');
+    expect(f.container.innerHTML).not.toContain('data-ontology-graph-mount');
+  });
+  it('关闭外层详情时清掉记住的选中，下一次渲染不再打开', async () => {
+    const f = pageHarness();
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    f.graphMounts.at(-1)!.onSelect({ recordId: f.module.id, kind: 'module' });
+    f.dispatchWindowEvent('i18n-change');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.graphMounts.at(-1)?.initialSelection).toEqual({ kind: 'node', id: f.module.id });
+
+    f.graphMounts.at(-1)!.onInspectorClose?.();
+    f.dispatchWindowEvent('i18n-change');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.graphMounts.at(-1)?.initialSelection).toBeNull();
   });
   it('具体本体在单页完整展示 T/R/A，关系图谱切换使用同一份主档', async () => {
     const f = pageHarness();
@@ -341,6 +544,7 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.container.tabGroups.some((group: any) => group.dataset.ontologyTabs === 'module')).toBe(false);
     click(f.container, 'document-view-toggle');
     await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('data-ontology-action="back-graph"');
     expect(f.graphMounts.at(-1)?.moduleId).toBe(f.module.id);
     expect(f.graphMounts.at(-1)?.records).toBeDefined();
     expect(f.calls.some(call => call.channel === 'cognition.ontology.graph.query')).toBe(false);
@@ -359,14 +563,14 @@ describe('本体工作台页面层级与接线', () => {
     await f.context.window.mountCognitionOntology(f.container);
     click(f.container, 'open-module', f.module.id);
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(f.container.innerHTML).toContain('data-ontology-edit="description" data-record-id="person"');
+    expect(f.container.innerHTML).toContain('data-ontology-edit="description" data-record-id="type"');
     expect(f.calls.some(call => call.channel === 'cognition.ontology.document.edit')).toBe(false);
-    await adopt('person', 'description', '新说明');
+    await adopt('type', 'description', '新说明');
     click(f.container, 'document-view-toggle');
     await new Promise(resolve => setTimeout(resolve, 0));
     const saved = f.calls.find(call => call.channel === 'cognition.ontology.document.edit');
-    expect(saved?.payload).toMatchObject({ recordId: 'person', expectedRevision: 0, expectedVersion: 1, changes: { description: '新说明' } });
-    expect(f.graphMounts.at(-1)?.records.person).toMatchObject({ description: '新说明', version: 2 });
+    expect(saved?.payload).toMatchObject({ recordId: 'type', expectedRevision: 0, expectedVersion: 1, changes: { description: '新说明' } });
+    expect(f.graphMounts.at(-1)?.records.type).toMatchObject({ description: '新说明', version: 2 });
     click(f.container, 'document-view-toggle');
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.container.innerHTML).toContain('>新说明</span>');
@@ -425,7 +629,9 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.container.innerHTML.match(/data-card-module=/g)).toHaveLength(20);
     click(f.container, 'open-module', 'project-module');
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(f.container.innerHTML.match(/<tr data-record-id="page-definition-/g)).toHaveLength(105);
+    expect(f.container.innerHTML.match(/class="ont-scan-rec" data-record-id="page-definition-/g)).toHaveLength(105);
+    expect(f.container.innerHTML).toContain('<span class="ont-save-caption" data-document-save role="status" aria-live="polite"></span>');
+    expect(f.container.innerHTML).not.toContain('ont-document-contents');
     expect(f.container.innerHTML).toContain('定义 104');
     expect(f.container.innerHTML).not.toContain('data-ontology-tabs="module"');
   });
@@ -442,6 +648,34 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.container.innerHTML).toContain('data-record-id="focus-person"');
     expect(f.container.innerHTML).toContain('交付负责人');
     expect(f.calls.some(call => call.channel === 'cognition.ontology.history.get')).toBe(false);
+  });
+  it('搜索结果以整宽行展示类型、摘要、所属本体与动作', async () => {
+    const entity = { id: 'focus-person', kind: 'entity', moduleId: 'project-module', typeId: 'person-type', name: '示例负责人乙', description: '交付负责人', aliases: [], identityStatus: 'confirmed',
+      version: 1, status: 'active', access: 'task', source: { kind: 'user', label: '用户确认' }, createdAt: null, updatedAt: null };
+    const type = { id: 'person-type', kind: 'definition', moduleId: 'project-module', name: '人物', description: '', definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject',
+      version: 1, status: 'active', access: 'task', source: { kind: 'user', label: '用户确认' }, createdAt: null, updatedAt: null };
+    const f = pageHarness({ [entity.id]: entity, [type.id]: type });
+    await f.context.window.mountCognitionOntology(f.container);
+    input(f.container, 'search', 'CogSeed');
+    await new Promise(resolve => setTimeout(resolve, 260));
+    const html = f.container.innerHTML;
+    expect(html).toContain('ont-result-type');
+    expect(html).toContain('ont-result-title');
+    expect(html).toContain('ont-result-snippet');
+    expect(html).toContain('ont-result-source');
+    expect(html).toContain('ont-result-action');
+    expect(html).not.toContain('ont-result-meta');
+    expect(html).not.toContain('ont-result-arrow');
+    const moduleRow = html.match(/<article class="ont-search-result"[^>]*data-search-kind="module"[\s\S]*?<\/article>/)?.[0] || '';
+    const entityRow = html.match(/<article class="ont-search-result"[^>]*data-search-kind="entity"[\s\S]*?<\/article>/)?.[0] || '';
+    expect(moduleRow).toContain('打开本体');
+    expect(moduleRow).not.toContain('所属本体');
+    expect(moduleRow).not.toContain('ui-resource-card');
+    expect(entityRow).toContain('打开记录');
+    expect(entityRow).toContain('所属本体 · CogSeed项目');
+    expect(entityRow).toContain('交付负责人');
+    expect(entityRow).toContain('data-module-id="project-module"');
+    expect(entityRow).not.toContain('ui-resource-card');
   });
   it('按日期浏览时正文只读，返回当前后恢复修改入口', async () => {
     const f = pageHarness();

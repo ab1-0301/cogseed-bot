@@ -23,6 +23,7 @@ import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import { notifyCognitionWrite } from './store-events';
 import { normalizeCognitionSourceRefsForWrite, cognitionSourceRefKey } from './source-service';
 import { readCognitionSourceBaselines } from './source-catalog';
+import { cognitionSourceBaselineForRef } from './source-baseline';
 import { cognitionSourceControlSnapshot } from './source-control';
 import { validatePromotionByAssetType } from './formal-assets/promotion';
 
@@ -42,7 +43,7 @@ async function sourceState(userId: string, sources: OrganizationSource[]) {
   return refs.map(ref => {
     const version = versions.get(cognitionSourceRefKey(ref));
     if (!version) fail(t('cognition.organization.source_unavailable'));
-    return JSON.stringify([ref, version, cognitionSourceControlSnapshot(userId, ref)]);
+    return JSON.stringify([ref, cognitionSourceBaselineForRef(ref, version), cognitionSourceControlSnapshot(userId, ref)]);
   });
 }
 async function readSource(userId: string, assetId: string): Promise<OrganizationSource> {

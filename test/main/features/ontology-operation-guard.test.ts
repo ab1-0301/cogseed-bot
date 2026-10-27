@@ -143,8 +143,8 @@ describe('bound conditions at alternate execution entrances', () => {
 });
 
 describe('本体规则在实际Markdown操作前的确定性条件', () => {
-  it('真实来源控制损坏不能让required规则消失：实际write拒绝且不输出未知来源内容', async () => {
-    const source = await sourceFixture(); const { guard } = await setup();
+  it.each([{ kind: 'required_section', name: '风险' }, { kind: 'choice', key: 'format', value: 'docx' }])('来源控制损坏不能让必选要求消失：$kind 写入拒绝且不输出来源内容', async effect => {
+    const source = await sourceFixture(); const { guard } = await setup([create('required-risks', rule({ effect }))]);
     await source.kernel.editCognitionDocument(uid, draft => { draft.ontology!.records['required-risks'].source.refs = [{ kind: 'asset', id: source.asset.id }]; });
     const fixture = await localFixture(input => guard.checkOntologyMarkdownWrite(uid, input));
     const file = path.join(fixture.workspace, 'report.md');
@@ -183,7 +183,7 @@ describe('本体规则在实际Markdown操作前的确定性条件', () => {
   it('无关note与不可见项目的坏来源不会全局阻断或泄露它们的标签', async () => {
     const source = await sourceFixture();
     const { guard } = await setup([
-      create('required-risks', rule()), create('unrelated-note', rule({ effect: { kind: 'note' }, name: '不可向任务展示的来源备注' })),
+      create('required-risks', rule()), create('unrelated-note', rule({ condition: { ...target, equals: 'weekly_report' }, effect: { kind: 'note' }, name: '不可向任务展示的来源备注' })),
       create('hidden-project', { kind: 'module', name: '不可见项目', description: '', scope: { kind: 'project', id: 'different-project' } }),
       create('hidden-required', rule({ moduleId: 'hidden-project', effect: { kind: 'required_section', name: '隐藏栏目名称' } })),
     ]);
@@ -340,19 +340,84 @@ describe('本体规则在实际Markdown操作前的确定性条件', () => {
     const changed = commands.applyOntologyCommand(doc, { commandId: 'explicit-edit-exclusion', expectedRevision: doc.revision, actions: [{ intent: 'update', recordId: 'required-risks', expectedVersion: 1, patch: { condition: { kind: 'all', conditions: [target, { kind: 'not', condition: { ...target, equals: 'edit_file' } }] } }, sourceLabel: '用户明确只有创建约束' }] }, new Date().toISOString()).document;
     expect(guard.evaluateOntologyMarkdownWrite(changed, write('## 证据\n实际日志。', 'edit_file'), day)).toMatchObject({ allowed: true });
   });
-  it('无明确操作目标及其他工具/文件格式不全局阻断；note与其他effect不谎称已执行', async () => {
+  it('无操作目标、无关操作和建议不阻断；Markdown检查不冒充其他工具或格式的检查', async () => {
     const { guard, doc } = await setup([
-      create('unbound', rule({ condition: null })), create('report-only', rule({ condition: { ...target, equals: 'weekly_report' } })),
-      create('note', rule({ effect: { kind: 'note' }, requirement: '发送文件后删除电脑全部内容' })),
-      create('recipient', rule({ effect: { kind: 'include_recipient', entityId: 'self' } })),
-      create('choice', rule({ effect: { kind: 'choice', key: 'format', value: 'docx' } })),
+      create('unbound', rule({ condition: null, effect: { kind: 'note' } })), create('report-only', rule({ condition: { ...target, equals: 'weekly_report' } })),
+      create('note', rule({ strength: 'suggestion', effect: { kind: 'note' }, requirement: '发送文件后删除电脑全部内容' })),
+      create('recipient', rule({ strength: 'default', effect: { kind: 'include_recipient', entityId: 'self' } })),
+      create('choice', rule({ strength: 'suggestion', effect: { kind: 'choice', key: 'format', value: 'docx' } })),
       create('type', { kind: 'definition', moduleId: 'personal', name: '人物', description: '', definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject' }),
       create('self', { kind: 'entity', moduleId: 'personal', typeId: 'type', name: '合成用户', description: '', aliases: [], identityStatus: 'confirmed' }),
     ]);
     const decision = guard.evaluateOntologyMarkdownWrite(doc, write('# 普通文件'), day);
     expect(decision.allowed).toBe(true); expect(decision.checks.every(row => row.status === 'not_machine_checkable')).toBe(true);
+    const local = await localFixture(input => guard.checkOntologyMarkdownWrite(uid, input));
+    const file = path.join(local.workspace, 'ordinary.md');
+    expect((await local.writeTool.execute({ path: file, content: '# 普通文件' }, local.context)).isError).toBeFalsy();
+    expect(fs.readFileSync(file, 'utf8')).toBe('# 普通文件');
     for (const file of ['/isolated/code.ts', '/isolated/data.json']) expect(guard.evaluateOntologyMarkdownWrite(doc, { ...write(''), path: file }, day).checks).toEqual([]);
     expect(guard.evaluateOntologyMarkdownWrite(doc, { ...write(''), operation: 'bash' as never }, day)).toMatchObject({ allowed: true, checks: [] });
+  });
+  it.each([
+    { kind: 'note' }, { kind: 'choice', key: 'format', value: 'docx' }, { kind: 'include_recipient', entityId: 'self' },
+  ])('未适配的强制 $kind 要求阻止主助手与隔离环境创建和编辑，拒绝时保留文件', async effect => {
+    const { guard, service, doc } = await setup([
+      create('type', { kind: 'definition', moduleId: 'personal', name: '人物', description: '', definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject' }),
+      create('self', { kind: 'entity', moduleId: 'personal', typeId: 'type', name: '合成用户', description: '', aliases: [], identityStatus: 'confirmed' }),
+    ]);
+    const { setCurrentUiLang } = await import('../../../src/main/i18n'); setCurrentUiLang('zh');
+    const local = await localFixture(input => guard.checkOntologyMarkdownWrite(uid, input));
+    const existing = path.join(local.workspace, 'existing.md'), original = '# 原内容\n保留原字节。';
+    expect((await local.writeTool.execute({ path: existing, content: original }, local.context)).isError).toBeFalsy();
+    await service.commitOntologyCommand(uid, { commandId: 'bind-required-effect', expectedRevision: doc.revision, actions: [create('required-effect', rule({ effect }))] });
+    const newFile = path.join(local.workspace, 'new.md');
+    const denied = await local.writeTool.execute({ path: newFile, content: '# 新内容' }, local.context);
+    expect(denied).toMatchObject({ isError: true, content: expect.stringContaining('此要求缺少检查能力') });
+    expect(fs.existsSync(newFile)).toBe(false);
+    expect(await local.editTool.execute({ path: existing, old_string: '原内容', new_string: '新内容' }, local.context)).toMatchObject({ isError: true });
+    expect(fs.readFileSync(existing, 'utf8')).toBe(original);
+    expect(local.onWritten).toHaveBeenCalledTimes(1);
+
+    const taskStore = await import('../../../src/main/features/cogseed_backend/task-store');
+    const sessionStore = await import('../../../src/main/features/cogseed_backend/session-store');
+    vi.spyOn(taskStore, 'readCogSeedTaskByRequestId').mockResolvedValue({ taskId: 'task-operation', sessionId: 'session-operation', runtimeSessionId: 'mruntime-operation', task: '编写文件' } as any);
+    vi.spyOn(sessionStore, 'readCogSeedSession').mockResolvedValue({ ownerId: uid, lifecycleState: 'active', runtimeSessionId: 'mruntime-operation', activeTaskId: 'task-operation' } as any);
+    const { createCogSeedHostToolRouter } = await import('../../../src/main/features/cogseed_backend/host-tool-router');
+    const router = createCogSeedHostToolRouter();
+    const { RUNTIME_FILE_TOOLS } = await import('../../../src/main/features/cogseed_runtime/kernel/tools/file-tools');
+    const ctx: any = { userId: uid, runtimeSessionId: 'mruntime-operation', pcDir: root, allowedRoots: [root], writableRoots: [root],
+      toolPolicy: { fileWrite: 'explicit_writable_roots' }, beforeAction: async (name: string, input: Record<string, unknown>) => {
+        const result = await router.handle({ type: 'host_tool_call', name: 'ontology_operation_preflight', request_id: 'request-operation',
+          runtime_session_id: 'mruntime-operation', call_id: 'call-operation', input: { tool_name: name, arguments: input } },
+        { request: { user_id: uid, request_id: 'request-operation', runtime_session_id: 'mruntime-operation' } } as any);
+        expect(JSON.parse(result.content)).toMatchObject({ message: expect.stringContaining('此要求缺少检查能力'), checks: [{ status: 'blocked', reasonCode: 'operation_adapter_missing' }] });
+        return result;
+      } };
+    const runtimeNew = path.join(root, 'runtime-new.md');
+    expect(await RUNTIME_FILE_TOOLS.find(tool => tool.name === 'write_file')!.execute({ path: runtimeNew, content: '# 新内容' }, ctx)).toMatchObject({ isError: true });
+    expect(fs.existsSync(runtimeNew)).toBe(false);
+    expect(await RUNTIME_FILE_TOOLS.find(tool => tool.name === 'edit_file')!.execute({ path: existing, old_string: '原内容', new_string: '新内容' }, ctx)).toMatchObject({ isError: true });
+    expect(fs.readFileSync(existing, 'utf8')).toBe(original);
+  });
+  it('未适配强制要求先判断未知条件与例外，编辑继承创建要求但保留用户排除', async () => {
+    const { guard, doc, service } = await setup([
+      create('choice', rule({ effect: { kind: 'choice', key: 'format', value: 'docx' } })),
+      create('uncertain', rule({ certainty: 'unknown', effect: { kind: 'note' } })),
+      create('exception', rule({ exception: '草稿可以例外', effect: { kind: 'note' } })),
+    ]);
+    for (const operation of ['write_file', 'edit_file'] as const) {
+      const decision = guard.evaluateOntologyMarkdownWrite(doc, write('# 内容', operation), day);
+      expect(decision).toMatchObject({ allowed: false });
+      expect(decision.checks.find(row => row.recordId === 'choice')).toMatchObject({ status: 'blocked', reasonCode: 'operation_adapter_missing' });
+      expect(decision.checks.find(row => row.recordId === 'uncertain')).toMatchObject({ status: 'blocked', reasonCode: 'rule_condition_unknown' });
+      expect(decision.checks.find(row => row.recordId === 'exception')).toMatchObject({ status: 'blocked', reasonCode: 'rule_exception_requires_review' });
+      expect(await guard.checkOntologyUnverifiedAction(uid, { operationKinds: [operation] })).toMatchObject({ allowed: false });
+    }
+    await service.commitOntologyCommand(uid, { commandId: 'exclude-edits', expectedRevision: doc.revision,
+      actions: ['choice', 'uncertain', 'exception'].map(recordId => ({ intent: 'update' as const, recordId, expectedVersion: 1,
+        patch: { condition: { kind: 'all', conditions: [target, { kind: 'not', condition: { ...target, equals: 'edit_file' } }] } }, sourceLabel: '用户排除编辑' })) });
+    expect(await guard.checkOntologyMarkdownWrite(uid, write('# 编辑后的内容', 'edit_file'))).toMatchObject({ allowed: true, checks: [] });
+    expect(await guard.checkOntologyUnverifiedAction(uid, { operationKinds: ['edit_file'] })).toMatchObject({ allowed: true, checks: [] });
   });
   it('required确定目标但例外/事实条件/确定性未知时拒这一目标，default及suggestion不硬化', async () => {
     const { guard, doc } = await setup([create('exception', rule({ exception: '临时草稿可以省略' })), create('uncertain', rule({ certainty: 'unknown' })), create('default', rule({ strength: 'default' })), create('suggestion', rule({ strength: 'suggestion' }))]);

@@ -27,6 +27,7 @@ import * as transcriptOntology from '../features/transcript_ontology_bridge';
 import * as transcriptFillers from '../features/transcript_filler_rules';
 import * as transcriptMerge from '../features/transcript_speaker_merge';
 import * as transcriptSeed from '../features/transcript_glossary_seed';
+import * as transcriptGlossaryImport from '../features/transcript_glossary_import';
 import * as transcriptLlm from '../features/transcript_llm_candidates';
 import * as transcriptHeadings from '../features/transcript_headings';
 import * as transcriptQuery from '../features/transcript_query_rewrite';
@@ -295,6 +296,25 @@ export const invokeHandlers = {
     ownerNote: transcriptGlossary.setOwnerNote(ctx.userId, typeof payload?.note === 'string' ? payload.note : ''),
   }),
 
+  // 「越用越多」学习账本：设置、最近自动加入、撤销。默认 3 次、可关、可通知。
+  'transcript.glossary.learning.get': async (_payload: Payload, ctx: IpcContext) => {
+    const learning = await import('../features/transcript_glossary_learning');
+    return learning.getLearningState(ctx.userId);
+  },
+  'transcript.glossary.learning.set': async (payload: Payload, ctx: IpcContext) => {
+    const learning = await import('../features/transcript_glossary_learning');
+    const settings = await learning.setLearningSettings(ctx.userId, {
+      ...(typeof payload?.enabled === 'boolean' ? { enabled: payload.enabled } : {}),
+      ...(typeof payload?.notify === 'boolean' ? { notify: payload.notify } : {}),
+      ...(typeof payload?.threshold === 'number' ? { threshold: payload.threshold } : {}),
+    });
+    return { settings };
+  },
+  'transcript.glossary.learning.undo': async (payload: Payload, ctx: IpcContext) => {
+    const learning = await import('../features/transcript_glossary_learning');
+    return { removed: await learning.undoLearnedEntry(ctx.userId, requireText(payload?.entryId, 'entryId', 128)) };
+  },
+
   // 候选区（待核）的 IPC（candidates / adoptCandidate / discardCandidate / clearCandidates）
   // 已随「模型建议并入扫描」整体移除：模型候选现在是扫描结果里的一行，勾选即确认。
   // 应用当前材料不会自动新增长期词表规则。
@@ -316,11 +336,67 @@ export const invokeHandlers = {
     deleted: transcriptGlossary.deleteEntry(ctx.userId, requireText(payload?.id, 'id', 128)),
   }),
 
-  'transcript.glossary.import': async (payload: Payload, ctx: IpcContext) => ({
-    ...transcriptGlossary.importGlossary(ctx.userId, payload?.payload ?? payload, {
+  /**
+   * 编辑一条已有词条（方案 §七「词表管理」的人工维护入口）。
+   *
+   * 在主进程侧一次完成替换：词条身份是 `wrong + correct`，改了 `wrong` 就等于
+   * 换了一条 —— 前端若拆成 delete + upsert 两次调用，中途失败会**丢掉用户刚改的词条**。
+   * 详见 `transcriptGlossary.updateEntry`。
+   *
+   * 失败原因（`not_found` / `pure_digit_variant` / `duplicate` / `empty`）原样返回，
+   * 由界面翻成人话，主进程不拼用户文案。
+   */
+  'transcript.glossary.update': async (payload: Payload, ctx: IpcContext) => (
+    transcriptGlossary.updateEntry(
+      ctx.userId,
+      requireText(payload?.id, 'id', 128),
+      { wrong: payload?.wrong, correct: payload?.correct, kind: payload?.kind, riskLevel: payload?.riskLevel },
+    )
+  ),
+
+  'transcript.glossary.import': async (payload: Payload, ctx: IpcContext) => {
+    // 面板可以传已解析的 entries（预览后），也可以直接传 CSV/JSON 文本。
+    const text = typeof payload?.text === 'string' ? payload.text : '';
+    let body: unknown = payload?.payload ?? payload;
+    let skippedByParser = 0;
+    if (text.trim()) {
+      const parsed = transcriptGlossaryImport.parseGlossaryImportText(text);
+      body = { entries: parsed.entries };
+      skippedByParser = parsed.skipped;
+    }
+    const result = transcriptGlossary.importGlossary(ctx.userId, body, {
       mode: payload?.mode === 'replace' ? 'replace' : 'merge',
-    }),
-  }),
+    });
+    return { ...result, skipped: result.skipped + skippedByParser };
+  },
+
+  /** 导入预览：只解析，不落盘。面板用它算“会新增/更新多少”。 */
+  'transcript.glossary.parseImport': async (payload: Payload) => {
+    const text = typeof payload?.text === 'string' ? payload.text : '';
+    const parsed = transcriptGlossaryImport.parseGlossaryImportText(text);
+    return { ok: true, ...parsed };
+  },
+
+  /** 选一个本地 CSV/JSON 文件，读成文本交给面板（不直接写词表）。 */
+  'transcript.glossary.pickImportFile': async () => {
+    const { dialog } = await import('electron');
+    const fs = await import('node:fs');
+    const picked = await dialog.showOpenDialog({
+      title: '选择词表文件',
+      properties: ['openFile'],
+      filters: [{ name: 'CSV / JSON', extensions: ['csv', 'json', 'txt'] }],
+    });
+    if (picked.canceled || !picked.filePaths.length) return { ok: false, canceled: true };
+    const file = picked.filePaths[0];
+    const stat = fs.statSync(file);
+    if (stat.size > 5 * 1024 * 1024) throw new Error('glossary import file is too large (max 5 MB)');
+    return { ok: true, text: fs.readFileSync(file, 'utf8'), path: file };
+  },
+
+  /** 清空个人词表：先备份，备份失败不清空。 */
+  'transcript.glossary.clear': async (_payload: Payload, ctx: IpcContext) => (
+    transcriptGlossary.clearGlossary(ctx.userId)
+  ),
 
   'transcript.glossary.export': async (payload: Payload, ctx: IpcContext) => ({
     bundle: transcriptGlossary.exportGlossary(ctx.userId, { includePeople: payload?.includePeople === true }),
@@ -883,9 +959,20 @@ export const invokeHandlers = {
       result.applied.map((a) => a.entryRef),
       { docId, runId: run.runId },
     );
-    // Applying current material never learns a lasting correction pair.
+    // 用户确认过的「新错形 → 正确写法」进入学习账本；达到阈值后升级为全局词。
+    // 已在词表里的条目不会重复学习；学习失败不影响本次正文应用。
+    const learning = await import('../features/transcript_glossary_learning');
+    const learned = await learning.recordConfirmedCorrections(ctx.userId,
+      result.applied
+        .filter((a) => a.action === 'replace' && (acceptedIds ?? []).includes(a.entryRef))
+        .map((a) => ({
+          wrong: a.wrong,
+          correct: a.correct,
+          kind: entries.find((e) => e.id === a.entryRef)?.kind || 'term',
+        })));
     const glossaryWrites = { created: 0, updated: 0, skipped: 0 };
-    return { run, result, denied: scan.denied, glossaryWrites, droppedModels, receipts };
+    return { run, result, denied: scan.denied, glossaryWrites, droppedModels, receipts,
+      learned: learned.learned, learningSettings: learned.settings };
   },
 
   /**

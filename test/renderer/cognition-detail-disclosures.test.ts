@@ -13,8 +13,10 @@ const fold = (html: string, key: string) => html.match(new RegExp(`<details[^>]*
 it('collapses library relations and sources, retaining links and leaving other entry points unchanged', () => {
   const loaded = loadCognitionAssets({ assets: [asset, { ...asset, id: 'synthetic-peer', title: '关联检查规则' }] });
   const html = loaded.ns.renderLibraryAssetDetail(asset);
-  expect(fold(html, 'related')).toBeTruthy(); expect(fold(html, 'related')).not.toContain(' open');
-  expect(fold(html, 'sources')).toBeTruthy(); expect(fold(html, 'sources')).not.toContain(' open');
+  expect(html).toContain('<section class="ca-library-related">');
+  expect(html).toContain('<section class="ca-review-evidence">');
+  expect(fold(html, 'related')).toBeUndefined();
+  expect(fold(html, 'sources')).toBeUndefined();
   expect(html).toContain('data-act="go-inbox-asset"'); expect(html).toContain('data-id="synthetic-peer"');
   expect(html).toContain('data-act="open-review-source"'); expect(html).toContain('data-id="synthetic-source"');
   expect(fold(loaded.ns.renderLibraryAssetDetail({ ...asset, relations: [] }), 'related')).toBeUndefined();
@@ -32,18 +34,24 @@ it('opens source disclosures for cognition, ontology, organization and asset-app
     sources: [{ head: { id: asset.id, scope: 'general' }, content: asset }], ontologyAfter: { records: {} }, ontologyBaseline: {}, ontologyChanges: [],
     draft: { operation: 'merge', reason: '合成整理依据', outputs: [{ title: asset.title, statement: asset.statement,
       sourceAssetIds: [asset.id], excerpts: [{ assetId: asset.id, quote: '合成原文摘录' }], ontologyRecordIds: [] }] } } };
-  const loaded = loadCognitionAssets({ assets: [asset] }, { name: 'activity' });
-  for (const item of [candidate, ontology, organization]) {
+  const loaded = loadCognitionAssets({ assets: [asset] }, { name: 'activity', candidateId: candidate.id });
+  for (const item of [candidate, organization]) {
     const html = loaded.ns.candidate.formCard(item, { compact: true });
-    expect(fold(html, 'sources')).toContain(' open');
+    expect(html).toContain('<section class="ca-review-evidence">');
+    expect(fold(html, 'sources')).toBeUndefined();
     expect(html).toContain('data-act="open-review-source"');
-    expect(html.match(/data-detail-fold-key="sources"/g)).toHaveLength(1);
   }
+  const ontologyHtml = loaded.ns.candidate.formCard(ontology, { compact: true });
+  expect(fold(ontologyHtml, 'sources')).toContain(' open');
+  expect(ontologyHtml).toContain('data-act="open-review-source"');
+  expect(ontologyHtml.match(/data-detail-fold-key="sources"/g)).toHaveLength(1);
   expect(fold(loaded.ns.candidate.formCard(organization), 'sources')).toBeUndefined();
   loaded.store.assetApprovals = [{ id: 'synthetic-approval', assetId: asset.id, baselineVersion: '1', state: 'pending',
     fields: ['statement'], payload: { statement: '检查前核对编号。' }, reason: '合成审批依据' }];
-  loaded.store.route.approvalId = 'synthetic-approval';
-  expect(fold(loaded.render(), 'sources')).toContain(' open');
+  loaded.store.route = { name: 'activity', approvalId: 'synthetic-approval' };
+  const approval = loaded.render();
+  expect(approval).toContain('<section class="ca-review-evidence">');
+  expect(fold(approval, 'sources')).toBeUndefined();
 });
 
 it.each(['unavailable', 'read_failed', 'changed', 'ambiguous', 'unmatched'])('keeps %s source messages above the fold, preserving usable sources and their actions', state => {
@@ -67,7 +75,8 @@ it('keeps evidence insufficiency outside the activity source fold without changi
   const loaded = loadCognitionAssets({}, { name: 'activity' });
   const html = loaded.ns.candidate.formCard({ ...candidate, evidenceRefs: [{ ...source, degraded: true }] }, { compact: true });
   expect(html).toContain('来源待核对');
-  expect(html.indexOf('来源待核对')).toBeLessThan(html.indexOf('data-detail-fold-key="sources"'));
+  expect(html.indexOf('ca-review-evidence')).toBeLessThan(html.indexOf('来源待核对'));
+  expect(html.indexOf('来源待核对')).toBeLessThan(html.indexOf('data-act="cand-adopt-with-form"'));
   expect(html).toContain('data-act="cand-adopt-with-form"');
 });
 

@@ -43,6 +43,8 @@ export interface ActionApprovalInput {
   /** SHA-256 of the exact worker-side action intent; never shown to the user. */
   fingerprint: string;
   signal?: AbortSignal | null;
+  /** Optional provider deadline. May shorten, never extend, the host approval lifetime. */
+  expiresAt?: number;
 }
 
 export type ActionApprovalResult =
@@ -182,6 +184,7 @@ function clearPending(item: PendingApproval): void {
 }
 
 async function settlePending(item: PendingApproval, decision: ActionApprovalDecision | 'expired' | 'cancelled' | 'unavailable'): Promise<void> {
+  if (decision === 'approve' && Date.now() >= item.expiresAt) decision = 'expired';
   if (!pending.delete(item.requestId)) return;
   clearPending(item);
   if (decision === 'approve') {
@@ -216,12 +219,14 @@ export async function requestActionApproval(input: ActionApprovalInput): Promise
   if (input.signal?.aborted) return { approved: false, code: 'E_ACTION_APPROVAL_CANCELLED' };
 
   const requestId = `approval-${crypto.randomBytes(12).toString('hex')}`;
-  const expiresAt = Date.now() + ACTION_APPROVAL_TTL_MS;
+  if (input.expiresAt !== undefined && !Number.isFinite(input.expiresAt)) return { approved: false, code: 'E_ACTION_APPROVAL_INVALID' };
+  const expiresAt = Math.min(Date.now() + ACTION_APPROVAL_TTL_MS, input.expiresAt ?? Infinity);
+  if (expiresAt <= Date.now()) return { approved: false, code: 'E_ACTION_APPROVAL_EXPIRED' };
   return new Promise<ActionApprovalResult>((resolve) => {
     const timer = setTimeout(() => {
       const item = pending.get(requestId);
       if (item) void settlePending(item, 'expired');
-    }, ACTION_APPROVAL_TTL_MS);
+    }, Math.max(1, expiresAt - Date.now()));
     timer.unref?.();
     const item: PendingApproval = { input, requestId, expiresAt, timer, resolve };
     const onAbort = () => { void settlePending(item, 'cancelled'); };

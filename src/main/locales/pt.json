@@ -42,7 +42,10 @@
   "cognition.effect_result_unavailable": "A mensagem ou os arquivos reais estão ausentes, alterados ou incompletos; ainda não é possível avaliar a melhoria.",
   "ontology.operation.required_sections_missing": "O arquivo não foi gravado: faltam seções obrigatórias com conteúdo: {sections}. Complete o conteúdo e tente novamente.",
   "ontology.operation.conditions_unresolved": "O arquivo não foi gravado: uma condição obrigatória ou exceção desta operação ainda não foi esclarecida. Verifique a regra antes e não informe que o conteúdo foi salvo.",
+  "ontology.operation.adapter_missing": "A ação foi bloqueada: não há verificação disponível para este requisito. Revise o requisito aplicável; não ignore a verificação nem informe sucesso.",
   "ontology.operation.preflight_unavailable": "O arquivo não foi gravado: não foi possível verificar as regras aplicáveis. Tente novamente mais tarde; não ignore a verificação nem informe que o arquivo foi salvo.",
+  "transcript.confirm_continue": "As correções da transcrição foram confirmadas. Continue desta etapa.",
+  "custom_providers.model_output_limit": "A saída máxima de {model} não pode exceder {limit} tokens.",
   "agent.cli.project_dir.label": "Diretório do projeto",
   "agent.default_name": "Agente sem título",
   "agent.run_failed": "⚠️ Falha na execução do agente: {message}",
@@ -284,6 +287,8 @@
   "expense_agent.submit.detail": "Caso: {case}\\nImpressão dos materiais: {hash}\\n\\nIsso cria uma solicitação de aprovação no Feishu. Não aprova o pagamento; os aprovadores designados revisam no Feishu.",
   "expense_agent.submit.unavailable": "Não foi possível mostrar a confirmação; nada foi enviado.",
   "expense_agent.submit.cancelled": "O envio foi cancelado; nenhum dado foi enviado ao Feishu.",
+  "cogseed.transcript_correction_incomplete": "A correção da transcrição está incompleta. A geração da ata foi interrompida. Resolva o problema antes de continuar.",
+  "cogseed.transcript_confirmation_required": "A correção da transcrição precisa de confirmação. A geração da ata foi interrompida. Confirme as correções antes de continuar.",
   "cogseed.runtime_failed": "O agente não conseguiu concluir esta resposta. Tente novamente.",
   "messaging.wake_card.noop_title": "Sem efeito",
   "messaging.wake_card.noop_detail": "Esta solicitação de ativação não está mais pendente de aprovação (pode já estar aprovada e em execução); este clique não alterou nada.",
@@ -365,5 +370,9 @@
   "a2a.reception.answer_failed": "Não consegui responder isso agora — pergunte novamente mais tarde.",
   "a2a.reception.pending_reply": "Este assunto precisa da minha confirmação; respondo em breve.",
   "a2a.reception.shell_actor": "Assistente de recepção A2A",
-  "a2a.reception.shell_scope": "Executar este comando uma vez no espaço de trabalho de recepção {workspace}; válido apenas para esta execução."
+  "a2a.reception.shell_scope": "Executar este comando uma vez no espaço de trabalho de recepção {workspace}; válido apenas para esta execução.",
+  "cogseed.transcript_scope_mismatch": "A correção não iniciou: a sessão de execução não corresponde ao registro da tarefa. A geração da ata foi interrompida. Atualize o runtime e tente novamente.",
+  "cognition.edit.status_deleted": "Excluído",
+  "cognition.edit.status_revoked": "Revogado",
+  "cognition.edit.status_purged": "Removido"
 }

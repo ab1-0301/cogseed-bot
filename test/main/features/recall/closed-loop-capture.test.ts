@@ -102,9 +102,12 @@ beforeEach(async () => {
     content: [],
     meta: { aborted: false },
   });
+  // The sweep settles only after admitted capture tasks settle. This test runs
+  // captures explicitly, so the scheduler handle must resolve immediately
+  // instead of holding the sweep pending forever.
   mocks.scheduleBootBackground.mockImplementation(() => ({
     cancel: vi.fn(),
-    promise: new Promise<void>(() => {}),
+    promise: Promise.resolve(),
   }));
 });
 
@@ -112,7 +115,7 @@ afterEach(async () => {
   vi.useRealTimers();
   if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previousRoot;
-  await fs.rm(temporaryRoot, { recursive: true, force: true });
+  await fs.rm(temporaryRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 async function modules() {
@@ -133,6 +136,16 @@ const semanticOptions = {
     if (normalized.includes('calendar') || normalized.includes('meeting')) return [0, 1];
     return [0, 0];
   }),
+  // Free-text applicability is adjudicated by the host. The fixture returns a
+  // complete, quote-backed verdict for exactly the candidates it was asked about.
+  assessApplicability: async (message: string) => {
+    const payload = JSON.parse(message) as { currentTask: string; candidates: Array<{ assetId: string; version: string; statement: string }> };
+    return JSON.stringify({ decisions: payload.candidates.map((row) => ({
+      assetId: row.assetId, version: row.version, verdict: 'applicable',
+      reason: 'The task explicitly names the migration rollback condition.',
+      taskQuote: payload.currentTask, assetQuote: row.statement, rank: 1,
+    })) });
+  },
 };
 
 async function runNightlyProposal() {

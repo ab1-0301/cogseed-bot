@@ -38,11 +38,13 @@ unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_DEFAULT_MODEL
 # inherited by `open`-launched app instances; never let it leak into the app.
 unset ELECTRON_RUN_AS_NODE
 
-# Hub 服务地址：源码运行默认走代码内的 dev 默认值（本地 Hub 服务
-# http://localhost:3000）。需要连共享 Hub 时显式导出：
+# Hub 服务地址：源码运行会**自动选择** —— 先探生产，生产不可用再探本地，
+# 结果在启动时缓存一次（src/main/features/service_origins.ts）。
+# 需要强制指定时显式导出，优先级高于自动选择：
 #   COGSEED_HUB_API_BASE=https://<hub-host> ./run.sh
-# 这里刻意不再提供默认值——源码树不携带非归属域名，而硬编码一个开源占位符
-# 只会让源码运行也连不上服务。打包产物走 build-info.json 里的注入值。
+# 教育平台同理：EDUSEED_PLATFORM_BASE_URL=https://<host>/edu
+# 该机制只服务 dev / unknown 通道；release 与 packaged-dev 不参与
+# —— 发布包绝不会因为"连不上生产"而回退去连本机端口。
 
 if [ ! -f "$APP_DIR/package.json" ]; then
   echo "[CogSeed] $APP_DIR/package.json not found; check the project directory layout." >&2

@@ -29,7 +29,7 @@ import {
   removeRoleTemplateValuesForRecallAsset,
 } from '../personal_ontology_contract';
 import { routeCandidateToField, type RouteDecision } from '../personal_ontology_router';
-import { listAbilityAssets } from './asset-service';
+import { abilityAssetActiveVersion, listAbilityAssets, matchesAbilityAssetActiveVersion, readAbilityAsset } from './asset-service';
 import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import type { RecallJsonRecord } from './types';
@@ -85,6 +85,8 @@ export interface PersonalProfileSyncDependencies {
   listCatalog?: (userId: string) => Promise<TemplateCatalogEntry[]>;
   routeAsset?: (userId: string, statement: string, catalog: TemplateCatalogEntry[]) => Promise<RouteDecision>;
   appendFieldValue?: typeof appendRoleTemplateFieldValue;
+  /** Re-read the source asset inside the PO write lock; tests inject this. */
+  readAsset?: (userId: string, assetId: string) => Promise<RecallAbilityAssetRecord | undefined>;
   writeProfileEntry?: typeof _legacyEnsurePersonalProfileEntry;
 }
 
@@ -296,7 +298,7 @@ async function syncAsset(
   userId: string,
   asset: RecallAbilityAssetRecord,
   catalog: TemplateCatalogEntry[],
-  deps: Required<Pick<PersonalProfileSyncDependencies, 'routeAsset' | 'appendFieldValue'>>,
+  deps: Required<Pick<PersonalProfileSyncDependencies, 'routeAsset' | 'appendFieldValue' | 'readAsset'>>,
   target?: PersonalProfileTarget,
 ): Promise<'written' | 'skipped' | 'unmatched' | { failed: string }> {
   if (!isEligibleTemplateAsset(asset)) return 'skipped';
@@ -364,7 +366,11 @@ async function syncAsset(
     // and detach the @asset marker from its value.
     const projectionValue = String(asset.statement || '').replace(/[\r\n]+/g, ' ').replace(/[\t ]+/g, ' ').trim();
     if (!projectionValue) throw new Error('personal asset statement is empty');
-    const write = await deps.appendFieldValue(userId, fieldRef, projectionValue, '智能', undefined, asset.id);
+    const write = await deps.appendFieldValue(userId, fieldRef, projectionValue, '智能', undefined, asset.id, async () => {
+      const current = await deps.readAsset(userId, asset.id).catch(() => undefined);
+      return Boolean(current) && current.status === 'active' && current.type === 'personal'
+        && matchesAbilityAssetActiveVersion(current, abilityAssetActiveVersion(asset));
+    });
     if (!write.ok) throw new Error(write.error || 'profile field write failed');
 
     // 回执记「值实际落在哪」。fieldRef 是持久化的，schema 改名/移动之后 placement
@@ -427,6 +433,7 @@ export async function syncPersonalProfileFromRecallAssets(
   const listCatalog = dependencies.listCatalog || listTemplateFileCatalog;
   const routeAsset = dependencies.routeAsset || routeCandidateToField;
   const appendFieldValue = dependencies.appendFieldValue || appendRoleTemplateFieldValue;
+  const readAsset = dependencies.readAsset || readAbilityAsset;
   // 画像记忆桥退役：背景块已从资产库渲染（profile-block），
   // 真实写入器只经 dependencies 注入（单测锁旧单元行为 / 回滚用）；生产默认
   // 路径如实记 skipped。退役期的默认实现是个 no-op——却返回 ok 并伪造 record，
@@ -490,7 +497,7 @@ export async function syncPersonalProfileFromRecallAssets(
   }
 
   for (const asset of personalAssets) {
-    const outcome = await syncAsset(userId, asset, catalog, { routeAsset, appendFieldValue }, options.target);
+    const outcome = await syncAsset(userId, asset, catalog, { routeAsset, appendFieldValue, readAsset }, options.target);
     if (outcome === 'written') result.written += 1;
     else if (outcome === 'skipped') result.skipped += 1;
     else if (outcome === 'unmatched') result.unmatched += 1;

@@ -189,11 +189,13 @@ app.whenReady().then(async () => {
     const afterCancel = await assets.readAbilityAsset(uid, current.id);
     record('cancel leaves body/version/ontology/history unchanged', afterCancel.version === beforeCancel.version && afterCancel.statement === beforeCancel.body && ontology.readOntologyDocument(uid).revision === beforeCancel.ontologyRevision && (await assets.listAbilityAssetVersions(uid, current.id)).length === beforeCancel.versions);
     await js(`(async () => { setView('recall'); await CogAssets.reload(); CogAssets.router.go({ name: 'overview', assetId: 'aa-preference' }); })()`);
+    await js(`(() => { const details = document.querySelector('.ca-review-history'); if (details) details.open = true; })()`);
     await click('[data-act="library-show-versions"]');
     await waitFor('version compare dialog', () => js(`!!document.querySelector('.ui-modal .ca-library-versions')`));
     record('one comparison explanation, with both real versions', await js(`(() => { const el = document.querySelector('.ui-modal .ca-library-versions'); return el.querySelectorAll('.ca-prototype-notice strong').length === 1 && el.textContent.includes('先列结论') && el.textContent.includes('先给结论'); })()`));
     await key('Escape');
     record('Escape closes compare dialog', await js(`!document.querySelector('.ui-modal .ca-library-versions')`));
+    await js(`(() => { const details = document.querySelector('.ca-review-history'); if (details) details.open = true; })()`);
     await click('[data-act="library-show-records"]');
     await waitFor('management records dialog', () => js(`!!document.querySelector('.ui-modal .ca-library-records')`));
     record('production records dialog rereads the actual edit audit', await js(`CogAssets.store.assetTimeline?.items.some(row => String(row.summary || '').includes('cognition_edit:')) && !!document.querySelector('.ui-modal .ca-library-records')`));

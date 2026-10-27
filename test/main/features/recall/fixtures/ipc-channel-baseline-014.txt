@@ -144,6 +144,7 @@ conversations.attachments.delete
 conversations.attachments.import
 conversations.attachments.list
 conversations.attachments.pickAndUpload
+conversations.attachments.pickAndUploadDir
 conversations.attachments.upload
 conversations.autoTaskCounts
 conversations.clone

@@ -11,8 +11,9 @@ import type { CaptureContextSummary } from './capture-context-summary';
 
 /** A fresh explicit grant permits only complete, supported nightly formations.
  * This establishes permission to retain cognition, never evidence of effectiveness. */
-export interface NightlyAutomaticApprovalOptions { semanticSupport?: 'check' | 'cached_only' }
+export interface NightlyAutomaticApprovalOptions { semanticSupport?: 'check' | 'cached_only'; signal?: AbortSignal }
 export async function evaluateNightlyAutomaticApproval(userId: string, candidate: RecallCandidateRecord, options: NightlyAutomaticApprovalOptions = {}): Promise<AutomaticCandidateReview> {
+  options.signal?.throwIfAborted();
   const settings = await readRecallCaptureSettings(userId);
   const reasons: string[] = [];
   const capture = candidate.captureProvenance
@@ -96,6 +97,7 @@ export async function evaluateNightlyAutomaticApproval(userId: string, candidate
       // The shared lookup tolerates individual failed comparison embeddings.
       // Automatic confirmation needs every relevant comparison to be available.
       for (const text of [...peers.map(other => other.judgment), ...comparableAssets.map(asset => asset.statement)]) {
+        options.signal?.throwIfAborted();
         if (!await embedForDedup(userId, text)) { reasons.push('semantic_conflict_check_unavailable'); break; }
       }
       const outcome = await findSemanticDuplicate(userId, { text: candidate.judgment,
@@ -106,10 +108,11 @@ export async function evaluateNightlyAutomaticApproval(userId: string, candidate
     }
   }
   if (!reasons.length) {
-    const support = await ensureNightlySemanticSupport(userId, candidate, settings.autoApprovalEpoch!, { cachedOnly: options.semanticSupport === 'cached_only' });
+    const support = await ensureNightlySemanticSupport(userId, candidate, settings.autoApprovalEpoch!, { cachedOnly: options.semanticSupport === 'cached_only', signal: options.signal });
     if (support !== 'supported') reasons.push(support === 'unsupported' ? 'candidate_semantic_support_failed'
       : support === 'stale' ? 'candidate_semantic_support_changed' : 'candidate_semantic_support_unavailable');
   }
+  options.signal?.throwIfAborted();
   if (hasSummaryUncertainty && reasons.length) reasons.push('conversation_has_unresolved_questions');
   return { policyVersion: 1, eligible: reasons.length === 0, reasons, checkedAt: new Date().toISOString(), policyEpoch: settings.autoApprovalEpoch };
 }
@@ -134,7 +137,8 @@ async function recordAutomaticHold(userId: string, expected: RecallCandidateReco
 }
 
 /** Orchestrator entry. Failed or conflicting automation remains reviewable. */
-export async function tryAutomaticallyApproveRecallCandidate(userId: string, candidateId: string): Promise<{
+export async function tryAutomaticallyApproveRecallCandidate(userId: string, candidateId: string,
+  options: { signal?: AbortSignal; recoverOnly?: boolean } = {}): Promise<{
   candidate: RecallCandidateRecord; approved: boolean; reasons: string[]; asset?: RecallCandidatePromotionResult['asset'];
 }> {
   const { readRecallCandidate, promoteRecallCandidate, recoverRecallCandidatePromotion, confirmRecallOntologyCandidate } = await import('./candidate-service');
@@ -142,16 +146,18 @@ export async function tryAutomaticallyApproveRecallCandidate(userId: string, can
   const recovered = await recoverRecallCandidatePromotion(userId, candidateId);
   if (recovered) return { candidate: recovered.candidate, asset: recovered.asset, approved: false, reasons: ['existing_commit_recovered'] };
   if (candidate.status === 'confirmed' || candidate.status === 'integrated') return { candidate, approved: false, reasons: ['already_confirmed'] };
-  const review = await evaluateNightlyAutomaticApproval(userId, candidate);
+  if (options.recoverOnly) return { candidate, approved: false, reasons: ['recovery_only'] };
+  const review = await evaluateNightlyAutomaticApproval(userId, candidate, { signal: options.signal });
   if (!review.eligible) return { candidate: await recordAutomaticHold(userId, candidate, review), approved: false, reasons: review.reasons };
   try {
     if (candidate.proposalTarget === 'ontology') {
-      const result = await confirmRecallOntologyCandidate(userId, candidateId, { actor: 'system' });
+      const result = await confirmRecallOntologyCandidate(userId, candidateId, { actor: 'system', signal: options.signal });
       return { candidate: result.candidate, approved: true, reasons: [] };
     }
-    const result = await promoteRecallCandidate(userId, candidateId, { actor: 'system', provenance: 'capture' });
+    const result = await promoteRecallCandidate(userId, candidateId, { actor: 'system', provenance: 'capture', signal: options.signal });
     return { candidate: result.candidate, asset: result.asset, approved: true, reasons: [] };
   } catch (error) {
+    if ((error as Error).name === 'AbortError' || (error as { code?: string }).code === 'ABORT_ERR') throw error;
     const reasons = error instanceof NightlyAutomaticApprovalHeldError
       ? error.reasons : [(error as { code?: string }).code || 'automatic_confirmation_failed'];
     return { candidate: await recordAutomaticHold(userId, candidate, {

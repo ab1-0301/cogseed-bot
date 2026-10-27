@@ -139,8 +139,11 @@ export interface ReconcileResult {
 
 export interface MarketplaceReconcileOptions {
   shouldContinue?: () => boolean;
-  /** Skip network-heavy server catalog checks when a recent startup attempt already ran. */
+  /** Skip network-heavy server catalog checks when a recent check already succeeded. */
   minIntervalMs?: number;
+  /** After a failed check, how long further triggers stay skipped (capped by `minIntervalMs`).
+   *  Defaults to `minIntervalMs`. A failure must not hold the full success window. */
+  failureBackoffMs?: number;
   /** Ignore `minIntervalMs`; used by explicit user actions and short retry loops. */
   force?: boolean;
 }
@@ -252,6 +255,21 @@ export function setDefaultInstallSeedStatus(active: boolean): void {
   }
 }
 
+/**
+ * 按触发原因给出 `checkServerUpdatesForInstalls` 的闸门参数。
+ *
+ * - `interval`：定时器本身就是 `intervalMs` 节奏，不再过同长的闸门。零余量时，本轮走到闸门比
+ *   上轮早几毫秒（准备耗时有波动）就会被跳过，实际节奏退化成两倍。
+ * - `retry`：失败后 `retryDelayMs` 才来，不再受失败退避限制；成功闸门照旧。
+ * - 其它（启动、打开目录页）：成功后 `intervalMs` 内去重；失败只挡 `retryDelayMs`。
+ */
+export function serverCheckGateForReason(
+  reason: string, intervalMs: number, retryDelayMs: number,
+): Pick<MarketplaceReconcileOptions, 'minIntervalMs' | 'failureBackoffMs'> {
+  if (reason === 'interval') return { minIntervalMs: 0 };
+  return { minIntervalMs: intervalMs, failureBackoffMs: reason === 'retry' ? 0 : retryDelayMs };
+}
+
 /** Pre-reconcile step: sync the local cloud manifest against the server catalog. For every
  *  installed item, look up the server's current (version, updated_at/published_at). When the server has
  *  newer values, write them back into the manifest — the subsequent `reconcileInstalls` pass
@@ -267,14 +285,17 @@ export function setDefaultInstallSeedStatus(active: boolean): void {
 export async function checkServerUpdatesForInstalls(
   uid: string,
   opts: MarketplaceReconcileOptions = {},
-): Promise<{ updated_agents: number; updated_skills: number; skipped?: boolean }> {
+): Promise<{ updated_agents: number; updated_skills: number; skipped?: boolean; failed?: boolean }> {
   try { _assertContinue(opts); } catch { return { updated_agents: 0, updated_skills: 0 }; }
   const manifest = await readInstalls(uid);
   if (manifest.agents.length === 0 && manifest.skills.length === 0) {
     return { updated_agents: 0, updated_skills: 0 };
   }
   const minIntervalMs = Number.isFinite(opts.minIntervalMs) ? Math.max(0, Number(opts.minIntervalMs)) : 0;
-  if (!opts.force && _serverCheckRecentlyAttempted(uid, minIntervalMs)) {
+  const failureBackoffMs = Number.isFinite(opts.failureBackoffMs)
+    ? Math.max(0, Number(opts.failureBackoffMs))
+    : minIntervalMs;
+  if (!opts.force && _serverCheckRecentlyAttempted(uid, minIntervalMs, failureBackoffMs)) {
     log.info('server-check skipped: checked recently');
     return { updated_agents: 0, updated_skills: 0, skipped: true };
   }
@@ -291,7 +312,7 @@ export async function checkServerUpdatesForInstalls(
     ]);
   } catch (err) {
     log.warn(`server-check fetch failed (offline?): ${(err as Error).message}`);
-    return { updated_agents: 0, updated_skills: 0 };
+    return { updated_agents: 0, updated_skills: 0, failed: true };
   }
   try { _assertContinue(opts); } catch { return { updated_agents: 0, updated_skills: 0 }; }
 
@@ -472,11 +493,16 @@ function _writeLocalState(uid: string, patch: ReconcileLocalState): void {
   }
 }
 
-function _serverCheckRecentlyAttempted(uid: string, minIntervalMs: number, now = Date.now()): boolean {
+// 成功才占满 `minIntervalMs`；失败只挡 `failureBackoffMs`，否则一次断网会让之后 6 小时都不再问 Hub。
+function _serverCheckRecentlyAttempted(
+  uid: string, minIntervalMs: number, failureBackoffMs: number, now = Date.now(),
+): boolean {
   if (minIntervalMs <= 0) return false;
   const state = _readLocalState(uid);
-  const attemptedAt = Number(state.server_check_attempted_at || state.server_check_succeeded_at || 0);
-  return attemptedAt > 0 && now - attemptedAt < minIntervalMs;
+  const succeededAt = Number(state.server_check_succeeded_at || 0);
+  if (succeededAt > 0 && now - succeededAt < minIntervalMs) return true;
+  const attemptedAt = Number(state.server_check_attempted_at || 0);
+  return attemptedAt > 0 && now - attemptedAt < Math.min(minIntervalMs, failureBackoffMs);
 }
 
 function _markServerCheckAttempt(uid: string): void {
@@ -572,7 +598,7 @@ export async function reconcileInstalls(
   // server download URL. Exclude them before creating pull tasks so fetch never receives an
   // empty URL and the reconcile result cannot report a spurious failed pull.
   const agentsNeedingPull = manifest.agents.filter(
-    (r) => _isInstallRowAppCompatible(r, 'agent') && !!r.agent_json_url && _agentNeedsPull(uid, r),
+    (r) => _isInstallRowAppCompatible(r, 'agent') && _agentRowHasServerSource(r) && _agentNeedsPull(uid, r),
   );
   const skillsNeedingPull = manifest.skills.filter(
     (r) => _isInstallRowAppCompatible(r, 'skill') && _skillRowHasServerSource(r) && _skillNeedsPull(uid, r),
@@ -632,7 +658,18 @@ export async function reconcileInstalls(
   const agentTasks = agentsNeedingPull.map(async (row) => {
     try {
       _assertContinue(opts);
-      await _pullAgent(uid, row, opts);
+      if (row.agent_json_url) {
+        await _pullAgent(uid, row, opts);
+      } else {
+        // 新格式（`agent-package-v1`）没有可下载的 URL：与「更新」同一条完整安装路径，
+        // 按 `{content_id, version}` 经 B-02 取包、依赖一并补齐。默认安装的种子行、
+        // 别的设备同步来的行都靠这里落地（Hub 待改清单 §5）。
+        await installMarketplaceAgent(row.id, {
+          version: row.version, published_at: row.published_at,
+          ...(typeof row.updated_at === 'number' ? { updated_at: row.updated_at } : {}),
+          ...(row.min_app_version ? { min_app_version: row.min_app_version } : {}),
+        });
+      }
       clearAgentUpdateFailure(uid, row.id);
       pulled_agents++;
       bumpProgress();
@@ -918,6 +955,14 @@ function _agentPrivateSkillsExist(uid: string, id: string): boolean {
  */
 function _skillRowHasServerSource(row: SkillInstall): boolean {
   return row.seed_source !== 'builtin' && row.seed_source !== 'resource';
+}
+
+/**
+ * Agent 行是否有服务端来源：旧格式看 `agent_json_url`；没有 URL 的行只要**不是随包内置种子**，
+ * 就按新格式经完整安装取包（与 `_skillRowHasServerSource` 同一口径）。
+ */
+function _agentRowHasServerSource(row: AgentInstall): boolean {
+  return !!row.agent_json_url || (row.seed_source !== 'builtin' && row.seed_source !== 'resource');
 }
 
 function _skillNeedsPull(uid: string, row: SkillInstall): boolean {
@@ -1350,7 +1395,10 @@ async function _pullAgentLocked(uid: string, row: AgentInstall, opts: Marketplac
       state?: string;
       min_app_version?: string;
       minAppVersion?: string;
-    }>('/marketplace/agents/detail', { id: row.id });
+    }>('/marketplace/agents/detail',
+      // Hub 要求 content_id + version（B-05），旧版只认 id：两者都带。
+      row.version ? { id: row.id, content_id: row.id, version: row.version } : { id: row.id },
+    );
     const minAppVersion = _normalizeMinAppVersion(fresh, fresh.agent_json);
     current = {
       ...row,

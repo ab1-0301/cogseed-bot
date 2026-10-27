@@ -195,6 +195,42 @@ describe('marketplace reconcile', () => {
     }
   });
 
+  it('新格式 Agent 行没有 URL、本机缺内容 → 走完整安装落地；随包种子行仍不动（Hub 待改清单 §5）', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected network request'));
+    writeManifest({
+      version: 1,
+      agents: [
+        // 默认安装 / 别的设备同步来的新格式行：没有 agent_json_url，本机也还没有内容
+        { id: 'pkg-default', version: '1.2.0', published_at: 100, updated_at: 120, agent_json_url: '', installed_at: 100, default_install: true },
+        { id: 'builtin-agent', version: '1.0.0', published_at: 0, agent_json_url: '', installed_at: 100, seed_source: 'builtin' },
+      ],
+      skills: [],
+    });
+    installAgentMock.mockResolvedValue({ ok: true, id: 'pkg-default' });
+
+    try {
+      const reconcile = await import('../../../src/main/features/marketplace_reconcile');
+      await expect(reconcile.reconcileInstalls('u1')).resolves.toMatchObject({ pulled_agents: 1, failed: [] });
+      expect(installAgentMock).toHaveBeenCalledTimes(1);
+      expect(installAgentMock.mock.calls[0][0]).toBe('pkg-default');
+      expect(installAgentMock.mock.calls[0][1]).toMatchObject({ version: '1.2.0', published_at: 100, updated_at: 120 });
+      expect(fetchSpy).not.toHaveBeenCalled(); // 不会拿空串去下载
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('新格式 Agent 补装失败 → 记入 failed，不抛出', async () => {
+    writeManifest({
+      version: 1,
+      agents: [{ id: 'pkg-default', version: '1.2.0', published_at: 100, agent_json_url: '', installed_at: 100 }],
+      skills: [],
+    });
+    installAgentMock.mockRejectedValue(new Error('network down'));
+    const reconcile = await import('../../../src/main/features/marketplace_reconcile');
+    await expect(reconcile.reconcileInstalls('u1')).resolves.toMatchObject({ pulled_agents: 0, failed: ['agent:pkg-default'] });
+  });
+
   it('marks an installed item stale when updated_at changes even if version and published_at do not', async () => {
     postJsonMock.mockImplementation(async (p: string) => {
       if (p === '/marketplace/agents/list') {

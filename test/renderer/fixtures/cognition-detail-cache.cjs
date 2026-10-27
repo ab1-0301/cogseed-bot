@@ -47,6 +47,10 @@ async function activate(selector) {
   await js(`document.querySelector(${JSON.stringify(selector)}).focus()`);
   await key('Enter');
 }
+async function openHistory() {
+  // Detail deep links live in the collapsed "versions and usage" disclosure.
+  await js(`(() => { const details = document.querySelector('.ca-review-history'); if (details) details.open = true; })()`);
+}
 async function capture(name) {
   await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
   const file = path.join(temporary, name + '.png');
@@ -79,6 +83,7 @@ app.whenReady().then(async () => {
     await Promise.race([bootReady, delay(15000).then(() => { throw new Error('production renderer boot did not complete'); })]);
     await js(`(async()=>{await loadRendererFeature('recall');setView('recall');await CogAssets.loadRoute();CogAssets.router.go({name:'overview',assetId:'asset-first'});})()`);
     await waitFor('library detail', () => js(`!!document.querySelector('[data-act="library-show-sources"]')`));
+    await openHistory();
     await activate('[data-act="library-show-sources"]');
     await waitFor('readable source', () => js(`document.querySelector('.ca-library-sources')?.textContent.includes('可以识别的合成来源摘录')`));
     await capture('sources-readable-desktop');
@@ -97,6 +102,7 @@ app.whenReady().then(async () => {
     await delay(150);
     check('hidden panel invalidates without reading source evidence', outcome.evidenceReads === hiddenReadCount && await js(`Object.keys(CogAssets.store.reviewEvidence||{}).length===0`));
     await js(`setView('recall')`);
+    await openHistory();
     await activate('[data-act="library-show-sources"]');
     await waitFor('hidden reopen source', () => js(`document.querySelector('.ca-library-sources')?.textContent.includes('不可读取')`));
     check('reopening after hidden source change shows current unreadable state', true);
@@ -104,6 +110,7 @@ app.whenReady().then(async () => {
     await key('Escape');
     window.setSize(1280, 900); await delay(120);
     await js(`CogAssets.router.go({name:'overview',assetId:'asset-first'})`);
+    await openHistory();
     await activate('[data-act="library-show-versions"]');
     await waitFor('initial versions', () => js(`document.querySelector('.ca-library-versions')?.textContent.includes('更新前的合成正文')`));
     await writeAsset('asset-first', '2', '更新后的合成正文');
