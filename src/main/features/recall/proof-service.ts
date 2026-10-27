@@ -267,10 +267,11 @@ export async function evaluateEffectivenessProof(userId: string, input: { transf
   if (!['better','no_improvement','worse','insufficient_evidence','invalid','rework'].includes(input.outcome)) throw new Error('invalid effectiveness outcome');
   const observation = text(input.observedResult, 'observed result', 4000);
   const refs = normalizeCognitionSourceRefs(input.evidenceRefs);
-  // Keep the caller's better/worse. A positive click without comparison
-  // material stays on the proof, but it does not raise maturity.
-  const evidenceQualified = input.outcome !== 'better' || refs.length > 0;
-  const outcome = input.outcome;
+  // A positive click is useful feedback, but without a traceable comparison it
+  // is not proof that the asset improved the outcome. Preserve the record and
+  // downgrade its conclusion instead of silently promoting maturity.
+  const evidenceQualified = input.outcome !== 'better';
+  const outcome = input.outcome === 'better' ? 'insufficient_evidence' : input.outcome;
   const valid = outcome !== 'invalid';
   const recommendedAction = outcome === 'worse' ? 'pause' : outcome === 'rework' ? 'rework' : undefined;
   const record: EffectivenessProofRecord = { schemaVersion: 1, ownerId: userId, id: `ep-${genId12()}`, transferProofId: transfer.id, outcome, ...(input.outcome !== outcome ? { reportedOutcome: input.outcome } : {}), evidenceQualification: { qualified: evidenceQualified, basis: 'feedback_without_comparison', causalEffectEstablished: false }, status: valid ? 'valid' : 'invalid', observedResult: observation, evidenceRefs: refs, ...(recommendedAction ? { recommendedAction } : {}), createdAt: new Date().toISOString() };
@@ -282,7 +283,7 @@ export async function evaluateEffectivenessProof(userId: string, input: { transf
   await writeRecallJsonRecord(userId, 'effectiveness-proofs', record.id, record);
   const effectivenessMaturity = maturityForEffectivenessOutcome(record.outcome, record.status === 'valid');
   const validationOutcome = record.outcome === 'better' ? 'success' : record.outcome === 'worse' || record.outcome === 'rework' ? 'failure' : undefined;
-  if (validationOutcome && evidenceQualified) {
+  if (validationOutcome) {
     for (const item of transfer.assetVersions) {
       try {
         const asset = await readAbilityAsset(userId, item.assetId);
@@ -299,7 +300,7 @@ export async function evaluateEffectivenessProof(userId: string, input: { transf
       }
     }
   }
-  if (effectivenessMaturity && evidenceQualified) {
+  if (effectivenessMaturity) {
     for (const item of transfer.assetVersions) await setAbilityAssetMaturity(userId, item.assetId, effectivenessMaturity, item.version);
   }
   return asEffectiveness(record);

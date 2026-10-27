@@ -682,14 +682,22 @@
     const route = store.route || {};
     if (route.name === 'ontology') return ['ontology'];
     if (route.name === 'settings') return ['settings', 'captureStats'];
-    if (route.name === 'overview') return store.libraryView?.sort === 'used' ? ['assets', 'timeline', 'inbox'] : ['assets', 'inbox'];
+    // 统一收件箱只在会展示它的页面读取：认知生长，或已打开资产详情的我的认知。
+    if (route.name === 'overview') return [
+      'assets',
+      ...(store.libraryView?.sort === 'used' ? ['timeline'] : []),
+      ...(route.assetId ? ['inbox'] : []),
+    ];
     return ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox'];
   }
   async function loadBlocks(names, force = false) {
     let started = false;
     const reads = names.map(name => {
-      if (!force && blockRequests.has(name)) return blockRequests.get(name);
-      if (!force && store.blockStatus[name]?.loaded) return Promise.resolve();
+      const reloadInbox = !force && name === 'inbox' && inboxNeedsReload;
+      if (reloadInbox) inboxNeedsReload = false;
+      const effectiveForce = force || reloadInbox;
+      if (!effectiveForce && blockRequests.has(name)) return blockRequests.get(name);
+      if (!effectiveForce && store.blockStatus[name]?.loaded) return Promise.resolve();
       started = true;
       pendingRefresh.delete(name);
       const startedAt = Date.now();
@@ -750,6 +758,7 @@
   };
 
   const pendingRefresh = new Set();
+  let inboxNeedsReload = false;
   let refreshDrain = null;
   let changeRailVisible = () => true;
   let changeRailBound = false;
@@ -757,6 +766,12 @@
   /** 区块 → 动作。一次 drain 串行合并正在读取时到达的新事件；非 fetch 类（树/经验/
    *  迁移预览）走各自的失效语义（懒重建或 stale 标记，loaders 的守卫防重入）。 */
   function applyBlock(block) {
+    // 其他区块的写入不替未展示收件箱的页面预读它；若它已读过，进页面时强制换新。
+    if (block === 'inbox' && !(store.route?.name === 'activity'
+      || (store.route?.name === 'overview' && store.route?.assetId))) {
+      if (store.blockStatus.inbox?.loaded) inboxNeedsReload = true;
+      return null;
+    }
     if (BLOCK_FETCHERS[block]) return () => loadBlocks([block], true);
     if (block === 'experiences') return async () => {
       if (store.experiences) store.experiences = { ...store.experiences, stale: true };
@@ -827,6 +842,10 @@
       const collection = String((notice && notice.collection) || '');
       const blocks = COLLECTION_BLOCKS[collection];
       if (!blocks) return;
+      // 收件箱只在展示页读取；若已读过，离开期间的变化标记为回页时补读。
+      if (blocks.includes('inbox') && store.blockStatus.inbox?.loaded
+        && !(store.route?.name === 'activity' || (store.route?.name === 'overview' && store.route?.assetId)))
+        inboxNeedsReload = true;
       // Main coalesces notices by collection and retains only the final recordId.
       // Invalidate every loaded entry in that collection, including hidden views.
       if (collection === 'ability-assets' || collection === 'ability-asset-versions') {

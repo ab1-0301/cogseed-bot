@@ -3669,7 +3669,7 @@ export interface RecallCaptureWindowStatus {
   end: string;
   withinWindow: boolean;
   nextRunAt?: string;
-  state: 'running' | 'scheduled' | 'completed' | 'stopped' | 'failure_held' | 'missed' | 'error' | 'unknown';
+  state: 'running' | 'scheduled' | 'completed' | 'partial' | 'stopped' | 'failure_held' | 'missed' | 'error' | 'unknown';
 }
 
 /** Read model for the advanced window editor. Kept next to the sweep so the
@@ -3693,7 +3693,8 @@ export function captureWindowStatus(
   if (runtime.running) state = 'running';
   else if (failureHeld || sweep?.phase === 'failure_held') state = 'failure_held';
   else if (sweep?.phase === 'stopped') state = 'stopped';
-  else if (sweep?.phase === 'failed' || sweep?.phase === 'partial_complete' || sweep?.lastResult?.error) state = 'error';
+  else if (sweep?.phase === 'partial_complete') state = 'partial';
+  else if (sweep?.phase === 'failed' || sweep?.lastResult?.error) state = 'error';
   else if (lastRun !== undefined && lastRun >= windowStart.getTime()) state = 'completed';
   else if (now >= windowEnd && lastRun !== undefined) state = 'missed';
   return {
@@ -4336,17 +4337,22 @@ export async function runNightlyCaptureSweep(
       }
     }
     const taskFailed = discoveryTaskFailed || stockFailed || inspectionFailed || reconcileFailed || counters.failed > 0;
+    // 不可读取的资产不是待办工作：它保留在覆盖统计里，但不能让每轮都停在“部分完成”。
+    const inspectionPending = Math.max(0, Number(inspectionProgress?.coverage?.remaining || 0)
+      - Number(inspectionProgress?.coverage?.unavailable || 0));
     const incomplete = Object.keys(pendingRanges).length > 0 || captureResults.some(row => row.status === 'pending')
-      || Boolean(stockProgress?.remaining) || Boolean(inspectionProgress?.coverage?.remaining);
+      || Boolean(stockProgress?.remaining) || inspectionPending > 0;
     counters.failed += failedCaptures;
     const inspectionMadeProgress = Boolean(inspectionProgress && !inspectionProgress.error && Number(inspectionProgress.scanned || 0) > 0);
-    const partial = taskFailed && (captureResults.some(row => row.status === 'completed' || row.status === 'skipped' || row.status === 'partial')
+    const discoveryMadeProgress = Number(discoveryProgress?.ranges || 0) > 0;
+    const partial = taskFailed && (discoveryMadeProgress
+      || captureResults.some(row => row.status === 'completed' || row.status === 'skipped' || row.status === 'partial')
       || Boolean(stockProgress?.checked) || inspectionMadeProgress);
     const failureHeld = await isCaptureModelFailureHeld(userId);
     phase = signal?.aborted ? 'stopped' : failureHeld ? 'failure_held' : taskFailed ? (partial ? 'partial_complete' : 'failed')
       : incomplete ? 'partial_complete' : 'complete';
     remainingTasks = Object.keys(pendingRanges).length + captureResults.filter(row => row.status === 'pending').length
-      + (stockProgress?.remaining || 0) + (inspectionProgress?.coverage?.remaining || 0);
+      + (stockProgress?.remaining || 0) + inspectionPending;
     await persist();
     const result: RecallNightlySweepResult = { pipelineVersion: 3, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters,
       ...(discoveryProgress ? { discovery: discoveryProgress } : {}),

@@ -171,7 +171,9 @@ export async function migrateUnifiedDiscoverySettings(userId: string): Promise<v
       .catch(() => undefined);
     if (again) return;
     const { readInspectionSettings } = await import('./asset-inspection-service');
-    const inspection = await readInspectionSettings(userId).catch(() => undefined);
+    // A failed read must not be stamped as "no legacy switch"; leave the marker
+    // unwritten so the next boot retries the migration.
+    const inspection = await readInspectionSettings(userId);
     if (inspection?.enabled) {
       await updateRecallJsonRecord(userId, SETTINGS_COLLECTION, SETTINGS_ID, current => {
         const base = current ? asSettings(current) : defaultSettings(userId);

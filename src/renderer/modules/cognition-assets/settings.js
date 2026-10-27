@@ -380,6 +380,7 @@
       scheduled: T('cognition.settings_window_state_scheduled', '等待运行'),
       completed: T('cognition.settings_window_state_completed', '上次运行已完成'),
       stopped: T('cognition.settings_window_state_stopped', '上次运行已停止'),
+      partial: T('cognition.settings_discovery_partial', '部分完成'),
       failure_held: T('cognition.settings_window_state_failure', '模型异常，运行暂停'),
       missed: T('cognition.settings_window_state_missed', '上次窗口未运行'),
       error: T('cognition.settings_window_state_error', '上次运行有失败'),
@@ -387,7 +388,7 @@
     };
     const stateLabel = known ? stateLabels[windowState.state] || stateLabels.unknown : stateLabels.unknown;
     const tone = windowState.state === 'completed' ? 'success'
-      : ['running', 'failure_held', 'missed', 'error'].includes(windowState.state) ? 'attention' : 'neutral';
+      : ['running', 'failure_held', 'missed', 'partial', 'error'].includes(windowState.state) ? 'attention' : 'neutral';
     const next = windowState.nextRunAt ? new Date(windowState.nextRunAt) : null;
     const nextText = windowState.withinWindow
       ? T('cognition.settings_window_due', '本次窗口内，可立即扫描。')
