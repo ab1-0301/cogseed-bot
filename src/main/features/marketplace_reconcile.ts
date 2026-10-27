@@ -139,8 +139,11 @@ export interface ReconcileResult {
 
 export interface MarketplaceReconcileOptions {
   shouldContinue?: () => boolean;
-  /** Skip network-heavy server catalog checks when a recent startup attempt already ran. */
+  /** Skip network-heavy server catalog checks when a recent check already succeeded. */
   minIntervalMs?: number;
+  /** After a failed check, how long further triggers stay skipped (capped by `minIntervalMs`).
+   *  Defaults to `minIntervalMs`. A failure must not hold the full success window. */
+  failureBackoffMs?: number;
   /** Ignore `minIntervalMs`; used by explicit user actions and short retry loops. */
   force?: boolean;
 }
@@ -252,6 +255,21 @@ export function setDefaultInstallSeedStatus(active: boolean): void {
   }
 }
 
+/**
+ * 按触发原因给出 `checkServerUpdatesForInstalls` 的闸门参数。
+ *
+ * - `interval`：定时器本身就是 `intervalMs` 节奏，不再过同长的闸门。零余量时，本轮走到闸门比
+ *   上轮早几毫秒（准备耗时有波动）就会被跳过，实际节奏退化成两倍。
+ * - `retry`：失败后 `retryDelayMs` 才来，不再受失败退避限制；成功闸门照旧。
+ * - 其它（启动、打开目录页）：成功后 `intervalMs` 内去重；失败只挡 `retryDelayMs`。
+ */
+export function serverCheckGateForReason(
+  reason: string, intervalMs: number, retryDelayMs: number,
+): Pick<MarketplaceReconcileOptions, 'minIntervalMs' | 'failureBackoffMs'> {
+  if (reason === 'interval') return { minIntervalMs: 0 };
+  return { minIntervalMs: intervalMs, failureBackoffMs: reason === 'retry' ? 0 : retryDelayMs };
+}
+
 /** Pre-reconcile step: sync the local cloud manifest against the server catalog. For every
  *  installed item, look up the server's current (version, updated_at/published_at). When the server has
  *  newer values, write them back into the manifest — the subsequent `reconcileInstalls` pass
@@ -267,14 +285,17 @@ export function setDefaultInstallSeedStatus(active: boolean): void {
 export async function checkServerUpdatesForInstalls(
   uid: string,
   opts: MarketplaceReconcileOptions = {},
-): Promise<{ updated_agents: number; updated_skills: number; skipped?: boolean }> {
+): Promise<{ updated_agents: number; updated_skills: number; skipped?: boolean; failed?: boolean }> {
   try { _assertContinue(opts); } catch { return { updated_agents: 0, updated_skills: 0 }; }
   const manifest = await readInstalls(uid);
   if (manifest.agents.length === 0 && manifest.skills.length === 0) {
     return { updated_agents: 0, updated_skills: 0 };
   }
   const minIntervalMs = Number.isFinite(opts.minIntervalMs) ? Math.max(0, Number(opts.minIntervalMs)) : 0;
-  if (!opts.force && _serverCheckRecentlyAttempted(uid, minIntervalMs)) {
+  const failureBackoffMs = Number.isFinite(opts.failureBackoffMs)
+    ? Math.max(0, Number(opts.failureBackoffMs))
+    : minIntervalMs;
+  if (!opts.force && _serverCheckRecentlyAttempted(uid, minIntervalMs, failureBackoffMs)) {
     log.info('server-check skipped: checked recently');
     return { updated_agents: 0, updated_skills: 0, skipped: true };
   }
@@ -291,7 +312,7 @@ export async function checkServerUpdatesForInstalls(
     ]);
   } catch (err) {
     log.warn(`server-check fetch failed (offline?): ${(err as Error).message}`);
-    return { updated_agents: 0, updated_skills: 0 };
+    return { updated_agents: 0, updated_skills: 0, failed: true };
   }
   try { _assertContinue(opts); } catch { return { updated_agents: 0, updated_skills: 0 }; }
 
@@ -472,11 +493,16 @@ function _writeLocalState(uid: string, patch: ReconcileLocalState): void {
   }
 }
 
-function _serverCheckRecentlyAttempted(uid: string, minIntervalMs: number, now = Date.now()): boolean {
+// 成功才占满 `minIntervalMs`；失败只挡 `failureBackoffMs`，否则一次断网会让之后 6 小时都不再问 Hub。
+function _serverCheckRecentlyAttempted(
+  uid: string, minIntervalMs: number, failureBackoffMs: number, now = Date.now(),
+): boolean {
   if (minIntervalMs <= 0) return false;
   const state = _readLocalState(uid);
-  const attemptedAt = Number(state.server_check_attempted_at || state.server_check_succeeded_at || 0);
-  return attemptedAt > 0 && now - attemptedAt < minIntervalMs;
+  const succeededAt = Number(state.server_check_succeeded_at || 0);
+  if (succeededAt > 0 && now - succeededAt < minIntervalMs) return true;
+  const attemptedAt = Number(state.server_check_attempted_at || 0);
+  return attemptedAt > 0 && now - attemptedAt < Math.min(minIntervalMs, failureBackoffMs);
 }
 
 function _markServerCheckAttempt(uid: string): void {
