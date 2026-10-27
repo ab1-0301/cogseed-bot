@@ -3009,6 +3009,7 @@ export async function getMessagesPage(
   limit = 10,
   before?: number | null,
   projectIdHint?: string | null,
+  options?: { strict?: boolean },
 ): Promise<{ history: MessageRecord[]; nextCursor: number | null }> {
   const file = conversationMessageReadFile(userId, cid, projectIdHint);
   const wanted = Math.max(1, Math.floor(Number(limit) || 1));
@@ -3016,7 +3017,7 @@ export async function getMessagesPage(
   let nextCursor: number | null = before ?? null;
   let history: MessageRecord[] = [];
   while (history.length < wanted) {
-    const page = await readJsonlPage<MessageRecord>(file, wanted - history.length, cursor);
+    const page = await readJsonlPage<MessageRecord>(file, wanted - history.length, cursor, options);
     const visible = page.records.filter((message) => !message.deleted_at);
     history = visible.concat(history);
     nextCursor = page.nextCursor;

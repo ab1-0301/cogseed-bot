@@ -1929,10 +1929,11 @@
       if (detail && /^会话\s+[\w-]+\/[\w-]+(?:\s*·|$)|^(?:[a-z]+[-_])?[a-f0-9]{12,}(?:\/msg_[a-f0-9]+)?(?:…|\.\.\.)?$/i.test(view.name)) {
         view.name = ''; view.state = 'unavailable'; view.openRoute = 'none';
       }
-      const unavailable = ['unavailable', 'changed', 'ambiguous', 'unmatched'].includes(resolved?.state) || view.state === 'unavailable' || ref.degraded === true;
+      const missingSource = resolved?.state === 'missing';
+      const unavailable = missingSource || ['unavailable', 'changed', 'ambiguous', 'unmatched'].includes(resolved?.state) || view.state === 'unavailable' || ref.degraded === true;
       const located = detail && !!ref.locator;
       const readableLocated = located && resolved?.state === 'available';
-      const label = view.state === 'processing' ? T('cognition.evidence_source_processing', '来源整理中') : unavailable ? T('cognition.source_unavailable_label', '来源记录不可用')
+      const label = missingSource ? T('cognition.source_missing', '来源缺失，等待补充资料') : view.state === 'processing' ? T('cognition.evidence_source_processing', '来源整理中') : unavailable ? T('cognition.source_unavailable_label', '来源记录不可用')
         : view.state === 'immediate' ? T('cognition.evidence_immediate_note', '对话中当场记（无独立会话出处）')
           : view.name || T('cognition.evidence_fallback', '来源记录');
       const checkedLegacy = listDetail && detail && !located && view.openRoute === 'conversation';
@@ -1947,7 +1948,7 @@
       const excerpt = !unavailable && (!located || readableLocated) && view.state !== 'processing' ? String(resolved ? resolved.excerpt || '' : ref.excerpt || '').trim() : '';
       const sourceLabel = !unavailable && view.state === 'available' && view.openRoute === 'kstar' ? T('cognition.evidence_task_review', '任务复盘：{title}', { title: view.name || T('cognition.evidence_task_review_generic', '一次任务') }) : !unavailable && view.state === 'available' && view.kind === 'conversation' && view.name ? T('cognition.evidence_conversation_named', '对话：《{name}》', { name: view.name }) : label;
       const issue = unavailable || resolved?.state === 'read_failed' || Boolean(located && !resolved && (evidenceState?.error || evidenceState?.loaded));
-      return { issue, html: `<div class="ca-review-source"><div class="ca-review-source-head"><span>${esc(sourceLabel)}</span>${open}</div>${readableLocated && resolved.location ? `<p class="note">${esc(T('cognition.activity_source_lines', '原文第 {start}–{end} 行', { start: String(resolved.location.startLine), end: String(resolved.location.endLine) }))}</p>` : ''}${excerpt ? `<blockquote class="ca-review-quote">${resolved?.excerptKind === 'conversation_context' ? `<span class="ca-review-excerpt-label">${esc(T('cognition.prototype_context_excerpt', '来源对话节选（供核对）'))}</span>` : ''}${esc(excerpt)}</blockquote>` : `<p class="note">${esc(located && !resolved ? evidenceState?.error || (evidenceState?.loaded ? T('cognition.source_unavailable_label', '来源记录不可用') : T('common.loading', '加载中…')) : resolved?.state === 'changed' ? T('cognition.activity_source_changed', '来源内容发生变化，需要重新核对原文。') : resolved?.state === 'ambiguous' ? T('cognition.activity_source_ambiguous', '找到多处相同原文，尚未确定引用位置。') : resolved?.state === 'unmatched' ? T('cognition.activity_source_unmatched', '来源线索已保留，但未在对应消息或附件中找到原文。') : unavailable ? T('cognition.activity_source_unavailable', '当前无法读取此来源，不能核对原文；其他可用来源仍可逐项查看。') : resolved?.state === 'read_failed' ? T('cognition.prototype_evidence_failed', '来源原文暂时无法读取，请重试或打开来源核对。') : T('cognition.activity_source_no_excerpt', '此来源未保留原文摘录，请打开来源核对。'))}</p>`}</div>` };
+      return { issue, html: `<div class="ca-review-source"><div class="ca-review-source-head"><span>${esc(sourceLabel)}</span>${open}</div>${readableLocated && resolved.location ? `<p class="note">${esc(T('cognition.activity_source_lines', '原文第 {start}–{end} 行', { start: String(resolved.location.startLine), end: String(resolved.location.endLine) }))}</p>` : ''}${excerpt ? `<blockquote class="ca-review-quote">${resolved?.excerptKind === 'conversation_context' ? `<span class="ca-review-excerpt-label">${esc(T('cognition.prototype_context_excerpt', '来源对话节选（供核对）'))}</span>` : ''}${esc(excerpt)}</blockquote>` : missingSource ? '' : `<p class="note">${esc(located && !resolved ? evidenceState?.error || (evidenceState?.loaded ? T('cognition.source_unavailable_label', '来源记录不可用') : T('common.loading', '加载中…')) : resolved?.state === 'changed' ? T('cognition.activity_source_changed', '来源内容发生变化，需要重新核对原文。') : resolved?.state === 'ambiguous' ? T('cognition.activity_source_ambiguous', '找到多处相同原文，尚未确定引用位置。') : resolved?.state === 'unmatched' ? T('cognition.activity_source_unmatched', '来源线索已保留，但未在对应消息或附件中找到原文。') : unavailable ? T('cognition.activity_source_unavailable', '当前无法读取此来源，不能核对原文；其他可用来源仍可逐项查看。') : resolved?.state === 'read_failed' ? T('cognition.prototype_evidence_failed', '来源原文暂时无法读取，请重试或打开来源核对。') : T('cognition.activity_source_no_excerpt', '此来源未保留原文摘录，请打开来源核对。'))}</p>`}</div>` };
     });
     const missing = `<p class="note">${esc(T('cognition.activity_not_recorded', '未记录'))}</p>`;
     return {
@@ -2062,7 +2063,7 @@
       const view = resolveSourceRef(item?.title ? { ...ref, title: item.title } : ref);
       const available = item?.state === 'available' || (!item || item.state === 'unrecorded') && view.state === 'available';
       const title = view.openRoute === 'kstar' ? T('cognition.evidence_task_review', '任务复盘：{title}', { title: view.name || T('cognition.evidence_task_review_generic', '一次任务') }) : view.kind === 'conversation' && view.name ? T('cognition.evidence_conversation_named', '对话：《{name}》', { name: view.name }) : view.name || T('cognition.evidence_fallback', '来源记录');
-      return `<div class="ca-prototype-source-card"><strong>${esc(title)}</strong><span class="note">${esc(available ? T('cognition.prototype_source_readable', '可读取') : T('cognition.prototype_source_unreadable', '不可读取'))}</span>${available && item?.excerpt ? `<div class="ca-prototype-source-block">${item.excerptKind === 'conversation_context' ? `<span class="note">${esc(T('cognition.prototype_context_excerpt', '来源对话节选（供核对）'))}</span>\n` : ''}${esc(item.excerpt)}</div>` : `<p class="note">${esc(T('cognition.activity_source_no_excerpt', '此来源未保留原文摘录，请打开来源核对。'))}</p>`}${available && view.openRoute === 'conversation' ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-conversation', { id: view.openTarget, className: 'rnm' }) : available && view.openRoute === 'kstar' ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-kstar-episode', { id: view.openTarget, className: 'rnm' }) : ''}</div>`;
+      return `<div class="ca-prototype-source-card"><strong>${esc(title)}</strong><span class="note">${esc(item?.state === 'missing' ? T('cognition.source_missing', '来源缺失，等待补充资料') : available ? T('cognition.prototype_source_readable', '可读取') : T('cognition.prototype_source_unreadable', '不可读取'))}</span>${available && item?.excerpt ? `<div class="ca-prototype-source-block">${item.excerptKind === 'conversation_context' ? `<span class="note">${esc(T('cognition.prototype_context_excerpt', '来源对话节选（供核对）'))}</span>\n` : ''}${esc(item.excerpt)}</div>` : item?.state === 'missing' ? '' : `<p class="note">${esc(T('cognition.activity_source_no_excerpt', '此来源未保留原文摘录，请打开来源核对。'))}</p>`}${available && view.openRoute === 'conversation' ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-conversation', { id: view.openTarget, className: 'rnm' }) : available && view.openRoute === 'kstar' ? btn(T('cognition.activity_view_source', '查看来源 ›'), 'open-kstar-episode', { id: view.openTarget, className: 'rnm' }) : ''}</div>`;
     }).join('') || `<p class="note">${esc(asset.origin === 'manual' ? T('cognition.prototype_manual_source', '手动添加 · 已经你确认保存；没有外部引用。') : T('cognition.asset_origin_empty', '没有可追溯的来源记录。'))}</p>`);
   }
   function libraryVersionDialog(asset, selectedVersion) {
@@ -2908,6 +2909,7 @@
       unknown: T('cognition.settings_discovery_unknown', '状态暂时无法读取'),
       never: T('cognition.settings_discovery_never', '尚无运行记录'),
       running: T('cognition.settings_discovery_running', '运行中'),
+      partial_complete: T('cognition.settings_discovery_partial', '部分完成'),
       failed: T('cognition.settings_discovery_failed', '最近运行有失败'),
       completed: T('cognition.settings_discovery_completed', '最近运行已完成'),
       missed: T('cognition.settings_discovery_missed', '上次窗口未运行'),
@@ -2930,11 +2932,12 @@
             ? (S.captureStats?.window?.withinWindow
               ? T('cognition.settings_discovery_due', '本次窗口内，可立即扫描。')
               : T('cognition.settings_discovery_waiting', '等待下次自动运行。'))
-        : ['completed', 'failed'].includes(discovery.state)
+        : ['completed', 'failed', 'partial_complete'].includes(discovery.state)
       ? [T('cognition.settings_discovery_counts', '检查 {day} 的 {scanned} 场对话 · 初筛保留 {queued} 场继续价值判断。', { day: discovery.reviewDay || T('cognition.settings_discovery_previous_day', '前一完整日'), scanned: String(discovery.scanned), queued: String(discovery.queued) }),
         discovery.deferred ? T('cognition.settings_discovery_deferred', '延后 {count} 场。', { count: String(discovery.deferred) }) : '',
         discovery.failed ? T('cognition.settings_discovery_errors', '失败 {count} 场。', { count: String(discovery.failed) }) : '',
         discovery.state === 'failed' ? T('cognition.settings_nightly_failure_review_hint', '本轮扫描未全部完成，后台会记录原因；完整建议按确认规则处理。') : '',
+        ['failed', 'partial_complete'].includes(discovery.state) ? T('cognition.settings_run_continue', '本轮未全部完成；检查失败原因后，点击“立即扫描”继续。') : '',
       ].filter(Boolean).join(' ')
       : discovery.state === 'unknown'
         ? T('cognition.settings_discovery_read_failed', '暂时无法核实最近发现结果。')
@@ -2950,7 +2953,7 @@
     });
     const runtimePill = window.uiStatusPill({
       label: discoveryLabels[discovery.state],
-      tone: ['failed', 'running', 'failure_held', 'missed', 'error'].includes(discovery.state) ? 'attention' : discovery.state === 'completed' ? 'success' : 'neutral',
+      tone: ['failed', 'partial_complete', 'running', 'failure_held', 'missed', 'error'].includes(discovery.state) ? 'attention' : discovery.state === 'completed' ? 'success' : 'neutral',
     });
     const scanButton = btn(discovery.state === 'running'
       ? T('cognition.settings_discovery_scanning', '扫描中…') : T('cognition.settings_discovery_scan_now', '立即扫描'),
@@ -2970,11 +2973,12 @@
       budget_held: T('cognition.scan_phase_budget_held', '上次因旧额度限制暂停'),
       failure_held: T('cognition.scan_phase_failure_held', '模型异常，扫描暂停'),
       failed: T('cognition.settings_discovery_failed', '最近运行有失败'),
+      partial_complete: T('cognition.settings_discovery_partial', '部分完成'),
     };
-    const discoveryProgress = Number(progress.ranges || progress.queued) ? T('cognition.settings_discovery_progress', '发现：处理 {ranges} 段对话，生成 {queued} 条建议。', {
+    const discoveryProgress = Number(progress.ranges || progress.queued) ? T('cognition.settings_discovery_progress', '发现：检查 {ranges} 段对话，{queued} 段进入处理。', {
       ranges: String(progress.ranges || 0), queued: String(progress.queued || 0),
     }) : '';
-    const inspectionProgress = Number(inspection.scanned) ? T('cognition.settings_inspection_progress', '巡检：检查 {scanned} 条，发现 {findings} 组（重复 {duplicate}、冲突 {conflict}、过时 {outdated}），跳过已由本轮更新处理 {skipped} 条。', {
+    const inspectionProgress = Number(inspection.scanned) ? T('cognition.settings_inspection_progress', '巡检：检查 {scanned} 条，发现 {findings} 组（重复 {duplicate}、冲突 {conflict}、建议复核 {outdated}），跳过已由本轮更新处理 {skipped} 条。', {
       scanned: String(inspection.scanned || 0), findings: String(inspection.findings || 0),
       duplicate: String(inspection.duplicate || 0), conflict: String(inspection.conflict || 0),
       outdated: String(inspection.outdated || 0), skipped: String(inspection.skippedClaimed || 0),
@@ -2982,12 +2986,89 @@
     const stockProgress = stock ? T('cognition.settings_stock_progress', '存量：检查 {checked}/{total} 条，建议 {proposed} 组，保存结果 {saved} 条，无需修改 {noChange}，依据不足 {insufficient}，失败 {failed}，剩余 {remaining}。', {
       ...stock, failed: stock.failed || 0,
     }) : '';
-    const progressHtml = `${sweep?.phase && !['stopped', 'budget_held', 'failure_held', 'missed', 'scheduled'].includes(discovery.state) ? `<p role="status">${esc(phaseLabels[sweep.phase] || '')}</p>` : ''}${discoveryProgress ? `<p class="note">${esc(discoveryProgress)}</p>` : ''}${inspectionProgress ? `<p class="note">${esc(inspectionProgress)}</p>` : ''}${stockProgress ? `<p class="note">${esc(stockProgress)}</p>` : ''}`;
+    const receipt = sweep?.receipt;
+    const items = Array.isArray(receipt?.items) ? receipt.items : [];
+    const countItems = status => items.filter(item => item.status === status).length;
+    const itemSummary = items.length ? T('cognition.settings_run_item_counts', '对话：完成 {completed}，失败 {failed}，待处理 {pending}，跳过 {skipped}，部分完成 {partial}。', {
+      completed: String(countItems('completed')), failed: String(countItems('failed')),
+      pending: String(countItems('pending')), skipped: String(countItems('skipped')), partial: String(countItems('partial')),
+    }) : '';
+    const reasons = {
+      source_removed: T('cognition.settings_run_reason_removed', '来源已移除'),
+      source_paused: T('cognition.settings_run_reason_paused', '来源已暂停'),
+      source_unavailable: T('cognition.settings_run_reason_source', '来源暂不可读取'),
+      model_not_configured: T('cognition.settings_run_reason_config', '未配置模型'),
+      model_auth_required: T('cognition.settings_run_reason_auth', '模型需要授权'),
+      invalid_model_output: T('cognition.settings_run_reason_output', '模型结果无法识别'),
+      formation_baseline_stale: T('cognition.settings_run_reason_changed', '处理期间内容多次变化'),
+      stock_model_unavailable: T('cognition.settings_run_reason_connection', '模型连接失败'),
+      stock_output_invalid: T('cognition.settings_run_reason_output', '模型结果无法识别'),
+      stock_baseline_changed: T('cognition.settings_run_reason_changed', '处理期间内容多次变化'),
+      summary_output_invalid: T('cognition.settings_run_reason_summary_invalid', '对话摘要未通过检查，点击“立即扫描”重试。'),
+      summary_budget_exhausted: T('cognition.settings_run_reason_summary_long', '对话摘要过长，无法完成；可将内容分到新对话后再扫描。'),
+      extraction_context_too_large: T('cognition.settings_run_reason_context_long', '对话内容过长，无法完整处理；可将内容分到新对话后再扫描。'),
+      candidate_save_failed: T('cognition.settings_run_reason_save', '建议未能保存；检查存储后点击“立即扫描”重试。'),
+      formation_baseline_unavailable: T('cognition.settings_run_reason_baseline', '相关认知或版本不可读取；核对内容与权限后重新扫描。'),
+      candidate_support_unavailable: T('cognition.settings_run_reason_support', '建议依据尚未核对，未能形成完整建议；请核对相关内容后重新扫描。'),
+      related_assets_overflow: T('cognition.settings_run_reason_overflow', '这项关联认知超过当前处理上限，未能形成建议；请人工核对相关认知。'),
+      context_too_large: T('cognition.settings_run_reason_context_long', '对话内容过长，无法完整处理；可将内容分到新对话后再扫描。'),
+      uncertainty_context_too_large: T('cognition.settings_run_reason_context_long', '对话内容过长，无法完整处理；可将内容分到新对话后再扫描。'),
+      uncertainty_context_unavailable: T('cognition.settings_run_reason_source', '来源暂不可读取'),
+      assessment_invalid: T('cognition.settings_run_reason_output', '模型结果无法识别'),
+      uncertainty_assessment_invalid: T('cognition.settings_run_reason_output', '模型结果无法识别'),
+      uncertainty_model_unavailable: T('cognition.settings_run_reason_model_unavailable', '模型暂不可用，请检查模型设置后重试。'),
+    };
+    const itemStates = {
+      completed: T('cognition.settings_run_completed', '已完成'), failed: T('cognition.settings_run_failed', '失败'),
+      pending: T('cognition.settings_run_pending', '待处理'), skipped: T('cognition.settings_run_skipped', '已跳过'),
+      partial: T('cognition.settings_discovery_partial', '部分完成'),
+    };
+    const itemTitle = item => (S.captures || []).find(row => String(row.id) === String(item.captureId))?.conversationTitle
+      || S.conversationTitles?.[item.conversationId] || T('cognition.settings_run_conversation', '对话');
+    const failures = items.filter(item => item.status === 'failed' || item.status === 'partial').map(item => {
+      const groups = Array.isArray(item.failures) ? item.failures : [];
+      const groupDetails = groups.map(group => {
+        const number = Number.isInteger(group.candidateIndex) && group.candidateIndex >= 0 ? String(group.candidateIndex + 1) : '?';
+        const stage = group.stage === 'uncertainty' ? T('cognition.settings_run_group_uncertainty', '不确定内容核对') : T('cognition.settings_run_group_grounding', '依据核对');
+        const reason = reasons[group.reason] || T('cognition.settings_run_reason_support', '建议依据尚未核对，未能形成完整建议；请核对相关内容后重新扫描。');
+        return `<li>${esc(T('cognition.settings_run_group_failure', '第 {number} 项 · {stage}：{reason}', { number, stage, reason }))}</li>`;
+      }).join('');
+      const saved = Array.isArray(item.candidateIds) ? item.candidateIds.length : 0;
+      const savedText = saved ? `<p>${esc(T('cognition.settings_run_saved_suggestions', '已保留 {count} 条建议，可在“查看本轮建议”中核对。', { count: String(saved) }))}</p>` : '';
+      return `<li>${esc(itemTitle(item))}：${esc(itemStates[item.status])}${savedText}${groupDetails ? `<ul>${groupDetails}</ul>` : ` · ${esc(reasons[item.errorCode] || T('cognition.settings_run_reason_unknown', '处理失败，原因待核对'))}`}</li>`;
+    }).join('');
+    const conversationItems = items.map(item => `<li>${esc(itemTitle(item))}：${esc(itemStates[item.status] || itemStates.pending)}</li>`).join('');
+    const coverage = inspection.coverage;
+    const coverageText = coverage ? T('cognition.settings_inspection_coverage', '旧内容：累计检查 {evaluated}/{total} 条，剩余 {remaining} 条，其中 {unavailable} 条不可读取；相似或矛盾内容仍可能有遗漏。', {
+      evaluated: String(coverage.evaluated), total: String(coverage.total), remaining: String(coverage.remaining), unavailable: String(coverage.unavailable || 0),
+    }) : '';
+    const unavailableIds = new Set(Array.isArray(inspection.unavailableAssetIds) ? inspection.unavailableAssetIds.map(String) : []);
+    const inspectionNames = (ids) => (Array.isArray(ids) ? ids : []).filter(id => !unavailableIds.has(String(id))).map(id => {
+      const asset = !S.assetsError && (S.assets || []).find(row => String(row.id) === String(id));
+      return `<li>${esc(asset?.title || T('cognition.settings_inspection_name_unavailable', '名称暂不可读取'))}</li>`;
+    }).join('');
+    const inspectedNames = inspectionNames(inspection.evaluatedAssetIds);
+    const coveredNames = inspectionNames(inspection.coveredAssetIds);
+    const pendingNames = inspectionNames(inspection.pendingAssetIds);
+    const inspectionDetails = inspectedNames || coveredNames || pendingNames || unavailableIds.size
+      ? `<details class="details"><summary>${esc(T('cognition.settings_inspection_details', '查看检查范围'))}</summary>${coveredNames ? `<p>${esc(T('cognition.settings_inspection_covered', '累计已检查'))}</p><ul>${coveredNames}</ul>` : ''}${inspectedNames ? `<p>${esc(T('cognition.settings_inspection_this_batch', '本次检查'))}</p><ul>${inspectedNames}</ul>` : ''}${pendingNames ? `<p>${esc(T('cognition.settings_inspection_pending', '尚未检查'))}</p><ul>${pendingNames}</ul>` : ''}${unavailableIds.size ? `<p class="note">${esc(T('cognition.settings_inspection_unavailable_count', '{count} 条不可读取，未显示名称。', { count: String(unavailableIds.size) }))}</p>` : ''}</details>` : '';
+    const inspectionError = inspection.error ? T(inspection.error === 'inspection_baseline_stale' ? 'cognition.settings_inspection_changed' : 'cognition.settings_inspection_failed',
+      inspection.error === 'inspection_baseline_stale' ? '检查期间内容发生变化，点击“立即扫描”继续。' : '旧内容检查失败，点击“立即扫描”重试。') : '';
+    const reconcileError = sweep?.reconcile?.error ? T('cognition.settings_reconcile_failed', '结果汇总未完成，点击“立即扫描”继续。') : '';
+    const stockItems = Object.entries(stock?.items || {}).map(([key, item]) => {
+      const asset = key.startsWith('asset-') ? (S.assets || []).find(row => String(row.id) === key.slice(6)) : null;
+      const ontology = key.startsWith('ontology-') ? S.ontologySnapshot?.records?.[key.slice(9)] : null;
+      const title = asset?.title || ontology?.name || T('cognition.settings_run_existing_item', '已有内容');
+      const state = itemStates[item.status] || itemStates.pending;
+      const reason = item.status === 'failed' ? reasons[item.errorCode] || T('cognition.settings_run_reason_unknown', '处理失败，原因待核对') : '';
+      return `<li>${esc(title)}：${esc(state)}${reason ? ` · ${esc(reason)}` : ''}</li>`;
+    }).join('');
+    const progressHtml = `${sweep?.phase && !['stopped', 'partial_complete', 'budget_held', 'failure_held', 'missed', 'scheduled'].includes(discovery.state) ? `<p role="status">${esc(phaseLabels[sweep.phase] || '')}</p>` : ''}${discoveryProgress ? `<p class="note">${esc(discoveryProgress)}</p>` : ''}${itemSummary ? `<p class="note">${esc(itemSummary)}</p>` : ''}${failures ? `<ul>${failures}</ul>` : ''}${conversationItems ? `<details class="details"><summary>${esc(T('cognition.settings_run_conversation_details', '查看对话处理结果'))}</summary><ul>${conversationItems}</ul></details>` : ''}${inspectionProgress ? `<p class="note">${esc(inspectionProgress)}</p>` : ''}${inspectionError ? `<p role="alert">${esc(inspectionError)}</p>` : ''}${coverageText ? `<p class="note">${esc(coverageText)}</p>` : ''}${inspectionDetails}${stockProgress ? `<p class="note">${esc(stockProgress)}</p>` : ''}${stockItems ? `<details class="details"><summary>${esc(T('cognition.settings_run_existing_details', '查看已有内容处理结果'))}</summary><ul>${stockItems}</ul></details>` : ''}${reconcileError ? `<p role="alert">${esc(reconcileError)}</p>` : ''}`;
     const runtimeCard = NS.assetSettings.settingCard({
       title: T('cognition.settings_recent_run', '最近运行'),
       hint: discovery.at ? fmtDate(discovery.at) : '',
       controls: runtimePill,
-      bodyHtml: `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}<div class="actions">${btn(T('cognition.settings_view_run_suggestions', '查看建议'), 'go-review', { small: true })}</div>`,
+      bodyHtml: `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}<div class="actions">${btn(T('cognition.settings_view_run_suggestions', '查看本轮建议'), 'go-run-review', { small: true, disabled: !receipt?.runId })}${btn(T('cognition.settings_view_all_suggestions', '查看全部建议'), 'go-review', { small: true })}</div>`,
     });
     return `<section class="ca-settings-page">${hero(
       T('cognition.organize_settings_title', '资产设置'),
@@ -2998,7 +3079,7 @@
           title: T('cognition.settings_discovery_title', '夜间发现'),
           hint: T('cognition.settings_discovery_hint', '检查新对话与新增消息，巡检已有认知与本体，包括内容合并与拆分。'),
           controls: `${discoveryPill}${switchHtml(T('cognition.settings_discovery_switch', '允许夜间发现'), nightlyOn, 'nightly-toggle', stateUnknown)}${scanButton}${discovery.state === 'running' ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : ''}`,
-          bodyHtml: `<p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。窗口内启动，错过不补扫。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p><p class="note">${esc(T('cognition.settings_organization_hint', '没有新对话时，巡检已有认知与本体，仍会给出整理、冲突或过时提醒。建议经你确认后保存；连续 3 个模型处理任务失败时停止本轮，保留进度。'))}</p>`,
+          bodyHtml: `<p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。窗口内启动，错过不补扫。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p><p class="note">${esc(T('cognition.settings_organization_hint', '没有新对话时，巡检已有认知与本体，给出整理、冲突或建议复核的提醒。建议经你确认后保存；连续 3 个模型处理任务失败时停止本轮，保留进度。'))}</p>`,
         })}</div>
         ${NS.assetSettings.autoApprovalControls()}
         ${runtimeCard}
@@ -3174,6 +3255,8 @@
     const vocab = NS.vocabulary;
     const candidates = captureCandidatesOf(capture);
     const running = ['queued', 'extracting', 'writing', 'waiting_quiet', 'waiting_completion', 'waiting_manual', 'scheduled'].includes(String(capture.status));
+    const partial = capture.displayStatus === 'partial';
+    const partialNotice = partial ? `<p role="status">${esc(T('cognition.capture_partial_hint', '部分建议已保留，其余内容未处理完成。可到资产设置点击“立即扫描”继续。'))}</p>` : '';
     // 确认动作收敛到待我处理页，不在整理详情就地编辑。结果按状态呈现：
     //  - 待确认候选 → 结果区一行摘要（标题 · 数量）+「去待我处理」按钮；
     //  - 已保存候选 → 成果在「已沉淀资产」区（含完整 statement），结果区不重复；
@@ -3222,8 +3305,8 @@
       body = `${pendingSummaryHtml}${pendingHtml}${cardHtml}${savedCount && !pendingCandidates.length && !rejectedCandidates.length
         ? `<div class="note">${esc(T('cognition.capture_detail_saved_hint', '这次整理出的内容已保存为认知资产，可在「我的认知」中查看和修改。'))}</div>`
         : ''}`;
-    } else if (running) {
-      body = `<div class="note">${esc(T('cognition.capture_detail_result_pending', '整理还在进行，完成后这里会列出从这段对话发现的内容。'))}</div>`;
+    } else if (running || partial) {
+      body = partial ? '' : `<div class="note">${esc(T('cognition.capture_detail_result_pending', '整理还在进行，完成后这里会列出从这段对话发现的内容。'))}</div>`;
     } else {
       const modelReason = String(capture.noCandidateReason || '').trim();
       const filterText = vocab && capture.filterReason ? vocab.captureFilterReasonText(capture.filterReason) : '';
@@ -3235,7 +3318,7 @@
     /* 单卡版式：分区不再各包一张 card 散在外面，
      * 统一收进主体卡内做分节（分隔线区隔）——整页=页头 + 一张完整内容卡，
      * 与建议详情同构。 */
-    return `<div class="ca-capture-sec">${sectionHead(T('cognition.capture_detail_result_title', '整理结果'))}${body}</div>`;
+    return `<div class="ca-capture-sec">${sectionHead(T('cognition.capture_detail_result_title', '整理结果'))}${partialNotice}${body}</div>`;
   }
 
   /* 对话上下文区：参与角色 + 消息时间线（展示口径 = 本次整理实际读到的消息，
@@ -3412,6 +3495,7 @@
    *  动线=先看状态与内容，最后是过程与操作。 */
   function captureActionButtonsHtml(capture) {
     return `<div class="actions actions-right">
+      ${capture.displayStatus === 'partial' ? btn(T('cognition.capture_partial_continue', '前往资产设置继续'), 'go-organize-settings', { small: true }) : ''}
       ${btn(T('cognition.capture_action_open_conversation', '打开会话'), 'open-conversation', { id: capture.conversationId || '', small: true })}
     </div>`;
   }

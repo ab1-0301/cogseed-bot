@@ -122,6 +122,95 @@ it('reforms against the version approved during formation and persists an update
   } finally { releaseFirstBatch?.(); stop(); }
 });
 
+it('rejects an unnormalized singleton related asset at the candidate write entry', async () => {
+  await expect(createNightlyCandidateFixture('capture-user', { rawStatement: true,
+    judgment: 'Retain the newly stated reporting requirement for later decisions.',
+    value: 'Later reviews can identify the source of decisions.', summary: 'Reporting requirement',
+    suggestedType: 'rule', suggestedScope: 'general', suggestedAction: 'create', risk: 'low', sourceRefs: [],
+    formationComparison: { relation: 'ambiguous', reason: 'An unrelated target is not a joint review.', relatedAssets: [
+      { assetId: 'related-a', version: '1', quote: 'Synthetic historical body.' },
+    ] } })).rejects.toThrow('related asset group requires two to six reviewed targets');
+});
+
+it('never persists related-asset quotes supplied to the candidate write entry', async () => {
+  const sensitiveQuote = 'Synthetic historical body held only in the source asset.';
+  const saved = await createNightlyCandidateFixture('capture-user', { rawStatement: true,
+    judgment: 'Retain the newly stated reporting requirement for later decisions.',
+    value: 'Later reviews can identify the source of decisions.', summary: 'Reporting requirement',
+    suggestedType: 'rule', suggestedScope: 'general', suggestedAction: 'create', risk: 'low', sourceRefs: [],
+    formationComparison: { relation: 'ambiguous', reason: 'Multiple related assets need review.', relatedAssets: [
+      { assetId: 'related-a', version: '1', quote: sensitiveQuote },
+      { assetId: 'related-b', version: '2', quote: sensitiveQuote },
+    ] } });
+  expect(saved.formationComparison?.relatedAssets).toEqual([
+    { assetId: 'related-a', version: '1' }, { assetId: 'related-b', version: '2' },
+  ]);
+  expect(JSON.stringify(saved.formationComparison)).not.toContain(sensitiveQuote);
+});
+
+it('holds a multi-asset review and refuses confirmation when a related version changes', async () => {
+  const uid = 'capture-user';
+  const settings = await import('../../../../src/main/features/recall/capture-settings');
+  const capture = await import('../../../../src/main/features/recall/capture-service');
+  const candidates = await import('../../../../src/main/features/recall/candidate-service');
+  const assets = await import('../../../../src/main/features/recall/asset-service');
+  const store = await import('../../../../src/main/features/recall/store');
+  const paths = await import('../../../../src/main/features/recall/paths');
+  const { appendJsonlAtomic } = await import('../../../../src/main/storage');
+  const { conversationMessageFile } = await import('../../../../src/main/util/project-layout');
+  await settings.updateRecallCaptureSettings(uid, { autoApproval: false });
+  const oldStatement = '项目会议准备须记录背景事实和待决策问题。';
+  const now = new Date().toISOString();
+  for (const [id, type] of [['related-integration-a', 'template'], ['related-integration-b', 'rule']] as const) {
+    const asset = { schemaVersion: 1, ownerId: uid, id, candidateId: `seed-${id}`, reviewDecisionId: 'rd_integrationseed',
+      type, title: '项目会议准备', statement: oldStatement, origin: 'manual', evidenceRefs: [], scope: 'general',
+      status: 'active', lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1', createdAt: now, updatedAt: now } as any;
+    await store.writeRecallJsonRecord(uid, 'ability-assets', id, asset);
+    await assets.initializeAbilityAsset(uid, asset, { actor: 'user', reason: 'Synthetic existing fixture' });
+  }
+  const sourceText = '项目会议准备须记录背景事实和待决策问题，存在部署风险时另列回退条件。';
+  const messages = [{ id: 'related-user', ts: '2026-10-11T00:01:00.000Z', from: 'user', to: ['commander'], text: sourceText }];
+  mocks.getMessages.mockResolvedValue(messages);
+  for (const message of messages) await appendJsonlAtomic(conversationMessageFile(uid, 'conv-night'), message);
+  mocks.runSummary.mockImplementation(input => captureSummaryModelResponseWithEvidence(input, [sourceText]));
+  mocks.run.mockReset()
+    .mockResolvedValueOnce({ text: JSON.stringify({ eligible: true, reason: 'Reusable meeting boundary',
+      evidence: [{ messageId: 'related-user', quote: sourceText }] }), meta: {} })
+    .mockResolvedValueOnce({ text: JSON.stringify({ candidates: [{ judgment: sourceText,
+      value: '让会议准备保留部署风险的例外。', summary: '会议准备风险例外', suggestedType: 'template',
+      suggestedScope: 'general', suggestedAction: 'create', risk: 'low', evidence: ['m1'] }] }), meta: {} })
+    .mockResolvedValueOnce({ text: JSON.stringify({ assessments: [{ index: 0,
+      checks: { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+        priorContentPreserved: true, evidence: [{ label: 'm1', quote: sourceText }] }, uncertaintyDisposition: 'none',
+      comparison: { relation: 'duplicate', reason: '已有相近内容', targetAssetId: 'related-integration-a',
+        targetVersion: '1', targetQuote: oldStatement } }] }), meta: {} });
+  const stop = capture.startRecallCaptureOrchestrator();
+  try {
+    await capture.runNightlyCaptureSweep(uid, new Date().toISOString(), await settings.readRecallCaptureSettings(uid));
+    const directory = path.dirname(paths.recallJsonRecordPath(uid, 'captures', 'placeholder'));
+    const rows = await Promise.all(fs.readdirSync(directory).filter(name => name.endsWith('.json'))
+      .map(name => capture.readRecallCapture(uid, name.slice(0, -5))));
+    const queued = rows.find(row => row.conversationId === 'conv-night' && row.status === 'queued')!;
+    const result = await capture.runRecallCapture(uid, queued.id);
+    expect(result).toMatchObject({ status: 'review_ready' });
+    expect(result.candidateIds).toHaveLength(1);
+    const saved = await candidates.readRecallCandidate(uid, result.candidateIds[0]);
+    expect(saved).toMatchObject({ uncertainty: expect.any(String), formationComparison: { relation: 'ambiguous',
+      relatedAssets: expect.arrayContaining([
+        { assetId: 'related-integration-a', version: '1' },
+        { assetId: 'related-integration-b', version: '1' },
+      ]) } });
+    expect(JSON.stringify(saved.formationComparison)).not.toContain(oldStatement);
+    expect(JSON.stringify(result.formationBatchAssessment?.assessments[0].comparison)).not.toContain(oldStatement);
+    const provenance = await import('../../../../src/main/features/recall/capture-provenance');
+    await expect(provenance.verifyCaptureProvenanceForPromotion(uid, saved)).resolves.toBeDefined();
+    await assets.updateAbilityAsset(uid, 'related-integration-b', { statement: `${oldStatement}新版本补充复核人。`,
+      actor: 'user', reason: 'Synthetic concurrent change', expectedVersion: '1' });
+    await expect(candidates.promoteRecallCandidate(uid, saved.id, { actor: 'user' })).rejects.toMatchObject({ code: 'baseline_changed' });
+    expect((await candidates.readRecallCandidate(uid, saved.id)).status).toBe('pending_review');
+  } finally { stop(); }
+});
+
 it('six-node closure: carries one nightly proposal through review, ordinary retrieval, feedback and a saved next-night correction', async () => {
   const uid = 'capture-user';
   const settings = await import('../../../../src/main/features/recall/capture-settings');

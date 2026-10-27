@@ -7,7 +7,7 @@ import { normalizeCognitionSourceRef, redactSourceExcerpt, type CognitionSourceR
 
 export interface ReviewEvidenceItem {
   ref: CognitionSourceRef;
-  state: 'available' | 'unavailable' | 'unrecorded' | 'read_failed' | 'changed' | 'ambiguous' | 'unmatched';
+  state: 'available' | 'unavailable' | 'missing' | 'unrecorded' | 'read_failed' | 'changed' | 'ambiguous' | 'unmatched';
   title?: string;
   excerpt?: string;
   excerptKind?: 'recorded' | 'conversation_context';

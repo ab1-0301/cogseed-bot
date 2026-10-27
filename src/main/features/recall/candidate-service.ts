@@ -1702,7 +1702,12 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const targetAssetId = input.targetAssetId === undefined ? undefined : boundedText(input.targetAssetId, 'target asset id', 160, true);
   if (targetAssetId && !safeId(targetAssetId)) throw new Error('invalid target asset id');
   const targetVersionUsed = input.targetVersionUsed === undefined ? undefined : boundedText(input.targetVersionUsed, 'target version used', 16, true);
-  const formationComparison = input.formationComparison ? { ...formationComparisonSchema.parse(Object.fromEntries(Object.entries(input.formationComparison).filter(([key]) => key !== 'coverage'))), coverage: input.formationComparison.coverage } : undefined;
+  const parsedComparison = input.formationComparison
+    ? formationComparisonSchema.parse(Object.fromEntries(Object.entries(input.formationComparison).filter(([key]) => key !== 'coverage'))) : undefined;
+  if (parsedComparison?.relatedAssets && (parsedComparison.relatedAssets.length < 2 || parsedComparison.relatedAssets.length > 6))
+    throw new Error('related asset group requires two to six reviewed targets');
+  const formationComparison = parsedComparison ? { ...parsedComparison, coverage: input.formationComparison!.coverage,
+    ...(parsedComparison.relatedAssets ? { relatedAssets: parsedComparison.relatedAssets.map(({ assetId, version }) => ({ assetId, version })) } : {}) } : undefined;
   // 提取阶段保留规则候选的适用/禁止范围，使用与资产相同的规范化和敏感内容校验。
   const candidateBoundaries = readAbilityAssetSemantics({
     ...(input.applicableWhen ? { applicableWhen: input.applicableWhen } : {}),

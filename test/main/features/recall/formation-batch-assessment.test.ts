@@ -255,6 +255,100 @@ describe('source proposal comparison against the formation snapshot', () => {
     { index: 0, checks, uncertaintyDisposition: 'effect_unverified', ...extra },
   ] }), meta: {} } });
 
+  it('normalizes a nested revision without changing the reviewed target or evidence', async () => {
+    respond({ comparison: { ...comparison, revision: { ...revision, applicableWhen: null } } });
+    const result = await assessFormationBatch('user-a', formationInput());
+    expect(result.assessments[0]).toMatchObject({ comparison, revision });
+    expect(result.assessments[0].revision).not.toHaveProperty('applicableWhen');
+  });
+
+  it('rejects a misplaced revision when two different revisions are supplied', async () => {
+    respond({ comparison: { ...comparison, revision: { judgment: 'Different version.' } }, revision });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('accepts null optional target fields for a new item without weakening coverage', async () => {
+    respond({ comparison: { relation: 'new', reason: 'New topic.', targetAssetId: null, targetVersion: null, targetQuote: null, relatedAssets: null } });
+    const result = await assessFormationBatch('user-a', formationInput());
+    expect(result.assessments[0].comparison).toMatchObject({ relation: 'new', reason: 'New topic.' });
+    expect(result.assessments[0].comparison).not.toHaveProperty('targetAssetId');
+    await expect(assessFormationBatch('user-a', formationInput([target], { ...coverage, total: 2, selected: 1, truncated: true })))
+      .rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('drops a singleton related asset only when it exactly repeats the current target', async () => {
+    respond({ comparison: { ...comparison, relatedAssets: [{ assetId: target.id, version: target.version, quote: target.statement }] }, revision });
+    const result = await assessFormationBatch('user-a', formationInput());
+    expect(result.assessments[0]).toMatchObject({ comparison, revision });
+    expect(result.assessments[0].comparison).not.toHaveProperty('relatedAssets');
+  });
+
+  it.each([
+    { assetId: target.id, version: '6', quote: target.statement },
+    { assetId: target.id, version: target.version, quote: '不存在' },
+    { assetId: 'different-id', version: target.version, quote: target.statement },
+    { assetId: target.id, version: target.version, quote: null },
+  ])('rejects a singleton related reference that does not exactly match target (%j)', async related => {
+    respond({ comparison: { ...comparison, relatedAssets: [related] }, revision });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('does not invent a target for a singleton related reference on an ambiguous decision', async () => {
+    respond({ comparison: { relation: 'ambiguous', reason: 'Needs review.', relatedAssets: [
+      { assetId: target.id, version: target.version, quote: target.statement },
+    ] } });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('still rejects update targets when optional null fields leave no exact proof', async () => {
+    respond({ comparison: { ...comparison, targetVersion: null }, revision });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('retains all identities when the model returns more than six related assets', async () => {
+    const assets = Array.from({ length: 7 }, (_, index) => ({ ...target, id: `asset-overflow-${index}` }));
+    respond({ comparison: { relation: 'ambiguous', reason: 'Multiple sources need review', relatedAssets: assets.map(asset => ({
+      assetId: asset.id, version: asset.version, quote: asset.statement,
+    })) } });
+    const result = await assessFormationBatch('user-a', formationInput(assets, { ...coverage, total: 7, selected: 7 }));
+    expect(result.assessments).toEqual([]);
+    expect(result.itemFailures).toEqual([{ index: 0, reason: 'related_assets_overflow', relatedAssetIds: assets.map(asset => asset.id) }]);
+  });
+
+  it('holds related old assets together with a new source for human review', async () => {
+    const second = { ...target, id: 'asset-second', version: '3', statement: '周报应先列结论再列事实。' };
+    respond({ comparison: { ...comparison, relation: 'duplicate' } });
+    const args = { ...formationInput([target, second], { ...coverage, total: 2, selected: 2 }),
+      relatedFindings: [{ category: 'duplicate' as const, assetIds: [target.id, second.id], detail: '相近内容需要核对。' }] };
+    const result = await assessFormationBatch('user-a', args);
+    const compared = result.assessments[0].comparison!;
+    expect(compared).toMatchObject({ relation: 'ambiguous', relatedAssets: [
+      { assetId: target.id, version: target.version },
+      { assetId: second.id, version: second.version },
+    ] });
+    expect(result.assessments[0].revision).toBeUndefined();
+    const sent = JSON.parse(run.mock.calls[0][1].message);
+    expect(sent.existingAssets.map((asset: {id: string}) => asset.id)).toEqual([target.id, second.id]);
+    expect(sent.relatedFindings).toEqual(args.relatedFindings);
+    expect(sent.candidates[0].sources[0].approvedQuotes).toEqual(sources[0].approvedQuotes);
+    expect(await assessFormationBatch('user-a', { ...args, checkpoint: result })).toEqual(result);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { assetId: 'asset-second', version: '2', quote: '周报应先列结论再列事实。' },
+    { assetId: 'asset-second', version: '3', quote: '不存在的原文。' },
+    { assetId: 'asset-second', version: '3' },
+    { assetId: 'unreadable', version: '3', quote: '周报应先列结论再列事实。' },
+  ])('rejects a related asset without an exact readable current-version quote: %j', async bad => {
+    const second = { ...target, id: 'asset-second', version: '3', statement: '周报应先列结论再列事实。' };
+    respond({ comparison: { relation: 'ambiguous', reason: '需要核对', relatedAssets: [
+      { assetId: target.id, version: target.version, quote: target.statement }, bad,
+    ] } });
+    await expect(assessFormationBatch('user-a', formationInput([target, second], { ...coverage, total: 2, selected: 2 })))
+      .rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
   it('accepts a complete merged revision tied to the current target version and quote', async () => {
     respond({ comparison, revision });
     const result = await assessFormationBatch('user-a', formationInput());

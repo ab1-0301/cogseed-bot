@@ -137,6 +137,34 @@ app.whenReady().then(async () => {
     finishScan({ ok: true, ran: true });
     pushStats({ ok: true, sweep: { phase: 'budget_held' }, budget: { calls: 20, stock: { calls: 20 }, reportedTokens: 0, unknownUsageCalls: 20, recorded: true, windowKey: '2026-01-01' }, runtime: { running: false } });
     await until(`document.querySelector('.ca-settings-page').textContent.includes('旧次数上限已取消')`);
+    await js(`(() => {
+      document.querySelector('[data-settings-disclosure="advanced"] details').open = true;
+      for (const [field, value] of [['start', '22:00'], ['end', '06:00']]) {
+        const input = document.querySelector('[data-window-field="' + field + '"]');
+        input.value = value; input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      document.querySelector('[data-act="nightly-window-save"]').click();
+    })()`);
+    await until(`document.querySelector('[data-window-field="start"]').value === '22:00'`);
+    if (settings.nightlyStart !== '22:00' || settings.nightlyEnd !== '06:00') throw new Error('Window edit was not saved');
+    pushStats({ ok: true, sweep: { phase: 'partial_complete', lastResult: { scanned: 1, queued: 1, failed: 1 },
+      receipt: { runId: 'synthetic-run', candidateIds: [], findingKeys: [], captureIds: [], items: [
+        { captureId: 'failed', conversationId: 'synthetic-conversation', status: 'failed', errorCode: 'invalid_model_output', candidateIds: [] },
+      ] } }, runtime: { running: false } });
+    await until(`document.querySelector('.ca-settings-page').textContent.includes('部分完成')`);
+    await check('failure and continuation shown', `document.querySelector('.ca-settings-page').textContent.includes('模型结果无法识别') && document.querySelector('.ca-settings-page').textContent.includes('点击“立即扫描”继续')`);
+    await js(`(async () => { document.querySelector('[data-settings-disclosure="advanced"] details').open = false;
+      const scroll = document.getElementById('ca-scroll'); scroll.scrollTop = scroll.scrollHeight;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); })()`);
+    await screenshot('scan-partial-narrow');
+    await js(`document.querySelector('[data-act="go-run-review"]').click()`);
+    await until(`CogAssets.store.route.name === 'activity'`);
+    await check('view run preserves run identity', `CogAssets.store.route.activityRunId === 'synthetic-run'`);
+    await until(`document.querySelector('.ca-activity-page [data-act="go-review"]')`);
+    await screenshot('scan-run-results-narrow');
+    await js(`document.querySelector('.ca-activity-page [data-act="go-review"]').click()`);
+    await check('view all clears run filter', `!CogAssets.store.route.activityRunId`);
     console.log('@@SCAN_NOW_PASSED@@');
   } catch (error) {
     failed = true; console.error(error.stack || error);

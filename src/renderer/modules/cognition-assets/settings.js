@@ -18,6 +18,7 @@
     };
     const windowState = snapshot.window?.state;
     if (snapshot.runtime && snapshot.runtime.running) return { ...base, state: 'running', at: snapshot.runtime.startedAt };
+    if (sweep.phase === 'partial_complete') return { ...base, state: 'partial_complete' };
     if (windowState === 'missed') return { ...base, state: 'missed' };
     if (windowState === 'scheduled') return { ...base, state: 'scheduled' };
     if (windowState === 'failure_held') return { ...base, state: 'failure_held' };

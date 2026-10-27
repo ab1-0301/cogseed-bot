@@ -114,8 +114,10 @@ live('真实夜间扫描：审批与形成并发', () => {
       }
       return actualRun(owner, input);
     });
-    vi.setSystemTime(new Date('2026-10-12T03:00:00+08:00'));
-    const sweepPromise = capture.runNightlyCaptureSweep(uid, new Date().toISOString(), await settings.readRecallCaptureSettings(uid));
+    const manual = process.env.COGSEED_LIVE_MANUAL_RACE === '1';
+    vi.setSystemTime(new Date(manual ? '2026-10-11T11:00:00+08:00' : '2026-10-12T03:00:00+08:00'));
+    const sweepPromise = manual ? capture.runManualCaptureSweep(uid)
+      : capture.runNightlyCaptureSweep(uid, new Date().toISOString(), await settings.readRecallCaptureSettings(uid));
     try {
       await Promise.race([firstBatch, sweepPromise.then(result => { throw new Error(`sweep settled before formation gate: ${JSON.stringify(result)}`); })]);
       const promoted = await candidates.promoteRecallCandidate(uid, approval.id, { actor: 'user' });
@@ -124,7 +126,15 @@ live('真实夜间扫描：审批与形成并发', () => {
       const result = await sweepPromise;
       expect(result.ran).toBe(true);
       if (!result.ran) throw new Error(result.reason);
-      expect(result.error).toBeUndefined();
+      const diagnostic = await capture.readRecallNightlySweep(uid);
+      const items = await Promise.all((diagnostic?.receipt?.items || []).filter(item => item.captureId).map(async item => {
+        const row = await capture.readRecallCapture(uid, item.captureId);
+        return { status: row.status, errorCode: row.errorCode, support: row.candidateSupportUnavailable?.map(failure => ({ stage: failure.stage, reason: failure.reason })),
+          refreshes: row.formationCheckpoint?.assetBaselineRefreshes };
+      }));
+      expect(result.error, JSON.stringify({ discovery: result.discovery, inspection: result.inspection,
+        reconcile: result.reconcile, stock: diagnostic?.stock && { phase: diagnostic.stock.phase, failed: diagnostic.stock.failed,
+          items: Object.values(diagnostic.stock.items || {}).map(item => ({ status: item.status, errorCode: item.errorCode })) }, items })).toBeUndefined();
       expect(result.discovery).toMatchObject({ queued: 1, failed: 0 });
       expect(result.inspection).toMatchObject({ skippedClaimed: expect.any(Number) });
       expect(result.inspection?.error).toBeUndefined();
@@ -135,7 +145,7 @@ live('真实夜间扫描：审批与形成并发', () => {
       expect(modelCalls.filter(id => id.startsWith('memory-summary-'))).toHaveLength(1);
       expect(modelCalls.filter(id => id.startsWith('memory-extract-recall-'))).toHaveLength(1);
       const state = await capture.readRecallNightlySweep(uid);
-      expect(state).toMatchObject({ phase: 'complete', stock: { skippedClaimed: expect.any(Number), failed: 0 },
+      expect(state).toMatchObject({ phase: state?.inspection?.coverage?.remaining ? 'partial_complete' : 'complete', stock: { skippedClaimed: expect.any(Number), failed: 0 },
         claims: { assets: { [v6.id]: { candidateId: expect.any(String), captureId: expect.any(String) } } } });
       expect(state!.stock!.skippedClaimed).toBeGreaterThan(0);
       const claim = state!.claims!.assets[v6.id];

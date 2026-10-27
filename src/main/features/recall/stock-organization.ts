@@ -82,6 +82,8 @@ export interface StockOrganizationProgress {
   total: number; checked: number; proposed: number; saved: number; remaining: number; noChange: number; insufficient: number; failed: number; candidateIds: string[];
   /** Units skipped because discovery already has a suggestion for the same target. */
   skippedClaimed?: number;
+  /** Per-unit outcome is durable in the sweep receipt; no model or source text is stored here. */
+  items?: Record<string, { status: 'completed' | 'failed' | 'pending' | 'skipped'; errorCode?: string; candidateId?: string }>;
   unitKey?: string;
 }
 
@@ -151,7 +153,11 @@ const content = z.object({ title: z.string().trim().min(1).max(1000), statement:
   value: z.string().min(1).max(RECALL_TEXT_LIMITS.value).optional(), applicableWhen: z.array(z.string().min(1)).max(32).optional(),
   forbiddenWhen: z.array(z.string().min(1)).max(32).optional() }).strict();
 const draftSchema = z.object({ outcome: z.enum(['proposal', 'organization', 'no_change', 'insufficient']), reason: z.string().trim().min(1).max(RECALL_TEXT_LIMITS.statement),
-  organization: organizationDraftSchema.optional(), content: content.optional(), ontologyChanges: z.unknown().optional() }).strict();
+  organization: organizationDraftSchema.optional(), content: content.optional(), ontologyChanges: z.unknown().optional(),
+  reviewIssues: z.array(z.object({ assetIds: z.array(z.string().min(1).max(160)).length(2),
+    reason: z.string().trim().min(1).max(600),
+    evidence: z.array(z.object({ assetId: z.string().min(1).max(160), quote: z.string().min(1).max(1000) }).strict()).length(2),
+  }).strict()).max(5).optional() }).strict();
 type StockDraft = z.infer<typeof draftSchema>;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);
 const aborted = () => Object.assign(new Error('stock organization interrupted'), { code: 'ABORT_ERR' });
@@ -183,7 +189,7 @@ export async function inventoryStockOrganization(userId: string, options: { reso
     // Do not rewrite a pinned historical ontology version as though it were current.
     if ((asset.ontologyRefs || []).some(ref => ref.versionPolicy === 'pinned')) continue;
     const evidence = await readReviewEvidence(userId, { assetId: asset.id });
-    if (evidence.some(item => item.state === 'unavailable' || item.state === 'read_failed')) continue;
+    if (evidence.some(item => item.state === 'unavailable' || item.state === 'missing' || item.state === 'read_failed')) continue;
     units.push({ key: `asset-${asset.id}`, asset, headVersion: String(head.version), activeVersion,
       ...(records.length ? { ontologyRevision: doc.revision } : {}), records, editableIds, evidence,
       sourceControls: asset.evidenceRefs.map(ref => cognitionSourceControlSnapshot(userId, ref)) });
@@ -215,7 +221,7 @@ export async function inventoryStockOrganization(userId: string, options: { reso
       }
       const source = inherited.get(key)!; refs.push(...source.refs); evidence.push(...source.evidence);
     }
-    if (unavailable || evidence.some(item => item.state === 'unavailable' || item.state === 'read_failed')) continue;
+    if (unavailable || evidence.some(item => item.state === 'unavailable' || item.state === 'missing' || item.state === 'read_failed')) continue;
     if (options.resolveLegacy !== false) {
       const issues: string[] = [];
       for (const record of unit.records) {
@@ -426,14 +432,23 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     || unit.editableIds.some(id => options.excludeRefs!.has(id))
     || unit.records.some(record => options.excludeRefs!.has(record.id))));
   const units = allUnits.filter(unit => !isClaimed(unit));
+  progress.items = Object.fromEntries(allUnits.map(unit => [unit.key, { status: isClaimed(unit) ? 'skipped' : 'pending' }]));
+  const mark = (key: string, status: 'completed' | 'failed' | 'pending' | 'skipped', errorCode?: string, candidateId?: string) => {
+    progress.items![key] = { status, ...(errorCode ? { errorCode } : {}), ...(candidateId ? { candidateId } : {}) };
+  };
   progress.skippedClaimed = allUnits.length - units.length;
   const window = captureBudgetWindowKey(new Date(), settings.nightlyStart);
   const jobs: StockOrganizationJob[] = [];
   const existingCandidates = await listRecallCandidates(userId);
   let ontologyJobs: Promise<Map<string, StockOrganizationJob[]>> | undefined;
-  const occupied = new Set(existingCandidates
-    .filter(candidate => ['pending_review', 'deferred'].includes(candidate.status))
-    .flatMap(candidate => candidate.contentOrganization?.draft.sourceAssetIds || []));
+  const openSuggestions = existingCandidates.filter(candidate => ['pending_review', 'deferred'].includes(candidate.status));
+  const occupied = new Set(openSuggestions.flatMap(candidate => candidate.contentOrganization?.draft.sourceAssetIds || []));
+  const reusedSuggestionIds = (assetId: string) => openSuggestions
+    .filter(candidate => (candidate.contentOrganization?.draft.sourceAssetIds || []).includes(assetId))
+    .map(candidate => candidate.id);
+  const rememberSuggestions = (ids: string[]) => {
+    for (const id of ids) if (!progress.candidateIds.includes(id)) progress.candidateIds.push(id);
+  };
   const peers = new Map<string, StockOrganizationUnit[]>();
   // Reuse the existing complete-content local search; it only selects comparisons.
   for (const unit of units) {
@@ -451,7 +466,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
   for (const unit of units) {
     const pending = existingCandidates.find(row => row.proposalTarget === 'ontology' && row.stockOrganizationProvenance?.unitKey === unit.key
       && ['pending_review', 'deferred'].includes(row.status));
-    if (pending) { progress.checked++; progress.proposed++; progress.candidateIds.push(pending.id); continue; }
+    if (pending) { mark(unit.key, 'completed', undefined, pending.id); progress.checked++; progress.proposed++; progress.candidateIds.push(pending.id); continue; }
     const fingerprint = digest([unitIdentity(unit), (peers.get(unit.key) || []).map(peer => unitIdentity(peer))]), id = `stock-${digest([unit.key, fingerprint])}`;
     let existing = await readRecallJsonRecord(userId, 'stock-organization', id) as StockOrganizationJob | undefined;
     if (!existing && !unit.asset) {
@@ -466,18 +481,20 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     }
     let job: StockOrganizationJob = existing || { schemaVersion: 1, ownerId: userId, id, unit, fingerprint, state: 'queued',
       candidateId: candidateIdForCaptureKey(id), updatedAt: new Date().toISOString() };
-    if (job.contentPurgedAt) { progress.checked++; continue; }
+    if (job.contentPurgedAt) { mark(unit.key, 'skipped', 'source_removed'); progress.checked++; continue; }
     if (job.state === 'proposed') {
       const candidate = await readRecallCandidate(userId, job.candidateId);
+      mark(unit.key, 'completed', undefined, candidate.id);
       progress.checked++; progress.proposed++; progress.candidateIds.push(candidate.id);
       candidate.contentOrganization?.draft.sourceAssetIds.forEach(id => occupied.add(id));
       if (candidate.status === 'confirmed' || candidate.status === 'integrated') progress.saved += candidate.organizationReceipt?.assets.length || 1;
       continue;
     }
     if ((job.state === 'no_change' || job.state === 'insufficient') && job.checkedAt && Date.now() - Date.parse(job.checkedAt) < RECHECK_MS) {
+      mark(unit.key, 'completed', job.state === 'insufficient' ? 'review_needed' : undefined);
       progress.checked++; progress[job.state === 'no_change' ? 'noChange' : 'insufficient']++; continue;
     }
-    if (job.state === 'failed' && job.lastWindow === window && !options.retryFailed) { progress.failed++; continue; }
+    if (job.state === 'failed' && job.lastWindow === window && !options.retryFailed) { mark(unit.key, 'failed', job.failureCode || 'organization_failed'); progress.failed++; continue; }
     if (existing && ((!unit.asset && job.state === 'failed') || !isDeepStrictEqual(existing.unit.sourceVersions, unit.sourceVersions))) {
       // The old bytes only prove the baseline, not a reviewed proposal. Retry
       // from current inputs while retaining the existing job and candidate IDs.
@@ -490,7 +507,14 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
   const shouldContinue = async () => !signal.aborted && await canRun() && (await readRecallCaptureSettings(userId)).enabled;
   let modelFailureStreak = 0;
   for (let job of jobs) {
-    if (job.unit.asset && occupied.has(job.unit.asset.id)) { progress.checked++; progress.remaining--; continue; }
+    if (job.unit.asset && occupied.has(job.unit.asset.id)) {
+      // The round keeps the suggestion already waiting for review. Skipping
+      // must not hide it or create a second one for the same asset.
+      const reused = reusedSuggestionIds(job.unit.asset.id);
+      rememberSuggestions(reused);
+      mark(job.unit.key, 'skipped', 'already_has_suggestion', reused[0]);
+      progress.checked++; progress.remaining--; continue;
+    }
     if (!await shouldContinue()) { progress.phase = 'stopped'; break; }
     const persist = async (patch: Partial<StockOrganizationJob>) => {
       job = { ...job, ...patch, updatedAt: new Date().toISOString() };
@@ -503,6 +527,11 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         if (['no_change', 'insufficient', 'prepared', 'proposed'].includes(job.state)) modelFailureStreak = 0;
       }
       await updateRecallJsonRecord(userId, 'stock-organization', job.id, () => job);
+      const status = job.state === 'failed' ? 'failed' : job.state === 'purged' ? 'skipped'
+        : ['proposed', 'no_change', 'insufficient'].includes(job.state) ? 'completed' : 'pending';
+      const errorCode = job.state === 'failed' ? (job.failureCode || 'organization_failed')
+        : job.state === 'insufficient' ? 'review_needed' : undefined;
+      mark(job.unit.key, status, errorCode, job.state === 'proposed' ? job.candidateId : undefined);
     };
     const call = async (stage: 'extraction' | 'grounding', systemPrompt: string, message: string) => {
       const { result } = await runRecallCaptureModel(userId, { sessionId: `${job.id}-${stage}`, jobContext: { jobId: job.id },
@@ -527,8 +556,41 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
       const extractionRepairInstruction = job.unit.asset ? STOCK_EXTRACTION_REPAIR : STOCK_ONTOLOGY_EXTRACTION_REPAIR;
       const extractDraft = async (repairInstruction?: string): Promise<StockDraft> => {
         const response = await call('extraction', extractionPrompt + (repairInstruction ? `\n\n${repairInstruction}` : ''), source);
-        try { return draftSchema.parse(parseCaptureAssessmentJson(response)); }
-        catch { throw new StockJobError('stock_output_invalid', 'stock output incomplete, invalid, or beyond output limits', true, true); }
+        let draft: StockDraft;
+        try {
+          draft = draftSchema.parse(parseCaptureAssessmentJson(response));
+          if (draft.reviewIssues?.length) {
+            if (!job.unit.asset) throw new Error('independent ontology cannot issue an asset comparison');
+            const inputs = [job.unit, ...related].filter(unit => unit.asset);
+            for (const issue of draft.reviewIssues) {
+              const ids = new Set(issue.assetIds);
+              if (ids.size !== 2 || !ids.has(job.unit.asset.id) || issue.evidence.length !== ids.size)
+                throw new Error('inspection comparison must include the primary asset');
+              const evidenced = new Set<string>();
+              for (const item of issue.evidence) {
+                const unit = inputs.find(row => row.asset?.id === item.assetId);
+                if (!ids.has(item.assetId) || evidenced.has(item.assetId) || !unit?.asset?.statement.includes(item.quote))
+                  throw new Error('inspection comparison quote is not from a supplied asset');
+                evidenced.add(item.assetId);
+              }
+              assertNotForbiddenToPersist([issue.reason]);
+            }
+          }
+        } catch { throw new StockJobError('stock_output_invalid', 'stock output incomplete, invalid, or beyond output limits', true, true); }
+        if (job.unit.asset && draft.reviewIssues) {
+          const inputs = [job.unit, ...related].filter(unit => unit.asset);
+          const observations = draft.reviewIssues.map(issue => ({
+            assetVersions: Object.fromEntries(issue.assetIds.map(id => [id, String(inputs.find(unit => unit.asset!.id === id)!.activeVersion)])),
+          }));
+          const { recordSemanticInspectionFindings } = await import('./asset-inspection-service');
+          await recordSemanticInspectionFindings(userId, job.unit.asset.id, inputs.map(unit => unit.asset!.id), observations, async () => {
+            for (const unit of inputs) await assertStockOrganizationBaseline(userId, unit);
+          });
+        }
+        // The review report stores only IDs and versions. Model-supplied
+        // quotations and reasoning must not become a second content copy in a job.
+        const { reviewIssues: _reviewIssues, ...safeDraft } = draft;
+        return safeDraft;
       };
       const assessGrounding = async (proposed: unknown, repairInstruction?: string) => {
         const systemPrompt = prompts.load('recall_stock_grounding') + (repairInstruction ? `\n\n${repairInstruction}` : '');
@@ -586,6 +648,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         const candidate = await submitContentOrganization(userId, job.organizationPlan!);
         await persist({ state: 'proposed', candidateId: candidate.id });
         candidate.contentOrganization!.draft.sourceAssetIds.forEach(id => occupied.add(id));
+        mark(job.unit.key, 'completed', undefined, candidate.id);
         progress.checked++; progress.proposed++; progress.candidateIds.push(candidate.id); progress.remaining--;
         await report({ ...progress }); continue;
       }
@@ -629,6 +692,7 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     } catch (error) {
       const e = error as { code?: string; reason?: string };
       if (e.code === 'recall_content_purged') {
+        mark(job.unit.key, 'skipped', 'source_removed');
         progress.checked++; progress.remaining--;
         continue;
       }

@@ -63,9 +63,9 @@
     const label = activityDecisionLabels[candidate.suggestedAction || 'create'];
     return label ? T(label[0], label[1]) : T('cognition.activity_check', '需要核对');
   }
-  function activityModel() {
+  function activityModel(runFilter) {
     const attention = [], done = [];
-    const candidates = S.candidates || [];
+    const candidates = (S.candidates || []).filter(c => !runFilter || runFilter.candidates.has(String(c.id)));
     const excluded = new Set(candidates.filter(c => c.activityExclusionReason || NS.isKstarCandidate?.(c)).map(c => c.id));
     const decisionGroups = new Map();
     const sorted = [...candidates].sort((a,b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
@@ -96,6 +96,7 @@
     const inspectionAt = S.captureStats?.sweep?.lastResult?.finishedAt || S.captureStats?.sweep?.lastRunAt || '';
     for (const item of S.inbox || []) {
       if (item.kind !== 'inspection_finding') continue;
+      if (runFilter && !runFilter.findings.has(String(item.id))) continue;
       const category = item.findingCategory;
       const title = (item.assetIds || []).map(assetTitle).filter(Boolean).join(' / ')
         || item.title || T('cognition.activity_inbox_untitled', '巡检发现');
@@ -117,6 +118,7 @@
     }
     for (const item of S.inboxResolved || []) {
       if (item.kind !== 'inspection_finding') continue;
+      if (runFilter && !runFilter.findings.has(String(item.id))) continue;
       const category = item.findingCategory;
       const title = (item.assetIds || []).map(assetTitle).filter(Boolean).join(' / ')
         || item.title || T('cognition.activity_inbox_untitled', '巡检发现');
@@ -139,6 +141,7 @@
     // Asset update approvals already have their own version-checked decision service.
     // Project them directly; never manufacture nightly extraction provenance.
     for (const proposal of S.assetApprovals || []) {
+      if (runFilter) continue;
       if (!proposal?.id || !proposal.assetId || !proposal.payload || !Array.isArray(proposal.fields)
         || !['pending', 'deferred', 'confirmed', 'rejected', 'superseded'].includes(proposal.state)) continue;
       const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
@@ -202,7 +205,15 @@
   function selectedActivityKey(route) {
     return route.approvalId ? 'approval:' + route.approvalId : route.candidateId ? 'candidate:' + route.candidateId : route.inboxId ? 'inbox:' + route.inboxId : route.poCandidateId ? 'legacy:' + route.poCandidateId : activitySelection;
   }
-  function activityRowsFor(route, model = activityModel()) {
+  function activityModelForRoute(route) {
+    if (!route.activityRunId) return activityModel();
+    const receipt = S.captureStats?.sweep?.receipt;
+    const matching = receipt && String(receipt.runId) === String(route.activityRunId);
+    const candidates = new Set(matching && Array.isArray(receipt.candidateIds) ? receipt.candidateIds.map(String) : []);
+    const findings = new Set(matching && Array.isArray(receipt.findingKeys) ? receipt.findingKeys.map(key => 'inspection:' + String(key)) : []);
+    return { ...activityModel({ candidates, findings }), runUnavailable: !matching };
+  }
+  function activityRowsFor(route, model = activityModelForRoute(route)) {
     const processed = route.activityView === 'done' || route.activityDone === '1';
     const query = normalizeActivityText(route.activityQuery).toLocaleLowerCase();
     const filter = String(route.activityFilter || 'all');
@@ -335,7 +346,7 @@
   }
 
   function viewActivity(route) {
-    const model = activityModel();
+    const model = activityModelForRoute(route);
     const isNarrow = narrowActivity();
     if (!activityRendered && isNarrow && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) activityDrawer = true;
     if (activityRendered && isNarrow !== activityWasNarrow) activityDrawer = false;
@@ -351,7 +362,7 @@
       ['update', T('cognition.activity_filter_update', '更新')],
       ['organize', T('cognition.activity_filter_organize', '整理')],
       ['conflict', T('cognition.activity_filter_conflict', '冲突')],
-      ['outdated', T('cognition.activity_filter_outdated', '过时')],
+      ['outdated', T('cognition.activity_filter_outdated', '建议复核')],
     ];
     const all = activityRowsFor(route, model);
     const page = Math.max(0, Math.min(Number(route.activityPage) || 0, Math.max(0, Math.ceil(all.length / ACTIVITY_PAGE_SIZE) - 1)));
@@ -360,7 +371,7 @@
     const key = selectedActivityKey(route);
     let selected = all.find(row => row.key === key || row.candidateIds.includes(route.candidateId));
     // Deep links can refer to an excluded or already processed item; retain its original content.
-    if (!selected && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) {
+    if (!selected && !route.activityRunId && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) {
       selected = [...model.attention, ...model.done].find(row => row.key === key || row.candidateIds.includes(route.candidateId));
       if (!selected && route.candidateId) {
         const historical = S.candidates.find(c => c.id === route.candidateId);
@@ -380,7 +391,7 @@
       small: true, className: activeFilter === key ? 'is-active' : '', data: { id: key },
     })).join('')}</div>`;
     const failed = S.candidatesError || S.inboxError;
-    const incomplete = failed || S.loading;
+    const incomplete = failed || S.loading || model.runUnavailable;
     const listEmpty = failed
       ? empty(T('cognition.review_load_failed_title', '清单没能读取'), T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。'), { label: T('common.retry', '重试'), attrs: { 'data-act': 'refresh' } })
       : S.loading
@@ -389,6 +400,10 @@
           ? empty(T('cognition.activity_search_empty', '没有匹配的变化，请调整搜索条件。'), '', { label: T('cognition.library_clear', '清空筛选'), attrs: { 'data-act': 'activity-clear' } })
           : activeFilter !== 'all'
             ? empty(T('cognition.activity_filter_empty', '当前筛选下没有建议。'), '', { label: T('cognition.activity_filter_clear', '查看全部'), attrs: { 'data-act': 'activity-filter', 'data-id': 'all' } })
+          : model.runUnavailable
+            ? empty(T('cognition.activity_run_unavailable', '本轮记录暂不可用'), T('cognition.activity_run_unavailable_hint', '请返回资产设置查看最近运行。'))
+          : route.activityRunId
+            ? empty(T('cognition.activity_run_empty', '本轮没有此类建议'), T('cognition.activity_run_empty_hint', '可切换“需要关注”或“已处理”查看。'))
           : selected
             ? empty(T('cognition.list_beside_selection', '当前筛选下无其他条目'), T('cognition.list_beside_selection_hint', '正在查看的这条不在当前列表中。'))
             : processed
@@ -407,6 +422,7 @@
     const expandHtml = showDetail && activityExpanded ? `<div class="ca-detail-expand" role="dialog" aria-modal="true" aria-label="${esc(T('cognition.detail_expand', '展开详情'))}"><div class="ca-detail-expand-panel">${activityCard('expanded')}</div></div>` : '';
     const detailHtml = !showDetail ? '' : activityExpanded ? `<div class="ca-detail-mirror" data-detail-mirror="true" inert>${mirrorIds(activityCard('mirror'))}</div>` : activityCard('panel');
     return `<section class="ca-activity-page">${expandHtml}${hero(T('cognition.tab_activity', '认知生长'), T('cognition.activity_page_hint', '集中浏览建议，逐项核对后处理。'))}
+      ${route.activityRunId ? `<p class="note">${esc(T('cognition.activity_run_only', '正在查看本轮建议。'))} ${btn(T('cognition.settings_view_all_suggestions', '查看全部建议'), 'go-review', { small: true })}</p>` : ''}
       <p class="note">${esc(T('cognition.activity_save_is_not_use', '保存不代表任务已采用。'))}</p>
       <div class="ca-activity-tabs" ${showDrawer ? 'inert' : ''} role="tablist" aria-label="${esc(T('cognition.activity_views', '活动视角'))}">${['attention', 'done'].map((view, index) => window.uiButton({ label: T(index ? 'cognition.activity_done' : 'cognition.activity_attention', index ? '已处理' : '需要关注') + ' ' + (incomplete ? T('cognition.activity_count_unknown', '待核对') : index ? model.done.length : model.attention.length), className: processed === !!index ? 'is-active' : '', attrs: { role: 'tab', 'aria-selected': String(processed === !!index), 'data-act': 'activity-tab', 'data-id': view } })).join('')}</div>
       ${filterHtml}

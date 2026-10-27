@@ -60,7 +60,8 @@ async function seedAsset(uid: string, judgment: string) {
 async function cloneAsset(uid: string, base: Record<string, unknown>, id: string, overrides: Record<string, unknown> = {}) {
   const { store } = await modules();
   await store.writeRecallJsonRecord(uid, 'ability-assets', id, {
-    ...base, id, candidateId: `cand-${id}`, version: '1', activeVersion: '1', ...overrides,
+    ...base, id, candidateId: `cand-${id}`, version: '1', activeVersion: '1',
+    evidenceRefs: [], sourceCandidateIds: [], sourceSessionIds: [], origin: 'manual', ...overrides,
   });
 }
 
@@ -151,7 +152,7 @@ describe('建议保持待确认（T048 / T050）', () => {
     const entry = items.find((row) => row.kind === 'inspection_finding')!;
     expect(entry.id).toBe(`inspection:${finding.key}`);
     expect(entry.urgency).toBe('low_disturbance');
-    expect(entry.detail).toContain('过时');
+    expect(entry.detail).toContain('建议复核');
 
     await expect(adapter.resolveCognitionInboxItem(uid, { id: entry.id, action: 'accept' }))
       .rejects.toThrow(/巡检不改资产/);
@@ -261,6 +262,153 @@ describe('跨轮不重复报（T050）', () => {
       ),
     }).filter((row) => row.kind === 'inspection_finding');
     expect(items.some((row) => row.id === `inspection:${target.key}`)).toBe(false);
+  });
+});
+
+describe('分批巡检与续做', () => {
+  it('每个目标与全部资产比较，后续批次保留早先发现', async () => {
+    const uid = 'user-inspect-batches';
+    const { inspection } = await modules();
+    const base = await seedAsset(uid, '独立主题需要保存适用条件。');
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'a0-batch-0001', {
+      statement: '上线之前必须核对回滚方案与灰度范围。',
+    });
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'zz-batch-0001', {
+      statement: '上线之前必须核对回滚方案与灰度。',
+    });
+    const first = await inspection.runAssetInspection(uid, { trigger: 'manual', batchSize: 1 });
+    const duplicate = first.findings.find(finding => finding.category === 'duplicate')!;
+    expect(duplicate.assetIds.sort()).toEqual(['a0-batch-0001', 'zz-batch-0001']);
+    expect(first.currentFindingKeys).toContain(duplicate.key);
+    expect(first.coverage).toEqual({ total: 3, evaluated: 1, remaining: 2 });
+    expect(first.coveredAssetIds).toEqual(['a0-batch-0001']);
+    const second = await inspection.runAssetInspection(uid, { trigger: 'manual', batchSize: 1 });
+    expect(second.coverage).toEqual({ total: 3, evaluated: 2, remaining: 1 });
+    expect(second.coveredAssetIds).toEqual(['a0-batch-0001', base.id]);
+    expect(second.evaluatedAssetIds).toEqual([base.id]);
+    expect(second.findings.some(finding => finding.key === duplicate.key)).toBe(true);
+    const third = await inspection.runAssetInspection(uid, { trigger: 'manual', batchSize: 1 });
+    expect(third.coverage).toEqual({ total: 3, evaluated: 3, remaining: 0 });
+    expect(third.coveredAssetIds).toEqual(['a0-batch-0001', base.id, 'zz-batch-0001']);
+  });
+
+  it('已检查内容发生变化后重新检查，不继续显示已消失的相似发现', async () => {
+    const uid = 'user-inspect-changed';
+    const { inspection, store } = await modules();
+    const base = await seedAsset(uid, '独立主题需要保存适用条件。');
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'a0-change-0001', {
+      statement: '上线之前必须核对回滚方案与灰度范围。',
+    });
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'zz-change-0001', {
+      statement: '上线之前必须核对回滚方案与灰度。',
+    });
+    const first = await inspection.runAssetInspection(uid, { batchSize: 1 });
+    const duplicate = first.findings.find(finding => finding.category === 'duplicate')!;
+    await store.updateRecallJsonRecord(uid, 'ability-assets', 'a0-change-0001', raw => ({
+      ...raw!, statement: '年度预算由财务负责人审批。', version: '2', activeVersion: '2',
+      updatedAt: new Date(Date.now() + 1000).toISOString(),
+    }));
+    const second = await inspection.runAssetInspection(uid, { batchSize: 1 });
+    expect(second.evaluatedAssetIds).toEqual(['a0-change-0001']);
+    expect(second.findings.some(finding => finding.key === duplicate.key)).toBe(false);
+    expect(second.coverage?.remaining).toBe(2);
+  });
+
+  it('超过 20 个批次后仍保留尚未复查的旧发现', async () => {
+    const uid = 'user-inspect-many-batches';
+    const { inspection } = await modules();
+    const base = await seedAsset(uid, '独立主题需要保存适用条件。');
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'a0-long-0001', {
+      statement: '上线之前必须核对回滚方案与灰度范围。',
+    });
+    for (let index = 0; index < 22; index++) {
+      await cloneAsset(uid, base as unknown as Record<string, unknown>, `b${String(index).padStart(2, '0')}-long-0001`, {
+        statement: `样本 ${index} 的独立讨论。`,
+      });
+    }
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'zz-long-0001', {
+      statement: '上线之前必须核对回滚方案与灰度。',
+    });
+    const first = await inspection.runAssetInspection(uid, { batchSize: 1 });
+    const duplicate = first.findings.find(finding => finding.key.includes('a0-long-0001') && finding.key.includes('zz-long-0001'))!;
+    expect(duplicate).toBeDefined();
+    let latest = first;
+    for (let index = 0; index < 21; index++) latest = await inspection.runAssetInspection(uid, { batchSize: 1 });
+    expect(latest.coverage?.remaining).toBeGreaterThan(0);
+    expect(latest.findings.some(finding => finding.key === duplicate.key)).toBe(true);
+    expect(inspection.pendingInspectionFindings(await inspection.listInspectionRuns(uid, 1))
+      .some(finding => finding.key === duplicate.key)).toBe(true);
+  });
+
+  it('受限资产计入未检查，不进入发现正文', async () => {
+    const uid = 'user-inspect-inaccessible';
+    const { inspection } = await modules();
+    const base = await seedAsset(uid, '公开的参考内容。');
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'restricted-asset-01', {
+      statement: '不应透露的受限内容。', scopePolicy: { projectIds: ['another-project'] },
+    });
+    const run = await inspection.runAssetInspection(uid);
+    expect(run.coverage).toMatchObject({ total: 2, evaluated: 1, remaining: 1, unavailable: 1 });
+    expect(JSON.stringify(run)).not.toContain('不应透露的受限内容');
+    expect(run.evaluatedAssetIds).not.toContain('restricted-asset-01');
+    expect(run.coveredAssetIds).toEqual([base.id]);
+  });
+
+  it('比较后资产发生变化时不保存旧发现，也不推进检查进度', async () => {
+    const uid = 'user-inspect-stale-baseline';
+    const { inspection, store } = await modules();
+    const base = await seedAsset(uid, '独立主题需要保存适用条件。');
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'a0-race-0001', {
+      statement: '上线之前必须核对回滚方案与灰度范围。',
+    });
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'zz-race-0001', {
+      statement: '上线之前必须核对回滚方案与灰度。',
+    });
+    await inspection.runAssetInspection(uid, { batchSize: 1 });
+    const before = await store.readRecallJsonRecord(uid, 'inspection-progress', 'coverage');
+    const runsBefore = await inspection.listInspectionRuns(uid);
+    const loader = await import('../../../../src/main/features/recall/capture-existing-assets');
+    const load = loader.loadCaptureExistingAssetPool;
+    const gate = vi.spyOn(loader, 'loadCaptureExistingAssetPool').mockImplementationOnce(async (...args) => {
+      const snapshot = await load(...args);
+      await store.updateRecallJsonRecord(uid, 'ability-assets', 'zz-race-0001', raw => ({
+        ...raw!, version: '2', activeVersion: '2', statement: '年度预算由负责人审批。',
+        updatedAt: new Date(Date.now() + 1000).toISOString(),
+      }));
+      return snapshot;
+    });
+    try {
+      await expect(inspection.runAssetInspection(uid, { batchSize: 1 })).rejects.toMatchObject({ code: 'inspection_baseline_stale' });
+      expect(await store.readRecallJsonRecord(uid, 'inspection-progress', 'coverage')).toEqual(before);
+      expect((await inspection.listInspectionRuns(uid)).map(run => run.id)).toEqual(runsBefore.map(run => run.id));
+    } finally { gate.mockRestore(); }
+    await inspection.runAssetInspection(uid, { batchSize: 1 });
+    const retry = await inspection.runAssetInspection(uid, { batchSize: 1 });
+    expect(retry.findings.some(finding => finding.key.includes('a0-race-0001') && finding.key.includes('zz-race-0001'))).toBe(false);
+  });
+
+  it('被跳过的目标保留旧发现，不将其当作已经复查', async () => {
+    const uid = 'user-inspect-skip-coverage';
+    const { inspection, store } = await modules();
+    const base = await seedAsset(uid, '独立主题需要保存适用条件。');
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'a0-skip-0001', {
+      statement: '上线之前必须核对回滚方案与灰度范围。',
+    });
+    await cloneAsset(uid, base as unknown as Record<string, unknown>, 'zz-skip-0001', {
+      statement: '上线之前必须核对回滚方案与灰度。',
+    });
+    const first = await inspection.runAssetInspection(uid, { batchSize: 1 });
+    expect(first.coverage).toEqual({ total: 3, evaluated: 1, remaining: 2 });
+    expect(first.evaluatedAssetIds).toEqual(['a0-skip-0001']);
+    const duplicate = first.findings.find(finding => finding.category === 'duplicate');
+    expect(duplicate).toBeDefined();
+    if (!duplicate) throw new Error('missing expected duplicate');
+    const saved = await store.readRecallJsonRecord(uid, 'inspection-progress', 'coverage');
+    expect((saved?.findings as Array<{ key: string }>).map(finding => finding.key)).toContain(duplicate.key);
+    const next = await inspection.runAssetInspection(uid, { batchSize: 1, excludeAssetIds: new Set(['zz-skip-0001']) });
+    expect(next.evaluatedAssetIds).not.toContain('a0-skip-0001');
+    expect(next.findings.map(finding => finding.key)).toContain(duplicate.key);
+    expect(next.coverage?.remaining).toBeGreaterThan(0);
   });
 });
 

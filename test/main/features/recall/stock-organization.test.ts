@@ -68,15 +68,29 @@ function groundingResponse(input: { message: string }) {
     finalDecisionPreserved: true, priorContentPreserved: true, evidence: [{ label: 'stored-version', quote: sources[0].text.slice(0, 60) }] }), meta: {} } };
 }
 describe('stored cognition organization', () => {
+  it('keeps an asset with a missing recorded source out of organization', async () => {
+    await seed();
+    const evidence = await import('../../../../src/main/features/recall/review-evidence');
+    const read = vi.spyOn(evidence, 'readReviewEvidence').mockResolvedValue([{ state: 'missing',
+      ref: { kind: 'conversation', subtype: 'message', scope: 'conversation', id: 'missing-message' } }]);
+    try {
+      const stock = await import('../../../../src/main/features/recall/stock-organization');
+      expect(await stock.inventoryStockOrganization(user)).toEqual([]);
+    } finally { read.mockRestore(); }
+  });
   it('retries failed jobs in the same window only on an explicit scan', async () => {
     await seed(); model.mockRejectedValue(new Error('Synthetic connection failure'));
-    expect(await run()).toMatchObject({ failed: 1, proposed: 0 });
+    const first = await run();
+    expect(first).toMatchObject({ failed: 1, proposed: 0 });
+    expect(Object.values(first.items || {})).toEqual([expect.objectContaining({ status: 'failed', errorCode: 'stock_model_unavailable' })]);
     const failed = stockJobs().find((job) => job.state === 'failed');
     expect(failed).toMatchObject({ failureCode: 'stock_model_unavailable' });
     expect(failed?.failureMessage).toContain('Synthetic connection failure');
     responses();
     expect(await run()).toMatchObject({ failed: 1, proposed: 0 });
-    expect(await run(new AbortController(), true)).toMatchObject({ proposed: 1, failed: 0 });
+    const retried = await run(new AbortController(), true);
+    expect(retried).toMatchObject({ proposed: 1, failed: 0 });
+    expect(Object.values(retried.items || {})).toEqual([expect.objectContaining({ status: 'completed', candidateId: expect.any(String) })]);
     expect(stockJobs().find((job) => job.state === 'proposed')?.failureCode).toBeUndefined();
   });
   it('skips targets already claimed by the nightly discovery', async () => {
@@ -89,6 +103,23 @@ describe('stored cognition organization', () => {
     expect(progress).toMatchObject({ skippedClaimed: 1 });
     expect(stockJobs().some(job => job.unit?.asset?.id === 'stock-claimed')).toBe(false);
     expect(stockJobs().some(job => job.unit?.asset?.id === 'stock-open')).toBe(true);
+  });
+  it('keeps an existing suggestion on the round receipt without creating another', async () => {
+    await seed();
+    const now = new Date().toISOString();
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.writeRecallJsonRecord(user, 'candidates', 'cand-existing', {
+      schemaVersion: 1, ownerId: user, id: 'cand-existing', status: 'pending_review',
+      judgment: oldBody, summary: '已有整理建议', suggestedType: 'rule', suggestedScope: 'general',
+      suggestedAction: 'update', risk: 'low', sourceRefs: [], createdAt: now, updatedAt: now,
+      contentOrganization: { schemaVersion: 1, draft: { operation: 'merge', sourceAssetIds: ['stock-asset'], outputs: [], reason: '已有合并建议' } },
+    });
+    const progress = await run();
+    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    expect(progress.candidateIds).toEqual(['cand-existing']);
+    expect(progress.items?.['asset-stock-asset']).toMatchObject({ status: 'skipped', errorCode: 'already_has_suggestion', candidateId: 'cand-existing' });
+    expect(await candidates.listRecallCandidates(user)).toEqual([expect.objectContaining({ id: 'cand-existing' })]);
+    expect(model).not.toHaveBeenCalled();
   });
   it('repairs one invalid extraction output with a bounded contract restatement', async () => {
     await seed();
