@@ -2987,7 +2987,7 @@
       title: T('cognition.settings_recent_run', '最近运行'),
       hint: discovery.at ? fmtDate(discovery.at) : '',
       controls: runtimePill,
-      bodyHtml: `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}<div class="actions">${btn(T('cognition.settings_view_run_suggestions', '查看本轮建议'), 'go-review', { small: true })}</div>`,
+      bodyHtml: `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}<div class="actions">${btn(T('cognition.settings_view_run_suggestions', '查看建议'), 'go-review', { small: true })}</div>`,
     });
     return `<section class="ca-settings-page">${hero(
       T('cognition.organize_settings_title', '资产设置'),

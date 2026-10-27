@@ -8358,7 +8358,7 @@
   "cognition.prototype_context_excerpt": "Trecho da conversa de origem (para conferência)",
   "cognition.settings_recent_discovery": "Última verificação noturna",
   "cognition.settings_recent_run": "Execução recente",
-  "cognition.settings_view_run_suggestions": "Ver sugestões desta execução",
+  "cognition.settings_view_run_suggestions": "Ver sugestões",
   "cognition.settings_advanced_features": "Avançado",
   "cognition.settings_advanced_meta": "Ordem dos modelos e janela diária",
   "cognition.settings_window_title": "Janela de execução diária",

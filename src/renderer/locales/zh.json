@@ -10978,7 +10978,7 @@
   "cognition.prototype_context_excerpt": "来源对话节选（供核对）",
   "cognition.settings_recent_discovery": "最近夜间扫描",
   "cognition.settings_recent_run": "最近运行",
-  "cognition.settings_view_run_suggestions": "查看本轮建议",
+  "cognition.settings_view_run_suggestions": "查看建议",
   "cognition.settings_advanced_features": "高级功能",
   "cognition.settings_advanced_meta": "模型顺序与每日运行窗口",
   "cognition.settings_window_title": "每日运行窗口",

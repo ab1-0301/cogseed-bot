@@ -10978,7 +10978,7 @@
   "cognition.prototype_context_excerpt": "Source conversation excerpt (for checking)",
   "cognition.settings_recent_discovery": "Latest nightly scan",
   "cognition.settings_recent_run": "Recent run",
-  "cognition.settings_view_run_suggestions": "View this run's suggestions",
+  "cognition.settings_view_run_suggestions": "View suggestions",
   "cognition.settings_advanced_features": "Advanced",
   "cognition.settings_advanced_meta": "Model order and daily window",
   "cognition.settings_window_title": "Daily run window",
