@@ -532,9 +532,17 @@
         <ul class="hubc-check-list" aria-label="${esc(tr('skills.contribute_check_panel_title', 'Local checks'))}">${rows}</ul>
         ${details.issues.length ? `<ul class="hubc-issues" aria-label="${esc(tr('skills.contribute_check_issues', 'Findings'))}">${details.issues.map((issue) => `<li>${esc(issue)}</li>`).join('')}</ul>` : ''}`;
     }
+    // 报告 HUB-3：本机检查是**参考**，Hub 会用同一版扫描器复检上传的字节。两端版本
+    // 已对齐（skill-sentry 2.3.0 / 规则包 v1.2.0），但"以服务端为准"这句话仍然要说：
+    // 贡献者不该把本机绿灯当成最终结论。
+    const advisory = tr(
+      'skills.contribute_check_advisory',
+      'Local results are advisory: Hub rechecks the uploaded bytes with the same scanner before accepting.',
+    );
     return `<section class="hubc-panel" aria-labelledby="hubc-check-title" aria-busy="${running ? 'true' : 'false'}">
       <div class="hubc-section-head"><div><h2 id="hubc-check-title">${esc(title)}</h2><p>${esc(hint)}</p></div>${root.uiStatusPill(pill)}</div>
       ${body}
+      <p class="hubc-note" data-hubc-check-advisory>${esc(advisory)}</p>
       <div class="hubc-actions"><p>${esc(running ? tr('skills.contribute_check_footnote_running', 'Files stay on this device until checks finish.') : '')}</p>
         ${running
     ? button({ label: tr('skills.contribute_check_cancel', 'Cancel check'), attrs: { 'data-hubc-action': 'cancel-check' } })
@@ -1012,11 +1020,21 @@
     const selected = entry.key === mine.selected;
     const withdrawal = entry.withdrawal
       ? ` · ${tr(`skills.contribute_withdrawal_state.${entry.withdrawal.status}`, entry.withdrawal.status)}` : '';
+    // 报告 HUB-8：运维拒绝撤回后，`withdrawal_request` 仍是最后一次申请（接口一直有值），
+    // 但列表里只有一个词，用户会以为"申请丢了"。被拒时给出显式角标，理由挂在 title 上，
+    // 详情面板里仍有完整的「撤回历史」。
+    const withdrawalBadge = entry.withdrawal && entry.withdrawal.status === 'REJECTED'
+      ? root.uiBadge({
+        label: tr('skills.contribute_withdrawal_rejected_badge', 'Withdrawal rejected'),
+        tone: 'critical',
+        attrs: { 'data-hubc-withdrawal': 'REJECTED', title: entry.withdrawal.rejectedReason || undefined },
+      })
+      : '';
     return `<li class="hubc-row${selected ? ' is-selected' : ''}" data-hubc-row="${esc(entry.key)}">
       <div class="hubc-row__name">${button({
     label: entry.title, role: 'ghost', size: 'sm',
     attrs: { 'data-hubc-action': 'select-row', 'data-hubc-key': entry.key, 'aria-pressed': selected ? 'true' : 'false' },
-  })}<small>${esc(tr(`skills.contribute_mine_type.${entry.contentType}`, entry.contentType) + ' · ' + (entry.contentId || entry.submissionId || entry.key) + withdrawal)}</small></div>
+  })}${withdrawalBadge}<small>${esc(tr(`skills.contribute_mine_type.${entry.contentType}`, entry.contentType) + ' · ' + (entry.contentId || entry.submissionId || entry.key) + withdrawal)}</small></div>
       <div class="hubc-row__cell">${root.uiStatusPill(statusDescriptor(entry.status || tr('skills.contribute_status_unknown', 'Unknown')))}<small>${esc(formatTime(entry.submittedAt))}</small></div>
       <div class="hubc-row__cell">${esc(entry.publishedVersion ? `v${entry.publishedVersion}` : '—')}</div>
     </li>`;
