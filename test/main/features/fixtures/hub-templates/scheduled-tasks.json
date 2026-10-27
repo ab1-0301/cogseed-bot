@@ -1,0 +1,61 @@
+{
+  "list": {
+    "items": [
+      {
+        "template_id": "task-tpl-b",
+        "version": "1.0.0",
+        "status": "published",
+        "name": { "zh": "会议纪要日报", "en": "Daily Meeting Digest" },
+        "summary": { "zh": "每天汇总已结束会议的要点" }
+      },
+      {
+        "template_id": "task-tpl-c",
+        "version": "1.0.0",
+        "status": "published",
+        "name": { "zh": "单次提醒" },
+        "summary": { "zh": "单次任务，时间由用户选择" }
+      },
+      {
+        "template_id": "task-tpl-disabled",
+        "version": "1.0.0",
+        "status": "disabled",
+        "name": { "zh": "已下架的任务模板" },
+        "summary": { "zh": "停用后客户端不展示" }
+      }
+    ]
+  },
+  "details": {
+    "task-tpl-b": {
+      "template_id": "task-tpl-b",
+      "version": "1.0.0",
+      "status": "published",
+      "name": { "zh": "会议纪要日报", "en": "Daily Meeting Digest" },
+      "config": {
+        "content": { "zh": "汇总今天已结束的会议，按{{team}}关心的议题整理要点和待办。" },
+        "schedule": { "type": "daily", "hour": 18, "minute": 0 },
+        "prerequisites": [
+          { "connector_type": "tencent-meeting", "note_zh": "需要能读取会议转写" }
+        ]
+      },
+      "fill_ins": [
+        { "id": "team", "label_zh": "团队名称" }
+      ],
+      "references": []
+    },
+    "task-tpl-c": {
+      "template_id": "task-tpl-c",
+      "version": "1.0.0",
+      "status": "published",
+      "name": { "zh": "单次提醒" },
+      "config": {
+        "content": { "zh": "提醒我准备季度复盘材料。" },
+        "schedule": { "type": "one_time" },
+        "prerequisites": []
+      },
+      "fill_ins": [],
+      "references": [
+        { "source": "hub", "kind": "agent", "id": "ccccccccccc1", "role": "execution_agent", "availability": "available" }
+      ]
+    }
+  }
+}

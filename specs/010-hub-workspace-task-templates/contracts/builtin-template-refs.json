@@ -1,0 +1,530 @@
+{
+  "schema_version": 1,
+  "client_version": "1.4.0-rc.1",
+  "role_templates": [
+    {
+      "template_id": "student",
+      "version": "0.2.0-review.1",
+      "name": "学生"
+    },
+    {
+      "template_id": "scholar",
+      "version": "0.2.0-review.1",
+      "name": "学者"
+    },
+    {
+      "template_id": "fde",
+      "version": "0.2.0-review.1",
+      "name": "FDE 交付"
+    },
+    {
+      "template_id": "product_manager",
+      "version": "0.2.0-review.1",
+      "name": "产品经理"
+    },
+    {
+      "template_id": "project_manager",
+      "version": "0.2.0-review.1",
+      "name": "项目经理"
+    },
+    {
+      "template_id": "technical_writer",
+      "version": "0.2.0-review.1",
+      "name": "技术写作"
+    },
+    {
+      "template_id": "recruiter",
+      "version": "0.2.0-review.1",
+      "name": "招聘专员"
+    },
+    {
+      "template_id": "software_engineer",
+      "version": "0.2.0-review.1",
+      "name": "软件工程师"
+    },
+    {
+      "template_id": "ecommerce_ops",
+      "version": "1.0.0",
+      "name": "电商运营"
+    }
+  ],
+  "agents": [
+    {
+      "id": "0fdb4da8a080",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "1ce66a5d9875",
+      "version": "1.0.0"
+    },
+    {
+      "id": "287ce6012204",
+      "version": "1.0.0"
+    },
+    {
+      "id": "2a2d007ec7e2",
+      "version": "1.0.0"
+    },
+    {
+      "id": "2ec891859db3",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "36cb9c97ac31",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "37054bcc1740",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "373f22475ab4",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "39f682807819",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "3bf780cd23be",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "54f102b6c1ee",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "57f6f828af9f",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "5a5fe1598ed0",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "662cb1c1de2c",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "736cc1ac94b4",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "78900d8758bc",
+      "version": "1.0.35"
+    },
+    {
+      "id": "78ef7f901e81",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "7c3138523589",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "7ece3121592e",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "876218dd6c3f",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "8dcba242d360",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "9099ea65848a",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "9a26f9f2336d",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "a0aaf36d3c37",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "a37e8dbcc57e",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "bc60fe682b5a",
+      "version": "1.0.0"
+    },
+    {
+      "id": "bcfcb4921dce",
+      "version": "1.3.9"
+    },
+    {
+      "id": "c045605cb916",
+      "version": "0.2.0"
+    },
+    {
+      "id": "c0e5a377b91c",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "e064dca9e1bd",
+      "version": "1.0.13"
+    },
+    {
+      "id": "f5bba047480f",
+      "version": "0.4.3-review.5"
+    },
+    {
+      "id": "fb836f8b51ca",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "fce0f5110ab2",
+      "version": "0.2.0-review.1"
+    }
+  ],
+  "skills": [
+    {
+      "id": "02d958231673",
+      "version": "1.1.0"
+    },
+    {
+      "id": "058e3bb57bf5",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "06d69ee5f1bc",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "0d95910c7f2f",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "0e847fc8685e",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "13ac643c3ef9",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "15af984d02a5",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "17b2d5e85d87",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "181e249741e9",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "2b7f7c8621d5",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "3def7f0eb34a",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "4334030f8314",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "464e3f3416cf",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "4a8054f512e9",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "4bb1813c8335",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "4ff31e1cab6f",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "577787fb975e",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "5a131fa3f845",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "6743aa0797a2",
+      "version": "1.1.0"
+    },
+    {
+      "id": "6ba6255ee930",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "6c5609e76cf0",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "6d16836d5c25",
+      "version": "0.2.0-review.1"
+    },
+    {
+      "id": "7432875f93bf",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "78967e9cfe10",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "79943922f937",
+      "version": "1.1.0"
+    },
+    {
+      "id": "86cea925e282",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "8ac59333bc31",
+      "version": "1.1.0"
+    },
+    {
+      "id": "8d2f4b7c9a10",
+      "version": "1.1.0"
+    },
+    {
+      "id": "8f090a1b0c27",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "90da4ae1fac4",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "93d7b28fb6b4",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "98e6c144f229",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "991ac94fc4e1",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "9a2bc04da822",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "9be6fda271a5",
+      "version": "1.1.0"
+    },
+    {
+      "id": "a31023dd51a0",
+      "version": "1.1.0"
+    },
+    {
+      "id": "a5c864d6b267",
+      "version": "1.1.0"
+    },
+    {
+      "id": "a827416958f6",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "a988c001dc65",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "aef5bf07573f",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "afae324569e2",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "bc0be37d6755",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "c02aa1c0e17c",
+      "version": "0.2.0-review.2"
+    },
+    {
+      "id": "c07c2cab295d",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "c09e11d17a01",
+      "version": "1.1.0"
+    },
+    {
+      "id": "c65fa3eae763",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "d3d406dffdbc",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "d5041e397e79",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "d5d2fb6337fb",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "e117a4a3afef",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "e12403164f5f",
+      "version": "0.2.1-review.3"
+    },
+    {
+      "id": "e7f5c0e6f1be",
+      "version": "1.1.0"
+    },
+    {
+      "id": "ee99fbb42964",
+      "version": "1.1.1"
+    },
+    {
+      "id": "ffaad9705891",
+      "version": "0.2.1-review.3"
+    }
+  ],
+  "builtin_capabilities": [],
+  "connector_types": [
+    {
+      "id": "airtable",
+      "name": "Airtable"
+    },
+    {
+      "id": "atlassian",
+      "name": "Atlassian"
+    },
+    {
+      "id": "bing-webmaster",
+      "name": "Bing Webmaster Tools"
+    },
+    {
+      "id": "close",
+      "name": "Close"
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare"
+    },
+    {
+      "id": "dingtalk",
+      "name": "钉钉"
+    },
+    {
+      "id": "email-163",
+      "name": "163 Mail"
+    },
+    {
+      "id": "email-enterprise",
+      "name": "Enterprise Mail"
+    },
+    {
+      "id": "email-qq",
+      "name": "QQ Mail"
+    },
+    {
+      "id": "feishu",
+      "name": "飞书"
+    },
+    {
+      "id": "gcal",
+      "name": "Google Calendar"
+    },
+    {
+      "id": "gdocs",
+      "name": "Google Docs"
+    },
+    {
+      "id": "github",
+      "name": "GitHub"
+    },
+    {
+      "id": "gitlab",
+      "name": "GitLab"
+    },
+    {
+      "id": "gmail",
+      "name": "Gmail"
+    },
+    {
+      "id": "google-workspace",
+      "name": "Google Workspace"
+    },
+    {
+      "id": "gsearch-console",
+      "name": "Google Search Console"
+    },
+    {
+      "id": "gsheets",
+      "name": "Google Sheets"
+    },
+    {
+      "id": "gtasks",
+      "name": "Google Tasks"
+    },
+    {
+      "id": "linear",
+      "name": "Linear"
+    },
+    {
+      "id": "notion",
+      "name": "Notion"
+    },
+    {
+      "id": "sentry",
+      "name": "Sentry"
+    },
+    {
+      "id": "slack",
+      "name": "Slack"
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe"
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase"
+    },
+    {
+      "id": "tencent-docs",
+      "name": "腾讯文档"
+    },
+    {
+      "id": "tencent-meeting",
+      "name": "腾讯会议"
+    },
+    {
+      "id": "tencent-survey",
+      "name": "腾讯问卷"
+    },
+    {
+      "id": "webflow",
+      "name": "Webflow"
+    },
+    {
+      "id": "wecom",
+      "name": "企业微信"
+    },
+    {
+      "id": "wps",
+      "name": "WPS 云文档"
+    }
+  ]
+}
