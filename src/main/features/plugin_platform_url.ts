@@ -12,6 +12,7 @@
  * 所以 `https://cogseed-open.bonc.com.cn/edu/api/oauth/token` 才是真实路径。
  */
 import { resolveBuildIdentity } from '../util/build-identity';
+import { selectedPlatformBase } from './service_origins';
 
 /** 平台（EduSeed）在官网域名下的挂载子路径。 */
 export const EDU_BASE_PATH = '/edu';
@@ -70,6 +71,11 @@ export function resolveEduSeedBase(
 
   const fromEnv = env.EDUSEED_PLATFORM_BASE_URL ? platformApiBase(env.EDUSEED_PLATFORM_BASE_URL) : null;
   if (fromEnv) return fromEnv;
+
+  // ③ 启动时的"生产优先 / 本地兜底"选择结果（features/service_origins.ts）。
+  //    只在解析完成后生效；测试与未探测场景保持 null，继续走下面的通道默认值。
+  const selected = selectedPlatformBase();
+  if (selected) return platformApiBase(selected);
 
   const { channel } = resolveBuildIdentity({ env });
   if (channel === 'release' || channel === 'packaged-dev') return RELEASE_EDUSEED_BASE;

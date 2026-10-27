@@ -690,7 +690,22 @@
           <span class="plugins-config-identity-value">${_esc(cfg.server_url)}${_esc(_t('plugins.config_server_embedded', '（由密钥自带）'))}</span>
         </div>`
       : '';
+    // 当前连接（生产 / 本地）—— 主进程启动时探测一次的结果。
+    // 显示它，是为了不让人在"静默换环境"里猜：出问题时一眼看出连的是哪台。
+    const _connLabel = (source) => {
+      if (source === 'production') return _t('plugins.conn_production', '生产');
+      if (source === 'local') return _t('plugins.conn_local', '本地');
+      if (source === 'env') return _t('plugins.conn_env', '手动指定');
+      return _t('plugins.conn_unreachable', '不可达');
+    };
+    const resolvedLine = cfg.resolved
+      ? `<div class="plugins-config-identity">
+          <span class="plugins-config-identity-label">${_esc(_t('plugins.config_connection', '当前连接'))}</span>
+          <span class="plugins-config-identity-value">${_esc(_t('plugins.conn_hub', 'Hub'))} ${_esc(_connLabel(cfg.resolved.hub?.source))} · ${_esc(_t('plugins.conn_platform', '平台'))} ${_esc(_connLabel(cfg.resolved.platform?.source))}</span>
+        </div>`
+      : '';
     const fields = [
+      resolvedLine,
       serverLine,
       uiField({
         id: 'plugins-config-key',
