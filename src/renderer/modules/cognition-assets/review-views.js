@@ -93,6 +93,7 @@
       (waiting ? attention : done).push(row);
     }
     const assetTitle = assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId))?.title || '';
+    const inspectionAt = S.captureStats?.sweep?.lastResult?.finishedAt || S.captureStats?.sweep?.lastRunAt || '';
     for (const item of S.inbox || []) {
       if (item.kind !== 'inspection_finding') continue;
       const category = item.findingCategory;
@@ -104,8 +105,8 @@
         title,
         detail: item.detail || '',
         scope: T('cognition.activity_scope_assets', '已有内容'),
-        rawAt: '',
-        at: '',
+        rawAt: inspectionAt,
+        at: inspectionAt ? fmtDate(inspectionAt) : '',
         result: item.deferred ? T('cognition.activity_deferred_result', '稍后 · 待处理') : T('cognition.activity_inbox_pending', '巡检发现 · 待处理'),
         route: { inboxId: item.id },
         candidateIds: [],
