@@ -80,15 +80,88 @@ export function _resetPendingApprovalCacheForTest(): void {
   pendingApprovalCache.clear();
 }
 
+function recordStamp(row: { updated_at?: string }): string {
+  return typeof row.updated_at === 'string' ? row.updated_at : '';
+}
+
+function sameRecord(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * Converge two writers' views of the same state file.
+ *
+ * Wake state is append-and-update only: a request or approval is never removed,
+ * it only changes status. That makes the union of two concurrent read-modify-write
+ * cycles the correct result, so no cross-process lock is needed — and none is
+ * available: `fileEditLock` is an in-process, path-keyed Mutex, and the app's
+ * single-instance guard is per build, so a source build and an installed build can
+ * share one data root.
+ *
+ * Without this, the second writer persisted its stale copy and silently dropped
+ * the first writer's request: the UI kept showing a pending approval card (the
+ * card also lives on the message record) while `getWakeRequest` had nothing to
+ * find, so "approve" failed with `wake request not found` (2026-10-21).
+ *
+ * Precedence per record id: a record only one side changed wins; when both changed
+ * it, the later `updated_at` wins (ISO timestamps compare lexicographically), and
+ * the local view breaks ties.
+ */
+function mergeRecords<T extends { id: string; updated_at?: string }>(
+  base: readonly T[],
+  ours: readonly T[],
+  theirs: readonly T[],
+): T[] {
+  const baseById = new Map(base.filter((row) => row && typeof row.id === 'string').map((row) => [row.id, row]));
+  const theirsById = new Map(theirs.filter((row) => row && typeof row.id === 'string').map((row) => [row.id, row]));
+  const merged: T[] = [];
+  const seen = new Set<string>();
+  const loose: T[] = [];
+  for (const row of ours) {
+    // A row without a usable id cannot be merged by identity; keep it verbatim
+    // rather than dropping user-visible state over a malformed record.
+    if (!row || typeof row.id !== 'string') { loose.push(row); continue; }
+    seen.add(row.id);
+    const peerRow = theirsById.get(row.id);
+    if (!peerRow) { merged.push(row); continue; }
+    const before = baseById.get(row.id);
+    const oursChanged = !sameRecord(before, row);
+    const peerChanged = !sameRecord(before, peerRow);
+    if (!oursChanged) merged.push(peerRow);
+    else if (!peerChanged) merged.push(row);
+    else merged.push(recordStamp(peerRow) > recordStamp(row) ? peerRow : row);
+  }
+  for (const row of theirs) {
+    if (!row || typeof row.id !== 'string') {
+      if (!loose.some((candidate) => sameRecord(candidate, row))) loose.push(row);
+      continue;
+    }
+    if (!seen.has(row.id)) merged.push(row);
+  }
+  return loose.length ? [...merged, ...loose] : merged;
+}
+
 export async function mutateWakeState<T>(
   userId: string,
   mutate: (state: WakeState) => T | Promise<T>,
 ): Promise<T> {
   return lockFor(userId).runExclusive(async () => {
     const state = await readWakeState(userId);
+    // Snapshot before the mutation so the merge can tell which records this cycle
+    // actually changed. `mutate` may await for a while (workflow reconciliation),
+    // which is exactly the window another instance writes in.
+    const base = JSON.parse(JSON.stringify(state)) as WakeState;
     const result = await mutate(state);
     state.updated_at = nowIso();
-    await writeJson(wakeStateFile(userId), state);
+    const peer = await readWakeState(userId).catch(() => null);
+    const next = peer
+      ? {
+        ...state,
+        requests: mergeRecords(base.requests, state.requests, peer.requests),
+        approvals: mergeRecords(base.approvals, state.approvals, peer.approvals),
+      }
+      : state;
+    await writeJson(wakeStateFile(userId), next);
     return result;
   });
 }
