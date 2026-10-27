@@ -503,35 +503,52 @@ export interface PluginUiInfoResult {
 }
 
 /** get-info: package facts + manifest summary + masked config status.
- *  附带平台版本公告的最新版本（凭已存 key 查询，5 分钟缓存；失败静默省略）。 */
+ *  附带平台版本公告的最新版本（凭已存 key 查询，5 分钟缓存；失败静默省略）。
+ *
+ *  公告是**附带信息**，永远不许挡住这份返回值。详情页拿到 info 才渲染
+ *  「课程平台连接」与「对话可用命令」，而这次查询最长要等 8 秒（AbortSignal.timeout），
+ *  平台不通时还要每次重来 —— 表现就是"页面先短一截，几秒后突然长出来"。
+ *  所以这里**只读缓存**（旧值也用），刷新一律在后台，下一次调用才看到新结果。 */
 const _versionAnnounceCache = new Map<string, { ts: number; latest?: string; min?: string }>();
 const VERSION_ANNOUNCE_TTL_MS = 5 * 60 * 1000;
+// 失败也记一笔退避：否则平台不通时，每打开一次详情页（还包括每个插件的授权检查）
+// 都会重发一个 8 秒超时的请求。
+const VERSION_ANNOUNCE_RETRY_MS = 60 * 1000;
+const _versionAnnounceInflight = new Map<string, Promise<void>>();
 
-async function fetchVersionAnnouncement(serverUrl: string, apiKey: string): Promise<{ latest?: string; min?: string }> {
-  const base = platformApiBase(serverUrl);
-  if (!base) return {};
-  const cacheKey = `${base}`;
-  const cached = _versionAnnounceCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < VERSION_ANNOUNCE_TTL_MS) return cached;
-  const out: { latest?: string; min?: string } = {};
-  try {
-    const res = await fetch(`${base}/api/plugin/version`, {
-      headers: { 'x-api-key': apiKey, accept: 'application/json' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (res.ok) {
-      const data = (await res.json().catch(() => null)) as {
-        latest_version?: unknown; min_version?: unknown;
-      } | null;
+/** 后台刷新公告。新鲜、退避中或已有请求在飞行中时什么都不做；失败只记退避，不写假数据。 */
+function refreshVersionAnnouncement(base: string, apiKey: string): void {
+  const cached = _versionAnnounceCache.get(base);
+  const age = cached ? Date.now() - cached.ts : Number.POSITIVE_INFINITY;
+  const fresh = !!cached && age < VERSION_ANNOUNCE_TTL_MS;
+  // 上一次问过但平台没给出任何版本（含失败）：按退避算，别连点就重发。
+  const backingOff = !!cached && !cached.latest && !cached.min && age < VERSION_ANNOUNCE_RETRY_MS;
+  if (fresh || backingOff || _versionAnnounceInflight.has(base)) return;
+  const task = (async () => {
+    try {
+      const res = await fetch(`${base}/api/plugin/version`, {
+        headers: { 'x-api-key': apiKey, accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = res.ok
+        ? (await res.json().catch(() => null)) as { latest_version?: unknown; min_version?: unknown } | null
+        : null;
       const norm = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().replace(/^v/, '') : '');
-      out.latest = norm(data?.latest_version) || undefined;
-      out.min = norm(data?.min_version) || undefined;
-      if (out.latest) _versionAnnounceCache.set(cacheKey, { ts: Date.now(), ...out });
+      const latest = norm(data?.latest_version) || undefined;
+      const min = norm(data?.min_version) || undefined;
+      _versionAnnounceCache.set(base, {
+        ts: Date.now(),
+        ...(latest ? { latest } : {}),
+        ...(min ? { min } : {}),
+      });
+    } catch {
+      /* 离线/平台不可达：静默。留一条空记录当 60 秒退避，别每次打开都重发 */
+      _versionAnnounceCache.set(base, { ts: Date.now() });
+    } finally {
+      _versionAnnounceInflight.delete(base);
     }
-  } catch {
-    /* 离线/平台不可达：静默省略版本信息，不打断界面 */
-  }
-  return out;
+  })();
+  _versionAnnounceInflight.set(base, task);
 }
 
 export async function pluginUiInfo(uid: string, name: string): Promise<{ ok: boolean; info?: PluginUiInfoResult; error?: string }> {
@@ -541,9 +558,10 @@ export async function pluginUiInfo(uid: string, name: string): Promise<{ ok: boo
   const manifest = readPackageManifest(uid, name);
   const config = readPluginRuntimeConfig(uid, name);
   const uiInfo = resolvePluginUiInfo(uid, name);
-  const announce = (config.api_key && config.server_url)
-    ? await fetchVersionAnnouncement(config.server_url, config.api_key)
-    : {};
+  // 只读缓存 + 后台刷新：详情页不再为了版本公告等一次网络往返（见上方注释）。
+  const announceBase = (config.api_key && config.server_url) ? platformApiBase(config.server_url) : null;
+  if (announceBase && config.api_key) refreshVersionAnnouncement(announceBase, config.api_key);
+  const announce: { latest?: string; min?: string } = (announceBase && _versionAnnounceCache.get(announceBase)) || {};
   const info: PluginUiInfoResult = {
     name: pkg.name,
     ...(manifest?.name?.zh || manifest?.name?.en ? { display_name: manifest.name.zh || manifest.name.en } : {}),
