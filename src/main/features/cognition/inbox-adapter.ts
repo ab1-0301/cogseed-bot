@@ -35,6 +35,7 @@ import {
 } from '../recall/cleanup-report-service';
 import {
   decideInspectionFinding,
+  dismissedInspectionFindings,
   listInspectionRuns,
   pendingInspectionFindings,
   readInspectionSettings,
@@ -604,4 +605,34 @@ export async function listCognitionInbox(userId: string): Promise<CognitionInbox
     skillUpgradeRejectedAssetIds,
     skillUpgradeUnknownAssetIds,
   });
+}
+
+export interface ResolvedInspectionInboxItem {
+  id: string;
+  kind: 'inspection_finding';
+  findingCategory: 'duplicate' | 'outdated' | 'conflict';
+  assetIds: string[];
+  title: string;
+  detail: string;
+  at: string;
+  status: 'dismissed';
+}
+
+/** Already dismissed inspection findings for the processed view. The pending
+ * read口 deliberately stays pending-only; this is a separate, read-only list. */
+export async function listResolvedInspectionFindings(userId: string): Promise<ResolvedInspectionInboxItem[]> {
+  const [runs, settings] = await Promise.all([
+    listInspectionRuns(userId, 10),
+    readInspectionSettings(userId),
+  ]);
+  return dismissedInspectionFindings(runs, settings.dismissedFindingKeys).map(finding => ({
+    id: `inspection:${finding.key}`,
+    kind: 'inspection_finding' as const,
+    findingCategory: finding.category,
+    assetIds: finding.assetIds,
+    title: finding.title,
+    detail: finding.detail,
+    at: finding.at,
+    status: 'dismissed' as const,
+  }));
 }

@@ -19,7 +19,7 @@ describe('旧共同治理页面已退役', () => {
   }
   it('治理池读取失败不影响认知建议空态与刷新入口', () => {
     const html = renderCognition({ name: 'activity' }, { ...state(), inboxError: 'offline' });
-    expect(html).toContain('当前没有需要关注的认知变化');
+    expect(html).toContain('当前没有需要关注的建议');
     expect(html).not.toContain('部分变化未能读取');
     expect(html).toContain('data-act="refresh"');
   });

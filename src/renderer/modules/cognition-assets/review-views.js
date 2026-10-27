@@ -78,7 +78,11 @@
       const result = activityResult(c, waiting);
       const activityAt = waiting ? c.createdAt || c.updatedAt || '' : c.updatedAt || c.createdAt || '';
       const proposedText = c.proposalTarget === 'ontology' ? (c.ontologyFormation?.previewChanges || []).map(change => change.after?.description || change.after?.requirement || '').filter(Boolean).join('；') : '';
-      const row = { key: 'candidate:' + c.id, title: candidateTitle(c), detail: proposedText || c.judgment || c.value || '', scope: activityScope(c.suggestedScope), rawAt: activityAt, at: fmtDate(activityAt), result: waiting && (c.activityDeferredAt || c.capabilities?.isSnoozed) ? T('cognition.activity_deferred_result', '稍后 · 待处理') + ' · ' + result : result, route: { candidateId: c.id }, candidateIds: [c.id] };
+      const kind = c.contentOrganization || c.stockOrganizationProvenance ? 'organize'
+        : (c.suggestedAction && c.suggestedAction !== 'create') ? 'update' : 'add';
+      const assetIds = [...new Set([c.targetAssetId, c.mergedIntoAssetId,
+        ...(c.contentOrganization?.draft.sourceAssetIds || [])].filter(Boolean).map(String))];
+      const row = { key: 'candidate:' + c.id, title: candidateTitle(c), detail: proposedText || c.judgment || c.value || '', scope: activityScope(c.suggestedScope), rawAt: activityAt, at: fmtDate(activityAt), result: waiting && (c.activityDeferredAt || c.capabilities?.isSnoozed) ? T('cognition.activity_deferred_result', '稍后 · 待处理') + ' · ' + result : result, route: { candidateId: c.id }, candidateIds: [c.id], kind, source: c.stockOrganizationProvenance ? 'inspection' : 'discovery', assetIds };
       // 只折叠完全相同、同范围且同治理边界的建议；不同冲突/版本/风险绝不能合并。
       const hasConflict = (S.inbox || []).some(item => item.candidateId === c.id && item.kind !== 'candidate_pending_review');
       const identity = waiting && !hasConflict && !NS.candidate.saveOutcomeUncertain(c) ? JSON.stringify([normalizeActivityText(c.judgment), c.suggestedType, normalizeActivityText(c.suggestedScope), action, c.targetAssetId, c.targetVersionUsed, c.scopePolicy, c.applicableWhen, c.forbiddenWhen, c.risk, c.capabilities?.displayState, c.capabilities?.eligibility, c.ontologyFormation, c.contentOrganization?.operationId])
@@ -87,6 +91,49 @@
       if (previous) { previous.candidateIds.push(c.id); continue; }
       decisionGroups.set(identity, row);
       (waiting ? attention : done).push(row);
+    }
+    const assetTitle = assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId))?.title || '';
+    for (const item of S.inbox || []) {
+      if (item.kind !== 'inspection_finding') continue;
+      const category = item.findingCategory;
+      const title = (item.assetIds || []).map(assetTitle).filter(Boolean).join(' / ')
+        || item.title || T('cognition.activity_inbox_untitled', '巡检发现');
+      const kind = category === 'conflict' ? 'conflict' : category === 'outdated' ? 'outdated' : 'organize';
+      attention.push({
+        key: `inbox:${item.id}`,
+        title,
+        detail: item.detail || '',
+        scope: T('cognition.activity_scope_assets', '已有内容'),
+        rawAt: '',
+        at: '',
+        result: item.deferred ? T('cognition.activity_deferred_result', '稍后 · 待处理') : T('cognition.activity_inbox_pending', '巡检发现 · 待处理'),
+        route: { inboxId: item.id },
+        candidateIds: [],
+        kind,
+        source: 'inspection',
+        assetIds: [...(item.assetIds || [])],
+      });
+    }
+    for (const item of S.inboxResolved || []) {
+      if (item.kind !== 'inspection_finding') continue;
+      const category = item.findingCategory;
+      const title = (item.assetIds || []).map(assetTitle).filter(Boolean).join(' / ')
+        || item.title || T('cognition.activity_inbox_untitled', '巡检发现');
+      const kind = category === 'conflict' ? 'conflict' : category === 'outdated' ? 'outdated' : 'organize';
+      done.push({
+        key: `inbox:${item.id}`,
+        title,
+        detail: item.detail || '',
+        scope: T('cognition.activity_scope_assets', '已有内容'),
+        rawAt: item.at || '',
+        at: item.at ? fmtDate(item.at) : '',
+        result: T('cognition.activity_inbox_dismissed', '不再提醒'),
+        route: { inboxId: item.id },
+        candidateIds: [],
+        kind,
+        source: 'inspection',
+        assetIds: [...(item.assetIds || [])],
+      });
     }
     // Asset update approvals already have their own version-checked decision service.
     // Project them directly; never manufacture nightly extraction provenance.
@@ -104,15 +151,25 @@
       (waiting ? attention : done).push({ key: 'approval:' + proposal.id,
         title: proposal.contentPurgedAt ? T('cognition.content_purged', '内容已清除') : asset?.title || proposal.assetId, detail: proposal.reason, scope: activityScope(asset?.scope),
         result: label, rawAt: at, at: fmtDate(at), route: { approvalId: proposal.id }, candidateIds: [],
+        kind: 'update', source: 'approval', assetIds: [String(proposal.assetId)],
       });
     }
     // 本体逐次保存历史只在对应对象的详情查看；共同确认结果由候选的 integrated 记录承载。
+    const rows = [...attention, ...done];
+    for (const row of rows) {
+      const ids = new Set(row.assetIds || []);
+      if (!ids.size) { row.relatedSuggestionIds = []; continue; }
+      row.relatedSuggestionIds = rows
+        .filter(other => other.key !== row.key && (other.assetIds || []).some(id => ids.has(String(id))))
+        .map(other => other.key)
+        .slice(0, 4);
+    }
     return { attention, done, excludedCount: excluded.size };
   }
   NS.activityModel = activityModel;
 
   const ACTIVITY_PAGE_SIZE = 50;
-  const ACTIVITY_ACTIONS = Object.freeze(['activity-edit', 'activity-edit-cancel', 'activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-expand', 'activity-expand-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-undo-automatic', 'activity-undo-organization', 'activity-approval', 'formation-recheck']);
+  const ACTIVITY_ACTIONS = Object.freeze(['activity-edit', 'activity-edit-cancel', 'activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-expand', 'activity-expand-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-undo-automatic', 'activity-undo-organization', 'activity-approval', 'formation-recheck', 'activity-inbox', 'activity-filter']);
   const ACTIVITY_WRITE_ACTIONS = Object.freeze(['activity-save-draft', 'activity-defer']);
   const activityDrafts = new Map();
   const activityEditors = new Set();
@@ -147,7 +204,11 @@
   function activityRowsFor(route, model = activityModel()) {
     const processed = route.activityView === 'done' || route.activityDone === '1';
     const query = normalizeActivityText(route.activityQuery).toLocaleLowerCase();
-    return (processed ? model.done : model.attention).filter(row => normalizeActivityText(row.title + ' ' + row.detail + ' ' + row.scope + ' ' + row.result).toLocaleLowerCase().includes(query)).sort((a,b) => String(b.rawAt).localeCompare(String(a.rawAt)));
+    const filter = String(route.activityFilter || 'all');
+    return (processed ? model.done : model.attention).filter(row =>
+      (filter === 'all' || row.kind === filter)
+      && normalizeActivityText(row.title + ' ' + row.detail + ' ' + row.scope + ' ' + row.result).toLocaleLowerCase().includes(query))
+      .sort((a,b) => String(b.rawAt).localeCompare(String(a.rawAt)));
   }
   function activityCandidate(row, processed) {
     const original = S.candidates.find(c => String(c.id) === String(row.route.candidateId));
@@ -199,6 +260,34 @@
       ${blocked}
       ${processed ? '' : `<div class="actions actions-right" data-activity-primary-actions>${btn(T('cognition.activity_save_update', '保存更新'), 'activity-approval', { id: proposal.id, data: { decision: 'confirm' }, primary: true, disabled: !canConfirm })}${btn(T('cognition.activity_defer', '稍后处理'), 'activity-approval', { id: proposal.id, data: { decision: 'defer' }, disabled: !!S.candidatesError })}${btn(T('cognition.inbox_action_reject', '拒绝'), 'activity-approval', { id: proposal.id, data: { decision: 'reject' }, danger: true, disabled: !!S.candidatesError })}</div>`}`;
   }
+  function activityInbox(row, processed) {
+    const item = [...(S.inbox || []), ...(S.inboxResolved || [])]
+      .find(entry => String(entry.id) === String(row.route.inboxId));
+    if (!item) return `<p role="status">${esc(T('cognition.activity_inbox_missing', '这条建议已处理或已刷新。'))}</p>${btn(T('common.refresh', '刷新'), 'refresh', { small: true })}`;
+    const assets = (item.assetIds || [])
+      .map(assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId)))
+      .filter(Boolean);
+    const category = item.findingCategory;
+    const categoryLabel = category === 'duplicate' ? T('cognition.activity_inbox_duplicate', '疑似重复')
+      : category === 'conflict' ? T('cognition.activity_inbox_conflict', '类型冲突')
+        : category === 'outdated' ? T('cognition.activity_inbox_outdated', '长期未更新')
+          : T('cognition.activity_inbox_type', '巡检发现');
+    const pair = category === 'duplicate' || category === 'conflict';
+    const cards = assets.map(asset => `<div class="ca-inbox-asset">
+      <strong>${esc(asset.title || asset.id)}</strong>
+      <p class="note">${esc(String(asset.statement || '').slice(0, 240))}</p>
+      <p class="note">${esc(T('cognition.activity_inbox_saved_version', '保存版本 v{n}', { n: String(asset.activeVersion || asset.version || '') }))}</p>
+      ${pair && !processed ? `<div class="actions">${btn(T('cognition.activity_inbox_keep', '保留这条'), 'activity-inbox', { small: true, data: { id: item.id, action: 'keep', target: asset.id } })}${btn(T('cognition.activity_inbox_merge', '合并到这条'), 'activity-inbox', { small: true, data: { id: item.id, action: 'merge', target: asset.id } })}</div>` : ''}
+    </div>`).join('');
+    const actions = category === 'outdated'
+      ? `<div class="actions actions-right">${assets[0] ? btn(T('cognition.activity_inbox_open', '去资产详情'), 'go-inbox-asset', { id: assets[0].id, small: true }) : ''}${btn(T('cognition.activity_defer', '稍后处理'), 'activity-inbox', { small: true, data: { id: item.id, action: 'defer' } })}${btn(T('cognition.inbox_action_reject', '不再提醒'), 'activity-inbox', { small: true, data: { id: item.id, action: 'reject' } })}</div>`
+      : `<div class="actions actions-right">${btn(T('cognition.activity_defer', '稍后处理'), 'activity-inbox', { small: true, data: { id: item.id, action: 'defer' } })}${btn(T('cognition.inbox_action_reject', '不再提醒'), 'activity-inbox', { small: true, data: { id: item.id, action: 'reject' } })}</div>`;
+    const related = (row.relatedSuggestionIds || []).length
+      ? `<p class="note">${esc(T('cognition.activity_inbox_related', '这处内容还有 {n} 条可能相关的建议；处理前可先核对它们。', { n: String(row.relatedSuggestionIds.length) }))}</p>`
+      : '';
+    return `<p class="content-text">${esc(item.detail || '')}</p><p class="note">${esc(categoryLabel)}</p>${related}${cards}${processed ? '' : actions}`;
+  }
+
   function activityChrome(presentation) {
     return NS.ui.detailTitleActions({
       expandAct: presentation === 'expanded' ? '' : 'activity-expand',
@@ -219,6 +308,7 @@
     let content;
     if (row.route.candidateId) content = activityCandidate(row, processed);
     else if (row.route.approvalId) content = activityApproval(row, processed);
+    else if (row.route.inboxId) content = activityInbox(row, processed);
     else content = '';
     let fixedActions = '';
     const actionPattern = (row.route.candidateId || row.route.approvalId) ? /<div class="actions actions-right" data-activity-primary-actions>([\s\S]*?)<\/div>/ : /<div class="actions actions-right">([\s\S]*?)<\/div>/;
@@ -228,14 +318,19 @@
     const ontologyOnly = candidate?.proposalTarget === 'ontology';
     const ontologyChanges = candidate?.ontologyFormation?.previewChanges || [];
     const proposal = row.route.approvalId && (S.assetApprovals || []).find(item => item.id === row.route.approvalId);
+    const inboxItem = row.route.inboxId && [...(S.inbox || []), ...(S.inboxResolved || [])]
+      .find(item => String(item.id) === String(row.route.inboxId));
     const baseline = proposal && !proposal.contentPurgedAt && NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
     const saved = processed && !candidate?.contentPurgedAt && !proposal?.contentPurgedAt ? (candidate?.status === 'confirmed' && !candidate.contentOrganization ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;
     const detailTitle = saved?.content.title || (ontologyOnly && ontologyChanges.length === 1 ? ontologyChanges[0].after?.name : '') || (candidate ? String(candidate.summary || row.title) : baseline?.title || row.title);
     const version = saved?.version || (ontologyOnly && ontologyChanges.length === 1 ? processed && candidate.status === 'integrated' ? ontologyChanges[0].after?.version : ontologyChanges[0].before?.version : '') || candidate?.targetVersionUsed || proposal?.baselineActiveVersion || proposal?.baselineVersion;
-    const type = ontologyOnly ? T('cognition.ontology_record', '本体记录') : candidate ? NS.ui.contentCategoryLabel(candidate) : baseline ? NS.ui.contentCategoryLabel(baseline) : '';
+    const type = inboxItem ? T('cognition.activity_inbox_type', '巡检发现') : ontologyOnly ? T('cognition.ontology_record', '本体记录') : candidate ? NS.ui.contentCategoryLabel(candidate) : baseline ? NS.ui.contentCategoryLabel(baseline) : '';
     const subtitle = [version ? T(saved || (ontologyOnly && processed && candidate.status === 'integrated') ? 'cognition.detail_saved_version' : 'cognition.detail_based_version', saved || (ontologyOnly && processed && candidate.status === 'integrated') ? '已保存 v{n}' : '基于 v{n}', { n: String(version) }) : ''].filter(Boolean).join(' · ');
-    const actionLabel = processed ? '' : candidate ? NS.candidate.suggestedActionLabel(candidate) : proposal ? T('cognition.activity_operation_update', '建议更新') : '';
-    return `<header class="ca-activity-detail-head ca-detail-head"><div class="ca-library-detail-title"><h2>${esc(detailTitle)}</h2>${chrome}</div><div class="ca-library-facts">${type ? window.uiTag({ label: type }) : ''}${actionLabel ? chip(actionLabel, 'green') : ''}${chip(processed ? row.result : T('cognition.candidate_status_pending', '待确认'), processed ? 'line' : 'amber')}${subtitle ? `<span class="note">${esc(subtitle)}</span>` : ''}</div></header><div class="ca-activity-detail-body ca-detail-body" data-activity-key="${esc(row.key)}">${content}</div><footer class="ca-activity-detail-footer ca-detail-footer">${fixedActions}${processed ? btn(T('cognition.activity_next_item', '下一项'), 'activity-next', { small: true }) + btn(T('cognition.activity_back_pending', '返回需要关注 ›'), 'activity-tab', { id: 'attention', small: true, className: 'o' }) : ''}</footer>`;
+    const actionLabel = processed ? '' : inboxItem ? T('cognition.activity_inbox_action', '核对建议') : candidate ? NS.candidate.suggestedActionLabel(candidate) : proposal ? T('cognition.activity_operation_update', '建议更新') : '';
+    const relatedHtml = !row.route.inboxId && (row.relatedSuggestionIds || []).length
+      ? `<p class="note">${esc(T('cognition.activity_related_suggestions', '这处内容还有 {n} 条可能相关的建议；处理前可先核对它们。', { n: String(row.relatedSuggestionIds.length) }))}</p>`
+      : '';
+    return `<header class="ca-activity-detail-head ca-detail-head"><div class="ca-library-detail-title"><h2>${esc(detailTitle)}</h2>${chrome}</div><div class="ca-library-facts">${type ? window.uiTag({ label: type }) : ''}${actionLabel ? chip(actionLabel, 'green') : ''}${chip(processed ? row.result : T('cognition.candidate_status_pending', '待确认'), processed ? 'line' : 'amber')}${subtitle ? `<span class="note">${esc(subtitle)}</span>` : ''}</div></header><div class="ca-activity-detail-body ca-detail-body" data-activity-key="${esc(row.key)}">${relatedHtml}${content}</div><footer class="ca-activity-detail-footer ca-detail-footer">${fixedActions}${processed ? btn(T('cognition.activity_next_item', '下一项'), 'activity-next', { small: true }) + btn(T('cognition.activity_back_pending', '返回需要关注 ›'), 'activity-tab', { id: 'attention', small: true, className: 'o' }) : ''}</footer>`;
   }
 
   function viewActivity(route) {
@@ -245,6 +340,18 @@
     if (activityRendered && isNarrow !== activityWasNarrow) activityDrawer = false;
     activityRendered = true; activityWasNarrow = isNarrow;
     const processed = route.activityView === 'done' || route.activityDone === '1';
+    const activeFilter = String(route.activityFilter || 'all');
+    const filterSource = processed ? model.done : model.attention;
+    const filterCounts = { all: filterSource.length };
+    for (const row of filterSource) filterCounts[row.kind || 'add'] = (filterCounts[row.kind || 'add'] || 0) + 1;
+    const filterDefs = [
+      ['all', T('cognition.activity_filter_all', '全部')],
+      ['add', T('cognition.activity_filter_add', '新增')],
+      ['update', T('cognition.activity_filter_update', '更新')],
+      ['organize', T('cognition.activity_filter_organize', '整理')],
+      ['conflict', T('cognition.activity_filter_conflict', '冲突')],
+      ['outdated', T('cognition.activity_filter_outdated', '过时')],
+    ];
     const all = activityRowsFor(route, model);
     const page = Math.max(0, Math.min(Number(route.activityPage) || 0, Math.max(0, Math.ceil(all.length / ACTIVITY_PAGE_SIZE) - 1)));
     const rows = all.slice(page * ACTIVITY_PAGE_SIZE, (page + 1) * ACTIVITY_PAGE_SIZE);
@@ -268,6 +375,9 @@
     const showDetail = !!selected || !!route.approvalId;
     if (!showDetail) activityExpanded = false;
     const showDrawer = isNarrow && showDetail && activityDrawer;
+    const filterHtml = `<div class="ca-activity-filters"${showDrawer ? ' inert' : ''} role="group" aria-label="${esc(T('cognition.activity_filters', '建议类型'))}">${filterDefs.map(([key, label]) => btn(`${label} ${filterCounts[key] || 0}`, 'activity-filter', {
+      small: true, className: activeFilter === key ? 'is-active' : '', data: { id: key },
+    })).join('')}</div>`;
     const failed = S.candidatesError;
     const incomplete = failed || S.loading;
     const listEmpty = failed
@@ -276,6 +386,8 @@
         ? empty(T('cognition.activity_loading', '正在读取活动…'), '')
         : route.activityQuery
           ? empty(T('cognition.activity_search_empty', '没有匹配的变化，请调整搜索条件。'), '', { label: T('cognition.library_clear', '清空筛选'), attrs: { 'data-act': 'activity-clear' } })
+          : activeFilter !== 'all'
+            ? empty(T('cognition.activity_filter_empty', '当前筛选下没有建议。'), '', { label: T('cognition.activity_filter_clear', '查看全部'), attrs: { 'data-act': 'activity-filter', 'data-id': 'all' } })
           : selected
             ? empty(T('cognition.list_beside_selection', '当前筛选下无其他条目'), T('cognition.list_beside_selection_hint', '正在查看的这条不在当前列表中。'))
             : processed
@@ -296,6 +408,7 @@
     return `<section class="ca-activity-page">${expandHtml}${hero(T('cognition.tab_activity', '认知生长'), T('cognition.activity_page_hint', '集中浏览建议，逐项核对后处理。'))}
       <p class="note">${esc(T('cognition.activity_save_is_not_use', '保存不代表任务已采用。'))}</p>
       <div class="ca-activity-tabs" ${showDrawer ? 'inert' : ''} role="tablist" aria-label="${esc(T('cognition.activity_views', '活动视角'))}">${['attention', 'done'].map((view, index) => window.uiButton({ label: T(index ? 'cognition.activity_done' : 'cognition.activity_attention', index ? '已处理' : '需要关注') + ' ' + (incomplete ? T('cognition.activity_count_unknown', '待核对') : index ? model.done.length : model.attention.length), className: processed === !!index ? 'is-active' : '', attrs: { role: 'tab', 'aria-selected': String(processed === !!index), 'data-act': 'activity-tab', 'data-id': view } })).join('')}</div>
+      ${filterHtml}
       <div class="ca-activity-toolbar" ${showDrawer ? 'inert' : ''}><div class="ca-prototype-search">${window.uiIconHtml('cognition-search')}${window.uiInput({ id: 'ca-activity-query', type: 'search', value: route.activityQuery || '', placeholder: T('cognition.activity_search_placeholder', '搜索标题、摘要或适用范围'), attrs: { 'aria-label': T('cognition.activity_search', '搜索变化内容或适用范围') } })}</div>${route.activityQuery ? btn(T('cognition.activity_clear_search', '清空搜索'), 'activity-clear', { small: true }) : ''}<span class="ca-activity-sync" ${failed ? 'role="alert"' : 'role="status"'}>${esc(S.loading ? T('cognition.activity_loading', '正在读取活动…') : failed ? T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。') : T('cognition.activity_updated', '已更新'))}</span>${btn(T(failed ? 'common.retry' : 'common.refresh', failed ? '重试' : '刷新'), 'refresh', { small: true })}</div>
       <div class="ca-activity-layout"><div class="ca-activity-list" ${showDrawer ? 'inert' : ''}><div class="ca-activity-table-wrap">${table}</div><div class="ca-activity-pagination"><span>${esc(T('cognition.activity_pagination', '每页 50 条 · 第 {start}–{end} 条 / 共 {total} 条（合并后）', { start: String(all.length ? page * ACTIVITY_PAGE_SIZE + 1 : 0), end: String(Math.min(all.length, (page + 1) * ACTIVITY_PAGE_SIZE)), total: incomplete ? T('cognition.activity_count_unknown', '待核对') : String(all.length) }))}</span><div>${btn(T('common.previous', '上一页'), 'activity-page-select', { id: String(page - 1), small: true, disabled: page === 0 })}<span>${page + 1} / ${pages}</span>${btn(T('common.next', '下一页'), 'activity-page-select', { id: String(page + 1), small: true, disabled: page + 1 >= pages })}</div></div></div>${detailHtml}</div>${showDrawer && !activityExpanded ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-activity-scrim', attrs: { 'data-act': 'activity-close', 'aria-label': T('common.close', '关闭'), tabindex: '-1' } }) : ''}</section>`;
   }
@@ -570,6 +683,30 @@
         finally { el.removeAttribute('aria-busy'); el.removeAttribute('disabled'); }
         return true;
       }
+      if (act === 'activity-inbox') {
+        const inboxId = String(el.dataset.id || '');
+        const action = String(el.dataset.action || '');
+        const targetAssetId = el.dataset.target ? String(el.dataset.target) : undefined;
+        if (!inboxId || !action) return true;
+        el.setAttribute('aria-busy', 'true');
+        el.setAttribute('disabled', '');
+        try {
+          await NS.actions.resolveInbox(inboxId, action, targetAssetId ? { targetAssetId } : {});
+          activitySelection = '';
+          activityDrawer = false;
+          NS.toast(action === 'reject' ? T('cognition.inbox_action_dismiss', '已不再提醒')
+            : action === 'defer' ? T('cognition.activity_deferred_saved', '已标记稍后处理，仍保留在需要关注中。')
+              : T('common.done', '已完成'), 'success');
+          await NS.loadRoute();
+          NS.notify();
+        } catch (error) {
+          await NS.alertUser(NS.recallErrorText ? NS.recallErrorText(error) : String(error.message || error));
+        } finally {
+          el.removeAttribute('aria-busy');
+          el.removeAttribute('disabled');
+        }
+        return true;
+      }
       if (act === 'activity-expand') {
         if (!(activitySelection || S.route.candidateId || S.route.approvalId || S.route.inboxId || S.route.poCandidateId)) return true;
         activityExpanded = true; NS.notify(); return true;
@@ -581,6 +718,7 @@
       else if (act === 'activity-tab') { activitySelection = ''; activityDrawer = false; NS.router.go(activityRoute({ activityView: id, activityDone: id === 'done' ? '1' : '', activityPage: '', activityQuery: '' }), { replace: true }); }
       else if (act === 'activity-clear') NS.router.go(activityRoute({ activityQuery: '', activityPage: '' }), { replace: true });
       else if (act === 'activity-page-select') { activitySelection = ''; activityDrawer = false; NS.router.go(activityRoute({ activityPage: id }), { replace: true }); }
+      else if (act === 'activity-filter') { activitySelection = ''; activityDrawer = false; NS.router.go(activityRoute({ activityFilter: id, activityPage: '' }), { replace: true }); }
       else if (act === 'activity-next') this.afterDecision('', true);
       else if (act === 'activity-close') {
         const previous = activitySelection;

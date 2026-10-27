@@ -3632,10 +3632,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     // 待办读口本身不截断，所以 total 恒等于 items.length；仍显式返回，
     // 让「items + total」在认知资产各读口上是同一个契约，渲染层不必按页
     // 记住哪个口有 total、哪个没有。
-    const items = await cognition.listCognitionInbox(ctx.userId);
+    const [items, resolvedInspectionFindings] = await Promise.all([
+      cognition.listCognitionInbox(ctx.userId),
+      cognition.listResolvedInspectionFindings(ctx.userId).catch((error) => {
+        log.warn('resolved inspection inbox read degraded', { userId: ctx.userId, error: (error as Error).message });
+        return [];
+      }),
+    ]);
     // 治理分组：加法返回。旧渲染层/读失败侧拿不到 groups
     // 时按 items 平铺——降级路径在渲染层有测试钉着。
-    return { ok: true, items, total: items.length, groups: cognition.groupCognitionInbox(items) };
+    return { ok: true, items, total: items.length, groups: cognition.groupCognitionInbox(items), resolvedInspectionFindings };
   },
 
   // 待办处置通道：入参 id 就是

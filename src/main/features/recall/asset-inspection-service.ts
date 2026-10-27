@@ -335,6 +335,32 @@ export async function runAssetInspection(
   return run;
 }
 
+/** Findings the user explicitly dismissed. Kept for the "processed" history
+ * without re-opening them in the attention list. */
+export function dismissedInspectionFindings(
+  runs: readonly InspectionRun[],
+  dismissedKeys: readonly string[],
+): Array<{ key: string; category: InspectionFindingCategory; assetIds: string[]; title: string; detail: string; at: string }> {
+  const dismissed = new Set(dismissedKeys);
+  const seen = new Set<string>();
+  const items: Array<{ key: string; category: InspectionFindingCategory; assetIds: string[]; title: string; detail: string; at: string }> = [];
+  for (const run of runs) {
+    for (const finding of run.findings) {
+      if (!dismissed.has(finding.key) || seen.has(finding.key)) continue;
+      seen.add(finding.key);
+      items.push({
+        key: finding.key,
+        category: finding.category,
+        assetIds: [...finding.assetIds],
+        title: finding.title,
+        detail: finding.detail,
+        at: run.finishedAt || run.startedAt,
+      });
+    }
+  }
+  return items;
+}
+
 /** purge 级联清理段：存量巡检运行记录里引用被清除资产的发现，
  *  标题清成不可识别形式（新发现只落 id，本函数收存量尾巴）。无命中不写盘
  *  （幂等，可随级联重入重试）。 */
