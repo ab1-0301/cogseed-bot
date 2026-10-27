@@ -1629,6 +1629,7 @@ function _upgradeWelcomePanel(cid, welcome) {
     boundary: welcome.boundary || '',
     plan: Array.isArray(welcome.plan) ? welcome.plan : [],
     summary: welcome.summary || '',
+    currentRequest: welcome.currentRequest || '',
   });
   panel.outerHTML = _renderWelcomeCarryHtml(carry, resumeJson);
 }
@@ -2806,20 +2807,22 @@ document.addEventListener('click', (e) => {
   }
 });
 
-/** 「带着这些继续」：按 welcome_resume 的 Action Plan 构造真实执行消息发给
- *  CLI / commander（不走模板交接回复），随后标记 welcome 已处理。失败时恢复
- *  按钮，避免"点了没反应"。 */
+/** 「带着这些继续」：把「当前请求」作为本轮任务发给 commander / CLI
+ *  （当前请求优先；Action Plan 只作为参考步骤）。两者都没有时不要发送旧的
+ *  通用引导句——那会把用户目标替换成「先汇报进度」，改为提示用户补充任务。 */
 async function _submitWelcomeContinue(cid, block, btn) {
   let plan = [];
   let summary = '';
+  let currentRequest = '';
   try {
     const raw = block && block.dataset.welcomeResume;
     if (raw) {
       const parsed = JSON.parse(raw);
       plan = Array.isArray(parsed && parsed.plan) ? parsed.plan : [];
       summary = String((parsed && parsed.summary) || '');
+      currentRequest = String((parsed && parsed.currentRequest) || '').trim();
     }
-  } catch (_) { /* keep empty plan */ }
+  } catch (_) { /* keep empty plan / request */ }
 
   // 任务较长判定：摘要字符数超过阈值视为长任务（按任务长度判断）。
   const taskIsLong = summary.trim().length > 300;
@@ -2831,9 +2834,29 @@ async function _submitWelcomeContinue(cid, block, btn) {
     try { window.interactiveTour.markWelcomeContinued({ taskIsLong }); } catch (_) {}
   }
 
-  const message = plan.length
-    ? `继续。先按这个 Action Plan 执行，遇到冲突或需要扩大权限时再问我：\n${plan.map((item, i) => `${i + 1}. ${item}`).join('\n')}`
-    : t('chat.welcome_guide_sentence', '继续这项工作。先告诉我现在做到哪里、哪些约束不能丢，以及下一步准备怎么做。');
+  const planLines = plan.map((item, i) => `${i + 1}. ${item}`).join('\n');
+  const message = currentRequest
+    ? (plan.length
+      ? t('chat.welcome_continue_with_request_and_plan', { request: currentRequest, plan: planLines })
+      : t('chat.welcome_continue_with_request', { request: currentRequest }))
+    : (plan.length
+      ? t('chat.welcome_continue_with_plan', { plan: planLines })
+      : '');
+
+  if (!message) {
+    // No current request and no plan: sending the old generic "where are we?"
+    // sentence would silently replace the user's goal. Ask instead, and keep
+    // the welcome panel actionable.
+    if (btn) btn.disabled = false;
+    if (typeof uiToast === 'function') {
+      uiToast(t('chat.welcome_continue_need_request'), { variant: 'warning', timeoutMs: 5000 });
+    }
+    if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+      const input = document.getElementById('chat-input');
+      if (input && typeof input.focus === 'function') input.focus();
+    }
+    return;
+  }
   try {
     if (typeof sendInConversation === 'function') {
       const res = await sendInConversation(cid, message, undefined, {});
@@ -9090,22 +9113,26 @@ function _ensureCreateAgentInlineObserver() {
   _ensureConvCreateAgentInline();
 }
 
+// Welcome generation in flight, per cid. A history reload can re-enter
+// `_showImportedConversationWelcome` before the first call clears
+// `needs_welcome` (the clear happens when the commander reply is appended);
+// without this guard the welcome reply would be appended twice.
+const _welcomeInFlight = new Set();
+
 /**
- * 打开导入会话自动开始接续（真实消息流，v1.6 模板），分两步让界面不空白：
- *  1) 立即：系统替用户插入第一条「继续这项工作。先告诉我现在做到哪里…」并刷新
- *     ——刚进入会话就有内容。
- *  2) 动态：后台生成 commander 三段式回复（项目介绍 / 工作空间能力 / Action
- *     Plan，Action Plan 走 LLM 需要时间），期间显示轻量占位气泡，生成完刷新。
+ * 打开导入会话时生成接续欢迎（真实消息流）：
+ *  1) 校验 needs_welcome（后端不写入任何伪造的 user turn）；
+ *  2) 后台生成 commander 三段式回复，期间显示轻量占位气泡。
+ * 回复落盘时一并清除 needs_welcome（handoffWelcomeReply 是原子提交点）；
+ * 若中途失败，标记仍在，下次打开会重试，不会留下空会话。
  */
 async function _showImportedConversationWelcome(cid) {
   if (!window.cogseed?.invoke) return;
+  if (!cid || _welcomeInFlight.has(cid)) return;
+  _welcomeInFlight.add(cid);
   try {
     const result = await window.cogseed.invoke('chats.beginWelcome', { conversationId: cid });
     if (!result?.ok) return;
-    if (cid === currentCid) {
-      await loadConversationHistory(cid, { preserveScroll: false });
-    }
-    // 动态回复：后台生成 commander 三段式（不阻塞 UI），期间显示占位。
     if (cid !== currentCid) return;
     const placeholder = _appendWelcomeThinkingPlaceholder(cid);
     try {
@@ -9118,6 +9145,8 @@ async function _showImportedConversationWelcome(cid) {
     }
   } catch (err) {
     _convLog.error('welcome begin failed', { cid, error: err });
+  } finally {
+    _welcomeInFlight.delete(cid);
   }
 }
 
@@ -11360,6 +11389,23 @@ function _mountWakeRequestCards(host, message, opts = {}) {
   try { _updateChatInputReserve(); } catch (_) {}
 }
 
+async function _wakeRequestStillPending(cid, requestId) {
+  // The card is not proof the request exists: `wake_requests` is frozen onto the
+  // message record at creation, so a card outlives a request the backend no longer
+  // has (another instance rewrote wake-state.json, or the request expired).
+  // Unknown answers keep the card — never hide an approval that may still be live.
+  try {
+    const res = await apiFetch(`/api/conversations/${encodeURIComponent(cid)}/wake-requests`);
+    const data = await res.json();
+    if (!data?.ok || !Array.isArray(data.requests)) return true;
+    return data.requests.some((candidate) => String(candidate?.id || '') === String(requestId)
+      && String(candidate?.status || 'pending') === 'pending');
+  } catch (err) {
+    _convLog.warn('wake request refresh failed', (err && err.message) || String(err));
+    return true;
+  }
+}
+
 async function _resolveWakeRequest(card, request, cid, decision) {
   if (!card || card.dataset.busy === '1') return;
   card.dataset.busy = '1';
@@ -11391,10 +11437,23 @@ async function _resolveWakeRequest(card, request, cid, decision) {
     }
   } catch (err) {
     observer?.abort?.();
+    _convLog.warn('wake decision failed', (err && err.message) || String(err));
+    // Say what actually failed. A generic "processing failed" left the tester with
+    // no way to tell a stale card from a real backend error (2026-10-21).
+    const reason = String((err && err.message) || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!(await _wakeRequestStillPending(cid, request.id))) {
+      // There is no such request any more: the card is a stale snapshot. Retire it
+      // and let the live pending list re-align, instead of letting the user click a
+      // permanently failing approval.
+      card.remove();
+      _pruneWakeRequestHost(_wakeRequestHost(cid, { create: false }));
+      try { await uiAlert(reason ? t('p3394.wake.stale_reason', { reason }) : t('p3394.wake.stale')); } catch (_) {}
+      void _hydratePendingWakeRequests(cid);
+      return;
+    }
     card.dataset.busy = '';
     for (const button of card.querySelectorAll('button')) button.disabled = false;
-    _convLog.warn('wake decision failed', (err && err.message) || String(err));
-    try { await uiAlert(t('p3394.wake.failed')); } catch (_) {}
+    try { await uiAlert(reason ? t('p3394.wake.failed_reason', { reason }) : t('p3394.wake.failed')); } catch (_) {}
   }
 }
 
@@ -13330,16 +13389,29 @@ async function _submitNewChatIntent(input, raw, quotes) {
 }
 
 
-/** 交接意图关键词：命中即视为「继续这项工作/交接」类请求。 */
-const _HANDOFF_INTENT_RE =
-  /继续这项工作|现在做到哪里|做到哪里了|交接|继续工作|接着做|下一步准备怎么做|哪些约束不能丢|进度.*继续|继续.*进度|工作交接|汇报进度/;
+/** 纯交接短句：整句就是一个「继续/进度/交接」意图，没有附加任务内容。
+ *  只有这种消息才允许走模板交接回复；任何带任务内容的句子（例如
+ *  「继续这项工作，把这段工作内容整理成可汇报版本」）都必须进入真实模型
+ *  回合，否则用户当前请求会被模板回复吞掉。 */
+function _isPureHandoffIntent(text) {
+  const compact = String(text || '')
+    .replace(/[\s。！？!?~～、，,.…:：;；"'“”‘’（）()\-]/g, '');
+  if (!compact) return false;
+  return new Set([
+    '继续', '继续工作', '继续这项工作', '继续执行', '接着做', '继续做', '接着',
+    '交接', '工作交接', '进度', '进度如何', '进度怎么样了', '汇报进度',
+    '现在做到哪里', '现在做到哪里了', '做到哪里了',
+    '下一步准备怎么做', '哪些约束不能丢',
+  ]).has(compact);
+}
 
-/** 模板交接回复：导入会话 + 交接意图 → 用真实数据直出三部分模板回复，
- *  不调 CLI / LLM，毫秒级。命中并成功返回 true（已处理，发送流程跳过）。 */
+/** 模板交接回复：导入会话 + 纯交接短句 → 用真实数据直出三部分模板回复。
+ *  命中并成功返回 true（已处理，发送流程跳过）。后端还会校验 imported，
+ *  普通会话返回 not_imported，此时照常进入真实发送。 */
 async function _tryTemplateHandoffReply(cid, raw) {
   if (!window.cogseed || typeof window.cogseed.invoke !== 'function') return false;
   const text = String(raw || '').trim();
-  if (!_HANDOFF_INTENT_RE.test(text)) return false;
+  if (!_isPureHandoffIntent(text)) return false;
   try {
     const res = await window.cogseed.invoke('chats.handoffWelcomeReply', { conversationId: cid, text });
     if (!res || !res.ok) return false;

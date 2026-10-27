@@ -419,10 +419,8 @@ describe('standing preference authorization follows an actual approved update', 
     const changed = await assets.saveUserStandingPreferenceDetails(uid, first.id, details(first, { statement: original + '结尾列出待核问题。' }));
     const result = await policy.tryAutomaticallyApproveRecallCandidate(uid, candidate.id);
     expect(result).toMatchObject({ approved: false, candidate: { status: 'pending_review' } });
-    // The joint asset+ontology candidate is compared against the ontology first;
-    // saving the standing preference also advances the ontology baseline, so the
-    // hold is reported as ontology_baseline_changed instead of the field-level
-    // update_baseline_conflict. Both mean "the baseline moved; write nothing".
+    // 资产更新同时推进本体基线；当前比较链先报 ontology_baseline_changed，
+    // 不再落到字段级的 update_baseline_conflict。两者都表示“基线已变、本次不写”。
     expect(result.reasons).toContain('ontology_baseline_changed');
     expect((await assets.readAbilityAsset(uid, first.id)).statement).toBe(changed.statement);
     expect(await sharedRule()).toMatchObject({ requirement: changed.statement });

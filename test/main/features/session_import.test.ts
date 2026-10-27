@@ -12,10 +12,13 @@ vi.mock('../../../src/main/logger', () => ({
 // extractor's model output.
 let __nextChat: (message: string, systemPrompt?: string) => { ok: boolean; text: string } =
   () => ({ ok: true, text: '' });
-// The extractor imports chatWithModel from model/core-agent/client, so that is
-// the module we must intercept (not the lower-level model/client).
+let __chatCallCount = 0;
+// The extractor and the welcome Action Plan both import chatWithModel from
+// model/core-agent/client, so that is the module we must intercept (not the
+// lower-level model/client).
 vi.mock('../../../src/main/model/core-agent/client', () => ({
   async chatWithModel(opts: any) {
+    __chatCallCount += 1;
     const r = __nextChat(opts.message, opts.systemPrompt);
     return { ok: r.ok, text: r.text, error: r.ok ? '' : 'stub-fail', aborted: false };
   },
@@ -70,6 +73,7 @@ beforeEach(async () => {
   process.env.HOME = homeDir;
   process.env.USERPROFILE = homeDir;
   __nextChat = () => ({ ok: true, text: '' });
+  __chatCallCount = 0;
   vi.resetModules();
   const users = await import('../../../src/main/features/users');
   users.activateUser(TEST_UID);
@@ -234,6 +238,26 @@ describe('session_import › extractor', () => {
     expect(res.ok).toBe(false);
     expect(res.degraded).toBe(true);
     expect(res.reason).toBe('model_unavailable');
+  });
+
+  it('records the last substantive user request as currentRequest, even when degraded', async () => {
+    __nextChat = () => ({ ok: true, text: 'not json at all' });
+    const { extractSession } = await import('../../../src/main/features/session_import/extractor');
+    const res = await extractSession(TEST_UID, {
+      source: 'claude', sourceId: 's', projectPath: '',
+      turns: [
+        { role: 'user', text: '帮我梳理 Q3 的项目进展', ts: '' },
+        { role: 'assistant', text: '已整理三份周报', ts: '' },
+        { role: 'user', text: '好的', ts: '' },
+        { role: 'user', text: '把这段工作内容整理成可汇报版本', ts: '' },
+        { role: 'assistant', text: '正在整理', ts: '' },
+      ],
+    });
+    expect(res.degraded).toBe(true);
+    expect(res.sessionSummary).toContain('帮我梳理 Q3');
+    // The task target survives a degraded extraction: it never depends on the
+    // summary happening to mention the user's latest request.
+    expect(res.currentRequest).toBe('把这段工作内容整理成可汇报版本');
   });
 });
 
@@ -433,8 +457,10 @@ describe('session_import › prefetch (read+extract cache)', () => {
     // Count the (slow) extraction model calls. This is the whole point of the
     // feature: prefetch pays the cost ahead of the click; import reuses it.
     let extractCalls = 0;
-    __nextChat = () => {
-      extractCalls += 1;
+    __nextChat = (_message, systemPrompt) => {
+      // The welcome Action Plan now shares this tool-free text call, but has no
+      // extractor system prompt. Count only real extraction passes.
+      if (systemPrompt && systemPrompt.includes('会话提炼助手')) extractCalls += 1;
       return {
         ok: true,
         text: JSON.stringify({ summary: 'S', personal: [], rules: [{ text: 'CI 必须绿灯才能合' }], templates: [] }),
@@ -463,8 +489,8 @@ describe('session_import › prefetch (read+extract cache)', () => {
   it('without a settled prefetch, import returns instantly and extracts in the background', async () => {
     const filePath = stageClaudeSession('enc-cold', 'cold.jsonl');
     let extractCalls = 0;
-    __nextChat = () => {
-      extractCalls += 1;
+    __nextChat = (_message, systemPrompt) => {
+      if (systemPrompt && systemPrompt.includes('会话提炼助手')) extractCalls += 1;
       return { ok: true, text: JSON.stringify({ summary: 'S', personal: [], rules: [], templates: [] }) };
     };
 
@@ -527,6 +553,7 @@ describe('session_import › materialize', () => {
       extraction: {
         ok: true,
         sessionSummary: '上次进展：完成支付迁移，退款回调待测。',
+        currentRequest: '把这段工作内容整理成可汇报版本',
         candidates: [],
       },
     });
@@ -547,6 +574,16 @@ describe('session_import › materialize', () => {
     expect(msgs[0].text).toContain('已提炼');
     expect(msgs[0].text).toContain('支付迁移');
     expect(msgs[0].model_text).toContain('继续协助');
+    // The continuation target rides in the model-facing seed, separated from
+    // the summary material.
+    expect(msgs[0].model_text).toContain('用户最近一次明确请求');
+    expect(msgs[0].model_text).toContain('把这段工作内容整理成可汇报版本');
+
+    // The snapshot stores the same target and uses it as the next step.
+    const { readContinuationSnapshot } = await import('../../../src/main/features/task_continuation');
+    const snapshot = await readContinuationSnapshot(TEST_UID, result.conversationId);
+    expect(snapshot?.currentRequest).toBe('把这段工作内容整理成可汇报版本');
+    expect(snapshot?.nextStep).toBe('把这段工作内容整理成可汇报版本');
   });
 
   it('binds the original project directory as the conversation coding_project_dir', async () => {
@@ -698,6 +735,186 @@ describe('session_import › materialize', () => {
     const list = await chats.listConversations(TEST_UID);
     const found = list.find((c: any) => c.conversation_id === res.conversationId);
     expect(found.title).toBe('⤴ 修复自动沉淀流程');
+  });
+});
+
+describe('session_import › continuation task context', () => {
+  it('derives the last substantive user request and skips acks/synthetic turns', async () => {
+    const { deriveCurrentRequest } = await import('../../../src/main/features/session_import/task-context');
+
+    expect(deriveCurrentRequest([
+      { role: 'user', text: '帮我梳理 Q3 项目进展' },
+      { role: 'assistant', text: '已整理三份周报' },
+      { role: 'user', text: '好的' },
+      { role: 'user', text: '<environment_context>cwd: /x</environment_context>' },
+      { role: 'user', text: '把这段工作内容整理成可汇报版本' },
+      { role: 'assistant', text: '正在整理' },
+    ])).toBe('把这段工作内容整理成可汇报版本');
+
+    // Bare acknowledgement/continue turns are not tasks.
+    expect(deriveCurrentRequest([{ role: 'user', text: '继续' }])).toBe('');
+    expect(deriveCurrentRequest(null)).toBe('');
+  });
+
+  it('round-trips the seed text and reads the legacy format', async () => {
+    const { buildSeedModelText, parseSeedModelText } = await import(
+      '../../../src/main/features/session_import/task-context'
+    );
+
+    const built = buildSeedModelText({
+      sourceName: 'Codex',
+      summary: '第一行\n第二行',
+      currentRequest: '把这段工作内容整理成可汇报版本',
+    });
+    expect(parseSeedModelText(built)).toEqual({
+      summary: '第一行\n第二行',
+      currentRequest: '把这段工作内容整理成可汇报版本',
+    });
+
+    // Legacy seeds (no request block) still parse the whole body as summary.
+    const legacy =
+      '以下是用户从 Codex 导入的一段历史会话的提炼简报。' +
+      '请把它当作已发生的上下文，在此基础上继续协助用户，不要重复已完成的工作：\n\n旧摘要';
+    expect(parseSeedModelText(legacy)).toEqual({ summary: '旧摘要', currentRequest: '' });
+    expect(parseSeedModelText('')).toEqual({ summary: '', currentRequest: '' });
+  });
+
+  it('opening an imported conversation writes no fabricated user turn', async () => {
+    const { materializeSession } = await import('../../../src/main/features/session_import/materialize');
+    const chats = await import('../../../src/main/features/chats');
+
+    const res = await materializeSession({
+      userId: TEST_UID,
+      source: 'claude',
+      sourceId: 'welcome-no-fake-turn',
+      extraction: {
+        ok: true,
+        sessionSummary: '上次进展：完成支付迁移。',
+        currentRequest: '把这段工作内容整理成可汇报版本',
+        candidates: [],
+      },
+    });
+
+    expect((await chats.beginWelcome(TEST_UID, res.conversationId)).ok).toBe(true);
+
+    const msgs = await chats.getMessages(TEST_UID, res.conversationId);
+    expect(msgs.length).toBe(1); // hidden seed only
+    expect(msgs.filter((m) => m.from === 'user')).toEqual([]);
+
+    // Still pending: the handoff reply is the commit point that clears it.
+    const conv = await chats.getConversation(TEST_UID, res.conversationId);
+    expect(conv?.needs_welcome).toBe(true);
+  });
+
+  it('the commander welcome states the imported request and the runtime carries it', async () => {
+    const { materializeSession } = await import('../../../src/main/features/session_import/materialize');
+    const chats = await import('../../../src/main/features/chats');
+
+    const res = await materializeSession({
+      userId: TEST_UID,
+      source: 'claude',
+      sourceId: 'welcome-carries-request',
+      extraction: {
+        ok: true,
+        sessionSummary: '上次进展：完成支付迁移。',
+        currentRequest: '把这段工作内容整理成可汇报版本',
+        candidates: [],
+      },
+    });
+
+    expect((await chats.beginWelcome(TEST_UID, res.conversationId)).ok).toBe(true);
+    const chatCallsBefore = __chatCallCount;
+    expect((await chats.handoffWelcomeReply(TEST_UID, res.conversationId)).ok).toBe(true);
+    // One handoff must generate the welcome ONCE. The old path built the panel
+    // and then regenerated it, running the plan model twice per handoff.
+    expect(__chatCallCount - chatCallsBefore).toBe(1);
+
+    const msgs = await chats.getMessages(TEST_UID, res.conversationId);
+    expect(msgs.length).toBe(2);
+    expect(msgs[1].from).toBe('commander');
+    expect(msgs[1].text).toContain('**当前请求**：把这段工作内容整理成可汇报版本');
+    const resume = JSON.parse(String(msgs[1].welcome_resume));
+    expect(resume.currentRequest).toBe('把这段工作内容整理成可汇报版本');
+    // The welcome consumed the flag only after the reply was appended.
+    // (An absent flag is the persisted "not pending" state — the field is
+    // only written as `true`.)
+    expect((await chats.getConversation(TEST_UID, res.conversationId))?.needs_welcome).not.toBe(true);
+  });
+
+  it('a typed request becomes the target instead of the imported request', async () => {
+    const { materializeSession } = await import('../../../src/main/features/session_import/materialize');
+    const chats = await import('../../../src/main/features/chats');
+
+    const res = await materializeSession({
+      userId: TEST_UID,
+      source: 'claude',
+      sourceId: 'welcome-typed-request',
+      extraction: {
+        ok: true,
+        sessionSummary: '上次进展：整理 Q3 材料。',
+        currentRequest: '把这段工作内容整理成可汇报版本',
+        candidates: [],
+      },
+    });
+
+    const typed = '继续这项工作，改成给管理层看的版本';
+    expect((await chats.handoffWelcomeReply(TEST_UID, res.conversationId, typed)).ok).toBe(true);
+
+    const msgs = await chats.getMessages(TEST_UID, res.conversationId);
+    const reply = msgs[msgs.length - 1];
+    expect(reply.from).toBe('commander');
+    expect(reply.text).toContain('改成给管理层看的版本');
+    const resume = JSON.parse(String(reply.welcome_resume));
+    expect(resume.currentRequest).toBe(typed);
+  });
+
+  it('rejects the handoff template outside imported conversations', async () => {
+    const chats = await import('../../../src/main/features/chats');
+    const conv = await chats.createConversation(TEST_UID, { kind: 'normal', title: 'normal' });
+
+    const res = await chats.handoffWelcomeReply(TEST_UID, conv.conversation_id, '继续这项工作');
+
+    expect(res.ok).toBe(false);
+    expect(res.error).toBe('not_imported');
+    expect(await chats.getMessages(TEST_UID, conv.conversation_id)).toEqual([]);
+  });
+
+  it('backfills currentRequest into a snapshot created before the field existed', async () => {
+    const chats = await import('../../../src/main/features/chats');
+    const { buildContinuationSnapshot, readContinuationSnapshot } = await import(
+      '../../../src/main/features/task_continuation'
+    );
+    const { conversationLayout } = await import('../../../src/main/util/project-layout');
+
+    const conv = await chats.createConversation(TEST_UID, { kind: 'normal', title: 'legacy' });
+    const file = path.join(
+      conversationLayout(TEST_UID, conv.conversation_id, null).groupDir,
+      'continuation-snapshot.json',
+    );
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      conversationId: conv.conversation_id,
+      createdAt: new Date().toISOString(),
+      goal: '旧目标',
+      stage: '旧进展',
+      constraints: [],
+      latestArtifact: null,
+      nextStep: '继续这项工作',
+      sourceSummary: '旧摘要',
+    }));
+
+    const updated = await buildContinuationSnapshot({
+      userId: TEST_UID,
+      conversationId: conv.conversation_id,
+      sessionSummary: '旧摘要',
+      currentRequest: '把这段工作内容整理成可汇报版本',
+    });
+
+    expect(updated?.currentRequest).toBe('把这段工作内容整理成可汇报版本');
+    expect(updated?.nextStep).toBe('把这段工作内容整理成可汇报版本');
+    expect((await readContinuationSnapshot(TEST_UID, conv.conversation_id))?.currentRequest)
+      .toBe('把这段工作内容整理成可汇报版本');
   });
 });
 
@@ -1029,6 +1246,32 @@ describe('session_import › Codex import', () => {
       { role: 'user', content: '这个函数怎么改' },
       { role: 'assistant', content: '先把副作用提出来' },
     ]);
+  });
+
+  it('carries the last substantive Codex request into the imported conversation', async () => {
+    writeCodexSession('2026-08-09', [
+      JSON.stringify({ type: 'session_meta', timestamp: '2026-08-09T12:00:00Z', payload: { cwd: '/test/dir' } }),
+      JSON.stringify({ type: 'response_item', payload: { role: 'user', content: [{ type: 'input_text', text: '帮我梳理 Q3 项目进展' }] } }),
+      JSON.stringify({ type: 'response_item', payload: { role: 'assistant', content: [{ type: 'output_text', text: '已整理三份周报' }] } }),
+      JSON.stringify({ type: 'response_item', payload: { role: 'user', content: [{ type: 'input_text', text: '把这段工作内容整理成可汇报版本' }] } }),
+    ].join('\n'));
+
+    const { listCodexSessions, importCodexSession } = await import(
+      '../../../src/main/features/session_import/codex-import'
+    );
+    const [session] = await listCodexSessions(homeDir);
+    const res = await importCodexSession(TEST_UID, session.filePath);
+    expect(res.ok).toBe(true);
+
+    const chats = await import('../../../src/main/features/chats');
+    const msgs = await chats.getMessages(TEST_UID, res.conversationId!);
+    // Codex used to keep only the FIRST prompt. The seed must carry the last
+    // substantive request as the continuation target.
+    expect(msgs[0].model_text).toContain('把这段工作内容整理成可汇报版本');
+
+    const { readContinuationSnapshot } = await import('../../../src/main/features/task_continuation');
+    const snapshot = await readContinuationSnapshot(TEST_UID, res.conversationId!);
+    expect(snapshot?.currentRequest).toBe('把这段工作内容整理成可汇报版本');
   });
 
   it('extracts facts from config.toml', async () => {
