@@ -548,6 +548,10 @@ async function appendVersion(userId: string, asset: RecallAbilityAssetRecord, me
 const AUDIT_BODY_FIELDS: ReadonlySet<string> = new Set(['statement', 'value', 'title', 'scope', 'applicableWhen', 'forbiddenWhen']);
 const AUDIT_SUMMARY_MAX_CHARS = 240;
 const AUDIT_VALUE_MAX_CHARS = 80;
+/** Legacy audit summaries may still contain raw text. Field names survive;
+ *  only an already-safe count (`N 字` / `N 条` / `N 项` / `—`) keeps its value —
+ *  anything else is reduced to `—` so purge never keeps user text. */
+const AUDIT_COUNT_SUMMARY_RE = /^(?:—|\d+\s*(?:字|条|项))$/;
 
 /** 参与台账前后值比对的字段：只取用户/模型能改的那几维，治理派生量
  *  （validationCount、recommendedAction 等）由各自的 audit action 表达。 */
@@ -1818,7 +1822,41 @@ async function sweepPurgedReviewDecisionContent(userId: string, assetId: string)
   return redactReviewDecisionContent(userId, { decisionIds, targetRefs });
 }
 
-/** 旧审计行可能带 title/statement 前缀；清除后只留动作、时间、actor 等治理坐标。 */
+/** Re-summarize a legacy audit `before`/`after` string. Field names and
+ *  counts/governance values survive; user text never does. A summary that
+ *  cannot be parsed into fields is dropped entirely (absence is safer than
+ *  guessing). */
+function scrubLegacyAuditSummary(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  const fields: string[] = [];
+  for (const segment of value.split('；')) {
+    const eq = segment.indexOf('=');
+    if (eq <= 0) continue;
+    const field = segment.slice(0, eq).trim();
+    const raw = segment.slice(eq + 1).trim();
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(field)) continue;
+    if (AUDIT_BODY_FIELDS.has(field)) {
+      const safe = !raw || raw === '—'
+        ? '—'
+        : (AUDIT_COUNT_SUMMARY_RE.test(raw) ? raw : `${raw.length} 字`);
+      fields.push(`${field}=${safe}`);
+      continue;
+    }
+    // Only an already-safe count survives; any other value could be user text
+    // and is reduced to an empty marker.
+    if (AUDIT_COUNT_SUMMARY_RE.test(raw)) fields.push(`${field}=${raw}`);
+    else fields.push(`${field}=—`);
+  }
+  if (!fields.length) return undefined;
+  const joined = fields.join('；');
+  return joined.length > AUDIT_SUMMARY_MAX_CHARS
+    ? `${joined.slice(0, AUDIT_SUMMARY_MAX_CHARS)}…`
+    : joined;
+}
+
+/** 旧审计行可能带正文；清除后只保留字段名/字数与动作、时间、actor 等治理坐标，
+ *  正文一律不保留。新写入的台账摘要（`statement=N 字`）同样要活下来——它是
+ *  审计的最小可读凭据，不能整条 `before/after` 删掉。 */
 async function sweepPurgedAssetAudit(userId: string, assetId: string): Promise<number> {
   const file = recallJsonlPath(userId, 'ability-asset-audit', assetId);
   return withJsonlLineLock(file, async () => {
@@ -1843,11 +1881,18 @@ async function sweepPurgedAssetAudit(userId: string, assetId: string): Promise<n
         continue;
       }
       let local = false;
-      for (const key of ['note', 'reason', 'before', 'after'] as const) {
+      for (const key of ['note', 'reason'] as const) {
         if (record[key] !== undefined) {
           delete record[key];
           local = true;
         }
+      }
+      for (const key of ['before', 'after'] as const) {
+        if (record[key] === undefined) continue;
+        const sanitized = scrubLegacyAuditSummary(record[key]);
+        if (sanitized === undefined) delete record[key];
+        else record[key] = sanitized;
+        local = true;
       }
       if (local) {
         scrubbed += 1;

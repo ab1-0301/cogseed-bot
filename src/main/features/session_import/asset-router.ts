@@ -7,6 +7,7 @@ import { listClaudeDesktopSessions } from '../local_agents/claude_desktop_sessio
 import { parseClaudeTranscript, parseWorkbuddyTranscript, type NormalizedTranscript } from './transcript-normalize';
 import { readWorkbuddySessionTranscript } from '../local_agents/workbuddy_sessions';
 import { extractSession, type ExtractionResult } from './extractor';
+import { deriveCurrentRequest } from './task-context';
 import { materializeSession, type MaterializeResult } from './materialize';
 import { createLogger } from '../../logger';
 
@@ -137,7 +138,9 @@ async function getPreparedIfReady(
   return result.prepared;
 }
 
-/** 占位 extraction（B+）：materialize 立即落会话，提炼后台进行。 */
+/** 占位 extraction（B+）：materialize 立即落会话，提炼后台进行。
+ *  `currentRequest` 仍来自真实 transcript（最后一条实质用户请求），所以
+ *  后台提炼完成前，接续欢迎面板也知道当前任务是什么。 */
 function placeholderExtraction(transcript: NormalizedTranscript): ExtractionResult {
   const first = (Array.isArray(transcript.turns) ? transcript.turns : [])
     .find((t) => t && t.role === 'user');
@@ -146,6 +149,7 @@ function placeholderExtraction(transcript: NormalizedTranscript): ExtractionResu
   return {
     ok: false,
     sessionSummary: summary || '从导入的会话开始',
+    currentRequest: deriveCurrentRequest(transcript.turns),
     candidates: [],
     degraded: true,
     reason: 'extraction_pending',

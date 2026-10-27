@@ -171,7 +171,10 @@ describe('反漂移源码级断言', () => {
     const { TOOL_CATALOG } = await import('../../../../src/main/model/core-agent/tool-catalog');
     // 集合包含主动创建与编辑入口，排除已退役的 propose_ability_asset。
     const frozen = [
-      'add_custom_connector', 'archive_ability_asset', 'ask_materials', 'bash', 'briefing_get', 'briefing_schedule',
+      'add_custom_connector', 'archive_ability_asset', 'ask_materials',
+      // 后台运行查询入口（background-run-tools）。
+      'background_list', 'background_output', 'background_stop',
+      'bash', 'briefing_get', 'briefing_schedule',
       'call_connector_tool', 'chat_read', 'chat_search', 'cognition_ontology_query', 'create_artifact', 'create_cognition', 'create_docx', 'create_pptx', 'create_xlsx',
       'cross_session_memory', 'delete_ability_asset', 'delete_file', 'edit_ability_asset', 'edit_cognition', 'edit_file', 'edit_office',
       'expense_case_status', 'expense_configuration_status', 'expense_precheck_case', 'feishu_dashboard', 'generate_image',
