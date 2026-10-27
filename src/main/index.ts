@@ -1156,8 +1156,10 @@ async function runMarketplaceInstallReconcile(reason: string): Promise<void> {
 
       const serverCheck = await m.checkServerUpdatesForInstalls(uid, {
         shouldContinue,
-        minIntervalMs: MARKETPLACE_SERVER_CHECK_INTERVAL_MS,
+        ...m.serverCheckGateForReason(reason, MARKETPLACE_SERVER_CHECK_INTERVAL_MS, MARKETPLACE_CHECK_RETRY_DELAY_MS),
       });
+      // 拉取 Hub 目录失败在核对函数里被吞掉、不会抛出，这里显式安排那一次重试。
+      if (serverCheck.failed) scheduleMarketplaceCheckRetry(reason);
       const result = await m.reconcileInstalls(uid, { shouldContinue });
       // 只改状态（Hub 停用、要求的客户端版本变化）不会走"拉取新内容"，界面原来不刷新；
       // 本机安装记录有任何变化都通知渲染进程重读列表，卡片才能及时显示"已停用"之类的状态。
