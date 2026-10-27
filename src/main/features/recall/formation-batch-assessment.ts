@@ -17,7 +17,10 @@ import { ONTOLOGY_RULE_SEMANTICS, SOURCE_RULE_CONCLUSION_PROTOCOL, formationRule
   blindFormationRuleCandidate, parseSourceRuleConclusions, deriveFormationRuleRevisions,
   type FormationRuleRevision, type SourceRuleConclusion } from './ontology-rule-semantics';
 const log = createLogger('recall.formation-assessment');
-export interface FormationBatchItem { index: number; candidate: GroundingCandidate; sources: GroundingSource[] }
+export interface FormationBatchItem { index: number; candidate: GroundingCandidate; sources: GroundingSource[];
+  /** Host-validated extraction comparison. When present, the host owns the
+   * target identity/version/quote and the model must not copy them. */
+  comparison?: FormationComparison }
 const revisionSchema = z.object({ judgment: z.string().trim().min(1).max(RECALL_TEXT_LIMITS.statement),
   applicableWhen: z.array(z.string().trim().min(1).max(500)).max(32).optional(),
   forbiddenWhen: z.array(z.string().trim().min(1).max(500)).max(32).optional(),
@@ -110,6 +113,7 @@ export async function assessFormationBatch(userId: string, input: {
     if (failures.has(item.index)) return [];
     try { return [{ index: item.index, sources: item.sources,
       candidate: blindFormationRuleCandidate(item.candidate, ontologyRecords),
+      ...(item.comparison ? { comparison: item.comparison } : {}),
       ruleSourceRequests: formationRuleSourceRequests(item.candidate.ontologyChanges, ontologyRecords, item.candidate.judgment) }]; }
     catch { failures.set(item.index, 'assessment_invalid'); return []; }
   });
@@ -155,7 +159,15 @@ export async function assessFormationBatch(userId: string, input: {
       || !['effect_unverified', 'outside_claim_scope', 'source_attribution_only', 'content_unresolved', 'none'].includes(row.uncertaintyDisposition)) throw new Error('invalid formation assessment');
     const checks = parseCaptureGroundingAssessment(JSON.stringify(row.checks), item.sources);
     const sourceChecks = structuredClone(checks);
-    const comparison = row.comparison ? validateFormationComparison(row.comparison, input.existing.assets, input.existing.coverage) : undefined;
+    // The host owns a resolved target identity. The extraction comparison was
+    // already validated against the complete target; never ask the assessment
+    // model to retype an asset ID or an exact quote it can only corrupt.
+    const hostComparison = item.comparison && item.candidate.targetAssetId
+      && item.comparison.targetAssetId === item.candidate.targetAssetId
+      ? item.comparison : undefined;
+    const comparison = hostComparison
+      ? validateFormationComparison(hostComparison, input.existing.assets, input.existing.coverage)
+      : row.comparison ? validateFormationComparison(row.comparison, input.existing.assets, input.existing.coverage) : undefined;
     if (item.candidate.targetAssetId && comparison?.targetAssetId !== item.candidate.targetAssetId) throw new Error('formation target identity unresolved');
     if (item.candidate.targetAssetId && !comparison) throw new Error('missing target comparison');
     const revision = row.revision ? revisionSchema.parse(row.revision) : undefined;

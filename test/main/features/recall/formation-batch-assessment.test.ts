@@ -91,6 +91,22 @@ it('uses the same batch to merge a reread target, preserving its default while a
   expect(run).toHaveBeenCalledTimes(1);
 });
 
+it('uses the host-owned extraction comparison and ignores a corrupted model copy', async () => {
+  const original = item(0);
+  const target = { id: 'asset-a', version: '2', title: '周报结构', statement: '周报先列结论再列事实。', type: 'cognition' as const, scope: 'report', evidenceRefs: [] };
+  const hostComparison = { relation: 'correction' as const, targetAssetId: target.id, targetVersion: target.version,
+    targetQuote: target.statement, reason: 'host-validated extraction comparison' };
+  run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: [{ index: 0, checks, uncertaintyDisposition: 'effect_unverified',
+    comparison: { relation: 'evidence', targetAssetId: `${target.id}b`, targetVersion: target.version,
+      targetQuote: 'short paraphrase', reason: 'model copy' } }] }), meta: {} } });
+  const result = await assessFormationBatch('user-a', { ...input(),
+    items: [{ ...original, candidate: { ...original.candidate, targetAssetId: target.id }, comparison: hostComparison }],
+    existing: { assets: [target], coverage: { ...coverage, total: 1, selected: 1 } } });
+  expect(result.assessments[0].comparison).toMatchObject({ relation: 'correction',
+    targetAssetId: target.id, targetQuote: target.statement });
+  expect(result.assessments[0].checks.supported).toBe(true);
+});
+
 it('repairs only source-supported rule semantics before the first complete preview without changing body or source ownership', async () => {
   const { emptyOntologyDocument } = await import('../../../../src/main/features/cognition/ontology/model');
   const { applyOntologyCommand } = await import('../../../../src/main/features/cognition/ontology/commands');

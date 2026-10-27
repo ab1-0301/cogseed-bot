@@ -2594,7 +2594,7 @@ export async function runRecallCapture(
           || hasFormationRuleChanges(candidate.ontologyChanges, ontologyDocument.records)
           || comparisonCoverage.truncated || comparisonCoverage.unavailable || ontologyContext.truncated && candidate.ontologyChanges
           || extractionAssets.length > 0 && !comparisonValid && candidate.proposalTarget !== 'ontology')
-        ? [{ index, candidate, sources: sourcesFor(candidate) }] : [];
+        ? [{ index, candidate, sources: sourcesFor(candidate), ...(candidate.comparison ? { comparison: candidate.comparison } : {}) }] : [];
     });
     const assessed = new Map<number, FormationBatchCheckpoint['assessments'][number]>();
     let batchUnavailableReason: string | undefined;
