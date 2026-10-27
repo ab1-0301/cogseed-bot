@@ -118,7 +118,7 @@ describe('系统活动真实需要关注合同', () => {
     expect(html).not.toContain('查看整理详情');
   });
 
-  for (const error of ['candidatesError']) {
+  for (const error of ['candidatesError', 'inboxError']) {
     it(`${error} 读取失败不能显示正常零待办或正常空态，恢复后才显示计数`, () => {
       const loaded = loadCognitionAssets({ [error]: 'unavailable' }, { name: 'activity' });
       const failed = loaded.render();
@@ -134,7 +134,7 @@ describe('系统活动真实需要关注合同', () => {
   }
 
   it('后台任务与旧池读取失败不污染具体建议的正常空态', () => {
-    const loaded = loadCognitionAssets({ inboxError: 'unavailable', poCandidatesError: 'unavailable', capturesError: 'unavailable' }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ poCandidatesError: 'unavailable', capturesError: 'unavailable' }, { name: 'activity' });
     expect(loaded.render()).toContain('需要关注 0');
     expect(loaded.render()).toContain('当前没有需要关注的建议');
   });

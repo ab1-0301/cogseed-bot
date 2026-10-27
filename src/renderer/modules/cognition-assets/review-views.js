@@ -379,7 +379,7 @@
     const filterHtml = `<div class="ca-activity-filters"${showDrawer ? ' inert' : ''} role="group" aria-label="${esc(T('cognition.activity_filters', '建议类型'))}">${filterDefs.map(([key, label]) => btn(`${label} ${filterCounts[key] || 0}`, 'activity-filter', {
       small: true, className: activeFilter === key ? 'is-active' : '', data: { id: key },
     })).join('')}</div>`;
-    const failed = S.candidatesError;
+    const failed = S.candidatesError || S.inboxError;
     const incomplete = failed || S.loading;
     const listEmpty = failed
       ? empty(T('cognition.review_load_failed_title', '清单没能读取'), T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。'), { label: T('common.retry', '重试'), attrs: { 'data-act': 'refresh' } })
