@@ -45,10 +45,10 @@ function responses(proposal: unknown = { outcome: 'proposal', reason: '将报告
       finalDecisionPreserved: true, priorContentPreserved: true, evidence: [{ label: 'stored-version', quote: sources[0].text.slice(0, 60) }] }), meta: {} } };
   });
 }
-async function run(controller = new AbortController(), retryFailed = false) {
+async function run(controller = new AbortController(), retryFailed = false, excludeRefs?: ReadonlySet<string>) {
   const settings = await import('../../../../src/main/features/recall/capture-settings');
   const stock = await import('../../../../src/main/features/recall/stock-organization');
-  return stock.runStockOrganization(user, await settings.readRecallCaptureSettings(user), controller.signal, async () => {}, async () => true, { retryFailed });
+  return stock.runStockOrganization(user, await settings.readRecallCaptureSettings(user), controller.signal, async () => {}, async () => true, { retryFailed, excludeRefs });
 }
 async function candidate() {
   const candidates = await import('../../../../src/main/features/recall/candidate-service');
@@ -78,6 +78,17 @@ describe('stored cognition organization', () => {
     expect(await run()).toMatchObject({ failed: 1, proposed: 0 });
     expect(await run(new AbortController(), true)).toMatchObject({ proposed: 1, failed: 0 });
     expect(stockJobs().find((job) => job.state === 'proposed')?.failureCode).toBeUndefined();
+  });
+  it('skips targets already claimed by the nightly discovery', async () => {
+    await seed({ id: 'stock-claimed', candidateId: 'seed-claimed', reviewDecisionId: 'rd_stockclaimed',
+      title: '已认领', statement: '已认领的正文，保持原样。' });
+    await seed({ id: 'stock-open', candidateId: 'seed-open', reviewDecisionId: 'rd_stockopen',
+      title: '未认领', statement: '未认领的正文，保持原样。' });
+    responses();
+    const progress = await run(new AbortController(), false, new Set(['stock-claimed']));
+    expect(progress).toMatchObject({ skippedClaimed: 1 });
+    expect(stockJobs().some(job => job.unit?.asset?.id === 'stock-claimed')).toBe(false);
+    expect(stockJobs().some(job => job.unit?.asset?.id === 'stock-open')).toBe(true);
   });
   it('repairs one invalid extraction output with a bounded contract restatement', async () => {
     await seed();

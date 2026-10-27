@@ -26,7 +26,8 @@ vi.mock('../../../../src/main/features/auth', () => ({
 vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: mocks.buildRunner }));
 vi.mock('../../../../src/main/features/recall/candidate-service', () => ({
   saveRecallCandidate: mocks.saveCandidate, readRecallCandidate: vi.fn(), readRecallAssetHandoffReceipt: vi.fn(),
-  promoteRecallCandidate: vi.fn(), isAutoCaptureEligible: (candidate: { status: string }) => candidate.status === 'pending_review',
+  promoteRecallCandidate: vi.fn(), listRecallCandidates: vi.fn(async () => []), supersedeRecallCandidate: vi.fn(),
+  isAutoCaptureEligible: (candidate: { status: string }) => candidate.status === 'pending_review',
 }));
 vi.mock('../../../../src/main/util/boot_init', () => ({
   scheduleBootBackground: mocks.scheduleBootBackground, registerDeferred: () => {},
@@ -1505,7 +1506,7 @@ describe('the sole nightly cognition pipeline', () => {
     expect(await capture.readRecallNightlySweep(USER)).toMatchObject({ lastResult: undefined, lastRunAt: undefined });
     expect(await capture.readRecallJsonRecord(USER, 'capture-sweep', 'nightly')).toEqual(legacy);
     await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
-    expect((await capture.readRecallNightlySweep(USER))?.lastResult).toMatchObject({ pipelineVersion: 2, reviewDay: '2026-10-11' });
+    expect((await capture.readRecallNightlySweep(USER))?.lastResult).toMatchObject({ pipelineVersion: 3, reviewDay: '2026-10-11' });
   });
 
 });

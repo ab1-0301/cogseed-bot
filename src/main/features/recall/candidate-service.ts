@@ -2137,6 +2137,22 @@ export function ignoreRecallCandidate(userId: string, candidateId: string, note?
   return decideWithoutAsset(userId, candidateId, 'ignore', 'ignored', note);
 }
 
+/** Mark an older same-target content suggestion as replaced by the newest one.
+ * Structural merge/split/conflict suggestions deliberately do not use this
+ * path: they remain reviewable alongside the new suggestion. */
+export async function supersedeRecallCandidate(
+  userId: string, candidateId: string, supersededBy: string, note?: string,
+): Promise<RecallCandidateRecord> {
+  const updated = await ignoreRecallCandidate(userId, candidateId, note || '已被本轮更新建议取代');
+  if (updated.status !== 'ignored' || updated.mergedInto || !safeId(supersededBy)) return updated;
+  const row = await updateRecallJsonRecord(userId, 'candidates', candidateId, current => current ? {
+    ...current,
+    mergedInto: supersededBy,
+    updatedAt: new Date().toISOString(),
+  } : current);
+  return asCandidate(row);
+}
+
 export function keepCurrentRecallCandidate(userId: string, candidateId: string, note?: string): Promise<RecallCandidateRecord> {
   return decideWithoutAsset(userId, candidateId, 'keep_current', 'ignored', note);
 }

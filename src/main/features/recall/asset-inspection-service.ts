@@ -26,8 +26,7 @@ import type { RecallJsonRecord } from './types';
 import { listAbilityAssets } from './asset-service';
 import { nearDuplicateScore } from './cleanup-report-service';
 import type { RecallAbilityAssetRecord } from './candidate-service';
-import { scheduleBootBackground, type ScheduledBootBackgroundTask } from '../../util/boot_init';
-import { logErrorRef, maskId } from '../../util/log-redact';
+import { maskId } from '../../util/log-redact';
 
 const log = createLogger('recall.asset-inspection');
 
@@ -35,7 +34,7 @@ const SETTINGS_COLLECTION = 'inspection-settings';
 const SETTINGS_ID = 'settings';
 const RUNS_COLLECTION = 'inspection-runs';
 
-export type InspectionTrigger = 'scheduled' | 'manual';
+export type InspectionTrigger = 'scheduled' | 'manual' | 'nightly';
 /** 巡检发现类别：重复、过时、冲突。 */
 export type InspectionFindingCategory = 'duplicate' | 'outdated' | 'conflict';
 
@@ -54,6 +53,10 @@ export interface InspectionRun extends RecallJsonRecord {
   scope: { statuses: string[] };
   findings: InspectionFinding[];
   scanned: number;
+  /** Assets actually inspected this run. Missing on legacy runs. */
+  evaluatedAssetIds?: string[];
+  /** Assets skipped because the nightly discovery already changed them. */
+  skippedAssetIds?: string[];
   startedAt: string;
   finishedAt?: string;
   /** 本轮是被中止的（关闭开关 / 应用退出）；自然跑完为空。 */
@@ -73,9 +76,6 @@ export interface InspectionSettings extends RecallJsonRecord {
 // 默认关闭；用户开启后以保存的 settings 记录为准。
 const DEFAULT_SETTINGS = Object.freeze({ enabled: false });
 
-/** 巡检周期：一天两轮足够——重复/过时/冲突都不是分钟级变化的事，
- *  频率高只会多刷待办、不增加发现。 */
-export const INSPECTION_INTERVAL_MS = 12 * 60 * 60 * 1000;
 /** 「过时」判据：在用资产多久没被碰过算过时。 */
 export const INSPECTION_OUTDATED_DAYS = 180;
 /** 疑似重复阈值（与整理报告同一套字面重叠判据）。 */
@@ -286,6 +286,9 @@ export interface RunInspectionOptions {
   trigger?: InspectionTrigger;
   now?: Date;
   signal?: AbortSignal;
+  /** Targets already changed by this nightly run. They are not re-inspected,
+   * so a related duplicate/conflict is left to the next run. */
+  excludeAssetIds?: ReadonlySet<string>;
 }
 
 /**
@@ -299,7 +302,9 @@ export async function runAssetInspection(
   const startedAt = new Date().toISOString();
   const settings = await readInspectionSettings(userId);
   const dismissed = new Set(settings.dismissedFindingKeys);
-  const assets = await listAbilityAssets(userId);
+  const allAssets = await listAbilityAssets(userId);
+  const excluded = options.excludeAssetIds ? new Set(options.excludeAssetIds) : new Set<string>();
+  const assets = allAssets.filter(asset => !excluded.has(asset.id));
   const findings = collectInspectionFindings(assets, options.now)
     .filter((finding) => !dismissed.has(finding.key));
   const runId = `ir-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -311,6 +316,8 @@ export async function runAssetInspection(
     scope: { statuses: ['active'] },
     findings,
     scanned: assets.length,
+    evaluatedAssetIds: assets.map(asset => asset.id),
+    ...(excluded.size ? { skippedAssetIds: [...excluded] } : {}),
     startedAt,
     finishedAt: new Date().toISOString(),
     ...(options.signal?.aborted ? { stoppedBy: 'abort' } : {}),
@@ -326,74 +333,6 @@ export async function runAssetInspection(
     });
   }
   return run;
-}
-
-/**
- * 定时那一轮要不要跑：关掉之后**不再自动运行**；
- * 手动触发仍可用（那是用户自己要的，与开关无关）。
- *
- * 抽成导出函数是为了让"关掉就不再自动跑"这条能被行为测试钉住——只读代码
- * 断言不了"它真的没跑"。
- */
-export async function runScheduledInspectionIfEnabled(
-  userId: string,
-  options: { signal?: AbortSignal } = {},
-): Promise<InspectionRun | undefined> {
-  const settings = await readInspectionSettings(userId);
-  if (!settings.enabled) return undefined;
-  const run = await runAssetInspection(userId, { trigger: 'scheduled', ...(options.signal ? { signal: options.signal } : {}) });
-  // 自动检查追加只读整理报告；规范化、归并、补标签均等待用户逐条确认。
-  // 同天只运行一次，报告失败不影响检查结果。
-  try {
-    const { listCleanupReports, runAssetCleanup } = await import('./cleanup-report-service');
-    const reports = await listCleanupReports(userId, 1);
-    const latest = reports[0];
-    const today = new Date().toISOString().slice(0, 10);
-    const alreadyToday = Boolean(
-      latest
-      && String(latest.trigger || '') === 'inspection'
-      && String(latest.createdAt || '').slice(0, 10) === today,
-    );
-    if (!alreadyToday) await runAssetCleanup(userId, { trigger: 'inspection' });
-  } catch (error) {
-    log.warn('scheduled maintenance cleanup failed', { userId, error: (error as Error).message });
-  }
-  return run;
-}
-
-export interface InspectionLoopHandle {
-  stop(): void;
-}
-
-/** 低频自续期循环（与到期清理同款：经 boot_init 的准入与空闲等待，不用裸定时器）。 */
-export function startAssetInspectionLoop(
-  userId: string,
-  intervalMs: number = INSPECTION_INTERVAL_MS,
-): InspectionLoopHandle {
-  let scheduled: ScheduledBootBackgroundTask | null = null;
-  let stopped = false;
-  const scheduleNext = (delayMs: number): void => {
-    scheduled = scheduleBootBackground('recall:asset-inspection', async (signal) => {
-      if (stopped || signal?.aborted) return;
-      try {
-        await runScheduledInspectionIfEnabled(userId, { ...(signal ? { signal } : {}) });
-      } catch (err) {
-        log.error('asset inspection threw', { userId: maskId(userId), error: logErrorRef(err as Error) });
-      }
-    }, delayMs, { resourceClass: 'disk', preferIdle: true, maxSliceMs: 20_000 });
-    void scheduled.promise.finally(() => {
-      scheduled = null;
-      if (!stopped) scheduleNext(intervalMs);
-    });
-  };
-  scheduleNext(0);
-  return {
-    stop() {
-      stopped = true;
-      scheduled?.cancel();
-      scheduled = null;
-    },
-  };
 }
 
 /** purge 级联清理段：存量巡检运行记录里引用被清除资产的发现，
@@ -440,15 +379,31 @@ export function pendingInspectionFindings(
   if (!latest) return [];
   const dismissed = new Set(dismissedKeys);
   const deferred = new Set(deferredKeys);
-  return latest.findings
-    .filter((finding) => !dismissed.has(finding.key))
-    .map((finding) => ({
-      runId: latest.id,
+  const seen = new Set<string>();
+  const items: Array<{ runId: string; key: string; category: InspectionFindingCategory; assetIds: string[]; title: string; detail: string; deferred?: boolean }> = [];
+  const push = (run: InspectionRun, finding: InspectionFinding): void => {
+    if (dismissed.has(finding.key) || seen.has(finding.key)) return;
+    seen.add(finding.key);
+    items.push({
+      runId: run.id,
       key: finding.key,
       category: finding.category,
       assetIds: [...finding.assetIds],
       title: finding.title,
       detail: finding.detail,
       ...(deferred.has(finding.key) ? { deferred: true } : {}),
-    }));
+    });
+  };
+  for (const finding of latest.findings) push(latest, finding);
+  // Keep an older finding until its assets are actually re-inspected. A nightly
+  // run that skipped a claimed asset has not proved the duplicate/conflict gone.
+  const evaluated = Array.isArray(latest.evaluatedAssetIds) ? new Set(latest.evaluatedAssetIds) : undefined;
+  if (!evaluated) return items;
+  for (const run of runs.slice(1)) {
+    for (const finding of run.findings) {
+      if (finding.assetIds.every(id => evaluated.has(id))) continue;
+      push(run, finding);
+    }
+  }
+  return items;
 }

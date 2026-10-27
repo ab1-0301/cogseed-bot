@@ -164,36 +164,58 @@ describe('建议保持待确认（T048 / T050）', () => {
   });
 });
 
-describe('开关（T049）', () => {
-  it('默认关（四病整改 G2 / 拍板项 #5）；缺 enabled 字段的记录也视为关；打开后定时跑，关掉后不跑，手动触发仍可用', async () => {
+describe('旧开关与夜间并入（T049 迁移口径）', () => {
+  it('旧开关默认关；只作为迁移和整理报告来源，不再决定巡检是否运行', async () => {
     const uid = 'user-inspect-switch';
     const { inspection, store } = await modules();
     await seedAsset(uid, '开关测试的基线资产。');
-    // 2026-09-28 G2 拍板项 #5：巡检默认关——未经用户开启不后台自跑。
     expect((await inspection.readInspectionSettings(uid)).enabled).toBe(false);
-    const skippedByDefault = await inspection.runScheduledInspectionIfEnabled(uid);
-    expect(skippedByDefault).toBeUndefined();
 
-    // 容错方向同款：历史记录缺 enabled 字段视为关（不再是"缺字段视为开"）。
+    // 历史记录缺 enabled 字段仍视为关。
     await store.writeRecallJsonRecord(uid, 'inspection-settings', 'settings', {
       schemaVersion: 1, ownerId: uid, id: 'settings', updatedAt: new Date().toISOString(),
     } as never);
     expect((await inspection.readInspectionSettings(uid)).enabled).toBe(false);
 
+    // The nightly sweep calls runAssetInspection directly; the retired switch
+    // no longer gates whether inspection runs.
+    const nightly = await inspection.runAssetInspection(uid, { trigger: 'nightly' });
+    expect(nightly.trigger).toBe('nightly');
+    expect(nightly.evaluatedAssetIds?.length).toBeGreaterThan(0);
+
     await inspection.setInspectionEnabled(uid, true);
-    const first = await inspection.runScheduledInspectionIfEnabled(uid);
-    expect(first).toBeTruthy();
-    expect(first!.trigger).toBe('scheduled');
-
-    await inspection.setInspectionEnabled(uid, false);
-    const runsBefore = (await inspection.listInspectionRuns(uid)).length;
-    const skipped = await inspection.runScheduledInspectionIfEnabled(uid);
-    expect(skipped).toBeUndefined();
-    expect((await inspection.listInspectionRuns(uid)).length).toBe(runsBefore);
-
+    const enabled = await inspection.readInspectionSettings(uid);
+    expect(enabled.enabled).toBe(true);
     // 手动触发与开关无关（那是用户自己要的）。
     const manual = await inspection.runAssetInspection(uid, { trigger: 'manual' });
     expect(manual.trigger).toBe('manual');
+  });
+
+  it('夜间巡检跳过已认领资产，其余照常评估', async () => {
+    const uid = 'user-inspect-claims';
+    const { inspection } = await modules();
+    const claimed = await seedAsset(uid, '本轮已由新对话更新的资产。');
+    const remaining = await seedAsset(uid, '本轮仍需巡检的资产。');
+    const run = await inspection.runAssetInspection(uid, {
+      trigger: 'nightly', excludeAssetIds: new Set([claimed.id]),
+    });
+    expect(run.evaluatedAssetIds).not.toContain(claimed.id);
+    expect(run.evaluatedAssetIds).toContain(remaining.id);
+    expect(run.skippedAssetIds).toEqual([claimed.id]);
+    expect(run.findings.some((finding) => finding.assetIds.includes(claimed.id))).toBe(false);
+  });
+
+  it('因认领没复查的旧发现保留，复查过且消失的才收口', async () => {
+    const uid = 'user-inspect-retain';
+    const { inspection } = await modules();
+    const { dup } = await seedMessyLibrary(uid);
+    const first = await inspection.runAssetInspection(uid, { trigger: 'nightly' });
+    expect(first.findings.some((finding) => finding.category === 'duplicate')).toBe(true);
+    const second = await inspection.runAssetInspection(uid, {
+      trigger: 'nightly', excludeAssetIds: new Set([dup.id]),
+    });
+    const pending = inspection.pendingInspectionFindings([second, first]);
+    expect(pending.some((finding) => finding.key.startsWith('duplicate:'))).toBe(true);
   });
 });
 

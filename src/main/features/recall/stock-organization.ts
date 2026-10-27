@@ -80,6 +80,8 @@ export interface StockOrganizationJob extends RecallJsonRecord {
 export interface StockOrganizationProgress {
   phase: 'inventory' | 'organizing' | 'checking' | 'complete' | 'stopped' | 'budget_held' | 'failure_held' | 'failed';
   total: number; checked: number; proposed: number; saved: number; remaining: number; noChange: number; insufficient: number; failed: number; candidateIds: string[];
+  /** Units skipped because discovery already has a suggestion for the same target. */
+  skippedClaimed?: number;
   unitKey?: string;
 }
 
@@ -414,11 +416,17 @@ function ontologyTitle(unit: StockOrganizationUnit): string {
 }
 export async function runStockOrganization(userId: string, settings: RecallCaptureSettingsRecord,
   signal: AbortSignal, report: (progress: StockOrganizationProgress) => Promise<void>, canRun: () => Promise<boolean> = async () => true,
-  options: { retryFailed?: boolean } = {}): Promise<StockOrganizationProgress> {
+  options: { retryFailed?: boolean; excludeRefs?: ReadonlySet<string> } = {}): Promise<StockOrganizationProgress> {
   const progress: StockOrganizationProgress = { phase: 'inventory', total: 0, checked: 0, proposed: 0, saved: 0,
-    remaining: 0, noChange: 0, insufficient: 0, failed: 0, candidateIds: [] };
+    remaining: 0, noChange: 0, insufficient: 0, failed: 0, candidateIds: [], skippedClaimed: 0 };
   await report({ ...progress });
-  const units = await inventoryStockOrganization(userId);
+  const allUnits = await inventoryStockOrganization(userId);
+  const isClaimed = (unit: StockOrganizationUnit): boolean => Boolean(options.excludeRefs && (
+    (unit.asset && options.excludeRefs.has(unit.asset.id))
+    || unit.editableIds.some(id => options.excludeRefs!.has(id))
+    || unit.records.some(record => options.excludeRefs!.has(record.id))));
+  const units = allUnits.filter(unit => !isClaimed(unit));
+  progress.skippedClaimed = allUnits.length - units.length;
   const window = captureBudgetWindowKey(new Date(), settings.nightlyStart);
   const jobs: StockOrganizationJob[] = [];
   const existingCandidates = await listRecallCandidates(userId);

@@ -2591,6 +2591,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, updated };
   },
   'recall.captures.settings.get': async (_input, ctx) => {
+    await recallCaptureSettings.migrateUnifiedDiscoverySettings(ctx.userId);
     const [settings, model, runtime] = await Promise.all([
       recallCaptureSettings.readRecallCaptureSettings(ctx.userId),
       auth.getConfigForUser(ctx.userId),

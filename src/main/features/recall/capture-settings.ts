@@ -155,6 +155,40 @@ export async function readRecallCaptureSettings(userId: string): Promise<RecallC
   return stored ? asSettings(stored) : defaultSettings(userId);
 }
 
+const UNIFIED_DISCOVERY_MIGRATION_ID = 'unified-discovery-migration';
+
+/** One-shot migration from the retired independent inspection switch. The
+ * enabled flag is copied directly (never through `updateRecallCaptureSettings`)
+ * so an automatic migration cannot mint a fresh auto-approval grant. Legacy
+ * dismissed/deferred keys stay in `inspection-settings` and keep applying. */
+export async function migrateUnifiedDiscoverySettings(userId: string): Promise<void> {
+  if (!userId) return;
+  const marker = await readRecallJsonRecord(userId, SETTINGS_COLLECTION, UNIFIED_DISCOVERY_MIGRATION_ID)
+    .catch(() => undefined);
+  if (marker) return;
+  await withRecallAutoApprovalLock(userId, async () => {
+    const again = await readRecallJsonRecord(userId, SETTINGS_COLLECTION, UNIFIED_DISCOVERY_MIGRATION_ID)
+      .catch(() => undefined);
+    if (again) return;
+    const { readInspectionSettings } = await import('./asset-inspection-service');
+    const inspection = await readInspectionSettings(userId).catch(() => undefined);
+    if (inspection?.enabled) {
+      await updateRecallJsonRecord(userId, SETTINGS_COLLECTION, SETTINGS_ID, current => {
+        const base = current ? asSettings(current) : defaultSettings(userId);
+        if (base.enabled) return base;
+        return { ...base, enabled: true, updatedAt: new Date().toISOString() };
+      });
+    }
+    await updateRecallJsonRecord(userId, SETTINGS_COLLECTION, UNIFIED_DISCOVERY_MIGRATION_ID, current => current || {
+      schemaVersion: 1,
+      ownerId: userId,
+      id: UNIFIED_DISCOVERY_MIGRATION_ID,
+      legacyInspectionEnabled: inspection?.enabled === true,
+      migratedAt: new Date().toISOString(),
+    } as RecallJsonRecord);
+  });
+}
+
 export async function updateRecallCaptureSettings(
   userId: string,
   input: UpdateRecallCaptureSettingsInput,

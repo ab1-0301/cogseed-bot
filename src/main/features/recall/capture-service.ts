@@ -30,6 +30,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
 import { createLogger } from '../../logger';
+import { maskId } from '../../util/log-redact';
 import { prompts } from '../../prompts/loader';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import { runRecallCaptureModel } from './capture-model-routing';
@@ -52,9 +53,11 @@ import { assertFeedbackResultContextsCurrent, readFeedbackVersionContext } from 
 import {
   isAutoCaptureEligible,
   confirmRecallOntologyCandidate,
+  listRecallCandidates,
   promoteRecallCandidate,
   readRecallAssetHandoffReceipt,
   readRecallCandidate,
+  supersedeRecallCandidate,
   type AbilityAssetType,
   type RecallAssetHandoffReceipt,
   type RecallAbilityAssetRecord,
@@ -82,6 +85,7 @@ import type { RecallJsonRecord } from './types';
 import { listUserTeachingSignals } from './teaching-service';
 import {
   isWithinNightlyWindow,
+  migrateUnifiedDiscoverySettings,
   readRecallCaptureSettings,
   captureAutoApprovalAuthorization,
   type RecallCaptureExecutionPolicy,
@@ -3130,8 +3134,57 @@ export interface RecallNightlySweepCursor {
   updatedAt: string;
 }
 
+export interface RecallNightlyClaim {
+  captureId: string;
+  candidateId: string;
+  at: string;
+}
+
+/** Targets a suggestion already changes this run. Stock organization and the
+ * cross-asset inspection must not produce a second suggestion for them. */
+export interface RecallNightlyClaims {
+  assets: Record<string, RecallNightlyClaim>;
+  ontology: Record<string, RecallNightlyClaim>;
+}
+
+export interface RecallNightlyDiscoveryProgress {
+  ranges: number;
+  queued: number;
+  skipped: number;
+  deferred: number;
+  failed: number;
+}
+
+export interface RecallNightlyInspectionProgress {
+  scanned: number;
+  findings: number;
+  duplicate: number;
+  outdated: number;
+  conflict: number;
+  skippedClaimed: number;
+  error?: string;
+}
+
+export interface RecallNightlyReconcileProgress {
+  superseded: number;
+  related: number;
+}
+
+export interface RecallNightlyWindowSnapshot {
+  start: string;
+  end: string;
+  nightlyStart: string;
+  nightlyEnd: string;
+  reviewDay: string;
+  ranForWindow: string;
+}
+
+export type RecallNightlySweepPhase = 'inventory' | 'discovery' | 'inspection'
+  | 'reconcile' | 'complete' | 'stopped' | 'failure_held' | 'failed'
+  | 'conversations' | StockOrganizationProgress['phase'];
+
 export interface RecallNightlySweepResult {
-  pipelineVersion: 2;
+  pipelineVersion: 2 | 3;
   reviewDay: string;
   ranForWindow: string;
   finishedAt: string;
@@ -3141,20 +3194,30 @@ export interface RecallNightlySweepResult {
   retried: number;
   skipped: number;
   failed: number;
+  discovery?: RecallNightlyDiscoveryProgress;
+  inspection?: RecallNightlyInspectionProgress;
+  reconcile?: RecallNightlyReconcileProgress;
   error?: string;
 }
 
 export interface RecallNightlySweepRecord extends RecallJsonRecord {
   id: typeof NIGHTLY_SWEEP_ID;
+  pipelineVersion?: 3;
+  trigger?: 'scheduled' | 'manual';
+  windowSnapshot?: RecallNightlyWindowSnapshot;
   baselineAt: string;
   cursors: Record<string, RecallNightlySweepCursor>;
   pendingRanges?: Record<string, RecallNightlyPendingRange>;
   reviewWindow?: Omit<RecallNightlyPendingRange, 'conversationId'>;
+  claims?: RecallNightlyClaims;
+  discovery?: RecallNightlyDiscoveryProgress;
+  inspection?: RecallNightlyInspectionProgress;
+  reconcile?: RecallNightlyReconcileProgress;
   lastRunAt?: string;
   lastResult?: RecallNightlySweepResult;
   consecutiveErrors?: number;
   heldWindow?: string;
-  phase?: StockOrganizationProgress['phase'] | 'conversations';
+  phase?: RecallNightlySweepPhase;
   stock?: StockOrganizationProgress;
   remainingTasks?: number;
 }
@@ -3238,7 +3301,8 @@ async function readNightlySweepRecord(userId: string): Promise<RecallNightlySwee
 export async function readRecallNightlySweep(userId: string): Promise<RecallNightlySweepRecord | undefined> {
   const record = await readNightlySweepRecord(userId);
   if (record?.stock) record.stock = { ...record.stock, saved: await readStockOrganizationSavedCount(userId, record.stock) };
-  if (!record || record.lastResult?.pipelineVersion === 2) return record;
+  if (!record || record.lastResult?.pipelineVersion === 2
+    || record.lastResult?.pipelineVersion === 3) return record;
   // Old scan counts used a different time range and admission policy. Preserve
   // their stored history, but never present them as results of the new pipeline.
   return { ...record, lastResult: undefined, lastRunAt: undefined };
@@ -3335,6 +3399,100 @@ function nightSweepRunId(ranForWindow: string): string {
   return `nightly-sweep-${ranForWindow.replace(/[^0-9A-Za-z-]/g, '')}`;
 }
 
+/** A claim means "this run already has a suggestion that changes this target".
+ * Only modified targets are claimed; comparison-only references stay available
+ * to stock organization and the cross-asset inspection. */
+async function collectNightlyClaims(userId: string, captureIds: ReadonlySet<string>): Promise<RecallNightlyClaims> {
+  const claims: RecallNightlyClaims = { assets: {}, ontology: {} };
+  for (const captureId of captureIds) {
+    let capture;
+    try { capture = await readRecallCapture(userId, captureId); } catch { continue; }
+    for (const candidateId of capture.candidateIds || []) {
+      let candidate: RecallCandidateRecord;
+      try { candidate = await readRecallCandidate(userId, candidateId); } catch { continue; }
+      if (candidate.status === 'rejected' || candidate.status === 'ignored'
+        || candidate.status === 'expired' || candidate.status === 'failed') continue;
+      const claim: RecallNightlyClaim = { captureId, candidateId, at: new Date().toISOString() };
+      const assetIds = [
+        candidate.targetAssetId,
+        candidate.mergedIntoAssetId,
+        ...(candidate.contentOrganization?.draft.sourceAssetIds || []),
+      ];
+      for (const assetId of assetIds) {
+        if (assetId) claims.assets[assetId] ||= claim;
+      }
+      for (const row of candidate.ontologyFormation?.previewChanges || []) {
+        if (row.before) claims.ontology[row.recordId] ||= claim;
+      }
+      for (const action of candidate.ontologyFormation?.actions || []) {
+        if (action.intent !== 'create' && action.recordId) claims.ontology[action.recordId] ||= claim;
+      }
+    }
+  }
+  return claims;
+}
+
+function mergeNightlyClaims(base: RecallNightlyClaims | undefined, next: RecallNightlyClaims): RecallNightlyClaims {
+  const merged: RecallNightlyClaims = { assets: { ...(base?.assets || {}) }, ontology: { ...(base?.ontology || {}) } };
+  for (const [key, claim] of Object.entries(next.assets)) merged.assets[key] ||= claim;
+  for (const [key, claim] of Object.entries(next.ontology)) merged.ontology[key] ||= claim;
+  return merged;
+}
+
+function nightlyClaimRefs(claims: RecallNightlyClaims | undefined): Set<string> {
+  return new Set([...Object.keys(claims?.assets || {}), ...Object.keys(claims?.ontology || {})]);
+}
+
+/** Same-kind content updates are superseded by the newest run's suggestion.
+ * Merge/split/conflict candidates stay pending: losing a structural suggestion
+ * is worse than showing a related-suggestion hint. */
+async function reconcileNightlySuggestions(userId: string, claims: RecallNightlyClaims | undefined): Promise<RecallNightlyReconcileProgress> {
+  const candidates = await listRecallCandidates(userId);
+  const claimedAssetIds = new Set(Object.keys(claims?.assets || {}));
+  const replacements = new Map<string, RecallCandidateRecord>();
+  for (const [assetId, claim] of Object.entries(claims?.assets || {})) {
+    const candidate = candidates.find(item => item.id === claim.candidateId);
+    if (!candidate || candidate.contentOrganization) continue;
+    if (!['update', 'limit_scope'].includes(candidate.suggestedAction || '')) continue;
+    replacements.set(assetId, candidate);
+  }
+  let superseded = 0;
+  for (const [assetId, replacement] of replacements) {
+    for (const old of candidates) {
+      if (old.id === replacement.id || old.targetAssetId !== assetId) continue;
+      if (!['pending_review', 'deferred'].includes(old.status)) continue;
+      if (old.contentOrganization) continue;
+      if (!['update', 'limit_scope'].includes(old.suggestedAction || '')) continue;
+      try {
+        await supersedeRecallCandidate(userId, old.id, replacement.id, '被本轮更新建议取代');
+        superseded += 1;
+      } catch (error) {
+        log.warn('nightly supersede failed', {
+          userId: maskId(userId), candidateId: old.id, error: (error as Error).message,
+        });
+      }
+    }
+  }
+  const related = candidates.filter(candidate =>
+    ['pending_review', 'deferred'].includes(candidate.status)
+    && (candidate.contentOrganization?.draft.sourceAssetIds || []).some(id => claimedAssetIds.has(id))).length;
+  return { superseded, related };
+}
+
+/** Legacy installations that used to get a daily cleanup report keep one per
+ * day. New installations do not gain a report they never had. */
+async function runLegacyNightlyCleanup(userId: string): Promise<void> {
+  const { readInspectionSettings } = await import('./asset-inspection-service');
+  const settings = await readInspectionSettings(userId);
+  if (!settings.enabled) return;
+  const { listCleanupReports, runAssetCleanup } = await import('./cleanup-report-service');
+  const latest = (await listCleanupReports(userId, 1))[0];
+  const today = new Date().toISOString().slice(0, 10);
+  if (latest && String(latest.trigger || '') === 'inspection'
+    && String(latest.createdAt || '').slice(0, 10) === today) return;
+  await runAssetCleanup(userId, { trigger: 'inspection' });
+}
+
 interface SweepControl { controller: AbortController; tasks: Set<ScheduledBootBackgroundTask>; window: string }
 const sweepControls = new Map<string, SweepControl>();
 export async function stopRecallCaptureSweep(userId: string): Promise<{ stopped: boolean }> {
@@ -3382,9 +3540,28 @@ export async function runNightlyCaptureSweep(
   let cursors: Record<string, RecallNightlySweepCursor> = {};
   let pendingRanges: Record<string, RecallNightlyPendingRange> = {};
   let admissionLoaded = false;
+  let claims: RecallNightlyClaims | undefined;
+  let phase: RecallNightlySweepPhase = 'inventory';
+  let discoveryProgress: RecallNightlyDiscoveryProgress | undefined;
+  let inspectionProgress: RecallNightlyInspectionProgress | undefined;
+  let reconcileProgress: RecallNightlyReconcileProgress | undefined;
+  let stockProgress: StockOrganizationProgress | undefined;
+  let remainingTasks = 0;
+  const processedCaptureIds = new Set<string>();
   const canContinue = async () => !signal?.aborted && captureSchedulingEnabled && await nightlyCaptureCanStart(userId, options.manual);
   const persist = async (result?: RecallNightlySweepResult) => updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({
     ...(current || { schemaVersion: 1, ownerId: userId, id: NIGHTLY_SWEEP_ID, baselineAt: day.start.toISOString() }),
+    pipelineVersion: 3,
+    trigger: options.manual ? 'manual' : 'scheduled',
+    windowSnapshot: { start: day.start.toISOString(), end: day.end.toISOString(),
+      nightlyStart: settings.nightlyStart, nightlyEnd: settings.nightlyEnd, reviewDay: day.key, ranForWindow },
+    phase,
+    ...(claims ? { claims } : {}),
+    ...(discoveryProgress ? { discovery: discoveryProgress } : {}),
+    ...(inspectionProgress ? { inspection: inspectionProgress } : {}),
+    ...(reconcileProgress ? { reconcile: reconcileProgress } : {}),
+    ...(stockProgress ? { stock: stockProgress } : {}),
+    remainingTasks,
     cursors: { ...currentDayCursors((current as RecallNightlySweepRecord | undefined)?.cursors || {}), ...cursors },
     ...(admissionLoaded ? { pendingRanges: { ...pendingRanges } } : {}),
     ...(admissionLoaded ? { reviewWindow: { reviewDay: day.key, start: day.start.toISOString(), end: day.end.toISOString(), ranForWindow } } : {}),
@@ -3398,9 +3575,20 @@ export async function runNightlyCaptureSweep(
       chats.listConversations(userId), listAllRecallCaptures(userId), readNightlySweepRecord(userId),
     ]);
     if (!options.manual && sweep?.heldWindow === control.window) return { ran: false, reason: 'stopped_for_window' };
+    // Claims belong to the unfinished ranges, not to the wall-clock window.
+    // Keep them when the same run resumes; a fresh day starts without claims.
+    claims = sweep && (sweep.reviewWindow?.ranForWindow === ranForWindow
+      || Object.keys(sweep.pendingRanges || {}).length) ? sweep.claims : undefined;
+    phase = 'inventory';
+    discoveryProgress = undefined;
+    inspectionProgress = undefined;
+    reconcileProgress = undefined;
+    stockProgress = undefined;
+    remainingTasks = 0;
     await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({
       ...(current || { schemaVersion: 1, ownerId: userId, id: NIGHTLY_SWEEP_ID, baselineAt: day.start.toISOString(), cursors: {} }),
       ...(options.manual ? { heldWindow: undefined } : {}), phase: 'inventory', stock: undefined, remainingTasks: 0,
+      claims, discovery: undefined, inspection: undefined, reconcile: undefined,
     }));
     // scheduled 是兼容读取的退役状态，现行调度只处理 queued。
     // 对已删除、被移除或暂停的来源会话，将遗留任务收口为 cancelled，
@@ -3430,6 +3618,7 @@ export async function runNightlyCaptureSweep(
     cursors = currentDayCursors(sweep?.cursors || {});
     pendingRanges = { ...sweep?.pendingRanges };
     admissionLoaded = true;
+    phase = 'discovery';
     if (!await canContinue()) return { ran: false, reason: 'cancelled' };
     await (await import('./effectiveness-feedback')).recoverNightlyEffectivenessFeedback(userId)
       .catch(() => log.warn('nightly effectiveness feedback recovery deferred'));
@@ -3455,6 +3644,7 @@ export async function runNightlyCaptureSweep(
     // only inside this night; no old conversation day is scanned again.
     for (const capture of captures.filter(item => item.reviewDay && item.executionPolicy === 'nightly' && (item.status === 'queued' || (item.status === 'review_ready' && item.autoApprovalEpoch)))) {
       if (!await canContinue()) break;
+      processedCaptureIds.add(capture.id);
       await scheduleKnownRecallCapture(userId, capture);
     }
     // Retry diagnostics only for this day; no automatic historical catch-up.
@@ -3467,6 +3657,7 @@ export async function runNightlyCaptureSweep(
       const retried = await updateCapture(userId, capture.id, current => !captureNeedsSupportRetry(current)
         ? current : { ...current, status: 'queued', visibility: current.candidateIds.length ? 'visible' : 'internal', reviewSnapshot: undefined, stage: undefined, attempt: current.attempt + 1, lastAttemptReviewDay: day.key,
           errorCode: undefined, reasonCode: undefined, startedAt: undefined, finishedAt: undefined, updatedAt: startedAt });
+      processedCaptureIds.add(retried.id);
       await scheduleKnownRecallCapture(userId, retried);
       counters.retried += 1;
     }
@@ -3580,6 +3771,7 @@ export async function runNightlyCaptureSweep(
         };
         const stored = asCapture(await updateRecallJsonRecord(userId, CAPTURE_COLLECTION, record.id, current => current || record));
         captures.push(stored);
+        processedCaptureIds.add(stored.id);
         for (const observation of pending.feedbackObservations || []) await admitNightlyFeedback(userId, observation, stored.id);
         await scheduleKnownRecallCapture(userId, stored);
         if (screening.eligible || pending.feedbackRevision) counters.queued += 1; else counters.skipped += 1;
@@ -3591,32 +3783,101 @@ export async function runNightlyCaptureSweep(
       // by the immutable message IDs even if the cursor write has not happened.
       await persist();
     }
-    const progress = async (stock?: StockOrganizationProgress) => {
-      await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({ ...current!,
-        ...(stock ? { stock } : {}), phase: signal?.aborted ? 'stopped' : stock?.phase === 'complete' && control.tasks.size > 1 ? 'conversations' : stock?.phase || 'conversations',
-        remainingTasks: [...control.tasks].length + (stock?.remaining || 0),
-      }));
+    // Discovery admissions are durable. Let every capture task settle before
+    // stock organization and the cross-asset inspection, so the targets changed
+    // by this run can be claimed deterministically.
+    const discoveryTasks = [...control.tasks];
+    const discoverySettled = await Promise.allSettled(discoveryTasks.map(async task => {
+      try { await task.promise; } finally { control.tasks.delete(task); }
+    }));
+    const discoveryTaskFailed = discoverySettled.some(row => row.status === 'rejected');
+    discoveryProgress = {
+      ranges: counters.scanned,
+      queued: counters.queued,
+      skipped: counters.skipped,
+      deferred: counters.deferred,
+      failed: counters.failed + (discoveryTaskFailed ? 1 : 0),
     };
-    await progress();
-    // Queue stock work on the existing model lane, not on a second worker pool.
+    claims = mergeNightlyClaims(claims, await collectNightlyClaims(userId, processedCaptureIds));
+    remainingTasks = 0;
+    await persist();
+
+    const reportStock = async (stock: StockOrganizationProgress) => {
+      stockProgress = stock;
+      remainingTasks = stock.remaining;
+      phase = signal?.aborted ? 'stopped' : 'inspection';
+      await persist();
+    };
+    let stockFailed = false;
     if (await canContinue()) {
-      let execution: Promise<unknown> | undefined;
+      phase = 'inspection';
+      await persist();
+      const excludeRefs = nightlyClaimRefs(claims);
+      let execution: Promise<StockOrganizationProgress> | undefined;
       const task = scheduleBootBackground('recall:stock-organization', taskSignal => {
-        execution = runStockOrganization(userId, settings, AbortSignal.any([signal!, taskSignal!]), progress, canContinue, { retryFailed: options.manual });
+        execution = runStockOrganization(userId, settings, AbortSignal.any([signal!, taskSignal!]), reportStock, canContinue,
+          { retryFailed: options.manual, excludeRefs });
         return execution.then(() => undefined);
       }, 0, { resourceClass: 'model', preferIdle: !options.manual });
-      const tracked = { cancel: () => task.cancel(), promise: task.promise.then(async () => { await execution; }) };
+      const tracked = { cancel: () => task.cancel(), promise: task.promise.then(async () => {
+        if (execution) stockProgress = await execution;
+      }) };
       control.tasks.add(tracked);
+      const settled = await Promise.allSettled([tracked].map(async item => {
+        try { await item.promise; } finally { control.tasks.delete(item); }
+      }));
+      stockFailed = settled.some(row => row.status === 'rejected');
     }
-    const tasks = [...control.tasks];
-    const settled = await Promise.allSettled(tasks.map(async task => { try { await task.promise; } finally { control.tasks.delete(task); } }));
-    const taskFailed = settled.some(row => row.status === 'rejected');
+    phase = signal?.aborted ? 'stopped' : 'inspection';
+    remainingTasks = 0;
+    await persist();
+
+    let inspectionFailed = false;
+    if (await canContinue()) {
+      try {
+        const { runAssetInspection } = await import('./asset-inspection-service');
+        const run = await runAssetInspection(userId, {
+          trigger: 'nightly',
+          excludeAssetIds: new Set(Object.keys(claims?.assets || {})),
+          signal,
+        });
+        const count = (category: string) => run.findings.filter(finding => finding.category === category).length;
+        inspectionProgress = {
+          scanned: run.scanned,
+          findings: run.findings.length,
+          duplicate: count('duplicate'),
+          outdated: count('outdated'),
+          conflict: count('conflict'),
+          skippedClaimed: run.skippedAssetIds?.length || 0,
+        };
+        await runLegacyNightlyCleanup(userId);
+      } catch (error) {
+        inspectionFailed = true;
+        inspectionProgress = { scanned: 0, findings: 0, duplicate: 0, outdated: 0, conflict: 0,
+          skippedClaimed: 0, error: 'inspection_failed' };
+        log.warn('nightly inspection failed', { userId: maskId(userId), error: (error as Error).message.slice(0, 300) });
+      }
+    }
+    phase = signal?.aborted ? 'stopped' : 'reconcile';
+    await persist();
+
+    if (await canContinue()) {
+      try {
+        reconcileProgress = await reconcileNightlySuggestions(userId, claims);
+      } catch (error) {
+        log.warn('nightly reconcile failed', { userId: maskId(userId), error: (error as Error).message.slice(0, 300) });
+        reconcileProgress = { superseded: 0, related: 0 };
+      }
+    }
+    const taskFailed = discoveryTaskFailed || stockFailed || inspectionFailed;
     const failureHeld = await isCaptureModelFailureHeld(userId);
-    await updateRecallJsonRecord(userId, SWEEP_COLLECTION, NIGHTLY_SWEEP_ID, current => ({ ...current!,
-      phase: signal?.aborted ? 'stopped' : failureHeld ? 'failure_held' : taskFailed ? 'failed' : (current?.stock as StockOrganizationProgress | undefined)?.phase || 'complete',
-      remainingTasks: (current?.stock as StockOrganizationProgress | undefined)?.remaining || 0,
-    }));
-    const result: RecallNightlySweepResult = { pipelineVersion: 2, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters,
+    phase = signal?.aborted ? 'stopped' : failureHeld ? 'failure_held' : taskFailed ? 'failed' : 'complete';
+    remainingTasks = 0;
+    await persist();
+    const result: RecallNightlySweepResult = { pipelineVersion: 3, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters,
+      ...(discoveryProgress ? { discovery: discoveryProgress } : {}),
+      ...(inspectionProgress ? { inspection: inspectionProgress } : {}),
+      ...(reconcileProgress ? { reconcile: reconcileProgress } : {}),
       ...(taskFailed ? { error: 'scan_task_failed' } : {}) };
     await persist(result);
     await bumpRecallCaptureStats(userId, { sweeps: 1, conversationsScanned: counters.scanned, retried: counters.retried }).catch(() => {});
@@ -3624,7 +3885,13 @@ export async function runNightlyCaptureSweep(
   } catch (error) {
     const reason = (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300);
     log.warn('recall nightly sweep failed', { reason });
-    const result: RecallNightlySweepResult = { pipelineVersion: 2, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters, error: 'sweep_failed' };
+    phase = 'failed';
+    remainingTasks = 0;
+    const result: RecallNightlySweepResult = { pipelineVersion: 3, reviewDay: day.key, ranForWindow, finishedAt: new Date().toISOString(), ...counters,
+      ...(discoveryProgress ? { discovery: discoveryProgress } : {}),
+      ...(inspectionProgress ? { inspection: inspectionProgress } : {}),
+      ...(reconcileProgress ? { reconcile: reconcileProgress } : {}),
+      error: 'sweep_failed' };
     await persist(result).catch(() => {});
     return { ran: true, ...result };
   } finally {
@@ -3641,6 +3908,7 @@ export async function runNightlyCaptureSweep(
 /** User-triggered discovery run: same admission, cursor and budget machinery
  * as the nightly window, started on demand instead of waiting for it. */
 export async function runManualCaptureSweep(userId: string, signal?: AbortSignal): Promise<RecallNightlySweepRun> {
+  await migrateUnifiedDiscoverySettings(userId);
   const settings = await readRecallCaptureSettings(userId);
   if (!settings.enabled || settings.executionPolicy !== 'nightly') return { ran: false, reason: 'disabled' };
   if (nightlySweepsInFlight.has(userId)) return { ran: false, reason: 'sweep_in_flight' };
@@ -3664,6 +3932,7 @@ export function startNightlyCaptureSweepLoop(userId: string): RecallCaptureSweep
     scheduled = scheduleBootBackground('recall:nightly-sweep', async (signal) => {
       if (stopped || signal?.aborted) return;
       try {
+        await migrateUnifiedDiscoverySettings(userId);
         const settings = await readRecallCaptureSettings(userId);
         if (!settings.enabled || settings.executionPolicy !== 'nightly') return;
         // 连续失败熔断：3 次后当天不再重试，等下一个窗口。
