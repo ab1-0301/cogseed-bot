@@ -69,6 +69,18 @@ describe('nightly existing-cognition comparison context', () => {
     expect(JSON.stringify(result.assets).length).toBeLessThanOrEqual(700);
     expect(result.coverage).toMatchObject({ total: 2, selected: 1, truncated: true });
   });
+  it('binds the comparison baseline to the full pool rather than the prompt budget', async () => {
+    let current = [asset('a'), asset('b')];
+    list.mockImplementation(async () => current);
+    const limited = await selectCaptureExistingAssets(user, { maxAssets: 1 });
+    const complete = await selectCaptureExistingAssets(user, { maxAssets: 100, maxChars: 96_000 });
+    expect(complete.baselineDigest).toBe(limited.baselineDigest);
+    current = [asset('a', { version: '2', activeVersion: '2', statement: 'A revised statement.' }), asset('b')];
+    const revised = await selectCaptureExistingAssets(user);
+    expect(revised.baselineDigest).not.toBe(limited.baselineDigest);
+    current = current.slice(1);
+    expect((await selectCaptureExistingAssets(user)).baselineDigest).not.toBe(revised.baselineDigest);
+  });
   it('reads the selected historical version while retaining the current authorization scope', async () => {
     const record = asset('historical', { activeVersion: '1', version: '3', title: '沟通顺序', statement: '当前计数对应的另一个快照', scopePolicy: { projectIds: ['project-a'] } });
     list.mockResolvedValue([record]);
