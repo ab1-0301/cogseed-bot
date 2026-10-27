@@ -5,7 +5,10 @@ vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: mo
 vi.mock('../../../../src/main/features/config', () => ({ getThinkingLevel: () => mocks.thinking }));
 vi.mock('../../../../src/main/features/auth', () => ({ hasConfiguredModelForUser: () => ({ configured: mocks.configured }) }));
 vi.mock('../../../../src/main/features/local_agents/registry', () => ({ detectAll: mocks.detect }));
-vi.mock('../../../../src/main/features/local_agents/runner', () => ({ run: mocks.cli }));
+vi.mock('../../../../src/main/features/local_agents/runner', () => ({
+  run: mocks.cli,
+  supportsNoTools: (cli: string) => cli === 'claude',
+}));
 vi.mock('../../../../src/main/features/recall/capture-model-budget', () => ({ withCaptureModelBudget: mocks.budget, recordCaptureModelOutcome: mocks.outcome }));
 import { runRecallCaptureModel } from '../../../../src/main/features/recall/capture-model-routing';
 const routes = [{ provider: 'openai', model: 'first' }, { provider: 'anthropic', model: 'second' }];
@@ -102,10 +105,31 @@ describe('nightly capture model routing', () => {
     expect((await runRecallCaptureModel('user', { ...options, modelCandidates: [], budget,
       cliContext: { conversationId: 'conversation-a' } })).result.text).toBe('CLI complete');
     expect(mocks.cli).toHaveBeenCalledWith(expect.objectContaining({ uid: 'user', cid: 'conversation-a', cli: 'claude', prompt: 'analyze\n\nsource' }));
+    expect(mocks.cli.mock.calls[0][0].signal).toBeInstanceOf(AbortSignal);
     expect(mocks.budget).toHaveBeenCalledWith('user', budget, 'analyze\n\nsource'.length, expect.any(Function));
     expect(mocks.buildRunner).not.toHaveBeenCalled();
     await runRecallCaptureModel('user', { ...options, modelCandidates: [] });
     expect(mocks.buildRunner).toHaveBeenCalledTimes(1);
+  });
+  it('refuses a CLI without a zero-tool surface instead of sending source text to it', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+    mocks.configured = false;
+    mocks.detect.mockResolvedValue([{ type: 'codex', available: true }]);
+    await expect(runRecallCaptureModel('user', { ...options, modelCandidates: [], cliContext: { conversationId: 'conversation-a' } }))
+      .rejects.toMatchObject({ code: 'capture_model_not_configured' });
+    expect(mocks.cli).not.toHaveBeenCalled();
+  });
+  it('prefers claude and forces toolPolicy none when several CLIs are available', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+    mocks.configured = false;
+    mocks.detect.mockResolvedValue([
+      { type: 'codex', available: true },
+      { type: 'claude', available: true },
+    ]);
+    expect((await runRecallCaptureModel('user', { ...options, modelCandidates: [], cliContext: { conversationId: 'conversation-a' } })).result.text).toBe('CLI complete');
+    expect(mocks.cli).toHaveBeenCalledWith(expect.objectContaining({
+      cli: 'claude', toolPolicy: 'none', prompt: 'analyze\n\nsource',
+    }));
   });
   it('passes an explicit output ceiling without changing the default', async () => {
     await runRecallCaptureModel('user', { ...options, maxOutputTokens: 2048 });

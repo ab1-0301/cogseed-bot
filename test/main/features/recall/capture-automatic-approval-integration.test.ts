@@ -15,7 +15,7 @@ vi.mock('../../../../src/main/features/chats', () => ({ getMessages: mocks.getMe
 vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: mocks.buildRunner }));
 vi.mock('../../../../src/main/features/recall/asset-title-suggestion', () => ({ suggestAbilityAssetTitle: async () => ({ title: '项目会议议程' }) }));
 vi.mock('../../../../src/main/features/kb_embed', () => ({ closeEmbedder: vi.fn(), embedQuery: async (text: string) => { const digest = createHash('sha256').update(text).digest(); return Array.from({ length: 512 }, (_, i) => (digest[i % 32] / 255 - 0.5) * 0.2); } }));
-vi.mock('../../../../src/main/util/boot_init', () => ({ registerDeferred: () => {}, scheduleBootBackground: () => ({ cancel: vi.fn(), promise: new Promise(() => {}) }) }));
+vi.mock('../../../../src/main/util/boot_init', () => ({ registerDeferred: () => {}, scheduleBootBackground: () => ({ cancel: vi.fn(), promise: Promise.resolve() }) }));
 let root: string, previousRoot: string | undefined;
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks();
@@ -34,7 +34,7 @@ beforeEach(() => {
   mocks.run.mockResolvedValue({ text: JSON.stringify({ candidates: [{ judgment: '会议准备模板：会议目标、背景事实、三个待决策问题、负责人和下一步行动。', value: '供后续项目会议复用，减少重复准备并使决策责任清晰。', summary: '项目会议议程', suggestedType: 'template', suggestedScope: 'general', suggestedAction: 'create', risk: 'low', evidence: ['m1'] }] }), meta: { aborted: false } });
 });
 afterEach(async () => { vi.useRealTimers(); await drainMainRuntimeForTest('capture-user'); if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previousRoot; fs.rmSync(root, { recursive: true, force: true }); });
-it('six-node closure: carries one nightly proposal through review, ordinary retrieval, result comparison, feedback and a saved next-night correction', async () => {
+it('six-node closure: carries one nightly proposal through review, ordinary retrieval, feedback and a saved next-night correction', async () => {
   const uid = 'capture-user';
   const settings = await import('../../../../src/main/features/recall/capture-settings');
   const capture = await import('../../../../src/main/features/recall/capture-service');
@@ -68,9 +68,8 @@ it('six-node closure: carries one nightly proposal through review, ordinary retr
     expect(selected?.assetIds).toEqual([saved.asset.id]);
     const executions = await import('../../../../src/main/features/execution-records');
     const receipts = await import('../../../../src/main/features/p3394/context-reuse-receipt');
-    const baseline = '会议准备：讨论项目。';
     const output = '# 会议目标\n作出部署决定。\n# 背景事实\n需求尚待核对。\n# 待决策问题\n预算、日期、风险。\n# 负责人\n验收角色甲。\n# 下一步行动\n确认需求。';
-    for (const [id, body, reusedRefs] of [['closure-baseline', baseline, []], ['closure-result', output, [`asset:${saved.asset.id}@v1`]]] as const) {
+    for (const [id, body, reusedRefs] of [['closure-result', output, [`asset:${saved.asset.id}@v1`]]] as const) {
       await executions.create(uid, { executionId: id, kind: 'core-agent', sessionId: `session-${id}`, boundary: 'real', permissionMode: 'read-only', conversationId: 'conv-night' });
       await receipts.prepareReceipt(uid, { executionId: id, targetSessionId: `session-${id}`, reusedRefs: [...reusedRefs], omittedRefs: [],
         permissionMode: 'read-only', allowedScopes: ['cognition:inherited'], boundary: 'real' }, { sessionId: `session-${id}` });
@@ -82,12 +81,13 @@ it('six-node closure: carries one nightly proposal through review, ordinary retr
     const answer = { id: 'closure-answer', ts: new Date().toISOString(), from: 'commander', to: ['user'], turn_id: 'closure-task', text: output };
     await storage.appendJsonlAtomic(layout.conversationMessageFile(uid, 'conv-night'), answer);
     mocks.getMessages.mockResolvedValue([...originalMessages, answer]);
-    mocks.run.mockResolvedValueOnce({ text: JSON.stringify({ outcome: 'better', reason: '本次成果实际补齐背景事实，而对照只有讨论项目。',
-      evidence: [{ assetId: saved.asset.id, version: '1', assetQuote: '背景事实', baselineQuote: baseline, resultQuote: '# 背景事实\n需求尚待核对。' }] }), meta: {} });
     const feedback = await import('../../../../src/main/features/recall/effectiveness-feedback');
-    const assessed = await feedback.recordEffectivenessFeedback(uid, { transferProofId: transfer.id, feedback: 'positive', baselineExecutionId: 'closure-baseline', note: '模板帮助补齐背景事实。' });
-    expect(assessed).toMatchObject({ outcome: 'better', comparison: { causalEffectEstablished: false } });
-    expect((await assets.readAbilityAsset(uid, saved.asset.id)).maturity).toBe('effectiveness_validated');
+    const assessed = await feedback.recordEffectivenessFeedback(uid, { transferProofId: transfer.id, feedback: 'positive', note: '模板帮助补齐背景事实。' });
+    // Positive feedback records an evaluation, but it does not claim a verified
+    // effect without a traceable result comparison.
+    expect(assessed).toMatchObject({ outcome: 'insufficient_evidence' });
+    expect(assessed).not.toHaveProperty('comparison');
+    expect((await assets.readAbilityAsset(uid, saved.asset.id)).maturity).toBe('transfer_validated');
     const nightly = await import('../../../../src/main/features/recall/nightly-feedback');
     expect(await nightly.queuedNightlyFeedback(uid)).toEqual([expect.objectContaining({ assetId: saved.asset.id, assetVersion: '1', messageId: answer.id })]);
     const correctedBody = `${saved.asset.statement}项目有部署风险时，另列风险与回退条件；没有部署风险时继续沿用原来的会议准备结构。`;
@@ -160,6 +160,9 @@ it('uses real candidate persistence after context summary, value judgment and ex
   expect(result.status).toBe('review_ready');
   expect(saved[0]).toMatchObject({ status: 'pending_review', scopePolicy: { workspaceIds: ['space-night'], projectIds: ['project-night'] },
     captureProvenance: { pipeline: 'nightly_conversation', valueJudgment: { eligible: true }, extractionCompletedAt: expect.any(String) } });
+  expect(saved[0].sourceRefs.find(ref => ref.subtype === 'message')).toMatchObject({
+    locator: { conversationId: 'conv-night', messageId: 'message-user' }, sourceVersion: expect.stringMatching(/^sha256:/),
+  });
   expect(saved[0].promotedAssetId).toBeUndefined();
   expect(await assets.listAbilityAssets('capture-user')).toHaveLength(0);
   expect(candidates).not.toHaveProperty('approveNewNightlyRecallCandidate');

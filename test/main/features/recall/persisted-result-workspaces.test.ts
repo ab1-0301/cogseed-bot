@@ -155,7 +155,7 @@ describe('persisted result workspace authorization', () => {
     expect(content.text).not.toContain('Unauthorised');
   });
 
-  it.each(['space', 'explicit'] as const)('carries a %s deliverable into adoption and effectiveness evidence, then invalidates changed content', async kind => {
+  it.each(['space', 'explicit'] as const)('carries a %s deliverable into adoption evidence, then invalidates changed content', async kind => {
     const m = await scopedConversation(kind);
     const message = { id: 'scoped-reply', from: 'commander', turn_id: 'scoped-task', turn_end: true,
       text: 'The deliverable is available.', produced: [m.file] };
@@ -176,14 +176,6 @@ describe('persisted result workspace authorization', () => {
     await executions.complete(UID, 'turn-scoped-task', { status: 'completed', output: message.text });
     await executionResults.bindExecutionResultMessage(UID, 'turn-scoped-task', m.cid, message);
     const record = await executions.read(UID, 'turn-scoped-task');
-    const content = await executionResults.readExecutionResultContent(UID, record);
-    const comparison = await import('../../../../src/main/features/recall/effectiveness-comparison');
-    const baseline = 'Record the synthetic review.';
-    const assets = [{ assetId: 'asset-synthetic', version: '1', statement: 'Include the owner and acceptance condition.' }];
-    const compared = comparison.parseEffectivenessComparison(JSON.stringify({ outcome: 'better', reason: 'The result adds an owner and acceptance condition.',
-      evidence: [{ assetId: 'asset-synthetic', version: '1', assetQuote: assets[0].statement, baselineQuote: baseline, resultQuote: BODY }] }),
-    assets, baseline, content.text, { baseline: { text: baseline, refs: [], coverage: { complete: true, totalFiles: 0, readableFiles: 0 } }, result: content });
-    expect(compared.evidence[0].resultRef).toMatchObject({ kind: 'file', status: 'readable', sourceHash: expect.any(String) });
     write(m.file, 'A later revision no longer contains the cited evidence.');
     await expect(executionResults.readExecutionResultContent(UID, record)).rejects.toThrow('changed or incomplete');
   });

@@ -1,5 +1,5 @@
 import { cognitionStableSourceId as stableId, cognitionMessageSourceId, cognitionAttachmentSourceId } from './source-identity';
-import { readLocatedSource } from './source-locator';
+import { cognitionMessageSourceRef, readLocatedSource } from './source-locator';
 export { cognitionMessageSourceId, cognitionAttachmentSourceId } from './source-identity';
 
 import { safeId } from '../../storage';
@@ -285,14 +285,8 @@ async function conversationSources(userId: string, query: Parameters<SourceAdapt
   );
   return [
     ...sessions,
-    ...messages.map(({ conversation, message }) => discovered({
-      kind: 'conversation',
-      subtype: 'message',
-      scope: 'conversation',
-      id: cognitionMessageSourceId(conversation.conversation_id, message.id),
-      locator: { conversationId: conversation.conversation_id, messageId: message.id },
-      sourceVersion: message.ts,
-    }, conversationStatus(conversation).status, conversationStatus(conversation).statusReason)),
+    ...messages.map(({ conversation, message }) => discovered(
+      cognitionMessageSourceRef(conversation.conversation_id, { id: message.id, text: message.text || '' }), conversationStatus(conversation).status, conversationStatus(conversation).statusReason)),
   ];
 }
 
@@ -324,11 +318,6 @@ async function contextFileStatuses(userId: string): Promise<Map<string, { status
 }
 
 async function artifactFileSources(userId: string, query: Parameters<SourceAdapter>[1]): Promise<DiscoveredSource[]> {
-  const { listOntologyImportSources } = await import('../cognition/ontology/import-source');
-  const imported = (await listOntologyImportSources(userId)).map(source => discovered({
-    kind: 'artifact_file', subtype: 'artifact', scope: 'personal', id: source.id, title: source.name, sourceVersion: source.fingerprint,
-  }));
-  if (imported.length >= query.limit) return imported.slice(0, query.limit);
   const files = await contextFilesForUser(userId);
   const statuses = await contextFileStatuses(userId);
   const contexts = files.slice(0, query.limit).map((node) => {
@@ -342,7 +331,7 @@ async function artifactFileSources(userId: string, query: Parameters<SourceAdapt
       sourceVersion: String(node.mtime),
     }, lifecycle.status, lifecycle.reason);
   });
-  if (imported.length + contexts.length >= query.limit) return [...imported, ...contexts].slice(0, query.limit);
+  if (contexts.length >= query.limit) return contexts;
 
   const rows = await loadRecentMessages(
     userId,
@@ -350,7 +339,7 @@ async function artifactFileSources(userId: string, query: Parameters<SourceAdapt
     Math.min(2_000, Math.max(100, (query.limit - contexts.length) * 20)),
     query.disabledConversationIds,
   );
-  const items = [...imported, ...contexts].slice(0, query.limit);
+  const items = contexts.slice(0, query.limit);
   const seen = new Set(items.map((item) => item.id));
   for (const { conversation, message } of rows) {
     for (const attachmentName of message.attachments || []) {

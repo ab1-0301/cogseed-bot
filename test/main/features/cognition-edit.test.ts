@@ -413,6 +413,18 @@ describe('host cognition edits', () => {
     expect(await approvals.listAssetChangeProposals(uid)).toEqual([expect.objectContaining({ state: 'pending', beforeValues: { statement: body } })]);
   });
 
+  it('records an empty tags baseline so the approval CAS can tell "no tags" from "not recorded"', async () => {
+    await setup();
+    const { createAssetStewardTools } = await import('../../../src/main/model/core-agent/asset-steward-tools');
+    const edit = createAssetStewardTools({ userId: uid, taskText: '按建议给这条加标签' })
+      .find(tool => tool.name === 'edit_ability_asset')!;
+    await edit.execute({ assetId: 'aa-preference', fields: { tags: ['模板'] }, mode: 'propose', origin: 'ai_initiated', reason: '打标' });
+    const approvals = await import('../../../src/main/features/recall/asset-approval-service');
+    expect(await approvals.listAssetChangeProposals(uid)).toEqual([
+      expect.objectContaining({ state: 'pending', payload: { tags: ['模板'] }, beforeValues: { tags: [] } }),
+    ]);
+  });
+
   it('distinguishes preserved conditions from a cancelled edit and confirms extra fields bundled with an exact patch', async () => {
     const env = await setup(); await fullSave(env);
     const before = await env.assets.readAbilityAsset(uid, 'aa-preference');

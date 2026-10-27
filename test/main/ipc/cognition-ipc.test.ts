@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as fs from 'node:fs';
 import * as os from 'node:os';
-import * as path from 'node:path';
 import { trustedIpcSender } from '../../helpers/trusted-ipc-sender';
 
 type InvokeResult = { ok: boolean; error?: string } & Record<string, unknown>;
@@ -113,25 +111,6 @@ describe('ipc cognition channels', () => {
     }
     for (const stale of ['skill', 'knowledge', 'ontology', 'evaluation']) {
       expect((await call('cognition.assets.list', { type: stale })).ok).toBe(false);
-    }
-  });
-
-  it('本体文件导入只解析用户在原生选择器中选择的文件，并支持取消', async () => {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-ontology-picker-'));
-    const file = path.join(folder, 'project-notes.md');
-    const body = '# 项目负责人\n\n负责人由张浩变更为林青。';
-    fs.writeFileSync(file, body, 'utf8');
-    try {
-      dialogMock.mockResolvedValueOnce({ canceled: false, filePaths: [file] });
-      const selected = await call('cognition.ontology.import.file');
-      expect(selected).toMatchObject({ ok: true, cancelled: false, name: 'project-notes.md', text: body });
-      expect(dialogMock).toHaveBeenCalledTimes(1);
-      expect(dialogMock.mock.calls[0][0]).toMatchObject({ properties: ['openFile'] });
-
-      dialogMock.mockResolvedValueOnce({ canceled: true, filePaths: [] });
-      expect(await call('cognition.ontology.import.file')).toMatchObject({ ok: true, cancelled: true });
-    } finally {
-      fs.rmSync(folder, { recursive: true, force: true });
     }
   });
 

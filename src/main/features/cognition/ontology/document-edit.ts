@@ -12,7 +12,7 @@ const requestSchema = z.object({
 export type OntologyDocumentEdit = z.infer<typeof requestSchema>;
 
 const fields: Record<OntologyRecord['kind'], readonly string[]> = {
-  module: ['name', 'description'],
+  module: ['name', 'description', 'scopeNote', 'summaryPoints'],
   definition: ['name', 'description', 'subjectTypes', 'objectTypes', 'valueType', 'cardinality', 'cardinalityAnchor'],
   entity: ['name', 'description', 'aliases'],
   assertion: ['object.value', 'object.id', 'subjectId', 'certainty'],

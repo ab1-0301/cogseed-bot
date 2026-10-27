@@ -1,3 +1,4 @@
+import { cognitionMessageSourceRef } from './source-locator';
 import { captureBudgetWindowKey, isCaptureModelFailureHeld, resetCaptureModelFailureGuard } from './capture-model-budget';
 import { runStockOrganization, readStockOrganizationSavedCount, type StockOrganizationProgress } from './stock-organization';
 import { resolveRecallCaptureModelCandidates } from './capture-model-selection';
@@ -71,7 +72,7 @@ import {
   cognitionMessageSourceId,
   listCognitionSources,
 } from './source-catalog';
-import { readCognitionSourceControl } from './source-control';
+import { readCognitionSourceControl, listDisabledCognitionMessageIds } from './source-control';
 import { createRecallView, isRecallViewExpired, readRecallView, type RecallViewRecord } from './recall-view-service';
 import {
   readRecallJsonRecord,
@@ -261,6 +262,7 @@ export interface RecallCaptureReviewSummary {
   deferred: number;
   promoted: number;
   rejected: number;
+  integrated: number;
   missing: number;
 }
 
@@ -1108,6 +1110,7 @@ function confirmedAssetReceipt(
   asset: RecallAbilityAssetRecord,
   receipt: RecallAssetHandoffReceipt,
 ): RecallCaptureConfirmedAssetReceipt | undefined {
+  if (candidate.contentPurgedAt || asset.status === 'purged') return undefined;
   if (candidate.status !== 'confirmed' || !candidate.promotedAssetId || asset.id !== candidate.promotedAssetId) {
     return undefined;
   }
@@ -1250,10 +1253,13 @@ async function summarizeRecallCaptures(
     // 快照存在时仍现算 confirmed 回执——那是详情页的展示数据。
     const snapshotted = capture.status === 'completed' ? capture.reviewSnapshot : undefined;
     const reviewSummary: RecallCaptureReviewSummary = snapshotted
-      ? { ...snapshotted }
-      : { total: 0, pending: 0, deferred: 0, promoted: 0, rejected: 0, missing: 0 };
+      ? { ...snapshotted, integrated: snapshotted.integrated ?? 0 }
+      : { total: 0, pending: 0, deferred: 0, promoted: 0, rejected: 0, integrated: 0, missing: 0 };
     const linkedAssetIds = new Set<string>();
     const confirmedAssetReceipts: RecallCaptureConfirmedAssetReceipt[] = [];
+    // 已清除内容不构成一次新的沉淀：既不生成回执，也不进结果区。
+    const purgedOutcomeIds = new Set<string>();
+    let purgedPromoted = 0;
     const collectConfirmedReceipt = async (candidate: RecallCandidateRecord) => {
       if (!candidate.promotedAssetId || !candidate.reviewDecisionId) return;
       const [asset, receipt] = await Promise.all([
@@ -1282,6 +1288,21 @@ async function summarizeRecallCaptures(
       // 稍后处理是用户自己按下的静音，这份摘要里继续保持安静（既有行为）。
       if (capability.isSnoozed) continue;
       if (!capability.countsAsPending && !capability.isTerminal) continue;
+      if (candidate.contentPurgedAt) {
+        purgedOutcomeIds.add(candidate.id);
+        if (snapshotted && candidate.status === 'confirmed') purgedPromoted += 1;
+        continue;
+      }
+      // 清除级联失败/重试窗口里，候选正文可能还在，但资产墓碑已经落了；
+      // 同样按“内容已清除”处理，避免误记 missing 把 capture 翻成 failed。
+      if (candidate.status === 'confirmed' && candidate.promotedAssetId) {
+        const promotedAsset = await readAsset(candidate.promotedAssetId);
+        if (promotedAsset?.status === 'purged') {
+          purgedOutcomeIds.add(candidate.id);
+          if (snapshotted) purgedPromoted += 1;
+          continue;
+        }
+      }
       if (snapshotted) {
         if (candidate.status === 'confirmed') await collectConfirmedReceipt(candidate);
         continue;
@@ -1307,8 +1328,26 @@ async function summarizeRecallCaptures(
         reviewSummary.promoted += 1;
         linkedAssetIds.add(displayReceipt.assetId);
         confirmedAssetReceipts.push(displayReceipt);
-      } else if (candidate.status === 'ignored' || candidate.status === 'expired') reviewSummary.rejected += 1;
-      else reviewSummary[candidate.status] += 1;
+      } else if (candidate.status === 'integrated') {
+        // Ontology integration has its own receipt; it is a completed terminal
+        // outcome, not an asset promotion. A status without the receipt is an
+        // integrity gap, so keep the capture failed instead of silently done.
+        if (candidate.ontologyHandoff?.status === 'integrated') reviewSummary.integrated += 1;
+        else reviewSummary.missing += 1;
+      } else if (candidate.status === 'rejected' || candidate.status === 'ignored' || candidate.status === 'expired') {
+        reviewSummary.rejected += 1;
+      } else {
+        log.warn('capture review summary saw an unsupported candidate status', {
+          captureId: capture.id, status: candidate.status,
+        });
+        reviewSummary.missing += 1;
+      }
+    }
+    // 冻结快照不能替已经清除的内容继续声称“已验证/已沉淀”。
+    if (snapshotted && purgedPromoted > 0) {
+      const drop = Math.min(purgedPromoted, reviewSummary.promoted);
+      reviewSummary.promoted -= drop;
+      reviewSummary.total = Math.max(0, reviewSummary.total - drop);
     }
 
     let workflowStatus: RecallCaptureWorkflowStatus = capture.status;
@@ -1328,7 +1367,7 @@ async function summarizeRecallCaptures(
       && reviewSummary.pending === 0
       && reviewSummary.deferred === 0
       && reviewSummary.missing === 0
-      && reviewSummary.promoted + reviewSummary.rejected === reviewSummary.total
+      && reviewSummary.promoted + reviewSummary.rejected + reviewSummary.integrated === reviewSummary.total
     ) {
       workflowStatus = 'completed';
     }
@@ -1339,7 +1378,7 @@ async function summarizeRecallCaptures(
     // missing 计数仍由 reviewSummary 如实反映。
     const candidateOutcomes: RecallCaptureCandidateOutcome[] = [];
     for (const candidate of candidates) {
-      if (!candidate) continue;
+      if (!candidate || purgedOutcomeIds.has(candidate.id) || candidate.contentPurgedAt) continue;
       candidateOutcomes.push({
         id: candidate.id,
         status: candidate.status,
@@ -1387,7 +1426,7 @@ function silentRecallCaptureWorkflow(capture: RecallCaptureRecord): RecallCaptur
     // 展示归「已完成」：行上显示的就是「已完成」，
     // 筛选与计数必须一致；零读取路由（isSilentCapture）不受此影响。
     bucket: capture.status === 'no_candidate' ? 'done' : 'silent',
-    reviewSummary: { total: 0, pending: 0, deferred: 0, promoted: 0, rejected: 0, missing: 0 },
+    reviewSummary: { total: 0, pending: 0, deferred: 0, promoted: 0, rejected: 0, integrated: 0, missing: 0 },
     linkedAssetIds: [],
     confirmedAssetReceipts: [],
     // 静默记录语义上无候选（no_candidate），投影为空数组即真值。
@@ -1459,6 +1498,10 @@ export interface RecallCaptureContextMessage {
   /** evidenceRefs 用的稳定哈希 id（cognitionMessageSourceId），前端据此把
    *  候选证据关联到时间线上的具体消息。 */
   sourceId: string;
+  /** 模型输入中的上下文消息（不在本次新消息集合内）。 */
+  contextOnly?: boolean;
+  /** 冻结集合引用的消息已不可读；保留标签与位置供详情降级展示。 */
+  unavailable?: boolean;
 }
 
 export interface RecallCaptureContextRecord {
@@ -1491,47 +1534,69 @@ export async function readRecallCaptureContext(
     participants: [],
     messages: [],
   };
-  let selected: GroupMessage[];
+  let frozen: CapturePromptMessage[] = [];
+  let missingIds: string[] = [];
+  let byId = new Map<string, GroupMessage>();
   try {
     let allMessages: GroupMessage[];
   if (capture.reviewDay) {
     const { start, end } = captureReviewDayBounds(capture);
-    allMessages = await readReviewDayMessages(userId, capture.conversationId, start, end);
+    allMessages = await readReviewDayMessages(userId, capture.conversationId, start, end, true);
   } else {
     allMessages = await chats.getMessages(userId, capture.conversationId, 2_000);
   }
-  const byId = new Map(allMessages.filter(isRecallConversationMessage).map((message) => [message.id, message]));
-    selected = capture.messageIds.map((messageId) => byId.get(messageId))
-      .filter((message): message is GroupMessage => Boolean(message));
+  byId = new Map(allMessages.filter(isRecallConversationMessage).map((message) => [message.id, message]));
+    const wanted = new Set([...(capture.contextMessageIds || []), ...capture.messageIds]);
+    // Same union and selector as loadStoredPromptMessages: labels and order in
+    // the detail must be the labels and order the model actually received.
+    frozen = selectCaptureMessages(allMessages.filter((message) => wanted.has(message.id)), 0, Number.MAX_SAFE_INTEGER);
+    const present = new Set(frozen.map((message) => message.id));
+    missingIds = [...wanted].filter((messageId) => !present.has(messageId));
   } catch {
     // 会话存储不可读：上下文不可用，但任务元数据照常展示。
     return { ...base, contextUnavailable: true };
   }
-  if (!selected.length) return { ...base, contextUnavailable: true };
+  if (!frozen.length && !missingIds.length) return { ...base, contextUnavailable: true };
 
   const members = await readMembers(userId, capture.conversationId);
   const nameById = new Map(members.actors.map((actor) => [actor.id, actor.name || actor.id]));
 
-  const messages: RecallCaptureContextMessage[] = selected.map((message, index) => {
-    const text = String(message.text || '');
-    return {
-      id: message.id,
-      label: `m${index + 1}`,
-      ts: message.ts,
-      role: message.from === 'user' ? 'user' : 'assistant',
-      from: message.from,
-      to: Array.isArray(message.to) ? [...message.to] : [],
-      text: text.length > CAPTURE_CONTEXT_TEXT_LIMIT
-        ? text.slice(0, CAPTURE_CONTEXT_TEXT_LIMIT)
-        : text,
-      truncated: text.length > CAPTURE_CONTEXT_TEXT_LIMIT,
-      artifacts: (message.artifacts || []).slice(0, 10).map((artifact) => ({
-        id: artifact.id,
-        title: artifact.title,
-      })),
-      sourceId: cognitionMessageSourceId(capture.conversationId, message.id),
-    };
-  });
+  const messages: RecallCaptureContextMessage[] = [
+    ...frozen.map((message) => {
+      const raw = byId.get(message.id);
+      const text = String(raw?.text ?? message.text ?? '');
+      return {
+        id: message.id,
+        label: message.label,
+        ts: raw?.ts ?? message.ts,
+        role: message.role,
+        from: raw?.from ?? (message.role === 'user' ? 'user' : 'commander'),
+        to: raw && Array.isArray(raw.to) ? [...raw.to] : [],
+        text: text.length > CAPTURE_CONTEXT_TEXT_LIMIT ? text.slice(0, CAPTURE_CONTEXT_TEXT_LIMIT) : text,
+        truncated: text.length > CAPTURE_CONTEXT_TEXT_LIMIT,
+        artifacts: (raw?.artifacts ?? message.artifacts ?? []).slice(0, 10).map((artifact) => ({
+          id: artifact.id,
+          title: artifact.title,
+        })),
+        sourceId: cognitionMessageSourceId(capture.conversationId, message.id),
+        contextOnly: !capture.messageIds.includes(message.id),
+      };
+    }),
+    ...missingIds.map((messageId, index) => ({
+      id: messageId,
+      label: `m${frozen.length + index + 1}`,
+      ts: '',
+      role: 'user' as const,
+      from: '',
+      to: [],
+      text: '',
+      truncated: false,
+      artifacts: [],
+      sourceId: cognitionMessageSourceId(capture.conversationId, messageId),
+      contextOnly: !capture.messageIds.includes(messageId),
+      unavailable: true,
+    })),
+  ];
 
   // 参与角色：只列这段上下文里实际出现过的 actor（user 最前、指挥官次之、
   // agent 按首次出现），名字取成员名录，缺名录时用 actor id。
@@ -1759,6 +1824,11 @@ async function loadStoredPromptMessages(
   const selected = allMessages.filter(message => wanted.has(message.id));
   if (wanted.size !== selected.length || !selected.length || capture.messageIds.some(id => !byId.has(id))) {
     throw new CaptureFailure('source_unavailable', 'capture messages are unavailable');
+  }
+  const conversationControl = await readCognitionSourceControl(userId, { kind: 'conversation', id: capture.conversationId });
+  if (conversationControl && conversationControl.availability !== 'active'
+    || (await listDisabledCognitionMessageIds(userId, capture.conversationId, [...wanted])).size) {
+    throw new CaptureFailure('source_unavailable', 'capture source is paused or removed');
   }
   // A frozen worker result cannot be replaced by a later result under the same
   // execution id when an interrupted summary or preparation resumes.
@@ -2312,13 +2382,7 @@ export async function runRecallCapture(
             title: conversation.title,
             sourceVersion: conversation.updated_at,
           },
-          ...promptMessages.map((message) => ({
-            kind: 'conversation' as const,
-            subtype: 'message' as const,
-            scope: 'conversation' as const,
-            id: cognitionMessageSourceId(capture.conversationId, message.id),
-            sourceVersion: message.ts,
-          })),
+          ...promptMessages.map(message => cognitionMessageSourceRef(capture.conversationId, message)),
           ...promptMessages.flatMap((message) => message.artifacts.map((artifact) => ({
             kind: 'artifact_file' as const,
             subtype: 'artifact' as const,
@@ -2753,10 +2817,7 @@ export async function runRecallCapture(
           sourceRefs: [
             { kind: 'conversation', subtype: 'session', scope: 'conversation', id: capture.conversationId, title: conversation.title },
             ...evidenceMessages.map((message) => ({
-              kind: 'conversation' as const,
-              subtype: 'message' as const,
-              scope: 'conversation' as const,
-              id: cognitionMessageSourceId(capture.conversationId, message.id),
+              ...cognitionMessageSourceRef(capture.conversationId, message),
               excerpt: capture.valueJudgment?.evidence.find(evidence => evidence.messageId === message.id)?.quote
                 || message.text.slice(0, 1_000),
             })),
@@ -2857,7 +2918,8 @@ async function nightlyCaptureCanStart(userId: string, allowOutsideWindow = false
 }
 
 async function scheduleKnownRecallCapture(userId: string, capture: RecallCaptureRecord): Promise<void> {
-  const schedulable = capture.status === 'queued' && capture.executionPolicy === 'nightly' && Boolean(capture.reviewDay);
+  const reviewReady = capture.status === 'review_ready' && Boolean(capture.autoApprovalEpoch);
+  const schedulable = (capture.status === 'queued' || reviewReady) && capture.executionPolicy === 'nightly' && Boolean(capture.reviewDay);
   // Captures admitted by a manual run keep processing outside the window;
   // scheduled admissions stay night-only.
   const manualAdmitted = isManuallyAdmittedCapture(capture);
@@ -2871,7 +2933,8 @@ async function scheduleKnownRecallCapture(userId: string, capture: RecallCapture
   }
   let execution: Promise<void> | undefined;
   const task = scheduleBootBackground(`recall:capture:${capture.id}`, signal => {
-    execution = runRecallCapture(userId, capture.id, signal).then(() => undefined);
+    execution = (reviewReady ? automaticallyReviewCompletedCapture(userId, capture, signal)
+      : runRecallCapture(userId, capture.id, signal)).then(() => undefined);
     return execution;
   }, 0, { resourceClass: 'model', preferIdle: !manualAdmitted });
   // The scheduler cancellation promise may settle before the model unwinds.
@@ -2980,13 +3043,16 @@ export async function promoteRecallCaptureCandidate(
 
 /** Resume only proposals from the same still-enabled grant. Policy rejection
  * keeps them in individual review and never becomes a background failure task. */
-async function automaticallyReviewCompletedCapture(userId: string, capture: RecallCaptureRecord, signal?: AbortSignal): Promise<RecallCaptureRecord> {
+async function automaticallyReviewCompletedCapture(userId: string, capture: RecallCaptureRecord, signal?: AbortSignal, recoverOnly = false): Promise<RecallCaptureRecord> {
   if (capture.status !== 'review_ready' || !capture.autoApprovalEpoch) return capture;
   const { tryAutomaticallyApproveRecallCandidate } = await import('./nightly-automatic-approval');
   for (const candidateId of capture.candidateIds) {
     if (signal?.aborted) return readRecallCapture(userId, capture.id);
-    try { await tryAutomaticallyApproveRecallCandidate(userId, candidateId); }
-    catch { log.warn('automatic cognition confirmation held; proposal retained for review'); }
+    try { await tryAutomaticallyApproveRecallCandidate(userId, candidateId, { signal, recoverOnly }); }
+    catch {
+      if (signal?.aborted) return readRecallCapture(userId, capture.id);
+      log.warn('automatic cognition confirmation held; proposal retained for review');
+    }
   }
   const current = await readRecallCapture(userId, capture.id);
   const [workflow] = await summarizeRecallCaptures(userId, [current]);
@@ -3018,8 +3084,10 @@ export async function recoverRecallCaptures(userId: string): Promise<number> {
     // remains owned by the existing window, settings and cancellation gates.
     if (scheduledCaptures.has(key)) continue;
     const canRunNightly = await nightlyCaptureCanStart(userId, isManuallyAdmittedCapture(capture));
-    if (canRunNightly && capture.status === 'review_ready' && capture.autoApprovalEpoch) {
-      capture = await automaticallyReviewCompletedCapture(userId, capture);
+    if (capture.status === 'review_ready' && capture.autoApprovalEpoch) {
+      // Boot recovery repairs committed results. Fresh approval belongs to a
+      // sweep-owned model task, so Stop has a cancellation owner.
+      capture = await automaticallyReviewCompletedCapture(userId, capture, undefined, true);
     }
     if (capture.status === 'writing') {
       const recoveredAt = new Date().toISOString();
@@ -3385,7 +3453,7 @@ export async function runNightlyCaptureSweep(
     }
     // Previously admitted ranges deferred by shutdown/window closure resume
     // only inside this night; no old conversation day is scanned again.
-    for (const capture of captures.filter(item => item.reviewDay && item.executionPolicy === 'nightly' && item.status === 'queued')) {
+    for (const capture of captures.filter(item => item.reviewDay && item.executionPolicy === 'nightly' && (item.status === 'queued' || (item.status === 'review_ready' && item.autoApprovalEpoch)))) {
       if (!await canContinue()) break;
       await scheduleKnownRecallCapture(userId, capture);
     }
@@ -3443,17 +3511,28 @@ export async function runNightlyCaptureSweep(
         await persist(); counters.deferred += 1; continue;
       }
       const sourceMessages = dayMessages;
-      dayMessages = dayMessages.filter(message => timestampMs(message.ts) >= rangeDay.start.getTime());
+      const rangeMessages = dayMessages.filter(message => timestampMs(message.ts) >= rangeDay.start.getTime());
+      const pausedMessageIds = await listDisabledCognitionMessageIds(userId, cid, dayMessages.map(message => message.id));
+      const firstPausedInRange = pausedMessageIds.size
+        ? rangeMessages.findIndex(message => pausedMessageIds.has(message.id)) : -1;
+      // A paused message is a hard stop for the cursor. Process only the active
+      // prefix before it so a later throughMessageId cannot silently cover the
+      // paused message; the rest waits for resume.
+      const eligibleMessages = firstPausedInRange >= 0 ? rangeMessages.slice(0, firstPausedInRange) : rangeMessages;
       const covered = new Set(captures.filter(capture => capture.conversationId === cid
         && capture.executionPolicy === 'nightly' && capture.reviewDay === rangeDay.key
         && (!pending.feedbackRevision || capture.feedbackRevision === pending.feedbackRevision)).flatMap(capture => capture.messageIds));
       const cursor = cursors[cursorKey];
       if (cursor?.throughMessageId) {
-        const through = dayMessages.findIndex(message => message.id === cursor.throughMessageId);
-        if (through >= 0) dayMessages.slice(0, through + 1).forEach(message => covered.add(message.id));
+        const through = eligibleMessages.findIndex(message => message.id === cursor.throughMessageId);
+        if (through >= 0) eligibleMessages.slice(0, through + 1).forEach(message => covered.add(message.id));
       }
-      const fresh = dayMessages.filter(message => !covered.has(message.id));
+      const fresh = eligibleMessages.filter(message => !covered.has(message.id));
       if (!fresh.length) {
+        if (pausedMessageIds.size && rangeMessages.some(message => pausedMessageIds.has(message.id))) {
+          cursors[cursorKey] = { ...(cursors[cursorKey] || {}), state: 'deferred', errorCode: 'source_paused', updatedAt: startedAt };
+          await persist(); counters.deferred += 1; continue;
+        }
         const existing = pending.feedbackRevision && captures.find(item => item.feedbackRevision === pending.feedbackRevision && item.conversationId === cid);
         if (existing) for (const observation of pending.feedbackObservations || []) await admitNightlyFeedback(userId, observation, existing.id);
         delete pendingRanges[cursorKey]; await persist(); counters.skipped += 1; continue;
@@ -3468,10 +3547,19 @@ export async function runNightlyCaptureSweep(
       {
         const range = fresh;
         const discoveredIds = new Set(range.map(message => message.id));
-        const contextMessages = sourceMessages.filter(message => !discoveredIds.has(message.id));
+        // Cut context at the first paused message inside this range: later
+        // messages may quote or answer it, so filtering only the paused row
+        // would still feed its content to the model through the context.
+        const firstPausedSourceIndex = firstPausedInRange >= 0
+          ? sourceMessages.findIndex(message => message.id === rangeMessages[firstPausedInRange].id)
+          : -1;
+        const activeContext = (firstPausedSourceIndex >= 0
+          ? sourceMessages.slice(0, firstPausedSourceIndex)
+          : sourceMessages).filter(message => !pausedMessageIds.has(message.id));
+        const contextMessages = activeContext.filter(message => !discoveredIds.has(message.id));
         // Covered messages remain context, including same-day manual captures.
         // Preserve source order when a new message precedes covered messages.
-        const selected = selectCaptureMessages(sourceMessages, 0, Number.MAX_SAFE_INTEGER)
+        const selected = selectCaptureMessages(activeContext, 0, Number.MAX_SAFE_INTEGER)
           .map(message => ({ ...message, discovery: discoveredIds.has(message.id) }));
         const newMessages = selected.filter(message => message.discovery);
         const screening = screenRecallCaptureValue(newMessages.some(message => message.role === 'user') ? newMessages : selected);

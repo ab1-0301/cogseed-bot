@@ -1298,3 +1298,15 @@ export async function formatRoleProfileForSystemPrompt(
   const { getRoleProfileForRuntime } = await import('./personal_ontology_contract');
   return getRoleProfileForRuntime(uid, templateIds, readContext);
 }
+
+/** Stable role identity used by recall scopePolicy.roleIds. A space without a
+ *  primary template has no role, so role-restricted assets stay fail-closed. */
+export async function readSpacePrimaryTemplateId(
+  uid: string,
+  spaceId: string | null | undefined,
+): Promise<string | undefined> {
+  if (!spaceId) return undefined;
+  const space = await _readSpace(uid, spaceId).catch(() => null);
+  const primary = space?.primary_template_id || space?.template_id;
+  return typeof primary === 'string' && primary ? primary : undefined;
+}

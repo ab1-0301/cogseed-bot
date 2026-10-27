@@ -7262,6 +7262,7 @@ async function runActorTurnBody(
           ? { historyResources: turnHistoryResources }
           : {}),
         attachmentMetadata: turnAttachmentMetadata,
+        ...(turnConversationKind ? { conversationKind: turnConversationKind } : {}),
         ...(extraTools.length ? { extraTools } : {}),
         ...(skillList !== undefined ? { skillList } : {}),
         ...(forceOpenSkillRefs.length ? { forceOpenSkillRefs } : {}),

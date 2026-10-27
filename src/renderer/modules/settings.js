@@ -447,11 +447,26 @@ function _settingsRenderLocalExec() {
 async function _settingsRefreshMetacognition() {
   try {
     const res = await window.cogseed.invoke('prefs.getMetacognition');
-    _settingsState.metacognition = (res && res.ok)
-      ? { enabled: !!res.enabled, envForcedOff: !!res.envForcedOff }
-      : { enabled: true, envForcedOff: false };
-  } catch (_) {
+    if (res && res.ok) {
+      _settingsState.metacognition = { enabled: !!res.enabled, envForcedOff: !!res.envForcedOff };
+    } else {
+      // 读回执不带 ok 时与 throw 半边对称：留日志+遥测，UI 形态不变（回默认开）。
+      _settingsState.metacognition = { enabled: true, envForcedOff: false };
+      _settingsLog.warn('getMetacognition rejected', res);
+      _settingsTrackEvent('metacognition_read_result', { result: 'failure' });
+      _settingsTrackError('metacognition_read', {
+        error_type: 'operation',
+        error_message: 'metacognition_read_rejected',
+      });
+    }
+  } catch (err) {
     _settingsState.metacognition = { enabled: true, envForcedOff: false };
+    _settingsLog.warn('getMetacognition failed', err);
+    _settingsTrackEvent('metacognition_read_result', { result: 'failure' });
+    _settingsTrackError('metacognition_read', {
+      error_type: 'operation',
+      error_message: (err && err.message) || 'metacognition_read_failed',
+    });
   }
 }
 

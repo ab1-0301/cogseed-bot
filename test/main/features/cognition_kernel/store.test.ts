@@ -226,6 +226,75 @@ describe('cognition_kernel/store — 统一认知库内核', () => {
     expect(auditRaw).toContain('"template"');
   });
 
+  it('purge 清掉审计摘要、标题和版本流，保留治理坐标', async () => {
+    const { applyCognitionDeltas, purgeCognitionObject, loadCognitionStoreSync, cognitionAuditPath } = await kernel();
+    const marker = 'SYNTHETIC_AUDIT_PURGE_BODY';
+    const add = await build({ op: 'add', home: 'template', after: marker });
+    const applied = await applyCognitionDeltas(UID, [add]);
+    expect(applied.ok).toBe(true);
+    if (!applied.results[0]?.applied) throw new Error('synthetic add was not applied');
+    const objectId = applied.results[0].objectId;
+    expect(fs.readFileSync(cognitionAuditPath(UID), 'utf8')).toContain(marker);
+
+    await purgeCognitionObject(UID, objectId);
+
+    const raw = fs.readFileSync(cognitionAuditPath(UID), 'utf8');
+    expect(raw).not.toContain(marker);
+    const row = raw.split('\n').filter(Boolean).map(line => JSON.parse(line))
+      .find(entry => entry.ops?.some((op: { objectId?: string }) => op.objectId === objectId));
+    expect(row).toBeTruthy();
+    expect(row.journalKey).toBeTruthy();
+    expect(row.ops.find((op: { objectId?: string }) => op.objectId === objectId).summary).toBe('[已清除]');
+    expect(fs.existsSync(path.join(versionsDir(), `${objectId}.jsonl`))).toBe(false);
+    const purged = loadCognitionStoreSync(UID).objects[objectId];
+    expect(purged.statement).toBe('');
+    expect(purged.title).toBe('');
+  });
+
+  it('purge 先在 pending journal 内清洗审计摘要，再 drain', async () => {
+    const { applyCognitionDeltas, purgeCognitionObject, loadCognitionStoreSync, cognitionAuditPath } = await kernel();
+    const marker = 'SYNTHETIC_PENDING_AUDIT_BODY';
+    const add = await build({ op: 'add', home: 'template', after: marker });
+    const applied = await applyCognitionDeltas(UID, [add]);
+    expect(applied.ok).toBe(true);
+    if (!applied.results[0]?.applied) throw new Error('synthetic add was not applied');
+    const objectId = applied.results[0].objectId;
+    fs.rmSync(cognitionAuditPath(UID), { force: true });
+    const doc = loadCognitionStoreSync(UID);
+    doc.pendingJournal = [{
+      key: 'audit-pending-test',
+      line: { at: new Date().toISOString(), ops: [{ objectId, op: 'add', home: 'template', origin: 'user', summary: marker }] },
+    }];
+    fs.writeFileSync(storeFile(), JSON.stringify(doc, null, 2), 'utf8');
+
+    await purgeCognitionObject(UID, objectId);
+
+    const raw = fs.readFileSync(cognitionAuditPath(UID), 'utf8');
+    expect(raw).not.toContain(marker);
+    const row = raw.split('\n').filter(Boolean).map(line => JSON.parse(line))
+      .find(entry => entry.journalKey === 'audit-pending-test');
+    expect(row).toBeTruthy();
+    expect(row.ops[0].summary).toBe('[已清除]');
+  });
+
+  it('purge 丢弃无法解析的审计行', async () => {
+    const { applyCognitionDeltas, purgeCognitionObject, cognitionAuditPath } = await kernel();
+    const marker = 'SYNTHETIC_MALFORMED_AUDIT_BODY';
+    const add = await build({ op: 'add', home: 'template', after: marker });
+    const applied = await applyCognitionDeltas(UID, [add]);
+    expect(applied.ok).toBe(true);
+    if (!applied.results[0]?.applied) throw new Error('synthetic add was not applied');
+    const objectId = applied.results[0].objectId;
+    fs.appendFileSync(cognitionAuditPath(UID), 'not-json\n');
+
+    await purgeCognitionObject(UID, objectId);
+
+    const raw = fs.readFileSync(cognitionAuditPath(UID), 'utf8');
+    expect(raw).not.toContain('not-json');
+    expect(raw).not.toContain(marker);
+    for (const line of raw.split('\n').filter(Boolean)) expect(() => JSON.parse(line)).not.toThrow();
+  });
+
   it('objectId 路径穿越拒绝', async () => {
     const { applyCognitionDeltas } = await kernel();
     const evil = await build({ op: 'add', home: 'rule', after: 'x', objectId: '../../evil' });

@@ -2,6 +2,7 @@
  * evidence, not a perpetual permission grant. Queries and operation preflight
  * share these checks; neither creates approval credentials while reading. */
 import { isDeepStrictEqual } from 'node:util';
+import { createAssetSourceAvailability } from '../../recall/asset-source-availability';
 import { readAbilityAsset } from '../../recall/asset-service';
 import { readRecallJsonRecord } from '../../recall/store';
 import { readRecallCandidate } from '../../recall/candidate-service';
@@ -27,6 +28,7 @@ export async function assessOntologySources(userId: string, doc: OntologyDocumen
     if (!controls.has(key)) controls.set(key, { ref, snapshot: cognitionSourceControlSnapshot(userId, ref) });
     return isCognitionSourceEnabled(userId, ref);
   };
+  const sourcesAvailable = createAssetSourceAvailability(userId);
   const cache = new Map<string, Promise<OntologySourceAdmission>>();
   const asset = (id: string): Promise<OntologySourceAdmission> => {
     const key = `asset:${id}`;
@@ -35,7 +37,7 @@ export async function assessOntologySources(userId: string, doc: OntologyDocumen
         if (!await readRecallJsonRecord(userId, 'ability-assets', id)) return 'disabled';
         const row = await readAbilityAsset(userId, id);
         for (const ref of row.evidenceRefs) if (ref.taxonomyVersion === 2 && !await enabled(ref)) return 'disabled';
-        return evaluateAssetRuntimeEligibility(row, { ...context, sourceAvailable: context.sourceAvailable !== false, operation: 'inspect' }).accessAllowed ? 'allowed' : 'disabled';
+        return evaluateAssetRuntimeEligibility(row, { ...context, sourceAvailable: context.sourceAvailable !== false && await sourcesAvailable(row), operation: 'inspect' }).accessAllowed ? 'allowed' : 'disabled';
       } catch { return 'unavailable'; }
     })());
     return cache.get(key)!;

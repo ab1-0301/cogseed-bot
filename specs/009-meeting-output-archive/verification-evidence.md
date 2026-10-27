@@ -1,7 +1,7 @@
 # 验证证据：会议产物沉淀链路
 
 **Feature**: `009-meeting-output-archive`
-**仓库**: `/Users/zhanghao/Downloads/国信项目/cogseed+教育/cogseed-internal`（cogseed 1.3.0）
+**仓库**: `<local-checkout>`（cogseed 1.3.0）
 **日期**: 2026-10-14
 
 ---
@@ -16,7 +16,7 @@
 |---|---|
 | ① 广播到达 | `produced outputs observed` 日志 8 次（15:08–15:35） |
 | ② 沉淀执行 | `produced output precipitated` 日志 8 次 |
-| ③ 文件真落盘 | `meetings/2026-10-14-中扬的个人会议室-在线会议/会议纪要_v003.md`（内容首行 `# 会议纪要（待确认稿 v003）— 交付前走查会`） |
+| ③ 文件真落盘 | `meetings/2026-10-14-<会议室已脱敏>-在线会议/会议纪要_v003.md`（内容首行 `# 会议纪要（待确认稿 v003）— 交付前走查会`） |
 | ④ 真进索引 | 向量库该条 `status=ready`，**12 个分块** |
 | ⑤ 账本记录 | `meeting-precipitation.jsonl` 记录 `added`，**仅路径不存正文**（隐私设计生效） |
 | ⑥ 幂等生效 | 重复发布记 `skipped`，不产副本 |

@@ -29,7 +29,7 @@ description: "Task list for 会议产物自动沉淀"
 
 **Purpose**: 恢复可用门禁并锁定基线 —— 没有这一阶段，后续所有"验证"都无参照。
 
-- [x] T001 ~~使能性修复~~ **不适用**：目标仓库已更正为 `国信项目/cogseed+教育/cogseed-internal`，其 `packages.ts` 完好，无需修复：用完整副本恢复 `src/main/features/packages.ts`（仓库快照该文件被截断 + NUL 填充，真实内容仅 18432/29330 字节），来源与本机验证方法见 plan.md §Gate Failures & Mitigation
+- [x] T001 ~~使能性修复~~ **不适用**：目标仓库已更正为目标私仓（客户与仓库名已脱敏），其 `packages.ts` 完好，无需修复：用完整副本恢复 `src/main/features/packages.ts`（仓库快照该文件被截断 + NUL 填充，真实内容仅 18432/29330 字节），来源与本机验证方法见 plan.md §Gate Failures & Mitigation
 - [x] T002 记录门禁基线：`npm run typecheck` 零错误；全量 `test:js` 基线见 `verification-evidence.md`到 quickstart.md §0.3：`npm run typecheck`（须零错误）与 `npm run test:js`（全量，记录用例总数/失败清单）
 - [ ] T003 [P] 补跑嵌入模型下载 `node scripts/fetch-embedding-model.mjs`，记录成败 —— 决定 SC-001"可检索"部分能否实测
 - [ ] T004 [P] 确认 `docId` 生成规则是否归一（research O2）：读 `src/main/features/meeting_doc.ts` 的 `docId` 来源，判定"同一场会是否可能产生两个 docKey"

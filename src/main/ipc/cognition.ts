@@ -1,9 +1,7 @@
-import { extractOntologyImportFile } from '../features/cognition/ontology/import-text';
 import { changeOntologyModuleLifecycle, commitOntologyCommand, previewOntologyCommand, readOntologyView, archiveOntologyHistory } from '../features/cognition/ontology/service';
 import { editOntologyDocument } from '../features/cognition/ontology/document-edit';
 import { buildOntologyExport } from '../features/cognition/ontology/export';
 import { listOntologyUsageReceipts } from '../features/cognition/ontology/usage-receipt';
-import { readOntologyImportSource } from '../features/cognition/ontology/import-source';
 import { ontologyRecordsKnownAt, searchOntologyRecords } from '../features/cognition/ontology/query';
 import { OntologyError } from '../features/cognition/ontology/model';
 import { getCurrentUiLang, getRendererTables } from '../i18n';
@@ -112,17 +110,6 @@ export const invokeHandlers = {
       changes: outcome.receipt.changedIds.map(id => outcome.document.records[id]) };
   },
   'cognition.ontology.command.commit': async (payload: Payload, ctx: IpcContext) => commitOntologyCommand(ctx.userId, payload.command),
-  'cognition.ontology.import.file': async (payload: Payload, ctx: IpcContext) => {
-    if (payload.sourceId !== undefined) return { cancelled: false, ...await readOntologyImportSource(ctx.userId, ontologyId(payload.sourceId, 'source id')) };
-    const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
-    const labels = getRendererTables()[getCurrentUiLang()];
-    const options = { title: labels['ontologyWorkspace.chooseImportFile'] || 'Choose a file', properties: ['openFile'] as Array<'openFile'>,
-      filters: [{ name: labels['ontologyWorkspace.import'] || 'Documents', extensions: ['md', 'markdown', 'txt', 'pdf', 'docx'] }] };
-    const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
-    if (result.canceled || !result.filePaths[0]) return { cancelled: true };
-    const imported = await extractOntologyImportFile(result.filePaths[0]);
-    return { cancelled: false, ...imported };
-  },
   'cognition.ontology.export': async (payload: Payload, ctx: IpcContext) => {
     const moduleId = payload.moduleId !== undefined ? ontologyId(payload.moduleId, 'ontology module id') : undefined;
     const { json, bytes } = await buildOntologyExport(ctx.userId, moduleId);

@@ -24,6 +24,17 @@ describe('IPC 通道登记一致性', () => {
       'transcript_glossary.pending',
       'transcript_glossary.confirm',
       'transcript_glossary.visible',
+      // 本体时点快照导出、命令与历史入口。
+      'cognition.ontology.export',
+      'cognition.ontology.command.commit',
+      'cognition.ontology.command.preview',
+      // 本体字段编辑走主档命令、回执与回读。
+      'cognition.ontology.document.edit',
+      'cognition.ontology.history.get',
+      'cognition.ontology.history.archive',
+      'cognition.ontology.module.lifecycle',
+      'cognition.ontology.search',
+      'cognition.ontology.snapshot',
       // Manual automation execution uses the existing authenticated IPC router.
       'autoTasks.runNow',
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);
@@ -109,16 +120,6 @@ describe('IPC 通道登记一致性', () => {
       // 该模型（切模型回落 Auto）。读全量小表用于渲染层预取，写单条用于点选落盘。
       'prefs.getModelThinkingLevels',
       'prefs.setModelThinkingLevel',
-      'cognition.ontology.command.commit',
-      'cognition.ontology.command.preview',
-      'cognition.ontology.document.edit',
-      'cognition.ontology.export',
-      'cognition.ontology.history.archive',
-      'cognition.ontology.history.get',
-      'cognition.ontology.import.file',
-      'cognition.ontology.module.lifecycle',
-      'cognition.ontology.search',
-      'cognition.ontology.snapshot',
       'kb.download',
       'p3394.requeueIsolatedOutbox',
       'skills.getGlobalRootsEnabled',

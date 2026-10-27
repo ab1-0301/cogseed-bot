@@ -103,7 +103,7 @@ const MAX_TITLE_LENGTH = 120;
 const MAX_EXCERPT_LENGTH = 240;
 const SECRET_VALUE_RE = /(\b(?:authorization\s*:\s*bearer\s+|bearer\s+|token\s*[=:]\s*|api[_-]?key\s*[=:]\s*))([^\s,;]+)/gi;
 const SENSITIVE_KEY_VALUE_RE = /(\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|password|secret|cookie)\s*[=:]\s*)([^\s,;]+)/gi;
-const JSON_SECRET_VALUE_RE = /((?:[\"'])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|authorization|token|password|secret|cookie)(?:[\"'])\s*:\s*[\"'])(?:\\.|[^\"'\])*(?=[\"'])/gi;
+const JSON_SECRET_KEY_NAMES = 'access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|authorization|token|password|secret|cookie';
 
 const DEFAULT_SUBTYPE: Record<CognitionSourceType, CognitionSourceSubtype> = {
   conversation: 'session',
@@ -144,13 +144,50 @@ function isSourceScope(value: unknown): value is CognitionSourceScope {
   return typeof value === 'string' && SOURCE_SCOPES.has(value);
 }
 
+/** Replace complete quoted values after credential-like JSON keys. A regex
+ *  cannot see escaped quotes or an unterminated value at the truncation edge,
+ *  so scan the value span and replace all of it; a value cut at the end is
+ *  redacted through the end rather than leaving a suffix. */
+function redactJsonSecretValues(text: string): string {
+  const keyRe = new RegExp(`(["'])(${JSON_SECRET_KEY_NAMES})\\1\\s*:\\s*`, 'gi');
+  const pieces: string[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = keyRe.exec(text))) {
+    const valueStart = keyRe.lastIndex;
+    const quote = text[valueStart];
+    if (quote !== '"' && quote !== "'") continue;
+    let end = valueStart + 1;
+    let closed = false;
+    while (end < text.length) {
+      const ch = text[end];
+      if (ch === '\\') { end += 2; continue; }
+      if (ch === quote) { closed = true; break; }
+      end += 1;
+    }
+    pieces.push(text.slice(cursor, valueStart + 1), '[REDACTED]');
+    if (closed) {
+      pieces.push(quote);
+      cursor = end + 1;
+    } else {
+      cursor = text.length;
+    }
+    keyRe.lastIndex = cursor;
+  }
+  if (!pieces.length) return text;
+  pieces.push(text.slice(cursor));
+  return pieces.join('');
+}
+
 export function redactSourceExcerpt(value: unknown, maxLength = MAX_EXCERPT_LENGTH): string | undefined {
-  const compacted = compactText(value, maxLength * 3);
+  if (typeof value !== 'string') return undefined;
+  // Redact the full value before compaction: truncating a long secret first
+  // would leave an unmatched prefix/suffix that the value scanner cannot see.
+  const compacted = compactText(redactJsonSecretValues(value), maxLength * 3);
   if (!compacted) return undefined;
   const redacted = compacted
     .replace(SECRET_VALUE_RE, '$1[REDACTED]')
-    .replace(SENSITIVE_KEY_VALUE_RE, '$1[REDACTED]')
-    .replace(JSON_SECRET_VALUE_RE, '$1[REDACTED]');
+    .replace(SENSITIVE_KEY_VALUE_RE, '$1[REDACTED]');
   return compactText(redacted, maxLength);
 }
 

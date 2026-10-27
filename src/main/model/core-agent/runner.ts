@@ -56,7 +56,7 @@ import {
   formatSpaceInstructionsForSystemPrompt,
   writeSpaceInstructions,
 } from '../../features/spaces';
-import { formatRoleProfileForSystemPrompt } from '../../features/spaces';
+import { formatRoleProfileForSystemPrompt, readSpacePrimaryTemplateId } from '../../features/spaces';
 import * as metacognition from '../../features/metacognition';
 import {
   assertAgentChatDispatchable,
@@ -261,6 +261,12 @@ export interface BuildRunnerParams {
   /** Space id of the conversation, when it belongs to one. Threaded to
    *  kb-tools so Library retrieval resolves the space-scoped index. */
   spaceId?: string;
+  /** Space primary role template; recall scopePolicy.roleIds context. */
+  roleId?: string;
+  /** Conversation kind; recall scopePolicy.conversationKinds context. */
+  conversationKind?: string;
+  /** Current-turn attachment kinds; recall scopePolicy.fileKinds context. */
+  fileKinds?: string[];
   /** Agent id bound to the conversation. Empty/undefined = default scope. */
   agentId?: string;
   /** Optimistic-lock baseline (file mtimeMs per metacognition target)
@@ -957,11 +963,16 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // actor so the LLM can actively consult the authorized global asset pool.
   // 模型自己取用的资产要写 agent_read 注入回执
   // 与使用流水（turnId），并以当前消息文本做适用/禁用场景匹配（taskText）。
+  const recallRoleId = params.roleId
+    || (uid && params.spaceId ? await readSpacePrimaryTemplateId(uid, params.spaceId) : undefined);
   const recallToolSuite = uid && !params.disableTools ? createRecallToolSuite({
     userId: uid,
     ...(params.onAssetUsageClaim ? { onAssetUsageClaim: params.onAssetUsageClaim } : {}),
     ...(params.suppliedAbilityAssets ? { suppliedAbilityAssets: params.suppliedAbilityAssets } : {}),
     ...(agentId ? { agentId } : {}),
+    ...(recallRoleId ? { roleId: recallRoleId } : {}),
+    ...(params.conversationKind ? { conversationKind: params.conversationKind } : {}),
+    ...(params.fileKinds?.length ? { fileKinds: params.fileKinds } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
     ...(params.cid ? { cid: params.cid } : {}),
     ...(params.spaceId ? { spaceId: params.spaceId } : {}),

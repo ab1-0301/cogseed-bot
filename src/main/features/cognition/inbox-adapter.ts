@@ -91,6 +91,8 @@ export type CognitionInboxResolveErrorCode =
   | 'invalid_boundary'
   /** 锁内 expectedVersion 重检不一致——不静默覆盖。 */
   | 'version_conflict'
+  /** 标签在提议后别处被改过——整组替换会覆盖新标签，提议已作废。 */
+  | 'tags_conflict'
   /** 选边后保留侧没过晋升闸门：另一边已出局、保留侧
    *  待用户到候选详情完成完整确认——不是失败态，是半程回执。 */
   | 'promotion_gate_rejected';
@@ -300,6 +302,9 @@ export async function resolveCognitionInboxItem(
     );
     // 服务层拒绝、版本冲突或已处置结果不得转成成功，否则界面会误删待办行。
     if (!result.ok) {
+      if (result.tagConflict) {
+        throw inboxResolveError('tags_conflict', result.message || '这条资产的标签在你看过之后被改过，提议已作废，请基于最新标签重新确认');
+      }
       if (result.versionConflict) {
         throw inboxResolveError('version_conflict', result.message || '这条资产刚被别的改动更新过（版本冲突），提议已作废，AI 会基于最新内容重新提议');
       }

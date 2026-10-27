@@ -18,7 +18,7 @@ import type { RecallJsonRecord } from './types';
 import { assetVersionSnapshot, pendingAssetVersions, withAssetVersionMetadata } from './asset-version-journal';
 import { normalizeAbilityAssetOntologyRefs } from './ontology-refs';
 import type { RecallAbilityAssetRecord, RecallAbilityAssetLifecycleStatus } from './candidate-service';
-import { ensureAbilityTags, normalizeAbilityTagList } from './ability-tag-service';
+import { ensureAbilityTags, normalizeAbilityTagList, sameAbilityTagSet } from './ability-tag-service';
 import { readAbilityAssetRelationContract } from './asset-relations';
 import { readAbilityAssetSemantics } from './asset-semantics';
 import { normalizeAbilityAssetScopePolicy, resolveScopeForAsset, normalizeAssetScopeValue, isRecallScopeTerm, type RecallAbilityAssetScopePolicy } from './scope-policy';
@@ -141,6 +141,10 @@ export interface UpdateAbilityAssetInput {
   expectedVersion?: string;
   /** Optional active-version CAS for background writes; selecting a historical version does not bump version. */
   expectedActiveVersion?: string;
+  /** 标签维度的 CAS：标签更新不 bump 内容版本，`expectedVersion` 看不见
+   *  "期间有人改过标签"。给了就要求当前标签集合与它一致（大小写不敏感、
+   *  忽略顺序），不一致在写锁内拒绝，不静默用整组替换盖掉期间的新标签。 */
+  expectedTags?: string[];
   /** Background writes must not change a target paused after their preflight. */
   expectedStatus?: RecallAbilityAssetRecord['status'];
   acknowledgeRecommendation?: boolean;
@@ -912,6 +916,37 @@ export async function listAbilityAssets(userId: string): Promise<RecallAbilityAs
   return assets.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+/** Read a bounded set of assets by id with the same per-record degradation as
+ *  listAbilityAssets: one collection snapshot for the whole set, malformed
+ *  records skipped, real IO failures propagated. */
+export async function readAbilityAssets(userId: string, assetIds: string[]): Promise<RecallAbilityAssetRecord[]> {
+  const ids = [...new Set(assetIds.filter((id): id is string => typeof id === 'string' && safeId(id)))];
+  if (!ids.length) return [];
+  const reader = createRecallCollectionReader(userId, 'ability-assets');
+  const reads = await Promise.all(ids.map(async (id) => {
+    try {
+      return { id, record: await reader.read(id) };
+    } catch (error) {
+      if (typeof (error as NodeJS.ErrnoException).code === 'string') throw error;
+      return { id, error: error as Error };
+    }
+  }));
+  const assets: RecallAbilityAssetRecord[] = [];
+  for (const read of reads) {
+    if (read.error) {
+      log.warn('skipped an unreadable recall ability asset', { assetId: read.id, error: read.error.message });
+      continue;
+    }
+    if (!read.record) continue;
+    try {
+      assets.push(asAsset(read.record));
+    } catch (error) {
+      log.warn('skipped a malformed recall ability asset', { assetId: read.id, error: (error as Error).message });
+    }
+  }
+  return assets;
+}
+
 /** 某空间沉淀的资产（按 spaceId 过滤；资产随 recall 全局存储，不随空间删）。
  *  空间能读到全局资产（引用/检索走 listAbilityAssets），但空间资产 tab 只显示本空间的。
  *  **已撤销（revoked）的资产不显示**（用户撤销后从空间资产列表消失；全局认知资产页仍可见）。 */
@@ -924,7 +959,7 @@ export async function listAbilityAssetsForSpace(userId: string, spaceId: string)
 /** tags-only 更新判定：除 tags/reason/actor/expectedVersion 外
  *  没有别的字段 = 纯标签元数据更新，走不 bump 版本的路径；任何内容字段在场
  *  都走既有内容路径（版本照常 bump，标签随同写入但不进版本快照）。 */
-const TAGS_ONLY_METADATA_KEYS = new Set(['tags', 'reason', 'actor', 'expectedVersion', 'expectedActiveVersion', 'expectedStatus']);
+const TAGS_ONLY_METADATA_KEYS = new Set(['tags', 'reason', 'actor', 'expectedVersion', 'expectedActiveVersion', 'expectedTags', 'expectedStatus']);
 
 function isTagsOnlyUpdate(input: UpdateAbilityAssetInput): boolean {
   return Object.keys(input).every((key) => TAGS_ONLY_METADATA_KEYS.has(key));
@@ -954,6 +989,7 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
   // 保证"资产引用的每个名字都有 active 条目"不被写路径自己打破。
   const futureUse = input.value === undefined ? undefined : normalizeFutureUse(input.value);
   const tagsInput = input.tags === undefined ? undefined : normalizeAbilityTagList(input.tags);
+  const expectedTagsInput = input.expectedTags === undefined ? undefined : normalizeAbilityTagList(input.expectedTags);
   if (tagsInput !== undefined) {
     await ensureAbilityTags(userId, tagsInput, action.actor === 'ai' ? 'ai' : 'user');
   }
@@ -1005,6 +1041,11 @@ export async function updateAbilityAsset(userId: string, assetId: string, input:
     }
     if (input.expectedStatus !== undefined && current.status !== input.expectedStatus) {
       throw new Error(`ability asset status conflict: expected ${input.expectedStatus}, current ${current.status}`);
+    }
+    // 标签不 bump 版本：expectedVersion 对标签维度的并发改动不可见，所以
+    // 标签 CAS 必须在同一把写锁内按集合比对（顺序/大小写变化不算冲突）。
+    if (expectedTagsInput !== undefined && !sameAbilityTagSet(current.tags || [], expectedTagsInput)) {
+      throw new Error('ability asset tags conflict');
     }
     // 纯标签更新不增加内容版本，版本快照不含 tags。
     // 规范化后无变化时不写入、不记账；显式清空以键缺席落盘。
@@ -1534,6 +1575,8 @@ async function purgeAbilityAssetLocked(userId: string, assetId: string, input: A
   if (!beforePurge) throw new Error('recall ability asset not found');
   const purgedStatement = String(beforePurge.statement || '').trim();
   const purgedTitle = String(beforePurge.title || '').trim();
+  const purgedOntologyRecordIds = ((beforePurge as RecallAbilityAssetRecord).ontologyRefs || [])
+    .map(ref => ref.recordId).filter((id): id is string => typeof id === 'string' && id.length > 0);
   const { candidateTextHash } = await import('../personal_ontology_candidates');
   const purgedTextHash = purgedStatement ? candidateTextHash(purgedStatement) : undefined;
   // Persist ownership while text is available; a failed write leaves the asset
@@ -1547,6 +1590,7 @@ async function purgeAbilityAssetLocked(userId: string, assetId: string, input: A
     evidenceRefs: [],
     purgedAt: new Date().toISOString(),
     ...(purgedTextHash ? { purgedTextHash } : {}),
+    ...(purgedOntologyRecordIds.length ? { purgedOntologyRecordIds } : {}),
     learningSignal: undefined,
     ontologyRefs: undefined,
     relations: undefined,
@@ -1717,7 +1761,20 @@ async function cascadePurgeAssetReferences(
 async function sweepPurgedAssetRetainedCopies(userId: string, assetId: string): Promise<void> {
   const raw = await readRecallJsonRecord(userId, 'ability-assets', assetId);
   if (!raw) return;
-  await reconcilePersonalProfileProjection(userId, asAsset(raw));
+  const asset = asAsset(raw);
+  if (asset.status === 'purged') {
+    // Unified-store history is written by the tombstone itself; scrub ontology
+    // ownership and delete the per-object version stream after that commit.
+    await sweepPurgedCognitionCopies(userId, assetId, asset.purgedOntologyRecordIds || []);
+  }
+  await reconcilePersonalProfileProjection(userId, asset);
+  if (asset.status === 'purged') {
+    const { purgePoAssetProjections } = await import('../po/store');
+    const po = await purgePoAssetProjections(userId, assetId);
+    if (po.liveValues || po.trashValues || po.historyFiles) {
+      log.info(`purge cascade scrubbed PO copies assetId=${assetId} live=${po.liveValues} trash=${po.trashValues} historyFiles=${po.historyFiles} historyValues=${po.historyValues}`);
+    }
+  }
   const redactedDecisions = await sweepPurgedReviewDecisionContent(userId, assetId);
   if (redactedDecisions > 0) {
     log.info(`purge cascade redacted review decision content assetId=${assetId} records=${redactedDecisions}`);
@@ -1727,6 +1784,23 @@ async function sweepPurgedAssetRetainedCopies(userId: string, assetId: string): 
     log.info(`purge cascade scrubbed legacy audit summaries assetId=${assetId} records=${scrubbedAudit}`);
   }
   await sweepPurgedAssetReportCopies(userId, assetId);
+}
+
+/** Scrub ontology history, its sideline archives and the unified-store version
+ *  stream for one purged asset. The tombstone is already committed; any failure
+ *  propagates so the retry/startup sweep can finish the remaining copies. */
+async function sweepPurgedCognitionCopies(
+  userId: string,
+  assetId: string,
+  ontologyRecordIds: readonly string[],
+): Promise<void> {
+  const [{ purgeCognitionObject }, { purgeOntologyAssetCopies, scrubOntologyArchives }] = await Promise.all([
+    import('../cognition_kernel/store'),
+    import('../cognition/ontology/purge'),
+  ]);
+  const ontology = await purgeOntologyAssetCopies(userId, assetId, ontologyRecordIds);
+  await scrubOntologyArchives(userId, assetId, ontology.recordIds);
+  await purgeCognitionObject(userId, assetId);
 }
 
 /** 审查账本里可能留有候选编辑全文；按资产记录的候选/决定身份抹掉用户文本。 */

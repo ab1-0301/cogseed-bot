@@ -174,6 +174,74 @@ describe('三态处置', () => {
     expect(repropose.created).toBe(true);
   });
 
+  // 标签更新不 bump 内容版本：expectedVersion 看不见期间的手动打标，
+  // 所以门禁必须按"提议时的标签集合"再做一次写锁内 CAS。
+  it('标签在提议后被改过：确认作废，不整组覆盖期间的新标签', async () => {
+    const uid = 'user-tag-conflict';
+    const { assets, approval } = await modules();
+    const asset = await seedAsset(uid);
+    expect(asset.tags || []).toEqual([]);
+    const { proposal } = await approval.createAssetChangeProposal(uid, {
+      assetId: asset.id,
+      baselineVersion: asset.version,
+      fields: ['tags'],
+      payload: { tags: ['模板'] },
+      beforeValues: { tags: [] },
+      before: 'tags=0', after: 'tags=1',
+      reason: '把这条资产归到模板组',
+    });
+    await assets.updateAbilityAsset(uid, asset.id, { tags: ['重要'], reason: 'user tag edit', actor: 'user' });
+    expect((await assets.readAbilityAsset(uid, asset.id)).version).toBe(asset.version);
+
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe('superseded');
+    expect(result.tagConflict).toMatchObject({ baselineTags: [], currentTags: ['重要'] });
+    expect((await assets.readAbilityAsset(uid, asset.id)).tags).toEqual(['重要']);
+    expect((await approval.readAssetChangeProposal(uid, proposal.id))!.state).toBe('superseded');
+    const rows = await assets.listAbilityAssetAudit(uid, asset.id);
+    expect(String(rows.find((row) => row.action === 'approval_superseded')?.note)).toContain(proposal.id);
+  });
+
+  it('标签未变时确认成功，且标签更新不 bump 内容版本', async () => {
+    const uid = 'user-tag-confirm';
+    const { assets, approval } = await modules();
+    const asset = await seedAsset(uid);
+    const { proposal } = await approval.createAssetChangeProposal(uid, {
+      assetId: asset.id,
+      baselineVersion: asset.version,
+      fields: ['tags'],
+      payload: { tags: ['模板'] },
+      beforeValues: { tags: [] },
+      before: 'tags=0', after: 'tags=1', reason: '打标',
+    });
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.ok).toBe(true);
+    const after = await assets.readAbilityAsset(uid, asset.id);
+    expect(after.tags).toEqual(['模板']);
+    expect(after.version).toBe(asset.version);
+  });
+
+  it('标签顺序/大小写不同但集合一致：不算冲突', async () => {
+    const uid = 'user-tag-order';
+    const { assets, approval } = await modules();
+    const asset = await seedAsset(uid);
+    await assets.updateAbilityAsset(uid, asset.id, { tags: ['Alpha', 'Beta'], reason: 'seed tags', actor: 'user' });
+    const tagged = await assets.readAbilityAsset(uid, asset.id);
+    const { proposal } = await approval.createAssetChangeProposal(uid, {
+      assetId: asset.id,
+      baselineVersion: tagged.version,
+      fields: ['tags'],
+      payload: { tags: ['Beta', 'Alpha', 'Gamma'] },
+      beforeValues: { tags: ['Alpha', 'Beta'] },
+      before: 'tags=2', after: 'tags=3', reason: '加一个标签',
+    });
+    await assets.updateAbilityAsset(uid, asset.id, { tags: ['beta', 'alpha'], reason: 'reorder', actor: 'user' });
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.ok).toBe(true);
+    expect((await assets.readAbilityAsset(uid, asset.id)).tags).toEqual(['Beta', 'Alpha', 'Gamma']);
+  });
+
   /** decide 的 payload 此前整对象直达资产更新，治理键（actor/
    *  reason/expectedVersion/id）混入即被写路径消费。修复：键集白名单过滤，
    *  只放行内容字段；治理键由 decide 自己显式设置。 */
@@ -642,9 +710,65 @@ it('restores an absent future use when rejection wins during confirmation', asyn
   try {
     const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
     expect(result.state).toBe('rejected');
+    expect(result.rollback).toMatchObject({ status: 'full', failedFields: [] });
+    expect(result.message).toContain('已按提议前的值回滚');
     const restored = await assets.readAbilityAsset(uid, baseline.id);
     expect(restored.value).toBeUndefined();
     expect(restored.statement).toBe(baseline.statement);
     expect((await assets.readAbilityAssetVersionSnapshot(uid, restored.id, restored.version))?.value).toBeUndefined();
+  } finally { intercepted.mockRestore(); }
+});
+
+it('reports a partial rollback when a field has no pre-proposal baseline', async () => {
+  const uid = 'synthetic-partial-rollback';
+  const { assets, approval } = await modules();
+  const asset = await seedAsset(uid);
+  const { proposal } = await approval.createAssetChangeProposal(uid, {
+    assetId: asset.id,
+    baselineVersion: asset.version,
+    fields: ['statement', 'tags'],
+    payload: { statement: '部分回滚目标正文。', tags: ['alpha'] },
+    beforeValues: { statement: asset.statement },
+    before: 'statement', after: 'statement+tags', reason: 'synthetic partial rollback',
+  });
+  const apply = assets.updateAbilityAsset;
+  const intercepted = vi.spyOn(assets, 'updateAbilityAsset').mockImplementationOnce(async (...args) => {
+    const saved = await apply(...args);
+    await approval.decideAssetChangeProposal(uid, proposal.id, 'reject');
+    return saved;
+  });
+  try {
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.rollback).toMatchObject({ status: 'partial', failedFields: ['tags'] });
+    expect(result.message).toContain('未能回滚');
+    const restored = await assets.readAbilityAsset(uid, asset.id);
+    expect(restored.statement).toBe(asset.statement);
+    expect(restored.tags).toEqual(['alpha']);
+  } finally { intercepted.mockRestore(); }
+});
+
+it('reports a failed rollback and persists the recovery state', async () => {
+  const uid = 'synthetic-failed-rollback';
+  const { assets, approval } = await modules();
+  const asset = await seedAsset(uid);
+  const { proposal } = await proposeStatementChange(uid, asset.id, asset.version, '被拒绝但仍留在资产上的修改。');
+  const apply = assets.updateAbilityAsset;
+  let calls = 0;
+  const intercepted = vi.spyOn(assets, 'updateAbilityAsset').mockImplementation(async (...args) => {
+    calls += 1;
+    if (calls === 1) {
+      const saved = await apply(...args);
+      await approval.decideAssetChangeProposal(uid, proposal.id, 'reject');
+      return saved;
+    }
+    throw new Error('synthetic rollback failure');
+  });
+  try {
+    const result = await approval.decideAssetChangeProposal(uid, proposal.id, 'confirm');
+    expect(result.rollback).toMatchObject({ status: 'failed', failedFields: ['statement'] });
+    expect(result.message).toContain('回滚失败');
+    expect((await assets.readAbilityAsset(uid, asset.id)).statement).toBe('被拒绝但仍留在资产上的修改。');
+    const persisted = await approval.readAssetChangeProposal(uid, proposal.id);
+    expect(persisted?.rollback).toMatchObject({ status: 'failed', appliedVersion: expect.any(String) });
   } finally { intercepted.mockRestore(); }
 });
