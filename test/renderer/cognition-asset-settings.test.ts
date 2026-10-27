@@ -101,7 +101,7 @@ describe('资产设置只承接夜间发现', () => {
     expect(discovery).toContain('data-window-field="end"');
     expect(discovery).toContain('data-act="nightly-window-save"');
     expect(discovery).toContain('data-act="nightly-window-reset"');
-    expect(discovery).toContain('<details class="settings-model-form__advanced ca-model-fold">');
+    expect(discovery).toContain('<details class="settings-model-form__advanced">');
     expect(discovery.match(/<details\b/g)).toHaveLength(1);
     expect(discovery.match(/\bca-setting-card\b/g)).toHaveLength(1);
     const windowHeader = discovery.slice(discovery.indexOf('class="ca-advanced-window-head"'), discovery.indexOf('class="ca-window-fields"'));

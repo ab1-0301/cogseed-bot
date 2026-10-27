@@ -15,7 +15,7 @@ describe('系统活动列表与逐项审核', () => {
     loaded.ns.activityController.handleInput({ target: { dataset: { f: 'judgment' }, value: '草稿正文', closest: () => card } });
     const api = { setValue: vi.fn(), destroy: vi.fn() };
     const filters = { querySelector: () => ({ _uiSelectApi: api }) };
-    const root = { querySelectorAll: () => [], querySelector: (selector: string) => selector === '.ca-activity-selects' ? filters : null };
+    const root = { querySelectorAll: () => [], querySelector: (selector: string) => selector === '[data-activity-selects]' ? filters : null };
     let callbacks: Record<string, (value: string) => Promise<void>> = {};
     loaded.window._aiSelectMount = vi.fn();
     loaded.window.hydrateUiFormSelects = (_root: unknown, handlers: typeof callbacks) => { callbacks = handlers; return [api]; };

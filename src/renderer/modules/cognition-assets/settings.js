@@ -419,7 +419,7 @@
   function advancedControls() {
     const { T, esc } = NS;
     return `<section class="ca-advanced-card" data-settings-disclosure="advanced">
-      <details class="settings-model-form__advanced ca-model-fold">
+      <details class="settings-model-form__advanced">
         <summary><span>${esc(T('cognition.settings_advanced_features', '高级功能'))}</span><span class="note ca-model-fold-meta">${esc(T('cognition.settings_advanced_meta', '模型顺序与每日运行窗口'))}</span></summary>
         <div class="ca-setting-body ca-advanced-body">${modelControls()}${windowControls()}</div>
       </details>
