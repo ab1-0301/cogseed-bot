@@ -374,7 +374,7 @@
     windowError = '';
     NS.notify();
     try {
-      await NS.actions.updateCaptureSettings({ nightlyStart: start, nightlyEnd: end });
+      await NS.actions.updateCaptureSettings({ nightlyStart: start, nightlyEnd: end }, { silent: true });
       windowDraft = null;
       NS.toast(successMessage || T('cognition.settings_window_saved', '已保存，下一轮生效。'), 'success');
     } catch {

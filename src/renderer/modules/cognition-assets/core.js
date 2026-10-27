@@ -2465,7 +2465,7 @@
       await loadBlocks(['inbox', 'assets', 'candidates'], true);
       return result;
     },
-    async updateCaptureSettings(patch) {
+    async updateCaptureSettings(patch, options = {}) {
       const result = await api.call('recall.captures.settings.update', patch);
       if (typeof patch.autoApproval === 'boolean' && result?.settings?.autoApproval !== patch.autoApproval) {
         throw new Error(T('cognition.settings_auto_save_unconfirmed', '未收到自动批准设置的有效保存结果，请刷新页面核对。'));
@@ -2474,7 +2474,7 @@
         throw new Error(T('cognition.settings_nightly_model_save_error', '未能保存模型列表，请重试。'));
       }
       store.captureSettings = (result && result.settings) || store.captureSettings;
-      toast(T('common.saved', '已保存'));
+      if (!options?.silent) toast(T('common.saved', '已保存'));
       await NS.reload();
     },
     async stopNightlyScan() { await api.call('recall.captures.sweep.stop', {}); await NS.reload(); },

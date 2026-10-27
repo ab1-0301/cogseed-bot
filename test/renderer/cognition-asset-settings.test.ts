@@ -138,12 +138,12 @@ describe('每日运行窗口校验', () => {
     expect(updateCaptureSettings).not.toHaveBeenCalled();
 
     await policy.windowAction('nightly-window-save', null, rootFor('22:00', '06:00'));
-    expect(updateCaptureSettings).toHaveBeenCalledWith({ nightlyStart: '22:00', nightlyEnd: '06:00' });
+    expect(updateCaptureSettings).toHaveBeenCalledWith({ nightlyStart: '22:00', nightlyEnd: '06:00' }, { silent: true });
     expect(NS.toast).toHaveBeenCalledWith('已保存，下一轮生效。', 'success');
 
     updateCaptureSettings.mockClear();
     await policy.windowAction('nightly-window-reset', null, rootFor('22:00', '06:00'));
-    expect(updateCaptureSettings).toHaveBeenCalledWith({ nightlyStart: '02:00', nightlyEnd: '06:00' });
+    expect(updateCaptureSettings).toHaveBeenCalledWith({ nightlyStart: '02:00', nightlyEnd: '06:00' }, { silent: true });
     expect(NS.toast).toHaveBeenLastCalledWith('已恢复默认，下一轮生效。', 'success');
   });
   it('跨午夜输入原样呈现，保存失败保留可读错误', async () => {
