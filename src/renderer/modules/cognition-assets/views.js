@@ -3070,20 +3070,16 @@
       controls: runtimePill,
       bodyHtml: `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}<div class="actions">${btn(T('cognition.settings_view_run_suggestions', '查看本轮建议'), 'go-run-review', { small: true, disabled: !receipt?.runId })}${btn(T('cognition.settings_view_all_suggestions', '查看全部建议'), 'go-review', { small: true })}</div>`,
     });
-    return `<section class="ca-settings-page">${hero(
-      T('cognition.organize_settings_title', '资产设置'),
-      T('cognition.settings_nightly_confirmation_flow', '从对话中发现新认知，整理已有认知与本体；在认知生长查看建议和处理结果。'),
-    )}<div class="ca-settings-shell">
+    return `<section class="ca-settings-page"><div class="ca-settings-shell">
       <div class="ca-settings-cards" aria-label="${esc(T('cognition.settings_policy_label', '认知资产设置'))}">
         <div id="ca-settings-organize" tabindex="-1">${NS.assetSettings.settingCard({
           title: T('cognition.settings_discovery_title', '夜间发现'),
           hint: T('cognition.settings_discovery_hint', '检查新对话与新增消息，巡检已有认知与本体，包括内容合并与拆分。'),
-          controls: `${discoveryPill}${switchHtml(T('cognition.settings_discovery_switch', '允许夜间发现'), nightlyOn, 'nightly-toggle', stateUnknown)}${scanButton}${discovery.state === 'running' ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : ''}`,
-          bodyHtml: `<p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。窗口内启动，错过不补扫。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p><p class="note">${esc(T('cognition.settings_organization_hint', '没有新对话时，巡检已有认知与本体，给出整理、冲突或建议复核的提醒。建议经你确认后保存；连续 3 个模型处理任务失败时停止本轮，保留进度。'))}</p>`,
+          controls: `${discoveryPill}${switchHtml(T('cognition.settings_discovery_switch', '允许夜间发现'), nightlyOn, 'nightly-toggle', stateUnknown)}`,
+          bodyHtml: `<div class="ca-discovery-row"><div class="ca-discovery-copy"><p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。窗口内启动，错过不补扫。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p><p class="note">${esc(T('cognition.settings_organization_hint', '没有新对话时，巡检已有认知与本体，给出整理、冲突或建议复核的提醒。建议经你确认后保存；连续 3 个模型处理任务失败时停止本轮，保留进度。'))}</p></div><div class="ca-setting-head-ctl ca-discovery-actions">${scanButton}${discovery.state === 'running' ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : ''}</div></div>${NS.assetSettings.advancedControls()}`,
         })}</div>
         ${NS.assetSettings.autoApprovalControls()}
         ${runtimeCard}
-        ${NS.assetSettings.advancedControls()}
       </div>
     </div></section>`;
   }
@@ -3529,6 +3525,7 @@
     const activityRenderState = route.name === 'activity' ? NS.activityController?.captureRenderState(previousScroll) : null;
     const libraryRenderState = route.name === 'overview' ? NS.library?.captureRenderState(previousScroll) : null;
     NS.library?.closeFilters();
+    NS.activityController?.closeFilters();
     const sameRoute = lastRenderKey === key && !!previousScroll;
     const restoreScroll = sameRoute ? previousScroll.scrollTop : 0;
     const disclosureSelectors = ['.ca-asset-page .ca-detail-history', '.ca-asset-page .ca-detail-governance', '.ca-asset-page .ca-asset-edit-advanced'];
@@ -3608,8 +3605,14 @@
     const tabsNavHtml = `<nav class="ca-tabs sidebar-nav" id="ca-tabs-nav" aria-label="${navAria}">${tabsInner}</nav>`;
     // 统一页面 header（specs/008 D12）：标题跟随当前页签。
     const activeTabMeta = NS.TABS.find((tab) => tab.id === activeTab) || NS.TABS[0];
+    const pageDescriptions = {
+      overview: ['cognition.library_intro', '查找已保存的内容，理解依据，再决定如何使用。'],
+      activity: ['cognition.activity_page_hint', '集中浏览建议，逐项核对后处理。'],
+      settings: ['cognition.settings_nightly_confirmation_flow', '从对话中发现新认知，整理已有认知与本体；在认知生长查看建议和处理结果。'],
+    };
+    const description = !route.captureId && pageDescriptions[route.name];
     const pageHeaderHtml = typeof window.uiPageHeader === 'function'
-      ? window.uiPageHeader({ title: T(activeTabMeta.titleKey, activeTabMeta.title) })
+      ? window.uiPageHeader({ title: T(activeTabMeta.titleKey, activeTabMeta.title), ...(description ? { meta: T(...description) } : {}) })
       : '';
     const bannerSlot = document.getElementById('ca-banner-slot');
     const main = document.getElementById('ca-scroll');
@@ -3671,7 +3674,10 @@
     }
     if (scrollRoot && restoreScroll) scrollRoot.scrollTop = restoreScroll;
     else if (scrollRoot && ['activity', 'overview'].includes(route.name)) scrollRoot.scrollTop = 0;
-    if (route.name === 'activity') NS.activityController?.restoreRenderState(scrollRoot, activityRenderState);
+    if (route.name === 'activity') {
+      NS.activityController?.hydrateFilters(scrollRoot);
+      NS.activityController?.restoreRenderState(scrollRoot, activityRenderState);
+    }
     if (route.name === 'overview') {
       NS.library?.hydrateFilters(scrollRoot);
       NS.library?.restoreRenderState(scrollRoot, libraryRenderState);

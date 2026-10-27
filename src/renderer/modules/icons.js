@@ -33,6 +33,7 @@
   }
 
   const UI_ICONS = {
+    'grip-vertical': '<circle cx="9" cy="5" r="1" fill="currentColor" stroke="none"></circle><circle cx="15" cy="5" r="1" fill="currentColor" stroke="none"></circle><circle cx="9" cy="12" r="1" fill="currentColor" stroke="none"></circle><circle cx="15" cy="12" r="1" fill="currentColor" stroke="none"></circle><circle cx="9" cy="19" r="1" fill="currentColor" stroke="none"></circle><circle cx="15" cy="19" r="1" fill="currentColor" stroke="none"></circle>',
     mail: '<rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3 6 9 7 9-7"></path>',
     search: '<circle cx="11" cy="11" r="7"></circle><path d="m21 21-4.3-4.3"></path>',
     // 新建会话场景图标（index.html data-ui-icon="target"）：同心圆靶心。

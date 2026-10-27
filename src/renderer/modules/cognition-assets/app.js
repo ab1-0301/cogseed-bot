@@ -530,6 +530,11 @@
       // 原生下拉的最终选择也写入草稿，覆盖只派发 change 的输入路径。
       if (event.target?.matches?.('.ca-activity-detail select[data-f]')) NS.activityController?.handleInput(event);
     });
+    root.addEventListener('dragstart', event => NS.assetSettings.modelDragStart(event, root));
+    root.addEventListener('dragover', event => NS.assetSettings.modelDragOver(event, root));
+    root.addEventListener('drop', event => { void NS.assetSettings.modelDrop(event, root); });
+    root.addEventListener('dragend', () => NS.assetSettings.clearModelDrag(root));
+    root.addEventListener('keydown', event => { void NS.assetSettings.modelSortKeydown(event, root); });
     root.addEventListener('keydown', async (event) => {
       if (NS.activityController && await NS.activityController.handleKeydown(event)) return;
       if (event.isComposing || event.keyCode === 229 || (event.key !== 'Enter' && event.key !== ' ')) return;

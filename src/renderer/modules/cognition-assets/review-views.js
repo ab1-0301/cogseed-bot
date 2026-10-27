@@ -14,7 +14,7 @@
   if (!NS) return;
   const { T, esc, fmtDate } = NS;
   const S = NS.store;
-  const { btn, hero, empty, chip } = NS.ui;
+  const { btn, empty, chip } = NS.ui;
   const {
     evidenceMostlyUnavailable,
     title: candidateTitle,
@@ -184,6 +184,8 @@
   let activityRendered = false;
   let activityWasNarrow = false;
   let activityQueryTimer;
+  let activityFilterApis = [];
+  let activityFilterFocus = '';
   const candidateFields = { contentCategory: 'contentCategory', judgment: 'judgment', value: 'value', uncertainty: 'uncertainty', summary: 'summary', scope: 'suggestedScope', applicable: 'applicableWhen', forbidden: 'forbiddenWhen' };
   const narrowActivity = () => !!window.matchMedia && window.matchMedia('(max-width: 1100px), (max-height: 500px)').matches;
   function focusAfterFrame(run) {
@@ -357,7 +359,7 @@
     const filterCounts = { all: filterSource.length };
     for (const row of filterSource) filterCounts[row.kind || 'add'] = (filterCounts[row.kind || 'add'] || 0) + 1;
     const filterDefs = [
-      ['all', T('cognition.activity_filter_all', '全部')],
+      ['all', T('cognition.activity_filter_all_types', '全部类型')],
       ['add', T('cognition.activity_filter_add', '新增')],
       ['update', T('cognition.activity_filter_update', '更新')],
       ['organize', T('cognition.activity_filter_organize', '整理')],
@@ -387,11 +389,12 @@
     const showDetail = !!selected || !!route.approvalId;
     if (!showDetail) activityExpanded = false;
     const showDrawer = isNarrow && showDetail && activityDrawer;
-    const filterHtml = `<div class="ca-activity-filters"${showDrawer ? ' inert' : ''} role="group" aria-label="${esc(T('cognition.activity_filters', '建议类型'))}">${filterDefs.map(([key, label]) => btn(`${label} ${filterCounts[key] || 0}`, 'activity-filter', {
-      small: true, className: activeFilter === key ? 'is-active' : '', data: { id: key },
-    })).join('')}</div>`;
     const failed = S.candidatesError || S.inboxError;
     const incomplete = failed || S.loading || model.runUnavailable;
+    const count = value => incomplete ? T('cognition.activity_count_unknown', '待核对') : String(value);
+    const viewOptions = ['attention', 'done'].map((value, index) => ({ value,
+      label: `${T(index ? 'cognition.activity_done' : 'cognition.activity_attention', index ? '已处理' : '需要关注')} ${count(index ? model.done.length : model.attention.length)}` }));
+    const typeOptions = filterDefs.map(([value, label]) => ({ value, label: `${label} ${count(filterCounts[value] || 0)}` }));
     const listEmpty = failed
       ? empty(T('cognition.review_load_failed_title', '清单没能读取'), T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。'), { label: T('common.retry', '重试'), attrs: { 'data-act': 'refresh' } })
       : S.loading
@@ -421,12 +424,10 @@
     const mirrorIds = html => html.replace(/\s(id|for|aria-controls)="([^"]+)"/g, (_, name, value) => ` ${name}="${value}-mirror"`);
     const expandHtml = showDetail && activityExpanded ? `<div class="ca-detail-expand" role="dialog" aria-modal="true" aria-label="${esc(T('cognition.detail_expand', '展开详情'))}"><div class="ca-detail-expand-panel">${activityCard('expanded')}</div></div>` : '';
     const detailHtml = !showDetail ? '' : activityExpanded ? `<div class="ca-detail-mirror" data-detail-mirror="true" inert>${mirrorIds(activityCard('mirror'))}</div>` : activityCard('panel');
-    return `<section class="ca-activity-page">${expandHtml}${hero(T('cognition.tab_activity', '认知生长'), T('cognition.activity_page_hint', '集中浏览建议，逐项核对后处理。'))}
+    return `<section class="ca-activity-page">${expandHtml}
       ${route.activityRunId ? `<p class="note">${esc(T('cognition.activity_run_only', '正在查看本轮建议。'))} ${btn(T('cognition.settings_view_all_suggestions', '查看全部建议'), 'go-review', { small: true })}</p>` : ''}
-      <p class="note">${esc(T('cognition.activity_save_is_not_use', '保存不代表任务已采用。'))}</p>
-      <div class="ca-activity-tabs" ${showDrawer ? 'inert' : ''} role="tablist" aria-label="${esc(T('cognition.activity_views', '活动视角'))}">${['attention', 'done'].map((view, index) => window.uiButton({ label: T(index ? 'cognition.activity_done' : 'cognition.activity_attention', index ? '已处理' : '需要关注') + ' ' + (incomplete ? T('cognition.activity_count_unknown', '待核对') : index ? model.done.length : model.attention.length), className: processed === !!index ? 'is-active' : '', attrs: { role: 'tab', 'aria-selected': String(processed === !!index), 'data-act': 'activity-tab', 'data-id': view } })).join('')}</div>
-      ${filterHtml}
-      <div class="ca-activity-toolbar" ${showDrawer ? 'inert' : ''}><div class="ca-prototype-search">${window.uiIconHtml('cognition-search')}${window.uiInput({ id: 'ca-activity-query', type: 'search', value: route.activityQuery || '', placeholder: T('cognition.activity_search_placeholder', '搜索标题、摘要或适用范围'), attrs: { 'aria-label': T('cognition.activity_search', '搜索变化内容或适用范围') } })}</div>${route.activityQuery ? btn(T('cognition.activity_clear_search', '清空搜索'), 'activity-clear', { small: true }) : ''}<span class="ca-activity-sync" ${failed ? 'role="alert"' : 'role="status"'}>${esc(S.loading ? T('cognition.activity_loading', '正在读取活动…') : failed ? T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。') : T('cognition.activity_updated', '已更新'))}</span>${btn(T(failed ? 'common.retry' : 'common.refresh', failed ? '重试' : '刷新'), 'refresh', { small: true })}</div>
+      <div class="ca-activity-toolbar" ${showDrawer ? 'inert' : ''}><div class="ca-prototype-search">${window.uiIconHtml('cognition-search')}${window.uiInput({ id: 'ca-activity-query', type: 'search', value: route.activityQuery || '', placeholder: T('cognition.activity_search_placeholder', '搜索标题、摘要或适用范围'), attrs: { 'aria-label': T('cognition.activity_search', '搜索变化内容或适用范围') } })}</div>${route.activityQuery ? btn(T('cognition.activity_clear_search', '清空搜索'), 'activity-clear', { small: true }) : ''}</div>
+      <div class="ca-library-filters ca-activity-selects" ${showDrawer ? 'inert' : ''}><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-view-filter', ariaLabel: T('cognition.activity_views', '活动视角'), value: processed ? 'done' : 'attention', options: viewOptions })}</div><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-kind-filter', ariaLabel: T('cognition.activity_filters', '建议类型'), value: activeFilter, options: typeOptions })}</div><div class="ca-library-refresh"><span class="note ca-activity-sync" ${failed ? 'role="alert"' : 'role="status"'}>${esc(S.loading ? T('cognition.activity_loading', '正在读取活动…') : failed ? T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。') : T('cognition.activity_updated', '已更新'))}</span>${btn(T(failed ? 'common.retry' : 'common.refresh', failed ? '重试' : '刷新'), 'refresh', { small: true })}</div></div>
       <div class="ca-activity-layout"><div class="ca-activity-list" ${showDrawer ? 'inert' : ''}><div class="ca-activity-table-wrap">${table}</div><div class="ca-activity-pagination"><span>${esc(T('cognition.activity_pagination', '每页 50 条 · 第 {start}–{end} 条 / 共 {total} 条（合并后）', { start: String(all.length ? page * ACTIVITY_PAGE_SIZE + 1 : 0), end: String(Math.min(all.length, (page + 1) * ACTIVITY_PAGE_SIZE)), total: incomplete ? T('cognition.activity_count_unknown', '待核对') : String(all.length) }))}</span><div>${btn(T('common.previous', '上一页'), 'activity-page-select', { id: String(page - 1), small: true, disabled: page === 0 })}<span>${page + 1} / ${pages}</span>${btn(T('common.next', '下一页'), 'activity-page-select', { id: String(page + 1), small: true, disabled: page + 1 >= pages })}</div></div></div>${detailHtml}</div>${showDrawer && !activityExpanded ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-activity-scrim', attrs: { 'data-act': 'activity-close', 'aria-label': T('common.close', '关闭'), tabindex: '-1' } }) : ''}</section>`;
   }
 
@@ -449,6 +450,37 @@
   NS.activityController = {
     handledActions: ACTIVITY_ACTIONS,
     writeActions: ACTIVITY_WRITE_ACTIONS,
+    closeFilters() {
+      for (const api of activityFilterApis) typeof api.destroy === 'function' ? api.destroy() : api.close();
+      activityFilterApis = [];
+    },
+    hydrateFilters(root) {
+      if (!root?.querySelectorAll || typeof window._aiSelectMount !== 'function') return;
+      const filters = root.querySelector?.('.ca-activity-selects');
+      if (!filters) return;
+      const change = async (id, value) => {
+        const isView = id === 'ca-activity-view-filter';
+        const previous = isView ? (S.route.activityView === 'done' || S.route.activityDone === '1' ? 'done' : 'attention') : String(S.route.activityFilter || 'all');
+        if (activityQueryTimer) { window.clearTimeout(activityQueryTimer); activityQueryTimer = undefined; }
+        if (!(await mayLeaveActivity())) {
+          filters.querySelector?.(`#${id}`)?._uiSelectApi?.setValue(previous);
+          return;
+        }
+        activitySelection = ''; activityDrawer = false;
+        activityFilterFocus = id;
+        const patch = isView ? { activityView: value, activityDone: value === 'done' ? '1' : '', activityPage: '', activityQuery: '' }
+          : { activityFilter: value, activityPage: '' };
+        NS.router.go(activityRoute(patch), { replace: true });
+      };
+      const callbacks = {};
+      for (const id of ['ca-activity-view-filter', 'ca-activity-kind-filter']) callbacks[id] = value => change(id, value);
+      activityFilterApis = window.hydrateUiFormSelects(filters, callbacks);
+      if (activityFilterFocus) {
+        const id = activityFilterFocus;
+        activityFilterFocus = '';
+        root.querySelector?.(`#${id} .ai-select-trigger`)?.focus({ preventScroll: true });
+      }
+    },
     // An explicit conversation deep link is an open-detail action, unlike a
     // default list selection or a desktop-to-narrow resize.
     openLinkedDetail() {

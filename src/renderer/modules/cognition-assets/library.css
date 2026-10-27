@@ -10,6 +10,10 @@
 #ca-root .ca-app .ca-library-filter { display:flex; align-items:center; gap:var(--space-2); font-size:var(--font-size-2); color:var(--ca-ink2); }
 #ca-root #ca-scroll.ca-layout-overview .ca-library-page > .hero { display:block; flex:none; margin:0; padding:0; border:0; background:transparent; }
 #ca-root .ca-app .ca-library-filter .ui-select-host { min-width:148px; }
+#ca-root .ca-app .ca-library-refresh { display:flex; align-items:center; gap:var(--space-3); margin-inline-start:auto; }
+#ca-root .ca-app .ca-library-refresh > .ui-button { height:var(--control-height); min-height:var(--control-height); padding:0 var(--space-3); font-size:var(--font-size-ui); line-height:1.5; }
+#ca-root .ca-app .ca-library-refresh > .note { margin:0; color:var(--ca-ink2); font-size:var(--font-size-2); }
+#ca-root .ca-app .ca-library-refresh > .note[role="alert"] { color:var(--color-danger); }
 #ca-root .ca-app .ca-library-select { min-width:130px; max-width:220px; height:34px; border:1px solid var(--ca-line); border-radius:var(--radius-control); background:var(--ca-card); padding:0 var(--space-2); color:var(--ca-ink); font:inherit; }
 #ca-root .ca-app .ca-library-layout { display:grid; grid-template-columns:minmax(0,1fr) 400px; gap:var(--space-5); flex:1; min-height:0; }
 #ca-root .ca-app .ca-library-layout:not(:has(.ca-library-detail)) { grid-template-columns:minmax(0,1fr); }
