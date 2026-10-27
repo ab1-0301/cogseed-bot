@@ -11183,6 +11183,23 @@ function _mountWakeRequestCards(host, message, opts = {}) {
   try { _updateChatInputReserve(); } catch (_) {}
 }
 
+async function _wakeRequestStillPending(cid, requestId) {
+  // The card is not proof the request exists: `wake_requests` is frozen onto the
+  // message record at creation, so a card outlives a request the backend no longer
+  // has (another instance rewrote wake-state.json, or the request expired).
+  // Unknown answers keep the card — never hide an approval that may still be live.
+  try {
+    const res = await apiFetch(`/api/conversations/${encodeURIComponent(cid)}/wake-requests`);
+    const data = await res.json();
+    if (!data?.ok || !Array.isArray(data.requests)) return true;
+    return data.requests.some((candidate) => String(candidate?.id || '') === String(requestId)
+      && String(candidate?.status || 'pending') === 'pending');
+  } catch (err) {
+    _convLog.warn('wake request refresh failed', (err && err.message) || String(err));
+    return true;
+  }
+}
+
 async function _resolveWakeRequest(card, request, cid, decision) {
   if (!card || card.dataset.busy === '1') return;
   card.dataset.busy = '1';
@@ -11214,10 +11231,23 @@ async function _resolveWakeRequest(card, request, cid, decision) {
     }
   } catch (err) {
     observer?.abort?.();
+    _convLog.warn('wake decision failed', (err && err.message) || String(err));
+    // Say what actually failed. A generic "processing failed" left the tester with
+    // no way to tell a stale card from a real backend error (2026-10-21).
+    const reason = String((err && err.message) || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!(await _wakeRequestStillPending(cid, request.id))) {
+      // There is no such request any more: the card is a stale snapshot. Retire it
+      // and let the live pending list re-align, instead of letting the user click a
+      // permanently failing approval.
+      card.remove();
+      _pruneWakeRequestHost(_wakeRequestHost(cid, { create: false }));
+      try { await uiAlert(reason ? t('p3394.wake.stale_reason', { reason }) : t('p3394.wake.stale')); } catch (_) {}
+      void _hydratePendingWakeRequests(cid);
+      return;
+    }
     card.dataset.busy = '';
     for (const button of card.querySelectorAll('button')) button.disabled = false;
-    _convLog.warn('wake decision failed', (err && err.message) || String(err));
-    try { await uiAlert(t('p3394.wake.failed')); } catch (_) {}
+    try { await uiAlert(reason ? t('p3394.wake.failed_reason', { reason }) : t('p3394.wake.failed')); } catch (_) {}
   }
 }
 
