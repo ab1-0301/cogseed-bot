@@ -182,6 +182,12 @@ initLogger();
 const log = createLogger('cogseed');
 const marketplaceBootLog = createLogger('marketplace_boot');
 
+// Make SIGTERM / SIGINT / SIGHUP a first-class quit path instead of relying on
+// Electron's internal signal handling: 信号 → app.quit() → 有界 before-quit →
+// watchdog。没有这段时，一次挂住的 flush 就能让进程只能被 kill -9（CLIENT-1）。
+import { QUIT_PHASE_TIMEOUT_MS, QUIT_WATCHDOG_MS, createQuitWatchdog, installQuitSignalHandlers, withDeadline } from './util/quit-guard';
+installQuitSignalHandlers({ log, onSignal: () => app.quit() });
+
 // Replay any pin / migration warnings buffered by install-data-root
 // (which runs before logger.ts can be imported) into the daily log.
 import { flushEarlyDiagnostics } from './install-data-root.cjs';
@@ -1692,7 +1698,11 @@ if (!gotLock) {
       },
       openConversation: openConversationFromTaskNotification,
     });
-    app.once('before-quit', stopTaskNotifications);
+    // ---------------------------------------------------------------------
+    // 退出时的"停表"钩子。全部是同步的 stop 函数，聚合到一个 before-quit
+    // 监听器上注册——见下方聚合器处的说明。
+    const quitStopHooks: Array<() => void> = [];
+    quitStopHooks.push(stopTaskNotifications);
     // 托盘只在 macOS/Windows 上启动：只有这两个平台有可用的呼出入口（Windows 的
     // `right-click`、macOS 的 contextMenu；`popUpContextMenu` 本身也是 darwin/win32
     // 限定）。Linux 上偏好默认是开的、`isAvailable()` 会返回 true，close 就会把
@@ -1758,20 +1768,20 @@ if (!gotLock) {
       });
     }
     const stopRecallCapture = startRecallCaptureOrchestrator();
-    app.once('before-quit', stopRecallCapture);
+    quitStopHooks.push(stopRecallCapture);
     void startKstarClosureOrchestrators().then((stoppers) => {
       kstarClosureStoppers = stoppers;
     });
-    app.once('before-quit', () => { for (const stop of kstarClosureStoppers) stop(); });
+    quitStopHooks.push(() => { for (const stop of kstarClosureStoppers) stop(); });
     const stopGroupChatRecallTerminalProofs = startGroupChatRecallTerminalProofs();
-    app.once('before-quit', stopGroupChatRecallTerminalProofs);
+    quitStopHooks.push(stopGroupChatRecallTerminalProofs);
     // Promoted (background) CLI runs outlive their turn on purpose, so nothing in
     // the dispatch path can reach them any more — and Node would refuse to exit
     // while their children live. Stop their process trees here; each one's
     // detached continuation still records the terminal state afterwards.
-    app.once('before-quit', () => { killAllPromotedRuns('app-quit'); });
+    quitStopHooks.push(() => { killAllPromotedRuns('app-quit'); });
     const stopTaskAutoArchive = startTaskAutoArchiveOrchestrator();
-    app.once('before-quit', stopTaskAutoArchive);
+    quitStopHooks.push(stopTaskAutoArchive);
     // 会议产物沉淀：订阅会议域环节完成事件，把四件套（转写 / 纠错转写 / 纪要 / 待办）
     // 即时落进知识库并入队索引（specs/009-meeting-output-archive）。
     // 与上面的 task-auto-archive 并列但触发源不同：后者靠任务终态 + 产物登记，
@@ -1780,18 +1790,27 @@ if (!gotLock) {
     const stopMeetingPrecipitation = startMeetingPrecipitationOrchestrator({
       onFailure: rememberPrecipitationFailure,
     });
-    app.once('before-quit', stopMeetingPrecipitation);
+    quitStopHooks.push(stopMeetingPrecipitation);
     // 兜底路径：任务终态（completed / cancelled）重试此前的失败项。
     // 刻意订阅**同一个** subscribeTaskTerminals —— bus 已是终态事件的既有出口，
     // 会议域不必自己造一套。
     const stopMeetingTerminalSweep = startMeetingTerminalSweep({
       subscribeTerminals: (listener) => subscribeTaskTerminals((ev) => listener(ev)),
     });
-    app.once('before-quit', stopMeetingTerminalSweep);
+    quitStopHooks.push(stopMeetingTerminalSweep);
     // 产物登记 → 知识库沉淀（主路径）。`publish_outputs` 是模型声明产出的唯一入口，
     // 与具体 Agent/技能无关；真机实测三次发布三次命中（见 verification-evidence.md）。
     const stopProducedOutputsPrecipitation = startProducedOutputsPrecipitation();
-    app.once('before-quit', stopProducedOutputsPrecipitation);
+    quitStopHooks.push(stopProducedOutputsPrecipitation);
+    // 聚合注册：此前这里是 9 个 `app.once`，加上 connectors / terminal 两个模块级钩子
+    // 与主退出处理器，每次启动都超过 EventEmitter 默认 10 个监听器的上限，于是每次启动
+    // 刷一条 `MaxListenersExceededWarning: 11 before-quit listeners`（CLIENT-1 的关联
+    // 线索）。这些 stop 函数都是同步的，聚合成一个监听器语义不变：一次退出只跑一次。
+    app.once('before-quit', () => {
+      for (const stop of quitStopHooks.splice(0)) {
+        try { stop(); } catch (err) { log.warn('quit stop hook failed', { error: (err as Error).message }); }
+      }
+    });
     clientConfigFeature.clientConfig.subscribeAll((keys) => {
       ipc.broadcastToRenderer('client-config:changed', { keys });
     });
@@ -2100,6 +2119,15 @@ if (!gotLock) {
   });
 
   // Flush pending search-index writes + close KB vector DBs before exit.
+  //
+  // 退出**有界**：每个阶段有预算，整体还有 watchdog（`util/quit-guard.ts`）。此前这里只有
+  // 一个整体 promise——任一阶段永不 settle，`preventDefault()` 就再也没被撤销，进程只能
+  // 被 kill -9（CLIENT-1 的实测现象：收到 SIGTERM 后只剩一个空闲主线程）。
+  const quitWatchdog = createQuitWatchdog({
+    forceExit: () => app.exit(0),
+    log,
+    ms: QUIT_WATCHDOG_MS,
+  });
   let shutdownFlushed = false;
   let shutdownPromise: Promise<void> | null = null;
   app.on('before-quit', async (e) => {
@@ -2109,12 +2137,20 @@ if (!gotLock) {
     // 也会在 Windows 留下残影（`stop()` 幂等，重复调用无害）。
     backgroundRun?.stop();
     backgroundRun = null;
-    if (shutdownFlushed) return;
+    if (shutdownFlushed) {
+      // 第二次进入必须**放行**：这一次是 flush 完成后重新发起的退出，preventDefault
+      // 会把进程留在这里（实测：没有这条日志时，8 s 后只剩 watchdog 的强制退出）。
+      log.info('before-quit re-entered after flush; letting the quit proceed');
+      return;
+    }
     e.preventDefault();
+    // 从这一次 preventDefault 起，进程就不得无限期留在退出流程里：阶段预算 +
+    // watchdog 同时生效，任何一处挂住都会在 8 s 内以 `app.exit(0)` 结束。
+    quitWatchdog.arm();
     if (shutdownPromise) return shutdownPromise;
+    const quitStartedAt = Date.now();
     shutdownPromise = Promise.resolve().then(async () => {
-      try { await searchFeature.flushAll(); }
-      catch (err) { createLogger('search').warn('final flush failed', { error: (err as Error).message }); }
+      await withDeadline('search index flush', QUIT_PHASE_TIMEOUT_MS, () => searchFeature.flushAll(), log);
       try {
         const kb = await import('./features/kb_vector');
         kb.closeAllKb();
@@ -2122,11 +2158,18 @@ if (!gotLock) {
       // Keep Electron alive until the bridge and every managed external gateway
       // process tree have completed their graceful shutdown.
       await Promise.allSettled([
-        stopP3394Bridge(),
-        import('./features/p3394_bridge/external-gateways').then((m) => m.stopAllExternalGateways()),
+        withDeadline('p3394 bridge', QUIT_PHASE_TIMEOUT_MS, () => stopP3394Bridge(), log),
+        import('./features/p3394_bridge/external-gateways').then((m) =>
+          withDeadline('p3394 gateways', QUIT_PHASE_TIMEOUT_MS, () => m.stopAllExternalGateways(), log)),
       ]);
       shutdownFlushed = true;
-      app.quit();
+      log.info('shutdown complete; resuming quit', { ms: Date.now() - quitStartedAt });
+      // **必须异步重新发起退出**。在 `before-quit` 的派发过程中同步调用 `app.quit()`
+      // 会重入同一次退出（Electron 的 quit 不是可重入的），本次 `preventDefault()`
+      // 的取消随后生效，进程就再也没有第二次机会退出——实测：阶段全部完成后进程仍存活，
+      // 直到 watchdog 在 8 s 后强制 `app.exit(0)`。`setImmediate` 让新的退出循环从
+      // 一个干净的宏任务开始。
+      setImmediate(() => { app.quit(); });
     });
     await shutdownPromise;
   });
