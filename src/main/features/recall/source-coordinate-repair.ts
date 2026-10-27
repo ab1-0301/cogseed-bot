@@ -25,7 +25,7 @@ import { getMessagesPage } from '../chats';
 import { isCognitionSourceEnabled } from './source-control';
 import { cognitionMessageSourceId } from './source-identity';
 import { recallJsonRecordPath } from './paths';
-import { createRecallCollectionReader, writeRecallJsonRecord } from './store';
+import { createRecallCollectionReader, readRecallJsonRecord, writeRecallJsonRecord } from './store';
 import type { RecallJsonRecord } from './types';
 import type { CognitionSourceRef } from './source-service';
 
@@ -43,6 +43,8 @@ const COLLECTION_REF_FIELDS: ReadonlyArray<{ collection: string; fields: readonl
 ];
 
 export interface RecallSourceCoordinateRepairStats {
+  /** 上一轮已全部补完并落标记，本轮只做标记判断、未扫描。 */
+  skipped: boolean;
   scannedRecords: number;
   updatedRecords: number;
   /** 补齐或补全坐标的引用数（无版本→加 locator+版本；缺一件→补缺的那件）。 */
@@ -53,6 +55,10 @@ export interface RecallSourceCoordinateRepairStats {
   skippedRemovedRefs: number;
   failedRecords: number;
 }
+
+/** 补完落标记：残留未决/跳过/失败时为下次启动保留重试，不落标记。 */
+const MARKER_COLLECTION = 'capture-settings';
+const MARKER_ID = 'source-coordinate-repair-v1';
 
 const isContentVersion = (value: unknown): value is string =>
   typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
@@ -169,9 +175,15 @@ async function listRecordIds(userId: string, collection: string, reader: ReturnT
 
 /** 对五个集合各跑一遍坐标补全；任何一条记录的失败都不阻断其余记录。 */
 export async function repairRecallSourceCoordinates(userId: string): Promise<RecallSourceCoordinateRepairStats> {
-  const stats: RecallSourceCoordinateRepairStats = { scannedRecords: 0, updatedRecords: 0,
+  const stats: RecallSourceCoordinateRepairStats = { skipped: false, scannedRecords: 0, updatedRecords: 0,
     repairedRefs: 0, unresolvedRefs: 0, skippedRemovedRefs: 0, failedRecords: 0 };
   if (!safeId(userId)) return stats;
+  const marker = await readRecallJsonRecord(userId, MARKER_COLLECTION, MARKER_ID).catch(() => undefined);
+  if (marker) {
+    stats.skipped = true;
+    log.info('source coordinate repair skipped (already clean)', { userId: maskId(userId) });
+    return stats;
+  }
   const messageIndex = createMessageIndexCache(userId);
   for (const { collection, fields } of COLLECTION_REF_FIELDS) {
     const reader = createRecallCollectionReader(userId, collection);
@@ -186,6 +198,11 @@ export async function repairRecallSourceCoordinates(userId: string): Promise<Rec
           recordId: maskId(id), error: logErrorRef(error as Error) });
       }
     }
+  }
+  if (!stats.unresolvedRefs && !stats.skippedRemovedRefs && !stats.failedRecords) {
+    await writeRecallJsonRecord(userId, MARKER_COLLECTION, MARKER_ID, { schemaVersion: 1, ownerId: userId,
+      id: MARKER_ID, repairedRefs: stats.repairedRefs, repairedAt: new Date().toISOString() } as RecallJsonRecord)
+      .catch((error) => log.warn('source coordinate repair marker write failed', { userId: maskId(userId), error: logErrorRef(error as Error) }));
   }
   if (stats.repairedRefs || stats.unresolvedRefs || stats.skippedRemovedRefs || stats.failedRecords) {
     log.info('source coordinate repair finished', { userId: maskId(userId), scannedRecords: stats.scannedRecords,

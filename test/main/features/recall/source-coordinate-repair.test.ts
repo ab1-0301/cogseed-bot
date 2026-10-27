@@ -66,8 +66,8 @@ it('repairs a coordinate-less legacy ref from its own session and makes the asse
   expect(JSON.stringify(after!.evidenceRefs[1])).toBe(JSON.stringify(strict));
   expect(await availability(after)).toBe(true);
 
-  // 幂等：修过的引用不再命中，空跑只读不写。
-  await expect(repair()).resolves.toMatchObject({ repairedRefs: 0, updatedRecords: 0 });
+  // 幂等：补完落标记，之后启动只做标记判断，不再扫描或写入。
+  await expect(repair()).resolves.toMatchObject({ skipped: true, repairedRefs: 0, updatedRecords: 0 });
 });
 
 it('adds the missing content version to a locator-only ref without touching its locator', async () => {
@@ -129,4 +129,6 @@ it('covers candidate records, keeps legacy v1 refs, and reports refs without any
   expect(JSON.stringify(candidate!.evidenceRefs[1])).toBe(JSON.stringify(legacyV1));
   const sessionless = await readAsset(store, 'aa-repair-5');
   expect(sessionless!.evidenceRefs[0]).not.toHaveProperty('locator');
+  // 残留未决引用时不落标记，下次启动继续重试。
+  await expect(repair()).resolves.toMatchObject({ skipped: false, unresolvedRefs: 1 });
 });
