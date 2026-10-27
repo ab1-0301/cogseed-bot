@@ -1,0 +1,243 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+/**
+ * S5 Hub 模板目录：映射层、错误归类、未登录不请求、离线缓存（contracts/client-hub-templates.md）。
+ * Hub 响应来自 `fixtures/hub-templates/`（按客户端假设编写，契约未冻结）。
+ */
+
+const postJson = vi.fn();
+let anonymous = false;
+let language = 'zh';
+let appVersion = '1.4.0';
+
+vi.mock('../../../src/main/features/marketplace', () => ({
+  postJson: (...args: unknown[]) => postJson(...args),
+  currentAppVersion: () => appVersion,
+  isMarketplaceEndpointUnsupported: (err: unknown) =>
+    !!err && typeof err === 'object' && (err as { hubErrorCode?: unknown }).hubErrorCode === 'NOT_SUPPORTED',
+}));
+vi.mock('../../../src/main/features/users', () => ({ isAnonymousLocalId: () => anonymous }));
+vi.mock('../../../src/main/features/config', () => ({ getLanguage: () => language }));
+
+const FIX = path.join(__dirname, 'fixtures', 'hub-templates');
+const WS = JSON.parse(fs.readFileSync(path.join(FIX, 'workspace-templates.json'), 'utf8'));
+const TASK = JSON.parse(fs.readFileSync(path.join(FIX, 'scheduled-tasks.json'), 'utf8'));
+const UID = 'u-template-catalog';
+
+let tmpDir: string;
+let prevWs: string | undefined;
+
+async function load() {
+  return import('../../../src/main/features/marketplace/template-catalog');
+}
+
+/** 按路径回放夹具：`/list` → list_response，`/detail` → details[template_id]。 */
+function serve(fixture: typeof WS) {
+  postJson.mockImplementation(async (p: string, body: { template_id?: string }) => {
+    if (p.endsWith('/list')) return { code: 0, ...fixture.list_response };
+    const detail = fixture.details[body.template_id ?? ''];
+    if (!detail) throw Object.assign(new Error('not found'), { marketplaceCode: 1, hubErrorCode: 'CONTENT_NOT_FOUND' });
+    return { code: 0, ...detail };
+  });
+}
+
+beforeEach(() => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-template-catalog-'));
+  prevWs = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  postJson.mockReset();
+  anonymous = false;
+  language = 'zh';
+  appVersion = '1.4.0';
+  vi.resetModules();
+});
+
+afterEach(() => {
+  if (prevWs === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = prevWs;
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe('template catalog › list', () => {
+  it('shows only published templates and gates on min_app_version', async () => {
+    serve(WS);
+    const { listTemplates } = await load();
+    const res = await listTemplates(UID, 'workspace');
+    expect(res.ok).toBe(true);
+    expect(res.items.map((i) => [i.template_id, i.creatable, i.blocked_reason ?? null])).toEqual([
+      ['ws-tpl-a', true, null],
+      ['ws-tpl-too-new', false, 'client_too_old'],
+      ['ws-tpl-unknown', true, null],
+    ]);
+    expect(res.items[0].name).toBe('竞品研究空间');
+  });
+
+  it('picks English text when the UI is English and falls back to zh', async () => {
+    serve(WS);
+    language = 'en';
+    const { listTemplates } = await load();
+    const res = await listTemplates(UID, 'workspace');
+    expect(res.items[0].name).toBe('Competitive Research');
+    expect(res.items[1].name).toBe('需要新版客户端的空间模板');
+  });
+
+  it('does not call Hub when signed out', async () => {
+    anonymous = true;
+    const { listTemplates } = await load();
+    expect(await listTemplates(UID, 'task')).toEqual({ ok: true, items: [], signed_out: true });
+    expect(postJson).not.toHaveBeenCalled();
+  });
+
+  it('sends no local identifiers in the request body', async () => {
+    serve(TASK);
+    const { listTemplates, getTemplateDetail } = await load();
+    await listTemplates(UID, 'task');
+    await getTemplateDetail(UID, 'task', 'task-tpl-b');
+    for (const [, body] of postJson.mock.calls) {
+      const flat = JSON.stringify(body);
+      expect(flat).not.toContain(UID);
+      expect(flat).not.toContain(tmpDir);
+      for (const key of Object.keys(body as object)) expect(['page', 'size', 'template_id']).toContain(key);
+    }
+  });
+
+  it('hides the entry when Hub does not support templates', async () => {
+    postJson.mockRejectedValue(Object.assign(new Error('nope'), { marketplaceCode: 1, hubErrorCode: 'NOT_SUPPORTED' }));
+    const { listTemplates } = await load();
+    expect(await listTemplates(UID, 'workspace')).toEqual({ ok: true, items: [], hidden: true });
+  });
+
+  it('falls back to the last good list when offline', async () => {
+    serve(WS);
+    const { listTemplates } = await load();
+    await listTemplates(UID, 'workspace');
+    postJson.mockRejectedValue(new Error('fetch failed: ECONNREFUSED'));
+    const res = await listTemplates(UID, 'workspace');
+    expect(res).toMatchObject({ ok: false, error: 'offline', from_cache: true });
+    expect(res.items.map((i) => i.template_id)).toEqual(['ws-tpl-a', 'ws-tpl-too-new', 'ws-tpl-unknown']);
+    expect(fs.existsSync(path.join(tmpDir, UID, 'local', 'marketplace', 'template-catalog-cache.json'))).toBe(true);
+  });
+
+  it('recomputes the version gate on cached items after a client upgrade', async () => {
+    serve(WS);
+    const { listTemplates } = await load();
+    await listTemplates(UID, 'workspace');
+    postJson.mockRejectedValue(new Error('fetch failed'));
+    appVersion = '99.0.0';
+    const res = await listTemplates(UID, 'workspace');
+    expect(res.items.find((i) => i.template_id === 'ws-tpl-too-new')).toMatchObject({ creatable: true });
+  });
+
+  it('offline with no cache returns an empty list and the error', async () => {
+    postJson.mockRejectedValue(new Error('fetch failed'));
+    const { listTemplates } = await load();
+    expect(await listTemplates(UID, 'task')).toEqual({ ok: false, items: [], error: 'offline' });
+  });
+});
+
+describe('template catalog › error classification', () => {
+  it.each([
+    [Object.assign(new Error('x'), { hubErrorCode: 'NOT_SUPPORTED' }), 'not_supported'],
+    [Object.assign(new Error('x'), { hubErrorCode: 'CONTENT_NOT_FOUND' }), 'not_found'],
+    [Object.assign(new Error('x'), { hubErrorCode: 'content_disabled' }), 'disabled'],
+    [Object.assign(new Error('x'), { hubErrorCode: 'FORBIDDEN' }), 'forbidden'],
+    [new Error('bad response (403): denied'), 'forbidden'],
+    [new Error('bad response (404): gone'), 'not_found'],
+    [new Error('bad response (502): upstream'), 'server_error'],
+    [Object.assign(new Error('x'), { marketplaceCode: 7 }), 'server_error'],
+    [new Error('fetch failed: ENOTFOUND'), 'offline'],
+  ] as const)('%s → %s', async (err, expected) => {
+    const { classifyCatalogError } = await load();
+    expect(classifyCatalogError(err)).toBe(expected);
+  });
+});
+
+describe('template catalog › detail mapping', () => {
+  it('maps a workspace template', async () => {
+    serve(WS);
+    const { getTemplateDetail } = await load();
+    const res = await getTemplateDetail(UID, 'workspace', 'ws-tpl-a');
+    expect(res).toMatchObject({ ok: true, creatable: true });
+    if (!res.ok) throw new Error('unreachable');
+    expect(res.template).toMatchObject({
+      template_id: 'ws-tpl-a',
+      project_dir: 'required',
+      role_templates: [{ source: 'builtin', kind: 'role_template', id: 'student', hub_availability: 'available' }],
+      extra_skills: [{ source: 'hub', kind: 'skill', id: 'aaaaaaaaaaa1' }],
+      extra_agents: [],
+    });
+    expect((res.template as { instructions: string }).instructions).toContain('{{competitor}}');
+    expect(res.template.fill_ins.map((f) => f.id)).toEqual(['competitor', 'market']);
+  });
+
+  it('keeps unknown kinds and availabilities so the resolver can mark them unknown', async () => {
+    serve(WS);
+    const { getTemplateDetail } = await load();
+    const res = await getTemplateDetail(UID, 'workspace', 'ws-tpl-unknown');
+    if (!res.ok) throw new Error('unreachable');
+    expect((res.template as { extra_skills: unknown[] }).extra_skills).toEqual([
+      { source: 'hub', kind: 'workflow', id: 'bbbbbbbbbbb1', hub_availability: 'available' },
+      { source: 'hub', kind: 'skill', id: 'bbbbbbbbbbb2', hub_availability: 'unknown' },
+    ]);
+  });
+
+  it('maps a task template run by the main agent with a connector requirement', async () => {
+    serve(TASK);
+    const { getTemplateDetail } = await load();
+    const res = await getTemplateDetail(UID, 'task', 'task-tpl-b');
+    if (!res.ok) throw new Error('unreachable');
+    expect(res.template).toMatchObject({
+      schedule: { type: 'daily', hour: 18, minute: 0 },
+      execution_agent: null,
+      connector_types: ['tencent-meeting'],
+      skills: [],
+    });
+  });
+
+  it('a one-time template carries no time; an explicit execution agent is kept', async () => {
+    serve(TASK);
+    const { getTemplateDetail } = await load();
+    const res = await getTemplateDetail(UID, 'task', 'task-tpl-c');
+    if (!res.ok) throw new Error('unreachable');
+    expect(res.template).toMatchObject({
+      schedule: { type: 'one_time' },
+      execution_agent: { source: 'hub', kind: 'agent', id: 'ccccccccccc1' },
+    });
+  });
+
+  it('treats weekday 7 as Sunday (0) and rejects broken schedules', async () => {
+    const { mapTaskTemplate } = await load();
+    const raw = (schedule: unknown) => ({ template_id: 't', version: '1', status: 'published', name: 'n', config: { content: 'c', schedule } });
+    expect(mapTaskTemplate(raw({ type: 'weekly', weekday: 7, hour: 9, minute: 0 }), 'zh')?.schedule)
+      .toEqual({ type: 'weekly', weekday: 0, hour: 9, minute: 0 });
+    expect(mapTaskTemplate(raw({ type: 'weekly', weekday: 9, hour: 9, minute: 0 }), 'zh')).toBeNull();
+    expect(mapTaskTemplate(raw({ type: 'hourly' }), 'zh')).toBeNull();
+  });
+
+  it('blocks creation when task content exceeds 8000 characters', async () => {
+    postJson.mockResolvedValue({
+      code: 0, template_id: 'long', version: '1', status: 'published', name: 'n',
+      config: { content: 'x'.repeat(8001), schedule: { type: 'daily', hour: 9, minute: 0 } },
+    });
+    const { getTemplateDetail } = await load();
+    expect(await getTemplateDetail(UID, 'task', 'long')).toMatchObject({ ok: true, creatable: false, blocked_reason: 'content_too_long' });
+  });
+
+  it('a disabled or unpublished template cannot be opened', async () => {
+    postJson.mockResolvedValue({ code: 0, template_id: 'd', version: '1', status: 'disabled' });
+    const { getTemplateDetail } = await load();
+    expect(await getTemplateDetail(UID, 'workspace', 'd')).toEqual({ ok: false, error: 'disabled' });
+    postJson.mockResolvedValue({ code: 0, template_id: 'd', version: '1', status: 'draft' });
+    expect(await getTemplateDetail(UID, 'workspace', 'd')).toEqual({ ok: false, error: 'invalid_template' });
+  });
+
+  it('signed out cannot open details', async () => {
+    anonymous = true;
+    const { getTemplateDetail } = await load();
+    expect(await getTemplateDetail(UID, 'workspace', 'ws-tpl-a')).toEqual({ ok: false, error: 'signed_out' });
+    expect(postJson).not.toHaveBeenCalled();
+  });
+});

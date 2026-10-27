@@ -12,4 +12,4 @@ S5 模板目录与引用解析的测试夹具。字段按 `specs/010-hub-workspa
 | `scheduled-tasks.json` · `task-tpl-c` | 单次（只有类型，无时间）、指定 Hub 执行智能体 |
 | `scheduled-tasks.json` · `task-tpl-disabled` | 停用的模板不展示 |
 
-Hub 侧 id 均为虚构的 12 位十六进制；内置角色模板 `student` 与连接器 `tencent-meeting` 为客户端真实 id。
+列表沿用 S4 列表接口的 `{ list, total }` 形态；详情字段平铺在信封顶层（同 `/marketplace/agents/detail`）。Hub 侧 id 均为虚构的 12 位十六进制；内置角色模板 `student` 与连接器 `tencent-meeting` 为客户端真实 id。

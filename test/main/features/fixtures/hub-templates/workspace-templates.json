@@ -1,6 +1,6 @@
 {
-  "list": {
-    "items": [
+  "list_response": {
+    "list": [
       {
         "template_id": "ws-tpl-a",
         "version": "1.0.0",

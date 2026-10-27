@@ -19,6 +19,9 @@ export interface TemplateRef {
   kind: TemplateRefKind;
   id: string;
   compat?: { min_version?: string };
+  /** Hub 侧对该引用的结论（映射层从 `availability` 转来）；只作参考，本机是否已装由客户端自己判断。
+   *  `unknown` = Hub 给了客户端不认识的取值。 */
+  hub_availability?: 'available' | 'disabled' | 'unknown';
 }
 
 /**
