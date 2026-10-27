@@ -112,7 +112,7 @@
   - 以 `request_id` 做幂等键
 
   不复用 `createSpaceFromDraft`。
-- [x] T016 [US1] 在 `src/main/features/spaces.ts` 加 `readSpaceOrigin` / `writeSpaceOrigin`，写入复用 `_writeSpace` 所用的原子写和空间锁，不另写一套文件 IO：文件为 `<space_id>.origin.json`，内容是 `{ template_id, template_name, version, created_at, request_id }`，不含 `space_id`；列表扫描跳过这类文件，删除空间时一并删除；空间详情返回 `origin` 字段。完成后 T013 通过（偏差：旁挂写入没有抽成 `writeSpaceOrigin`，本模块也没有空间锁；并发同 `request_id` 有竞态，见 T052）
+- [x] T016 [US1] 在 `src/main/features/spaces.ts` 加 `readSpaceOrigin` / `writeSpaceOrigin`，写入复用 `_writeSpace` 所用的原子写和空间锁，不另写一套文件 IO：文件为 `<space_id>.origin.json`，内容是 `{ template_id, template_name, version, created_at, request_id }`，不含 `space_id`；列表扫描跳过这类文件，删除空间时一并删除；空间详情返回 `origin` 字段。完成后 T013 通过（写入与并发偏差已由 T052 收敛）
 - [x] T017 [US1] 在 `src/main/ipc/index.ts` 注册 `spaces.createFromTemplate`，入参和返回按 contracts/ui-and-ipc.md §1；同步登记到通道基线
 - [x] T018 [US1] 在 `src/renderer/modules/workspace.js` 的「从模板创建」里接入 `templates.catalog.list({ type: 'workspace' })`：平台模板并入场景组，不打标签；去掉「角色模板」分组；未登录时组内显示一行登录提示；`from_cache` 时显示缓存提示；入口隐藏标志为真时不显示平台模板
 - [x] T019 [US1] 在 `src/renderer/modules/workspace.js` 的新建空间弹窗里实现预填，界面以 `prototype-v3` 为准：
@@ -282,7 +282,7 @@
 - [ ] T049 按 quickstart「自动化检查」（只用 `npm run test:js`；是否跑全量 `npm test` 按 AGENTS.md 的必要性评估决定并记录理由）和 Develop Gate 全部步骤跑一遍，与 T001 记录的基线对比，确认没有新增失败
 - [ ] T050 在真实客户端确认 plan「风险」里那两处疑似样式问题是否存在：存在就记为变更候选，交给用户决定修不修，不默认顺手修
 - [ ] T051 更新 `specs/010-hub-workspace-task-templates/implementation-notes.md`：写明自动化检查、人工验收、上线分别处于什么状态，三者不互相替代；列出已知问题（例如手建任务仍会在启用时补跑，R7 不覆盖）
-- [ ] T052 [P] 收敛 `spaces.createSpaceFromTemplate` 的写入与并发：把 `<sid>.origin.json` 的写入抽成 `writeSpaceOrigin`（与 `_writeSpace` 同一套原子写并触发 `_notifyDirty`），给同 `request_id` 的并发创建加进程内串行（现在是先查再建，测试只覆盖串行重试），并把「建空间 + 写 extra_agents/extra_skills + 写来源」合成一次写，避免第二次写失败留下半成品
+- [x] T052 [P] 收敛 `spaces.createSpaceFromTemplate` 的写入与并发（已完成 2026-10-27）：来源写入抽成 `writeSpaceOrigin`（`writeJson` 原子写 + `_notifyDirty`，不再假装有空间锁）；同 `uid + request_id` 在进程内串行；空间与 `extra_agents/extra_skills` 合成一次 meta 写；来源先落盘、空间建失败则清掉来源，避免留下指不到空间的记录。新增 2 个用例（并发同 id 只建一个、创建失败不留孤儿来源）
 
 ---
 

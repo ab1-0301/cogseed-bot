@@ -823,6 +823,30 @@ describe('spaces › createSpaceFromTemplate（S5 Hub 空间模板）', () => {
     expect((await s.listSpaces(TEST_UID)).length).toBe(1);
   });
 
+  it('creates exactly one space when the same request_id arrives concurrently', async () => {
+    const s = await loadSpaces();
+    const [a, b] = await Promise.all([
+      s.createSpaceFromTemplate(TEST_UID, input()),
+      s.createSpaceFromTemplate(TEST_UID, input()),
+    ]);
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    expect(a.space.space_id).toBe(b.space.space_id);
+    expect((await s.listSpaces(TEST_UID)).map((x) => x.space_id)).toEqual([a.space.space_id]);
+    const { userSpacesDir } = await import('../../../src/main/paths');
+    const sidecars = fs.readdirSync(userSpacesDir(TEST_UID)).filter((f) => f.endsWith('.origin.json'));
+    expect(sidecars).toEqual([`${a.space.space_id}.origin.json`]);
+  });
+
+  it('leaves no origin sidecar behind when the space itself cannot be created', async () => {
+    const s = await loadSpaces();
+    expect((await s.createSpace(TEST_UID, { name: '竞品研究' })).ok).toBe(true);
+    const res = await s.createSpaceFromTemplate(TEST_UID, input());
+    expect(res).toMatchObject({ ok: false, code: 'name_dup' });
+    const { userSpacesDir } = await import('../../../src/main/paths');
+    expect(fs.readdirSync(userSpacesDir(TEST_UID)).filter((f) => f.endsWith('.origin.json'))).toEqual([]);
+  });
+
   it('a second use of the same template with a new request is a separate space', async () => {
     const s = await loadSpaces();
     await s.createSpaceFromTemplate(TEST_UID, input());

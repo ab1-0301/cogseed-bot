@@ -59,3 +59,16 @@
   - 创建函数在 `createSpace` 之后又写一次 `extra_agents` / `extra_skills`，第二次写失败会留下「空间已建、资源没写全」的中间状态。
   - Checkpoint 要求的「真实客户端用模拟数据走 quickstart 场景 1–3」没做，目前只有源码级契约测试和 Chromium fixture。
 
+## T052：写入与并发收敛（2026-10-27）
+
+- `writeSpaceOrigin(uid, spaceId, origin)`：导出函数，走 `writeJson` 原子写并触发 `_notifyDirty`，与 `_writeSpace` 同一套写盘；本模块确实没有跨进程空间锁，注释里写明不假装有，并发安全交给调用方的串行。
+- `_withCreateQueue`：同一 `uid + request_id` 在进程内串行，覆盖「连点 / 重试与首次请求重叠」；不同 request 互不阻塞。只在本进程内生效，空间是单机私有数据，不需要跨设备协调。
+- `createSpace` 新增 `space_id`（预分配）、`extra_agents`、`extra_skills` 三个可选入参：资源随空间一次写进 meta，不再「先建后补写」。资源列表经 `_normaliseRefIdList` 去空、去重、限 50 条。
+- 顺序改为「先写来源 → 建空间 → 失败清来源」：孤儿来源会被 `_spaceIdForRequest` 忽略（它要求空间也在），而「空间在、来源没了」会让重试撞上重名而无法自愈。
+
+| 命令 | 结果 |
+|---|---|
+| `npm run typecheck` | passed |
+| `npm run test:js -- test/main/features/spaces.test.ts` | passed（51 用例，含新增 2 个） |
+| `npm run test:js -- test/main/features/spaces.test.ts test/renderer/workspace-template-create.test.ts test/main/features/template_refs.test.ts test/main/features/template_catalog.test.ts test/main/features/auto_tasks.test.ts` | 155 passed / 1 failed；失败项是 `auto_tasks` 简报任务那条，与 T001 基线同名同错，不是本次引入 |
+
