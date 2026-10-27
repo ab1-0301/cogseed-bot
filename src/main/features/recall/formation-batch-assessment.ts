@@ -202,81 +202,82 @@ export async function assessFormationBatch(userId: string, input: {
   }
   const pending = input.items.filter(item => !assessments.has(item.index) && !failures.has(item.index));
   if (pending.length) {
-    const payload = JSON.parse(message);
-    payload.candidates = payload.candidates.filter((item: { index: number }) => pending.some(row => row.index === item.index));
-    let result: Awaited<ReturnType<typeof runRecallCaptureModel>>['result'];
-    try { ({ result } = await runRecallCaptureModel(userId, { sessionId: input.sessionId,
-      systemPrompt: `${prompts.load('cognition_formation_batch')}\n${ONTOLOGY_RULE_SEMANTICS}\n${SOURCE_RULE_CONCLUSION_PROTOCOL}`,
-      message: JSON.stringify(payload), modelCandidates: input.modelCandidates,
-      signal: input.signal, shouldContinue: input.shouldContinue, budget: input.budget,
-      ...(input.conversationId ? { cliContext: { conversationId: input.conversationId } } : {}) })); }
-    catch (error) {
-      if ((error as { code?: string }).code === 'ABORT_ERR') throw error;
-      throw new FormationBatchUnavailableError((error as { code?: string }).code === 'capture_model_not_configured' ? 'model_not_configured' : 'model_unavailable');
-    }
-    if (result.meta.aborted || input.signal?.aborted) throw Object.assign(new Error('formation assessment interrupted'), { code: 'ABORT_ERR' });
-    if (result.meta.error) throw new FormationBatchUnavailableError('model_unavailable');
-    let rows: unknown[];
-    try {
-      const raw = parseCaptureAssessmentJson(result.text) as { assessments?: unknown[] };
-      if (!raw || Object.keys(raw).some(key => key !== 'assessments') || !Array.isArray(raw.assessments)
-        || raw.assessments.length !== pending.length) throw new Error('incomplete formation assessment');
-      const seen = new Set<number>();
+    const originalPayload = JSON.parse(message);
+    const invoke = async (items: FormationBatchItem[], repair: boolean) => {
+      if (input.signal?.aborted || input.shouldContinue && !await input.shouldContinue())
+        throw Object.assign(new Error('formation assessment interrupted'), { code: 'ABORT_ERR' });
+      const payload = repair
+        ? { ...originalPayload, expectedResponseIndexes: items.map(item => item.index) }
+        : { ...originalPayload, candidates: originalPayload.candidates.filter(
+          (item: { index: number }) => items.some(row => row.index === item.index)) };
+      const repairInstruction = '\nThe previous response was not a complete parseable assessment envelope. Re-read the same complete candidate batch and its original context. All candidates remain available for comparison, but return exactly one JSON object with an assessments array containing one row for each index in expectedResponseIndexes and no other rows. Return no extra fields or prose; preserve the original source, target version and exact quote requirements.';
+      let result: Awaited<ReturnType<typeof runRecallCaptureModel>>['result'];
+      try { ({ result } = await runRecallCaptureModel(userId, { sessionId: input.sessionId,
+        systemPrompt: `${prompts.load('cognition_formation_batch')}\n${ONTOLOGY_RULE_SEMANTICS}\n${SOURCE_RULE_CONCLUSION_PROTOCOL}${repair ? repairInstruction : ''}`,
+        message: JSON.stringify(payload), modelCandidates: input.modelCandidates,
+        signal: input.signal, shouldContinue: input.shouldContinue, budget: input.budget,
+        ...(input.conversationId ? { cliContext: { conversationId: input.conversationId } } : {}) })); }
+      catch (error) {
+        if ((error as { code?: string }).code === 'ABORT_ERR' || input.signal?.aborted) throw error;
+        if (repair) throw new FormationBatchUnavailableError('assessment_invalid');
+        throw new FormationBatchUnavailableError((error as { code?: string }).code === 'capture_model_not_configured' ? 'model_not_configured' : 'model_unavailable');
+      }
+      if (result.meta.aborted || input.signal?.aborted || input.shouldContinue && !await input.shouldContinue())
+        throw Object.assign(new Error('formation assessment interrupted'), { code: 'ABORT_ERR' });
+      if (result.meta.error) throw new FormationBatchUnavailableError(repair ? 'assessment_invalid' : 'model_unavailable');
+      return result.text;
+    };
+    const readEnvelope = (text: string, items: FormationBatchItem[]) => {
+      const raw = parseCaptureAssessmentJson(text) as { assessments?: unknown[] };
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => key !== 'assessments')
+        || !Array.isArray(raw.assessments)) throw new Error('invalid formation assessment envelope');
+      const counts = new Map<number, number>();
       for (const value of raw.assessments) {
         const index = (value as { index?: number } | null)?.index;
-        if (typeof index !== 'number' || !pending.some(item => item.index === index) || seen.has(index)) throw new Error('unresolved assessment identity');
-        seen.add(index);
+        if (typeof index !== 'number' || !items.some(item => item.index === index))
+          throw new Error('unknown formation assessment identity');
+        counts.set(index, (counts.get(index) || 0) + 1);
       }
-      rows = raw.assessments;
-    } catch (error) {
-      let shape: unknown;
-      try {
-        const raw = parseCaptureAssessmentJson(result.text) as Record<string, unknown> | null;
-        const rows = Array.isArray(raw?.assessments) ? raw.assessments : [];
-        shape = {
-          keys: raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.keys(raw) : typeof raw,
-          assessments: rows.length,
-          rowKeys: rows.slice(0, 2).map(value => value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : typeof value),
-          checksKeys: rows.slice(0, 2).map(value => {
-            const checks = value && typeof value === 'object' ? (value as Record<string, unknown>).checks : undefined;
-            return checks && typeof checks === 'object' && !Array.isArray(checks) ? Object.keys(checks) : typeof checks;
-          }),
-        };
-      } catch { /* the raw text was not a single framed JSON object */ }
-      log.warn('formation batch assessment invalid', {
-        error: error instanceof Error ? error.message : 'unknown', shape, expected: pending.length,
+      const complete = raw.assessments.length === items.length && raw.assessments.every(value => {
+        const index = (value as { index?: number } | null)?.index;
+        return typeof index === 'number' && counts.get(index) === 1;
       });
-      throw new FormationBatchUnavailableError('assessment_invalid');
-    }
-    for (const value of rows) {
-      const index = (value as { index: number }).index;
-      try { assessments.set(index, parseRow(value)); }
-      catch (error) {
-        const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-        const checks = record.checks && typeof record.checks === 'object' ? record.checks as Record<string, unknown> : undefined;
-        const item = input.items.find(row => row.index === index);
-        const comparison = record.comparison && typeof record.comparison === 'object'
-          ? record.comparison as Record<string, unknown> : undefined;
-        const candidateComparison = (item?.candidate as unknown as { comparison?: Record<string, unknown> } | undefined)?.comparison;
-        log.warn('formation batch row invalid', {
-          index,
-          error: error instanceof Error ? error.message : 'unknown',
-          keys: Object.keys(record),
-          checksKeys: checks ? Object.keys(checks) : undefined,
-          disposition: record.uncertaintyDisposition,
-          comparisonKeys: comparison ? Object.keys(comparison) : undefined,
-          candidateTarget: item?.candidate.targetAssetId,
-          candidateComparisonTarget: candidateComparison?.targetAssetId,
-          candidateComparisonVersion: candidateComparison?.targetVersion,
-          comparisonTarget: comparison?.targetAssetId,
-          comparisonVersion: comparison?.targetVersion,
-          comparisonRelation: comparison?.relation,
-          targetQuoteLength: typeof comparison?.targetQuote === 'string' ? comparison.targetQuote.length : undefined,
-          candidateTargetQuoteLength: typeof candidateComparison?.targetQuote === 'string' ? candidateComparison.targetQuote.length : undefined,
-          targetInExisting: item?.candidate.targetAssetId
-            ? input.existing.assets.some(asset => asset.id === item.candidate.targetAssetId) : undefined,
-        });
-        failures.set(index, 'assessment_invalid');
+      const unique = raw.assessments.filter(value => {
+        const index = (value as { index?: number } | null)?.index;
+        return typeof index === 'number' && counts.get(index) === 1;
+      });
+      return { complete, unique };
+    };
+    const acceptRows = (rows: unknown[]) => {
+      for (const value of rows) {
+        const index = (value as { index: number }).index;
+        try { assessments.set(index, parseRow(value)); }
+        catch (error) {
+          log.warn('formation batch row invalid', { index, error: error instanceof Error ? error.message : 'unknown' });
+          failures.set(index, 'assessment_invalid');
+        }
+      }
+    };
+    const firstText = await invoke(pending, false);
+    let first: ReturnType<typeof readEnvelope> | undefined;
+    try { first = readEnvelope(firstText, pending); } catch { /* only format repair may retry */ }
+    if (first?.complete) acceptRows(first.unique);
+    else {
+      // Preserve every independently valid row; only missing or duplicate rows
+      // enter the one format-repair call. Invalid existing rows are not retried.
+      if (first) acceptRows(first.unique);
+      const missing = pending.filter(item => !assessments.has(item.index) && !failures.has(item.index));
+      if (missing.length) {
+        try {
+          const repaired = readEnvelope(await invoke(missing, true), missing);
+          acceptRows(repaired.unique);
+          if (!repaired.complete) for (const item of missing)
+            if (!assessments.has(item.index) && !failures.has(item.index)) failures.set(item.index, 'assessment_invalid');
+        } catch (error) {
+          if ((error as { code?: string }).code === 'ABORT_ERR' || input.signal?.aborted) throw error;
+          log.warn('formation batch format repair failed', { expected: missing.length });
+          for (const item of missing) failures.set(item.index, 'assessment_invalid');
+        }
       }
     }
   }

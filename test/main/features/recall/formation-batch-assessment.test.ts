@@ -305,3 +305,103 @@ describe('source proposal comparison against the formation snapshot', () => {
     expect(result.assessments[0].comparison).toMatchObject({ relation: 'new', coverage });
   });
 });
+
+describe('bounded formation JSON repair', () => {
+  it('repairs malformed JSON once with the same frozen input and unchanged budget', async () => {
+    run.mockResolvedValueOnce({ result: { text: '{"assessments":[', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: rows() }), meta: {} } });
+    const args = { ...input(), budget: { jobId: 'formation-job', stage: 'grounding' as const } };
+    const result = await assessFormationBatch('user-a', args);
+    expect(result.assessments.map(row => row.index)).toEqual([0, 1]);
+    expect(run).toHaveBeenCalledTimes(2);
+    const repairedInput = JSON.parse(run.mock.calls[1][1].message);
+    expect(repairedInput.expectedResponseIndexes).toEqual([0, 1]);
+    delete repairedInput.expectedResponseIndexes;
+    expect(repairedInput).toEqual(JSON.parse(run.mock.calls[0][1].message));
+    expect(run.mock.calls[1][1].budget).toEqual(args.budget);
+    expect(run.mock.calls[1][1].systemPrompt).toContain('previous response was not a complete parseable assessment envelope');
+  });
+  it('retains valid rows and requests only missing rows from an incomplete envelope', async () => {
+    run.mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [rows()[0]] }), meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [rows()[1]] }), meta: {} } });
+    const result = await assessFormationBatch('user-a', input());
+    expect(result.assessments.map(row => row.index)).toEqual([0, 1]);
+    expect(JSON.parse(run.mock.calls[1][1].message).candidates.map(row => row.index)).toEqual([0, 1]);
+    expect(JSON.parse(run.mock.calls[1][1].message).expectedResponseIndexes).toEqual([1]);
+    expect(JSON.parse(run.mock.calls[1][1].message).completeConversationContext).toEqual(input().contextMessages);
+  });
+  it('does not retry an invalid source row in an otherwise complete envelope', async () => {
+    const invalid = { ...rows()[1], checks: { ...checks, evidence: [{ label: 'm1', quote: 'not in source' }] } };
+    run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: [rows()[0], invalid] }), meta: {} } });
+    const result = await assessFormationBatch('user-a', input());
+    expect(result.assessments.map(row => row.index)).toEqual([0]);
+    expect(result.itemFailures).toEqual([{ index: 1, reason: 'assessment_invalid' }]);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+  it('reports assessment_invalid after one malformed repair', async () => {
+    run.mockResolvedValue({ result: { text: '{"assessments":[', meta: {} } });
+    await expect(assessFormationBatch('user-a', input())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+  it('does not repair after an abort', async () => {
+    const controller = new AbortController();
+    run.mockImplementationOnce(async () => { controller.abort(); return { result: { text: '{', meta: {} } }; });
+    await expect(assessFormationBatch('user-a', { ...input(), signal: controller.signal })).rejects.toMatchObject({ code: 'ABORT_ERR' });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+  it('stops before a repair when the task window closes', async () => {
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } });
+    const shouldContinue = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(assessFormationBatch('user-a', { ...input(), shouldContinue })).rejects.toMatchObject({ code: 'ABORT_ERR' });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+  it('rejects an invented target quote after format repair', async () => {
+    const target = { id: 'asset-repair', version: '7', title: 'Report', statement: 'Existing statement.',
+      type: 'cognition' as const, scope: 'report', evidenceRefs: [] };
+    const invalid = { index: 0, checks, uncertaintyDisposition: 'effect_unverified',
+      comparison: { relation: 'exception', reason: 'Add the exception.', targetAssetId: target.id, targetVersion: '7', targetQuote: 'Invented quote.' },
+      revision: { judgment: 'Existing statement. Add the exception.' } };
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [invalid] }), meta: {} } });
+    await expect(assessFormationBatch('user-a', { ...input(), items: [{ ...item(0), sourceProposal: true }],
+      existing: { assets: [target], coverage: { ...coverage, total: 1, selected: 1 }, baselineDigest: 'fixed' } }))
+      .rejects.toMatchObject({ reason: 'assessment_invalid' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('repairs an envelope containing an unknown index and rejects it when repair remains invalid', async () => {
+    const unknown = { ...rows()[0], index: 99 };
+    run.mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [...rows(), unknown] }), meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: rows() }), meta: {} } });
+    expect((await assessFormationBatch('user-a', input())).assessments.map(row => row.index)).toEqual([0, 1]);
+    expect(run).toHaveBeenCalledTimes(2);
+    run.mockReset().mockResolvedValue({ result: { text: JSON.stringify({ assessments: [...rows(), unknown] }), meta: {} } });
+    await expect(assessFormationBatch('user-a', input())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards repair results when the task window closes while the second model is running', async () => {
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: rows() }), meta: {} } });
+    const shouldContinue = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(assessFormationBatch('user-a', { ...input(), shouldContinue })).rejects.toMatchObject({ code: 'ABORT_ERR' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+  it('keeps valid rows from an incomplete repair and fails only the missing rows', async () => {
+    const items = [item(0), item(1), item(2)];
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: rows() }), meta: {} } });
+    const result = await assessFormationBatch('user-a', { ...input(), items });
+    expect(result.assessments.map(row => row.index)).toEqual([0, 1]);
+    expect(result.itemFailures).toEqual([{ index: 2, reason: 'assessment_invalid' }]);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+  it('rejects all rows of a repaired envelope that includes an unknown index', async () => {
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [rows()[0], { ...rows()[1], index: 99 }] }), meta: {} } });
+    await expect(assessFormationBatch('user-a', input())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+});
