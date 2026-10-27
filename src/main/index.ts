@@ -2153,6 +2153,14 @@ if (!gotLock) {
       const { migrateUnifiedDiscoverySettings } = await import('./features/recall/capture-settings');
       await migrateUnifiedDiscoverySettings(uid);
     }, 'serial', BOOT_BACKGROUND_DEFER_MS, idleDisk);
+    // 旧格式消息引用补坐标：只从记录自身声明的会话按内容标识找回消息，
+    // 写回 locator 与内容版本；修好后不再命中，空跑只读。
+    registerDeferred('recall:source-coordinate-repair', async () => {
+      const uid = users.getActiveUserId();
+      if (!uid) return;
+      const { repairRecallSourceCoordinates } = await import('./features/recall/source-coordinate-repair');
+      await repairRecallSourceCoordinates(uid);
+    }, 'serial', BOOT_BACKGROUND_DEFER_MS, idleDisk);
 
 
 
