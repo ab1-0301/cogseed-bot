@@ -1,0 +1,66 @@
+/* 客户端暂无对应组件、本期原型新增的少量样式（ap-*）。只使用 tokens.css 的 token。
+   这些在 spec「组件对照表」中标为「新增，需设计评审」。其余界面全部来自客户端真实样式。 */
+
+.ap-toast {
+  position: fixed; right: var(--space-5); bottom: var(--space-5); z-index: var(--z-toast, 90); max-width: 360px;
+  padding: var(--space-2) var(--space-3); border: 1px solid var(--line-default); border-radius: var(--radius-control);
+  background: var(--surface-raised); color: var(--text-body); font-size: var(--font-size-meta);
+}
+.ap-note { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line-default); border-radius: var(--radius-control); font-size: var(--font-size-meta); }
+.ap-note p { margin: 0; } .ap-note p + p { margin-top: 2px; }
+.ap-note--success { border-color: var(--status-success-text); background: var(--status-success-bg); color: var(--status-success-text); }
+.ap-note--info { background: var(--surface-subtle); color: var(--text-secondary); }
+.ap-note--warn { border-color: var(--status-warning-text); background: var(--status-warning-bg); color: var(--status-warning-text); }
+.ap-note-row { display: flex; align-items: center; gap: var(--space-3); }
+.ap-note-row > .ap-note { flex: 1; }
+.ap-fine { margin: var(--space-2) 0 0; color: var(--text-muted); font-size: var(--font-size-caption); line-height: 1.6; }
+.ap-inert-pane { padding: var(--space-6); color: var(--text-muted); font-size: var(--font-size-meta); }
+
+/* 平台模板卡片：在真实 ws-template-card / auto-tpl-card 上加来源与版本 */
+.ap-src { display: inline-flex; align-items: center; gap: 4px; }
+.ap-src b { padding: 0 6px; border-radius: 999px; background: var(--color-brand-soft, var(--surface-subtle)); color: var(--color-accent, var(--text-secondary)); font-size: var(--font-size-caption); font-weight: 600; }
+.ap-group-note { margin: calc(var(--space-1) * -1) 0 var(--space-2); color: var(--text-muted); font-size: var(--font-size-caption); }
+
+/* 弹窗内：来源行、待填项、依赖清单 */
+.ap-origin { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin: 0 0 var(--space-3); color: var(--text-muted); font-size: var(--font-size-meta); }
+.ap-section-title { margin: var(--space-4) 0 var(--space-2); color: var(--text-heading); font-size: var(--font-size-meta); font-weight: 600; }
+.ap-section-title small { margin-left: var(--space-2); color: var(--text-muted); font-weight: 400; }
+.ap-fill-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-3); }
+.ap-fill-grid label { display: grid; gap: 4px; font-size: var(--font-size-meta); color: var(--text-body); }
+.ap-fill-grid label em { color: var(--text-muted); font-style: normal; font-size: var(--font-size-caption); }
+.ap-token { padding: 0 4px; border-radius: 4px; background: var(--status-warning-bg); color: var(--status-warning-text); }
+.ap-token.is-filled { background: var(--status-success-bg); color: var(--status-success-text); }
+.ap-preview { margin: 0; padding: var(--space-3); border: 1px solid var(--line-default); border-radius: var(--radius-control); background: var(--surface-subtle); font-size: var(--font-size-meta); line-height: 1.7; white-space: pre-wrap; }
+.ap-deps { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line-default); border-radius: var(--radius-control); }
+.ap-dep { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-top: 1px solid var(--line-hairline); font-size: var(--font-size-meta); }
+.ap-dep:first-child { border-top: 0; }
+.ap-dep__kind { color: var(--text-muted); font-size: var(--font-size-caption); }
+.ap-dep__name { display: grid; gap: 2px; min-width: 0; }
+.ap-dep__name strong { color: var(--text-heading); }
+.ap-dep__name small { color: var(--text-muted); font-size: var(--font-size-caption); }
+.ap-dep__act { display: flex; align-items: center; gap: var(--space-2); }
+.ap-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.ap-form-grid .full { grid-column: 1 / -1; }
+.ap-field { display: grid; gap: 4px; font-size: var(--font-size-meta); color: var(--text-heading); }
+.ap-field > span { font-weight: 600; }
+.ap-field > small { color: var(--text-muted); font-weight: 400; font-size: var(--font-size-caption); }
+.ap-field .ui-native-select, .ap-field input[type="date"], .ap-field input[type="time"] { width: 100%; min-height: 32px; }
+.ap-field-row { display: flex; gap: var(--space-2); }
+.ap-field-row > * { flex: 1; }
+.ap-error { margin: 4px 0 0; color: var(--status-danger-text); font-size: var(--font-size-caption); }
+.ap-next-run { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); background: var(--surface-subtle); font-size: var(--font-size-meta); }
+.ap-next-run strong { color: var(--text-heading); }
+.ap-foot-hint { color: var(--text-muted); font-size: var(--font-size-caption); }
+.ap-foot-hint.is-block { color: var(--status-warning-text); }
+
+/* 自动化列表：真实 compact-row 只能放两行文字，模板任务的「来源 / 上次未执行」放在行下方（新增） */
+.ap-task { display: grid; gap: 4px; }
+.ap-task-note { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin: 0 0 0 var(--space-3); padding: var(--space-1) var(--space-3); border-left: 2px solid var(--line-default); color: var(--text-muted); font-size: var(--font-size-caption); }
+.ap-task-note.is-warn { border-left-color: var(--status-warning-text); color: var(--status-warning-text); }
+.ap-task-note .ui-button { flex: none; }
+
+/* 空间详情：来源条 */
+.ap-space-origin { margin: var(--space-3) 0; }
+.ap-space-body { padding: var(--space-4) var(--space-6); }
+
+@media (max-width: 900px) { .ap-fill-grid, .ap-form-grid { grid-template-columns: 1fr; } }
