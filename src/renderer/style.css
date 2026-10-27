@@ -34682,3 +34682,23 @@ select.a2a-reception-select {
 .context-menu.context-menu--above-modal {
   z-index: var(--z-modal-popover);
 }
+
+/* A2A contacts / consultation hooks: containers and message markers that the
+   renderer used before this block existed. Kept with the other A2A rules so the
+   class-name gate has a single owner. */
+.contacts-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.contacts-detail { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.contacts-list-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.contacts-title { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
+.contacts-empty { padding: 24px; text-align: center; color: var(--text-muted, #888); font-size: 13px; }
+.contact-meta { display: flex; flex-wrap: wrap; gap: 8px; color: var(--text-muted, #888); font-size: 12px; }
+.a2a-consult-strip { display: flex; flex-direction: column; gap: 8px; }
+.a2a-consultation { border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12)); border-radius: var(--radius-md, 14px); padding: 12px; }
+.a2a-consultation-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.a2a-consultation-label { margin: 0; color: var(--text-muted, #888); font-size: 12px; }
+.a2a-consultation-question { margin: 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.a2a-consultation-reply { margin: 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.a2a-reception-default-path { margin: 6px 0 0; color: var(--text-muted, #888); font-size: 12px; overflow-wrap: anywhere; }
+.a2a-vis-to { color: var(--text-muted, #888); font-size: 12px; }
+.chat-msg-a2a-to { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted, #888); font-size: 12px; }
+.conv-item-a2a-badge { display: inline-flex; align-items: center; }
