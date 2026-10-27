@@ -28,7 +28,7 @@
 
 
     'proof-rate',
-    'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset',
+    'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
 
     // 经验目录管理：四个管理动作 + 迁移执行；preview/status
     // 是只读扫描，不进 pending 集（与 refresh 的口径不同：它们有各自的载入态）。
@@ -205,6 +205,9 @@
           case 'nightly-model-add': case 'nightly-model-remove': case 'nightly-model-up':
           case 'nightly-model-down': case 'nightly-model-reset': case 'nightly-model-retry':
             await NS.assetSettings.modelAction(act, el, root);
+            break;
+          case 'nightly-window-save': case 'nightly-window-reset':
+            await NS.assetSettings.windowAction(act, el, root);
             break;
           case 'nightly-toggle': {
             // 夜间发现统管对话发现与已有内容整理，不改变资产使用状态。
@@ -511,6 +514,7 @@
     // div[role=button] 控件（行、chip 单选、tab、折叠头）不含原生 button 的
     // 键盘激活，Enter/Space 在委托层统一转成 click，保持键盘可达。
     root.addEventListener('input', event => {
+      if (event.target?.matches?.('[data-window-field]')) { NS.assetSettings.windowInput(event); return; }
       if (NS.activityController?.handleInput(event)) return;
       if (event.isComposing || event.target?.id !== 'ca-activity-search') return;
       router.go({ name: 'activity', activityView: S.route.activityView, activityDone: S.route.activityDone, activityQuery: event.target.value }, { replace: true });

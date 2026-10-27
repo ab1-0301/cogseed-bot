@@ -86,6 +86,7 @@ import { listUserTeachingSignals } from './teaching-service';
 import {
   isWithinNightlyWindow,
   migrateUnifiedDiscoverySettings,
+  nextNightlyRunAt,
   readRecallCaptureSettings,
   captureAutoApprovalAuthorization,
   type RecallCaptureExecutionPolicy,
@@ -3306,6 +3307,47 @@ export async function readRecallNightlySweep(userId: string): Promise<RecallNigh
   // Old scan counts used a different time range and admission policy. Preserve
   // their stored history, but never present them as results of the new pipeline.
   return { ...record, lastResult: undefined, lastRunAt: undefined };
+}
+
+export interface RecallCaptureWindowStatus {
+  start: string;
+  end: string;
+  withinWindow: boolean;
+  nextRunAt?: string;
+  state: 'running' | 'scheduled' | 'completed' | 'stopped' | 'failure_held' | 'missed' | 'error' | 'unknown';
+}
+
+/** Read model for the advanced window editor. Kept next to the sweep so the
+ * renderer never re-derives "missed" or "next run" from a different clock. */
+export function captureWindowStatus(
+  settings: RecallCaptureSettingsRecord,
+  sweep: RecallNightlySweepRecord | undefined,
+  runtime: { running: boolean },
+  failureHeld: boolean,
+  now: Date = new Date(),
+): RecallCaptureWindowStatus {
+  const withinWindow = isWithinNightlyWindow(now, settings.nightlyStart, settings.nightlyEnd);
+  const next = nextNightlyRunAt(now, settings.nightlyStart, settings.nightlyEnd);
+  const windowStart = mostRecentWindowStart(now, settings.nightlyStart, settings.nightlyEnd);
+  const startMinute = minuteOfDayValue(settings.nightlyStart);
+  const endMinute = minuteOfDayValue(settings.nightlyEnd);
+  const duration = ((endMinute - startMinute + 1440) % 1440) || 1440;
+  const windowEnd = new Date(windowStart.getTime() + duration * 60_000);
+  const lastRun = sweep?.lastRunAt ? Date.parse(sweep.lastRunAt) : undefined;
+  let state: RecallCaptureWindowStatus['state'] = 'scheduled';
+  if (runtime.running) state = 'running';
+  else if (failureHeld || sweep?.phase === 'failure_held') state = 'failure_held';
+  else if (sweep?.phase === 'stopped') state = 'stopped';
+  else if (sweep?.phase === 'failed' || sweep?.lastResult?.error) state = 'error';
+  else if (lastRun !== undefined && lastRun >= windowStart.getTime()) state = 'completed';
+  else if (now >= windowEnd && lastRun !== undefined) state = 'missed';
+  return {
+    start: settings.nightlyStart,
+    end: settings.nightlyEnd,
+    withinWindow,
+    ...(withinWindow ? {} : { nextRunAt: next.toISOString() }),
+    state,
+  };
 }
 
 function minuteOfDayValue(value: string): number {

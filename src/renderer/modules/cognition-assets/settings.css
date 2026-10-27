@@ -13,6 +13,14 @@
 #ca-root .ca-app .ca-setting-body > .ca-model-fold-slot { margin-top: var(--space-4); }
 #ca-root .ca-app .ca-model-fold-meta { font-weight: 400; color: var(--ca-ink2); }
 #ca-root .ca-app .ca-model-fold .ca-nightly-model-controls { margin-top: var(--space-3); }
+#ca-root .ca-app .ca-advanced-card > details > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); cursor: pointer; font-size: var(--font-size-4); font-weight: 600; }
+#ca-root .ca-app .ca-advanced-body { display: flex; flex-direction: column; gap: var(--space-4); }
+#ca-root .ca-app .ca-advanced-window { border-top: 1px solid var(--ca-line); padding-top: var(--space-4); }
+#ca-root .ca-app .ca-advanced-window-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+#ca-root .ca-app .ca-advanced-window-head h4 { margin: 0; font-size: var(--font-size-3); font-weight: 600; }
+#ca-root .ca-app .ca-window-fields { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-3); }
+#ca-root .ca-app .ca-window-field { flex: 1 1 180px; min-width: 0; }
+#ca-root .ca-app .ca-window-field .ui-input { width: 100%; }
 #ca-root .ca-app .ca-setting-body .ui-progress { margin-top: var(--space-3); height: 4px; background: var(--ca-line); }
 #ca-root .ca-app .ca-settings-shell .tt { font-size: var(--font-size-4); font-weight: 600; }
 #ca-root .ca-app .ca-settings-shell .sub { margin-top: var(--space-2); line-height: 1.65; font-size: var(--font-size-3); }

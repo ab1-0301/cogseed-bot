@@ -2613,12 +2613,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // 夜间筛选统计：聚合计数与原因码，不含任何原文。
   'recall.captures.stats': async (_input, ctx) => {
-    const [totals, sweep, budget] = await Promise.all([
+    const [totals, sweep, budget, settings] = await Promise.all([
       readRecallCaptureStats(ctx.userId),
       recallCaptures.readRecallNightlySweep(ctx.userId),
       (await import('../features/recall/capture-model-budget')).readCaptureModelBudget(ctx.userId),
+      recallCaptureSettings.readRecallCaptureSettings(ctx.userId),
     ]);
-    return { ok: true, totals, sweep, budget, runtime: recallCaptures.readRecallNightlySweepRuntime(ctx.userId) };
+    const runtime = recallCaptures.readRecallNightlySweepRuntime(ctx.userId);
+    return { ok: true, totals, sweep, budget, runtime,
+      window: recallCaptures.captureWindowStatus(settings, sweep, runtime, budget?.failureGuard?.held === true) };
   },
 
   // 手动触发立即返回；扫描在后台跑，进度经 sweep 集合的写通知推给渲染层。

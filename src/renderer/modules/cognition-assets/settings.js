@@ -8,18 +8,28 @@
     if (readError || !snapshot) return { state: 'unknown' };
     const sweep = snapshot.sweep || {};
     const result = sweep.lastResult;
-    if (snapshot.runtime && snapshot.runtime.running) return { state: 'running', at: snapshot.runtime.startedAt };
-    if (snapshot.budget?.failureGuard?.held) return { state: 'failure_held', at: result?.finishedAt };
-    if (['stopped', 'budget_held', 'failure_held'].includes(sweep.phase)) return { state: sweep.phase, at: result?.finishedAt };
-    if (!result) return { state: 'never' };
+    const base = {
+      at: result?.finishedAt || sweep.lastRunAt,
+      reviewDay: typeof result?.reviewDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(result.reviewDay) ? result.reviewDay : '',
+      scanned: Math.max(0, Number(result?.scanned) || 0),
+      queued: Math.max(0, Number(result?.queued) || 0),
+      failed: Math.max(0, Number(result?.failed) || 0),
+      deferred: Math.max(0, Number(result?.deferred) || 0),
+    };
+    const windowState = snapshot.window?.state;
+    if (snapshot.runtime && snapshot.runtime.running) return { ...base, state: 'running', at: snapshot.runtime.startedAt };
+    if (windowState === 'missed') return { ...base, state: 'missed' };
+    if (windowState === 'scheduled') return { ...base, state: 'scheduled' };
+    if (windowState === 'failure_held') return { ...base, state: 'failure_held' };
+    if (windowState === 'stopped') return { ...base, state: 'stopped' };
+    if (windowState === 'error') return { ...base, state: 'failed' };
+    if (windowState === 'completed') return { ...base, state: 'completed' };
+    if (snapshot.budget?.failureGuard?.held) return { ...base, state: 'failure_held' };
+    if (['stopped', 'budget_held', 'failure_held'].includes(sweep.phase)) return { ...base, state: sweep.phase };
+    if (!result) return { ...base, state: 'never' };
     return {
+      ...base,
       state: sweep.phase === 'failed' || result.error || Number(result.failed) > 0 || Number(sweep.stock?.failed) > 0 ? 'failed' : 'completed',
-      at: result.finishedAt || sweep.lastRunAt,
-      reviewDay: typeof result.reviewDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(result.reviewDay) ? result.reviewDay : '',
-      scanned: Math.max(0, Number(result.scanned) || 0),
-      queued: Math.max(0, Number(result.queued) || 0),
-      failed: Math.max(0, Number(result.failed) || 0),
-      deferred: Math.max(0, Number(result.deferred) || 0),
     };
   }
 
@@ -47,6 +57,9 @@
   let pickerError = '';
   let pendingModel = '';
   let autoApprovalSaving = false;
+  let windowSaving = false;
+  let windowError = '';
+  let windowDraft = null;
   function supportsAutoApproval() {
     return !NS.store.captureModelError && !!NS.store.captureSettings
       && NS.store.captureCapabilities?.autoApproval === true;
@@ -271,5 +284,126 @@
     else { ++catalogRead; catalog.status = 'idle'; }
   });
   window.addEventListener?.('i18n-change', renderPicker);
-  NS.assetSettings = { discoveryStatus, captureDisclosures, restoreDisclosures, loadModels, modelControls, modelAction, supportsAutoApproval, autoApprovalControls, toggleAutoApproval, settingCard };
+  function timezoneLabel() {
+    try {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      const offset = -new Date().getTimezoneOffset();
+      const sign = offset >= 0 ? '+' : '-';
+      const absolute = Math.abs(offset);
+      const formatted = `UTC${sign}${String(Math.floor(absolute / 60)).padStart(2, '0')}:${String(absolute % 60).padStart(2, '0')}`;
+      return zone ? `${zone}（${formatted}）` : formatted;
+    } catch {
+      return '';
+    }
+  }
+
+  function windowControls() {
+    const { T, esc } = NS;
+    const settings = NS.store.captureSettings || {};
+    const windowState = NS.store.captureStats?.window || {};
+    const start = windowDraft?.start ?? settings.nightlyStart ?? '02:00';
+    const end = windowDraft?.end ?? settings.nightlyEnd ?? '06:00';
+    const stateLabels = {
+      running: T('cognition.settings_window_state_running', '运行中'),
+      scheduled: T('cognition.settings_window_state_scheduled', '等待运行'),
+      completed: T('cognition.settings_window_state_completed', '上次运行已完成'),
+      stopped: T('cognition.settings_window_state_stopped', '上次运行已停止'),
+      failure_held: T('cognition.settings_window_state_failure', '模型异常，运行暂停'),
+      missed: T('cognition.settings_window_state_missed', '上次窗口未运行'),
+      error: T('cognition.settings_window_state_error', '上次运行有失败'),
+      unknown: T('cognition.settings_window_state_unknown', '状态未知'),
+    };
+    const stateLabel = stateLabels[windowState.state] || stateLabels.unknown;
+    const tone = windowState.state === 'completed' ? 'success'
+      : ['running', 'failure_held', 'missed', 'error'].includes(windowState.state) ? 'attention' : 'neutral';
+    const next = windowState.nextRunAt ? new Date(windowState.nextRunAt) : null;
+    const nextText = windowState.withinWindow
+      ? T('cognition.settings_window_due', '本次窗口内，可立即扫描。')
+      : next && !Number.isNaN(next.getTime())
+        ? T('cognition.settings_window_next', '下次自动运行：{time}', { time: next.toLocaleString() })
+        : T('cognition.settings_window_next_unknown', '下次运行时间待核对。');
+    const field = (labelKey, fallback, name, value) => `<label class="field ca-window-field"><span>${esc(T(labelKey, fallback))}</span>${window.uiInput({
+      id: `ca-window-${name}`, type: 'time', value, disabled: windowSaving,
+      attrs: { 'data-window-field': name, 'aria-label': T(labelKey, fallback) },
+    })}</label>`;
+    return `<section class="ca-advanced-window" data-advanced-window>
+      <div class="ca-advanced-window-head"><h4>${esc(T('cognition.settings_window_title', '每日运行窗口'))}</h4>${window.uiStatusPill({ label: stateLabel, tone })}</div>
+      <p class="note">${esc(T('cognition.settings_window_hint', '窗口内启动；应用需运行；错过不补扫；中断的范围下一窗口续接。'))}</p>
+      <div class="ca-window-fields">${field('cognition.settings_window_start', '开始时间', 'start', start)}${field('cognition.settings_window_end', '结束时间', 'end', end)}</div>
+      <p class="note">${esc(T('cognition.settings_window_timezone', '当前时区：{zone}；跟随系统。', {
+        zone: timezoneLabel() || T('cognition.settings_window_timezone_unknown', '系统时区'),
+      }))}</p>
+      <p class="note">${esc(nextText)}</p>
+      <p class="note" role="alert" data-window-error ${windowError ? '' : 'hidden'}>${esc(windowError)}</p>
+      <div class="actions">${window.uiButton({
+        label: windowSaving ? T('cognition.settings_window_saving', '保存中…') : T('cognition.settings_window_save', '保存'),
+        primary: true, small: true, disabled: windowSaving, attrs: { 'data-act': 'nightly-window-save' },
+      })}${window.uiButton({
+        label: T('cognition.settings_window_reset', '恢复默认'), small: true, disabled: windowSaving,
+        attrs: { 'data-act': 'nightly-window-reset' },
+      })}</div>
+    </section>`;
+  }
+
+  function advancedControls() {
+    const { T, esc } = NS;
+    return `<section class="ca-setting-card ca-advanced-card" data-settings-disclosure="advanced">
+      <details class="settings-model-form__advanced ca-model-fold">
+        <summary><span>${esc(T('cognition.settings_advanced_title', '高级功能'))}</span><span class="note ca-model-fold-meta">${esc(T('cognition.settings_advanced_meta', '模型顺序与每日运行窗口'))}</span></summary>
+        <div class="ca-setting-body ca-advanced-body">${modelControls()}${windowControls()}</div>
+      </details>
+    </section>`;
+  }
+
+  async function saveWindow(startValue, endValue, successMessage) {
+    const { T } = NS;
+    const start = String(startValue || '').trim();
+    const end = String(endValue || '').trim();
+    const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+    if (!timePattern.test(start) || !timePattern.test(end)) {
+      windowError = T('cognition.settings_window_invalid', '请填写 HH:mm 格式的时间。');
+      NS.notify();
+      return;
+    }
+    if (start === end) {
+      windowError = T('cognition.settings_window_same', '开始和结束时间不能相同，请调整其中一个。');
+      NS.notify();
+      return;
+    }
+    windowSaving = true;
+    windowError = '';
+    NS.notify();
+    try {
+      await NS.actions.updateCaptureSettings({ nightlyStart: start, nightlyEnd: end });
+      windowDraft = null;
+      NS.toast(successMessage || T('cognition.settings_window_saved', '已保存，下一轮生效。'), 'success');
+    } catch {
+      windowError = T('cognition.settings_window_save_failed', '未能保存时间，请重试。');
+    } finally {
+      windowSaving = false;
+      NS.notify();
+    }
+  }
+
+  async function windowAction(action, el, root) {
+    const container = root || el?.closest?.('.ca-advanced-card') || (typeof document !== 'undefined' ? document : null);
+    const read = name => container?.querySelector?.(`[data-window-field="${name}"]`)?.value ?? windowDraft?.[name];
+    if (action === 'nightly-window-reset') {
+      windowDraft = null;
+      await saveWindow('02:00', '06:00', NS.T('cognition.settings_window_reset_done', '已恢复默认，下一轮生效。'));
+      return;
+    }
+    if (action === 'nightly-window-save') await saveWindow(read('start'), read('end'));
+  }
+
+  function windowInput(event) {
+    const field = String(event?.target?.dataset?.windowField || '');
+    if (field !== 'start' && field !== 'end') return;
+    windowDraft = { ...(windowDraft || {}), [field]: String(event.target.value || '') };
+    windowError = '';
+    const node = event.target.closest?.('[data-advanced-window]')?.querySelector?.('[data-window-error]');
+    if (node) { node.textContent = ''; node.hidden = true; }
+  }
+
+  NS.assetSettings = { discoveryStatus, captureDisclosures, restoreDisclosures, loadModels, modelControls, modelAction, supportsAutoApproval, autoApprovalControls, toggleAutoApproval, settingCard, advancedControls, windowControls, windowAction, windowInput };
 })();

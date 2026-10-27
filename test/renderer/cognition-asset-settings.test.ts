@@ -15,9 +15,16 @@ function setup(settings = { autoApproval: false }) {
   const NS: any = {
     T: (_key: string, fallback: string, args: Record<string, string> = {}) => fallback.replace(/\{([^}]+)\}/g, (_match, key) => args[key] ?? `{${key}}`),
     store: { captureSettings: settings, captureCapabilities: { autoApproval: true }, captureModelError: '' },
-    confirmUser, alertUser: vi.fn(), notify: vi.fn(), actions: { updateCaptureSettings },
+    confirmUser, alertUser: vi.fn(), notify: vi.fn(), toast: vi.fn(), actions: { updateCaptureSettings },
+    esc: (value: unknown) => String(value ?? ''),
   };
-  runInNewContext(source, { window: { CogAssets: NS } });
+  const window = { CogAssets: NS };
+  runInNewContext(iconSource, { window });
+  runInNewContext(buttonSource, { window });
+  runInNewContext(cardSource, { window });
+  runInNewContext(statusSource, { window });
+  runInNewContext(formSource, { window });
+  runInNewContext(source, { window });
   return { NS, policy: NS.assetSettings, confirmUser, updateCaptureSettings };
 }
 
@@ -74,10 +81,15 @@ describe('资产设置只承接夜间发现', () => {
     expect(html).toContain('完整建议进入');
     expect(html).not.toContain('旧记忆迁移');
   });
-  it('立即扫描入口随夜间发现卡呈现，自动确认卡排在模型卡之前', () => {
+  it('立即扫描入口随夜间发现卡呈现，模型和窗口收在自动确认之后的高级功能里', () => {
     const html = settingsHtml({ captureSettings: { enabled: true } });
     expect(html).toContain('data-act="nightly-scan-now"');
-    expect(html.indexOf('夜间发现模型')).toBeLessThan(html.indexOf('自动确认'));
+    expect(html.indexOf('自动确认')).toBeLessThan(html.indexOf('夜间发现模型'));
+    expect(html).toContain('data-settings-disclosure="advanced"');
+    expect(html).toContain('data-window-field="start"');
+    expect(html).toContain('data-window-field="end"');
+    expect(html).toContain('data-act="nightly-window-save"');
+    expect(html).toContain('data-act="nightly-window-reset"');
     expect(html).toContain('<details class="settings-model-form__advanced ca-model-fold">');
     expect(settingsHtml({ captureSettings: { enabled: false } }))
       .toMatch(/<button[^>]*disabled[^>]*data-act="nightly-scan-now"/);
@@ -106,6 +118,43 @@ describe('资产设置只承接夜间发现', () => {
     expect(failed).toContain('本轮扫描未全部完成');
     expect(failed).not.toContain('失败 0 场');
     expect(failed).not.toContain('data-act="capture-action"');
+  });
+});
+
+describe('每日运行窗口校验', () => {
+  const rootFor = (start: string, end: string) => ({
+    querySelector: (selector: string) => selector.includes('start') ? { value: start }
+      : selector.includes('end') ? { value: end } : null,
+  });
+  it('起止相同、格式错误不保存；合法时间保存并恢复默认', async () => {
+    const { NS, policy, updateCaptureSettings } = setup({ enabled: true, nightlyStart: '02:00', nightlyEnd: '06:00' });
+    NS.store.captureStats = { window: { state: 'scheduled', withinWindow: false, nextRunAt: '2026-10-28T02:00:00.000Z' } };
+
+    await policy.windowAction('nightly-window-save', null, rootFor('02:00', '02:00'));
+    expect(updateCaptureSettings).not.toHaveBeenCalled();
+    expect(NS.toast).not.toHaveBeenCalled();
+
+    await policy.windowAction('nightly-window-save', null, rootFor('2:00', '06:00'));
+    expect(updateCaptureSettings).not.toHaveBeenCalled();
+
+    await policy.windowAction('nightly-window-save', null, rootFor('22:00', '06:00'));
+    expect(updateCaptureSettings).toHaveBeenCalledWith({ nightlyStart: '22:00', nightlyEnd: '06:00' });
+    expect(NS.toast).toHaveBeenCalledWith('已保存，下一轮生效。', 'success');
+
+    updateCaptureSettings.mockClear();
+    await policy.windowAction('nightly-window-reset', null, rootFor('22:00', '06:00'));
+    expect(updateCaptureSettings).toHaveBeenCalledWith({ nightlyStart: '02:00', nightlyEnd: '06:00' });
+    expect(NS.toast).toHaveBeenLastCalledWith('已恢复默认，下一轮生效。', 'success');
+  });
+  it('跨午夜输入原样呈现，保存失败保留可读错误', async () => {
+    const html = settingsHtml({ captureSettings: { enabled: true, nightlyStart: '22:00', nightlyEnd: '06:00' } });
+    expect(html).toContain('value="22:00"');
+    expect(html).toContain('value="06:00"');
+    const { NS, policy, updateCaptureSettings } = setup({ enabled: true, nightlyStart: '22:00', nightlyEnd: '06:00' });
+    updateCaptureSettings.mockRejectedValueOnce(new Error('synthetic write failure'));
+    await policy.windowAction('nightly-window-save', null, rootFor('23:00', '05:00'));
+    expect(NS.toast).not.toHaveBeenCalled();
+    expect(policy.windowControls()).toContain('未能保存时间，请重试。');
   });
 });
 
