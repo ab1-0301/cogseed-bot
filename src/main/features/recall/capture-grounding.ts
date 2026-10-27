@@ -3,7 +3,10 @@
 import { runRecallCaptureModel } from './capture-model-routing';
 import type { CaptureModelBudgetContext } from './capture-model-budget';
 import { prompts } from '../../prompts/loader';
+import { createLogger } from '../../logger';
 import type { RecallCaptureModelCandidate } from './capture-settings';
+
+const log = createLogger('recall.grounding');
 
 export type CaptureGroundingUnavailableReason = 'model_unavailable' | 'assessment_invalid' | 'context_too_large';
 export class CaptureGroundingUnavailableError extends Error {
@@ -107,7 +110,26 @@ export async function semanticallyGroundCaptureCandidate(userId: string, input: 
   }
   let check: CaptureGroundingAssessment;
   try { check = parseCaptureGroundingAssessment(text, input.sources); }
-  catch { throw new CaptureGroundingUnavailableError('assessment_invalid'); }
+  catch (error) {
+    // Never log source text or quotes; labels and object keys are enough to
+    // distinguish a malformed shape from an unsupported evidence reference.
+    let shape: unknown;
+    try {
+      const parsed = parseCaptureAssessmentJson(text) as Record<string, unknown> | null;
+      const evidence = Array.isArray(parsed?.evidence) ? parsed.evidence : [];
+      shape = {
+        keys: parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.keys(parsed) : typeof parsed,
+        evidenceLabels: evidence.map(item => (item && typeof item === 'object' ? (item as Record<string, unknown>).label : undefined)),
+        evidenceKeys: evidence.map(item => (item && typeof item === 'object' && !Array.isArray(item) ? Object.keys(item) : typeof item)),
+      };
+    } catch { /* the raw text was not a single framed JSON object */ }
+    log.warn('grounding assessment invalid', {
+      error: error instanceof Error ? error.message : 'unknown',
+      shape,
+      sourceLabels: input.sources.map(source => source.label),
+    });
+    throw new CaptureGroundingUnavailableError('assessment_invalid');
+  }
   return check.supported && check.noUnsupportedClaims && check.scopePreserved
     && check.finalDecisionPreserved && check.priorContentPreserved;
 }

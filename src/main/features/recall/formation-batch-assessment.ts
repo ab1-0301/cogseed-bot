@@ -210,11 +210,56 @@ export async function assessFormationBatch(userId: string, input: {
         seen.add(index);
       }
       rows = raw.assessments;
-    } catch { throw new FormationBatchUnavailableError('assessment_invalid'); }
+    } catch (error) {
+      let shape: unknown;
+      try {
+        const raw = parseCaptureAssessmentJson(result.text) as Record<string, unknown> | null;
+        const rows = Array.isArray(raw?.assessments) ? raw.assessments : [];
+        shape = {
+          keys: raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.keys(raw) : typeof raw,
+          assessments: rows.length,
+          rowKeys: rows.slice(0, 2).map(value => value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : typeof value),
+          checksKeys: rows.slice(0, 2).map(value => {
+            const checks = value && typeof value === 'object' ? (value as Record<string, unknown>).checks : undefined;
+            return checks && typeof checks === 'object' && !Array.isArray(checks) ? Object.keys(checks) : typeof checks;
+          }),
+        };
+      } catch { /* the raw text was not a single framed JSON object */ }
+      log.warn('formation batch assessment invalid', {
+        error: error instanceof Error ? error.message : 'unknown', shape, expected: pending.length,
+      });
+      throw new FormationBatchUnavailableError('assessment_invalid');
+    }
     for (const value of rows) {
       const index = (value as { index: number }).index;
       try { assessments.set(index, parseRow(value)); }
-      catch { failures.set(index, 'assessment_invalid'); }
+      catch (error) {
+        const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+        const checks = record.checks && typeof record.checks === 'object' ? record.checks as Record<string, unknown> : undefined;
+        const item = input.items.find(row => row.index === index);
+        const comparison = record.comparison && typeof record.comparison === 'object'
+          ? record.comparison as Record<string, unknown> : undefined;
+        const candidateComparison = (item?.candidate as unknown as { comparison?: Record<string, unknown> } | undefined)?.comparison;
+        log.warn('formation batch row invalid', {
+          index,
+          error: error instanceof Error ? error.message : 'unknown',
+          keys: Object.keys(record),
+          checksKeys: checks ? Object.keys(checks) : undefined,
+          disposition: record.uncertaintyDisposition,
+          comparisonKeys: comparison ? Object.keys(comparison) : undefined,
+          candidateTarget: item?.candidate.targetAssetId,
+          candidateComparisonTarget: candidateComparison?.targetAssetId,
+          candidateComparisonVersion: candidateComparison?.targetVersion,
+          comparisonTarget: comparison?.targetAssetId,
+          comparisonVersion: comparison?.targetVersion,
+          comparisonRelation: comparison?.relation,
+          targetQuoteLength: typeof comparison?.targetQuote === 'string' ? comparison.targetQuote.length : undefined,
+          candidateTargetQuoteLength: typeof candidateComparison?.targetQuote === 'string' ? candidateComparison.targetQuote.length : undefined,
+          targetInExisting: item?.candidate.targetAssetId
+            ? input.existing.assets.some(asset => asset.id === item.candidate.targetAssetId) : undefined,
+        });
+        failures.set(index, 'assessment_invalid');
+      }
     }
   }
   holdFailedGroups();
