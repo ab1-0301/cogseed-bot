@@ -614,16 +614,27 @@
       return `<div class="cog-og-star-chips" aria-label="${escapeHtml(text('graphReadingPath', '阅读路径'))}"><span class="cog-og-star-chips-label">${escapeHtml(text('graphReadingPath', '阅读路径'))}</span>${chips}${all}</div>`;
     }
 
+    function graphCanvas(className, label, body) {
+      const owner = container.ownerDocument || document;
+      const node = owner.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      node.setAttribute('class', className);
+      node.setAttribute('role', 'group');
+      node.setAttribute('aria-label', label);
+      node.setAttribute('viewBox', '0 0 900 560');
+      node.innerHTML = body;
+      return node.outerHTML;
+    }
+
     function starCanvasMarkup() {
       const center = shown.nodes.find(node => node.isCenter && node.labelVisible !== false);
       const centerLabel = center
         ? `<text class="cog-og-star-center-label" data-og-center-label="${escapeHtml(center.id)}" x="${center.labelX}" y="${center.labelY}" text-anchor="middle" dominant-baseline="middle" aria-hidden="true">${escapeHtml(center.label)}</text>`
         : '';
-      return `<div class="cog-og-star-stage"><div class="cog-og-star-view">${readingMarkup()}<svg class="cog-og-canvas cog-og-star-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(starEdgeMarkup).join('')}${shown.nodes.map(starNodeMarkup).join('')}${centerLabel}</g></svg>${starLegendMarkup()}<div class="cog-og-star-tip" data-og-star-tip hidden></div><aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div><div class="cog-og-star-caption" data-og-star-caption role="status" aria-live="polite" hidden></div></div>`;
+      return `<div class="cog-og-star-stage"><div class="cog-og-star-view">${readingMarkup()}${graphCanvas('cog-og-canvas cog-og-star-canvas', text('moduleGraph', '本体关系图谱'), `<defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(starEdgeMarkup).join('')}${shown.nodes.map(starNodeMarkup).join('')}${centerLabel}</g>`)}${starLegendMarkup()}<div class="cog-og-star-tip" data-og-star-tip hidden></div><aside class="cog-og-inspector" aria-label="${escapeHtml(text('graphDetails', '所选内容'))}"></aside></div><div class="cog-og-star-caption" data-og-star-caption role="status" aria-live="polite" hidden></div></div>`;
     }
 
     function legacyCanvasMarkup() {
-      return `<svg class="cog-og-canvas" role="group" aria-label="${escapeHtml(text('moduleGraph', '本体关系图谱'))}" viewBox="0 0 900 560"><defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(edge => `<g class="cog-og-edge cog-og-edge--${escapeHtml(edge.kind)}${edge.uncertain ? ' is-uncertain' : ''}" data-og-edge="${escapeHtml(edge.id)}" tabindex="0" role="button" aria-label="${escapeHtml(edgeLabel(edge))}"><path marker-end="url(#cog-og-arrow)"/><g class="cog-og-edge-label"><rect x="-55" y="-13" width="110" height="26" rx="5"/><text text-anchor="middle" dominant-baseline="middle">${escapeHtml(edgeLabel(edge))}</text></g></g>`).join('')}${shown.nodes.map(node => `<g class="cog-og-node cog-og-node--${escapeHtml(node.kind)}${node.referenced ? ' is-referenced' : ''}${current.prototype && node.id === focusId ? ' is-focus' : ''}" data-og-node="${escapeHtml(node.id)}" tabindex="0" role="button" aria-label="${escapeHtml(node.fullLabel || node.label)}"><circle r="48"/><text text-anchor="middle" dominant-baseline="middle">${nodeLabelMarkup(node.label)}</text>${current.prototype ? `<text class="ont-graph-node-kind" y="65" text-anchor="middle">${escapeHtml(nodeSubtitle(node, text))}</text>` : ''}</g>`).join('')}</g></svg>`;
+      return graphCanvas('cog-og-canvas', text('moduleGraph', '本体关系图谱'), `<defs><marker id="cog-og-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z"/></marker></defs><g class="cog-og-world">${shown.edges.map(edge => `<g class="cog-og-edge cog-og-edge--${escapeHtml(edge.kind)}${edge.uncertain ? ' is-uncertain' : ''}" data-og-edge="${escapeHtml(edge.id)}" tabindex="0" role="button" aria-label="${escapeHtml(edgeLabel(edge))}"><path marker-end="url(#cog-og-arrow)"/><g class="cog-og-edge-label"><rect x="-55" y="-13" width="110" height="26" rx="5"/><text text-anchor="middle" dominant-baseline="middle">${escapeHtml(edgeLabel(edge))}</text></g></g>`).join('')}${shown.nodes.map(node => `<g class="cog-og-node cog-og-node--${escapeHtml(node.kind)}${node.referenced ? ' is-referenced' : ''}${current.prototype && node.id === focusId ? ' is-focus' : ''}" data-og-node="${escapeHtml(node.id)}" tabindex="0" role="button" aria-label="${escapeHtml(node.fullLabel || node.label)}"><circle r="48"/><text text-anchor="middle" dominant-baseline="middle">${nodeLabelMarkup(node.label)}</text>${current.prototype ? `<text class="ont-graph-node-kind" y="65" text-anchor="middle">${escapeHtml(nodeSubtitle(node, text))}</text>` : ''}</g>`).join('')}</g>`);
     }
 
     function setReading(index) {

@@ -4339,8 +4339,9 @@ export async function runNightlyCaptureSweep(
     const incomplete = Object.keys(pendingRanges).length > 0 || captureResults.some(row => row.status === 'pending')
       || Boolean(stockProgress?.remaining) || Boolean(inspectionProgress?.coverage?.remaining);
     counters.failed += failedCaptures;
+    const inspectionMadeProgress = Boolean(inspectionProgress && !inspectionProgress.error && Number(inspectionProgress.scanned || 0) > 0);
     const partial = taskFailed && (captureResults.some(row => row.status === 'completed' || row.status === 'skipped' || row.status === 'partial')
-      || Boolean(stockProgress?.checked) || Boolean(inspectionProgress && !inspectionProgress.error));
+      || Boolean(stockProgress?.checked) || inspectionMadeProgress);
     const failureHeld = await isCaptureModelFailureHeld(userId);
     phase = signal?.aborted ? 'stopped' : failureHeld ? 'failure_held' : taskFailed ? (partial ? 'partial_complete' : 'failed')
       : incomplete ? 'partial_complete' : 'complete';

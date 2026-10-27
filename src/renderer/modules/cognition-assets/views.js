@@ -1823,7 +1823,7 @@
           ${cognitionSources(asset.evidenceRefs, 'asset:' + asset.id, { listDetail: true })}
           ${cognitionRelated(asset)}
           ${switchable && !mutationReady && !S.assetsError ? `<p class="note">${esc(T('cognition.library_restart_hint', '当前后台版本较旧，重启 CogSeed 后可修改内容。'))}</p>` : ''}
-          ${cognitionHistory(`<div class="ca-library-deep-links">${btn(T('cognition.library_sources', '来源与证据'), 'library-show-sources', { id: asset.id })}${btn(T('cognition.library_versions', '版本与比较'), 'library-show-versions', { id: asset.id })}${btn(T('cognition.library_records', '使用与管理记录'), 'library-show-records', { id: asset.id })}</div>${lineage}${formationSection}${relatedSection}`)}
+          ${cognitionHistory(`<div class="ca-library-deep-links">${btn(T('cognition.library_sources', '来源与证据'), 'library-show-sources', { id: asset.id })}${btn(T('cognition.library_versions', '版本与比较'), 'library-show-versions', { id: asset.id })}${btn(T('cognition.library_records', '使用与管理记录'), 'library-show-records', { id: asset.id })}</div>${lineage}${formationSection}${relatedSection}${assetUsageSection(asset, route)}`)}
           ${statusKind === 'deleted' ? `<p class="note" role="status">${esc(restoreHint)}</p>` : ''}
         </div>
         <footer class="ca-library-detail-footer ca-detail-footer">${leftActions ? `<div class="ca-library-footer-left">${leftActions}</div>` : ''}${rightActions ? `<div class="ca-library-footer-right">${rightActions}</div>` : ''}</footer>
@@ -2383,7 +2383,9 @@
     // 历史经验深链仍可追溯，正式资产目录由统一工作台承载。
     if (route.experienceId) return viewExperienceDetail(route);
     if (route.category === 'experiences') return `${hero(T('cognition.experience_title', '经验目录'), '')}${experienceDirectoryHtml()}${experienceMigrationSection()}`;
-    return NS.library ? NS.library.render(route) : '';
+    if (NS.library) return NS.library.render(route);
+    const selected = (S.assets || []).find((asset) => asset && String(asset.id) === String(route.assetId || ''));
+    return selected ? assetDetail(selected, route) : '';
   }
 
   /* ────────────────────────── 视图：经验目录─────────────────────────

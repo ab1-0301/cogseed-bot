@@ -10617,6 +10617,7 @@
   "cognition.activity_inbox_related": "{n} other suggestion(s) may involve this content. Review them before deciding.",
   "cognition.activity_related_suggestions": "{n} other suggestion(s) may involve this content. Review them before deciding.",
   "cognition.activity_inbox_missing": "This suggestion was already handled or refreshed.",
+  "cognition.activity_inbox_dismissed": "Don't remind me",
   "cognition.activity_scope": "Scope",
   "cognition.activity_empty_hint": "This stays empty when there is nothing useful to retain.",
   "cognition.activity_organize_hint": "You can organize existing content in Asset settings. Opening settings only shows the organize actions and does not start a scan.",

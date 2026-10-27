@@ -7997,6 +7997,7 @@
   "cognition.activity_inbox_related": "この内容には他に {n} 件の関連提案があります。処理前に確認してください。",
   "cognition.activity_related_suggestions": "この内容には他に {n} 件の関連提案があります。処理前に確認してください。",
   "cognition.activity_inbox_missing": "この提案は既に処理されたか更新されました。",
+  "cognition.activity_inbox_dismissed": "今後は通知しない",
   "cognition.activity_scope": "適用範囲",
   "cognition.activity_empty_hint": "保持する価値のある結果がなければ空のままです。",
   "cognition.activity_organize_hint": "資産設定で既存の内容を整理できます。設定を開くと整理操作だけを表示し、スキャンは自動では始まりません。",

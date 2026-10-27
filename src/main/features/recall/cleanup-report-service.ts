@@ -308,7 +308,7 @@ export async function runAssetCleanup(userId: string, options: RunCleanupOptions
         const names = consensus.map((entry) => entry.name);
         const item: CleanupReportItem = { assetId: asset.id, kind: 'tag_added', status: 'uncertain',
           // 标签名是用户手写内容（purge 墓碑同口径清理面），只落条数。
-          before: '（未分类）', after: `标签 ${names.length} 条`, reason: '自动检查只建议同源标签，等待逐条确认' };
+          before: '（未分类）', after: names.join('、'), reason: '自动检查只建议同源标签，等待逐条确认' };
         items.push(item);
         uncertain.push({ assetId: asset.id, question: `同源多数标签建议补充 ${names.length} 条，是否到详情页查看？`, reason: item.reason });
         await patchReport(userId, reportId, () => ({ items: [...items], uncertain: [...uncertain] }));

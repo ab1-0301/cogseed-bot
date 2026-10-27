@@ -7997,6 +7997,7 @@
   "cognition.activity_inbox_related": "Há {n} outra(s) sugestão(ões) relacionada(s) a este conteúdo. Revise antes de decidir.",
   "cognition.activity_related_suggestions": "Há {n} outra(s) sugestão(ões) relacionada(s) a este conteúdo. Revise antes de decidir.",
   "cognition.activity_inbox_missing": "Esta sugestão já foi tratada ou atualizada.",
+  "cognition.activity_inbox_dismissed": "Não lembrar novamente",
   "cognition.activity_scope": "Escopo",
   "cognition.activity_empty_hint": "Sem resultados úteis para reter, esta lista fica vazia.",
   "cognition.activity_organize_hint": "Você pode organizar o conteúdo existente em Configurações de ativos. Abrir as configurações só mostra a organização e não inicia uma varredura.",

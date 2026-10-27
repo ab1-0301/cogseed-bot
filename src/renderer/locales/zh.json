@@ -10617,6 +10617,7 @@
   "cognition.activity_inbox_related": "这处内容还有 {n} 条可能相关的建议；处理前可先核对它们。",
   "cognition.activity_related_suggestions": "这处内容还有 {n} 条可能相关的建议；处理前可先核对它们。",
   "cognition.activity_inbox_missing": "这条建议已处理或已刷新。",
+  "cognition.activity_inbox_dismissed": "不再提醒",
   "cognition.activity_scope": "适用范围",
   "cognition.activity_empty_hint": "没有有价值的结果时，这里保持空白。",
   "cognition.activity_organize_hint": "可以到资产设置整理已有内容。进入设置只打开整理操作，不会自动开始扫描。",

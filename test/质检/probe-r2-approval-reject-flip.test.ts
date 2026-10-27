@@ -116,22 +116,18 @@ describe('探针 r2 › 审批提议终态预检在锁外：reject 被 confirm �
 
     const confirmed = await confirmP;
 
-    // 修复后：confirm 如实失败（并发拒绝赢了），不返回 ok:true。
+    // 写入前读到拒绝终态：失败回执，正文留在拒绝前，不再先写再回滚。
     expect(confirmed.ok).toBe(false);
     expect(confirmed.state).toBe('rejected');
     expect(confirmed.appliedVersion).toBeUndefined();
-    // 资产正文被补偿回滚：内容回到提议前的值（版本号会再 bump 一次——
-    // v2 是被拒内容的短暂写入，v3 是回滚，补偿≠抹掉版本历史）。
     const after = await assets.readAbilityAsset(UID, asset.id);
     expect(after.statement).toBe(asset.statement);
-    expect(after.version).toBe('3');
-    // 提议终态保持 rejected（不被 confirmed 覆盖）。
+    expect(after.version).toBe('1');
     const final = await approval.readAssetChangeProposal(UID, proposalId);
     expect(final?.state).toBe('rejected');
-    // 审计如实：拒绝行在场；确认行记录的是冲突+回滚，不是生效。
     const audit = await assets.listAbilityAssetAudit(UID, asset.id);
     const actions = audit.map((a) => a.action);
     expect(actions).toContain('approval_rejected');
-    expect(String(audit.find((a) => a.action === 'approval_confirmed')?.reason)).toContain('回滚');
+    expect(actions).not.toContain('approval_confirmed');
   });
 });

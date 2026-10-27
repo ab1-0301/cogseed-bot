@@ -145,13 +145,11 @@ export function evaluateAssetRuntimeEligibility(
 
   const declaredApplicable = (asset.applicableWhen?.length || 0) > 0;
   const relevance: AssetRuntimeRelevance = !declaredApplicable ? 'unspecified'
-    : matchesAnyCondition(asset.applicableWhen, context.taskText) ? 'matched' : 'unknown';
-  // These are free-text guidance conditions, not a typed operation predicate.
-  // Missing the exact wording does not establish non-applicability: semantic
-  // retrieval may find a paraphrase, and the answering model receives the full
-  // condition/exception text for actual use and persisted-result assessment.
-  // Scope, grants, explicit prohibitions and typed required operation checks
-  // remain independent hard gates; unknown never means a condition was met.
+    : matchesAnyCondition(asset.applicableWhen, context.taskText) ? 'matched'
+      : context.taskText ? 'mismatched' : 'unknown';
+  // A stated condition that the current task does not contain is not a license
+  // to inject the asset. Inspect can still show it for an explicit choice.
+  if (operation === 'default_injection' && relevance === 'mismatched') reasons.push('not_applicable_context');
   const accessAllowed = reasons.length === 0;
 
   if (operation === 'default_injection') {
@@ -166,7 +164,7 @@ export function evaluateAssetRuntimeEligibility(
   // seed 是未验证内容，不是“禁止查原文”。明确选用可带着未验证标签
   // 进入任务；所有硬边界仍成立，且不能据此将默认策略或成熟度升档。
   const usePolicy = !accessAllowed ? 'never'
-    : operation !== 'default_injection' && defaultUsePolicy === 'never' ? 'prompt'
+    : operation !== 'default_injection' && (defaultUsePolicy === 'never' || relevance === 'mismatched') ? 'prompt'
       : defaultUsePolicy;
   const uniqueReasons = [...new Set(reasons)];
   const eligible = uniqueReasons.length === 0;
