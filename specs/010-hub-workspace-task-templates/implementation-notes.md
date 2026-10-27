@@ -121,3 +121,33 @@
 
 - **已知缺口**：① `not_supported` 的隐藏只有源码级断言，没有真实旧版 Hub 可测；② 断网判断用 `navigator.onLine`，它只能反映本机网卡状态，真正断网但网卡在线时仍会走到安装失败（S4 的安装失败原因会兜住）；③ 真机走查（场景 12、13）仍未做。
 
+## 上线状态（T051）：三种状态分开写，互不替代
+
+### 1. 自动化检查：已做（2026-10-27）
+
+| 检查 | 结果 |
+|---|---|
+| Develop Gate：`typecheck`、`lint`、`class-names:check`、`readme:check`、`community:skills:check`、`tokens:check`、`builtin:manifest:check`、`template-refs:manifest:check`、`check:line-endings` | 9 项全过（`class-names:check` 曾在 US4/US5 里报出 `auto-hub-note` 未定义，已补样式） |
+| S5 定向测试 | `template_refs` / `template_catalog` / `connector readiness` / `instruction-audit` / `spaces` / `auto_tasks` / `auto_tasks-sync` / 两个渲染层契约 / `template-install-dom` 全过 |
+| 渲染层全目录 `npm run test:js -- test/renderer` | 3844 通过 / 62 失败；**已用 `git stash` 对照确认 62 个是既有失败**（暂存掉本次改动后同样红） |
+| 基线对照 | `auto_tasks.test.ts` 的简报用例、`tencent-survey-runtime.test.ts` 两条，与 T001 基线同名同错 |
+
+### 2. 人工验收：未做
+
+- quickstart 场景 1–14 都还没在真实客户端跑过；场景 9（调度器真实触发）、场景 10（到点未执行）、场景 14（月末 / 休眠唤醒 / 重启）必须真机。
+- macOS 与 Windows 都没走；Electron DOM 类测试在不同沙箱环境下表现不同（本机文件沙箱内 Chromium 起不来），不能替代真机。
+- 与真实 Hub 的联调（T046）没做，目前全部走 `test/main/features/fixtures/hub-templates/` 的模拟数据。
+
+### 3. 上线：未就绪
+
+阻塞项：Hub 契约未冻结（T045）、Hub 侧未实现（本机拿不到真实模板接口）、双平台真机验收未做、plan 里两处疑似样式问题未在真机确认（T050）。
+
+### 已知问题（不在机器可验证范围内）
+
+- 通知正文只有「N 项依赖没准备好」，逐项文案只在应用内。
+- 连接器 `disconnected` 与 `auth_error` 都显示「需要处理」，没区分「去连接」和「重新授权」。
+- 技能 / 连接器芯片显示名暂用引用 id。
+- 用户删掉芯片不会同步删 `requirements`，执行前仍按模板引用复查。
+- 8000 字上限从「截断」改成「拒绝」，影响所有任务创建（FR-042 的字面要求）。
+- 断网判断用 `navigator.onLine`，网卡在线但实际断网时仍会走到安装失败。
+

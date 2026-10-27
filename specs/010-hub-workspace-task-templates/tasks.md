@@ -279,9 +279,9 @@
 - [ ] T046 本地 Hub × 客户端联调（按本机私有联调 SOP），用真实的 Hub 模板接口跑一遍 quickstart 场景 1–13
 - [ ] T047 在 macOS 真机上跑完 quickstart 全部 14 个场景，场景 14 包括月末、休眠后唤醒、应用重启；结果写进 `implementation-notes.md`，逐项标明通过、失败或没测
 - [ ] T048 在 Windows 真机上做与 T047 相同的验收
-- [ ] T049 按 quickstart「自动化检查」（只用 `npm run test:js`；是否跑全量 `npm test` 按 AGENTS.md 的必要性评估决定并记录理由）和 Develop Gate 全部步骤跑一遍，与 T001 记录的基线对比，确认没有新增失败
+- [x] T049 按 quickstart「自动化检查」（只用 `npm run test:js`；是否跑全量 `npm test` 按 AGENTS.md 的必要性评估决定并记录理由）和 Develop Gate 全部步骤跑一遍，与 T001 记录的基线对比，确认没有新增失败
 - [ ] T050 在真实客户端确认 plan「风险」里那两处疑似样式问题是否存在：存在就记为变更候选，交给用户决定修不修，不默认顺手修
-- [ ] T051 更新 `specs/010-hub-workspace-task-templates/implementation-notes.md`：写明自动化检查、人工验收、上线分别处于什么状态，三者不互相替代；列出已知问题（例如手建任务仍会在启用时补跑，R7 不覆盖）
+- [x] T051 更新 `specs/010-hub-workspace-task-templates/implementation-notes.md`：写明自动化检查、人工验收、上线分别处于什么状态，三者不互相替代；列出已知问题（例如手建任务仍会在启用时补跑，R7 不覆盖）
 - [x] T052 [P] 收敛 `spaces.createSpaceFromTemplate` 的写入与并发（已完成 2026-10-27）：来源写入抽成 `writeSpaceOrigin`（`writeJson` 原子写 + `_notifyDirty`，不再假装有空间锁）；同 `uid + request_id` 在进程内串行；空间与 `extra_agents/extra_skills` 合成一次 meta 写；来源先落盘、空间建失败则清掉来源，避免留下指不到空间的记录。新增 2 个用例（并发同 id 只建一个、创建失败不留孤儿来源）
 
 ---
