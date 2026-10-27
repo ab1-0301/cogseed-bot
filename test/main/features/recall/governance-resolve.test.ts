@@ -253,6 +253,9 @@ describe('governance resolve paths (specs/010)', () => {
       ...(await assets.readAbilityAsset(UID, original.id)) as unknown as Record<string, unknown>,
       id: `aa-dup${String(seedSeq).padStart(4, '0')}`,
       statement: similarText.slice(0, -1) + '样。', title: '很像的一条',
+      // Synthetic clone: no copied source refs, so the read-only inspection pool
+      // admits it instead of treating the old candidate proof as missing.
+      evidenceRefs: [],
     }));
     await inspection.runAssetInspection(UID, { trigger: 'manual' });
     const { found } = await findItem('inspection:');
@@ -283,6 +286,7 @@ describe('governance resolve paths (specs/010)', () => {
       ...(await assets.readAbilityAsset(UID, original.id)) as unknown as Record<string, unknown>,
       id: cloneId,
       statement: similarText2.slice(0, -1) + '样。', title: '很像的一条',
+      evidenceRefs: [],
     }));
     await inspection.runAssetInspection(UID, { trigger: 'manual' });
     const { found } = await findItem('inspection:');
@@ -408,6 +412,9 @@ describe('governance resolve paths (specs/010)', () => {
       ...(await assets.readAbilityAsset(UID, original.id)) as unknown as Record<string, unknown>,
       id: cloneId,
       statement: similarText.slice(0, -1) + '样。', title: '很像的一条',
+      // Synthetic clone: no copied source refs, so the read-only inspection pool
+      // admits it instead of treating the old candidate proof as missing.
+      evidenceRefs: [],
     }));
     await inspection.runAssetInspection(UID, { trigger: 'manual' });
     const { found } = await findItem('inspection:');
@@ -440,6 +447,9 @@ describe('governance resolve paths (specs/010)', () => {
       ...(await assets.readAbilityAsset(UID, original.id)) as unknown as Record<string, unknown>,
       id: cloneId,
       statement: similarText.slice(0, -1) + '样。', title: '很像的一条',
+      // Synthetic clone: no copied source refs, so the read-only inspection pool
+      // admits it instead of treating the old candidate proof as missing.
+      evidenceRefs: [],
     }));
     await inspection.runAssetInspection(UID, { trigger: 'manual' });
     const { found } = await findItem('inspection:');
@@ -467,6 +477,9 @@ describe('governance resolve paths (specs/010)', () => {
       ...(await assets.readAbilityAsset(UID, original.id)) as unknown as Record<string, unknown>,
       id: cloneId,
       statement: similarText.slice(0, -1) + '样。', title: '很像的一条',
+      // Synthetic clone: no copied source refs, so the read-only inspection pool
+      // admits it instead of treating the old candidate proof as missing.
+      evidenceRefs: [],
     }));
     await inspection.runAssetInspection(UID, { trigger: 'manual' });
     const { found } = await findItem('inspection:');
@@ -502,6 +515,9 @@ describe('governance resolve paths (specs/010)', () => {
       ...(await assets.readAbilityAsset(UID, original.id)) as unknown as Record<string, unknown>,
       id: cloneId,
       statement: similarText.slice(0, -1) + '样。', title: '很像的一条',
+      // Synthetic clone: no copied source refs, so the read-only inspection pool
+      // admits it instead of treating the old candidate proof as missing.
+      evidenceRefs: [],
     }));
     await inspection.runAssetInspection(UID, { trigger: 'manual' });
     const { found } = await findItem('inspection:');

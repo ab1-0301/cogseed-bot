@@ -123,8 +123,8 @@ export function loadCognitionAssets(
 
 /** Read the actual prototype dialog bodies alongside the visible detail. This
  * helper is for data contracts which span the three distinct entry points. */
-export function renderCognitionWithDialogs(route: Record<string, unknown>, state: Record<string, unknown> = {}): string {
-  const loaded = loadCognitionAssets(state, route);
+export function renderCognitionWithDialogs(route: Record<string, unknown>, state: Record<string, unknown> = {}, windowStubs: Record<string, unknown> = {}): string {
+  const loaded = loadCognitionAssets(state, route, windowStubs);
   const html = loaded.render();
   const assetId = String(route.assetId || loaded.store.route.assetId || '');
   return html + ['sources', 'versions', 'records'].map(kind => loaded.ns.renderLibraryDialog(kind, assetId, route.assetVersionId)).join('');

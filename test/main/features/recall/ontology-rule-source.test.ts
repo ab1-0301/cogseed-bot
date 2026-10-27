@@ -87,19 +87,21 @@ it('hides every proposed four-field copy and producer commentary while preservin
   expect(blindFormationRuleCandidate({ ontologyChanges: pinned }, [canonical, history])).toEqual({ ontologyChanges: pinned });
 });
 
-it('reuses a source conclusion but recomputes the current full-draft difference and never reuses an old grant fingerprint', async () => {
+it('recomputes a changed full draft from the same source and never reuses an old grant fingerprint', async () => {
   run.mockResolvedValue(answer());
   const first = await assessFormationBatch('quality-benchmark-user', input());
   const args = input();
   args.items[0].candidate.ontologyChanges.actions.find(action => action.record.kind === 'rule').record.strength = 'required';
   const next = await assessFormationBatch('quality-benchmark-user', { ...args, checkpoint: first });
-  expect(run).toHaveBeenCalledTimes(1);
+  // A changed full draft cannot reuse the earlier assessment, even when the
+  // source observation is identical; the host rechecks it with a fresh call.
+  expect(run).toHaveBeenCalledTimes(2);
   expect(next.sourceFingerprint).toBe(first.sourceFingerprint); expect(next.fingerprint).not.toBe(first.fingerprint);
   expect(first.assessments[0].ruleRevisions).toHaveLength(1); expect(next.assessments[0].ruleRevisions).toBeUndefined();
   // An old ruleChecks checkpoint cannot be elevated to this source protocol.
   await assessFormationBatch('quality-benchmark-user', { ...args, checkpoint: { fingerprint: next.fingerprint, sourceFingerprint: next.sourceFingerprint,
     assessments: [retained.assessment] } as any });
-  expect(run).toHaveBeenCalledTimes(2);
+  expect(run).toHaveBeenCalledTimes(3);
 });
 
 it('keeps the whole f12 rule when its field evidence is outside the value anchor but refers to the same complete source', () => {

@@ -18,6 +18,8 @@ const BASE = {
 const renderDetail = (asset: Record<string, unknown> = BASE, state: Record<string, unknown> = {}) => renderCognition(
   { name: 'overview', assetId: BASE.id },
   { assets: [asset], ...state },
+  // 真实应用由 ui-page-header.js 渲染页面标题；helper 不装该模块，这里用同构 h1 补齐。
+  { uiPageHeader: ({ title }: { title: string }) => `<header class="ui-page-header"><h1 class="ui-page-header__title">${title}</h1></header>` },
 );
 
 const useCard = (html: string) => {
