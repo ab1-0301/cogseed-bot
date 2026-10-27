@@ -647,6 +647,28 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   text-align: left;
 }
 
+.sidebar-btn.ui-button {
+  height: auto;
+  justify-content: flex-start;
+  padding: 0 var(--space-2);
+  border: none;
+  line-height: normal;
+}
+
+.sidebar-btn.ui-button .ui-button__icon {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  flex: 0 0 var(--icon-size);
+}
+
+.sidebar-btn.ui-button .ui-button__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
 .sidebar-btn [data-ui-icon] {
   display: inline-flex;
   align-items: center;
@@ -34353,6 +34375,290 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   line-height: var(--line-height-body);
 }
 
+/* A2A 会话标识（PRD FR-18）：列表行内的跨账号标记 + 状态文案 */
+.conv-item-a2a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  flex: 0 0 auto;
+}
+
+.conv-item-a2a-state {
+  font-size: 11px;
+  color: var(--text-muted, #888);
+  white-space: nowrap;
+}
+
+/* A2A 通讯录（对齐原型：网格卡片列表 + 详情三区块） */
+.contacts-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px 24px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.contacts-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.contacts-toolbar .ui-input {
+  flex: 0 1 320px;
+  min-width: 200px;
+}
+
+.contacts-expired-notice {
+  padding: 8px 12px;
+  border-left: 3px solid var(--warning, #d97706);
+  border-radius: 4px;
+  background: rgba(217, 119, 6, 0.06);
+  color: var(--text-muted, #666);
+  font-size: 12px;
+}
+
+.contacts-page .section-title {
+  margin: 8px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong, #333);
+}
+
+/* 卡片可点进详情 */
+.contacts-page [data-contact-card] { cursor: pointer; }
+
+/* 详情页 */
+.contacts-detail-page { max-width: 900px; }
+
+.contacts-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.contacts-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0 2px;
+}
+
+.contacts-detail-phone { font-size: 13px; color: var(--text-muted, #666); }
+.contacts-detail-spacer { flex: 1 1 auto; }
+
+.contacts-detail-meta { margin: 0 0 8px; color: var(--text-muted, #888); font-size: 12px; }
+
+.contacts-kv {
+  display: grid;
+  grid-template-columns: 88px 1fr;
+  gap: 8px 12px;
+  align-items: center;
+  margin: 0;
+}
+
+.contacts-kv dt { color: var(--text-muted, #888); font-size: 12px; }
+.contacts-kv dd { margin: 0; min-width: 0; }
+
+.contacts-danger-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.contacts-danger-hint { color: var(--text-muted, #888); font-size: 12px; flex: 1 1 auto; }
+
+.contacts-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* A2A 会话内标识（FR-25/26/27） */
+.a2a-vis {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(22, 163, 74, 0.1);
+  color: var(--accent, #16a34a);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.a2a-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted, #666);
+  margin-bottom: 4px;
+}
+
+.a2a-source.is-reply { color: var(--text-muted, #666); }
+
+.a2a-confirming {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: rgba(217, 119, 6, 0.08);
+  color: #92400e;
+  font-size: 12px;
+}
+
+/* A2A relay 收件箱（H-04）：跨方消息条 */
+/* 确认接待弹窗里的下拉：和表单字段同宽，不再缩成一小截。 */
+select.a2a-reception-select {
+  width: 100%;
+}
+
+.a2a-reception-custom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* 作者样式会盖掉 UA 的 [hidden]{display:none}，这里显式让位。 */
+.a2a-reception-custom[hidden] {
+  display: none;
+}
+
+/* 页面级提示卡：固定在窗口右上角，不受视图/会话切换影响（原型口径）。 */
+.a2a-inbox-host {
+  position: fixed;
+  /* 让开顶部工具条与首页顶部横幅，卡片浮在内容右上角。 */
+  top: 84px;
+  right: 16px;
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  z-index: var(--z-popover);
+}
+
+.a2a-relay-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface-raised, #ffffff);
+  border: 1px solid var(--color-border-soft, rgba(20, 40, 30, 0.08));
+  border-radius: var(--radius-md, 14px);
+  box-shadow: var(--shadow-card);
+  pointer-events: auto;
+  border: 1px solid var(--line-default, rgba(0, 0, 0, 0.1));
+  border-radius: 8px;
+  background: var(--surface-card, #fff);
+}
+
+.a2a-relay-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted, #888);
+}
+
+/* 提示语贴卡片右上角（与原型一致），不占正文列的左侧。 */
+.a2a-relay-title {
+  margin-left: auto;
+  text-align: right;
+}
+
+.a2a-relay-head-actions { margin-left: auto; }
+
+/* 会话气泡头部的「对方可见」：跟在头像/名字/时间后面同一行（FR-27）。 */
+.chat-msg-a2a-vis {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+}
+
+/* 一行承载「来源 + 状态 + 动作 + 可见标记」，正文单独占满下一行；
+   之前整列堆叠导致每条消息四行高，收件箱一多就挤满会话区。 */
+.a2a-relay-row {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 20px 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.a2a-relay-row:hover { background: var(--surface-hover, rgba(0, 0, 0, 0.03)); }
+
+/* 整行可点开会话：行尾一个静态 chevron 作为提示（不是按钮）。 */
+.a2a-relay-open-mark {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  transform: translateY(-50%);
+  color: var(--text-muted, #888);
+}
+
+.a2a-relay-row:focus-visible {
+  outline: 2px solid var(--color-focus-ring, rgba(20, 90, 60, 0.35));
+  outline-offset: 1px;
+}
+
+.a2a-relay-row .a2a-source { margin-bottom: 0; }
+
+.a2a-relay-row .a2a-vis { margin-left: 0; }
+
+.a2a-relay-body {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.a2a-relay-strip {
+  max-height: min(60vh, 520px);
+  overflow: auto;
+}
+
+/* relay 收件箱的动作行（AC-04 回复/不回答） */
+.a2a-relay-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* 共享状态胶囊缺失时的兜底文案（正常路径走 uiStatusPill）。 */
+.a2a-relay-state {
+  font-size: 12px;
+  color: var(--text-muted, #666);
+}
+
+/* 确认接待弹窗里的「选择文件夹」：共享按钮，只负责与输入框的距离 */
+.a2a-reception-pick {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
 .kb-glo__header {
   display: flex;
   align-items: center;
@@ -34376,3 +34682,23 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 .context-menu.context-menu--above-modal {
   z-index: var(--z-modal-popover);
 }
+
+/* A2A contacts / consultation hooks: containers and message markers that the
+   renderer used before this block existed. Kept with the other A2A rules so the
+   class-name gate has a single owner. */
+.contacts-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.contacts-detail { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.contacts-list-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.contacts-title { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
+.contacts-empty { padding: 24px; text-align: center; color: var(--text-muted, #888); font-size: 13px; }
+.contact-meta { display: flex; flex-wrap: wrap; gap: 8px; color: var(--text-muted, #888); font-size: 12px; }
+.a2a-consult-strip { display: flex; flex-direction: column; gap: 8px; }
+.a2a-consultation { border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12)); border-radius: var(--radius-md, 14px); padding: 12px; }
+.a2a-consultation-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.a2a-consultation-label { margin: 0; color: var(--text-muted, #888); font-size: 12px; }
+.a2a-consultation-question { margin: 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.a2a-consultation-reply { margin: 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.a2a-reception-default-path { margin: 6px 0 0; color: var(--text-muted, #888); font-size: 12px; overflow-wrap: anywhere; }
+.a2a-vis-to { color: var(--text-muted, #888); font-size: 12px; }
+.chat-msg-a2a-to { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted, #888); font-size: 12px; }
+.conv-item-a2a-badge { display: inline-flex; align-items: center; }

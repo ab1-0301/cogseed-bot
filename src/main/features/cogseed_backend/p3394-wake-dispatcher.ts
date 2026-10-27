@@ -154,6 +154,14 @@ export const cogseedWakeDispatcher: WakeDispatcher = {
         ...(workingDir ? { workingDir } : {}),
         context: [
           ...buildCogSeedAgentRuntimeContext(executionContext),
+          // File-typed item so normalizeContext derives a tool root for native
+          // runs. The merged workspace hardening resolves `workingDir` for both
+          // execution kinds; a native run still carries only text context
+          // otherwise. Keep both: `workingDir` scopes the runtime cwd, the file
+          // item is the explicit root the protocol normalizes.
+          ...(!localCli && workingDir
+            ? [{ type: 'file' as const, path: workingDir, label: 'working directory' }]
+            : []),
         ],
         ...(request.dispatch_payload.attachments?.length ? { attachments: request.dispatch_payload.attachments } : {}),
       });

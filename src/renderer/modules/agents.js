@@ -4786,6 +4786,26 @@ if (typeof window !== 'undefined' && typeof window.registerComposerPopover === '
   });
 }
 
+/** @ 面板打开时刷新一次联系人名册；刷新落地后按当前筛选重绘（最多重绘一次）。 */
+function _refreshRosterForPicker(target, composerMode, filterText) {
+  const contacts = window.contacts;
+  if (!contacts || typeof contacts.refresh !== 'function') return;
+  const picker = document.getElementById('agent-picker');
+  if (!picker || picker.style.display === 'none') return;
+  const rerender = () => {
+    const listEl = document.getElementById('agent-picker-list');
+    const search = document.getElementById('agent-picker-search');
+    if (!listEl || !window.composerMembers) return;
+    if (picker.dataset.composerMode !== composerMode) return;
+    listEl.replaceChildren(window.composerMembers.buildPickerList(target, composerMode, search ? search.value : filterText));
+    _bindComposerMemberRows(listEl, target, composerMode);
+    window.composerMembers.updatePickerChrome(picker, target, composerMode);
+  };
+  window.removeEventListener('contacts-changed', rerender);
+  window.addEventListener('contacts-changed', rerender, { once: true });
+  void contacts.refresh().catch(() => { /* 刷新失败保留现有行 */ });
+}
+
 function _renderAgentPickerList(filterText) {
   const listEl = document.getElementById('agent-picker-list');
   const picker = document.getElementById('agent-picker');
@@ -4802,6 +4822,9 @@ function _renderAgentPickerList(filterText) {
     listEl.replaceChildren(window.composerMembers.buildPickerList(target, composerMode, filterText));
     _bindComposerMemberRows(listEl, target, composerMode);
     window.composerMembers.updatePickerChrome(picker, target, composerMode);
+    // 在线状态会自己变（心跳 + 120s 窗口），名册缓存却停在启动那一刻：打开 @ 面板
+    // 时补一次刷新，到了再重绘，避免「刚加的联系人一直显示离线、选不了」。
+    _refreshRosterForPicker(target, composerMode, filterText);
     return;
   }
   if (picker) {
@@ -5285,11 +5308,11 @@ function _bindComposerMemberRows(listEl, target, mode) {
       const key = el.dataset.composerMember || '';
       const kind = el.dataset.memberKind || 'agent';
       const name = el.dataset.memberName || key;
-      const member = kind === 'commander' ? members.commanderMember() : { kind: 'agent', id: key, name };
+      const member = kind === 'commander' ? members.commanderMember() : { kind, id: key, name };
       const picker = document.getElementById('agent-picker');
-      if (mode === 'mentions') {
-        // 本条点名：先确保是本条有效对象（点名已有成员；选新成员时加入会话）。
-        if (!members.isMember(target, key)) members.addMember(target, member);
+      if (mode === 'mentions' || kind === 'contact') {
+        // 联系人只属于当前草稿；本地 Agent 保留原有显式增员行为。
+        if (kind !== 'contact' && !members.isMember(target, key)) members.addMember(target, member);
         const pendingAt = (_atKeyMark && _atKeyMark.inputId === members.inputIdOf(target))
           ? _atKeyMark.posAfter - 1
           : null;

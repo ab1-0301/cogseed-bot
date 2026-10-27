@@ -28,6 +28,7 @@ const streamProbe = vi.hoisted(() => ({
   streamIdleTimeouts: [] as Array<number | undefined>,
   lifecycleSeen: [] as boolean[],
   realRunnerTools: [] as Array<{ message: string; definitions: string[]; lookups: Record<string, string> }>,
+  receptionApprovals: [] as Array<{ shell: unknown; write: unknown; mode: unknown }>,
 }));
 
 // Mock the model client so `runTurn` doesn't try to do a real LLM call.
@@ -57,6 +58,7 @@ vi.mock('../../../../src/main/model/client', () => ({
     streamProbe.idleTimeouts.push(typeof _opts?.idleTimeout === 'number' ? _opts.idleTimeout : undefined);
     streamProbe.streamIdleTimeouts.push(typeof _opts?.streamIdleTimeout === 'number' ? _opts.streamIdleTimeout : undefined);
     streamProbe.lifecycleSeen.push(!!_opts?.executionLifecycle);
+    streamProbe.receptionApprovals.push({ shell: _opts.beforeShellApproval, write: _opts.beforeWriteApproval, mode: _opts.permissionMode });
     if (_opts?.agentId && String(_opts?.message || '').includes('FORCED_AGENT_STREAM_THROW')) {
       throw new Error('forced worker stream failure');
     }
@@ -402,6 +404,7 @@ beforeEach(async () => {
   streamProbe.streamIdleTimeouts.length = 0;
   streamProbe.lifecycleSeen.length = 0;
   streamProbe.realRunnerTools.length = 0;
+  streamProbe.receptionApprovals.length = 0;
   streamGate.releaseActiveTurn = null;
   cidsToDrop.clear();
   const users = await import('../../../../src/main/features/users');
@@ -555,6 +558,28 @@ async function materializeBusCreator(includeSearchCapability: boolean) {
 }
 
 describe('group_chat bus › enqueue routing + persistence', () => {
+  it('persists stable IDs once without repeating model dispatch and preserves no-ID submissions', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const { conversationLayout } = await import('../../../../src/main/util/project-layout');
+    const storage = await import('../../../../src/main/storage');
+    const input = { uid: TEST_UID, cid: TEST_CID, fromActorId: 'user', text: 'stable question', messageId: 'stable-inbound-1' };
+    const [first, duplicate] = await Promise.all([bus.enqueue(input), bus.enqueue(input)]);
+    await waitForQuiescent(TEST_UID, TEST_CID);
+    expect(first.id).toBe(duplicate.id);
+    expect(streamProbe.messages).toHaveLength(1);
+    await expect(bus.enqueue({ ...input, text: 'collision' })).rejects.toThrow('stable message id conflict');
+    const plain = { uid: TEST_UID, cid: TEST_CID, fromActorId: 'user', text: 'ordinary repeated text' };
+    const one = await bus.enqueue(plain);
+    await waitForQuiescent(TEST_UID, TEST_CID);
+    const two = await bus.enqueue(plain);
+    await waitForQuiescent(TEST_UID, TEST_CID);
+    expect(one.id).not.toBe(two.id);
+    expect(streamProbe.messages).toHaveLength(3);
+    const rows = await storage.readJsonl<any>(conversationLayout(TEST_UID, TEST_CID).messageFile);
+    expect(rows.filter((row) => row.id === input.messageId)).toHaveLength(1);
+    expect(rows.filter((row) => row.text === plain.text)).toHaveLength(2);
+  });
+
   it('rechecks the explicit uid policy immediately before a normal Agent turn executes', async () => {
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const agents = await import('../../../../src/main/features/agents');
@@ -1316,6 +1341,58 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     expect(await wake.listWakeRequests(TEST_UID, TEST_CID)).toHaveLength(1);
   });
 
+  it('A2A reception approval follows inbound turns and leaves local outbound turns in the same CID unchanged', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const chats = await import('../../../../src/main/features/chats');
+    const cid = 'a2a-approval-bidirectional';
+    // A trusted reception turn only runs against a confirmed single-root grant
+    // (workspace set by the receiver at confirmation). Without it the bus must
+    // refuse the turn, so the fixture models the real post-confirm state.
+    const grantRaw = path.join(tmpDir, 'reception-grant-bidirectional');
+    fs.mkdirSync(grantRaw, { recursive: true });
+    // Grants are canonical paths (macOS tmpdir is /var -> /private/var).
+    const grant = fs.realpathSync(grantRaw);
+    await chats.createConversation(TEST_UID, { conversationId: cid, title: 'A2A' });
+    await chats.updateConversation(TEST_UID, cid, {
+      permission_mode: 'full',
+      a2a: { inbound: true, outgoing: true, peer_user_id: 'cs_peer', state: 'active', workspace: grant, exchange_id: cid },
+    });
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'a2a_cs_peer', text: 'inbound', forceTo: ['commander'], externalInbound: true });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(streamProbe.receptionApprovals).toEqual([{
+      shell: expect.any(Function), write: expect.any(Function), mode: 'ask',
+    }]);
+    streamProbe.receptionApprovals.length = 0;
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: 'my outbound request', forceTo: ['commander'] });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(streamProbe.receptionApprovals).toEqual([{ shell: undefined, write: undefined, mode: 'full' }]);
+  });
+
+  it.each(['dispatch_to', 'hand_off_to'])('A2A reception approval stays attached through nested %s', async (tool) => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const chats = await import('../../../../src/main/features/chats');
+    const cid = `a2a-nested-${tool}`;
+    const grantRaw = path.join(tmpDir, 'workspace');
+    fs.mkdirSync(grantRaw, { recursive: true });
+    const grant = fs.realpathSync(grantRaw);
+    await chats.createConversation(TEST_UID, { conversationId: cid, title: 'A2A' });
+    await chats.updateConversation(TEST_UID, cid, {
+      permission_mode: 'auto_approve',
+      a2a: { inbound: true, peer_user_id: 'cs_peer', state: 'active', workspace: grant, exchange_id: cid },
+    });
+    const producedPath = path.join(tmpDir, 'workspace', 'nested-result.txt');
+    fs.writeFileSync(producedPath, 'result');
+    await bus.enqueue({
+      uid: TEST_UID, cid, fromActorId: 'a2a_cs_peer', forceTo: ['commander'], externalInbound: true,
+      text: `NESTED_OUTPUT_VISIBILITY_TEST:${Buffer.from(JSON.stringify({ tool, path: producedPath })).toString('base64')}`,
+    });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(streamProbe.receptionApprovals).toHaveLength(2);
+    for (const turn of streamProbe.receptionApprovals) {
+      expect(turn).toEqual({ shell: expect.any(Function), write: expect.any(Function), mode: 'ask' });
+    }
+  });
+
   it('P3394 external inbound never wakes a named agent directly (no bypass; Commander mediates)', async () => {
     process.env.COGSEED_P3394_WAKE_GATE = '1';
     const bus = await import('../../../../src/main/features/group_chat/bus');
@@ -1842,13 +1919,14 @@ describe('group_chat bus › enqueue routing + persistence', () => {
       const trigger = await bus.enqueue({
         uid: TEST_UID, cid: TEST_CID, fromActorId: 'user',
         text: 'ACTIVE_TURN_TEST',
+        dispatchTurnId: 'turn-a2a-in-contract',
       });
       const processEv = await Promise.race([
         progressSeen,
         new Promise((_, reject) => setTimeout(() => reject(new Error('progress event timeout')), 1000)),
       ]) as any;
 
-      expect(processEv.turn_id).toEqual(expect.any(String));
+      expect(processEv.turn_id).toBe('turn-a2a-in-contract');
       const running = bus.runtimeSnapshot(TEST_UID, TEST_CID);
       expect(running.activeTurns).toHaveLength(1);
       expect(running.activeTurns[0]).toMatchObject({

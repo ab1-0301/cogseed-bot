@@ -846,8 +846,10 @@ async function findConfirmedCandidateSuppressedByPurge(
   });
   if (!candidates.length) return undefined;
 
-  const assets = new Map((await readAbilityAssets(userId, [...new Set(candidates.flatMap(candidateAssetIds))]))
-    .map((asset) => [asset.id, asset]));
+  const assets = new Map<string, RecallAbilityAssetRecord>();
+  for (const assetId of [...new Set(candidates.flatMap(candidateAssetIds))]) {
+    try { assets.set(assetId, await readAbilityAsset(userId, assetId)); } catch { /* missing tombstone cannot suppress */ }
+  }
   const matches = candidates.filter((candidate) => candidateAssetIds(candidate).some((assetId) => {
     const asset = assets.get(assetId);
     return asset?.status === 'purged' && asset.purgedTextHash === hash;

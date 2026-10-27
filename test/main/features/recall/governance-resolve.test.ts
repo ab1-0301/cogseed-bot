@@ -308,7 +308,9 @@ describe('governance resolve paths (specs/010)', () => {
       sourceRefs: [{ kind: 'execution', id: 'exec-gov-merge-x' }],
     });
     const { asset: factAsset } = await (await modules()).candidates.promoteRecallCandidate(UID, factCandidate.id, { actor: 'user' });
-    await expect(assets.mergeAbilityAssets(UID, factAsset.id, original.id, { actor: 'user', reason: 'x' }))
+    // 目标必须是仍活跃的 rule；上一段 merge 的归档侧随巡检方向而定，不能拿它当靶子。
+    const activeRule = await seedRule();
+    await expect(assets.mergeAbilityAssets(UID, factAsset.id, activeRule.id, { actor: 'user', reason: 'x' }))
       .rejects.toThrow(/same type/);
   });
 

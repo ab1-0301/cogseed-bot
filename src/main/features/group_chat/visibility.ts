@@ -126,6 +126,18 @@ export interface GroupMessage {
   from: string;
   /** Recipient actor ids (resolved by router). */
   to: string[];
+  /** Per-message A2A routing fact (T1.3). `to` cannot carry this: an A2A peer is
+   *  an account, not a local actor, and `to: ['user']` is written for every
+   *  message either way. Legacy rows have no field — consumers must show an
+   *  unknown/coarse state instead of fabricating a recipient from the session
+   *  marker, which only describes the exchange, not this message. */
+  a2a?: {
+    visibility: 'local' | 'cross';
+    /** Stable peer account id this message was addressed to (cross only). */
+    recipient_user?: string;
+    /** Display name captured at send time; presentation only, never authority. */
+    recipient_name?: string;
+  };
   /** Tokens that didn't resolve to any actor — passed through for UI. */
   unknown_mentions?: string[];
   /** P3394 approval gates created instead of immediately waking an Agent. */
@@ -463,16 +475,19 @@ export async function appendVisible(
   projectIdHint?: string | null,
   externalActorIds: Iterable<string> = [],
   authoritativeExecutionConfigs?: ActorExecutionConfigs,
+  isCurrent?: () => boolean,
 ): Promise<void> {
   const layout = conversationLayout(uid, cid, projectIdHint);
   fs.mkdirSync(layout.visibilityDir, { recursive: true });
   for (const actorId of actorIds) {
+    if (isCurrent && !isCurrent()) return;
     if (actorId === USER_ID) continue;
     if (!isVisibleTo(actorId, msg)) continue;
     try {
       await appendJsonlAtomic<GroupMessage>(
         layout.visibilityFile(actorId),
         projectMessageForActorSlice(actorId, msg, externalActorIds, authoritativeExecutionConfigs),
+        { isCurrent },
       );
     } catch (err) {
       log.warn(

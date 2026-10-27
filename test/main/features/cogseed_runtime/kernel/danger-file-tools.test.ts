@@ -30,6 +30,9 @@ function context(fileWrite: 'explicit_writable_roots' | 'all'): RuntimeToolCallC
     writableRoots: [workspace],
     workspaceRoot: workspace,
     pcDir: process.cwd(),
+    // Host preflight is mandatory for runtime writes; an ordinary session's
+    // decision is "allowed" without a reception approval.
+    beforeAction: async () => undefined,
     toolPolicy: {
       fileRead: 'all',
       fileWrite,

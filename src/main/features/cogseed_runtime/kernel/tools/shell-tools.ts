@@ -7,7 +7,7 @@ import { capToolResult, DEFAULT_INLINE_RESULT_TOKENS, type WrapOpts } from '../.
 import { cogseedRuntimeSessionToolResultsDir, userRoot } from '../../../../paths';
 import { normalizeRuntimePath } from './permissions';
 import type { RuntimeToolCallContext, RuntimeToolResult, RuntimeToolResultOptions } from './file-tools';
-import { runWithRuntimeActionApproval } from './action-approval';
+import { runWithRuntimeActionApproval, runWithRuntimeActionApprovalGrant } from './action-approval';
 import { wrapBashForOsSandbox } from './os-sandbox';
 
 function formatError(code: string, message: string): RuntimeToolResult {
@@ -148,21 +148,34 @@ export async function runRuntimeBashTool(
         ...(ctx.workspaceRoot ? { protectedPaths: [path.join(ctx.workspaceRoot, '.git')] } : {}),
       })
       : null;
-    const result = wrapped
-      ? await runProcess(command, cwd, env, input.timeoutMs, wrapped)
-      : await runProcess(command, cwd, env, input.timeoutMs);
-    if (result.timedOut) return formatError('E_RUNTIME_TIMEOUT', 'runtime bash timed out');
-    if (result.code !== 0) {
-      const output = result.stderr || result.stdout || `shell exited with code ${result.code}`;
-      return capRuntimeResult('bash', { content: output, isError: true }, opts);
-    }
-    return capRuntimeResult('bash', { content: result.stdout }, opts);
+    const preflight: (RuntimeToolResult & { approvalRequestId?: string }) | undefined = ctx.beforeAction
+      ? await ctx.beforeAction('bash', { ...input, command, working_dir: cwd }, opts.signal)
+      : formatError('E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE', 'current host conditions unavailable');
+    if (preflight && !preflight.approvalRequestId) return preflight;
+    const run = async (): Promise<RuntimeToolResult> => {
+      if (opts.signal?.aborted) return formatError('E_RUNTIME_ABORTED', 'action cancelled');
+      const result = wrapped
+        ? await runProcess(command, cwd, env, input.timeoutMs, wrapped)
+        : await runProcess(command, cwd, env, input.timeoutMs);
+      if (result.timedOut) return formatError('E_RUNTIME_TIMEOUT', 'runtime bash timed out');
+      if (result.code !== 0) {
+        const output = result.stderr || result.stdout || `shell exited with code ${result.code}`;
+        return capRuntimeResult('bash', { content: output, isError: true }, opts);
+      }
+      return capRuntimeResult('bash', { content: result.stdout }, opts);
+    };
+    return preflight?.approvalRequestId
+      ? runWithRuntimeActionApprovalGrant(ctx.actionApproval, preflight.approvalRequestId, run, opts.signal)
+      : run();
   };
 
+  // Low-risk reception commands are approved in the host preflight inside
+  // execute(); ordinary low-risk commands retain their direct execution path.
   if (!risk.risky) return execute();
   return runWithRuntimeActionApproval(ctx.actionApproval, {
     action: 'bash',
     target: command,
+    verbatimTarget: true,
     scope: `仅在工作目录 ${cwd} 中执行这一条命令`,
     auditTarget: 'Sensitive shell command',
     auditScope: `risk categories: ${risk.reasons.join(', ')}`,

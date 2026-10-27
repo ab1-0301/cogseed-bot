@@ -237,6 +237,9 @@ written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
   `update(...)` refreshes localized title, close/submit/busy/cancel labels and optionally body HTML;
   the caller restores field values and hydrates selects after body replacement. Feedback and busy
   state survive updates. Escape, focus trapping/return and scroll locking belong to `uiModal`.
+- **T6 consumer**: `hub-account.js` Settings nickname edit composes this shared modal with one
+  `uiForm`/`uiField` input. Only profile validation, localized copy and the PATCH action are
+  page-owned; there is no additional structural component or shared API change.
 - **API**: Required `title`, `closeLabel`, `bodyHtml`, `submitLabel`, `busyLabel`; optional
   `size`, `initialFocus`, `cancelLabel`, `submitIcon`, `submitAttrs`, `feedbackAttrs`, `onSubmit`.
   Returns the existing modal Promise/`close`/`dialog`/`overlay` plus `setBusy(boolean)`,

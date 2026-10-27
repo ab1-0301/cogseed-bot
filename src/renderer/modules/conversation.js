@@ -646,11 +646,11 @@ function focusChatRichComposer(inputOrId) {
   return true;
 }
 
-function syncChatRichComposerFromTextarea(inputOrId) {
+function syncChatRichComposerFromTextarea(inputOrId, opts) {
   const id = _chatRichInputId(inputOrId);
   const api = id ? _chatRichComposers.get(id) : null;
   if (!api) return false;
-  api.renderFromTextarea();
+  api.renderFromTextarea(opts);
   return true;
 }
 
@@ -1156,7 +1156,7 @@ function _chatRichCreateApi(textarea, editor) {
       // compositionend runs one reconcile once the text has committed.
       if (this.composing) return;
       const value = String(textarea.value || '');
-      const changed = value !== this.lastValue;
+      const changed = value !== this.lastValue || !!opts.force;
       let shouldAutoGrow = !!(opts && opts.forceHeight);
       if (changed) {
         shouldAutoGrow = true;
@@ -1457,6 +1457,16 @@ function _initMentionMirror(textarea) {
   // 会话成员与正文标记联动（FR-002）：只有用户真实编辑草稿才可能取消成员；
   // 发送后的自动清空走 resetDraftTracking，不算手动删除标记。
   const memberTarget = _chatRichInputTarget(textarea.id);
+  if (memberTarget !== 'auto') {
+    textarea.addEventListener('input', () => {
+      if (typeof _markA2AComposerChanged === 'function') {
+        _markA2AComposerChanged(
+          memberTarget,
+          memberTarget === 'new-chat' ? DRAFT_CID : currentCid,
+        );
+      }
+    });
+  }
   if (memberTarget !== 'auto' && window.composerMembers) {
     const members = window.composerMembers;
     members.seedDraftTracking(memberTarget, textarea.value);
@@ -1841,6 +1851,12 @@ function _projectIdForConversation(cid) {
 }
 
 function _onRecipientChanged(_target) {
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(
+      _target,
+      _target === 'new-chat' ? DRAFT_CID : currentCid,
+    );
+  }
   // Unified execution entry: the exec-config chip resolves its display from
   // the active recipient (agent defaults / API model pick), so it must
   // re-render on every recipient change.
@@ -1972,6 +1988,9 @@ if (typeof window !== 'undefined') {
   window.addEventListener('composer-members-change', (event) => {
     const detail = event && event.detail ? event.detail : {};
     _syncRecipientFromMembers(detail.target);
+  });
+  window.addEventListener('cogseed:view-changed', () => {
+    _markA2ASurfaceChanged();
   });
 }
 
@@ -4140,6 +4159,12 @@ function _groupActorLabel(fromId) {
     const a = cached.find((x) => x.id === fromId);
     if (a && a.name) return a.name;
   }
+  // A2A 对端助理：名册还没到时先给「对方助理」，chip 会在名册刷新后升级成
+  // 「X 的助理」——用通用「智能体」会让跨方回答看起来像本地智能体说的。
+  if (typeof fromId === 'string' && fromId.startsWith('a2a_')) {
+    // 对端助理 / 来访者：同一个前缀，两种身份，别都读成「助理」。
+    return fromId.endsWith('_assistant') ? t('a2a.peer_assistant_generic') : t('a2a.visitor_generic');
+  }
   // Last resort: never leak the id. Show a neutral placeholder; the chip
   // will repaint as soon as the cache catches up (state_changed handler
   // refreshes _groupMembersCache).
@@ -4173,8 +4198,46 @@ function _repaintPendingActorHeaders(cid) {
     delete bubble.dataset.actorPending;
   }
 }
+      /** M1: seed the composer's own member list from the backend roster.
+       *  The composer keeps `chat.membersByCid` in localStorage and that list is what
+       *  `_composerMemberPayload` sends as `member_agent_ids`; the backend
+       *  members.json is authoritative, so unknown agents are added here (idempotent). */
+      function _seedComposerFromBackendActors(actors, { addMissingMembers = true } = {}) {
+        if (!Array.isArray(actors) || !window.composerMembers) return;
+        const cm = window.composerMembers;
+        if (typeof cm.addMember !== 'function' || typeof cm.getMembers !== 'function') return;
+        const existing = cm.getMembers('conversation') || [];
+        const have = new Set(existing.map((m) => `${m.kind || m.type || 'agent'}:${m.id}`));
+        // The bottom member bar and tooltip read composer selections, not the
+        // roster cache. Refresh labels by the same stable agent key; leave the
+        // selection/order and structured draft mentions untouched.
+        const names = new Map(actors.filter(actor => actor && actor.id && actor.name)
+          .map(actor => [String(actor.id), actor.name]));
+        let renamed = false;
+        const refreshed = existing.map(member => {
+          if ((member.kind || member.type || 'agent') !== 'agent') return member;
+          const name = names.get(member.id);
+          if (!name || name === member.name) return member;
+          renamed = true;
+          return { ...member, name };
+        });
+        if (renamed && typeof cm.setMembers === 'function') {
+          cm.setMembers('conversation', refreshed);
+        }
+        // Contact renames preserve the user's selection, including exclusions.
+        if (!addMissingMembers) return;
+        for (const actor of actors) {
+          const id = String(actor && actor.id ? actor.id : '').trim();
+          if (!id || id === 'commander' || id === 'user') continue;
+          if (have.has(`agent:${id}`)) continue;
+          try {
+            cm.addMember('conversation', { kind: 'agent', id, name: actor.name || id });
+          } catch (_) { /* non-fatal: composer stays usable */ }
+        }
+      }
 
-async function _refreshGroupMembers(cid) {
+
+async function _refreshGroupMembers(cid, { addMissingMembers = true } = {}) {
   if (!cid) return [];
   try {
     const res = await apiFetch(_membersRequestUrl(cid));
@@ -4202,6 +4265,7 @@ async function _refreshGroupMembers(cid) {
       if (cid === currentCid) {
         try { _ensureConvCreateAgentInline(); } catch (_) { /* non-fatal */ }
       }
+      if (cid === currentCid) _seedComposerFromBackendActors(data.actors, { addMissingMembers });
       return data.actors;
     }
   } catch (_) { /* non-fatal */ }
@@ -4621,8 +4685,23 @@ function _chatAttachList(cid) {
   return _chatAttachments.get(cid) || [];
 }
 
+function _a2aAttachmentStateSignature(items) {
+  return JSON.stringify((Array.isArray(items) ? items : []).map((item) => ({
+    name: String((item && item.name) || ''),
+    displayName: String((item && (item.displayName || item.name)) || ''),
+    kind: String((item && item.kind) || ''),
+    bytes: Math.max(0, Number((item && item.bytes) || 0)),
+    status: String((item && item.status) || 'ready'),
+  })));
+}
+
 function _chatAttachSet(cid, items) {
+  const changed = _a2aAttachmentStateSignature(_chatAttachList(cid))
+    !== _a2aAttachmentStateSignature(items);
   _chatAttachments.set(cid, items);
+  if (changed && typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   _chatAttachRenderChips(cid);
   if (cid && cid === currentCid && window.ConversationInfo) {
     window.ConversationInfo.refreshAttachments(cid, { items });
@@ -4641,6 +4720,8 @@ async function _chatAttachDeleteItemFile(cid, item) {
 }
 
 async function _chatAttachClear(cid, opts = {}) {
+  const changed = _a2aAttachmentStateSignature(_chatAttachList(cid))
+    !== _a2aAttachmentStateSignature([]);
   const deleteFiles = !!(opts && opts.deleteFiles);
   if (deleteFiles) {
     const items = _chatAttachList(cid).slice();
@@ -4652,6 +4733,9 @@ async function _chatAttachClear(cid, opts = {}) {
     }
   }
   _chatAttachments.delete(cid);
+  if (changed && typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   _chatAttachRenderChips(cid);
   if (cid && cid === currentCid && window.ConversationInfo) {
     window.ConversationInfo.refreshAttachments(cid, { items: [] });
@@ -6333,6 +6417,29 @@ function _renderConversationTimeBucketList(items, itemOpts = {}) {
   return parts.join('');
 }
 
+/** A2A 会话标识（PRD FR-18/§8）：列表里标出这是跨账号会话及其当前状态。
+ *  已结束的会话不再打标（D-19：删除联系人后才结束）。 */
+function _convA2aBadge(conversation) {
+  const marker = conversation && conversation.a2a;
+  if (!marker || !marker.state || marker.state === 'ended') return '';
+  const inbound = marker.inbound === true || marker.role === 'receiver';
+  const label = inbound ? t('chat.a2a.incoming') : t('chat.a2a.badge');
+  // 接访会话等的是本人确认：读成「等待对方接受」会让用户以为在等对面回话。
+  // 过期同理：`chat.a2a.expired`（"对方未响应"）是提问方视角；来访方必须读成
+  // 「我方未及时接待」。
+  const stateKey = inbound && marker.state === 'waiting'
+    ? 'chat.a2a.incoming_waiting'
+    : inbound && marker.state === 'expired'
+      ? 'chat.a2a.incoming_expired'
+      : `chat.a2a.${marker.state}`;
+  const stateText = t(stateKey);
+  const tone = marker.state === 'waiting' ? 'warning' : (marker.state === 'active' ? 'info' : 'neutral');
+  const badge = typeof uiBadge === 'function'
+    ? uiBadge({ label, tone, className: 'conv-item-a2a-badge' })
+    : `<span class="conv-item-a2a-badge">${escapeHtml(label)}</span>`;
+  return `<span class="conv-item-a2a" title="${escapeHtml(stateText)}">${badge}<span class="conv-item-a2a-state">${escapeHtml(stateText)}</span></span>`;
+}
+
 function _renderConversationSidebarItem(c, opts = {}) {
   const cid = escapeHtml(c.conversation_id);
   const rawTitle = c.title || t('chat.new_conv_title');
@@ -6351,6 +6458,7 @@ function _renderConversationSidebarItem(c, opts = {}) {
     ? `<span class="conv-item-time" data-time-iso="${escapeHtml(_conversationActivityIso(c) || '')}" title="${escapeHtml(_conversationAbsoluteTime(c))}">${escapeHtml(timeText)}</span>`
     : '';
   const runningHtml = _convTaskStatusLine(c.conversation_id);
+  const a2aBadgeHtml = _convA2aBadge(c);
   const titleNode = editing
     ? uiInput({
         id: `conv-item-title-input-${c.conversation_id}`,
@@ -6383,6 +6491,7 @@ function _renderConversationSidebarItem(c, opts = {}) {
     <div class="${classes}" data-cid="${cid}">
       <div class="conv-item-row">
         ${selectionHtml}
+        ${a2aBadgeHtml}
         ${runningHtml}
         ${titleNode}
         ${timeHtml}
@@ -6735,6 +6844,35 @@ async function _deleteConversationWithConfirm(cid, opts = {}) {
   if (typeof opts.afterDelete === 'function') await opts.afterDelete(cid);
 }
 
+
+/** A2A 角色缓存：会话列表可能还没刷新到新会话，用已渲染过的对端 actor 兜底。 */
+const _a2aRoleCache = new Map();
+function _a2aRoleFor(cid) {
+  if (!cid) return '';
+  const conversation = _conversationById(cid);
+  const a2a = conversation && conversation.a2a ? conversation.a2a : null;
+  // Visibility projection: outgoing questions stay shared when inbound is also set.
+  const role = a2a
+    ? ((a2a.outgoing === true || a2a.role === 'initiator')
+      ? 'initiator'
+      : ((a2a.inbound === true || a2a.role === 'receiver') ? 'receiver' : 'initiator'))
+    : '';
+  if (role) {
+    _a2aRoleCache.set(cid, role);
+    return role;
+  }
+  return _a2aRoleCache.get(cid) || '';
+}
+
+/** A2A 对端 actor 第一次出现时补一次名册刷新（5s 节流），让 chip 升级成「X 的助理」。 */
+const _a2aMemberRefreshAt = new Map();
+function _scheduleA2aMemberRefresh(cid) {
+  if (!cid) return;
+  const last = _a2aMemberRefreshAt.get(cid) || 0;
+  if (Date.now() - last < 5000) return;
+  _a2aMemberRefreshAt.set(cid, Date.now());
+  Promise.resolve().then(() => _refreshGroupMembers(cid)).catch(() => { /* 名册刷新失败保留兜底文案 */ });
+}
 
 function _conversationById(cid) {
   return Array.isArray(conversations)
@@ -10478,11 +10616,25 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const p3394Fallback = typeof headerActorId === 'string' && headerActorId.startsWith('p3394_')
     ? headerActorId.slice(7)
     : '';
+  // A2A 对端助理：名册还没到就先显示「对方助理」，同时补一次名册刷新让 chip 升级成
+  // 「X 的助理」——否则第一条回答会一直顶着通用的「智能体」。
+  const a2aPeer = typeof headerActorId === 'string' && headerActorId.startsWith('a2a_');
+  if (a2aPeer) {
+    // 注意：这里不能用下面才声明的 _a2aCid（会 TDZ 抛错，整条对端气泡渲染不出来）。
+    const peerCid = opts.cid || currentCid || '';
+    const peerRole = String(headerActorId).endsWith('_assistant') ? 'initiator' : 'receiver';
+    // An incoming actor cannot erase an observed outgoing direction. List metadata wins below.
+    if (peerCid && (peerRole === 'initiator' || !_a2aRoleCache.has(peerCid))) {
+      _a2aRoleCache.set(peerCid, peerRole);
+    }
+  }
+  const a2aFallback = a2aPeer ? t('a2a.peer_assistant_generic') : '';
+  if (a2aPeer && !resolvedActorLabel) _scheduleA2aMemberRefresh(opts.cid || currentCid);
   const headerName = role === 'user'
     ? ''
     : isSpaceBuilderCid
       ? t('chat.recipient_space_builder')
-      : resolvedActorLabel || fromLabel || p3394Fallback || t('chat.from_agent_unknown');
+      : resolvedActorLabel || fromLabel || a2aFallback || p3394Fallback || t('chat.from_agent_unknown');
   const avatarHtml = role === 'user' ? '' : _renderActorAvatarHtml(headerActorId);
   // Unified execution entry: the actual execution config persisted with the
   // message rides the header as a subtle meta chip — 发送前（composer 配置
@@ -10490,9 +10642,34 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
   const execMetaHtml = role !== 'user' && message.exec_meta && _formatExecMetaText(message.exec_meta)
     ? `<span class="chat-msg-exec-meta">${escapeHtml(_formatExecMetaText(message.exec_meta))}</span>`
     : '';
+  const _a2aCid = opts.cid || currentCid || '';
+  const _a2aRole = _a2aRoleFor(_a2aCid);
+  // FR-27: peer and local assistant replies are relayed. Own user bubbles are
+  // shared when this thread has an outgoing direction, including bidirectional
+  // threads; receiver-only local instructions remain private.
+  //
+  // T1.3: a message that carries its own routing fact (`a2a`) decides for itself.
+  // The session-level heuristic below only serves legacy rows written before the
+  // field existed — for those we keep the coarse badge but never invent a
+  // recipient, because the exchange marker says nothing about this message.
+  const _a2aFact = message && message.a2a && typeof message.a2a === 'object' ? message.a2a : null;
+  const _a2aCross = _a2aFact
+    ? _a2aFact.visibility === 'cross'
+    : ((a2aPeer)
+      || (role === 'user' && _a2aRole === 'initiator')
+      || (role !== 'user' && !!_a2aRole));
+  const a2aMarks = typeof window !== 'undefined' ? window.a2aMessageMarks : null;
+  const a2aRecipientHtml = _a2aCross && _a2aFact && _a2aFact.recipient_name
+    && a2aMarks && typeof a2aMarks.recipientLabel === 'function'
+    ? `<span class="chat-msg-a2a-to">${a2aMarks.recipientLabel(_a2aFact.recipient_name)}</span>`
+    : '';
+  const a2aVisHtml = _a2aCross && a2aMarks && typeof a2aMarks.visBadge === 'function'
+    ? `<span class="chat-msg-a2a-vis">${a2aMarks.visBadge()}</span>`
+    : '';
+
   const headerHtml = role === 'user'
-    ? `<div class="chat-msg-header chat-msg-header-user"><span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span></div>`
-    : `<div class="chat-msg-header">${avatarHtml}<span class="chat-msg-from${_isActorDetailTarget(headerActorId) ? ' is-agent-link' : ''}"${_actorLinkAttrs(headerActorId)}>${escapeHtml(headerName)}</span>${execMetaHtml}<span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span></div>`;
+    ? `<div class="chat-msg-header chat-msg-header-user"><span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span>${a2aRecipientHtml}${a2aVisHtml}</div>`
+    : `<div class="chat-msg-header">${avatarHtml}<span class="chat-msg-from${_isActorDetailTarget(headerActorId) ? ' is-agent-link' : ''}"${_actorLinkAttrs(headerActorId)}>${escapeHtml(headerName)}</span>${execMetaHtml}<span class="chat-msg-time">${formatTime(message.time || new Date().toISOString())}</span>${a2aRecipientHtml}${a2aVisHtml}</div>`;
   const planAnnHtml = message._plan_announcement
     ? `<div class="chat-plan-announce">${_uiIconHtml('clipboard-list', 'ui-icon chat-plan-announce-icon')}<span>${escapeHtml(t('chat.plan_announce'))}</span></div>` : '';
   // Deliverables mount last inside the bubble as a footer strip. The separate
@@ -11827,6 +12004,9 @@ function _addQuote(cid, payload) {
     referenceCount: Math.max(0, Number(payload.referenceCount) || payload.references?.length || 0),
     produced: Array.isArray(payload.produced) ? payload.produced.slice() : [],
   }));
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   if (typeof _persistQuoteDraft === 'function') _persistQuoteDraft(cid);
   _renderQuotePreview(cid);
   return true;
@@ -11839,6 +12019,9 @@ function _removeQuoteAt(cid, index) {
   const next = quotes.filter((_, quoteIndex) => quoteIndex !== index);
   if (next.length) _quotesByCid.set(cid, next);
   else _quotesByCid.delete(cid);
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   if (typeof _persistQuoteDraft === 'function') _persistQuoteDraft(cid);
   _renderQuotePreview(cid);
 }
@@ -11846,6 +12029,9 @@ function _getQuotes(cid) { return cid ? _quotesByCid.get(cid) || [] : []; }
 function _clearQuotes(cid) {
   if (!cid) return;
   _quotesByCid.delete(cid);
+  if (typeof _markA2AComposerChanged === 'function') {
+    _markA2AComposerChanged(cid === DRAFT_CID ? 'new-chat' : 'conversation', cid);
+  }
   if (typeof _persistQuoteDraft === 'function') _persistQuoteDraft(cid);
   _renderQuotePreview(cid);
 }
@@ -12922,7 +13108,7 @@ function _hasTaskIntent(text, target) {
   return body.replace(/[\s\p{P}\p{S}]+/gu, '').length > 0;
 }
 
-/** 首页提交在途标志：首个 await 之前生效，函数退出（含失败）时释放。 */
+/** 首页本地提交在途标志：A2A 候选发送由自身状态合并，不占用该锁。 */
 let _newChatSubmitInFlight = false;
 
 async function handleNewChatSubmit() {
@@ -12939,17 +13125,27 @@ async function handleNewChatSubmit() {
   // 创建会话并调用模型。引用与有效附件按原有规则放行。
   const intentAttachments = (typeof _chatAttachList === 'function' ? _chatAttachList(DRAFT_CID) : [])
     .filter((item) => item.status !== 'error');
-  if (!quotes.length && !intentAttachments.length && !_hasTaskIntent(raw, 'new-chat')) {
+  if (!quotes.length && !intentAttachments.length && !_hasTaskIntent(input.value, 'new-chat')) {
     await uiAlert(t('run_center.create_task_required'));
     return;
   }
   // 首页提交保护（FR-016 / SC-004；验收报告 MA-04）：连按 Enter 或双击发送时，
-  // 第二次进入必须在**首个 await 之前**被挡下——模型检查与会话创建都在 await 之后，
-  // 只靠禁用按钮太晚，两次调用会各自创建一个会话、拿到不同 cid，后端幂等无法补救。
-  // 失败在 finally 里恢复：改完草稿可以立即重试。
-  if (_newChatSubmitInFlight) return;
-  _newChatSubmitInFlight = true;
+  // 只有首个调用能进入模型检查与会话创建——两次调用会各自创建一个会话、拿到不同
+  // cid，后端幂等无法补救。A2A 发送必须先进入自己的状态机（见下），所以普通首页
+  // 锁在 A2A 路由之后才取；失败在 finally 里恢复，改完草稿可以立即重试。
+  let ownsLocalSubmitLock = false;
   try {
+    // A2A 自身按精确发送意图合并。先进入它的状态机，才能让恢复了相同文本的
+    // 新调用更新完成上下文；非 A2A 消息仍由下面的普通首页锁串行化。
+    const a2aSend = typeof _tryA2AContactSend === 'function'
+      ? await _tryA2AContactSend('new-chat', DRAFT_CID, raw)
+      : null;
+    if (a2aSend && a2aSend.handled) return;
+    // 首页本地提交保护：连按 Enter 或双击发送时，只有首个调用能进入
+    // 模型检查与会话创建。失败在 finally 里恢复，改完草稿可以立即重试。
+    if (_newChatSubmitInFlight) return;
+    _newChatSubmitInFlight = true;
+    ownsLocalSubmitLock = true;
     await _submitNewChatIntent(input, raw, quotes);
   } catch (err) {
     // 主体内部的**可预期**失败（模型检查、会话创建、附件）已经 uiAlert 后 return；
@@ -12962,14 +13158,23 @@ async function handleNewChatSubmit() {
       }
     } catch (_) { /* 提示失败不再改变提交锁语义 */ }
   } finally {
-    _newChatSubmitInFlight = false;
+    if (ownsLocalSubmitLock) _newChatSubmitInFlight = false;
   }
 }
 
 /** 首页提交主体（模型检查 → 会话创建 → 首条消息派发）。
  *  只由 handleNewChatSubmit 在提交保护内调用；锁语义见那里。 */
 async function _submitNewChatIntent(input, raw, quotes) {
-  if (!(await _ensureModelOrCliFallback(DRAFT_CID, 'new-chat', raw))) return;
+  const draftText = String(input.value || '');
+  if (!(await _ensureModelOrCliFallback(DRAFT_CID, 'new-chat', draftText))) return;
+
+  // Resolve identity against the full draft before text transforms or clearing
+  // can invalidate whitespace-bearing atoms. Outgoing body still uses raw.
+  const newChatMemberPayload = _composerMemberPayload('new-chat', draftText);
+  const newChatMentionSnapshot = window.composerMembers
+    && typeof window.composerMembers.mentionSidecarSnapshot === 'function'
+    ? window.composerMembers.mentionSidecarSnapshot('new-chat')
+    : [];
 
   const references = _referenceSnapshotsForQuotes(quotes);
   // 无模型降级到 fallback CLI agent 时，若消息以旧 @ 前缀开头，换成
@@ -13139,9 +13344,10 @@ async function _submitNewChatIntent(input, raw, quotes) {
   const newChatExecConfig = _executionConfigForSend('conversation', recipientSnapshot);
   // 幂等键同样覆盖落地页首条消息（EC-07）：失败重发复用同一 id。
   const newChatSubmitRequestId = _submitRequestIdFor(convId, raw);
-  // 首页路径同样携带成员/点名/按来源配置载荷（复盘 2026-09-20：
+  // 首页与会话路径使用相同的成员、点名和按来源配置载荷（复盘 2026-09-20：
   // 之前只有会话路径接了这个，首页手打 @ 的提交把结构化逻辑全绕过了）。
-  const newChatMemberPayload = _composerMemberPayload('conversation', content);
+  // 载荷取自转移前的 new-chat 快照（成员/按来源配置随后随首条消息转入 convId），
+  // 这也是会话路径 `_composerMemberPayload('conversation', draftText)` 的同一口径。
   const newChatHasMembers = Array.isArray(newChatMemberPayload.member_agent_ids)
     && newChatMemberPayload.member_agent_ids.length > 0;
   const newChatHasMentions = Array.isArray(newChatMemberPayload.mention_agent_ids)
@@ -13159,11 +13365,8 @@ async function _submitNewChatIntent(input, raw, quotes) {
     submit_request_id: newChatSubmitRequestId,
   };
   _holdPendingSubmitDraft(convId, newChatSubmitRequestId, {
-    text: raw,
-    mentions: window.composerMembers
-      && typeof window.composerMembers.mentionSidecarSnapshot === 'function'
-      ? window.composerMembers.mentionSidecarSnapshot('conversation')
-      : [],
+    text: draftText,
+    mentions: newChatMentionSnapshot,
     quotes,
     attachments: draftItems,
     composer: window.composerMembers
@@ -13383,10 +13586,408 @@ function _composerMemberPayload(target, text) {
   return out;
 }
 
+/**
+ * A2A 发送侧（AC-04）：这条消息是不是「只点名了联系人」。
+ *
+ * 返回 null＝不是发给联系人的消息，走原来的本地流程；返回 { handled } 时调用方
+ * 直接结束提交（已经发出去了，或者被守卫拦下了并给了提示）。
+ *
+ * 判断只看结构化信息：点名 id 是否命中联系人列表、有没有附件、有没有同时点名本
+ * 方 Agent——不做名字正则匹配，避免把普通文字当成收件人。
+ */
+/** Find an unresolved address, retaining all longest-name identities. Existing
+ * atoms are authoritative; plain local names keep their existing local route. */
+function _contactMentionFromText(raw, contacts, target, structuredTokens = []) {
+  const cm = window.composerMembers;
+  const localRows = cm && typeof cm.memberRows === 'function'
+    ? cm.memberRows(target, 'mentions').filter((row) => row.kind !== 'contact' && !row.unavailable)
+    : [];
+  const localTable = cm && typeof cm.mentionTableFrom === 'function'
+    ? cm.mentionTableFrom(localRows.filter((row) => row.kind === 'agent')
+      .map((row) => ({ agent_id: row.key, name: row.name })))
+    : [];
+  const entries = localTable.concat((contacts || [])
+    .filter((row) => row && row.user_id && row.name)
+    .map((row) => ({ id: String(row.user_id), name: String(row.name), kind: 'contact', unavailable: row.online === false })));
+  const text = String(raw || '');
+  const word = /[A-Za-z0-9_\u4e00-\u9fff-]/;
+  for (let start = 0; start < text.length; start += 1) {
+    if (text[start] !== '@' || (start > 0 && word.test(text[start - 1]))) continue;
+    if (structuredTokens.some((token) => start >= token.start && start < token.end)) continue;
+    let longest = 0;
+    let candidates = [];
+    for (const entry of entries) {
+      for (const name of [entry.name].concat(entry.aliases || [])) {
+        if (!name || name.length < longest) continue;
+        if (text.slice(start + 1, start + 1 + name.length).toLowerCase() !== name.toLowerCase()) continue;
+        const end = start + 1 + name.length;
+        if (text[end] && word.test(text[end])) continue;
+        if (structuredTokens.some((token) => token.start < end && token.end > start)) continue;
+        if (name.length > longest) { longest = name.length; candidates = []; }
+        const kind = entry.kind || 'commander';
+        const key = `${kind}:${entry.id}`;
+        if (!candidates.some((candidate) => candidate.key === key)) candidates.push({ ...entry, kind, key });
+      }
+    }
+    if (candidates.some((candidate) => candidate.kind === 'contact')) {
+      return { start, end: start + 1 + longest, name: text.slice(start + 1, start + 1 + longest), candidates };
+    }
+    start += longest;
+  }
+  return null;
+}
+
+let _a2aQuestionSendState = null;
+let _a2aComposerFreshnessState = null;
+let _a2aRecipientConfirmation = null;
+
+async function _confirmA2ARecipient(target, cid, mention) {
+  if (_a2aRecipientConfirmation) return { handled: true };
+  const cm = window.composerMembers;
+  if (!cm || typeof cm.setMentionSidecar !== 'function' || typeof uiFormModal !== 'function') {
+    uiToast(t('composer.a2a.confirm_recipient'), { variant: 'warning' });
+    return { handled: true };
+  }
+  const inputId = target === 'new-chat' ? 'new-chat-input' : 'chat-input';
+  const input = document.getElementById(inputId);
+  if (!input) return { handled: true };
+  const value = String(input.value || '');
+  const view = String(currentView || '');
+  const activeCid = String(currentCid || '');
+  const freshness = _captureA2AComposerFreshness(target, cid);
+  const sidecar = JSON.stringify(cm.mentionSidecarSnapshot(target));
+  const fresh = () => _isA2AComposerFresh(freshness)
+    && document.getElementById(inputId) === input
+    && String(input.value || '') === value
+    && String(currentView || '') === view
+    && String(currentCid || '') === activeCid
+    && JSON.stringify(cm.mentionSidecarSnapshot(target)) === sidecar;
+  let selected = '';
+  const labels = () => ({
+    title: t('composer.a2a.recipient_title'),
+    closeLabel: t('common.cancel'),
+    cancelLabel: t('composer.a2a.recipient_edit'),
+    submitLabel: t('composer.a2a.recipient_confirm'),
+    busyLabel: t('composer.a2a.recipient_confirm'),
+    bodyHtml: uiForm({
+      ariaLabel: t('composer.a2a.recipient_title'),
+      fields: [{ html: uiField({
+        id: 'a2a-recipient-choice', label: t('composer.a2a.recipient_target'),
+        hint: t('composer.a2a.recipient_hint'), required: true,
+        control: {
+          kind: 'select', value: selected, placeholder: t('composer.a2a.recipient_placeholder'),
+          options: mention.candidates.map((candidate) => ({
+            value: candidate.key,
+            label: `${candidate.name} · ${t(candidate.kind === 'contact' ? 'composer.a2a.recipient_external' : 'composer.a2a.recipient_local')}`,
+            hint: candidate.id + (candidate.unavailable ? ` · ${t('composer.members.contact_offline')}` : ''),
+          })),
+        },
+      }) }],
+    }),
+  });
+  const modal = uiFormModal({
+    ...labels(), initialFocus: '[data-ui-modal-close]',
+    onSubmit: () => {
+      if (!fresh()) { modal.close(null, 'stale'); return; }
+      const candidate = mention.candidates.find((item) => item.key === selected && !item.unavailable);
+      if (!candidate) { modal.setFeedback(t('composer.a2a.recipient_required')); return; }
+      modal.close(candidate.key, 'confirmed');
+    },
+  });
+  _a2aRecipientConfirmation = modal;
+  let selects = [];
+  const releaseSelects = () => { selects.forEach((select) => select.destroy()); selects = []; };
+  const hydrate = () => {
+    selects = hydrateUiFormSelects(modal.dialog, {
+      'a2a-recipient-choice': (next) => { selected = next; modal.setFeedback(''); },
+    }) || [];
+  };
+  const relocalize = () => { releaseSelects(); modal.update(labels()); hydrate(); };
+  window.addEventListener('i18n-change', relocalize);
+  try {
+    hydrate();
+    const result = await modal;
+    if (!result.value || !fresh()) return { handled: true };
+    const latest = _contactMentionFromText(value, window.getComposerContactCandidates() || [], target,
+      cm.mentionTokensForTarget(target, value));
+    const candidate = latest && latest.start === mention.start && latest.end === mention.end
+      && latest.candidates.find((item) => item.key === result.value && !item.unavailable);
+    if (!candidate) return { handled: true };
+    const end = mention.end + (/^\s*/.exec(value.slice(mention.end)) || [''])[0].length;
+    cm.setMentionSidecar(target, cm.mentionSidecarSnapshot(target).concat({
+      id: candidate.id, kind: candidate.kind, name: mention.name, start: mention.start, end,
+      text: value.slice(mention.start, end),
+    }));
+    cm.seedDraftTracking(target, value);
+    // Confirmation changes the atom identity without changing its visible text.
+    if (typeof syncChatRichComposerFromTextarea === 'function') syncChatRichComposerFromTextarea(inputId, { force: true });
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    uiToast(t('composer.a2a.recipient_ready'), { i18nKey: 'composer.a2a.recipient_ready' });
+    return { handled: true };
+  } finally {
+    window.removeEventListener('i18n-change', relocalize);
+    releaseSelects();
+    modal.close(null, 'cleanup');
+    if (_a2aRecipientConfirmation === modal) _a2aRecipientConfirmation = null;
+    _releaseA2AComposerFreshness(freshness);
+  }
+}
+
+function _getA2AQuestionSendState() {
+  if (_a2aQuestionSendState) return _a2aQuestionSendState;
+  const guards = typeof window !== 'undefined' ? window.a2aComposeGuards : null;
+  if (!guards || typeof guards.createQuestionSendState !== 'function') return null;
+  _a2aQuestionSendState = guards.createQuestionSendState({
+    maxPreparedPerComposer: 16,
+    maxPreparedRecords: 64,
+  });
+  return _a2aQuestionSendState;
+}
+
+function _getA2AComposerFreshnessState() {
+  if (_a2aComposerFreshnessState) return _a2aComposerFreshnessState;
+  const guards = typeof window !== 'undefined' ? window.a2aComposeGuards : null;
+  if (!guards || typeof guards.createComposerFreshnessState !== 'function') return null;
+  _a2aComposerFreshnessState = guards.createComposerFreshnessState({
+    maxRevisionIdentities: 64,
+  });
+  return _a2aComposerFreshnessState;
+}
+
+function _markA2AComposerChanged(target, cid) {
+  return _a2aComposerFreshnessState
+    ? _a2aComposerFreshnessState.bumpComposer(target, cid)
+    : 0;
+}
+
+function _markA2ASurfaceChanged() {
+  return _a2aComposerFreshnessState ? _a2aComposerFreshnessState.bumpSurface() : 0;
+}
+
+function _captureA2AComposerFreshness(target, cid) {
+  const state = _getA2AComposerFreshnessState();
+  return state ? state.capture(target, cid) : null;
+}
+
+function _isA2AComposerFresh(token) {
+  return !!(_a2aComposerFreshnessState && _a2aComposerFreshnessState.matches(token));
+}
+
+function _releaseA2AComposerFreshness(token) {
+  return !!(_a2aComposerFreshnessState && _a2aComposerFreshnessState.release(token));
+}
+
+async function _a2aPreparedRequest(target, cid, contactUserId, text) {
+  const state = _getA2AQuestionSendState();
+  if (!state) return null;
+  return state.prepare(
+    { target, cid, contactUserId, text },
+    () => window.cogseed.invoke('a2a.conversation.prepare', { contactUserId }),
+    () => { _convLog.warn('a2a conversation prepare failed'); },
+  );
+}
+
+function _clearA2APreparedRequest(target, cid, contactUserId, text, record) {
+  const state = _getA2AQuestionSendState();
+  return state ? state.clearPrepared({ target, cid, contactUserId, text }, record) : false;
+}
+
+async function _tryA2AContactSend(target, cid, raw) {
+  const threadConversation = target === 'conversation' && cid ? _conversationById(cid) : null;
+  const threadMarker = threadConversation && threadConversation.a2a;
+  const cm = window.composerMembers;
+  const contacts = typeof window.getComposerContactCandidates === 'function'
+    ? (window.getComposerContactCandidates() || [])
+    : [];
+  const input = document.getElementById(target === 'new-chat' ? 'new-chat-input' : 'chat-input');
+  const draftText = input && String(input.value || '').trim() === String(raw || '').trim()
+    ? String(input.value || '') : String(raw || '');
+  const mentionIds = cm && typeof cm.mentionIdsForTarget === 'function'
+    ? (cm.mentionIdsForTarget(target, draftText) || [])
+    : [];
+  const contactIds = contacts.map((row) => String((row && row.user_id) || '')).filter(Boolean);
+  const structuredTokens = cm && typeof cm.mentionTokensForTarget === 'function'
+    ? cm.mentionTokensForTarget(target, draftText) : [];
+  const tokenKinds = new Map(structuredTokens.map((token) => [String(token.id), token.kind]));
+  // D1: outbound is authorised only by a structured token in the *current* draft.
+  // The session marker, a previous message, the leftover recipient chip and a
+  // typed "@DisplayName" all used to authorise a send here; each of them sends a
+  // message the user never addressed to anyone.
+  // Candidate availability cannot change an already-bound external identity.
+  // The peer marker identifies legacy atoms only; it never authorizes a send.
+  const structuredContacts = mentionIds.map(String).filter((id) => tokenKinds.get(id) === 'contact'
+    || (!tokenKinds.get(id) && (contactIds.includes(id) || id === String(threadMarker?.peer_user_id || ''))));
+  const localMentions = mentionIds.filter((id) => !structuredContacts.includes(String(id)));
+  const typedContact = _contactMentionFromText(draftText, contacts, target, structuredTokens);
+  if (typedContact) return _confirmA2ARecipient(target, cid, typedContact);
+
+  if (threadMarker && threadMarker.state === 'ended' && structuredContacts.length) {
+    // A finished exchange forbids further outbound asks only. Ordinary local
+    // discussion still follows the normal conversation-validity rules.
+    const key = 'composer.a2a.send_failed_not_contact';
+    let message = typeof t === 'function' ? t(key) : key;
+    if (!message || message === key) message = '已不是联系人，无法继续发送';
+    if (typeof uiAlert === 'function') await uiAlert(message);
+    return { handled: true };
+  }
+
+  const toastBlocked = (key, fallback) => {
+    const text = typeof t === 'function' ? t(key) : key;
+    if (typeof uiToast === 'function') uiToast(text && text !== key ? text : fallback, { variant: 'warning' });
+    return { handled: true };
+  };
+  const localIds = new Set(['commander']);
+  if (typeof window.getComposerAgentList === 'function') {
+    for (const agent of window.getComposerAgentList() || []) {
+      if (agent && agent.agent_id) localIds.add(String(agent.agent_id));
+    }
+  }
+  if (cm && typeof cm.getMembers === 'function') {
+    for (const member of cm.getMembers(target)) {
+      if (member.kind === 'agent') localIds.add(String(member.id));
+    }
+  }
+  const unresolvedIdentity = structuredTokens.some((token) => token.id && !token.kind
+    && !structuredContacts.includes(String(token.id)) && !localIds.has(String(token.id)));
+  if (unresolvedIdentity || structuredContacts.some((id) => !contactIds.includes(id))) {
+    return toastBlocked('composer.a2a.recipient_unavailable', '接收目标当前不可用，请重新选择后发送');
+  }
+  if (!structuredContacts.length) return null;
+  const attachments = (typeof _chatAttachList === 'function' ? _chatAttachList(target === 'new-chat' ? DRAFT_CID : cid) : [])
+    .filter((item) => item.status !== 'error');
+  if (attachments.length) return toastBlocked('composer.a2a.blocked_attachments', 'A2A 对话暂不支持附件');
+  if (localMentions.length) {
+    return toastBlocked('composer.a2a.blocked_mixed_recipients', '发给对方的消息不能同时发给本方 Agent');
+  }
+  if (structuredContacts.length > 1) {
+    return toastBlocked('composer.a2a.blocked_many_contacts', '一次只能问一个联系人，请只保留一个收件人');
+  }
+
+  // Strip the mention tokens: the peer should read the question, not our @address.
+  let text = draftText;
+  if (typeof cm.mentionTokensForTarget === 'function') {
+    for (const token of cm.mentionTokensForTarget(target, text).slice().reverse()) {
+      text = text.slice(0, token.start) + text.slice(token.end);
+    }
+  }
+  text = text.trim().replace(/[ \t]{2,}/g, ' ');
+  if (!text) return toastBlocked('composer.a2a.question_required', '请填写要问对方的问题；仅点名或引用不会发送');
+
+  const contactId = String(structuredContacts[0]);
+  const guards = window.a2aComposeGuards;
+  const sendState = _getA2AQuestionSendState();
+  const freshnessState = _getA2AComposerFreshnessState();
+  if (!guards || typeof guards.questionRoute !== 'function' || !sendState || !freshnessState) {
+    _convLog.error('a2a compose guards unavailable');
+    const message = typeof t === 'function'
+      ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
+      : '没能发给对方，请稍后重试';
+    if (typeof uiAlert === 'function') await uiAlert(message);
+    return { handled: true };
+  }
+  const sendIdentity = { target, cid, contactUserId: contactId, text };
+  const inputId = target === 'new-chat' ? 'new-chat-input' : 'chat-input';
+  const completionContext = {
+    inputId,
+    submittedInput: document.getElementById(inputId),
+    submittedView: typeof currentView === 'undefined' ? '' : String(currentView || ''),
+    submittedCid: typeof currentCid === 'undefined' ? '' : String(currentCid || ''),
+    submittedFreshness: _captureA2AComposerFreshness(target, cid),
+    clearedFreshness: null,
+    composerMembers: cm,
+  };
+  completionContext.submittedValue = completionContext.submittedInput
+    ? String(completionContext.submittedInput.value || '')
+    : null;
+  const releaseCompletionContext = (context) => {
+    if (!context) return;
+    _releaseA2AComposerFreshness(context.submittedFreshness);
+    _releaseA2AComposerFreshness(context.clearedFreshness);
+    context.submittedFreshness = null;
+    context.clearedFreshness = null;
+  };
+  const isThreadPeer = !!threadMarker && String(threadMarker.peer_user_id || '') === contactId;
+  return sendState.runSend(sendIdentity, async (claimLatestContext) => {
+    const preparedRecord = await _a2aPreparedRequest(target, cid, contactId, text);
+    if (!preparedRecord) {
+      const message = typeof t === 'function'
+        ? t('composer.a2a.send_failed', '没能发给对方，请稍后重试')
+        : '没能发给对方，请稍后重试';
+      if (typeof uiAlert === 'function') await uiAlert(message);
+      return { handled: true };
+    }
+    const route = guards.questionRoute({
+      contactUserId: contactId,
+      // "Continue" is chosen by the structured token matching this thread's peer,
+      // never by the thread merely existing.
+      threadConversationId: isThreadPeer ? cid : '',
+      requestId: preparedRecord.requestId,
+    });
+    let result = null;
+    try {
+      result = await window.cogseed.invoke('a2a.question.send', { ...route, text });
+    } catch (err) {
+      _convLog.warn('a2a question send failed', err);
+    }
+    if (!result || !result.sent) {
+      const reason = (result && result.error) || 'delivery_failed';
+      const key = `composer.a2a.send_failed_${reason}`;
+      let message = typeof t === 'function' ? t(key) : key;
+      if (!message || message === key) message = t('composer.a2a.send_failed', '没能发给对方，请稍后重试');
+      if (typeof uiAlert === 'function') await uiAlert(message);
+      return { handled: true };
+    }
+
+    _clearA2APreparedRequest(target, cid, contactId, text, preparedRecord);
+    const context = typeof claimLatestContext === 'function' ? claimLatestContext() : null;
+    if (!context) return { handled: true };
+    const expectedView = target === 'new-chat' ? 'new-chat' : 'conversation';
+    const submittedSurfaceMatches = (expectedValue, freshness = context.submittedFreshness) => {
+      const activeInput = document.getElementById(context.inputId);
+      if (activeInput !== context.submittedInput || context.submittedView !== expectedView) return false;
+      if (String(currentView || '') !== context.submittedView) return false;
+      if (target === 'conversation'
+        && (context.submittedCid !== String(cid || '') || String(currentCid || '') !== context.submittedCid)) return false;
+      if (!_isA2AComposerFresh(freshness)) return false;
+      return !activeInput || String(activeInput.value || '') === expectedValue;
+    };
+    if (!submittedSurfaceMatches(context.submittedValue)) return { handled: true };
+    if (context.submittedInput) {
+      context.submittedInput.value = '';
+      if (typeof syncChatRichComposerFromTextarea === 'function') syncChatRichComposerFromTextarea(context.inputId);
+      autoGrow(context.submittedInput, target === 'new-chat' ? 260 : 200);
+    }
+    if (typeof _clearDraft === 'function') _clearDraft(cid || DRAFT_CID);
+    _clearQuotes(cid || DRAFT_CID);
+    if (context.composerMembers && typeof context.composerMembers.resetDraftTracking === 'function') {
+      context.composerMembers.resetDraftTracking(target);
+    }
+    context.clearedFreshness = _captureA2AComposerFreshness(target, cid);
+    _releaseA2AComposerFreshness(context.submittedFreshness);
+    context.submittedFreshness = null;
+    if (typeof loadConversations === 'function') {
+      try { await loadConversations({ startup: false }); } catch (_) { /* Sidebar refresh is best-effort. */ }
+    }
+    if (!submittedSurfaceMatches('', context.clearedFreshness)) return { handled: true };
+    if (result.conversationId && typeof setView === 'function') {
+      setView('conversation', result.conversationId);
+    }
+    const toastKey = result.error === 'not_contact'
+      ? 'composer.a2a.sent_contact_ended'
+      : 'composer.a2a.sent';
+    const sentToast = typeof t === 'function' ? t(toastKey) : '';
+    if (sentToast && sentToast !== toastKey && typeof uiToast === 'function') {
+      uiToast(sentToast, { variant: result.error === 'not_contact' ? 'warning' : 'info' });
+    }
+    return { handled: true };
+  }, completionContext, releaseCompletionContext);
+}
+
 async function handleChatSubmit() {
   _convLog.info('[cli-fallback] handleChatSubmit entered', { currentCid });
   const input = document.getElementById('chat-input');
-  const raw = (input.value || '').trim();
+  const draftText = String(input.value || '');
+  const raw = draftText.trim();
   if (!currentCid) return;
   // A bare quote with no extra text is a legitimate "look at this" forward;
   // only reject when both the textarea AND the quote are empty.
@@ -13394,10 +13995,13 @@ async function handleChatSubmit() {
   // 首页与会话用同一条意图检查（MA-08）：仅 @、仅标点或空白不启动模型。
   const convIntentAttachments = (typeof _chatAttachList === 'function' ? _chatAttachList(currentCid) : [])
     .filter((item) => item.status !== 'error');
-  if (!_getQuotes(currentCid).length && !convIntentAttachments.length && !_hasTaskIntent(raw, 'conversation')) {
+  if (!_getQuotes(currentCid).length && !convIntentAttachments.length && !_hasTaskIntent(input.value, 'conversation')) {
     await uiAlert(t('run_center.create_task_required'));
     return;
   }
+  // A2A 发送侧（AC-04）：点名联系人 ＝ 问对方的助理，不走本地运行，也不需要本方模型。
+  const a2aSend = await _tryA2AContactSend('conversation', currentCid, raw);
+  if (a2aSend && a2aSend.handled) return;
   // Template handoff reply: when the user sends a handoff/continue prompt on an
   // imported conversation, answer instantly from real CogSeed data (three-part
   // template) instead of running a slow CLI/LLM turn. Only when this
@@ -13409,7 +14013,7 @@ async function handleChatSubmit() {
     _clearDraft(currentCid);
     return;
   }
-  if (!(await _ensureModelOrCliFallback(currentCid, 'conversation', raw))) return;
+  if (!(await _ensureModelOrCliFallback(currentCid, 'conversation', draftText))) return;
 
   const cid = currentCid;
   const quotes = _getQuotes(cid).slice();
@@ -13443,7 +14047,7 @@ async function handleChatSubmit() {
   const attachments = attachList.filter((a) => a.status !== 'error').map((a) => a.name);
   // EC-06：正文只剩成员标记 / 空白 / 标点时没有明确任务意图，不启动运行；
   // 附件或引用仍在时沿用既有规则（引用本身就是「看这个」的有效意图）。
-  if (!_composerIntentText(raw) && !attachments.length && !quotes.length) {
+  if (!_composerIntentText(draftText) && !attachments.length && !quotes.length) {
     uiToast(t('composer.members.need_task'), { variant: 'warning' });
     try { focusChatRichComposer(input); } catch (_) {}
     return;
@@ -13464,6 +14068,13 @@ async function handleChatSubmit() {
   // keeps each queued message tied to the selection visible when Send was
   // pressed, even if the composer draft is changed before queue drain.
   const recipientSnapshot = _takeRecipientSnapshotForSend('conversation');
+  // Freeze routing and recovery identity before body transforms or autoGrow
+  // clear the draft sidecar. Never reparse trimmed text for stable identities.
+  const memberPayload = _composerMemberPayload('conversation', draftText);
+  const mentionSnapshot = window.composerMembers
+    && typeof window.composerMembers.mentionSidecarSnapshot === 'function'
+    ? window.composerMembers.mentionSidecarSnapshot('conversation')
+    : [];
   if (isConvPending(cid) || (messageQueues.get(cid) || []).length) {
     if (attachments.length) {
       await uiAlert(t('chat.attach_queue_blocked'));
@@ -13472,17 +14083,13 @@ async function handleChatSubmit() {
     const queuedExecConfig = _executionConfigForSend('conversation', recipientSnapshot);
     // 排队消息同样要冻结本次成员 / 点名 / 按来源配置（FR-016）：排到队列末尾才真正
     // 发送，若只带 legacy 单套配置，多成员快照就会丢。
-    const queuedMemberPayload = _composerMemberPayload('conversation', requestText);
+    const queuedMemberPayload = memberPayload;
     const queuedHasMemberConfig = !!(queuedMemberPayload.execution_config
       || queuedMemberPayload.execution_configs);
     const queuedSubmitRequestId = _newSubmitRequestId(cid, requestText);
-    const queuedMentionSnapshot = window.composerMembers
-      && typeof window.composerMembers.mentionSidecarSnapshot === 'function'
-      ? window.composerMembers.mentionSidecarSnapshot('conversation')
-      : [];
     _holdPendingSubmitDraft(cid, queuedSubmitRequestId, {
-      text: raw,
-      mentions: queuedMentionSnapshot,
+      text: draftText,
+      mentions: mentionSnapshot,
       quotes,
       attachments: attachList,
       composer: window.composerMembers
@@ -13530,7 +14137,6 @@ async function handleChatSubmit() {
   // 多 Agent：成员名单存在时由成员载荷接管配置与路由（单成员等价于原
   // recipient 语义；多成员交给 commander 按分工编排。点名身份只来自
   // chooser 边车；手打/粘贴的 @display-name 保留可见文本但不参与路由。
-  const memberPayload = _composerMemberPayload('conversation', content);
   const hasMembers = Array.isArray(memberPayload.member_agent_ids)
     && memberPayload.member_agent_ids.length > 0;
   const hasMentions = Array.isArray(memberPayload.mention_agent_ids)
@@ -13543,12 +14149,8 @@ async function handleChatSubmit() {
     ? undefined
     : _executionConfigForSend('conversation', recipientSnapshot);
   const submitRequestId = _submitRequestIdFor(cid, raw);
-  const mentionSnapshot = window.composerMembers
-    && typeof window.composerMembers.mentionSidecarSnapshot === 'function'
-    ? window.composerMembers.mentionSidecarSnapshot('conversation')
-    : [];
   _holdPendingSubmitDraft(cid, submitRequestId, {
-    text: raw,
+    text: draftText,
     mentions: mentionSnapshot,
     quotes,
     attachments: attachList,
@@ -16739,6 +17341,30 @@ function createChatController(config) {
       return { started: false, aborted: false, errored: false, reason: 'model_not_configured' };
 
     }
+    // A2A 守卫（FR-19/FR-20）：点名联系人时不能带附件，也不能同时点名本方 Agent。
+    // 被拦时保留草稿并提示，不进入发送流程。
+    try {
+      const guards = typeof window !== 'undefined' ? window.a2aComposeGuards : null;
+      if (guards && typeof guards.checkComposeLocalized === 'function') {
+        const contactRows = typeof window.getComposerContactCandidates === 'function'
+          ? (window.getComposerContactCandidates() || [])
+          : [];
+        const contactIds = contactRows.map((row) => row && row.user_id).filter(Boolean);
+        const mentioned = Array.isArray(extraBody && extraBody.mention_agent_ids)
+          ? extraBody.mention_agent_ids
+          : [];
+        const result = guards.checkComposeLocalized({
+          contactMentions: guards.countContactMentions(mentioned, contactIds),
+          agentMentions: mentioned.filter((id) => !contactIds.includes(id)).length,
+          attachments: Array.isArray(extraBody && extraBody.attachments) ? extraBody.attachments.length : 0,
+        }, (key) => (typeof t === 'function' ? t(key) : key));
+        if (result && result.blocked) {
+          if (typeof uiToast === 'function') uiToast(result.message, { variant: 'warning' });
+          return { started: false, aborted: false, errored: false, reason: result.reason };
+        }
+      }
+    } catch (_) { /* 守卫失败不阻断发送 */ }
+
     if (hooks.beforeSend) {
       const transformed = await hooks.beforeSend(content, id);
       if (transformed === null || transformed === undefined) {
@@ -19305,6 +19931,14 @@ function _initChatSelectionMenu() {
 }
 
 if (typeof window !== 'undefined') {
+  // T6: an authoritative contacts refresh has already updated persisted names
+  // under the state lock. Refresh the visible roster through its normal read
+  // seam; identities, routing and historical message snapshots stay unchanged.
+  window.addEventListener('contacts-changed', event => {
+    if (event.detail?.namesChanged && currentView === 'conversation' && currentCid) {
+      void _refreshGroupMembers(currentCid, { addMissingMembers: false });
+    }
+  });
   const initConversationComposerControls = () => {
     _initChatSelectionMenu();
     _bindPermissionModeSelect();

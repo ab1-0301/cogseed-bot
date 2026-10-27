@@ -9,6 +9,7 @@ const fakeClient = vi.hoisted(() => ({
   refresh: vi.fn(),
   logout: vi.fn(),
   me: vi.fn(),
+  updateProfile: vi.fn(),
   bind: vi.fn(),
   listDevices: vi.fn(),
   revokeDevice: vi.fn(),
@@ -165,6 +166,26 @@ describe('hub account auth-flow', () => {
     await authFlow.startLogin('88492103');
     await authFlow.completeLogin('88492103', 'code1', 'state_abc');
     expect(fakeClient.bind).not.toHaveBeenCalled();
+  });
+
+  it('does not report a successful login or restore binding after logout during bind', async () => {
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    fakeClient.bind.mockImplementationOnce(async () => {
+      entered(); await gate;
+      return { device: { device_id: 'late-device', device_name: 'late' }, bound_at: 'late' };
+    });
+    await authFlow.startLogin('88492103');
+    const pending = authFlow.completeLogin('88492103', 'code1', 'state_abc');
+    const result = pending.then(() => ({ code: 'unexpected_success' }), (error) => error);
+    await started;
+    await authFlow.logout('88492103');
+    release();
+    expect(await result).toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(loadHubSession('88492103')).toBeNull();
+    expect(readHubAccountState('88492103').bound).toBe(false);
   });
 
   // 回归：bind 是设备元数据，不是认证步骤。它一旦抛出就会让"已经保存 session"的
@@ -486,5 +507,37 @@ describe('hub account refresh herd suppression', () => {
     const other = await authFlow.refreshSession(OTHER_UID);
     expect(other.refresh_token).toBe('rt2');
     expect(fakeClient.refresh).toHaveBeenCalledTimes(2);
+  });
+});
+
+// T6: completion belongs to the originating session generation.
+describe('nickname lifecycle', () => {
+  beforeEach(() => {
+    mocks.tmpConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nickname-session-'));
+    vi.clearAllMocks();
+    saveHubSession('88492103', SESSION);
+  });
+  afterEach(() => fs.rmSync(mocks.tmpConfigDir, {recursive:true, force:true}));
+  it.each(['logout', 'replacement'])('rejects a late nickname response after %s', async change => {
+    let finish!: (value: unknown) => void;
+    let entered!: () => void;
+    const started = new Promise<void>(r => {entered = r;});
+    fakeClient.updateProfile.mockImplementation(() => {entered(); return new Promise(r => {finish = r;});});
+    const pending = authFlow.updateProfile('88492103', {display_name:'New'});
+    await started;
+    clearHubSession('88492103');
+    if (change === 'replacement') saveHubSession('88492103', {...SESSION, session_id:'replacement'});
+    finish({account:{account_id:'old', community_profile:{display_name:'New'}}});
+    await expect(pending).rejects.toMatchObject({code:'AUTH_REQUIRED'});
+  });
+  it('uses authenticated retry for PATCH and returns only the profile DTO', async () => {
+    const {HubApiError} = await import('../../../../src/main/features/hub_account/client');
+    fakeClient.updateProfile.mockRejectedValueOnce(new HubApiError('AUTH_INVALID_TOKEN','expired',401))
+      .mockResolvedValueOnce({account:{account_id:'self', community_profile:{display_name:'New'}}});
+    fakeClient.refresh.mockResolvedValue(ROTATED);
+    const result = await authFlow.updateProfile('88492103', {display_name:'New'});
+    expect(result.account.community_profile.display_name).toBe('New');
+    expect(fakeClient.updateProfile.mock.calls.map(c => c[0])).toEqual(['at1','at2']);
+    expect(JSON.stringify(result)).not.toMatch(/access_token|refresh_token/);
   });
 });

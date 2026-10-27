@@ -55,6 +55,8 @@ beforeEach(() => {
   mocks.getConversation.mockResolvedValue(conversation());
   mocks.getMessagesPage.mockResolvedValue({ history: [row('u1'), row('a1', 11, 'assistant')], nextCursor: null });
   mocks.buildRunner.mockImplementation(async (options) => ({ runner: { run: async input => {
+    // The runner calls the host dispatch hook before every physical request; the
+    // capture budget is reserved there, so the mock must preserve that contract.
     await options.onModelDispatch?.();
     return (options.sessionId.startsWith('memory-summary-') ? mocks.runSummary : mocks.runModel)(input);
   } } }));

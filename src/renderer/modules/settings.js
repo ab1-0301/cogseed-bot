@@ -107,6 +107,7 @@ async function loadSettings(options = {}) {
     _settingsSafeCall('settings task notifications refresh', _settingsRefreshTaskNotifications),
     _settingsSafeCall('settings metacognition refresh', _settingsRefreshMetacognition),
     _settingsSafeCall('settings close-to-tray refresh', _settingsRefreshCloseToTray),
+    _settingsSafeCall('settings a2a refresh', _settingsRefreshA2A),
     _settingsSafeCall('settings semantica refresh', _settingsRefreshSemantica),
     _settingsSafeCall('settings data root refresh', _settingsRefreshDataRoot),
     _settingsSafeCall('settings commander backend refresh', _settingsRefreshCommanderBackend),
@@ -132,6 +133,7 @@ async function loadSettings(options = {}) {
   await _settingsSafeCall('settings task notifications render', _settingsRenderTaskNotifications);
   await _settingsSafeCall('settings metacognition render', _settingsRenderMetacognition);
   await _settingsSafeCall('settings close-to-tray render', _settingsRenderCloseToTray);
+  await _settingsSafeCall('settings a2a render', _settingsRenderA2A);
   await _settingsSafeCall('settings semantica render', _settingsRenderSemantica);
   await _settingsSafeCall('settings data root render', _settingsRenderDataRoot);
   await _settingsSafeCall('settings commander backend render', _settingsRenderCommanderBackend);
@@ -516,6 +518,60 @@ function _settingsRenderMetacognition() {
 // Stored at preferences.json::close_to_tray_enabled (per-uid, same file as
 // metacognition_enabled). Main owns the behaviour; this is only the switch.
 
+// ── A2A「Agent 通信」两个开关（FR-33）──────────────────────────────
+// 本机偏好；服务端权威在 consent_records（H-11/H-12），关闭后的拒绝行为由主进程/
+// 服务端执行，这里只负责开关本身。
+async function _settingsRefreshA2A() {
+  try {
+    const res = await window.cogseed.invoke('prefs.getA2A');
+    // 默认关（PRD FR-33）：读不到就按「关」显示，别把没开过说成已开启。
+    _settingsState.a2aDiscoverable = !!(res && res.discoverable === true);
+    _settingsState.a2aQuestions = !!(res && res.assistantQuestions === true);
+  } catch (_) {
+    _settingsState.a2aDiscoverable = false;
+    _settingsState.a2aQuestions = false;
+  }
+}
+
+function _settingsRenderA2A() {
+  const pairs = [
+    ['settings-a2a-discoverable-toggle', 'settings-a2a-discoverable-switch', 'discoverable', 'a2aDiscoverable', 'settings.a2a.discoverable'],
+    ['settings-a2a-questions-toggle', 'settings-a2a-questions-switch', 'assistantQuestions', 'a2aQuestions', 'settings.a2a.questions'],
+  ];
+  for (const [hostId, switchId, key, stateKey, labelKey] of pairs) {
+    const host = document.getElementById(hostId);
+    if (!host || document.getElementById(switchId)) continue;
+    const created = _settingsElementFromSharedMarkup(uiSwitch({
+      id: switchId,
+      label: t(labelKey),
+      checked: _settingsState[stateKey] !== false,
+    }));
+    if (!created) continue;
+    host.appendChild(created);
+    created.addEventListener('click', async () => {
+      const previous = _settingsSwitchIsChecked(created);
+      const next = !previous;
+      _settingsSetSwitchChecked(created, next);
+      created.disabled = true;
+      try {
+        const res = await window.cogseed.invoke('prefs.setA2A', { key, enabled: next });
+        if (res && res.ok) _settingsState[stateKey] = res.enabled !== false;
+        else {
+          // 服务端没接受（例如授权没同步上）时回滚开关并说明原因：开关必须代表真实生效的授权。
+          _settingsSetSwitchChecked(created, previous);
+          _settingsLog.warn('setA2A rejected', res);
+          if (typeof uiToast === 'function') uiToast(t('settings.a2a.sync_failed'), { variant: 'warning' });
+        }
+      } catch (err) {
+        _settingsSetSwitchChecked(created, previous);
+        _settingsLog.warn('setA2A failed', err);
+      } finally {
+        created.disabled = false;
+      }
+    });
+  }
+}
+
 async function _settingsRefreshCloseToTray() {
   try {
     const res = await window.cogseed.invoke('prefs.getCloseToTray');
@@ -751,7 +807,9 @@ window.addEventListener('i18n-change', () => {
   _settingsRenderSearchSection();
   _settingsRenderImageSection();
   _settingsRenderMetacognition();
+  _settingsRenderA2A();
   _settingsRenderCloseToTray();
+  _settingsRenderA2A();
   _settingsRenderCommanderBackend();
   _settingsRenderCustomProviders();
   _settingsRenderCcswitchStatus();

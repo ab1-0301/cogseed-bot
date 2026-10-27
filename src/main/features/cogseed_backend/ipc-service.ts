@@ -1042,7 +1042,15 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       executionKind: localCli ? 'local-cli' : 'cogseed-native',
       ...(localCli ? { localCli } : {}),
       ...(executionContext.skillList !== undefined ? { allowedSkillIds: executionContext.skillList } : {}),
-      context: [...buildCogSeedAgentRuntimeContext(executionContext), ...(input.context ?? [])],
+      context: [
+        ...buildCogSeedAgentRuntimeContext(executionContext),
+        ...(input.context ?? []),
+        // A2A 接待（D-21/FR-32）：接收方在来访会话里的私下指示进入本次运行上下文，
+        // 只对「接收方 + active」生效，发起方与普通会话不受影响。
+        ...(await (await import('../a2a/instructions'))
+          .loadInstructionContext(userId, input.conversationId)
+          .then((item) => (item ? [item] : []))),
+      ],
     };
   };
 

@@ -33,6 +33,7 @@ import {
 } from "../../util/path-sandbox";
 import {
   appendJsonlAtomic,
+  appendJsonlByIdIdempotent,
   genId12,
   nowIso,
   readJsonl,
@@ -1354,6 +1355,8 @@ interface QueueItem {
   turnId: string;
   msgId: string;
   fromActorId: string;
+  /** Trusted A2A inbound origin, carried through this turn's nested dispatches. */
+  receptionSourceActorId?: string;
   /** Host-internal control turn (review request etc.): routed with
    * `fromActorId: USER_ID` but must NOT behave like a user message — no
    * auto-close cancellation, no KStar host routing (see the commander turn
@@ -2333,11 +2336,25 @@ async function appendMain(
   cid: string,
   msg: GroupMessage,
   participantActivity: import("../chats").ConversationParticipantActivity,
-): Promise<void> {
+  skipConversationActivityBump = false,
+  stableId = false,
+  isCurrent?: () => boolean,
+): Promise<GroupMessage | null> {
   const layout = conversationLayout(uid, cid);
   const file = layout.messageFile;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  await appendJsonlAtomic<GroupMessage>(file, msg);
+  if (stableId) {
+    const result = await appendJsonlByIdIdempotent<GroupMessage>(file, msg, (current, incoming) => (
+      current.from === incoming.from && current.text === incoming.text
+      && current.model_text === incoming.model_text
+      && JSON.stringify(current.to) === JSON.stringify(incoming.to)
+      && JSON.stringify(current.attachments) === JSON.stringify(incoming.attachments)
+    ), isCurrent);
+    if (!result.inserted) return result.record;
+  } else {
+    await appendJsonlAtomic<GroupMessage>(file, msg, { isCurrent });
+  }
+  if (isCurrent && !isCurrent()) throw new Error('inbound lifecycle changed');
   // 指挥官发言在落盘时顺手标记到 members.json（commander_spoken）。
   // 展示路径（工作空间任务列表等）据此跳过整份 jsonl 的正则扫描；
   // 老数据由读取侧懒补记。失败不阻断消息落盘流程。
@@ -2358,6 +2375,7 @@ async function appendMain(
   // when pulling from another device — see chats.ts::listConversations).
   // Dynamic import to avoid the chats ↔ group_chat circular dep.
   try {
+    if (skipConversationActivityBump) return null;
     const chats = await import("../chats");
     await chats.bumpConversationActivity(
       uid,
@@ -2365,6 +2383,7 @@ async function appendMain(
       msg.ts,
       participantActivity,
       layout.projectId,
+      isCurrent,
     );
   } catch (err) {
     log.warn("bumpConversationActivity failed", {
@@ -2373,6 +2392,7 @@ async function appendMain(
       error: (err as Error)?.message,
     });
   }
+  return null;
 }
 
 export interface ProjectedGroupProcessInput {
@@ -2794,6 +2814,8 @@ export interface TurnExecutionConfig {
 }
 
 export interface EnqueueParams {
+  /** Captured normal-login ceiling for host-owned inbound persistence. */
+  isCurrent?: () => boolean;
   uid: string;
   cid: string;
   fromActorId: string;
@@ -2807,6 +2829,9 @@ export interface EnqueueParams {
    *  for routing but this is not a user action) — otherwise each control
    *  message creates a run, terminal event, and closure loop. */
   internalControl?: boolean;
+  /** Internal persistence already holds the conversation write queue and will
+   * stamp activity itself. Avoid a nested acquisition of the same queue. */
+  skipConversationActivityBump?: boolean;
   /** Structured source for a user-visible failure. This controls analytics
    * taxonomy only; the rendered text still controls failure actions/UI. */
   failure_kind?: GroupMessageFailureKind;
@@ -3141,7 +3166,12 @@ async function _actorTurnIsExternal(
   }
 }
 
+function assertEnqueueCurrent(params: EnqueueParams): void {
+  if (params.isCurrent && !params.isCurrent()) throw new Error('inbound lifecycle changed');
+}
+
 export async function enqueue(params: EnqueueParams): Promise<GroupMessage> {
+  assertEnqueueCurrent(params);
   const { uid, cid, fromActorId, text } = params;
   if (params.dispatchTurnId && !safeId(params.dispatchTurnId)) {
     throw new Error('invalid dispatch turn id');
@@ -3200,6 +3230,7 @@ export async function enqueue(params: EnqueueParams): Promise<GroupMessage> {
   state.pendingEnqueues += 1;
   try {
     if (_enqueueAdmissionGateForTest) await _enqueueAdmissionGateForTest();
+    assertEnqueueCurrent(params);
     return await _enqueueBody(params, state);
   } finally {
     state.pendingEnqueues -= 1;
@@ -3208,7 +3239,7 @@ export async function enqueue(params: EnqueueParams): Promise<GroupMessage> {
       state.pendingEnqueueWaiters.clear();
       for (const resolve of waiters) resolve();
     }
-    if (state.taskRun) {
+    if (state.taskRun && (!params.isCurrent || params.isCurrent())) {
       trackBackgroundWrite(
         state,
         _syncStateStatus(state),
@@ -3223,6 +3254,7 @@ async function _enqueueBody(
   state: CidState,
 ): Promise<GroupMessage> {
   const { uid, cid, fromActorId, text } = params;
+  assertEnqueueCurrent(params);
 
   // Reset the sticky `aborted` flag ONLY when the human (user) sends
   // a fresh message — or when a trusted external channel (P3394 peer)
@@ -3238,8 +3270,9 @@ async function _enqueueBody(
     }
   }
 
-  await seedReservedActors(uid, cid);
+  await seedReservedActors(uid, cid, undefined, params.isCurrent);
   const members = await readMembers(uid, cid);
+  assertEnqueueCurrent(params);
 
   // Resolve recipients.
   const fromActor = members.actors.find((a) => a.id === fromActorId);
@@ -3857,11 +3890,16 @@ async function _enqueueBody(
   // Persist: main jsonl + each recipient + sender (so sender sees own history
   // when re-loading). Visibility module filters by isVisibleTo so passing
   // the union covers both groups.
-  await appendMain(uid, cid, msg, {
+  assertEnqueueCurrent(params);
+  const duplicate = await appendMain(uid, cid, msg, {
     senderKind: fromKind,
     senderId: fromActorId,
     agentIds: to.filter((id) => !RESERVED_IDS.has(id)),
-  });
+  }, params.skipConversationActivityBump === true, !!params.messageId, params.isCurrent);
+  assertEnqueueCurrent(params);
+  // A persisted stable ID is a receipt, not permission to replay model/tool
+  // work. A crash after this insertion remains uncertain to its caller.
+  if (duplicate) return duplicate;
   // Only the official host-settled reply may bind a completed execution. The
   // helper rechecks actor/turn identity; no paths are accepted from model text.
   if (params.turn_end && params.turn_id && fromActorId !== USER_ID) {
@@ -3906,7 +3944,9 @@ async function _enqueueBody(
     undefined,
     externalScope.externalIds,
     externalScope.sourceConfigs,
+    params.isCurrent,
   );
+  assertEnqueueCurrent(params);
 
   // Desktop refresh rail: every persisted group-chat message (in-app sends,
   // external-channel inbound like Feishu, agent replies) notifies the
@@ -4035,6 +4075,7 @@ async function _enqueueBody(
   if (_beforeQueueDispatchForTest && to.some((recipientId) => recipientId !== USER_ID)) {
     await _beforeQueueDispatchForTest();
   }
+  assertEnqueueCurrent(params);
   const refreshed = dispatchMembers;
   for (const recipientId of to) {
     if (recipientId === USER_ID) continue;
@@ -4102,11 +4143,14 @@ async function _enqueueBody(
         }
       }
     }
+    assertEnqueueCurrent(params);
     w.queue.push({
       actor,
       turnId: dispatchTurnId,
       msgId,
       fromActorId,
+      ...(params.externalInbound && fromActorId.startsWith('a2a_')
+        ? { receptionSourceActorId: fromActorId } : {}),
       ...(params.internalControl ? { internalControl: true } : {}),
       ...(fromActorId === USER_ID ? { sourceMessageText: msg.text } : {}),
       llmPayload: composeLlmTurnPayload(uid, fromActorId, recipientMsg, recipientId, memberScopeTemplate),
@@ -5513,9 +5557,16 @@ async function runActorTurnBody(
   let turnSpaceId: string | undefined;
   let turnConversationKind: string | undefined;
   let turnPermissionMode: 'full' | 'auto_approve' | 'ask' | undefined;
+  let turnWriteApproval: ((input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>) | null = null;
+  let turnShellApproval: import('../../model/client').ChatOptions['beforeShellApproval'];
+  // Frozen once below from host-persisted state; never derived from model text
+  // or from the CID alone. Stays null for ordinary local turns.
+  let turnReceptionScope: import('../../features/a2a/reception-scope').TrustedReceptionScope | null = null;
+  let turnConversationMarker: unknown;
   try {
     const { getConversation } = await import("../chats");
     const _conv = await getConversation(uid, cid);
+    turnConversationMarker = (_conv as any)?.a2a;
     const _pid = (_conv as any)?.project_id;
     if (typeof _pid === "string" && _pid) turnProjectId = _pid;
     const _sid = (_conv as any)?.space_id;
@@ -5526,6 +5577,26 @@ async function runActorTurnBody(
     if (_mode === 'full' || _mode === 'auto_approve' || _mode === 'ask' || _mode === 'danger_full_access') turnPermissionMode = _mode;
   } catch {
     /* default scope */
+  }
+  // Approval setup errors stop a known inbound reception before any model/tool
+  // work. A local user's turn in the same bidirectional CID keeps its own mode.
+  if (item.receptionSourceActorId) {
+    const { receptionApprovalsForTurn } = await import('../a2a/reception-approval');
+    const approvals = await receptionApprovalsForTurn(uid, cid, item.turnId, item.receptionSourceActorId);
+    if (!approvals?.beforeWriteApproval || !approvals.beforeShellApproval) {
+      throw new Error('E_ACTION_APPROVAL_UNAVAILABLE');
+    }
+    turnPermissionMode = 'ask';
+    turnWriteApproval = approvals.beforeWriteApproval;
+    turnShellApproval = approvals.beforeShellApproval;
+    // A trusted inbound reception without a currently valid single-root grant
+    // must not run at all: refusing here is the fail-closed boundary (never
+    // mkdir a new grant, never fall back to the default workspace).
+    const { freezeTrustedReceptionScope } = await import('../a2a/reception-service');
+    turnReceptionScope = freezeTrustedReceptionScope(
+      uid, cid, turnConversationMarker, item.receptionSourceActorId,
+    );
+    if (!turnReceptionScope) throw new Error('E_RECEPTION_SCOPE_UNAVAILABLE');
   }
 
   // 空间作用域（删项目层后：会话直接挂空间，严格作用域 = 空间派生集 agents）。
@@ -5594,7 +5665,10 @@ async function runActorTurnBody(
     ).sessionFileFor(sessionId);
     const sessionExists =
       fs.existsSync(sessionFile) && fs.statSync(sessionFile).size > 0;
-    if (!sessionExists) {
+    // A trusted inbound A2A reception must never replay the local transcript:
+    // the visibility slice and its references are host-private. The reception
+    // turn rebuilds only the allowed peer Q/A projection in its model session.
+    if (!sessionExists && !item.receptionSourceActorId) {
       const slice = await readSlice(uid, cid, actor.id);
       const replay = buildReplayPrefix(slice, item.msgId);
       const triggerIndex = slice.findIndex(
@@ -5620,11 +5694,14 @@ async function runActorTurnBody(
   // Covers every in-process dispatch source (user direct, commander dispatch,
   // agent→agent). External runtimes are excluded below: the digest is host-side
   // augmentation of the full main transcript and must not cross that boundary.
+  // A trusted inbound A2A reception (`receptionSourceActorId`) is excluded for
+  // the same reason even when the recipient is an ordinary in-process agent.
   if (
     actor.kind === "agent"
     && item.fromActorId !== actor.id
     && !item.internalControl
     && !item.tap
+    && !item.receptionSourceActorId
   ) {
     // Host-side prompt augmentation must never cross the external boundary: the
     // digest is derived from the full main transcript (host-only `model_text`,
@@ -5732,17 +5809,27 @@ async function runActorTurnBody(
   // away. Re-list persisted conversation attachments every turn as cheap path
   // metadata so an agent can recover files uploaded earlier without relying on
   // the first attachment-bearing message still being in context.
-  try {
-    const { buildConversationAttachmentIndex } =
-      await import("../chat_attachments");
-    const index = await buildConversationAttachmentIndex(uid, cid, {
-      excludeNames: item.attachments || [],
-    });
-    if (index) messageText = `${index}\n${messageText}`;
-  } catch (err) {
-    log.warn(
-      `conversation attachment index build failed cid=${cid} actor=${actor.id}: ${(err as Error).message}`,
-    );
+  //
+  // A trusted inbound A2A reception turn must NOT build or inject this index:
+  // it enumerates the *local* attachment directory of the shared CID (names,
+  // absolute paths, sizes and char counts), including files the receiver
+  // uploaded for their own private conversation and never sent to the peer.
+  // The peer's own turn attachments are already carried by the manifest above
+  // (`item.attachments` only). The gate uses the host-frozen scope, never a
+  // sender-name or text heuristic.
+  if (!turnReceptionScope) {
+    try {
+      const { buildConversationAttachmentIndex } =
+        await import("../chat_attachments");
+      const index = await buildConversationAttachmentIndex(uid, cid, {
+        excludeNames: item.attachments || [],
+      });
+      if (index) messageText = `${index}\n${messageText}`;
+    } catch (err) {
+      log.warn(
+        `conversation attachment index build failed cid=${cid} actor=${actor.id}: ${(err as Error).message}`,
+      );
+    }
   }
 
   if (kstarExpectationPreface) messageText = `${kstarExpectationPreface}${messageText}`;
@@ -5810,6 +5897,10 @@ async function runActorTurnBody(
   }
 
   // Build system prompt + extra tools per role.
+  // Trusted inbound A2A reception: host-private task/plan/KStar blocks are
+  // removed from the system prompt (see the two prompt builders below). Derived
+  // from the scope frozen earlier in this turn; local turns keep them.
+  const receptionTurn = !!turnReceptionScope;
   let systemPrompt: string;
   let extraTools: AgentTool[] = [];
   let skillList: string[] | undefined;
@@ -5921,6 +6012,7 @@ async function runActorTurnBody(
         uid,
         cid,
         turnSpaceScope?.agents ?? null,
+        { reception: receptionTurn },
       );
       extraTools = await buildCommanderExtraTools(
         state,
@@ -5946,6 +6038,7 @@ async function runActorTurnBody(
           terminalHandoffCompleted = true;
           _terminalHandoffObserverForTest?.();
         },
+        item.receptionSourceActorId,
       );
     }
     // skillList stays undefined for commander — every skill is globally
@@ -5966,6 +6059,7 @@ async function runActorTurnBody(
         interactive: false,
       },
       workingDir,
+      { reception: receptionTurn },
     );
   } else {
     const agent = await agentsFeat.getAgentForChatDispatch(uid, actor.id);
@@ -6046,6 +6140,7 @@ async function runActorTurnBody(
         cid,
         agent,
         workingDir,
+        { reception: receptionTurn },
       );
       // Runtime skills start from the agent-authored skill_list and append
       // agent-owned private/self-evolved skills. User-explicit picker choices
@@ -6083,7 +6178,11 @@ async function runActorTurnBody(
   // 「这次复用真的执行完了」这件事就从来没有被记下来过。
   let turnReuseReceiptPrepared = false;
   if (!cliAgent) {
-    if (isCommander) {
+    // Trusted inbound A2A reception: the commander's automatic Recall/asset
+    // context (authorized assets, profile assets, catalog, experience catalog,
+    // reuse receipts, KStar lifecycle reads) is receiver-private host context
+    // and must not be injected into a visitor-visible prompt.
+    if (isCommander && !receptionTurn) {
       try {
         // 同一任务只产生一次权威能力资产选择。未显式携带 committedProjectionId 时，
         // 从当前 requirement 的 lifecycle 读取 confirmed projection 并注入 Commander。
@@ -6258,7 +6357,7 @@ async function runActorTurnBody(
         const hint = taskIntentHint(item.sourceMessageText, { hostOpenedTask: hostOpenedTaskThisTurn });
         if (hint) systemPrompt = `${systemPrompt}\n\n${hint}`;
       }
-    } else if (item.dispatchedAssetIds?.length) {
+    } else if (item.dispatchedAssetIds?.length && !receptionTurn) {
       // Commander-granted assets only — no host-side Recall selection.
       try {
         const dispatched = await buildDispatchedAssetsPromptBlock(uid, item.dispatchedAssetIds, {
@@ -6321,7 +6420,9 @@ async function runActorTurnBody(
     // CLI Agent 不消费这条路径，所以也不能拿到（否则它事后会声称用过）。
     // actor.id 就是 agent id（上面 getAgent(actor.id) 用的同一个）。临时 worker
     // 没有 agent.json，读出来是 null，走同一条降级路径。
-    if (agentsFeat.isValidAgentId(actor.id)) {
+    // Trusted inbound A2A reception（含其 nested descendants）同样不注入：出生
+    // 继承可能携带用户私有认知，属合同 #3 的「自动 profile/资产」类私有背景。
+    if (agentsFeat.isValidAgentId(actor.id) && !receptionTurn) {
       try {
         const [{ selectInheritedCognition }, { buildInheritedCognitionPrompt }] = await Promise.all([
           import("../recall/cognition-selection"),
@@ -6432,6 +6533,10 @@ async function runActorTurnBody(
   };
   const registerFinalOutputResources = async (paths: readonly string[]) => {
     if (!paths.length) return;
+    // Trusted external reception runs on a throwaway in-memory model session;
+    // its produced-file paths must not be written into the local session
+    // (jsonl / context sidecar) as history resources.
+    if (receptionTurn) return;
     try {
       const { getSession } =
         await import("../../model/core-agent/session-store");
@@ -6630,6 +6735,33 @@ async function runActorTurnBody(
     ...replayReferences,
   ]);
   if (cliAgent) {
+    // Defence-in-depth for the nested-dispatch gate: this branch spawns a local
+    // CLI / P3394 gateway child with the user workspace as cwd and consumes none
+    // of the reception ceiling (root, approvals). A trusted reception turn (or
+    // any descendant carrying its source actor) must never reach it, so refuse
+    // before resolving a cwd or reading any workspace state.
+    if (turnReceptionScope) {
+      log.warn("reception external delegate refused at execution", {
+        cid: maskId(cid),
+        actor_id: maskId(actor.id),
+      });
+      await enqueue({
+        uid,
+        cid,
+        fromActorId: actor.id,
+        text: `<span style="color:var(--danger)">${E_RECEPTION_EXTERNAL_DELEGATE_REFUSED}</span>`,
+        failure_kind: "validation",
+        failure_code: E_RECEPTION_EXTERNAL_DELEGATE_REFUSED,
+        forceTo: [USER_ID],
+        turn_end: true,
+        ...(item.runId ? { runId: item.runId } : {}),
+        turn_id: item.turnId,
+      });
+      await markInFlight(uid, cid, actor.id, false);
+      await emitStateChanged(state);
+      await _syncStateStatus(state);
+      return { kind: "early", failureCode: E_RECEPTION_EXTERNAL_DELEGATE_REFUSED };
+    }
     // CLI-backed agent path: spawn the local CLI in the user's workspace
     // and forward its events as `process` events so the same UI rail
     // renders. The output text becomes finalText; failures populate
@@ -7147,6 +7279,9 @@ async function runActorTurnBody(
         ...(actor.kind === "agent" ? { agentId: actor.id } : {}),
         cid,
         ...(turnPermissionMode ? { permissionMode: turnPermissionMode } : {}),
+        ...(turnWriteApproval ? { beforeWriteApproval: turnWriteApproval } : {}),
+        ...(turnShellApproval ? { beforeShellApproval: turnShellApproval } : {}),
+        ...(turnReceptionScope ? { receptionScope: turnReceptionScope } : {}),
         turnId: item.turnId,
         sourceMessageId: item.msgId,
         sourceMessageFromUser: item.fromActorId === USER_ID,
@@ -8934,7 +9069,11 @@ async function buildCommanderSystemPrompt(
   uid: string,
   cid: string,
   allowedAgentIds?: readonly string[] | null,
+  options: { reception?: boolean } = {},
 ): Promise<string> {
+  // Trusted inbound A2A reception: the host's private orchestration ledger,
+  // shared task context and KStar state must not enter the visitor's prompt.
+  const reception = options.reception === true;
   const { prompts } = await import("../../prompts/loader");
   const allAgentsList = await buildAgentsIndexBlock(uid, allowedAgentIds);
   const { getConversationWorkspacePath } = await import("./conv_workspace");
@@ -8976,9 +9115,9 @@ async function buildCommanderSystemPrompt(
     "chat_commander",
     {
       agents_index: allAgentsList,
-      orchestration_state: _buildOrchestrationStateBlock(
-        stateFile?.orchestration_ledger,
-      ),
+      orchestration_state: reception
+        ? ""
+        : _buildOrchestrationStateBlock(stateFile?.orchestration_ledger),
       os:
         process.platform === "darwin"
           ? "macOS"
@@ -8992,14 +9131,18 @@ async function buildCommanderSystemPrompt(
           : "",
       local_exec_state: permState,
       env_summary: envSummary,
-      shared_task_context_block: await buildActiveSharedTaskContextBlock(
-        uid,
-        cid,
-      ),
+      shared_task_context_block: reception
+        ? ""
+        : await buildActiveSharedTaskContextBlock(
+          uid,
+          cid,
+        ),
       output_format_hint: buildOutputFormatHint("auto"),
     },
     true,
   );
+  // No KStar state/pointer read for a visitor-visible prompt.
+  if (reception) return appendLanguageDirective(main);
   const { readCommanderKstarContext, renderCommanderKstarContextBlock } = await import('../kstar/commander-context');
   const kstarContext = await readCommanderKstarContext(uid, cid);
   return appendLanguageDirective(`${main}
@@ -9178,7 +9321,11 @@ async function buildAgentInGroupSystemPrompt(
     profile?: unknown;
   },
   workingDir: string,
+  options: { reception?: boolean } = {},
 ): Promise<string> {
+  // Trusted inbound A2A reception: the host's shared task context is private
+  // host state and must not enter the visitor's prompt.
+  const reception = options.reception === true;
   const { prompts } = await import("../../prompts/loader");
   // Render the agent's declared inputs schema so the LLM knows when to
   // emit a fenced agent-input-form block. UI-only narrative fields
@@ -9211,10 +9358,12 @@ async function buildAgentInGroupSystemPrompt(
       workflow: (agent.workflow || "").trim() || "(not provided)",
       agent_runtime_guidance: runtimeGuidance,
       inputs_schema: inputsSchemaJson || "(none)",
-      shared_task_context_block: await buildActiveSharedTaskContextBlock(
-        uid,
-        cid,
-      ),
+      shared_task_context_block: reception
+        ? ""
+        : await buildActiveSharedTaskContextBlock(
+          uid,
+          cid,
+        ),
       working_dir: workingDir,
       output_format_hint: buildOutputFormatHint(agent.output_format),
       plan_interaction_hint: buildPlanInteractionHint(
@@ -9428,6 +9577,31 @@ async function resolveDispatchTarget(
     }
   }
   return null;
+}
+
+/** Nested dispatch targets that leave this process (CLI child / P3394 gateway)
+ *  cannot inherit the trusted reception ceiling: the `cliAgent` branch below
+ *  spawns with the user workspace as cwd and never consumes
+ *  `turnReceptionScope` or the per-action receiver approvals. A trusted
+ *  reception turn may only delegate to an in-process agent, so these targets
+ *  are refused before any nested-dispatch preparation or spawn (fail closed,
+ *  no fallback to another engine). */
+const E_RECEPTION_EXTERNAL_DELEGATE_REFUSED = "E_RECEPTION_EXTERNAL_DELEGATE_REFUSED";
+function receptionExternalDelegateRefusal(
+  receptionSourceActorId: string | undefined,
+  agent: import("../agents").Agent | null | undefined,
+): { content: string; isError: true } | null {
+  if (!receptionSourceActorId || !agent) return null;
+  if (!agentsFeat.isCliAgent(agent) && !agentsFeat.isP3394GatewayAgent(agent)) return null;
+  return {
+    content: JSON.stringify({
+      ok: false,
+      error_code: E_RECEPTION_EXTERNAL_DELEGATE_REFUSED,
+      error:
+        "A trusted reception turn may only delegate to an in-process agent. CLI / P3394-gateway targets run as child processes with the user workspace as cwd and cannot inherit the confirmed reception root nor the receiver's per-action approvals, so this dispatch is refused.",
+    }),
+    isError: true,
+  };
 }
 
 interface CoordinatorDispatchContract {
@@ -10431,6 +10605,7 @@ async function runNestedDispatch(
   workflowStepId?: string,
   dispatchedAssetIds?: string[],
   runId?: string,
+  receptionSourceActorId?: string,
 ): Promise<NestedDispatchOutcome> {
   const dispatchTurnId = genId12();
   if (runId && actor.kind === 'agent') {
@@ -10563,6 +10738,7 @@ async function runNestedDispatch(
     turnId: dispatchTurnId,
     msgId: genId12(),
     fromActorId: COMMANDER_ID,
+    ...(receptionSourceActorId ? { receptionSourceActorId } : {}),
     llmPayload: payload,
     nested: true,
     outputDelivery,
@@ -11234,6 +11410,7 @@ interface CoordinatedNestedDispatchInput {
   requiredCapabilities: string[];
   dispatchedAssetIds?: string[];
   runId?: string;
+  receptionSourceActorId?: string;
 }
 
 interface NestedRunActorAccounting {
@@ -11481,6 +11658,7 @@ async function runCoordinatedNestedDispatchAdmitted(
           input.prepared.step.id,
           input.dispatchedAssetIds,
           input.runId,
+          input.receptionSourceActorId,
         ),
     });
     const { outcome, finishedStep } = lifecycle;
@@ -12549,6 +12727,7 @@ async function buildCommanderExtraTools(
   // bookkeeping and is about to return `endTurn:true`. This is the authoritative
   // delivery signal for turn finalization; process-tool name heuristics are not.
   onTerminalHandoff?: () => void,
+  receptionSourceActorId?: string,
 ): Promise<AgentTool[]> {
   const { uid, cid } = w;
   const { getConversationWorkspacePath } = await import("./conv_workspace");
@@ -13249,6 +13428,8 @@ async function buildCommanderExtraTools(
       // tool's result; the agent also persists its own visible bubble and the
       // commander then synthesises (Option B). The commander stays in the loop.
       const dispatchAgent = await agentsFeat.getAgentForChatDispatch(uid, resolvedId);
+      const externalDelegateRefused = receptionExternalDelegateRefusal(receptionSourceActorId, dispatchAgent);
+      if (externalDelegateRefused) return externalDelegateRefused;
       const dispatchActor: Actor = {
         kind: "agent",
         id: resolvedId,
@@ -13317,6 +13498,7 @@ async function buildCommanderExtraTools(
             state,
             parentSignal: ctx?.signal,
             initialActor: dispatchActor,
+            receptionSourceActorId,
             task: message,
             attachments: currentTurnAttachments,
             outputDelivery: "process",
@@ -13472,6 +13654,8 @@ async function buildCommanderExtraTools(
         );
       }
       const handoffAgent = await agentsFeat.getAgentForChatDispatch(uid, resolvedId);
+      const externalDelegateRefused = receptionExternalDelegateRefusal(receptionSourceActorId, handoffAgent);
+      if (externalDelegateRefused) return externalDelegateRefused;
       const handoffActor: Actor = {
         kind: "agent",
         id: resolvedId,
@@ -13548,6 +13732,7 @@ async function buildCommanderExtraTools(
             state,
             parentSignal: ctx?.signal,
             initialActor: handoffActor,
+            receptionSourceActorId,
             task: message,
             attachments: currentTurnAttachments,
             outputDelivery: "final",
@@ -13899,6 +14084,7 @@ async function buildCommanderExtraTools(
                   prepared.step.id,
                   grantedAssets.assetIds,
                   currentRunId,
+                  receptionSourceActorId,
                 ),
             }),
         });
@@ -13923,6 +14109,8 @@ async function buildCommanderExtraTools(
       // branch). The agent also persists its own visible bubble; the commander
       // then synthesises (Option B).
       const namedAgent = await agentsFeat.getAgentForChatDispatch(uid, resolvedId);
+      const externalDelegateRefused = receptionExternalDelegateRefusal(receptionSourceActorId, namedAgent);
+      if (externalDelegateRefused) return externalDelegateRefused;
       const namedActor: Actor = {
         kind: "agent",
         id: resolvedId,
@@ -13989,6 +14177,7 @@ async function buildCommanderExtraTools(
             state,
             parentSignal: ctx?.signal,
             initialActor: namedActor,
+            receptionSourceActorId,
             task,
             attachments: currentTurnAttachments,
             outputDelivery: "process",
@@ -14583,6 +14772,9 @@ async function _runCliAgentTurn(opts: {
   slice: GroupMessage[];
   projectId?: string;
   spaceId?: string;
+  /** Trusted inbound A2A reception (or a descendant turn): keep host-private
+   *  context out of the child-process prompt. */
+  reception?: boolean;
   workingDir: string;
   signal: AbortSignal;
   onCoordinatorActivity?: (event: CoordinatorActivityEvent) => void;
@@ -14671,6 +14863,7 @@ async function _runCliAgentTurn(opts: {
     opts.slice,
     bridgeHistory,
     opts.spaceId,
+    opts.reception === true,
   );
   // When `_buildCliPrompt` took the slash-command fast-path, promptText is
   // the raw `/cmd …` we forwarded. Remember the command name so the
@@ -15098,6 +15291,7 @@ async function _buildCliPrompt(
   slice: GroupMessage[],
   bridgeHistory: boolean,
   spaceId?: string,
+  reception = false,
 ): Promise<string> {
   // Slash-command fast-path: when the user sends `/foo …` to a CLI agent,
   // forward the raw text so the CLI's own slash dispatcher (built-ins +
@@ -15161,7 +15355,9 @@ async function _buildCliPrompt(
   // Instructions only: the in-process context policy arbitrates space
   // status / memory layers that this frame does not carry.
   let projectBlock = "";
-  if (spaceId) {
+  // Space instructions are private host configuration; reception descendants
+  // must not receive them.
+  if (spaceId && !reception) {
     const spacesFeat = await import("../spaces");
     projectBlock = spacesFeat.formatSpaceInstructionsForSystemPrompt(
       uid,
@@ -15185,7 +15381,9 @@ async function _buildCliPrompt(
       }
     }
   };
-  for (const m of slice) collect(m.attachments);
+  // Trusted reception descendants only see this dispatch's own attachments; the
+  // slice-wide scan would expose local conversation file paths.
+  if (!reception) for (const m of slice) collect(m.attachments);
   collect(item.attachments);
   const attachmentsBlock = allAtts.length
     ? `## Attachments\n${allAtts.map((a) => `- ${a}`).join("\n")}`
@@ -15227,7 +15425,9 @@ async function _buildCliPrompt(
     taskBody = item.llmPayload;
   }
 
-  const sharedContextBlock = await buildActiveSharedTaskContextBlock(uid, cid);
+  const sharedContextBlock = reception
+    ? ""
+    : await buildActiveSharedTaskContextBlock(uid, cid);
 
   const render = (conversationBlock: string) =>
     renderPromptWithSharedRules(
@@ -15252,7 +15452,9 @@ async function _buildCliPrompt(
       false,
     );
 
-  if (!bridgeHistory) return render("");
+  // Reception descendants never bridge the local transcript (or its imported
+  // summary) into the child process; only the dispatch task is forwarded.
+  if (!bridgeHistory || reception) return render("");
 
   const history = _priorVisibleCliHistory(item, slice);
   if (!history.length) return render("");
@@ -15322,6 +15524,7 @@ export async function _buildCliPromptForTest(
   slice: GroupMessage[],
   bridgeHistory: boolean,
   spaceId?: string,
+  reception = false,
 ): Promise<string> {
   return _buildCliPrompt(
     uid,
@@ -15331,6 +15534,7 @@ export async function _buildCliPromptForTest(
     slice,
     bridgeHistory,
     spaceId,
+    reception,
   );
 }
 

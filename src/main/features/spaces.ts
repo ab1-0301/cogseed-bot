@@ -23,7 +23,7 @@ import * as path from 'node:path';
 
 import { userSpacesDir, spaceMetaFile, spaceContentDir, SPACE_DIR_MARKER, invalidateSpaceDirCache, sanitizeSpaceDirName, userAgentsDir, userSkillsDir, WS_ROOT } from '../paths';
 import { isSystemTmpDir } from '../util/path-sandbox';
-import { nowIso, readJson, writeJson } from '../storage';
+import { nowIso, readJson, writeJson, safeId } from '../storage';
 import { createLogger } from '../logger';
 import { getRendererTable } from '../i18n';
 import { limitNameDisplayText } from '../util/name-limit';
@@ -602,6 +602,28 @@ function baseAgentToAgentId(agents: ReadonlyArray<{ agent_id?: string; runtime?:
   const lower = baseAgent.toLowerCase();
   const hitLower = agents.find((a) => isExternalCli(a) && String(a.runtime!.cli || '').toLowerCase() === lower);
   return hitLower?.agent_id;
+}
+
+/** Reception setup needs identities only. Do not provision the spaces root,
+ * enrich resources/conversations, or populate the ordinary listing cache. */
+export async function listReceptionSpacesReadOnly(uid: string): Promise<Pick<Space, 'space_id' | 'name'>[]> {
+  if (!safeId(uid)) return [];
+  let entries: fs.Dirent[];
+  try { entries = await fsp.readdir(userSpacesDir(uid), { withFileTypes: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const rows: Pick<Space, 'space_id' | 'name'>[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.startsWith('sp_') || !entry.name.endsWith('.json')) continue;
+    const sid = entry.name.slice(0, -5);
+    if (!safeId(sid)) continue;
+    const space = await _readSpace(uid, sid);
+    if (space && space.space_id === sid) rows.push({ space_id: space.space_id, name: space.name });
+  }
+  const collator = new Intl.Collator('zh', { sensitivity: 'base', numeric: true });
+  return rows.sort((a, b) => collator.compare(a.name, b.name) || a.space_id.localeCompare(b.space_id));
 }
 
 /** 空间列表 + 派生展示元数据（模板名/资源数/失效数）。坏文件跳过。

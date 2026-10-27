@@ -81,9 +81,11 @@ async function runTask(task: { allowedSkillIds?: string[]; skillVersionPins?: an
     allowedSkillIds: task.allowedSkillIds, skillVersionPins: task.skillVersionPins,
     hostToolClient: { async call(call: { name: string }) {
       // #98 起每个工具动作先走本体预检，桩需按预检契约应答 allowed:true。
-      return { content: call.name === 'ontology_operation_preflight'
-        ? JSON.stringify({ allowed: true })
-        : JSON.stringify({ approved: true, request_id: 'regression' }) };
+      if (call.name === 'ontology_operation_preflight') return { content: JSON.stringify({ allowed: true }) };
+      // The host must acknowledge that the issued grant was consumed before a
+      // sensitive action may run (`E_ACTION_APPROVAL_NOT_ACTIVE` otherwise).
+      if (call.name === 'action_approval_execution') return { content: JSON.stringify({ ok: true }) };
+      return { content: JSON.stringify({ approved: true, request_id: 'regression' }) };
     } } as never,
   }).run('run_skill', { skill_id: ID, script: 'echo', cwd: root });
 }

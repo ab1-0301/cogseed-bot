@@ -120,6 +120,12 @@ function loadConversationRenderer() {
   return context;
 }
 
+describe('conversation renderer optional A2A dependency', () => {
+  it('loads non-A2A harnesses without compose guards', () => {
+    expect(() => loadConversationRenderer()).not.toThrow();
+  });
+});
+
 describe('conversation create-agent inline gate', () => {
   it('hides while the current task is pending even without a scroll spacer', () => {
     const context = loadConversationRenderer();

@@ -101,13 +101,19 @@ describe('探针 r2 › 审批提议终态预检在锁外：reject 被 confirm �
     const confirmP = approval.decideAssetChangeProposal(UID, proposalId, 'confirm');
     await new Promise((r) => setTimeout(r, 25));
 
-    // 持锁期间用户在另一张卡/窗口点了拒绝（提议集合是另一把锁，不受 gate 影响）。
-    const rejected = await approval.decideAssetChangeProposal(UID, proposalId, 'reject');
+    // 持锁期间用户在另一张卡/窗口点了拒绝。审批账本与资产写入共用本用户的
+    // cognition transition，而 confirm 排队等资产锁时正握着它，所以 reject 的
+    // 落盘会停在 transition 上。必须先放闸让 confirm 已通过的写入排空，reject
+    // 才能在「资产已改、提议终态未落」的同一窗口里赢下——随后仍走补偿回滚，
+    // 这正是本条探针要覆盖的路径；断言不因放闸顺序而放宽。
+    const rejectP = approval.decideAssetChangeProposal(UID, proposalId, 'reject');
+    await new Promise((r) => setTimeout(r, 25));
+    release();
+    await holder;
+    const rejected = await rejectP;
     expect(rejected.ok).toBe(true);
     expect(rejected.state).toBe('rejected');
 
-    release();
-    await holder;
     const confirmed = await confirmP;
 
     // 修复后：confirm 如实失败（并发拒绝赢了），不返回 ok:true。

@@ -557,19 +557,17 @@ export async function decideAssetChangeProposal(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes('version conflict')) {
-      let current = message.match(/current v(\d+)/)?.[1] || '';
-      // 兜底重读：正则绑死在 updateAbilityAsset 的英文错误措辞上，
-      // 措辞一变就静默提取失败——渲染层拿到「v3 → v」的残缺提示。提取不到
-      // 时重读资产记录拿真实版本号；资产本身也读不到（已撤回/清除）才保持
-      // 空串，下游文案按残缺处理。
-      if (!current) {
-        try {
-          current = (await readAbilityAsset(userId, proposal.assetId)).version;
-        } catch (readError) {
-          log.warn('version conflict current version reread failed', {
-            proposalId, assetId: proposal.assetId, error: (readError as Error).message,
-          });
-        }
+      // 资产记录才是版本号的权威：不把 updateAbilityAsset 的英文错误措辞
+      // 当作契约（措辞漂移会让渲染层拿到「v3 → v」的残缺提示）。读不到记录
+      // （已撤回/清除）时才退回错误文案里的数字，最后才是空串。
+      let current = '';
+      try {
+        current = (await readAbilityAsset(userId, proposal.assetId)).version;
+      } catch (readError) {
+        current = message.match(/current v(\d+)/)?.[1] || '';
+        log.warn('version conflict current version reread failed', {
+          proposalId, assetId: proposal.assetId, error: (readError as Error).message,
+        });
       }
       // 冲突即作废：baseline 版本永不刷新，让用户「重新看一眼再
       // 决定」是永远再冲突的死路。作废关闭这条提议；作废态不进去重拦截，

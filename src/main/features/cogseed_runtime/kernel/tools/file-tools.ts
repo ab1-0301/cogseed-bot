@@ -35,7 +35,7 @@ export interface RuntimeToolCallContext {
   allowedSkillIds?: readonly string[];
   skillVersionPins?: readonly RuntimeSkillVersionPin[];
   actionApproval?: RuntimeActionApprovalClient;
-  beforeAction?: (toolName: string, input: Record<string, unknown>, signal?: AbortSignal | null) => Promise<RuntimeToolResult | undefined>;
+  beforeAction?: (toolName: string, input: Record<string, unknown>, signal?: AbortSignal | null) => Promise<(RuntimeToolResult & { approvalRequestId?: string }) | undefined>;
 }
 
 export interface RuntimeToolImplementation<TInput = Record<string, unknown>> {

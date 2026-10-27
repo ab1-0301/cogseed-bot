@@ -246,6 +246,7 @@ import * as clientConfigFeature from './features/client_config';
 import * as connectorsFeature from './features/connectors';
 import * as messagingFeature from './features/messaging';
 import * as taskNotifications from './features/task_notifications';
+import * as contactsNotifications from './features/contacts/notifications';
 import { shouldHideOnClose, startBackgroundRun, type BackgroundRun, type TrayMenuItemSpec } from './features/background_run';
 import * as cogseedBackend from './features/cogseed_backend';
 import { recoverRecallCaptures, startNightlyCaptureSweepLoop, startRecallCaptureOrchestrator } from './features/recall/capture-service';
@@ -1703,6 +1704,35 @@ if (!gotLock) {
     // 监听器上注册——见下方聚合器处的说明。
     const quitStopHooks: Array<() => void> = [];
     quitStopHooks.push(stopTaskNotifications);
+    // A2A 联系人申请的系统通知（FR-11/FR-21）：只在窗口不在前台时提醒，
+    // 点击后跳到通讯录（应用内角标另行维护，见 AC-01）。
+    const stopContactNotifications = contactsNotifications.startContactNotifications({
+      runtime: {
+        getActiveUserId: () => users.getActiveUserId(),
+        isEnabled: () => appConfig.getTaskNotificationsEnabled(),
+        hasFocusedWindow: () => BrowserWindow.getAllWindows().some((win) => (
+          !win.isDestroyed() && win.isFocused()
+        )),
+        isSupported: () => Notification.isSupported(),
+        createNotification: (options) => {
+          const notification = new Notification(options);
+          notification.on('failed', (_event, error) => {
+            log.warn('native contact notification rejected by OS', { error: error || 'unknown' });
+          });
+          return {
+            onClick: (listener) => { notification.on('click', listener); },
+            show: () => { notification.show(); },
+          };
+        },
+        openContacts: () => {
+          const win = BrowserWindow.getAllWindows().find((item) => !item.isDestroyed());
+          if (!win) return;
+          win.show();
+          win.webContents.send('contacts:open', {});
+        },
+      },
+    });
+    quitStopHooks.push(stopContactNotifications);
     // 托盘只在 macOS/Windows 上启动：只有这两个平台有可用的呼出入口（Windows 的
     // `right-click`、macOS 的 contextMenu；`popUpContextMenu` 本身也是 darwin/win32
     // 限定）。Linux 上偏好默认是开的、`isAvailable()` 会返回 true，close 就会把
@@ -1848,6 +1878,30 @@ if (!gotLock) {
       });
     }
     registerDeferred('messaging:start', () => messagingFeature.startForUser(users.getActiveUserId()), 'serial', CONNECTORS_BOOTSTRAP_DELAY_MS, {
+      resourceClass: 'network',
+      preferIdle: true,
+      maxSliceMs: 20_000,
+    });
+    registerDeferred('contacts:retry-a2a-deletion-cleanup', async () => {
+      const contacts = await import('./features/contacts/store');
+      await contacts.retryPendingContactCleanup(users.getActiveUserId());
+    }, 'serial', 0, {
+      resourceClass: 'network',
+      preferIdle: true,
+      maxSliceMs: 10_000,
+    });
+    registerDeferred('a2a:recover-claimed-receptions', async () => {
+      const reception = await import('./features/a2a/reception-run');
+      await reception.recoverClaimedReceptions(users.getActiveUserId());
+    }, 'serial', 0, {
+      resourceClass: 'network',
+      preferIdle: true,
+      maxSliceMs: 20_000,
+    });
+    registerDeferred('a2a:recover-outbound-intents', async () => {
+      const outbound = await import('./features/a2a/outbound');
+      await outbound.recoverA2AOutboundIntents(users.getActiveUserId());
+    }, 'serial', 0, {
       resourceClass: 'network',
       preferIdle: true,
       maxSliceMs: 20_000,

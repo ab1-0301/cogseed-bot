@@ -679,9 +679,11 @@ describe('file-tools › search_files', () => {
   it.runIf(process.platform === 'darwin')('does not recursively scan a legacy privacy-protected workspace root', async () => {
     process.env.COGSEED_TCC_GUARD_FORCE = '1';
     const home = path.join(tmpDir, 'home');
-    const downloads = path.join(home, 'Downloads');
-    fs.mkdirSync(downloads, { recursive: true });
-    fs.writeFileSync(path.join(downloads, 'secret-contract.md'), 'private');
+    // ADR-001 makes Desktop/Documents/Downloads user-selectable workspaces;
+    // a Library container stays a privacy-protected legacy selection.
+    const protectedRoot = path.join(home, 'Library', 'Containers', 'com.apple.mail');
+    fs.mkdirSync(protectedRoot, { recursive: true });
+    fs.writeFileSync(path.join(protectedRoot, 'secret-contract.md'), 'private');
     process.env.HOME = home;
     vi.resetModules();
     const users = await import('../../../../src/main/features/users');
@@ -692,7 +694,7 @@ describe('file-tools › search_files', () => {
     const cfgFile = paths.userWorkspaceConfigFile(UID);
     fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
     fs.writeFileSync(cfgFile, JSON.stringify({
-      selectedPath: downloads,
+      selectedPath: protectedRoot,
       updatedAt: '2026-07-03T00:00:00.000Z',
       recentPaths: [],
     }), 'utf8');

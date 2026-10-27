@@ -213,6 +213,11 @@ export async function isCognitionSourceEnabled(
   userId: string,
   source: Pick<CognitionSourceRef, 'kind' | 'id'> & Partial<Pick<CognitionSourceRef, 'locator'>>,
 ): Promise<boolean> {
+  // Legacy (taxonomyVersion 1) evidence refs predate source controls, which are
+  // keyed only by the v2 taxonomy. They cannot have a control record, so they
+  // are not disabled by one; querying the v2 control API with a legacy kind
+  // would throw and make every legacy-backed asset unmanageable.
+  if (!isSourceType(source.kind)) return true;
   const control = await readCognitionSourceControl(userId, source);
   if (control && control.availability !== 'active') return false;
   if (source.locator) return await isCognitionSourceEnabled(userId, { kind: 'conversation', id: source.locator.conversationId })

@@ -334,6 +334,31 @@ describe('runner › buildRunner auth gate', () => {
     cooldown._clearAll();
   });
 
+  it('keeps cognition-kernel tools alongside meeting-ontology tools on an ordinary turn', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-test-placeholder';
+    const users = await import('../../../src/main/features/users');
+    users.activateUser('runner-kernel-wiring');
+    const { buildRunner } = await loadRunner();
+
+    const built = await buildRunner({
+      sessionId: 'gconv-kernel-wiring',
+      userId: 'runner-kernel-wiring',
+      systemPrompt: 'Inspect the workspace.',
+      skillList: [],
+      ephemeralSession: true,
+    });
+
+    const names = built.toolDefs.map((tool) => tool.name);
+    // 合并 develop 时曾把 `...cognitionKernelTools` 的展开顶成
+    // `...meetingOntologyTools`（两套工具本应并存）：普通回合同时需要字段/本体
+    // 读取（cognition kernel）和会议记录投影（meeting ontology）。reception 回合
+    // 的负向断言在 a2a/reception-tool-* 里，这里只钉普通回合的正向接线。
+    expect(names).toEqual(expect.arrayContaining([
+      'personal_fields_check', 'cognition_ontology_query',
+      'ontology_graph_read', 'ontology_projection_apply',
+    ]));
+  });
+
 });
 
 describe('runner › cognition memory boundary', () => {

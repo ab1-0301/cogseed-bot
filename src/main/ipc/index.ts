@@ -39,6 +39,16 @@ import * as spaceImport from '../features/space_import';
 import * as spaceFiles from '../features/project_files';
 import * as spaceLibraryIndexer from '../features/project_library_indexer';
 import * as groupChat from '../features/group_chat';
+import * as contacts from '../features/contacts/store';
+import * as a2aConsultations from '../features/a2a/consultations';
+import { confirmReception, declineReception, expireStaleReceptions, listPendingReceptions, previewReceptionWorkspace } from '../features/a2a/reception-service';
+import { runReception, type ReceptionQuestion } from '../features/a2a/reception-run';
+import { cancelReceptionNudge } from '../features/a2a/reception-nudge';
+import { startRelayPump } from '../features/a2a/relay-pump';
+import * as outbound from '../features/a2a/outbound';
+import { listA2AConversationsForContact } from '../features/a2a/conversation-list';
+import { startPresenceHeartbeat } from '../features/contacts/presence';
+import * as contactsHub from '../features/contacts/hub-client';
 import * as confirmCards from '../features/group_chat/confirm-cards';
 import { GroupEventChatProjector } from '../features/chat_events/project-group-event';
 import {
@@ -178,6 +188,7 @@ import { invokeHandlers as personalContextHandlers } from './personal-context';
 import { invokeHandlers as touchpointHandlers } from './touchpoints';
 import { invokeHandlers as desktopWorkbenchHandlers } from './desktop-workbench';
 import { invokeHandlers as hubAccountHandlers } from './hub-account';
+import { invokeHandlers as a2aReceptionHandlers } from './a2a-reception';
 import { invokeHandlers as contributionHandlers } from './contribution';
 import { invokeHandlers as memoryHandlers } from './memory';
 import { invokeHandlers as ontologyGraphHandlers } from './ontology-graph';
@@ -948,6 +959,12 @@ function recallExperienceDetail(exp: recallExperiences.ExperienceRecord) {
 // features 层函数不动——主进程内部合法流程（候选管道、语义审查等）照常直调。
 function legacyPoWriteClosed(): Promise<never> {
   return Promise.reject(new Error('legacy personal ontology writes are closed; edit through the governed ontology workbench commands instead'));
+}
+
+/** `expectedMessageId` 是用户看到的 pending 身份：缺省表示旧调用方不绑定；
+ *  其它任何值都必须是可比较的非空字符串，类型不对就拒绝，而不是猜一个 id。 */
+function _invalidExpectedMessageId(value: unknown): boolean {
+  return value !== undefined && (typeof value !== 'string' || !value.trim());
 }
 
 const invokeHandlers: Record<string, InvokeHandler> = {
@@ -3726,6 +3743,156 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return groupChat.listMembers(ctx.userId, cid, conv.project_id ?? null);
   },
 
+  // ── A2A 通讯录（MVP）────────────────────────────────────────────
+  // 关系权威在 Hub（D-1），本机 store 只做缓存/申请/往来记录；接口形状与 Hub
+  // 一致，接 Hub 时只替换 store 内部实现（D-11 先用本地栈）。
+  // 注意：IPC 结果按 preload 约定加 `ok`，数组必须包在字段里返回，否则会被展开。
+  'contacts.list': async (_args, ctx) => (
+    { contacts: await contacts.listContacts(ctx.userId) }
+  ),
+  'contacts.lookupByPhone': async ({ phone }, ctx) => (
+    { lookup: await contacts.lookupPhone(ctx.userId, String(phone || '')) }
+  ),
+  'contacts.requests': async (_args, ctx) => (
+    { requests: await contacts.listRequests(ctx.userId) }
+  ),
+  'contacts.requestAdd': async ({ phone, note, peerUserId, peerName }, ctx) => (
+    {
+      request: await contacts.requestAdd(ctx.userId, {
+        phone: String(phone || ''),
+        ...(note ? { note: String(note).slice(0, 200) } : {}),
+        // 本地栈阶段（D-11）没有 Hub 目录可用，允许直接指定对方账号，便于同机双实例
+        // 演示；接入 Hub 后由手机号查找解析，这两个入参会被忽略。
+        ...(peerUserId ? { peerUserId: String(peerUserId) } : {}),
+        ...(peerName ? { peerName: String(peerName) } : {}),
+      }),
+    }
+  ),
+  'contacts.acceptRequest': async ({ id }, ctx) => (
+    { request: await contacts.acceptRequest(ctx.userId, String(id || '')) }
+  ),
+  'contacts.rejectRequest': async ({ id }, ctx) => (
+    { request: await contacts.rejectRequest(ctx.userId, String(id || '')) }
+  ),
+  // 删除联系人（AC-10）：关系结束，双方在本机的 A2A 会话也一起收尾。
+  'contacts.remove': async ({ userId }, ctx) => {
+    return contacts.deleteContact(ctx.userId, String(userId || ''));
+  },
+  'contacts.setDefaultScope': async ({ userId, agentId, workspace }, ctx) => (
+    {
+      contact: await contacts.setDefaultScope(ctx.userId, String(userId || ''), {
+        // 传空串表示「按接待时选择」：必须原样透传，否则清不掉默认值。
+        ...(agentId !== undefined ? { agentId: String(agentId) } : {}),
+        ...(workspace !== undefined ? { workspace: String(workspace) } : {}),
+      }),
+    }
+  ),
+  'contacts.history': async ({ userId }, ctx) => (
+    { history: await contacts.listHistory(ctx.userId, userId ? String(userId) : undefined) }
+  ),
+
+  // ── A2A 请示（D-7）─────────────────────────────────────────────
+  // 接收方本人对助理拟回复的裁决；只在本机，永不过 Hub（D-10）。
+  'a2a.consultations.list': async ({ conversationId, state } = {}, ctx) => ({
+    consultations: await a2aConsultations.listConsultations(ctx.userId, {
+      ...(conversationId ? { conversationId: String(conversationId) } : {}),
+      ...(state ? { state: String(state) as never } : {}),
+    }),
+  }),
+  'a2a.consultations.create': async ({ conversationId, peerUserId, peerName, question, proposedReply }, ctx) => ({
+    consultation: await a2aConsultations.createConsultation(ctx.userId, {
+      conversationId: String(conversationId || ''),
+      peerUserId: String(peerUserId || ''),
+      ...(peerName ? { peerName: String(peerName) } : {}),
+      question: String(question || ''),
+      proposedReply: String(proposedReply || ''),
+    }),
+  }),
+  // 接收方确认接待（D-04）：waiting → active，然后按这次确认的范围开跑。
+  'a2a.reception.preview': async ({ conversationId, workspace, spaceId } = {}, ctx) => {
+    if (typeof conversationId !== 'string' || !safeId(conversationId)) return { error: 'conversation id is required' };
+    return previewReceptionWorkspace(ctx.userId, { conversationId, workspace, spaceId });
+  },
+  'a2a.reception.confirm': async ({ conversationId, workspace, spaceId, assistantAgentId, expectedPreview, expectedMessageId }, ctx) => {
+    if (typeof conversationId !== 'string' || !safeId(conversationId)) return { confirmed: false, error: 'conversation id is required' };
+    // 绑定的是渲染层显示的那条 pending；不带=旧调用方兼容，带了就必须是合法字符串。
+    if (_invalidExpectedMessageId(expectedMessageId)) return { confirmed: false, error: 'invalid expected message id' };
+    const confirmed = await confirmReception(ctx.userId, {
+      conversationId,
+      expectedPreview,
+      workspace,
+      ...(spaceId !== undefined ? { spaceId } : {}),
+      ...(assistantAgentId !== undefined ? { assistantAgentId } : {}),
+      ...(expectedMessageId !== undefined ? { expectedMessageId } : {}),
+    });
+    if ('error' in confirmed) return { confirmed: false, ...confirmed };
+    cancelReceptionNudge(ctx.userId, String(conversationId || ''));
+    _startA2AReceptionAnswer(ctx.userId, confirmed.question);
+    return { confirmed: true, started: true, marker: confirmed.marker };
+  },
+  // 重启后仍在等本人确认的来访：收件箱本身是渲染层内存，重启即失，主进程这边
+  // 按 marker + 会话记录重建，界面才有「确认接待」可点。
+  // 读投影前先在写路径收敛过期暂存，避免把已过 TTL 的原文继续留在会话里。
+  'a2a.reception.pending': async (_payload, ctx) => {
+    await expireStaleReceptions(ctx.userId).catch((error) => {
+      // 清理失败不阻断投影：listPendingReceptions 自身按截止时间过滤。
+      log.warn('a2a pending reception cleanup failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return { pending: await listPendingReceptions(ctx.userId) };
+  },
+  // 接收方拒绝这次来访（不回答，也不替本人编话）。
+  'a2a.reception.decline': async ({ conversationId, expectedMessageId }, ctx) => {
+    if (_invalidExpectedMessageId(expectedMessageId)) return { declined: false, error: 'invalid expected message id' };
+    const declined = await declineReception(ctx.userId, String(conversationId || ''), {
+      ...(expectedMessageId !== undefined ? { expectedMessageId } : {}),
+    });
+    if ('error' in declined) return { declined: false, error: declined.error };
+    cancelReceptionNudge(ctx.userId, String(conversationId || ''));
+    return { declined: true, marker: declined.marker };
+  },
+  'a2a.conversations.listForContact': async ({ contactUserId }, ctx) => ({
+    conversations: await listA2AConversationsForContact(ctx.userId, String(contactUserId || '')),
+  }),
+  'a2a.conversation.prepare': async ({ contactUserId }, ctx) => (
+    outbound.prepareA2AQuestion(ctx.userId, String(contactUserId || ''))
+  ),
+  // A2A 发送侧（AC-04）：输入框点名联系人 → 建/复用发起方会话并走 relay。
+  'a2a.question.send': async ({ contactUserId, text, mode, requestId, conversationId }, ctx) => {
+    if (mode !== undefined && mode !== 'new' && mode !== 'continue') {
+      throw new Error('invalid a2a question mode');
+    }
+    return outbound.sendA2AQuestion(ctx.userId, {
+      contactUserId: String(contactUserId || ''),
+      text: String(text || ''),
+      ...(mode ? { mode } : {}),
+      ...(requestId ? { requestId: String(requestId) } : {}),
+      ...(conversationId ? { conversationId: String(conversationId) } : {}),
+    });
+  },
+  // 注意：没有 `a2a.relay.poll`。relay 投递即删，轮询只能有一个消费者，那就是
+  // 主进程的 relay 泵（`a2a/relay-pump.ts`）；渲染层收 `a2a:relay` 推送。
+  // 会话的 A2A 标识（前端据此显示「确认中」等状态；关系权威仍在 Hub）。
+  'a2a.conversationMarker': async ({ conversationId } = {}, ctx) => {
+    const cid = String(conversationId || '');
+    if (!cid) return { marker: null };
+    const conversation = await chats.getConversation(ctx.userId, cid).catch(() => null);
+    return { marker: conversation?.a2a ?? null };
+  },
+  // 5 分钟提示（D-23）：把仍待决且超过窗口的请示标记一次，供发起方显示「稍后回复」。
+  'a2a.consultations.nudge': async (_args, ctx) => ({
+    nudged: await a2aConsultations.nudgePendingConsultations(ctx.userId),
+  }),
+  'a2a.consultations.answer': async ({ id, decision, text }, ctx) => ({
+    consultation: await a2aConsultations.answerConsultation(
+      ctx.userId,
+      String(id || ''),
+      String(decision || '') as never,
+      text ? String(text) : undefined,
+    ),
+  }),
+
   'groupChat.runtimeStatus': async (args, ctx) => {
     const { cid } = args;
     if (!safeId(cid)) throw new Error('invalid cid');
@@ -5763,6 +5930,44 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // 关闭窗口时最小化到托盘（后台运行）。行为判定在
   // src/main/features/background_run.ts；这里只做入参校验 + 转发。
+  // A2A 设置（FR-33）：服务端权威在 consent_records（H-11/H-12），本机只是缓存。
+  // 配了 Hub 就以服务端为准（缺记录＝没关过，与 Hub 同口径）；没配 Hub 才用本机偏好。
+  'prefs.getA2A': async () => {
+    // 服务端权威按当前身份的正常会话读取（T2.2）；未登录时读不到，走本机偏好。
+    const uid = _activeUserIdForPicker();
+    const remote = uid ? await contactsHub.hubGetConsents(uid).catch(() => null) : null;
+    if (remote) {
+      // 缺记录＝没开过（默认关，与 Hub 的 consentGranted 同口径）。
+      const discoverable = contactsHub.consentState(remote, contactsHub.A2A_CONSENT_SCOPES.discoverable);
+      const assistantQuestions = contactsHub.consentState(remote, contactsHub.A2A_CONSENT_SCOPES.assistantQuestions);
+      appConfig.setContactsDiscoverable(discoverable);
+      appConfig.setContactsAssistantQuestions(assistantQuestions);
+      return { discoverable, assistantQuestions, source: 'hub' };
+    }
+    return {
+      discoverable: appConfig.getContactsDiscoverable(),
+      assistantQuestions: appConfig.getContactsAssistantQuestions(),
+      source: 'local',
+    };
+  },
+  'prefs.setA2A': async ({ key, enabled }: { key?: string; enabled?: boolean }) => {
+    const scope = key === 'discoverable'
+      ? contactsHub.A2A_CONSENT_SCOPES.discoverable
+      : key === 'assistantQuestions'
+        ? contactsHub.A2A_CONSENT_SCOPES.assistantQuestions
+        : '';
+    if (!scope) return { ok: false, error: 'unknown a2a setting' };
+    const uid = _activeUserIdForPicker();
+    if (uid && contactsHub.hubConfigured(uid)) {
+      // 服务端没接受就不改本机缓存：开关显示必须和真正生效的授权一致。
+      const synced = await contactsHub.hubSetConsent(uid, scope, !!enabled);
+      if (!synced) return { ok: false, error: 'consent_sync_failed' };
+    }
+    const applied = key === 'discoverable'
+      ? appConfig.setContactsDiscoverable(!!enabled)
+      : appConfig.setContactsAssistantQuestions(!!enabled);
+    return { ok: true, enabled: applied };
+  },
   'prefs.getCloseToTray': async () => ({
     enabled: appConfig.getCloseToTrayEnabled(),
   }),
@@ -7112,6 +7317,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // CogSeed Hub account — desktop-side account management against the Hub
   // account service. Tokens never cross this table; renderer-safe status DTOs only.
   ...hubAccountHandlers,
+  ...a2aReceptionHandlers,
 
   // Client-side Skill contribution preparation. All content inspection remains
   // in main; renderer receives only bounded, renderer-safe projections.
@@ -7152,6 +7358,34 @@ setInteractionBroadcast((uid, event) => {
   const push = _activeChatInteractionStreams.get(`${uid}:${(event as { cid?: string }).cid}`);
   if (push) push(event);
 });
+
+/**
+ * 后台跑一次接待：IPC 不等结果，结果经 `a2a:relay` 推回渲染层。
+ *
+ * 失败不重试——relay 投递即删，没有可重放的消息；台账已经把这条记成 failed，
+ * 对端在运行侧也会收到一句失败说明（不会挂着）。
+ */
+function _startA2AReceptionAnswer(userId: string, question: ReceptionQuestion): void {
+  void (async () => {
+    let status = 'failed';
+    try {
+      const result = await runReception(userId, question);
+      status = result.status;
+    } catch (error) {
+      log.warn('a2a reception run crashed', {
+        conversationId: question.conversationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    // 与 `relay-pump` 用同一个事件通道：渲染层只认 `a2a:relay`。
+    broadcastToRenderer('a2a:relay', {
+      type: 'reception-result',
+      conversationId: question.conversationId,
+      messageId: question.messageId,
+      status,
+    });
+  })();
+}
 
 /** 多 Agent 名单的形状检查：`undefined` → 缺省；非法项 → null（调用方拒绝整条）。 */
 function _safeAgentIdList(raw: unknown): string[] | null {
@@ -7456,6 +7690,14 @@ const streamHandlers: Record<string, StreamHandler> = {
       }
     })();
     void sendPromise;
+    // A2A 接访会话里「不点名」的话是给本方助理的口径（FR-32/AC-14）：记下来供后续
+    // 接待运行使用。只是旁路记录，发送本身已经照常走了本地流程。
+    if (!retry_message_id && !edit_message_id) {
+      const named = Array.isArray(mentionIds) && mentionIds.length > 0;
+      void import('../features/a2a/instructions')
+        .then((mod) => mod.rememberReceiverInstruction(ctx.userId, cid, text, named))
+        .catch(() => null);
+    }
     try {
       drainLoop: while (!cancelled) {
         while (interactionBuf.length) {
@@ -7923,6 +8165,29 @@ export const p3394BridgeIpcPort = new P3394IpcChannel('ipc', {
 });
 
 export function register(): void {
+  // A2A 在线心跳（D-3/FR-25）：没心跳所有人都离线，而离线联系人在 @ 面板里不可选
+  // （AC-03），所以发送侧必须先让自己「在线」。
+  try {
+    startPresenceHeartbeat(_activeUserIdForPicker());
+  } catch (error) {
+    log.warn('a2a presence heartbeat failed to start', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  // A2A relay 泵：relay 投递即删，主进程是唯一消费者，渲染层只收 `a2a:relay`
+  // 推送（AC-04/05 的接待不依赖用户正开在某个会话里）。
+  try {
+    startRelayPump({
+      activeUserId: () => users.getActiveUserId(),
+      onEvent: (event) => broadcastToRenderer('a2a:relay', event),
+    });
+  } catch (error) {
+    log.warn('a2a relay pump failed to start', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   // Desktop live-refresh rail: every persisted group-chat message (external
   // channel inbound included — nothing in the renderer holds a stream for
   // those conversations) is pushed to all windows so the sidebar and the

@@ -77,8 +77,11 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
       const result = await options.hostToolClient.call({ requestId: options.requestId, runtimeSessionId: options.runtimeSessionId,
         name: 'ontology_operation_preflight', input: { tool_name: toolName, arguments: input }, signal });
       if (result.isError) return result;
-      if (JSON.parse(result.content)?.allowed !== true)
+      const decision = JSON.parse(result.content);
+      if (decision?.allowed !== true)
         return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] no current action decision returned', isError: true };
+      if (toolName === 'bash' && typeof decision.approval_request_id === 'string' && decision.approval_request_id)
+        return { content: result.content, approvalRequestId: decision.approval_request_id };
       return undefined;
     } catch { return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] current required conditions unavailable', isError: true }; }
   };

@@ -1699,6 +1699,52 @@ export type AgentSearchListing = Pick<
   'agent_id' | 'name' | 'source' | 'description_zh' | 'description_en' | 'interaction_mode'
 > & { enabled: boolean };
 
+/** Reception-only identity projection. Scan the same source order and apply
+ * the same normalization/enabled rules as the ordinary catalog — including the
+ * read-only `_install.json` overlay, so a Hub-side disable of an installed
+ * agent cannot leave it offered here — without peer reconciliation, legacy file
+ * migration, enrichments or persisted caches. */
+export async function listReceptionAgentsReadOnly(userId: string): Promise<Pick<Agent, 'agent_id' | 'name'>[]> {
+  if (!safeId(userId)) return [];
+  const { agents: disabledAgentIds } = readDisabledSets(userId);
+  const seen = new Set<string>();
+  const rows: Pick<Agent, 'agent_id' | 'name'>[] = [];
+  const sources: Array<[AgentSource, string]> = [
+    ['marketplace', userMarketplaceAgentsDir(userId)], ['custom', userAgentsDir(userId)],
+  ];
+  for (const [source, dir] of sources) {
+    let entries: fs.Dirent[];
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const entry of entries.filter(e => e.isDirectory() && !e.name.startsWith('.'))
+      .sort((a, b) => a.name.localeCompare(b.name))) {
+      let agent: Agent | null;
+      try { agent = normalizeAgent(await readJson<AgentRaw>(path.join(dir, entry.name, 'agent.json')), source); }
+      catch { continue; }
+      if (!agent || seen.has(agent.agent_id)) continue;
+      // Hub governance only rewrites `_install.json`; eligibility has to see the
+      // same overlay the ordinary catalog applies, or setup offers an assistant
+      // that confirmation later rejects. Read-only: never reconcile or migrate.
+      if (isMarketplaceSource(source)) _applyMarketplaceInstallMeta(agent, path.join(dir, entry.name));
+      // Reserve identity before eligibility filtering: a disabled marketplace
+      // definition must not be replaced by a custom duplicate of that identity.
+      seen.add(agent.agent_id);
+      // Same admission caliber as reception confirmation
+      // (`resolveReceptionAssistant`): disabled, management-only and external
+      // runtimes are all refused there, so none may be offered here as a
+      // reception assistant.
+      if (!_effectiveEnabled(agent, disabledAgentIds)
+        || agent.interaction_mode === 'management_only'
+        || isCliAgent(agent)) continue;
+      rows.push({ agent_id: agent.agent_id, name: agent.name });
+    }
+  }
+  return rows;
+}
+
 export async function listAgentSummariesForUser(userId: string): Promise<AgentSummary[]> {
   if (!safeId(userId)) return [];
   const specs = await _listAgentSpecs(userId);

@@ -1130,6 +1130,7 @@ export async function* streamChatWithModel(opts: ChatOptions): AsyncGenerator<St
     drainSteer,
     toolAccess,
     ephemeralSession,
+    receptionScope,
   } = opts;
 
   const diagnostics = createModelRunLogDiagnostics();
@@ -1349,6 +1350,28 @@ export async function* streamChatWithModel(opts: ChatOptions): AsyncGenerator<St
     // closure can simply read the outer `let` variable.
     const buildStartedAt = Date.now();
     log.info('model turn build start', turnLogContext);
+    // Trusted external reception: the model-facing history is rebuilt from the
+    // host-owned conversation transcript, never from the local resumable
+    // session. A pair is admitted only when the transcript itself carries the
+    // host-owned relation (the reply row's persisted `turn_id` is
+    // `turn-<question id>`); row order is never used to guess ownership. The
+    // runner opens an in-memory session for this turn and replays only these
+    // pairs.
+    let receptionHistory: import('../../features/a2a/reception-context').ReceptionHistoryTurn[] | undefined;
+    if (receptionScope) {
+      try {
+        const { loadReceptionHistory } = await import('../../features/a2a/reception-context');
+        receptionHistory = await loadReceptionHistory(userId, receptionScope);
+      } catch (error) {
+        // Fail closed toward less history, never toward local history: the turn
+        // still runs, on an empty in-memory session.
+        log.warn('reception history projection failed; external turn runs without prior history', {
+          session_id: maskedSessionId,
+          error: logErrorRef(error),
+        });
+        receptionHistory = [];
+      }
+    }
     const built = await buildRunner({
       sessionId,
       systemPrompt,
@@ -1362,9 +1385,16 @@ export async function* streamChatWithModel(opts: ChatOptions): AsyncGenerator<St
       ...(disableTools ? { disableTools: true } : {}),
       ...(toolAccess === 'read-only' ? { toolAccess: 'read-only' } : {}),
       ...(ephemeralSession ? { ephemeralSession: true } : {}),
+      // Frozen once by the host; the runner and tool layer may only narrow it.
+      ...(receptionScope ? { receptionScope } : {}),
+      // Allowed external history for the in-memory session; only set alongside
+      // a reception scope so ordinary local turns keep their persistent session.
+      ...(receptionScope ? { receptionHistory } : {}),
       providerFirstEventTimeoutMs: Math.max(1, streamIdleTimeout * 1000),
       ...(cid ? { cid } : {}),
       ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
+      ...(opts.beforeWriteApproval ? { beforeWriteApproval: opts.beforeWriteApproval } : {}),
+      ...(opts.beforeShellApproval ? { beforeShellApproval: opts.beforeShellApproval } : {}),
       ...(turnId ? { turnId } : {}),
       ...(sourceMessageId ? { sourceMessageId } : {}),
       ...(sourceMessageFromUser ? { sourceMessageFromUser: true } : {}),
@@ -1549,20 +1579,25 @@ export async function* streamChatWithModel(opts: ChatOptions): AsyncGenerator<St
     // very first attempt of the next turn; the 2026-10-13 run shows exactly that
     // ("CogSeed model provider request failed (400)" on the worker's first try,
     // while the post-turn log still reported changed: true).
-    try {
-      const cachedForHeal = await _getCachedSession(sessionId);
-      const heal = (cachedForHeal as { healAndPersist?: () => boolean } | null | undefined)?.healAndPersist;
-      if (typeof heal === 'function' && heal.call(cachedForHeal)) {
-        const report = typeof (cachedForHeal as { getLastToolProtocolRepairReport?: () => unknown })
-          .getLastToolProtocolRepairReport === 'function'
-          ? (cachedForHeal as { getLastToolProtocolRepairReport: () => Record<string, unknown> })
-            .getLastToolProtocolRepairReport()
-          : {};
-        log.warn('repaired tool protocol before provider call', { session_id: maskedSessionId, ...report });
+    // Trusted external reception runs on a throwaway in-memory session, so there
+    // is no local session protocol to heal — and the local session must not be
+    // loaded (or persisted) on this path at all.
+    if (!receptionScope) {
+      try {
+        const cachedForHeal = await _getCachedSession(sessionId);
+        const heal = (cachedForHeal as { healAndPersist?: () => boolean } | null | undefined)?.healAndPersist;
+        if (typeof heal === 'function' && heal.call(cachedForHeal)) {
+          const report = typeof (cachedForHeal as { getLastToolProtocolRepairReport?: () => unknown })
+            .getLastToolProtocolRepairReport === 'function'
+            ? (cachedForHeal as { getLastToolProtocolRepairReport: () => Record<string, unknown> })
+              .getLastToolProtocolRepairReport()
+            : {};
+          log.warn('repaired tool protocol before provider call', { session_id: maskedSessionId, ...report });
+        }
+      } catch (err) {
+        // Advisory: a heal failure must not block the turn.
+        log.warn('pre-turn tool protocol heal failed', { ...turnLogContext, error: logErrorRef(err) });
       }
-    } catch (err) {
-      // Advisory: a heal failure must not block the turn.
-      log.warn('pre-turn tool protocol heal failed', { ...turnLogContext, error: logErrorRef(err) });
     }
     const rawEvents = runner.runStream({
       message,
@@ -1830,25 +1865,29 @@ export async function* streamChatWithModel(opts: ChatOptions): AsyncGenerator<St
     // unmatched tool_use — provider APIs silently hang on that shape,
     // which surfaces as a "thinking" state that never ends. Heal is idempotent and
     // a no-op on healthy sessions, so running it unconditionally every
-    // turn is safe.
-    try {
-      const cached = await _getCachedSession(sessionId);
-      if (cached && typeof (cached as { healAndPersist?: () => boolean }).healAndPersist === 'function') {
-        if (cached.healAndPersist()) {
-          const report = typeof (cached as { getLastToolProtocolRepairReport?: () => unknown }).getLastToolProtocolRepairReport === 'function'
-            ? (cached as { getLastToolProtocolRepairReport: () => Record<string, unknown> }).getLastToolProtocolRepairReport()
-            : {};
-          const invalid = Number(report.synthesizedOrphanResults || 0) > 0
-            || Number(report.droppedUnmatchedResults || 0) > 0;
-          if (invalid) {
-            log.warn('repaired invalid tool protocol after turn', { session_id: maskedSessionId, ...report });
-          } else {
-            log.info('normalized parallel tool results after turn', { session_id: maskedSessionId, ...report });
+    // local turn is safe. Trusted external reception has no cached local
+    // session to heal: its in-memory transcript is discarded with the turn, so
+    // the local session file is left untouched.
+    if (!receptionScope) {
+      try {
+        const cached = await _getCachedSession(sessionId);
+        if (cached && typeof (cached as { healAndPersist?: () => boolean }).healAndPersist === 'function') {
+          if (cached.healAndPersist()) {
+            const report = typeof (cached as { getLastToolProtocolRepairReport?: () => unknown }).getLastToolProtocolRepairReport === 'function'
+              ? (cached as { getLastToolProtocolRepairReport: () => Record<string, unknown> }).getLastToolProtocolRepairReport()
+              : {};
+            const invalid = Number(report.synthesizedOrphanResults || 0) > 0
+              || Number(report.droppedUnmatchedResults || 0) > 0;
+            if (invalid) {
+              log.warn('repaired invalid tool protocol after turn', { session_id: maskedSessionId, ...report });
+            } else {
+              log.info('normalized parallel tool results after turn', { session_id: maskedSessionId, ...report });
+            }
           }
         }
+      } catch (err) {
+        log.warn('post-turn heal failed', { ...turnLogContext, error: logErrorRef(err) });
       }
-    } catch (err) {
-      log.warn('post-turn heal failed', { ...turnLogContext, error: logErrorRef(err) });
     }
     releaseSlotOnce('finally');
     releaseSessionOnce('finally');

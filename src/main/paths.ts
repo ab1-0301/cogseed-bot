@@ -119,6 +119,19 @@ export const userRoot       = (uid: string) => path.join(WS_ROOT, uid);
 export const userCloudRoot  = (uid: string) => path.join(userRoot(uid), 'cloud');
 export const userLocalRoot  = (uid: string) => path.join(userRoot(uid), 'local');
 
+// A2A 通讯录（MVP）：联系人镜像、申请、往来记录。权威在 Hub（D-1：Hub 内做），
+// 这里只做本机缓存与「往来记录只存本机」（D-8 / PRD FR-07）。
+export const userContactsFile         = (uid: string) => path.join(userLocalRoot(uid), 'contacts.json');
+export const userContactRequestsFile  = (uid: string) => path.join(userLocalRoot(uid), 'contact-requests.json');
+export const userContactHistoryFile   = (uid: string) => path.join(userLocalRoot(uid), 'contact-history.jsonl');
+export const userContactDeletionFencesFile = (uid: string) => path.join(userLocalRoot(uid), 'contact-deletion-fences.json');
+// A2A 请示（D-7）：接收方本人对助理拟回复的裁决，只存本机。
+export const userA2AConsultationsFile   = (uid: string) => path.join(userLocalRoot(uid), 'a2a-consultations.json');
+// A2A 接待运行台账（AC-04）：受理过的 relay 消息与结果，挡住重复投递与重复运行。
+export const userA2AReceptionLedgerFile = (uid: string) => path.join(userLocalRoot(uid), 'a2a-reception-ledger.json');
+// A2A 入站暂存（T3.3）：relay 拉到的正文先落盘再校验关系。机器私有，不进同步域。
+export const userA2ARelayInboxFile = (uid: string) => path.join(userLocalRoot(uid), 'a2a-relay-inbox.json');
+
 // Creator Mode control-plane data. Cloud stores user-authored drafts, immutable
 // versions, state pointers, and audit history; local is reserved for machine-
 // private simulation/verification artifacts. Keep every path construction here.

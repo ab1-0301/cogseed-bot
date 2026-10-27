@@ -508,7 +508,9 @@ describe('写工具（US-402）', () => {
     expect(row.actor).toBe('ai');
     expect(row.reason).toBe('用户要求把这条改清楚点');
     expect(row.before).toContain('statement=');
-    expect(row.after).toContain('灰度范围');
+    // 台账摘要只留字段名与字数，不复写正文；新正文 17 字且版本升到 v2。
+    expect(row.after).toContain('statement=17 字');
+    expect(row.after).toContain('version=2');
   });
 
   it('仅提议模式即使正文匹配用户原话也不生效，且提议可查', async () => {

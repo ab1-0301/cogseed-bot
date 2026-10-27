@@ -83,6 +83,9 @@ const _rendererFeatureManifest = Object.freeze({
   workspace: [
     { src: './modules/workspace.js' },
   ],
+  contacts: [
+    { src: './modules/contacts-page.js' },
+  ],
   kb: [
     { src: './modules/kb-eco.js' },
     { src: './vendor/qrcode-generator/qrcode.js' },

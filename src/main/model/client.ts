@@ -17,6 +17,21 @@
 import type { AgentTool, HistoryResource } from '#core-agent';
 import type { OntologyAnswerEvidenceBundle } from '../features/recall/ontology-answer-validation';
 
+export interface ShellApprovalInput {
+  toolName: 'bash' | 'interactive_cli_start';
+  command: string;
+  workingDir: string;
+  signal?: AbortSignal | null;
+}
+
+/** Invocation-local grant; execution reporting never contains command inputs. */
+export interface ShellApprovalGrant {
+  requestId: string;
+  record(requestId: string, phase: 'started' | 'succeeded' | 'failed', resultCode?: string): Promise<void>;
+}
+
+export type ShellApprovalDecision = string | null | ShellApprovalGrant;
+
 import {
   abortActiveSession as _abortActiveSession,
   abortActiveSessionsForConversation as _abortActiveSessionsForConversation,
@@ -213,6 +228,11 @@ export interface ChatOptions {
   /** 每会话访问权限模式（full / auto_approve / ask），由调用方从会话元数据
    *  解析后传入，透传给 local-tools / file-tools 的敏感操作门。 */
   permissionMode?: 'full' | 'auto_approve' | 'ask';
+  /** 逐次写入审批（A2A 接待）：调用方在接访会话里注入，返回拒绝码表示本人没有批准。
+   *  普通会话不传，写路径行为不变。 */
+  beforeWriteApproval?: (input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>;
+  /** Receiver approval for each shell invocation, independent of permission mode. */
+  beforeShellApproval?: (input: ShellApprovalInput) => Promise<ShellApprovalDecision>;
   /** Stable id for the visible actor turn. Group chat passes this through as
    *  part of its turn-scoped execution contract; file output now stays in the
    *  conversation workspace rather than a turn-specific subdirectory. */
@@ -231,6 +251,11 @@ export interface ChatOptions {
   onCognitionSaveReceipt?: (receipt: CognitionSaveReceipt) => void | Promise<void>;
   onAssetUsageClaim?: (claim: import('../features/recall/asset-usage-claim').AssetUsageClaim) => void | Promise<void>;
   suppliedAbilityAssets?: Array<{ assetId: string; assetVersion: string }>;
+  /** Immutable execution/context ceiling for a trusted inbound A2A reception
+   *  turn, frozen by the host from the conversation marker + the validated
+   *  workspace grant before any model or tool work. Undefined for ordinary
+   *  local turns, which keep their existing workspace and history behavior. */
+  receptionScope?: import('../features/a2a/reception-scope').TrustedReceptionScope;
   /** Host observation of the actual runtime candidate and final tool catalog. */
   onResolvedRuntime?: (runtime: ChatResolvedRuntime) => void;
   /** Project id of the conversation, when it belongs to one. Threaded

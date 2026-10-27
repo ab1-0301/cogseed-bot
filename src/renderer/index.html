@@ -61,6 +61,9 @@
       <div class="sidebar-module" data-sidebar-for="task">
         <div class="sidebar-actions">
           <button class="sidebar-btn primary" id="new-chat-btn"><span data-ui-icon="plus" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.new_chat">新建任务</span></button>
+          <!-- A2A 通讯录入口：顶栏 rail 只收顶层模块，通讯录属于任务模块侧栏动作；
+               contacts.js 用共享 uiButton 渲染 #contacts-btn。 -->
+          <div id="contacts-nav-host"></div>
         </div>
         <div class="sidebar-conversation-nav">
           <div class="sidebar-section sidebar-conversations-section">
@@ -337,6 +340,9 @@
               <div class="empty" data-i18n="chat.empty">No messages yet...</div>
             </div>
             <div class="chat-input-wrapper">
+              <!-- 请示条留在输入区（和这次会话绑定）；跨方消息卡是页面级浮层，
+                   挂在 body 上，见文件末尾。 -->
+              <div id="a2a-consultation-strip" hidden></div>
               <div class="chat-queue" id="chat-queue" style="display:none">
                 <div class="chat-queue-header">
                   <span class="chat-queue-label"><span data-i18n="chat.queue_label">Queued</span> <span class="chat-queue-count" id="chat-queue-count">0</span></span>
@@ -1018,7 +1024,12 @@
       </section>
 
       <!-- Knowledge Base (知识库工作台：生态 rail + 三栏，由 kb-eco.js / kb-workbench.js 渲染) -->
-      <section class="panel" id="panel-kb">
+
+
+        <!-- A2A 通讯录（MVP）：联系人/新的联系人，由 contacts-page.js 渲染 -->
+        <section class="panel" id="panel-contacts">
+          <div id="contacts-view"></div>
+        </section><section class="panel" id="panel-kb">
         <div class="kb-view" id="kb-view"></div>
       </section>
 
@@ -1129,6 +1140,25 @@
                   <button type="button" class="btn ui-button ui-button--secondary ui-button--sm" id="settings-task-notification-open-settings"><span class="ui-button__label" data-i18n="settings.task_notifications.open_settings">打开系统设置</span></button>
                 </div>
               </div>
+
+                <div class="settings-group ui-settings-section">
+                  <div class="settings-group-head">
+                    <div class="settings-group-title" data-i18n="settings.a2a.title">Agent 通信</div>
+                    <div class="settings-group-sub" data-i18n="settings.a2a.sub">联系人向你的助理提问时，每次都需要你确认。</div>
+                  </div>
+                  <div class="settings-row">
+                    <label class="settings-toggle">
+                      <span id="settings-a2a-discoverable-toggle"></span>
+                      <span data-i18n="settings.a2a.discoverable">允许别人通过手机号添加我</span>
+                    </label>
+                  </div>
+                  <div class="settings-row">
+                    <label class="settings-toggle">
+                      <span id="settings-a2a-questions-toggle"></span>
+                      <span data-i18n="settings.a2a.questions">接收联系人向我的助理提问</span>
+                    </label>
+                  </div>
+                </div>
 
               <div class="settings-group ui-settings-section">
                 <div class="settings-group-head">
@@ -1925,6 +1955,11 @@
   <script src="./modules/conversation-metrics.js"></script>
   <!-- 多 Agent 选择：会话成员 / 正文点名标记 / 按来源模型配置。加载在
        conversation.js 与 agents.js 之前——两者在初始化时直接读 window.composerMembers。 -->
+  <script src="./modules/contacts.js"></script>
+  <script src="./modules/a2a-message-marks.js"></script>
+  <script src="./modules/relay-inbox.js"></script>
+  <script src="./modules/consultation-card.js"></script>
+  <script src="./modules/a2a-compose-guards.js"></script>
   <script src="./modules/composer-members.js"></script>
   <script src="./modules/member-work-state.js"></script>
   <!-- 资产审批卡片（specs/008 US-406）：conversation.js 的两个挂载点按名字调用
@@ -2022,5 +2057,7 @@
   <script src="./modules/math.js"></script>
   <script src="./modules/sidebar-resize.js"></script>
   <script src="./modules/info-panel-resize.js"></script>
+  <!-- A2A 跨方消息提示卡：页面级浮层（右上角），任何视图/会话下都在。 -->
+  <div id="a2a-relay-strip" class="a2a-inbox-host" hidden></div>
 </body>
 </html>

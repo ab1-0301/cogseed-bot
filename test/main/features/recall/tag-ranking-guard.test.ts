@@ -170,9 +170,9 @@ describe('反漂移源码级断言', () => {
   it('⑥ tool-catalog.ts 工具名字集合按已授权的本体查询能力更新', async () => {
     const { TOOL_CATALOG } = await import('../../../../src/main/model/core-agent/tool-catalog');
     // 集合包含主动创建与编辑入口，排除已退役的 propose_ability_asset。
+    // 2026-10-27 develop 合并：会议转写纠错词表 4 件与本体图/投影/列表 3 件已登记。
     const frozen = [
       'add_custom_connector', 'archive_ability_asset', 'ask_materials',
-      // 后台运行查询入口（background-run-tools）。
       'background_list', 'background_output', 'background_stop',
       'bash', 'briefing_get', 'briefing_schedule',
       'call_connector_tool', 'chat_read', 'chat_search', 'cognition_ontology_query', 'create_artifact', 'create_cognition', 'create_docx', 'create_pptx', 'create_xlsx',
@@ -180,9 +180,10 @@ describe('反漂移源码级断言', () => {
       'expense_case_status', 'expense_configuration_status', 'expense_precheck_case', 'feishu_dashboard', 'generate_image',
       'grep_files', 'html_to_pdf', 'interactive_cli_close', 'interactive_cli_read', 'interactive_cli_send',
       'interactive_cli_start', 'kb_list', 'kb_read', 'kb_search', 'list_ability_assets', 'list_asset_change_proposals',
-      'list_connector_tools', 'list_files', 'list_task_experiences', 'manage_execution_plan', 'markdown_to_pdf',
+      'list_connector_tools', 'list_files', 'list_ontology_graph', 'list_task_experiences', 'manage_execution_plan', 'markdown_to_pdf',
       'material_list', 'material_search', 'merge_ability_assets', 'messaging_list_targets', 'messaging_send',
-      'messaging_send_file', 'metacognition', 'ocr_file', 'office_read', 'office_render', 'ontology_query',
+      'messaging_send_file', 'metacognition', 'ocr_file', 'office_read', 'office_render', 'ontology_graph_read',
+      'ontology_projection_apply', 'ontology_query',
       // 外接智能体查询与消息入口。
       'p3394_peers',
       'p3394_send', 'p3394_sessions',
@@ -191,7 +192,9 @@ describe('反漂移源码级断言', () => {
       'personal_ontology_fields', 'project_instructions', 'publish_outputs',
       'read_ability_asset', 'read_file', 'read_task_experience',
       'report_ability_asset_usage', 'research_rerank', 'restore_ability_asset', 'rollback_ability_asset', 'search_ability_assets', 'search_files',
-      'stat_file', 'tool_result_read_chunk', 'tool_result_search', 'touchpoint_list', 'transcript_corrections_query', 'web_fetch', 'web_search',
+      'stat_file', 'tool_result_read_chunk', 'tool_result_search', 'touchpoint_list', 'transcript_corrections_query',
+      'transcript_glossary_apply', 'transcript_glossary_list', 'transcript_glossary_scan', 'transcript_glossary_upsert',
+      'web_fetch', 'web_search',
       'write_file',
     ];
     expect(TOOL_CATALOG.map((entry) => entry.name).sort()).toEqual(frozen);

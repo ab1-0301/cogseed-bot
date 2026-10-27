@@ -219,6 +219,9 @@ function normalizeDelivery(raw: Partial<MessagingDeliveryLedgerFile>): Messaging
         ? { contextTokenRef: candidate.contextTokenRef.trim().slice(0, 512) }
         : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
+      ...(typeof candidate.localPreparedAt === 'string' && candidate.localPreparedAt.trim()
+        ? { localPreparedAt: candidate.localPreparedAt.trim().slice(0, 80) }
+        : {}),
       status,
       ...(typeof candidate.externalDeliveryId === 'string' ? { externalDeliveryId: candidate.externalDeliveryId.slice(0, 512) } : {}),
       ...(typeof candidate.error === 'string'
@@ -434,6 +437,24 @@ export async function finishDelivery(
     await writeJson(userMessagingDeliveryLedgerFile(uid), data);
     clearPending(pendingDeliveries, uid, key);
     if (isTerminalDeliveryStatus(next.status)) notifyDeliveryWaiters(uid, key);
+    return next;
+  });
+}
+
+export async function markDeliveryLocalPrepared(
+  uid: string,
+  key: string,
+): Promise<DeliveryLedgerEntry> {
+  assertUserId(uid);
+  boundedKey(key, 'delivery key');
+  return getLock(deliveryLocks, uid).runExclusive(async () => {
+    const data = normalizeDelivery(await readJson<Partial<MessagingDeliveryLedgerFile>>(userMessagingDeliveryLedgerFile(uid)));
+    const current = data.entries[key];
+    if (!current) throw new Error('delivery ledger entry not found');
+    if (current.localPreparedAt) return current;
+    const next: DeliveryLedgerEntry = { ...current, localPreparedAt: nowIso(), updatedAt: nowIso() };
+    data.entries[key] = next;
+    await writeJson(userMessagingDeliveryLedgerFile(uid), data);
     return next;
   });
 }

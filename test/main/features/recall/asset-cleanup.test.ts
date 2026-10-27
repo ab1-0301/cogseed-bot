@@ -129,7 +129,8 @@ describe('统一只检查维护契约', () => {
     for (const asset of group.slice(0, 2)) await assets.updateAbilityAsset(uid, asset.id, { tags: ['发布'], actor: 'user', reason: '夹具' });
     const before = await assets.readAbilityAsset(uid, group[2].id);
     const report = await cleanup.runAssetCleanup(uid);
-    expect(report.items).toEqual(expect.arrayContaining([expect.objectContaining({ assetId: group[2].id, kind: 'tag_added', status: 'uncertain', after: '发布' })]));
+    // 报告按既有隐私口径只落标签条数，不把用户手写的标签名复制进持久化报告。
+    expect(report.items).toEqual(expect.arrayContaining([expect.objectContaining({ assetId: group[2].id, kind: 'tag_added', status: 'uncertain', after: '标签 1 条' })]));
     expect(await assets.readAbilityAsset(uid, group[2].id)).toEqual(before);
   });
 

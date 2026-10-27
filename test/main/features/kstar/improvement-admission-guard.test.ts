@@ -37,6 +37,7 @@ import { createPersonalOntologyTools } from '../../../../src/main/model/core-age
 import { createCognitionKernelTools } from '../../../../src/main/model/core-agent/cognition-kernel-tools';
 import { createCognitionCreateTools } from '../../../../src/main/model/core-agent/cognition-create-tools';
 import { createCognitionEditTools } from '../../../../src/main/model/core-agent/cognition-edit-tools';
+import { createMeetingOntologyTools } from '../../../../src/main/model/core-agent/meeting-ontology-tools';
 import { createRecallToolSuite } from '../../../../src/main/model/core-agent/recall-tools';
 import { createExperienceTools } from '../../../../src/main/model/core-agent/experience-tools';
 import { TOOL_CATALOG } from '../../../../src/main/model/core-agent/tool-catalog';
@@ -570,6 +571,10 @@ describe('④ tool-catalog recall 组工具面受控扩展', () => {
     // 冻结工具名称与工厂保持对应，覆盖保存和采用入口，排除已退役的形成入口。
     'report_ability_asset_usage',
     'personal_ontology_fields',
+    // develop 会议本体线：两个 in-process 工厂工具 + 一个 Runtime 主机别名。
+    'ontology_graph_read',
+    'ontology_projection_apply',
+    'list_ontology_graph',
     'personal_fields_check',
     'cognition_ontology_query',
     'transcript_corrections_query',
@@ -590,7 +595,12 @@ describe('④ tool-catalog recall 组工具面受控扩展', () => {
     'rollback_ability_asset',
   ];
 
-  it('catalog 的 recall 组 = 四个工厂的实际工具面 = 冻结基线', () => {
+  // `list_ontology_graph` is a host-facing legacy name (the Runtime mapping
+  // replaces it with ontology_graph_read); it has no in-process factory, so it
+  // is frozen in the catalog baseline but is not part of the factory surface.
+  const CATALOG_ONLY_RECALL_TOOLS = ['list_ontology_graph'];
+
+  it('catalog 的 recall 组 = 工厂的实际工具面 + 已登记主机别名 = 冻结基线', () => {
     const catalogRecall = TOOL_CATALOG.filter((entry) => entry.group === 'recall').map((entry) => entry.name);
     // ontology_query is opt-in at runtime. This contract checks the complete
     // catalog surface, so only its factory enumeration enables Semantica.
@@ -605,6 +615,7 @@ describe('④ tool-catalog recall 组工具面受控扩展', () => {
         ...createCognitionKernelTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
         ...createCognitionCreateTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
         ...createCognitionEditTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
+        ...createMeetingOntologyTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
       ].map((tool) => tool.name);
     } finally {
       vi.unstubAllEnvs();
@@ -613,8 +624,9 @@ describe('④ tool-catalog recall 组工具面受控扩展', () => {
     expect([...catalogRecall].sort(), 'recall 组工具集合必须等于已登记能力')
       .toEqual([...RECALL_GROUP_BASELINE].sort());
     expect(factoryNames.length, '工厂产出的工具名不得重复').toBe(new Set(factoryNames).size);
-    expect([...factoryNames].sort(), 'catalog 的 recall 组必须与四个工厂的实际工具面逐一对上（缺一行/多一行都要红）')
-      .toEqual([...RECALL_GROUP_BASELINE].sort());
+    const factoryBaseline = RECALL_GROUP_BASELINE.filter((name) => !CATALOG_ONLY_RECALL_TOOLS.includes(name));
+    expect([...factoryNames].sort(), 'catalog 的 recall 组必须与各工厂的实际工具面逐一对上（缺一行/多一行都要红）')
+      .toEqual([...factoryBaseline].sort());
   });
 });
 

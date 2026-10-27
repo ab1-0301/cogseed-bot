@@ -32,6 +32,9 @@ function context(): RuntimeToolCallContext {
     writableRoots: [workspace],
     workspaceRoot: workspace,
     pcDir: process.cwd(),
+    // Host preflight is mandatory for runtime skill execution; ordinary runs
+    // allow it without a reception approval.
+    beforeAction: async () => undefined,
     allowedSkillIds: ['ws-demo'],
     toolPolicy: {
       fileRead: 'explicit_roots',

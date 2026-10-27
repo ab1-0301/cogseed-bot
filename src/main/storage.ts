@@ -47,12 +47,13 @@ export function safeId(value: unknown): boolean {
 
 // ── JSON / JSONL IO ──────────────────────────────────────────────────────
 
-/** Read a JSON file. Returns {} on any error (missing, invalid, etc.). */
-export async function readJson<T = Record<string, any>>(filePath: string): Promise<T> {
+/** Read JSON, defaulting to {}. Strict callers tolerate only a missing file. */
+export async function readJson<T = Record<string, any>>(filePath: string, options: { strict?: boolean } = {}): Promise<T> {
   try {
     const text = await fsp.readFile(filePath, 'utf8');
     return JSON.parse(text) as T;
-  } catch {
+  } catch (error) {
+    if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return {} as T;
   }
 }
@@ -104,8 +105,11 @@ async function renameWithRetryUsing(
   }
 }
 
-function renameWithRetry(tmp: string, filePath: string): Promise<void> {
-  return renameWithRetryUsing(tmp, filePath, fsp.rename);
+function renameWithRetry(tmp: string, filePath: string, isCurrent?: () => boolean): Promise<void> {
+  return renameWithRetryUsing(tmp, filePath, async (source, target) => {
+    assertWriteCurrent(isCurrent);
+    await fsp.rename(source, target);
+  });
 }
 
 function renameWithRetrySyncUsing(
@@ -138,12 +142,14 @@ export const __storageTestHooks = {
  * Writes to a same-directory temp file then renames over the target to
  * prevent torn reads.
  */
-export async function writeJson(filePath: string, data: unknown): Promise<void> {
+export async function writeJson(filePath: string, data: unknown, isCurrent?: () => boolean): Promise<void> {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  assertWriteCurrent(isCurrent);
   const tmp = atomicTmpPath(filePath);
   await fsp.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
   try {
-    await renameWithRetry(tmp, filePath);
+    assertWriteCurrent(isCurrent);
+    await renameWithRetry(tmp, filePath, isCurrent);
   } catch (err) {
     await fsp.rm(tmp, { force: true }).catch(() => {});
     throw err;
@@ -182,8 +188,9 @@ export function writeTextAtomicSync(filePath: string, text: string | Buffer, enc
 }
 
 /** Append one JSON record as a single line. */
-export async function appendJsonl(filePath: string, record: unknown): Promise<void> {
+export async function appendJsonl(filePath: string, record: unknown, isCurrent?: () => boolean): Promise<void> {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  assertWriteCurrent(isCurrent);
   await fsp.appendFile(filePath, JSON.stringify(record) + '\n', 'utf8');
 }
 
@@ -223,6 +230,7 @@ export interface AtomicAppendResult<T = unknown> {
 
 /** Options for {@link appendJsonlAtomic}. */
 export interface AtomicAppendOptions {
+  isCurrent?: () => boolean;
   /**
    * 防拼接（recall 版本流等只追加 JSONL 启用）：文件存在、非空且
    * 末字节不是换行（云同步冲突/崩溃截断出的撕裂半行）时，先补一个换行把
@@ -249,6 +257,7 @@ export async function appendJsonlAtomic<T>(
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   const lock = _getLineLock(filePath);
   return lock.runExclusive(async () => {
+    assertWriteCurrent(options.isCurrent);
     if (options.repairTornTail) {
       let size = 0;
       let lastByte = 0x0a;
@@ -269,6 +278,7 @@ export async function appendJsonlAtomic<T>(
         // stat/open 失败按「无既有文件」处理：下面的 appendFile 自会建目录建文件。
       }
       if (size > 0 && lastByte !== 0x0a) {
+        assertWriteCurrent(options.isCurrent);
         await fsp.appendFile(filePath, '\n', 'utf8');
         // 补的是换行不是内容行，行数缓存语义（非空行计数）不变。
       }
@@ -278,10 +288,47 @@ export async function appendJsonlAtomic<T>(
       count = await _loadLineCount(filePath);
       _lineCounts.set(filePath, count);
     }
+    assertWriteCurrent(options.isCurrent);
     await fsp.appendFile(filePath, JSON.stringify(record) + '\n', 'utf8');
     _lineCounts.set(filePath, count + 1);
     return { record, msgIndex: count };
   });
+}
+
+/** Append a stable-id JSONL record once under the canonical line lock. */
+export async function appendJsonlByIdIdempotent<T extends { id: string }>(
+  filePath: string,
+  record: T,
+  matches?: (current: T, incoming: T) => boolean,
+  isCurrent?: () => boolean,
+): Promise<{ inserted: boolean; record: T; msgIndex: number }> {
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  return _getLineLock(filePath).runExclusive(async () => {
+    assertWriteCurrent(isCurrent);
+    let text = '';
+    try { text = await fsp.readFile(filePath, 'utf8'); } catch { /* new stream */ }
+    let count = 0;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let current: T | undefined;
+      try { current = JSON.parse(line) as T; }
+      catch { /* malformed historical line does not hide a valid append */ }
+      if (current?.id === record.id) {
+        if (matches && !matches(current, record)) throw new Error('stable message id conflict');
+        return { inserted: false, record: current, msgIndex: count };
+      }
+      count += 1;
+    }
+    assertWriteCurrent(isCurrent);
+    await fsp.appendFile(filePath, JSON.stringify(record) + '\n', 'utf8');
+    _lineCounts.set(filePath, count + 1);
+    return { inserted: true, record, msgIndex: count };
+  });
+}
+
+/** Host-provided lifecycle ceiling, evaluated after storage waits. */
+function assertWriteCurrent(isCurrent?: () => boolean): void {
+  if (isCurrent && !isCurrent()) throw new Error('write lifecycle changed');
 }
 
 /**
