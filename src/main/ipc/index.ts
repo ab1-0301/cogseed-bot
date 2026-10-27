@@ -2171,7 +2171,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'autoTasks.setEnabled': async ({ taskId, enabled }, ctx) => {
     if (typeof taskId !== 'string' || !taskId) throw new Error('invalid taskId');
     const result = await autoTasks.setTaskEnabled(ctx.userId, taskId, !!enabled);
-    if (!result.ok) throw new Error((result as { error: string }).error);
+    if (!result.ok) {
+      const failure = result as { error: string; items?: unknown };
+      // 依赖不就绪：把明细原样回给渲染层去提示，不抛成一句无法区分的错误。
+      if (failure.error === 'requirements_not_ready') {
+        return { ok: false, error: failure.error, items: Array.isArray(failure.items) ? failure.items : [] };
+      }
+      throw new Error(failure.error);
+    }
     return { task: result.task };
   },
 

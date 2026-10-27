@@ -12046,5 +12046,16 @@
   "auto.pick_future_date": "请选择一个将来的时间。",
   "auto.install_incomplete": "还有没装好的项目，暂时不能创建。",
   "auto.connector_needed": "模板需要的连接器还没连接，请先去连接或重新授权。",
-  "auto.what_task": "任务"
+  "auto.what_task": "任务",
+  "auto.skip_reason": "到点未执行：{reason}",
+  "auto.req_skill": "技能",
+  "auto.req_agent": "智能体",
+  "auto.req_connector": "连接器",
+  "auto.req_other": "依赖",
+  "auto.req_not_installed": "未安装",
+  "auto.req_disabled": "已停用",
+  "auto.req_incompatible": "需要更新客户端",
+  "auto.req_needs_action": "需要处理",
+  "auto.req_more": "等 {count} 项",
+  "auto.req_blocked_body": "还有 {count} 项没准备好，这次没有执行："
 }

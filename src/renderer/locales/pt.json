@@ -9380,5 +9380,16 @@
   "auto.pick_future_date": "Escolha um horário no futuro.",
   "auto.install_incomplete": "Alguns itens ainda não foram instalados, então a tarefa não pode ser criada.",
   "auto.connector_needed": "Um conector necessário não está conectado. Conecte ou autorize novamente primeiro.",
-  "auto.what_task": "tarefa"
+  "auto.what_task": "tarefa",
+  "auto.skip_reason": "Não foi executada: {reason}",
+  "auto.req_skill": "Habilidade",
+  "auto.req_agent": "Agente",
+  "auto.req_connector": "Conector",
+  "auto.req_other": "Requisito",
+  "auto.req_not_installed": "não instalado",
+  "auto.req_disabled": "desativado",
+  "auto.req_incompatible": "exige cliente mais recente",
+  "auto.req_needs_action": "precisa de atenção",
+  "auto.req_more": "e mais {count}",
+  "auto.req_blocked_body": "{count} requisito(s) não estavam prontos, então esta execução não aconteceu:"
 }

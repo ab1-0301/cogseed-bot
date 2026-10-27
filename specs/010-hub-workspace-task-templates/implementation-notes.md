@@ -91,3 +91,18 @@
   - 8000 字上限改成全局拒绝（原来截断），影响所有任务创建，不只是模板任务；这是 FR-042 的字面要求。
   - 仍未做真机走查（quickstart 场景 6–9），场景 9 需要调度器真实触发。
 
+## US3（T033–T036）：执行前复查（2026-10-27）
+
+- **主进程**：任务新增 `last_skip { at, reason, items }`。`_taskRequirementsState` 用 `resolveTemplateRequirements`（引用 + 连接器）复查；`setTaskEnabled(true)` 与 `runTaskNow` 不就绪时返回 `requirements_not_ready` 和明细，不派发；计时器触发时分两种：不就绪就写 `last_skip`、发 `fire_skipped` 事件、保持启用、不计 `last_run_at`；就绪则照常执行并在 `_markRan` 里清掉 `last_skip`。调度基线把 `last_skip.at` 也算进去，否则同一个到点会被反复跳过。
+- **通知**：`task_notifications.startTaskNotifications` 增加第三个参数注入 `auto_tasks.subscribeFires`，`fire_skipped` 走与群聊终态相同的开关 / 聚焦 / 系统通知通道；文案 `notification.auto_skip.*` 四语齐全。
+- **渲染层**：任务行描述追加「到点未执行：<第一项> 等 N 项」；「立即运行」和启用被拒时弹缺项明细（类别 + 状态），不改派执行者。
+
+| 命令 | 结果 |
+|---|---|
+| `npm run test:js -- test/main/features/auto_tasks.test.ts` | 67 passed / 1 failed（T001 基线那条简报用例） |
+| `npm run test:js -- test/renderer/auto-template-create.test.ts` | 12 passed |
+| `npm run typecheck` / `npm run lint` | passed |
+
+- **测试做法**：`template_refs` 用可变状态桩（同 `spaces.test.ts`），避免用例依赖本机是否真的装了内容；真解析仍由 `template_refs.test.ts` 覆盖。
+- **已知缺口**：① 通知的事件里只带标题与缺项数，不带逐项文案——系统通知正文是「N 项依赖没准备好」，逐项明细在应用内的任务行与弹窗；② 连接器状态到引用状态的映射把 `disconnected` / `auth_error` 归为 `unknown`，界面上显示「需要处理」，没有区分「去连接」和「重新授权」；③ 真机走查（场景 10）仍未做。
+

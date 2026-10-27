@@ -9380,5 +9380,16 @@
   "auto.pick_future_date": "将来の日時を選択してください。",
   "auto.install_incomplete": "まだインストールできていない項目があるため作成できません。",
   "auto.connector_needed": "テンプレートが必要とするコネクタが接続されていません。先に接続するか再認可してください。",
-  "auto.what_task": "タスク"
+  "auto.what_task": "タスク",
+  "auto.skip_reason": "実行されませんでした：{reason}",
+  "auto.req_skill": "スキル",
+  "auto.req_agent": "エージェント",
+  "auto.req_connector": "コネクタ",
+  "auto.req_other": "依存関係",
+  "auto.req_not_installed": "未インストール",
+  "auto.req_disabled": "無効",
+  "auto.req_incompatible": "クライアントの更新が必要",
+  "auto.req_needs_action": "対応が必要",
+  "auto.req_more": "ほか {count} 件",
+  "auto.req_blocked_body": "{count} 件が整っていないため、今回は実行されませんでした："
 }

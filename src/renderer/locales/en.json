@@ -12046,5 +12046,16 @@
   "auto.pick_future_date": "Pick a time in the future.",
   "auto.install_incomplete": "Some items are still not installed, so the task cannot be created yet.",
   "auto.connector_needed": "A connector this template needs is not connected. Connect or re-authorize it first.",
-  "auto.what_task": "task"
+  "auto.what_task": "task",
+  "auto.skip_reason": "Did not run: {reason}",
+  "auto.req_skill": "Skill",
+  "auto.req_agent": "Agent",
+  "auto.req_connector": "Connector",
+  "auto.req_other": "Requirement",
+  "auto.req_not_installed": "not installed",
+  "auto.req_disabled": "disabled",
+  "auto.req_incompatible": "needs a newer client",
+  "auto.req_needs_action": "needs attention",
+  "auto.req_more": "and {count} more",
+  "auto.req_blocked_body": "{count} requirement(s) were not ready, so this run did not happen:"
 }

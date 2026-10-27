@@ -56,7 +56,7 @@ import { t as translate } from '../i18n';
 import { getCurrentDevice } from '../util/device';
 import { limitNameDisplayText } from '../util/name-limit';
 import { findOuterTagRanges } from '../util/markdown-prose-code';
-import type { TemplateRef } from './template_types';
+import type { ConnectorReadiness, ConnectorState, RefResolution, RefState, TemplateRef } from './template_types';
 export { getCurrentDevice };
 import { getActiveUserId, hasActiveUser } from './users';
 import * as chats from './chats';
@@ -133,6 +133,15 @@ export interface AutoTask {
   /** 模板任务的启用时刻：调度基线取它，使「启用后从下一个时间点开始」（R7）。
    *  手建任务不写，保持「停用再启用会补一次」的既有行为。 */
   enabled_at?: string;
+  /** 最近一次「到点未执行」；下一次成功执行后清除（FR-051）。 */
+  last_skip?: TaskSkipRecord;
+}
+
+/** 到点复查不通过时记下的原因；任务行据此显示「到点未执行：原因」。 */
+export interface TaskSkipRecord {
+  at: string;
+  reason: 'requirements_not_ready';
+  items: RefResolution[];
 }
 
 /** Hub 任务模板来源。`request_id` 同时是创建幂等键（FR-022）。 */
@@ -441,7 +450,9 @@ export type TaskError =
   | 'invalid_template_origin'
   | 'invalid_requirements'
   /** 模板单次任务的时间已经过去：启用被拒（FR-024）。 */
-  | 'one_time_expired';
+  | 'one_time_expired'
+  /** 模板任务的依赖在启用 / 立即运行时不就绪；明细随结果返回（FR-050）。 */
+  | 'requirements_not_ready';
 
 type NormalisedFields = Omit<AutoTask, 'id' | 'created_at' | 'updated_at' | 'last_run_at' | 'enabled_at'>;
 
@@ -761,6 +772,10 @@ export async function setTaskEnabled(
     if (cur.template_origin && !cur.enabled && enabled) {
       const blocked = _templateEnableBlocked(next);
       if (blocked) return { ok: false as const, error: blocked };
+      // FR-050：依赖不就绪就不许启用，返回明细让用户去补。
+      const reqState = await _taskRequirementsState(uid, cur);
+      const issues = reqState ? _requirementsIssue(reqState) : [];
+      if (issues.length) return { ok: false as const, error: 'requirements_not_ready' as const, items: issues };
       next.enabled_at = nowIso();
     }
     await _writeOne(uid, next);
@@ -1014,6 +1029,8 @@ async function _markRan(uid: string, taskId: string, atIso: string, alsoDisable:
       last_run_at: atIso,
       ...(alsoDisable ? { enabled: false } : {}),
     };
+    // 成功执行后清除上次的「到点未执行」，任务行不再挂着旧原因（FR-051）。
+    if (next.last_skip) delete next.last_skip;
     await _writeOne(uid, next);
   });
 }
@@ -1263,7 +1280,7 @@ function _buildFireTitle(task: AutoTask): string {
   return firstLine.length > 40 ? firstLine.slice(0, 40) + '…' : firstLine;
 }
 
-export type TaskRunResult = { ok: true; cid?: string } | { ok: false; error: string };
+export type TaskRunResult = { ok: true; cid?: string } | { ok: false; error: string; items?: RefResolution[] };
 
 // Serialize dispatch per user/task. A manual double-click fails promptly;
 // a scheduled boundary waits for an in-progress dispatch, then re-checks due time.
@@ -1287,6 +1304,13 @@ export async function runTaskNow(uid: string, taskId: string): Promise<TaskRunRe
     if (!task) return { ok: false, error: 'not_found' };
     if (task.device_id && task.device_id !== getCurrentDevice().id) {
       return { ok: false, error: 'device_mismatch' };
+    }
+    // FR-050：依赖不就绪时立即运行也拒绝，并给出明细，不静默改派。
+    const reqState = await _taskRequirementsState(uid, task);
+    const issues = reqState ? _requirementsIssue(reqState) : [];
+    if (issues.length) {
+      log.info(`manual run rejected uid=${uid} id=${taskId} reason=requirements_not_ready`);
+      return { ok: false, error: 'requirements_not_ready', items: issues };
     }
     const at = new Date().toISOString();
     try {
@@ -1495,6 +1519,14 @@ export type AutoFireEvent =
       duration_ms?: number;
     }
   | {
+      /** 到点复查不通过：不派发、保持启用，等下一个时间点（FR-051）。 */
+      type: 'fire_skipped';
+      task_id: string;
+      title?: string;
+      reason: 'requirements_not_ready';
+      items: RefResolution[];
+    }
+  | {
       type: 'fire_failed';
       task_id: string;
       cid?: string;
@@ -1544,6 +1576,65 @@ const _timers = new Map<string, NodeJS.Timeout>();
 let _resumeListenerAttached = false;
 let _started = false;
 
+function _connectorStateToRefState(state: ConnectorState): RefState {
+  if (state === 'ready') return 'ready';
+  if (state === 'disabled') return 'disabled';
+  if (state === 'missing') return 'missing';
+  // disconnected / auth_error：本机有能力，但需要用户去连接或重新授权。
+  return 'unknown';
+}
+
+/** 任务声明的依赖在本机是否就绪。没有 `requirements` 的旧任务直接返回 null（行为不变）。 */
+async function _taskRequirementsState(
+  uid: string, task: AutoTask,
+): Promise<{ items: RefResolution[]; connectors: ConnectorReadiness[] } | null> {
+  const req = task.requirements;
+  if (!req) return null;
+  const refs: TemplateRef[] = [
+    ...(req.agent ? [req.agent] : []),
+    ...(req.skills || []),
+  ];
+  const { resolveTemplateRequirements } = await import('./template_refs');
+  return resolveTemplateRequirements(uid, refs, req.connector_types || [], _currentAppVersion());
+}
+
+/** 不就绪项明细；连接器按 `connector_type` 引用回填，渲染层据此说「哪个连接器要重新授权」。 */
+function _requirementsIssue(state: { items: RefResolution[]; connectors: ConnectorReadiness[] }): RefResolution[] {
+  const issues = state.items.filter((i) => i.state !== 'ready');
+  for (const c of state.connectors) {
+    if (c.state === 'ready') continue;
+    issues.push({
+      ref: { source: 'builtin', kind: 'connector_type', id: c.connector_type },
+      state: _connectorStateToRefState(c.state),
+    });
+  }
+  return issues;
+}
+
+/** 客户端版本（引用兼容判断用）；拿不到就当空串，按「没写最低版本」处理。 */
+function _currentAppVersion(): string {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    const { app } = require('electron') as { app?: { getVersion?: () => string } };
+    return app?.getVersion?.() || '';
+  } catch {
+    return '';
+  }
+}
+
+async function _recordSkip(uid: string, taskId: string, items: RefResolution[], now: Date): Promise<void> {
+  await _runExclusive(uid, async () => {
+    const cur = await _readOne(uid, taskId);
+    if (!cur) return;
+    await _writeOne(uid, {
+      ...cur,
+      last_skip: { at: now.toISOString(), reason: 'requirements_not_ready', items },
+      updated_at: nowIso(),
+    });
+  });
+  log.info(`task fire skipped uid=${uid} id=${taskId} reason=requirements_not_ready items=${items.length}`);
+}
+
 /** 模板单次任务的时间已经过去时返回 `one_time_expired`；其它情况返回 null。
  *  只对模板任务生效（手建任务「选了过去时间」的既有行为不改，R7 不覆盖）。 */
 function _templateEnableBlocked(task: AutoTask): TaskError | null {
@@ -1567,6 +1658,8 @@ function _scheduleBaseline(task: AutoTask): Date | null {
     if (!Number.isNaN(t)) times.push(t);
   };
   add(task.last_run_at);
+  // 跳过也是一种「这个时间点已经处理过」；否则同一到点会被反复跳过。
+  add(task.last_skip?.at);
   if (task.template_origin) {
     add(task.enabled_at);
     add(task.created_at);
@@ -1701,7 +1794,13 @@ async function _onTimerFireUnlocked(uid: string, taskId: string): Promise<void> 
     && (!task.device_id || task.device_id === getCurrentDevice().id)
     && dueBoundary !== null;
   if (canFireHere) {
-    if (!_tryClaimFireBoundary(uid, task, dueBoundary, now)) {
+    const reqState = await _taskRequirementsState(uid, task);
+    const issues = reqState ? _requirementsIssue(reqState) : [];
+    if (issues.length) {
+      // 到点复查不通过：不派发、不计成功、保持启用，等下一个时间点（FR-051）。
+      await _recordSkip(uid, taskId, issues, now);
+      _emitFire({ type: 'fire_skipped', task_id: taskId, title: _buildFireTitle(task), reason: 'requirements_not_ready', items: issues });
+    } else if (!_tryClaimFireBoundary(uid, task, dueBoundary, now)) {
       claimedElsewhereBoundary = dueBoundary;
       log.info(`fire skipped duplicate uid=${uid} id=${taskId} boundary=${dueBoundary.toISOString()}`);
     } else {

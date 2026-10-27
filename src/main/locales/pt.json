@@ -375,5 +375,19 @@
   "cogseed.transcript_scope_mismatch": "A correção não iniciou: a sessão de execução não corresponde ao registro da tarefa. A geração da ata foi interrompida. Atualize o runtime e tente novamente.",
   "cognition.edit.status_deleted": "Excluído",
   "cognition.edit.status_revoked": "Revogado",
-  "cognition.edit.status_purged": "Removido"
+  "cognition.edit.status_purged": "Removido",
+  "cognition.edit.status_purged": "Removido",
+  "cognition.edit.before": "Antes",
+  "cognition.edit.after": "Depois de salvar",
+  "cognition.edit.body": "Corpo",
+  "cognition.edit.value": "Utilidade",
+  "cognition.edit.applicable": "Condições aplicáveis",
+  "cognition.edit.forbidden": "Proibições e exceções",
+  "cognition.edit.scope": "Âmbito",
+  "cognition.edit.related": "Ontologia relacionada",
+  "cognition.edit.none": "(nenhum)",
+  "cognition.edit.not_saved": "Não salvo",
+  "cognition.edit.confirm_title": "Confirmar alterações",
+  "notification.auto_skip.title": "Uma tarefa agendada não foi executada",
+  "notification.auto_skip.body": "“{title}” está sem {count} requisito(s), então não foi executada desta vez. Abra Automação para ver o que ajustar."
 }

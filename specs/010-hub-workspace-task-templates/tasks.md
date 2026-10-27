@@ -200,7 +200,7 @@
 
 ### Tests for User Story 3
 
-- [ ] T033 [P] [US3] 在 `test/main/features/auto_tasks.test.ts` 增加以下用例：
+- [x] T033 [P] [US3] 在 `test/main/features/auto_tasks.test.ts` 增加以下用例：
   - 到点前技能被卸载 / 停用、执行智能体被 Hub 停用、连接器断开或 `auth_error`：到点不派发，不计为成功执行，写入 `last_skip { at, reason, items }`，发一次通知，`enabled` 仍为 true
   - 恢复后下一个时间点正常执行，`last_skip` 被清除
   - `runTaskNow` 和 `setTaskEnabled(true)` 在不就绪时返回 `requirements_not_ready` 和明细
@@ -209,9 +209,9 @@
 
 ### Implementation for User Story 3
 
-- [ ] T034 [US3] 在 `src/main/features/auto_tasks.ts` 的调度触发、`setTaskEnabled(true)`、`runTaskNow` 三处，对带 `requirements` 的任务调用 `resolveTemplateRefs` 和 `connectorReadyForType` 做复查。触发时不就绪就跳过并写 `last_skip`；另外两处不就绪就拒绝。完成后 T033 通过
-- [ ] T035 [US3] 在 `src/main/features/task_notifications.ts` 增加「到点未执行」通知，文案写进 `src/main/locales/*`，写明缺的是哪一项、要怎么处理（重新授权哪个连接器、启用哪个技能等）
-- [ ] T036 [US3] 在 `src/renderer/modules/auto.js` 的任务行描述里显示「到点未执行：原因」（沿用两行任务行，不加行下提示）；「立即运行」和启用被拒时弹出缺项明细；新文案写进四种语言
+- [x] T034 [US3] 在 `src/main/features/auto_tasks.ts` 的调度触发、`setTaskEnabled(true)`、`runTaskNow` 三处，对带 `requirements` 的任务调用 `resolveTemplateRefs` 和 `connectorReadyForType` 做复查。触发时不就绪就跳过并写 `last_skip`；另外两处不就绪就拒绝。完成后 T033 通过
+- [x] T035 [US3] 在 `src/main/features/task_notifications.ts` 增加「到点未执行」通知，文案写进 `src/main/locales/*`，写明缺的是哪一项、要怎么处理（重新授权哪个连接器、启用哪个技能等）
+- [x] T036 [US3] 在 `src/renderer/modules/auto.js` 的任务行描述里显示「到点未执行：原因」（沿用两行任务行，不加行下提示）；「立即运行」和启用被拒时弹出缺项明细；新文案写进四种语言（缺项文案标明类别与状态；通知走系统通知，与群聊终态共用开关与聚焦判断）
 
 **Checkpoint**：T033 通过；quickstart 场景 10 走通。
 

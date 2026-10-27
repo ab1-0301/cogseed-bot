@@ -326,6 +326,36 @@ function _autoTaskMessagePreviewHtml(task, maxLength = 160) {
 
 // ─── Row rendering (shared between global tab and project-detail card) ──
 
+// ─── S5：依赖不就绪时的说明（FR-050 / FR-051）──────────────────────────
+
+function _autoRequirementLabel(item) {
+  const ref = (item && item.ref) || {};
+  const state = String((item && item.state) || '');
+  const kind = String(ref.kind || '');
+  const kindText = kind === 'skill' ? t('auto.req_skill')
+    : kind === 'agent' ? t('auto.req_agent')
+      : kind === 'connector_type' ? t('auto.req_connector')
+        : t('auto.req_other');
+  const stateText = (state === 'needs_fetch' || state === 'missing') ? t('auto.req_not_installed')
+    : (state === 'disabled' || state === 'user_disabled') ? t('auto.req_disabled')
+      : (state === 'incompatible') ? t('auto.req_incompatible')
+        : t('auto.req_needs_action');
+  return `${kindText} ${String(ref.id || '')}（${stateText}）`;
+}
+
+function _autoRequirementSummary(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return t('auto.req_needs_action');
+  const first = _autoRequirementLabel(list[0]);
+  return list.length > 1 ? `${first} ${t('auto.req_more', { count: list.length - 1 })}` : first;
+}
+
+async function _autoShowRequirementIssues(items) {
+  const list = (Array.isArray(items) ? items : []).map((item) => '· ' + _autoRequirementLabel(item));
+  await uiAlert(t('auto.req_blocked_body', { count: list.length })
+    + (list.length ? '\n' + list.slice(0, 6).join('\n') : ''));
+}
+
 function _autoTaskCardTitle(task) {
   return String(task.title || '').trim() || String(task.content || '').replace(/\s+/g, ' ').trim() || t('auto.invalid_content');
 }
@@ -337,6 +367,9 @@ function _autoTaskCardMeta(task) {
   if (!task.enabled) parts.push(t('auto.paused'));
   if (!_autoIsTaskOnCurrentDevice(task)) parts.push(t('auto.remote_device', { name: _autoDisplayDeviceName(task.device_name || task.device_id) }));
   parts.push(_autoFormatSummary(task));
+  if (task.last_skip && task.last_skip.at) {
+    parts.push(t('auto.skip_reason', { reason: _autoRequirementSummary(task.last_skip.items) }));
+  }
   const lastRunAt = [task.last_run_at, task.last_manual_run_at].filter(Boolean).sort().pop();
   parts.push(_autoFormatLastRun(lastRunAt));
   return parts.join(' · ');
@@ -394,6 +427,10 @@ async function _autoRunNow(task, opts) {
     if (!result || !result.ok) {
       _autoRunFailures.add(task.id);
       const error = result && result.error;
+      if (error === 'requirements_not_ready') {
+        await _autoShowRequirementIssues(result.items);
+        return;
+      }
       const key = error === 'already_running' ? 'auto.run_already_running'
         : error === 'device_mismatch' ? 'auto.run_device_mismatch'
         : error === 'recipient_unavailable' ? 'auto.run_recipient_unavailable' : 'auto.run_failed';
@@ -650,6 +687,10 @@ function _autoTaskMenuItems(task, opts) {
       onClick: async () => {
         try {
           const res = await window.cogseed.invoke('autoTasks.setEnabled', { taskId: task.id, enabled: !task.enabled });
+          if (res && res.ok === false && res.error === 'requirements_not_ready') {
+            await _autoShowRequirementIssues(res.items);
+            return;
+          }
           if (!res || !res.ok || !res.task) throw new Error('toggle rejected');
           Object.assign(task, res.task);
           _autoPaintRunState(task, res.task);

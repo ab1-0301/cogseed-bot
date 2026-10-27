@@ -90,4 +90,25 @@ describe('S5 › 从 Hub 任务模板新建', () => {
       }
     }
   });
+
+  it('shows why the last run was skipped and lists missing items on rejection', () => {
+    expect(auto).toContain("parts.push(t('auto.skip_reason'");
+    expect(auto).toContain("if (error === 'requirements_not_ready')");
+    expect(auto).toContain('_autoShowRequirementIssues(result.items);');
+    expect(auto).toContain("res.error === 'requirements_not_ready'");
+    expect(auto).toContain('_autoShowRequirementIssues(res.items);');
+    // 缺项讲清是什么、什么状态，不只丢一句「失败」。
+    expect(auto).toContain("t('auto.req_skill')");
+    expect(auto).toContain("t('auto.req_connector')");
+    expect(auto).toContain("t('auto.req_not_installed')");
+    expect(auto).toContain("t('auto.req_disabled')");
+  });
+
+  it('has the skip copy in all four locales', () => {
+    for (const lang of ['zh', 'en', 'ja', 'pt']) {
+      expect(locales[lang]['auto.skip_reason']).toBeTruthy();
+      expect(locales[lang]['auto.req_blocked_body']).toBeTruthy();
+      expect(locales[lang]['auto.req_connector']).toBeTruthy();
+    }
+  });
 });
