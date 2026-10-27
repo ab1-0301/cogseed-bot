@@ -1163,7 +1163,9 @@
       <h3>${escapeHtml(tpl.name)}</h3>
       <p>${escapeHtml(tpl.summary || '')}</p>
       <div class="ws-template-bottom">
-        <span>${escapeHtml(blocked ? _t('ws.hub_tpl_needs_update', '需要更新客户端') : _t('ws.scene_tag', '场景'))}</span>
+        <span>${escapeHtml(blocked
+          ? (tpl.blocked_reason === 'disabled' ? _t('ws.hub_tpl_gone', '该模板已下架。') : _t('ws.hub_tpl_needs_update', '需要更新客户端'))
+          : _t('ws.scene_tag', '场景'))}</span>
         ${window.uiButton({ label: _t('ws.use_scene', '用此场景创建'), role: 'ghost', size: 'sm', iconEnd: 'chevron-right', className: 'ws-card-action', disabled: blocked, attrs: { 'data-ws': 'use-hub-tpl', 'data-hub-tpl': tpl.template_id } })}
       </div>
     </article>`;
@@ -1239,7 +1241,12 @@
 
   async function _openCreateFromHub(templateId) {
     const summary = _hubTemplates.items.find((x) => x.template_id === templateId);
-    if (summary && summary.creatable === false) { _stub(_t('ws.hub_tpl_client_too_old', '这个模板需要更新的客户端，请先更新 CogSeed。')); return; }
+    if (summary && summary.creatable === false) {
+      _stub(summary.blocked_reason === 'disabled'
+        ? _t('ws.hub_tpl_gone', '该模板已下架。')
+        : _t('ws.hub_tpl_client_too_old', '这个模板需要更新的客户端，请先更新 CogSeed。'));
+      return;
+    }
     const res = await _invoke('templates.catalog.detail', { type: 'workspace', template_id: templateId });
     if (res.error || res.ok === false || !res.template) {
       const code = res.ok === false ? res.error : 'server_error';

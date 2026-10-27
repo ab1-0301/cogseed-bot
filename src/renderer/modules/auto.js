@@ -809,9 +809,10 @@ function _autoHubCardsHtml() {
     const name = escapeHtml(tpl.name || id);
     const desc = escapeHtml(tpl.summary || '');
     const blockedText = tpl.creatable === false
-      ? (tpl.blocked_reason === 'client_too_old' || tpl.blocked_reason === 'invalid_template'
-        ? t('auto.hub_tpl_needs_update')
-        : t('auto.hub_unusable'))
+      ? (tpl.blocked_reason === 'disabled' ? t('auto.hub_tpl_gone')
+        : (tpl.blocked_reason === 'client_too_old' || tpl.blocked_reason === 'invalid_template'
+          ? t('auto.hub_tpl_needs_update')
+          : t('auto.hub_unusable')))
       : '';
     const meta = blockedText ? `<span class="auto-tpl-card-meta">${escapeHtml(blockedText)}</span>` : '';
     return `<button type="button" class="auto-tpl-card ui-resource-card" data-auto-tpl="hub:${escapeHtml(id)}"${tpl.creatable === false ? ' disabled' : ''}>`

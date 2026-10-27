@@ -36,9 +36,14 @@ async function load() {
 
 /** 按路径回放夹具：`/list` → list_response，`/detail` → details[template_id]。 */
 function serve(fixture: typeof WS) {
-  postJson.mockImplementation(async (p: string, body: { template_id?: string }) => {
-    if (p.endsWith('/list')) return { code: 0, ...fixture.list_response };
-    const detail = fixture.details[body.template_id ?? ''];
+  postJson.mockImplementation(async (p: string, body: { content_id?: string; page?: number; size?: number }) => {
+    if (p.endsWith('/list')) {
+      const rows = fixture.list_response.list;
+      const size = Number(body.size) || 20;
+      const page = Number(body.page) || 1;
+      return { code: 0, ...fixture.list_response, total: rows.length, list: rows.slice((page - 1) * size, page * size) };
+    }
+    const detail = fixture.details[body.content_id ?? ''];
     if (!detail) throw Object.assign(new Error('not found'), { marketplaceCode: 1, hubErrorCode: 'CONTENT_NOT_FOUND' });
     return { code: 0, ...detail };
   });
@@ -62,13 +67,15 @@ afterEach(() => {
 });
 
 describe('template catalog › list', () => {
-  it('shows only published templates and gates on min_app_version', async () => {
+  it('keeps disabled rows but marks them not creatable, and gates on min_app_version', async () => {
     serve(WS);
     const { listTemplates } = await load();
     const res = await listTemplates(UID, 'workspace');
     expect(res.ok).toBe(true);
+    // Hub 目录保留停用行（`status: "disabled"`），客户端不隐藏、只标不可创建。
     expect(res.items.map((i) => [i.template_id, i.creatable, i.blocked_reason ?? null])).toEqual([
       ['ws-tpl-a', true, null],
+      ['ws-tpl-disabled', false, 'disabled'],
       ['ws-tpl-too-new', false, 'client_too_old'],
       ['ws-tpl-unknown', true, null],
     ]);
@@ -81,7 +88,7 @@ describe('template catalog › list', () => {
     const { listTemplates } = await load();
     const res = await listTemplates(UID, 'workspace');
     expect(res.items[0].name).toBe('Competitive Research');
-    expect(res.items[1].name).toBe('需要新版客户端的空间模板');
+    expect(res.items.find((i) => i.template_id === 'ws-tpl-too-new')?.name).toBe('需要新版客户端的空间模板');
   });
 
   it('does not call Hub when signed out', async () => {
@@ -100,7 +107,7 @@ describe('template catalog › list', () => {
       const flat = JSON.stringify(body);
       expect(flat).not.toContain(UID);
       expect(flat).not.toContain(tmpDir);
-      for (const key of Object.keys(body as object)) expect(['page', 'size', 'template_id']).toContain(key);
+      for (const key of Object.keys(body as object)) expect(['page', 'size', 'content_id']).toContain(key);
     }
   });
 
@@ -117,7 +124,11 @@ describe('template catalog › list', () => {
     postJson.mockRejectedValue(new Error('fetch failed: ECONNREFUSED'));
     const res = await listTemplates(UID, 'workspace');
     expect(res).toMatchObject({ ok: false, error: 'offline', from_cache: true });
-    expect(res.items.map((i) => i.template_id)).toEqual(['ws-tpl-a', 'ws-tpl-too-new', 'ws-tpl-unknown']);
+    expect(res.items.map((i) => i.template_id)).toEqual(['ws-tpl-a', 'ws-tpl-disabled', 'ws-tpl-too-new', 'ws-tpl-unknown']);
+    // 停用是服务端事实，不会被版本重算冲掉。
+    expect(res.items.find((i) => i.template_id === 'ws-tpl-disabled')).toMatchObject({
+      creatable: false, blocked_reason: 'disabled',
+    });
     expect(fs.existsSync(path.join(tmpDir, UID, 'local', 'marketplace', 'template-catalog-cache.json'))).toBe(true);
   });
 
@@ -208,11 +219,11 @@ describe('template catalog › detail mapping', () => {
     });
   });
 
-  it('treats weekday 7 as Sunday (0) and rejects broken schedules', async () => {
+  it('rejects weekday 7 and other broken schedules instead of correcting them', async () => {
     const { mapTaskTemplate } = await load();
-    const raw = (schedule: unknown) => ({ template_id: 't', version: '1', status: 'published', name: 'n', config: { content: 'c', schedule } });
-    expect(mapTaskTemplate(raw({ type: 'weekly', weekday: 7, hour: 9, minute: 0 }), 'zh')?.schedule)
-      .toEqual({ type: 'weekly', weekday: 0, hour: 9, minute: 0 });
+    const raw = (schedule: unknown) => ({ content_id: 't', version: '1', status: 'published', name: 'n', config: { content: 'c', schedule } });
+    // Hub 只发 0–6（0 = 周日），7 会被发布校验拒绝；客户端不再替它纠正成周日。
+    expect(mapTaskTemplate(raw({ type: 'weekly', weekday: 7, hour: 9, minute: 0 }), 'zh')).toBeNull();
     expect(mapTaskTemplate(raw({ type: 'weekly', weekday: 9, hour: 9, minute: 0 }), 'zh')).toBeNull();
     expect(mapTaskTemplate(raw({ type: 'hourly' }), 'zh')).toBeNull();
   });
@@ -226,11 +237,17 @@ describe('template catalog › detail mapping', () => {
     expect(await getTemplateDetail(UID, 'task', 'long')).toMatchObject({ ok: true, creatable: false, blocked_reason: 'content_too_long' });
   });
 
-  it('a disabled or unpublished template cannot be opened', async () => {
-    postJson.mockResolvedValue({ code: 0, template_id: 'd', version: '1', status: 'disabled' });
+  it('a disabled template still opens but cannot be created; a draft is not a template', async () => {
     const { getTemplateDetail } = await load();
-    expect(await getTemplateDetail(UID, 'workspace', 'd')).toEqual({ ok: false, error: 'disabled' });
-    postJson.mockResolvedValue({ code: 0, template_id: 'd', version: '1', status: 'draft' });
+    postJson.mockResolvedValue({
+      code: 0, content_id: 'd', version: '1', status: 'disabled', disabled: true,
+      name: { zh: '已下架模板' }, config: { goal: { zh: 'g' }, instructions: { zh: 'i' } },
+    });
+    // Hub 用 200 + disabled 表示下架，不是 404：已建实例还要靠它说明「来源已停用」。
+    expect(await getTemplateDetail(UID, 'workspace', 'd')).toMatchObject({
+      ok: true, creatable: false, blocked_reason: 'disabled',
+    });
+    postJson.mockResolvedValue({ code: 0, content_id: 'd', version: '1', status: 'draft' });
     expect(await getTemplateDetail(UID, 'workspace', 'd')).toEqual({ ok: false, error: 'invalid_template' });
   });
 
@@ -266,5 +283,38 @@ describe('template catalog › detail mapping', () => {
     await getTemplateDetail(UID, 'workspace', 'ws-tpl-a').catch(() => null);
     const after = candidates.map((p) => fs.readFileSync(p, 'utf8'));
     expect(after).toEqual(before);
+  });
+
+  it('pages through the catalog instead of trusting the default page size', async () => {
+    // Hub 默认 size=20、上限 100，total 是全量：不翻页会静默丢第 21 条以后。
+    const rows = Array.from({ length: 150 }, (_, i) => ({
+      content_id: 'tpl' + String(i).padStart(9, '0'),
+      version: '1', status: 'published', name: { zh: '模板' + i },
+    }));
+    postJson.mockImplementation(async (p: string, body: { size?: number; page?: number }) => {
+      if (!p.endsWith('/list')) throw new Error('unexpected path ' + p);
+      const size = Number(body.size) || 20;
+      const page = Number(body.page) || 1;
+      return { code: 0, total: rows.length, list: rows.slice((page - 1) * size, page * size) };
+    });
+    const { listTemplates } = await load();
+    const res = await listTemplates(UID, 'workspace');
+    expect(res.items).toHaveLength(150);
+    const calls = postJson.mock.calls.filter(([p]) => String(p).endsWith('/list'));
+    expect(calls.map(([, body]) => body.page)).toEqual([1, 2]);
+    for (const [, body] of calls) expect(body.size).toBe(100);
+  });
+
+  it('keeps Hub codes and client-local categories apart', async () => {
+    const { classifyCatalogError } = await load();
+    // Hub 线上码
+    expect(classifyCatalogError(Object.assign(new Error('x'), { hubErrorCode: 'NOT_FOUND' }))).toBe('not_found');
+    expect(classifyCatalogError(Object.assign(new Error('x'), { hubErrorCode: 'NOT_SUPPORTED' }))).toBe('not_supported');
+    expect(classifyCatalogError(Object.assign(new Error('x'), { hubErrorCode: 'UNAVAILABLE' }))).toBe('server_error');
+    // 请求体不合规是客户端自己的问题，归到服务端错误而不是模板非法
+    expect(classifyCatalogError(Object.assign(new Error('x'), { hubErrorCode: 'UNEXPECTED_FIELD' }))).toBe('server_error');
+    // 客户端本地合成：Hub 不返回 401/403，网络失败没有响应体
+    expect(classifyCatalogError(new Error('fetch failed: ECONNREFUSED'))).toBe('offline');
+    expect(classifyCatalogError(Object.assign(new Error('403'), { status: 403 }))).toBe('forbidden');
   });
 });

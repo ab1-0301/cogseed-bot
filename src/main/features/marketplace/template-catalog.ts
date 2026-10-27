@@ -24,7 +24,7 @@ export type TemplateType = 'workspace' | 'task';
 
 export type CatalogError = 'offline' | 'forbidden' | 'not_supported' | 'not_found' | 'disabled' | 'invalid_template' | 'server_error';
 
-export type TemplateBlockedReason = 'client_too_old' | 'content_too_long';
+export type TemplateBlockedReason = 'client_too_old' | 'content_too_long' | 'disabled';
 
 export interface TemplateSummary {
   template_id: string;
@@ -62,6 +62,10 @@ export type TemplateDetailResult =
 export const TASK_CONTENT_MAX_LEN = 8000;
 
 /** 【待冻结】路径按 Hub 对接说明 D1（两组 `list` / `detail`）。 */
+/** Hub 目录分页：默认 20、上限 100；按 `total` 翻页，另设页数上限防服务端异常时死循环。 */
+const CATALOG_PAGE_SIZE = 100;
+const MAX_CATALOG_PAGES = 20;
+
 const PATHS: Record<TemplateType, string> = {
   workspace: '/marketplace/workspace-templates',
   task: '/marketplace/scheduled-tasks',
@@ -132,7 +136,8 @@ function scheduleOf(raw: unknown): TaskTemplateSchedule | null {
     case 'one_time': return { type: 'one_time' };
     case 'daily': return hm ? { type: 'daily', hour, minute } : null;
     case 'weekly': {
-      const wd = raw.weekday === 7 ? 0 : raw.weekday;
+      // Hub 的 weekday 是 0–6（0 = 周日），7 会被发布校验拒绝；客户端不再替它纠正。
+      const wd = raw.weekday;
       return hm && Number.isInteger(wd) && (wd as number) >= 0 && (wd as number) <= 6 ? { type: 'weekly', weekday: wd as number, hour, minute } : null;
     }
     case 'monthly':
@@ -157,9 +162,15 @@ function projectDirOf(raw: unknown): TemplateProjectDirRequirement {
   return raw === 'optional' || raw === 'none' ? raw : 'required';
 }
 
+/** Hub 的身份字段是 `content_id`；客户端内部统一叫 `template_id`，只在这一层做映射。
+ *  兼容 `template_id` 只为让旧夹具还能跑，真实响应里只有 `content_id`。 */
+function templateIdOf(raw: Raw): string {
+  return str((raw as Raw & { content_id?: unknown }).content_id) || str(raw.template_id);
+}
+
 function base(raw: Raw, lang: string) {
   return {
-    template_id: str(raw.template_id),
+    template_id: templateIdOf(raw),
     version: str(raw.version),
     status: 'published' as const,
     ...(str(raw.min_app_version) ? { min_app_version: str(raw.min_app_version) } : {}),
@@ -169,7 +180,7 @@ function base(raw: Raw, lang: string) {
 }
 
 export function mapWorkspaceTemplate(raw: Raw, lang: string): WorkspaceTemplate | null {
-  if (raw.status !== 'published' || !str(raw.template_id)) return null;
+  if (!templateIdOf(raw)) return null;
   const config = isObj(raw.config) ? raw.config : {};
   const refs = refsByRole(raw.references);
   return {
@@ -184,7 +195,7 @@ export function mapWorkspaceTemplate(raw: Raw, lang: string): WorkspaceTemplate 
 }
 
 export function mapTaskTemplate(raw: Raw, lang: string): TaskTemplate | null {
-  if (raw.status !== 'published' || !str(raw.template_id)) return null;
+  if (!templateIdOf(raw)) return null;
   const config = isObj(raw.config) ? raw.config : {};
   const schedule = scheduleOf(config.schedule);
   if (!schedule) return null;
@@ -203,17 +214,22 @@ export function mapTaskTemplate(raw: Raw, lang: string): TaskTemplate | null {
 }
 
 function summaryOf(raw: Raw, lang: string, appVersion: string): TemplateSummary | null {
-  if (raw.status !== 'published' || !str(raw.template_id)) return null;
+  if (!templateIdOf(raw)) return null;
+  // Hub 目录保留停用行（`disabled: true` + `status: "disabled"`）：「模板下架」和
+  // 「网络失败」在用户侧必须能区分，所以客户端按状态判不可创建，而不是把行藏掉。
+  const disabled = raw.disabled === true || raw.status === 'disabled';
   const min = str(raw.min_app_version);
   const tooOld = !!min && !satisfiesMinAppVersion(appVersion, min);
   return {
-    template_id: str(raw.template_id),
+    template_id: templateIdOf(raw),
     name: text(raw.name, lang),
     summary: text(raw.summary, lang),
     version: str(raw.version),
     ...(min ? { min_app_version: min } : {}),
-    creatable: !tooOld,
-    ...(tooOld ? { blocked_reason: 'client_too_old' as const } : {}),
+    creatable: !tooOld && !disabled,
+    // 下架优先于版本：版本能靠升级解决，下架不能。
+    ...(disabled ? { blocked_reason: 'disabled' as const }
+      : (tooOld ? { blocked_reason: 'client_too_old' as const } : {})),
   };
 }
 
@@ -258,9 +274,19 @@ export async function listTemplates(uid: string, type: TemplateType): Promise<Te
   const lang = getLanguage();
   const appVersion = currentAppVersion();
   try {
-    const res = await postJson<{ list?: unknown }>(`${PATHS[type]}/list`, { page: 1, size: 100 });
-    const items = (Array.isArray(res.list) ? res.list : [])
-      .filter(isObj).map((raw) => summaryOf(raw, lang, appVersion)).filter((x): x is TemplateSummary => !!x);
+    const items: TemplateSummary[] = [];
+    // Hub 默认 size=20、上限 100，`total` 不受分页影响：必须按 total 翻页，
+    // 否则第 21 条以后会静默不返回（联调末期最难发现的坑）。
+    for (let page = 1; page <= MAX_CATALOG_PAGES; page++) {
+      const res = await postJson<{ list?: unknown; total?: unknown }>(`${PATHS[type]}/list`, { page, size: CATALOG_PAGE_SIZE });
+      const rows = (Array.isArray(res.list) ? res.list : []).filter(isObj);
+      for (const raw of rows) {
+        const item = summaryOf(raw, lang, appVersion);
+        if (item) items.push(item);
+      }
+      const total = Number(res.total);
+      if (!rows.length || (Number.isFinite(total) && items.length >= total) || rows.length < CATALOG_PAGE_SIZE) break;
+    }
     await writeCache(uid, type, items);
     return { ok: true, items };
   } catch (err) {
@@ -270,6 +296,7 @@ export async function listTemplates(uid: string, type: TemplateType): Promise<Te
     // 缓存里的门槛按当前客户端版本重算：客户端升级后不应继续显示「需要更新」。
     const items = (cached?.items ?? []).map((it) => {
       const tooOld = !!it.min_app_version && !satisfiesMinAppVersion(appVersion, it.min_app_version);
+      if (it.blocked_reason === 'disabled') return it;
       const { blocked_reason: _drop, ...rest } = it;
       return { ...rest, creatable: !tooOld, ...(tooOld ? { blocked_reason: 'client_too_old' as const } : {}) };
     });
@@ -283,16 +310,23 @@ export async function getTemplateDetail(uid: string, type: TemplateType, templat
   const lang = getLanguage();
   let raw: Raw;
   try {
-    raw = await postJson<Raw>(`${PATHS[type]}/detail`, { template_id: templateId });
+    // Hub 请求体严格校验：契约外字段会 UNEXPECTED_FIELD，所以只能用 content_id。
+    raw = await postJson<Raw>(`${PATHS[type]}/detail`, { content_id: templateId });
   } catch (err) {
     return { ok: false, error: classifyCatalogError(err) };
   }
-  if (raw.status === 'disabled') return { ok: false, error: 'disabled' };
   const template = type === 'workspace' ? mapWorkspaceTemplate(raw, lang) : mapTaskTemplate(raw, lang);
   if (!template) return { ok: false, error: 'invalid_template' };
   const risk = 'instructions' in template
     ? [...prefilterInstructionText(template.goal, 'goal'), ...prefilterInstructionText(template.instructions, 'instructions')]
     : prefilterInstructionText(template.content, 'content');
+  // 契约里只会出现 published / disabled；其它取值（草稿、脏数据）按「模板不可用」处理。
+  const status = str(raw.status) || (raw.disabled === true ? 'disabled' : 'published');
+  if (status !== 'published' && status !== 'disabled') return { ok: false, error: 'invalid_template' };
+  const disabled = raw.disabled === true || status === 'disabled';
+  if (disabled) {
+    return { ok: true, template, creatable: false, blocked_reason: 'disabled', risk };
+  }
   const min = template.min_app_version;
   if (min && !satisfiesMinAppVersion(currentAppVersion(), min)) {
     return { ok: true, template, creatable: false, blocked_reason: 'client_too_old', risk };

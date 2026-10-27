@@ -151,3 +151,21 @@
 - 8000 字上限从「截断」改成「拒绝」，影响所有任务创建（FR-042 的字面要求）。
 - 断网判断用 `navigator.onLine`，网卡在线但实际断网时仍会走到安装失败。
 
+## Hub 答复（2026-10-27）后的对齐改动
+
+Hub 的逐项答复指出 5 处「客户端假设与实现相反」，已全部落地（不等契约冻结）：
+
+| 改动 | 位置 | 验证 |
+|---|---|---|
+| 请求体字段 `template_id` → `content_id`；响应转内部名 | `template-catalog.ts::templateIdOf` | 请求体用例只允许 `page`/`size`/`content_id` |
+| 列表保留停用行，标 `creatable:false` + `blocked_reason:'disabled'`；下架优先于版本 | `summaryOf` | 列表用例 + 离线缓存不退化成版本原因 |
+| 详情对停用返回 `ok:true, creatable:false`，草稿等仍 `invalid_template` | `getTemplateDetail` | 详情用例 |
+| 分页：`size:100` + 按 `total` 翻页（页数上限 20） | `listTemplates` | 150 行用例断言翻到第 2 页 |
+| 去掉 `weekday 7 → 0` 兼容；7 判非法 | `scheduleOf` | 用例改为 7 与 9 都返回 null |
+| 错误码分两栏：Hub 线上码 / 客户端本地码 | `classifyCatalogError` | 新增用例分别断言 |
+| 渲染层：停用卡片显示「已下架」而不是「需要更新客户端」 | `workspace.js` / `auto.js` | 两个渲染层契约测试 |
+
+验证：`typecheck`、`lint` 通过；S5 定向 118 个用例通过。
+
+**仍未关闭**（Hub 侧）：契约冻结（D1/D2/D4）、读路径集成用例、test 环境、种子数据、错误回放脚本；客户端侧：真机走查、T050 样式确认。
+

@@ -2,72 +2,133 @@
   "list_response": {
     "list": [
       {
-        "template_id": "ws-tpl-a",
+        "content_id": "ws-tpl-a",
         "version": "1.0.0",
         "status": "published",
         "min_app_version": "1.4.0",
-        "name": { "zh": "竞品研究空间", "en": "Competitive Research" },
-        "summary": { "zh": "跟踪竞品动态并定期输出对比结论" }
+        "name": {
+          "zh": "竞品研究空间",
+          "en": "Competitive Research"
+        },
+        "summary": {
+          "zh": "跟踪竞品动态并定期输出对比结论"
+        }
       },
       {
-        "template_id": "ws-tpl-disabled",
+        "content_id": "ws-tpl-disabled",
         "version": "1.0.0",
         "status": "disabled",
-        "name": { "zh": "已下架的空间模板" },
-        "summary": { "zh": "停用后客户端不展示" }
+        "name": {
+          "zh": "已下架的空间模板"
+        },
+        "summary": {
+          "zh": "停用后客户端不展示"
+        }
       },
       {
-        "template_id": "ws-tpl-too-new",
+        "content_id": "ws-tpl-too-new",
         "version": "1.0.0",
         "status": "published",
         "min_app_version": "99.0.0",
-        "name": { "zh": "需要新版客户端的空间模板" },
-        "summary": { "zh": "客户端版本过低时可见但不可创建" }
+        "name": {
+          "zh": "需要新版客户端的空间模板"
+        },
+        "summary": {
+          "zh": "客户端版本过低时可见但不可创建"
+        }
       },
       {
-        "template_id": "ws-tpl-unknown",
+        "content_id": "ws-tpl-unknown",
         "version": "1.0.0",
         "status": "published",
-        "name": { "zh": "含未知引用的空间模板" },
-        "summary": { "zh": "未知 kind / availability 按不可用处理" }
+        "name": {
+          "zh": "含未知引用的空间模板"
+        },
+        "summary": {
+          "zh": "未知 kind / availability 按不可用处理"
+        }
       }
     ]
   },
   "details": {
     "ws-tpl-a": {
-      "template_id": "ws-tpl-a",
+      "content_id": "ws-tpl-a",
       "version": "1.0.0",
       "status": "published",
       "min_app_version": "1.4.0",
-      "name": { "zh": "竞品研究空间", "en": "Competitive Research" },
+      "name": {
+        "zh": "竞品研究空间",
+        "en": "Competitive Research"
+      },
       "config": {
-        "goal": { "zh": "持续掌握{{competitor}}的产品动态" },
-        "instructions": { "zh": "关注{{competitor}}在{{market}}的新品与定价，每周输出一份对比结论。" },
+        "goal": {
+          "zh": "持续掌握{{competitor}}的产品动态"
+        },
+        "instructions": {
+          "zh": "关注{{competitor}}在{{market}}的新品与定价，每周输出一份对比结论。"
+        },
         "project_dir": "required"
       },
       "fill_ins": [
-        { "id": "competitor", "label_zh": "竞品名称", "hint": "例如：某某公司" },
-        { "id": "market", "label_zh": "关注的市场" }
+        {
+          "id": "competitor",
+          "label_zh": "竞品名称",
+          "hint": "例如：某某公司"
+        },
+        {
+          "id": "market",
+          "label_zh": "关注的市场"
+        }
       ],
       "references": [
-        { "source": "builtin", "kind": "role_template", "id": "student", "role": "role", "availability": "available" },
-        { "source": "hub", "kind": "skill", "id": "aaaaaaaaaaa1", "role": "extra", "availability": "available" }
+        {
+          "source": "builtin",
+          "kind": "role_template",
+          "id": "student",
+          "role": "role",
+          "availability": "available"
+        },
+        {
+          "source": "hub",
+          "kind": "skill",
+          "id": "aaaaaaaaaaa1",
+          "role": "extra",
+          "availability": "available"
+        }
       ]
     },
     "ws-tpl-unknown": {
-      "template_id": "ws-tpl-unknown",
+      "content_id": "ws-tpl-unknown",
       "version": "1.0.0",
       "status": "published",
-      "name": { "zh": "含未知引用的空间模板" },
+      "name": {
+        "zh": "含未知引用的空间模板"
+      },
       "config": {
-        "goal": { "zh": "未知引用" },
-        "instructions": { "zh": "未知引用" },
+        "goal": {
+          "zh": "未知引用"
+        },
+        "instructions": {
+          "zh": "未知引用"
+        },
         "project_dir": "none"
       },
       "fill_ins": [],
       "references": [
-        { "source": "hub", "kind": "workflow", "id": "bbbbbbbbbbb1", "role": "extra", "availability": "available" },
-        { "source": "hub", "kind": "skill", "id": "bbbbbbbbbbb2", "role": "extra", "availability": "quarantined" }
+        {
+          "source": "hub",
+          "kind": "workflow",
+          "id": "bbbbbbbbbbb1",
+          "role": "extra",
+          "availability": "available"
+        },
+        {
+          "source": "hub",
+          "kind": "skill",
+          "id": "bbbbbbbbbbb2",
+          "role": "extra",
+          "availability": "quarantined"
+        }
       ]
     }
   }
