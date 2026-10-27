@@ -692,10 +692,88 @@ const _AUTO_TEMPLATES = [
   { id: 'blank',         icon: 'plus',           schedule: null },
 ];
 
+// ─── S5：Hub 任务模板 ─────────────────────────────────────────────────
+// 平台模板与内置示例同一组、不打来源标签（FR-003）；未登录 / Hub 不支持 / 断网
+// 只影响平台模板，内置的 7 个示例照常可用（FR-034）。
+
+let _taskTplState = {
+  loaded: false, loading: false, items: [], signedOut: false, hidden: false, fromCache: false, error: null,
+};
+/** 从 Hub 模板打开的新建表单上下文；普通新建为 null。 */
+let _taskTplCtx = null;
+
+function _autoNewRequestId() {
+  const rnd = (crypto && typeof crypto.randomUUID === 'function')
+    ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+    : Math.random().toString(36).slice(2, 18);
+  return rnd;
+}
+
+async function _ensureTaskTemplates(force) {
+  if (_taskTplState.loading || (_taskTplState.loaded && !force)) return;
+  _taskTplState.loading = true;
+  let next;
+  try {
+    const res = await window.cogseed.invoke('templates.catalog.list', { type: 'task' });
+    next = {
+      loaded: true, loading: false,
+      items: Array.isArray(res && res.items) ? res.items : [],
+      signedOut: !!(res && res.signed_out),
+      hidden: !!(res && res.hidden),
+      fromCache: !!(res && res.from_cache),
+      error: (res && res.error) || null,
+    };
+  } catch (err) {
+    next = {
+      loaded: true, loading: false, items: [], signedOut: false, hidden: false,
+      fromCache: false, error: (err && err.message) || 'network',
+    };
+  }
+  _taskTplState = next;
+  const tplEl = document.getElementById('auto-templates');
+  if (tplEl && !tplEl.hidden) _autoRenderTemplates(tplEl, { compact: tplEl.classList.contains('is-compact') });
+}
+
+function _autoHubNoteHtml() {
+  const st = _taskTplState;
+  if (st.hidden) return '';
+  let key = '';
+  if (st.signedOut) key = 'auto.hub_login_hint';
+  else if (st.error) key = 'auto.hub_error';
+  else if (st.fromCache) key = 'auto.hub_cached';
+  if (!key) return '';
+  return `<p class="auto-hub-note" data-auto-hub-note="${escapeHtml(st.error || (st.signedOut ? 'signed_out' : 'cached'))}">${escapeHtml(t(key))}</p>`;
+}
+
+function _autoHubCardsHtml() {
+  const st = _taskTplState;
+  if (st.hidden || !st.items.length) return '';
+  const iconHtml = (name, cls) => (typeof uiIconHtml === 'function' ? uiIconHtml(name, cls) : '');
+  return st.items.map((tpl) => {
+    const id = String(tpl.template_id || '');
+    const name = escapeHtml(tpl.name || id);
+    const desc = escapeHtml(tpl.summary || '');
+    const meta = tpl.creatable === false
+      ? `<span class="auto-tpl-card-meta">${escapeHtml(t('auto.hub_unusable'))}</span>`
+      : '';
+    return `<button type="button" class="auto-tpl-card ui-resource-card" data-auto-tpl="hub:${escapeHtml(id)}"${tpl.creatable === false ? ' disabled' : ''}>`
+      + `<span class="auto-tpl-card-ico">${iconHtml('clipboard-list', 'auto-tpl-ico')}</span>`
+      + `<span class="auto-tpl-card-body">`
+      + `<span class="auto-tpl-card-name">${name}</span>`
+      + `<span class="auto-tpl-card-desc">${desc}</span>`
+      + meta
+      + `</span></button>`;
+  }).join('');
+}
+
 /** Open the create dialog and pre-fill it from a starter template.
  *  Always stays in create mode (never touches `_autoEditingTaskId`), so
  *  the eventual submit creates a brand-new task rather than editing one. */
 function _autoApplyTemplate(tplId) {
+  if (typeof tplId === 'string' && tplId.startsWith('hub:')) {
+    void _autoApplyHubTemplate(tplId.slice(4));
+    return;
+  }
   const tpl = _AUTO_TEMPLATES.find((x) => x && x.id === tplId) || null;
   // Blank (and any unknown id) → plain create form, no pre-fill.
   openAutoTaskDialog({});
@@ -715,6 +793,184 @@ function _autoApplyTemplate(tplId) {
   if (s.type === 'weekly' && _autoWeekdaySel) _autoWeekdaySel.setValue(String(s.weekday));
   if (s.type === 'monthly' && _autoMonthlyDaySel) _autoMonthlyDaySel.setValue(String(s.day));
   _autoTrackClick('auto_template_pick', { template_id: tpl.id });
+}
+
+// ─── S5：从 Hub 任务模板新建 ───────────────────────────────────────────
+
+const _AUTO_FILL_RE = /【[^】]*】/g;
+
+function _autoFillIns(text) {
+  const out = [];
+  const src = String(text || '');
+  _AUTO_FILL_RE.lastIndex = 0;
+  let m;
+  while ((m = _AUTO_FILL_RE.exec(src))) {
+    const label = m[0].slice(1, -1);
+    if (label && !out.includes(label)) out.push(label);
+  }
+  return out;
+}
+
+/** 把光标/选区落到第一处留空上，让用户直接改（不弹二次确认）。 */
+function _autoSelectFillIn(ta, label) {
+  if (!ta || !label) return;
+  const src = String(ta.value || '');
+  const at = src.indexOf('【' + label + '】');
+  if (at < 0) { ta.focus(); return; }
+  ta.focus();
+  ta.setSelectionRange(at, at + label.length + 2);
+}
+
+function _autoRenderTemplateRisk() {
+  const ta = document.getElementById('auto-task-input');
+  if (!ta) return;
+  const host = ta.closest('.auto-composer') || ta.parentElement;
+  if (!host) return;
+  let el = document.getElementById('auto-hub-risk');
+  if (!el) {
+    el = document.createElement('p');
+    el.id = 'auto-hub-risk';
+    el.className = 'auto-hub-risk';
+    el.setAttribute('aria-live', 'polite');
+    host.appendChild(el);
+  }
+  const risk = (_taskTplCtx && _taskTplCtx.risk) || [];
+  el.hidden = !risk.length;
+  el.textContent = risk.length
+    ? t('auto.hub_risk', { count: risk.length }) + risk.slice(0, 3).map((r) => '「' + String(r.text || '') + '」').join('')
+    : '';
+}
+
+async function _autoApplyHubTemplate(templateId) {
+  let res = null;
+  try {
+    res = await window.cogseed.invoke('templates.catalog.detail', { type: 'task', template_id: templateId });
+  } catch (err) {
+    res = null;
+  }
+  if (!res || !res.ok) {
+    await uiAlert(t('auto.hub_template_failed'));
+    return;
+  }
+  if (res.blocked_reason === 'client_too_old') { await uiAlert(t('auto.tpl_client_too_old')); return; }
+  if (res.blocked_reason === 'content_too_long') { await uiAlert(t('auto.tpl_too_long')); return; }
+  const tpl = res.template || {};
+  openAutoTaskDialog({});
+  _taskTplCtx = { template: tpl, risk: Array.isArray(res.risk) ? res.risk : [], requestId: _autoNewRequestId() };
+  // 内容与标签：先 chips 后正文；提交时 chatUseMessagePartsFromText 会解析回 message_parts。
+  const parts = [
+    ...(tpl.skills || []).map((r) => ({ type: 'use', kind: 'skill', id: r.id, name: r.id })),
+    ...(tpl.connector_types || []).map((id) => ({ type: 'use', kind: 'connector', id, name: id })),
+    { type: 'text', text: String(tpl.content || '') },
+  ];
+  const text = (typeof chatUseTextFromMessageParts === 'function')
+    ? chatUseTextFromMessageParts(parts)
+    : String(tpl.content || '');
+  _autoSetComposerValue(text || String(tpl.content || ''));
+  const titleInput = document.getElementById('auto-title-input');
+  if (titleInput) {
+    titleInput.value = String(tpl.title || '');
+    if (typeof window.enforceNameLimitOnControl === 'function') window.enforceNameLimitOnControl(titleInput);
+  }
+  const sched = tpl.schedule || { type: 'daily', hour: 9, minute: 0 };
+  if (_autoFreqSel) _autoFreqSel.setValue(sched.type || 'daily');
+  _autoSyncFreqRows(sched.type || 'daily');
+  if (Number.isInteger(sched.hour) && _autoHourSel) _autoHourSel.setValue(String(sched.hour));
+  if (Number.isInteger(sched.minute) && _autoMinuteSel) _autoMinuteSel.setValue(String(sched.minute));
+  if (sched.type === 'weekly' && _autoWeekdaySel) _autoWeekdaySel.setValue(String(sched.weekday));
+  if (sched.type === 'monthly' && _autoMonthlyDaySel) _autoMonthlyDaySel.setValue(String(sched.day));
+  if (sched.type === 'one_time') {
+    // 单次模板由用户重选日期（P7）；不给默认值，避免沿用模板里的过期时间。
+    const dateInput = document.getElementById('auto-date-input');
+    if (dateInput) dateInput.value = '';
+  }
+  _autoRenderTemplateRisk();
+  _autoTrackClick('auto_template_pick', { template_id: 'hub:' + templateId });
+}
+
+/** Hub 任务模板的执行前门：留空 → 依赖 → 连接器 → 来源字段。
+ *  返回 `null` 表示用户取消；返回 `{}` 表示普通（手建）任务。 */
+async function _autoTaskTemplateGate(type, content, ta, dateInput, hm) {
+  const ctx = _taskTplCtx;
+  if (!ctx) return {};
+  const tpl = ctx.template || {};
+
+  const left = _autoFillIns(content);
+  if (left.length) {
+    _autoSetFormError(t('auto.fill_required', { label: left[0] }), ta);
+    _autoSelectFillIn(ta, left[0]);
+    return null;
+  }
+  if (type === 'one_time') {
+    const raw = dateInput ? String(dateInput.value || '').trim() : '';
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+    const target = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), hm.hour, hm.minute, 0, 0) : null;
+    if (!target || Number.isNaN(target.getTime())) {
+      _autoSetFormError(t('auto.pick_date'), dateInput);
+      if (dateInput) dateInput.focus();
+      return null;
+    }
+    if (target.getTime() <= Date.now()) {
+      _autoSetFormError(t('auto.pick_future_date'), dateInput);
+      if (dateInput) dateInput.focus();
+      return null;
+    }
+  }
+
+  let refs = [
+    ...(tpl.execution_agent ? [tpl.execution_agent] : []),
+    ...(tpl.skills || []),
+  ];
+  let connectorTypes = (tpl.connector_types || []).slice();
+  const resolve = async () => {
+    const res = await window.cogseed.invoke('templates.refs.resolve', { refs, connector_types: connectorTypes });
+    return { items: (res && res.items) || [], connectors: (res && res.connectors) || [] };
+  };
+  let resolved = await resolve();
+  const what = t('auto.what_task');
+
+  const split = window.TemplateInstall.splitResolution(resolved.items);
+  if (split.unavailable.length) {
+    const choice = await window.TemplateInstall.confirmDropUnavailable(split.unavailable, { what });
+    if (choice !== 'drop') return null;
+    const dropRefs = new Set(split.unavailable.map((u) => `${u.ref.kind}:${u.ref.id}`));
+    refs = refs.filter((r) => !dropRefs.has(`${r.kind}:${r.id}`));
+    const dropConnectors = new Set(split.unavailable.filter((u) => u.ref.kind === 'connector').map((u) => u.ref.id));
+    connectorTypes = connectorTypes.filter((c) => !dropConnectors.has(c));
+    resolved = await resolve();
+  }
+  if (split.toInstall.length) {
+    await window.TemplateInstall.installAndCreate({
+      toInstall: split.toInstall,
+      what,
+      onCreate: async () => { resolved = await resolve(); },
+    });
+    resolved = await resolve();
+    const stillMissing = resolved.items.filter((i) => i.state === 'needs_fetch' || i.state === 'missing');
+    if (stillMissing.length) {
+      _autoSetFormError(t('auto.install_incomplete'), ta);
+      return null;
+    }
+  }
+
+  const notReady = (resolved.connectors || []).filter((c) => c.state !== 'ready');
+  if (notReady.length) {
+    _autoSetFormError(t('auto.connector_needed'), ta);
+    return null;
+  }
+
+  return {
+    template_origin: {
+      template_id: String(tpl.template_id || ''),
+      version: String(tpl.version || ''),
+      request_id: ctx.requestId,
+    },
+    requirements: {
+      ...(tpl.execution_agent ? { agent: tpl.execution_agent } : {}),
+      skills: refs.filter((r) => r.kind === 'skill'),
+      connector_types: connectorTypes,
+    },
+  };
 }
 
 function _autoBindPageActions(container) {
@@ -803,7 +1059,10 @@ function _autoRenderTemplates(container, opts = {}) {
   }).join('');
   const head = `<div class="auto-tpl-subhead">${escapeHtml(t('auto.templates_more'))}</div>`;
   container.classList.toggle('is-compact', compact);
-  container.innerHTML = head + `<div class="auto-tpl-grid ui-resource-grid">${cards}</div>`;
+  container.innerHTML = head
+    + `<div class="auto-tpl-grid ui-resource-grid">${cards}${_autoHubCardsHtml()}</div>`
+    + _autoHubNoteHtml();
+  if (!_taskTplState.loaded) void _ensureTaskTemplates();
   if (typeof hydrateUiIcons === 'function') hydrateUiIcons(container);
   container.querySelectorAll('[data-auto-tpl]').forEach((btn) => {
     btn.addEventListener('click', () => _autoApplyTemplate(btn.getAttribute('data-auto-tpl')));
@@ -1871,6 +2130,10 @@ function _autoResetForm() {
  *                    Project-detail uses this to refresh its list. */
 function openAutoTaskDialog(opts = {}) {
   if (!_autoFormMounted) _mountAutoForm();
+  // 普通新建 / 编辑一律清掉模板上下文；模板入口在 open 之后重新设置。
+  _taskTplCtx = null;
+  const staleRisk = document.getElementById('auto-hub-risk');
+  if (staleRisk) staleRisk.hidden = true;
   _refreshAutoSyncNotice().catch(() => {});
   _autoSetFormError('');
   _autoSetSubmitBusy(false);
@@ -2029,6 +2292,9 @@ async function _autoSubmitForm() {
     return;
   }
 
+  const hubExtra = await _autoTaskTemplateGate(type, content, ta, dateInput, { hour, minute });
+  if (!hubExtra) return;
+
   const projectId = _autoSelectedProjectId();
   const isUpdate = !!_autoEditingTaskId;
   if (_autoCurrentAttachments.some((a) => a && a.status === 'uploading')) {
@@ -2074,6 +2340,8 @@ async function _autoSubmitForm() {
       ...(skillField ? { skill: skillField } : (_autoEditingTaskId ? { skill: null } : {})),
       ...(connectorField ? { connector: connectorField } : (_autoEditingTaskId ? { connector: null } : {})),
       ...(projectId ? { project_id: projectId } : (_autoEditingTaskId ? { project_id: null } : {})),
+      ...(hubExtra.template_origin ? { template_origin: hubExtra.template_origin } : {}),
+      ...(hubExtra.requirements ? { requirements: hubExtra.requirements } : {}),
       ...(attachmentNames.length ? { attachments: attachmentNames } : (_autoEditingTaskId ? { attachments: [] } : {})),
       // Carry the pre-allocated draft id (or current task id when editing) so
       // the backend adopts it — the already-uploaded files live under

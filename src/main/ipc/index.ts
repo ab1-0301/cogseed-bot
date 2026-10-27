@@ -2007,8 +2007,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { tasks };
   },
 
-  'autoTasks.create': async ({ id, content, message_parts, schedule, title, enabled, recipient, skill, connector, project_id, attachments }, ctx) => {
+  'autoTasks.create': async ({ id, content, message_parts, schedule, title, enabled, recipient, skill, connector, project_id, attachments, template_origin, requirements }, ctx) => {
     const result = await autoTasks.createTask(ctx.userId, {
+      // S5：模板任务来源与依赖声明；形状由 features 侧校验，这里只透传。
+      ...(template_origin && typeof template_origin === 'object' ? { template_origin } : {}),
+      ...(requirements && typeof requirements === 'object' ? { requirements } : {}),
       ...(typeof id === 'string' && id ? { id } : {}),
       content: typeof content === 'string' ? content : '',
       message_parts: Array.isArray(message_parts) ? message_parts : undefined,

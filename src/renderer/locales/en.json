@@ -12032,5 +12032,19 @@
   "templates.install_title": "{count} item(s) to install",
   "templates.install_desc": "The {what} is created automatically once they're installed.",
   "templates.install_unavailable": "Can't install right now",
-  "templates.install_not_found": "Not found on the platform"
+  "templates.install_not_found": "Not found on the platform",
+  "auto.hub_login_hint": "Sign in to see more platform task templates; the built-in examples still work.",
+  "auto.hub_error": "Platform task templates are unavailable right now; the built-in examples still work.",
+  "auto.hub_cached": "Showing the platform task templates fetched last time.",
+  "auto.hub_unusable": "Unavailable",
+  "auto.hub_risk": "{count} parts of this template need a look:",
+  "auto.hub_template_failed": "This template could not be opened. Please try again later.",
+  "auto.tpl_client_too_old": "This template needs a newer client version.",
+  "auto.tpl_too_long": "The template content is too long to save.",
+  "auto.fill_required": "Fill in “{label}” before creating.",
+  "auto.pick_date": "Pick a date for the task.",
+  "auto.pick_future_date": "Pick a time in the future.",
+  "auto.install_incomplete": "Some items are still not installed, so the task cannot be created yet.",
+  "auto.connector_needed": "A connector this template needs is not connected. Connect or re-authorize it first.",
+  "auto.what_task": "task"
 }

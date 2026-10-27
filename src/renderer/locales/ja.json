@@ -9366,5 +9366,19 @@
   "templates.install_title": "あと {count} 件のインストールが必要です",
   "templates.install_desc": "インストールが終わると{what}が自動で作成されます。",
   "templates.install_unavailable": "現在インストールできません",
-  "templates.install_not_found": "プラットフォームに見つかりません"
+  "templates.install_not_found": "プラットフォームに見つかりません",
+  "auto.hub_login_hint": "ログインするとプラットフォームのタスクテンプレートが表示されます。組み込みのサンプルはそのまま使えます。",
+  "auto.hub_error": "プラットフォームのタスクテンプレートを取得できません。組み込みのサンプルはそのまま使えます。",
+  "auto.hub_cached": "前回取得したプラットフォームのタスクテンプレートを表示しています。",
+  "auto.hub_unusable": "利用できません",
+  "auto.hub_risk": "このテンプレートには確認が必要な箇所が {count} 件あります：",
+  "auto.hub_template_failed": "このテンプレートを開けませんでした。しばらくしてからお試しください。",
+  "auto.tpl_client_too_old": "このテンプレートを使うにはクライアントの更新が必要です。",
+  "auto.tpl_too_long": "テンプレートの内容が長すぎるため保存できません。",
+  "auto.fill_required": "作成する前に「{label}」を入力してください。",
+  "auto.pick_date": "タスクの日付を選択してください。",
+  "auto.pick_future_date": "将来の日時を選択してください。",
+  "auto.install_incomplete": "まだインストールできていない項目があるため作成できません。",
+  "auto.connector_needed": "テンプレートが必要とするコネクタが接続されていません。先に接続するか再認可してください。",
+  "auto.what_task": "タスク"
 }

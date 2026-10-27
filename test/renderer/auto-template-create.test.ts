@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+// S5：用 Hub 任务模板新建定时任务（spec US2）。源码级契约，风格同
+// workspace-template-create.test.ts；真实交互留给 Chromium fixture 与真机走查。
+
+const root = path.join(__dirname, '../../src/renderer');
+const auto = fs.readFileSync(path.join(root, 'modules/auto.js'), 'utf8');
+const locales = Object.fromEntries(['zh', 'en', 'ja', 'pt'].map((lang) => [
+  lang, JSON.parse(fs.readFileSync(path.join(root, `locales/${lang}.json`), 'utf8')) as Record<string, string>,
+]));
+
+describe('S5 › 从 Hub 任务模板新建', () => {
+  it('merges platform templates into the starter grid without a source label and keeps the built-ins', () => {
+    // 平台卡片进同一个 `auto-tpl-grid`，用 `data-auto-tpl="hub:<id>"` 区分，不加标签。
+    expect(auto).toContain('_autoHubCardsHtml()');
+    expect(auto).toContain('data-auto-tpl="hub:');
+    expect(auto).toContain('auto-tpl-grid ui-resource-grid">${cards}${_autoHubCardsHtml()}');
+    // 7 个内置示例 + 空白保持不变。
+    expect(auto).toMatch(/tech_news[\s\S]*daily_wrapup[\s\S]*meeting_prep[\s\S]*meeting_digest[\s\S]*weekly_report[\s\S]*project_health[\s\S]*monthly_admin[\s\S]*blank/);
+    expect(auto).not.toMatch(/auto-tpl-card-source/);
+  });
+
+  it('prefills content, skill and connector chips through message_parts', () => {
+    expect(auto).toContain('chatUseTextFromMessageParts(parts)');
+    expect(auto).toContain("kind: 'skill', id: r.id, name: r.id");
+    expect(auto).toContain("kind: 'connector', id, name: id");
+    expect(auto).toContain("_autoSetComposerValue(text || String(tpl.content || ''))");
+  });
+
+  it('blocks create while the template still has fill-ins and selects the first one', () => {
+    expect(auto).toContain('const _AUTO_FILL_RE = /【[^】]*】/g;');
+    expect(auto).toContain('if (left.length) {');
+    expect(auto).toContain("_autoSetFormError(t('auto.fill_required', { label: left[0] }), ta);");
+    expect(auto).toContain('_autoSelectFillIn(ta, left[0]);');
+    expect(auto).toContain('ta.setSelectionRange(at, at + label.length + 2);');
+  });
+
+  it('leaves a one-time template date empty and blocks a missing or past date', () => {
+    expect(auto).toContain("if (sched.type === 'one_time')");
+    expect(auto).toContain('if (dateInput) dateInput.value = \'\';');
+    expect(auto).toContain("_autoSetFormError(t('auto.pick_date'), dateInput);");
+    expect(auto).toContain("_autoSetFormError(t('auto.pick_future_date'), dateInput);");
+    expect(auto).toContain('if (target.getTime() <= Date.now())');
+  });
+
+  it('asks the user to connect a connector that is not ready instead of creating', () => {
+    expect(auto).toContain("const notReady = (resolved.connectors || []).filter((c) => c.state !== 'ready');");
+    expect(auto).toContain("_autoSetFormError(t('auto.connector_needed'), ta);");
+    // 连接器不能从界面加：模板没带就没有入口。
+    expect(auto).not.toMatch(/data-auto-add-connector|connector-picker-add/);
+  });
+
+  it('lets the user create without Hub content that has been disabled', () => {
+    expect(auto).toContain('window.TemplateInstall.confirmDropUnavailable(split.unavailable, { what })');
+    expect(auto).toContain('const dropRefs = new Set(split.unavailable.map((u) => `${u.ref.kind}:${u.ref.id}`));');
+    expect(auto).toContain('refs = refs.filter((r) => !dropRefs.has(`${r.kind}:${r.id}`));');
+  });
+
+  it('marks risky template text from the catalog detail', () => {
+    expect(auto).toContain("t('auto.hub_risk', { count: risk.length })");
+    expect(auto).toContain("el.className = 'auto-hub-risk';");
+  });
+
+  it('creates once with the template origin and derived requirements', () => {
+    expect(auto).toContain("request_id: ctx.requestId");
+    expect(auto).toContain('...(hubExtra.template_origin ? { template_origin: hubExtra.template_origin } : {})');
+    expect(auto).toContain('...(hubExtra.requirements ? { requirements: hubExtra.requirements } : {})');
+    expect(auto).toContain('skills: refs.filter((r) => r.kind === \'skill\'),');
+    expect(auto).toContain('connector_types: connectorTypes,');
+  });
+
+  it('adds no extra summary row for the next run or requirements', () => {
+    // 评审会 M4：不加「下次执行 / 需要」展示行。
+    expect(auto).not.toMatch(/auto\.next_run|auto\.requirements_row/);
+    expect(auto).not.toContain('auto-tpl-next-run');
+  });
+
+  it('every new string exists in all four locales', () => {
+    const keys = [
+      'auto.hub_login_hint', 'auto.hub_error', 'auto.hub_cached', 'auto.hub_unusable',
+      'auto.hub_risk', 'auto.hub_template_failed', 'auto.tpl_client_too_old', 'auto.tpl_too_long',
+      'auto.fill_required', 'auto.pick_date', 'auto.pick_future_date', 'auto.install_incomplete',
+      'auto.connector_needed', 'auto.what_task',
+    ];
+    for (const lang of ['zh', 'en', 'ja', 'pt']) {
+      for (const key of keys) {
+        expect(locales[lang][key], `${lang}:${key}`).toBeTruthy();
+      }
+    }
+  });
+});

@@ -42,6 +42,7 @@ import {
   listTasks,
   nextDueAtForTest,
   runTaskNow,
+  setTaskEnabled,
   stopScheduler,
   subscribeFires,
   updateTask,
@@ -1280,5 +1281,106 @@ describe('auto_tasks › messaging recipient（方案 A：主页会话投递）'
     });
     expect(dispatchRuntime.dispatchToFeishuHome).not.toHaveBeenCalled();
     expect(events[0]).toMatchObject({ type: 'conv_created', task_id: taskId });
+  });
+});
+
+describe('auto_tasks › 模板任务（S5）', () => {
+  const origin = { template_id: 'task-tpl-b', version: '1.0.0', request_id: 'req_tpl_0001' };
+
+  it('returns the existing task when the same request_id is created twice', async () => {
+    const first = await createTask(TEST_UID, {
+      id: 'at_aaa00001', content: 'x', enabled: false,
+      schedule: { type: 'daily', hour: 9, minute: 0 }, template_origin: origin,
+    });
+    const second = await createTask(TEST_UID, {
+      id: 'at_aaa00002', content: 'y', enabled: false,
+      schedule: { type: 'daily', hour: 9, minute: 0 }, template_origin: origin,
+    });
+    expect(first.ok).toBe(true);
+    expect(second).toMatchObject({ ok: true, task: { id: 'at_aaa00001' } });
+    expect(await listTasks(TEST_UID)).toHaveLength(1);
+  });
+
+  it('rejects a template one-time task whose time has passed, when creating and when enabling', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-05-22T12:00:00.000Z'));
+    const created = await createTask(TEST_UID, {
+      id: 'at_aaa00003', content: 'x', enabled: false,
+      schedule: { type: 'one_time', at: '2026-05-22T10:00:00.000Z' }, template_origin: origin,
+    });
+    expect(created).toMatchObject({ ok: false, error: 'one_time_expired' });
+
+    const future = await createTask(TEST_UID, {
+      id: 'at_aaa00004', content: 'x', enabled: false,
+      schedule: { type: 'one_time', at: '2026-05-22T18:00:00.000Z' },
+      template_origin: { ...origin, request_id: 'req_tpl_0002' },
+    });
+    expect(future.ok).toBe(true);
+    vi.setSystemTime(new Date('2026-05-22T19:00:00.000Z'));
+    expect(await setTaskEnabled(TEST_UID, 'at_aaa00004', true))
+      .toMatchObject({ ok: false, error: 'one_time_expired' });
+    vi.useRealTimers();
+  });
+
+  it('starts a re-enabled weekly template task at the next occurrence, not right away', async () => {
+    vi.useFakeTimers();
+    // 2026-05-18 周一创建并停用，2026-05-22 周五过了当周时间点才启用。
+    vi.setSystemTime(new Date('2026-05-18T08:00:00.000Z'));
+    await createTask(TEST_UID, {
+      id: 'at_aaa00005', content: 'x', enabled: false,
+      schedule: { type: 'weekly', weekday: 1, hour: 10, minute: 0 }, template_origin: origin,
+    });
+    vi.setSystemTime(new Date('2026-05-22T12:00:00.000Z'));
+    expect(await setTaskEnabled(TEST_UID, 'at_aaa00005', true)).toMatchObject({ ok: true });
+    const now = new Date('2026-05-22T12:00:00.000Z');
+    const saved = (await getTask(TEST_UID, 'at_aaa00005'))!;
+    expect(typeof saved.enabled_at).toBe('string');
+    const next = nextDueAtForTest(saved, now);
+    expect(next && next.getTime()).toBeGreaterThan(now.getTime());
+    vi.useRealTimers();
+  });
+
+  it('keeps the hand-made catch-up behavior unchanged when re-enabled', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-05-18T08:00:00.000Z'));
+    // 用「当天已过的整点」当调度时间，避免测试依赖本机时区。
+    const reEnableAt = new Date('2026-05-22T12:00:00.000Z');
+    await createTask(TEST_UID, {
+      id: 'at_aaa00006', content: 'x', enabled: false,
+      schedule: { type: 'daily', hour: reEnableAt.getHours(), minute: 0 },
+    });
+    vi.setSystemTime(reEnableAt);
+    await setTaskEnabled(TEST_UID, 'at_aaa00006', true);
+    const now = reEnableAt;
+    const saved = (await getTask(TEST_UID, 'at_aaa00006'))!;
+    expect(saved.enabled_at).toBeUndefined();
+    const next = nextDueAtForTest(saved, now);
+    expect(next && next.getTime()).toBeLessThanOrEqual(now.getTime());
+    vi.useRealTimers();
+  });
+
+  it('ignores template_origin and requirements written through the commander container', async () => {
+    const { containers } = extractAutoTaskContainers([
+      '<auto-task>',
+      '<action>create</action><content>hi</content>',
+      '<schedule>{"type":"daily","hour":9,"minute":0}</schedule>',
+      '<template_origin>{"template_id":"t","version":"1","request_id":"r"}</template_origin>',
+      '<requirements>{"skills":[]}</requirements>',
+      '</auto-task>',
+    ].join(''));
+    const res = await applyAutoTaskContainerFromCommander(TEST_UID, containers[0]);
+    expect(res.ok).toBe(true);
+    expect(res.task?.template_origin).toBeUndefined();
+    expect(res.task?.requirements).toBeUndefined();
+  });
+
+  it('rejects content over the 8000 limit instead of truncating it', async () => {
+    const res = await createTask(TEST_UID, {
+      id: 'at_aaa00007', content: 'x'.repeat(8001), enabled: false,
+      schedule: { type: 'daily', hour: 9, minute: 0 },
+      template_origin: { ...origin, request_id: 'req_tpl_0003' },
+    });
+    expect(res).toMatchObject({ ok: false, error: 'invalid_content' });
+    expect(await getTask(TEST_UID, 'at_aaa00007')).toBeNull();
   });
 });

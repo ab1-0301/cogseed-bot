@@ -72,3 +72,22 @@
 | `npm run test:js -- test/main/features/spaces.test.ts` | passed（51 用例，含新增 2 个） |
 | `npm run test:js -- test/main/features/spaces.test.ts test/renderer/workspace-template-create.test.ts test/main/features/template_refs.test.ts test/main/features/template_catalog.test.ts test/main/features/auto_tasks.test.ts` | 155 passed / 1 failed；失败项是 `auto_tasks` 简报任务那条，与 T001 基线同名同错，不是本次引入 |
 
+## US2（T023–T032）：模板任务（2026-10-27）
+
+- **主进程**（`auto_tasks.ts`）：`AutoTask` 增加 `template_origin` / `requirements` / `enabled_at`；`createTask` 按 `request_id` 幂等；`setTaskEnabled` 与 `updateTask` 的停用→启用写 `enabled_at` 并对单次模板任务返回 `one_time_expired`；`_scheduleBaseline` 对模板任务取 `max(last_run_at, enabled_at, created_at)`，手建任务保持原行为；创建时单次时间已过同样拒绝。指挥官容器只解析白名单子标签，天然写不进这几项。
+- **IPC**：`autoTasks.create` 透传 `template_origin` / `requirements`（形状由 feature 校验）；`autoTasks.update` 的来源一经写入不可改。
+- **渲染层**（`auto.js`）：平台模板卡并入内置示例同一组、不打标签；未登录 / 断网 / 缓存各一行提示；点平台卡走 `templates.catalog.detail` → 预填标题、内容、技能与连接器芯片、周期（单次不给日期）；正文里的 `【…】` 留空未补全时拦住并选中第一处；单次日期缺失或已过去都拦住；依赖先 `templates.refs.resolve`，缺的走与空间共用的 `TemplateInstall.installAndCreate`，被停用的走 `confirmDropUnavailable`；连接器不是 `ready` 时提示先连接；通过后带 `template_origin` 与 `requirements` 创建。
+- **文案**：新增 14 个 `auto.*` 键，四语齐全。
+
+| 命令 | 结果 |
+|---|---|
+| `npm run test:js -- test/main/features/auto_tasks.test.ts test/main/features/auto_tasks-sync.test.ts test/renderer/auto-template-create.test.ts` | 76 passed / 1 failed（失败是 T001 基线里那条简报用例） |
+| `npm run typecheck` / `npm run lint` | passed |
+| `npm run test:js -- test/renderer` | 3844 passed / 62 failed（15 个文件）。**已用 `git stash` 对照确认是既有失败**：同一组文件在暂存掉本次改动后同样失败（`window.uiCard is not a function` 等），不是本期引入 |
+
+- **已知偏差 / 待补**：
+  - 芯片显示名暂用引用 id（`tpl.skills` / `connector_types` 只有 id，Hub 列表不带本机显示名），T046 联调时补。
+  - `requirements` 由渲染层门函数从模板生成后透传，主进程只校验形状与落盘；契约 §1 就是这么写的，但「由保存时内容里留着的标签生成」这一句在实现里体现为「模板引用」而非「用户改过之后的标签」——用户删掉芯片不会同步删 `requirements`，需要产品确认这是否可接受（记入待澄清）。
+  - 8000 字上限改成全局拒绝（原来截断），影响所有任务创建，不只是模板任务；这是 FR-042 的字面要求。
+  - 仍未做真机走查（quickstart 场景 6–9），场景 9 需要调度器真实触发。
+

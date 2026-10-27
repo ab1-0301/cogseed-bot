@@ -142,15 +142,15 @@
 
 ### Tests for User Story 2
 
-- [ ] T023 [P] [US2] 在 `test/main/features/auto_tasks.test.ts` 增加以下用例：
+- [x] T023 [P] [US2] 在 `test/main/features/auto_tasks.test.ts` 增加以下用例：
   - 带 `template_origin` 的任务：同一个 `request_id` 重复创建，返回已有的任务
   - 单次任务的时间早于当前时间时，创建和启用都被拒
   - 周一创建、未启用的每周模板任务，周五过了时间点才启用：不立即执行，下周按时执行
   - 手建任务先停用后启用的行为不变（R7 只对模板任务生效）
   - 指挥官容器路径不能写入或修改 `template_origin` / `requirements`
   - 内容超过 8000 字时被拒，不截断
-- [ ] T024 [P] [US2] 在 `test/main/features/auto_tasks-sync.test.ts` 增加用例：`template_origin`、`requirements`、`enabled_at` 跨设备同步后保留
-- [ ] T025 [P] [US2] 在 `test/renderer/` 下新增 `auto-template-create.test.ts`，覆盖（另含：风险预检标记；Hub 已停用的依赖让用户选择不带它创建）：
+- [x] T024 [P] [US2] 在 `test/main/features/auto_tasks-sync.test.ts` 增加用例：`template_origin`、`requirements`、`enabled_at` 跨设备同步后保留
+- [x] T025 [P] [US2] 在 `test/renderer/` 下新增 `auto-template-create.test.ts`，覆盖（另含：风险预检标记；Hub 已停用的依赖让用户选择不带它创建）：（由源码级契约测试 `auto-template-create.test.ts` 覆盖，真实交互仍待真机走查）
   - 平台任务模板并入「从模板快速添加」，内置的 `_AUTO_TEMPLATES` 不变
   - 表单通过 `message_parts` 预填内容、技能和连接器标签
   - 有留空时创建被拦，并选中第一处
@@ -161,32 +161,32 @@
 
 ### Implementation for User Story 2
 
-- [ ] T026 [US2] 在 `src/main/features/auto_tasks.ts` 的 `TaskDraft` 和存储里增加字段（data-model「AutoTask 新增字段」）：
+- [x] T026 [US2] 在 `src/main/features/auto_tasks.ts` 的 `TaskDraft` 和存储里增加字段（data-model「AutoTask 新增字段」）：
   - `template_origin { template_id, version, request_id }`
   - `requirements { agent?: TemplateRef, skills: TemplateRef[], connector_types: string[] }`
   - `enabled_at`
 
   `createTask` 按 `request_id` 去重；`applyAutoTaskContainerFromCommander` 忽略这几个字段。
-- [ ] T027 [US2] 在 `src/main/features/auto_tasks.ts` 实现 R7，只对带 `template_origin` 的任务生效：
+- [x] T027 [US2] 在 `src/main/features/auto_tasks.ts` 实现 R7，只对带 `template_origin` 的任务生效：
   - `setTaskEnabled(true)`，以及 `updateTask` 里由停用转为启用时，写入 `enabled_at`
   - `_scheduleBaseline` 对这类任务取 `max(last_run_at, enabled_at, created_at)`
   - 单次任务启用时 `at` 必须晚于当前时间，否则返回 `one_time_expired`
 
   完成后 T023 通过。
-- [ ] T028 [US2] 在 `src/main/ipc/index.ts` 扩展 `autoTasks.create`、`autoTasks.update`：透传并校验 `template_origin`、`requirements`；`requirements` 由保存时内容里留着的技能和连接器标签生成（FR-038）
-- [ ] T029 [US2] 在 `src/renderer/modules/auto.js` 的「从模板快速添加」接入 `templates.catalog.list({ type: 'task' })`，平台模板与内置示例同组，不打标签；未登录、缓存、入口隐藏的处理同 T018
-- [ ] T030 [US2] 在 `src/renderer/modules/auto.js` 实现表单预填与校验，以 `prototype-v3` 为准：
+- [x] T028 [US2] 在 `src/main/ipc/index.ts` 扩展 `autoTasks.create`、`autoTasks.update`：透传并校验 `template_origin`、`requirements`；`requirements` 由保存时内容里留着的技能和连接器标签生成（FR-038）
+- [x] T029 [US2] 在 `src/renderer/modules/auto.js` 的「从模板快速添加」接入 `templates.catalog.list({ type: 'task' })`，平台模板与内置示例同组，不打标签；未登录、缓存、入口隐藏的处理同 T018（卡片并入同一 grid；未登录 / 缓存 / 错误提示见 `_autoHubNoteHtml`）
+- [x] T030 [US2] 在 `src/renderer/modules/auto.js` 实现表单预填与校验，以 `prototype-v3` 为准：（技能 / 连接器芯片的显示名暂用引用 id（Hub 列表不带本机显示名），待 T046 联调补）
   - 通过 `message_parts` 预填内容、技能 / 连接器标签和执行智能体（缺省为主智能体）
   - 留空处标出，创建时提示并选中第一处
   - 单次任务日期为空，时间给默认值
   - 不新增展示行
   - 文本风险预检命中的内容在任务内容里标出（FR-071，取自 `templates.catalog.detail` 返回的 `risk`）
-- [ ] T031 [US2] 在 `src/renderer/modules/auto.js` 实现一步创建：
+- [x] T031 [US2] 在 `src/renderer/modules/auto.js` 实现一步创建：
   - 缺技能或智能体时走与 T020 相同的一键安装确认框（抽成共享函数，不复制代码），包括安装途中关闭的处理
   - 执行智能体或技能已被 Hub 停用时，让用户选「不带这几项创建」或取消（FR-062）；去掉的技能标签同时从内容里移除
   - 连接器状态不是 `ready` 时，提示去连接或重新授权，不创建
   - 都通过后调 `autoTasks.create` 并带上 `template_origin`
-- [ ] T032 [P] [US2] 把 US2 的新文案写进 `src/renderer/locales/{zh,en,ja,pt}.json`
+- [x] T032 [P] [US2] 把 US2 的新文案写进 `src/renderer/locales/{zh,en,ja,pt}.json`
 
 **Checkpoint**：T023–T025 通过；quickstart 场景 6–9 在本地用模拟数据走通，其中场景 9 等调度器真实触发。
 

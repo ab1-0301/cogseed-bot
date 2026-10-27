@@ -9366,5 +9366,19 @@
   "templates.install_title": "{count} item(ns) para instalar",
   "templates.install_desc": "O {what} é criado automaticamente após a instalação.",
   "templates.install_unavailable": "Não é possível instalar agora",
-  "templates.install_not_found": "Não encontrado na plataforma"
+  "templates.install_not_found": "Não encontrado na plataforma",
+  "auto.hub_login_hint": "Entre para ver mais modelos de tarefas da plataforma; os exemplos integrados continuam disponíveis.",
+  "auto.hub_error": "Os modelos de tarefas da plataforma estão indisponíveis agora; os exemplos integrados continuam disponíveis.",
+  "auto.hub_cached": "Mostrando os modelos de tarefas da plataforma obtidos por último.",
+  "auto.hub_unusable": "Indisponível",
+  "auto.hub_risk": "{count} trechos deste modelo precisam de atenção:",
+  "auto.hub_template_failed": "Não foi possível abrir este modelo. Tente novamente mais tarde.",
+  "auto.tpl_client_too_old": "Este modelo exige uma versão mais recente do cliente.",
+  "auto.tpl_too_long": "O conteúdo do modelo é longo demais para salvar.",
+  "auto.fill_required": "Preencha “{label}” antes de criar.",
+  "auto.pick_date": "Escolha uma data para a tarefa.",
+  "auto.pick_future_date": "Escolha um horário no futuro.",
+  "auto.install_incomplete": "Alguns itens ainda não foram instalados, então a tarefa não pode ser criada.",
+  "auto.connector_needed": "Um conector necessário não está conectado. Conecte ou autorize novamente primeiro.",
+  "auto.what_task": "tarefa"
 }
