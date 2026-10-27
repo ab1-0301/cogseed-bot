@@ -1345,10 +1345,17 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const chats = await import('../../../../src/main/features/chats');
     const cid = 'a2a-approval-bidirectional';
+    // A trusted reception turn only runs against a confirmed single-root grant
+    // (workspace set by the receiver at confirmation). Without it the bus must
+    // refuse the turn, so the fixture models the real post-confirm state.
+    const grantRaw = path.join(tmpDir, 'reception-grant-bidirectional');
+    fs.mkdirSync(grantRaw, { recursive: true });
+    // Grants are canonical paths (macOS tmpdir is /var -> /private/var).
+    const grant = fs.realpathSync(grantRaw);
     await chats.createConversation(TEST_UID, { conversationId: cid, title: 'A2A' });
     await chats.updateConversation(TEST_UID, cid, {
       permission_mode: 'full',
-      a2a: { inbound: true, outgoing: true, peer_user_id: 'cs_peer', state: 'active', exchange_id: cid },
+      a2a: { inbound: true, outgoing: true, peer_user_id: 'cs_peer', state: 'active', workspace: grant, exchange_id: cid },
     });
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'a2a_cs_peer', text: 'inbound', forceTo: ['commander'], externalInbound: true });
     await waitForQuiescent(TEST_UID, cid);
@@ -1365,10 +1372,13 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const chats = await import('../../../../src/main/features/chats');
     const cid = `a2a-nested-${tool}`;
+    const grantRaw = path.join(tmpDir, 'workspace');
+    fs.mkdirSync(grantRaw, { recursive: true });
+    const grant = fs.realpathSync(grantRaw);
     await chats.createConversation(TEST_UID, { conversationId: cid, title: 'A2A' });
     await chats.updateConversation(TEST_UID, cid, {
       permission_mode: 'auto_approve',
-      a2a: { inbound: true, peer_user_id: 'cs_peer', state: 'active', exchange_id: cid },
+      a2a: { inbound: true, peer_user_id: 'cs_peer', state: 'active', workspace: grant, exchange_id: cid },
     });
     const producedPath = path.join(tmpDir, 'workspace', 'nested-result.txt');
     fs.writeFileSync(producedPath, 'result');

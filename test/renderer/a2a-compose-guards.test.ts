@@ -60,6 +60,8 @@ function loadSendHarness(
     inputValue?: string;
     mentionIds?: string[];
     mentionTokens?: Array<{ start: number; end: number }>;
+    realComposer?: boolean;
+    agents?: Array<{ agent_id: string; name: string }>;
     localSubmit?: (input: Record<string, any>, raw: string, quotes: Array<Record<string, any>>) => any;
     realSubmitIntent?: boolean;
     prepare?: (payload: Record<string, any>, call: number) => any;
@@ -82,9 +84,16 @@ function loadSendHarness(
   const toasts: Array<{ message: string; options?: Record<string, any> }> = [];
   const localSubmissions: Array<{ raw: string; quotes: Array<Record<string, any>> }> = [];
   const modelChecks: Array<{ cid: string; target: string; raw: string }> = [];
+  const recipientDialogs: any[] = [];
+  const listeners = new Map<string, Set<(...args: any[]) => void>>();
+  let selectRecipient: (value: string) => void = () => {};
   let prepareSequence = 0;
   let sendSequence = 0;
-  const input = { value: options.inputValue ?? 'hello' };
+  const input = {
+    value: options.inputValue ?? 'hello',
+    dispatchEvent: () => { sandbox.markA2AComposerChanged?.(sandbox.currentView, sandbox.currentCid || '__draft__'); },
+    focus() {},
+  };
   const sandbox: Record<string, any> = {
     console,
     DRAFT_CID: '__draft__',
@@ -94,7 +103,7 @@ function loadSendHarness(
     _conversationById: () => options.conversation || null,
     getChatRecipient: () => ({ kind: 'agent', id: options.recipientId || 'cs_bob' }),
     document: { getElementById: () => input },
-    t: options.t || ((key: string, fallback?: string) => fallback || key),
+    t: options.t || ((key: string, fallback?: string) => typeof fallback === 'string' ? fallback : key),
     uiAlert: async (message: string) => { alerts.push(message); },
     uiToast: (message: string, toastOptions?: Record<string, any>) => {
       toasts.push({ message, options: toastOptions });
@@ -132,6 +141,15 @@ function loadSendHarness(
   };
   sandbox.window = sandbox;
   sandbox.dispatchEvent = () => true;
+  sandbox.addEventListener = (name: string, fn: (...args: any[]) => void) => {
+    if (!listeners.has(name)) listeners.set(name, new Set());
+    listeners.get(name)!.add(fn);
+  };
+  sandbox.removeEventListener = (name: string, fn: (...args: any[]) => void) => listeners.get(name)?.delete(fn);
+  sandbox.Event = class { constructor(public type: string) {} };
+  sandbox.CustomEvent = sandbox.Event;
+  sandbox.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  sandbox.getComposerAgentList = sandbox.getComposerAgentCandidates = () => options.agents || [];
   sandbox.getComposerContactCandidates = () => options.contacts || [{ user_id: 'cs_bob', name: 'Bob' }];
   sandbox.composerMembers = {
     mentionIdsForTarget: () => options.mentionIds || [],
@@ -156,6 +174,26 @@ function loadSendHarness(
     },
   };
   vm.createContext(sandbox);
+  vm.runInContext(readFileSync(resolve(__dirname, '../../src/renderer/modules/ui-form.js'), 'utf8'), sandbox);
+  sandbox.hydrateUiFormSelects = (_dialog: any, callbacks: Record<string, (value: string) => void>) => {
+    selectRecipient = Object.values(callbacks)[0];
+  };
+  sandbox.uiFormModal = (config: any) => {
+    let close: (value: any) => void = () => {};
+    const modal: any = new Promise((resolve) => { close = resolve; });
+    Object.assign(modal, {
+      config, dialog: {}, feedback: '',
+      close: (value: any, reason: string) => close({ value, reason }),
+      setFeedback: (text: string) => { modal.feedback = text; },
+      update: (next: any) => Object.assign(config, next),
+    });
+    recipientDialogs.push(modal);
+    if (!options.realComposer) modal.close(null, 'cancel');
+    return modal;
+  };
+  if (options.realComposer) {
+    vm.runInContext(readFileSync(resolve(__dirname, '../../src/renderer/modules/composer-members.js'), 'utf8'), sandbox);
+  }
   vm.runInContext(source, sandbox, { filename: 'a2a-compose-guards.js' });
   const lazyStateDeclarations = conversationSource.includes('function _getA2AQuestionSendState')
     ? [
@@ -192,6 +230,8 @@ function loadSendHarness(
       .filter((name) => conversationSource.includes(`function ${name}`))
       .map(extractFunction),
     extractFunction('_contactMentionFromText'),
+    'let _a2aRecipientConfirmation = null;',
+    ...['_confirmA2ARecipient'].filter((name) => conversationSource.includes(`function ${name}`)).map(extractFunction),
     extractFunction('_tryA2AContactSend'),
     options.realSubmitIntent ? extractFunction('_submitNewChatIntent') : '',
     'let _newChatSubmitInFlight = false;',
@@ -225,6 +265,14 @@ function loadSendHarness(
     toasts,
     localSubmissions,
     modelChecks,
+    recipientDialogs,
+    members: sandbox.composerMembers,
+    async confirmRecipient(id: string) {
+      selectRecipient(id);
+      await recipientDialogs.at(-1)?.config.onSubmit();
+    },
+    cancelRecipient() { recipientDialogs.at(-1)?.close(null, 'cancel'); },
+    changeLanguage() { listeners.get('i18n-change')?.forEach((fn) => fn()); },
     input,
     markComposerChanged(target: string, cid: string) {
       if (sandbox.markA2AComposerChanged) sandbox.markA2AComposerChanged(target, cid);
@@ -342,7 +390,7 @@ describe('a2a compose guards › question route', () => {
       { sent: false, error: 'delivery_failed' },
       { sent: true, conversationId: 'a2a-new-1' },
       { sent: false, error: 'delivery_failed' },
-    ]);
+    ], { mentionIds: ['cs_bob'] });
 
     await harness.tryA2ASend('new-chat', '__draft__', 'hello');
     await harness.tryA2ASend('new-chat', '__draft__', 'hello');
@@ -379,45 +427,55 @@ describe('a2a compose guards › question route', () => {
     }]);
   });
 
-  it('keeps an ended a2a thread out of the local chat path', async () => {
-    const harness = loadSendHarness(
-      [{ sent: false, error: 'not_contact' }],
-      {
-        contacts: [],
-        conversation: { a2a: { state: 'ended', peer_user_id: 'cs_bob' } },
-        currentCid: 'a2a-ended',
-        currentView: 'conversation',
-        t: (key, fallback) => (
-          key === 'composer.a2a.send_failed_not_contact' ? 'No longer a contact' : (fallback || key)
-        ),
-      },
-    );
-
-    await expect(harness.tryA2ASend('conversation', 'a2a-ended', 'hello'))
-      .resolves.toEqual({ handled: true });
-    expect(harness.prepareRequests).toHaveLength(0);
-    expect(harness.sendRequests).toHaveLength(0);
-    expect(harness.alerts).toEqual(['No longer a contact']);
-  });
-
-  it('blocks quote-only submit from an ended a2a thread in the real conversation wrapper', async () => {
-    const harness = loadSendHarness([], {
-      contacts: [],
+  it('keeps local discussion in an ended a2a thread but still blocks a peer send', async () => {
+    // D7 rule 7: a finished exchange forbids further outbound asks only. Local
+    // discussion must still follow the normal validity rules instead of being
+    // swallowed by the A2A guard.
+    const noToken = loadSendHarness([], {
       conversation: { a2a: { state: 'ended', peer_user_id: 'cs_bob' } },
       currentCid: 'a2a-ended',
       currentView: 'conversation',
-      inputValue: '',
-      quotes: [{ messageId: 'quoted-message' }],
+      mentionIds: [],
+    });
+
+    await expect(noToken.tryA2ASend('conversation', 'a2a-ended', 'hello')).resolves.toBeNull();
+    expect(noToken.prepareRequests).toHaveLength(0);
+    expect(noToken.sendRequests).toHaveLength(0);
+    expect(noToken.alerts).toEqual([]);
+
+    const withToken = loadSendHarness([], {
+      conversation: { a2a: { state: 'ended', peer_user_id: 'cs_bob' } },
+      currentCid: 'a2a-ended',
+      currentView: 'conversation',
+      mentionIds: ['cs_bob'],
       t: (key, fallback) => (
         key === 'composer.a2a.send_failed_not_contact' ? 'No longer a contact' : (fallback || key)
       ),
     });
 
+    await expect(withToken.tryA2ASend('conversation', 'a2a-ended', 'hello'))
+      .resolves.toEqual({ handled: true });
+    expect(withToken.prepareRequests).toHaveLength(0);
+    expect(withToken.sendRequests).toHaveLength(0);
+    expect(withToken.alerts).toEqual(['No longer a contact']);
+  });
+
+  it('keeps quote-only local submit available inside an ended a2a thread', async () => {
+    const harness = loadSendHarness([], {
+      conversation: { a2a: { state: 'ended', peer_user_id: 'cs_bob' } },
+      currentCid: 'a2a-ended',
+      currentView: 'conversation',
+      inputValue: '',
+      quotes: [{ messageId: 'quoted-message' }],
+      mentionIds: [],
+    });
+
     await harness.submitConversation();
 
-    expect(harness.alerts).toEqual(['No longer a contact']);
+    // No outbound attempt and no A2A block: the local path ran instead.
+    expect(harness.alerts).toEqual([]);
     expect(harness.sendRequests).toHaveLength(0);
-    expect(harness.modelChecks).toHaveLength(0);
+    expect(harness.modelChecks).toHaveLength(1);
   });
 
   it('keeps quote-only submit available to an ordinary local conversation', async () => {
@@ -456,6 +514,7 @@ describe('a2a compose guards › question route', () => {
     const harness = loadSendHarness(
       [{ sent: false, error: 'delivery_failed' }],
       {
+        mentionIds: ['cs_bob'],
         prepare: (_payload, call) => {
           if (call === 1) throw new Error('private transport detail');
           return { prepared: true, requestId: 'req-retry' };
@@ -485,7 +544,7 @@ describe('a2a compose guards › question route', () => {
     const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
     const harness = loadSendHarness(
       [],
-      { prepare: () => pendingPrepare, send: () => pendingSend },
+      { prepare: () => pendingPrepare, send: () => pendingSend, mentionIds: ['cs_bob'] },
     );
 
     const first = harness.tryA2ASend('new-chat', '__draft__', 'hello');
@@ -508,7 +567,7 @@ describe('a2a compose guards › question route', () => {
     const harness = loadSendHarness([
       { sent: false, error: 'delivery_failed' },
       { sent: false, error: 'delivery_failed' },
-    ]);
+    ], { mentionIds: ['cs_bob'] });
 
     await Promise.all([
       harness.tryA2ASend('new-chat', '__draft__', 'first question'),
@@ -525,7 +584,7 @@ describe('a2a compose guards › question route', () => {
       { sent: false, error: 'delivery_failed' },
       { sent: false, error: 'delivery_failed' },
       { sent: false, error: 'delivery_failed' },
-    ]);
+    ], { mentionIds: ['cs_bob'] });
 
     await harness.tryA2ASend('new-chat', '__draft__', 'first question');
     await harness.tryA2ASend('new-chat', '__draft__', 'second question');
@@ -544,7 +603,7 @@ describe('a2a compose guards › question route', () => {
       { sent: true, conversationId: 'a2a-first' },
       { sent: false, error: 'delivery_failed' },
       { sent: false, error: 'delivery_failed' },
-    ]);
+    ], { mentionIds: ['cs_bob'] });
 
     await harness.tryA2ASend('new-chat', '__draft__', 'first question');
     await harness.tryA2ASend('new-chat', '__draft__', 'second question');
@@ -562,6 +621,7 @@ describe('a2a compose guards › question route', () => {
       const harness = loadSendHarness(
         [{ sent: false, error: 'delivery_failed' }],
         {
+        mentionIds: ['cs_bob'],
           prepare: (_payload, call) => ({
             prepared: true,
             requestId: call === 1 ? malformed : '  req-valid  ',
@@ -687,6 +747,7 @@ describe('a2a compose guards › question route', () => {
     let resolveSend: (value: Record<string, any>) => void = () => {};
     const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
     const harness = loadSendHarness([], {
+        mentionIds: ['cs_bob'],
       send: () => pendingSend,
       t: (key, fallback) => (key === 'composer.a2a.sent' ? 'Sent' : (fallback || key)),
     });
@@ -762,6 +823,7 @@ describe('a2a compose guards › question route', () => {
     const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
     const pendingRefresh = new Promise<void>((resolve) => { resolveRefresh = resolve; });
     const harness = loadSendHarness([], {
+        mentionIds: ['cs_bob'],
       send: () => pendingSend,
       refresh: () => pendingRefresh,
     });
@@ -780,7 +842,7 @@ describe('a2a compose guards › question route', () => {
   });
 
   it('clears the current draft through the canonical rich composer sync', async () => {
-    const harness = loadSendHarness([{ sent: true, conversationId: 'a2a-new' }]);
+    const harness = loadSendHarness([{ sent: true, conversationId: 'a2a-new' }], { mentionIds: ['cs_bob'] });
 
     await harness.tryA2ASend('new-chat', '__draft__', 'hello');
 
@@ -797,6 +859,7 @@ describe('a2a compose guards › question route', () => {
       conversationId: 'a2a-ended-after-send',
       error: 'not_contact',
     }], {
+        mentionIds: ['cs_bob'],
       t: (key, fallback) => {
         if (key === 'composer.a2a.sent') return 'Sent';
         if (key === 'composer.a2a.sent_contact_ended') return 'Delivered, but the contact relationship ended';
@@ -830,6 +893,7 @@ describe('a2a compose guards › question route', () => {
     let resolveSend: (value: Record<string, any>) => void = () => {};
     const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
     const harness = loadSendHarness([], {
+        mentionIds: ['cs_bob'],
       send: () => pendingSend,
       t: (key, fallback) => (key === 'composer.a2a.sent' ? 'Sent' : (fallback || key)),
     });
@@ -855,6 +919,7 @@ describe('a2a compose guards › question route', () => {
     let resolveFirstSend: (value: Record<string, any>) => void = () => {};
     const firstSend = new Promise<Record<string, any>>((resolve) => { resolveFirstSend = resolve; });
     const harness = loadSendHarness([], {
+        mentionIds: ['cs_bob'],
       send: (_payload, call) => (call === 1
         ? firstSend
         : { sent: false, error: 'delivery_failed' }),
@@ -896,6 +961,7 @@ describe('a2a compose guards › question route', () => {
     let resolveSend: (value: Record<string, any>) => void = () => {};
     const pendingSend = new Promise<Record<string, any>>((resolve) => { resolveSend = resolve; });
     const harness = loadSendHarness([], {
+        mentionIds: ['cs_bob'],
       realSubmitIntent: true,
       send: () => pendingSend,
       t: (key, fallback) => (key === 'composer.a2a.sent' ? 'Sent' : (fallback || key)),
@@ -948,6 +1014,7 @@ describe('a2a compose guards › question route', () => {
     const pending = new Map<string, (value: Record<string, any>) => void>();
     const sendCounts = new Map<string, number>();
     const harness = loadSendHarness([], {
+        mentionIds: ['cs_bob'],
       send: (payload) => {
         const count = (sendCounts.get(payload.text) || 0) + 1;
         sendCounts.set(payload.text, count);
@@ -1162,5 +1229,386 @@ describe('a2a compose guards › composer freshness state', () => {
 
     state.release(sameActive);
     state.release(active);
+  });
+});
+
+/**
+ * T1.1 first batch — routing entry tests (acceptance §4.5).
+ *
+ * These describe the *target* contract (D1/D2/D3), so on the pre-fix code the
+ * ones marked "pre-fix red" fail for the exact reason the defect exists:
+ *   - A01.entry: an A2A thread blocks a local-agent-only mention as "mixed".
+ *   - A02.entry: an A2A thread sends plain text to the peer (threadPeer fallback).
+ *   - A05.entry: a leftover contact chip alone authorises an outbound send.
+ *   - A06.typed: a typed "@Name" is guessed into a contact and sent.
+ * A03/A07 are controls that must keep passing.
+ *
+ * Local dispatch is observed through `_ensureModelOrCliFallback` (the local path
+ * entering), not through bubbles: "no external send" alone would also hold for an
+ * implementation that silently drops the message.
+ */
+describe('a2a routing entry › D2 recipient confirmation', () => {
+  function draft(extra: Parameters<typeof loadSendHarness>[1] = {}) {
+    return loadSendHarness([{ sent: false, error: 'delivery_failed' }], {
+      realComposer: true, currentView: 'conversation', currentCid: 'draft-a',
+      inputValue: '@Bob hello', ...extra,
+    });
+  }
+
+  it('confirms into the current draft only; a second submit sends the stable contact id', async () => {
+    const h = draft();
+    const pending = h.submitConversation();
+    await flushMicrotasks();
+    expect(h.recipientDialogs).toHaveLength(1);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.sendRequests).toEqual([]);
+    await h.confirmRecipient('contact:cs_bob');
+    await pending;
+    expect(h.input.value).toBe('@Bob hello');
+    expect(h.members.mentionIdsForTarget('conversation', h.input.value)).toEqual(['cs_bob']);
+    expect(h.modelChecks).toEqual([]);
+    expect(h.prepareRequests).toEqual([]);
+    await h.submitConversation();
+    expect(h.sendRequests).toEqual([expect.objectContaining({ contactUserId: 'cs_bob', text: 'hello' })]);
+  });
+
+  it('offers every same-name identity and retains a local selection by id', async () => {
+    const h = draft({
+      agents: [{ agent_id: 'local-bob', name: 'Bob' }],
+      contacts: [{ user_id: 'cs_bob', name: 'Bob' }, { user_id: 'cs_bob_2', name: 'Bob' }],
+    });
+    const pending = h.submitConversation();
+    await flushMicrotasks();
+    expect(h.recipientDialogs).toHaveLength(1);
+    const body = h.recipientDialogs[0].config.bodyHtml;
+    for (const id of ['local-bob', 'cs_bob', 'cs_bob_2']) expect(body).toContain(id);
+    await h.confirmRecipient('agent:local-bob');
+    await pending;
+    expect(h.members.mentionIdsForTarget('conversation', h.input.value)).toEqual(['local-bob']);
+    await h.submitConversation();
+    expect(h.recipientDialogs).toHaveLength(1);
+    expect(h.modelChecks).toHaveLength(1);
+    expect(h.sendRequests).toEqual([]);
+  });
+
+  it('cancel preserves the draft and dispatches neither locally nor externally', async () => {
+    const h = draft();
+    const pending = h.submitConversation();
+    await flushMicrotasks();
+    expect(h.recipientDialogs).toHaveLength(1);
+    h.cancelRecipient();
+    await pending;
+    expect(h.input.value).toBe('@Bob hello');
+    expect(h.members.mentionSidecarSnapshot('conversation')).toEqual([]);
+    expect(h.modelChecks).toEqual([]);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.sendRequests).toEqual([]);
+  });
+
+  it.each(['edit-and-restore', 'cid-roundtrip', 'new-draft'])('rejects a late confirmation after %s', async (change) => {
+    const h = draft();
+    const pending = h.submitConversation();
+    await flushMicrotasks();
+    expect(h.recipientDialogs).toHaveLength(1);
+    if (change === 'edit-and-restore') {
+      h.input.value = '@Bob edited';
+      h.markComposerChanged('conversation', 'draft-a');
+      h.input.value = '@Bob hello';
+    } else if (change === 'cid-roundtrip') {
+      h.markSurfaceChanged();
+      h.setSurface('conversation', 'draft-b');
+      h.setSurface('conversation', 'draft-a');
+    } else {
+      h.markSurfaceChanged();
+      h.setSurface('new-chat');
+      h.input.value = 'new draft';
+    }
+    const text = h.input.value;
+    await h.confirmRecipient('contact:cs_bob');
+    await pending;
+    expect(h.input.value).toBe(text);
+    expect(h.members.mentionSidecarSnapshot('conversation')).toEqual([]);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.sendRequests).toEqual([]);
+    expect(h.modelChecks).toEqual([]);
+  });
+
+  it('keeps an unambiguous typed local agent on the existing local path', async () => {
+    const h = draft({ inputValue: '@Local hello', agents: [{ agent_id: 'local', name: 'Local' }] });
+    await h.submitConversation();
+    expect(h.recipientDialogs).toEqual([]);
+    expect(h.modelChecks).toHaveLength(1);
+    expect(h.sendRequests).toEqual([]);
+  });
+
+  it('never downgrades unresolved external intent in an ended thread', async () => {
+    const h = draft({ conversation: { a2a: { state: 'ended', peer_user_id: 'cs_bob' } } });
+    const pending = h.submitConversation();
+    await flushMicrotasks();
+    expect(h.recipientDialogs).toHaveLength(1);
+    expect(h.modelChecks).toEqual([]);
+    await h.confirmRecipient('contact:cs_bob');
+    await pending;
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.modelChecks).toEqual([]);
+    await h.submitConversation();
+    expect(h.alerts).toHaveLength(1);
+    expect(h.sendRequests).toEqual([]);
+    expect(h.modelChecks).toEqual([]);
+  });
+
+  it.each(['ordinary', 'active', 'ended'])('keeps confirmed external identity when candidates disappear in %s', async (state) => {
+    const contacts = [{ user_id: 'cs_bob', name: 'Bob' }];
+    const h = draft({ contacts, conversation: state === 'ordinary' ? null
+      : { a2a: { state, peer_user_id: 'cs_bob' } } });
+    const pending = h.submitConversation();
+    await flushMicrotasks();
+    await h.confirmRecipient('contact:cs_bob');
+    await pending;
+    contacts.length = 0;
+
+    await h.submitConversation();
+
+    expect(h.modelChecks).toEqual([]);
+    expect(h.localSubmissions).toEqual([]);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.sendRequests).toEqual([]);
+    expect(h.input.value).toBe('@Bob hello');
+    expect(h.clearedDrafts).toEqual([]);
+    expect(h.alerts.length + h.toasts.length).toBeGreaterThan(1);
+  });
+
+  it('blocks a legacy peer atom with no kind when the ended peer disappears', async () => {
+    const h = draft({ contacts: [], conversation: { a2a: { state: 'ended', peer_user_id: 'cs_bob' } } });
+    h.members.setMentionSidecar('conversation', [{ id: 'cs_bob', name: 'Bob', start: 0, text: '@Bob ' }]);
+    await h.submitConversation();
+    expect(h.modelChecks).toEqual([]);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.sendRequests).toEqual([]);
+    expect(h.input.value).toBe('@Bob hello');
+  });
+
+  it('requires reselection for a legacy atom with no remaining identity source', async () => {
+    const h = draft({ contacts: [], agents: [{ agent_id: 'local-bob', name: 'Bob' }] });
+    h.members.setMentionSidecar('conversation', [{ id: 'opaque-peer', name: 'Bob', start: 0, text: '@Bob ' }]);
+    await h.submitConversation();
+    expect(h.modelChecks).toEqual([]);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.sendRequests).toEqual([]);
+    expect(h.input.value).toBe('@Bob hello');
+  });
+
+  it('keeps a known legacy local atom local after contacts disappear', async () => {
+    const h = draft({ contacts: [], agents: [{ agent_id: 'local-bob', name: 'Bob' }],
+      conversation: { a2a: { state: 'ended', peer_user_id: 'opaque-peer' } } });
+    h.members.setMentionSidecar('conversation', [{ id: 'local-bob', name: 'Bob', start: 0, text: '@Bob ' }]);
+    await h.submitConversation();
+    expect(h.modelChecks).toHaveLength(1);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.sendRequests).toEqual([]);
+  });
+
+  it.each(['conversation', 'new-chat'])('blocks an external atom plus quote with no question in the %s entry', async (target) => {
+    const quotes = [{ msgId: 'quoted-message', sourceCid: 'source-cid', text: 'Keep this quote' }];
+    const questionRequired = 'Localized question required';
+    const h = draft({ inputValue: '@Bob', currentView: target,
+      currentCid: target === 'conversation' ? 'draft-a' : null, quotes,
+      t: (key) => key === 'composer.a2a.question_required' ? questionRequired : key });
+    const submit = () => target === 'conversation' ? h.submitConversation() : h.submitNewChat();
+    const pending = submit();
+    await flushMicrotasks();
+    await h.confirmRecipient('contact:cs_bob');
+    await pending;
+
+    await submit();
+
+    expect(h.modelChecks).toEqual([]);
+    expect(h.localSubmissions).toEqual([]);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.sendRequests).toEqual([]);
+    expect(h.input.value).toBe('@Bob');
+    expect(h.clearedDrafts).toEqual([]);
+    expect(h.clearedQuotes).toEqual([]);
+    expect(quotes).toEqual([{ msgId: 'quoted-message', sourceCid: 'source-cid', text: 'Keep this quote' }]);
+    expect(h.toasts.at(-1)).toEqual({ message: questionRequired, options: { variant: 'warning' } });
+  });
+
+  it.each(['conversation', 'new-chat'])('keeps empty-text local quotes local in the %s entry', async (target) => {
+    const h = draft({ inputValue: '', contacts: [], quotes: [{ msgId: 'local-quote' }],
+      currentView: target, currentCid: target === 'conversation' ? 'draft-a' : null,
+      conversation: { a2a: { state: 'ended', peer_user_id: 'cs_bob' } } });
+    if (target === 'conversation') await h.submitConversation();
+    else await h.submitNewChat();
+    expect(h.modelChecks.length + h.localSubmissions.length).toBe(1);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.sendRequests).toEqual([]);
+  });
+
+  it('distinguishes duplicate contacts and coalesces repeated first clicks in a new draft', async () => {
+    const h = draft({
+      currentView: 'new-chat', currentCid: null,
+      contacts: [{ user_id: 'cs_bob', name: 'Bob' }, { user_id: 'cs_bob_2', name: 'Bob' }],
+    });
+    const first = h.submitNewChat();
+    const repeated = h.submitNewChat();
+    await flushMicrotasks();
+    expect(h.recipientDialogs).toHaveLength(1);
+    await h.confirmRecipient('contact:cs_bob_2');
+    await Promise.all([first, repeated]);
+    expect(h.members.mentionIdsForTarget('new-chat', h.input.value)).toEqual(['cs_bob_2']);
+    expect(h.localSubmissions).toEqual([]);
+    expect(h.prepareRequests).toEqual([]);
+    await h.submitNewChat();
+    expect(h.sendRequests[0]).toMatchObject({ contactUserId: 'cs_bob_2', mode: 'new', text: 'hello' });
+  });
+
+  it.each(['mail@Bob.example', '@Bobby hello', '@BobSmith hello', '@Bob Smith hello'])('does not guess a shorter contact in %s', async (inputValue) => {
+    const h = draft({ inputValue, agents: [
+      { agent_id: 'local-long', name: 'Bob Smith' },
+      { agent_id: 'local-joined', name: 'BobSmith' },
+    ] });
+    await h.submitConversation();
+    expect(h.recipientDialogs).toEqual([]);
+    expect(h.modelChecks).toHaveLength(1);
+    expect(h.sendRequests).toEqual([]);
+  });
+
+  it.each(['conversation', 'new-chat'])('resolves a later unstructured address before sending an existing external atom in %s', async (target) => {
+    const h = draft({ inputValue: '  @Bob hello @Alice  ', currentView: target,
+      currentCid: target === 'conversation' ? 'draft-a' : null, contacts: [
+      { user_id: 'cs_bob', name: 'Bob' }, { user_id: 'cs_alice', name: 'Alice' },
+    ] });
+    const submit = () => target === 'conversation' ? h.submitConversation() : h.submitNewChat();
+    h.members.setMentionSidecar(target, [{ id: 'cs_bob', name: 'Bob', start: 2, text: '@Bob' }]);
+    const pending = submit();
+    await flushMicrotasks();
+    expect(h.recipientDialogs).toHaveLength(1);
+    await h.confirmRecipient('contact:cs_alice');
+    await pending;
+    expect(h.members.mentionIdsForTarget(target, h.input.value)).toEqual(['cs_bob', 'cs_alice']);
+    expect(h.input.value).toBe('  @Bob hello @Alice  ');
+    expect(h.prepareRequests).toEqual([]);
+    const second = submit();
+    try {
+      await flushMicrotasks();
+      expect(h.members.mentionIdsForTarget(target, h.input.value)).toEqual(['cs_bob', 'cs_alice']);
+      expect(h.recipientDialogs).toHaveLength(1);
+    } finally {
+      h.cancelRecipient();
+      await second;
+    }
+    expect(h.sendRequests).toEqual([]);
+    expect(h.modelChecks).toEqual([]);
+    expect(h.localSubmissions).toEqual([]);
+    expect(h.prepareRequests).toEqual([]);
+    expect(h.input.value).toBe('  @Bob hello @Alice  ');
+    expect(h.clearedDrafts).toEqual([]);
+  });
+});
+
+describe('a2a routing entry › T1.1 first batch', () => {
+  const MIXED = '发给对方的消息不能同时发给本方 Agent';
+  const LIVE = { a2a: { state: 'active', peer_user_id: 'cs_bob' } };
+
+  function entryHarness(
+    sendResults: Array<Record<string, any>>,
+    options: Parameters<typeof loadSendHarness>[1] = {},
+  ) {
+    return loadSendHarness(sendResults, {
+      conversation: LIVE,
+      currentCid: 'a2a-live',
+      currentView: 'conversation',
+      ...options,
+    });
+  }
+
+  it('A01.entry lets a local-agent-only mention reach the local path without a mixed warning', async () => {
+    const harness = entryHarness([], { mentionIds: ['cli-local'], recipientId: 'cli-local' });
+
+    await harness.submitConversation();
+
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toHaveLength(0);
+    expect(harness.toasts.map((toast) => toast.message)).not.toContain(MIXED);
+    expect(harness.modelChecks).toHaveLength(1);
+  });
+
+  it('A02.entry keeps an @-less A2A message local instead of inheriting the peer', async () => {
+    const harness = entryHarness([], { recipientId: 'local-agent' });
+
+    await harness.submitConversation();
+
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toHaveLength(0);
+    expect(harness.modelChecks).toHaveLength(1);
+  });
+
+  it('A05.entry ignores a leftover contact chip that carries no current token', async () => {
+    const harness = entryHarness([], { recipientId: 'cs_bob' });
+
+    await harness.submitConversation();
+
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toHaveLength(0);
+    expect(harness.toasts.map((toast) => toast.message)).not.toContain(MIXED);
+  });
+
+  it('A06.typed dispatches nothing while a typed contact mention is unconfirmed', async () => {
+    const harness = entryHarness([], { inputValue: '@Bob hello', recipientId: 'local-agent' });
+
+    await harness.submitConversation();
+
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toHaveLength(0);
+    // D2 forbids quietly downgrading an unresolved external mention to local.
+    expect(harness.modelChecks).toHaveLength(0);
+  });
+
+  it('A03.control still sends a real current-draft token to the peer as a continue', async () => {
+    const harness = entryHarness(
+      [{ sent: true, conversationId: 'a2a-live' }],
+      {
+        inputValue: '@Bob hello',
+        mentionIds: ['cs_bob'],
+        mentionTokens: [{ start: 0, end: 4 }],
+      },
+    );
+
+    await harness.submitConversation();
+
+    expect(harness.sendRequests).toHaveLength(1);
+    expect(harness.sendRequests[0]).toMatchObject({
+      contactUserId: 'cs_bob',
+      mode: 'continue',
+      conversationId: 'a2a-live',
+      text: 'hello',
+    });
+    expect(harness.modelChecks).toHaveLength(0);
+  });
+
+  it('A07.mixed rejects a real peer token plus a local-agent token as one message', async () => {
+    const harness = entryHarness([], { mentionIds: ['cs_bob', 'cli-local'] });
+
+    await harness.submitConversation();
+
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toHaveLength(0);
+    expect(harness.modelChecks).toHaveLength(0);
+  });
+
+  it('A07.many rejects two peer tokens as one message', async () => {
+    const harness = entryHarness([], {
+      contacts: [
+        { user_id: 'cs_bob', name: 'Bob' },
+        { user_id: 'cs_alice', name: 'Alice' },
+      ],
+      mentionIds: ['cs_bob', 'cs_alice'],
+    });
+
+    await harness.submitConversation();
+
+    expect(harness.prepareRequests).toHaveLength(0);
+    expect(harness.sendRequests).toHaveLength(0);
+    expect(harness.modelChecks).toHaveLength(0);
   });
 });

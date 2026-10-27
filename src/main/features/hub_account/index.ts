@@ -19,6 +19,7 @@ import {
   refreshSession,
   ensureFreshSession,
   getAccountMe,
+  updateProfile,
   listDevices,
   revokeDevice,
   listConsents,
@@ -117,6 +118,13 @@ export async function handleAccountCallbackUrl(rawUrl: string): Promise<{ ok: bo
   const userId = getActiveUserId();
   try {
     const { account_id, is_new_account } = await completeLogin(userId, callback.code, callback.state);
+    // T2.3：登录成功后按新身份恢复在线心跳（启动时可能还没登录）。
+    try {
+      const { onSignedIn } = await import('./session-lifecycle');
+      await onSignedIn(userId);
+    } catch {
+      // 心跳是尽力而为的展示信息，失败不能影响登录结果。
+    }
     broadcastHubLoginOutcome({ result: 'success', account_id, is_new_account });
     return { ok: true, account_id, is_new_account };
   } catch (err) {
@@ -135,6 +143,7 @@ export const hubAccount = {
   refreshSession,
   ensureFreshSession,
   getAccountMe,
+  updateProfile,
   listDevices,
   revokeDevice,
   listConsents,
@@ -159,6 +168,7 @@ export {
   refreshSession,
   ensureFreshSession,
   getAccountMe,
+  updateProfile,
   listDevices,
   revokeDevice,
   listConsents,

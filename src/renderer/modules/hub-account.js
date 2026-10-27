@@ -3,7 +3,8 @@
 // surface: sign-in state, device list, consent list, sign-out and account
 // deletion. Talks to the Hub account service through the `hub-account.*`
 // IPC handlers; token material never crosses the IPC boundary (status DTOs
-// only).
+// only). T6 nickname composes shared uiFormModal/uiForm/uiField/uiInput
+// under registry CONN-M-001; no page-owned shell or focus behavior.
 
 const _hubLog = createLogger('hub-account:settings');
 
@@ -73,7 +74,10 @@ async function _hubStatus() {
 
 // ── 渲染 ─────────────────────────────────────────────────────────────────
 
+let _hubRenderGeneration = 0;
 async function _renderHubAccount() {
+  if (_nicknameCtx) return; // Preserve the shared modal's connected return-focus trigger.
+  const generation = ++_hubRenderGeneration;
   const card = document.getElementById('hub-account-card');
   if (!card) return;
   let status = null;
@@ -83,6 +87,7 @@ async function _renderHubAccount() {
     _hubLog.warn('hub account status refresh failed', { error: (err && err.message) || String(err) });
   }
 
+  if (_nicknameCtx || generation !== _hubRenderGeneration) return;
   if (!status) {
     // 注销流程进行中：状态刷新失败也不打断流程（切窗口后焦点刷新的重渲染）。
     if (_deletionCtx) { _renderDeletion(card); return; }
@@ -142,8 +147,9 @@ async function _renderHubAccount() {
     }
   }
 
+  if (_nicknameCtx || generation !== _hubRenderGeneration) return; // Keep the return-focus trigger.
   card.innerHTML = _signedInCard(status, devices, consents, displayName, loginId, phoneMasked);
-  _bindSignedIn(card, { phoneMasked });
+  _bindSignedIn(card, { phoneMasked, displayName, accountId: status.account_id });
 }
 
 function _signedOutCard(status) {
@@ -267,6 +273,7 @@ function _signedInCard(status, devices, consents, displayName, loginId, phoneMas
     <div class="hub-card hub-card-list">${consentRows}</div>
 
     <div class="hub-actions">
+      ${uiButton({ label: t('hub.account.nickname_edit'), size: 'sm', attrs: { id: 'hub-account-edit-name' } })}
       ${uiButton({ label: t('hub.account.sign_out'), icon: 'log-out', size: 'sm', attrs: { id: 'hub-account-sign-out' } })}
       ${uiButton({ label: t('hub.account.delete_account'), icon: 'trash-2', role: 'danger', size: 'sm', attrs: { id: 'hub-account-delete' } })}
     </div>
@@ -296,6 +303,8 @@ function _bindSignIn(card) {
 }
 
 function _bindSignedIn(card, opts) {
+  const editName = card.querySelector('#hub-account-edit-name');
+  if (editName) editName.addEventListener('click', () => _openNicknameModal(opts || {}));
   const manage = card.querySelector('#hub-account-manage');
   if (manage) {
     manage.addEventListener('click', () => {
@@ -358,6 +367,78 @@ function _bindSignedIn(card, opts) {
       }
     });
   });
+}
+
+// T6 page-specific business form; structure/lifecycle are CONN-M-001 shared APIs.
+let _nicknameCtx = null;
+function _nicknameModalOptions(draft) {
+  return {
+    title: t('hub.account.nickname_title'), closeLabel: t('hub.account.nickname_cancel'),
+    submitLabel: t('hub.account.nickname_save'), busyLabel: t('hub.account.nickname_saving'),
+    cancelLabel: t('hub.account.nickname_cancel'), initialFocus: '#hub-nickname-input',
+    bodyHtml: uiForm({ fields: [uiField({ id: 'hub-nickname-input',
+      label: t('hub.account.nickname_label'), hint: t('hub.account.nickname_hint'), required: true,
+      control: { kind: 'input', value: draft, attrs: { autocomplete: 'nickname' } },
+    })] }),
+  };
+}
+function _bindNicknameForm(ctx) {
+  const input = ctx.modal.dialog.querySelector('#hub-nickname-input');
+  input.addEventListener('compositionstart', () => { ctx.composing = true; });
+  input.addEventListener('compositionend', () => { ctx.composing = false; });
+  input.addEventListener('keydown', event => {
+    if ((event.key === 'Enter' || event.keyCode === 229) && (event.isComposing || event.keyCode === 229)) event.preventDefault();
+  });
+}
+function _openNicknameModal(opts) {
+  if (_nicknameCtx) return;
+  _hubRenderGeneration += 1; // Revoke refreshes that began before this draft opened.
+  const ctx = { modal: null, errorKey: '', composing: false };
+  ctx.modal = uiFormModal({ ..._nicknameModalOptions(opts.displayName || ''), onSubmit: async () => {
+    if (ctx.composing) return;
+    const raw = ctx.modal.dialog.querySelector('#hub-nickname-input').value;
+    if (/\p{Cc}/u.test(raw) || !raw.trim() || raw.trim().length > 32) {
+      ctx.errorKey = 'hub.account.nickname_invalid';
+      ctx.modal.setFeedback(t(ctx.errorKey));
+      return;
+    }
+    ctx.errorKey = '';
+    ctx.modal.setFeedback('');
+    ctx.modal.setBusy(true);
+    try {
+      await _invoke('hub-account.update_profile', { display_name: raw });
+      if (_nicknameCtx === ctx) { ctx.saved = true; ctx.modal.close(true, 'saved'); }
+    } catch (err) {
+      if (_nicknameCtx !== ctx) return;
+      ctx.errorKey = 'hub.account.nickname_error';
+      ctx.modal.setFeedback(t(ctx.errorKey));
+    } finally {
+      ctx.modal.setBusy(false);
+    }
+  } });
+  _nicknameCtx = ctx;
+  _bindNicknameForm(ctx);
+  ctx.modal.then(() => {
+    if (_nicknameCtx === ctx) {
+      _nicknameCtx = null;
+      // Cancel has no write. Refresh after a successful save; defer until the
+      // shared modal restores focus to the still-connected trigger.
+      requestAnimationFrame(() => {
+        if (ctx.saved || ctx.sessionChanged) void _renderHubAccount();
+      });
+    }
+  });
+}
+function _relocalizeNicknameModal() {
+  const ctx = _nicknameCtx;
+  if (!ctx) return;
+  const input = ctx.modal.dialog.querySelector('#hub-nickname-input');
+  const start = input.selectionStart, end = input.selectionEnd;
+  ctx.modal.update(_nicknameModalOptions(input.value));
+  _bindNicknameForm(ctx);
+  const next = ctx.modal.dialog.querySelector('#hub-nickname-input');
+  next.setSelectionRange(start, end);
+  if (ctx.errorKey) ctx.modal.setFeedback(t(ctx.errorKey));
 }
 
 // ── 注销流程（P3394 DEL-01~04）───────────────────────────────────────────
@@ -661,6 +742,7 @@ window.addEventListener('focus', () => {
   if (pane && !pane.hidden) void _renderHubAccount();
 });
 window.addEventListener('i18n-change', () => {
+  _relocalizeNicknameModal();
   const pane = document.querySelector('.settings-tab-pane[data-settings-pane="account"]');
   if (pane && !pane.hidden) void _renderHubAccount();
 });
@@ -693,6 +775,10 @@ if (window.cogseed && typeof window.cogseed.onPushEvent === 'function') {
   try {
     window.cogseed.onPushEvent('hub-account:state-changed', (change) => {
       _hubLog.info('hub state change received', { reason: (change && change.reason) || 'unknown' });
+      if (_nicknameCtx && change && (change.reason === 'signed_out' || change.reason === 'account_deleted')) {
+        _nicknameCtx.sessionChanged = true;
+        _nicknameCtx.modal.close(null, 'session-changed');
+      }
       const pane = document.querySelector('.settings-tab-pane[data-settings-pane="account"]');
       if (pane && !pane.hidden) void _renderHubAccount();
     });

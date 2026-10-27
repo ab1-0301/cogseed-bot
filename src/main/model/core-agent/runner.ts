@@ -18,6 +18,7 @@
  */
 
 import type { AgentTool, HistoryResource, LLMProvider, ToolContext, ToolResult } from '#core-agent';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import {
@@ -228,6 +229,16 @@ export interface BuildRunnerParams {
   onModelDispatch?: () => Promise<void>;
   /** Use an in-memory Session so utility model calls leave no resumable transcript. */
   ephemeralSession?: boolean;
+  /** Immutable trusted-reception ceiling, frozen by the host for a trusted
+   *  inbound A2A turn. When present, context and tool scope are restricted to
+   *  this single root; ordinary local turns never set it. */
+  receptionScope?: import('../../features/a2a/reception-scope').TrustedReceptionScope;
+  /** Allowed external-history projection for a trusted reception turn: the
+   *  peer's own questions plus the answers they received, read from the
+   *  host-owned conversation transcript. Only meaningful with `receptionScope`;
+   *  the runner replays it into an in-memory session instead of opening the
+   *  local resumable session. Ordinary local turns never set it. */
+  receptionHistory?: readonly import('../../features/a2a/reception-context').ReceptionHistoryTurn[];
   /** Explicit syntax-only JSON mode for tool-free ephemeral utility calls.
    * Supported adapters opt in; ordinary chats keep their existing payload. */
   responseFormat?: 'json_object';
@@ -481,6 +492,54 @@ export const READ_ONLY_BUILTIN_ALLOWLIST: ReadonlySet<string> = new Set([
   'read_file', 'list_files', 'web_fetch', 'web_search',
 ]);
 
+/**
+ * Validate the single root of a trusted reception turn before any session,
+ * skill scan or tool factory runs.
+ *
+ * The tool layer treats an empty/blank `receptionRoot` as "ordinary turn"
+ * (absent), so an injected `{ receptionScope: { root: '' } }` used to enter
+ * receptionMode for the allowlist/blocklist but fall back to the ordinary
+ * workspace for the actual file/shell scope. That is a fail-open: an
+ * unprovable scope must never be interpreted as "no scope".
+ */
+export function assertTrustedReceptionRoot(
+  scope: import('../../features/a2a/reception-scope').TrustedReceptionScope,
+): string {
+  const raw = typeof scope?.root === 'string' ? scope.root.trim() : '';
+  if (!raw || !path.isAbsolute(raw)) {
+    throw new Error(
+      `E_RECEPTION_ROOT_UNAVAILABLE: the trusted reception root must be a non-empty absolute path (${raw || '<empty>'}); refusing instead of falling back to the ordinary workspace.`,
+    );
+  }
+  let st: fs.Stats;
+  try { st = fs.statSync(raw); }
+  catch (err) {
+    throw new Error(
+      `E_RECEPTION_ROOT_UNAVAILABLE: the trusted reception root does not exist or is not stat-able (${raw}): ${(err as Error).message}. Refusing; do not retry with another root.`,
+    );
+  }
+  if (!st.isDirectory()) {
+    throw new Error(
+      `E_RECEPTION_ROOT_UNAVAILABLE: the trusted reception root is not a directory (${raw}). Refusing; do not retry with another root.`,
+    );
+  }
+  let canonical: string;
+  try { canonical = fs.realpathSync(raw); }
+  catch (err) {
+    throw new Error(
+      `E_RECEPTION_ROOT_UNAVAILABLE: the trusted reception root cannot be canonicalized (${raw}): ${(err as Error).message}. Refusing; do not retry with another root.`,
+    );
+  }
+  // Align with the S2b executor, which refuses a filesystem root as the
+  // confirmed scope: `/` would make every file on the volume in-root.
+  if (path.parse(canonical).root === canonical) {
+    throw new Error(
+      `E_RECEPTION_ROOT_UNAVAILABLE: the trusted reception root is the filesystem root (${canonical}), not a bounded workspace; refusing to treat a whole volume as the reception scope.`,
+    );
+  }
+  return canonical;
+}
+
 export async function buildRunner(params: BuildRunnerParams): Promise<{
   runner: AgentRunnerInstance;
   resolvedSystemPrompt: string;
@@ -523,6 +582,11 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     && (!Number.isSafeInteger(params.maxOutputTokens) || params.maxOutputTokens <= 0)) {
     throw new Error('maxOutputTokens must be a positive integer');
   }
+  // Fail closed before auth/session/tool work: a malformed reception scope must
+  // never be treated as "ordinary local turn" by the tool layer (see
+  // assertTrustedReceptionRoot).
+  const receptionMode = !!params.receptionScope;
+  const receptionRoot = receptionMode ? assertTrustedReceptionRoot(params.receptionScope!) : '';
   const earlyUid = params.userId || _safeActiveUserId();
   let creatorExecution: ReturnType<typeof creatorRuntimeExecutionOptions> | null = null;
   if (params.agentId) await assertAgentChatDispatchable(
@@ -612,9 +676,23 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const agentBuiltinNames = openBuiltinNamesOf(params.skillList);
   const openSkillSourcesVisible = openSkillSourcesExposureFromSessionId(params.sessionId);
   const modPromise = ca();
-  const sessionPromise = params.ephemeralSession
-    ? modPromise.then((loaded) => new loaded.Session())
-    : getSession(params.sessionId);
+  const sessionPromise = params.receptionScope
+    // Trusted external reception: never open the local resumable session (it
+    // also holds the receiver's private turns). Rebuild only the host-projected
+    // allowed peer history in memory; the current turn appends after it, so
+    // continuity survives restarts without exposing local context.
+    ? (async () => {
+        const loaded = await modPromise;
+        const session = new loaded.Session();
+        if (params.receptionHistory?.length) {
+          const { replayReceptionHistory } = await import('../../features/a2a/reception-context');
+          replayReceptionHistory(session, params.receptionHistory);
+        }
+        return session;
+      })()
+    : params.ephemeralSession
+      ? modPromise.then((loaded) => new loaded.Session())
+      : getSession(params.sessionId);
   const [mod, session, systemSkillsBlock, skillsBlock] = await Promise.all([
     modPromise,
     sessionPromise,
@@ -650,7 +728,16 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const agentId = params.agentId || '';
   // Cross-session memory eligibility + per-agent scope (null = not eligible →
   // no tool, no injection). See memoryScopeForSession for the per-kind rule.
-  const memoryAgentScope = memoryScopeForSession(params.sessionId, agentId);
+  // A trusted external reception turn is never memory-eligible: the tool,
+  // space instructions, memory block, role portrait and project
+  // context/instructions gated on this scope are receiver-private host context
+  // and must not reach an A2A visitor. The metacognition tool is NOT gated on
+  // this scope (it is per-agent self-evolution, available to edit/one-shot
+  // sessions too) — it is closed separately below and, at the tool surface, by
+  // the reception allowlist in this file.
+  const memoryAgentScope = params.receptionScope
+    ? null
+    : memoryScopeForSession(params.sessionId, agentId);
   // The commander (the project's orchestrator conversation, `gconv`) owns the
   // two project-wide stores: it may WRITE project instructions (COGSEED.md, via
   // the `project_instructions` tool) and project memory. Dispatched sub-agents
@@ -770,8 +857,12 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     }
   }
 
-  // Metacognition tool (per-agent, only if enabled via env var)
-  if (isMetacognitionEnabled()) {
+  // Metacognition tool (per-agent, only if enabled via env var). A trusted
+  // external reception turn gets no metacognition lane at all: its store
+  // (`COMPETENCE.md` / `LEARNING_STRATEGIES.md`) is receiver-private, and S1
+  // must not rely on another package's tool blacklist for that boundary. The
+  // reception allowlist below also omits the name (defense in depth).
+  if (isMetacognitionEnabled() && !params.receptionScope) {
     // Optimistic locking: each read captures the file's mtime as the
     // write baseline (0 = file absent at read time), and every write whose
     // baseline no longer matches is rejected instead of silently clobbering
@@ -847,9 +938,22 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       ...systemSkillReadRoots,
       ...agentPrivateSkillReadRoots,
     ];
+  // Application-internal spill of oversized tool results. It stays in the
+  // machine-local session directory on every turn (including reception): the
+  // write is host-owned bookkeeping, not a model capability. A reception turn
+  // closes the read side instead — no tool_result_* factory, no spill root in
+  // file-tools, and the single root R excludes local/ — so the model can never
+  // name or read a spilled result. Recorded as an accepted exception in
+  // s2-round2.md (P2-3), not claimed as "zero writes outside R".
   const toolResultsDir = uid && !params.disableTools
     ? toolResultsDirForSession(uid, params.sessionId)
     : '';
+  // Trusted inbound A2A reception: the host froze one root for the turn. The
+  // tool assembly may only narrow around it — never add the ordinary workspace,
+  // attachment, extra-root, read-only, spill or allow-all lanes.
+  if (receptionMode && !uid) {
+    throw new Error('E_RECEPTION_ROOT_UNAVAILABLE: a trusted reception scope requires a user-scoped tool set; refusing to build unguarded builtins.');
+  }
   const localReadOnlyDenyRoots = [
     ...fileReadOnlyExtraRoots,
     ...(toolResultsDir ? [toolResultsDir] : []),
@@ -886,6 +990,10 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       } });
     } } : {}),
     ...(params.cid ? { cid: params.cid } : {}),
+    // Trusted reception: the single frozen root replaces every ordinary root
+    // union below; the tool layer refuses anything outside it. `receptionRoot`
+    // was validated/canonicalised at the top of buildRunner.
+    ...(receptionMode ? { receptionRoot } : {}),
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
     ...(params.beforeWriteApproval ? { beforeWriteApproval: params.beforeWriteApproval } : {}),
     ...(params.beforeShellApproval ? { beforeShellApproval: params.beforeShellApproval } : {}),
@@ -893,7 +1001,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(agentId ? { agentId } : {}),
     ...(agentName ? { agentName } : {}),
     ...(params.projectId ? { projectId: params.projectId } : {}),
-    ...(!creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
+    ...(!receptionMode && !creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
     // Read-only roots intentionally stay out of localTools. `delete_file`,
     // `write_file`, PDF tools, and bash-adjacent local execution only get the
     // writable lane (`extraRoots`), while read-only roots are visible through
@@ -916,15 +1024,16 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
         userId: uid,
         ...(creatorExecution ? { workspaceOnly: true } : {}),
         ...(params.cid ? { cid: params.cid } : {}),
+        ...(receptionMode ? { receptionRoot } : {}),
         ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
         ...(agentId ? { agentId } : {}),
         ...(agentName ? { agentName } : {}),
         ...(params.projectId ? { projectId: params.projectId } : {}),
-        ...(!creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
-        ...(fileReadOnlyExtraRoots.length || toolResultsDir
+        ...(!receptionMode && !creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
+        ...(!receptionMode && (fileReadOnlyExtraRoots.length || toolResultsDir)
           ? { readOnlyExtraRoots: [...fileReadOnlyExtraRoots, ...(toolResultsDir ? [toolResultsDir] : [])] }
           : {}),
-        ...(toolResultsDir ? { toolResultsRoot: toolResultsDir } : {}),
+        ...(!receptionMode && toolResultsDir ? { toolResultsRoot: toolResultsDir } : {}),
         ...(params.onSkillInvoked ? { onSkillInvoked: params.onSkillInvoked } : {}),
       })
     : [];
@@ -932,17 +1041,22 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // Persisted oversized outputs have their own capability boundary. The model
   // receives opaque refs and can only search or read bounded cursor chunks;
   // generic read_file is explicitly denied for this root below.
-  const toolResultTools = toolResultsDir ? createToolResultTools({ toolResultsDir }) : [];
+  const toolResultTools = !receptionMode && toolResultsDir ? createToolResultTools({ toolResultsDir }) : [];
 
   // Library tools (kb_list + kb_search + kb_read). Read-only, no localExec
   // required. Injected for every main conv + group_chat actor; agent-edit
   // / skill-edit sessions also get them (the LLM may want to preview KB
   // content when building workflows). Skipped when uid is unknown
   // (matches file-tools).
+  // A trusted reception turn keeps the contract's explicitly authorized KB but
+  // narrows it to Library semantics: `libraryOnly` rejects the attachment
+  // source and drops conversation attachments/space artifacts from the
+  // material search/list lanes (they live outside the single root R).
   const kbTools = uid && !params.disableTools ? createKbTools({
     userId: uid,
     ...(params.spaceId ? { spaceId: params.spaceId } : {}),
     ...(params.cid ? { cid: params.cid } : {}),
+    ...(receptionMode ? { libraryOnly: true } : {}),
   }) : [];
 
   // Recall ability-asset tools (search_ability_assets: 目录 / 取正文 / 语义检索).
@@ -950,7 +1064,11 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // actor so the LLM can actively consult the authorized global asset pool.
   // 模型自己取用的资产要写 agent_read 注入回执
   // 与使用流水（turnId），并以当前消息文本做适用/禁用场景匹配（taskText）。
-  const recallToolSuite = uid && !params.disableTools ? createRecallToolSuite({
+  // A trusted reception turn gets none of the receiver-private read lanes below
+  // (asset bodies, task experiences, personal ontology, cognition/transcript
+  // queries). The contract exempts only the explicitly authorized Library KB, so
+  // every other private read surface is closed here and again by name below.
+  const recallToolSuite = uid && !params.disableTools && !receptionMode ? createRecallToolSuite({
     userId: uid,
     ...(params.onAssetUsageClaim ? { onAssetUsageClaim: params.onAssetUsageClaim } : {}),
     ...(params.suppliedAbilityAssets ? { suppliedAbilityAssets: params.suppliedAbilityAssets } : {}),
@@ -968,7 +1086,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // 与 search_ability_assets 分开：那是任务执行期的取用（写 agent_read 回执与
   // 使用流水），这是管理视角（看全貌、改内容），读也不该记成"任务用了它"。
   // 同样注入给主会话与 group_chat 各 actor，且**不进只读白名单**（见下）。
-  const assetStewardTools = uid && !params.disableTools ? createAssetStewardTools({
+  const assetStewardTools = uid && !params.disableTools && !receptionMode ? createAssetStewardTools({
     userId: uid,
     ...(agentId ? { agentId } : {}),
     ...(params.projectId ? { projectId: params.projectId } : {}),
@@ -985,7 +1103,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // 管家）分属两套集合（exp- vs aa-，完全隔离），但注入条件同源：主会话与
   // group_chat 各 actor 都拿到，读正文写 agent_read 回执与使用流水（turnId）、
   // 以当前消息做准入匹配（taskText）。同样**不进只读白名单**（见上）。
-  const experienceTools = uid && !params.disableTools ? createExperienceTools({
+  const experienceTools = uid && !params.disableTools && !receptionMode ? createExperienceTools({
     userId: uid,
     ...(agentId ? { agentId } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
@@ -996,12 +1114,14 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
 
   // Legacy personal-ontology template field lookup. Task ontology reads use the
   // scope-filtered cognition_ontology_query registered with cognition-kernel tools.
-  const personalOntologyTools = uid && !params.disableTools ? createPersonalOntologyTools({
+  const personalOntologyTools = uid && !params.disableTools && !receptionMode ? createPersonalOntologyTools({
     userId: uid,
   }) : [];
 
-  // 任务字段读取与缺口检查；对话答案仅用于当前任务。
-  const cognitionKernelTools = uid && !params.disableTools ? createCognitionKernelTools({
+  // 任务字段读取与缺口检查；对话答案仅用于当前任务。 A trusted reception turn
+  // closes this whole kernel (personal_fields_check / transcript_corrections_query
+  // / cognition_ontology_query read receiver-private ontology + transcripts).
+  const cognitionKernelTools = uid && !params.disableTools && !receptionMode ? createCognitionKernelTools({
     userId: uid,
     sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage,
     allowTranscriptRead: isCommander,
@@ -1015,7 +1135,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // slice / dispatcher payload and must never browse full conversation logs.
   // Project commanders search their own project by default; Library remains
   // authoritative for durable document facts.
-  const chatHistoryTools = uid && isCommander ? createChatHistoryTools({
+  const chatHistoryTools = uid && isCommander && !receptionMode ? createChatHistoryTools({
     userId: uid,
     ...(params.cid ? { currentCid: params.cid } : {}),
     ...(params.spaceId ? { spaceId: params.spaceId } : {}),
@@ -1026,7 +1146,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // the shared messaging service; workers / edit sessions / CLI / reflection
   // never get them. A cid is required to route the confirmation dialog and
   // derive the stable per-turn source key.
-  const messagingTools: AgentTool[] = uid && !params.disableTools && isCommander && params.cid
+  const messagingTools: AgentTool[] = uid && !params.disableTools && !receptionMode && isCommander && params.cid
     ? createMessagingTools({
         userId: uid,
         ...(ontologyActionPreflight ? { beforeAction: ontologyActionPreflight } : {}),
@@ -1037,7 +1157,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
 
   // P3394 agent interop (Commander-only): the CogSeed agent itself calls
   // registered peers through the built-in bridge.
-  const p3394Tools: AgentTool[] = uid && !params.disableTools && isCommander && params.cid
+  const p3394Tools: AgentTool[] = uid && !params.disableTools && !receptionMode && isCommander && params.cid
     ? createP3394Tools({
         userId: uid,
         cid: params.cid,
@@ -1049,13 +1169,13 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // Same Commander-only gate as messaging tools: workers, edit sessions, CLI
   // and reflection never get them, so they cannot read or mutate user Feishu
   // configuration from a narrower session.
-  const feishuTools: AgentTool[] = uid && !params.disableTools && isCommander
+  const feishuTools: AgentTool[] = uid && !params.disableTools && !receptionMode && isCommander
     ? createFeishuTools({
         userId: uid,
         ...(ontologyActionPreflight ? { beforeAction: ontologyActionPreflight } : {}),
         ...(params.cid ? { cid: params.cid } : {}),
         ...(params.projectId ? { projectId: params.projectId } : {}),
-        ...(!creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
+        ...(!receptionMode && !creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
         ...(params.turnId ? { turnId: params.turnId } : {}),
       })
     : [];
@@ -1064,7 +1184,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // local-tools (writing image bytes is the same blast radius as write_file).
   // Skipped when uid is unknown — generators need the
   // workspace + attachment scope to validate paths.
-  const imageGenTools: AgentTool[] = uid && !params.disableTools
+  const imageGenTools: AgentTool[] = uid && !params.disableTools && !receptionMode
     ? [createImageGenTool({
         userId: uid,
         ...(params.cid ? { cid: params.cid } : {}),
@@ -1088,13 +1208,13 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // local-tools (writing a docx/xlsx/pptx is the same blast radius as
   // write_file). Skipped when uid is unknown — the factory needs the
   // workspace + attachment scope to sandbox output paths.
-  const officeTools: AgentTool[] = uid && !params.disableTools && officeCliAvailable()
+  const officeTools: AgentTool[] = uid && !params.disableTools && !receptionMode && officeCliAvailable()
     ? createOfficeTools({
         userId: uid,
         ...(ontologyActionPreflight ? { beforeAction: ontologyActionPreflight } : {}),
         ...(params.cid ? { cid: params.cid } : {}),
         ...(params.projectId ? { projectId: params.projectId } : {}),
-        ...(!creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
+        ...(!receptionMode && !creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
         ...(params.onFileWritten ? { onFileWritten: params.onFileWritten } : {}),
         ...(params.hasProducedPath ? { hasProducedPath: params.hasProducedPath } : {}),
       })
@@ -1106,7 +1226,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // built-in Brave/Bing scraper. See `model/core-agent/search-tools.ts`.
   // Async because the factory pulls `defineTool` / `runBuiltinWebSearch`
   // off the ESM core-agent dynamic import.
-  const searchOverrideTools: AgentTool[] = params.disableTools ? [] : [await createWebSearchOverrideTool()];
+  const searchOverrideTools: AgentTool[] = params.disableTools || receptionMode ? [] : [await createWebSearchOverrideTool()];
 
   // Connector meta-tools + system-prompt block (MCP-based, umbrella pattern). When ≥1
   // connector is visible to this actor we inject the two meta-tools (`list_connector_tools` /
@@ -1136,8 +1256,11 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // Group-chat agents intentionally share the commander's connector visibility:
   // do not pass agentId here. Agent-edit also bypasses `agent.enabled_connectors`
   // so the editor LLM can inspect every installed connector while authoring.
-  const exposure = uid && !params.disableTools ? connectorExposureFromSessionId(params.sessionId) : 'none';
+  const exposure = uid && !params.disableTools && !receptionMode ? connectorExposureFromSessionId(params.sessionId) : 'none';
   const blockAgentId = undefined;
+  // A trusted reception turn has no connector/network lane (policy
+  // network/connectors = none), so it gets neither the prompt block nor the
+  // meta-tools that could dispatch an MCP action.
   const connectorBlock = exposure !== 'none' && uid
     ? await getConnectorPromptBlock(uid, blockAgentId)
     : '';
@@ -1152,17 +1275,95 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       )
     : [];
 
+  // Authoritative bypass closure for a trusted reception turn. Assembled
+  // here (inside the tool-registration section) so it also catches
+  // caller-supplied `extraTools` and any factory path that forgot its own
+  // gate. Each entry is a capability whose target lives outside the single
+  // confirmed root, outlives the receiver's per-action approval, or reaches
+  // the network/another session: none of them can be proven bounded by the
+  // tool layer, so they are not exposed at all.
+  const RECEPTION_BLOCKED_TOOL_NAMES: ReadonlySet<string> = new Set([
+    // network (policy network = none)
+    'web_fetch', 'web_search', 'marketplace_search', 'marketplace_request_install',
+    // connectors (policy connectors = none)
+    'list_connector_tools', 'call_connector_tool',
+    // direct skill / package script lanes (no per-action receiver approval)
+    'run_skill', 'skill_run', 'skill_manage',
+    // shell sessions that outlive one-shot approval
+    'interactive_cli_start', 'interactive_cli_read', 'interactive_cli_send', 'interactive_cli_close',
+    // managed-container writes / renderers with their own path scope
+    'create_artifact', 'generate_image',
+    'create_docx', 'create_xlsx', 'create_pptx', 'edit_office', 'office_render', 'office_read',
+    'edit_ability_asset', 'delete_ability_asset', 'merge_ability_assets', 'rollback_ability_asset',
+    'archive_ability_asset', 'restore_ability_asset', 'attach_assets_to_task',
+    'create_cognition', 'edit_cognition',
+    // cross-session / private stores outside the root
+    'chat_search', 'chat_read', 'cross_session_memory', 'metacognition', 'project_instructions',
+    // persisted output spool + promoted background runs (local/ tree)
+    'tool_result_search', 'tool_result_read_chunk',
+    'background_list', 'background_output', 'background_stop',
+    // receiver-private read-only surfaces outside the root (the contract
+    // exempts only the explicitly authorized Library KB): asset bodies, task
+    // experiences, personal ontology, cognition/transcript queries, automation
+    // task configuration. Closed both by construction above and by name here.
+    'search_ability_assets', 'ontology_query', 'report_ability_asset_usage',
+    'list_task_experiences', 'read_task_experience',
+    'personal_ontology_fields', 'personal_fields_check',
+    'cognition_ontology_query', 'transcript_corrections_query',
+    'auto_tasks_list',
+    // destructive / write tools without a per-action receiver approval hook
+    'delete_file', 'markdown_to_pdf', 'html_to_pdf',
+    // external side effects
+    'messaging_list_targets', 'messaging_send', 'messaging_send_file',
+    'feishu_dashboard', 'briefing_get', 'briefing_schedule', 'touchpoint_list',
+    'p3394_send', 'p3394_peers', 'p3394_sessions',
+  ]);
+  // Closed positive allowlist for a trusted reception turn. The final model
+  // surface is exactly this set (intersected with any caller list) — never
+  // "whatever happened to be constructed". Only the single-root file tools, the
+  // per-action-approved shell, the Library-only KB, the collaboration dispatch
+  // tools (targets gated to in-process agents in bus.ts) and the execution-plan
+  // bookkeeping are reachable.
+  const RECEPTION_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
+    // host-scoped file tools (single root R, checked at entry)
+    'read_file', 'stat_file', 'ocr_file', 'search_files', 'grep_files', 'list_files',
+    'write_file', 'edit_file',
+    // host-scoped shell (per-action receiver approval + strict sandbox)
+    'bash',
+    // Library-only KB (attachment lanes closed in kb-tools)
+    'kb_list', 'kb_search', 'kb_read', 'material_search', 'material_list', 'ask_materials',
+    // collaboration control plane; nested targets are gated in bus.ts
+    'dispatch_to', 'hand_off_to', 'run_worker',
+    'manage_execution_plan',
+    // declares this turn's deliverables (validated against files written)
+    'publish_outputs',
+  ]);
+  // Names whose host implementation must never be replaced by a caller-supplied
+  // `extraTools` entry of the same name (last-write-wins would otherwise let an
+  // injected `read_file` / `bash` shadow the scoped implementation).
+  const RECEPTION_HOST_PROTECTED_TOOL_NAMES: ReadonlySet<string> = new Set([
+    'read_file', 'stat_file', 'ocr_file', 'search_files', 'grep_files', 'list_files',
+    'write_file', 'edit_file', 'bash', 'publish_outputs',
+    'kb_list', 'kb_search', 'kb_read', 'material_search', 'material_list', 'ask_materials',
+    'manage_execution_plan',
+  ]);
+  const receptionBlocked = (tool: AgentTool): boolean => receptionMode && RECEPTION_BLOCKED_TOOL_NAMES.has(tool.name);
+  const receptionInjectedTools = receptionMode ? injectedTools.filter((tool) => !receptionBlocked(tool)) : injectedTools;
+  const receptionExtraTools = (params.extraTools || []).filter((tool) => (receptionMode
+    ? RECEPTION_TOOL_ALLOWLIST.has(tool.name) && !RECEPTION_HOST_PROTECTED_TOOL_NAMES.has(tool.name)
+    : !receptionBlocked(tool)));
+
   // Merge injected tools with extra tools from caller
   const allTools = params.disableTools ? [] : [
-    ...injectedTools,
+    ...receptionInjectedTools,
     ...localTools,
     ...fileTools,
     ...kbTools,
     ...recallTools,
     ...assetStewardTools,
-    ...(uid && !params.disableTools ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
+    ...(uid && !params.disableTools && !receptionMode ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
-    ...(uid && !params.disableTools ? createCognitionEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
+    ...(uid && !params.disableTools && !receptionMode ? createCognitionEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...experienceTools,
     ...personalOntologyTools,
@@ -1176,8 +1377,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...officeTools,
     ...searchOverrideTools,
     ...toolResultTools,
-    ...(params.extraTools || []),
-    ...connectorMetaTools,
+    ...receptionExtraTools,
+    ...connectorMetaTools.filter((tool) => !receptionBlocked(tool)),
   ];
 
   // Authoritative owner-scoped visibility gate: drop any tool whose catalog
@@ -1201,6 +1402,15 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   }
   if (!params.disableTools && params.toolAccess === 'read-only') {
     visibleTools = visibleTools.filter((tool) => READ_ONLY_TOOL_ALLOWLIST.has(tool.name));
+  }
+  // Final out-of-scope closure: applies after every other narrowing lane so a
+  // caller-supplied tool or a factory that missed its gate still cannot reach
+  // the model on a trusted reception turn. The positive allowlist is the
+  // authoritative closure — anything constructed but not listed here is gone.
+  if (receptionMode) {
+    visibleTools = visibleTools.filter((tool) => (
+      RECEPTION_TOOL_ALLOWLIST.has(tool.name) && !RECEPTION_BLOCKED_TOOL_NAMES.has(tool.name)
+    ));
   }
   const visibleToolNameSet = new Set(visibleTools.map((tool) => tool.name));
 
@@ -1249,6 +1459,31 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   if (!params.disableTools && params.toolAccess === 'read-only') {
     builtinTools = builtinTools.filter((t) => READ_ONLY_BUILTIN_ALLOWLIST.has(t.name));
   }
+  // Builtins include web_fetch/web_search. A trusted reception turn must not
+  // receive them at all (the host overrides read_file/write_file/bash/list_files
+  // below with the scoped tool implementations). The positive allowlist is the
+  // fixed closure, so a builtin that is merely not blocklisted still cannot
+  // leak in.
+  if (receptionMode) {
+    builtinTools = builtinTools.filter((t) => (
+      RECEPTION_TOOL_ALLOWLIST.has(t.name) && !RECEPTION_BLOCKED_TOOL_NAMES.has(t.name)
+    ));
+  }
+
+  // core-agent's AgentRunner re-adds its own builtins (web_fetch/web_search
+  // included) and the execution-plan tool after this host filter. A positive
+  // allowlist is the only constructor-level way to keep them out. A trusted
+  // reception turn passes the FIXED allowlist (not "whatever is currently
+  // visible"), so the constructor can never re-introduce a name the host
+  // failed to construct; a caller list can only narrow it.
+  const receptionToolAllowlist = receptionMode
+    ? (params.disableTools ? [] : Array.from(RECEPTION_TOOL_ALLOWLIST))
+    : null;
+  const runnerToolAllowlist = receptionToolAllowlist
+    ? (effectiveToolAllowlist
+        ? effectiveToolAllowlist.filter((name) => receptionToolAllowlist.includes(name))
+        : receptionToolAllowlist)
+    : effectiveToolAllowlist;
 
   // Apply one simple 8K per-result policy at AgentRunner's FINAL result
   // boundary. Keeping this as a result transformer (instead of pre-wrapping
@@ -1273,7 +1508,10 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // already receives every tool's compact description + JSON schema via the
   // SDK tool-use protocol — the prompt block was an information subset
   // duplicating ~800 chars per call without giving the model anything new.
-  const extraToolNameSet = new Set((params.extraTools ?? []).map((t) => t.name));
+  // Label only the extras that actually survived the reception closure: a
+  // caller-supplied `read_file` that was dropped must not make the host's
+  // scoped implementation look like an "extra" in the dev archive.
+  const extraToolNameSet = new Set(receptionExtraTools.map((t) => t.name));
   const finalToolNames = Array.from(new Set([
     ...builtinTools.map((t) => t.name),
     ...visibleTools.map((t) => t.name),
@@ -1394,13 +1632,19 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       userId, agentId, spaceId, projectId, activeIds, assetProfileEntries, assetProfileSourceBlocksFallback,
     );
   };
-  const memoryBlock = (uid && memoryAgentScope)
+  // Trusted external reception keeps the receiver's private background out of
+  // the system prompt: cross-session memory and the asset profile / role
+  // portrait are host-private context, never visitor-visible. This guard is
+  // intentionally independent of memoryAgentScope so a future widening of
+  // memory eligibility cannot silently reopen the leak.
+  const privateBackgroundAllowed = !params.receptionScope;
+  const memoryBlock = (uid && memoryAgentScope && privateBackgroundAllowed)
     ? await formatMemoryBlockWithAssetProfile(uid, memoryAgentScope, params.spaceId, params.projectId, activeCognitionSourceIds)
     : '';
   if (memoryBlock) parts.push(memoryBlock);
   // 空间角色画像：会话挂空间 → 注入该角色模板画像（个人本体角色模板文件，
   // 与 memoryBlock 同层级的读侧背景上下文；异步读文件，失败静默降级为空串）。
-  const roleProfileBlock = (uid && memoryAgentScope && params.spaceId)
+  const roleProfileBlock = (uid && memoryAgentScope && privateBackgroundAllowed && params.spaceId)
     ? await formatRoleProfileForSystemPrompt(uid, params.spaceId, {
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.projectId ? { projectId: params.projectId } : {}),
@@ -1517,7 +1761,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       params.onNativeSearchInjected,
       params.onCandidateChosen,
       params.providerFirstEventTimeoutMs,
-      { ...params, toolAllowlist: effectiveToolAllowlist },
+      { ...params, toolAllowlist: runnerToolAllowlist },
       maxOutputTokensCeiling,
     );
     // Inject the rotating provider into BOTH the factory slot AND the
@@ -1563,7 +1807,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       // A caller overriding a local tool does not inherit its final-write adapter.
       return ontologyActionPreflight(toolName, input, Boolean(winner && localTools.includes(winner)), !(winner && params.extraTools?.includes(winner)));
     } } : {}),
-    ...(effectiveToolAllowlist ? { toolAllowlist: effectiveToolAllowlist } : {}),
+    ...(runnerToolAllowlist ? { toolAllowlist: runnerToolAllowlist } : {}),
     ...(visibleTools.length ? { tools: visibleTools } : {}),    ...(transformToolResult ? { transformToolResult } : {}),
     ...(toolResultsDir ? { toolContextState: { toolResultSpoolDir: toolResultsDir } } : {}),
     ...(params.skillList !== undefined ? { skillAllowlist: params.skillList } : {}),

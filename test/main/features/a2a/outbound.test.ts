@@ -172,6 +172,14 @@ describe('a2a outbound › the initiator conversation', () => {
       text: '报价能给八折吗？',
       messageId: expect.stringMatching(/^a2a-out-/),
     }));
+    // T1.3：逐消息路由事实落在消息行上，不靠会话 marker 反推。
+    const messages = await chats.getMessages(USER, expectedCid);
+    expect(messages).toHaveLength(1);
+    expect(messages[0].a2a).toEqual({
+      visibility: 'cross',
+      recipient_user: PEER,
+      recipient_name: 'Alice',
+    });
   });
 
   it('reuses the same conversation for a follow-up question', async () => {

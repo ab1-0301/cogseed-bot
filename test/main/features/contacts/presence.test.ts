@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+/** 心跳按当前身份运行（T2.2）：这里用一个固定本地用户，注入替身忽略它。 */
+const USER = 'u1';
+
 /**
  * 在线心跳（D-3/FR-25）：服务端按心跳 + 120 秒窗口判定在线，客户端只负责定时报到。
  * 没心跳时所有人都离线，而离线联系人在 @ 面板里不可选（AC-03）——所以这条不是装饰。
@@ -10,7 +13,7 @@ describe('a2a presence heartbeat', () => {
     resetPresenceHeartbeatForTest();
     const ping = vi.fn(async () => {});
     const setIntervalFn = vi.fn(() => 1);
-    const stop = startPresenceHeartbeat({ ping, configured: () => false, setIntervalFn });
+    const stop = startPresenceHeartbeat(USER, { ping, configured: () => false, setIntervalFn });
 
     expect(setIntervalFn).not.toHaveBeenCalled();
     expect(ping).not.toHaveBeenCalled();
@@ -22,7 +25,7 @@ describe('a2a presence heartbeat', () => {
     resetPresenceHeartbeatForTest();
     const ping = vi.fn(async () => {});
     let tick: (() => void) | null = null;
-    const stop = startPresenceHeartbeat({
+    const stop = startPresenceHeartbeat(USER, {
       ping,
       configured: () => true,
       intervalMs: 60_000,
@@ -37,7 +40,7 @@ describe('a2a presence heartbeat', () => {
 
   it('swallows a failing ping instead of taking the boot path down', async () => {
     const { pingPresenceOnce } = await import('../../../../src/main/features/contacts/presence');
-    const ok = await pingPresenceOnce({
+    const ok = await pingPresenceOnce(USER, {
       configured: () => true,
       ping: async () => { throw new Error('hub down'); },
     });

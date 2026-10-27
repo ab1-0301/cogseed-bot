@@ -208,6 +208,11 @@ function _isManagedWorkspaceRoot(dirPath: string): boolean {
 
 // ── Public API ──────────────────────────────────────────────────────────
 
+/** Same effective selection as execution, without provisioning the default root. */
+export function getWorkspacePathReadOnly(userId: string, projectId?: string): string {
+  return _effectivePath(readConfig(userId), projectId);
+}
+
 /**
  * Synchronous resolver. `projectId` is optional — when omitted the default
  * scope is used. Callers with a cid in scope should resolve cid → project_id

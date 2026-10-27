@@ -4746,11 +4746,11 @@ function _bindComposerMemberRows(listEl, target, mode) {
       const key = el.dataset.composerMember || '';
       const kind = el.dataset.memberKind || 'agent';
       const name = el.dataset.memberName || key;
-      const member = kind === 'commander' ? members.commanderMember() : { kind: 'agent', id: key, name };
+      const member = kind === 'commander' ? members.commanderMember() : { kind, id: key, name };
       const picker = document.getElementById('agent-picker');
-      if (mode === 'mentions') {
-        // 本条点名：先确保是本条有效对象（点名已有成员；选新成员时加入会话）。
-        if (!members.isMember(target, key)) members.addMember(target, member);
+      if (mode === 'mentions' || kind === 'contact') {
+        // 联系人只属于当前草稿；本地 Agent 保留原有显式增员行为。
+        if (kind !== 'contact' && !members.isMember(target, key)) members.addMember(target, member);
         const pendingAt = (_atKeyMark && _atKeyMark.inputId === members.inputIdOf(target))
           ? _atKeyMark.posAfter - 1
           : null;

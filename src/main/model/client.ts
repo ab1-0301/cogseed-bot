@@ -251,6 +251,11 @@ export interface ChatOptions {
   onCognitionSaveReceipt?: (receipt: CognitionSaveReceipt) => void | Promise<void>;
   onAssetUsageClaim?: (claim: import('../features/recall/asset-usage-claim').AssetUsageClaim) => void | Promise<void>;
   suppliedAbilityAssets?: Array<{ assetId: string; assetVersion: string }>;
+  /** Immutable execution/context ceiling for a trusted inbound A2A reception
+   *  turn, frozen by the host from the conversation marker + the validated
+   *  workspace grant before any model or tool work. Undefined for ordinary
+   *  local turns, which keep their existing workspace and history behavior. */
+  receptionScope?: import('../features/a2a/reception-scope').TrustedReceptionScope;
   /** Host observation of the actual runtime candidate and final tool catalog. */
   onResolvedRuntime?: (runtime: ChatResolvedRuntime) => void;
   /** Project id of the conversation, when it belongs to one. Threaded

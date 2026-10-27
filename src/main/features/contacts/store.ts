@@ -16,12 +16,14 @@
 
 import { appendJsonl, readJson, safeId, writeJson } from '../../storage';
 import { createLogger } from '../../logger';
+import { currentHubIdentity, isHubIdentityCurrent } from '../hub_account/transport';
 import {
   userContactHistoryFile,
   userContactDeletionFencesFile,
   userContactRequestsFile,
   userContactsFile,
 } from '../../paths';
+import type { HubContact } from './hub-client';
 import {
   hubConfigured,
   hubDecideRequest,
@@ -179,8 +181,8 @@ async function readContactsFile(userId: string): Promise<ContactsFile> {
   };
 }
 
-async function writeContactsFile(userId: string, contacts: ContactRecord[]): Promise<void> {
-  await writeJson(userContactsFile(assertUserId(userId)), { version: CONTACTS_VERSION, contacts });
+async function writeContactsFile(userId: string, contacts: ContactRecord[], isCurrent?: () => boolean): Promise<void> {
+  await writeJson(userContactsFile(assertUserId(userId)), { version: CONTACTS_VERSION, contacts }, isCurrent);
 }
 
 async function readRequestsFile(userId: string): Promise<RequestsFile> {
@@ -196,55 +198,114 @@ async function writeRequestsFile(userId: string, requests: ContactRequestRecord[
   await writeJson(userContactRequestsFile(assertUserId(userId)), { version: CONTACTS_VERSION, requests });
 }
 
+/** Merge one authoritative Hub snapshot into the local cache. Extracted so the
+ *  inbound admission path can refresh without a second roster read. */
+async function applyRemoteContacts(
+  userId: string,
+  remote: HubContact[],
+  isCurrent: () => boolean,
+): Promise<ContactRecord[] | null> {
+  // 关系来自 Hub，但「默认接待范围」只是本机偏好——Hub 不存它。直接覆盖会把
+  // 用户选的 agent/工作区清空（下次接待只剩默认值），所以按 userId 合并回来。
+  const cached = await readContactsFile(userId).catch(() => ({ version: CONTACTS_VERSION, contacts: [] as ContactRecord[] }));
+  if (!isCurrent()) return null;
+  const preferences = new Map(cached.contacts.map((row) => [row.userId, row]));
+  const remoteIds = new Set(remote.map((row) => row.accountId));
+  const removedPeers = cached.contacts
+    .map((row) => row.userId)
+    .filter((peerUserId) => !remoteIds.has(peerUserId));
+  const removalFences = new Map<string, Awaited<ReturnType<typeof beginContactDeletionFence>>>();
+  for (const peerUserId of removedPeers) {
+    if (!isCurrent()) return null;
+    removalFences.set(peerUserId, await beginContactDeletionFence(userId, peerUserId, isCurrent));
+  }
+  const contacts = remote.map((row) => {
+    const previous = preferences.get(row.accountId);
+    return {
+      userId: row.accountId,
+      name: row.name || row.accountId,
+      online: row.online === true,
+      addedAt: previous?.addedAt || new Date().toISOString(),
+      ...(previous?.assistantAgentId ? { assistantAgentId: previous.assistantAgentId } : {}),
+      ...(previous?.defaultAgentId ? { defaultAgentId: previous.defaultAgentId } : {}),
+      ...(previous?.defaultWorkspace ? { defaultWorkspace: previous.defaultWorkspace } : {}),
+    };
+  });
+  for (const contact of contacts) {
+    const fence = await readContactDeletionFence(userId, contact.userId);
+    if (!isCurrent()) return null;
+    if (fence?.fenced && fence.state !== 'readding') {
+      await beginContactReAdd(userId, contact.userId, contact, 'hub', isCurrent);
+    }
+  }
+  if (!isCurrent()) return null;
+  try {
+    await writeContactsFile(userId, contacts, isCurrent);
+  } catch (error) {
+    // The storage commit may revoke a snapshot after mkdir/tmp write or a
+    // rename retry. Preserve the current cache and the ordinary I/O error path.
+    if (!isCurrent()) return null;
+    throw error;
+  }
+  if (!isCurrent()) return null;
+  for (const peerUserId of removedPeers) {
+    if (!isCurrent()) return null;
+    const fence = removalFences.get(peerUserId);
+    if (fence) await cleanupDeletedContact(userId, peerUserId, fence.generation, isCurrent).catch(() => null);
+  }
+  if (!isCurrent()) return null;
+  await retryPendingContactCleanup(userId, remoteIds, isCurrent);
+  if (!isCurrent()) return null;
+  try {
+    await reconcileExchangesWithContacts(userId, contacts.map((row) => row.userId), isCurrent);
+  } catch {
+    log.warn('a2a exchange reconciliation failed', { contactCount: contacts.length });
+  }
+  if (!isCurrent()) return null;
+  // Names are presentation only; never rejoin a removed actor or rewrite a
+  // historical recipient_name snapshot. Existing T3 deletion cleanup runs first.
+  const { refreshContactNamesInMembers } = await import('../group_chat/state');
+  if (!isCurrent()) return null;
+  await refreshContactNamesInMembers(userId,
+    contacts.map(row => ({ accountId: row.userId, name: row.name })), isCurrent);
+  return isCurrent() ? contacts.sort((a, b) => String(a.name).localeCompare(String(b.name))) : null;
+}
+
 export async function listContacts(userId: string): Promise<ContactRecord[]> {
+  const scope = currentHubIdentity(userId);
+  const isCurrent = () => !!scope && isHubIdentityCurrent(userId, scope);
   // Hub 是关系权威（D-1）：配了就用服务端结果，同时把它写回本机缓存供离线读。
-  const remote = await hubListContacts();
-  if (remote) {
-    // 关系来自 Hub，但「默认接待范围」只是本机偏好——Hub 不存它。直接覆盖会把
-    // 用户选的 agent/工作区清空（下次接待只剩默认值），所以按 userId 合并回来。
-    const cached = await readContactsFile(userId).catch(() => ({ version: CONTACTS_VERSION, contacts: [] as ContactRecord[] }));
-    const preferences = new Map(cached.contacts.map((row) => [row.userId, row]));
-    const remoteIds = new Set(remote.map((row) => row.accountId));
-    const removedPeers = cached.contacts
-      .map((row) => row.userId)
-      .filter((peerUserId) => !remoteIds.has(peerUserId));
-    const removalFences = new Map<string, Awaited<ReturnType<typeof beginContactDeletionFence>>>();
-    for (const peerUserId of removedPeers) {
-      removalFences.set(peerUserId, await beginContactDeletionFence(userId, peerUserId));
-    }
-    const contacts = remote.map((row) => {
-      const previous = preferences.get(row.accountId);
-      return {
-        userId: row.accountId,
-        name: row.name || row.accountId,
-        online: row.online === true,
-        addedAt: previous?.addedAt || new Date().toISOString(),
-        ...(previous?.assistantAgentId ? { assistantAgentId: previous.assistantAgentId } : {}),
-        ...(previous?.defaultAgentId ? { defaultAgentId: previous.defaultAgentId } : {}),
-        ...(previous?.defaultWorkspace ? { defaultWorkspace: previous.defaultWorkspace } : {}),
-      };
+  const remote = await hubListContacts(userId, { isCurrent });
+  if (remote && scope) {
+    const applied = await applyRemoteContacts(userId, remote, isCurrent).catch((error) => {
+      if (!isCurrent()) return null;
+      throw error;
     });
-    for (const contact of contacts) {
-      const fence = await readContactDeletionFence(userId, contact.userId);
-      if (fence?.fenced && fence.state !== 'readding') {
-        await beginContactReAdd(userId, contact.userId, contact, 'hub');
-      }
-    }
-    await writeContactsFile(userId, contacts);
-    for (const peerUserId of removedPeers) {
-      const fence = removalFences.get(peerUserId);
-      if (fence) await cleanupDeletedContact(userId, peerUserId, fence.generation).catch(() => null);
-    }
-    await retryPendingContactCleanup(userId, remoteIds);
-    try {
-      await reconcileExchangesWithContacts(userId, contacts.map((row) => row.userId));
-    } catch {
-      log.warn('a2a exchange reconciliation failed', { contactCount: contacts.length });
-    }
-    return contacts.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    if (applied) return applied;
   }
   const file = await readContactsFile(userId);
   return file.contacts.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+/**
+ * Authoritative relation refresh for inbound admission (T3.2).
+ *
+ * Returns false when Hub could not answer at all. `false` means "still unknown",
+ * not "not a contact": the caller must not drop the message as unauthorised
+ * merely because the roster cache was stale or the network was down.
+ */
+export async function refreshContactsFromHub(userId: string, options: { isCurrent?: () => boolean } = {}): Promise<boolean> {
+  const scope = currentHubIdentity(userId);
+  const isCurrent = () => !!scope && isHubIdentityCurrent(userId, scope) && (!options.isCurrent || options.isCurrent());
+  if (!isCurrent()) return false;
+  const remote = await hubListContacts(userId, { isCurrent });
+  if (!remote || !scope) return false;
+  try {
+    return !!(await applyRemoteContacts(userId, remote, isCurrent));
+  } catch (error) {
+    if (!isCurrent()) return false;
+    throw error;
+  }
 }
 
 /**
@@ -275,7 +336,7 @@ export async function lookupPhone(userId: string, phone: string): Promise<PhoneL
   const normalized = normalizePhone(phone);
   if (!normalized) return { registered: false, discoverable: false, is_contact: false };
   // 配了 Hub 就先问服务端（权威数据）；Hub 未配置或不可用时回落到本地实现。
-  const fromHub = await hubLookupPhone(normalized);
+  const fromHub = await hubLookupPhone(userId, normalized);
   if (fromHub) return fromHub;
   return phoneLookup(assertUserId(userId), normalized);
 }
@@ -298,8 +359,8 @@ export async function requestAdd(
   // Hub 是申请权威：配置了就由服务端去重、校验「已联系/不可被搜」。
   // 服务端**明确拒绝**必须原样抛给用户（AC-06 的「开关关闭直接拒」）；只有送不达
   // （Hub 不可达/5xx）才沿用既有回落，避免把离线误报成对方拒绝。
-  if (hubConfigured()) {
-    const remote = await hubSendRequestDetailed(phone, input.note);
+  if (hubConfigured(userId)) {
+    const remote = await hubSendRequestDetailed(userId, phone, input.note);
     if (remote.ok === false) {
       // 服务端明确拒绝 → 原样告诉用户（AC-06：开关关闭就直接拒）。
       // 只是送不达（网络/5xx）→ 沿用既有「回落本地」的行为，不把离线说成被拒。
@@ -341,7 +402,7 @@ export async function requestAdd(
 
 export async function listRequests(userId: string): Promise<ContactRequestRecord[]> {
   // Hub 优先：服务端已经按视角投影好 direction 与过期状态。
-  const remote = await hubListRequests();
+  const remote = await hubListRequests(userId);
   if (remote) {
     const rows: ContactRequestRecord[] = remote.map((row) => ({
       id: row.requestId,
@@ -382,7 +443,7 @@ export async function acceptRequest(
   requestId: string,
   deps: ContactMutationDeps = {},
 ): Promise<ContactRequestRecord | null> {
-  if (await hubDecideRequest(requestId, true)) {
+  if (await hubDecideRequest(userId, requestId, true)) {
     const before = new Set((await readContactsFile(userId)).contacts.map((row) => row.userId));
     await listContacts(userId).catch(() => []);
     const after = await readContactsFile(userId);
@@ -438,7 +499,7 @@ export async function acceptRequest(
 }
 
 export async function rejectRequest(userId: string, requestId: string): Promise<ContactRequestRecord | null> {
-  if (await hubDecideRequest(requestId, false)) {
+  if (await hubDecideRequest(userId, requestId, false)) {
     return { id: requestId, direction: 'in', state: 'rejected', createdAt: new Date().toISOString() };
   }
   const file = await readRequestsFile(userId);
@@ -453,10 +514,13 @@ async function cleanupDeletedContact(
   userId: string,
   contactUserId: string,
   expectedGeneration: number,
+  isCurrent?: () => boolean,
 ): Promise<{ ended: number; cleanupPending: boolean }> {
   try {
-    const ended = await endExchangesWithPeer(userId, contactUserId);
-    await completeContactDeletionCleanup(userId, contactUserId, expectedGeneration);
+    if (isCurrent && !isCurrent()) return { ended: 0, cleanupPending: true };
+    const ended = await endExchangesWithPeer(userId, contactUserId, isCurrent);
+    if (isCurrent && !isCurrent()) return { ended, cleanupPending: true };
+    await completeContactDeletionCleanup(userId, contactUserId, expectedGeneration, isCurrent);
     return { ended, cleanupPending: false };
   } catch (error) {
     log.warn('contact deletion cleanup pending', {
@@ -466,31 +530,35 @@ async function cleanupDeletedContact(
   }
 }
 
-async function retryContactCleanup(userId: string, contactUserId: string): Promise<boolean> {
+async function retryContactCleanup(userId: string, contactUserId: string, isCurrent?: () => boolean): Promise<boolean> {
   const fence = await readContactDeletionFence(userId, contactUserId);
+  if (isCurrent && !isCurrent()) return false;
   if (!fence?.fenced || fence.cleanup !== 'pending') return true;
-  return !(await cleanupDeletedContact(userId, contactUserId, fence.generation)).cleanupPending;
+  return !(await cleanupDeletedContact(userId, contactUserId, fence.generation, isCurrent)).cleanupPending;
 }
 
 async function recoverContactReAdds(
   userId: string,
   authoritativePeerIds: ReadonlySet<string> | null | undefined,
+  isCurrent?: () => boolean,
 ): Promise<number> {
   let recovered = 0;
   for (const transition of await listContactReAdds(userId)) {
+    if (isCurrent && !isCurrent()) return recovered;
     if (transition.cleanup !== 'complete' || !transition.pendingContact) continue;
     if (transition.readdAuthority === 'hub') {
       if (authoritativePeerIds === null) continue;
       if (!authoritativePeerIds?.has(transition.peerUserId)) {
-        await cancelContactReAdd(userId, transition.peerUserId, transition.generation);
+        await cancelContactReAdd(userId, transition.peerUserId, transition.generation, isCurrent);
         continue;
       }
     }
     const file = await readContactsFile(userId);
+    if (isCurrent && !isCurrent()) return recovered;
     if (!file.contacts.some((row) => row.userId === transition.peerUserId)) {
-      await writeContactsFile(userId, [...file.contacts, transition.pendingContact]);
+      await writeContactsFile(userId, [...file.contacts, transition.pendingContact], isCurrent);
     }
-    const completed = await completeContactReAdd(userId, transition.peerUserId, transition.generation);
+    const completed = await completeContactReAdd(userId, transition.peerUserId, transition.generation, isCurrent);
     if (completed.applied) recovered += 1;
   }
   return recovered;
@@ -499,19 +567,22 @@ async function recoverContactReAdds(
 export async function retryPendingContactCleanup(
   userId: string,
   knownAuthoritativePeerIds?: ReadonlySet<string>,
+  isCurrent?: () => boolean,
 ): Promise<{ completed: number; pending: number }> {
   let authoritativePeerIds: ReadonlySet<string> | null | undefined = knownAuthoritativePeerIds;
-  if (authoritativePeerIds === undefined && hubConfigured()) {
-    const remote = await hubListContacts();
+  if (authoritativePeerIds === undefined && hubConfigured(userId)) {
+    const remote = await hubListContacts(userId, { isCurrent });
     authoritativePeerIds = remote ? new Set(remote.map((row) => row.accountId)) : null;
   }
   let completed = 0;
   let pending = 0;
   for (const fence of await listPendingContactDeletionFences(userId)) {
-    if (await retryContactCleanup(userId, fence.peerUserId)) completed += 1;
+    if (isCurrent && !isCurrent()) return { completed, pending };
+    if (await retryContactCleanup(userId, fence.peerUserId, isCurrent)) completed += 1;
     else pending += 1;
   }
-  completed += await recoverContactReAdds(userId, authoritativePeerIds);
+  if (isCurrent && !isCurrent()) return { completed, pending };
+  completed += await recoverContactReAdds(userId, authoritativePeerIds, isCurrent);
   return { completed, pending };
 }
 
@@ -530,9 +601,9 @@ export async function deleteContact(
   if (!safeId(peer)) return { removed: false, ended: 0, cleanupPending: false };
   const file = await readContactsFile(userId);
   const hadLocalContact = file.contacts.some((row) => row.userId === peer);
-  if (!hadLocalContact && !hubConfigured()) return { removed: false, ended: 0, cleanupPending: false };
+  if (!hadLocalContact && !hubConfigured(userId)) return { removed: false, ended: 0, cleanupPending: false };
   const fence = await beginContactDeletionFence(userId, peer);
-  const removedRemotely = await hubRemoveContact(peer);
+  const removedRemotely = await hubRemoveContact(userId, peer);
   const next = file.contacts.filter((row) => row.userId !== peer);
   const removed = removedRemotely || next.length !== file.contacts.length;
   if (!removed) return { removed: false, ended: 0, cleanupPending: true };
@@ -573,8 +644,8 @@ export async function setDefaultScope(
   return updated;
 }
 
-export async function appendHistory(userId: string, entry: ContactHistoryEntry): Promise<void> {
-  await appendJsonl(userContactHistoryFile(assertUserId(userId)), entry);
+export async function appendHistory(userId: string, entry: ContactHistoryEntry, isCurrent?: () => boolean): Promise<void> {
+  await appendJsonl(userContactHistoryFile(assertUserId(userId)), entry, isCurrent);
 }
 
 export async function listHistory(userId: string, contactUserId?: string): Promise<ContactHistoryEntry[]> {

@@ -258,9 +258,11 @@ describe('a2a exchange lifecycle concurrency', () => {
     }));
     vi.resetModules();
 
-    const { confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+    const { confirmReception, previewReceptionWorkspace } = await import('../../../../src/main/features/a2a/reception-service');
     const { endExchangesWithPeer } = await import('../../../../src/main/features/a2a/end-exchange');
-    const confirm = confirmReception(USER, { conversationId: CID, workspace: tmp });
+    const resolved = await previewReceptionWorkspace(USER, { conversationId: CID, workspace: tmp });
+    if ('error' in resolved) throw new Error(resolved.error);
+    const confirm = confirmReception(USER, { conversationId: CID, workspace: tmp, expectedPreview: resolved.preview });
     await activeReady;
     const end = endExchangesWithPeer(USER, PEER);
 

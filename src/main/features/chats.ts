@@ -202,9 +202,13 @@ export interface A2APendingReceptionBinding {
   conversationId: string;
   peerUserId: string;
   peerName?: string;
+  /** 等待确认的正文；过期清理后为 ''（只保留脱敏原因）。 */
   text: string;
+  /** 原消息时间：暂存 TTL 的唯一锚点，重启/重试不改变。 */
   receivedAt: string;
   state?: 'pending' | 'claimed' | 'running';
+  /** 暂存过期的脱敏原因（不含正文）。 */
+  expired_reason?: 'stale';
 }
 
 /** 空间任务引用项（持久化在会话记录上，任务级作用域）。 */
@@ -356,6 +360,7 @@ function _normaliseConversation(raw: any, fallbackCid = ''): Conversation | null
         text,
         receivedAt,
         state: pending.state === 'claimed' || pending.state === 'running' ? pending.state : 'pending',
+        ...(pending.expired_reason === 'stale' ? { expired_reason: 'stale' as const } : {}),
       };
     }
   }
@@ -954,13 +959,13 @@ async function _readTargetRawConversation(
   return [];
 }
 
-async function _writeJsonIfChanged(file: string, data: unknown): Promise<void> {
+async function _writeJsonIfChanged(file: string, data: unknown, isCurrent?: () => boolean): Promise<void> {
   const next = JSON.stringify(data, null, 2);
   try {
     const cur = await fsp.readFile(file, 'utf8');
     if (cur === next) return;
   } catch { /* missing or unreadable => write */ }
-  await writeJson(file, data);
+  await writeJson(file, data, isCurrent);
 }
 
 async function _saveConversationMetas(
@@ -1934,7 +1939,7 @@ class ConversationIndexStore {
     return targets;
   }
 
-  async persistTarget(target: ConversationIndexTarget, next: Conversation): Promise<void> {
+  async persistTarget(target: ConversationIndexTarget, next: Conversation, isCurrent?: () => boolean): Promise<void> {
     const oldRoot = target.rootKey;
     const newRoot = _conversationRootKey(next.project_id);
     const changedRoots = new Set<string>([oldRoot, newRoot]);
@@ -1953,7 +1958,8 @@ class ConversationIndexStore {
       }
       newRows.unshift(next);
     }
-    await this.commitRoots(changedRoots);
+    await this.commitRoots(changedRoots, isCurrent);
+    if (isCurrent && !isCurrent()) return;
     if (isDeletedConversation(next)) {
       try { await fsp.unlink(_conversationMetaFileForRoot(this.userId, next.conversation_id, newRoot)); }
       catch { /* missing is fine */ }
@@ -1961,34 +1967,37 @@ class ConversationIndexStore {
       await _writeJsonIfChanged(
         _conversationMetaFileForRoot(this.userId, next.conversation_id, newRoot),
         _cleanConversationMeta(next),
+        isCurrent,
       );
     }
     if (oldRoot !== newRoot) {
+      if (isCurrent && !isCurrent()) return;
       try { await fsp.unlink(_conversationMetaFileForRoot(this.userId, next.conversation_id, oldRoot)); }
       catch { /* missing is fine */ }
     }
   }
 
-  async insert(rootKey: string, conversation: Conversation): Promise<void> {
+  async insert(rootKey: string, conversation: Conversation, isCurrent?: () => boolean): Promise<void> {
     const key = _conversationRootKey(rootKey);
     const rows = await this.readRoot(key);
     for (let i = rows.length - 1; i >= 0; i -= 1) {
       if (rows[i].conversation_id === conversation.conversation_id) rows.splice(i, 1);
     }
     rows.unshift(conversation);
-    await this.commitRoots(new Set([key]));
+    await this.commitRoots(new Set([key]), isCurrent);
     await _writeJsonIfChanged(
       _conversationMetaFileForRoot(this.userId, conversation.conversation_id, key),
       _cleanConversationMeta(conversation),
+      isCurrent,
     );
   }
 
-  private async commitRoots(rootKeys: ReadonlySet<string>): Promise<void> {
+  private async commitRoots(rootKeys: ReadonlySet<string>, isCurrent?: () => boolean): Promise<void> {
     await Promise.all(Array.from(rootKeys, async (rootKey) => {
       const rows = await this.readRoot(rootKey);
       const cleaned = pruneExpiredDeletedRecords(rows.map(_cleanConversation)) as Conversation[];
-      await writeJson(conversationIndexFile(this.userId, rootKey || null), cleaned);
-      _notifyChatIndexDirty(rootKey || undefined);
+      await writeJson(conversationIndexFile(this.userId, rootKey || null), cleaned, isCurrent);
+      if (!isCurrent || isCurrent()) _notifyChatIndexDirty(rootKey || undefined);
     }));
   }
 }
@@ -2088,10 +2097,12 @@ export async function bumpConversationActivity(
   tsIso: string,
   participantActivity?: ConversationParticipantActivity,
   projectIdHint?: string | null,
+  isCurrent?: () => boolean,
 ): Promise<void> {
   if (!cid || !tsIso) return;
   await _withConversationIndexStore(userId, async (store) => {
     const target = await store.findTarget(cid, projectIdHint);
+    if (isCurrent && !isCurrent()) return;
     if (!target || isDeletedConversation(target.conversation)) return;
     const c = { ...target.conversation };
     let changed = false;
@@ -2124,7 +2135,7 @@ export async function bumpConversationActivity(
     }
     if (!changed) return;
     _stampConversationSync(userId, c);
-    await store.persistTarget(target, c);
+    await store.persistTarget(target, c, isCurrent);
   });
 }
 
@@ -2263,6 +2274,7 @@ export async function admitInboundA2AConversationAtomic(
     /** Journal reconciliation may create a missing row, but never revive or
      * replace a different conversation generation. */
     recoveryGeneration?: string;
+    isCurrent?: () => boolean;
     decide: (
       current: A2AConversationMarker | null,
       pending: A2APendingReceptionBinding | null,
@@ -2287,6 +2299,7 @@ export async function admitInboundA2AConversationAtomic(
     const generation = input.recoveryGeneration || (current && !isDeletedConversation(current)
       ? current._cogseed_result_generation : undefined) || `cogseed-generation-${genId12()}`;
     const decision = await input.decide(marker, pending, generation);
+    if (input.isCurrent && !input.isCurrent()) return { accepted: false } as const;
     if (!decision) return { accepted: false } as const;
     if (decision.marker.peer_user_id !== input.peerUserId
       || decision.marker.exchange_id !== cid
@@ -2304,7 +2317,7 @@ export async function admitInboundA2AConversationAtomic(
       if (decision.pending === null) delete next.a2a_pending_reception;
       else if (decision.pending) next.a2a_pending_reception = decision.pending;
       delete next.deleted_at;
-      await store.persistTarget(target, next);
+      await store.persistTarget(target, next, input.isCurrent);
       touchedMessages = wasDeleted;
       return {
         accepted: true,
@@ -2329,7 +2342,7 @@ export async function admitInboundA2AConversationAtomic(
       a2a: decision.marker,
       ...(decision.pending ? { a2a_pending_reception: decision.pending } : {}),
     });
-    await store.insert('', created);
+    await store.insert('', created, input.isCurrent);
     touchedMessages = true;
     return {
       accepted: true,
@@ -2415,9 +2428,13 @@ export async function appendA2AConversationMessageAtomic(
   input: {
     conversationId: string;
     peerUserId: string;
+    /** Display name captured at send time (presentation only). */
+    peerName?: string;
     messageId: string;
     actorId: string;
     text: string;
+    /** Route fact for this message; defaults to a cross ask for the peer. */
+    visibility?: 'local' | 'cross';
   },
 ): Promise<{ accepted: boolean; inserted: boolean }> {
   return _withConversationIndexStore(userId, async (store) => {
@@ -2427,6 +2444,8 @@ export async function appendA2AConversationMessageAtomic(
       || marker.peer_user_id !== input.peerUserId || marker.state === 'ended') {
       return { accepted: false, inserted: false };
     }
+    const visibility = input.visibility === 'local' ? 'local' : 'cross';
+    const peerName = String(input.peerName || '').trim();
     const result = await appendJsonlByIdIdempotent<GroupMessage>(
       conversationMessageFile(userId, input.conversationId, target.conversation.project_id ?? null),
       {
@@ -2435,6 +2454,16 @@ export async function appendA2AConversationMessageAtomic(
         from: input.actorId,
         to: ['user'],
         text: input.text,
+        // T1.3: keep the routing fact on the message itself. A local message
+        // never carries a peer recipient; a cross one keeps a stable account id
+        // plus the name shown at send time (never used for routing).
+        a2a: visibility === 'cross'
+          ? {
+            visibility,
+            recipient_user: input.peerUserId,
+            ...(peerName ? { recipient_name: peerName } : {}),
+          }
+          : { visibility },
       },
     );
     return { accepted: true, inserted: result.inserted };
@@ -2449,14 +2478,17 @@ export async function updateA2AMarkersIncludingDeletedAtomic(
   mutate: (
     marker: Readonly<A2AConversationMarker>,
   ) => A2AConversationMarker | null | Promise<A2AConversationMarker | null>,
+  isCurrent?: () => boolean,
 ): Promise<number> {
   return _withConversationIndexStore(userId, async (store) => {
     const targets = await store.listA2ATargets();
     let updated = 0;
     for (const target of targets) {
+      if (isCurrent && !isCurrent()) return updated;
       const marker = parseA2AConversationMarker(target.conversation.a2a);
       if (!marker) continue;
       const nextMarker = await mutate(marker);
+      if (isCurrent && !isCurrent()) return updated;
       if (!nextMarker) continue;
       const next = _stampConversationSync(userId, {
         ...target.conversation,
@@ -2464,7 +2496,7 @@ export async function updateA2AMarkersIncludingDeletedAtomic(
         updated_at: nowIso(),
       });
       if (nextMarker.state === 'ended') delete next.a2a_pending_reception;
-      await store.persistTarget(target, next);
+      await store.persistTarget(target, next, isCurrent);
       updated += 1;
     }
     return updated;
@@ -2675,12 +2707,14 @@ export async function updateConversationAtomic(
   cid: string,
   mutate: (current: Readonly<Conversation>) => Partial<Conversation> | null | Promise<Partial<Conversation> | null>,
   projectIdHint?: string | null,
+  isCurrent?: () => boolean,
 ): Promise<Conversation | null> {
   return _withConversationIndexStore(userId, async (store) => {
     const target = await store.findTarget(cid, projectIdHint);
     if (!target || isDeletedConversation(target.conversation)) return null;
     const previous = target.conversation;
     const updates = await mutate(previous);
+    if (isCurrent && !isCurrent()) return null;
     if (!updates) return null;
     const updatedAt = nowIso();
     const summaryWasFresh = _hasFreshParticipantSummary(previous);
@@ -2691,7 +2725,7 @@ export async function updateConversationAtomic(
       ...(summaryWasFresh ? { participant_summary_updated_at: updatedAt } : {}),
     });
     delete next.deleted_at;
-    await store.persistTarget(target, next);
+    await store.persistTarget(target, next, isCurrent);
     return next;
   });
 }

@@ -14,7 +14,7 @@ import { canTransitionA2AState, transitionA2AConversation } from './conversation
 const log = createLogger('a2a-exchange-lifecycle');
 
 /** 把这个联系人在本机的全部 A2A 会话收尾；返回结束了几条。 */
-export async function endExchangesWithPeer(userId: string, peerUserId: string): Promise<number> {
+export async function endExchangesWithPeer(userId: string, peerUserId: string, isCurrent?: () => boolean): Promise<number> {
   const peer = String(peerUserId || '').trim();
   if (!peer) return 0;
   const { updateA2AMarkersIncludingDeletedAtomic } = await import('../chats');
@@ -22,7 +22,7 @@ export async function endExchangesWithPeer(userId: string, peerUserId: string): 
     if (marker.peer_user_id !== peer || marker.state === 'ended') return null;
     if (!canTransitionA2AState(marker.state, 'ended')) return null;
     return transitionA2AConversation(marker, 'ended');
-  });
+  }, isCurrent);
   if (ended) log.info('exchanges ended with a removed contact', { ended });
   return ended;
 }
@@ -31,6 +31,7 @@ export async function endExchangesWithPeer(userId: string, peerUserId: string): 
 export async function reconcileExchangesWithContacts(
   userId: string,
   contactPeerUserIds: readonly string[],
+  isCurrent?: () => boolean,
 ): Promise<number> {
   const contacts = new Set(contactPeerUserIds.map((value) => String(value || '').trim()).filter(Boolean));
   const { updateA2AMarkersIncludingDeletedAtomic } = await import('../chats');
@@ -39,7 +40,7 @@ export async function reconcileExchangesWithContacts(
       if (marker.state === 'ended' || contacts.has(marker.peer_user_id)) return null;
       if (!canTransitionA2AState(marker.state, 'ended')) return null;
       return transitionA2AConversation(marker, 'ended');
-    });
+    }, isCurrent);
     if (ended) log.info('exchanges reconciled with contacts', { ended });
     return ended;
   } catch (error) {

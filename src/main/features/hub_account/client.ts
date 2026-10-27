@@ -22,6 +22,7 @@ import { resolveBuildIdentity } from '../../util/build-identity';
 import { normalizeHttpsOrigin } from '../../util/https-origin';
 import type {
   HubAccountMe,
+  HubUpdateProfileRequest,
   HubBindResult,
   HubCallbackDeviceInfo,
   HubCallbackResult,
@@ -83,7 +84,7 @@ export class HubApiError extends Error {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   token?: string | null;
   body?: unknown;
   /** Return the full response envelope (`{ data, total, page, ... }`) instead of unwrapping `data`. */
@@ -91,11 +92,17 @@ interface RequestOptions {
 }
 
 export interface HubClient {
-  login(provider: string, redirectUri: string): Promise<{ authorize_url: string; state: string }>;
+  login(provider: string, redirectUri: string): Promise<{
+    authorize_url: string;
+    state: string;
+    /** dev-only mock provider 直接返回的一次性 code（仅 NODE_ENV=development）。 */
+    mock_code?: string;
+  }>;
   callback(code: string, state: string, device: HubCallbackDeviceInfo): Promise<HubCallbackResult>;
   refresh(refreshToken: string): Promise<HubRefreshResult>;
   logout(accessToken: string): Promise<{ message: string }>;
   me(accessToken: string): Promise<HubAccountMe>;
+  updateProfile(accessToken: string, body: HubUpdateProfileRequest): Promise<HubAccountMe>;
   bind(
     accessToken: string,
     body: { local_identity_id: string; installation_id: string; device_name: string; device_os: string },
@@ -155,7 +162,9 @@ export function createHubClient(baseUrl: string): HubClient {
   return {
     async login(provider, redirectUri) {
       const qs = new URLSearchParams({ provider, redirect_uri: redirectUri });
-      return request<{ authorize_url: string; state: string }>(`/api/v1/auth/login?${qs.toString()}`);
+      return request<{ authorize_url: string; state: string; mock_code?: string }>(
+        `/api/v1/auth/login?${qs.toString()}`,
+      );
     },
     callback: (code, state, device) =>
       request('/api/v1/auth/callback', { method: 'POST', body: { code, state, ...device } }),
@@ -165,6 +174,8 @@ export function createHubClient(baseUrl: string): HubClient {
       request('/api/v1/auth/logout', { method: 'POST', token: accessToken }),
     me: (accessToken) =>
       request('/api/v1/account/me', { token: accessToken }),
+    updateProfile: (accessToken, body) =>
+      request('/api/v1/account/me', { method: 'PATCH', token: accessToken, body: { display_name: body.display_name } }),
     bind: (accessToken, body) =>
       request('/api/v1/local-identity/bind', { method: 'POST', token: accessToken, body }),
     async listDevices(accessToken, page = 1, pageSize = 20) {

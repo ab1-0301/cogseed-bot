@@ -131,6 +131,34 @@ describe('点名标记解析（FR-004）', () => {
 });
 
 describe('选择器结构化点名身份', () => {
+  it('联系人来源经 DOM 编辑、撤销和草稿重载仍保留，不依赖实时联系人目录', () => {
+    h.textarea.value = '@Bob hello';
+    h.members.setMentionSidecar('conversation', [{
+      id: 'opaque-peer', name: 'Bob', kind: 'contact', start: 0, text: '@Bob ',
+    }]);
+    // DOM attributes carry ranges and ids, not trusted routing kinds.
+    h.members.syncMentionSidecarFromDom('conversation', [{
+      id: 'opaque-peer', name: 'Bob', start: 1, text: '@Bob ',
+    }]);
+    expect(h.members.mentionSidecarSnapshot('conversation')[0]).toMatchObject({ id: 'opaque-peer', kind: 'contact', start: 1 });
+    h.members.syncMentionSidecarFromDom('conversation', []);
+    h.members.syncMentionSidecarFromDom('conversation', [{
+      id: 'opaque-peer', name: 'Bob', start: 1, text: '@Bob ',
+    }], { inputType: 'historyUndo' });
+    const reloaded = createHarness(h.store);
+    expect(reloaded.members.mentionTokensForTarget('conversation', ' @Bob hello')[0])
+      .toMatchObject({ id: 'opaque-peer', kind: 'contact', start: 1 });
+    h.members.setMentionSidecar('conversation', [{ id: 'local-bob', name: 'Bob', kind: 'agent', start: 0, text: '@Bob ' }]);
+    h.members.syncMentionSidecarFromDom('conversation', [{ id: 'local-bob', name: 'Bob', kind: 'contact', start: 0, text: '@Bob ' }]);
+    expect(h.members.mentionSidecarSnapshot('conversation')[0]).toMatchObject({ id: 'local-bob', kind: 'agent' });
+  });
+
+  it('联系人选择器创建的令牌保留外部来源', () => {
+    h.members.insertMention('conversation', { kind: 'contact', id: 'opaque-peer', name: 'Bob' });
+    expect(h.members.mentionTokensForTarget('conversation', h.textarea.value)[0])
+      .toMatchObject({ id: 'opaque-peer', kind: 'contact' });
+  });
+
   it('粘贴或手打的同名纯文本不产生 mention_agent_ids', () => {
     h.textarea.value = '@Codex 看看这个';
     expect(h.members.mentionIdsForTarget('conversation', h.textarea.value)).toEqual([]);
@@ -339,6 +367,36 @@ describe('草稿标记与成员的双向联动（FR-002/005, US1-04）', () => {
     const result = sync('@Codex 看这个再总结', [member], new Set(['cli-codex']));
     expect(result.removed).toEqual([]);
     expect(result.members).toHaveLength(1);
+  });
+});
+
+describe('草稿身份不隐式增员', () => {
+  it.each(['contact', 'agent'])('仅绑定 %s 令牌后，初始化和连续编辑均不创建会话成员', (kind) => {
+    h.setCid('draft-only');
+    const id = kind === 'contact' ? 'contact-id' : 'cli-codex';
+    h.textarea.value = '@Bob question';
+    h.members.setMentionSidecar('conversation', [{ id, kind, name: 'Bob', start: 0, text: '@Bob ' }]);
+    h.members.seedDraftTracking('conversation', h.textarea.value);
+    h.members.syncFromDraft('conversation', h.textarea.value);
+    h.members.syncFromDraft('conversation', h.textarea.value + ' edited');
+    h.members.resetDraftTracking('conversation');
+    expect(h.members.getMembers('conversation')).toEqual([]);
+    expect(JSON.parse(h.store.get('chat.membersByCid') || '{}')).toEqual({});
+  });
+
+  it('已选本地成员删除令牌后可经真实撤销边界恢复，发送重置仍保留成员', () => {
+    h.members.addMember('conversation', { kind: 'agent', id: 'cli-codex', name: 'Codex' });
+    h.members.insertMention('conversation', { kind: 'agent', id: 'cli-codex', name: 'Codex' });
+    const atoms = h.members.mentionSidecarSnapshot('conversation');
+    h.members.seedDraftTracking('conversation', h.textarea.value);
+    h.textarea.value = '';
+    h.members.syncFromDraft('conversation', h.textarea.value);
+    expect(h.members.getMembers('conversation')).toEqual([]);
+    h.textarea.value = '@Codex ';
+    h.members.syncMentionSidecarFromDom('conversation', atoms, { inputType: 'historyUndo' });
+    h.members.syncFromDraft('conversation', h.textarea.value);
+    h.members.resetDraftTracking('conversation');
+    expect(h.members.getMembers('conversation')).toEqual([{ kind: 'agent', id: 'cli-codex', name: 'Codex' }]);
   });
 });
 

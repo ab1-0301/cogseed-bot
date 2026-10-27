@@ -15,13 +15,21 @@ export interface ReceptionIdentity {
   peerUserId: string;
   text: string;
   generation?: string;
+  /** Original relay identity; absent on legacy receipts (never recoverable). */
+  toAccount?: string;
+  createdAt?: string;
 }
 export interface ReceptionLedgerEntry extends ReceptionIdentity {
   payloadHash: string;
   generation: string;
   requiresConfirmation?: boolean;
   peerName?: string;
-  status: 'pending' | 'running' | 'uncertain' | 'answered' | 'failed';
+  /**
+   * `expired` 是暂存过期的**终态墓碑**：正文已清空，payloadHash 因此不可再校验，
+   * 这条记录既不能重放、也不能被恢复成 pending。messageId/conversationId/createdAt
+   * 保留下来，用于证明「这条原消息已经过期」，避免 id 被复用。
+   */
+  status: 'pending' | 'running' | 'uncertain' | 'answered' | 'failed' | 'expired';
   stage: 'admitted' | 'reserved' | 'dispatching' | 'enqueued' | 'answer' | 'sending' | 'sent';
   admission: 'prepared' | 'committed';
   at: string;
@@ -29,9 +37,19 @@ export interface ReceptionLedgerEntry extends ReceptionIdentity {
   answer?: { text: string; requestId: string; payloadHash: string; ok: boolean; relayMessageId?: string };
 }
 
+/** 暂存过期的脱敏原因（写进台账 `error`，也是会话绑定的 `expired_reason` 口径）。 */
+export const RECEPTION_EXPIRED_REASON = 'staging_expired';
+
+export interface ReceptionExpiryIdentity {
+  messageId: string;
+  conversationId: string;
+  peerUserId: string;
+}
+
 export function receptionPayloadHash(input: ReceptionIdentity): string {
   return createHash('sha256').update(JSON.stringify([
     input.messageId, input.conversationId, input.peerUserId, normalizeA2AQuestionText(input.text), input.generation,
+    ...(input.toAccount !== undefined || input.createdAt !== undefined ? [input.toAccount, input.createdAt] : []),
   ]), 'utf8').digest('hex');
 }
 
@@ -45,7 +63,8 @@ export function validReceptionPayload(entry: ReceptionLedgerEntry): boolean {
 export function matchesReception(entry: ReceptionLedgerEntry, input: ReceptionIdentity): boolean {
   return validReceptionPayload(entry) && entry.messageId === input.messageId
     && entry.conversationId === input.conversationId && entry.peerUserId === input.peerUserId
-    && entry.payloadHash === receptionPayloadHash({ ...input, generation: input.generation ?? entry.generation });
+    && entry.payloadHash === receptionPayloadHash({ ...input, generation: input.generation ?? entry.generation,
+      toAccount: input.toAccount ?? entry.toAccount, createdAt: input.createdAt ?? entry.createdAt });
 }
 
 function ledgerFile(userId: string): string {
@@ -54,7 +73,11 @@ function ledgerFile(userId: string): string {
 }
 
 export async function readReceptionLedger(userId: string): Promise<ReceptionLedgerEntry[]> {
-  const raw = await readJson<{ version?: number; entries?: ReceptionLedgerEntry[] }>(ledgerFile(userId), { strict: true });
+  const raw = await readJson<{ version?: number; entries?: ReceptionLedgerEntry[] }>(ledgerFile(userId), { strict: true }).catch(() => {
+    // JSON.parse errors can embed private question/answer fragments. Do not
+    // propagate the parser error or its cause into dispatch/recovery logs.
+    throw new Error('Reception ledger unreadable; preserved for recovery');
+  });
   if (raw && !Object.keys(raw).length) return [];
   if (raw?.version !== 1 || !Array.isArray(raw.entries)
     || raw.entries.some((row) => !row || typeof row.messageId !== 'string')) {
@@ -63,20 +86,21 @@ export async function readReceptionLedger(userId: string): Promise<ReceptionLedg
   return raw.entries;
 }
 
-async function writeLedger(userId: string, entries: ReceptionLedgerEntry[]): Promise<void> {
-  await writeJson(ledgerFile(userId), { version: 1, entries });
+async function writeLedger(userId: string, entries: ReceptionLedgerEntry[], isCurrent?: () => boolean): Promise<void> {
+  await writeJson(ledgerFile(userId), { version: 1, entries }, isCurrent);
 }
 
 /** Called inside chat admission authority, before its index write. */
 export async function journalReception(userId: string, input: ReceptionIdentity & {
   generation: string; peerName?: string; requiresConfirmation?: boolean;
-}): Promise<boolean> {
+}, isCurrent?: () => boolean): Promise<boolean> {
   const text = normalizeA2AQuestionText(input.text);
   if (!text || !input.messageId.trim() || !safeId(input.conversationId)
     || !input.peerUserId.trim() || !safeId(input.generation)) return false;
   input = { ...input, text };
   return fileEditLock(ledgerFile(userId)).runExclusive(async () => {
     const entries = await readReceptionLedger(userId);
+    if (isCurrent && !isCurrent()) return false;
     const existing = entries.filter((row) => row.messageId === input.messageId);
     if (existing.length) return existing.length === 1 && matchesReception(existing[0], input)
       && existing[0].generation === input.generation;
@@ -84,7 +108,8 @@ export async function journalReception(userId: string, input: ReceptionIdentity 
       ...input, payloadHash: receptionPayloadHash(input), status: 'pending',
       stage: 'admitted', admission: 'prepared', at: nowIso(),
     });
-    await writeLedger(userId, entries);
+    if (isCurrent && !isCurrent()) return false;
+    await writeLedger(userId, entries, isCurrent);
     return true;
   });
 }
@@ -94,9 +119,11 @@ export async function updateReceptionEntry(
   userId: string,
   input: ReceptionIdentity & { generation: string },
   mutate: (entry: ReceptionLedgerEntry) => ReceptionLedgerEntry | null,
+  isCurrent?: () => boolean,
 ): Promise<ReceptionLedgerEntry | null> {
   return fileEditLock(ledgerFile(userId)).runExclusive(async () => {
     const entries = await readReceptionLedger(userId);
+    if (isCurrent && !isCurrent()) return null;
     const matching = entries.filter((row) => row.messageId === input.messageId);
     if (matching.length !== 1 || !matchesReception(matching[0], input)) return null;
     const current = matching[0];
@@ -104,7 +131,8 @@ export async function updateReceptionEntry(
     if (!next || !matchesReception(next, current) || next.requiresConfirmation !== current.requiresConfirmation) return null;
     const updated = { ...next, at: nowIso() };
     entries[entries.indexOf(current)] = updated;
-    await writeLedger(userId, entries);
+    if (isCurrent && !isCurrent()) return null;
+    await writeLedger(userId, entries, isCurrent);
     return updated;
   });
 }
@@ -114,9 +142,49 @@ export async function quarantineReception(userId: string, messageId: string, err
   await fileEditLock(ledgerFile(userId)).runExclusive(async () => {
     const entries = await readReceptionLedger(userId);
     for (const entry of entries) {
-      if (entry.messageId === messageId) Object.assign(entry, { status: 'uncertain', error, at: nowIso() });
+      // 过期终态不再降级成 uncertain：否则重启恢复会把它当成待处理收据反复改写。
+      if (entry.messageId === messageId && entry.status !== 'expired') {
+        Object.assign(entry, { status: 'uncertain', error, at: nowIso() });
+      }
     }
     await writeLedger(userId, entries);
+  });
+}
+
+/**
+ * 把过期暂存的台账条目收敛成脱敏终态：清空正文，保留 messageId/conversationId/
+ * 原消息时间/admission 等身份字段。幂等；已过期且无正文的条目不再重写。
+ *
+ * 只处理 `pending` / 已 `expired` 的条目：已接受运行（running）、已回答/失败或
+ * 不确定的收据不属于「过期清理」，绝不在这里改写。
+ */
+export async function expireReceptionEntries(
+  userId: string,
+  identities: ReceptionExpiryIdentity[],
+  isCurrent?: () => boolean,
+): Promise<number> {
+  if (!identities.length) return 0;
+  const wanted = new Map(identities.map((row) => [row.messageId, row]));
+  return fileEditLock(ledgerFile(userId)).runExclusive(async () => {
+    const entries = await readReceptionLedger(userId);
+    if (isCurrent && !isCurrent()) return 0;
+    let changed = 0;
+    for (const entry of entries) {
+      const identity = wanted.get(entry.messageId);
+      if (!identity || entry.conversationId !== identity.conversationId
+        || entry.peerUserId !== identity.peerUserId) continue;
+      if (entry.status !== 'pending' && entry.status !== 'expired') continue;
+      if (entry.status === 'expired' && entry.text === '' && entry.error === RECEPTION_EXPIRED_REASON) continue;
+      entry.text = '';
+      entry.status = 'expired';
+      entry.error = RECEPTION_EXPIRED_REASON;
+      entry.at = nowIso();
+      changed += 1;
+    }
+    if (!changed) return 0;
+    if (isCurrent && !isCurrent()) return 0;
+    await writeLedger(userId, entries, isCurrent);
+    return changed;
   });
 }
 

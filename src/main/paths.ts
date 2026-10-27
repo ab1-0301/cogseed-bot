@@ -129,6 +129,8 @@ export const userContactDeletionFencesFile = (uid: string) => path.join(userLoca
 export const userA2AConsultationsFile   = (uid: string) => path.join(userLocalRoot(uid), 'a2a-consultations.json');
 // A2A 接待运行台账（AC-04）：受理过的 relay 消息与结果，挡住重复投递与重复运行。
 export const userA2AReceptionLedgerFile = (uid: string) => path.join(userLocalRoot(uid), 'a2a-reception-ledger.json');
+// A2A 入站暂存（T3.3）：relay 拉到的正文先落盘再校验关系。机器私有，不进同步域。
+export const userA2ARelayInboxFile = (uid: string) => path.join(userLocalRoot(uid), 'a2a-relay-inbox.json');
 
 // Creator Mode control-plane data. Cloud stores user-authored drafts, immutable
 // versions, state pointers, and audit history; local is reserved for machine-

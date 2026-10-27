@@ -67,7 +67,18 @@
     return `<div class="a2a-confirming" role="status">${icon('clock')}<span>${esc(text)}</span></div>`;
   }
 
-  const api = { visBadge, sourceLabel, confirmingHint };
+  /**
+   * 具体接收者（T1.3）：只有消息自带发送时快照才显示。
+   * 旧消息没有快照就什么都不显示，只保留通用的「对方可见」——不凭会话角色
+   * 反推「这条发给了谁」。
+   */
+  function recipientLabel(who) {
+    const name = esc(String(who || '').trim());
+    if (!name) return '';
+    return `<span class="a2a-vis a2a-vis-to">${icon('arrow-right')}${esc(tr('a2a.sent_to_assistant', '发给 {name} 的助理', { name }))}</span>`;
+  }
+
+  const api = { visBadge, sourceLabel, confirmingHint, recipientLabel };
   if (typeof window !== 'undefined') window.a2aMessageMarks = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

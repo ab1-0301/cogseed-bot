@@ -217,3 +217,18 @@ describe('contacts bridge › stale presence', () => {
     expect(listCalls()).toBeGreaterThan(before);
   });
 });
+
+it('announces a rename by stable account id, without treating presence-only refreshes as renames', async () => {
+  const responses: Record<string, unknown> = {
+    'contacts.list': {ok:true, contacts:[{userId:'cs_peer',name:'Old',online:true}]},
+  };
+  const h=createHarness(responses);
+  await flush();
+  responses['contacts.list']={ok:true,contacts:[{userId:'cs_peer',name:'Old',online:false}]};
+  await h.api.refresh();
+  expect(h.events.at(-1).detail.namesChanged).toBe(false);
+  responses['contacts.list']={ok:true,contacts:[{userId:'cs_peer',name:'New <>&',online:false}]};
+  await h.api.refresh();
+  expect(h.events.at(-1).detail.namesChanged).toBe(true);
+  expect(h.candidates()).toEqual([expect.objectContaining({user_id:'cs_peer',name:'New <>&',online:false})]);
+});

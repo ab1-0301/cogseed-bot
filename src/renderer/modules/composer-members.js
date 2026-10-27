@@ -376,7 +376,9 @@
       const start = Number(raw.start);
       const text = String(raw.text || `@${raw.name} `);
       if (!Number.isSafeInteger(start) || start < 0 || !text) continue;
-      out.push({ id: String(raw.id), name: String(raw.name), start, end: start + text.length, text });
+      out.push({ id: String(raw.id), name: String(raw.name), start, end: start + text.length, text,
+        ...(['contact', 'agent', 'commander'].includes(raw.kind) ? { kind: raw.kind } : {}),
+      });
     }
     return out.sort((a, b) => a.start - b.start || a.end - b.end);
   }
@@ -434,7 +436,7 @@
       ));
       if (activeIndex >= 0) {
         activeUsed.add(activeIndex);
-        authorized.push(candidate);
+        authorized.push({ ...candidate, kind: active[activeIndex].kind });
         continue;
       }
       if (!isHistoryUndo) continue;
@@ -448,7 +450,7 @@
       ));
       if (historyIndex < 0) continue;
       historyUsed.add(historyIndex);
-      authorized.push(candidate);
+      authorized.push({ ...candidate, kind: history[historyIndex].kind });
     }
     return setMentionSidecar(target, authorized);
   }
@@ -685,7 +687,9 @@
     const present = new Set(mentionIdsForTarget(target, text));
     _lastPresent.set(key, present);
     const baseline = new Set(_baseline.get(key) || []);
-    for (const id of present) baseline.add(id);
+    const memberIds = new Set(rawMembers(target).filter((member) => member.kind !== 'contact').map(memberKeyOf));
+    // Only selected local members can be restored by undo, not draft-only addresses.
+    for (const id of present) if (memberIds.has(id)) baseline.add(id);
     _baseline.set(key, baseline);
     return present;
   }
@@ -720,7 +724,8 @@
     }
     _lastPresent.set(key, result.present);
     const baselineNext = new Set(baseline);
-    for (const id of result.present) baselineNext.add(id);
+    const memberIds = new Set(rawMembers(target).filter((member) => member.kind !== 'contact').map(memberKeyOf));
+    for (const id of result.present) if (memberIds.has(id)) baselineNext.add(id);
     _baseline.set(key, baselineNext);
     if (changed) {
       emitChange(target, {
@@ -802,7 +807,7 @@
         const shift = token.length - replace;
         return { ...item, start: item.start + shift, end: item.end + shift };
       });
-    retained.push({ id: key, name, start: at + leading.length, text: `@${name} ` });
+    retained.push({ id: key, name, kind: normalized.kind, start: at + leading.length, text: `@${name} ` });
     setMentionSidecar(target, retained);
     const caret = at + token.length;
     setCaret(textarea, caret);

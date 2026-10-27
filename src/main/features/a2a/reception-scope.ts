@@ -22,6 +22,25 @@ import type { RuntimeToolPolicy } from '../cogseed_runtime/kernel/types';
 import { isInboundMarker, type A2AConversationMarker } from './conversation-marker';
 
 /**
+ * Immutable per-turn execution ceiling for a trusted inbound A2A reception turn.
+ *
+ * Established once from host-persisted state (conversation marker + validated
+ * workspace grant) when the turn is admitted, then threaded unchanged through
+ * model options, the runner and the tool layer. It is never derived from model
+ * output, from a CID alone, or from `@name` text in prose.
+ *
+ * `root` is the single authorized workspace. Downstream consumers may narrow it
+ * or refuse the turn; none may widen, replace or clear it.
+ */
+export interface TrustedReceptionScope {
+  /** Host-attributed inbound source actor (`a2a_<peer>`), propagated to descendants. */
+  readonly sourceActorId: string;
+  readonly conversationId: string;
+  /** Canonical, existing, already-confirmed workspace grant. */
+  readonly root: string;
+}
+
+/**
  * The ceiling for a reception run: read inside the granted roots, write/execute only
  * through the receiver's per-action approval, no network, no connectors, no skills.
  */

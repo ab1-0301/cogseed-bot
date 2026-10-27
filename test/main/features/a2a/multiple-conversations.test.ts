@@ -21,7 +21,7 @@ let tmp: string;
 let previous: string | undefined;
 
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'a2a-multiple-conversations-'));
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'a2a-multiple-conversations-')));
   previous = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmp;
   vi.resetModules();
@@ -63,13 +63,20 @@ function writeReceptionAgent(userId: string, agentId: string): void {
   }));
 }
 
+// Existing confirmation scenarios now pass the server preview explicitly.
+async function confirmScope(userId: string, input: any, deps: any = {}) {
+  const service = await import('../../../../src/main/features/a2a/reception-service');
+  const resolved = await service.previewReceptionWorkspace(userId, input);
+  return service.confirmReception(userId, { ...input, ...('preview' in resolved ? { expectedPreview: resolved.preview } : {}) }, deps);
+}
+
 describe('a2a conversations', () => {
   it('keeps two account-pair conversations independent on both clients', async () => {
     await seedMutualContacts();
     writeReceptionAgent(USER_B, 'reception-agent');
 
     const { sendA2AQuestion } = await import('../../../../src/main/features/a2a/outbound');
-    const { handleInboundQuestion, confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
     const chats = await import('../../../../src/main/features/chats');
     const sentQuestions: CapturedQuestion[] = [];
     let sendSequence = 0;
@@ -148,7 +155,7 @@ describe('a2a conversations', () => {
 
     const workspaceOne = fs.mkdtempSync(path.join(tmp, 'workspace-one-'));
     const workspaceTwo = fs.mkdtempSync(path.join(tmp, 'workspace-two-'));
-    const confirmedOne = await confirmReception(USER_B, {
+    const confirmedOne = await confirmScope(USER_B, {
       conversationId: cidOne,
       workspace: workspaceOne,
       assistantAgentId: 'commander',
@@ -159,7 +166,7 @@ describe('a2a conversations', () => {
     expect(stillWaiting?.workspace).toBeUndefined();
     expect(stillWaiting?.assistant_agent_id).toBeUndefined();
 
-    const confirmedTwo = await confirmReception(USER_B, {
+    const confirmedTwo = await confirmScope(USER_B, {
       conversationId: cidTwo,
       workspace: workspaceTwo,
       assistantAgentId: 'reception-agent',
@@ -221,7 +228,7 @@ describe('a2a conversations', () => {
 
   it('falls back to the default workspace when the receiver picks none', async () => {
     const contacts = await import('../../../../src/main/features/contacts/store');
-    const { handleInboundQuestion, confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
     const { a2aConversationId } = await import('../../../../src/main/features/a2a/extensions');
     const { getWorkspacePath } = await import('../../../../src/main/features/user_workspace');
     const chats = await import('../../../../src/main/features/chats');
@@ -240,10 +247,16 @@ describe('a2a conversations', () => {
       fromAccount: ACC_B,
       fromName: 'Bob',
     });
-    const confirmed = await confirmReception(USER_A, { conversationId });
+    const confirmed = await confirmScope(USER_A, { conversationId });
 
     expect('error' in confirmed).toBe(false);
-    expect((await chats.getConversation(USER_A, conversationId))?.a2a?.workspace)
-      .toBe(getWorkspacePath(USER_A));
+    const workspace = String((await chats.getConversation(USER_A, conversationId))?.a2a?.workspace || '');
+    // D4 单根契约：默认不再是用户根，而是按会话解析规则选出的**一个**接待根
+    // （标题 slug 子目录），与确认前预览用的是同一个解析器。
+    const root = getWorkspacePath(USER_A);
+    expect(path.isAbsolute(workspace)).toBe(true);
+    expect(workspace.startsWith(root + path.sep)).toBe(true);
+    expect(workspace).not.toBe(root);
+    expect(fs.existsSync(workspace)).toBe(true);
   });
 });

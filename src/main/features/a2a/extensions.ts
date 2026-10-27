@@ -25,6 +25,15 @@ import { createHash } from 'node:crypto';
 
 export const A2A_EXTENSION_KEY = 'a2a';
 
+/** Existing outbound assistant identity; shared with authoritative roster-name refresh. */
+export function a2aPeerAssistantActorId(accountId: string): string {
+  const sanitized = String(accountId || '')
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 44);
+  return `a2a_${sanitized || 'peer'}_assistant`;
+}
+
 export const A2A_KINDS = ['question', 'answer', 'correction'] as const;
 export type A2AKind = typeof A2A_KINDS[number];
 

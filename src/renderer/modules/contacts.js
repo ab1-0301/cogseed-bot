@@ -106,11 +106,14 @@
       invoke('contacts.requests').catch(() => null),
     ]);
     const list = field(listResult, 'contacts');
+    const previousNames = new Map(contacts.map(row => [row.user_id, row.name]));
     contacts = (Array.isArray(list) ? list : []).map(normalizeContact).filter(Boolean);
     const pending = field(requestsResult, 'requests');
     requests = Array.isArray(pending) ? pending : [];
     updateNavBadge(pendingRequests().length);
-    notifyChanged();
+    const namesChanged = contacts.some(row => previousNames.has(row.user_id)
+      && previousNames.get(row.user_id) !== row.name);
+    notifyChanged(namesChanged);
     return contacts;
   }
 
@@ -156,10 +159,10 @@
     lastPendingCount = count;
   }
 
-  function notifyChanged() {
+  function notifyChanged(namesChanged = false) {
     try {
       window.dispatchEvent(new CustomEvent('contacts-changed', {
-        detail: { contacts: contacts.length, pending: pendingRequests().length },
+        detail: { contacts: contacts.length, pending: pendingRequests().length, namesChanged },
       }));
     } catch (_) { /* 无 DOM 环境（单测）忽略 */ }
   }

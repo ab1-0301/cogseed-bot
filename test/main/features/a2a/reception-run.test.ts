@@ -16,15 +16,23 @@ const CID = 'a2a-0123456789abcdef0123';
 let tmp: string;
 let previous: string | undefined;
 
-beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'a2a-reception-'));
+beforeEach(async () => {
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'a2a-reception-')));
   previous = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmp;
   vi.resetModules();
+  vi.doMock('../../../../src/main/features/users', () => ({ getActiveUserId: () => B }));
+  const { saveHubSession } = await import('../../../../src/main/features/hub_account/tokens');
+  const { writeHubAccountState } = await import('../../../../src/main/features/hub_account/state');
+  saveHubSession(B, { session_id: 'normal-session', access_token: 'fixture', refresh_token: 'refresh',
+    access_expires_at: new Date(Date.now() + 3600_000).toISOString(), refresh_expires_at: new Date(Date.now() + 7200_000).toISOString() });
+  writeHubAccountState(B, { account_id: B });
+  question.createdAt = new Date().toISOString();
 });
 
 afterEach(() => {
   vi.doUnmock('../../../../src/main/features/chats');
+  vi.doUnmock('../../../../src/main/features/users');
   if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previous;
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -62,6 +70,7 @@ async function seedConversation(state: 'waiting' | 'active', extra: Record<strin
       peer_user_id: A,
       peer_name: 'Alice',
       state,
+      ...(state === 'active' ? { workspace: tmp } : {}),
       exchange_id: CID,
       ...extra,
     },
@@ -89,6 +98,8 @@ async function writeContacts(userId: string, peerUserIds: string[]) {
 }
 
 const question = {
+  toAccount: B,
+  createdAt: '',
   messageId: 'amsg-1',
   fromAccount: A,
   conversationId: CID,
@@ -101,6 +112,97 @@ async function receptionLedger() {
   const { userA2AReceptionLedgerFile } = await import('../../../../src/main/paths');
   return (await readJson<{ entries: any[] }>(userA2AReceptionLedgerFile(B)))?.entries || [];
 }
+
+// Existing confirmation scenarios now pass the server preview explicitly.
+async function confirmScope(userId: string, input: any, deps: any = {}) {
+  const service = await import('../../../../src/main/features/a2a/reception-service');
+  const resolved = await service.previewReceptionWorkspace(userId, input);
+  return service.confirmReception(userId, { ...input, ...('preview' in resolved ? { expectedPreview: resolved.preview } : {}) }, deps);
+}
+
+describe('T4a granted workspace restoration', () => {
+  it.each(['missing', 'deleted', 'relative', 'symlink'])('fails closed on a %s grant without fallback or enqueue', async kind => {
+    await writeContacts(B, [A]);
+    const dir = path.join(tmp, 'grant');
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    if (kind === 'symlink') fs.symlinkSync(outside, dir, 'dir');
+    const workspace = kind === 'missing' ? undefined : kind === 'relative' ? 'relative' : dir;
+    const chats = await seedConversation('active', { workspace });
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const { readState } = await import('../../../../src/main/features/group_chat/state');
+    const before = await readState(B, CID);
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'must-not-send' }));
+    expect(await runReception(B, question, { ...bus.deps, send, timeoutMs: 10 }))
+      .toMatchObject({ status: 'failed', error: 'workspace grant is unavailable' });
+    expect(bus.enqueued).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+    expect((await chats.getConversation(B, CID))?.a2a?.workspace).toBe(workspace);
+    expect((await readState(B, CID)).coding_project_dir).toBe(before.coding_project_dir);
+    expect(fs.existsSync(path.join(tmp, 'userWorkSpace', 'alice-的来访'))).toBe(false);
+  });
+
+  it('restores exactly the marker root before enqueue even if state points elsewhere', async () => {
+    await writeContacts(B, [A]);
+    const root = fs.realpathSync(tmp);
+    await seedConversation('active', { workspace: root });
+    const state = await import('../../../../src/main/features/group_chat/state');
+    await state.setCodingProjectDir(B, CID, path.join(tmp, 'other'), { explicit: false });
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const queued = runReception(B, question, { ...bus.deps, timeoutMs: 500, send: async () => ({ messageId: 'ack' }) });
+    await vi.waitFor(() => expect(bus.enqueued).toHaveLength(1));
+    expect(await state.readState(B, CID)).toMatchObject({ coding_project_dir: root, coding_project_dir_explicit: true });
+    expect(bus.enqueued[0].model_text).toContain(root);
+    bus.emit({ type: 'message', turn_end: true, turn_id: bus.enqueued[0].dispatchTurnId, msg: { from: 'commander', to: ['user'], text: 'answer' } });
+    expect((await queued).status).toBe('answered');
+  });
+
+  it('never schedules recovery after the granted directory was deleted', async () => {
+    await writeContacts(B, [A]);
+    const workspace = fs.mkdtempSync(path.join(tmp, 'grant-'));
+    await seedConversation('active', { workspace });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await service.handleInboundQuestion(B, question);
+    fs.rmSync(workspace, { recursive: true });
+    vi.resetModules();
+    const { recoverClaimedReceptions } = await import('../../../../src/main/features/a2a/reception-run');
+    const run = vi.fn();
+    expect(await recoverClaimedReceptions(B, { run })).toEqual({ scheduled: 0 });
+    expect(run).not.toHaveBeenCalled();
+    expect(fs.existsSync(workspace)).toBe(false);
+    expect((await receptionLedger())[0]).toMatchObject({ status: 'uncertain', error: 'workspace grant is unavailable' });
+  });
+
+  it('T4a live and restart previews retain the contact custom selection', async () => {
+    await writeContacts(B, [A]);
+    const custom = fs.mkdtempSync(path.join(tmp, 'contact-default-'));
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    await contacts.setDefaultScope(B, A, { workspace: custom, agentId: 'chosen' });
+    const { receiveRelayMessage } = await import('../../../../src/main/features/a2a/relay-pump');
+    const { resetReceptionNudges } = await import('../../../../src/main/features/a2a/reception-nudge');
+    const events: any[] = [];
+    try {
+      await receiveRelayMessage(B, { ...question, kind: 'question' }, { onEvent: event => events.push(event) });
+      expect(events[0]).toMatchObject({ workspacePreview: custom, defaultWorkspace: custom, defaultAgentId: 'chosen' });
+      const { listPendingReceptions } = await import('../../../../src/main/features/a2a/reception-service');
+      expect(await listPendingReceptions(B)).toEqual([expect.objectContaining({ workspacePreview: custom, defaultWorkspace: custom, defaultAgentId: 'chosen' })]);
+    } finally { resetReceptionNudges(); }
+  });
+
+  it('does not enqueue when restoring the exact grant fails', async () => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: fs.realpathSync(tmp) });
+    const state = await import('../../../../src/main/features/group_chat/state');
+    vi.spyOn(state, 'setCodingProjectDir').mockRejectedValueOnce(new Error('disk failure'));
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    expect(await runReception(B, question, { ...bus.deps, timeoutMs: 10 })).toMatchObject({ status: 'failed', error: 'workspace state unavailable' });
+    expect(bus.enqueued).toHaveLength(0);
+    vi.restoreAllMocks();
+  });
+});
 
 describe('a2a reception durable recovery', () => {
   it('retains every accepted active payload before reservation, independently of the pending slot', async () => {
@@ -305,7 +407,7 @@ describe('a2a reception durable recovery', () => {
     await service.handleInboundQuestion(B, question);
     await service.declineReception(B, CID);
     await service.handleInboundQuestion(B, { ...question, messageId: 'later-visit' });
-    await service.confirmReception(B, { conversationId: CID, workspace: tmp }, { setCodingProjectDir: async () => {} });
+    await confirmScope(B, { conversationId: CID, workspace: tmp }, { setCodingProjectDir: async () => {} });
     const { recoverClaimedReceptions } = await import('../../../../src/main/features/a2a/reception-run');
     const run = vi.fn(async () => ({ status: 'answered' as const }));
     expect(await recoverClaimedReceptions(B, { run })).toEqual({ scheduled: 1 });
@@ -475,7 +577,7 @@ describe('a2a reception run › reply capture', () => {
 
   it('serializes reception scope persistence so contact deletion remains terminal', async () => {
     await writeContacts(B, [A]);
-    const chats = await seedConversation('active');
+    const chats = await seedConversation('waiting');
     let markWorkspaceReady!: () => void;
     const workspaceReady = new Promise<void>((resolve) => { markWorkspaceReady = resolve; });
     let releaseWorkspace!: () => void;
@@ -511,7 +613,7 @@ describe('a2a reception run › reply capture', () => {
     const bus = createBus();
     const send = vi.fn(async () => ({ messageId: 'out-1' }));
 
-    const pending = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
+    const confirming = confirmScope(B, { conversationId: CID, workspace: tmp });
     await workspaceReady;
     await writeContacts(B, []);
     const end = endExchangesWithPeer(B, A);
@@ -520,7 +622,9 @@ describe('a2a reception run › reply capture', () => {
       new Promise<false>((resolve) => setTimeout(() => resolve(false), 25)),
     ]);
     releaseWorkspace();
+    await confirming;
     await end;
+    const pending = runReception(B, question, { ...bus.deps, send, timeoutMs: 500 });
     expect(bus.enqueued).toHaveLength(0);
     bus.emit({ type: 'message', turn_end: true, msg: { from: 'commander', to: ['user'], text: '最多九折' } });
 
@@ -619,7 +723,7 @@ describe('a2a reception service › first visit', () => {
 
   it('claims the stored payload for exactly one waiting conversation', async () => {
     await writeContacts(B, [A]);
-    const { handleInboundQuestion, confirmReception } = await import(
+    const { handleInboundQuestion } = await import(
       '../../../../src/main/features/a2a/reception-service'
     );
     const secondCid = 'a2a-1123456789abcdef0123';
@@ -627,7 +731,7 @@ describe('a2a reception service › first visit', () => {
     await handleInboundQuestion(B, question);
     await handleInboundQuestion(B, second);
 
-    const firstClaim = await confirmReception(B, { conversationId: CID, workspace: tmp });
+    const firstClaim = await confirmScope(B, { conversationId: CID, workspace: tmp });
     expect(firstClaim).toMatchObject({
       marker: { state: 'active', peer_user_id: A },
       question: {
@@ -637,9 +741,9 @@ describe('a2a reception service › first visit', () => {
         text: question.text,
       },
     });
-    await expect(confirmReception(B, { conversationId: CID, workspace: tmp }))
+    await expect(confirmScope(B, { conversationId: CID, workspace: tmp }))
       .resolves.toMatchObject({ duplicate: true, question: { messageId: question.messageId, text: question.text } });
-    const secondClaim = await confirmReception(B, { conversationId: secondCid, workspace: tmp });
+    const secondClaim = await confirmScope(B, { conversationId: secondCid, workspace: tmp });
     expect(secondClaim).toMatchObject({
       question: { conversationId: secondCid, messageId: 'amsg-2', text: '第二个问题' },
     });
@@ -649,29 +753,29 @@ describe('a2a reception service › first visit', () => {
     await writeContacts(B, [A]);
     const firstWorkspace = fs.mkdtempSync(path.join(tmp, 'first-scope-'));
     const otherWorkspace = fs.mkdtempSync(path.join(tmp, 'other-scope-'));
-    const { handleInboundQuestion, confirmReception } = await import(
+    const { handleInboundQuestion } = await import(
       '../../../../src/main/features/a2a/reception-service'
     );
     await handleInboundQuestion(B, question);
     const setCodingProjectDir = vi.fn(async () => {});
 
-    await confirmReception(B, { conversationId: CID, workspace: firstWorkspace }, { setCodingProjectDir });
-    await expect(confirmReception(B, { conversationId: CID, workspace: otherWorkspace }, { setCodingProjectDir }))
+    await confirmScope(B, { conversationId: CID, workspace: firstWorkspace }, { setCodingProjectDir });
+    await expect(confirmScope(B, { conversationId: CID, workspace: otherWorkspace }, { setCodingProjectDir }))
       .resolves.toMatchObject({ duplicate: true, workspace: firstWorkspace });
     expect(setCodingProjectDir).toHaveBeenLastCalledWith(B, CID, firstWorkspace);
   });
 
   it('retains a claimed payload when workspace persistence crashes and retries the same claim', async () => {
     await writeContacts(B, [A]);
-    const { handleInboundQuestion, confirmReception } = await import(
+    const { handleInboundQuestion } = await import(
       '../../../../src/main/features/a2a/reception-service'
     );
     await handleInboundQuestion(B, question);
-    await expect(confirmReception(B, { conversationId: CID, workspace: tmp }, {
+    await expect(confirmScope(B, { conversationId: CID, workspace: tmp }, {
       setCodingProjectDir: async () => { throw new Error('workspace disk failure'); },
     })).rejects.toThrow('workspace disk failure');
 
-    await expect(confirmReception(B, { conversationId: CID, workspace: tmp }, {
+    await expect(confirmScope(B, { conversationId: CID, workspace: tmp }, {
       setCodingProjectDir: async () => {},
     })).resolves.toMatchObject({
       duplicate: true,
@@ -683,7 +787,7 @@ describe('a2a reception service › first visit', () => {
     await writeContacts(B, [A]);
     const service = await import('../../../../src/main/features/a2a/reception-service');
     await service.handleInboundQuestion(B, question);
-    await service.confirmReception(B, { conversationId: CID, workspace: tmp }, {
+    await confirmScope(B, { conversationId: CID, workspace: tmp }, {
       setCodingProjectDir: async () => {},
     });
 
@@ -703,7 +807,7 @@ describe('a2a reception service › first visit', () => {
     await writeContacts(B, [A]);
     const service = await import('../../../../src/main/features/a2a/reception-service');
     await service.handleInboundQuestion(B, question);
-    await expect(service.confirmReception(B, { conversationId: CID, workspace: tmp }, {
+    await expect(confirmScope(B, { conversationId: CID, workspace: tmp }, {
       setCodingProjectDir: async () => { throw new Error('crash before workspace persistence'); },
     })).rejects.toThrow('crash before workspace persistence');
 
@@ -722,7 +826,7 @@ describe('a2a reception service › first visit', () => {
     const service = await import('../../../../src/main/features/a2a/reception-service');
     const running = await import('../../../../src/main/features/a2a/reception-run');
     await service.handleInboundQuestion(B, question);
-    const confirmed = await service.confirmReception(B, { conversationId: CID, workspace: tmp }, {
+    const confirmed = await confirmScope(B, { conversationId: CID, workspace: tmp }, {
       setCodingProjectDir: async () => {},
     });
     if ('error' in confirmed) throw new Error(confirmed.error);
@@ -764,6 +868,9 @@ describe('a2a reception service › first visit', () => {
   });
 
   it('drops a question from someone who is not a contact', async () => {
+    const contacts = await import('../../../../src/main/features/contacts/store');
+    // Explicit authoritative empty roster, rather than a signed-out fixture.
+    vi.spyOn(contacts, 'refreshContactsFromHub').mockResolvedValueOnce(true);
     const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
     const decision = await handleInboundQuestion(B, question);
     expect(decision).toEqual({ accepted: false, reason: 'not_contact' });
@@ -797,7 +904,7 @@ describe('a2a reception service › first visit', () => {
   it('asks the receiver first, then runs without asking again (D-04/D-11)', async () => {
     const { writeJson } = await import('../../../../src/main/storage');
     const { userContactsFile } = await import('../../../../src/main/paths');
-    const { handleInboundQuestion, confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
+    const { handleInboundQuestion } = await import('../../../../src/main/features/a2a/reception-service');
     const chats = await import('../../../../src/main/features/chats');
     const contacts = await import('../../../../src/main/features/contacts/store');
     await writeJson(userContactsFile(B), {
@@ -815,12 +922,13 @@ describe('a2a reception service › first visit', () => {
     expect(created).not.toBeNull();
 
     const workspace = fs.mkdtempSync(path.join(tmp, 'scope-'));
-    const confirmed = await confirmReception(B, { conversationId: CID, workspace });
+    const confirmed = await confirmScope(B, { conversationId: CID, workspace });
     expect('error' in confirmed).toBe(false);
     if ('error' in confirmed) return;
     expect(confirmed.marker.state).toBe('active');
     expect(confirmed.marker.workspace).toBe(workspace);
-    expect(confirmed.question).toMatchObject(question);
+    const { toAccount: _recipient, createdAt: _originalTime, ...confirmedPayload } = question;
+    expect(confirmed.question).toMatchObject(confirmedPayload);
 
     // 追问：不再需要确认（AC-05）。
     const followUp = await handleInboundQuestion(B, { ...question, messageId: 'amsg-2', text: '那九折呢' });
@@ -956,6 +1064,8 @@ describe('a2a reception service › 5-minute nudge (AC-18)', () => {
 });
 
 describe('a2a relay pump › single consumer', () => {
+  const identity = () => ({ accountId: B, sessionId: 'trusted-pump-fixture', generation: 1 });
+  const activeUserId = () => B;
   const relayQuestion = {
     messageId: 'amsg-pump-1',
     fromAccount: A,
@@ -975,7 +1085,8 @@ describe('a2a relay pump › single consumer', () => {
     const delivered: string[] = [];
     const deps = {
       poll,
-      activeUserId: () => B,
+      identity,
+      activeUserId,
       receive: async (_uid: string, message: { messageId: string }) => { delivered.push(message.messageId); },
     };
 
@@ -1004,6 +1115,8 @@ describe('a2a relay pump › single consumer', () => {
     const { receiveRelayMessage } = await import('../../../../src/main/features/a2a/relay-pump');
     const events: Array<{ type: string }> = [];
     await receiveRelayMessage(B, { ...relayQuestion, kind: 'answer', text: '最多九折' }, {
+      identity,
+      activeUserId,
       onEvent: (event) => events.push({ type: event.type }),
     });
     expect(events).toEqual([{ type: 'message' }]);
@@ -1020,6 +1133,8 @@ describe('a2a relay pump › single consumer', () => {
     const events: Array<{ type: string }> = [];
 
     await receiveRelayMessage(B, { ...relayQuestion, kind: 'answer', text: '迟到的回答' }, {
+      identity,
+      activeUserId,
       onEvent: (event) => events.push({ type: event.type }),
     });
 
@@ -1038,7 +1153,7 @@ describe('a2a relay pump › single consumer', () => {
     resetReceptionNudges();
     const events: Array<{ type: string; awaitingConfirmation?: boolean }> = [];
 
-    await receiveRelayMessage(B, relayQuestion, { onEvent: (event) => events.push(event) });
+    await receiveRelayMessage(B, { ...relayQuestion, createdAt: new Date().toISOString() }, { identity, activeUserId, onEvent: (event) => events.push(event) });
 
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ type: 'question', awaitingConfirmation: true });
@@ -1149,15 +1264,14 @@ describe('a2a reception service › who answers', () => {
   it('stores the chosen assistant on the marker and refuses one that cannot receive', async () => {
     await writeContacts(B, [A]);
     const chats = await seedConversation('waiting');
-    const { confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
 
-    const refused = await confirmReception(B, { conversationId: CID, assistantAgentId: 'agent-that-does-not-exist' });
+    const refused = await confirmScope(B, { conversationId: CID, assistantAgentId: 'agent-that-does-not-exist' });
     expect(refused).toEqual({ error: 'assistant_unavailable' });
     // 拒绝不改变状态：会话仍在等本人确认。
     expect((await chats.getConversation(B, CID))?.a2a).toMatchObject({ state: 'waiting' });
 
     const workspace = fs.mkdtempSync(path.join(tmp, 'scope-'));
-    const confirmed = await confirmReception(B, { conversationId: CID, workspace });
+    const confirmed = await confirmScope(B, { conversationId: CID, workspace });
     expect('error' in confirmed).toBe(false);
     if ('error' in confirmed) return;
     expect(confirmed.marker.state).toBe('active');
@@ -1167,9 +1281,8 @@ describe('a2a reception service › who answers', () => {
   it('does not confirm a waiting reception after contact authority disappears', async () => {
     const chats = await seedConversation('waiting');
     await writeContacts(B, []);
-    const { confirmReception } = await import('../../../../src/main/features/a2a/reception-service');
 
-    await expect(confirmReception(B, { conversationId: CID, workspace: tmp }))
+    await expect(confirmScope(B, { conversationId: CID, workspace: tmp }))
       .resolves.toEqual({ error: 'contact not found' });
     expect((await chats.getConversation(B, CID))?.a2a).toMatchObject({ state: 'waiting' });
   });
@@ -1247,5 +1360,28 @@ describe('a2a exchange lifecycle › removing a contact ends its exchanges (AC-1
 
     const decision = await handleInboundQuestion(B, { ...question, messageId: 'amsg-after-remove' });
     expect(decision).toEqual({ accepted: false, reason: 'conversation_unavailable' });
+  });
+});
+
+describe('a2a reception service › expired tombstone is never run again', () => {
+  it('skips a late run directly from the tombstone without entering the recovery chain', async () => {
+    await writeContacts(B, [A]);
+    await seedConversation('active', { workspace: tmp });
+    const service = await import('../../../../src/main/features/a2a/reception-service');
+    await expect(service.handleInboundQuestion(B, question)).resolves.toMatchObject({ accepted: true });
+
+    const { expireReceptionEntries } = await import('../../../../src/main/features/a2a/reception-ledger');
+    expect(await expireReceptionEntries(B, [{
+      messageId: question.messageId, conversationId: CID, peerUserId: A,
+    }])).toBe(1);
+
+    // 直接调用运行入口（不经过 recoverClaimedReceptions）：墓碑必须被安静跳过。
+    const { runReception } = await import('../../../../src/main/features/a2a/reception-run');
+    const bus = createBus();
+    const send = vi.fn(async () => ({ messageId: 'must-not-send' }));
+    await expect(runReception(B, question, { ...bus.deps, send, timeoutMs: 10 }))
+      .resolves.toEqual({ status: 'skipped', error: 'reception expired' });
+    expect(bus.enqueued).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
   });
 });

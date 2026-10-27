@@ -17,8 +17,8 @@ const log = createLogger('a2a-presence');
 export const A2A_PRESENCE_INTERVAL_MS = 60_000;
 
 export interface PresenceHeartbeatDeps {
-  ping?: () => Promise<void>;
-  configured?: () => boolean;
+  ping?: (userId: string) => Promise<void>;
+  configured?: (userId: string) => boolean;
   intervalMs?: number;
   setIntervalFn?: (handler: () => void, ms: number) => unknown;
   clearIntervalFn?: (handle: unknown) => void;
@@ -28,10 +28,12 @@ let running = false;
 let handle: unknown = null;
 
 /** 发一次心跳；失败不抛（在线状态是尽力而为的展示信息）。 */
-export async function pingPresenceOnce(deps: PresenceHeartbeatDeps = {}): Promise<boolean> {
-  if (!(deps.configured ?? hubConfigured)()) return false;
+export async function pingPresenceOnce(userId: string, deps: PresenceHeartbeatDeps = {}): Promise<boolean> {
+  // 心跳是发送侧的一部分：没有当前身份的正常会话就不存在在线概念（T2.2）。
+  if (!userId) return false;
+  if (!(deps.configured ?? hubConfigured)(userId)) return false;
   try {
-    await (deps.ping ?? hubPresencePing)();
+    await (deps.ping ?? hubPresencePing)(userId);
     return true;
   } catch (error) {
     log.warn('presence heartbeat failed', {
@@ -42,18 +44,18 @@ export async function pingPresenceOnce(deps: PresenceHeartbeatDeps = {}): Promis
 }
 
 /** 启动心跳；重复调用是空操作。返回停止函数。 */
-export function startPresenceHeartbeat(deps: PresenceHeartbeatDeps = {}): () => void {
+export function startPresenceHeartbeat(userId: string, deps: PresenceHeartbeatDeps = {}): () => void {
   if (running) return stopPresenceHeartbeat;
-  if (!(deps.configured ?? hubConfigured)()) {
+  if (!userId || !(deps.configured ?? hubConfigured)(userId)) {
     // 没配 Hub 时没有在线概念（本地栈），不挂空计时器。
     return () => {};
   }
   running = true;
   const setI = deps.setIntervalFn ?? ((handler: () => void, ms: number) => setInterval(handler, ms));
-  const timer = setI(() => { void pingPresenceOnce(deps); }, deps.intervalMs ?? A2A_PRESENCE_INTERVAL_MS);
+  const timer = setI(() => { void pingPresenceOnce(userId, deps); }, deps.intervalMs ?? A2A_PRESENCE_INTERVAL_MS);
   if (typeof (timer as { unref?: () => void }).unref === 'function') (timer as { unref: () => void }).unref();
   handle = timer;
-  void pingPresenceOnce(deps);
+  void pingPresenceOnce(userId, deps);
   return stopPresenceHeartbeat;
 }
 

@@ -16,6 +16,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '../../logger';
+import { t } from '../../i18n';
 import { safeId } from '../../storage';
 import {
   admitOutboundA2AConversationAtomic,
@@ -25,7 +26,8 @@ import {
 } from '../chats';
 import { appendHistory, getCachedContact } from '../contacts/store';
 import { hubSelfAccountId } from '../contacts/hub-client';
-import { a2aConversationId, a2aConversationInstanceId } from './extensions';
+import { a2aConversationId, a2aConversationInstanceId, a2aPeerAssistantActorId } from './extensions';
+export { a2aPeerAssistantActorId } from './extensions';
 import {
   isOutboundMarker,
   parseA2AConversationMarker,
@@ -63,6 +65,7 @@ export interface SendQuestionInput {
 }
 
 export interface OutboundDeps {
+  isCurrent?: () => boolean;
   send?: (input: {
     to: string;
     conversationId: string;
@@ -100,7 +103,7 @@ export async function prepareA2AQuestion(
   if (!peerUserId || !(await getCachedContact(userId, peerUserId))) {
     return { prepared: false, error: 'not_contact' };
   }
-  if (!(await (deps.selfAccountId ?? hubSelfAccountId)())) {
+  if (!(await (deps.selfAccountId ?? (() => hubSelfAccountId(userId)))())) {
     return { prepared: false, error: 'no_account' };
   }
   const requestId = String((deps.newRequestId ?? randomUUID)()).trim();
@@ -122,15 +125,6 @@ export function relayFailureReason(code: string): string {
   return 'delivery_failed';
 }
 
-/** 对方助理在本方会话里的 actor id：和「对方本人」区分开，气泡上才写得出「X 的助理」。 */
-export function a2aPeerAssistantActorId(accountId: string): string {
-  const sanitized = String(accountId || '')
-    .replace(/[^A-Za-z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 44);
-  return `a2a_${sanitized || 'peer'}_assistant`;
-}
-
 /**
  * 把一条消息作为「已发生的对话」写进会话（不启动任何运行）。
  *
@@ -145,16 +139,19 @@ async function recordConversationMessage(input: {
   text: string;
   messageId: string;
   withinConversationWrite?: boolean;
+  isCurrent?: () => boolean;
 }): Promise<void> {
   const bus = await import('../group_chat/bus');
   const state = await import('../group_chat/state');
+  if (input.isCurrent && !input.isCurrent()) return;
   if (input.actorId !== 'user') {
     await state.addMember(input.userId, input.conversationId, {
       kind: 'agent',
       id: input.actorId,
       name: input.actorName,
-    }).catch(() => false);
+    }, undefined, input.isCurrent).catch(() => false);
   }
+  if (input.isCurrent && !input.isCurrent()) return;
   await bus.enqueue({
     uid: input.userId,
     cid: input.conversationId,
@@ -165,6 +162,7 @@ async function recordConversationMessage(input: {
     skipKstarRouting: true,
     skipConversationActivityBump: input.withinConversationWrite === true,
     messageId: input.messageId,
+    isCurrent: input.isCurrent,
   } as never);
 }
 
@@ -262,6 +260,7 @@ async function dispatchA2AOutboundIntent(
       const persisted = await appendA2AConversationMessageAtomic(userId, {
         conversationId,
         peerUserId,
+        peerName,
         messageId,
         actorId: 'user',
         text,
@@ -320,7 +319,7 @@ async function dispatchA2AOutboundIntent(
     if (!sent) failure = 'delivery_failed';
     else relayMessageId = sent.messageId;
   } else {
-    const sendDetailed = deps.sendDetailed ?? sendRelayMessageDetailed;
+    const sendDetailed = deps.sendDetailed ?? ((input: Parameters<typeof sendRelayMessageDetailed>[1]) => sendRelayMessageDetailed(userId, input));
     const sent = await sendDetailed({ to: peerUserId, conversationId, kind: 'question', text, requestId }).catch(
       () => ({ ok: false as const, code: 'HUB_UNREACHABLE' }),
     );
@@ -378,7 +377,7 @@ export async function sendA2AQuestion(
   const contact = await getCachedContact(userId, peerUserId);
   if (!contact) return { sent: false, error: 'not_contact' };
 
-  const selfAccountId = await (deps.selfAccountId ?? hubSelfAccountId)();
+  const selfAccountId = await (deps.selfAccountId ?? (() => hubSelfAccountId(userId)))();
   if (!selfAccountId) {
     // 没有账号身份就派生不出交换 id，对方也就回不到这条会话上。
     return { sent: false, error: 'no_account' };
@@ -486,33 +485,37 @@ export async function appendIncomingAnswer(
   let accepted = false;
   try {
     await updateConversationAtomic(userId, conversationId, async (current) => {
+      if (deps.isCurrent && !deps.isCurrent()) return null;
       const marker = parseA2AConversationMarker(current.a2a);
       // `outgoing` proves this side initiated the exchange. Recheck it and
       // contact authority at the serialized persistence point.
       if (!marker || !isOutboundMarker(marker) || marker.state === 'ended'
         || marker.peer_user_id !== message.fromAccount
         || !(await getCachedContact(userId, message.fromAccount))) return null;
+      if (deps.isCurrent && !deps.isCurrent()) return null;
       const peerName = String(message.fromName || marker.peer_name || message.fromAccount).trim();
       const actorId = a2aPeerAssistantActorId(message.fromAccount);
       const recordInput = {
         userId,
         conversationId,
         actorId,
-        actorName: `${peerName} 的助理`,
+        actorName: t('a2a.source_assistant', { name: peerName }),
         text: String(message.text || '').trim().slice(0, 16_000),
         messageId: message.messageId,
       };
       if (deps.record) await deps.record(recordInput);
-      else await recordConversationMessage({ ...recordInput, withinConversationWrite: true });
+      else await recordConversationMessage({ ...recordInput, withinConversationWrite: true, isCurrent: deps.isCurrent });
+      if (deps.isCurrent && !deps.isCurrent()) return null;
       await appendHistory(userId, {
         contactUserId: message.fromAccount,
         direction: 'in',
         summary: String(message.text || '').trim().slice(0, 200),
         at: message.createdAt || new Date().toISOString(),
-      });
+      }, deps.isCurrent);
+      if (deps.isCurrent && !deps.isCurrent()) return null;
       accepted = true;
       return { agent_ids: Array.from(new Set([...(current.agent_ids || []), actorId])) };
-    });
+    }, undefined, deps.isCurrent);
     return accepted;
   } catch (error) {
     log.warn('incoming answer recorded locally failed', {

@@ -11,6 +11,7 @@
  */
 
 import { createLogger } from '../../logger';
+import { hasHubSession } from '../hub_account/transport';
 import { t } from '../../i18n';
 import { updateConversationAtomic } from '../chats';
 import { getCachedContact } from '../contacts/store';
@@ -65,7 +66,7 @@ export function scheduleReceptionNudge(
   const key = keyOf(userId, conversationId);
   if (pendingTimers.has(key)) return;
   // 未配置 relay 时提示也发不出去，不必挂一个空计时器。
-  if (!relayAvailable(deps)) return;
+  if (!relayAvailable(userId, deps)) return;
   const setT = deps.setTimeoutFn ?? setTimeout;
   const timer: NudgeTimer = setT(() => {
     pendingTimers.delete(key);
@@ -89,15 +90,37 @@ export function cancelReceptionNudge(userId: string, conversationId: string, dep
   pendingTimers.delete(key);
 }
 
+/**
+ * 退出登录/切身份时撤销该身份排队中的提示（T2.3）。
+ *
+ * 提示发送依赖正常会话；会话没了还留着计时器，只会在到点时做一次注定失败的
+ * 发送。返回撤销的条数，便于日志与测试观察。
+ */
+export function cancelReceptionNudgesForUser(userId: string, deps: ReceptionNudgeDeps = {}): number {
+  const uid = String(userId || '');
+  if (!uid) return 0;
+  const prefix = `${uid}:`;
+  let cancelled = 0;
+  for (const [key, timer] of pendingTimers.entries()) {
+    if (!key.startsWith(prefix)) continue;
+    clearTimer(deps, timer);
+    pendingTimers.delete(key);
+    cancelled += 1;
+  }
+  return cancelled;
+}
+
 /** 测试用：清空全部排队中的提示。 */
 export function resetReceptionNudges(deps: ReceptionNudgeDeps = {}): void {
   for (const timer of pendingTimers.values()) clearTimer(deps, timer);
   pendingTimers.clear();
 }
 
-function relayAvailable(deps: ReceptionNudgeDeps): boolean {
+function relayAvailable(userId: string, deps: ReceptionNudgeDeps): boolean {
+  // 测试替身显式注入时按注入走；生产只认当前身份的正常登录会话（T2.2）。
+  // 环境 Token 不再是能力来源：它让「未登录也能发」，退出登录后还会继续发。
   if (deps.send) return true;
-  return !!(String(process.env.COGSEED_A2A_HUB_URL || '').trim() && String(process.env.COGSEED_A2A_HUB_TOKEN || '').trim());
+  return hasHubSession(userId);
 }
 
 /**
@@ -112,7 +135,7 @@ async function sendNudge(
   peerUserId: string,
   deps: ReceptionNudgeDeps,
 ): Promise<void> {
-  const send = deps.send ?? sendRelayMessage;
+  const send = deps.send ?? ((input: Parameters<typeof sendRelayMessage>[1]) => sendRelayMessage(userId, input));
   let sent = false;
   await updateConversationAtomic(userId, conversationId, async (current) => {
     const marker = parseA2AConversationMarker(current.a2a);

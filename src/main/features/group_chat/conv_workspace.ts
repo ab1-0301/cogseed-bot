@@ -26,10 +26,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { canonicalizePath, isSystemTmpDir } from '../../util/path-sandbox';
+import { canonicalizePath, isSystemTmpDir, isPathAllowed } from '../../util/path-sandbox';
 import { spaceWorkspaceDir } from '../../paths';
-import { getWorkspacePath } from '../user_workspace';
-import { getConversation } from '../chats';
+import { getWorkspacePath, getWorkspacePathReadOnly } from '../user_workspace';
+import { getConversation, type Conversation } from '../chats';
 import { readState, replaceWorkspaceDir, setWorkspaceDirOnce } from './state';
 import { PLACEHOLDER_TITLES } from './conv_title';
 import { createLogger } from '../../logger';
@@ -204,6 +204,51 @@ export async function migrateConversationWorkspace(
 
   log.info(`migrated conv workspace uid=${uid} cid=${cid} ${fromSpaceId ?? 'user'}->${toSpaceId ?? 'user'} dir=${destinationSlug}`);
   return { moved: true };
+}
+
+/**
+ * 只读解析「这次接待会用到哪一个目录」（T4 / D4 单根契约）。
+ *
+ * 按执行优先级只读预览，不持久化选择——不选
+ * slug、不建目录、不迁移、不改 state。预览与确认前的展示用它，执行仍以
+ * `marker.workspace`（确认时写入的单一根）为准。
+ *
+ * 优先级与既有解析器一致：显式目录（已存在且不是系统临时目录）→ 空间/项目根
+ * → 已冻结的 `workspace_dir` → 按标题 slug（占位标题用日期兜底名）。
+ * 无会话记录或显式选择已失效时返回 null，不回落到更宽的目录。
+ */
+export async function resolveReceptionWorkspaceReadOnly(
+  uid: string,
+  cid: string,
+  current?: Readonly<Conversation>,
+): Promise<{ root: string; source: 'explicit' | 'space' | 'project' | 'default' } | null> {
+  const conversation = current ?? await getConversation(uid, cid);
+  if (!conversation) return null;
+  const state = await readState(uid, cid);
+  // A reception must fail closed on a broken explicit selection, rather than
+  // borrowing the ordinary execution resolver's missing-directory fallback.
+  if (state.coding_project_dir_explicit === true) {
+    const explicit = existingExplicitWorkspace(state);
+    return explicit ? { root: canonicalizePath(explicit), source: 'explicit' } : null;
+  }
+  const projectId = conversation.project_id || undefined;
+  const spaceId = conversation.space_id || undefined;
+  if (spaceId) {
+    const { safeId } = await import('../../storage');
+    const { getSpace } = await import('../spaces');
+    if (!safeId(spaceId) || !(await getSpace(uid, spaceId))) return null;
+  }
+  const root = spaceId ? spaceWorkspaceDir(uid, spaceId) : getWorkspacePathReadOnly(uid, projectId);
+  const source = spaceId ? 'space' : (projectId ? 'project' : 'default');
+  let slug = state.workspace_dir;
+  if (slug && (slug === '.' || slug === '..' || /[\\/]/.test(slug) || path.isAbsolute(slug))) return null;
+  if (!slug) {
+    const titleSlug = slugifyConvTitle(conversation.title);
+    slug = titleSlug ? uniquifySlug(root, titleSlug) : pickFallbackSlug(root);
+  }
+  const target = path.join(root, slug);
+  if (!isPathAllowed(target, [root])) return null;
+  return { root: canonicalizePath(target), source };
 }
 
 /** Resolve the execution directory, persisting a stable slug when needed.

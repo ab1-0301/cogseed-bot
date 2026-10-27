@@ -1,49 +1,32 @@
 #!/usr/bin/env bash
-# 手动验收用的双端启动（dev only）：B=本仓库/9223（接收方），A=CogSeed-2/9224（发起方）。
-# 前置：Hub 已在 127.0.0.1:4202 运行，~/.cogseed/a2a-dev/fixture.json 里有账号 token。
+# Owned source clients only. The coordinator owns source sync and normal login.
+# Requires an already-running local Hub; this script never creates accounts.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-# 对端是 messaging variant 的独立 checkout（本仓库的 variant 被锁成 cogseed，
-# 同仓开不出第二个 variant）。改了跨方协议时记得把 src/main、src/renderer 同步过去。
 PEER="${A2A_PEER_DIR:-$HOME/Documents/CogSeed-2}"
-FIXTURE="$HOME/.cogseed/a2a-dev/fixture.json"
-LOGS="$HOME/.cogseed/a2a-dev/logs"
-mkdir -p "$LOGS"
+PEER="$(cd "$PEER" && pwd)"
+ACTION="${1:-restart}"
+case "$ACTION" in
+  start|restart|stop) ;;
+  *) echo "Usage: $0 [start|restart|stop]" >&2; exit 2 ;;
+esac
+[ "$HERE" != "$PEER" ] || { echo 'Peer must be a separate checkout' >&2; exit 2; }
 
-# Hub 会撤销旧会话（重启、再次登录都会），导致注入的 token 401、relay 轮询失效。
-# 每次启动前用保存的手机号重登同一对账号，token 保持新鲜，联系人关系不变。
-if [ -f "$FIXTURE" ] && [ "${A2A_SKIP_RELOGIN:-0}" != "1" ]; then
-  ( cd "$HERE" && node scripts/dev/a2a-reception-fixture.mjs --relogin >/dev/null ) || {
-    echo "relogin failed (hub down?); falling back to saved tokens" >&2
-  }
-fi
+export COGSEED_HUB_API_BASE="${COGSEED_HUB_API_BASE:-http://127.0.0.1:4312}"
+export COGSEED_BUILD_CHANNEL=dev
+# Each owning launcher receives its package lock, never the caller's identity.
+unset COGSEED_RUNTIME_VARIANT COGSEED_SOURCE_RUNTIME_VARIANT
+export COGSEED_DEV_DEBUG_ADDRESS=127.0.0.1
 
-token() { node -e "process.stdout.write(require('$FIXTURE')['$1'].token)"; }
-A_TOKEN="$(token A)"
-B_TOKEN="$(token B)"
+# Validate BOTH checkouts and port sets before stopping either client.
+for owner in "$HERE" "$PEER"; do
+  if [ "$owner" = "$HERE" ]; then cdp=9223; inspector=9233; expected=cogseed;
+  else cdp=9224; inspector=9234; expected=messaging; fi
+  config="$(COGSEED_DEV_CDP_PORT="$cdp" COGSEED_DEV_INSPECT_PORT="$inspector" node "$owner/scripts/lib/source-launch.cjs" "$owner")"
+  [ "${config%%$'\n'*}" = "$expected" ] || { echo "Unexpected source variant in $owner (expected $expected)" >&2; exit 2; }
+done
 
-stop_port() {
-  local pid
-  # lsof 在没有进程占用端口时返回 1；set -e 下必须兜住，否则脚本会静默退出。
-  pid="$(lsof -nP -i ":$1" 2>/dev/null | tail -1 | awk '{print $2}' || true)"
-  if [ -n "${pid:-}" ]; then kill -9 "$pid" 2>/dev/null || true; fi
-}
-
-if [ "${1:-}" = "stop" ]; then
-  stop_port 9223; stop_port 9224
-  echo "stopped 9223/9224"
-  exit 0
-fi
-
-stop_port 9223; stop_port 9224
-sleep 4
-
-( cd "$HERE" && COGSEED_A2A_HUB_URL=http://127.0.0.1:4202 COGSEED_A2A_HUB_TOKEN="$B_TOKEN" \
-  nohup npm run start:electron -- --cogseed-runtime-variant=cogseed --remote-debugging-port=9223 \
-  > "$LOGS/b.log" 2>&1 & )
-( cd "$PEER" && COGSEED_A2A_HUB_URL=http://127.0.0.1:4202 COGSEED_A2A_HUB_TOKEN="$A_TOKEN" \
-  nohup npm run start:electron -- --cogseed-runtime-variant=messaging --remote-debugging-port=9224 \
-  > "$LOGS/a.log" 2>&1 & )
-
-echo "starting B(9223) + A(9224); logs: $LOGS"
+COGSEED_DEV_CDP_PORT=9223 COGSEED_DEV_INSPECT_PORT=9233 bash "$HERE/scripts/restart-cogseed.sh" "$ACTION"
+COGSEED_DEV_CDP_PORT=9224 COGSEED_DEV_INSPECT_PORT=9234 bash "$PEER/scripts/restart-cogseed.sh" "$ACTION"
+echo "Owned clients: cogseed CDP 9223 / inspector 9233; messaging CDP 9224 / inspector 9234"

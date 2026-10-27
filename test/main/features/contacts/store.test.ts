@@ -328,6 +328,11 @@ describe('contacts store › the hub is authoritative for a request', () => {
       hubSelfAccountId: async () => null,
     }));
     vi.resetModules();
+    const { saveHubSession } = await import('../../../../src/main/features/hub_account/tokens');
+    const { writeHubAccountState } = await import('../../../../src/main/features/hub_account/state');
+    saveHubSession(USER, { session_id: 'readd-fixture', access_token: 'fixture', refresh_token: 'fixture',
+      access_expires_at: new Date(Date.now() + 3600_000).toISOString(), refresh_expires_at: new Date(Date.now() + 7200_000).toISOString() });
+    writeHubAccountState(USER, { account_id: 'cs_self' });
     const s = await store();
     const fences = await import('../../../../src/main/features/contacts/deletion-fence');
     const deleting = await fences.beginContactDeletionFence(USER, 'cs_hub_readd');

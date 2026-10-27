@@ -71,15 +71,17 @@ async function mutateFence(
   userId: string,
   peerUserId: string,
   mutate: (current: ContactDeletionFence | undefined) => ContactDeletionFence,
+  isCurrent?: () => boolean,
 ): Promise<ContactDeletionFence> {
   const peer = String(peerUserId || '').trim();
   if (!safeId(peer)) throw new Error('invalid contact user id');
   const file = userContactDeletionFencesFile(assertUserId(userId));
   return fileEditLock(file).runExclusive(async () => {
     const data = await readFile(userId);
+    if (isCurrent && !isCurrent()) throw new Error('contact lifecycle changed');
     const next = mutate(data.entries[peer]);
     data.entries[peer] = next;
-    await writeJson(file, data);
+    await writeJson(file, data, isCurrent);
     return next;
   });
 }
@@ -106,6 +108,7 @@ export async function listContactReAdds(userId: string): Promise<ContactDeletion
 export async function beginContactDeletionFence(
   userId: string,
   peerUserId: string,
+  isCurrent?: () => boolean,
 ): Promise<ContactDeletionFence> {
   return mutateFence(userId, peerUserId, (current) => ({
     peerUserId: String(peerUserId).trim(),
@@ -114,19 +117,21 @@ export async function beginContactDeletionFence(
     cleanup: current?.fenced && current.cleanup === 'complete' ? 'complete' : 'pending',
     state: current?.fenced && current.cleanup === 'complete' ? 'deleted' : 'deleting',
     updatedAt: nowIso(),
-  }));
+  }), isCurrent);
 }
 
 export async function completeContactDeletionCleanup(
   userId: string,
   peerUserId: string,
   expectedGeneration: number,
+  isCurrent?: () => boolean,
 ): Promise<{ applied: boolean; fence: ContactDeletionFence | null }> {
   const peer = String(peerUserId || '').trim();
   if (!safeId(peer)) throw new Error('invalid contact user id');
   const file = userContactDeletionFencesFile(assertUserId(userId));
   return fileEditLock(file).runExclusive(async () => {
     const data = await readFile(userId);
+    if (isCurrent && !isCurrent()) throw new Error('contact lifecycle changed');
     const current = data.entries[peer];
     if (!current || current.generation !== expectedGeneration || !current.fenced) {
       return { applied: false, fence: current || null };
@@ -138,7 +143,7 @@ export async function completeContactDeletionCleanup(
       updatedAt: nowIso(),
     };
     data.entries[peer] = next;
-    await writeJson(file, data);
+    await writeJson(file, data, isCurrent);
     return { applied: true, fence: next };
   });
 }
@@ -148,6 +153,7 @@ export async function beginContactReAdd(
   peerUserId: string,
   contact: { userId: string; name: string; phoneMasked?: string; addedAt: string },
   authority: 'local' | 'hub' = 'local',
+  isCurrent?: () => boolean,
 ): Promise<ContactDeletionFence> {
   return mutateFence(userId, peerUserId, (current) => ({
     peerUserId: String(peerUserId).trim(),
@@ -158,19 +164,21 @@ export async function beginContactReAdd(
     readdAuthority: authority,
     pendingContact: contact,
     updatedAt: nowIso(),
-  }));
+  }), isCurrent);
 }
 
 export async function cancelContactReAdd(
   userId: string,
   peerUserId: string,
   expectedGeneration: number,
+  isCurrent?: () => boolean,
 ): Promise<{ applied: boolean; fence: ContactDeletionFence | null }> {
   const peer = String(peerUserId || '').trim();
   if (!safeId(peer)) throw new Error('invalid contact user id');
   const file = userContactDeletionFencesFile(assertUserId(userId));
   return fileEditLock(file).runExclusive(async () => {
     const data = await readFile(userId);
+    if (isCurrent && !isCurrent()) throw new Error('contact lifecycle changed');
     const current = data.entries[peer];
     if (!current || current.generation !== expectedGeneration || current.state !== 'readding') {
       return { applied: false, fence: current || null };
@@ -184,7 +192,7 @@ export async function cancelContactReAdd(
       updatedAt: nowIso(),
     };
     data.entries[peer] = next;
-    await writeJson(file, data);
+    await writeJson(file, data, isCurrent);
     return { applied: true, fence: next };
   });
 }
@@ -193,12 +201,14 @@ export async function completeContactReAdd(
   userId: string,
   peerUserId: string,
   expectedGeneration: number,
+  isCurrent?: () => boolean,
 ): Promise<{ applied: boolean; fence: ContactDeletionFence | null }> {
   const peer = String(peerUserId || '').trim();
   if (!safeId(peer)) throw new Error('invalid contact user id');
   const file = userContactDeletionFencesFile(assertUserId(userId));
   return fileEditLock(file).runExclusive(async () => {
     const data = await readFile(userId);
+    if (isCurrent && !isCurrent()) throw new Error('contact lifecycle changed');
     const current = data.entries[peer];
     if (!current || current.generation !== expectedGeneration || current.state !== 'readding'
       || current.cleanup !== 'complete') return { applied: false, fence: current || null };
@@ -211,7 +221,7 @@ export async function completeContactReAdd(
       updatedAt: nowIso(),
     };
     data.entries[peer] = next;
-    await writeJson(file, data);
+    await writeJson(file, data, isCurrent);
     return { applied: true, fence: next };
   });
 }

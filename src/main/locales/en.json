@@ -1,4 +1,5 @@
 {
+  "a2a.source_assistant": "{name}'s assistant",
   "cognition.content_purged": "Content cleared",
   "cognition.create.confirm_title": "Create this cognition content?",
   "cognition.create.preview_intro": "The following content will be created. Review its complete text, use boundaries and ontology links.",

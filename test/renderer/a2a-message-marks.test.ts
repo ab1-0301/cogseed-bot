@@ -35,7 +35,10 @@ function loadConversation(a2a?: Record<string, unknown>) {
       getElementById: () => container,
       createElement: () => ({ dataset: {}, innerHTML: '', querySelector: () => null }),
     },
-    t: (key: string) => zh[key] || key,
+    t: (key: string, vars?: Record<string, unknown>) => {
+      const raw = String(zh[key] || key);
+      return vars ? raw.replace(/\{(\w+)\}/g, (_, name: string) => String(vars[name] ?? '')) : raw;
+    },
     escapeHtml: (value: unknown) => String(value ?? ''),
     formatTime: () => '12:00',
     _stripUserStructuralBlocksForDisplay: (value: string) => value,
@@ -77,9 +80,10 @@ function loadConversation(a2a?: Record<string, unknown>) {
     metadata(a2a?: Record<string, unknown>) {
       sandbox.conversations = a2a ? [{ conversation_id: cid, a2a }] : [];
     },
-    render(role = 'user', from = '', messageCid?: string) {
+    render(role = 'user', from = '', messageCid?: string, messageA2A?: Record<string, unknown>) {
       const node = sandbox.appendChatMessage({
         role, content: 'Message body', time: '2026-10-26T12:00:00Z', _from: from,
+        ...(messageA2A ? { a2a: messageA2A } : {}),
       }, false, { historyHydration: true, ...(messageCid ? { cid: messageCid } : {}) });
       expect(container.children).toContain(node);
       expect(node.innerHTML).toContain('Message body');
@@ -138,6 +142,53 @@ describe('a2a message marks › confirming hint (D-23)', () => {
     expect(marks.confirmingHint(false)).toContain('助理正在确认');
     expect(marks.confirmingHint(true)).toContain('需要本人确认');
     expect(marks.confirmingHint(false)).toContain('role="status"');
+  });
+});
+
+describe('a2a message marks › per-message recipient (T1.3)', () => {
+  it('renders the recipient captured at send time', () => {
+    const marks = load();
+    const html = marks.recipientLabel('Alice');
+    expect(html).toContain('a2a-vis-to');
+    // 沙箱的 t() 不回填变量，断言 key 与传入的名字即可（真实渲染走 locale 插值）。
+    expect(html).toContain('a2a.sent_to_assistant');
+    expect(html).toContain('Alice');
+  });
+
+  it('renders nothing without a name and escapes the name it is given', () => {
+    const marks = load();
+    expect(marks.recipientLabel('')).toBe('');
+    expect(marks.recipientLabel('   ')).toBe('');
+    expect(marks.recipientLabel(undefined)).toBe('');
+    expect(marks.recipientLabel('<img src=x onerror=alert(1)>')).not.toContain('<img');
+  });
+});
+
+describe('A2A per-message routing fact overrides session inference', () => {
+  it('keeps a local message private inside an outgoing thread', () => {
+    const page = loadConversation({ outgoing: true });
+    // Session marker says "relayed", the message itself says local: the message wins.
+    const html = page.render('user', '', undefined, { visibility: 'local' });
+    expect(html.includes('class="chat-msg-a2a-vis"')).toBe(false);
+    expect(html.includes('对方可见')).toBe(false);
+    expect(html.includes('a2a-vis-to')).toBe(false);
+  });
+
+  it('shows the concrete recipient on a cross message and names them', () => {
+    const page = loadConversation();
+    const html = page.render('user', '', undefined, {
+      visibility: 'cross', recipient_user: 'cs_alice', recipient_name: 'Alice',
+    });
+    expect(html).toContain('class="chat-msg-a2a-vis"');
+    expect(html).toContain('a2a-vis-to');
+    expect(html).toContain('Alice');
+  });
+
+  it('keeps the coarse badge for legacy rows and never invents a recipient', () => {
+    const page = loadConversation({ outgoing: true });
+    const html = page.render();
+    expect(html.includes('class="chat-msg-a2a-vis"')).toBe(true);
+    expect(html.includes('a2a-vis-to')).toBe(false);
   });
 });
 

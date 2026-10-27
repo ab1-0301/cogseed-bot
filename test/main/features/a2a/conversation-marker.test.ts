@@ -50,6 +50,16 @@ describe('a2a marker › labels', () => {
     expect(a2aConversationLabelKey({ ...base, state: 'active' })).toBe('chat.a2a.active');
   });
 
+  it('labels an expired inbound visit from the receiver point of view', () => {
+    // 「过期」在提问方读作「对方未响应」，在来访方必须读作「我方未及时接待」。
+    expect(a2aConversationLabelKey({ ...base, role: 'receiver', state: 'expired' }))
+      .toBe('chat.a2a.incoming_expired');
+    expect(a2aConversationLabelKey({ ...base, inbound: true, state: 'expired' }))
+      .toBe('chat.a2a.incoming_expired');
+    // 提问方（outgoing-only）仍使用提问方视角的 expired。
+    expect(a2aConversationLabelKey({ ...base, state: 'expired' })).toBe('chat.a2a.expired');
+  });
+
   it('stops labelling a conversation once the exchange ended', () => {
     expect(isA2AConversation({ ...base, state: 'ended' })).toBe(false);
   });
