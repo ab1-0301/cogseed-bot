@@ -49,6 +49,7 @@ import {
   runPackageProcessForTest,
 } from './packages';
 import { platformApiBase, validatePlatformServerUrl } from './plugin_platform_url';
+import { selectedServices } from './service_origins';
 import { readPluginOAuth } from './plugin_oauth_store';
 import { resolvePluginCredential, getPluginAuthStatus } from './plugin_oauth_flow';
 
@@ -565,6 +566,19 @@ export async function pluginUiInfo(uid: string, name: string): Promise<{ ok: boo
       ...(config.student_id ? { student_id: config.student_id } : {}),
       ...(config.cohort ? { cohort: config.cohort } : {}),
       ...(config.course_id ? { course_id: config.course_id } : {}),
+      // 当前实际连的是生产还是本地（features/service_origins.ts 的启动探测结果）。
+      // 渲染层据此显示一行「当前连接」——避免"静默换环境"，出问题时能一眼看出连的哪台。
+      ...(() => {
+        const sel = selectedServices();
+        return sel
+          ? {
+              resolved: {
+                hub: { base: sel.hub.base, source: sel.hub.source },
+                platform: { base: sel.platform.base, source: sel.platform.source },
+              },
+            }
+          : {};
+      })(),
     },
     auth: (() => {
       const s = getPluginAuthStatus(uid, name, { apiKey: config.api_key, serverUrl: config.server_url });

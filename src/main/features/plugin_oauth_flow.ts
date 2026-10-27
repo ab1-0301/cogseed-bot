@@ -44,6 +44,7 @@ import {
   sweepStaleRuntimeCredentials,
 } from './plugin_oauth_store';
 import { joinApiUrl, resolveEduSeedBase } from './plugin_platform_url';
+import { ensureServiceOriginsResolved } from './service_origins';
 import {
   type InjectionFailureReason,
   type OAuthTokenState,
@@ -297,6 +298,9 @@ export async function startPluginAuthorization(
   name: string,
   opts: { serverUrl?: string; now?: () => number } = {},
 ): Promise<StartResult> {
+  // 🔴 授权流程开始前先确定服务器（生产优先 / 本地兜底，启动时探测一次）。
+  //    必须在流程**开始**时确定：中途换服务器会让 state 与授权码对不上另一台机器的库。
+  await ensureServiceOriginsResolved();
   const base = resolveEduSeedBase(opts.serverUrl);
   if (!base) {
     return { ok: false, error: 'NO_PLATFORM_URL', message: '未配置平台地址，请先在插件配置里填写' };
