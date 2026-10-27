@@ -240,3 +240,68 @@ it('holds known dependants of malformed actions while preserving independent and
   expect(result.itemFailures).toEqual([{ index: 0, reason: 'assessment_invalid' }, { index: 1, reason: 'dependency_unavailable' }]);
   expect(JSON.parse(run.mock.calls[0][1].message).candidates.map(row => row.index)).toEqual([2]);
 });
+
+describe('source proposal comparison against the formation snapshot', () => {
+  const target = { id: 'asset-source-test', version: '7', title: '周报结构', statement: '周报先列结论再列事实。',
+    type: 'cognition' as const, scope: 'report', evidenceRefs: [] };
+  const sourceItem = () => ({ ...item(0), sourceProposal: true });
+  const formationInput = (assets = [target], selection = { ...coverage, total: 1, selected: 1 }) => ({
+    ...input(), items: [sourceItem()], existing: { assets, coverage: selection, baselineDigest: 'source-test-baseline' },
+  });
+  const comparison = { relation: 'exception', targetAssetId: target.id, targetVersion: target.version,
+    targetQuote: target.statement, reason: '保留默认格式，增加来源中的例外。' };
+  const revision = { judgment: '周报先列结论再列事实，临时简报除外。', forbiddenWhen: ['临时简报'] };
+  const respond = (extra: object) => run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: [
+    { index: 0, checks, uncertaintyDisposition: 'effect_unverified', ...extra },
+  ] }), meta: {} } });
+
+  it('accepts a complete merged revision tied to the current target version and quote', async () => {
+    respond({ comparison, revision });
+    const result = await assessFormationBatch('user-a', formationInput());
+    expect(result.assessments[0]).toMatchObject({ comparison: { ...comparison }, revision });
+    expect(JSON.parse(run.mock.calls[0][1].message).candidates[0]).toMatchObject({ sourceProposal: true });
+  });
+
+  it('rejects an update without a complete merged revision', async () => {
+    respond({ comparison });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it.each([
+    ['previous version', { ...comparison, targetVersion: '6' }],
+    ['incorrect quote', { ...comparison, targetQuote: '周报先列事实。' }],
+    ['missing quote', { ...comparison, targetQuote: undefined }],
+    ['different target', { ...comparison, targetAssetId: 'other-asset' }],
+  ])('rejects the %s even when the source proposal has a revision', async (_name, invalidComparison) => {
+    respond({ comparison: invalidComparison, revision });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('rejects a target that is no longer readable in the snapshot', async () => {
+    respond({ comparison, revision });
+    await expect(assessFormationBatch('user-a', formationInput([], { ...coverage, unavailable: 1, total: 1 })))
+      .rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('accepts an exact duplicate in a partial pool without creating an update', async () => {
+    respond({ comparison: { ...comparison, relation: 'duplicate' } });
+    const result = await assessFormationBatch('user-a', formationInput([target], { ...coverage, total: 2, selected: 1, truncated: true }));
+    expect(result.assessments[0].comparison).toMatchObject({ relation: 'duplicate', targetAssetId: target.id, targetVersion: target.version });
+    expect(result.assessments[0].revision).toBeUndefined();
+  });
+
+  it.each([
+    { ...coverage, truncated: true, total: 1 },
+    { ...coverage, unavailable: 1, total: 1 },
+  ])('rejects a new identity when the readable pool is incomplete (%j)', async selection => {
+    respond({ comparison: { relation: 'new', reason: 'No matching identity is visible.' } });
+    await expect(assessFormationBatch('user-a', formationInput([], selection))).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('accepts a host-owned new comparison in an empty pool during uncertainty assessment', async () => {
+    respond({});
+    const result = await assessFormationBatch('user-a', { ...formationInput([], coverage), items: [{ ...sourceItem(),
+      comparison: { relation: 'new' as const, reason: 'No active readable asset.', coverage } }] });
+    expect(result.assessments[0].comparison).toMatchObject({ relation: 'new', coverage });
+  });
+});

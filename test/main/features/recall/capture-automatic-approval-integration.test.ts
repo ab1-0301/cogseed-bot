@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { captureSummaryModelResponse, captureSummaryModelResponseWithEvidence } from '../../../helpers/capture-summary-model';
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
+import { createNightlyCandidateFixture } from '../../../helpers/nightly-formation-fixture';
 const mocks = vi.hoisted(() => ({ run: vi.fn(), runSummary: vi.fn(), buildRunner: vi.fn(), getMessages: vi.fn(), getMessagesPage: vi.fn(), getConversation: vi.fn(), listConversations: vi.fn() }));
 vi.mock('../../../../src/main/features/auth', () => ({
   listEntriesForUser: async () => ({ entries: [] }),
@@ -34,6 +35,93 @@ beforeEach(() => {
   mocks.run.mockResolvedValue({ text: JSON.stringify({ candidates: [{ judgment: '会议准备模板：会议目标、背景事实、三个待决策问题、负责人和下一步行动。', value: '供后续项目会议复用，减少重复准备并使决策责任清晰。', summary: '项目会议议程', suggestedType: 'template', suggestedScope: 'general', suggestedAction: 'create', risk: 'low', evidence: ['m1'] }] }), meta: { aborted: false } });
 });
 afterEach(async () => { vi.useRealTimers(); await drainMainRuntimeForTest('capture-user'); if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previousRoot; fs.rmSync(root, { recursive: true, force: true }); });
+
+it('reforms against the version approved during formation and persists an update anchored to that version', async () => {
+  const uid = 'capture-user';
+  const settings = await import('../../../../src/main/features/recall/capture-settings');
+  const capture = await import('../../../../src/main/features/recall/capture-service');
+  const candidates = await import('../../../../src/main/features/recall/candidate-service');
+  const assets = await import('../../../../src/main/features/recall/asset-service');
+  const paths = await import('../../../../src/main/features/recall/paths');
+  const { appendJsonlAtomic } = await import('../../../../src/main/storage');
+  const { conversationMessageFile } = await import('../../../../src/main/util/project-layout');
+  await settings.updateRecallCaptureSettings(uid, { autoApproval: false });
+  const baseText = '项目会议准备模板包括会议目标、背景事实和待决策问题。';
+  const initial = await createNightlyCandidateFixture(uid, { rawStatement: true, judgment: baseText,
+    value: '帮助后续项目会议复用准备结构。', summary: '项目会议准备模板', suggestedType: 'template',
+    suggestedScope: 'general', suggestedAction: 'create', risk: 'low', sourceRefs: [] });
+  const created = (await candidates.promoteRecallCandidate(uid, initial.id, { actor: 'user' })).asset;
+  let v6 = created;
+  for (let version = 2; version <= 6; version++) v6 = await assets.updateAbilityAsset(uid, created.id, {
+    statement: `${baseText}会前准备步骤记录至第${version}项。`, actor: 'user', reason: '完善会议准备模板', expectedVersion: String(version - 1),
+  });
+  expect(v6.version).toBe('6');
+  const approvedText = `${v6.statement}会前检查每项背景事实的证据来源。`;
+  const approval = await createNightlyCandidateFixture(uid, { rawStatement: true, judgment: approvedText,
+    value: '会议准备保留证据来源，便于复核。', summary: '会议准备证据来源', suggestedType: 'template',
+    suggestedScope: 'general', suggestedAction: 'update', targetAssetId: v6.id, targetVersionUsed: '6', risk: 'low', sourceRefs: [] });
+  const sourceText = '项目存在部署风险时，会议准备模板应另列风险与回退条件；其他项目继续沿用原结构。';
+  const messages = [
+    { id: 'race-user', ts: '2026-10-11T00:01:00.000Z', from: 'user', to: ['commander'], text: sourceText },
+    { id: 'race-assistant', ts: '2026-10-11T00:02:00.000Z', from: 'commander', to: ['user'], text: '项目会议准备保留原结构，并记录部署风险的例外。' },
+  ];
+  mocks.getMessages.mockResolvedValue(messages);
+  for (const message of messages) await appendJsonlAtomic(conversationMessageFile(uid, 'conv-night'), message);
+  mocks.runSummary.mockImplementation(input => captureSummaryModelResponseWithEvidence(input, [sourceText]));
+  let releaseFirstBatch: (() => void) | undefined;
+  let batchStarted!: () => void;
+  const firstBatchStarted = new Promise<void>(resolve => { batchStarted = resolve; });
+  const assessment = (version: string, targetText: string) => ({ text: JSON.stringify({ assessments: [{ index: 0,
+    checks: { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+      priorContentPreserved: true, evidence: [{ label: 'm1', quote: sourceText }] },
+    uncertaintyDisposition: 'none', comparison: { relation: 'exception', reason: 'Explicit deployment-risk exception.',
+      targetAssetId: v6.id, targetVersion: version, targetQuote: targetText },
+    revision: { judgment: `${targetText}项目存在部署风险时，另列风险与回退条件；其他项目继续沿用原结构。` },
+  }] }), meta: {} });
+  mocks.run.mockReset()
+    .mockResolvedValueOnce({ text: JSON.stringify({ eligible: true, reason: 'Reusable meeting exception',
+      evidence: [{ messageId: 'race-user', quote: sourceText }] }), meta: {} })
+    .mockResolvedValueOnce({ text: JSON.stringify({ candidates: [{ judgment: sourceText,
+      value: '会议准备覆盖部署风险和回退条件。', summary: '部署风险会议准备', suggestedType: 'template',
+      suggestedScope: 'general', suggestedAction: 'create', risk: 'low', evidence: ['m1'] }] }), meta: {} })
+    .mockImplementationOnce(async input => {
+      const request = JSON.parse(input.message);
+      expect(request.existingAssets).toContainEqual(expect.objectContaining({ id: v6.id, version: '6', statement: v6.statement }));
+      batchStarted();
+      await new Promise<void>(resolve => { releaseFirstBatch = resolve; });
+      return assessment('6', v6.statement);
+    })
+    .mockImplementationOnce(async input => {
+      const request = JSON.parse(input.message);
+      expect(request.existingAssets).toContainEqual(expect.objectContaining({ id: v6.id, version: '7', statement: approvedText }));
+      return assessment('7', approvedText);
+    });
+  const stop = capture.startRecallCaptureOrchestrator();
+  try {
+    await capture.runNightlyCaptureSweep(uid, new Date().toISOString(), await settings.readRecallCaptureSettings(uid));
+    const directory = path.dirname(paths.recallJsonRecordPath(uid, 'captures', 'placeholder'));
+    const rows = await Promise.all(fs.readdirSync(directory).filter(name => name.endsWith('.json'))
+      .map(name => capture.readRecallCapture(uid, name.slice(0, -5))));
+    const queued = rows.find(row => row.conversationId === 'conv-night' && row.status === 'queued');
+    expect(queued).toBeDefined();
+    const running = capture.runRecallCapture(uid, queued!.id);
+    await Promise.race([firstBatchStarted, running.then(() => { throw new Error('capture settled before the formation gate'); })]);
+    const promoted = await candidates.promoteRecallCandidate(uid, approval.id, { actor: 'user' });
+    expect(promoted.asset).toMatchObject({ id: v6.id, version: '7', statement: approvedText });
+    releaseFirstBatch!();
+    const result = await running;
+    expect(result).toMatchObject({ status: 'review_ready', formationCheckpoint: { assetBaselineRefreshes: 1 } });
+    expect(result.candidateIds).toHaveLength(1);
+    const saved = await candidates.readRecallCandidate(uid, result.candidateIds[0]);
+    expect(saved).toMatchObject({ status: 'pending_review', targetAssetId: v6.id, targetVersionUsed: '7',
+      judgment: `${approvedText}项目存在部署风险时，另列风险与回退条件；其他项目继续沿用原结构。` });
+    expect((await candidates.listRecallCandidates(uid)).filter(candidate => candidate.captureProvenance?.captureId === queued!.id)).toHaveLength(1);
+    expect((await assets.readAbilityAsset(uid, v6.id))).toMatchObject({ version: '7', statement: approvedText });
+    expect(await assets.readAbilityAssetVersionSnapshot(uid, v6.id, '6')).toMatchObject({ statement: v6.statement });
+    expect(mocks.runSummary).toHaveBeenCalledTimes(1);
+  } finally { releaseFirstBatch?.(); stop(); }
+});
+
 it('six-node closure: carries one nightly proposal through review, ordinary retrieval, feedback and a saved next-night correction', async () => {
   const uid = 'capture-user';
   const settings = await import('../../../../src/main/features/recall/capture-settings');
@@ -104,17 +192,32 @@ it('six-node closure: carries one nightly proposal through review, ordinary retr
     mocks.runSummary.mockImplementation(input => captureSummaryModelResponseWithEvidence(input, [correction.text]));
     mocks.run.mockResolvedValueOnce({ text: JSON.stringify({ eligible: true, reason: '用户明确补充原模板的部署风险例外。',
       evidence: [{ messageId: correction.id, quote: correction.text }] }), meta: {} });
+    let correctionLabel = '';
     mocks.run.mockImplementationOnce(async input => {
       const request = JSON.parse(input.message);
-      expect(request.existingAssets).toContainEqual(expect.objectContaining({ id: saved.asset.id, version: '1', statement: saved.asset.statement }));
+      expect(request.existingAssets).toBeUndefined();
       expect(request.messages).toContainEqual(expect.objectContaining({ id: answer.id,
         observations: [expect.objectContaining({ assetId: saved.asset.id, assetVersion: '1', feedback: 'positive' })] }));
       const evidence = request.approvedEvidence.find((item: any) => item.messageId === correction.id);
       expect(evidence).toBeDefined();
       const source = request.messages.find((item: any) => item.id === evidence.messageId);
+      correctionLabel = source.label;
       return { text: JSON.stringify({ candidates: [{ judgment: correctedBody, value: '保留原模板并补足部署风险场景的准备边界。',
-        summary: '项目会议准备风险例外', suggestedType: 'template', suggestedScope: 'general', suggestedAction: 'update',
-        targetAssetId: saved.asset.id, risk: 'low', evidence: [source.label], comparison: { relation: 'exception', reason: 'Explicit deployment-risk exception preserves the prior meeting structure.', targetAssetId: saved.asset.id, targetVersion: '1', targetQuote: saved.asset.statement } }] }), meta: {} };
+        summary: '项目会议准备风险例外', suggestedType: 'template', suggestedScope: 'general', suggestedAction: 'create',
+        risk: 'low', evidence: [source.label] }] }), meta: {} };
+    }).mockImplementationOnce(async input => {
+      const request = JSON.parse(input.message);
+      expect(request.existingAssets).toContainEqual(expect.objectContaining({ id: saved.asset.id, version: '1', statement: saved.asset.statement }));
+      expect(request.candidates).toHaveLength(1);
+      expect(request.candidates[0]).toMatchObject({ sourceProposal: true });
+      return { text: JSON.stringify({ assessments: [{ index: request.candidates[0].index,
+        checks: { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+          priorContentPreserved: true, evidence: [{ label: correctionLabel, quote: correction.text }] },
+        uncertaintyDisposition: 'none',
+        comparison: { relation: 'exception', reason: 'The deployment-risk exception preserves the prior meeting structure.',
+          targetAssetId: saved.asset.id, targetVersion: '1', targetQuote: saved.asset.statement },
+        revision: { judgment: correctedBody },
+      }] }), meta: {} };
     });
     expect((await capture.runRecallCapture(uid, nextNight.id)).status).toBe('review_ready');
     const update = (await candidates.listRecallCandidates(uid)).find(row => row.status === 'pending_review' && row.targetAssetId === saved.asset.id)!;

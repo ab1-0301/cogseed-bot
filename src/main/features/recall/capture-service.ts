@@ -15,7 +15,8 @@ import { validateFormationComparison, type FormationComparison } from './formati
 import { observeCaptureBatchUncertainty, type CaptureUncertaintyAssessment } from './capture-uncertainty';
 import { hasFormationRuleChanges, reviseFormationRuleSemantics, formationRuleContracts, formationRuleContext, deriveFormationRuleRevisions,
   type SourceRuleConclusion, type FormationRuleRevision } from './ontology-rule-semantics';
-import { captureExistingAssetReadContext, selectCaptureExistingAssets, type CaptureExistingAssetsResult } from './capture-existing-assets';
+import { captureExistingAssetReadContext, loadCaptureExistingAssetPool, selectCaptureExistingAssetsFromPool,
+  type CaptureExistingAssetsResult, type CaptureExistingAssetPool } from './capture-existing-assets';
 import { readOntologyDocument } from '../cognition/ontology/service';
 import {
   buildOntologyFormationContext, buildSourceQualifiedOntologyFormationContext, ontologyFormationPromptContract, parseOntologyFormationProposal, validateOntologyFormationScope,
@@ -49,9 +50,10 @@ import {
 import { readMembers } from '../group_chat/state';
 import type { GroupMessage } from '../group_chat/visibility';
 import { readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
-import { assertFeedbackResultContextsCurrent, readFeedbackVersionContext } from './feedback-version-context';
+import { assertFeedbackResultContextsCurrent, readFeedbackResultContext, readFeedbackVersionContext, type FeedbackResultContext } from './feedback-version-context';
 import {
   isAutoCaptureEligible,
+  findCaptureCandidateReceipt,
   confirmRecallOntologyCandidate,
   listRecallCandidates,
   promoteRecallCandidate,
@@ -67,6 +69,7 @@ import {
   type RecallOntologyCandidateConfirmation,
 } from './candidate-service';
 import { submitCognitionCandidate } from '../cognition/candidate-submission';
+import { withCognitionTransition } from '../cognition_bridge';
 import { recallJsonRecordPath } from './paths';
 import { notifyCognitionWrite } from './store-events';
 import type { CognitionSourceRef } from './source-service';
@@ -206,7 +209,7 @@ export interface RecallCaptureRecord extends RecallJsonRecord {
   formationCheckpoint?: RecallCaptureFormationCheckpoint;
   feedbackRevision?: string;
   feedbackObservations?: NightlyFeedbackObservation[];
-  feedbackVersionContexts?: Awaited<ReturnType<typeof readFeedbackVersionContext>>;
+  feedbackVersionContexts?: Array<NightlyFeedbackObservation & { resultContext?: FeedbackResultContext; versionContext?: unknown }>;
   reviewDay?: string;
   /** Absolute admission boundaries survive timezone changes and later retries. */
   reviewDayStart?: string;
@@ -221,11 +224,21 @@ export interface RecallCaptureRecord extends RecallJsonRecord {
 export interface RecallCaptureFormationCheckpoint {
   version: 1; sourceDigest: string; summaryDigest: string; judgedAt: string; completedAt: string;
   sourceScope: { projectId?: string; workspaceId?: string; conversationKind?: string };
-  groups: Array<{ index: number; input: SaveRecallCandidateInput; savedCandidateId?: string; omitted?: boolean;
+  groups: Array<{ index: number; input: SaveRecallCandidateInput; savedCandidateId?: string; omitted?: boolean; submissionStarted?: true;
     ruleSourceAssessment?: { policyVersion: 3; sourceFingerprint: string; batchFingerprint: string; finalInputFingerprint: string;
       conclusions: SourceRuleConclusion[]; resultingContracts: FormationRuleRevision[] } }>;
   /** Frozen, safe parsed groups still needing support; absent on legacy complete checkpoints. */
   pendingCandidates?: Array<{ index: number; candidate: ParsedCandidate }>;
+  /** Source-only proposals remain unchanged until the asset decision is committed. */
+  sourceProposalVersion?: 1;
+  /** Read-only compatibility for checkpoints created by an earlier local build. */
+  formationDrafts?: Array<{ index: number; candidate: ParsedCandidate }>;
+  formationGeneration?: number;
+  assetBaselineAttempt?: number;
+  supportPendingIndexes?: number[];
+  assetBaselineDigest?: string;
+  assetBaselineRefreshes?: 0 | 1;
+  formationNeedsRefresh?: boolean;
   parsedCount: number; emittedCount: number; noCandidateReason?: string; modelUsage?: RecallCaptureModelUsage;
 }
 
@@ -891,13 +904,12 @@ function extractionSystemPrompt(): string {
     'Do not invent a new person or project for each mention, equate people by shared names, infer authority from roles, or widen a project-specific requirement to every project. Preserve exact subjects, time, conditions and uncertainty. Do not claim to have created ontology records or executable skills; this stage only prepares reviewable content.',
     'When a statement contains relative time ("last week", "from next quarter"), anchor it against the message timestamp and write the resolved absolute date into judgment; never store a bare relative phrase.',
     'Preserve explicit negation and reversal. Distinguish an earlier mistake from a later real-world change. A historical statement alone does not establish the current state; when the current state is not supplied, retain that uncertainty instead of inventing the opposite preference.',
-    'When the conversation corrects or refines an existing asset (see "existingAssets" in the input), use suggestedAction "update" with its targetAssetId. Write judgment as a merged revision that keeps still-valid content and replaces only what the evidence corrects. Do not create a competing duplicate to avoid revising the existing content. If the target identity or change is not sufficiently supported, omit that proposal. Do not update merely because an existing understanding was repeated.',
-    'Each cognition may include comparison:{relation:new|duplicate|evidence|exception|correction|changed|ambiguous,reason,targetAssetId?,targetVersion?,targetQuote?}. Non-new resolved comparisons cite the exact complete target version and literal target quote. Same names do not establish same objects; compare project, time and conditions. A duplicate with no content or evidence change should be omitted. Supplementary evidence is not a correction; an exception preserves the default; a real-world change preserves the dated prior state.',
-    'existingAssetsCoverage describes the bounded comparison selection from the readable active pool. When truncated or unavailable is nonzero, absence from existingAssets is not proof that no matching asset exists. Never invent a target identity or claim a complete duplicate/conflict check from this partial context.',
+    'Extract all source-supported durable topics, even if the source appears to repeat another understanding. Write only what the source supports; do not merge stored asset text, choose an asset identity, or make a comparison. This extraction is independent of stored assets. The later formation stage resolves whether each proposal is new, an update, a duplicate or unresolved.',
     'When the conversation states a change of an assignment or value ("X changed from A to B"), record B as the current state and note the superseded prior state A inside judgment.',
     'Only retain supported content that improves a later understanding, decision or action. One meaningful item should occur once; do not split or duplicate it merely to satisfy a classification system.',
     prompts.load('recall_candidate_contract'),
     ontologyFormationPromptContract,
+    'For this extraction only, the source-proposal contract overrides asset-comparison instructions above: include every supported topic without checking stored cognition, set suggestedAction to create, and omit targetAssetId and comparison. The later formation stage resolves the action and target.',
   ].join('\n\n');
 }
 
@@ -1818,6 +1830,64 @@ async function setCaptureStage(
   });
 }
 
+/** Feedback about a prior version is source evidence, not a current asset view.
+ * Recheck the historical body's access using the capture's own scope. */
+async function captureFeedbackEvaluatedBody(userId: string, assetId: string, version: string,
+  sourceScope: RecallCaptureFormationCheckpoint['sourceScope'], head?: RecallAbilityAssetRecord) {
+  try {
+    const current = head || await readAbilityAsset(userId, assetId);
+    const context = captureExistingAssetReadContext({ sourceScope });
+    if (current.ownerId !== userId || current.status !== 'active' || !isAssetScopeAllowed(current.scopePolicy, context)) return undefined;
+    const snapshot = await readAbilityAssetVersionSnapshot(userId, assetId, version);
+    if (!snapshot || typeof snapshot.statement !== 'string' || !snapshot.statement.trim()) return undefined;
+    const { filterRecallAssetsForAgentRead } = await import('./prompt-injection');
+    const historical = { ...current, ...snapshot, status: current.status, scope: current.scope, scopePolicy: current.scopePolicy,
+      evidenceRefs: snapshot.evidenceRefs || current.evidenceRefs };
+    if (!(await filterRecallAssetsForAgentRead(userId, [historical], context)).length) return undefined;
+    return { version, statement: snapshot.statement, applicableWhen: snapshot.applicableWhen, forbiddenWhen: snapshot.forbiddenWhen };
+  } catch { return undefined; }
+}
+
+async function captureFeedbackSourceContext(userId: string, capture: RecallCaptureRecord,
+  observations: NightlyFeedbackObservation[]) {
+  const conversation = await chats.getConversation(userId, capture.conversationId);
+  const sourceScope = { projectId: conversation?.project_id || undefined, workspaceId: conversation?.space_id || undefined,
+    conversationKind: conversation?.kind || undefined };
+  return Promise.all(observations.map(async observation => {
+    let resultContext: FeedbackResultContext | undefined;
+    if (observation.resultSource) {
+      try { resultContext = await readFeedbackResultContext(userId, capture.conversationId, observation); }
+      catch { resultContext = { status: 'unavailable' }; }
+    }
+    const readContext = resultContext?.status === 'available' && resultContext.readContext ? resultContext.readContext : sourceScope;
+    const evaluated = resultContext?.status === 'unavailable' ? undefined
+      : await captureFeedbackEvaluatedBody(userId, observation.assetId, observation.assetVersion, readContext);
+    const versionContext = evaluated ? { status: 'evaluated_only' as const, evaluated } : { status: 'unavailable' as const };
+    return { ...observation, ...(resultContext ? { resultContext } : {}), versionContext };
+  }));
+}
+
+/** The current body in feedback is derived from the same admitted pool used by
+ * the formation comparison; unavailable or no-longer-readable bodies stay absent. */
+async function captureFeedbackAtBaseline(userId: string, observations: readonly NightlyFeedbackObservation[],
+  pool: CaptureExistingAssetPool, sourceScope: RecallCaptureFormationCheckpoint['sourceScope']) {
+  return Promise.all(observations.map(async observation => {
+    const { versionContext: original, ...source } = observation as NightlyFeedbackObservation & {
+      versionContext?: { status: string; evaluated?: { statement: string } }; resultContext?: FeedbackResultContext };
+    const entry = pool.entries.find(item => item.snapshot.id === observation.assetId);
+    const readContext = source.resultContext?.status === 'available' && source.resultContext.readContext
+      ? source.resultContext.readContext : sourceScope;
+    const historical = original?.status === 'evaluated_only'
+      ? await captureFeedbackEvaluatedBody(userId, observation.assetId, observation.assetVersion, readContext, entry?.record) : undefined;
+    const evaluated = historical?.statement === original?.evaluated?.statement ? historical : undefined;
+    if (!entry || !evaluated) return { ...source, versionContext: { status: 'unavailable' as const, ...(evaluated ? { evaluated } : {}) } };
+    const current = { version: entry.snapshot.version, statement: entry.snapshot.statement,
+      applicableWhen: entry.snapshot.applicableWhen, forbiddenWhen: entry.snapshot.forbiddenWhen };
+    return { ...source, versionContext: { status: current.version === observation.assetVersion ? 'current' as const : 'historical' as const,
+      evaluated, current } };
+  }));
+}
+
 async function loadStoredPromptMessages(
   userId: string,
   capture: RecallCaptureRecord,
@@ -1838,7 +1908,10 @@ async function loadStoredPromptMessages(
   // A frozen worker result cannot be replaced by a later result under the same
   // execution id when an interrupted summary or preparation resumes.
   if (capture.feedbackVersionContexts) await assertCaptureFeedbackCurrent(userId, capture);
-  const feedbackContext = await readFeedbackVersionContext(userId, capture.conversationId, capture.feedbackObservations || []);
+  // Legacy prepared checkpoints retain their original recovery contract.
+  const feedbackContext = capture.formationCheckpoint && !capture.formationCheckpoint.assetBaselineDigest
+    ? await readFeedbackVersionContext(userId, capture.conversationId, capture.feedbackObservations || [])
+    : await captureFeedbackSourceContext(userId, capture, capture.feedbackObservations || []);
   if (feedbackContext.some(observation => observation.resultSource && observation.resultContext?.status !== 'available'))
     throw new CaptureFailure('source_unavailable', 'feedback execution context is unavailable');
   if (feedbackContext.length) {
@@ -1858,8 +1931,30 @@ async function loadStoredPromptMessages(
 
 async function assertCaptureFeedbackCurrent(userId: string, capture: RecallCaptureRecord): Promise<void> {
   try {
-    await assertFeedbackResultContextsCurrent(userId, capture.conversationId,
-      capture.feedbackVersionContexts || capture.feedbackObservations || []);
+    const contexts = capture.feedbackVersionContexts;
+    if (!contexts || capture.formationCheckpoint && !capture.formationCheckpoint.assetBaselineDigest) {
+      await assertFeedbackResultContextsCurrent(userId, capture.conversationId, contexts || capture.feedbackObservations || []);
+    } else {
+      for (const item of contexts) if (item.resultSource) {
+        if (item.resultContext?.status !== 'available') throw new Error('feedback execution context unavailable');
+        const current = await readFeedbackResultContext(userId, capture.conversationId, item);
+        if (current.fingerprint !== item.resultContext.fingerprint) throw new Error('feedback execution context changed');
+      }
+    }
+    const withEvaluated = (capture.feedbackVersionContexts || []).filter(item =>
+      (item.versionContext as { status?: string } | undefined)?.status === 'evaluated_only');
+    if (withEvaluated.length) {
+      const conversation = await chats.getConversation(userId, capture.conversationId);
+      const sourceScope = { projectId: conversation?.project_id || undefined, workspaceId: conversation?.space_id || undefined,
+        conversationKind: conversation?.kind || undefined };
+      for (const item of withEvaluated) {
+        const readContext = item.resultContext?.status === 'available' && item.resultContext.readContext
+          ? item.resultContext.readContext : sourceScope;
+        const body = await captureFeedbackEvaluatedBody(userId, item.assetId, item.assetVersion, readContext);
+        const previous = (item.versionContext as { evaluated?: { statement?: string } }).evaluated;
+        if (!body || body.statement !== previous?.statement) throw new Error('feedback evaluated source unavailable');
+      }
+    }
   } catch { throw new CaptureFailure('source_unavailable', 'feedback execution context changed or is unavailable'); }
 }
 
@@ -1975,9 +2070,55 @@ function hasPreparedRuleSourceAssessment(userId: string, capture: RecallCaptureR
     && deriveFormationRuleRevisions(group.input.ontologyFormation, proof.conclusions, context, false).supported;
 }
 
+function sameFormationGeneration(current: RecallCaptureRecord, expected: RecallCaptureFormationCheckpoint): boolean {
+  if (!expected.assetBaselineDigest) return true;
+  const actual = current.formationCheckpoint;
+  return !!actual && actual.assetBaselineDigest === expected.assetBaselineDigest
+    && (actual.assetBaselineRefreshes || 0) === (expected.assetBaselineRefreshes || 0)
+    && (actual.formationGeneration || 0) === (expected.formationGeneration || 0)
+    && (actual.assetBaselineAttempt || current.attempt) === (expected.assetBaselineAttempt || current.attempt);
+}
+
+async function recoverPreparedCaptureReceipts(userId: string, checkpoint: RecallCaptureFormationCheckpoint): Promise<void> {
+  for (const group of checkpoint.groups) {
+    if (group.savedCandidateId || group.omitted || !group.input.captureKey
+      || checkpoint.sourceProposalVersion === 1 && !group.submissionStarted) continue;
+    const candidate = await findCaptureCandidateReceipt(userId, group.input.captureKey);
+    if (candidate) group.savedCandidateId = candidate.id;
+  }
+}
+
+async function assertFormationAssetBaselineCurrent(userId: string,
+  sourceScope: RecallCaptureFormationCheckpoint['sourceScope'], expectedDigest?: string): Promise<void> {
+  if (!expectedDigest) return;
+  await withCognitionTransition(userId, async () => {
+    const current = await loadCaptureExistingAssetPool(userId, { sourceScope });
+    if (current.baselineDigest !== expectedDigest)
+      throw new CaptureFailure('formation_baseline_stale', 'asset baseline changed during formation');
+  });
+}
+
 async function persistPreparedCapture(userId: string, capture: RecallCaptureRecord,
   checkpoint: RecallCaptureFormationCheckpoint, canContinue: () => Promise<boolean>, signal?: AbortSignal, settle = true): Promise<RecallCaptureRecord> {
+  const execute = () => persistPreparedCaptureCore(userId, capture, checkpoint, canContinue, signal, settle);
+  let result = checkpoint.assetBaselineDigest
+    ? await withCognitionTransition(userId, async () => {
+      const latest = await readRecallCapture(userId, capture.id);
+      if (latest.status !== 'extracting' || latest.startedAt !== capture.startedAt || !sameFormationGeneration(latest, checkpoint)) return latest;
+      await recoverPreparedCaptureReceipts(userId, checkpoint);
+      await assertFormationAssetBaselineCurrent(userId, checkpoint.sourceScope, checkpoint.assetBaselineDigest);
+      return execute();
+    })
+    : await execute();
+  if (result.status === 'review_ready' && result.autoApprovalEpoch)
+    result = await automaticallyReviewCompletedCapture(userId, result, signal);
+  return result;
+}
+
+async function persistPreparedCaptureCore(userId: string, capture: RecallCaptureRecord,
+  checkpoint: RecallCaptureFormationCheckpoint, canContinue: () => Promise<boolean>, signal?: AbortSignal, settle = true): Promise<RecallCaptureRecord> {
   const id = capture.id;
+  const runStartedAt = capture.startedAt;
   await assertCaptureFeedbackCurrent(userId, capture);
   const candidates: RecallCandidateRecord[] = [];
   for (const group of checkpoint.groups) {
@@ -1987,6 +2128,7 @@ async function persistPreparedCapture(userId: string, capture: RecallCaptureReco
     if (group.savedCandidateId) {
       try { candidate = await readRecallCandidate(userId, group.savedCandidateId); }
       catch (error) { if (!candidateUnavailableForWorkflow(error)) throw error; }
+      if (!candidate && checkpoint.assetBaselineDigest) throw new CaptureFailure('candidate_save_failed', 'saved candidate is unavailable');
     }
     if (!candidate) {
       let input = group.input;
@@ -2030,6 +2172,16 @@ async function persistPreparedCapture(userId: string, capture: RecallCaptureReco
           blockedReasons: [...new Set([...input.ontologyFormation.blockedReasons, 'ontology_baseline_changed'])] } };
       }
       await assertCaptureFeedbackCurrent(userId, capture);
+      if (checkpoint.sourceProposalVersion === 1 && !group.submissionStarted) {
+        // Record the uncertain write window before touching candidate storage.
+        // A fresh group has no receipt to recover and must not scan the pool.
+        group.submissionStarted = true;
+        capture = await updateCapture(userId, id, current => current.status !== 'extracting' || current.startedAt !== runStartedAt
+          || !sameFormationGeneration(current, checkpoint) ? current : {
+          ...current, formationCheckpoint: checkpoint, updatedAt: new Date().toISOString(),
+        });
+        if (capture.status !== 'extracting' || capture.startedAt !== runStartedAt || !sameFormationGeneration(capture, checkpoint)) return capture;
+      }
       try { candidate = await submitCognitionCandidate(userId, input); }
       catch (error) {
         if (String((error as Error).message).includes('forbidden to persist')) {
@@ -2040,7 +2192,8 @@ async function persistPreparedCapture(userId: string, capture: RecallCaptureReco
         }
       }
       if (candidate) group.savedCandidateId = candidate.id;
-      capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
+      capture = await updateCapture(userId, id, current => current.status !== 'extracting' || current.startedAt !== runStartedAt
+        || !sameFormationGeneration(current, checkpoint) ? current : {
         ...current, formationCheckpoint: checkpoint,
         candidateIds: [...new Set([...(current.candidateIds || []), ...(candidate ? [candidate.id] : [])])],
         updatedAt: new Date().toISOString(),
@@ -2052,7 +2205,8 @@ async function persistPreparedCapture(userId: string, capture: RecallCaptureReco
   const candidateIds = [...new Set([
     ...candidates.map((candidate) => candidate.id),
   ])];
-  capture = await updateCapture(userId, id, (current) => current.status !== 'extracting'
+  capture = await updateCapture(userId, id, (current) => current.status !== 'extracting' || current.startedAt !== runStartedAt
+    || !sameFormationGeneration(current, checkpoint)
     ? current
     : {
         ...current,
@@ -2070,10 +2224,12 @@ async function persistPreparedCapture(userId: string, capture: RecallCaptureReco
   const hasReviewableCandidates = candidates.some((candidate) => (
     isAutoCaptureEligible(candidate)
   ));
-  capture = await updateCapture(userId, id, (current) => current.status !== 'extracting'
+  capture = await updateCapture(userId, id, (current) => current.status !== 'extracting' || current.startedAt !== runStartedAt
+    || !sameFormationGeneration(current, checkpoint)
     ? current
     : {
         ...current,
+        ...(checkpoint.sourceProposalVersion === 1 ? { formationCheckpoint: { ...checkpoint, pendingCandidates: (checkpoint.pendingCandidates || []).filter(item => (checkpoint.supportPendingIndexes || []).includes(item.index)) } } : {}),
         status: supportEvaluationFailed ? 'failed' : hasReviewableCandidates ? 'review_ready' : hasQualifiedCandidates ? 'completed' : 'no_candidate',
         visibility: current.executionPolicy === 'manual' || hasQualifiedCandidates ? 'visible' : 'internal',
         screeningStatus: hasQualifiedCandidates || supportEvaluationFailed ? 'qualified' : 'filtered',
@@ -2098,9 +2254,6 @@ async function persistPreparedCapture(userId: string, capture: RecallCaptureReco
       });
   if (capture.status === 'failed' && capture.errorCode === 'candidate_support_unavailable') {
     void bumpRecallCaptureStats(userId, { failures: { candidate_support_unavailable: 1 } }).catch(() => {});
-  }
-  if (capture.status === 'review_ready' && capture.autoApprovalEpoch) {
-    capture = await automaticallyReviewCompletedCapture(userId, capture, signal);
   }
   if (capture.status === 'review_ready' || capture.status === 'no_candidate' || capture.status === 'completed') {
     void bumpRecallCaptureStats(userId, {
@@ -2168,6 +2321,14 @@ export async function runRecallCapture(
       claimed = true;
       return {
         ...current,
+        ...(current.formationCheckpoint?.assetBaselineDigest
+          && current.formationCheckpoint.assetBaselineAttempt !== undefined
+          && current.formationCheckpoint.assetBaselineAttempt !== current.attempt
+          ? { formationCheckpoint: { ...current.formationCheckpoint, assetBaselineAttempt: current.attempt,
+              assetBaselineRefreshes: 0 as const, formationNeedsRefresh: true,
+              formationGeneration: (current.formationCheckpoint.formationGeneration || 0) + 1, supportPendingIndexes: undefined },
+              formationBatchAssessment: undefined, uncertaintyAssessments: undefined,
+              candidateSupportUnavailable: undefined, candidateSupportUnavailableCount: undefined } : {}),
         status: 'extracting' as const,
         stage: 'model_check' as const,
         errorCode: undefined,
@@ -2179,14 +2340,15 @@ export async function runRecallCapture(
         durationMs: undefined,
         modelUsage: undefined,
         extractionRepairAttempted: undefined,
-        uncertaintyAssessments: current.formationCheckpoint ? current.uncertaintyAssessments : undefined,
-        candidateSupportUnavailable: current.formationCheckpoint ? current.candidateSupportUnavailable : undefined,
-        candidateSupportUnavailableCount: current.formationCheckpoint ? current.candidateSupportUnavailableCount : undefined,
+        uncertaintyAssessments: current.formationCheckpoint && (current.formationCheckpoint.assetBaselineAttempt === undefined || current.formationCheckpoint.assetBaselineAttempt === current.attempt) ? current.uncertaintyAssessments : undefined,
+        candidateSupportUnavailable: current.formationCheckpoint && (current.formationCheckpoint.assetBaselineAttempt === undefined || current.formationCheckpoint.assetBaselineAttempt === current.attempt) ? current.candidateSupportUnavailable : undefined,
+        candidateSupportUnavailableCount: current.formationCheckpoint && (current.formationCheckpoint.assetBaselineAttempt === undefined || current.formationCheckpoint.assetBaselineAttempt === current.attempt) ? current.candidateSupportUnavailableCount : undefined,
         updatedAt: startedAt,
       };
     })() : current),
   }));
   if (!claimed) return capture;
+  let activeFormationToken = capture.formationCheckpoint ? structuredClone(capture.formationCheckpoint) : undefined;
 
   try {
     if (signal?.aborted) return settleInterruptedCapture(userId, id);
@@ -2330,12 +2492,30 @@ export async function runRecallCapture(
       if (capture.formationCheckpoint.version !== 1 || !Array.isArray(capture.formationCheckpoint.groups)
         || JSON.stringify(capture.formationCheckpoint.sourceScope) !== JSON.stringify(sourceScope))
         throw new CaptureFailure('formation_checkpoint_stale', 'prepared source scope changed');
-      if (!capture.formationCheckpoint.pendingCandidates?.length)
-        return await persistPreparedCapture(userId, capture, capture.formationCheckpoint, canContinue, signal);
+      if (capture.formationCheckpoint.assetBaselineDigest && capture.formationCheckpoint.formationNeedsRefresh) {
+        const original = capture.formationCheckpoint;
+        const recovered = structuredClone(original);
+        await withCognitionTransition(userId, () => recoverPreparedCaptureReceipts(userId, recovered));
+        const saved = recovered.groups.filter(group => group.savedCandidateId);
+        recovered.groups = saved;
+        recovered.pendingCandidates = recovered.pendingCandidates?.filter(item => !saved.some(group => group.index === item.index));
+        capture = await updateCapture(userId, id, current => current.status !== 'extracting' || current.startedAt !== startedAt
+          || !sameFormationGeneration(current, original) ? current : { ...current, formationCheckpoint: recovered,
+            candidateIds: [...new Set([...(current.candidateIds || []), ...saved.flatMap(group => group.savedCandidateId ? [group.savedCandidateId] : [])])] });
+        if (capture.status !== 'extracting' || capture.startedAt !== startedAt || !sameFormationGeneration(capture, recovered)) return capture;
+        activeFormationToken = structuredClone(recovered);
+      }
+      const resumeCheckpoint = capture.formationCheckpoint;
+      if (!resumeCheckpoint) return capture;
+      if ((!resumeCheckpoint.pendingCandidates?.length || resumeCheckpoint.sourceProposalVersion === 1
+        && resumeCheckpoint.supportPendingIndexes?.length === 0) && !resumeCheckpoint.formationNeedsRefresh)
+        return await persistPreparedCapture(userId, capture, resumeCheckpoint, canContinue, signal);
       // Finish immutable prepared writes before replacing the batch proof for
-      // remaining groups. This also recovers a crash between submission and its receipt.
-      capture = await persistPreparedCapture(userId, capture, capture.formationCheckpoint, canContinue, signal, false);
-      if (capture.status !== 'extracting') return capture;
+      // remaining groups. A stale formation retries from its frozen drafts instead.
+      if (!resumeCheckpoint.formationNeedsRefresh) {
+        capture = await persistPreparedCapture(userId, capture, resumeCheckpoint, canContinue, signal, false);
+        if (capture.status !== 'extracting') return capture;
+      }
     }
 
     // Keep later corrections and prior context. Value evidence controls what
@@ -2432,13 +2612,10 @@ export async function runRecallCapture(
     if (!await canContinue()) return settleInterruptedCapture(userId, id);
 
     // All formation stages retain the configured API or installed CLI model route.
-    const { assets: extractionAssets, coverage: comparisonCoverage } = await selectCaptureExistingAssets(userId, {
+    const extractionAssetPool = await withCognitionTransition(userId, () => loadCaptureExistingAssetPool(userId, { sourceScope }));
+    const { assets: extractionAssets, coverage: comparisonCoverage } = await selectCaptureExistingAssetsFromPool(userId, extractionAssetPool, {
       summary: capture.contextSummary, approvedEvidence: capture.valueJudgment?.evidence,
-      sourceScope: {
-        ...(conversation.project_id ? { projectId: conversation.project_id } : {}),
-        ...(conversation.space_id ? { workspaceId: conversation.space_id } : {}),
-        ...(conversation.kind ? { conversationKind: conversation.kind } : {}),
-      },
+      sourceScope,
     });
     const ontologyDocument = readOntologyDocument(userId);
     let ontologyContext = await buildSourceQualifiedOntologyFormationContext(userId, ontologyDocument, {
@@ -2457,11 +2634,11 @@ export async function runRecallCapture(
         cliContext: { conversationId: capture.conversationId, agentId: 'recall-capture-extractor', agentName: 'Capture Extractor' },
         budget: { jobId: capture.id, stage: 'extraction' },
         systemPrompt: extractionSystemPrompt() + (repair ? `\n\n${schemaRepairInstruction}` : ''), modelCandidates,
-        message: extractionInput(conversation.title, promptMessages, recallView, extractionAssets,
+        message: extractionInput(conversation.title, promptMessages, recallView, [],
           capture.contextSummary, capture.valueJudgment?.evidence, ontologyContext, {
             ...(conversation.project_id ? { projectId: conversation.project_id } : {}),
             ...(conversation.space_id ? { workspaceId: conversation.space_id } : {}),
-          }, comparisonCoverage), signal,
+          }), signal,
         shouldContinue: () => canContinue(),
       });
       if (signal?.aborted) throw Object.assign(new Error('capture extraction interrupted'), { code: 'ABORT_ERR' });
@@ -2479,8 +2656,12 @@ export async function runRecallCapture(
     const previousPreparation = capture.formationCheckpoint;
     let parseResult: RecallCaptureParseResult | undefined;
     let drafts: NonNullable<RecallCaptureFormationCheckpoint['pendingCandidates']>;
-    if (previousPreparation?.pendingCandidates?.length) {
-      drafts = structuredClone(previousPreparation.pendingCandidates);
+    if (previousPreparation && (previousPreparation.pendingCandidates?.length
+      || previousPreparation.sourceProposalVersion === 1 && previousPreparation.pendingCandidates !== undefined)) {
+      drafts = structuredClone(previousPreparation.pendingCandidates || []).filter(item =>
+        !previousPreparation.groups.some(group => group.savedCandidateId && group.index === item.index)
+        && (previousPreparation.formationNeedsRefresh || previousPreparation.supportPendingIndexes === undefined
+          || previousPreparation.supportPendingIndexes.includes(item.index)));
       parseResult = { candidates: drafts.map(item => item.candidate), emittedCount: previousPreparation.emittedCount,
         ...(previousPreparation.noCandidateReason ? { noCandidateReason: previousPreparation.noCandidateReason } : {}) };
       extractionModelUsage = previousPreparation.modelUsage;
@@ -2528,6 +2709,11 @@ export async function runRecallCapture(
       }
       if (!parseResult) throw initialParseError;
       drafts = parseResult!.candidates.flatMap((candidate, index) => {
+        // A model cannot choose an asset or action before the formation snapshot.
+        if (candidate.proposalTarget !== 'ontology') {
+          delete candidate.targetAssetId; delete candidate.comparison;
+          candidate.suggestedAction = 'create'; candidate.actionProvided = true;
+        }
         try { assertNotForbiddenToPersist([JSON.stringify(candidate)]); return [{ index, candidate }]; }
         catch (error) {
           if (String((error as Error).message).includes('forbidden to persist')) return [];
@@ -2539,17 +2725,29 @@ export async function runRecallCapture(
     const extractionCompletedAt = capture.extractionCompletedAt || new Date().toISOString();
     // Freeze parsed proposals before the support call. A later window resumes
     // these exact identities rather than paying for another extraction.
-    const pendingPreparation: RecallCaptureFormationCheckpoint = previousPreparation || {
+    if (previousPreparation?.assetBaselineDigest && !previousPreparation.formationNeedsRefresh
+      && previousPreparation.assetBaselineDigest !== extractionAssetPool.baselineDigest)
+      throw new CaptureFailure('formation_baseline_stale', 'asset baseline changed before resumed formation');
+    const pendingPreparation: RecallCaptureFormationCheckpoint = previousPreparation ? {
+      ...previousPreparation,
+      assetBaselineDigest: previousPreparation.assetBaselineDigest ? extractionAssetPool.baselineDigest : undefined,
+      formationNeedsRefresh: false,
+    } : {
       version: 1, sourceDigest, summaryDigest: judgmentSummaryDigest, judgedAt: capture.valueJudgment!.judgedAt,
       completedAt: extractionCompletedAt, sourceScope, groups: [], parsedCount: parseResult!.candidates.length,
       emittedCount: parseResult!.emittedCount, ...(parseResult!.noCandidateReason ? { noCandidateReason: parseResult!.noCandidateReason } : {}),
       ...(extractionModelUsage ? { modelUsage: extractionModelUsage } : {}),
-      pendingCandidates: structuredClone(drafts),
+      pendingCandidates: structuredClone(drafts), sourceProposalVersion: 1, formationGeneration: 0, assetBaselineAttempt: capture.attempt,
+      assetBaselineDigest: extractionAssetPool.baselineDigest, assetBaselineRefreshes: 0, formationNeedsRefresh: false,
     };
-    capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
+    capture = await updateCapture(userId, id, current => current.status !== 'extracting' || current.startedAt !== startedAt
+      || previousPreparation && !sameFormationGeneration(current, previousPreparation)
+      || !previousPreparation && !!current.formationCheckpoint ? current : {
       ...current, extractionCompletedAt, formationCheckpoint: pendingPreparation, updatedAt: extractionCompletedAt,
     });
-    if (capture.status !== 'extracting') return capture;
+    if (capture.status !== 'extracting' || capture.startedAt !== startedAt || !sameFormationGeneration(capture, pendingPreparation)) return capture;
+    activeFormationToken = structuredClone(pendingPreparation);
+    await assertFormationAssetBaselineCurrent(userId, sourceScope, pendingPreparation.assetBaselineDigest);
     // Local grounding is only a fast path. All actual ambiguities share one
     // source-complete assessment; never fan out model calls per candidate.
     const bySourceLabel = new Map(promptMessages.map(message => [message.label, message]));
@@ -2594,56 +2792,79 @@ export async function runRecallCapture(
           || hasFormationRuleChanges(candidate.ontologyChanges, ontologyDocument.records)
           || comparisonCoverage.truncated || comparisonCoverage.unavailable || ontologyContext.truncated && candidate.ontologyChanges
           || extractionAssets.length > 0 && !comparisonValid && candidate.proposalTarget !== 'ontology')
-        ? [{ index, candidate, sources: sourcesFor(candidate), ...(candidate.comparison ? { comparison: candidate.comparison } : {}) }] : [];
+        ? [{ index, candidate, sources: sourcesFor(candidate),
+          ...(pendingPreparation.sourceProposalVersion === 1 && candidate.proposalTarget !== 'ontology' ? { sourceProposal: true } : {}),
+          ...(candidate.comparison ? { comparison: candidate.comparison } : {}) }] : [];
     });
     const assessed = new Map<number, FormationBatchCheckpoint['assessments'][number]>();
     let batchUnavailableReason: string | undefined;
+    let formationAssets = extractionAssets;
+    let formationMessages = promptMessages;
     if (ambiguity.length) {
       try {
         const complete = comparisonCoverage.truncated || ambiguity.some(item => item.candidate.targetAssetId
           && !extractionAssets.some(asset => asset.id === item.candidate.targetAssetId))
-          ? await selectCaptureExistingAssets(userId, { summary: capture.contextSummary, approvedEvidence: approved,
-            sourceScope: { projectId: conversation.project_id || undefined, workspaceId: conversation.space_id || undefined,
-              conversationKind: conversation.kind || undefined }, maxAssets: 100, maxChars: 96_000,
+          ? await selectCaptureExistingAssetsFromPool(userId, extractionAssetPool, { summary: capture.contextSummary, approvedEvidence: approved,
+            sourceScope, maxAssets: 100, maxChars: 96_000,
             targetAssetIds: ambiguity.flatMap(item => item.candidate.targetAssetId ? [item.candidate.targetAssetId] : []) })
-          : { assets: extractionAssets, coverage: comparisonCoverage };
-        // The reread is source-qualified and full-body; never use a partial
-        // record as the baseline version passed to candidate promotion.
-        for (const asset of complete.assets) if (!extractionAssets.some(row => row.id === asset.id)) extractionAssets.push(asset);
+          : { assets: extractionAssets, coverage: comparisonCoverage, baselineDigest: extractionAssetPool.baselineDigest };
+        formationAssets = complete.assets;
         if (ontologyContext.truncated) ontologyContext = await buildSourceQualifiedOntologyFormationContext(userId, ontologyDocument, {
           scopeBound: true, projectId: conversation.project_id || undefined, workspaceId: conversation.space_id || undefined,
           queryText: ambiguity.map(item => item.candidate.judgment).join('\n'), maxChars: 96_000 });
+        const sourceFeedback = promptMessages.flatMap(message => message.observations || []);
+        const formationFeedback = pendingPreparation.assetBaselineDigest
+          ? await captureFeedbackAtBaseline(userId, sourceFeedback, extractionAssetPool, sourceScope)
+          : await readFeedbackVersionContext(userId, capture.conversationId, capture.feedbackObservations || []);
+        formationMessages = pendingPreparation.assetBaselineDigest ? promptMessages.map(message => ({ ...message,
+          ...(message.observations?.length ? { observations: formationFeedback.filter(item => item.messageId === message.id) } : {}) })) : promptMessages;
         const batch = await assessFormationBatch(userId, { sessionId: `memory-formation-recall-${capture.id}`,
-          items: ambiguity, contextMessages: promptMessages, summary: capture.contextSummary?.topics,
+          items: ambiguity, contextMessages: formationMessages, summary: capture.contextSummary?.topics,
           conversationId: capture.conversationId, contextSummary: capture.contextSummary,
-          existing: complete, ontology: ontologyContext, feedback: await readFeedbackVersionContext(userId, capture.conversationId, capture.feedbackObservations || []),
+          existing: complete, ontology: ontologyContext, feedback: formationFeedback,
           modelCandidates, budget: { jobId: capture.id, stage: 'grounding' }, signal,
           shouldContinue: () => canContinue(), checkpoint: capture.formationBatchAssessment });
+        await assertFormationAssetBaselineCurrent(userId, sourceScope, pendingPreparation.assetBaselineDigest);
         for (const row of batch.assessments) assessed.set(row.index, row);
         for (const failure of batch.itemFailures || []) itemFailures.set(failure.index, failure.reason);
-        capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
+        capture = await updateCapture(userId, id, current => current.status !== 'extracting' || current.startedAt !== startedAt
+          || !sameFormationGeneration(current, pendingPreparation) ? current : {
           ...current, formationBatchAssessment: batch, updatedAt: new Date().toISOString() });
+        if (capture.status !== 'extracting' || capture.startedAt !== startedAt || !sameFormationGeneration(capture, pendingPreparation)) return capture;
       } catch (error) {
-        if (signal?.aborted || (error as { code?: string }).code === 'ABORT_ERR') throw error;
+        if (signal?.aborted || (error as { code?: string }).code === 'ABORT_ERR'
+          || error instanceof CaptureFailure && error.code === 'formation_baseline_stale') throw error;
         batchUnavailableReason = error instanceof FormationBatchUnavailableError ? error.reason : 'assessment_invalid';
       }
     }
     if (batchUnavailableReason) for (const item of ambiguity) itemFailures.set(item.index, batchUnavailableReason);
+    // Source proposals gain asset identities only after assessment. Two writes
+    // to the same target cannot be promoted as independent complete revisions.
+    if (pendingPreparation.sourceProposalVersion === 1) {
+      const targetWriters = new Map<string, number[]>();
+      for (const [index, row] of assessed) {
+        const comparison = row.comparison;
+        if (!comparison?.targetAssetId || !['evidence', 'exception', 'correction', 'changed'].includes(comparison.relation)) continue;
+        targetWriters.set(comparison.targetAssetId, [...(targetWriters.get(comparison.targetAssetId) || []), index]);
+      }
+      for (const indexes of targetWriters.values()) if (indexes.length > 1)
+        for (const index of indexes) itemFailures.set(index, 'dependency_unavailable');
+    }
     holdFailedDependencies();
     for (const index of itemFailures.keys()) assessed.delete(index);
     // A late model result, including an unavailable verdict, cannot settle a
     // scheduled capture after admission closes or overwrite cancellation.
     if (signal?.aborted || !await canContinue()) return settleInterruptedCapture(userId, id);
     capture = await readRecallCapture(userId, id);
-    if (capture.status !== 'extracting') return capture;
+    if (capture.status !== 'extracting' || capture.startedAt !== startedAt || !sameFormationGeneration(capture, pendingPreparation)) return capture;
     // Replaying candidate persistence must retain the proof already attached to
     // a saved group. A rebuilt summary/value decision clears this checkpoint.
     const extractionIdentity = createHash('sha256').update(JSON.stringify({ sourceDigest,
       summaryDigest: judgmentSummaryDigest, judgedAt: capture.valueJudgment!.judgedAt })).digest('hex').slice(0, 20);
-    capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
-      ...current, extractionCompletedAt, updatedAt: extractionCompletedAt,
+    capture = await updateCapture(userId, id, current => current.status !== 'extracting' || current.startedAt !== startedAt
+      || !sameFormationGeneration(current, pendingPreparation) ? current : {
+      ...current, extractionCompletedAt, stage: 'candidate_save', updatedAt: extractionCompletedAt,
     });
-    capture = await setCaptureStage(userId, id, 'candidate_save');
     if (capture.status !== 'extracting') return capture;
     // 自动来源只能形成候选；旧 autoWrite/auto 配置不构成逐条确认授权。
     const byLabel = new Map(promptMessages.map((message) => [message.label, message]));
@@ -2654,7 +2875,8 @@ export async function runRecallCapture(
       stage: 'grounding' | 'uncertainty', reason: string) => {
       supportUnavailable.push({ candidateIndex, stage, reason,
         candidateHash: createHash('sha256').update(JSON.stringify(candidate)).digest('hex') });
-      capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
+      capture = await updateCapture(userId, id, current => current.status !== 'extracting' || current.startedAt !== startedAt
+        || !sameFormationGeneration(current, pendingPreparation) ? current : {
         ...current, candidateSupportUnavailable: [...supportUnavailable], candidateSupportUnavailableCount: supportUnavailable.length,
         updatedAt: new Date().toISOString(),
       });
@@ -2687,15 +2909,16 @@ export async function runRecallCapture(
           .filter(([key]) => key !== 'evidence').every(([, value]) => value === true);
       let uncertaintyAssessment: CaptureUncertaintyAssessment | undefined;
       if (candidate.uncertainty && needsAssessment) {
-        const target = extractionAssets.find(asset => asset.id === candidate.targetAssetId);
+        const target = formationAssets.find(asset => asset.id === (assessment?.comparison?.targetAssetId || candidate.targetAssetId));
         const unavailableReason: CaptureUncertaintyAssessment['reason'] = itemUnavailableReason === 'context_too_large'
           ? 'uncertainty_context_too_large' : itemUnavailableReason === 'source_unavailable'
             ? 'uncertainty_context_unavailable' : ['assessment_invalid', 'dependency_unavailable'].includes(itemUnavailableReason || '')
               ? 'uncertainty_assessment_invalid' : 'uncertainty_model_unavailable';
-        uncertaintyAssessment = observeCaptureBatchUncertainty({ candidate, sources: sourcesFor(candidate), contextMessages: promptMessages,
+        uncertaintyAssessment = observeCaptureBatchUncertainty({ candidate, sources: sourcesFor(candidate), contextMessages: formationMessages,
           summary: capture.contextSummary?.topics, ...(target ? { existingTarget: target } : {}) }, ruleSemanticsHeld ? { ...assessment!, checks: assessment!.sourceChecks! } : assessment, unavailableReason);
         uncertaintyAssessments.push({ ...uncertaintyAssessment, candidateIndex: index });
-        capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
+        capture = await updateCapture(userId, id, current => current.status !== 'extracting' || current.startedAt !== startedAt
+          || !sameFormationGeneration(current, pendingPreparation) ? current : {
           ...current, uncertaintyAssessments: [...uncertaintyAssessments], updatedAt: new Date().toISOString(),
         });
         if (capture.status !== 'extracting') return capture;
@@ -2709,6 +2932,17 @@ export async function runRecallCapture(
         continue;
       }
       if (assessment?.comparison) candidate.comparison = assessment.comparison;
+      if (pendingPreparation.sourceProposalVersion === 1 && candidate.proposalTarget !== 'ontology' && assessment?.comparison) {
+        const compared = assessment.comparison;
+        if (['evidence', 'exception', 'correction', 'changed'].includes(compared.relation)) {
+          candidate.targetAssetId = compared.targetAssetId;
+          candidate.suggestedAction = 'update';
+        } else {
+          delete candidate.targetAssetId;
+          candidate.suggestedAction = 'create';
+        }
+        candidate.actionProvided = true;
+      }
       if (supported && assessment?.revision) {
         candidate.judgment = assessment.revision.judgment;
         if (assessment.revision.applicableWhen !== undefined) candidate.applicableWhen = assessment.revision.applicableWhen;
@@ -2810,7 +3044,7 @@ export async function runRecallCapture(
           ...(candidate.risk ? { risk: candidate.risk } : {}),
           ...(candidate.targetAssetId ? { targetAssetId: candidate.targetAssetId,
             targetVersionUsed: candidate.comparison?.targetAssetId === candidate.targetAssetId ? candidate.comparison.targetVersion
-              : extractionAssets.find(asset => asset.id === candidate.targetAssetId)?.version } : {}),
+              : formationAssets.find(asset => asset.id === candidate.targetAssetId)?.version } : {}),
           ...(Object.keys(sourceScopePolicy).length ? { scopePolicy: sourceScopePolicy } : {}),
           ...(candidate.applicableWhen ? { applicableWhen: candidate.applicableWhen } : {}),
           ...(candidate.forbiddenWhen ? { forbiddenWhen: candidate.forbiddenWhen } : {}),
@@ -2858,9 +3092,12 @@ export async function runRecallCapture(
 
     const pendingIndexes = new Set(supportUnavailable.map(row => row.candidateIndex));
     const checkpoint: RecallCaptureFormationCheckpoint = { ...pendingPreparation, groups: prepared,
-      pendingCandidates: pendingPreparation.pendingCandidates?.filter(item => pendingIndexes.has(item.index)) || [],
+      pendingCandidates: pendingPreparation.sourceProposalVersion === 1
+        ? pendingPreparation.pendingCandidates : pendingPreparation.pendingCandidates?.filter(item => pendingIndexes.has(item.index)) || [],
+      ...(pendingPreparation.sourceProposalVersion === 1 ? { supportPendingIndexes: [...pendingIndexes] } : {}),
     };
-    capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
+    capture = await updateCapture(userId, id, current => current.status !== 'extracting' || current.startedAt !== startedAt
+      || !sameFormationGeneration(current, pendingPreparation) ? current : {
       ...current, formationCheckpoint: checkpoint,
       candidateSupportUnavailable: supportUnavailable.length ? supportUnavailable : undefined, candidateSupportUnavailableCount: supportUnavailable.length || undefined,
       // A completed row with an unusable uncertainty observation must not be
@@ -2869,10 +3106,53 @@ export async function runRecallCapture(
         assessments: current.formationBatchAssessment.assessments.filter(row => !pendingIndexes.has(row.index)) } : undefined,
       updatedAt: new Date().toISOString(),
     });
-    if (capture.status !== 'extracting') return capture;
+    if (capture.status !== 'extracting' || capture.startedAt !== startedAt || !sameFormationGeneration(capture, checkpoint)) return capture;
     return await persistPreparedCapture(userId, capture, checkpoint, canContinue, signal);
   } catch (error) {
     if (signal?.aborted || (error as { code?: string })?.code === 'ABORT_ERR') return settleInterruptedCapture(userId, id);
+    if (error instanceof CaptureFailure && error.code === 'formation_baseline_stale') {
+      const latest = await readRecallCapture(userId, id);
+      if (!activeFormationToken || latest.startedAt !== startedAt || !sameFormationGeneration(latest, activeFormationToken)) return latest;
+      const checkpoint = latest.formationCheckpoint ? structuredClone(latest.formationCheckpoint) : undefined;
+      if (checkpoint?.assetBaselineDigest) {
+        try { await withCognitionTransition(userId, () => recoverPreparedCaptureReceipts(userId, checkpoint)); }
+        catch {
+          const finishedAt = new Date().toISOString();
+          return updateCapture(userId, id, current => current.status !== 'extracting' && current.status !== 'writing'
+            || current.startedAt !== startedAt || !sameFormationGeneration(current, activeFormationToken!) ? current : {
+            ...current, status: 'failed', visibility: 'internal', stage: undefined,
+            errorCode: 'candidate_save_failed', reasonCode: undefined, finishedAt,
+            durationMs: durationSince(current.startedAt, finishedAt), updatedAt: finishedAt,
+          });
+        }
+      }
+      if (checkpoint?.assetBaselineDigest && (checkpoint.assetBaselineRefreshes || 0) < 1) {
+        const drafts = structuredClone(checkpoint.formationDrafts || checkpoint.pendingCandidates || []);
+        const savedGroups = checkpoint.groups.filter(group => group.savedCandidateId);
+        const savedCandidateIds = savedGroups.flatMap(group => group.savedCandidateId ? [group.savedCandidateId] : []);
+        const queued = await updateCapture(userId, id, current => current.status !== 'extracting' && current.status !== 'writing'
+          || current.startedAt !== startedAt || !sameFormationGeneration(current, activeFormationToken!) ? current : {
+          ...current,
+          status: 'queued', stage: undefined, errorCode: undefined, reasonCode: undefined,
+          finishedAt: undefined, durationMs: undefined, reviewSnapshot: undefined,
+          candidateIds: savedCandidateIds,
+          formationCheckpoint: { ...checkpoint, groups: savedGroups,
+            pendingCandidates: drafts.filter(item => !savedGroups.some(group => group.index === item.index)),
+            formationGeneration: (checkpoint.formationGeneration || 0) + 1,
+            assetBaselineRefreshes: 1, formationNeedsRefresh: true, supportPendingIndexes: undefined },
+          formationBatchAssessment: undefined, uncertaintyAssessments: undefined,
+          candidateSupportUnavailable: undefined, candidateSupportUnavailableCount: undefined,
+          updatedAt: new Date().toISOString(),
+        });
+        if (queued.status === 'queued' && queued.formationCheckpoint?.formationGeneration === (checkpoint.formationGeneration || 0) + 1) {
+          log.info('recall capture formation baseline refreshed', { captureId: id });
+          return runRecallCapture(userId, id, signal);
+        }
+        return queued;
+      }
+    }
+    const currentAtFailure = await readRecallCapture(userId, id);
+    if (currentAtFailure.startedAt !== startedAt || activeFormationToken && !sameFormationGeneration(currentAtFailure, activeFormationToken)) return currentAtFailure;
     const code = error instanceof CaptureFailure ? error.code
       : (error as { code?: string }).code === 'capture_model_not_configured' ? 'model_not_configured' : 'capture_failed';
     const reasonCode = error instanceof CaptureFailure ? error.reasonCode : undefined;
@@ -2892,7 +3172,8 @@ export async function runRecallCapture(
     }).catch(() => {
       // 统计失败不影响失败结算主流程。
     });
-    return updateCapture(userId, id, (current) => (current.status !== 'extracting' && current.status !== 'writing')
+    return updateCapture(userId, id, (current) => (current.status !== 'extracting' && current.status !== 'writing') || current.startedAt !== startedAt
+      || activeFormationToken && !sameFormationGeneration(current, activeFormationToken)
       ? current
       : {
           ...current,

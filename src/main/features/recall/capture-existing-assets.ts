@@ -81,6 +81,9 @@ export async function loadCaptureExistingAssetPool(userId: string, input: Captur
   let unavailable = 0;
   let sourceExcludedAfterSnapshot = 0;
   const entries: CaptureExistingAssetPool['entries'] = [];
+  // An admitted head whose active body is unavailable still affects coverage.
+  // Bind its identity and active version without copying any unreadable body.
+  const unavailableHeads: Array<{ id: string; version: string; status: string; reason: 'snapshot_missing' | 'body_missing' }> = [];
   for (const record of active) {
     const version = String(record.activeVersion || record.version);
     let content = record;
@@ -88,14 +91,23 @@ export async function loadCaptureExistingAssetPool(userId: string, input: Captur
       // Historical selection mirrors content into the head record, while scope
       // grants stay current. Re-read the immutable active snapshot for certainty.
       const snapshot = await readAbilityAssetVersionSnapshot(userId, record.id, version);
-      if (!snapshot || typeof snapshot.statement !== 'string' || !snapshot.statement.trim()) { unavailable++; continue; }
+      if (!snapshot || typeof snapshot.statement !== 'string' || !snapshot.statement.trim()) {
+        unavailable++;
+        unavailableHeads.push({ id: record.id, version, status: record.status,
+          reason: snapshot ? 'body_missing' : 'snapshot_missing' });
+        continue;
+      }
       content = { ...record, ...snapshot, status: record.status, maturity: record.maturity,
         lifecycleStatus: record.lifecycleStatus, scopePolicy: record.scopePolicy, scope: record.scope, title: record.title };
       // Current access remains authoritative, but a historical body may refer
       // to different sources. Its own source controls must still allow reading.
       if (!(await filterRecallAssetsForAgentRead(userId, [content], context)).length) { sourceExcludedAfterSnapshot++; continue; }
     }
-    if (!content.statement.trim()) { unavailable++; continue; }
+    if (typeof content.statement !== 'string' || !content.statement.trim()) {
+      unavailable++;
+      unavailableHeads.push({ id: record.id, version, status: record.status, reason: 'body_missing' });
+      continue;
+    }
     const snapshot: CaptureExistingAsset = {
       id: record.id, title: record.title, statement: content.statement,
       type: content.type, scope: record.scope, version,
@@ -110,6 +122,7 @@ export async function loadCaptureExistingAssetPool(userId: string, input: Captur
   const baselineDigest = createHash('sha256').update(JSON.stringify({
     total, unavailable,
     assets: entries.map(item => item.snapshot).sort((a, b) => a.id.localeCompare(b.id)),
+    unavailableHeads: unavailableHeads.sort((a, b) => a.id.localeCompare(b.id)),
   })).digest('hex');
   return { entries, total, unavailable, baselineDigest };
 }

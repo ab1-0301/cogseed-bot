@@ -20,7 +20,9 @@ const log = createLogger('recall.formation-assessment');
 export interface FormationBatchItem { index: number; candidate: GroundingCandidate; sources: GroundingSource[];
   /** Host-validated extraction comparison. When present, the host owns the
    * target identity/version/quote and the model must not copy them. */
-  comparison?: FormationComparison }
+  comparison?: FormationComparison;
+  /** Source-only extraction leaves identity and action to this batch. */
+  sourceProposal?: boolean }
 const revisionSchema = z.object({ judgment: z.string().trim().min(1).max(RECALL_TEXT_LIMITS.statement),
   applicableWhen: z.array(z.string().trim().min(1).max(500)).max(32).optional(),
   forbiddenWhen: z.array(z.string().trim().min(1).max(500)).max(32).optional(),
@@ -112,6 +114,7 @@ export async function assessFormationBatch(userId: string, input: {
   const candidates = input.items.flatMap(item => {
     if (failures.has(item.index)) return [];
     try { return [{ index: item.index, sources: item.sources,
+      ...(item.sourceProposal ? { sourceProposal: true } : {}),
       candidate: blindFormationRuleCandidate(item.candidate, ontologyRecords),
       ...(item.comparison ? { comparison: item.comparison } : {}),
       ruleSourceRequests: formationRuleSourceRequests(item.candidate.ontologyChanges, ontologyRecords, item.candidate.judgment) }]; }
@@ -162,16 +165,19 @@ export async function assessFormationBatch(userId: string, input: {
     // The host owns a resolved target identity. The extraction comparison was
     // already validated against the complete target; never ask the assessment
     // model to retype an asset ID or an exact quote it can only corrupt.
-    const hostComparison = item.comparison && item.candidate.targetAssetId
-      && item.comparison.targetAssetId === item.candidate.targetAssetId
-      ? item.comparison : undefined;
+    const hostComparison = item.comparison && (
+      item.sourceProposal && item.comparison.relation === 'new' && !item.candidate.targetAssetId
+      || item.candidate.targetAssetId && item.comparison.targetAssetId === item.candidate.targetAssetId
+    ) ? item.comparison : undefined;
     const comparison = hostComparison
-      ? validateFormationComparison(hostComparison, input.existing.assets, input.existing.coverage)
+      ? validateFormationComparison(Object.fromEntries(Object.entries(hostComparison).filter(([key]) => key !== 'coverage')), input.existing.assets, input.existing.coverage)
       : row.comparison ? validateFormationComparison(row.comparison, input.existing.assets, input.existing.coverage) : undefined;
-    if (item.candidate.targetAssetId && comparison?.targetAssetId !== item.candidate.targetAssetId) throw new Error('formation target identity unresolved');
-    if (item.candidate.targetAssetId && !comparison) throw new Error('missing target comparison');
+    if (item.sourceProposal && !comparison) throw new Error('missing source proposal comparison');
+    if (!item.sourceProposal && item.candidate.targetAssetId && comparison?.targetAssetId !== item.candidate.targetAssetId) throw new Error('formation target identity unresolved');
+    if (!item.sourceProposal && item.candidate.targetAssetId && !comparison) throw new Error('missing target comparison');
     const revision = row.revision ? revisionSchema.parse(row.revision) : undefined;
-    if (revision && (!item.candidate.targetAssetId || !comparison || !['evidence', 'exception', 'correction', 'changed'].includes(comparison.relation))) throw new Error('revision has no resolved existing target');
+    if (revision && (!(item.sourceProposal ? comparison?.targetAssetId : item.candidate.targetAssetId) || !comparison || !['evidence', 'exception', 'correction', 'changed'].includes(comparison.relation))) throw new Error('revision has no resolved existing target');
+    if (item.sourceProposal && comparison && ['evidence', 'exception', 'correction', 'changed'].includes(comparison.relation) && !revision) throw new Error('update requires a complete merged revision');
     const contracts = formationRuleContracts(item.candidate.ontologyChanges, ontologyRecords);
     const sourceRuleConclusions = parseSourceRuleConclusions(row.sourceRuleConclusions, contracts, item.sources);
     const rules = deriveFormationRuleRevisions(item.candidate.ontologyChanges, sourceRuleConclusions, ontologyRecords, true);
