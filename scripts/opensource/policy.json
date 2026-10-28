@@ -3,7 +3,7 @@
   "status": "reviewed",
   "sourceRepository": "bonc-ai/cogseed-internal",
   "targetRepository": "bonc-ai/cogseed",
-  "inventorySourceSha": "5c41016bbcdf02009ffe6150605858ce72cc5bd8",
+  "inventorySourceSha": "c10e85f3ebc184e798ba3676129233d3355a61ce",
   "neverPublic": [
     ".agents/",
     ".claude/",
@@ -2140,6 +2140,7 @@
     "src/main/features/marketplace-update-policy.ts",
     "src/main/features/marketplace.ts",
     "src/main/features/marketplace/agent-package.ts",
+    "src/main/features/marketplace/cancellation.ts",
     "src/main/features/marketplace/content-status.ts",
     "src/main/features/marketplace/current-switch-policy.ts",
     "src/main/features/marketplace/errors.ts",

@@ -34,3 +34,19 @@ PR159（`10.22`）为认知资产/本体恢复线新增了 `src/renderer/modules
 及 17 个测试/夹具路径；本次只在 `publicFiles` 补入这 18 条精确路径，避免新增漂移。
 当前清单仍有约 452 条未分类与 15 条指向已删除文件，`inventorySourceSha` 也与实物不一致；
 正式发布前必须按上文流程从新的私仓源提交重新生成并复核，不能把本次补齐当作清单已审阅。
+
+## 2026-10-28 取消语义修复新增文件补齐（**局部，未整体复核**）
+
+PR #179（1.4.0 红测试修复）新增了 `src/main/features/marketplace/cancellation.ts`
+（取消哨兵 + 沿 `cause` 链判定）。该文件不含路径、密钥或私仓引用，只是把
+`marketplace_reconcile.ts` 里原有的取消类提到共享模块。本次只在 `publicFiles`
+补入这 1 条精确路径，避免新增漂移：
+
+- 源提交：`c10e85f3ebc184e798ba3676129233d3355a61ce`（cicd，tree 与 develop 一致）
+- 复核结果：缺失 0、未分类 0、引用提示 131 个且哈希与 `reviewedReferenceHintsSha256`
+  完全一致（未新增或改写任何引用提示）
+- 导出文件集合 SHA-256：`fa08c4b37bd698d90a5dc9db9304a5dfa8eccba014494a605ca3e61dadd8419d`
+- `inventorySourceSha` 同步改为上面的源提交
+
+按 2026-10-23 那条先例，这是一次按新增路径的机械补齐，不是对整份清单的重新复核；
+正式发布前的清单复核欠账依然存在。
