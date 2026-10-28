@@ -208,3 +208,13 @@ Hub 的逐项答复指出 5 处「客户端假设与实现相反」，已全部�
 
 没有运行全量 `npm test`：新增风险集中在模板映射、历史依赖兼容、最终使用入口和 IPC channel，以上定向测试、类型检查与两条真实客户端链路已覆盖；继续跑全量的成本高于本次剩余证据价值。这里关闭的是 2026-10-28 澄清项的最小本地验收，不代表 T046 的 quickstart 1–13、Windows 或调度器跨时间场景全部通过。
 
+## 2026-10-28 同步最新 develop（含 S4 后续修复）
+
+- 合入 `origin/develop@5c41016bbcdf`：包含 Hub 安装请求补 `app_version`、非法旧 Agent detail 拒绝、会议内容迁到 Hub 分发、空间 Skill 分类迁共享 `uiChip`、Windows 验收夹具兼容和腾讯会议 CLI 目录忽略。
+- S5 单项停用状态查询同步携带 `app_version`；测试固定验证该请求体，避免本地 Hub 宽松但正式 Hub 拒绝。
+- 会议 Agent 与两个 Skill 已退出随包内置清单，重新生成 `builtin-template-refs.json`：Agent 32、Skill 52，不再向 Hub 导出旧的 `f5bba047480f`、`6d16836d5c25`、`c02aa1c0e17c`。
+- S5 新增 Hub 空间模板目录后，更新两个旧 workspace 异步测试：30 秒目录刷新包括 `templates.catalog.list`；语言切换的过期响应保护按真实 Hub 模板目录验证，不再把内部角色模板误当首页场景卡。
+- 定向结果：模板引用 check 通过；Hub 安装契约、即时状态、模板引用、共享组件、空间模板创建共 58 条通过；workspace-navigation 39 条通过；develop 新增的 reconcile `app_version` 两条契约通过；`npm run typecheck` 通过。
+- `marketplace_reconcile.test.ts` 整文件仍有 6 条既有失败（取消中途下载、Agent 新依赖、旧版保留原因、两条安全门收据）。对比合并前后，该生产文件唯一新增行为是请求体 `app_version`，这些失败的测试桩只按路径分支，不读取请求体，故不是本次 develop 同步引入；按本轮资源评估不扩大范围修历史问题。
+- macOS 真实页面：重启 S5 后进入空间设置 → Skill 能力调整，看到 8 个共享分类 Chip；“全部”计数 94，`is-selected` 与 `aria-pressed=true` 一致。重启脚本因 Electron 可执行文件来自共享 develop 依赖目录而误报未启动，但 CDP 目标、进程参数和真实页面均确认运行的是 `mate-agent-s5`。
+

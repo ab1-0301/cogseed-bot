@@ -12,7 +12,7 @@ import { hubContentStatus, isHubContentDisabled } from '../../../shared/hub-cont
 import { createLogger } from '../../logger';
 import { userMarketplaceAgentDir } from '../../paths';
 import { readJson, writeJson } from '../../storage';
-import { postJson } from '../marketplace';
+import { currentAppVersion, postJson } from '../marketplace';
 import { addAgentInstall, readInstalls } from '../marketplace_installs';
 import { withMarketplaceInstallLock } from '../marketplace_locks';
 import { observeHubSkillStatus } from './content-status';
@@ -84,7 +84,7 @@ async function _refreshOnce(
     const endpoint = kind === 'agent' ? 'agents' : 'skills';
     const response = await postJson<{ list?: unknown[] }>(
       `/marketplace/${endpoint}/list`,
-      { page: 1, size: 100, ids: [contentId] },
+      { app_version: currentAppVersion(), page: 1, size: 100, ids: [contentId] },
       { timeoutMs: STATUS_LOOKUP_TIMEOUT_MS, retries: 0 },
     );
     const row = (Array.isArray(response.list) ? response.list : [])

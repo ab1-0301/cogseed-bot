@@ -6,6 +6,7 @@ import * as path from 'node:path';
 const postJsonMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../src/main/features/marketplace', () => ({
+  currentAppVersion: () => '1.4.0-test',
   postJson: postJsonMock,
 }));
 
@@ -65,6 +66,11 @@ describe('narrow marketplace content status refresh', () => {
     await refreshMarketplaceContentStatus('u1', 'agent', 'agent-one');
 
     expect(postJsonMock).toHaveBeenCalledTimes(1);
+    expect(postJsonMock).toHaveBeenCalledWith(
+      '/marketplace/agents/list',
+      { app_version: '1.4.0-test', page: 1, size: 100, ids: ['agent-one'] },
+      { timeoutMs: 4_000, retries: 0 },
+    );
     expect(JSON.parse(fs.readFileSync(marker, 'utf8')).status).toBe('disabled');
     expect((await readInstalls('u1')).agents[0].status).toBe('disabled');
   });
