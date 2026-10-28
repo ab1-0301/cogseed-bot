@@ -1823,6 +1823,12 @@
         await alertUser(T('cognition.candidate_scope_required', '先填写作用范围：没有范围的资产不会被带入任何任务。'));
         return;
       }
+      // A ready old-content plan belongs to this same save decision. Commit it
+      // after all confirmation/edit gates and before the new-content write; its
+      // failure aborts this save and leaves the candidate reviewable.
+      if (candidate.oldContentPlan?.status === 'ready' && !candidate.oldContentReceipt) {
+        await this.applyOldContentPlan(candidateId);
+      }
       // 版本组防分裂：create 候选与现有资产语义高度相似时后端
       // 拦下并返回专用错误码——问用户"仍存新条目"还是回来改为更新。
       // 重锚声明只挂在"主确认"这一次调用上：相似资产的二次选择（`promote(true)`）
@@ -2049,26 +2055,22 @@
       await NS.reload();
       return result;
     },
-    /** 旧内容整理方案：一次确认处理全部可执行项。主进程在同一次主档提交中
-     *  写目标新版本、归档/删除来源并保存候选回执，渲染层只负责确认与刷新。 */
-    async confirmOldContentPlan(candidateId) {
+    /** 主保存动作的前置提交：旧内容方案成功后，才允许保存新内容。
+     *  主进程在同一个主档提交中写目标版本、来源状态和候选回执。 */
+    async applyOldContentPlan(candidateId) {
       const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
       if (!candidate || !candidate.oldContentPlan) throw new Error(T('cognition.candidate_error_not_found', '这条候选已经不在了，可能已被处理或已过期。'));
-      if (candidate.oldContentPlan.status !== 'ready') throw new Error(T('cognition.old_content_plan_not_ready', '这个整理方案还有未完成事项，暂时不能确认。'));
-      const confirmed = await confirmUser(T('cognition.old_content_plan_confirm_body', '确认后会按下列动作处理旧内容：合并会保留目标并归档来源，删除会进入保留期。新内容建议仍需单独保存。'), true);
-      if (!confirmed) return null;
+      if (candidate.oldContentPlan.status !== 'ready')
+        throw new Error(T('cognition.old_content_plan_not_ready', '这个整理方案还有未完成事项，暂时不能确认。'));
       const result = await api.call('recall.candidates.oldContent.confirm', { candidateId });
       const updated = result && result.candidate;
-      if (updated && updated.id) {
-        const index = store.candidates.findIndex(c => String(c.id) === String(updated.id));
-        if (index >= 0) store.candidates[index] = updated;
-        else store.candidates.push(updated);
-      }
+      if (!updated || String(updated.id) !== String(candidateId))
+        throw new Error(T('cognition.old_content_plan_not_ready', '这个整理方案还有未完成事项，暂时不能确认。'));
+      const index = store.candidates.findIndex(c => String(c.id) === String(candidateId));
+      if (index >= 0) store.candidates[index] = updated;
+      else store.candidates.push(updated);
       store.assetVersions = null;
-      toast(T('cognition.old_content_plan_done', '旧内容已按方案处理。'));
-      NS.notify();
-      await NS.reload();
-      return result;
+      return updated;
     },
     async rateProof(proofId, feedback, extra) {
       const busy = store.proofRatingsBusy || (store.proofRatingsBusy = {});

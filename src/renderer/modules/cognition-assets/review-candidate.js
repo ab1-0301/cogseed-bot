@@ -1055,11 +1055,9 @@
         `<li>${esc(item.assetIds.map(assetTitle).join('、'))}：${esc(item.reason)}</li>`).join('')}</ul></div>` : '';
     const receiptHtml = receipt
       ? `<p class="note" role="status">${esc(T('cognition.old_content_plan_receipt_done', '已按方案处理 {n} 项旧内容。', { n: String(receipt.items.length) }))}</p>`
-      : '';
-    const canConfirm = !options.terminal && options.canAct && plan.status === 'ready' && !receipt;
-    const actions = canConfirm
-      ? `<div class="actions">${btn(T('cognition.old_content_plan_confirm', '确认旧内容整理'), 'old-content-confirm', { id: candidate.id, primary: true })}</div>` : '';
-    return `<div class="ca-review-notice" data-old-content-plan><strong>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</strong><p>${esc(statusText)}</p><ul>${rows}</ul>${unresolved}${receiptHtml}${actions}</div>`;
+      : plan.status === 'ready'
+        ? `<p class="note">${esc(T('cognition.old_content_plan_confirm_together', '确认保存这条建议时，会一并按方案处理旧内容；旧内容处理失败则本次保存不生效。'))}</p>` : '';
+    return `<div class="ca-review-notice" data-old-content-plan><strong>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</strong><p>${esc(statusText)}</p><ul>${rows}</ul>${unresolved}${receiptHtml}</div>`;
   }
   function relatedGroupHtml(candidate, relatedAssets, options) {
     if (candidate.oldContentPlan) return oldContentPlanHtml(candidate, options);
@@ -1151,9 +1149,8 @@
     const display = savedDecision?.content || { ...baseline, ...candidate, statement: candidate.judgment, scope: candidate.suggestedScope,
       applicableWhen: candidate.applicableWhen ?? baseline?.applicableWhen, forbiddenWhen: candidate.forbiddenWhen ?? baseline?.forbiddenWhen,
       evidenceRefs: [...(baseline?.evidenceRefs || []), ...refs] };
-    const oldContentPending = candidate.oldContentPlan?.status === 'ready' && !candidate.oldContentReceipt;
     const canPromote = (!options.compact || !mutating || !!baseline) && !!caps.canPromote && !rechecking
-      && !(candidate.ontologyFormation?.blockedReasons || []).length && !oldContentPending;
+      && !(candidate.ontologyFormation?.blockedReasons || []).length;
     const canReject = !!caps.canReject && !rechecking;
     const edit = canEdit && (!options.compact || !!options.editing);
     const field = (label, inner) => `<label class="field"><span>${esc(label)}</span>${inner}</label>`;
@@ -1166,7 +1163,7 @@
     const comparison = candidate.formationComparison;
     const relatedAssets = Array.isArray(comparison?.relatedAssets) ? comparison.relatedAssets : [];
     const relatedHtml = relatedAssets.length > 1 ? relatedGroupHtml(candidate, relatedAssets, {
-      terminal, canEdit: !!caps.canEdit, canAct: !!(caps.canEdit || caps.canPromote),
+      terminal, canEdit: !!caps.canEdit,
     }) : '';
     const comparisonHtml = comparison ? `<p class="note"><strong>${esc(T('cognition.formation_comparison', '与已有内容比较'))}</strong>：${esc(comparison.reason)}${comparison.targetVersion ? ` · v${esc(comparison.targetVersion)}` : ''}</p>
       ${comparison.targetQuote ? `<p class="content-text">${esc(comparison.targetQuote)}</p>` : ''}

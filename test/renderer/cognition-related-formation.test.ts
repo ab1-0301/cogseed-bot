@@ -144,7 +144,8 @@ describe('旧内容整理方案', () => {
     expect(html).toContain('旧内容整理方案');
     expect(html).toContain('合并目标：上线范围核对');
     expect(html).toContain('查看合并后的正文');
-    expect(html).toContain('data-act="old-content-confirm"');
+    expect(html).toContain('会一并按方案处理旧内容');
+    expect(html).not.toContain('data-act="old-content-confirm"');
     expect(html).not.toContain('data-act="related-resolve-merge"');
     expect(html).not.toContain('data-act="related-resolve-keep"');
   });
@@ -179,15 +180,19 @@ describe('多关联内容动作委托', () => {
     expect(body).toContain('cognition.formation_related_conflict');
   });
 
-  it('旧内容方案走专用确认入口，并在资产变化后刷新版本缓存', () => {
-    const start = core.indexOf('async confirmOldContentPlan');
+  it('旧内容方案先于主保存提交，并刷新资产版本缓存', () => {
+    const start = core.indexOf('async applyOldContentPlan');
     expect(start).toBeGreaterThan(-1);
     const body = core.slice(start, start + 2_000);
-    expect(body).toContain('confirmUser');
-    expect(body).toContain('cognition.old_content_plan_confirm_body');
     expect(body).toContain("'recall.candidates.oldContent.confirm'");
     expect(body).toContain('store.assetVersions = null');
-    expect(app).toContain("case 'old-content-confirm': await A.confirmOldContentPlan(id);");
+    const adopt = core.indexOf('async adoptCandidate');
+    expect(adopt).toBeGreaterThan(-1);
+    const apply = core.indexOf('await this.applyOldContentPlan(candidateId)', adopt);
+    const promote = core.indexOf('const promote =', adopt);
+    expect(apply).toBeGreaterThan(adopt);
+    expect(promote).toBeGreaterThan(apply);
+    expect(app).not.toContain('old-content-confirm');
   });
 
   it('app.js 委托层读取目标单选并处理合并/保留/重试', () => {
