@@ -53,6 +53,7 @@
       "template_kind": "workspace",
       "status": "published",
       "min_app_version": "1.4.0",
+      "config_sha256": "587d21f59f9991ab2c033e6bb4fca70f79823672c60040fabf9c0dea19d9a490",
       "config": {
         "suggested_name": "竞品研究：{{competitor}}",
         "goal_zh": "持续掌握{{competitor}}的产品动态",
@@ -75,6 +76,7 @@
       "version": "1.0.0",
       "template_kind": "workspace",
       "status": "published",
+      "config_sha256": "a2f4a277376afb1623b59b622607a1d8d2a8affe800e1a8db43b4298353d6139",
       "config": { "suggested_name": "含未知引用的空间", "goal_zh": "未知引用", "instructions_zh": "未知引用" },
       "fill_ins": [],
       "references": [

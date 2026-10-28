@@ -7,6 +7,7 @@
  * - 未登录不请求（与 S4 平台内容一致）；请求体不带空间 / 任务 / 设备 id、本机路径或账号标识。
  * - 断网 / Hub 出错时回退到本机缓存（`<uid>/local/`，机器私有）；Hub 回 `NOT_SUPPORTED` 时隐藏入口。
  */
+import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 
 import { userLocalRoot } from '../../paths';
@@ -76,6 +77,43 @@ type Raw = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Raw => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+const DIGEST_RUNTIME_REFERENCE_FIELDS = new Set(['availability', 'resolved_version', 'reason']);
+
+/**
+ * Frozen T-03 digest contract: sort object keys, keep array order and omit unset optional values.
+ * Strings are passed to JSON.stringify unchanged, so UTF-8 bytes, whitespace and Unicode form stay intact.
+ */
+function canonicalizeDigestValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => canonicalizeDigestValue(item));
+  if (isObj(value)) {
+    const entries = Object.entries(value)
+      .filter(([, nested]) => nested !== undefined && nested !== null)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return Object.fromEntries(entries.map(([key, nested]) => [key, canonicalizeDigestValue(nested)]));
+  }
+  return value;
+}
+
+/** Recompute the Hub-published snapshot digest without its read-time reference resolution fields. */
+export function computeTemplateContentSha256(raw: Raw): string {
+  const references = (Array.isArray(raw.references) ? raw.references : []).map((item) => {
+    if (!isObj(item)) return item;
+    return Object.fromEntries(Object.entries(item).filter(([key]) => !DIGEST_RUNTIME_REFERENCE_FIELDS.has(key)));
+  });
+  const declaration = {
+    config: isObj(raw.config) ? raw.config : {},
+    fill_ins: Array.isArray(raw.fill_ins) ? raw.fill_ins : [],
+    references,
+  };
+  const serialized = JSON.stringify(canonicalizeDigestValue(declaration));
+  return createHash('sha256').update(serialized, 'utf8').digest('hex');
+}
+
+function hasValidContentDigest(raw: Raw): boolean {
+  const expected = str(raw.config_sha256);
+  return /^[0-9a-f]{64}$/.test(expected) && computeTemplateContentSha256(raw) === expected;
+}
 
 /** 多语文本：界面是英文且有 `en` 就用 `en`，否则用 `zh`；也接受纯字符串。 */
 function text(v: unknown, lang: string): string {
@@ -374,6 +412,9 @@ export async function getTemplateDetail(uid: string, type: TemplateType, templat
   const expectedKind = type === 'workspace' ? 'workspace' : 'scheduled_task';
   if (templateIdOf(contentRaw) !== templateId || str(contentRaw.version) !== template.version
       || str(contentRaw.template_kind) !== expectedKind) return { ok: false, error: 'invalid_template' };
+  // The versioned snapshot is the creation authority. Missing or mismatched digests are local
+  // integrity failures: reject the template and never report CONFIG_DIGEST_MISMATCH back to Hub.
+  if (!hasValidContentDigest(contentRaw)) return { ok: false, error: 'invalid_template' };
   const contentStatus = str(contentRaw.status) || (contentRaw.disabled === true ? 'disabled' : 'published');
   if (contentStatus !== 'published' && contentStatus !== 'disabled') return { ok: false, error: 'invalid_template' };
   // /content intentionally omits catalog copy; merge only the display name
