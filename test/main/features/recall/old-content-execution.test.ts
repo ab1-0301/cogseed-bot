@@ -120,7 +120,7 @@ describe('old-content plan execution', () => {
       actor: 'user', reason: 'Synthetic concurrent edit' });
     const execution = await import('../../../../src/main/features/recall/old-content-execution');
     const candidates = await import('../../../../src/main/features/recall/candidate-service');
-    await expect(execution.confirmOldContentPlan(uid, row.id)).rejects.toThrow('version changed');
+    await expect(execution.confirmOldContentPlan(uid, row.id)).rejects.toThrow('baseline_changed');
     expect((await assets.readAbilityAsset(uid, 'source-a')).status).toBe('active');
     expect((await assets.readAbilityAsset(uid, 'source-b')).status).toBe('active');
     expect((await candidates.readRecallCandidate(uid, row.id)).oldContentReceipt).toBeUndefined();

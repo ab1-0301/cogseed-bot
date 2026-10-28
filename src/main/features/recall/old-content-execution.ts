@@ -11,6 +11,8 @@ export async function confirmOldContentPlan(userId: string, candidateId: string)
   const candidate = await readRecallCandidate(userId, candidateId);
   if (!candidate.oldContentPlanId) throw new Error('old-content plan is not linked to this candidate');
   const result = await executeOldContentPlan(userId, candidate.oldContentPlanId, { candidateId });
+  const failed = result.results.find(row => row.status === 'failed');
+  if (failed) throw new Error(failed.code || `old-content unit failed: ${failed.unitId}`);
   const projection = oldContentPlanProjection(await readOldContentPlan(userId, candidate.oldContentPlanId));
   if (!projection.oldContentReceipt) throw new Error('old-content receipt unavailable');
   return { candidate: await readRecallCandidate(userId, candidateId), receipt: projection.oldContentReceipt,

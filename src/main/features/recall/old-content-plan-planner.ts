@@ -5,8 +5,8 @@ import { validatePromotionByAssetType } from './formal-assets/promotion';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import { type OldContentExecutionItem, type OldContentPlanItem, type OldContentPlanRecord,
-  effectiveOldContentAction, oldContentPlanDigest } from './old-content-plan-contract';
-import { sameOldContentBoundary } from './old-content-coverage';
+  effectiveOldContentAction, oldContentPlanDigest, oldContentUnresolvedItemId } from './old-content-plan-contract';
+import { oldContentCoverageProof, sameOldContentBoundary } from './old-content-coverage';
 
 export interface PlannedOldContent {
   executionId: string;
@@ -71,62 +71,178 @@ function mergeTarget(target: RecallAbilityAssetRecord, sources: RecallAbilityAss
   return { record: next, version: next.version };
 }
 
-/** Build every mutation and receipt item from a ready plan. Blockers keep the
- * caller from writing anything; they are not silently repaired. */
-export function planOldContentChanges(plan: OldContentPlanRecord,
-  assets: readonly RecallAbilityAssetRecord[], now = new Date().toISOString()): PlannedOldContent {
-  const blockers: string[] = [];
-  if (plan.status !== 'ready') blockers.push(`plan_status:${plan.status}`);
-  if (plan.unresolved.some(item => !item.resolution)) blockers.push('unresolved_items');
-  const byId = new Map(assets.map(asset => [asset.id, asset]));
-  for (const assetId of plan.assetIds) {
-    const asset = byId.get(assetId);
-    if (!asset) { blockers.push(`asset_missing:${assetId}`); continue; }
-    if (!['active', 'paused'].includes(asset.status)) blockers.push(`asset_inactive:${assetId}`);
-    if (activeVersion(asset) !== plan.baselineVersions[assetId]) blockers.push(`baseline_changed:${assetId}`);
+export type OldContentUnitKind = 'item' | 'unresolved';
+export interface OldContentUnitSelection {
+  unitId: string;
+  kind: OldContentUnitKind;
+  executable: boolean;
+  reason?: string;
+}
+export interface PlannedOldContentUnit extends PlannedOldContent {
+  unitId: string;
+  kind: OldContentUnitKind;
+}
+
+/** Every plan item and every resolved uncertain group is one atomic unit. */
+export function listOldContentUnits(plan: OldContentPlanRecord): OldContentUnitSelection[] {
+  const units: OldContentUnitSelection[] = plan.items.map(item => ({
+    unitId: item.itemId, kind: 'item', executable: true,
+  }));
+  for (const unresolved of plan.unresolved) {
+    const unitId = unresolved.itemId || oldContentUnresolvedItemId(unresolved);
+    units.push({ unitId, kind: 'unresolved', executable: Boolean(unresolved.resolution),
+      ...(unresolved.resolution ? {} : { reason: 'unresolved_open' }) });
   }
+  return units;
+}
+
+function checkBaseline(plan: OldContentPlanRecord, byId: Map<string, RecallAbilityAssetRecord>,
+  assetIds: readonly string[], blockers: string[], unitId: string): RecallAbilityAssetRecord[] {
+  const assets: RecallAbilityAssetRecord[] = [];
+  for (const assetId of assetIds) {
+    const asset = byId.get(assetId);
+    if (!asset) { blockers.push(`asset_missing:${unitId}:${assetId}`); continue; }
+    if (!['active', 'paused'].includes(asset.status)) blockers.push(`asset_inactive:${unitId}:${assetId}`);
+    if (activeVersion(asset) !== plan.baselineVersions[assetId]) blockers.push(`baseline_changed:${unitId}:${assetId}`);
+    assets.push(asset);
+  }
+  return assets;
+}
+
+function finishUnit(plan: OldContentPlanRecord, unitId: string, kind: OldContentUnitKind,
+  changes: Map<string, RecallAbilityAssetRecord>, receiptItems: OldContentExecutionItem[],
+  blockers: string[]): PlannedOldContentUnit {
+  if (blockers.length) return { unitId, kind, executionId: '', digest: plan.digest, changes: new Map(),
+    receiptItems: [], blockers };
+  const digest = oldContentPlanDigest(plan);
+  const executionId = `oce-${hash([plan.id, plan.revision, digest, unitId,
+    receiptItems.map(item => ({ itemId: item.itemId, action: item.action, assetIds: item.assetIds }))]).slice(0, 32)}`;
+  return { unitId, kind, executionId, digest, changes, receiptItems, blockers: [],
+    ...(changes.size ? { anchorId: changes.keys().next().value } : {}) };
+}
+
+function buildItemUnit(plan: OldContentPlanRecord, byId: Map<string, RecallAbilityAssetRecord>,
+  item: OldContentPlanRecord['items'][number], now: string): PlannedOldContentUnit {
+  const unitId = item.itemId;
+  const action = effectiveOldContentAction(item);
+  if (action === 'keep')
+    return finishUnit(plan, unitId, 'item', new Map(),
+      [{ itemId: unitId, action: 'keep', status: 'kept', assetIds: [...item.assetIds] }], []);
+  const blockers: string[] = [];
+  const itemAssets = checkBaseline(plan, byId, item.assetIds, blockers, unitId);
+  if (itemAssets.length !== item.assetIds.length) return finishUnit(plan, unitId, 'item', new Map(), [], blockers);
   const changes = new Map<string, RecallAbilityAssetRecord>();
   const receiptItems: OldContentExecutionItem[] = [];
-  for (const item of plan.items) {
-    const action = effectiveOldContentAction(item);
-    const itemAssets = item.assetIds.map(assetId => byId.get(assetId)).filter((asset): asset is RecallAbilityAssetRecord => !!asset);
-    if (itemAssets.length !== item.assetIds.length) { blockers.push(`item_asset_missing:${item.itemId}`); continue; }
-    if (action === 'keep') {
-      receiptItems.push({ itemId: item.itemId, action: 'keep', status: 'kept', assetIds: [...item.assetIds] });
+  if (action === 'merge') {
+    const target = byId.get(item.targetAssetId || '');
+    if (!target || !item.merged) return finishUnit(plan, unitId, 'item', new Map(), [], [`merge_target_missing:${unitId}`]);
+    if (!item.assetIds.includes(target.id) || itemAssets.some(asset => !sameOldContentBoundary(target, asset)))
+      return finishUnit(plan, unitId, 'item', new Map(), [], [`merge_boundary:${unitId}`]);
+    const sources = itemAssets.filter(asset => asset.id !== target.id);
+    const merged = mergeTarget(target, sources, item, now);
+    if (merged.record !== target) changes.set(target.id, merged.record);
+    for (const source of sources)
+      changes.set(source.id, { ...source, status: 'archived', mergedIntoAssetId: target.id, updatedAt: now });
+    receiptItems.push({ itemId: unitId, action: 'merge', status: 'applied', assetIds: [...item.assetIds],
+      targetAssetId: target.id, targetVersion: merged.version, archivedIds: sources.map(source => source.id) });
+  } else if (action === 'archive' || action === 'delete') {
+    if (itemAssets.length !== 1) return finishUnit(plan, unitId, 'item', new Map(), [], [`single_asset_action:${unitId}`]);
+    const asset = itemAssets[0];
+    changes.set(asset.id, action === 'archive'
+      ? { ...asset, status: 'archived' as const, updatedAt: now }
+      : { ...asset, status: 'deleted' as const, deletedAt: now, updatedAt: now });
+    receiptItems.push({ itemId: unitId, action, status: 'applied', assetIds: [asset.id],
+      ...(action === 'archive' ? { archivedIds: [asset.id] } : { deletedIds: [asset.id] }) });
+  }
+  return finishUnit(plan, unitId, 'item', changes, receiptItems, blockers);
+}
+
+function buildUnresolvedUnit(plan: OldContentPlanRecord, byId: Map<string, RecallAbilityAssetRecord>,
+  unresolved: OldContentPlanRecord['unresolved'][number], now: string): PlannedOldContentUnit {
+  const unitId = unresolved.itemId || oldContentUnresolvedItemId(unresolved);
+  if (!unresolved.resolution)
+    return finishUnit(plan, unitId, 'unresolved', new Map(), [], [`unresolved_open:${unitId}`]);
+  if (unresolved.resolution === 'keep')
+    return finishUnit(plan, unitId, 'unresolved', new Map(),
+      [{ itemId: unitId, action: 'keep', status: 'kept', assetIds: [...unresolved.assetIds] }], []);
+  const blockers: string[] = [];
+  const group = checkBaseline(plan, byId, unresolved.assetIds, blockers, unitId);
+  if (group.length !== unresolved.assetIds.length) return finishUnit(plan, unitId, 'unresolved', new Map(), [], blockers);
+  const changes = new Map<string, RecallAbilityAssetRecord>();
+  const receiptItems: OldContentExecutionItem[] = [];
+  if (unresolved.resolution.kind === 'archive') {
+    if (group.length !== 1) return finishUnit(plan, unitId, 'unresolved', new Map(), [], [`single_asset_action:${unitId}`]);
+    const asset = group[0];
+    changes.set(asset.id, { ...asset, status: 'archived' as const, updatedAt: now });
+    receiptItems.push({ itemId: unitId, action: 'archive', status: 'applied', assetIds: [asset.id],
+      archivedIds: [asset.id] });
+    return finishUnit(plan, unitId, 'unresolved', changes, receiptItems, blockers);
+  }
+  const target = byId.get(unresolved.resolution.targetAssetId);
+  if (!target || !unresolved.assetIds.includes(target.id))
+    return finishUnit(plan, unitId, 'unresolved', new Map(), [], [`merge_target_missing:${unitId}`]);
+  const sources = group.filter(asset => asset.id !== target.id);
+  if (!sources.length) return finishUnit(plan, unitId, 'unresolved', new Map(), [], [`merge_target_missing:${unitId}`]);
+  if (group.some(asset => !sameOldContentBoundary(target, asset)))
+    return finishUnit(plan, unitId, 'unresolved', new Map(), [], [`merge_boundary:${unitId}`]);
+  const proof = oldContentCoverageProof(target, sources);
+  if (!proof.ok) return finishUnit(plan, unitId, 'unresolved', new Map(), [], [`${proof.code}:${unitId}`]);
+  const synthetic: OldContentPlanItem = {
+    itemId: unitId, modelAction: 'merge', action: 'merge', state: 'included',
+    reasonCode: 'merge_coverage', reason: unresolved.reason, assetIds: [...unresolved.assetIds],
+    targetAssetId: target.id, expectedVersions: { ...unresolved.baselineVersions },
+    merged: { statement: target.statement, ...(target.applicableWhen ? { applicableWhen: [...target.applicableWhen] } : {}),
+      ...(target.forbiddenWhen ? { forbiddenWhen: [...target.forbiddenWhen] } : {}),
+      evidenceAssetIds: [...unresolved.assetIds], bodySource: 'user' },
+  };
+  const merged = mergeTarget(target, sources, synthetic, now);
+  if (merged.record !== target) changes.set(target.id, merged.record);
+  for (const source of sources)
+    changes.set(source.id, { ...source, status: 'archived', mergedIntoAssetId: target.id, updatedAt: now });
+  receiptItems.push({ itemId: unitId, action: 'merge', status: 'applied', assetIds: [...unresolved.assetIds],
+    targetAssetId: target.id, targetVersion: merged.version, archivedIds: sources.map(source => source.id) });
+  return finishUnit(plan, unitId, 'unresolved', changes, receiptItems, blockers);
+}
+
+/** Units are independent: one unit's blocker never suppresses another unit. */
+export function planOldContentUnits(plan: OldContentPlanRecord, assets: readonly RecallAbilityAssetRecord[],
+  unitIds?: readonly string[], now = new Date().toISOString()): { units: PlannedOldContentUnit[]; blockers: string[] } {
+  const byId = new Map(assets.map(asset => [asset.id, asset]));
+  const selections = listOldContentUnits(plan);
+  const byUnit = new Map(selections.map(selection => [selection.unitId, selection]));
+  const blockers: string[] = [];
+  const wanted = unitIds ? [...new Set(unitIds)] : selections.filter(selection => selection.executable).map(selection => selection.unitId);
+  if (unitIds) for (const unitId of wanted) if (!byUnit.has(unitId)) blockers.push(`unit_missing:${unitId}`);
+  if (!wanted.length) blockers.push('no_executable_units');
+  const units: PlannedOldContentUnit[] = [];
+  for (const unitId of wanted) {
+    const selection = byUnit.get(unitId);
+    if (!selection) continue;
+    if (!selection.executable) {
+      units.push(finishUnit(plan, unitId, selection.kind, new Map(), [], [selection.reason || `unit_not_executable:${unitId}`]));
       continue;
     }
-    if (item.assetIds.some(assetId => !byId.get(assetId))) continue;
-    if (action === 'merge') {
-      const target = byId.get(item.targetAssetId || '');
-      if (!target || !item.merged) { blockers.push(`merge_target_missing:${item.itemId}`); continue; }
-      if (!item.assetIds.includes(target.id) || !sameOldContentBoundary(target, itemAssets[0]))
-        { blockers.push(`merge_boundary:${item.itemId}`); continue; }
-      if (itemAssets.some(asset => !sameOldContentBoundary(target, asset))) { blockers.push(`merge_boundary:${item.itemId}`); continue; }
-      const sources = itemAssets.filter(asset => asset.id !== target.id);
-      const merged = mergeTarget(target, sources, item, now);
-      if (merged.record !== target) changes.set(target.id, merged.record);
-      for (const source of sources) {
-        changes.set(source.id, { ...source, status: 'archived', mergedIntoAssetId: target.id, updatedAt: now });
-      }
-      receiptItems.push({ itemId: item.itemId, action: 'merge', status: 'applied', assetIds: [...item.assetIds],
-        targetAssetId: target.id, targetVersion: merged.version,
-        archivedIds: sources.map(source => source.id) });
-    } else if (action === 'archive' || action === 'delete') {
-      if (itemAssets.length !== 1) { blockers.push(`single_asset_action:${item.itemId}`); continue; }
-      const asset = itemAssets[0];
-      const next = action === 'archive'
-        ? { ...asset, status: 'archived' as const, updatedAt: now }
-        : { ...asset, status: 'deleted' as const, deletedAt: now, updatedAt: now };
-      changes.set(asset.id, next);
-      receiptItems.push({ itemId: item.itemId, action, status: 'applied', assetIds: [asset.id],
-        ...(action === 'archive' ? { archivedIds: [asset.id] } : { deletedIds: [asset.id] }) });
+    if (selection.kind === 'item') {
+      const item = plan.items.find(row => row.itemId === unitId)!;
+      units.push(buildItemUnit(plan, byId, item, now));
+    } else {
+      const unresolved = plan.unresolved.find(row => (row.itemId || oldContentUnresolvedItemId(row)) === unitId)!;
+      units.push(buildUnresolvedUnit(plan, byId, unresolved, now));
     }
   }
-  for (const [index, unresolved] of plan.unresolved.entries()) {
-    if (unresolved.resolution === 'keep') {
-      receiptItems.push({ itemId: `unresolved-${index + 1}`, action: 'keep', status: 'kept',
-        assetIds: [...unresolved.assetIds] });
-    }
+  return { units, blockers };
+}
+
+/** Legacy all-or-nothing view used by formation tests and previews. */
+export function planOldContentChanges(plan: OldContentPlanRecord,
+  assets: readonly RecallAbilityAssetRecord[], now = new Date().toISOString()): PlannedOldContent {
+  const planned = planOldContentUnits(plan, assets, undefined, now);
+  const blockers = [...planned.blockers, ...planned.units.flatMap(unit => unit.blockers)];
+  const changes = new Map<string, RecallAbilityAssetRecord>();
+  const receiptItems: OldContentExecutionItem[] = [];
+  for (const unit of planned.units) {
+    for (const [assetId, asset] of unit.changes) changes.set(assetId, asset);
+    receiptItems.push(...unit.receiptItems);
   }
   if (!blockers.length && !receiptItems.length) blockers.push('no_effective_items');
   if (blockers.length) return { executionId: '', digest: plan.digest, changes: new Map(), receiptItems: [], blockers };
@@ -134,8 +250,7 @@ export function planOldContentChanges(plan: OldContentPlanRecord,
   const executionId = `oce-${hash([plan.id, plan.revision, digest,
     receiptItems.map(item => ({ itemId: item.itemId, action: item.action, assetIds: item.assetIds }))]).slice(0, 32)}`;
   return {
-    executionId, digest, changes, receiptItems,
-    blockers: [],
+    executionId, digest, changes, receiptItems, blockers: [],
     ...(changes.size ? { anchorId: changes.keys().next().value } : {}),
   };
 }

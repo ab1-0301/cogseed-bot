@@ -64,7 +64,7 @@ describe('independent old-content plan', () => {
     expect(revised.status).toBe('ready');
     expect(revised.unresolved[0].resolution).toBe('keep');
     expect(planOldContentChanges(revised, assets).receiptItems).toEqual([{
-      itemId: 'unresolved-1', action: 'keep', status: 'kept', assetIds: ['asset-a', 'asset-b'],
+      itemId: revised.unresolved[0].itemId, action: 'keep', status: 'kept', assetIds: ['asset-a', 'asset-b'],
     }]);
   });
 
@@ -83,7 +83,7 @@ describe('independent old-content plan', () => {
   it('fails closed on a changed baseline and never invents a write', () => {
     const plan = planFromFormation(legacyPlan(), { ownerId: 'user-a', now: at });
     const prepared = planOldContentChanges(plan, [assets[0], { ...assets[1], version: '2', activeVersion: '2' }]);
-    expect(prepared.blockers).toContain('baseline_changed:asset-b');
+    expect(prepared.blockers).toContain('baseline_changed:old-1:asset-b');
     expect(prepared.changes.size).toBe(0);
     expect(prepared.receiptItems).toEqual([]);
   });

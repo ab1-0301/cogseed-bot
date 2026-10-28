@@ -2774,15 +2774,20 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const service = await import('../features/recall/old-content-plan-service');
     return { ok: true, plan: await service.updateOldContentPlan(ctx.userId, planId, expectedRevision, parsed) };
   },
-  'recall.oldContent.plan.execute': async ({ planId, expectedRevision, candidateId } = {}, ctx) => {
+  'recall.oldContent.plan.execute': async ({ planId, expectedRevision, candidateId, itemIds } = {}, ctx) => {
     if (!safeId(planId)) throw new Error('invalid old-content plan id');
     if (candidateId !== undefined && !safeId(candidateId)) throw new Error('invalid recall candidate id');
     if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1))
       throw new Error('invalid old-content plan revision');
+    if (itemIds !== undefined && (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > 32
+      || itemIds.some(itemId => typeof itemId !== 'string' || !safeId(itemId))))
+      throw new Error('invalid old-content units');
     const service = await import('../features/recall/old-content-plan-service');
     const result = await service.executeOldContentPlan(ctx.userId, planId,
-      { ...(expectedRevision ? { expectedRevision } : {}), ...(candidateId ? { candidateId } : {}) });
-    return { ok: true, plan: result.plan, execution: result.execution, ...(result.duplicate ? { duplicate: true } : {}) };
+      { ...(expectedRevision ? { expectedRevision } : {}), ...(candidateId ? { candidateId } : {}),
+        ...(itemIds ? { itemIds } : {}) });
+    return { ok: true, plan: result.plan, execution: result.execution, executions: result.executions,
+      results: result.results, ...(result.duplicate ? { duplicate: true } : {}) };
   },
   'recall.oldContent.plan.dismiss': async ({ planId, expectedRevision } = {}, ctx) => {
     if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid old-content plan revision');

@@ -41,6 +41,9 @@ export async function finalizeCandidate(userId: string, candidateId: string,
   if (mode !== 'new_only' && plan?.status === 'ready') {
     try {
       const executed = await executeOldContentPlan(userId, plan.id, { candidateId });
+      const failed = executed.results.find(result => result.status === 'failed');
+      if (failed) throw new Error(`old-content unit failed: ${failed.code || failed.unitId}`);
+      if (!executed.execution) throw new Error('old-content execution produced no receipt');
       plan = executed.plan;
       await recordOldContentFinalization(userId, plan.id, candidateId, 'old_committed',
         { executionId: executed.execution.executionId });

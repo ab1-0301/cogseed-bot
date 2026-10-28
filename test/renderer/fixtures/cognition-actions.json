@@ -226,6 +226,13 @@
       "pending": true
     },
     {
+      "act": "old-content-plan-execute",
+      "module": "cognition-assets",
+      "ipc": "recall.oldContent.plan.execute",
+      "write": true,
+      "pending": true
+    },
+    {
       "act": "old-content-plan-keep-unresolved",
       "module": "cognition-assets",
       "ipc": "recall.oldContent.plan.update",

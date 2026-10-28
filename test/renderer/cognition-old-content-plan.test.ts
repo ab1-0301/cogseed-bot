@@ -57,6 +57,31 @@ describe('旧内容整理方案独立入口', () => {
     expect(html).toContain('全部保留，不再裁定');
   });
 
+  it('可执行单位带勾选与执行入口，已处理单位显示回执', () => {
+    const detail = {
+      id: 'ocp-1', revision: 1, status: 'ready', assetIds: ['aa-a', 'aa-b'],
+      baselineVersions: { 'aa-a': '1', 'aa-b': '1' }, finalizations: [], history: [],
+      candidateIds: [], updatedAt: '2026-10-28T12:00:00.000Z',
+      items: [{ itemId: 'old-1', modelAction: 'merge', action: 'merge', state: 'included',
+        reasonCode: 'merge_complementary', reason: '合并两条要求。', assetIds: ['aa-a'],
+        targetAssetId: 'aa-a', expectedVersions: { 'aa-a': '1' },
+        merged: { statement: '合并后的正文。', evidenceAssetIds: ['aa-a'], bodySource: 'model' } }],
+      unresolved: [{ itemId: 'unresolved-x', reasonCode: 'needs_user_arbitration', reason: '已核对。',
+        assetIds: ['aa-b'], baselineVersions: { 'aa-b': '1' }, resolution: 'keep',
+        resolvedAt: '2026-10-28T12:00:00.000Z' }],
+      executions: [{ executionId: 'oce-1', digest: 'd', decisionId: 'rd_1', revision: 1,
+        committedAt: '2026-10-28T12:00:00.000Z',
+        items: [{ itemId: 'unresolved-x', action: 'keep', status: 'kept', assetIds: ['aa-b'] }] }],
+    };
+    const html = renderCognition({ name: 'activity', planId: 'ocp-1' }, {
+      oldContentPlans: [PLAN],
+      oldContentPlanDetails: { 'ocp-1': { loading: false, loaded: true, plan: detail, error: '' } },
+    });
+    expect(html).toContain('data-old-content-unit="1"');
+    expect(html).toContain('执行选中');
+    expect(html).toContain('已保留');
+  });
+
   it('单资产未决项才提供归档', () => {
     const detail = {
       id: 'ocp-1', revision: 1, status: 'needs_review', assetIds: ['aa-a'],

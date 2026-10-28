@@ -14,9 +14,9 @@ import { type RecallAbilityAssetRecord } from './candidate-service';
 import { type FormationOldContentPlan, type OldContentReceipt } from './formation-old-content';
 import { type OldContentExecution, type OldContentPlanOp, type OldContentPlanRecord,
   type OldContentPlanStatus, applyOldContentPlanOps, normalizeOldContentPlan, oldContentPlanSchema,
-  planFromFormation } from './old-content-plan-contract';
+  oldContentUnresolvedItemId, planFromFormation } from './old-content-plan-contract';
 import { oldContentCoverageProof, sameOldContentBoundary } from './old-content-coverage';
-import { planOldContentChanges } from './old-content-plan-planner';
+import { planOldContentUnits, type PlannedOldContent } from './old-content-plan-planner';
 import { createRecallCollectionReader, readRecallJsonRecord, updateRecallJsonRecord, writeRecallJsonRecord } from './store';
 import { notifyCognitionWrite } from './store-events';
 import { recallJsonRecordPath } from './paths';
@@ -52,7 +52,8 @@ export function oldContentPlanProjection(plan: OldContentPlanRecord): {
   const latest = plan.executions[plan.executions.length - 1];
   const receipt: OldContentReceipt | undefined = latest ? {
     schemaVersion: 1, planDigest: plan.digest, decisionId: latest.decisionId, committedAt: latest.committedAt,
-    items: latest.items,
+    // Units commit independently; the plan receipt aggregates every unit.
+    items: plan.executions.flatMap(execution => execution.items),
   } : undefined;
   return {
     oldContentPlan: {
@@ -255,7 +256,7 @@ async function assertUnreferencedForDelete(userId: string, assetId: string): Pro
     && record.source?.refs?.some(ref => ref.kind === 'asset' && ref.id === assetId)))
     throw new Error('old-content delete target is referenced');
 }
-async function commitAssetChanges(userId: string, prepared: ReturnType<typeof planOldContentChanges>,
+async function commitAssetChanges(userId: string, prepared: PlannedOldContent,
   rawHeads: Map<string, RecallJsonRecord>): Promise<void> {
   const anchorId = prepared.anchorId;
   if (!anchorId) return;
@@ -278,6 +279,24 @@ async function commitAssetChanges(userId: string, prepared: ReturnType<typeof pl
       return anchorAfter as unknown as RecallJsonRecord;
     })));
 }
+function planUnitIds(plan: OldContentPlanRecord): string[] {
+  return [...plan.items.map(item => item.itemId),
+    ...plan.unresolved.map(item => item.itemId || oldContentUnresolvedItemId(item))];
+}
+function executedUnitIds(plan: OldContentPlanRecord): Set<string> {
+  return new Set(plan.executions.flatMap(execution => execution.items.map(item => item.itemId)));
+}
+function planStatusAfter(plan: OldContentPlanRecord): OldContentPlanStatus {
+  const executed = executedUnitIds(plan);
+  if (planUnitIds(plan).every(unitId => executed.has(unitId))) return 'applied';
+  return plan.unresolved.some(item => !item.resolution) ? 'needs_review' : 'ready';
+}
+function executionErrorCode(error: unknown): string {
+  if (error && typeof error === 'object' && 'code' in error)
+    return String((error as { code?: unknown }).code || 'old_content_execute_failed');
+  return error instanceof Error ? error.message.slice(0, 160) : 'old_content_execute_failed';
+}
+
 export async function reconcileOldContentExecution(userId: string, planId: string): Promise<OldContentPlanRecord> {
   return withCognitionTransition(userId, async () => {
     const plan = await readOldContentPlan(userId, planId);
@@ -296,67 +315,116 @@ export async function reconcileOldContentExecution(userId: string, planId: strin
       const execution: OldContentExecution = { executionId: plan.prepared.executionId, digest: plan.prepared.digest,
         decisionId: plan.prepared.decisionId, candidateId: plan.prepared.candidateId, revision: plan.revision,
         committedAt: new Date().toISOString(), items: plan.prepared.receiptItems };
-      return writePlan(userId, { ...plan, status: 'applied', prepared: undefined, blockedReason: undefined,
-        executions: [...plan.executions, execution], updatedAt: new Date().toISOString() });
+      const executions = [...plan.executions, execution];
+      return writePlan(userId, { ...plan, status: planStatusAfter({ ...plan, executions }),
+        prepared: undefined, blockedReason: undefined, executions, updatedAt: new Date().toISOString() });
     }
-    if (allBefore) return writePlan(userId, { ...plan, status: 'ready', prepared: undefined, blockedReason: undefined,
-      updatedAt: new Date().toISOString() });
+    if (allBefore) return writePlan(userId, { ...plan, status: planStatusAfter(plan), prepared: undefined,
+      blockedReason: undefined, updatedAt: new Date().toISOString() });
     return writePlan(userId, { ...plan, status: 'blocked', blockedReason: 'mixed_execution_state' });
   });
 }
+
+export interface OldContentUnitResult {
+  unitId: string;
+  status: 'applied' | 'kept' | 'failed' | 'already_applied';
+  code?: string;
+}
+export interface OldContentExecuteResult {
+  plan: OldContentPlanRecord;
+  execution?: OldContentExecution;
+  executions: OldContentExecution[];
+  results: OldContentUnitResult[];
+  duplicate?: true;
+}
+
+/** Selected units are independent: each commits atomically and reports its own
+ * failure, so one bad unit never suppresses the others. */
 export async function executeOldContentPlan(userId: string, planId: string, input: {
-  expectedRevision?: number; candidateId?: string;
-} = {}): Promise<{ plan: OldContentPlanRecord; execution: OldContentExecution; duplicate?: true }> {
+  expectedRevision?: number; candidateId?: string; itemIds?: readonly string[];
+} = {}): Promise<OldContentExecuteResult> {
   return withCognitionTransition(userId, async () => {
     await reconcileOldContentExecution(userId, planId);
     let plan = await readOldContentPlan(userId, planId);
-    if (plan.status === 'applied' && plan.executions.length)
-      return { plan, execution: plan.executions[plan.executions.length - 1], duplicate: true as const };
-    if (plan.status !== 'ready') throw new Error(`old-content plan is not ready: ${plan.status}`);
+    if (['dismissed', 'purged', 'superseded', 'undone'].includes(plan.status))
+      throw new Error(`old-content plan is not executable: ${plan.status}`);
     if (input.expectedRevision !== undefined && plan.revision !== input.expectedRevision)
       throw new Error('old-content plan changed; refresh before executing');
-    const plannedAssets = [];
-    for (const assetId of plan.assetIds) {
-      const expected = plan.baselineVersions[assetId];
-      if (!expected) throw new Error('old-content baseline is incomplete');
-      plannedAssets.push(await readPlanAsset(userId, assetId, expected));
+    if (plan.status === 'applied' && plan.executions.length && !input.itemIds) {
+      const execution = plan.executions[plan.executions.length - 1];
+      return { plan, execution, executions: plan.executions, results: [], duplicate: true as const };
     }
-    for (const item of plan.items) {
-      if (item.state === 'included' && item.action === 'delete') {
-        for (const assetId of item.assetIds) await assertUnreferencedForDelete(userId, assetId);
+    const assets = await listAbilityAssets(userId);
+    const planned = planOldContentUnits(plan, assets, input.itemIds);
+    if (planned.blockers.length && !planned.units.length)
+      throw new Error(`old-content plan blocked: ${planned.blockers.join(',')}`);
+    const already = executedUnitIds(plan);
+    const results: OldContentUnitResult[] = [];
+    let lastExecution: OldContentExecution | undefined;
+    for (const unit of planned.units) {
+      if (already.has(unit.unitId)) {
+        results.push({ unitId: unit.unitId, status: 'already_applied' });
+        continue;
+      }
+      if (unit.blockers.length) {
+        results.push({ unitId: unit.unitId, status: 'failed', code: unit.blockers[0] });
+        continue;
+      }
+      try {
+        for (const receipt of unit.receiptItems) {
+          if (receipt.action !== 'delete') continue;
+          for (const assetId of receipt.assetIds) await assertUnreferencedForDelete(userId, assetId);
+        }
+        const decision = await writeReviewDecision(userId, {
+          targetRef: `old_content_plan:${plan.id}`, decisionType: 'modify', decision: 'apply_old_content_plan',
+          actor: 'user', reason: '用户确认旧内容整理方案。',
+          idempotencyKey: `old-content-${plan.id}-${unit.executionId}`,
+        });
+        const now = new Date().toISOString();
+        if (unit.changes.size) {
+          const plannedAssets = [];
+          const rawHeads = new Map<string, RecallJsonRecord>();
+          for (const assetId of [...new Set(unit.receiptItems.flatMap(item => item.assetIds))]) {
+            const expected = plan.baselineVersions[assetId];
+            if (!expected) throw new Error(`old-content baseline is incomplete: ${assetId}`);
+            const row = await readPlanAsset(userId, assetId, expected);
+            plannedAssets.push(row);
+            rawHeads.set(row.content.id, row.rawHead as unknown as RecallJsonRecord);
+          }
+          const before = Object.fromEntries(plannedAssets.map(row => [row.content.id, fingerprint(row.content)]));
+          const after = Object.fromEntries(plannedAssets.map(row => [row.content.id,
+            unit.changes.get(row.content.id) ? fingerprint(unit.changes.get(row.content.id)!) : before[row.content.id]]));
+          const preparedRecord = { executionId: unit.executionId, digest: unit.digest, decisionId: decision.decision_id,
+            ...(input.candidateId ? { candidateId: input.candidateId } : {}), before, after,
+            receiptItems: unit.receiptItems, ...(unit.anchorId ? { anchorId: unit.anchorId } : {}), preparedAt: now };
+          plan = await writePlan(userId, { ...plan, status: 'executing', prepared: preparedRecord, updatedAt: now });
+          try {
+            await commitAssetChanges(userId, unit, rawHeads);
+          } catch (error) {
+            plan = await writePlan(userId, { ...plan, status: planStatusAfter(plan), prepared: undefined,
+              updatedAt: new Date().toISOString() });
+            results.push({ unitId: unit.unitId, status: 'failed', code: executionErrorCode(error) });
+            continue;
+          }
+        }
+        const execution: OldContentExecution = { executionId: unit.executionId, digest: unit.digest,
+          decisionId: decision.decision_id, ...(input.candidateId ? { candidateId: input.candidateId } : {}),
+          revision: plan.revision, committedAt: new Date().toISOString(), items: unit.receiptItems };
+        const executions = [...plan.executions, execution];
+        plan = await writePlan(userId, { ...plan, status: planStatusAfter({ ...plan, executions }),
+          prepared: undefined, blockedReason: undefined, executions, updatedAt: execution.committedAt });
+        lastExecution = execution;
+        for (const assetId of unit.changes.keys()) notifyCognitionWrite(userId, 'ability-assets', 'update', assetId);
+        results.push({ unitId: unit.unitId,
+          status: unit.receiptItems.every(item => item.status === 'kept') ? 'kept' : 'applied' });
+      } catch (error) {
+        results.push({ unitId: unit.unitId, status: 'failed', code: executionErrorCode(error) });
       }
     }
-    const prepared = planOldContentChanges(plan, plannedAssets.map(row => row.content));
-    if (prepared.blockers.length) throw new Error(`old-content plan blocked: ${prepared.blockers.join(',')}`);
-    const decision = await writeReviewDecision(userId, {
-      targetRef: `old_content_plan:${plan.id}`, decisionType: 'modify', decision: 'apply_old_content_plan',
-      actor: 'user', reason: '用户确认旧内容整理方案。',
-      idempotencyKey: `old-content-${plan.id}-${prepared.executionId}`,
-    });
-    const now = new Date().toISOString();
-    const before = Object.fromEntries(plannedAssets.map(row => [row.content.id, fingerprint(row.content)]));
-    const after = Object.fromEntries(plan.assetIds.map(assetId => [assetId,
-      prepared.changes.get(assetId) ? fingerprint(prepared.changes.get(assetId)!) : before[assetId]]));
-    const preparedRecord = { executionId: prepared.executionId, digest: prepared.digest, decisionId: decision.decision_id,
-      ...(input.candidateId ? { candidateId: input.candidateId } : {}), before, after,
-      receiptItems: prepared.receiptItems, ...(prepared.anchorId ? { anchorId: prepared.anchorId } : {}),
-      preparedAt: now };
-    plan = await writePlan(userId, { ...plan, status: 'executing', prepared: preparedRecord, updatedAt: now });
-    try {
-      await commitAssetChanges(userId, prepared, new Map(plannedAssets.map(row => [row.content.id, row.rawHead])));
-    } catch (error) {
-      await writePlan(userId, { ...plan, status: 'ready', prepared: undefined, updatedAt: new Date().toISOString() });
-      throw error;
-    }
-    const execution: OldContentExecution = {
-      executionId: prepared.executionId, digest: prepared.digest, decisionId: decision.decision_id,
-      ...(input.candidateId ? { candidateId: input.candidateId } : {}), revision: plan.revision,
-      committedAt: new Date().toISOString(), items: prepared.receiptItems,
-    };
-    plan = await writePlan(userId, { ...plan, status: 'applied', prepared: undefined, blockedReason: undefined,
-      executions: [...plan.executions, execution], updatedAt: execution.committedAt });
-    for (const assetId of prepared.changes.keys()) notifyCognitionWrite(userId, 'ability-assets', 'update', assetId);
-    return { plan, execution };
+    const execution = lastExecution || plan.executions[plan.executions.length - 1];
+    const allAlready = results.length > 0 && results.every(result => result.status === 'already_applied');
+    return { plan, executions: plan.executions, results,
+      ...(execution ? { execution } : {}), ...(allAlready ? { duplicate: true as const } : {}) };
   });
 }
 export async function recordOldContentFinalization(userId: string, planId: string, candidateId: string,

@@ -1773,6 +1773,21 @@
     return asset;
   }
 
+  function oldContentUnitErrorText(code) {
+    const value = String(code || '');
+    if (value.includes('baseline_changed')) return T('cognition.old_content_plan_error_baseline', '内容已变化，需要重新核对');
+    if (value.includes('asset_missing') || value.includes('asset_inactive'))
+      return T('cognition.old_content_plan_error_unreadable', '内容不可读或状态不可处理');
+    if (value.includes('merge_body_not_contained'))
+      return T('cognition.old_content_plan_error_not_contained', '无法证明合并后覆盖全部来源');
+    if (value.includes('merge_condition_mismatch') || value.includes('merge_boundary'))
+      return T('cognition.old_content_plan_error_boundary', '类型、范围或适用条件不一致');
+    if (value.includes('referenced')) return T('cognition.old_content_plan_error_referenced', '仍被其他内容引用，不能删除');
+    if (value.includes('unresolved_open')) return T('cognition.old_content_plan_error_unresolved', '还没选择处理方式');
+    if (value.includes('single_asset_action')) return T('cognition.old_content_plan_error_single', '这项只能按单条内容处理');
+    return T('cognition.old_content_plan_error_generic', '这项没有完成');
+  }
+
   const actions = {
     /** 资产编辑按需加载可读的 Agent / 工作空间名称。目录失败不阻断正文
      *  编辑；保存时省略 scopePolicy，后端就会保留原策略。 */
@@ -2173,6 +2188,28 @@
     async keepOldContentUnresolvedByPlan(planId) {
       await this.reviseOldContentPlanById(planId, { op: 'keep_unresolved' });
       toast(T('cognition.old_content_plan_keep_unresolved_done', '未决项已改为保留，方案可以执行。'));
+    },
+    async executeOldContentPlan(planId, itemIds) {
+      const plan = store.oldContentPlanDetails?.[planId]?.plan;
+      if (!plan?.id) throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
+      const result = await api.call('recall.oldContent.plan.execute', {
+        planId, expectedRevision: plan.revision, itemIds,
+      });
+      applyOldContentPlanResult(result?.plan);
+      await loadBlocks(['oldContentPlans', 'candidates'], true);
+      NS.notify();
+      const rows = Array.isArray(result?.results) ? result.results : [];
+      const failed = rows.filter(row => row.status === 'failed');
+      if (failed.length) {
+        await alertUser(T('cognition.old_content_plan_execute_partial', '已处理 {done} 项，{failed} 项没有完成：{reasons}', {
+          done: String(rows.filter(row => row.status !== 'failed').length),
+          failed: String(failed.length),
+          reasons: failed.map(row => oldContentUnitErrorText(row.code)).join('；'),
+        }));
+      } else {
+        toast(T('cognition.old_content_plan_execute_done', '已执行选中的 {n} 项。', { n: String(rows.length) }));
+      }
+      return result;
     },
     async rateProof(proofId, feedback, extra) {
       const busy = store.proofRatingsBusy || (store.proofRatingsBusy = {});

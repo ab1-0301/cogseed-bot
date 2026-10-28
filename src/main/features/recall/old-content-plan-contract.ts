@@ -193,7 +193,7 @@ export const oldContentPlanSchema = z.object({
   digest: z.string().regex(/^[a-f0-9]{64}$/),
   items: z.array(itemSchema).max(16),
   unresolved: z.array(unresolvedSchema).max(16),
-  executions: z.array(executionSchema).max(8),
+  executions: z.array(executionSchema).max(32),
   prepared: preparedSchema.optional(),
   finalizations: z.array(z.object({
     candidateId: id,

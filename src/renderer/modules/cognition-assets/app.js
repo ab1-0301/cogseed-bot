@@ -24,7 +24,7 @@
     'related-resolve-merge', 'related-resolve-keep', 'related-resolve-retry',
     'old-content-item-keep', 'old-content-keep-unresolved',
     'old-content-unresolved-keep', 'old-content-unresolved-archive', 'old-content-unresolved-merge',
-    'old-content-plan-keep-unresolved',
+    'old-content-plan-keep-unresolved', 'old-content-plan-execute',
 
     'asset-action', 'asset-recommend-ack', 'select-asset-version', 'delete-asset-version',
     'rollback-cleanup-item', 'cleanup-uncertain-dismiss', 'cleanup-uncertain-defer',
@@ -302,6 +302,16 @@
           case 'old-content-unresolved-merge': await A.resolveOldContentUnresolved(id, el.dataset.itemId,
             { kind: 'merge', targetAssetId: el.dataset.target }); break;
           case 'old-content-plan-keep-unresolved': await A.keepOldContentUnresolvedByPlan(id); break;
+          case 'old-content-plan-execute': {
+            const unitIds = Array.from(document.querySelectorAll?.('[data-old-content-unit]:checked') || [])
+              .map(el => el.value).filter(Boolean);
+            if (!unitIds.length) {
+              await NS.alertUser(T('cognition.old_content_plan_execute_none', '先勾选要执行的方案项。'));
+              break;
+            }
+            await A.executeOldContentPlan(id, unitIds);
+            break;
+          }
           case 'asset-action': await A.assetAction(id, el.dataset.action); break;
           case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
           case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;

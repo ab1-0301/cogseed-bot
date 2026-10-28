@@ -149,6 +149,67 @@ describe('old-content plan service', () => {
     expect((await service.readOldContentPlan(uid, plan.id)).revision).toBe(1);
   });
 
+  it('executes selected units independently and keeps the remainder actionable', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    await seed('asset-c', '离线草稿不进入正式流程。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', {
+      schemaVersion: 1, status: 'ready', assetIds: ['asset-a', 'asset-b', 'asset-c'],
+      baselineVersions: { 'asset-a': '1', 'asset-b': '1', 'asset-c': '1' },
+      items: [
+        { itemId: 'old-1', action: 'merge', reasonCode: 'merge_complementary', reason: '合并两条报告要求。',
+          assetIds: ['asset-a', 'asset-b'], targetAssetId: 'asset-a',
+          expectedVersions: { 'asset-a': '1', 'asset-b': '1' },
+          merged: { statement: '报告提交前核对来源并写结论。', evidenceAssetIds: ['asset-a', 'asset-b'] } },
+        { itemId: 'old-2', action: 'archive', reasonCode: 'archive_obsolete', reason: '离线草稿停用。',
+          assetIds: ['asset-c'], expectedVersions: { 'asset-c': '1' } },
+      ],
+      unresolved: [],
+    });
+    const first = await service.executeOldContentPlan(uid, plan.id, { itemIds: ['old-1'] });
+    expect(first.results).toEqual([{ unitId: 'old-1', status: 'applied' }]);
+    expect(first.plan.status).toBe('ready');
+    expect((await assets.readAbilityAsset(uid, 'asset-b')).status).toBe('archived');
+    expect((await assets.readAbilityAsset(uid, 'asset-c')).status).toBe('active');
+    const second = await service.executeOldContentPlan(uid, plan.id, { itemIds: ['old-2'] });
+    expect(second.plan.status).toBe('applied');
+    expect((await assets.readAbilityAsset(uid, 'asset-c')).status).toBe('archived');
+    const repeated = await service.executeOldContentPlan(uid, plan.id, { itemIds: ['old-1'] });
+    expect(repeated.results).toEqual([{ unitId: 'old-1', status: 'already_applied' }]);
+    expect(repeated.duplicate).toBe(true);
+  });
+
+  it('keeps a failed unit actionable while other selected units commit', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    await seed('asset-c', '离线草稿不进入正式流程。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', {
+      schemaVersion: 1, status: 'ready', assetIds: ['asset-a', 'asset-b', 'asset-c'],
+      baselineVersions: { 'asset-a': '1', 'asset-b': '1', 'asset-c': '1' },
+      items: [
+        { itemId: 'old-1', action: 'merge', reasonCode: 'merge_complementary', reason: '合并两条报告要求。',
+          assetIds: ['asset-a', 'asset-b'], targetAssetId: 'asset-a',
+          expectedVersions: { 'asset-a': '1', 'asset-b': '1' },
+          merged: { statement: '报告提交前核对来源并写结论。', evidenceAssetIds: ['asset-a', 'asset-b'] } },
+        { itemId: 'old-2', action: 'archive', reasonCode: 'archive_obsolete', reason: '离线草稿停用。',
+          assetIds: ['asset-c'], expectedVersions: { 'asset-c': '1' } },
+      ],
+      unresolved: [],
+    });
+    await assets.updateAbilityAsset(uid, 'asset-c', { statement: '离线草稿仍需保留。',
+      actor: 'user', reason: 'Synthetic concurrent edit' });
+    const result = await service.executeOldContentPlan(uid, plan.id);
+    expect(result.results).toEqual([
+      { unitId: 'old-1', status: 'applied' },
+      { unitId: 'old-2', status: 'failed', code: expect.stringContaining('baseline_changed') },
+    ]);
+    expect(result.plan.status).toBe('ready');
+    expect((await assets.readAbilityAsset(uid, 'asset-a')).version).toBe('2');
+    expect((await assets.readAbilityAsset(uid, 'asset-c')).status).toBe('active');
+  });
+
   it('refuses a resolution after a group baseline changed', async () => {
     await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
     const service = await import('../../../../src/main/features/recall/old-content-plan-service');
@@ -174,7 +235,10 @@ describe('old-content plan service', () => {
     const plan = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
     await assets.updateAbilityAsset(uid, 'asset-b', { statement: '报告提交前写结论与负责人。',
       actor: 'user', reason: 'Synthetic concurrent edit' });
-    await expect(service.executeOldContentPlan(uid, plan.id)).rejects.toThrow('version changed');
+    const result = await service.executeOldContentPlan(uid, plan.id);
+    expect(result.results).toEqual([{ unitId: 'old-1', status: 'failed',
+      code: expect.stringContaining('baseline_changed') }]);
+    expect(result.plan.status).toBe('ready');
     expect((await assets.readAbilityAsset(uid, 'asset-a')).status).toBe('active');
     expect((await assets.readAbilityAsset(uid, 'asset-b')).status).toBe('active');
   });
