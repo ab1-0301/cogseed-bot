@@ -843,7 +843,7 @@ export async function hasReviewAnchoredPersonalType(userId: string, asset: Recal
 /** Keep the optional role-template view aligned with the canonical asset. The
  * prompt reader also rechecks live eligibility, so a transient cleanup failure
  * cannot make a paused or restricted asset visible to a task. */
-async function reconcilePersonalProfileProjection(
+export async function reconcilePersonalProfileProjection(
   userId: string,
   asset: RecallAbilityAssetRecord,
 ): Promise<void> {

@@ -8,7 +8,9 @@ import { prepareCognitionAssetEdit } from '../cognition/edit-service';
 import { readOntologyDocument } from '../cognition/ontology/service';
 import { writeReviewDecision } from '../cognition/review-decision';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
-import { listAbilityAssets, abilityAssetActiveVersion, readAbilityAssetVersionSnapshot } from './asset-service';
+import { createLogger } from '../../logger';
+import { listAbilityAssets, abilityAssetActiveVersion, readAbilityAsset, readAbilityAssetVersionSnapshot,
+  reconcilePersonalProfileProjection } from './asset-service';
 import { withPendingAssetVersion, withAssetVersionMetadata } from './asset-version-journal';
 import { readRecallCandidate, withRecallCandidatePromotionLock, type RecallAbilityAssetRecord } from './candidate-service';
 import { type FormationOldContentPlan, type FormationOldContentPlanItem, type OldContentReceipt,
@@ -18,6 +20,7 @@ import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import { notifyCognitionWrite } from './store-events';
 import type { RecallJsonRecord } from './types';
 
+const log = createLogger('recall.old-content-execution');
 const clean = (row: Record<string, unknown>) => {
   const { pendingVersionSnapshots: _pending, ...rest } = row;
   return JSON.parse(JSON.stringify(rest)) as Record<string, unknown>;
@@ -211,6 +214,17 @@ export async function confirmOldContentPlan(userId: string, candidateId: string)
         return { ...current, oldContentReceipt: receipt, updatedAt: now };
       })));
     reviewedAssets.forEach((_asset, assetId) => notifyCognitionWrite(userId, 'ability-assets', 'update', assetId));
+    // Profile projection is derived state outside the atomic source commit;
+    // failure is logged and repaired later rather than hiding a completed commit.
+    for (const assetId of reviewedAssets.keys()) {
+      try {
+        const asset = await readAbilityAsset(userId, assetId);
+        if (asset.type === 'personal') await reconcilePersonalProfileProjection(userId, asset);
+      } catch (error) {
+        log.warn('old-content profile projection degraded', { assetId,
+          error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+      }
+    }
     return { candidate: await readRecallCandidate(userId, candidateId), receipt };
   }));
 }
