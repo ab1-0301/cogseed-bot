@@ -46,6 +46,7 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
+import { t } from '../i18n';
 import { sha256OfFile } from '../util/sha256';
 import { marketplaceContentTreeHash } from '../util/marketplace-tree-hash';
 import { restoreAgentReceipts, snapshotAgentReceipts, writeInstallReceipt } from './skill_trust';
@@ -950,7 +951,7 @@ function _assertApprovedDependencySkill(
 async function _findAgentPackageRow(agentId: string): Promise<(CatalogListRow & { artifact: NonNullable<CatalogListRow['artifact']> }) | null> {
   try {
     for (let page = 1; page <= 20; page++) {
-      const r = await postJson<{ list?: unknown[] }>('/marketplace/agents/list', { page, size: 100, ids: [agentId] });
+      const r = await postJson<{ list?: unknown[] }>('/marketplace/agents/list', { app_version: currentAppVersion(), page, size: 100, ids: [agentId] });
       const list = Array.isArray(r.list) ? r.list : [];
       for (const raw of list) {
         const row = normalizeCatalogListRow(raw);
@@ -1006,6 +1007,15 @@ export async function getAgentDetail(
   return getAgentDetailForUser(getActiveUserId(), agentId, expect);
 }
 
+/** B-05 is a display projection, not legacy install data. Validate before replacing
+ *  a cache or consuming a refreshed detail so a catalog failure cannot turn a
+ *  missing agent_json into a filesystem error (or an incomplete installation). */
+function _assertLegacyAgentDetail(agentId: string, detail: { agent_json?: unknown }): void {
+  if (!detail.agent_json || typeof detail.agent_json !== 'object' || Array.isArray(detail.agent_json)) {
+    throw new MarketplaceInstallError('agent', agentId, '', t('marketplace_install_result.invalid_agent_detail'));
+  }
+}
+
 export async function getAgentDetailForUser(
   userId: string, agentId: string, expect: MarketplaceFreshness,
 ): Promise<AgentDetail> {
@@ -1050,6 +1060,7 @@ export async function getAgentDetailForUser(
     '/marketplace/agents/detail',
     fallbackVersion ? { id: agentId, content_id: agentId, version: fallbackVersion } : { id: agentId },
   );
+  _assertLegacyAgentDetail(agentId, data);
   await writeAgentCacheForUser(userId, agentId, data.agent_json, {
     version: data.version, published_at: data.published_at, updated_at: data.updated_at,
   });
@@ -1309,7 +1320,7 @@ async function _findAgentCatalogRowForInstall(
 ): Promise<CatalogListRow | null> {
   try {
     for (let page = 1; page <= 20; page++) {
-      const r = await postJson<{ list?: unknown[] }>('/marketplace/agents/list', { page, size: 100, ids: [agentId] });
+      const r = await postJson<{ list?: unknown[] }>('/marketplace/agents/list', { app_version: currentAppVersion(), page, size: 100, ids: [agentId] });
       const list = Array.isArray(r.list) ? r.list : [];
       for (const raw of list) {
         const row = normalizeCatalogListRow(raw);
@@ -1376,6 +1387,7 @@ async function _installMarketplaceAgentLocked(
             ? { id: agentId, content_id: agentId, version: detail.version }
             : { id: agentId },
         );
+        _assertLegacyAgentDetail(agentId, fresh);
         const minAppVersion = _normalizeMarketplaceMinAppVersion(fresh, fresh.agent_json);
         detail = {
           id: agentId, version: fresh.version, category: fresh.category,

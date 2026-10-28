@@ -175,6 +175,7 @@
   "kstar.review.expected": "预期结果",
   "marketplace_install_result.failed": "市场{kind}「{name}」安装失败：{error}",
   "marketplace_install_result.installed": "已安装市场{kind}「{name}」。",
+  "marketplace_install_result.invalid_agent_detail": "Hub 返回的智能体详情不包含有效的安装内容，请稍后重试。",
   "marketplace_install_result.kind_agent": "智能体",
   "marketplace_install_result.kind_skill": "技能",
   "marketplace_install_result.skipped": "已跳过安装市场{kind}「{name}」。",
