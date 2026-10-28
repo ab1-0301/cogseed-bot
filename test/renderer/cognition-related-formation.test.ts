@@ -130,6 +130,41 @@ describe('多关联内容处置块', () => {
   });
 });
 
+describe('旧内容整理方案', () => {
+  const plan = {
+    schemaVersion: 1, status: 'ready', assetIds: ['aa-a', 'aa-b'],
+    baselineVersions: { 'aa-a': '1', 'aa-b': '2' },
+    items: [{ itemId: 'old-1', action: 'merge', reasonCode: 'merge_complementary', reason: '两条要求共同约束发布核对。',
+      assetIds: ['aa-a', 'aa-b'], targetAssetId: 'aa-a', expectedVersions: { 'aa-a': '1', 'aa-b': '2' },
+      merged: { statement: '发布前确认上线范围，并记录核对结果。', evidenceAssetIds: ['aa-a', 'aa-b'] } }],
+    unresolved: [],
+  };
+  it('shows the validated plan and replaces the legacy related-merge entry', () => {
+    const html = render({ oldContentPlan: plan });
+    expect(html).toContain('旧内容整理方案');
+    expect(html).toContain('合并目标：上线范围核对');
+    expect(html).toContain('查看合并后的正文');
+    expect(html).toContain('data-act="old-content-confirm"');
+    expect(html).not.toContain('data-act="related-resolve-merge"');
+    expect(html).not.toContain('data-act="related-resolve-keep"');
+  });
+  it('does not offer execution while decisions remain unresolved', () => {
+    const html = render({ oldContentPlan: { ...plan, status: 'needs_review', unresolved: [{
+      reasonCode: 'needs_user_arbitration', reason: '两条结论存在冲突。', assetIds: ['aa-b'],
+      baselineVersions: { 'aa-b': '2' } }] } });
+    expect(html).toContain('需要你核对');
+    expect(html).not.toContain('data-act="old-content-confirm"');
+  });
+  it('shows the receipt and removes the execution entry after commit', () => {
+    const html = render({ oldContentPlan: plan, oldContentReceipt: { schemaVersion: 1,
+      planDigest: 'a'.repeat(64), decisionId: 'rd_synthetic-old-content', committedAt: '2026-10-28T00:00:00.000Z',
+      items: [{ itemId: 'old-1', action: 'merge', status: 'applied', assetIds: ['aa-a', 'aa-b'],
+        targetAssetId: 'aa-a', targetVersion: '2', archivedIds: ['aa-b'] }] } });
+    expect(html).toContain('已按方案处理 1 项旧内容');
+    expect(html).not.toContain('data-act="old-content-confirm"');
+  });
+});
+
 describe('多关联内容动作委托', () => {
   it('合并前用共享确认说明其余条目会归档，并走专用 IPC', () => {
     const start = core.indexOf('async resolveRelatedFormation');
@@ -142,6 +177,17 @@ describe('多关联内容动作委托', () => {
     expect(body).toContain("action === 'keep'");
     expect(body).toContain('cognition.formation_related_kept_toast');
     expect(body).toContain('cognition.formation_related_conflict');
+  });
+
+  it('旧内容方案走专用确认入口，并在资产变化后刷新版本缓存', () => {
+    const start = core.indexOf('async confirmOldContentPlan');
+    expect(start).toBeGreaterThan(-1);
+    const body = core.slice(start, start + 2_000);
+    expect(body).toContain('confirmUser');
+    expect(body).toContain('cognition.old_content_plan_confirm_body');
+    expect(body).toContain("'recall.candidates.oldContent.confirm'");
+    expect(body).toContain('store.assetVersions = null');
+    expect(app).toContain("case 'old-content-confirm': await A.confirmOldContentPlan(id);");
   });
 
   it('app.js 委托层读取目标单选并处理合并/保留/重试', () => {

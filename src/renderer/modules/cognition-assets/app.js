@@ -290,6 +290,7 @@
           case 'related-resolve-merge': await A.resolveRelatedFormation(id, 'merge', readRelatedTarget(el)); break;
           case 'related-resolve-retry': await A.resolveRelatedFormation(id, 'merge'); break;
           case 'related-resolve-keep': await A.resolveRelatedFormation(id, 'keep'); break;
+          case 'old-content-confirm': await A.confirmOldContentPlan(id); break;
           case 'asset-action': await A.assetAction(id, el.dataset.action); break;
           case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
           case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;

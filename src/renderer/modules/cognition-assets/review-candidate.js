@@ -1025,7 +1025,44 @@
     }
     return T('cognition.formation_related_reformed', '已归并到「{title}」，已按合并后的内容重新核对。', { title: targetLabel });
   }
+  function oldContentPlanHtml(candidate, options) {
+    const plan = candidate.oldContentPlan;
+    const receipt = candidate.oldContentReceipt;
+    const assetTitle = assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId))?.title
+      || T('cognition.old_content_plan_asset_fallback', '旧内容 {id}', { id: String(assetId) });
+    const actionLabel = {
+      merge: T('cognition.old_content_plan_action_merge', '合并'),
+      keep: T('cognition.old_content_plan_action_keep', '保留'),
+      archive: T('cognition.old_content_plan_action_archive', '归档'),
+      delete: T('cognition.old_content_plan_action_delete', '删除'),
+    };
+    const statusText = {
+      ready: T('cognition.old_content_plan_status_ready', '方案已完成校验，确认后按下列动作处理旧内容。'),
+      needs_review: T('cognition.old_content_plan_status_needs_review', '方案包含需要你裁定的内容，暂不能确认。'),
+      insufficient: T('cognition.old_content_plan_status_insufficient', '旧内容没有完整读取，本次不提供可执行动作。'),
+      unavailable: T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。'),
+    }[plan.status] || T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。');
+    const rows = plan.items.map(item => {
+      const names = item.assetIds.map(assetId => `${assetTitle(assetId)} · v${plan.baselineVersions?.[assetId] || '?'}`).join('、');
+      const target = item.action === 'merge' && item.targetAssetId
+        ? `<p class="note">${esc(T('cognition.old_content_plan_target', '合并目标：{target}', { target: assetTitle(item.targetAssetId) }))}</p>` : '';
+      const merged = item.merged?.statement
+        ? `<details><summary>${esc(T('cognition.old_content_plan_merged_body', '查看合并后的正文'))}</summary><div class="content-text">${esc(item.merged.statement)}</div></details>` : '';
+      return `<li><strong>${esc(actionLabel[item.action] || item.action)}</strong> ${esc(names)}${target}<p>${esc(item.reason)}</p>${merged}</li>`;
+    }).join('');
+    const unresolved = plan.unresolved?.length
+      ? `<div class="note"><strong>${esc(T('cognition.old_content_plan_unresolved_title', '需要你核对'))}</strong><ul>${plan.unresolved.map(item =>
+        `<li>${esc(item.assetIds.map(assetTitle).join('、'))}：${esc(item.reason)}</li>`).join('')}</ul></div>` : '';
+    const receiptHtml = receipt
+      ? `<p class="note" role="status">${esc(T('cognition.old_content_plan_receipt_done', '已按方案处理 {n} 项旧内容。', { n: String(receipt.items.length) }))}</p>`
+      : '';
+    const canConfirm = !options.terminal && options.canAct && plan.status === 'ready' && !receipt;
+    const actions = canConfirm
+      ? `<div class="actions">${btn(T('cognition.old_content_plan_confirm', '确认旧内容整理'), 'old-content-confirm', { id: candidate.id, primary: true })}</div>` : '';
+    return `<div class="ca-review-notice" data-old-content-plan><strong>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</strong><p>${esc(statusText)}</p><ul>${rows}</ul>${unresolved}${receiptHtml}${actions}</div>`;
+  }
   function relatedGroupHtml(candidate, relatedAssets, options) {
+    if (candidate.oldContentPlan) return oldContentPlanHtml(candidate, options);
     const resolution = candidate.relatedResolution;
     const formation = candidate.relatedFormation;
     const active = [];
@@ -1114,7 +1151,9 @@
     const display = savedDecision?.content || { ...baseline, ...candidate, statement: candidate.judgment, scope: candidate.suggestedScope,
       applicableWhen: candidate.applicableWhen ?? baseline?.applicableWhen, forbiddenWhen: candidate.forbiddenWhen ?? baseline?.forbiddenWhen,
       evidenceRefs: [...(baseline?.evidenceRefs || []), ...refs] };
-    const canPromote = (!options.compact || !mutating || !!baseline) && !!caps.canPromote && !rechecking && !(candidate.ontologyFormation?.blockedReasons || []).length;
+    const oldContentPending = candidate.oldContentPlan?.status === 'ready' && !candidate.oldContentReceipt;
+    const canPromote = (!options.compact || !mutating || !!baseline) && !!caps.canPromote && !rechecking
+      && !(candidate.ontologyFormation?.blockedReasons || []).length && !oldContentPending;
     const canReject = !!caps.canReject && !rechecking;
     const edit = canEdit && (!options.compact || !!options.editing);
     const field = (label, inner) => `<label class="field"><span>${esc(label)}</span>${inner}</label>`;
@@ -1127,7 +1166,7 @@
     const comparison = candidate.formationComparison;
     const relatedAssets = Array.isArray(comparison?.relatedAssets) ? comparison.relatedAssets : [];
     const relatedHtml = relatedAssets.length > 1 ? relatedGroupHtml(candidate, relatedAssets, {
-      terminal, canEdit: !!caps.canEdit,
+      terminal, canEdit: !!caps.canEdit, canAct: !!(caps.canEdit || caps.canPromote),
     }) : '';
     const comparisonHtml = comparison ? `<p class="note"><strong>${esc(T('cognition.formation_comparison', '与已有内容比较'))}</strong>：${esc(comparison.reason)}${comparison.targetVersion ? ` · v${esc(comparison.targetVersion)}` : ''}</p>
       ${comparison.targetQuote ? `<p class="content-text">${esc(comparison.targetQuote)}</p>` : ''}
