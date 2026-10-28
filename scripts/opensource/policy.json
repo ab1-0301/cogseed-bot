@@ -5260,7 +5260,15 @@
     "test/renderer/hub-nickname-integration.test.ts",
     "test/renderer/reception-setup-integration.test.ts",
     "test/renderer/reception-workspace-integration.test.ts",
-    "test/renderer/relay-inbox.test.ts"
+    "test/renderer/relay-inbox.test.ts",
+    ".github/ISSUE_TEMPLATE/experience_feedback.yml",
+    "community/agents/README.md",
+    "community/agents/README.zh-CN.md",
+    "community/agents/_template/README.md",
+    "community/agents/_template/agent.json",
+    "community/agents/_template/provenance.json",
+    "community/agents/_template/evals/evals.json",
+    "community/agents/_template/skills/replace-with-skill-name/SKILL.md"
   ],
   "reviewedReferenceHintsSha256": "c8ace502a9f5dd943ffbf02a3e2f9a442aeaedfcd8a958f6a97b39de2ff636fd"
 }
