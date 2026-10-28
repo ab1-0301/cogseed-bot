@@ -4,7 +4,7 @@ S5 模板目录与引用解析的测试夹具。字段按 `specs/010-hub-workspa
 
 | 文件 · 模板 | 覆盖 |
 |---|---|
-| `workspace-templates.json` · `ws-tpl-a` | 空间模板 A：内置角色模板 + 未安装的 Hub 技能；`project_dir: required`；两处留空 |
+| `workspace-templates.json` · `ws-tpl-a` | 空间模板 A：内置角色模板 + 未安装的 Hub 技能；线上传 `project_dir: required`，客户端应降级为可选；两处留空 |
 | `workspace-templates.json` · `ws-tpl-disabled` | 停用的模板不展示 |
 | `workspace-templates.json` · `ws-tpl-too-new` | `min_app_version` 高于当前版本：可见不可创建 |
 | `workspace-templates.json` · `ws-tpl-unknown` | 未知 `kind`（`workflow`）与未知 `availability`（`quarantined`）→ `unknown` |

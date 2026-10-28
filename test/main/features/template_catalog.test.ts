@@ -181,7 +181,7 @@ describe('template catalog › detail mapping', () => {
     expect(res.template).toMatchObject({
       template_id: 'ws-tpl-a',
       name: '竞品研究：{{competitor}}',
-      project_dir: 'required',
+      project_dir: 'optional',
       connector_types: ['tencent-meeting'],
       role_templates: [{ source: 'builtin', kind: 'role_template', id: 'student', hub_availability: 'available' }],
       extra_skills: [{ source: 'hub', kind: 'skill', id: 'aaaaaaaaaaa1', compat: { min_version: '1.0.0' } }],

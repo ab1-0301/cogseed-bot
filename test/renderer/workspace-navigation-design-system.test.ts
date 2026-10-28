@@ -100,6 +100,10 @@ describe('workspace navigation design-system integration', () => {
     expect(workspaceCss).not.toMatch(/\.ws-ability-dialog\s*\{[^}]*(?:border|background|box-shadow):/s);
     expect(workspaceCss).toContain('.ws-form-grid .ui-input, .ws-form-grid .ui-textarea');
     expect(workspaceCss).toContain('.ws-role-primary-btn.ui-button');
+    expect(workspaceCss).toMatch(/\.ws-dialog-body\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1\.15fr\) minmax\(0, 1fr\)/s);
+    expect(workspaceCss).toMatch(/@media \(max-width: 900px\)\s*\{\s*\.ws-dialog-body\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(workspaceSource).toContain('class="ws-dialog-capabilities"');
+    expect(workspaceSource).toContain("_t('ws.project_dir_optional_hint'");
   });
 
   it('keeps collaborating Agent tool selection and keyboard focus visually observable', () => {

@@ -28,7 +28,7 @@
 | `config.prerequisites[]` | `TaskTemplate.connector_types[]` | 结构化 `{ connector_type, note_zh? }`；连接器不是 `references.kind` |
 | `config.schedule` | `Schedule` | `weekday` 0–6，0 = 周日；`one_time` 只有 `type` |
 | `config.task_content_zh / task_content_en` | `TaskTemplate.content` | `zh` 必填，`en` 可选；上限 8000 UTF-16 code unit |
-| `config.suggested_name / goal_zh / goal_en / instructions_zh / instructions_en / project_dir` | `WorkspaceTemplate` | `project_dir` 缺省 `none` |
+| `config.suggested_name / goal_zh / goal_en / instructions_zh / instructions_en / project_dir` | `WorkspaceTemplate` | `project_dir` 缺省 `none`；兼容接收 `required`，但映射为 `optional` |
 | `fill_ins[]`：`{ id, label_zh, hint }` | `fill_ins[]` | 占位写法 `{{id}}`；客户端显示为【…】 |
 | `availability` | `RefResolution.state` | 冻结 5 值：`available / missing / disabled / incompatible / unknown`；其它值也降级为 `unknown` |
 | `status` / `disabled` | 创建门禁 | 停用行保留；详情 / 内容仍 200，但客户端阻断新建并刷新目录 |

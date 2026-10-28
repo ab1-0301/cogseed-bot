@@ -9,7 +9,7 @@
 | `templates.catalog.list` | `{ type: 'workspace' \| 'task' }` | `{ ok, items: TemplateSummary[], signed_out?: true, hidden?: true, from_cache?: true, error?: CatalogError }`；`signed_out` = 未登录不请求，`hidden` = Hub 不支持、隐藏入口 | FR-001/004/005/034/080 |
 | `templates.catalog.detail` | `{ type, template_id }` | `{ ok: true, template, creatable, blocked_reason?: 'client_too_old' \| 'content_too_long', risk: SuspectSegment[] }` 或 `{ ok: false, error: CatalogError \| 'signed_out' }`；`risk` 是文本风险预检的结果 | FR-004/042/071 |
 | `templates.refs.resolve` | `{ refs: TemplateRef[], connector_types?: string[] }` | `{ items: RefResolution[], connectors: ConnectorReadiness[] }` | FR-010~015、FR-023 |
-| `spaces.createFromTemplate` | `{ request_id, template_id, version, name, goal, instructions, project_dir?, role_templates, extra_agents, extra_skills }` | `{ ok, space_id }`，或 `{ ok: false, code: 'refs_not_ready' \| 'project_dir_required' \| 'project_dir_invalid', items? }` | FR-022/030/032/033 |
+| `spaces.createFromTemplate` | `{ request_id, template_id, version, name, goal, instructions, project_dir?, role_templates, extra_agents, extra_skills }` | `{ ok, space_id }`，或 `{ ok: false, code: 'refs_not_ready' \| 'project_dir_invalid', items? }`；不传 `project_dir` 时使用空间内部工作目录 | FR-022/030/032/033 |
 | `autoTasks.create`（扩展） | 在现有入参上增加 `template_origin?`、`requirements?` | 现有返回；`request_id` 重复时返回已有的任务 | FR-022/041 |
 | `autoTasks.setEnabled`（扩展） | 不变 | 模板任务复查不通过时返回 `{ ok: false, code: 'requirements_not_ready', items }`；单次任务已过期时返回 `code: 'one_time_expired'` | FR-024/050 |
 | `autoTasks.runNow`（扩展） | 不变 | 同上 | FR-050 |

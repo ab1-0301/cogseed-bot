@@ -19862,6 +19862,7 @@ body:has(#panel-settings.active) .main-top-actions {
   align-items: flex-start;
   width: 100%;
   max-width: 400px;
+  min-height: 126px;
   gap: 12px;
   padding: var(--space-4);
   text-align: left;
@@ -19899,8 +19900,10 @@ body:has(#panel-settings.active) .main-top-actions {
 .auto-tpl-card-body {
   display: flex;
   flex-direction: column;
+  flex: 1;
   gap: 4px;
   min-width: 0;
+  min-height: 92px;
 }
 .auto-tpl-card-name {
   display: -webkit-box;
@@ -19916,6 +19919,7 @@ body:has(#panel-settings.active) .main-top-actions {
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  min-height: 36px;
   font-size: 12px;
   line-height: 1.5;
   color: var(--muted);
@@ -19923,11 +19927,13 @@ body:has(#panel-settings.active) .main-top-actions {
 .auto-tpl-card-meta {
   display: inline-flex;
   align-items: center;
-  margin-top: 2px;
+  min-height: 18px;
+  margin-top: auto;
   font-family: inherit;
   font-size: inherit;
   color: var(--muted);
 }
+.auto-tpl-card-meta.is-placeholder { visibility: hidden; }
 /* Project-detail auto card hint */
 .project-auto-hint {
   margin-top: 8px;

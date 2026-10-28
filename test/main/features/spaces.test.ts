@@ -797,16 +797,23 @@ describe('spaces › createSpaceFromTemplate（S5 Hub 空间模板）', () => {
     expect(await s.listSpaces(TEST_UID)).toEqual([]);
   });
 
-  it('requires a project dir when the template says so, and rejects dangerous roots', async () => {
+  it('treats the local project dir as optional even for legacy required templates, and rejects dangerous roots when provided', async () => {
     const s = await loadSpaces();
     const required = { template_id: 'ws-tpl-a', name: 'x', version: '1', project_dir: 'required' as const };
-    expect(await s.createSpaceFromTemplate(TEST_UID, input({ template: required }))).toMatchObject({ ok: false, code: 'project_dir_required' });
-    const bad = await s.createSpaceFromTemplate(TEST_UID, input({ template: required, project_dir: os.homedir() }));
+    const withoutFolder = await s.createSpaceFromTemplate(TEST_UID, input({ template: required }));
+    expect(withoutFolder.ok).toBe(true);
+    if (withoutFolder.ok) expect(withoutFolder.space.project_dir).toBeUndefined();
+    const bad = await s.createSpaceFromTemplate(TEST_UID, input({ template: required, project_dir: os.homedir(), request_id: 'req_0002' }));
     expect(bad.ok).toBe(false);
     // 用户自己的项目目录在数据根之外（数据根内的目录会被当成危险根拒绝）。
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-tpl-proj-'));
     try {
-      const good = await s.createSpaceFromTemplate(TEST_UID, input({ template: required, project_dir: dir, request_id: 'req_0002' }));
+      const good = await s.createSpaceFromTemplate(TEST_UID, input({
+        template: required,
+        name: '竞品研究-绑定目录',
+        project_dir: dir,
+        request_id: 'req_0003',
+      }));
       expect(good.ok).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

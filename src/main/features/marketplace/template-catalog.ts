@@ -217,7 +217,10 @@ function connectorTypesOf(raw: unknown): string[] {
 function projectDirOf(raw: unknown): TemplateProjectDirRequirement | null {
   // Frozen contract omits this key for `none`.
   if (raw === undefined || raw === null || raw === '') return 'none';
-  return raw === 'required' || raw === 'optional' || raw === 'none' ? raw : null;
+  // The client always treats a local folder as optional. Keep accepting the
+  // frozen Hub `required` value so older published templates remain usable.
+  if (raw === 'required') return 'optional';
+  return raw === 'optional' || raw === 'none' ? raw : null;
 }
 
 /** Hub 的身份字段是 `content_id`；客户端内部统一叫 `template_id`，只在这一层做映射。 */

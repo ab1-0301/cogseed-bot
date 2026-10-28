@@ -814,7 +814,9 @@ function _autoHubCardsHtml() {
           ? t('auto.hub_tpl_needs_update')
           : t('auto.hub_unusable')))
       : '';
-    const meta = blockedText ? `<span class="auto-tpl-card-meta">${escapeHtml(blockedText)}</span>` : '';
+    const meta = blockedText
+      ? `<span class="auto-tpl-card-meta">${escapeHtml(blockedText)}</span>`
+      : '<span class="auto-tpl-card-meta is-placeholder" aria-hidden="true">&nbsp;</span>';
     return `<button type="button" class="auto-tpl-card ui-resource-card" data-auto-tpl="hub:${escapeHtml(id)}"${tpl.creatable === false ? ' disabled' : ''}>`
       + `<span class="auto-tpl-card-ico">${iconHtml('clipboard-list', 'auto-tpl-ico')}</span>`
       + `<span class="auto-tpl-card-body">`
@@ -857,6 +859,18 @@ function _autoApplyTemplate(tplId) {
 // ─── S5：从 Hub 任务模板新建 ───────────────────────────────────────────
 
 const _AUTO_FILL_RE = /【[^】]*】/g;
+
+function _autoHubFillLabel(tpl, id) {
+  const fill = (Array.isArray(tpl && tpl.fill_ins) ? tpl.fill_ins : []).find((item) => item && item.id === id);
+  if (!fill) return id;
+  const lang = typeof getLang === 'function' ? getLang() : 'zh';
+  return (String(lang).startsWith('en') && fill.label_en) || fill.label_zh || id;
+}
+
+/** Hub wire format uses {{id}}; the editor and its validation use the visible 【label】 token. */
+function _autoTemplateDisplayText(tpl, value) {
+  return String(value || '').replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (_, id) => `【${_autoHubFillLabel(tpl, id)}】`);
+}
 
 function _autoFillIns(text) {
   const out = [];
@@ -930,6 +944,7 @@ async function _autoApplyHubTemplate(templateId) {
   }
   if (res.blocked_reason === 'content_too_long') { await uiAlert(t('auto.tpl_too_long')); return; }
   const tpl = res.template || {};
+  const content = _autoTemplateDisplayText(tpl, tpl.content);
   openAutoTaskDialog({});
   _taskTplCtx = { template: tpl, risk: Array.isArray(res.risk) ? res.risk : [], requestId: _autoNewRequestId() };
   _autoCurrentRecipient = tpl.execution_agent
@@ -942,15 +957,15 @@ async function _autoApplyHubTemplate(templateId) {
       type: 'use', kind: r.kind === 'agent' ? 'agent' : 'skill', id: r.id, name: r.id,
     })),
     ...(tpl.connector_types || []).map((id) => ({ type: 'use', kind: 'connector', id, name: id })),
-    { type: 'text', text: String(tpl.content || '') },
+    { type: 'text', text: content },
   ];
   const text = (typeof chatUseTextFromMessageParts === 'function')
     ? chatUseTextFromMessageParts(parts)
-    : String(tpl.content || '');
-  _autoSetComposerValue(text || String(tpl.content || ''));
+    : content;
+  _autoSetComposerValue(text || content);
   const titleInput = document.getElementById('auto-title-input');
   if (titleInput) {
-    titleInput.value = String(tpl.title || '');
+    titleInput.value = _autoTemplateDisplayText(tpl, tpl.title);
     if (typeof window.enforceNameLimitOnControl === 'function') window.enforceNameLimitOnControl(titleInput);
   }
   const sched = tpl.schedule || { type: 'daily', hour: 9, minute: 0 };
@@ -1155,7 +1170,7 @@ function _autoRenderTemplates(container, opts = {}) {
     const desc = escapeHtml(t('auto.tpl.' + tpl.id + '.desc'));
     const meta = (!isBlank && tpl.schedule)
       ? `<span class="auto-tpl-card-meta">${escapeHtml(_autoFormatSummary({ schedule: tpl.schedule }))}</span>`
-      : '';
+      : '<span class="auto-tpl-card-meta is-placeholder" aria-hidden="true">&nbsp;</span>';
     return `<button type="button" class="auto-tpl-card ui-resource-card${isBlank ? ' is-blank' : ''}" data-auto-tpl="${escapeHtml(tpl.id)}">`
       + `<span class="auto-tpl-card-ico">${iconHtml(tpl.icon, 'auto-tpl-ico')}</span>`
       + `<span class="auto-tpl-card-body">`
@@ -2801,6 +2816,7 @@ if (typeof module !== 'undefined' && typeof module.exports === 'object') {
     _autoTaskMessagePreviewHtml,
     _autoComposerValueForTask,
     _autoPersistableMessageParts,
+    _autoTemplateDisplayText,
     _AUTO_TEMPLATES,
   };
 }

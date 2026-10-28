@@ -48,7 +48,8 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
   it('prefills the create dialog: {{id}} placeholders become 【label】 and remaining ones are listed with locate links', () => {
     const open = slice('async function _openCreateFromHub(templateId)', '/** Hub 模板的创建');
     expect(open).toContain("_invoke('templates.catalog.detail', { type: 'workspace', template_id: templateId })");
-    expect(open).toContain('`【${_hubFillLabel(tpl, id)}】`');
+    expect(open).toContain('_hubDisplayText(tpl, [tpl.goal, tpl.instructions]');
+    expect(open).toContain('_createName = _hubDisplayText(tpl, tpl.name)');
     expect(open).toContain('requestId: _newRequestId()');
     const hint = slice('function _hubFillHintInner()', 'function _hubChipTag');
     expect(hint).toContain('data-ws="locate-fill"');
@@ -60,12 +61,13 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
     expect(ws).toContain("const hint = root.querySelector('[data-ws=\"hub-fill-hint\"]');");
   });
 
-  it('requires the project folder when the template says so', () => {
+  it('keeps the local project folder optional and explains the internal workspace fallback', () => {
     const create = slice('async function _createSpaceFromHub()', 'async function _finishCreate');
-    expect(create).toContain("tpl.project_dir === 'required' && !_createProjectDir");
-    expect(create).toContain("_t('ws.hub_project_dir_required'");
+    expect(create).not.toContain("tpl.project_dir === 'required' && !_createProjectDir");
     const modal = slice('function _renderCreateModal()', 'function _renderCreateAgentModal');
-    expect(modal).toContain("_createHub.template.project_dir === 'required'");
+    expect(modal).toContain("_t('ws.project_dir_label'");
+    expect(modal).toContain("_t('ws.project_dir_optional_hint'");
+    expect(modal).not.toContain("_createHub.template.project_dir === 'required'");
   });
 
   it('requires frozen config connector prerequisites to be ready', () => {
@@ -92,7 +94,8 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
 
   it('marks not-installed and unavailable abilities on the chips', () => {
     const modal = slice('function _renderCreateModal()', 'function _renderCreateAgentModal');
-    expect(modal).toContain('_hubChipTag(k, o.id)');
+    expect(modal).toContain('_createAbilityChips(k, cap[k].picked)');
+    expect(ws).toContain('_hubChipTag(kind, o.id)');
     expect(ws).toContain("_t('ws.not_installed', '未安装')");
   });
 
@@ -104,7 +107,7 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
   });
 
   it('every new string exists in all four locales', () => {
-    const keys = [...new Set([...ws.matchAll(/_t\('((?:ws\.(?:hub_[a-z_]+|not_installed|unavailable|what_space|origin|origin_value|project_dir_label_required)))'/g)].map((m) => m[1]))];
+    const keys = [...new Set([...ws.matchAll(/_t\('((?:ws\.(?:hub_[a-z_]+|not_installed|unavailable|what_space|origin|origin_value|project_dir_label|project_dir_optional_hint|more_items)))'/g)].map((m) => m[1]))];
     expect(keys.length).toBeGreaterThanOrEqual(15);
     const install = fs.readFileSync(path.join(root, 'modules/template-install.js'), 'utf8');
     const tplKeys = [...new Set([...install.matchAll(/_t\('(templates\.[a-z_]+)'/g)].map((m) => m[1]))];

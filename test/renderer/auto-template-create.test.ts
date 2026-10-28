@@ -26,7 +26,9 @@ describe('S5 › 从 Hub 任务模板新建', () => {
     expect(auto).toContain('chatUseTextFromMessageParts(parts)');
     expect(auto).toContain("kind: r.kind === 'agent' ? 'agent' : 'skill', id: r.id, name: r.id");
     expect(auto).toContain("kind: 'connector', id, name: id");
-    expect(auto).toContain("_autoSetComposerValue(text || String(tpl.content || ''))");
+    expect(auto).toContain('const content = _autoTemplateDisplayText(tpl, tpl.content);');
+    expect(auto).toContain('_autoSetComposerValue(text || content)');
+    expect(auto).toContain('`【${_autoHubFillLabel(tpl, id)}】`');
   });
 
   it('blocks create while the template still has fill-ins and selects the first one', () => {

@@ -49,7 +49,7 @@
 | `min_app_version` | 高于当前客户端版本时可见但不可创建（FR-004） |
 | `name`、`goal`、`instructions` | `instructions` 里可以有【…】留空处 |
 | `fill_ins[]` | `{ id, label_zh, label_en?, hint? }`；只用来生成提示文字 |
-| `project_dir` | `'required' \| 'optional' \| 'none'` |
+| `project_dir` | 线上兼容值为 `'required' \| 'optional' \| 'none'`；客户端映射时将 `required` 降级为 `optional`，未选外部目录就使用空间内部工作目录 |
 | `role_templates[]`、`extra_agents[]`、`extra_skills[]` | TemplateRef |
 
 ## TaskTemplate（映射后的客户端结构）

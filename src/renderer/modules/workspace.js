@@ -80,7 +80,7 @@
     }
   }
 
-  /** 业务动作留桩：弹一个「待接入」轻提示，不碰任何后端。 */
+  /** 工作空间页的轻提示：只展示业务结果，不泄露开发阶段文案。 */
   function _stub(label) {
     let toast = document.getElementById('ws-toast');
     if (!toast) {
@@ -89,10 +89,7 @@
       toast.className = 'ws-toast';
       document.body.appendChild(toast);
     }
-    toast.textContent = _t('ws.stub_message', '{action}：{status}', {
-      action: label || _t('ws.feature', '该功能'),
-      status: _t('ws.stub_ready', 'UI 壳已就位，功能待接入'),
-    });
+    toast.textContent = label || _t('ws.feature', '该功能');
     toast.classList.add('show');
     clearTimeout(toast._timer);
     toast._timer = setTimeout(() => toast.classList.remove('show'), 1800);
@@ -1179,9 +1176,13 @@
     return (lang.startsWith('en') && f.label_en) || f.label_zh || id;
   }
 
+  function _hubDisplayText(tpl, value) {
+    return String(value || '').replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (_, id) => `【${_hubFillLabel(tpl, id)}】`);
+  }
+
   function _hubRemainingFills() {
     if (!_createHub) return [];
-    const text = String(_createInstruction || '');
+    const text = `${String(_createName || '')}\n${String(_createInstruction || '')}`;
     return (_createHub.template.fill_ins || [])
       .map((f) => _hubFillLabel(_createHub.template, f.id))
       .filter((label, i, arr) => arr.indexOf(label) === i && text.includes(`【${label}】`));
@@ -1192,7 +1193,7 @@
     const risk = (_createHub && _createHub.risk) || [];
     const parts = [];
     if (left.length) {
-      parts.push(`<span>${escapeHtml(_t('ws.hub_fill_left', '还有 {count} 处待补充：', { count: left.length }))}${left.map((label) => `<button type="button" class="ws-fill-link" data-ws="locate-fill" data-fill="${escapeHtml(label)}">${escapeHtml(label)}</button>`).join('、')}<small>${escapeHtml(_t('ws.hub_fill_note', '点名字定位到指令里；没改完也可以创建'))}</small></span>`);
+      parts.push(`<span>${escapeHtml(_t('ws.hub_fill_left', '还有 {count} 处待补充：', { count: left.length }))}${left.map((label) => `<button type="button" class="ws-fill-link" data-ws="locate-fill" data-fill="${escapeHtml(label)}">${escapeHtml(label)}</button>`).join('、')}<small>${escapeHtml(_t('ws.hub_fill_note', '点名称定位；可先创建，进入空间后继续补充'))}</small></span>`);
     }
     if (risk.length) {
       parts.push(`<span class="ws-hub-risk">${escapeHtml(_t('ws.hub_risk', '模板里有 {count} 处内容需要留意，请确认后再创建：', { count: risk.length }))}${risk.slice(0, 3).map((r) => `<q>${escapeHtml(r.text)}</q>`).join('')}</span>`);
@@ -1269,12 +1270,11 @@
       return;
     }
     const tpl = res.template;
-    const body = [tpl.goal, tpl.instructions].filter(Boolean).join('\n\n')
-      .replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (_, id) => `【${_hubFillLabel(tpl, id)}】`);
+    const body = _hubDisplayText(tpl, [tpl.goal, tpl.instructions].filter(Boolean).join('\n\n'));
     _createTemplate = null;
     _createScenario = null;
     _createHub = { template: tpl, risk: Array.isArray(res.risk) ? res.risk : [], requestId: _newRequestId(), missing: new Set(), unavailable: new Map() };
-    _createName = tpl.name || '';
+    _createName = _hubDisplayText(tpl, tpl.name);
     _createInstruction = body;
     _createProjectDir = null;
     _abilityPicks = {
@@ -1297,12 +1297,6 @@
     const tpl = ctx.template;
     const name = String(_createName || '').trim();
     if (!name) { _stub(_t('ws.name_required', '请填写空间名称')); return; }
-    if (tpl.project_dir === 'required' && !_createProjectDir) {
-      _stub(_t('ws.hub_project_dir_required', '这个模板需要选择本地项目目录。'));
-      const picker = document.querySelector('[data-ws="pick-project-dir"]');
-      if (picker) picker.focus();
-      return;
-    }
     if (!window.TemplateInstall) { _stub(_hubErrorText('server_error')); return; }
     const resolution = await _refreshHubResolution();
     if (!resolution) { _stub(_hubErrorText('server_error')); return; }
@@ -1337,7 +1331,7 @@
       for (let i = 0; i < 50; i++) {
         const res = await _invoke('spaces.createFromTemplate', {
           request_id: ctx.requestId,
-          template: { template_id: tpl.template_id, name: tpl.name, version: tpl.version, project_dir: tpl.project_dir },
+          template: { template_id: tpl.template_id, name: _hubDisplayText(tpl, tpl.name), version: tpl.version, project_dir: tpl.project_dir },
           name: name0,
           instructions: String(_createInstruction || '').trim(),
           ...(_createProjectDir ? { project_dir: _createProjectDir } : {}),
@@ -2596,6 +2590,15 @@
     </div>`;
   }
 
+  function _configAbilityChips(kind, names) {
+    if (!names.length) return `<em>${_t('ws.not_selected', '未选择')}</em>`;
+    const max = kind === 'role' ? 3 : kind === 'task' ? 1 : 2;
+    const shown = names.slice(0, max);
+    const rest = names.length - shown.length;
+    return shown.map((name, i) => `<span>${kind === 'role' && i === 0 ? `<b class="ws-chip-tag">${_t('ws.primary_mark', '主')}</b>` : ''}${escapeHtml(name)}</span>`).join('')
+      + (rest > 0 ? `<span class="ws-chip-more" aria-label="${escapeHtml(_t('ws.more_items', '还有 {count} 项', { count: rest }))}">+${rest}</span>` : '');
+  }
+
   function _renderConfigDrawer(sp) {
     const cap = {
       role: { label: _t('ws.kind_role', '角色'), icon: 'users' },
@@ -2639,18 +2642,18 @@
               <div class="ws-config-ability-icon">${_icon(cap[k].icon, 'ui-icon')}</div>
               <div class="ws-config-ability-content">
                 <div class="ws-config-ability-title"><strong>${cap[k].label}</strong><span>${pick[k].length}</span></div>
-                <div class="ws-config-ability-chips">${pick[k].length ? pick[k].map((n, i) => `<span>${k === 'role' && i === 0 ? `<b class="ws-chip-tag">${_t('ws.primary_mark', '主')}</b>` : ''}${escapeHtml(n)}</span>`).join('') : `<em>${_t('ws.not_selected', '未选择')}</em>`}</div>
+                <div class="ws-config-ability-chips">${_configAbilityChips(k, pick[k])}</div>
               </div>
               ${window.uiButton({ label: _t('ws.adjust', '调整'), size: 'sm', className: 'ws-ability-edit', attrs: { 'data-ws': k === 'role' ? 'edit-role' : 'edit-ability', 'data-kind': k } })}
             </div>`).join('')}
         </section>
-        <section><label>${_t('ws.main_skill', '主 Skill')}</label>
+        <section class="ws-config-inline"><label>${_t('ws.main_skill', '主 Skill')}</label>
           <div class="ws-config-row">
             <span class="ws-config-value">${mainSkill ? escapeHtml(mainSkill.name) : _t('ws.no_main_skill', '未设置')}</span>
             ${window.uiButton({ label: _t('ws.choose', '选择'), size: 'sm', attrs: { 'data-ws': 'pick-main-skill' } })}
           </div>
         </section>
-        <section><label>${_t('ws.invalid_refs', '失效引用')}</label>
+        <section class="ws-config-inline"><label>${_t('ws.invalid_refs', '失效引用')}</label>
           <div class="ws-config-row">
             <span class="ws-config-value">${invalidCount ? `${invalidCount} ${_t('ws.invalid_items', '项')}` : _t('ws.no_invalid', '无失效引用')}</span>
             ${invalidCount ? window.uiButton({ label: _t('ws.prune', '清理'), size: 'sm', attrs: { 'data-ws': 'prune-invalid' } }) : ''}
@@ -2661,7 +2664,7 @@
           const origin = _spaceOrigins.get(sp.space_id);
           if (!origin) return '';
           const date = String(origin.created_at || '').slice(0, 10);
-          return `<section><label>${_t('ws.origin', '来源')}</label>
+          return `<section class="ws-config-inline"><label>${_t('ws.origin', '来源')}</label>
             <div class="ws-config-row"><span class="ws-config-value" data-ws-origin="${escapeHtml(origin.template_id)}">${escapeHtml(_t('ws.origin_value', '由「{name}」模板创建 · {date}', { name: origin.template_name || origin.template_id, date }))}</span></div>
           </section>`;
         })()}
@@ -2686,6 +2689,15 @@
     return [...bundle, ...manual];
   }
 
+  function _createAbilityChips(kind, picked) {
+    if (!picked.length) return `<i>${_t('ws.not_selected', '未选择')}</i>`;
+    const max = kind === 'role' ? 3 : kind === 'task' ? 2 : 3;
+    const shown = picked.slice(0, max);
+    const rest = picked.length - shown.length;
+    return shown.map((o, i) => `<i>${kind === 'role' && i === 0 ? `<b class="ws-chip-tag">${_t('ws.primary_mark', '主')}</b>` : ''}${escapeHtml(o.name)}${_hubChipTag(kind, o.id)}</i>`).join('')
+      + (rest > 0 ? `<span class="ws-chip-more" aria-label="${escapeHtml(_t('ws.more_items', '还有 {count} 项', { count: rest }))}">+${rest}</span>` : '');
+  }
+
   function _renderCreateModal() {
     const tpl = _templates.find((t) => t.templateId === _createTemplate) || null;
     const cap = {
@@ -2698,7 +2710,7 @@
     <div class="ui-modal-overlay ws-scrim" data-ws="close-create">
       <section class="ui-modal ui-modal--lg ws-dialog" role="dialog" aria-modal="true" data-ws="noop">
         <header class="ui-modal__header ws-dialog-head">
-          <div><h2>${_t('ws.new_space', '新建空间')}</h2>${tpl || _createHub ? `<span>${escapeHtml(_t('ws.template_suffix', '{name}模板', { name: tpl ? tpl.name : _createHub.template.name }))}</span>` : ''}</div>
+          <div><h2>${_t('ws.new_space', '新建空间')}</h2>${tpl || _createHub ? `<span>${escapeHtml(_t('ws.template_suffix', '{name}模板', { name: tpl ? tpl.name : _hubDisplayText(_createHub.template, _createHub.template.name) }))}</span>` : ''}</div>
           ${window.uiIconButton({ label: _t('ws.close', '关闭'), icon: 'x', attrs: { 'data-ws': 'close-create' } })}
         </header>
         <div class="ui-modal__body ws-dialog-body">
@@ -2706,9 +2718,7 @@
           <div class="ws-form-grid">
             <label class="full"><span>${_t('ws.space_name', '空间名称')} <em>${_t('ws.required', '必填')}</em></span>
               ${_formInput({ id: 'ws-create-name', value: _createName, placeholder: _t('ws.space_name_ph', '请输入空间名称'), attrs: { 'data-ws': 'create-name', maxlength: '60', autocomplete: 'off', spellcheck: 'false', 'aria-label': _t('ws.space_name', '空间名称') } })}</label>
-            <label class="full"><span>${_createHub && _createHub.template.project_dir === 'required'
-              ? `${_t('ws.project_dir_label_required', '本地项目目录')} <em>${_t('ws.required', '必填')}</em>`
-              : _t('ws.project_dir_label', '本地项目目录（可选）')}</span>
+            <label class="full"><span>${_t('ws.project_dir_label', '本地项目目录（可选）')}</span>
               <div class="ws-import-picker" data-ws="pick-project-dir" role="button" tabindex="0"
                 title="${escapeHtml(_t('ws.project_dir_pick', '选择本地项目目录'))}">
                 <span class="ws-import-icon">${_icon('folder', 'ui-icon')}</span>
@@ -2718,6 +2728,7 @@
                      <span class="ws-import-change">${escapeHtml(_t('ws.project_dir_change', '更换'))}</span>`
                   : `<span class="ws-import-pick">${escapeHtml(_t('ws.project_dir_pick_short', '选择文件夹'))}</span>`}
               </div>
+              <small class="ws-project-dir-hint">${escapeHtml(_t('ws.project_dir_optional_hint', '不选择时，将使用 CogSeed 为该空间创建的内部工作目录。'))}</small>
             </label>
             <div class="ws-tool-strip">
               <div class="ws-tool-strip-head"><strong>${_t('ws.collaborating_agents', '可协作 AI 工具 Agent')}</strong><small>${_t('ws.collaborating_agents_hint', '任务中可通过 @ 明确调用')}</small></div>
@@ -2730,23 +2741,25 @@
                   : escapeHtml(_t('ws.no_local_agent', '未检测到本机 Agent')),
               })}
             </div>
-            <label class="full instruction"><span>${_t('ws.default_goal', '默认目标/指令')} <em>0 / 500</em></span>
+            <label class="full instruction"><span>${_t('ws.default_goal', '默认目标/指令')} <em>${String(_createInstruction || '').length} / ${_createHub ? 4000 : 500}</em></span>
               ${_formTextarea({ id: 'ws-create-instruction', value: _createInstruction, placeholder: _t('ws.instruction_ph', '填写空间的背景、目标、工作方式、输出要求等'), attrs: { 'data-ws': 'create-instruction', maxlength: _createHub ? '4000' : '500', rows: _createHub ? '6' : '4', 'aria-label': _t('ws.default_goal', '默认目标/指令') } })}</label>
             ${_createHub ? `<div class="full ws-hub-fill-hint" data-ws="hub-fill-hint" aria-live="polite">${_hubFillHintInner()}</div>` : ''}
           </div>
-          <div class="ws-cap-heading">
-            <div><h3>${_t('ws.ability_config', '能力配置')}</h3><p>${tpl ? _t('ws.template_synced_hint', '空间模板已同步预置指令与推荐能力，可按需调整。') : _t('ws.custom_ability_hint', '角色、Task Agent 与 Skill 均为可选，可按需添加。')}</p></div>
-          </div>
-          <div class="ws-cap-list">
-            ${Object.keys(cap).map((k) => `
-              <div class="ws-cap-row">
-                <div class="ws-cap-icon">${_icon(k === 'role' ? 'users' : k === 'task' ? 'terminal' : 'sparkles', 'ui-icon')}</div>
-                <div class="ws-cap-main">
-                  <div class="ws-cap-top"><strong>${cap[k].label}</strong><span>${cap[k].picked.length}</span></div>
-                  <div class="ws-chips">${cap[k].picked.length ? cap[k].picked.map((o, i) => `<i>${k === 'role' && i === 0 ? `<b class="ws-chip-tag">${_t('ws.primary_mark', '主')}</b>` : ''}${escapeHtml(o.name)}${_hubChipTag(k, o.id)}</i>`).join('') : `<i>${_t('ws.not_selected', '未选择')}</i>`}</div>
-                </div>
-                ${window.uiButton({ label: _t('ws.adjust', '调整'), size: 'sm', attrs: { 'data-ws': 'open-ability', 'data-kind': k } })}
-              </div>`).join('')}
+          <div class="ws-dialog-capabilities">
+            <div class="ws-cap-heading">
+              <div><h3>${_t('ws.ability_config', '能力配置')}</h3><p>${tpl || _createHub ? _t('ws.template_synced_hint', '空间模板已同步预置指令与推荐能力，可按需调整。') : _t('ws.custom_ability_hint', '角色、Task Agent 与 Skill 均为可选，可按需添加。')}</p></div>
+            </div>
+            <div class="ws-cap-list">
+              ${Object.keys(cap).map((k) => `
+                <div class="ws-cap-row">
+                  <div class="ws-cap-icon">${_icon(k === 'role' ? 'users' : k === 'task' ? 'terminal' : 'sparkles', 'ui-icon')}</div>
+                  <div class="ws-cap-main">
+                    <div class="ws-cap-top"><strong>${cap[k].label}</strong><span>${cap[k].picked.length}</span></div>
+                    <div class="ws-chips">${_createAbilityChips(k, cap[k].picked)}</div>
+                  </div>
+                  ${window.uiButton({ label: _t('ws.adjust', '调整'), size: 'sm', attrs: { 'data-ws': 'open-ability', 'data-kind': k } })}
+                </div>`).join('')}
+            </div>
           </div>
           `}
         </div>
@@ -2846,18 +2859,14 @@
     </div>`;
   }
 
-  /** 角色 tab 专用网格：已选按 picks 顺序（第 1 个 = 主角色）展示并带「主/副」徽标，
-   *  副角色卡提供「设为主」按钮；未选角色列在其后。卡片用 div 承载（内含按钮，
-   *  避免 button 嵌套），点击卡片 = 勾选/取消，与 task/skill 交互一致。 */
+  /** 角色 tab 专用网格：始终保持目录顺序，勾选后只在原位标记主/副角色。
+   *  picks 仍是有序的（第 1 个 = 主角色）；副角色可「设为主」。 */
   function _renderRoleOptionGrid(list, picked) {
-    const pickedSet = new Set(picked);
-    const byId = new Map(list.map((o) => [o.id, o]));
-    const pickedItems = picked.map((id) => byId.get(id)).filter(Boolean);
-    const availItems = list.filter((o) => !pickedSet.has(o.id));
-    if (!pickedItems.length && !availItems.length) {
+    if (!list.length) {
       return window.uiEmptyState({ kind: 'quiet', title: _t('ws.no_role_templates', '暂无可用模板') });
     }
-    const card = (o, idx) => {
+    const card = (o) => {
+      const idx = picked.indexOf(o.id);
       const isPicked = idx >= 0;
       const isPrimary = isPicked && idx === 0;
       return `
@@ -2867,11 +2876,7 @@
         ${isPicked && !isPrimary ? window.uiButton({ label: _t('ws.make_primary', '设为主'), size: 'sm', className: 'ws-role-primary-btn', attrs: { 'data-ws': 'make-primary', 'data-id': o.id } }) : ''}
       </div>`;
     };
-    const pickedHtml = pickedItems.map((o, i) => card(o, i)).join('');
-    const availHtml = availItems.map((o) => card(o, -1)).join('');
-    return `
-      ${pickedHtml ? `<div class="ws-role-group-label">${_t('ws.role_picked_group', '已选（第 1 个为主角色）')}</div><div class="ws-option-grid">${pickedHtml}</div>` : ''}
-      ${availHtml ? `<div class="ws-role-group-label">${_t('ws.role_avail_group', '全部角色模板')}</div><div class="ws-option-grid">${availHtml}</div>` : ''}`;
+    return `<div class="ws-option-grid">${list.map(card).join('')}</div>`;
   }
 
   // ── 空间设置抽屉配套：能力调整 / 主技能 / 失效清理 / 重命名 ─────────────
@@ -3549,7 +3554,11 @@
     }));
     // 表单输入持久化（调整能力会 _reRender，避免已填名称/指令被重置）
     const cnInput = root.querySelector('[data-ws="create-name"]');
-    if (cnInput) cnInput.addEventListener('input', () => { _createName = cnInput.value; });
+    if (cnInput) cnInput.addEventListener('input', () => {
+      _createName = cnInput.value;
+      const hint = root.querySelector('[data-ws="hub-fill-hint"]');
+      if (hint) hint.innerHTML = _hubFillHintInner();
+    });
     // 本地项目目录：选择 / 清除（整行为可点击选择区；取消对话框 → 保持未选择，不报错）
     root.querySelectorAll('[data-ws="pick-project-dir"]').forEach((el) => el.addEventListener('click', async () => {
       const res = await _invoke('common.pickDirectory', { title: _t('ws.project_dir_pick', '选择本地项目目录') });
@@ -3585,12 +3594,13 @@
     root.addEventListener('click', (e) => {
       const link = e.target && e.target.closest ? e.target.closest('[data-ws="locate-fill"]') : null;
       if (!link) return;
-      const ta = root.querySelector('[data-ws="create-instruction"]');
-      if (!ta) return;
       const token = `【${link.dataset.fill}】`;
-      const at = ta.value.indexOf(token);
-      ta.focus();
-      if (at >= 0) ta.setSelectionRange(at, at + token.length);
+      const controls = [root.querySelector('[data-ws="create-name"]'), root.querySelector('[data-ws="create-instruction"]')].filter(Boolean);
+      const control = controls.find((el) => String(el.value || '').includes(token)) || controls[0];
+      if (!control) return;
+      const at = String(control.value || '').indexOf(token);
+      control.focus();
+      if (at >= 0) control.setSelectionRange(at, at + token.length);
     });
     // 基础 Agent 多选弹窗（新建空间内；勾选即时生效，保存=关闭）
     root.querySelectorAll('[data-ws="edit-create-agent"]').forEach((el) => el.addEventListener('click', () => { _createAgentOpen = true; _reRender(); }));
@@ -3614,7 +3624,7 @@
     root.querySelectorAll('[data-ws="save-create-agent"]').forEach((el) => el.addEventListener('click', () => { _createAgentOpen = false; _reRender(); }));
     root.querySelectorAll('[data-ws="clear-create-agent"]').forEach((el) => el.addEventListener('click', () => { _createBaseAgents = []; _createAgentTouched = true; _reRender(); }));
 
-    // 所有「功能待接入」桩（创建/能力选择已接真，走 confirm-create/toggle-ability/save-ability）
+    // 其余占位动作统一给出当前业务提示。
     root.querySelectorAll('[data-ws^="stub-"]').forEach((el) => el.addEventListener('click', () => _stub(_stubLabel(el))));
   }
 

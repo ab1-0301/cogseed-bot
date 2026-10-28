@@ -65,6 +65,7 @@ interface TemplateBase {
   fill_ins: TemplateFillIn[];
 }
 
+/** `required` remains a wire-compatibility value; the client maps it to `optional`. */
 export type TemplateProjectDirRequirement = 'required' | 'optional' | 'none';
 
 export interface WorkspaceTemplate extends TemplateBase {

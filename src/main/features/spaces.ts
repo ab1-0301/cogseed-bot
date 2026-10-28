@@ -921,7 +921,7 @@ export interface CreateSpaceFromTemplateInput {
 
 export type CreateSpaceFromTemplateResult =
   | { ok: true; space: Space; reused?: true }
-  | { ok: false; code: 'invalid_request' | 'refs_not_ready' | 'project_dir_required' | SpaceError; items?: RefResolution[] };
+  | { ok: false; code: 'invalid_request' | 'refs_not_ready' | SpaceError; items?: RefResolution[] };
 
 /**
  * 用 Hub 空间模板建空间：一次调用完成「建空间 + 写资源 + 写来源」。
@@ -961,8 +961,6 @@ async function _createSpaceFromTemplateLocked(
     const space = await getSpace(uid, existing);
     if (space) return { ok: true, space, reused: true };
   }
-  if (input.template.project_dir === 'required' && !input.project_dir) return { ok: false, code: 'project_dir_required' };
-
   const roleRefs = (input.role_templates || []).slice(0, 3);
   const agentRefs = input.extra_agents || [];
   const skillRefs = input.extra_skills || [];
