@@ -8956,6 +8956,8 @@
   "composer.a2a.question_required": "連絡先への質問を入力してください。メンションや引用だけでは送信されません。",
   "contacts.not_discoverable": "相手は新しい連絡先の申請を受け付けていません。",
   "contacts.request_failed": "申請を送信できませんでした。しばらくしてから再度お試しください。",
+"contacts.lookup_quota_exceeded": "本日の検索回数を使い切りました。明日またお試しください。",
+"contacts.lookup_failed": "検索に失敗しました。しばらくしてから再度お試しください。",
   "contacts.conversation_choice_title": "会話を開始",
   "contacts.conversation_choice_mode": "開始方法を選択",
   "contacts.conversation_new": "新しい会話を作成",

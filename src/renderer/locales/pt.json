@@ -8956,6 +8956,8 @@
   "composer.a2a.question_required": "Digite uma pergunta para o contato. Uma menção ou citação sozinha não será enviada.",
   "contacts.not_discoverable": "Esta pessoa não aceita novos pedidos de contato.",
   "contacts.request_failed": "Não foi possível enviar o pedido. Tente novamente.",
+"contacts.lookup_quota_exceeded": "O limite diário de buscas acabou. Tente novamente amanhã.",
+"contacts.lookup_failed": "A busca falhou. Tente novamente.",
   "contacts.conversation_choice_title": "Iniciar conversa",
   "contacts.conversation_choice_mode": "Escolha como iniciar",
   "contacts.conversation_new": "Criar nova conversa",

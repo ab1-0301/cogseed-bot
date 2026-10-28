@@ -473,7 +473,17 @@
     if (typeof root.uiPrompt !== 'function') return;
     const phone = await root.uiPrompt(tr('contacts.add_prompt', '输入对方手机号'), '');
     if (!phone) return;
-    const lookup = typeof api.lookupByPhone === 'function' ? await api.lookupByPhone(phone) : null;
+    let lookup = null;
+    try {
+      lookup = typeof api.lookupByPhone === 'function' ? await api.lookupByPhone(phone) : null;
+    } catch (err) {
+      const code = err && err.code;
+      const message = code === 'LOOKUP_QUOTA_EXCEEDED'
+        ? tr('contacts.lookup_quota_exceeded', '今日查找次数已用完，请明天再试。')
+        : tr('contacts.lookup_failed', '查找失败，请稍后重试。');
+      if (typeof root.uiAlert === 'function') root.uiAlert(message);
+      return;
+    }
     const decision = decideRequestAdd(lookup);
     if (!decision.allowed) {
       const entry = REQUEST_ADD_MESSAGES[decision.reason];

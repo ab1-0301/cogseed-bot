@@ -11636,6 +11636,8 @@
   "composer.a2a.blocked_many_contacts": "Ask one contact at a time — keep a single recipient",
   "contacts.not_discoverable": "This person does not accept new contact requests.",
   "contacts.request_failed": "Could not send the request. Please try again.",
+"contacts.lookup_quota_exceeded": "Today's lookup limit is used up. Try again tomorrow.",
+"contacts.lookup_failed": "Lookup failed. Please try again.",
   "settings.a2a.sync_failed": "This switch has to reach the account service to take effect, and that sync just failed",
   "composer.a2a.send_failed_questions_disabled": "The other side has not turned on \"receive questions from contacts\", so this message was not sent",
   "a2a.reception.assistant": "Who answers",

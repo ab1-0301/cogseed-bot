@@ -93,11 +93,29 @@ export async function requestDetailed<T>(
   return result.value;
 }
 
-/** 手机号 → 三个布尔（Hub 侧已做配额与版本闸门）。返回 null 表示"Hub 不可用"。 */
+const HUB_LOOKUP_FALLBACK_CODES = new Set(['HUB_NOT_CONFIGURED', 'HUB_AUTH_REQUIRED', 'HUB_UNREACHABLE']);
+
+function lookupErrorMessage(code: string): string {
+  if (code === 'LOOKUP_QUOTA_EXCEEDED') return '今日查找次数已用完';
+  if (code === 'CLIENT_UPGRADE_REQUIRED') return '客户端版本过低';
+  return code;
+}
+
+/**
+ * 手机号 → 三个布尔（Hub 侧已做配额与版本闸门）。
+ * 返回 null 表示"Hub 不可用"（网络/未登录等），调用方可以回落本地；
+ * 配额、版本闸门这类**业务拒绝**抛 HubApiError，不能被当成"未注册"静默吞掉。
+ */
 export async function hubLookupPhone(userId: string, phone: string): Promise<HubLookupResult | null> {
   const digits = String(phone || '').replace(/\D/g, '');
   if (!digits) return null;
-  const data = await request<HubLookupResult>(userId, '/api/v1/a2a/lookup', { body: { phone: digits } });
+  const detailed = await requestDetailed<HubLookupResult>(userId, '/api/v1/a2a/lookup', { body: { phone: digits } });
+  if ('code' in detailed) {
+    const code = detailed.code;
+    if (HUB_LOOKUP_FALLBACK_CODES.has(code)) return null;
+    throw new HubApiError(code, lookupErrorMessage(code), 0);
+  }
+  const data = detailed.data;
   if (!data) return null;
   return {
     registered: data.registered === true,

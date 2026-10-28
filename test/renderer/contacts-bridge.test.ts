@@ -232,3 +232,12 @@ it('announces a rename by stable account id, without treating presence-only refr
   expect(h.events.at(-1).detail.namesChanged).toBe(true);
   expect(h.candidates()).toEqual([expect.objectContaining({user_id:'cs_peer',name:'New <>&',online:false})]);
 });
+
+describe('contacts bridge › lookup errors', () => {
+  it('rejects with the Hub quota code instead of reporting an unknown number', async () => {
+    const h = createHarness({
+      'contacts.lookupByPhone': { ok: false, error: '今日查找次数已用完', code: 'LOOKUP_QUOTA_EXCEEDED' },
+    });
+    await expect(h.api.lookupByPhone('13900000011')).rejects.toMatchObject({ code: 'LOOKUP_QUOTA_EXCEEDED' });
+  });
+});
