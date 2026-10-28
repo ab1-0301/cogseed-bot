@@ -355,24 +355,75 @@
     });
   }
   function activityPlan(row) {
-    const plan = (S.oldContentPlans || []).find(item => String(item.id) === String(row.route.planId));
-    if (!plan) return `<p role="status">${esc(T('cognition.old_content_plan_missing', '这条整理方案已处理或不可用。'))}</p>${btn(T('common.refresh', '刷新'), 'refresh', { small: true })}`;
+    const planId = String(row.route.planId);
+    const summary = (S.oldContentPlans || []).find(item => String(item.id) === planId);
+    const state = (S.oldContentPlanDetails || {})[planId];
+    const plan = state?.plan || null;
+    if (!summary && !plan) return `<p role="status">${esc(T('cognition.old_content_plan_missing', '这条整理方案已处理或不可用。'))}</p>${btn(T('common.refresh', '刷新'), 'refresh', { small: true })}`;
+    const assetTitle = assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId))?.title
+      || plan?.assets?.find(asset => String(asset.id) === String(assetId))?.title
+      || summary?.assets?.find(asset => String(asset.id) === String(assetId))?.title
+      || T('cognition.old_content_plan_asset_fallback', '旧内容 {id}', { id: String(assetId) });
+    const assetNames = assetIds => assetIds.map(assetTitle).join('、');
+    const status = plan?.status || summary?.status;
     const statusText = {
       ready: T('cognition.old_content_plan_status_ready', '方案已完成校验，确认后按下列动作处理旧内容。'),
       needs_review: T('cognition.old_content_plan_status_needs_review', '方案包含需要你裁定的内容，暂不能确认。'),
       blocked: T('cognition.old_content_plan_status_blocked', '方案所需内容发生变化，需要重新核对后才能执行。'),
       applied: T('cognition.old_content_plan_status_applied', '旧内容已按方案处理。'),
-    }[plan.status] || T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。');
-    const assets = (plan.assets || []).map(asset =>
+      undone: T('cognition.old_content_plan_status_undone', '本次旧内容处理已撤销。'),
+    }[status] || T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。');
+    const assets = (summary?.assets || []).map(asset =>
       `<li>${esc(asset.title || asset.id)} · v${esc(asset.version || '?')}</li>`).join('');
+    const actionLabel = {
+      merge: T('cognition.old_content_plan_action_merge', '合并'),
+      keep: T('cognition.old_content_plan_action_keep', '保留'),
+      archive: T('cognition.old_content_plan_action_archive', '归档'),
+      delete: T('cognition.old_content_plan_action_delete', '删除'),
+    };
+    const itemRows = (plan?.items || []).map(item => {
+      const action = item.state === 'excluded' ? 'keep' : item.action;
+      const target = action === 'merge' && item.targetAssetId
+        ? `<p class="note">${esc(T('cognition.old_content_plan_target', '合并目标：{target}', { target: assetTitle(item.targetAssetId) }))}</p>` : '';
+      const merged = item.merged?.statement
+        ? `<details><summary>${esc(T('cognition.old_content_plan_merged_body', '查看合并后的正文'))}</summary><div class="content-text">${esc(item.merged.statement)}</div></details>` : '';
+      return `<li><strong>${esc(actionLabel[action] || action)}</strong> ${esc(assetNames(item.assetIds))}${target}<p>${esc(item.reason)}</p>${merged}</li>`;
+    }).join('');
+    const unresolvedRows = (plan?.unresolved || []).map(item => {
+      const resolved = item.resolution && item.resolution !== 'keep'
+        ? (item.resolution.kind === 'merge'
+          ? T('cognition.old_content_plan_resolution_merge', '已选择合并到 {target}', { target: assetTitle(item.resolution.targetAssetId) })
+          : T('cognition.old_content_plan_resolution_archive', '已选择归档'))
+        : item.resolution === 'keep' ? T('cognition.old_content_plan_resolution_keep', '已选择保留') : '';
+      const controls = !item.resolution && item.itemId
+        ? `<div class="actions">${btn(T('cognition.old_content_plan_keep_item', '保留，不执行'), 'old-content-unresolved-keep', {
+          id: planId, small: true, className: 'o', data: { itemId: item.itemId },
+        })}${item.assetIds.length === 1 ? btn(T('cognition.old_content_plan_action_archive', '归档'), 'old-content-unresolved-archive', {
+          id: planId, small: true, className: 'o', data: { itemId: item.itemId },
+        }) : item.assetIds.map(assetId => btn(T('cognition.old_content_plan_merge_into', '合并到「{title}」', { title: assetTitle(assetId) }),
+          'old-content-unresolved-merge', { id: planId, small: true, className: 'o',
+            data: { itemId: item.itemId, target: assetId } })).join('')}</div>` : '';
+      return `<li>${esc(assetNames(item.assetIds))}：${esc(item.reason)}${resolved ? `<p class="note">${esc(resolved)}</p>` : ''}${controls}</li>`;
+    }).join('');
+    const openUnresolved = (plan?.unresolved || []).filter(item => !item.resolution).length;
+    const keepAll = openUnresolved
+      ? `<div class="actions">${btn(T('cognition.old_content_plan_keep_unresolved', '全部保留，不再裁定'), 'old-content-plan-keep-unresolved', {
+        id: planId, small: true, className: 'o',
+      })}</div>` : '';
+    const loading = state && !state.loaded ? `<p class="note">${esc(T('cognition.old_content_plan_loading', '正在读取方案明细…'))}</p>` : '';
+    const failed = state?.error ? `<p role="status">${esc(T('cognition.old_content_plan_read_failed', '方案明细暂时无法读取，请重试。'))}</p>${btn(T('common.retry', '重试'), 'old-content-plan-reload', { id: planId, small: true })}` : '';
     return `<section class="ca-review-content"><h3>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</h3>
       <p>${esc(statusText)}</p>
       <ul>${assets}</ul>
+      ${itemRows ? `<h4>${esc(T('cognition.old_content_plan_items_title', '按方案处理'))}</h4><ul>${itemRows}</ul>` : ''}
+      ${unresolvedRows ? `<h4>${esc(T('cognition.old_content_plan_unresolved_title', '需要你核对'))}</h4><ul>${unresolvedRows}</ul>${keepAll}` : ''}
+      ${loading}${failed}
       <p class="note">${esc(T('cognition.old_content_plan_counts', '方案项 {items} · 未决 {unresolved} · 已处理 {executed}', {
-        items: String(Number(plan.itemCount) || 0), unresolved: String(Number(plan.unresolvedCount) || 0),
-        executed: String(Number(plan.executedCount) || 0),
+        items: String(Number(summary?.itemCount ?? plan?.items?.length) || 0),
+        unresolved: String(Number(summary?.unresolvedCount ?? openUnresolved) || 0),
+        executed: String(Number(summary?.executedCount) || 0),
       }))}</p>
-      <p class="note">${esc(T('cognition.old_content_plan_linked_candidates', '关联建议 {n} 条', { n: String((plan.candidateIds || []).length) }))}</p>
+      <p class="note">${esc(T('cognition.old_content_plan_linked_candidates', '关联建议 {n} 条', { n: String((summary?.candidateIds || plan?.candidateIds || []).length) }))}</p>
     </section>`;
   }
   function activityDetail(row, processed, options = {}) {
@@ -461,6 +512,8 @@
     if (selected) activitySelection = selected.key;
     else if (!(route.candidateId || route.approvalId || route.inboxId || route.planId || route.poCandidateId)) activitySelection = '';
     S.activityDetailTarget = selected?.route || null;
+    // 方案详情按需读取；放到微任务里，避免在渲染中同步触发通知。
+    if (selected?.route?.planId) Promise.resolve().then(() => NS.loadOldContentPlan?.(selected.route.planId));
     const showDetail = !!selected || !!route.approvalId;
     if (!showDetail) activityExpanded = false;
     const showDrawer = isNarrow && showDetail && activityDrawer;

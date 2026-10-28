@@ -38,6 +38,41 @@ describe('旧内容整理方案独立入口', () => {
     expect(html).toContain('关联建议 2 条');
   });
 
+  it('未决项逐项给出保留、指定合并目标，全部保留单独提供', () => {
+    const detail = {
+      id: 'ocp-1', revision: 1, status: 'needs_review', assetIds: ['aa-a', 'aa-b'],
+      baselineVersions: { 'aa-a': '1', 'aa-b': '1' }, items: [], executions: [], finalizations: [], history: [],
+      candidateIds: ['cand-a'], updatedAt: '2026-10-28T12:00:00.000Z',
+      unresolved: [{ itemId: 'unresolved-aa', reasonCode: 'needs_user_arbitration', reason: '两条结论冲突。',
+        assetIds: ['aa-a', 'aa-b'], baselineVersions: { 'aa-a': '1', 'aa-b': '1' } }],
+    };
+    const html = renderCognition({ name: 'activity', planId: 'ocp-1' }, {
+      oldContentPlans: [PLAN],
+      oldContentPlanDetails: { 'ocp-1': { loading: false, loaded: true, plan: detail, error: '' } },
+    });
+    expect(html).toContain('两条结论冲突。');
+    expect(html).toContain('保留，不执行');
+    expect(html).toContain('合并到「报告核对要求」');
+    expect(html).toContain('合并到「报告结论要求」');
+    expect(html).toContain('全部保留，不再裁定');
+  });
+
+  it('单资产未决项才提供归档', () => {
+    const detail = {
+      id: 'ocp-1', revision: 1, status: 'needs_review', assetIds: ['aa-a'],
+      baselineVersions: { 'aa-a': '1' }, items: [], executions: [], finalizations: [], history: [],
+      candidateIds: [], updatedAt: '2026-10-28T12:00:00.000Z',
+      unresolved: [{ itemId: 'unresolved-a', reasonCode: 'evidence_insufficient', reason: '来源读不全。',
+        assetIds: ['aa-a'], baselineVersions: { 'aa-a': '1' } }],
+    };
+    const html = renderCognition({ name: 'activity', planId: 'ocp-1' }, {
+      oldContentPlans: [PLAN],
+      oldContentPlanDetails: { 'ocp-1': { loading: false, loaded: true, plan: detail, error: '' } },
+    });
+    expect(html).toContain('归档');
+    expect(html).not.toContain('合并到「');
+  });
+
   it('方案缺失时给出刷新入口，不伪造空方案', () => {
     const html = renderCognition({ name: 'activity', planId: 'ocp-missing' }, { oldContentPlans: [] });
     expect(html).toContain('这条整理方案已处理或不可用。');

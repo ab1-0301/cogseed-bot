@@ -1,4 +1,5 @@
 import { requireContentCategory } from '../features/recall/content-category';
+import type { OldContentPlanOp } from '../features/recall/old-content-plan-contract';
 /**
  * IPC wiring — replaces `bridge/routes.py` for the Electron era.
  *
@@ -2754,6 +2755,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       || assetIds.some(assetId => typeof assetId !== 'string' || !safeId(assetId))) throw new Error('invalid old-content asset group');
     const service = await import('../features/recall/old-content-plan-service');
     return { ok: true, plans: await service.listOldContentPlansForAssets(ctx.userId, assetIds) };
+  },
+  'recall.oldContent.plan.resolve': async ({ planId, expectedRevision, resolutions } = {}, ctx) => {
+    if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
+      throw new Error('invalid old-content plan revision');
+    if (!Array.isArray(resolutions) || !resolutions.length || resolutions.length > 16)
+      throw new Error('invalid old-content resolutions');
+    const { oldContentPlanOpSchema } = await import('../features/recall/old-content-plan-contract');
+    const ops = resolutions.map(row => oldContentPlanOpSchema.parse({ op: 'resolve_unresolved', ...row })) as OldContentPlanOp[];
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plan: await service.resolveOldContentUnresolved(ctx.userId, planId, expectedRevision, ops) };
   },
   'recall.oldContent.plan.update': async ({ planId, expectedRevision, ops } = {}, ctx) => {
     if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid old-content plan revision');

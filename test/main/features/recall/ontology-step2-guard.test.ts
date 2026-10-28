@@ -125,6 +125,7 @@ describe('IPC 通道登记一致性', () => {
       'recall.oldContent.plan.list',
       'recall.oldContent.plan.read',
       'recall.oldContent.plan.forAssets',
+      'recall.oldContent.plan.resolve',
       'recall.oldContent.plan.update',
       'recall.oldContent.plan.execute',
       'recall.oldContent.plan.dismiss',

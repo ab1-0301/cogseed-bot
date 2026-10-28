@@ -6,6 +6,7 @@ import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import { type OldContentExecutionItem, type OldContentPlanItem, type OldContentPlanRecord,
   effectiveOldContentAction, oldContentPlanDigest } from './old-content-plan-contract';
+import { sameOldContentBoundary } from './old-content-coverage';
 
 export interface PlannedOldContent {
   executionId: string;
@@ -26,14 +27,6 @@ const nextVersion = (version: string): string => {
 };
 const activeVersion = (asset: Pick<RecallAbilityAssetRecord, 'activeVersion' | 'version'>): string =>
   String(asset.activeVersion || asset.version);
-const sameBoundary = (left: RecallAbilityAssetRecord, right: RecallAbilityAssetRecord): boolean => {
-  const boundary = (asset: RecallAbilityAssetRecord) => JSON.stringify({
-    type: asset.type, scope: asset.scope,
-    policy: Object.fromEntries(Object.entries(asset.scopePolicy || {}).sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, values]) => [key, [...(Array.isArray(values) ? values : [])].sort()])),
-  });
-  return boundary(left) === boundary(right);
-};
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 function mergeTarget(target: RecallAbilityAssetRecord, sources: RecallAbilityAssetRecord[],
@@ -106,9 +99,9 @@ export function planOldContentChanges(plan: OldContentPlanRecord,
     if (action === 'merge') {
       const target = byId.get(item.targetAssetId || '');
       if (!target || !item.merged) { blockers.push(`merge_target_missing:${item.itemId}`); continue; }
-      if (!item.assetIds.includes(target.id) || !sameBoundary(target, itemAssets[0]))
+      if (!item.assetIds.includes(target.id) || !sameOldContentBoundary(target, itemAssets[0]))
         { blockers.push(`merge_boundary:${item.itemId}`); continue; }
-      if (itemAssets.some(asset => !sameBoundary(target, asset))) { blockers.push(`merge_boundary:${item.itemId}`); continue; }
+      if (itemAssets.some(asset => !sameOldContentBoundary(target, asset))) { blockers.push(`merge_boundary:${item.itemId}`); continue; }
       const sources = itemAssets.filter(asset => asset.id !== target.id);
       const merged = mergeTarget(target, sources, item, now);
       if (merged.record !== target) changes.set(target.id, merged.record);

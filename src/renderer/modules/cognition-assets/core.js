@@ -298,6 +298,8 @@
     /** 独立旧内容整理方案：候选被拒后仍保留，活动列表单独成行。 */
     oldContentPlans: [],
     oldContentPlansError: '',
+    /** 方案详情按需读取：{planId: {loading, loaded, plan, error}}。 */
+    oldContentPlanDetails: {},
     /** 本体候选：与资产候选同页展示，读失败单独记错。 */
     captures: [],
     capturesError: '',
@@ -886,6 +888,33 @@
   /** 供 app.js 的可见性监听在面板回到前台时调用（隐藏期间挂起的区块此刻补拉）。 */
   NS.changeRailVisible = (visible) => { changeRailVisible = () => visible; };
   NS.isChangeRailVisible = () => changeRailVisible();
+
+  /** 方案详情按需读取。失败保留状态供界面区分「没读到」与「没有方案」。 */
+  NS.loadOldContentPlan = async function loadOldContentPlan(planId, force) {
+    const id = String(planId || '');
+    if (!id) return;
+    const states = store.oldContentPlanDetails || (store.oldContentPlanDetails = {});
+    if (!force && (states[id]?.loading || states[id]?.loaded)) return;
+    const state = states[id] = { loading: true, loaded: false, plan: states[id]?.plan || null, error: '' };
+    NS.notify();
+    try {
+      const result = await api.call('recall.oldContent.plan.read', { planId: id });
+      if (states[id] !== state) return;
+      state.plan = result?.plan || null;
+      state.loaded = true;
+    } catch (error) {
+      if (states[id] !== state) return;
+      state.error = String(error?.message || error || 'load_failed');
+      state.loaded = true;
+    } finally {
+      if (states[id] === state) { state.loading = false; NS.notify(); }
+    }
+  };
+  function applyOldContentPlanResult(plan) {
+    if (!plan?.id) return;
+    const states = store.oldContentPlanDetails || (store.oldContentPlanDetails = {});
+    states[plan.id] = { loading: false, loaded: true, plan, error: '' };
+  }
 
   /** 整理详情页按需拉「对话上下文」（本次整理实际读到的消息 + 参与角色）。
    *  按任务缓存；失败降级为 data:null（不进全局 errors——上下文缺席不该
@@ -2113,6 +2142,36 @@
     },
     async keepOldContentUnresolved(candidateId) {
       await this.reviseOldContentPlan(candidateId, { op: 'keep_unresolved' });
+      toast(T('cognition.old_content_plan_keep_unresolved_done', '未决项已改为保留，方案可以执行。'));
+    },
+    async reviseOldContentPlanById(planId, op) {
+      const plan = store.oldContentPlanDetails?.[planId]?.plan;
+      if (!plan?.id) throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
+      const result = await api.call('recall.oldContent.plan.update', {
+        planId, expectedRevision: plan.revision, ops: [op],
+      });
+      applyOldContentPlanResult(result?.plan);
+      await loadBlocks(['oldContentPlans', 'candidates'], true);
+      NS.notify();
+      return result?.plan;
+    },
+    async resolveOldContentUnresolved(planId, itemId, resolution) {
+      const plan = store.oldContentPlanDetails?.[planId]?.plan;
+      if (!plan?.id) throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
+      const result = await api.call('recall.oldContent.plan.resolve', {
+        planId, expectedRevision: plan.revision, resolutions: [{ itemId, resolution }],
+      });
+      applyOldContentPlanResult(result?.plan);
+      await loadBlocks(['oldContentPlans', 'candidates'], true);
+      NS.notify();
+      const kind = resolution === 'keep' ? 'keep' : resolution.kind;
+      toast(kind === 'merge' ? T('cognition.old_content_plan_resolved_merge', '已选择合并目标，方案已更新。')
+        : kind === 'archive' ? T('cognition.old_content_plan_resolved_archive', '已选择归档，方案已更新。')
+          : T('cognition.old_content_plan_resolved_keep', '已选择保留，方案已更新。'));
+      return result?.plan;
+    },
+    async keepOldContentUnresolvedByPlan(planId) {
+      await this.reviseOldContentPlanById(planId, { op: 'keep_unresolved' });
       toast(T('cognition.old_content_plan_keep_unresolved_done', '未决项已改为保留，方案可以执行。'));
     },
     async rateProof(proofId, feedback, extra) {

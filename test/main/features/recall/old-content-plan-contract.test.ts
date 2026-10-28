@@ -4,7 +4,9 @@ import type { FormationOldContentPlan } from '../../../../src/main/features/reca
 import {
   applyOldContentPlanOps,
   effectiveOldContentAction,
+  normalizeOldContentPlan,
   oldContentPlanDigest,
+  oldContentUnresolvedItemId,
   planFromFormation,
 } from '../../../../src/main/features/recall/old-content-plan-contract';
 import { planOldContentChanges } from '../../../../src/main/features/recall/old-content-plan-planner';
@@ -84,6 +86,36 @@ describe('independent old-content plan', () => {
     expect(prepared.blockers).toContain('baseline_changed:asset-b');
     expect(prepared.changes.size).toBe(0);
     expect(prepared.receiptItems).toEqual([]);
+  });
+
+  it('derives stable unresolved ids and resolves them one by one', () => {
+    const legacy = legacyPlan({ status: 'needs_review', items: [], unresolved: [{
+      reasonCode: 'needs_user_arbitration', reason: '两条结论冲突。', assetIds: ['asset-a', 'asset-b'],
+      baselineVersions: { 'asset-a': '1', 'asset-b': '1' } }] });
+    const plan = planFromFormation(legacy, { ownerId: 'user-a', now: at });
+    const itemId = plan.unresolved[0].itemId!;
+    expect(itemId).toBe(oldContentUnresolvedItemId(plan.unresolved[0]));
+    const kept = applyOldContentPlanOps(plan, [{ op: 'resolve_unresolved', itemId, resolution: 'keep' }]);
+    expect(kept.status).toBe('ready');
+    expect(kept.unresolved[0].resolution).toBe('keep');
+    const merged = applyOldContentPlanOps(plan, [{ op: 'resolve_unresolved', itemId,
+      resolution: { kind: 'merge', targetAssetId: 'asset-a' } }]);
+    expect(merged.status).toBe('ready');
+    expect(merged.unresolved[0].resolution).toEqual({ kind: 'merge', targetAssetId: 'asset-a' });
+    expect(() => applyOldContentPlanOps(plan, [{ op: 'resolve_unresolved', itemId,
+      resolution: { kind: 'archive' } }])).toThrow('single asset');
+    expect(() => applyOldContentPlanOps(plan, [{ op: 'resolve_unresolved', itemId,
+      resolution: { kind: 'merge', targetAssetId: 'outside' } }])).toThrow('belong to the unresolved group');
+  });
+
+  it('fills unresolved ids on legacy records without rewriting their digest', () => {
+    const plan = planFromFormation(legacyPlan({ status: 'needs_review', items: [], unresolved: [{
+      reasonCode: 'evidence_insufficient', reason: '来源读不全。', assetIds: ['asset-a', 'asset-b'],
+      baselineVersions: { 'asset-a': '1', 'asset-b': '1' } }] }), { ownerId: 'user-a', now: at });
+    const raw = { ...plan, unresolved: plan.unresolved.map(item => ({ ...item, itemId: undefined })) };
+    const normalized = normalizeOldContentPlan(raw as typeof plan);
+    expect(normalized.unresolved[0].itemId).toMatch(/^unresolved-[a-f0-9]{12}$/);
+    expect(normalized.digest).toBe(raw.digest);
   });
 
   it('only accepts merge target changes inside the item group', () => {

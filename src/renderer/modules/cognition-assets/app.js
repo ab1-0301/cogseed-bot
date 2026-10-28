@@ -23,6 +23,8 @@
     // 多条关联内容的一次性处置：合并旧内容后重判 / 保留全部 / 失败重试。
     'related-resolve-merge', 'related-resolve-keep', 'related-resolve-retry',
     'old-content-item-keep', 'old-content-keep-unresolved',
+    'old-content-unresolved-keep', 'old-content-unresolved-archive', 'old-content-unresolved-merge',
+    'old-content-plan-keep-unresolved',
 
     'asset-action', 'asset-recommend-ack', 'select-asset-version', 'delete-asset-version',
     'rollback-cleanup-item', 'cleanup-uncertain-dismiss', 'cleanup-uncertain-defer',
@@ -292,8 +294,14 @@
           case 'related-resolve-retry': await A.resolveRelatedFormation(id, 'merge'); break;
           case 'related-resolve-keep': await A.resolveRelatedFormation(id, 'keep'); break;
           case 'open-old-content-plan': router.go({ name: 'activity', planId: id }); break;
+          case 'old-content-plan-reload': await NS.loadOldContentPlan(id, true); break;
           case 'old-content-item-keep': await A.keepOldContentItem(id, el.dataset.itemId); break;
           case 'old-content-keep-unresolved': await A.keepOldContentUnresolved(id); break;
+          case 'old-content-unresolved-keep': await A.resolveOldContentUnresolved(id, el.dataset.itemId, 'keep'); break;
+          case 'old-content-unresolved-archive': await A.resolveOldContentUnresolved(id, el.dataset.itemId, { kind: 'archive' }); break;
+          case 'old-content-unresolved-merge': await A.resolveOldContentUnresolved(id, el.dataset.itemId,
+            { kind: 'merge', targetAssetId: el.dataset.target }); break;
+          case 'old-content-plan-keep-unresolved': await A.keepOldContentUnresolvedByPlan(id); break;
           case 'asset-action': await A.assetAction(id, el.dataset.action); break;
           case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
           case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;

@@ -111,6 +111,62 @@ describe('old-content plan service', () => {
     expect(plan.finalizations.find(row => row.candidateId === candidate.id)?.phase).toBe('new_saved');
   });
 
+  it('resolves an uncertain group with a provable merge target', async () => {
+    await seed('asset-a', '报告提交前核对来源。报告提交前写结论。');
+    await seed('asset-b', '报告提交前核对来源。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', {
+      schemaVersion: 1, status: 'needs_review', assetIds: ['asset-a', 'asset-b'],
+      baselineVersions: { 'asset-a': '1', 'asset-b': '1' }, items: [],
+      unresolved: [{ reasonCode: 'needs_user_arbitration', reason: '需要确认合并目标。',
+        assetIds: ['asset-a', 'asset-b'], baselineVersions: { 'asset-a': '1', 'asset-b': '1' } }],
+    });
+    const resolved = await service.resolveOldContentUnresolved(uid, plan.id, plan.revision, [{
+      op: 'resolve_unresolved', itemId: plan.unresolved[0].itemId!,
+      resolution: { kind: 'merge', targetAssetId: 'asset-a' },
+    }]);
+    expect(resolved.revision).toBe(2);
+    expect(resolved.status).toBe('ready');
+    expect(resolved.unresolved[0].resolution).toEqual({ kind: 'merge', targetAssetId: 'asset-a' });
+  });
+
+  it('refuses a merge the host cannot prove and an over-broad archive', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', {
+      schemaVersion: 1, status: 'needs_review', assetIds: ['asset-a', 'asset-b'],
+      baselineVersions: { 'asset-a': '1', 'asset-b': '1' }, items: [],
+      unresolved: [{ reasonCode: 'needs_user_arbitration', reason: '需要确认合并目标。',
+        assetIds: ['asset-a', 'asset-b'], baselineVersions: { 'asset-a': '1', 'asset-b': '1' } }],
+    });
+    const itemId = plan.unresolved[0].itemId!;
+    await expect(service.resolveOldContentUnresolved(uid, plan.id, plan.revision, [{
+      op: 'resolve_unresolved', itemId, resolution: { kind: 'merge', targetAssetId: 'asset-a' },
+    }])).rejects.toThrow('merge body not contained');
+    await expect(service.resolveOldContentUnresolved(uid, plan.id, plan.revision, [{
+      op: 'resolve_unresolved', itemId, resolution: { kind: 'archive' },
+    }])).rejects.toThrow('single asset');
+    expect((await service.readOldContentPlan(uid, plan.id)).revision).toBe(1);
+  });
+
+  it('refuses a resolution after a group baseline changed', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', {
+      schemaVersion: 1, status: 'needs_review', assetIds: ['asset-a', 'asset-b'],
+      baselineVersions: { 'asset-a': '1', 'asset-b': '1' }, items: [],
+      unresolved: [{ reasonCode: 'needs_user_arbitration', reason: '需要确认合并目标。',
+        assetIds: ['asset-a', 'asset-b'], baselineVersions: { 'asset-a': '1', 'asset-b': '1' } }],
+    });
+    await assets.updateAbilityAsset(uid, 'asset-b', { statement: '报告提交前写结论与负责人。',
+      actor: 'user', reason: 'Synthetic concurrent edit' });
+    await expect(service.resolveOldContentUnresolved(uid, plan.id, plan.revision, [{
+      op: 'resolve_unresolved', itemId: plan.unresolved[0].itemId!,
+      resolution: { kind: 'merge', targetAssetId: 'asset-a' },
+    }])).rejects.toThrow('baseline changed');
+  });
+
   it('stops execution when an asset baseline changed', async () => {
     await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
     const service = await import('../../../../src/main/features/recall/old-content-plan-service');

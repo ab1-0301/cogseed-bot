@@ -33,12 +33,18 @@ const itemSchema = z.object({
   expectedVersions: z.record(id, version),
   merged: mergedSchema.optional(),
 }).strict();
+const unresolvedResolutionSchema = z.union([
+  z.literal('keep'),
+  z.object({ kind: z.literal('merge'), targetAssetId: id }).strict(),
+  z.object({ kind: z.literal('archive') }).strict(),
+]);
 const unresolvedSchema = z.object({
+  itemId: id.optional(),
   reasonCode: z.enum(['needs_user_arbitration', 'evidence_insufficient']),
   reason: text(2_000),
   assetIds: z.array(id).min(1).max(6),
   baselineVersions: z.record(id, version),
-  resolution: z.literal('keep').optional(),
+  resolution: unresolvedResolutionSchema.optional(),
   resolvedAt: z.string().datetime({ offset: true }).optional(),
 }).strict();
 export const oldContentPlanItemSchema = itemSchema;
@@ -65,12 +71,18 @@ export interface OldContentPlanItem {
     bodySource: 'model' | 'user';
   };
 }
+export type OldContentUnresolvedResolution =
+  | 'keep'
+  | { kind: 'merge'; targetAssetId: string }
+  | { kind: 'archive' };
 export interface OldContentUnresolvedItem {
+  /** Stable identity; derived on read for legacy records. */
+  itemId?: string;
   reasonCode: 'needs_user_arbitration' | 'evidence_insufficient';
   reason: string;
   assetIds: string[];
   baselineVersions: Record<string, string>;
-  resolution?: 'keep';
+  resolution?: OldContentUnresolvedResolution;
   resolvedAt?: string;
 }
 export interface OldContentExecutionItem {
@@ -206,6 +218,7 @@ export type OldContentPlanOp =
   | { op: 'keep_item'; itemId: string }
   | { op: 'include_item'; itemId: string }
   | { op: 'keep_unresolved' }
+  | { op: 'resolve_unresolved'; itemId: string; resolution: OldContentUnresolvedResolution }
   | { op: 'edit_merge_body'; itemId: string; statement: string; applicableWhen?: string[]; forbiddenWhen?: string[] }
   | { op: 'set_merge_target'; itemId: string; targetAssetId: string }
   | { op: 'dismiss' };
@@ -213,6 +226,7 @@ export const oldContentPlanOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('keep_item'), itemId: id }).strict(),
   z.object({ op: z.literal('include_item'), itemId: id }).strict(),
   z.object({ op: z.literal('keep_unresolved') }).strict(),
+  z.object({ op: z.literal('resolve_unresolved'), itemId: id, resolution: unresolvedResolutionSchema }).strict(),
   z.object({ op: z.literal('edit_merge_body'), itemId: id, statement: text(RECALL_TEXT_LIMITS.statement),
     applicableWhen: z.array(text(500)).max(32).optional(), forbiddenWhen: z.array(text(500)).max(32).optional() }).strict(),
   z.object({ op: z.literal('set_merge_target'), itemId: id, targetAssetId: id }).strict(),
@@ -243,6 +257,21 @@ export function oldContentPlanDigest(plan: Pick<OldContentPlanRecord,
 }
 export function effectiveOldContentAction(item: OldContentPlanItem): OldContentEffectiveAction {
   return item.state === 'excluded' ? 'keep' : item.action;
+}
+export function oldContentUnresolvedItemId(
+  item: Pick<OldContentUnresolvedItem, 'reasonCode' | 'assetIds' | 'baselineVersions'>,
+): string {
+  return `unresolved-${hash({
+    reasonCode: item.reasonCode,
+    assetIds: sortedAssets(item.assetIds),
+    baselineVersions: Object.fromEntries(Object.entries(item.baselineVersions).sort(([a], [b]) => a.localeCompare(b))),
+  }).slice(0, 12)}`;
+}
+/** Legacy plans predate unresolved item ids; fill them without changing the digest. */
+export function normalizeOldContentPlan(plan: OldContentPlanRecord): OldContentPlanRecord {
+  if (plan.unresolved.every(item => item.itemId)) return plan;
+  return { ...plan, unresolved: plan.unresolved.map(item =>
+    item.itemId ? item : { ...item, itemId: oldContentUnresolvedItemId(item) }) };
 }
 function hasOpenUnresolved(plan: Pick<OldContentPlanRecord, 'unresolved'>): boolean {
   return plan.unresolved.some(item => !item.resolution);
@@ -278,6 +307,7 @@ export function planFromFormation(plan: FormationOldContentPlan, input: {
     ...(item.merged ? { merged: { ...item.merged, bodySource: 'model' as const } } : {}),
   }));
   const unresolved: OldContentUnresolvedItem[] = plan.unresolved.map(item => ({
+    itemId: oldContentUnresolvedItemId(item),
     reasonCode: item.reasonCode, reason: item.reason, assetIds: [...item.assetIds],
     baselineVersions: { ...item.baselineVersions },
   }));
@@ -320,6 +350,24 @@ export function applyOldContentPlanOps(plan: OldContentPlanRecord, ops: readonly
     }
     if (op.op === 'keep_unresolved') {
       next.unresolved = next.unresolved.map(item => item.resolution ? item : { ...item, resolution: 'keep' as const, resolvedAt: now });
+      continue;
+    }
+    if (op.op === 'resolve_unresolved') {
+      const index = next.unresolved.findIndex(item => item.itemId === op.itemId);
+      if (index < 0) throw new Error('unknown old-content unresolved item');
+      const unresolved = next.unresolved[index];
+      if (op.resolution === 'keep') {
+        next.unresolved[index] = { ...unresolved, resolution: 'keep', resolvedAt: now };
+        continue;
+      }
+      if (op.resolution.kind === 'archive') {
+        if (unresolved.assetIds.length !== 1) throw new Error('archive resolution requires a single asset');
+        next.unresolved[index] = { ...unresolved, resolution: op.resolution, resolvedAt: now };
+        continue;
+      }
+      if (!unresolved.assetIds.includes(op.resolution.targetAssetId))
+        throw new Error('merge target must belong to the unresolved group');
+      next.unresolved[index] = { ...unresolved, resolution: op.resolution, resolvedAt: now };
       continue;
     }
     const index = next.items.findIndex(item => item.itemId === op.itemId);

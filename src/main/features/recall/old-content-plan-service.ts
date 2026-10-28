@@ -13,7 +13,9 @@ import { withAssetVersionMetadata, withPendingAssetVersion } from './asset-versi
 import { type RecallAbilityAssetRecord } from './candidate-service';
 import { type FormationOldContentPlan, type OldContentReceipt } from './formation-old-content';
 import { type OldContentExecution, type OldContentPlanOp, type OldContentPlanRecord,
-  type OldContentPlanStatus, applyOldContentPlanOps, oldContentPlanSchema, planFromFormation } from './old-content-plan-contract';
+  type OldContentPlanStatus, applyOldContentPlanOps, normalizeOldContentPlan, oldContentPlanSchema,
+  planFromFormation } from './old-content-plan-contract';
+import { oldContentCoverageProof, sameOldContentBoundary } from './old-content-coverage';
 import { planOldContentChanges } from './old-content-plan-planner';
 import { createRecallCollectionReader, readRecallJsonRecord, updateRecallJsonRecord, writeRecallJsonRecord } from './store';
 import { notifyCognitionWrite } from './store-events';
@@ -81,7 +83,7 @@ export function oldContentPlanProjection(plan: OldContentPlanRecord): {
 export async function readOldContentPlan(userId: string, planId: string): Promise<OldContentPlanRecord> {
   const raw = await readRecallJsonRecord(userId, COLLECTION, planId);
   if (!raw) throw new Error('old-content plan not found');
-  return oldContentPlanSchema.parse(raw);
+  return normalizeOldContentPlan(oldContentPlanSchema.parse(raw));
 }
 export async function listOldContentPlans(userId: string): Promise<OldContentPlanRecord[]> {
   const reader = createRecallCollectionReader(userId, COLLECTION);
@@ -186,6 +188,49 @@ export async function updateOldContentPlan(userId: string, planId: string,
 }
 export async function dismissOldContentPlan(userId: string, planId: string, expectedRevision: number): Promise<OldContentPlanRecord> {
   return updateOldContentPlan(userId, planId, expectedRevision, [{ op: 'dismiss' }]);
+}
+
+/** User-chosen resolutions are host-validated: a merge is stored only when the
+ * target provably contains every source and shares its boundary/conditions. */
+export async function resolveOldContentUnresolved(userId: string, planId: string, expectedRevision: number,
+  ops: readonly OldContentPlanOp[]): Promise<OldContentPlanRecord> {
+  return withCognitionTransition(userId, async () => {
+    const plan = await readOldContentPlan(userId, planId);
+    if (plan.revision !== expectedRevision) throw new Error('old-content plan changed; refresh before editing');
+    const resolutions = ops.filter((op): op is Extract<OldContentPlanOp, { op: 'resolve_unresolved' }> =>
+      op.op === 'resolve_unresolved');
+    if (!resolutions.length || resolutions.length !== ops.length)
+      throw new Error('invalid old-content resolution ops');
+    const byId = new Map((await listAbilityAssets(userId)).map(asset => [asset.id, asset]));
+    for (const op of resolutions) {
+      const unresolved = plan.unresolved.find(item => item.itemId === op.itemId);
+      if (!unresolved) throw new Error('unknown old-content unresolved item');
+      if (op.resolution === 'keep') continue;
+      if (op.resolution.kind === 'archive' && unresolved.assetIds.length !== 1)
+        throw new Error('archive resolution requires a single asset');
+      const group = unresolved.assetIds.map(assetId => {
+        const asset = byId.get(assetId);
+        if (!asset) throw new Error('old-content unresolved asset missing');
+        if (!['active', 'paused'].includes(asset.status)) throw new Error('old-content unresolved asset not editable');
+        if (String(asset.activeVersion || asset.version) !== unresolved.baselineVersions[assetId])
+          throw new Error('old-content unresolved baseline changed');
+        return asset;
+      });
+      if (op.resolution.kind === 'merge') {
+        const target = byId.get(op.resolution.targetAssetId);
+        if (!target || !unresolved.assetIds.includes(target.id))
+          throw new Error('merge target must belong to the unresolved group');
+        const sources = group.filter(asset => asset.id !== target.id);
+        if (!sources.length) throw new Error('merge requires a source asset');
+        if (group.some(asset => !sameOldContentBoundary(target, asset)))
+          throw new Error('old-content merge boundary mismatch');
+        const proof = oldContentCoverageProof(target, sources);
+        if (!proof.ok) throw new Error(proof.code === 'merge_body_not_contained'
+          ? 'old-content merge body not contained' : 'old-content merge condition mismatch');
+      }
+    }
+    return writePlan(userId, applyOldContentPlanOps(plan, ops));
+  });
 }
 
 async function readPlanAsset(userId: string, assetId: string, expectedVersion: string) {
