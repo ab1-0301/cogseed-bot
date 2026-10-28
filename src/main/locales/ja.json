@@ -175,6 +175,7 @@
   "kstar.review.expected": "期待結果",
   "marketplace_install_result.failed": "マーケットプレイスの{kind}「{name}」のインストールに失敗しました: {error}",
   "marketplace_install_result.installed": "マーケットプレイスの{kind}「{name}」をインストールしました。",
+  "marketplace_install_result.invalid_agent_detail": "Hub から返されたエージェントの詳細に有効なインストール内容がありません。しばらくしてから再試行してください。",
   "marketplace_install_result.kind_agent": "エージェント",
   "marketplace_install_result.kind_skill": "スキル",
   "marketplace_install_result.skipped": "マーケットプレイスの{kind}「{name}」のインストールをスキップしました。",

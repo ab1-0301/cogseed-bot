@@ -1,0 +1,149 @@
+{
+  "startedAt": "2026-10-28T07:34:49.514Z",
+  "ids": {
+    "agent": "fb9ff6677a2c",
+    "skills": [
+      "3f85cee0484f",
+      "2d5e4ccaa45f"
+    ]
+  },
+  "checks": [
+    "synthetic account signed in via real account service and OS callback",
+    "real Hub default installation and independent Skill references verified",
+    "installed Agent and both Skills visible in real client UI",
+    "cold restart retains installed files, references and versions",
+    "actual catalogs carry app_version 1.4.0; actual Hub bundles downloaded"
+  ],
+  "requests": [
+    {
+      "path": "/updates/feed/mac-arm64",
+      "status": 204
+    },
+    {
+      "path": "/updates/latest",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/defaults",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/list",
+      "app_version": "1.4.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/list",
+      "app_version": "1.4.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/bundle",
+      "content_id": "fb9ff6677a2c",
+      "version": "1.0.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/list",
+      "app_version": "1.4.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/list",
+      "app_version": "1.4.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/bundle",
+      "content_id": "2d5e4ccaa45f",
+      "version": "1.0.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/bundle",
+      "content_id": "3f85cee0484f",
+      "version": "1.0.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/hub-content/engagement",
+      "content_id": "2d5e4ccaa45f",
+      "version": "1.0.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/hub-content/engagement",
+      "content_id": "3f85cee0484f",
+      "version": "1.0.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/list",
+      "app_version": "1.4.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/list",
+      "app_version": "1.4.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/categories",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/categories",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/list",
+      "app_version": "1.4.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/list",
+      "app_version": "1.4.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/list",
+      "app_version": "1.4.0",
+      "status": 200
+    },
+    {
+      "path": "/updates/feed/mac-arm64",
+      "status": 204
+    }
+  ],
+  "installed": {
+    "version": "1.0.0",
+    "skillIds": [
+      "3f85cee0484f",
+      "2d5e4ccaa45f"
+    ],
+    "agentId": "fb9ff6677a2c",
+    "artifactSha256": "ec7f5ee7534ad451fc09cb3810c3667a8fa8273d86baf78323f1829a19acd0e2"
+  },
+  "dependencyPlan": {
+    "ok": true,
+    "items": [
+      {
+        "id": "3f85cee0484f",
+        "kind": "hub",
+        "action": "reuse",
+        "name": "meeting-minutes"
+      },
+      {
+        "id": "2d5e4ccaa45f",
+        "kind": "hub",
+        "action": "reuse",
+        "name": "meeting-task-breakdown"
+      }
+    ],
+    "readiness": "ready",
+    "appUpdateRequired": false,
+    "minAppVersion": "1.4.0"
+  },
+  "passed": true,
+  "finishedAt": "2026-10-28T07:36:32.917Z"
+}

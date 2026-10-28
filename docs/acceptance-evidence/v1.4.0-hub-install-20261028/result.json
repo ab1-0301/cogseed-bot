@@ -1,0 +1,95 @@
+{
+  "startedAt": "2026-10-28T06:30:35.121Z",
+  "ids": {
+    "skill": "721cdf44ef2d",
+    "agent": "c51caade5985"
+  },
+  "checks": [
+    "synthetic account signed in via real account service and OS callback",
+    "skills UI install succeeded",
+    "agents UI install succeeded",
+    "Skill and Agent files, success markers and cloud install manifests verified",
+    "both installations remain visible after cold restart",
+    "all actual catalog requests carry app_version and both packages download successfully"
+  ],
+  "requests": [
+    {
+      "path": "/updates/feed/mac-arm64",
+      "status": 204
+    },
+    {
+      "path": "/marketplace/categories",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/categories",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/list",
+      "app_version": "1.4.0-rc.1",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/list",
+      "app_version": "1.4.0-rc.1",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/list",
+      "app_version": "1.4.0-rc.1",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/bundle",
+      "content_id": "721cdf44ef2d",
+      "version": "2.0.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/hub-content/engagement",
+      "content_id": "721cdf44ef2d",
+      "version": "2.0.0",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/list",
+      "app_version": "1.4.0-rc.1",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/list",
+      "app_version": "1.4.0-rc.1",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/agents/bundle",
+      "content_id": "c51caade5985",
+      "version": "1.0.0",
+      "status": 200
+    },
+    {
+      "path": "/updates/feed/mac-arm64",
+      "status": 204
+    },
+    {
+      "path": "/marketplace/agents/list",
+      "app_version": "1.4.0-rc.1",
+      "status": 200
+    },
+    {
+      "path": "/marketplace/skills/list",
+      "app_version": "1.4.0-rc.1",
+      "status": 200
+    }
+  ],
+  "installed": {
+    "skillVersion": "2.0.0",
+    "agentVersion": "1.0.0",
+    "agentPackageFormat": "agent-package-v1",
+    "agentArtifactSha256": "96ee781adc481ff9d182fe0a59542e5312c0466f53931902291b872bcb8c8889",
+    "agentCatalogSha256": "96ee781adc481ff9d182fe0a59542e5312c0466f53931902291b872bcb8c8889"
+  },
+  "passed": true,
+  "finishedAt": "2026-10-28T06:30:42.265Z"
+}

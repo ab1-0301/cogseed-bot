@@ -1,0 +1,38 @@
+[
+  {
+    "file": "src/main/features/marketplace.ts",
+    "identical": true,
+    "sourceSha256": "98fd8c026d734bd210cccfc242cb631de4581a255be561dcebb3aee7bd5f7731",
+    "packagedSha256": "98fd8c026d734bd210cccfc242cb631de4581a255be561dcebb3aee7bd5f7731"
+  },
+  {
+    "file": "src/main/features/marketplace/metadata-adapter.ts",
+    "identical": true,
+    "sourceSha256": "ca60c0a8d65ec8b1dd6827e51541b147b721bc7eb861f26f57ab219602641171",
+    "packagedSha256": "ca60c0a8d65ec8b1dd6827e51541b147b721bc7eb861f26f57ab219602641171"
+  },
+  {
+    "file": "src/main/locales/en.json",
+    "identical": true,
+    "sourceSha256": "87cc748d0174d5f3c916ed241d1fd4537a64fc6a9b8965979a8b4be8e3ee11db",
+    "packagedSha256": "87cc748d0174d5f3c916ed241d1fd4537a64fc6a9b8965979a8b4be8e3ee11db"
+  },
+  {
+    "file": "src/main/locales/zh.json",
+    "identical": true,
+    "sourceSha256": "50a75039bb7b879f7be51ecb716fe6b0ab64e3ebfe09d6caa76a541f68eb2b7d",
+    "packagedSha256": "50a75039bb7b879f7be51ecb716fe6b0ab64e3ebfe09d6caa76a541f68eb2b7d"
+  },
+  {
+    "file": "src/main/locales/ja.json",
+    "identical": true,
+    "sourceSha256": "f93908b9d20449998418092f64d778621db6ae6c2488ef1f053af0dc957a1c59",
+    "packagedSha256": "f93908b9d20449998418092f64d778621db6ae6c2488ef1f053af0dc957a1c59"
+  },
+  {
+    "file": "src/main/locales/pt.json",
+    "identical": true,
+    "sourceSha256": "c6d1c9c233e00bc8538600ccbfe4b35bf79e83efd7bd8e12445fb6e96a1549c4",
+    "packagedSha256": "c6d1c9c233e00bc8538600ccbfe4b35bf79e83efd7bd8e12445fb6e96a1549c4"
+  }
+]

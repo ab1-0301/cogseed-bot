@@ -175,6 +175,7 @@
   "kstar.review.expected": "Resultado esperado",
   "marketplace_install_result.failed": "Falha ao instalar o Marketplace {kind} “{name}”: {error}",
   "marketplace_install_result.installed": "Marketplace {kind} “{name}” instalado.",
+  "marketplace_install_result.invalid_agent_detail": "Os detalhes do agente retornados pelo Hub não contêm conteúdo de instalação válido. Tente novamente mais tarde.",
   "marketplace_install_result.kind_agent": "agente",
   "marketplace_install_result.kind_skill": "habilidade",
   "marketplace_install_result.skipped": "Ignorei a instalação do marketplace {kind} “{name}”.",
