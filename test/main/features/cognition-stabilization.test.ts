@@ -120,8 +120,13 @@ describe('认知稳定化：真实业务边界', () => {
  it('兼容投影故障后两条待写记录合并恢复，不从旧文件覆盖主档', async () => {
   seed(); await activate();
   const storage = await import('../../../src/main/storage'); const write = storage.writeJson;
+  // 投影目录的判定要用本平台的分隔符：生产代码（cognition_bridge.project）
+  // 用 path.join 拼出 `<root>/cloud/recall/records/candidates/<id>.json`。
+  // 硬编码 '/records/candidates/' 在 win32 上是 '\records\candidates\'，
+  // 注入永远不会命中 → 写成功 → pendingProjection 被清空（本用例的前提消失）。
+  const candidatesDir = path.join('records', 'candidates') + path.sep;
   const spy = vi.spyOn(storage, 'writeJson').mockImplementation(async (...args: Parameters<typeof write>) => {
-    if (String(args[0]).includes('/records/candidates/')) throw new Error('injected projection failure'); return write(...args);
+    if (String(args[0]).includes(candidatesDir)) throw new Error('injected projection failure'); return write(...args);
   });
   const store = await import('../../../src/main/features/recall/store');
   await store.writeRecallJsonRecord(uid, 'candidates', 'dirty-one', { schemaVersion: 2, ownerId: uid, id: 'dirty-one', judgment: '新正文一' });

@@ -40,16 +40,25 @@ describe('local_agents/backends/base › armKillWatchdog promotion', () => {
     expect(killSpy).not.toHaveBeenCalled();
   });
 
+  // 杀进程路径是平台形状的：POSIX 走 `killProcessTree` 的进程组信号
+  // `process.kill(-pid)`；win32 没有进程组，带 pid 的 child 会让 helper 去 spawn
+  // 真的 `taskkill.exe /pid <pid> /t /f`——拿 fixture pid 去跑就可能打到本机无关的
+  // 活进程。所以 win32 用无 pid 的 fake child，走 helper 明确的 direct child-handle
+  // fallback（`child.kill`），这也是本用例要守的「拒绝截止点 → 仍然发起 kill」；
+  // taskkill 分支本身由 base.test.ts 注入 spawnFn 覆盖。
   it('kills as before when onDeadline declines', async () => {
     const killSpy = vi.spyOn(process, 'kill').mockImplementation((() => true) as never);
-    const child = fakeChild(2469);
+    const posix = process.platform !== 'win32';
+    const child = fakeChild(posix ? 2469 : 0);
 
     const watchdog = armKillWatchdog(child, {
       timeoutMs: 30,
       onDeadline: () => false,
     });
 
-    await vi.waitFor(() => expect(killSpy).toHaveBeenCalled(), { timeout: 2_000 });
+    await vi.waitFor(() => expect(posix ? killSpy : child.kill).toHaveBeenCalled(), { timeout: 2_000 });
+    if (posix) expect(killSpy).toHaveBeenCalledWith(-2469, 'SIGTERM');
+    else expect(child.kill).toHaveBeenCalledWith('SIGTERM');
     expect(watchdog.promoted()).toBe(false);
     expect(watchdog.fired()).toBe('wall');
     watchdog.disarm();
@@ -57,11 +66,14 @@ describe('local_agents/backends/base › armKillWatchdog promotion', () => {
 
   it('kills as before when no onDeadline is supplied', async () => {
     const killSpy = vi.spyOn(process, 'kill').mockImplementation((() => true) as never);
-    const child = fakeChild(2470);
+    const posix = process.platform !== 'win32';
+    const child = fakeChild(posix ? 2470 : 0);
 
     const watchdog = armKillWatchdog(child, { timeoutMs: 30 });
 
-    await vi.waitFor(() => expect(killSpy).toHaveBeenCalled(), { timeout: 2_000 });
+    await vi.waitFor(() => expect(posix ? killSpy : child.kill).toHaveBeenCalled(), { timeout: 2_000 });
+    if (posix) expect(killSpy).toHaveBeenCalledWith(-2470, 'SIGTERM');
+    else expect(child.kill).toHaveBeenCalledWith('SIGTERM');
     expect(watchdog.promoted()).toBe(false);
     watchdog.disarm();
   });
