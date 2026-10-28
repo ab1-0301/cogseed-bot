@@ -65,6 +65,19 @@ describe('old-content plan service', () => {
     expect((await assets.readAbilityAsset(uid, 'asset-a')).version).toBe('2');
   });
 
+  it('lists actionable plans independently of the proposing candidate', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const first = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    await service.bindOldContentPlan(uid, 'cand-b', legacyPlan());
+    const plans = await service.listActionableOldContentPlans(uid);
+    expect(plans).toHaveLength(1);
+    expect(plans[0]).toMatchObject({ id: first.id, status: 'ready', candidateIds: ['cand-a', 'cand-b'],
+      itemCount: 1, unresolvedCount: 0, executedCount: 0 });
+    expect(plans[0].assets.map(asset => asset.title)).toEqual(['asset-a', 'asset-b']);
+    expect(plans[0].assets.map(asset => asset.version)).toEqual(['1', '1']);
+  });
+
   it('edits a plan into keep decisions without touching assets', async () => {
     await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
     const service = await import('../../../../src/main/features/recall/old-content-plan-service');

@@ -291,6 +291,7 @@
           case 'related-resolve-merge': await A.resolveRelatedFormation(id, 'merge', readRelatedTarget(el)); break;
           case 'related-resolve-retry': await A.resolveRelatedFormation(id, 'merge'); break;
           case 'related-resolve-keep': await A.resolveRelatedFormation(id, 'keep'); break;
+          case 'open-old-content-plan': router.go({ name: 'activity', planId: id }); break;
           case 'old-content-item-keep': await A.keepOldContentItem(id, el.dataset.itemId); break;
           case 'old-content-keep-unresolved': await A.keepOldContentUnresolved(id); break;
           case 'asset-action': await A.assetAction(id, el.dataset.action); break;

@@ -121,7 +121,8 @@ describe('IPC 通道登记一致性', () => {
       'recall.candidates.resolveRelated',
       // 用户确认已校验的旧内容整理方案，资产与候选回执同一次提交。
       'recall.candidates.oldContent.confirm',
-      // 独立旧内容方案：读取、按资产查询、逐项修订、执行、放弃。
+      // 独立旧内容方案：列表、读取、按资产查询、逐项修订、执行、放弃。
+      'recall.oldContent.plan.list',
       'recall.oldContent.plan.read',
       'recall.oldContent.plan.forAssets',
       'recall.oldContent.plan.update',

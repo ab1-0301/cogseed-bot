@@ -102,6 +102,39 @@
       (waiting ? attention : done).push(row);
     }
     const assetTitle = assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId))?.title || '';
+    // Old-content plans are independent records: they stay visible after the
+    // candidate that proposed them is rejected, and shared plans appear once.
+    for (const plan of S.oldContentPlans || []) {
+      if (!plan || !plan.id) continue;
+      if (runFilter && !(plan.candidateIds || []).some(id => runFilter.candidates.has(String(id)))) continue;
+      const titles = (plan.assetIds || []).map(assetTitle).filter(Boolean);
+      const title = titles.join(' / ') || (plan.assets || []).map(asset => asset.title).filter(Boolean).join(' / ')
+        || T('cognition.old_content_plan_untitled', '旧内容整理');
+      const unresolved = Number(plan.unresolvedCount) || 0;
+      const applied = plan.status === 'applied';
+      const blocked = plan.status === 'blocked';
+      const at = plan.updatedAt || plan.lastExecutionAt || '';
+      const result = applied ? T('cognition.old_content_plan_row_applied', '已处理，可撤销')
+        : blocked ? T('cognition.old_content_plan_row_blocked', '内容已变化，需重新核对')
+          : T('cognition.old_content_plan_row_pending', '旧内容整理 · 待处理');
+      const detail = unresolved
+        ? T('cognition.old_content_plan_row_detail_unresolved', '还有 {n} 项需要你核对。', { n: String(unresolved) })
+        : T('cognition.old_content_plan_row_detail', '涉及 {n} 项旧内容，确认后按方案处理。', { n: String(Number(plan.itemCount) || 0) });
+      (applied ? done : attention).push({
+        key: 'plan:' + plan.id,
+        title,
+        detail,
+        scope: T('cognition.activity_scope_assets', '已有内容'),
+        rawAt: at,
+        at: at ? fmtDate(at) : '',
+        result,
+        route: { planId: String(plan.id) },
+        candidateIds: (plan.candidateIds || []).map(String),
+        kind: 'organize',
+        source: 'old_content',
+        assetIds: [...(plan.assetIds || [])],
+      });
+    }
     const inspectionAt = S.captureStats?.sweep?.lastResult?.finishedAt || S.captureStats?.sweep?.lastRunAt || '';
     for (const item of S.inbox || []) {
       if (item.kind !== 'inspection_finding') continue;
@@ -216,9 +249,9 @@
     if (typeof viewer.getClientRects !== 'function') return true;
     return !viewer.closest?.('[hidden]') && viewer.getClientRects().length > 0;
   }
-  const activityRoute = (patch = {}) => Object.assign({}, S.route, { name: 'activity', candidateId: '', inboxId: '', poCandidateId: '', captureId: '', approvalId: '' }, patch);
+  const activityRoute = (patch = {}) => Object.assign({}, S.route, { name: 'activity', candidateId: '', inboxId: '', planId: '', poCandidateId: '', captureId: '', approvalId: '' }, patch);
   function selectedActivityKey(route) {
-    return route.approvalId ? 'approval:' + route.approvalId : route.candidateId ? 'candidate:' + route.candidateId : route.inboxId ? 'inbox:' + route.inboxId : route.poCandidateId ? 'legacy:' + route.poCandidateId : activitySelection;
+    return route.approvalId ? 'approval:' + route.approvalId : route.candidateId ? 'candidate:' + route.candidateId : route.inboxId ? 'inbox:' + route.inboxId : route.planId ? 'plan:' + route.planId : route.poCandidateId ? 'legacy:' + route.poCandidateId : activitySelection;
   }
   function activityModelForRoute(route) {
     if (!route.activityRunId) return activityModel();
@@ -321,6 +354,27 @@
       closeAct: presentation === 'expanded' ? 'activity-expand-close' : 'activity-close',
     });
   }
+  function activityPlan(row) {
+    const plan = (S.oldContentPlans || []).find(item => String(item.id) === String(row.route.planId));
+    if (!plan) return `<p role="status">${esc(T('cognition.old_content_plan_missing', '这条整理方案已处理或不可用。'))}</p>${btn(T('common.refresh', '刷新'), 'refresh', { small: true })}`;
+    const statusText = {
+      ready: T('cognition.old_content_plan_status_ready', '方案已完成校验，确认后按下列动作处理旧内容。'),
+      needs_review: T('cognition.old_content_plan_status_needs_review', '方案包含需要你裁定的内容，暂不能确认。'),
+      blocked: T('cognition.old_content_plan_status_blocked', '方案所需内容发生变化，需要重新核对后才能执行。'),
+      applied: T('cognition.old_content_plan_status_applied', '旧内容已按方案处理。'),
+    }[plan.status] || T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。');
+    const assets = (plan.assets || []).map(asset =>
+      `<li>${esc(asset.title || asset.id)} · v${esc(asset.version || '?')}</li>`).join('');
+    return `<section class="ca-review-content"><h3>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</h3>
+      <p>${esc(statusText)}</p>
+      <ul>${assets}</ul>
+      <p class="note">${esc(T('cognition.old_content_plan_counts', '方案项 {items} · 未决 {unresolved} · 已处理 {executed}', {
+        items: String(Number(plan.itemCount) || 0), unresolved: String(Number(plan.unresolvedCount) || 0),
+        executed: String(Number(plan.executedCount) || 0),
+      }))}</p>
+      <p class="note">${esc(T('cognition.old_content_plan_linked_candidates', '关联建议 {n} 条', { n: String((plan.candidateIds || []).length) }))}</p>
+    </section>`;
+  }
   function activityDetail(row, processed, options = {}) {
     const chrome = activityChrome(options.presentation);
     if (!row) {
@@ -336,6 +390,7 @@
     if (row.route.candidateId) content = activityCandidate(row, processed);
     else if (row.route.approvalId) content = activityApproval(row, processed);
     else if (row.route.inboxId) content = activityInbox(row, processed);
+    else if (row.route.planId) content = activityPlan(row);
     else content = '';
     let fixedActions = '';
     const actionPattern = (row.route.candidateId || row.route.approvalId) ? /<div class="actions actions-right" data-activity-primary-actions>([\s\S]*?)<\/div>/ : /<div class="actions actions-right">([\s\S]*?)<\/div>/;
@@ -365,7 +420,7 @@
   function viewActivity(route) {
     const model = activityModelForRoute(route);
     const isNarrow = narrowActivity();
-    if (!activityRendered && isNarrow && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) activityDrawer = true;
+    if (!activityRendered && isNarrow && (route.candidateId || route.approvalId || route.inboxId || route.planId || route.poCandidateId)) activityDrawer = true;
     if (activityRendered && isNarrow !== activityWasNarrow) activityDrawer = false;
     activityRendered = true; activityWasNarrow = isNarrow;
     const processed = route.activityView === 'done' || route.activityDone === '1';
@@ -388,7 +443,7 @@
     const key = selectedActivityKey(route);
     let selected = all.find(row => row.key === key || row.candidateIds.includes(route.candidateId));
     // Deep links can refer to an excluded or already processed item; retain its original content.
-    if (!selected && !route.activityRunId && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) {
+    if (!selected && !route.activityRunId && (route.candidateId || route.approvalId || route.inboxId || route.planId || route.poCandidateId)) {
       selected = [...model.attention, ...model.done].find(row => row.key === key || row.candidateIds.includes(route.candidateId));
       if (!selected && route.candidateId) {
         const historical = S.candidates.find(c => c.id === route.candidateId);
@@ -396,10 +451,15 @@
           scope: activityScope(historical.suggestedScope), route: { candidateId: route.candidateId },
           candidateIds: [route.candidateId], result: activityResult(historical, false) };
       }
+      // 深链到一个已处理/已清理的方案时保留入口，由详情明确说明不可用；
+      // 不能静默退回列表让用户以为链接失效。
+      if (!selected && route.planId) selected = { key: 'plan:' + route.planId,
+        title: T('cognition.old_content_plan_untitled', '旧内容整理'), detail: '', scope: '',
+        route: { planId: route.planId }, candidateIds: [], result: '' };
     }
 
     if (selected) activitySelection = selected.key;
-    else if (!(route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) activitySelection = '';
+    else if (!(route.candidateId || route.approvalId || route.inboxId || route.planId || route.poCandidateId)) activitySelection = '';
     S.activityDetailTarget = selected?.route || null;
     const showDetail = !!selected || !!route.approvalId;
     if (!showDetail) activityExpanded = false;
@@ -772,7 +832,7 @@
         return true;
       }
       if (act === 'activity-expand') {
-        if (!(activitySelection || S.route.candidateId || S.route.approvalId || S.route.inboxId || S.route.poCandidateId)) return true;
+        if (!(activitySelection || S.route.candidateId || S.route.approvalId || S.route.inboxId || S.route.planId || S.route.poCandidateId)) return true;
         activityExpanded = true; NS.notify(); return true;
       }
       if (act === 'activity-expand-close') { activityExpanded = false; NS.notify(); focusAfterFrame(() => document.querySelector?.('.ca-activity-detail:not(.is-mirror) [data-act="activity-expand"]')?.focus?.({ preventScroll: true })); return true; }

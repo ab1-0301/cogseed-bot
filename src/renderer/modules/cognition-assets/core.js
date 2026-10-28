@@ -295,6 +295,9 @@
     inboxResolved: [],
     inboxGroups: [],
     inboxError: '',
+    /** 独立旧内容整理方案：候选被拒后仍保留，活动列表单独成行。 */
+    oldContentPlans: [],
+    oldContentPlansError: '',
     /** 本体候选：与资产候选同页展示，读失败单独记错。 */
     captures: [],
     capturesError: '',
@@ -377,7 +380,7 @@
     captureContext: null,
     /** 整理页：会话列表是否展开全部（默认收拢 5 条）。 */
     /** 路由：{name, category, assetId, candidateId, proofEventId, captureBucket, captureId, sourceIssueOpen} */
-    route: { name: 'overview', category: '', assetId: '', candidateId: '', proofEventId: '', inboxId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '' },
+    route: { name: 'overview', category: '', assetId: '', candidateId: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '' },
     /** 资产详情异步补数会触发整页 render；编辑表单草稿留在 store，防止
      * 版本/回执/排序依据到达时替换 DOM 并丢掉用户尚未保存的输入。 */
     assetEditDrafts: {},
@@ -426,7 +429,7 @@
     async snapshot() {
       store.errors = [];
       // 事件驱动刷新与冷启动共用具名 BLOCK_FETCHERS，避免位置解构导致区块错配。
-      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox'], true);
+      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox', 'oldContentPlans'], true);
       // 跨区块联动 stale（改复盘/沉淀/打标后回来别吃旧值）：按需加载器的
       // stale 守卫会跳过从未拉过的场景，这里只标记已存在的状态。
       if (store.improvementOutcomes) store.improvementOutcomes = { ...store.improvementOutcomes, stale: true };
@@ -540,6 +543,20 @@
         if (isStaleBlockRead('assets', gen)) return;
         // 保留最近一次成功读到的内容；读取失败不能被当成空库。
         store.assetsError = String(error?.message || error || 'load_failed');
+      }
+    },
+    async oldContentPlans() {
+      const gen = beginBlockRead('oldContentPlans');
+      try {
+        const result = await api.call('recall.oldContent.plan.list', {});
+        if (isStaleBlockRead('oldContentPlans', gen)) return;
+        if (!Array.isArray(result?.plans)) throw new Error('invalid old-content plan list response');
+        store.oldContentPlans = result.plans;
+        store.oldContentPlansError = '';
+      } catch (error) {
+        if (isStaleBlockRead('oldContentPlans', gen)) return;
+        // 读失败不伪装成“没有待处理方案”：保留上次结果并进入错误态。
+        store.oldContentPlansError = String(error?.message || error || 'load_failed');
       }
     },
     async inbox() {
@@ -688,7 +705,7 @@
       ...(store.libraryView?.sort === 'used' ? ['timeline'] : []),
       ...(route.assetId ? ['inbox'] : []),
     ];
-    return ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox'];
+    return ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox', 'oldContentPlans'];
   }
   async function loadBlocks(names, force = false) {
     let started = false;
@@ -727,7 +744,8 @@
     'ability-asset-versions': ['assets', 'candidates', 'inbox'],
     'ability-asset-audit': ['assets', 'timeline'],
     'source-controls': ['assets', 'candidates', 'sources', 'timeline', 'inbox'],
-    'candidates': ['candidates', 'captureStats', 'inbox'],
+    'candidates': ['candidates', 'captureStats', 'inbox', 'oldContentPlans'],
+    'old-content-plans': ['oldContentPlans', 'candidates', 'inbox'],
     // 旧停驻页退役：po 候选与 Recall 候选同住「待我处理」收件箱，
     // 广播改刷 candidates 区块（两个列表一并重拉），旧页面刷新入口已删除。
     'ontology-candidates': ['candidates', 'inbox'],
@@ -1427,7 +1445,7 @@
         target = Object.assign({}, target, { activityView: 'done', activityDone: '1' });
       }
       if (target.candCreate) target = Object.assign({}, target, { candCreate: '' });
-      const merged = Object.assign({ name: 'overview', category: '', assetId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '', activityDone: '' }, target);
+      const merged = Object.assign({ name: 'overview', category: '', assetId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '', activityDone: '' }, target);
       const same = JSON.stringify(current) === JSON.stringify(merged);
       if (!opts.replace && !same) store.backStack.push(Object.assign({}, current));
       store.route = merged;

@@ -13,7 +13,7 @@ import { withAssetVersionMetadata, withPendingAssetVersion } from './asset-versi
 import { type RecallAbilityAssetRecord } from './candidate-service';
 import { type FormationOldContentPlan, type OldContentReceipt } from './formation-old-content';
 import { type OldContentExecution, type OldContentPlanOp, type OldContentPlanRecord,
-  applyOldContentPlanOps, oldContentPlanSchema, planFromFormation } from './old-content-plan-contract';
+  type OldContentPlanStatus, applyOldContentPlanOps, oldContentPlanSchema, planFromFormation } from './old-content-plan-contract';
 import { planOldContentChanges } from './old-content-plan-planner';
 import { createRecallCollectionReader, readRecallJsonRecord, updateRecallJsonRecord, writeRecallJsonRecord } from './store';
 import { notifyCognitionWrite } from './store-events';
@@ -107,6 +107,56 @@ export async function listOldContentPlans(userId: string): Promise<OldContentPla
 export async function listOldContentPlansForAssets(userId: string, assetIds: readonly string[]): Promise<OldContentPlanRecord[]> {
   const wanted = new Set(assetIds);
   return (await listOldContentPlans(userId)).filter(plan => plan.assetIds.some(id => wanted.has(id)));
+}
+
+export interface OldContentPlanSummary {
+  id: string;
+  status: OldContentPlanStatus;
+  revision: number;
+  assetIds: string[];
+  assets: Array<{ id: string; title: string; version: string }>;
+  candidateIds: string[];
+  itemCount: number;
+  unresolvedCount: number;
+  pendingCount: number;
+  executedCount: number;
+  updatedAt: string;
+  lastExecutionAt?: string;
+}
+
+const ACTIONABLE_PLAN_STATUSES: ReadonlySet<OldContentPlanStatus> =
+  new Set(['ready', 'needs_review', 'blocked', 'applied']);
+
+/** Actionable plans stay visible after their candidate is rejected: the plan
+ * record is the source of truth, not the candidate that first proposed it. */
+export async function listActionableOldContentPlans(userId: string): Promise<OldContentPlanSummary[]> {
+  const [plans, assets] = await Promise.all([listOldContentPlans(userId), listAbilityAssets(userId)]);
+  const byId = new Map(assets.map(asset => [asset.id, asset]));
+  return plans
+    .filter(plan => !plan.contentPurgedAt && ACTIONABLE_PLAN_STATUSES.has(plan.status))
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+    .map(plan => {
+      const latest = plan.executions[plan.executions.length - 1];
+      const executed = new Set(plan.executions.flatMap(execution => execution.items.map(item => item.itemId)));
+      return {
+        id: plan.id,
+        status: plan.status,
+        revision: plan.revision,
+        assetIds: [...plan.assetIds],
+        assets: plan.assetIds.map(assetId => {
+          const asset = byId.get(assetId);
+          return { id: assetId, title: asset?.title || '',
+            version: String(asset?.activeVersion || asset?.version || plan.baselineVersions[assetId] || '') };
+        }),
+        candidateIds: [...(plan.candidateIds || [])],
+        itemCount: plan.items.length,
+        unresolvedCount: plan.unresolved.filter(item => !item.resolution).length,
+        pendingCount: plan.items.filter(item => item.state === 'included').length + plan.unresolved.length,
+        executedCount: executed.size,
+        updatedAt: plan.updatedAt,
+        ...(latest ? { lastExecutionAt: latest.committedAt } : {}),
+      };
+    });
 }
 /** Bind one candidate to the deterministic plan for its asset group. Existing
  * plans are never overwritten; the candidate only gains a reference. */

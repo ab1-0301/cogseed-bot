@@ -1079,7 +1079,11 @@
       ? `<p class="note" role="status">${esc(T('cognition.old_content_plan_receipt_done', '已按方案处理 {n} 项旧内容。', { n: String(receipt.items.length) }))}</p>`
       : state === 'ready'
         ? `<p class="note">${esc(T('cognition.old_content_plan_confirm_together', '确认保存这条建议时，会一并按方案处理旧内容；旧内容处理失败则本次保存不生效。'))}</p>` : '';
-    return `<div class="ca-review-notice" data-old-content-plan><strong>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</strong><p>${esc(statusText)}</p><ul>${rows}</ul>${unresolved}${receiptHtml}</div>`;
+    const openPlan = candidate.oldContentPlanId
+      ? `<div class="actions">${btn(T('cognition.old_content_plan_open', '打开独立方案'), 'open-old-content-plan', {
+        id: candidate.oldContentPlanId, small: true, className: 'o',
+      })}</div>` : '';
+    return `<div class="ca-review-notice" data-old-content-plan><strong>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</strong><p>${esc(statusText)}</p><ul>${rows}</ul>${unresolved}${receiptHtml}${openPlan}</div>`;
   }
   function relatedGroupHtml(candidate, relatedAssets, options) {
     if (candidate.oldContentPlan) return oldContentPlanHtml(candidate, options);

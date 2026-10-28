@@ -2740,6 +2740,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.keepCurrentRecallCandidate(ctx.userId, candidateId, note))) };
   },
 
+  'recall.oldContent.plan.list': async (_args, ctx) => {
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plans: await service.listActionableOldContentPlans(ctx.userId) };
+  },
   'recall.oldContent.plan.read': async ({ planId } = {}, ctx) => {
     if (!safeId(planId)) throw new Error('invalid old-content plan id');
     const service = await import('../features/recall/old-content-plan-service');

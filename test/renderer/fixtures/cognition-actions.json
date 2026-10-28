@@ -184,6 +184,13 @@
       "pending": true
     },
     {
+      "act": "open-old-content-plan",
+      "module": "cognition-assets",
+      "ipc": null,
+      "write": false,
+      "pending": false
+    },
+    {
       "act": "old-content-item-keep",
       "module": "cognition-assets",
       "ipc": "recall.oldContent.plan.update",
