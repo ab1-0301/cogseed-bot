@@ -372,9 +372,15 @@ app.whenReady().then(async () => {
     outcome.error = error.message;
     outcome.stack = error.stack;
   } finally {
-    window?.destroy();
-    fs.rmSync(temporary, { recursive: true, force: true });
-    process.stdout.write(JSON.stringify(outcome) + '\n');
+    // 结果必须最先、同步落 stdout：Windows 上 `process.stdout.write` 之后紧跟
+    // `app.exit()` 会带走还没排空的管道写，收尾里的 `fs.rmSync` 也可能因为
+    // Chromium 仍占着 userData 抛 EBUSY/EPERM——两者任一发生，测试侧看到的就是
+    // 「空 stdout + 退出码 0」，断言退化成 reading 'length' of undefined。
+    // `fs.writeSync(1, …)` 是阻塞写，不排在事件循环上。
+    const resultLine = JSON.stringify(outcome) + '\n';
+    try { fs.writeSync(1, resultLine); } catch (_) { /* 退回流写 */ try { process.stdout.write(resultLine); } catch (_) {} }
+    try { window?.destroy(); } catch (_) { /* 收尾失败不影响结果 */ }
+    try { fs.rmSync(temporary, { recursive: true, force: true }); } catch (_) { /* 同上 */ }
     app.exit(outcome.error ? 1 : 0);
   }
 });

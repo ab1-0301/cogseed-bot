@@ -12,6 +12,12 @@ const creatorRenderer = path.join(root, 'src/renderer/modules/creator-mode.js');
 const p3394Service = path.join(root, 'src/main/features/p3394_bridge/external-gateways.ts');
 const creatorIpc = path.join(root, 'src/main/ipc/creator.ts');
 
+/** 诊断信息里的仓库相对路径统一用 `/`：path.relative 在 Windows 上给 `\`，
+ *  归一后同一条越界记录在两个平台上是同一串字符。 */
+function relOf(file: string): string {
+  return path.relative(root, file).split(path.sep).join('/');
+}
+
 function sourceFiles(dir: string): string[] {
   const files: string[] = [];
   const walk = (current: string) => {
@@ -60,16 +66,20 @@ describe('Creator/P3394 security boundary', () => {
   it('keeps main-only Creator code free of process execution and untrusted module paths', () => {
     const offenders: string[] = [];
     for (const file of sourceFiles(creatorDir)) {
-      // schema.ts contains validation regexes with command words; it does not
-      // import or execute a process, so inspect execution-bearing modules here.
-      if (file.endsWith('/schema.ts')) continue;
+      // schema.ts contains validation regexes with command words (and `.exec(`
+      // regex calls, which the scan below reads as process execution); it does
+      // not import or execute a process, so inspect execution-bearing modules
+      // here. Compare the basename: `path.join` yields `creator\schema.ts` on
+      // Windows, so a `/schema.ts` suffix never matched there and the scan
+      // reported a false positive for the file this exclusion names.
+      if (path.basename(file) === 'schema.ts') continue;
       const content = fs.readFileSync(file, 'utf8');
       if (/node:child_process|execFile|spawn\s*\(|\bexec\s*\(|new Function|\beval\s*\(/.test(content)) {
-        offenders.push(`${path.relative(root, file)} invokes process execution`);
+        offenders.push(`${relOf(file)} invokes process execution`);
       }
       for (const match of content.matchAll(/import\(\s*([^)]*)\)/g)) {
         if (!/^['"][^'"]+['"]$/.test(match[1].trim())) {
-          offenders.push(`${path.relative(root, file)} imports a non-literal module path`);
+          offenders.push(`${relOf(file)} imports a non-literal module path`);
         }
       }
     }
@@ -88,7 +98,7 @@ describe('Creator/P3394 security boundary', () => {
       if (!entry.isFile() || !entry.name.endsWith('.ts')) continue;
       const file = path.join(ipcDir, entry.name);
       if (forbiddenImport.test(fs.readFileSync(file, 'utf8'))) {
-        offenders.push(path.relative(root, file));
+        offenders.push(relOf(file));
       }
     }
     expect(offenders).toEqual([]);

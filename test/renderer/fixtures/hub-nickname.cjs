@@ -261,5 +261,10 @@ app.whenReady().then(async()=>{
     outcome.checks=checks;
   }
  }catch(error){outcome.error=error.message;outcome.stack=error.stack;if(rosterTrace.length){outcome.rosterTrace=rosterTrace;outcome.checks=await window.webContents.executeJavaScript('window.t6Checks||[]').catch(()=>[]);}}
- finally {window?.destroy();fs.rmSync(temp,{recursive:true,force:true});process.stdout.write(JSON.stringify(outcome)+'\n');app.exit(outcome.error?1:0);}
+ // Windows 上 `process.stdout.write` 之后紧跟 `app.exit()` 会带走还没排空的管道
+ // 写，收尾里的 `fs.rmSync` 也可能因为 Chromium 仍占着 userData 抛 EBUSY/EPERM：
+ // 任一发生，测试侧看到的是「空 stdout + 退出码 0」，断言退化成 reading 'length'
+ // of undefined。结果因此最先、同步写（`fs.writeSync` 不排在事件循环上），
+ // 收尾各自隔离，失败不再吞掉结果。
+ finally {const resultLine=JSON.stringify(outcome)+'\n';try{fs.writeSync(1,resultLine);}catch(_){try{process.stdout.write(resultLine);}catch(_){}}try{window?.destroy();}catch(_){}try{fs.rmSync(temp,{recursive:true,force:true});}catch(_){}app.exit(outcome.error?1:0);}
 });

@@ -134,7 +134,7 @@ describe('po 同构点：坏 JSON → 备份 + 拒写 + 恢复入口', () => {
 });
 
 describe('候选池：读错只吞真 ENOENT，其余备份+拒写+如实上报', () => {
-  it('读错（EACCES）→ listCandidates 带回 corrupt + addCandidate 拒写 + 盘上不动', async () => {
+  it('读错（非 ENOENT）→ listCandidates 带回 corrupt + addCandidate 拒写 + 盘上不动', async () => {
     const uid = 'reg_cand_io';
     const cands = await import('../../src/main/features/personal_ontology_candidates');
     const md = cands.candidatesMdPath(uid);
@@ -142,17 +142,25 @@ describe('候选池：读错只吞真 ENOENT，其余备份+拒写+如实上报'
     expect(fs.existsSync(md)).toBe(true);
     const bytesBefore = fs.readFileSync(md, 'utf8');
 
-    // 模拟磁盘故障/权限失效（非 ENOENT 的读错）。旧病：readTextSafe 吞掉 →
-    // 空表 → 下一次写（含后台回流投放）全量覆写 = 候选池静默清空。
-    fs.chmodSync(md, 0o000);
+    // 模拟磁盘故障（非 ENOENT 的读错）。旧病：readTextSafe 吞掉 → 空表 →
+    // 下一次写（含后台回流投放）全量覆写 = 候选池静默清空。
+    //
+    // 注入方式必须跨平台：Windows 的 chmod 只映射文件的只读属性
+    // （`0o000` 仍可读），造不出「文件还在但读失败」。把池文件换成同名目录，
+    // readFileSync 在三个平台上都以非 ENOENT（EISDIR 或 EACCES）失败，正是
+    // readTextGuarded 判为坏档的那条分支（code !== 'ENOENT'）；恢复时把原
+    // 字节写回同一路径。
+    fs.rmSync(md, { force: true });
+    fs.mkdirSync(md);
 
     const data = await cands.listCandidates(uid);
     expect(data.corrupt).toBeTruthy(); // 读侧结构化错误（失败≠空态）
     await expect(cands.addCandidate(uid, { summary: '读错期间的新候选' }))
       .rejects.toMatchObject({ code: 'cognition_file_corrupt' });
 
-    // 权限恢复（外部修复）→ 读成功自愈 → 可写。
-    fs.chmodSync(md, 0o644);
+    // 外部修复（目录换回原文件）→ 读成功自愈 → 可写。
+    fs.rmdirSync(md);
+    fs.writeFileSync(md, bytesBefore);
     const healed = await cands.listCandidates(uid);
     expect(healed.corrupt).toBeUndefined();
     expect(healed.candidate_updates.map((c) => c.candidate_id)).toContain('c_keep_1');
