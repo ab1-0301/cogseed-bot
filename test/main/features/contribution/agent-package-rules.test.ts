@@ -51,13 +51,16 @@ describe('Agent 包夹具', () => {
 });
 
 describe('schema 枚举不漂移', () => {
-  const schema = JSON.parse(fs.readFileSync(SCHEMA, 'utf8')) as {
-    properties: Record<string, { enum?: string[] }>;
-    definitions: { AgentInput: { properties: { type: { enum: string[] } } } };
-  };
+  // `specs/` 是私仓设计文档，不随开源快照导出（`scripts/opensource/policy.json`
+  // 的 `neverPublic` 里就有 `specs/`）。枚举比对以私仓 schema 为单一事实源，
+  // 文件不在时只跳过这一条；同组里不依赖 schema 的 crown 断言照常运行。
   const same = (a: readonly string[], b: readonly string[]): void => expect([...a].sort()).toEqual([...b].sort());
 
-  it('icon / color / category / output_format / input type 与 agent-package.schema.json 一致', () => {
+  it.skipIf(!fs.existsSync(SCHEMA))('icon / color / category / output_format / input type 与 agent-package.schema.json 一致', () => {
+    const schema = JSON.parse(fs.readFileSync(SCHEMA, 'utf8')) as {
+      properties: Record<string, { enum?: string[] }>;
+      definitions: { AgentInput: { properties: { type: { enum: string[] } } } };
+    };
     same(AGENT_ICONS, schema.properties.icon.enum ?? []);
     same(AGENT_COLORS, schema.properties.color.enum ?? []);
     same(AGENT_CATEGORIES, schema.properties.category.enum ?? []);

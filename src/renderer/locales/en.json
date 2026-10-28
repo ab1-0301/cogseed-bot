@@ -10075,11 +10075,9 @@
   "cognition.candidate_advisory_skill_shape_incomplete": "This method's structure is incomplete (some of goal, steps, input/output, evaluation are missing); consider completing it.",
   "cognition.candidate_advisory_rule_missing_boundary": "This rule has no applicable or forbidden range yet; you can save it now and complete the boundaries in your to-dos later.",
   "cognition.candidate_advisory_statement_over_soft_budget": "The statement exceeds the 300-character soft budget; move long narrative to provenance and keep only the conclusion and how-to.",
-  "ws.import_folder_label": "Local folder (optional)",
   "ws.import_folder_pick": "Choose a local folder",
   "ws.import_folder_none": "Not chosen — the space starts empty, files can be added anytime",
   "ws.import_folder_clear": "Clear",
-  "ws.importing_progress": "Importing {done}/{total} files…",
   "ws.import_failed": "Import failed: {reason}",
   "ws.import_done": "Import complete: {copied} files",
   "ws.import_done_with_skips": "Import complete: {copied} files copied, {skipped} skipped (see space artifacts)",
@@ -11718,5 +11716,8 @@
   "agent_modal.ext_p3394_hint": "Connect over the P3394 protocol: CogSeed starts a local gateway for the agent and registers it as a collaboration node, so it can be called directly in conversations.",
   "agent_modal.ext_peers_label": "Connected P3394 nodes",
   "agent_modal.ext_cli_connected": "Connected",
-  "agents.peers.moved": "Node enable/disable/remove management has moved to the Agents Overview"
+  "agents.peers.moved": "Node enable/disable/remove management has moved to the Agents Overview",
+  "cognition.capture_status_pending": "Waiting to start",
+  "cognition.capture_status_unavailable": "Currently unavailable",
+  "cognition.capture_status_evaluated_only": "Evaluated only"
 }

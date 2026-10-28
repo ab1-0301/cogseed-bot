@@ -55,10 +55,21 @@ vi.mock('../../../src/main/util/locks', async (importOriginal) => {
 // ② mock writeTextAtomicSync：可让 `_backup_` 归档目录的写入抛错，验证
 //    「归档写失败 → 卸载中止且组保留」。
 const archiveFail = vi.hoisted(() => ({ failArchiveWrite: false }));
+// ②b mock writeJson：可让个人本体文档落盘抛错，验证「installTemplateFile
+//     落盘失败 → 归档保留、重试仍可恢复」。故障注入走模块缝而不是 fs.chmod：
+//     Windows 的目录权限位不参与写访问判定（chmod 0o555 之后写入照常成功），
+//     只有 POSIX 才能用只读目录制造 EACCES。
+const poDocFail = vi.hoisted(() => ({ failWrite: false }));
 vi.mock('../../../src/main/storage', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../src/main/storage')>();
   return {
     ...orig,
+    writeJson: async (filePath: string, data: unknown, isCurrent?: () => boolean) => {
+      if (poDocFail.failWrite && path.basename(filePath) === 'personal-ontology.json') {
+        throw new Error('simulated po document write failure');
+      }
+      return orig.writeJson(filePath, data, isCurrent);
+    },
     writeTextAtomicSync: (filePath: string, text: string | Buffer, encoding?: BufferEncoding) => {
       if (archiveFail.failArchiveWrite && path.basename(path.dirname(filePath)).startsWith('_backup_')) {
         throw new Error('simulated archive write failure');
@@ -615,14 +626,15 @@ describe('template_file_ops › uninstall / archive / reinstall-restore', () => 
     await m.uninstallTemplateFile(UID, 'student');
     expect(m.templateHasArchive(UID, 'student')).toBe(true);
 
-    // 模拟 editPoDoc 落盘失败：cognition 目录只读 → writeJson 抛错 →
-    // installTemplateFile 整体 reject。
-    const cogDir = path.join(tmpDir, UID, 'cloud', 'cognition');
-    fs.chmodSync(cogDir, 0o555);
+    // 模拟 editPoDoc 落盘失败：个人本体文档写入抛错 →
+    // installTemplateFile 整体 reject。注入必须走模块缝（storage.writeJson）
+    // 而不是 fs.chmod：Windows 上目录权限位不阻止写入，只读目录仍能落盘。
+    poDocFail.failWrite = true;
     try {
-      await expect(m.installTemplateFile(UID, 'student', true)).rejects.toThrow();
+      // 断言注入的那次失败，避免「因为别的原因 reject」也能过。
+      await expect(m.installTemplateFile(UID, 'student', true)).rejects.toThrow('simulated po document write failure');
     } finally {
-      fs.chmodSync(cogDir, 0o755);
+      poDocFail.failWrite = false;
     }
 
     // 归档未被清理：此刻归档是唯一磁盘副本，重试重装必须仍能完整恢复。

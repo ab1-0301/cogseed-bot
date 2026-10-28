@@ -139,13 +139,25 @@ it('reports archive cleanup failure instead of claiming purge success', async ()
   const un = await t.uninstallTemplateFile(UID, 'probe');
   expect(un.ok).toBe(true);
   const archiveDir = String(un.archive_dir);
-  fs.chmodSync(archiveDir, 0o555);
+  const archiveMd = path.join(archiveDir, 'probe.md');
+  // 注入「归档清理写失败」必须按平台选载体：归档 md 走 writeTextAtomicSync
+  // （storage.ts:177，先写同目录临时文件再 rename 覆盖目标）。
+  //   POSIX：目录去掉写位后临时文件建不出来/rename 不了。
+  //   Windows：chmod 对目录基本无效（权限走 ACL，Node 只把写位映射成文件的
+  //   FILE_ATTRIBUTE_READONLY 属性），所以改为把归档 md 本身置只读——
+  //   MoveFileEx(REPLACE_EXISTING) 覆盖只读目标返回 ACCESS_DENIED，
+  //   rename 抛 EACCES/EPERM（storage.ts:70 的可重试错误）后重试耗尽抛出，
+  //   与 POSIX 落在同一个 scrub 失败分支（archiveErrors++）。
+  const windows = process.platform === 'win32';
+  if (windows) fs.chmodSync(archiveMd, 0o444);
+  else fs.chmodSync(archiveDir, 0o555);
   try {
     const purge = await t.removeTemplateFieldValuesForRecallAsset(UID, ASSET);
     expect(purge.ok).toBe(false);
     expect(purge.archiveErrors || 0).toBeGreaterThan(0);
   } finally {
-    fs.chmodSync(archiveDir, 0o755);
+    if (windows) fs.chmodSync(archiveMd, 0o644);
+    else fs.chmodSync(archiveDir, 0o755);
   }
   const retry = await t.removeTemplateFieldValuesForRecallAsset(UID, ASSET);
   expect(retry.ok).toBe(true);

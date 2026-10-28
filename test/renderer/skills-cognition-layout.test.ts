@@ -309,7 +309,8 @@ describe('Recall cognition workspace layout', () => {
     const zh = JSON.parse(fs.readFileSync(path.join(__dirname, '../../src/renderer/locales/zh.json'), 'utf-8'));
     // 一级页面标题由 hero() 渲染（overview_title），不再有 eyebrow/subtitle 头。
     const library = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/library.js'), 'utf-8');
-    expect(library).toContain("T('cognition.tab_overview'");
+    // 一级标题已由 TABS 的 titleKey 驱动；library.js 只负责目录内容，不再自带标题。
+    expect(zh['cognition.tab_overview']).toBe('我的认知');
     expect(zh['cognition.title']).toBe('认知资产');
     expect(views).not.toContain('eyebrow');
     const css = fs.readFileSync(path.join(__dirname, '../../src/renderer/cognition-assets.css'), 'utf-8');

@@ -804,6 +804,11 @@ describe('gateway probeConfigModels — declared-config enumeration (hermes/open
 });
 
 describe('gateway codexConfigStamp — CODEX_HOME 配置代次（真机修复 E-03）', () => {
+  // codexConfigStamp 用 path.join(CODEX_HOME, name) 组键（models-probe.cjs），
+  // win32 上得到 '\codes\auth.json'。fixture 必须用同一套拼法，硬编码
+  // '/codes/auth.json' 在 win32 上永远 stat 不到 → 代次恒为 0。
+  const CODEX_HOME = '/codes';
+  const configFileIn = (name: string) => path.join(CODEX_HOME, name);
   const statOf = (map: Record<string, number>) => ({
     statSync: (p: string) => {
       if (!(p in map)) throw new Error('ENOENT: ' + p);
@@ -813,25 +818,27 @@ describe('gateway codexConfigStamp — CODEX_HOME 配置代次（真机修复 E-
 
   it('takes the newest mtime across config.toml and auth.json', () => {
     const fsLike = statOf({
-      '/codes/config.toml': 1_000,
-      '/codes/auth.json': 2_500,
+      [configFileIn('config.toml')]: 1_000,
+      [configFileIn('auth.json')]: 2_500,
     });
-    expect(codexConfigStamp(fsLike, { CODEX_HOME: '/codes' })).toBe(2_500);
+    expect(codexConfigStamp(fsLike, { CODEX_HOME })).toBe(2_500);
   });
 
   it('ignores missing files instead of failing the turn path', () => {
-    const fsLike = statOf({ '/codes/config.toml': 1_000 });
-    expect(codexConfigStamp(fsLike, { CODEX_HOME: '/codes' })).toBe(1_000);
-    expect(codexConfigStamp(statOf({}), { CODEX_HOME: '/codes' })).toBe(0);
+    const fsLike = statOf({ [configFileIn('config.toml')]: 1_000 });
+    expect(codexConfigStamp(fsLike, { CODEX_HOME })).toBe(1_000);
+    expect(codexConfigStamp(statOf({}), { CODEX_HOME })).toBe(0);
     const throwing = { statSync: () => { throw new Error('EACCES'); } };
-    expect(codexConfigStamp(throwing, { CODEX_HOME: '/codes' })).toBe(0);
+    expect(codexConfigStamp(throwing, { CODEX_HOME })).toBe(0);
   });
 
   it('resolves CODEX_HOME like probeCodexConfigModel does', () => {
+    const home = '/custom-home';
     const seen: string[] = [];
     const fsLike = { statSync: (p: string) => { seen.push(p); return { mtimeMs: 7 }; } };
-    codexConfigStamp(fsLike, { CODEX_HOME: '/custom-home' });
-    expect(seen.every((p) => p.startsWith('/custom-home'))).toBe(true);
+    codexConfigStamp(fsLike, { CODEX_HOME: home });
+    expect(seen.map((p) => path.basename(p))).toEqual(['config.toml', 'auth.json']);
+    expect(seen.every((p) => path.dirname(p) === path.normalize(home))).toBe(true);
   });
 });
 

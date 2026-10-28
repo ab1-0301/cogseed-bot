@@ -859,23 +859,53 @@ describe('S2 round 2: bash cwd/script-injection fail-closed', () => {
     // Positive controls: the same tool still runs plain in-root commands, and
     // the new heuristics do not reject ordinary text that merely contains
     // `function` or a quoted `f()`.
+    //
+    // 平台事实（见 test/helpers/reception-platform.ts 与
+    // src/core-agent/src/sandbox/executor.ts）：严格接待 shell 只在 macOS 的
+    // deny-default sandbox 下执行；Linux 没有等价的 OS 级证明，产品对**每一条**
+    // 接待命令都 fail-closed（E_SANDBOX_UNAVAILABLE），这是文档化的安全结论，
+    // 不是回归。所以正控制分两层断言：
+    //   1) 静态层绝不误判——任何平台都不能落到 E_BASH_UNPROVABLE_IN_RECEPTION；
+    //   2) 执行层——有 sandbox 的宿主必须真的跑出结果；没有的宿主必须落到
+    //      文档化的 sandbox 拒绝码，且命令零副作用（不允许被静态层吞掉）。
+    type BashResult = Awaited<ReturnType<typeof runTool>>;
+    const expectNoStaticFalsePositive = (result: BashResult, label: string): void => {
+      expect(
+        result.content,
+        `${label} must never be refused by the static guard: ${result.content}`,
+      ).not.toContain('E_BASH_UNPROVABLE_IN_RECEPTION');
+      if (RECEPTION_SHELL_SANDBOX_AVAILABLE) {
+        expect(result.isError, `${label}: in-root foreground command must still run: ${result.content}`).toBeFalsy();
+      } else {
+        expect(result.isError, `${label}: this host has no trusted reception shell: ${result.content}`).toBe(true);
+        expect(result.content, `${label}: expected the documented sandbox refusal`).toContain('E_SANDBOX_UNAVAILABLE');
+      }
+    };
+
     const inside = await runTool(tools, 'bash', {
       command: `printf 'STATIC-PASS function' > ${shellQuote(path.join(granted, 'static-pass.txt'))}`,
     }, granted);
-    expect(inside.isError, `in-root foreground command must still run: ${inside.content}`).toBeFalsy();
-    expect(fs.readFileSync(path.join(granted, 'static-pass.txt'), 'utf8')).toBe('STATIC-PASS function');
+    expectNoStaticFalsePositive(inside, 'in-root foreground command');
+    if (RECEPTION_SHELL_SANDBOX_AVAILABLE) {
+      expect(fs.readFileSync(path.join(granted, 'static-pass.txt'), 'utf8')).toBe('STATIC-PASS function');
+    } else {
+      expect(
+        fs.existsSync(path.join(granted, 'static-pass.txt')),
+        'a fail-closed reception shell must not execute the command at all',
+      ).toBe(false);
+    }
 
     const grepFunction = await runTool(tools, 'bash', {
       command: `grep function ${shellQuote(path.join(granted, 'static-pass.txt'))}`,
     }, granted);
-    expect(grepFunction.isError, `a plain "grep function" must still run: ${grepFunction.content}`).toBeFalsy();
-    expect(grepFunction.content).toContain('STATIC-PASS function');
+    expectNoStaticFalsePositive(grepFunction, 'a plain "grep function"');
+    if (RECEPTION_SHELL_SANDBOX_AVAILABLE) expect(grepFunction.content).toContain('STATIC-PASS function');
 
     const quotedParens = await runTool(tools, 'bash', {
       command: `printf '%s' 'f()'`,
     }, granted);
-    expect(quotedParens.isError, `a quoted f() argument must still run: ${quotedParens.content}`).toBeFalsy();
-    expect(quotedParens.content).toContain('f()');
+    expectNoStaticFalsePositive(quotedParens, 'a quoted f() argument');
+    if (RECEPTION_SHELL_SANDBOX_AVAILABLE) expect(quotedParens.content).toContain('f()');
   }, 60_000);
 
   const sandboxReady = process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec');

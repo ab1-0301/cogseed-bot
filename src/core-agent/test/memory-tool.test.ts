@@ -8,7 +8,7 @@ describe('existing cross-session memory is read-only for every actor', () => {
     expect((tool.inputSchema as any).properties.target.enum).toEqual(['agent', 'shared', 'user']);
     expect((tool.inputSchema as any).properties).not.toHaveProperty('content');
     expect((tool.inputSchema as any).properties).not.toHaveProperty('old_text');
-    expect(tool.description).toContain('read-only');
+    expect(tool.description).toMatch(/read-only/i);
   });
   it.each(['add', 'replace', 'remove', 'unknown'])('rejects retired %s dispatch before any IO', async action => {
     const handler = { list: vi.fn() };

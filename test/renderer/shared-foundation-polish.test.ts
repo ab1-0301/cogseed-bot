@@ -66,7 +66,8 @@ describe('open-source shared foundation polish', () => {
     expect(index).toContain('class="connections-tabs sidebar-nav"');
     expect(index).toContain('class="connections-tab sidebar-nav-item is-active"');
     expect(index).toContain('id="ca-root"');
-    expect(cognitionAssetsView).toContain('class="ca-tab${active ? \' is-on\' : \'\'}"');
+    // 折叠/禁用态共用同一属性：is-on 之后可以再拼 is-disabled，故只锚定前缀。
+    expect(cognitionAssetsView).toContain('class="ca-tab${active ? \' is-on\' : \'\'}');
     expect(cognitionAssetsView).toContain('data-act="tab" data-id="${tab.id}"');
     expect(index).toContain('class="settings-group ui-settings-section"');
     for (const hook of [

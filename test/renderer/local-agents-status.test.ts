@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import * as vm from 'node:vm';
 
 const rendererRoot = path.resolve(__dirname, '../../src/renderer');
+/** 私仓维护的渲染层结构登记表；开源快照不导出 `docs/`。 */
+const STRUCTURAL_REGISTRY = path.resolve(__dirname, '../../docs/renderer-structural-registry.md');
 
 function loadStatusHint() {
   const source = fs.readFileSync(path.join(rendererRoot, 'modules/local-agents.js'), 'utf8');
@@ -64,7 +66,6 @@ describe('external-agent unavailable status copy', () => {
 
   it('keeps the external-agent radio cards on one complete keyboard path', () => {
     const source = fs.readFileSync(path.join(rendererRoot, 'modules/local-agents.js'), 'utf8');
-    const registry = fs.readFileSync(path.join(rendererRoot, '../../docs/renderer-structural-registry.md'), 'utf8');
 
     expect(source).toContain('role="radio"');
     expect(source).toContain('aria-label="${escapeHtml(ariaLabel)}"');
@@ -74,6 +75,13 @@ describe('external-agent unavailable status copy', () => {
     }
     expect(source).toContain("if (e.key === 'Enter' || e.key === ' ')");
     expect(source).toContain('cardElement(card.type)?.focus()');
+  });
+
+  // `docs/` 是私仓文档目录，不随开源快照导出（`scripts/opensource/policy.json`
+  // 的 `privatePaths` 里就有 `docs/`）。登记表是私仓的决策日志，文件不在时跳过
+  // 这条登记检查；渲染层源码的键盘路径断言在上面，公仓照常运行。
+  it.skipIf(!fs.existsSync(STRUCTURAL_REGISTRY))('registers the page-local radio cards in the structural registry', () => {
+    const registry = fs.readFileSync(STRUCTURAL_REGISTRY, 'utf8');
     expect(registry).toContain('`local-agents.js`');
     expect(registry).toContain('roving tabindex');
   });

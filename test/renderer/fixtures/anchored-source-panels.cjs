@@ -82,11 +82,41 @@ app.whenReady().then(async () => {
       target.click();
     })()`);
     const open = docId => evaluate(`__openAnchorViewer({ path: ${JSON.stringify(docId)}, view: 'document' })`);
-    const toggle = () => click('[data-anchor-view-correct-toggle]');
+    // Scope every reader control to the active viewer modal: a modal that is
+    // already detached must never receive the click of the next lifecycle step.
+    const toggle = () => click('.anchored-source-modal [data-anchor-view-correct-toggle]');
     const mounted = () => until(`document.querySelector('.kb-atc') && document.querySelector('[data-mrf-ref]')`);
+    // The toggle is a two-state control: it only collapses a panel that is
+    // actually mounted. The correction root is created in the same task as the
+    // mount, so waiting for it keeps a late/stale toolbar from turning "close"
+    // into "open" (which would then fail the released-state assertion below).
     const closePanel = async () => {
+      // The reader owns exactly one modal, and the collapse control must sit in
+      // the same modal as the mounted correction root: clicking a control from
+      // a modal that no longer owns the panel cannot dispose it.
+      await until(`(() => {
+        const modals = document.querySelectorAll('.anchored-source-modal');
+        const modal = modals[0];
+        const control = modal && modal.querySelector('[data-anchor-view-correct-toggle]');
+        const correction = document.querySelector('.kb-atc');
+        return modals.length === 1 && Boolean(control) && Boolean(correction)
+          && modal.contains(correction) && control.textContent.includes('收起');
+      })()`);
       await toggle();
-      await check('both panels disposed and listeners released', `!document.querySelector('.kb-atc') && !document.querySelector('.kb-mrf') && __panelListeners.size === 0`);
+      try {
+        await until(`!document.querySelector('.kb-atc') && !document.querySelector('.kb-mrf') && __panelListeners.size === 0`);
+      } catch (error) {
+        const state = await evaluate(`JSON.stringify({
+          atc: document.querySelectorAll('.kb-atc').length,
+          mrf: document.querySelectorAll('.kb-mrf').length,
+          listeners: __panelListeners.size,
+          modals: document.querySelectorAll('.anchored-source-modal').length,
+          toggle: document.querySelector('.anchored-source-modal [data-anchor-view-correct-toggle]')?.textContent || '',
+          hosts: document.querySelectorAll('.kb-atc-host, .kb-mrf-host').length,
+          asideCount: document.querySelectorAll('[data-anchor-view-correct]').length,
+        })`);
+        throw new Error('both panels disposed and listeners released: ' + state + ' (' + error.message + ')');
+      }
     };
     await evaluate(`(async () => {
       await loadRendererFeature('kb');
@@ -152,7 +182,7 @@ app.whenReady().then(async () => {
 
     stage = 'pending-read';
     await open('synthetic/transcript-truncated.txt'); await toggle();
-    await until(`document.querySelector('[data-anchor-view-correct-toggle]').textContent.includes('收起')`);
+    await until(`document.querySelector('.anchored-source-modal [data-anchor-view-correct-toggle]').textContent.includes('收起')`);
     await toggle();
     if (pendingReads.length !== 1) throw new Error('Pending full-text read was not exercised');
     pendingReads.shift()({ content: 'Old full text' });
@@ -194,7 +224,9 @@ app.whenReady().then(async () => {
   } finally {
     window?.destroy();
     fs.rmSync(temporary, { recursive: true, force: true });
-    process.stdout.write(JSON.stringify(outcome) + '\n');
-    app.exit(outcome.failed.length ? 1 : 0);
+    // `app.exit` terminates immediately; wait for the pipe to accept the
+    // report instead of racing it (CI otherwise sees exit code 0 with an
+    // empty stdout, i.e. `"undefined" is not valid JSON`).
+    process.stdout.write(JSON.stringify(outcome) + '\n', () => app.exit(outcome.failed.length ? 1 : 0));
   }
 });

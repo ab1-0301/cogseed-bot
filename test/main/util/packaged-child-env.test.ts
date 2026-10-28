@@ -29,6 +29,41 @@ function makeTempRoot(): string {
   return dir;
 }
 
+/**
+ * 当前 runner 上 `esbuildBinaryPath()` 真正会解析到的 payload 形状
+ * （对齐 `src/main/util/packaged-child-env.ts` 的 `ESBUILD_PLATFORM_PACKAGES`）。
+ *
+ * 之前这里把 `darwin-arm64` 写死：只有 macOS arm64 runner 能过，Linux/Windows
+ * runner 上 `typescriptChildEnv()` 按自身 platform/arch 找不到 payload，于是
+ * `ESBUILD_BINARY_PATH` 是 undefined，断言把平台差异报成了回归。夹具按运行平台
+ * 生成，断言再从同一份 payload 推出期望路径。
+ */
+function currentEsbuildPayload(): string[] {
+  const packageName = `${process.platform}-${process.arch}`;
+  return process.platform === 'win32'
+    ? ['@esbuild', packageName, 'esbuild.exe']
+    : ['@esbuild', packageName, 'bin', 'esbuild'];
+}
+
+/**
+ * Electron 的 asar fs 包装器在 **Windows** 上把任何 `*.asar/<child>` 的 `mkdir`
+ * 直接判成 `ENOTDIR, not a directory`（asar-fs-wrapper 的 win32 分支：
+ * `if (isAsar && filePath.length) throw createError('NOT_DIR')`），即使
+ * `app.asar` 只是这里临时造的空目录。夹具是纯路径树、不是真归档，所以建树期间
+ * 用 Electron 的 `process.noAsar` 关掉拦截，建完立刻恢复，避免影响同文件的其它
+ * 断言（`existsSync`/`rmSync` 走真实磁盘路径）。
+ */
+function createFakeAsarTree(build: () => void): void {
+  const electronProcess = process as NodeJS.Process & { noAsar?: boolean };
+  const previous = electronProcess.noAsar;
+  electronProcess.noAsar = true;
+  try {
+    build();
+  } finally {
+    electronProcess.noAsar = previous;
+  }
+}
+
 /** 造一个最小的"打包态"目录：app.asar 与 app.asar.unpacked 并存。 */
 function makePackagedLayout(options: { esbuild?: string[] } = {}): { asarRoot: string } {
   const base = makeTempRoot();
@@ -38,8 +73,10 @@ function makePackagedLayout(options: { esbuild?: string[] } = {}): { asarRoot: s
   fs.writeFileSync(path.join(unpacked, 'bin', 'cogseed-embed-worker.cjs'), '// worker\n');
   fs.writeFileSync(path.join(unpacked, 'bin', 'child-electron-stub.cjs'), '// stub\n');
   // `.ts` 入口只存在于 asar 内（打包时不进 asarUnpack）。
-  fs.mkdirSync(path.join(asarRoot, 'src', 'main', 'features'), { recursive: true });
-  fs.writeFileSync(path.join(asarRoot, 'src', 'main', 'features', 'kb_embed_worker_entry.ts'), '// entry\n');
+  createFakeAsarTree(() => {
+    fs.mkdirSync(path.join(asarRoot, 'src', 'main', 'features'), { recursive: true });
+    fs.writeFileSync(path.join(asarRoot, 'src', 'main', 'features', 'kb_embed_worker_entry.ts'), '// entry\n');
+  });
   if (options.esbuild) {
     const bin = path.join(unpacked, 'node_modules', ...options.esbuild);
     fs.mkdirSync(path.dirname(bin), { recursive: true });
@@ -54,7 +91,7 @@ afterEach(() => {
 
 describe('packaged child env', () => {
   it('splits the two roots: script from asar.unpacked, COGSEED_PC_DIR on the asar root', () => {
-    const { asarRoot } = makePackagedLayout({ esbuild: ['@esbuild', 'darwin-arm64', 'bin', 'esbuild'] });
+    const { asarRoot } = makePackagedLayout({ esbuild: currentEsbuildPayload() });
     const script = childWorkerScriptPath('cogseed-embed-worker.cjs', asarRoot);
     const env = typescriptChildEnv(asarRoot);
 
@@ -68,11 +105,11 @@ describe('packaged child env', () => {
   });
 
   it('points ESBUILD_BINARY_PATH at the unpacked esbuild binary', () => {
-    const { asarRoot } = makePackagedLayout({ esbuild: ['@esbuild', 'darwin-arm64', 'bin', 'esbuild'] });
+    const { asarRoot } = makePackagedLayout({ esbuild: currentEsbuildPayload() });
     const env = typescriptChildEnv(asarRoot);
     expect(env.ELECTRON_RUN_AS_NODE).toBe('1');
     expect(env.ESBUILD_BINARY_PATH).toBe(
-      path.join(unpackedResourcePath(asarRoot), 'node_modules', '@esbuild', 'darwin-arm64', 'bin', 'esbuild'),
+      path.join(unpackedResourcePath(asarRoot), 'node_modules', ...currentEsbuildPayload()),
     );
     expect(fs.existsSync(env.ESBUILD_BINARY_PATH as string)).toBe(true);
   });

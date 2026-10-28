@@ -453,5 +453,10 @@
   "a2a.reception.answer_failed": "I couldn't answer that just now — please ask again later.",
   "a2a.reception.pending_reply": "This one needs my own confirmation; I will reply shortly.",
   "a2a.reception.shell_actor": "A2A reception assistant",
-  "a2a.reception.shell_scope": "Run this command once in the reception workspace {workspace}; valid only for this execution."
+  "a2a.reception.shell_scope": "Run this command once in the reception workspace {workspace}; valid only for this execution.",
+  "p3394.background.completed": "Background task completed.",
+  "p3394.background.failed": "Background task failed.",
+  "p3394.background.timeout": "Background task timed out.",
+  "p3394.background.retry_hint": "The task did not report back; you can retry.",
+  "p3394.background.accepted": "The task moved to the background and will report back separately."
 }

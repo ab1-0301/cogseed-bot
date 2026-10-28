@@ -14,6 +14,9 @@ const postJsonMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../src/main/features/marketplace', () => ({
   postJson: postJsonMock,
+  // 兼容性门禁会读当前应用版本；mock 掉整个模块后必须补上，否则解析链路
+  // 在 vitest 里拿到 undefined 而把每一次解析都记成 failed。
+  currentAppVersion: () => '1.4.0',
 }));
 
 let tmpDir: string;

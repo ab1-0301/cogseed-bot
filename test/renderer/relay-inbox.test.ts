@@ -72,6 +72,11 @@ function createHarness(invokeResults: Record<string, any> = {}): Harness {
     console: { warn: () => {} },
     setTimeout,
     clearTimeout,
+    // 被测模块跑在独立 vm realm 里，自带该 realm 的真实 Date；只有把它显式
+    // 注入，`vi.useFakeTimers({toFake:[...,'Date']})` 与 `vi.setSystemTime`
+    // 才管得到模块里的 `Date.now()`——过期定时的 delay 正是它算出来的
+    // （relay-inbox.js:300）。不注入时测试进程的假时钟与模块的真实时钟各走各的。
+    Date,
     document: {
       getElementById: (id: string) => (id === 'a2a-relay-strip' ? strip : null),
     },
@@ -573,7 +578,14 @@ describe('a2a relay inbox › passive 10-minute expiry (P3-1)', () => {
   afterEach(() => { vi.useRealTimers(); });
 
   it('removes a waiting row when its own deadline passes without any click', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // 只 fake setTimeout/clearTimeout、让 Date 走真实时钟时，过期定时器的延迟是
+    // `deadline - Date.now()`（relay-inbox.js:300）。只要「算 receivedAt」到
+    // 「排定时器」之间真实时钟跨过 1ms，延迟就变成 59999，`MINUTE - 1` 这一格
+    // 就会提前收行——本机插入 3ms 忙等可稳定复现 CI 的那条失败。把 Date 一起
+    // fake 并钉住起点，时钟只随 advanceTimersByTime 前进，延迟恒为 MINUTE，
+    // 「差 1 分钟仍在 / 到点即走」这条边界才是确定的。
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.setSystemTime(new Date('2026-10-27T00:00:00.000Z'));
     const harness = createHarness();
     const receivedAt = new Date(Date.now() - 9 * MINUTE).toISOString();
     await harness.push({

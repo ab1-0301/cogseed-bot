@@ -81,10 +81,18 @@ describe('给 Hub 的清单', () => {
   });
 });
 
-describe('与给 Hub 的初始清单文件一致', () => {
+const HUB_INITIAL_MANIFEST = path.resolve(
+  __dirname,
+  '../../../specs/008-hub-agent-distribution/contracts/builtin-capabilities-initial-manifest.json',
+);
+
+// `specs/` 是私仓设计文档，不随开源快照导出（`scripts/opensource/policy.json`
+// 的 `neverPublic` 里就有 `specs/`）。这条用例是「私仓契约文件 = 单一事实源」的
+// 比对：文件不在时整组跳过，而不是让公仓导出树的 CI 变红；私仓里文件存在，
+// 照常逐项比对。
+describe.skipIf(!fs.existsSync(HUB_INITIAL_MANIFEST))('与给 Hub 的初始清单文件一致', () => {
   it('contracts/builtin-capabilities-initial-manifest.json 就是客户端当前开放的成员', () => {
-    const file = path.resolve(__dirname, '../../../specs/008-hub-agent-distribution/contracts/builtin-capabilities-initial-manifest.json');
-    const given = JSON.parse(fs.readFileSync(file, 'utf8')) as { list: unknown };
+    const given = JSON.parse(fs.readFileSync(HUB_INITIAL_MANIFEST, 'utf8')) as { list: unknown };
     expect(given.list).toEqual(builtinCapabilityManifest());
   });
 });

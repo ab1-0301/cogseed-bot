@@ -22,7 +22,11 @@ let missingRoot: string;
 let fileRoot: string;
 
 beforeEach(() => {
-  tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-workspace-')));
+  // Windows 的 os.tmpdir() 常是 8.3 短名（`C:\Users\RUNNER~1\…`）。resolver 用的
+  // `fs.promises.realpath` 走 native 解析，会把它展开成长名；非 native 的
+  // `fs.realpathSync` 不展开，于是期望值留短名、实际值变长名，断言必然不等。
+  // 两侧统一用 native 规范化后再比。
+  tmpRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-workspace-')));
   defaultRoot = path.join(tmpRoot, 'default');
   projectRoot = path.join(tmpRoot, 'project');
   spaceRoot = path.join(tmpRoot, 'space');

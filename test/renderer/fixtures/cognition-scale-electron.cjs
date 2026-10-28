@@ -60,6 +60,29 @@ const waitFor = async (name, predicate) => {
   throw new Error('Timed out: ' + name);
 };
 
+// Every measurement below arms a listener on one live node and then dispatches
+// native input at that node. A production page rebuild (views.js re-renders
+// #ca-root; library.closeFilters() destroys the select instances) replaces it,
+// and the rebuild is batched into requestAnimationFrame. Starting an
+// interaction from an unsettled page therefore races the fixture's own
+// preceding load: measured locally one CogAssets.notify() between opening a
+// filter and arming its option is enough to remove the option. Settle first
+// (no reload, no block read in flight, two frames with nothing left to batch);
+// the measured window still starts at the native input, never here.
+const settlePage = () => js(`(async () => {
+  const end = performance.now() + 10000;
+  const idle = () => !CogAssets.store.loading && !CogAssets.isRouteLoading()
+    && !Object.values(CogAssets.store.blockStatus || {}).some(row => row && row.loading);
+  for (;;) {
+    if (idle()) {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (idle()) return;
+    }
+    if (performance.now() > end) throw new Error('UI did not settle before the measured interaction');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+})()`);
+
 // Keep the actual production handler, sender trust check, envelope validation,
 // user resolution and domain implementation. Only unrelated boot channels are
 // unavailable; no business response used by this benchmark is mocked.
@@ -175,6 +198,7 @@ async function result(kind) {
   return value;
 }
 async function search(query, expectedRows = 1000) {
+  await settlePage();
   await js(`(() => { const el = document.getElementById('ca-library-search'); el.focus(); el.select(); })()`);
   await arm('#ca-library-search', 'input', `CogAssets.store.libraryView.query === ${JSON.stringify(query)} && document.querySelector('#ca-library-search')?.value === ${JSON.stringify(query)} && document.querySelector('.ca-library-pagination')?.textContent.includes('/ ${expectedRows}')`);
   if (query) await window.webContents.insertText(query);
@@ -185,13 +209,41 @@ async function search(query, expectedRows = 1000) {
   return result('search');
 }
 async function filter(key, value, expectedRows) {
-  await click(`#ca-library-filter-${key} .ai-select-trigger`);
-  const selector = await js(`(() => { const host = document.getElementById('ca-library-filter-${key}'); const api = host._uiSelectApi;
+  await settlePage();
+  // Resolve the live host, open it through the production trigger handler, arm
+  // the measurement on the exact option node and read its viewport point in one
+  // renderer task. Two race sources are removed:
+  //  - a page rebuild between open and arm destroys the portaled popover
+  //    (views.js render -> library.closeFilters -> _aiSelectApi.destroy). That
+  //    is what produced the Linux shard's
+  //    "Missing measurement control: #ca-library-filter-sort-popover-option-2";
+  //  - a native trigger click is queued renderer input. It can be processed
+  //    after the next executeJavaScript, toggling the menu the plan just opened
+  //    back closed; the option input then lands on the trigger. Measured here,
+  //    the queued trigger mousedown arrived after the arm and hit
+  //    .ai-select-trigger's value label.
+  // The measured boundary is still the native mousedown on the real option; the
+  // completion predicate, occlusion check and 300ms p95 contract are unchanged.
+  const optionPoint = await js(`(() => {
+    const host = document.getElementById('ca-library-filter-${key}');
+    if (!host) throw new Error('Missing filter host: ca-library-filter-${key}');
+    const api = host._uiSelectApi;
+    if (!api) throw new Error('Filter select is not hydrated: ca-library-filter-${key}');
     const index = api.state.options.findIndex(option => option.value === ${JSON.stringify(value)});
-    if (index < 0) throw new Error('Missing filter option'); return '#' + host.querySelector('.ai-select-trigger').getAttribute('aria-controls') + '-option-' + index; })()`);
-  await arm(selector, 'mousedown', `CogAssets.store.libraryView[${JSON.stringify(key)}] === ${JSON.stringify(value)} && document.querySelector('.ca-library-pagination')?.textContent.includes('/ ${expectedRows}')`
-    + (key === 'sort' && value === 'used' ? ' && CogAssets.store.blockStatus.timeline?.loaded && !CogAssets.store.blockStatus.timeline.loading' : ''));
-  await click(selector);
+    if (index < 0) throw new Error(${JSON.stringify('Missing filter option: ' + key + '=' + value)});
+    if (!api.state.open) host.querySelector('.ai-select-trigger').click();
+    const id = host.querySelector('.ai-select-trigger').getAttribute('aria-controls') + '-option-' + index;
+    const el = document.getElementById(id);
+    if (!el) throw new Error('Filter option is not rendered after opening: ' + id);
+    scaleArm('#' + id, 'mousedown', () => (CogAssets.store.libraryView[${JSON.stringify(key)}] === ${JSON.stringify(value)} && document.querySelector('.ca-library-pagination')?.textContent.includes('/ ${expectedRows}')${key === 'sort' && value === 'used' ? " && CogAssets.store.blockStatus.timeline?.loaded && !CogAssets.store.blockStatus.timeline.loading" : ''}), null);
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const rect = el.getBoundingClientRect();
+    const p = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+    if (!el.contains(document.elementFromPoint(p.x, p.y))) throw new Error('Filter option is occluded: ' + id);
+    return p;
+  })()`);
+  window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...optionPoint });
+  window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...optionPoint });
   return result('filter');
 }
 function distribution(values) {
@@ -220,18 +272,25 @@ app.whenReady().then(async () => {
       }
       window.scaleArm = (selector, event, complete, feedback) => {
         const el = document.querySelector(selector); if (!el) throw new Error('Missing measurement control: ' + selector);
-        window.scaleResult = new Promise((resolve, reject) => { el.addEventListener(event, () => {
-          const started = performance.now(); let feedbackMs = null;
-          const timer = setTimeout(() => reject(new Error('Action timed out: ' + selector)), 15000);
-          function frame() { try {
-            const now = performance.now();
-            if (feedback && feedbackMs === null && (feedback() || complete())) feedbackMs = now - started;
-            if (!complete()) { requestAnimationFrame(frame); return; }
-            requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve({ ms: performance.now() - started, feedbackMs }); }));
-          } catch (error) { clearTimeout(timer); reject(error); }
-          }
-          requestAnimationFrame(frame);
-        }, { once: true, capture: true }); });
+        window.scaleResult = new Promise((resolve, reject) => {
+          // The native input is dispatched by the fixture after this task. A
+          // page rebuild can still replace the armed node before it arrives;
+          // without this watchdog the promise would never settle and the whole
+          // fixture would hang instead of reporting a failed measurement.
+          const watchdog = setTimeout(() => reject(new Error('Armed control received no ' + event + ': ' + selector)), 15000);
+          el.addEventListener(event, () => {
+            clearTimeout(watchdog);
+            const started = performance.now(); let feedbackMs = null;
+            const timer = setTimeout(() => reject(new Error('Action timed out: ' + selector)), 15000);
+            function frame() { try {
+              const now = performance.now();
+              if (feedback && feedbackMs === null && (feedback() || complete())) feedbackMs = now - started;
+              if (!complete()) { requestAnimationFrame(frame); return; }
+              requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve({ ms: performance.now() - started, feedbackMs }); }));
+            } catch (error) { clearTimeout(timer); reject(error); }
+            }
+            requestAnimationFrame(frame);
+          }, { once: true, capture: true }); });
       };
     })()`);
     if (recordsOnly) {
@@ -244,6 +303,7 @@ app.whenReady().then(async () => {
         await click(`.ca-library-table [data-act="library-select"][data-id="${id}"]`);
         await waitFor('selected records asset', () => js(`CogAssets.store.route.assetId === ${JSON.stringify(id)} && document.querySelector('.ca-library-page')?.dataset.librarySelected === ${JSON.stringify(id)}`));
         await js(`(() => { const details = document.querySelector('.ca-review-history'); if (details) details.open = true; })()`);
+        await settlePage();
         await arm('[data-act="library-show-records"]', 'click', `!!document.querySelector('.ui-modal .ca-library-records') && CogAssets.store.assetTimeline?.assetId === ${JSON.stringify(id)} && !CogAssets.store.assetTimeline.loading && CogAssets.store.conversationTitles?.[${JSON.stringify(cid)}] === ${JSON.stringify(title)}`);
         await click('[data-act="library-show-records"]'); await result('records');
         record('records-only preserves 10 reads, live v1 and actual source title', await js(`(() => {
@@ -286,9 +346,11 @@ app.whenReady().then(async () => {
     for (let n = 0; n < 20; n++) {
       const selector = `.ca-library-table [data-act="library-select"]:nth-child(${n + 1})`;
       const id = await js(`document.querySelector(${JSON.stringify(selector)}).dataset.id`);
+      await settlePage();
       await arm(selector, 'click', `CogAssets.store.route.assetId === ${JSON.stringify(id)} && document.querySelector('.ca-library-page')?.dataset.librarySelected === ${JSON.stringify(id)}`);
       await click(selector); await result('detail');
       await js(`(() => { const details = document.querySelector('.ca-review-history'); if (details) details.open = true; })()`);
+      await settlePage();
       await arm('[data-act="library-show-records"]', 'click', `!!document.querySelector('.ui-modal .ca-library-records') && CogAssets.store.assetTimeline?.assetId === ${JSON.stringify(id)} && !CogAssets.store.assetTimeline.loading`, `!!document.querySelector('[data-act="library-show-records"][aria-busy="true"]')`);
       await click('[data-act="library-show-records"]'); await result('records');
       const count = await js(`CogAssets.store.assetTimeline.items.filter(row => row.kind === 'usage_recorded').length`);
@@ -305,8 +367,21 @@ app.whenReady().then(async () => {
       await waitFor('record dialog closed', () => js(`!document.querySelector('.ui-modal .ca-library-records')`));
     }
     await screenshot('1280');
+    // The refresh contract measured here is feedback: after the click the
+    // production silent-refresh bar (.ca-app.is-refreshing, app.js
+    // syncRefreshIndicator) must be painted within 200ms. The previous
+    // predicate looked for "加载" inside .ca-library-toolbar, but that node only
+    // contains the search field; the loading text lives in .ca-library-filters
+    // and flips back to "已更新" as soon as the assets block finishes. So it
+    // never matched and the sample fell back to completion time in
+    // scaleArm's `(feedback() || complete())`, turning the first refresh's
+    // one-time main-side settings read (local-CLI detection: measured 4.0s in
+    // readRecallCaptureModelRuntime when the boot probe is still in flight)
+    // into a fake "4s feedback" failure. Busy state is the indicator, not the
+    // operation; the 200ms bound is unchanged.
     for (let n = 0; n < 3; n++) {
-      await arm('[data-act="library-refresh"]', 'click', `!CogAssets.store.loading && !CogAssets.isRouteLoading() && CogAssets.store.assets.length === 1000`, `CogAssets.store.loading && document.querySelector('.ca-library-toolbar')?.textContent.includes('加载')`);
+      await settlePage();
+      await arm('[data-act="library-refresh"]', 'click', `!CogAssets.store.loading && !CogAssets.isRouteLoading() && CogAssets.store.assets.length === 1000`, `CogAssets.store.loading && !!document.querySelector('#ca-root .ca-app')?.classList.contains('is-refreshing')`);
       await click('[data-act="library-refresh"]'); await result('refresh');
     }
     monitoring = false; clearInterval(mainHeartbeat);

@@ -12,7 +12,12 @@ function runPageFixture(scenario = '') {
       env, encoding: 'utf8', timeout: 45000,
     });
     expect(result.status, `${result.error || result.signal || ''}\n${result.stdout}\n${result.stderr}`).toBe(0);
-    const output = JSON.parse(String(result.stdout).trim().split('\n').filter(Boolean).pop() || '{}');
+    const line = String(result.stdout).trim().split('\n').filter(Boolean).pop();
+    // 没拿到结果就直接带上子进程输出失败：以前回落到 `{}`，Windows 上 stdout 为空
+    // 只会表现为 `output.checks` / `output.requests` 是 undefined，看不出是
+    // 「fixture 没产出结果」还是「断言写错」。
+    expect(line, `fixture produced no JSON result\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBeTruthy();
+    const output = JSON.parse(String(line));
     expect(output.error).toBeUndefined();
     return output;
 }
