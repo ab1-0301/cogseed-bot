@@ -23,12 +23,12 @@ const log = createLogger('a2a-reception-nudge');
 /** PRD D-23：超过这个窗口就代说一句「稍后回复」。 */
 export const A2A_RECEPTION_NUDGE_MS = 5 * 60 * 1000;
 
-const PENDING_REPLY_KEY = 'a2a.reception.pending_reply';
+const PENDING_REPLY_MESSAGE_ID = 'a2a.reception.pending_reply';
 const PENDING_REPLY_FALLBACK = '这件事需要我本人确认，稍后回复你。';
 
 export function receptionPendingReplyText(): string {
-  const text = t(PENDING_REPLY_KEY);
-  return text && text !== PENDING_REPLY_KEY ? text : PENDING_REPLY_FALLBACK;
+  const text = t(PENDING_REPLY_MESSAGE_ID);
+  return text && text !== PENDING_REPLY_MESSAGE_ID ? text : PENDING_REPLY_FALLBACK;
 }
 
 export interface ReceptionNudgeDeps {

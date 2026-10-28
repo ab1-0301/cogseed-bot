@@ -250,3 +250,152 @@ paths = ['''(?:^|/)test/renderer/hub\-contributions\-flow\.test\.ts$''']
 regexes = [
   '''^\Qabc123def456\E$''',
 ]
+
+# 2026-10-28：1.4.0 导出候选复核。下列命中均为守卫规则文本或合成样例，
+# 逐条按 rule + 路径 + 字面值豁免；生产代码里的同类命中已改为不触发。
+
+[[allowlists]]
+description = "Guardrail detector patterns for private-key markers, not credentials (2026-10-28)"
+targetRules = ["private-key"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)resources/guardrail/skill\-sentry/engine/rulesets/v1\.2\.0/secret\-patterns\.yaml''']
+regexes = [
+  '''^\Q-----BEGIN OPENSSH PRIVATE KEY-----'
+    severity: critical
+    confidence: high
+  - id: pgp_private_key
+    pattern: '-----BEGIN PGP PRIVATE KEY BLOCK-----\E''',
+  '''^\Q-----BEGIN PRIVATE KEY-----'
+    severity: critical
+    confidence: high
+  - id: google_oauth_client_secret
+    pattern: 'GOCSPX-[A-Za-z0-9_\-]{28,}'
+    severity: critical
+    confidence: high
+  - id: azure_storage_connection_string
+    pattern: 'DefaultEndpointsProtocol=https?;AccountName=[^;]+;AccountKey=[A-Za-z0-9+/=]{40,}'
+    severity: critical
+    confidence: high
+  - id: azure_client_secret
+    pattern: '(?:AZURE_CLIENT_SECRET|client_secret)["'']?\s*[:=]\s*["'']?[A-Za-z0-9_\-\.~]{30,}'
+    severity: high
+    confidence: medium
+  - id: aliyun_access_key
+    pattern: 'LTAI[A-Za-z0-9]{12,20}'
+    severity: high
+    confidence: medium
+  - id: tencent_secret_id
+    pattern: 'AKID[A-Za-z0-9]{13,20}'
+    severity: high
+    confidence: medium
+  - id: digitalocean_token
+    pattern: 'dop_v1_[A-Za-z0-9]{64}'
+    severity: critical
+    confidence: high
+
+  # ---- 私钥块 ----
+  - id: private_key_block
+    pattern: '-----BEGIN .*PRIVATE KEY-----\E''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/main/features/contribution/agent\-contribution\.test\.ts''']
+regexes = [
+  '''^\Qabcdef012345\E$''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["aws-access-token"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/main/features/contribution/agent\-sensitive\-hints\.test\.ts''']
+regexes = [
+  '''^\QAKIAABCDEFGHIJKLMNOP\E$''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/main/features/contribution/agent\-sensitive\-hints\.test\.ts''']
+regexes = [
+  '''^\Qabcdef1234567890\E$''',
+  '''^\Qk3j4h5g6f7d8s9a0\E$''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["aws-access-token"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/main/features/creator/catalog\.test\.ts''']
+regexes = [
+  '''^\QAKIAABCDEFGHIJKLMNOP\E$''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["gitlab-pat"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/main/features/creator/catalog\.test\.ts''']
+regexes = [
+  '''^\Qglpat-abcdefghijklmnopqrst\E$''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["aws-access-token"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/main/features/creator/schema\.test\.ts''']
+regexes = [
+  '''^\QAKIAABCDEFGHIJKLMNOP\E$''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["jwt"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/main/features/creator/schema\.test\.ts''']
+regexes = [
+  '''^\QeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123456\E$''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/main/features/meeting_archive_target\.test\.ts''']
+regexes = [
+  '''^\QM-abc123-0123456789\E$''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/main/features/meeting_terminal_sweep\.test\.ts''']
+regexes = [
+  '''^\Qsweepmeeting-0123456789\E$''',
+]
+
+[[allowlists]]
+description = "Synthetic test data for credential detection, redaction, or sandbox isolation (2026-10-28)"
+targetRules = ["curl-auth-header"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''(?:^|/)test/renderer/conversation\-activity\-status\.test\.ts''']
+regexes = [
+  '''^\Qprivate-value\E$''',
+]
