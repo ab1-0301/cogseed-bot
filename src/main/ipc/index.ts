@@ -2794,12 +2794,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const service = await import('../features/recall/old-content-plan-service');
     return { ok: true, plan: await service.dismissOldContentPlan(ctx.userId, planId, expectedRevision) };
   },
-  'recall.candidates.finalize': async ({ candidateId, mode } = {}, ctx) => {
+  'recall.candidates.finalize': async ({ candidateId, mode, forceCreateSimilar, riskAcknowledged, confirmBaselineVersion } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     if (mode !== undefined && !['old_then_new', 'old_only', 'new_only'].includes(mode)) throw new Error('invalid finalize mode');
+    if (confirmBaselineVersion !== undefined && (typeof confirmBaselineVersion !== 'string'
+      || !/^\d{1,9}$/.test(confirmBaselineVersion))) throw new Error('invalid finalize baseline');
     const finalize = await import('../features/recall/old-content-finalize');
     try {
-      const result = await finalize.finalizeCandidate(ctx.userId, candidateId, mode || 'old_then_new');
+      const result = await finalize.finalizeCandidate(ctx.userId, candidateId, mode || 'old_then_new', {
+        ...(forceCreateSimilar === true ? { forceCreateSimilar: true } : {}),
+        ...(riskAcknowledged === true ? { riskAcknowledged: true } : {}),
+        ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
+      });
       return { ok: true, ...result, candidate: withRecallCandidateCapabilities(
         await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate)) };
     } catch (error) {

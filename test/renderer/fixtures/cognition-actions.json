@@ -226,6 +226,20 @@
       "pending": true
     },
     {
+      "act": "old-content-finalize-old",
+      "module": "cognition-assets",
+      "ipc": "recall.candidates.finalize",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "old-content-finalize-retry",
+      "module": "cognition-assets",
+      "ipc": "recall.candidates.finalize",
+      "write": true,
+      "pending": true
+    },
+    {
       "act": "old-content-plan-execute",
       "module": "cognition-assets",
       "ipc": "recall.oldContent.plan.execute",

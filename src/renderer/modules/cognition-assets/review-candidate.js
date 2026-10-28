@@ -1082,8 +1082,14 @@
     const openPlan = candidate.oldContentPlanId
       ? `<div class="actions">${btn(T('cognition.old_content_plan_open', '打开独立方案'), 'open-old-content-plan', {
         id: candidate.oldContentPlanId, small: true, className: 'o',
+      })}${canAdjust && state === 'ready' ? btn(T('cognition.old_content_plan_old_only', '只处理旧内容，稍后处理建议'),
+        'old-content-finalize-old', { id: candidate.id, small: true, className: 'o' }) : ''}</div>` : '';
+    const finalization = candidate.oldContentFinalization;
+    const twoPhase = finalization?.phase === 'new_failed' && !options.terminal
+      ? `<div class="ca-review-notice" role="status"><strong>${esc(T('cognition.old_content_plan_new_failed_title', '旧内容已完成，新内容待保存'))}</strong><p>${esc(T('cognition.old_content_plan_new_failed_hint', '旧内容已经按方案处理；这条建议还没有保存。重试只会保存新内容，不会重复处理旧内容。'))}</p>${btn(T('cognition.old_content_plan_new_retry', '重试保存新内容'), 'old-content-finalize-retry', {
+        id: candidate.id, small: true, className: 'o',
       })}</div>` : '';
-    return `<div class="ca-review-notice" data-old-content-plan><strong>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</strong><p>${esc(statusText)}</p><ul>${rows}</ul>${unresolved}${receiptHtml}${openPlan}</div>`;
+    return `${twoPhase}<div class="ca-review-notice" data-old-content-plan><strong>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</strong><p>${esc(statusText)}</p><ul>${rows}</ul>${unresolved}${receiptHtml}${openPlan}</div>`;
   }
   function relatedGroupHtml(candidate, relatedAssets, options) {
     if (candidate.oldContentPlan) return oldContentPlanHtml(candidate, options);

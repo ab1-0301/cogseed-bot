@@ -1885,25 +1885,28 @@
         await alertUser(T('cognition.candidate_scope_required', '先填写作用范围：没有范围的资产不会被带入任何任务。'));
         return;
       }
-      // A ready old-content plan belongs to this same save decision. Commit it
-      // after all confirmation/edit gates and before the new-content write; its
-      // failure aborts this save and leaves the candidate reviewable.
-      if (candidate.oldContentPlan?.status === 'ready' && !candidate.oldContentReceipt) {
-        await this.applyOldContentPlan(candidateId);
-      }
-      // 版本组防分裂：create 候选与现有资产语义高度相似时后端
-      // 拦下并返回专用错误码——问用户"仍存新条目"还是回来改为更新。
-      // 重锚声明只挂在"主确认"这一次调用上：相似资产的二次选择（`promote(true)`）
-      // 是另一条分流，主进程对 create 落点也没有版本比对面。
-      const promote = (force, baseline) => api.call('recall.candidates.promote', {
-        candidateId,
-        forceCreateSimilar: force,
-        ...(candidate.risk === 'high' ? { riskAcknowledged: true } : {}),
-        ...(baseline ? { confirmBaselineVersion: baseline } : {}),
-      });
+      // 一次确认走持久化两阶段：旧内容先提交，再保存新内容。旧内容完成而
+      // 新内容失败时，候选保留“待保存”状态；重试只补新内容，不重复归档。
+      const finalize = async (mode, options = {}) => {
+        const payload = await api.call('recall.candidates.finalize', {
+          candidateId,
+          mode,
+          ...(options.forceCreateSimilar ? { forceCreateSimilar: true } : {}),
+          ...(candidate.risk === 'high' ? { riskAcknowledged: true } : {}),
+          ...(options.confirmBaselineVersion ? { confirmBaselineVersion: options.confirmBaselineVersion } : {}),
+        });
+        if (payload?.ok === false) {
+          throw Object.assign(new Error(payload.error?.message || 'finalize failed'), {
+            code: payload.error?.code || '',
+            versionConflict: payload.error?.versionConflict,
+            finalizeResult: payload,
+          });
+        }
+        return payload;
+      };
       let result;
       try {
-        result = await promote(false, confirmBaselineVersion);
+        result = await finalize('old_then_new', { confirmBaselineVersion });
       } catch (error) {
         // 版本冲突：这条资产在确认前被改过——**这次没有
         // 生效**（不是部分生效、更不是静默覆盖）。把结构化冲突摆到页面上，按
@@ -1952,7 +1955,7 @@
             choice = await confirmUser(T('cognition.candidate_similar_asset_confirm', '检测到与现有资产高度相似（{info}）。确认 = 保存为新条目；取消 = 改为对它的更新。', { info })) ? 'create' : 'update';
           }
           if (choice === 'create') {
-            result = await promote(true);
+            result = await finalize('old_then_new', { forceCreateSimilar: true });
           } else if (choice === 'update') {
             const match = String(error.message || '').match(/^similar asset ([A-Za-z0-9-]+)/);
             const targetAssetId = match ? match[1] : '';
@@ -1982,14 +1985,15 @@
           throw error;
         }
       }
-      const confirmed = await verifyPromotion(result, candidateId);
+      const promotionResult = result?.promotion || result;
+      const confirmed = await verifyPromotion(promotionResult, candidateId);
       if (!confirmed) {
         store.lastPromoted = null;
         toast(T('cognition.manual_save_unconfirmed', '内容已提交，暂时无法确认正式保存结果。请打开这条记录核对状态，不必重复提交。'), 'warning');
         NS.notify();
         return;
       }
-      result = Object.assign({}, result, confirmed);
+      result = Object.assign({}, promotionResult, confirmed);
       // 存量候选没有记录任务当时的版本（`versionCheckSkipped`）：主进程没有可
       // 核对的对象，这次确认照常生效——但必须如实说清"无法核对改进对象"，绝不
       // 假装核过。这条只出现在确认成功的返回体上。
@@ -2117,23 +2121,6 @@
       await NS.reload();
       return result;
     },
-    /** 主保存动作的前置提交：旧内容方案成功后，才允许保存新内容。
-     *  主进程在同一个主档提交中写目标版本、来源状态和候选回执。 */
-    async applyOldContentPlan(candidateId) {
-      const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
-      if (!candidate || !candidate.oldContentPlan) throw new Error(T('cognition.candidate_error_not_found', '这条候选已经不在了，可能已被处理或已过期。'));
-      if (candidate.oldContentPlan.status !== 'ready')
-        throw new Error(T('cognition.old_content_plan_not_ready', '这个整理方案还有未完成事项，暂时不能确认。'));
-      const result = await api.call('recall.candidates.oldContent.confirm', { candidateId });
-      const updated = result && result.candidate;
-      if (!updated || String(updated.id) !== String(candidateId))
-        throw new Error(T('cognition.old_content_plan_not_ready', '这个整理方案还有未完成事项，暂时不能确认。'));
-      const index = store.candidates.findIndex(c => String(c.id) === String(candidateId));
-      if (index >= 0) store.candidates[index] = updated;
-      else store.candidates.push(updated);
-      store.assetVersions = null;
-      return updated;
-    },
     async reviseOldContentPlan(candidateId, op) {
       const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
       if (!candidate?.oldContentPlanId || !candidate.oldContentPlanRevision)
@@ -2188,6 +2175,50 @@
     async keepOldContentUnresolvedByPlan(planId) {
       await this.reviseOldContentPlanById(planId, { op: 'keep_unresolved' });
       toast(T('cognition.old_content_plan_keep_unresolved_done', '未决项已改为保留，方案可以执行。'));
+    },
+    async finalizeOldContentOnly(candidateId) {
+      const payload = await api.call('recall.candidates.finalize', { candidateId, mode: 'old_only' });
+      if (payload?.ok === false) {
+        await alertUser(payload.error?.message || T('cognition.old_content_plan_finalize_failed', '处理没有完成：{reason}', {
+          reason: T('cognition.old_content_plan_error_generic', '这项没有完成'),
+        }));
+        return payload;
+      }
+      const updated = payload?.candidate;
+      if (updated?.id) {
+        const index = store.candidates.findIndex(c => String(c.id) === String(updated.id));
+        if (index >= 0) store.candidates[index] = updated;
+        else store.candidates.push(updated);
+      }
+      store.assetVersions = null;
+      await loadBlocks(['oldContentPlans', 'candidates'], true);
+      NS.notify();
+      toast(T('cognition.old_content_plan_old_only_done', '旧内容已处理；这条建议仍保留，稍后可以继续保存。'));
+      return payload;
+    },
+    async retryOldContentNew(candidateId) {
+      const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
+      const conflict = store.candidateVersionConflict
+        && String(store.candidateVersionConflict.candidateId) === String(candidateId)
+        ? store.candidateVersionConflict : null;
+      const payload = await api.call('recall.candidates.finalize', {
+        candidateId, mode: 'new_only',
+        ...(candidate?.risk === 'high' ? { riskAcknowledged: true } : {}),
+        ...(conflict?.currentVersion ? { confirmBaselineVersion: String(conflict.currentVersion) } : {}),
+      });
+      if (payload?.ok === false) {
+        await alertUser(payload.error?.message || T('cognition.old_content_plan_finalize_failed', '处理没有完成：{reason}', {
+          reason: T('cognition.old_content_plan_error_generic', '这项没有完成'),
+        }));
+        return payload;
+      }
+      store.candidateVersionConflict = null;
+      await NS.reload();
+      const saved = payload?.promotion?.candidate?.status === 'confirmed';
+      toast(saved ? T('cognition.old_content_plan_new_retry_done', '新内容已保存。')
+        : T('cognition.manual_save_unconfirmed', '内容已提交，暂时无法确认正式保存结果。请打开这条记录核对状态，不必重复提交。'),
+      saved ? 'success' : 'warning');
+      return payload;
     },
     async executeOldContentPlan(planId, itemIds) {
       const plan = store.oldContentPlanDetails?.[planId]?.plan;

@@ -228,6 +228,40 @@ describe('old-content plan service', () => {
     }])).rejects.toThrow('baseline changed');
   });
 
+  it('commits old content only, then retries just the new suggestion', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const candidate = await createNightlyCandidateFixture(uid, {
+      judgment: '每周复盘记录实验结论和下一步。', value: '避免复盘只写感受。', summary: '复盘记录要求',
+      suggestedType: 'rule', suggestedScope: 'product', suggestedAction: 'create', risk: 'low',
+      sourceRefs: [], rawStatement: true, oldContentPlan: legacyPlan(),
+    });
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const finalize = await import('../../../../src/main/features/recall/old-content-finalize');
+    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    const oldOnly = await finalize.finalizeCandidate(uid, candidate.id, 'old_only');
+    expect(oldOnly.phase).toBe('old_committed');
+    expect((await candidates.readRecallCandidate(uid, candidate.id)).status).toBe('pending_review');
+    const applied = await service.readOldContentPlan(uid, candidate.oldContentPlanId!);
+    expect(applied.status).toBe('applied');
+    const executions = applied.executions.length;
+    const retry = await finalize.finalizeCandidate(uid, candidate.id, 'new_only');
+    expect(retry.phase).toBe('new_saved');
+    expect(retry.candidate.status).toBe('confirmed');
+    expect((await service.readOldContentPlan(uid, candidate.oldContentPlanId!)).executions.length).toBe(executions);
+  });
+
+  it('refuses to save new content before a ready plan is committed', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const candidate = await createNightlyCandidateFixture(uid, {
+      judgment: '每周复盘记录实验结论和下一步。', value: '避免复盘只写感受。', summary: '复盘记录要求',
+      suggestedType: 'rule', suggestedScope: 'product', suggestedAction: 'create', risk: 'low',
+      sourceRefs: [], rawStatement: true, oldContentPlan: legacyPlan(),
+    });
+    const finalize = await import('../../../../src/main/features/recall/old-content-finalize');
+    await expect(finalize.finalizeCandidate(uid, candidate.id, 'new_only'))
+      .rejects.toThrow('must be committed');
+  });
+
   it('stops execution when an asset baseline changed', async () => {
     await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
     const service = await import('../../../../src/main/features/recall/old-content-plan-service');

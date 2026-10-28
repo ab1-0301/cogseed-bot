@@ -182,6 +182,25 @@ describe('旧内容整理方案', () => {
     expect(html).toContain('已按方案处理 1 项旧内容');
     expect(html).not.toContain('data-act="old-content-confirm"');
   });
+
+  it('旧内容完成而新内容失败时显示两阶段状态、重试与只处理旧内容入口', () => {
+    const oldContentPlan = {
+      schemaVersion: 1, status: 'ready', assetIds: ['aa-a'], baselineVersions: { 'aa-a': '1' },
+      unresolved: [], items: [{ itemId: 'old-1', action: 'keep', reasonCode: 'keep_independent',
+        reason: '保留这条。', assetIds: ['aa-a'], expectedVersions: { 'aa-a': '1' } }],
+    };
+    const over = {
+      oldContentPlanId: 'ocp-1',
+      oldContentPlan,
+      oldContentFinalization: { candidateId: 'cand-related-1', phase: 'new_failed',
+        updatedAt: '2026-10-28T12:00:00.000Z' },
+    };
+    const { ns } = loadCognitionAssets({ candidates: [candidate(over)], assets: ASSETS });
+    const html = ns.candidate.formCard(candidate(over));
+    expect(html).toContain('旧内容已完成，新内容待保存');
+    expect(html).toContain('old-content-finalize-retry');
+    expect(html).toContain('old-content-finalize-old');
+  });
 });
 
 describe('多关联内容动作委托', () => {
@@ -198,18 +217,12 @@ describe('多关联内容动作委托', () => {
     expect(body).toContain('cognition.formation_related_conflict');
   });
 
-  it('旧内容方案先于主保存提交，并刷新资产版本缓存', () => {
-    const start = core.indexOf('async applyOldContentPlan');
-    expect(start).toBeGreaterThan(-1);
-    const body = core.slice(start, start + 2_000);
-    expect(body).toContain("'recall.candidates.oldContent.confirm'");
-    expect(body).toContain('store.assetVersions = null');
-    const adopt = core.indexOf('async adoptCandidate');
-    expect(adopt).toBeGreaterThan(-1);
-    const apply = core.indexOf('await this.applyOldContentPlan(candidateId)', adopt);
-    const promote = core.indexOf('const promote =', adopt);
-    expect(apply).toBeGreaterThan(adopt);
-    expect(promote).toBeGreaterThan(apply);
+  it('一次保存走持久化两阶段收尾，不再先提交旧内容再单独晋升', () => {
+    expect(core).toContain("'recall.candidates.finalize'");
+    expect(core).toContain("finalize('old_then_new'");
+    expect(core).toContain("finalize('old_then_new', { forceCreateSimilar: true })");
+    expect(core).not.toContain('this.applyOldContentPlan');
+    expect(core).not.toContain('async applyOldContentPlan');
     expect(app).not.toContain('old-content-confirm');
   });
 
