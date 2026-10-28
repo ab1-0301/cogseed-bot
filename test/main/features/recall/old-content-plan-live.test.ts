@@ -112,6 +112,9 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated old-cont
   const ready = plans.find(plan => plan.status === 'ready');
   if (ready) {
     const plan = await service.readOldContentPlan(uid, ready.id);
+    report.plan = { status: plan.status, unresolved: plan.unresolved.length,
+      items: plan.items.map(item => ({ itemId: item.itemId, action: item.action,
+        assetIds: item.assetIds, targetAssetId: item.targetAssetId, reasonCode: item.reasonCode })) };
     const executed = await service.executeOldContentPlan(uid, plan.id);
     report.executed = executed.results.some(result => result.status === 'applied' || result.status === 'kept');
     report.unitResults = executed.results;
