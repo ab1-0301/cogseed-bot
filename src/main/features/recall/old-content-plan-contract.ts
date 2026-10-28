@@ -133,6 +133,7 @@ export interface OldContentPlanRecord {
   createdAt: string;
   updatedAt: string;
   contentPurgedAt?: string;
+  contentAssetIds?: string[];
   blockedReason?: string;
 }
 
@@ -197,6 +198,7 @@ export const oldContentPlanSchema = z.object({
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
   contentPurgedAt: z.string().datetime({ offset: true }).optional(),
+  contentAssetIds: z.array(id).max(6).optional(),
   blockedReason: z.string().max(160).optional(),
 }).strict() as z.ZodType<OldContentPlanRecord>;
 

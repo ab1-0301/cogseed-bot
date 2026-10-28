@@ -2013,7 +2013,7 @@ export async function sweepPurgedAbilityAssetVersionStreams(
 async function sweepPurgedOrganizationContent(userId: string, assetId?: string): Promise<void> {
   await withCognitionTransition(userId, async () => {
     const purged = new Map<string, boolean>();
-    for (const collection of ['stock-organization', 'candidates', 'asset-approvals']) {
+    for (const collection of ['stock-organization', 'candidates', 'asset-approvals', 'old-content-plans']) {
       const reader = createRecallCollectionReader(userId, collection);
       let ids = reader.ids;
       if (!ids) {
