@@ -4,6 +4,7 @@
 /resources/embedding-model
 /resources/officecli
 /resources/sherpa-onnx
+/resources/tencent-meeting
 /.npm-cache
 /resources/runtime/.python-*
 /resources/runtime/.uv-*
