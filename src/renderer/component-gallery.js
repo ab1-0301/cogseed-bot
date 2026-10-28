@@ -210,7 +210,7 @@
 
   function renderStatusDisplay() {
     byId('status-display-specimens').innerHTML = [
-      specimen('标签与筛选', 'Tag 不交互 · Chip 使用原生按钮', `<div class="gallery-inline-row">${uiTag({ label: '知识库', variant: 'solid' })}${uiTag({ label: 'v1.0.2', variant: 'version' })}${uiTag({ label: '已合规', variant: 'success' })}${uiChip({ label: '只看已引用', selected: true, icon: 'check' })}${uiChip({ label: '包含归档' })}</div>`),
+      specimen('标签与筛选', 'Tag 不交互 · Chip 使用原生按钮 · 计数走尾部槽', `<div class="gallery-inline-row">${uiTag({ label: '知识库', variant: 'solid' })}${uiTag({ label: 'v1.0.2', variant: 'version' })}${uiTag({ label: '已合规', variant: 'success' })}${uiChip({ label: '只看已引用', selected: true, icon: 'check' })}${uiChip({ label: '包含归档' })}${uiChip({ label: '全部', count: 12, selected: true })}${uiChip({ label: '办公', count: 3 })}</div>`),
       specimen('状态语义', '列表用状态点 · 标题或摘要用胶囊', `<div class="gallery-inline-row">${uiStatusDot({ label: '运行中', tone: 'attention' })}${uiStatusPill({ label: '已完成', tone: 'success', check: true })}${uiStatusPill({ label: '需要处理', tone: 'critical' })}${uiBadge({ label: '待开发', tone: 'neutral' })}</div>`),
       specimen('加载反馈', '能估算用进度条 · 未知耗时用骨架', `<div class="gallery-loading-stack">${uiProgressBar({ ariaLabel: '索引进度', value: 64 })}${uiSkeleton({ ariaLabel: '正在载入资料卡片', lines: [48, 92], withMedia: true })}</div>`),
     ].join('');

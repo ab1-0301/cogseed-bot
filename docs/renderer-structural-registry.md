@@ -83,6 +83,30 @@ Records in this section are awaiting a code-owner decision and cannot be used as
 exception. Their implementation ships under the proposal, and the boundary stays exactly as
 written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
 
+### `WS-PV-001` — 空间能力调整弹窗的选项卡（`ws-option-card`）
+
+- **ID**: `WS-PV-001`
+- **Scope**: `workspace.js` — 「调整空间能力」弹窗里 task agent / skill 两个面板的可选卡片网格。
+  同弹窗的分类导航 `.ws-skill-category-nav` 已迁到共享 `uiChip(...)`，不属于本记录。
+- **Status**: `Proposed`
+- **Allowed boundary**: 一张卡 = 勾选标记 + 名称 +（可选）「模板内置」标记 + 一句描述，整卡可点
+  （`data-ws="toggle-edit-ability"`），选中态是 `selected` 类而不是 `aria-pressed`。
+  两个面板必须共用同一个 `_abilityOptionCard(...)`，不得再各写一份；卡片的边框、圆角、背景与
+  内边距由 `workspace.css` 的 `.ws-option-card` 独占，不复制共享卡片皮肤。待共享层提供
+  「可点选卡片按钮」后整体迁移，本记录转 `Migrated`。
+- **Required shared seams**: 弹窗结构走 `uiModal`/`uiIconButton`/`uiButton`，分类筛选走
+  `uiChip(...)`（尾部计数槽 `count`），空态走 `uiEmptyState(...)`，勾选图标走 `icons.js`，
+  文案走 i18n，颜色间距走设计 token。
+- **Rationale**: `uiButton(...)` 只能承载 label + icon，`uiCard(...)` 目前只接受
+  `div | section | article` 且是只读外壳，两者都表达不了「整卡可点 + 勾选态 + 富内容」。
+  在 seam 出现之前把这几张卡留在页内，但用单一工厂收敛重复——此前 skill 面板用文本 `✓`、
+  agent 面板用共享 check 图标，就是两份实现开始漂移的证据。
+- **Decision owner**: `@bonc-ai/reviewers`
+- **Decision date**: TBD
+- **Review trigger**: 第二个页面需要「可点选卡片列表」的稳定契约时，提案共享
+  `uiOptionCard(...)` / `uiSelectableCard(...)`。
+- **Related**: 分类导航迁 `uiChip(...)` + 选项卡收敛的 PR（`workspace.js` 裸控件 14 → 11）。
+
 ### `CONN-PV-001` — Connector detail view (Tencent Meeting)
 
 - **ID**: `CONN-PV-001`

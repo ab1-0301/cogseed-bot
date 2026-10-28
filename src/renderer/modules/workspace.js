@@ -2563,6 +2563,20 @@
 
   // ── 空间设置抽屉配套：能力调整 / 主技能 / 失效清理 / 重命名 ─────────────
 
+  /**
+   * 「调整能力」弹窗里的能力选项卡（task agent 与 skill 两个面板共用同一张卡）。
+   *
+   * 选中态与模板内置标记是这里唯一的差异，逐面板各写一份控件只会让两处外观漂移
+   * （此前 skill 面板用文本 `✓`、agent 面板用共享 check 图标）。
+   */
+  function _abilityOptionCard(o, selected, bundled) {
+    return `
+      <button class="ws-option-card ${selected ? 'selected' : ''}" data-ws="toggle-edit-ability" data-id="${escapeHtml(o.id)}" ${bundled ? 'data-bundled="1"' : ''}>
+        <span class="ws-check">${selected ? _icon('check', '') : ''}</span>
+        <div><strong>${escapeHtml(o.name)}</strong>${bundled ? `<em>${_t('ws.template_builtin', '模板内置')}</em>` : ''}<p>${escapeHtml(o.desc)}</p></div>
+      </button>`;
+  }
+
   /** 详情页「调整」能力弹窗（task/skill；角色只读，新建时定）。模板 bundle 固定，extra 可勾选。 */
   function _renderEditAbilityModal() {
     const kind = _editAbilityKind;
@@ -2580,11 +2594,7 @@
           ${list.map((o) => {
             const selected = picked.includes(o.id);
             const bundled = bundleIds.has(o.id);
-            return `
-            <button class="ws-option-card ${selected ? 'selected' : ''}" data-ws="toggle-edit-ability" data-id="${escapeHtml(o.id)}" ${bundled ? 'data-bundled="1"' : ''}>
-              <span class="ws-check">${selected ? _icon('check', '') : ''}</span>
-              <div><strong>${escapeHtml(o.name)}</strong>${bundled ? `<em>${_t('ws.template_builtin', '模板内置')}</em>` : ''}<p>${escapeHtml(o.desc)}</p></div>
-            </button>`;
+            return _abilityOptionCard(o, selected, bundled);
           }).join('')}
         </div></div>`;
     return `
@@ -2627,8 +2637,18 @@
         </div>
         <div class="ws-skill-picker-content">
           <nav class="ws-skill-category-nav" aria-label="${escapeHtml(_t('ws.skill_category_filter', 'Skill 分类'))}">
-            <button type="button" class="${!_editSkillCategory ? 'active' : ''}" data-ws="edit-skill-category" data-category=""><span>${_t('ws.skill_category_all', '全部')}</span><i>${list.length}</i></button>
-            ${categories.map((code) => `<button type="button" class="${_editSkillCategory === code ? 'active' : ''}" data-ws="edit-skill-category" data-category="${escapeHtml(code)}"><span>${escapeHtml(_workspaceSkillCategoryLabel(code))}</span><i>${categoryCounts.get(code)}</i></button>`).join('')}
+            ${window.uiChip({
+              label: _t('ws.skill_category_all', '全部'),
+              count: list.length,
+              selected: !_editSkillCategory,
+              attrs: { 'data-ws': 'edit-skill-category', 'data-category': '' },
+            })}
+            ${categories.map((code) => window.uiChip({
+              label: _workspaceSkillCategoryLabel(code),
+              count: categoryCounts.get(code),
+              selected: _editSkillCategory === code,
+              attrs: { 'data-ws': 'edit-skill-category', 'data-category': code },
+            })).join('')}
           </nav>
           <div class="ws-ability-pane ws-skill-picker-results" aria-live="polite">
             <div class="ws-skill-picker-result-count">${_t('ws.skill_result_count', '{count} 个 Skill', { count: visible.length })}</div>
@@ -2636,11 +2656,7 @@
               ${visible.length ? visible.map((o) => {
                 const selected = picked.includes(o.id);
                 const bundled = bundleIds.has(o.id);
-                return `
-                <button class="ws-option-card ${selected ? 'selected' : ''}" data-ws="toggle-edit-ability" data-id="${escapeHtml(o.id)}" ${bundled ? 'data-bundled="1"' : ''}>
-                  <span class="ws-check">${selected ? '✓' : ''}</span>
-                  <div><strong>${escapeHtml(o.name)}</strong>${bundled ? `<em>${_t('ws.template_builtin', '模板内置')}</em>` : ''}<p>${escapeHtml(o.desc)}</p></div>
-                </button>`;
+                return _abilityOptionCard(o, selected, bundled);
               }).join('') : window.uiEmptyState({ kind: 'quiet', title: _t('ws.skill_no_match', '没有匹配的 Skill') })}
             </div>
           </div>
