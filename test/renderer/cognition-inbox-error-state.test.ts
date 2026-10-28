@@ -39,7 +39,8 @@ describe('形成建议读取的失败态（BLOCK_FETCHERS.candidates）', () => 
       : readableEmptyList(channel));
     await NS.reload();
     expect(NS.store.candidates).toEqual([]);
-    expect(NS.store.inboxGroups).toBeUndefined();
+    // store 现在把分组归一为数组：失败时置空，而不是留 undefined。
+    expect(NS.store.inboxGroups).toEqual([]);
     expect(String(NS.store.candidatesError)).toContain('inbox list unavailable');
     // 同页对照：其他区块不受这次失败影响。
     expect(NS.store.assetsError).toBe('');
@@ -51,7 +52,7 @@ describe('形成建议读取的失败态（BLOCK_FETCHERS.candidates）', () => 
       : readableEmptyList(channel));
     await NS.reload();
     expect(NS.store.candidates).toEqual([{ id: 'candidate:c1', urgency: 'confirm' }]);
-    expect(Array.isArray(NS.store.inboxGroups)).toBe(false);
+    expect(Array.isArray(NS.store.inboxGroups)).toBe(true);
     expect(NS.store.candidatesError).toBe('');
   });
 });
