@@ -467,10 +467,10 @@
 .ws-skill-picker-search .ui-input { padding-left: 38px; }
 .ws-skill-picker-content { display: grid; grid-template-columns: 158px minmax(0, 1fr); min-height: 0; }
 .ws-skill-category-nav { padding: var(--space-3) var(--space-2); overflow-y: auto; border-right: 1px solid var(--line-default); background: var(--surface-subtle); }
-.ws-skill-category-nav button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 34px; padding: 0 var(--space-2); border-radius: var(--radius-control); color: var(--text-secondary); font-size: var(--font-size-2); text-align: left; }
-.ws-skill-category-nav button:hover { background: var(--color-overlay-hover); color: var(--text-heading); }
-.ws-skill-category-nav button.active { color: var(--color-brand-hover); background: var(--color-brand-soft); font-weight: var(--font-weight-semibold); }
-.ws-skill-category-nav i { color: var(--text-muted); font-size: var(--font-size-1); font-style: normal; font-variant-numeric: tabular-nums; }
+.ws-skill-category-nav .ui-chip { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 34px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--font-size-2); text-align: left; }
+.ws-skill-category-nav .ui-chip:hover { background: var(--color-overlay-hover); color: var(--text-heading); }
+.ws-skill-category-nav .ui-chip.is-selected { color: var(--color-brand-hover); background: var(--color-brand-soft); font-weight: var(--font-weight-semibold); }
+/* 计数样式由共享 chip 的 `.ui-chip__count` 承载（muted / font-size-1 / tabular）。 */
 .ws-skill-picker-results { padding-top: var(--space-3); }
 .ws-skill-picker-result-count { margin-bottom: var(--space-3); color: var(--text-muted); font-size: var(--font-size-2); font-variant-numeric: tabular-nums; }
 .ws-ability-limit-hint { margin-bottom: 10px; padding: 8px 11px; border-radius: 8px; color: #7a5b22; background: #fbf3e2; font-size: 11px; line-height: 1.6; }
@@ -530,7 +530,7 @@
 @media (max-width: 560px) {
   .ws-skill-picker-content { grid-template-columns: minmax(0, 1fr); }
   .ws-skill-category-nav { display: flex; gap: var(--space-1); padding: var(--space-2) var(--space-3); overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--line-default); }
-  .ws-skill-category-nav button { flex: 0 0 auto; width: auto; white-space: nowrap; }
+  .ws-skill-category-nav .ui-chip { flex: 0 0 auto; width: auto; white-space: nowrap; }
   .ws-skill-picker-search { padding: var(--space-3); }
   .ws-skill-picker-search-icon { left: calc(var(--space-3) + var(--space-3)); }
 }

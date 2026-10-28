@@ -405,6 +405,7 @@
 .ui-chip:focus-visible { outline: var(--focus-width) solid var(--color-accent); outline-offset: var(--focus-offset); box-shadow: 0 0 0 3px var(--color-focus-halo); }
 .ui-chip:disabled { color: var(--text-faint); cursor: not-allowed; }
 .ui-chip__icon { width: 14px; height: 14px; }
+.ui-chip__count { color: var(--text-muted); font-size: var(--font-size-1); font-variant-numeric: tabular-nums; }
 .ui-badge {
   min-height: 18px;
   padding: 0 var(--space-2);

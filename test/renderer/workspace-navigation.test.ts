@@ -89,7 +89,7 @@ function loadWorkspace() {
     } else context.window.leaveWorkspace?.();
   });
   vm.createContext(context);
-  for (const name of ['ui-button', 'ui-form', 'ui-empty', 'ui-page-header', 'ui-segmented-control', 'workspace']) vm.runInContext(read(`src/renderer/modules/${name}.js`), context, { filename: `${name}.js` });
+  for (const name of ['ui-button', 'ui-status', 'ui-form', 'ui-empty', 'ui-page-header', 'ui-segmented-control', 'workspace']) vm.runInContext(read(`src/renderer/modules/${name}.js`), context, { filename: `${name}.js` });
   return {
     context, root, invoke, writes, answers, events, html: () => html, artifactHtml: () => artifactWindow.innerHTML,
     // Existing recovery tests explicitly refresh; visit models normal navigation.
@@ -246,6 +246,9 @@ describe('workspace navigation and asynchronous ownership', () => {
     expect(h.html()).toContain('data-category="office"');
     expect(h.html()).toContain('meeting-actions');
     expect(h.html()).toContain('video-studio');
+    // 分类筛选走共享 uiChip：选中态是 is-selected + aria-pressed，计数走尾部槽。
+    expect(h.html()).toMatch(/class="ui-chip is-selected"[^>]*aria-pressed="true"[^>]*data-category=""/);
+    expect(h.html()).toMatch(/data-category="office"[\s\S]{0,200}<span class="ui-chip__count">\d+<\/span>/);
 
     const search = h.control('edit-skill-search');
     search.value = '视频';
@@ -258,6 +261,7 @@ describe('workspace navigation and asynchronous ownership', () => {
     search.fire('input');
     await new Promise((resolve) => setTimeout(resolve, 140)); await flush();
     await h.click('edit-skill-category', 'category', 'office');
+    expect(h.html()).toMatch(/class="ui-chip is-selected"[^>]*aria-pressed="true"[^>]*data-category="office"/);
     expect(h.html()).toContain('meeting-actions');
     expect(h.html()).not.toContain('video-studio');
     expect(h.html()).not.toContain('source-extraction');
@@ -542,6 +546,10 @@ describe('workspace navigation and asynchronous ownership', () => {
     expect(css).not.toMatch(/\.ws-view button\s*{/);
     expect(css).toMatch(/@media \(max-width: 560px\)\s*{\s*\.ws-dialog-foot\s*{[^}]*flex-direction: column;/);
     // Workspace has no contextual sidebar (specs/008): the main content takes the full width.
-    expect(read('src/renderer/modules/app-shell.js')).toMatch(/SIDEBAR_MODULES = new Set\(\['task', 'kb', 'recall', 'connections', 'settings'\]\)/);
+    // 断言「workspace 不在侧栏模块集合里」，而不是钉死整份集合——集合会随新模块增长
+    // （run-center 已加入），只有 workspace 的部分才是这条用例的契约。
+    const shellSource = read('src/renderer/modules/app-shell.js');
+    expect(shellSource).toMatch(/SIDEBAR_MODULES = new Set\(\[[^\]]*\]\)/);
+    expect(shellSource).not.toMatch(/SIDEBAR_MODULES = new Set\(\[[^\]]*'workspace'/);
   });
 });

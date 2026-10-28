@@ -160,6 +160,11 @@ describe('first-version renderer components', () => {
 
     expect(uiTag({ label: '<版本>', variant: 'version' })).toContain('&lt;版本&gt;');
     expect(uiChip({ label: '已引用', selected: true })).toContain('aria-pressed="true"');
+    // 尾部计数槽：0 是真实计数，只有缺省才不渲染；计数与标签一样按文本转义。
+    expect(uiChip({ label: '全部', count: 12, selected: true })).toContain('<span class="ui-chip__count">12</span>');
+    expect(uiChip({ label: '全部', count: 0 })).toContain('<span class="ui-chip__count">0</span>');
+    expect(uiChip({ label: '全部' })).not.toContain('ui-chip__count');
+    expect(uiChip({ label: '全部', count: '<12>' })).toContain('&lt;12&gt;');
     expect(uiBadge({ label: 12, tone: 'attention' })).toContain('ui-badge--attention');
     expect(uiStatusPill({ label: '完成', tone: 'success', check: true })).toContain('ui-status-pill--success');
     expect(uiStatusDot({ label: '失败', tone: 'critical' })).toContain('role="status"');
