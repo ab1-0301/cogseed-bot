@@ -8,7 +8,7 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 
-const live = vi.hoisted(() => ({ calls: 0, tokens: 0, stages: [] as string[] }));
+const live = vi.hoisted(() => ({ calls: 0, tokens: 0, stages: [] as string[], errors: [] as string[] }));
 vi.mock('../../../../src/main/features/auth', () => ({
   listEntriesForUser: async () => ({ entries: [{ provider: 'live', model: 'configured' }] }),
   hasConfiguredModelForUser: () => ({ configured: true }),
@@ -39,6 +39,7 @@ vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: as
       child.on('close', code => {
         const marker = output.lastIndexOf('@@RECALL_LIVE@@');
         if (code !== 0 || marker < 0) {
+          live.errors.push(`model_adapter_failed: ${error.slice(-200) || `exit ${code}`}`);
           fs.writeFile(transcriptFile, JSON.stringify({ request, adapterError: error.slice(-4000), adapterOutput: output.slice(-4000) }))
             .finally(() => reject(new Error(`live model adapter failed (${code}): ${error.slice(-1200)}`)));
         } else try { resolve(JSON.parse(output.slice(marker + '@@RECALL_LIVE@@'.length).trim())); } catch (error) { reject(error); }
@@ -51,6 +52,7 @@ vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: as
     });
     await fs.writeFile(transcriptFile, JSON.stringify({ request, response: result }));
     live.tokens += Number(result.meta?.usage?.totalTokens || 0);
+    if (result.meta?.error) live.errors.push(String(result.meta.error.message || result.meta.error.code || 'model_error'));
     return result;
   },
 } }) }));
@@ -92,8 +94,13 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated old-cont
   await seed('live-b', '提交报告前核对来源。');
   await seed('live-c', '提交报告前写结论。');
   if (!await chats.getConversation(uid, cid)) await chats.createConversation(uid, { conversationId: cid, title: '隔离验收：报告核对要求' });
-  const add = async (id: string, text: string) => storage.appendJsonlAtomic(layout.conversationMessageFile(uid, cid), {
-    id, from: 'user', to: ['commander'], text, ts: new Date().toISOString() });
+  const { appendVisible } = await import('../../../../src/main/features/group_chat/visibility');
+  const add = async (id: string, text: string) => {
+    const message = { id, from: 'user' as const, to: ['commander'], text, ts: new Date().toISOString() };
+    await storage.appendJsonlAtomic(layout.conversationMessageFile(uid, cid), message);
+    await appendVisible(uid, cid, message, ['commander']);
+    await chats.updateConversation(uid, cid, {});
+  };
   await add('old-content-live-user-1',
     '以后提交报告前要核对来源，也要写结论。来源包括聊天记录和文档；结论要写清下一步和负责人。核对来源这条之前已经说过，不要重复建条，合并成一条完整的规则。');
   await settings.updateRecallCaptureSettings(uid, { enabled: true, autoApproval: false, executionPolicy: 'nightly',
@@ -115,7 +122,9 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated old-cont
   }
   report.captureStatuses = captureRows;
   report.modelCalls = live.calls;
-  const modelFailure = captureRows.find(row => row.status === 'failed' || row.errorCode)?.errorCode || '';
+  report.modelErrors = [...new Set(live.errors)].slice(0, 3);
+  const modelFailure = live.errors[0]
+    || captureRows.find(row => row.status === 'failed' || row.errorCode)?.errorCode || '';
   const plans = await service.listActionableOldContentPlans(uid);
   report.planCount = plans.length;
   report.readyPlans = plans.filter(plan => plan.status === 'ready').length;
