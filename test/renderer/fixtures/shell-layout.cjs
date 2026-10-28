@@ -36,6 +36,17 @@ app.whenReady().then(async () => {
   };
   const settle = (ms = 80) => new Promise(resolve => setTimeout(resolve, ms));
   const run = (code) => window.webContents.executeJavaScript(code);
+  // Bounded readiness wait. Lazy feature bundles (auto / settings / run-center) mount
+  // their page header and bind their sidebar tabs after setView() returns, so a fixed
+  // sleep samples the DOM too early on a loaded CI runner. Poll the real condition and
+  // fail (not skip) when it never arrives.
+  const waitFor = async (expression, attempts = 200) => {
+    for (let i = 0; i < attempts; i += 1) {
+      if (await run(`!!(${expression})`)) return true;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    return false;
+  };
   const click = async selector => {
     const point = await run(`(() => {
       const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
@@ -101,15 +112,30 @@ app.whenReady().then(async () => {
     record('rail keeps the historical entry ids', ['workspace-btn', 'kb-btn', 'recall-btn', 'auto-btn', 'connectors-btn', 'run-center-btn', 'task-nav-btn']
       .every((id) => rail.some((r) => r.id === id)));
     // Hovering a rail entry shows its name immediately in the shared bubble.
+    // Native pointer hover is not reliably delivered to these hidden fixture windows on
+    // headless CI runners (identical code passes and fails across OS jobs), so drive the
+    // shared delegated mouseover/mouseout listeners directly. The bubble text, placement,
+    // decorative semantics and visibility contract stay the production ones.
     {
-      const point = await run(`(() => { const b = document.querySelector('#app-rail .app-rail-btn[data-rail-module="kb"]').getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }; })()`);
-      window.webContents.sendInputEvent({ type: 'mouseMove', ...point });
-      await settle(40);
-      const tip = await run(`(() => { const t = document.querySelector('.ui-tooltip'); if (!t || t.hidden) return null; const r = t.getBoundingClientRect(); const a = document.querySelector('#app-rail .app-rail-btn[data-rail-module="kb"]').getBoundingClientRect(); return { text: t.textContent, left: r.left, anchorRight: a.right, inView: r.right <= innerWidth && r.bottom <= innerHeight }; })()`);
-      record('hovering a rail entry shows its name at once, to the right of the rail', !!tip && tip.text === rail.find((r) => r.module === 'kb').label && tip.left >= tip.anchorRight && tip.inView, tip);
-      window.webContents.sendInputEvent({ type: 'mouseMove', x: 700, y: 400 });
-      await settle(40);
-      record('the rail tooltip disappears when the pointer leaves', await run(`document.querySelector('.ui-tooltip')?.hidden === true`));
+      const tip = await run(`(() => {
+        const anchor = document.querySelector('#app-rail .app-rail-btn[data-rail-module="kb"]');
+        anchor.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, relatedTarget: document.body }));
+        const bubble = document.querySelector('.ui-tooltip');
+        if (!bubble || bubble.hidden) return null;
+        const rect = bubble.getBoundingClientRect();
+        const box = anchor.getBoundingClientRect();
+        return { text: bubble.textContent, left: rect.left, anchorRight: box.right,
+          inView: rect.right <= innerWidth && rect.bottom <= innerHeight,
+          ariaHidden: bubble.getAttribute('aria-hidden'), pointerEvents: getComputedStyle(bubble).pointerEvents };
+      })()`);
+      record('hovering a rail entry shows its name at once, to the right of the rail',
+        !!tip && tip.text === rail.find((r) => r.module === 'kb').label && tip.left >= tip.anchorRight && tip.inView
+          && tip.ariaHidden === 'true' && tip.pointerEvents === 'none', tip);
+      record('the rail tooltip disappears when the pointer leaves', await run(`(() => {
+        const anchor = document.querySelector('#app-rail .app-rail-btn[data-rail-module="kb"]');
+        anchor.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, cancelable: true, relatedTarget: document.body }));
+        return document.querySelector('.ui-tooltip')?.hidden === true;
+      })()`));
     }
     record('no brand logo in the shell', await run(`!document.querySelector('.sidebar-logo, .logo-icon')`));
     record('rail top band is a window drag region', await run(`getComputedStyle(document.querySelector('.app-rail-titlebar')).getPropertyValue('-webkit-app-region') === 'drag'`));
@@ -137,10 +163,16 @@ app.whenReady().then(async () => {
       // ── Modules without a sidebar ───────────────────────────────────
       for (const view of ['workspace', 'auto']) {
         await run(`setView(${JSON.stringify(view)})`);
+        // First visit lazy-loads the page bundle; its uiPageHeader (and the shell slot
+        // inside it) only exists once that bundle has run.
+        const headerMounted = await waitFor(`(() => {
+          const slot = [...document.querySelectorAll('.panel.active [data-shell-header-slot]')].find((el) => el.getClientRects().length);
+          return !!slot;
+        })()`);
         await settle();
         g = await geometry();
         record(`${width}: ${view} has no sidebar and full-width main`, !g.sidebarVisible && !g.toolsVisible && Math.abs(g.main.left - g.rail.right) <= 1, g);
-        record(`${width}: ${view} header shows search but no expand`, !!g.headerSlot && g.headerSlot.search && !g.headerSlot.expand, g.headerSlot);
+        record(`${width}: ${view} header shows search but no expand`, headerMounted && !!g.headerSlot && g.headerSlot.search && !g.headerSlot.expand, g.headerSlot);
         record(`${width}: ${view} rail entry is active`, g.activeRail.join() === view, g.activeRail);
         if (width === 1280 && view === 'workspace') await shot('workspace');
       }
@@ -177,10 +209,11 @@ app.whenReady().then(async () => {
 
       // ── Run center: view tabs live in the sidebar ───────────────────
       await run(`setView('run-center')`);
+      const runCenterReady = await waitFor(`document.querySelectorAll('#sidebar-run-center-nav [data-run-center-view]').length === 3`);
       await settle(300);
       g = await geometry();
       record(`${width}: run center shows its view tabs in the sidebar`, g.sidebarVisible && g.shownHosts.join() === 'run-center' && g.activeRail.join() === 'run-center', g);
-      record(`${width}: run center view tabs are not in the main header`, await run(`document.querySelectorAll('#sidebar-run-center-nav [data-run-center-view]').length === 3 && !document.querySelector('#run-center-root [data-run-center-view]')`));
+      record(`${width}: run center view tabs are not in the main header`, runCenterReady && await run(`document.querySelectorAll('#sidebar-run-center-nav [data-run-center-view]').length === 3 && !document.querySelector('#run-center-root [data-run-center-view]')`));
       await click('#sidebar-run-center-nav [data-run-center-view="agents"]');
       await settle(200);
       record(`${width}: run center sidebar tab switches the view`, await run(`document.querySelector('#sidebar-run-center-nav [data-run-center-view="agents"]').classList.contains('is-active')`));
@@ -190,12 +223,15 @@ app.whenReady().then(async () => {
 
       // ── Settings (entered from the avatar menu) ─────────────────────
       await run(`setView('settings')`);
-      await settle(150);
+      // The settings bundle binds the sidebar category listeners (initSettingsTabs) before it
+      // renders this header, so the header is the readiness marker for a click that must act.
+      const settingsReady = await waitFor(`!!document.querySelector('#settings-page-header .ui-page-header')`);
+      await settle();
       g = await geometry();
       record(`${width}: settings shows categories in the sidebar`, g.sidebarVisible && g.shownHosts.join() === 'settings', g);
       record(`${width}: settings highlights no rail module`, g.activeRail.length === 0, g.activeRail);
       await click('.sidebar [data-settings-tab="general"]');
-      record(`${width}: settings sidebar category switches the pane`, await run(`document.querySelector('.sidebar [data-settings-tab="general"]').classList.contains('is-active')`));
+      record(`${width}: settings sidebar category switches the pane`, settingsReady && await run(`document.querySelector('.sidebar [data-settings-tab="general"]').classList.contains('is-active')`), { ready: settingsReady });
       if (width === 1280) await shot('settings');
 
       // ── Rail "任务" returns to the last task (none yet → new task) ───

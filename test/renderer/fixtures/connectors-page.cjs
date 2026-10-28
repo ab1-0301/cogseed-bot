@@ -14,6 +14,11 @@ require(path.join(root, 'src/main/ipc/index.ts'));
 const { invokeHandlers } = require(path.join(root, 'src/main/ipc/connectors.ts'));
 const table = JSON.parse(fs.readFileSync(path.join(root, 'src/renderer/locales/en.json'), 'utf8'));
 const chineseTable = JSON.parse(fs.readFileSync(path.join(root, 'src/renderer/locales/zh.json'), 'utf8'));
+// The pinned runtime manifest is the independent source of truth for "this machine can prepare
+// the provider component". The catalog must expose the same answer through runtime_installable,
+// so a wrong catalog flag fails here instead of being mirrored by the assertion.
+const runtimeManifest = JSON.parse(fs.readFileSync(path.join(root, 'src/main/features/connectors/cli-runtime-manifest.json'), 'utf8'));
+const hasPinnedRuntime = id => !!(runtimeManifest[id] && runtimeManifest[id].assets[`${process.platform}-${process.arch}`]);
 let completeBoot;
 const bootReady = new Promise(resolve => { completeBoot = resolve; });
 ipcMain.handle('cogseed.env', () => ({ ok: true, platform: process.platform, isDev: true }));
@@ -263,25 +268,57 @@ app.whenReady().then(async () => {
         window.webContents.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 });
         window.webContents.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1 });
         await settle();
+        // The catalog, not the runner's PATH, decides what this machine can do. A connector
+        // whose provider CLI is missing on a platform with no pinned runtime asset renders the
+        // deliberate "not available here" contract (disabled action + explanatory note); the
+        // same connector on a platform with a pinned asset offers "Install and connect". Assert
+        // the exact branch the catalog selects instead of assuming every machine can connect,
+        // and check the catalog's runtime_installable flag against the pinned manifest.
         record(`${id} disconnected preview and connect`, await run(`(() => {
           const dialog = document.querySelector('.connector-popup');
           if (!dialog) return false;
           const entry = _connectorsState.catalog.find(row => row.id === '${id}');
           const rect = dialog.getBoundingClientRect();
           const action = dialog.querySelector('[data-act="connect"]');
-          return [...document.querySelectorAll('.ui-modal')].filter(modal => modal.getClientRects().length > 0).length === 1 && currentView === 'connections'
+          const pinnedRuntime = ${hasPinnedRuntime(id)};
+          const disabledEntry = _isConnectorVisibleDisabled(entry);
+          const installable = disabledEntry && _isConnectorCliMissing(entry) && !!entry.runtime_installable;
+          // A missing CLI is installable only where the manifest pins an asset for this
+          // platform; the catalog may never advertise or omit that answer inconsistently.
+          const catalogConsistent = pinnedRuntime
+            ? (!_isConnectorCliMissing(entry) || entry.runtime_installable === true)
+            : entry.runtime_installable !== true;
+          const expectedLabel = !disabledEntry ? 'connectors.action.connect'
+            : installable ? 'connectors.runtime.install_connect'
+              : 'connectors.action.unavailable';
+          const expectedNote = !disabledEntry ? null
+            : installable ? t('connectors.runtime.required')
+              : t(_isConnectorCliMissing(entry) ? 'connectors.runtime.platform_unavailable' : 'connectors.popup.unavailable.desc');
+          const note = dialog.querySelector('.connector-popup-note');
+          return catalogConsistent
+            && [...document.querySelectorAll('.ui-modal')].filter(modal => modal.getClientRects().length > 0).length === 1 && currentView === 'connections'
             && dialog.querySelector('.ui-modal__title').textContent === _connectorPopupName(entry)
             && [...dialog.querySelectorAll('[data-act="example"]')].length === 3
             && [...dialog.querySelectorAll('[data-act="example"]')].every(button => button.disabled && !button.textContent.includes('connectors.'))
-            && action && !action.disabled && action.textContent.includes(t(_isConnectorCliMissing(entry) ? 'connectors.runtime.install_connect' : 'connectors.action.connect'))
+            && action && action.disabled === (disabledEntry && !installable)
+            && action.textContent === t(expectedLabel)
+            && (!expectedNote || (!!note && note.textContent === expectedNote))
             && !dialog.querySelector('[data-act="use-connector"]')
             && rect.width <= innerWidth && rect.height <= innerHeight
             && dialog.querySelector('.ui-modal__body').scrollWidth <= dialog.querySelector('.ui-modal__body').clientWidth + 1;
         })()`));
+        // Same catalog-selected action branch, after a live language switch: the label must be
+        // re-translated exactly (连接 / 安装并连接 / 敬请期待), not merely "contains 连接".
         record(`${id} Chinese content`, await run(`(async () => {
           await setLang('zh');
           const dialog = document.querySelector('.connector-popup');
-          return dialog.querySelector('[data-act="connect"]').textContent.includes('连接')
+          const entry = _connectorsState.catalog.find(row => row.id === '${id}');
+          const disabledEntry = _isConnectorVisibleDisabled(entry);
+          const installable = disabledEntry && _isConnectorCliMissing(entry) && !!entry.runtime_installable;
+          const expectedLabel = !disabledEntry ? 'connectors.action.connect'
+            : installable ? 'connectors.runtime.install_connect'
+              : 'connectors.action.unavailable';
+          return dialog.querySelector('[data-act="connect"]').textContent === t(expectedLabel)
             && [...dialog.querySelectorAll('[data-act="example"]')].every(button => /[\u4e00-\u9fff]/.test(button.textContent))
             && (!'${id}'.startsWith('email-') || dialog.querySelector('.ui-modal__title').textContent === t('connectors.email.${id}'));
         })()`));
