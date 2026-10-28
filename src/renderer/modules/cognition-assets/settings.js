@@ -98,6 +98,212 @@
         <p class="note">${esc(flowNote)}</p>`,
     });
   }
+
+  /* ── 关联超过上限：合并或保留 ──
+   * 溢出项没有候选可打开，清单只带身份元数据（标题/版本/是否可读），
+   * 处置记录写回 capture；合并后由主进程重新核对这项源提案。 */
+  let overflowRead = 0;
+  let overflowRefreshTimer = null;
+  const overflowItemKey = item => `${String(item.captureId || '')}:${Number(item.candidateIndex)}`;
+  function overflowState() {
+    const current = NS.store.relatedOverflow;
+    return current && typeof current === 'object'
+      ? current
+      : { status: 'idle', runId: '', items: [], targets: {}, savingKey: '', actionErrors: {}, error: '' };
+  }
+  function firstReadableTarget(item) {
+    return (item.assets || []).find(asset => asset.readable)?.id || '';
+  }
+  function scheduleOverflowRefresh() {
+    // Background re-formation does not push through this page's read blocks;
+    // one bounded re-read keeps "re-checking" honest without loading assets.
+    if (overflowRefreshTimer || typeof setTimeout !== 'function') return;
+    overflowRefreshTimer = setTimeout(() => {
+      overflowRefreshTimer = null;
+      if (NS.store.route?.name === 'settings') void loadRelatedOverflow(true);
+    }, 10_000);
+  }
+  function selectedOverflowTarget(item, state = overflowState()) {
+    const choices = (item.assets || []).filter(asset => asset.readable).map(asset => String(asset.id));
+    const key = overflowItemKey(item);
+    const previous = state.targets?.[key];
+    return previous && choices.includes(previous) ? previous : choices[0] || '';
+  }
+  async function loadRelatedOverflow(force = false) {
+    const S = NS.store;
+    const current = overflowState();
+    const statsRunId = String(S.captureStats?.sweep?.receipt?.runId || '');
+    const expectedRunId = statsRunId || current.runId || '';
+    if (!force && (current.status === 'loading' || current.status === 'refreshing')) return;
+    if (!force && ['ready', 'error'].includes(current.status) && current.runId === expectedRunId) return;
+    const generation = ++overflowRead;
+    S.relatedOverflow = { ...current, status: (current.items || []).length ? 'refreshing' : 'loading', error: '' };
+    NS.notify();
+    try {
+      const result = await NS.api.call('recall.captures.relatedOverflow.list', statsRunId ? { runId: statsRunId } : {});
+      if (generation !== overflowRead) return;
+      const items = Array.isArray(result.items) ? result.items : [];
+      const targets = {};
+      for (const item of items) if (!item.resolution) targets[overflowItemKey(item)] = selectedOverflowTarget(item, current);
+      S.relatedOverflow = { status: 'ready', runId: String(result.runId || statsRunId || ''), items,
+        targets, savingKey: '', actionErrors: {}, error: '' };
+      if (items.some(item => item.reformation?.status === 'running')) scheduleOverflowRefresh();
+    } catch {
+      if (generation !== overflowRead) return;
+      S.relatedOverflow = { ...current, status: 'error', runId: expectedRunId,
+        error: 'related_overflow_read_failed', savingKey: '' };
+    }
+    NS.notify();
+  }
+  function selectOverflowTarget(key, assetId) {
+    const state = overflowState();
+    const item = (state.items || []).find(row => overflowItemKey(row) === key);
+    if (!item || item.resolution) return;
+    if (!(item.assets || []).some(asset => asset.id === assetId && asset.readable)) return;
+    NS.store.relatedOverflow = { ...state, targets: { ...state.targets, [key]: assetId } };
+    NS.notify();
+  }
+  async function relatedOverflowAction(action, el) {
+    const { T } = NS;
+    const state = overflowState();
+    if (state.savingKey) return;
+    if (action === 'related-overflow-reload') { await loadRelatedOverflow(true); return; }
+    const key = String(el?.dataset?.overflowKey || '');
+    const item = (state.items || []).find(row => overflowItemKey(row) === key);
+    if (!item || item.captureUnavailable) return;
+    const retry = action === 'related-overflow-retry';
+    const keep = action === 'related-overflow-keep';
+    const target = keep ? '' : (retry && item.resolution?.targetAssetId) || selectedOverflowTarget(item, state);
+    if (!keep && !target) {
+      NS.toast(T('cognition.settings_overflow_target_required', '请选择要合并到的内容。'), 'warning');
+      return;
+    }
+    if (!retry) {
+      const targetName = (item.assets || []).find(asset => asset.id === target)?.title || target;
+      const message = keep
+        ? T('cognition.settings_overflow_keep_confirm', '保留全部关联内容，不合并。这项建议不会形成候选；之后仍可在认知资产中手动整理。继续？')
+        : T('cognition.settings_overflow_merge_confirm', '将把「{target}」以外的 {count} 条关联内容合并到「{target}」，然后重新核对这项建议。类型或范围不一致的内容会跳过；原内容保留版本记录。继续？', {
+          target: targetName, count: String(Math.max(0, (item.relatedAssetIds || []).length - 1)),
+        });
+      if (!(await NS.confirmUser(message))) return;
+    }
+    const errors = { ...(state.actionErrors || {}) };
+    delete errors[key];
+    NS.store.relatedOverflow = { ...state, savingKey: `${key}:${action}`, actionErrors: errors };
+    NS.notify();
+    try {
+      const result = await NS.api.call('recall.captures.relatedOverflow.resolve', {
+        captureId: item.captureId, candidateIndex: item.candidateIndex,
+        action: keep ? 'keep' : 'merge', ...(!keep && target ? { targetAssetId: target } : {}),
+      });
+      const skipped = Number(result?.merge?.skipped) || 0;
+      if (keep) NS.toast(T('cognition.settings_overflow_kept_toast', '已保留全部关联内容。'), 'success');
+      else if (retry) NS.toast(T('cognition.settings_overflow_retry_done', '已重新发起核对。'), 'success');
+      else if (skipped) NS.toast(T('cognition.settings_overflow_merged_skipped_toast', '已合并，{count} 条不兼容内容已跳过；正在重新核对。', { count: String(skipped) }), 'success');
+      else NS.toast(T('cognition.settings_overflow_merged_toast', '已合并，正在重新核对。'), 'success');
+      await loadRelatedOverflow(true);
+    } catch {
+      NS.store.relatedOverflow = { ...overflowState(), savingKey: '',
+        actionErrors: { ...errors, [key]: 'related_overflow_action_failed' } };
+      NS.notify();
+    }
+  }
+  function relatedOverflowSection() {
+    const { T, esc } = NS;
+    const state = overflowState();
+    const items = Array.isArray(state.items) ? state.items : [];
+    if (!items.length && state.status !== 'error') return '';
+    const pendingCount = items.filter(item => !item.resolution && !item.captureUnavailable).length;
+    const controls = `${window.uiStatusPill({ label: state.status === 'error' && !items.length
+      ? T('cognition.settings_policy_unknown', '状态未知')
+      : pendingCount
+        ? T('cognition.settings_overflow_pending_count', '{count} 项待决定', { count: String(pendingCount) })
+        : T('cognition.settings_overflow_all_resolved', '已全部处理'),
+      tone: state.status === 'error' && !items.length ? 'neutral' : pendingCount ? 'attention' : 'success' })}${window.uiButton({
+      label: T('cognition.settings_overflow_refresh', '刷新'), size: 'sm',
+      disabled: state.status === 'loading' || state.status === 'refreshing',
+      attrs: { 'data-act': 'related-overflow-reload' },
+    })}`;
+    const errorNote = state.status === 'error' && items.length
+      ? `<p role="alert">${esc(T('cognition.settings_overflow_stale', '关联项暂时无法刷新；下方为上次读取结果。'))}</p>` : '';
+    const emptyError = state.status === 'error' && !items.length
+      ? `<p role="alert">${esc(T('cognition.settings_overflow_load_failed', '关联项暂时无法读取，请稍后重试。'))}</p>` : '';
+    const rows = items.map(item => {
+      const key = overflowItemKey(item);
+      const pending = !item.resolution && !item.captureUnavailable;
+      const saving = state.savingKey?.startsWith(`${key}:`) ? state.savingKey.slice(key.length + 1) : '';
+      const assets = (item.assets || []).map(asset => `<li class="ca-overflow-asset${asset.readable ? '' : ' is-unreadable'}">
+        <span class="ca-overflow-asset-name">${esc(asset.title || asset.id)}</span>
+        <span class="note">${esc(asset.version ? T('cognition.settings_overflow_version', 'v{version}', { version: String(asset.version) }) : '')}</span>
+        ${asset.readable ? '' : window.uiStatusPill({ label: T('cognition.settings_overflow_unreadable', '不可读取'), tone: 'neutral' })}
+      </li>`).join('');
+      const readableAssets = (item.assets || []).filter(asset => asset.readable);
+      const target = selectedOverflowTarget(item, state);
+      const targetField = pending && readableAssets.length
+        ? `<label class="ca-overflow-target-field"><span>${esc(T('cognition.settings_overflow_target', '合并到'))}</span>${window.uiSelect({
+          native: true, id: `ca-overflow-target-${key}`, ariaLabel: T('cognition.settings_overflow_target', '合并到'),
+          value: target,
+          options: readableAssets.map(asset => ({ value: String(asset.id), label: `${asset.title || asset.id} · v${String(asset.version || '')}` })),
+          attrs: { 'data-overflow-target-field': '', 'data-overflow-key': key },
+        })}</label>` : '';
+      const actions = pending
+        ? `<div class="actions ca-overflow-actions">${window.uiButton({
+          label: saving === 'related-overflow-merge' ? T('cognition.settings_overflow_merging', '合并中…') : T('cognition.settings_overflow_merge', '合并并重新核对'),
+          role: 'primary', size: 'sm', disabled: Boolean(state.savingKey) || !readableAssets.length,
+          attrs: { 'data-act': 'related-overflow-merge', 'data-overflow-key': key },
+        })}${window.uiButton({
+          label: saving === 'related-overflow-keep' ? T('cognition.settings_overflow_keeping', '保留中…') : T('cognition.settings_overflow_keep', '保留全部'),
+          size: 'sm', disabled: Boolean(state.savingKey),
+          attrs: { 'data-act': 'related-overflow-keep', 'data-overflow-key': key },
+        })}</div>` : '';
+      const resolution = item.resolution;
+      const reform = item.reformation || { status: 'none' };
+      const statusPill = item.captureUnavailable
+        ? window.uiStatusPill({ label: T('cognition.settings_overflow_capture_missing', '记录不可读取'), tone: 'neutral' })
+        : resolution?.action === 'kept'
+          ? window.uiStatusPill({ label: T('cognition.settings_overflow_kept', '已保留全部'), tone: 'success' })
+          : resolution?.action === 'merged'
+            ? window.uiStatusPill({ label: reform.status === 'running'
+              ? T('cognition.settings_overflow_rechecking', '重新核对中…')
+              : T('cognition.settings_overflow_recheck_failed', '重新核对未完成'), tone: 'attention' })
+            : window.uiStatusPill({ label: T('cognition.settings_overflow_pending', '待决定'), tone: 'attention' });
+      const targetName = (item.assets || []).find(asset => asset.id === resolution?.targetAssetId)?.title || resolution?.targetAssetId || '';
+      const skipped = (resolution?.receipts || []).filter(row => row.status !== 'merged').length;
+      const resolvedNote = resolution?.action === 'kept'
+        ? `<p class="note">${esc(T('cognition.settings_overflow_kept_note', '已按你的决定保留全部关联内容，没有形成候选。'))}</p>`
+        : resolution?.action === 'merged'
+          ? `<p class="note">${esc(skipped
+            ? T('cognition.settings_overflow_merged_skipped_note', '已合并到「{target}」，{count} 条不兼容内容已跳过。', { target: targetName, count: String(skipped) })
+            : T('cognition.settings_overflow_merged_note', '已合并到「{target}」。', { target: targetName }))}</p>`
+          : '';
+      const retryButton = resolution?.action === 'merged' && reform.status !== 'running'
+        ? window.uiButton({ label: saving === 'related-overflow-retry'
+          ? T('cognition.settings_overflow_retrying', '正在重试…') : T('cognition.settings_overflow_retry', '重试重新核对'),
+          size: 'sm', disabled: Boolean(state.savingKey),
+          attrs: { 'data-act': 'related-overflow-retry', 'data-overflow-key': key } })
+        : '';
+      const recheckNote = resolution?.action === 'merged' && reform.status === 'running'
+        ? `<p class="note" role="status">${esc(T('cognition.settings_overflow_rechecking_note', '正在当前认知库上重新核对这项建议；完成后本项自动消失。'))}</p>`
+        : resolution?.action === 'merged' && reform.status !== 'running'
+          ? `<p role="alert">${esc(T('cognition.settings_overflow_recheck_failed_note', '合并已保存，但重新核对没有完成。可重试；原建议仍会保留。'))}</p>` : '';
+      const actionError = state.actionErrors?.[key]
+        ? `<p role="alert">${esc(T('cognition.settings_overflow_action_failed', '操作未完成，请重试。'))}</p>` : '';
+      const conversation = item.conversationTitle || item.conversationId || T('cognition.settings_run_conversation', '对话');
+      return `<li class="ca-overflow-item" data-overflow-key="${esc(key)}">
+        <div class="ca-overflow-head"><div class="ca-overflow-head-copy"><strong>${esc(conversation)}</strong><p class="note">${esc(T('cognition.settings_overflow_item_meta', '第 {number} 项 · {count} 条关联内容', {
+          number: String(Number(item.candidateIndex) + 1), count: String((item.relatedAssetIds || []).length),
+        }))}</p></div>${statusPill}</div>
+        <ul class="ca-overflow-assets">${assets}</ul>
+        ${targetField}${resolvedNote}${recheckNote}${retryButton ? `<div class="actions ca-overflow-actions">${retryButton}</div>` : ''}${actionError}${actions}
+      </li>`;
+    }).join('');
+    return settingCard({
+      title: T('cognition.settings_overflow_title', '关联超过上限'),
+      hint: T('cognition.settings_overflow_hint', '这些建议关联了过多已有内容，系统没有自动形成候选。逐项核对后，把相关内容合并到一条，或全部保留；本页只读取名称、版本和可读性。'),
+      controls,
+      bodyHtml: `${errorNote}${emptyError}<ul class="ca-overflow-list">${rows}</ul>`,
+    });
+  }
   async function toggleAutoApproval() {
     if (!supportsAutoApproval() || autoApprovalSaving) return;
     const on = NS.store.captureSettings.autoApproval !== true;
@@ -488,5 +694,6 @@
 
   NS.assetSettings = { discoveryStatus, captureDisclosures, restoreDisclosures, loadModels, modelControls, modelAction,
     modelDragStart, modelDragOver, modelDrop, clearModelDrag, modelSortKeydown,
-    supportsAutoApproval, autoApprovalControls, toggleAutoApproval, settingCard, advancedControls, windowControls, windowAction, windowInput };
+    supportsAutoApproval, autoApprovalControls, toggleAutoApproval, settingCard, advancedControls, windowControls, windowAction, windowInput,
+    loadRelatedOverflow, relatedOverflowSection, relatedOverflowAction, selectOverflowTarget };
 })();

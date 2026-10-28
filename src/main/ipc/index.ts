@@ -76,6 +76,7 @@ import * as recallExperienceMigration from '../features/recall/experience-migrat
 import * as recallExperienceReference from '../features/recall/experience-reference';
 import { cognitionSourceRefMetadataOnly } from '../features/recall/source-service';
 import * as recallAssetApproval from '../features/recall/asset-approval-service';
+import * as recallRelatedOverflow from '../features/recall/related-overflow-service';
 import * as recallCleanup from '../features/recall/cleanup-report-service';
 import * as recallInspection from '../features/recall/asset-inspection-service';
 import * as recallProfileSync from '../features/recall/personal-profile-sync';
@@ -2637,6 +2638,26 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   'recall.captures.sweep.stop': async (_input, ctx) => ({ ok: true, ...await recallCaptures.stopRecallCaptureSweep(ctx.userId) }),
+
+  // 关联超过上限的候选不建假候选：列出关联身份，用户合并或保留后记录处置。
+  'recall.captures.relatedOverflow.list': async ({ runId } = {}, ctx) => {
+    if (runId !== undefined && (typeof runId !== 'string' || !runId || runId.length > 200)) {
+      throw new Error('invalid recall sweep run id');
+    }
+    return { ok: true, ...await recallRelatedOverflow.listRelatedOverflow(ctx.userId,
+      runId === undefined ? {} : { runId }) };
+  },
+
+  'recall.captures.relatedOverflow.resolve': async ({ captureId, candidateIndex, action, targetAssetId } = {}, ctx) => {
+    if (!safeId(captureId)) throw new Error('invalid recall capture id');
+    if (!Number.isInteger(candidateIndex) || candidateIndex < 0) throw new Error('invalid candidate index');
+    if (action !== 'merge' && action !== 'keep') throw new Error('invalid related overflow action');
+    if (targetAssetId !== undefined && !safeId(targetAssetId)) throw new Error('invalid merge target id');
+    return { ok: true, ...await recallRelatedOverflow.resolveRelatedOverflow(ctx.userId, {
+      captureId, candidateIndex, action,
+      ...(targetAssetId === undefined ? {} : { targetAssetId }),
+    }) };
+  },
 
   'recall.captures.settings.update': async (input = {}, ctx) => {
     const settings = await recallCaptureSettings.updateRecallCaptureSettings(ctx.userId, input);

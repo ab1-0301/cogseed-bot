@@ -130,3 +130,25 @@
   .ca-nightly-model-picker .ca-nightly-model-card { flex-wrap: wrap; }
   .ca-nightly-model-picker .ca-nightly-model-trailing { margin-inline-start: auto; }
 }
+
+/* 关联超过上限：一项一条业务记录，处置动作走共享按钮与确认弹窗。 */
+#ca-root .ca-app .ca-overflow-list { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+#ca-root .ca-app .ca-overflow-item { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border-soft); border-radius: var(--radius-card); background: var(--surface-subtle); }
+#ca-root .ca-app .ca-overflow-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+#ca-root .ca-app .ca-overflow-head-copy { flex: 1; min-width: 0; }
+#ca-root .ca-app .ca-overflow-head-copy .note { margin-top: var(--space-1); }
+#ca-root .ca-app .ca-overflow-assets { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+#ca-root .ca-app .ca-overflow-asset { display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-1) 0; }
+#ca-root .ca-app .ca-overflow-asset-name { min-width: 0; overflow-wrap: anywhere; }
+#ca-root .ca-app .ca-overflow-asset .note { flex: 0 0 auto; margin: 0; }
+#ca-root .ca-app .ca-overflow-asset.is-unreadable .ca-overflow-asset-name { color: var(--text-muted); }
+#ca-root .ca-app .ca-overflow-target-field { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+#ca-root .ca-app .ca-overflow-target-field > span { color: var(--ca-ink2); font-size: var(--font-size-3); }
+#ca-root .ca-app .ca-overflow-target-field .ui-select-host,
+#ca-root .ca-app .ca-overflow-target-field .ui-native-select { min-width: min(100%, 320px); }
+#ca-root .ca-app .ca-overflow-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+#ca-root .ca-app .ca-overflow-item p[role="alert"] { margin: 0; color: var(--status-warning-text); }
+@container (max-width: 520px) {
+  #ca-root .ca-app .ca-overflow-head { flex-direction: column; align-items: stretch; }
+  #ca-root .ca-app .ca-overflow-target-field { flex-direction: column; align-items: stretch; }
+}

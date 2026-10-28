@@ -33,6 +33,7 @@
 
     'proof-rate',
     'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
+    'related-overflow-merge', 'related-overflow-keep', 'related-overflow-retry',
 
     // 经验目录管理：四个管理动作 + 迁移执行；preview/status
     // 是只读扫描，不进 pending 集（与 refresh 的口径不同：它们有各自的载入态）。
@@ -223,6 +224,10 @@
             break;
           case 'nightly-window-save': case 'nightly-window-reset':
             await NS.assetSettings.windowAction(act, el, root);
+            break;
+          case 'related-overflow-merge': case 'related-overflow-keep':
+          case 'related-overflow-retry': case 'related-overflow-reload':
+            await NS.assetSettings.relatedOverflowAction(act, el);
             break;
           case 'nightly-toggle': {
             // 夜间发现统管对话发现与已有内容整理，不改变资产使用状态。
@@ -470,6 +475,10 @@
       });
     });
     root.addEventListener('change', (event) => {
+      const overflowTarget = event.target.closest?.('[data-overflow-target-field]');
+      if (overflowTarget) {
+        NS.assetSettings.selectOverflowTarget(String(overflowTarget.dataset.overflowKey || ''), String(overflowTarget.value || ''));
+      }
       const categoryField = event.target.closest?.('.ca-asset-edit select[data-f="contentCategory"]');
       const categoryAssetId = categoryField?.closest('.ca-asset-edit')?.dataset.assetEditId;
       if (categoryAssetId) {
@@ -718,7 +727,10 @@
   // 分流，这里按当前路由补拉（loadCaptureContext 内部有缓存判重）。
   NS.onChange(() => {
     if (!panelVisible()) return;
-    if (S.route.name === 'settings') void NS.assetSettings.loadModels();
+    if (S.route.name === 'settings') {
+      void NS.assetSettings.loadModels();
+      void NS.assetSettings.loadRelatedOverflow();
+    }
     const captureId = String(S.route.captureId || '');
     const experienceRouteId = String(S.route.experienceId || '');
     if (captureId && (!S.captureContext || S.captureContext.captureId !== captureId)) {

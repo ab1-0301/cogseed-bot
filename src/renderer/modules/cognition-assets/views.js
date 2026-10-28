@@ -3082,6 +3082,7 @@
         })}</div>
         ${NS.assetSettings.autoApprovalControls()}
         ${runtimeCard}
+        ${NS.assetSettings.relatedOverflowSection()}
       </div>
     </div></section>`;
   }

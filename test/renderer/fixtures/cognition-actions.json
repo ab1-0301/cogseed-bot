@@ -345,6 +345,34 @@
       "pending": true
     },
     {
+      "act": "related-overflow-merge",
+      "module": "cognition-assets",
+      "ipc": "recall.captures.relatedOverflow.resolve",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "related-overflow-keep",
+      "module": "cognition-assets",
+      "ipc": "recall.captures.relatedOverflow.resolve",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "related-overflow-retry",
+      "module": "cognition-assets",
+      "ipc": "recall.captures.relatedOverflow.resolve",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "related-overflow-reload",
+      "module": "cognition-assets",
+      "ipc": "recall.captures.relatedOverflow.list",
+      "write": false,
+      "pending": false
+    },
+    {
       "act": "nightly-toggle",
       "module": "cognition-assets",
       "ipc": "recall.captures.settings.update",

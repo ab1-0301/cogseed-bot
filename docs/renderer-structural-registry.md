@@ -381,6 +381,18 @@ Review trigger: ...
 - **Related PR/issue**: TBD（本地实现）。
 
 
+### `COG-PV-021` — 资产设置「关联超过上限」处置清单
+
+- **Status**: Proposed（等待 reviewers 审批）
+- **Scope**: 认知资产设置页「最近运行」卡下方的页内区块（`cognition-assets/settings.js` 的 `relatedOverflowSection`，页面局部类 `ca-overflow-*`）。
+- **Boundary**: 每个溢出项按「对话/第几项 · 关联内容数」列出来源资产名称、版本与不可读取标记；待决定项只把可读内容放进共享 `uiSelect`（原生单选）作为合并目标，并提供共享按钮「合并并重新核对」与「保留全部」；两者都经 `NS.confirmUser` 的共享确认弹窗。已合并项展示重新核对中、失败与重试，已保留项只展示结果；记录不可读取时不给处置入口。区块只消费 `relatedOverflow.list` 返回的标题、版本、状态、类型、范围与可读性，不读取正文，也不在渲染层加载资产清单。窄窗口下卡头与目标字段改为纵向排布。
+- **Required shared seams**: `uiCard`（`settingCard`）、`uiButton`、`uiStatusPill`、`uiSelect`（`native:true`，单选用）、共享确认弹窗（`NS.confirmUser`）、i18n 和设计 token；不为单选另造第二套通用控件。
+- **Rationale**: 溢出处置是「一项建议对应多条关联资产」的业务记录，现有设置卡片没有同形结构；共享层没有 radio 原语，原生单选下拉已经表达同一语义，因此不新增页面局部表单控件或第二个视觉变体。
+- **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
+- **Review trigger**: 第二个页面需要同形的「关联项选择 + 合并/保留」契约，或共享层新增 radio/选择组原语时。
+- **Related PR/issue**: TBD（本地实现，分支 `dev/子安-关联收口-C`）。
+
+
 ### `S4-PV-001` — 智能体 / 技能页平台分组、子视图、统一详情弹窗与外接选择器
 
 - **Status**: Proposed（等待 reviewers 审批）

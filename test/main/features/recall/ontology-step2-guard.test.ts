@@ -80,6 +80,9 @@ describe('IPC 通道登记一致性', () => {
       // 2026-09-30 托盘常驻：关闭到托盘的偏好通道（7c04fded 加入 handler 表，
       // 按字母序排在 po.* 之后、recall.* 之前）。
       'prefs.getCloseToTray',
+      // 关联资产超过形成上限时的清单与合并/保留处置（不建候选）。
+      'recall.captures.relatedOverflow.list',
+      'recall.captures.relatedOverflow.resolve',
       // waiting_approval 区分等待批准与执行中；返回会话 id 列表供页面同步。
       'conversations.waitingApproval',
       'prefs.setCloseToTray',

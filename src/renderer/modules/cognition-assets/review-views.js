@@ -67,6 +67,10 @@
     const attention = [], done = [];
     const candidates = (S.candidates || []).filter(c => !runFilter || runFilter.candidates.has(String(c.id)));
     const excluded = new Set(candidates.filter(c => c.activityExclusionReason || NS.isKstarCandidate?.(c)).map(c => c.id));
+    // Related suggestions only point at content a person can still open.
+    const readableAssetIds = new Set((S.assets || [])
+      .filter(asset => asset.status === 'active')
+      .map(asset => String(asset.id)));
     const decisionGroups = new Map();
     const sorted = [...candidates].sort((a,b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
     for (const c of sorted) {
@@ -80,8 +84,13 @@
       const proposedText = c.proposalTarget === 'ontology' ? (c.ontologyFormation?.previewChanges || []).map(change => change.after?.description || change.after?.requirement || '').filter(Boolean).join('；') : '';
       const kind = c.contentOrganization || c.stockOrganizationProvenance ? 'organize'
         : (c.suggestedAction && c.suggestedAction !== 'create') ? 'update' : 'add';
+      // A create proposal has no target, so its formationComparison is the only
+      // evidence that it may touch the same assets as another pending suggestion.
+      const relatedAssetIds = (c.formationComparison?.relatedAssets || [])
+        .map(item => String(item.assetId || ''))
+        .filter(id => id && readableAssetIds.has(id));
       const assetIds = [...new Set([c.targetAssetId, c.mergedIntoAssetId,
-        ...(c.contentOrganization?.draft.sourceAssetIds || [])].filter(Boolean).map(String))];
+        ...(c.contentOrganization?.draft.sourceAssetIds || []), ...relatedAssetIds].filter(Boolean).map(String))];
       const row = { key: 'candidate:' + c.id, title: candidateTitle(c), detail: proposedText || c.judgment || c.value || '', scope: activityScope(c.suggestedScope), rawAt: activityAt, at: fmtDate(activityAt), result: waiting && (c.activityDeferredAt || c.capabilities?.isSnoozed) ? T('cognition.activity_deferred_result', '稍后 · 待处理') + ' · ' + result : result, route: { candidateId: c.id }, candidateIds: [c.id], kind, source: c.stockOrganizationProvenance ? 'inspection' : 'discovery', assetIds };
       // 只折叠完全相同、同范围且同治理边界的建议；不同冲突/版本/风险绝不能合并。
       const hasConflict = (S.inbox || []).some(item => item.candidateId === c.id && item.kind !== 'candidate_pending_review');
@@ -159,14 +168,18 @@
       });
     }
     // 本体逐次保存历史只在对应对象的详情查看；共同确认结果由候选的 integrated 记录承载。
-    const rows = [...attention, ...done];
-    for (const row of rows) {
-      const ids = new Set(row.assetIds || []);
+    // Terminal rows never advertise possible further work. Pending rows only
+    // relate through content that is still readable, so an unavailable asset
+    // cannot manufacture a cross-link.
+    for (const row of done) row.relatedSuggestionIds = [];
+    for (const row of attention) {
+      const ids = new Set((row.assetIds || []).map(String).filter(id => readableAssetIds.has(id)));
       if (!ids.size) { row.relatedSuggestionIds = []; continue; }
-      row.relatedSuggestionIds = rows
-        .filter(other => other.key !== row.key && (other.assetIds || []).some(id => ids.has(String(id))))
-        .map(other => other.key)
-        .slice(0, 4);
+      row.relatedSuggestionIds = attention
+        .filter(other => other.key !== row.key)
+        .filter(other => (other.assetIds || []).some(id => readableAssetIds.has(String(id)) && ids.has(String(id))))
+        .slice(0, 4)
+        .map(other => other.key);
     }
     return { attention, done, excludedCount: excluded.size };
   }
@@ -342,7 +355,9 @@
     const subtitle = [version ? T(saved || (ontologyOnly && processed && candidate.status === 'integrated') ? 'cognition.detail_saved_version' : 'cognition.detail_based_version', saved || (ontologyOnly && processed && candidate.status === 'integrated') ? '已保存 v{n}' : '基于 v{n}', { n: String(version) }) : ''].filter(Boolean).join(' · ');
     const actionLabel = processed ? '' : inboxItem ? T('cognition.activity_inbox_action', '核对建议') : candidate ? NS.candidate.suggestedActionLabel(candidate) : proposal ? T('cognition.activity_operation_update', '建议更新') : '';
     const relatedHtml = !row.route.inboxId && (row.relatedSuggestionIds || []).length
-      ? `<p class="note">${esc(T('cognition.activity_related_suggestions', '这处内容还有 {n} 条可能相关的建议；处理前可先核对它们。', { n: String(row.relatedSuggestionIds.length) }))}</p>`
+      ? `<p class="note">${esc(row.kind === 'add'
+        ? T('cognition.activity_related_create', '这条是新增建议，但与已有建议涉及同一批关联内容；处理前可先核对它们。', { n: String(row.relatedSuggestionIds.length) })
+        : T('cognition.activity_related_suggestions', '这处内容还有 {n} 条可能相关的建议；处理前可先核对它们。', { n: String(row.relatedSuggestionIds.length) }))}</p>`
       : '';
     return `<header class="ca-activity-detail-head ca-detail-head"><div class="ca-library-detail-title"><h2>${esc(detailTitle)}</h2>${chrome}</div><div class="ca-library-facts">${type ? window.uiTag({ label: type }) : ''}${actionLabel ? chip(actionLabel, 'green') : ''}${chip(processed ? row.result : T('cognition.candidate_status_pending', '待确认'), processed ? 'line' : 'amber')}${subtitle ? `<span class="note">${esc(subtitle)}</span>` : ''}</div></header><div class="ca-activity-detail-body ca-detail-body" data-activity-key="${esc(row.key)}">${relatedHtml}${content}</div><footer class="ca-activity-detail-footer ca-detail-footer">${fixedActions}${processed ? btn(T('cognition.activity_next_item', '下一项'), 'activity-next', { small: true }) + btn(T('cognition.activity_back_pending', '返回需要关注 ›'), 'activity-tab', { id: 'attention', small: true, className: 'o' }) : ''}</footer>`;
   }
