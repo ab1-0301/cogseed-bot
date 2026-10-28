@@ -184,6 +184,20 @@
       "pending": true
     },
     {
+      "act": "old-content-item-keep",
+      "module": "cognition-assets",
+      "ipc": "recall.oldContent.plan.update",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "old-content-keep-unresolved",
+      "module": "cognition-assets",
+      "ipc": "recall.oldContent.plan.update",
+      "write": true,
+      "pending": true
+    },
+    {
       "act": "asset-action",
       "module": "cognition-assets",
       "ipc": "recall.assets",

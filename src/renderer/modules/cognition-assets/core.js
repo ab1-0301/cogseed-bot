@@ -2072,6 +2072,31 @@
       store.assetVersions = null;
       return updated;
     },
+    async reviseOldContentPlan(candidateId, op) {
+      const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
+      if (!candidate?.oldContentPlanId || !candidate.oldContentPlanRevision)
+        throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
+      await api.call('recall.oldContent.plan.update', {
+        planId: candidate.oldContentPlanId, expectedRevision: candidate.oldContentPlanRevision, ops: [op],
+      });
+      const read = await api.call('recall.candidates.read', { candidateId });
+      const updated = read && read.candidate;
+      if (updated && updated.id) {
+        const index = store.candidates.findIndex(c => String(c.id) === String(updated.id));
+        if (index >= 0) store.candidates[index] = updated;
+        else store.candidates.push(updated);
+      }
+      NS.notify();
+      return updated;
+    },
+    async keepOldContentItem(candidateId, itemId) {
+      await this.reviseOldContentPlan(candidateId, { op: 'keep_item', itemId });
+      toast(T('cognition.old_content_plan_keep_done', '已改为保留，不执行该项。'));
+    },
+    async keepOldContentUnresolved(candidateId) {
+      await this.reviseOldContentPlan(candidateId, { op: 'keep_unresolved' });
+      toast(T('cognition.old_content_plan_keep_unresolved_done', '未决项已改为保留，方案可以执行。'));
+    },
     async rateProof(proofId, feedback, extra) {
       const busy = store.proofRatingsBusy || (store.proofRatingsBusy = {});
       if (busy[proofId]) return;

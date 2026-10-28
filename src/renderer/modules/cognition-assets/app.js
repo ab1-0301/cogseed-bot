@@ -22,6 +22,7 @@
     'refresh', 'cand-adopt-with-form', 'cand-decide', 'formation-recheck',
     // 多条关联内容的一次性处置：合并旧内容后重判 / 保留全部 / 失败重试。
     'related-resolve-merge', 'related-resolve-keep', 'related-resolve-retry',
+    'old-content-item-keep', 'old-content-keep-unresolved',
 
     'asset-action', 'asset-recommend-ack', 'select-asset-version', 'delete-asset-version',
     'rollback-cleanup-item', 'cleanup-uncertain-dismiss', 'cleanup-uncertain-defer',
@@ -290,6 +291,8 @@
           case 'related-resolve-merge': await A.resolveRelatedFormation(id, 'merge', readRelatedTarget(el)); break;
           case 'related-resolve-retry': await A.resolveRelatedFormation(id, 'merge'); break;
           case 'related-resolve-keep': await A.resolveRelatedFormation(id, 'keep'); break;
+          case 'old-content-item-keep': await A.keepOldContentItem(id, el.dataset.itemId); break;
+          case 'old-content-keep-unresolved': await A.keepOldContentUnresolved(id); break;
           case 'asset-action': await A.assetAction(id, el.dataset.action); break;
           case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
           case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;

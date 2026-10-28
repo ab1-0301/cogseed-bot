@@ -11,7 +11,7 @@ import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import { listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
 import { withAssetVersionMetadata, withPendingAssetVersion } from './asset-version-journal';
 import { type RecallAbilityAssetRecord } from './candidate-service';
-import { type FormationOldContentPlan } from './formation-old-content';
+import { type FormationOldContentPlan, type OldContentReceipt } from './formation-old-content';
 import { type OldContentExecution, type OldContentPlanOp, type OldContentPlanRecord,
   applyOldContentPlanOps, oldContentPlanSchema, planFromFormation } from './old-content-plan-contract';
 import { planOldContentChanges } from './old-content-plan-planner';
@@ -34,6 +34,49 @@ async function writePlan(userId: string, plan: OldContentPlanRecord): Promise<Ol
   const parsed = oldContentPlanSchema.parse(plan);
   await withCognitionTransition(userId, () => writeRecallJsonRecord(userId, COLLECTION, parsed.id, parsed as unknown as RecallJsonRecord));
   return parsed;
+}
+/** Read-time candidate projection. It is not persisted; the plan document
+ * remains the only editable source. */
+export function oldContentPlanProjection(plan: OldContentPlanRecord): {
+  oldContentPlan: FormationOldContentPlan;
+  oldContentPlanState: OldContentPlanRecord['status'];
+  oldContentPlanRevision: number;
+  oldContentPlanRecord: OldContentPlanRecord;
+  oldContentReceipt?: OldContentReceipt;
+  oldContentFinalization?: OldContentPlanRecord['finalizations'][number];
+} {
+  const legacyStatus: FormationOldContentPlan['status'] = plan.status === 'needs_review' ? 'needs_review'
+    : ['ready', 'executing', 'applied', 'undone'].includes(plan.status) ? 'ready' : 'unavailable';
+  const latest = plan.executions[plan.executions.length - 1];
+  const receipt: OldContentReceipt | undefined = latest ? {
+    schemaVersion: 1, planDigest: plan.digest, decisionId: latest.decisionId, committedAt: latest.committedAt,
+    items: latest.items,
+  } : undefined;
+  return {
+    oldContentPlan: {
+      schemaVersion: 1, status: legacyStatus, assetIds: [...plan.assetIds],
+      baselineVersions: { ...plan.baselineVersions },
+      items: plan.items.map(item => ({
+        itemId: item.itemId, action: item.state === 'excluded' ? 'keep' : item.action,
+        reasonCode: item.reasonCode === 'keep_user_choice' ? 'keep_independent' : item.reasonCode,
+        reason: item.state === 'excluded' ? '用户选择保留，不执行原整理动作。' : item.reason,
+        assetIds: [...item.assetIds],
+        ...(item.targetAssetId ? { targetAssetId: item.targetAssetId } : {}),
+        expectedVersions: { ...item.expectedVersions },
+        ...(item.merged ? { merged: { statement: item.merged.statement,
+          ...(item.merged.applicableWhen ? { applicableWhen: item.merged.applicableWhen } : {}),
+          ...(item.merged.forbiddenWhen ? { forbiddenWhen: item.merged.forbiddenWhen } : {}),
+          evidenceAssetIds: [...item.merged.evidenceAssetIds] } } : {}),
+      })),
+      unresolved: plan.unresolved.map(item => ({ reasonCode: item.reasonCode, reason: item.reason,
+        assetIds: [...item.assetIds], baselineVersions: { ...item.baselineVersions } })),
+    },
+    oldContentPlanState: plan.status,
+    oldContentPlanRevision: plan.revision,
+    oldContentPlanRecord: plan,
+    ...(receipt ? { oldContentReceipt: receipt } : {}),
+    ...(plan.finalizations.length ? { oldContentFinalization: plan.finalizations[plan.finalizations.length - 1] } : {}),
+  };
 }
 export async function readOldContentPlan(userId: string, planId: string): Promise<OldContentPlanRecord> {
   const raw = await readRecallJsonRecord(userId, COLLECTION, planId);
@@ -221,6 +264,18 @@ export async function executeOldContentPlan(userId: string, planId: string, inpu
     return { plan, execution };
   });
 }
+export async function recordOldContentFinalization(userId: string, planId: string, candidateId: string,
+  phase: 'idle' | 'old_committed' | 'new_saved' | 'old_failed' | 'new_failed' | 'abandoned',
+  extra: { executionId?: string; newDecisionId?: string; errorCode?: string } = {}): Promise<OldContentPlanRecord> {
+  const plan = await readOldContentPlan(userId, planId);
+  const now = new Date().toISOString();
+  const next = plan.finalizations.filter(row => row.candidateId !== candidateId);
+  return writePlan(userId, { ...plan, updatedAt: now, finalizations: [...next, { candidateId, phase, updatedAt: now,
+    ...(extra.executionId ? { executionId: extra.executionId } : {}),
+    ...(extra.newDecisionId ? { newDecisionId: extra.newDecisionId } : {}),
+    ...(extra.errorCode ? { errorCode: extra.errorCode } : {}) }] });
+}
+
 export async function addOldContentPlanCandidate(userId: string, planId: string, candidateId: string): Promise<void> {
   const plan = await readOldContentPlan(userId, planId);
   if (plan.candidateIds?.includes(candidateId)) return;

@@ -1027,7 +1027,9 @@
   }
   function oldContentPlanHtml(candidate, options) {
     const plan = candidate.oldContentPlan;
+    const record = candidate.oldContentPlanRecord;
     const receipt = candidate.oldContentReceipt;
+    const state = candidate.oldContentPlanState || (receipt ? 'applied' : plan.status);
     const assetTitle = assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId))?.title
       || T('cognition.old_content_plan_asset_fallback', '旧内容 {id}', { id: String(assetId) });
     const actionLabel = {
@@ -1039,23 +1041,43 @@
     const statusText = {
       ready: T('cognition.old_content_plan_status_ready', '方案已完成校验，确认后按下列动作处理旧内容。'),
       needs_review: T('cognition.old_content_plan_status_needs_review', '方案包含需要你裁定的内容，暂不能确认。'),
-      insufficient: T('cognition.old_content_plan_status_insufficient', '旧内容没有完整读取，本次不提供可执行动作。'),
+      blocked: T('cognition.old_content_plan_status_blocked', '方案所需内容发生变化，需要重新核对后才能执行。'),
+      executing: T('cognition.old_content_plan_status_executing', '旧内容正在处理，请勿重复提交。'),
+      applied: T('cognition.old_content_plan_status_applied', '旧内容已按方案处理。'),
+      undone: T('cognition.old_content_plan_status_undone', '本次旧内容处理已撤销。'),
+      dismissed: T('cognition.old_content_plan_status_dismissed', '本次旧内容整理已放弃。'),
       unavailable: T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。'),
-    }[plan.status] || T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。');
-    const rows = plan.items.map(item => {
+    }[state] || T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。');
+    const canAdjust = !options.terminal && options.canEdit === true && !receipt
+      && ['ready', 'needs_review'].includes(state);
+    const items = record ? record.items.map(item => ({
+      ...item, displayAction: item.state === 'excluded' ? 'keep' : item.action,
+      displayState: item.state,
+    })) : plan.items.map(item => ({ ...item, displayAction: item.action, displayState: 'included' }));
+    const rows = items.map(item => {
       const names = item.assetIds.map(assetId => `${assetTitle(assetId)} · v${plan.baselineVersions?.[assetId] || '?'}`).join('、');
-      const target = item.action === 'merge' && item.targetAssetId
+      const target = item.displayAction === 'merge' && item.targetAssetId
         ? `<p class="note">${esc(T('cognition.old_content_plan_target', '合并目标：{target}', { target: assetTitle(item.targetAssetId) }))}</p>` : '';
       const merged = item.merged?.statement
         ? `<details><summary>${esc(T('cognition.old_content_plan_merged_body', '查看合并后的正文'))}</summary><div class="content-text">${esc(item.merged.statement)}</div></details>` : '';
-      return `<li><strong>${esc(actionLabel[item.action] || item.action)}</strong> ${esc(names)}${target}<p>${esc(item.reason)}</p>${merged}</li>`;
+      const excluded = item.displayState === 'excluded'
+        ? `<p class="note">${esc(T('cognition.old_content_plan_item_excluded', '已改为保留，不执行原整理动作。'))}</p>` : '';
+      const keep = canAdjust && item.displayState === 'included' && item.displayAction !== 'keep'
+        ? btn(T('cognition.old_content_plan_keep_item', '保留，不执行'), 'old-content-item-keep', {
+          id: candidate.id, data: { itemId: item.itemId }, small: true, className: 'o',
+        }) : '';
+      return `<li data-old-item="${esc(item.itemId)}"><strong>${esc(actionLabel[item.displayAction] || item.displayAction)}</strong> ${esc(names)}${target}<p>${esc(item.reason)}</p>${merged}${excluded}${keep}</li>`;
     }).join('');
-    const unresolved = plan.unresolved?.length
-      ? `<div class="note"><strong>${esc(T('cognition.old_content_plan_unresolved_title', '需要你核对'))}</strong><ul>${plan.unresolved.map(item =>
-        `<li>${esc(item.assetIds.map(assetTitle).join('、'))}：${esc(item.reason)}</li>`).join('')}</ul></div>` : '';
+    const unresolvedItems = record ? record.unresolved : plan.unresolved;
+    const unresolved = unresolvedItems?.length
+      ? `<div class="note"><strong>${esc(T('cognition.old_content_plan_unresolved_title', '需要你核对'))}</strong><ul>${unresolvedItems.map(item =>
+        `<li>${esc(item.assetIds.map(assetTitle).join('、'))}：${esc(item.reason)}</li>`).join('')}</ul>${canAdjust
+        ? `<div class="actions">${btn(T('cognition.old_content_plan_keep_unresolved', '全部保留，不再裁定'), 'old-content-keep-unresolved', {
+          id: candidate.id, small: true, className: 'o',
+        })}</div>` : ''}</div>` : '';
     const receiptHtml = receipt
       ? `<p class="note" role="status">${esc(T('cognition.old_content_plan_receipt_done', '已按方案处理 {n} 项旧内容。', { n: String(receipt.items.length) }))}</p>`
-      : plan.status === 'ready'
+      : state === 'ready'
         ? `<p class="note">${esc(T('cognition.old_content_plan_confirm_together', '确认保存这条建议时，会一并按方案处理旧内容；旧内容处理失败则本次保存不生效。'))}</p>` : '';
     return `<div class="ca-review-notice" data-old-content-plan><strong>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</strong><p>${esc(statusText)}</p><ul>${rows}</ul>${unresolved}${receiptHtml}</div>`;
   }

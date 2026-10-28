@@ -156,6 +156,24 @@ describe('旧内容整理方案', () => {
     expect(html).toContain('需要你核对');
     expect(html).not.toContain('data-act="old-content-confirm"');
   });
+  it('shows per-item keep and unresolved keep controls for the independent plan', () => {
+    const html = render({ oldContentPlan: plan, oldContentPlanId: 'ocp-' + 'a'.repeat(24),
+      oldContentPlanState: 'ready', oldContentPlanRevision: 2,
+      oldContentPlanRecord: { schemaVersion: 2, ownerId: 'u', id: 'ocp-' + 'a'.repeat(24),
+        groupKey: 'b'.repeat(64), revision: 2, assetIds: ['aa-a', 'aa-b'],
+        baselineVersions: { 'aa-a': '1', 'aa-b': '2' }, status: 'ready', origin: 'formation',
+        digest: 'c'.repeat(64), items: [{ itemId: 'old-1', modelAction: 'merge', action: 'merge', state: 'included',
+          reasonCode: 'merge_complementary', reason: '两条共同约束发布。', assetIds: ['aa-a', 'aa-b'],
+          targetAssetId: 'aa-a', expectedVersions: { 'aa-a': '1', 'aa-b': '2' },
+          merged: { statement: '合并正文。', evidenceAssetIds: ['aa-a', 'aa-b'], bodySource: 'model' } }],
+        unresolved: [{ reasonCode: 'needs_user_arbitration', reason: '需要核对。', assetIds: ['aa-a', 'aa-b'],
+          baselineVersions: { 'aa-a': '1', 'aa-b': '2' } }], executions: [], finalizations: [], history: [],
+        createdAt: '2026-10-28T00:00:00.000Z', updatedAt: '2026-10-28T00:00:00.000Z' } });
+    expect(html).toContain('data-act="old-content-item-keep"');
+    expect(html).toContain('data-act="old-content-keep-unresolved"');
+    expect(html).toContain('data-old-item="old-1"');
+  });
+
   it('shows the receipt and removes the execution entry after commit', () => {
     const html = render({ oldContentPlan: plan, oldContentReceipt: { schemaVersion: 1,
       planDigest: 'a'.repeat(64), decisionId: 'rd_synthetic-old-content', committedAt: '2026-10-28T00:00:00.000Z',

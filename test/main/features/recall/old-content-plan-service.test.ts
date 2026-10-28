@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
+import { createNightlyCandidateFixture } from '../../../helpers/nightly-formation-fixture';
 import type { FormationOldContentPlan } from '../../../../src/main/features/recall/formation-old-content';
 
 const uid = 'synthetic-old-plan-user';
@@ -78,6 +79,23 @@ describe('old-content plan service', () => {
     expect(result.execution.items[0]).toMatchObject({ action: 'keep', status: 'kept' });
     expect((await assets.readAbilityAsset(uid, 'asset-a')).version).toBe('1');
     expect((await assets.readAbilityAsset(uid, 'asset-b')).status).toBe('active');
+  });
+
+  it('finalizes the old plan and the new suggestion in two durable phases', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const candidate = await createNightlyCandidateFixture(uid, {
+      judgment: '每周复盘记录实验结论和下一步。', value: '避免复盘只写感受。', summary: '复盘记录要求',
+      suggestedType: 'rule', suggestedScope: 'product', suggestedAction: 'create', risk: 'low',
+      sourceRefs: [], rawStatement: true, oldContentPlan: legacyPlan(),
+    });
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const finalize = await import('../../../../src/main/features/recall/old-content-finalize');
+    const result = await finalize.finalizeCandidate(uid, candidate.id, 'old_then_new');
+    expect(result.phase).toBe('new_saved');
+    expect(result.candidate.status).toBe('confirmed');
+    const plan = await service.readOldContentPlan(uid, candidate.oldContentPlanId!);
+    expect(plan.status).toBe('applied');
+    expect(plan.finalizations.find(row => row.candidateId === candidate.id)?.phase).toBe('new_saved');
   });
 
   it('stops execution when an asset baseline changed', async () => {

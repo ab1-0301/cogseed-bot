@@ -121,6 +121,14 @@ describe('IPC 通道登记一致性', () => {
       'recall.candidates.resolveRelated',
       // 用户确认已校验的旧内容整理方案，资产与候选回执同一次提交。
       'recall.candidates.oldContent.confirm',
+      // 独立旧内容方案：读取、按资产查询、逐项修订、执行、放弃。
+      'recall.oldContent.plan.read',
+      'recall.oldContent.plan.forAssets',
+      'recall.oldContent.plan.update',
+      'recall.oldContent.plan.execute',
+      'recall.oldContent.plan.dismiss',
+      // 候选收尾：先提交旧内容，再保存新内容，失败可重试。
+      'recall.candidates.finalize',
       // 编辑夜间候选后重核关联本体，更新预览，保存需确认。
       'recall.candidates.recheckOntologyFormation',
       // 推理强度按模型声明的能力提供，用户的选择持久化到

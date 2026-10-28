@@ -207,6 +207,15 @@ export type OldContentPlanOp =
   | { op: 'edit_merge_body'; itemId: string; statement: string; applicableWhen?: string[]; forbiddenWhen?: string[] }
   | { op: 'set_merge_target'; itemId: string; targetAssetId: string }
   | { op: 'dismiss' };
+export const oldContentPlanOpSchema = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('keep_item'), itemId: id }).strict(),
+  z.object({ op: z.literal('include_item'), itemId: id }).strict(),
+  z.object({ op: z.literal('keep_unresolved') }).strict(),
+  z.object({ op: z.literal('edit_merge_body'), itemId: id, statement: text(RECALL_TEXT_LIMITS.statement),
+    applicableWhen: z.array(text(500)).max(32).optional(), forbiddenWhen: z.array(text(500)).max(32).optional() }).strict(),
+  z.object({ op: z.literal('set_merge_target'), itemId: id, targetAssetId: id }).strict(),
+  z.object({ op: z.literal('dismiss') }).strict(),
+]);
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function sortedAssets(assetIds: readonly string[]): string[] {

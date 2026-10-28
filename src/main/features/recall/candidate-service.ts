@@ -6,6 +6,8 @@ import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOr
 import { normalizeStockOrganizationProvenance, verifyStockOrganizationCandidate, withStockOrganizationConfirmation, type StockOrganizationProvenance } from './stock-organization-provenance';
 import { formationComparisonSchema, type FormationComparison } from './formation-comparison';
 import { formationOldContentPlanSchema, oldContentReceiptSchema, type FormationOldContentPlan, type OldContentReceipt } from './formation-old-content';
+import { type OldContentFinalization, type OldContentPlanRecord, type OldContentPlanStatus } from './old-content-plan-contract';
+import { bindOldContentPlan, oldContentPlanProjection, readOldContentPlan } from './old-content-plan-service';
 import { isDeepStrictEqual } from 'node:util';
 import { bindOntologyFormationPlan, normalizeOntologyFormationPlan, withOntologyFormationPromotion, withOntologyOnlyFormation, type OntologyFormationPlan } from './ontology-formation';
 import { withRecallAutoApprovalLock } from './capture-settings';
@@ -204,11 +206,16 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
    *  提案锚定用）；确认时与资产当前在用版核对，避免改错对象。 */
   targetVersionUsed?: string;
   formationComparison?: FormationComparison;
-  /** Host-validated old-content recommendations from the same formation answer.
-   * Their presence blocks automatic confirmation; actions require separate user review. */
+  /** Reference to the independent old-content plan. */
+  oldContentPlanId?: string;
+  /** Host-validated legacy plan or a read-time projection of the independent plan. */
   oldContentPlan?: FormationOldContentPlan;
-  /** One user-confirmed commit of the complete old-content plan. */
+  /** One user-confirmed commit projected from the independent plan. */
   oldContentReceipt?: OldContentReceipt;
+  oldContentPlanState?: OldContentPlanStatus;
+  oldContentPlanRevision?: number;
+  oldContentPlanRecord?: OldContentPlanRecord;
+  oldContentFinalization?: OldContentFinalization;
   /** User decision for a multi-asset ambiguity group; display/audit only. */
   relatedResolution?: {
     action: 'merged' | 'kept';
@@ -1080,11 +1087,14 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const captureProvenance = normalizeCaptureProvenance(value.captureProvenance);
   const humanInstructionProvenance = normalizeHumanInstructionProvenance(value.humanInstructionProvenance);
   const stockOrganizationProvenance = normalizeStockOrganizationProvenance(value.stockOrganizationProvenance);
+  const oldContentPlanId = value.oldContentPlanId === undefined ? undefined
+    : String(value.oldContentPlanId);
+  if (oldContentPlanId !== undefined && !safeId(oldContentPlanId)) throw new Error('invalid old-content plan id');
   const oldContentPlan = value.oldContentPlan === undefined ? undefined
     : formationOldContentPlanSchema.parse(value.oldContentPlan);
   const oldContentReceipt = value.oldContentReceipt === undefined ? undefined
     : oldContentReceiptSchema.parse(value.oldContentReceipt);
-  if (oldContentReceipt && !oldContentPlan) throw new Error('old-content receipt has no plan');
+  if (oldContentReceipt && !oldContentPlan && !oldContentPlanId) throw new Error('old-content receipt has no plan');
   if ([captureProvenance, humanInstructionProvenance, stockOrganizationProvenance].filter(Boolean).length > 1) throw new Error('ambiguous candidate formation origin');
   if ((status === 'integrated') !== (ontologyHandoff?.status === 'integrated')
     || (ontologyHandoff?.status === 'in_progress' && isTerminalCandidate(status))) {
@@ -1135,6 +1145,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     ...(captureProvenance ? { captureProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
     ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
+    ...(oldContentPlanId ? { oldContentPlanId } : {}),
     ...(oldContentPlan ? { oldContentPlan } : {}),
     ...(oldContentReceipt ? { oldContentReceipt } : {}),
     ...(origin ? { origin } : {}),
@@ -1326,6 +1337,18 @@ async function recordCaptureCandidateReceipt(userId: string, captureKey: string 
   });
 }
 
+async function withOldContentPlanProjection(userId: string, candidate: RecallCandidateRecord): Promise<RecallCandidateRecord> {
+  if (!candidate.oldContentPlanId) return candidate;
+  try {
+    const plan = await readOldContentPlan(userId, candidate.oldContentPlanId);
+    return { ...candidate, ...oldContentPlanProjection(plan) };
+  } catch (error) {
+    log.warn('old-content plan projection unavailable', { candidateId: candidate.id,
+      planId: candidate.oldContentPlanId, error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+    return { ...candidate, oldContentPlanState: 'blocked' };
+  }
+}
+
 export async function listRecallCandidates(userId: string): Promise<RecallCandidateRecord[]> {
   let names: string[];
   const reader = createRecallCollectionReader(userId, 'candidates');
@@ -1367,7 +1390,8 @@ export async function listRecallCandidates(userId: string): Promise<RecallCandid
       log.warn('skipped a malformed recall candidate', { candidateId: read.id, error: (error as Error).message });
     }
   }
-  return candidates.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const sorted = candidates.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return Promise.all(sorted.map(candidate => withOldContentPlanProjection(userId, candidate)));
 }
 
 /** 启动期候选记录维护：内容格式规范化 + 旧「稍后处理」退役。
@@ -1630,7 +1654,7 @@ export async function runCandidateRecordMigrations(userId: string, signal?: Abor
 export async function readRecallCandidate(userId: string, candidateId: string): Promise<RecallCandidateRecord> {
   const record = await readRecallJsonRecord(userId, 'candidates', candidateId);
   if (!record) throw recallCandidateError('recall_candidate_not_found', 'recall candidate not found');
-  return asCandidate(record);
+  return withOldContentPlanProjection(userId, asCandidate(record));
 }
 
 export async function saveRecallCandidate(userId: string, input: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
@@ -1781,9 +1805,12 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     // Extraction may recognize an already saved idea, but it cannot append
     // evidence to its formal asset or rewrite the committed candidate proof.
     if (['confirmed', 'integrated'].includes(existing.status)) {
+      if (input.oldContentPlan) await bindOldContentPlan(userId, existing.id, input.oldContentPlan);
       if (captureProvenance) await recordCaptureCandidateReceipt(userId, captureKey, existing.id);
-      return existing;
+      return readRecallCandidate(userId, existing.id);
     }
+    const boundPlan = input.oldContentPlan
+      ? await bindOldContentPlan(userId, existing.id, input.oldContentPlan) : undefined;
     const merged = await updateRecallJsonRecord(userId, 'candidates', existing.id, (current) => {
       if (!current) return existing;
       const candidate = asCandidate(current);
@@ -1803,6 +1830,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
         evidenceRefs: mergeSourceRefs(candidate.evidenceRefs, evidenceRefs),
         risk: maxCandidateRisk(candidate.risk, risk),
         ...(captureProvenance ? { captureProvenance } : {}),
+        ...(boundPlan ? { oldContentPlanId: boundPlan.id } : {}),
         ...(input.ontologyFormation ? { ontologyFormation: normalizeOntologyFormationPlan(userId, candidate.id, bindOntologyFormationPlan(candidate.id, input.ontologyFormation)) } : {}),
         ...(candidateBoundaries.applicableWhen !== undefined
           ? { applicableWhen: candidateBoundaries.applicableWhen }
@@ -1820,7 +1848,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
         updatedAt: now,
       };
     });
-    return asCandidate(merged);
+    return readRecallCandidate(userId, existing.id);
   }
   // Purge clears candidate judgment, so fingerprint dedupe cannot see the old
   // confirmed row. Match the asset tombstone hash and keep returning that
@@ -1835,12 +1863,14 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
       return suppressed;
     }
   }
+  const recordId = captureKey ? candidateIdForCaptureKey(captureKey) : `cand-${genId12()}`;
+  const boundPlan = input.oldContentPlan ? await bindOldContentPlan(userId, recordId, input.oldContentPlan) : undefined;
   const record: RecallCandidateRecord = {
     schemaVersion: 1,
     contentFormatVersion: 1,
     taxonomyVersion: 2,
     ownerId: userId,
-    id: captureKey ? candidateIdForCaptureKey(captureKey) : `cand-${genId12()}`,
+    id: recordId,
     ...(input.proposalTarget ? { proposalTarget: input.proposalTarget } : {}),
     ...(input.formationProposalId ? { formationProposalId: input.formationProposalId } : {}),
     status: reviewReady ? 'pending_review' : 'weak_observation',
@@ -1875,7 +1905,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(targetAssetId ? { targetAssetId } : {}),
     ...(targetVersionUsed ? { targetVersionUsed } : {}),
     ...(formationComparison ? { formationComparison } : {}),
-    ...(oldContentPlan ? { oldContentPlan } : {}),
+    ...(boundPlan ? { oldContentPlanId: boundPlan.id } : {}),
     expiresAt,
     createdAt: now,
     updatedAt: now,
@@ -1886,13 +1916,13 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
       userId,
       'candidates',
       record.id,
-      (current) => current || record,
+      (current) => current
+        ? { ...current, ...(boundPlan ? { oldContentPlanId: boundPlan.id } : {}) }
+        : record,
     ));
   }
   await writeRecallJsonRecord(userId, 'candidates', record.id, record);
-  // 与 captureKey 路径同口径：返回前过 asCandidate，让 origin 等读时推导
-  // 字段在两条路径上一致。
-  return asCandidate(record as unknown as RecallJsonRecord);
+  return readRecallCandidate(userId, record.id);
 }
 
 /**

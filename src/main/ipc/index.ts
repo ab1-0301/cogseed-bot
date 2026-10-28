@@ -2740,6 +2740,56 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.keepCurrentRecallCandidate(ctx.userId, candidateId, note))) };
   },
 
+  'recall.oldContent.plan.read': async ({ planId } = {}, ctx) => {
+    if (!safeId(planId)) throw new Error('invalid old-content plan id');
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plan: await service.readOldContentPlan(ctx.userId, planId) };
+  },
+  'recall.oldContent.plan.forAssets': async ({ assetIds } = {}, ctx) => {
+    if (!Array.isArray(assetIds) || assetIds.length < 1 || assetIds.length > 6
+      || assetIds.some(assetId => typeof assetId !== 'string' || !safeId(assetId))) throw new Error('invalid old-content asset group');
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plans: await service.listOldContentPlansForAssets(ctx.userId, assetIds) };
+  },
+  'recall.oldContent.plan.update': async ({ planId, expectedRevision, ops } = {}, ctx) => {
+    if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid old-content plan revision');
+    if (!Array.isArray(ops) || !ops.length || ops.length > 20) throw new Error('invalid old-content plan edits');
+    const { oldContentPlanOpSchema } = await import('../features/recall/old-content-plan-contract');
+    const parsed = ops.map(op => oldContentPlanOpSchema.parse(op)) as import('../features/recall/old-content-plan-contract').OldContentPlanOp[];
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plan: await service.updateOldContentPlan(ctx.userId, planId, expectedRevision, parsed) };
+  },
+  'recall.oldContent.plan.execute': async ({ planId, expectedRevision, candidateId } = {}, ctx) => {
+    if (!safeId(planId)) throw new Error('invalid old-content plan id');
+    if (candidateId !== undefined && !safeId(candidateId)) throw new Error('invalid recall candidate id');
+    if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1))
+      throw new Error('invalid old-content plan revision');
+    const service = await import('../features/recall/old-content-plan-service');
+    const result = await service.executeOldContentPlan(ctx.userId, planId,
+      { ...(expectedRevision ? { expectedRevision } : {}), ...(candidateId ? { candidateId } : {}) });
+    return { ok: true, plan: result.plan, execution: result.execution, ...(result.duplicate ? { duplicate: true } : {}) };
+  },
+  'recall.oldContent.plan.dismiss': async ({ planId, expectedRevision } = {}, ctx) => {
+    if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid old-content plan revision');
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plan: await service.dismissOldContentPlan(ctx.userId, planId, expectedRevision) };
+  },
+  'recall.candidates.finalize': async ({ candidateId, mode } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    if (mode !== undefined && !['old_then_new', 'old_only', 'new_only'].includes(mode)) throw new Error('invalid finalize mode');
+    const finalize = await import('../features/recall/old-content-finalize');
+    try {
+      const result = await finalize.finalizeCandidate(ctx.userId, candidateId, mode || 'old_then_new');
+      return { ok: true, ...result, candidate: withRecallCandidateCapabilities(
+        await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate)) };
+    } catch (error) {
+      if (error instanceof finalize.OldContentFinalizeError) {
+        return { ok: false, ...error.result, candidate: withRecallCandidateCapabilities(
+          await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, error.result.candidate)) };
+      }
+      throw error;
+    }
+  },
   // 多条关联内容的一次性处置：合并成一份后重新核对，或保留全部。
   // 归并/版本/边界判定全在服务层；这里只收形状，并回传逐条回执与重判状态。
   'recall.candidates.oldContent.confirm': async ({ candidateId } = {}, ctx) => {
