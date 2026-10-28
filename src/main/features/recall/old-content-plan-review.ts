@@ -77,8 +77,13 @@ function unitMeta(plan: OldContentPlanRecord, unitId: string): {
 }
 
 export async function buildOldContentPlanReview(userId: string, planId: string): Promise<OldContentPlanReview> {
-  const { reconcileOldContentAudit } = await import('./old-content-audit');
-  const plan = await reconcileOldContentAudit(userId, planId);
+  let plan = await readOldContentPlan(userId, planId);
+  try {
+    const { reconcileOldContentAudit } = await import('./old-content-audit');
+    plan = await reconcileOldContentAudit(userId, planId);
+  } catch {
+    // Audit replay must never block reading the review.
+  }
   const assets = await listAbilityAssets(userId);
   const byId = new Map(assets.map(asset => [asset.id, asset]));
   const planned = planOldContentUnits(plan, assets);

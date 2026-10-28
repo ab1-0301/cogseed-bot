@@ -185,9 +185,14 @@ export async function undoOldContentPlan(userId: string, planId: string, token: 
         ...(execution.snapshot ? { audit: { state: 'pending' as const, attempts: 0 } } : {}) });
     const status: OldContentPlanStatus = plan.status === 'applied' ? 'undone'
       : plan.unresolved.some(item => !item.resolution) ? 'needs_review' : 'ready';
-    await saveOldContentPlan(userId, { ...plan, executions, status,
+    const saved = await saveOldContentPlan(userId, { ...plan, executions, status,
       prepared: undefined, blockedReason: undefined, updatedAt: now });
-    const { reconcileOldContentAudit } = await import('./old-content-audit');
-    return { plan: await reconcileOldContentAudit(userId, plan.id), undone: true };
+    try {
+      const { reconcileOldContentAudit } = await import('./old-content-audit');
+      return { plan: await reconcileOldContentAudit(userId, plan.id), undone: true };
+    } catch {
+      // Business state is already undone; audit replay retries on the next read.
+      return { plan: saved, undone: true };
+    }
   });
 }

@@ -393,6 +393,18 @@ Review trigger: ...
 - **Related PR/issue**: TBD（本地实现）。
 
 
+### `COG-PV-024` — 认知生长「旧内容整理方案」独立详情
+
+- **Status**: Proposed（等待 reviewers 审批）
+- **Scope**: 认知生长活动列表里的独立方案行与详情（`cognition-assets/review-views.js` 的 `activityPlan`、`review-candidate.js` 的旧方案块），页面局部沿用 `ca-review-content` / `ca-review-notice` / `details.details` 既有排布。
+- **Boundary**: 方案按单位列出资产、动作与原因；可执行单位用共享 `uiCheckbox` 勾选后「执行选中」；未决项提供保留、合并到指定条目、归档（仅单资产）与全部保留，全部经共享按钮；详情折叠区展示字段前后对照、来源摘录、删除影响和目标版本；已执行方案提供「撤销本次整理」，经共享 `confirmUser` 二次确认。区块只消费 `oldContent.plan.list/read/review` 的读模型，不在渲染层推断资产状态或覆盖关系。窄窗口沿用活动详情抽屉。
+- **Required shared seams**: `uiCheckbox`、`uiButton`（经本页 `btn()`）、共享 `confirmUser`/`uiAlert`/`toast`、native `<details>`、i18n 与设计 token；不新增叶子控件、弹层外壳或第二套确认样式。
+- **Rationale**: 方案是「一组旧内容 + 逐项处置 + 执行回执」的业务记录，共享层没有同形结构；逐项勾选与折叠对照是可复用候选，等第二个页面出现同形需求再提案共享原语。
+- **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
+- **Review trigger**: 第二个页面需要同形的「单位列表 + 逐项执行 + 回执」契约时。
+- **Related PR/issue**: TBD（本地实现）。
+
+
 ### `S4-PV-001` — 智能体 / 技能页平台分组、子视图、统一详情弹窗与外接选择器
 
 - **Status**: Proposed（等待 reviewers 审批）

@@ -370,8 +370,12 @@ export async function executeOldContentPlan(userId: string, planId: string, inpu
     await reconcileOldContentExecution(userId, planId);
     let plan = await readOldContentPlan(userId, planId);
     if (plan.executions.some(execution => execution.snapshot && execution.audit?.state !== 'complete')) {
-      const { reconcileOldContentAudit } = await import('./old-content-audit');
-      plan = await reconcileOldContentAudit(userId, planId);
+      try {
+        const { reconcileOldContentAudit } = await import('./old-content-audit');
+        plan = await reconcileOldContentAudit(userId, planId);
+      } catch {
+        // Audit replay never blocks execution; it retries on the next read.
+      }
     }
     if (['dismissed', 'purged', 'superseded', 'undone'].includes(plan.status))
       throw new Error(`old-content plan is not executable: ${plan.status}`);
