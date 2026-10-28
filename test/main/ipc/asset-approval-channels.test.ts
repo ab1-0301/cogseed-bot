@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { trustedIpcSender } from '../../helpers/trusted-ipc-sender';
 
 /** 资产审批 IPC 薄层：验证通道与参数，用户身份只来自宿主上下文，
@@ -29,8 +31,16 @@ vi.mock('../../../src/main/logger', () => ({
 }));
 vi.mock('../../../src/main/features/recall/asset-approval-service', () => approvalFeature);
 
+let containerRoot: string | null = null;
+
 beforeEach(async () => {
-  process.env.COGSEED_WORKSPACE_ROOT = os.tmpdir();
+  // 容器根必须是真正的临时**子目录**：`paths.ts` 把默认工作区解析成
+  // `path.join(WS_ROOT, '..', 'userWorkSpace')`，并在模块加载时 mkdir。
+  // 之前把 `WS_ROOT` 直接指到 `os.tmpdir()` 本身，Linux 上 `/tmp/../userWorkSpace`
+  // 就是根目录下的 `/userWorkSpace`，普通用户无权限 → 导入 `features/users`
+  // 即 EACCES（macOS/Windows 的 tmpdir 父目录恰好可写，所以只有 Linux 挂）。
+  containerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-asset-approval-'));
+  process.env.COGSEED_WORKSPACE_ROOT = path.join(containerRoot, 'data');
   invokeHandler = null;
   vi.resetModules();
   vi.clearAllMocks();
@@ -39,6 +49,11 @@ beforeEach(async () => {
   users.activateUser(TEST_UID);
   const ipc = await import('../../../src/main/ipc/index');
   ipc.register();
+});
+
+afterEach(() => {
+  if (containerRoot) fs.rmSync(containerRoot, { recursive: true, force: true });
+  containerRoot = null;
 });
 
 function call(channel: string, payload: unknown = {}) {
