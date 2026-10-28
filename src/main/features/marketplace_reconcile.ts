@@ -26,6 +26,7 @@ import {
   userSkillsDir,
 } from '../paths';
 import { sha256OfFile } from '../util/sha256';
+import { MarketplaceCancelled, isMarketplaceCancelled } from './marketplace/cancellation';
 import {
   MARKETPLACE_RESOURCE_MANIFEST_NAME,
   marketplaceContentTreeHash,
@@ -153,7 +154,7 @@ interface ReconcileLocalState {
   server_check_succeeded_at?: number;
 }
 
-class ReconcileCancelled extends Error {
+class ReconcileCancelled extends MarketplaceCancelled {
   constructor() {
     super('reconcile cancelled');
     this.name = 'ReconcileCancelled';
@@ -582,7 +583,7 @@ export async function reconcileInstalls(
   try {
     localConvergence = await _reconcileLocalOnlyInstalls(uid, manifest, opts);
   } catch (err) {
-    if (err instanceof ReconcileCancelled) return _emptyReconcileResult();
+    if (isMarketplaceCancelled(err)) return _emptyReconcileResult();
     throw err;
   }
   try { _assertContinue(opts); } catch {
@@ -609,7 +610,7 @@ export async function reconcileInstalls(
   try {
     metadataPatches = await _patchLocalMetadataForManifest(uid, manifest, agentPullIds, skillPullIds, opts);
   } catch (err) {
-    if (err instanceof ReconcileCancelled) {
+    if (isMarketplaceCancelled(err)) {
       _setStatus(_idleStatus());
       return { ..._emptyReconcileResult(), ...localConvergence };
     }
@@ -674,7 +675,7 @@ export async function reconcileInstalls(
       pulled_agents++;
       bumpProgress();
     } catch (err) {
-      if (err instanceof ReconcileCancelled) return;
+      if (isMarketplaceCancelled(err)) return;
       log.warn(`agent ${row.id} pull failed: ${(err as Error).message}`);
       failed.push(`agent:${row.id}`);
       // Only an update of something installed counts: the old version is still there and usable,
@@ -691,7 +692,7 @@ export async function reconcileInstalls(
       pulled_skills++;
       bumpProgress();
     } catch (err) {
-      if (err instanceof ReconcileCancelled) return;
+      if (isMarketplaceCancelled(err)) return;
       log.warn(`skill ${row.id} pull failed: ${(err as Error).message}`);
       failed.push(`skill:${row.id}`);
     }

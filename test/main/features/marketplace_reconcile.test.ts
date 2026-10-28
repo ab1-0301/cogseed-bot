@@ -48,6 +48,10 @@ vi.mock('../../../src/main/features/marketplace', () => ({
   postJson: postJsonMock,
   installMarketplaceAgent: installAgentMock,
   extractBundleSafely: extractBundleSafelyMock,
+  // `metadata-adapter.ts` 的目录索引在请求里要带 `app_version`（4f017c7c8：Hub 的硬要求），
+  // 所以它从本模块取 `currentAppVersion()`。少这个导出会让按 ID 取元信息整条链路抛错，
+  // 拉取在到达断言之前就被打断。生产实现就是 `app.getVersion()`，这里对齐同义。
+  currentAppVersion: () => electronMock.appVersion,
   // C5/N-06 版本门的两个回调：兼容路径会撤销旧标记，所以两个都要在 mock 里存在，
   // 否则 reconcile 走兼容分支时调用 undefined。
   recordAppIncompatibleSkip: recordAppIncompatibleSkipMock,
@@ -731,6 +735,48 @@ describe('marketplace reconcile', () => {
     expect(result).toMatchObject({ pulled_skills: 0, failed: [] });
     expect(extractBundleSafelyMock).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(tmpDir, 'u1', 'local', 'marketplace', 'skills', 'cancelled-skill'))).toBe(false);
+  });
+
+  /**
+   * 生产形态的取消：登出/切号发生在字节流传输途中时，`source-fetch.ts` 的失败出口
+   * 会把 `ReconcileCancelled` 包成 `MarketplaceError`（原错误只留在 cause 里）。
+   * 上面那条用例注入的是原始哨兵、且 mock 掉了整个 source-fetch，所以**抓不到**
+   * 被归一化的形态——这里按生产的真实形状注入，锁住「取消不会被记成失败」。
+   */
+  it('does not record a cancellation wrapped by the fetch layer as a failure', async () => {
+    const skillZip = new AdmZip();
+    skillZip.addFile('SKILL.md', Buffer.from('---\nname: wrapped-cancel-skill\n---\n'));
+    const body = skillZip.toBuffer();
+    postJsonMock.mockImplementation(async (p: string) => {
+      if (p === '/marketplace/skills/list') return { list: [catalogRow('wrapped-cancel-skill')], total: 1 };
+      throw new Error(`unexpected path ${p}`);
+    });
+    const { MarketplaceError } = await import('../../../src/main/features/marketplace/errors');
+    const { MarketplaceCancelled } = await import('../../../src/main/features/marketplace/cancellation');
+    fetchImmutableSourceMock.mockImplementation(async (req: any) => {
+      // 与 `normalizeMarketplaceError` 一致的包装：外层是 MarketplaceError，内层是取消哨兵。
+      throw new MarketplaceError('CATALOG_UNAVAILABLE', 'CATALOG_UNAVAILABLE: reconcile cancelled', {
+        cause: new MarketplaceCancelled('reconcile cancelled'),
+      });
+    });
+    writeManifest({
+      version: 1,
+      agents: [],
+      skills: [{
+        id: 'wrapped-cancel-skill',
+        version: '1.0.0',
+        published_at: 100,
+        bundle_url: '',
+        installed_at: 200,
+      }],
+    });
+
+    const reconcile = await import('../../../src/main/features/marketplace_reconcile');
+    const result = await reconcile.reconcileInstalls('u1', { shouldContinue: () => true });
+
+    expect(result).toMatchObject({ pulled_skills: 0, failed: [] });
+    expect(extractBundleSafelyMock).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(tmpDir, 'u1', 'local', 'marketplace', 'skills', 'wrapped-cancel-skill'))).toBe(false);
   });
 
   it.each(['approved', 'published'])('pulls new skill_list dependencies while reconciling an updated agent (dependency status %s)', async (depStatus) => {
