@@ -293,7 +293,7 @@ describe('old-content plan service', () => {
     const deleteReview = await review.buildOldContentPlanReview(uid, deletePlan.id);
     expect(deleteReview.units[0].action).toBe('delete');
     expect(deleteReview.units[0].assets[0].deleteImpact).toEqual([{ id: 'asset-d',
-      title: 'asset-d', kind: 'asset' }]);
+      title: 'asset-d', kind: 'asset', relationKind: 'related_to' }]);
   });
 
   it('undoes an applied plan, keeps history and treats a repeat as a duplicate', async () => {
