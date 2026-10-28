@@ -70,6 +70,7 @@ function ensureModule(): Ns {
     },
     uiButton: require('../../src/renderer/modules/ui-button.js').uiButton,
     uiIconButton: require('../../src/renderer/modules/ui-button.js').uiIconButton,
+    uiCard: require('../../src/renderer/modules/ui-card.js').uiCard,
     uiInput: require('../../src/renderer/modules/ui-form.js').uiInput,
     uiSwitch: require('../../src/renderer/modules/ui-form.js').uiSwitch,
     uiTextarea: require('../../src/renderer/modules/ui-form.js').uiTextarea,
