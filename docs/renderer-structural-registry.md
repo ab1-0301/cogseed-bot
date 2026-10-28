@@ -214,7 +214,7 @@ written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
 | `COG-PV-012` | `cognition-assets/views.js` 资产编辑页可见范围选择器（`ca-asset-scope-editor` / Agent 与工作空间多选组） | Proposed | 资产编辑专用范围表单可保持页内组合：从 Agent/工作空间目录呈现可读名称，稳定 ID 仅留在控件值与持久化数据中；旧目录不存在的限制显示可撤销占位项；目录加载失败时仍允许保存正文但不提交范围策略；只更新用户触碰的维度，其他策略字段原样保留。**不新增叶子控件**——选择项统一用 `uiCheckbox(...)`，无选项状态用文案，取消限制走既有 `btn(...)`，说明与选择组复用 `.field`、`<details class="details">` 和既有 token。该业务语义不等同于标签筛选、标签编辑或批量操作。 | `uiCheckbox(...)`、`uiButton(...)`（经本页 `btn()`）、`.field`、原生 `<details class="details">` 折叠样式、i18n、设计 token。 | `@bonc-ai/reviewers`, TBD | 代码负责人确认该页内组合边界；若第二个页面需要相同的“按名称编辑稳定 ID 授权范围”契约，再提议共享选择器。 |
 | `COG-PV-016` | `cognition-assets/views.js` 正式资产与独立经验详情的单列结构（`ca-asset-page` / `ca-asset-stack` / `ca-experience-detail-grid`） | Proposed | 各详情区块按正文、来历、使用、版本和管理的顺序独占一行；经验保留独立字段和动作，仅共用单列阅读节奏。它细化了 `COG-PV-010` 的详情呈现范围，不增加叶子控件或第二套折叠交互；长正文、来源、台账和错误状态保持业务数据原样。 | `uiButton(...)`、`uiSwitch(...)`、既有 `chip()` / `evidenceChip()`、原生 `<details>`、i18n 与设计 token。 | `@bonc-ai/reviewers`, TBD | 若其他业务对象需要同一稳定的单列详情合同，再提议共享页面结构；正式资产与经验的数据语义仍分别维护。 |
 | `COG-PV-017` | `cognition-assets/review-candidate.js` + `cognition-assets/review-views.js` 「待我处理」页与候选族页面局部结构（自 `views.js` IIFE 拆出，2026-09-29） | Proposed | 零行为变更的机械拆分：`COG-PV-001`/`COG-PV-002`/`COG-PV-008`/`COG-PV-015` 等已登记的候选族结构（依据链 `ca-chain`、版本冲突块 `ca-version-conflict`、治理待办分组区、已处理状态说明）连同宿主函数整体迁入两个同目录同 IIFE 模式的新文件；共享零件经 `NS.ui` 取用、候选族零件经 `NS.candidate` 命名空间取用，不新增任何叶子控件或新结构。`shared-ui-adoption-guard` 按目录扫描自动覆盖新文件（实测 0 裸控件）。 | 与拆分前完全一致：`uiButton(...)`（经 `btn()`）、`uiInput(...)`、`uiTextarea(...)`、`uiEmptyState(...)`、既有 `chip()`/`foldValue()`、原生 `<details>`、设计 token；`views.js` 导出 `NS.ui` 共享件、`review-candidate.js` 导出 `NS.candidate`。 | `@bonc-ai/reviewers`, TBD | 代码负责人确认拆分边界（页面局部结构的新宿主文件）后，把本条与被引用的 `COG-PV-001`/`002`/`008`/`015` 的 Scope 同步更新为双文件表述；若后续再拆认知资产模块，沿用同一命名空间导出惯例。 |
-| `COG-PV-018` | `cognition-assets/review-candidate.js` 多关联内容的一次性处置块（`data-related-group`：逐条关联内容 + 合并目标选择 + 合并/保留动作 + 重判状态） | Proposed | 该块可保持页内组合：它是对一条候选 `formationComparison.relatedAssets` 的业务事实视图——逐条列出关联内容与判断时版本、标出当前可核对项，选定保留条目后一次合并其余旧内容并重新核对，或保留全部。**不新增叶子控件**——目标单选走 `uiSelect(...)`（native），动作走本页 `btn()` → `uiButton(...)`，状态与逐条失败原因用 `.note`/`role=status`，不新增按钮/弹窗/确认外壳（确认走共享 `confirmUser`）。只列 `status === 'active'` 的关联条目；重判中/失败/完成状态一律取自主进程派生的 `relatedFormation`，渲染层不推断。 | `uiSelect(...)`、`uiButton(...)`（经本页 `btn()`）、共享 `confirmUser`/`uiAlert`/`toast`、`.field`/`.ca-review-notice` 既有样式、i18n 与设计 token。 | `@bonc-ai/reviewers`, TBD | 第二个界面需要同一套「多关联项 → 选目标 → 合并后重判」稳定契约时，提案共享 `uiRelatedGroupResolver(...)`。 |
+| `COG-PV-022` | `cognition-assets/review-candidate.js` 多关联内容的一次性处置块（`data-related-group`：逐条关联内容 + 合并目标选择 + 合并/保留动作 + 重判状态） | Proposed | 该块可保持页内组合：它是对一条候选 `formationComparison.relatedAssets` 的业务事实视图——逐条列出关联内容与判断时版本、标出当前可核对项，选定保留条目后一次合并其余旧内容并重新核对，或保留全部。**不新增叶子控件**——目标单选走 `uiSelect(...)`（native），动作走本页 `btn()` → `uiButton(...)`，状态与逐条失败原因用 `.note`/`role=status`，不新增按钮/弹窗/确认外壳（确认走共享 `confirmUser`）。只列 `status === 'active'` 的关联条目；重判中/失败/完成状态一律取自主进程派生的 `relatedFormation`，渲染层不推断。 | `uiSelect(...)`、`uiButton(...)`（经本页 `btn()`）、共享 `confirmUser`/`uiAlert`/`toast`、`.field`/`.ca-review-notice` 既有样式、i18n 与设计 token。 | `@bonc-ai/reviewers`, TBD | 第二个界面需要同一套「多关联项 → 选目标 → 合并后重判」稳定契约时，提案共享 `uiRelatedGroupResolver(...)`。 |
 
 ## Historical cognition proposals
 
@@ -381,7 +381,7 @@ Review trigger: ...
 - **Related PR/issue**: TBD（本地实现）。
 
 
-### `COG-PV-021` — 资产设置「关联超过上限」处置清单
+### `COG-PV-023` — 资产设置「关联超过上限」处置清单
 
 - **Status**: Proposed（等待 reviewers 审批）
 - **Scope**: 认知资产设置页「最近运行」卡下方的页内区块（`cognition-assets/settings.js` 的 `relatedOverflowSection`，页面局部类 `ca-overflow-*`）。
@@ -390,7 +390,7 @@ Review trigger: ...
 - **Rationale**: 溢出处置是「一项建议对应多条关联资产」的业务记录，现有设置卡片没有同形结构；共享层没有 radio 原语，原生单选下拉已经表达同一语义，因此不新增页面局部表单控件或第二个视觉变体。
 - **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
 - **Review trigger**: 第二个页面需要同形的「关联项选择 + 合并/保留」契约，或共享层新增 radio/选择组原语时。
-- **Related PR/issue**: TBD（本地实现，分支 `dev/子安-关联收口-C`）。
+- **Related PR/issue**: TBD（本地实现）。
 
 
 ### `S4-PV-001` — 智能体 / 技能页平台分组、子视图、统一详情弹窗与外接选择器
