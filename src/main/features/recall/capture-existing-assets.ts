@@ -2,6 +2,7 @@
  * Search the entire readable active pool before applying the prompt budget.
  * Lexical matches only choose records to compare; they never prove identity,
  * entailment or that an update is justified. Preserve complete record bodies. */
+import { createHash } from 'node:crypto';
 import { listAbilityAssets, readAbilityAssetVersionSnapshot } from './asset-service';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import type { CaptureContextSummary } from './capture-context-summary';
@@ -25,11 +26,18 @@ export type CaptureExistingAsset = Pick<RecallAbilityAssetRecord,
   | 'applicableWhen' | 'forbiddenWhen' | 'evidenceRefs'> & { version: string };
 export interface CaptureExistingAssetsResult {
   assets: CaptureExistingAsset[];
+  baselineDigest: string;
   /** Total means active heads admitted by the current source context, before
    * count/character budgets. Unavailable active snapshots are counted separately;
    * excluded scopes and disabled sources are never disclosed. */
   coverage: { total: number; selected: number; truncated: boolean; unavailable: number;
     semantic?: 'complete' | 'unavailable' | 'not_needed' };
+}
+export interface CaptureExistingAssetPool {
+  entries: Array<{ record: RecallAbilityAssetRecord; snapshot: CaptureExistingAsset }>;
+  total: number;
+  unavailable: number;
+  baselineDigest: string;
 }
 
 const terms = (text: string): Set<string> => new Set(tokenize(text.normalize('NFKC')).filter(token => token.length > 1));
@@ -58,11 +66,7 @@ export function captureExistingAssetReadContext(
   return { ...context, ...(context?.taskText && !context.purpose ? { purpose: context.taskText } : {}) };
 }
 
-export async function selectCaptureExistingAssets(userId: string, input: CaptureExistingAssetsInput = {}): Promise<CaptureExistingAssetsResult> {
-  const maxAssets = limit(input.maxAssets, 20, 100);
-  const maxChars = limit(input.maxChars, 24_000, 128_000);
-  const query = comparisonQuery(input);
-  const queryTerms = terms(query);
+export async function loadCaptureExistingAssetPool(userId: string, input: CaptureExistingAssetsInput = {}): Promise<CaptureExistingAssetPool> {
   const context = captureExistingAssetReadContext(input);
   // Read only through the user-scoped canonical API. Do not open or copy source
   // files: evidence refs and the current access policy travel with each result.
@@ -76,7 +80,10 @@ export async function selectCaptureExistingAssets(userId: string, input: Capture
   const active = await filterRecallAssetsForAgentRead(userId, scoped, context);
   let unavailable = 0;
   let sourceExcludedAfterSnapshot = 0;
-  const readable: Array<{ record: RecallAbilityAssetRecord; snapshot: CaptureExistingAsset; titleTerms: Set<string>; bodyTerms: Set<string> }> = [];
+  const entries: CaptureExistingAssetPool['entries'] = [];
+  // An admitted head whose active body is unavailable still affects coverage.
+  // Bind its identity and active version without copying any unreadable body.
+  const unavailableHeads: Array<{ id: string; version: string; status: string; reason: 'snapshot_missing' | 'body_missing' }> = [];
   for (const record of active) {
     const version = String(record.activeVersion || record.version);
     let content = record;
@@ -84,14 +91,23 @@ export async function selectCaptureExistingAssets(userId: string, input: Capture
       // Historical selection mirrors content into the head record, while scope
       // grants stay current. Re-read the immutable active snapshot for certainty.
       const snapshot = await readAbilityAssetVersionSnapshot(userId, record.id, version);
-      if (!snapshot || typeof snapshot.statement !== 'string' || !snapshot.statement.trim()) { unavailable++; continue; }
+      if (!snapshot || typeof snapshot.statement !== 'string' || !snapshot.statement.trim()) {
+        unavailable++;
+        unavailableHeads.push({ id: record.id, version, status: record.status,
+          reason: snapshot ? 'body_missing' : 'snapshot_missing' });
+        continue;
+      }
       content = { ...record, ...snapshot, status: record.status, maturity: record.maturity,
         lifecycleStatus: record.lifecycleStatus, scopePolicy: record.scopePolicy, scope: record.scope, title: record.title };
       // Current access remains authoritative, but a historical body may refer
       // to different sources. Its own source controls must still allow reading.
       if (!(await filterRecallAssetsForAgentRead(userId, [content], context)).length) { sourceExcludedAfterSnapshot++; continue; }
     }
-    if (!content.statement.trim()) { unavailable++; continue; }
+    if (typeof content.statement !== 'string' || !content.statement.trim()) {
+      unavailable++;
+      unavailableHeads.push({ id: record.id, version, status: record.status, reason: 'body_missing' });
+      continue;
+    }
     const snapshot: CaptureExistingAsset = {
       id: record.id, title: record.title, statement: content.statement,
       type: content.type, scope: record.scope, version,
@@ -100,9 +116,27 @@ export async function selectCaptureExistingAssets(userId: string, input: Capture
       ...(content.applicableWhen ? { applicableWhen: content.applicableWhen } : {}),
       ...(content.forbiddenWhen ? { forbiddenWhen: content.forbiddenWhen } : {}),
     };
-    readable.push({ record, snapshot, titleTerms: terms(snapshot.title),
-      bodyTerms: terms([snapshot.statement, ...(snapshot.applicableWhen || []), ...(snapshot.forbiddenWhen || [])].join('\n')) });
+    entries.push({ record, snapshot });
   }
+  const total = active.length - sourceExcludedAfterSnapshot;
+  const baselineDigest = createHash('sha256').update(JSON.stringify({
+    total, unavailable,
+    assets: entries.map(item => item.snapshot).sort((a, b) => a.id.localeCompare(b.id)),
+    unavailableHeads: unavailableHeads.sort((a, b) => a.id.localeCompare(b.id)),
+  })).digest('hex');
+  return { entries, total, unavailable, baselineDigest };
+}
+
+export async function selectCaptureExistingAssetsFromPool(userId: string, pool: CaptureExistingAssetPool,
+  input: CaptureExistingAssetsInput = {}): Promise<CaptureExistingAssetsResult> {
+  const maxAssets = limit(input.maxAssets, 20, 100);
+  const maxChars = limit(input.maxChars, 24_000, 128_000);
+  const query = comparisonQuery(input);
+  const queryTerms = terms(query);
+  const readable = pool.entries.map(item => ({ ...item,
+    titleTerms: terms(item.snapshot.title),
+    bodyTerms: terms([item.snapshot.statement, ...(item.snapshot.applicableWhen || []), ...(item.snapshot.forbiddenWhen || [])].join('\n')),
+  }));
   const frequency = new Map<string, number>();
   for (const item of readable) for (const term of queryTerms)
     if (item.titleTerms.has(term) || item.bodyTerms.has(term)) frequency.set(term, (frequency.get(term) || 0) + 1);
@@ -146,7 +180,11 @@ export async function selectCaptureExistingAssets(userId: string, input: Capture
     assets.push(item.snapshot); chars += size;
     if (assets.length >= maxAssets) break;
   }
-  const total = active.length - sourceExcludedAfterSnapshot;
-  return { assets, coverage: { total, selected: assets.length,
-    truncated: assets.length < total, unavailable, semantic } };
+  return { assets, baselineDigest: pool.baselineDigest, coverage: { total: pool.total, selected: assets.length,
+    truncated: assets.length < pool.total, unavailable: pool.unavailable, semantic } };
+}
+
+export async function selectCaptureExistingAssets(userId: string, input: CaptureExistingAssetsInput = {}): Promise<CaptureExistingAssetsResult> {
+  const pool = await loadCaptureExistingAssetPool(userId, input);
+  return selectCaptureExistingAssetsFromPool(userId, pool, input);
 }

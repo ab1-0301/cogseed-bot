@@ -118,25 +118,25 @@ describe('系统活动真实需要关注合同', () => {
     expect(html).not.toContain('查看整理详情');
   });
 
-  for (const error of ['candidatesError']) {
+  for (const error of ['candidatesError', 'inboxError']) {
     it(`${error} 读取失败不能显示正常零待办或正常空态，恢复后才显示计数`, () => {
       const loaded = loadCognitionAssets({ [error]: 'unavailable' }, { name: 'activity' });
       const failed = loaded.render();
       expect(failed).toContain('待核对');
       expect(failed).toContain('清单没能读取');
-      expect(failed).not.toContain('当前没有需要关注的认知变化');
+      expect(failed).not.toContain('当前没有需要关注的建议');
       expect(failed).not.toContain('需要关注 0');
       loaded.store[error] = '';
       const recovered = loaded.render();
-      expect(recovered).toContain('当前没有需要关注的认知变化');
+      expect(recovered).toContain('当前没有需要关注的建议');
       expect(recovered).toContain('需要关注 0');
     });
   }
 
   it('后台任务与旧池读取失败不污染具体建议的正常空态', () => {
-    const loaded = loadCognitionAssets({ inboxError: 'unavailable', poCandidatesError: 'unavailable', capturesError: 'unavailable' }, { name: 'activity' });
+    const loaded = loadCognitionAssets({ poCandidatesError: 'unavailable', capturesError: 'unavailable' }, { name: 'activity' });
     expect(loaded.render()).toContain('需要关注 0');
-    expect(loaded.render()).toContain('当前没有需要关注的认知变化');
+    expect(loaded.render()).toContain('当前没有需要关注的建议');
   });
 
   it('已保存只根据处理记录显示结果，缺资产结果时如实提示并保持只读', () => {

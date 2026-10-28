@@ -418,6 +418,11 @@ describe('③ 不存在第二处版本比对', () => {
       why: '夜间反馈的只读上下文标注：把反馈版本与当前在用版比较后标成 current/historical，仅用于展示与后续复盘，不校验调用方基线、不做准入重检、不写资产。',
     },
     {
+      file: F.captureService,
+      currentVersionHits: 1,
+      why: '夜间形成反馈的只读版本标注：把已评估的历史版本与快照中的当前版比较后标成 current/historical，仅用于提示与复盘，不校验提交基线、不做准入重检、不写资产。',
+    },
+    {
       file: F.assetService,
       currentVersionHits: 7,
       why: '资产版本链入口：① `updateAbilityAsset` 锁内 `expectedVersion` 重检；'

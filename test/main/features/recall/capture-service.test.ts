@@ -338,6 +338,38 @@ describe('Recall conversation capture', () => {
     ]);
   });
 
+  it.each(['support', 'checkpoint'])('保留部分未完成时，已保存资产与待确认候选的投影不变为完成 (%s)', async kind => {
+    const capture = await captureModule();
+    const queued = await seedHistoricalCapture();
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.updateRecallJsonRecord('capture-user', 'captures', queued!.id, current => ({
+      ...current!, status: 'review_ready', visibility: 'visible', screeningStatus: 'qualified',
+      candidateIds: ['cand-promoted', 'cand-pending'],
+      ...(kind === 'support' ? { candidateSupportUnavailableCount: 1 } : {
+        formationCheckpoint: { sourceProposalVersion: 1, supportPendingIndexes: [2], groups: [] },
+      }),
+    }));
+    let pending = true;
+    mocks.readCandidate.mockImplementation(async (_userId: string, id: string) => id === 'cand-promoted'
+      ? { id, status: 'confirmed', promotedAssetId: 'aa-promoted', reviewDecisionId: 'rd_promoted0000000000000000' }
+      : { id, status: pending ? 'pending_review' : 'rejected' });
+    mocks.readAbilityAsset.mockResolvedValue({ id: 'aa-promoted', candidateId: 'cand-promoted', type: 'rule', version: '1', scope: 'general', evidenceRefs: [] });
+    mocks.readHandoffReceipt.mockResolvedValue({ assetId: 'aa-promoted', assetType: 'rule', version: '1', scope: 'general', sourceRefs: [], reviewDecisionId: 'rd_promoted0000000000000000' });
+    const first = await capture.readRecallCaptureWorkflow('capture-user', queued!.id);
+    expect(first).toMatchObject({ status: 'review_ready', workflowStatus: 'partial', displayStatus: 'partial', displayReason: 'partial_support',
+      bucket: 'attention', linkedAssetIds: ['aa-promoted'], nextAction: 'review_candidates', actions: ['review_candidates', 'view_assets', 'open_conversation'] });
+    pending = false;
+    const after = await capture.readRecallCaptureWorkflow('capture-user', queued!.id);
+    expect(after).toMatchObject({ status: 'review_ready', workflowStatus: 'partial', displayStatus: 'partial', bucket: 'attention',
+      linkedAssetIds: ['aa-promoted'], nextAction: 'view_assets', actions: ['view_assets', 'open_conversation'] });
+    expect((await capture.queryRecallCaptures('capture-user', { statuses: ['completed'] })).captures).toHaveLength(0);
+    const partial = await capture.queryRecallCaptures('capture-user', { statuses: ['partial'] });
+    expect(partial.captures).toHaveLength(1);
+    expect(partial.counts).toMatchObject({ partial: 1, completed: 0 });
+    expect(partial.buckets.attention).toBe(1);
+    expect((await capture.readRecallCapture('capture-user', queued!.id)).status).toBe('review_ready');
+  });
+
   it('derives completed workflow state from terminal candidates without rewriting the capture', async () => {
     const capture = await captureModule();
     const queued = await seedHistoricalCapture();

@@ -155,8 +155,12 @@ describe('atomic content organization', () => {
 describe('scan and conversation entry points', () => {
   it('finds one merge group without conversations and suppresses overlap and rejected repeats', async () => {
     await seed(); await seed('source-b'); responses(merge());
-    expect(await run()).toMatchObject({ checked: 2, proposed: 1, remaining: 0 });
+    const progress = await run();
+    expect(progress).toMatchObject({ checked: 2, proposed: 1, failed: 0, remaining: 0, phase: 'complete' });
     const e = await env(), rows = await e.candidates.listRecallCandidates(uid); expect(rows).toHaveLength(1);
+    expect(Object.values(progress.items || {})).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'completed', candidateId: rows[0].id }),
+    ]));
     await e.candidates.rejectRecallCandidate(uid, rows[0].id); await run(); expect(model).toHaveBeenCalledTimes(2);
   });
   it('resumes a split after cancellation before grounding without repeating formation', async () => {

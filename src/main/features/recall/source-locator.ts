@@ -16,7 +16,7 @@ export function cognitionMessageSourceRef(conversationId: string, message: { id:
     sourceVersion: textVersion(message.text) };
 }
 
-export type LocatedSourceState = 'available' | 'unavailable' | 'read_failed' | 'changed';
+export type LocatedSourceState = 'available' | 'unavailable' | 'missing' | 'read_failed' | 'changed';
 export interface LocatedSource {
   state: LocatedSourceState;
   title?: string;
@@ -25,20 +25,31 @@ export interface LocatedSource {
   sourceVersion?: string;
   location?: { startLine: number; endLine: number };
 }
-export async function readLocatedMessage(userId: string, locator: CognitionSourceLocator) {
+async function resolveLocatedMessage(userId: string, locator: CognitionSourceLocator) {
   const conversation = await getConversation(userId, locator.conversationId);
   if (!conversation || conversation.deleted_at || !await isCognitionSourceEnabled(userId,
     { kind: 'conversation', id: locator.conversationId })
     || !await isCognitionSourceEnabled(userId, { kind: 'conversation',
-      id: cognitionMessageSourceId(locator.conversationId, locator.messageId) })) return undefined;
+      id: cognitionMessageSourceId(locator.conversationId, locator.messageId) })) return { state: 'unavailable' as const };
   let cursor: number | null | undefined;
   do {
-    const page = await getMessagesPage(userId, locator.conversationId, 100, cursor);
+    // A failed or malformed message file must not masquerade as a missing message.
+    let page: Awaited<ReturnType<typeof getMessagesPage>>;
+    try {
+      page = await getMessagesPage(userId, locator.conversationId, 100, cursor, undefined, { strict: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'missing' as const };
+      throw error;
+    }
     const message = page.history.find(row => row.id === locator.messageId && !row.deleted_at);
-    if (message) return { conversation, message };
+    if (message) return { state: 'available' as const, conversation, message };
     cursor = page.nextCursor;
   } while (cursor !== null);
-  return undefined;
+  return { state: 'missing' as const };
+}
+export async function readLocatedMessage(userId: string, locator: CognitionSourceLocator) {
+  const result = await resolveLocatedMessage(userId, locator);
+  return result.state === 'available' ? { conversation: result.conversation, message: result.message } : undefined;
 }
 export async function readLocatedSource(userId: string, input: CognitionSourceRef): Promise<LocatedSource> {
   const ref = normalizeCognitionSourceRef(input), locator = ref?.locator;
@@ -49,8 +60,8 @@ export async function readLocatedSource(userId: string, input: CognitionSourceRe
   if (expectedId !== ref.id) return { state: 'unavailable' };
   try {
     if (!await isCognitionSourceEnabled(userId, ref)) return { state: 'unavailable' };
-    const owned = await readLocatedMessage(userId, locator);
-    if (!owned) return { state: 'unavailable' };
+    const owned = await resolveLocatedMessage(userId, locator);
+    if (owned.state !== 'available') return { state: owned.state };
     let text = owned.message.text || '';
     const title = locator.attachmentName || owned.conversation.title || '';
     if (locator.attachmentName) {

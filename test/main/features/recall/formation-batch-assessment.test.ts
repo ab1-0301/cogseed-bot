@@ -91,6 +91,22 @@ it('uses the same batch to merge a reread target, preserving its default while a
   expect(run).toHaveBeenCalledTimes(1);
 });
 
+it('uses the host-owned extraction comparison and ignores a corrupted model copy', async () => {
+  const original = item(0);
+  const target = { id: 'asset-a', version: '2', title: '周报结构', statement: '周报先列结论再列事实。', type: 'cognition' as const, scope: 'report', evidenceRefs: [] };
+  const hostComparison = { relation: 'correction' as const, targetAssetId: target.id, targetVersion: target.version,
+    targetQuote: target.statement, reason: 'host-validated extraction comparison' };
+  run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: [{ index: 0, checks, uncertaintyDisposition: 'effect_unverified',
+    comparison: { relation: 'evidence', targetAssetId: `${target.id}b`, targetVersion: target.version,
+      targetQuote: 'short paraphrase', reason: 'model copy' } }] }), meta: {} } });
+  const result = await assessFormationBatch('user-a', { ...input(),
+    items: [{ ...original, candidate: { ...original.candidate, targetAssetId: target.id }, comparison: hostComparison }],
+    existing: { assets: [target], coverage: { ...coverage, total: 1, selected: 1 } } });
+  expect(result.assessments[0].comparison).toMatchObject({ relation: 'correction',
+    targetAssetId: target.id, targetQuote: target.statement });
+  expect(result.assessments[0].checks.supported).toBe(true);
+});
+
 it('repairs only source-supported rule semantics before the first complete preview without changing body or source ownership', async () => {
   const { emptyOntologyDocument } = await import('../../../../src/main/features/cognition/ontology/model');
   const { applyOntologyCommand } = await import('../../../../src/main/features/cognition/ontology/commands');
@@ -223,4 +239,263 @@ it('holds known dependants of malformed actions while preserving independent and
   expect(result.assessments.map(row => row.index)).toEqual([2]);
   expect(result.itemFailures).toEqual([{ index: 0, reason: 'assessment_invalid' }, { index: 1, reason: 'dependency_unavailable' }]);
   expect(JSON.parse(run.mock.calls[0][1].message).candidates.map(row => row.index)).toEqual([2]);
+});
+
+describe('source proposal comparison against the formation snapshot', () => {
+  const target = { id: 'asset-source-test', version: '7', title: '周报结构', statement: '周报先列结论再列事实。',
+    type: 'cognition' as const, scope: 'report', evidenceRefs: [] };
+  const sourceItem = () => ({ ...item(0), sourceProposal: true });
+  const formationInput = (assets = [target], selection = { ...coverage, total: 1, selected: 1 }) => ({
+    ...input(), items: [sourceItem()], existing: { assets, coverage: selection, baselineDigest: 'source-test-baseline' },
+  });
+  const comparison = { relation: 'exception', targetAssetId: target.id, targetVersion: target.version,
+    targetQuote: target.statement, reason: '保留默认格式，增加来源中的例外。' };
+  const revision = { judgment: '周报先列结论再列事实，临时简报除外。', forbiddenWhen: ['临时简报'] };
+  const respond = (extra: object) => run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: [
+    { index: 0, checks, uncertaintyDisposition: 'effect_unverified', ...extra },
+  ] }), meta: {} } });
+
+  it('normalizes a nested revision without changing the reviewed target or evidence', async () => {
+    respond({ comparison: { ...comparison, revision: { ...revision, applicableWhen: null } } });
+    const result = await assessFormationBatch('user-a', formationInput());
+    expect(result.assessments[0]).toMatchObject({ comparison, revision });
+    expect(result.assessments[0].revision).not.toHaveProperty('applicableWhen');
+  });
+
+  it('rejects a misplaced revision when two different revisions are supplied', async () => {
+    respond({ comparison: { ...comparison, revision: { judgment: 'Different version.' } }, revision });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('accepts null optional target fields for a new item without weakening coverage', async () => {
+    respond({ comparison: { relation: 'new', reason: 'New topic.', targetAssetId: null, targetVersion: null, targetQuote: null, relatedAssets: null } });
+    const result = await assessFormationBatch('user-a', formationInput());
+    expect(result.assessments[0].comparison).toMatchObject({ relation: 'new', reason: 'New topic.' });
+    expect(result.assessments[0].comparison).not.toHaveProperty('targetAssetId');
+    await expect(assessFormationBatch('user-a', formationInput([target], { ...coverage, total: 2, selected: 1, truncated: true })))
+      .rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('drops a singleton related asset only when it exactly repeats the current target', async () => {
+    respond({ comparison: { ...comparison, relatedAssets: [{ assetId: target.id, version: target.version, quote: target.statement }] }, revision });
+    const result = await assessFormationBatch('user-a', formationInput());
+    expect(result.assessments[0]).toMatchObject({ comparison, revision });
+    expect(result.assessments[0].comparison).not.toHaveProperty('relatedAssets');
+  });
+
+  it.each([
+    { assetId: target.id, version: '6', quote: target.statement },
+    { assetId: target.id, version: target.version, quote: '不存在' },
+    { assetId: 'different-id', version: target.version, quote: target.statement },
+    { assetId: target.id, version: target.version, quote: null },
+  ])('rejects a singleton related reference that does not exactly match target (%j)', async related => {
+    respond({ comparison: { ...comparison, relatedAssets: [related] }, revision });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('does not invent a target for a singleton related reference on an ambiguous decision', async () => {
+    respond({ comparison: { relation: 'ambiguous', reason: 'Needs review.', relatedAssets: [
+      { assetId: target.id, version: target.version, quote: target.statement },
+    ] } });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('still rejects update targets when optional null fields leave no exact proof', async () => {
+    respond({ comparison: { ...comparison, targetVersion: null }, revision });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('retains all identities when the model returns more than six related assets', async () => {
+    const assets = Array.from({ length: 7 }, (_, index) => ({ ...target, id: `asset-overflow-${index}` }));
+    respond({ comparison: { relation: 'ambiguous', reason: 'Multiple sources need review', relatedAssets: assets.map(asset => ({
+      assetId: asset.id, version: asset.version, quote: asset.statement,
+    })) } });
+    const result = await assessFormationBatch('user-a', formationInput(assets, { ...coverage, total: 7, selected: 7 }));
+    expect(result.assessments).toEqual([]);
+    expect(result.itemFailures).toEqual([{ index: 0, reason: 'related_assets_overflow', relatedAssetIds: assets.map(asset => asset.id) }]);
+  });
+
+  it('holds related old assets together with a new source for human review', async () => {
+    const second = { ...target, id: 'asset-second', version: '3', statement: '周报应先列结论再列事实。' };
+    respond({ comparison: { ...comparison, relation: 'duplicate' } });
+    const args = { ...formationInput([target, second], { ...coverage, total: 2, selected: 2 }),
+      relatedFindings: [{ category: 'duplicate' as const, assetIds: [target.id, second.id], detail: '相近内容需要核对。' }] };
+    const result = await assessFormationBatch('user-a', args);
+    const compared = result.assessments[0].comparison!;
+    expect(compared).toMatchObject({ relation: 'ambiguous', relatedAssets: [
+      { assetId: target.id, version: target.version },
+      { assetId: second.id, version: second.version },
+    ] });
+    expect(result.assessments[0].revision).toBeUndefined();
+    const sent = JSON.parse(run.mock.calls[0][1].message);
+    expect(sent.existingAssets.map((asset: {id: string}) => asset.id)).toEqual([target.id, second.id]);
+    expect(sent.relatedFindings).toEqual(args.relatedFindings);
+    expect(sent.candidates[0].sources[0].approvedQuotes).toEqual(sources[0].approvedQuotes);
+    expect(await assessFormationBatch('user-a', { ...args, checkpoint: result })).toEqual(result);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { assetId: 'asset-second', version: '2', quote: '周报应先列结论再列事实。' },
+    { assetId: 'asset-second', version: '3', quote: '不存在的原文。' },
+    { assetId: 'asset-second', version: '3' },
+    { assetId: 'unreadable', version: '3', quote: '周报应先列结论再列事实。' },
+  ])('rejects a related asset without an exact readable current-version quote: %j', async bad => {
+    const second = { ...target, id: 'asset-second', version: '3', statement: '周报应先列结论再列事实。' };
+    respond({ comparison: { relation: 'ambiguous', reason: '需要核对', relatedAssets: [
+      { assetId: target.id, version: target.version, quote: target.statement }, bad,
+    ] } });
+    await expect(assessFormationBatch('user-a', formationInput([target, second], { ...coverage, total: 2, selected: 2 })))
+      .rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('accepts a complete merged revision tied to the current target version and quote', async () => {
+    respond({ comparison, revision });
+    const result = await assessFormationBatch('user-a', formationInput());
+    expect(result.assessments[0]).toMatchObject({ comparison: { ...comparison }, revision });
+    expect(JSON.parse(run.mock.calls[0][1].message).candidates[0]).toMatchObject({ sourceProposal: true });
+  });
+
+  it('rejects an update without a complete merged revision', async () => {
+    respond({ comparison });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it.each([
+    ['previous version', { ...comparison, targetVersion: '6' }],
+    ['incorrect quote', { ...comparison, targetQuote: '周报先列事实。' }],
+    ['missing quote', { ...comparison, targetQuote: undefined }],
+    ['different target', { ...comparison, targetAssetId: 'other-asset' }],
+  ])('rejects the %s even when the source proposal has a revision', async (_name, invalidComparison) => {
+    respond({ comparison: invalidComparison, revision });
+    await expect(assessFormationBatch('user-a', formationInput())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('rejects a target that is no longer readable in the snapshot', async () => {
+    respond({ comparison, revision });
+    await expect(assessFormationBatch('user-a', formationInput([], { ...coverage, unavailable: 1, total: 1 })))
+      .rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('accepts an exact duplicate in a partial pool without creating an update', async () => {
+    respond({ comparison: { ...comparison, relation: 'duplicate' } });
+    const result = await assessFormationBatch('user-a', formationInput([target], { ...coverage, total: 2, selected: 1, truncated: true }));
+    expect(result.assessments[0].comparison).toMatchObject({ relation: 'duplicate', targetAssetId: target.id, targetVersion: target.version });
+    expect(result.assessments[0].revision).toBeUndefined();
+  });
+
+  it.each([
+    { ...coverage, truncated: true, total: 1 },
+    { ...coverage, unavailable: 1, total: 1 },
+  ])('rejects a new identity when the readable pool is incomplete (%j)', async selection => {
+    respond({ comparison: { relation: 'new', reason: 'No matching identity is visible.' } });
+    await expect(assessFormationBatch('user-a', formationInput([], selection))).rejects.toMatchObject({ reason: 'assessment_invalid' });
+  });
+
+  it('accepts a host-owned new comparison in an empty pool during uncertainty assessment', async () => {
+    respond({});
+    const result = await assessFormationBatch('user-a', { ...formationInput([], coverage), items: [{ ...sourceItem(),
+      comparison: { relation: 'new' as const, reason: 'No active readable asset.', coverage } }] });
+    expect(result.assessments[0].comparison).toMatchObject({ relation: 'new', coverage });
+  });
+});
+
+describe('bounded formation JSON repair', () => {
+  it('repairs malformed JSON once with the same frozen input and unchanged budget', async () => {
+    run.mockResolvedValueOnce({ result: { text: '{"assessments":[', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: rows() }), meta: {} } });
+    const args = { ...input(), budget: { jobId: 'formation-job', stage: 'grounding' as const } };
+    const result = await assessFormationBatch('user-a', args);
+    expect(result.assessments.map(row => row.index)).toEqual([0, 1]);
+    expect(run).toHaveBeenCalledTimes(2);
+    const repairedInput = JSON.parse(run.mock.calls[1][1].message);
+    expect(repairedInput.expectedResponseIndexes).toEqual([0, 1]);
+    delete repairedInput.expectedResponseIndexes;
+    expect(repairedInput).toEqual(JSON.parse(run.mock.calls[0][1].message));
+    expect(run.mock.calls[1][1].budget).toEqual(args.budget);
+    expect(run.mock.calls[1][1].systemPrompt).toContain('previous response was not a complete parseable assessment envelope');
+  });
+  it('retains valid rows and requests only missing rows from an incomplete envelope', async () => {
+    run.mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [rows()[0]] }), meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [rows()[1]] }), meta: {} } });
+    const result = await assessFormationBatch('user-a', input());
+    expect(result.assessments.map(row => row.index)).toEqual([0, 1]);
+    expect(JSON.parse(run.mock.calls[1][1].message).candidates.map(row => row.index)).toEqual([0, 1]);
+    expect(JSON.parse(run.mock.calls[1][1].message).expectedResponseIndexes).toEqual([1]);
+    expect(JSON.parse(run.mock.calls[1][1].message).completeConversationContext).toEqual(input().contextMessages);
+  });
+  it('does not retry an invalid source row in an otherwise complete envelope', async () => {
+    const invalid = { ...rows()[1], checks: { ...checks, evidence: [{ label: 'm1', quote: 'not in source' }] } };
+    run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: [rows()[0], invalid] }), meta: {} } });
+    const result = await assessFormationBatch('user-a', input());
+    expect(result.assessments.map(row => row.index)).toEqual([0]);
+    expect(result.itemFailures).toEqual([{ index: 1, reason: 'assessment_invalid' }]);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+  it('reports assessment_invalid after one malformed repair', async () => {
+    run.mockResolvedValue({ result: { text: '{"assessments":[', meta: {} } });
+    await expect(assessFormationBatch('user-a', input())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+  it('does not repair after an abort', async () => {
+    const controller = new AbortController();
+    run.mockImplementationOnce(async () => { controller.abort(); return { result: { text: '{', meta: {} } }; });
+    await expect(assessFormationBatch('user-a', { ...input(), signal: controller.signal })).rejects.toMatchObject({ code: 'ABORT_ERR' });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+  it('stops before a repair when the task window closes', async () => {
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } });
+    const shouldContinue = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(assessFormationBatch('user-a', { ...input(), shouldContinue })).rejects.toMatchObject({ code: 'ABORT_ERR' });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+  it('rejects an invented target quote after format repair', async () => {
+    const target = { id: 'asset-repair', version: '7', title: 'Report', statement: 'Existing statement.',
+      type: 'cognition' as const, scope: 'report', evidenceRefs: [] };
+    const invalid = { index: 0, checks, uncertaintyDisposition: 'effect_unverified',
+      comparison: { relation: 'exception', reason: 'Add the exception.', targetAssetId: target.id, targetVersion: '7', targetQuote: 'Invented quote.' },
+      revision: { judgment: 'Existing statement. Add the exception.' } };
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [invalid] }), meta: {} } });
+    await expect(assessFormationBatch('user-a', { ...input(), items: [{ ...item(0), sourceProposal: true }],
+      existing: { assets: [target], coverage: { ...coverage, total: 1, selected: 1 }, baselineDigest: 'fixed' } }))
+      .rejects.toMatchObject({ reason: 'assessment_invalid' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('repairs an envelope containing an unknown index and rejects it when repair remains invalid', async () => {
+    const unknown = { ...rows()[0], index: 99 };
+    run.mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [...rows(), unknown] }), meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: rows() }), meta: {} } });
+    expect((await assessFormationBatch('user-a', input())).assessments.map(row => row.index)).toEqual([0, 1]);
+    expect(run).toHaveBeenCalledTimes(2);
+    run.mockReset().mockResolvedValue({ result: { text: JSON.stringify({ assessments: [...rows(), unknown] }), meta: {} } });
+    await expect(assessFormationBatch('user-a', input())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards repair results when the task window closes while the second model is running', async () => {
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: rows() }), meta: {} } });
+    const shouldContinue = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(assessFormationBatch('user-a', { ...input(), shouldContinue })).rejects.toMatchObject({ code: 'ABORT_ERR' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+  it('keeps valid rows from an incomplete repair and fails only the missing rows', async () => {
+    const items = [item(0), item(1), item(2)];
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: rows() }), meta: {} } });
+    const result = await assessFormationBatch('user-a', { ...input(), items });
+    expect(result.assessments.map(row => row.index)).toEqual([0, 1]);
+    expect(result.itemFailures).toEqual([{ index: 2, reason: 'assessment_invalid' }]);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+  it('rejects all rows of a repaired envelope that includes an unknown index', async () => {
+    run.mockResolvedValueOnce({ result: { text: '{', meta: {} } })
+      .mockResolvedValueOnce({ result: { text: JSON.stringify({ assessments: [rows()[0], { ...rows()[1], index: 99 }] }), meta: {} } });
+    await expect(assessFormationBatch('user-a', input())).rejects.toMatchObject({ reason: 'assessment_invalid' });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
 });

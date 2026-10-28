@@ -1050,9 +1050,16 @@
     // 改动点，见 improvementChainBlock）。更新型候选的预期→实际由依据链呈现，
     // 不再叠加一份「复盘依据」，避免同屏两处同内容。
     const comparison = candidate.formationComparison;
+    const relatedAssets = Array.isArray(comparison?.relatedAssets) ? comparison.relatedAssets : [];
+    const relatedHtml = relatedAssets.length > 1 ? `<div class="ca-review-notice"><strong>${esc(T('cognition.formation_related_title', '这条建议涉及多条已有内容'))}</strong><p>${esc(T('cognition.formation_related_hint', '请先核对各条内容及版本；合并由你决定。'))}</p><ul>${relatedAssets.map((related, index) => {
+      const asset = !S.assetsError && (S.assets || []).find(item => String(item.id) === String(related.assetId) && item.status === 'active');
+      const label = asset?.title || T('cognition.formation_related_item', '关联内容 {n}', { n: String(index + 1) });
+      const version = T('cognition.formation_related_version', '判断时使用 v{version}', { version: String(related.version || '') });
+      return `<li>${esc(label)} · ${esc(version)}${asset ? ` ${btn(T('cognition.formation_related_open', '去认知详情核对'), 'open-asset', { id: asset.id, small: true })}` : ` · ${esc(T('cognition.formation_related_unavailable', '当前无法核对'))}`}</li>`;
+    }).join('')}</ul></div>` : '';
     const comparisonHtml = comparison ? `<p class="note"><strong>${esc(T('cognition.formation_comparison', '与已有内容比较'))}</strong>：${esc(comparison.reason)}${comparison.targetVersion ? ` · v${esc(comparison.targetVersion)}` : ''}</p>
       ${comparison.targetQuote ? `<p class="content-text">${esc(comparison.targetQuote)}</p>` : ''}
-      ${comparison.coverage?.truncated || comparison.coverage?.unavailable ? `<p class="note">${esc(T('cognition.formation_comparison_partial', '比较覆盖尚不完整，不能据此自动新增或覆盖。'))}</p>` : ''}` : '';
+      ${comparison.coverage?.truncated || comparison.coverage?.unavailable ? `<p class="note">${esc(T('cognition.formation_comparison_partial', '比较覆盖尚不完整，不能据此自动新增或覆盖。'))}</p>` : ''}${relatedHtml}` : '';
     const chainHtml = improvementChainBlock(candidate);
     // 确认时撞版本冲突的处置块：就地说明"没生效"、按当前在用版
     // 重摆差异、给「按当前版本重新确认」。它只描述这一次确认的事实，不改变候选的

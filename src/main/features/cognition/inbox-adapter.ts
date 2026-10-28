@@ -35,6 +35,7 @@ import {
 } from '../recall/cleanup-report-service';
 import {
   decideInspectionFinding,
+  dismissedInspectionFindings,
   listInspectionRuns,
   pendingInspectionFindings,
   readInspectionSettings,
@@ -342,10 +343,10 @@ export async function resolveCognitionInboxItem(
     if (action === 'keep' || action === 'merge') {
       const targetAssetId = typeof input.targetAssetId === 'string' ? input.targetAssetId : '';
       if (!safeId(targetAssetId)) throw inboxResolveError('invalid_item_id', `选边/合并需要合法的目标资产编号，收到：${targetAssetId || '(空)'}`);
-      const [runs, settings] = await Promise.all([listInspectionRuns(userId, 1), readInspectionSettings(userId)]);
+      const [runs, settings] = await Promise.all([listInspectionRuns(userId, 10), readInspectionSettings(userId)]);
       const finding = pendingInspectionFindings(runs, settings.dismissedFindingKeys, settings.deferredFindingKeys)
         .find((entry) => entry.key === key);
-      if (!finding) throw inboxResolveError('unsupported_item_kind', '这条巡检发现已经不在最新一轮里了（可能刚被处置或刷新）。');
+      if (!finding) throw inboxResolveError('unsupported_item_kind', '这条巡检发现已经不在待处理列表里了（可能刚被处置或刷新）。');
       if (!finding.assetIds.includes(targetAssetId)) {
         throw inboxResolveError('invalid_item_id', `目标资产不在本条发现的名单里：${targetAssetId}`);
       }
@@ -485,7 +486,7 @@ export async function listCognitionInbox(userId: string): Promise<CognitionInbox
     });
 
   const pendingInspectionItems = await Promise.all([
-    listInspectionRuns(userId, 1),
+    listInspectionRuns(userId, 10),
     readInspectionSettings(userId),
   ])
     .then(([runs, settings]) => pendingInspectionFindings(runs, settings.dismissedFindingKeys, settings.deferredFindingKeys))
@@ -604,4 +605,34 @@ export async function listCognitionInbox(userId: string): Promise<CognitionInbox
     skillUpgradeRejectedAssetIds,
     skillUpgradeUnknownAssetIds,
   });
+}
+
+export interface ResolvedInspectionInboxItem {
+  id: string;
+  kind: 'inspection_finding';
+  findingCategory: 'duplicate' | 'outdated' | 'conflict';
+  assetIds: string[];
+  title: string;
+  detail: string;
+  at: string;
+  status: 'dismissed';
+}
+
+/** Already dismissed inspection findings for the processed view. The pending
+ * read口 deliberately stays pending-only; this is a separate, read-only list. */
+export async function listResolvedInspectionFindings(userId: string): Promise<ResolvedInspectionInboxItem[]> {
+  const [runs, settings] = await Promise.all([
+    listInspectionRuns(userId, 10),
+    readInspectionSettings(userId),
+  ]);
+  return dismissedInspectionFindings(runs, settings.dismissedFindingKeys).map(finding => ({
+    id: `inspection:${finding.key}`,
+    kind: 'inspection_finding' as const,
+    findingCategory: finding.category,
+    assetIds: finding.assetIds,
+    title: finding.title,
+    detail: finding.detail,
+    at: finding.at,
+    status: 'dismissed' as const,
+  }));
 }

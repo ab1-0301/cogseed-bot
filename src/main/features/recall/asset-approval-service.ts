@@ -20,6 +20,7 @@ import * as path from 'node:path';
 
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
+import { fileEditLock } from '../../util/locks';
 import { recallJsonRecordPath } from './paths';
 import { appendRecallJsonlRecord, listRecallJsonlRecords, readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import { contentPurgedError, purgedOrganizationRecord } from './organization-content-lifecycle';
@@ -485,6 +486,16 @@ export async function decideAssetChangeProposal(
     if (error instanceof ProposalAlreadyDecidedError) return alreadyDecided(error.decidedState);
     throw error;
   }
+
+  // Queue on the asset file alone. Holding the cognition transition while
+  // that file is busy blocks the rejection that should win this race.
+  const assetPath = recallJsonRecordPath(userId, 'ability-assets', proposal.assetId);
+  let preempted: AssetApprovalState | undefined;
+  await fileEditLock(assetPath).runExclusive(async () => {
+    const latest = await readAssetChangeProposal(userId, proposalId);
+    if (latest && DECIDED_STATES.has(latest.state)) preempted = latest.state;
+  });
+  if (preempted) return alreadyDecided(preempted);
 
   // 标签是整组替换，但标签更新不 bump 内容版本：只靠 expectedVersion 时，
   // 提议后有人改了标签也发现不了。把提议时的标签作为写锁内的 CAS 基线；

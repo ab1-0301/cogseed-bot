@@ -8,18 +8,29 @@
     if (readError || !snapshot) return { state: 'unknown' };
     const sweep = snapshot.sweep || {};
     const result = sweep.lastResult;
-    if (snapshot.runtime && snapshot.runtime.running) return { state: 'running', at: snapshot.runtime.startedAt };
-    if (snapshot.budget?.failureGuard?.held) return { state: 'failure_held', at: result?.finishedAt };
-    if (['stopped', 'budget_held', 'failure_held'].includes(sweep.phase)) return { state: sweep.phase, at: result?.finishedAt };
-    if (!result) return { state: 'never' };
+    const base = {
+      at: result?.finishedAt || sweep.lastRunAt,
+      reviewDay: typeof result?.reviewDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(result.reviewDay) ? result.reviewDay : '',
+      scanned: Math.max(0, Number(result?.scanned) || 0),
+      queued: Math.max(0, Number(result?.queued) || 0),
+      failed: Math.max(0, Number(result?.failed) || 0),
+      deferred: Math.max(0, Number(result?.deferred) || 0),
+    };
+    const windowState = snapshot.window?.state;
+    if (snapshot.runtime && snapshot.runtime.running) return { ...base, state: 'running', at: snapshot.runtime.startedAt };
+    if (sweep.phase === 'partial_complete') return { ...base, state: 'partial_complete' };
+    if (windowState === 'missed') return { ...base, state: 'missed' };
+    if (windowState === 'scheduled') return { ...base, state: 'scheduled' };
+    if (windowState === 'failure_held') return { ...base, state: 'failure_held' };
+    if (windowState === 'stopped') return { ...base, state: 'stopped' };
+    if (windowState === 'error') return { ...base, state: 'failed' };
+    if (windowState === 'completed') return { ...base, state: 'completed' };
+    if (snapshot.budget?.failureGuard?.held) return { ...base, state: 'failure_held' };
+    if (['stopped', 'budget_held', 'failure_held'].includes(sweep.phase)) return { ...base, state: sweep.phase };
+    if (!result) return { ...base, state: 'never' };
     return {
+      ...base,
       state: sweep.phase === 'failed' || result.error || Number(result.failed) > 0 || Number(sweep.stock?.failed) > 0 ? 'failed' : 'completed',
-      at: result.finishedAt || sweep.lastRunAt,
-      reviewDay: typeof result.reviewDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(result.reviewDay) ? result.reviewDay : '',
-      scanned: Math.max(0, Number(result.scanned) || 0),
-      queued: Math.max(0, Number(result.queued) || 0),
-      failed: Math.max(0, Number(result.failed) || 0),
-      deferred: Math.max(0, Number(result.deferred) || 0),
     };
   }
 
@@ -46,7 +57,12 @@
   let picker = null;
   let pickerError = '';
   let pendingModel = '';
+  let modelDrag = null;
   let autoApprovalSaving = false;
+  let windowSaving = false;
+  let windowError = '';
+  let windowInvalid = false;
+  let windowDraft = null;
   function supportsAutoApproval() {
     return !NS.store.captureModelError && !!NS.store.captureSettings
       && NS.store.captureCapabilities?.autoApproval === true;
@@ -138,13 +154,13 @@
   }
   // Shared card shell; only the model identity, status and actions are page-owned.
   // The title button stretches its native click target over interactive cards.
-  function modelCard({ title, provider, label, icon = 'cpu', status = '', actions = '', action = null, note = '' }) {
+  function modelCard({ title, provider, label, icon = 'cpu', status = '', actions = '', action = null, note = '', leading = '' }) {
     const { esc } = NS;
     const heading = action ? window.uiButton({ label: title, role: 'ghost', className: 'ca-nightly-model-hit', ...action })
       : `<strong class="ca-nightly-model-name">${esc(title)}</strong>`;
     return window.uiCard({ tag: 'div', className: 'ca-nightly-model-card', readonly: !action,
       attrs: { 'aria-label': label, ...(action ? {} : { 'data-readonly': 'true' }) },
-      bodyHtml: `<span class="ui-resource-card__icon">${window.uiIconHtml(icon)}</span><div class="ca-nightly-model-copy">${heading}<span class="ca-nightly-model-provider">${esc(provider)}</span>${note ? `<span class="ca-nightly-model-note">${esc(note)}</span>` : ''}</div><div class="ca-nightly-model-trailing">${status}${actions}</div>`,
+      bodyHtml: `${leading}<span class="ui-resource-card__icon">${window.uiIconHtml(icon)}</span><div class="ca-nightly-model-copy">${heading}<span class="ca-nightly-model-provider">${esc(provider)}</span>${note ? `<span class="ca-nightly-model-note">${esc(note)}</span>` : ''}</div><div class="ca-nightly-model-trailing">${status}${actions}</div>`,
     });
   }
   function modelControls() {
@@ -159,11 +175,15 @@
     const rows = models.map((item, index) => {
       const role = index === 0 ? T('cognition.settings_nightly_model_first', '首选模型')
         : T('cognition.settings_nightly_model_backup', '备用 {number}', { number: String(index) });
-      const action = (key, fallback, icon, act, disabled = blocked) => window.uiIconButton({ icon, label: T(key, fallback), size: 'sm', disabled,
+      const action = (key, fallback, icon, act, disabled = blocked) => window.uiIconButton({ icon, label: `${T(key, fallback)} · ${modelIdentity(item).title}`, size: 'sm', disabled,
         attrs: { 'data-act': act, 'data-index': String(index) } });
-      const actions = selected.length ? `<div class="actions">${action('cognition.settings_nightly_model_up', '上移', 'chevron-up', 'nightly-model-up', blocked || index === 0)}${action('cognition.settings_nightly_model_down', '下移', 'chevron-down', 'nightly-model-down', blocked || index === models.length - 1)}${action('cognition.settings_nightly_model_remove', '移除', 'x', 'nightly-model-remove')}</div>` : '';
-      return `<li>${modelCard({ ...modelIdentity(item), label: item.label, note: modelNote(item),
-        status: window.uiStatusPill({ label: role, tone: 'neutral' }), actions })}</li>`;
+      const sortable = selected.length > 1 && !blocked;
+      const leading = selected.length > 1 ? window.uiIconButton({ icon: 'grip-vertical', size: 'sm', className: 'ca-model-sort-handle', disabled: blocked,
+        label: T('cognition.settings_nightly_model_drag_label', '拖动或按上下键调整 {model} 顺序', { model: modelIdentity(item).title }),
+        attrs: { 'data-model-sort-handle': '', 'data-model-key': keyOf(item), 'data-index': String(index) } }) : '';
+      const actions = selected.length ? `<div class="actions">${action('cognition.settings_nightly_model_remove', '移除', 'x', 'nightly-model-remove')}</div>` : '';
+      return `<li data-model-sort-index="${index}"${sortable ? ' draggable="true"' : ''}>${modelCard({ ...modelIdentity(item), label: item.label, note: modelNote(item),
+        status: window.uiStatusPill({ label: role, tone: 'neutral' }), actions, leading })}</li>`;
     }).join('');
     const state = catalog.status === 'error' ? T('cognition.settings_nightly_model_error', '模型列表读取失败，已保存的顺序保持不变。')
       : catalog.status !== 'ready' ? T('cognition.settings_nightly_model_loading', '正在读取系统模型列表…')
@@ -172,19 +192,16 @@
         NS.store.captureModel?.channel === 'cli' ? '未配置系统模型，将使用可用的本地助手；具体模型由本地助手决定。'
           : NS.store.captureModel?.apiConfigured ? '未配置系统模型，将使用环境变量配置的模型。' : '系统中没有可选模型。') : '';
     const addLabel = T('cognition.settings_nightly_model_add_row', '添加模型');
-    const add = modelCard({ title: addLabel,
-      provider: T('cognition.settings_nightly_model_add_source', '从设置中选择已配置的模型'), label: addLabel, icon: 'plus',
-      actions: window.uiIconHtml('chevron-right', 'ca-nightly-model-chevron'),
-      action: { disabled: blocked || catalog.status !== 'ready' || !catalog.models.length || models.length >= 32,
-        attrs: { 'data-act': 'nightly-model-add', 'aria-haspopup': 'dialog' } } });
-    const body = `<div class="ca-nightly-model-controls"${saving ? ' aria-busy="true"' : ''}>
-      <ol class="ca-nightly-model-list">${rows}<li>${add}</li></ol>
-      <p class="note">${esc(T('cognition.settings_nightly_model_hint', '按列表顺序调用，前一个模型重试后仍不可用时尝试下一个。'))}</p>
+    const add = window.uiButton({ label: addLabel, icon: 'plus', size: 'sm',
+      disabled: blocked || catalog.status !== 'ready' || !catalog.models.length || models.length >= 32,
+      attrs: { 'data-act': 'nightly-model-add', 'aria-haspopup': 'dialog' } });
+    return `<section class="ca-nightly-model-controls"${saving ? ' aria-busy="true"' : ''}>
+      <div class="ca-advanced-section-head"><div class="ca-advanced-heading"><span class="ca-advanced-icon" aria-hidden="true">${window.uiIconHtml('cpu')}</span><div><h4>${esc(T('cognition.settings_nightly_model_title', '夜间发现模型'))}</h4><p class="note">${esc(T(selected.length ? 'cognition.settings_nightly_model_custom' : 'cognition.settings_nightly_model_system', selected.length ? '使用夜间专用顺序' : '跟随系统首个模型'))}</p></div></div><p class="note ca-model-order-hint">${esc(T('cognition.settings_nightly_model_hint', '按列表顺序调用，前一个模型重试后仍不可用时尝试下一个。'))}</p></div>
+      ${rows ? `<ol class="ca-nightly-model-list">${rows}</ol>` : ''}
+      <div class="ca-model-footer"><div class="actions">${add}${catalog.status === 'error' ? button('cognition.settings_nightly_model_retry', '重试读取', 'nightly-model-retry', undefined, saving) : ''}</div>${selected.length ? button('cognition.settings_nightly_model_reset', '恢复跟随系统', 'nightly-model-reset') : ''}</div>
       ${state ? `<p class="note" role="status">${esc(state)}</p>` : ''}
       ${saving ? `<p class="note" role="status">${esc(T('cognition.settings_nightly_model_saving', '正在保存…'))}</p>` : ''}
-      <div class="actions">${selected.length ? button('cognition.settings_nightly_model_reset', '恢复跟随系统', 'nightly-model-reset') : ''}${catalog.status === 'error' ? button('cognition.settings_nightly_model_retry', '重试读取', 'nightly-model-retry', undefined, saving) : ''}</div>
-    </div>`;
-    return `<div class="ca-model-fold-slot" data-settings-disclosure="nightly-model"><details class="settings-model-form__advanced ca-model-fold"><summary><span>${esc(T('cognition.settings_nightly_model_title', '夜间发现模型'))}</span><span class="note ca-model-fold-meta">${esc(T(selected.length ? 'cognition.settings_nightly_model_custom' : 'cognition.settings_nightly_model_system', selected.length ? '使用夜间专用顺序' : '跟随系统首个模型'))}</span></summary>${body}</details></div>`;
+    </section>`;
   }
   function pickerBody() {
     const { T, esc } = NS;
@@ -218,6 +235,72 @@
     renderPicker();
     try { await NS.actions.updateCaptureSettings({ modelCandidates: selected.map(item => ({ provider: item.provider, model: item.model })) }); }
     finally { saving = false; NS.notify(); }
+  }
+  function clearModelDrag(root) {
+    modelDrag = null;
+    root?.querySelectorAll?.('[data-model-sort-index]')?.forEach(row => row.classList.remove('is-dragging', 'is-drop-before', 'is-drop-after'));
+  }
+  function focusModelHandle(root, key) {
+    Array.from(root?.querySelectorAll?.('[data-model-sort-handle]') || []).find(node => node.dataset.modelKey === key)?.focus();
+  }
+  async function moveModel(sourceKey, targetKey, after, root, expectedOrder) {
+    if (saving || NS.store.captureModelError || !NS.store.captureSettings) return;
+    const selected = candidates();
+    const order = selected.map(keyOf);
+    if (expectedOrder && JSON.stringify(order) !== JSON.stringify(expectedOrder)) return;
+    const from = order.indexOf(sourceKey);
+    const target = order.indexOf(targetKey);
+    if (from < 0 || target < 0 || from === target) return;
+    const [moved] = selected.splice(from, 1);
+    const targetIndex = selected.findIndex(item => keyOf(item) === targetKey);
+    selected.splice(targetIndex + (after ? 1 : 0), 0, moved);
+    if (JSON.stringify(selected.map(keyOf)) === JSON.stringify(order)) return;
+    try { await saveModels(selected); }
+    catch { await NS.alertUser(NS.T('cognition.settings_nightly_model_save_error', '未能保存模型列表，请重试。')); }
+    finally { focusModelHandle(root, sourceKey); }
+  }
+  function modelDragStart(event, root) {
+    const row = event.target?.closest?.('[data-model-sort-index]');
+    const selected = candidates();
+    const index = Number(row?.dataset.modelSortIndex);
+    if (!row?.draggable || saving || NS.store.captureModelError || !Number.isInteger(index) || !selected[index]) return;
+    modelDrag = { key: keyOf(selected[index]), order: selected.map(keyOf) };
+    row.classList.add('is-dragging');
+    if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', 'cogseed-model-order'); }
+  }
+  function modelDragOver(event, root) {
+    if (!modelDrag) return;
+    const row = event.target?.closest?.('[data-model-sort-index]');
+    if (!row || !root?.contains?.(row)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    root.querySelectorAll('[data-model-sort-index]').forEach(node => node.classList.remove('is-drop-before', 'is-drop-after'));
+    const targetIndex = Number(row.dataset.modelSortIndex);
+    const sourceIndex = modelDrag.order.indexOf(modelDrag.key);
+    if (targetIndex !== sourceIndex) row.classList.add(sourceIndex < targetIndex ? 'is-drop-after' : 'is-drop-before');
+  }
+  async function modelDrop(event, root) {
+    if (!modelDrag) return;
+    const row = event.target?.closest?.('[data-model-sort-index]');
+    if (!row || !root?.contains?.(row)) { clearModelDrag(root); return; }
+    event.preventDefault();
+    const drag = modelDrag;
+    const selected = candidates();
+    const target = selected[Number(row.dataset.modelSortIndex)];
+    const after = drag.order.indexOf(drag.key) < Number(row.dataset.modelSortIndex);
+    clearModelDrag(root);
+    if (target) await moveModel(drag.key, keyOf(target), after, root, drag.order);
+  }
+  async function modelSortKeydown(event, root) {
+    if (event.isComposing || event.keyCode === 229 || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    const handle = event.target?.closest?.('[data-model-sort-handle]');
+    if (!handle || handle.disabled) return;
+    const selected = candidates();
+    const from = selected.findIndex(item => keyOf(item) === handle.dataset.modelKey);
+    const direction = event.key === 'ArrowUp' ? -1 : 1;
+    const target = selected[from + direction];
+    event.preventDefault();
+    if (from >= 0 && target) await moveModel(keyOf(selected[from]), keyOf(target), direction > 0, root);
   }
   async function openModelPicker(root) {
     if (picker || catalog.status !== 'ready') return;
@@ -271,5 +354,139 @@
     else { ++catalogRead; catalog.status = 'idle'; }
   });
   window.addEventListener?.('i18n-change', renderPicker);
-  NS.assetSettings = { discoveryStatus, captureDisclosures, restoreDisclosures, loadModels, modelControls, modelAction, supportsAutoApproval, autoApprovalControls, toggleAutoApproval, settingCard };
+  function timezoneLabel() {
+    try {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      const offset = -new Date().getTimezoneOffset();
+      const sign = offset >= 0 ? '+' : '-';
+      const absolute = Math.abs(offset);
+      const formatted = `UTC${sign}${String(Math.floor(absolute / 60)).padStart(2, '0')}:${String(absolute % 60).padStart(2, '0')}`;
+      return zone ? `${zone}（${formatted}）` : formatted;
+    } catch {
+      return '';
+    }
+  }
+
+  function windowControls() {
+    const { T, esc } = NS;
+    const settings = NS.store.captureSettings || {};
+    const windowState = NS.store.captureStats?.window || {};
+    const known = !NS.store.captureModelError && !!NS.store.captureSettings;
+    const disabled = windowSaving || !known;
+    const start = windowDraft?.start ?? settings.nightlyStart ?? (known ? '02:00' : '');
+    const end = windowDraft?.end ?? settings.nightlyEnd ?? (known ? '06:00' : '');
+    const stateLabels = {
+      running: T('cognition.settings_window_state_running', '运行中'),
+      scheduled: T('cognition.settings_window_state_scheduled', '等待运行'),
+      completed: T('cognition.settings_window_state_completed', '上次运行已完成'),
+      stopped: T('cognition.settings_window_state_stopped', '上次运行已停止'),
+      partial: T('cognition.settings_discovery_partial', '部分完成'),
+      failure_held: T('cognition.settings_window_state_failure', '模型异常，运行暂停'),
+      missed: T('cognition.settings_window_state_missed', '上次窗口未运行'),
+      error: T('cognition.settings_window_state_error', '上次运行有失败'),
+      unknown: T('cognition.settings_window_state_unknown', '状态未知'),
+    };
+    const stateLabel = known ? stateLabels[windowState.state] || stateLabels.unknown : stateLabels.unknown;
+    const tone = windowState.state === 'completed' ? 'success'
+      : ['running', 'failure_held', 'missed', 'partial', 'error'].includes(windowState.state) ? 'attention' : 'neutral';
+    const next = windowState.nextRunAt ? new Date(windowState.nextRunAt) : null;
+    const nextText = windowState.withinWindow
+      ? T('cognition.settings_window_due', '本次窗口内，可立即扫描。')
+      : next && !Number.isNaN(next.getTime())
+        ? T('cognition.settings_window_next', '下次自动运行：{time}', { time: next.toLocaleString() })
+        : T('cognition.settings_window_next_unknown', '下次运行时间待核对。');
+    const field = (labelKey, fallback, name, value) => `<label class="ca-window-field"><span>${esc(T(labelKey, fallback))}</span>${window.uiInput({
+      id: `ca-window-${name}`, type: 'time', value, disabled, invalid: windowInvalid,
+      ...(windowError ? { describedBy: 'ca-window-error' } : {}),
+      attrs: { 'data-window-field': name, 'aria-label': T(labelKey, fallback) },
+    })}</label>`;
+    return `<section class="ca-advanced-window" data-advanced-window>
+      <div class="ca-advanced-window-head"><div class="ca-advanced-heading"><span class="ca-advanced-icon" aria-hidden="true">${window.uiIconHtml('clock')}</span><h4>${esc(T('cognition.settings_window_title', '每日运行窗口'))}</h4></div><div class="ca-window-head-meta"><p class="note">${esc(T('cognition.settings_window_timezone', '当前时区：{zone}；跟随系统。', {
+        zone: timezoneLabel() || T('cognition.settings_window_timezone_unknown', '系统时区'),
+      }))}</p>${known && windowState.state === 'completed' ? '' : window.uiStatusPill({ label: stateLabel, tone: known ? tone : 'neutral' })}</div></div>
+      <p class="note">${esc(T('cognition.settings_window_hint', '窗口内启动；应用需运行；错过不补扫；中断的范围下一窗口续接。'))}</p>
+      <div class="ca-window-fields">${field('cognition.settings_window_start', '开始时间', 'start', start)}${field('cognition.settings_window_end', '结束时间', 'end', end)}</div>
+      <p class="note" id="ca-window-error" role="alert" data-window-error ${windowError ? '' : 'hidden'}>${esc(windowError)}</p>
+      <div class="ca-window-footer"><p class="note">${esc(known ? nextText : T('cognition.settings_window_next_unknown', '下次运行时间待核对。'))}</p><div class="actions ca-window-actions">${window.uiButton({
+        label: T('cognition.settings_window_reset', '恢复默认'), size: 'sm', disabled,
+        attrs: { 'data-act': 'nightly-window-reset' },
+      })}${window.uiButton({
+        label: windowSaving ? T('cognition.settings_window_saving', '保存中…') : T('cognition.settings_window_save', '保存'),
+        role: 'primary', size: 'sm', disabled, attrs: { 'data-act': 'nightly-window-save' },
+      })}</div></div>
+    </section>`;
+  }
+
+  function advancedControls() {
+    const { T, esc } = NS;
+    return `<section class="ca-advanced-card" data-settings-disclosure="advanced">
+      <details class="settings-model-form__advanced">
+        <summary><span>${esc(T('cognition.settings_advanced_features', '高级功能'))}</span><span class="note ca-model-fold-meta">${esc(T('cognition.settings_advanced_meta', '模型顺序与每日运行窗口'))}</span></summary>
+        <div class="ca-setting-body ca-advanced-body">${modelControls()}${windowControls()}</div>
+      </details>
+    </section>`;
+  }
+
+  async function saveWindow(startValue, endValue, successMessage) {
+    const { T } = NS;
+    const start = String(startValue || '').trim();
+    const end = String(endValue || '').trim();
+    const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+    if (!timePattern.test(start) || !timePattern.test(end)) {
+      windowInvalid = true;
+      windowError = T('cognition.settings_window_invalid', '请填写 HH:mm 格式的时间。');
+      NS.notify();
+      return;
+    }
+    if (start === end) {
+      windowInvalid = true;
+      windowError = T('cognition.settings_window_same', '开始和结束时间不能相同，请调整其中一个。');
+      NS.notify();
+      return;
+    }
+    windowSaving = true;
+    windowError = '';
+    windowInvalid = false;
+    NS.notify();
+    try {
+      await NS.actions.updateCaptureSettings({ nightlyStart: start, nightlyEnd: end }, { silent: true });
+      windowDraft = null;
+      NS.toast(successMessage || T('cognition.settings_window_saved', '已保存，下一轮生效。'), 'success');
+    } catch {
+      windowError = T('cognition.settings_window_save_failed', '未能保存时间，请重试。');
+    } finally {
+      windowSaving = false;
+      NS.notify();
+    }
+  }
+
+  async function windowAction(action, el, root) {
+    if (windowSaving || NS.store.captureModelError || !NS.store.captureSettings) return;
+    const container = root || el?.closest?.('.ca-advanced-card') || (typeof document !== 'undefined' ? document : null);
+    const read = name => container?.querySelector?.(`[data-window-field="${name}"]`)?.value ?? windowDraft?.[name];
+    if (action === 'nightly-window-reset') {
+      await saveWindow('02:00', '06:00', NS.T('cognition.settings_window_reset_done', '已恢复默认，下一轮生效。'));
+      return;
+    }
+    if (action === 'nightly-window-save') {
+      windowDraft = { start: String(read('start') ?? ''), end: String(read('end') ?? '') };
+      await saveWindow(windowDraft.start, windowDraft.end);
+    }
+  }
+
+  function windowInput(event) {
+    const field = String(event?.target?.dataset?.windowField || '');
+    if (field !== 'start' && field !== 'end') return;
+    windowDraft = { ...(windowDraft || {}), [field]: String(event.target.value || '') };
+    windowError = '';
+    windowInvalid = false;
+    const group = event.target.closest?.('[data-advanced-window]');
+    group?.querySelectorAll?.('[data-window-field]')?.forEach(input => { input.removeAttribute('aria-invalid'); input.removeAttribute('aria-describedby'); });
+    const node = group?.querySelector?.('[data-window-error]');
+    if (node) { node.textContent = ''; node.hidden = true; }
+  }
+
+  NS.assetSettings = { discoveryStatus, captureDisclosures, restoreDisclosures, loadModels, modelControls, modelAction,
+    modelDragStart, modelDragOver, modelDrop, clearModelDrag, modelSortKeydown,
+    supportsAutoApproval, autoApprovalControls, toggleAutoApproval, settingCard, advancedControls, windowControls, windowAction, windowInput };
 })();

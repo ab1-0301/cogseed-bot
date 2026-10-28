@@ -163,7 +163,7 @@ async function verifyCurrentCaptureSourceDigest(userId: string, proof: RecallCap
 
 /** New writes require a persisted candidate from the completed nightly extraction. */
 export async function verifyCaptureProvenanceForPromotion(
-  userId: string, candidate: Pick<RecallCandidateRecord, 'id' | 'ownerId' | 'status' | 'captureProvenance' | 'sourceRefs' | 'evidenceRefs'>,
+  userId: string, candidate: Pick<RecallCandidateRecord, 'id' | 'ownerId' | 'status' | 'captureProvenance' | 'sourceRefs' | 'evidenceRefs' | 'formationComparison'>,
 ): Promise<RecallCaptureProvenance> {
   if (candidate.ownerId !== userId || !safeId(candidate.id) || candidate.status === 'confirmed'
     || ['rejected', 'ignored', 'expired', 'integrated'].includes(candidate.status)) {
@@ -173,6 +173,25 @@ export async function verifyCaptureProvenanceForPromotion(
   // nightly user evidence can establish formation authority.
   const proof = await verifyFormation(userId, candidate.captureProvenance, [...candidate.sourceRefs, ...candidate.evidenceRefs], candidate.id);
   await verifyCurrentCaptureSourceDigest(userId, proof);
+  if (candidate.formationComparison?.relatedAssets?.length) {
+    const capture = await readRecallJsonRecord(userId, 'captures', proof.captureId);
+    const scope = (capture?.formationCheckpoint as { sourceScope?: { projectId?: string; workspaceId?: string; conversationKind?: string } } | undefined)?.sourceScope;
+    const conversation = typeof capture?.conversationId === 'string'
+      ? await (await import('../chats')).getConversation(userId, capture.conversationId) : undefined;
+    const currentScope = { projectId: conversation?.project_id || undefined, workspaceId: conversation?.space_id || undefined,
+      conversationKind: conversation?.kind || undefined };
+    if (!scope || !conversation || JSON.stringify(scope) !== JSON.stringify(currentScope))
+      throw Object.assign(new Error('related comparison scope changed'), { code: 'baseline_changed' });
+    const pool = await (await import('./capture-existing-assets')).loadCaptureExistingAssetPool(userId, { sourceScope: scope });
+    try {
+      const { validateFormationComparison } = await import('./formation-comparison');
+      const { coverage: _coverage, ...comparison } = candidate.formationComparison;
+      validateFormationComparison(comparison, pool.entries.map(item => item.snapshot),
+        { total: pool.total, selected: pool.entries.length, truncated: false, unavailable: pool.unavailable }, { allowReferenceOnly: true });
+    } catch {
+      throw Object.assign(new Error('related comparison baseline changed'), { code: 'baseline_changed' });
+    }
+  }
   if (!candidate.evidenceRefs.length
     || !proof.valueJudgment.evidence.some(item => candidate.evidenceRefs.some(ref => ref.kind === 'conversation'
       && ref.subtype === 'message' && ref.id === item.sourceId && ref.degraded !== true))) {

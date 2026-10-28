@@ -16,6 +16,20 @@ const asset = {
 };
 
 describe('资产目录视图', () => {
+  it('页面说明出现在对应页头，不在正文重复', () => {
+    const cases = [
+      ['overview', '查找已保存的内容，理解依据，再决定如何使用。', '启用不代表所有任务自动使用'],
+      ['activity', '集中浏览建议，逐项核对后处理。', '保存不代表任务已采用。'],
+      ['settings', '从对话中发现新认知，整理已有认知与本体；在认知生长查看建议和处理结果。', ''],
+    ];
+    for (const [name, description, removed] of cases) {
+      const header = vi.fn(({ title, meta }) => `<header><h1>${title}</h1><span>${meta || ''}</span></header>`);
+      const html = loadCognitionAssets({}, { name }, { uiPageHeader: header }).render();
+      expect(header).toHaveBeenCalledWith(expect.objectContaining({ meta: description }));
+      expect(html.split(description)).toHaveLength(2);
+      if (removed) expect(html).not.toContain(removed);
+    }
+  });
   it('后台刷新和切页保留可交互页签节点，角标变化不替换整排导航', () => {
     const loaded = loadCognitionAssets({}, { name: 'overview' });
     const items = new Map(['tree', 'overview', 'ontology', 'review', 'activity', 'settings'].map(id => [id, { innerHTML: '', classList: { toggle: vi.fn() } }]));
@@ -67,14 +81,14 @@ describe('资产目录视图', () => {
     loaded.ns.router.go({ name: 'ontology', moduleId: 'module-a' });
     expect(loaded.store.route).toMatchObject({ name: 'ontology', moduleId: 'module-a' });
   });
-  it('系统活动不铺开本体底层保存日志，保存仍不表示采用', () => {
+  it('系统活动不铺开本体底层保存日志', () => {
     const html = renderCognition({ name: 'activity', activityDone: '1' }, { ontologySnapshot: { records: {}, history: [{ recordedAt: '2026-10-07T00:00:00Z', intent: 'correct', after: {
       id: 'entity-a', kind: 'entity', moduleId: 'module-a', name: '历史人物', version: 3, source: { label: '原始依据' },
     } }] } });
     expect(html).not.toContain('历史人物');
     expect(html).not.toContain('data-id="ontology:entity-a@3"');
     expect(html).not.toContain('实际采用');
-    expect(html).toContain('保存不代表任务已采用');
+    expect(html).not.toContain('保存不代表任务已采用');
   });
   it('正式资产读取失败保留缓存并提供重试，本体读取状态不污染资产表格', () => {
     const html = renderCognition({ name: 'overview' }, { assets: [asset], assetsError: 'cannot read', ontologyError: 'unrelated ontology error' });

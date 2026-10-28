@@ -520,14 +520,18 @@ export function screenRecallCaptureValue(
     return { eligible: true, signals };
   }
 
-  // Local patterns may recognize explicit value; their absence is not evidence
-  // that a substantive user observation or decision has no future use. Admit
-  // the remaining declarative content to the existing summary/value stages,
-  // which must still establish original support and usefulness before extraction.
-  // Questions, one-off requests and failed attempts can contain reusable
-  // explanations, corrections or lessons. Only the subsequent complete-context
-  // value/grounding stages can decide that. Admission is never retention or
-  // permission to attribute an assistant's suggestion to the user.
+  // One-off requests and unanswered identity questions are not durable statements.
+  // An attached result can still be judged later; assistant keywords never are.
+  const fragments = nonTrivialUsers.flatMap(message => screeningUserFragments(message.text));
+  const ordinaryRequest = /^(?:解释一下这个方法|帮我生成这次活动的清单|这次报告用表格|继续|现在进展如何|谢谢|分析一下这份文件|这段代码为什么报错|今天吃什么)$/;
+  const identityQuestion = (fragment: string) => /[?？]/.test(fragment) && /(?:我的(?:名字|姓名|职业|部门|母语)|你记得我)/.test(fragment);
+  const hasArtifact = messages.some(message => (message.artifacts?.length || 0) > 0);
+  if (fragments.length && fragments.every(fragment => ordinaryRequest.test(normalized(fragment)))) {
+    return { eligible: false, signals: [], reason: 'low_reuse_value' };
+  }
+  if (!hasArtifact && fragments.length && fragments.every(identityQuestion)) {
+    return { eligible: false, signals: [], reason: 'low_reuse_value' };
+  }
   return { eligible: true, signals: ['substantive_exchange'] };
 }
 

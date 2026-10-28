@@ -128,7 +128,7 @@ describe('信息架构：六个顶级入口与深链归一', () => {
     expect(viewsSource).toContain('function viewOrganizeSettingsPage');
     expect(viewsSource).not.toContain('function sourceIssuesSection');
     expect(viewsSource).not.toContain('function taskFailedSection');
-    expect(renderPage('activity')).toContain('data-act="activity-tab"');
+    expect(renderPage('activity')).toContain('id="ca-activity-view-filter"');
   });
 
   it('旧路由/委托 case 已收敛，齿轮入口与设置页分流存在', () => {

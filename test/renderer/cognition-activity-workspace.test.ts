@@ -4,6 +4,35 @@ import { loadCognitionAssets } from './helpers/cognition-renderer';
 const candidate = (id: string, extra = {}) => ({ ...nightlyFormation(), id, summary: `建议 ${id}`, judgment: `长期内容 ${id}`, suggestedType: 'template', suggestedScope: 'general', status: 'pending_review', createdAt: `2026-10-11T0${id === 'a' ? 2 : 1}:00:00Z`, capabilities: { countsAsPending: true, canEdit: true, canPromote: true, canReject: true }, ...extra });
 const button = (act: string, id = '', card: any = null) => ({ dataset: { act, id }, disabled: false, getAttribute: () => null, setAttribute: vi.fn(), removeAttribute: vi.fn(), closest: () => card });
 describe('系统活动列表与逐项审核', () => {
+  it('筛选器保留草稿保护，并按状态和类型切换', async () => {
+    const loaded = loadCognitionAssets({ candidates: [candidate('a'), candidate('b')] }, { name: 'activity' });
+    const html = loaded.render();
+    expect(html.indexOf('id="ca-activity-query"')).toBeLessThan(html.indexOf('id="ca-activity-view-filter"'));
+    expect(html.indexOf('id="ca-activity-kind-filter"')).toBeLessThan(html.indexOf('data-act="refresh"'));
+    expect(html).toContain('全部类型 2');
+    await loaded.ns.activityController.handleClick(button('activity-select', 'candidate:a'));
+    const card = { dataset: { candId: 'a', candType: 'template' } };
+    loaded.ns.activityController.handleInput({ target: { dataset: { f: 'judgment' }, value: '草稿正文', closest: () => card } });
+    const api = { setValue: vi.fn(), destroy: vi.fn() };
+    const filters = { querySelector: () => ({ _uiSelectApi: api }) };
+    const root = { querySelectorAll: () => [], querySelector: (selector: string) => selector === '[data-activity-selects]' ? filters : null };
+    let callbacks: Record<string, (value: string) => Promise<void>> = {};
+    loaded.window._aiSelectMount = vi.fn();
+    loaded.window.hydrateUiFormSelects = (_root: unknown, handlers: typeof callbacks) => { callbacks = handlers; return [api]; };
+    loaded.ns.activityController.hydrateFilters(root);
+    loaded.ns.router.go = vi.fn();
+    loaded.ns.confirmUser = vi.fn(async () => false);
+    await callbacks['ca-activity-view-filter']('done');
+    expect(api.setValue).toHaveBeenCalledWith('attention');
+    expect(loaded.ns.router.go).not.toHaveBeenCalled();
+    loaded.ns.confirmUser = vi.fn(async () => true);
+    await callbacks['ca-activity-view-filter']('done');
+    expect(loaded.ns.router.go).toHaveBeenCalledWith(expect.objectContaining({ activityView: 'done', activityDone: '1', activityPage: '', activityQuery: '' }), { replace: true });
+    await callbacks['ca-activity-kind-filter']('organize');
+    expect(loaded.ns.router.go).toHaveBeenLastCalledWith(expect.objectContaining({ activityFilter: 'organize', activityPage: '' }), { replace: true });
+    loaded.ns.activityController.closeFilters();
+    expect(api.destroy).toHaveBeenCalledOnce();
+  });
   it('进入时只显示列表，点开后修改入口与确认操作在固定底栏，并保留 50 条分页', async () => {
     const loaded = loadCognitionAssets({ candidates: Array.from({ length: 55 }, (_, i) => candidate(String(i))) }, { name: 'activity' });
     const html = loaded.render();
@@ -131,7 +160,7 @@ describe('系统活动列表与逐项审核', () => {
     expect(failed).toContain('data-act="refresh"');
     expect(failed).not.toContain('前往整理');
     const done = loadCognitionAssets({ candidates: [] }, { name: 'activity', activityView: 'done' }).render();
-    expect(done).toContain('暂无已处理的认知变化');
+    expect(done).toContain('暂无已处理的建议');
     expect(done).not.toContain('前往整理');
     const linked = loadCognitionAssets({ candidates: [candidate('saved', { status: 'confirmed', promotedAssetId: 'asset-saved', capabilities: { isTerminal: true } })] }, { name: 'activity', candidateId: 'saved' }).render();
     expect(linked).toContain('ca-activity-detail');
@@ -383,5 +412,43 @@ describe('活动详情的真实处理记录', () => {
     expect(loaded.ns.activityModel().attention).toHaveLength(0);
     expect(loaded.store.candidates[0].capabilities.ineligibleReasons).toEqual(['evidence_missing']);
     expect(loaded.render()).not.toContain('data-act="cand-adopt-with-form"');
+  });
+  it('巡检发现进入需要关注，按类型筛选后可打开详情并保留、合并或稍后处理', async () => {
+    const item = {
+      id: 'inspection:duplicate:a+b', kind: 'inspection_finding', findingCategory: 'duplicate',
+      assetIds: ['a', 'b'], title: 'a+b', detail: '这两条看字面很像，要不要合并？',
+      actions: ['keep', 'merge', 'reject', 'defer'], urgency: 'low_disturbance',
+    };
+    const loaded = loadCognitionAssets({
+      candidates: [],
+      inbox: [item],
+      assets: [{ id: 'a', title: '资产甲', statement: '甲正文', version: '1' }, { id: 'b', title: '资产乙', statement: '乙正文', version: '2' }],
+    }, { name: 'activity' });
+    const html = loaded.render();
+    expect(html).toContain('资产甲 / 资产乙');
+    expect(html).toContain('id="ca-activity-kind-filter"');
+    expect(html).toContain('巡检发现 · 待处理');
+    await loaded.ns.activityController.handleClick(button('activity-select', 'inbox:inspection:duplicate:a+b'));
+    const detail = loaded.render();
+    expect(detail).toContain('保留这条');
+    expect(detail).toContain('合并到这条');
+    expect(detail).toContain('data-action="keep"');
+    expect(detail).toContain('data-target="a"');
+
+    loaded.ns.router.go = vi.fn();
+    await loaded.ns.activityController.handleClick(button('activity-filter', 'organize'));
+    expect(loaded.ns.router.go).toHaveBeenCalledWith(expect.objectContaining({ name: 'activity', activityFilter: 'organize' }), { replace: true });
+
+    const resolved = loadCognitionAssets({
+      candidates: [], inbox: [],
+      inboxResolved: [{
+        id: 'inspection:outdated:c', kind: 'inspection_finding', findingCategory: 'outdated',
+        assetIds: ['c'], title: 'c', detail: '超过 180 天没有更新', at: '2026-10-20T02:00:00Z', status: 'dismissed',
+      }],
+      assets: [{ id: 'c', title: '资产丙', statement: '丙正文', version: '1' }],
+    }, { name: 'activity', activityView: 'done', activityDone: '1' });
+    const doneHtml = resolved.render();
+    expect(doneHtml).toContain('资产丙');
+    expect(doneHtml).toContain('不再提醒');
   });
 });

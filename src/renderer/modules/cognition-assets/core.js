@@ -290,6 +290,11 @@
     ontologyError: '',
     candidates: [],
     assetApprovals: [],
+    /** Unified suggestion read model: candidates, approvals and inspection findings. */
+    inbox: [],
+    inboxResolved: [],
+    inboxGroups: [],
+    inboxError: '',
     /** 本体候选：与资产候选同页展示，读失败单独记错。 */
     captures: [],
     capturesError: '',
@@ -421,7 +426,7 @@
     async snapshot() {
       store.errors = [];
       // 事件驱动刷新与冷启动共用具名 BLOCK_FETCHERS，避免位置解构导致区块错配。
-      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'settings', 'captureStats', 'timeline'], true);
+      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox'], true);
       // 跨区块联动 stale（改复盘/沉淀/打标后回来别吃旧值）：按需加载器的
       // stale 守卫会跳过从未拉过的场景，这里只标记已存在的状态。
       if (store.improvementOutcomes) store.improvementOutcomes = { ...store.improvementOutcomes, stale: true };
@@ -537,14 +542,29 @@
         store.assetsError = String(error?.message || error || 'load_failed');
       }
     },
+    async inbox() {
+      const gen = beginBlockRead('inbox');
+      try {
+        const result = await api.call('cognition.inbox.list', {});
+        if (isStaleBlockRead('inbox', gen)) return;
+        store.inbox = toArr(result, ['items']);
+        store.inboxResolved = Array.isArray(result?.resolvedInspectionFindings) ? result.resolvedInspectionFindings : [];
+        store.inboxGroups = Array.isArray(result?.groups) ? result.groups : [];
+        store.inboxError = '';
+      } catch (error) {
+        if (isStaleBlockRead('inbox', gen)) return;
+        // Keep the last readable list; a failed read is not an empty inbox.
+        store.inboxGroups = Array.isArray(store.inboxGroups) ? store.inboxGroups : [];
+        store.inboxError = String(error?.message || error || 'load_failed');
+      }
+    },
     async ontology() {
       const gen = beginBlockRead('ontology');
       try {
         const snapshot = await api.call('cognition.ontology.snapshot', {}, {});
         if (isStaleBlockRead('ontology', gen)) return;
         if (!snapshot.ontology?.records) throw new Error(T('ontologyWorkspace.loadFailed', '本体暂时无法加载'));
-        store.ontologySnapshot = snapshot.ontology; store.ontologyError = '';
-      } catch (error) {
+        store.ontologySnapshot = snapshot.ontology; store.ontologyError = '';      } catch (error) {
         if (isStaleBlockRead('ontology', gen)) return;
         store.ontologyError = String(error?.message || error);
       }
@@ -662,14 +682,22 @@
     const route = store.route || {};
     if (route.name === 'ontology') return ['ontology'];
     if (route.name === 'settings') return ['settings', 'captureStats'];
-    if (route.name === 'overview') return store.libraryView?.sort === 'used' ? ['assets', 'timeline'] : ['assets'];
-    return ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline'];
+    // 统一收件箱只在会展示它的页面读取：认知生长，或已打开资产详情的我的认知。
+    if (route.name === 'overview') return [
+      'assets',
+      ...(store.libraryView?.sort === 'used' ? ['timeline'] : []),
+      ...(route.assetId ? ['inbox'] : []),
+    ];
+    return ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox'];
   }
   async function loadBlocks(names, force = false) {
     let started = false;
     const reads = names.map(name => {
-      if (!force && blockRequests.has(name)) return blockRequests.get(name);
-      if (!force && store.blockStatus[name]?.loaded) return Promise.resolve();
+      const reloadInbox = !force && name === 'inbox' && inboxNeedsReload;
+      if (reloadInbox) inboxNeedsReload = false;
+      const effectiveForce = force || reloadInbox;
+      if (!effectiveForce && blockRequests.has(name)) return blockRequests.get(name);
+      if (!effectiveForce && store.blockStatus[name]?.loaded) return Promise.resolve();
       started = true;
       pendingRefresh.delete(name);
       const startedAt = Date.now();
@@ -695,15 +723,15 @@
   /** collection → 需要刷新的区块/动作。没列出的 collection（world-model 等）
    *  面板没有对应区块，静默忽略——主进程广播所有认知写入，订阅端自取所需。 */
   const COLLECTION_BLOCKS = {
-    'ability-assets': ['assets', 'timeline', 'candidates'],
-    'ability-asset-versions': ['assets', 'candidates'],
+    'ability-assets': ['assets', 'timeline', 'candidates', 'inbox'],
+    'ability-asset-versions': ['assets', 'candidates', 'inbox'],
     'ability-asset-audit': ['assets', 'timeline'],
-    'source-controls': ['assets', 'candidates', 'sources', 'timeline'],
-    'candidates': ['candidates', 'captureStats'],
+    'source-controls': ['assets', 'candidates', 'sources', 'timeline', 'inbox'],
+    'candidates': ['candidates', 'captureStats', 'inbox'],
     // 旧停驻页退役：po 候选与 Recall 候选同住「待我处理」收件箱，
     // 广播改刷 candidates 区块（两个列表一并重拉），旧页面刷新入口已删除。
-    'ontology-candidates': ['candidates'],
-    'ontology': ['ontology', 'assets'],
+    'ontology-candidates': ['candidates', 'inbox'],
+    'ontology': ['ontology', 'assets', 'inbox'],
     'captures': ['captures'],
     'capture-settings': ['settings', 'captureStats'],
     'capture-sweep': ['captureStats'],
@@ -716,10 +744,10 @@
     // 重拉——此前全表无 inbox 映射，事件刷新永远轮不到它，只靠动作后全量
     // reload 兜底。巡检 runs 不经 recall store 广播，其处置后的刷新由动作
     // 响应路径补。
-    'cleanup-reports': ['timeline'],
+    'cleanup-reports': ['timeline', 'inbox'],
     'effectiveness-proofs': ['timeline'],
     'validation-records': ['timeline'],
-    'asset-approvals': ['assets', 'candidates'],
+    'asset-approvals': ['assets', 'candidates', 'inbox'],
     'asset-handoff-receipts': ['timeline'],
     'workspace-refs': ['assets'],
     'workspace-ref-history': ['assets'],
@@ -730,6 +758,7 @@
   };
 
   const pendingRefresh = new Set();
+  let inboxNeedsReload = false;
   let refreshDrain = null;
   let changeRailVisible = () => true;
   let changeRailBound = false;
@@ -737,6 +766,12 @@
   /** 区块 → 动作。一次 drain 串行合并正在读取时到达的新事件；非 fetch 类（树/经验/
    *  迁移预览）走各自的失效语义（懒重建或 stale 标记，loaders 的守卫防重入）。 */
   function applyBlock(block) {
+    // 其他区块的写入不替未展示收件箱的页面预读它；若它已读过，进页面时强制换新。
+    if (block === 'inbox' && !(store.route?.name === 'activity'
+      || (store.route?.name === 'overview' && store.route?.assetId))) {
+      if (store.blockStatus.inbox?.loaded) inboxNeedsReload = true;
+      return null;
+    }
     if (BLOCK_FETCHERS[block]) return () => loadBlocks([block], true);
     if (block === 'experiences') return async () => {
       if (store.experiences) store.experiences = { ...store.experiences, stale: true };
@@ -807,6 +842,10 @@
       const collection = String((notice && notice.collection) || '');
       const blocks = COLLECTION_BLOCKS[collection];
       if (!blocks) return;
+      // 收件箱只在展示页读取；若已读过，离开期间的变化标记为回页时补读。
+      if (blocks.includes('inbox') && store.blockStatus.inbox?.loaded
+        && !(store.route?.name === 'activity' || (store.route?.name === 'overview' && store.route?.assetId)))
+        inboxNeedsReload = true;
       // Main coalesces notices by collection and retains only the final recordId.
       // Invalidate every loaded entry in that collection, including hidden views.
       if (collection === 'ability-assets' || collection === 'ability-asset-versions') {
@@ -2440,7 +2479,12 @@
         state.error = T('cognition.formation_recheck_failed', '重新核对未完成。原建议和已保存修改仍保留，可重试。');
       } finally { state.running = false; NS.notify(); }
     },
-    async updateCaptureSettings(patch) {
+    async resolveInbox(id, action, extra = {}) {
+      const result = await api.call('cognition.inbox.resolve', { id, action, ...extra });
+      await loadBlocks(['inbox', 'assets', 'candidates'], true);
+      return result;
+    },
+    async updateCaptureSettings(patch, options = {}) {
       const result = await api.call('recall.captures.settings.update', patch);
       if (typeof patch.autoApproval === 'boolean' && result?.settings?.autoApproval !== patch.autoApproval) {
         throw new Error(T('cognition.settings_auto_save_unconfirmed', '未收到自动批准设置的有效保存结果，请刷新页面核对。'));
@@ -2449,7 +2493,7 @@
         throw new Error(T('cognition.settings_nightly_model_save_error', '未能保存模型列表，请重试。'));
       }
       store.captureSettings = (result && result.settings) || store.captureSettings;
-      toast(T('common.saved', '已保存'));
+      if (!options?.silent) toast(T('common.saved', '已保存'));
       await NS.reload();
     },
     async stopNightlyScan() { await api.call('recall.captures.sweep.stop', {}); await NS.reload(); },

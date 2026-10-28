@@ -599,12 +599,14 @@ export async function readJsonlPage<T = Record<string, any>>(
   filePath: string,
   limit = 200,
   before?: number | null,
+  options?: { strict?: boolean },
 ): Promise<JsonlPage<T>> {
   const wanted = Math.max(1, Math.floor(Number(limit) || 1));
   let handle: fs.promises.FileHandle;
   try {
     handle = await fsp.open(filePath, 'r');
-  } catch {
+  } catch (error) {
+    if (options?.strict) throw error;
     return { records: [], nextCursor: null };
   }
 
@@ -630,7 +632,9 @@ export async function readJsonlPage<T = Record<string, any>>(
       let end = joined.length;
       for (let i = joined.length - 1; i >= 0 && newestFirst.length < wanted; i -= 1) {
         if (joined[i] !== 0x0a) continue; // '\n'
-        const record = _parseJsonlRecord<T>(joined.subarray(i + 1, end).toString('utf8'));
+        const line = joined.subarray(i + 1, end).toString('utf8');
+        const record = _parseJsonlRecord<T>(line);
+        if (options?.strict && record === undefined && line.trim()) throw new Error('invalid JSONL record');
         if (record !== undefined) {
           newestFirst.push(record);
           oldestRecordStart = position + i + 1;
@@ -641,7 +645,9 @@ export async function readJsonlPage<T = Record<string, any>>(
     }
 
     if (newestFirst.length < wanted && carry.length) {
-      const record = _parseJsonlRecord<T>(carry.toString('utf8'));
+      const line = carry.toString('utf8');
+      const record = _parseJsonlRecord<T>(line);
+      if (options?.strict && record === undefined && line.trim()) throw new Error('invalid JSONL record');
       if (record !== undefined) {
         newestFirst.push(record);
         oldestRecordStart = 0;

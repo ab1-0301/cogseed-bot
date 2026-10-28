@@ -44,7 +44,7 @@ export function purgedOrganizationRecord(collection: string, record: RecallJsonR
     contentPurgedAt: at, contentAssetIds: organizationContentAssetIds(record) };
   const keys = collection === 'candidates'
     ? ['createdAt', 'updatedAt', 'expiresAt', 'status', 'origin', 'suggestedType', 'suggestedAction', 'risk',
-      'contentFormatVersion', 'taxonomyVersion', 'captureKey', 'reviewDecisionId', 'promotedAssetId', 'targetAssetId',
+      'contentFormatVersion', 'taxonomyVersion', 'captureKey', 'captureReceiptKeys', 'reviewDecisionId', 'promotedAssetId', 'targetAssetId',
       'targetVersionUsed', 'processingDecisionActor', 'processingDecisionAt']
     : collection === 'asset-approvals' ? ['assetId', 'baselineVersion', 'baselineActiveVersion', 'state', 'createdAt', 'decidedAt', 'appliedVersion', 'cardMessageId']
     : ['kind', 'candidateId', 'createdAt', 'updatedAt', 'checkedAt', 'lastWindow', 'replacesJobId', 'reviewKind'];

@@ -17,10 +17,12 @@ describe('旧共同治理页面已退役', () => {
       expect(html).toContain('需要关注 0');
     });
   }
-  it('治理池读取失败不影响认知建议空态与刷新入口', () => {
+  it('统一收件箱读取失败显示重试状态，不伪装成空态', () => {
     const html = renderCognition({ name: 'activity' }, { ...state(), inboxError: 'offline' });
-    expect(html).toContain('当前没有需要关注的认知变化');
-    expect(html).not.toContain('部分变化未能读取');
+    // 收件箱同时承载巡检发现；读失败必须可见，不能被当成「没有建议」。
+    expect(html).toContain('清单没能读取');
+    expect(html).toContain('部分变化未能读取');
     expect(html).toContain('data-act="refresh"');
+    expect(html).not.toContain('当前没有需要关注的建议');
   });
 });

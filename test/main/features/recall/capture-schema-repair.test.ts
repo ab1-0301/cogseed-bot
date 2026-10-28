@@ -41,6 +41,7 @@ beforeEach(() => {
     return { text: JSON.stringify({ assessments: candidates.map((item: { index: number; candidate: { uncertainty?: string }; sources: Array<{ label: string; approvedQuotes: string[] }> }) => ({
       index: item.index, checks: supportedChecks(item.sources[0].approvedQuotes[0], item.sources[0].label),
       uncertaintyDisposition: item.candidate.uncertainty ? 'effect_unverified' : 'none',
+      comparison: { relation: 'new', reason: 'The source supports a new cognition proposal.' },
     })) }), meta: {} };
   });
   mocks.buildRunner.mockReset().mockImplementation(async (options: { sessionId: string }) => {
@@ -109,6 +110,7 @@ it('regenerates an unowned top-level ontology plan once from the identical sourc
     mocks.formation.mockResolvedValueOnce({ text: JSON.stringify({ assessments: [{ index: 0, checks: supportedChecks(source),
       uncertaintyDisposition: 'none', comparison: { relation: 'changed', targetAssetId: target.id, targetVersion: target.version,
         targetQuote: previousBody, reason: '用户明确把同一会议模板的待决策问题更新为三个。' },
+      revision: { judgment: valid.judgment },
       sourceRuleConclusions: [{ recordId: 'meeting-rule', status: 'resolved',
         expectedContract: { strength: 'default', condition: null, effect: { kind: 'note' }, exception: '' },
         topicEvidence: [{ label: 'm1', quote: source }],
@@ -126,8 +128,11 @@ it('regenerates an unowned top-level ontology plan once from the identical sourc
     const input = JSON.parse(mocks.extract.mock.calls[1][0].message);
     expect(input.approvedEvidence).toEqual([expect.objectContaining({ quote: source, messageId: 'message-user' })]);
     expect(input.messages).toEqual(expect.arrayContaining([expect.objectContaining({ text: source })]));
-    expect(input.existingAssets).toEqual(expect.arrayContaining([expect.objectContaining({ id: target.id, version: target.version, statement: previousBody })]));
-    expect(input.existingOntology.records).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'meeting-rule', requirement: previousBody, version: 1 })]));
+    // 提取阶段只产出源提案；已有资产只在形成判断里出现。
+    expect(input.existingAssets).toBeUndefined();
+    const formationInput = JSON.parse(mocks.formation.mock.calls[0][0].message);
+    expect(formationInput.existingAssets).toEqual(expect.arrayContaining([expect.objectContaining({ id: target.id, version: target.version, statement: previousBody })]));
+    expect(formationInput.ontology.records).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'meeting-rule', requirement: previousBody, version: 1 })]));
     const pending = (await f.candidates.listRecallCandidates(userId)).filter(row => row.status === 'pending_review');
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({ judgment: valid.judgment, targetAssetId: target.id, targetVersionUsed: target.version,
@@ -302,7 +307,8 @@ const method = { ...valid, judgment: methodBody, summary: '超时故障排查方
 function supportedChecks(quote: string, label = 'm1') { return { supported: true, noUnsupportedClaims: true,
   scopePreserved: true, finalDecisionPreserved: true, priorContentPreserved: true, evidence: [{ label, quote }] }; }
 const formationResponse = (checks: ReturnType<typeof supportedChecks>, uncertaintyDisposition = 'none') => ({
-  text: JSON.stringify({ assessments: [{ index: 0, checks, uncertaintyDisposition }] }), meta: {} });
+  text: JSON.stringify({ assessments: [{ index: 0, checks, uncertaintyDisposition,
+    comparison: { relation: 'new', reason: 'The source supports a new cognition proposal.' } }] }), meta: {} });
 const supportedUncertainty = (disposition: string, quote: string) => formationResponse(supportedChecks(quote), disposition);
 
 it('forms an untested complete method through independent uncertainty checking while preserving exact body and boundaries for human review', async () => {
@@ -516,7 +522,9 @@ function semanticFixture() { replaceSource(semanticSource); mocks.extract.mockRe
 
 it.each(['assessment_invalid', 'model_unavailable'])('distinguishes completed unsupported from %s and leaves unassessed source retryable without weak content', async reason => {
   semanticFixture();
-  mocks.formation.mockResolvedValueOnce(reason === 'assessment_invalid' ? { text: 'not a valid assessment', meta: {} }
+  // Malformed output gets one format-repair attempt; keep both responses invalid
+  // so the item still ends as a retryable support failure.
+  mocks.formation.mockResolvedValue(reason === 'assessment_invalid' ? { text: 'not a valid assessment', meta: {} }
     : { text: '', meta: { error: { kind: 'network', message: 'private provider details' } } });
   const f = await fixture();
   try {
@@ -526,7 +534,7 @@ it.each(['assessment_invalid', 'model_unavailable'])('distinguishes completed un
     expect(result.filterReason).toBeUndefined();
     expect(await f.candidates.listRecallCandidates(userId)).toEqual([]);
     expect(await f.assets.listAbilityAssets(userId)).toEqual([]);
-    expect(mocks.formation).toHaveBeenCalledTimes(1);
+    expect(mocks.formation).toHaveBeenCalledTimes(reason === 'assessment_invalid' ? 2 : 1);
     const audit = JSON.stringify(result.candidateSupportUnavailable);
     expect(audit).not.toContain(semanticProposal.judgment); expect(audit).not.toContain('private provider details');
   } finally { f.stop(); }
@@ -545,6 +553,7 @@ it('keeps a complete explicit negative semantic verdict terminal rather than ret
 
 it('retries a source-support outage only in the next admitted night and preserves disabled and daytime gates', async () => {
   semanticFixture(); mocks.formation.mockResolvedValueOnce({ text: 'invalid independent response', meta: {} })
+    .mockResolvedValueOnce({ text: 'invalid independent response', meta: {} })
     .mockResolvedValueOnce(formationResponse(semanticAssessment));
   const f = await fixture();
   try {
@@ -557,7 +566,7 @@ it('retries a source-support outage only in the next admitted night and preserve
     vi.setSystemTime(new Date(2026, 9, 13, 12));
     expect(await f.capture.runNightlyCaptureSweep(userId, new Date().toISOString(), await f.settings.readRecallCaptureSettings(userId)))
       .toMatchObject({ ran: false, reason: 'outside_nightly_window' });
-    expect(mocks.formation).toHaveBeenCalledTimes(1);
+    expect(mocks.formation).toHaveBeenCalledTimes(2);
     vi.setSystemTime(new Date(2026, 9, 13, 3));
     expect(await f.capture.runNightlyCaptureSweep(userId, new Date().toISOString(), await f.settings.readRecallCaptureSettings(userId)))
       .toMatchObject({ ran: true, retried: 1 });
@@ -567,7 +576,7 @@ it('retries a source-support outage only in the next admitted night and preserve
     expect(retried.autoApprovalEpoch).toBeUndefined();
     const [candidate] = await f.candidates.listRecallCandidates(userId);
     expect(candidate).toMatchObject({ judgment: semanticProposal.judgment, status: 'pending_review' });
-    expect(mocks.formation).toHaveBeenCalledTimes(2);
+    expect(mocks.formation).toHaveBeenCalledTimes(3);
     expect(await f.assets.listAbilityAssets(userId)).toEqual([]);
   } finally { f.stop(); }
 });
@@ -606,7 +615,8 @@ it('keeps an already saved complete candidate when another item cannot finish it
   semanticFixture();
   const first = { ...semanticProposal, judgment: '以后处理我的复杂技术问题时，我希望先给结论，再解释关键理由。', summary: '技术解释顺序' };
   mocks.extract.mockResolvedValueOnce(response([first, semanticProposal]));
-  mocks.formation.mockResolvedValueOnce({ text: 'invalid assessment for the later item', meta: {} });
+  mocks.formation.mockResolvedValueOnce({ text: 'invalid assessment for the later item', meta: {} })
+    .mockResolvedValueOnce({ text: 'invalid assessment for the later item', meta: {} });
   const f = await fixture();
   try {
     const result = await f.capture.runRecallCapture(userId, f.id);
@@ -615,7 +625,7 @@ it('keeps an already saved complete candidate when another item cannot finish it
     expect(result.errorCode).toBeUndefined();
     const rows = await f.candidates.listRecallCandidates(userId);
     expect(rows).toHaveLength(1); expect(rows[0]).toMatchObject({ judgment: first.judgment, status: 'pending_review' });
-    expect(mocks.formation).toHaveBeenCalledTimes(1);
+    expect(mocks.formation).toHaveBeenCalledTimes(2);
     expect(JSON.parse(mocks.formation.mock.calls[0][0].message).candidates.map((item: { index: number }) => item.index)).toEqual([1]);
     expect(await f.assets.listAbilityAssets(userId)).toEqual([]);
     expect(result.formationCheckpoint?.pendingCandidates?.map(item => item.index)).toEqual([1]);
@@ -631,8 +641,8 @@ it('keeps an already saved complete candidate when another item cannot finish it
     expect(await f.candidates.listRecallCandidates(userId)).toHaveLength(2);
     expect(mocks.extract).toHaveBeenCalledTimes(1);
     expect(mocks.summary).toHaveBeenCalledTimes(1); expect(mocks.value).toHaveBeenCalledTimes(1);
-    expect(mocks.formation).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(mocks.formation.mock.calls[1][0].message).candidates.map((item: { index: number }) => item.index)).toEqual([1]);
+    expect(mocks.formation).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(mocks.formation.mock.calls[2][0].message).candidates.map((item: { index: number }) => item.index)).toEqual([1]);
   } finally { f.stop(); }
 });
 
@@ -649,7 +659,7 @@ it('preserves a model-aborted grounding check as queued rather than unsupported 
 
 it.each(['uncertainty_assessment_invalid', 'uncertainty_model_unavailable'])('retains uncertainty evaluation %s as retryable failure distinct from true content_unresolved', async reason => {
   replaceSource(methodSource); mocks.extract.mockResolvedValueOnce(response([method]));
-  mocks.formation.mockResolvedValueOnce(reason === 'uncertainty_assessment_invalid' ? { text: 'invalid independent classification', meta: {} }
+  mocks.formation.mockResolvedValue(reason === 'uncertainty_assessment_invalid' ? { text: 'invalid independent classification', meta: {} }
     : { text: '', meta: { error: { kind: 'network', message: 'private uncertainty details' } } });
   const f = await fixture();
   try {

@@ -201,4 +201,28 @@ describe('Recall capture settings', () => {
     expect(next.getHours()).toBe(23);
     expect(next.getMinutes()).toBe(0);
   });
+
+  it('migrates the retired inspection switch without minting a new auto-approval grant', async () => {
+    const store = await import('../../../../src/main/features/recall/store');
+    await updateRecallCaptureSettings('capture-user', { autoApproval: true });
+    await updateRecallCaptureSettings('capture-user', { enabled: false });
+    const before = await readRecallCaptureSettings('capture-user');
+    expect(before.enabled).toBe(false);
+    expect(before.autoApprovalEpoch).toBeTruthy();
+    await store.writeRecallJsonRecord('capture-user', 'inspection-settings', 'settings', {
+      schemaVersion: 1, ownerId: 'capture-user', id: 'settings', enabled: true,
+      dismissedFindingKeys: ['outdated:legacy'], deferredFindingKeys: [], updatedAt: new Date().toISOString(),
+    } as never);
+
+    const { migrateUnifiedDiscoverySettings } = await import('../../../../src/main/features/recall/capture-settings');
+    await migrateUnifiedDiscoverySettings('capture-user');
+    const after = await readRecallCaptureSettings('capture-user');
+    expect(after.enabled).toBe(true);
+    expect(after.autoApprovalEpoch).toBe(before.autoApprovalEpoch);
+    expect(after.autoApproval).toBe(true);
+
+    // Marker makes the migration one-shot.
+    await migrateUnifiedDiscoverySettings('capture-user');
+    expect((await readRecallCaptureSettings('capture-user')).autoApprovalEpoch).toBe(after.autoApprovalEpoch);
+  });
 });

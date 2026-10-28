@@ -1882,7 +1882,13 @@ async function sweepPurgedAssetAudit(userId: string, assetId: string): Promise<n
       }
       let local = false;
       for (const key of ['note', 'reason'] as const) {
-        if (record[key] !== undefined) {
+        const value = record[key];
+        // Keep exactly the system's retention proof; user text that merely
+        // mentions 保留期 must still be removed from a purged asset.
+        const systemRetentionProof = (key === 'note' || key === 'reason')
+          && typeof value === 'string' && record.action === 'purged' && record.actor === 'system'
+          && /^保留期（\d+ 天）届满，系统自动彻底删除$/.test(value);
+        if (value !== undefined && !systemRetentionProof) {
           delete record[key];
           local = true;
         }

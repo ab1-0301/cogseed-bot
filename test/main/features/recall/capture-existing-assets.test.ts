@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RecallAbilityAssetRecord } from '../../../../src/main/features/recall/candidate-service';
-import { selectCaptureExistingAssets } from '../../../../src/main/features/recall/capture-existing-assets';
+import { loadCaptureExistingAssetPool, selectCaptureExistingAssets } from '../../../../src/main/features/recall/capture-existing-assets';
 
 const { list, readVersion, readableGate, embed } = vi.hoisted(() => ({ list: vi.fn(), readVersion: vi.fn(), readableGate: vi.fn(), embed: vi.fn() }));
 vi.mock('../../../../src/main/features/recall/asset-service', () => ({
@@ -68,6 +68,69 @@ describe('nightly existing-cognition comparison context', () => {
     expect(result.assets[0].id).toBe(small.id);
     expect(JSON.stringify(result.assets).length).toBeLessThanOrEqual(700);
     expect(result.coverage).toMatchObject({ total: 2, selected: 1, truncated: true });
+  });
+  it('binds the comparison baseline to the full pool rather than the prompt budget', async () => {
+    let current = [asset('a'), asset('b')];
+    list.mockImplementation(async () => current);
+    const limited = await selectCaptureExistingAssets(user, { maxAssets: 1 });
+    const complete = await selectCaptureExistingAssets(user, { maxAssets: 100, maxChars: 96_000 });
+    expect(complete.baselineDigest).toBe(limited.baselineDigest);
+    current = [asset('a', { version: '2', activeVersion: '2', statement: 'A revised statement.' }), asset('b')];
+    const revised = await selectCaptureExistingAssets(user);
+    expect(revised.baselineDigest).not.toBe(limited.baselineDigest);
+    current = current.slice(1);
+    expect((await selectCaptureExistingAssets(user)).baselineDigest).not.toBe(revised.baselineDigest);
+  });
+  it('changes the baseline for each readable version, content, membership, status and access change', async () => {
+    const initial = asset('baseline', { activeVersion: '1', version: '1', statement: 'Original body.' });
+    let current = [initial, asset('peer')];
+    list.mockImplementation(async () => current);
+    const digest = async () => (await selectCaptureExistingAssets(user)).baselineDigest;
+    const baseline = await digest();
+    current = [asset('peer'), initial];
+    expect(await digest()).toBe(baseline);
+    current = [{ ...initial, activeVersion: '2', version: '2' }, asset('peer')];
+    expect(await digest()).not.toBe(baseline);
+    current = [{ ...initial, statement: 'Changed body at the same version.' }, asset('peer')];
+    expect(await digest()).not.toBe(baseline);
+    current = [{ ...initial, status: 'paused' }, asset('peer')];
+    expect(await digest()).not.toBe(baseline);
+    current = [{ ...initial, scopePolicy: { projectIds: ['other-project'] } }, asset('peer')];
+    expect(await digest()).not.toBe(baseline);
+    current = [initial, asset('replacement')];
+    expect(await digest()).not.toBe(baseline);
+    current = [initial, asset('peer')];
+    readableGate.mockImplementation(async (_user: string, records: RecallAbilityAssetRecord[]) => records.filter(record => record.id !== initial.id));
+    expect(await digest()).not.toBe(baseline);
+    readableGate.mockImplementation(async (_user: string, records: RecallAbilityAssetRecord[]) => records);
+    expect(await digest()).toBe(baseline);
+  });
+  it('binds unavailable active heads by identity, version and reason without adding their bodies to the selection', async () => {
+    let current = [asset('unavailable-a', { version: '4', activeVersion: '1', statement: 'HEAD BODY MUST NOT BE SELECTED' })];
+    list.mockImplementation(async () => current);
+    readVersion.mockResolvedValue(null);
+    const missing = await selectCaptureExistingAssets(user);
+    expect(missing.assets).toEqual([]);
+    expect(missing.coverage).toMatchObject({ total: 1, unavailable: 1, truncated: true });
+    expect(JSON.stringify(missing)).not.toContain('HEAD BODY MUST NOT BE SELECTED');
+    current = [asset('unavailable-b', { version: '4', activeVersion: '1' })];
+    expect((await selectCaptureExistingAssets(user)).baselineDigest).not.toBe(missing.baselineDigest);
+    current = [asset('unavailable-a', { version: '4', activeVersion: '2' })];
+    expect((await selectCaptureExistingAssets(user)).baselineDigest).not.toBe(missing.baselineDigest);
+    current = [asset('unavailable-a', { version: '4', activeVersion: '1' })];
+    readVersion.mockResolvedValue({ statement: '' });
+    expect((await selectCaptureExistingAssets(user)).baselineDigest).not.toBe(missing.baselineDigest);
+    readVersion.mockResolvedValue({ statement: 'Available active body.', type: 'cognition', evidenceRefs: [] });
+    const available = await selectCaptureExistingAssets(user);
+    expect(available.coverage.unavailable).toBe(0);
+    expect(available.baselineDigest).not.toBe(missing.baselineDigest);
+  });
+  it('loads a full baseline without query ranking or embeddings', async () => {
+    list.mockResolvedValue(Array.from({ length: 25 }, (_, index) => asset(`baseline-${index}`)));
+    const pool = await loadCaptureExistingAssetPool(user, { approvedEvidence: [{ quote: 'Pack travel accessories' }], maxAssets: 1, maxChars: 500 });
+    expect(pool.entries).toHaveLength(25);
+    expect(pool.total).toBe(25);
+    expect(embed).not.toHaveBeenCalled();
   });
   it('reads the selected historical version while retaining the current authorization scope', async () => {
     const record = asset('historical', { activeVersion: '1', version: '3', title: '沟通顺序', statement: '当前计数对应的另一个快照', scopePolicy: { projectIds: ['project-a'] } });

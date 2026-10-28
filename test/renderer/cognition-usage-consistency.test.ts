@@ -54,8 +54,7 @@ describe('asset availability switch wording', () => {
     const html = visibleText(rendered);
 
     expect(rendered).toContain('data-action="pause"');
-    expect(html).toContain('启用不代表所有任务自动使用');
-    expect(html).toContain('范围、来源与任务条件');
+    expect(html).toContain('是否使用仍取决于任务匹配、状态与来源权限');
     expect(rendered).not.toContain('data-act="asset-use-in-chat"');
     expect(html).not.toContain('自动带入新任务');
   });
@@ -122,7 +121,7 @@ describe('my cognition usage wording', () => {
       ],
     }));
 
-    expect(html).toContain('启用不代表所有任务自动使用');
+    expect(html).not.toContain('启用不代表所有任务自动使用');
     expect(html).not.toContain('已实际采用');
     expect(html).not.toContain('有带入或读取记录 2 条');
     const unverified = visibleText(renderCognition(

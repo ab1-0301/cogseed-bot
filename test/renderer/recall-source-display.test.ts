@@ -119,7 +119,7 @@ describe('processed history shows semantic candidate records', () => {
     const html = renderCognition({ name: 'activity' }, { candidates: [] });
 
     expect(html).not.toContain('data-act="activity-select"');
-    expect(visibleText(html)).toContain('当前没有需要关注的认知变化');
+    expect(visibleText(html)).toContain('当前没有需要关注的建议');
   });
 });
 

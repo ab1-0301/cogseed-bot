@@ -65,14 +65,17 @@ export async function evaluateNightlyAutomaticApproval(userId: string, candidate
   if (!validation.ok || validation.advisories.some(reason => reason !== 'statement_over_soft_budget')) reasons.push('formal_asset_requirements_incomplete');
   // Perform policy checks before optional semantic infrastructure; blocked work
   // must not call models merely to discover another reason to hold it.
+  let ontologyReasons: string[] = [];
   if (!reasons.length && candidate.ontologyFormation) {
     const { ontologyFormationComparisonReasons } = await import('./ontology-automatic-comparison');
-    reasons.push(...await ontologyFormationComparisonReasons(userId, candidate));
+    ontologyReasons = await ontologyFormationComparisonReasons(userId, candidate);
+    reasons.push(...ontologyReasons);
   }
-  if (!reasons.length && candidate.proposalTarget !== 'ontology') {
+  // An ontology revision mismatch must not skip the asset-version check.
+  // Both reasons can be present, and neither one writes the newer body.
+  if (candidate.proposalTarget !== 'ontology' && reasons.every(reason => ontologyReasons.includes(reason))) {
     const { readAbilityAsset, listAbilityAssets } = await import('./asset-service');
     const { listRecallCandidates, comparableJudgmentText } = await import('./candidate-service');
-    const [assets, candidates] = await Promise.all([listAbilityAssets(userId), listRecallCandidates(userId)]);
     if (candidate.suggestedAction === 'update') {
       if (!candidate.targetAssetId || !candidate.targetVersionUsed) reasons.push('update_baseline_missing');
       else {
@@ -85,6 +88,8 @@ export async function evaluateNightlyAutomaticApproval(userId: string, candidate
         } catch { reasons.push('update_target_unavailable'); }
       }
     } else if (candidate.targetAssetId || candidate.targetVersionUsed) reasons.push('create_baseline_conflict');
+    if (!reasons.length) {
+    const [assets, candidates] = await Promise.all([listAbilityAssets(userId), listRecallCandidates(userId)]);
     const peers = candidates.filter(other => other.id !== candidate.id
       && other.proposalTarget !== 'ontology'
       && !['rejected', 'ignored', 'expired', 'failed', 'superseded', 'integrated', 'confirmed'].includes(other.status));
@@ -105,6 +110,7 @@ export async function evaluateNightlyAutomaticApproval(userId: string, candidate
         assetTexts: comparableAssets.map(asset => ({ id: asset.id, text: asset.statement })) });
       if (outcome.status === 'degraded') reasons.push('semantic_conflict_check_unavailable');
       if (outcome.status === 'match' || (outcome.status === 'no_match' && outcome.related)) reasons.push('existing_cognition_requires_comparison');
+    }
     }
   }
   if (!reasons.length) {

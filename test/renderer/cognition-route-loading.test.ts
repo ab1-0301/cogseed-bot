@@ -109,3 +109,28 @@ it('activity loads ontology names through the existing cached read without chang
   expect(loaded.store.ontologySnapshot.records.synthetic.name).toBe('设备');
   expect(invoke).toHaveBeenCalledOnce();
 });
+
+it('统一收件箱只在展示页读取，离开期间的变化回到展示页时补读', async () => {
+  let changed!: (notice: any) => void;
+  const invoke = vi.fn(async (channel: string) => channel === 'recall.assets.list' ? { assets: [asset] }
+    : channel === 'cognition.inbox.list' ? { ok: true, items: [] } : { ok: true });
+  const loaded = setup(invoke);
+  loaded.window.cogseed.onPushEvent = (_channel: string, callback: any) => { changed = callback; };
+  loaded.ns.setupChangeRail(() => true);
+  const inboxReads = () => invoke.mock.calls.filter(([channel]) => channel === 'cognition.inbox.list').length;
+  await loaded.ns.loadRoute();
+  changed({ collection: 'candidates', generation: 1 });
+  await loaded.ns.flushPendingRefresh();
+  expect(inboxReads()).toBe(0);
+  loaded.store.route = { name: 'activity' };
+  await loaded.ns.loadRoute();
+  expect(inboxReads()).toBe(1);
+  loaded.store.route = { name: 'overview' };
+  await loaded.ns.loadRoute();
+  changed({ collection: 'candidates', generation: 2 });
+  await loaded.ns.flushPendingRefresh();
+  expect(inboxReads()).toBe(1);
+  loaded.store.route = { name: 'activity' };
+  await loaded.ns.loadRoute();
+  expect(inboxReads()).toBe(2);
+});

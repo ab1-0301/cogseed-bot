@@ -7,7 +7,8 @@ import { captureSummaryModelResponse, captureSummaryModelResponseWithEvidence } 
 const mocks = vi.hoisted(() => ({
   listConversations: vi.fn(), getMessagesPage: vi.fn(), getConversation: vi.fn(),
   isQuiescent: vi.fn(() => true), scheduleBootBackground: vi.fn(),
-  buildRunner: vi.fn(), runModel: vi.fn(), runSummary: vi.fn(), saveCandidate: vi.fn(), oauthExpired: null as string | null,
+  buildRunner: vi.fn(), runModel: vi.fn(), runSummary: vi.fn(), saveCandidate: vi.fn(),
+  readCandidate: vi.fn(), findCandidateReceipt: vi.fn(), oauthExpired: null as string | null,
 }));
 vi.mock('../../../../src/main/features/chats', () => ({
   listConversations: mocks.listConversations, getMessagesPage: mocks.getMessagesPage,
@@ -25,8 +26,10 @@ vi.mock('../../../../src/main/features/auth', () => ({
 }));
 vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: mocks.buildRunner }));
 vi.mock('../../../../src/main/features/recall/candidate-service', () => ({
-  saveRecallCandidate: mocks.saveCandidate, readRecallCandidate: vi.fn(), readRecallAssetHandoffReceipt: vi.fn(),
-  promoteRecallCandidate: vi.fn(), isAutoCaptureEligible: (candidate: { status: string }) => candidate.status === 'pending_review',
+  saveRecallCandidate: mocks.saveCandidate, readRecallCandidate: mocks.readCandidate,
+  findCaptureCandidateReceipt: mocks.findCandidateReceipt, readRecallAssetHandoffReceipt: vi.fn(),
+  promoteRecallCandidate: vi.fn(), listRecallCandidates: vi.fn(async () => []), supersedeRecallCandidate: vi.fn(),
+  isAutoCaptureEligible: (candidate: { status: string }) => candidate.status === 'pending_review',
 }));
 vi.mock('../../../../src/main/util/boot_init', () => ({
   scheduleBootBackground: mocks.scheduleBootBackground, registerDeferred: () => {},
@@ -63,6 +66,8 @@ beforeEach(() => {
   mocks.runSummary.mockReset().mockImplementation(captureSummaryModelResponse);
   mocks.runModel.mockReset();
   mocks.saveCandidate.mockReset();
+  mocks.readCandidate.mockReset();
+  mocks.findCandidateReceipt.mockReset();
 });
 afterEach(async () => {
   vi.useRealTimers();
@@ -99,11 +104,12 @@ async function workerFeedbackFixture() {
   const resultContext = { status: 'available' as const, fingerprint: 'worker-result-snapshot', text: 'The delivered report omitted source references.',
     refs: [{ kind: 'execution_output' as const, id: 'exec-worker:output', status: 'readable' as const }],
     coverage: { complete: true, totalFiles: 0, readableFiles: 0 }, sourceRefs: [sourceRef] };
-  const context = { ...observation, resultContext, versionContext: { status: 'current' } };
+  const context = { ...observation, resultContext, versionContext: { status: 'unavailable' } };
   await capture.updateRecallJsonRecord(USER, 'captures', record.id, current => ({ ...current!,
     feedbackRevision: 'f'.repeat(64), feedbackObservations: [observation] }));
   const feedback = await import('../../../../src/main/features/recall/feedback-version-context');
   const read = vi.spyOn(feedback, 'readFeedbackVersionContext').mockResolvedValue([context]);
+  const readResult = vi.spyOn(feedback, 'readFeedbackResultContext').mockResolvedValue(resultContext as any);
   const verify = vi.spyOn(feedback, 'assertFeedbackResultContextsCurrent').mockResolvedValue();
   const proposal = { judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions',
     value: 'Future decisions remain auditable.', suggestedType: 'rule', suggestedScope: 'project',
@@ -111,11 +117,210 @@ async function workerFeedbackFixture() {
     applicableWhen: ['When recording decisions'], forbiddenWhen: ['Without original evidence'] };
   mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [proposal] }));
   mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'worker-candidate', status: 'pending_review' }));
-  return { capture, record, observation, sourceRef, resultContext, context, read, verify,
-    restore: () => { read.mockRestore(); verify.mockRestore(); } };
+  return { capture, record, observation, sourceRef, resultContext, context, read, readResult, verify,
+    restore: () => { read.mockRestore(); readResult.mockRestore(); verify.mockRestore(); } };
 }
 
 describe('the sole nightly cognition pipeline', () => {
+  it('keeps the active window after settings change during a sweep', async () => {
+    const capture = await api();
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    mocks.scheduleBootBackground.mockImplementation((_label, callback) => ({ cancel: vi.fn(),
+      promise: Promise.resolve().then(() => callback(new AbortController().signal)) }));
+    mocks.listConversations.mockImplementationOnce(async () => {
+      await settings.updateRecallCaptureSettings(USER, { nightlyStart: '22:00', nightlyEnd: '23:00' });
+      return [conversation()];
+    });
+    mocks.runModel.mockResolvedValue(answer({ eligible: false, reason: 'No durable value', evidence: [] }));
+    const result = await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    expect(result.ran).toBe(true);
+    expect((await records())[0]).toMatchObject({ status: 'no_candidate' });
+    expect(mocks.runSummary).toHaveBeenCalled();
+    expect((await capture.readRecallNightlySweep(USER))?.windowSnapshot).toMatchObject({
+      nightlyStart: capture.settings.nightlyStart, nightlyEnd: capture.settings.nightlyEnd,
+    });
+  });
+
+  it('records resolved capture failures as partial completion with a retryable item', async () => {
+    const capture = await api();
+    mocks.scheduleBootBackground.mockImplementation((_label, callback) => ({ cancel: vi.fn(),
+      promise: Promise.resolve().then(() => callback(new AbortController().signal)) }));
+    mocks.runSummary.mockResolvedValue({ text: 'not json', meta: {} });
+    const result = await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    expect(result).toMatchObject({ ran: true, failed: 1, error: 'scan_task_failed' });
+    const sweep = await capture.readRecallNightlySweep(USER);
+    expect(sweep).toMatchObject({ phase: 'partial_complete', discovery: { failed: 1 }, receipt: {
+      items: [expect.objectContaining({ conversationId: 'cid', status: 'failed', errorCode: expect.any(String) })],
+    } });
+  });
+
+  it('records a rejected scheduler task against its capture without double counting', async () => {
+    const capture = await api();
+    mocks.scheduleBootBackground.mockImplementation((label, callback) => ({ cancel: vi.fn(),
+      promise: String(label).startsWith('recall:capture:') ? Promise.reject(new Error('synthetic scheduler failure'))
+        : Promise.resolve().then(() => callback(new AbortController().signal)) }));
+    const result = await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    expect(result).toMatchObject({ ran: true, failed: 1, error: 'scan_task_failed' });
+    expect((await capture.readRecallNightlySweep(USER))?.receipt?.items).toEqual([
+      expect.objectContaining({ conversationId: 'cid', status: 'failed', errorCode: 'capture_task_failed' }),
+    ]);
+  });
+
+  it('holds all seven related assets without saving a partial result or organizing them independently', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const inspection = await import('../../../../src/main/features/recall/asset-inspection-service');
+    const stock = await import('../../../../src/main/features/recall/stock-organization');
+    const oldStatement = 'Always keep decisions traceable.';
+    const newStatement = `${oldStatement} Cite the original evidence.`;
+    const old = Array.from({ length: 7 }, (_, index) => ({ id: `overflow-${index}`, ownerId: USER,
+      type: index ? 'rule' : 'cognition', version: '1', activeVersion: '1', title: 'Traceability',
+      statement: oldStatement, status: 'active', scope: 'project', evidenceRefs: [], updatedAt: at(11) }));
+    vi.spyOn(assets, 'listAbilityAssets').mockResolvedValue(old as any);
+    const inspect = vi.spyOn(inspection, 'runAssetInspection').mockResolvedValue({ id: 'ir-overflow', ownerId: USER,
+      schemaVersion: 1, trigger: 'nightly', scope: { statuses: ['active'] }, findings: [], scanned: 0,
+      startedAt: WINDOW, coverage: { total: 7, evaluated: 0, remaining: 7 } } as any);
+    const organize = vi.spyOn(stock, 'runStockOrganization').mockResolvedValue({ phase: 'complete', total: 0,
+      checked: 0, proposed: 0, saved: 0, remaining: 0, noChange: 0, insufficient: 0, failed: 0, candidateIds: [] });
+    mocks.scheduleBootBackground.mockImplementation((_label, callback) => ({ cancel: vi.fn(),
+      promise: Promise.resolve().then(() => callback(new AbortController().signal)) }));
+    mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', newStatement), row('a1', 11, 'assistant')], nextCursor: null });
+    mocks.runModel.mockResolvedValueOnce(answer({ ...positive, evidence: [{ messageId: 'u1', quote: newStatement }] }))
+      .mockResolvedValueOnce(answer({ candidates: [{ judgment: newStatement, summary: 'Traceable decisions',
+        value: 'Future decisions remain auditable.', suggestedType: 'rule', suggestedScope: 'project',
+        suggestedAction: 'create', risk: 'low', evidence: ['m1'] }] }))
+      .mockResolvedValueOnce(answer({ assessments: [{ index: 0, checks: { supported: true, noUnsupportedClaims: true,
+        scopePreserved: true, finalDecisionPreserved: true, priorContentPreserved: true,
+        evidence: [{ label: 'm1', quote: newStatement }] }, uncertaintyDisposition: 'none',
+        comparison: { relation: 'duplicate', reason: 'One related requirement exists.', targetAssetId: old[0].id,
+          targetVersion: old[0].version, targetQuote: oldStatement } }] }));
+    try {
+      expect(await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings))
+        .toMatchObject({ ran: true, failed: 1, error: 'scan_task_failed' });
+      const sweep = await capture.readRecallNightlySweep(USER);
+      const ids = old.map(row => row.id).sort();
+      expect(sweep?.receipt?.items).toEqual([expect.objectContaining({ status: 'failed', errorCode: 'related_assets_overflow',
+        relatedAssetIds: expect.arrayContaining(ids), candidateIds: [] })]);
+      expect(Object.keys(sweep?.claims?.heldAssets || {}).sort()).toEqual(ids);
+      expect([...(organize.mock.calls[0][5]!.excludeRefs || [])].sort()).toEqual(ids);
+      expect([...(inspect.mock.calls[0][1]!.excludeAssetIds || [])].sort()).toEqual(ids);
+      expect(mocks.saveCandidate).not.toHaveBeenCalled();
+      // A later retry that now fits must clear only this capture's former hold.
+      old.pop();
+      mocks.runModel.mockResolvedValueOnce(answer({ assessments: [{ index: 0, checks: { supported: true, noUnsupportedClaims: true,
+        scopePreserved: true, finalDecisionPreserved: true, priorContentPreserved: true,
+        evidence: [{ label: 'm1', quote: newStatement }] }, uncertaintyDisposition: 'none',
+        comparison: { relation: 'duplicate', reason: 'One related requirement exists.', targetAssetId: old[0].id,
+          targetVersion: old[0].version, targetQuote: oldStatement } }] }));
+      let saved: any;
+      mocks.saveCandidate.mockImplementation(async (_user, input) => (saved = { ...input, id: 'overflow-review', status: 'pending_review' }));
+      mocks.readCandidate.mockImplementation(async () => saved);
+      await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings, undefined,
+        { manual: true, reviewDay: capture.nightlyReviewDay(WINDOW) });
+      const resumed = await capture.readRecallNightlySweep(USER);
+      expect(Object.keys(resumed?.claims?.heldAssets || {})).toEqual([]);
+      expect(resumed?.receipt?.items).toEqual([expect.objectContaining({ status: 'completed', candidateIds: ['overflow-review'] })]);
+    } finally { inspect.mockRestore(); organize.mockRestore(); }
+  });
+
+  it('returns a safe reconciliation failure rather than zero-result success', async () => {
+    const capture = await api();
+    mocks.listConversations.mockResolvedValue([]);
+    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    const read = vi.spyOn(candidates, 'listRecallCandidates').mockRejectedValueOnce(new Error('private diagnostic details'));
+    try {
+      const result = await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+      expect(result).toMatchObject({ ran: true, error: 'scan_task_failed', reconcile: { error: 'reconcile_failed' } });
+      const sweep = await capture.readRecallNightlySweep(USER);
+      expect(sweep?.reconcile).toMatchObject({ error: 'reconcile_failed' });
+      expect(JSON.stringify(sweep?.reconcile)).not.toContain('private diagnostic details');
+    } finally { read.mockRestore(); }
+  });
+
+  it('shows a reused existing suggestion on the round receipt without creating another', async () => {
+    const capture = await api();
+    mocks.listConversations.mockResolvedValue([]);
+    const stock = await import('../../../../src/main/features/recall/stock-organization');
+    const inspection = await import('../../../../src/main/features/recall/asset-inspection-service');
+    const organize = vi.spyOn(stock, 'runStockOrganization').mockResolvedValue({ phase: 'complete', total: 1,
+      checked: 1, proposed: 0, saved: 0, remaining: 0, noChange: 0, insufficient: 0, failed: 0,
+      candidateIds: ['cand-existing'], skippedClaimed: 0,
+      items: { 'asset-stock-asset': { status: 'skipped', errorCode: 'already_has_suggestion', candidateId: 'cand-existing' } } });
+    const inspect = vi.spyOn(inspection, 'runAssetInspection').mockResolvedValue({ id: 'ir-reuse', ownerId: USER,
+      schemaVersion: 1, trigger: 'nightly', scope: { statuses: ['active'] }, findings: [], scanned: 0,
+      startedAt: WINDOW, currentFindingKeys: [], coverage: { total: 0, evaluated: 0, remaining: 0 } } as any);
+    mocks.readCandidate.mockResolvedValue({ id: 'cand-existing', status: 'pending_review' });
+    mocks.scheduleBootBackground.mockImplementation((_label, callback) => ({ cancel: vi.fn(),
+      promise: Promise.resolve().then(() => callback(new AbortController().signal)) }));
+    try {
+      expect(await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings)).toMatchObject({ ran: true });
+      expect((await capture.readRecallNightlySweep(USER))?.receipt?.candidateIds).toEqual(['cand-existing']);
+      expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    } finally { organize.mockRestore(); inspect.mockRestore(); }
+  });
+
+  it('preserves the inspection baseline change as a retryable failure', async () => {
+    const capture = await api();
+    mocks.listConversations.mockResolvedValue([]);
+    const inspection = await import('../../../../src/main/features/recall/asset-inspection-service');
+    const inspect = vi.spyOn(inspection, 'runAssetInspection').mockRejectedValue(
+      Object.assign(new Error('synthetic inspection baseline change'), { code: 'inspection_baseline_stale' }));
+    try {
+      expect(await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings))
+        .toMatchObject({ ran: true, error: 'scan_task_failed' });
+      expect((await capture.readRecallNightlySweep(USER))?.inspection?.error).toBe('inspection_baseline_stale');
+    } finally { inspect.mockRestore(); }
+  });
+
+  it('keeps a cancelled scheduler task pending rather than reporting a failure', async () => {
+    const capture = await api();
+    let admitted!: () => void;
+    const admittedTask = new Promise<void>(resolve => { admitted = resolve; });
+    mocks.scheduleBootBackground.mockImplementation((label, callback) => {
+      if (!String(label).startsWith('recall:capture:')) return { cancel: vi.fn(),
+        promise: Promise.resolve().then(() => callback(new AbortController().signal)) };
+      let reject!: (error: Error) => void;
+      const promise = new Promise<void>((_resolve, rejectTask) => { reject = rejectTask; });
+      admitted();
+      return { cancel: () => reject(new Error('cancelled')), promise };
+    });
+    const running = capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    await admittedTask;
+    await capture.stopRecallCaptureSweep(USER);
+    await running;
+    const sweep = await capture.readRecallNightlySweep(USER);
+    expect(sweep?.phase).toBe('stopped');
+    expect(sweep?.receipt?.items).toEqual([expect.objectContaining({ conversationId: 'cid', status: 'pending' })]);
+    expect(sweep?.receipt?.items[0].errorCode).toBeUndefined();
+  });
+
+  it('resumes a stopped run with the same receipt and frozen review range', async () => {
+    const capture = await api();
+    let entered!: () => void, release!: () => void;
+    const enteredPage = new Promise<void>(resolve => { entered = resolve; });
+    const pageGate = new Promise<void>(resolve => { release = resolve; });
+    mocks.getMessagesPage.mockImplementationOnce(async () => {
+      entered(); await pageGate;
+      return { history: [row('u1'), row('a1', 11, 'assistant')], nextCursor: null };
+    });
+    const first = capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    await enteredPage;
+    await capture.stopRecallCaptureSweep(USER);
+    release(); await first;
+    const stopped = await capture.readRecallNightlySweep(USER);
+    expect(stopped?.phase).toBe('stopped');
+    expect(stopped?.receipt?.runId).toBeTruthy();
+    vi.setSystemTime(new Date(at(12, 12)));
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    await settings.updateRecallCaptureSettings(USER, { nightlyStart: '22:00', nightlyEnd: '23:00' });
+    await capture.runManualCaptureSweep(USER);
+    const resumed = await capture.readRecallNightlySweep(USER);
+    expect(resumed?.receipt?.runId).toBe(stopped?.receipt?.runId);
+    expect(resumed?.reviewWindow).toEqual(stopped?.reviewWindow);
+    expect(resumed?.windowSnapshot).toMatchObject({ nightlyStart: capture.settings.nightlyStart, nightlyEnd: capture.settings.nightlyEnd });
+    expect((await records()).some(record => record.reviewDay === '2026-10-11')).toBe(true);
+  });
+
   it('does not read a paused first message into nightly analysis', async () => {
     const capture = await api();
     const controls = await import('../../../../src/main/features/recall/source-control');
@@ -601,35 +806,390 @@ describe('the sole nightly cognition pipeline', () => {
   });
   it('rechecks an uncommitted target on replay and preserves the original version instead of silently rebasing', async () => {
     const capture = await api();
-    const existing = await import('../../../../src/main/features/recall/capture-existing-assets');
     const assets = await import('../../../../src/main/features/recall/asset-service');
     const admission = await import('../../../../src/main/features/recall/prompt-injection');
     const target = { id: 'existing-policy', ownerId: USER, title: 'Existing policy', statement: 'An earlier traceability policy.',
       version: '1', activeVersion: '1', status: 'active', type: 'cognition', scope: 'project', evidenceRefs: [] };
-    const selection = vi.spyOn(existing, 'selectCaptureExistingAssets').mockResolvedValue({ assets: [target as any],
-      coverage: { total: 1, selected: 1, truncated: false, unavailable: 0 } });
+    const selection = vi.spyOn(assets, 'listAbilityAssets').mockResolvedValue([target as any]);
     const lookup = vi.spyOn(assets, 'readAbilityAsset').mockResolvedValue(target as any);
     const permitted = vi.spyOn(admission, 'filterRecallAssetsForAgentRead').mockImplementation(async (_user, rows) => rows);
     try {
       await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
       mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [{
         judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions', value: 'Future decisions remain auditable.',
-        suggestedScope: 'project', suggestedAction: 'update', targetAssetId: target.id, risk: 'low', evidence: ['m1'],
+        suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'],
+      }] })).mockResolvedValueOnce(answer({ assessments: [{ index: 0,
+        checks: { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+          priorContentPreserved: true, evidence: [{ label: 'm1', quote: 'Always keep decisions traceable.' }] },
+        uncertaintyDisposition: 'none',
         comparison: { relation: 'evidence', reason: 'Approved support for the same traceability policy.', targetAssetId: target.id,
           targetVersion: '1', targetQuote: target.statement },
+        revision: { judgment: 'An earlier traceability policy. Always keep decisions traceable.' },
       }] }));
       mocks.saveCandidate.mockRejectedValueOnce(new Error('interrupted before save'));
       const failed = await capture.runRecallCapture(USER, (await records())[0].id);
       expect(failed.formationCheckpoint?.groups).toHaveLength(1);
-      await capture.updateRecallJsonRecord(USER, 'captures', failed.id, raw => ({ ...raw!, status: 'queued' }));
+      // Exercise a checkpoint written before asset-baseline support existed.
+      const legacy = { ...failed.formationCheckpoint!, pendingCandidates: [] };
+      delete legacy.assetBaselineDigest; delete legacy.sourceProposalVersion;
+      delete legacy.assetBaselineRefreshes; delete legacy.assetBaselineAttempt;
+      delete legacy.formationGeneration; delete legacy.formationNeedsRefresh; delete legacy.supportPendingIndexes;
+      await capture.updateRecallJsonRecord(USER, 'captures', failed.id, raw => ({ ...raw!, status: 'queued', formationCheckpoint: legacy }));
       lookup.mockResolvedValue({ ...target, version: '2', activeVersion: '2' } as any);
       mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'review-new-baseline', status: 'pending_review' }));
       expect((await capture.runRecallCapture(USER, failed.id)).status).toBe('review_ready');
       expect(mocks.saveCandidate.mock.calls[1][1]).toMatchObject({ targetAssetId: target.id, targetVersionUsed: '1',
         uncertainty: expect.stringContaining('在用版本已变化') });
-      expect(mocks.runModel).toHaveBeenCalledTimes(2);
+      expect(mocks.runModel).toHaveBeenCalledTimes(3);
     } finally { selection.mockRestore(); lookup.mockRestore(); permitted.mockRestore(); }
   });
+  it('judges the new proposal with related old assets before saving and holds the multi-asset result', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const oldStatement = 'Always keep decisions traceable.';
+    const newStatement = `${oldStatement} Cite the original evidence.`;
+    const old = [
+      { id: 'related-first', type: 'cognition', version: '6', activeVersion: '6' },
+      { id: 'related-second', type: 'rule', version: '3', activeVersion: '3' },
+    ].map(row => ({ ...row, ownerId: USER, title: 'Traceability', statement: oldStatement,
+      status: 'active', scope: 'project', evidenceRefs: [], updatedAt: at(11) }));
+    vi.spyOn(assets, 'listAbilityAssets').mockResolvedValue(old as any);
+    mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', newStatement), row('a1', 11, 'assistant')], nextCursor: null });
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const sweep = await capture.readRecallNightlySweep(USER);
+    const inspection = await (await import('../../../../src/main/features/recall/asset-inspection-service'))
+      .readInspectionRun(USER, sweep!.receipt!.inspectionRunId!);
+    expect(sweep?.inspection).toMatchObject({ evaluatedAssetIds: inspection?.evaluatedAssetIds,
+      pendingAssetIds: inspection?.pendingAssetIds, unavailableAssetIds: inspection?.unavailableAssetIds });
+    mocks.runModel.mockResolvedValueOnce(answer({ ...positive, evidence: [{ messageId: 'u1', quote: newStatement }] }))
+      .mockResolvedValueOnce(answer({ candidates: [{ judgment: newStatement, summary: 'Traceable decisions',
+        value: 'Future decisions remain auditable.', suggestedType: 'rule', suggestedScope: 'project',
+        suggestedAction: 'create', risk: 'low', evidence: ['m1'] }] }))
+      .mockResolvedValueOnce(answer({ assessments: [{ index: 0, checks: { supported: true, noUnsupportedClaims: true,
+        scopePreserved: true, finalDecisionPreserved: true, priorContentPreserved: true,
+        evidence: [{ label: 'm1', quote: newStatement }] }, uncertaintyDisposition: 'none',
+        comparison: { relation: 'duplicate', reason: 'One related requirement exists.', targetAssetId: old[0].id,
+          targetVersion: old[0].version, targetQuote: oldStatement } }] }));
+    mocks.saveCandidate.mockImplementation(async (_user, input) => ({ ...input, id: 'related-review', status: 'pending_review' }));
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result).toMatchObject({ status: 'review_ready', candidateIds: ['related-review'] });
+    const batch = JSON.parse(mocks.runModel.mock.calls[2][0].message);
+    expect(batch.existingAssets.map((row: { id: string }) => row.id).sort()).toEqual(['related-first', 'related-second']);
+    expect(batch.relatedFindings).toEqual(expect.arrayContaining([expect.objectContaining({ category: 'conflict',
+      assetIds: expect.arrayContaining(['related-first', 'related-second']) })]));
+    expect(mocks.saveCandidate).toHaveBeenCalledWith(USER, expect.objectContaining({
+      judgment: newStatement, uncertainty: expect.any(String),
+      formationComparison: expect.objectContaining({ relation: 'ambiguous', relatedAssets: expect.arrayContaining([
+        { assetId: 'related-first', version: '6' },
+        { assetId: 'related-second', version: '3' },
+      ]) }),
+    }));
+  });
+
+  it('reforms an uncommitted comparison after approval changes its asset baseline', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const updatedStatement = 'Always keep decisions traceable. Cite the original evidence.';
+    let target = { id: 'approval-race', ownerId: USER, title: 'Traceability policy', statement: 'Always keep decisions traceable.',
+      version: '6', activeVersion: '6', status: 'active', type: 'cognition', scope: 'project', evidenceRefs: [], updatedAt: at(11) };
+    vi.spyOn(assets, 'listAbilityAssets').mockImplementation(async () => [target as any]);
+    mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', updatedStatement), row('a1', 11, 'assistant')], nextCursor: null });
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const proposal = { judgment: updatedStatement, summary: 'Traceable decisions', value: 'Future decisions remain auditable.',
+      suggestedScope: 'project', suggestedAction: 'update', targetAssetId: target.id, risk: 'low', evidence: ['m1'],
+      comparison: { relation: 'evidence', reason: 'Add the evidence requirement.', targetAssetId: target.id, targetVersion: '6',
+        targetQuote: 'Always keep decisions traceable.' } };
+    const assessment = { index: 0,
+      checks: { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+        priorContentPreserved: true, evidence: [{ label: 'm1', quote: updatedStatement }] },
+      uncertaintyDisposition: 'none',
+      comparison: { relation: 'duplicate', reason: 'The approved version already contains the requirement.', targetAssetId: target.id,
+        targetVersion: '7', targetQuote: updatedStatement } };
+    let releaseExtraction!: () => void;
+    let extractionStarted!: () => void;
+    const started = new Promise<void>(resolve => { extractionStarted = resolve; });
+    mocks.runModel.mockResolvedValueOnce(answer({ ...positive, evidence: [{ messageId: 'u1', quote: updatedStatement }] }))
+      .mockImplementationOnce(async () => { extractionStarted(); await new Promise<void>(resolve => { releaseExtraction = resolve; }); return answer({ candidates: [proposal] }); })
+      .mockResolvedValueOnce(answer({ assessments: [assessment] }));
+    const running = capture.runRecallCapture(USER, (await records())[0].id);
+    await started;
+    target = { ...target, version: '7', activeVersion: '7', statement: updatedStatement, updatedAt: WINDOW };
+    releaseExtraction();
+    const result = await running;
+    expect(result).toMatchObject({ status: 'no_candidate', candidateIds: [],
+      formationCheckpoint: { assetBaselineRefreshes: 1, formationNeedsRefresh: false } });
+    expect(mocks.runSummary).toHaveBeenCalledTimes(1);
+    expect(mocks.runModel).toHaveBeenCalledTimes(3);
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    expect(JSON.parse(mocks.runModel.mock.calls[1][0].message)).not.toHaveProperty('existingAssets');
+    const batchInput = JSON.parse(mocks.runModel.mock.calls[2][0].message);
+    expect(batchInput.existingAssets).toEqual([expect.objectContaining({ id: target.id, version: '7', statement: updatedStatement })]);
+  });
+
+  it('stops instead of settling a stale empty result when the asset baseline changes twice', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    let target = { id: 'approval-twice', ownerId: USER, title: 'Traceability policy', statement: 'Always keep decisions traceable.',
+      version: '6', activeVersion: '6', status: 'active', type: 'cognition', scope: 'project', evidenceRefs: [], updatedAt: at(11) };
+    vi.spyOn(assets, 'listAbilityAssets').mockImplementation(async () => [target as any]);
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const proposal = { judgment: 'Always keep decisions traceable. Cite the original evidence.', summary: 'Traceable decisions',
+      value: 'Future decisions remain auditable.', suggestedScope: 'project', suggestedAction: 'update', targetAssetId: target.id,
+      risk: 'low', evidence: ['m1'], comparison: { relation: 'evidence', reason: 'Add evidence.', targetAssetId: target.id,
+        targetVersion: '6', targetQuote: target.statement } };
+    const batchAnswer = (version: string, statement: string) => answer({ assessments: [{ index: 0,
+      checks: { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+        priorContentPreserved: true, evidence: [{ label: 'm1', quote: 'Always keep decisions traceable.' }] },
+      uncertaintyDisposition: 'none', comparison: { relation: 'duplicate', reason: 'Already present.', targetAssetId: target.id,
+        targetVersion: version, targetQuote: statement } }] });
+    const gates: Array<() => void> = [];
+    const starts: Array<() => void> = [];
+    mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [proposal] }));
+    for (let index = 0; index < 2; index += 1) mocks.runModel.mockImplementationOnce(async () => {
+      starts[index]();
+      await new Promise<void>(resolve => { gates[index] = resolve; });
+      return batchAnswer(target.version, target.statement);
+    });
+    const running = capture.runRecallCapture(USER, (await records())[0].id);
+    await new Promise<void>(resolve => { starts[0] = resolve; });
+    target = { ...target, version: '7', activeVersion: '7', statement: 'Always keep decisions traceable. Cite the original evidence.' };
+    gates[0]();
+    await new Promise<void>(resolve => { starts[1] = resolve; });
+    target = { ...target, version: '8', activeVersion: '8', statement: 'Always keep decisions traceable. Cite the original evidence and its date.' };
+    gates[1]();
+    expect(await running).toMatchObject({ status: 'failed', errorCode: 'formation_baseline_stale', candidateIds: [] });
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    expect(mocks.runModel).toHaveBeenCalledTimes(4);
+  });
+
+  it('discards a batch that finished against v6 and reclassifies against v7', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const latestText = 'Always keep decisions traceable. Cite the original evidence.';
+    let target = { id: 'approval-during-batch', ownerId: USER, title: 'Traceability policy',
+      statement: 'Always keep decisions traceable.', version: '6', activeVersion: '6', status: 'active',
+      type: 'cognition', scope: 'project', evidenceRefs: [], updatedAt: at(11) };
+    vi.spyOn(assets, 'listAbilityAssets').mockImplementation(async () => [target as any]);
+    mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', latestText), row('a1', 11, 'assistant')], nextCursor: null });
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    let startBatch!: () => void;
+    let releaseBatch!: () => void;
+    const started = new Promise<void>(resolve => { startBatch = resolve; });
+    const checks = { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+      priorContentPreserved: true, evidence: [{ label: 'm1', quote: latestText }] };
+    const proposal = { judgment: latestText, summary: 'Traceable decisions', value: 'Future decisions remain auditable.',
+      suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'] };
+    mocks.runModel.mockResolvedValueOnce(answer({ ...positive, evidence: [{ messageId: 'u1', quote: latestText }] }))
+      .mockResolvedValueOnce(answer({ candidates: [proposal] }))
+      .mockImplementationOnce(async () => {
+        startBatch();
+        await new Promise<void>(resolve => { releaseBatch = resolve; });
+        return answer({ assessments: [{ index: 0, checks, uncertaintyDisposition: 'none',
+          comparison: { relation: 'evidence', reason: 'Adds evidence.', targetAssetId: target.id,
+            targetVersion: '6', targetQuote: 'Always keep decisions traceable.' }, revision: { judgment: latestText } }] });
+      })
+      .mockResolvedValueOnce(answer({ assessments: [{ index: 0, checks, uncertaintyDisposition: 'none',
+        comparison: { relation: 'duplicate', reason: 'The new version contains this requirement.', targetAssetId: target.id,
+          targetVersion: '7', targetQuote: latestText } }] }));
+    const running = capture.runRecallCapture(USER, (await records())[0].id);
+    await started;
+    target = { ...target, version: '7', activeVersion: '7', statement: latestText };
+    releaseBatch();
+    expect(await running).toMatchObject({ status: 'no_candidate', candidateIds: [],
+      formationCheckpoint: { assetBaselineRefreshes: 1 } });
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    expect(mocks.runSummary).toHaveBeenCalledTimes(1);
+    expect(mocks.runModel).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(mocks.runModel.mock.calls[2][0].message).existingAssets[0]).toMatchObject({ version: '6' });
+    expect(JSON.parse(mocks.runModel.mock.calls[3][0].message).existingAssets[0]).toMatchObject({ version: '7' });
+  });
+
+  it('reports a partial capture and resumes only its failed formation group', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const inspection = await import('../../../../src/main/features/recall/asset-inspection-service');
+    const stock = await import('../../../../src/main/features/recall/stock-organization');
+    const source = 'Always keep decisions traceable. Cite the original evidence.';
+    const unrelated = { id: 'unrelated-partial', ownerId: USER, title: 'Other policy', statement: 'Use a different policy for unrelated work.',
+      version: '1', activeVersion: '1', status: 'active', type: 'rule', scope: 'project', evidenceRefs: [], updatedAt: at(11) };
+    vi.spyOn(assets, 'listAbilityAssets').mockResolvedValue([unrelated as any]);
+    const inspect = vi.spyOn(inspection, 'runAssetInspection').mockResolvedValue({ id: 'ir-partial', ownerId: USER,
+      schemaVersion: 1, trigger: 'nightly', scope: { statuses: ['active'] }, findings: [], scanned: 1,
+      startedAt: WINDOW, coverage: { total: 1, evaluated: 1, remaining: 0 } } as any);
+    const organize = vi.spyOn(stock, 'runStockOrganization').mockResolvedValue({ phase: 'complete', total: 0,
+      checked: 0, proposed: 0, saved: 0, remaining: 0, noChange: 0, insufficient: 0, failed: 0, candidateIds: [] });
+    mocks.scheduleBootBackground.mockImplementation((_label, callback) => ({ cancel: vi.fn(),
+      promise: Promise.resolve().then(() => callback(new AbortController().signal)) }));
+    mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', source), row('a1', 11, 'assistant')], nextCursor: null });
+    const proposals = [
+      { judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions', value: 'Future decisions remain auditable.',
+        suggestedType: 'rule', suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'] },
+      { judgment: 'Cite the original evidence when recording decisions.', summary: 'Cite decision evidence', value: 'Future reviewers can find the source.',
+        suggestedType: 'rule', suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'] },
+    ];
+    const checks = { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+      priorContentPreserved: true, evidence: [{ label: 'm1', quote: source }] };
+    const assessment = (index: number) => ({ index, checks, uncertaintyDisposition: 'none', comparison: { relation: 'new', reason: 'Different topic.' } });
+    mocks.runModel.mockResolvedValueOnce(answer({ ...positive, evidence: [{ messageId: 'u1', quote: source }] }))
+      .mockResolvedValueOnce(answer({ candidates: proposals }))
+      .mockResolvedValueOnce(answer({ assessments: [assessment(0)] }))
+      .mockResolvedValueOnce(answer({ assessments: [{ index: 1, checks, uncertaintyDisposition: 'none' }] }));
+    const saved = new Map<string, any>();
+    mocks.saveCandidate.mockImplementation(async (_user, input) => {
+      const value = { ...input, id: `partial-candidate-${saved.size + 1}`, status: 'pending_review' };
+      saved.set(value.id, value); return value;
+    });
+    mocks.readCandidate.mockImplementation(async (_user, id) => saved.get(id));
+    try {
+      const first = await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+      expect(first).toMatchObject({ ran: true, failed: 1, error: 'scan_task_failed' });
+      const partial = await capture.readRecallNightlySweep(USER);
+      expect(partial).toMatchObject({ phase: 'partial_complete', discovery: { failed: 1 }, receipt: { items: [expect.objectContaining({
+        status: 'partial', candidateIds: ['partial-candidate-1'], errorCode: 'candidate_support_unavailable',
+        failures: [expect.objectContaining({ candidateIndex: 1, stage: 'grounding', reason: 'assessment_invalid' })],
+      })] } });
+      const [record] = await records();
+      expect(record).toMatchObject({ status: 'review_ready', candidateIds: ['partial-candidate-1'],
+        formationCheckpoint: { supportPendingIndexes: [1], groups: [expect.objectContaining({ index: 0, savedCandidateId: 'partial-candidate-1' })] } });
+      const summaryCalls = mocks.runSummary.mock.calls.length;
+      mocks.runModel.mockResolvedValueOnce(answer({ assessments: [assessment(1)] }));
+      await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings, undefined,
+        { manual: true, reviewDay: capture.nightlyReviewDay(WINDOW) });
+      const completed = await capture.readRecallNightlySweep(USER);
+      expect(completed?.receipt?.items).toEqual([expect.objectContaining({ status: 'completed',
+        candidateIds: ['partial-candidate-1', 'partial-candidate-2'] })]);
+      expect(mocks.saveCandidate).toHaveBeenCalledTimes(2);
+      expect(mocks.runSummary).toHaveBeenCalledTimes(summaryCalls);
+      expect(mocks.runModel).toHaveBeenCalledTimes(5);
+    } finally { inspect.mockRestore(); organize.mockRestore(); }
+  });
+
+  it('holds two source proposals that would independently update the same target', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const source = 'Always keep decisions traceable. Cite the original evidence.';
+    const target = { id: 'shared-update-target', ownerId: USER, title: 'Traceability policy',
+      statement: 'Keep decisions traceable.', version: '6', activeVersion: '6', status: 'active',
+      type: 'cognition', scope: 'project', evidenceRefs: [], updatedAt: at(11) };
+    vi.spyOn(assets, 'listAbilityAssets').mockResolvedValue([target as any]);
+    mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', source), row('a1', 11, 'assistant')], nextCursor: null });
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const proposals = [
+      { judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions', value: 'Future decisions remain auditable.',
+        suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'] },
+      { judgment: 'Cite the original evidence when recording decisions.', summary: 'Cite decision evidence',
+        value: 'Future reviewers can find the source.', suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'] },
+    ];
+    const checks = { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+      priorContentPreserved: true, evidence: [{ label: 'm1', quote: source }] };
+    mocks.runModel.mockResolvedValueOnce(answer({ ...positive, evidence: [{ messageId: 'u1', quote: source }] }))
+      .mockResolvedValueOnce(answer({ candidates: proposals }))
+      .mockResolvedValueOnce(answer({ assessments: proposals.map((proposal, index) => ({ index, checks,
+        uncertaintyDisposition: 'none', comparison: { relation: 'evidence', reason: 'Adds source support.',
+          targetAssetId: target.id, targetVersion: '6', targetQuote: target.statement },
+        revision: { judgment: `${target.statement} ${proposal.judgment}` },
+      })) }));
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(result).toMatchObject({ status: 'failed', errorCode: 'candidate_support_unavailable', candidateIds: [],
+      candidateSupportUnavailableCount: 2 });
+    expect(result.candidateSupportUnavailable).toEqual(expect.arrayContaining([
+      expect.objectContaining({ candidateIndex: 0, reason: 'dependency_unavailable' }),
+      expect.objectContaining({ candidateIndex: 1, reason: 'dependency_unavailable' }),
+    ]));
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
+  });
+
+  it('rechecks an empty result at settlement and does not commit the stale no_candidate', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    let target = { id: 'empty-final-check', ownerId: USER, title: 'Traceability policy',
+      statement: 'Always keep decisions traceable.', version: '6', activeVersion: '6', status: 'active',
+      type: 'cognition', scope: 'project', evidenceRefs: [], updatedAt: at(11) };
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    let reads = 0;
+    let statusAtChange: string | undefined;
+    vi.spyOn(assets, 'listAbilityAssets').mockImplementation(async () => {
+      reads++;
+      if (reads === 3) {
+        statusAtChange = (await records())[0].status;
+        target = { ...target, version: '7', activeVersion: '7', statement: 'Traceability includes original evidence.' };
+      }
+      return [target as any];
+    });
+    mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [] }));
+    const result = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(statusAtChange).toBe('extracting');
+    expect(result).toMatchObject({ status: 'no_candidate', candidateIds: [],
+      formationCheckpoint: { assetBaselineRefreshes: 1, formationGeneration: 1 } });
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
+    expect(mocks.runModel).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let an older in-flight formation overwrite a newer checkpoint generation', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const target = { id: 'generation-target', ownerId: USER, title: 'Traceability policy',
+      statement: 'Always keep decisions traceable.', version: '6', activeVersion: '6', status: 'active',
+      type: 'cognition', scope: 'project', evidenceRefs: [], updatedAt: at(11) };
+    vi.spyOn(assets, 'listAbilityAssets').mockResolvedValue([target as any]);
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    let startBatch!: () => void;
+    let releaseBatch!: () => void;
+    const started = new Promise<void>(resolve => { startBatch = resolve; });
+    mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [{
+      judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions', value: 'Future decisions remain auditable.',
+      suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'],
+    }] })).mockImplementationOnce(async () => {
+      startBatch();
+      await new Promise<void>(resolve => { releaseBatch = resolve; });
+      return answer({ assessments: [{ index: 0,
+        checks: { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
+          priorContentPreserved: true, evidence: [{ label: 'm1', quote: 'Always keep decisions traceable.' }] },
+        uncertaintyDisposition: 'none', comparison: { relation: 'duplicate', reason: 'Already present.',
+          targetAssetId: target.id, targetVersion: '6', targetQuote: target.statement } }] });
+    });
+    const id = (await records())[0].id;
+    const running = capture.runRecallCapture(USER, id);
+    await started;
+    await capture.updateRecallJsonRecord(USER, 'captures', id, current => ({ ...current!,
+      formationCheckpoint: { ...(current!.formationCheckpoint as object), formationGeneration: 1 } }));
+    releaseBatch();
+    const result = await running;
+    expect(result.formationCheckpoint?.formationGeneration).toBe(1);
+    expect(result.formationBatchAssessment).toBeUndefined();
+    expect(result.status).toBe('extracting');
+    expect(mocks.saveCandidate).not.toHaveBeenCalled();
+  });
+
+  it('recovers a saved candidate receipt before rebuilding a stale checkpoint', async () => {
+    const capture = await api();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    let active: any[] = [];
+    vi.spyOn(assets, 'listAbilityAssets').mockImplementation(async () => active);
+    await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+    const proposal = { judgment: 'Always keep decisions traceable.', summary: 'Traceable decisions',
+      value: 'Future decisions remain auditable.', suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'] };
+    mocks.runModel.mockResolvedValueOnce(answer(positive)).mockResolvedValueOnce(answer({ candidates: [proposal] }));
+    let saved: any;
+    mocks.saveCandidate.mockImplementationOnce(async (_user, input) => {
+      saved = { ...input, id: 'saved-before-crash', status: 'pending_review' };
+      throw new Error('crash after candidate commit');
+    });
+    const failed = await capture.runRecallCapture(USER, (await records())[0].id);
+    expect(failed).toMatchObject({ status: 'failed', errorCode: 'candidate_save_failed' });
+    expect(failed.formationCheckpoint?.groups[0].savedCandidateId).toBeUndefined();
+    active = [{ id: 'added-after-save', ownerId: USER, title: 'New policy', statement: 'A new policy.',
+      version: '1', activeVersion: '1', status: 'active', type: 'cognition', scope: 'project', evidenceRefs: [] }];
+    mocks.findCandidateReceipt.mockImplementation(async (_user, key) => key === saved.captureKey ? saved : undefined);
+    mocks.readCandidate.mockResolvedValue(saved);
+    await capture.updateRecallJsonRecord(USER, 'captures', failed.id, current => ({ ...current!, status: 'queued' }));
+    const resumed = await capture.runRecallCapture(USER, failed.id);
+    expect(resumed).toMatchObject({ status: 'review_ready', candidateIds: ['saved-before-crash'],
+      formationCheckpoint: { groups: [expect.objectContaining({ savedCandidateId: 'saved-before-crash' })] } });
+    expect(mocks.saveCandidate).toHaveBeenCalledTimes(1);
+    expect(mocks.runModel).toHaveBeenCalledTimes(2);
+  });
+
   it('rechecks prepared targets with source context instead of quoted prohibitions or a proposed scope', async () => {
     const capture = await api();
     const assets = await import('../../../../src/main/features/recall/asset-service');
@@ -652,14 +1212,18 @@ describe('the sole nightly cognition pipeline', () => {
       // quoted data must remain a ranking query, not the running task.
       mocks.getMessagesPage.mockResolvedValue({ history: [row('u1', 11, 'user', target.statement), row('a1', 11, 'assistant')], nextCursor: null });
       await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
+      // The sweep's own inventory reads without a conversation project. The
+      // assertion below is about the capture recheck that follows.
+      permitted.mockClear();
       mocks.runModel.mockResolvedValueOnce(answer({ ...positive, evidence: [{ messageId: 'u1', quote: target.statement }] })).mockResolvedValueOnce(answer({ candidates: [{
         judgment: target.statement, summary: 'Traceable decisions', value: 'Future decisions remain auditable.',
         uncertainty: 'Whether this traceability policy improves future decisions remains unverified.',
-        suggestedScope: 'project', suggestedAction: 'update', targetAssetId: target.id, risk: 'low', evidence: ['m1'], comparison,
+        suggestedScope: 'project', suggestedAction: 'create', risk: 'low', evidence: ['m1'],
       }] })).mockResolvedValueOnce(answer({ assessments: [{ index: 0,
         checks: { supported: true, noUnsupportedClaims: true, scopePreserved: true, finalDecisionPreserved: true,
           priorContentPreserved: true, evidence: [{ label: 'm1', quote: target.statement }] },
         uncertaintyDisposition: 'effect_unverified', comparison,
+        revision: { judgment: target.statement, forbiddenWhen: target.forbiddenWhen },
       }] }));
       mocks.saveCandidate.mockRejectedValueOnce(new Error('interrupted before save'));
       const failed = await capture.runRecallCapture(USER, (await records())[0].id);
@@ -669,7 +1233,11 @@ describe('the sole nightly cognition pipeline', () => {
         modelCompleted: true, nonBlocking: true, uncertaintyDisposition: 'effect_unverified' })]);
       expect(permitted.mock.calls[0][2]).toMatchObject({ projectId: 'project-1' });
       expect(permitted.mock.calls.every(call => !call[2]?.taskText && !call[2]?.purpose)).toBe(true);
-      await capture.updateRecallJsonRecord(USER, 'captures', failed.id, raw => ({ ...raw!, status: 'queued' }));
+      const legacy = { ...failed.formationCheckpoint!, pendingCandidates: [] };
+      delete legacy.assetBaselineDigest; delete legacy.sourceProposalVersion;
+      delete legacy.assetBaselineRefreshes; delete legacy.assetBaselineAttempt;
+      delete legacy.formationGeneration; delete legacy.formationNeedsRefresh; delete legacy.supportPendingIndexes;
+      await capture.updateRecallJsonRecord(USER, 'captures', failed.id, raw => ({ ...raw!, status: 'queued', formationCheckpoint: legacy }));
       // Access revoked after preparation must still fail closed, without
       // regenerating the model result or committing the frozen group.
       lookup.mockResolvedValueOnce({ ...target, scopePolicy: { projectIds: ['another-project'] } } as any);
@@ -708,7 +1276,7 @@ describe('the sole nightly cognition pipeline', () => {
   it('stops unavailable worker feedback before any summary or value model call', async () => {
     const f = await workerFeedbackFixture();
     try {
-      f.read.mockResolvedValue([{ ...f.context, resultContext: { status: 'unavailable' } }]);
+      f.readResult.mockRejectedValue(new Error('execution context unavailable'));
       expect(await f.capture.runRecallCapture(USER, f.record.id)).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
       expect(mocks.runSummary).not.toHaveBeenCalled(); expect(mocks.runModel).not.toHaveBeenCalled();
       expect(mocks.saveCandidate).not.toHaveBeenCalled();
@@ -729,16 +1297,17 @@ describe('the sole nightly cognition pipeline', () => {
       expect(result.formationCheckpoint!.groups[0].input.sourceRefs).toContainEqual(f.sourceRef);
       expect(mocks.saveCandidate.mock.calls[0][1].sourceRefs).toContainEqual(f.sourceRef);
       expect(result.valueJudgment?.evidence).toEqual([expect.objectContaining(positive.evidence[0])]);
-      expect(f.verify).toHaveBeenCalledWith(USER, 'cid', [f.context]);
+      expect(f.readResult).toHaveBeenCalledWith(USER, 'cid', expect.objectContaining({ id: f.observation.id }));
     } finally { f.restore(); }
   });
   it('rechecks worker feedback before a prepared group is submitted', async () => {
     const f = await workerFeedbackFixture();
     try {
       let preparedChecks = 0;
-      f.verify.mockImplementation(async () => {
+      f.readResult.mockImplementation(async () => {
         const current = await f.capture.readRecallCapture(USER, f.record.id);
-        if (current.formationCheckpoint?.groups.length && ++preparedChecks === 2) throw new Error('result changed before submission');
+        if (current.formationCheckpoint?.groups.length && ++preparedChecks === 2) return { ...f.resultContext, fingerprint: 'changed-before-submission' } as any;
+        return f.resultContext as any;
       });
       const result = await f.capture.runRecallCapture(USER, f.record.id);
       expect(result).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
@@ -749,7 +1318,8 @@ describe('the sole nightly cognition pipeline', () => {
   it('rejects changed worker feedback after extraction before freezing a preparation', async () => {
     const f = await workerFeedbackFixture();
     try {
-      f.verify.mockRejectedValue(new Error('worker result changed during extraction'));
+      f.readResult.mockResolvedValueOnce(f.resultContext as any)
+        .mockResolvedValue({ ...f.resultContext, fingerprint: 'changed-during-extraction' } as any);
       const result = await f.capture.runRecallCapture(USER, f.record.id);
       expect(result).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
       expect(mocks.runModel).toHaveBeenCalledTimes(2);
@@ -764,13 +1334,13 @@ describe('the sole nightly cognition pipeline', () => {
       const prepared = await f.capture.runRecallCapture(USER, f.record.id);
       expect(prepared).toMatchObject({ status: 'failed', errorCode: 'candidate_save_failed' });
       await f.capture.updateRecallJsonRecord(USER, 'captures', f.record.id, current => ({ ...current!, status: 'queued' }));
-      f.verify.mockRejectedValue(new Error('result file changed'));
-      f.read.mockClear(); mocks.runSummary.mockClear(); mocks.runModel.mockClear(); mocks.saveCandidate.mockClear();
+      f.readResult.mockResolvedValue({ ...f.resultContext, fingerprint: 'changed-before-resume' } as any);
+      f.read.mockClear(); f.readResult.mockClear(); mocks.runSummary.mockClear(); mocks.runModel.mockClear(); mocks.saveCandidate.mockClear();
       const resumed = await f.capture.runRecallCapture(USER, f.record.id);
       expect(resumed).toMatchObject({ status: 'failed', errorCode: 'source_unavailable' });
       expect(resumed.feedbackVersionContexts).toEqual(prepared.feedbackVersionContexts);
       expect(resumed.formationCheckpoint).toEqual(prepared.formationCheckpoint);
-      expect(f.read).not.toHaveBeenCalled(); expect(mocks.runSummary).not.toHaveBeenCalled();
+      expect(f.readResult).toHaveBeenCalledTimes(1); expect(mocks.runSummary).not.toHaveBeenCalled();
       expect(mocks.runModel).not.toHaveBeenCalled(); expect(mocks.saveCandidate).not.toHaveBeenCalled();
     } finally { f.restore(); }
   });
@@ -1505,7 +2075,7 @@ describe('the sole nightly cognition pipeline', () => {
     expect(await capture.readRecallNightlySweep(USER)).toMatchObject({ lastResult: undefined, lastRunAt: undefined });
     expect(await capture.readRecallJsonRecord(USER, 'capture-sweep', 'nightly')).toEqual(legacy);
     await capture.runNightlyCaptureSweep(USER, WINDOW, capture.settings);
-    expect((await capture.readRecallNightlySweep(USER))?.lastResult).toMatchObject({ pipelineVersion: 2, reviewDay: '2026-10-11' });
+    expect((await capture.readRecallNightlySweep(USER))?.lastResult).toMatchObject({ pipelineVersion: 3, reviewDay: '2026-10-11' });
   });
 
 });

@@ -14,6 +14,8 @@
   const { store: S, router, actions: A, T } = NS;
 
   let booted = false;
+  const currentRun = () => S.route.name === 'activity' && S.route.activityRunId
+    ? { activityRunId: S.route.activityRunId } : {};
 
   /** 写操作集合：点击后按钮进入 pending（禁用+变淡），完成或重画后还原。 */
   const WRITE_ACTIONS = new Set([
@@ -28,7 +30,7 @@
 
 
     'proof-rate',
-    'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset',
+    'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
 
     // 经验目录管理：四个管理动作 + 迁移执行；preview/status
     // 是只读扫描，不进 pending 集（与 refresh 的口径不同：它们有各自的载入态）。
@@ -123,7 +125,7 @@
       if (NS.library && await NS.library.handleClick(el)) return;
       if (NS.activityController && await NS.activityController.handleClick(el)) return;
       if (S.route.name === 'activity' && NS.activityController
-        && ['tab', 'go-back', 'go-organize-settings', 'open-asset', 'go-inbox-asset', 'open-conversation', 'open-review-source', 'open-cleanup', 'open-cleanup-report', 'open-candidate', 'cand-decide'].includes(act)
+        && ['tab', 'go-back', 'go-review', 'go-organize-settings', 'open-asset', 'go-inbox-asset', 'open-conversation', 'open-review-source', 'open-cleanup', 'open-cleanup-report', 'open-candidate', 'cand-decide'].includes(act)
         && !(await NS.activityController.guardNavigation())) return;
       const isWrite = WRITE_ACTIONS.has(act);
       if (isWrite) {
@@ -175,6 +177,11 @@
           // 不新增 tab。assetView 必须进 router.go 的归一化白名单，否则被丢弃。
           case 'asset-view': router.go(id === 'tree' ? { name: 'tree' } : { name: 'overview', assetView: id === 'catalog' ? 'catalog' : '' }); break;
           case 'go-review': router.go({ name: 'activity' }); break;
+          case 'go-run-review': {
+            const runId = S.captureStats?.sweep?.receipt?.runId;
+            if (runId) router.go({ name: 'activity', activityRunId: String(runId) });
+            break;
+          }
           case 'go-configure-model': {
             // configuration_required 的处理出口：模型配置在应用设置页
             // 「设置 → 配置」的模型区。与 model-chip.js / kb-workbench.js 同一条缝：
@@ -205,6 +212,9 @@
           case 'nightly-model-add': case 'nightly-model-remove': case 'nightly-model-up':
           case 'nightly-model-down': case 'nightly-model-reset': case 'nightly-model-retry':
             await NS.assetSettings.modelAction(act, el, root);
+            break;
+          case 'nightly-window-save': case 'nightly-window-reset':
+            await NS.assetSettings.windowAction(act, el, root);
             break;
           case 'nightly-toggle': {
             // 夜间发现统管对话发现与已有内容整理，不改变资产使用状态。
@@ -256,9 +266,9 @@
           case 'asset-timeline-retry': await NS.loadAssetTimeline(id, true); break;
           case 'asset-adoption-retry': await NS.loadAdoptionReceipts(id, true); break;
           case 'asset-versions-retry': await NS.loadAssetVersions(id, true); break;
-          case 'activity-row': { const row = (S.activityRows || []).find(item => item.key === id); if (row) router.go(Object.assign({ name: 'activity', activityView: S.route.activityView || 'attention' }, row.route)); break; }
-          case 'activity-page': router.go({ name: 'activity', activityView: S.route.activityView, activityQuery: S.route.activityQuery, activityPage: id }, { replace: true }); break;
-          case 'open-candidate': router.go({ name: 'activity', candidateId: id }); break;
+          case 'activity-row': { const row = (S.activityRows || []).find(item => item.key === id); if (row) router.go(Object.assign({ name: 'activity', activityView: S.route.activityView || 'attention' }, currentRun(), row.route)); break; }
+          case 'activity-page': router.go({ name: 'activity', ...currentRun(), activityView: S.route.activityView, activityQuery: S.route.activityQuery, activityPage: id }, { replace: true }); break;
+          case 'open-candidate': router.go({ name: 'activity', ...currentRun(), candidateId: id }); break;
           case 'open-ontology': await NS.openPersonalOntology({ moduleId: el.dataset.moduleId || '', recordId: el.dataset.recordId || '', recordVersion: el.dataset.recordVersion || '' }); break;
           case 'open-asset': router.go({ name: 'overview', assetId: id }); NS.library?.revealAsset(id); break;
           case 'open-overview': router.go({ name: 'overview' }); break;
@@ -511,14 +521,20 @@
     // div[role=button] 控件（行、chip 单选、tab、折叠头）不含原生 button 的
     // 键盘激活，Enter/Space 在委托层统一转成 click，保持键盘可达。
     root.addEventListener('input', event => {
+      if (event.target?.matches?.('[data-window-field]')) { NS.assetSettings.windowInput(event); return; }
       if (NS.activityController?.handleInput(event)) return;
       if (event.isComposing || event.target?.id !== 'ca-activity-search') return;
-      router.go({ name: 'activity', activityView: S.route.activityView, activityDone: S.route.activityDone, activityQuery: event.target.value }, { replace: true });
+      router.go({ name: 'activity', ...currentRun(), activityView: S.route.activityView, activityDone: S.route.activityDone, activityQuery: event.target.value }, { replace: true });
     });
     root.addEventListener('change', event => {
       // 原生下拉的最终选择也写入草稿，覆盖只派发 change 的输入路径。
       if (event.target?.matches?.('.ca-activity-detail select[data-f]')) NS.activityController?.handleInput(event);
     });
+    root.addEventListener('dragstart', event => NS.assetSettings.modelDragStart(event, root));
+    root.addEventListener('dragover', event => NS.assetSettings.modelDragOver(event, root));
+    root.addEventListener('drop', event => { void NS.assetSettings.modelDrop(event, root); });
+    root.addEventListener('dragend', () => NS.assetSettings.clearModelDrag(root));
+    root.addEventListener('keydown', event => { void NS.assetSettings.modelSortKeydown(event, root); });
     root.addEventListener('keydown', async (event) => {
       if (NS.activityController && await NS.activityController.handleKeydown(event)) return;
       if (event.isComposing || event.keyCode === 229 || (event.key !== 'Enter' && event.key !== ' ')) return;

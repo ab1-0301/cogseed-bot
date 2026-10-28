@@ -1,4 +1,5 @@
 import { withCognitionCommitLifetime, assertCognitionCommitActive } from '../cognition_kernel/store';
+import { withCognitionTransition } from '../cognition_bridge';
 import { t } from '../../i18n';
 import { purgedOrganizationRecord } from './organization-content-lifecycle';
 import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOrganizationReceipt } from './content-organization';
@@ -164,6 +165,8 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   learningSignal?: KstarLearningSignal;
   learningProvenance?: KstarLearningProvenance;
   captureKey?: string;
+  /** Capture submissions merged into this candidate, committed with the merge. */
+  captureReceiptKeys?: string[];
   captureProvenance?: RecallCaptureProvenance;
   stockOrganizationProvenance?: StockOrganizationProvenance;
   humanInstructionProvenance?: HumanInstructionProvenance;
@@ -1247,6 +1250,53 @@ export function candidateIdForCaptureKey(captureKey: string): string {
   return `cand-${createHash('sha256').update(captureKey).digest('hex').slice(0, 24)}`;
 }
 
+/** Recover a completed capture submission, including one deduplicated into an
+ * existing candidate. The receipt holds identity only, not candidate content. */
+export async function findCaptureCandidateReceipt(userId: string, captureKey: string): Promise<RecallCandidateRecord | undefined> {
+  if (!safeId(captureKey) || captureKey.length > 160) throw new Error('invalid capture key');
+  const receipt = await readRecallJsonRecord(userId, 'capture-candidate-receipts', candidateIdForCaptureKey(captureKey));
+  if (receipt) {
+    if (receipt.captureKey !== captureKey || typeof receipt.candidateId !== 'string' || !safeId(receipt.candidateId))
+      throw new Error('invalid capture candidate receipt');
+    return readRecallCandidate(userId, receipt.candidateId);
+  }
+  // Unlike the user-facing list, receipt recovery cannot skip malformed rows:
+  // one of them may contain the only record of a committed deduplication.
+  const reader = createRecallCollectionReader(userId, 'candidates');
+  let ids: string[];
+  if (reader.ids) {
+    ids = reader.ids;
+    if (ids.some(id => !safeId(id))) throw new Error('invalid candidate identity during capture receipt recovery');
+  } else {
+    let names: string[];
+    try { names = await fs.readdir(candidateDirectory(userId)); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+    const files = names.filter(name => name.endsWith('.json'));
+    ids = files.map(name => name.slice(0, -5));
+    if (ids.some(id => !safeId(id))) throw new Error('invalid candidate identity during capture receipt recovery');
+  }
+  const candidates = await Promise.all(ids.map(async id => {
+    const record = await reader.read(id);
+    if (!record) throw new Error('candidate disappeared during capture receipt recovery');
+    return asCandidate(record);
+  }));
+  return candidates.find(candidate => candidate.captureKey === captureKey
+    || Array.isArray(candidate.captureReceiptKeys) && candidate.captureReceiptKeys.includes(captureKey));
+}
+
+async function recordCaptureCandidateReceipt(userId: string, captureKey: string | undefined, candidateId: string): Promise<void> {
+  if (!captureKey) return;
+  const id = candidateIdForCaptureKey(captureKey);
+  await updateRecallJsonRecord(userId, 'capture-candidate-receipts', id, current => {
+    if (current && (current.captureKey !== captureKey || current.candidateId !== candidateId))
+      throw new Error('capture candidate receipt conflicts with saved result');
+    return current || { schemaVersion: 1, ownerId: userId, id, captureKey, candidateId };
+  });
+}
+
 export async function listRecallCandidates(userId: string): Promise<RecallCandidateRecord[]> {
   let names: string[];
   const reader = createRecallCollectionReader(userId, 'candidates');
@@ -1573,7 +1623,7 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
     ...(input.ontologyFormation ? { ontologyFormation: { ...input.ontologyFormation,
       blockedReasons: [...new Set([...input.ontologyFormation.blockedReasons, 'candidate_edited_requires_ontology_review'])] } } : {}) };
   const lockPath = recallJsonRecordPath(userId, 'candidate-locks', 'save');
-  return fileEditLock(lockPath).runExclusive(() => saveRecallCandidateUnlocked(userId, gatedInput));
+  return withCognitionTransition(userId, () => fileEditLock(lockPath).runExclusive(() => saveRecallCandidateUnlocked(userId, gatedInput)));
 }
 
 async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
@@ -1630,8 +1680,17 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   // to the pool before those reads.
   const knownCandidates = await listRecallCandidates(userId);
   if (captureKey) {
-    const captured = knownCandidates.find((candidate) => candidate.captureKey === captureKey);
+    const captured = knownCandidates.find((candidate) => candidate.captureKey === captureKey
+      || Array.isArray(candidate.captureReceiptKeys) && candidate.captureReceiptKeys.includes(captureKey));
     if (captured) return captured;
+    if (captureProvenance) {
+      const receipt = await readRecallJsonRecord(userId, 'capture-candidate-receipts', candidateIdForCaptureKey(captureKey));
+      if (receipt) {
+        if (receipt.captureKey !== captureKey || typeof receipt.candidateId !== 'string' || !safeId(receipt.candidateId))
+          throw new Error('invalid capture candidate receipt');
+        return readRecallCandidate(userId, receipt.candidateId);
+      }
+    }
   }
   const now = new Date().toISOString();
   // value 缺省取正文 judgment，不把标题 summary 拼入资产正文。
@@ -1643,7 +1702,12 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const targetAssetId = input.targetAssetId === undefined ? undefined : boundedText(input.targetAssetId, 'target asset id', 160, true);
   if (targetAssetId && !safeId(targetAssetId)) throw new Error('invalid target asset id');
   const targetVersionUsed = input.targetVersionUsed === undefined ? undefined : boundedText(input.targetVersionUsed, 'target version used', 16, true);
-  const formationComparison = input.formationComparison ? { ...formationComparisonSchema.parse(Object.fromEntries(Object.entries(input.formationComparison).filter(([key]) => key !== 'coverage'))), coverage: input.formationComparison.coverage } : undefined;
+  const parsedComparison = input.formationComparison
+    ? formationComparisonSchema.parse(Object.fromEntries(Object.entries(input.formationComparison).filter(([key]) => key !== 'coverage'))) : undefined;
+  if (parsedComparison?.relatedAssets && (parsedComparison.relatedAssets.length < 2 || parsedComparison.relatedAssets.length > 6))
+    throw new Error('related asset group requires two to six reviewed targets');
+  const formationComparison = parsedComparison ? { ...parsedComparison, coverage: input.formationComparison!.coverage,
+    ...(parsedComparison.relatedAssets ? { relatedAssets: parsedComparison.relatedAssets.map(({ assetId, version }) => ({ assetId, version })) } : {}) } : undefined;
   // 提取阶段保留规则候选的适用/禁止范围，使用与资产相同的规范化和敏感内容校验。
   const candidateBoundaries = readAbilityAssetSemantics({
     ...(input.applicableWhen ? { applicableWhen: input.applicableWhen } : {}),
@@ -1685,7 +1749,10 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     });
     // Extraction may recognize an already saved idea, but it cannot append
     // evidence to its formal asset or rewrite the committed candidate proof.
-    if (['confirmed', 'integrated'].includes(existing.status)) return existing;
+    if (['confirmed', 'integrated'].includes(existing.status)) {
+      if (captureProvenance) await recordCaptureCandidateReceipt(userId, captureKey, existing.id);
+      return existing;
+    }
     const merged = await updateRecallJsonRecord(userId, 'candidates', existing.id, (current) => {
       if (!current) return existing;
       const candidate = asCandidate(current);
@@ -1700,6 +1767,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
       );
       return {
         ...candidate,
+        ...(captureProvenance && captureKey ? { captureReceiptKeys: [...new Set([...(candidate.captureReceiptKeys || []), captureKey])] } : {}),
         sourceRefs: mergeSourceRefs(candidate.sourceRefs, sourceRefs),
         evidenceRefs: mergeSourceRefs(candidate.evidenceRefs, evidenceRefs),
         risk: maxCandidateRisk(candidate.risk, risk),
@@ -1732,6 +1800,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
       void bumpRecallCaptureStats(userId, { duplicatesSuppressed: 1 }).catch(() => {
         // 统计失败不影响清除后同文压制。
       });
+      if (captureProvenance) await recordCaptureCandidateReceipt(userId, captureKey, suppressed.id);
       return suppressed;
     }
   }
@@ -2135,6 +2204,22 @@ export function rejectRecallCandidate(userId: string, candidateId: string, note?
 
 export function ignoreRecallCandidate(userId: string, candidateId: string, note?: string): Promise<RecallCandidateRecord> {
   return decideWithoutAsset(userId, candidateId, 'ignore', 'ignored', note);
+}
+
+/** Mark an older same-target content suggestion as replaced by the newest one.
+ * Structural merge/split/conflict suggestions deliberately do not use this
+ * path: they remain reviewable alongside the new suggestion. */
+export async function supersedeRecallCandidate(
+  userId: string, candidateId: string, supersededBy: string, note?: string,
+): Promise<RecallCandidateRecord> {
+  const updated = await ignoreRecallCandidate(userId, candidateId, note || '已被本轮更新建议取代');
+  if (updated.status !== 'ignored' || updated.mergedInto || !safeId(supersededBy)) return updated;
+  const row = await updateRecallJsonRecord(userId, 'candidates', candidateId, current => current ? {
+    ...current,
+    mergedInto: supersededBy,
+    updatedAt: new Date().toISOString(),
+  } : current);
+  return asCandidate(row);
 }
 
 export function keepCurrentRecallCandidate(userId: string, candidateId: string, note?: string): Promise<RecallCandidateRecord> {

@@ -310,6 +310,20 @@
       "pending": true
     },
     {
+      "act": "nightly-window-save",
+      "module": "cognition-assets",
+      "ipc": "recall.captures.settings.update",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "nightly-window-reset",
+      "module": "cognition-assets",
+      "ipc": "recall.captures.settings.update",
+      "write": true,
+      "pending": true
+    },
+    {
       "act": "nightly-toggle",
       "module": "cognition-assets",
       "ipc": "recall.captures.settings.update",

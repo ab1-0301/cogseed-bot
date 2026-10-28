@@ -217,6 +217,11 @@ describe('到期自动彻底删除', () => {
     await assets.deleteAbilityAsset(uid, stale.id, userAction('delete'));
     await store.updateRecallJsonRecord(uid, 'ability-assets', fresh.id, (raw) => ({ ...raw!, deletedAt: daysAgo(29) }));
     await store.updateRecallJsonRecord(uid, 'ability-assets', stale.id, (raw) => ({ ...raw!, deletedAt: daysAgo(31) }));
+    await store.appendRecallJsonlRecord(uid, 'ability-asset-audit', stale.id, {
+      schemaVersion: 1, ownerId: uid, id: 'legacy-user-retention-note', assetId: stale.id,
+      action: 'updated', actor: 'user', at: new Date().toISOString(),
+      note: '用户手写的保留期说明', reason: '用户手写的保留期理由',
+    });
 
     const result = await retention.runAbilityAssetRetentionSweep(uid);
     expect(result.purged).toEqual([stale.id]);
@@ -227,6 +232,10 @@ describe('到期自动彻底删除', () => {
     const purgeRow = audit.find((row) => row.action === 'purged')!;
     expect(purgeRow.actor).toBe('system');
     expect(String(purgeRow.reason)).toContain('保留期');
+    // 只有系统自己的到期说明可以留下；用户提到"保留期"的手写内容照常清除。
+    const userRow = audit.find((row) => row.id === 'legacy-user-retention-note')!;
+    expect(userRow.note).toBeUndefined();
+    expect(userRow.reason).toBeUndefined();
   });
 
   it('重复执行幂等：第二轮无对象、不重复记账', async () => {

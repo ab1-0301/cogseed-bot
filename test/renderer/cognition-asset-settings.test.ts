@@ -15,9 +15,16 @@ function setup(settings = { autoApproval: false }) {
   const NS: any = {
     T: (_key: string, fallback: string, args: Record<string, string> = {}) => fallback.replace(/\{([^}]+)\}/g, (_match, key) => args[key] ?? `{${key}}`),
     store: { captureSettings: settings, captureCapabilities: { autoApproval: true }, captureModelError: '' },
-    confirmUser, alertUser: vi.fn(), notify: vi.fn(), actions: { updateCaptureSettings },
+    confirmUser, alertUser: vi.fn(), notify: vi.fn(), toast: vi.fn(), actions: { updateCaptureSettings },
+    esc: (value: unknown) => String(value ?? ''),
   };
-  runInNewContext(source, { window: { CogAssets: NS } });
+  const window = { CogAssets: NS };
+  runInNewContext(iconSource, { window });
+  runInNewContext(buttonSource, { window });
+  runInNewContext(cardSource, { window });
+  runInNewContext(statusSource, { window });
+  runInNewContext(formSource, { window });
+  runInNewContext(source, { window });
   return { NS, policy: NS.assetSettings, confirmUser, updateCaptureSettings };
 }
 
@@ -74,11 +81,37 @@ describe('资产设置只承接夜间发现', () => {
     expect(html).toContain('完整建议进入');
     expect(html).not.toContain('旧记忆迁移');
   });
-  it('立即扫描入口随夜间发现卡呈现，自动确认卡排在模型卡之前', () => {
+  it('高级功能与夜间发现位于同一卡片，自动确认和最近运行保持独立', () => {
     const html = settingsHtml({ captureSettings: { enabled: true } });
+    const start = html.indexOf('id="ca-settings-organize"');
+    const end = html.indexOf('</section></div>', start);
+    expect(end).toBeGreaterThan(start);
+    const discovery = html.slice(start, end + '</section></div>'.length);
     expect(html).toContain('data-act="nightly-scan-now"');
-    expect(html.indexOf('夜间发现模型')).toBeLessThan(html.indexOf('自动确认'));
-    expect(html).toContain('<details class="settings-model-form__advanced ca-model-fold">');
+    const header = discovery.slice(0, discovery.indexOf('class="ca-discovery-row"'));
+    const row = discovery.slice(discovery.indexOf('class="ca-discovery-row"'), discovery.indexOf('data-settings-disclosure="advanced"'));
+    expect(header).toContain('data-act="nightly-toggle"');
+    expect(header).not.toContain('data-act="nightly-scan-now"');
+    expect(row).toContain('class="ca-setting-head-ctl ca-discovery-actions"');
+    expect(row).not.toContain('data-act="nightly-toggle"');
+    expect(row).toContain('data-act="nightly-scan-now"');
+    expect(discovery).toContain('data-settings-disclosure="advanced"');
+    expect(discovery).toContain('夜间发现模型');
+    expect(discovery).toContain('data-window-field="start"');
+    expect(discovery).toContain('data-window-field="end"');
+    expect(discovery).toContain('data-act="nightly-window-save"');
+    expect(discovery).toContain('data-act="nightly-window-reset"');
+    expect(discovery).toContain('<details class="settings-model-form__advanced">');
+    expect(discovery.match(/<details\b/g)).toHaveLength(1);
+    expect(discovery.match(/\bca-setting-card\b/g)).toHaveLength(1);
+    const windowHeader = discovery.slice(discovery.indexOf('class="ca-advanced-window-head"'), discovery.indexOf('class="ca-window-fields"'));
+    const windowFooter = discovery.slice(discovery.indexOf('class="ca-window-footer"'));
+    expect(windowHeader).toContain('当前时区');
+    expect(windowFooter).toContain('下次运行时间待核对');
+    expect(windowFooter).toContain('data-act="nightly-window-reset"');
+    expect(windowFooter).toContain('data-act="nightly-window-save"');
+    expect(html.match(/data-settings-disclosure="advanced"/g)).toHaveLength(1);
+    expect(html.indexOf('自动确认')).toBeLessThan(html.indexOf('最近运行'));
     expect(settingsHtml({ captureSettings: { enabled: false } }))
       .toMatch(/<button[^>]*disabled[^>]*data-act="nightly-scan-now"/);
     const running = settingsHtml({
@@ -87,6 +120,7 @@ describe('资产设置只承接夜间发现', () => {
     });
     expect(running).toContain('扫描中…');
     expect(running).toMatch(/<button[^>]*disabled[^>]*data-act="nightly-scan-now"/);
+    expect(running).toContain('data-act="nightly-scan-stop"');
   });
   it('模型授权未完成和通道不可用也不展示旧配置提醒', () => {
     for (const captureModel of [{ channel: 'unavailable', authorizationRequired: true }, { channel: 'api', configured: false }, { channel: 'cli', available: false }]) {
@@ -106,6 +140,69 @@ describe('资产设置只承接夜间发现', () => {
     expect(failed).toContain('本轮扫描未全部完成');
     expect(failed).not.toContain('失败 0 场');
     expect(failed).not.toContain('data-act="capture-action"');
+  });
+});
+
+describe('每日运行窗口校验', () => {
+  const rootFor = (start: string, end: string) => ({
+    querySelector: (selector: string) => selector.includes('start') ? { value: start }
+      : selector.includes('end') ? { value: end } : null,
+  });
+  it('起止相同、格式错误不保存；合法时间保存并恢复默认', async () => {
+    const { NS, policy, updateCaptureSettings } = setup({ enabled: true, nightlyStart: '02:00', nightlyEnd: '06:00' });
+    NS.store.captureStats = { window: { state: 'scheduled', withinWindow: false, nextRunAt: '2026-10-28T02:00:00.000Z' } };
+
+    await policy.windowAction('nightly-window-save', null, rootFor('02:00', '02:00'));
+    expect(updateCaptureSettings).not.toHaveBeenCalled();
+    expect(NS.toast).not.toHaveBeenCalled();
+    expect(policy.windowControls()).toContain('aria-invalid="true"');
+    expect(policy.windowControls()).toContain('aria-describedby="ca-window-error"');
+
+    await policy.windowAction('nightly-window-save', null, rootFor('2:00', '06:00'));
+    expect(updateCaptureSettings).not.toHaveBeenCalled();
+
+    await policy.windowAction('nightly-window-save', null, rootFor('22:00', '06:00'));
+    expect(updateCaptureSettings).toHaveBeenCalledWith({ nightlyStart: '22:00', nightlyEnd: '06:00' }, { silent: true });
+    expect(NS.toast).toHaveBeenCalledWith('已保存，下一轮生效。', 'success');
+
+    updateCaptureSettings.mockClear();
+    await policy.windowAction('nightly-window-reset', null, rootFor('22:00', '06:00'));
+    expect(updateCaptureSettings).toHaveBeenCalledWith({ nightlyStart: '02:00', nightlyEnd: '06:00' }, { silent: true });
+    expect(NS.toast).toHaveBeenLastCalledWith('已恢复默认，下一轮生效。', 'success');
+  });
+  it('跨午夜输入原样呈现，保存失败保留可读错误', async () => {
+    const html = settingsHtml({ captureSettings: { enabled: true, nightlyStart: '22:00', nightlyEnd: '06:00' } });
+    expect(html).toContain('value="22:00"');
+    expect(html).toContain('value="06:00"');
+    const { NS, policy, updateCaptureSettings } = setup({ enabled: true, nightlyStart: '22:00', nightlyEnd: '06:00' });
+    updateCaptureSettings.mockRejectedValueOnce(new Error('synthetic write failure'));
+    await policy.windowAction('nightly-window-save', null, rootFor('23:00', '05:00'));
+    expect(NS.toast).not.toHaveBeenCalled();
+    expect(policy.windowControls()).toContain('未能保存时间，请重试。');
+    expect(policy.windowControls()).not.toContain('aria-invalid="true"');
+  });
+  it('恢复默认失败时保留输入草稿，供修改或重试', async () => {
+    const { policy, updateCaptureSettings } = setup({ enabled: true, nightlyStart: '02:00', nightlyEnd: '06:00' });
+    policy.windowInput({ target: { dataset: { windowField: 'start' }, value: '23:00' } });
+    policy.windowInput({ target: { dataset: { windowField: 'end' }, value: '05:00' } });
+    updateCaptureSettings.mockRejectedValueOnce(new Error('synthetic write failure'));
+    await policy.windowAction('nightly-window-reset', null, rootFor('23:00', '05:00'));
+    const html = policy.windowControls();
+    expect(html).toContain('value="23:00"');
+    expect(html).toContain('value="05:00"');
+    expect(html).toContain('未能保存时间，请重试。');
+  });
+  it('设置读取失败时不显示假定的时间，也不允许保存或恢复', async () => {
+    const { NS, policy, updateCaptureSettings } = setup();
+    NS.store.captureSettings = null;
+    NS.store.captureModelError = 'timeout';
+    const html = policy.windowControls();
+    expect(html).toContain('状态未知');
+    expect(html).not.toContain('value="02:00"');
+    expect(html).toMatch(/<input[^>]*disabled[^>]*data-window-field="start"/);
+    expect(html).toMatch(/<button[^>]*disabled[^>]*data-act="nightly-window-save"/);
+    await policy.windowAction('nightly-window-reset', null, rootFor('02:00', '06:00'));
+    expect(updateCaptureSettings).not.toHaveBeenCalled();
   });
 });
 
@@ -249,13 +346,13 @@ describe('夜间模型条目与选择弹窗', () => {
     expect(h.focus).toHaveBeenCalled();
     expect(h.policy.modelControls()).toContain('备用 1');
   });
-  it('模型和添加入口使用相同卡片壳，弹窗以独立模型名、供应商和右侧状态呈现', async () => {
+  it('模型列表与添加入口分开，弹窗以独立模型名、供应商和右侧状态呈现', async () => {
     const h = modelSettingsHarness(); await h.policy.loadModels();
     const html = h.policy.modelControls();
-    expect(html.match(/class="ui-resource-card[^"\n]*ca-nightly-model-card"/g)).toHaveLength(2);
+    expect(html.match(/class="ui-resource-card[^"\n]*ca-nightly-model-card"/g)).toHaveLength(1);
     expect(html).toContain('class="ca-nightly-model-name">First</strong>');
     expect(html).toContain('class="ca-nightly-model-provider">One</span>');
-    expect(html).toContain('从设置中选择已配置的模型');
+    expect(html).toContain('data-act="nightly-model-add"');
     const opened = h.open();
     expect(h.modal().options.size).toBe('md');
     const body = h.modal().body.innerHTML;
@@ -296,13 +393,48 @@ describe('夜间模型条目与选择弹窗', () => {
     h.NS.store.captureSettings.modelCandidates = [{ provider: 'cp:one', model: 'first' }, { provider: 'cp:one', model: 'second' }];
     await h.policy.loadModels(true);
     expect(h.policy.modelControls()).not.toContain('Expired · Gone');
-    await h.act('nightly-model-up', 1);
+    const html = h.policy.modelControls();
+    expect(html).toContain('aria-label="拖动或按上下键调整 Second 顺序"');
+    expect(html).not.toContain('data-act="nightly-model-up"');
+    expect(html).not.toContain('data-act="nightly-model-down"');
+    const handle = (model: string) => ({ dataset: { modelKey: JSON.stringify(['cp:one', model]) }, disabled: false });
+    const key = (model: string, keyName: string) => ({ key: keyName, target: { closest: () => handle(model) }, preventDefault: vi.fn() });
+    await h.policy.modelSortKeydown(key('second', 'ArrowUp'), h.root);
     expect(h.NS.store.captureSettings.modelCandidates[0].model).toBe('second');
-    await h.act('nightly-model-down', 0);
+    await h.policy.modelSortKeydown(key('second', 'ArrowDown'), h.root);
     expect(h.NS.store.captureSettings.modelCandidates[0].model).toBe('first');
     await h.act('nightly-model-remove', 0); await h.act('nightly-model-remove', 0);
     expect(h.NS.store.captureSettings.modelCandidates).toEqual([]);
     expect(h.policy.modelControls()).toContain('Expired · Gone');
+  });
+  it('拖动排序使用目标位置，保存失败和列表变化保留原顺序', async () => {
+    const h = modelSettingsHarness(); await h.policy.loadModels();
+    const models = ['first', 'second', 'third'].map(model => ({ provider: 'cp:one', model }));
+    h.NS.store.captureSettings.modelCandidates = models;
+    const rows = models.map((_model, index) => ({ dataset: { modelSortIndex: String(index) }, draggable: true,
+      classList: { add: vi.fn(), remove: vi.fn() }, getBoundingClientRect: () => ({ top: index * 100, height: 100 }) }));
+    const root = { contains: () => true, querySelectorAll: (selector: string) => selector === '[data-model-sort-index]' ? rows : [] };
+    const transfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
+    const event = (index: number, clientY: number) => ({ target: { closest: () => rows[index] }, clientY, dataTransfer: transfer, preventDefault: vi.fn() });
+    h.policy.modelDragStart(event(0, 0), root);
+    await h.policy.modelDrop(event(1, 150), root);
+    expect(h.NS.store.captureSettings.modelCandidates.map((item: any) => item.model)).toEqual(['second', 'first', 'third']);
+    h.NS.store.captureSettings.modelCandidates = models;
+    h.policy.modelDragStart(event(0, 0), root);
+    const over = event(2, 290); h.policy.modelDragOver(over, root);
+    expect(over.preventDefault).toHaveBeenCalledOnce();
+    await h.policy.modelDrop(event(2, 290), root);
+    expect(h.NS.store.captureSettings.modelCandidates.map((item: any) => item.model)).toEqual(['second', 'third', 'first']);
+    h.policy.modelDragStart(event(0, 0), root);
+    h.NS.actions.updateCaptureSettings.mockRejectedValueOnce(new Error('disk unavailable'));
+    await h.policy.modelDrop(event(2, 290), root);
+    expect(h.NS.store.captureSettings.modelCandidates.map((item: any) => item.model)).toEqual(['second', 'third', 'first']);
+    expect(h.NS.alertUser).toHaveBeenCalledWith('未能保存模型列表，请重试。');
+    h.policy.modelDragStart(event(0, 0), root);
+    h.NS.store.captureSettings.modelCandidates = [models[0], models[1]];
+    h.NS.actions.updateCaptureSettings.mockClear();
+    await h.policy.modelDrop(event(1, 190), root);
+    expect(h.NS.actions.updateCaptureSettings).not.toHaveBeenCalled();
   });
   it('旧目录项保留可辨认状态；读取和保存失败都不丢已保存顺序', async () => {
     const h = modelSettingsHarness();
