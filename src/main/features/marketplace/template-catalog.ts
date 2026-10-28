@@ -182,6 +182,17 @@ function fillInsOf(raw: unknown): TemplateFillIn[] {
   }));
 }
 
+/**
+ * Hub 的 `{{id}}` 占位在客户端显示为【label】，与 `fill_ins` 声明一一对应。
+ * 未声明的占位退回 id（仍是【…】），这样它既看得见、也会被创建门拦住，不静默漏成空。
+ * 只转换会被预填进表单的正文 / 名称；模板自身的 `name` 不转换。
+ */
+export function fillTemplateText(text: string, fillIns: readonly TemplateFillIn[]): string {
+  if (!text || !text.includes('{{')) return text;
+  const labels = new Map(fillIns.map((f) => [f.id, f.label_zh]));
+  return text.replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (_, id: string) => `【${labels.get(id) || id}】`);
+}
+
 /** Frozen schedule contract: weekday 0–6, 0 = Sunday; one_time carries no time. */
 function scheduleOf(raw: unknown): TaskTemplateSchedule | null {
   if (!isObj(raw)) return null;
@@ -228,14 +239,14 @@ function templateIdOf(raw: Raw): string {
   return str((raw as Raw & { content_id?: unknown }).content_id);
 }
 
-function base(raw: Raw, lang: string) {
+function base(raw: Raw, lang: string, fillIns: TemplateFillIn[]) {
   return {
     template_id: templateIdOf(raw),
     version: str(raw.version),
     status: 'published' as const,
     ...(str(raw.min_app_version) ? { min_app_version: str(raw.min_app_version) } : {}),
     name: text(raw.name, lang),
-    fill_ins: fillInsOf(raw.fill_ins),
+    fill_ins: fillIns,
   };
 }
 
@@ -244,16 +255,18 @@ export function mapWorkspaceTemplate(raw: Raw, lang: string): WorkspaceTemplate 
   const config = isObj(raw.config) ? raw.config : {};
   const refs = refsByUsage(raw.references);
   const projectDir = projectDirOf(config.project_dir);
-  const name = str(config.suggested_name);
-  const goal = configText(config, 'goal', lang);
-  const instructions = configText(config, 'instructions', lang);
+  const fillIns = fillInsOf(raw.fill_ins);
+  const suggestedName = str(config.suggested_name);
+  const goal = fillTemplateText(configText(config, 'goal', lang), fillIns);
+  const instructions = fillTemplateText(configText(config, 'instructions', lang), fillIns);
   // Frozen workspace templates have exactly one builtin role-template primary role.
   const roles = [...refs.primary, ...refs.secondary];
-  if (!name || !goal || !instructions || projectDir === null || refs.invalidUsage || refs.execution.length || refs.primary.length !== 1
+  if (!suggestedName || !goal || !instructions || projectDir === null || refs.invalidUsage || refs.execution.length || refs.primary.length !== 1
       || roles.some((ref) => ref.source !== 'builtin' || ref.kind !== 'role_template')) return null;
   return {
-    ...base(raw, lang),
-    name,
+    ...base(raw, lang, fillIns),
+    // 模板名称来自目录 / 详情，来源记录（SpaceOrigin）用它；预填名称单独放 suggested_name。
+    suggested_name: fillTemplateText(suggestedName, fillIns),
     goal,
     instructions,
     project_dir: projectDir,
@@ -270,12 +283,14 @@ export function mapTaskTemplate(raw: Raw, lang: string): TaskTemplate | null {
   const schedule = scheduleOf(config.schedule);
   if (!schedule) return null;
   const refs = refsByUsage(raw.references);
-  const content = configText(config, 'task_content', lang);
+  const fillIns = fillInsOf(raw.fill_ins);
+  // 任务正文的 `{{id}}` 同样先转【label】，后端的「留空未替换」门才拦得住。
+  const content = fillTemplateText(configText(config, 'task_content', lang), fillIns);
   // Frozen contract allows 0..1 execution Agent; zero means Commander.
   if (!content || refs.invalidUsage || refs.primary.length || refs.secondary.length || refs.execution.length > 1
       || refs.execution.some((ref) => ref.kind !== 'agent')) return null;
   return {
-    ...base(raw, lang),
+    ...base(raw, lang, fillIns),
     title: text(raw.name, lang),
     content,
     schedule,

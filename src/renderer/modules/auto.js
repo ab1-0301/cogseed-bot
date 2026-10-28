@@ -999,7 +999,12 @@ async function _autoTaskTemplateGate(type, content, ta, dateInput, hm, useSelect
   if (!ctx) return {};
   const tpl = ctx.template || {};
 
-  const left = _autoFillIns(content);
+  // 映射层已把 `{{id}}` 转成【label】；只拦模板声明过的标签，避免用户正文里的普通【…】被误判。
+  const declaredFillLabels = Array.isArray(tpl.fill_ins)
+    ? tpl.fill_ins.map((f) => (f && (f.label_zh || f.id)) || '').filter(Boolean)
+    : [];
+  const left = _autoFillIns(content)
+    .filter((label) => declaredFillLabels.length === 0 || declaredFillLabels.includes(label));
   if (left.length) {
     _autoSetFormError(t('auto.fill_required', { label: left[0] }), ta);
     _autoSelectFillIn(ta, left[0]);

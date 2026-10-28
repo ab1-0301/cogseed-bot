@@ -49,7 +49,12 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
     const open = slice('async function _openCreateFromHub(templateId)', '/** Hub 模板的创建');
     expect(open).toContain("_invoke('templates.catalog.detail', { type: 'workspace', template_id: templateId })");
     expect(open).toContain('_hubDisplayText(tpl, [tpl.goal, tpl.instructions]');
-    expect(open).toContain('_createName = _hubDisplayText(tpl, tpl.name)');
+    // 占位转换集中在 _hubDisplayText，_openCreateFromHub 只调用它（映射层已先行转换）。
+    const display = slice('function _hubDisplayText(tpl, value)', 'function _hubRemainingFills');
+    expect(display).toContain('`【${_hubFillLabel(tpl, id)}】`');
+    // 名称用 suggested_name 预填；模板名（tpl.name）只进来源记录。
+    // 映射层已转换占位，外层 _hubDisplayText 对新代码是空转，保留 remote 的包装。
+    expect(open).toContain('_hubDisplayText(tpl, tpl.suggested_name || tpl.name');
     expect(open).toContain('requestId: _newRequestId()');
     const hint = slice('function _hubFillHintInner()', 'function _hubChipTag');
     expect(hint).toContain('data-ws="locate-fill"');
@@ -57,6 +62,9 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
     // 有留空也能创建：创建路径里不检查剩余留空
     const create = slice('async function _createSpaceFromHub()', 'async function _finishCreate');
     expect(create).not.toContain('_hubRemainingFills');
+    // 来源记录写模板名，不写预填名称（映射层不再把 name 换成建议名称）。
+    expect(create).toContain('name: _hubDisplayText(tpl, tpl.name)');
+    expect(create).not.toContain('suggested_name');
     // 输入时只刷新提示行，不整页重建（保住焦点）
     expect(ws).toContain("const hint = root.querySelector('[data-ws=\"hub-fill-hint\"]');");
   });

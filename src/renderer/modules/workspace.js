@@ -1274,7 +1274,8 @@
     _createTemplate = null;
     _createScenario = null;
     _createHub = { template: tpl, risk: Array.isArray(res.risk) ? res.risk : [], requestId: _newRequestId(), missing: new Set(), unavailable: new Map() };
-    _createName = _hubDisplayText(tpl, tpl.name);
+    // 预填名称用 suggested_name（映射层已把 {{id}} 转成【…】）；tpl.name 是模板名，只进来源记录。
+    _createName = _hubDisplayText(tpl, tpl.suggested_name || tpl.name || '');
     _createInstruction = body;
     _createProjectDir = null;
     _abilityPicks = {

@@ -47,8 +47,10 @@
 |---|---|
 | `template_id`、`version`、`status` | `status` 只接受已发布的；停用的模板不展示（FR-001、FR-060） |
 | `min_app_version` | 高于当前客户端版本时可见但不可创建（FR-004） |
-| `name`、`goal`、`instructions` | `instructions` 里可以有【…】留空处 |
-| `fill_ins[]` | `{ id, label_zh, label_en?, hint? }`；只用来生成提示文字 |
+| `name` | 模板名称（Hub `name`）；只用于来源记录（FR-033），不用预填名称代替 |
+| `suggested_name` | 新建空间时预填的名称（Hub `config.suggested_name`）；`{{id}}` 已转成【label】 |
+| `goal`、`instructions` | 已把 `{{id}}` 转成【label】；`instructions` 里可以有【…】留空处 |
+| `fill_ins[]` | `{ id, label_zh, label_en?, hint? }`；占位转换与提示文字都用它 |
 | `project_dir` | 线上兼容值为 `'required' \| 'optional' \| 'none'`；客户端映射时将 `required` 降级为 `optional`，未选外部目录就使用空间内部工作目录 |
 | `role_templates[]`、`extra_agents[]`、`extra_skills[]` | TemplateRef |
 
@@ -57,7 +59,7 @@
 | 字段 | 说明 |
 |---|---|
 | `template_id`、`version`、`status`、`min_app_version` | 同上 |
-| `title`、`content` | `content` ≤ 8000 字；可以有留空处 |
+| `title`、`content` | `content` ≤ 8000 字；`{{id}}` 已转成【label】，可以有留空处 |
 | `schedule` | 复用现有 `Schedule`：`daily / weekly / monthly` 带时间；`one_time` 只有类型，时间由用户选（FR-037）；`weekday` 0 = 周日 |
 | `execution_agent` | TemplateRef 或空；为空时由主智能体执行（FR-039） |
 | `skills[]` | 沿用历史字段名，承载 `usage: extra` 的 Agent / Skill TemplateRef，作为内容里的可删除标签预填（FR-038）；任务 `config.prerequisites` 不映射到客户端结构 |

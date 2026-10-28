@@ -27,9 +27,11 @@
 | `references[].usage = extra` | 空间 extra Agent / Skill；任务额外依赖 | 任务表单仍以可删除的能力标签承载，保存时只保留未删除项 |
 | `config.prerequisites[]` | 不映射（兼容读取后忽略） | 2026-10-28 产品澄清：定时任务连接器能力跟随执行 Agent，不生成任务级连接器标签、创建门禁或执行要求 |
 | `config.schedule` | `Schedule` | `weekday` 0–6，0 = 周日；`one_time` 只有 `type` |
-| `config.task_content_zh / task_content_en` | `TaskTemplate.content` | `zh` 必填，`en` 可选；上限 8000 UTF-16 code unit |
-| `config.suggested_name / goal_zh / goal_en / instructions_zh / instructions_en / project_dir` | `WorkspaceTemplate` | `project_dir` 缺省 `none`；兼容接收 `required`，但映射为 `optional` |
-| `fill_ins[]`：`{ id, label_zh, hint }` | `fill_ins[]` | 占位写法 `{{id}}`；客户端显示为【…】 |
+| `config.task_content_zh / task_content_en` | `TaskTemplate.content` | `zh` 必填，`en` 可选；上限 8000 UTF-16 code unit；`{{id}}` 映射时转【label】 |
+| `config.suggested_name` | `WorkspaceTemplate.suggested_name` | 新建空间时预填；`{{id}}` 转【label】。模板名走顶层 `name` |
+| `config.goal_zh / goal_en / instructions_zh / instructions_en / project_dir` | `WorkspaceTemplate.goal / instructions / project_dir` | `project_dir` 缺省 `none`；兼容接收 `required`，但映射为 `optional`；正文 `{{id}}` 转【label】 |
+| `name`（顶层） | `WorkspaceTemplate.name` / `TaskTemplate.title` | 模板名称；空间来源记录（`SpaceOrigin.template_name`）用它 |
+| `fill_ins[]`：`{ id, label_zh, hint, kind?, required?, options? }` | `fill_ins[]` | 占位写法 `{{id}}`；客户端显示为【…】（未声明的 id 退回【id】） |
 | `availability` | `RefResolution.state` | 冻结 5 值：`available / missing / disabled / incompatible / unknown`；其它值也降级为 `unknown` |
 | `status` / `disabled` | 创建门禁 | 停用行保留；详情 / 内容仍 200，但客户端阻断新建并刷新目录 |
 | `min_app_version` | 版本门槛 | 客户端按当前版本合成 `creatable` |

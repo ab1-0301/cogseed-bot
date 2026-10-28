@@ -180,14 +180,16 @@ describe('template catalog › detail mapping', () => {
     if (!res.ok) throw new Error('unreachable');
     expect(res.template).toMatchObject({
       template_id: 'ws-tpl-a',
-      name: '竞品研究：{{competitor}}',
+      // 模板名只用于来源记录；预填名称单独放 suggested_name（占位已转【…】）。
+      name: '竞品研究空间',
+      suggested_name: '竞品研究：【竞品名称】',
       project_dir: 'optional',
       connector_types: ['tencent-meeting'],
       role_templates: [{ source: 'builtin', kind: 'role_template', id: 'student', hub_availability: 'available' }],
       extra_skills: [{ source: 'hub', kind: 'skill', id: 'aaaaaaaaaaa1', compat: { min_version: '1.0.0' } }],
       extra_agents: [],
     });
-    expect((res.template as { instructions: string }).instructions).toContain('{{competitor}}');
+    expect((res.template as { instructions: string }).instructions).toContain('【竞品名称】');
     expect(res.template.fill_ins.map((f) => f.id)).toEqual(['competitor', 'market']);
     expect(postJson).toHaveBeenCalledWith('/marketplace/workspace-templates/content', {
       content_id: 'ws-tpl-a', version: '1.0.0',
@@ -212,11 +214,26 @@ describe('template catalog › detail mapping', () => {
     const res = await getTemplateDetail(UID, 'task', 'task-tpl-b');
     if (!res.ok) throw new Error('unreachable');
     expect(res.template).toMatchObject({
+      content: '汇总今天已结束的会议，按【团队名称】关心的议题整理要点和待办。',
       schedule: { type: 'daily', hour: 18, minute: 0 },
       execution_agent: null,
       skills: [],
     });
     expect(res.template).not.toHaveProperty('connector_types');
+  });
+
+  it('converts {{id}} placeholders to 【label】, including undeclared ids', async () => {
+    const { fillTemplateText, mapTaskTemplate } = await load();
+    const fillIns = [{ id: 'team', label_zh: '团队名称' }];
+    // 未声明的 id 退回 id：仍然看得见，创建门也会拦住它。
+    expect(fillTemplateText('按{{team}}整理，{{unknown}} 也要看得见', fillIns))
+      .toBe('按【团队名称】整理，【unknown】 也要看得见');
+    const mapped = mapTaskTemplate({
+      content_id: 't', version: '1', name: 'n', status: 'published',
+      config: { task_content_zh: '汇总 {{team}}', schedule: { type: 'daily', hour: 9, minute: 0 } },
+      fill_ins: fillIns,
+    }, 'zh');
+    expect(mapped?.content).toBe('汇总 【团队名称】');
   });
 
   it('a one-time template carries no time; an explicit execution agent is kept', async () => {

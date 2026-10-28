@@ -33,6 +33,9 @@ describe('S5 › 从 Hub 任务模板新建', () => {
 
   it('blocks create while the template still has fill-ins and selects the first one', () => {
     expect(auto).toContain('const _AUTO_FILL_RE = /【[^】]*】/g;');
+    // 只拦模板声明过的标签；正文里的普通【…】不误伤。
+    expect(auto).toContain('const declaredFillLabels = Array.isArray(tpl.fill_ins)');
+    expect(auto).toContain('declaredFillLabels.length === 0 || declaredFillLabels.includes(label)');
     expect(auto).toContain('if (left.length) {');
     expect(auto).toContain("_autoSetFormError(t('auto.fill_required', { label: left[0] }), ta);");
     expect(auto).toContain('_autoSelectFillIn(ta, left[0]);');

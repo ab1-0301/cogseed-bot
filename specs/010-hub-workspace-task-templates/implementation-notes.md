@@ -186,6 +186,35 @@ Hub 的逐项答复指出 5 处「客户端假设与实现相反」，已全部�
 - 最小验证：`npm run typecheck` 通过；`npm run test:js -- test/main/features/template_catalog.test.ts test/main/features/template_refs.test.ts test/renderer/auto-template-create.test.ts test/renderer/workspace-template-create.test.ts` 通过（4 文件 / 73 用例）；`git diff --check` 通过。
 - macOS 真实运行：`scripts/restart-cogseed.sh restart` 成功，本 worktree runtime 连续采样确认已启动；launcher / runtime 日志未见本次 Renderer 的语法或加载错误，核对后已停止。该证据只覆盖启动，不替代 quickstart 场景验收；日志另有与本改动无关的 updater 连接失败与 `MaxListenersExceededWarning`。
 
+## 占位符与来源名修正（2026-10-28）
+
+与本地 Hub（`specs/015` 冻结契约 + `scripts/seed-templates.ts` 的 5 条真实样本）联调时发现两处客户端问题，已修：
+
+- **`{{id}}` 占位只转了一半**：空间只把 `goal`/`instructions` 转成【label】，任务正文和空间预填名称仍带 `{{…}}`；任务端的留空拦截只扫【…】，因此 `{{topic}}` 既不标出也不拦创建（FR-036）。
+  - 现在映射层统一转换（`template-catalog.ts::fillTemplateText`）：`goal` / `instructions` / `suggested_name` / `task_content_*` 里的 `{{id}}` 一律转【label】，未声明的 id 退回【id】。模板自身的 `name` 不转换。
+  - 任务创建门只拦模板 `fill_ins` 声明过的标签（`auto.js::_autoTaskTemplateGate`），避免用户正文里的普通【…】被误判；没有 `fill_ins` 时保持原来的通用扫描。
+- **来源行记的是建议名称**：`mapWorkspaceTemplate` 曾用 `config.suggested_name` 覆盖 `name`，来源记录（`SpaceOrigin.template_name`）写成「行业研究：{{target_industry}}」。
+  - 现在 `name` 保留模板名（顶层 `name`），新增 `suggested_name` 只给新建空间弹窗预填（`workspace.js`）；`spaces.createFromTemplate` 的 `template.name` 因此回到模板名。
+
+验证：
+
+| 命令 | 结果 |
+|---|---|
+| `npm run test:js -- test/main/features/template_catalog.test.ts test/renderer/workspace-template-create.test.ts test/renderer/auto-template-create.test.ts` | passed（3 文件 / 59 用例；含新增的「未声明占位退回【id】」用例） |
+| `npm run test:js -- test/main/features/template_refs.test.ts test/main/features/spaces.test.ts` | passed（2 文件 / 67 用例） |
+| `npm run typecheck` | passed |
+| `npx eslint <本次改动文件>` | passed（全仓 `eslint .` 仍被未跟踪目录 `.inspect-jiaoyu/` 自带的 node_modules 打断，与本改动无关） |
+| `git diff --check` | passed |
+| 用桌面端 `template-catalog.ts` 原样代码打本地 Hub（5e5e00000001/02） | `name`=行业研究与竞品拆解、`suggested_name`=行业研究：【目标行业】、任务正文=汇总 【主题】… |
+
+### 真机走查（2026-10-28，macOS）
+
+客户端以 `COGSEED_BUILD_CHANNEL=packaged-dev` 启动，marketplace 指向本地 Hub（`127.0.0.1:3101`，5 条种子模板）；账号服务（4202）未启动，只影响账号 chip，不影响模板目录。
+
+- **空间模板预填**：从模板创建 →「行业研究与竞品拆解」→ 空间名称显示 `行业研究：【目标行业】`；指令里 `{{target_industry}}` / `{{time_range}}` 已变成【目标行业】/【时间范围】，下方提示「还有 2 处待补充」；弹窗标题仍是模板名「行业研究与竞品拆解」。
+- **任务模板留空拦截**：从模板快速添加 →「科技早报」→ 正文显示 `汇总 【主题】 过去 24 小时的重要动态…`；直接点创建被拦，错误为「请先补全「主题」再创建。」，未生成任务。
+- **来源记录**：原生「选择文件夹」无法自动化，改用同一 `templates.catalog.detail` 结果、按渲染层相同 payload 调 `spaces.createFromTemplate`；`spaces.get` 返回的 `origin.template_name` 为 `行业研究与竞品拆解`（不是建议名称），随后 `spaces.delete` 清理，空间数回到 3。
+
 **仍未关闭**：真实 Hub test 环境 quickstart 1–13（T046）、macOS / Windows quickstart 1–14（T047/T048）、T050 两处真实客户端样式确认。
 
 ## 2026-10-28 产品澄清收口：任务连接器与 Hub 停用即时门禁

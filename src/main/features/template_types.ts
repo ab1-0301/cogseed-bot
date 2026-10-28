@@ -69,6 +69,11 @@ interface TemplateBase {
 export type TemplateProjectDirRequirement = 'required' | 'optional' | 'none';
 
 export interface WorkspaceTemplate extends TemplateBase {
+  /**
+   * 新建空间时预填的名称（Hub `config.suggested_name`）；`{{id}}` 已转成【label】。
+   * `name` 是模板本身的名称，只用于来源记录，不能拿预填名称代替。
+   */
+  suggested_name: string;
   goal: string;
   instructions: string;
   project_dir: TemplateProjectDirRequirement;
