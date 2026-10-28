@@ -11158,6 +11158,8 @@
   "cognition.old_content_plan_undo_referenced": "处理后有新的内容引用了它",
   "cognition.old_content_plan_undo_purged": "内容已被彻底清除",
   "cognition.old_content_plan_undo_missing": "处理前的版本已不可用",
+  "cognition.proof_sentence_old_content_applied": "{when}，这条内容参与了旧内容整理",
+  "cognition.proof_sentence_old_content_undone": "{when}，这次旧内容整理被撤销",
   "cognition.formation_related_reason_unknown": "当前无法合并",
   "cognition.formation_related_reformation_unavailable": "没能启动重新核对",
   "cognition.formation_related_reformation_failed_generic": "本次重新核对失败",

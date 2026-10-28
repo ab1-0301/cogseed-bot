@@ -77,7 +77,8 @@ function unitMeta(plan: OldContentPlanRecord, unitId: string): {
 }
 
 export async function buildOldContentPlanReview(userId: string, planId: string): Promise<OldContentPlanReview> {
-  const plan = await readOldContentPlan(userId, planId);
+  const { reconcileOldContentAudit } = await import('./old-content-audit');
+  const plan = await reconcileOldContentAudit(userId, planId);
   const assets = await listAbilityAssets(userId);
   const byId = new Map(assets.map(asset => [asset.id, asset]));
   const planned = planOldContentUnits(plan, assets);

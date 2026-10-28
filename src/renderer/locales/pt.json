@@ -8543,6 +8543,8 @@
   "cognition.old_content_plan_undo_referenced": "Novo conteúdo passou a referenciá-lo após a organização",
   "cognition.old_content_plan_undo_purged": "O conteúdo foi removido permanentemente",
   "cognition.old_content_plan_undo_missing": "A versão anterior à organização não está disponível",
+  "cognition.proof_sentence_old_content_applied": "{when}, este conteúdo participou de uma organização de conteúdo antigo",
+  "cognition.proof_sentence_old_content_undone": "{when}, essa organização de conteúdo antigo foi desfeita",
   "cognition.formation_related_reason_unknown": "não é possível mesclar agora",
   "cognition.formation_related_reformation_unavailable": "não foi possível iniciar a reavaliação",
   "cognition.formation_related_reformation_failed_generic": "esta reavaliação falhou",

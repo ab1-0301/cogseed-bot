@@ -8543,6 +8543,8 @@
   "cognition.old_content_plan_undo_referenced": "処理後に新しい内容から参照されています",
   "cognition.old_content_plan_undo_purged": "内容が完全に削除されています",
   "cognition.old_content_plan_undo_missing": "処理前のバージョンが利用できません",
+  "cognition.proof_sentence_old_content_applied": "{when}、この内容は旧内容の整理に参加しました",
+  "cognition.proof_sentence_old_content_undone": "{when}、今回の旧内容整理は元に戻されました",
   "cognition.formation_related_reason_unknown": "現在は統合できません",
   "cognition.formation_related_reformation_unavailable": "再判定を開始できませんでした",
   "cognition.formation_related_reformation_failed_generic": "今回の再判定に失敗しました",

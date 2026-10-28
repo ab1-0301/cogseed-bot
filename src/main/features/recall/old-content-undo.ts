@@ -181,11 +181,13 @@ export async function undoOldContentPlan(userId: string, planId: string, token: 
       for (const assetId of nextRecords.keys()) notifyCognitionWrite(userId, 'ability-assets', 'update', assetId);
     }
     const executions = plan.executions.map(execution => execution.undoneAt ? execution
-      : { ...execution, undoneAt: now, undoDecisionId: decision.decision_id });
+      : { ...execution, undoneAt: now, undoDecisionId: decision.decision_id,
+        ...(execution.snapshot ? { audit: { state: 'pending' as const, attempts: 0 } } : {}) });
     const status: OldContentPlanStatus = plan.status === 'applied' ? 'undone'
       : plan.unresolved.some(item => !item.resolution) ? 'needs_review' : 'ready';
-    const updated = await saveOldContentPlan(userId, { ...plan, executions, status,
+    await saveOldContentPlan(userId, { ...plan, executions, status,
       prepared: undefined, blockedReason: undefined, updatedAt: now });
-    return { plan: updated, undone: true };
+    const { reconcileOldContentAudit } = await import('./old-content-audit');
+    return { plan: await reconcileOldContentAudit(userId, plan.id), undone: true };
   });
 }

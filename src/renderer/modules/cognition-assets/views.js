@@ -839,6 +839,12 @@
     if (kind === 'asset_version_selected') {
       return T('cognition.proof_sentence_version_selected', '{when}，选用 v{n} 为在用版本', { when, n: String(refs.version || '') });
     }
+    if (kind === 'old_content_applied') {
+      return T('cognition.proof_sentence_old_content_applied', '{when}，这条内容参与了旧内容整理', { when });
+    }
+    if (kind === 'old_content_undone') {
+      return T('cognition.proof_sentence_old_content_undone', '{when}，这次旧内容整理被撤销', { when });
+    }
     return T('cognition.proof_sentence_unknown', '{when}，{title}', { when, title: proofEventTitle(proof) });
   }
 

@@ -11158,6 +11158,8 @@
   "cognition.old_content_plan_undo_referenced": "New content references it after cleanup",
   "cognition.old_content_plan_undo_purged": "The content has been permanently purged",
   "cognition.old_content_plan_undo_missing": "The pre-cleanup version is unavailable",
+  "cognition.proof_sentence_old_content_applied": "{when}, this content took part in an old-content cleanup",
+  "cognition.proof_sentence_old_content_undone": "{when}, that old-content cleanup was undone",
   "cognition.formation_related_reason_unknown": "cannot merge right now",
   "cognition.formation_related_reformation_unavailable": "the rejudge could not start",
   "cognition.formation_related_reformation_failed_generic": "this rejudge failed",

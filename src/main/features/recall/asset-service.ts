@@ -88,7 +88,9 @@ export interface AbilityAssetAuditRecord extends RecallJsonRecord {
     | 'danger_snapshot' | 'danger_confirmed' | 'danger_denied' | 'attempt_blocked'
     // 审批提议：AI 提出、用户三态处置、以及用户编辑卡片内容。
     // 提议本身不改资产，但它必须与"谁在什么时候做了什么决定"绑在同一条履历上。
-    | 'approval_proposed' | 'approval_confirmed' | 'approval_rejected' | 'approval_deferred' | 'approval_edited';
+    | 'approval_proposed' | 'approval_confirmed' | 'approval_rejected' | 'approval_deferred' | 'approval_edited'
+    // 旧内容整理：单个资产的合并/归档/删除因果，以及整组撤销。
+    | 'old_content_applied' | 'old_content_undone';
   at: string;
   actor?: AbilityAssetActor;
   note?: string;
@@ -101,6 +103,10 @@ export interface AbilityAssetAuditRecord extends RecallJsonRecord {
    *  `note` 是既有消费方（渲染层生命周期记录 / timeline summary）在读的字段，
    *  保留不动；`reason` 是台账四项里可单独查询的那一项。 */
   reason?: string;
+  /** 旧内容整理因果：方案、执行、决定与目标。 */
+  refs?: AbilityAssetAuditRefs;
+  /** 确定性事件 ID：同一执行/资产的审计重放不会追加第二行。 */
+  eventId?: string;
   /** 失败/被拦截的归因。成功的记录不带——「被拦截不得计为成功」靠这个字段
    *  与 `ok:false` 回执共同表达。 */
   failureCategory?: AbilityAssetFailureCategory;
@@ -638,6 +644,15 @@ export function classifyAbilityAssetWriteFailure(error: unknown): AbilityAssetFa
   return 'unknown';
 }
 
+export interface AbilityAssetAuditRefs {
+  planId: string;
+  candidateId?: string;
+  executionId: string;
+  decisionId: string;
+  itemId?: string;
+  targetAssetId?: string;
+  targetVersion?: string;
+}
 export interface AbilityAssetAuditMetadata {
   note?: string;
   reason?: string;
@@ -645,6 +660,8 @@ export interface AbilityAssetAuditMetadata {
   before?: string;
   after?: string;
   failureCategory?: AbilityAssetFailureCategory;
+  refs?: AbilityAssetAuditRefs;
+  eventId?: string;
   /** 这一步改动**之前**在用哪一版：回滚锚点。写路径自己填，渲染层的
    *  「回滚到改动前」直接拿它调 rollback——从 `before` 摘要里反解版本号是
    *  解析展示文本，迟早随文案改动而错。 */
@@ -660,7 +677,9 @@ async function appendAudit(userId: string, assetId: string, action: AbilityAsset
   await appendRecallJsonlRecord(userId, 'ability-asset-audit', assetId, {
     schemaVersion: 1,
     ownerId: userId,
-    id: `${assetId}-${action}-${at.replace(/[^A-Za-z0-9]/g, '')}`,
+    id: metadata.eventId ? `${assetId}-${action}-${metadata.eventId}` : `${assetId}-${action}-${at.replace(/[^A-Za-z0-9]/g, '')}`,
+    ...(metadata.eventId ? { eventId: metadata.eventId } : {}),
+    ...(metadata.refs ? { refs: metadata.refs } : {}),
     assetId,
     action,
     at,

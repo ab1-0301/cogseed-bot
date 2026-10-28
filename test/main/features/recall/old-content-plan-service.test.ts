@@ -344,6 +344,37 @@ describe('old-content plan service', () => {
     expect(referencedPreview.blockers).toContain('referenced_since:asset-d');
   });
 
+  it('writes causal audit events per asset and replays them idempotently', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const undo = await import('../../../../src/main/features/recall/old-content-undo');
+    const auditModule = await import('../../../../src/main/features/recall/old-content-audit');
+    const timeline = await import('../../../../src/main/features/recall/timeline-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    await service.executeOldContentPlan(uid, plan.id);
+    const applied = (await assets.listAbilityAssetAudit(uid, 'asset-a'))
+      .filter(row => row.action === 'old_content_applied');
+    expect(applied).toHaveLength(1);
+    expect(applied[0].refs).toMatchObject({ planId: plan.id });
+    expect(applied[0].refs?.executionId).toMatch(/^oce-/);
+
+    const current = await service.readOldContentPlan(uid, plan.id);
+    await service.saveOldContentPlan(uid, { ...current,
+      executions: current.executions.map(execution => ({ ...execution, audit: { state: 'pending' as const, attempts: 0 } })) });
+    await auditModule.reconcileOldContentAudit(uid, plan.id);
+    expect((await assets.listAbilityAssetAudit(uid, 'asset-a'))
+      .filter(row => row.action === 'old_content_applied')).toHaveLength(1);
+
+    const preview = await undo.previewOldContentUndo(uid, plan.id);
+    await undo.undoOldContentPlan(uid, plan.id, preview.token);
+    expect((await assets.listAbilityAssetAudit(uid, 'asset-a'))
+      .filter(row => row.action === 'old_content_undone')).toHaveLength(1);
+    const items = await timeline.listAbilityAssetTimeline(uid, 'asset-a');
+    expect(items.some(item => item.kind === 'old_content_applied')).toBe(true);
+    expect(items.some(item => item.kind === 'old_content_undone')).toBe(true);
+  });
+
   it('stops execution when an asset baseline changed', async () => {
     await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
     const service = await import('../../../../src/main/features/recall/old-content-plan-service');

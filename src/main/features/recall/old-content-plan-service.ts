@@ -369,6 +369,10 @@ export async function executeOldContentPlan(userId: string, planId: string, inpu
   return withCognitionTransition(userId, async () => {
     await reconcileOldContentExecution(userId, planId);
     let plan = await readOldContentPlan(userId, planId);
+    if (plan.executions.some(execution => execution.snapshot && execution.audit?.state !== 'complete')) {
+      const { reconcileOldContentAudit } = await import('./old-content-audit');
+      plan = await reconcileOldContentAudit(userId, planId);
+    }
     if (['dismissed', 'purged', 'superseded', 'undone'].includes(plan.status))
       throw new Error(`old-content plan is not executable: ${plan.status}`);
     if (input.expectedRevision !== undefined && plan.revision !== input.expectedRevision)
@@ -443,6 +447,12 @@ export async function executeOldContentPlan(userId: string, planId: string, inpu
           decisionId: decision.decision_id, ...(input.candidateId ? { candidateId: input.candidateId } : {}),
           revision: plan.revision, committedAt: new Date().toISOString(), items: unit.receiptItems,
           ...(before && after && referencedBy ? { snapshot: { before, after, referencedBy } } : {}) };
+        try {
+          const { applyOldContentExecutionAudit } = await import('./old-content-audit');
+          execution.audit = await applyOldContentExecutionAudit(userId, plan.id, execution);
+        } catch {
+          execution.audit = { state: 'pending', attempts: 1 };
+        }
         const executions = [...plan.executions, execution];
         plan = await writePlan(userId, { ...plan, status: planStatusAfter({ ...plan, executions }),
           prepared: undefined, blockedReason: undefined, executions, updatedAt: execution.committedAt });
