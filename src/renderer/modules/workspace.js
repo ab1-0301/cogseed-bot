@@ -1225,13 +1225,16 @@
   async function _refreshHubResolution() {
     const ctx = _createHub;
     if (!ctx) return null;
-    const res = await _invoke('templates.refs.resolve', { refs: _hubRefsForPicks().all });
+    const res = await _invoke('templates.refs.resolve', {
+      refs: _hubRefsForPicks().all,
+      connector_types: ctx.template.connector_types || [],
+    });
     if (ctx !== _createHub || res.error || !Array.isArray(res.items)) return null;
     const key = (r) => `${r.ref.kind}:${r.ref.id}`;
     ctx.missing = new Set(res.items.filter((r) => r.state === 'needs_fetch').map(key));
     ctx.unavailable = new Map(res.items.filter((r) => r.state !== 'ready' && r.state !== 'needs_fetch').map((r) => [key(r), r.state]));
     _reRender();
-    return res.items;
+    return { items: res.items, connectors: Array.isArray(res.connectors) ? res.connectors : [] };
   }
 
   function _newRequestId() {
@@ -1255,9 +1258,14 @@
       return;
     }
     if (res.creatable === false) {
-      _stub(res.blocked_reason === 'client_too_old'
-        ? _t('ws.hub_tpl_client_too_old', '这个模板需要更新的客户端，请先更新 CogSeed。')
-        : _hubErrorText('invalid_template'));
+      if (res.blocked_reason === 'disabled') {
+        _stub(_t('ws.hub_tpl_gone', '该模板已下架。'));
+        void _loadHubTemplates({ force: true });
+      } else {
+        _stub(res.blocked_reason === 'client_too_old'
+          ? _t('ws.hub_tpl_client_too_old', '这个模板需要更新的客户端，请先更新 CogSeed。')
+          : _hubErrorText('invalid_template'));
+      }
       return;
     }
     const tpl = res.template;
@@ -1296,8 +1304,13 @@
       return;
     }
     if (!window.TemplateInstall) { _stub(_hubErrorText('server_error')); return; }
-    const items = await _refreshHubResolution();
-    if (!items) { _stub(_hubErrorText('server_error')); return; }
+    const resolution = await _refreshHubResolution();
+    if (!resolution) { _stub(_hubErrorText('server_error')); return; }
+    const { items, connectors } = resolution;
+    if (connectors.some((connector) => connector.state !== 'ready')) {
+      _stub(_t('ws.hub_connector_needed', '模板需要的连接器还没连接，请先去连接或重新授权。'));
+      return;
+    }
     const { toInstall, unavailable } = window.TemplateInstall.splitResolution(items);
     if (unavailable.length) {
       const choice = await window.TemplateInstall.confirmDropUnavailable(unavailable, { what: _t('ws.what_space', '空间') });

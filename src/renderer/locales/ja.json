@@ -9341,6 +9341,7 @@
   "ws.unavailable": "利用不可",
   "ws.what_space": "スペース",
   "ws.hub_project_dir_required": "このテンプレートではローカルのプロジェクトフォルダーを選ぶ必要があります。",
+  "ws.hub_connector_needed": "このテンプレートに必要なコネクターが未接続です。先に接続または再認証してください。",
   "ws.hub_refs_not_ready": "まだ準備できていない機能があります：{items}",
   "ws.project_dir_label_required": "ローカルのプロジェクトフォルダー",
   "ws.origin": "作成元",

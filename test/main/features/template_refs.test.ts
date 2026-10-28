@@ -75,6 +75,17 @@ describe('template refs › states', () => {
     expect(states(resolveTemplateRefsWith([hubSkill('ccccccccccc1', { hub_availability: 'disabled' })], probe())))
       .toEqual([['skill', 'ccccccccccc1', 'disabled']]);
   });
+
+  it.each([
+    ['missing', 'missing'],
+    ['disabled', 'disabled'],
+    ['incompatible', 'incompatible'],
+  ] as const)('Hub %s wins over an older ready local copy', (availability, expected) => {
+    const p = probe({ skills: { ccccccccccc2: READY } });
+    expect(states(resolveTemplateRefsWith([
+      hubSkill('ccccccccccc2', { hub_availability: availability }),
+    ], p))).toEqual([['skill', 'ccccccccccc2', expected]]);
+  });
 });
 
 describe('template refs › source comes only from the declaration', () => {

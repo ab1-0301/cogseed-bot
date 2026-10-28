@@ -12007,6 +12007,7 @@
   "ws.unavailable": "暂不可用",
   "ws.what_space": "空间",
   "ws.hub_project_dir_required": "这个模板需要选择本地项目目录。",
+  "ws.hub_connector_needed": "模板需要的连接器还没连接，请先去连接或重新授权。",
   "ws.hub_refs_not_ready": "还有能力没有准备好：{items}",
   "ws.project_dir_label_required": "本地项目目录",
   "ws.origin": "来源",

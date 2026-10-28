@@ -1,6 +1,6 @@
 # Contract: 客户端 × Hub 模板接口
 
-**状态**：【待冻结】。客户端已于 2026-10-26 发出[对接回复](../对接回复-Hub-S5模板接口-2026-10-26.md)，等 Hub 答复。本文写的是客户端的预期；Hub 答复后，按答复更新本文和映射层，其他模块不受影响（research R1、R12）。
+**状态**：已按 Hub `HUB-OPEN-ITER4/specs/015` T-00～T-06（Frozen 2026-10-27）对齐。冻结签署依据见外部交付的 `s5-freeze-record-2026-10-27.md`；本文只记录客户端消费口径，不替代 Hub 冻结原文。
 
 ## 1. 接口
 
@@ -11,8 +11,8 @@
 | 工作空间模板内容 | `workspace-templates` · `content` | 打开新建空间弹窗 |
 | 定时任务模板列表 / 详情 / 内容 | `scheduled-tasks` · `list` / `detail` / `content` | 「从模板快速添加」，时机同上 |
 
-- 列表响应按 S4 列表接口的 `{ list, total }` 读取，详情字段平铺在信封顶层（同 `/marketplace/agents/detail`）。【待冻结】
-- 请求体只有 `page`、`size`（列表）或 `template_id`（详情）。
+- 列表响应按 `{ list, total }` 读取，详情 / 内容字段平铺在信封顶层。
+- 请求体只有 `page`、`size`（列表）、`content_id`（详情），或 `content_id + version`（按版本取回）。列表固定 `size: 100` 并按 `total` 翻页。
 - 请求走 `marketplace.ts` 的 `postJson`，带上现有的登录态。读接口匿名可用，但客户端**未登录时不调用**（FR-034）。
 - 响应头 `Cache-Control: no-store`（D14）。客户端自己在本机保存最近一次成功的列表结果（data-model：TemplateCatalogCache）。
 - 请求体**不得**包含空间 ID、任务 ID、设备 ID、本机路径、账号标识（FR-070）。
@@ -21,17 +21,18 @@
 
 | Hub | 客户端（data-model） | 备注 |
 |---|---|---|
-| `references[]`：`{ source, kind, id, compat }` | `TemplateRef` | 来源只看 `source` |
-| `references[]` 中 `role = execution_agent` | `TaskTemplate.execution_agent` | **待 Hub**：允许 0 或 1 条，缺省表示主智能体（对接回复 2.2） |
-| `references[]` 中 `role = extra` 的技能 | `TaskTemplate.skills[]` | 预填为内容里的技能标签 |
-| `config.prerequisites[]` | `TaskTemplate.connector_types[]` | **待 Hub**：结构化，形如 `{ connector_type, note_zh }`（方案 A）。如果仍是自由文字，客户端不解析，也不做连接器检查 |
-| `config.schedule` | `Schedule` | **待 Hub**：周日取值。客户端是 0 = 周日；Hub 若用 7，映射层负责转换 |
-| `config.content` | `TaskTemplate.content` | **待 Hub**：上限 8000 字 |
-| 工作空间模板 `config` | `WorkspaceTemplate` 的 `goal / instructions / project_dir` | **待 Hub**：字段说明（对接回复 3.2） |
+| `references[]`：`{ source, kind, id, usage, min_version }` | `TemplateRef` | 来源只看 `source`；`min_version` 映射到内部 `compat.min_version` |
+| `references[].usage = primary_role / secondary_role` | `WorkspaceTemplate.role_templates[]` | 工作空间必须恰好一条 builtin role-template `primary_role` |
+| `references[].usage = execution_agent` | `TaskTemplate.execution_agent` | 允许 0 或 1 条；缺省表示主智能体 |
+| `references[].usage = extra` | 空间 extra Agent / Skill；任务额外依赖 | 任务表单仍以可删除的能力标签承载，保存时只保留未删除项 |
+| `config.prerequisites[]` | `TaskTemplate.connector_types[]` | 结构化 `{ connector_type, note_zh? }`；连接器不是 `references.kind` |
+| `config.schedule` | `Schedule` | `weekday` 0–6，0 = 周日；`one_time` 只有 `type` |
+| `config.task_content_zh / task_content_en` | `TaskTemplate.content` | `zh` 必填，`en` 可选；上限 8000 UTF-16 code unit |
+| `config.suggested_name / goal_zh / goal_en / instructions_zh / instructions_en / project_dir` | `WorkspaceTemplate` | `project_dir` 缺省 `none` |
 | `fill_ins[]`：`{ id, label_zh, hint }` | `fill_ins[]` | 占位写法 `{{id}}`；客户端显示为【…】 |
-| `availability` | `RefResolution.state` 的参考 | **待 Hub**：完整枚举。客户端只把它当作 Hub 侧的结论，本机是否已安装由客户端自己判断；不认识的值按 `unknown` 处理 |
-| `status` | 只展示已发布的 | 停用的模板不展示（D4） |
-| `min_app_version` | 版本门槛 | **待 Hub**：由谁计算（对接回复 3.4） |
+| `availability` | `RefResolution.state` | 冻结 5 值：`available / missing / disabled / incompatible / unknown`；其它值也降级为 `unknown` |
+| `status` / `disabled` | 创建门禁 | 停用行保留；详情 / 内容仍 200，但客户端阻断新建并刷新目录 |
+| `min_app_version` | 版本门槛 | 客户端按当前版本合成 `creatable` |
 | 文案 `zh` / `en` | 按界面语言取，没有 `en` 就退回 `zh` | D7 |
 
 ## 3. 错误归类
@@ -54,7 +55,7 @@
 
 - 格式见 [builtin-template-refs.schema.json](builtin-template-refs.schema.json)。
 - 生成：`npm run template-refs:manifest`；检查：`npm run template-refs:manifest:check`。
-- 位置：`build/hub-export/builtin-template-refs.json`，不随安装包发布；另在 `specs/010-.../contracts/builtin-template-refs.json` 入库一份副本供审阅。**待 Hub**：确认位置和 Hub 同步脚本的参数（对接回复第 4 节）。
+- 位置：`build/hub-export/builtin-template-refs.json`，不随安装包发布；另在 `specs/010-.../contracts/builtin-template-refs.json` 入库一份副本供审阅。Hub 生成脚本通过 `--builtin-template-refs <path>` 读取并归档副本。
 - 当前内容（2026-10-26）：角色模板 9 个、随包智能体 33 个、随包技能 54 个、连接器类型 31 个；内置能力 0 个（开放清单默认关闭，客户端开放后清单随之更新）。
 - 其中 `role_templates` 一节的格式，与 Hub 提出的 `{ "role_templates": [ { "template_id", "version", "name" } ] }` 一致。
 
@@ -74,4 +75,6 @@ Hub 的《S5 Hub 需提供清单：Hub 侧逐项答复》（2026-10-27）指出 
 | `weekday` | 兼容 7 → 周日 | 只有 0–6，`7` 会被发布校验拒绝 | 去掉兼容层，7 判为非法模板 |
 | 错误码 | 期望从响应读到 `forbidden` / `server_error` | Hub 只有 `INVALID_BODY` / `UNEXPECTED_FIELD` / `NOT_FOUND` / `NOT_SUPPORTED` / `UNAVAILABLE`（+ `content` 路径的 `CONFIG_DIGEST_MISMATCH`）；匿名只读，不返回 401/403 | 线上码与本地码分两栏：`forbidden` / `offline` / `server_error` 由客户端本地合成，401/403 仅作防御性兜底 |
 
-仍等 Hub 的：契约冻结（D1/D2/D4）、读路径集成用例、test 环境、种子数据。见 [Hub需提供清单-2026-10-27.md](../Hub需提供清单-2026-10-27.md)。
+冻结后客户端补齐：按 `usage` / 顶层 `min_version` 映射引用；读取 `suggested_name`、`goal_zh/en`、`instructions_zh/en`、`task_content_zh/en`；识别 5 个 `availability`；打开创建表单时以详情返回的版本调用 `content` 固定取用快照；停用详情也会在渲染层刷新目录并阻断创建。
+
+仍待：真实 Hub test 环境联调、macOS / Windows 真机验收。见 [Hub需提供清单-2026-10-27.md](../Hub需提供清单-2026-10-27.md)。

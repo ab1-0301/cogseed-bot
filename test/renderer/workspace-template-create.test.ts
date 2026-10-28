@@ -68,6 +68,14 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
     expect(modal).toContain("_createHub.template.project_dir === 'required'");
   });
 
+  it('requires frozen config connector prerequisites to be ready', () => {
+    const refresh = slice('async function _refreshHubResolution()', 'function _newRequestId');
+    expect(refresh).toContain('connector_types: ctx.template.connector_types || []');
+    const create = slice('async function _createSpaceFromHub()', 'async function _finishCreate');
+    expect(create).toContain("connectors.some((connector) => connector.state !== 'ready')");
+    expect(create).toContain("_t('ws.hub_connector_needed'");
+  });
+
   it('creates through one strict call after one-step install, deduped by request_id', () => {
     const create = slice('async function _createSpaceFromHub()', 'async function _finishCreate');
     expect(create).toContain('window.TemplateInstall.splitResolution(items)');
@@ -120,6 +128,7 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
   it('shows a blocked Hub template as needing a newer client and refreshes a withdrawn one', () => {
     expect(ws).toContain("_t('ws.hub_tpl_needs_update'");
     expect(ws).toContain("res.blocked_reason === 'client_too_old'");
+    expect(ws).toContain("res.blocked_reason === 'disabled'");
     expect(ws).toContain("code === 'not_found' || code === 'disabled'");
     expect(ws).toContain('void _loadHubTemplates({ force: true })');
   });

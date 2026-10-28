@@ -275,14 +275,16 @@
 
 ## Phase 9: Polish & 联调验收
 
-- [ ] T045 Hub 答复对接回复后：按答复更新 `contracts/client-hub-templates.md` 和 `template-catalog.ts` 的映射层；如果答复改变了用户可见的行为，先改 spec.md，再改 plan.md 和 tasks.md（research R12）
+- [x] T045 Hub 答复并冻结 T-00～T-06 后：按冻结字段更新 `contracts/client-hub-templates.md` 和 `template-catalog.ts` 的映射层；按版本调用 `content` 固定取用快照，渲染层补齐停用详情门禁，spec / plan / tasks 同步冻结状态（2026-10-27）
   - 待确认项已整理成 `Hub对接待确认-2026-10-27.md`：A 组 8 项（已发未答）、B 组 10 项（实施中新发现）、C 组 5 项（联调要的东西）；其中连接器数量 31 不是 28，需先更正
 - [ ] T046 本地 Hub × 客户端联调（按本机私有联调 SOP），用真实的 Hub 模板接口跑一遍 quickstart 场景 1–13
   - 需要 Hub 提供的东西整理成 `Hub需提供清单-2026-10-27.md`：最小可开工 3 项（test 环境接口 / 冻结版响应样例 / 停用演练能力）、P0 5 项、P1 8 项、P2 3 项，每项带验收口径
+  - 2026-10-27 实测 test 环境：`/marketplace/workspace-templates/list` 与 `/marketplace/scheduled-tasks/list` 均返回 HTTP 404、错误码 `NOT_SUPPORTED`，响应里的支持路由仍只到 S4；网络及 Hub 登录页可达。S5 接口部署前不勾选本项
 - [ ] T047 在 macOS 真机上跑完 quickstart 全部 14 个场景，场景 14 包括月末、休眠后唤醒、应用重启；结果写进 `implementation-notes.md`，逐项标明通过、失败或没测
 - [ ] T048 在 Windows 真机上做与 T047 相同的验收
 - [x] T049 按 quickstart「自动化检查」（只用 `npm run test:js`；是否跑全量 `npm test` 按 AGENTS.md 的必要性评估决定并记录理由）和 Develop Gate 全部步骤跑一遍，与 T001 记录的基线对比，确认没有新增失败
 - [ ] T050 在真实客户端确认 plan「风险」里那两处疑似样式问题是否存在：存在就记为变更候选，交给用户决定修不修，不默认顺手修
+  - 2026-10-27 已启动本 worktree 客户端并确认空间页正常渲染，S5 接口 404 时展示「暂时无法获取平台模板」而不是白屏；本机未授予 UI 自动化权限，无法代操作进入空间设置抽屉和「选择空间能力」弹窗，两处样式仍未确认，本项保持未完成
 - [x] T051 更新 `specs/010-hub-workspace-task-templates/implementation-notes.md`：写明自动化检查、人工验收、上线分别处于什么状态，三者不互相替代；列出已知问题（例如手建任务仍会在启用时补跑，R7 不覆盖）
 - [x] T052 [P] 收敛 `spaces.createSpaceFromTemplate` 的写入与并发（已完成 2026-10-27）：来源写入抽成 `writeSpaceOrigin`（`writeJson` 原子写 + `_notifyDirty`，不再假装有空间锁）；同 `uid + request_id` 在进程内串行；空间与 `extra_agents/extra_skills` 合成一次 meta 写；来源先落盘、空间建失败则清掉来源，避免留下指不到空间的记录。新增 2 个用例（并发同 id 只建一个、创建失败不留孤儿来源）
 
@@ -298,7 +300,7 @@
 - **US1、US2**：都依赖 Foundational，两者之间互相独立。T031 复用 T020 抽出的共享函数，所以 US2 的 T031 要排在 T020 之后。
 - **US3**：依赖 US2 的 T026（`requirements` 字段）。
 - **US4、US5**：依赖 Foundational 的 T011，以及 US1 / US2 的渲染层入口（T018、T029）。
-- **Polish**：T045 依赖 Hub 答复；T046–T048 依赖全部故事完成，并且 Hub 已推送模板接口的实现。
+- **Polish**：T045 已在 Hub 契约冻结后完成；T046–T048 依赖全部故事完成，并且 Hub test 环境模板接口可访问。
 
 ### Within Each User Story
 
@@ -323,7 +325,7 @@
 1. **先交 US6**：Phase 1 加 Phase 8，产出内置清单交给 Hub，不依赖 Hub 答复。
 2. **MVP = Foundational + US1 + US2 + US3**：完整覆盖 Brief 完成标准 1、2、4；在 Hub 答复之前先用模拟数据开发。
 3. **再做 US4、US5**：补上离线反馈和停用治理（完成标准 3、4）。
-4. **Hub 答复后**：执行 T045，只改映射层；然后做 T046–T048，在双平台验收。
+4. **Hub 答复后**：执行 T045（已完成映射层、取用链路和受影响的门禁行为）；然后做 T046–T048，在双平台验收。
 5. 每个 Checkpoint 都单独验证；不要以「文件写出来了」作为任务完成的依据，要有通过的测试或验收记录。
 
 ## AI Product Task Addendum（对应关系）

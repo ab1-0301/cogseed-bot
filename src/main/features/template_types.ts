@@ -19,9 +19,9 @@ export interface TemplateRef {
   kind: TemplateRefKind;
   id: string;
   compat?: { min_version?: string };
-  /** Hub 侧对该引用的结论（映射层从 `availability` 转来）；只作参考，本机是否已装由客户端自己判断。
-   *  `unknown` = Hub 给了客户端不认识的取值。 */
-  hub_availability?: 'available' | 'disabled' | 'unknown';
+  /** Hub 侧对该引用的结论（映射层从 `availability` 转来）；本机是否已装仍由客户端自己判断。
+   *  Frozen S5 contract: available / missing / disabled / incompatible / unknown. */
+  hub_availability?: 'available' | 'missing' | 'disabled' | 'incompatible' | 'unknown';
 }
 
 /**
@@ -74,6 +74,7 @@ export interface WorkspaceTemplate extends TemplateBase {
   role_templates: TemplateRef[];
   extra_agents: TemplateRef[];
   extra_skills: TemplateRef[];
+  connector_types: string[];
 }
 
 /** 复用 `auto_tasks.ts` 的周期；`one_time` 只有类型，时间由用户在客户端选。`weekday` 0 = 周日。 */

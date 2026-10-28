@@ -9341,6 +9341,7 @@
   "ws.unavailable": "Indisponível",
   "ws.what_space": "espaço",
   "ws.hub_project_dir_required": "Este modelo requer uma pasta de projeto local.",
+  "ws.hub_connector_needed": "Um conector exigido por este modelo não está pronto. Conecte-o ou autorize-o novamente primeiro.",
   "ws.hub_refs_not_ready": "Algumas capacidades ainda não estão prontas: {items}",
   "ws.project_dir_label_required": "Pasta de projeto local",
   "ws.origin": "Origem",

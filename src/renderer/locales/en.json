@@ -12007,6 +12007,7 @@
   "ws.unavailable": "Unavailable",
   "ws.what_space": "space",
   "ws.hub_project_dir_required": "This template needs a local project folder.",
+  "ws.hub_connector_needed": "A connector required by this template is not ready. Connect or reauthorize it first.",
   "ws.hub_refs_not_ready": "Some capabilities aren't ready yet: {items}",
   "ws.project_dir_label_required": "Local project folder",
   "ws.origin": "Source",

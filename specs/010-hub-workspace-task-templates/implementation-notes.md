@@ -87,7 +87,7 @@
 
 - **已知偏差 / 待补**：
   - 芯片显示名暂用引用 id（`tpl.skills` / `connector_types` 只有 id，Hub 列表不带本机显示名），T046 联调时补。
-  - `requirements` 由渲染层门函数从模板生成后透传，主进程只校验形状与落盘；契约 §1 就是这么写的，但「由保存时内容里留着的标签生成」这一句在实现里体现为「模板引用」而非「用户改过之后的标签」——用户删掉芯片不会同步删 `requirements`，需要产品确认这是否可接受（记入待澄清）。
+  - `requirements` 由渲染层门函数生成后透传，主进程只校验形状与落盘。2026-10-27 收尾已改成按保存时仍在表单里的额外 Agent / Skill / Connector 标签生成；执行智能体只有在接收人仍是模板指定 Agent 时才保留。
   - 8000 字上限改成全局拒绝（原来截断），影响所有任务创建，不只是模板任务；这是 FR-042 的字面要求。
   - 仍未做真机走查（quickstart 场景 6–9），场景 9 需要调度器真实触发。
 
@@ -138,16 +138,22 @@
 - macOS 与 Windows 都没走；Electron DOM 类测试在不同沙箱环境下表现不同（本机文件沙箱内 Chromium 起不来），不能替代真机。
 - 与真实 Hub 的联调（T046）没做，目前全部走 `test/main/features/fixtures/hub-templates/` 的模拟数据。
 
+### 2.1 2026-10-27 真实环境探测
+
+- test 环境官网与 Hub 登录页可达，说明本轮不是本机代理或公司内网路由阻断。
+- 匿名调用 `/marketplace/workspace-templates/list`、`/marketplace/scheduled-tasks/list` 均收到 HTTP 404、错误码 `NOT_SUPPORTED`；响应列出的支持路由仍只到 S4。结论：T046 的直接阻塞是 test 环境尚未部署 S5 模板接口，不能用假数据冒充真实联调。
+- 本 worktree 客户端已在 macOS 启动并打开空间页：已有空间和内置模板正常显示；S5 接口不可用时显示「暂时无法获取平台模板」，没有白屏或启动错误。该结果只覆盖目录降级路径，不等于 quickstart 通过。
+- T050 所指的空间设置抽屉截断与「选择空间能力」弹窗宽度仍未核实：本机没有授予 UI 自动化权限，无法代替用户完成页面导航，因此保持未完成。
+
 ### 3. 上线：未就绪
 
-阻塞项：Hub 契约未冻结（T045）、Hub 侧未实现（本机拿不到真实模板接口）、双平台真机验收未做、plan 里两处疑似样式问题未在真机确认（T050）。
+阻塞项：真实 Hub test 环境联调（T046）、双平台真机验收（T047/T048）未做、plan 里两处疑似样式问题未在真机确认（T050）。工程契约已冻结且客户端 T045 已对齐，但这不等于联调或验收完成。
 
 ### 已知问题（不在机器可验证范围内）
 
 - 通知正文只有「N 项依赖没准备好」，逐项文案只在应用内。
 - 连接器 `disconnected` 与 `auth_error` 都显示「需要处理」，没区分「去连接」和「重新授权」。
 - 技能 / 连接器芯片显示名暂用引用 id。
-- 用户删掉芯片不会同步删 `requirements`，执行前仍按模板引用复查。
 - 8000 字上限从「截断」改成「拒绝」，影响所有任务创建（FR-042 的字面要求）。
 - 断网判断用 `navigator.onLine`，网卡在线但实际断网时仍会走到安装失败。
 
@@ -167,5 +173,18 @@ Hub 的逐项答复指出 5 处「客户端假设与实现相反」，已全部�
 
 验证：`typecheck`、`lint` 通过；S5 定向 118 个用例通过。
 
-**仍未关闭**（Hub 侧）：契约冻结（D1/D2/D4）、读路径集成用例、test 环境、种子数据、错误回放脚本；客户端侧：真机走查、T050 样式确认。
+## 冻结契约对齐与客户端收尾（2026-10-27）
+
+- 映射层改读冻结字段：`references[].usage`、顶层 `min_version`、`config.suggested_name / goal_zh/en / instructions_zh/en / task_content_zh/en`；`availability` 识别 5 个冻结值，未知新值继续 fail closed。
+- Hub 引用缺少 `availability` 也按 `unknown` fail closed，避免字段缺失时误走本机复用或安装流程。
+- 上述缺失字段保护的最小验证：`npm run test:js -- test/main/features/template_catalog.test.ts test/main/features/template_refs.test.ts` 通过（2 文件 / 45 用例）。
+- 创建表单使用 `detail` 确定版本，再调用 `content(content_id, version)` 取得不可变取用快照；`template_kind / content_id / version` 不一致即判非法模板。
+- `disabled` 详情仍可读，但空间与任务渲染层都阻断新建并刷新目录；空间模板的结构化连接器前置条件也会检查本机就绪状态。
+- 任务表单使用现有内联能力标签承载额外 Agent / Skill / Connector：额外 Agent 显示为「智能体」且可删除，只进入 `requirements.skills`（历史字段名），不会进入任务消息调用；编辑模板任务时从来源与依赖快照重建上下文，删除任一标签再保存会同步更新 `requirements`。切回主智能体或改选其他接收人后，也不再留下原模板执行 Agent 的依赖。
+- 额外 Agent 标签与编辑回填的定向验证：`chat-use-inline-chips`、`chat-use-ontology-groups`、`auto-task-inline-message-preview`、`auto-template-create` 通过（4 文件 / 50 用例）；未改变共享样式或新增页面结构。
+- 该 Renderer 收口后 `npm run typecheck` 通过；再次用 `scripts/restart-cogseed.sh restart` 启动本 worktree，launcher 显示 dirty S5 build，runtime 正常进入 dashboard watch，未见 Renderer 加载或语法错误，核对后已停止。真实额外 Agent 模板交互仍受 Hub S5 接口未部署与本机 UI 自动化权限限制，不能据此标记真机验收通过。
+- 最小验证：`npm run typecheck` 通过；`npm run test:js -- test/main/features/template_catalog.test.ts test/main/features/template_refs.test.ts test/renderer/auto-template-create.test.ts test/renderer/workspace-template-create.test.ts` 通过（4 文件 / 73 用例）；`git diff --check` 通过。
+- macOS 真实运行：`scripts/restart-cogseed.sh restart` 成功，本 worktree runtime 连续采样确认已启动；launcher / runtime 日志未见本次 Renderer 的语法或加载错误，核对后已停止。该证据只覆盖启动，不替代 quickstart 场景验收；日志另有与本改动无关的 updater 连接失败与 `MaxListenersExceededWarning`。
+
+**仍未关闭**：真实 Hub test 环境 quickstart 1–13（T046）、macOS / Windows quickstart 1–14（T047/T048）、T050 两处真实客户端样式确认。
 

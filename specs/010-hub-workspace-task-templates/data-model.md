@@ -12,7 +12,7 @@
 | `kind` | `'role_template' \| 'agent' \| 'skill' \| 'builtin_capability' \| 'connector_type'` | 必填；不认识的值整条引用按 `unknown` 处理 |
 | `id` | string | 必填；稳定标识，不做名称匹配 |
 | `compat` | `{ min_version?: string }` | 可选；版本不满足时判为 `incompatible` |
-| `hub_availability` | `'available' \| 'disabled' \| 'unknown'` | 可选；映射层由 Hub 的 `availability` 转来，不认识的取值为 `unknown`（整条引用判为 `unknown`）；未安装且 Hub 标停用时判为 `disabled` |
+| `hub_availability` | `'available' \| 'missing' \| 'disabled' \| 'incompatible' \| 'unknown'` | 可选；冻结枚举；其它取值降级为 `unknown`。非 `available` 的 Hub 结论优先于本机旧副本状态 |
 
 约束：`kind = 'connector_type'` 时，`source` 固定为 `builtin`，`id` 是连接器目录 ID。
 
@@ -60,7 +60,7 @@
 | `title`、`content` | `content` ≤ 8000 字；可以有留空处 |
 | `schedule` | 复用现有 `Schedule`：`daily / weekly / monthly` 带时间；`one_time` 只有类型，时间由用户选（FR-037）；`weekday` 0 = 周日 |
 | `execution_agent` | TemplateRef 或空；为空时由主智能体执行（FR-039） |
-| `skills[]`、`connector_types[]` | TemplateRef；作为内容里的标签预填（FR-038） |
+| `skills[]`、`connector_types[]` | `skills[]` 沿用历史字段名，承载 `usage: extra` 的 Agent / Skill TemplateRef；与连接器一起作为内容里的可删除标签预填（FR-038） |
 
 ## SpaceOrigin（旁挂文件 `<space_id>.origin.json`）
 
@@ -77,7 +77,7 @@
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `template_origin` | `{ template_id, version, request_id }?` | 只记录不展示（FR-041）；指挥官容器路径不可写、不可改 |
-| `requirements` | `{ agent?: TemplateRef, skills: TemplateRef[], connector_types: string[] }?` | 保存时按内容里留着的标签生成（FR-038）；有这个字段才做执行前复查（FR-053） |
+| `requirements` | `{ agent?: TemplateRef, skills: TemplateRef[], connector_types: string[] }?` | `agent` 是执行 Agent；`skills` 为兼容历史字段名，可包含额外 Agent / Skill。保存时按内容里留着的标签生成（FR-038）；有这个字段才做执行前复查（FR-053） |
 | `enabled_at` | ISO-8601? | 只对带 `template_origin` 的任务写入；作为调度起点（R7） |
 | `last_skip` | `{ at, reason, items: RefResolution[] }?` | 最近一次「到点未执行」；下一次成功执行后清除 |
 

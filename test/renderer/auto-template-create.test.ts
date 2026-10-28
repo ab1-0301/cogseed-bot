@@ -22,9 +22,9 @@ describe('S5 › 从 Hub 任务模板新建', () => {
     expect(auto).not.toMatch(/auto-tpl-card-source/);
   });
 
-  it('prefills content, skill and connector chips through message_parts', () => {
+  it('prefills content, Agent, Skill and connector chips through message_parts', () => {
     expect(auto).toContain('chatUseTextFromMessageParts(parts)');
-    expect(auto).toContain("kind: 'skill', id: r.id, name: r.id");
+    expect(auto).toContain("kind: r.kind === 'agent' ? 'agent' : 'skill', id: r.id, name: r.id");
     expect(auto).toContain("kind: 'connector', id, name: id");
     expect(auto).toContain("_autoSetComposerValue(text || String(tpl.content || ''))");
   });
@@ -67,8 +67,29 @@ describe('S5 › 从 Hub 任务模板新建', () => {
     expect(auto).toContain("request_id: ctx.requestId");
     expect(auto).toContain('...(hubExtra.template_origin ? { template_origin: hubExtra.template_origin } : {})');
     expect(auto).toContain('...(hubExtra.requirements ? { requirements: hubExtra.requirements } : {})');
-    expect(auto).toContain('skills: refs.filter((r) => r.kind === \'skill\'),');
+    expect(auto).toContain('skills: refs.filter((r) => r !== executionAgent),');
     expect(auto).toContain('connector_types: connectorTypes,');
+  });
+
+  it('persists only dependencies still selected when the form is saved', () => {
+    expect(auto).toContain("s.kind === 'skill' || s.kind === 'agent'");
+    expect(auto).toContain("selections.filter((s) => s && s.kind === 'connector')");
+    expect(auto).toContain("selectedDependencyKeys.has(`${r.kind === 'agent' ? 'agent' : 'skill'}:${String(r.id || '')}`)");
+    expect(auto).toContain('(tpl.connector_types || []).filter((id) => selectedConnectorIds.has(String(id)))');
+    expect(auto).toContain('useState.selections, _autoCurrentRecipient');
+  });
+
+  it('restores template requirements while editing and keeps extra Agent chips out of message invocations', () => {
+    expect(auto).toContain('if (task && task.template_origin && task.requirements)');
+    expect(auto).toContain('requestId: task.template_origin.request_id');
+    expect(auto).toContain('const messageParts = _autoPersistableMessageParts(parsedMessageParts);');
+    expect(auto).toContain("part.kind === 'agent'");
+  });
+
+  it('prefills the execution Agent and drops its requirement after switching recipient', () => {
+    expect(auto).toContain("_autoCurrentRecipient = tpl.execution_agent");
+    expect(auto).toContain("recipient.kind === 'agent'");
+    expect(auto).toContain("String(recipient.id || '') === String(tpl.execution_agent.id || '')");
   });
 
   it('adds no extra summary row for the next run or requirements', () => {
@@ -126,6 +147,7 @@ describe('S5 › 从 Hub 任务模板新建', () => {
     expect(auto).toContain("t('auto.req_unknown_client')");
     expect(auto).toContain("t('auto.hub_tpl_gone')");
     expect(auto).toContain('void _ensureTaskTemplates(true);');
+    expect(auto).toContain("res.creatable === false && res.blocked_reason === 'disabled'");
     expect(auto).toContain("t('auto.hub_tpl_needs_update')");
     for (const lang of ['zh', 'en', 'ja', 'pt']) {
       expect(locales[lang]['auto.hub_tpl_gone']).toBeTruthy();

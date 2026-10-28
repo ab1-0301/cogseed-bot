@@ -5,7 +5,7 @@ import * as path from 'node:path';
 
 /**
  * S5 Hub 模板目录：映射层、错误归类、未登录不请求、离线缓存（contracts/client-hub-templates.md）。
- * Hub 响应来自 `fixtures/hub-templates/`（按客户端假设编写，契约未冻结）。
+ * Hub 响应来自 `fixtures/hub-templates/`（按 2026-10-27 冻结契约编写）。
  */
 
 const postJson = vi.fn();
@@ -34,18 +34,19 @@ async function load() {
   return import('../../../src/main/features/marketplace/template-catalog');
 }
 
-/** 按路径回放夹具：`/list` → list_response，`/detail` → details[template_id]。 */
+/** 按路径回放夹具：`/list` → list_response，`/detail` / `/content` → frozen snapshots。 */
 function serve(fixture: typeof WS) {
-  postJson.mockImplementation(async (p: string, body: { content_id?: string; page?: number; size?: number }) => {
+  postJson.mockImplementation(async (p: string, body: { content_id?: string; version?: string; page?: number; size?: number }) => {
     if (p.endsWith('/list')) {
       const rows = fixture.list_response.list;
       const size = Number(body.size) || 20;
       const page = Number(body.page) || 1;
       return { code: 0, ...fixture.list_response, total: rows.length, list: rows.slice((page - 1) * size, page * size) };
     }
-    const detail = fixture.details[body.content_id ?? ''];
-    if (!detail) throw Object.assign(new Error('not found'), { marketplaceCode: 1, hubErrorCode: 'CONTENT_NOT_FOUND' });
-    return { code: 0, ...detail };
+    const table = p.endsWith('/content') ? fixture.contents : fixture.details;
+    const row = table[body.content_id ?? ''];
+    if (!row) throw Object.assign(new Error('not found'), { marketplaceCode: 1, hubErrorCode: 'CONTENT_NOT_FOUND' });
+    return { code: 0, ...row };
   });
 }
 
@@ -82,12 +83,12 @@ describe('template catalog › list', () => {
     expect(res.items[0].name).toBe('竞品研究空间');
   });
 
-  it('picks English text when the UI is English and falls back to zh', async () => {
+  it('uses the catalog display string and falls back to zh-only rows', async () => {
     serve(WS);
     language = 'en';
     const { listTemplates } = await load();
     const res = await listTemplates(UID, 'workspace');
-    expect(res.items[0].name).toBe('Competitive Research');
+    expect(res.items[0].name).toBe('竞品研究空间');
     expect(res.items.find((i) => i.template_id === 'ws-tpl-too-new')?.name).toBe('需要新版客户端的空间模板');
   });
 
@@ -107,7 +108,7 @@ describe('template catalog › list', () => {
       const flat = JSON.stringify(body);
       expect(flat).not.toContain(UID);
       expect(flat).not.toContain(tmpDir);
-      for (const key of Object.keys(body as object)) expect(['page', 'size', 'content_id']).toContain(key);
+      for (const key of Object.keys(body as object)) expect(['page', 'size', 'content_id', 'version']).toContain(key);
     }
   });
 
@@ -175,13 +176,18 @@ describe('template catalog › detail mapping', () => {
     if (!res.ok) throw new Error('unreachable');
     expect(res.template).toMatchObject({
       template_id: 'ws-tpl-a',
+      name: '竞品研究：{{competitor}}',
       project_dir: 'required',
+      connector_types: ['tencent-meeting'],
       role_templates: [{ source: 'builtin', kind: 'role_template', id: 'student', hub_availability: 'available' }],
-      extra_skills: [{ source: 'hub', kind: 'skill', id: 'aaaaaaaaaaa1' }],
+      extra_skills: [{ source: 'hub', kind: 'skill', id: 'aaaaaaaaaaa1', compat: { min_version: '1.0.0' } }],
       extra_agents: [],
     });
     expect((res.template as { instructions: string }).instructions).toContain('{{competitor}}');
     expect(res.template.fill_ins.map((f) => f.id)).toEqual(['competitor', 'market']);
+    expect(postJson).toHaveBeenCalledWith('/marketplace/workspace-templates/content', {
+      content_id: 'ws-tpl-a', version: '1.0.0',
+    });
   });
 
   it('keeps unknown kinds and availabilities so the resolver can mark them unknown', async () => {
@@ -192,6 +198,7 @@ describe('template catalog › detail mapping', () => {
     expect((res.template as { extra_skills: unknown[] }).extra_skills).toEqual([
       { source: 'hub', kind: 'workflow', id: 'bbbbbbbbbbb1', hub_availability: 'available' },
       { source: 'hub', kind: 'skill', id: 'bbbbbbbbbbb2', hub_availability: 'unknown' },
+      { source: 'hub', kind: 'skill', id: 'bbbbbbbbbbb3', hub_availability: 'unknown' },
     ]);
   });
 
@@ -221,7 +228,7 @@ describe('template catalog › detail mapping', () => {
 
   it('rejects weekday 7 and other broken schedules instead of correcting them', async () => {
     const { mapTaskTemplate } = await load();
-    const raw = (schedule: unknown) => ({ content_id: 't', version: '1', status: 'published', name: 'n', config: { content: 'c', schedule } });
+    const raw = (schedule: unknown) => ({ content_id: 't', version: '1', status: 'published', name: 'n', config: { task_content_zh: 'c', schedule } });
     // Hub 只发 0–6（0 = 周日），7 会被发布校验拒绝；客户端不再替它纠正成周日。
     expect(mapTaskTemplate(raw({ type: 'weekly', weekday: 7, hour: 9, minute: 0 }), 'zh')).toBeNull();
     expect(mapTaskTemplate(raw({ type: 'weekly', weekday: 9, hour: 9, minute: 0 }), 'zh')).toBeNull();
@@ -229,10 +236,11 @@ describe('template catalog › detail mapping', () => {
   });
 
   it('blocks creation when task content exceeds 8000 characters', async () => {
-    postJson.mockResolvedValue({
-      code: 0, template_id: 'long', version: '1', status: 'published', name: 'n',
-      config: { content: 'x'.repeat(8001), schedule: { type: 'daily', hour: 9, minute: 0 } },
-    });
+    postJson.mockImplementation(async (p: string) => ({
+      code: 0, content_id: 'long', version: '1', status: 'published', name: 'n',
+      ...(p.endsWith('/content') ? { template_kind: 'scheduled_task' } : {}),
+      config: { task_content_zh: 'x'.repeat(8001), schedule: { type: 'daily', hour: 9, minute: 0 } },
+    }));
     const { getTemplateDetail } = await load();
     expect(await getTemplateDetail(UID, 'task', 'long')).toMatchObject({ ok: true, creatable: false, blocked_reason: 'content_too_long' });
   });
@@ -241,7 +249,8 @@ describe('template catalog › detail mapping', () => {
     const { getTemplateDetail } = await load();
     postJson.mockResolvedValue({
       code: 0, content_id: 'd', version: '1', status: 'disabled', disabled: true,
-      name: { zh: '已下架模板' }, config: { goal: { zh: 'g' }, instructions: { zh: 'i' } },
+      name: '已下架模板', config: { suggested_name: '已下架模板', goal_zh: 'g', instructions_zh: 'i' },
+      references: [{ source: 'builtin', kind: 'role_template', id: 'student', usage: 'primary_role', availability: 'available' }],
     });
     // Hub 用 200 + disabled 表示下架，不是 404：已建实例还要靠它说明「来源已停用」。
     expect(await getTemplateDetail(UID, 'workspace', 'd')).toMatchObject({

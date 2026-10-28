@@ -154,6 +154,7 @@ export interface TaskTemplateOrigin {
 /** 模板任务的依赖声明；与 `templates.refs.resolve` 的入参同构。 */
 export interface TaskRequirements {
   agent?: TemplateRef;
+  /** Extra dependency refs. The frozen Hub contract permits Agent and Skill extras; field name is retained for storage compatibility. */
   skills: TemplateRef[];
   connector_types: string[];
 }
@@ -477,7 +478,9 @@ function _normaliseTemplateRef(v: any): TemplateRef | null {
     kind: v.kind,
     id: v.id,
     ...(minVersion ? { compat: { min_version: minVersion } } : {}),
-    ...(v.hub_availability === 'available' || v.hub_availability === 'disabled' || v.hub_availability === 'unknown'
+    ...(v.hub_availability === 'available' || v.hub_availability === 'missing'
+      || v.hub_availability === 'disabled' || v.hub_availability === 'incompatible'
+      || v.hub_availability === 'unknown'
       ? { hub_availability: v.hub_availability }
       : {}),
   };

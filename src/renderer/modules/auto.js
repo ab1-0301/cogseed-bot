@@ -918,6 +918,12 @@ async function _autoApplyHubTemplate(templateId) {
     await uiAlert(code === 'invalid_template' ? t('auto.tpl_client_too_old') : _autoHubErrorText(code));
     return;
   }
+  if (res.creatable === false && res.blocked_reason === 'disabled') {
+    // detail/content remain readable after withdrawal, but must not seed a new task.
+    void _ensureTaskTemplates(true);
+    await uiAlert(t('auto.hub_tpl_gone'));
+    return;
+  }
   if (res.blocked_reason === 'client_too_old' || res.blocked_reason === 'invalid_template') {
     await uiAlert(t('auto.tpl_client_too_old'));
     return;
@@ -926,9 +932,15 @@ async function _autoApplyHubTemplate(templateId) {
   const tpl = res.template || {};
   openAutoTaskDialog({});
   _taskTplCtx = { template: tpl, risk: Array.isArray(res.risk) ? res.risk : [], requestId: _autoNewRequestId() };
+  _autoCurrentRecipient = tpl.execution_agent
+    ? { kind: 'agent', id: tpl.execution_agent.id, name: tpl.execution_agent.id }
+    : { kind: 'commander' };
+  _repaintAutoRecipientChip();
   // 内容与标签：先 chips 后正文；提交时 chatUseMessagePartsFromText 会解析回 message_parts。
   const parts = [
-    ...(tpl.skills || []).map((r) => ({ type: 'use', kind: 'skill', id: r.id, name: r.id })),
+    ...(tpl.skills || []).map((r) => ({
+      type: 'use', kind: r.kind === 'agent' ? 'agent' : 'skill', id: r.id, name: r.id,
+    })),
     ...(tpl.connector_types || []).map((id) => ({ type: 'use', kind: 'connector', id, name: id })),
     { type: 'text', text: String(tpl.content || '') },
   ];
@@ -959,7 +971,7 @@ async function _autoApplyHubTemplate(templateId) {
 
 /** Hub 任务模板的执行前门：留空 → 依赖 → 连接器 → 来源字段。
  *  返回 `null` 表示用户取消；返回 `{}` 表示普通（手建）任务。 */
-async function _autoTaskTemplateGate(type, content, ta, dateInput, hm) {
+async function _autoTaskTemplateGate(type, content, ta, dateInput, hm, useSelections, recipient) {
   const ctx = _taskTplCtx;
   if (!ctx) return {};
   const tpl = ctx.template || {};
@@ -986,11 +998,23 @@ async function _autoTaskTemplateGate(type, content, ta, dateInput, hm) {
     }
   }
 
+  // Requirements are derived from the controls as saved, not from the
+  // original template. Removing a chip or switching back to Commander must
+  // remove that dependency from future execution checks (FR-038).
+  const selections = Array.isArray(useSelections) ? useSelections : [];
+  const selectedDependencyKeys = new Set(selections
+    .filter((s) => s && (s.kind === 'skill' || s.kind === 'agent'))
+    .map((s) => `${s.kind}:${String(s.id || s.name || '')}`));
+  const selectedConnectorIds = new Set(selections.filter((s) => s && s.kind === 'connector').map((s) => String(s.id || s.name || '')));
+  const executionAgent = tpl.execution_agent && recipient && recipient.kind === 'agent'
+    && String(recipient.id || '') === String(tpl.execution_agent.id || '')
+    ? tpl.execution_agent
+    : null;
   let refs = [
-    ...(tpl.execution_agent ? [tpl.execution_agent] : []),
-    ...(tpl.skills || []),
+    ...(executionAgent ? [executionAgent] : []),
+    ...(tpl.skills || []).filter((r) => selectedDependencyKeys.has(`${r.kind === 'agent' ? 'agent' : 'skill'}:${String(r.id || '')}`)),
   ];
-  let connectorTypes = (tpl.connector_types || []).slice();
+  let connectorTypes = (tpl.connector_types || []).filter((id) => selectedConnectorIds.has(String(id)));
   const resolve = async () => {
     const res = await window.cogseed.invoke('templates.refs.resolve', { refs, connector_types: connectorTypes });
     return { items: (res && res.items) || [], connectors: (res && res.connectors) || [] };
@@ -1047,8 +1071,10 @@ async function _autoTaskTemplateGate(type, content, ta, dateInput, hm) {
       request_id: ctx.requestId,
     },
     requirements: {
-      ...(tpl.execution_agent ? { agent: tpl.execution_agent } : {}),
-      skills: refs.filter((r) => r.kind === 'skill'),
+      ...(executionAgent ? { agent: executionAgent } : {}),
+      // The persisted field keeps its historical name, but the frozen Hub
+      // contract also allows extra Agent refs here.
+      skills: refs.filter((r) => r !== executionAgent),
       connector_types: connectorTypes,
     },
   };
@@ -1384,12 +1410,18 @@ function _autoUseToken(ref, kind) {
 }
 
 function _autoComposerValueForTask(task) {
+  const extraAgentTokens = task && task.requirements && Array.isArray(task.requirements.skills)
+    ? task.requirements.skills
+      .filter((ref) => ref && ref.kind === 'agent')
+      .map((ref) => _autoUseToken(ref, 'agent'))
+      .filter(Boolean)
+    : [];
   if (task && Array.isArray(task.message_parts)
       && typeof chatUseTextFromMessageParts === 'function') {
     const structured = chatUseTextFromMessageParts(task.message_parts);
-    if (structured) return structured;
+    if (structured) return extraAgentTokens.length ? `${extraAgentTokens.join(' ')} ${structured}` : structured;
   }
-  const tokens = [];
+  const tokens = [...extraAgentTokens];
   const skill = task && task.skill && (task.skill.id || task.skill.name) ? task.skill : null;
   const connector = task && task.connector && (task.connector.id || task.connector.name) ? task.connector : null;
   const skillToken = _autoUseToken(skill, 'skill');
@@ -1398,6 +1430,14 @@ function _autoComposerValueForTask(task) {
   if (connectorToken) tokens.push(connectorToken);
   const content = String((task && task.content) || '');
   return tokens.length ? `${tokens.join(' ')}${content ? ` ${content}` : ''}` : content;
+}
+
+/** Agent dependency chips belong to template requirements, not task message
+ * parts: firing a task must not turn an extra dependency into an invocation. */
+function _autoPersistableMessageParts(parts) {
+  if (!Array.isArray(parts)) return null;
+  const kept = parts.filter((part) => !(part && part.type === 'use' && part.kind === 'agent'));
+  return kept.some((part) => part && part.type === 'use') ? kept : null;
 }
 
 function _autoSetComposerValue(value) {
@@ -2211,7 +2251,8 @@ function _autoResetForm() {
  *                    Project-detail uses this to refresh its list. */
 function openAutoTaskDialog(opts = {}) {
   if (!_autoFormMounted) _mountAutoForm();
-  // 普通新建 / 编辑一律清掉模板上下文；模板入口在 open 之后重新设置。
+  // 普通新建清空模板上下文；编辑模板任务时从已保存的不可变来源与依赖快照重建，
+  // 这样删除 Skill / Agent / Connector 标签后再次保存会同步更新 requirements。
   _taskTplCtx = null;
   const staleRisk = document.getElementById('auto-hub-risk');
   if (staleRisk) staleRisk.hidden = true;
@@ -2219,6 +2260,19 @@ function openAutoTaskDialog(opts = {}) {
   _autoSetFormError('');
   _autoSetSubmitBusy(false);
   const task = opts.task || null;
+  if (task && task.template_origin && task.requirements) {
+    _taskTplCtx = {
+      template: {
+        template_id: task.template_origin.template_id,
+        version: task.template_origin.version,
+        execution_agent: task.requirements.agent || null,
+        skills: Array.isArray(task.requirements.skills) ? task.requirements.skills : [],
+        connector_types: Array.isArray(task.requirements.connector_types) ? task.requirements.connector_types : [],
+      },
+      risk: [],
+      requestId: task.template_origin.request_id,
+    };
+  }
   _autoLockedProjectId = _autoValidProjectId((opts.projectId && typeof opts.projectId === 'string') ? opts.projectId : '');
   _autoOnSaved = (typeof opts.onSaved === 'function') ? opts.onSaved : null;
 
@@ -2320,9 +2374,10 @@ async function _autoSubmitForm() {
     _autoSetFormError(t('auto.invalid_content'), ta);
     return;
   }
-  const messageParts = (typeof chatUseMessagePartsFromText === 'function')
+  const parsedMessageParts = (typeof chatUseMessagePartsFromText === 'function')
     ? chatUseMessagePartsFromText(rawContent)
     : null;
+  const messageParts = _autoPersistableMessageParts(parsedMessageParts);
   const useState = _autoReadComposerUseState();
   const skillField = useState.skill;
   const connectorField = useState.connector;
@@ -2373,7 +2428,9 @@ async function _autoSubmitForm() {
     return;
   }
 
-  const hubExtra = await _autoTaskTemplateGate(type, content, ta, dateInput, { hour, minute });
+  const hubExtra = await _autoTaskTemplateGate(
+    type, content, ta, dateInput, { hour, minute }, useState.selections, _autoCurrentRecipient,
+  );
   if (!hubExtra) return;
 
   const projectId = _autoSelectedProjectId();
@@ -2743,6 +2800,7 @@ if (typeof module !== 'undefined' && typeof module.exports === 'object') {
     _autoRunDeviceOptions,
     _autoTaskMessagePreviewHtml,
     _autoComposerValueForTask,
+    _autoPersistableMessageParts,
     _AUTO_TEMPLATES,
   };
 }

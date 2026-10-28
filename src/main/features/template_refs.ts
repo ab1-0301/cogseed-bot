@@ -74,8 +74,13 @@ function _resolveOne(ref: TemplateRef, probe: TemplateRefProbe): RefState {
   }
   // Hub 只分发 Agent / Skill；角色模板、内置能力标成 hub 属于引用写错，不猜。
   if (ref.kind !== 'agent' && ref.kind !== 'skill') return 'unknown';
+  // Hub availability is the current server-side conclusion. It wins even if an
+  // older local copy still exists; otherwise withdrawn/incompatible content can
+  // silently pass the create and execution gates.
+  if (ref.hub_availability === 'missing') return 'missing';
+  if (ref.hub_availability === 'disabled') return 'disabled';
+  if (ref.hub_availability === 'incompatible') return 'incompatible';
   const local = ref.kind === 'agent' ? probe.agent(ref.id) : probe.skill(ref.id);
-  if (!local.present && ref.hub_availability === 'disabled') return 'disabled';
   return _content(ref, local, 'needs_fetch');
 }
 
