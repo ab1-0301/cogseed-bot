@@ -42,7 +42,7 @@
     "builtin:manifest": "node scripts/update-builtin-manifest.cjs",
     "builtin:manifest:check": "node scripts/update-builtin-manifest.cjs --check",
     "reuse:check": "node scripts/reuse-check.cjs",
-    "sbom:generate": "npx --yes @cyclonedx/cyclonedx-npm@6.0.1 --output-file sbom.cdx.json",
+    "sbom:generate": "npx --yes @cyclonedx/cyclonedx-npm@6.0.1 --package-lock-only --output-file sbom.cdx.json",
     "sbom:check": "node scripts/sbom-check.cjs",
     "rebuild:sqlite:electron": "node scripts/ensure-sqlite-electron-abi.mjs",
     "rebuild:pty:electron": "node scripts/ensure-node-pty-electron-abi.mjs",
