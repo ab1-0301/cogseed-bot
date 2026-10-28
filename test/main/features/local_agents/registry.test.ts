@@ -257,7 +257,18 @@ setInterval(() => {}, 1000);
     const attempts = fs.readFileSync(attemptsFile, 'utf8').trim().split(/\r?\n/);
     // The first form gets its one starvation retry. Starting the alternate
     // `version` form after that would exceed the workspace-view budget.
-    expect(attempts).toEqual(['--version', '--version']);
+    //
+    // 预算用的是墙上时间，所以末尾是否还残留一点预算取决于 kill 路径：POSIX 每轮
+    // 超时后还要走 1s SIGTERM 宽限 + 升级，两次就把 5s 预算用尽；Windows 的
+    // taskkill 是即时强杀，两轮下来可能还剩 ~1s，于是真的起了一次 `version`。
+    // 两种都满足"有界 + 首个形态恰好重试一次"这一条真正的不变量，所以在 Windows
+    // 上按上界断言而不是钉死序列。
+    expect(attempts.filter((a) => a === '--version')).toHaveLength(2);
+    if (isWindows) {
+      expect(attempts.filter((a) => a === 'version').length).toBeLessThanOrEqual(1);
+    } else {
+      expect(attempts).toEqual(['--version', '--version']);
+    }
   });
 
   it('still tries the alternate Hermes probe after a fast unparseable result', async () => {

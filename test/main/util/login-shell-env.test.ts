@@ -26,18 +26,28 @@ describe('login-shell-env', () => {
   });
 
   it('caches the probe and only keeps dirs the minimal env did not have', async () => {
-    const run = vi.fn(async () => `PATH=/usr/bin:/Users/x/company-bin:/opt/homebrew/bin\0`);
-    const first = await mod.primeLoginShellPathDirs(run, 'darwin', '/Users/x');
-    expect(run).toHaveBeenCalledOnce();
-    // 与最小环境重复的 /usr/bin 被剔除（它本来就在继承的 PATH 里）
-    expect(first).toContain('/Users/x/company-bin');
-    expect(first).not.toContain('/usr/bin');
+    // 剔除基线取的是**本进程**的 PATH（GUI 启动时那个最小集合）。测试必须自己钉住它，
+    // 否则断言就跟着跑测机器走：Windows runner 的 PATH 里没有 /usr/bin（且用 `;` 分隔），
+    // 于是 /usr/bin 会被当成"登录 shell 额外带来的目录"留下来。
+    const savedPath = process.env.PATH;
+    process.env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+    try {
+      const run = vi.fn(async () => `PATH=/usr/bin:/Users/x/company-bin:/opt/homebrew/bin\0`);
+      const first = await mod.primeLoginShellPathDirs(run, 'darwin', '/Users/x');
+      expect(run).toHaveBeenCalledOnce();
+      // 与最小环境重复的 /usr/bin 被剔除（它本来就在继承的 PATH 里）
+      expect(first).toContain('/Users/x/company-bin');
+      expect(first).not.toContain('/usr/bin');
 
-    // 幂等：第二次直接读缓存，不再起进程
-    const second = await mod.primeLoginShellPathDirs(run, 'darwin', '/Users/x');
-    expect(second).toEqual(first);
-    expect(run).toHaveBeenCalledOnce();
-    expect(mod.loginShellPathDirs()).toEqual(first);
+      // 幂等：第二次直接读缓存，不再起进程
+      const second = await mod.primeLoginShellPathDirs(run, 'darwin', '/Users/x');
+      expect(second).toEqual(first);
+      expect(run).toHaveBeenCalledOnce();
+      expect(mod.loginShellPathDirs()).toEqual(first);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+    }
   });
 
   it('falls back to no extras (and never throws) when the probe fails', async () => {

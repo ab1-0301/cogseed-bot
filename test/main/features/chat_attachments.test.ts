@@ -322,7 +322,9 @@ describe('chat_attachments › uploadAttachment', () => {
 
     const files = await m.collectImportableAttachmentFilesFromDir(source);
 
-    expect(files.map((f) => f.rel)).toEqual(['docs/sheet.xlsx', 'readme.md']);
+    // `rel` 是相对选中目录的展示/诊断路径，由 path.join 拼出，因此带平台分隔符
+    // （Windows 上是 `docs\sheet.xlsx`）。断言前归一成 `/`，否则这条只在 Windows 挂。
+    expect(files.map((f) => f.rel.replace(/\\/g, '/'))).toEqual(['docs/sheet.xlsx', 'readme.md']);
   });
 });
 

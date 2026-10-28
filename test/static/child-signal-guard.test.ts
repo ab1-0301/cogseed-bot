@@ -19,6 +19,7 @@ import { describe, expect, it } from 'vitest';
 const REPO = process.cwd();
 const GUARD = path.join(REPO, 'scripts/test-env/child-signal-guard.cjs');
 const NODE = process.env.COGSEED_TEST_NODE || process.execPath;
+const IS_WINDOWS = process.platform === 'win32';
 
 function spawnThenSignal(opts: { guard: boolean; signal: NodeJS.Signals; delayMs?: number }) {
   const args = opts.guard ? ['--require', GUARD, '-e', 'setTimeout(() => {}, 10000);'] : ['-e', 'setTimeout(() => {}, 10000);'];
@@ -34,7 +35,13 @@ function spawnThenSignal(opts: { guard: boolean; signal: NodeJS.Signals; delayMs
   });
 }
 
-describe('child signal guard — 终止信号不走带 C++ 析构的 exit 路径', () => {
+// Windows 上这套行为断言不成立：那里没有 POSIX 信号投递，`child.kill(sig)` 走
+// TerminateProcess 直接结束进程——子进程的 JS 信号回调**从不执行**（所以护栏
+// 无从升级、更观察不到 SIGKILL），退出事件上报的是**请求的那个信号名**
+// （`{ code: null, signal: 'SIGTERM' }`）。这条护栏只针对 POSIX 的
+// `process.exit()` → C++ 静态析构路径，Windows 没有这条路径。护栏的接线（下面
+// 那个 describe，读源码断言）照旧全平台约束。
+describe.skipIf(IS_WINDOWS)('child signal guard — 终止信号不走带 C++ 析构的 exit 路径', () => {
   it('without the guard SIGTERM takes Node’s default exit path', async () => {
     const result = await spawnThenSignal({ guard: false, signal: 'SIGTERM' });
     expect(result.signal, JSON.stringify(result)).toBe('SIGTERM');
