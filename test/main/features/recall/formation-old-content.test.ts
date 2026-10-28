@@ -76,6 +76,16 @@ describe('formation old-content plan contract', () => {
     }, { relatedAssets, assets })).toThrow('does not cover the reviewed group');
   });
 
+  it('refuses a merge across incompatible scope boundaries', () => {
+    const splitScope = assets.map(asset => asset.id === 'asset-b' ? { ...asset, scope: 'code' } : asset);
+    expect(() => validateFormationOldContentPlan({
+      items: [{ action: 'merge', reasonCode: 'merge_complementary', reason: '看似相关。',
+        assetIds: ['asset-a', 'asset-b'], targetAssetId: 'asset-a',
+        merged: { statement: '合并正文。', excerpts: [
+          { assetId: 'asset-a', quote: '核对来源' }, { assetId: 'asset-b', quote: '写结论与下一步' }] } }],
+    }, { relatedAssets: relatedAssets.slice(0, 2), assets: splitScope })).toThrow('boundaries are incompatible');
+  });
+
   it('requires complete exact-quote coverage for a merge', () => {
     const item = {
       action: 'merge', reasonCode: 'merge_complementary', reason: '互补。',

@@ -5,7 +5,7 @@ import { purgedOrganizationRecord } from './organization-content-lifecycle';
 import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOrganizationReceipt } from './content-organization';
 import { normalizeStockOrganizationProvenance, verifyStockOrganizationCandidate, withStockOrganizationConfirmation, type StockOrganizationProvenance } from './stock-organization-provenance';
 import { formationComparisonSchema, type FormationComparison } from './formation-comparison';
-import { formationOldContentPlanSchema, type FormationOldContentPlan } from './formation-old-content';
+import { formationOldContentPlanSchema, oldContentReceiptSchema, type FormationOldContentPlan, type OldContentReceipt } from './formation-old-content';
 import { isDeepStrictEqual } from 'node:util';
 import { bindOntologyFormationPlan, normalizeOntologyFormationPlan, withOntologyFormationPromotion, withOntologyOnlyFormation, type OntologyFormationPlan } from './ontology-formation';
 import { withRecallAutoApprovalLock } from './capture-settings';
@@ -207,6 +207,8 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   /** Host-validated old-content recommendations from the same formation answer.
    * Their presence blocks automatic confirmation; actions require separate user review. */
   oldContentPlan?: FormationOldContentPlan;
+  /** One user-confirmed commit of the complete old-content plan. */
+  oldContentReceipt?: OldContentReceipt;
   /** User decision for a multi-asset ambiguity group; display/audit only. */
   relatedResolution?: {
     action: 'merged' | 'kept';
@@ -1080,6 +1082,9 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const stockOrganizationProvenance = normalizeStockOrganizationProvenance(value.stockOrganizationProvenance);
   const oldContentPlan = value.oldContentPlan === undefined ? undefined
     : formationOldContentPlanSchema.parse(value.oldContentPlan);
+  const oldContentReceipt = value.oldContentReceipt === undefined ? undefined
+    : oldContentReceiptSchema.parse(value.oldContentReceipt);
+  if (oldContentReceipt && !oldContentPlan) throw new Error('old-content receipt has no plan');
   if ([captureProvenance, humanInstructionProvenance, stockOrganizationProvenance].filter(Boolean).length > 1) throw new Error('ambiguous candidate formation origin');
   if ((status === 'integrated') !== (ontologyHandoff?.status === 'integrated')
     || (ontologyHandoff?.status === 'in_progress' && isTerminalCandidate(status))) {
@@ -1131,6 +1136,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
     ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
     ...(oldContentPlan ? { oldContentPlan } : {}),
+    ...(oldContentReceipt ? { oldContentReceipt } : {}),
     ...(origin ? { origin } : {}),
     // 读时重新派生正文警示，不落盘、不拦截写入。
     // 显式覆盖旧 statementIssues，保证正文更改后陈旧警示能够清除。
@@ -2298,6 +2304,9 @@ function relatedFormationGroup(candidate: RecallCandidateRecord): {
       RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'recall candidate is terminal', candidate.status,
     );
   }
+  if (candidate.oldContentPlan)
+    throw recallCandidateError('recall_candidate_old_content_plan',
+      'old-content actions require their dedicated confirmation');
   const comparison = candidate.formationComparison;
   const related = comparison?.relation === 'ambiguous' ? comparison.relatedAssets || [] : [];
   if (candidate.targetAssetId || related.length < RELATED_FORMATION_MIN || related.length > RELATED_FORMATION_MAX) {
@@ -3176,6 +3185,8 @@ async function promoteRecallCandidateWithGrant(
   }
   const preflight = await readRecallCandidate(userId, candidateId);
   if (preflight.contentOrganization) throw new Error(t('cognition.organization.confirm_group'));
+  if (preflight.oldContentPlan?.status === 'ready' && !preflight.oldContentReceipt)
+    throw new Error('old-content plan must be committed before the new suggestion');
   if (preflight.humanInstructionProvenance && (options.actor !== 'user' || options.forceCreateSimilar || options.confirmBaselineVersion
     || options.decisionType || options.ontologyRefs || options.scopePolicy || options.causalRule || options.profileTarget
     || Object.keys(optionSemantics).length || Object.keys(relationContract).length))

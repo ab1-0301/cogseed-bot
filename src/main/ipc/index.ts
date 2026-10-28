@@ -2742,6 +2742,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // 多条关联内容的一次性处置：合并成一份后重新核对，或保留全部。
   // 归并/版本/边界判定全在服务层；这里只收形状，并回传逐条回执与重判状态。
+  'recall.candidates.oldContent.confirm': async ({ candidateId } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    const { confirmOldContentPlan } = await import('../features/recall/old-content-execution');
+    const result = await confirmOldContentPlan(ctx.userId, candidateId);
+    return { ok: true, ...result, candidate: withRecallCandidateCapabilities(
+      await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate)) };
+  },
   'recall.candidates.resolveRelated': async ({ candidateId, action, targetAssetId } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     if (action !== 'merge' && action !== 'keep') throw new Error('invalid related formation action');

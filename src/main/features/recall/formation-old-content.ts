@@ -73,6 +73,22 @@ export interface FormationOldContentPlan {
   items: FormationOldContentPlanItem[];
   unresolved: FormationOldContentUnresolvedItem[];
 }
+export interface OldContentReceipt {
+  schemaVersion: 1;
+  planDigest: string;
+  decisionId: string;
+  committedAt: string;
+  items: Array<{
+    itemId: string;
+    action: FormationOldContentAction;
+    status: 'applied' | 'kept';
+    assetIds: string[];
+    targetAssetId?: string;
+    targetVersion?: string;
+    archivedIds?: string[];
+    deletedIds?: string[];
+  }>;
+}
 
 const ACTION_REASONS: Record<FormationOldContentAction, ReadonlySet<FormationOldContentReasonCode>> = {
   merge: new Set(['merge_coverage', 'merge_complementary']),
@@ -114,6 +130,22 @@ export const formationOldContentPlanSchema = z.object({
     baselineVersions: z.record(id, z.string().regex(/^\d{1,9}$/)),
   }).strict()).max(12),
 }).strict() as z.ZodType<FormationOldContentPlan>;
+export const oldContentReceiptSchema = z.object({
+  schemaVersion: z.literal(1),
+  planDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  decisionId: z.string().regex(/^rd_[A-Za-z0-9_-]{8,64}$/),
+  committedAt: z.string().datetime({ offset: true }),
+  items: z.array(z.object({
+    itemId: id,
+    action: z.enum(['merge', 'keep', 'archive', 'delete']),
+    status: z.enum(['applied', 'kept']),
+    assetIds: z.array(id).min(1).max(6),
+    targetAssetId: id.optional(),
+    targetVersion: z.string().regex(/^\d{1,9}$/).optional(),
+    archivedIds: z.array(id).max(6).optional(),
+    deletedIds: z.array(id).max(6).optional(),
+  }).strict()).min(1).max(12),
+}).strict() as z.ZodType<OldContentReceipt>;
 
 function uniqueIds(value: readonly string[]): string[] {
   return [...new Set(value)];
@@ -181,6 +213,15 @@ export function validateFormationOldContentPlan(
     }
     if (assetIds.length < 2 || !item.targetAssetId || !assetIds.includes(item.targetAssetId) || !item.merged)
       throw new Error('old-content merge is malformed');
+    const boundaries = assetIds.map(assetId => {
+      const asset = input.assets.find(row => row.id === assetId);
+      if (!asset) throw new Error('old-content baseline unavailable');
+      const policy = Object.fromEntries(Object.entries(asset.scopePolicy || {})
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, values]) => [key, [...values].sort()]));
+      return JSON.stringify([asset.type, asset.scope, policy]);
+    });
+    if (new Set(boundaries).size !== 1) throw new Error('old-content merge boundaries are incompatible');
     const excerpts = item.merged.excerpts.map(part => {
       const asset = input.assets.find(row => row.id === part.assetId);
       if (!assetIds.includes(part.assetId) || !asset?.statement.includes(part.quote))
