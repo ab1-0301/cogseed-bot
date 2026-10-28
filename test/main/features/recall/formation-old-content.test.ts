@@ -27,11 +27,11 @@ describe('formation old-content plan contract', () => {
           ],
         },
       }],
-    }, { relatedAssets, assets });
+    }, { relatedAssets: relatedAssets.slice(0, 2), assets });
     expect(plan).toMatchObject({
       status: 'ready',
-      assetIds: ['asset-a', 'asset-b', 'asset-c'],
-      baselineVersions: { 'asset-a': '2', 'asset-b': '3', 'asset-c': '1' },
+      assetIds: ['asset-a', 'asset-b'],
+      baselineVersions: { 'asset-a': '2', 'asset-b': '3' },
       items: [{
         itemId: 'old-1', action: 'merge', targetAssetId: 'asset-a',
         expectedVersions: { 'asset-a': '2', 'asset-b': '3' },
@@ -71,6 +71,9 @@ describe('formation old-content plan contract', () => {
     expect(() => validateFormationOldContentPlan({
       items: [{ ...base, action: 'keep', reasonCode: 'keep_independent', assetIds: ['asset-x'] }],
     }, { relatedAssets, assets })).toThrow('outside the reviewed group');
+    expect(() => validateFormationOldContentPlan({
+      items: [{ ...base, action: 'keep', reasonCode: 'keep_independent' }],
+    }, { relatedAssets, assets })).toThrow('does not cover the reviewed group');
   });
 
   it('requires complete exact-quote coverage for a merge', () => {

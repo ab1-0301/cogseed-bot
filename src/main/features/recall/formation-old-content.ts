@@ -212,6 +212,10 @@ export function validateFormationOldContentPlan(
     return { reasonCode: item.reasonCode, reason: item.reason, assetIds,
       baselineVersions: versionsFor(assetIds, input.assets) };
   });
+  // A group decision is complete only when every reviewed asset has a stated
+  // destination. Omission would otherwise look like “keep” without a reason.
+  if (relatedAssetIds.some(assetId => !claimed.has(assetId)))
+    throw new Error('old-content plan does not cover the reviewed group');
   return { schemaVersion: 1, status: unresolved.length ? 'needs_review' : 'ready',
     assetIds: relatedAssetIds, baselineVersions: versionsFor(relatedAssetIds, input.assets), items, unresolved };
 }
