@@ -181,7 +181,14 @@
   }
 
   async function lookupByPhone(phone) {
-    const result = field(await invoke('contacts.lookupByPhone', { phone: String(phone || '') }), 'lookup');
+    const response = await invoke('contacts.lookupByPhone', { phone: String(phone || '') });
+    // Hub 的业务拒绝（配额/版本闸门）必须向上抛，不能伪装成“未注册”。
+    if (!response || response.ok === false) {
+      const error = new Error((response && response.error) || 'lookup failed');
+      error.code = response && response.code;
+      throw error;
+    }
+    const result = field(response, 'lookup');
     return result && typeof result === 'object'
       ? {
         registered: !!result.registered,
