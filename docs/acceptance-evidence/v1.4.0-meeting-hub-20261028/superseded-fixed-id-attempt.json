@@ -1,0 +1,135 @@
+{
+  "startedAt": "2026-10-28T07:00:31.768Z",
+  "environment": "isolated local Hub dev database",
+  "hub": "http://127.0.0.1:43102",
+  "minAppVersion": "1.4.0",
+  "checks": [
+    {
+      "step": "local_admin_authentication",
+      "status": "passed"
+    },
+    {
+      "step": "existing_content",
+      "kind": "skill",
+      "id": "c02aa1c0e17c",
+      "http": 200,
+      "count": 0
+    },
+    {
+      "step": "import",
+      "kind": "skill",
+      "id": "c02aa1c0e17c",
+      "http": 422,
+      "ok": false,
+      "code": "INVALID_PACKAGE",
+      "issues": [
+        {
+          "code": "INVALID_CONTENT_ID",
+          "rule": "content-id.takeover",
+          "message": "内容 ID c02aa1c0e17c 不在客户端随包种子清单内，不能作为接管对象"
+        }
+      ],
+      "message": "INVALID_CONTENT_ID: 内容 ID c02aa1c0e17c 不在客户端随包种子清单内，不能作为接管对象"
+    },
+    {
+      "step": "existing_content",
+      "kind": "skill",
+      "id": "6d16836d5c25",
+      "http": 200,
+      "count": 0
+    },
+    {
+      "step": "import",
+      "kind": "skill",
+      "id": "6d16836d5c25",
+      "http": 422,
+      "ok": false,
+      "code": "INVALID_PACKAGE",
+      "issues": [
+        {
+          "code": "INVALID_CONTENT_ID",
+          "rule": "content-id.takeover",
+          "message": "内容 ID 6d16836d5c25 不在客户端随包种子清单内，不能作为接管对象"
+        }
+      ],
+      "message": "INVALID_CONTENT_ID: 内容 ID 6d16836d5c25 不在客户端随包种子清单内，不能作为接管对象"
+    },
+    {
+      "step": "existing_content",
+      "kind": "agent",
+      "id": "f5bba047480f",
+      "http": 200,
+      "count": 0
+    },
+    {
+      "step": "import",
+      "kind": "agent",
+      "id": "f5bba047480f",
+      "http": 422,
+      "ok": false,
+      "code": "INVALID_PACKAGE",
+      "issues": [
+        {
+          "code": "SKILL_REF_NOT_FOUND",
+          "rule": "skill_ref.content_id",
+          "message": "引用的 Hub 内容不存在",
+          "entry": "c02aa1c0e17c"
+        },
+        {
+          "code": "SKILL_REF_NOT_FOUND",
+          "rule": "skill_ref.content_id",
+          "message": "引用的 Hub 内容不存在",
+          "entry": "6d16836d5c25"
+        }
+      ],
+      "message": "SKILL_REF_NOT_FOUND: 引用的 Hub 内容不存在"
+    }
+  ],
+  "passed": false,
+  "clientInstallation": "not_attempted_import_blocked",
+  "finishedAt": "2026-10-28T07:00:32.868Z",
+  "scope": "Actual local Hub authentication, existing-ID lookup and HTTP import of all three generated packages. No mocked imports, publication, client installation or meeting execution.",
+  "hubCommit": "fde5e930c7b7169647c3421ad5f162b69a7351f7",
+  "clientCommit": "21acae57e990e657cd60d770410d031f91ffb603",
+  "clientHasUncommittedChanges": true,
+  "sourceHashes": {
+    "src/features/skills/builtinSeedIds.ts": "4f37be8b72c1191c7081528d01beb7f42c312dbfbc175940df30b17f56df7752",
+    "src/features/skills/importPackage.ts": "f2923881321f40228f2726969103286ef87a4d501340b9100ca37f967185dfe6",
+    "src/features/agents/importAgentPackage.ts": "64544a7fdf256861ddfc881cb9c9ce2fb6c8485ecfcd6848a081f8ff0410f1d9"
+  },
+  "importPackages": [
+    {
+      "content_id": "c02aa1c0e17c",
+      "name": "meeting-minutes",
+      "version": "1.0.0",
+      "previous_version": "0.2.0-review.2",
+      "default_install": true,
+      "kind": "skill",
+      "filename": "skill-c02aa1c0e17c-1.0.0.zip",
+      "sha256": "f5727bedaf92173db1498c3173a467cded7584e61d587bd2d20af922da002a2a",
+      "size_bytes": 19427
+    },
+    {
+      "content_id": "6d16836d5c25",
+      "name": "meeting-task-breakdown",
+      "version": "1.0.0",
+      "previous_version": "0.2.0-review.1",
+      "default_install": true,
+      "kind": "skill",
+      "filename": "skill-6d16836d5c25-1.0.0.zip",
+      "sha256": "5e9347fdac0a675d8dc0692bc4780880ebe835827378db14183e85193603da98",
+      "size_bytes": 14732
+    },
+    {
+      "content_id": "f5bba047480f",
+      "name": "智能会议Agent",
+      "version": "1.0.0",
+      "previous_version": "0.4.3-review.5",
+      "default_install": true,
+      "kind": "agent",
+      "filename": "agent-f5bba047480f-1.0.0.zip",
+      "sha256": "8a5a140d9cd943f7229ebb7e18efd85822246ec58f7b3896feb335c1c837339a",
+      "size_bytes": 20583
+    }
+  ]
+}

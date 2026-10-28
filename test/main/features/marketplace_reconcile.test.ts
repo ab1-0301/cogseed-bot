@@ -263,6 +263,7 @@ describe('marketplace reconcile', () => {
     expect(result).toEqual({ updated_agents: 1, updated_skills: 0 });
     expect(postJsonMock).toHaveBeenCalledTimes(1);
     expect(postJsonMock).toHaveBeenCalledWith('/marketplace/agents/list', {
+      app_version: '1.5.1',
       page: 1,
       size: 100,
       ids: ['agent1'],
@@ -393,11 +394,13 @@ describe('marketplace reconcile', () => {
     expect(result).toEqual({ updated_agents: 0, updated_skills: 0 });
     expect(postJsonMock).toHaveBeenCalledTimes(2);
     expect(postJsonMock).toHaveBeenNthCalledWith(1, '/marketplace/agents/list', {
+      app_version: '1.5.1',
       page: 1,
       size: 100,
       ids: ['agent-a'],
     });
     expect(postJsonMock).toHaveBeenNthCalledWith(2, '/marketplace/skills/list', {
+      app_version: '1.5.1',
       page: 1,
       size: 100,
       ids: ['skill-a'],

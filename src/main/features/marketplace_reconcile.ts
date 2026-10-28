@@ -535,7 +535,7 @@ async function _fetchServerCatalogMap(kind: 'agents' | 'skills', ids: string[]):
   const wanted = new Set(ids.filter(Boolean));
   for (let page = 1; page <= 20; page++) {
     const r = await postJson<{ list: Array<{ id?: string; version?: string; published_at?: number; updated_at?: number; default_install?: boolean | number; status?: string; state?: string; agent_skills_bundle_url?: string; min_app_version?: string; minAppVersion?: string; artifact?: { sha256: string; size_bytes: number; format: string } }>; total?: number }>(
-      `/marketplace/${kind}/list`, { page, size: PAGE_SIZE, ids: [...wanted] },
+      `/marketplace/${kind}/list`, { app_version: _currentAppVersion(), page, size: PAGE_SIZE, ids: [...wanted] },
     );
     const list = r.list || [];
     for (const raw of list) {

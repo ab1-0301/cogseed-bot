@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "79271c21ef7ce6a53c34bc85d84127156ab0e47ec1cd1183376a834c476d9855",
+  "content_tree_sha256": "94ff7e41d9f9a7521c25ec14283fd4d201e88b2d4f46a6176ec42bd58ae217a3",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -1201,11 +1201,6 @@
       "path": "marketplace/agents/e064dca9e1bd/skills/seo-tech-audit/test/test_audit.py",
       "bytes": 7733,
       "sha256": "a745ba98d614856ddfa633f2600c65595520bd3e588ccd552b118ea7b0cc78ba"
-    },
-    {
-      "path": "marketplace/agents/f5bba047480f/agent.json",
-      "bytes": 48453,
-      "sha256": "71b461a43bccd1b67bb94cbfe4f5129aa93f0f3406e74ccaaf9590eb46b18019"
     },
     {
       "path": "marketplace/agents/fb836f8b51ca/agent.json",
@@ -3208,66 +3203,6 @@
       "sha256": "987bd5a737f624c606ca08b3be30c2807de27be298b9f4cd84ea18ea0987017f"
     },
     {
-      "path": "marketplace/skills/6d16836d5c25/_meta.json",
-      "bytes": 581,
-      "sha256": "0243874d866325a7d937639cb605afc480b8d0f2941c0c6f4935069808c7bd85"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/evals/evals.json",
-      "bytes": 4399,
-      "sha256": "06dd98eac5f0f22872c9030d7656448b03bb7aa9081ef26bf390e7545c88725f"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/references/eval-cases.yaml",
-      "bytes": 3228,
-      "sha256": "cde7fee3b5a00464b63ed3e11da8b349f8b103f6e28657fc6de6c41d32d0edf0"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/references/governance-boundaries.md",
-      "bytes": 684,
-      "sha256": "4d7ededb1b99049171acd6a5ccd31e73f82db2b27b19857e0ce3d312748af3dc"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/references/input-contract.md",
-      "bytes": 2612,
-      "sha256": "e0829a0329008572965c44cd9733da85737b63a49f570b2378958b0c7342e55a"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/references/kstar-evolution.md",
-      "bytes": 447,
-      "sha256": "8ed0c969b79deaa0c96429cc6239ea8ec74fc8a2d68c0efef082d1f9ab88a2b2"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/references/ontology-mapping.md",
-      "bytes": 2070,
-      "sha256": "45e4eca8a07ea6e4ab5f1e1e5ba56739cb18410e1737c26f70f5647a00f15eff"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/references/output-contract.md",
-      "bytes": 3296,
-      "sha256": "01720656cee49f6c005d40939d84377ce1cd3f513989757b43e04763cc57d5b4"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/references/skill-spec.yaml",
-      "bytes": 363,
-      "sha256": "3ac32700b92c1a9eef5ade34c3c2ab54d6047f35fe3cee02209478d9861d5aa3"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/references/validation-contract.md",
-      "bytes": 1406,
-      "sha256": "5ddf86d2e9a8271b19b78f71cb78a0d0fdb5c164c8940da4905b1e1ade36eb2c"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/schemas.json",
-      "bytes": 440,
-      "sha256": "89042e9ea717b583726b65a3041976ff83d1823459d76acea1aa7c7c2c47d74d"
-    },
-    {
-      "path": "marketplace/skills/6d16836d5c25/SKILL.md",
-      "bytes": 5591,
-      "sha256": "74e7687eb27964dfaad95f01e51f9f9dec880e9430fedf911d7a5c83b1990059"
-    },
-    {
       "path": "marketplace/skills/7432875f93bf/_meta.json",
       "bytes": 73,
       "sha256": "11fd4465787ae222e8f5f3eba2c3a2693d3c006e2a2bf76ed5de4a490bcd9f53"
@@ -5168,66 +5103,6 @@
       "sha256": "b6ac5a207adf9683ca117edfdd6dfd90d7312141c0ea3c836f423a18c155f674"
     },
     {
-      "path": "marketplace/skills/c02aa1c0e17c/_meta.json",
-      "bytes": 456,
-      "sha256": "390ea2c8648d48fc59927f1b5eec1fdb24513f62f642f40bc721f6147cb35b76"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/evals/evals.json",
-      "bytes": 4291,
-      "sha256": "a26d6955fa51e76f1430d55b7be7d5f1460ef06b3d0375ec1738f3049312a5d6"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/references/eval-cases.yaml",
-      "bytes": 3034,
-      "sha256": "05d00fad7602c77d5addc4ca07c36986a7c6ef1ad2785b37510da90f7c782fec"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/references/governance-boundaries.md",
-      "bytes": 684,
-      "sha256": "4d7ededb1b99049171acd6a5ccd31e73f82db2b27b19857e0ce3d312748af3dc"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/references/input-contract.md",
-      "bytes": 2785,
-      "sha256": "5278f790c6e4fd89f9637f46e6c081acbfced27a15ce7a236318d829a1a97d4e"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/references/kstar-evolution.md",
-      "bytes": 447,
-      "sha256": "8ed0c969b79deaa0c96429cc6239ea8ec74fc8a2d68c0efef082d1f9ab88a2b2"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/references/ontology-mapping.md",
-      "bytes": 3681,
-      "sha256": "1ac410d78a277c7fff00901d6b0b08a027e41acc154fad716b4908a90ff430fb"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/references/output-contract.md",
-      "bytes": 6384,
-      "sha256": "7e90ab3c3897407046482f4f5e35fb3c6a09738a620cf7d190e68ea20892c7eb"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/references/skill-spec.yaml",
-      "bytes": 837,
-      "sha256": "7f95eef8a4a62cfca2adbd387d7c62adabe027dee4ead98f43e78e4f74f7791d"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/references/validation-contract.md",
-      "bytes": 2934,
-      "sha256": "95dc4fe7121df30005af5d62a61a1759ffd5c9f54c5cffdf8d82b8e32edf400c"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/schemas.json",
-      "bytes": 440,
-      "sha256": "89042e9ea717b583726b65a3041976ff83d1823459d76acea1aa7c7c2c47d74d"
-    },
-    {
-      "path": "marketplace/skills/c02aa1c0e17c/SKILL.md",
-      "bytes": 7409,
-      "sha256": "aaf0757aaf5a6acee34c77ba9cda79cc0b313e5925ea218871116cddb661488b"
-    },
-    {
       "path": "marketplace/skills/c07c2cab295d/_meta.json",
       "bytes": 73,
       "sha256": "11fd4465787ae222e8f5f3eba2c3a2693d3c006e2a2bf76ed5de4a490bcd9f53"
@@ -7042,19 +6917,6 @@
         ]
       },
       {
-        "id": "f5bba047480f",
-        "name": "智能会议Agent",
-        "version": "0.4.3-review.5",
-        "icon": "presentation",
-        "color": "sky",
-        "updated_at": "2026-10-18T00:00:00",
-        "skill_list": [
-          "meeting-minutes",
-          "meeting-task-breakdown"
-        ],
-        "embedded_skills": []
-      },
-      {
         "id": "fb836f8b51ca",
         "name": "候选人对比Agent",
         "version": "0.2.0-review.1",
@@ -7210,12 +7072,6 @@
         "updated_at": "2026-08-11T00:00:00"
       },
       {
-        "id": "6d16836d5c25",
-        "name": "meeting-task-breakdown",
-        "version": "0.2.0-review.1",
-        "updated_at": "2026-10-14T00:00:00"
-      },
-      {
         "id": "7432875f93bf",
         "name": "acceptance-evaluation",
         "version": "0.2.1-review.3",
@@ -7334,12 +7190,6 @@
         "name": "feature-prioritization",
         "version": "0.2.1-review.3",
         "updated_at": "2026-08-11T00:00:00"
-      },
-      {
-        "id": "c02aa1c0e17c",
-        "name": "meeting-minutes",
-        "version": "0.2.0-review.2",
-        "updated_at": "2026-10-14T00:00:00"
       },
       {
         "id": "c07c2cab295d",
