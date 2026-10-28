@@ -1,0 +1,94 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
+import type { FormationOldContentPlan } from '../../../../src/main/features/recall/formation-old-content';
+
+const uid = 'synthetic-old-plan-user';
+let root: string, previous: string | undefined;
+beforeEach(async () => {
+  vi.resetModules();
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'old-content-plan-service-'));
+  previous = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = root;
+  const bridge = await import('../../../../src/main/features/cognition_bridge');
+  await bridge.replaceCognitionSources(uid, { mode: 'unified', revision: 1,
+    records: { 'ability-assets': {}, candidates: {} }, po: { groups: [], trash: [] },
+    pendingProjection: false, migratedAt: new Date().toISOString() });
+});
+afterEach(async () => {
+  await drainMainRuntimeForTest(uid);
+  vi.restoreAllMocks();
+  if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = previous;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+async function seed(id: string, statement: string) {
+  const store = await import('../../../../src/main/features/recall/store');
+  const assets = await import('../../../../src/main/features/recall/asset-service');
+  const at = new Date().toISOString();
+  const record = { schemaVersion: 1, ownerId: uid, id, candidateId: 'seed-candidate', reviewDecisionId: 'rd_syntheticseed',
+    type: 'rule', title: id, statement, evidenceRefs: [], origin: 'manual', scope: 'report', status: 'active',
+    lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1', createdAt: at, updatedAt: at } as any;
+  await store.writeRecallJsonRecord(uid, 'ability-assets', id, record);
+  await assets.initializeAbilityAsset(uid, record, { actor: 'user', reason: 'Synthetic seed' });
+}
+function legacyPlan(): FormationOldContentPlan {
+  return { schemaVersion: 1, status: 'ready', assetIds: ['asset-a', 'asset-b'],
+    baselineVersions: { 'asset-a': '1', 'asset-b': '1' },
+    items: [{ itemId: 'old-1', action: 'merge', reasonCode: 'merge_complementary', reason: '合并两条报告要求。',
+      assetIds: ['asset-a', 'asset-b'], targetAssetId: 'asset-a',
+      expectedVersions: { 'asset-a': '1', 'asset-b': '1' },
+      merged: { statement: '报告提交前核对来源并写结论。', evidenceAssetIds: ['asset-a', 'asset-b'] } }],
+    unresolved: [] };
+}
+describe('old-content plan service', () => {
+  it('creates one group plan, executes it once and returns the original receipt on repeat', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const first = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    const second = await service.bindOldContentPlan(uid, 'cand-b', legacyPlan());
+    expect(first.id).toBe(second.id);
+    expect(second.candidateIds).toEqual(['cand-a', 'cand-b']);
+    const result = await service.executeOldContentPlan(uid, first.id, { candidateId: 'cand-a' });
+    expect(result.plan.status).toBe('applied');
+    expect(result.execution.items[0]).toMatchObject({ action: 'merge', targetAssetId: 'asset-a', targetVersion: '2',
+      archivedIds: ['asset-b'] });
+    expect(await assets.readAbilityAsset(uid, 'asset-a')).toMatchObject({ version: '2', activeVersion: '2',
+      statement: '报告提交前核对来源并写结论。' });
+    expect(await assets.readAbilityAsset(uid, 'asset-b')).toMatchObject({ status: 'archived', mergedIntoAssetId: 'asset-a' });
+    const repeated = await service.executeOldContentPlan(uid, first.id, { candidateId: 'cand-b' });
+    expect(repeated.duplicate).toBe(true);
+    expect((await assets.readAbilityAsset(uid, 'asset-a')).version).toBe('2');
+  });
+
+  it('edits a plan into keep decisions without touching assets', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    const revised = await service.updateOldContentPlan(uid, plan.id, plan.revision,
+      [{ op: 'keep_item', itemId: 'old-1' }]);
+    expect(revised.status).toBe('ready');
+    expect(revised.items[0].state).toBe('excluded');
+    const result = await service.executeOldContentPlan(uid, plan.id);
+    expect(result.plan.status).toBe('applied');
+    expect(result.execution.items[0]).toMatchObject({ action: 'keep', status: 'kept' });
+    expect((await assets.readAbilityAsset(uid, 'asset-a')).version).toBe('1');
+    expect((await assets.readAbilityAsset(uid, 'asset-b')).status).toBe('active');
+  });
+
+  it('stops execution when an asset baseline changed', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    await assets.updateAbilityAsset(uid, 'asset-b', { statement: '报告提交前写结论与负责人。',
+      actor: 'user', reason: 'Synthetic concurrent edit' });
+    await expect(service.executeOldContentPlan(uid, plan.id)).rejects.toThrow('version changed');
+    expect((await assets.readAbilityAsset(uid, 'asset-a')).status).toBe('active');
+    expect((await assets.readAbilityAsset(uid, 'asset-b')).status).toBe('active');
+  });
+});
