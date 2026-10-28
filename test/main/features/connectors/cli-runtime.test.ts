@@ -6,6 +6,8 @@ import { createHash } from 'node:crypto';
 import { c as createTar } from 'tar';
 import AdmZip from 'adm-zip';
 
+import { FILE_SYMLINKS_SUPPORTED } from '../../../helpers/fs-capabilities';
+
 vi.mock('../../../../src/main/ipc', () => ({ broadcastToRenderer: vi.fn() }));
 vi.mock('../../../../src/main/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 let root: string;
@@ -106,7 +108,9 @@ describe('managed connector preparation', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('does not follow symlink members even when the archive digest matches', async () => {
+  // The fixture itself is a symlink member: without the link privilege there is
+  // no archive to inspect, so the case is environment-skipped rather than failed.
+  it.skipIf(!FILE_SYMLINKS_SUPPORTED)('does not follow symlink members even when the archive digest matches', async () => {
     await boot();
     const input = path.join(root, 'input');
     fs.unlinkSync(path.join(input, 'vendor'));

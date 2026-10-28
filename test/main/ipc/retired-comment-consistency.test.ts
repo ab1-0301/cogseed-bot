@@ -19,7 +19,9 @@ function grepLines(dir: string, needle: string, exclude: string[] = []): string[
         continue;
       }
       if (!/\.(ts|js|mjs)$/.test(entry.name)) continue;
-      const rel = path.relative(root, full);
+      // Repo-relative hits are compared against `/`-joined constants below, so
+      // normalize the Windows separator instead of comparing native paths.
+      const rel = path.relative(root, full).split(path.sep).join('/');
       if (exclude.includes(rel)) continue;
       fs.readFileSync(full, 'utf8').split('\n').forEach((line, i) => {
         if (line.includes(needle)) out.push(`${rel}:${i + 1}`);

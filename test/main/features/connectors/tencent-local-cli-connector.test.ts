@@ -207,7 +207,10 @@ it('isolates official CLI credentials by user on both login and invocation trans
   const transport = { kind: 'stdio' as const, command: 'node', args: [] };
   const first = scopeTencentMeetingTransport('first', transport) as any;
   const second = scopeTencentMeetingTransport('second', transport) as any;
-  expect(first.env.TMEET_CLI_CONFIG_DIR).toContain('/first/local/');
-  expect(first.env.TMEET_CLI_DATA_DIR).toContain('/first/local/');
+  // The transport env carries host-native paths; compare on a `/`-joined form so
+  // the per-user directory assertion holds on Windows too.
+  const posix = (value: string) => value.split(path.sep).join('/');
+  expect(posix(first.env.TMEET_CLI_CONFIG_DIR)).toContain('/first/local/');
+  expect(posix(first.env.TMEET_CLI_DATA_DIR)).toContain('/first/local/');
   expect(second.env.TMEET_CLI_DATA_DIR).not.toEqual(first.env.TMEET_CLI_DATA_DIR);
 });

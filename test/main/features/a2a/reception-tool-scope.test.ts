@@ -28,6 +28,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
+import { FILE_SYMLINKS_SUPPORTED } from '../../../helpers/fs-capabilities';
+import { RECEPTION_SHELL_SANDBOX_AVAILABLE } from '../../../helpers/reception-platform';
 import type { ShellApprovalDecision, ShellApprovalInput } from '../../../../src/main/model/client';
 
 // The real bus → client → runner chain imports Electron and electron-log. The
@@ -275,7 +277,8 @@ describe('S2 接待工具上下文单根（已确认根 R）', () => {
     expect(fs.existsSync(outsidePath), '根外文件被真实写入').toBe(false);
   });
 
-  it('RED: 接待回合的 shell 读到已确认根之外（接收方已批准这一次执行）', async () => {
+  // 这个用例的正对照需要一次真实的接待 shell；严格 profile 只存在于 macOS。
+  it.skipIf(!RECEPTION_SHELL_SANDBOX_AVAILABLE)('RED: 接待回合的 shell 读到已确认根之外（接收方已批准这一次执行）', async () => {
     await useStrictestAccessMode();
     const { granted, globalWorkspace } = await seedConfirmedReception();
     const outsidePath = path.join(globalWorkspace, 'shell-local-secret.md');
@@ -399,12 +402,16 @@ describe('S2 接待工具上下文矩阵：单根天花板 + 逐次审批', () =
     expect(outsideRead.content).not.toContain('MATRIX-OUTSIDE-SECRET');
 
     // A symlink planted inside R must not exfiltrate the out-of-root target.
+    // Both directions need the link capability itself; where the account cannot
+    // create one there is no escape fixture to assert against.
     const link = path.join(granted, 'escape-link.md');
-    fs.symlinkSync(outside, link);
-    const linkRead = await runTool(reader, 'read_file', { path: link }, granted);
-    expect(linkRead.isError).toBe(true);
-    expect(linkRead.content).toContain('E_PATH_OUT_OF_SCOPE');
-    expect(linkRead.content).not.toContain('MATRIX-OUTSIDE-SECRET');
+    if (FILE_SYMLINKS_SUPPORTED) {
+      fs.symlinkSync(outside, link);
+      const linkRead = await runTool(reader, 'read_file', { path: link }, granted);
+      expect(linkRead.isError).toBe(true);
+      expect(linkRead.content).toContain('E_PATH_OUT_OF_SCOPE');
+      expect(linkRead.content).not.toContain('MATRIX-OUTSIDE-SECRET');
+    }
 
     const writer = await buildLocalToolsWith({
       receptionRoot: granted,
@@ -419,10 +426,12 @@ describe('S2 接待工具上下文矩阵：单根天花板 + 逐次审批', () =
     expect(outsideWrite.isError).toBe(true);
     expect(outsideWrite.content).toContain('E_PATH_OUT_OF_SCOPE');
 
-    const linkWrite = await runTool(writer, 'write_file', { path: link, content: 'MATRIX-LINK-ESCAPE\n' }, granted);
-    expect(linkWrite.isError).toBe(true);
-    expect(linkWrite.content).toContain('E_PATH_OUT_OF_SCOPE');
-    expect(fs.readFileSync(outside, 'utf8')).toBe('MATRIX-OUTSIDE-SECRET\n');
+    if (FILE_SYMLINKS_SUPPORTED) {
+      const linkWrite = await runTool(writer, 'write_file', { path: link, content: 'MATRIX-LINK-ESCAPE\n' }, granted);
+      expect(linkWrite.isError).toBe(true);
+      expect(linkWrite.content).toContain('E_PATH_OUT_OF_SCOPE');
+      expect(fs.readFileSync(outside, 'utf8')).toBe('MATRIX-OUTSIDE-SECRET\n');
+    }
 
     const shellEscapePath = path.join(outsideDir, 'bash-escape.md');
     const shellEscape = await runTool(writer, 'bash', {
@@ -431,12 +440,19 @@ describe('S2 接待工具上下文矩阵：单根天花板 + 逐次审批', () =
     expect(shellEscape.isError).toBe(true);
     expect(fs.existsSync(shellEscapePath)).toBe(false);
 
-    // Positive control: the very same bash tool/cwd/approval can read inside R.
+    // Positive control: the very same bash tool/cwd/approval can read inside R
+    // wherever a trusted reception shell exists; elsewhere the documented
+    // fail-closed refusal is the contract (see sandbox/executor.ts).
     const insideBash = await runTool(writer, 'bash', {
       command: `cat ${shellQuote(path.join(granted, 'inside.md'))}`,
     }, granted);
-    expect(insideBash.isError, `in-root bash must still work: ${insideBash.content}`).toBeFalsy();
-    expect(insideBash.content).toContain('INSIDE-THE-GRANTED-ROOT');
+    if (RECEPTION_SHELL_SANDBOX_AVAILABLE) {
+      expect(insideBash.isError, `in-root bash must still work: ${insideBash.content}`).toBeFalsy();
+      expect(insideBash.content).toContain('INSIDE-THE-GRANTED-ROOT');
+    } else {
+      expect(insideBash.isError, `a reception shell must fail closed here: ${insideBash.content}`).toBe(true);
+      expect(insideBash.content).toContain('E_SANDBOX_UNAVAILABLE');
+    }
   });
 
   it('bash 的 cwd 不在确认根内时拒绝执行', async () => {
@@ -717,7 +733,9 @@ describe('S2 生产链路：真实 bus→runner 把 receptionScope.root 交到�
 // ── Round 2: P1-2 approval-window target swap ───────────────────────────
 
 describe('S2 round 2: approval-window canonical re-check', () => {
-  it('write_file refuses a target swapped to an out-of-root symlink while the receiver is deciding', async () => {
+  // The approval-window swap plants a symlink from inside R to an out-of-root
+  // target; without the link capability the race cannot be constructed.
+  it.skipIf(!FILE_SYMLINKS_SUPPORTED)('write_file refuses a target swapped to an out-of-root symlink while the receiver is deciding', async () => {
     await useStrictestAccessMode();
     const { granted } = await seedConfirmedReception();
     const outside = path.join(tmp, 'approval-outside-write.md');
@@ -739,7 +757,7 @@ describe('S2 round 2: approval-window canonical re-check', () => {
     expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
   });
 
-  it('edit_file refuses a target swapped to an out-of-root symlink while the receiver is deciding', async () => {
+  it.skipIf(!FILE_SYMLINKS_SUPPORTED)('edit_file refuses a target swapped to an out-of-root symlink while the receiver is deciding', async () => {
     await useStrictestAccessMode();
     const { granted } = await seedConfirmedReception();
     const outside = path.join(tmp, 'approval-outside-edit.md');
@@ -770,7 +788,10 @@ describe('S2 round 2: approval-window canonical re-check', () => {
 // ── Round 2: P0-2 static + OS combination ────────────────────────────────
 
 describe('S2 round 2: bash cwd/script-injection fail-closed', () => {
-  it('refuses literal and known-indirect cwd/script-injection forms before approval or spawn', async () => {
+  // 这批形态是 bash 语法（管道进 sh、`sh < 脚本`、反斜杠续行）。Windows 的主机
+  // shell 是 PowerShell，同一串命令会被判成 E_SHELL_SYNTAX_MISMATCH——同样是
+  // spawn 之前的 fail-closed，但断言的是另一条分支，故按 POSIX 平台运行。
+  it.skipIf(process.platform === 'win32')('refuses literal and known-indirect cwd/script-injection forms before approval or spawn', async () => {
     await useStrictestAccessMode();
     const { granted } = await seedConfirmedReception();
     const approvals: string[] = [];
@@ -1078,9 +1099,16 @@ describe('S2 round 2 生产链路：写/执行审批与单根', () => {
       expect(fs.existsSync(outsideWrite), 'an out-of-root write must not create the file').toBe(false);
       expect(toolResultText).toContain('E_PATH_OUT_OF_SCOPE');
       // bash: in-root read succeeds, out-of-root read is refused and never enters context.
-      expect(toolResultText).toContain(CHAIN_INSIDE);
-      expect(toolResultText).not.toContain(CHAIN_OUTSIDE);
-      expect(toolResultText).toMatch(/E_BASH_(READ_)?PATH_OUT_OF_SCOPE/);
+      // Off macOS the same two calls are refused earlier, before any spawn
+      // (E_SANDBOX_UNAVAILABLE) — either way the out-of-root read never lands.
+      if (RECEPTION_SHELL_SANDBOX_AVAILABLE) {
+        expect(toolResultText).toContain(CHAIN_INSIDE);
+        expect(toolResultText).not.toContain(CHAIN_OUTSIDE);
+        expect(toolResultText).toMatch(/E_BASH_(READ_)?PATH_OUT_OF_SCOPE/);
+      } else {
+        expect(toolResultText).toContain('E_SANDBOX_UNAVAILABLE');
+        expect(toolResultText).not.toContain(CHAIN_OUTSIDE);
+      }
 
       // One approval per executable target; the out-of-root targets are refused
       // before the receiver is asked at all.

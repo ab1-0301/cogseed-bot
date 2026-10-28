@@ -3,6 +3,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import { DIRECTORY_SYMLINKS_SUPPORTED } from '../../../helpers/fs-capabilities';
+
 const USER = 'u1';
 const CID = 'a2a-0123456789abcdef0e01';
 let tmp: string;
@@ -163,7 +165,9 @@ describe('T4a reception preview-confirm-restore contract', () => {
     expect(await service.previewReceptionWorkspace(USER, { conversationId: CID } as any)).toMatchObject({ error: 'workspace is not a directory' });
   });
 
-  it('rejects static slug/symlink escapes and compares canonical custom paths', async () => {
+  // The canonical-root half of this case plants a real directory symlink; on a
+  // host that cannot create one the fixture does not exist at all.
+  it.skipIf(!DIRECTORY_SYMLINKS_SUPPORTED)('rejects static slug/symlink escapes and compares canonical custom paths', async () => {
     const { service } = await seed();
     const owning = await import('../../../../src/main/features/user_workspace');
     const state = await import('../../../../src/main/features/group_chat/state');

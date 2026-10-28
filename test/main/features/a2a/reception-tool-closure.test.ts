@@ -27,6 +27,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
+import { RECEPTION_SHELL_SANDBOX_AVAILABLE } from '../../../helpers/reception-platform';
 
 vi.mock('electron', () => ({
   app: { isPackaged: false, getVersion: () => '0.0.0-s2-closure', getName: () => 'cogseed-s2-closure' },
@@ -228,13 +229,22 @@ describe('S2 reception closure › shell background refusal (P1-3)', () => {
       expect(fs.existsSync(path.join(granted, name)), `${name} must not have been created`).toBe(false);
     }
 
-    // Positive control: the very same tool executes one approved foreground write.
+    // Positive control: the very same tool executes one approved foreground
+    // write — on the hosts where a trusted reception shell can run at all. The
+    // strict profile is macOS-only by design, so off macOS the contract to pin
+    // is the documented fail-closed refusal, not a successful spawn.
     const foreground = await bash.execute({
       command: `printf 'FOREGROUND-OK' > ${shellQuote(path.join(granted, 'foreground.txt'))}`,
     }, runCtx);
-    expect(foreground.isError, `foreground write must still work: ${foreground.content}`).toBeFalsy();
-    expect(fs.readFileSync(path.join(granted, 'foreground.txt'), 'utf8')).toBe('FOREGROUND-OK');
-    expect(approved).toHaveLength(1);
+    if (RECEPTION_SHELL_SANDBOX_AVAILABLE) {
+      expect(foreground.isError, `foreground write must still work: ${foreground.content}`).toBeFalsy();
+      expect(fs.readFileSync(path.join(granted, 'foreground.txt'), 'utf8')).toBe('FOREGROUND-OK');
+      expect(approved).toHaveLength(1);
+    } else {
+      expect(foreground.isError, `a reception shell must fail closed here: ${foreground.content}`).toBe(true);
+      expect(foreground.content).toContain('E_SANDBOX_UNAVAILABLE');
+      expect(fs.existsSync(path.join(granted, 'foreground.txt'))).toBe(false);
+    }
   });
 });
 
