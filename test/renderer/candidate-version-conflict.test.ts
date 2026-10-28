@@ -72,6 +72,9 @@ function ensureModule(): Ns {
     uiIconButton: require('../../src/renderer/modules/ui-button.js').uiIconButton,
     uiCard: require('../../src/renderer/modules/ui-card.js').uiCard,
     uiInput: require('../../src/renderer/modules/ui-form.js').uiInput,
+    uiSelect: require('../../src/renderer/modules/ui-form.js').uiSelect,
+    uiCheckbox: require('../../src/renderer/modules/ui-form.js').uiCheckbox,
+    uiField: require('../../src/renderer/modules/ui-form.js').uiField,
     uiSwitch: require('../../src/renderer/modules/ui-form.js').uiSwitch,
     uiTextarea: require('../../src/renderer/modules/ui-form.js').uiTextarea,
     uiEmptyState: require('../../src/renderer/modules/ui-empty.js').uiEmptyState,
@@ -87,7 +90,10 @@ function ensureModule(): Ns {
   globalScope.document = { getElementById: () => domRoot, querySelector: () => null, querySelectorAll: () => [] };
   /* eslint-disable @typescript-eslint/no-require-imports */
   require('../../src/renderer/modules/icons.js');
-  windowStub.uiIconHtml = (globalThis as unknown as Record<string, unknown>).uiIconHtml;
+  // icons.js 挂在 window（即本夹具的 windowStub）上；这里不能反手用 globalThis
+  // 的副本覆盖，否则 window 上的实现会被 undefined 抹掉。
+  windowStub.uiIconHtml = (windowStub as Record<string, unknown>).uiIconHtml
+    ?? (globalThis as unknown as Record<string, unknown>).uiIconHtml;
   // ui-status.js / ui-page-header.js 是 index.html 里的静态共享层（真机先于
   // cognition-assets 就绪）：夹具的 window 必须和真机一样有这一层。
   require('../../src/renderer/modules/ui-status.js');
