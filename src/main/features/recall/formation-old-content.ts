@@ -169,10 +169,15 @@ export function unavailableFormationOldContentPlan(
   const assetIds = uniqueIds(relatedAssetIds);
   if (assetIds.length < 2 || assetIds.length > 6) throw new Error('old-content group outside review bounds');
   const baselineVersions = versionsFor(assetIds, assets);
-  const unresolved: FormationOldContentUnresolvedItem[] = status === 'insufficient'
-    ? [{ reasonCode: 'evidence_insufficient', reason: '旧内容未完整读取，本次不提供可执行整理动作。',
-      assetIds, baselineVersions }]
-    : [];
+  // Every group asset must stay claimed, even when no action is available;
+  // otherwise binding the plan would reject the whole new-content candidate.
+  const unresolved: FormationOldContentUnresolvedItem[] = [{
+    reasonCode: 'evidence_insufficient',
+    reason: status === 'insufficient'
+      ? '旧内容未完整读取，本次不提供可执行整理动作。'
+      : '本次没有形成可执行的旧内容整理方案，暂不处理这些旧内容。',
+    assetIds, baselineVersions,
+  }];
   return { schemaVersion: 1, status, assetIds, baselineVersions, items: [], unresolved };
 }
 
