@@ -82,6 +82,34 @@ describe('旧内容整理方案独立入口', () => {
     expect(html).toContain('已保留');
   });
 
+  it('审阅明细展示修改前后、来源摘录与目标版本', () => {
+    const detail = {
+      id: 'ocp-1', revision: 1, status: 'ready', assetIds: ['aa-a'],
+      baselineVersions: { 'aa-a': '1' }, unresolved: [], finalizations: [], history: [], executions: [],
+      candidateIds: [], updatedAt: '2026-10-28T12:00:00.000Z',
+      items: [{ itemId: 'old-1', modelAction: 'merge', action: 'merge', state: 'included',
+        reasonCode: 'merge_complementary', reason: '合并要求。', assetIds: ['aa-a'],
+        targetAssetId: 'aa-a', expectedVersions: { 'aa-a': '1' },
+        merged: { statement: '新正文。', evidenceAssetIds: ['aa-a'], bodySource: 'model' } }],
+    };
+    const review = { planId: 'ocp-1', revision: 1, status: 'ready', generatedAt: '2026-10-28T12:00:00.000Z',
+      units: [{ unitId: 'old-1', kind: 'item', action: 'merge', reason: '合并要求。', targetAssetId: 'aa-a',
+        targetVersion: '2', blockers: [], assets: [{ id: 'aa-a', title: '报告核对要求', version: '1',
+          status: 'active', before: { statement: '旧正文。' }, after: { statement: '新正文。' },
+          changes: [{ kind: 'statement', field: 'statement', before: '旧正文。', after: '新正文。' }],
+          excerpts: [{ state: 'available', excerpt: '来源原文。' }] }] }] };
+    const html = renderCognition({ name: 'activity', planId: 'ocp-1' }, {
+      oldContentPlans: [PLAN],
+      oldContentPlanDetails: { 'ocp-1': { loading: false, loaded: true, plan: detail, error: '' } },
+      oldContentPlanReviews: { 'ocp-1': { loading: false, loaded: true, review, error: '' } },
+    });
+    expect(html).toContain('查看修改前后与来源');
+    expect(html).toContain('旧正文。');
+    expect(html).toContain('新正文。');
+    expect(html).toContain('来源摘录');
+    expect(html).toContain('目标版本 v2');
+  });
+
   it('单资产未决项才提供归档', () => {
     const detail = {
       id: 'ocp-1', revision: 1, status: 'needs_review', assetIds: ['aa-a'],

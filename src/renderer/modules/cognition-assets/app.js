@@ -296,6 +296,7 @@
           case 'related-resolve-keep': await A.resolveRelatedFormation(id, 'keep'); break;
           case 'open-old-content-plan': router.go({ name: 'activity', planId: id }); break;
           case 'old-content-plan-reload': await NS.loadOldContentPlan(id, true); break;
+          case 'old-content-plan-review-reload': await NS.loadOldContentPlanReview(id, true); break;
           case 'old-content-item-keep': await A.keepOldContentItem(id, el.dataset.itemId); break;
           case 'old-content-keep-unresolved': await A.keepOldContentUnresolved(id); break;
           case 'old-content-unresolved-keep': await A.resolveOldContentUnresolved(id, el.dataset.itemId, 'keep'); break;

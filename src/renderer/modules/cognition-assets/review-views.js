@@ -383,6 +383,26 @@
     };
     const executedByUnit = new Map();
     for (const execution of plan?.executions || []) for (const receipt of execution.items) executedByUnit.set(receipt.itemId, receipt);
+    const reviewState = (S.oldContentPlanReviews || {})[planId];
+    const reviewUnits = new Map(((reviewState?.review?.units) || []).map(unit => [unit.unitId, unit]));
+    const reviewDetail = unitId => {
+      const unit = reviewUnits.get(unitId);
+      if (!unit) return '';
+      const assetBlocks = (unit.assets || []).map(asset => {
+        const changes = (asset.changes || []).map(change =>
+          `<li><strong>${esc(change.field)}</strong>：${esc(change.before)} → ${esc(change.after)}</li>`).join('');
+        const excerpts = (asset.excerpts || []).filter(item => item.excerpt)
+          .map(item => `<li>${esc(item.excerpt)}</li>`).join('');
+        const impact = (asset.deleteImpact || []).length
+          ? `<p role="status">${esc(T('cognition.old_content_plan_review_impact', '仍被引用：{items}', {
+            items: asset.deleteImpact.map(item => item.title || item.id).join('、'),
+          }))}</p>` : '';
+        return `<div><strong>${esc(asset.title || asset.id)}</strong> · v${esc(asset.version || '?')}${impact}${changes ? `<ul>${changes}</ul>` : ''}${excerpts ? `<details><summary>${esc(T('cognition.old_content_plan_review_sources', '来源摘录'))}</summary><ul>${excerpts}</ul></details>` : ''}</div>`;
+      }).join('');
+      const target = unit.targetVersion
+        ? `<p class="note">${esc(T('cognition.old_content_plan_review_target', '目标版本 v{n}', { n: String(unit.targetVersion) }))}</p>` : '';
+      return `<details class="details"><summary>${esc(T('cognition.old_content_plan_review_summary', '查看修改前后与来源'))}</summary>${assetBlocks || `<p class="note">${esc(T('cognition.old_content_plan_review_empty', '没有可展示的差异。'))}</p>`}${target}</details>`;
+    };
     const unitControl = (unitId, label) => {
       if (!plan || plan.status === 'applied' || executedByUnit.has(unitId)) return '';
       const controlId = `ca-old-unit-${planId}-${unitId}`;
@@ -405,7 +425,7 @@
         ? `<p class="note">${esc(T('cognition.old_content_plan_target', '合并目标：{target}', { target: assetTitle(item.targetAssetId) }))}</p>` : '';
       const merged = item.merged?.statement
         ? `<details><summary>${esc(T('cognition.old_content_plan_merged_body', '查看合并后的正文'))}</summary><div class="content-text">${esc(item.merged.statement)}</div></details>` : '';
-      return `<li>${control || `<strong>${esc(actionLabel[action] || action)}</strong> ${esc(assetNames(item.assetIds))}`}${target}<p>${esc(item.reason)}</p>${merged}${receiptNote(item.itemId)}</li>`;
+      return `<li>${control || `<strong>${esc(actionLabel[action] || action)}</strong> ${esc(assetNames(item.assetIds))}`}${target}<p>${esc(item.reason)}</p>${merged}${reviewDetail(item.itemId)}${receiptNote(item.itemId)}</li>`;
     }).join('');
     const unresolvedRows = (plan?.unresolved || []).map(item => {
       const resolved = item.resolution && item.resolution !== 'keep'
@@ -423,7 +443,7 @@
             data: { itemId: item.itemId, target: assetId } })).join('')}</div>` : '';
       const unitId = item.itemId || '';
       const control = item.resolution && unitId ? unitControl(unitId, assetNames(item.assetIds)) : '';
-      return `<li>${control || esc(assetNames(item.assetIds))}：${esc(item.reason)}${resolved ? `<p class="note">${esc(resolved)}</p>` : ''}${receiptNote(unitId)}${controls}</li>`;
+      return `<li>${control || esc(assetNames(item.assetIds))}：${esc(item.reason)}${resolved ? `<p class="note">${esc(resolved)}</p>` : ''}${reviewDetail(unitId)}${receiptNote(unitId)}${controls}</li>`;
     }).join('');
     const openUnresolved = (plan?.unresolved || []).filter(item => !item.resolution).length;
     const keepAll = openUnresolved
@@ -439,12 +459,14 @@
       })}</div>` : '';
     const loading = state && !state.loaded ? `<p class="note">${esc(T('cognition.old_content_plan_loading', '正在读取方案明细…'))}</p>` : '';
     const failed = state?.error ? `<p role="status">${esc(T('cognition.old_content_plan_read_failed', '方案明细暂时无法读取，请重试。'))}</p>${btn(T('common.retry', '重试'), 'old-content-plan-reload', { id: planId, small: true })}` : '';
+    const reviewFailed = reviewState?.error
+      ? `<p role="status">${esc(T('cognition.old_content_plan_review_failed', '审阅明细暂时无法读取。'))}</p>${btn(T('common.retry', '重试'), 'old-content-plan-review-reload', { id: planId, small: true })}` : '';
     return `<section class="ca-review-content"><h3>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</h3>
       <p>${esc(statusText)}</p>
       <ul>${assets}</ul>
       ${itemRows ? `<h4>${esc(T('cognition.old_content_plan_items_title', '按方案处理'))}</h4><ul>${itemRows}</ul>` : ''}
       ${unresolvedRows ? `<h4>${esc(T('cognition.old_content_plan_unresolved_title', '需要你核对'))}</h4><ul>${unresolvedRows}</ul>${keepAll}` : ''}
-      ${loading}${failed}${executeSelected}
+      ${loading}${failed}${reviewFailed}${executeSelected}
       <p class="note">${esc(T('cognition.old_content_plan_counts', '方案项 {items} · 未决 {unresolved} · 已处理 {executed}', {
         items: String(Number(summary?.itemCount ?? plan?.items?.length) || 0),
         unresolved: String(Number(summary?.unresolvedCount ?? openUnresolved) || 0),
@@ -540,7 +562,10 @@
     else if (!(route.candidateId || route.approvalId || route.inboxId || route.planId || route.poCandidateId)) activitySelection = '';
     S.activityDetailTarget = selected?.route || null;
     // 方案详情按需读取；放到微任务里，避免在渲染中同步触发通知。
-    if (selected?.route?.planId) Promise.resolve().then(() => NS.loadOldContentPlan?.(selected.route.planId));
+    if (selected?.route?.planId) Promise.resolve().then(() => {
+      NS.loadOldContentPlan?.(selected.route.planId);
+      NS.loadOldContentPlanReview?.(selected.route.planId);
+    });
     const showDetail = !!selected || !!route.approvalId;
     if (!showDetail) activityExpanded = false;
     const showDrawer = isNarrow && showDetail && activityDrawer;

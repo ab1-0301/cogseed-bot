@@ -300,6 +300,8 @@
     oldContentPlansError: '',
     /** 方案详情按需读取：{planId: {loading, loaded, plan, error}}。 */
     oldContentPlanDetails: {},
+    /** 审阅明细（前后对照、来源摘录、删除影响），按方案缓存。 */
+    oldContentPlanReviews: {},
     /** 本体候选：与资产候选同页展示，读失败单独记错。 */
     captures: [],
     capturesError: '',
@@ -901,6 +903,25 @@
       const result = await api.call('recall.oldContent.plan.read', { planId: id });
       if (states[id] !== state) return;
       state.plan = result?.plan || null;
+      state.loaded = true;
+    } catch (error) {
+      if (states[id] !== state) return;
+      state.error = String(error?.message || error || 'load_failed');
+      state.loaded = true;
+    } finally {
+      if (states[id] === state) { state.loading = false; NS.notify(); }
+    }
+  };
+  NS.loadOldContentPlanReview = async function loadOldContentPlanReview(planId, force) {
+    const id = String(planId || '');
+    if (!id) return;
+    const states = store.oldContentPlanReviews || (store.oldContentPlanReviews = {});
+    if (!force && (states[id]?.loading || states[id]?.loaded)) return;
+    const state = states[id] = { loading: true, loaded: false, review: states[id]?.review || null, error: '' };
+    try {
+      const result = await api.call('recall.oldContent.plan.review', { planId: id });
+      if (states[id] !== state) return;
+      state.review = result?.review || null;
       state.loaded = true;
     } catch (error) {
       if (states[id] !== state) return;

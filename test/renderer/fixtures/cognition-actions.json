@@ -261,6 +261,13 @@
       "pending": false
     },
     {
+      "act": "old-content-plan-review-reload",
+      "module": "cognition-assets",
+      "ipc": "recall.oldContent.plan.review",
+      "write": false,
+      "pending": false
+    },
+    {
       "act": "asset-action",
       "module": "cognition-assets",
       "ipc": "recall.assets",

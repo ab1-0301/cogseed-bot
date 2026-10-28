@@ -25,13 +25,14 @@ afterEach(async () => {
   else process.env.COGSEED_WORKSPACE_ROOT = previous;
   fs.rmSync(root, { recursive: true, force: true });
 });
-async function seed(id: string, statement: string) {
+async function seed(id: string, statement: string, patch: Record<string, unknown> = {}) {
   const store = await import('../../../../src/main/features/recall/store');
   const assets = await import('../../../../src/main/features/recall/asset-service');
   const at = new Date().toISOString();
   const record = { schemaVersion: 1, ownerId: uid, id, candidateId: 'seed-candidate', reviewDecisionId: 'rd_syntheticseed',
     type: 'rule', title: id, statement, evidenceRefs: [], origin: 'manual', scope: 'report', status: 'active',
-    lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1', createdAt: at, updatedAt: at } as any;
+    lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1', createdAt: at, updatedAt: at,
+    ...patch } as any;
   await store.writeRecallJsonRecord(uid, 'ability-assets', id, record);
   await assets.initializeAbilityAsset(uid, record, { actor: 'user', reason: 'Synthetic seed' });
 }
@@ -260,6 +261,39 @@ describe('old-content plan service', () => {
     const finalize = await import('../../../../src/main/features/recall/old-content-finalize');
     await expect(finalize.finalizeCandidate(uid, candidate.id, 'new_only'))
       .rejects.toThrow('must be committed');
+  });
+
+  it('builds review details with before/after, target version and delete impact', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    await seed('asset-c', '临时测试内容，不应保留。');
+    await seed('asset-d', '依赖临时内容的校验规则。',
+      { relations: [{ kind: 'related_to', assetId: 'asset-c' }] });
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const review = await import('../../../../src/main/features/recall/old-content-plan-review');
+    const mergePlan = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    const mergeReview = await review.buildOldContentPlanReview(uid, mergePlan.id);
+    expect(mergeReview.units[0]).toMatchObject({ unitId: 'old-1', action: 'merge',
+      targetAssetId: 'asset-a', targetVersion: '2' });
+    const target = mergeReview.units[0].assets.find(asset => asset.id === 'asset-a')!;
+    expect(target.before?.statement).toBe('报告提交前核对来源。');
+    expect(target.after?.statement).toBe('报告提交前核对来源并写结论。');
+    expect(target.changes.some(change => change.field === 'statement')).toBe(true);
+
+    const deletePlan = await service.bindOldContentPlan(uid, 'cand-b', {
+      schemaVersion: 1, status: 'ready', assetIds: ['asset-c', 'asset-d'],
+      baselineVersions: { 'asset-c': '1', 'asset-d': '1' },
+      items: [
+        { itemId: 'del-1', action: 'delete', reasonCode: 'delete_unsuitable',
+          reason: '测试数据不保留。', assetIds: ['asset-c'], expectedVersions: { 'asset-c': '1' } },
+        { itemId: 'keep-1', action: 'keep', reasonCode: 'keep_independent',
+          reason: '依赖规则保留。', assetIds: ['asset-d'], expectedVersions: { 'asset-d': '1' } },
+      ],
+      unresolved: [],
+    });
+    const deleteReview = await review.buildOldContentPlanReview(uid, deletePlan.id);
+    expect(deleteReview.units[0].action).toBe('delete');
+    expect(deleteReview.units[0].assets[0].deleteImpact).toEqual([{ id: 'asset-d',
+      title: 'asset-d', kind: 'asset' }]);
   });
 
   it('stops execution when an asset baseline changed', async () => {

@@ -2745,6 +2745,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const service = await import('../features/recall/old-content-plan-service');
     return { ok: true, plans: await service.listActionableOldContentPlans(ctx.userId) };
   },
+  'recall.oldContent.plan.review': async ({ planId } = {}, ctx) => {
+    if (!safeId(planId)) throw new Error('invalid old-content plan id');
+    const { buildOldContentPlanReview } = await import('../features/recall/old-content-plan-review');
+    return { ok: true, review: await buildOldContentPlanReview(ctx.userId, planId) };
+  },
   'recall.oldContent.plan.read': async ({ planId } = {}, ctx) => {
     if (!safeId(planId)) throw new Error('invalid old-content plan id');
     const service = await import('../features/recall/old-content-plan-service');

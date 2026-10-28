@@ -247,13 +247,29 @@ async function readPlanAsset(userId: string, assetId: string, expectedVersion: s
   if (!rawHead) throw new Error('old-content asset unavailable');
   return { head, content, rawHead };
 }
-async function assertUnreferencedForDelete(userId: string, assetId: string): Promise<void> {
-  const others = (await listAbilityAssets(userId)).filter(asset => asset.id !== assetId && ['active', 'paused'].includes(asset.status));
-  if (others.some(asset => asset.relations?.some(ref => ref.assetId === assetId) || asset.derivedFrom?.includes(assetId)))
-    throw new Error('old-content delete target is referenced');
+export interface OldContentReference {
+  id: string;
+  title: string;
+  kind: 'asset' | 'ontology';
+}
+/** Who still points at this asset: other live assets and ontology records. */
+export async function collectOldContentReferences(userId: string, assetId: string): Promise<OldContentReference[]> {
+  const references: OldContentReference[] = [];
+  for (const asset of await listAbilityAssets(userId)) {
+    if (asset.id === assetId || !['active', 'paused'].includes(asset.status)) continue;
+    if (asset.relations?.some(ref => ref.assetId === assetId) || asset.derivedFrom?.includes(assetId))
+      references.push({ id: asset.id, title: asset.title, kind: 'asset' });
+  }
   const doc = readOntologyDocument(userId);
-  if (Object.values(doc.records).some(record => record.status === 'active'
-    && record.source?.refs?.some(ref => ref.kind === 'asset' && ref.id === assetId)))
+  for (const record of Object.values(doc.records)) {
+    if (record.status !== 'active') continue;
+    if (record.source?.refs?.some(ref => ref.kind === 'asset' && ref.id === assetId))
+      references.push({ id: record.id, title: 'name' in record ? record.name : record.id, kind: 'ontology' });
+  }
+  return references;
+}
+async function assertUnreferencedForDelete(userId: string, assetId: string): Promise<void> {
+  if ((await collectOldContentReferences(userId, assetId)).length)
     throw new Error('old-content delete target is referenced');
 }
 async function commitAssetChanges(userId: string, prepared: PlannedOldContent,
