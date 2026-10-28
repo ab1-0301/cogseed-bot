@@ -1,75 +1,57 @@
-/** Explicitly opt-in: one isolated nightly run with real model outputs.
- * Auth stays in a separate tool-free ephemeral process using its normal adapter.
- * Fixtures, plans and approvals below exist only under a new OS-temporary root. */
+/** Explicitly opt-in: one isolated nightly run with the real production model.
+ * Credentials and all fixture data live under a disposable OS-temporary root. */
 import { expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 
-const live = vi.hoisted(() => ({ calls: 0, tokens: 0, stages: [] as string[], errors: [] as string[] }));
-vi.mock('../../../../src/main/features/auth', () => ({
-  listEntriesForUser: async () => ({ entries: [{ provider: 'live', model: 'configured' }] }),
-  hasConfiguredModelForUser: () => ({ configured: true }),
-  hasConfiguredModel: () => ({ configured: true }),
-  getConfiguredModelOAuthExpiredMessageForUser: () => null,
-  getConfiguredModelOAuthExpiredMessage: () => null,
-}));
-vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: async (options: { sessionId: string; systemPrompt: string }) => ({ runner: {
-  run: async (input: { message: string; signal?: AbortSignal }) => {
-    live.stages.push(options.sessionId);
-    const transcriptDir = path.join(process.env.COGSEED_WORKSPACE_ROOT!, 'live-model-transcripts');
-    await fs.mkdir(transcriptDir, { recursive: true });
-    const transcriptFile = path.join(transcriptDir, `${Date.now()}-${(await fs.readdir(transcriptDir)).length + 1}.json`);
-    const request = { systemPrompt: options.systemPrompt, message: input.message };
-    for (const name of await fs.readdir(transcriptDir)) {
-      const previous = JSON.parse(await fs.readFile(path.join(transcriptDir, name), 'utf8'));
-      if (previous.response && previous.request.systemPrompt === request.systemPrompt && previous.request.message === request.message) return previous.response;
-    }
-    if (++live.calls > 14) throw new Error('live acceptance call budget exceeded');
-    await fs.writeFile(transcriptFile, JSON.stringify({ request }));
-    const result = await new Promise<any>((resolve, reject) => {
-      const child = spawn(process.execPath, [path.resolve('test/helpers/recall-live-model-proxy.cjs')], {
-        cwd: process.cwd(), env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
-      let output = '', error = '';
-      child.stdout.on('data', data => { output += data; });
-      child.stderr.on('data', data => { error += data; });
-      child.on('error', reject);
-      child.on('close', code => {
-        const marker = output.lastIndexOf('@@RECALL_LIVE@@');
-        if (code !== 0 || marker < 0) {
-          live.errors.push(`model_adapter_failed: ${error.slice(-200) || `exit ${code}`}`);
-          fs.writeFile(transcriptFile, JSON.stringify({ request, adapterError: error.slice(-4000), adapterOutput: output.slice(-4000) }))
-            .finally(() => reject(new Error(`live model adapter failed (${code}): ${error.slice(-1200)}`)));
-        } else try { resolve(JSON.parse(output.slice(marker + '@@RECALL_LIVE@@'.length).trim())); } catch (error) { reject(error); }
-      });
-      const abort = () => child.kill('SIGTERM');
-      input.signal?.addEventListener('abort', abort, { once: true });
-      child.once('close', () => input.signal?.removeEventListener('abort', abort));
-      if (input.signal?.aborted) abort();
-      child.stdin.end(JSON.stringify({ systemPrompt: options.systemPrompt, message: input.message }));
-    });
-    await fs.writeFile(transcriptFile, JSON.stringify({ request, response: result }));
-    live.tokens += Number(result.meta?.usage?.totalTokens || 0);
-    if (result.meta?.error) live.errors.push(String(result.meta.error.message || result.meta.error.code || 'model_error'));
-    return result;
-  },
-} }) }));
+const requireCjs = createRequire(import.meta.url);
 
 it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated old-content plan lifecycle', async () => {
   vi.resetModules();
-  // Keep real timers: the background admission gate polls with setTimeout and
-  // would never reach its user-deferral deadline under a frozen Date.
-  const root = process.env.COGSEED_RECALL_LIVE_FIXTURE_ROOT || await fs.mkdtemp(path.join(os.tmpdir(), 'cogseed-old-content-live-'));
+  const authRoot = process.env.COGSEED_RECALL_LIVE_AUTH_ROOT;
+  const authUid = process.env.COGSEED_RECALL_LIVE_AUTH_UID;
+  if (!authRoot || !authUid) throw new Error('explicit live auth root and uid required');
+  const root = process.env.COGSEED_RECALL_LIVE_FIXTURE_ROOT
+    || await fs.mkdtemp(path.join(os.tmpdir(), 'cogseed-old-content-live-'));
   if (!(await fs.realpath(root)).startsWith(await fs.realpath(os.tmpdir()))) throw new Error('live fixtures require OS-temporary isolation');
+  const targetConfig = path.join(root, authUid, 'local/config');
+  await fs.mkdir(targetConfig, { recursive: true, mode: 0o700 });
+  for (const name of ['auth-profiles.json', 'account.json']) {
+    const source = path.join(authRoot, authUid, 'local/config', name);
+    await fs.copyFile(source, path.join(targetConfig, name)).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    });
+  }
   vi.stubEnv('COGSEED_WORKSPACE_ROOT', root);
-  const uid = 'old-content-live-user', cid = 'old-content-live-conversation';
+  const budgetRoot = process.env.COGSEED_RECALL_LIVE_BUDGET_ROOT;
+  if (!budgetRoot) throw new Error('explicit disposable live budget root required');
+  let modelCalls = 0;
+  const maxCalls = Number(process.env.COGSEED_RECALL_LIVE_MAX_REQUESTS || 8);
+  const budgeted = requireCjs('../../../helpers/recall-live-budget.cjs').installRecallLiveBudget(budgetRoot, globalThis.fetch, {
+    maxRequests: maxCalls, limitCny: 20, reservedCeilingCny: 20, billingMode: 'coding-plan',
+  });
+  globalThis.fetch = ((input: any, init: any) => {
+    const url = String(typeof input === 'string' ? input : input?.url || '');
+    const isModel = /\/chat\/completions$/.test(new URL(url).pathname)
+      && String(init?.method || 'POST').toUpperCase() === 'POST';
+    if (isModel) {
+      if (modelCalls >= maxCalls) throw new Error('live request-count budget exhausted before dispatch');
+      modelCalls += 1;
+    }
+    return budgeted(input, init);
+  }) as typeof fetch;
+  const uid = authUid;
   const report: Record<string, unknown> = { synthetic: true, planCount: 0, readyPlans: 0, unresolvedPlans: 0,
-    executed: false, undone: false, stages: [] };
+    executed: false, undone: false, stages: [], modelCalls: 0 };
+  const users = await import('../../../../src/main/features/users');
+  users.activateUser(uid);
   const storage = await import('../../../../src/main/storage');
   const layout = await import('../../../../src/main/util/project-layout');
   const chats = await import('../../../../src/main/features/chats');
+  const { appendVisible } = await import('../../../../src/main/features/group_chat/visibility');
   const capture = await import('../../../../src/main/features/recall/capture-service');
   const settings = await import('../../../../src/main/features/recall/capture-settings');
   const candidates = await import('../../../../src/main/features/recall/candidate-service');
@@ -91,23 +73,18 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated old-cont
     await assets.initializeAbilityAsset(uid, record, { actor: 'user', reason: 'Synthetic old-content live seed' });
   };
   await seed('live-a', '提交报告前核对来源。');
-  await seed('live-b', '提交报告前核对来源。');
-  await seed('live-c', '提交报告前写结论。');
+  await seed('live-b', '提交报告前写结论。');
+  const cid = 'old-content-live-conversation';
   if (!await chats.getConversation(uid, cid)) await chats.createConversation(uid, { conversationId: cid, title: '隔离验收：报告核对要求' });
-  const { appendVisible } = await import('../../../../src/main/features/group_chat/visibility');
-  const add = async (id: string, text: string) => {
-    const message = { id, from: 'user' as const, to: ['commander'], text, ts: new Date().toISOString() };
-    await storage.appendJsonlAtomic(layout.conversationMessageFile(uid, cid), message);
-    await appendVisible(uid, cid, message, ['commander']);
-    await chats.updateConversation(uid, cid, {});
-  };
-  await add('old-content-live-user-1',
-    '以后提交报告前要核对来源，也要写结论。来源包括聊天记录和文档；结论要写清下一步和负责人。核对来源这条之前已经说过，不要重复建条，合并成一条完整的规则。');
+  const message = { id: 'old-content-live-user-1', from: 'user' as const, to: ['commander'],
+    text: '以后正式报告提交前，先核对来源，再写结论；这两条要求合在一起长期执行。',
+    ts: new Date().toISOString() };
+  await storage.appendJsonlAtomic(layout.conversationMessageFile(uid, cid), message);
+  await appendVisible(uid, cid, message, ['commander']);
+  await chats.updateConversation(uid, cid, {});
   await settings.updateRecallCaptureSettings(uid, { enabled: true, autoApproval: false, executionPolicy: 'nightly',
-    nightlyStart: '02:00', nightlyEnd: '06:00' });
+    nightlyStart: '02:00', nightlyEnd: '06:00', modelCandidates: [{ provider: 'zai', model: 'glm-5.2' }] });
   const beforeVersions = Object.fromEntries((await assets.listAbilityAssets(uid)).map(asset => [asset.id, asset.activeVersion || asset.version]));
-  // Manual sweep runs the same discovery → stock → inspection chain without
-  // waiting for the desktop idle gate that a headless test never satisfies.
   const sweep = await capture.runManualCaptureSweep(uid);
   const captureDir = path.dirname((await import('../../../../src/main/features/recall/paths')).recallJsonRecordPath(uid, 'captures', 'probe'));
   const captureIds = await fs.readdir(captureDir).then(names => names.filter(name => name.endsWith('.json')).map(name => name.slice(0, -5))).catch(() => []);
@@ -121,10 +98,7 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated old-cont
     captureRows.push(row ? { id, status: row.status, errorCode: row.errorCode || '' } : { id, status: 'unreadable', errorCode: '' });
   }
   report.captureStatuses = captureRows;
-  report.modelCalls = live.calls;
-  report.modelErrors = [...new Set(live.errors)].slice(0, 3);
-  const modelFailure = live.errors[0]
-    || captureRows.find(row => row.status === 'failed' || row.errorCode)?.errorCode || '';
+  report.modelCalls = modelCalls;
   const plans = await service.listActionableOldContentPlans(uid);
   report.planCount = plans.length;
   report.readyPlans = plans.filter(plan => plan.status === 'ready').length;
@@ -158,8 +132,11 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated old-cont
   process.stdout.write(`OLD_CONTENT_LIVE ${JSON.stringify(report)}\n`);
   await drainMainRuntimeForTest(uid);
   expect(report.noWriteBeforeApproval).toBe(true);
-  expect(live.calls).toBeGreaterThan(0);
-  // A broken model route must fail this live gate instead of reporting an
-  // empty but "successful" run.
-  expect(modelFailure || 'model_ok').toBe('model_ok');
+  expect(modelCalls).toBeGreaterThan(0);
+  const modelFailure = modelCalls === 0
+    || captureRows.some(row => row.status === 'failed' || row.errorCode);
+  expect(modelFailure ? 'model_failed' : 'model_ok').toBe('model_ok');
+  // Transport alone is not acceptance: the run must also produce at least one
+  // executable old-content plan before this gate can pass.
+  expect(report.readyPlans).toBeGreaterThan(0);
 }, 0);
