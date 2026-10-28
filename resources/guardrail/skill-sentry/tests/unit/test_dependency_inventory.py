@@ -17,6 +17,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -176,7 +178,9 @@ def test_malformed_manifest_is_reported_not_fatal(tmp_path):
     assert result["stats"]["unreadable"][0]["file"] == "package.json"
 
 
-def test_generated_dirs_and_symlinks_are_not_followed(tmp_path):
+def test_generated_dirs_and_symlinks_are_not_followed(tmp_path, symlinks_supported):
+    if not symlinks_supported:
+        pytest.skip("host cannot create symlinks (Windows needs Developer Mode or an elevated token)")
     nested = tmp_path / "node_modules" / "pkg"
     nested.mkdir(parents=True)
     (nested / "package.json").write_text('{"dependencies": {"evil": "1.0.0"}}', "utf-8")

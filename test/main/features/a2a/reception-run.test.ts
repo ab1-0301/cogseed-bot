@@ -3,6 +3,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import { DIRECTORY_SYMLINKS_SUPPORTED } from '../../../helpers/fs-capabilities';
+
 /**
  * 接待运行（AC-04/05/16/18）：一条入站问题 → 助理回答 → relay 回传。
  *
@@ -121,7 +123,13 @@ async function confirmScope(userId: string, input: any, deps: any = {}) {
 }
 
 describe('T4a granted workspace restoration', () => {
-  it.each(['missing', 'deleted', 'relative', 'symlink'])('fails closed on a %s grant without fallback or enqueue', async kind => {
+  // The `symlink` case plants a real directory symlink; without that capability
+  // the fixture cannot exist, so the case is dropped rather than reported as a
+  // product regression. The other three kinds stay covered everywhere.
+  const grantKinds = DIRECTORY_SYMLINKS_SUPPORTED
+    ? ['missing', 'deleted', 'relative', 'symlink']
+    : ['missing', 'deleted', 'relative'];
+  it.each(grantKinds)('fails closed on a %s grant without fallback or enqueue', async kind => {
     await writeContacts(B, [A]);
     const dir = path.join(tmp, 'grant');
     const outside = path.join(tmp, 'outside');

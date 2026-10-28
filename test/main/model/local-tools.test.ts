@@ -541,7 +541,10 @@ describe('local-tools › bash filesystem mutation scope', () => {
     expect(res.content).toContain('E_BASH_DYNAMIC_PATH_UNSUPPORTED');
   });
 
-  it('resolves variables the command pins to a literal path, so self-contained reads are allowed', async () => {
+  // POSIX 变量赋值语法（`DIR=…; cat "$DIR/…"`）。Windows 的主机 shell 是
+  // PowerShell，同一行根本不会执行成功；PowerShell/cmd 的路径变量形态由
+  // 「resolves documented POSIX, PowerShell, and cmd environment path forms」覆盖。
+  it.skipIf(process.platform === 'win32')('resolves variables the command pins to a literal path, so self-contained reads are allowed', async () => {
     const { lt, perm } = await loadModules();
     perm.grantLocalExec();
     await setTmpWorkspace();
@@ -1158,7 +1161,10 @@ fs.writeFileSync('vendor/src/index.ts', 'x');
     expect(produced).not.toContain(path.join(tmpDir, 'vendor', 'src', 'index.ts'));
   });
 
-  it('does not surface explicit curl or wget downloads, but keeps generated outputs', async () => {
+  // PowerShell 把 `curl` / `wget` 解析成 Invoke-WebRequest 别名，PATH 上的同
+  // 名 shim 永远不会被执行，用例只能测到真实下载。Windows 上跳过；同一套
+  // 「不把显式下载算作产出」规则由上面的 git-clone 用例在 win32 上继续覆盖。
+  it.skipIf(process.platform === 'win32')('does not surface explicit curl or wget downloads, but keeps generated outputs', async () => {
     const { lt, perm } = await loadModules();
     perm.grantLocalExec();
     const onFileWritten = vi.fn();

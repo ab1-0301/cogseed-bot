@@ -16,6 +16,24 @@ function command(program, argv, options = {}) {
   return execFileSync(program, argv, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...options }).trim();
 }
 
+// Symlink fixtures need the OS link privilege (Windows: Developer Mode or an
+// elevated token). Probe once so the tamper matrix skips only that signal when
+// the fixture itself cannot be created.
+const symlinksSupported = (() => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-symlink-probe-'));
+  try {
+    const target = path.join(root, 'target.txt');
+    fs.writeFileSync(target, 'probe');
+    fs.symlinkSync(target, path.join(root, 'link'));
+    return true;
+  } catch (error) {
+    if (['EACCES', 'EINVAL', 'ENOSYS', 'EPERM'].includes(error?.code)) return false;
+    throw error;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+})();
+
 function fixture(t, { status = 'reviewed', reference = false, badHintReview = false } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-sync-test-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -122,7 +140,11 @@ test('reviewed sync replaces the exact public tree, deletes old files, and keeps
     `${result.output.commitSha} ${f.publicBase}`);
   assert.deepEqual(f.git(f.publicRepo, 'ls-tree', '-r', '--name-only', result.output.commitSha).split('\n'),
     ['bin/run.sh', 'src/app.js']);
-  assert.equal(f.git(f.publicRepo, 'ls-tree', result.output.commitSha, 'bin/run.sh').slice(0, 6), '100755');
+  // Windows has no POSIX executable bit, so a fixture file cannot be recorded as
+  // 100755 there; the mode contract is verified on hosts that can express it.
+  if (process.platform !== 'win32') {
+    assert.equal(f.git(f.publicRepo, 'ls-tree', result.output.commitSha, 'bin/run.sh').slice(0, 6), '100755');
+  }
   assert.equal(f.git(f.publicRepo, 'show', `${result.output.commitSha}:src/app.js`), 'public v1');
   assert.doesNotMatch(f.git(f.publicRepo, 'log', '-1', '--format=%B', result.output.commitSha), new RegExp(f.sourceSha, 'u'));
   const [authorTime, committerTime] = f.git(f.publicRepo, 'show', '-s', '--format=%at%n%ct', result.output.commitSha)
@@ -327,9 +349,11 @@ test('tampered bytes, extra files, symlinks, and changed mode fail before branch
   fs.writeFileSync(path.join(f.candidate, 'source/extra.txt'), 'extra');
   assert.equal(f.invoke(gate).status, 1);
   fs.rmSync(path.join(f.candidate, 'source/extra.txt'));
-  fs.symlinkSync(filename, path.join(f.candidate, 'source/link'));
-  assert.equal(f.invoke(gate).status, 1);
-  fs.rmSync(path.join(f.candidate, 'source/link'));
+  if (symlinksSupported) {
+    fs.symlinkSync(filename, path.join(f.candidate, 'source/link'));
+    assert.equal(f.invoke(gate).status, 1);
+    fs.rmSync(path.join(f.candidate, 'source/link'));
+  }
   if (process.platform !== 'win32') {
     fs.chmodSync(filename, 0o755);
     assert.equal(f.invoke(gate).status, 1);

@@ -1262,10 +1262,13 @@ describe('a2a reception › trusted external turn context source isolation', () 
     expect(externalRequests.length, `the external turn must reach the provider — ${diagnostics}`)
       .toBeGreaterThan(0);
     // 本地正对照：附件名字、绝对目录、索引 wrapper 与 size 属性都在。
+    // provider 请求体按 JSON 序列化，所以目录也必须按转义后的形态比对
+    // （Windows 路径的反斜杠在 JSON 里是 `\\`；POSIX 上两种形态相同）。
+    const dirInJson = JSON.stringify(dir).slice(1, -1);
     expect(localText, `positive control: the local prompt must list the private attachment — ${diagnostics}`)
       .toContain(fileName);
     expect(localText, `positive control: the local prompt must carry the absolute attachment path — ${diagnostics}`)
-      .toContain(dir);
+      .toContain(dirInJson);
     expect(localText, `positive control: the local prompt must carry the index wrapper — ${diagnostics}`)
       .toContain('<conversation-attachments');
     // provider 请求体按 JSON 序列化，属性引号是转义后的 `\"`。
@@ -1277,7 +1280,7 @@ describe('a2a reception › trusted external turn context source isolation', () 
     expect(externalText, `trusted external turn leaked the local attachment name — ${diagnostics}`)
       .not.toContain(fileName);
     expect(externalText, `trusted external turn leaked the local attachment directory path — ${diagnostics}`)
-      .not.toContain(dir);
+      .not.toContain(dirInJson);
     expect(externalText, `trusted external turn leaked the attachment index wrapper — ${diagnostics}`)
       .not.toContain('<conversation-attachments');
     expect(externalText, `trusted external turn leaked the attachment size marker — ${diagnostics}`)

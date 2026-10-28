@@ -142,8 +142,19 @@ function rendererModules(directory: string): string[] {
   });
 }
 
+/**
+ * Comments are not rendered markup. Without stripping them, a module that
+ * documents its own usage (`// <button data-ui-tooltip>` in a header block)
+ * trips the frozen raw-control baseline even though it ships no control.
+ */
+function withoutComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/^[ \t]*\/\/.*$/gm, ' ');
+}
+
 function rawControlCount(source: string): number {
-  return (source.match(/<(?:button|input|textarea|select)\b/gi) || []).length;
+  return (withoutComments(source).match(/<(?:button|input|textarea|select)\b/gi) || []).length;
 }
 
 function dynamicControlCount(source: string): number {
@@ -152,8 +163,9 @@ function dynamicControlCount(source: string): number {
 }
 
 function rawCheckboxCount(source: string): number {
-  return (source.match(/<input\b[^>]*\btype\s*=\s*['"]checkbox['"]/gi) || []).length
-    + (source.match(/\.type\s*=\s*['"]checkbox['"]/gi) || []).length;
+  const code = withoutComments(source);
+  return (code.match(/<input\b[^>]*\btype\s*=\s*['"]checkbox['"]/gi) || []).length
+    + (code.match(/\.type\s*=\s*['"]checkbox['"]/gi) || []).length;
 }
 
 /**
