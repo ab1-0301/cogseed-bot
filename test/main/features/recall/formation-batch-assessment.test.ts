@@ -538,6 +538,7 @@ describe('bounded formation JSON repair', () => {
       existing: { assets: related, coverage: { total: 2, selected: 2, truncated: false, unavailable: 0 } } });
     expect(result.assessments).toHaveLength(1);
     expect(result.assessments[0].checks.supported).toBe(true);
-    expect(result.assessments[0].oldContentPlan).toMatchObject({ status: 'unavailable', items: [], unresolved: [] });
+    expect(result.assessments[0].oldContentPlan).toMatchObject({ status: 'unavailable', items: [],
+      unresolved: [{ reasonCode: 'evidence_insufficient', assetIds: ['asset-a', 'asset-b'] }] });
   });
 });
