@@ -35,10 +35,14 @@ module.exports = async function confirmationScenario({ load, uid, window, js, ch
     rows[id] = await load('features/recall/stock-organization-provenance.ts').withStockOrganizationWrite(uid, prepared,
       () => candidates.saveRecallCandidate(uid, prepared));
   }
+  // The confirmation control carries the candidate id. Targeting it (instead
+  // of "any enabled adopt button") keeps a stale detail render from confirming
+  // the previously reviewed candidate while this one is still being routed in.
+  const adoptSelector = id => '[data-act="cand-adopt-with-form"][data-id="' + rows[id].id + '"]:not([disabled])';
   const open = async (id, narrow) => {
     await js(`(async()=>{await CogAssets.reload();CogAssets.router.go({name:'activity',candidateId:${JSON.stringify(rows[id].id)}});})()`);
     if (narrow) await activate(`[data-act="activity-select"][data-id="candidate:${rows[id].id}"]`);
-    await waitFor('confirmation button', () => js(`!!document.querySelector('[data-act="cand-adopt-with-form"]:not([disabled])')`));
+    await waitFor('confirmation button ' + id, () => js(`!!document.querySelector(${JSON.stringify(adoptSelector(id))})`));
   };
   for (const narrow of [false, true]) {
     const mode = narrow ? 'narrow' : 'desktop';
@@ -46,8 +50,10 @@ module.exports = async function confirmationScenario({ load, uid, window, js, ch
     for (const suffix of ['first', 'second']) {
       const id = mode + '-' + suffix;
       await open(id, narrow);
-      await js(`document.querySelector('[data-act="cand-adopt-with-form"]').focus()`);
-      await delay(150);
+      await js(`document.querySelector(${JSON.stringify(adoptSelector(id))}).focus()`);
+      // Enter is delivered as real input, so it must land on the confirmed
+      // candidate's focused button; verify the focus instead of a fixed sleep.
+      await waitFor('confirmation focus ' + id, () => js(`document.activeElement === document.querySelector(${JSON.stringify(adoptSelector(id))})`));
       await key('Enter');
       await waitFor('confirmed ' + id, async () => (await candidates.readRecallCandidate(uid, rows[id].id)).status === 'integrated');
       check(mode + ' ' + suffix + ' saves the reviewed body', ontology.readOntologyDocument(uid).records[id].requirement === after);
@@ -62,7 +68,7 @@ module.exports = async function confirmationScenario({ load, uid, window, js, ch
     }
     await ontology.commitOntologyCommand(uid, { commandId: 'synthetic-edit-' + id, expectedRevision: ontology.readOntologyDocument(uid).revision,
       actions: [{ intent: 'update', recordId: id, expectedVersion: 1, sourceLabel: 'Synthetic concurrent update', patch: { name: '已修改的设备检查规范' } }] });
-    await activate('[data-act="cand-adopt-with-form"]');
+    await activate(adoptSelector(id));
     if (narrow) {
       await activate('[data-act="activity-edit"]');
       await js(`(()=>{const field=document.querySelector('[data-f="judgment"]');field.value='保留我的合成修改要求。';field.dispatchEvent(new Event('input',{bubbles:true}));})()`);

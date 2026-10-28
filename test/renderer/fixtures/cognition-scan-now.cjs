@@ -55,6 +55,30 @@ app.whenReady().then(async () => {
       }
     })()`);
     const check = async (name, code) => { if (!(await js(code))) throw new Error(name); };
+    // The production click delegation marks a write action by putting `disabled`
+    // on the clicked node only for as long as that request is pending
+    // (app.js `WRITE_ACTIONS`). Any page rebuild in between replaces the node
+    // and re-derives the button from store state, which does not know about the
+    // in-flight request. Waiting here for the preceding save/reload to finish
+    // and for two render frames is required, otherwise the fixture itself can
+    // race that rebuild: measured locally, the settings toggle's reload finishes
+    // about 30ms after the scan click and re-enables the fresh button, so a fast
+    // host observes `disabled` before the rebuild while a slower Windows shard
+    // asks after it. This only settles the page before the click; the
+    // pending-state assertions below stay exactly as strict.
+    const settled = () => js(`(async () => {
+      const end = performance.now() + 5000;
+      const idle = () => !CogAssets.store.loading && !CogAssets.store.pendingReload
+        && !Object.values(CogAssets.store.blockStatus || {}).some(row => row && row.loading);
+      for (;;) {
+        if (idle()) {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          if (idle()) return;
+        }
+        if (performance.now() > end) throw new Error('UI did not settle before the scan action');
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    })()`);
     const button = `document.querySelector('[data-act="nightly-scan-now"]')`;
     const visibleDialog = `Array.from(document.querySelectorAll('[role="dialog"]')).find(node => node.getClientRects().length > 0)`;
     const screenshot = async name => {
@@ -76,6 +100,7 @@ app.whenReady().then(async () => {
     await js(`Array.from((${visibleDialog}).querySelectorAll('button')).find(node => node.textContent.trim() === '确认').click()`);
     await until(`!${button}.disabled && ${discoverySwitch}.getAttribute('aria-checked') === 'true'`);
     if (!settings.enabled || settings.autoApproval || 'stockOrganizationEnabled' in settings) throw new Error('Unexpected discovery settings');
+    await settled();
     await screenshot('scan-settings-desktop');
     await js(`${button}.click()`);
     await until(`${button}.disabled`);
@@ -98,6 +123,7 @@ app.whenReady().then(async () => {
     // Resize this hidden synthetic window, never the user's running instance.
     window.setSize(900, 760);
     await screenshot('scan-settings-narrow');
+    await settled();
     await js(`${button}.focus()`);
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
     window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
@@ -110,6 +136,7 @@ app.whenReady().then(async () => {
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
     window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
     await until(`!(${visibleDialog}) && !${button}.disabled`);
+    await settled();
     await js(`${button}.click()`);
     await until(`${button}.disabled`);
     if (scanCalls !== 3) throw new Error('Failure did not allow retry');
@@ -131,6 +158,7 @@ app.whenReady().then(async () => {
       return card.top >= 0 && card.bottom <= innerHeight + 1;
     })()`);
     await screenshot('scan-model-failure-narrow');
+    await settled();
     await js(`${button}.click()`);
     await until(`${button}.disabled`);
     if (scanCalls !== 4) throw new Error('Failure guard did not offer explicit retry');
