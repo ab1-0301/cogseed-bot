@@ -3114,6 +3114,7 @@ export async function runRecallCapture(
           ...(ontologyFormation ? { ontologyFormation } : {}),
           ...(candidate.uncertainty ? { uncertainty: candidate.uncertainty } : {}),
           ...(candidate.comparison ? { formationComparison: candidate.comparison } : {}),
+          ...(assessment?.oldContentPlan ? { oldContentPlan: assessment.oldContentPlan } : {}),
           suggestedType: candidate.suggestedType,
           ...(candidate.contentCategory !== undefined ? { contentCategory: candidate.contentCategory } : {}),
           suggestedScope: candidate.suggestedScope,

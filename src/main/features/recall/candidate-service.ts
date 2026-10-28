@@ -5,6 +5,7 @@ import { purgedOrganizationRecord } from './organization-content-lifecycle';
 import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOrganizationReceipt } from './content-organization';
 import { normalizeStockOrganizationProvenance, verifyStockOrganizationCandidate, withStockOrganizationConfirmation, type StockOrganizationProvenance } from './stock-organization-provenance';
 import { formationComparisonSchema, type FormationComparison } from './formation-comparison';
+import { formationOldContentPlanSchema, type FormationOldContentPlan } from './formation-old-content';
 import { isDeepStrictEqual } from 'node:util';
 import { bindOntologyFormationPlan, normalizeOntologyFormationPlan, withOntologyFormationPromotion, withOntologyOnlyFormation, type OntologyFormationPlan } from './ontology-formation';
 import { withRecallAutoApprovalLock } from './capture-settings';
@@ -203,6 +204,9 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
    *  提案锚定用）；确认时与资产当前在用版核对，避免改错对象。 */
   targetVersionUsed?: string;
   formationComparison?: FormationComparison;
+  /** Host-validated old-content recommendations from the same formation answer.
+   * Their presence blocks automatic confirmation; actions require separate user review. */
+  oldContentPlan?: FormationOldContentPlan;
   /** User decision for a multi-asset ambiguity group; display/audit only. */
   relatedResolution?: {
     action: 'merged' | 'kept';
@@ -357,6 +361,8 @@ export interface SaveRecallCandidateInput {
    *  提案锚定用）；确认时与资产当前在用版核对，避免改错对象。 */
   targetVersionUsed?: string;
   formationComparison?: FormationComparison;
+  /** Only a host-validated formation result may provide old-content actions. */
+  oldContentPlan?: FormationOldContentPlan;
   learningSignal?: KstarLearningSignal;
   learningProvenance?: KstarLearningProvenance;
   captureKey?: string;
@@ -1072,6 +1078,8 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const captureProvenance = normalizeCaptureProvenance(value.captureProvenance);
   const humanInstructionProvenance = normalizeHumanInstructionProvenance(value.humanInstructionProvenance);
   const stockOrganizationProvenance = normalizeStockOrganizationProvenance(value.stockOrganizationProvenance);
+  const oldContentPlan = value.oldContentPlan === undefined ? undefined
+    : formationOldContentPlanSchema.parse(value.oldContentPlan);
   if ([captureProvenance, humanInstructionProvenance, stockOrganizationProvenance].filter(Boolean).length > 1) throw new Error('ambiguous candidate formation origin');
   if ((status === 'integrated') !== (ontologyHandoff?.status === 'integrated')
     || (ontologyHandoff?.status === 'in_progress' && isTerminalCandidate(status))) {
@@ -1122,6 +1130,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     ...(captureProvenance ? { captureProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
     ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
+    ...(oldContentPlan ? { oldContentPlan } : {}),
     ...(origin ? { origin } : {}),
     // 读时重新派生正文警示，不落盘、不拦截写入。
     // 显式覆盖旧 statementIssues，保证正文更改后陈旧警示能够清除。
@@ -1662,6 +1671,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ? await verifyHumanInstructionCandidate(userId, input, { newWrite: true }) : undefined;
   const stockOrganizationProvenance = input.stockOrganizationProvenance
     ? await verifyStockOrganizationCandidate(userId, input, { newWrite: true }) : undefined;
+  const oldContentPlan = input.oldContentPlan ? formationOldContentPlanSchema.parse(input.oldContentPlan) : undefined;
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
   const captureProvenance = input.contentOrganization || humanInstructionProvenance || stockOrganizationProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
   const hasExplicitValue = Object.prototype.hasOwnProperty.call(input, 'value');
@@ -1682,6 +1692,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     learningProvenance ? JSON.stringify(learningProvenance) : undefined,
     captureProvenance ? JSON.stringify(captureProvenance) : undefined,
     input.formationComparison ? JSON.stringify(input.formationComparison) : undefined,
+    oldContentPlan ? JSON.stringify(oldContentPlan) : undefined,
   ]);
   const captureKey = input.captureKey === undefined
     ? undefined
@@ -1858,6 +1869,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(targetAssetId ? { targetAssetId } : {}),
     ...(targetVersionUsed ? { targetVersionUsed } : {}),
     ...(formationComparison ? { formationComparison } : {}),
+    ...(oldContentPlan ? { oldContentPlan } : {}),
     expiresAt,
     createdAt: now,
     updatedAt: now,
