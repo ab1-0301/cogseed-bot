@@ -73,9 +73,12 @@
     no_candidate: ['cognition.capture_status_no_candidate', '没有发现可留存的内容'],
     configuration_required: ['cognition.capture_status_configuration_required', '需要配置模型'],
     active: ['cognition.capture_status_active', '进行中'],
+    pending: ['cognition.capture_status_pending', '等待开始'],
+    unavailable: ['cognition.capture_status_unavailable', '当前不可用'],
+    evaluated_only: ['cognition.capture_status_evaluated_only', '仅评估，未留存'],
   };
 
-  /** 展示状态（后端 captureDisplayStatus 的七值全集）。 */
+  /** 展示状态（后端 captureDisplayStatus 的八值全集）。 */
   const CAPTURE_DISPLAY_STATUS = {
     waiting: ['cognition.capture_display_waiting', '等待中'],
     extracting: ['cognition.capture_display_extracting', '提炼中'],
@@ -87,7 +90,7 @@
     cancelled: ['cognition.capture_display_cancelled', '已取消'],
   };
 
-  /** 展示原因（后端 captureDisplayReason 的十七值全集）——状态之外讲清
+  /** 展示原因（后端 captureDisplayReason 的十八值全集）——状态之外讲清
    *  「为什么停在这个状态」，是整理记录每行的主文案。 */
   const CAPTURE_DISPLAY_REASON = {
     quiet_period: ['cognition.capture_reason_quiet_period', '会话刚结束，正在静默期观察'],

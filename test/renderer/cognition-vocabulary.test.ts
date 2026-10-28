@@ -90,19 +90,19 @@ describe('cognition vocabulary 门禁：后端枚举必须有前端翻译', () =
     expect(missing, `CAPTURE_STATUS 缺翻译: ${missing.join(', ')}`).toEqual([]);
   });
 
-  it('整理展示状态全集（captureDisplayStatus 七值）逐项入字典', () => {
+  it('整理展示状态全集（captureDisplayStatus 八值）逐项入字典', () => {
     const service = read('src/main/features/recall/capture-service.ts');
     const statuses = unionLiterals(service, 'RecallCaptureDisplayStatus');
-    expect(statuses).toHaveLength(7);
+    expect(statuses).toHaveLength(8);
     const dict = new Set(dictKeys('CAPTURE_DISPLAY_STATUS'));
     const missing = statuses.filter((s) => !dict.has(s));
     expect(missing, `CAPTURE_DISPLAY_STATUS 缺翻译: ${missing.join(', ')}`).toEqual([]);
   });
 
-  it('整理展示原因全集（captureDisplayReason 十七值）逐项入字典', () => {
+  it('整理展示原因全集（captureDisplayReason 十八值）逐项入字典', () => {
     const service = read('src/main/features/recall/capture-service.ts');
     const reasons = unionLiterals(service, 'RecallCaptureDisplayReason');
-    expect(reasons).toHaveLength(17);
+    expect(reasons).toHaveLength(18);
     const dict = new Set(dictKeys('CAPTURE_DISPLAY_REASON'));
     const missing = reasons.filter((r) => !dict.has(r));
     expect(missing, `CAPTURE_DISPLAY_REASON 缺翻译: ${missing.join(', ')}`).toEqual([]);

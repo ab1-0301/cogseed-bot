@@ -11718,5 +11718,8 @@
   "agent_modal.ext_p3394_hint": "通过 P3394 协议接入：确认后 CogSeed 会为本机启动网关并把该智能体注册为协作节点，之后在对话里即可直接协作。",
   "agent_modal.ext_peers_label": "已接入 P3394 节点",
   "agent_modal.ext_cli_connected": "已连接",
-  "agents.peers.moved": "已接入节点的启停 / 停用 / 移除已迁入「智能体总览」"
+  "agents.peers.moved": "已接入节点的启停 / 停用 / 移除已迁入「智能体总览」",
+  "cognition.capture_status_pending": "等待开始",
+  "cognition.capture_status_unavailable": "当前不可用",
+  "cognition.capture_status_evaluated_only": "仅评估，未留存"
 }

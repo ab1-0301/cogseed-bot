@@ -11718,5 +11718,8 @@
   "agent_modal.ext_p3394_hint": "Connect over the P3394 protocol: CogSeed starts a local gateway for the agent and registers it as a collaboration node, so it can be called directly in conversations.",
   "agent_modal.ext_peers_label": "Connected P3394 nodes",
   "agent_modal.ext_cli_connected": "Connected",
-  "agents.peers.moved": "Node enable/disable/remove management has moved to the Agents Overview"
+  "agents.peers.moved": "Node enable/disable/remove management has moved to the Agents Overview",
+  "cognition.capture_status_pending": "Waiting to start",
+  "cognition.capture_status_unavailable": "Currently unavailable",
+  "cognition.capture_status_evaluated_only": "Evaluated only"
 }
