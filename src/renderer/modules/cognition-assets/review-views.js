@@ -457,6 +457,11 @@
       ? `<div class="actions actions-right">${btn(T('cognition.old_content_plan_execute_selected', '执行选中'), 'old-content-plan-execute', {
         id: planId, primary: true,
       })}</div>` : '';
+    const hasActiveExecution = (plan?.executions || []).some(execution => !execution.undoneAt);
+    const undoButton = plan && hasActiveExecution && plan.status !== 'undone'
+      ? `<div class="actions actions-right">${btn(T('cognition.old_content_plan_undo', '撤销本次整理'), 'old-content-plan-undo', {
+        id: planId, small: true, className: 'o',
+      })}</div>` : '';
     const loading = state && !state.loaded ? `<p class="note">${esc(T('cognition.old_content_plan_loading', '正在读取方案明细…'))}</p>` : '';
     const failed = state?.error ? `<p role="status">${esc(T('cognition.old_content_plan_read_failed', '方案明细暂时无法读取，请重试。'))}</p>${btn(T('common.retry', '重试'), 'old-content-plan-reload', { id: planId, small: true })}` : '';
     const reviewFailed = reviewState?.error
@@ -466,7 +471,7 @@
       <ul>${assets}</ul>
       ${itemRows ? `<h4>${esc(T('cognition.old_content_plan_items_title', '按方案处理'))}</h4><ul>${itemRows}</ul>` : ''}
       ${unresolvedRows ? `<h4>${esc(T('cognition.old_content_plan_unresolved_title', '需要你核对'))}</h4><ul>${unresolvedRows}</ul>${keepAll}` : ''}
-      ${loading}${failed}${reviewFailed}${executeSelected}
+      ${loading}${failed}${reviewFailed}${executeSelected}${undoButton}
       <p class="note">${esc(T('cognition.old_content_plan_counts', '方案项 {items} · 未决 {unresolved} · 已处理 {executed}', {
         items: String(Number(summary?.itemCount ?? plan?.items?.length) || 0),
         unresolved: String(Number(summary?.unresolvedCount ?? openUnresolved) || 0),

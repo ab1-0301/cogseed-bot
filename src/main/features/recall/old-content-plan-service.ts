@@ -12,7 +12,7 @@ import { listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot } 
 import { withAssetVersionMetadata, withPendingAssetVersion } from './asset-version-journal';
 import { type RecallAbilityAssetRecord } from './candidate-service';
 import { type FormationOldContentPlan, type OldContentReceipt } from './formation-old-content';
-import { type OldContentExecution, type OldContentPlanOp, type OldContentPlanRecord,
+import { type OldContentAssetFingerprint, type OldContentExecution, type OldContentPlanOp, type OldContentPlanRecord,
   type OldContentPlanStatus, applyOldContentPlanOps, normalizeOldContentPlan, oldContentPlanSchema,
   oldContentUnresolvedItemId, planFromFormation } from './old-content-plan-contract';
 import { oldContentCoverageProof, sameOldContentBoundary } from './old-content-coverage';
@@ -28,14 +28,18 @@ const clean = (row: Record<string, unknown>) => {
   return JSON.parse(JSON.stringify(rest)) as Record<string, unknown>;
 };
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-function fingerprint(asset: RecallAbilityAssetRecord) {
+export function oldContentAssetFingerprint(asset: RecallAbilityAssetRecord): OldContentAssetFingerprint {
   return { version: asset.version, activeVersion: String(asset.activeVersion || asset.version),
     status: asset.status, digest: hash(clean(asset as unknown as Record<string, unknown>)) };
 }
+const fingerprint = oldContentAssetFingerprint;
 async function writePlan(userId: string, plan: OldContentPlanRecord): Promise<OldContentPlanRecord> {
   const parsed = oldContentPlanSchema.parse(plan);
   await withCognitionTransition(userId, () => writeRecallJsonRecord(userId, COLLECTION, parsed.id, parsed as unknown as RecallJsonRecord));
   return parsed;
+}
+export async function saveOldContentPlan(userId: string, plan: OldContentPlanRecord): Promise<OldContentPlanRecord> {
+  return writePlan(userId, plan);
 }
 /** Read-time candidate projection. It is not persisted; the plan document
  * remains the only editable source. */
@@ -50,10 +54,11 @@ export function oldContentPlanProjection(plan: OldContentPlanRecord): {
   const legacyStatus: FormationOldContentPlan['status'] = plan.status === 'needs_review' ? 'needs_review'
     : ['ready', 'executing', 'applied', 'undone'].includes(plan.status) ? 'ready' : 'unavailable';
   const latest = plan.executions[plan.executions.length - 1];
+  const activeExecutions = plan.executions.filter(execution => !execution.undoneAt);
   const receipt: OldContentReceipt | undefined = latest ? {
     schemaVersion: 1, planDigest: plan.digest, decisionId: latest.decisionId, committedAt: latest.committedAt,
     // Units commit independently; the plan receipt aggregates every unit.
-    items: plan.executions.flatMap(execution => execution.items),
+    items: activeExecutions.flatMap(execution => execution.items),
   } : undefined;
   return {
     oldContentPlan: {
@@ -140,7 +145,8 @@ export async function listActionableOldContentPlans(userId: string): Promise<Old
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
     .map(plan => {
       const latest = plan.executions[plan.executions.length - 1];
-      const executed = new Set(plan.executions.flatMap(execution => execution.items.map(item => item.itemId)));
+      const executed = new Set(plan.executions.filter(execution => !execution.undoneAt)
+        .flatMap(execution => execution.items.map(item => item.itemId)));
       return {
         id: plan.id,
         status: plan.status,
@@ -300,7 +306,8 @@ function planUnitIds(plan: OldContentPlanRecord): string[] {
     ...plan.unresolved.map(item => item.itemId || oldContentUnresolvedItemId(item))];
 }
 function executedUnitIds(plan: OldContentPlanRecord): Set<string> {
-  return new Set(plan.executions.flatMap(execution => execution.items.map(item => item.itemId)));
+  return new Set(plan.executions.filter(execution => !execution.undoneAt)
+    .flatMap(execution => execution.items.map(item => item.itemId)));
 }
 function planStatusAfter(plan: OldContentPlanRecord): OldContentPlanStatus {
   const executed = executedUnitIds(plan);
@@ -397,6 +404,8 @@ export async function executeOldContentPlan(userId: string, planId: string, inpu
           idempotencyKey: `old-content-${plan.id}-${unit.executionId}`,
         });
         const now = new Date().toISOString();
+        let before: Record<string, OldContentAssetFingerprint> | undefined;
+        let after: Record<string, OldContentAssetFingerprint> | undefined;
         if (unit.changes.size) {
           const plannedAssets = [];
           const rawHeads = new Map<string, RecallJsonRecord>();
@@ -407,9 +416,9 @@ export async function executeOldContentPlan(userId: string, planId: string, inpu
             plannedAssets.push(row);
             rawHeads.set(row.content.id, row.rawHead as unknown as RecallJsonRecord);
           }
-          const before = Object.fromEntries(plannedAssets.map(row => [row.content.id, fingerprint(row.content)]));
-          const after = Object.fromEntries(plannedAssets.map(row => [row.content.id,
-            unit.changes.get(row.content.id) ? fingerprint(unit.changes.get(row.content.id)!) : before[row.content.id]]));
+          before = Object.fromEntries(plannedAssets.map(row => [row.content.id, fingerprint(row.content)]));
+          after = Object.fromEntries(plannedAssets.map(row => [row.content.id,
+            unit.changes.get(row.content.id) ? fingerprint(unit.changes.get(row.content.id)!) : before![row.content.id]]));
           const preparedRecord = { executionId: unit.executionId, digest: unit.digest, decisionId: decision.decision_id,
             ...(input.candidateId ? { candidateId: input.candidateId } : {}), before, after,
             receiptItems: unit.receiptItems, ...(unit.anchorId ? { anchorId: unit.anchorId } : {}), preparedAt: now };
@@ -423,9 +432,17 @@ export async function executeOldContentPlan(userId: string, planId: string, inpu
             continue;
           }
         }
+        let referencedBy: Record<string, string[]> | undefined;
+        if (before && after) {
+          referencedBy = {};
+          for (const assetId of Object.keys(after))
+            referencedBy[assetId] = (await collectOldContentReferences(userId, assetId))
+              .map(reference => `${reference.kind}:${reference.id}`).sort();
+        }
         const execution: OldContentExecution = { executionId: unit.executionId, digest: unit.digest,
           decisionId: decision.decision_id, ...(input.candidateId ? { candidateId: input.candidateId } : {}),
-          revision: plan.revision, committedAt: new Date().toISOString(), items: unit.receiptItems };
+          revision: plan.revision, committedAt: new Date().toISOString(), items: unit.receiptItems,
+          ...(before && after && referencedBy ? { snapshot: { before, after, referencedBy } } : {}) };
         const executions = [...plan.executions, execution];
         plan = await writePlan(userId, { ...plan, status: planStatusAfter({ ...plan, executions }),
           prepared: undefined, blockedReason: undefined, executions, updatedAt: execution.committedAt });

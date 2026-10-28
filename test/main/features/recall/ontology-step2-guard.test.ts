@@ -124,6 +124,8 @@ describe('IPC 通道登记一致性', () => {
       // 独立旧内容方案：列表、读取、按资产查询、逐项修订、执行、放弃。
       'recall.oldContent.plan.list',
       'recall.oldContent.plan.review',
+      'recall.oldContent.plan.undoPreview',
+      'recall.oldContent.plan.undo',
       'recall.oldContent.plan.read',
       'recall.oldContent.plan.forAssets',
       'recall.oldContent.plan.resolve',

@@ -24,7 +24,7 @@
     'related-resolve-merge', 'related-resolve-keep', 'related-resolve-retry',
     'old-content-item-keep', 'old-content-keep-unresolved',
     'old-content-unresolved-keep', 'old-content-unresolved-archive', 'old-content-unresolved-merge',
-    'old-content-plan-keep-unresolved', 'old-content-plan-execute',
+    'old-content-plan-keep-unresolved', 'old-content-plan-execute', 'old-content-plan-undo',
     'old-content-finalize-old', 'old-content-finalize-retry',
 
     'asset-action', 'asset-recommend-ack', 'select-asset-version', 'delete-asset-version',
@@ -306,6 +306,7 @@
           case 'old-content-plan-keep-unresolved': await A.keepOldContentUnresolvedByPlan(id); break;
           case 'old-content-finalize-old': await A.finalizeOldContentOnly(id); break;
           case 'old-content-finalize-retry': await A.retryOldContentNew(id); break;
+          case 'old-content-plan-undo': await A.undoOldContentPlan(id); break;
           case 'old-content-plan-execute': {
             const unitIds = Array.from(document.querySelectorAll?.('[data-old-content-unit]:checked') || [])
               .map(el => el.value).filter(Boolean);

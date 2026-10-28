@@ -110,6 +110,22 @@ describe('旧内容整理方案独立入口', () => {
     expect(html).toContain('目标版本 v2');
   });
 
+  it('已执行的方案提供整组撤销入口', () => {
+    const detail = {
+      id: 'ocp-1', revision: 1, status: 'applied', assetIds: ['aa-a', 'aa-b'],
+      baselineVersions: { 'aa-a': '1', 'aa-b': '1' }, unresolved: [], finalizations: [], history: [],
+      candidateIds: [], updatedAt: '2026-10-28T12:00:00.000Z', items: [],
+      executions: [{ executionId: 'oce-1', digest: 'd', decisionId: 'rd_1', revision: 1,
+        committedAt: '2026-10-28T12:00:00.000Z',
+        items: [{ itemId: 'old-1', action: 'merge', status: 'applied', assetIds: ['aa-a', 'aa-b'] }] }],
+    };
+    const html = renderCognition({ name: 'activity', planId: 'ocp-1' }, {
+      oldContentPlans: [PLAN],
+      oldContentPlanDetails: { 'ocp-1': { loading: false, loaded: true, plan: detail, error: '' } },
+    });
+    expect(html).toContain('撤销本次整理');
+  });
+
   it('单资产未决项才提供归档', () => {
     const detail = {
       id: 'ocp-1', revision: 1, status: 'needs_review', assetIds: ['aa-a'],

@@ -95,6 +95,17 @@ export interface OldContentExecutionItem {
   archivedIds?: string[];
   deletedIds?: string[];
 }
+export interface OldContentAssetFingerprint {
+  version: string;
+  activeVersion: string;
+  status: string;
+  digest: string;
+}
+export interface OldContentExecutionSnapshot {
+  before: Record<string, OldContentAssetFingerprint>;
+  after: Record<string, OldContentAssetFingerprint>;
+  referencedBy: Record<string, string[]>;
+}
 export interface OldContentExecution {
   executionId: string;
   candidateId?: string;
@@ -103,6 +114,9 @@ export interface OldContentExecution {
   decisionId: string;
   committedAt: string;
   items: OldContentExecutionItem[];
+  snapshot?: OldContentExecutionSnapshot;
+  undoneAt?: string;
+  undoDecisionId?: string;
   audit?: { state: 'complete' | 'pending' | 'drifted'; attempts: number };
 }
 export interface OldContentPreparedExecution {
@@ -162,6 +176,15 @@ const executionSchema = z.object({
     targetAssetId: id.optional(), targetVersion: version.optional(),
     archivedIds: z.array(id).max(6).optional(), deletedIds: z.array(id).max(6).optional(),
   }).strict()).min(1).max(16),
+  snapshot: z.object({
+    before: z.record(id, z.object({ version, activeVersion: version, status: z.string().max(40),
+      digest: z.string().regex(/^[a-f0-9]{64}$/) }).strict()),
+    after: z.record(id, z.object({ version, activeVersion: version, status: z.string().max(40),
+      digest: z.string().regex(/^[a-f0-9]{64}$/) }).strict()),
+    referencedBy: z.record(id, z.array(z.string().max(200)).max(200)),
+  }).strict().optional(),
+  undoneAt: z.string().datetime({ offset: true }).optional(),
+  undoDecisionId: z.string().regex(/^rd_[A-Za-z0-9_-]{8,64}$/).optional(),
   audit: z.object({ state: z.enum(['complete', 'pending', 'drifted']), attempts: z.number().int().nonnegative() }).strict().optional(),
 }).strict();
 const preparedSchema = z.object({

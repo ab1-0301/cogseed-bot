@@ -240,6 +240,13 @@
       "pending": true
     },
     {
+      "act": "old-content-plan-undo",
+      "module": "cognition-assets",
+      "ipc": "recall.oldContent.plan.undo",
+      "write": true,
+      "pending": true
+    },
+    {
       "act": "old-content-plan-execute",
       "module": "cognition-assets",
       "ipc": "recall.oldContent.plan.execute",

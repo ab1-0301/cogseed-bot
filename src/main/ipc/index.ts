@@ -2745,6 +2745,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const service = await import('../features/recall/old-content-plan-service');
     return { ok: true, plans: await service.listActionableOldContentPlans(ctx.userId) };
   },
+  'recall.oldContent.plan.undoPreview': async ({ planId } = {}, ctx) => {
+    if (!safeId(planId)) throw new Error('invalid old-content plan id');
+    const undo = await import('../features/recall/old-content-undo');
+    return { ok: true, preview: await undo.previewOldContentUndo(ctx.userId, planId) };
+  },
+  'recall.oldContent.plan.undo': async ({ planId, token } = {}, ctx) => {
+    if (!safeId(planId) || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token))
+      throw new Error('invalid old-content undo request');
+    const undo = await import('../features/recall/old-content-undo');
+    const result = await undo.undoOldContentPlan(ctx.userId, planId, token);
+    return { ok: true, ...result };
+  },
   'recall.oldContent.plan.review': async ({ planId } = {}, ctx) => {
     if (!safeId(planId)) throw new Error('invalid old-content plan id');
     const { buildOldContentPlanReview } = await import('../features/recall/old-content-plan-review');

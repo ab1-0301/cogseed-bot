@@ -1794,6 +1794,15 @@
     return asset;
   }
 
+  function oldContentUndoErrorText(code) {
+    const value = String(code || '');
+    if (value.includes('changed_since')) return T('cognition.old_content_plan_undo_changed', '内容在处理后被修改过');
+    if (value.includes('referenced_since')) return T('cognition.old_content_plan_undo_referenced', '处理后有新的内容引用了它');
+    if (value.includes('asset_purged')) return T('cognition.old_content_plan_undo_purged', '内容已被彻底清除');
+    if (value.includes('asset_missing') || value.includes('version unavailable'))
+      return T('cognition.old_content_plan_undo_missing', '处理前的版本已不可用');
+    return T('cognition.old_content_plan_error_generic', '这项没有完成');
+  }
   function oldContentUnitErrorText(code) {
     const value = String(code || '');
     if (value.includes('baseline_changed')) return T('cognition.old_content_plan_error_baseline', '内容已变化，需要重新核对');
@@ -2240,6 +2249,34 @@
         : T('cognition.manual_save_unconfirmed', '内容已提交，暂时无法确认正式保存结果。请打开这条记录核对状态，不必重复提交。'),
       saved ? 'success' : 'warning');
       return payload;
+    },
+    async undoOldContentPlan(planId) {
+      const preview = await api.call('recall.oldContent.plan.undoPreview', { planId });
+      const detail = preview?.preview || null;
+      const blockers = Array.isArray(detail?.blockers) ? detail.blockers : [];
+      if (blockers.length) {
+        await alertUser(T('cognition.old_content_plan_undo_blocked', '现在不能撤销：{reasons}', {
+          reasons: blockers.map(oldContentUndoErrorText).join('；'),
+        }));
+        return preview;
+      }
+      const effects = Array.isArray(detail?.effects) ? detail.effects : [];
+      const ok = await confirmUser(T('cognition.old_content_plan_undo_confirm',
+        '撤销会把 {n} 条旧内容恢复到处理前的状态，并保留本次版本历史。继续？',
+        { n: String(effects.length) }));
+      if (!ok) return null;
+      const result = await api.call('recall.oldContent.plan.undo', { planId, token: detail?.token });
+      if (result?.ok === false) {
+        await alertUser(T('cognition.old_content_plan_undo_blocked', '现在不能撤销：{reasons}', {
+          reasons: (result.blockers || []).map(oldContentUndoErrorText).join('；'),
+        }));
+        return result;
+      }
+      applyOldContentPlanResult(result?.plan);
+      await loadBlocks(['oldContentPlans', 'candidates'], true);
+      NS.notify();
+      toast(T('cognition.old_content_plan_undo_done', '已撤销本次旧内容整理。'));
+      return result;
     },
     async executeOldContentPlan(planId, itemIds) {
       const plan = store.oldContentPlanDetails?.[planId]?.plan;

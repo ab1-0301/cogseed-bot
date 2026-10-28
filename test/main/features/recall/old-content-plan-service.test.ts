@@ -296,6 +296,54 @@ describe('old-content plan service', () => {
       title: 'asset-d', kind: 'asset' }]);
   });
 
+  it('undoes an applied plan, keeps history and treats a repeat as a duplicate', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const undo = await import('../../../../src/main/features/recall/old-content-undo');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    await service.executeOldContentPlan(uid, plan.id);
+    const preview = await undo.previewOldContentUndo(uid, plan.id);
+    expect(preview.blockers).toEqual([]);
+    expect(preview.effects.map(effect => effect.assetId).sort()).toEqual(['asset-a', 'asset-b']);
+    const result = await undo.undoOldContentPlan(uid, plan.id, preview.token);
+    expect(result.undone).toBe(true);
+    expect(result.plan.status).toBe('undone');
+    expect(await assets.readAbilityAsset(uid, 'asset-a')).toMatchObject({
+      version: '3', activeVersion: '3', statement: '报告提交前核对来源。', status: 'active' });
+    expect(await assets.readAbilityAsset(uid, 'asset-b')).toMatchObject({ status: 'active' });
+    expect((await assets.readAbilityAsset(uid, 'asset-b')).mergedIntoAssetId).toBeUndefined();
+    const repeated = await undo.undoOldContentPlan(uid, plan.id, preview.token);
+    expect(repeated.duplicate).toBe(true);
+  });
+
+  it('blocks undo after a later edit or a new reference', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const undo = await import('../../../../src/main/features/recall/old-content-undo');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const edited = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    await service.executeOldContentPlan(uid, edited.id);
+    await assets.updateAbilityAsset(uid, 'asset-a', { statement: '报告提交前核对来源与编号。',
+      actor: 'user', reason: 'Synthetic later edit' });
+    const changed = await undo.previewOldContentUndo(uid, edited.id);
+    expect(changed.blockers).toContain('changed_since:asset-a');
+
+    await seed('asset-c', '报告提交前核对来源。'); await seed('asset-d', '报告提交前写结论。');
+    const referenced = await service.bindOldContentPlan(uid, 'cand-b', {
+      ...legacyPlan(), assetIds: ['asset-c', 'asset-d'],
+      baselineVersions: { 'asset-c': '1', 'asset-d': '1' },
+      items: [{ itemId: 'old-1', action: 'merge', reasonCode: 'merge_complementary',
+        reason: '合并两条报告要求。', assetIds: ['asset-c', 'asset-d'], targetAssetId: 'asset-c',
+        expectedVersions: { 'asset-c': '1', 'asset-d': '1' },
+        merged: { statement: '报告提交前核对来源并写结论。', evidenceAssetIds: ['asset-c', 'asset-d'] } }],
+    });
+    await service.executeOldContentPlan(uid, referenced.id);
+    await seed('asset-e', '引用来源的规则。', { relations: [{ kind: 'related_to', assetId: 'asset-d' }] });
+    const referencedPreview = await undo.previewOldContentUndo(uid, referenced.id);
+    expect(referencedPreview.blockers).toContain('referenced_since:asset-d');
+  });
+
   it('stops execution when an asset baseline changed', async () => {
     await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
     const service = await import('../../../../src/main/features/recall/old-content-plan-service');
