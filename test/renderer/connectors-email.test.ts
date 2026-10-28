@@ -401,7 +401,7 @@ describe('email connector real page form', () => {
     expect(h.get('email-address').value).toBe('u@qq.com');
     for (const f of [...h.docListeners.keydown]) f({ key: 'Escape', isComposing: true });
     expect(h.modal.overlay.isConnected).toBe(true);
-    for (const f of [...h.docListeners.keydown]) f({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    for (const f of [...h.docListeners.keydown]) f({ key: 'Escape', preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
     await h.modal; expect(h.get('email-password').value).toBe('');
     expect(h.listeners['i18n-change']).toHaveLength(1); // only the permanent page listener remains
   });
