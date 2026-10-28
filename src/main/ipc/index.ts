@@ -4400,6 +4400,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'agents.get': async ({ agent_id }, ctx) => {
     if (!agents.isValidAgentId(agent_id)) throw new Error('invalid agent_id');
+    const { refreshMarketplaceContentStatus } = await import('../features/marketplace/content-status-refresh');
+    await refreshMarketplaceContentStatus(ctx.userId, 'agent', agent_id, { force: true });
     const agent = await agents.getAgentForUser(ctx.userId, agent_id);
     if (!agent) throw new Error('agent not found');
     return { agent };
@@ -5075,6 +5077,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'marketplace.listAgents': async (opts = {}) => marketplace.listMarketplaceAgents(opts),
 
   'marketplace.listSkills': async (opts = {}) => marketplace.listMarketplaceSkills(opts),
+
+  // Narrow final-use status probe. It checks one installed marketplace item,
+  // never the whole manifest; custom/local ids return without network I/O.
+  'marketplace.refreshContentStatus': async ({ kind, id }, ctx) => {
+    if ((kind !== 'agent' && kind !== 'skill') || typeof id !== 'string' || !safeId(id)) {
+      throw new Error('invalid marketplace content');
+    }
+    const { refreshMarketplaceContentStatus } = await import('../features/marketplace/content-status-refresh');
+    return refreshMarketplaceContentStatus(ctx.userId, kind, id, { force: true });
+  },
 
   // Curated open-source projects catalog (read-only). Returns { list, total, categories }.
   'marketplace.listProjects': async (opts = {}) => marketplace.listMarketplaceProjects(opts),

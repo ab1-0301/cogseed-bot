@@ -188,3 +188,23 @@ Hub 的逐项答复指出 5 处「客户端假设与实现相反」，已全部�
 
 **仍未关闭**：真实 Hub test 环境 quickstart 1–13（T046）、macOS / Windows quickstart 1–14（T047/T048）、T050 两处真实客户端样式确认。
 
+## 2026-10-28 产品澄清收口：任务连接器与 Hub 停用即时门禁
+
+- 定时任务模板不再把 `config.prerequisites` 映射成连接器标签；表单与保存的 `requirements` 只保留执行 Agent / Skill。历史任务里的 `connector_types` 继续读写以保证兼容，但启用、立即运行和调度均忽略，旧的纯连接器 `last_skip` 也不再显示。
+- 连接器能力改为完全跟随所选执行 Agent：主智能体沿用既有连接器工具链，自定义 / 平台 Agent 只用自身能力；未连接时在真正调用时提示，不阻止任务创建或调度。
+- Hub Agent / Skill 在开始新工作前增加单项状态探测：仅检查即将使用且已安装的内容，4 秒超时、不重试、15 秒合并重复请求；失败保留本地最后状态，不把离线误判成停用或恢复。Agent 与 Skill 的最终使用入口都覆盖，Hub 恢复也能清掉旧的本地停用状态。
+- 本次没有新增 Renderer 结构或组件变体；沿用现有任务表单、内联能力标签和反馈组件，因此 `docs/renderer-structural-registry.md` 无需新增记录。
+
+### 最小验证与本地联调结果
+
+| 范围 | 结果 |
+|---|---|
+| 定向测试首轮 | `auto-template-create` 17、`category-tabs` 49、`template_catalog` 30、IPC channel guard 1 均通过；新状态刷新用例最初 2 条因测试环境变量设置晚于模块导入而失败，已修测试夹具。`auto_tasks` 另有 1 条既有「简报任务 fire」用例受本机时区影响失败，与本次改动无关，没有为取绿重复跑整文件。 |
+| 修复后的最小复核 | `npm run test:js -- test/main/features/marketplace_content_status_refresh.test.ts test/main/features/auto_tasks.test.ts -t "narrow marketplace content status refresh|ignores legacy task-template connector requirements"`：3 passed / 68 skipped。 |
+| 类型边界 | `npm run typecheck` 通过；首轮发现并修正 `params.useSelections` / `params.use_selections` 的真实拼写错误。 |
+| 真实模板创建 | macOS 客户端连接本地 Hub，打开定时任务模板 `5e5e00000002`：表单无连接器标签和就绪门禁；补齐正文占位、保持停用后创建成功，落盘 `requirements: { skills: [] }`，没有 `connector_types`；随后通过正式 IPC 删除该测试任务。 |
+| Hub 停用 / 恢复 | 对已安装样例 Agent `ebfcbec1cadf` 通过正常治理接口短暂停用：客户端单项刷新立即返回 `disabled`，`agents.get` 得到 `enabled:false`，真实 `useAgent` 入口停留在任务页；`finally` 恢复后立即返回 `published` / `enabled:true`，同一入口进入 `new-chat`。Hub 已恢复原状态。Skill 复用同一状态探测入口，并由 Renderer 集成用例覆盖停用阻断与恢复放行，未再做一比一实机治理。 |
+| 连接器实际调用 | 既有主智能体连接器执行链没有修改；本轮产品验收中已观察到「已连接可调用、未连接在实际调用时提示连接」，因此没有为任务模板重复造一套连接器验收与门禁。 |
+
+没有运行全量 `npm test`：新增风险集中在模板映射、历史依赖兼容、最终使用入口和 IPC channel，以上定向测试、类型检查与两条真实客户端链路已覆盖；继续跑全量的成本高于本次剩余证据价值。这里关闭的是 2026-10-28 澄清项的最小本地验收，不代表 T046 的 quickstart 1–13、Windows 或调度器跨时间场景全部通过。
+

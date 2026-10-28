@@ -343,15 +343,23 @@ function _autoRequirementLabel(item) {
   return `${kindText} ${String(ref.id || '')}（${stateText}）`;
 }
 
+function _autoRelevantRequirementItems(items) {
+  // S5 product clarification: task-level connector prerequisites are legacy
+  // data. Connector access follows the selected execution Agent, so old skip
+  // records must not keep surfacing a separate connector problem in the UI.
+  return (Array.isArray(items) ? items : [])
+    .filter((item) => String(item?.ref?.kind || '') !== 'connector_type');
+}
+
 function _autoRequirementSummary(items) {
-  const list = Array.isArray(items) ? items : [];
+  const list = _autoRelevantRequirementItems(items);
   if (!list.length) return t('auto.req_needs_action');
   const first = _autoRequirementLabel(list[0]);
   return list.length > 1 ? `${first} ${t('auto.req_more', { count: list.length - 1 })}` : first;
 }
 
 async function _autoShowRequirementIssues(items) {
-  const list = (Array.isArray(items) ? items : []).map((item) => '· ' + _autoRequirementLabel(item));
+  const list = _autoRelevantRequirementItems(items).map((item) => '· ' + _autoRequirementLabel(item));
   await uiAlert(t('auto.req_blocked_body', { count: list.length })
     + (list.length ? '\n' + list.slice(0, 6).join('\n') : ''));
 }
@@ -367,7 +375,7 @@ function _autoTaskCardMeta(task) {
   if (!task.enabled) parts.push(t('auto.paused'));
   if (!_autoIsTaskOnCurrentDevice(task)) parts.push(t('auto.remote_device', { name: _autoDisplayDeviceName(task.device_name || task.device_id) }));
   parts.push(_autoFormatSummary(task));
-  if (task.last_skip && task.last_skip.at) {
+  if (task.last_skip && task.last_skip.at && _autoRelevantRequirementItems(task.last_skip.items).length) {
     parts.push(t('auto.skip_reason', { reason: _autoRequirementSummary(task.last_skip.items) }));
   }
   const lastRunAt = [task.last_run_at, task.last_manual_run_at].filter(Boolean).sort().pop();
@@ -956,7 +964,6 @@ async function _autoApplyHubTemplate(templateId) {
     ...(tpl.skills || []).map((r) => ({
       type: 'use', kind: r.kind === 'agent' ? 'agent' : 'skill', id: r.id, name: r.id,
     })),
-    ...(tpl.connector_types || []).map((id) => ({ type: 'use', kind: 'connector', id, name: id })),
     { type: 'text', text: content },
   ];
   const text = (typeof chatUseTextFromMessageParts === 'function')
@@ -984,7 +991,8 @@ async function _autoApplyHubTemplate(templateId) {
   _autoTrackClick('auto_template_pick', { template_id: 'hub:' + templateId });
 }
 
-/** Hub 任务模板的执行前门：留空 → 依赖 → 连接器 → 来源字段。
+/** Hub 任务模板的执行前门：留空 → Agent / Skill 依赖 → 来源字段。
+ *  连接器能力属于执行 Agent，不是定时任务模板自己的引用或创建门禁。
  *  返回 `null` 表示用户取消；返回 `{}` 表示普通（手建）任务。 */
 async function _autoTaskTemplateGate(type, content, ta, dateInput, hm, useSelections, recipient) {
   const ctx = _taskTplCtx;
@@ -1020,7 +1028,6 @@ async function _autoTaskTemplateGate(type, content, ta, dateInput, hm, useSelect
   const selectedDependencyKeys = new Set(selections
     .filter((s) => s && (s.kind === 'skill' || s.kind === 'agent'))
     .map((s) => `${s.kind}:${String(s.id || s.name || '')}`));
-  const selectedConnectorIds = new Set(selections.filter((s) => s && s.kind === 'connector').map((s) => String(s.id || s.name || '')));
   const executionAgent = tpl.execution_agent && recipient && recipient.kind === 'agent'
     && String(recipient.id || '') === String(tpl.execution_agent.id || '')
     ? tpl.execution_agent
@@ -1029,10 +1036,9 @@ async function _autoTaskTemplateGate(type, content, ta, dateInput, hm, useSelect
     ...(executionAgent ? [executionAgent] : []),
     ...(tpl.skills || []).filter((r) => selectedDependencyKeys.has(`${r.kind === 'agent' ? 'agent' : 'skill'}:${String(r.id || '')}`)),
   ];
-  let connectorTypes = (tpl.connector_types || []).filter((id) => selectedConnectorIds.has(String(id)));
   const resolve = async () => {
-    const res = await window.cogseed.invoke('templates.refs.resolve', { refs, connector_types: connectorTypes });
-    return { items: (res && res.items) || [], connectors: (res && res.connectors) || [] };
+    const res = await window.cogseed.invoke('templates.refs.resolve', { refs });
+    return { items: (res && res.items) || [] };
   };
   let resolved = await resolve();
   const what = t('auto.what_task');
@@ -1055,8 +1061,6 @@ async function _autoTaskTemplateGate(type, content, ta, dateInput, hm, useSelect
     if (choice !== 'drop') return null;
     const dropRefs = new Set(split.unavailable.map((u) => `${u.ref.kind}:${u.ref.id}`));
     refs = refs.filter((r) => !dropRefs.has(`${r.kind}:${r.id}`));
-    const dropConnectors = new Set(split.unavailable.filter((u) => u.ref.kind === 'connector').map((u) => u.ref.id));
-    connectorTypes = connectorTypes.filter((c) => !dropConnectors.has(c));
     resolved = await resolve();
   }
   if (split.toInstall.length) {
@@ -1073,12 +1077,6 @@ async function _autoTaskTemplateGate(type, content, ta, dateInput, hm, useSelect
     }
   }
 
-  const notReady = (resolved.connectors || []).filter((c) => c.state !== 'ready');
-  if (notReady.length) {
-    _autoSetFormError(t('auto.connector_needed'), ta);
-    return null;
-  }
-
   return {
     template_origin: {
       template_id: String(tpl.template_id || ''),
@@ -1090,7 +1088,6 @@ async function _autoTaskTemplateGate(type, content, ta, dateInput, hm, useSelect
       // The persisted field keeps its historical name, but the frozen Hub
       // contract also allows extra Agent refs here.
       skills: refs.filter((r) => r !== executionAgent),
-      connector_types: connectorTypes,
     },
   };
 }
@@ -2267,7 +2264,7 @@ function _autoResetForm() {
 function openAutoTaskDialog(opts = {}) {
   if (!_autoFormMounted) _mountAutoForm();
   // 普通新建清空模板上下文；编辑模板任务时从已保存的不可变来源与依赖快照重建，
-  // 这样删除 Skill / Agent / Connector 标签后再次保存会同步更新 requirements。
+  // 这样删除 Skill / Agent 标签后再次保存会同步更新 requirements。
   _taskTplCtx = null;
   const staleRisk = document.getElementById('auto-hub-risk');
   if (staleRisk) staleRisk.hidden = true;
@@ -2282,7 +2279,6 @@ function openAutoTaskDialog(opts = {}) {
         version: task.template_origin.version,
         execution_agent: task.requirements.agent || null,
         skills: Array.isArray(task.requirements.skills) ? task.requirements.skills : [],
-        connector_types: Array.isArray(task.requirements.connector_types) ? task.requirements.connector_types : [],
       },
       risk: [],
       requestId: task.template_origin.request_id,

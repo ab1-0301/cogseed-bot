@@ -206,7 +206,7 @@ describe('template catalog › detail mapping', () => {
     ]);
   });
 
-  it('maps a task template run by the main agent with a connector requirement', async () => {
+  it('maps a task template run by the main agent without exposing connector prerequisites', async () => {
     serve(TASK);
     const { getTemplateDetail } = await load();
     const res = await getTemplateDetail(UID, 'task', 'task-tpl-b');
@@ -214,9 +214,9 @@ describe('template catalog › detail mapping', () => {
     expect(res.template).toMatchObject({
       schedule: { type: 'daily', hour: 18, minute: 0 },
       execution_agent: null,
-      connector_types: ['tencent-meeting'],
       skills: [],
     });
+    expect(res.template).not.toHaveProperty('connector_types');
   });
 
   it('a one-time template carries no time; an explicit execution agent is kept', async () => {

@@ -281,7 +281,6 @@ export function mapTaskTemplate(raw: Raw, lang: string): TaskTemplate | null {
     schedule,
     execution_agent: refs.execution[0] ?? null,
     skills: [...refs.others, ...refs.agents],
-    connector_types: connectorTypesOf(config.prerequisites),
   };
 }
 

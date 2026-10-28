@@ -93,5 +93,4 @@ export interface TaskTemplate extends TemplateBase {
   /** 缺省 = 主智能体执行。 */
   execution_agent: TemplateRef | null;
   skills: TemplateRef[];
-  connector_types: string[];
 }

@@ -1489,6 +1489,18 @@ describe('auto_tasks › 模板任务执行前复查（S5 / US3）', () => {
     });
   });
 
+  it('ignores legacy task-template connector requirements because connector access follows the execution Agent', async () => {
+    previewRefStates.set('connector:tencent-meeting', 'missing');
+    await createTask(TEST_UID, templateTask({
+      id: 'at_cccc0005',
+      enabled: false,
+      requirements: { skills: [], connector_types: ['tencent-meeting'] },
+    }));
+
+    await expect(runTaskNow(TEST_UID, 'at_cccc0005')).resolves.toMatchObject({ ok: true });
+    expect(autoRuntime.send).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves tasks without requirements untouched', async () => {
     vi.useFakeTimers();
     const fireAt = new Date('2026-05-22T12:00:00.000Z');

@@ -275,6 +275,7 @@ import {
 } from "../../i18n";
 import { getLanguage, getUiLanguage } from "../config";
 import * as marketplaceFeat from "../marketplace";
+import { refreshMarketplaceContentStatus } from "../marketplace/content-status-refresh";
 import { readInstalls } from "../marketplace_installs";
 import {
   createSkillTurnBuffer,
@@ -3394,6 +3395,18 @@ async function _enqueueBody(
     }
   }
   to = Array.from(new Set(to));
+
+  // The six-hour marketplace reconcile is for bulk freshness, not a final
+  // execution gate. Refresh only the exact recipients and explicitly selected
+  // Skills about to start work; the helper coalesces repeated checks and keeps
+  // the last local observation when Hub is unreachable.
+  await Promise.all([
+    ...to.filter((id) => !RESERVED_IDS.has(id))
+      .map((id) => refreshMarketplaceContentStatus(uid, 'agent', id)),
+    ...(params.use_selections || [])
+      .filter((selection) => selection && selection.kind === 'skill')
+      .map((selection) => refreshMarketplaceContentStatus(uid, 'skill', selection.id)),
+  ]);
 
   // 空间作用域 at dispatch time: 会话挂空间 → 丢弃未绑定空间的 recipient
   // reserved ids（user/commander）恒放行。过滤后空 `to` 落入下方 sender-default 规则。

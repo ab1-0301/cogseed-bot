@@ -22,10 +22,10 @@ describe('S5 › 从 Hub 任务模板新建', () => {
     expect(auto).not.toMatch(/auto-tpl-card-source/);
   });
 
-  it('prefills content, Agent, Skill and connector chips through message_parts', () => {
+  it('prefills content, Agent and Skill chips without inventing a task-level connector dependency', () => {
     expect(auto).toContain('chatUseTextFromMessageParts(parts)');
     expect(auto).toContain("kind: r.kind === 'agent' ? 'agent' : 'skill', id: r.id, name: r.id");
-    expect(auto).toContain("kind: 'connector', id, name: id");
+    expect(auto).not.toContain("...(tpl.connector_types || []).map");
     expect(auto).toContain('const content = _autoTemplateDisplayText(tpl, tpl.content);');
     expect(auto).toContain('_autoSetComposerValue(text || content)');
     expect(auto).toContain('`【${_autoHubFillLabel(tpl, id)}】`');
@@ -47,10 +47,10 @@ describe('S5 › 从 Hub 任务模板新建', () => {
     expect(auto).toContain('if (target.getTime() <= Date.now())');
   });
 
-  it('asks the user to connect a connector that is not ready instead of creating', () => {
-    expect(auto).toContain("const notReady = (resolved.connectors || []).filter((c) => c.state !== 'ready');");
-    expect(auto).toContain("_autoSetFormError(t('auto.connector_needed'), ta);");
-    // 连接器不能从界面加：模板没带就没有入口。
+  it('does not render or gate task templates on connectors', () => {
+    expect(auto).not.toContain("const notReady = (resolved.connectors || []).filter");
+    expect(auto).not.toContain("_autoSetFormError(t('auto.connector_needed'), ta);");
+    expect(auto).toContain("window.cogseed.invoke('templates.refs.resolve', { refs })");
     expect(auto).not.toMatch(/data-auto-add-connector|connector-picker-add/);
   });
 
@@ -70,14 +70,13 @@ describe('S5 › 从 Hub 任务模板新建', () => {
     expect(auto).toContain('...(hubExtra.template_origin ? { template_origin: hubExtra.template_origin } : {})');
     expect(auto).toContain('...(hubExtra.requirements ? { requirements: hubExtra.requirements } : {})');
     expect(auto).toContain('skills: refs.filter((r) => r !== executionAgent),');
-    expect(auto).toContain('connector_types: connectorTypes,');
+    expect(auto).not.toContain('connector_types: connectorTypes,');
   });
 
   it('persists only dependencies still selected when the form is saved', () => {
     expect(auto).toContain("s.kind === 'skill' || s.kind === 'agent'");
-    expect(auto).toContain("selections.filter((s) => s && s.kind === 'connector')");
     expect(auto).toContain("selectedDependencyKeys.has(`${r.kind === 'agent' ? 'agent' : 'skill'}:${String(r.id || '')}`)");
-    expect(auto).toContain('(tpl.connector_types || []).filter((id) => selectedConnectorIds.has(String(id)))');
+    expect(auto).not.toContain('(tpl.connector_types || []).filter');
     expect(auto).toContain('useState.selections, _autoCurrentRecipient');
   });
 
@@ -105,7 +104,7 @@ describe('S5 › 从 Hub 任务模板新建', () => {
       'auto.hub_login_hint', 'auto.hub_error', 'auto.hub_cached', 'auto.hub_unusable',
       'auto.hub_risk', 'auto.hub_template_failed', 'auto.tpl_client_too_old', 'auto.tpl_too_long',
       'auto.fill_required', 'auto.pick_date', 'auto.pick_future_date', 'auto.install_incomplete',
-      'auto.connector_needed', 'auto.what_task',
+      'auto.what_task',
     ];
     for (const lang of ['zh', 'en', 'ja', 'pt']) {
       for (const key of keys) {

@@ -290,6 +290,17 @@
 
 ---
 
+## Phase 10: 2026-10-28 产品澄清
+
+- [x] T053 [US2] 任务模板忽略 Hub `config.prerequisites`，不再预填或保存连接器标签 / `connector_types`
+- [x] T054 [US3] 创建、启用、立即运行与调度只复查执行 Agent / Skill；兼容保留但忽略历史 `requirements.connector_types`，过滤旧连接器跳过提示
+- [x] T055 [US2] 更新真实任务表单集成用例，证明模板内容涉及连接器时仍可创建，且不会产生连接器门禁
+- [x] T056 增加即将使用的 Hub Agent / Skill 单项状态刷新，覆盖停用和恢复，避免等待六小时批量核对
+- [x] T057 按最小验证范围执行定向测试与类型检查，并把结果写入 `implementation-notes.md`（2026-10-28：相关 3 条最小复核通过，`typecheck` 通过；首轮另有 1 条既有时区敏感失败，未无诊断重跑）
+- [x] T058 在本地 Hub 与真实客户端完成最小验证：模板表单无连接器标签 / 门禁且可创建；主智能体沿用既有「已连接可调用、未连接在调用时提示」流程；Hub 停用 Agent 立即阻断、恢复后立即放行。Skill 走相同探测入口并有 Renderer 集成覆盖，按本轮资源评估不再重复做一比一实机治理
+
+---
+
 ## Dependencies & Execution Order
 
 ### Phase Dependencies

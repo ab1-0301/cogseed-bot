@@ -4,14 +4,14 @@
      · 内置与平台不再区分：平台模板和内置场景、内置任务示例同组，不打来源标签。
      · 模板 → 实例：创建出的空间 / 定时任务是独立实例，可自由编辑；不提示版本、不提示更新；来源只在「空间设置」留一行。
      · 一步完成：点「创建空间 / 创建」时，缺的 Agent / Skill 在一个确认框里一键安装，装完自动创建。
-     · 任务模板以可编辑的任务内容为重点；依赖就是内容里的技能 / 连接器标签和执行 Agent，不另加展示行。
+     · 任务模板以可编辑的任务内容为重点；依赖就是内容里的技能标签和执行 Agent，不另加展示行。连接器能力跟随执行 Agent。
      · 模板留空的【…】直接在内容里改：空间不拦创建（指令下方一行提示、点名字定位）；定时任务拦住并选中第一处。
      · Hub 停用依赖由 Hub 校验引用后再停；客户端兜底：创建时说明并让用户明确选择，已建空间走现有「失效引用」。
    未定事项（不在本原型里画）：定时任务是否可以归属空间（评估 P2）、空间是否限制主智能体的 Skill（评估 P5）。
    没有评审导览条：所有按钮都能点，所有情况都在页面里点出来。异常情况挂在具体的模板和预置数据上——
      空间：投标材料准备 → 选目录 + 信任 + 改指令里的留空 + 一键安装并创建；课程论文写作 → 安装第一次失败、重试成功；
            产品发布筹备 → 能力暂时不可用，可选择不带它们创建；季度经营分析（已有空间）→ 空间设置里有失效引用。
-     任务：项目周报汇总 → 安装并创建；会后待办跟进 → 先连接腾讯会议（列表里同名任务也因此未执行）；
+     任务：项目周报汇总 → 安装并创建；会后待办跟进 → 不显示连接器标签或创建门禁，由主智能体执行时按现有能力调用；
            月末费用汇总 → 执行 Agent 被停用，启用并创建；季末对账提醒 → 单次模板不带时间，由用户选日期；竞品动态早报 → 直接创建。
      账号菜单（左下角头像）：退出 / 登录；「原型演示」里可以模拟断网。
    全部为内存模拟数据，不接 IPC / 账号 / Hub；刷新会重置。名称与内容均为示意。「现在」固定为 2026-10-26（周一）10:00。 */
@@ -45,7 +45,6 @@
     'skill:ocr': { kind: 'skill', name: 'OCR 文字识别', desc: '识别图片和扫描件里的文字。', needClient: '1.5.0' },
   };
   const KIND_LABEL = { agent: 'Agent', skill: 'Skill' };
-  const CONNECTORS = { feishu: '飞书', 'tencent-meeting': '腾讯会议' };
 
   const ROLES = [
     { id: 'student', name: '学生', desc: '以真正理解而不是记忆为目标，按截止日和掌握度规划学习动作。', agents: ['学习研究Agent', '学习计划Agent', '练习反馈Agent'], skills: ['guided-learning', 'weekly-review', 'daily-priority', 'term-map', 'reading-notes'] },
@@ -103,17 +102,17 @@
     { id: 'project_health', name: '项目健康巡检', icon: 'zap', desc: '定期检查项目状态、近期变更和潜在风险，适合研发或运营项目。', seed: '对当前项目做一次健康巡检：概述整体状态、近期关键变更、潜在风险点，并给出建议的处理优先级。', schedule: { type: 'daily', hour: 10, minute: 0 } },
     { id: 'monthly_admin', name: '月度行政提醒', icon: 'star', desc: '月底前提醒整理发票、报销、续费、合同和常规行政待办。', seed: '帮我梳理本月的行政待办清单：发票、报销、订阅续费、合同到期等需要在月底前处理的事项，并按紧急程度排序。', schedule: { type: 'monthly', day: 25, hour: 10, minute: 0 } },
   ];
-  // 平台任务模板：content 里的 {skill:x} / {conn:x} 渲染成输入框里的技能 / 连接器标签（与对话输入框一致）
+  // 平台任务模板：content 里的 {skill:x} 渲染成输入框里的技能标签；连接器能力跟随执行 Agent，不形成模板标签。
   const TASK_TPL = [
     { id: 'ht-weekly', name: '项目周报汇总', icon: 'file-text', desc: '每周五汇总项目进展和风险，写入飞书文档。',
-      content: '汇总本周「【项目名称】」的任务进展、已完成事项和风险，用 {skill:skill:weekly} 按「本周完成 / 风险 / 下周计划」整理成周报，通过 {conn:feishu} 写入文档「【周报文档名】」。',
+      content: '汇总本周「【项目名称】」的任务进展、已完成事项和风险，用 {skill:skill:weekly} 按「本周完成 / 风险 / 下周计划」整理成周报，通过飞书写入文档「【周报文档名】」。',
       fills: [{ key: '项目名称', hint: '例如：城市更新项目' }, { key: '周报文档名', hint: '飞书里已有的文档名' }],
       recipient: 'agent:weekly', schedule: { type: 'weekly', weekday: 5, hour: 17, minute: 0 } },
     { id: 'ht-competitor', name: '竞品动态早报', icon: 'globe', desc: '每天早上整理竞品的产品更新和公开报道。',
       content: '整理过去 24 小时【关注的竞品】的产品更新和公开报道，用 {skill:skill:summary} 每家不超过三条，注明来源链接。',
       fills: [{ key: '关注的竞品', hint: '用顿号分隔' }], recipient: 'cogseed', schedule: { type: 'daily', hour: 9, minute: 0 } },
     { id: 'ht-meeting', name: '会后待办跟进', icon: 'clipboard-list', desc: '每天下班后读取会议转写，列出决定、待办和责任人。',
-      content: '读取今天 {conn:tencent-meeting} 里的会议转写，列出决定、待办和责任人；待办写明截止时间。',
+      content: '读取今天腾讯会议里的会议转写，列出决定、待办和责任人；待办写明截止时间。',
       fills: [], recipient: 'cogseed', schedule: { type: 'daily', hour: 19, minute: 0 } },
     { id: 'ht-month', name: '月末费用汇总', icon: 'star', desc: '每月最后一天汇总费用明细，标出超预算项。',
       content: '用 {skill:skill:dq} 汇总本月费用明细，按类别统计并标出超预算项。',
@@ -136,7 +135,7 @@
       module: 'workspace', wsView: 'center', spaceId: null, spaceTab: 'tasks', configOpen: false,
       auth: 'in', hub: 'ready', failed: new Set(), menuOpen: false, openMenu: null,
       installed: new Set(['agent:compliance', 'agent:weekly', 'agent:expense', 'skill:dq']),
-      userOff: new Set(['agent:expense']), conns: { feishu: true, 'tencent-meeting': false },
+      userOff: new Set(['agent:expense']),
       spaces: [], tasks: [], convs: [], chat: { mode: 'new', convId: null, spaceId: null, draft: '' },
       modal: null, popup: null, timers: [], other: '',
     });
@@ -176,7 +175,7 @@
     s.art = { q: '', type: 'all', source: 'all', group: 'time', sort: 'newest', view: 'list' };
     s.assetFilter = 'all';
     s.tasks = [
-      { id: 't-meeting', title: '会后待办跟进 · 产品组', content: '读取今天腾讯会议里的会议转写，列出决定、待办和责任人；待办写明截止时间。', recipient: 'cogseed', schedule: { type: 'daily', hour: 19, minute: 0 }, enabled: true, last: '10/22 19:00', skip: '10/23 19:00 未执行：腾讯会议 未连接', skipConn: 'tencent-meeting' },
+      { id: 't-meeting', title: '会后待办跟进 · 产品组', content: '读取今天腾讯会议里的会议转写，列出决定、待办和责任人；待办写明截止时间。', recipient: 'cogseed', schedule: { type: 'daily', hour: 19, minute: 0 }, enabled: true, last: '10/22 19:00' },
       { id: 't-wrap', title: '每日工作收尾', content: BUILTIN_TASKS[1].seed, recipient: 'cogseed', schedule: { type: 'daily', hour: 18, minute: 0 }, enabled: true, last: '10/23 18:00' },
       { id: 't-news', title: '科技早报', content: BUILTIN_TASKS[0].seed, recipient: 'cogseed', schedule: { type: 'daily', hour: 8, minute: 30 }, enabled: false, last: '' },
     ];
@@ -678,7 +677,7 @@
     const m = { kind: 'task', type, tplId: null, editId: null, content: '', fills: {}, recipient: 'cogseed', schedule: { type: 'daily', hour: 9, minute: 0 }, pickTime: false, title: '', enabled: true, error: '', attachments: [], recipientOpen: false };
     if (type === 'hub') {
       const t = findTt(id);
-      // 模板正文直接放进任务内容，用户在内容里改；技能 / 连接器保持为标签
+      // 模板正文直接放进任务内容，用户在内容里改；技能保持为标签，连接器不形成模板依赖。
       Object.assign(m, { tplId: id, content: t.content, recipient: t.recipient, schedule: { ...t.schedule }, title: t.name });
       // 平台的单次任务模板不带时间（Hub 不存绝对时间），由用户自己选日期
       if (m.schedule.type === 'one_time') { m.schedule = { type: 'one_time', at: '', hour: 9, minute: 0 }; m.pickTime = true; }
@@ -692,18 +691,16 @@
     s.modal = m; renderModal();
   }
   function taskDeps(m) {
-    const keys = []; let conns = [];
+    const keys = [];
     if (m.recipient !== 'cogseed') keys.push(m.recipient);
-    // 以内容里实际留着的标签为准：用户删掉的技能 / 连接器不再检查
+    // 以内容里实际留着的 Agent / Skill 标签为准。
     (m.content.match(/\{skill:([^}]+)\}/g) || []).forEach((x) => keys.push(x.slice(7, -1)));
-    conns = (m.content.match(/\{conn:([^}]+)\}/g) || []).map((x) => x.slice(6, -1));
-    return { keys, conns };
+    return { keys };
   }
   function editorHtml(m) {
     return esc(m.content)
       .replace(/【([^】]+)】/g, (x, k) => `<span class="ap-blank">【${esc(k)}】</span>`)
-      .replace(/\{skill:([^}]+)\}/g, (x, k) => `<span class="chat-use-inline-chip is-skill" contenteditable="false" data-tok="{skill:${esc(k)}}"><span class="chat-use-inline-prefix">技能</span><span class="chat-use-inline-name">${esc(DEPS[k].name)}</span></span>`)
-      .replace(/\{conn:([^}]+)\}/g, (x, k) => `<span class="chat-use-inline-chip is-connector" contenteditable="false" data-tok="{conn:${esc(k)}}"><span class="chat-use-inline-prefix">连接器</span><span class="chat-use-inline-name">${esc(CONNECTORS[k])}</span></span>`);
+      .replace(/\{skill:([^}]+)\}/g, (x, k) => `<span class="chat-use-inline-chip is-skill" contenteditable="false" data-tok="{skill:${esc(k)}}"><span class="chat-use-inline-prefix">技能</span><span class="chat-use-inline-name">${esc(DEPS[k].name)}</span></span>`);
   }
   function scheduleRow(m) {
     const sc = m.schedule;
@@ -767,9 +764,7 @@
     if (left.length) { block(`任务内容里还有 ${left.length} 处没替换：${left.join('、')}`, '#ap-task-editor'); selectInEditor(`【${left[0]}】`); return; }
     if (m.schedule.type === 'one_time' && !m.schedule.at) return block('请选择执行日期', '[data-sched="date"]');
     if (!nextRun(m.schedule)) return block('这个时间已经过去，请选一个之后的时间', '[data-sched="date"], [data-sched="hour"]');
-    const { keys, conns } = taskDeps(m);
-    const conn = conns.find((c) => !s.conns[c]);
-    if (conn) { s.popup = { type: 'connect', conn, stage: 'confirm' }; return renderModal(); }
+    const { keys } = taskDeps(m);
     const bad = keys.filter((k) => ['disabled', 'incompat'].includes(depState(k)));
     if (bad.length) { s.popup = { type: 'unavailable', keys: bad, ctx: 'task' }; return renderModal(); }
     const need = keys.filter((k) => ['missing', 'off'].includes(depState(k)));
@@ -787,7 +782,7 @@
   }
   function saveTask(enabled) {
     const m = s.modal; const t = m.tplId ? findTt(m.tplId) : null;
-    const content = m.content.replace(/\{skill:([^}]+)\}/g, (x, k) => `${DEPS[k].name} 技能`).replace(/\{conn:([^}]+)\}/g, (x, k) => `${CONNECTORS[k]} 连接器`);
+    const content = m.content.replace(/\{skill:([^}]+)\}/g, (x, k) => `${DEPS[k].name} 技能`);
     const title = (m.title || '').trim() || content.split('\n')[0].slice(0, 20);
     if (m.editId) {
       Object.assign(s.tasks.find((x) => x.id === m.editId), { title, content, recipient: m.recipient, schedule: { ...m.schedule }, enabled });
@@ -834,11 +829,6 @@
       title = `有 ${p.keys.length} 项能力暂时无法使用`;
       body = `<p>${p.ctx === 'task' ? '这个任务用到的下列能力暂时无法使用。可以先创建但不启用，等能力恢复后再启用。' : '这个模板用到的下列能力暂时无法使用。可以不带它们创建空间，之后在「空间设置 → 能力配置」里再加。'}</p>${list(p.keys)}`;
       actions = btn('取消', { act: 'popup-cancel' }) + btn(p.ctx === 'task' ? '创建但暂不启用' : `不带这 ${p.keys.length} 项创建`, { role: 'primary', act: 'unavail-go' });
-    } else if (p.type === 'connect') {
-      const name = CONNECTORS[p.conn];
-      title = `需要先连接${name}`;
-      body = p.stage === 'confirm' ? `<p>这个任务要通过${name}读取内容。连接需要你在${name}里授权，授权只保存在本机。</p>` : `<p>请在打开的页面里完成${name}授权…</p><div class="ap-progress"><span></span></div>`;
-      actions = p.stage === 'confirm' ? btn('取消', { act: 'popup-cancel' }) + btn(`连接${name}`, { role: 'primary', act: 'connect-go' }) : btn('等待授权…', { role: 'primary', loading: true, disabled: true });
     } else if (p.type === 'trust') {
       title = '信任这个工作空间？';
       body = `<p class="ap-path">${esc(p.dir)}</p><p>确认后，Agent 会在该目录读写文件、执行命令，并读取其中的 Skill 与 AGENTS.md。只选择你信任的目录。</p>`;
@@ -1020,15 +1010,6 @@
         if (s.popup.ctx === 'ws') { s.modal.dropped = [...s.modal.dropped, ...s.popup.keys]; s.popup = null; submitWs(); }
         else { s.popup = null; saveTask(false); }
         break;
-      case 'connect-go': {
-        const p = s.popup; p.stage = 'running'; renderModal();
-        later(() => {
-          s.conns[p.conn] = true; s.popup = null;
-          s.tasks.forEach((tk) => { if (tk.skipConn === p.conn) { delete tk.skip; delete tk.skipConn; } });
-          renderModal(); submitTask();
-        }, 1100);
-        break;
-      }
       case 'rename-go': { const v = (s.popup.value || '').trim(); if (!v) { toast('名称不能为空'); break; } spaceById(s.popup.id).name = v; s.popup = null; renderModal(); render(); break; }
       case 'delete-go': {
         const p = s.popup;

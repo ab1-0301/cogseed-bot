@@ -25,7 +25,7 @@
 | `references[].usage = primary_role / secondary_role` | `WorkspaceTemplate.role_templates[]` | 工作空间必须恰好一条 builtin role-template `primary_role` |
 | `references[].usage = execution_agent` | `TaskTemplate.execution_agent` | 允许 0 或 1 条；缺省表示主智能体 |
 | `references[].usage = extra` | 空间 extra Agent / Skill；任务额外依赖 | 任务表单仍以可删除的能力标签承载，保存时只保留未删除项 |
-| `config.prerequisites[]` | `TaskTemplate.connector_types[]` | 结构化 `{ connector_type, note_zh? }`；连接器不是 `references.kind` |
+| `config.prerequisites[]` | 不映射（兼容读取后忽略） | 2026-10-28 产品澄清：定时任务连接器能力跟随执行 Agent，不生成任务级连接器标签、创建门禁或执行要求 |
 | `config.schedule` | `Schedule` | `weekday` 0–6，0 = 周日；`one_time` 只有 `type` |
 | `config.task_content_zh / task_content_en` | `TaskTemplate.content` | `zh` 必填，`en` 可选；上限 8000 UTF-16 code unit |
 | `config.suggested_name / goal_zh / goal_en / instructions_zh / instructions_en / project_dir` | `WorkspaceTemplate` | `project_dir` 缺省 `none`；兼容接收 `required`，但映射为 `optional` |

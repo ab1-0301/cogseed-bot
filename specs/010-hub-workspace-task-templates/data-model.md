@@ -60,7 +60,7 @@
 | `title`、`content` | `content` ≤ 8000 字；可以有留空处 |
 | `schedule` | 复用现有 `Schedule`：`daily / weekly / monthly` 带时间；`one_time` 只有类型，时间由用户选（FR-037）；`weekday` 0 = 周日 |
 | `execution_agent` | TemplateRef 或空；为空时由主智能体执行（FR-039） |
-| `skills[]`、`connector_types[]` | `skills[]` 沿用历史字段名，承载 `usage: extra` 的 Agent / Skill TemplateRef；与连接器一起作为内容里的可删除标签预填（FR-038） |
+| `skills[]` | 沿用历史字段名，承载 `usage: extra` 的 Agent / Skill TemplateRef，作为内容里的可删除标签预填（FR-038）；任务 `config.prerequisites` 不映射到客户端结构 |
 
 ## SpaceOrigin（旁挂文件 `<space_id>.origin.json`）
 
@@ -77,7 +77,7 @@
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `template_origin` | `{ template_id, version, request_id }?` | 只记录不展示（FR-041）；指挥官容器路径不可写、不可改 |
-| `requirements` | `{ agent?: TemplateRef, skills: TemplateRef[], connector_types: string[] }?` | `agent` 是执行 Agent；`skills` 为兼容历史字段名，可包含额外 Agent / Skill。保存时按内容里留着的标签生成（FR-038）；有这个字段才做执行前复查（FR-053） |
+| `requirements` | `{ agent?: TemplateRef, skills: TemplateRef[], connector_types?: string[] }?` | `agent` 是执行 Agent；`skills` 为兼容历史字段名，可包含额外 Agent / Skill。保存时按内容里留着的标签生成（FR-038）；历史 `connector_types` 允许留存和跨设备同步，但创建、启用、立即运行及调度时均忽略 |
 | `enabled_at` | ISO-8601? | 只对带 `template_origin` 的任务写入；作为调度起点（R7） |
 | `last_skip` | `{ at, reason, items: RefResolution[] }?` | 最近一次「到点未执行」；下一次成功执行后清除 |
 

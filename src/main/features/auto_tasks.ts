@@ -56,7 +56,7 @@ import { t as translate } from '../i18n';
 import { getCurrentDevice } from '../util/device';
 import { limitNameDisplayText } from '../util/name-limit';
 import { findOuterTagRanges } from '../util/markdown-prose-code';
-import type { ConnectorReadiness, ConnectorState, RefResolution, RefState, TemplateRef } from './template_types';
+import type { RefResolution, TemplateRef } from './template_types';
 export { getCurrentDevice };
 import { getActiveUserId, hasActiveUser } from './users';
 import * as chats from './chats';
@@ -127,7 +127,7 @@ export interface AutoTask {
   last_manual_run_at?: string;
   /** Hub 任务模板来源（FR-041）：只记录、不展示；指挥官容器路径不可写、不可改。 */
   template_origin?: TaskTemplateOrigin;
-  /** 执行前复查依据（FR-038 / FR-053）：按保存时内容里留着的技能与连接器标签生成。
+  /** 执行前复查依据（FR-038 / FR-053）：按保存时内容里留着的 Agent / Skill 标签生成。
    *  有这个字段才做复查；手建任务没有，行为不变。 */
   requirements?: TaskRequirements;
   /** 模板任务的启用时刻：调度基线取它，使「启用后从下一个时间点开始」（R7）。
@@ -156,7 +156,9 @@ export interface TaskRequirements {
   agent?: TemplateRef;
   /** Extra dependency refs. The frozen Hub contract permits Agent and Skill extras; field name is retained for storage compatibility. */
   skills: TemplateRef[];
-  connector_types: string[];
+  /** Legacy S5 draft field. Preserved when reading old tasks but ignored by execution;
+   *  connector access follows the selected execution Agent. */
+  connector_types?: string[];
 }
 
 function genTaskId(): string { return 'at_' + crypto.randomBytes(4).toString('hex'); }
@@ -486,7 +488,7 @@ function _normaliseTemplateRef(v: any): TemplateRef | null {
   };
 }
 
-/** requirements 归一化：agent / skills 走同一个 ref 校验，connector_types 去空去重限 32。 */
+/** requirements 归一化：Agent / Skill 走同一个 ref 校验；旧 connector_types 只保留以兼容已落盘任务。 */
 function _normaliseRequirements(v: any): TaskRequirements | null {
   if (!v || typeof v !== 'object') return null;
   const agent = v.agent === undefined || v.agent === null ? undefined : _normaliseTemplateRef(v.agent);
@@ -509,7 +511,11 @@ function _normaliseRequirements(v: any): TaskRequirements | null {
       if (type && !connectorTypes.includes(type)) connectorTypes.push(type);
     }
   }
-  return { ...(agent ? { agent } : {}), skills, connector_types: connectorTypes };
+  return {
+    ...(agent ? { agent } : {}),
+    skills,
+    ...(v.connector_types !== undefined ? { connector_types: connectorTypes } : {}),
+  };
 }
 
 function _normaliseDraft(d: TaskDraft): { ok: true; fields: NormalisedFields } | { ok: false; error: TaskError } {
@@ -1579,18 +1585,10 @@ const _timers = new Map<string, NodeJS.Timeout>();
 let _resumeListenerAttached = false;
 let _started = false;
 
-function _connectorStateToRefState(state: ConnectorState): RefState {
-  if (state === 'ready') return 'ready';
-  if (state === 'disabled') return 'disabled';
-  if (state === 'missing') return 'missing';
-  // disconnected / auth_error：本机有能力，但需要用户去连接或重新授权。
-  return 'unknown';
-}
-
-/** 任务声明的依赖在本机是否就绪。没有 `requirements` 的旧任务直接返回 null（行为不变）。 */
+/** 任务声明的 Agent / Skill 依赖在本机是否就绪。连接器由执行 Agent 在实际调用时处理。 */
 async function _taskRequirementsState(
   uid: string, task: AutoTask,
-): Promise<{ items: RefResolution[]; connectors: ConnectorReadiness[] } | null> {
+): Promise<{ items: RefResolution[] } | null> {
   const req = task.requirements;
   if (!req) return null;
   const refs: TemplateRef[] = [
@@ -1598,20 +1596,13 @@ async function _taskRequirementsState(
     ...(req.skills || []),
   ];
   const { resolveTemplateRequirements } = await import('./template_refs');
-  return resolveTemplateRequirements(uid, refs, req.connector_types || [], _currentAppVersion());
+  const resolved = resolveTemplateRequirements(uid, refs, [], _currentAppVersion());
+  return { items: resolved.items };
 }
 
-/** 不就绪项明细；连接器按 `connector_type` 引用回填，渲染层据此说「哪个连接器要重新授权」。 */
-function _requirementsIssue(state: { items: RefResolution[]; connectors: ConnectorReadiness[] }): RefResolution[] {
-  const issues = state.items.filter((i) => i.state !== 'ready');
-  for (const c of state.connectors) {
-    if (c.state === 'ready') continue;
-    issues.push({
-      ref: { source: 'builtin', kind: 'connector_type', id: c.connector_type },
-      state: _connectorStateToRefState(c.state),
-    });
-  }
-  return issues;
+/** 不就绪项明细仅包含模板显式引用的 Agent / Skill。 */
+function _requirementsIssue(state: { items: RefResolution[] }): RefResolution[] {
+  return state.items.filter((i) => i.state !== 'ready');
 }
 
 /** 客户端版本（引用兼容判断用）；拿不到就当空串，按「没写最低版本」处理。 */
