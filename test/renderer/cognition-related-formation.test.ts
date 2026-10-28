@@ -1,0 +1,156 @@
+/**
+ * 多关联内容处置块的渲染与委托。
+ *
+ * 守用户可见的三件事：合并目标只列当前可核对（active）的关联条目；合并前
+ * 的共享确认说清"其余条目会归档"；重判中/失败/保留状态来自主进程派生的
+ * `relatedFormation`，渲染层不自行推断。动作委托与 pending 保护由
+ * `cognition-action-contract` 的清单同时核对。
+ */
+import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { loadCognitionAssets } from './helpers/cognition-renderer';
+
+const root = path.join(__dirname, '../..');
+const core = fs.readFileSync(path.join(root, 'src/renderer/modules/cognition-assets/core.js'), 'utf8');
+const app = fs.readFileSync(path.join(root, 'src/renderer/modules/cognition-assets/app.js'), 'utf8');
+
+const ASSETS = [
+  { id: 'aa-a', title: '上线范围核对', status: 'active', type: 'rule', version: '1' },
+  { id: 'aa-b', title: '上线范围记录', status: 'active', type: 'rule', version: '2' },
+  { id: 'aa-c', title: '上线范围复核', status: 'active', type: 'rule', version: '3' },
+  { id: 'aa-d', title: '已归档的旧条目', status: 'archived', type: 'rule', version: '1' },
+];
+
+function candidate(over: Record<string, unknown> = {}) {
+  return {
+    id: 'cand-related-1',
+    status: 'pending_review',
+    judgment: '发布前先确认上线范围，再按同一套流程记录核对结果。',
+    value: '合并后的旧内容仍按同一套核对流程执行。',
+    summary: '合并后的发布核对',
+    suggestedType: 'rule',
+    suggestedScope: 'general',
+    suggestedAction: 'create',
+    risk: 'low',
+    sourceRefs: [{ kind: 'memory', id: 'mem-related' }],
+    evidenceRefs: [{ kind: 'memory', id: 'mem-related' }],
+    expiresAt: '2099-01-01T00:00:00.000Z',
+    formationComparison: {
+      relation: 'ambiguous',
+      reason: '这条建议同时涉及多条已有内容。',
+      relatedAssets: [
+        { assetId: 'aa-a', version: '1' },
+        { assetId: 'aa-b', version: '2' },
+        { assetId: 'aa-c', version: '3' },
+        { assetId: 'aa-d', version: '1' },
+      ],
+    },
+    capabilities: {
+      canView: true, canEdit: true, canPromote: true, canReject: true, canDefer: true,
+      isTerminal: false, countsAsPending: true, needsUserAction: true, displayState: 'needs_review',
+    },
+    ...over,
+  };
+}
+
+function render(over: Record<string, unknown> = {}) {
+  const { ns } = loadCognitionAssets({ candidates: [candidate(over)], assets: ASSETS });
+  return ns.candidate.formCard(candidate(over));
+}
+
+describe('多关联内容处置块', () => {
+  it('合并目标只列当前可核对的关联条目，并提供合并/保留动作', () => {
+    const html = render();
+    expect(html).toContain('data-related-target');
+    expect(html).toContain('value="aa-a"');
+    expect(html).toContain('value="aa-b"');
+    expect(html).toContain('value="aa-c"');
+    expect(html).not.toContain('value="aa-d"');
+    expect(html).toContain('data-act="related-resolve-merge"');
+    expect(html).toContain('data-act="related-resolve-keep"');
+    expect(html).toContain('合并这些旧内容并重新核对');
+    expect(html).toContain('保留全部');
+    expect(html).toContain('已归档的旧条目');
+    expect(html).toContain('当前无法核对');
+  });
+
+  it('只有一条可核对内容时不提供合并动作，只能保留全部', () => {
+    const html = render({
+      formationComparison: {
+        relation: 'ambiguous', reason: '只关联到一条可读内容。',
+        relatedAssets: [{ assetId: 'aa-a', version: '1' }, { assetId: 'aa-d', version: '1' }],
+      },
+    });
+    expect(html).not.toContain('data-act="related-resolve-merge"');
+    expect(html).toContain('data-act="related-resolve-keep"');
+    expect(html).toContain('当前只有一条关联内容可以核对');
+  });
+
+  it('已归并并正在重判时展示进行中状态，不再提供二次合并', () => {
+    const html = render({
+      relatedResolution: { action: 'merged', targetAssetId: 'aa-a', targetVersion: '4', at: '2026-10-28T00:00:00.000Z', receipts: [] },
+      relatedFormation: { captureId: 'cap-1', status: 'running', action: 'merged', targetAssetId: 'aa-a', retryable: false },
+    });
+    expect(html).toContain('正在按合并后的内容重新核对');
+    expect(html).not.toContain('data-act="related-resolve-merge"');
+    expect(html).not.toContain('data-act="related-resolve-keep"');
+  });
+
+  it('重判失败：说明原因并给出重试入口，旧建议仍在', () => {
+    const html = render({
+      relatedResolution: { action: 'merged', targetAssetId: 'aa-a', targetVersion: '4', at: '2026-10-28T00:00:00.000Z', receipts: [] },
+      relatedFormation: { captureId: 'cap-1', status: 'failed', action: 'merged', targetAssetId: 'aa-a', error: 'model_not_configured', retryable: true },
+    });
+    expect(html).toContain('当前没有可用模型');
+    expect(html).toContain('data-act="related-resolve-retry"');
+    expect(html).toContain('重试重新核对');
+  });
+
+  it('保留全部后展示已核对状态，不再出现合并入口', () => {
+    const html = render({
+      relatedResolution: { action: 'kept', at: '2026-10-28T00:00:00.000Z' },
+      relatedFormation: { captureId: 'cap-1', status: 'completed', action: 'kept', retryable: false },
+    });
+    expect(html).toContain('已核对：保留这些旧内容，没有合并。');
+    expect(html).not.toContain('data-act="related-resolve-merge"');
+    expect(html).not.toContain('data-act="related-resolve-keep"');
+  });
+
+  it('终态候选只读：没有处置动作', () => {
+    const html = render({
+      status: 'rejected',
+      capabilities: { canView: true, canEdit: false, canPromote: false, canReject: false, isTerminal: true, countsAsPending: false },
+      relatedResolution: { action: 'merged', targetAssetId: 'aa-a', targetVersion: '4', at: '2026-10-28T00:00:00.000Z', receipts: [] },
+      relatedFormation: { captureId: 'cap-1', status: 'failed', action: 'merged', error: 'capture_reformation_failed', retryable: true },
+    });
+    expect(html).not.toContain('data-act="related-resolve-merge"');
+    expect(html).not.toContain('data-act="related-resolve-keep"');
+    expect(html).not.toContain('data-act="related-resolve-retry"');
+  });
+});
+
+describe('多关联内容动作委托', () => {
+  it('合并前用共享确认说明其余条目会归档，并走专用 IPC', () => {
+    const start = core.indexOf('async resolveRelatedFormation');
+    expect(start).toBeGreaterThan(-1);
+    const body = core.slice(start, start + 4_000);
+    expect(body).toContain('confirmUser');
+    expect(body).toContain('cognition.formation_related_merge_confirm');
+    expect(body).toContain('archive.length');
+    expect(body).toContain("'recall.candidates.resolveRelated'");
+    expect(body).toContain("action === 'keep'");
+    expect(body).toContain('cognition.formation_related_kept_toast');
+    expect(body).toContain('cognition.formation_related_conflict');
+  });
+
+  it('app.js 委托层读取目标单选并处理合并/保留/重试', () => {
+    expect(app).toContain("case 'related-resolve-merge': await A.resolveRelatedFormation(id, 'merge', readRelatedTarget(el));");
+    expect(app).toContain("case 'related-resolve-keep': await A.resolveRelatedFormation(id, 'keep');");
+    expect(app).toContain("case 'related-resolve-retry': await A.resolveRelatedFormation(id, 'merge');");
+    expect(app).toContain("querySelector('[data-related-target]')");
+    for (const act of ['related-resolve-merge', 'related-resolve-keep', 'related-resolve-retry']) {
+      expect(app).toContain(`'${act}'`);
+    }
+  });
+});

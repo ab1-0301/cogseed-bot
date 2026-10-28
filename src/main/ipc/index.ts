@@ -2430,7 +2430,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       // 而晋升闸门按同一批数据判冲突并拒绝——又是一次假审批。
       const conflicts = recallCandidates.recallCandidateConflictingTypes(all);
       const withDetails = await Promise.all(all.map(candidate => recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, candidate)));
-      const withCaps = withDetails.map((candidate) => withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)));
+      const withRelated = await recallCandidates.withRecallCandidateRelatedFormation(ctx.userId, withDetails);
+      const withCaps = withRelated.map((candidate) => withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)));
       if (view === 'activity-queue') return projectReviewQueueCandidates(projectActivityCandidates(withCaps, await recallAssets.listAbilityAssets(ctx.userId)), true);
       if (view === 'review-queue') return projectReviewQueueCandidates(withCaps);
       return withCaps;
@@ -2644,7 +2645,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'recall.candidates.read': async ({ candidateId } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.readRecallCandidate(ctx.userId, candidateId))) };
+    return { ok: true, candidate: withRecallCandidateCapabilities((await recallCandidates.withRecallCandidateRelatedFormation(ctx.userId, [
+      await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.readRecallCandidate(ctx.userId, candidateId)),
+    ]))[0]) };
   },
 
   // 逐条历史按当前用户和已存在候选寻址，不接受任意账本 target_ref。
@@ -2714,6 +2717,32 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     if (note !== undefined && (typeof note !== 'string' || note.length > 1_000)) throw new Error('invalid recall candidate note');
     return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.keepCurrentRecallCandidate(ctx.userId, candidateId, note))) };
+  },
+
+  // 多条关联内容的一次性处置：合并成一份后重新核对，或保留全部。
+  // 归并/版本/边界判定全在服务层；这里只收形状，并回传逐条回执与重判状态。
+  'recall.candidates.resolveRelated': async ({ candidateId, action, targetAssetId } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    if (action !== 'merge' && action !== 'keep') throw new Error('invalid related formation action');
+    if (targetAssetId !== undefined && (typeof targetAssetId !== 'string' || !safeId(targetAssetId))) {
+      throw new Error('invalid related formation target');
+    }
+    if (action === 'keep' && targetAssetId !== undefined) throw new Error('keep cannot choose a merge target');
+    const result = await recallCandidates.resolveRelatedFormationCandidate(ctx.userId, candidateId, {
+      action, ...(targetAssetId ? { targetAssetId } : {}),
+    });
+    const conflicts = recallCandidates.recallCandidateConflictingTypes(await recallCandidates.listRecallCandidates(ctx.userId));
+    return {
+      ok: true,
+      resolved: result.resolved,
+      candidate: withRecallCandidateCapabilities(
+        await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate),
+        conflicts.get(result.candidate.id),
+      ),
+      receipts: result.receipts,
+      ...(result.resolution ? { resolution: result.resolution } : {}),
+      ...(result.reformation ? { reformation: result.reformation } : {}),
+    };
   },
 
   'recall.candidates.organization.update': async ({ candidateId, outputs } = {}, ctx) => {

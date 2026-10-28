@@ -56,11 +56,13 @@ import {
   abilityAssetActiveVersion,
   createAbilityAsset,
   listAbilityAssetVersions,
+  mergeAbilityAssetGroup,
   pauseAbilityAsset,
   readAbilityAsset,
   readAbilityAssets,
   updateAbilityAsset,
   type AbilityAssetActor,
+  type MergeAssetGroupReceipt,
 } from './asset-service';
 import { makeDisplayTitle } from './statement-fusion';
 import { recallTitleIssue } from './title-policy';
@@ -91,6 +93,7 @@ import {
   RecallCandidateStateError,
 } from './candidate-capabilities';
 import type { PersonalProfileSyncResult, PersonalProfileTarget } from './personal-profile-sync';
+import type { RecallCaptureRecord } from './capture-service';
 
 export type RecallCandidateStatus =
   | 'observed'
@@ -207,6 +210,9 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
     targetVersion?: string;
     at: string;
     receipts?: Array<{ sourceAssetId: string; status: 'merged' | 'skipped' | 'failed'; reason?: string; targetVersion?: string }>;
+    /** Re-formation requested after the merge; an error here is retryable and
+     *  never turns the decision back into "not merged". */
+    reformation?: { requestedAt: string; error?: string };
   };
   /** Automatic semantic deduplication provenance. These links are audit hints,
    *  not lifecycle states: the candidate still ends in a normal state. */
@@ -2232,6 +2238,301 @@ export async function supersedeRecallCandidate(
 
 export function keepCurrentRecallCandidate(userId: string, candidateId: string, note?: string): Promise<RecallCandidateRecord> {
   return decideWithoutAsset(userId, candidateId, 'keep_current', 'ignored', note);
+}
+
+/* ── 多条关联内容的归并与重判──────────────────────────
+ * 形成建议指出这条新内容同时牵涉 2–6 条旧内容时，用户只有两种选择：把这些
+ * 旧内容并成一份（版本组收口）后重新核对这条建议，或保留全部旧内容不合并。
+ * 归并本身是可撤销成本很高的写操作，所以：版本、类型与授权边界在**第一次
+ * 写入之前**整体预检（allowPartial:false），任何冲突零写入并逐条回报；成功
+ * 后候选仍是待处理，由所属整理任务在后台按合并后的内容重判，新候选保存时
+ * 才取代旧候选，失败则旧候选原样保留、可再次发起。 */
+
+const RELATED_FORMATION_MIN = 2;
+const RELATED_FORMATION_MAX = 6;
+const RELATED_FORMATION_REFORMABLE_STATUSES = ['review_ready', 'completed', 'partial', 'failed', 'no_candidate'] as const;
+const RELATED_FORMATION_RUNNING_CAPTURE_STATUSES = ['queued', 'extracting', 'writing'] as const;
+
+export type RelatedFormationStatus = 'idle' | 'running' | 'completed' | 'failed';
+
+/** Re-formation state derived for display; never persisted as a second source
+ *  of truth (the capture record and relatedResolution are authoritative). */
+export interface RecallRelatedFormationState {
+  captureId: string;
+  status: RelatedFormationStatus;
+  action?: 'merged' | 'kept';
+  targetAssetId?: string;
+  targetVersion?: string;
+  /** Stable code the renderer translates; never the raw capture message. */
+  error?: string;
+  retryable: boolean;
+}
+
+export interface ResolveRelatedFormationResult {
+  /** False only when the group merge was blocked or partially failed. */
+  resolved: boolean;
+  candidate: RecallCandidateRecord;
+  receipts: MergeAssetGroupReceipt[];
+  resolution?: 'merged' | 'kept';
+  reformation?: RecallRelatedFormationState;
+}
+
+function relatedFormationGroup(candidate: RecallCandidateRecord): {
+  captureId: string;
+  versions: Record<string, string>;
+} {
+  if (!['pending_review', 'deferred'].includes(candidate.status)) {
+    throw new RecallCandidateStateError(
+      RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'recall candidate is terminal', candidate.status,
+    );
+  }
+  const comparison = candidate.formationComparison;
+  const related = comparison?.relation === 'ambiguous' ? comparison.relatedAssets || [] : [];
+  if (candidate.targetAssetId || related.length < RELATED_FORMATION_MIN || related.length > RELATED_FORMATION_MAX) {
+    throw recallCandidateError(
+      'recall_candidate_related_group_unavailable',
+      'candidate has no multi-asset ambiguity group to resolve',
+    );
+  }
+  const captureId = String(candidate.captureProvenance?.captureId || '');
+  if (!safeId(captureId)) {
+    throw recallCandidateError(
+      'recall_candidate_related_group_unavailable',
+      'candidate has no capture that can rejudge the merged group',
+    );
+  }
+  return { captureId, versions: Object.fromEntries(related.map(item => [item.assetId, item.version])) };
+}
+
+/** Read-only precheck so assets are never merged into a capture that cannot
+ *  rejudge the suggestion afterwards. */
+async function readRelatedFormationCapture(userId: string, captureId: string, candidateId: string) {
+  const { readRecallCapture } = await import('./capture-service');
+  let capture: RecallCaptureRecord;
+  try {
+    capture = await readRecallCapture(userId, captureId);
+  } catch {
+    throw recallCandidateError('recall_candidate_related_group_unavailable', 'the owning capture is unavailable');
+  }
+  if (!RELATED_FORMATION_REFORMABLE_STATUSES.includes(capture.status as typeof RELATED_FORMATION_REFORMABLE_STATUSES[number])
+    || !capture.formationCheckpoint || capture.formationCheckpoint.sourceProposalVersion !== 1
+    || !(capture.candidateIds || []).includes(candidateId)) {
+    throw recallCandidateError(
+      'recall_candidate_related_group_unavailable',
+      'the owning capture cannot rejudge this suggestion',
+    );
+  }
+  return capture;
+}
+
+function relatedFormationStateOf(
+  candidate: Pick<RecallCandidateRecord, 'captureProvenance' | 'relatedResolution'>,
+  capture: RecallCaptureRecord,
+): RecallRelatedFormationState | undefined {
+  const captureId = String(candidate.captureProvenance?.captureId || '');
+  const resolution = candidate.relatedResolution;
+  if (!safeId(captureId) || !resolution) return undefined;
+  const base = {
+    captureId,
+    action: resolution.action,
+    ...(resolution.targetAssetId ? { targetAssetId: resolution.targetAssetId } : {}),
+    ...(resolution.targetVersion ? { targetVersion: resolution.targetVersion } : {}),
+  };
+  if (resolution.action === 'kept') return { ...base, status: 'completed', retryable: false };
+  if (RELATED_FORMATION_RUNNING_CAPTURE_STATUSES.includes(capture.status as typeof RELATED_FORMATION_RUNNING_CAPTURE_STATUSES[number])) {
+    return { ...base, status: 'running', retryable: false };
+  }
+  const checkpoint = capture.formationCheckpoint;
+  const error = checkpoint?.reformationError || resolution.reformation?.error
+    || (['failed', 'configuration_required', 'cancelled'].includes(capture.status)
+      && checkpoint?.reformationRequestedAt ? capture.errorCode || 'capture_reformation_failed' : undefined);
+  if (error) return { ...base, status: 'failed', error, retryable: true };
+  // A merge decision without a reformation mark means the rejudge was never
+  // queued (for example the request failed before the mark landed).
+  if (!resolution.reformation?.requestedAt) return { ...base, status: 'idle', retryable: true };
+  return { ...base, status: 'completed', retryable: false };
+}
+
+/** Attach derived re-formation state only where a multi-asset group exists, so
+ *  list reads do not open captures for ordinary suggestions. */
+export async function withRecallCandidateRelatedFormation<T extends RecallCandidateRecord>(
+  userId: string,
+  candidates: readonly T[],
+): Promise<Array<T & { relatedFormation?: RecallRelatedFormationState }>> {
+  const targets = candidates.filter((candidate) => {
+    const related = candidate.formationComparison?.relation === 'ambiguous'
+      ? candidate.formationComparison.relatedAssets || [] : [];
+    return safeId(String(candidate.captureProvenance?.captureId || ''))
+      && (Boolean(candidate.relatedResolution) || related.length >= RELATED_FORMATION_MIN);
+  });
+  if (!targets.length) return candidates.map(candidate => ({ ...candidate }));
+  const { readRecallCapture } = await import('./capture-service');
+  const captures = new Map<string, RecallCaptureRecord | undefined>();
+  for (const captureId of [...new Set(targets.map(candidate => String(candidate.captureProvenance!.captureId)))]) {
+    captures.set(captureId, await readRecallCapture(userId, captureId).catch(() => undefined));
+  }
+  return candidates.map(candidate => {
+    const capture = captures.get(String(candidate.captureProvenance?.captureId || ''));
+    const relatedFormation = capture ? relatedFormationStateOf(candidate, capture) : undefined;
+    return { ...candidate, ...(relatedFormation ? { relatedFormation } : {}) };
+  });
+}
+
+async function writeRelatedResolution(
+  userId: string,
+  candidateId: string,
+  resolution: NonNullable<RecallCandidateRecord['relatedResolution']>,
+): Promise<RecallCandidateRecord> {
+  const row = await updateRecallJsonRecord(userId, 'candidates', candidateId, raw => {
+    if (!raw) throw recallCandidateError('recall_candidate_not_found', 'recall candidate not found');
+    const current = asCandidate(raw);
+    if (isTerminalCandidate(current.status)) {
+      throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'recall candidate is terminal', current.status);
+    }
+    return { ...current, relatedResolution: structuredClone(resolution), updatedAt: new Date().toISOString() };
+  });
+  return asCandidate(row);
+}
+
+async function writeRelatedReformationMark(
+  userId: string,
+  candidateId: string,
+  mark: NonNullable<NonNullable<RecallCandidateRecord['relatedResolution']>['reformation']>,
+): Promise<RecallCandidateRecord> {
+  const row = await updateRecallJsonRecord(userId, 'candidates', candidateId, raw => {
+    if (!raw) throw recallCandidateError('recall_candidate_not_found', 'recall candidate not found');
+    const current = asCandidate(raw);
+    if (current.relatedResolution?.action !== 'merged') return current;
+    return { ...current, relatedResolution: { ...current.relatedResolution, reformation: mark } };
+  });
+  return asCandidate(row);
+}
+
+async function requestRelatedFormation(
+  userId: string,
+  candidateId: string,
+  captureId: string,
+): Promise<RecallCandidateRecord> {
+  const requestedAt = new Date().toISOString();
+  try {
+    const { requestCaptureReformation } = await import('./capture-service');
+    await requestCaptureReformation(userId, captureId, {
+      candidateIds: [candidateId], reason: 'related_merge', runNow: false,
+    });
+    return await writeRelatedReformationMark(userId, candidateId, { requestedAt });
+  } catch (error) {
+    log.warn('related merge reformation could not be queued', {
+      candidateId, captureId, error: String((error as Error)?.message || error).slice(0, 300),
+    });
+    return await writeRelatedReformationMark(userId, candidateId, {
+      requestedAt, error: 'capture_reformation_unavailable',
+    });
+  }
+}
+
+/** Resolve a multi-asset ambiguity group: merge the old assets into one version
+ *  group and let the owning capture rejudge, or keep all old assets untouched.
+ *  Both outcomes leave the candidate pending for the fresh judgement. */
+export async function resolveRelatedFormationCandidate(
+  userId: string,
+  candidateId: string,
+  input: { action: 'merge' | 'keep'; targetAssetId?: string },
+): Promise<ResolveRelatedFormationResult> {
+  if (!safeId(userId) || !safeId(candidateId)) throw new Error('invalid recall candidate reference');
+  if (input?.action !== 'merge' && input?.action !== 'keep') throw new Error('invalid related formation action');
+  const action = input.action;
+  const targetAssetId = input.targetAssetId === undefined ? undefined : String(input.targetAssetId);
+  if (targetAssetId !== undefined && !safeId(targetAssetId)) throw new Error('invalid related formation target');
+  if (action === 'keep' && targetAssetId !== undefined) throw new Error('keep cannot choose a merge target');
+
+  const planned = await withRecallCandidateReviewLock(userId, async () => {
+    const candidate = await readRecallCandidate(userId, candidateId);
+    const group = relatedFormationGroup(candidate);
+    const existing = candidate.relatedResolution;
+    // User already decided: repeat clicks are no-ops, never a second merge or a
+    // silent downgrade from "merged" back to "kept".
+    if (existing) {
+      return {
+        candidate,
+        captureId: group.captureId,
+        receipts: (existing.receipts || []) as MergeAssetGroupReceipt[],
+        resolution: existing.action,
+        blocked: false,
+      };
+    }
+    if (action === 'keep') {
+      const updated = await writeRelatedResolution(userId, candidateId, {
+        action: 'kept', at: new Date().toISOString(),
+      });
+      return { candidate: updated, captureId: group.captureId, receipts: [] as MergeAssetGroupReceipt[],
+        resolution: 'kept' as const, blocked: false };
+    }
+    if (!targetAssetId || !group.versions[targetAssetId]) {
+      throw recallCandidateError(
+        'recall_candidate_related_group_unavailable',
+        'the merge target must be one of the related assets',
+      );
+    }
+    // Assets must not merge while the capture is mid-run; that would race the
+    // group the user is confirming. The caller retries after the run settles.
+    const capture = await readRelatedFormationCapture(userId, group.captureId, candidateId);
+    if (RELATED_FORMATION_RUNNING_CAPTURE_STATUSES.includes(capture.status as typeof RELATED_FORMATION_RUNNING_CAPTURE_STATUSES[number])) {
+      throw recallCandidateError(
+        'recall_candidate_related_group_unavailable',
+        'the owning capture is rejudging this suggestion',
+      );
+    }
+    const sourceAssetIds = Object.keys(group.versions).filter(id => id !== targetAssetId);
+    const merge = await mergeAbilityAssetGroup(userId, {
+      sourceAssetIds,
+      targetAssetId,
+      expectedVersions: group.versions,
+      expectedTargetVersion: group.versions[targetAssetId],
+      allowPartial: false,
+    }, { actor: 'user', reason: 'related merge from suggestion' });
+    const merged = merge.receipts.filter(row => row.status === 'merged').length;
+    if (!merge.ok && merged === 0) {
+      // Preflight conflict: nothing was written, the user sees every reason.
+      return { candidate: await readRecallCandidate(userId, candidateId), captureId: group.captureId,
+        receipts: merge.receipts, resolution: undefined, blocked: true };
+    }
+    const updated = await writeRelatedResolution(userId, candidateId, {
+      action: 'merged',
+      targetAssetId,
+      ...(merge.targetVersion ? { targetVersion: merge.targetVersion } : {}),
+      at: new Date().toISOString(),
+      receipts: merge.receipts,
+    });
+    return { candidate: updated, captureId: group.captureId, receipts: merge.receipts,
+      resolution: 'merged' as const, blocked: !merge.ok };
+  });
+
+  if (planned.resolution !== 'merged') {
+    return {
+      resolved: planned.resolution === 'kept',
+      candidate: planned.candidate,
+      receipts: planned.receipts,
+      ...(planned.resolution ? { resolution: planned.resolution } : {}),
+    };
+  }
+  // A previous attempt may have failed to queue the rejudge; retry from the
+  // same explicit decision instead of forcing the user to merge again.
+  const { readRecallCapture } = await import('./capture-service');
+  const before = await readRecallCapture(userId, planned.captureId).catch(() => undefined);
+  const previous = before ? relatedFormationStateOf(planned.candidate, before) : undefined;
+  const shouldRequest = !previous || previous.status === 'idle' || previous.status === 'failed';
+  const candidate = shouldRequest
+    ? await requestRelatedFormation(userId, candidateId, planned.captureId)
+    : planned.candidate;
+  const capture = await readRecallCapture(userId, planned.captureId).catch(() => undefined);
+  const reformation = capture ? relatedFormationStateOf(candidate, capture) : undefined;
+  return {
+    resolved: !planned.blocked,
+    candidate,
+    receipts: planned.receipts,
+    resolution: 'merged',
+    ...(reformation ? { reformation } : {}),
+  };
 }
 
 /** Use the same pool mutex as asset promotion for cross-domain candidate handoffs. */

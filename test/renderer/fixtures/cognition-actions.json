@@ -163,6 +163,27 @@
       "pending": true
     },
     {
+      "act": "related-resolve-merge",
+      "module": "cognition-assets",
+      "ipc": "recall.candidates.resolveRelated",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "related-resolve-keep",
+      "module": "cognition-assets",
+      "ipc": "recall.candidates.resolveRelated",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "related-resolve-retry",
+      "module": "cognition-assets",
+      "ipc": "recall.candidates.resolveRelated",
+      "write": true,
+      "pending": true
+    },
+    {
       "act": "asset-action",
       "module": "cognition-assets",
       "ipc": "recall.assets",

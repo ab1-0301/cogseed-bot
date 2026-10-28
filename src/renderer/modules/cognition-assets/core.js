@@ -1479,6 +1479,8 @@
       '检测到与现有资产高度相似——确认是新条目，还是同一条的修订（改为更新）。'],
     recall_candidate_changed_during_confirmation: ['cognition.candidate_error_changed_during_confirmation',
       '确认过程中这条候选被改动过，当前内容可能已更新。请重新核对后再确认。'],
+    recall_candidate_related_group_unavailable: ['cognition.candidate_error_related_group_unavailable',
+      '这条建议当前没有可合并的多条旧内容，或所属整理任务暂时不能重新核对。内容没有改动，请刷新后按当前状态重试。'],
     recall_candidate_content_too_long: ['cognition.candidate_error_content_too_long',
       '内容太长，先精简后再保存。'],
     ontology_meaning_unresolved: ['cognition.ontology_meaning_unresolved',
@@ -1511,6 +1513,22 @@
   NS.promotionBlockText = function promotionBlockText(reason) {
     const entry = RECALL_PROMOTION_BLOCK_TEXTS[reason];
     return entry ? T(entry[0], entry[1]) : '';
+  };
+
+  /* 多条关联内容归并的逐条原因（主进程返回稳定码）。合并/重判都是可重试的
+   * 写动作，原因必须逐条说清，不能只报一句"失败"。 */
+  const RELATED_MERGE_REASON_TEXTS = {
+    not_found: ['cognition.formation_related_reason_not_found', '这条内容已经不在了'],
+    not_mutable: ['cognition.formation_related_reason_not_mutable', '这条内容当前不在生效状态'],
+    already_merged: ['cognition.formation_related_reason_already_merged', '这条内容已经并入其他条目'],
+    type_mismatch: ['cognition.formation_related_reason_type_mismatch', '内容类型不一致'],
+    boundary_mismatch: ['cognition.formation_related_reason_boundary_mismatch', '作用范围或使用授权不一致'],
+    version_conflict: ['cognition.formation_related_reason_version_conflict', '判断后内容已有新版本'],
+    merge_failed: ['cognition.formation_related_reason_merge_failed', '合并没有完成'],
+  };
+  NS.relatedMergeReasonText = function relatedMergeReasonText(reason) {
+    const entry = RELATED_MERGE_REASON_TEXTS[String(reason || '')];
+    return entry ? T(entry[0], entry[1]) : T('cognition.formation_related_reason_unknown', '当前无法合并');
   };
 
   /** 把 IPC 失败体（{code, error, blockRule, promotionReasons}）翻成给用户看的话。 */
@@ -1975,6 +1993,61 @@
       toast({ reject: T('cognition.candidate_rejected', '已拒绝'), ignore: T('cognition.candidate_ignored', '已忽略'), defer: T('cognition.activity_deferred_saved', '已标记稍后处理，仍保留在需要关注中。') }[action] || T('common.done', '已完成'));
       if (activityOperation) NS.activityController.afterDecision(candidateId, action === 'defer', activityOperation);
       NS.notify();
+    },
+    /** 多条关联内容的一次性处置：把这些旧内容并成一份后重新核对，或保留全部。
+     *  合并前用共享确认弹窗说清"其余条目会归档"；服务端先整体预检，任何冲突
+     *  零写入并逐条回报原因——这里只翻译与反馈，不重做归并判定。 */
+    async resolveRelatedFormation(candidateId, action, targetAssetId) {
+      const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
+      if (!candidate) throw new Error(T('cognition.candidate_error_not_found', '这条候选已经不在了，可能已被处理或已过期。'));
+      const relatedAssets = ((candidate.formationComparison && candidate.formationComparison.relatedAssets) || [])
+        .map(item => (store.assets || []).find(asset => String(asset.id) === String(item.assetId) && asset.status === 'active'))
+        .filter(Boolean);
+      // 已归并但重判失败后的重试：沿用原目标，不再二次确认归并（资产不会再次写入）。
+      const retrying = action === 'merge' && candidate.relatedResolution?.action === 'merged';
+      const effectiveTargetId = targetAssetId || (retrying ? String(candidate.relatedResolution.targetAssetId || '') : '');
+      if (action === 'merge' && !retrying) {
+        const target = relatedAssets.find(asset => String(asset.id) === String(effectiveTargetId || ''));
+        if (!target) throw new Error(T('cognition.formation_related_target_required', '请选择要保留的旧内容，再合并。'));
+        const archive = relatedAssets.filter(asset => String(asset.id) !== String(target.id));
+        const confirmed = await confirmUser(T('cognition.formation_related_merge_confirm', '将保留「{target}」，其余 {count} 条旧内容的版本并入它并归档，然后按合并后的内容重新核对这条建议。确认合并？', {
+          target: String(target.title || target.id), count: String(archive.length),
+        }), true);
+        if (!confirmed) return null;
+      }
+      const result = await api.call('recall.candidates.resolveRelated', {
+        candidateId, action, ...(effectiveTargetId ? { targetAssetId: effectiveTargetId } : {}),
+      });
+      const updated = result && result.candidate;
+      if (updated && updated.id) {
+        const index = store.candidates.findIndex(c => String(c.id) === String(updated.id));
+        if (index >= 0) store.candidates[index] = updated;
+        else store.candidates.push(updated);
+      }
+      const receipts = Array.isArray(result && result.receipts) ? result.receipts : [];
+      const failed = receipts.filter(row => row && row.status !== 'merged');
+      const mergedCount = receipts.filter(row => row && row.status === 'merged').length;
+      if (action === 'keep') {
+        toast(T('cognition.formation_related_kept_toast', '已记录：保留全部旧内容，不合并。'));
+      } else if (result && result.resolved === false) {
+        const reasons = [...new Set(failed.map(row => NS.relatedMergeReasonText(row.reason)))];
+        await alertUser(T('cognition.formation_related_conflict', '这次没有合并，旧内容保持不变。{reasons}', {
+          reasons: reasons.length ? reasons.join('；') : T('cognition.formation_related_reason_unknown', '当前无法合并'),
+        }));
+      } else if (failed.length) {
+        toast(T('cognition.formation_related_partial', '已合并 {n} 条，仍有条目没有归并；可重新核对后再处理。', { n: String(mergedCount) }), 'warning');
+      } else if (result && result.reformation && result.reformation.status === 'failed') {
+        await alertUser(T('cognition.formation_related_reformation_toast_failed', '旧内容已合并，但重新核对没有完成；这条旧建议仍保留在待处理中，可以重试。'));
+      } else if (mergedCount) {
+        toast(T('cognition.formation_related_merge_done', '已合并 {n} 条旧内容，正在按合并后的内容重新核对。', { n: String(mergedCount) }));
+      } else {
+        toast(T('cognition.formation_related_merged_toast', '已按当前内容重新核对这条建议。'));
+      }
+      // 归并会归档来源条目并改写目标版本链：缓存必须失效，列表按真实状态重画。
+      if (action === 'merge') store.assetVersions = null;
+      NS.notify();
+      await NS.reload();
+      return result;
     },
     async rateProof(proofId, feedback, extra) {
       const busy = store.proofRatingsBusy || (store.proofRatingsBusy = {});

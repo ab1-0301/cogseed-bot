@@ -114,6 +114,8 @@ describe('IPC 通道登记一致性', () => {
       // 候选历史与审核依据的只读查询。
       'recall.candidates.history',
       'recall.reviewEvidence.read',
+      // 多条关联内容的一次性处置：合并旧内容后由所属整理任务重判，或保留全部。
+      'recall.candidates.resolveRelated',
       // 编辑夜间候选后重核关联本体，更新预览，保存需确认。
       'recall.candidates.recheckOntologyFormation',
       // 推理强度按模型声明的能力提供，用户的选择持久化到
