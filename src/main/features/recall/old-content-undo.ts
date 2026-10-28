@@ -84,7 +84,10 @@ async function prepareUndo(userId: string, plan: OldContentPlanRecord): Promise<
       continue;
     }
     const current = oldContentAssetFingerprint(head);
+    // `same_family` is system-attached on ingest (for example by the new
+    // suggestion saved after the cleanup); it never blocks restoring content.
     const references = (await collectOldContentReferences(userId, asset.assetId))
+      .filter(reference => reference.relationKind !== 'same_family')
       .map(reference => `${reference.kind}:${reference.id}`).sort();
     observedAt[asset.assetId] = { current, references };
     const atAfter = isDeepStrictEqual(current, asset.after);

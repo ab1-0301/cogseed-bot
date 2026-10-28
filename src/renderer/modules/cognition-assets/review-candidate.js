@@ -1064,7 +1064,7 @@
         ? `<p class="note">${esc(T('cognition.old_content_plan_item_excluded', '已改为保留，不执行原整理动作。'))}</p>` : '';
       const keep = canAdjust && item.displayState === 'included' && item.displayAction !== 'keep'
         ? btn(T('cognition.old_content_plan_keep_item', '保留，不执行'), 'old-content-item-keep', {
-          id: candidate.id, data: { itemId: item.itemId }, small: true, className: 'o',
+          id: candidate.id, data: { 'item-id': item.itemId }, small: true, className: 'o',
         }) : '';
       return `<li data-old-item="${esc(item.itemId)}"><strong>${esc(actionLabel[item.displayAction] || item.displayAction)}</strong> ${esc(names)}${target}<p>${esc(item.reason)}</p>${merged}${excluded}${keep}</li>`;
     }).join('');

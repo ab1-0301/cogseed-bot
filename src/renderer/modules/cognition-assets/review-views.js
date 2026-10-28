@@ -435,12 +435,12 @@
         : item.resolution === 'keep' ? T('cognition.old_content_plan_resolution_keep', '已选择保留') : '';
       const controls = !item.resolution && item.itemId
         ? `<div class="actions">${btn(T('cognition.old_content_plan_keep_item', '保留，不执行'), 'old-content-unresolved-keep', {
-          id: planId, small: true, className: 'o', data: { itemId: item.itemId },
+          id: planId, small: true, className: 'o', data: { 'item-id': item.itemId },
         })}${item.assetIds.length === 1 ? btn(T('cognition.old_content_plan_action_archive', '归档'), 'old-content-unresolved-archive', {
-          id: planId, small: true, className: 'o', data: { itemId: item.itemId },
+          id: planId, small: true, className: 'o', data: { 'item-id': item.itemId },
         }) : item.assetIds.map(assetId => btn(T('cognition.old_content_plan_merge_into', '合并到「{title}」', { title: assetTitle(assetId) }),
           'old-content-unresolved-merge', { id: planId, small: true, className: 'o',
-            data: { itemId: item.itemId, target: assetId } })).join('')}</div>` : '';
+            data: { 'item-id': item.itemId, target: assetId } })).join('')}</div>` : '';
       const unitId = item.itemId || '';
       const control = item.resolution && unitId ? unitControl(unitId, assetNames(item.assetIds)) : '';
       return `<li>${control || esc(assetNames(item.assetIds))}：${esc(item.reason)}${resolved ? `<p class="note">${esc(resolved)}</p>` : ''}${reviewDetail(unitId)}${receiptNote(unitId)}${controls}</li>`;
@@ -546,10 +546,14 @@
     const rows = all.slice(page * ACTIVITY_PAGE_SIZE, (page + 1) * ACTIVITY_PAGE_SIZE);
     S.activityRows = rows;
     const key = selectedActivityKey(route);
-    let selected = all.find(row => row.key === key || row.candidateIds.includes(route.candidateId));
+    // Only candidate rows resolve through candidate ids; a plan row lists its
+    // linked candidates but must not hijack a candidate deep link.
+    let selected = all.find(row => row.key === key
+      || (row.route.candidateId && row.candidateIds.includes(route.candidateId)));
     // Deep links can refer to an excluded or already processed item; retain its original content.
     if (!selected && !route.activityRunId && (route.candidateId || route.approvalId || route.inboxId || route.planId || route.poCandidateId)) {
-      selected = [...model.attention, ...model.done].find(row => row.key === key || row.candidateIds.includes(route.candidateId));
+      selected = [...model.attention, ...model.done].find(row => row.key === key
+        || (row.route.candidateId && row.candidateIds.includes(route.candidateId)));
       if (!selected && route.candidateId) {
         const historical = S.candidates.find(c => c.id === route.candidateId);
         if (historical) selected = { key, title: candidateTitle(historical), detail: historical.judgment || '',

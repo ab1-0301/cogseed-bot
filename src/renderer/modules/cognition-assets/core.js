@@ -936,6 +936,13 @@
     const states = store.oldContentPlanDetails || (store.oldContentPlanDetails = {});
     states[plan.id] = { loading: false, loaded: true, plan, error: '' };
   }
+  /** A candidate save or undo changes executions outside the plan detail call;
+   * drop the cached detail/review so the next open reloads the real state. */
+  function invalidateOldContentPlan(planId) {
+    if (!planId) return;
+    if (store.oldContentPlanDetails) delete store.oldContentPlanDetails[planId];
+    if (store.oldContentPlanReviews) delete store.oldContentPlanReviews[planId];
+  }
 
   /** 整理详情页按需拉「对话上下文」（本次整理实际读到的消息 + 参与角色）。
    *  按任务缓存；失败降级为 data:null（不进全局 errors——上下文缺席不该
@@ -2024,6 +2031,7 @@
         return;
       }
       result = Object.assign({}, promotionResult, confirmed);
+      invalidateOldContentPlan(candidate.oldContentPlanId);
       // 存量候选没有记录任务当时的版本（`versionCheckSkipped`）：主进程没有可
       // 核对的对象，这次确认照常生效——但必须如实说清"无法核对改进对象"，绝不
       // 假装核过。这条只出现在确认成功的返回体上。
@@ -2221,6 +2229,7 @@
         else store.candidates.push(updated);
       }
       store.assetVersions = null;
+      invalidateOldContentPlan(payload?.plan?.id || store.candidates.find(c => String(c.id) === String(candidateId))?.oldContentPlanId);
       await loadBlocks(['oldContentPlans', 'candidates'], true);
       NS.notify();
       toast(T('cognition.old_content_plan_old_only_done', '旧内容已处理；这条建议仍保留，稍后可以继续保存。'));
@@ -2243,6 +2252,7 @@
         return payload;
       }
       store.candidateVersionConflict = null;
+      invalidateOldContentPlan(store.candidates.find(c => String(c.id) === String(candidateId))?.oldContentPlanId);
       await NS.reload();
       const saved = payload?.promotion?.candidate?.status === 'confirmed';
       toast(saved ? T('cognition.old_content_plan_new_retry_done', '新内容已保存。')

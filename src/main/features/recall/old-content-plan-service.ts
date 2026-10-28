@@ -257,14 +257,18 @@ export interface OldContentReference {
   id: string;
   title: string;
   kind: 'asset' | 'ontology';
+  /** Asset relation kind when the reference came from `relations`. */
+  relationKind?: string;
 }
 /** Who still points at this asset: other live assets and ontology records. */
 export async function collectOldContentReferences(userId: string, assetId: string): Promise<OldContentReference[]> {
   const references: OldContentReference[] = [];
   for (const asset of await listAbilityAssets(userId)) {
     if (asset.id === assetId || !['active', 'paused'].includes(asset.status)) continue;
-    if (asset.relations?.some(ref => ref.assetId === assetId) || asset.derivedFrom?.includes(assetId))
-      references.push({ id: asset.id, title: asset.title, kind: 'asset' });
+    const relation = asset.relations?.find(ref => ref.assetId === assetId);
+    if (relation) references.push({ id: asset.id, title: asset.title, kind: 'asset',
+      ...(relation.kind ? { relationKind: String(relation.kind) } : {}) });
+    else if (asset.derivedFrom?.includes(assetId)) references.push({ id: asset.id, title: asset.title, kind: 'asset' });
   }
   const doc = readOntologyDocument(userId);
   for (const record of Object.values(doc.records)) {
