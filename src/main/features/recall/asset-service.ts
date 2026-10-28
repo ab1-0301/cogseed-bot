@@ -2339,6 +2339,107 @@ export async function mergeAbilityAssets(
   return withCognitionTransition(userId, () => mergeAbilityAssetsInTransition(userId, sourceAssetId, targetAssetId, input));
 }
 
+export type MergeAssetGroupSkipReason = 'not_found' | 'not_mutable' | 'already_merged'
+  | 'type_mismatch' | 'boundary_mismatch' | 'version_conflict' | 'merge_failed';
+
+export interface MergeAssetGroupReceipt {
+  sourceAssetId: string;
+  status: 'merged' | 'skipped' | 'failed';
+  targetVersion?: string;
+  reason?: MergeAssetGroupSkipReason;
+}
+
+export interface MergeAssetGroupResult {
+  ok: boolean;
+  targetAssetId: string;
+  targetVersion?: string;
+  receipts: MergeAssetGroupReceipt[];
+}
+
+/** Merge several sources into one target under a single cognition transition.
+ * Compatibility and expected versions are checked before the first write, so a
+ * version conflict never leaves a half-done group. `allowPartial` is for the
+ * overflow cleanup path: incompatible sources are reported, never coerced. */
+export async function mergeAbilityAssetGroup(
+  userId: string,
+  input: {
+    sourceAssetIds: string[];
+    targetAssetId: string;
+    expectedVersions?: Record<string, string>;
+    expectedTargetVersion?: string;
+    allowPartial?: boolean;
+  },
+  action: AbilityAssetUserActionInput,
+): Promise<MergeAssetGroupResult> {
+  const sourceIds = [...new Set(input.sourceAssetIds.map(String))];
+  const targetAssetId = String(input.targetAssetId || '');
+  if (!safeId(targetAssetId) || sourceIds.some(id => !safeId(id)) || sourceIds.length === 0
+    || sourceIds.includes(targetAssetId)) {
+    return { ok: false, targetAssetId, receipts: sourceIds.map(sourceAssetId => ({
+      sourceAssetId, status: 'skipped' as const, reason: 'not_found' as const })) };
+  }
+  return withCognitionTransition(userId, async () => {
+    const target = await readAbilityAsset(userId, targetAssetId);
+    try {
+      if (!target) throw Object.assign(new Error('target not found'), { reason: 'not_found' });
+      assertMutableAbilityAsset(target);
+      if (target.mergedIntoAssetId) throw Object.assign(new Error('target already merged'), { reason: 'already_merged' });
+      if (input.expectedTargetVersion && activeVersionOf(target) !== input.expectedTargetVersion)
+        throw Object.assign(new Error('target version changed'), { reason: 'version_conflict' });
+
+      const preflight = await Promise.all(sourceIds.map(async sourceAssetId => {
+        try {
+          const source = await readAbilityAsset(userId, sourceAssetId);
+          if (!source) throw Object.assign(new Error('source not found'), { reason: 'not_found' });
+          assertMutableAbilityAsset(source);
+          if (source.mergedIntoAssetId) throw Object.assign(new Error('source already merged'), { reason: 'already_merged' });
+          if (input.expectedVersions?.[sourceAssetId]
+            && activeVersionOf(source) !== input.expectedVersions[sourceAssetId])
+            throw Object.assign(new Error('source version changed'), { reason: 'version_conflict' });
+          if (source.type !== target.type)
+            throw Object.assign(new Error('type mismatch'), { reason: 'type_mismatch' });
+          assertSameMergeBoundary(source, target);
+          return { sourceAssetId, record: source };
+        } catch (error) {
+          const reason = ((error as { reason?: MergeAssetGroupSkipReason }).reason
+            || (/same scope and access policy/.test(String((error as Error).message)) ? 'boundary_mismatch' : 'merge_failed')) as MergeAssetGroupSkipReason;
+          return { sourceAssetId, error: reason };
+        }
+      }));
+
+      const blocked = preflight.flatMap(row => 'error' in row ? [{ sourceAssetId: row.sourceAssetId,
+        status: 'skipped' as const, reason: row.error }] : []);
+      if (blocked.length && !input.allowPartial) {
+        return { ok: false, targetAssetId, targetVersion: activeVersionOf(target), receipts: blocked };
+      }
+
+      const receipts: MergeAssetGroupReceipt[] = [...blocked];
+      let latest = target;
+      for (const row of preflight) {
+        if ('error' in row) continue;
+        try {
+          latest = await mergeAbilityAssetsInTransition(userId, row.sourceAssetId, targetAssetId, action);
+          receipts.push({ sourceAssetId: row.sourceAssetId, status: 'merged', targetVersion: activeVersionOf(latest) });
+        } catch (error) {
+          const reason = /same type|same scope and access policy/i.test(String((error as Error).message))
+            ? 'boundary_mismatch' as const : 'merge_failed' as const;
+          receipts.push({ sourceAssetId: row.sourceAssetId, status: 'failed', reason });
+        }
+      }
+      return {
+        ok: receipts.every(row => row.status === 'merged'),
+        targetAssetId,
+        targetVersion: activeVersionOf(latest),
+        receipts,
+      };
+    } catch (error) {
+      const reason = ((error as { reason?: MergeAssetGroupSkipReason }).reason || 'merge_failed') as MergeAssetGroupSkipReason;
+      return { ok: false, targetAssetId, receipts: sourceIds.map(sourceAssetId => ({
+        sourceAssetId, status: 'skipped' as const, reason })) };
+    }
+  });
+}
+
 async function mergeAbilityAssetsInTransition(
   userId: string,
   sourceAssetId: string,

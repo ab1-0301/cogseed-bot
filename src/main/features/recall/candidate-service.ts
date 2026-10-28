@@ -200,6 +200,14 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
    *  提案锚定用）；确认时与资产当前在用版核对，避免改错对象。 */
   targetVersionUsed?: string;
   formationComparison?: FormationComparison;
+  /** User decision for a multi-asset ambiguity group; display/audit only. */
+  relatedResolution?: {
+    action: 'merged' | 'kept';
+    targetAssetId?: string;
+    targetVersion?: string;
+    at: string;
+    receipts?: Array<{ sourceAssetId: string; status: 'merged' | 'skipped' | 'failed'; reason?: string; targetVersion?: string }>;
+  };
   /** Automatic semantic deduplication provenance. These links are audit hints,
    *  not lifecycle states: the candidate still ends in a normal state. */
   mergedInto?: string;

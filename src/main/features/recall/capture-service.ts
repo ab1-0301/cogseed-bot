@@ -55,6 +55,7 @@ import {
   isAutoCaptureEligible,
   findCaptureCandidateReceipt,
   confirmRecallOntologyCandidate,
+  ignoreRecallCandidate,
   listRecallCandidates,
   promoteRecallCandidate,
   readRecallAssetHandoffReceipt,
@@ -146,6 +147,14 @@ export interface RecallCaptureModelUsage {
   totalTokens?: number;
 }
 
+export interface CaptureRelatedResolution {
+  action: 'merged' | 'kept';
+  targetAssetId?: string;
+  targetVersion?: string;
+  at: string;
+  receipts?: Array<{ sourceAssetId: string; status: 'merged' | 'skipped' | 'failed'; reason?: string; targetVersion?: string }>;
+}
+
 export interface RecallCaptureRecord extends RecallJsonRecord {
   id: string;
   taxonomyVersion: 2;
@@ -200,7 +209,8 @@ export interface RecallCaptureRecord extends RecallJsonRecord {
   uncertaintyAssessments?: Array<CaptureUncertaintyAssessment & { candidateIndex: number }>;
   /** Evaluation availability is separate from an explicit unsupported verdict.
    * These observations carry no source text or publication authority. */
-  candidateSupportUnavailable?: Array<{ candidateIndex: number; stage: 'grounding' | 'uncertainty'; reason: string; candidateHash: string; relatedAssetIds?: string[] }>;
+  candidateSupportUnavailable?: Array<{ candidateIndex: number; stage: 'grounding' | 'uncertainty'; reason: string; candidateHash: string; relatedAssetIds?: string[];
+    relatedResolution?: CaptureRelatedResolution }>;
   candidateSupportUnavailableCount?: number;
   valueJudgment?: CaptureValueJudgment;
   contextSummary?: CaptureContextSummary;
@@ -239,6 +249,16 @@ export interface RecallCaptureFormationCheckpoint {
   assetBaselineDigest?: string;
   assetBaselineRefreshes?: 0 | 1;
   formationNeedsRefresh?: boolean;
+  /** Source-checked semantic findings supplied by the same sweep or a related merge. */
+  supplementalFindings?: Array<{ key?: string; category: 'duplicate' | 'conflict' | 'outdated';
+    assetIds: string[]; assetVersions: Record<string, string>; detail: string }>;
+  /** Candidate ids that lose to the freshly reformed candidate. */
+  supersedeCandidateIds?: string[];
+  reformationReason?: 'semantic_findings' | 'related_merge' | 'related_overflow';
+  reformationRequestedAt?: string;
+  reformationError?: string;
+  /** Semantic finding keys already used for this capture. */
+  appliedFindingKeys?: string[];
   parsedCount: number; emittedCount: number; noCandidateReason?: string; modelUsage?: RecallCaptureModelUsage;
 }
 
@@ -2831,8 +2851,12 @@ export async function runRecallCapture(
         const { collectInspectionFindings } = await import('./asset-inspection-service');
         const admitted = extractionAssetPool.entries.map(({ record, snapshot }) => ({ ...record, ...snapshot }));
         const initialIds = new Set(extractionAssets.map(asset => asset.id));
+        const supplementalFindings = (pendingPreparation.supplementalFindings || []).filter(finding =>
+          finding.assetIds.every(id => extractionAssetPool.entries.some(entry =>
+            entry.snapshot.id === id && entry.snapshot.version === finding.assetVersions[id])));
         const observations = collectInspectionFindings(admitted, new Date(), initialIds);
-        const relatedIds = [...new Set(observations.flatMap(finding => finding.assetIds))];
+        const relatedIds = [...new Set([...observations.flatMap(finding => finding.assetIds),
+          ...supplementalFindings.flatMap(finding => finding.assetIds)])];
         const requestedIds = [...new Set([...extractionAssets.map(asset => asset.id), ...relatedIds,
           ...ambiguity.flatMap(item => item.candidate.targetAssetId ? [item.candidate.targetAssetId] : [])])];
         const complete = comparisonCoverage.truncated || requestedIds.some(id => !initialIds.has(id))
@@ -2841,8 +2865,12 @@ export async function runRecallCapture(
           : { assets: extractionAssets, coverage: comparisonCoverage, baselineDigest: extractionAssetPool.baselineDigest };
         formationAssets = complete.assets;
         const formationIds = new Set(formationAssets.map(asset => asset.id));
-        const relatedFindings = observations.filter(finding => finding.assetIds.every(id => formationIds.has(id)))
-          .map(({ category, assetIds, detail }) => ({ category, assetIds, detail }));
+        const findingMap = new Map<string, { category: 'duplicate' | 'conflict' | 'outdated'; assetIds: string[]; detail: string }>();
+        for (const finding of observations) findingMap.set(`${finding.category}:${[...finding.assetIds].sort().join('+')}`,
+          { category: finding.category, assetIds: finding.assetIds, detail: finding.detail });
+        for (const finding of supplementalFindings) findingMap.set(`${finding.category}:${[...finding.assetIds].sort().join('+')}`,
+          { category: finding.category, assetIds: finding.assetIds, detail: finding.detail });
+        const relatedFindings = [...findingMap.values()].filter(finding => finding.assetIds.every(id => formationIds.has(id)));
         if (ontologyContext.truncated) ontologyContext = await buildSourceQualifiedOntologyFormationContext(userId, ontologyDocument, {
           scopeBound: true, projectId: conversation.project_id || undefined, workspaceId: conversation.space_id || undefined,
           queryText: ambiguity.map(item => item.candidate.judgment).join('\n'), maxChars: 96_000 });
@@ -3234,6 +3262,162 @@ export async function runRecallCapture(
 const scheduledCaptures = new Map<string, ScheduledBootBackgroundTask>();
 const captureScheduleAdmissions = new Set<string>();
 let captureSchedulingEnabled = true;
+
+export interface CaptureReformationOptions {
+  candidateIds?: string[];
+  groupIndexes?: number[];
+  findings?: NonNullable<RecallCaptureFormationCheckpoint['supplementalFindings']>;
+  reason: NonNullable<RecallCaptureFormationCheckpoint['reformationReason']>;
+  runNow?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface CaptureReformationResult {
+  ok: boolean;
+  capture: RecallCaptureRecord;
+  supersededCandidateIds: string[];
+  error?: string;
+}
+
+/** Re-open formation for selected groups after a related merge or a same-round
+ * semantic observation. Old candidates stay readable until a replacement is
+ * saved; failures leave them pending and the request retryable. */
+export async function requestCaptureReformation(
+  userId: string,
+  captureId: string,
+  options: CaptureReformationOptions,
+): Promise<CaptureReformationResult> {
+  const before = await readRecallCapture(userId, captureId);
+  if (!['review_ready', 'completed', 'partial', 'failed', 'no_candidate'].includes(before.status))
+    throw new Error('capture is not in a reformable state');
+  if (before.reformationRequestedAt && ['queued', 'extracting', 'writing'].includes(before.status))
+    throw new Error('capture reformation is already running');
+  const original = before.formationCheckpoint;
+  if (!original || original.sourceProposalVersion !== 1)
+    throw new Error('capture has no source-proposal formation checkpoint');
+  const candidateIds = [...new Set((options.candidateIds || []).map(String))];
+  const groupIndexes = [...new Set((options.groupIndexes || []).map(Number).filter(Number.isInteger))];
+  if (!candidateIds.length && !groupIndexes.length) throw new Error('reformation requires candidates or groups');
+  const checkpoint = structuredClone(original) as RecallCaptureFormationCheckpoint;
+  const supersede = new Set<string>(checkpoint.supersedeCandidateIds || []);
+  for (const candidateId of candidateIds) {
+    if (!safeId(candidateId)) throw new Error('invalid candidate id');
+    const candidate = await readRecallCandidate(userId, candidateId);
+    if (!['pending_review', 'deferred'].includes(candidate.status))
+      throw new Error('only pending candidates can be reformed');
+    if (candidate.captureProvenance?.captureId && candidate.captureProvenance.captureId !== captureId)
+      throw new Error('candidate belongs to another capture');
+    if (!(before.candidateIds || []).includes(candidateId))
+      throw new Error('candidate does not belong to this capture');
+    const group = checkpoint.groups.find(row => row.savedCandidateId === candidateId
+      || (candidate.captureKey && row.input.captureKey === candidate.captureKey));
+    if (!group) throw new Error('candidate has no formation group');
+    group.savedCandidateId = undefined;
+    supersede.add(candidateId);
+  }
+  for (const index of groupIndexes) {
+    const group = checkpoint.groups.find(row => row.index === index);
+    if (!group) throw new Error('formation group not found');
+    if (group.savedCandidateId) supersede.add(group.savedCandidateId);
+    group.savedCandidateId = undefined;
+  }
+  checkpoint.supersedeCandidateIds = [...supersede];
+  checkpoint.supplementalFindings = options.findings?.length ? structuredClone(options.findings) : undefined;
+  checkpoint.reformationReason = options.reason;
+  checkpoint.reformationRequestedAt = new Date().toISOString();
+  checkpoint.reformationError = undefined;
+  checkpoint.formationGeneration = (checkpoint.formationGeneration || 0) + 1;
+  checkpoint.formationNeedsRefresh = true;
+  checkpoint.assetBaselineRefreshes = 1;
+  checkpoint.supportPendingIndexes = [];
+  const pool = await withCognitionTransition(userId, () => loadCaptureExistingAssetPool(userId, {
+    sourceScope: checkpoint.sourceScope,
+  }));
+  checkpoint.assetBaselineDigest = pool.baselineDigest;
+  checkpoint.assetBaselineAttempt = before.attempt;
+
+  const updated = await updateCapture(userId, captureId, current => current.status !== before.status ? current : {
+    ...current,
+    status: 'queued', stage: undefined, errorCode: undefined, reasonCode: undefined,
+    reviewSnapshot: undefined, startedAt: undefined, finishedAt: undefined, durationMs: undefined,
+    formationCheckpoint: checkpoint, formationBatchAssessment: undefined,
+    uncertaintyAssessments: undefined, updatedAt: new Date().toISOString(),
+  });
+  if (updated.status !== 'queued') throw new Error('capture reformation could not be queued');
+  if (!options.runNow) {
+    void executeCaptureReformation(userId, captureId, checkpoint, options.signal)
+      .catch((error) => log.warn('capture reformation failed in background', {
+        userId: maskId(userId), captureId, error: (error as Error).message.slice(0, 300),
+      }));
+    return { ok: true, capture: updated, supersededCandidateIds: [...supersede] };
+  }
+  const result = await executeCaptureReformation(userId, captureId, checkpoint, options.signal);
+  return {
+    ok: ['review_ready', 'completed', 'no_candidate'].includes(result.status),
+    capture: result,
+    supersededCandidateIds: [...supersede],
+    ...(['failed', 'configuration_required', 'cancelled'].includes(result.status)
+      ? { error: result.errorCode || 'capture_reformation_failed' } : {}),
+  };
+}
+
+async function executeCaptureReformation(userId: string, captureId: string,
+  checkpoint: RecallCaptureFormationCheckpoint, signal?: AbortSignal): Promise<RecallCaptureRecord> {
+  let result = await runRecallCapture(userId, captureId, signal);
+  const latest = await readRecallCapture(userId, captureId);
+  const latestCheckpoint = latest.formationCheckpoint;
+  if (['review_ready', 'completed', 'no_candidate', 'partial'].includes(result.status) && latestCheckpoint) {
+    const oldIds = checkpoint.supersedeCandidateIds || [];
+    for (const oldId of oldIds) {
+      const old = await readRecallCandidate(userId, oldId).catch(() => undefined);
+      if (!old || !['pending_review', 'deferred'].includes(old.status)) continue;
+      const group = latestCheckpoint.groups.find(row => old.captureKey && row.input.captureKey === old.captureKey
+        && row.savedCandidateId);
+      if (group?.savedCandidateId) {
+        await supersedeRecallCandidate(userId, oldId, group.savedCandidateId, '被本轮重新核对取代').catch(() => undefined);
+      } else if (result.status === 'no_candidate' || result.status === 'completed') {
+        await ignoreRecallCandidate(userId, oldId, '重新核对后不再形成建议').catch(() => undefined);
+      }
+    }
+    const findingKeys = (checkpoint.supplementalFindings || []).flatMap(finding => finding.key ? [finding.key] : []);
+    const applied = [...new Set([...(latestCheckpoint.appliedFindingKeys || []), ...findingKeys])];
+    result = await updateCapture(userId, captureId, current => ({
+      ...current,
+      formationCheckpoint: current.formationCheckpoint ? {
+        ...current.formationCheckpoint,
+        supplementalFindings: undefined,
+        supersedeCandidateIds: undefined,
+        reformationReason: undefined,
+        reformationRequestedAt: undefined,
+        reformationError: undefined,
+        appliedFindingKeys: applied.length ? applied : undefined,
+      } : current.formationCheckpoint,
+    }));
+  } else if (['failed', 'configuration_required', 'cancelled'].includes(result.status)) {
+    result = await updateCapture(userId, captureId, current => current.formationCheckpoint ? {
+      ...current,
+      formationCheckpoint: { ...current.formationCheckpoint,
+        reformationError: current.errorCode || 'capture_reformation_failed' },
+    } : current);
+  }
+  return result;
+}
+
+/** Record how an overflow group was resolved without creating a fake candidate. */
+export async function markRelatedOverflowResolution(
+  userId: string,
+  captureId: string,
+  candidateIndex: number,
+  resolution: CaptureRelatedResolution,
+): Promise<void> {
+  if (!Number.isInteger(candidateIndex) || candidateIndex < 0) throw new Error('invalid candidate index');
+  await updateCapture(userId, captureId, current => ({
+    ...current,
+    candidateSupportUnavailable: (current.candidateSupportUnavailable || []).map(row =>
+      row.candidateIndex === candidateIndex ? { ...row, relatedResolution: structuredClone(resolution) } : row),
+    updatedAt: new Date().toISOString(),
+  }));
+}
 
 async function nightlyCaptureCanStart(userId: string, allowOutsideWindow = false): Promise<boolean> {
   const settings = await readRecallCaptureSettings(userId);
@@ -3814,7 +3998,7 @@ async function collectNightlyClaims(userId: string, captureIds: ReadonlySet<stri
     for (const candidateId of capture.candidateIds || []) {
       let candidate: RecallCandidateRecord;
       try { candidate = await readRecallCandidate(userId, candidateId); } catch { continue; }
-      if (candidate.status === 'rejected' || candidate.status === 'ignored'
+      if (candidate.status === 'rejected' || candidate.status === 'ignored' || candidate.status === 'superseded'
         || candidate.status === 'expired' || candidate.status === 'failed') continue;
       const claim: RecallNightlyClaim = { captureId, candidateId, at: new Date().toISOString() };
       const assetIds = [
