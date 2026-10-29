@@ -428,7 +428,10 @@ describe('崩溃后日志与重放边界', () => {
     const replay = await k.applyCognitionDeltas(UID, [deltas[0]]);
     expect(replay).toMatchObject({ ok: true, appliedCount: 0 });
     expect(Object.values(k.loadCognitionStoreSync(UID).objects)[0]).toMatchObject({ statement: '501', version: 502 });
-  }, 30000);
+    // 502 条增量（快速索引容量 + 2）逐条落盘 + 复读，满载的 Windows runner 上
+    // 30s 会被吃光（本用例报的是 Test timed out，不是断言失败）。边界语义不变，
+    // 只把这条重 IO 用例的上限抬到 90s。
+  }, 90_000);
   it('无凭证的自动值拒绝进入权威版本', async () => {
     const k = await kernel();
     const delta = await build({ op: 'add', home: 'rule', after: '未确认建议', origin: 'gap', status: 'applied' });
