@@ -80,6 +80,28 @@ describe('旧内容整理方案独立入口', () => {
     expect(html).toContain('data-old-content-unit="1"');
     expect(html).toContain('执行选中');
     expect(html).toContain('已保留');
+    // 合并正文来自模型，执行前必须能由人改写。
+    expect(html).toContain('编辑合并正文');
+    expect(html).toContain('data-old-content-merge-body="old-1"');
+    expect(html).toContain('保存正文');
+  });
+
+  it('用户改写过合并正文后标明来源', () => {
+    const detail = {
+      id: 'ocp-1', revision: 2, status: 'ready', assetIds: ['aa-a'], baselineVersions: { 'aa-a': '1' },
+      unresolved: [], finalizations: [], history: [], executions: [], candidateIds: [],
+      updatedAt: '2026-10-28T12:00:00.000Z',
+      items: [{ itemId: 'old-1', modelAction: 'merge', action: 'merge', state: 'included',
+        reasonCode: 'merge_complementary', reason: '合并要求。', assetIds: ['aa-a'],
+        targetAssetId: 'aa-a', expectedVersions: { 'aa-a': '1' },
+        merged: { statement: '用户改写后的正文。', evidenceAssetIds: ['aa-a'], bodySource: 'user' } }],
+    };
+    const html = renderCognition({ name: 'activity', planId: 'ocp-1' }, {
+      oldContentPlans: [PLAN],
+      oldContentPlanDetails: { 'ocp-1': { loading: false, loaded: true, plan: detail, error: '' } },
+    });
+    expect(html).toContain('已由你修改');
+    expect(html).toContain('用户改写后的正文。');
   });
 
   it('审阅明细展示修改前后、来源摘录与目标版本', () => {
@@ -124,6 +146,7 @@ describe('旧内容整理方案独立入口', () => {
       oldContentPlanDetails: { 'ocp-1': { loading: false, loaded: true, plan: detail, error: '' } },
     });
     expect(html).toContain('撤销本次整理');
+    expect(html).not.toContain('编辑合并正文');
   });
 
   it('单资产未决项才提供归档', () => {

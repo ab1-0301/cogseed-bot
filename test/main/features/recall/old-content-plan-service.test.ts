@@ -95,6 +95,23 @@ describe('old-content plan service', () => {
     expect((await assets.readAbilityAsset(uid, 'asset-b')).status).toBe('active');
   });
 
+  it('lets the user rewrite the merged body before execution', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    const revised = await service.updateOldContentPlan(uid, plan.id, plan.revision,
+      [{ op: 'edit_merge_body', itemId: 'old-1', statement: '报告提交前核对来源、写结论并归档。',
+        applicableWhen: ['提交正式报告前'] }]);
+    expect(revised.revision).toBe(plan.revision + 1);
+    expect(revised.items[0].merged).toMatchObject({ statement: '报告提交前核对来源、写结论并归档。',
+      bodySource: 'user', applicableWhen: ['提交正式报告前'] });
+    const result = await service.executeOldContentPlan(uid, plan.id);
+    expect(result.plan.status).toBe('applied');
+    expect(await assets.readAbilityAsset(uid, 'asset-a')).toMatchObject({ version: '2',
+      statement: '报告提交前核对来源、写结论并归档。' });
+  });
+
   it('finalizes the old plan and the new suggestion in two durable phases', async () => {
     await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
     const candidate = await createNightlyCandidateFixture(uid, {

@@ -425,7 +425,20 @@
         ? `<p class="note">${esc(T('cognition.old_content_plan_target', '合并目标：{target}', { target: assetTitle(item.targetAssetId) }))}</p>` : '';
       const merged = item.merged?.statement
         ? `<details><summary>${esc(T('cognition.old_content_plan_merged_body', '查看合并后的正文'))}</summary><div class="content-text">${esc(item.merged.statement)}</div></details>` : '';
-      return `<li>${control || `<strong>${esc(actionLabel[action] || action)}</strong> ${esc(assetNames(item.assetIds))}`}${target}<p>${esc(item.reason)}</p>${merged}${reviewDetail(item.itemId)}${receiptNote(item.itemId)}</li>`;
+      const mergedSource = item.merged?.bodySource === 'user'
+        ? `<p class="note">${esc(T('cognition.old_content_plan_merge_body_user', '已由你修改'))}</p>` : '';
+      // The user can fix the model's merged wording before it is applied;
+      // the host still validates the text and records it as user-authored.
+      const mergeEdit = item.merged && action === 'merge' && item.state !== 'excluded'
+        && plan && ['needs_review', 'ready', 'blocked'].includes(plan.status)
+        ? `<details class="details"><summary>${esc(T('cognition.old_content_plan_edit_merge', '编辑合并正文'))}</summary>
+          ${window.uiTextarea({ id: `ca-old-merge-${planId}-${item.itemId}`, className: 'ca-old-content-merge-body',
+            value: item.merged.statement, attrs: { rows: 3, 'data-old-content-merge-body': item.itemId,
+              'aria-label': T('cognition.old_content_plan_edit_merge_label', '合并后的正文') } })}
+          <div class="actions">${btn(T('cognition.old_content_plan_edit_merge_save', '保存正文'), 'old-content-edit-merge-save', {
+            id: planId, small: true, primary: true, data: { 'item-id': item.itemId },
+          })}</div></details>` : '';
+      return `<li>${control || `<strong>${esc(actionLabel[action] || action)}</strong> ${esc(assetNames(item.assetIds))}`}${target}<p>${esc(item.reason)}</p>${merged}${mergedSource}${mergeEdit}${reviewDetail(item.itemId)}${receiptNote(item.itemId)}</li>`;
     }).join('');
     const unresolvedRows = (plan?.unresolved || []).map(item => {
       const resolved = item.resolution && item.resolution !== 'keep'

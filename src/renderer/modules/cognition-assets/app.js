@@ -25,6 +25,7 @@
     'old-content-item-keep', 'old-content-keep-unresolved',
     'old-content-unresolved-keep', 'old-content-unresolved-archive', 'old-content-unresolved-merge',
     'old-content-plan-keep-unresolved', 'old-content-plan-execute', 'old-content-plan-undo',
+    'old-content-edit-merge-save',
     'old-content-finalize-old', 'old-content-finalize-retry',
 
     'asset-action', 'asset-recommend-ack', 'select-asset-version', 'delete-asset-version',
@@ -304,6 +305,11 @@
           case 'old-content-unresolved-merge': await A.resolveOldContentUnresolved(id, el.dataset.itemId,
             { kind: 'merge', targetAssetId: el.dataset.target }); break;
           case 'old-content-plan-keep-unresolved': await A.keepOldContentUnresolvedByPlan(id); break;
+          case 'old-content-edit-merge-save': {
+            const draft = el.closest('details')?.querySelector('[data-old-content-merge-body]');
+            await A.editOldContentMergeBody(id, el.dataset.itemId, draft?.value ?? '');
+            break;
+          }
           case 'old-content-finalize-old': await A.finalizeOldContentOnly(id); break;
           case 'old-content-finalize-retry': await A.retryOldContentNew(id); break;
           case 'old-content-plan-undo': await A.undoOldContentPlan(id); break;

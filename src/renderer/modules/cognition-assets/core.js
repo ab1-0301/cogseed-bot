@@ -2195,6 +2195,31 @@
       NS.notify();
       return result?.plan;
     },
+    /** Merge bodies come from the model; a person can rewrite the wording before
+     *  executing. The host re-validates and marks the body as user-authored. */
+    async editOldContentMergeBody(planId, itemId, statement) {
+      const plan = store.oldContentPlanDetails?.[planId]?.plan;
+      const item = (plan?.items || []).find(row => row.itemId === itemId);
+      if (!plan?.id || !item)
+        throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
+      const next = String(statement || '').trim();
+      if (!next) {
+        toast(T('cognition.old_content_plan_edit_merge_empty', '合并正文不能为空。'), 'warning');
+        return null;
+      }
+      if (next === item.merged?.statement) {
+        toast(T('cognition.old_content_plan_edit_merge_unchanged', '合并正文没有变化。'));
+        return null;
+      }
+      const result = await api.call('recall.oldContent.plan.update', {
+        planId, expectedRevision: plan.revision, ops: [{ op: 'edit_merge_body', itemId, statement: next }],
+      });
+      applyOldContentPlanResult(result?.plan);
+      await loadBlocks(['oldContentPlans', 'candidates'], true);
+      NS.notify();
+      toast(T('cognition.old_content_plan_edit_merge_saved', '合并正文已更新，将按这段内容执行。'));
+      return result?.plan;
+    },
     async resolveOldContentUnresolved(planId, itemId, resolution) {
       const plan = store.oldContentPlanDetails?.[planId]?.plan;
       if (!plan?.id) throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
