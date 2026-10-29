@@ -191,6 +191,7 @@
           // 不新增 tab。assetView 必须进 router.go 的归一化白名单，否则被丢弃。
           case 'asset-view': router.go(id === 'tree' ? { name: 'tree' } : { name: 'overview', assetView: id === 'catalog' ? 'catalog' : '' }); break;
           case 'go-review': router.go({ name: 'activity' }); break;
+          case 'go-processed': router.go({ name: 'activity', activityView: 'done', activityDone: '1' }); break;
           case 'go-run-review': {
             const runId = S.captureStats?.sweep?.receipt?.runId;
             if (runId) router.go({ name: 'activity', activityRunId: String(runId) });

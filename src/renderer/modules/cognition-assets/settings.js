@@ -78,19 +78,17 @@
     const status = autoApprovalSaving ? T('cognition.settings_auto_confirmation_saving', '保存中…') : !known
       ? T('cognition.settings_policy_unknown', '状态未知') : on
         ? T('cognition.settings_discovery_allowed', '允许') : T('cognition.settings_auto_confirmation_off', '需逐条确认');
-    const flowNote = NS.store.captureSettings?.autoApproval === true && supported
-      ? T('cognition.settings_nightly_auto_review_hint', '符合自动确认规则的完整建议保存后进入“已处理”；其余完整建议留在“需要关注”，由你决定。')
-      : T('cognition.settings_nightly_review_hint', '完整建议进入“需要关注”，由你确认后保存到“我的认知”。');
     return settingCard({
       title: T('cognition.settings_auto_confirmation_title', '自动确认'),
+      hint: T('cognition.settings_auto_confirmation_hint', '依据完整、范围明确且无冲突的更新可自动保存；结构变化、冲突和不确定内容仍需你确认。'),
       controls: `${window.uiStatusPill({ label: status, tone: on ? 'success' : 'neutral' })}${window.uiSwitch({
         label: T('cognition.settings_auto_confirmation_switch', '允许自动确认'), checked: on,
         disabled: !supported || autoApprovalSaving, attrs: { 'data-act': 'auto-approval-toggle' },
       })}`,
-      bodyHtml: `<p class="note">${esc(T('cognition.settings_auto_confirmation_hint', '默认关闭。开启后，原文依据完整、范围明确且无冲突的认知和 A/R 更新可自动保存；T 结构变化、冲突和不确定内容仍需人工确认。'))}</p>
-        <p class="note">${esc(T('cognition.settings_auto_confirmation_history', '自动保存也会留下处理依据、来源和版本；可在认知生长的“已处理”查看，再到认知详情修改、暂停或撤回。'))}</p>
-        ${known && !supported ? `<p class="note" role="status">${esc(T('cognition.settings_auto_confirmation_unavailable', '当前运行版本尚不支持自动确认；请保持逐条确认。'))}</p>` : ''}
-        <p class="note">${esc(flowNote)}</p>`,
+      bodyHtml: `<div class="ca-auto-actions"><p>${esc(T('cognition.settings_auto_confirmation_history', '自动保存会保留依据、来源和版本，可在“已处理”里修改、暂停或撤回。'))}</p>${window.uiButton({
+        label: T('cognition.settings_view_processed', '查看已处理 →'), role: 'ghost', className: 'ca-link-btn',
+        attrs: { 'data-act': 'go-processed' },
+      })}</div>${known && !supported ? `<p class="note" role="status">${esc(T('cognition.settings_auto_confirmation_unavailable', '当前运行版本尚不支持自动确认；请保持逐条确认。'))}</p>` : ''}`,
     });
   }
 
@@ -370,9 +368,6 @@
     const selected = candidates();
     const models = effectiveModels();
     const blocked = saving || Boolean(NS.store.captureModelError) || !NS.store.captureSettings;
-    const button = (key, fallback, act, disabled = blocked) => window.uiButton({
-      label: T(key, fallback), size: 'sm', disabled, attrs: { 'data-act': act },
-    });
     const rows = models.map((item, index) => {
       const identity = modelIdentity(item);
       const role = index === 0 ? T('cognition.settings_model_role_first', '首选')
@@ -387,9 +382,9 @@
           },
         })
         : `<span class="ca-model-rank" aria-hidden="true">${index + 1}</span>`;
-      const remove = selected.length ? window.uiIconButton({
-        icon: 'x', label: `${T('cognition.settings_nightly_model_remove', '移除')} · ${identity.title}`, size: 'sm', disabled: blocked,
-        attrs: { 'data-act': 'nightly-model-remove', 'data-index': String(index) },
+      const remove = selected.length ? window.uiButton({
+        label: '×', role: 'ghost', className: 'ca-model-x', disabled: blocked,
+        attrs: { 'data-act': 'nightly-model-remove', 'data-index': String(index), 'aria-label': `${T('cognition.settings_nightly_model_remove', '移除')} · ${identity.title}` },
       }) : '';
       const note = modelNote(item);
       return `<li class="ca-model-row" data-model-sort-index="${index}"${sortable ? ' draggable="true"' : ''}>${rank}<span class="ca-model-copy"><strong>${esc(identity.title)}</strong><span>${esc(identity.provider)}</span>${note ? `<span class="ca-model-note">${esc(note)}</span>` : ''}</span><span class="ca-model-trailing">${window.uiStatusPill({ label: role, tone: index === 0 && selected.length ? 'success' : 'neutral' })}${remove}</span></li>`;
@@ -405,13 +400,17 @@
       disabled: blocked || catalog.status !== 'ready' || !catalog.models.length || models.length >= 32,
       attrs: { 'data-act': 'nightly-model-add', 'aria-haspopup': 'dialog' },
     });
-    const mode = T(selected.length ? 'cognition.settings_nightly_model_custom' : 'cognition.settings_nightly_model_system',
-      selected.length ? '使用夜间专用顺序' : '跟随系统首个模型');
     return `<section class="ca-run-panel" data-settings-models${saving ? ' aria-busy="true"' : ''}>
       <div class="ca-run-panel-head"><div class="ca-run-panel-title"><span class="ca-run-panel-icon" aria-hidden="true">${window.uiIconHtml('cpu')}</span><h4>${esc(T('cognition.settings_model_title', '模型顺序'))}</h4></div><p class="ca-run-panel-meta">${esc(T('cognition.settings_model_order_hint', '首选失败时按顺序尝试备用'))}</p></div>
       ${rows ? `<ol class="ca-model-list">${rows}</ol>` : ''}
       ${add}
-      <div class="ca-run-panel-foot"><p class="note">${esc(mode)} · ${esc(T('cognition.settings_model_drag_hint', '拖动模型行可调整顺序。'))}</p><div class="ca-run-acts">${catalog.status === 'error' ? button('cognition.settings_nightly_model_retry', '重试读取', 'nightly-model-retry', saving) : ''}${selected.length ? button('cognition.settings_nightly_model_reset', '恢复跟随系统', 'nightly-model-reset') : ''}</div></div>
+      <div class="ca-run-panel-foot"><p class="note">${esc(T('cognition.settings_model_drag_hint', '拖动模型行可调整顺序。'))}</p><div class="ca-model-footer">${catalog.status === 'error' ? window.uiButton({
+        label: T('cognition.settings_nightly_model_retry', '重试读取'), role: 'ghost', className: 'ca-link-btn', disabled: saving,
+        attrs: { 'data-act': 'nightly-model-retry' },
+      }) : ''}${selected.length ? window.uiButton({
+        label: T('cognition.settings_nightly_model_reset', '恢复跟随系统'), role: 'ghost', className: 'ca-link-btn', disabled: blocked,
+        attrs: { 'data-act': 'nightly-model-reset' },
+      }) : ''}</div></div>
       ${state ? `<p class="note" role="status">${esc(state)}</p>` : ''}
       ${saving ? `<p class="note" role="status">${esc(T('cognition.settings_nightly_model_saving', '正在保存…'))}</p>` : ''}
     </section>`;
@@ -669,7 +668,7 @@
           <p class="ca-run-read">${esc(T('cognition.settings_window_next_label', '下次运行'))} <b data-window-next>${esc(next)}</b></p>
           <p class="ca-run-note">${esc(T('cognition.settings_window_rule', '应用需保持运行，错过窗口不补扫；修改从下一轮生效。'))}</p>
           <div class="ca-run-acts">${window.uiButton({
-            label: T('cognition.settings_window_reset', '恢复默认'), size: 'sm', disabled,
+            label: T('cognition.settings_window_reset', '恢复默认'), role: 'ghost', className: 'ca-link-btn', disabled,
             attrs: { 'data-act': 'nightly-window-reset' },
           })}${window.uiButton({
             label: windowSaving ? T('cognition.settings_window_saving', '保存中…') : T('cognition.settings_window_save', '保存'),

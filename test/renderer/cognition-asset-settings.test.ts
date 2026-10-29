@@ -83,7 +83,7 @@ describe('资产设置只承接夜间发现', () => {
     expect(html).toContain('data-act="nightly-toggle"');
     expect(html).toMatch(/<button[^>]*disabled[^>]*data-act="auto-approval-toggle"/);
     for (const action of ['auto-approval-boundary', 'run-maintenance', 'open-cleanup']) expect(html).not.toContain(`data-act="${action}"`);
-    expect(html).toContain('完整建议进入');
+    expect(html).toContain('查看已处理');
     expect(html).not.toContain('旧记忆迁移');
   });
   it('页面顺序为夜间发现、最近运行、自动确认、运行设置，窗口与模型常驻可见', () => {
@@ -318,7 +318,7 @@ describe('设置不再触发旧迁移或自动批准流程', () => {
 describe('自动确认设置的真实页面闭环', () => {
   it('默认关闭；只有运行能力明确支持才允许开启，读取失败不伪装为已开启', () => {
     const defaultHtml = settingsHtml();
-    expect(defaultHtml).toContain('默认关闭');
+    expect(defaultHtml).toContain('依据完整、范围明确');
     expect(defaultHtml).toMatch(/aria-checked="false"[^>]*data-act="auto-approval-toggle"/);
     expect(defaultHtml).not.toMatch(/disabled[^>]*data-act="auto-approval-toggle"/);
     const missing = settingsHtml({ captureCapabilities: null, captureSettings: { autoApproval: true } });
@@ -328,8 +328,8 @@ describe('自动确认设置的真实页面闭环', () => {
     expect(error).toMatch(/aria-checked="false"[^>]*disabled[^>]*data-act="auto-approval-toggle"/);
     const enabled = settingsHtml({ captureSettings: { autoApproval: true } });
     expect(enabled).toMatch(/aria-checked="true"[^>]*data-act="auto-approval-toggle"/);
-    expect(enabled).toContain('其余完整建议留在');
-    expect(enabled).toContain('T 结构变化、冲突和不确定内容仍需人工确认');
+    expect(enabled).toContain('可在“已处理”里修改、暂停或撤回');
+    expect(enabled).toContain('结构变化、冲突和不确定内容仍需你确认');
   });
   it('开启需说明确认范围，取消不写入，重复点击不会产生两次授权', async () => {
     const { NS, policy, confirmUser, updateCaptureSettings } = setup();
@@ -424,11 +424,11 @@ describe('夜间模型条目与选择弹窗', () => {
     await h.policy.loadModels();
     const html = h.policy.modelControls();
     expect(h.invoke).toHaveBeenCalledExactlyOnceWith('recall.captures.settings.get', {});
-    expect(html).toContain('跟随系统首个模型');
+    expect(html).toContain('拖动模型行可调整顺序');
     expect(html).toContain('<strong>First</strong>');
     expect(html).not.toContain('<strong>Second</strong>');
     expect(html).not.toContain('<strong>Gone</strong>');
-    expect(html.indexOf('添加模型')).toBeGreaterThan(html.indexOf('One · First'));
+    expect(html.indexOf('添加模型')).toBeGreaterThan(html.indexOf('<strong>First</strong>'));
     expect(html).not.toContain('<select');
     expect(html).not.toContain('设为首选模型');
     for (const act of ['nightly-model-up', 'nightly-model-down', 'nightly-model-remove', 'nightly-model-reset']) expect(html).not.toContain(`data-act="${act}"`);

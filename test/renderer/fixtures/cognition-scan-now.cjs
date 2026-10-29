@@ -95,7 +95,7 @@ app.whenReady().then(async () => {
     await js(`(async () => { await loadRendererFeature('recall'); CogAssets.router.go({ name: 'settings' }); setView('recall'); await CogAssets.loadRoute(); })()`);
     await until(`${button} && !${button}.disabled`);
     await check('no separate saved-content switch', `!document.querySelector('[data-act="stock-organization-toggle"]')`);
-    await check('discovery describes the whole workflow', `document.querySelector('.ca-settings-page').textContent.includes('包括内容合并与拆分')`);
+    await check('discovery describes the whole workflow', `document.querySelector('.ca-settings-page').textContent.includes('没有新内容时，巡检已有认知与本体')`);
     const discoverySwitch = `document.querySelector('[data-act="nightly-toggle"]')`;
     await js(`${discoverySwitch}.click()`);
     await until(`${button}.disabled && ${discoverySwitch}.getAttribute('aria-checked') === 'false'`);
@@ -117,7 +117,7 @@ app.whenReady().then(async () => {
     pushStats({ ok: true, sweep: { phase: 'organizing', stock: { total: 2, checked: 1, proposed: 1, saved: 0, remaining: 1, noChange: 0, insufficient: 0 } }, budget: { windowKey: '2026-01-01', recorded: true, calls: 2, inputChars: 200, reportedTokens: 40, unknownUsageCalls: 0, stock: { calls: 2 }, failureGuard: { held: false, consecutiveFailures: 0, limit: 3 } }, runtime: { running: true, startedAt: '2026-01-01T01:00:00Z' } });
     finishScan({ ok: true, ran: true });
     await until(`${button}.disabled && ${button}.textContent.includes('扫描中')`);
-    await check('stock progress is visible', `document.querySelector('.ca-settings-page').textContent.includes('检查 1/2')`);
+    await check('running shows phase progress', `document.querySelector('.ca-run-phases') && document.querySelector('.ca-run-progress-top')?.textContent.includes('巡检')`);
     await screenshot('scan-running-desktop');
     await js(`document.querySelector('[data-act="nightly-scan-stop"]').click()`);
     await until(`!${button}.disabled && document.querySelector('.ca-settings-page').textContent.includes('本次停止')`);

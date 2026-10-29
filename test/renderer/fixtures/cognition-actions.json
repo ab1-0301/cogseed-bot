@@ -65,6 +65,13 @@
       "pending": false
     },
     {
+      "act": "go-processed",
+      "module": "cognition-assets",
+      "ipc": null,
+      "write": false,
+      "pending": false
+    },
+    {
       "act": "go-configure-model",
       "module": "cognition-assets",
       "ipc": null,
