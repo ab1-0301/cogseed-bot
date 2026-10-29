@@ -9,7 +9,12 @@ const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cognition-scan-now-'));
 app.setPath('userData', path.join(temporary, 'electron'));
 const table = JSON.parse(fs.readFileSync(path.join(root, 'src/renderer/locales/zh.json'), 'utf8'));
 let completeBoot, finishScan, scanCalls = 0, stopCalls = 0;
-let settings = { enabled: true, autoApproval: false, nightlyStart: '01:00', nightlyEnd: '05:00' };
+let settings = { enabled: true, autoApproval: false, nightlyStart: '01:00', nightlyEnd: '05:00',
+  modelCandidates: [{ provider: 'synthetic-one', model: 'glm-5.2' }, { provider: 'synthetic-two', model: 'gpt-5.1' }] };
+const modelSelection = { configured: [
+  { provider: 'synthetic-one', model: 'glm-5.2', label: '智谱 · glm-5.2', available: true, configured: true },
+  { provider: 'synthetic-two', model: 'gpt-5.1', label: 'OpenAI · gpt-5.1', available: true, configured: true },
+] };
 let stats = { ok: true, sweep: {}, runtime: { running: false } };
 const bootReady = new Promise(resolve => { completeBoot = resolve; });
 ipcMain.handle('cogseed.env', () => ({ ok: true, platform: process.platform, isDev: true }));
@@ -25,7 +30,7 @@ ipcMain.handle('cogseed.invoke', async (_event, { channel, payload }) => {
   }
   if (channel === 'recall.captures.settings.get') return { ok: true,
     settings,
-    capabilities: { autoApproval: true }, modelSelection: { configured: [] }, model: { channel: 'cli' } };
+    capabilities: { autoApproval: true }, modelSelection, model: { channel: 'cli' } };
   if (channel === 'recall.captures.settings.update') { settings = { ...settings, ...payload }; return { ok: true, settings }; }
   if (channel === 'recall.captures.sweep.stop') { stopCalls++; stats = { ...stats, runtime: { running: false }, sweep: { ...stats.sweep, phase: 'stopped' } }; return { ok: true, stopped: true }; }
   if (channel === 'recall.captures.stats') return stats;
@@ -120,9 +125,16 @@ app.whenReady().then(async () => {
     pushStats({ ok: true, sweep: { lastResult: { finishedAt: '2026-01-01T01:01:00Z', scanned: 1, queued: 0, failed: 0 } }, runtime: { running: false } });
     await until(`!${button}.disabled`);
 
+    await js(`(async () => { document.querySelector('#ca-settings-run').scrollIntoView({ block: 'start', behavior: 'instant' });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); })()`);
+    await screenshot('scan-run-settings-desktop');
+
     // Resize this hidden synthetic window, never the user's running instance.
     window.setSize(900, 760);
     await screenshot('scan-settings-narrow');
+    await js(`(async () => { document.querySelector('#ca-settings-run').scrollIntoView({ block: 'start', behavior: 'instant' });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); })()`);
+    await screenshot('scan-run-settings-narrow');
     await settled();
     await js(`${button}.focus()`);
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
