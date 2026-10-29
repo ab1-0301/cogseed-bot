@@ -1505,7 +1505,8 @@ describe('the sole nightly cognition pipeline', () => {
     mocks.runModel.mockResolvedValue(answer({ ...positive, evidence: [{ messageId: 'a1', quote: 'Always keep decisions traceable.' }] }));
     const result = await capture.runRecallCapture(USER, (await records())[0].id);
     expect(result).toMatchObject({ status: 'failed', visibility: 'internal', errorCode: 'value_judgment_failed' });
-    expect(mocks.runModel).toHaveBeenCalledTimes(1);
+    // Contract errors earn one bounded repair retry; extraction still never starts.
+    expect(mocks.runModel).toHaveBeenCalledTimes(2);
     expect(capture.captureBucket(result)).toBe('silent');
   });
   it('submits all complete long messages beyond the former limits before value judgment', async () => {
