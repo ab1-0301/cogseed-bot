@@ -33,8 +33,9 @@
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ui-status-pill--attention { background: #FBF3E1; border-color: #EDDDB6; color: #8A6418; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ui-status-pill--critical { background: #FBEDEA; border-color: #EBCFCB; color: #A0473F; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ui-status-pill.ca-pill-run { background: #EDF4FE; border-color: #D4E3F7; color: #2F5E9E; }
-#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ui-switch { width: 36px; height: 21px; min-height: 0; flex: 0 0 auto; }
-#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ui-switch .ui-switch__knob { width: 15px; height: 15px; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ui-switch { width: 36px; height: 21px; min-height: 0; padding: 0; flex: 0 0 auto; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ui-switch::before { content: none; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ui-switch .ui-switch__knob { left: 2px; top: 2px; width: 15px; height: 15px; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ui-switch.is-on .ui-switch__knob { transform: translateX(15px); }
 
 /* 自动确认：一行说明加“查看已处理”。 */
@@ -111,11 +112,15 @@
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-panel-title h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: #19291F; white-space: nowrap; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-panel-meta { margin: 0; color: #8B978D; font-size: 11px; text-align: right; white-space: nowrap; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-lines { display: grid; gap: 10px; margin-top: 13px; }
-#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-line { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 32px; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-line { display: flex; align-items: center; gap: 18px; min-height: 32px; }
+/* 控制留在左侧，派生状态与操作收成右侧一组，避免中间浮着两段孤立的字。 */
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-fields + .ca-run-read,
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-read:first-child + .ca-run-note { margin-left: auto; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-acts { margin-left: 0; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-fields { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-field { display: flex; align-items: center; gap: 6px; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-field > span { color: #8B978D; font-size: 11.5px; white-space: nowrap; }
-#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-field .ui-input { width: 96px; height: 32px; padding: 0 9px; border: 1px solid #E4EBE3; border-radius: 8px; background: #fff; font-size: 12.5px; color: #19291F; font-variant-numeric: tabular-nums; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-field .ui-input { width: 96px; height: 32px; padding: 0 9px; border: 1px solid #E4EBE3; border-radius: 8px; background: #fff; font-size: 12.5px; color: #19291F; font-variant-numeric: tabular-nums; accent-color: #2F6B4A; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-field .ui-input:focus { outline: none; border-color: #2F6B4A; box-shadow: 0 0 0 3px rgba(47, 107, 74, .08); }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-to { color: #8B978D; font-size: 11.5px; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-read { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; color: #8B978D; font-size: 11.5px; white-space: nowrap; }
@@ -218,6 +223,8 @@
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-panel-head { flex-wrap: wrap; }
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-panel-meta { max-width: none; text-align: start; }
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-line { flex-direction: column; align-items: stretch; }
+  #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-fields + .ca-run-read,
+  #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-read:first-child + .ca-run-note { margin-left: 0; }
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-acts { justify-content: flex-end; }
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-model-row { display: flex; flex-wrap: wrap; }
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-model-trailing { margin-inline-start: auto; }
