@@ -861,6 +861,7 @@ describe('CogSeed IPC service › native run working directory (A2/A3)', () => {
     const input = startCogSeedTask.mock.calls[0][1] as { workingDir?: string };
     expect(input.workingDir).toBeTruthy();
     // A3: one directory per run, under the user's workspace — a plain folder, no Git.
-    expect(String(input.workingDir)).toMatch(/\/runs\/req-a23$/);
+    // 用 path.sep 拼同一段后缀：硬编码 `/runs/...` 在 win32 的 `...\runs\req-a23` 上不匹配。
+    expect(String(input.workingDir).endsWith(`${path.sep}runs${path.sep}req-a23`)).toBe(true);
   });
 });

@@ -392,7 +392,9 @@ describe('CogSeed Runtime protocol normalization', () => {
     expect(result.request.writable_roots).toEqual(expect.arrayContaining([workDir]));
     expect(result.request.writable_roots?.length).toBeGreaterThan(1);
     expect(result.request.workspace_root).toBe(workDir);
-    expect(result.request.protected_paths).toContain(`${workDir}/.git`);
+    // 生产侧（protocol.ts）用 path.join(workspaceRoot, '.git') 生成默认保护路径，
+    // 断言必须同源拼：硬编码 `${workDir}/.git` 在 win32 上是 `\` 分隔，永不相等。
+    expect(result.request.protected_paths).toContain(path.join(workDir, '.git'));
   });
 
   it('carries explicit workspace identity, temp roots and protected paths', () => {

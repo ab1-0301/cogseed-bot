@@ -22,6 +22,11 @@ afterEach(() => {
   vi.restoreAllMocks();
   if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previousRoot;
+  // `system-alias` 用例把一个 junction 指向 OS 临时根（win32 没有 symlink 语义时
+  // 的别名形态）。递归删除一旦走进这个 reparse point，就会在 root 本身上报
+  // 「The name of the file cannot be resolved by the system」——清理阶段失败，
+  // 与用例结论无关。先摘链接，让递归删除只处理本用例自己的树。
+  try { fs.unlinkSync(path.join(root, 'system-alias')); } catch { /* 未创建 / 已摘除 */ }
   fs.rmSync(root, { recursive: true, force: true });
 });
 

@@ -51,7 +51,14 @@ function bootstrapBeforeApp(options: { packaged?: boolean; lock?: string; env?: 
   const identity = require('../../../src/main/identity-contract.cjs');
   let selected: string | undefined;
   const env = { ...options.env };
-  const proc = { env, versions: { electron: '41' }, resourcesPath: options.packaged ? '/Applications/CogSeed.app/Contents/Resources' : `${root}/node_modules/electron/dist/CogSeed [Messaging].app/Contents/Resources`, argv: ['electron', root, ...(options.args || [])], stderr: { write() {} } };
+  // bootstrap.cjs 用 detectPackagedRuntime() 判定「打包 / 源码」：
+  // `!resourcesPath.includes(`${path.sep}node_modules${path.sep}electron${path.sep}`)`。
+  // 硬编码 `${root}/node_modules/...` 在 win32 上拼出的是 `…\…/node_modules/…`
+  // （混合分隔），永远不含 `\node_modules\electron\` → 源码运行被判成打包运行，
+  // 于是走到 packaged 的 variant 闸门（invalid runtime variant / only the main …）。
+  // 必须用 path.join 拼同一形状，判定才跨平台成立。
+  const sourceResources = path.join(root, 'node_modules', 'electron', 'dist', 'CogSeed [Messaging].app', 'Contents', 'Resources');
+  const proc = { env, versions: { electron: '41' }, resourcesPath: options.packaged ? '/Applications/CogSeed.app/Contents/Resources' : sourceResources, argv: ['electron', root, ...(options.args || [])], stderr: { write() {} } };
   let error = '';
   try {
     vm.runInNewContext(code, { process: proc, __dirname: root, require(id: string) {
@@ -104,6 +111,26 @@ bash "$1" "$2"
   return { dir, runLog, run };
 }
 
+/**
+ * 只有 POSIX 宿主能表达的执行环境（不是产品行为差异）。
+ *
+ * 这一组用例驱动的是 POSIX 启动器本身：用 fake `uname` 把宿主伪装成 Darwin/Linux，
+ * 再用 fake `open` / `npm` / `ps` shim 拦住真实的 Electron 启动。win32 上跑脚本的
+ * bash 是 Git Bash(MSYS)：
+ *   - argv 交给 native 程序前会被路径改写（`/tmp/x` → `C:/x`），所以启动器传出的
+ *     APP_DIR 与 Node 看到的 `C:\...` 永远不是同一个字符串；
+ *   - 没有 `open`，也没有 `ps -ax -o pid= -o command=`（MSYS 的 ps 直接报
+ *     `unknown option -- x`）；
+ *   - `node_modules/.bin/electron`、`*.app/Contents/MacOS/Electron` 这些目录形状
+ *     只是被 fixture 造出来的，Windows 的等价物是 `.cmd` shim。
+ * 继续在 win32 上跑只会变成「被测路径根本没被执行到」的假红。Windows 启动器是
+ * run.cmd，由 test/main/util/runtime-launcher.test.ts 的 runIf(win32) 用例覆盖。
+ *
+ * 本文件其余用例不受影响：runtime-pids.sh 的纯字符串判定、bootstrap 身份闸门、
+ * source-launch.cjs 配置都在所有平台继续跑。
+ */
+const POSIX_LAUNCHER_ONLY = process.platform === 'win32';
+
 describe('owned source launch boundary', () => {
   it.each(['cogseed', 'messaging'])('gateway PID matching requires the first node executable and immediate owned entrypoint for %s', variant => {
     const dir = '/tmp/owned checkout';
@@ -127,7 +154,7 @@ describe('owned source launch boundary', () => {
     }
   });
 
-  it.each([['Darwin', 'cogseed'], ['Darwin', 'messaging'], ['Linux', 'cogseed'], ['Linux', 'messaging']])('fallback uses an absolute application entry on %s for %s with debugging off or on', (platform, variant) => {
+  it.skipIf(POSIX_LAUNCHER_ONLY).each([['Darwin', 'cogseed'], ['Darwin', 'messaging'], ['Linux', 'cogseed'], ['Linux', 'messaging']])('fallback uses an absolute application entry on %s for %s with debugging off or on', (platform, variant) => {
     const dir = fixture(variant);
     fs.writeFileSync(path.join(dir, 'fake-bin/uname'), `#!/bin/sh\necho ${platform}\n`, { mode: 0o755 });
     const appName = variant === 'messaging' ? 'CogSeed [Messaging]' : 'CogSeed';
@@ -216,7 +243,7 @@ describe('owned source launch boundary', () => {
     expect(result.stdout.trim().split('\n')).toEqual(['200']);
   });
 
-  it.each(['cogseed', 'messaging'])('launches the package-locked %s bundle with explicit loopback debugging', variant => {
+  it.skipIf(POSIX_LAUNCHER_ONLY).each(['cogseed', 'messaging'])('launches the package-locked %s bundle with explicit loopback debugging', variant => {
     const dir = fixture(variant);
     const result = launch(dir, { COGSEED_DEV_CDP_PORT: '9223', COGSEED_DEV_INSPECT_PORT: '9233', COGSEED_HUB_API_BASE: 'http://127.0.0.1:4312', COGSEED_API_BASE_URL: 'https://api.example.test' });
     expect(result.status, result.stderr).toBe(0);
@@ -235,7 +262,7 @@ describe('owned source launch boundary', () => {
     expect(record.args).toContain('COGSEED_SOURCE_RUNTIME_VARIANT=');
   });
 
-  it('defaults debugging off and rejects unsafe debug configuration before launch', () => {
+  it.skipIf(POSIX_LAUNCHER_ONLY)('defaults debugging off and rejects unsafe debug configuration before launch', () => {
     const dir = fixture('cogseed');
     const normal = launch(dir);
     expect(normal.status, normal.stderr).toBe(0);
@@ -343,7 +370,7 @@ describe('owned source launch boundary', () => {
     expect(first.stdout.trim().split('\n')[2]).not.toBe(second.stdout.trim().split('\n')[2]);
   });
 
-  it.each(['cogseed', 'messaging'])('restart stop protects other checkouts, variants, tests and port owners for %s', variant => {
+  it.skipIf(POSIX_LAUNCHER_ONLY).each(['cogseed', 'messaging'])('restart stop protects other checkouts, variants, tests and port owners for %s', variant => {
     const { dir, run } = restartFixture(variant, true);
     const result = run('stop');
     expect(result.status, result.stderr).toBe(0);
@@ -352,7 +379,7 @@ describe('owned source launch boundary', () => {
     expect(fs.existsSync(path.join(dir, 'started'))).toBe(false);
   });
 
-  it.each(['cogseed', 'messaging'])('restart start requires an owned main process rather than an orphan gateway for %s', variant => {
+  it.skipIf(POSIX_LAUNCHER_ONLY).each(['cogseed', 'messaging'])('restart start requires an owned main process rather than an orphan gateway for %s', variant => {
     const { dir, runLog, run } = restartFixture(variant, false);
     const result = run('start');
     expect(result.status, result.stderr).toBe(0);

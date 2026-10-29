@@ -20,7 +20,13 @@ import path from 'node:path';
 
 const root = path.join(__dirname, '../..');
 const lib = path.join(root, 'scripts/lib/runtime-pids.sh');
-const appDir = root;
+// 匹配器本身是 POSIX 形状的：主进程只在命令以
+// `/*/node_modules/electron/dist/<App>.app/Contents/MacOS/Electron ` 开头时命中，
+// 嵌套 worktree 同样以 `/` 锚定（scripts/lib/runtime-pids.sh 的 `/*/` case 分支）。
+// win32 的真实 checkout 是 `D:\...`，这个匹配域本来就不包含它（该脚本也不是
+// Windows 的启动路径），拿真实根目录当 app_dir 只会让两组 case 分支都落空。
+// 用与 mac/linux checkout 同形的假根目录钉住纯字符串匹配语义。
+const appDir = '/Users/runner/work/cogseed/cogseed';
 const exe = `${appDir}/node_modules/electron/dist/CogSeed.app/Contents/MacOS/Electron`;
 const nested = `${appDir}/.worktrees/perf-response-output`;
 
