@@ -213,17 +213,23 @@ async function seed() {
     storeBytes: fs.statSync(load('features/cognition_kernel/store.ts').cognitionStorePath(uid)).size, usageBytes: fs.statSync(usageFile).size };
 }
 async function point(selector) {
-  // scrollIntoView 只排队滚动，而且 sticky 的筛选摘要会盖住行的一部分：同一任务里
-  // 立刻用中心点命中测试，长列表上就会误报「Control is occluded」。这里按「候选点 +
-  // 推动最近的滚动祖先」收敛，取第一个真正命中的点；全部失败才报错，并带上命中节点。
+  // 可点区域必须夹到「行的矩形 ∩ 视口」里：表格有 4 列且会横向滚动，行的矩形比
+  // 可视区宽时「行中心」会落到右侧详情列上，命中测试就会把一次正常点击误判成
+  // 「Control is occluded: ... (hit=ca-library-scope)」。滚动同样要等帧，sticky
+  // 的筛选摘要会盖住行的一部分，所以按候选点收敛并推动最近的滚动祖先。
   const sel = JSON.stringify(selector);
   const probe = frac => js(`(() => {
     const el = document.querySelector(${sel}); if (!el) throw new Error('Missing control: ' + ${sel});
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
     const r = el.getBoundingClientRect();
-    const p = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height * ${frac}) };
+    const rect = { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth);
+    const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, innerHeight);
+    if (right - left < 8 || bottom - top < 8) return { rect, p: null, inside: false, hit: 'outside viewport' };
+    const p = { x: Math.round(left + (right - left) / 2), y: Math.round(top + (bottom - top) * ${frac}) };
     const hit = document.elementFromPoint(p.x, p.y);
-    return { p, inside: !!hit && el.contains(hit), hit: hit ? (hit.className || hit.tagName) : null }; })()`);
+    return { rect, p, inside: !!hit && el.contains(hit), hit: hit ? (hit.className || hit.tagName) : null };
+  })()`);
   const nudge = () => js(`(() => {
     const el = document.querySelector(${sel}); if (!el) return false;
     let scroller = el.parentElement;
@@ -233,14 +239,14 @@ async function point(selector) {
     return true; })()`);
   let last = null;
   for (let attempt = 0; attempt < 6; attempt++) {
-    for (const frac of [0.5, 0.35, 0.65]) {
+    for (const frac of [0.5, 0.3, 0.7]) {
       last = await probe(frac);
       if (last.inside) return last.p;
     }
     await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     if (!await nudge()) await js('new Promise(resolve => setTimeout(resolve, 60))');
   }
-  throw new Error('Control is occluded: ' + selector + ' (hit=' + (last && last.hit) + ')');
+  throw new Error('Control is occluded: ' + selector + ' (hit=' + (last && last.hit) + ', rect=' + JSON.stringify(last && last.rect) + ')');
 }
 async function click(selector) {
   const p = await point(selector);
