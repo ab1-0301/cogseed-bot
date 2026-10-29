@@ -8364,7 +8364,7 @@
   "cognition.prototype_context_excerpt": "Trecho da conversa de origem (para conferência)",
   "cognition.settings_recent_discovery": "Última verificação noturna",
   "cognition.settings_recent_run": "Execução recente",
-  "cognition.settings_overflow_title": "Ativos relacionados acima do limite",
+  "cognition.settings_overflow_title": "Precisa da sua decisão",
   "cognition.settings_overflow_hint": "Estas propostas se relacionam com conteúdo existente demais, por isso nenhuma sugestão foi criada automaticamente. Revise cada uma e combine o conteúdo relacionado em um item, ou mantenha todos. Esta página lê apenas nomes, versões e legibilidade.",
   "cognition.settings_overflow_pending_count": "{count} aguardando decisão",
   "cognition.settings_overflow_all_resolved": "Tudo resolvido",

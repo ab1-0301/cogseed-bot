@@ -293,7 +293,8 @@
       </li>`;
     }).join('');
     return settingCard({
-      title: T('cognition.settings_overflow_title', '关联超过上限'),
+      className: 'ca-decision-card',
+      title: T('cognition.settings_overflow_title', '需要你决定'),
       hint: T('cognition.settings_overflow_hint', '这些建议关联了过多已有内容，系统没有自动形成候选。逐项核对后，把相关内容合并到一条，或全部保留；本页只读取名称、版本和可读性。'),
       controls,
       bodyHtml: `${errorNote}${emptyError}<ul class="ca-overflow-list">${rows}</ul>`,

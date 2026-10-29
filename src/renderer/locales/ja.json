@@ -8364,7 +8364,7 @@
   "cognition.prototype_context_excerpt": "確認用の出典会話抜粋",
   "cognition.settings_recent_discovery": "最近の夜間スキャン",
   "cognition.settings_recent_run": "最近の実行",
-  "cognition.settings_overflow_title": "関連内容が上限を超えています",
+  "cognition.settings_overflow_title": "対応が必要",
   "cognition.settings_overflow_hint": "これらの提案は既存内容との関連が多すぎるため、候補は自動作成されていません。項目ごとに確認し、関連内容を1件に統合するか、すべて保持してください。このページは名前・バージョン・読み取り可否のみを取得します。",
   "cognition.settings_overflow_pending_count": "{count} 件が未決定",
   "cognition.settings_overflow_all_resolved": "すべて処理済み",

@@ -3206,7 +3206,7 @@
     const receiptBody = runningNow
       ? `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}${receiptActions}`
       : !lastResult
-        ? `${banner}${emptyHtml}`
+        ? `${banner}${banner ? '' : emptyHtml}`
         : `${banner}${metricsHtml}${tabsHtml}<div class="ca-run-pane" id="ca-run-pane">${paneHtml}</div><div class="ca-run-foot"><span class="ca-run-usage">${esc(budgetNote || '')}</span>${receiptActions}</div>`;
     const runtimeCard = NS.assetSettings.settingCard({
       id: 'ca-settings-recent-run',

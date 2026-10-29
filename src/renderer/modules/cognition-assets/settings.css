@@ -4,6 +4,8 @@
 #ca-root .ca-app .ca-settings-heading { margin: 0 0 var(--space-3); font-size: var(--font-size-4); font-weight: 600; color: var(--ca-ink2); }
 #ca-root .ca-app .ca-settings-cards { display: flex; flex-direction: column; gap: var(--space-4); }
 #ca-root .ca-app .ca-setting-card { padding: var(--space-5); max-width: none; }
+#ca-root .ca-app .ca-setting-card.ca-decision-card { border-color: var(--color-ca-amber-line); background: var(--ca-amber-bg); }
+#ca-root .ca-app .ca-decision-card .ca-setting-head-copy .tt { color: var(--ca-amber-ink); }
 #ca-root .ca-app .ca-setting-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
 #ca-root .ca-app .ca-setting-head-copy { flex: 1; min-width: 0; }
 #ca-root .ca-app .ca-setting-head-copy .note { margin-top: var(--space-2); }

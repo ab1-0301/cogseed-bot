@@ -71,11 +71,12 @@ function settingsRuntime(state: Record<string, unknown> = {}) {
   return { NS, window, api, calls, confirmUser, html: () => NS.__settingsView() as string };
 }
 
-describe('资产设置：关联超过上限区块', () => {
+describe('资产设置：需要你决定区块', () => {
   it('列出来源名称、版本、不可读标记和共享单选/按钮入口', () => {
     const { html } = settingsRuntime();
     const page = html();
-    expect(page).toContain('关联超过上限');
+    expect(page).toContain('需要你决定');
+    expect(page).toContain('ca-decision-card');
     expect(page).toContain('季度复盘');
     expect(page).toContain('目标条目');
     expect(page).toContain('v3');

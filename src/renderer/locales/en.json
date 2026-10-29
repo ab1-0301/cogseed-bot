@@ -10979,7 +10979,7 @@
   "cognition.prototype_context_excerpt": "Source conversation excerpt (for checking)",
   "cognition.settings_recent_discovery": "Latest nightly scan",
   "cognition.settings_recent_run": "Recent run",
-  "cognition.settings_overflow_title": "Too many related assets",
+  "cognition.settings_overflow_title": "Needs your decision",
   "cognition.settings_overflow_hint": "These proposals relate to too much existing content, so no suggestion was created automatically. Review each one and merge the related content into one item, or keep them all. This page only reads names, versions and readability.",
   "cognition.settings_overflow_pending_count": "{count} awaiting decision",
   "cognition.settings_overflow_all_resolved": "All resolved",
