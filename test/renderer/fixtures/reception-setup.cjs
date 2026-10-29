@@ -147,5 +147,14 @@ app.whenReady().then(async()=>{
     result.noWrites=result.changedPaths.length===0;
     result.agents=result.ui.agents;result.agentLabels=result.ui.agentLabels;result.spaces=result.ui.spaces;
   }catch(error){result.error=error.message;result.stack=error.stack;}
-  finally{result.confirms=confirms;result.projectionKeys=projectionKeys;window?.destroy();fs.rmSync(temporary,{recursive:true,force:true});process.stdout.write(JSON.stringify(result)+'\n');app.exit(result.error?1:0);}
+  finally{result.confirms=confirms;result.projectionKeys=projectionKeys;window?.destroy();
+    // win32 上 Chromium 仍持有 userData/缓存句柄时递归删除会 EPERM。这一步在
+    // finally 里、且在结果行之前：一旦抛出，测试侧只会读到空 stdout（
+    // `JSON.parse(undefined)`），真正的用例结论反而丢了。清理失败不是用例信号，
+    // 把临时树留给 OS 回收，结果行必须照常落盘。
+    try{fs.rmSync(temporary,{recursive:true,force:true});}catch{}
+    // 结果行带哨兵前缀：Electron 在 win32 上可能额外往 stdout 写自己的行，
+    // 「取最后一行」会把噪音当结论（CI 里表现为
+    // `Unexpected number in JSON at position 1`——解析到了别的行）。
+    process.stdout.write('@@RECEPTION_SETUP@@'+JSON.stringify(result)+'\n');app.exit(result.error?1:0);}
 });

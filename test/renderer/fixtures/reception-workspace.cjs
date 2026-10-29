@@ -132,5 +132,17 @@ app.whenReady().then(async () => {
       outcome.checks.push('fits ' + width);
     }
   } catch (error) { outcome.error = error.message; outcome.stack = error.stack; }
-  finally { window?.destroy(); fs.rmSync(temporary, { recursive:true, force:true }); process.stdout.write(JSON.stringify(outcome)+'\n'); app.exit(outcome.error ? 1 : 0); }
+  finally {
+    window?.destroy();
+    // win32 上 Chromium 仍持有 userData/缓存句柄时递归删除会 EPERM。这一步在
+    // finally 里、且在结果行之前：一旦抛出，测试侧只会读到空 stdout
+    // （`JSON.parse(undefined)`），真正的用例结论反而丢了。清理失败不是用例
+    // 信号，把临时树留给 OS 回收，结果行必须照常落盘。
+    try { fs.rmSync(temporary, { recursive: true, force: true }); } catch { /* OS 临时目录回收 */ }
+    // 结果行带哨兵前缀：Electron 在 win32 上可能额外往 stdout 写自己的行，
+    // 「取最后一行」会把噪音当结论（CI 里表现为
+    // `Unexpected number in JSON at position 1`——解析到了别的行）。
+    process.stdout.write('@@RECEPTION_WORKSPACE@@' + JSON.stringify(outcome) + '\n');
+    app.exit(outcome.error ? 1 : 0);
+  }
 });

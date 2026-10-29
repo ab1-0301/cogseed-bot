@@ -88,7 +88,11 @@ app.whenReady().then(async () => {
       fingerprint: 'synthetic-checkpoint', state: 'prepared', candidateId, prepared, updatedAt: at });
     await load('features/recall/stock-organization-provenance.ts').withStockOrganizationWrite(uid, prepared, () => candidates.saveRecallCandidate(uid, prepared));
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_details, callback) => callback({ cancel: true }));
-    window = new BrowserWindow({ show: false, width: 1512, height: 949, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, preload: path.join(repo, 'src/main/preload.js') } });
+    // `useContentSize` pins the *layout* viewport to 1512x949 instead of letting window
+    // chrome decide it; `enableLargerThanScreen` (macOS) stops a small CI screen from
+    // clamping the hidden window into the renderer's narrow drawer layout. The type-scale
+    // check below still verifies whichever documented layout mode actually renders.
+    window = new BrowserWindow({ show: false, width: 1512, height: 949, useContentSize: true, enableLargerThanScreen: true, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, preload: path.join(repo, 'src/main/preload.js') } });
     load('features/recall/store-events.ts').setCognitionChangeBroadcaster(notice => window.webContents.send('cognition:changed', notice));
     await window.loadFile(path.join(repo, 'src/renderer/index.html'));
     await Promise.race([bootReady, delay(15000).then(() => { throw new Error('Renderer boot did not complete'); })]);
@@ -96,14 +100,47 @@ app.whenReady().then(async () => {
     await waitFor('ontology review', () => js(`!!document.querySelector('[data-act="cand-adopt-with-form"]:not([disabled])')`));
     check('read view shows actual result, previous value and update identity without empty cognition fields', await js(`(() => { const card=document.querySelector('.ca-activity-detail');const facts=card.querySelector('.ca-library-facts').textContent;return card.textContent.includes(${JSON.stringify(description)}) && facts.includes('本体记录') && facts.includes('基于 v1') && Array.from(card.querySelectorAll('.ca-library-facts .tag')).some(t=>t.textContent.includes('建议更新')) && card.textContent.includes('未记录') && !card.querySelector('input,textarea,select') && !card.textContent.includes('使用边界') && !card.querySelector('.ca-review-changes').textContent.includes('允许的主体类型'); })()`));
     check('footer has four named actions and result is visible above the fold', await js(`(() => { const buttons=[...document.querySelectorAll('.ca-activity-detail-footer button')];const body=document.querySelector('.ca-review-ontology-change .content-text').getBoundingClientRect();return buttons.length===4 && buttons.every(b=>b.textContent.trim()) && body.bottom<document.querySelector('.ca-activity-detail-footer').getBoundingClientRect().top; })()`));
-    check('detail type scale and white reading surface match the library contract', await js(`(() => {
+    // The contract (docs/cognition-detail-styles.md) is a relationship, not one machine's
+    // pixels: the card width is the documented width for the layout mode the renderer
+    // actually chose (400px desktop; `min(480px, 94vw)` drawer at ≤1100px wide or ≤500px
+    // high), and the type scale is the card's own semantic tokens (18/14/15/13) plus the
+    // documented 1.6 line-height ratio. The previous `width===400` literal failed on CI
+    // runners whose 1024px virtual screen clamps the 1512px window into the documented
+    // narrow layout; the typography there is identical.
+    const typeScale = await js(`(() => {
       const q=s=>document.querySelector(s), css=s=>getComputedStyle(q(s));
-      const card=q('.ca-activity-detail').getBoundingClientRect(), title=q('.ca-detail-head h2').getBoundingClientRect(), facts=q('.ca-library-facts').getBoundingClientRect();
-      return card.width===400 && facts.top>=title.bottom && css('.ca-detail-head h2').fontSize==='18px'
-        && css('.ca-review-ontology h3').fontSize==='14px' && css('.ca-review-ontology-change .content-text').fontSize==='15px'
-        && css('.ca-review-ontology-change .content-text').lineHeight==='24px' && !q('.ca-detail-after,.ca-detail-before')
-        && [...q('.ca-detail-body').querySelectorAll('details[data-activity-disclosure]')].every(el=>!el.open);
-    })()`));
+      const card=q('.ca-activity-detail'), cardStyle=getComputedStyle(card);
+      const token=name=>cardStyle.getPropertyValue(name).trim();
+      const viewport={ width:innerWidth, height:innerHeight, pixelRatio:devicePixelRatio };
+      const narrow=viewport.width<=1100||viewport.height<=500;
+      const contentStyle=css('.ca-review-ontology-change .content-text');
+      const contentSize=Number.parseFloat(contentStyle.fontSize);
+      return {
+        viewport, narrow,
+        cardWidth:card.getBoundingClientRect().width,
+        expectedWidth:narrow?Math.min(480,viewport.width*0.94):400,
+        drawerOpen:card.classList.contains('is-drawer-open'),
+        titleToken:token('--detail-title'), headingToken:token('--detail-heading'),
+        bodyToken:token('--detail-body'), labelToken:token('--detail-label'),
+        titleSize:Number.parseFloat(css('.ca-detail-head h2').fontSize),
+        headingSize:Number.parseFloat(css('.ca-review-ontology h3').fontSize),
+        bodySize:contentSize,
+        lineHeightRatio:Number.parseFloat(contentStyle.lineHeight)/contentSize,
+        factsTop:q('.ca-library-facts').getBoundingClientRect().top,
+        titleBottom:q('.ca-detail-head h2').getBoundingClientRect().bottom,
+        beforeAfter:!!q('.ca-detail-after,.ca-detail-before'),
+        openDisclosures:[...q('.ca-detail-body').querySelectorAll('details[data-activity-disclosure]')].filter(el=>el.open).length,
+      };
+    })()`);
+    outcome.typeScale = typeScale;
+    check('detail type scale and white reading surface match the library contract',
+      Math.abs(typeScale.cardWidth - typeScale.expectedWidth) <= 1
+      && typeScale.titleToken === '18px' && typeScale.headingToken === '14px'
+      && typeScale.bodyToken === '15px' && typeScale.labelToken === '13px'
+      && typeScale.titleSize === 18 && typeScale.headingSize === 14 && typeScale.bodySize === 15
+      && Math.abs(typeScale.lineHeightRatio - 1.6) <= 0.01
+      && typeScale.factsTop >= typeScale.titleBottom - 0.5
+      && !typeScale.beforeAfter && typeScale.openDisclosures === 0);
     outcome.geometry = await js(`['.ca-detail-head','.ca-detail-body','.ca-review-ontology','.ca-review-ontology-change'].map(s=>{const e=document.querySelector(s),c=getComputedStyle(e),r=e.getBoundingClientRect();return {selector:s,top:r.top,bottom:r.bottom,padding:c.padding,margin:c.margin,gap:c.gap,display:c.display};})`);
     await capture('ontology-review-desktop');
     await activate('[data-activity-disclosure] > summary');

@@ -11,7 +11,11 @@ function runSetup(scenario: string) {
     env, encoding: 'utf8', timeout: 30000,
   });
   expect(result.status, `${result.error || ''}\n${result.stdout}\n${result.stderr}`).toBe(0);
-  return JSON.parse(result.stdout.trim().split('\n').filter(Boolean).pop()!);
+  // 只解析带哨兵的结果行：Electron 在 win32 上可能额外往 stdout 写自己的行，
+  // 「取最后一行」会把噪音当结论（CI 里是 `Unexpected number in JSON at position 1`）。
+  const line = result.stdout.split('\n').find(row => row.startsWith('@@RECEPTION_SETUP@@'));
+  expect(line, `no result line in stdout:\n${result.stdout}\n${result.stderr}`).toBeTruthy();
+  return JSON.parse(line!.slice('@@RECEPTION_SETUP@@'.length));
 }
 
 it.each(['empty', 'populated'])('T4a reception catalog real owning APIs leave the %s user tree unchanged on open/cancel', scenario => {

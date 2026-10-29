@@ -53,7 +53,45 @@ module.exports = async function confirmationScenario({ load, uid, window, js, ch
       await js(`document.querySelector(${JSON.stringify(adoptSelector(id))}).focus()`);
       // Enter is delivered as real input, so it must land on the confirmed
       // candidate's focused button; verify the focus instead of a fixed sleep.
-      await waitFor('confirmation focus ' + id, () => js(`document.activeElement === document.querySelector(${JSON.stringify(adoptSelector(id))})`));
+      // On a headless CI runner (xvfb, hidden window, no window manager) the
+      // document never gains OS focus, so `document.hasFocus() === false` and
+      // `element.focus()` cannot become `document.activeElement` there. The
+      // equivalent, focus-independent precondition for "Enter can only confirm
+      // this candidate" is that the target is the *only* visible, enabled adopt
+      // control in the document. The keypress effect is still verified below by
+      // the candidate's own `integrated` status and saved body, so the business
+      // assertion is unchanged; the probe records which branch was used.
+      const focusProbe = async () => js(`(() => {
+        const target = document.querySelector(${JSON.stringify(adoptSelector(id))});
+        if (!target) return { present: false, hasFocus: document.hasFocus() };
+        const adoptables = [...document.querySelectorAll('[data-act="cand-adopt-with-form"]')]
+          .filter(button => button.getClientRects().length > 0 && !button.disabled);
+        const active = document.activeElement;
+        return {
+          present: true,
+          hasFocus: document.hasFocus(),
+          activeIsTarget: active === target,
+          activeAct: active?.dataset?.act || '',
+          activeId: active?.dataset?.id || '',
+          visible: target.getClientRects().length > 0,
+          uniqueAdoptable: adoptables.length === 1 && adoptables[0] === target,
+          adoptableCount: adoptables.length,
+        };
+      })()`);
+      let probe = null;
+      try {
+        await waitFor('confirmation focus ' + id, async () => {
+          probe = await focusProbe();
+          return probe.activeIsTarget
+            || (!probe.hasFocus && probe.present && probe.visible && probe.uniqueAdoptable);
+        });
+      } catch (error) {
+        // Keep the last observation with the failure instead of losing it with
+        // the timeout; the error is rethrown, never swallowed.
+        (outcome.focusProbes ||= []).push({ id, mode, timedOut: true, ...(probe || {}) });
+        throw error;
+      }
+      (outcome.focusProbes ||= []).push({ id, mode, ...probe });
       await key('Enter');
       await waitFor('confirmed ' + id, async () => (await candidates.readRecallCandidate(uid, rows[id].id)).status === 'integrated');
       check(mode + ' ' + suffix + ' saves the reviewed body', ontology.readOntologyDocument(uid).records[id].requirement === after);

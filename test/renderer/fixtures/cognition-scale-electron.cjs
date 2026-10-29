@@ -53,7 +53,35 @@ const samples = { search: [], filter: [], detail: [], records: [], refresh: [] }
 const feedback = [];
 const record = (name, ok, details) => { if (!ok) outcome.failed.push({ name, ...(details ? { details } : {}) }); };
 const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
-const js = code => window.webContents.executeJavaScript(code);
+// Renderer diagnostics. `executeJavaScript` rejects with a generic
+// "Script failed to execute" that hides the thrown error, so every snippet is
+// wrapped: the fixture keeps the real error text and the snippet head, and it
+// always reports renderer page errors / unhandled rejections / console errors
+// collected by the page and by the main process. Errors are rethrown, never
+// swallowed; they only become readable.
+const rendererErrors = [];
+const noteRendererError = row => { if (rendererErrors.length < 40) rendererErrors.push(row); };
+const js = async code => {
+  const source = String(code);
+  let result;
+  try {
+    result = await window.webContents.executeJavaScript(`(async () => {
+      try { return { ok: true, value: await (${source}) }; }
+      catch (error) { return { ok: false, error: String((error && error.stack) || error) }; }
+    })()`);
+  } catch (error) {
+    throw new Error('Renderer snippet rejected: ' + source.slice(0, 200) + '\n' + (error && error.message)
+      + '\nrenderer errors: ' + JSON.stringify(rendererErrors.slice(-6)));
+  }
+  if (!result || result.ok !== true) {
+    const page = await window.webContents.executeJavaScript('JSON.stringify(window.__scaleRendererErrors || [])')
+      .then(value => JSON.parse(value)).catch(() => []);
+    throw new Error('Renderer snippet failed: ' + source.slice(0, 200) + '\n' + (result && result.error)
+      + '\npage errors: ' + JSON.stringify(page.slice(-6))
+      + '\nmain-observed: ' + JSON.stringify(rendererErrors.slice(-6)));
+  }
+  return result.value;
+};
 const waitFor = async (name, predicate) => {
   const end = Date.now() + 15_000;
   while (Date.now() < end) { if (await predicate()) return; await settle(20); }
@@ -199,6 +227,10 @@ async function result(kind) {
 }
 async function search(query, expectedRows = 1000) {
   await settlePage();
+  // The library page is a lazily loaded bundle; on a loaded runner its window
+  // can still be missing while `CogAssets` is idle. Wait for the real control
+  // before moving focus (the measured window still starts at the native input).
+  await waitFor('library search control', () => js(`!!document.getElementById('ca-library-search')`));
   await js(`(() => { const el = document.getElementById('ca-library-search'); el.focus(); el.select(); })()`);
   await arm('#ca-library-search', 'input', `CogAssets.store.libraryView.query === ${JSON.stringify(query)} && document.querySelector('#ca-library-search')?.value === ${JSON.stringify(query)} && document.querySelector('.ca-library-pagination')?.textContent.includes('/ ${expectedRows}')`);
   if (query) await window.webContents.insertText(query);
@@ -261,8 +293,29 @@ app.whenReady().then(async () => {
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_details, callback) => callback({ cancel: true }));
     window = new BrowserWindow({ show: false, width: 1280, height: 900, webPreferences: { sandbox: true, contextIsolation: true,
       backgroundThrottling: false, preload: path.join(root, 'src/main/preload.js') } });
+    // Main-side renderer diagnostics: console errors, preload failures, a gone
+    // renderer and a failed document load all otherwise surface as a bare exit
+    // code. They are attached to the outcome so CI logs carry the cause.
+    window.webContents.on('console-message', (event, level, message, line, sourceId) => {
+      const details = level && typeof level === 'object'
+        ? { level: level.level, message: level.message, line: level.lineNumber, sourceId: level.sourceId }
+        : { level, message, line, sourceId };
+      if (details.level === 'error' || details.level === 3) noteRendererError({ kind: 'console', ...details });
+    });
+    window.webContents.on('preload-error', (_event, preloadPath, error) => noteRendererError({ kind: 'preload', preloadPath, error: String(error && error.message) }));
+    window.webContents.on('render-process-gone', (_event, details) => noteRendererError({ kind: 'render-process-gone', details }));
+    window.webContents.on('did-fail-load', (_event, code, description, url) => noteRendererError({ kind: 'did-fail-load', code, description, url }));
     await window.loadFile(path.join(root, 'src/renderer/index.html'));
     await Promise.race([bootReady, settle(15000).then(() => { throw new Error('Production renderer boot did not finish'); })]);
+    // Page-side collector: a renderer throw inside the page (input handlers,
+    // requestAnimationFrame callbacks, rejected promises) is otherwise invisible
+    // to `executeJavaScript`.
+    await js(`(() => {
+      window.__scaleRendererErrors = window.__scaleRendererErrors || [];
+      window.addEventListener('error', event => __scaleRendererErrors.push({ kind: 'error', message: String(event.message), source: event.filename + ':' + event.lineno, stack: String(event.error && event.error.stack || '') }));
+      window.addEventListener('unhandledrejection', event => __scaleRendererErrors.push({ kind: 'rejection', message: String(event.reason && event.reason.message || event.reason), stack: String(event.reason && event.reason.stack || '') }));
+      return true;
+    })()`);
     outcome.referenceMachine.viewport = await js(`({ width: innerWidth, height: innerHeight, pixelRatio: devicePixelRatio })`);
     await js(`(() => {
       if (!${recordsOnly}) {
@@ -304,6 +357,7 @@ app.whenReady().then(async () => {
         await waitFor('selected records asset', () => js(`CogAssets.store.route.assetId === ${JSON.stringify(id)} && document.querySelector('.ca-library-page')?.dataset.librarySelected === ${JSON.stringify(id)}`));
         await js(`(() => { const details = document.querySelector('.ca-review-history'); if (details) details.open = true; })()`);
         await settlePage();
+        await waitFor('records action', () => js(`!!document.querySelector('[data-act="library-show-records"]')`));
         await arm('[data-act="library-show-records"]', 'click', `!!document.querySelector('.ui-modal .ca-library-records') && CogAssets.store.assetTimeline?.assetId === ${JSON.stringify(id)} && !CogAssets.store.assetTimeline.loading && CogAssets.store.conversationTitles?.[${JSON.stringify(cid)}] === ${JSON.stringify(title)}`);
         await click('[data-act="library-show-records"]'); await result('records');
         record('records-only preserves 10 reads, live v1 and actual source title', await js(`(() => {
@@ -345,12 +399,17 @@ app.whenReady().then(async () => {
     await filter('contentCategory', '', 1000); samples.filter.pop();
     for (let n = 0; n < 20; n++) {
       const selector = `.ca-library-table [data-act="library-select"]:nth-child(${n + 1})`;
-      const id = await js(`document.querySelector(${JSON.stringify(selector)}).dataset.id`);
       await settlePage();
+      // Settle first, then resolve the row that is actually on screen: the table
+      // is rebuilt by production renders, so reading the id before settling can
+      // target a row that no longer exists (missing control / occluded point).
+      await waitFor('asset row ' + selector, () => js(`!!document.querySelector(${JSON.stringify(selector)})`));
+      const id = await js(`document.querySelector(${JSON.stringify(selector)}).dataset.id`);
       await arm(selector, 'click', `CogAssets.store.route.assetId === ${JSON.stringify(id)} && document.querySelector('.ca-library-page')?.dataset.librarySelected === ${JSON.stringify(id)}`);
       await click(selector); await result('detail');
       await js(`(() => { const details = document.querySelector('.ca-review-history'); if (details) details.open = true; })()`);
       await settlePage();
+      await waitFor('records action', () => js(`!!document.querySelector('[data-act="library-show-records"]')`));
       await arm('[data-act="library-show-records"]', 'click', `!!document.querySelector('.ui-modal .ca-library-records') && CogAssets.store.assetTimeline?.assetId === ${JSON.stringify(id)} && !CogAssets.store.assetTimeline.loading`, `!!document.querySelector('[data-act="library-show-records"][aria-busy="true"]')`);
       await click('[data-act="library-show-records"]'); await result('records');
       const count = await js(`CogAssets.store.assetTimeline.items.filter(row => row.kind === 'usage_recorded').length`);
@@ -381,6 +440,7 @@ app.whenReady().then(async () => {
     // operation; the 200ms bound is unchanged.
     for (let n = 0; n < 3; n++) {
       await settlePage();
+      await waitFor('refresh action', () => js(`!!document.querySelector('[data-act="library-refresh"]')`));
       await arm('[data-act="library-refresh"]', 'click', `!CogAssets.store.loading && !CogAssets.isRouteLoading() && CogAssets.store.assets.length === 1000`, `CogAssets.store.loading && !!document.querySelector('#ca-root .ca-app')?.classList.contains('is-refreshing')`);
       await click('[data-act="library-refresh"]'); await result('refresh');
     }
@@ -401,14 +461,29 @@ app.whenReady().then(async () => {
   } finally {
     clearInterval(mainHeartbeat);
     outcome.deniedNetworkAttempts = deniedNetworkAttempts.length;
+    // Renderer diagnostics travel with every report, pass or fail: on a CI
+    // runner the shard log is the only place a page error can be seen.
+    if (window) {
+      const page = await window.webContents.executeJavaScript('JSON.stringify(window.__scaleRendererErrors || [])')
+        .then(value => JSON.parse(value)).catch(() => []);
+      outcome.rendererErrors = [...rendererErrors, ...page].slice(-40);
+    } else {
+      outcome.rendererErrors = rendererErrors.slice(-40);
+    }
     for (const row of Object.values(outcome.ipc)) { row.latency = distribution(row.durationsMs); delete row.durationsMs; }
     window?.destroy();
+    // Windows runners can keep the disposable userData directory briefly locked;
+    // a bounded retry keeps that from replacing the report with a crash. A
+    // still-locked directory is recorded rather than hidden.
+    if (!recordsOnly) {
+      try { fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+      catch (error) { outcome.cleanup = { removed: false, error: error.message }; }
+    }
     if (recordsOnly) {
       outcome.reportFile = path.join('/tmp', `cognition-scale-records-${path.basename(temporary)}.json`);
       fs.writeFileSync(outcome.reportFile, JSON.stringify(outcome, null, 2));
     }
     process.stdout.write('@@COGNITION_SCALE@@' + JSON.stringify(outcome) + '\n');
-    if (!recordsOnly) fs.rmSync(temporary, { recursive: true, force: true });
     app.exit(outcome.failed.length ? 1 : 0);
   }
 });

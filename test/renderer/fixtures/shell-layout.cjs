@@ -198,13 +198,22 @@ app.whenReady().then(async () => {
       if (width === 1280) await shot('kb');
 
       // ── Connections ─────────────────────────────────────────────────
+      // boot.js enters this view through `_deferSidebarNavWork` (timer plus idle
+      // scheduling) and only then runs `initConnections()`, which wires the tab
+      // click listeners and renders the page header. A fixed sleep therefore
+      // samples the eager markup on a loaded runner before the handlers exist:
+      // the tab click is a no-op and the header slot is still absent. Poll the
+      // production header it renders instead.
       await run(`setView('connections')`);
+      const connectionsReady = await waitFor(`!!document.querySelector('#connections-page-header .ui-page-header')`);
       await settle(150);
       g = await geometry();
       record(`${width}: connections shows its category sidebar`, g.sidebarVisible && g.shownHosts.join() === 'connections', g);
       await click('.sidebar [data-connections-tab="skills"]');
-      record(`${width}: connections sidebar tab switches the pane`, await run(`document.querySelector('.sidebar [data-connections-tab="skills"]').classList.contains('is-active')`));
+      const connectionsTabSwitched = await waitFor(`document.querySelector('.sidebar [data-connections-tab="skills"]').classList.contains('is-active')`);
+      record(`${width}: connections sidebar tab switches the pane`, connectionsTabSwitched, { ready: connectionsReady });
       await click('.sidebar [data-connections-tab="agents"]');
+      await settle(80);
       if (width === 1280) await shot('connections');
 
       // ── Run center: view tabs live in the sidebar ───────────────────
@@ -247,17 +256,27 @@ app.whenReady().then(async () => {
       record(`${width}: header shell slot starts right after the rail`, !!g.headerSlot && g.headerSlot.rect.left >= g.rail.right && g.headerSlot.rect.left - g.rail.right <= 32, g.headerSlot);
       if (width === 1280) await shot('task-collapsed');
       await run(`setView('connections')`);
+      // Same deferred connections entry as above: the page header that owns the
+      // shell slot only exists after `initConnections()` runs.
+      const collapsedConnectionsHeader = await waitFor(`(() => {
+        const slot = [...document.querySelectorAll('.panel.active [data-shell-header-slot]')].find((el) => el.getClientRects().length);
+        return !!slot && !!slot.querySelector('[data-shell-action="expand-sidebar"]');
+      })()`);
       await settle();
       g = await geometry();
-      record(`${width}: every collapsed module header carries the expand entry`, !!g.headerSlot && g.headerSlot.expand, g.headerSlot);
+      record(`${width}: every collapsed module header carries the expand entry`, collapsedConnectionsHeader && !!g.headerSlot && g.headerSlot.expand, g.headerSlot);
       await run(`setView('workspace')`);
       await settle();
       g = await geometry();
       record(`${width}: sidebar-less module ignores the collapse state`, !g.toolsVisible && !g.sidebarVisible, g);
       await run(`setView('kb')`);
+      const collapsedKbHeader = await waitFor(`(() => {
+        const slot = [...document.querySelectorAll('.panel.active [data-shell-header-slot]')].find((el) => el.getClientRects().length);
+        return !!slot && !!slot.querySelector('[data-shell-action="expand-sidebar"]');
+      })()`);
       await settle();
       g = await geometry();
-      record(`${width}: collapse state is global across modules`, !g.sidebarVisible && !!g.headerSlot && g.headerSlot.expand, g);
+      record(`${width}: collapse state is global across modules`, !g.sidebarVisible && collapsedKbHeader && !!g.headerSlot && g.headerSlot.expand, { header: collapsedKbHeader, geometry: g });
       if (width === 1280) await shot('kb-collapsed');
       await click('.panel.active [data-shell-action="expand-sidebar"]');
       g = await geometry();
