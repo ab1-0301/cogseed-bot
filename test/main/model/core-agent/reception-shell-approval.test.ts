@@ -15,6 +15,19 @@ vi.mock('../../../../src/main/logger', async importOriginal => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
+/**
+ * 这些用例要跑**真的** `mkdir`（不是 mock），所以 timeoutMs 是「命令上限」，不是被测
+ * 语义。win32 的宿主 shell 是 PowerShell（executor 的 defaultShellForPlatform），
+ * CI 满载时它自己启动就可能超过 5s，把「mkdir 成功」误报成 `Command timed out`。
+ * 与 test/main/model/local-tools.test.ts 的 SHELL_SUCCESS_TIMEOUT_MS 同源口径：
+ * 只在需要真实 shell 成功的用例上放宽，POSIX 仍是 5s。
+ */
+const SHELL_COMMAND_TIMEOUT_MS = process.platform === 'win32' && process.env.CI
+  ? 100_000
+  : process.platform === 'win32'
+    ? 15_000
+    : 5_000;
+
 let root: string;
 let workspace: string;
 let previousRoot: string | undefined;
@@ -199,7 +212,7 @@ describe('SDK reception shell approval', () => {
     });
     const bash = (await toolsWithApproval(approval, mode)).find(tool => tool.name === 'bash')!;
     const ctx = context();
-    const pending = bash.execute({ command: 'mkdir accepted', timeoutMs: 5000 }, ctx);
+    const pending = bash.execute({ command: 'mkdir accepted', timeoutMs: SHELL_COMMAND_TIMEOUT_MS }, ctx);
     // A missing gate must fail promptly instead of leaving the test waiting.
     await Promise.race([requestedPromise, pending]);
     expect(approval).toHaveBeenCalledTimes(1);
@@ -222,7 +235,7 @@ describe('SDK reception shell approval', () => {
     const approval = vi.fn(async () => null);
     const bash = (await toolsWithApproval(approval)).find(tool => tool.name === 'bash')!;
     for (let attempt = 0; attempt < 2; attempt++) {
-      expect((await bash.execute({ command: 'rmdir remove-me; mkdir remove-me', timeoutMs: 5000 }, context())).isError).toBeFalsy();
+      expect((await bash.execute({ command: 'rmdir remove-me; mkdir remove-me', timeoutMs: SHELL_COMMAND_TIMEOUT_MS }, context())).isError).toBeFalsy();
     }
     expect(approval).toHaveBeenCalledTimes(2);
     expect(riskPrompt).not.toHaveBeenCalled();
@@ -266,7 +279,7 @@ describe('SDK reception shell approval', () => {
     bashPermissions._setBroadcastForTest(riskPrompt);
     const approval = vi.fn(async () => null);
     const bash = (await toolsWithApproval(approval)).find(tool => tool.name === 'bash')!;
-    expect((await bash.execute({ command: 'mkdir id_rsa', timeoutMs: 5000 }, context())).isError).toBeFalsy();
+    expect((await bash.execute({ command: 'mkdir id_rsa', timeoutMs: SHELL_COMMAND_TIMEOUT_MS }, context())).isError).toBeFalsy();
     expect(approval).toHaveBeenCalledTimes(1);
     expect(riskPrompt).not.toHaveBeenCalled();
   });
@@ -291,7 +304,7 @@ describe('SDK reception shell approval', () => {
     const permissions = await import('../../../../src/main/features/permissions');
     permissions.grantLocalExec();
     const bash = (await toolsWithApproval()).find(tool => tool.name === 'bash')!;
-    expect((await bash.execute({ command: 'mkdir local-own', timeoutMs: 5000 }, context())).isError).toBeFalsy();
+    expect((await bash.execute({ command: 'mkdir local-own', timeoutMs: SHELL_COMMAND_TIMEOUT_MS }, context())).isError).toBeFalsy();
     expect(fs.existsSync(path.join(workspace, 'local-own'))).toBe(true);
   });
 

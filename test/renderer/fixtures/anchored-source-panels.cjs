@@ -90,6 +90,16 @@ app.whenReady().then(async () => {
     // actually mounted. The correction root is created in the same task as the
     // mount, so waiting for it keeps a late/stale toolbar from turning "close"
     // into "open" (which would then fail the released-state assertion below).
+    //
+    // Listener accounting is *owned*: `__panelListenerState().panel` counts only
+    // i18n-change listeners registered from the two panel modules, while
+    // `foreign` names registrations owned by other renderer modules. A global
+    // count cannot tell a panel leak from unrelated module-scope listeners:
+    // boot.js warms the workspace bundle from `requestIdleCallback(..., 4000)`
+    // and workspace.js registers a permanent `i18n-change` listener at load, so
+    // a slow runner adds +1 to the global set while both panels are properly
+    // disposed. Foreign sites are recorded as evidence, not as panel failures.
+    const listenerState = () => evaluate(`JSON.stringify(__panelListenerState())`).then(JSON.parse);
     const closePanel = async () => {
       // The reader owns exactly one modal, and the collapse control must sit in
       // the same modal as the mounted correction root: clicking a control from
@@ -102,9 +112,16 @@ app.whenReady().then(async () => {
         return modals.length === 1 && Boolean(control) && Boolean(correction)
           && modal.contains(correction) && control.textContent.includes('收起');
       })()`);
+      const startedAt = Date.now();
       await toggle();
+      // Both `destroy()` implementations remove the i18n-change listener in the
+      // same task as the click, so the bounded window only tolerates a slow
+      // renderer; a surviving *panel* listener within it is a real leak. The
+      // measured latency and the surviving add-sites are reported per disposal.
+      let disposal = { stage, settled: false, panelMs: null };
       try {
-        await until(`!document.querySelector('.kb-atc') && !document.querySelector('.kb-mrf') && __panelListeners.size === 0`);
+        await until(`!document.querySelector('.kb-atc') && !document.querySelector('.kb-mrf') && __panelListenerState().panel === 0`);
+        disposal = { stage, settled: true, panelMs: Date.now() - startedAt };
       } catch (error) {
         const state = await evaluate(`JSON.stringify({
           atc: document.querySelectorAll('.kb-atc').length,
@@ -114,17 +131,36 @@ app.whenReady().then(async () => {
           toggle: document.querySelector('.anchored-source-modal [data-anchor-view-correct-toggle]')?.textContent || '',
           hosts: document.querySelectorAll('.kb-atc-host, .kb-mrf-host').length,
           asideCount: document.querySelectorAll('[data-anchor-view-correct]').length,
-        })`);
-        throw new Error('both panels disposed and listeners released: ' + state + ' (' + error.message + ')');
+        })`).catch(() => '{}');
+        disposal = { stage, settled: false, panelMs: null, state };
+        throw new Error('both panels disposed and listeners released: ' + state
+          + ' listeners=' + JSON.stringify(await listenerState().catch(() => ({})))
+          + ' (' + error.message + ')');
+      } finally {
+        disposal.listeners = await listenerState().catch(() => null);
+        (outcome.disposals ||= []).push(disposal);
       }
     };
     await evaluate(`(async () => {
       await loadRendererFeature('kb');
       setView('kb'); renderKbEco(); renderKbWorkbench();
-      window.__panelListeners = new Set();
+      window.__panelListeners = new Map();
+      window.__panelListenerState = () => {
+        const panel = [], foreign = [];
+        for (const site of __panelListeners.values()) {
+          if (/modules\\/kb-(transcript-correct|meeting-refs)\\.js/.test(site)) panel.push(site);
+          else foreign.push(site);
+        }
+        return { panel: panel.length, foreign: foreign.length, panelSites: panel, foreignSites: foreign };
+      };
       const add = window.addEventListener.bind(window), remove = window.removeEventListener.bind(window);
       window.addEventListener = (type, listener, options) => {
-        if (type === 'i18n-change') __panelListeners.add(listener);
+        if (type === 'i18n-change') {
+          const frames = String(new Error().stack || '')
+            .split(String.fromCharCode(10)).map(line => line.trim())
+            .filter(line => line.indexOf('/modules/') >= 0);
+          __panelListeners.set(listener, frames.length ? frames.slice(0, 2).join(' <- ') : 'unknown registration site');
+        }
         return add(type, listener, options);
       };
       window.removeEventListener = (type, listener, options) => {
@@ -139,7 +175,7 @@ app.whenReady().then(async () => {
     await mounted();
     await check('real panels have separate sibling roots', `(() => {
       const a = document.querySelector('.kb-atc-host'), b = document.querySelector('.kb-mrf-host');
-      return a !== b && a.parentElement === b.parentElement && a.contains(document.querySelector('[data-atc-action="scan"]')) && __panelListeners.size === 2;
+      return a !== b && a.parentElement === b.parentElement && a.contains(document.querySelector('[data-atc-action="scan"]')) && __panelListenerState().panel === 2;
     })()`);
     await click('[data-atc-action="scan"]');
     await until(`document.querySelector('[data-atc-action="apply"]')?.disabled === false`);
@@ -167,7 +203,7 @@ app.whenReady().then(async () => {
     await evaluate(`__oldPanelHost.innerHTML = '<button data-act="meeting-minutes-save">old action</button>'; __oldPanelHost.firstChild.click()`);
     if (calls.slice(before).some(call => call.channel === 'meeting.minutes.save')) throw new Error('Detached host retained its write listener');
     await toggle(); await mounted(); await closePanel(); await toggle(); await mounted();
-    await check('reopening creates exactly one of each panel', `document.querySelectorAll('.kb-atc').length === 1 && document.querySelectorAll('.kb-mrf').length === 1 && __panelListeners.size === 2`);
+    await check('reopening creates exactly one of each panel', `document.querySelectorAll('.kb-atc').length === 1 && document.querySelectorAll('.kb-mrf').length === 1 && __panelListenerState().panel === 2`);
     outcome.scenarios.push(stage);
 
     stage = 'document-switch';
@@ -177,7 +213,7 @@ app.whenReady().then(async () => {
     if (pendingRefs.length !== 1) throw new Error('Delayed reference read was not exercised');
     pendingRefs.shift()();
     await until(`document.querySelector('[data-mrf-meta]')?.textContent === 'transcript-beta.txt'`);
-    await check('switch retains current document and resets correction result', `document.querySelector('[data-mrf-ref-title]').textContent.includes('transcript-beta') && !document.querySelector('[data-atc-action="save"]') && __panelListeners.size === 2`);
+    await check('switch retains current document and resets correction result', `document.querySelector('[data-mrf-ref-title]').textContent.includes('transcript-beta') && !document.querySelector('[data-atc-action="save"]') && __panelListenerState().panel === 2`);
     outcome.scenarios.push(stage);
 
     stage = 'pending-read';
@@ -186,15 +222,15 @@ app.whenReady().then(async () => {
     await toggle();
     if (pendingReads.length !== 1) throw new Error('Pending full-text read was not exercised');
     pendingReads.shift()({ content: 'Old full text' });
-    await check('cancelled full-text read leaves no panels', `!document.querySelector('.kb-atc') && __panelListeners.size === 0`);
+    await check('cancelled full-text read leaves no panels', `!document.querySelector('.kb-atc') && __panelListenerState().panel === 0`);
     await toggle();
     await open('synthetic/transcript-gamma.txt'); await toggle(); await mounted();
     if (pendingReads.length !== 1) throw new Error('Switch during full-text read was not exercised');
     pendingReads.shift()({ content: 'Old full text' });
     await evaluate(`new Promise(resolve => setTimeout(resolve, 30))`);
-    await check('late full text cannot mount on the new document', `document.querySelectorAll('.kb-atc').length === 1 && document.querySelector('[data-atc-meta]').textContent.includes('transcript-gamma') && __panelListeners.size === 2`);
+    await check('late full text cannot mount on the new document', `document.querySelectorAll('.kb-atc').length === 1 && document.querySelector('[data-atc-meta]').textContent.includes('transcript-gamma') && __panelListenerState().panel === 2`);
     await click('.anchored-source-modal [data-ui-modal-close]');
-    await until(`!document.querySelector('.anchored-source-modal') && __panelListeners.size === 0`);
+    await until(`!document.querySelector('.anchored-source-modal') && __panelListenerState().panel === 0`);
     await open('synthetic/transcript-delta.txt'); await toggle(); await mounted();
     window.setContentSize(1000, 800);
     await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
@@ -210,20 +246,41 @@ app.whenReady().then(async () => {
     await evaluate(`window.__realRefs = window.KbMeetingRefs; window.KbMeetingRefs = undefined`);
     await toggle();
     await until(`document.querySelector('[data-atc-action="scan"]')`);
-    await check('missing companion keeps correction available', `!document.querySelector('.kb-mrf') && __panelListeners.size === 1`);
+    await check('missing companion keeps correction available', `!document.querySelector('.kb-mrf') && __panelListenerState().panel === 1`);
     await closePanel();
     await evaluate(`window.KbMeetingRefs = { mount(host) { host.innerHTML = '<div>partial mount</div>'; throw new Error('synthetic mount failure'); } }; true`);
     await toggle();
     await until(`document.querySelector('[data-atc-action="scan"]')`);
-    await check('companion failure cannot erase correction', `!document.querySelector('[data-anchor-view-correct]').textContent.includes('partial mount') && __panelListeners.size === 1`);
+    await check('companion failure cannot erase correction', `!document.querySelector('[data-anchor-view-correct]').textContent.includes('partial mount') && __panelListenerState().panel === 1`);
     await closePanel();
     await evaluate(`window.KbMeetingRefs = window.__realRefs; true`);
     outcome.scenarios.push(stage);
   } catch (error) {
     outcome.failed.push({ stage, error: error.message, stack: error.stack });
   } finally {
-    window?.destroy();
-    fs.rmSync(temporary, { recursive: true, force: true });
+    // Windows runners keep the disposable userData directory briefly open after
+    // `destroy()`, which used to throw EPERM *before* the report was written and
+    // turn a real outcome into `"undefined" is not valid JSON`. Wait for the
+    // window to actually close, then retry the removal a bounded number of
+    // times; a still-locked temp dir is recorded (visible in the report) but is
+    // not a scenario failure — the report itself is the deliverable.
+    let cleanup = { removed: true };
+    try {
+      if (window && !window.isDestroyed()) {
+        await new Promise(resolve => {
+          let settled = false;
+          const finish = () => { if (!settled) { settled = true; resolve(); } };
+          window.once('closed', finish);
+          try { window.destroy(); } catch (_) { finish(); }
+          const timer = setTimeout(finish, 2000);
+          timer.unref?.();
+        });
+      }
+      fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (error) {
+      cleanup = { removed: false, error: error.message };
+    }
+    if (!cleanup.removed) outcome.cleanup = cleanup;
     // `app.exit` terminates immediately; wait for the pipe to accept the
     // report instead of racing it (CI otherwise sees exit code 0 with an
     // empty stdout, i.e. `"undefined" is not valid JSON`).

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 const requireCjs = createRequire(import.meta.url);
 it('reviews and saves a whole content-organization group through the production Electron page and IPC', () => {
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-  const result = spawnSync(requireCjs('electron'), [resolve(__dirname, 'fixtures/cognition-content-organization.cjs')], { env, encoding: 'utf8', timeout: 60_000 });
+  const result = spawnSync(requireCjs('electron'), [resolve(__dirname, 'fixtures/cognition-content-organization.cjs')], { env, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
   const line = result.stdout.split('\n').find(row => row.startsWith('@@ORGANIZATION_UI@@'));
   expect(line, `${result.stdout}\n${result.stderr}\n${result.error || ''}`).toBeTruthy();
   const outcome = JSON.parse(line!.slice('@@ORGANIZATION_UI@@'.length));

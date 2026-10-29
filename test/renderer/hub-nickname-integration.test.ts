@@ -13,7 +13,7 @@ function parseResult(result:any){
 }
 it('edits nickname through the normal Settings page, real preload and shared UI at desktop/narrow widths',()=>{
   const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
-  const result=spawnSync(require('electron'),[resolve(__dirname,'fixtures/hub-nickname.cjs')],{env,encoding:'utf8',timeout:45000});
+  const result=spawnSync(require('electron'),[resolve(__dirname,'fixtures/hub-nickname.cjs')],{env,encoding:'utf8',timeout:45000, killSignal: 'SIGKILL'});
   expect(result.status,`${result.error||''}\n${result.stdout}\n${result.stderr}`).toBe(0);
   const output=parseResult(result);
   expect(output.error).toBeUndefined();
@@ -23,7 +23,7 @@ it('edits nickname through the normal Settings page, real preload and shared UI 
 
 it('keeps Escape focus when an older account refresh completes after draft cancellation',()=>{
   const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
-  const result=spawnSync(require('electron'),[resolve(__dirname,'fixtures/hub-nickname.cjs'),'generation'],{env,encoding:'utf8',timeout:45000});
+  const result=spawnSync(require('electron'),[resolve(__dirname,'fixtures/hub-nickname.cjs'),'generation'],{env,encoding:'utf8',timeout:45000, killSignal: 'SIGKILL'});
   expect(result.status,`${result.error||''}\n${result.stdout}\n${result.stderr}`).toBe(0);
   const output=parseResult(result);
   expect(output.checks).toHaveLength(3);
@@ -32,7 +32,7 @@ it('keeps Escape focus when an older account refresh completes after draft cance
 
 it('refreshes the real current member bar tooltip and @ picker without changing selected identities or drafts',()=>{
   const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
-  const result=spawnSync(require('electron'),[resolve(__dirname,'fixtures/hub-nickname.cjs'),'roster'],{env,encoding:'utf8',timeout:45000});
+  const result=spawnSync(require('electron'),[resolve(__dirname,'fixtures/hub-nickname.cjs'),'roster'],{env,encoding:'utf8',timeout:45000, killSignal: 'SIGKILL'});
   expect(result.status,`${result.error||''}\n${result.stdout}\n${result.stderr}`).toBe(0);
   const output=parseResult(result);
   expect(output.checks.length).toBeGreaterThanOrEqual(14);
@@ -41,7 +41,7 @@ it('refreshes the real current member bar tooltip and @ picker without changing 
 
 it('keeps the real account chip nickname and cache when a same-session old GET arrives after profile save',()=>{
   const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
-  const result=spawnSync(require('electron'),[resolve(__dirname,'fixtures/hub-nickname.cjs'),'chip-race'],{env,encoding:'utf8',timeout:45000});
+  const result=spawnSync(require('electron'),[resolve(__dirname,'fixtures/hub-nickname.cjs'),'chip-race'],{env,encoding:'utf8',timeout:45000, killSignal: 'SIGKILL'});
   expect(result.status,`${result.error||''}\n${result.stdout}\n${result.stderr}`).toBe(0);
   const output=parseResult(result);
   expect(output.checks).toHaveLength(5);

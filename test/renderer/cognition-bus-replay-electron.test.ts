@@ -9,7 +9,7 @@ it.skipIf(!process.env.COGSEED_COGNITION_BUS_REPLAY_REPORT)(
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     const result = spawnSync(requireCjs('electron'), [resolve(__dirname, 'fixtures/cognition-bus-replay.cjs')], {
-      env, encoding: 'utf8', timeout: 60_000, maxBuffer: 8 * 1024 * 1024,
+      env, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024,
     });
     const line = result.stdout.split('\n').find(row => row.startsWith('@@COGNITION_BUS_REPLAY@@'));
     expect(line, `${result.stdout}\n${result.stderr}\n${result.error || result.signal || ''}`).toBeTruthy();
