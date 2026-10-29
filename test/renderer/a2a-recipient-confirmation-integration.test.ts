@@ -9,7 +9,7 @@ function runPageFixture(scenario = '') {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     const result = spawnSync(require('electron'), [resolve(__dirname, 'fixtures/a2a-recipient-confirmation.cjs'), scenario], {
-      env, encoding: 'utf8', timeout: 45000,
+      env, encoding: 'utf8', timeout: 45000, killSignal: 'SIGKILL',
     });
     expect(result.status, `${result.error || result.signal || ''}\n${result.stdout}\n${result.stderr}`).toBe(0);
     const line = String(result.stdout).trim().split('\n').filter(Boolean).pop();

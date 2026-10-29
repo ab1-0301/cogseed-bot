@@ -9,7 +9,7 @@ it.skipIf(process.platform === 'win32')('renders migrated connectors through rea
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const result = spawnSync(requireCjs('electron'), [path.join(__dirname, 'fixtures/connectors-page.cjs')], {
-    env, encoding: 'utf8', timeout: 60_000,
+    env, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL',
   });
   expect(result.status, `${result.stdout}\n${result.stderr}\n${result.error || result.signal || ''}`).toBe(0);
   const output = String(result.stdout).trim().split('\n').filter(Boolean).pop()!;

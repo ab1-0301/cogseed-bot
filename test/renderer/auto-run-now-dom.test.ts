@@ -11,7 +11,7 @@ describe('automation Run now in Chromium', () => {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     const result = spawnSync(require('electron'), [resolve(__dirname, 'fixtures/auto-run-now-dom.cjs')], {
-      env, encoding: 'utf8', timeout: 60000,
+      env, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL',
     });
     expect(result.status, `${result.error || result.signal || ''}\n${result.stdout}\n${result.stderr}`).toBe(0);
     const output = JSON.parse(String(result.stdout).trim().split('\n').filter(Boolean).pop() || '{}');

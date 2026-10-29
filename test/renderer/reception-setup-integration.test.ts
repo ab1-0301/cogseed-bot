@@ -8,7 +8,7 @@ function runSetup(scenario: string) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const result = spawnSync(require('electron'), [resolve(__dirname, 'fixtures/reception-setup.cjs'), scenario], {
-    env, encoding: 'utf8', timeout: 30000,
+    env, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL',
   });
   expect(result.status, `${result.error || ''}\n${result.stdout}\n${result.stderr}`).toBe(0);
   // 只解析带哨兵的结果行：Electron 在 win32 上可能额外往 stdout 写自己的行，

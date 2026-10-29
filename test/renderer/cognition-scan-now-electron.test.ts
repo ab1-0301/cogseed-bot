@@ -10,7 +10,7 @@ it('starts a scan from the settings button without confirmation and retains busy
   // button. The fixture is a normal Electron window and does not need them.
   env.NODE_OPTIONS = '';
   const result = spawnSync(requireCjs('electron'), [resolve(__dirname, 'fixtures/cognition-scan-now.cjs')], {
-    env, encoding: 'utf8', timeout: 30_000,
+    env, encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL',
   });
   expect(result.status, `${result.stdout}\n${result.stderr}\n${result.error || ''}`).toBe(0);
   expect(result.stdout).toContain('@@SCAN_NOW_PASSED@@');

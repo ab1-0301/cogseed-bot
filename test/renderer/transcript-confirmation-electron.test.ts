@@ -7,7 +7,7 @@ it.skipIf(process.platform === 'win32')('recovers pending correction controls th
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const result = spawnSync(requireCjs('electron'), [path.join(__dirname, 'fixtures/transcript-confirmation-page.cjs')], {
-    env, encoding: 'utf8', timeout: 60_000,
+    env, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL',
   });
   expect(result.status, `${result.stdout}\n${result.stderr}\n${result.error || result.signal || ''}`).toBe(0);
   const report = JSON.parse(String(result.stdout).trim().split('\n').filter(Boolean).pop()!);
