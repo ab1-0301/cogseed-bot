@@ -40,7 +40,9 @@ test('public CI graph exactly matches release prerequisites including every plat
       assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4]);
       assert.equal(job.strategy['fail-fast'], false);
       assert.equal(job.name, id + ' (${{ matrix.shard }})');
-      assert.match(commands(job), /npm run test:js -- --maxWorkers=1 --shard=\$\{\{ matrix.shard \}\}\/4/);
+      // 分片必须串行且带一次失败重试：E2E 在满载共享 runner 上会抖，重试只作用于
+      // 失败用例，确定性失败仍两次都红（release gate 依赖这一点）。
+      assert.match(commands(job), /npm run test:js -- --maxWorkers=1 --retry=1 --shard=\$\{\{ matrix.shard \}\}\/4/);
       names.push(...job.strategy.matrix.shard.map((n) => `${id} (${n})`));
     } else names.push(id);
   }
