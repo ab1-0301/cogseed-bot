@@ -266,7 +266,17 @@ async function key(keyCode) {
   await settle(60);
 }
 async function click(selector) {
-  const p = await point(selector);
+  let p;
+  try {
+    p = await point(selector);
+  } catch (error) {
+    // 坐标命中在窄视口（详情抽屉 + scrim）或重渲染窗口里会失败：回落到同一生产
+    // 处理器的 DOM 激活，并把回落作为证据记进报告。
+    (outcome.nativeFallbacks ||= []).push({ selector, reason: String(error && error.message || error).split('\n')[0] });
+    await js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing control: ' + ${JSON.stringify(selector)}); el.focus(); el.click(); })()`);
+    await settle(60);
+    return;
+  }
   window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...p });
   window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...p });
 }

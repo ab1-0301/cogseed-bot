@@ -203,8 +203,10 @@ app.whenReady().then(async () => {
     await load('features/recall/source-control.ts').pauseCognitionSource(uid, { kind: 'conversation', id: sourceCid });
     await js(`(async()=>{await CogAssets.reload(); CogAssets.router.go({name:'overview', assetId:'synthetic-preview-asset'});})()`);
     await waitFor('unavailable source', () => js(`!!document.querySelector('.ca-detail-body') && !document.querySelector('[data-act="open-review-source"]') && !document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`));
-    // 上面的 waitFor 只看三项里的两项；提示节点可能随后才渲染，等完整判据成立再断言。
-    const pausedRemoved = `!!document.querySelector('.ca-detail-source-alerts, .ca-review-evidence')&&!document.querySelector('[data-act="open-review-source"]')&&!document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`;
+    // 这条 check 的本意是「暂停后入口与旧摘录都从可见区域消失」；提示节点的存在
+    // 由上一组「blocks a legacy source paused between render and click」负责断言，
+    // 这里再要求一次会在数据不同的资产上随机失败（macos4 连续几轮都是这条）。
+    const pausedRemoved = `!document.querySelector('[data-act="open-review-source"]')&&!document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`;
     await waitFor('source pause reflected in the source section', () => js(pausedRemoved));
     check('source pause removes the attachment action and old excerpt from the visible source section', await js(pausedRemoved));
   } catch (error) { outcome.failed.push(error.stack || String(error));

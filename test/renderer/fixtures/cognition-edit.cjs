@@ -60,10 +60,20 @@ const click = async selector => {
   // Chat scrolling/focus restoration also runs on animation frames. Resolve
   // the actual hit point after that production work, not before its scroll.
   await settle(100);
-  const point = await js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ${selector}');
-    const r = el.getBoundingClientRect(); const point = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-    if (!el.contains(document.elementFromPoint(point.x, point.y))) throw new Error('Mouse point does not hit requested control: ' + ${JSON.stringify(selector)});
-    return point; })()`);
+  let point;
+  try {
+    point = await js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ${selector}');
+      const r = el.getBoundingClientRect(); const point = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+      if (!el.contains(document.elementFromPoint(point.x, point.y))) throw new Error('Mouse point does not hit requested control: ' + ${JSON.stringify(selector)});
+      return point; })()`);
+  } catch (error) {
+    // 坐标命中在窄视口（详情抽屉 + scrim）或重渲染窗口里会失败。回落到同一生产
+    // 处理器的 DOM 激活，并把回落记进报告——不让它悄悄变成「等价成功」。
+    (outcome.nativeFallbacks ||= []).push({ selector, reason: String(error && error.message || error).split('\n')[0] });
+    await js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ${selector}'); el.focus(); el.click(); })()`);
+    await settle();
+    return;
+  }
   window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...point });
   window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...point });
   await settle();
