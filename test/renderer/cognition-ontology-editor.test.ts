@@ -3,6 +3,16 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { resolve } from 'node:path';
 
+/** 等到 predicate 成立（有界轮询）。去抖定时器在满载 runner 上会比固定 sleep 晚，
+ *  固定毫秒数等的是「机器快慢」而不是「代码有没有发起第一次 IPC」。 */
+async function until(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
 function editorApi(): any {
   const window: Record<string, any> = {};
   runInNewContext(readFileSync(resolve('src/renderer/modules/cognition-ontology-editor.js'), 'utf8'),
@@ -86,7 +96,9 @@ describe('ontology document autosave queue', () => {
         return state.succeed(command, command.recordId);
       } });
     editor.enqueue('a', 'name', '新甲');
-    await new Promise(resolve => setTimeout(resolve, 55));
+    // 去抖 40ms：等到第一次 IPC 真的发起，再确认「只有一次且仍挂起」。
+    await until(() => calls.length >= 1);
+    await new Promise(resolve => setTimeout(resolve, 0));
     expect(calls).toHaveLength(1); // timer started drain(false), first IPC is still pending
     editor.enqueue('b', 'name', '新乙');
     const flushed = editor.flush(); // navigation/unmount requests a forced flush
