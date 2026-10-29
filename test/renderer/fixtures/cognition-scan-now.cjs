@@ -149,11 +149,11 @@ app.whenReady().then(async () => {
     await until(`document.querySelector('.ca-settings-page').textContent.includes('模型连接失败')`);
     await check('failure is not described as a spent quota', `!document.querySelector('.ca-settings-page').textContent.includes('额度用完') && !document.querySelector('.ca-settings-page [role="progressbar"]')`);
     await js(`(async () => {
-      document.querySelector('.ca-setting-card:last-child').scrollIntoView({ block: 'center', behavior: 'instant' });
+      document.querySelector('#ca-settings-recent-run').scrollIntoView({ block: 'center', behavior: 'instant' });
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     })()`);
     await check('failure explanation fits the viewport after scrolling', `(() => {
-      const card = document.querySelector('.ca-setting-card:last-child').getBoundingClientRect();
+      const card = document.querySelector('#ca-settings-recent-run').getBoundingClientRect();
       // 亚像素取整会让贴底卡片偶尔多出不到 1px，按 1px 容差判断是否真的溢出。
       return card.top >= 0 && card.bottom <= innerHeight + 1;
     })()`);
@@ -166,7 +166,6 @@ app.whenReady().then(async () => {
     pushStats({ ok: true, sweep: { phase: 'budget_held' }, budget: { calls: 20, stock: { calls: 20 }, reportedTokens: 0, unknownUsageCalls: 20, recorded: true, windowKey: '2026-01-01' }, runtime: { running: false } });
     await until(`document.querySelector('.ca-settings-page').textContent.includes('旧次数上限已取消')`);
     await js(`(() => {
-      document.querySelector('[data-settings-disclosure="advanced"] details').open = true;
       for (const [field, value] of [['start', '22:00'], ['end', '06:00']]) {
         const input = document.querySelector('[data-window-field="' + field + '"]');
         input.value = value; input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -182,8 +181,7 @@ app.whenReady().then(async () => {
       ] } }, runtime: { running: false } });
     await until(`document.querySelector('.ca-settings-page').textContent.includes('部分完成')`);
     await check('failure and continuation shown', `document.querySelector('.ca-settings-page').textContent.includes('模型结果无法识别') && document.querySelector('.ca-settings-page').textContent.includes('点击“立即扫描”继续')`);
-    await js(`(async () => { document.querySelector('[data-settings-disclosure="advanced"] details').open = false;
-      const scroll = document.getElementById('ca-scroll'); scroll.scrollTop = scroll.scrollHeight;
+    await js(`(async () => { const scroll = document.getElementById('ca-scroll'); scroll.scrollTop = scroll.scrollHeight;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); })()`);
     await screenshot('scan-partial-narrow');
     await js(`document.querySelector('[data-act="go-run-review"]').click()`);

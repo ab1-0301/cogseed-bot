@@ -51,6 +51,20 @@
       "pending": false
     },
     {
+      "act": "go-run-settings",
+      "module": "cognition-assets",
+      "ipc": null,
+      "write": false,
+      "pending": false
+    },
+    {
+      "act": "go-receipt",
+      "module": "cognition-assets",
+      "ipc": null,
+      "write": false,
+      "pending": false
+    },
+    {
       "act": "go-configure-model",
       "module": "cognition-assets",
       "ipc": null,
@@ -255,6 +269,13 @@
     },
     {
       "act": "old-content-plan-keep-unresolved",
+      "module": "cognition-assets",
+      "ipc": "recall.oldContent.plan.update",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "old-content-edit-merge-save",
       "module": "cognition-assets",
       "ipc": "recall.oldContent.plan.update",
       "write": true,

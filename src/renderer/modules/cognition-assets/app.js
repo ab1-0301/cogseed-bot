@@ -220,6 +220,15 @@
             else focusOrganize();
             break;
           }
+          case 'go-run-settings': case 'go-receipt': {
+            const anchorId = act === 'go-run-settings' ? 'ca-settings-run' : 'ca-settings-recent-run';
+            const node = document.getElementById(anchorId);
+            if (node) {
+              node.scrollIntoView({ block: 'start' });
+              if (typeof node.focus === 'function') node.focus({ preventScroll: true });
+            }
+            break;
+          }
           case 'auto-approval-toggle':
             await NS.assetSettings.toggleAutoApproval();
             break;

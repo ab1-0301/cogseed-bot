@@ -54,10 +54,10 @@ function settingsHtml(patch: Record<string, unknown> = {}) {
   const window = {
     CogAssets: NS,
     uiSelect: (options: any) => `<select id="${options.id}"${options.disabled ? ' disabled' : ''}>${options.options.map((item: any) => `<option value='${item.value}'>${item.label}</option>`).join('')}</select>`,
-    uiButton: (options: any) => `<button data-act="${options.attrs?.['data-act'] || ''}"${options.disabled ? ' disabled' : ''}>${options.label}</button>`,
+    uiButton: (options: any) => `<button data-act="${options.attrs?.['data-act'] || ''}"${options.className ? ` class="${options.className}"` : ''}${options.attrs?.['aria-label'] ? ` aria-label="${options.attrs['aria-label']}"` : ''}${options.disabled ? ' disabled' : ''}>${options.label}</button>`,
     uiSwitch: (options: any) => `<button role="switch" data-act="${options.attrs?.['data-act']}"${options.disabled ? ' disabled' : ''}></button>`,
     uiAccordion: (options: any) => options.items.map((item: any) => `<details${item.open ? ' open' : ''}>${item.title}${item.meta || ''}${item.bodyHtml}</details>`).join(''),
-    uiCard: (options: any) => `<section class="${options.className || ''}">${options.bodyHtml || ''}</section>`,
+    uiCard: (options: any) => `<section class="${options.className || ''}"${options.attrs?.id ? ` id="${options.attrs.id}"` : ''}${options.attrs?.tabindex ? ` tabindex="${options.attrs.tabindex}"` : ''}>${options.bodyHtml || ''}</section>`,
     uiStatusPill: (options: any) => `<span role="status">${options.label}</span>`,
     uiProgressBar: (options: any) => `<div role="progressbar" aria-label="${options.ariaLabel}" aria-valuenow="${options.value}" aria-valuemax="${options.max}"></div>`,
   };
@@ -81,37 +81,40 @@ describe('资产设置只承接夜间发现', () => {
     expect(html).toContain('完整建议进入');
     expect(html).not.toContain('旧记忆迁移');
   });
-  it('高级功能与夜间发现位于同一卡片，自动确认和最近运行保持独立', () => {
+  it('页面顺序为夜间发现、最近运行、自动确认、运行设置，窗口与模型常驻可见', () => {
     const html = settingsHtml({ captureSettings: { enabled: true } });
-    const start = html.indexOf('id="ca-settings-organize"');
-    const end = html.indexOf('</section></div>', start);
-    expect(end).toBeGreaterThan(start);
-    const discovery = html.slice(start, end + '</section></div>'.length);
-    expect(html).toContain('data-act="nightly-scan-now"');
-    const header = discovery.slice(0, discovery.indexOf('class="ca-discovery-row"'));
-    const row = discovery.slice(discovery.indexOf('class="ca-discovery-row"'), discovery.indexOf('data-settings-disclosure="advanced"'));
-    expect(header).toContain('data-act="nightly-toggle"');
-    expect(header).not.toContain('data-act="nightly-scan-now"');
-    expect(row).toContain('class="ca-setting-head-ctl ca-discovery-actions"');
-    expect(row).not.toContain('data-act="nightly-toggle"');
-    expect(row).toContain('data-act="nightly-scan-now"');
-    expect(discovery).toContain('data-settings-disclosure="advanced"');
-    expect(discovery).toContain('夜间发现模型');
-    expect(discovery).toContain('data-window-field="start"');
-    expect(discovery).toContain('data-window-field="end"');
-    expect(discovery).toContain('data-act="nightly-window-save"');
-    expect(discovery).toContain('data-act="nightly-window-reset"');
-    expect(discovery).toContain('<details class="settings-model-form__advanced">');
-    expect(discovery.match(/<details\b/g)).toHaveLength(1);
-    expect(discovery.match(/\bca-setting-card\b/g)).toHaveLength(1);
-    const windowHeader = discovery.slice(discovery.indexOf('class="ca-advanced-window-head"'), discovery.indexOf('class="ca-window-fields"'));
-    const windowFooter = discovery.slice(discovery.indexOf('class="ca-window-footer"'));
-    expect(windowHeader).toContain('当前时区');
-    expect(windowFooter).toContain('下次运行时间待核对');
-    expect(windowFooter).toContain('data-act="nightly-window-reset"');
-    expect(windowFooter).toContain('data-act="nightly-window-save"');
-    expect(html.match(/data-settings-disclosure="advanced"/g)).toHaveLength(1);
-    expect(html.indexOf('自动确认')).toBeLessThan(html.indexOf('最近运行'));
+    const discoveryStart = html.indexOf('id="ca-settings-organize"');
+    const receiptStart = html.indexOf('id="ca-settings-recent-run"');
+    const runStart = html.indexOf('id="ca-settings-run"');
+    expect(discoveryStart).toBeGreaterThan(-1);
+    expect(receiptStart).toBeGreaterThan(discoveryStart);
+    expect(runStart).toBeGreaterThan(receiptStart);
+    expect(html.indexOf('自动确认')).toBeGreaterThan(receiptStart);
+    expect(html.indexOf('自动确认')).toBeLessThan(runStart);
+    const discovery = html.slice(discoveryStart, receiptStart);
+    expect(discovery).toContain('data-act="nightly-toggle"');
+    expect(discovery).toContain('data-act="nightly-scan-now"');
+    expect(discovery).toContain('class="ca-run-strip"');
+    expect(discovery).toContain('data-act="go-run-settings"');
+    expect(discovery).toContain('下次自动运行');
+    expect(discovery).not.toContain('<details');
+    expect(discovery).not.toContain('data-window-field');
+    expect(html).not.toContain('data-settings-disclosure');
+    const run = html.slice(runStart);
+    expect(run).toContain('data-window-field="start"');
+    expect(run).toContain('data-window-field="end"');
+    expect(run).toContain('data-window-duration');
+    expect(run).toContain('data-window-next');
+    expect(run).toContain('模型顺序');
+    expect(run).toContain('data-act="nightly-model-add"');
+    const windowPanel = run.slice(run.indexOf('data-settings-window'), run.indexOf('data-settings-models'));
+    const windowHead = windowPanel.slice(0, windowPanel.indexOf('class="ca-run-lines"'));
+    const windowLines = windowPanel.slice(windowPanel.indexOf('class="ca-run-lines"'));
+    expect(windowHead).toContain('每天运行一次');
+    expect(windowLines).toContain('下次运行');
+    expect(windowLines).toContain('下次运行时间待核对');
+    expect(windowLines).toContain('data-act="nightly-window-reset"');
+    expect(windowLines).toContain('data-act="nightly-window-save"');
     expect(settingsHtml({ captureSettings: { enabled: false } }))
       .toMatch(/<button[^>]*disabled[^>]*data-act="nightly-scan-now"/);
     const running = settingsHtml({
@@ -121,6 +124,7 @@ describe('资产设置只承接夜间发现', () => {
     expect(running).toContain('扫描中…');
     expect(running).toMatch(/<button[^>]*disabled[^>]*data-act="nightly-scan-now"/);
     expect(running).toContain('data-act="nightly-scan-stop"');
+    expect(running).toContain('本轮进度');
   });
   it('模型授权未完成和通道不可用也不展示旧配置提醒', () => {
     for (const captureModel of [{ channel: 'unavailable', authorizationRequired: true }, { channel: 'api', configured: false }, { channel: 'cli', available: false }]) {
@@ -326,9 +330,9 @@ describe('夜间模型条目与选择弹窗', () => {
     const html = h.policy.modelControls();
     expect(h.invoke).toHaveBeenCalledExactlyOnceWith('recall.captures.settings.get', {});
     expect(html).toContain('跟随系统首个模型');
-    expect(html).toContain('One · First');
-    expect(html).not.toContain('One · Second');
-    expect(html).not.toContain('Expired · Gone');
+    expect(html).toContain('<strong>First</strong>');
+    expect(html).not.toContain('<strong>Second</strong>');
+    expect(html).not.toContain('<strong>Gone</strong>');
     expect(html.indexOf('添加模型')).toBeGreaterThan(html.indexOf('One · First'));
     expect(html).not.toContain('<select');
     expect(html).not.toContain('设为首选模型');
@@ -349,9 +353,9 @@ describe('夜间模型条目与选择弹窗', () => {
   it('模型列表与添加入口分开，弹窗以独立模型名、供应商和右侧状态呈现', async () => {
     const h = modelSettingsHarness(); await h.policy.loadModels();
     const html = h.policy.modelControls();
-    expect(html.match(/class="ui-resource-card[^"\n]*ca-nightly-model-card"/g)).toHaveLength(1);
-    expect(html).toContain('class="ca-nightly-model-name">First</strong>');
-    expect(html).toContain('class="ca-nightly-model-provider">One</span>');
+    expect(html.match(/class="ca-model-row"/g)).toHaveLength(1);
+    expect(html).toContain('<strong>First</strong>');
+    expect(html).toContain('<span>One</span>');
     expect(html).toContain('data-act="nightly-model-add"');
     const opened = h.open();
     expect(h.modal().options.size).toBe('md');
@@ -388,11 +392,11 @@ describe('夜间模型条目与选择弹窗', () => {
   it('默认随系统首个变化，自定义顺序不被刷新覆盖，并可排序、删除及恢复', async () => {
     const h = modelSettingsHarness(); await h.policy.loadModels();
     h.setModels([...h.models()].reverse()); await h.policy.loadModels(true);
-    expect(h.policy.modelControls()).toContain('Expired · Gone');
+    expect(h.policy.modelControls()).toContain('<strong>Gone</strong>');
     expect(h.policy.modelControls()).toContain('系统配置中已停用或移除');
     h.NS.store.captureSettings.modelCandidates = [{ provider: 'cp:one', model: 'first' }, { provider: 'cp:one', model: 'second' }];
     await h.policy.loadModels(true);
-    expect(h.policy.modelControls()).not.toContain('Expired · Gone');
+    expect(h.policy.modelControls()).not.toContain('<strong>Gone</strong>');
     const html = h.policy.modelControls();
     expect(html).toContain('aria-label="拖动或按上下键调整 Second 顺序"');
     expect(html).not.toContain('data-act="nightly-model-up"');
@@ -405,7 +409,7 @@ describe('夜间模型条目与选择弹窗', () => {
     expect(h.NS.store.captureSettings.modelCandidates[0].model).toBe('first');
     await h.act('nightly-model-remove', 0); await h.act('nightly-model-remove', 0);
     expect(h.NS.store.captureSettings.modelCandidates).toEqual([]);
-    expect(h.policy.modelControls()).toContain('Expired · Gone');
+    expect(h.policy.modelControls()).toContain('<strong>Gone</strong>');
   });
   it('拖动排序使用目标位置，保存失败和列表变化保留原顺序', async () => {
     const h = modelSettingsHarness(); await h.policy.loadModels();
@@ -470,15 +474,15 @@ describe('夜间模型条目与选择弹窗', () => {
     h.events['cogseed:model-entries-changed']();
     h.NS.store.route.name = 'settings';
     await h.policy.loadModels();
-    expect(h.policy.modelControls()).toContain('One · Second');
-    expect(h.policy.modelControls()).not.toContain('One · First');
+    expect(h.policy.modelControls()).toContain('<strong>Second</strong>');
+    expect(h.policy.modelControls()).not.toContain('<strong>First</strong>');
     let finishOld: (value: unknown) => void;
     h.invoke.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }) as any);
     const old = h.policy.loadModels(true);
     await h.policy.loadModels(true);
     finishOld!({ ok: true, modelSelection: { configured: [{ provider: 'stale', model: 'old', label: 'Stale', available: true }] } });
     await old;
-    expect(h.policy.modelControls()).toContain('One · Second');
+    expect(h.policy.modelControls()).toContain('<strong>Second</strong>');
     expect(h.policy.modelControls()).not.toContain('Stale');
   });
   it('无配置时保留真实运行来源，模型列表未确认保存不得冒充成功', async () => {

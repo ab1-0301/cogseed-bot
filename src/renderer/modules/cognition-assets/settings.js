@@ -34,21 +34,6 @@
     };
   }
 
-  function captureDisclosures(root) {
-    return Array.from(root?.querySelectorAll?.('[data-settings-disclosure]') || []).map((node) => ({
-      key: node.dataset.settingsDisclosure,
-      open: node.querySelector('details')?.open === true,
-    }));
-  }
-
-  function restoreDisclosures(root, state) {
-    for (const node of root?.querySelectorAll?.('[data-settings-disclosure]') || []) {
-      const previous = (state || []).find((item) => item.key === node.dataset.settingsDisclosure);
-      const details = node.querySelector('details');
-      if (previous && details) details.open = previous.open;
-    }
-  }
-
   // Model rows are a business-owned composition (COG-PV-020), using shared
   // controls and modal lifecycle. The backend owns the configured model set.
   let catalog = { status: 'idle', models: [] };
@@ -67,11 +52,12 @@
     return !NS.store.captureModelError && !!NS.store.captureSettings
       && NS.store.captureCapabilities?.autoApproval === true;
   }
-  function settingCard({ title, hint, controls, bodyHtml }) {
+  function settingCard({ title, hint, controls, bodyHtml, id, className, attrs }) {
     const { esc } = NS;
     return window.uiCard({
       tag: 'section',
-      className: 'ca-setting-card',
+      className: `ca-setting-card${className ? ` ${className}` : ''}`,
+      attrs: { ...(id ? { id, tabindex: '-1' } : {}), ...(attrs || {}) },
       bodyHtml: `<div class="ca-setting-head"><div class="ca-setting-head-copy"><div class="tt">${esc(title)}</div>${hint ? `<p class="note">${esc(hint)}</p>` : ''}</div><div class="ca-setting-head-ctl">${controls || ''}</div></div>${bodyHtml ? `<div class="ca-setting-body">${bodyHtml}</div>` : ''}`,
     });
   }
@@ -374,22 +360,29 @@
     const selected = candidates();
     const models = effectiveModels();
     const blocked = saving || Boolean(NS.store.captureModelError) || !NS.store.captureSettings;
-    const button = (key, fallback, act, index, disabled = blocked) => window.uiButton({
-      label: T(key, fallback), size: 'sm', disabled,
-      attrs: { 'data-act': act, ...(index === undefined ? {} : { 'data-index': String(index) }) },
+    const button = (key, fallback, act, disabled = blocked) => window.uiButton({
+      label: T(key, fallback), size: 'sm', disabled, attrs: { 'data-act': act },
     });
     const rows = models.map((item, index) => {
+      const identity = modelIdentity(item);
       const role = index === 0 ? T('cognition.settings_nightly_model_first', '首选模型')
         : T('cognition.settings_nightly_model_backup', '备用 {number}', { number: String(index) });
-      const action = (key, fallback, icon, act, disabled = blocked) => window.uiIconButton({ icon, label: `${T(key, fallback)} · ${modelIdentity(item).title}`, size: 'sm', disabled,
-        attrs: { 'data-act': act, 'data-index': String(index) } });
       const sortable = selected.length > 1 && !blocked;
-      const leading = selected.length > 1 ? window.uiIconButton({ icon: 'grip-vertical', size: 'sm', className: 'ca-model-sort-handle', disabled: blocked,
-        label: T('cognition.settings_nightly_model_drag_label', '拖动或按上下键调整 {model} 顺序', { model: modelIdentity(item).title }),
-        attrs: { 'data-model-sort-handle': '', 'data-model-key': keyOf(item), 'data-index': String(index) } }) : '';
-      const actions = selected.length ? `<div class="actions">${action('cognition.settings_nightly_model_remove', '移除', 'x', 'nightly-model-remove')}</div>` : '';
-      return `<li data-model-sort-index="${index}"${sortable ? ' draggable="true"' : ''}>${modelCard({ ...modelIdentity(item), label: item.label, note: modelNote(item),
-        status: window.uiStatusPill({ label: role, tone: 'neutral' }), actions, leading })}</li>`;
+      const rank = sortable
+        ? window.uiButton({
+          label: String(index + 1), size: 'sm', className: 'ca-model-rank', disabled: blocked,
+          attrs: {
+            'data-model-sort-handle': '', 'data-model-key': keyOf(item), 'data-index': String(index),
+            'aria-label': T('cognition.settings_nightly_model_drag_label', '拖动或按上下键调整 {model} 顺序', { model: identity.title }),
+          },
+        })
+        : `<span class="ca-model-rank" aria-hidden="true">${index + 1}</span>`;
+      const remove = selected.length ? window.uiIconButton({
+        icon: 'x', label: `${T('cognition.settings_nightly_model_remove', '移除')} · ${identity.title}`, size: 'sm', disabled: blocked,
+        attrs: { 'data-act': 'nightly-model-remove', 'data-index': String(index) },
+      }) : '';
+      const note = modelNote(item);
+      return `<li class="ca-model-row" data-model-sort-index="${index}"${sortable ? ' draggable="true"' : ''}>${rank}<span class="ca-model-copy"><strong>${esc(identity.title)}</strong><span>${esc(identity.provider)}</span>${note ? `<span class="ca-model-note">${esc(note)}</span>` : ''}</span><span class="ca-model-trailing">${window.uiStatusPill({ label: role, tone: index === 0 && selected.length ? 'success' : 'neutral' })}${remove}</span></li>`;
     }).join('');
     const state = catalog.status === 'error' ? T('cognition.settings_nightly_model_error', '模型列表读取失败，已保存的顺序保持不变。')
       : catalog.status !== 'ready' ? T('cognition.settings_nightly_model_loading', '正在读取系统模型列表…')
@@ -397,14 +390,18 @@
         : NS.store.captureModel?.apiConfigured ? 'cognition.settings_nightly_model_environment' : 'cognition.settings_nightly_model_empty',
         NS.store.captureModel?.channel === 'cli' ? '未配置系统模型，将使用可用的本地助手；具体模型由本地助手决定。'
           : NS.store.captureModel?.apiConfigured ? '未配置系统模型，将使用环境变量配置的模型。' : '系统中没有可选模型。') : '';
-    const addLabel = T('cognition.settings_nightly_model_add_row', '添加模型');
-    const add = window.uiButton({ label: addLabel, icon: 'plus', size: 'sm',
+    const add = window.uiButton({
+      label: T('cognition.settings_nightly_model_add_row', '添加模型'), icon: 'plus', size: 'sm', className: 'ca-model-add',
       disabled: blocked || catalog.status !== 'ready' || !catalog.models.length || models.length >= 32,
-      attrs: { 'data-act': 'nightly-model-add', 'aria-haspopup': 'dialog' } });
-    return `<section class="ca-nightly-model-controls"${saving ? ' aria-busy="true"' : ''}>
-      <div class="ca-advanced-section-head"><div class="ca-advanced-heading"><span class="ca-advanced-icon" aria-hidden="true">${window.uiIconHtml('cpu')}</span><div><h4>${esc(T('cognition.settings_nightly_model_title', '夜间发现模型'))}</h4><p class="note">${esc(T(selected.length ? 'cognition.settings_nightly_model_custom' : 'cognition.settings_nightly_model_system', selected.length ? '使用夜间专用顺序' : '跟随系统首个模型'))}</p></div></div><p class="note ca-model-order-hint">${esc(T('cognition.settings_nightly_model_hint', '按列表顺序调用，前一个模型重试后仍不可用时尝试下一个。'))}</p></div>
-      ${rows ? `<ol class="ca-nightly-model-list">${rows}</ol>` : ''}
-      <div class="ca-model-footer"><div class="actions">${add}${catalog.status === 'error' ? button('cognition.settings_nightly_model_retry', '重试读取', 'nightly-model-retry', undefined, saving) : ''}</div>${selected.length ? button('cognition.settings_nightly_model_reset', '恢复跟随系统', 'nightly-model-reset') : ''}</div>
+      attrs: { 'data-act': 'nightly-model-add', 'aria-haspopup': 'dialog' },
+    });
+    const mode = T(selected.length ? 'cognition.settings_nightly_model_custom' : 'cognition.settings_nightly_model_system',
+      selected.length ? '使用夜间专用顺序' : '跟随系统首个模型');
+    return `<section class="ca-run-panel" data-settings-models${saving ? ' aria-busy="true"' : ''}>
+      <div class="ca-run-panel-head"><div class="ca-run-panel-title"><span class="ca-run-panel-icon" aria-hidden="true">${window.uiIconHtml('cpu')}</span><h4>${esc(T('cognition.settings_model_title', '模型顺序'))}</h4></div><p class="ca-run-panel-meta">${esc(T('cognition.settings_nightly_model_hint', '按列表顺序调用，前一个模型重试后仍不可用时尝试下一个。'))}</p></div>
+      ${rows ? `<ol class="ca-model-list">${rows}</ol>` : ''}
+      ${add}
+      <div class="ca-run-panel-foot"><p class="note">${esc(mode)} · ${esc(T('cognition.settings_model_drag_hint', '拖动模型行可调整顺序。'))}</p><div class="ca-run-acts">${catalog.status === 'error' ? button('cognition.settings_nightly_model_retry', '重试读取', 'nightly-model-retry', saving) : ''}${selected.length ? button('cognition.settings_nightly_model_reset', '恢复跟随系统', 'nightly-model-reset') : ''}</div></div>
       ${state ? `<p class="note" role="status">${esc(state)}</p>` : ''}
       ${saving ? `<p class="note" role="status">${esc(T('cognition.settings_nightly_model_saving', '正在保存…'))}</p>` : ''}
     </section>`;
@@ -573,6 +570,64 @@
     }
   }
 
+  function timezoneName() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; }
+  }
+
+  function windowSpan(startValue, endValue) {
+    const { T } = NS;
+    const minutes = value => {
+      const [h, m] = String(value || '').split(':').map(Number);
+      return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+    };
+    const start = minutes(startValue), end = minutes(endValue);
+    if (start == null || end == null || start === end) {
+      return { text: T('cognition.settings_window_duration_unknown', '时长待核对'), overnight: false, valid: false };
+    }
+    const overnight = end < start;
+    const span = overnight ? 1440 - start + end : end - start;
+    const hours = Math.floor(span / 60), rest = span % 60;
+    return {
+      text: rest
+        ? T('cognition.settings_window_duration_minutes', '{hours} 小时 {minutes} 分钟', { hours: String(hours), minutes: String(rest) })
+        : T('cognition.settings_window_duration_hours', '{hours} 小时', { hours: String(hours) }),
+      overnight,
+      valid: true,
+    };
+  }
+
+  function dayLabel(date) {
+    const { T } = NS;
+    const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    const now = new Date();
+    if (sameDay(date, now)) return T('cognition.settings_window_day_today', '今天');
+    if (sameDay(date, new Date(now.getTime() + 86400000))) return T('cognition.settings_window_day_tomorrow', '明天');
+    return T('cognition.settings_window_day_dated', '{month} 月 {day} 日', { month: String(date.getMonth() + 1), day: String(date.getDate()) });
+  }
+
+  function nextRunParts(windowState) {
+    const { T } = NS;
+    if (windowState?.withinWindow) return { label: T('cognition.settings_window_due', '本次窗口内，可立即扫描。'), time: '' };
+    const date = windowState?.nextRunAt ? new Date(windowState.nextRunAt) : null;
+    if (!date || Number.isNaN(date.getTime())) return { label: T('cognition.settings_window_next_unknown', '下次运行时间待核对。'), time: '' };
+    return { label: dayLabel(date), time: `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}` };
+  }
+
+  function nextRunText(parts) {
+    return parts.time ? `${parts.label} ${parts.time}` : parts.label;
+  }
+
+  function previewNextText(startValue) {
+    const { T } = NS;
+    const [h, m] = String(startValue || '').split(':').map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return T('cognition.settings_window_next_unknown', '下次运行时间待核对。');
+    const now = new Date();
+    const target = new Date(now);
+    target.setHours(h, m, 0, 0);
+    if (target <= now) target.setDate(target.getDate() + 1);
+    return `${dayLabel(target)} ${String(target.getHours()).padStart(2, '0')}:${String(target.getMinutes()).padStart(2, '0')}`;
+  }
+
   function windowControls() {
     const { T, esc } = NS;
     const settings = NS.store.captureSettings || {};
@@ -581,56 +636,46 @@
     const disabled = windowSaving || !known;
     const start = windowDraft?.start ?? settings.nightlyStart ?? (known ? '02:00' : '');
     const end = windowDraft?.end ?? settings.nightlyEnd ?? (known ? '06:00' : '');
-    const stateLabels = {
-      running: T('cognition.settings_window_state_running', '运行中'),
-      scheduled: T('cognition.settings_window_state_scheduled', '等待运行'),
-      completed: T('cognition.settings_window_state_completed', '上次运行已完成'),
-      stopped: T('cognition.settings_window_state_stopped', '上次运行已停止'),
-      partial: T('cognition.settings_discovery_partial', '部分完成'),
-      failure_held: T('cognition.settings_window_state_failure', '模型异常，运行暂停'),
-      missed: T('cognition.settings_window_state_missed', '上次窗口未运行'),
-      error: T('cognition.settings_window_state_error', '上次运行有失败'),
-      unknown: T('cognition.settings_window_state_unknown', '状态未知'),
-    };
-    const stateLabel = known ? stateLabels[windowState.state] || stateLabels.unknown : stateLabels.unknown;
-    const tone = windowState.state === 'completed' ? 'success'
-      : ['running', 'failure_held', 'missed', 'partial', 'error'].includes(windowState.state) ? 'attention' : 'neutral';
-    const next = windowState.nextRunAt ? new Date(windowState.nextRunAt) : null;
-    const nextText = windowState.withinWindow
-      ? T('cognition.settings_window_due', '本次窗口内，可立即扫描。')
-      : next && !Number.isNaN(next.getTime())
-        ? T('cognition.settings_window_next', '下次自动运行：{time}', { time: next.toLocaleString() })
-        : T('cognition.settings_window_next_unknown', '下次运行时间待核对。');
-    const field = (labelKey, fallback, name, value) => `<label class="ca-window-field"><span>${esc(T(labelKey, fallback))}</span>${window.uiInput({
+    const span = windowSpan(start, end);
+    const next = known ? nextRunText(nextRunParts(windowState)) : T('cognition.settings_window_next_unknown', '下次运行时间待核对。');
+    const zone = timezoneName();
+    const field = (labelKey, fallback, name, value) => `<label class="ca-run-field"><span>${esc(T(labelKey, fallback))}</span>${window.uiInput({
       id: `ca-window-${name}`, type: 'time', value, disabled, invalid: windowInvalid,
       ...(windowError ? { describedBy: 'ca-window-error' } : {}),
       attrs: { 'data-window-field': name, 'aria-label': T(labelKey, fallback) },
     })}</label>`;
-    return `<section class="ca-advanced-window" data-advanced-window>
-      <div class="ca-advanced-window-head"><div class="ca-advanced-heading"><span class="ca-advanced-icon" aria-hidden="true">${window.uiIconHtml('clock')}</span><h4>${esc(T('cognition.settings_window_title', '每日运行窗口'))}</h4></div><div class="ca-window-head-meta"><p class="note">${esc(T('cognition.settings_window_timezone', '当前时区：{zone}；跟随系统。', {
-        zone: timezoneLabel() || T('cognition.settings_window_timezone_unknown', '系统时区'),
-      }))}</p>${known && windowState.state === 'completed' ? '' : window.uiStatusPill({ label: stateLabel, tone: known ? tone : 'neutral' })}</div></div>
-      <p class="note">${esc(T('cognition.settings_window_hint', '窗口内启动；应用需运行；错过不补扫；中断的范围下一窗口续接。'))}</p>
-      <div class="ca-window-fields">${field('cognition.settings_window_start', '开始时间', 'start', start)}${field('cognition.settings_window_end', '结束时间', 'end', end)}</div>
-      <p class="note" id="ca-window-error" role="alert" data-window-error ${windowError ? '' : 'hidden'}>${esc(windowError)}</p>
-      <div class="ca-window-footer"><p class="note">${esc(known ? nextText : T('cognition.settings_window_next_unknown', '下次运行时间待核对。'))}</p><div class="actions ca-window-actions">${window.uiButton({
-        label: T('cognition.settings_window_reset', '恢复默认'), size: 'sm', disabled,
-        attrs: { 'data-act': 'nightly-window-reset' },
-      })}${window.uiButton({
-        label: windowSaving ? T('cognition.settings_window_saving', '保存中…') : T('cognition.settings_window_save', '保存'),
-        role: 'primary', size: 'sm', disabled, attrs: { 'data-act': 'nightly-window-save' },
-      })}</div></div>
+    return `<section class="ca-run-panel" data-settings-window>
+      <div class="ca-run-panel-head"><div class="ca-run-panel-title"><span class="ca-run-panel-icon" aria-hidden="true">${window.uiIconHtml('clock')}</span><h4>${esc(T('cognition.settings_window_title', '每日运行窗口'))}</h4></div><p class="ca-run-panel-meta">${esc(known ? T('cognition.settings_window_cadence', '每天运行一次') : T('cognition.settings_policy_unknown', '状态未知'))}</p></div>
+      <div class="ca-run-lines">
+        <div class="ca-run-line">
+          <div class="ca-run-fields">${field('cognition.settings_window_start', '开始时间', 'start', start)}<span class="ca-run-to">${esc(T('cognition.settings_window_to', '至'))}</span>${field('cognition.settings_window_end', '结束时间', 'end', end)}</div>
+          <p class="ca-run-read"><span data-window-duration>${esc(span.text)}</span><span class="ca-run-sep">·</span><span data-window-wrap>${esc(span.overnight ? T('cognition.settings_window_overnight', '跨夜到次日') : T('cognition.settings_window_same_day', '不跨夜'))}</span></p>
+          <p class="ca-run-note" title="${esc(timezoneLabel())}">${esc(T('cognition.settings_window_timezone_follow', '时区 {zone}（跟随系统）', { zone: zone || T('cognition.settings_window_timezone_unknown', '系统时区') }))}</p>
+        </div>
+        <div class="ca-run-line">
+          <p class="ca-run-read">${esc(T('cognition.settings_window_next_label', '下次运行'))} <b data-window-next>${esc(next)}</b></p>
+          <p class="ca-run-note">${esc(T('cognition.settings_window_rule', '应用需保持运行，错过窗口不补扫；修改从下一轮生效。'))}</p>
+          <div class="ca-run-acts">${window.uiButton({
+            label: T('cognition.settings_window_reset', '恢复默认'), size: 'sm', disabled,
+            attrs: { 'data-act': 'nightly-window-reset' },
+          })}${window.uiButton({
+            label: windowSaving ? T('cognition.settings_window_saving', '保存中…') : T('cognition.settings_window_save', '保存'),
+            role: 'primary', size: 'sm', disabled, attrs: { 'data-act': 'nightly-window-save' },
+          })}</div>
+        </div>
+      </div>
+      <p class="note ca-run-error" id="ca-window-error" role="alert" data-window-error ${windowError ? '' : 'hidden'}>${esc(windowError)}</p>
     </section>`;
   }
 
-  function advancedControls() {
-    const { T, esc } = NS;
-    return `<section class="ca-advanced-card" data-settings-disclosure="advanced">
-      <details class="settings-model-form__advanced">
-        <summary><span>${esc(T('cognition.settings_advanced_features', '高级功能'))}</span><span class="note ca-model-fold-meta">${esc(T('cognition.settings_advanced_meta', '模型顺序与每日运行窗口'))}</span></summary>
-        <div class="ca-setting-body ca-advanced-body">${modelControls()}${windowControls()}</div>
-      </details>
-    </section>`;
+  function runSettingsCard(options) {
+    const { T } = NS;
+    return settingCard({
+      title: T('cognition.settings_run_section_title', '运行设置'),
+      hint: T('cognition.settings_run_section_hint', '决定什么时候运行，以及按什么顺序尝试模型。'),
+      id: options?.id,
+      bodyHtml: `<div class="ca-run-panels">${windowControls()}${modelControls()}</div>`,
+    });
   }
 
   async function saveWindow(startValue, endValue, successMessage) {
@@ -668,8 +713,10 @@
 
   async function windowAction(action, el, root) {
     if (windowSaving || NS.store.captureModelError || !NS.store.captureSettings) return;
-    const container = root || el?.closest?.('.ca-advanced-card') || (typeof document !== 'undefined' ? document : null);
-    const read = name => container?.querySelector?.(`[data-window-field="${name}"]`)?.value ?? windowDraft?.[name];
+    const container = el?.closest?.('[data-settings-window]') || root?.querySelector?.('[data-settings-window]') || (typeof document !== 'undefined' ? document : null);
+    const read = name => container?.querySelector?.(`[data-window-field="${name}"]`)?.value
+      ?? root?.querySelector?.(`[data-window-field="${name}"]`)?.value
+      ?? windowDraft?.[name];
     if (action === 'nightly-window-reset') {
       await saveWindow('02:00', '06:00', NS.T('cognition.settings_window_reset_done', '已恢复默认，下一轮生效。'));
       return;
@@ -683,17 +730,28 @@
   function windowInput(event) {
     const field = String(event?.target?.dataset?.windowField || '');
     if (field !== 'start' && field !== 'end') return;
+    const { T } = NS;
     windowDraft = { ...(windowDraft || {}), [field]: String(event.target.value || '') };
     windowError = '';
     windowInvalid = false;
-    const group = event.target.closest?.('[data-advanced-window]');
+    const group = event.target.closest?.('[data-settings-window]');
     group?.querySelectorAll?.('[data-window-field]')?.forEach(input => { input.removeAttribute('aria-invalid'); input.removeAttribute('aria-describedby'); });
     const node = group?.querySelector?.('[data-window-error]');
     if (node) { node.textContent = ''; node.hidden = true; }
+    const start = group?.querySelector?.('[data-window-field="start"]')?.value ?? windowDraft.start;
+    const end = group?.querySelector?.('[data-window-field="end"]')?.value ?? windowDraft.end;
+    const span = windowSpan(start, end);
+    const duration = group?.querySelector?.('[data-window-duration]');
+    if (duration) duration.textContent = span.text;
+    const wrap = group?.querySelector?.('[data-window-wrap]');
+    if (wrap) wrap.textContent = span.overnight ? T('cognition.settings_window_overnight', '跨夜到次日') : T('cognition.settings_window_same_day', '不跨夜');
+    const next = group?.querySelector?.('[data-window-next]');
+    if (next) next.textContent = previewNextText(start);
   }
 
-  NS.assetSettings = { discoveryStatus, captureDisclosures, restoreDisclosures, loadModels, modelControls, modelAction,
+  NS.assetSettings = { discoveryStatus, loadModels, modelControls, modelAction,
     modelDragStart, modelDragOver, modelDrop, clearModelDrag, modelSortKeydown,
-    supportsAutoApproval, autoApprovalControls, toggleAutoApproval, settingCard, advancedControls, windowControls, windowAction, windowInput,
+    supportsAutoApproval, autoApprovalControls, toggleAutoApproval, settingCard, runSettingsCard,
+    windowControls, windowAction, windowInput, nextRunParts, nextRunText,
     loadRelatedOverflow, relatedOverflowSection, relatedOverflowAction, selectOverflowTarget };
 })();

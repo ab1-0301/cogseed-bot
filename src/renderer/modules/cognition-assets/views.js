@@ -3072,7 +3072,40 @@
       return `<li>${esc(title)}：${esc(state)}${reason ? ` · ${esc(reason)}` : ''}</li>`;
     }).join('');
     const progressHtml = `${sweep?.phase && !['stopped', 'partial_complete', 'budget_held', 'failure_held', 'missed', 'scheduled'].includes(discovery.state) ? `<p role="status">${esc(phaseLabels[sweep.phase] || '')}</p>` : ''}${discoveryProgress ? `<p class="note">${esc(discoveryProgress)}</p>` : ''}${itemSummary ? `<p class="note">${esc(itemSummary)}</p>` : ''}${failures ? `<ul>${failures}</ul>` : ''}${conversationItems ? `<details class="details"><summary>${esc(T('cognition.settings_run_conversation_details', '查看对话处理结果'))}</summary><ul>${conversationItems}</ul></details>` : ''}${inspectionProgress ? `<p class="note">${esc(inspectionProgress)}</p>` : ''}${inspectionError ? `<p role="alert">${esc(inspectionError)}</p>` : ''}${coverageText ? `<p class="note">${esc(coverageText)}</p>` : ''}${inspectionDetails}${stockProgress ? `<p class="note">${esc(stockProgress)}</p>` : ''}${stockItems ? `<details class="details"><summary>${esc(T('cognition.settings_run_existing_details', '查看已有内容处理结果'))}</summary><ul>${stockItems}</ul></details>` : ''}${reconcileError ? `<p role="alert">${esc(reconcileError)}</p>` : ''}`;
+    const windowState = !S.captureStatsError && S.captureStats?.window || {};
+    const runningNow = discovery.state === 'running';
+    const processedItems = items.filter(item => item.status !== 'pending').length;
+    const runningSub = items.length
+      ? T('cognition.settings_run_strip_checking', '正在检查对话 {done}/{total}', { done: String(processedItems), total: String(items.length) })
+      : phaseLabels[sweep?.phase] || '';
+    const windowSub = T('cognition.settings_run_strip_window', '窗口 {start}–{end} · 应用需保持运行', {
+      start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00',
+    });
+    const nextValue = runningNow
+      ? T('cognition.settings_run_strip_started', '本轮 {time} 开始', { time: S.captureStats?.runtime?.startedAt ? fmtDate(S.captureStats.runtime.startedAt) : '' })
+      : NS.assetSettings.nextRunText(NS.assetSettings.nextRunParts(windowState));
+    const failedItems = items.filter(item => item.status === 'failed').length;
+    const pendingItems = items.filter(item => item.status === 'pending').length;
+    const lastParts = [
+      failedItems ? T('cognition.settings_run_last_failed', '失败 {count} 项', { count: String(failedItems) }) : '',
+      pendingItems ? T('cognition.settings_run_last_pending', '待处理 {count} 项', { count: String(pendingItems) }) : '',
+    ].filter(Boolean);
+    const lastLine = discovery.at
+      ? `${T('cognition.settings_run_last', '上次 {time} {state}', { time: fmtDate(discovery.at), state: discoveryLabels[discovery.state] || '' })}${lastParts.length ? `：${lastParts.join('，')}` : ''}`
+      : T('cognition.settings_discovery_never', '尚无运行记录');
+    const viewRunSettings = window.uiButton({
+      label: T('cognition.settings_view_run_settings', '查看运行设置'), role: 'ghost', size: 'sm',
+      attrs: { 'data-act': 'go-run-settings' },
+    });
+    const viewReceipt = receipt || sweep?.lastResult
+      ? window.uiButton({
+        label: T('cognition.settings_view_receipt', '查看结果'), role: 'ghost', size: 'sm',
+        attrs: { 'data-act': 'go-receipt' },
+      })
+      : '';
+    const nightlyBody = `<div class="ca-run-strip"><div class="ca-run-strip-main"><span class="ca-run-strip-k">${esc(runningNow ? T('cognition.settings_run_strip_progress', '本轮进度') : T('cognition.settings_run_strip_next', '下次自动运行'))}</span><strong class="ca-run-strip-value">${esc(nextValue)}</strong><span class="ca-run-strip-sub">${esc(runningNow ? runningSub : windowSub)}</span></div><div class="ca-run-strip-actions">${scanButton}${runningNow ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : viewRunSettings}</div></div><div class="ca-run-last"><span>${esc(lastLine)}</span>${viewReceipt}</div>`;
     const runtimeCard = NS.assetSettings.settingCard({
+      id: 'ca-settings-recent-run',
       title: T('cognition.settings_recent_run', '最近运行'),
       hint: discovery.at ? fmtDate(discovery.at) : '',
       controls: runtimePill,
@@ -3080,14 +3113,16 @@
     });
     return `<section class="ca-settings-page"><div class="ca-settings-shell">
       <div class="ca-settings-cards" aria-label="${esc(T('cognition.settings_policy_label', '认知资产设置'))}">
-        <div id="ca-settings-organize" tabindex="-1">${NS.assetSettings.settingCard({
+        ${NS.assetSettings.settingCard({
+          id: 'ca-settings-organize',
           title: T('cognition.settings_discovery_title', '夜间发现'),
           hint: T('cognition.settings_discovery_hint', '检查新对话与新增消息，巡检已有认知与本体，包括内容合并与拆分。'),
           controls: `${discoveryPill}${switchHtml(T('cognition.settings_discovery_switch', '允许夜间发现'), nightlyOn, 'nightly-toggle', stateUnknown)}`,
-          bodyHtml: `<div class="ca-discovery-row"><div class="ca-discovery-copy"><p class="note">${esc(T('cognition.settings_nightly_window', '自动：{start}–{end}；手动“立即扫描”可随时处理。应用需运行，会消耗模型额度。窗口内启动，错过不补扫。', { start: settings.nightlyStart || '02:00', end: settings.nightlyEnd || '06:00' }))}</p><p class="note">${esc(T('cognition.settings_organization_hint', '没有新对话时，巡检已有认知与本体，给出整理、冲突或建议复核的提醒。建议经你确认后保存；连续 3 个模型处理任务失败时停止本轮，保留进度。'))}</p></div><div class="ca-setting-head-ctl ca-discovery-actions">${scanButton}${discovery.state === 'running' ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : ''}</div></div>${NS.assetSettings.advancedControls()}`,
-        })}</div>
-        ${NS.assetSettings.autoApprovalControls()}
+          bodyHtml: nightlyBody,
+        })}
         ${runtimeCard}
+        ${NS.assetSettings.autoApprovalControls()}
+        ${NS.assetSettings.runSettingsCard({ id: 'ca-settings-run' })}
         ${NS.assetSettings.relatedOverflowSection()}
       </div>
     </div></section>`;
@@ -3625,7 +3660,6 @@
       : '';
     const bannerSlot = document.getElementById('ca-banner-slot');
     const main = document.getElementById('ca-scroll');
-    const settingsDisclosures = route.name === 'settings' ? NS.assetSettings.captureDisclosures(main) : null;
     const oldSearch = route.name === 'activity' && !route.candidateId ? main?.querySelector?.('#ca-activity-search') : null;
     const searchSelection = oldSearch && oldSearch === document.activeElement ? { start: oldSearch.selectionStart, end: oldSearch.selectionEnd } : null;
     // 树页/本体页是「整页高度」型：滚动容器不收滚动、改由页面自己占满
@@ -3669,7 +3703,6 @@
     }
     const scrollRoot = document.getElementById('ca-scroll');
     styleDetailDisclosures(scrollRoot);
-    if (settingsDisclosures) NS.assetSettings.restoreDisclosures(scrollRoot, settingsDisclosures);
     const newSearch = searchSelection ? scrollRoot?.querySelector?.('#ca-activity-search') : null;
     if (newSearch) {
       newSearch.focus();
