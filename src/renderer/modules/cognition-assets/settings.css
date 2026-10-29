@@ -1,6 +1,6 @@
 /* 所有设置横向占满内容区，按行从上到下排列。 */
 #ca-root .ca-layout-settings { container-type: inline-size; }
-#ca-root .ca-app .ca-settings-shell { width: 100%; min-width: 0; }
+#ca-root .ca-app .ca-settings-shell { width: 100%; max-width: 1120px; margin-inline: auto; min-width: 0; }
 #ca-root .ca-app .ca-settings-heading { margin: 0 0 var(--space-3); font-size: var(--font-size-4); font-weight: 600; color: var(--ca-ink2); }
 #ca-root .ca-app .ca-settings-cards { display: flex; flex-direction: column; gap: var(--space-4); }
 #ca-root .ca-app .ca-setting-card { padding: var(--space-5); max-width: none; }

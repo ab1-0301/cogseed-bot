@@ -115,7 +115,11 @@ describe('资产设置只承接夜间发现', () => {
     const windowPanel = run.slice(run.indexOf('data-settings-window'), run.indexOf('data-settings-models'));
     const windowHead = windowPanel.slice(0, windowPanel.indexOf('class="ca-run-lines"'));
     const windowLines = windowPanel.slice(windowPanel.indexOf('class="ca-run-lines"'));
-    expect(windowHead).toContain('每天运行一次');
+    expect(windowHead).toContain('每日运行窗口');
+    expect(windowLines).toContain('每天运行一次');
+    expect(windowLines).toContain('时区跟随系统');
+    expect(windowLines).toContain('共');
+    expect(windowLines).toContain('data-window-duration>4 小时');
     expect(windowLines).toContain('下次运行');
     expect(windowLines).toContain('待核对');
     expect(windowLines).toContain('data-act="nightly-window-reset"');

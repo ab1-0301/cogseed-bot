@@ -375,8 +375,8 @@
     });
     const rows = models.map((item, index) => {
       const identity = modelIdentity(item);
-      const role = index === 0 ? T('cognition.settings_nightly_model_first', '首选模型')
-        : T('cognition.settings_nightly_model_backup', '备用 {number}', { number: String(index) });
+      const role = index === 0 ? T('cognition.settings_model_role_first', '首选')
+        : T('cognition.settings_model_role_backup', '备用 {number}', { number: String(index) });
       const sortable = selected.length > 1 && !blocked;
       const rank = sortable
         ? window.uiButton({
@@ -408,7 +408,7 @@
     const mode = T(selected.length ? 'cognition.settings_nightly_model_custom' : 'cognition.settings_nightly_model_system',
       selected.length ? '使用夜间专用顺序' : '跟随系统首个模型');
     return `<section class="ca-run-panel" data-settings-models${saving ? ' aria-busy="true"' : ''}>
-      <div class="ca-run-panel-head"><div class="ca-run-panel-title"><span class="ca-run-panel-icon" aria-hidden="true">${window.uiIconHtml('cpu')}</span><h4>${esc(T('cognition.settings_model_title', '模型顺序'))}</h4></div><p class="ca-run-panel-meta">${esc(T('cognition.settings_nightly_model_hint', '按列表顺序调用，前一个模型重试后仍不可用时尝试下一个。'))}</p></div>
+      <div class="ca-run-panel-head"><div class="ca-run-panel-title"><span class="ca-run-panel-icon" aria-hidden="true">${window.uiIconHtml('cpu')}</span><h4>${esc(T('cognition.settings_model_title', '模型顺序'))}</h4></div><p class="ca-run-panel-meta">${esc(T('cognition.settings_model_order_hint', '首选失败时按顺序尝试备用'))}</p></div>
       ${rows ? `<ol class="ca-model-list">${rows}</ol>` : ''}
       ${add}
       <div class="ca-run-panel-foot"><p class="note">${esc(mode)} · ${esc(T('cognition.settings_model_drag_hint', '拖动模型行可调整顺序。'))}</p><div class="ca-run-acts">${catalog.status === 'error' ? button('cognition.settings_nightly_model_retry', '重试读取', 'nightly-model-retry', saving) : ''}${selected.length ? button('cognition.settings_nightly_model_reset', '恢复跟随系统', 'nightly-model-reset') : ''}</div></div>
@@ -580,10 +580,6 @@
     }
   }
 
-  function timezoneName() {
-    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; }
-  }
-
   function windowSpan(startValue, endValue) {
     const { T } = NS;
     const minutes = value => {
@@ -656,19 +652,18 @@
     const end = windowDraft?.end ?? settings.nightlyEnd ?? (known ? '06:00' : '');
     const span = windowSpan(start, end);
     const next = known ? nextRunValue(windowState) : T('cognition.settings_window_next_unknown_short', '待核对');
-    const zone = timezoneName();
     const field = (labelKey, fallback, name, value) => `<label class="ca-run-field"><span>${esc(T(labelKey, fallback))}</span>${window.uiInput({
       id: `ca-window-${name}`, type: 'time', value, disabled, invalid: windowInvalid,
       ...(windowError ? { describedBy: 'ca-window-error' } : {}),
       attrs: { 'data-window-field': name, 'aria-label': T(labelKey, fallback) },
     })}</label>`;
     return `<section class="ca-run-panel" data-settings-window>
-      <div class="ca-run-panel-head"><div class="ca-run-panel-title"><span class="ca-run-panel-icon" aria-hidden="true">${window.uiIconHtml('clock')}</span><h4>${esc(T('cognition.settings_window_title', '每日运行窗口'))}</h4></div><p class="ca-run-panel-meta">${esc(known ? T('cognition.settings_window_cadence', '每天运行一次') : T('cognition.settings_policy_unknown', '状态未知'))}</p></div>
+      <div class="ca-run-panel-head"><div class="ca-run-panel-title"><span class="ca-run-panel-icon" aria-hidden="true">${window.uiIconHtml('clock')}</span><h4>${esc(T('cognition.settings_window_title', '每日运行窗口'))}</h4></div>${known ? '' : `<p class="ca-run-panel-meta">${esc(T('cognition.settings_policy_unknown', '状态未知'))}</p>`}</div>
       <div class="ca-run-lines">
         <div class="ca-run-line">
           <div class="ca-run-fields">${field('cognition.settings_window_start', '开始时间', 'start', start)}<span class="ca-run-to">${esc(T('cognition.settings_window_to', '至'))}</span>${field('cognition.settings_window_end', '结束时间', 'end', end)}</div>
-          <p class="ca-run-read"><span data-window-duration>${esc(span.text)}</span><span class="ca-run-sep">·</span><span data-window-wrap>${esc(span.overnight ? T('cognition.settings_window_overnight', '跨夜到次日') : T('cognition.settings_window_same_day', '不跨夜'))}</span></p>
-          <p class="ca-run-note" title="${esc(timezoneLabel())}">${esc(T('cognition.settings_window_timezone_follow', '时区 {zone}（跟随系统）', { zone: zone || T('cognition.settings_window_timezone_unknown', '系统时区') }))}</p>
+          <p class="ca-run-read">${esc(T('cognition.settings_window_duration_label', '共'))} <span data-window-duration>${esc(span.text)}</span><span class="ca-run-sep">·</span><span data-window-wrap>${esc(span.overnight ? T('cognition.settings_window_overnight', '跨夜到次日') : T('cognition.settings_window_same_day', '不跨夜'))}</span></p>
+          <p class="ca-run-note" title="${esc(timezoneLabel())}">${esc(`${T('cognition.settings_window_cadence', '每天运行一次')} · ${T('cognition.settings_window_timezone_follow', '时区跟随系统')}`)}</p>
         </div>
         <div class="ca-run-line">
           <p class="ca-run-read">${esc(T('cognition.settings_window_next_label', '下次运行'))} <b data-window-next>${esc(next)}</b></p>
