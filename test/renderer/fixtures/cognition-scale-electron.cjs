@@ -248,6 +248,23 @@ async function point(selector) {
   }
   throw new Error('Control is occluded: ' + selector + ' (hit=' + (last && last.hit) + ', rect=' + JSON.stringify(last && last.rect) + ')');
 }
+/** 视口 <=1100px（CI 的 1024 屏）时详情是 `position:fixed` 抽屉 + `inset:0` 的 scrim，
+ *  会盖住整张表与工具栏：上一步留下的抽屉必须先关掉，否则下一步的命中点永远落在
+ *  抽屉上（`Control is occluded ... (hit=ca-library-scope)`）。用真实 Escape 关闭，
+ *  这正是产品在窄视口下给用户的关闭路径，且发生在测量的点击之前。 */
+async function closeDetailDrawer() {
+  if (!await js(`!!document.querySelector('.ca-library-detail.is-drawer-open')`)) return false;
+  await key('Escape');
+  await waitFor('detail drawer closed', () => js(`!document.querySelector('.ca-library-detail.is-drawer-open')`));
+  await settlePage();
+  return true;
+}
+async function key(keyCode) {
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode });
+  if (keyCode === 'Enter') window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
+  window.webContents.sendInputEvent({ type: 'keyUp', keyCode });
+  await settle(60);
+}
 async function click(selector) {
   const p = await point(selector);
   window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...p });
@@ -468,6 +485,11 @@ app.whenReady().then(async () => {
       markStage('detail-sample ' + n);
       const selector = `.ca-library-table [data-act="library-select"]:nth-child(${n + 1})`;
       await settlePage();
+      // 视口 <=1100px（CI 的 1024 屏）时详情是 `position:fixed` 抽屉 + `inset:0` 的
+      // scrim，会盖住整张表：上一轮的详情不关掉，下一行的命中点永远落在抽屉上
+      // （表现为 `Control is occluded ... (hit=ca-library-scope)`）。用真实 Escape
+      // 关闭——这正是产品在窄视口下给用户的关闭路径，且发生在测量的点击之前。
+      await closeDetailDrawer();
       // Settle first, then resolve the row that is actually on screen: the table
       // is rebuilt by production renders, so reading the id before settling can
       // target a row that no longer exists (missing control / occluded point).
@@ -509,6 +531,7 @@ app.whenReady().then(async () => {
     markStage('refresh-samples');
     for (let n = 0; n < 3; n++) {
       await settlePage();
+      await closeDetailDrawer();
       await waitFor('refresh action', () => js(`!!document.querySelector('[data-act="library-refresh"]')`));
       await arm('[data-act="library-refresh"]', 'click', `!CogAssets.store.loading && !CogAssets.isRouteLoading() && CogAssets.store.assets.length === 1000`, `CogAssets.store.loading && !!document.querySelector('#ca-root .ca-app')?.classList.contains('is-refreshing')`);
       await click('[data-act="library-refresh"]'); await result('refresh');
