@@ -1,5 +1,14 @@
 // Synthetic saved proposals exercise production IPC without a model or live data.
 module.exports = async function confirmationScenario({ load, uid, window, js, check, waitFor, key, activate, capture, delay, outcome }) {
+  // Headless runners (xvfb, no window manager) never give a *hidden* window OS
+  // focus, and a real Enter keypress only reaches the document's focused element
+  // when the page itself is focused. Show the window for this scenario so the
+  // keyboard confirmation stays a real input path instead of a synthetic event.
+  if (typeof window.isVisible === 'function' && !window.isVisible()) {
+    window.show();
+    window.focus();
+    await delay(80);
+  }
   const ontology = load('features/cognition/ontology/service.ts');
   const formation = load('features/recall/ontology-formation.ts');
   const stock = load('features/recall/stock-organization.ts');
@@ -109,6 +118,9 @@ module.exports = async function confirmationScenario({ load, uid, window, js, ch
     await activate(adoptSelector(id));
     if (narrow) {
       await activate('[data-act="activity-edit"]');
+      // 编辑态是异步渲染的：控件还没出现时直接赋值会抛
+      // 「Cannot set properties of null」，等它出现再驱动。
+      await waitFor('judgment field', () => js(`!!document.querySelector('[data-f="judgment"]')`));
       await js(`(()=>{const field=document.querySelector('[data-f="judgment"]');field.value='保留我的合成修改要求。';field.dispatchEvent(new Event('input',{bubbles:true}));})()`);
       delete outcome.beforePromotion; release();
     }

@@ -102,7 +102,7 @@ app.whenReady().then(async()=>{
     await window.webContents.executeJavaScript(`(async()=>{
       window.t6Checks=[];
       window.t6Assert=(label,ok)=>{if(!ok) throw new Error(label);t6Checks.push(label);};
-      window.t6Wait=async(fn,label)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,10));}throw new Error('T6 roster wait timeout: '+(label||'')+JSON.stringify({view:currentView,cid:currentCid,members:composerMembers.getMembers('conversation')}));};
+      window.t6Wait=async(fn,label)=>{for(let i=0;i<400;i++){if(fn())return;await new Promise(r=>setTimeout(r,25));}throw new Error('T6 roster wait timeout: '+(label||'')+JSON.stringify({view:currentView,cid:currentCid,members:composerMembers.getMembers('conversation')}));};
       await contacts.refresh();await setLang('zh');
       conversations=[{conversation_id:'nickname-chat',title:'Nickname roster'}];
       setView('conversation','nickname-chat');
@@ -199,7 +199,9 @@ app.whenReady().then(async()=>{
   outcome.checks=await window.webContents.executeJavaScript(`(async()=>{
     const checks=[];
     window.t6Assert=(label,ok)=>{if(!ok) throw new Error(label); checks.push(label);};
-    window.t6Wait=async(fn)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,10));}throw new Error('T6 wait timeout');};
+    // 2s 的预算在满载 runner 上等不到设置页/对话框渲染完成（真实失败会被记成超时），
+    // 提到有界的 10s：仍然是「等到出现才继续」，只是允许慢机器。
+    window.t6Wait=async(fn)=>{for(let i=0;i<400;i++){if(fn())return;await new Promise(r=>setTimeout(r,25));}throw new Error('T6 wait timeout');};
     await loadRendererFeature('settings');
     setView('settings',null,{settingsTab:'account'});
     await t6Wait(()=>document.getElementById('hub-account-edit-name'));

@@ -42,7 +42,14 @@ const streams = new Map();
 const outcome = { environment: 'production-renderer-and-domain-electron-integration', modelCalls: 0, passed: 0, failed: [], screenshots: [] };
 const record = (name, ok) => { if (ok) outcome.passed++; else outcome.failed.push({ name }); };
 const settle = ms => new Promise(resolve => setTimeout(resolve, ms || 50));
-const js = code => window.webContents.executeJavaScript(code);
+// executeJavaScript 抛错时只回「Script failed to execute」，真实错误文本会丢；
+// 包一层把渲染进程的 error/stack 带出来（返回语义不变：调用方仍拿到值）。
+const js = async code => {
+  const source = String(code);
+  const result = await window.webContents.executeJavaScript(`(async()=>{try{return {ok:true,value:await (${source})};}catch(error){return {ok:false,error:String((error&&error.stack)||error)};}})()`);
+  if (!result || result.ok !== true) throw new Error('Renderer snippet failed: ' + source.slice(0, 200) + '\n' + (result && result.error));
+  return result.value;
+};
 const waitFor = async (name, predicate) => {
   const end = Date.now() + 10_000;
   while (Date.now() < end) { if (await predicate()) return; await settle(); }

@@ -13,6 +13,8 @@ for (const protocol of ['node:http', 'node:https']) {
 }
 const root = path.resolve(__dirname, '../../..');
 const recordsOnly = process.env.COGSEED_SCALE_RECORDS_ONLY === '1';
+// 自守时预算：必须小于测试侧 spawnSync 的上限（120s），才能带着报告退出而不是被 SIGKILL。
+const WATCHDOG_MS = 100_000;
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cognition-scale-electron-'));
 process.env.COGSEED_WORKSPACE_ROOT = temporary;
 process.env.CORE_AGENT_AUTH_DIR = path.join(temporary, 'auth');
@@ -59,6 +61,11 @@ const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
 // always reports renderer page errors / unhandled rejections / console errors
 // collected by the page and by the main process. Errors are rethrown, never
 // swallowed; they only become readable.
+// 阶段标记：任何一次「一直不返回」都要能说出停在哪一步。分片是 --maxWorkers=1
+// 串行跑的，一个夹具卡住会让整片停摆，所以再叠一层自守时：到点带着阶段名和已有
+// 报告自己退出，让下一轮直接看到「停在哪」，而不是等 spawnSync 上限去杀。
+let stage = 'boot';
+const markStage = name => { stage = name; outcome.stage = name; };
 const rendererErrors = [];
 const noteRendererError = row => { if (rendererErrors.length < 40) rendererErrors.push(row); };
 const js = async code => {
@@ -206,10 +213,20 @@ async function seed() {
     storeBytes: fs.statSync(load('features/cognition_kernel/store.ts').cognitionStorePath(uid)).size, usageBytes: fs.statSync(usageFile).size };
 }
 async function point(selector) {
-  return js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing control: ' + ${JSON.stringify(selector)});
+  // scrollIntoView 只排队滚动：同一任务里立刻命中测试用的还是旧布局，长列表里
+  // 就会误报「Control is occluded」。等两帧让滚动落地，必要时重滚一次再测。
+  const probe = () => js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing control: ' + ${JSON.stringify(selector)});
     el.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = el.getBoundingClientRect();
     const p = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-    if (!el.contains(document.elementFromPoint(p.x, p.y))) throw new Error('Control is occluded: ' + ${JSON.stringify(selector)}); return p; })()`);
+    const hit = document.elementFromPoint(p.x, p.y);
+    return { p, inside: !!hit && el.contains(hit), hit: hit ? (hit.className || hit.tagName) : null }; })()`);
+  let last = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    last = await probe();
+    if (last.inside) return last.p;
+    await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  }
+  throw new Error('Control is occluded: ' + selector + ' (hit=' + (last && last.hit) + ')');
 }
 async function click(selector) {
   const p = await point(selector);
@@ -288,6 +305,14 @@ async function screenshot(name) {
   fs.writeFileSync(file, (await window.webContents.capturePage()).toPNG()); outcome.screenshots.push(file);
 }
 app.whenReady().then(async () => {
+  const watchdog = setTimeout(() => {
+    try {
+      outcome.timedOut = { stage, afterMs: WATCHDOG_MS };
+      process.stdout.write('@@COGNITION_SCALE@@' + JSON.stringify(outcome) + '\n');
+    } catch { /* 报告写不出也必须退出，否则又是挂死 */ }
+    app.exit(1);
+  }, WATCHDOG_MS);
+  watchdog.unref?.();
   try {
     await seed();
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_details, callback) => callback({ cancel: true }));
@@ -380,6 +405,7 @@ app.whenReady().then(async () => {
       record('forAsset returned the authoritative real-usage whitelist', outcome.ipc['recall.timeline.forAsset']?.realUsageKinds?.includes('usage_recorded'));
       return;
     }
+    markStage('cold-library');
     previousBeat = performance.now(); monitoring = true;
     mainHeartbeat = setInterval(() => { const now = performance.now(); if (monitoring) mainMaxLag = Math.max(mainMaxLag, now - previousBeat - 10); previousBeat = now; }, 10);
     const initial = performance.now();
@@ -393,11 +419,15 @@ app.whenReady().then(async () => {
     record('global timeline reads the canonical main file once, not once per asset', outcome.ipc['recall.timeline.list']?.mainFileReads[0] === 1,
       outcome.ipc['recall.timeline.list']?.mainFileReads);
     const queries = [['会议', 1000], ['范围编号 9', 111], ['项目', 1000], ['范围编号 4', 111]];
+    markStage('search-samples');
     for (let n = 0; n < 40; n++) await search(...queries[n % queries.length]);
     await search(''); samples.search.pop();
+    markStage('filter-samples');
     for (let n = 0; n < 40; n++) await filter('contentCategory', n % 2 ? 'preference' : 'method', 200);
     await filter('contentCategory', '', 1000); samples.filter.pop();
+    markStage('detail-samples');
     for (let n = 0; n < 20; n++) {
+      markStage('detail-sample ' + n);
       const selector = `.ca-library-table [data-act="library-select"]:nth-child(${n + 1})`;
       await settlePage();
       // Settle first, then resolve the row that is actually on screen: the table
@@ -438,6 +468,7 @@ app.whenReady().then(async () => {
     // readRecallCaptureModelRuntime when the boot probe is still in flight)
     // into a fake "4s feedback" failure. Busy state is the indicator, not the
     // operation; the 200ms bound is unchanged.
+    markStage('refresh-samples');
     for (let n = 0; n < 3; n++) {
       await settlePage();
       await waitFor('refresh action', () => js(`!!document.querySelector('[data-act="library-refresh"]')`));
@@ -459,6 +490,7 @@ app.whenReady().then(async () => {
     outcome.failed.push({ name: error.message, stack: error.stack });
     if (window) { outcome.rendererState = await js(`({ route: window.CogAssets?.store?.route, errors: window.CogAssets?.store?.errors, body: document.body.textContent.slice(-1000) })`).catch(() => ({})); await screenshot('failure').catch(() => {}); }
   } finally {
+    clearTimeout(watchdog);
     clearInterval(mainHeartbeat);
     outcome.deniedNetworkAttempts = deniedNetworkAttempts.length;
     // Renderer diagnostics travel with every report, pass or fail: on a CI
