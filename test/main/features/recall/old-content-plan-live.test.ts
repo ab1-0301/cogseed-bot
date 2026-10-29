@@ -53,6 +53,19 @@ it.skipIf(process.env.COGSEED_RECALL_LIVE !== '1')('real-model isolated old-cont
   const chats = await import('../../../../src/main/features/chats');
   const { appendVisible } = await import('../../../../src/main/features/group_chat/visibility');
   const capture = await import('../../../../src/main/features/recall/capture-service');
+  const routing = await import('../../../../src/main/features/recall/capture-model-routing');
+  if (process.env.COGSEED_RECALL_LIVE_DUMP_RAW === '1') {
+    const realRun = routing.runRecallCaptureModel;
+    vi.spyOn(routing, 'runRecallCaptureModel').mockImplementation(async (owner, input) => {
+      const output = await realRun(owner, input);
+      if (String(input.sessionId).includes('value-recall')) {
+        await fs.appendFile(path.join(root, 'value-raw.log'),
+          JSON.stringify({ sessionId: input.sessionId, error: output.result.meta?.error || null,
+            text: output.result.text }) + '\n');
+      }
+      return output;
+    });
+  }
   const settings = await import('../../../../src/main/features/recall/capture-settings');
   const candidates = await import('../../../../src/main/features/recall/candidate-service');
   const assets = await import('../../../../src/main/features/recall/asset-service');

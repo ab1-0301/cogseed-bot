@@ -6,7 +6,8 @@ import { queuedNightlyFeedback, feedbackObservation, admitNightlyFeedback, type 
 import { isContentCategory, type CognitionContentCategory } from './content-category';
 import { RECALL_TEXT_LIMITS } from './content-contract';
 import { parseFormationProposalEnvelope } from './formation-proposal';
-import { captureValueJudgmentInput, parseCaptureValueJudgment, type CaptureValueJudgment } from './capture-value-judgment';
+import { captureValueJudgmentInput, captureValueRepairInstruction, parseCaptureValueJudgment,
+  type CaptureValueJudgment } from './capture-value-judgment';
 import { captureSummaryDecisionDigest } from './capture-provenance';
 import { assessFormationBatch, analyzeFormationDependencies, FormationBatchUnavailableError, type FormationBatchCheckpoint } from './formation-batch-assessment';
 import { captureSourcePassages } from './capture-context-payload';
@@ -1117,13 +1118,14 @@ function assertSafeCaptureSummary(value: unknown): void {
 }
 
 async function judgeCaptureValue(
-  userId: string, capture: RecallCaptureRecord, messages: CapturePromptMessage[], signal?: AbortSignal, shouldContinue?: () => Promise<boolean>,
+  userId: string, capture: RecallCaptureRecord, messages: CapturePromptMessage[], signal?: AbortSignal,
+  shouldContinue?: () => Promise<boolean>, repairInstruction?: string,
 ): Promise<string> {
   if (!capture.contextSummary) throw new CaptureFailure('summary_failed', 'summary required before value decision');
   // The summary keeps context and corrections; the attached quotations let the
   // judge check claims against actual source text without re-truncating it.
   const input = captureValueJudgmentInput(capture.contextSummary, messages);
-  return runCaptureAnalysisModel(userId, capture, 'value', JSON.stringify(input), signal, shouldContinue);
+  return runCaptureAnalysisModel(userId, capture, 'value', JSON.stringify(input), signal, shouldContinue, repairInstruction);
 }
 
 export async function readRecallCapture(userId: string, id: string): Promise<RecallCaptureRecord> {
@@ -2509,19 +2511,36 @@ export async function runRecallCapture(
       throw new CaptureFailure('formation_checkpoint_stale', 'prepared value decision changed');
     if (!capture.valueJudgment?.eligible || capture.valueJudgment.summaryDigest !== judgmentSummaryDigest) {
       capture = await setCaptureStage(userId, id, 'value_judgment');
-      let judgment: CaptureValueJudgment;
-      try {
-        judgment = { ...parseCaptureValueJudgment(await judgeCaptureValue(userId, capture, promptMessages, signal, canContinue),
-          promptMessages.map(message => ({ ...message, sourceId: cognitionMessageSourceId(capture.conversationId, message.id) })), validSummary),
-          summaryDigest: judgmentSummaryDigest };
-        assertNotForbiddenToPersist([judgment.reason, ...judgment.evidence.map(item => item.quote)]);
-      } catch (error) {
+      const readValueJudgment = async (repairInstruction?: string): Promise<CaptureValueJudgment> => {
+        const parsed = { ...parseCaptureValueJudgment(
+          await judgeCaptureValue(userId, capture, promptMessages, signal, canContinue, repairInstruction),
+          promptMessages.map(message => ({ ...message, sourceId: cognitionMessageSourceId(capture.conversationId, message.id) })),
+          validSummary), summaryDigest: judgmentSummaryDigest };
+        assertNotForbiddenToPersist([parsed.reason, ...parsed.evidence.map(item => item.quote)]);
+        return parsed;
+      };
+      const failValueJudgment = async (error: unknown): Promise<RecallCaptureRecord> => {
         if (signal?.aborted || (error as { code?: string })?.code === 'ABORT_ERR') return settleInterruptedCapture(userId, id);
         if (error instanceof CaptureFailure) throw error;
-        if ((error as { code?: string }).code === 'capture_model_not_configured') throw new CaptureFailure('model_not_configured', 'capture model configuration is required');
+        if ((error as { code?: string }).code === 'capture_model_not_configured')
+          throw new CaptureFailure('model_not_configured', 'capture model configuration is required');
         log.warn('recall capture value judgment failed', { captureId: capture.id,
           reason: (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300) });
         throw new CaptureFailure('value_judgment_failed', 'value judgment failed validation');
+      };
+      let judgment: CaptureValueJudgment;
+      try {
+        judgment = await readValueJudgment();
+      } catch (error) {
+        const repair = captureValueRepairInstruction(error);
+        if (!repair) return await failValueJudgment(error);
+        log.warn('recall capture value judgment repair retry', { captureId: capture.id,
+          reason: (error as Error)?.message?.slice(0, 300) || String(error).slice(0, 300) });
+        try {
+          judgment = await readValueJudgment(repair);
+        } catch (retryError) {
+          return await failValueJudgment(retryError);
+        }
       }
       if (signal?.aborted) return settleInterruptedCapture(userId, id);
       capture = await updateCapture(userId, id, current => current.status !== 'extracting' ? current : {
