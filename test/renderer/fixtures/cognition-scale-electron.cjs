@@ -213,18 +213,32 @@ async function seed() {
     storeBytes: fs.statSync(load('features/cognition_kernel/store.ts').cognitionStorePath(uid)).size, usageBytes: fs.statSync(usageFile).size };
 }
 async function point(selector) {
-  // scrollIntoView 只排队滚动：同一任务里立刻命中测试用的还是旧布局，长列表里
-  // 就会误报「Control is occluded」。等两帧让滚动落地，必要时重滚一次再测。
-  const probe = () => js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing control: ' + ${JSON.stringify(selector)});
-    el.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = el.getBoundingClientRect();
-    const p = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+  // scrollIntoView 只排队滚动，而且 sticky 的筛选摘要会盖住行的一部分：同一任务里
+  // 立刻用中心点命中测试，长列表上就会误报「Control is occluded」。这里按「候选点 +
+  // 推动最近的滚动祖先」收敛，取第一个真正命中的点；全部失败才报错，并带上命中节点。
+  const sel = JSON.stringify(selector);
+  const probe = frac => js(`(() => {
+    const el = document.querySelector(${sel}); if (!el) throw new Error('Missing control: ' + ${sel});
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const r = el.getBoundingClientRect();
+    const p = { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height * ${frac}) };
     const hit = document.elementFromPoint(p.x, p.y);
     return { p, inside: !!hit && el.contains(hit), hit: hit ? (hit.className || hit.tagName) : null }; })()`);
+  const nudge = () => js(`(() => {
+    const el = document.querySelector(${sel}); if (!el) return false;
+    let scroller = el.parentElement;
+    while (scroller && scroller.scrollHeight <= scroller.clientHeight + 4) scroller = scroller.parentElement;
+    if (!scroller) return false;
+    scroller.scrollBy({ top: Math.round(scroller.clientHeight * 0.35), behavior: 'instant' });
+    return true; })()`);
   let last = null;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    last = await probe();
-    if (last.inside) return last.p;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    for (const frac of [0.5, 0.35, 0.65]) {
+      last = await probe(frac);
+      if (last.inside) return last.p;
+    }
     await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    if (!await nudge()) await js('new Promise(resolve => setTimeout(resolve, 60))');
   }
   throw new Error('Control is occluded: ' + selector + ' (hit=' + (last && last.hit) + ')');
 }
@@ -242,6 +256,18 @@ async function result(kind) {
   if (value.feedbackMs !== null) feedback.push({ kind, ms: value.feedbackMs, operationMs: value.ms });
   return value;
 }
+/** 原生文本输入：`webContents.insertText` 的回执由渲染进程发出，窗口拿不到焦点时
+ *  它可能永不到达（linux/windows 分片就是这么挂住的）。这里把「永不到达」变成一个
+ *  带名字的失败，同时保留真实输入路径不变。 */
+async function insertTextAtFocus(text) {
+  let settled = false;
+  const done = window.webContents.insertText(text).then(() => { settled = true; });
+  const guard = new Promise((_, reject) => {
+    const timer = setTimeout(() => { if (!settled) reject(new Error('native text input never completed: ' + JSON.stringify(text.slice(0, 24)))); }, 15_000);
+    timer.unref?.();
+  });
+  await Promise.race([done, guard]);
+}
 async function search(query, expectedRows = 1000) {
   await settlePage();
   // The library page is a lazily loaded bundle; on a loaded runner its window
@@ -250,7 +276,7 @@ async function search(query, expectedRows = 1000) {
   await waitFor('library search control', () => js(`!!document.getElementById('ca-library-search')`));
   await js(`(() => { const el = document.getElementById('ca-library-search'); el.focus(); el.select(); })()`);
   await arm('#ca-library-search', 'input', `CogAssets.store.libraryView.query === ${JSON.stringify(query)} && document.querySelector('#ca-library-search')?.value === ${JSON.stringify(query)} && document.querySelector('.ca-library-pagination')?.textContent.includes('/ ${expectedRows}')`);
-  if (query) await window.webContents.insertText(query);
+  if (query) await insertTextAtFocus(query);
   else {
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' });
     window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' });
@@ -321,6 +347,12 @@ app.whenReady().then(async () => {
     // Main-side renderer diagnostics: console errors, preload failures, a gone
     // renderer and a failed document load all otherwise surface as a bare exit
     // code. They are attached to the outcome so CI logs carry the cause.
+    // 隐藏窗口拿不到 OS 焦点：DOM 的 focus() 不生效，`webContents.insertText`
+    // 因此没有输入目标（linux/windows 分片就是在第一个搜索样本上挂住的）。
+    // 让它可见并聚焦，测量走的仍是真实原生输入路径。
+    window.show();
+    window.focus();
+    window.webContents.focus();
     window.webContents.on('console-message', (event, level, message, line, sourceId) => {
       const details = level && typeof level === 'object'
         ? { level: level.level, message: level.message, line: level.lineNumber, sourceId: level.sourceId }

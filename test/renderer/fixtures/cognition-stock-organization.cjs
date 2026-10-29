@@ -189,7 +189,11 @@ app.whenReady().then(async () => {
           outcome.pauseOnEvidenceRead = sourceCid;
           await activate(`[data-act="open-review-source"][data-id="${sourceCid}"]`);
           await waitFor('legacy source blocked', () => js(`!document.querySelector('[data-act="open-review-source"][data-id="${sourceCid}"]') && !!document.querySelector('.ca-detail-source-alerts, .ca-review-evidence')`));
-          check(`${page} ${narrow ? 'narrow' : 'desktop'} blocks a legacy source paused between render and click`, await js(`CogAssets.store.route.name===${JSON.stringify(page)} && !!document.querySelector('.ca-detail-source-alerts, .ca-review-evidence') && !document.querySelector('[data-act="open-review-source"][data-id="${sourceCid}"]')`));
+          // 这里的判据比上面的 waitFor 多一条「路由仍是本页」：暂停回执触发的重渲染
+          // 可能在两次求值之间落地，直接断言等于在赌采样时刻。等到完整判据成立再断言。
+          const pausedBlocked = `CogAssets.store.route.name===${JSON.stringify(page)} && !!document.querySelector('.ca-detail-source-alerts, .ca-review-evidence') && !document.querySelector('[data-act="open-review-source"][data-id="${sourceCid}"]')`;
+          await waitFor('legacy source blocked on this page', () => js(pausedBlocked));
+          check(`${page} ${narrow ? 'narrow' : 'desktop'} blocks a legacy source paused between render and click`, await js(pausedBlocked));
           await key('Escape');
           await capture(`legacy-blocked-${page}-${narrow ? 'narrow' : 'desktop'}`);
           await load('features/recall/source-control.ts').resumeCognitionSource(uid, { kind: 'conversation', id: sourceCid });
@@ -199,7 +203,10 @@ app.whenReady().then(async () => {
     await load('features/recall/source-control.ts').pauseCognitionSource(uid, { kind: 'conversation', id: sourceCid });
     await js(`(async()=>{await CogAssets.reload(); CogAssets.router.go({name:'overview', assetId:'synthetic-preview-asset'});})()`);
     await waitFor('unavailable source', () => js(`!!document.querySelector('.ca-detail-body') && !document.querySelector('[data-act="open-review-source"]') && !document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`));
-    check('source pause removes the attachment action and old excerpt from the visible source section', await js(`!!document.querySelector('.ca-detail-source-alerts, .ca-review-evidence')&&!document.querySelector('[data-act="open-review-source"]')&&!document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`));
+    // 上面的 waitFor 只看三项里的两项；提示节点可能随后才渲染，等完整判据成立再断言。
+    const pausedRemoved = `!!document.querySelector('.ca-detail-source-alerts, .ca-review-evidence')&&!document.querySelector('[data-act="open-review-source"]')&&!document.querySelector('.ca-detail-body').textContent.includes(${JSON.stringify(quote)})`;
+    await waitFor('source pause reflected in the source section', () => js(pausedRemoved));
+    check('source pause removes the attachment action and old excerpt from the visible source section', await js(pausedRemoved));
   } catch (error) { outcome.failed.push(error.stack || String(error));
     if (window) { outcome.pageError = await js(`Array.from(document.querySelectorAll('[role=dialog], .ui-toast')).map(el=>el.textContent).join('\\n')`).catch(()=>''); await capture('stock-failure').catch(()=>{}); }
   }
