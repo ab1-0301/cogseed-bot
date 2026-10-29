@@ -2996,11 +2996,6 @@
     }) : '';
     const receipt = sweep?.receipt;
     const items = Array.isArray(receipt?.items) ? receipt.items : [];
-    const countItems = status => items.filter(item => item.status === status).length;
-    const itemSummary = items.length ? T('cognition.settings_run_item_counts', '对话：完成 {completed}，失败 {failed}，待处理 {pending}，跳过 {skipped}，部分完成 {partial}。', {
-      completed: String(countItems('completed')), failed: String(countItems('failed')),
-      pending: String(countItems('pending')), skipped: String(countItems('skipped')), partial: String(countItems('partial')),
-    }) : '';
     const reasons = {
       source_removed: T('cognition.settings_run_reason_removed', '来源已移除'),
       source_paused: T('cognition.settings_run_reason_paused', '来源已暂停'),
@@ -3033,19 +3028,6 @@
     };
     const itemTitle = item => (S.captures || []).find(row => String(row.id) === String(item.captureId))?.conversationTitle
       || S.conversationTitles?.[item.conversationId] || T('cognition.settings_run_conversation', '对话');
-    const failures = items.filter(item => item.status === 'failed' || item.status === 'partial').map(item => {
-      const groups = Array.isArray(item.failures) ? item.failures : [];
-      const groupDetails = groups.map(group => {
-        const number = Number.isInteger(group.candidateIndex) && group.candidateIndex >= 0 ? String(group.candidateIndex + 1) : '?';
-        const stage = group.stage === 'uncertainty' ? T('cognition.settings_run_group_uncertainty', '不确定内容核对') : T('cognition.settings_run_group_grounding', '依据核对');
-        const reason = reasons[group.reason] || T('cognition.settings_run_reason_support', '建议依据尚未核对，未能形成完整建议；请核对相关内容后重新扫描。');
-        return `<li>${esc(T('cognition.settings_run_group_failure', '第 {number} 项 · {stage}：{reason}', { number, stage, reason }))}</li>`;
-      }).join('');
-      const saved = Array.isArray(item.candidateIds) ? item.candidateIds.length : 0;
-      const savedText = saved ? `<p>${esc(T('cognition.settings_run_saved_suggestions', '已保留 {count} 条建议，可在“查看本轮建议”中核对。', { count: String(saved) }))}</p>` : '';
-      return `<li>${esc(itemTitle(item))}：${esc(itemStates[item.status])}${savedText}${groupDetails ? `<ul>${groupDetails}</ul>` : ` · ${esc(reasons[item.errorCode] || T('cognition.settings_run_reason_unknown', '处理失败，原因待核对'))}`}</li>`;
-    }).join('');
-    const conversationItems = items.map(item => `<li>${esc(itemTitle(item))}：${esc(itemStates[item.status] || itemStates.pending)}</li>`).join('');
     const coverage = inspection.coverage;
     const coverageText = coverage ? T('cognition.settings_inspection_coverage', '旧内容：累计检查 {evaluated}/{total} 条，剩余 {remaining} 条，其中 {unavailable} 条不可读取；相似或矛盾内容仍可能有遗漏。', {
       evaluated: String(coverage.evaluated), total: String(coverage.total), remaining: String(coverage.remaining), unavailable: String(coverage.unavailable || 0),
@@ -3063,15 +3045,7 @@
     const inspectionError = inspection.error ? T(inspection.error === 'inspection_baseline_stale' ? 'cognition.settings_inspection_changed' : 'cognition.settings_inspection_failed',
       inspection.error === 'inspection_baseline_stale' ? '检查期间内容发生变化，点击“立即扫描”继续。' : '旧内容检查失败，点击“立即扫描”重试。') : '';
     const reconcileError = sweep?.reconcile?.error ? T('cognition.settings_reconcile_failed', '结果汇总未完成，点击“立即扫描”继续。') : '';
-    const stockItems = Object.entries(stock?.items || {}).map(([key, item]) => {
-      const asset = key.startsWith('asset-') ? (S.assets || []).find(row => String(row.id) === key.slice(6)) : null;
-      const ontology = key.startsWith('ontology-') ? S.ontologySnapshot?.records?.[key.slice(9)] : null;
-      const title = asset?.title || ontology?.name || T('cognition.settings_run_existing_item', '已有内容');
-      const state = itemStates[item.status] || itemStates.pending;
-      const reason = item.status === 'failed' ? reasons[item.errorCode] || T('cognition.settings_run_reason_unknown', '处理失败，原因待核对') : '';
-      return `<li>${esc(title)}：${esc(state)}${reason ? ` · ${esc(reason)}` : ''}</li>`;
-    }).join('');
-    const progressHtml = `${sweep?.phase && !['stopped', 'partial_complete', 'budget_held', 'failure_held', 'missed', 'scheduled'].includes(discovery.state) ? `<p role="status">${esc(phaseLabels[sweep.phase] || '')}</p>` : ''}${discoveryProgress ? `<p class="note">${esc(discoveryProgress)}</p>` : ''}${itemSummary ? `<p class="note">${esc(itemSummary)}</p>` : ''}${failures ? `<ul>${failures}</ul>` : ''}${conversationItems ? `<details class="details"><summary>${esc(T('cognition.settings_run_conversation_details', '查看对话处理结果'))}</summary><ul>${conversationItems}</ul></details>` : ''}${inspectionProgress ? `<p class="note">${esc(inspectionProgress)}</p>` : ''}${inspectionError ? `<p role="alert">${esc(inspectionError)}</p>` : ''}${coverageText ? `<p class="note">${esc(coverageText)}</p>` : ''}${inspectionDetails}${stockProgress ? `<p class="note">${esc(stockProgress)}</p>` : ''}${stockItems ? `<details class="details"><summary>${esc(T('cognition.settings_run_existing_details', '查看已有内容处理结果'))}</summary><ul>${stockItems}</ul></details>` : ''}${reconcileError ? `<p role="alert">${esc(reconcileError)}</p>` : ''}`;
+    const progressHtml = `${sweep?.phase && !['stopped', 'partial_complete', 'budget_held', 'failure_held', 'missed', 'scheduled'].includes(discovery.state) ? `<p role="status">${esc(phaseLabels[sweep.phase] || '')}</p>` : ''}${discoveryProgress ? `<p class="note">${esc(discoveryProgress)}</p>` : ''}${inspectionProgress ? `<p class="note">${esc(inspectionProgress)}</p>` : ''}${inspectionError ? `<p role="alert">${esc(inspectionError)}</p>` : ''}${coverageText ? `<p class="note">${esc(coverageText)}</p>` : ''}${inspectionDetails}${stockProgress ? `<p class="note">${esc(stockProgress)}</p>` : ''}${reconcileError ? `<p role="alert">${esc(reconcileError)}</p>` : ''}`;
     const windowState = !S.captureStatsError && S.captureStats?.window || {};
     const runningNow = discovery.state === 'running';
     const processedItems = items.filter(item => item.status !== 'pending').length;
@@ -3083,16 +3057,18 @@
     });
     const nextValue = runningNow
       ? T('cognition.settings_run_strip_started', '本轮 {time} 开始', { time: S.captureStats?.runtime?.startedAt ? fmtDate(S.captureStats.runtime.startedAt) : '' })
-      : NS.assetSettings.nextRunText(NS.assetSettings.nextRunParts(windowState));
+      : NS.assetSettings.nextRunValue(windowState);
     const failedItems = items.filter(item => item.status === 'failed').length;
     const pendingItems = items.filter(item => item.status === 'pending').length;
     const lastParts = [
       failedItems ? T('cognition.settings_run_last_failed', '失败 {count} 项', { count: String(failedItems) }) : '',
       pendingItems ? T('cognition.settings_run_last_pending', '待处理 {count} 项', { count: String(pendingItems) }) : '',
     ].filter(Boolean);
-    const lastLine = discovery.at
-      ? `${T('cognition.settings_run_last', '上次 {time} {state}', { time: fmtDate(discovery.at), state: discoveryLabels[discovery.state] || '' })}${lastParts.length ? `：${lastParts.join('，')}` : ''}`
-      : T('cognition.settings_discovery_never', '尚无运行记录');
+    const lastLine = runningNow
+      ? T('cognition.settings_run_last_running', '本轮进行中；可在结束前停止。')
+      : discovery.at
+        ? `${T('cognition.settings_run_last', '上次 {time} {state}', { time: fmtDate(discovery.at), state: discoveryLabels[discovery.state] || '' })}${lastParts.length ? `：${lastParts.join('，')}` : ''}`
+        : T('cognition.settings_discovery_never', '尚无运行记录');
     const viewRunSettings = window.uiButton({
       label: T('cognition.settings_view_run_settings', '查看运行设置'), role: 'ghost', size: 'sm',
       attrs: { 'data-act': 'go-run-settings' },
@@ -3104,12 +3080,140 @@
       })
       : '';
     const nightlyBody = `<div class="ca-run-strip"><div class="ca-run-strip-main"><span class="ca-run-strip-k">${esc(runningNow ? T('cognition.settings_run_strip_progress', '本轮进度') : T('cognition.settings_run_strip_next', '下次自动运行'))}</span><strong class="ca-run-strip-value">${esc(nextValue)}</strong><span class="ca-run-strip-sub">${esc(runningNow ? runningSub : windowSub)}</span></div><div class="ca-run-strip-actions">${scanButton}${runningNow ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : viewRunSettings}</div></div><div class="ca-run-last"><span>${esc(lastLine)}</span>${viewReceipt}</div>`;
+    const lastResult = sweep?.lastResult;
+    const candidateCount = new Set(Array.isArray(receipt?.candidateIds) ? receipt.candidateIds : []).size;
+    const runTrigger = sweep?.trigger === 'manual'
+      ? T('cognition.settings_run_trigger_manual', '手动运行')
+      : T('cognition.settings_run_trigger_scheduled', '自动运行');
+    const receiptHint = lastResult?.finishedAt
+      ? `${fmtDate(lastResult.finishedAt)} · ${runTrigger}`
+      : runningNow && S.captureStats?.runtime?.startedAt
+        ? `${fmtDate(S.captureStats.runtime.startedAt)} · ${runTrigger}`
+        : discovery.at ? fmtDate(discovery.at) : '';
+    const itemStatePill = state => window.uiStatusPill({
+      label: state,
+      tone: state === itemStates.completed ? 'success' : state === itemStates.failed ? 'critical'
+        : state === itemStates.pending ? 'attention' : 'neutral',
+    });
+    const countText = count => T('cognition.settings_run_count_items', '{count} 条', { count: String(count) });
+    const groupText = count => T('cognition.settings_run_count_groups', '{count} 组', { count: String(count) });
+    const metricCell = (value, key, fallback, bad) => `<div class="ca-run-metric${bad ? ' is-bad' : ''}"><b>${esc(value == null ? '—' : String(value))}</b><span>${esc(T(key, fallback))}</span></div>`;
+    const metricsHtml = lastResult ? `<div class="ca-run-metrics">${metricCell(lastResult.scanned, 'cognition.settings_run_metric_conversations', '检查对话')}${metricCell(candidateCount, 'cognition.settings_run_metric_suggestions', '形成建议')}${metricCell(stock?.saved || 0, 'cognition.settings_run_metric_existing', '整理已有内容')}${metricCell(lastResult.failed || 0, 'cognition.settings_run_metric_failed', '失败', Number(lastResult.failed) > 0)}</div>` : '';
+    const bannerStates = ['failure_held', 'failed', 'partial_complete', 'missed', 'budget_held'];
+    const banner = bannerStates.includes(discovery.state)
+      ? `<div class="ca-run-banner${['failure_held', 'failed'].includes(discovery.state) ? ' is-danger' : ' is-warn'}"><strong>${esc(discoveryLabels[discovery.state] || '')}</strong><span>${esc(discoveryNote)}</span></div>`
+      : '';
+    const runTab = NS.assetSettings.getRunTab();
+    const tabsHtml = typeof window.uiTabs === 'function' ? window.uiTabs({
+      ariaLabel: T('cognition.settings_recent_run', '最近运行'),
+      value: runTab,
+      className: 'ca-run-tabs',
+      attrs: { 'data-settings-run-tabs': '' },
+      items: [
+        { label: T('cognition.settings_run_tab_overview', '概览'), value: 'overview', attrs: { id: 'ca-run-tab-overview' } },
+        { label: T('cognition.settings_run_tab_conversations', '对话'), value: 'conversations', count: items.length, attrs: { id: 'ca-run-tab-conversations' } },
+        { label: T('cognition.settings_run_tab_existing', '已有内容'), value: 'existing', attrs: { id: 'ca-run-tab-existing' } },
+        { label: T('cognition.settings_run_tab_failures', '失败'), value: 'failures', count: failedItems, attrs: { id: 'ca-run-tab-failures' } },
+      ],
+    }) : '';
+    const tableHtml = (heads, rows, emptyText) => rows
+      ? `<table class="ca-run-table"><thead><tr>${heads.map(head => `<th>${esc(head)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`
+      : `<p class="note ca-run-empty-line">${esc(emptyText)}</p>`;
+    const conversationRows = items.map(item => {
+      const saved = Array.isArray(item.candidateIds) ? item.candidateIds.length : 0;
+      return `<tr><td>${esc(itemTitle(item))}</td><td>${itemStatePill(itemStates[item.status] || itemStates.pending)}</td><td>${saved ? esc(countText(saved)) : '—'}</td></tr>`;
+    }).join('');
+    const existingRows = Object.entries(stock?.items || {}).map(([key, item]) => {
+      const asset = key.startsWith('asset-') ? (S.assets || []).find(row => String(row.id) === key.slice(6)) : null;
+      const ontology = key.startsWith('ontology-') ? S.ontologySnapshot?.records?.[key.slice(9)] : null;
+      const title = asset?.title || ontology?.name || T('cognition.settings_run_existing_item', '已有内容');
+      return `<tr><td>${esc(title)}</td><td>${itemStatePill(itemStates[item.status] || itemStates.pending)}</td></tr>`;
+    }).join('');
+    const failureRows = items.filter(item => item.status === 'failed' || item.status === 'partial').map(item => {
+      const groups = Array.isArray(item.failures) ? item.failures : [];
+      const stageNames = groups.map(group => group.stage === 'uncertainty'
+        ? T('cognition.settings_run_group_uncertainty', '不确定内容核对')
+        : T('cognition.settings_run_group_grounding', '依据核对'));
+      const stage = stageNames.filter((name, index) => stageNames.indexOf(name) === index).join('、')
+        || T('cognition.settings_run_stage_conversation', '对话处理');
+      const reason = groups.length
+        ? groups.map(group => reasons[group.reason] || T('cognition.settings_run_reason_support', '建议依据尚未核对，未能形成完整建议；请核对相关内容后重新扫描。'))
+          .filter((text, index, list) => list.indexOf(text) === index).join('；')
+        : reasons[item.errorCode] || T('cognition.settings_run_reason_unknown', '处理失败，原因待核对');
+      const saved = Array.isArray(item.candidateIds) ? item.candidateIds.length : 0;
+      return `<tr><td>${esc(itemTitle(item))}</td><td>${esc(stage)}</td><td>${esc(reason)}</td><td>${saved ? esc(countText(saved)) : '—'}</td></tr>`;
+    }).join('');
+    const kv = pairs => `<dl class="ca-run-kv">${pairs.map(([key, value]) => `<dt>${esc(key)}</dt><dd>${esc(value)}</dd>`).join('')}</dl>`;
+    const existingHtml = `${inspection.scanned || stock ? `<div class="ca-run-kv-grid">
+      ${inspection.scanned ? `<div class="ca-run-kv-box"><h5>${esc(T('cognition.settings_run_kv_inspected', '巡检已有认知与本体'))}</h5>${kv([
+        [T('cognition.settings_run_kv_checked', '检查'), countText(Number(inspection.scanned) || 0)],
+        [T('cognition.settings_run_kv_found', '发现'), groupText(Number(inspection.findings) || 0)],
+        [T('cognition.settings_run_kv_skipped', '跳过已由本轮处理'), countText(Number(inspection.skippedClaimed) || 0)],
+      ])}</div>` : ''}
+      ${stock ? `<div class="ca-run-kv-box"><h5>${esc(T('cognition.settings_run_kv_stock', '存量整理'))}</h5>${kv([
+        [T('cognition.settings_run_kv_checked', '检查'), `${Number(stock.checked) || 0}/${Number(stock.total) || 0}`],
+        [T('cognition.settings_run_kv_proposed', '提出整理'), groupText(Number(stock.proposed) || 0)],
+        [T('cognition.settings_run_kv_saved', '保存'), countText(Number(stock.saved) || 0)],
+        [T('cognition.settings_run_kv_no_change', '无需修改'), countText(Number(stock.noChange) || 0)],
+        [T('cognition.settings_run_kv_insufficient', '依据不足'), countText(Number(stock.insufficient) || 0)],
+        [T('cognition.settings_run_kv_remaining', '剩余'), countText(Number(stock.remaining) || 0)],
+      ])}</div>` : ''}
+    </div>` : ''}${tableHtml([
+      T('cognition.settings_run_col_existing', '已有内容'),
+      T('cognition.settings_run_col_result', '结果'),
+    ], existingRows, T('cognition.settings_run_no_existing', '本轮没有处理已有内容。'))}`;
+    const reconcileCounts = lastResult?.reconcile;
+    const overviewHtml = `<div class="ca-run-overview">
+      <div class="ca-run-block"><span class="ca-run-block-k">${esc(T('cognition.settings_run_overview_new', '新对话'))}</span><p>${esc([
+        discoveryProgress || T('cognition.settings_run_overview_none', '本轮没有新对话。'),
+        candidateCount ? T('cognition.settings_run_overview_suggestions', '形成 {count} 条建议。', { count: String(candidateCount) }) : '',
+      ].filter(Boolean).join(' '))}</p></div>
+      <div class="ca-run-block"><span class="ca-run-block-k">${esc(T('cognition.settings_run_overview_existing', '已有内容'))}</span><p>${esc([
+        inspectionProgress,
+        stock ? T('cognition.settings_run_overview_stock', '存量整理检查 {checked}/{total}，保存 {saved} 条。', {
+          checked: String(stock.checked || 0), total: String(stock.total || 0), saved: String(stock.saved || 0),
+        }) : '',
+      ].filter(Boolean).join(' ') || T('cognition.settings_run_no_existing', '本轮没有处理已有内容。'))}</p></div>
+      <div class="ca-run-block"><span class="ca-run-block-k">${esc(T('cognition.settings_run_overview_coverage', '覆盖'))}</span><p>${esc(coverageText || T('cognition.settings_run_overview_no_coverage', '本轮没有旧内容覆盖变化。'))}</p>${coverage && Number(coverage.total) > 0 && Number(coverage.evaluated) > 0 ? window.uiProgressBar({
+        ariaLabel: T('cognition.settings_run_overview_coverage', '覆盖'),
+        value: Math.min(100, Math.round((Number(coverage.evaluated) / Number(coverage.total)) * 100)),
+        max: 100,
+      }) : ''}</div>
+      <div class="ca-run-block"><span class="ca-run-block-k">${esc(T('cognition.settings_run_overview_result', '结果汇总'))}</span><p>${esc(reconcileError || (reconcileCounts
+        ? T('cognition.settings_run_overview_reconcile', '取代 {superseded} 条旧建议，关联 {related} 条到已有内容。', {
+          superseded: String(reconcileCounts.superseded || 0), related: String(reconcileCounts.related || 0),
+        })
+        : T('cognition.settings_run_overview_no_result', '本轮没有需要汇总的变化。')))}</p></div>
+    </div>`;
+    const paneHtml = runTab === 'conversations'
+      ? tableHtml([
+        T('cognition.settings_run_col_conversation', '对话'),
+        T('cognition.settings_run_col_result', '结果'),
+        T('cognition.settings_run_col_suggestions', '建议'),
+      ], conversationRows, T('cognition.settings_run_no_items', '本轮没有逐条对话记录。'))
+      : runTab === 'existing' ? existingHtml
+        : runTab === 'failures'
+          ? `${tableHtml([
+            T('cognition.settings_run_col_conversation', '对话'),
+            T('cognition.settings_run_col_stage', '阶段'),
+            T('cognition.settings_run_col_reason', '原因'),
+            T('cognition.settings_run_col_saved', '已保留建议'),
+          ], failureRows, T('cognition.settings_run_no_failures', '本轮没有失败项。'))}${failureRows ? `<p class="note ca-run-empty-line">${esc(T('cognition.settings_run_failures_note', '失败项会在下次运行继续；已形成的建议不会重复生成。'))}</p>` : ''}`
+          : overviewHtml;
+    const receiptActions = `<div class="actions">${btn(T('cognition.settings_view_run_suggestions', '查看本轮建议'), 'go-run-review', { small: true, disabled: !receipt?.runId })}${btn(T('cognition.settings_view_all_suggestions', '查看全部建议'), 'go-review', { small: true })}</div>`;
+    const emptyNext = NS.assetSettings.nextRunParts(windowState);
+    const emptyHtml = `<div class="ca-run-empty"><span class="dot"></span><div><p>${esc(T('cognition.settings_run_empty', '还没有运行记录。首次运行后，这里会列出检查了多少对话、形成了哪些建议、失败原因和模型用量。'))}</p>${emptyNext.time ? `<p class="note">${esc(T('cognition.settings_run_empty_next', '下次自动运行：{time}', { time: `${emptyNext.label} ${emptyNext.time}` }))}</p>` : ''}</div></div>`;
+    const receiptBody = runningNow
+      ? `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}${receiptActions}`
+      : !lastResult
+        ? `${banner}${emptyHtml}`
+        : `${banner}${metricsHtml}${tabsHtml}<div class="ca-run-pane" id="ca-run-pane">${paneHtml}</div><div class="ca-run-foot"><span class="ca-run-usage">${esc(budgetNote || '')}</span>${receiptActions}</div>`;
     const runtimeCard = NS.assetSettings.settingCard({
       id: 'ca-settings-recent-run',
       title: T('cognition.settings_recent_run', '最近运行'),
-      hint: discovery.at ? fmtDate(discovery.at) : '',
+      hint: receiptHint,
       controls: runtimePill,
-      bodyHtml: `${progressHtml}<p class="note">${esc(discoveryNote)}</p>${budgetNote ? `<p class="note">${esc(budgetNote)}</p>` : ''}<div class="actions">${btn(T('cognition.settings_view_run_suggestions', '查看本轮建议'), 'go-run-review', { small: true, disabled: !receipt?.runId })}${btn(T('cognition.settings_view_all_suggestions', '查看全部建议'), 'go-review', { small: true })}</div>`,
+      bodyHtml: receiptBody,
     });
     return `<section class="ca-settings-page"><div class="ca-settings-shell">
       <div class="ca-settings-cards" aria-label="${esc(T('cognition.settings_policy_label', '认知资产设置'))}">
@@ -3662,6 +3766,7 @@
     const main = document.getElementById('ca-scroll');
     const oldSearch = route.name === 'activity' && !route.candidateId ? main?.querySelector?.('#ca-activity-search') : null;
     const searchSelection = oldSearch && oldSearch === document.activeElement ? { start: oldSearch.selectionStart, end: oldSearch.selectionEnd } : null;
+    const focusedRunTab = route.name === 'settings' ? main?.querySelector?.('[data-ui-tab]:focus')?.id || '' : '';
     // 树页/本体页是「整页高度」型：滚动容器不收滚动、改由页面自己占满
     //（原型 .tree-stage/.onto-page 都是整屏高度，不随内容滚）。
     const stageScroll = route.name === 'tree' || route.name === 'ontology';
@@ -3703,6 +3808,8 @@
     }
     const scrollRoot = document.getElementById('ca-scroll');
     styleDetailDisclosures(scrollRoot);
+    if (scrollRoot && typeof window.hydrateUiTabs === 'function') window.hydrateUiTabs(scrollRoot);
+    if (focusedRunTab) scrollRoot?.querySelector?.(`#${focusedRunTab}`)?.focus?.({ preventScroll: true });
     const newSearch = searchSelection ? scrollRoot?.querySelector?.('#ca-activity-search') : null;
     if (newSearch) {
       newSearch.focus();

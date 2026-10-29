@@ -180,7 +180,12 @@ app.whenReady().then(async () => {
         { captureId: 'failed', conversationId: 'synthetic-conversation', status: 'failed', errorCode: 'invalid_model_output', candidateIds: [] },
       ] } }, runtime: { running: false } });
     await until(`document.querySelector('.ca-settings-page').textContent.includes('部分完成')`);
+    await js(`document.querySelector('[data-ui-tab="failures"]').click()`);
+    await until(`document.querySelector('#ca-run-pane')?.textContent.includes('模型结果无法识别')`);
     await check('failure and continuation shown', `document.querySelector('.ca-settings-page').textContent.includes('模型结果无法识别') && document.querySelector('.ca-settings-page').textContent.includes('点击“立即扫描”继续')`);
+    await js(`(async () => { document.querySelector('#ca-settings-recent-run').scrollIntoView({ block: 'start', behavior: 'instant' });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); })()`);
+    await screenshot('scan-partial-failures');
     await js(`(async () => { const scroll = document.getElementById('ca-scroll'); scroll.scrollTop = scroll.scrollHeight;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); })()`);
     await screenshot('scan-partial-narrow');

@@ -592,6 +592,10 @@
       // 原生下拉的最终选择也写入草稿，覆盖只派发 change 的输入路径。
       if (event.target?.matches?.('.ca-activity-detail select[data-f]')) NS.activityController?.handleInput(event);
     });
+    root.addEventListener('ui-tabs-change', event => {
+      if (!event.target?.closest?.('[data-settings-run-tabs]') || !root.contains?.(event.target)) return;
+      NS.assetSettings.setRunTab(event.detail?.value);
+    });
     root.addEventListener('dragstart', event => NS.assetSettings.modelDragStart(event, root));
     root.addEventListener('dragover', event => NS.assetSettings.modelDragOver(event, root));
     root.addEventListener('drop', event => { void NS.assetSettings.modelDrop(event, root); });

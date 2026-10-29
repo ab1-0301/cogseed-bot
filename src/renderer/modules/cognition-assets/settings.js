@@ -48,6 +48,15 @@
   let windowError = '';
   let windowInvalid = false;
   let windowDraft = null;
+  const RUN_TABS = ['overview', 'conversations', 'existing', 'failures'];
+  let runTab = 'overview';
+  function getRunTab() { return RUN_TABS.includes(runTab) ? runTab : 'overview'; }
+  function setRunTab(value) {
+    const next = String(value || '');
+    if (!RUN_TABS.includes(next) || next === runTab) return;
+    runTab = next;
+    NS.notify();
+  }
   function supportsAutoApproval() {
     return !NS.store.captureModelError && !!NS.store.captureSettings
       && NS.store.captureCapabilities?.autoApproval === true;
@@ -617,6 +626,14 @@
     return parts.time ? `${parts.label} ${parts.time}` : parts.label;
   }
 
+  function nextRunValue(windowState) {
+    const { T } = NS;
+    const parts = nextRunParts(windowState);
+    if (parts.time) return `${parts.label} ${parts.time}`;
+    if (windowState?.withinWindow) return parts.label;
+    return T('cognition.settings_window_next_unknown_short', '待核对');
+  }
+
   function previewNextText(startValue) {
     const { T } = NS;
     const [h, m] = String(startValue || '').split(':').map(Number);
@@ -637,7 +654,7 @@
     const start = windowDraft?.start ?? settings.nightlyStart ?? (known ? '02:00' : '');
     const end = windowDraft?.end ?? settings.nightlyEnd ?? (known ? '06:00' : '');
     const span = windowSpan(start, end);
-    const next = known ? nextRunText(nextRunParts(windowState)) : T('cognition.settings_window_next_unknown', '下次运行时间待核对。');
+    const next = known ? nextRunValue(windowState) : T('cognition.settings_window_next_unknown_short', '待核对');
     const zone = timezoneName();
     const field = (labelKey, fallback, name, value) => `<label class="ca-run-field"><span>${esc(T(labelKey, fallback))}</span>${window.uiInput({
       id: `ca-window-${name}`, type: 'time', value, disabled, invalid: windowInvalid,
@@ -752,6 +769,7 @@
   NS.assetSettings = { discoveryStatus, loadModels, modelControls, modelAction,
     modelDragStart, modelDragOver, modelDrop, clearModelDrag, modelSortKeydown,
     supportsAutoApproval, autoApprovalControls, toggleAutoApproval, settingCard, runSettingsCard,
-    windowControls, windowAction, windowInput, nextRunParts, nextRunText,
+    windowControls, windowAction, windowInput, nextRunParts, nextRunText, nextRunValue,
+    getRunTab, setRunTab,
     loadRelatedOverflow, relatedOverflowSection, relatedOverflowAction, selectOverflowTarget };
 })();

@@ -8,6 +8,7 @@ const formSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/u
 const cardSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/ui-card.js'), 'utf8');
 const statusSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/ui-status.js'), 'utf8');
 const iconSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/icons.js'), 'utf8');
+const tabsSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/ui-tabs.js'), 'utf8');
 const source = readFileSync(resolve(__dirname, '../../src/renderer/modules/cognition-assets/settings.js'), 'utf8');
 function setup(settings = { autoApproval: false }) {
   const confirmUser = vi.fn().mockResolvedValue(true);
@@ -24,6 +25,7 @@ function setup(settings = { autoApproval: false }) {
   runInNewContext(cardSource, { window });
   runInNewContext(statusSource, { window });
   runInNewContext(formSource, { window });
+  runInNewContext(tabsSource, { window });
   runInNewContext(source, { window });
   return { NS, policy: NS.assetSettings, confirmUser, updateCaptureSettings };
 }
@@ -42,6 +44,7 @@ describe('资产设置真实状态', () => {
 });
 
 const viewsSource = readFileSync(resolve(__dirname, '../../src/renderer/modules/cognition-assets/views.js'), 'utf8');
+let lastSettingsNS: any = null;
 function settingsHtml(patch: Record<string, unknown> = {}) {
   const { NS } = setup();
   Object.assign(NS.store, {
@@ -66,8 +69,10 @@ function settingsHtml(patch: Record<string, unknown> = {}) {
   runInNewContext(cardSource, { window });
   runInNewContext(statusSource, { window });
   runInNewContext(formSource, { window });
+  runInNewContext(tabsSource, { window });
   runInNewContext(source, { window });
   runInNewContext(viewsSource.replace('NS.render = render;', 'NS.__settingsView = viewOrganizeSettingsPage; NS.render = render;'), { window });
+  lastSettingsNS = NS;
   return NS.__settingsView();
 }
 
@@ -112,7 +117,7 @@ describe('资产设置只承接夜间发现', () => {
     const windowLines = windowPanel.slice(windowPanel.indexOf('class="ca-run-lines"'));
     expect(windowHead).toContain('每天运行一次');
     expect(windowLines).toContain('下次运行');
-    expect(windowLines).toContain('下次运行时间待核对');
+    expect(windowLines).toContain('待核对');
     expect(windowLines).toContain('data-act="nightly-window-reset"');
     expect(windowLines).toContain('data-act="nightly-window-save"');
     expect(settingsHtml({ captureSettings: { enabled: false } }))
@@ -144,6 +149,92 @@ describe('资产设置只承接夜间发现', () => {
     expect(failed).toContain('本轮扫描未全部完成');
     expect(failed).not.toContain('失败 0 场');
     expect(failed).not.toContain('data-act="capture-action"');
+  });
+});
+
+const partialStats = () => ({
+  window: { state: 'completed', nextRunAt: '2026-10-30T02:00:00.000Z' },
+  runtime: { running: false },
+  sweep: {
+    trigger: 'scheduled',
+    phase: 'partial_complete',
+    lastResult: {
+      finishedAt: '2026-10-29T02:03:00Z', scanned: 12, queued: 5, failed: 1, deferred: 0,
+      reconcile: { superseded: 1, related: 1 },
+      inspection: {
+        scanned: 18, findings: 2, duplicate: 1, conflict: 1, outdated: 0, skippedClaimed: 3,
+        coverage: { evaluated: 18, total: 40, remaining: 22, unavailable: 2 },
+      },
+    },
+    receipt: {
+      runId: 'run-1', candidateIds: ['a', 'b', 'c'], items: [
+        { captureId: 'c1', conversationId: 'x', status: 'completed', candidateIds: ['a'] },
+        { captureId: 'c2', conversationId: 'y', status: 'failed', errorCode: 'invalid_model_output', candidateIds: [] },
+        { captureId: 'c3', conversationId: 'z', status: 'pending', candidateIds: [] },
+      ],
+    },
+    stock: { checked: 18, total: 40, proposed: 2, saved: 1, noChange: 15, insufficient: 0, remaining: 21, items: {} },
+  },
+});
+
+describe('最近运行的结果卡', () => {
+  it('部分完成显示横幅、四项指标与页签，概览汇总本轮数字', () => {
+    const html = settingsHtml({ captureSettings: { enabled: true }, captureStats: partialStats() });
+    expect(html).toContain('ca-run-banner is-warn');
+    expect(html).toContain('本轮未全部完成');
+    expect(html).toContain('class="ca-run-metrics"');
+    expect(html).toMatch(/class="ca-run-metric is-bad"><b>1<\/b>/);
+    expect(html).toContain('<b>12</b>');
+    expect(html).toContain('<b>3</b>');
+    expect(html).toContain('data-settings-run-tabs');
+    expect(html).toContain('id="ca-run-tab-overview"');
+    expect(html).toContain('id="ca-run-tab-failures"');
+    expect(html).toContain('形成 3 条建议');
+    expect(html).toContain('存量整理检查 18/40，保存 1 条');
+    expect(html).toContain('取代 1 条旧建议，关联 1 条到已有内容');
+    expect(html).toContain('自动运行');
+    expect(html).toContain('data-act="go-run-review"');
+  });
+  it('页签切换只换面板并保留选择，失败页签给出阶段与原因', () => {
+    settingsHtml({ captureSettings: { enabled: true }, captureStats: partialStats() });
+    lastSettingsNS.assetSettings.setRunTab('failures');
+    const failures = lastSettingsNS.__settingsView();
+    expect(failures).toContain('id="ca-run-pane"');
+    expect(failures).toContain('模型结果无法识别');
+    expect(failures).toContain('对话处理');
+    expect(failures).toContain('已保留建议');
+    expect(failures).not.toContain('本轮没有失败项');
+    lastSettingsNS.assetSettings.setRunTab('existing');
+    const existing = lastSettingsNS.__settingsView();
+    expect(existing).toContain('巡检已有认知与本体');
+    expect(existing).toContain('提出整理');
+    expect(existing).toContain('18/40');
+    lastSettingsNS.assetSettings.setRunTab('conversations');
+    const conversations = lastSettingsNS.__settingsView();
+    expect(conversations).toContain('class="ca-run-table"');
+    expect(conversations).not.toContain('本轮没有逐条对话记录');
+    lastSettingsNS.assetSettings.setRunTab('bogus');
+    expect(lastSettingsNS.__settingsView()).toContain('class="ca-run-table"');
+  });
+  it('从未运行只显示空态与下次运行，运行中不冒充完成结果', () => {
+    const empty = settingsHtml({ captureSettings: { enabled: true } });
+    expect(empty).toContain('还没有运行记录');
+    expect(empty).not.toContain('class="ca-run-metrics"');
+    expect(empty).not.toContain('data-settings-run-tabs');
+    const running = settingsHtml({
+      captureSettings: { enabled: true },
+      captureStats: {
+        sweep: { phase: 'discovery', discovery: { ranges: 3, queued: 1 }, receipt: { runId: 'run-2', candidateIds: [], items: [
+          { captureId: 'c1', conversationId: 'x', status: 'pending', candidateIds: [] },
+          { captureId: 'c2', conversationId: 'y', status: 'pending', candidateIds: [] },
+        ] } },
+        runtime: { running: true, startedAt: '2026-10-29T02:00:00Z' },
+        window: { state: 'running' },
+      },
+    });
+    expect(running).toContain('本轮进度');
+    expect(running).toContain('正在检查对话 0/2');
+    expect(running).not.toContain('data-settings-run-tabs');
   });
 });
 
