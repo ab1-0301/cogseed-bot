@@ -100,8 +100,8 @@ app.whenReady().then(async () => {
     await waitFor('ontology review', () => js(`!!document.querySelector('[data-act="cand-adopt-with-form"]:not([disabled])')`));
     check('read view shows actual result, previous value and update identity without empty cognition fields', await js(`(() => { const card=document.querySelector('.ca-activity-detail');const facts=card.querySelector('.ca-library-facts').textContent;return card.textContent.includes(${JSON.stringify(description)}) && facts.includes('本体记录') && facts.includes('基于 v1') && Array.from(card.querySelectorAll('.ca-library-facts .tag')).some(t=>t.textContent.includes('建议更新')) && card.textContent.includes('未记录') && !card.querySelector('input,textarea,select') && !card.textContent.includes('使用边界') && !card.querySelector('.ca-review-changes').textContent.includes('允许的主体类型'); })()`));
     check('footer has four named actions and result is visible above the fold', await js(`(() => { const buttons=[...document.querySelectorAll('.ca-activity-detail-footer button')];const body=document.querySelector('.ca-review-ontology-change .content-text').getBoundingClientRect();return buttons.length===4 && buttons.every(b=>b.textContent.trim()) && body.bottom<document.querySelector('.ca-activity-detail-footer').getBoundingClientRect().top; })()`));
-    // The contract (docs/cognition-detail-styles.md) is a relationship, not one machine's
-    // pixels: the card width is the documented width for the layout mode the renderer
+    // The detail-card contract is a relationship, not one machine's pixels: the card
+    // width is the documented width for the layout mode the renderer
     // actually chose (400px desktop; `min(480px, 94vw)` drawer at ≤1100px wide or ≤500px
     // high), and the type scale is the card's own semantic tokens (18/14/15/13) plus the
     // documented 1.6 line-height ratio. The previous `width===400` literal failed on CI
