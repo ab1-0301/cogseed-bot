@@ -204,7 +204,8 @@ describe('系统活动与认知设置', () => {
       expect(html).toContain(enabled ? 'aria-checked="true"' : 'aria-checked="false"');
       expect(html).toMatch(/aria-checked="false"[^>]*disabled[^>]*data-act="auto-approval-toggle"/);
       for (const action of ['auto-approval-boundary', 'run-maintenance', 'open-cleanup']) expect(html).not.toContain(`data-act="${action}"`);
-      expect(html).toContain('完整建议进入');
+      expect(html).toContain('依据完整、范围明确且无冲突的更新可自动保存');
+      expect(html).toContain('查看已处理');
     }
   });
 
@@ -216,8 +217,8 @@ describe('系统活动与认知设置', () => {
       },
       captureModel: { channel: 'api', available: true, configured: true, authorizationRequired: false },
     });
-    expect(html).toContain('自动：02:30–06:00；手动“立即扫描”可随时处理。');
-    expect(html).toContain('应用需运行，会消耗模型额度。');
+    expect(html).toContain('窗口 02:30–06:00 · 应用需保持运行');
+    expect(html).toContain('应用需保持运行，错过窗口不补扫；修改从下一轮生效。');
     expect(html).not.toContain('ca-settings-model');
     expect(html).not.toContain('如有新消息，会重新计时');
     expect(html).not.toContain('ca-settings-model');

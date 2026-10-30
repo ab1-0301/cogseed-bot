@@ -1,4 +1,5 @@
 import { requireContentCategory } from '../features/recall/content-category';
+import type { OldContentPlanOp } from '../features/recall/old-content-plan-contract';
 /**
  * IPC wiring — replaces `bridge/routes.py` for the Electron era.
  *
@@ -76,6 +77,7 @@ import * as recallExperienceMigration from '../features/recall/experience-migrat
 import * as recallExperienceReference from '../features/recall/experience-reference';
 import { cognitionSourceRefMetadataOnly } from '../features/recall/source-service';
 import * as recallAssetApproval from '../features/recall/asset-approval-service';
+import * as recallRelatedOverflow from '../features/recall/related-overflow-service';
 import * as recallCleanup from '../features/recall/cleanup-report-service';
 import * as recallInspection from '../features/recall/asset-inspection-service';
 import * as recallProfileSync from '../features/recall/personal-profile-sync';
@@ -2430,7 +2432,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       // 而晋升闸门按同一批数据判冲突并拒绝——又是一次假审批。
       const conflicts = recallCandidates.recallCandidateConflictingTypes(all);
       const withDetails = await Promise.all(all.map(candidate => recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, candidate)));
-      const withCaps = withDetails.map((candidate) => withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)));
+      const withRelated = await recallCandidates.withRecallCandidateRelatedFormation(ctx.userId, withDetails);
+      const withCaps = withRelated.map((candidate) => withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)));
       if (view === 'activity-queue') return projectReviewQueueCandidates(projectActivityCandidates(withCaps, await recallAssets.listAbilityAssets(ctx.userId)), true);
       if (view === 'review-queue') return projectReviewQueueCandidates(withCaps);
       return withCaps;
@@ -2637,6 +2640,26 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'recall.captures.sweep.stop': async (_input, ctx) => ({ ok: true, ...await recallCaptures.stopRecallCaptureSweep(ctx.userId) }),
 
+  // 关联超过上限的候选不建假候选：列出关联身份，用户合并或保留后记录处置。
+  'recall.captures.relatedOverflow.list': async ({ runId } = {}, ctx) => {
+    if (runId !== undefined && (typeof runId !== 'string' || !runId || runId.length > 200)) {
+      throw new Error('invalid recall sweep run id');
+    }
+    return { ok: true, ...await recallRelatedOverflow.listRelatedOverflow(ctx.userId,
+      runId === undefined ? {} : { runId }) };
+  },
+
+  'recall.captures.relatedOverflow.resolve': async ({ captureId, candidateIndex, action, targetAssetId } = {}, ctx) => {
+    if (!safeId(captureId)) throw new Error('invalid recall capture id');
+    if (!Number.isInteger(candidateIndex) || candidateIndex < 0) throw new Error('invalid candidate index');
+    if (action !== 'merge' && action !== 'keep') throw new Error('invalid related overflow action');
+    if (targetAssetId !== undefined && !safeId(targetAssetId)) throw new Error('invalid merge target id');
+    return { ok: true, ...await recallRelatedOverflow.resolveRelatedOverflow(ctx.userId, {
+      captureId, candidateIndex, action,
+      ...(targetAssetId === undefined ? {} : { targetAssetId }),
+    }) };
+  },
+
   'recall.captures.settings.update': async (input = {}, ctx) => {
     const settings = await recallCaptureSettings.updateRecallCaptureSettings(ctx.userId, input);
     return { ok: true, settings };
@@ -2644,7 +2667,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'recall.candidates.read': async ({ candidateId } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.readRecallCandidate(ctx.userId, candidateId))) };
+    return { ok: true, candidate: withRecallCandidateCapabilities((await recallCandidates.withRecallCandidateRelatedFormation(ctx.userId, [
+      await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.readRecallCandidate(ctx.userId, candidateId)),
+    ]))[0]) };
   },
 
   // 逐条历史按当前用户和已存在候选寻址，不接受任意账本 target_ref。
@@ -2714,6 +2739,131 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     if (note !== undefined && (typeof note !== 'string' || note.length > 1_000)) throw new Error('invalid recall candidate note');
     return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.keepCurrentRecallCandidate(ctx.userId, candidateId, note))) };
+  },
+
+  'recall.oldContent.plan.list': async (_args, ctx) => {
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plans: await service.listActionableOldContentPlans(ctx.userId) };
+  },
+  'recall.oldContent.plan.undoPreview': async ({ planId } = {}, ctx) => {
+    if (!safeId(planId)) throw new Error('invalid old-content plan id');
+    const undo = await import('../features/recall/old-content-undo');
+    return { ok: true, preview: await undo.previewOldContentUndo(ctx.userId, planId) };
+  },
+  'recall.oldContent.plan.undo': async ({ planId, token } = {}, ctx) => {
+    if (!safeId(planId) || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token))
+      throw new Error('invalid old-content undo request');
+    const undo = await import('../features/recall/old-content-undo');
+    const result = await undo.undoOldContentPlan(ctx.userId, planId, token);
+    return { ok: true, ...result };
+  },
+  'recall.oldContent.plan.review': async ({ planId } = {}, ctx) => {
+    if (!safeId(planId)) throw new Error('invalid old-content plan id');
+    const { buildOldContentPlanReview } = await import('../features/recall/old-content-plan-review');
+    return { ok: true, review: await buildOldContentPlanReview(ctx.userId, planId) };
+  },
+  'recall.oldContent.plan.read': async ({ planId } = {}, ctx) => {
+    if (!safeId(planId)) throw new Error('invalid old-content plan id');
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plan: await service.readOldContentPlan(ctx.userId, planId) };
+  },
+  'recall.oldContent.plan.forAssets': async ({ assetIds } = {}, ctx) => {
+    if (!Array.isArray(assetIds) || assetIds.length < 1 || assetIds.length > 6
+      || assetIds.some(assetId => typeof assetId !== 'string' || !safeId(assetId))) throw new Error('invalid old-content asset group');
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plans: await service.listOldContentPlansForAssets(ctx.userId, assetIds) };
+  },
+  'recall.oldContent.plan.resolve': async ({ planId, expectedRevision, resolutions } = {}, ctx) => {
+    if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
+      throw new Error('invalid old-content plan revision');
+    if (!Array.isArray(resolutions) || !resolutions.length || resolutions.length > 16)
+      throw new Error('invalid old-content resolutions');
+    const { oldContentPlanOpSchema } = await import('../features/recall/old-content-plan-contract');
+    const ops = resolutions.map(row => oldContentPlanOpSchema.parse({ op: 'resolve_unresolved', ...row })) as OldContentPlanOp[];
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plan: await service.resolveOldContentUnresolved(ctx.userId, planId, expectedRevision, ops) };
+  },
+  'recall.oldContent.plan.update': async ({ planId, expectedRevision, ops } = {}, ctx) => {
+    if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid old-content plan revision');
+    if (!Array.isArray(ops) || !ops.length || ops.length > 20) throw new Error('invalid old-content plan edits');
+    const { oldContentPlanOpSchema } = await import('../features/recall/old-content-plan-contract');
+    const parsed = ops.map(op => oldContentPlanOpSchema.parse(op)) as import('../features/recall/old-content-plan-contract').OldContentPlanOp[];
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plan: await service.updateOldContentPlan(ctx.userId, planId, expectedRevision, parsed) };
+  },
+  'recall.oldContent.plan.execute': async ({ planId, expectedRevision, candidateId, itemIds } = {}, ctx) => {
+    if (!safeId(planId)) throw new Error('invalid old-content plan id');
+    if (candidateId !== undefined && !safeId(candidateId)) throw new Error('invalid recall candidate id');
+    if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1))
+      throw new Error('invalid old-content plan revision');
+    if (itemIds !== undefined && (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > 32
+      || itemIds.some(itemId => typeof itemId !== 'string' || !safeId(itemId))))
+      throw new Error('invalid old-content units');
+    const service = await import('../features/recall/old-content-plan-service');
+    const result = await service.executeOldContentPlan(ctx.userId, planId,
+      { ...(expectedRevision ? { expectedRevision } : {}), ...(candidateId ? { candidateId } : {}),
+        ...(itemIds ? { itemIds } : {}) });
+    return { ok: true, plan: result.plan, execution: result.execution, executions: result.executions,
+      results: result.results, ...(result.duplicate ? { duplicate: true } : {}) };
+  },
+  'recall.oldContent.plan.dismiss': async ({ planId, expectedRevision } = {}, ctx) => {
+    if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid old-content plan revision');
+    const service = await import('../features/recall/old-content-plan-service');
+    return { ok: true, plan: await service.dismissOldContentPlan(ctx.userId, planId, expectedRevision) };
+  },
+  'recall.candidates.finalize': async ({ candidateId, mode, forceCreateSimilar, riskAcknowledged, confirmBaselineVersion } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    if (mode !== undefined && !['old_then_new', 'old_only', 'new_only'].includes(mode)) throw new Error('invalid finalize mode');
+    if (confirmBaselineVersion !== undefined && (typeof confirmBaselineVersion !== 'string'
+      || !/^\d{1,9}$/.test(confirmBaselineVersion))) throw new Error('invalid finalize baseline');
+    const finalize = await import('../features/recall/old-content-finalize');
+    try {
+      const result = await finalize.finalizeCandidate(ctx.userId, candidateId, mode || 'old_then_new', {
+        ...(forceCreateSimilar === true ? { forceCreateSimilar: true } : {}),
+        ...(riskAcknowledged === true ? { riskAcknowledged: true } : {}),
+        ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
+      });
+      return { ok: true, ...result, candidate: withRecallCandidateCapabilities(
+        await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate)) };
+    } catch (error) {
+      if (error instanceof finalize.OldContentFinalizeError) {
+        return { ok: false, ...error.result, candidate: withRecallCandidateCapabilities(
+          await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, error.result.candidate)) };
+      }
+      throw error;
+    }
+  },
+  // 多条关联内容的一次性处置：合并成一份后重新核对，或保留全部。
+  // 归并/版本/边界判定全在服务层；这里只收形状，并回传逐条回执与重判状态。
+  'recall.candidates.oldContent.confirm': async ({ candidateId } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    const { confirmOldContentPlan } = await import('../features/recall/old-content-execution');
+    const result = await confirmOldContentPlan(ctx.userId, candidateId);
+    return { ok: true, ...result, candidate: withRecallCandidateCapabilities(
+      await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate)) };
+  },
+  'recall.candidates.resolveRelated': async ({ candidateId, action, targetAssetId } = {}, ctx) => {
+    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
+    if (action !== 'merge' && action !== 'keep') throw new Error('invalid related formation action');
+    if (targetAssetId !== undefined && (typeof targetAssetId !== 'string' || !safeId(targetAssetId))) {
+      throw new Error('invalid related formation target');
+    }
+    if (action === 'keep' && targetAssetId !== undefined) throw new Error('keep cannot choose a merge target');
+    const result = await recallCandidates.resolveRelatedFormationCandidate(ctx.userId, candidateId, {
+      action, ...(targetAssetId ? { targetAssetId } : {}),
+    });
+    const conflicts = recallCandidates.recallCandidateConflictingTypes(await recallCandidates.listRecallCandidates(ctx.userId));
+    return {
+      ok: true,
+      resolved: result.resolved,
+      candidate: withRecallCandidateCapabilities(
+        await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate),
+        conflicts.get(result.candidate.id),
+      ),
+      receipts: result.receipts,
+      ...(result.resolution ? { resolution: result.resolution } : {}),
+      ...(result.reformation ? { reformation: result.reformation } : {}),
+    };
   },
 
   'recall.candidates.organization.update': async ({ candidateId, outputs } = {}, ctx) => {

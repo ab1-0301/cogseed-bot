@@ -162,7 +162,7 @@ export async function writeRecallJsonRecord(
     else await writeJson(recordPath, result);
     return result;
   });
-  const validated = await (isManagedCognitionCollection(collection) || ['stock-organization', 'asset-approvals', 'cleanup-reports', 'inspection-runs'].includes(collection) ? withCognitionTransition(userId, work) : work());
+  const validated = await (isManagedCognitionCollection(collection) || ['stock-organization', 'asset-approvals', 'cleanup-reports', 'inspection-runs', 'old-content-plans'].includes(collection) ? withCognitionTransition(userId, work) : work());
   notifyCognitionWrite(userId, collection, 'write', recordId);
   return validated;
 }
@@ -183,7 +183,7 @@ export async function updateRecallJsonRecord(
     else await writeJson(recordPath, result);
     return result;
   });
-  const validated = await (isManagedCognitionCollection(collection) || ['stock-organization', 'asset-approvals', 'cleanup-reports', 'inspection-runs'].includes(collection) ? withCognitionTransition(userId, work) : work());
+  const validated = await (isManagedCognitionCollection(collection) || ['stock-organization', 'asset-approvals', 'cleanup-reports', 'inspection-runs', 'old-content-plans'].includes(collection) ? withCognitionTransition(userId, work) : work());
   notifyCognitionWrite(userId, collection, 'update', recordId);
   return validated;
 }
@@ -197,7 +197,7 @@ async function assertOrganizationContentWrite(
     await assertReportContentWrite(collection, current, next, async id => (await readRecallJsonRecord(userId, 'ability-assets', id))?.status === 'purged');
     return;
   }
-  if (!['candidates', 'stock-organization', 'asset-approvals'].includes(collection)) return;
+  if (!['candidates', 'stock-organization', 'asset-approvals', 'old-content-plans'].includes(collection)) return;
   if (current?.contentPurgedAt) {
     if (!isDeepStrictEqual(current, next)) throw contentPurgedError();
     return;

@@ -161,7 +161,9 @@ it.each(['baseline_changed', 'stock_organization_baseline_changed'])('refreshes 
   const events: string[] = [];
   loaded.ns.api.call = vi.fn(async (channel: string) => {
     events.push(channel);
-    if (channel === 'recall.candidates.promote') throw Object.assign(new Error('synthetic internal record id'), { code });
+    if (channel === 'recall.candidates.finalize') return { ok: false, phase: 'new_failed',
+      error: { code, message: 'synthetic internal record id' },
+      candidate: { ...candidate, updatedAt: '2026-10-21T00:00:00Z' } };
     if (channel === 'recall.candidates.read') return { candidate: { ...candidate, updatedAt: '2026-10-21T00:00:00Z' } };
     if (channel === 'recall.reviewEvidence.read') return { items: [] };
     throw new Error('unexpected operation ' + channel);
@@ -170,7 +172,7 @@ it.each(['baseline_changed', 'stock_organization_baseline_changed'])('refreshes 
   loaded.window.uiAlert = vi.fn(async (text: string) => { alerts.push(text); });
   const focus = vi.spyOn(loaded.ns.activityController, 'focusFormationRecovery');
   await loaded.ns.actions.adoptCandidate(candidate.id);
-  expect(events).toEqual(['recall.candidates.promote', 'recall.candidates.read', 'recall.reviewEvidence.read']);
+  expect(events).toEqual(['recall.candidates.finalize', 'recall.candidates.read', 'recall.reviewEvidence.read']);
   expect(alerts.join(' ')).toContain('本次没有保存'); expect(alerts.join(' ')).toContain('原建议保留');
   expect(alerts.join(' ')).not.toContain('稍后重试'); expect(alerts.join(' ')).not.toContain('synthetic internal');
   expect(focus).toHaveBeenCalledWith(candidate.id, expect.any(Object));

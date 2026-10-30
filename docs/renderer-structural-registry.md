@@ -214,6 +214,7 @@ written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
 | `COG-PV-012` | `cognition-assets/views.js` 资产编辑页可见范围选择器（`ca-asset-scope-editor` / Agent 与工作空间多选组） | Proposed | 资产编辑专用范围表单可保持页内组合：从 Agent/工作空间目录呈现可读名称，稳定 ID 仅留在控件值与持久化数据中；旧目录不存在的限制显示可撤销占位项；目录加载失败时仍允许保存正文但不提交范围策略；只更新用户触碰的维度，其他策略字段原样保留。**不新增叶子控件**——选择项统一用 `uiCheckbox(...)`，无选项状态用文案，取消限制走既有 `btn(...)`，说明与选择组复用 `.field`、`<details class="details">` 和既有 token。该业务语义不等同于标签筛选、标签编辑或批量操作。 | `uiCheckbox(...)`、`uiButton(...)`（经本页 `btn()`）、`.field`、原生 `<details class="details">` 折叠样式、i18n、设计 token。 | `@bonc-ai/reviewers`, TBD | 代码负责人确认该页内组合边界；若第二个页面需要相同的“按名称编辑稳定 ID 授权范围”契约，再提议共享选择器。 |
 | `COG-PV-016` | `cognition-assets/views.js` 正式资产与独立经验详情的单列结构（`ca-asset-page` / `ca-asset-stack` / `ca-experience-detail-grid`） | Proposed | 各详情区块按正文、来历、使用、版本和管理的顺序独占一行；经验保留独立字段和动作，仅共用单列阅读节奏。它细化了 `COG-PV-010` 的详情呈现范围，不增加叶子控件或第二套折叠交互；长正文、来源、台账和错误状态保持业务数据原样。 | `uiButton(...)`、`uiSwitch(...)`、既有 `chip()` / `evidenceChip()`、原生 `<details>`、i18n 与设计 token。 | `@bonc-ai/reviewers`, TBD | 若其他业务对象需要同一稳定的单列详情合同，再提议共享页面结构；正式资产与经验的数据语义仍分别维护。 |
 | `COG-PV-017` | `cognition-assets/review-candidate.js` + `cognition-assets/review-views.js` 「待我处理」页与候选族页面局部结构（自 `views.js` IIFE 拆出，2026-09-29） | Proposed | 零行为变更的机械拆分：`COG-PV-001`/`COG-PV-002`/`COG-PV-008`/`COG-PV-015` 等已登记的候选族结构（依据链 `ca-chain`、版本冲突块 `ca-version-conflict`、治理待办分组区、已处理状态说明）连同宿主函数整体迁入两个同目录同 IIFE 模式的新文件；共享零件经 `NS.ui` 取用、候选族零件经 `NS.candidate` 命名空间取用，不新增任何叶子控件或新结构。`shared-ui-adoption-guard` 按目录扫描自动覆盖新文件（实测 0 裸控件）。 | 与拆分前完全一致：`uiButton(...)`（经 `btn()`）、`uiInput(...)`、`uiTextarea(...)`、`uiEmptyState(...)`、既有 `chip()`/`foldValue()`、原生 `<details>`、设计 token；`views.js` 导出 `NS.ui` 共享件、`review-candidate.js` 导出 `NS.candidate`。 | `@bonc-ai/reviewers`, TBD | 代码负责人确认拆分边界（页面局部结构的新宿主文件）后，把本条与被引用的 `COG-PV-001`/`002`/`008`/`015` 的 Scope 同步更新为双文件表述；若后续再拆认知资产模块，沿用同一命名空间导出惯例。 |
+| `COG-PV-022` | `cognition-assets/review-candidate.js` 多关联内容的一次性处置块（`data-related-group`：逐条关联内容 + 合并目标选择 + 合并/保留动作 + 重判状态） | Proposed | 该块可保持页内组合：它是对一条候选 `formationComparison.relatedAssets` 的业务事实视图——逐条列出关联内容与判断时版本、标出当前可核对项，选定保留条目后一次合并其余旧内容并重新核对，或保留全部。**不新增叶子控件**——目标单选走 `uiSelect(...)`（native），动作走本页 `btn()` → `uiButton(...)`，状态与逐条失败原因用 `.note`/`role=status`，不新增按钮/弹窗/确认外壳（确认走共享 `confirmUser`）。只列 `status === 'active'` 的关联条目；重判中/失败/完成状态一律取自主进程派生的 `relatedFormation`，渲染层不推断。 | `uiSelect(...)`、`uiButton(...)`（经本页 `btn()`）、共享 `confirmUser`/`uiAlert`/`toast`、`.field`/`.ca-review-notice` 既有样式、i18n 与设计 token。 | `@bonc-ai/reviewers`, TBD | 第二个界面需要同一套「多关联项 → 选目标 → 合并后重判」稳定契约时，提案共享 `uiRelatedGroupResolver(...)`。 |
 
 ## Historical cognition proposals
 
@@ -371,12 +372,50 @@ Review trigger: ...
 ### `COG-PV-020` — 认知资产设置卡片与夜间模型列表
 
 - **Status**: Proposed（代码负责人审批待定）
-- **Scope**: 夜间发现、自动确认、运行状态三卡；夜间发现卡内的「高级功能」折叠包含夜间模型列表与每日运行窗口。
-- **Boundary**: 夜间发现的状态与开关位于卡头右侧，扫描操作位于说明文字右侧，窄窗口换行；自动确认和最近运行保留各自的卡头布局。常用操作留在高级功能折叠外；模型与每日窗口收进同一个「高级功能」折叠，页面不出现第二个高级入口。模型区直接显示系统首个模型或保存的独立顺序；原生有序列表采用共享 `uiCard` 条目壳，图标、模型名与供应商分层，首选/备用状态靠右，拖动条目或用手柄方向键调整顺序，移除使用共享图标按钮；添加模型使用共享按钮。每日运行窗口是无状态的业务表单组合：开始/结束时间用共享 `uiInput(type=time)`，当前时区只展示并跟随系统，下次运行由主进程读模型给出；保存与恢复默认走共享 `uiButton`，起止相同或格式错误就地报错，保存成功后提示下一轮生效。点击模型添加打开共享中尺寸弹窗，按设置顺序列出已配置模型，已添加和停用项保留可读文本并移除选择按钮，右侧展示共享状态 pill，不使用整行灰底禁用按钮；弹窗正文底部保留完整留白。点选立即保存，失败保留弹窗供重试。列表、条目状态和异步保存是业务数据组合，不建立新的共享控件变体。列表、窗口字段与选择弹窗支持窄窗口换行；折叠态在重绘后保留。
-- **Required shared seams**: `uiCard`、`uiStatusPill`、`uiProgressBar`、`settings-model-form__advanced`、`uiSwitch`、`uiInput`（`type=time`）、`uiButton`、`uiIconButton`、`uiModal`、`uiIconHtml`、i18n 和设计 token。弹窗焦点、Escape 和滚动锁由共享生命周期负责；页面仅在重绘移除原触发器后恢复至新的添加按钮。
+- **Scope**: 夜间发现、最近运行、自动确认、运行设置四卡，以及有关联超限项时出现的「需要你决定」卡；运行设置卡包含常驻可见的「每日窗口」与「模型顺序」两个面板。
+- **Boundary**: 夜间发现的状态与开关位于卡头右侧；卡体第一行是运行条（下次自动运行/本轮进度 + 窗口与应用运行要求），右侧放扫描、停止与「查看运行设置」，第二行是上次运行摘要与「查看结果」，窄窗口换行。运行设置卡不再使用折叠：每日窗口面板用两行、每行「控制左、状态与操作右」两簇排布——第一行开始/结束时间与共享 `uiInput(type=time)`，右侧是实时算出的时长、跨夜状态与每天运行一次的时区说明；第二行下次运行，右侧是应用需保持运行与错过不补扫说明、保存与恢复默认；下次运行按主进程给的 `nextRunAt` 用今天/明天/日期+HH:mm 呈现，读取失败显示待核对，设置读取失败禁止写入。模型顺序面板直接显示系统首个模型或保存的独立顺序：行内序号徽标兼拖拽与方向键排序手柄，模型名与供应商分层，首选/备用状态用共享 pill 靠右，移除使用共享图标按钮，末行是虚线添加行，底行是跟随系统/专用顺序说明与重试、恢复跟随系统；添加模型打开共享中尺寸弹窗，已添加和停用项保留可读文本并移除选择按钮。窗口与模型都不再收进「高级功能」折叠，页面不出现 disclosure 状态。
+- **Required shared seams**: `uiCard`、`uiStatusPill`、`uiProgressBar`、`uiSwitch`、`uiInput`（`type=time`）、`uiButton`、`uiIconButton`、`uiModal`、`uiIconHtml`、i18n 和设计 token。弹窗焦点、Escape 和滚动锁由共享生命周期负责；页面仅在重绘移除原触发器后恢复至新的添加按钮。
 - **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
 - **Layout refinement (2026-10-15)**: 高级功能展开后，模型和运行窗口以两个业务区块纵向排列，模型在上；模型列表保留共享卡片，时间字段按面板宽度排列，窄屏改为单列。设置读取失败时禁止写入，保存失败保留时间草稿。选择弹窗保持原有宽松间距。
+- **Layout refinement (2026-10-29)**: 取消「高级功能」折叠，运行设置独立成卡常驻；每日窗口改为两行三段紧凑排布，字段输入时就地刷新时长、跨夜与下次运行，不整页重绘；模型行改为序号徽标 + 名称/供应商 + 角色 pill + 移除的紧凑行，序号即排序手柄。卡片顺序调整为夜间发现、最近运行、自动确认、运行设置、需要你决定。
+- **Prototype alignment (2026-10-29)**: 整页按原型逐项对齐——内容列 1120 居中，卡片 20/22、圆角 16、标题 15.5/说明 12.5，按钮圆角 9 与链接式次要动作，状态胶囊 11.5，开关 36×21，指标 24px，下划线页签，表格 12.5/11.5；自动确认卡改为「标题说明 + 一行说明 + 查看已处理」，夜间发现运行中显示进度条与四阶段胶囊；每日窗口每行按「控制左、派生状态与操作右」两簇排布，原生时间选择器用品牌绿高亮。页内样式统一以 `#ca-root #ca-scroll.ca-layout-settings` 前缀压过 `prototype.css` 的通用按钮皮肤，不改共享组件本身。
 - **Review trigger**: 第二个页面需要同一设置卡头或模型列表契约时评估共享化。
+- **Related PR/issue**: TBD（本地实现）。
+
+
+### `COG-PV-023` — 资产设置「需要你决定」处置清单
+
+- **Status**: Proposed（等待 reviewers 审批）
+- **Scope**: 认知资产设置页「运行设置」卡之后的页内区块（`cognition-assets/settings.js` 的 `relatedOverflowSection`，页面局部类 `ca-overflow-*`）。卡题为「需要你决定」，只在存在关联超限项或读取失败时出现，采用琥珀决策底色（`ca-decision-card`）。
+- **Boundary**: 每个溢出项按「对话/第几项 · 关联内容数」列出来源资产名称、版本与不可读取标记；待决定项只把可读内容放进共享 `uiSelect`（原生单选）作为合并目标，并提供共享按钮「合并并重新核对」与「保留全部」；两者都经 `NS.confirmUser` 的共享确认弹窗。已合并项展示重新核对中、失败与重试，已保留项只展示结果；记录不可读取时不给处置入口。区块只消费 `relatedOverflow.list` 返回的标题、版本、状态、类型、范围与可读性，不读取正文，也不在渲染层加载资产清单。窄窗口下卡头与目标字段改为纵向排布。
+- **Required shared seams**: `uiCard`（`settingCard`）、`uiButton`、`uiStatusPill`、`uiSelect`（`native:true`，单选用）、共享确认弹窗（`NS.confirmUser`）、i18n 和设计 token；不为单选另造第二套通用控件。
+- **Rationale**: 溢出处置是「一项建议对应多条关联资产」的业务记录，现有设置卡片没有同形结构；共享层没有 radio 原语，原生单选下拉已经表达同一语义，因此不新增页面局部表单控件或第二个视觉变体。
+- **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
+- **Review trigger**: 第二个页面需要同形的「关联项选择 + 合并/保留」契约，或共享层新增 radio/选择组原语时。
+- **Related PR/issue**: TBD（本地实现）。
+
+
+### `COG-PV-024` — 认知生长「旧内容整理方案」独立详情
+
+- **Status**: Proposed（等待 reviewers 审批）
+- **Scope**: 认知生长活动列表里的独立方案行与详情（`cognition-assets/review-views.js` 的 `activityPlan`、`review-candidate.js` 的旧方案块），页面局部沿用 `ca-review-content` / `ca-review-notice` / `details.details` 既有排布。
+- **Boundary**: 方案按单位列出资产、动作与原因；可执行单位用共享 `uiCheckbox` 勾选后「执行选中」；未决项提供保留、合并到指定条目、归档（仅单资产）与全部保留，全部经共享按钮；详情折叠区展示字段前后对照、来源摘录、删除影响和目标版本；已执行方案提供「撤销本次整理」，经共享 `confirmUser` 二次确认。区块只消费 `oldContent.plan.list/read/review` 的读模型，不在渲染层推断资产状态或覆盖关系。窄窗口沿用活动详情抽屉。
+- **Required shared seams**: `uiCheckbox`、`uiButton`（经本页 `btn()`）、共享 `confirmUser`/`uiAlert`/`toast`、native `<details>`、i18n 与设计 token；不新增叶子控件、弹层外壳或第二套确认样式。
+- **Rationale**: 方案是「一组旧内容 + 逐项处置 + 执行回执」的业务记录，共享层没有同形结构；逐项勾选与折叠对照是可复用候选，等第二个页面出现同形需求再提案共享原语。
+- **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
+- **Review trigger**: 第二个页面需要同形的「单位列表 + 逐项执行 + 回执」契约时。
+- **Related PR/issue**: TBD（本地实现）。
+
+
+### `COG-PV-025` — 资产设置「最近运行」结果卡
+
+- **Status**: Proposed（等待 reviewers 审批）
+- **Scope**: 认知资产设置页「最近运行」卡（`cognition-assets/views.js` 的 `viewOrganizeSettingsPage` 内结果卡组装，页面局部类 `ca-run-*`）。
+- **Boundary**: 卡头只放时间与触发方式（手动/自动）；卡体按状态分三种：从未运行只显示空态与下次运行时间；运行中显示阶段与进度说明；有结果时依次为条件横幅（部分完成/失败/暂停）、四个指标格（检查对话、形成建议、整理已有内容、失败）、四个同对象页签（概览、对话、已有内容、失败，后两个带计数）、当前页签面板、底栏（模型用量与查看建议入口）。概览是四个信息块（新对话、已有内容、覆盖带进度条、结果汇总）；对话/已有内容/失败页签用页内表格展示逐条结果，空数据给出对应文案。页签用共享 `uiTabs` 并在整页重绘后保留选中值与焦点；指标与明细只消费 `captureStats` 的 `sweep.lastResult`、`receipt`、`inspection`、`stock`、`reconcile`，不在渲染层推算运行状态。
+- **Required shared seams**: `uiCard`（经 `settingCard`）、`uiTabs` + `hydrateUiTabs`（`ui-tabs-change`）、`uiStatusPill`、`uiProgressBar`、`uiButton`、i18n 与设计 token；不新增页签或表格原语。
+- **Rationale**: 页签是同一轮运行的四种视图，共享 `uiTabs` 已覆盖同对象导航；结果表格是业务内容，不抽象成通用数据表变体。
+- **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
+- **Review trigger**: 第二个页面需要同一轮运行的逐条结果视图，或共享层新增可定制单元格的数据表原语时。
 - **Related PR/issue**: TBD（本地实现）。
 
 
