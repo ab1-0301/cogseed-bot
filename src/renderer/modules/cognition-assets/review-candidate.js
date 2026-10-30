@@ -1181,8 +1181,12 @@
     const display = savedDecision?.content || { ...baseline, ...candidate, statement: candidate.judgment, scope: candidate.suggestedScope,
       applicableWhen: candidate.applicableWhen ?? baseline?.applicableWhen, forbiddenWhen: candidate.forbiddenWhen ?? baseline?.forbiddenWhen,
       evidenceRefs: [...(baseline?.evidenceRefs || []), ...refs] };
+    // A plan that still needs arbitration (or is blocked/recovering) must be
+    // handled in its own block before this suggestion can be saved.
+    const oldContentPending = ['needs_review', 'blocked', 'executing']
+      .includes(String(candidate.oldContentPlanState || ''));
     const canPromote = (!options.compact || !mutating || !!baseline) && !!caps.canPromote && !rechecking
-      && !(candidate.ontologyFormation?.blockedReasons || []).length;
+      && !oldContentPending && !(candidate.ontologyFormation?.blockedReasons || []).length;
     const canReject = !!caps.canReject && !rechecking;
     const edit = canEdit && (!options.compact || !!options.editing);
     const field = (label, inner) => `<label class="field"><span>${esc(label)}</span>${inner}</label>`;

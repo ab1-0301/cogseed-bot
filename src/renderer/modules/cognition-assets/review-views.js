@@ -372,7 +372,19 @@
       blocked: T('cognition.old_content_plan_status_blocked', '方案所需内容发生变化，需要重新核对后才能执行。'),
       applied: T('cognition.old_content_plan_status_applied', '旧内容已按方案处理。'),
       undone: T('cognition.old_content_plan_status_undone', '本次旧内容处理已撤销。'),
+      dismissed: T('cognition.old_content_plan_status_dismissed', '本次旧内容整理已放弃。'),
     }[status] || T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。');
+    // Execution controls only exist for plans the service still accepts; an
+    // undone, blocked or finished plan must not offer a dead action.
+    const executableStatuses = ['ready', 'needs_review'];
+    const canExecutePlan = Boolean(plan) && executableStatuses.includes(String(plan.status));
+    const blockedReasons = {
+      asset_missing_during_recovery: T('cognition.old_content_plan_blocked_missing', '方案涉及的某条内容已经不存在，无法继续执行。'),
+      mixed_execution_state: T('cognition.old_content_plan_blocked_mixed', '上一次处理只完成了一部分；请核对当前内容后重新整理。'),
+    };
+    const blockedNote = plan?.status === 'blocked'
+      ? `<p role="status">${esc(blockedReasons[String(plan.blockedReason || '')]
+        || T('cognition.old_content_plan_blocked_unknown', '方案当前不可执行；请刷新后核对内容状态。'))}</p>` : '';
     const assets = (summary?.assets || []).map(asset =>
       `<li>${esc(asset.title || asset.id)} · v${esc(asset.version || '?')}</li>`).join('');
     const actionLabel = {
@@ -401,10 +413,15 @@
       }).join('');
       const target = unit.targetVersion
         ? `<p class="note">${esc(T('cognition.old_content_plan_review_target', '目标版本 v{n}', { n: String(unit.targetVersion) }))}</p>` : '';
-      return `<details class="details"><summary>${esc(T('cognition.old_content_plan_review_summary', '查看修改前后与来源'))}</summary>${assetBlocks || `<p class="note">${esc(T('cognition.old_content_plan_review_empty', '没有可展示的差异。'))}</p>`}${target}</details>`;
+      const blockers = (unit.blockers || []).map(code => NS.oldContentUnitErrorText?.(code) || String(code));
+      const blocked = blockers.length
+        ? `<p role="alert">${esc(T('cognition.old_content_plan_review_blockers', '这项现在不能执行：{reasons}', {
+          reasons: blockers.join('；'),
+        }))}</p>` : '';
+      return `<details class="details"><summary>${esc(T('cognition.old_content_plan_review_summary', '查看修改前后与来源'))}</summary>${assetBlocks || `<p class="note">${esc(T('cognition.old_content_plan_review_empty', '没有可展示的差异。'))}</p>`}${target}${blocked}</details>`;
     };
     const unitControl = (unitId, label) => {
-      if (!plan || plan.status === 'applied' || executedByUnit.has(unitId)) return '';
+      if (!canExecutePlan || executedByUnit.has(unitId)) return '';
       const controlId = `ca-old-unit-${planId}-${unitId}`;
       return `<label for="${esc(controlId)}">${window.uiCheckbox({ id: controlId, value: unitId, label,
         attrs: { 'data-old-content-unit': '1' } })}<span>${esc(label)}</span></label>`;
@@ -466,7 +483,7 @@
     const executableUnits = [...(plan?.items || []).map(item => item.itemId),
       ...(plan?.unresolved || []).filter(item => item.resolution && item.itemId).map(item => item.itemId)]
       .filter(unitId => unitId && !executedByUnit.has(unitId));
-    const executeSelected = plan && plan.status !== 'applied' && executableUnits.length
+    const executeSelected = canExecutePlan && executableUnits.length
       ? `<div class="actions actions-right">${btn(T('cognition.old_content_plan_execute_selected', '执行选中'), 'old-content-plan-execute', {
         id: planId, primary: true,
       })}</div>` : '';
@@ -481,6 +498,7 @@
       ? `<p role="status">${esc(T('cognition.old_content_plan_review_failed', '审阅明细暂时无法读取。'))}</p>${btn(T('common.retry', '重试'), 'old-content-plan-review-reload', { id: planId, small: true })}` : '';
     return `<section class="ca-review-content"><h3>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</h3>
       <p>${esc(statusText)}</p>
+      ${blockedNote}
       <ul>${assets}</ul>
       ${itemRows ? `<h4>${esc(T('cognition.old_content_plan_items_title', '按方案处理'))}</h4><ul>${itemRows}</ul>` : ''}
       ${unresolvedRows ? `<h4>${esc(T('cognition.old_content_plan_unresolved_title', '需要你核对'))}</h4><ul>${unresolvedRows}</ul>${keepAll}` : ''}

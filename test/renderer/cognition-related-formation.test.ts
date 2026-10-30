@@ -201,6 +201,19 @@ describe('旧内容整理方案', () => {
     expect(html).toContain('old-content-finalize-retry');
     expect(html).toContain('old-content-finalize-old');
   });
+
+  it('旧内容方案待裁定时禁用保存入口，方案就绪后恢复', () => {
+    const plan = { schemaVersion: 1, status: 'needs_review', assetIds: ['aa-a', 'aa-b'],
+      baselineVersions: { 'aa-a': '1', 'aa-b': '2' }, items: [],
+      unresolved: [{ reasonCode: 'needs_user_arbitration', reason: '两条结论文本冲突。',
+        assetIds: ['aa-a', 'aa-b'], baselineVersions: { 'aa-a': '1', 'aa-b': '2' } }] };
+    const button = (html: string) => (html.match(/<button[^>]*data-act="cand-adopt-with-form"[^>]*>/) || [''])[0];
+    const pending = render({ oldContentPlanId: 'ocp-1', oldContentPlanState: 'needs_review', oldContentPlan: plan });
+    expect(button(pending)).toBe('');
+    const ready = render({ oldContentPlanId: 'ocp-1', oldContentPlanState: 'ready',
+      oldContentPlan: { ...plan, status: 'ready', unresolved: [] } });
+    expect(button(ready)).toContain('data-act="cand-adopt-with-form"');
+  });
 });
 
 describe('多关联内容动作委托', () => {

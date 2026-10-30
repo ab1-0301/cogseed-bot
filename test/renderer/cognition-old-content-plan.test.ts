@@ -169,4 +169,52 @@ describe('旧内容整理方案独立入口', () => {
     const html = renderCognition({ name: 'activity', planId: 'ocp-missing' }, { oldContentPlans: [] });
     expect(html).toContain('这条整理方案已处理或不可用。');
   });
+
+  it('已撤销或不可执行的方案不再提供勾选与执行死入口', () => {
+    for (const status of ['undone', 'dismissed', 'purged']) {
+      const detail = {
+        id: 'ocp-1', revision: 1, status, assetIds: ['aa-a', 'aa-b'],
+        baselineVersions: { 'aa-a': '1', 'aa-b': '1' }, unresolved: [], finalizations: [], history: [],
+        candidateIds: [], updatedAt: '2026-10-28T12:00:00.000Z',
+        items: [{ itemId: 'old-1', modelAction: 'keep', action: 'keep', state: 'included',
+          reasonCode: 'keep_independent', reason: '保留。', assetIds: ['aa-a', 'aa-b'],
+          expectedVersions: { 'aa-a': '1', 'aa-b': '1' } }],
+        executions: status === 'undone' ? [{ executionId: 'oce-1', digest: 'd', decisionId: 'rd_1', revision: 1,
+          committedAt: '2026-10-28T12:00:00.000Z', undoneAt: '2026-10-28T13:00:00.000Z',
+          items: [{ itemId: 'old-1', action: 'keep', status: 'kept', assetIds: ['aa-a', 'aa-b'] }] }] : [],
+      };
+      const html = renderCognition({ name: 'activity', planId: 'ocp-1' }, {
+        oldContentPlans: [PLAN],
+        oldContentPlanDetails: { 'ocp-1': { loading: false, loaded: true, plan: detail, error: '' } },
+      });
+      expect(html).not.toContain('data-old-content-unit="1"');
+      expect(html).not.toContain('执行选中');
+      expect(html).not.toContain('撤销本次整理');
+    }
+  });
+
+  it('阻塞方案说明原因，并逐项给出不能执行的理由', () => {
+    const detail = {
+      id: 'ocp-1', revision: 1, status: 'blocked', assetIds: ['aa-a'],
+      baselineVersions: { 'aa-a': '1' }, unresolved: [], finalizations: [], history: [],
+      candidateIds: [], updatedAt: '2026-10-28T12:00:00.000Z',
+      blockedReason: 'mixed_execution_state',
+      items: [{ itemId: 'old-1', modelAction: 'merge', action: 'merge', state: 'included',
+        reasonCode: 'merge_complementary', reason: '合并要求。', assetIds: ['aa-a'],
+        targetAssetId: 'aa-a', expectedVersions: { 'aa-a': '1' },
+        merged: { statement: '新正文。', evidenceAssetIds: ['aa-a'], bodySource: 'model' } }],
+    };
+    const review = { planId: 'ocp-1', revision: 1, status: 'blocked', generatedAt: '2026-10-28T12:00:00.000Z',
+      units: [{ unitId: 'old-1', kind: 'item', action: 'merge', reason: '合并要求。', targetAssetId: 'aa-a',
+        blockers: ['baseline_changed:old-1:aa-a'], assets: [] }] };
+    const html = renderCognition({ name: 'activity', planId: 'ocp-1' }, {
+      oldContentPlans: [PLAN],
+      oldContentPlanDetails: { 'ocp-1': { loading: false, loaded: true, plan: detail, error: '' } },
+      oldContentPlanReviews: { 'ocp-1': { loading: false, loaded: true, review, error: '' } },
+    });
+    expect(html).toContain('上一次处理只完成了一部分');
+    expect(html).toContain('这项现在不能执行');
+    expect(html).toContain('内容已变化，需要重新核对');
+    expect(html).not.toContain('执行选中');
+  });
 });

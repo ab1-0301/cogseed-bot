@@ -1556,6 +1556,12 @@
       '确认过程中这条候选被改动过，当前内容可能已更新。请重新核对后再确认。'],
     recall_candidate_related_group_unavailable: ['cognition.candidate_error_related_group_unavailable',
       '这条建议当前没有可合并的多条旧内容，或所属整理任务暂时不能重新核对。内容没有改动，请刷新后按当前状态重试。'],
+    plan_needs_review: ['cognition.candidate_error_old_content_pending',
+      '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
+    plan_blocked: ['cognition.candidate_error_old_content_pending',
+      '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
+    plan_executing: ['cognition.candidate_error_old_content_pending',
+      '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
     recall_candidate_content_too_long: ['cognition.candidate_error_content_too_long',
       '内容太长，先精简后再保存。'],
     ontology_meaning_unresolved: ['cognition.ontology_meaning_unresolved',
@@ -1824,6 +1830,7 @@
     if (value.includes('single_asset_action')) return T('cognition.old_content_plan_error_single', '这项只能按单条内容处理');
     return T('cognition.old_content_plan_error_generic', '这项没有完成');
   }
+  NS.oldContentUnitErrorText = oldContentUnitErrorText;
 
   const actions = {
     /** 资产编辑按需加载可读的 Agent / 工作空间名称。目录失败不阻断正文

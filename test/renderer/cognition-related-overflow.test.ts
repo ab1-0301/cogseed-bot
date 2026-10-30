@@ -139,6 +139,18 @@ describe('资产设置：需要你决定区块', () => {
     await runtime.NS.assetSettings.relatedOverflowAction('related-overflow-merge', { dataset: { overflowKey: 'capture-a:0' } });
     expect(runtime.calls.some(call => call.channel === 'recall.captures.relatedOverflow.resolve')).toBe(false);
   });
+
+  it('所属整理任务不能重判时不提供合并，只保留', () => {
+    const runtime = settingsRuntime({
+      relatedOverflow: { status: 'ready', runId: 'run-a', savingKey: '', actionErrors: {}, targets: {},
+        items: [{ ...OVERFLOW_ITEM, reformable: false }] },
+    });
+    const page = runtime.html();
+    expect(page).toContain('所属整理任务不能重新核对这项建议，只能保留全部关联内容。');
+    expect(page).not.toContain('data-act="related-overflow-merge"');
+    expect(page).not.toContain('data-overflow-target-field');
+    expect(page).toContain('data-act="related-overflow-keep"');
+  });
 });
 
 const candidate = (id: string, extra: Record<string, unknown> = {}) => ({

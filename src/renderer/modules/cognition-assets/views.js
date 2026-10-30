@@ -3126,7 +3126,11 @@
       const asset = key.startsWith('asset-') ? (S.assets || []).find(row => String(row.id) === key.slice(6)) : null;
       const ontology = key.startsWith('ontology-') ? S.ontologySnapshot?.records?.[key.slice(9)] : null;
       const title = asset?.title || ontology?.name || T('cognition.settings_run_existing_item', '已有内容');
-      return `<tr><td>${esc(title)}</td><td>${itemStatePill(itemStates[item.status] || itemStates.pending)}</td></tr>`;
+      // A failed stock item keeps its reason next to the state; a bare red pill
+      // would leave the user unable to act on it.
+      const reason = item.status === 'failed'
+        ? reasons[item.errorCode] || T('cognition.settings_run_reason_unknown', '处理失败，原因待核对') : '';
+      return `<tr><td>${esc(title)}</td><td>${itemStatePill(itemStates[item.status] || itemStates.pending)}</td><td>${reason ? esc(reason) : '—'}</td></tr>`;
     }).join('');
     const failureRows = items.filter(item => item.status === 'failed' || item.status === 'partial').map(item => {
       const groups = Array.isArray(item.failures) ? item.failures : [];
@@ -3160,6 +3164,7 @@
     </div>` : ''}${tableHtml([
       T('cognition.settings_run_col_existing', '已有内容'),
       T('cognition.settings_run_col_result', '结果'),
+      T('cognition.settings_run_col_reason', '原因'),
     ], existingRows, T('cognition.settings_run_no_existing', '本轮没有处理已有内容。'))}`;
     const reconcileCounts = lastResult?.reconcile;
     const overviewHtml = `<div class="ca-run-overview">

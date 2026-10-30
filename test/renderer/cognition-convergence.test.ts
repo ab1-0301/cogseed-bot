@@ -56,7 +56,7 @@ describe('认知收敛后的单一治理入口', () => {
     const html = renderCognition({ name: 'settings' }, { captureSettings: { enabled: true, executionPolicy: 'nightly' }, captureModel: { configured: true } });
     expect(html).toContain('夜间发现');
     expect(html).toMatch(/aria-checked="false"[^>]*disabled[^>]*data-act="auto-approval-toggle"/);
-    expect(html).toContain('完整建议进入');
+    expect(html).toContain('依据完整、范围明确且无冲突的更新可自动保存');
     expect(html).toContain('data-act="nightly-toggle"');
     expect(html).not.toContain('data-act="nightly-time"');
     expect(html).not.toContain('KSTAR');

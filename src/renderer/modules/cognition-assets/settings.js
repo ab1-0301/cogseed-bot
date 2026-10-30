@@ -231,8 +231,10 @@
         ${asset.readable ? '' : window.uiStatusPill({ label: T('cognition.settings_overflow_unreadable', '不可读取'), tone: 'neutral' })}
       </li>`).join('');
       const readableAssets = (item.assets || []).filter(asset => asset.readable);
+      // A merge is only actionable when the owning capture can rejudge it.
+      const canMerge = pending && item.reformable !== false;
       const target = selectedOverflowTarget(item, state);
-      const targetField = pending && readableAssets.length
+      const targetField = canMerge && readableAssets.length
         ? `<label class="ca-overflow-target-field"><span>${esc(T('cognition.settings_overflow_target', '合并到'))}</span>${window.uiSelect({
           native: true, id: `ca-overflow-target-${key}`, ariaLabel: T('cognition.settings_overflow_target', '合并到'),
           value: target,
@@ -240,15 +242,17 @@
           attrs: { 'data-overflow-target-field': '', 'data-overflow-key': key },
         })}</label>` : '';
       const actions = pending
-        ? `<div class="actions ca-overflow-actions">${window.uiButton({
+        ? `<div class="actions ca-overflow-actions">${canMerge ? window.uiButton({
           label: saving === 'related-overflow-merge' ? T('cognition.settings_overflow_merging', '合并中…') : T('cognition.settings_overflow_merge', '合并并重新核对'),
           role: 'primary', size: 'sm', disabled: Boolean(state.savingKey) || !readableAssets.length,
           attrs: { 'data-act': 'related-overflow-merge', 'data-overflow-key': key },
-        })}${window.uiButton({
+        }) : ''}${window.uiButton({
           label: saving === 'related-overflow-keep' ? T('cognition.settings_overflow_keeping', '保留中…') : T('cognition.settings_overflow_keep', '保留全部'),
           size: 'sm', disabled: Boolean(state.savingKey),
           attrs: { 'data-act': 'related-overflow-keep', 'data-overflow-key': key },
         })}</div>` : '';
+      const notReformableNote = pending && item.reformable === false
+        ? `<p class="note">${esc(T('cognition.settings_overflow_not_reformable', '所属整理任务不能重新核对这项建议，只能保留全部关联内容。'))}</p>` : '';
       const resolution = item.resolution;
       const reform = item.reformation || { status: 'none' };
       const statusPill = item.captureUnavailable
@@ -287,7 +291,7 @@
           number: String(Number(item.candidateIndex) + 1), count: String((item.relatedAssetIds || []).length),
         }))}</p></div>${statusPill}</div>
         <ul class="ca-overflow-assets">${assets}</ul>
-        ${targetField}${resolvedNote}${recheckNote}${retryButton ? `<div class="actions ca-overflow-actions">${retryButton}</div>` : ''}${actionError}${actions}
+        ${targetField}${notReformableNote}${resolvedNote}${recheckNote}${retryButton ? `<div class="actions ca-overflow-actions">${retryButton}</div>` : ''}${actionError}${actions}
       </li>`;
     }).join('');
     return settingCard({
