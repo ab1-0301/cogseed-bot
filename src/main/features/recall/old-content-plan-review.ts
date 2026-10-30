@@ -1,13 +1,17 @@
 /** Read-only review projection for an old-content plan. It never writes and
  * never persists excerpts; the renderer shows them inside expandable blocks. */
 import { listAbilityAssets, readAbilityAssetVersionSnapshot } from './asset-service';
-import { collectOldContentReferences, readOldContentPlan, type OldContentReference } from './old-content-plan-service';
+import { collectOldContentReferences, readOldContentPlan, reconcileOldContentExecution,
+  type OldContentReference } from './old-content-plan-service';
 import { planOldContentUnits } from './old-content-plan-planner';
 import type { OldContentExecutionItem, OldContentPlanRecord, OldContentPlanStatus } from './old-content-plan-contract';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import { assetVersionSnapshot } from './asset-version-journal';
 import { diffAssetSnapshots, type AssetFieldChange } from './formal-assets/version-diff';
 import { readReviewEvidence } from './review-evidence';
+import { createLogger } from '../../logger';
+
+const log = createLogger('recall.old-content-plan-review');
 
 export interface OldContentReviewExcerpt {
   state: string;
@@ -78,6 +82,13 @@ function unitMeta(plan: OldContentPlanRecord, unitId: string): {
 
 export async function buildOldContentPlanReview(userId: string, planId: string): Promise<OldContentPlanReview> {
   let plan = await readOldContentPlan(userId, planId);
+  if (plan.status === 'executing' && plan.prepared) {
+    plan = await reconcileOldContentExecution(userId, planId).catch(error => {
+      log.warn('old-content execution recovery failed', { planId,
+        error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+      return plan;
+    });
+  }
   try {
     const { reconcileOldContentAudit } = await import('./old-content-audit');
     plan = await reconcileOldContentAudit(userId, planId);

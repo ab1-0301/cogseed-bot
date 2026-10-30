@@ -53,7 +53,8 @@ describe('independent capture value decision', () => {
       'unsupported capture value evidence', 'positive value judgment requires user evidence'])
       expect(captureValueRepairInstruction(new Error(message))).toBe(repair);
     for (const message of ['capture analysis did not complete', 'forbidden to persist',
-      'summary required before value decision'])
+      'summary required before value decision', 'unexpected response from provider',
+      'Expected 200 but received 502', 'position unavailable'])
       expect(captureValueRepairInstruction(new Error(message))).toBeUndefined();
     expect(captureValueRepairInstruction(undefined)).toBeUndefined();
   });

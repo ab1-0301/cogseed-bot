@@ -36,13 +36,13 @@ const VALUE_REPAIR_INSTRUCTION = 'The previous output was not valid for this con
   + 'Keep the same source meaning and never invent message IDs or quotations.';
 
 /** One bounded repair applies only to output-contract errors; transport,
- * authorization, abort and forbidden-content failures keep their own paths. */
+ * authorization, abort and forbidden-content failures keep their own paths.
+ * JSON syntax failures arrive as `SyntaxError` from `JSON.parse`; matching
+ * prose such as "unexpected response" would retry a transport failure. */
 export function captureValueRepairInstruction(error: unknown): string | undefined {
+  if (error instanceof SyntaxError) return VALUE_REPAIR_INSTRUCTION;
   const message = error instanceof Error ? error.message : '';
-  if (!message) return undefined;
-  if (/JSON|Unexpected|Expected|position/i.test(message) || VALUE_CONTRACT_ERRORS.has(message))
-    return VALUE_REPAIR_INSTRUCTION;
-  return undefined;
+  return message && VALUE_CONTRACT_ERRORS.has(message) ? VALUE_REPAIR_INSTRUCTION : undefined;
 }
 
 export function parseCaptureValueJudgment(

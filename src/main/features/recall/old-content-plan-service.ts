@@ -8,7 +8,9 @@ import { prepareCognitionAssetEdit } from '../cognition/edit-service';
 import { writeReviewDecision } from '../cognition/review-decision';
 import { readOntologyDocument } from '../cognition/ontology/service';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
-import { listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
+import { createLogger } from '../../logger';
+import { listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot,
+  reconcilePersonalProfileProjection } from './asset-service';
 import { withAssetVersionMetadata, withPendingAssetVersion } from './asset-version-journal';
 import { type RecallAbilityAssetRecord } from './candidate-service';
 import { type FormationOldContentPlan, type OldContentReceipt } from './formation-old-content';
@@ -23,6 +25,7 @@ import { recallJsonRecordPath } from './paths';
 import type { RecallJsonRecord } from './types';
 
 const COLLECTION = 'old-content-plans';
+const log = createLogger('recall.old-content-plan');
 const clean = (row: Record<string, unknown>) => {
   const { pendingVersionSnapshots: _pending, ...rest } = row;
   return JSON.parse(JSON.stringify(rest)) as Record<string, unknown>;
@@ -33,6 +36,20 @@ export function oldContentAssetFingerprint(asset: RecallAbilityAssetRecord): Old
     status: asset.status, digest: hash(clean(asset as unknown as Record<string, unknown>)) };
 }
 const fingerprint = oldContentAssetFingerprint;
+/** Profile projections are derived state outside the atomic source commit.
+ * A failed projection write is logged and retried by the asset's own repair
+ * paths; it must never hide an already committed cleanup. */
+async function reconcilePersonalProfiles(userId: string, assetIds: Iterable<string>): Promise<void> {
+  for (const assetId of new Set(assetIds)) {
+    try {
+      const asset = await readAbilityAsset(userId, assetId);
+      if (asset.type === 'personal') await reconcilePersonalProfileProjection(userId, asset);
+    } catch (error) {
+      log.warn('old-content profile projection degraded', { assetId,
+        error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+    }
+  }
+}
 async function writePlan(userId: string, plan: OldContentPlanRecord): Promise<OldContentPlanRecord> {
   const parsed = oldContentPlanSchema.parse(plan);
   await withCognitionTransition(userId, () => writeRecallJsonRecord(userId, COLLECTION, parsed.id, parsed as unknown as RecallJsonRecord));
@@ -138,7 +155,20 @@ const ACTIONABLE_PLAN_STATUSES: ReadonlySet<OldContentPlanStatus> =
 /** Actionable plans stay visible after their candidate is rejected: the plan
  * record is the source of truth, not the candidate that first proposed it. */
 export async function listActionableOldContentPlans(userId: string): Promise<OldContentPlanSummary[]> {
-  const [plans, assets] = await Promise.all([listOldContentPlans(userId), listAbilityAssets(userId)]);
+  const [stored, assets] = await Promise.all([listOldContentPlans(userId), listAbilityAssets(userId)]);
+  // A crash between the prepared checkpoint and the receipt leaves a plan in
+  // `executing`; recover from its own fingerprints before deciding what the
+  // list may hide, otherwise the plan and its candidate are stuck forever.
+  const plans: OldContentPlanRecord[] = [];
+  for (const plan of stored) {
+    if (plan.status !== 'executing' || !plan.prepared) { plans.push(plan); continue; }
+    try { plans.push(await reconcileOldContentExecution(userId, plan.id)); }
+    catch (error) {
+      log.warn('old-content execution recovery failed', { planId: plan.id,
+        error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+      plans.push(plan);
+    }
+  }
   const byId = new Map(assets.map(asset => [asset.id, asset]));
   return plans
     .filter(plan => !plan.contentPurgedAt && ACTIONABLE_PLAN_STATUSES.has(plan.status))
@@ -339,12 +369,17 @@ export async function reconcileOldContentExecution(userId: string, planId: strin
     const allBefore = plan.assetIds.every(assetId =>
       isDeepStrictEqual(current[assetId], plan.prepared!.before[assetId]));
     if (allAfter) {
-      const execution: OldContentExecution = { executionId: plan.prepared.executionId, digest: plan.prepared.digest,
-        decisionId: plan.prepared.decisionId, candidateId: plan.prepared.candidateId, revision: plan.revision,
-        committedAt: new Date().toISOString(), items: plan.prepared.receiptItems };
+      const prepared = plan.prepared;
+      const execution: OldContentExecution = { executionId: prepared.executionId, digest: prepared.digest,
+        decisionId: prepared.decisionId, candidateId: prepared.candidateId, revision: plan.revision,
+        committedAt: new Date().toISOString(), items: prepared.receiptItems };
       const executions = [...plan.executions, execution];
-      return writePlan(userId, { ...plan, status: planStatusAfter({ ...plan, executions }),
+      const saved = await writePlan(userId, { ...plan, status: planStatusAfter({ ...plan, executions }),
         prepared: undefined, blockedReason: undefined, executions, updatedAt: new Date().toISOString() });
+      // The commit landed before the crash; projection repair still belongs to
+      // the same recovered execution.
+      await reconcilePersonalProfiles(userId, Object.keys(prepared.after));
+      return saved;
     }
     if (allBefore) return writePlan(userId, { ...plan, status: planStatusAfter(plan), prepared: undefined,
       blockedReason: undefined, updatedAt: new Date().toISOString() });
@@ -466,6 +501,7 @@ export async function executeOldContentPlan(userId: string, planId: string, inpu
           prepared: undefined, blockedReason: undefined, executions, updatedAt: execution.committedAt });
         lastExecution = execution;
         for (const assetId of unit.changes.keys()) notifyCognitionWrite(userId, 'ability-assets', 'update', assetId);
+        await reconcilePersonalProfiles(userId, unit.changes.keys());
         results.push({ unitId: unit.unitId,
           status: unit.receiptItems.every(item => item.status === 'kept') ? 'kept' : 'applied' });
       } catch (error) {

@@ -1,8 +1,8 @@
 /** Two-phase candidate finalization: old assets first, then the new suggestion.
  * The phases are durable but intentionally not one transaction. */
 import { promoteRecallCandidate, readRecallCandidate, type RecallCandidateRecord } from './candidate-service';
-import { executeOldContentPlan, readOldContentPlan, recordOldContentFinalization,
-  type OldContentUnitResult } from './old-content-plan-service';
+import { executeOldContentPlan, readOldContentPlan, reconcileOldContentExecution,
+  recordOldContentFinalization, type OldContentUnitResult } from './old-content-plan-service';
 import type { OldContentPlanRecord } from './old-content-plan-contract';
 import type { RecallCandidatePromotionResult } from './candidate-service';
 
@@ -48,6 +48,11 @@ export async function finalizeCandidate(userId: string, candidateId: string,
     throw new Error('candidate is not finalizable');
   const planId = candidate.oldContentPlanId;
   let plan = planId ? await readOldContentPlan(userId, planId) : undefined;
+  // A crash during the previous save leaves the plan `executing`; recover from
+  // its fingerprints before deciding that the save must stay blocked.
+  if (plan?.status === 'executing' && plan.prepared) {
+    plan = await reconcileOldContentExecution(userId, plan.id).catch(() => plan);
+  }
   if (mode === 'new_only' && plan?.status === 'ready')
     throw new Error('old-content plan must be committed before saving the new suggestion');
   if (mode !== 'new_only' && plan && ['needs_review', 'blocked', 'executing'].includes(plan.status)) {

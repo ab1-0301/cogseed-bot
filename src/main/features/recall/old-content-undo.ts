@@ -5,7 +5,9 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { withCognitionSourceDependency, withCognitionTransition } from '../cognition_bridge';
 import { writeReviewDecision } from '../cognition/review-decision';
-import { listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
+import { createLogger } from '../../logger';
+import { listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot,
+  reconcilePersonalProfileProjection } from './asset-service';
 import { withAssetVersionMetadata, withPendingAssetVersion } from './asset-version-journal';
 import { collectOldContentReferences, oldContentAssetFingerprint, readOldContentPlan,
   saveOldContentPlan } from './old-content-plan-service';
@@ -16,6 +18,7 @@ import { notifyCognitionWrite } from './store-events';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import type { RecallJsonRecord } from './types';
 
+const log = createLogger('recall.old-content-undo');
 const clean = (row: Record<string, unknown>) => {
   const { pendingVersionSnapshots: _pending, ...rest } = row;
   return JSON.parse(JSON.stringify(rest)) as Record<string, unknown>;
@@ -159,7 +162,9 @@ export async function undoOldContentPlan(userId: string, planId: string, token: 
         } else {
           const next = { ...head, status: asset.before.status, updatedAt: now } as RecallAbilityAssetRecord & Record<string, unknown>;
           if (asset.before.status !== 'deleted') delete next.deletedAt;
-          if (asset.before.status === 'active') delete next.mergedIntoAssetId;
+          // A paused source restored to paused must not keep pointing at the
+          // merge target, or later merges treat it as already merged.
+          if (asset.before.status !== 'archived') delete next.mergedIntoAssetId;
           nextRecords.set(asset.assetId, next as unknown as RecallJsonRecord);
         }
       }
@@ -182,6 +187,17 @@ export async function undoOldContentPlan(userId: string, planId: string, token: 
           return anchorAfter as RecallJsonRecord;
         })));
       for (const assetId of nextRecords.keys()) notifyCognitionWrite(userId, 'ability-assets', 'update', assetId);
+    }
+    // Undo already restored business state; a projection failure must not turn
+    // a completed undo into an error, but it must still be repaired now.
+    for (const asset of affectedAssets(plan)) {
+      try {
+        const head = await readAbilityAsset(userId, asset.assetId);
+        if (head.type === 'personal') await reconcilePersonalProfileProjection(userId, head);
+      } catch (error) {
+        log.warn('old-content undo profile projection degraded', { assetId: asset.assetId,
+          error: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });
+      }
     }
     const executions = plan.executions.map(execution => execution.undoneAt ? execution
       : { ...execution, undoneAt: now, undoDecisionId: decision.decision_id,

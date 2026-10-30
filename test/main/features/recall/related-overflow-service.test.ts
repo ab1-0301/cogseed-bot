@@ -303,4 +303,26 @@ describe('关联超过上限清单与处置', () => {
     const listed = await service.listRelatedOverflow(USER, { runId: 'run-previous' });
     expect(listed).toMatchObject({ runId: 'run-overflow', items: [], stale: true });
   });
+
+  it('没有冻结源提案的旧捕获只能保留，合并前就拒绝且零写入', async () => {
+    await seedSevenAssets();
+    // 旧版本的检查点没有 sourceProposalVersion，无法重判合并后的建议。
+    await seedCapture({ formationCheckpoint: {
+      sourceScope: { projectId: 'project-a', workspaceId: 'space-a' },
+      groups: [], parsedCount: 1, emittedCount: 0,
+    } });
+    await seedSweep();
+    const { service } = await modules();
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const before = await assets.readAbilityAssets(USER, ['asset-one', 'asset-two', 'asset-three']);
+    const listed = await service.listRelatedOverflow(USER);
+    expect(listed.items[0]).toMatchObject({ reformable: false });
+    await expect(service.resolveRelatedOverflow(USER, {
+      captureId: CAPTURE, candidateIndex: 0, action: 'merge', targetAssetId: 'asset-one',
+    })).rejects.toMatchObject({ code: 'capture_not_reformable' });
+    expect(mocks.requestCaptureReformation).not.toHaveBeenCalled();
+    const after = await assets.readAbilityAssets(USER, ['asset-one', 'asset-two', 'asset-three']);
+    expect(after.map(asset => [asset.id, asset.status, asset.version]))
+      .toEqual(before.map(asset => [asset.id, asset.status, asset.version]));
+  });
 });

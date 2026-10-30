@@ -37,6 +37,8 @@ export interface RelatedOverflowItem {
   assets: RelatedOverflowAssetView[];
   resolution?: CaptureRelatedResolution;
   reformation: { status: RelatedOverflowReformationState; requestedAt?: string; error?: string };
+  /** The owning capture carries a frozen source proposal that can be rejudged. */
+  reformable: boolean;
   /** The capture record could not be read; only the receipt identities remain. */
   captureUnavailable?: boolean;
 }
@@ -159,6 +161,9 @@ export async function listRelatedOverflow(
           assets: await buildAssetViews(userId, relatedAssetIds, capture.formationCheckpoint?.sourceScope),
           ...(row.relatedResolution ? { resolution: row.relatedResolution } : {}),
           reformation: reformationState(capture, row.relatedResolution),
+          // Legacy captures without the frozen proposal can accept a keep
+          // decision but cannot rejudge a merge; do not offer a dead merge.
+          reformable: capture.formationCheckpoint?.sourceProposalVersion === 1,
         });
       }
       continue;
@@ -175,6 +180,7 @@ export async function listRelatedOverflow(
         relatedAssetIds,
         assets: await buildAssetViews(userId, relatedAssetIds, undefined),
         reformation: { status: 'none' },
+        reformable: false,
         captureUnavailable: true,
       });
     }
@@ -291,6 +297,11 @@ export async function resolveRelatedOverflow(
   if (!existing) {
     if (!['review_ready', 'completed', 'partial', 'failed', 'no_candidate'].includes(capture.status))
       throw new RelatedOverflowError('capture_not_reformable', 'capture is not in a reformable state');
+    // The merge is only offered when the owning capture can rejudge the
+    // suggestion from its frozen source proposal. Never merge assets into a
+    // legacy capture that would then be stuck on "re-check failed" forever.
+    if (capture.formationCheckpoint?.sourceProposalVersion !== 1)
+      throw new RelatedOverflowError('capture_not_reformable', 'capture has no frozen source proposal to rejudge');
     const views = await buildAssetViews(userId, relatedAssetIds, capture.formationCheckpoint?.sourceScope);
     const targetView = views.find(view => view.id === targetAssetId);
     if (!targetView?.readable)

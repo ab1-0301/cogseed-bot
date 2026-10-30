@@ -406,4 +406,75 @@ describe('old-content plan service', () => {
     expect((await assets.readAbilityAsset(uid, 'asset-a')).status).toBe('active');
     expect((await assets.readAbilityAsset(uid, 'asset-b')).status).toBe('active');
   });
+
+  it('removes the personal profile projection when cleanup archives a personal asset', async () => {
+    await seed('asset-personal', '我偏好先写结论，再补依据。', { type: 'personal' });
+    await seed('asset-rule', '报告提交前核对来源。');
+    const store = await import('../../../../src/main/features/recall/store');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const { createHash } = await import('node:crypto');
+    const projectionId = `profile-${createHash('sha256').update('asset-personal').digest('hex').slice(0, 24)}`;
+    const at = new Date().toISOString();
+    await store.writeRecallJsonRecord(uid, 'personal-profile-projections', projectionId, {
+      schemaVersion: 2, projectionVersion: 2, ownerId: uid, id: projectionId,
+      assetId: 'asset-personal', assetVersion: '1', inputFingerprint: 'synthetic',
+      catalogFingerprint: 'synthetic', status: 'applied', createdAt: at, updatedAt: at,
+    });
+    const plan = await service.bindOldContentPlan(uid, 'cand-personal', {
+      schemaVersion: 1, status: 'ready', assetIds: ['asset-personal', 'asset-rule'],
+      baselineVersions: { 'asset-personal': '1', 'asset-rule': '1' },
+      items: [
+        { itemId: 'old-1', action: 'archive', reasonCode: 'archive_obsolete',
+          reason: '这条个人偏好已被新要求替代。', assetIds: ['asset-personal'],
+          expectedVersions: { 'asset-personal': '1' } },
+        { itemId: 'old-2', action: 'keep', reasonCode: 'keep_independent',
+          reason: '报告规则与本条无关。', assetIds: ['asset-rule'],
+          expectedVersions: { 'asset-rule': '1' } },
+      ],
+      unresolved: [],
+    });
+    const result = await service.executeOldContentPlan(uid, plan.id);
+    expect(result.plan.status).toBe('applied');
+    expect((await store.readRecallJsonRecord(uid, 'personal-profile-projections', projectionId))?.status)
+      .toBe('removed');
+  });
+
+  it('clears the merge target when undo restores a paused source', async () => {
+    await seed('asset-a', '报告提交前核对来源。');
+    await seed('asset-b', '报告提交前写结论。', { status: 'paused' });
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const undo = await import('../../../../src/main/features/recall/old-content-undo');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    await service.executeOldContentPlan(uid, plan.id);
+    expect(await assets.readAbilityAsset(uid, 'asset-b')).toMatchObject({ status: 'archived',
+      mergedIntoAssetId: 'asset-a' });
+    const preview = await undo.previewOldContentUndo(uid, plan.id);
+    await undo.undoOldContentPlan(uid, plan.id, preview.token);
+    expect(await assets.readAbilityAsset(uid, 'asset-b')).toMatchObject({ status: 'paused' });
+    expect((await assets.readAbilityAsset(uid, 'asset-b')).mergedIntoAssetId).toBeUndefined();
+  });
+
+  it('recovers a plan left executing by a crash before the receipt was written', async () => {
+    await seed('asset-a', '报告提交前核对来源。'); await seed('asset-b', '报告提交前写结论。');
+    const service = await import('../../../../src/main/features/recall/old-content-plan-service');
+    const plan = await service.bindOldContentPlan(uid, 'cand-a', legacyPlan());
+    const applied = await service.executeOldContentPlan(uid, plan.id);
+    const execution = applied.execution!;
+    expect(execution.snapshot).toBeDefined();
+    const current = await service.readOldContentPlan(uid, plan.id);
+    await service.saveOldContentPlan(uid, { ...current, status: 'executing', executions: [],
+      prepared: {
+        executionId: execution.executionId, digest: execution.digest, decisionId: execution.decisionId,
+        ...(execution.candidateId ? { candidateId: execution.candidateId } : {}),
+        before: execution.snapshot!.before, after: execution.snapshot!.after,
+        receiptItems: execution.items, anchorId: 'asset-a', preparedAt: new Date().toISOString(),
+      } });
+    const listed = await service.listActionableOldContentPlans(uid);
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ id: plan.id, status: 'applied', executedCount: 1 });
+    const recovered = await service.readOldContentPlan(uid, plan.id);
+    expect(recovered.status).toBe('applied');
+    expect(recovered.executions).toHaveLength(1);
+  });
 });
