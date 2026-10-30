@@ -3078,7 +3078,7 @@
         attrs: { 'data-act': 'go-receipt' },
       })
       : '';
-    const nightlyBody = `<div class="ca-run-strip"><div class="ca-run-strip-main"><span class="ca-run-strip-k">${esc(runningNow ? T('cognition.settings_run_strip_progress', '本轮进度') : T('cognition.settings_run_strip_next', '下次自动运行'))}</span><strong class="ca-run-strip-value">${esc(nextValue)}</strong><span class="ca-run-strip-sub">${esc(runningNow ? runningSub : windowSub)}</span></div><div class="ca-run-strip-actions">${scanButton}${runningNow ? btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true }) : viewRunSettings}</div></div><div class="ca-run-last"><span>${esc(lastLine)}</span>${viewReceipt}</div>`;
+    const nightlyBody = `<div class="ca-run-strip"><div class="ca-run-strip-main"><span class="ca-run-strip-k">${esc(runningNow ? T('cognition.settings_run_strip_progress', '本轮进度') : T('cognition.settings_run_strip_next', '下次自动运行'))}</span><strong class="ca-run-strip-value">${esc(nextValue)}</strong><span class="ca-run-strip-sub">${esc(runningNow ? runningSub : windowSub)}</span></div><div class="ca-run-strip-actions">${runningNow ? `${scanButton}${btn(T('cognition.settings_scan_stop', '停止本次'), 'nightly-scan-stop', { small: true })}` : `${viewRunSettings}${scanButton}`}</div></div><div class="ca-run-last"><span>${esc(lastLine)}</span>${viewReceipt}</div>`;
     const lastResult = sweep?.lastResult;
     const candidateCount = new Set(Array.isArray(receipt?.candidateIds) ? receipt.candidateIds : []).size;
     const runTrigger = sweep?.trigger === 'manual'
