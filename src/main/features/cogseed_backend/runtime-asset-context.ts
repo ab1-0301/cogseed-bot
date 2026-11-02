@@ -30,6 +30,24 @@ const log = createLogger('cogseed-backend:runtime-asset-context');
  *  worker-facing contract slightly above that so recall-level limits remain
  *  authoritative, while this module still enforces a hard ceiling. */
 export const MAX_RUNTIME_ASSET_CONTEXT_CHARS = 16_000;
+export const MAX_RUNTIME_ONTOLOGY_CONTEXT_CHARS = 8_000;
+
+export interface RuntimeAssetContextAssembly {
+  items: RuntimeContextItem[];
+  assetIds: string[];
+}
+
+export interface RuntimeOntologyContextInput {
+  taskText: string;
+  purpose?: string;
+  taskKind?: string;
+  agentId?: string;
+  projectId?: string;
+  workspaceId?: string;
+  conversationKind?: string;
+  fileKinds?: string[];
+  injectedAssetIds?: string[];
+}
 
 export interface DispatchedRuntimeAssetContextInput {
   agentId?: string;
@@ -80,13 +98,13 @@ export async function buildDispatchedRuntimeAssetContext(
  * when no asset is active, or on any recall read failure (soft failure: the
  * runtime task must still run without assets).
  */
-export async function buildRuntimeAssetContext(
+export async function buildRuntimeAssetContextAssembly(
   userId: string,
   conversationId: string,
   taskId?: string,
   executionId?: string,
   runtimeContext: import('../recall/formal-assets/runtime').AssetRuntimeContext = {},
-): Promise<RuntimeContextItem[]> {
+): Promise<RuntimeAssetContextAssembly> {
   let block: string;
   let citations: Array<{ assetId: string; version: string; projectionId: string }> = [];
   try {
@@ -96,13 +114,13 @@ export async function buildRuntimeAssetContext(
     citations = context.citations.map((citation) => ({ assetId: citation.assetId, version: citation.version, projectionId: citation.projectionId }));
   } catch (error) {
     log.warn('runtime asset context assembly failed', { error: (error as Error).message });
-    return [];
+    return { items: [], assetIds: [] };
   }
   const assetIds = [...new Set(citations.map((citation) => citation.assetId).filter(Boolean))];
-  if (!block) return [];
+  if (!block) return { items: [], assetIds };
   // A whole block is either supplied or omitted; never cut its final exception
   // while recording every asset as successfully supplied.
-  if (block.length > MAX_RUNTIME_ASSET_CONTEXT_CHARS) return [];
+  if (block.length > MAX_RUNTIME_ASSET_CONTEXT_CHARS) return { items: [], assetIds };
   // 回执键与终态事件对齐：`recall-bridge` 用 taskId 作为 reuse turn id，
   // `terminal-proof.collectLoadedAssetsFromReceipts` 按 `turn-<id>` 回读。
   // 只有真的注入了资产（citations 非空）才落——没有注入就不该有加载凭证。
@@ -144,9 +162,61 @@ export async function buildRuntimeAssetContext(
       log.warn('runtime asset injection receipts failed', { error: (error as Error).message });
     }
   }
-  return [{
-    type: 'text',
-    label: 'Confirmed reusable ability assets',
-    content: block,
-  }];
+  return {
+    items: [{
+      type: 'text',
+      label: 'Confirmed reusable ability assets',
+      content: block,
+    }],
+    assetIds,
+  };
+}
+
+export async function buildRuntimeAssetContext(
+  userId: string,
+  conversationId: string,
+  taskId?: string,
+  executionId?: string,
+  runtimeContext: import('../recall/formal-assets/runtime').AssetRuntimeContext = {},
+): Promise<RuntimeContextItem[]> {
+  return (await buildRuntimeAssetContextAssembly(userId, conversationId, taskId, executionId, runtimeContext)).items;
+}
+
+export async function buildRuntimeOntologyContext(
+  userId: string,
+  taskId: string,
+  input: RuntimeOntologyContextInput,
+): Promise<RuntimeContextItem[]> {
+  try {
+    const { buildTaskOntologyContext } = await import('../cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: input.taskText,
+      context: {
+        taskText: input.taskText,
+        ...(input.purpose ? { purpose: input.purpose } : {}),
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.conversationKind ? { conversationKind: input.conversationKind } : {}),
+        ...(input.fileKinds?.length ? { fileKinds: input.fileKinds } : {}),
+      },
+      ...(input.purpose ? { purpose: input.purpose } : {}),
+      ...(input.taskKind ? { taskKind: input.taskKind } : {}),
+      injectedAssetIds: input.injectedAssetIds || [],
+    });
+    if (!result.promptBlock || result.promptBlock.length > MAX_RUNTIME_ONTOLOGY_CONTEXT_CHARS) return [];
+    if (result.readRefs.length) {
+      try {
+        const { recordOntologyQueryReadReceipt } = await import('../cognition/ontology/query-receipt');
+        await recordOntologyQueryReadReceipt(userId, taskId, result.readRefs);
+      } catch (error) {
+        log.warn('runtime ontology read receipt failed', { error: (error as Error).message });
+      }
+    }
+    return [{ type: 'text', label: 'Task ontology', content: result.promptBlock }];
+  } catch (error) {
+    log.warn('runtime ontology context assembly failed', { error: (error as Error).message });
+    return [];
+  }
 }

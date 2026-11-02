@@ -14,10 +14,37 @@ import type { CogSeedAgentRuntimeFacade, } from '../../../../src/main/features/c
 import type { RuntimeEventEnvelope } from '../../../../src/main/features/cogseed_runtime/protocol';
 
 const ASSET_ITEM = { type: 'text', label: 'Confirmed reusable ability assets', content: 'ASSET-BLOCK' };
+const ONTOLOGY_ITEM = { type: 'text', label: 'Task ontology', content: '<task-ontology>ONTOLOGY-BLOCK</task-ontology>' };
+const probes = vi.hoisted(() => ({
+  ontologyCalls: 0,
+  reception: vi.fn(),
+  finalizeUsage: vi.fn(),
+}));
 
 vi.mock('../../../../src/main/features/cogseed_backend/runtime-asset-context', () => ({
   MAX_RUNTIME_ASSET_CONTEXT_CHARS: 16_000,
+  MAX_RUNTIME_ONTOLOGY_CONTEXT_CHARS: 8_000,
+  buildDispatchedRuntimeAssetContext: async () => [],
   buildRuntimeAssetContext: async () => [ASSET_ITEM],
+  buildRuntimeAssetContextAssembly: async () => ({ items: [ASSET_ITEM], assetIds: ['asset-1'] }),
+  buildRuntimeOntologyContext: async () => {
+    probes.ontologyCalls += 1;
+    return [ONTOLOGY_ITEM];
+  },
+}));
+vi.mock('../../../../src/main/features/cogseed_backend/runtime-tool-policy', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/main/features/cogseed_backend/runtime-tool-policy')>(),
+  isA2AReceptionRequest: probes.reception,
+}));
+vi.mock('../../../../src/main/features/recall/runtime-result-content', () => ({
+  runtimeResultAnchor: (executionId: string) => `runtime-result-${executionId}`,
+  readRuntimeResultContent: async () => ({
+    anchorId: 'runtime-result-exec-usage',
+    content: { text: 'completed [[ontology:module-a/rule-a@2]]' },
+  }),
+}));
+vi.mock('../../../../src/main/features/cognition/ontology/usage-receipt', () => ({
+  finalizeOntologyUsageCitations: probes.finalizeUsage,
 }));
 
 const USER = 'cogseed-asset-wiring-user';
@@ -29,6 +56,9 @@ beforeEach(() => {
   previousWorkspaceRoot = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
   vi.resetModules();
+  probes.ontologyCalls = 0;
+  probes.reception.mockReset().mockResolvedValue(false);
+  probes.finalizeUsage.mockReset().mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -57,6 +87,7 @@ async function controllerWith(events: RuntimeEventEnvelope[]) {
 }
 
 const assetItems = (input: any) => (input?.context || []).filter((item: any) => item?.label === ASSET_ITEM.label);
+const contextLabels = (input: any) => (input?.context || []).map((item: any) => item?.label).filter(Boolean);
 
 /** 启动是异步的：等 runtime 真的被调用，再看它收到了什么。 */
 async function waitForLaunches(runtime: { inputs: any[] }, count: number): Promise<void> {
@@ -75,6 +106,23 @@ describe('confirmed ability assets reach every runtime launch path', () => {
     await controller.startCogSeedTask(USER, { requestId: 'req-first', task: 'Run once.', conversationId: 'cid-assets' });
     await waitForLaunches(runtime, 1);
     expect(assetItems(runtime.inputs[0])).toEqual([ASSET_ITEM]);
+    expect(contextLabels(runtime.inputs[0])).toEqual([ASSET_ITEM.label, ONTOLOGY_ITEM.label]);
+    expect(probes.finalizeUsage).toHaveBeenCalledWith(USER, expect.objectContaining({
+      taskRunId: expect.stringMatching(/^cogseed-task-/),
+      messageId: 'runtime-result-exec-usage',
+      finalText: 'completed [[ontology:module-a/rule-a@2]]',
+    }));
+  });
+
+  it('skips task ontology for an A2A reception run', async () => {
+    probes.reception.mockResolvedValue(true);
+    const { runtime, controller } = await controllerWith([
+      { type: 'result', request_id: 'req-reception', runtime_session_id: 'ms-reception', status: 'completed', text: 'done' },
+    ]);
+    await controller.startCogSeedTask(USER, { requestId: 'req-reception', task: 'Run reception.', conversationId: 'cid-reception' });
+    await waitForLaunches(runtime, 1);
+    expect(contextLabels(runtime.inputs[0])).toEqual([ASSET_ITEM.label]);
+    expect(probes.ontologyCalls).toBe(0);
   });
 
   it('injects again on retry, so a retried task is not silently stripped of its assets', async () => {

@@ -27,7 +27,11 @@ import {
 import { CogSeedGroupChatTaskAdmissionError } from './followup-errors';
 import { resolveRuntimeCapabilities } from './messaging-capability-policy';
 import { resolveRuntimeToolPolicyForRun } from './runtime-tool-policy';
-import { buildDispatchedRuntimeAssetContext, buildRuntimeAssetContext } from './runtime-asset-context';
+import {
+  buildDispatchedRuntimeAssetContext,
+  buildRuntimeAssetContextAssembly,
+  buildRuntimeOntologyContext,
+} from './runtime-asset-context';
 import { cogSeedRequestFingerprint } from './request-fingerprint';
 import { readCogSeedSession } from './session-store';
 import type { CogSeedTaskRecord } from './types';
@@ -313,6 +317,7 @@ async function buildTaskExecutionContext(
     ...(conversation?.project_id ? { projectId: conversation.project_id } : {}),
     ...(conversation?.space_id || task.spaceId ? { workspaceId: conversation?.space_id || task.spaceId } : {}),
     ...(conversation?.kind ? { conversationKind: conversation.kind } : {}) };
+  const injectedAssetIds = new Set<string>(task.abilityAssetIds || []);
   if (task.abilityAssetIds?.length) {
     context.push(...await buildDispatchedRuntimeAssetContext(userId, task.abilityAssetIds, {
       taskId: task.taskId, executionId: task.executionId,
@@ -320,8 +325,28 @@ async function buildTaskExecutionContext(
     }));
   }
   if (conversationId) {
-    const assetContext = await buildRuntimeAssetContext(userId, conversationId, task.taskId, task.executionId, assetScope);
-    if (assetContext.length) context.push(...assetContext);
+    const assetAssembly = await buildRuntimeAssetContextAssembly(
+      userId, conversationId, task.taskId, task.executionId, assetScope,
+    );
+    for (const assetId of assetAssembly.assetIds) injectedAssetIds.add(assetId);
+    if (assetAssembly.items.length) context.push(...assetAssembly.items);
+  }
+  const childTask = Boolean(task.parentTaskId) || (task.coordinationDepth ?? 0) > 0;
+  const receptionTask = conversationId
+    ? await (await import('./runtime-tool-policy'))
+      .isA2AReceptionRequest(userId, task.requestId, task.runtimeSessionId).catch(() => true)
+    : false;
+  if (conversationId && !childTask && !receptionTask) {
+    const ontologyItems = await buildRuntimeOntologyContext(userId, task.taskId, {
+      taskText: input.task,
+      purpose: input.task,
+      ...(task.agentId ? { agentId: task.agentId } : {}),
+      ...(conversation?.project_id ? { projectId: conversation.project_id } : {}),
+      ...(conversation?.space_id || task.spaceId ? { workspaceId: conversation?.space_id || task.spaceId } : {}),
+      ...(conversation?.kind ? { conversationKind: conversation.kind } : {}),
+      injectedAssetIds: [...injectedAssetIds],
+    });
+    if (ontologyItems.length) context.push(...ontologyItems);
   }
   return context.length ? context : undefined;
 }
@@ -550,6 +575,18 @@ async function mapRuntimeEvent(
         const { checkPersistedRuntimeCognitionOutput } = await import('../recall/cognition-output-check');
         await checkPersistedRuntimeCognitionOutput(userId, finished.taskId, signal);
       } catch { log.warn('Runtime terminal text check unavailable; completed task preserved'); }
+      try {
+        const [{ readRuntimeResultContent }, { finalizeOntologyUsageCitations }] = await Promise.all([
+          import('../recall/runtime-result-content'),
+          import('../cognition/ontology/usage-receipt'),
+        ]);
+        const result = await readRuntimeResultContent(userId, finished.taskId);
+        await finalizeOntologyUsageCitations(userId, {
+          taskRunId: finished.taskId,
+          messageId: result.anchorId,
+          finalText: result.content.text,
+        });
+      } catch { log.warn('Runtime ontology usage receipt unavailable; completed task preserved'); }
     }
     return finished;
   }
