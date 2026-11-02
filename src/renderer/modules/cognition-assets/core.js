@@ -1929,8 +1929,24 @@
         await alertUser(T('cognition.candidate_scope_required', '先填写作用范围：没有范围的资产不会被带入任何任务。'));
         return;
       }
-      // 一次确认走持久化两阶段：旧内容先提交，再保存新内容。旧内容完成而
-      // 新内容失败时，候选保留“待保存”状态；重试只补新内容，不重复归档。
+      // 普通候选直接走用户确认；只有带旧内容计划的候选才需要先处理旧内容，
+      // 再保存新内容。promote 的冲突/风险/相似资产语义由主进程统一判定。
+      const promote = async (forceCreateSimilar = false, baseline = '') => {
+        const payload = await api.call('recall.candidates.promote', {
+          candidateId,
+          ...(forceCreateSimilar ? { forceCreateSimilar: true } : {}),
+          ...(candidate.risk === 'high' ? { riskAcknowledged: true } : {}),
+          ...(baseline ? { confirmBaselineVersion: baseline } : {}),
+        });
+        if (payload?.ok === false) {
+          throw Object.assign(new Error(payload.message || 'promote failed'), {
+            code: payload.code || '',
+            versionConflict: payload.versionConflict,
+            promotionResult: payload,
+          });
+        }
+        return payload;
+      };
       const finalize = async (mode, options = {}) => {
         const payload = await api.call('recall.candidates.finalize', {
           candidateId,
@@ -1950,7 +1966,11 @@
       };
       let result;
       try {
-        result = await finalize('old_then_new', { confirmBaselineVersion });
+        if (candidate.oldContentPlanId) {
+          result = await finalize('old_then_new', { confirmBaselineVersion });
+        } else {
+          result = await promote(false, confirmBaselineVersion);
+        }
       } catch (error) {
         // 版本冲突：这条资产在确认前被改过——**这次没有
         // 生效**（不是部分生效、更不是静默覆盖）。把结构化冲突摆到页面上，按
@@ -1999,7 +2019,11 @@
             choice = await confirmUser(T('cognition.candidate_similar_asset_confirm', '检测到与现有资产高度相似（{info}）。确认 = 保存为新条目；取消 = 改为对它的更新。', { info })) ? 'create' : 'update';
           }
           if (choice === 'create') {
-            result = await finalize('old_then_new', { forceCreateSimilar: true });
+            if (candidate.oldContentPlanId) {
+              result = await finalize('old_then_new', { forceCreateSimilar: true });
+            } else {
+              result = await promote(true);
+            }
           } else if (choice === 'update') {
             const match = String(error.message || '').match(/^similar asset ([A-Za-z0-9-]+)/);
             const targetAssetId = match ? match[1] : '';

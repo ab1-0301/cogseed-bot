@@ -244,6 +244,15 @@ function resetWorld(candidate: Record<string, unknown> = updateCandidate()) {
 
 function renderDetail(): string {
   const ns = ensureModule();
+  // A previous test's async reload can re-enter the loading state after
+  // resetWorld(). Mark every route block loaded at render time without dropping
+  // unrelated block state (notably oldContentPlans) from the fixture.
+  ns.store.loaded = true;
+  ns.store.loading = false;
+  ns.store.blockStatus = ns.store.blockStatus || {};
+  for (const name of ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox', 'ontology', 'oldContentPlans']) {
+    ns.store.blockStatus[name] = { loaded: true, loading: false };
+  }
   domRoot.innerHTML = '';
   (ns.render as () => void)();
   return domRoot.innerHTML;
