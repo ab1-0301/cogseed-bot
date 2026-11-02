@@ -77,7 +77,8 @@ export interface OntologyTaskQueryResult {
 }
 
 const DEFAULT_LIMITS: OntologyTaskQueryLimits = {
-  maxModules: 50, maxRecords: 100, maxFacts: 60, maxUncertainFacts: 60, maxRules: 30, maxConflicts: 3,
+  maxModules: 50, maxRecords: 100, maxFacts: 60, maxUncertainFacts: 60, maxRules: 30,
+  maxConflicts: Number.MAX_SAFE_INTEGER,
 };
 
 export const ONTOLOGY_TASK_USAGE_RECEIPT_POLICY = 'If a fact or rule materially informs the final answer, copy its citation marker exactly into that answer. The host records use only when the same-turn query returned that exact version and the marker appears in the persisted reply. This does not prove external action execution or effectiveness.';

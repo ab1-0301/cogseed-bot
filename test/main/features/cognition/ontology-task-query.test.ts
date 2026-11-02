@@ -44,6 +44,16 @@ async function seedOntology(): Promise<void> {
       action('owner-fact', { kind: 'assertion', moduleId: 'project-module', subjectId: 'project-a', definitionId: 'owner-def', object: { kind: 'entity', id: 'person-a' }, validity: { from: '2026-09-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' } }),
       action('private-fact', { kind: 'assertion', moduleId: 'project-module', subjectId: 'person-a', definitionId: 'salary-def', object: { kind: 'literal', valueType: 'text', value: 'private-salary-marker' }, validity: { from: '2026-09-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' }, access: 'owner_only' }),
       action('weekly-rule', { kind: 'rule', moduleId: 'project-module', name: '周报规则', requirement: '周报发给负责人', strength: 'required', condition: { kind: 'task', field: 'purpose', equals: 'weekly_report' }, effect: { kind: 'include_recipient', entityId: 'person-a' }, exception: '' }),
+      ...Array.from({ length: 5 }, (_, index) => action(`chooser-${index}-a`, {
+        kind: 'rule', moduleId: 'project-module', name: `周报选项${index}甲`, requirement: `周报选项${index}`,
+        strength: 'suggestion', condition: { kind: 'task', field: 'purpose', equals: 'weekly_report' },
+        effect: { kind: 'choice', key: `choice_${index}`, value: 'a' }, exception: '',
+      })),
+      ...Array.from({ length: 5 }, (_, index) => action(`chooser-${index}-b`, {
+        kind: 'rule', moduleId: 'project-module', name: `周报选项${index}乙`, requirement: `周报选项${index}`,
+        strength: 'suggestion', condition: { kind: 'task', field: 'purpose', equals: 'weekly_report' },
+        effect: { kind: 'choice', key: `choice_${index}`, value: 'b' }, exception: '',
+      })),
       ...Array.from({ length: 3 }, (_, index) => action(`weekly-extra-${index}`, {
         kind: 'rule', moduleId: 'project-module', name: `周报附加${index}`, requirement: `周报附加检查${index}`,
         strength: 'suggestion', condition: { kind: 'task', field: 'purpose', equals: 'weekly_report' }, effect: { kind: 'note' }, exception: '',
@@ -79,8 +89,19 @@ describe('runOntologyTaskQuery', () => {
       citation: '[[ontology:project-module/weekly-rule@1]]',
     }));
     expect(result.rules).toHaveLength(2);
-    expect(result.truncated.rules).toBe(2);
+    expect(result.truncated.rules).toBe(12);
     expect(result.sourceCoverage.complete).toBe(true);
+    const full = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a', taskText: '准备 CogSeed 周报' },
+      query: 'CogSeed',
+      queries: ['周报'],
+      at: '2026-10-05',
+      purpose: 'weekly_report',
+    });
+    // 工具零漂移：调用方没有给 maxConflicts 时不得截断冲突组。
+    expect(full.conflicts).toHaveLength(5);
+    expect(full.truncated.rules).toBe(0);
     expect(result.readRefs).toContainEqual(expect.objectContaining({
       moduleId: 'project-module', recordId: 'owner-fact', recordVersion: 1, kind: 'assertion',
     }));
