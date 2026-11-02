@@ -1,0 +1,121 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+let root: string;
+let previousRoot: string | undefined;
+const userId = 'ontology-task-query-user';
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-ontology-task-query-'));
+  previousRoot = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = root;
+  vi.resetModules();
+});
+
+afterEach(() => {
+  vi.doUnmock('../../../../src/main/features/cognition/ontology/source-admission');
+  vi.restoreAllMocks();
+  if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = previousRoot;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+async function seedOntology(): Promise<void> {
+  const { commitOntologyCommand } = await import('../../../../src/main/features/cognition/ontology/service');
+  const action = (recordId: string, record: Record<string, unknown>) => ({
+    intent: 'create', recordId, record, sourceLabel: '用户确认',
+  });
+  await commitOntologyCommand(userId, {
+    commandId: 'ontology-task-query-seed',
+    expectedRevision: 0,
+    actions: [
+      action('project-module', { kind: 'module', name: '研发项目', description: '', scope: { kind: 'project', id: 'project-a' } }),
+      action('other-module', { kind: 'module', name: '另一个项目', description: '', scope: { kind: 'project', id: 'project-b' } }),
+      action('project-type', { kind: 'definition', moduleId: 'project-module', name: '项目', description: '', definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject' }),
+      action('person-type', { kind: 'definition', moduleId: 'project-module', name: '人物', description: '', definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject' }),
+      action('owner-def', { kind: 'definition', moduleId: 'project-module', name: '负责人', description: '', definitionKind: 'relation', subjectTypes: ['project-type'], objectTypes: ['person-type'], valueType: 'entity', cardinality: 'one', cardinalityAnchor: 'subject' }),
+      action('salary-def', { kind: 'definition', moduleId: 'project-module', name: '内部薪酬', description: '', definitionKind: 'attribute', subjectTypes: ['person-type'], objectTypes: [], valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject' }),
+      action('other-project-type', { kind: 'definition', moduleId: 'other-module', name: '项目', description: '', definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity', cardinality: 'many', cardinalityAnchor: 'subject' }),
+      action('project-a', { kind: 'entity', moduleId: 'project-module', typeId: 'project-type', name: 'CogSeed', description: '', aliases: [], identityStatus: 'confirmed' }),
+      action('person-a', { kind: 'entity', moduleId: 'project-module', typeId: 'person-type', name: '王工', description: '', aliases: [], identityStatus: 'confirmed' }),
+      action('other-project', { kind: 'entity', moduleId: 'other-module', typeId: 'other-project-type', name: 'CogSeed', description: '不得跨项目回传', aliases: [], identityStatus: 'confirmed' }),
+      action('owner-fact', { kind: 'assertion', moduleId: 'project-module', subjectId: 'project-a', definitionId: 'owner-def', object: { kind: 'entity', id: 'person-a' }, validity: { from: '2026-09-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' } }),
+      action('private-fact', { kind: 'assertion', moduleId: 'project-module', subjectId: 'person-a', definitionId: 'salary-def', object: { kind: 'literal', valueType: 'text', value: 'private-salary-marker' }, validity: { from: '2026-09-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' }, access: 'owner_only' }),
+      action('weekly-rule', { kind: 'rule', moduleId: 'project-module', name: '周报规则', requirement: '周报发给负责人', strength: 'required', condition: { kind: 'task', field: 'purpose', equals: 'weekly_report' }, effect: { kind: 'include_recipient', entityId: 'person-a' }, exception: '' }),
+      ...Array.from({ length: 3 }, (_, index) => action(`weekly-extra-${index}`, {
+        kind: 'rule', moduleId: 'project-module', name: `周报附加${index}`, requirement: `周报附加检查${index}`,
+        strength: 'suggestion', condition: { kind: 'task', field: 'purpose', equals: 'weekly_report' }, effect: { kind: 'note' }, exception: '',
+      })),
+    ],
+  });
+}
+
+describe('runOntologyTaskQuery', () => {
+  it('returns admitted task facts and rules for multiple mentions with deterministic limits', async () => {
+    await seedOntology();
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    const result = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a', taskText: '准备 CogSeed 周报' },
+      query: 'CogSeed',
+      queries: ['周报'],
+      at: '2026-10-05',
+      purpose: 'weekly_report',
+      limits: { maxRules: 2 },
+    });
+
+    expect(result.modules.map(module => module.id)).toEqual(['project-module']);
+    expect(result.facts).toContainEqual(expect.objectContaining({
+      statement: 'CogSeed · 负责人 · 王工',
+      citation: '[[ontology:project-module/owner-fact@1]]',
+      source: expect.objectContaining({ recordId: 'owner-fact', version: 1 }),
+    }));
+    expect(result.facts.some(fact => fact.source.recordId === 'private-fact')).toBe(false);
+    expect(result.rules).toContainEqual(expect.objectContaining({
+      name: '周报规则',
+      match: 'matched',
+      citation: '[[ontology:project-module/weekly-rule@1]]',
+    }));
+    expect(result.rules).toHaveLength(2);
+    expect(result.truncated.rules).toBe(2);
+    expect(result.sourceCoverage.complete).toBe(true);
+    expect(result.readRefs).toContainEqual(expect.objectContaining({
+      moduleId: 'project-module', recordId: 'owner-fact', recordVersion: 1, kind: 'assertion',
+    }));
+    expect(result.readRefs).toContainEqual(expect.objectContaining({
+      moduleId: 'project-module', recordId: 'weekly-rule', recordVersion: 1, kind: 'rule',
+    }));
+    expect(JSON.stringify(result)).not.toContain('private-salary-marker');
+    expect(JSON.stringify(result)).not.toContain('other-module');
+  });
+
+  it('rejects an explicit module outside the current task scope', async () => {
+    await seedOntology();
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    await expect(runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      moduleId: 'other-module',
+      at: '2026-10-05',
+    })).rejects.toMatchObject({ code: 'not_authorized' });
+  });
+
+  it('reports incomplete source coverage without converting unavailable sources into absent facts', async () => {
+    await seedOntology();
+    vi.doMock('../../../../src/main/features/cognition/ontology/source-admission', () => ({
+      assessOntologySources: async () => new Map([['project-module', 'allowed'], ['owner-fact', 'unavailable']]),
+      ontologyWithAdmittedSources: <T>(doc: T) => doc,
+    }));
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    const result = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      at: '2026-10-05',
+    });
+    expect(result.sourceCoverage.complete).toBe(false);
+  });
+});

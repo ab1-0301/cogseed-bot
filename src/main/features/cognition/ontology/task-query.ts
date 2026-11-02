@@ -1,0 +1,294 @@
+/** Shared task-scoped ontology query. The Agent tool owns transport and receipts;
+ * every consumer uses this service so scope, admission and output stay identical. */
+import { OntologyError, validateOntologyId, type OntologyRecord, type OntologyRule, type OntologyValidity } from './model';
+import { readOntologyView } from './service';
+import { assessOntologySources, ontologyWithAdmittedSources, type OntologySourceContext } from './source-admission';
+import { ontologyModuleVisibleToTask, queryOntologyFacts, queryOntologyRules, searchOntologyRecords } from './query';
+import { resolveOntologyRecordForModule } from './commands';
+import type { OntologyQueryReadRef } from './query-receipt';
+
+export interface OntologyTaskQueryLimits {
+  maxModules: number;
+  maxRecords: number;
+  maxFacts: number;
+  maxUncertainFacts: number;
+  maxRules: number;
+  maxConflicts: number;
+}
+
+export interface OntologyTaskQueryRequest {
+  userId: string;
+  context?: OntologySourceContext;
+  query: string;
+  queries?: string[];
+  moduleId?: string;
+  at: string;
+  purpose?: string;
+  taskKind?: string;
+  entityId?: string;
+  limits?: Partial<OntologyTaskQueryLimits>;
+}
+
+export interface OntologyQueryFactRow {
+  match: 'matched' | 'unknown';
+  statement: string;
+  validity: OntologyValidity;
+  module: { id: string; name?: string };
+  citation: string;
+  source: { recordId: string; version: number; label: string; kind: OntologyRecord['source']['kind'] };
+}
+
+export interface OntologyQueryRuleRow {
+  name: string;
+  requirement: string;
+  strength: OntologyRule['strength'];
+  match: 'matched' | 'not_matched' | 'unknown';
+  exception: string;
+  effect: OntologyRule['effect'] & { entityName?: string };
+  module: { id: string; name: string };
+  citation: string;
+  source: { recordId: string; version: number; label: string; kind: OntologyRecord['source']['kind'] };
+}
+
+export interface OntologyQueryConflict {
+  key: string;
+  values: string[];
+  state: 'potential' | 'confirmed';
+  sources: Array<{ value: string; match: string; recordId: string; moduleId: string; version: number; sourceKind: string }>;
+  omittedSourceCount: number;
+}
+
+export interface OntologyTaskQueryResult {
+  query: string;
+  at: string;
+  modules: Array<{ id: string; name: string; scope: { kind: 'personal' | 'project' | 'workspace'; id?: string } }>;
+  revision: number;
+  records: OntologyRecord[];
+  facts: OntologyQueryFactRow[];
+  uncertainFacts: OntologyQueryFactRow[];
+  rules: OntologyQueryRuleRow[];
+  conflicts: OntologyQueryConflict[];
+  conflictsComplete: boolean;
+  truncated: { facts: number; uncertainFacts: number; rules: number; modules: number; records: number };
+  queryScope: 'task_topic_search_not_owner_inventory';
+  sourceCoverage: { complete: boolean };
+  useBoundary: string;
+  readRefs: OntologyQueryReadRef[];
+}
+
+const DEFAULT_LIMITS: OntologyTaskQueryLimits = {
+  maxModules: 50, maxRecords: 100, maxFacts: 60, maxUncertainFacts: 60, maxRules: 30, maxConflicts: 3,
+};
+
+export const ONTOLOGY_TASK_USAGE_RECEIPT_POLICY = 'If a fact or rule materially informs the final answer, copy its citation marker exactly into that answer. The host records use only when the same-turn query returned that exact version and the marker appears in the persisted reply. This does not prove external action execution or effectiveness.';
+export const ONTOLOGY_TASK_USE_BOUNDARY = 'The read receipt means this tool produced a result containing the cited record versions; it does not prove adoption or execution. A rule match does not mean rule execution. If any truncated count is nonzero or sourceCoverage.complete is false, this result is incomplete and cannot certify that all requirements were checked.';
+
+function normalizedLimits(input: Partial<OntologyTaskQueryLimits> = {}): OntologyTaskQueryLimits {
+  const limit = (value: unknown, fallback: number) => Number.isSafeInteger(value) && Number(value) > 0
+    ? Math.min(Number(value), 500) : fallback;
+  return {
+    maxModules: limit(input.maxModules, DEFAULT_LIMITS.maxModules),
+    maxRecords: limit(input.maxRecords, DEFAULT_LIMITS.maxRecords),
+    maxFacts: limit(input.maxFacts, DEFAULT_LIMITS.maxFacts),
+    maxUncertainFacts: limit(input.maxUncertainFacts, DEFAULT_LIMITS.maxUncertainFacts),
+    maxRules: limit(input.maxRules, DEFAULT_LIMITS.maxRules),
+    maxConflicts: limit(input.maxConflicts, DEFAULT_LIMITS.maxConflicts),
+  };
+}
+
+function citation(moduleId: string, recordId: string, version: number): string {
+  return `[[ontology:${moduleId}/${recordId}@${version}]]`;
+}
+
+function contains(value: unknown, needle: string): boolean {
+  return String(value ?? '').toLocaleLowerCase().includes(needle.toLocaleLowerCase());
+}
+
+export function ontologyQueryReadRef(
+  row: Record<string, unknown>,
+  kind: OntologyQueryReadRef['kind'],
+): OntologyQueryReadRef | undefined {
+  const module = row.module && typeof row.module === 'object' ? row.module as Record<string, unknown> : {};
+  const source = row.source && typeof row.source === 'object' ? row.source as Record<string, unknown> : {};
+  const sourceKind = source.kind;
+  const recordVersion = Number(source.version);
+  if (typeof module.id !== 'string' || typeof source.recordId !== 'string'
+    || !['user', 'candidate', 'legacy'].includes(String(sourceKind))
+    || !Number.isSafeInteger(recordVersion)) return undefined;
+  return { moduleId: module.id, recordId: source.recordId, recordVersion,
+    kind, sourceKind: sourceKind as OntologyQueryReadRef['sourceKind'] };
+}
+
+function uniqueReadRefs(rows: readonly Record<string, unknown>[], kind: OntologyQueryReadRef['kind']): OntologyQueryReadRef[] {
+  const refs = new Map<string, OntologyQueryReadRef>();
+  for (const row of rows) {
+    const ref = ontologyQueryReadRef(row, kind);
+    if (ref) refs.set(`${ref.moduleId}:${ref.recordId}:${ref.recordVersion}`, ref);
+  }
+  return [...refs.values()];
+}
+
+export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): Promise<OntologyTaskQueryResult> {
+  const limits = normalizedLimits(request.limits);
+  const queries = [...new Set([request.query, ...(request.queries || [])].map(value => String(value || '').trim()).filter(Boolean))];
+  if (!queries.length) throw new Error('ontology task query requires a query');
+  const moduleId = request.moduleId ? validateOntologyId(request.moduleId) : undefined;
+  const entityId = request.entityId ? validateOntologyId(request.entityId) : undefined;
+  const at = request.at;
+
+  let doc = await readOntologyView(request.userId);
+  const sourceStatuses = await assessOntologySources(request.userId, doc, request.context);
+  doc = ontologyWithAdmittedSources(doc, sourceStatuses);
+  const candidateRows = queries.flatMap(query => searchOntologyRecords(doc, query));
+  const candidateRowIds = new Map(candidateRows.map(row => [row.id, row]));
+  const modules = Object.values(doc.records).filter((row): row is Extract<OntologyRecord, { kind: 'module' }> => (
+    row.kind === 'module' && row.status === 'active' && ontologyModuleVisibleToTask(row, request.context)
+  ));
+  let targetModules = modules;
+  if (moduleId) {
+    const selected = doc.records[moduleId];
+    if (!selected || selected.kind !== 'module' || !ontologyModuleVisibleToTask(selected, request.context))
+      throw new OntologyError('not_authorized', '所选本体不存在或不属于当前任务范围');
+    targetModules = [selected];
+  } else {
+    const moduleIds = new Set(candidateRows.flatMap(row => [row.kind === 'module' ? row.id : row.moduleId]
+      .filter((value): value is string => Boolean(value))));
+    targetModules = modules.filter(module => moduleIds.has(module.id));
+  }
+  const entityIds = new Set(candidateRows.filter(row => row.kind === 'entity').map(row => row.id));
+  const definitionIds = new Set(candidateRows.filter(row => row.kind === 'definition').map(row => row.id));
+  const facts: OntologyQueryFactRow[] = [];
+  const uncertain: OntologyQueryFactRow[] = [];
+  const rules: OntologyQueryRuleRow[] = [];
+  const visible = (value: unknown) => queries.some(query => contains(value, query));
+
+  for (const module of targetModules.slice(0, limits.maxModules)) {
+    const queried = queryOntologyFacts(doc, { moduleId: module.id, at });
+    const relevant = (assertion: typeof queried.matched[number]) => {
+      const definition = resolveOntologyRecordForModule(doc, module.id, assertion.definitionId);
+      const subject = resolveOntologyRecordForModule(doc, module.id, assertion.subjectId);
+      const object = assertion.object.kind === 'entity'
+        ? resolveOntologyRecordForModule(doc, module.id, assertion.object.id) : null;
+      const sourceModule = doc.records[assertion.moduleId];
+      if (!sourceModule || sourceModule.kind !== 'module' || !ontologyModuleVisibleToTask(sourceModule, request.context)) return false;
+      if (moduleId) return true;
+      return candidateRowIds.has(module.id) || entityIds.has(assertion.subjectId)
+        || (assertion.object.kind === 'entity' && entityIds.has(assertion.object.id))
+        || definitionIds.has(assertion.definitionId)
+        || visible(definition?.kind === 'definition' ? definition.name : '')
+        || visible(subject?.kind === 'entity' ? subject.name : '')
+        || visible(object?.kind === 'entity' ? object.name : assertion.object.kind === 'literal' ? assertion.object.value : '');
+    };
+    const toFact = (assertion: typeof queried.matched[number], match: 'matched' | 'unknown'): OntologyQueryFactRow => {
+      const subject = resolveOntologyRecordForModule(doc, module.id, assertion.subjectId);
+      const definition = resolveOntologyRecordForModule(doc, module.id, assertion.definitionId);
+      const object = assertion.object.kind === 'entity'
+        ? resolveOntologyRecordForModule(doc, module.id, assertion.object.id) : null;
+      return {
+        match,
+        statement: `${subject?.kind === 'entity' ? subject.name : assertion.subjectId} · ${definition?.kind === 'definition' ? definition.name : assertion.definitionId} · ${object?.kind === 'entity' ? object.name : assertion.object.kind === 'literal' ? assertion.object.value : assertion.object.id}`,
+        validity: assertion.validity,
+        module: { id: assertion.moduleId, name: (doc.records[assertion.moduleId] as { name?: string })?.name },
+        citation: citation(assertion.moduleId, assertion.id, assertion.version),
+        source: { recordId: assertion.id, version: assertion.version, label: assertion.source.label, kind: assertion.source.kind },
+      };
+    };
+    for (const assertion of queried.matched.filter(relevant)) facts.push(toFact(assertion, 'matched'));
+    for (const assertion of queried.uncertain.filter(relevant)) uncertain.push(toFact(assertion, 'unknown'));
+    for (const result of queryOntologyRules(doc, {
+      moduleId: module.id,
+      task: {
+        at,
+        ...(request.purpose ? { purpose: request.purpose } : {}),
+        ...(request.taskKind ? { taskKind: request.taskKind } : {}),
+        ...(entityId ? { entityId } : {}),
+      },
+    })) {
+      const sourceModule = doc.records[result.rule.moduleId];
+      if (!sourceModule || sourceModule.kind !== 'module' || !ontologyModuleVisibleToTask(sourceModule, request.context)) continue;
+      if (!moduleId && result.match === 'not_matched'
+        && !visible(result.rule.name) && !visible(result.rule.requirement)) continue;
+      const effect = result.rule.effect.kind === 'include_recipient'
+        ? { ...result.rule.effect, entityName: (() => {
+            const recipient = resolveOntologyRecordForModule(doc, module.id, result.rule.effect.entityId);
+            return recipient?.kind === 'entity' ? recipient.name : '';
+          })() }
+        : result.rule.effect;
+      rules.push({
+        name: result.rule.name,
+        requirement: result.rule.requirement,
+        strength: result.rule.strength,
+        match: result.match,
+        exception: result.rule.exception,
+        effect,
+        module: { id: result.rule.moduleId, name: sourceModule.name },
+        citation: citation(result.rule.moduleId, result.rule.id, result.rule.version),
+        source: { recordId: result.rule.id, version: result.rule.version, label: result.rule.source.label, kind: result.rule.source.kind },
+      });
+    }
+  }
+
+  const visibleFacts = facts.slice(0, limits.maxFacts);
+  const visibleUncertainFacts = uncertain.slice(0, limits.maxUncertainFacts);
+  const visibleRules = rules.slice(0, limits.maxRules);
+  const choiceGroups = new Map<string, Array<{ value: string; match: string; recordId: string; moduleId: string; version: number; sourceKind: string }>>();
+  for (const rule of visibleRules) {
+    const effect = rule.effect;
+    if (effect.kind !== 'choice' || !effect.key || typeof effect.value !== 'string' || rule.match === 'not_matched') continue;
+    choiceGroups.set(effect.key, [...(choiceGroups.get(effect.key) || []), {
+      value: effect.value,
+      match: String(rule.match),
+      recordId: String(rule.source.recordId || ''),
+      moduleId: String(rule.module.id || ''),
+      version: Number(rule.source.version || 0),
+      sourceKind: String(rule.source.kind || ''),
+    }]);
+  }
+  const conflicts = [...choiceGroups].filter(([, entries]) => new Set(entries.map(item => item.value)).size > 1)
+    .slice(0, limits.maxConflicts)
+    .map(([key, entries]) => ({
+      key,
+      values: [...new Set(entries.map(item => item.value))].slice(0, 10),
+      state: entries.some(item => item.match === 'unknown') ? 'potential' as const : 'confirmed' as const,
+      sources: entries.slice(0, 10),
+      omittedSourceCount: Math.max(0, entries.length - 10),
+    }));
+
+  const relatedRecords = Object.values(doc.records).filter(record => (
+    targetModules.some(module => (record.kind === 'module' ? record.id : record.moduleId) === module.id)
+    && record.access === 'task'
+    && record.status === 'active'
+    && (record.kind !== 'assertion' || [...visibleFacts, ...visibleUncertainFacts]
+      .some(fact => String(fact.source.recordId) === record.id))
+  ));
+  const readRefs = [
+    ...uniqueReadRefs(visibleFacts as unknown as Array<Record<string, unknown>>, 'assertion'),
+    ...uniqueReadRefs(visibleUncertainFacts as unknown as Array<Record<string, unknown>>, 'assertion'),
+    ...uniqueReadRefs(visibleRules as unknown as Array<Record<string, unknown>>, 'rule'),
+  ];
+
+  return {
+    query: request.query,
+    at,
+    modules: targetModules.slice(0, limits.maxModules)
+      .map(module => ({ id: module.id, name: module.name, scope: module.scope })),
+    revision: doc.revision,
+    records: relatedRecords.slice(0, limits.maxRecords),
+    facts: visibleFacts,
+    uncertainFacts: visibleUncertainFacts,
+    rules: visibleRules,
+    conflicts,
+    conflictsComplete: rules.length <= limits.maxRules && targetModules.length <= limits.maxModules,
+    truncated: {
+      facts: Math.max(0, facts.length - limits.maxFacts),
+      uncertainFacts: Math.max(0, uncertain.length - limits.maxUncertainFacts),
+      rules: Math.max(0, rules.length - limits.maxRules),
+      modules: Math.max(0, targetModules.length - limits.maxModules),
+      records: Math.max(0, relatedRecords.length - limits.maxRecords),
+    },
+    queryScope: 'task_topic_search_not_owner_inventory',
+    sourceCoverage: { complete: ![...sourceStatuses.values()].includes('unavailable') },
+    useBoundary: ONTOLOGY_TASK_USE_BOUNDARY,
+    readRefs,
+  };
+}
