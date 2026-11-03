@@ -6287,6 +6287,7 @@ async function runActorTurnBody(
           });
           taskOntologyBlock = ontology.promptBlock;
           taskOntologyReadRefs = ontology.readRefs;
+          if (ontology.errorCode) log.warn(`task ontology context unavailable code=${ontology.errorCode} cid=${cid}`);
         } catch (error) {
           log.warn(`task ontology context failed cid=${cid}: ${(error as Error).message}`);
         }

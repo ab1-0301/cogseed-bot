@@ -30,7 +30,6 @@ const log = createLogger('cogseed-backend:runtime-asset-context');
  *  worker-facing contract slightly above that so recall-level limits remain
  *  authoritative, while this module still enforces a hard ceiling. */
 export const MAX_RUNTIME_ASSET_CONTEXT_CHARS = 16_000;
-export const MAX_RUNTIME_ONTOLOGY_CONTEXT_CHARS = 8_000;
 
 export interface RuntimeAssetContextAssembly {
   items: RuntimeContextItem[];
@@ -205,7 +204,10 @@ export async function buildRuntimeOntologyContext(
       ...(input.taskKind ? { taskKind: input.taskKind } : {}),
       injectedAssetIds: input.injectedAssetIds || [],
     });
-    if (!result.promptBlock || result.promptBlock.length > MAX_RUNTIME_ONTOLOGY_CONTEXT_CHARS) return [];
+    if (result.errorCode) {
+      log.warn('task ontology context unavailable', { code: result.errorCode });
+    }
+    if (!result.promptBlock) return [];
     if (result.readRefs.length) {
       try {
         const { recordOntologyQueryReadReceipt } = await import('../cognition/ontology/query-receipt');

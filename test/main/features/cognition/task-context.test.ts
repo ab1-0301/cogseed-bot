@@ -21,6 +21,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.doUnmock('../../../../src/main/features/cognition/ontology/calendar-day');
   vi.restoreAllMocks();
   if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previousRoot;
@@ -28,7 +29,7 @@ afterEach(() => {
 });
 
 async function seedOntology(extraActions: Array<Record<string, unknown>> = []): Promise<void> {
-  const { commitOntologyCommand } = await import('../../../../src/main/features/cognition/ontology/service');
+  const { commitOntologyCommand, readOntologyDocument } = await import('../../../../src/main/features/cognition/ontology/service');
   const action = (recordId: string, record: Record<string, unknown>) => ({
     intent: 'create', recordId, record, sourceLabel: '用户确认',
   });
@@ -51,9 +52,15 @@ async function seedOntology(extraActions: Array<Record<string, unknown>> = []): 
       action('sponsor-fact', { kind: 'assertion', moduleId: 'project-module', subjectId: 'project-a', definitionId: 'sponsor-def', object: { kind: 'entity', id: 'person-a' }, validity: { from: '2026-09-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' } }),
       action('private-fact', { kind: 'assertion', moduleId: 'project-module', subjectId: 'person-a', definitionId: 'salary-def', object: { kind: 'literal', valueType: 'text', value: 'private-salary-marker' }, validity: { from: '2026-09-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' }, access: 'owner_only' }),
       action('weekly-rule', { kind: 'rule', moduleId: 'project-module', name: '周报规则', requirement: '周报发给负责人', strength: 'required', condition: { kind: 'task', field: 'purpose', equals: 'weekly_report' }, effect: { kind: 'include_recipient', entityId: 'person-a' }, exception: '' }),
-      ...extraActions,
     ],
   });
+  for (let offset = 0; offset < extraActions.length; offset += 50) {
+    await commitOntologyCommand(userId, {
+      commandId: `task-context-extra-${offset}`,
+      expectedRevision: readOntologyDocument(userId).revision,
+      actions: extraActions.slice(offset, offset + 50),
+    });
+  }
 }
 
 async function attachAssetRefs(recordId: string, assetIds: string[]): Promise<void> {
@@ -130,6 +137,7 @@ describe('buildTaskOntologyContext', () => {
     expect(result.ambiguousMentions).toContain('重名同事');
     expect(result.promptBlock).toBe('');
     expect(result.omitted).toContainEqual({ reason: 'ambiguous_mention', count: 1 });
+    expect(result.complete).toBe(false);
   });
 
   it('keeps project modules isolated while allowing an explicit topic query', async () => {
@@ -215,6 +223,114 @@ describe('buildTaskOntologyContext', () => {
     expect(result.readRefs).toEqual([]);
     expect(result.complete).toBe(false);
     expect(result.omitted).toContainEqual({ reason: 'context_unavailable', count: 1 });
+    expect(result.errorCode).toBe('invalid_time');
+  });
+
+  it('does not match a short ASCII name inside another word', async () => {
+    await seedOntology([{
+      intent: 'create', recordId: 'ai-entity',
+      record: { kind: 'entity', moduleId: 'project-module', typeId: 'person-type', name: 'AI', description: '', aliases: [], identityStatus: 'confirmed' },
+      sourceLabel: '用户确认',
+    }]);
+    const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: 'email the summary',
+      context: { projectId: 'project-a' },
+    });
+    expect(result.mentions).not.toContain('AI');
+    expect(result.promptBlock).toBe('');
+  });
+
+  it('matches CJK names by substring', async () => {
+    await seedOntology();
+    const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: '请老王看一下',
+      context: { projectId: 'project-a' },
+    });
+    expect(result.mentions).toContain('老王');
+    expect(result.promptBlock).toContain('owner-fact');
+  });
+
+  it('reports mentions dropped beyond MAX_MENTIONS as omitted', async () => {
+    const names = Array.from({ length: 10 }, (_, index) => `Mention${String.fromCharCode(65 + index)}`);
+    await seedOntology(names.map((name, index) => ({
+      intent: 'create', recordId: `mention-${index}`,
+      record: { kind: 'entity', moduleId: 'project-module', typeId: 'person-type', name, description: '', aliases: [], identityStatus: 'confirmed' },
+      sourceLabel: '用户确认',
+    })));
+    const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: names.join(' '),
+      context: { projectId: 'project-a' },
+    });
+    expect(result.mentions).toHaveLength(8);
+    expect(result.omitted).toContainEqual({ reason: 'budget_mentions', count: 2 });
+    expect(result.complete).toBe(false);
+  });
+
+  it('uses the shared local calendar day when at is absent', async () => {
+    vi.doMock('../../../../src/main/features/cognition/ontology/calendar-day', () => ({
+      localCalendarDay: () => '2026-10-05',
+    }));
+    await seedOntology();
+    const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: 'CogSeed',
+      context: { projectId: 'project-a' },
+    });
+    expect(result.at).toBe('2026-10-05');
+  });
+
+  it('ignores the non-rendered records limit when computing completeness', async () => {
+    const extra = Array.from({ length: 101 }, (_, index) => ({
+      intent: 'create' as const,
+      recordId: `bulk-entity-${index}`,
+      record: {
+        kind: 'entity' as const, moduleId: 'project-module', typeId: 'person-type',
+        name: `批量人员${index}`, description: '', aliases: [], identityStatus: 'confirmed' as const,
+      },
+      sourceLabel: '用户确认',
+    }));
+    await seedOntology(extra);
+    const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: '研发项目',
+      context: { projectId: 'project-a' },
+    });
+    expect(result.truncated.records).toBeGreaterThan(0);
+    expect(result.complete).toBe(true);
+  });
+
+  it('clamps an oversized character budget to the hard ceiling', async () => {
+    const manyRules = Array.from({ length: 60 }, (_, index) => ({
+      intent: 'create' as const,
+      recordId: `ceiling-rule-${index}`,
+      record: {
+        kind: 'rule' as const, moduleId: 'project-module', name: `上限规则${index}`,
+        requirement: `上限规则正文${index} ${'内容'.repeat(200)}`,
+        strength: 'suggestion' as const,
+        condition: { kind: 'task' as const, field: 'purpose' as const, equals: 'weekly_report' },
+        effect: { kind: 'note' as const }, exception: '',
+      },
+      sourceLabel: '用户确认',
+    }));
+    await seedOntology(manyRules);
+    const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: '研发项目',
+      context: { projectId: 'project-a' },
+      purpose: 'weekly_report',
+      budget: { maxChars: 50_000, maxRules: 60 },
+    });
+    expect(result.promptBlock.length).toBeLessThanOrEqual(8_000);
+    expect(result.complete).toBe(false);
   });
 
   it('is deterministic for the same input', async () => {

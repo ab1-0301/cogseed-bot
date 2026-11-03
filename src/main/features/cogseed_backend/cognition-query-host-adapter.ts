@@ -13,6 +13,7 @@
  */
 import { createLogger } from '../../logger';
 import type { CogSeedHostToolResult, CogSeedHostToolScope } from './office-adapter';
+import { localCalendarDay } from '../cognition/ontology/calendar-day';
 
 const log = createLogger('cogseed-backend:cognition-query');
 
@@ -95,12 +96,6 @@ function stringList(value: unknown, max: number): string[] {
     : [];
 }
 
-function todayLocal(): string {
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
-
 async function runOntologyTaskQueryTool(
   input: Record<string, unknown>,
   scope: CogSeedHostToolScope,
@@ -122,7 +117,7 @@ async function runOntologyTaskQueryTool(
     context,
     query,
     ...(queries.length ? { queries } : {}),
-    at: typeof input.at === 'string' && input.at ? input.at : todayLocal(),
+    at: typeof input.at === 'string' && input.at ? input.at : localCalendarDay(),
     ...(typeof input.module_id === 'string' && input.module_id ? { moduleId: input.module_id } : {}),
     ...(typeof input.entity_id === 'string' && input.entity_id ? { entityId: input.entity_id } : {}),
     ...(typeof input.purpose === 'string' && input.purpose ? { purpose: input.purpose } : {}),

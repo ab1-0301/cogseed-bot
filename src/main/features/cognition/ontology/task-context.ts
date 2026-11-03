@@ -5,6 +5,7 @@
 import { createLogger } from '../../../logger';
 import { readOntologyView } from './service';
 import { OntologyError, type OntologyDocument } from './model';
+import { localCalendarDay } from './calendar-day';
 import {
   runOntologyTaskQuery,
   type OntologyQueryFactRow,
@@ -43,7 +44,7 @@ export interface TaskOntologyContextInput {
 }
 
 export interface TaskOntologyOmitted {
-  reason: 'ambiguous_mention' | 'budget_facts' | 'budget_uncertain_facts'
+  reason: 'ambiguous_mention' | 'budget_mentions' | 'budget_facts' | 'budget_uncertain_facts'
     | 'budget_rules' | 'budget_conflicts' | 'budget_modules'
     | 'budget_total_chars' | 'context_unavailable';
   count: number;
@@ -53,11 +54,13 @@ export interface TaskOntologyContextResult {
   promptBlock: string;
   readRefs: OntologyQueryReadRef[];
   revision?: number;
+  at?: string;
   mentions: string[];
   ambiguousMentions: string[];
   omitted: TaskOntologyOmitted[];
   truncated: OntologyTaskQueryResult['truncated'];
   complete: boolean;
+  errorCode?: string;
 }
 
 export interface RenderedTaskOntologyBlock {
@@ -76,6 +79,7 @@ const DEFAULT_BUDGET: TaskOntologyBudget = {
   maxModules: 6,
   maxConflicts: 3,
 };
+export const TASK_ONTOLOGY_MAX_CHARS = 8_000;
 const MAX_MENTIONS = 8;
 const MIN_MENTION_LENGTH = 2;
 const OLD_GRAPH_MODULE = 'legacy-ontology-graph';
@@ -83,6 +87,25 @@ const OLD_GRAPH_MODULE = 'legacy-ontology-graph';
 export interface TaskMentionExtraction {
   mentions: string[];
   ambiguous: string[];
+  overflow: number;
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** ASCII names need word boundaries; CJK names are matched as substrings
+ * because Chinese text has no whitespace-delimited words. */
+function containsMention(text: string, key: string): boolean {
+  const asciiStart = /^[a-z0-9_]/i.test(key);
+  const asciiEnd = /[a-z0-9_]$/i.test(key);
+  if (!asciiStart && !asciiEnd) return text.includes(key);
+  const pattern = `${asciiStart ? '(^|[^a-z0-9_])' : ''}${escapeRegExp(key)}${asciiEnd ? '([^a-z0-9_]|$)' : ''}`;
+  return new RegExp(pattern, 'i').test(text);
 }
 
 /** Match visible canonical module/entity names (and entity aliases) in the
@@ -93,8 +116,8 @@ export function extractTaskMentions(
   taskText: string,
   context?: OntologySourceContext,
 ): TaskMentionExtraction {
-  const text = String(taskText || '').toLocaleLowerCase();
-  if (!text.trim()) return { mentions: [], ambiguous: [] };
+  const text = String(taskText || '').toLowerCase();
+  if (!text.trim()) return { mentions: [], ambiguous: [], overflow: 0 };
   const visibleModules = new Set(Object.values(doc.records)
     .filter(record => record.kind === 'module' && record.status === 'active'
       && record.source.kind !== 'legacy' && ontologyModuleVisibleToTask(record, context))
@@ -102,7 +125,7 @@ export function extractTaskMentions(
   const names = new Map<string, { display: string; ids: Set<string> }>();
   const register = (raw: string, recordId: string) => {
     const name = String(raw || '').trim();
-    const key = name.toLocaleLowerCase();
+    const key = name.toLowerCase();
     if (key.length < MIN_MENTION_LENGTH) return;
     const entry = names.get(key) ?? { display: name, ids: new Set<string>() };
     entry.ids.add(recordId);
@@ -120,13 +143,15 @@ export function extractTaskMentions(
   const mentions: string[] = [];
   const ambiguous: string[] = [];
   for (const [key, entry] of names) {
-    if (!text.includes(key)) continue;
+    if (!containsMention(text, key)) continue;
     if (entry.ids.size > 1) ambiguous.push(entry.display);
     else mentions.push(entry.display);
   }
+  const uniqueMentions = [...new Set(mentions)].sort(compareText);
   return {
-    mentions: [...new Set(mentions)].sort((left, right) => left.localeCompare(right)).slice(0, MAX_MENTIONS),
-    ambiguous: [...new Set(ambiguous)].sort((left, right) => left.localeCompare(right)),
+    mentions: uniqueMentions.slice(0, MAX_MENTIONS),
+    ambiguous: [...new Set(ambiguous)].sort(compareText),
+    overflow: Math.max(0, uniqueMentions.length - MAX_MENTIONS),
   };
 }
 
@@ -136,7 +161,7 @@ function positiveLimit(value: unknown, fallback: number, max: number): number {
 
 function resolveBudget(input: Partial<TaskOntologyBudget> = {}): TaskOntologyBudget {
   return {
-    maxChars: positiveLimit(input.maxChars, DEFAULT_BUDGET.maxChars, 50_000),
+    maxChars: positiveLimit(input.maxChars, DEFAULT_BUDGET.maxChars, TASK_ONTOLOGY_MAX_CHARS),
     maxFacts: positiveLimit(input.maxFacts, DEFAULT_BUDGET.maxFacts, 100),
     maxUncertainFacts: positiveLimit(input.maxUncertainFacts, DEFAULT_BUDGET.maxUncertainFacts, 100),
     maxRules: positiveLimit(input.maxRules, DEFAULT_BUDGET.maxRules, 100),
@@ -149,10 +174,22 @@ function emptyTruncated(): OntologyTaskQueryResult['truncated'] {
   return { facts: 0, uncertainFacts: 0, rules: 0, modules: 0, records: 0 };
 }
 
+function renderedComplete(
+  truncated: OntologyTaskQueryResult['truncated'],
+  searchTruncated: boolean,
+  sourceComplete: boolean,
+  omittedEmpty: boolean,
+): boolean {
+  return omittedEmpty && !searchTruncated && sourceComplete
+    && truncated.facts === 0 && truncated.uncertainFacts === 0
+    && truncated.rules === 0 && truncated.modules === 0;
+}
+
 function emptyResult(
   omitted: TaskOntologyOmitted[] = [],
-  extraction: TaskMentionExtraction = { mentions: [], ambiguous: [] },
+  extraction: TaskMentionExtraction = { mentions: [], ambiguous: [], overflow: 0 },
   complete = true,
+  errorCode?: string,
 ): TaskOntologyContextResult {
   return {
     promptBlock: '',
@@ -162,6 +199,7 @@ function emptyResult(
     omitted,
     truncated: emptyTruncated(),
     complete,
+    ...(errorCode ? { errorCode } : {}),
   };
 }
 
@@ -283,7 +321,7 @@ export function renderTaskOntologyBlock(
   if (!sections.length) {
     return {
       promptBlock: '', readRefs: [], omitted, truncated,
-      complete: omitted.length === 0 && Object.values(truncated).every(count => count === 0) && result.sourceCoverage.complete,
+      complete: renderedComplete(truncated, result.searchTruncated, result.sourceCoverage.complete, omitted.length === 0),
     };
   }
 
@@ -293,6 +331,7 @@ export function renderTaskOntologyBlock(
     const notes = ['Stored ontology facts and rules. Rules marked matched only indicate condition match, not execution.'];
     if (uncertainFacts.length) notes.push('Facts under uncertain-facts have unresolved time or certainty.');
     if (!result.sourceCoverage.complete) notes.push('Source coverage is incomplete.');
+    notes.push('If a stored fact or rule materially informs the final answer, copy its citation marker exactly into that answer; do not cite background that was not used.');
     if (blockTruncated || omitted.length) notes.push('Context is truncated and may be incomplete.');
     return `<notes>${notes.join(' ')}</notes>`;
   };
@@ -303,7 +342,7 @@ export function renderTaskOntologyBlock(
   };
   let block = '';
   while (true) {
-    const notes = renderNotes(droppedCounts.facts + droppedCounts.uncertainFacts + droppedCounts.rules + droppedCounts.modules > 0);
+    const notes = renderNotes(Object.values(droppedCounts).some(count => count > 0));
     const candidate = `${openTag}\n${[...kept.map(section => section.text), notes].join('\n')}\n${closeTag}`;
     if (candidate.length <= budget.maxChars) { block = candidate; break; }
     if (!kept.length) break;
@@ -330,30 +369,30 @@ export function renderTaskOntologyBlock(
       });
     }
   }
-  const complete = omitted.length === 0
-    && Object.values(truncated).every(count => count === 0)
-    && result.sourceCoverage.complete;
+  const complete = renderedComplete(truncated, result.searchTruncated, result.sourceCoverage.complete, omitted.length === 0);
   return { promptBlock: block, readRefs: [...refs.values()], omitted, truncated, complete };
 }
 
 export async function buildTaskOntologyContext(input: TaskOntologyContextInput): Promise<TaskOntologyContextResult> {
-  let extraction: TaskMentionExtraction = { mentions: [], ambiguous: [] };
+  let extraction: TaskMentionExtraction = { mentions: [], ambiguous: [], overflow: 0 };
   try {
     const doc = await readOntologyView(input.userId);
     extraction = extractTaskMentions(doc, input.taskText, input.context);
     const queries = [...extraction.mentions];
     const topic = String(input.topicQuery || '').trim();
     if (topic && !queries.includes(topic)) queries.push(topic);
-    const ambiguousOmitted: TaskOntologyOmitted[] = extraction.ambiguous.length
-      ? [{ reason: 'ambiguous_mention', count: extraction.ambiguous.length }] : [];
-    if (!queries.length) return emptyResult(ambiguousOmitted, extraction);
+    const extractionOmitted: TaskOntologyOmitted[] = [
+      ...(extraction.ambiguous.length ? [{ reason: 'ambiguous_mention' as const, count: extraction.ambiguous.length }] : []),
+      ...(extraction.overflow ? [{ reason: 'budget_mentions' as const, count: extraction.overflow }] : []),
+    ];
+    if (!queries.length) return emptyResult(extractionOmitted, extraction, extractionOmitted.length === 0);
 
     const result = await runOntologyTaskQuery({
       userId: input.userId,
       context: input.context,
       query: queries[0],
       queries: queries.slice(1),
-      at: input.at || new Date().toISOString().slice(0, 10),
+      at: input.at || localCalendarDay(),
       ...(input.moduleId ? { moduleId: input.moduleId } : {}),
       ...(input.entityId ? { entityId: input.entityId } : {}),
       ...(input.purpose || input.context?.purpose ? { purpose: input.purpose || input.context?.purpose } : {}),
@@ -371,11 +410,12 @@ export async function buildTaskOntologyContext(input: TaskOntologyContextInput):
       uncertainFacts: dedupByCitation(result.uncertainFacts.filter(row => keep(row.source.recordId))),
       rules: dedupByCitation(result.rules.filter(row => keep(row.source.recordId))),
     };
-    const rendered = renderTaskOntologyBlock(filtered, input.budget, extraction.mentions, ambiguousOmitted);
+    const rendered = renderTaskOntologyBlock(filtered, input.budget, extraction.mentions, extractionOmitted);
     return {
       promptBlock: rendered.promptBlock,
       readRefs: rendered.readRefs,
       revision: result.revision,
+      at: result.at,
       mentions: extraction.mentions,
       ambiguousMentions: extraction.ambiguous,
       omitted: rendered.omitted,
@@ -383,6 +423,7 @@ export async function buildTaskOntologyContext(input: TaskOntologyContextInput):
       complete: rendered.complete,
     };
   } catch (error) {
+    const errorCode = error instanceof OntologyError ? error.code : 'unexpected';
     if (error instanceof OntologyError) {
       log.warn('task ontology context soft failure', { code: error.code, message: error.message });
     } else {
@@ -390,6 +431,6 @@ export async function buildTaskOntologyContext(input: TaskOntologyContextInput):
         message: error instanceof Error ? error.message : String(error),
       });
     }
-    return emptyResult([{ reason: 'context_unavailable', count: 1 }], extraction, false);
+    return emptyResult([{ reason: 'context_unavailable', count: 1 }], extraction, false, errorCode);
   }
 }
