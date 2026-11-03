@@ -167,6 +167,72 @@ describe('ontology evidence → candidate → confirmation → next turn', () =>
     }));
   });
 
+  it('confirmation produces a usage receipt for the next-turn answer', async () => {
+    await seedOntology();
+    const candidate = await createUpdateCandidate();
+    const { promoteRecallCaptureCandidate } = await import('../../src/main/features/recall/capture-service');
+    await promoteRecallCaptureCandidate(uid, candidate.id);
+    const after = await buildContext();
+    const { recordOntologyQueryReadReceipt, listOntologyQueryReadReceipts } =
+      await import('../../src/main/features/cognition/ontology/query-receipt');
+    const readReceipt = await recordOntologyQueryReadReceipt(uid, 'turn-usage', after.readRefs);
+    expect(readReceipt).toBeTruthy();
+    const { finalizeOntologyUsageCitations, listOntologyUsageReceipts } =
+      await import('../../src/main/features/cognition/ontology/usage-receipt');
+    const citation = `[[ontology:${moduleId}/${ruleId}@2]]`;
+    expect(after.promptBlock).toContain(citation);
+    const usage = await finalizeOntologyUsageCitations(uid, {
+      taskRunId: 'turn-usage',
+      messageId: 'msg-usage',
+      finalText: `按更新后的规则执行：${citation}`,
+    });
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).toMatchObject({
+      moduleId, recordId: ruleId, recordVersion: 2, readReceiptId: readReceipt!.id, messageId: 'msg-usage',
+    });
+    expect(await listOntologyUsageReceipts(uid, 'turn-usage')).toHaveLength(1);
+    expect(await listOntologyQueryReadReceipts(uid, 'turn-usage')).toHaveLength(1);
+  });
+
+  it('asset candidate confirmation updates the formal version, while an unconfirmed update does not', async () => {
+    const { createNightlyCandidateFixture } = await import('../helpers/nightly-formation-fixture');
+    const { promoteRecallCaptureCandidate } = await import('../../src/main/features/recall/capture-service');
+    const assets = await import('../../src/main/features/recall/asset-service');
+    const created = await createNightlyCandidateFixture(uid, {
+      judgment: '评审前确认负责人和期限。',
+      summary: '评审行动项检查',
+      value: '减少评审后遗漏负责人和期限。',
+      suggestedType: 'rule',
+      suggestedScope: 'general',
+      suggestedAction: 'create',
+      risk: 'low',
+      sourceRefs: [],
+    });
+    const first = await promoteRecallCaptureCandidate(uid, created.id);
+    const assetId = first.asset!.id;
+    expect(first.asset).toMatchObject({ version: '1' });
+    expect((await assets.readAbilityAsset(uid, assetId)).statement).toBe('评审前确认负责人和期限。');
+
+    const update = await createNightlyCandidateFixture(uid, {
+      judgment: '评审前确认负责人、期限和行动项。',
+      summary: '评审行动项检查',
+      value: '减少评审后遗漏负责人、期限和行动项。',
+      suggestedType: 'rule',
+      suggestedScope: 'general',
+      suggestedAction: 'update',
+      targetAssetId: assetId,
+      targetVersionUsed: '1',
+      risk: 'low',
+      sourceRefs: [],
+    });
+    expect(update.status).toBe('pending_review');
+    expect((await assets.readAbilityAsset(uid, assetId)).statement).toBe('评审前确认负责人和期限。');
+
+    const second = await promoteRecallCaptureCandidate(uid, update.id);
+    expect(second.asset).toMatchObject({ version: '2' });
+    expect((await assets.readAbilityAsset(uid, assetId)).statement).toBe('评审前确认负责人、期限和行动项。');
+  });
+
   it('does not change the formal context while the candidate is unconfirmed', async () => {
     await seedOntology();
     const candidate = await createUpdateCandidate();
