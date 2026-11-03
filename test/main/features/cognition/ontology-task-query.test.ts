@@ -139,4 +139,118 @@ describe('runOntologyTaskQuery', () => {
     });
     expect(result.sourceCoverage.complete).toBe(false);
   });
+
+  it('orders modules, facts and rules deterministically', async () => {
+    await seedOntology();
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    const result = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      queries: ['周报'],
+      at: '2026-10-05',
+      purpose: 'weekly_report',
+    });
+    const moduleIds = result.modules.map(module => module.id);
+    const factCitations = result.facts.map(fact => fact.citation);
+    const ruleRanks = result.rules.map(rule => rule.strength === 'required' ? 0 : 1);
+    const ruleMatches = result.rules.map(rule => rule.match === 'matched' ? 0 : rule.match === 'unknown' ? 1 : 2);
+    expect(moduleIds).toEqual([...moduleIds].sort());
+    expect(factCitations).toEqual([...factCitations].sort());
+    expect(ruleRanks).toEqual([...ruleRanks].sort((left, right) => left - right));
+    expect(ruleMatches).toEqual([...ruleMatches].sort((left, right) => left - right));
+    const again = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      queries: ['周报'],
+      at: '2026-10-05',
+      purpose: 'weekly_report',
+    });
+    expect(again).toEqual(result);
+  });
+
+  it('keeps conflict groups derived from rules dropped by maxRules', async () => {
+    await seedOntology();
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    const result = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      queries: ['周报'],
+      at: '2026-10-05',
+      purpose: 'weekly_report',
+      limits: { maxRules: 2, maxConflicts: 10 },
+    });
+    expect(result.rules).toHaveLength(2);
+    expect(result.conflicts).toHaveLength(5);
+    expect(result.conflictsComplete).toBe(false);
+  });
+
+  it('reports incomplete coverage when an in-scope source is disabled', async () => {
+    await seedOntology();
+    vi.doMock('../../../../src/main/features/cognition/ontology/source-admission', () => ({
+      assessOntologySources: async (_userId: string, doc: { records: Record<string, unknown> }) => new Map(
+        Object.keys(doc.records).map(id => [id, id === 'owner-fact' ? 'disabled' : 'allowed']),
+      ),
+      ontologyWithAdmittedSources: <T>(doc: T) => doc,
+    }));
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    const result = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      at: '2026-10-05',
+    });
+    expect(result.sourceCoverage.complete).toBe(false);
+  });
+
+  it('does not count out-of-scope owner_only records as source gaps', async () => {
+    await seedOntology();
+    vi.doMock('../../../../src/main/features/cognition/ontology/source-admission', () => ({
+      assessOntologySources: async (_userId: string, doc: { records: Record<string, unknown> }) => new Map(
+        Object.keys(doc.records).map(id => [id, id === 'private-fact' ? 'disabled' : 'allowed']),
+      ),
+      ontologyWithAdmittedSources: <T>(doc: T) => doc,
+    }));
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    const result = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      at: '2026-10-05',
+    });
+    expect(result.sourceCoverage.complete).toBe(true);
+  });
+
+  it('does not use owner_only records as task search seeds', async () => {
+    await seedOntology();
+    const { readOntologyView } = await import('../../../../src/main/features/cognition/ontology/service');
+    const { searchOntologyRecordsWithMeta } = await import('../../../../src/main/features/cognition/ontology/query');
+    const doc = await readOntologyView(userId);
+    const all = searchOntologyRecordsWithMeta(doc, 'private-salary-marker');
+    const task = searchOntologyRecordsWithMeta(doc, 'private-salary-marker', undefined, { taskOnly: true });
+    expect(all.rows.length).toBe(1);
+    expect(task.rows).toEqual([]);
+  });
+
+  it('reports the internal search cap instead of silently dropping matches', async () => {
+    await seedOntology();
+    const { readOntologyView } = await import('../../../../src/main/features/cognition/ontology/service');
+    const { searchOntologyRecordsWithMeta } = await import('../../../../src/main/features/cognition/ontology/query');
+    const doc = await readOntologyView(userId);
+    const capped = searchOntologyRecordsWithMeta(doc, 'CogSeed', undefined, { limit: 1 });
+    expect(capped.rows).toHaveLength(1);
+    expect(capped.truncated).toBe(true);
+  });
+
+  it('rejects an invalid at before reading records', async () => {
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    await expect(runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      at: 'not-a-date',
+    })).rejects.toMatchObject({ code: 'invalid_time' });
+  });
 });

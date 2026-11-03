@@ -1,9 +1,9 @@
 /** Shared task-scoped ontology query. The Agent tool owns transport and receipts;
  * every consumer uses this service so scope, admission and output stay identical. */
-import { OntologyError, validateOntologyId, type OntologyRecord, type OntologyRule, type OntologyValidity } from './model';
+import { isCalendarDate, OntologyError, validateOntologyId, type OntologyRecord, type OntologyRule, type OntologyValidity } from './model';
 import { readOntologyView } from './service';
 import { assessOntologySources, ontologyWithAdmittedSources, type OntologySourceContext } from './source-admission';
-import { ontologyModuleVisibleToTask, queryOntologyFacts, queryOntologyRules, searchOntologyRecords } from './query';
+import { ontologyModuleVisibleToTask, queryOntologyFacts, queryOntologyRules, searchOntologyRecordsWithMeta } from './query';
 import { resolveOntologyRecordForModule } from './commands';
 import type { OntologyQueryReadRef } from './query-receipt';
 
@@ -69,6 +69,7 @@ export interface OntologyTaskQueryResult {
   rules: OntologyQueryRuleRow[];
   conflicts: OntologyQueryConflict[];
   conflictsComplete: boolean;
+  searchTruncated: boolean;
   truncated: { facts: number; uncertainFacts: number; rules: number; modules: number; records: number };
   queryScope: 'task_topic_search_not_owner_inventory';
   sourceCoverage: { complete: boolean };
@@ -102,7 +103,24 @@ function citation(moduleId: string, recordId: string, version: number): string {
 }
 
 function contains(value: unknown, needle: string): boolean {
-  return String(value ?? '').toLocaleLowerCase().includes(needle.toLocaleLowerCase());
+  return String(value ?? '').toLowerCase().includes(needle.toLowerCase());
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function byCitation(left: { citation: string }, right: { citation: string }): number {
+  return compareText(left.citation, right.citation);
+}
+
+function byRuleOrder(left: { strength: OntologyRule['strength']; match: 'matched' | 'not_matched' | 'unknown'; citation: string },
+  right: { strength: OntologyRule['strength']; match: 'matched' | 'not_matched' | 'unknown'; citation: string }): number {
+  const requirementRank = (strength: OntologyRule['strength']) => strength === 'required' ? 0 : 1;
+  const matchRank = (match: 'matched' | 'not_matched' | 'unknown') => match === 'matched' ? 0 : match === 'unknown' ? 1 : 2;
+  return requirementRank(left.strength) - requirementRank(right.strength)
+    || matchRank(left.match) - matchRank(right.match)
+    || byCitation(left, right);
 }
 
 export function ontologyQueryReadRef(
@@ -136,15 +154,17 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
   const moduleId = request.moduleId ? validateOntologyId(request.moduleId) : undefined;
   const entityId = request.entityId ? validateOntologyId(request.entityId) : undefined;
   const at = request.at;
+  if (!isCalendarDate(at)) throw new OntologyError('invalid_time', 'query date must be a calendar day');
 
-  let doc = await readOntologyView(request.userId);
-  const sourceStatuses = await assessOntologySources(request.userId, doc, request.context);
-  doc = ontologyWithAdmittedSources(doc, sourceStatuses);
-  const candidateRows = queries.flatMap(query => searchOntologyRecords(doc, query));
-  const candidateRowIds = new Map(candidateRows.map(row => [row.id, row]));
+  const sourceDoc = await readOntologyView(request.userId);
+  const sourceStatuses = await assessOntologySources(request.userId, sourceDoc, request.context);
+  const doc = ontologyWithAdmittedSources(sourceDoc, sourceStatuses);
+  const searchResults = queries.map(query => searchOntologyRecordsWithMeta(doc, query, undefined, { taskOnly: true }));
+  const searchTruncated = searchResults.some(result => result.truncated);
+  const candidateRows = searchResults.flatMap(result => result.rows);
   const modules = Object.values(doc.records).filter((row): row is Extract<OntologyRecord, { kind: 'module' }> => (
     row.kind === 'module' && row.status === 'active' && ontologyModuleVisibleToTask(row, request.context)
-  ));
+  )).sort((left, right) => compareText(left.id, right.id));
   let targetModules = modules;
   if (moduleId) {
     const selected = doc.records[moduleId];
@@ -156,20 +176,31 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
       .filter((value): value is string => Boolean(value))));
     targetModules = modules.filter(module => moduleIds.has(module.id));
   }
-  const entityIds = new Set(candidateRows.filter(row => row.kind === 'entity').map(row => row.id));
-  const definitionIds = new Set(candidateRows.filter(row => row.kind === 'definition').map(row => row.id));
+  const visibleModuleIds = new Set(modules.map(module => module.id));
+  const scopedCandidateRows = candidateRows.filter(row => visibleModuleIds.has(
+    row.kind === 'module' ? row.id : String(row.moduleId || ''),
+  ));
+  const candidateRowIds = new Map(scopedCandidateRows.map(row => [row.id, row]));
+  const entityIds = new Set(scopedCandidateRows.filter(row => row.kind === 'entity').map(row => row.id));
+  const definitionIds = new Set(scopedCandidateRows.filter(row => row.kind === 'definition').map(row => row.id));
   const facts: OntologyQueryFactRow[] = [];
   const uncertain: OntologyQueryFactRow[] = [];
   const rules: OntologyQueryRuleRow[] = [];
   const visible = (value: unknown) => queries.some(query => contains(value, query));
+  const resolvedRecords = new Map<string, ReturnType<typeof resolveOntologyRecordForModule>>();
+  const resolveRecord = (targetModuleId: string, recordId: string) => {
+    const key = `${targetModuleId}\0${recordId}`;
+    if (!resolvedRecords.has(key)) resolvedRecords.set(key, resolveOntologyRecordForModule(doc, targetModuleId, recordId));
+    return resolvedRecords.get(key);
+  };
 
   for (const module of targetModules.slice(0, limits.maxModules)) {
     const queried = queryOntologyFacts(doc, { moduleId: module.id, at });
     const relevant = (assertion: typeof queried.matched[number]) => {
-      const definition = resolveOntologyRecordForModule(doc, module.id, assertion.definitionId);
-      const subject = resolveOntologyRecordForModule(doc, module.id, assertion.subjectId);
+      const definition = resolveRecord(module.id, assertion.definitionId);
+      const subject = resolveRecord(module.id, assertion.subjectId);
       const object = assertion.object.kind === 'entity'
-        ? resolveOntologyRecordForModule(doc, module.id, assertion.object.id) : null;
+        ? resolveRecord(module.id, assertion.object.id) : null;
       const sourceModule = doc.records[assertion.moduleId];
       if (!sourceModule || sourceModule.kind !== 'module' || !ontologyModuleVisibleToTask(sourceModule, request.context)) return false;
       if (moduleId) return true;
@@ -181,10 +212,10 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
         || visible(object?.kind === 'entity' ? object.name : assertion.object.kind === 'literal' ? assertion.object.value : '');
     };
     const toFact = (assertion: typeof queried.matched[number], match: 'matched' | 'unknown'): OntologyQueryFactRow => {
-      const subject = resolveOntologyRecordForModule(doc, module.id, assertion.subjectId);
-      const definition = resolveOntologyRecordForModule(doc, module.id, assertion.definitionId);
+      const subject = resolveRecord(module.id, assertion.subjectId);
+      const definition = resolveRecord(module.id, assertion.definitionId);
       const object = assertion.object.kind === 'entity'
-        ? resolveOntologyRecordForModule(doc, module.id, assertion.object.id) : null;
+        ? resolveRecord(module.id, assertion.object.id) : null;
       return {
         match,
         statement: `${subject?.kind === 'entity' ? subject.name : assertion.subjectId} · ${definition?.kind === 'definition' ? definition.name : assertion.definitionId} · ${object?.kind === 'entity' ? object.name : assertion.object.kind === 'literal' ? assertion.object.value : assertion.object.id}`,
@@ -211,7 +242,7 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
         && !visible(result.rule.name) && !visible(result.rule.requirement)) continue;
       const effect = result.rule.effect.kind === 'include_recipient'
         ? { ...result.rule.effect, entityName: (() => {
-            const recipient = resolveOntologyRecordForModule(doc, module.id, result.rule.effect.entityId);
+            const recipient = resolveRecord(module.id, result.rule.effect.entityId);
             return recipient?.kind === 'entity' ? recipient.name : '';
           })() }
         : result.rule.effect;
@@ -229,11 +260,14 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
     }
   }
 
+  facts.sort(byCitation);
+  uncertain.sort(byCitation);
+  rules.sort(byRuleOrder);
   const visibleFacts = facts.slice(0, limits.maxFacts);
   const visibleUncertainFacts = uncertain.slice(0, limits.maxUncertainFacts);
   const visibleRules = rules.slice(0, limits.maxRules);
   const choiceGroups = new Map<string, Array<{ value: string; match: string; recordId: string; moduleId: string; version: number; sourceKind: string }>>();
-  for (const rule of visibleRules) {
+  for (const rule of rules) {
     const effect = rule.effect;
     if (effect.kind !== 'choice' || !effect.key || typeof effect.value !== 'string' || rule.match === 'not_matched') continue;
     choiceGroups.set(effect.key, [...(choiceGroups.get(effect.key) || []), {
@@ -245,15 +279,22 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
       sourceKind: String(rule.source.kind || ''),
     }]);
   }
-  const conflicts = [...choiceGroups].filter(([, entries]) => new Set(entries.map(item => item.value)).size > 1)
-    .slice(0, limits.maxConflicts)
-    .map(([key, entries]) => ({
+  const conflictGroups = [...choiceGroups]
+    .filter(([, entries]) => new Set(entries.map(item => item.value)).size > 1)
+    .sort(([left], [right]) => compareText(left, right));
+  const conflicts = conflictGroups.slice(0, limits.maxConflicts).map(([key, entries]) => {
+    const sortedEntries = [...entries].sort((left, right) => (
+      compareText(left.moduleId, right.moduleId) || compareText(left.recordId, right.recordId)
+      || left.version - right.version
+    ));
+    return {
       key,
-      values: [...new Set(entries.map(item => item.value))].slice(0, 10),
-      state: entries.some(item => item.match === 'unknown') ? 'potential' as const : 'confirmed' as const,
-      sources: entries.slice(0, 10),
-      omittedSourceCount: Math.max(0, entries.length - 10),
-    }));
+      values: [...new Set(sortedEntries.map(item => item.value))].sort(compareText).slice(0, 10),
+      state: sortedEntries.some(item => item.match === 'unknown') ? 'potential' as const : 'confirmed' as const,
+      sources: sortedEntries.slice(0, 10),
+      omittedSourceCount: Math.max(0, sortedEntries.length - 10),
+    };
+  });
 
   const relatedRecords = Object.values(doc.records).filter(record => (
     targetModules.some(module => (record.kind === 'module' ? record.id : record.moduleId) === module.id)
@@ -261,12 +302,22 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
     && record.status === 'active'
     && (record.kind !== 'assertion' || [...visibleFacts, ...visibleUncertainFacts]
       .some(fact => String(fact.source.recordId) === record.id))
-  ));
+  )).sort((left, right) => compareText(left.id, right.id));
   const readRefs = [
     ...uniqueReadRefs(visibleFacts as unknown as Array<Record<string, unknown>>, 'assertion'),
     ...uniqueReadRefs(visibleUncertainFacts as unknown as Array<Record<string, unknown>>, 'assertion'),
     ...uniqueReadRefs(visibleRules as unknown as Array<Record<string, unknown>>, 'rule'),
   ];
+  const inScopeForCoverage = Object.values(sourceDoc.records).filter(record => {
+    const module = record.kind === 'module' ? record : sourceDoc.records[record.moduleId];
+    if (!module || module.kind !== 'module' || module.status !== 'active'
+      || !ontologyModuleVisibleToTask(module, request.context)) return false;
+    return record.kind === 'module' || (record.status === 'active' && record.access === 'task');
+  });
+  const sourceCoverageComplete = inScopeForCoverage.every(record => sourceStatuses.get(record.id) === 'allowed');
+  const conflictsComplete = rules.length <= limits.maxRules && targetModules.length <= limits.maxModules
+    && conflictGroups.length <= limits.maxConflicts
+    && conflicts.every(conflict => conflict.omittedSourceCount === 0);
 
   return {
     query: request.query,
@@ -279,7 +330,8 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
     uncertainFacts: visibleUncertainFacts,
     rules: visibleRules,
     conflicts,
-    conflictsComplete: rules.length <= limits.maxRules && targetModules.length <= limits.maxModules,
+    conflictsComplete,
+    searchTruncated,
     truncated: {
       facts: Math.max(0, facts.length - limits.maxFacts),
       uncertainFacts: Math.max(0, uncertain.length - limits.maxUncertainFacts),
@@ -288,7 +340,7 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
       records: Math.max(0, relatedRecords.length - limits.maxRecords),
     },
     queryScope: 'task_topic_search_not_owner_inventory',
-    sourceCoverage: { complete: ![...sourceStatuses.values()].includes('unavailable') },
+    sourceCoverage: { complete: sourceCoverageComplete },
     useBoundary: ONTOLOGY_TASK_USE_BOUNDARY,
     readRefs,
   };
