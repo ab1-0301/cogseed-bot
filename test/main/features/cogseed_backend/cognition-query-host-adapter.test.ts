@@ -51,7 +51,8 @@ vi.mock('../../../../src/main/features/cogseed_backend/runtime-tool-policy', asy
   isA2AReceptionRequest: reception,
 }));
 
-import { runCognitionQueryHostTool } from '../../../../src/main/features/cogseed_backend/cognition-query-host-adapter';
+import { boundCognitionQueryResult, runCognitionQueryHostTool } from '../../../../src/main/features/cogseed_backend/cognition-query-host-adapter';
+import type { OntologyTaskQueryResult } from '../../../../src/main/features/cognition/ontology/task-query';
 import type { CogSeedHostToolScope } from '../../../../src/main/features/cogseed_backend/office-adapter';
 
 const scope: CogSeedHostToolScope = {
@@ -251,5 +252,86 @@ describe('cognition query host adapter — search_ability_assets', () => {
     const result = await runCognitionQueryHostTool('search_ability_assets', { query: 'x' }, scope);
     expect(result.isError).toBe(true);
     expect(result.content).toContain('[E_COGNITION_QUERY_FAILED]');
+  });
+});
+
+describe('cognition query host adapter — transport bounding', () => {
+  const factRow = (index = 0) => ({
+    match: 'matched' as const,
+    statement: `事实 ${index}`,
+    validity: { from: '2026-01-01', until: null, precision: 'day' as const, timezone: 'Asia/Shanghai' },
+    module: { id: 'project-module', name: '研发项目' },
+    citation: `[[ontology:project-module/fact-${index}@1]]`,
+    source: { recordId: `fact-${index}`, version: 1, label: '用户确认', kind: 'user' as const },
+  });
+  const readRef = (index = 0) => ({
+    moduleId: 'project-module', recordId: `fact-${index}`, recordVersion: 1,
+    kind: 'assertion' as const, sourceKind: 'user' as const,
+  });
+  const queryResult = (overrides: Partial<OntologyTaskQueryResult> = {}): OntologyTaskQueryResult => ({
+    query: 'CogSeed',
+    at: '2026-10-05',
+    modules: [],
+    revision: 1,
+    records: [],
+    facts: [],
+    uncertainFacts: [],
+    rules: [],
+    conflicts: [],
+    conflictsComplete: true,
+    searchTruncated: false,
+    truncated: { facts: 0, uncertainFacts: 0, rules: 0, modules: 0, records: 0 },
+    queryScope: 'task_topic_search_not_inventory',
+    sourceCoverage: { complete: true },
+    useBoundary: '',
+    readRefs: [],
+    ...overrides,
+  });
+
+  it('drops oversized records before they cross the host transport', () => {
+    const result = queryResult({
+      records: Array.from({ length: 10 }, (_, index) => ({
+        id: `record-${index}`, description: 'x'.repeat(2_000),
+      })) as any,
+      facts: [factRow()],
+      readRefs: [readRef()],
+    });
+    const bounded = boundCognitionQueryResult(result, 4_000);
+    expect(JSON.stringify(bounded).length).toBeLessThanOrEqual(4_000);
+    expect(bounded.records).toEqual([]);
+    expect(bounded.truncated.records).toBe(10);
+    expect(bounded.readRefs).toEqual([readRef()]);
+  });
+
+  it('keeps read refs aligned with the facts that survive trimming', () => {
+    const facts = Array.from({ length: 20 }, (_, index) => ({
+      ...factRow(index), statement: `事实 ${'x'.repeat(500)}`,
+    }));
+    const result = queryResult({
+      facts,
+      readRefs: facts.map((_, index) => readRef(index)),
+    });
+    const bounded = boundCognitionQueryResult(result, 2_000);
+    expect(bounded.facts.length).toBeLessThan(20);
+    expect(bounded.truncated.facts).toBeGreaterThan(0);
+    expect(bounded.readRefs.every(ref => bounded.facts.some(row => row.source.recordId === ref.recordId))).toBe(true);
+  });
+
+  it('rejects an invalid at with a stable code', async () => {
+    const result = await runCognitionQueryHostTool('ontology_task_query',
+      { query: 'CogSeed', at: 'not-a-date' }, scope);
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain('[E_COGNITION_QUERY_INVALID_TIME]');
+  });
+
+  it('rejects oversized purpose and task_kind fields', async () => {
+    const purpose = await runCognitionQueryHostTool('ontology_task_query',
+      { query: 'CogSeed', purpose: 'x'.repeat(201) }, scope);
+    expect(purpose.isError).toBe(true);
+    expect(purpose.content).toContain('[E_COGNITION_QUERY_INVALID_INPUT]');
+    const taskKind = await runCognitionQueryHostTool('ontology_task_query',
+      { query: 'CogSeed', task_kind: 'x'.repeat(81) }, scope);
+    expect(taskKind.isError).toBe(true);
+    expect(taskKind.content).toContain('[E_COGNITION_QUERY_INVALID_INPUT]');
   });
 });

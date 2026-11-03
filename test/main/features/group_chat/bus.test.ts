@@ -331,7 +331,7 @@ vi.mock('../../../../src/main/features/recall/prompt-injection', async (importOr
             assetId: 'aa-asset-task-ontology', title: '测试资产', type: 'rule', version: '1',
             scope: 'general', projectionId: 'projection-task-ontology', matchMethod: 'manual',
           }],
-          profileMemoryEntries: [],
+          profileMemoryEntries: [{ id: 'aa-profile-ontology-probe', source: 'USER.md', version: '1' }],
           authorizedAssetsBlock: 'AUTHORIZED_ASSET_MARKER',
           profileAssetsBlock: '',
         };
@@ -1223,7 +1223,8 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     expect(prompt!.indexOf('AUTHORIZED_ASSET_MARKER')).toBeLessThan(prompt!.indexOf('<task-ontology'));
     expect(prompt!.indexOf('<task-ontology')).toBeLessThan(prompt!.indexOf('TASK_ONTOLOGY_BLOCK'));
     expect(taskOntologyProbe.calls).toHaveLength(1);
-    expect(taskOntologyProbe.calls[0].injectedAssetIds).toContain('aa-asset-task-ontology');
+    expect(taskOntologyProbe.calls[0].injectedAssetIds).toEqual(['aa-asset-task-ontology']);
+    expect(taskOntologyProbe.calls[0].injectedAssetIds).not.toContain('aa-profile-ontology-probe');
     expect(ontologyReadReceiptProbe.calls).toHaveLength(1);
     expect(ontologyReadReceiptProbe.calls[0][2]).toEqual([{
       moduleId: 'module-a', recordId: 'fact-a', recordVersion: 1,

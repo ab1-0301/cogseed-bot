@@ -17,18 +17,22 @@ const ASSET_ITEM = { type: 'text', label: 'Confirmed reusable ability assets', c
 const ONTOLOGY_ITEM = { type: 'text', label: 'Task ontology', content: '<task-ontology>ONTOLOGY-BLOCK</task-ontology>' };
 const probes = vi.hoisted(() => ({
   ontologyCalls: 0,
+  ontologyInputs: [] as any[],
   reception: vi.fn(),
   finalizeUsage: vi.fn(),
+  assetAssembly: vi.fn(),
+  dispatchedAssembly: vi.fn(),
 }));
 
 vi.mock('../../../../src/main/features/cogseed_backend/runtime-asset-context', () => ({
   MAX_RUNTIME_ASSET_CONTEXT_CHARS: 16_000,
-  MAX_RUNTIME_ONTOLOGY_CONTEXT_CHARS: 8_000,
   buildDispatchedRuntimeAssetContext: async () => [],
+  buildDispatchedRuntimeAssetContextAssembly: probes.dispatchedAssembly,
   buildRuntimeAssetContext: async () => [ASSET_ITEM],
-  buildRuntimeAssetContextAssembly: async () => ({ items: [ASSET_ITEM], assetIds: ['asset-1'] }),
-  buildRuntimeOntologyContext: async () => {
+  buildRuntimeAssetContextAssembly: probes.assetAssembly,
+  buildRuntimeOntologyContext: async (_userId: string, _taskId: string, input: any) => {
     probes.ontologyCalls += 1;
+    probes.ontologyInputs.push(input);
     return [ONTOLOGY_ITEM];
   },
 }));
@@ -57,8 +61,11 @@ beforeEach(() => {
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
   vi.resetModules();
   probes.ontologyCalls = 0;
+  probes.ontologyInputs = [];
   probes.reception.mockReset().mockResolvedValue(false);
   probes.finalizeUsage.mockReset().mockResolvedValue([]);
+  probes.assetAssembly.mockReset().mockResolvedValue({ items: [ASSET_ITEM], assetIds: ['asset-1'] });
+  probes.dispatchedAssembly.mockReset().mockResolvedValue({ items: [], assetIds: [] });
 });
 
 afterEach(() => {
@@ -120,6 +127,33 @@ describe('confirmed ability assets reach every runtime launch path', () => {
       { type: 'result', request_id: 'req-reception', runtime_session_id: 'ms-reception', status: 'completed', text: 'done' },
     ]);
     await controller.startCogSeedTask(USER, { requestId: 'req-reception', task: 'Run reception.', conversationId: 'cid-reception' });
+    await waitForLaunches(runtime, 1);
+    expect(contextLabels(runtime.inputs[0])).toEqual([ASSET_ITEM.label]);
+    expect(probes.ontologyCalls).toBe(0);
+  });
+
+  it('does not suppress ontology for assets that were not injected', async () => {
+    probes.assetAssembly.mockResolvedValue({ items: [], assetIds: ['asset-ghost'] });
+    probes.dispatchedAssembly.mockResolvedValue({ items: [], assetIds: ['asset-granted'] });
+    const { runtime, controller } = await controllerWith([
+      { type: 'result', request_id: 'req-ghost', runtime_session_id: 'ms-ghost', status: 'completed', text: 'done' },
+    ]);
+    await controller.startCogSeedTask(USER, {
+      requestId: 'req-ghost', task: 'Run without assets.', conversationId: 'cid-ghost',
+      abilityAssetIds: ['asset-granted'],
+    });
+    await waitForLaunches(runtime, 1);
+    expect(contextLabels(runtime.inputs[0])).toEqual([ONTOLOGY_ITEM.label]);
+    expect(probes.ontologyInputs[0].injectedAssetIds).toEqual([]);
+  });
+
+  it('skips task ontology for a delegated child task', async () => {
+    const { runtime, controller } = await controllerWith([
+      { type: 'result', request_id: 'req-child', runtime_session_id: 'ms-child', status: 'completed', text: 'done' },
+    ]);
+    await controller.startCogSeedTask(USER, {
+      requestId: 'req-child', task: 'Run child.', conversationId: 'cid-child', parentTaskId: 'cogseed-task-parent',
+    });
     await waitForLaunches(runtime, 1);
     expect(contextLabels(runtime.inputs[0])).toEqual([ASSET_ITEM.label]);
     expect(probes.ontologyCalls).toBe(0);

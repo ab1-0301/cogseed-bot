@@ -14,6 +14,8 @@
 import { createLogger } from '../../logger';
 import type { CogSeedHostToolResult, CogSeedHostToolScope } from './office-adapter';
 import { localCalendarDay } from '../cognition/ontology/calendar-day';
+import { isCalendarDate } from '../cognition/ontology/model';
+import type { OntologyTaskQueryLimits, OntologyTaskQueryResult } from '../cognition/ontology/task-query';
 
 const log = createLogger('cogseed-backend:cognition-query');
 
@@ -96,6 +98,62 @@ function stringList(value: unknown, max: number): string[] {
     : [];
 }
 
+const HOST_ONTOLOGY_QUERY_LIMITS: Partial<OntologyTaskQueryLimits> = {
+  maxModules: 10,
+  maxRecords: 10,
+  maxFacts: 40,
+  maxUncertainFacts: 20,
+  maxRules: 20,
+  maxConflicts: 20,
+};
+export const HOST_ONTOLOGY_QUERY_MAX_CHARS = 20_000;
+
+function rowRefKey(row: { module: { id: string }; source: { recordId: string; version: number } }): string {
+  return `${row.module.id}\0${row.source.recordId}\0${row.source.version}`;
+}
+
+function filterReadRefs(result: OntologyTaskQueryResult): OntologyTaskQueryResult['readRefs'] {
+  const keys = new Set([...result.facts, ...result.uncertainFacts, ...result.rules].map(rowRefKey));
+  return result.readRefs.filter(ref => keys.has(`${ref.moduleId}\0${ref.recordId}\0${ref.recordVersion}`));
+}
+
+/** The Runtime host transport caps results before they reach the model. Bound
+ * the payload here first so the read receipt never cites rows that were cut. */
+export function boundCognitionQueryResult(
+  result: OntologyTaskQueryResult,
+  maxChars = HOST_ONTOLOGY_QUERY_MAX_CHARS,
+): OntologyTaskQueryResult {
+  const fits = (value: OntologyTaskQueryResult) => JSON.stringify(value).length <= maxChars;
+  if (fits(result)) return result;
+  const bounded: OntologyTaskQueryResult = { ...result, truncated: { ...result.truncated } };
+  if (bounded.records.length) {
+    bounded.truncated.records += bounded.records.length;
+    bounded.records = [];
+  }
+  if (!fits(bounded) && bounded.modules.length) {
+    bounded.truncated.modules += bounded.modules.length;
+    bounded.modules = [];
+  }
+  const trim = (key: 'rules' | 'facts' | 'uncertainFacts') => {
+    while (!fits(bounded) && bounded[key].length > 0) {
+      const keep = Math.floor(bounded[key].length / 2);
+      bounded.truncated[key] += bounded[key].length - keep;
+      if (key === 'rules') bounded.rules = bounded.rules.slice(0, keep);
+      else if (key === 'facts') bounded.facts = bounded.facts.slice(0, keep);
+      else bounded.uncertainFacts = bounded.uncertainFacts.slice(0, keep);
+    }
+  };
+  if (!fits(bounded)) trim('rules');
+  if (!fits(bounded)) trim('facts');
+  if (!fits(bounded)) trim('uncertainFacts');
+  if (!fits(bounded) && bounded.conflicts.length) {
+    bounded.conflicts = [];
+    bounded.conflictsComplete = false;
+  }
+  bounded.readRefs = filterReadRefs(bounded);
+  return bounded;
+}
+
 async function runOntologyTaskQueryTool(
   input: Record<string, unknown>,
   scope: CogSeedHostToolScope,
@@ -105,6 +163,12 @@ async function runOntologyTaskQueryTool(
   if (!query || query.length > 200)
     return { content: '[E_COGNITION_QUERY_INVALID_INPUT] ontology_task_query requires a query of at most 200 characters', isError: true };
   const queries = stringList(input.queries, 5).filter(value => value.length <= 200);
+  if (typeof input.at === 'string' && input.at && !isCalendarDate(input.at))
+    return { content: '[E_COGNITION_QUERY_INVALID_TIME] at must be a calendar day', isError: true };
+  if (typeof input.purpose === 'string' && input.purpose.length > 200)
+    return { content: '[E_COGNITION_QUERY_INVALID_INPUT] purpose must be at most 200 characters', isError: true };
+  if (typeof input.task_kind === 'string' && input.task_kind.length > 80)
+    return { content: '[E_COGNITION_QUERY_INVALID_INPUT] task_kind must be at most 80 characters', isError: true };
   const context = {
     ...(derived.agentId ? { agentId: derived.agentId } : {}),
     taskText: derived.taskText,
@@ -118,23 +182,25 @@ async function runOntologyTaskQueryTool(
     query,
     ...(queries.length ? { queries } : {}),
     at: typeof input.at === 'string' && input.at ? input.at : localCalendarDay(),
+    limits: HOST_ONTOLOGY_QUERY_LIMITS,
     ...(typeof input.module_id === 'string' && input.module_id ? { moduleId: input.module_id } : {}),
     ...(typeof input.entity_id === 'string' && input.entity_id ? { entityId: input.entity_id } : {}),
     ...(typeof input.purpose === 'string' && input.purpose ? { purpose: input.purpose } : {}),
     ...(typeof input.task_kind === 'string' && input.task_kind ? { taskKind: input.task_kind } : {}),
   });
-  let readReceipt: 'recorded' | 'no_refs' | 'unavailable' = result.readRefs.length ? 'recorded' : 'no_refs';
-  if (result.readRefs.length) {
+  const bounded = boundCognitionQueryResult(result);
+  let readReceipt: 'recorded' | 'no_refs' | 'unavailable' = bounded.readRefs.length ? 'recorded' : 'no_refs';
+  if (bounded.readRefs.length) {
     try {
       const { recordOntologyQueryReadReceipt } = await import('../cognition/ontology/query-receipt');
-      const receipt = await recordOntologyQueryReadReceipt(derived.userId, derived.taskId, result.readRefs);
+      const receipt = await recordOntologyQueryReadReceipt(derived.userId, derived.taskId, bounded.readRefs);
       if (!receipt) readReceipt = 'no_refs';
     } catch (error) {
       readReceipt = 'unavailable';
       log.warn('runtime ontology query read receipt failed', { error: error instanceof Error ? error.message : String(error) });
     }
   }
-  return { content: JSON.stringify({ ...result, readReceipt }) };
+  return { content: JSON.stringify({ ...bounded, readReceipt }) };
 }
 
 async function runSearchAbilityAssetsTool(

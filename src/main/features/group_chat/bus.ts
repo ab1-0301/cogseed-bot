@@ -6280,10 +6280,7 @@ async function runActorTurnBody(
                 ? { fileKinds: turnAttachmentMetadata.attachmentTypes } : {}),
             },
             ...(recallTaskGoal ? { purpose: recallTaskGoal, topicQuery: recallTaskGoal } : {}),
-            injectedAssetIds: [
-              ...recallCitations.map(citation => citation.assetId),
-              ...recallProfileMemory.map(entry => entry.id),
-            ],
+            injectedAssetIds: recallCitations.map(citation => citation.assetId),
           });
           taskOntologyBlock = ontology.promptBlock;
           taskOntologyReadRefs = ontology.readRefs;

@@ -34,6 +34,12 @@ export const MAX_RUNTIME_ASSET_CONTEXT_CHARS = 16_000;
 export interface RuntimeAssetContextAssembly {
   items: RuntimeContextItem[];
   assetIds: string[];
+  omittedAssetIds?: string[];
+}
+
+export interface RuntimeDispatchedAssetContextAssembly {
+  items: RuntimeContextItem[];
+  assetIds: string[];
 }
 
 export interface RuntimeOntologyContextInput {
@@ -65,29 +71,40 @@ export interface DispatchedRuntimeAssetContextInput {
  * This remains in the main-process asset assembler so every Recall read has a
  * single, auditable boundary before text crosses into the isolated worker.
  */
-export async function buildDispatchedRuntimeAssetContext(
+export async function buildDispatchedRuntimeAssetContextAssembly(
   userId: string,
   assetIds: string[],
   context: DispatchedRuntimeAssetContextInput,
-): Promise<RuntimeContextItem[]> {
+): Promise<RuntimeDispatchedAssetContextAssembly> {
   try {
     const dispatched = await buildDispatchedAssetsPromptBlock(userId, assetIds, context);
-    if (!dispatched.promptBlock) return [];
+    if (!dispatched.promptBlock) return { items: [], assetIds: [] };
     if (context.taskId && context.executionId) {
       const { recordInjectionReceipt } = await import('../recall/injection-receipt');
       await Promise.allSettled(dispatched.assets.map(asset => recordInjectionReceipt(userId, { taskRunId: context.taskId!,
         assetId: asset.id, assetVersion: asset.version, boundary: 'real', status: 'injected', channel: 'runtime',
         messageId: runtimeResultAnchor(context.executionId!) })));
     }
-    return [{
-      type: 'text',
-      label: 'Commander-dispatched ability assets',
-      content: dispatched.promptBlock,
-    }];
+    return {
+      items: [{
+        type: 'text',
+        label: 'Commander-dispatched ability assets',
+        content: dispatched.promptBlock,
+      }],
+      assetIds: dispatched.assets.map(asset => asset.id),
+    };
   } catch (error) {
     log.warn('Commander-dispatched asset context assembly failed', { error: (error as Error).message });
-    return [];
+    return { items: [], assetIds: [] };
   }
+}
+
+export async function buildDispatchedRuntimeAssetContext(
+  userId: string,
+  assetIds: string[],
+  context: DispatchedRuntimeAssetContextInput,
+): Promise<RuntimeContextItem[]> {
+  return (await buildDispatchedRuntimeAssetContextAssembly(userId, assetIds, context)).items;
 }
 
 /**
@@ -116,10 +133,12 @@ export async function buildRuntimeAssetContextAssembly(
     return { items: [], assetIds: [] };
   }
   const assetIds = [...new Set(citations.map((citation) => citation.assetId).filter(Boolean))];
-  if (!block) return { items: [], assetIds };
+  if (!block) return { items: [], assetIds: [] };
   // A whole block is either supplied or omitted; never cut its final exception
   // while recording every asset as successfully supplied.
-  if (block.length > MAX_RUNTIME_ASSET_CONTEXT_CHARS) return { items: [], assetIds };
+  if (block.length > MAX_RUNTIME_ASSET_CONTEXT_CHARS) {
+    return { items: [], assetIds: [], omittedAssetIds: assetIds };
+  }
   // 回执键与终态事件对齐：`recall-bridge` 用 taskId 作为 reuse turn id，
   // `terminal-proof.collectLoadedAssetsFromReceipts` 按 `turn-<id>` 回读。
   // 只有真的注入了资产（citations 非空）才落——没有注入就不该有加载凭证。

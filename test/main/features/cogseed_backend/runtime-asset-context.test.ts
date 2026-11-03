@@ -15,6 +15,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.doUnmock('../../../../src/main/features/recall/prompt-injection');
   if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previous;
   await fs.rm(tmp, { recursive: true, force: true });
@@ -133,6 +134,39 @@ describe('Runtime asset context assembly', () => {
     const { buildRuntimeAssetContext } = await import('../../../../src/main/features/cogseed_backend/runtime-asset-context');
     // No COGSEED_WORKSPACE_ROOT data seeded for this user; reads yield no projections.
     await expect(buildRuntimeAssetContext('user-missing', 'cid-missing')).resolves.toEqual([]);
+  });
+
+  it('does not report asset ids when the asset block is omitted for size', async () => {
+    vi.doMock('../../../../src/main/features/recall/prompt-injection', async (importOriginal) => ({
+      ...await importOriginal<typeof import('../../../../src/main/features/recall/prompt-injection')>(),
+      buildConfirmedProjectionPromptContext: async () => ({
+        promptBlock: 'x'.repeat(16_001),
+        citations: [{ assetId: 'asset-oversized', version: '1', projectionId: 'projection-oversized' }],
+      }),
+    }));
+    const { buildRuntimeAssetContextAssembly } = await import('../../../../src/main/features/cogseed_backend/runtime-asset-context');
+    const assembly = await buildRuntimeAssetContextAssembly('user-a', 'cid-oversized', 'task-oversized');
+    expect(assembly.items).toEqual([]);
+    expect(assembly.assetIds).toEqual([]);
+    expect(assembly.omittedAssetIds).toEqual(['asset-oversized']);
+  });
+
+  it('reports dispatched asset ids only when the dispatched block is present', async () => {
+    vi.doMock('../../../../src/main/features/recall/prompt-injection', async (importOriginal) => ({
+      ...await importOriginal<typeof import('../../../../src/main/features/recall/prompt-injection')>(),
+      buildDispatchedAssetsPromptBlock: async () => ({
+        promptBlock: '',
+        assetIds: ['asset-granted'],
+        assets: [{ id: 'asset-granted', version: '1' }],
+        recordCount: 0,
+      }),
+    }));
+    const { buildDispatchedRuntimeAssetContextAssembly } = await import('../../../../src/main/features/cogseed_backend/runtime-asset-context');
+    const assembly = await buildDispatchedRuntimeAssetContextAssembly('user-a', ['asset-granted'], {
+      taskText: 'task', purpose: 'task',
+    });
+    expect(assembly.items).toEqual([]);
+    expect(assembly.assetIds).toEqual([]);
   });
 
   it('records one InjectionReceipt per injected asset at the injection site (taskId anchor)', async () => {

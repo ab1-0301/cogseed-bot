@@ -28,7 +28,7 @@ import { CogSeedGroupChatTaskAdmissionError } from './followup-errors';
 import { resolveRuntimeCapabilities } from './messaging-capability-policy';
 import { resolveRuntimeToolPolicyForRun } from './runtime-tool-policy';
 import {
-  buildDispatchedRuntimeAssetContext,
+  buildDispatchedRuntimeAssetContextAssembly,
   buildRuntimeAssetContextAssembly,
   buildRuntimeOntologyContext,
 } from './runtime-asset-context';
@@ -317,19 +317,25 @@ async function buildTaskExecutionContext(
     ...(conversation?.project_id ? { projectId: conversation.project_id } : {}),
     ...(conversation?.space_id || task.spaceId ? { workspaceId: conversation?.space_id || task.spaceId } : {}),
     ...(conversation?.kind ? { conversationKind: conversation.kind } : {}) };
-  const injectedAssetIds = new Set<string>(task.abilityAssetIds || []);
+  const injectedAssetIds = new Set<string>();
   if (task.abilityAssetIds?.length) {
-    context.push(...await buildDispatchedRuntimeAssetContext(userId, task.abilityAssetIds, {
+    const dispatchedAssembly = await buildDispatchedRuntimeAssetContextAssembly(userId, task.abilityAssetIds, {
       taskId: task.taskId, executionId: task.executionId,
       ...assetScope,
-    }));
+    });
+    if (dispatchedAssembly.items.length) {
+      context.push(...dispatchedAssembly.items);
+      for (const assetId of dispatchedAssembly.assetIds) injectedAssetIds.add(assetId);
+    }
   }
   if (conversationId) {
     const assetAssembly = await buildRuntimeAssetContextAssembly(
       userId, conversationId, task.taskId, task.executionId, assetScope,
     );
-    for (const assetId of assetAssembly.assetIds) injectedAssetIds.add(assetId);
-    if (assetAssembly.items.length) context.push(...assetAssembly.items);
+    if (assetAssembly.items.length) {
+      context.push(...assetAssembly.items);
+      for (const assetId of assetAssembly.assetIds) injectedAssetIds.add(assetId);
+    }
   }
   const childTask = Boolean(task.parentTaskId) || (task.coordinationDepth ?? 0) > 0;
   const receptionTask = conversationId
