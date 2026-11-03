@@ -42,7 +42,9 @@
      刷新按钮并入 tab 行右侧） ─────────────────────────────── */
 
 /* ── 页头 tab（紧凑横排：标题 + 一句说明，下划线选中态） ───────────── */
-.ca-tabs { display: flex; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--ca-line); }.ca-tab {
+.ca-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--ca-line); }
+.ca-tabs-group { flex: 0 0 100%; margin: 8px 0 2px; padding: 0 10px; color: var(--ink2); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
+.ca-tabs-group:first-child { margin-top: 0; }.ca-tab {
   display: flex; align-items: baseline; gap: 6px; padding: 7px 13px 8px;
   border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
   background: none; cursor: pointer; font: inherit; color: var(--ca-ink2);

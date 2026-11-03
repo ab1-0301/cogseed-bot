@@ -765,6 +765,7 @@
     // 广播改刷 candidates 区块（两个列表一并重拉），旧页面刷新入口已删除。
     'ontology-candidates': ['candidates', 'inbox'],
     'ontology': ['ontology', 'assets', 'inbox'],
+    'ontology-graph': ['ontology'],
     'captures': ['captures'],
     'capture-settings': ['settings', 'captureStats'],
     'capture-sweep': ['captureStats'],
@@ -1482,10 +1483,9 @@
 
   // 认知树暂不开放，默认进入「我的认知」。
   const TABS = [
-    { id: 'tree', titleKey: 'cognition.tab_tree', title: '认知树', disabled: true },
-    // 「我的认知」在「本体」前。
+    // 个人本体是「我的认知 / 本体总览 / 认知生长」的共同父级；设置单独成组。
+    { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体总览' },
     { id: 'overview', titleKey: 'cognition.tab_overview', title: '我的认知' },
-    { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' },
     // 认知资产全量重构：独立「待我处理」页签下线——全部
     // 治理动作收敛到「认知生长」的需要关注/已处理；旧 review 路由在
     // router.go 归一化到 activity，深链与历史栈不断。

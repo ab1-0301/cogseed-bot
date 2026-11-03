@@ -88,6 +88,13 @@ function validateSkillToken(value: unknown, label: string): string {
   return text;
 }
 
+function skillSandboxAvailable(): boolean {
+  if (process.platform === 'darwin') return fs.existsSync('/usr/bin/sandbox-exec');
+  if (process.platform === 'linux') return process.env.COGSEED_OS_SANDBOX === '1'
+    || ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'].some(candidate => fs.existsSync(candidate));
+  return false;
+}
+
 export async function runRuntimeSkillTool(
   input: { skill_id?: string; script?: string; args?: string[]; cwd?: string; agent_id?: string },
   ctx: RuntimeToolCallContext,
@@ -240,7 +247,7 @@ export async function runRuntimeSkillTool(
       if (denied) return denied;
       if (opts.signal?.aborted) return formatError('E_RUNTIME_ABORTED', 'action cancelled');
       const skillArgs = [runSkillPath, skillId, script, '--', ...args];
-      const sandboxed = process.platform === 'darwin'
+      const sandboxed = skillSandboxAvailable()
         ? wrapProcessForOsSandbox(process.execPath, skillArgs, {
           ...(ctx.workspaceRoot ? { workspaceRoot: ctx.workspaceRoot } : {}),
           writableRoots: ctx.writableRoots,

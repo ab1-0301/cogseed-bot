@@ -17,7 +17,8 @@
     const key = node.kind === 'assertion' ? 'graphAssertionKind' : node.kind === 'entity' ? 'graphEntityKind' : node.kind;
     const fallback = node.kind === 'module' ? '本体' : node.kind;
     const label = typeof translate === 'function' ? translate(key, fallback) : fallback;
-    return node.box ? `${node.box} · ${label}` : label;
+    const base = node.box ? `${node.box} · ${label}` : label;
+    return node.group ? `${base} · ${node.group}` : base;
   };
   const fitScale = (fitted, global) => global ? Math.min(1.2, fitted * 1.2) : fitted;
   const today = () => {
@@ -493,16 +494,28 @@
     const saved = new Map(), text = (key, fallback, vars) => typeof current.text === 'function' ? current.text(key, fallback, vars) : fallback;
     const read = id => current.doc?.records?.[id];
     const button = (label, className, attrs, role = 'secondary') => root.uiButton({ label, role, className, attrs });
+    const applyLayout = layout => {
+      if (!layout) return;
+      for (const [id, position] of Object.entries(layout.positions || {})) {
+        if (Number.isFinite(position?.x) && Number.isFinite(position?.y)) saved.set(id, { x: position.x, y: position.y });
+      }
+    };
+    const applyGroups = model => {
+      const groups = current.layout?.groups || {};
+      for (const node of model.nodes || []) if (groups[node.id]) node.group = groups[node.id];
+      return model;
+    };
+    applyLayout(options.layout);
     function projection() {
-      if (!current.prototype) return project(current.doc, current.moduleId || '', current.at || today());
+      if (!current.prototype) return applyGroups(project(current.doc, current.moduleId || '', current.at || today()));
       if (!current.moduleId) {
         const records = Object.values(current.doc?.records || {});
         const nodes = records.filter(record => record.kind === 'module').sort(compare).map(record => ({ id: record.id, record, label: displayModuleName(record.name), fullLabel: record.name, kind: 'module' }));
         const ids = new Set(nodes.map(node => node.id));
         const edges = records.filter(record => record.kind === 'reference' && record.status === 'active' && ids.has(record.moduleId) && ids.has(record.targetModuleId)).map(record => ({ id: record.id, from: record.moduleId, to: record.targetModuleId, record, label: text('reference', '引用'), kind: 'reference' }));
-        return { nodes, edges, literalFacts: new Map() };
+        return applyGroups({ nodes, edges, literalFacts: new Map() });
       }
-      return starProject(current.doc, current.moduleId, current.at || today(), text);
+      return applyGroups(starProject(current.doc, current.moduleId, current.at || today(), text));
     }
     const matchesLens = (node, value) => value === 'all' || node.box === value || (value === 'R' && node.kind === 'definition' && (node.record.cardinality || node.record.subjectTypes?.length || node.record.objectTypes?.length));
     function visibleSemantic(model) {
@@ -529,7 +542,7 @@
       return shown.map((part, index) => `<tspan x="0" y="${(index - (shown.length - 1) / 2) * 16}">${escapeHtml(part)}</tspan>`).join('');
     };
     const relationLabel = edge => edge.labelKey ? text(edge.labelKey, edge.label) : edge.label;
-    const edgeLabel = edge => `${short(relationLabel(edge))}${edge.unknownDate ? ` ${text('graphTimeUnknownShort', '时?')}` : ''}${edge.certainty === 'inferred' ? ` ${text('graphInferredShort', '推')}` : edge.certainty === 'unknown' ? ` ${text('graphCertaintyUnknownShort', '未?')}` : ''}`;
+    const edgeLabel = edge => `${short(current.layout?.edgeLabels?.[edge.id] || relationLabel(edge))}${edge.unknownDate ? ` ${text('graphTimeUnknownShort', '时?')}` : ''}${edge.certainty === 'inferred' ? ` ${text('graphInferredShort', '推')}` : edge.certainty === 'unknown' ? ` ${text('graphCertaintyUnknownShort', '未?')}` : ''}`;
     function routeGeometry() {
       const key = shown.nodes.map(node => { const p = saved.get(node.id); return `${node.id}:${p.x},${p.y}`; }).join('|')
         + shown.edges.map(edge => `${edge.id}:${edge.from}:${edge.to}:${edgeLabel(edge)}`).join('|');
@@ -1146,14 +1159,16 @@
         if (destroyed) return;
         const nextModule = next.moduleId === undefined ? current.moduleId : next.moduleId;
         const changedModule = nextModule !== current.moduleId;
+        const layoutChanged = Boolean(next.layout && next.layout.revision !== current.layout?.revision);
         if (changedModule) { saved.clear(); selection = null; focusId = ''; readingIndex = -1; }
         const priorNodeIds = shown.nodes.map(node => node.id).join('\u0000');
         const priorEdgeIds = shown.edges.map(edge => edge.id).join('\u0000');
         const priorLabels = shown.nodes.map(node => `${node.id}:${node.label}`).join('\u0000');
         current = { ...current, ...next };
+        if (layoutChanged) applyLayout(next.layout);
         const nextProjection = projection();
         const nextShown = visibleSemantic(nextProjection);
-        const sameStructure = !changedModule && priorNodeIds === nextShown.nodes.map(node => node.id).join('\u0000')
+        const sameStructure = !changedModule && !layoutChanged && priorNodeIds === nextShown.nodes.map(node => node.id).join('\u0000')
           && priorEdgeIds === nextShown.edges.map(edge => edge.id).join('\u0000')
           && priorLabels === nextShown.nodes.map(node => `${node.id}:${node.label}`).join('\u0000');
         if (!sameStructure) { render(!changedModule); return; }
