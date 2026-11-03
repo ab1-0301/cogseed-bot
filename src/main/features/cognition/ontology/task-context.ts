@@ -6,6 +6,7 @@ import { createLogger } from '../../../logger';
 import { readOntologyView } from './service';
 import { OntologyError, type OntologyDocument } from './model';
 import { localCalendarDay } from './calendar-day';
+import { inferOntologyTaskKind } from './task-kind';
 import {
   runOntologyTaskQuery,
   type OntologyQueryFactRow,
@@ -391,6 +392,9 @@ export async function buildTaskOntologyContext(input: TaskOntologyContextInput):
     ];
     if (!queries.length) return emptyResult(extractionOmitted, extraction, extractionOmitted.length === 0);
 
+    const effectiveTaskKind = input.taskKind
+      || inferOntologyTaskKind(input.purpose || input.context?.purpose)
+      || inferOntologyTaskKind(input.taskText);
     const result = await runOntologyTaskQuery({
       userId: input.userId,
       context: input.context,
@@ -400,9 +404,9 @@ export async function buildTaskOntologyContext(input: TaskOntologyContextInput):
       ...(input.moduleId ? { moduleId: input.moduleId } : {}),
       ...(input.entityId ? { entityId: input.entityId } : {}),
       ...(input.purpose || input.context?.purpose ? { purpose: input.purpose || input.context?.purpose } : {}),
-      ...(input.taskKind ? { taskKind: input.taskKind } : {}),
+      ...(effectiveTaskKind ? { taskKind: effectiveTaskKind } : {}),
       ...(input.limits ? { limits: input.limits } : {}),
-    });
+    }, doc);
 
     const injected = new Set(input.injectedAssetIds || []);
     const keep = (recordId: string) => !excludedFromAutoBlock(doc, recordId, injected);

@@ -30,7 +30,9 @@ export function assertionValidityAt(assertion: OntologyAssertion, day: string): 
 export function ontologyRecordsKnownAt(doc: OntologyDocument, recordedAt?: string, knownRevision?: number): Record<string, OntologyRecord> {
   if (knownRevision !== undefined && (!Number.isSafeInteger(knownRevision) || knownRevision < 0 || knownRevision > doc.revision))
     throw new OntologyError('invalid_time', 'knowledge revision is outside the document history');
-  if (!recordedAt && knownRevision === undefined) return structuredClone(doc.records);
+  // Shallow map copy: query callers only read records. Deep-cloning every
+  // record here multiplied an O(records) copy across every module query.
+  if (!recordedAt && knownRevision === undefined) return { ...doc.records };
   if (recordedAt && (!/^\d{4}-\d{2}-\d{2}T/.test(recordedAt) || Number.isNaN(Date.parse(recordedAt))))
     throw new OntologyError('invalid_time', 'invalid knowledge timestamp');
   const cutoff = recordedAt ? Date.parse(recordedAt) : Infinity, records: Record<string, OntologyRecord> = {};

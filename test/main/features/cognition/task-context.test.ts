@@ -266,6 +266,27 @@ describe('buildTaskOntologyContext', () => {
     expect(result.promptBlock).toContain('owner-fact');
   });
 
+  it('infers a conservative task kind for automatic rule matching', async () => {
+    await seedOntology([{
+      intent: 'create', recordId: 'review-task-rule',
+      record: {
+        kind: 'rule', moduleId: 'project-module', name: '评审任务规则',
+        requirement: '评审前确认负责人', strength: 'required',
+        condition: { kind: 'task', field: 'taskKind', equals: 'review' },
+        effect: { kind: 'note' }, exception: '',
+      },
+      sourceLabel: '用户确认',
+    }]);
+    const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: '准备研发项目评审会',
+      context: { projectId: 'project-a' },
+    });
+    expect(result.promptBlock).toContain('review-task-rule');
+    expect(result.promptBlock).toContain('match="matched"');
+  });
+
   it('reports mentions dropped beyond MAX_MENTIONS as omitted', async () => {
     const names = Array.from({ length: 10 }, (_, index) => `Mention${String.fromCharCode(65 + index)}`);
     await seedOntology(names.map((name, index) => ({

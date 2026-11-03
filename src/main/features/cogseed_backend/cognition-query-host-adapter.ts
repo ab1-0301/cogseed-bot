@@ -15,6 +15,7 @@ import { createLogger } from '../../logger';
 import type { CogSeedHostToolResult, CogSeedHostToolScope } from './office-adapter';
 import { localCalendarDay } from '../cognition/ontology/calendar-day';
 import { isCalendarDate } from '../cognition/ontology/model';
+import { inferOntologyTaskKind } from '../cognition/ontology/task-kind';
 import type { OntologyTaskQueryLimits, OntologyTaskQueryResult } from '../cognition/ontology/task-query';
 
 const log = createLogger('cogseed-backend:cognition-query');
@@ -179,6 +180,9 @@ async function runOntologyTaskQueryTool(
     ...(derived.workspaceId ? { workspaceId: derived.workspaceId } : {}),
     ...(derived.conversationKind ? { conversationKind: derived.conversationKind } : {}),
   };
+  const taskKind = typeof input.task_kind === 'string' && input.task_kind
+    ? input.task_kind
+    : inferOntologyTaskKind(typeof input.purpose === 'string' && input.purpose ? input.purpose : derived.taskText);
   const { runOntologyTaskQuery } = await import('../cognition/ontology/task-query');
   const result = await runOntologyTaskQuery({
     userId: derived.userId,
@@ -190,7 +194,7 @@ async function runOntologyTaskQueryTool(
     ...(typeof input.module_id === 'string' && input.module_id ? { moduleId: input.module_id } : {}),
     ...(typeof input.entity_id === 'string' && input.entity_id ? { entityId: input.entity_id } : {}),
     ...(typeof input.purpose === 'string' && input.purpose ? { purpose: input.purpose } : {}),
-    ...(typeof input.task_kind === 'string' && input.task_kind ? { taskKind: input.task_kind } : {}),
+    ...(taskKind ? { taskKind } : {}),
   });
   const bounded = boundCognitionQueryResult(result);
   let readReceipt: 'recorded' | 'no_refs' | 'unavailable' = bounded.readRefs.length ? 'recorded' : 'no_refs';

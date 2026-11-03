@@ -1,6 +1,6 @@
 /** Shared task-scoped ontology query. The Agent tool owns transport and receipts;
  * every consumer uses this service so scope, admission and output stay identical. */
-import { isCalendarDate, OntologyError, validateOntologyId, type OntologyRecord, type OntologyRule, type OntologyValidity } from './model';
+import { isCalendarDate, OntologyError, validateOntologyId, type OntologyDocument, type OntologyRecord, type OntologyRule, type OntologyValidity } from './model';
 import { readOntologyView } from './service';
 import { assessOntologySources, ontologyWithAdmittedSources, type OntologySourceContext } from './source-admission';
 import { ontologyModuleVisibleToTask, queryOntologyFacts, queryOntologyRules, searchOntologyRecordsWithMeta } from './query';
@@ -147,7 +147,10 @@ function uniqueReadRefs(rows: readonly Record<string, unknown>[], kind: Ontology
   return [...refs.values()];
 }
 
-export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): Promise<OntologyTaskQueryResult> {
+export async function runOntologyTaskQuery(
+  request: OntologyTaskQueryRequest,
+  document?: OntologyDocument,
+): Promise<OntologyTaskQueryResult> {
   const limits = normalizedLimits(request.limits);
   const queries = [...new Set([request.query, ...(request.queries || [])].map(value => String(value || '').trim()).filter(Boolean))];
   if (!queries.length) throw new Error('ontology task query requires a query');
@@ -156,7 +159,7 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
   const at = request.at;
   if (!isCalendarDate(at)) throw new OntologyError('invalid_time', 'query date must be a calendar day');
 
-  const sourceDoc = await readOntologyView(request.userId);
+  const sourceDoc = document ?? await readOntologyView(request.userId);
   const sourceStatuses = await assessOntologySources(request.userId, sourceDoc, request.context);
   // Coverage follows the modules this query actually depends on. Searching the
   // pre-admission document keeps a relevant module visible even when its source
@@ -169,9 +172,9 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
   }
   if (moduleId) coverageModuleIds.add(moduleId);
   const doc = ontologyWithAdmittedSources(sourceDoc, sourceStatuses);
-  const searchResults = queries.map(query => searchOntologyRecordsWithMeta(doc, query, undefined, { taskOnly: true }));
-  const searchTruncated = searchResults.some(result => result.truncated);
-  const candidateRows = searchResults.flatMap(result => result.rows);
+  const searchTruncated = coverageSearchResults.some(result => result.truncated);
+  const candidateRows = coverageSearchResults.flatMap(result => result.rows)
+    .filter(row => Boolean(doc.records[row.id]));
   const modules = Object.values(doc.records).filter((row): row is Extract<OntologyRecord, { kind: 'module' }> => (
     row.kind === 'module' && row.status === 'active' && ontologyModuleVisibleToTask(row, request.context)
   )).sort((left, right) => compareText(left.id, right.id));
