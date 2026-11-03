@@ -612,6 +612,23 @@ async function mapRuntimeEvent(
         });
       } catch { log.warn('Runtime ontology usage receipt unavailable; completed task preserved'); }
     }
+    if (finished.executionKind === 'local-cli' && finished.status === 'completed') {
+      try {
+        const [{ runtimeResultAnchor }, { finalizeOntologyUsageCitations }] = await Promise.all([
+          import('../recall/runtime-result-content'),
+          import('../cognition/ontology/usage-receipt'),
+        ]);
+        const text = String(event.text || '');
+        if (text.trim()) {
+          await finalizeOntologyUsageCitations(userId, {
+            taskRunId: finished.taskId,
+            messageId: runtimeResultAnchor(finished.executionId || finished.taskId),
+            finalText: text,
+            ...(finished.executionId ? { executionId: finished.executionId } : {}),
+          });
+        }
+      } catch { log.warn('Local CLI ontology usage receipt unavailable; completed task preserved'); }
+    }
     return finished;
   }
   if (event.type === 'error' && event.status === 'cancelled') {
