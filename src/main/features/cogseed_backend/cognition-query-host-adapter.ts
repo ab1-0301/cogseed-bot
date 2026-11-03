@@ -28,6 +28,7 @@ const SEARCH_ABILITY_ASSETS_FIELDS = new Set(['query', 'assetIds', 'k', 'offset'
 interface DerivedTaskScope {
   userId: string;
   taskId: string;
+  executionId?: string;
   taskText: string;
   childTask: boolean;
   agentId?: string;
@@ -70,6 +71,7 @@ async function deriveTaskScope(scope: CogSeedHostToolScope): Promise<DerivedTask
   return {
     userId: scope.userId,
     taskId: task.taskId,
+    ...(task.executionId ? { executionId: task.executionId } : {}),
     taskText: task.task,
     childTask: Boolean(task.parentTaskId) || (task.coordinationDepth ?? 0) > 0,
     ...(task.agentId ? { agentId: task.agentId } : {}),
@@ -172,8 +174,10 @@ async function runOntologyTaskQueryTool(
   const context = {
     ...(derived.agentId ? { agentId: derived.agentId } : {}),
     taskText: derived.taskText,
+    purpose: typeof input.purpose === 'string' && input.purpose ? input.purpose : derived.taskText,
     ...(derived.projectId ? { projectId: derived.projectId } : {}),
     ...(derived.workspaceId ? { workspaceId: derived.workspaceId } : {}),
+    ...(derived.conversationKind ? { conversationKind: derived.conversationKind } : {}),
   };
   const { runOntologyTaskQuery } = await import('../cognition/ontology/task-query');
   const result = await runOntologyTaskQuery({
@@ -193,7 +197,7 @@ async function runOntologyTaskQueryTool(
   if (bounded.readRefs.length) {
     try {
       const { recordOntologyQueryReadReceipt } = await import('../cognition/ontology/query-receipt');
-      const receipt = await recordOntologyQueryReadReceipt(derived.userId, derived.taskId, bounded.readRefs);
+      const receipt = await recordOntologyQueryReadReceipt(derived.userId, derived.taskId, bounded.readRefs, derived.executionId);
       if (!receipt) readReceipt = 'no_refs';
     } catch (error) {
       readReceipt = 'unavailable';

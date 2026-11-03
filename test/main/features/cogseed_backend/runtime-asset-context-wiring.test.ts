@@ -134,6 +134,7 @@ describe('confirmed ability assets reach every runtime launch path', () => {
       taskRunId: expect.stringMatching(/^cogseed-task-/),
       messageId: 'runtime-result-exec-usage',
       finalText: 'completed [[ontology:module-a/rule-a@2]]',
+      executionId: expect.any(String),
     }));
   });
 

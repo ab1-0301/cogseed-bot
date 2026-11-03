@@ -349,6 +349,7 @@ async function buildTaskExecutionContext(
       taskText: input.task,
       purpose: ontologyPurpose,
       ...(ontologyGoal ? { topicQuery: ontologyGoal } : {}),
+      ...(task.executionId ? { executionId: task.executionId } : {}),
       ...(task.agentId ? { agentId: task.agentId } : {}),
       ...(conversation?.project_id ? { projectId: conversation.project_id } : {}),
       ...(conversation?.space_id || task.spaceId ? { workspaceId: conversation?.space_id || task.spaceId } : {}),
@@ -607,6 +608,7 @@ async function mapRuntimeEvent(
           taskRunId: finished.taskId,
           messageId: result.anchorId,
           finalText: result.content.text,
+          ...(finished.executionId ? { executionId: finished.executionId } : {}),
         });
       } catch { log.warn('Runtime ontology usage receipt unavailable; completed task preserved'); }
     }

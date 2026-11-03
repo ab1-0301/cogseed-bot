@@ -47,6 +47,7 @@ export interface RuntimeOntologyContextInput {
   purpose?: string;
   taskKind?: string;
   topicQuery?: string;
+  executionId?: string;
   agentId?: string;
   projectId?: string;
   workspaceId?: string;
@@ -232,7 +233,7 @@ export async function buildRuntimeOntologyContext(
     if (result.readRefs.length) {
       try {
         const { recordOntologyQueryReadReceipt } = await import('../cognition/ontology/query-receipt');
-        await recordOntologyQueryReadReceipt(userId, taskId, result.readRefs);
+        await recordOntologyQueryReadReceipt(userId, taskId, result.readRefs, input.executionId);
       } catch (error) {
         log.warn('runtime ontology read receipt failed', { error: (error as Error).message });
       }

@@ -12,6 +12,7 @@ const baseTask = {
   sessionId: 'cogseed-session-query1',
   runtimeSessionId: 'mruntime-query1',
   requestId: 'req-query1',
+  executionId: 'cogseed-exec-query1',
   task: 'Use the cognition query host tools',
 };
 const baseSession = {
@@ -224,6 +225,7 @@ describe('cognition query host adapter — host-side scope re-derivation', () =>
     expect(receipts[0].recordRefs).toContainEqual(expect.objectContaining({
       moduleId: 'project-module', recordId: 'owner-fact', recordVersion: 1, kind: 'assertion',
     }));
+    expect(receipts[0].executionId).toBe('cogseed-exec-query1');
   });
 });
 
