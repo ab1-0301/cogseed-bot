@@ -458,6 +458,7 @@
       revision: `${snapshot.ontologyRevision}:${snapshot.generatedAt}`,
       positions: Object.fromEntries(snapshot.nodes.map(node => [node.id, { x: node.x, y: node.y }])),
       groups: Object.fromEntries(snapshot.nodes.filter(node => node.group).map(node => [node.id, node.group])),
+      nodeLabels: Object.fromEntries(snapshot.nodes.filter(node => node.label).map(node => [node.id, node.label])),
       edgeLabels: Object.fromEntries(snapshot.edges.filter(edge => edge.label).map(edge => [edge.id, edge.label])),
     };
   }

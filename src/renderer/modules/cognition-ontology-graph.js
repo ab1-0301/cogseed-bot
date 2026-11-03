@@ -502,7 +502,11 @@
     };
     const applyGroups = model => {
       const groups = current.layout?.groups || {};
-      for (const node of model.nodes || []) if (groups[node.id]) node.group = groups[node.id];
+      const labels = current.layout?.nodeLabels || {};
+      for (const node of model.nodes || []) {
+        if (groups[node.id]) node.group = groups[node.id];
+        if (labels[node.id]) { node.label = labels[node.id]; node.fullLabel = labels[node.id]; }
+      }
       return model;
     };
     applyLayout(options.layout);
