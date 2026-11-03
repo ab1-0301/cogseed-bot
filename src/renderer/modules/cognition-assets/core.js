@@ -250,15 +250,22 @@
     async call(channel, payload) {
       const result = await window.cogseed.invoke(channel, payload || {});
       if (result && result.ok === false) {
-        const error = new Error(result.error || result.message || `ipc failed: ${channel}`);
-        error.code = result.code || '';
+        const detail = result.error && typeof result.error === 'object' ? result.error : null;
+        const error = new Error(
+          (typeof result.error === 'string' && result.error)
+          || (detail && (detail.message || detail.error))
+          || result.message
+          || `ipc failed: ${channel}`,
+        );
+        error.code = result.code || (detail && detail.code) || '';
         // 具体规则标识：界面据此说明"哪条规则拦的"，
         // 而不是把主进程的英文原文甩给用户。
-        error.blockRule = result.blockRule || '';
+        error.blockRule = result.blockRule || (detail && detail.blockRule) || '';
         // 结构化业务返回体不能被这一层吞掉：版本冲突
         // 是"被拒绝的一次确认"，不是普通失败——渲染层要靠 versionConflict 里
         // 的版本号才能如实提示并按当前在用版重新展示差异。只搬运字段，不做判定。
-        if (result.versionConflict) error.versionConflict = result.versionConflict;
+        const versionConflict = result.versionConflict || (detail && detail.versionConflict);
+        if (versionConflict) error.versionConflict = versionConflict;
         if (result.state) error.state = result.state;
         throw error;
       }
@@ -873,6 +880,13 @@
       if (collection === 'ability-assets' || collection === 'ability-asset-versions') {
         store.assetVersions = null;
         invalidateReviewEvidence('asset');
+        // The asset changed outside this confirmation: any conflict snapshot is
+        // now stale. Drop it instead of showing an old "current version"; the
+        // next confirm re-runs the lock-time check and surfaces a fresh one.
+        if (store.candidateVersionConflict) {
+          store.candidateVersionConflict = null;
+          pendingRefresh.add('candidates');
+        }
       } else if (collection === 'candidates') invalidateReviewEvidence('candidate');
       else if (collection === 'source-controls') {
         invalidateReviewEvidence();
@@ -1948,21 +1962,13 @@
         return payload;
       };
       const finalize = async (mode, options = {}) => {
-        const payload = await api.call('recall.candidates.finalize', {
+        return api.call('recall.candidates.finalize', {
           candidateId,
           mode,
           ...(options.forceCreateSimilar ? { forceCreateSimilar: true } : {}),
           ...(candidate.risk === 'high' ? { riskAcknowledged: true } : {}),
           ...(options.confirmBaselineVersion ? { confirmBaselineVersion: options.confirmBaselineVersion } : {}),
         });
-        if (payload?.ok === false) {
-          throw Object.assign(new Error(payload.error?.message || 'finalize failed'), {
-            code: payload.error?.code || '',
-            versionConflict: payload.error?.versionConflict,
-            finalizeResult: payload,
-          });
-        }
-        return payload;
       };
       let result;
       try {
@@ -2020,7 +2026,10 @@
           }
           if (choice === 'create') {
             if (candidate.oldContentPlanId) {
-              result = await finalize('old_then_new', { forceCreateSimilar: true });
+              result = await finalize('old_then_new', {
+                forceCreateSimilar: true,
+                ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
+              });
             } else {
               result = await promote(true);
             }
@@ -2293,6 +2302,10 @@
     },
     async retryOldContentNew(candidateId) {
       const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
+      if (candidate?.risk === 'high') {
+        const ok = await confirmUser(T('cognition.candidate_high_risk_confirm', '这是高风险资产变更。确认继续保存吗？'));
+        if (!ok) return undefined;
+      }
       const conflict = store.candidateVersionConflict
         && String(store.candidateVersionConflict.candidateId) === String(candidateId)
         ? store.candidateVersionConflict : null;
@@ -2301,12 +2314,6 @@
         ...(candidate?.risk === 'high' ? { riskAcknowledged: true } : {}),
         ...(conflict?.currentVersion ? { confirmBaselineVersion: String(conflict.currentVersion) } : {}),
       });
-      if (payload?.ok === false) {
-        await alertUser(payload.error?.message || T('cognition.old_content_plan_finalize_failed', '处理没有完成：{reason}', {
-          reason: T('cognition.old_content_plan_error_generic', '这项没有完成'),
-        }));
-        return payload;
-      }
       store.candidateVersionConflict = null;
       invalidateOldContentPlan(store.candidates.find(c => String(c.id) === String(candidateId))?.oldContentPlanId);
       await NS.reload();
