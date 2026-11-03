@@ -251,13 +251,17 @@
       const result = await window.cogseed.invoke(channel, payload || {});
       if (result && result.ok === false) {
         const detail = result.error && typeof result.error === 'object' ? result.error : null;
+        const detailMessage = detail
+          ? (typeof detail.message === 'string' ? detail.message : (typeof detail.error === 'string' ? detail.error : ''))
+          : '';
         const error = new Error(
           (typeof result.error === 'string' && result.error)
-          || (detail && (detail.message || detail.error))
+          || detailMessage
           || result.message
           || `ipc failed: ${channel}`,
         );
-        error.code = result.code || (detail && detail.code) || '';
+        const code = result.code || (detail && detail.code) || '';
+        error.code = code ? String(code) : '';
         // 具体规则标识：界面据此说明"哪条规则拦的"，
         // 而不是把主进程的英文原文甩给用户。
         error.blockRule = result.blockRule || (detail && detail.blockRule) || '';

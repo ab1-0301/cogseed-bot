@@ -138,6 +138,9 @@ export function extractTaskMentions(
     } else if (record.kind === 'entity' && visibleModules.has(record.moduleId)) {
       register(record.name, record.id);
       for (const alias of record.aliases) register(alias, record.id);
+    } else if (record.kind === 'definition' && record.definitionKind === 'relation'
+      && visibleModules.has(record.moduleId)) {
+      register(record.name, record.id);
     }
   }
   const mentions: string[] = [];
@@ -331,6 +334,7 @@ export function renderTaskOntologyBlock(
     const notes = ['Stored ontology facts and rules. Rules marked matched only indicate condition match, not execution.'];
     if (uncertainFacts.length) notes.push('Facts under uncertain-facts have unresolved time or certainty.');
     if (!result.sourceCoverage.complete) notes.push('Source coverage is incomplete.');
+    if (result.searchTruncated) notes.push('Candidate search results were truncated and may be incomplete.');
     notes.push('If a stored fact or rule materially informs the final answer, copy its citation marker exactly into that answer; do not cite background that was not used.');
     if (blockTruncated || omitted.length) notes.push('Context is truncated and may be incomplete.');
     return `<notes>${notes.join(' ')}</notes>`;

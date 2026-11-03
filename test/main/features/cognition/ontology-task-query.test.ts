@@ -22,7 +22,7 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-async function seedOntology(): Promise<void> {
+async function seedOntology(extraActions: Array<Record<string, unknown>> = []): Promise<void> {
   const { commitOntologyCommand } = await import('../../../../src/main/features/cognition/ontology/service');
   const action = (recordId: string, record: Record<string, unknown>) => ({
     intent: 'create', recordId, record, sourceLabel: '用户确认',
@@ -58,6 +58,7 @@ async function seedOntology(): Promise<void> {
         kind: 'rule', moduleId: 'project-module', name: `周报附加${index}`, requirement: `周报附加检查${index}`,
         strength: 'suggestion', condition: { kind: 'task', field: 'purpose', equals: 'weekly_report' }, effect: { kind: 'note' }, exception: '',
       })),
+      ...extraActions,
     ],
   });
 }
@@ -252,5 +253,63 @@ describe('runOntologyTaskQuery', () => {
       query: 'CogSeed',
       at: 'not-a-date',
     })).rejects.toMatchObject({ code: 'invalid_time' });
+  });
+
+  it('does not mark coverage incomplete for an unrelated disabled module', async () => {
+    await seedOntology([
+      { intent: 'create', recordId: 'unrelated-module', record: {
+        kind: 'module', name: '无关模块', description: '', scope: { kind: 'project', id: 'project-a' },
+      }, sourceLabel: '用户确认' },
+      { intent: 'create', recordId: 'unrelated-def', record: {
+        kind: 'definition', moduleId: 'unrelated-module', name: '无关定义', description: '',
+        definitionKind: 'attribute', subjectTypes: [], objectTypes: [], valueType: 'text',
+        cardinality: 'one', cardinalityAnchor: 'subject',
+      }, sourceLabel: '用户确认' },
+    ]);
+    vi.doMock('../../../../src/main/features/cognition/ontology/source-admission', () => ({
+      assessOntologySources: async (_userId: string, doc: { records: Record<string, unknown> }) => new Map(
+        Object.keys(doc.records).map(id => [id, id === 'unrelated-def' ? 'disabled' : 'allowed']),
+      ),
+      ontologyWithAdmittedSources: <T>(doc: T) => doc,
+    }));
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    const result = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      at: '2026-10-05',
+    });
+    expect(result.sourceCoverage.complete).toBe(true);
+  });
+
+  it('keeps related records inside the modules actually queried after maxModules truncation', async () => {
+    await seedOntology([
+      { intent: 'create', recordId: 'a-extra', record: {
+        kind: 'module', name: 'A Extra Module', description: '', scope: { kind: 'project', id: 'project-a' },
+      }, sourceLabel: '用户确认' },
+      { intent: 'create', recordId: 'extra-type', record: {
+        kind: 'definition', moduleId: 'a-extra', name: 'Extra Type', description: '',
+        definitionKind: 'type', subjectTypes: [], objectTypes: [], valueType: 'entity',
+        cardinality: 'many', cardinalityAnchor: 'subject',
+      }, sourceLabel: '用户确认' },
+      { intent: 'create', recordId: 'extra-entity', record: {
+        kind: 'entity', moduleId: 'a-extra', typeId: 'extra-type', name: 'CogSeedExtra',
+        description: '', aliases: [], identityStatus: 'confirmed',
+      }, sourceLabel: '用户确认' },
+    ]);
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    const result = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: 'CogSeed',
+      at: '2026-10-05',
+      limits: { maxModules: 1 },
+    });
+    expect(result.modules.map(module => module.id)).toEqual(['a-extra']);
+    expect(result.truncated.modules).toBe(1);
+    expect(result.records.length).toBeGreaterThan(0);
+    expect(result.records.every(record => (
+      record.kind === 'module' ? record.id === 'a-extra' : record.moduleId === 'a-extra'
+    ))).toBe(true);
   });
 });

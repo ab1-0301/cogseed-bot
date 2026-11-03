@@ -83,7 +83,7 @@ const DEFAULT_LIMITS: OntologyTaskQueryLimits = {
 };
 
 export const ONTOLOGY_TASK_USAGE_RECEIPT_POLICY = 'If a fact or rule materially informs the final answer, copy its citation marker exactly into that answer. The host records use only when the same-turn query returned that exact version and the marker appears in the persisted reply. This does not prove external action execution or effectiveness.';
-export const ONTOLOGY_TASK_USE_BOUNDARY = 'The read receipt means this tool produced a result containing the cited record versions; it does not prove adoption or execution. A rule match does not mean rule execution. If any truncated count is nonzero or sourceCoverage.complete is false, this result is incomplete and cannot certify that all requirements were checked.';
+export const ONTOLOGY_TASK_USE_BOUNDARY = 'The read receipt means this tool produced a result containing the cited record versions; it does not prove adoption or execution. A rule match does not mean rule execution. If any truncated count is nonzero, searchTruncated is true, or sourceCoverage.complete is false, this result is incomplete and cannot certify that all requirements were checked.';
 
 function normalizedLimits(input: Partial<OntologyTaskQueryLimits> = {}): OntologyTaskQueryLimits {
   const limit = (value: unknown, fallback: number) => Number.isSafeInteger(value) && Number(value) > 0
@@ -158,6 +158,16 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
 
   const sourceDoc = await readOntologyView(request.userId);
   const sourceStatuses = await assessOntologySources(request.userId, sourceDoc, request.context);
+  // Coverage follows the modules this query actually depends on. Searching the
+  // pre-admission document keeps a relevant module visible even when its source
+  // is disabled, without counting unrelated visible modules that were never hit.
+  const coverageSearchResults = queries.map(query => searchOntologyRecordsWithMeta(sourceDoc, query, undefined, { taskOnly: true }));
+  const coverageModuleIds = new Set<string>();
+  for (const result of coverageSearchResults) for (const row of result.rows) {
+    const relatedModuleId = row.kind === 'module' ? row.id : row.moduleId;
+    if (relatedModuleId) coverageModuleIds.add(String(relatedModuleId));
+  }
+  if (moduleId) coverageModuleIds.add(moduleId);
   const doc = ontologyWithAdmittedSources(sourceDoc, sourceStatuses);
   const searchResults = queries.map(query => searchOntologyRecordsWithMeta(doc, query, undefined, { taskOnly: true }));
   const searchTruncated = searchResults.some(result => result.truncated);
@@ -176,6 +186,8 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
       .filter((value): value is string => Boolean(value))));
     targetModules = modules.filter(module => moduleIds.has(module.id));
   }
+  for (const module of targetModules) coverageModuleIds.add(module.id);
+  const queryModules = targetModules.slice(0, limits.maxModules);
   const visibleModuleIds = new Set(modules.map(module => module.id));
   const scopedCandidateRows = candidateRows.filter(row => visibleModuleIds.has(
     row.kind === 'module' ? row.id : String(row.moduleId || ''),
@@ -194,7 +206,7 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
     return resolvedRecords.get(key);
   };
 
-  for (const module of targetModules.slice(0, limits.maxModules)) {
+  for (const module of queryModules) {
     const queried = queryOntologyFacts(doc, { moduleId: module.id, at });
     const relevant = (assertion: typeof queried.matched[number]) => {
       const definition = resolveRecord(module.id, assertion.definitionId);
@@ -297,7 +309,7 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
   });
 
   const relatedRecords = Object.values(doc.records).filter(record => (
-    targetModules.some(module => (record.kind === 'module' ? record.id : record.moduleId) === module.id)
+    queryModules.some(module => (record.kind === 'module' ? record.id : record.moduleId) === module.id)
     && record.access === 'task'
     && record.status === 'active'
     && (record.kind !== 'assertion' || [...visibleFacts, ...visibleUncertainFacts]
@@ -309,7 +321,9 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
     ...uniqueReadRefs(visibleRules as unknown as Array<Record<string, unknown>>, 'rule'),
   ];
   const inScopeForCoverage = Object.values(sourceDoc.records).filter(record => {
-    const module = record.kind === 'module' ? record : sourceDoc.records[record.moduleId];
+    const moduleId = record.kind === 'module' ? record.id : record.moduleId;
+    if (!coverageModuleIds.has(moduleId)) return false;
+    const module = sourceDoc.records[moduleId];
     if (!module || module.kind !== 'module' || module.status !== 'active'
       || !ontologyModuleVisibleToTask(module, request.context)) return false;
     return record.kind === 'module' || (record.status === 'active' && record.access === 'task');
@@ -322,8 +336,7 @@ export async function runOntologyTaskQuery(request: OntologyTaskQueryRequest): P
   return {
     query: request.query,
     at,
-    modules: targetModules.slice(0, limits.maxModules)
-      .map(module => ({ id: module.id, name: module.name, scope: module.scope })),
+    modules: queryModules.map(module => ({ id: module.id, name: module.name, scope: module.scope })),
     revision: doc.revision,
     records: relatedRecords.slice(0, limits.maxRecords),
     facts: visibleFacts,

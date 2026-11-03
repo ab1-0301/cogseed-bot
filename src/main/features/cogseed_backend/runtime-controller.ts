@@ -310,6 +310,7 @@ async function buildTaskExecutionContext(
   task: CogSeedTaskRecord,
   input: StartCogSeedTaskInput,
   conversationId?: string,
+  ontologyGoal = '',
 ): Promise<unknown[] | undefined> {
   const context = [...(input.context ?? [])];
   const conversation = conversationId ? await (await import('../chats')).getConversation(userId, conversationId).catch(() => undefined) : undefined;
@@ -343,9 +344,11 @@ async function buildTaskExecutionContext(
       .isA2AReceptionRequest(userId, task.requestId, task.runtimeSessionId).catch(() => true)
     : false;
   if (conversationId && !childTask && !receptionTask) {
+    const ontologyPurpose = ontologyGoal || input.task;
     const ontologyItems = await buildRuntimeOntologyContext(userId, task.taskId, {
       taskText: input.task,
-      purpose: input.task,
+      purpose: ontologyPurpose,
+      ...(ontologyGoal ? { topicQuery: ontologyGoal } : {}),
       ...(task.agentId ? { agentId: task.agentId } : {}),
       ...(conversation?.project_id ? { projectId: conversation.project_id } : {}),
       ...(conversation?.space_id || task.spaceId ? { workspaceId: conversation?.space_id || task.spaceId } : {}),
@@ -357,12 +360,23 @@ async function buildTaskExecutionContext(
   return context.length ? context : undefined;
 }
 
-async function linkKstarTask(userId: string, conversationId: string | undefined, cogseedTaskId: string): Promise<void> {
-  if (!conversationId) return;
+async function readKstarGoal(userId: string, conversationId: string | undefined): Promise<string> {
+  if (!conversationId) return '';
   try {
     const lifecycle = await (await import('../kstar/lifecycle-adapter')).readKstarTaskLifecycle(userId, conversationId);
+    return String(lifecycle.requirement?.goalText || '').trim().slice(0, 4_000);
+  } catch {
+    return '';
+  }
+}
+
+async function linkKstarTask(userId: string, conversationId: string | undefined, cogseedTaskId: string): Promise<string> {
+  if (!conversationId) return '';
+  try {
+    const lifecycle = await (await import('../kstar/lifecycle-adapter')).readKstarTaskLifecycle(userId, conversationId);
+    const goal = String(lifecycle.requirement?.goalText || '').trim().slice(0, 4_000);
     const task = lifecycle.task;
-    if (!task || task.conversationId !== conversationId) return;
+    if (!task || task.conversationId !== conversationId) return goal;
     const kstar = await import('../kstar/requirement-store');
     if (task.cogseedTaskId !== cogseedTaskId) {
       await kstar.replaceKstarTask(userId, { ...task, cogseedTaskId, updatedAt: new Date().toISOString() });
@@ -375,8 +389,10 @@ async function linkKstarTask(userId: string, conversationId: string | undefined,
       ...(lifecycle.requirement?.forecastId ? { kstarForecastId: lifecycle.requirement.forecastId } : {}),
       updatedAt: new Date().toISOString(),
     }));
+    return goal;
   } catch (error) {
     log.warn('KSTAR/CogSeed task bridge degraded', { taskId: cogseedTaskId, error: logErrorRef(error) });
+    return '';
   }
 }
 
@@ -1184,8 +1200,8 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
       capabilities,
     };
     const conversationId = await resolveConversationIdForTask(userId, created.task, input);
-    await linkKstarTask(userId, conversationId, created.task.taskId);
-    launchInput.context = await buildTaskExecutionContext(userId, created.task, launchInput, conversationId);
+    const ontologyGoal = await linkKstarTask(userId, conversationId, created.task.taskId);
+    launchInput.context = await buildTaskExecutionContext(userId, created.task, launchInput, conversationId, ontologyGoal);
     return launchTask(userId, created.task, launchInput);
   }
 
@@ -1219,7 +1235,8 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
       capabilities,
     };
     const conversationId = await resolveConversationIdForTask(userId, planned, launchInput);
-    launchInput.context = await buildTaskExecutionContext(userId, planned, launchInput, conversationId);
+    const ontologyGoal = await readKstarGoal(userId, conversationId);
+    launchInput.context = await buildTaskExecutionContext(userId, planned, launchInput, conversationId, ontologyGoal);
     return withTaskConversationAdmission(
       userId,
       conversationId,
@@ -1249,7 +1266,8 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         capabilities,
       };
       const retryConversationId = await resolveConversationIdForTask(userId, retried, retryInput);
-      retryInput.context = await buildTaskExecutionContext(userId, retried, retryInput, retryConversationId);
+      const retryOntologyGoal = await readKstarGoal(userId, retryConversationId);
+      retryInput.context = await buildTaskExecutionContext(userId, retried, retryInput, retryConversationId, retryOntologyGoal);
       return launchTask(userId, retried, retryInput);
     };
     return operation();
@@ -1501,7 +1519,8 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
               capabilities: await resolveRuntimeCapabilities(userId, input.requestId, reserved.runtimeSessionId),
             };
             const conversationId = await resolveConversationIdForTask(userId, reserved, resumeInput);
-            resumeInput.context = await buildTaskExecutionContext(userId, reserved, resumeInput, conversationId);
+            const ontologyGoal = await readKstarGoal(userId, conversationId);
+            resumeInput.context = await buildTaskExecutionContext(userId, reserved, resumeInput, conversationId, ontologyGoal);
             return launchTask(userId, reserved, resumeInput);
           };
           return withTaskConversationAdmission(

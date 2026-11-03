@@ -22,6 +22,12 @@ const probes = vi.hoisted(() => ({
   finalizeUsage: vi.fn(),
   assetAssembly: vi.fn(),
   dispatchedAssembly: vi.fn(),
+  kstarLifecycle: vi.fn(),
+}));
+
+vi.mock('../../../../src/main/features/kstar/lifecycle-adapter', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/main/features/kstar/lifecycle-adapter')>(),
+  readKstarTaskLifecycle: probes.kstarLifecycle,
 }));
 
 vi.mock('../../../../src/main/features/cogseed_backend/runtime-asset-context', () => ({
@@ -66,6 +72,7 @@ beforeEach(() => {
   probes.finalizeUsage.mockReset().mockResolvedValue([]);
   probes.assetAssembly.mockReset().mockResolvedValue({ items: [ASSET_ITEM], assetIds: ['asset-1'] });
   probes.dispatchedAssembly.mockReset().mockResolvedValue({ items: [], assetIds: [] });
+  probes.kstarLifecycle.mockReset().mockResolvedValue({ task: undefined, requirement: undefined });
 });
 
 afterEach(() => {
@@ -105,6 +112,14 @@ async function waitForLaunches(runtime: { inputs: any[] }, count: number): Promi
   throw new Error(`runtime launched ${runtime.inputs.length} times, expected ${count}`);
 }
 
+async function waitFor(check: () => boolean, message: string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(message);
+}
+
 describe('confirmed ability assets reach every runtime launch path', () => {
   it('injects on the first run', async () => {
     const { runtime, controller } = await controllerWith([
@@ -114,11 +129,30 @@ describe('confirmed ability assets reach every runtime launch path', () => {
     await waitForLaunches(runtime, 1);
     expect(assetItems(runtime.inputs[0])).toEqual([ASSET_ITEM]);
     expect(contextLabels(runtime.inputs[0])).toEqual([ASSET_ITEM.label, ONTOLOGY_ITEM.label]);
+    await waitFor(() => probes.finalizeUsage.mock.calls.length > 0, 'terminal ontology usage receipt was not finalized');
     expect(probes.finalizeUsage).toHaveBeenCalledWith(USER, expect.objectContaining({
       taskRunId: expect.stringMatching(/^cogseed-task-/),
       messageId: 'runtime-result-exec-usage',
       finalText: 'completed [[ontology:module-a/rule-a@2]]',
     }));
+  });
+
+  it('uses the KStar goal as the ontology query seed, matching the chat path', async () => {
+    probes.kstarLifecycle.mockResolvedValue({
+      task: undefined,
+      requirement: { goalText: '准备甲项目评审会' },
+    });
+    const { runtime, controller } = await controllerWith([
+      { type: 'result', request_id: 'req-goal', runtime_session_id: 'ms-goal', status: 'completed', text: 'done' },
+    ]);
+    await controller.startCogSeedTask(USER, {
+      requestId: 'req-goal', task: '本轮补充：把议程发给我。', conversationId: 'cid-goal',
+    });
+    await waitForLaunches(runtime, 1);
+    expect(probes.ontologyInputs[0]).toMatchObject({
+      purpose: '准备甲项目评审会',
+      topicQuery: '准备甲项目评审会',
+    });
   });
 
   it('skips task ontology for an A2A reception run', async () => {

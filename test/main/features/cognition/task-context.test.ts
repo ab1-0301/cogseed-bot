@@ -254,6 +254,18 @@ describe('buildTaskOntologyContext', () => {
     expect(result.promptBlock).toContain('owner-fact');
   });
 
+  it('seeds facts from a relation name mentioned in the task', async () => {
+    await seedOntology();
+    const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: '负责人是谁',
+      context: { projectId: 'project-a' },
+    });
+    expect(result.mentions).toContain('负责人');
+    expect(result.promptBlock).toContain('owner-fact');
+  });
+
   it('reports mentions dropped beyond MAX_MENTIONS as omitted', async () => {
     const names = Array.from({ length: 10 }, (_, index) => `Mention${String.fromCharCode(65 + index)}`);
     await seedOntology(names.map((name, index) => ({
@@ -347,5 +359,36 @@ describe('buildTaskOntologyContext', () => {
     expect(second.promptBlock).toBe(first.promptBlock);
     expect(second.readRefs).toEqual(first.readRefs);
     expect(second.mentions).toEqual(first.mentions);
+  });
+
+  it('notes search truncation even when every rendered section fits', async () => {
+    const { renderTaskOntologyBlock } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const rendered = renderTaskOntologyBlock({
+      query: 'CogSeed',
+      at: '2026-10-05',
+      modules: [],
+      revision: 1,
+      records: [],
+      facts: [{
+        match: 'matched',
+        statement: 'CogSeed · 负责人 · 王工',
+        validity: { from: '2026-09-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' },
+        module: { id: 'project-module', name: '研发项目' },
+        citation: '[[ontology:project-module/owner-fact@1]]',
+        source: { recordId: 'owner-fact', version: 1, label: '用户确认', kind: 'user' },
+      }],
+      uncertainFacts: [],
+      rules: [],
+      conflicts: [],
+      conflictsComplete: true,
+      searchTruncated: true,
+      truncated: { facts: 0, uncertainFacts: 0, rules: 0, modules: 0, records: 0 },
+      queryScope: 'task_topic_search_not_owner_inventory',
+      sourceCoverage: { complete: true },
+      useBoundary: '',
+      readRefs: [],
+    }, {}, ['CogSeed']);
+    expect(rendered.promptBlock).toContain('Candidate search results were truncated');
+    expect(rendered.complete).toBe(false);
   });
 });

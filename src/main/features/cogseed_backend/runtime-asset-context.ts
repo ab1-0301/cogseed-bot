@@ -46,6 +46,7 @@ export interface RuntimeOntologyContextInput {
   taskText: string;
   purpose?: string;
   taskKind?: string;
+  topicQuery?: string;
   agentId?: string;
   projectId?: string;
   workspaceId?: string;
@@ -221,6 +222,7 @@ export async function buildRuntimeOntologyContext(
       },
       ...(input.purpose ? { purpose: input.purpose } : {}),
       ...(input.taskKind ? { taskKind: input.taskKind } : {}),
+      ...(input.topicQuery ? { topicQuery: input.topicQuery } : {}),
       injectedAssetIds: input.injectedAssetIds || [],
     });
     if (result.errorCode) {
