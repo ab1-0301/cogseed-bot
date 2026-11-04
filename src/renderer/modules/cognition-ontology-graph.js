@@ -773,7 +773,7 @@
       for (const edge of shown.edges) {
         const element = labels.get(edge.id);
         if (!element) continue;
-        element.classList.toggle('is-visible', element.classList.contains('is-anchored') && starEdgeLabelVisible(edge, state));
+        element.classList.toggle('is-visible', element.dataset.ogAnchored === '1' && starEdgeLabelVisible(edge, state));
       }
     }
 
@@ -825,14 +825,14 @@
       labelTasks.sort((a, b) => Number(starEdgeLabelVisible(b.edge, labelState)) - Number(starEdgeLabelVisible(a.edge, labelState)));
       for (const { edge, labelElement } of labelTasks) {
         const anchor = starEdgeLabelAnchor(edge, labelPositions, byId, edgeLabel(edge), shown.nodes, occupied);
-        if (!anchor) { labelElement.classList.remove('is-anchored'); continue; }
+        if (!anchor) { labelElement.removeAttribute('data-og-anchored'); continue; }
         labelElement.setAttribute('transform', `translate(${anchor.x} ${anchor.y})`);
         const rectangle = labelElement.querySelector('rect');
         if (rectangle) {
           rectangle.setAttribute('x', String(-anchor.width / 2));
           rectangle.setAttribute('width', String(anchor.width));
         }
-        labelElement.classList.add('is-anchored');
+        labelElement.dataset.ogAnchored = '1';
       }
       syncStarEdgeLabels();
       const zoom = container.querySelector('[data-og-zoom-value]');
