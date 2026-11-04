@@ -41,6 +41,12 @@ describe('single merged formation adjudication', () => {
     await assessFormationBatch('user-a', { ...changed, checkpoint });
     expect(run).toHaveBeenCalledTimes(2);
   });
+  it('accepts provider-echoed row excerpts without persisting them', async () => {
+    run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: rows().map(row => ({ ...row, excerpts: ['provider echo'] })) }), meta: {} } });
+    const result = await assessFormationBatch('user-a', input());
+    expect(result.assessments).toHaveLength(2);
+    expect(JSON.stringify(result)).not.toContain('provider echo');
+  });
   it('cannot repair a missing/duplicate verdict or manufacture user assent from assistant text', async () => {
     run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: [rows()[0], rows()[0]] }), meta: {} } });
     await expect(assessFormationBatch('user-a', input())).rejects.toThrow();
