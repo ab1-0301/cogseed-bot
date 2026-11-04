@@ -137,4 +137,33 @@ describe('ontology graph generation', () => {
     expect(calls.count).toBe(2);
     expect(entry).toMatchObject({ status: 'ready', ontologyRevision: 2 });
   });
+
+  it('does not share one in-flight run across different content scales', async () => {
+    await seed();
+    const { requestGraphGeneration } = await import('../../../../src/main/features/cognition/ontology/graph-generation');
+    const calls = { count: 0 };
+    const generator = fakeGenerator({ calls });
+    const instances = requestGraphGeneration({
+      userId, scope: { kind: 'global' }, at: '2026-10-05', contentScale: 'instances', generator: generator as any,
+    });
+    const schema = requestGraphGeneration({
+      userId, scope: { kind: 'global' }, at: '2026-10-05', contentScale: 'schema', generator: generator as any,
+    });
+    const [instancesEntry, schemaEntry] = await Promise.all([instances, schema]);
+    expect(calls.count).toBe(2);
+    expect(instancesEntry.snapshot!.contentScale).toBe('instances');
+    expect(schemaEntry.snapshot!.contentScale).toBe('schema');
+  });
+
+  it('resolves to a failed entry instead of rejecting when the snapshot store is corrupt', async () => {
+    await seed();
+    const { requestGraphGeneration } = await import('../../../../src/main/features/cognition/ontology/graph-generation');
+    const { graphSnapshotStorePath } = await import('../../../../src/main/features/cognition/ontology/graph-snapshot');
+    fs.mkdirSync(path.dirname(graphSnapshotStorePath(userId)), { recursive: true });
+    fs.writeFileSync(graphSnapshotStorePath(userId), 'not a json store');
+    const entry = await requestGraphGeneration({
+      userId, scope: { kind: 'global' }, at: '2026-10-05', generator: fakeGenerator({ fail: true }) as any,
+    });
+    expect(entry).toMatchObject({ status: 'failed', ontologyRevision: 0 });
+  });
 });

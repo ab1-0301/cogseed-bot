@@ -259,8 +259,13 @@ export interface GraphGenerationRequest {
 
 const inFlight = new Map<string, Promise<OntologyGraphSnapshotEntry>>();
 
+/** Dedup covers the requested output shape. Revision is deliberately absent:
+ * an in-flight generation reconciles to the current revision through its own
+ * re-read-and-retry loop, and the commit hook that schedules a fresh
+ * generation joins the same promise instead of stacking a second model run. */
 function generationKey(request: GraphGenerationRequest): string {
-  return `${request.userId}\0${graphScopeKey(request.scope)}`;
+  const at = request.at || localCalendarDay();
+  return `${request.userId}\0${graphScopeKey(request.scope)}\0${request.contentScale || 'instances'}\0${at}`;
 }
 
 export function requestGraphGeneration(request: GraphGenerationRequest): Promise<OntologyGraphSnapshotEntry> {
@@ -312,11 +317,18 @@ export function requestGraphGeneration(request: GraphGenerationRequest): Promise
       throw new Error(lastError);
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
-      await failGraphSnapshotGeneration(request.userId, request.scope,
-        (await readOntologyView(request.userId).catch(() => ({ revision: 0 }))).revision, lastError);
-      notifyCognitionWrite(request.userId, 'ontology-graph', 'update', graphScopeKey(request.scope));
+      // Failure-path bookkeeping is best-effort: a corrupt snapshot store makes
+      // fail-marking and the fallback read throw too, but this function must
+      // resolve to an entry — the commit hook invokes it fire-and-forget and
+      // cannot absorb a rejection.
+      try {
+        await failGraphSnapshotGeneration(request.userId, request.scope,
+          (await readOntologyView(request.userId).catch(() => ({ revision: 0 }))).revision, lastError);
+        notifyCognitionWrite(request.userId, 'ontology-graph', 'update', graphScopeKey(request.scope));
+      } catch { /* the failed entry below still records the generation error */ }
       log.warn('ontology graph generation failed', { scope: graphScopeKey(request.scope), error: lastError });
-      return (await readGraphSnapshotEntry(request.userId, request.scope)) || {
+      const fallback = await readGraphSnapshotEntry(request.userId, request.scope).catch(() => null);
+      return fallback || {
         status: 'failed', ontologyRevision: 0, updatedAt: new Date().toISOString(), error: lastError,
       };
     } finally {
