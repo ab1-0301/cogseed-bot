@@ -173,7 +173,7 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
         queries: { type: 'array', items: { type: 'string', maxLength: 200 }, maxItems: 5, description: 'Additional queries merged into the same result.' },
         module_id: { type: 'string', maxLength: 160, description: 'Restrict to a specific module.' },
         entity_id: { type: 'string', maxLength: 160, description: 'Restrict rules to a specific entity.' },
-        purpose: { type: 'string', maxLength: 80, description: 'Task purpose for rule condition matching.' },
+        purpose: { type: 'string', maxLength: 200, description: 'Task purpose for rule condition matching.' },
         task_kind: { type: 'string', maxLength: 80, description: 'Task kind for rule condition matching.' },
         at: { type: 'string', description: 'Query date (YYYY-MM-DD); defaults to today.' },
       },
