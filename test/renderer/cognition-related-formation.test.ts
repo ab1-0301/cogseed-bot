@@ -233,7 +233,8 @@ describe('多关联内容动作委托', () => {
   it('一次保存走持久化两阶段收尾，不再先提交旧内容再单独晋升', () => {
     expect(core).toContain("'recall.candidates.finalize'");
     expect(core).toContain("finalize('old_then_new'");
-    expect(core).toContain("finalize('old_then_new', { forceCreateSimilar: true })");
+    expect(core).toMatch(/finalize\('old_then_new',\s*\{\s*forceCreateSimilar: true,/);
+    expect(core).toContain('...(confirmBaselineVersion ? { confirmBaselineVersion } : {})');
     expect(core).not.toContain('this.applyOldContentPlan');
     expect(core).not.toContain('async applyOldContentPlan');
     expect(app).not.toContain('old-content-confirm');

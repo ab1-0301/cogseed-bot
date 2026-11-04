@@ -1,4 +1,12 @@
 {
+  "connectors.apple.setup": "インストールと権限",
+  "connectors.setup.install_tool": "インストールページを開く",
+  "connectors.apple.reminders.examples.query": "今日が期限の未完了リマインダーを表示して",
+  "connectors.apple.reminders.examples.create": "明日の午前9時に週間計画の振り返りをリマインドして",
+  "connectors.apple.notes.examples.query": "プロジェクト計画に関するメモを探して",
+  "connectors.apple.notes.examples.create": "「週間計画」というタイトルで空のアウトラインのメモを作成して",
+  "connectors.apple.macos_only": "macOS のみ対応",
+  "connectors.apple.dependency_missing": "必要なローカルツールが見つかりません。接続の詳細にある手順でインストールし、このページを開き直してください。",
   "chat.stream_waiting_input": "確認待ち",
   "transcript.glossary.confirm.failed": "確認の送信に失敗しました。再試行してください。",
   "account.benefit_available": "利用可能",

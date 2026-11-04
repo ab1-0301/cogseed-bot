@@ -127,12 +127,16 @@ describe('反漂移源码级断言', () => {
     // 排序只由目录引擎调用；提示词与工具共用回合快照。
     const hint = read('features/recall/asset-catalog-hint.ts');
     const tools = read('model/core-agent/recall-tools.ts');
+    const search = read('features/recall/asset-search.ts');
     const engine = read('features/recall/catalog-engine.ts');
     expect(engine).toContain('rankAssets(');
     expect(hint).not.toContain('rankAssets(');
     expect(tools).not.toContain('rankAssets(');
+    expect(search).not.toContain('rankAssets(');
     expect(hint).toContain('catalogSnapshot(');
-    expect(tools).toContain('catalogOrderedToolPool(');
+    expect(tools).toContain("from '../../features/recall/asset-search'");
+    expect(tools).not.toContain('catalogOrderedToolPool(');
+    expect(search).toContain('catalogOrderedToolPool(');
     // bus.ts 的回执写侧只查表透传，不重算（不出现 rankAssets 调用）。
     const bus = read('features/group_chat/bus.ts');
     expect(bus).not.toContain('rankAssets(');
@@ -150,6 +154,7 @@ describe('反漂移源码级断言', () => {
       'features/recall/asset-ranking.ts',
       'features/recall/asset-catalog-hint.ts',
       'model/core-agent/recall-tools.ts',
+      'features/recall/asset-search.ts',
       'features/group_chat/bus.ts',
     ]) {
       expect(read(rel)).not.toContain('status === \'applied\'');

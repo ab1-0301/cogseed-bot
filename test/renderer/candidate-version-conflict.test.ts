@@ -221,7 +221,7 @@ function resetWorld(candidate: Record<string, unknown> = updateCandidate()) {
   // NS.isRouteLoading）。真机进候选详情前这些区块早已读过；夹具里没有真实
   // reload 的副作用可蹭，逐用例显式标成已读，否则渲染只有骨架、断言全变空断言。
   const blockStatus = Object.fromEntries(
-    ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox', 'ontology']
+    ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox', 'ontology', 'oldContentPlans']
       .map((name) => [name, { loaded: true, loading: false }]),
   );
   Object.assign(ns.store, {
@@ -281,6 +281,34 @@ describe('确认更新撞版本冲突的处置（T022 / US-702）', () => {
     await ns.actions.adoptCandidate('rcand-u', undefined);
     return ns;
   }
+
+  it('无旧内容方案的本体建议走本体确认入口，不送进资产两阶段保存', async () => {
+    const candidate = updateCandidate({ proposalTarget: 'ontology' });
+    const ns = resetWorld(candidate);
+    const handoff = { status: 'integrated', commandId: 'ontology-command', recordIds: ['record-1'], ontologyRevision: 2 };
+    invokeImpl = (channel, payload) => channel === 'recall.candidates.promote'
+      ? { ok: true, candidate: { ...candidate, status: 'integrated', ontologyHandoff: handoff }, ontologyHandoff: handoff }
+      : defaultInvoke(candidate)(channel, payload);
+    await ns.actions.adoptCandidate('rcand-u', undefined);
+    expect(callsOf('recall.candidates.promote')).toHaveLength(1);
+    expect(callsOf('recall.candidates.finalize')).toHaveLength(0);
+    expect(ns.store.candidates[0].status).toBe('integrated');
+    expect(TOASTS.map(t => t.message)).toContain(zh['cognition.ontology_proposal_saved']);
+  });
+
+  it('有旧内容方案仍走两阶段保存，并保留嵌套的版本冲突，不发成功反馈', async () => {
+    const candidate = updateCandidate({ oldContentPlanId: 'ocp-1' });
+    const ns = resetWorld(candidate);
+    invokeImpl = (channel, payload) => channel === 'recall.candidates.finalize'
+      ? { ok: false, phase: 'new_failed', candidate, error: { code: 'version_conflict', message: 'version changed', versionConflict: rawConflict } }
+      : defaultInvoke(candidate)(channel, payload);
+    await ns.actions.adoptCandidate('rcand-u', undefined);
+    expect(callsOf('recall.candidates.promote')).toHaveLength(0);
+    expect(callsOf('recall.candidates.finalize').map(call => call.payload)).toEqual([{ candidateId: 'rcand-u', mode: 'old_then_new' }]);
+    expect(ns.store.candidateVersionConflict).toMatchObject({ currentVersion: '3' });
+    expect(ns.store.candidates[0].status).toBe('pending_review');
+    expect(TOASTS.map(t => t.message)).not.toContain(zh['cognition.candidate_promoted']);
+  });
 
   it('冲突：如实说"这次没有生效"，不静默、不假装成功、候选仍待确认', async () => {
     const ns = await promoteIntoConflict();
@@ -565,11 +593,11 @@ describe('冲突链路的源码级不变量（T028）', () => {
     const adopt = coreFn('async adoptCandidate');
     // 冲突状态还挂在这个候选上 → 这次点击就是"看过新差异后再确认"。
     expect(adopt).toContain("const confirmBaselineVersion = String((conflictState && conflictState.currentVersion) || '');");
-    expect(adopt).toContain('result = await promote(false, confirmBaselineVersion);');
+    expect(adopt).toContain("result = await finalize('old_then_new', { confirmBaselineVersion });");
     // 相似资产那条分流（promote(true)）不重锚：它是另一条路，主进程对 create
     // 落点也没有版本比对面。
     expect(adopt).toContain('result = await promote(true);');
-    expect(adopt).toContain('...(baseline ? { confirmBaselineVersion: baseline } : {})');
+    expect(adopt).toContain('...(options.confirmBaselineVersion ? { confirmBaselineVersion: options.confirmBaselineVersion } : {})');
   });
 
   it('冲突落状态只读不写：重拉资产与版本链，零写通道', () => {

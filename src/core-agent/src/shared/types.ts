@@ -75,14 +75,30 @@ export type Message = {
   turnId?: number;
 };
 
-/** Token usage tracking. */
+/** Presence-aware usage. Prefer authoritative totalInputTokens for complete
+ * input; otherwise all three legacy input buckets must be known. Absence of a
+ * cache bucket means unknown; numeric zero remains meaningful. With an
+ * incomplete wire breakdown, legacy inputTokens may remain SDK-normalized and
+ * must not be used to infer exact fresh input or a price estimate. */
 export type Usage = {
+  /** Authoritative inclusive prompt total from the wire, when known. */
+  totalInputTokens?: number;
+  /** Uncached input, excluding cache reads AND writes (legacy contract). */
   inputTokens: number;
   outputTokens: number;
+  /** Cache-read input. In a sum, absent if any contribution omitted it. */
   cacheReadTokens?: number;
+  /** Cache-write input. In a sum, absent if any contribution omitted it. */
   cacheWriteTokens?: number;
+  /** SDK total (input + cache reads + cache writes + output when reported
+   * inclusively). Kept as received, not a fallback for missing breakdowns. */
   totalTokens: number;
 };
+
+/** Cache counts received from compatible providers are untrusted at runtime. */
+export function isValidTokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
 
 /** Stop reasons from LLM API calls. */
 export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence";
@@ -110,5 +126,7 @@ export type StreamEvent =
       content?: MessageContent[];
       /** Model id echoed back so CompletionResult callers can record it. */
       model?: string;
+      /** Bounded model identifier actually reported by the endpoint. */
+      reportedModel?: string;
     }
   | { type: "error"; error: Error };

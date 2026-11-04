@@ -215,9 +215,8 @@ async function runSearchAbilityAssetsTool(
   input: Record<string, unknown>,
   derived: DerivedTaskScope,
 ): Promise<CogSeedHostToolResult> {
-  const { createRecallToolSuite } = await import('../../model/core-agent/recall-tools');
-  const suite = createRecallToolSuite({
-    userId: derived.userId,
+  const { createSearchAbilityAssetsTool } = await import('../recall/asset-search');
+  const tool = createSearchAbilityAssetsTool(derived.userId, {
     turnId: derived.taskId,
     ...(derived.conversationId ? { cid: derived.conversationId } : {}),
     ...(derived.agentId ? { agentId: derived.agentId } : {}),
@@ -226,11 +225,9 @@ async function runSearchAbilityAssetsTool(
     ...(derived.conversationKind ? { conversationKind: derived.conversationKind } : {}),
     taskText: derived.taskText,
   });
-  const tool = suite.tools.find(item => item.name === 'search_ability_assets');
-  if (!tool) return { content: '[E_COGNITION_QUERY_FAILED] search tool unavailable', isError: true };
-  // The suite owns admission, catalog ranking, agent-read receipts and usage
-  // ledgers; pass only whitelisted fields through. The shared tools read no
-  // ToolContext state, matching the runner's plain-call pattern.
+  // The shared feature owns admission, catalog ranking, agent-read receipts
+  // and usage ledgers; pass only whitelisted fields through. It reads no
+  // SDK context state, matching the model adapter's plain-call pattern.
   const result = await tool.execute({
     ...(typeof input.query === 'string' && input.query.trim() ? { query: input.query } : {}),
     ...(Array.isArray(input.assetIds) ? { assetIds: stringList(input.assetIds, 6) } : {}),

@@ -10407,7 +10407,7 @@ function _mountMsgMeta(ph, metrics) {
     seg.appendChild(v);
     meta.appendChild(seg);
   });
-  if (line.titleLines.length) meta.title = line.titleLines.join('\n');
+  meta.title = line.titleLines.join('\n');
   // 消息级 meta 更新后同步刷会话统计行（覆盖流式 finalize 路径——它不走
   // appendChatMessage 尾部；Task 8）。
   _refreshSessionStats();

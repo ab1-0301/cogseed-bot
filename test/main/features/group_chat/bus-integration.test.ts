@@ -2049,8 +2049,17 @@ describe("group_chat bus integration › abort sticky across worker post-cleanup
       await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
 
-    bus.subscribe(TEST_UID, cid, () => {});
-    _setScript(state.buildGmemberSessionId(TEST_UID, cid, AGENT_ID), [
+    const { GroupEventChatProjector } = await import('../../../../src/main/features/chat_events/project-group-event');
+    const projector = new GroupEventChatProjector();
+    const terminalEvents: any[] = [];
+    let projectedStarted = false;
+    bus.subscribe(TEST_UID, cid, event => {
+      const projected = projector.project(event);
+      if (projected.some(item => item.type === 'chat.turn.started')) projectedStarted = true;
+      terminalEvents.push(...projected.filter(item => item.type === 'chat.turn.completed'));
+    });
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [
+      { type: "delta", text: "partial work" },
       { type: "__wait_for_abort__" },
       { type: "final", text: "should not appear after abort" },
     ]);
@@ -2074,12 +2083,13 @@ describe("group_chat bus integration › abort sticky across worker post-cleanup
         : undefined;
     };
     const start = Date.now();
-    while (Date.now() - start < 1000) {
+    while (Date.now() - start < 5000) {
       const worker = runningFor(AGENT_ID);
-      if (worker?.abortController) break;
+      if (worker?.abortController && projectedStarted) break;
       await new Promise((r) => setTimeout(r, 10));
     }
     expect(runningFor(AGENT_ID)?.abortController).toBeTruthy();
+    expect(projectedStarted).toBe(true);
 
     await bus.abort(TEST_UID, cid);
     await waitForQuiescent(TEST_UID, cid);
@@ -2094,6 +2104,9 @@ describe("group_chat bus integration › abort sticky across worker post-cleanup
         m.text.includes("should not appear after abort"),
       ),
     ).toBe(false);
+    expect(messages.find((m: any) => m.from === AGENT_ID && m.turn_end))
+      .toMatchObject({ terminal_status: 'cancelled' });
+    expect(terminalEvents).toEqual([expect.objectContaining({ status: 'cancelled' })]);
     const st = await state.readState(TEST_UID, cid);
     expect(st.status).toBe("aborted");
   });
@@ -7029,6 +7042,31 @@ describe("group_chat bus integration › deterministic host routing (task turn)"
     const projections = await import("../../../../src/main/features/recall/context-projection");
     const projection = await projections.readContextProjection(TEST_UID, requirement!.projectionId!);
     expect(projection.status).toBe("confirmed");
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it("continues an open task without a routing model call", async () => {
+    process.env.COGSEED_KSTAR_HOST_ROUTING = "1";
+    const cid = newCid();
+    const state = await import("../../../../src/main/features/group_chat/state");
+    const bus = await import("../../../../src/main/features/group_chat/bus");
+    const store = await import("../../../../src/main/features/kstar/requirement-store");
+    _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "I will review it." }]);
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "审查一下 bus.ts 的守卫实现" });
+    await waitForQuiescent(TEST_UID, cid);
+    const opened = await store.readConversationTaskState(TEST_UID, cid);
+    const judge = vi.fn(async () => ({ isTask: true, continuation: false }));
+    bus._setHostRoutingJudgeForTest(judge);
+    _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "Continuing." }]);
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "继续处理这个任务" });
+    await waitForQuiescent(TEST_UID, cid);
+    const after = await store.readConversationTaskState(TEST_UID, cid);
+    expect(judge).not.toHaveBeenCalled();
+    expect(after?.currentTaskId).toBe(opened?.currentTaskId);
+    expect(after?.routingDecisions?.some(d => d.kind === 'explicit_continuation')).toBe(true);
+    _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "New task." }]);
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "继续开发另一个系统" });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(judge).toHaveBeenCalledOnce();
   }, BUS_TEST_TIMEOUT_MS);
 
   it("leaves greetings untouched — the trivial gate opens nothing and writes no task state", async () => {

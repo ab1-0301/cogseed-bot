@@ -73,4 +73,3 @@ export function containsProtectedPathHint(userId: string, text: string): boolean
     || /(?:^|[\/\s"'=])recall(?:[\/\s"'\\]|$)/i.test(normalized)
     || /cognition-store\.json/i.test(normalized);
 }
-

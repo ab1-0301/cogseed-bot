@@ -270,6 +270,7 @@
         // 的版本号才能如实提示并按当前在用版重新展示差异。只搬运字段，不做判定。
         const versionConflict = result.versionConflict || (detail && detail.versionConflict);
         if (versionConflict) error.versionConflict = versionConflict;
+        if (detail) error.finalizeResult = result;
         if (result.state) error.state = result.state;
         throw error;
       }
@@ -1574,6 +1575,8 @@
       '确认过程中这条候选被改动过，当前内容可能已更新。请重新核对后再确认。'],
     recall_candidate_related_group_unavailable: ['cognition.candidate_error_related_group_unavailable',
       '这条建议当前没有可合并的多条旧内容，或所属整理任务暂时不能重新核对。内容没有改动，请刷新后按当前状态重试。'],
+    recall_candidate_old_content_plan: ['cognition.candidate_error_old_content_pending',
+      '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
     plan_needs_review: ['cognition.candidate_error_old_content_pending',
       '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
     plan_blocked: ['cognition.candidate_error_old_content_pending',
