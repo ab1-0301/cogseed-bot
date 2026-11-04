@@ -32,14 +32,15 @@ describe('明确保存到任务读取再暂停的完整链路', () => {
     const candidate = await createNightlyCandidateFixture(uid, { summary: '报告文件格式', judgment: '团队报告统一使用 Markdown 格式。',
       value: '后续报告沿用统一格式', suggestedType: 'fact', suggestedScope: 'general', suggestedAction: 'create', sourceRefs: [] });
     const invoke = vi.fn(async (channel: string, args: any) => {
-      if (channel === 'recall.candidates.finalize') return { ok: true, phase: 'new_saved',
+      // 无旧内容计划的候选确认统一走 promote；finalize 只保留给旧内容流程。
+      if (channel === 'recall.candidates.promote') return { ok: true,
         promotion: await candidates.promoteRecallCandidate(uid, args.candidateId, { actor: 'user' }) };
       return { ok: true };
     });
     const loaded = loadCognitionAssets({ candidates: [{ ...candidate, capabilities: { countsAsPending: true, canEdit: true, canPromote: true, canReject: true } }] }, { name: 'activity', candidateId: candidate.id }, { cogseed: { invoke } });
     loaded.ns.reload = async () => {};
     await loaded.ns.actions.adoptCandidate(candidate.id);
-    expect(invoke.mock.calls.filter(([channel]) => channel === 'recall.candidates.finalize')).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'recall.candidates.promote')).toHaveLength(1);
     const assetId = (await candidates.readRecallCandidate(uid, candidate.id)).promotedAssetId!;
     expect(assetId).toBeTruthy();
     const asset = await assets.readAbilityAsset(uid, assetId);

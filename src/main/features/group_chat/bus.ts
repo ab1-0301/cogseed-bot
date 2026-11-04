@@ -6166,6 +6166,11 @@ async function runActorTurnBody(
   let recallProfileBlock = '';
   let recallAnswerEvidence: OntologyAnswerEvidenceBundle | undefined;
   let recallTaskGoal = '';
+  let taskOntologyBlock = '';
+  let taskOntologyReadRefs: Array<{
+    moduleId: string; recordId: string; recordVersion: number;
+    kind: 'assertion' | 'rule'; sourceKind: 'user' | 'candidate' | 'legacy';
+  }> = [];
   // Commander-granted assets actually injected into a delegated turn, kept for
   // the same usage ledger the Commander injection uses (outcome 'dispatched').
   let dispatchedUsage: Array<{ assetId: string; assetVersion: string }> = [];
@@ -6259,6 +6264,30 @@ async function runActorTurnBody(
             // receipt 落库失败不阻断回合——只是这次不产生迁移凭证。
           }
         }
+        try {
+          const { buildTaskOntologyContext } = await import('../cognition/ontology/task-context');
+          const ontology = await buildTaskOntologyContext({
+            userId: uid,
+            taskText,
+            context: {
+              taskText,
+              ...(recallTaskGoal ? { purpose: recallTaskGoal } : {}),
+              agentId: actor.id,
+              ...(turnProjectId ? { projectId: turnProjectId } : {}),
+              ...(turnSpaceId ? { workspaceId: turnSpaceId } : {}),
+              ...(turnConversationKind ? { conversationKind: turnConversationKind } : {}),
+              ...(turnAttachmentMetadata.attachmentTypes.length
+                ? { fileKinds: turnAttachmentMetadata.attachmentTypes } : {}),
+            },
+            ...(recallTaskGoal ? { purpose: recallTaskGoal, topicQuery: recallTaskGoal } : {}),
+            injectedAssetIds: recallCitations.map(citation => citation.assetId),
+          });
+          taskOntologyBlock = ontology.promptBlock;
+          taskOntologyReadRefs = ontology.readRefs;
+          if (ontology.errorCode) log.warn(`task ontology context unavailable code=${ontology.errorCode} cid=${cid}`);
+        } catch (error) {
+          log.warn(`task ontology context failed cid=${cid}: ${(error as Error).message}`);
+        }
       } catch (error) {
         log.warn(`Recall prompt injection failed cid=${cid}: ${(error as Error).message}`);
       }
@@ -6311,6 +6340,20 @@ async function runActorTurnBody(
           systemPrompt = `${systemPrompt}\n\n${[recallAuthorizedBlock, recallProfileBlock].filter(Boolean).join('\n\n')}`;
         }
         if (catalogText) systemPrompt = `${systemPrompt}\n\n${catalogText}`;
+      }
+
+      // 本体背景是独立兄弟块：不进入 <asset-context>，也不进资产 citations /
+      // reuse refs。只有真正拼进 systemPrompt 后才登记本体读取回执。
+      if (taskOntologyBlock) {
+        systemPrompt = `${systemPrompt}\n\n${taskOntologyBlock}`;
+        if (taskOntologyReadRefs.length) {
+          try {
+            const { recordOntologyQueryReadReceipt } = await import('../cognition/ontology/query-receipt');
+            await recordOntologyQueryReadReceipt(uid, item.turnId, taskOntologyReadRefs);
+          } catch (error) {
+            log.warn(`task ontology read receipt failed cid=${cid}: ${(error as Error).message}`);
+          }
+        }
       }
 
       // 任务经验与资产目录并列追加，集合和过滤语义独立。

@@ -29,7 +29,7 @@ suite('真实模型两夜认知、本体与使用闭环', () => {
       create('expressed-preference', { kind: 'definition', moduleId: 'personal', name: '表达偏好', description: '用户明确表达的偏好正文，保留适用情境和例外', definitionKind: 'attribute', subjectTypes: ['person-type'], objectTypes: [], valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject' }),
       create('self', { kind: 'entity', moduleId: 'personal', typeId: 'person-type', name: '用户本人', description: '隔离验收的虚构用户，当前对话user发言者', aliases: [], identityStatus: 'confirmed' }),
     ] });
-    const capture = await import('../../src/main/features/recall/capture-service'); capture.startRecallCaptureOrchestrator()();
+    const capture = await import('../../src/main/features/recall/capture-service'); capture.startRecallCaptureOrchestrator();
     const { updateRecallCaptureSettings } = await import('../../src/main/features/recall/capture-settings');
     await updateRecallCaptureSettings(uid, { enabled: true, autoApproval: false, executionPolicy: 'nightly', nightlyStart: '02:00', nightlyEnd: '06:00' });
     const routing = await import('../../src/main/features/recall/capture-model-routing');

@@ -41,6 +41,12 @@ describe('single merged formation adjudication', () => {
     await assessFormationBatch('user-a', { ...changed, checkpoint });
     expect(run).toHaveBeenCalledTimes(2);
   });
+  it('accepts provider-echoed row excerpts without persisting them', async () => {
+    run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: rows().map(row => ({ ...row, excerpts: ['provider echo'] })) }), meta: {} } });
+    const result = await assessFormationBatch('user-a', input());
+    expect(result.assessments).toHaveLength(2);
+    expect(JSON.stringify(result)).not.toContain('provider echo');
+  });
   it('cannot repair a missing/duplicate verdict or manufacture user assent from assistant text', async () => {
     run.mockResolvedValue({ result: { text: JSON.stringify({ assessments: [rows()[0], rows()[0]] }), meta: {} } });
     await expect(assessFormationBatch('user-a', input())).rejects.toThrow();
@@ -50,6 +56,15 @@ describe('single merged formation adjudication', () => {
   it('does not establish new identity from truncated context or a target from another object/version', () => {
     expect(() => validateFormationComparison({ relation: 'new', reason: 'unseen' }, [], { ...coverage, truncated: true })).toThrow();
     expect(() => validateFormationComparison({ relation: 'changed', reason: 'dated owner change', targetAssetId: 'same-name-other-project', targetVersion: '1', targetQuote: 'owner' }, [], coverage)).toThrow();
+  });
+  it('matches provider-retyped target quotes modulo whitespace but still rejects paraphrase', () => {
+    const statement = '用户自2026年10月11日起确立长期表达偏好：在回答用户的复杂问题时，先直接给出结论。';
+    const target = { id: 'asset-a', version: '1', title: '表达偏好', statement, type: 'cognition' as const, scope: 'general', evidenceRefs: [] };
+    const retyped = '用户自 2026 年 10 月 11 日起确立长期表达偏好：在回答用户的复杂问题时，先直接给出结论。';
+    expect(() => validateFormationComparison({ relation: 'exception', targetAssetId: target.id, targetVersion: target.version,
+      targetQuote: retyped, reason: '保留默认并补充例外。' }, [target], coverage)).not.toThrow();
+    expect(() => validateFormationComparison({ relation: 'exception', targetAssetId: target.id, targetVersion: target.version,
+      targetQuote: '用户希望回答先给结论再说理由', reason: '改写不是原文。' }, [target], coverage)).toThrow('comparison target evidence unavailable');
   });
   it('uses the complete summary and every original evidence passage when the full day exceeds the formation budget', async () => {
     const text = sources[0].text + '\n' + '长篇讨论。'.repeat(40_000) + '\n最后更正：仍保留临时简报的例外。';

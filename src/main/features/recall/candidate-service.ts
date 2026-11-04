@@ -1685,6 +1685,8 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   if (input.proposalTarget === 'joint' && !input.ontologyFormation) throw new Error('joint suggestion requires ontology changes');
   if (input.proposalTarget === 'ontology' && (!input.ontologyFormation || (!input.ontologyFormation.actions.length && !input.ontologyFormation.blockedReasons.length) || input.targetAssetId
     || input.targetVersionUsed || input.ontologyFormation.refs.some(ref => ref.sharedBody))) throw new Error('invalid ontology-only suggestion');
+  if (input.proposalTarget === 'ontology' && input.oldContentPlan)
+    throw new Error('ontology-only suggestion cannot carry an old-content plan');
   const judgment = boundedCandidateStatement(input.judgment);
   // value 缺省取 judgment 全文，因此两者使用相同的长度上限。
   const value = boundedText(input.value, 'value', RECALL_TEXT_LIMITS.value, false, true);

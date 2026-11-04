@@ -44,8 +44,14 @@ export async function finalizeCandidate(userId: string, candidateId: string,
   mode: OldContentFinalizeMode = 'old_then_new',
   options: OldContentFinalizeOptions = {}): Promise<OldContentFinalizeResult> {
   const candidate = await readRecallCandidate(userId, candidateId);
-  if (!['pending_review', 'deferred'].includes(candidate.status))
+  const retryNewOnly = mode === 'new_only' && candidate.status === 'failed';
+  if (!['pending_review', 'deferred'].includes(candidate.status) && !retryNewOnly)
     throw new Error('candidate is not finalizable');
+  if (candidate.proposalTarget === 'ontology') {
+    throw Object.assign(new Error('ontology candidate must be confirmed through promote, not old-content finalize'), {
+      code: 'invalid_candidate_route',
+    });
+  }
   const planId = candidate.oldContentPlanId;
   let plan = planId ? await readOldContentPlan(userId, planId) : undefined;
   // A crash during the previous save leaves the plan `executing`; recover from
