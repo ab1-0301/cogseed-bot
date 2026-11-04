@@ -83,7 +83,7 @@ describe('cognition-assets snapshot and routing', () => {
   });
 
   it('routes the four views through one router', () => {
-    // 2026-11-03 第六阶段：个人本体父级下本体总览/我的认知/认知生长，设置单独成组。
+    // 2026-11-04：本体总览/我的认知/认知生长/资产设置四个并列入口，不设分组标题。
     // 默认落地待我处理;认知树是 overview 的视图投影(assetView='tree')。
     // 旧路由名(tree/organize/organize-settings/experiences)在 router.go 归一。
     expect(core).toContain("route: { name: 'overview'");

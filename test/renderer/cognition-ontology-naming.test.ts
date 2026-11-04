@@ -7,7 +7,7 @@ import { loadCognitionAssets } from './helpers/cognition-renderer';
 const rendererRoot = path.resolve(__dirname, '../../src/renderer');
 
 describe('Ontology navigation copy', () => {
-  it.each(['zh', 'en', 'ja', 'pt'] as const)('keeps localized ontology navigation in the personal ontology group (%s)', (locale) => {
+  it.each(['zh', 'en', 'ja', 'pt'] as const)('keeps localized ontology navigation in four parallel entries (%s)', (locale) => {
     const translations = JSON.parse(
       fs.readFileSync(path.join(rendererRoot, 'locales', `${locale}.json`), 'utf8'),
     ) as Record<string, string>;
@@ -17,8 +17,7 @@ describe('Ontology navigation copy', () => {
     const rendered = page.render();
 
     expect(rendered).toContain(translations['cognition.tab_ontology']);
-    expect(rendered).toContain(translations['cognition.personal_ontology_group']);
-    expect(rendered).toContain(translations['cognition.settings_group']);
+    expect(rendered).not.toContain('ca-tabs-group');
     for (const id of ['ontology', 'overview', 'activity', 'settings']) expect(rendered).toContain(`data-id="${id}"`);
     expect(rendered).not.toContain('data-id="tree"');
     expect(rendered).not.toContain('class="trunk-name"');

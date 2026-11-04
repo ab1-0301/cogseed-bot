@@ -3729,13 +3729,7 @@
     // 候选，一个收件箱数得全。
     const pendingCount = Number(NS.stats().pending || 0) + (Array.isArray(S.poCandidates) ? S.poCandidates.length : 0);
     const tabBodies = new Map();
-    let lastTabGroup = '';
     const tabsInner = NS.TABS.map((tab) => {
-      const group = tab.id === 'settings' ? 'settings' : 'personal';
-      const groupTitle = group !== lastTabGroup
-        ? `<div class="ca-tabs-group" role="presentation">${esc(T(group === 'settings' ? 'cognition.settings_group' : 'cognition.personal_ontology_group', group === 'settings' ? '设置' : '个人本体'))}</div>`
-        : '';
-      lastTabGroup = group;
       const active = !tab.disabled && activeTab === tab.id;
       const extra = tab.id === 'overview' ? ' data-cognition-page-link="assets"' : (tab.id === 'activity' ? ' data-cognition-page-link="captures"' : '');
       // tab 只留标题，描述小字与 title 悬浮注释删除。
@@ -3743,7 +3737,7 @@
       const badge = tab.id === 'activity' && pendingCount ? `<span class="bdg">${pendingCount}</span>` : '';
       const content = `<strong>${esc(T(tab.titleKey, tab.title))}</strong>${badge}`;
       tabBodies.set(tab.id, content);
-      return `${groupTitle}<div class="ca-tab${active ? ' is-on' : ''}${tab.disabled ? ' is-disabled' : ''}" data-act="tab" data-id="${tab.id}"${extra} ${tab.disabled ? `role="button" aria-disabled="true" tabindex="-1" title="${esc(T('cognition.tree_coming_soon', '敬请期待'))}"` : roleBtn()}>${content}</div>`;
+      return `<div class="ca-tab${active ? ' is-on' : ''}${tab.disabled ? ' is-disabled' : ''}" data-act="tab" data-id="${tab.id}"${extra} ${tab.disabled ? `role="button" aria-disabled="true" tabindex="-1" title="${esc(T('cognition.tree_coming_soon', '敬请期待'))}"` : roleBtn()}>${content}</div>`;
     }).join('');
     let body = '';
     if (NS.isRouteLoading()) {

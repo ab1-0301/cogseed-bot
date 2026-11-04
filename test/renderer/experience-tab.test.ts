@@ -55,7 +55,7 @@ describe('经验入口：「我的认知」下的分类档（specs/017 整改一
   it('顶层页签是五个（无「经验」），经验收编为「我的认知」分类档；旧深链 name:experiences 归一化', () => {
     const html = renderCognition({ name: 'experiences' }, { experiences: loadedExperiences([]) });
     const ids = [...html.matchAll(/class="ca-tab[^"]*" data-act="tab" data-id="([a-z-]+)"/g)].map((m) => m[1]);
-    // 2026-11-03 认知资产壳：个人本体下本体总览/我的认知/认知生长，设置单独成组。
+    // 2026-11-04：四个并列入口（本体总览/我的认知/认知生长/资产设置），不设分组标题。
     // 旧「待我处理」整页已并入系统活动，不再单列导航。
     expect(ids).toEqual(['ontology', 'overview', 'activity', 'settings']);
     expect(html).not.toContain('data-act="tab" data-id="experiences"');

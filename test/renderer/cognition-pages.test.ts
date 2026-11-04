@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 // 2026-10-07 旧模块 personal-ontology.js 随停驻页退役删除——同名懒加载组只余
 // personal-context-review.js，手动沉淀模块已下线。
 // ─────────────────────────────────────────────────────────────────────────────
-describe('cognition-assets 四页签结构(个人本体分组)', () => {
+describe('cognition-assets 四页签结构(并列入口)', () => {
   const core2 = readFileSync(resolve(__dirname, '../../src/renderer/modules/cognition-assets/core.js'), 'utf8');
   const views2 = readFileSync(resolve(__dirname, '../../src/renderer/modules/cognition-assets/views.js'), 'utf8');
   const html2 = readFileSync(resolve(__dirname, '../../src/renderer/index.html'), 'utf8');
@@ -24,17 +24,16 @@ describe('cognition-assets 四页签结构(个人本体分组)', () => {
     return tabs;
   }
 
-  it('TABS 以个人本体为父级分组，顺序固定', () => {
-    // 2026-11-03 第六阶段：个人本体下先「本体总览」，再「我的认知」「认知生长」；
-    // 资产设置单独成组。旧 tree 路由仍归一到我的认知，但不再占页签位置。
+  it('TABS 保持四个并列入口，顺序固定', () => {
+    // 2026-11-04：本体与我的认知是并列知识层，不再设「个人本体」父级分组。
+    // 旧 tree 路由仍归一到我的认知，但不再占页签位置。
     const tabs = parseTabs(core2);
     expect(tabs.map((t) => t.id)).toEqual(['ontology', 'overview', 'activity', 'settings']);
     expect(tabs.map((t) => t.titleKey)).toEqual([
       'cognition.tab_ontology', 'cognition.tab_overview',
       'cognition.tab_activity', 'cognition.tab_settings',
     ]);
-    expect(views2).toContain("cognition.personal_ontology_group");
-    expect(views2).toContain("cognition.settings_group");
+    expect(views2).not.toContain('ca-tabs-group');
   });
 
   it('默认路由是我的认知，旧树深链归一且详情键保留', () => {
