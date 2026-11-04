@@ -314,7 +314,7 @@ written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
 - **ID**: `CONN-PV-003`
 - **Status**: `Proposed`; code-owner approval remains pending.
 - **Scope**: Usage popups for Tencent Meeting, 163 Mail, Enterprise Mail, QQ Mail, WPS, WeCom,
-  Tencent Docs, Tencent Survey, DingTalk and Feishu. Replaces the full-page entry in `CONN-PV-001`. Other providers retain existing behavior.
+  Tencent Docs, Tencent Survey, DingTalk and Feishu. Proposed extension: Apple Reminders and Apple Notes reuse this same popup for optional local installation and permissions. Replaces the full-page entry in `CONN-PV-001`. Other providers retain existing behavior.
 - **Allowed boundary**: A stretched native card title button opens the usage popup without changing
   the current page. Content includes identity, capability description, live status/account,
   conversation enable switch, three examples, authorization/runtime recovery and collapsed setup
@@ -324,6 +324,7 @@ written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
   the existing shared form dialog, then return to the popup with live connection state.
   The connected primary action opens a new conversation with empty text. Disable keeps the connection;
   disconnect still uses the existing confirmation and connector-removal flow.
+- **Apple guidance extension (Proposed)**: Missing local dependencies replace the card's blocked connect action with an installation/permissions entry into this popup. Its existing setup accordion opens initially and uses shared buttons for official installation and permission documentation. Links use the existing validated external-URL IPC; no automatic installation, permission mutation, new shell or keyboard behavior. Apple entries retain two localized examples and macOS-only gates.
 - **Required shared seams**: `uiModal`, `uiButton`, `uiIconButton`, `uiSwitch`, `uiStatusPill`,
   `uiAccordion`, existing connector task selection and recovery APIs, icons, i18n and tokens.
   No new modal shell, keyboard trap, IPC channel or raw-control baseline increase.

@@ -76,7 +76,7 @@ import type {
   OrchestrationLedgerInput,
   StateFile,
 } from "./state";
-import { maxToolLoopsForActorTurn } from "./actor-budgets";
+import { resolveTurnExecutionPolicy, normalizeRunTimings } from "./turn-execution-policy";
 import {
   GroupMessage,
   appendVisible,
@@ -2836,6 +2836,8 @@ export interface EnqueueParams {
    * taxonomy only; the rendered text still controls failure actions/UI. */
   failure_kind?: GroupMessageFailureKind;
   failure_code?: string;
+  /** Host-owned terminal status, including explicit user cancellation. */
+  terminal_status?: GroupMessage['terminal_status'];
   /** Durable host action id used to make retry/continuation enqueue idempotent. */
   actionRequestId?: string;
   /** Host-owned deterministic id for crash-recoverable submissions. */
@@ -3758,6 +3760,7 @@ async function _enqueueBody(
       : {}),
     ...(params.failure_kind ? { failure_kind: params.failure_kind } : {}),
     ...(params.failure_code ? { failure_code: params.failure_code } : {}),
+    ...(params.terminal_status ? { terminal_status: params.terminal_status } : {}),
     ...(params.actionRequestId ? { action_request_id: params.actionRequestId } : {}),
     ...(params.model_text && params.model_text.trim()
       ? { model_text: params.model_text }
@@ -7127,7 +7130,9 @@ async function runActorTurnBody(
       coordinatorLease?.stop();
     };
     try {
-      const actorMaxToolLoops = maxToolLoopsForActorTurn(actor.kind);
+      const turnExecutionPolicy = resolveTurnExecutionPolicy(
+        actor.kind, item.fromActorId === USER_ID ? item.sourceMessageText : undefined,
+      );
       const creatorPolicyPromise = turnAgentSpec?.creator_binding && actor.kind === 'agent'
         ? getAgentDispatchPolicy(uid, actor.id)
         : null;
@@ -7366,9 +7371,7 @@ async function runActorTurnBody(
           skillBuffer.recordInvoked(id, sys, trig),
         cacheRetention: "short",
         abortSignal: w.abortController.signal,
-        ...(actorMaxToolLoops != null
-          ? { maxToolLoops: actorMaxToolLoops }
-          : {}),
+        ...turnExecutionPolicy,
         ...(creatorExecutionOptions
           ? {
             toolAccess: creatorExecutionOptions.toolAccess,
@@ -8345,6 +8348,12 @@ async function runActorTurnBody(
           ? (agentRunTimingData.usage as Record<string, unknown>)
           : undefined;
       const usageOut: NonNullable<GroupMessageMetrics["usage"]> = {};
+      if (typeof usageIn?.totalInputTokens === "number")
+        usageOut.totalInputTokens = usageIn.totalInputTokens;
+      for (const key of ['requestedModel', 'reportedModel'] as const) {
+        const value = usageIn?.[key];
+        if (typeof value === 'string' && /^[A-Za-z0-9._:/@+\-]{1,160}$/.test(value)) usageOut[key] = value;
+      }
       if (typeof usageIn?.inputTokens === "number")
         usageOut.inputTokens = usageIn.inputTokens;
       if (typeof usageIn?.outputTokens === "number")
@@ -8362,6 +8371,7 @@ async function runActorTurnBody(
         >["lastCallUsage"];
       }
       const toolCalls = Number(agentRunTimingData.tool_calls);
+      const timings = normalizeRunTimings(agentRunTimingData);
       replyMetrics = {
         startedAt,
         firstTokenAt:
@@ -8370,6 +8380,7 @@ async function runActorTurnBody(
             : null,
         completedAt,
         ...(Object.keys(usageOut).length ? { usage: usageOut } : {}),
+        ...(timings ? { timings } : {}),
         ...(Number.isFinite(toolCalls) && toolCalls > 0
           ? { toolCalls }
           : {}),
@@ -8422,6 +8433,7 @@ async function runActorTurnBody(
       cid,
       fromActorId: actor.id,
       text: outcome.text,
+      ...(aborted ? { terminal_status: 'cancelled' as const } : {}),
       ...(outcome.failureKind ? { failure_kind: outcome.failureKind } : {}),
       ...(outcome.failureCode ? { failure_code: outcome.failureCode } : {}),
       ...(outcome.form ? { form: outcome.form } : {}),
@@ -12059,7 +12071,8 @@ async function hostRouteTaskTurn(
   // (greetings/status/emoji) with zero model calls and zero KStar writes;
   // everything else goes to the model judgement which decides is_task AND
   // continuation in one call with full conversation context.
-  const { isObviouslyTrivial, isClosingIntent, isAnswerLikeConfirmation } = await import('../kstar/task-intent');
+  const { isObviouslyTrivial, isClosingIntent, isAnswerLikeConfirmation, isExplicitTaskContinuation } = await import('../kstar/task-intent');
+  if (signal?.aborted) return { openedTask: false };
   const recordRouting = async (
     decision: import('../kstar/requirement-types').KstarRoutingDecision,
     options?: { requireExistingState?: boolean },
@@ -12164,6 +12177,15 @@ async function hostRouteTaskTurn(
     const openRequirement = lifecycle.requirement && lifecycle.requirement.status === 'open'
       ? { requirementId: lifecycle.requirement.id, goalText: lifecycle.requirement.goalText }
       : undefined;
+    if (signal?.aborted) return { openedTask: false };
+    if (openRequirement && isExplicitTaskContinuation(messageText)) {
+      await recordRouting({
+        at: nowIso(), kind: 'explicit_continuation', isTask: true, continuation: true,
+        reason: 'explicit continuation of an existing open requirement',
+        ...(sourceMessageId ? { sourceMessageId } : {}),
+      }, { requireExistingState: true });
+      return { openedTask: false };
+    }
     const outcome = await judgeModelRouting(uid, cid, messageText, openRequirement, signal);
     if (signal?.aborted || outcome.status === 'cancelled') return { openedTask: false };
     if (outcome.status === 'unavailable') {

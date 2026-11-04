@@ -198,6 +198,7 @@ describe('chat-stream module', () => {
     g.setInterval = () => 0;
     g.clearInterval = () => {};
     g.createLogger = () => ({ info() {}, warn(...a: unknown[]) { console.warn('[chat-stream]', ...a); }, error() {} });
+    g.window.conversationMetrics = require('../../src/renderer/modules/conversation-metrics.js');
     await import('../../src/renderer/modules/chat-stream.js');
   });
 
@@ -730,6 +731,71 @@ describe('chat-stream module', () => {
     } finally {
       delete g.requestAnimationFrame;
     }
+  });
+
+  it('cache accounting: live usage badges include cache writes and use the shared precise percentage', () => {
+    handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
+    const usageRow = (id: string, payload: unknown) => {
+      handle({ type: 'chat.item', turnId: 'T1', itemId: id, kind: 'usage', status: 'completed', payload });
+      return bodyOf(inserts[0].node).children.find((c) => c.dataset.csItem === id)!;
+    };
+    expect(usageRow('below', { inputTokens: 50, cacheReadTokens: 50, cacheWriteTokens: 100 }).innerHTML).not.toContain('%');
+    expect(usageRow('half', { inputTokens: 50, cacheReadTokens: 100, cacheWriteTokens: 50 }).innerHTML).toContain('缓存 50%');
+    const almost = usageRow('almost', { inputTokens: 1, cacheReadTokens: 9999, cacheWriteTokens: 0 }).innerHTML;
+    expect(almost).toContain('缓存 99.99%');
+    expect(almost).not.toContain('缓存 100%');
+  });
+
+  it('cache accounting: live updates remove stale ratios and show observed partial input as a lower bound', () => {
+    handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
+    const update = (payload: unknown) => handle({ type: 'chat.item', turnId: 'T1', itemId: 'usage', kind: 'usage', status: 'completed', payload });
+    update({ inputTokens: 50, outputTokens: 10, cacheReadTokens: 100, cacheWriteTokens: 0 });
+    const row = bodyOf(inserts[0].node).children.find((c) => c.dataset.csItem === 'usage')!;
+    expect(row.innerHTML).toContain('缓存 67%');
+    update({ inputTokens: 50, outputTokens: 10, cacheReadTokens: 100 });
+    expect(row.innerHTML).toContain('↑≥150');
+    expect(row.innerHTML).not.toContain('%');
+    expect(row.innerHTML).not.toContain('缓存写');
+    update({ inputTokens: 100 });
+    expect(row.innerHTML).toContain('↑≥100');
+    expect(row.innerHTML).toContain('↓—');
+    expect(row.innerHTML).not.toContain('缓存读');
+    update({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    expect(row.innerHTML).toContain('↑0');
+    expect(row.innerHTML).toContain('↓0');
+    update({});
+    expect(row.innerHTML).toBe('');
+  });
+
+  it('authoritative complete input: live raw total supports the badge without a fabricated breakdown, then clears missing read', () => {
+    handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
+    const update = (payload: unknown) => handle({ type: 'chat.item', turnId: 'T1', itemId: 'usage', kind: 'usage', status: 'completed', payload });
+    update({ totalInputTokens: 200, cacheReadTokens: 120, outputTokens: 10, estimatedCost: 5 });
+    const row = bodyOf(inserts[0].node).children.find((c) => c.dataset.csItem === 'usage')!;
+    expect(row.innerHTML).toContain('↑200');
+    expect(row.innerHTML).toContain('缓存 60%');
+    expect(row.innerHTML).not.toContain('裸输入');
+    expect(row.innerHTML).not.toContain('缓存写');
+    expect(row.innerHTML).not.toContain('≈$');
+    update({ totalInputTokens: 200, outputTokens: 10 });
+    expect(row.innerHTML).toContain('↑200');
+    expect(row.innerHTML).not.toContain('%');
+    update({ totalInputTokens: 200, inputTokens: 50, cacheReadTokens: 120, outputTokens: 10 });
+    expect(row.innerHTML).toContain('↑200');
+    expect(row.innerHTML).toContain('缓存 60%');
+  });
+
+  it('recovered SDK input: live usage preserves 80% but omits fresh/write and estimates', () => {
+    handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
+    handle({ type: 'chat.item', turnId: 'T1', itemId: 'usage', kind: 'usage', status: 'completed', payload: {
+      inputTokens: 100, totalInputTokens: 100, cacheReadTokens: 80, outputTokens: 10, estimatedCost: 5,
+    } });
+    const row = bodyOf(inserts[0].node).children.find((c) => c.dataset.csItem === 'usage')!;
+    expect(row.innerHTML).toContain('↑100');
+    expect(row.innerHTML).toContain('缓存 80%');
+    expect(row.innerHTML).not.toContain('裸输入');
+    expect(row.innerHTML).not.toContain('缓存写');
+    expect(row.innerHTML).not.toContain('≈$');
   });
 
   it('usage 行渲染并含上下文告警，diff 行渲染增删统计与着色行', () => {

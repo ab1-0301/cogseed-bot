@@ -1,4 +1,12 @@
 {
+  "connectors.apple.setup": "安装与权限",
+  "connectors.setup.install_tool": "打开安装页面",
+  "connectors.apple.reminders.examples.query": "查看今天到期且未完成的提醒事项",
+  "connectors.apple.reminders.examples.create": "提醒我明天上午九点回顾本周计划",
+  "connectors.apple.notes.examples.query": "查找关于项目计划的备忘录",
+  "connectors.apple.notes.examples.create": "新建一篇标题为本周计划的备忘录，包含空白提纲",
+  "connectors.apple.macos_only": "仅支持 macOS",
+  "connectors.apple.dependency_missing": "未找到所需本地工具。请按连接器详情中的指引安装，再重新打开此页面。",
   "chat.stream_waiting_input": "等待确认",
   "transcript.glossary.confirm.failed": "确认未提交成功，请重试。",
   "account.benefit_available": "可用",

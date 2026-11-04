@@ -1233,6 +1233,9 @@ function _settingsCustomProviderModalStatus(kind, text) {
 
 const _MODEL_FORM_INPUT_TYPES = ['text', 'image', 'video', 'pdf'];
 const _MODEL_FORM_CAPABILITIES = ['structured_output', 'native_web_search', 'system_message'];
+// Persist endpoint transport declarations without exposing extra form controls.
+const _MODEL_TRANSPORT_CAPABILITIES = ['prompt_cache_key', 'session_affinity', 'prompt_cache_retention_24h'];
+const _MODEL_STORED_CAPABILITIES = [..._MODEL_FORM_CAPABILITIES, ..._MODEL_TRANSPORT_CAPABILITIES];
 const _MODEL_FORM_MAX_LEVELS = 8;
 const _MODEL_FORM_MAX_LEVEL_LENGTH = 40;
 
@@ -1266,7 +1269,7 @@ function _settingsNormalizeCustomProviderModel(input) {
   const capabilities = [];
   for (const raw of Array.isArray(input?.capabilities) ? input.capabilities : []) {
     const token = String(raw || '').trim().toLowerCase();
-    if (_MODEL_FORM_CAPABILITIES.includes(token) && !capabilities.includes(token)) capabilities.push(token);
+    if (_MODEL_STORED_CAPABILITIES.includes(token) && !capabilities.includes(token)) capabilities.push(token);
   }
   const reasoningLevels = [];
   for (const raw of Array.isArray(input?.reasoningLevels) ? input.reasoningLevels : []) {
@@ -2258,7 +2261,7 @@ async function _settingsOpenCustomProviderFetchModels(provider) {
         ? meta.input.filter((token) => _MODEL_FORM_INPUT_TYPES.includes(token))
         : [];
       const declaredCapabilities = Array.isArray(meta.capabilities)
-        ? meta.capabilities.filter((token) => _MODEL_FORM_CAPABILITIES.includes(token))
+        ? meta.capabilities.filter((token) => _MODEL_STORED_CAPABILITIES.includes(token))
         : [];
       const normalized = _settingsNormalizeCustomProviderModel({
         id,
@@ -2729,6 +2732,14 @@ function _settingsOpenCustomProviderModelEditor(provider, model = null, options 
 }
 
 async function _settingsSaveCustomProviderModel(provider, previousModelId, input) {
+  // The visible checkbox group replaces only editable capabilities. Preserve
+  // confirmed transport metadata from the original model, including on rename.
+  const previous = _settingsCustomProviderModels(provider).find((model) => model.id === previousModelId);
+  const transport = Array.isArray(previous?.capabilities)
+    ? previous.capabilities.filter((token) => _MODEL_TRANSPORT_CAPABILITIES.includes(token)) : [];
+  if (transport.length && Array.isArray(input?.capabilities)) {
+    input = { ...input, capabilities: [...input.capabilities, ...transport] };
+  }
   const normalized = _settingsNormalizeCustomProviderModel(input);
   if (!normalized.ok) {
     _settingsCustomProviderModalStatus('error', normalized.error);

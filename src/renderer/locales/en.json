@@ -1,4 +1,12 @@
 {
+  "connectors.apple.setup": "Installation and permissions",
+  "connectors.setup.install_tool": "Open installation page",
+  "connectors.apple.reminders.examples.query": "Show my incomplete reminders due today",
+  "connectors.apple.reminders.examples.create": "Remind me to review my weekly plan tomorrow at 9 AM",
+  "connectors.apple.notes.examples.query": "Find my notes about project planning",
+  "connectors.apple.notes.examples.create": "Create a note titled Weekly Plan with a blank outline",
+  "connectors.apple.macos_only": "Available on macOS only",
+  "connectors.apple.dependency_missing": "Required local tool not found. Follow the setup instructions in connector details, then reopen this page.",
   "chat.stream_waiting_input": "Awaiting confirmation",
   "transcript.glossary.confirm.failed": "Confirmation failed. Please retry.",
   "account.benefit_available": "Available",

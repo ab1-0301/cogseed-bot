@@ -1,4 +1,12 @@
 {
+  "connectors.apple.setup": "Instalação e permissões",
+  "connectors.setup.install_tool": "Abrir página de instalação",
+  "connectors.apple.reminders.examples.query": "Mostre meus lembretes incompletos com prazo para hoje",
+  "connectors.apple.reminders.examples.create": "Lembre-me de revisar meu plano semanal amanhã às 9h",
+  "connectors.apple.notes.examples.query": "Encontre minhas notas sobre planejamento de projetos",
+  "connectors.apple.notes.examples.create": "Crie uma nota chamada Plano Semanal com um esboço em branco",
+  "connectors.apple.macos_only": "Disponível apenas no macOS",
+  "connectors.apple.dependency_missing": "Ferramenta local necessária não encontrada. Siga as instruções nos detalhes do conector e reabra esta página.",
   "chat.stream_waiting_input": "Aguardando confirmação",
   "transcript.glossary.confirm.failed": "Falha ao confirmar. Tente novamente.",
   "account.benefit_available": "Disponível",

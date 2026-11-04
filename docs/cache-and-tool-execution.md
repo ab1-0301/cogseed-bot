@@ -1,0 +1,27 @@
+# Cache accounting and bounded tool execution
+
+Cache statistics describe provider-reported input tokens. They do not measure the fraction of requests that hit cache or guarantee a latency or cost reduction.
+
+## Usage and cache policy
+
+When authoritative counts exist, the cache-read ratio is `cacheReadTokens / totalInputTokens`. Total input includes uncached input and cache reads/creation. Missing or invalid provider values stay absent; they are not converted to confirmed cache misses. Repeated cumulative stream usage replaces prior values. Per-run totals measure consumption; `lastCallUsage` describes the last returned request rather than summing repeated history into a context-size estimate.
+
+Runtime metrics schema version 2 uses `input_tokens` for total input. Older rows with different semantics must not be combined without normalization. Provider totals can include other categories and are not rewritten to force arithmetic equality.
+
+Custom compatible providers use declared transport capabilities for prompt-cache keys, session affinity and 24-hour retention. Model names and generic retention parameters are not proof of support. Optional diagnostics record counts and prefix hashes without prompts, arguments or credentials.
+
+## Prompt and session stability
+
+The durable transcript is an append-only prefix with the current request last. Volatile request controls remain scoped to the current request and are not persisted as user messages. Bounded in-memory foreground snapshots can retain earlier transport context while scope and input headroom permit. Archival, visibility/authority changes and headroom invalidate optional retention; an overflow can shed optional snapshots without replaying tools or changing the durable transcript.
+
+## Tool execution and stopping
+
+Independent supported read-only calls can share a bounded execution pool. Writes, shell, skills, connector calls and delegation remain barriers; results and emitted events preserve model order. Connector discovery reuses the existing live schema cache and preserves user tool selection.
+
+Explicit per-turn tool-call budgets count actual executions across batches. Denied, unknown or skipped proposals do not spend execution slots; failed executions do. At the cap, remaining proposed calls receive paired skipped results. This cap limits tool executions, not model input tokens or overall cost.
+
+At exhaustion, Core permits one tool-free summary request with at most 1,200 output tokens. It explains observed completed work, missing work and a next step. Empty, truncated, tool-using or failed summaries fall back to the deterministic receipt. The final reason remains `tool_call_limit`, which the host treats as an incomplete runtime result. There is no further tool loop or summary retry. A tool explicitly ending the turn retains precedence when no budget-skipped work remains.
+
+Cancellation takes precedence over summary text. Returned summary consumption is still counted when cancellation suppresses its output. Permission requests are closed by request ID on cancellation, and the persisted cancellation status remains cancelled when projected back into the conversation.
+
+Failure-loop protection distinguishes retryable tool failures from permission denials, cancellation and successful domain observations. These boundaries do not authorize retries, bypass approval or prove business completion. Completion requires actual tool receipts and any task-specific verification.

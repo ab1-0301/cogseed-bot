@@ -65,6 +65,8 @@ export type CompletionResult = {
   stopReason: StopReason;
   usage: Usage;
   model: string;
+  /** Endpoint-reported identifier, separate from the requested route alias. */
+  reportedModel?: string;
 };
 
 /**

@@ -23,6 +23,7 @@ const streamProbe = vi.hoisted(() => ({
   readOnlyRoots: [] as string[][],
   dispatchResults: [] as string[],
   maxToolLoops: [] as Array<number | undefined>,
+  turnPolicies: [] as any[],
   toolAccesses: [] as Array<string | undefined>,
   idleTimeouts: [] as Array<number | undefined>,
   streamIdleTimeouts: [] as Array<number | undefined>,
@@ -48,6 +49,7 @@ vi.mock('../../../../src/main/features/recall/context-projection', () => ({
 
 vi.mock('../../../../src/main/model/client', () => ({
   async *streamChatWithModel(_opts: any) {
+    streamProbe.turnPolicies.push({ maxToolCalls: _opts.maxToolCalls, toolDenylist: _opts.toolDenylist, suppressExecutionPlanInstructions: _opts.suppressExecutionPlanInstructions });
     streamProbe.messages.push(String(_opts?.message || ''));
     streamProbe.systemPrompts.push(String(_opts?.systemPrompt || ''));
     streamProbe.modelOverrides.push(_opts?.modelOverride);
@@ -212,6 +214,18 @@ vi.mock('../../../../src/main/model/client', () => ({
         },
       };
       yield { type: 'final', text: 'compaction recorded' };
+      yield { type: 'done' };
+      return;
+    }
+    if (String(_opts?.message || '').includes('COMPLETE_INPUT_EVENT_TEST')) {
+      yield { type: 'event', event: { stream: 'agent_run_result', data: {
+        duration_ms: 100, usage: {
+          totalInputTokens: 200, cacheReadTokens: 120, outputTokens: 10,
+          requestedModel: 'requested-alias', reportedModel: 'provider/model@v1',
+          lastCallUsage: { totalInputTokens: 80, cacheReadTokens: 60 },
+        },
+      } } };
+      yield { type: 'final', text: 'usage recorded' };
       yield { type: 'done' };
       return;
     }
@@ -399,6 +413,7 @@ beforeEach(async () => {
   streamProbe.readOnlyRoots.length = 0;
   streamProbe.dispatchResults.length = 0;
   streamProbe.maxToolLoops.length = 0;
+  streamProbe.turnPolicies.length = 0;
   streamProbe.toolAccesses.length = 0;
   streamProbe.idleTimeouts.length = 0;
   streamProbe.streamIdleTimeouts.length = 0;
@@ -1261,6 +1276,32 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     expect(events.some((e) => e.type === 'process' && e.data?.event?.stream === 'runtime')).toBe(true);
   });
 
+  it('forwards current user constraints into the model turn', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    await bus.enqueue({ uid: TEST_UID, cid: 'cid-explicit-tool-budget', fromActorId: 'user', text: '仅修登录空值错误，最多5次工具调用，不用计划工具' });
+    await waitForQuiescent(TEST_UID, 'cid-explicit-tool-budget');
+    expect(streamProbe.maxToolLoops).toContain(24);
+    expect(streamProbe.turnPolicies).toContainEqual({ maxToolCalls: 5, toolDenylist: ['manage_execution_plan'], suppressExecutionPlanInstructions: true });
+    await bus.enqueue({ uid: TEST_UID, cid: 'cid-explicit-tool-budget', fromActorId: 'user', text: '下一项开发一个仓库管理系统' });
+    await waitForQuiescent(TEST_UID, 'cid-explicit-tool-budget');
+    expect(streamProbe.maxToolLoops.at(-1)).toBe(120);
+    expect(streamProbe.turnPolicies.at(-1)).toEqual({ maxToolCalls: undefined, toolDenylist: undefined, suppressExecutionPlanInstructions: undefined });
+  });
+
+  it('authoritative complete input: persists raw total, nested pressure and bounded model observations in history', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const paths = await import('../../../../src/main/paths');
+    const cid = 'cid-complete-input';
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: 'COMPLETE_INPUT_EVENT_TEST' });
+    await waitForQuiescent(TEST_UID, cid);
+    const lines = fs.readFileSync(path.join(paths.userChatsDir(TEST_UID), `${cid}.jsonl`), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(findCommanderReply(lines)?.metrics?.usage).toEqual({
+      totalInputTokens: 200, cacheReadTokens: 120, outputTokens: 10,
+      requestedModel: 'requested-alias', reportedModel: 'provider/model@v1',
+      lastCallUsage: { totalInputTokens: 80, cacheReadTokens: 60 },
+    });
+  });
+
   it('persists phase timing attribution in the final runtime process item', async () => {
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const paths = await import('../../../../src/main/paths');
@@ -1273,6 +1314,7 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     const mainFile = path.join(paths.userChatsDir(TEST_UID), `${cid}.jsonl`);
     const lines = fs.readFileSync(mainFile, 'utf-8').trim().split('\n').map((line) => JSON.parse(line));
     const reply = findCommanderReply(lines);
+    expect(reply?.metrics?.timings).toEqual({ providerMs: 40, toolMs: 20, compactionMs: 10, retryWaitMs: 5, otherMs: 3 });
     const runtime = reply?.process?.find((item: any) => item?.event?.stream === 'runtime');
     expect(runtime?.event?.data).toMatchObject({
       duration_ms: expect.any(Number),
