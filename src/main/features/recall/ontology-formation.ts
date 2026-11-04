@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { checkedStockOrganizationRevision } from './stock-organization-provenance';
 import { z } from 'zod';
 import { withCognitionSourceDependency } from '../cognition_bridge';
-import { applyOntologyCommand, moduleCanUse, validateOntologyCommand, type OntologyAction } from '../cognition/ontology/commands';
-import { boundedJson, emptyOntologyDocument, OntologyError, validateOntologyId, validateOntologyRecord, type OntologyDocument, type OntologyRecord } from '../cognition/ontology/model';
+import { applyOntologyCommand, intervalsOverlap, moduleCanUse, sameValue, validateOntologyCommand, type OntologyAction } from '../cognition/ontology/commands';
+import { boundedJson, emptyOntologyDocument, isCalendarDate, OntologyError, validateOntologyId, validateOntologyRecord, type OntologyAssertion, type OntologyDocument, type OntologyRecord, type OntologyValue } from '../cognition/ontology/model';
 import { readOntologyDocument } from '../cognition/ontology/service';
 import { normalizeAbilityAssetOntologyRefs, type CanonicalAbilityAssetOntologyRef } from './ontology-refs';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
@@ -69,6 +69,67 @@ function reuseStructures(doc: OntologyDocument, actions: OntologyAction[], refs:
 }
 function commandId(candidateId: string, value: unknown): string {
   return 'formation-' + createHash('sha256').update(JSON.stringify([candidateId, value])).digest('hex').slice(0, 32);
+}
+/** A model sometimes states a dated fact update as a parallel open assertion
+ * instead of superseding the standing one. When that create trips the command
+ * layer's single-valued conflict against exactly one active fact, the host
+ * rewrites it into a dated change on that fact; ambiguous, undated or
+ * multi-conflict proposals stay blocked for explicit review. */
+function supersedeConflictingAssertionCreates(doc: OntologyDocument, actions: OntologyAction[], refs: CanonicalAbilityAssetOntologyRef[]): OntologyAction[] {
+  const redirects = new Map<string, string>();
+  const claimed = new Set<string>();
+  const rewritten: OntologyAction[] = [];
+  for (const action of actions) {
+    if (action.intent !== 'create' || !action.recordId || String(action.record.kind) !== 'assertion') { rewritten.push(action); continue; }
+    const record = action.record as Record<string, unknown>;
+    const validity = (record.validity ?? {}) as Record<string, unknown>;
+    const from = validity.from, until = validity.until;
+    const { definitionId, moduleId, subjectId, object } = record;
+    if (typeof from !== 'string' || !from || (until !== null && typeof until !== 'string')
+      || typeof definitionId !== 'string' || typeof moduleId !== 'string' || typeof subjectId !== 'string'
+      || !object || typeof object !== 'object') { rewritten.push(action); continue; }
+    const definition = doc.records[definitionId];
+    if (!definition || definition.kind !== 'definition' || definition.status !== 'active' || definition.moduleId !== moduleId
+      || definition.definitionKind === 'type' || definition.cardinality !== 'one') { rewritten.push(action); continue; }
+    const anchorSubject = definition.cardinalityAnchor !== 'object';
+    const conflicts = Object.values(doc.records).filter((other): other is OntologyAssertion => {
+      if (other.kind !== 'assertion' || other.status !== 'active' || other.id === action.recordId) return false;
+      if (other.moduleId !== moduleId || other.definitionId !== definitionId) return false;
+      const slot = anchorSubject ? other.subjectId === subjectId : sameValue(other.object, object);
+      const different = anchorSubject ? !sameValue(other.object, object) : other.subjectId !== subjectId;
+      return slot && different && intervalsOverlap({ validity: { from, until: until as string | null } }, other);
+    });
+    if (conflicts.length !== 1 || claimed.has(conflicts[0].id)) { rewritten.push(action); continue; }
+    const existing = conflicts[0];
+    // Mirror the change validation so the rewrite never degrades into another blocked reason.
+    if (!isCalendarDate(from, existing.validity.precision)
+      || (existing.validity.from !== null && from <= existing.validity.from)
+      || (existing.validity.until !== null && from >= existing.validity.until)) { rewritten.push(action); continue; }
+    claimed.add(existing.id);
+    redirects.set(action.recordId, existing.id);
+    const certainty = record.certainty;
+    rewritten.push({ intent: 'change', recordId: existing.id, expectedVersion: existing.version, effectiveFrom: from,
+      object: object as OntologyValue, subjectId,
+      ...(certainty === 'confirmed' || certainty === 'inferred' || certainty === 'unknown' ? { certainty } : {}),
+      sourceLabel: action.sourceLabel });
+  }
+  if (!redirects.size) return rewritten;
+  const rewrite = (value: unknown, key = ''): unknown => {
+    if (typeof value === 'string') return referenceKeys.has(key) ? redirects.get(value) ?? value : value;
+    if (Array.isArray(value)) return value.map(child => rewrite(child, key));
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).map(([field, child]) => [field, rewrite(child, field)]));
+  };
+  for (let index = 0; index < refs.length; index++) {
+    if (refs[index].versionPolicy === 'current') refs[index] = rewrite(refs[index]) as CanonicalAbilityAssetOntologyRef;
+    refs[index].groupId = refs[index].moduleId;
+  }
+  const seen = new Set<string>();
+  for (let index = refs.length - 1; index >= 0; index--) {
+    const key = JSON.stringify([refs[index].moduleId, refs[index].recordId, refs[index].versionPolicy, refs[index].targetVersion, refs[index].sharedBody]);
+    if (seen.has(key)) refs.splice(index, 1); else seen.add(key);
+  }
+  return rewritten.map(action => rewrite(action) as OntologyAction);
 }
 function formationCommandId(candidateId: string, baselineRevision: number, actions: OntologyAction[]): string {
   // Dependency refs can point at generated successor ids; they cannot participate in their own id seed.
@@ -184,6 +245,10 @@ export function parseOntologyFormationProposal(doc: OntologyDocument, candidateI
       if (plan.actions.some(action => action.intent === 'create' && !action.recordId))
         throw new OntologyError('invalid_input', 'proposed creations require explicit record ids');
       plan.actions = reuseStructures(doc, plan.actions, plan.refs, recordedAt);
+      plan.actions = supersedeConflictingAssertionCreates(doc, plan.actions, plan.refs);
+      // Rewrite output must carry the canonical envelope key order; the command
+      // identity hash is order-sensitive and stored plans re-validate it.
+      plan.actions = validateOntologyCommand({ commandId: 'proposal', expectedRevision: doc.revision, actions: plan.actions }).actions;
     }
     plan.commandId = formationCommandId(candidateId, plan.baselineRevision, plan.actions);
     const outcome = plan.actions.length ? applyOntologyCommand(doc, { commandId: plan.commandId, expectedRevision: doc.revision, actions: plan.actions }, recordedAt,

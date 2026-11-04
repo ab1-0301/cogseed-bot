@@ -108,11 +108,12 @@ function usable(doc: OntologyDocument, moduleId: string, id: string, kind: Ontol
 }
 const intervalStart = (value: string | null) => value === null ? '' : value.length === 7 ? value + '-01' : value;
 const intervalEnd = (value: string | null) => value === null ? '9999-12-31' : value.length === 7 ? value + '-01' : value;
-export function intervalsOverlap(a: OntologyAssertion, b: OntologyAssertion): boolean {
+export interface OntologyValiditySpan { validity: { from: string | null; until: string | null } }
+export function intervalsOverlap(a: OntologyValiditySpan, b: OntologyValiditySpan): boolean {
   return intervalStart(a.validity.from) < intervalEnd(b.validity.until)
     && intervalStart(b.validity.from) < intervalEnd(a.validity.until);
 }
-function sameValue(a: OntologyValue, b: OntologyValue): boolean { return canonical(a) === canonical(b); }
+export function sameValue(a: unknown, b: unknown): boolean { return canonical(a) === canonical(b); }
 /** One bucket per module + predicate; rebuilt per command and maintained by
  * save(). Conflict checks stay linear instead of scanning every record. */
 interface AssertionIndex {
