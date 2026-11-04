@@ -112,9 +112,9 @@ const detailCapture = {
 
 describe('信息架构：六个顶级入口与深链归一', () => {
   it('旧六视图已删净，新视图（系统活动双视角）+ 设置页 + 异常下钻组件存在', () => {
-    // 2026-11-04：本体总览/我的认知/认知生长/资产设置四个并列页签，不设分组标题；
+    // 2026-11-04：本体/我的认知/认知生长/资产设置四个并列页签，不设分组标题；
     // 治理动作收敛进系统活动（viewActivity：需要关注/已处理）。
-    expect(coreSource).toContain("{ id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体总览' }");
+    expect(coreSource).toContain("{ id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' }");
     expect(coreSource).toContain("{ id: 'activity', titleKey: 'cognition.tab_activity'");
     expect(coreSource).toContain("{ id: 'settings', titleKey: 'cognition.tab_settings'");
     expect(coreSource).not.toContain("{ id: 'review', titleKey: 'cognition.tab_review'");

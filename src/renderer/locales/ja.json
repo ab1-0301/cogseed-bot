@@ -4779,7 +4779,7 @@
   "cognition.proof_projected_times": "取り込み・読み取り {n} 回",
   "cognition.proof_event_projection": "タスクに持ち込まれた",
   "cognition.proof_event_usage": "タスクで実際に使用された",
-  "cognition.tab_ontology": "オントロジー概要",
+  "cognition.tab_ontology": "本体",
   "cognition.tab_overview": "私の認知",
   "cognition.tab_tree": "認知ツリー",
   "cognition.tab_review": "対応待ち",

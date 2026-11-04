@@ -56,7 +56,7 @@ function ensureModule(): { cogAssets: Record<string, unknown>; domRoot: { innerH
       return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
     },
     TABS: [
-      { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体总览' },
+      { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' },
       { id: 'overview', titleKey: 'cognition.tab_overview', title: '我的认知' },
       { id: 'activity', titleKey: 'cognition.tab_activity', title: '认知生长' },
       { id: 'settings', titleKey: 'cognition.tab_settings', title: '资产设置' },

@@ -1484,7 +1484,7 @@
   // 认知树暂不开放，默认进入「我的认知」。
   const TABS = [
     // 四个并列入口：本体与我的认知是并列知识层，认知生长是两者共用的形成流程。
-    { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体总览' },
+    { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' },
     { id: 'overview', titleKey: 'cognition.tab_overview', title: '我的认知' },
     // 认知资产全量重构：独立「待我处理」页签下线——全部
     // 治理动作收敛到「认知生长」的需要关注/已处理；旧 review 路由在
