@@ -275,14 +275,15 @@ describe('认知与本体同组形成', () => {
       create('pref-def', { kind: 'definition', moduleId: 'personal', name: '表达偏好', description: '', definitionKind: 'attribute', subjectTypes: ['person-type'], objectTypes: [], valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject' }),
       create('pref-fact', { kind: 'assertion', moduleId: 'personal', subjectId: 'self', definitionId: 'pref-def', object: { kind: 'literal', valueType: 'text', value: '复杂问题先结论后原因' }, validity: { from: '2026-10-11', until: null, precision: 'day', timezone: 'Asia/Shanghai' } }),
     ] });
-    const parallelCreate = (recordId: string, from: string | null) => ({ reason: '用户补充故障分析场景边界', evidence: ['m1'],
+    const parallelCreate = (recordId: string, from: string | null, overrides: { until?: string | null; access?: 'owner_only' } = {}) => ({ reason: '用户补充故障分析场景边界', evidence: ['m1'],
       refs: [
         { moduleId: 'personal', recordId: 'pref-fact', versionPolicy: 'current' },
         { moduleId: 'personal', recordId: recordId, versionPolicy: 'current' },
       ],
       actions: [create(recordId, { kind: 'assertion', moduleId: 'personal', subjectId: 'self', definitionId: 'pref-def',
         object: { kind: 'literal', valueType: 'text', value: '故障分析先列证据再给结论，与原偏好合成同一条' },
-        validity: { from, until: null, precision: 'day', timezone: 'Asia/Shanghai' }, certainty: 'confirmed' })] });
+        validity: { from, until: overrides.until ?? null, precision: 'day', timezone: 'Asia/Shanghai' },
+        ...(overrides.access ? { access: overrides.access } : {}), certainty: 'confirmed' })] });
     const plan = formation.parseOntologyFormationProposal(service.readOntologyDocument(uid), candidateId, parallelCreate('pref-fact-merged', '2026-10-12'), '')!;
     expect(plan.blockedReasons).toEqual([]);
     expect(plan.actions[0]).toMatchObject({ intent: 'change', recordId: 'pref-fact', expectedVersion: 1, effectiveFrom: '2026-10-12' });
@@ -296,6 +297,25 @@ describe('认知与本体同组形成', () => {
     expect(undated.actions[0].intent).toBe('create');
     const sameDay = formation.parseOntologyFormationProposal(service.readOntologyDocument(uid), candidateId, parallelCreate('pref-fact-same-day', '2026-10-11'), '')!;
     expect(sameDay.blockedReasons).toContain('conflicting_facts');
+    const bounded = formation.parseOntologyFormationProposal(service.readOntologyDocument(uid), candidateId,
+      parallelCreate('pref-fact-bounded', '2026-10-12', { until: '2026-12-01' }), '')!;
+    expect(bounded.blockedReasons).toContain('conflicting_facts');
+    expect(bounded.actions[0].intent).toBe('create');
+    const privateUpdate = formation.parseOntologyFormationProposal(service.readOntologyDocument(uid), candidateId,
+      parallelCreate('pref-fact-private', '2026-10-12', { access: 'owner_only' }), '')!;
+    expect(privateUpdate.blockedReasons).toContain('conflicting_facts');
+    expect(privateUpdate.actions[0].intent).toBe('create');
+    const replaced = formation.parseOntologyFormationProposal(service.readOntologyDocument(uid), candidateId, {
+      reason: '用户表示旧偏好作废并给出新偏好', evidence: ['m1'], refs: [],
+      actions: [
+        { intent: 'archive', recordId: 'pref-fact', expectedVersion: 1, sourceLabel: '旧偏好作废' },
+        create('pref-fact-next', { kind: 'assertion', moduleId: 'personal', subjectId: 'self', definitionId: 'pref-def',
+          object: { kind: 'literal', valueType: 'text', value: '新的表达偏好' },
+          validity: { from: '2026-10-12', until: null, precision: 'day', timezone: 'Asia/Shanghai' }, certainty: 'confirmed' }),
+      ],
+    }, '')!;
+    expect(replaced.blockedReasons).toEqual([]);
+    expect(replaced.actions.map(action => action.intent)).toEqual(['archive', 'create']);
     await service.commitOntologyCommand(uid, { commandId: 'pref-segment-seed', expectedRevision: 2, actions: [
       create('seg-fact-a', { kind: 'assertion', moduleId: 'personal', subjectId: 'self', definitionId: 'pref-def', object: { kind: 'literal', valueType: 'text', value: '九月旧偏好一' }, validity: { from: '2026-09-01', until: '2026-09-15', precision: 'day', timezone: 'Asia/Shanghai' } }),
     ] });

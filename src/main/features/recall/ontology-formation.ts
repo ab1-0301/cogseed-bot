@@ -73,11 +73,13 @@ function commandId(candidateId: string, value: unknown): string {
 /** A model sometimes states a dated fact update as a parallel open assertion
  * instead of superseding the standing one. When that create trips the command
  * layer's single-valued conflict against exactly one active fact, the host
- * rewrites it into a dated change on that fact; ambiguous, undated or
- * multi-conflict proposals stay blocked for explicit review. */
+ * rewrites it into a dated change on that fact; ambiguous, undated, bounded or
+ * otherwise non-equivalent proposals stay blocked for explicit review. */
 function supersedeConflictingAssertionCreates(doc: OntologyDocument, actions: OntologyAction[], refs: CanonicalAbilityAssetOntologyRef[]): OntologyAction[] {
   const redirects = new Map<string, string>();
   const claimed = new Set<string>();
+  const reserved = new Set<string>();
+  for (const action of actions) if (action.intent !== 'create') reserved.add(action.recordId);
   const rewritten: OntologyAction[] = [];
   for (const action of actions) {
     if (action.intent !== 'create' || !action.recordId || String(action.record.kind) !== 'assertion') { rewritten.push(action); continue; }
@@ -101,8 +103,16 @@ function supersedeConflictingAssertionCreates(doc: OntologyDocument, actions: On
     });
     if (conflicts.length !== 1 || claimed.has(conflicts[0].id)) { rewritten.push(action); continue; }
     const existing = conflicts[0];
-    // Mirror the change validation so the rewrite never degrades into another blocked reason.
-    if (!isCalendarDate(from, existing.validity.precision)
+    // The successor inherits the existing interval end, precision, timezone and
+    // access, so a rewrite is only faithful when the proposal already agrees on
+    // all of them. A plan that already targets the fact keeps its own actions.
+    if (until !== existing.validity.until
+      || validity.precision !== existing.validity.precision
+      || validity.timezone !== existing.validity.timezone
+      || (record.access ?? 'task') !== existing.access
+      || reserved.has(existing.id)
+      // Mirror the change validation so the rewrite never degrades into another blocked reason.
+      || !isCalendarDate(from, existing.validity.precision)
       || (existing.validity.from !== null && from <= existing.validity.from)
       || (existing.validity.until !== null && from >= existing.validity.until)) { rewritten.push(action); continue; }
     claimed.add(existing.id);
