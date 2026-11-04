@@ -8189,7 +8189,6 @@
   "ontologyWorkspace.deleteModuleConfirm": "Excluir a ontologia “{name}”? Ela sairá da lista atual e ficará indisponível para novas tarefas. Conteúdo, fontes e histórico serão mantidos; restaure pela lista de arquivadas.",
   "ontologyWorkspace.moduleReferences": "Ver referências entre ontologias",
   "cognition.prototype_source_readable": "Legível",
-  "ontologyWorkspace.graphObjectsLegend": "Objetos / afirmações",
   "ontologyWorkspace.graphInferredShort": "inferido",
   "cognition.library_manual_scope_keep": "Não adicionar restrições",
   "cognition.activity_loading": "Lendo atividades…",

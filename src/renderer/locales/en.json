@@ -10804,7 +10804,6 @@
   "ontologyWorkspace.deleteModuleConfirm": "Delete ontology “{name}”? It will leave the current list and be unavailable to new tasks. Content, sources and history are retained; restore it from the archived list.",
   "ontologyWorkspace.moduleReferences": "View ontology references",
   "cognition.prototype_source_readable": "Readable",
-  "ontologyWorkspace.graphObjectsLegend": "Objects / assertions",
   "ontologyWorkspace.graphInferredShort": "inferred",
   "cognition.library_manual_scope_keep": "Do not add restrictions",
   "cognition.activity_loading": "Reading activity…",

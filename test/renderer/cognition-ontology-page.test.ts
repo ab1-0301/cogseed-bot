@@ -316,7 +316,10 @@ describe('本体工作台页面层级与接线', () => {
       at: '2026-11-03', contentScale: 'instances', nodes: [{
         id: 'project-module', recordId: 'project-module', version: 1, label: 'CogSeed项目',
         kind: 'module', x: 123, y: 456, source: { kind: 'user', label: '用户确认' },
-      }], edges: [], suggestions: [], generatedAt: '2026-11-03T00:00:00.000Z',
+      }], edges: [{
+        id: 'edge-1', from: 'project-module', to: 'project-module', label: '模块引用',
+        kind: 'reference', recordId: 'project-module', version: 1, formal: true,
+      }], suggestions: [], generatedAt: '2026-11-03T00:00:00.000Z',
       generator: { kind: 'model', promptVersion: 'v1' }, validation: { valid: true, checkedRecordVersions: { 'project-module': 1 } },
     };
     const f = pageHarness({}, undefined, undefined, {
@@ -329,6 +332,7 @@ describe('本体工作台页面层级与接线', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.container.innerHTML).toContain('data-graph-status="running"');
     expect(f.graphMounts.at(-1)?.layout?.positions['project-module']).toEqual({ x: 123, y: 456 });
+    expect(f.graphMounts.at(-1)?.layout?.edgeLabels['edge-1']).toBe('模块引用');
   });
 
   it('shows a failed graph with a retry action', async () => {

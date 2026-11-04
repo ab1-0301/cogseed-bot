@@ -10804,7 +10804,6 @@
   "ontologyWorkspace.deleteModuleConfirm": "确认删除本体「{name}」？删除后将从当前列表移除，新任务不再使用其中内容。原文、来源和历史仍保留，可从归档列表恢复。",
   "ontologyWorkspace.moduleReferences": "查看本体间引用",
   "cognition.prototype_source_readable": "可读取",
-  "ontologyWorkspace.graphObjectsLegend": "对象 / 断言",
   "ontologyWorkspace.graphInferredShort": "推断",
   "cognition.library_manual_scope_keep": "不添加额外限制",
   "cognition.activity_loading": "正在读取活动…",

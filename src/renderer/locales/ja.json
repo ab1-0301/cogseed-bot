@@ -8189,7 +8189,6 @@
   "ontologyWorkspace.deleteModuleConfirm": "本体「{name}」を削除しますか？現在の一覧から削除され、新しいタスクでは使用されなくなります。内容・出典・履歴は保持され、アーカイブ一覧から復元できます。",
   "ontologyWorkspace.moduleReferences": "本体間の参照を表示",
   "cognition.prototype_source_readable": "読み取り可能",
-  "ontologyWorkspace.graphObjectsLegend": "オブジェクト / 断言",
   "ontologyWorkspace.graphInferredShort": "推定",
   "cognition.library_manual_scope_keep": "追加の制限なし",
   "cognition.activity_loading": "活動を読み込み中…",
