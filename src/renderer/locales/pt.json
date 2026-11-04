@@ -8400,7 +8400,7 @@
   "cognition.settings_overflow_rechecking_note": "Verificando esta proposta no acervo atual; este item desaparece ao concluir.",
   "cognition.settings_overflow_recheck_failed_note": "A combinação foi salva, mas a verificação não terminou. Tente novamente; a proposta original é mantida.",
   "cognition.settings_overflow_action_failed": "A ação não foi concluída. Tente novamente.",
-  "cognition.settings_overflow_merge_confirm": "Combinar os outros {count} itens relacionados em “{target}” e verificar esta proposta novamente. Itens de tipo ou escopo diferente são ignorados; o conteúdo original mantém o histórico de versões. Continuar?",
+  "cognition.settings_overflow_merge_confirm": "Combinar os {count} itens relacionados, exceto “{target}”, em “{target}” e verificar esta proposta novamente. Itens de tipo ou escopo diferente são ignorados; o conteúdo original mantém o histórico de versões. Continuar?",
   "cognition.settings_overflow_keep_confirm": "Manter todo o conteúdo relacionado sem combinar. Esta proposta não se tornará uma sugestão; você ainda pode organizá-la depois nos ativos de cognição. Continuar?",
   "cognition.settings_overflow_target_required": "Escolha em qual item combinar.",
   "cognition.settings_overflow_kept_toast": "Todo o conteúdo relacionado foi mantido.",

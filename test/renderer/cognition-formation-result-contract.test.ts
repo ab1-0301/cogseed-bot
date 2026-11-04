@@ -8,11 +8,7 @@ const confirmed = { ...pending, status: 'confirmed', promotedAssetId: asset.id, 
 function fixture(response: unknown, recovered = false) {
   const toast = vi.fn();
   const invoke = vi.fn(async (channel: string) => {
-    if (channel === 'recall.candidates.finalize') {
-      if (response && (response as { ok?: boolean }).ok === true && !(response as { candidate?: unknown }).candidate)
-        return { ok: true };
-      return { ok: true, phase: 'new_saved', promotion: response };
-    }
+    if (channel === 'recall.candidates.promote') return response;
     if (channel === 'recall.candidates.read') return { candidate: recovered ? confirmed : pending };
     if (channel === 'recall.assets.read') return { asset: recovered ? asset : undefined };
     if (channel === 'recall.candidates.list') return { candidates: [recovered ? confirmed : pending] };
@@ -49,7 +45,7 @@ describe('形成结果必须能对应真实确认与资产身份', () => {
     await f.ns.actions.adoptCandidate(pending.id);
     expect(f.store.lastPromoted.assetId).toBe(asset.id);
     expect(f.store.candidates[0].status).toBe('confirmed');
-    expect(f.invoke.mock.calls.filter(([channel]) => channel === 'recall.candidates.finalize')).toHaveLength(1);
+    expect(f.invoke.mock.calls.filter(([channel]) => channel === 'recall.candidates.promote')).toHaveLength(1);
   });
 
   it('其他候选或其他资产的成功结果不能替代当前确认', async () => {

@@ -250,8 +250,9 @@
     async call(channel, payload) {
       const result = await window.cogseed.invoke(channel, payload || {});
       if (result && result.ok === false) {
-        const error = new Error(result.error || result.message || `ipc failed: ${channel}`);
-        error.code = result.code || '';
+        const detail = result.error && typeof result.error === 'object' ? result.error : result;
+        const error = new Error(detail.message || (typeof result.error === 'string' ? result.error : '') || result.message || `ipc failed: ${channel}`);
+        error.code = result.code || detail.code || '';
         // 具体规则标识：界面据此说明"哪条规则拦的"，
         // 而不是把主进程的英文原文甩给用户。
         error.blockRule = result.blockRule || '';
@@ -259,6 +260,8 @@
         // 是"被拒绝的一次确认"，不是普通失败——渲染层要靠 versionConflict 里
         // 的版本号才能如实提示并按当前在用版重新展示差异。只搬运字段，不做判定。
         if (result.versionConflict) error.versionConflict = result.versionConflict;
+        else if (detail.versionConflict) error.versionConflict = detail.versionConflict;
+        if (detail !== result) error.finalizeResult = result;
         if (result.state) error.state = result.state;
         throw error;
       }
@@ -1556,6 +1559,8 @@
       '确认过程中这条候选被改动过，当前内容可能已更新。请重新核对后再确认。'],
     recall_candidate_related_group_unavailable: ['cognition.candidate_error_related_group_unavailable',
       '这条建议当前没有可合并的多条旧内容，或所属整理任务暂时不能重新核对。内容没有改动，请刷新后按当前状态重试。'],
+    recall_candidate_old_content_plan: ['cognition.candidate_error_old_content_pending',
+      '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
     plan_needs_review: ['cognition.candidate_error_old_content_pending',
       '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
     plan_blocked: ['cognition.candidate_error_old_content_pending',
@@ -1929,12 +1934,12 @@
         await alertUser(T('cognition.candidate_scope_required', '先填写作用范围：没有范围的资产不会被带入任何任务。'));
         return;
       }
-      // 一次确认走持久化两阶段：旧内容先提交，再保存新内容。旧内容完成而
-      // 新内容失败时，候选保留“待保存”状态；重试只补新内容，不重复归档。
+      // 只有关联旧内容方案才走两阶段保存。普通候选和独立本体建议沿用
+      // capture 确认入口，由主进程分派资产/本体并更新整理记录。
       const finalize = async (mode, options = {}) => {
-        const payload = await api.call('recall.candidates.finalize', {
+        const payload = await api.call(candidate.oldContentPlanId ? 'recall.candidates.finalize' : 'recall.candidates.promote', {
           candidateId,
-          mode,
+          ...(candidate.oldContentPlanId ? { mode } : {}),
           ...(options.forceCreateSimilar ? { forceCreateSimilar: true } : {}),
           ...(candidate.risk === 'high' ? { riskAcknowledged: true } : {}),
           ...(options.confirmBaselineVersion ? { confirmBaselineVersion: options.confirmBaselineVersion } : {}),
