@@ -2,6 +2,7 @@
 import type { AgentTool } from '#core-agent';
 import type { CognitionEditHost } from '../../features/cognition/edit-service';
 import { OntologyError, validateOntologyId } from '../../features/cognition/ontology/model';
+import { localCalendarDay } from '../../features/cognition/ontology/calendar-day';
 import { readOntologyView } from '../../features/cognition/ontology/service';
 import { recordOntologyQueryReadReceipt } from '../../features/cognition/ontology/query-receipt';
 import {
@@ -25,10 +26,6 @@ export interface OntologyToolsOptions extends Partial<CognitionEditHost> {
   context?: ResolvePersonalFieldsRequest['context'];
 }
 type ToolInput = Record<string, unknown>;
-function todayLocal(): string {
-  const now = new Date(), pad = (n: number) => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
 export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] {
   const tool: AgentTool = {
     name: 'cognition_ontology_query',
@@ -83,7 +80,7 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
         if (!query || query.length > 200) throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
         const moduleId = queryModuleId(input.moduleId);
         for (const field of ['purpose', 'taskKind'] as const) if (typeof input[field] === 'string' && input[field]!.length > 200) throw new OntologyError('invalid_input', `${field} is too long`);
-        const at = typeof input.at === 'string' && input.at ? input.at : todayLocal();
+        const at = typeof input.at === 'string' && input.at ? input.at : localCalendarDay();
         const result = await runOntologyTaskQuery({
           userId: options.userId,
           context: options.context,
