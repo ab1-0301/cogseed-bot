@@ -250,18 +250,27 @@
     async call(channel, payload) {
       const result = await window.cogseed.invoke(channel, payload || {});
       if (result && result.ok === false) {
-        const detail = result.error && typeof result.error === 'object' ? result.error : result;
-        const error = new Error(detail.message || (typeof result.error === 'string' ? result.error : '') || result.message || `ipc failed: ${channel}`);
-        error.code = result.code || detail.code || '';
+        const detail = result.error && typeof result.error === 'object' ? result.error : null;
+        const detailMessage = detail
+          ? (typeof detail.message === 'string' ? detail.message : (typeof detail.error === 'string' ? detail.error : ''))
+          : '';
+        const error = new Error(
+          (typeof result.error === 'string' && result.error)
+          || detailMessage
+          || result.message
+          || `ipc failed: ${channel}`,
+        );
+        const code = result.code || (detail && detail.code) || '';
+        error.code = code ? String(code) : '';
         // 具体规则标识：界面据此说明"哪条规则拦的"，
         // 而不是把主进程的英文原文甩给用户。
-        error.blockRule = result.blockRule || '';
+        error.blockRule = result.blockRule || (detail && detail.blockRule) || '';
         // 结构化业务返回体不能被这一层吞掉：版本冲突
         // 是"被拒绝的一次确认"，不是普通失败——渲染层要靠 versionConflict 里
         // 的版本号才能如实提示并按当前在用版重新展示差异。只搬运字段，不做判定。
-        if (result.versionConflict) error.versionConflict = result.versionConflict;
-        else if (detail.versionConflict) error.versionConflict = detail.versionConflict;
-        if (detail !== result) error.finalizeResult = result;
+        const versionConflict = result.versionConflict || (detail && detail.versionConflict);
+        if (versionConflict) error.versionConflict = versionConflict;
+        if (detail) error.finalizeResult = result;
         if (result.state) error.state = result.state;
         throw error;
       }
@@ -757,6 +766,7 @@
     // 广播改刷 candidates 区块（两个列表一并重拉），旧页面刷新入口已删除。
     'ontology-candidates': ['candidates', 'inbox'],
     'ontology': ['ontology', 'assets', 'inbox'],
+    'ontology-graph': ['ontology'],
     'captures': ['captures'],
     'capture-settings': ['settings', 'captureStats'],
     'capture-sweep': ['captureStats'],
@@ -876,6 +886,13 @@
       if (collection === 'ability-assets' || collection === 'ability-asset-versions') {
         store.assetVersions = null;
         invalidateReviewEvidence('asset');
+        // The asset changed outside this confirmation: any conflict snapshot is
+        // now stale. Drop it instead of showing an old "current version"; the
+        // next confirm re-runs the lock-time check and surfaces a fresh one.
+        if (store.candidateVersionConflict) {
+          store.candidateVersionConflict = null;
+          pendingRefresh.add('candidates');
+        }
       } else if (collection === 'candidates') invalidateReviewEvidence('candidate');
       else if (collection === 'source-controls') {
         invalidateReviewEvidence();
@@ -1467,10 +1484,9 @@
 
   // 认知树暂不开放，默认进入「我的认知」。
   const TABS = [
-    { id: 'tree', titleKey: 'cognition.tab_tree', title: '认知树', disabled: true },
-    // 「我的认知」在「本体」前。
-    { id: 'overview', titleKey: 'cognition.tab_overview', title: '我的认知' },
+    // 四个并列入口：本体与我的认知是并列知识层，认知生长是两者共用的形成流程。
     { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' },
+    { id: 'overview', titleKey: 'cognition.tab_overview', title: '我的认知' },
     // 认知资产全量重构：独立「待我处理」页签下线——全部
     // 治理动作收敛到「认知生长」的需要关注/已处理；旧 review 路由在
     // router.go 归一化到 activity，深链与历史栈不断。
@@ -1934,28 +1950,40 @@
         await alertUser(T('cognition.candidate_scope_required', '先填写作用范围：没有范围的资产不会被带入任何任务。'));
         return;
       }
-      // 只有关联旧内容方案才走两阶段保存。普通候选和独立本体建议沿用
-      // capture 确认入口，由主进程分派资产/本体并更新整理记录。
-      const finalize = async (mode, options = {}) => {
-        const payload = await api.call(candidate.oldContentPlanId ? 'recall.candidates.finalize' : 'recall.candidates.promote', {
+      // 普通候选直接走用户确认；只有带旧内容计划的候选才需要先处理旧内容，
+      // 再保存新内容。promote 的冲突/风险/相似资产语义由主进程统一判定。
+      const promote = async (forceCreateSimilar = false, baseline = '') => {
+        const payload = await api.call('recall.candidates.promote', {
           candidateId,
-          ...(candidate.oldContentPlanId ? { mode } : {}),
-          ...(options.forceCreateSimilar ? { forceCreateSimilar: true } : {}),
+          ...(forceCreateSimilar ? { forceCreateSimilar: true } : {}),
           ...(candidate.risk === 'high' ? { riskAcknowledged: true } : {}),
-          ...(options.confirmBaselineVersion ? { confirmBaselineVersion: options.confirmBaselineVersion } : {}),
+          ...(baseline ? { confirmBaselineVersion: baseline } : {}),
         });
         if (payload?.ok === false) {
-          throw Object.assign(new Error(payload.error?.message || 'finalize failed'), {
-            code: payload.error?.code || '',
-            versionConflict: payload.error?.versionConflict,
-            finalizeResult: payload,
+          throw Object.assign(new Error(payload.message || 'promote failed'), {
+            code: payload.code || '',
+            versionConflict: payload.versionConflict,
+            promotionResult: payload,
           });
         }
         return payload;
       };
+      const finalize = async (mode, options = {}) => {
+        return api.call('recall.candidates.finalize', {
+          candidateId,
+          mode,
+          ...(options.forceCreateSimilar ? { forceCreateSimilar: true } : {}),
+          ...(candidate.risk === 'high' ? { riskAcknowledged: true } : {}),
+          ...(options.confirmBaselineVersion ? { confirmBaselineVersion: options.confirmBaselineVersion } : {}),
+        });
+      };
       let result;
       try {
-        result = await finalize('old_then_new', { confirmBaselineVersion });
+        if (candidate.oldContentPlanId) {
+          result = await finalize('old_then_new', { confirmBaselineVersion });
+        } else {
+          result = await promote(false, confirmBaselineVersion);
+        }
       } catch (error) {
         // 版本冲突：这条资产在确认前被改过——**这次没有
         // 生效**（不是部分生效、更不是静默覆盖）。把结构化冲突摆到页面上，按
@@ -2004,7 +2032,14 @@
             choice = await confirmUser(T('cognition.candidate_similar_asset_confirm', '检测到与现有资产高度相似（{info}）。确认 = 保存为新条目；取消 = 改为对它的更新。', { info })) ? 'create' : 'update';
           }
           if (choice === 'create') {
-            result = await finalize('old_then_new', { forceCreateSimilar: true });
+            if (candidate.oldContentPlanId) {
+              result = await finalize('old_then_new', {
+                forceCreateSimilar: true,
+                ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
+              });
+            } else {
+              result = await promote(true);
+            }
           } else if (choice === 'update') {
             const match = String(error.message || '').match(/^similar asset ([A-Za-z0-9-]+)/);
             const targetAssetId = match ? match[1] : '';
@@ -2274,6 +2309,10 @@
     },
     async retryOldContentNew(candidateId) {
       const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
+      if (candidate?.risk === 'high') {
+        const ok = await confirmUser(T('cognition.candidate_high_risk_confirm', '这是高风险资产变更。确认继续保存吗？'));
+        if (!ok) return undefined;
+      }
       const conflict = store.candidateVersionConflict
         && String(store.candidateVersionConflict.candidateId) === String(candidateId)
         ? store.candidateVersionConflict : null;
@@ -2282,12 +2321,6 @@
         ...(candidate?.risk === 'high' ? { riskAcknowledged: true } : {}),
         ...(conflict?.currentVersion ? { confirmBaselineVersion: String(conflict.currentVersion) } : {}),
       });
-      if (payload?.ok === false) {
-        await alertUser(payload.error?.message || T('cognition.old_content_plan_finalize_failed', '处理没有完成：{reason}', {
-          reason: T('cognition.old_content_plan_error_generic', '这项没有完成'),
-        }));
-        return payload;
-      }
       store.candidateVersionConflict = null;
       invalidateOldContentPlan(store.candidates.find(c => String(c.id) === String(candidateId))?.oldContentPlanId);
       await NS.reload();

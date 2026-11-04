@@ -73,7 +73,16 @@ export async function commitOntologyCommand(userId: string, input: unknown, sour
     if (corruptRecordFor(cognitionStorePath(userId))) throw new OntologyError('store_corrupt', 'cognition store corrupt; ontology write refused');
     throw new OntologyError('commit_failed', 'ontology commit failed');
   }
-  if (!result.duplicate) notifyCognitionWrite(userId, 'ontology', 'update');
+  if (!result.duplicate) {
+    notifyCognitionWrite(userId, 'ontology', 'update');
+    // Graph layout is a sidecar projection; save success never waits for the
+    // model. The generator rechecks the revision before it replaces a snapshot.
+    if (process.env.NODE_ENV !== 'test' || process.env.COGSEED_GRAPH_GENERATION_IN_TEST === '1') {
+      void import('./graph-generation')
+        .then(module => module.scheduleGraphGenerationForOntologyChange(userId, result.receipt.changedIds, result.receipt.revision))
+        .catch(() => undefined);
+    }
+  }
   return { receipt: result.receipt, duplicate: result.duplicate };
 }
 

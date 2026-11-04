@@ -33,6 +33,7 @@ describe('明确保存到任务读取再暂停的完整链路', () => {
     const candidate = await createNightlyCandidateFixture(uid, { summary: '报告文件格式', judgment: '团队报告统一使用 Markdown 格式。',
       value: '后续报告沿用统一格式', suggestedType: 'fact', suggestedScope: 'general', suggestedAction: 'create', sourceRefs: [] });
     const invoke = vi.fn(async (channel: string, args: any) => {
+      // Exercise the same capture dispatcher as the production promote IPC.
       if (channel === 'recall.candidates.promote') return { ok: true,
         ...await captures.promoteRecallCaptureCandidate(uid, args.candidateId) };
       return { ok: true };

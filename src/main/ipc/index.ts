@@ -2827,8 +2827,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate)) };
     } catch (error) {
       if (error instanceof finalize.OldContentFinalizeError) {
-        return { ok: false, ...error.result, candidate: withRecallCandidateCapabilities(
-          await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, error.result.candidate)) };
+        const { error: detail, ...rest } = error.result;
+        return {
+          ok: false,
+          ...rest,
+          code: detail?.code || 'old_content_finalize_failed',
+          message: detail?.message || 'old-content finalize failed',
+          ...(detail?.versionConflict !== undefined ? { versionConflict: detail.versionConflict } : {}),
+          candidate: withRecallCandidateCapabilities(
+            await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, error.result.candidate)),
+        };
       }
       throw error;
     }
@@ -2952,6 +2960,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         ok: false,
         // 与审批卡同一状态名（待处理），不是候选内部状态名。
         state: 'pending',
+        code: recallCandidates.RECALL_CANDIDATE_VERSION_CONFLICT_CODE,
         versionConflict,
         message: `这条资产在你确认之前被改过（候选基于 v${versionConflict.baselineVersion}，现在是用 v${versionConflict.currentVersion}），所以这次没有生效。请按最新在用版重新看一眼差异再确认。`,
       };

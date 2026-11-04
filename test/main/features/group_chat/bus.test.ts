@@ -331,11 +331,25 @@ vi.mock('../../../../src/main/features/local_agents/launch_confirm', () => ({
 //  ② recordProfileMemoryInjection：按开关拒绝，模拟收据流一条坏记录/瞬时
 //     IO 错（其余导出保持真实实现）。
 const profileLedgerProbe = vi.hoisted(() => ({ calls: 0, failNext: false }));
+const taskOntologyProbe = vi.hoisted(() => ({ calls: [] as any[] }));
+const ontologyReadReceiptProbe = vi.hoisted(() => ({ calls: [] as any[][] }));
 vi.mock('../../../../src/main/features/recall/prompt-injection', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../src/main/features/recall/prompt-injection')>();
   return {
     ...actual,
     buildRecallTurnPromptContext: async (uid: string, input: any) => {
+      if (String(input?.taskText || '').includes('TASK_ONTOLOGY_TEST')) {
+        return {
+          promptBlock: '<asset-context>AUTHORIZED_ASSET_MARKER</asset-context>',
+          citations: [{
+            assetId: 'aa-asset-task-ontology', title: '测试资产', type: 'rule', version: '1',
+            scope: 'general', projectionId: 'projection-task-ontology', matchMethod: 'manual',
+          }],
+          profileMemoryEntries: [{ id: 'aa-profile-ontology-probe', source: 'USER.md', version: '1' }],
+          authorizedAssetsBlock: 'AUTHORIZED_ASSET_MARKER',
+          profileAssetsBlock: '',
+        };
+      }
       try {
         const result = await actual.buildRecallTurnPromptContext(uid, input);
         if (!String(input?.taskText || '').includes('PROFILE_MEMORY_LEDGER_TEST')) return result;
@@ -352,6 +366,40 @@ vi.mock('../../../../src/main/features/recall/prompt-injection', async (importOr
           profileMemoryEntries: [{ id: 'aa-profile-ledger-probe', source: 'USER.md', version: '1' }],
         } as any;
       }
+    },
+  };
+});
+vi.mock('../../../../src/main/features/cognition/ontology/task-context', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../src/main/features/cognition/ontology/task-context')>();
+  const empty = {
+    promptBlock: '', readRefs: [], mentions: [], ambiguousMentions: [], omitted: [],
+    truncated: { facts: 0, uncertainFacts: 0, rules: 0, modules: 0, records: 0 }, complete: true,
+  };
+  return {
+    ...actual,
+    buildTaskOntologyContext: async (input: any) => {
+      taskOntologyProbe.calls.push(input);
+      if (!String(input?.taskText || '').includes('TASK_ONTOLOGY_TEST')) return empty;
+      return {
+        ...empty,
+        promptBlock: '<task-ontology revision="3">TASK_ONTOLOGY_BLOCK [[ontology:module-a/fact-a@1]]</task-ontology>',
+        readRefs: [{
+          moduleId: 'module-a', recordId: 'fact-a', recordVersion: 1,
+          kind: 'assertion' as const, sourceKind: 'user' as const,
+        }],
+        mentions: ['CogSeed'],
+        complete: true,
+      };
+    },
+  };
+});
+vi.mock('../../../../src/main/features/cognition/ontology/query-receipt', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../src/main/features/cognition/ontology/query-receipt')>();
+  return {
+    ...actual,
+    recordOntologyQueryReadReceipt: async (...args: any[]) => {
+      ontologyReadReceiptProbe.calls.push(args);
+      return actual.recordOntologyQueryReadReceipt(args[0], args[1], args[2]);
     },
   };
 });
@@ -404,6 +452,8 @@ beforeEach(async () => {
   cliRunMock.nextResults.length = 0;
   profileLedgerProbe.calls = 0;
   profileLedgerProbe.failNext = false;
+  taskOntologyProbe.calls.length = 0;
+  ontologyReadReceiptProbe.calls.length = 0;
   ontologyUsageProbe.calls.length = 0;
   ontologyUsageProbe.failNext = false;
   streamProbe.messages.length = 0;
@@ -1174,6 +1224,27 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     const mainFile = path.join(paths.userChatsDir(TEST_UID), `${TEST_CID}.jsonl`);
     const lines = fs.readFileSync(mainFile, 'utf-8').trim().split('\n').map((line) => JSON.parse(line));
     expect(findCommanderReply(lines)).toBeTruthy();
+  });
+
+  it('injects the task ontology as an independent block after assets and records its read receipt', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const cid = 'cidbus-task-ontology';
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: 'TASK_ONTOLOGY_TEST 准备评审' });
+    await waitForQuiescent(TEST_UID, cid);
+
+    const prompt = streamProbe.systemPrompts.find(value => value.includes('TASK_ONTOLOGY_BLOCK'));
+    expect(prompt).toBeTruthy();
+    expect(prompt!.match(/<asset-context>/g)).toHaveLength(1);
+    expect(prompt!.indexOf('AUTHORIZED_ASSET_MARKER')).toBeLessThan(prompt!.indexOf('<task-ontology'));
+    expect(prompt!.indexOf('<task-ontology')).toBeLessThan(prompt!.indexOf('TASK_ONTOLOGY_BLOCK'));
+    expect(taskOntologyProbe.calls).toHaveLength(1);
+    expect(taskOntologyProbe.calls[0].injectedAssetIds).toEqual(['aa-asset-task-ontology']);
+    expect(taskOntologyProbe.calls[0].injectedAssetIds).not.toContain('aa-profile-ontology-probe');
+    expect(ontologyReadReceiptProbe.calls).toHaveLength(1);
+    expect(ontologyReadReceiptProbe.calls[0][2]).toEqual([{
+      moduleId: 'module-a', recordId: 'fact-a', recordVersion: 1,
+      kind: 'assertion', sourceKind: 'user',
+    }]);
   });
 
   it('finalizes ontology citations only for persisted replies carrying the marker and survives receipt failure', async () => {

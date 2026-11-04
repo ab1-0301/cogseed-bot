@@ -2,6 +2,8 @@ import { changeOntologyModuleLifecycle, commitOntologyCommand, previewOntologyCo
 import { editOntologyDocument } from '../features/cognition/ontology/document-edit';
 import { buildOntologyExport } from '../features/cognition/ontology/export';
 import { listOntologyUsageReceipts } from '../features/cognition/ontology/usage-receipt';
+import { listGraphSnapshotEntries, type OntologyGraphScope } from '../features/cognition/ontology/graph-snapshot';
+import { requestGraphGeneration } from '../features/cognition/ontology/graph-generation';
 import { ontologyRecordsKnownAt, searchOntologyRecords } from '../features/cognition/ontology/query';
 import { OntologyError } from '../features/cognition/ontology/model';
 import { getCurrentUiLang, getRendererTables } from '../i18n';
@@ -75,7 +77,24 @@ export const invokeHandlers = {
       throw new OntologyError('invalid_input', 'invalid module lifecycle request');
     return changeOntologyModuleLifecycle(ctx.userId, { moduleId: payload.moduleId, intent: payload.intent, expectedRevision: payload.expectedRevision, expectedVersion: payload.expectedVersion });
   },
-  'cognition.ontology.snapshot': async (_payload: Payload, ctx: IpcContext) => ({ ontology: await readOntologyView(ctx.userId) }),
+  'cognition.ontology.snapshot': async (_payload: Payload, ctx: IpcContext) => ({
+    ontology: await readOntologyView(ctx.userId),
+    graphSnapshots: await listGraphSnapshotEntries(ctx.userId),
+  }),
+  'cognition.ontology.graph.snapshot': async (_payload: Payload, ctx: IpcContext) => ({
+    entries: await listGraphSnapshotEntries(ctx.userId),
+  }),
+  'cognition.ontology.graph.generate': async (payload: Payload, ctx: IpcContext) => {
+    const scope: OntologyGraphScope = payload.scope === 'global'
+      ? { kind: 'global' }
+      : payload.scope === 'module'
+        ? { kind: 'module', moduleId: ontologyId(payload.moduleId, 'module id') }
+        : (() => { throw new OntologyError('invalid_input', 'invalid ontology graph scope'); })();
+    const at = payload.at === undefined ? undefined : ontologyText(payload.at, 'graph date', 10);
+    const contentScale = payload.contentScale === 'schema' ? 'schema' : 'instances';
+    const entry = await requestGraphGeneration({ userId: ctx.userId, scope, ...(at ? { at } : {}), contentScale });
+    return { entry };
+  },
   'cognition.ontology.document.edit': async (payload: Payload, ctx: IpcContext) => editOntologyDocument(ctx.userId, payload),
   'cognition.ontology.search': async (payload: Payload, ctx: IpcContext) => ({
     results: searchOntologyRecords(await readOntologyView(ctx.userId), ontologyText(payload.query, 'query', 200),

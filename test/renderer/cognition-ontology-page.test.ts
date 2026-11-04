@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults?: Array<Record<string, unknown>>, candidateFixture?: Record<string, any>, options: { holdSnapshot?: boolean } = {}) {
+function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults?: Array<Record<string, unknown>>, candidateFixture?: Record<string, any>, options: { holdSnapshot?: boolean; graphSnapshots?: Record<string, any> } = {}) {
   let releaseSnapshot: (() => void) | null = null;
   const snapshotGate = options.holdSnapshot ? new Promise<void>(resolve => { releaseSnapshot = resolve; }) : null;
   const file = path.join(__dirname, '../../src/renderer/modules/cognition-ontology.js');
@@ -13,6 +13,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     moduleId: string;
     records: Record<string, unknown>;
     initialSelection: any;
+    layout?: any;
     onSelect: Function;
     onInspectorClose?: Function;
     onOpenModuleGraph?: Function;
@@ -63,8 +64,8 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     cogseed: { async invoke(channel: string, payload: Record<string, unknown> = {}) {
       calls.push({ channel, payload });
       if (channel === 'cognition.ontology.snapshot') {
-        if (!snapshotGate) return { ok: true, ontology: doc };
-        return snapshotGate.then(() => ({ ok: true, ontology: doc }));
+        if (!snapshotGate) return { ok: true, ontology: doc, graphSnapshots: options.graphSnapshots || {} };
+        return snapshotGate.then(() => ({ ok: true, ontology: doc, graphSnapshots: options.graphSnapshots || {} }));
       }
       if (channel === 'cognition.ontology.document.edit') {
         const record = (doc.records as Record<string, any>)[String(payload.recordId)];
@@ -83,6 +84,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       if (channel === 'personalOntology.candidates.list') return { ok: true, candidate_updates: [] };
       if (channel === 'cognition.ontology.export') return { ...exportResponse };
       if (channel === 'cognition.ontology.history.archive') return { ok: true, archivedHistory: 2, archivedReceipts: 1, archivePath: '/tmp/ontology.archive.jsonl' };
+      if (channel === 'cognition.ontology.graph.generate') return { ok: true, entry: { status: 'running', ontologyRevision: doc.revision, updatedAt: new Date().toISOString() } };
       if (channel === 'cognition.ontology.graph.query') {
         if (failNextGraph) { failNextGraph = false; return { ok: false, error: 'temporary graph failure' }; }
         const focusId = String(payload.focusId || '');
@@ -150,6 +152,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       moduleId: options.moduleId,
       records: options.doc.records,
       initialSelection: options.initialSelection,
+      ...(options.layout ? { layout: options.layout } : {}),
       onSelect: options.onSelect,
       onInspectorClose: options.onInspectorClose,
       onOpenModuleGraph: options.onOpenModuleGraph,
@@ -307,6 +310,53 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.container.innerHTML).toContain('data-ontology-action="directory-view"');
     expect(f.container.innerHTML).not.toContain('ont-module-cards');
   });
+  it('shows saved graph status and passes model layout to the graph component', async () => {
+    const snapshot = {
+      schemaVersion: 1, ownerId: 'test-user', scope: 'global', ontologyRevision: 1,
+      at: '2026-11-03', contentScale: 'instances', nodes: [{
+        id: 'project-module', recordId: 'project-module', version: 1, label: 'CogSeed项目',
+        kind: 'module', x: 123, y: 456, source: { kind: 'user', label: '用户确认' },
+      }], edges: [{
+        id: 'edge-1', from: 'project-module', to: 'project-module', label: '模块引用',
+        kind: 'reference', recordId: 'project-module', version: 1, formal: true,
+      }], suggestions: [], generatedAt: '2026-11-03T00:00:00.000Z',
+      generator: { kind: 'model', promptVersion: 'v1' }, validation: { valid: true, checkedRecordVersions: { 'project-module': 1 } },
+    };
+    const f = pageHarness({}, undefined, undefined, {
+      graphSnapshots: {
+        global: { status: 'running', ontologyRevision: 1, updatedAt: '2026-11-03T00:00:00.000Z', snapshot },
+      },
+    });
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('data-graph-status="running"');
+    expect(f.graphMounts.at(-1)?.layout?.positions['project-module']).toEqual({ x: 123, y: 456 });
+    expect(f.graphMounts.at(-1)?.layout?.edgeLabels['edge-1']).toBe('模块引用');
+  });
+
+  it('shows a failed graph with a retry action', async () => {
+    const snapshot = {
+      schemaVersion: 1, ownerId: 'test-user', scope: 'global', ontologyRevision: 1,
+      at: '2026-11-03', contentScale: 'instances', nodes: [], edges: [], suggestions: [],
+      generatedAt: '2026-11-03T00:00:00.000Z', generator: { kind: 'model', promptVersion: 'v1' },
+      validation: { valid: true, checkedRecordVersions: {} },
+    };
+    const f = pageHarness({}, undefined, undefined, {
+      graphSnapshots: {
+        global: { status: 'failed', ontologyRevision: 1, updatedAt: '2026-11-03T00:00:00.000Z', error: 'synthetic', snapshot },
+      },
+    });
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).toContain('data-graph-status="failed"');
+    expect(f.container.innerHTML).toContain('data-ontology-action="retry-graph"');
+    click(f.container, 'retry-graph');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.calls.some(call => call.channel === 'cognition.ontology.graph.generate')).toBe(true);
+  });
+
   it('关系图中输入搜索会回到卡片搜索结果', async () => {
     const f = pageHarness();
     await f.context.window.mountCognitionOntology(f.container);

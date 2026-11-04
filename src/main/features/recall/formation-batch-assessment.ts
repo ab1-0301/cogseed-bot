@@ -169,7 +169,10 @@ export async function assessFormationBatch(userId: string, input: {
     const row = value as FormationBatchResult;
     const item = input.items.find(item => item.index === row?.index);
     if (!item || !row || Object.keys(row).some(key => !['index', 'checks', 'uncertaintyDisposition', 'comparison', 'revision',
-      'sourceRuleConclusions', 'oldContentPlan'].includes(key))
+      'sourceRuleConclusions', 'oldContentPlan',
+      // Some providers echo source excerpts at the row root. They are not
+      // persisted and must not invalidate an otherwise complete assessment.
+      'excerpts'].includes(key))
       || !['effect_unverified', 'outside_claim_scope', 'source_attribution_only', 'content_unresolved', 'none'].includes(row.uncertaintyDisposition)) throw new Error('invalid formation assessment');
     // Some providers place the complete revision inside comparison. Move it
     // only when it has a single unambiguous value; never rewrite its content.

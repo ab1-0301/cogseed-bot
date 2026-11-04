@@ -26,6 +26,9 @@ describe('IPC 通道登记一致性', () => {
       'transcript_glossary.visible',
       // 本体时点快照导出、命令与历史入口。
       'cognition.ontology.export',
+      // Versioned graph snapshots and explicit host-owned graph generation.
+      'cognition.ontology.graph.snapshot',
+      'cognition.ontology.graph.generate',
       'cognition.ontology.command.commit',
       'cognition.ontology.command.preview',
       // 本体字段编辑走主档命令、回执与回读。
@@ -175,5 +178,24 @@ describe('IPC 通道登记一致性', () => {
     // 排除已退役的形成入口；其他基线通道禁止无登记删除。
     const retiredFormationChannels = ["recall.captures.retry", "recall.captures.pause", "recall.captures.resume", "recall.captures.cancel", "recall.captures.runNow", "recall.captures.batchRetry", "recall.captures.batchRunNow", "recall.captures.manualCreate", "recall.captures.historicalAutoStart", "recall.candidates.save", "recall.memory.migrate", "recall.scopedMemoryMigration.preview", "recall.scopedMemoryMigration.run", "cognition.capture.draft", "recall.candidates.importPersonalOntology", "personalOntology.candidates.transferToRecall", "cognition.ontology.import.submit", "transcript.correct.proposeCandidate"];
     expect(removed.sort()).toEqual(baseline.filter(name => retiredFormationChannels.includes(name)).sort());
+  });
+
+  it('registers graph channels through the canonical cognition handlers and preload invoke bridge', () => {
+    const cognition = fs.readFileSync(path.join(ROOT, 'src/main/ipc/cognition.ts'), 'utf8');
+    const main = fs.readFileSync(path.join(ROOT, 'src/main/ipc/index.ts'), 'utf8');
+    const preload = fs.readFileSync(path.join(ROOT, 'src/main/preload.js'), 'utf8');
+    for (const channel of ['cognition.ontology.graph.snapshot', 'cognition.ontology.graph.generate']) {
+      expect([...cognition.matchAll(/^  '([^']+)':/gm)].filter(match => match[1] === channel)).toHaveLength(1);
+      expect(main).not.toContain(`'${channel}':`);
+    }
+    expect(cognition).toContain('entries: await listGraphSnapshotEntries(ctx.userId)');
+    expect(cognition).toContain('await requestGraphGeneration({ userId: ctx.userId, scope,');
+    expect(main).toContain("invokeHandlers as cognitionHandlers, ontologyErrorDetails } from './cognition'");
+    expect(main).toContain('...(cognitionHandlers as Record<string, unknown>)');
+    // Invoke channel names travel in the envelope; preload has no per-name invoke list.
+    expect(preload).toMatch(/function invoke\(channel, payload\)\s*\{\s*return ipcRenderer\.invoke\('cogseed\.invoke', \{ channel, payload: payload \|\| \{\} \}\);\s*\}/);
+    expect(preload).toMatch(/const cogseedApi = \{[\s\S]*?\n  invoke,/);
+    expect(preload).toContain("contextBridge.exposeInMainWorld('cogseed', cogseedApi)");
+    expect(main).toContain('const handler = invokeHandlers[channel]');
   });
 });
