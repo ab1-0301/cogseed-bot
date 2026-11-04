@@ -520,11 +520,15 @@ export function createPiProvider(config: {
           : piComplete(sdkModel, context, options);
         result = await (capture ? capture.run(invoke) : invoke());
 
-        const observed = wireResult(capture, result.usage, (result as any).responseModel,
-          audit, model.id, trace, result.stopReason === 'error' ? 'error' : 'completed', result.content);
         if (result.stopReason === "error") {
+          // Error responses can omit usage. Diagnostics must never replace the
+          // provider's status with a mapper error (or make a 400 retryable).
+          if (result.usage) wireResult(capture, result.usage, (result as any).responseModel,
+            audit, model.id, trace, 'error', result.content);
           throw providerResultError(result, providerId);
         }
+        const observed = wireResult(capture, result.usage, (result as any).responseModel,
+          audit, model.id, trace, 'completed', result.content);
         return {
           content: mapContent(result.content), stopReason: mapStopReason(result.stopReason),
           usage: observed.usage, model: model.id,
@@ -656,8 +660,9 @@ export function createPiProvider(config: {
               break;
             }
             case "error":
-              wireResult(capture, event.error.usage, (event.error as any).responseModel, audit, model.id,
+              if (event.error.usage) wireResult(capture, event.error.usage, (event.error as any).responseModel, audit, model.id,
                 trace, 'error', event.error.content);
+              else logRequestUsage(trace, 'error');
               // Surface everything we can from the stream error event.
               // pi-ai's fetch layer swallows the original Error(cause chain)
               // and only keeps `.message` on `errorMessage`; any extra field

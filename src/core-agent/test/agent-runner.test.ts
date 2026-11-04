@@ -1019,8 +1019,12 @@ describe("AgentRunner", () => {
 
     const result2 = await runner.run({ message: "Second message" });
     expect(result2.text).toContain("Response 2");
-    // Second call should see previous messages in session
-    expect(result2.text).toContain("saw 3"); // user1, assistant1, user2
+    // The transport also carries a host-state snapshot, which is not a real
+    // user turn. Assert durable history independently of transport controls.
+    expect(result2.text).toContain("saw 4");
+    expect(runner.getSession().getMessages().map(message => message.role))
+      .toEqual(["user", "assistant", "user", "assistant"]);
+    expect(JSON.stringify(runner.getSession().getMessages())).not.toContain("Host execution state snapshot");
   });
 
   it("registers host-verified history resources from run params", async () => {
