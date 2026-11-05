@@ -1,9 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPiProvider } from '../src/providers/pi-provider.js';
+import { AgentRunner } from '../src/agent/runner.js';
+import { createConfig } from '../src/config/loader.js';
+import { ProviderRegistry } from '../src/providers/registry.js';
+import { messageMetricsLine, foldSessionMetrics } from '../../renderer/modules/conversation-metrics.js';
 
 // Keep one offline transport installed for the file: the production observer
 // wraps it once, just as it wraps the application's configured proxy router.
 let usageBlocks: unknown[];
+let responsesUsage: Record<string, unknown> | undefined;
 const sent: Array<Record<string, unknown>> = [];
 const sentHeaders: Headers[] = [];
 const model = {
@@ -19,10 +24,17 @@ beforeAll(() => {
     sent.push(JSON.parse(body));
     sentHeaders.push(new Headers(init?.headers || input?.headers));
     if (new URL(typeof input === 'string' ? input : input.url).pathname.endsWith('/responses')) {
-      const event = { type: 'response.completed', response: { id: 'resp-fixture', status: 'completed',
-        model: 'reported-wire-model', output: [], usage: { input_tokens: 100, output_tokens: 5,
-          input_tokens_details: { cached_tokens: 80 } } } };
-      return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+      const item = { type: 'message', id: 'msg-fixture', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: 'done', annotations: [] }] };
+      const events = [
+        { type: 'response.created', response: { id: 'resp-fixture', status: 'in_progress', model: 'reported-wire-model' } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } },
+        { type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: 'done' },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response: { id: 'resp-fixture', status: 'completed',
+          model: 'reported-wire-model', output: [item], ...(responsesUsage !== undefined ? { usage: responsesUsage } : {}) } },
+      ];
+      return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), {
         headers: { 'content-type': 'text/event-stream' },
       });
     }
@@ -42,10 +54,11 @@ beforeEach(() => {
   sent.length = 0;
   sentHeaders.length = 0;
   usageBlocks = [{ prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 80 } }];
+  responsesUsage = { input_tokens: 100, output_tokens: 5, total_tokens: 105, input_tokens_details: { cached_tokens: 80 } };
 });
-function provider() { return createPiProvider({ provider: model.provider, customModel: model, apiKey: 'offline-only' }); }
-async function result(mode: 'complete' | 'stream') {
-  const p = provider(), params = { model: model.id, sessionId: 'fixture-session', messages: [] };
+async function result(mode: 'complete' | 'stream', api: 'openai-completions' | 'openai-responses' = 'openai-completions', reasoning: 'off' | 'low' = 'off') {
+  const p = createPiProvider({ provider: model.provider, customModel: { ...model, api }, apiKey: 'offline-only' });
+  const params = { model: model.id, sessionId: 'fixture-session', messages: [], reasoning };
   if (mode === 'complete') return p.complete(params);
   const events = [];
   for await (const e of p.stream(params)) events.push(e);
@@ -101,12 +114,12 @@ describe('per-request usage diagnostics at normal log level', () => {
     expect(summaries()[1]).not.toHaveProperty('cacheReadRatio');
   });
 
-  it('does not report SDK default cache-write zeros when input presence cannot be established', async () => {
+  it('reports Responses raw input and cache-read presence without SDK default cache-write zeros', async () => {
     const p = createPiProvider({ provider: model.provider,
       customModel: { ...model, api: 'openai-responses' }, apiKey: 'offline-only' });
     await p.complete({ model: model.id, messages: [] });
     expect(summaries()).toHaveLength(1);
-    expect(summaries()[0]).toMatchObject({ cacheStatus: 'unknown' });
+    expect(summaries()[0]).toMatchObject({ cacheStatus: 'known', totalInputTokens: 100, cacheReadTokens: 80 });
     expect(summaries()[0]).not.toHaveProperty('cacheWriteTokens');
   });
 
@@ -126,6 +139,78 @@ describe('per-request usage diagnostics at normal log level', () => {
   });
 });
 describe('wire presence and model identity through the real SDK adapter', () => {
+  for (const api of ['openai-completions', 'openai-responses'] as const) {
+    it.each([
+      { name: 'input only', input: 100, expected: { inputTokens: 100, totalInputTokens: 100 } },
+      { name: 'output only', output: 5, expected: { outputTokens: 5 } },
+      { name: 'explicit output zero only', output: 0, expected: { outputTokens: 0 } },
+      { name: 'empty usage object', expected: {} },
+      { name: 'invalid input', input: -1, output: 5, expected: { outputTokens: 5 } },
+      { name: 'invalid output', input: 100, output: -1, expected: { inputTokens: 100, totalInputTokens: 100 } },
+      { name: 'explicit total zero only', total: 0, expected: { totalTokens: 0 } },
+      { name: 'complete counts without total', input: 100, output: 5, expected: { inputTokens: 100, totalInputTokens: 100, outputTokens: 5, totalTokens: 105 } },
+      { name: 'invalid explicit total', input: 100, output: 5, total: -1, expected: { inputTokens: 100, totalInputTokens: 100, outputTokens: 5 } },
+    ])(`${api} keeps each raw usage field independently known: $name`, async ({ input, output, total, expected }) => {
+      usageBlocks = [{ ...(input !== undefined ? { prompt_tokens: input } : {}),
+        ...(output !== undefined ? { completion_tokens: output } : {}), ...(total !== undefined ? { total_tokens: total } : {}) }];
+      responsesUsage = { ...(input !== undefined ? { input_tokens: input } : {}),
+        ...(output !== undefined ? { output_tokens: output } : {}), ...(total !== undefined ? { total_tokens: total } : {}) };
+      for (const mode of ['complete', 'stream'] as const) expect((await result(mode, api)).usage).toStrictEqual(expected);
+    });
+  }
+  it.each(['openai-completions', 'openai-responses'] as const)('preserves usage-less %s wire through real SDK, runner, JSON and renderer', async api => {
+    usageBlocks = [];
+    responsesUsage = undefined;
+    const p = createPiProvider({ provider: model.provider, customModel: { ...model, api }, apiKey: 'offline-only' });
+    const providers = new ProviderRegistry();
+    providers.registerFactory(p.id, () => p);
+    const runner = new AgentRunner({ providers, config: createConfig({
+      agent: { defaultProvider: p.id, defaultModel: model.id, maxRetries: 0 },
+    }) });
+    const result = await runner.run({ message: 'Offline usage fixture.' });
+    expect(result.meta.error).toBeUndefined();
+    expect(result.text).toBe('done');
+    expect(result.meta.usage).toStrictEqual({});
+    expect(result.meta.lastCallUsage).toStrictEqual({});
+    const metric = JSON.parse(JSON.stringify({ startedAt: 0, firstTokenAt: 1, completedAt: 10,
+      usage: { ...result.meta.usage, lastCallUsage: result.meta.lastCallUsage } }));
+    expect(messageMetricsLine(metric)).toMatchObject({ inText: null, outText: null, cacheHitText: null, titleLines: [] });
+    expect(foldSessionMetrics([metric], { contextWindow: 1000, price: { in: 1, out: 1 } })).toMatchObject({
+      inText: '—', outText: '—', cacheHitText: null, ctxText: null, costText: null,
+    });
+  });
+  for (const api of ['openai-completions', 'openai-responses'] as const) {
+    for (const reasoning of ['off', 'low'] as const) {
+      it.each(['complete', 'stream'] as const)(`${api} (${reasoning}) keeps successful usage-less %s unknown`, async mode => {
+        usageBlocks = [];
+        responsesUsage = undefined;
+        const r = await result(mode, api, reasoning);
+        expect(r.content).toEqual([expect.objectContaining({ type: 'text', text: 'done' })]);
+        expect(r.stopReason).toBe('end_turn');
+        expect(r.usage).toStrictEqual({});
+      });
+      it.each(['complete', 'stream'] as const)(`${api} (${reasoning}) preserves explicitly reported zero in %s`, async mode => {
+        usageBlocks = [{ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, prompt_tokens_details: { cached_tokens: 0 } }];
+        responsesUsage = { input_tokens: 0, output_tokens: 0, total_tokens: 0, input_tokens_details: { cached_tokens: 0 } };
+        const r = await result(mode, api, reasoning);
+        expect(r.usage).toStrictEqual({ inputTokens: 0, outputTokens: 0, totalTokens: 0, totalInputTokens: 0, cacheReadTokens: 0 });
+      });
+    }
+  }
+  it.each([
+    { name: 'missing details', usage: { input_tokens: 100, output_tokens: 5, total_tokens: 105 }, read: undefined },
+    { name: 'empty details', usage: { input_tokens: 100, output_tokens: 5, total_tokens: 105, input_tokens_details: {} }, read: undefined },
+    { name: 'explicit zero', usage: { input_tokens: 100, output_tokens: 5, total_tokens: 105, input_tokens_details: { cached_tokens: 0 } }, read: 0 },
+    { name: 'positive read', usage: { input_tokens: 100, output_tokens: 5, total_tokens: 105, input_tokens_details: { cached_tokens: 80 } }, read: 80 },
+  ])('preserves Responses $name through SDK completion and streaming', async ({ usage, read }) => {
+    responsesUsage = usage;
+    for (const mode of ['complete', 'stream'] as const) {
+      const r = await result(mode, 'openai-responses');
+      expect(r.usage).toStrictEqual({ inputTokens: 100 - (read ?? 0), outputTokens: 5, totalTokens: 105,
+        totalInputTokens: 100, ...(read !== undefined ? { cacheReadTokens: read } : {}) });
+      expect(r.reportedModel).toBe('reported-wire-model');
+    }
+  });
   it.each(['complete', 'stream'] as const)('preserves raw input total, absent write count and reported identity in %s', async mode => {
     const r = await result(mode);
     expect(r.model).toBe('requested-cache-alias');

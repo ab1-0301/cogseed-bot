@@ -2619,12 +2619,12 @@ export function esticogseedTextTokens(s: string): number {
 }
 
 /** Sum reported usage. A missing object contributes nothing; an existing
- * object's missing cache bucket makes that total unknown. Required legacy
- * counters still default to zero, but unknown cache counts must stay absent. */
+ * object's missing count makes that aggregate unknown. Presence and validity
+ * are independent per field; neither missing counts nor unsafe sums become 0. */
 export function mergeUsage(a?: Usage, b?: Partial<Usage>): Usage {
   const left = a ?? ZERO_USAGE;
   const right = b ?? ZERO_USAGE;
-  const sumCache = (key: "cacheReadTokens" | "cacheWriteTokens"): number | undefined => {
+  const sumCount = (key: "inputTokens" | "outputTokens" | "totalTokens" | "cacheReadTokens" | "cacheWriteTokens"): number | undefined => {
     const l = left[key];
     const r = right[key];
     if (a == null) return isValidTokenCount(r) ? r : undefined;
@@ -2633,8 +2633,11 @@ export function mergeUsage(a?: Usage, b?: Partial<Usage>): Usage {
     const sum = l + r;
     return isValidTokenCount(sum) ? sum : undefined;
   };
-  const cacheReadTokens = sumCache("cacheReadTokens");
-  const cacheWriteTokens = sumCache("cacheWriteTokens");
+  const inputTokens = sumCount("inputTokens");
+  const outputTokens = sumCount("outputTokens");
+  const totalTokens = sumCount("totalTokens");
+  const cacheReadTokens = sumCount("cacheReadTokens");
+  const cacheWriteTokens = sumCount("cacheWriteTokens");
   // Opt in only when a contribution actually carries a wire prompt total;
   // preserve legacy strict object shapes otherwise. A missing whole operand
   // is an identity, but missing buckets within a contribution stay unknown.
@@ -2656,12 +2659,12 @@ export function mergeUsage(a?: Usage, b?: Partial<Usage>): Usage {
     if (l !== undefined && r !== undefined && isValidTokenCount(l + r)) totalInputTokens = l + r;
   }
   return {
-    inputTokens: (left.inputTokens ?? 0) + (right.inputTokens ?? 0),
-    outputTokens: (left.outputTokens ?? 0) + (right.outputTokens ?? 0),
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cacheReadTokens != null ? { cacheReadTokens } : {}),
     ...(cacheWriteTokens != null ? { cacheWriteTokens } : {}),
     ...(totalInputTokens != null ? { totalInputTokens } : {}),
-    totalTokens: (left.totalTokens ?? 0) + (right.totalTokens ?? 0),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
   };
 }
 

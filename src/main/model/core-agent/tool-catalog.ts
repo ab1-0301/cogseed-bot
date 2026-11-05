@@ -88,6 +88,7 @@ export const DEEP_RESEARCH_AGENT_IDS = [
 ];
 
 export const TOOL_CATALOG: ToolCatalogEntry[] = [
+  { name: 'request_a2a_consultation', summary: 'Request the reception owner’s private decision and await their final wording.', group: 'meta' },
   // Files / workspace
   { name: 'background_list',   group: 'meta', summary: 'List CLI runs moved to the background because they hit their wall-clock or idle deadline; shows liveness and where the output goes.' },
   { name: 'background_output', group: 'meta', summary: 'Read the bounded tail of a background run output.' },

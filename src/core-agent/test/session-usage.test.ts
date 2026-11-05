@@ -42,12 +42,48 @@ describe('session cache accounting', () => {
   it('keeps cache bucket completeness independent for partial usage objects', () => {
     const left = Object.freeze({ ...cached, cacheReadTokens: 0 });
     const right = Object.freeze({ outputTokens: 3, cacheReadTokens: 0 });
-    expect(mergeUsage(left, right)).toStrictEqual({ inputTokens: 20, outputTokens: 8, cacheReadTokens: 0, totalTokens: 155 });
+    expect(mergeUsage(left, right)).toStrictEqual({ outputTokens: 8, cacheReadTokens: 0 });
     expect(left).toStrictEqual({ ...cached, cacheReadTokens: 0 });
     expect(right).toStrictEqual({ outputTokens: 3, cacheReadTokens: 0 });
-    expect(mergeUsage(cached, {})).toStrictEqual({
-      inputTokens: 20, outputTokens: 5, totalTokens: 155,
-    });
+    expect(mergeUsage(cached, {})).toStrictEqual({});
+  });
+});
+
+describe('presence-aware input/output totals', () => {
+  it('keeps a successful usage-less response unknown across repeated accumulation and JSON persistence', () => {
+    for (const known of [zero, cached, { ...cached, totalInputTokens: 150 }]) {
+      for (const [left, right] of [[known, {}], [{}, known], [{}, {}]] as const) {
+        const merged = mergeUsage(left, right);
+        expect(merged).toStrictEqual({});
+        const persisted = JSON.parse(JSON.stringify(merged));
+        expect(mergeUsage(persisted, known)).toStrictEqual({});
+        expect(mergeUsage(known, persisted)).toStrictEqual({});
+      }
+    }
+    expect(mergeUsage(undefined, {})).toStrictEqual({});
+    expect(mergeUsage({})).toStrictEqual({});
+  });
+
+  it('tracks the completeness of input, output and total independently', () => {
+    expect(mergeUsage({ outputTokens: 0 }, { ...cached, outputTokens: 0 })).toStrictEqual({ outputTokens: 0 });
+    expect(mergeUsage({ inputTokens: 0 }, zero)).toStrictEqual({ inputTokens: 0 });
+    expect(mergeUsage({ totalTokens: 0 }, cached)).toStrictEqual({ totalTokens: 155 });
+    expect(mergeUsage({ totalInputTokens: 150 }, { totalInputTokens: 0 })).toStrictEqual({ totalInputTokens: 150 });
+  });
+
+  it.each([-1, 0.5, NaN, Infinity, '0', Number.MAX_SAFE_INTEGER + 1])('omits invalid numeric totals instead of poisoning later totals: %s', invalid => {
+    const malformed = { inputTokens: invalid, outputTokens: invalid, totalTokens: invalid } as unknown as Usage;
+    expect(mergeUsage(undefined, malformed)).toStrictEqual({});
+    expect(mergeUsage(malformed, cached)).toStrictEqual({});
+    expect(mergeUsage(cached, malformed)).toStrictEqual({});
+  });
+
+  it('never resurrects unsafe input/output/total sums as exact after a zero response', () => {
+    const edge = { inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: Number.MAX_SAFE_INTEGER, totalTokens: Number.MAX_SAFE_INTEGER };
+    const one = { inputTokens: 1, outputTokens: 1, totalTokens: 1 };
+    const overflow = mergeUsage(edge, one);
+    expect(overflow).toStrictEqual({});
+    expect(mergeUsage(overflow, zero)).toStrictEqual({});
   });
 });
 

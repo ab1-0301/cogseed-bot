@@ -24,6 +24,7 @@ const calls = (...items: Array<[string, Record<string, unknown>?]>): CompletionR
 function harness(responses: CompletionResult[], options: {
   session?: Session;
   beforeToolExecute?: ConstructorParameters<typeof AgentRunner>[0]["beforeToolExecute"];
+  afterToolExecute?: ConstructorParameters<typeof AgentRunner>[0]["afterToolExecute"];
   execute?: (name: string, input: Record<string, unknown>) => Promise<ToolResult>;
   maxToolLoops?: number;
   beforeRequest?: (params: CompletionParams, requestNumber: number) => void;
@@ -77,6 +78,7 @@ function harness(responses: CompletionResult[], options: {
     } }),
     providers, session, tools, toolAllowlist: ["read_file", "write_file", "bash", "manage_execution_plan"],
     beforeToolExecute: options.beforeToolExecute,
+    afterToolExecute: options.afterToolExecute,
   });
   async function run(params: Partial<AgentRunParams> = {}) {
     const events: AgentRunEvent[] = [];
@@ -389,5 +391,73 @@ describe("conservative shell read streak", () => {
     expect((await h.run()).result.text).toBe("Finished.");
     expect(h.executed).toHaveLength(23);
     expect(JSON.stringify(h.requests)).not.toContain("consecutive read/search calls");
+  });
+});
+
+
+describe("normalized tool completion policy boundaries", () => {
+  it.each([false, true])("settles a parallel batch when the completion policy throws (tool also throws=%s)", async toolThrows => {
+    const h = harness([calls(["read_file", { key: "first" }], ["read_file", { key: "second" }], ["write_file"])], {
+      async execute(name) {
+        if (toolThrows && name === "read_file") throw new Error("original tool failure");
+        return { content: "completed" };
+      },
+      afterToolExecute(tool, _input, result) {
+        if (tool.name === "read_file") throw new Error("completion policy failed");
+        return result;
+      },
+    });
+    const outcome = await Promise.race([h.run(), new Promise<null>(resolve => setTimeout(() => resolve(null), 100))]);
+    expect(outcome, "completion errors must settle and pair every declared result").not.toBeNull();
+    expect(persistedResults(h.session)).toHaveLength(3);
+    expect(outcome!.events.filter(e => e.type === "tool_end" && e.errorCode === "tool_result_processing_exception")).toHaveLength(2);
+  });
+  it("observes only actual admitted executions under exact budgets", async () => {
+    const observed: string[] = [];
+    const h = harness([calls(
+      ["unknown"],
+      ["read_file", { key: "denied" }],
+      ["read_file", { key: "[old tool input string compacted: invalid]" }],
+      ["read_file", { key: "first" }],
+      ["read_file", { key: "second" }],
+      ["write_file", { key: "over-budget" }],
+    )], {
+      beforeToolExecute: (_name, input) => input.key === "denied" ? { content: "Denied", isError: true } : undefined,
+      afterToolExecute(tool, input, result) {
+        observed.push(`${tool.name}:${input.key}`);
+        return result;
+      },
+    });
+    const { result } = await h.run({ maxToolCalls: 2 });
+    expect(h.executed).toEqual(["read_file:first", "read_file:second"]);
+    expect(observed.sort()).toEqual(["read_file:first", "read_file:second"]);
+    expect(result.meta.terminationReason).toBe("tool_call_limit");
+    expect(persistedResults(h.session)).toHaveLength(6);
+  });
+
+  it.each(["resolve", "reject", "late"] as const)("excludes cancelled %s completions from observation", async completion => {
+    const controller = new AbortController();
+    const observations: ToolResult[] = [];
+    let settle: (() => void) | undefined;
+    const h = harness([calls(["write_file"])], {
+      async execute() {
+        controller.abort();
+        if (completion === "late") await new Promise<void>(resolve => { settle = resolve; });
+        if (completion === "reject") throw new Error("Invalid cancelled operation");
+        return { content: "Invalid cancelled operation", isError: true };
+      },
+      afterToolExecute(_tool, _input, result) {
+        observations.push(result);
+        return result;
+      },
+    });
+    const { result } = await h.run({ signal: controller.signal });
+    expect(result.meta.aborted).toBe(true);
+    settle?.();
+    // Drain the late implementation's promise reactions without a timer.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(observations).toEqual([]);
+    expect(persistedResults(h.session)).toHaveLength(1);
   });
 });

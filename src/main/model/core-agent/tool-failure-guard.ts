@@ -343,61 +343,70 @@ export interface ToolFailureBreakerOptions {
 }
 
 /**
- * Wrap tools so a repeated deterministic failure ends the turn instead of being
- * handed back to the model as ordinary evidence. Non-error results are untouched
- * (they retire matching failures), and the original result is preserved — only a tripped
- * result gains the reason text and `endTurn: true`.
+ * Host policy at the runner's execution boundaries. Tools retain their identity;
+ * the SDK supplies the winning implementation and normalizes thrown failures
+ * before afterExecute. Cancelled, skipped and idle-abandoned calls are excluded
+ * by the runner, so late completions cannot mutate the guard.
  */
+export function createToolFailureBreaker(options: ToolFailureBreakerOptions) {
+  const { guard, onTrip, endTurnInParallel = false } = options;
+  return {
+    beforeExecute(toolName: string, input: unknown) {
+      const blockReason = [...(ontologyWriteBlocks.get(guard)?.values() ?? [])].join('；');
+      if (!blockReason || !isOntologyWriteTool(toolName, input)) return undefined;
+      const reason = `${blockReason}\n\n已阻断：读取失败后不允许继续写入本体；请先让认知查询成功。`;
+      onTrip?.({ tool: toolName, kind: 'policy_denied', code: 'ontology_read_blocked',
+        reason, countedFailures: guard.snapshot().countedFailures, endTurn: true });
+      return { content: reason, isError: true, endTurn: true };
+    },
+    afterExecute<T>(tool: Pick<GuardableTool, 'name' | 'executionMode'>, input: unknown, result: T, ctx?: { workingDir?: string }, completion?: { transientNetworkError?: boolean }): T {
+      // Preserve positive classification from the original exception, whose
+      // socket code may live only in `cause` and disappear during text mapping.
+      if (completion?.transientNetworkError) return result;
+      const record = (result ?? {}) as { content?: unknown; isError?: unknown };
+      const decision = guard.observe({
+        tool: tool.name,
+        input,
+        workingDir: ctx?.workingDir,
+        content: typeof record.content === 'string' ? record.content : '',
+        isError: Boolean(record.isError),
+      });
+      if (decision.action !== 'endTurn') return result;
+
+      const mayEndTurn = endTurnInParallel || tool.executionMode !== 'parallel';
+      onTrip?.({
+        tool: tool.name,
+        kind: decision.kind,
+        code: decision.code,
+        reason: decision.reason,
+        countedFailures: decision.countedFailures,
+        endTurn: mayEndTurn,
+      });
+      if (!mayEndTurn) return result;
+      const existing = typeof record.content === 'string' ? record.content : '';
+      return {
+        ...result,
+        content: existing ? `${existing}\n\n${decision.reason}` : decision.reason,
+        isError: true,
+        endTurn: true,
+      };
+    },
+  };
+}
+
+/** Compatibility adapter for callers executing tools without the SDK runner.
+ * Production runners use the boundary callbacks directly, after normalization. */
 export function guardToolsWithFailureBreaker<T extends GuardableTool>(
   tools: readonly T[],
   options: ToolFailureBreakerOptions,
 ): T[] {
-  const { guard, onTrip, endTurnInParallel = false } = options;
-  return tools.map((tool) => {
-    const wrapped = {
-      ...tool,
-      async execute(input: never, ctx: never): Promise<unknown> {
-        // P1-3: a deterministic cognition-read failure blocks an ontology write
-        // before it runs — the same-kind streak alone cannot catch a tool switch.
-        const blockReason = [...(ontologyWriteBlocks.get(guard)?.values() ?? [])].join('；');
-        if (blockReason && isOntologyWriteTool(tool.name, input)) {
-          const reason = `${blockReason}\n\n已阻断：读取失败后不允许继续写入本体；请先让认知查询成功。`;
-          onTrip?.({ tool: tool.name, kind: 'policy_denied', code: 'ontology_read_blocked',
-            reason, countedFailures: guard.snapshot().countedFailures, endTurn: true });
-          return { content: reason, isError: true, endTurn: true };
-        }
-        const result = await tool.execute(input, ctx);
-        const record = (result ?? {}) as { content?: unknown; isError?: unknown };
-        const decision = guard.observe({
-          tool: tool.name,
-          input,
-          workingDir: (ctx as { workingDir?: string } | undefined)?.workingDir,
-          content: typeof record.content === 'string' ? record.content : '',
-          isError: Boolean(record.isError),
-        });
-        if (decision.action !== 'endTurn') return result;
-
-        const mayEndTurn = endTurnInParallel || tool.executionMode !== 'parallel';
-        onTrip?.({
-          tool: tool.name,
-          kind: decision.kind,
-          code: decision.code,
-          reason: decision.reason,
-          countedFailures: decision.countedFailures,
-          endTurn: mayEndTurn,
-        });
-
-        if (!mayEndTurn) return result;
-
-        const existing = typeof record.content === 'string' ? record.content : '';
-        return {
-          ...(result as Record<string, unknown>),
-          content: existing ? `${existing}\n\n${decision.reason}` : decision.reason,
-          isError: true,
-          endTurn: true,
-        };
-      },
-    };
-    return wrapped as unknown as T;
-  });
+  const breaker = createToolFailureBreaker(options);
+  return tools.map(tool => ({
+    ...tool,
+    async execute(input: never, ctx: never): Promise<unknown> {
+      const denial = breaker.beforeExecute(tool.name, input);
+      if (denial) return denial;
+      return breaker.afterExecute(tool, input, await tool.execute(input, ctx), ctx);
+    },
+  }) as T);
 }

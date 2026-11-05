@@ -77,22 +77,23 @@ export type Message = {
 
 /** Presence-aware usage. Prefer authoritative totalInputTokens for complete
  * input; otherwise all three legacy input buckets must be known. Absence of a
- * cache bucket means unknown; numeric zero remains meaningful. With an
+ * count means unknown; numeric zero remains meaningful. A successful response
+ * with no usage is an empty object, distinct from no contribution. With an
  * incomplete wire breakdown, legacy inputTokens may remain SDK-normalized and
  * must not be used to infer exact fresh input or a price estimate. */
 export type Usage = {
   /** Authoritative inclusive prompt total from the wire, when known. */
   totalInputTokens?: number;
   /** Uncached input, excluding cache reads AND writes (legacy contract). */
-  inputTokens: number;
-  outputTokens: number;
+  inputTokens?: number;
+  outputTokens?: number;
   /** Cache-read input. In a sum, absent if any contribution omitted it. */
   cacheReadTokens?: number;
   /** Cache-write input. In a sum, absent if any contribution omitted it. */
   cacheWriteTokens?: number;
-  /** SDK total (input + cache reads + cache writes + output when reported
-   * inclusively). Kept as received, not a fallback for missing breakdowns. */
-  totalTokens: number;
+  /** Reported inclusive total, or a safe sum of known inclusive input and
+   * output counts. Never a fallback for missing input/output evidence. */
+  totalTokens?: number;
 };
 
 /** Cache counts received from compatible providers are untrusted at runtime. */

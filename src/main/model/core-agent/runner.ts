@@ -92,8 +92,9 @@ import { createFeishuTools } from './feishu-tools';
 import { createImageGenTool } from './image-gen-tool';
 import { createResearchRerankTool } from './research-rerank-tool';
 import { isToolVisibleToAgent } from './tool-catalog';
-import { createToolFailureGuard, guardToolsWithFailureBreaker } from './tool-failure-guard';
+import { createToolFailureGuard, createToolFailureBreaker } from './tool-failure-guard';
 import { createWebSearchOverrideTool } from './search-tools';
+import { createA2AConsultationTools } from './consultation-tools';
 import {
   agentEvolvedSkillsDir,
   agentPrivateSkillsDir,
@@ -1378,6 +1379,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // tools (targets gated to in-process agents in bus.ts) and the execution-plan
   // bookkeeping are reachable.
   const RECEPTION_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
+    // Private owner decision, bound to this host reception dispatch.
+    'request_a2a_consultation',
     // host-scoped file tools (single root R, checked at entry)
     'read_file', 'stat_file', 'ocr_file', 'search_files', 'grep_files', 'list_files',
     'write_file', 'edit_file',
@@ -1395,6 +1398,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // `extraTools` entry of the same name (last-write-wins would otherwise let an
   // injected `read_file` / `bash` shadow the scoped implementation).
   const RECEPTION_HOST_PROTECTED_TOOL_NAMES: ReadonlySet<string> = new Set([
+    'request_a2a_consultation',
     'read_file', 'stat_file', 'ocr_file', 'search_files', 'grep_files', 'list_files',
     'write_file', 'edit_file', 'bash', 'publish_outputs',
     'kb_list', 'kb_search', 'kb_read', 'material_search', 'material_list', 'ask_materials',
@@ -1408,6 +1412,9 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
 
   // Merge injected tools with extra tools from caller
   const allTools = params.disableTools ? [] : [
+    ...(uid && receptionMode ? createA2AConsultationTools({
+      userId: uid, scope: params.receptionScope!, turnId: params.turnId,
+    }) : []),
     ...receptionInjectedTools,
     ...localTools,
     ...fileTools,
@@ -1470,6 +1477,12 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   }
   visibleTools = visibleTools.filter(tool => !deniedToolNames.has(tool.name));
   const visibleToolNameSet = new Set(visibleTools.map((tool) => tool.name));
+  // Capture last-write-wins provenance from the original definitions, before
+  // execution policies are installed. A name alone never grants host trust.
+  const toolProvenance = new Map(visibleTools.map(tool => [tool.name, {
+    localMarkdownAdapter: localTools.includes(tool),
+    trustedImplementation: !params.extraTools?.includes(tool),
+  }]));
 
   // Turn-level failure breaker. core-agent counts `isError && !recoverable`
   // results into `permanentToolErrors` (agent/runner.ts:1500-1502), and client.ts
@@ -1489,7 +1502,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     failures: number;
     tool: string;
   } | null = null;
-  visibleTools = guardToolsWithFailureBreaker(visibleTools, {
+  const toolFailureBreaker = createToolFailureBreaker({
     guard: toolFailureGuard,
     onTrip: (event) => {
       // Parallel reads report threshold observations without ending the batch.
@@ -1903,11 +1916,13 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     providers,
     session,
     ...(params.disableTools ? { disableTools: true } : {}),
-    ...(ontologyActionPreflight ? { beforeToolExecute: async (toolName: string, input: Record<string, unknown>) => {
-      const winner = [...visibleTools].reverse().find(tool => tool.name === toolName);
-      // A caller overriding a local tool does not inherit its final-write adapter.
-      return ontologyActionPreflight(toolName, input, Boolean(winner && localTools.includes(winner)), !(winner && params.extraTools?.includes(winner)));
-    } } : {}),
+    beforeToolExecute: async (toolName: string, input: Record<string, unknown>, ctx) => {
+      const source = toolProvenance.get(toolName);
+      const denial = await ontologyActionPreflight?.(toolName, input, source?.localMarkdownAdapter ?? false, source?.trustedImplementation ?? true);
+      if (ctx.signal?.aborted) return undefined;
+      return denial || toolFailureBreaker.beforeExecute(toolName, input);
+    },
+    afterToolExecute: toolFailureBreaker.afterExecute,
     ...(runnerToolAllowlist ? { toolAllowlist: runnerToolAllowlist } : {}),
     ...(visibleTools.length ? { tools: visibleTools } : {}),    ...(transformToolResult ? { transformToolResult } : {}),
     // `approvalContext` 让宿主侧工具能定位"这次调用属于哪个会话"。用途之一是把写操作接到

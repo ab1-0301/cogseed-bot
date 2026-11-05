@@ -73,13 +73,13 @@ describe('OpenAIWireCapture wire contract', () => {
     transport = vi.fn(async () => response(block({ prompt_tokens: 100 }) + done));
     const capture = new OpenAIWireCapture({ baseUrl: 'https://api.openai.com/v1' });
     await (await capture.run(() => fetch('https://api.openai.com/v1/chat/completions'))).text();
-    expect(capture.finish(sdk).usage).toStrictEqual({ ...required, totalInputTokens: 100 });
+    expect(capture.finish(sdk).usage).toStrictEqual({ inputTokens: 91, totalInputTokens: 100 });
     expect(capture.finish(sdk).diagnostics).toMatchObject({ cacheReadPresent: false, cacheWritePresent: false });
   });
 
   it('reports raw prompt total and known read without inventing a write bucket', async () => {
     const result = await observed(block({ prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 80 } }) + done);
-    expect(result.usage).toStrictEqual({ ...required, totalInputTokens: 100, cacheReadTokens: 80 });
+    expect(result.usage).toStrictEqual({ inputTokens: 91, totalInputTokens: 100, cacheReadTokens: 80 });
     expect(result.diagnostics).toMatchObject({ cacheReadPresent: true, cacheWritePresent: false, cacheReadKnown: true, cacheWriteKnown: false });
   });
 
@@ -110,7 +110,7 @@ describe('OpenAIWireCapture wire contract', () => {
 
   it('does not combine a changed response ID with earlier prompt or model fields', async () => {
     const result = await observed(block(counts(60, 10)) + frame({ id: 'chatcmpl-b', choices: [] }) + done);
-    expect(result.usage).toStrictEqual(required);
+    expect(result.usage).toStrictEqual({});
     expect(result.reportedModel).toBeUndefined();
   });
 
@@ -121,7 +121,7 @@ describe('OpenAIWireCapture wire contract', () => {
     const result = capture.finish(sdk, 'model-a');
     expect(result).not.toHaveProperty('reportedModel');
     expect(result.diagnostics).not.toHaveProperty('reportedModel');
-    expect(result.usage).toStrictEqual(required);
+    expect(result.usage).toStrictEqual({});
   });
 
   it('uses a new explicit wire model after an identity conflict without inheriting prior cache evidence', async () => {
@@ -131,7 +131,7 @@ describe('OpenAIWireCapture wire contract', () => {
     const result = capture.finish(sdk, 'model-a');
     expect(result.reportedModel).toBe('model-b');
     expect(result.diagnostics.reportedModel).toBe('model-b');
-    expect(result.usage).toStrictEqual({ ...required, totalInputTokens: 100 });
+    expect(result.usage).toStrictEqual({ inputTokens: 91, totalInputTokens: 100 });
     expect(result.diagnostics.trailerRecovered).toBe(false);
   });
 
@@ -143,7 +143,7 @@ describe('OpenAIWireCapture wire contract', () => {
     const result = capture.finish(sdk, 'model-a');
     expect(result).not.toHaveProperty('reportedModel');
     expect(result.diagnostics).not.toHaveProperty('reportedModel');
-    expect(result.usage).toStrictEqual(required);
+    expect(result.usage).toStrictEqual({});
     // A fresh HTTP request has its own model provenance and may use fallback.
     transport = vi.fn(async () => response(done));
     await (await capture.run(() => fetch(url))).text();
@@ -163,7 +163,7 @@ describe('OpenAIWireCapture wire contract', () => {
 
   it.each([-1, 0.5, '100', null])('treats explicit invalid raw prompt counts as unknown rather than endorsing their cache breakdown: %s', async (prompt) => {
     const result = await observed(block({ ...counts(60, 0), prompt_tokens: prompt }) + done);
-    expect(result.usage).toStrictEqual(required);
+    expect(result.usage).toStrictEqual({ outputTokens: 7 });
     expect(result.diagnostics).toMatchObject({ cacheReadPresent: true, cacheWritePresent: true, cacheReadKnown: false, cacheWriteKnown: false });
   });
 
@@ -174,13 +174,13 @@ describe('OpenAIWireCapture wire contract', () => {
   });
 
   it('accepts zero raw prompt tokens and does not reuse SDK raw totals when wire is absent', async () => {
-    expect((await observed(block(counts(0, 0, 0)) + done)).usage).toStrictEqual({ inputTokens: 0, outputTokens: 7, totalTokens: 107, totalInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
-    expect((await observed(done, { ...sdk, totalInputTokens: 999 })).usage).toStrictEqual(required);
+    expect((await observed(block(counts(0, 0, 0)) + done)).usage).toStrictEqual({ inputTokens: 0, outputTokens: 7, totalTokens: 7, totalInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    expect((await observed(done, { ...sdk, totalInputTokens: 999 })).usage).toStrictEqual({});
   });
 
   it('supports choices[0].usage and the compatible prompt_cache_hit_tokens alias', async () => {
     const result = await observed(frame({ id: 'chatcmpl-a', choices: [{ usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 70 } }] }) + done);
-    expect(result.usage).toStrictEqual({ ...required, totalInputTokens: 100, cacheReadTokens: 70 });
+    expect(result.usage).toStrictEqual({ inputTokens: 91, totalInputTokens: 100, cacheReadTokens: 70 });
   });
 
   it('prefers top-level usage over choices and rejects conflicting hit aliases', async () => {
@@ -188,6 +188,50 @@ describe('OpenAIWireCapture wire contract', () => {
     expect(result.usage.cacheReadTokens).toBeUndefined();
     expect(result.usage.cacheWriteTokens).toBe(0);
     expect(result.diagnostics.usageBlocks).toBe(1);
+  });
+});
+
+describe('Responses wire presence', () => {
+  const responseEvent = (usage?: unknown, id = 'resp-a') => frame({ type: 'response.completed', response: {
+    id, model: 'responses-model', ...(usage !== undefined ? { usage } : {}),
+  } });
+  async function observeResponses(text: string, baseUrl = 'https://wire.invalid/v1') {
+    transport = vi.fn(async () => response(text, 1));
+    const capture = new OpenAIWireCapture({ baseUrl, api: 'openai-responses' });
+    const returned = await capture.run(() => fetch('https://wire.invalid/v1/responses'));
+    expect(new Uint8Array(await returned.arrayBuffer())).toEqual(encoder.encode(text));
+    return capture.finish(sdk);
+  }
+
+  it.each(['https://wire.invalid/v1', 'https://wire.invalid/v1/responses'])('captures Responses at %s without requiring a [DONE] marker', async baseUrl => {
+    const result = await observeResponses(responseEvent({ input_tokens: 100, output_tokens: 7, input_tokens_details: { cached_tokens: 60 } }), baseUrl);
+    expect(result.usage).toStrictEqual({ ...required, totalInputTokens: 100, cacheReadTokens: 60 });
+    expect(result.reportedModel).toBe('responses-model');
+    expect(result.diagnostics).toMatchObject({ status: 'complete', cacheReadPresent: true, cacheWritePresent: false });
+  });
+
+  it.each([undefined, {}, { cached_tokens: null }, { cached_tokens: '0' }, { cached_tokens: -1 }, { cached_tokens: 0.5 }, { cached_tokens: 101 }])('keeps missing or invalid Responses cache details unknown: %s', async details => {
+    const result = await observeResponses(responseEvent({ input_tokens: 100, output_tokens: 7, ...(details !== undefined ? { input_tokens_details: details } : {}) }));
+    expect(result.usage).toStrictEqual({ ...required, totalInputTokens: 100 });
+    expect(result.diagnostics).toMatchObject({ status: 'complete', cacheReadKnown: false, cacheWriteKnown: false });
+  });
+
+  it('does not treat a usage-less completed response as reported zero', async () => {
+    expect((await observeResponses(responseEvent())).usage).toStrictEqual({});
+  });
+
+  it('invalidates cache evidence on a truncated Responses stream', async () => {
+    const result = await observeResponses(responseEvent({ input_tokens: 100, input_tokens_details: { cached_tokens: 60 } }) + 'data: {"type":');
+    expect(result.usage).not.toHaveProperty('cacheReadTokens');
+    expect(result.diagnostics.status).toBe('malformed');
+  });
+
+  it('does not observe the completions endpoint inside a Responses capture', async () => {
+    transport = vi.fn(async () => response(block(counts(60, 0)) + done));
+    const capture = new OpenAIWireCapture({ baseUrl: 'https://wire.invalid/v1', api: 'openai-responses' });
+    await (await capture.run(() => fetch(url))).text();
+    expect(capture.finish(sdk).usage).toStrictEqual(sdk);
+    expect(capture.finish(sdk).diagnostics.status).toBe('unobserved');
   });
 });
 
@@ -375,7 +419,7 @@ describe('fetch scope and transport preservation', () => {
     await (await capture.run(() => fetch(url))).text();
     transport = vi.fn(async () => response(block({ prompt_tokens: 100 }) + done));
     await (await capture.run(() => fetch(url))).text();
-    expect(capture.finish(sdk).usage).toStrictEqual({ ...required, totalInputTokens: 100 });
+    expect(capture.finish(sdk).usage).toStrictEqual({ inputTokens: 91, totalInputTokens: 100 });
   });
 
   it('ignores an older in-flight response after a later matching request starts', async () => {
@@ -438,7 +482,7 @@ describe('stream flow control and failure isolation', () => {
     controller.abort();
     await expect(promise).rejects.toBe(error);
     expect(capture.finish(sdk).diagnostics.status).toBe('error');
-    expect(capture.finish(sdk).usage).toStrictEqual(required);
+    expect(capture.finish(sdk).usage).toStrictEqual({});
   });
 
   it('passes malformed UTF8 bytes unchanged and treats their metadata as unknown', async () => {

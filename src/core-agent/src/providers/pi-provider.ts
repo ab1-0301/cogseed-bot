@@ -95,7 +95,7 @@ type RequestTrace = { requestId: number; startedAt: number; finished: boolean };
 /** Cheap numeric diagnostics at normal log level. Prefix hashing stays opt-in.
  * Absent provider counts must not become zero cache misses (SDKs default them).
  * A trace finishes once, including when an SDK error is subsequently rethrown. */
-function logRequestUsage(trace: RequestTrace, outcome: 'completed' | 'error', usage?: Usage, toolCalls = 0): void {
+function logRequestUsage(trace: RequestTrace, outcome: 'completed' | 'error', usage?: Partial<Usage>, toolCalls = 0): void {
   if (trace.finished) return;
   trace.finished = true;
   try {
@@ -502,7 +502,9 @@ export function createPiProvider(config: {
       const context = buildPiContext(params.messages, params.systemPrompt, params.tools, model);
       const reasoning = effectiveReasoning(params.reasoning);
       const { sdkSessionId, onPayload, headers, audit, sdkModel, trace } = requestOptions(config, model, params);
-      const capture = model.api === 'openai-completions' ? new OpenAIWireCapture({ baseUrl: model.baseUrl }) : undefined;
+      const capture = model.api === 'openai-completions' || model.api === 'openai-responses'
+        ? new OpenAIWireCapture({ baseUrl: model.baseUrl,
+            api: model.api === 'openai-responses' ? 'openai-responses' : 'openai-completions' }) : undefined;
 
       log.debug(`complete ${providerId}/${model.id}`);
 
@@ -545,7 +547,9 @@ export function createPiProvider(config: {
       const context = buildPiContext(params.messages, params.systemPrompt, params.tools, model);
       const reasoning = effectiveReasoning(params.reasoning);
       const { sdkSessionId, onPayload, headers, audit, sdkModel, trace } = requestOptions(config, model, params);
-      const capture = model.api === 'openai-completions' ? new OpenAIWireCapture({ baseUrl: model.baseUrl }) : undefined;
+      const capture = model.api === 'openai-completions' || model.api === 'openai-responses'
+        ? new OpenAIWireCapture({ baseUrl: model.baseUrl,
+            api: model.api === 'openai-responses' ? 'openai-responses' : 'openai-completions' }) : undefined;
 
       // Request identity + whether the routing headers actually ride along. The
       // 2026-10-13 pattern was "first attempt 400 MissingSessionID, retry fine", so the
