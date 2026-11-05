@@ -89,6 +89,7 @@ import {
   type GroupMessageFailureKind,
   type GroupMessageMetrics,
   type MarketplaceInstallRequest,
+  type RecallFallbackInfo,
   type RecallMessageCitation,
   type WakeRequestSummary,
 } from "./visibility";
@@ -2869,6 +2870,7 @@ export interface EnqueueParams {
   /** Explicit projection receipt ownership on the final user-visible turn message. */
   projection_receipt?: { projectionId: string; authorization: string };
   recall_citations?: RecallMessageCitation[];
+  recall_fallback?: RecallFallbackInfo;
   kstar_review_card?: { kind: 'kstar_review_card'; episodeId: string; reviewId: string; expectedResult?: string; actualResult?: string };
   asset_change_approval_card?: { kind: 'asset_change_approval'; proposalId: string; assetId: string; assetTitle: string; baselineVersion: string; diff: { before: string; after: string; fields: string[] }; reason: string; actions: Array<'confirm' | 'defer' | 'reject'> };
   produced?: string[];
@@ -3793,6 +3795,7 @@ async function _enqueueBody(
     ...(params.recall_citations && params.recall_citations.length
       ? { recall_citations: params.recall_citations }
       : {}),
+    ...(params.recall_fallback ? { recall_fallback: params.recall_fallback } : {}),
     ...(params.kstar_review_card ? { kstar_review_card: params.kstar_review_card } : {}),
     ...(params.asset_change_approval_card ? { asset_change_approval_card: params.asset_change_approval_card } : {}),
     ...(params.produced && params.produced.length
@@ -6175,6 +6178,8 @@ async function runActorTurnBody(
   // explicitly grants assets per dispatch via the tools' `ability_assets`
   // field, and only those render here. CLI agents never consume this path.
   let recallCitations: RecallPromptCitation[] = [];
+  // committed 基线回退到自动投影时，本轮最终回复要持久化的投影级事实。
+  let recallFallback: RecallFallbackInfo | undefined;
   // 收尾时为画像注入逐条记录 channel='profile_memory' 的 InjectionReceipt。
   let recallProfileMemory: Array<{ id: string; source: string; version: string }> = [];
   // 授权块、画像块与目录文本在目录建成后合为一个 <asset-context> 块。
@@ -6236,6 +6241,10 @@ async function runActorTurnBody(
           ...(committedProjectionId ? { committedProjectionId } : {}),
           ...(item.forecastId ? { forecastId: item.forecastId } : {}),
         });
+        // 回退事实与本轮是否带入资产无关：空回退也要让用户知道确认投影未生效。
+        if (committedProjectionId && recallContext.committedFallbackReason) {
+          recallFallback = { projectionId: committedProjectionId, reason: recallContext.committedFallbackReason };
+        }
         if (recallContext.promptBlock || recallContext.answerEvidence) {
         // 授权块与画像块暂存，等目录建成后合成单一 <asset-context>，不在此处重复追加。
           recallCitations = recallContext.citations;
@@ -8458,6 +8467,7 @@ async function runActorTurnBody(
       ...(citation.matchScore !== undefined ? { match_score: citation.matchScore } : {}),
       match_method: citation.matchMethod,
     }));
+    const persistedRecallFallback = !outcome.failureKind && !errText && !aborted ? recallFallback : undefined;
       // While dispatched actors are pending, this is an interim answer.
       // recordMemberRunTurnResult wakes the commander for one reporting round
       // after all actors finish; that round can close the turn.
@@ -8525,6 +8535,7 @@ async function runActorTurnBody(
       ...(persistedRecallCitations.length
         ? { recall_citations: persistedRecallCitations }
         : {}),
+      ...(persistedRecallFallback ? { recall_fallback: persistedRecallFallback } : {}),
       ...(w.projectionReceipt
         ? { projection_receipt: w.projectionReceipt }
         : {}),

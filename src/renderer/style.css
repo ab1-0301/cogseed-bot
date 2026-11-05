@@ -23522,6 +23522,12 @@ body:has(#panel-settings.active) .main-top-actions {
   color: var(--muted);
   font-size: var(--font-size-1);
 }
+/* 已确认投影回退备注：独立一行，不参与尾行的右对齐。 */
+.chat-recall-fallback-note {
+  display: block;
+  margin: 6px 0 0;
+  padding-left: 0;
+}
 /* 逐行反馈：按钮推到行尾，已反馈的行只留感谢态。 */
 .chat-recall-feedback-row { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
 .chat-recall-citation.is-feedback-sent .chat-recall-feedback-row .chat-recall-feedback-btn { display: none; }

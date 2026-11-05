@@ -314,3 +314,39 @@ describe('host-confirmed conversational creation', () => {
     expect(JSON.parse(reviewed!.modified_content!).input.ontologyFormation).toEqual(candidate.ontologyFormation);
   });
 });
+
+describe('creation intent gate routes uncertainty to the confirmation card', () => {
+  const plainCognition = () => ({ target: 'cognition' as const, cognition: cognition(), reason: '本人要求的长期偏好' });
+
+  it('pops the card on a colloquial instruction without creation verbs', async () => {
+    const env = await setup('你留意一下我平时提问的路子，碰到陌生概念总想先拆到最基础的组成，再一层层推回去，这样才算是真的弄明白');
+    const result = await env.editor.createCognition(uid, env.host, plainCognition());
+    expect(interaction).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: 'applied', version: '1' });
+    expect(await env.assets.listAbilityAssets(uid)).toHaveLength(1);
+  });
+
+  it('asks via the card instead of rejecting when the wording carries no creation verbs', async () => {
+    const env = await setup('今天聊聊数据库索引的设计，为什么B+树比哈希更适合范围查询');
+    interaction.mockResolvedValueOnce({ interactionId: 'deny-interaction', reason: 'answered', decision: 'deny' });
+    const result = await env.editor.createCognition(uid, env.host, plainCognition());
+    expect(interaction).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: 'blocked' });
+    expect(await env.assets.listAbilityAssets(uid)).toHaveLength(0);
+    expect(await env.candidates.listRecallCandidates(uid)).toHaveLength(0);
+  });
+
+  it('still rejects an explicit negation without touching the card', async () => {
+    const env = await setup('不要保存为认知，我们只是聊聊');
+    await expect(env.editor.createCognition(uid, env.host, plainCognition()))
+      .rejects.toMatchObject({ code: 'not_authorized' });
+    expect(interaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects negated colloquial remember phrasings (先别记录)', async () => {
+    const env = await setup('先别记录这条偏好，等我说了再存');
+    await expect(env.editor.createCognition(uid, env.host, plainCognition()))
+      .rejects.toMatchObject({ code: 'not_authorized' });
+    expect(interaction).not.toHaveBeenCalled();
+  });
+});

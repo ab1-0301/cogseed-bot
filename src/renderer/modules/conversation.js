@@ -4434,6 +4434,7 @@ function _groupMsgToLegacy(gm) {
     ...(Array.isArray(gm.artifacts) && gm.artifacts.length ? { artifacts: gm.artifacts } : {}),
     ...(Array.isArray(gm.cognition_save_receipts) && gm.cognition_save_receipts.length ? { cognition_save_receipts: gm.cognition_save_receipts } : {}),
     ...(Array.isArray(gm.recall_citations) && gm.recall_citations.length ? { recall_citations: gm.recall_citations } : {}),
+    ...(gm.recall_fallback ? { recall_fallback: gm.recall_fallback } : {}),
     ...(Array.isArray(gm.marketplace_requests) && gm.marketplace_requests.length ? { marketplace_requests: gm.marketplace_requests } : {}),
     ...(Array.isArray(gm.wake_requests) && gm.wake_requests.length ? { wake_requests: gm.wake_requests } : {}),
     ...(gm.kstar_review_card ? { kstar_review_card: gm.kstar_review_card } : {}),
@@ -5624,9 +5625,9 @@ function _renderCognitionSaveReceiptsHtml(receipts) {
 // 骨架 recallMemoryCardHtml + 投影数据异步补全 mountRecallProjectionCard）；
 // 这里只保留同步入口与反馈绑定。旧互斥抑制（有投影卡就不出引用卡）已删。
 
-function _renderRecallCitationsHtml(citations) {
+function _renderRecallCitationsHtml(citations, fallback) {
   if (typeof window.recallMemoryCardHtml !== 'function') return '';
-  return window.recallMemoryCardHtml(citations);
+  return window.recallMemoryCardHtml(citations, fallback);
 }
 
 function _hydrateRecallCitations(messageEl, cid, messageId) {
@@ -10582,7 +10583,7 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
       })
     : '';
   const recallCitationsHtml = role === 'assistant'
-    ? _renderRecallCitationsHtml(message.recall_citations)
+    ? _renderRecallCitationsHtml(message.recall_citations, message.recall_fallback)
     : '';
   // Group-chat header sits **above** the bubble, outside it: sender name +
   // timestamp on one row. Same DOM strip for historical (loaded via
@@ -10817,6 +10818,7 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
         cid: opts.cid || currentCid,
         onlyModelSelected: true,
         citations: Array.isArray(message.recall_citations) ? message.recall_citations : [],
+        fallback: message.recall_fallback,
       });
     }
   }
@@ -18147,7 +18149,7 @@ function _mountFinalRecallMemoryCard(ph, gm, cid) {
   if (!bubble) return;
 
   let host = bubble.querySelector('.chat-recall-citations');
-  const citationsHtml = _renderRecallCitationsHtml(gm.recall_citations);
+  const citationsHtml = _renderRecallCitationsHtml(gm.recall_citations, gm.recall_fallback);
   if (!host && citationsHtml) {
     const template = document.createElement('template');
     template.innerHTML = citationsHtml;
@@ -18179,6 +18181,7 @@ function _mountFinalRecallMemoryCard(ph, gm, cid) {
     cid,
     onlyModelSelected: true,
     citations: Array.isArray(gm.recall_citations) ? gm.recall_citations : [],
+    fallback: gm.recall_fallback,
   });
 }
 

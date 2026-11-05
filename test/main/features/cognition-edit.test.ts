@@ -443,6 +443,27 @@ describe('host cognition edits', () => {
     expect(interaction).toHaveBeenCalledTimes(3);
     expect(await env.assets.readAbilityAsset(uid, before.id)).toMatchObject({ version: before.version, statement: before.statement, forbiddenWhen: before.forbiddenWhen });
   });
+
+  it('routes edit requests without a listed verb to the card and saves after allow', async () => {
+    const env = await setup(); await fullSave(env);
+    const before = await env.assets.readAbilityAsset(uid, 'aa-preference');
+    const result = await env.editor.editCognition(uid, host('帮我把技术说明偏好的说法理顺一点。', 'colloquial-edit'), {
+      target: { assetId: before.id }, fields: { statement: before.statement + '理顺后的补充。' }, reason: '口语化编辑指令' });
+    expect(result.status).toBe('applied');
+    expect(interaction).toHaveBeenCalledTimes(2);
+    expect((await env.assets.readAbilityAsset(uid, before.id)).statement).toBe(before.statement + '理顺后的补充。');
+  });
+
+  it('does not read 别人…改 as a negation and asks via the card instead', async () => {
+    const env = await setup(); await fullSave(env);
+    const before = await env.assets.readAbilityAsset(uid, 'aa-preference');
+    interaction.mockResolvedValueOnce({ interactionId: 'others-edited-denied', reason: 'answered', decision: 'deny' });
+    const result = await env.editor.editCognition(uid, host('别人修改过的技术说明偏好现在也可以调整。', 'others-edited'), {
+      target: { assetId: before.id }, fields: { statement: before.statement + '补充。' }, reason: '描述他人改动，不是否决' });
+    expect(result.status).toBe('blocked');
+    expect(interaction).toHaveBeenCalledTimes(2);
+    expect(await env.assets.readAbilityAsset(uid, before.id)).toMatchObject({ version: before.version, statement: before.statement });
+  });
 });
 
 

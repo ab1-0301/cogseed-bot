@@ -56,9 +56,11 @@ function requireCreateIntent(host: CognitionEditHost, previewOnly: boolean): voi
   const value = host.taskText!;
   if (previewOnly && /预览|草稿|方案|preview|draft|rascunho|prévia|下書き|プレビュー/i.test(value)
     && /认知|本体|cognition|ontology|cogni[cç][aã]o|ontologia|認知|オントロジー/i.test(value)) return;
-  if (/(?:不要|不许|禁止|先别|暂不|请勿|do not|don't|n[aã]o|nunca)[^。；;]{0,20}(?:创建|新建|保存|记住|记下|create|save|remember|criar|salvar)/i.test(value)
-    || !/创建|新建|新增|保存为|记住|记下|记一条|create|add\b|remember|save\b|criar|adicionar|salvar|memorizar|作成|新規|覚えて/i.test(value)
-    || !/认知|本体|资产|偏好|规则|事实|记住|记下|记一条|cognition|ontology|preference|rule\b|remember|memorizar|cogni[cç][aã]o|ontologia|prefer[eê]ncia|認知|オントロジー|覚えて/i.test(value))
+  // 词面不确定不再拒绝：确认卡片本身就是"授权由用户拍板"，把不确定交给
+  // 卡片而不是替用户关门（卡片一次一授、无 always-allow）。只有明确否定
+  // 才整组拦下；词尾覆盖记录/记一下/记一记等口语措辞。裸「别」不进否定
+  // 词表——「别人创建的」会误伤。
+  if (/(?:不要|不许|禁止|先别|暂不|请勿|do not|don't|n[aã]o|nunca)[^。；;]{0,20}(?:创建|新建|保存|记住|记下|记录|记一下|记一记|create|save|remember|criar|salvar)/i.test(value))
     fail('not_authorized', 'cognition.create.user_instruction_required');
 }
 /** An explicitly requested shared-body creation is one joint decision. A

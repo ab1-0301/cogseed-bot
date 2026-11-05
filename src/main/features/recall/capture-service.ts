@@ -2699,6 +2699,10 @@ export async function runRecallCapture(
         sessionId: `memory-extract-${repair ? 'repair' : 'recall'}-${capture.id}`,
         cliContext: { conversationId: capture.conversationId, agentId: 'recall-capture-extractor', agentName: 'Capture Extractor' },
         budget: { jobId: capture.id, stage: 'extraction' },
+        // 提取是全链路里输出体量最大的 JSON 合同：不锁 json 模式时模型可能在
+        // 信封外补写说明或续写，解析重试也无法恢复完整结构。输出预算需覆盖
+        // 多提案信封，避免截断；实际上限仍由 runner 按模型能力收敛。
+        responseFormat: 'json_object', maxOutputTokens: 16384,
         systemPrompt: extractionSystemPrompt() + (repair ? `\n\n${schemaRepairInstruction}` : ''), modelCandidates,
         message: extractionInput(conversation.title, promptMessages, recallView, [],
           capture.contextSummary, capture.valueJudgment?.evidence, ontologyContext, {
