@@ -77,13 +77,15 @@ describe('auto tasks sync dirty notifications', () => {
       skills: [{ source: 'hub' as const, kind: 'skill' as const, id: 'aaaaaaaaaaa1' }],
       connector_types: ['tencent-meeting'],
     };
+    // 直接以启用态建任务：模板任务再启用会复检依赖（FR-050），而这份 fixture 的
+    // hub 引用在本机不可解析，走 setTaskEnabled 只会被正确地挡住。本用例管的是
+    // 三个字段随 config.json 同步，不是那道闸。
     const created = await autoTasks.createTask(UID, {
-      id: 'at_0badc0de', content: 'hello', enabled: false,
+      id: 'at_0badc0de', content: 'hello', enabled: true,
       schedule: { type: 'daily', hour: 9, minute: 0 },
       template_origin: templateOrigin, requirements,
     });
     expect(created.ok).toBe(true);
-    await autoTasks.setTaskEnabled(UID, 'at_0badc0de', true);
     autoTasks.stopScheduler();
 
     // 另一台设备读同步下来的 config.json：三个字段都要还在。
