@@ -1,5 +1,5 @@
-/** 读缓存的失效正确性：同进程写、外部进程写（mtime/size）、坏档→修复、
- * 多用户隔离与 validate-once 的对象身份语义。性能收益由检索压测件测量。 */
+/** 读缓存的失效正确性：同进程写（epoch）、外部进程写（mtime/size）、坏档→修复、
+ * 多用户隔离、validate-once 的对象身份语义，以及共享对象在 updater 边界的隔离。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -91,5 +91,93 @@ describe('cognition store read cache', () => {
     expect(mine.ontology?.records['mod-other']).toBeUndefined();
     expect(theirs.ontology?.records['mod-other']).toBeTruthy();
     expect(theirs.ontology?.records['mod-one']).toBeUndefined();
+  });
+
+  it('invalidates through the write epoch when stat still reports the old version', async () => {
+    await seedOntology(userId, 'one');
+    const store = await import('../../../../src/main/features/cognition_kernel/store');
+    const filePath = store.cognitionStorePath(userId);
+    const cached = store.loadCognitionStoreSync(userId);
+    expect(cached.ontology?.records['mod-one']).toBeTruthy();
+    const before = fs.statSync(filePath);
+    await store.applyCognitionDeltas(userId, { kind: 'document', edit: doc => { doc.ontology = undefined; } });
+    // The rewrite changed the file; pretend the old stat is still current. Only
+    // the in-process write epoch can tell this reader that the cache is stale.
+    const realStatSync = fs.statSync;
+    const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((target: string) =>
+      String(target) === filePath ? before : realStatSync(target)) as typeof fs.statSync);
+    try {
+      const reloaded = store.loadCognitionStoreSync(userId);
+      expect(reloaded).not.toBe(cached);
+      expect(reloaded.ontology).toBeUndefined();
+      expect(cached.ontology?.records['mod-one']).toBeTruthy();
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
+
+  it('reloads after the store file is deleted and recreated', async () => {
+    await seedOntology(userId, 'one');
+    const store = await import('../../../../src/main/features/cognition_kernel/store');
+    const filePath = store.cognitionStorePath(userId);
+    expect(store.loadCognitionStoreSync(userId).ontology?.records['mod-one']).toBeTruthy();
+    fs.rmSync(filePath);
+    expect(store.loadCognitionStoreSync(userId).ontology).toBeUndefined();
+    await seedOntology(userId, 'reborn');
+    const reborn = store.loadCognitionStoreSync(userId);
+    expect(reborn.ontology?.records['mod-one']).toBeUndefined();
+    expect(reborn.ontology?.records['mod-reborn']).toBeTruthy();
+  });
+
+  it('hands updaters a private record so a failed edit cannot pollute the store cache', async () => {
+    const at = new Date().toISOString();
+    const asset = {
+      schemaVersion: 2, ownerId: userId, id: 'aa-source', candidateId: 'candidate-source',
+      reviewDecisionId: 'rd_12345678', type: 'cognition', contentCategory: 'rule', title: '合成来源',
+      statement: '合成规则正文', evidenceRefs: [{ kind: 'conversation', id: 'synthetic-source', taxonomyVersion: 2, subtype: 'session', scope: 'conversation' }],
+      scope: 'general', status: 'active', lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1',
+      createdAt: at, updatedAt: at,
+    };
+    const bridge = await import('../../../../src/main/features/cognition_bridge');
+    await bridge.replaceCognitionSources(userId, {
+      mode: 'unified', revision: 1,
+      records: { 'ability-assets': { [asset.id]: asset }, candidates: {} },
+      po: { groups: [], trash: [] }, pendingProjection: false, migratedAt: at,
+    });
+    const store = await import('../../../../src/main/features/cognition_kernel/store');
+    const recallStore = await import('../../../../src/main/features/recall/store');
+    const cached = store.loadCognitionStoreSync(userId);
+    const shared = cached.compatibility!.records['ability-assets'][asset.id];
+    expect(shared?.title).toBe('合成来源');
+    await expect(recallStore.updateRecallJsonRecord(userId, 'ability-assets', asset.id, (current) => {
+      expect(current).not.toBe(shared);
+      if (!current) throw new Error('missing record');
+      current.title = '被篡改';
+      throw new Error('stop');
+    })).rejects.toThrow('stop');
+    expect(store.loadCognitionStoreSync(userId)).toBe(cached);
+    expect(cached.compatibility!.records['ability-assets'][asset.id]?.title).toBe('合成来源');
+  });
+
+  it('clears cached documents explicitly and can be called repeatedly', async () => {
+    await seedOntology(userId, 'one');
+    const store = await import('../../../../src/main/features/cognition_kernel/store');
+    const first = store.loadCognitionStoreSync(userId);
+    store.clearCognitionStoreReadCache();
+    store.clearCognitionStoreReadCache();
+    const second = store.loadCognitionStoreSync(userId);
+    expect(second).not.toBe(first);
+    expect(second.ontology?.records['mod-one']).toBeTruthy();
+  });
+
+  it('still rejects an ontology that fails normalization', async () => {
+    await seedOntology(userId, 'one');
+    const store = await import('../../../../src/main/features/cognition_kernel/store');
+    const service = await import('../../../../src/main/features/cognition/ontology/service');
+    const filePath = store.cognitionStorePath(userId);
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    raw.ontology = {};
+    fs.writeFileSync(filePath, JSON.stringify(raw, null, 2));
+    expect(() => service.readOntologyDocument(userId)).toThrow(/store_corrupt|unreadable/);
   });
 });
