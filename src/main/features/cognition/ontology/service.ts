@@ -10,13 +10,23 @@ import { ontologyScopeViolations } from './cognition-scope';
 import type { RecallAbilityAssetScopePolicy } from '../../recall/scope-policy';
 import type { CognitionEditDecision } from '../edit-decision';
 
+/** validate 结果按 store 对象身份记忆：读缓存让同一版本的 store 返回同一对象，
+ * 全量 zod 校验（3500 条约数百毫秒）就只在该版本首次读取时发生一次。 */
+const validatedOntologyByStoreDoc = new WeakMap<object, OntologyDocument>();
+
 export function readOntologyDocument(userId: string): OntologyDocument {
   const empty = emptyOntologyDocument(userId);
   const doc = loadCognitionStoreSync(userId);
   if (corruptRecordFor(cognitionStorePath(userId))) throw new OntologyError('store_corrupt', 'cognition store unreadable; ontology read refused');
   if (!doc.ontology) return empty;
+  const cached = validatedOntologyByStoreDoc.get(doc.ontology);
+  if (cached) {
+    if (cached.ownerId !== userId) throw new OntologyError('store_corrupt', 'ontology owner mismatch');
+    return cached;
+  }
   const result = validateOntologyDocument(doc.ontology);
   if (result.ownerId !== userId) throw new OntologyError('store_corrupt', 'ontology owner mismatch');
+  validatedOntologyByStoreDoc.set(doc.ontology, result);
   return result;
 }
 export async function readOntologyView(userId: string): Promise<OntologyDocument> {
