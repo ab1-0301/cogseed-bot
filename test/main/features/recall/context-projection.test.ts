@@ -1489,7 +1489,7 @@ describe('committed projection knowledge boundary', () => {
     expect(preview.assetIds).toEqual(expect.arrayContaining([dead.asset.id, healthy.asset.id]));
     const confirmed = await projection.confirmContextProjection('user-a', preview.id);
 
-    // 确认后来源失效（真实事故形态：导入资产指向已删除会话/用户暂停来源）。
+    // 确认后显式停用来源，模拟引用指向已不存在的会话或用户暂停来源的场景。
     const sourceControl = await import('../../../../src/main/features/recall/source-control');
     await sourceControl.pauseCognitionSource('user-a', dead.asset.evidenceRefs[0]);
 
