@@ -861,7 +861,20 @@ async function _afterRecycleRestore(ctx: IpcContext, paths: string[]): Promise<v
       log.warn('auto task reschedule after recycle restore failed', { error: logErrorRef(err) });
     });
   }
-  void change;
+  // 恢复直接把 `_index.json` 写回磁盘，绕过了 chats 的正常写入路径，内存里的
+  // 会话索引/列表缓存（TTL 10s）不会自动失效——紧随其后的 getConversation 命中
+  // 旧缓存就报 `conversation not found`，hydrate 失败、侧栏也就加不回会话。
+  // 这与 sync 拉取是同一类“外部写盘”场景，复用同一个公共失效入口。必须在下面
+  // 广播之前清掉，渲染层 hydrate 时才读得到刚恢复的行。
+  if (change.domains.includes('chats')) {
+    try { chats.invalidateConversationCaches(ctx.userId); } catch { /* best-effort cache bust */ }
+  }
+  // 复原是在设置页触发的，会话列表所在窗口不会自己重绘。复用删除/外部消息同款
+  // 的 `conversations:updated` 推送，让侧栏按 cid 重新 hydrate 恢复出的会话，
+  // 无需手动刷新。（之前这里把 change 丢弃，所以恢复后任务里看不到会话。）
+  for (const cid of change.cids) {
+    broadcastToRenderer('conversations:updated', { cid });
+  }
 }
 
 // ── Invoke handlers ──────────────────────────────────────────────────────
