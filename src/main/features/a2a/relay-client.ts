@@ -122,14 +122,14 @@ export async function sendRelayMessageDetailed(userId: string, input: {
 
   // Freeze the idempotent envelope before any session/refresh await.
   const body = JSON.stringify({ to, conversationId, kind: input.kind, text, ...(requestId ? { requestId } : {}) });
-  let attempted = false;
+  let unconfirmedAttempt = false;
   let acknowledged: { ok: true; messageId: string } | undefined;
   const outcome = await withHubSession(uid, async ({ baseUrl, token, isCurrent }) => {
     if (!isCurrent() || (input.isCurrent && !input.isCurrent())) return { ok: false as const, code: 'HUB_NOT_CONFIGURED' };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     try {
-      attempted = true;
+      unconfirmedAttempt = true;
       const res = await fetch(`${baseUrl}/api/v1/a2a/relay/messages`, {
         method: 'POST',
         headers: {
@@ -140,6 +140,10 @@ export async function sendRelayMessageDetailed(userId: string, input: {
         body,
         signal: controller.signal,
       });
+      // A 401 explicitly rejects this POST: it did not create a message. A
+      // refresh failure or identity change before the next POST must retain
+      // the normal auth/session error rather than invent delivery uncertainty.
+      if (res.status === 401) unconfirmedAttempt = false;
       const json = (await res.json().catch(() => null)) as
         | { ok?: boolean; data?: { messageId?: string }; error?: { code?: string } }
         | null;
@@ -165,7 +169,7 @@ export async function sendRelayMessageDetailed(userId: string, input: {
     // issued with the original frozen envelope. Preserve its acknowledgement;
     // otherwise retain uncertainty instead of enabling a duplicate-send retry.
     if (acknowledged) return acknowledged;
-    return { ok: false, code: attempted ? 'HUB_ACKNOWLEDGEMENT_UNKNOWN' : sessionFailureCode(outcome.reason) };
+    return { ok: false, code: unconfirmedAttempt ? 'HUB_ACKNOWLEDGEMENT_UNKNOWN' : sessionFailureCode(outcome.reason) };
   }
   return outcome.value;
 }
