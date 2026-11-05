@@ -108,6 +108,9 @@ export interface RecallTurnPromptContext {
   authorizedAssetsBlock?: string;
   /** 裸画像块：标签+记录、无旧免责段——语义并入子区头。 */
   profileAssetsBlock?: string;
+  /** committed 基线装配失败、本轮已回退自动投影时的知识边界错误码。
+   *  调用方可据此记账或提示用户「本轮未使用已确认投影」；未降级时不存在。 */
+  committedFallbackReason?: string;
 }
 
 // <asset-context> 统一呈现授权资产、个人背景和目录，保留各通道的准入与回执语义。
@@ -964,6 +967,7 @@ export async function buildRecallTurnPromptContext(
 ): Promise<RecallTurnPromptContext> {
   // 会话确认投影与宿主 committed 基线共同装配，后者不替代会话中的用户选择。
   const projections: ProjectionForPrompt[] = [];
+  let committedFallbackReason: string | undefined;
   let manualProjectionIds: string[] = [];
   try {
     manualProjectionIds = await projectionIdsForConversation(userId, input.cid);
@@ -991,12 +995,15 @@ export async function buildRecallTurnPromptContext(
     } catch { log.warn('standing preference projection unavailable; continuing without it'); }
     // committed 基线整组失败（版本漂移等）不拖垮本轮注入：降级到自动投影装配。
     // standing preference 已收集在 projections 里，降级路径会一并带上。
+    // 降级必须留可审标记：用户显式选定的已确认投影未生效，不能只落在日志里。
     let committed: RecallTurnPromptContext | undefined;
     try {
       committed = await buildPromptContextForCommittedProjection(userId, input);
     } catch (error) {
+      committedFallbackReason = (error as Error & { code?: string }).code ?? 'committed_assembly_failed';
       log.warn('committed Recall projection assembly failed; continuing with automatic projection', {
         committedProjectionId: input.committedProjectionId,
+        reason: committedFallbackReason,
         error: (error as Error).message,
       });
     }
@@ -1041,7 +1048,8 @@ export async function buildRecallTurnPromptContext(
       error: (error as Error).message,
     });
   }
-  return buildPromptContextForProjections(userId, projections, input);
+  const context = await buildPromptContextForProjections(userId, projections, input);
+  return committedFallbackReason ? { ...context, committedFallbackReason } : context;
 }
 
 export async function _buildConfirmedProjectionPromptBlockForTest(userId: string, cid: string): Promise<string> {

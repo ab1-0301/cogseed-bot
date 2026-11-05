@@ -50,12 +50,13 @@ export interface BootTaskOptions {
   /** Tasks sharing a class never overlap, even when different delay cohorts
    * become eligible together. */
   resourceClass?: BootResourceClass;
-  /** Prefer an interaction-idle window and never start during active chat work. */
+  /** Prefer an interaction-idle window and avoid starting during active chat
+   * work, except when the runtime-busy deferral cap force-admits the task. */
   preferIdle?: boolean;
   /** Recent renderer input window. Defaults to 2 seconds. */
   recentActivityMs?: number;
-  /** User activity may postpone work up to this long. Active chat work has no
-   * deadline and always wins. Defaults to 2 minutes. */
+  /** User activity may postpone work up to this long. Active chat work defers
+   * admission until maxRuntimeDeferralMs expires. Defaults to 2 minutes. */
   maxUserDeferralMs?: number;
   /** Active chat work (runtimeBusy) may postpone admission up to this long
    * before the task is force-admitted with a warning. Cap exists so a

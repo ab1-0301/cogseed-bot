@@ -1123,10 +1123,20 @@ export async function buildRecallView(userId: string, input: ProjectionInput, op
   // 写入侧与每轮注入闸门同一口径：来源已失效（如导入资产指向已删除会话）
   // 的条目在落盘前剔除并留痕，避免 confirmed 投影带着注定读不出的资产。
   // 只对选中有界集合跑（而非全量 includedAssets），控制可用性检查的 IO 放大。
-  const sourcesAvailable = createAssetSourceAvailability(userId);
+  // 校验过程抛异常不等于来源已失效：保留该资产，由每轮注入闸门按运行时
+  // 状态复核，避免把瞬时 IO 故障固化进落盘视图后无法恢复。
+  let sourceCheckIndeterminate = false;
+  const sourcesAvailable = createAssetSourceAvailability(userId, {
+    onIndeterminate: () => {
+      sourceCheckIndeterminate = true;
+      log.warn('source availability check inconclusive; retaining asset for runtime recheck');
+    },
+  });
   const orderedAssets: RecallAbilityAssetRecord[] = [];
   for (const asset of selection.assets) {
-    if (await sourcesAvailable(asset)) orderedAssets.push(asset);
+    sourceCheckIndeterminate = false;
+    const available = await sourcesAvailable(asset);
+    if (available || sourceCheckIndeterminate) orderedAssets.push(asset);
     else omittedRefs.push({ assetId: asset.id, reason: 'source_unavailable' });
   }
   const assetMatches = selection.assetMatches?.filter((match) => orderedAssets.some((asset) => asset.id === match.assetId));
