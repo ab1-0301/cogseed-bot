@@ -1,0 +1,1030 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S5 空间与定时任务模板原型</title>
+<!-- 由 Claude Design 画布「S5 空间与定时任务模板原型」导出的单文件版；画布是源，改动请在画布上做后重新导出。 -->
+<style>
+:root{--ink:#14281E;--body:#243D30;--muted:#5C7064;--line:rgba(20,40,30,.09);--brand:#0A7A55;--soft:#E2F5EC;--warn:#8A5A14;--warn-bg:#FBF1E2}
+*{box-sizing:border-box}
+body{margin:0;background:#EDF3EF;color:var(--body);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+header{display:flex;align-items:baseline;gap:12px;padding:14px 20px;background:#fff;border-bottom:1px solid var(--line)}
+header h1{margin:0;font-size:15px;color:var(--ink)}
+header span{font-size:12px;color:var(--muted)}
+.layout{display:flex;flex-wrap:wrap;gap:16px;padding:16px}
+nav{flex:1 1 220px;max-width:260px;display:flex;flex-direction:column;gap:4px}
+nav a{display:block;padding:8px 10px;border-radius:8px;color:var(--body);text-decoration:none;font-size:13px}
+nav a:hover{background:#fff}
+nav a.is-active{background:#fff;color:var(--brand);font-weight:600}
+nav a b{margin-left:4px;padding:0 6px;border-radius:999px;background:var(--warn-bg);color:var(--warn);font-size:11px;font-weight:500}
+main{flex:999 1 640px;min-width:0}
+.pane{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.pane[hidden]{display:none}
+.frame{flex:999 1 720px;min-width:0;overflow-x:auto;border-radius:12px;background:#fff;box-shadow:0 8px 24px rgba(20,40,30,.08)}
+.frame iframe{display:block;width:1280px;max-width:none;border:0}
+.note{flex:1 1 260px;max-width:340px;padding:14px 16px;border-radius:12px;background:#fff;border:1px solid var(--line)}
+.note.is-warn{border-color:rgba(138,90,20,.3);background:#FFFBF4}
+.note h2{margin:0 0 8px;font-size:13px;color:var(--ink)}
+.note p{margin:0;font-size:12.5px;line-height:1.75;white-space:pre-line}
+</style>
+</head>
+<body>
+<header><h1>S5 空间与定时任务模板原型</h1><span>按 develop@d9f084a75 的界面绘制 · 静态稿 · 导出于 2026/10/25 17:50:27</span></header>
+<div class="layout">
+<nav aria-label="稿件"><a href="#Main" data-id="Main">1 空间中心 · 从模板创建 <b>待评审</b></a><a href="#WsCreate" data-id="WsCreate">2 新建空间 · 平台模板</a><a href="#WsDeps" data-id="WsDeps">3 新建空间 · 能力不可用</a><a href="#SpaceOrigin" data-id="SpaceOrigin">4 空间详情 · 来源状态</a><a href="#WsTrust" data-id="WsTrust">9 项目目录 · 信任与失效 <b>待评审</b></a><a href="#InstallDeps" data-id="InstallDeps">10 依赖安装 · 连带与重试</a><a href="#Auto" data-id="Auto">5 自动化 · 列表与模板 <b>待评审</b></a><a href="#TaskConfirm" data-id="TaskConfirm">6 任务模板 · 确认启用 <b>待评审</b></a><a href="#TaskEdge" data-id="TaskEdge">7 任务模板 · 异常</a><a href="#PlatformStates" data-id="PlatformStates">8 未登录 / 断网</a><a href="#RunResult" data-id="RunResult">11 查看执行结果 <b>待评审</b></a></nav>
+<main>
+<section class="pane" id="pane-Main" hidden>
+  <div class="frame"><iframe title="1 空间中心 · 从模板创建" style="height:900px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;空间中心 · 从模板创建&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.app{display:flex;min-height:900px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:#FBFDFC;position:relative}
+.rail{flex:0 0 72px;background:#EDF3EF;display:flex;flex-direction:column;align-items:center;padding-bottom:12px;border-right:1px solid rgba(20,40,30,.07)}
+.rail-top{height:52px;align-self:stretch;background:#fff;border-bottom:1px solid rgba(20,40,30,.07)}
+.rail-list{display:flex;flex-direction:column;gap:4px;padding-top:12px;flex:1}
+.rail-btn{width:40px;height:40px;border-radius:8px;border:0;background:transparent;color:#3E5A4C;display:grid;place-items:center;padding:0}
+.rail-btn.on{background:rgba(14,159,110,.09);color:#0A7A55}
+.rail-btn svg{width:20px;height:20px}
+.avatar{width:32px;height:32px;border-radius:50%;background:#0E9F6E;color:#fff;display:grid;place-items:center;font-size:13px;font-weight:600;border:0}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.ph{min-height:52px;padding:0 24px;border-bottom:1px solid rgba(20,40,30,.07);display:flex;align-items:center;gap:8px;background:#fff;box-sizing:border-box}
+.ph h1{margin:0;font-size:15px;font-weight:600;color:#14281E;flex:1}
+.btn{height:32px;padding:0 16px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+.btn svg{width:16px;height:16px}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.pri{background:#0A7A55;border-color:#0A7A55;color:#fff;font-weight:500}
+.btn.ghost{border-color:transparent;background:transparent;color:#3E5A4C}
+.center{max-width:1232px;margin:0 auto;padding:16px 32px 88px;width:100%;box-sizing:border-box}
+.sec{margin-bottom:32px}
+.sec-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.sec-h h2{margin:0;font-size:16px;font-weight:500;color:#14281E}
+.sec-h h2 span{color:#5C7064;font-size:12px;font-weight:400}
+.grp{margin:16px 0 10px;color:#5C7064;font-size:11px;font-weight:600}
+.grp-note{margin:-4px 0 10px;color:#5C7064;font-size:11px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.card{display:flex;flex-direction:column;min-height:168px;padding:16px;border:1px solid rgba(20,40,30,.09);border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(20,40,30,.04),0 8px 24px rgba(20,40,30,.05);box-sizing:border-box}
+.mark{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:#0A7A55;background:#E2F5EC;margin-bottom:12px}
+.mark svg{width:16px;height:16px}
+.card h3{margin:0;font-size:13px;font-weight:650;color:#253129}
+.card p{margin:6px 0 0;color:#5C7064;font-size:11px;line-height:1.7}
+.card-b{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding-top:12px;border-top:1px solid #edf1ef;font-size:11px;color:#5C7064}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600;margin-right:6px}
+.sp-top{display:flex;align-items:center;gap:10px}
+.sp-ic{width:36px;height:36px;border-radius:8px;display:grid;place-items:center;color:#0A7A55;background:#E2F5EC;flex:none}
+.sp-ic svg{width:16px;height:16px}
+.sp-top small{display:block;margin-top:3px;color:#5C7064;font-size:11px}
+.roles{margin:8px 0 0;color:#4C685A;font-size:11px}
+.recent{display:flex;align-items:flex-end;justify-content:space-between;margin-top:auto;padding-top:11px;border-top:1px solid #edf1ef}
+.recent small{display:block;color:#5C7064;font-size:11px;margin-bottom:3px}
+.recent strong{font-size:11px;color:#4C685A}
+@media (max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}.rail{display:none}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;app&quot;&gt;
+  &lt;nav class=&quot;rail&quot; aria-label=&quot;主导航&quot;&gt;
+    &lt;div class=&quot;rail-top&quot;&gt;&lt;/div&gt;
+    &lt;div class=&quot;rail-list&quot;&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;任务&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn on&quot; type=&quot;button&quot; aria-label=&quot;空间中心&quot; aria-current=&quot;page&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;知识库&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;认知资产&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;line x1=&quot;6&quot; x2=&quot;6&quot; y1=&quot;3&quot; y2=&quot;15&quot;&gt;&lt;/line&gt;&lt;circle cx=&quot;18&quot; cy=&quot;6&quot; r=&quot;3&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;6&quot; cy=&quot;18&quot; r=&quot;3&quot;&gt;&lt;/circle&gt;&lt;path d=&quot;M18 9a9 9 0 0 1-9 9&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;自动化&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;10&quot;&gt;&lt;/circle&gt;&lt;polyline points=&quot;12 6 12 12 16 14&quot;&gt;&lt;/polyline&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;智能体 / 技能 / 连接&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M12 22v-5&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M9 8V2&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M15 8V2&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;运行与协作&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M22 12h-4l-3 9L9 3l-3 9H2&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+    &lt;/div&gt;
+    &lt;button class=&quot;avatar&quot; type=&quot;button&quot; aria-label=&quot;用户菜单：雨萱&quot;&gt;雨&lt;/button&gt;
+  &lt;/nav&gt;
+  &lt;main class=&quot;main&quot;&gt;
+    &lt;header class=&quot;ph&quot;&gt;&lt;h1&gt;工作空间&lt;/h1&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M5 12h14&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M12 5v14&quot;&gt;&lt;/path&gt;&lt;/svg&gt;新建空间&lt;/button&gt;&lt;/header&gt;
+    &lt;div class=&quot;center&quot;&gt;
+      &lt;section class=&quot;sec&quot;&gt;
+        &lt;div class=&quot;sec-h&quot;&gt;&lt;h2&gt;我的空间 &lt;span&gt;· 2&lt;/span&gt;&lt;/h2&gt;&lt;/div&gt;
+        &lt;div class=&quot;grid&quot;&gt;
+          &lt;article class=&quot;card&quot;&gt;
+            &lt;div class=&quot;sp-top&quot;&gt;&lt;div class=&quot;sp-ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M2 3h20&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3&quot;&gt;&lt;/path&gt;&lt;path d=&quot;m7 21 5-5 5 5&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;&lt;div&gt;&lt;h3&gt;季度经营分析&lt;/h3&gt;&lt;small&gt;2 天前&lt;/small&gt;&lt;/div&gt;&lt;/div&gt;
+            &lt;p&gt;按季度汇总经营指标，核对变化原因&lt;/p&gt;
+            &lt;p class=&quot;roles&quot;&gt;产品经理 + 项目经理&lt;/p&gt;
+            &lt;div class=&quot;recent&quot;&gt;&lt;div&gt;&lt;small&gt;最近&lt;/small&gt;&lt;strong&gt;三季度指标复盘&lt;/strong&gt;&lt;/div&gt;&lt;button class=&quot;btn ghost sm&quot; type=&quot;button&quot;&gt;继续工作&lt;/button&gt;&lt;/div&gt;
+          &lt;/article&gt;
+          &lt;article class=&quot;card&quot;&gt;
+            &lt;div class=&quot;sp-top&quot;&gt;&lt;div class=&quot;sp-ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M14 2v4a2 2 0 0 0 2 2h4&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 13H8&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 17H8&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;&lt;div&gt;&lt;h3&gt;城市更新项目投标&lt;/h3&gt;&lt;small&gt;3 天前&lt;/small&gt;&lt;/div&gt;&lt;/div&gt;
+            &lt;p&gt;按时提交完整、口径一致的投标材料&lt;/p&gt;
+            &lt;p class=&quot;roles&quot;&gt;&lt;span class=&quot;src&quot;&gt;平台&lt;/span&gt;投标材料准备 v1.2.0&lt;/p&gt;
+            &lt;div class=&quot;recent&quot;&gt;&lt;div&gt;&lt;small&gt;最近&lt;/small&gt;&lt;strong&gt;资格要求清单&lt;/strong&gt;&lt;/div&gt;&lt;button class=&quot;btn ghost sm&quot; type=&quot;button&quot;&gt;继续工作&lt;/button&gt;&lt;/div&gt;
+          &lt;/article&gt;
+        &lt;/div&gt;
+      &lt;/section&gt;
+      &lt;section class=&quot;sec&quot;&gt;
+        &lt;div class=&quot;sec-h&quot;&gt;&lt;h2&gt;从模板创建&lt;/h2&gt;&lt;/div&gt;
+        &lt;div class=&quot;grp&quot;&gt;场景 · 内置&lt;/div&gt;
+        &lt;div class=&quot;grid&quot;&gt;
+          &lt;article class=&quot;card&quot;&gt;&lt;div class=&quot;mark&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;&lt;h3&gt;教育&lt;/h3&gt;&lt;p&gt;学生与学者的学习研究空间：课程管理、论文写作、知识体系构建&lt;/p&gt;&lt;div class=&quot;card-b&quot;&gt;&lt;span&gt;学生 + 学者 · 场景&lt;/span&gt;&lt;button class=&quot;btn ghost sm&quot; type=&quot;button&quot;&gt;用此场景创建&lt;/button&gt;&lt;/div&gt;&lt;/article&gt;
+          &lt;article class=&quot;card&quot;&gt;&lt;div class=&quot;mark&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M14 2v4a2 2 0 0 0 2 2h4&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 13H8&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 17H8&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;&lt;h3&gt;写作&lt;/h3&gt;&lt;p&gt;技术写作与知识管理空间：文档体系、术语治理、内容发布&lt;/p&gt;&lt;div class=&quot;card-b&quot;&gt;&lt;span&gt;技术写作者 · 场景&lt;/span&gt;&lt;button class=&quot;btn ghost sm&quot; type=&quot;button&quot;&gt;用此场景创建&lt;/button&gt;&lt;/div&gt;&lt;/article&gt;
+          &lt;article class=&quot;card&quot;&gt;&lt;div class=&quot;mark&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M2 3h20&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3&quot;&gt;&lt;/path&gt;&lt;path d=&quot;m7 21 5-5 5 5&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;&lt;h3&gt;职场&lt;/h3&gt;&lt;p&gt;产品、项目与交付的专业协作空间：需求管理、进度追踪、方案交付&lt;/p&gt;&lt;div class=&quot;card-b&quot;&gt;&lt;span&gt;产品经理 + 项目经理 + FDE · 场景&lt;/span&gt;&lt;button class=&quot;btn ghost sm&quot; type=&quot;button&quot;&gt;用此场景创建&lt;/button&gt;&lt;/div&gt;&lt;/article&gt;
+        &lt;/div&gt;
+        &lt;div class=&quot;grp&quot;&gt;平台模板&lt;/div&gt;
+        &lt;p class=&quot;grp-note&quot;&gt;由 CogSeed 官方发布。创建前会列出需要的能力，缺的可以就地安装。&lt;/p&gt;
+        &lt;div class=&quot;grid&quot;&gt;
+          &lt;article class=&quot;card&quot;&gt;&lt;div class=&quot;mark&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M14 2v4a2 2 0 0 0 2 2h4&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 13H8&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 17H8&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;&lt;h3&gt;投标材料准备&lt;/h3&gt;&lt;p&gt;按招标文件整理资质、方案与报价材料，逐项核对缺漏。&lt;/p&gt;&lt;div class=&quot;card-b&quot;&gt;&lt;span&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.2.0&lt;/span&gt;6 项能力&lt;/span&gt;&lt;a class=&quot;btn ghost sm&quot; href=&quot;#WsCreate&quot; target=&quot;_parent&quot;&gt;用此模板创建&lt;/a&gt;&lt;/div&gt;&lt;/article&gt;
+          &lt;article class=&quot;card&quot;&gt;&lt;div class=&quot;mark&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;&lt;h3&gt;课程论文写作&lt;/h3&gt;&lt;p&gt;从选题、文献整理到成稿修改，按课程要求推进论文。&lt;/p&gt;&lt;div class=&quot;card-b&quot;&gt;&lt;span&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.0&lt;/span&gt;3 项能力&lt;/span&gt;&lt;button class=&quot;btn ghost sm&quot; type=&quot;button&quot;&gt;用此模板创建&lt;/button&gt;&lt;/div&gt;&lt;/article&gt;
+          &lt;article class=&quot;card&quot;&gt;&lt;div class=&quot;mark&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M13 2 3 14h9l-1 8 10-12h-9l1-8z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;&lt;h3&gt;产品发布筹备&lt;/h3&gt;&lt;p&gt;梳理发布清单、对外说明和回滚预案，按节点推进。&lt;/p&gt;&lt;div class=&quot;card-b&quot;&gt;&lt;span&gt;&lt;span class=&quot;src&quot;&gt;平台 · v2.0.1&lt;/span&gt;3 项能力&lt;/span&gt;&lt;a class=&quot;btn ghost sm&quot; href=&quot;#WsDeps&quot; target=&quot;_parent&quot;&gt;用此模板创建&lt;/a&gt;&lt;/div&gt;&lt;/article&gt;
+        &lt;/div&gt;
+      &lt;/section&gt;
+    &lt;/div&gt;
+  &lt;/main&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note is-warn"><h2>标注</h2><p>1 入口放在使用处
+· 平台模板和内置场景在「从模板创建」里并列分组：场景 · 内置 / 平台模板。
+· 平台卡片标来源和版本（平台 · v1.2.0）和能力项数；已创建的空间卡片也标来源模板。
+· 已在平台停用的模板不再出现在这里。
+【待评审】Brief 写的是“复用 S4 市场入口”；这里没有在「智能体 / 技能 / 连接」页新增模板页。</p></aside></section>
+<section class="pane" id="pane-WsCreate" hidden>
+  <div class="frame"><iframe title="2 新建空间 · 平台模板" style="height:1180px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;新建空间 · 平台模板&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.app{display:flex;min-height:1180px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:#FBFDFC;position:relative}
+.rail{flex:0 0 72px;background:#EDF3EF;border-right:1px solid rgba(20,40,30,.07)}
+.rail-top{height:52px;background:#fff;border-bottom:1px solid rgba(20,40,30,.07)}
+.main{flex:1;min-width:0}
+.ph{min-height:52px;padding:0 24px;border-bottom:1px solid rgba(20,40,30,.07);display:flex;align-items:center;background:#fff;box-sizing:border-box;font-size:15px;font-weight:600;color:#14281E}
+.scrim{position:absolute;inset:0;background:rgba(20,40,30,.28);display:flex;align-items:flex-start;justify-content:center;padding:32px 16px}
+.dlg{width:100%;max-width:720px;background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(20,40,30,.18);display:flex;flex-direction:column;overflow:hidden}
+.dlg-h{display:flex;align-items:center;justify-content:space-between;padding:16px 24px 0}
+.dlg-h div{display:flex;align-items:center;gap:12px}
+.dlg-h h2{margin:0;font-size:17px;font-weight:600;color:#14281E}
+.tag{padding:4px 8px;border-radius:4px;color:#0A7A55;background:#E2F5EC;font-size:11px;font-weight:500}
+.x{width:28px;height:28px;border-radius:8px;border:0;background:transparent;color:#4C685A;display:grid;place-items:center;padding:0}
+.x svg{width:16px;height:16px}
+.dlg-b{padding:16px 24px;display:flex;flex-direction:column;gap:16px}
+.dlg-f{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 24px 16px;border-top:1px solid rgba(20,40,30,.07)}
+.origin{margin:0;display:flex;align-items:center;gap:8px;font-size:12px;color:#5C7064}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600}
+.src.bi{background:#EDF3EF;color:#3E5A4C}
+.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.full{grid-column:1 / -1}
+.lab{display:flex;flex-direction:column;gap:8px}
+.lab-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:11px;font-weight:500;color:#243D30}
+.lab-h em{font-style:normal;font-weight:400;color:#5C7064;font-size:11px}
+.lab-h .need{color:#8A5A14}
+.in{height:32px;border:1px solid rgba(20,40,30,.12);border-radius:8px;padding:0 10px;font:inherit;font-size:13px;color:#243D30;background:#fff;box-sizing:border-box;width:100%}
+.ta{min-height:112px;border:1px solid rgba(20,40,30,.12);border-radius:8px;padding:8px 10px;font:inherit;font-size:13px;line-height:1.7;color:#243D30;background:#fff;box-sizing:border-box;width:100%;resize:vertical}
+.pick{display:flex;align-items:center;gap:8px;min-height:36px;padding:0 12px;border:1px solid rgba(20,40,30,.12);border-radius:8px;font:inherit;font-size:12px;color:#243D30;background:#fff;text-align:left;cursor:pointer}
+.pick svg{width:16px;height:16px;color:#0A7A55}
+.pick span{flex:1}
+.pick b{font-weight:500;color:#0A7A55}
+.fills{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px;border-radius:11px;background:#FBF1E2}
+.fills .lab-h{color:#8A5A14}
+.fills-h{grid-column:1 / -1;margin:0;font-size:12px;font-weight:600;color:#8A5A14}
+.fills-h small{font-weight:400;margin-left:8px}
+.ta-hint{margin:0;font-size:11px;color:#8A5A14}
+.strip{padding:14px;border:1px solid #e0e8e3;border-radius:11px;background:#f8faf9}
+.strip-h{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:12px}
+.strip-h strong{color:#34463c;font-size:12px}
+.strip-h small{color:#5C7064;font-size:11px}
+.tools{display:flex;gap:12px;flex-wrap:wrap}
+.tile{display:grid;justify-items:center;gap:6px;min-width:66px;padding:8px 7px;border:1px solid transparent;border-radius:9px;background:transparent;font:inherit;font-size:11px;color:#3E5A4C;cursor:pointer}
+.tile.on{border-color:#79c49e}
+.tile .logo{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:600;color:#fff}
+.cap-head{padding:12px 16px;border:1px solid rgba(20,40,30,.09);border-radius:12px;background:#F7FAF8}
+.cap-head h3{margin:0;font-size:12px;color:#14281E}
+.cap-head p{margin:4px 0 0;color:#5C7064;font-size:11px}
+.caps{border:1px solid rgba(20,40,30,.09);border-radius:12px;overflow:hidden}
+.cap{display:flex;align-items:center;gap:12px;min-height:62px;padding:12px;border-bottom:1px solid rgba(20,40,30,.09);background:#fff}
+.cap:last-child{border-bottom:0}
+.cap-ic{flex:none;width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:#208b58;background:#e9f7f0}
+.cap-ic svg{width:15px;height:15px}
+.cap-main{flex:1;min-width:0}
+.cap-top{display:flex;align-items:center;gap:7px;margin-bottom:6px}
+.cap-top strong{font-size:11px;color:#3E5A4C}
+.cap-top span{padding:2px 6px;border-radius:99px;color:#4C685A;background:#edf4f0;font-size:11px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#F4F8F5;border:1px solid rgba(20,40,30,.08);font-size:11.5px;color:#243D30}
+.chip b{padding:0 4px;border-radius:4px;background:#0A7A55;color:#fff;font-size:10px;font-weight:600}
+.chip i{font-style:normal;font-size:10.5px;color:#5C7064}
+.chip.need{background:#FBF1E2;border-color:rgba(138,90,20,.25)}
+.chip.need i{color:#8A5A14}
+.dot{width:6px;height:6px;border-radius:50%;background:#1E6E4E}
+.chip.need .dot{background:#8A5A14}
+.cap-act{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.btn{height:32px;padding:0 16px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.pri{background:#0A7A55;border-color:#0A7A55;color:#fff;font-weight:500}
+.btn[disabled]{background:#EDF3EF;border-color:#EDF3EF;color:#5C7064;cursor:not-allowed}
+.hint{font-size:12px;color:#8A5A14}
+.foot-r{display:flex;gap:8px}
+@media (max-width:700px){.form,.fills{grid-template-columns:minmax(0,1fr)}.rail{display:none}.dlg-f{flex-direction:column;align-items:stretch}.cap{flex-wrap:wrap}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;app&quot;&gt;
+  &lt;div class=&quot;rail&quot; aria-hidden=&quot;true&quot;&gt;&lt;div class=&quot;rail-top&quot;&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;main&quot; aria-hidden=&quot;true&quot;&gt;&lt;div class=&quot;ph&quot;&gt;工作空间&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;scrim&quot;&gt;
+    &lt;section class=&quot;dlg&quot; role=&quot;dialog&quot; aria-modal=&quot;true&quot; aria-labelledby=&quot;ws-create-title&quot;&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;div&gt;&lt;h2 id=&quot;ws-create-title&quot;&gt;新建空间&lt;/h2&gt;&lt;span class=&quot;tag&quot;&gt;投标材料准备模板&lt;/span&gt;&lt;/div&gt;&lt;button class=&quot;x&quot; type=&quot;button&quot; aria-label=&quot;关闭&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M18 6 6 18&quot;&gt;&lt;/path&gt;&lt;path d=&quot;m6 6 12 12&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;p class=&quot;origin&quot;&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.2.0&lt;/span&gt;空间会记下来源模板和版本；以后模板更新，不会改动这个空间。&lt;/p&gt;
+        &lt;div class=&quot;form&quot;&gt;
+          &lt;label class=&quot;lab full&quot;&gt;&lt;span class=&quot;lab-h&quot;&gt;空间名称 &lt;em&gt;必填&lt;/em&gt;&lt;/span&gt;&lt;input class=&quot;in&quot; type=&quot;text&quot; value=&quot;城市更新项目投标&quot;&gt;&lt;/label&gt;
+          &lt;div class=&quot;lab full&quot;&gt;&lt;span class=&quot;lab-h&quot;&gt;本地项目目录 &lt;em class=&quot;need&quot;&gt;这个模板需要&lt;/em&gt;&lt;/span&gt;
+            &lt;button class=&quot;pick&quot; type=&quot;button&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;span&gt;城市更新项目&lt;/span&gt;&lt;b&gt;更换&lt;/b&gt;&lt;/button&gt;
+          &lt;/div&gt;
+          &lt;div class=&quot;strip full&quot;&gt;
+            &lt;div class=&quot;strip-h&quot;&gt;&lt;strong&gt;可协作 AI 工具 Agent&lt;/strong&gt;&lt;small&gt;任务中可通过 @ 明确调用&lt;/small&gt;&lt;/div&gt;
+            &lt;div class=&quot;tools&quot;&gt;
+              &lt;button class=&quot;tile on&quot; type=&quot;button&quot; aria-pressed=&quot;true&quot; disabled&gt;&lt;span class=&quot;logo&quot; style=&quot;background: #0A7A55&quot;&gt;CS&lt;/span&gt;&lt;span&gt;CogSeed&lt;/span&gt;&lt;/button&gt;
+              &lt;button class=&quot;tile on&quot; type=&quot;button&quot; aria-pressed=&quot;true&quot;&gt;&lt;span class=&quot;logo&quot; style=&quot;background: #6A4FA3&quot;&gt;C&lt;/span&gt;&lt;span&gt;Claude Code&lt;/span&gt;&lt;/button&gt;
+              &lt;button class=&quot;tile&quot; type=&quot;button&quot; aria-pressed=&quot;false&quot;&gt;&lt;span class=&quot;logo&quot; style=&quot;background: #355D89&quot;&gt;Cx&lt;/span&gt;&lt;span&gt;Codex&lt;/span&gt;&lt;/button&gt;
+            &lt;/div&gt;
+          &lt;/div&gt;
+          &lt;div class=&quot;fills full&quot;&gt;
+            &lt;p class=&quot;fills-h&quot;&gt;待填项&lt;small&gt;模板不含个人信息，填好的内容会写进下面的指令&lt;/small&gt;&lt;/p&gt;
+            &lt;label class=&quot;lab&quot;&gt;&lt;span class=&quot;lab-h&quot;&gt;公司名称&lt;/span&gt;&lt;input class=&quot;in&quot; type=&quot;text&quot; value=&quot;青禾城市科技有限公司&quot;&gt;&lt;/label&gt;
+            &lt;label class=&quot;lab&quot;&gt;&lt;span class=&quot;lab-h&quot;&gt;投标项目名称&lt;/span&gt;&lt;input class=&quot;in&quot; type=&quot;text&quot; placeholder=&quot;招标公告里的项目名称&quot;&gt;&lt;/label&gt;
+          &lt;/div&gt;
+          &lt;div class=&quot;lab full&quot;&gt;&lt;span class=&quot;lab-h&quot;&gt;默认目标/指令 &lt;em&gt;168 / 500&lt;/em&gt;&lt;/span&gt;
+            &lt;textarea class=&quot;ta&quot; aria-label=&quot;默认目标/指令&quot;&gt;本空间用于 青禾城市科技有限公司 参与「{{投标项目名称}}」的投标准备。
+1. 先通读招标文件，列出资格要求、评分项和提交格式；
+2. 对照公司资料逐项核对，缺失的列入补件清单；
+3. 报价表须与技术方案口径一致，有差异时先提示再修改。&lt;/textarea&gt;
+            &lt;p class=&quot;ta-hint&quot;&gt;还有 1 处待填：{{投标项目名称}}。可以直接在框里改，填写上面的待填项也会同步替换。&lt;/p&gt;
+          &lt;/div&gt;
+        &lt;/div&gt;
+        &lt;div class=&quot;cap-head&quot;&gt;&lt;h3&gt;能力配置&lt;/h3&gt;&lt;p&gt;空间模板已同步预置指令与推荐能力，可按需调整。&lt;/p&gt;&lt;/div&gt;
+        &lt;div class=&quot;caps&quot;&gt;
+          &lt;div class=&quot;cap&quot;&gt;&lt;div class=&quot;cap-ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2&quot;&gt;&lt;/path&gt;&lt;circle cx=&quot;9&quot; cy=&quot;7&quot; r=&quot;4&quot;&gt;&lt;/circle&gt;&lt;path d=&quot;M22 21v-2a4 4 0 0 0-3-3.87&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 3.13a4 4 0 0 1 0 7.75&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;
+            &lt;div class=&quot;cap-main&quot;&gt;&lt;div class=&quot;cap-top&quot;&gt;&lt;strong&gt;角色&lt;/strong&gt;&lt;span&gt;2&lt;/span&gt;&lt;/div&gt;
+              &lt;div class=&quot;chips&quot;&gt;&lt;span class=&quot;chip&quot;&gt;&lt;b&gt;主&lt;/b&gt;产品经理&lt;i&gt;内置&lt;/i&gt;&lt;/span&gt;&lt;span class=&quot;chip&quot;&gt;项目经理&lt;i&gt;内置&lt;/i&gt;&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;
+            &lt;div class=&quot;cap-act&quot;&gt;&lt;button class=&quot;btn sm&quot; type=&quot;button&quot;&gt;调整&lt;/button&gt;&lt;/div&gt;&lt;/div&gt;
+          &lt;div class=&quot;cap&quot;&gt;&lt;div class=&quot;cap-ic&quot; style=&quot;color: #477394; background: #eaf2f7&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;polyline points=&quot;4 17 10 11 4 5&quot;&gt;&lt;/polyline&gt;&lt;line x1=&quot;12&quot; x2=&quot;20&quot; y1=&quot;19&quot; y2=&quot;19&quot;&gt;&lt;/line&gt;&lt;/svg&gt;&lt;/div&gt;
+            &lt;div class=&quot;cap-main&quot;&gt;&lt;div class=&quot;cap-top&quot;&gt;&lt;strong&gt;Task Agent&lt;/strong&gt;&lt;span&gt;1&lt;/span&gt;&lt;/div&gt;
+              &lt;div class=&quot;chips&quot;&gt;&lt;span class=&quot;chip&quot;&gt;&lt;span class=&quot;dot&quot; aria-hidden=&quot;true&quot;&gt;&lt;/span&gt;合规审阅员&lt;i&gt;平台 · 已安装&lt;/i&gt;&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;
+            &lt;div class=&quot;cap-act&quot;&gt;&lt;button class=&quot;btn sm&quot; type=&quot;button&quot;&gt;调整&lt;/button&gt;&lt;/div&gt;&lt;/div&gt;
+          &lt;div class=&quot;cap&quot;&gt;&lt;div class=&quot;cap-ic&quot; style=&quot;color: #357a57; background: #e8f3ed&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/div&gt;
+            &lt;div class=&quot;cap-main&quot;&gt;&lt;div class=&quot;cap-top&quot;&gt;&lt;strong&gt;Skill&lt;/strong&gt;&lt;span&gt;3&lt;/span&gt;&lt;/div&gt;
+              &lt;div class=&quot;chips&quot;&gt;&lt;span class=&quot;chip&quot;&gt;&lt;span class=&quot;dot&quot; aria-hidden=&quot;true&quot;&gt;&lt;/span&gt;文档摘要&lt;i&gt;内置&lt;/i&gt;&lt;/span&gt;&lt;span class=&quot;chip need&quot;&gt;&lt;span class=&quot;dot&quot; aria-hidden=&quot;true&quot;&gt;&lt;/span&gt;表格整理&lt;i&gt;平台 · 需安装&lt;/i&gt;&lt;/span&gt;&lt;span class=&quot;chip&quot;&gt;&lt;span class=&quot;dot&quot; aria-hidden=&quot;true&quot;&gt;&lt;/span&gt;数据质量核验&lt;i&gt;平台 · 已安装&lt;/i&gt;&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;
+            &lt;div class=&quot;cap-act&quot;&gt;&lt;button class=&quot;btn pri sm&quot; type=&quot;button&quot;&gt;安装 1 项&lt;/button&gt;&lt;button class=&quot;btn sm&quot; type=&quot;button&quot;&gt;调整&lt;/button&gt;&lt;/div&gt;&lt;/div&gt;
+        &lt;/div&gt;
+      &lt;/div&gt;
+      &lt;footer class=&quot;dlg-f&quot;&gt;&lt;span class=&quot;hint&quot;&gt;还需要：填写待填项（还差 1 项）、安装 1 项能力&lt;/span&gt;&lt;div class=&quot;foot-r&quot;&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;取消&lt;/button&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot; disabled&gt;创建空间&lt;/button&gt;&lt;/div&gt;&lt;/footer&gt;
+    &lt;/section&gt;
+  &lt;/div&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note"><h2>标注</h2><p>2 保留现有「新建空间」弹窗的全部功能区，模板信息叠加上去
+· 原有的都在：空间名称、本地项目目录、可协作 AI 工具 Agent、默认目标/指令（可编辑，500 字）、能力配置三行和「调整」。
+· 叠加的：来源行；项目目录标「这个模板需要」；待填项（填写后同步替换进指令框，框里未填的占位符有提示）；能力条目标内置 / 平台和状态，缺的在行末「安装 N 项」。
+· 全部满足才能创建；走新的严格入口，不复用“从草稿建空间”的按名称纠正 / 忽略（计划 C2 / D11）。
+【待评审】在「调整」里删掉模板需要的能力：建议允许删，提示“模板需要它，相关指令可能用不上”，不拦创建。
+· 空间里的 Skill 目前只过滤 @ 选择器，不限制运行时；Agent 用自己的技能范围（见 7 的说明）。</p></aside></section>
+<section class="pane" id="pane-WsDeps" hidden>
+  <div class="frame"><iframe title="3 新建空间 · 能力不可用" style="height:900px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;新建空间 · 能力不可用&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.app{display:flex;min-height:900px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:#FBFDFC;position:relative}
+.rail{flex:0 0 72px;background:#EDF3EF;border-right:1px solid rgba(20,40,30,.07)}
+.rail-top{height:52px;background:#fff;border-bottom:1px solid rgba(20,40,30,.07)}
+.main{flex:1;min-width:0}
+.ph{min-height:52px;padding:0 24px;border-bottom:1px solid rgba(20,40,30,.07);display:flex;align-items:center;background:#fff;box-sizing:border-box;font-size:15px;font-weight:600;color:#14281E}
+.ghost-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;max-width:1232px;margin:0 auto;padding:56px 32px;box-sizing:border-box}
+.ghost-card{height:168px;border-radius:12px;background:#fff;border:1px solid rgba(20,40,30,.09)}
+.scrim{position:absolute;inset:0;background:rgba(20,40,30,.28);display:flex;align-items:flex-start;justify-content:center;padding:80px 16px}
+.dlg{width:100%;max-width:720px;background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(20,40,30,.18);display:flex;flex-direction:column;overflow:hidden}
+.dlg-h{display:flex;align-items:center;justify-content:space-between;padding:16px 24px 0}
+.dlg-h div{display:flex;align-items:center;gap:12px}
+.dlg-h h2{margin:0;font-size:17px;font-weight:600;color:#14281E}
+.tag{padding:4px 8px;border-radius:4px;color:#0A7A55;background:#E2F5EC;font-size:11px;font-weight:500}
+.x{width:28px;height:28px;border-radius:8px;border:0;background:transparent;color:#4C685A;display:grid;place-items:center;padding:0}
+.x svg{width:16px;height:16px}
+.dlg-b{padding:16px 24px;display:flex;flex-direction:column;gap:14px}
+.dlg-f{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 24px 16px;border-top:1px solid rgba(20,40,30,.07)}
+.origin{margin:0;display:flex;align-items:center;gap:8px;font-size:12px;color:#5C7064}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600}
+.src.bi{background:#EDF3EF;color:#3E5A4C}
+.fl{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:600;color:#14281E}
+.fl em{font-style:normal;font-weight:400;color:#5C7064;margin-left:6px}
+.in{height:32px;border:1px solid rgba(20,40,30,.12);border-radius:8px;padding:0 10px;font:inherit;font-size:13px;color:#243D30;background:#fff;font-weight:400;box-sizing:border-box;width:100%}
+.h3{margin:4px 0 0;font-size:12px;font-weight:600;color:#14281E}
+.h3 small{font-weight:400;color:#5C7064;margin-left:8px}
+.deps{list-style:none;margin:0;padding:0;border:1px solid rgba(20,40,30,.09);border-radius:8px}
+.dep{display:grid;grid-template-columns:56px minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 12px;border-top:1px solid rgba(20,40,30,.07);font-size:12px}
+.dep:first-child{border-top:0}
+.k{color:#5C7064;font-size:11px}
+.dep strong{color:#14281E;font-weight:600;margin-right:6px}
+.dep small{display:block;color:#5C7064;font-size:11px;margin-top:2px}
+.act{display:flex;align-items:center;gap:8px}
+.pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:500}
+.ok{background:#E8F1EC;color:#1E6E4E}.warn{background:#FBF1E2;color:#8A5A14}.bad{background:#F8EBE8;color:#A33A2B}
+.note{margin:0;padding:10px 12px;border-radius:8px;background:#FBF1E2;color:#8A5A14;font-size:12px;line-height:1.6}
+.note strong{display:block;font-weight:600}
+.btn{height:32px;padding:0 16px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+.btn.pri{background:#0A7A55;border-color:#0A7A55;color:#fff;font-weight:500}
+.btn[disabled]{background:#EDF3EF;border-color:#EDF3EF;color:#5C7064;cursor:not-allowed}
+.hint{font-size:12px;color:#8A5A14}
+.foot-r{display:flex;gap:8px}
+@media (max-width:700px){.ghost-grid{grid-template-columns:minmax(0,1fr)}.rail{display:none}.dlg-f{flex-direction:column;align-items:stretch}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;app&quot;&gt;
+  &lt;div class=&quot;rail&quot; aria-hidden=&quot;true&quot;&gt;&lt;div class=&quot;rail-top&quot;&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;main&quot; aria-hidden=&quot;true&quot;&gt;&lt;div class=&quot;ph&quot;&gt;工作空间&lt;/div&gt;&lt;div class=&quot;ghost-grid&quot;&gt;&lt;div class=&quot;ghost-card&quot;&gt;&lt;/div&gt;&lt;div class=&quot;ghost-card&quot;&gt;&lt;/div&gt;&lt;div class=&quot;ghost-card&quot;&gt;&lt;/div&gt;&lt;div class=&quot;ghost-card&quot;&gt;&lt;/div&gt;&lt;div class=&quot;ghost-card&quot;&gt;&lt;/div&gt;&lt;div class=&quot;ghost-card&quot;&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;scrim&quot;&gt;
+    &lt;section class=&quot;dlg&quot; role=&quot;dialog&quot; aria-modal=&quot;true&quot; aria-labelledby=&quot;ws-deps-title&quot;&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;div&gt;&lt;h2 id=&quot;ws-deps-title&quot;&gt;新建空间&lt;/h2&gt;&lt;span class=&quot;tag&quot;&gt;产品发布筹备模板&lt;/span&gt;&lt;/div&gt;&lt;button class=&quot;x&quot; type=&quot;button&quot; aria-label=&quot;关闭&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M18 6 6 18&quot;&gt;&lt;/path&gt;&lt;path d=&quot;m6 6 12 12&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;p class=&quot;origin&quot;&gt;&lt;span class=&quot;src&quot;&gt;平台 · v2.0.1&lt;/span&gt;空间会记下来源模板和版本；以后模板更新，不会改动这个空间。&lt;/p&gt;
+        &lt;label class=&quot;fl&quot;&gt;空间名称&lt;em&gt;必填&lt;/em&gt;&lt;input class=&quot;in&quot; type=&quot;text&quot; value=&quot;产品发布筹备&quot;&gt;&lt;/label&gt;
+        &lt;p class=&quot;h3&quot;&gt;需要的能力&lt;small&gt;3 项 · 全部可用后才能创建&lt;/small&gt;&lt;/p&gt;
+        &lt;ul class=&quot;deps&quot;&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;角色&lt;/span&gt;&lt;span&gt;&lt;strong&gt;产品经理&lt;/strong&gt;&lt;span class=&quot;src bi&quot;&gt;内置&lt;/span&gt;&lt;small&gt;随客户端提供，本机直接使用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;可用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Skill&lt;/span&gt;&lt;span&gt;&lt;strong&gt;发布清单&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.0&lt;/span&gt;&lt;small&gt;平台已停用这项内容，暂时无法使用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill bad&quot;&gt;平台已停用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Skill&lt;/span&gt;&lt;span&gt;&lt;strong&gt;OCR 文字识别&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v2.0.0&lt;/span&gt;&lt;small&gt;需要客户端 1.5.0 或更高版本&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill bad&quot;&gt;版本不兼容&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Skill&lt;/span&gt;&lt;span&gt;&lt;strong&gt;你已停用的技能（示意）&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.1.0&lt;/span&gt;&lt;small&gt;你之前停用了它，启用后才能使用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill warn&quot;&gt;已停用&lt;/span&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot; style=&quot;height: 28px; padding: 0 10px; font-size: 12px&quot;&gt;启用&lt;/button&gt;&lt;/span&gt;&lt;/li&gt;
+        &lt;/ul&gt;
+        &lt;p class=&quot;note&quot;&gt;&lt;strong&gt;这个模板暂时无法使用&lt;/strong&gt;有 2 项能力在平台上已停用或与当前客户端版本不兼容，你在本机处理不了。不会替换成其他能力，也不会跳过它们创建空间。&lt;/p&gt;
+      &lt;/div&gt;
+      &lt;footer class=&quot;dlg-f&quot;&gt;&lt;span class=&quot;hint&quot;&gt;还需要：安装或启用 1 项能力；2 项能力暂时不可用&lt;/span&gt;&lt;div class=&quot;foot-r&quot;&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;取消&lt;/button&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot; disabled&gt;创建空间&lt;/button&gt;&lt;/div&gt;&lt;/footer&gt;
+    &lt;/section&gt;
+  &lt;/div&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note"><h2>标注</h2><p>3 能力不可用分两类
+· 能就地处理的（需安装、你已停用）：给「安装」「启用」按钮。
+· 处理不了的（平台已停用、版本不兼容）：只说明原因，这个模板暂时用不了。
+· 不替换成别的能力、不跳过、不误报可用（Brief：明确引用均按必需项处理）。</p></aside></section>
+<section class="pane" id="pane-SpaceOrigin" hidden>
+  <div class="frame"><iframe title="4 空间详情 · 来源状态" style="height:900px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;空间详情 · 来源状态&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.app{display:flex;min-height:900px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:#FBFDFC}
+.rail{flex:0 0 72px;background:#EDF3EF;border-right:1px solid rgba(20,40,30,.07)}
+.rail-top{height:52px;background:#fff;border-bottom:1px solid rgba(20,40,30,.07)}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.ph{min-height:52px;padding:0 24px;border-bottom:1px solid rgba(20,40,30,.07);display:flex;align-items:center;gap:8px;background:#fff;box-sizing:border-box}
+.ph h1{margin:0;font-size:15px;font-weight:600;color:#14281E;flex:1}
+.back{width:28px;height:28px;border-radius:8px;border:0;background:transparent;color:#4C685A;display:grid;place-items:center;padding:0}
+.back svg{width:16px;height:16px}
+.btn{height:32px;padding:0 16px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.pri{background:#0A7A55;border-color:#0A7A55;color:#fff;font-weight:500}
+.tabs{display:flex;gap:20px;padding:0 24px;border-bottom:1px solid rgba(20,40,30,.07);background:#fff}
+.tab{height:40px;border:0;background:transparent;font:inherit;font-size:13px;color:#4C685A;padding:0;border-bottom:2px solid transparent;cursor:pointer}
+.tab.on{color:#14281E;font-weight:600;border-bottom-color:#0A7A55}
+.tab span{margin-left:4px;color:#5C7064;font-weight:400}
+.body{max-width:1232px;width:100%;margin:0 auto;padding:20px 32px 64px;box-sizing:border-box;display:flex;flex-direction:column;gap:16px}
+.cap{margin:0;font-size:12px;color:#5C7064}
+.lbl{margin:8px 0 0;font-size:11px;font-weight:600;color:#5C7064;letter-spacing:.02em}
+.note{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:8px;border:1px solid rgba(20,40,30,.09);background:#F7FAF8;font-size:12px;color:#4C685A;line-height:1.6}
+.note &gt; div{flex:1}
+.note strong{display:block;color:#14281E;font-weight:600}
+.note.w{background:#FBF1E2;border-color:rgba(138,90,20,.18);color:#8A5A14}
+.note.w strong{color:#8A5A14}
+.empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:48px 0;text-align:center}
+.empty h2{margin:0;font-size:15px;font-weight:600;color:#14281E}
+.empty p{margin:0;font-size:12px;color:#5C7064}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600;margin-right:6px}
+@media (max-width:700px){.rail{display:none}.note{flex-direction:column;align-items:stretch}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;app&quot;&gt;
+  &lt;div class=&quot;rail&quot; aria-hidden=&quot;true&quot;&gt;&lt;div class=&quot;rail-top&quot;&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;main class=&quot;main&quot;&gt;
+    &lt;header class=&quot;ph&quot;&gt;&lt;button class=&quot;back&quot; type=&quot;button&quot; aria-label=&quot;返回空间中心&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;m15 18-6-6 6-6&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;&lt;h1&gt;城市更新项目投标&lt;/h1&gt;&lt;button class=&quot;btn sm&quot; type=&quot;button&quot;&gt;空间设置&lt;/button&gt;&lt;button class=&quot;btn pri sm&quot; type=&quot;button&quot;&gt;新建任务&lt;/button&gt;&lt;/header&gt;
+    &lt;nav class=&quot;tabs&quot; aria-label=&quot;空间内容&quot;&gt;&lt;button class=&quot;tab on&quot; type=&quot;button&quot; aria-current=&quot;page&quot;&gt;任务&lt;span&gt;0&lt;/span&gt;&lt;/button&gt;&lt;button class=&quot;tab&quot; type=&quot;button&quot;&gt;产物&lt;span&gt;0&lt;/span&gt;&lt;/button&gt;&lt;button class=&quot;tab&quot; type=&quot;button&quot;&gt;资产&lt;span&gt;0&lt;/span&gt;&lt;/button&gt;&lt;/nav&gt;
+    &lt;div class=&quot;body&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.2.0&lt;/span&gt;能力：产品经理、项目经理、合规审阅员、文档摘要、表格整理、数据质量核验 · 本地文件夹：~/Documents/投标/城市更新项目&lt;/p&gt;
+      &lt;p class=&quot;lbl&quot;&gt;来源正常&lt;/p&gt;
+      &lt;div class=&quot;note&quot;&gt;&lt;div&gt;&lt;strong&gt;来自平台模板「投标材料准备」v1.2.0&lt;/strong&gt;模板以后更新，不会改动这个空间。&lt;/div&gt;&lt;/div&gt;
+      &lt;p class=&quot;lbl&quot;&gt;模板有新版本&lt;/p&gt;
+      &lt;div class=&quot;note&quot;&gt;&lt;div&gt;&lt;strong&gt;来源模板已更新到 v1.3.0&lt;/strong&gt;这个空间按 v1.2.0 创建，不会自动更新。需要新版本时可以另建一个空间。&lt;/div&gt;&lt;button class=&quot;btn sm&quot; type=&quot;button&quot;&gt;查看新版本&lt;/button&gt;&lt;/div&gt;
+      &lt;p class=&quot;lbl&quot;&gt;模板已在平台停用&lt;/p&gt;
+      &lt;div class=&quot;note w&quot;&gt;&lt;div&gt;&lt;strong&gt;来源模板「投标材料准备」已在平台停用&lt;/strong&gt;这个空间的配置不受影响，可以继续使用；只是不能再用这个模板创建新空间。&lt;/div&gt;&lt;/div&gt;
+      &lt;p class=&quot;lbl&quot;&gt;断网或未登录&lt;/p&gt;
+      &lt;div class=&quot;note&quot;&gt;&lt;div&gt;&lt;strong&gt;来自平台模板「投标材料准备」v1.2.0&lt;/strong&gt;暂时无法确认这个模板在平台上的最新状态；空间照常可用。&lt;/div&gt;&lt;/div&gt;
+      &lt;div class=&quot;empty&quot;&gt;&lt;h2&gt;还没有任务&lt;/h2&gt;&lt;p&gt;从这里开始第一个任务，空间的目标和指令会自动带上。&lt;/p&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot;&gt;新建任务&lt;/button&gt;&lt;/div&gt;
+    &lt;/div&gt;
+  &lt;/main&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note"><h2>标注</h2><p>4 空间详情显示来源状态（四种）
+· 正常：来自平台模板 vX，模板更新不改动空间。
+· 有新版本：不自动更新，可「查看新版本」另建一个。
+· 已停用：配置不受影响，只是不能再用它新建。
+· 断网 / 未登录：暂时无法确认最新状态，空间照常可用。
+实现：来源记在空间旁挂文件里，旧版客户端改空间时不会把它丢掉（计划 D3 / C7）。</p></aside></section>
+<section class="pane" id="pane-WsTrust" hidden>
+  <div class="frame"><iframe title="9 项目目录 · 信任与失效" style="height:900px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;新建空间 · 选择并信任项目目录&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.app{display:flex;min-height:900px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:#FBFDFC;position:relative}
+.rail{flex:0 0 72px;background:#EDF3EF;border-right:1px solid rgba(20,40,30,.07)}
+.rail-top{height:52px;background:#fff;border-bottom:1px solid rgba(20,40,30,.07)}
+.main{flex:1;min-width:0}
+.ph{min-height:52px;padding:0 24px;border-bottom:1px solid rgba(20,40,30,.07);display:flex;align-items:center;background:#fff;box-sizing:border-box;font-size:15px;font-weight:600;color:#14281E}
+.scrim{position:absolute;inset:0;background:rgba(20,40,30,.28);display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:24px;padding:48px 16px}
+.dlg{width:100%;background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(20,40,30,.18);display:flex;flex-direction:column;overflow:hidden}
+.dlg.lg{max-width:720px}
+.dlg.sm{max-width:400px}
+.dlg-h{display:flex;align-items:center;gap:12px;padding:16px 24px 0}
+.dlg-h h2{margin:0;font-size:17px;font-weight:600;color:#14281E}
+.tag{padding:4px 8px;border-radius:4px;color:#0A7A55;background:#E2F5EC;font-size:11px;font-weight:500}
+.dlg-b{padding:16px 24px;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.7}
+.dlg-b p{margin:0}
+.dlg-f{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 24px 16px;border-top:1px solid rgba(20,40,30,.07)}
+.fl{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:600;color:#14281E}
+.fl em{font-style:normal;font-weight:400;color:#5C7064}
+.pick{display:flex;align-items:center;gap:8px;min-height:36px;padding:0 12px;border:1px solid #A33A2B;border-radius:8px;font:inherit;font-size:12px;font-weight:400;color:#243D30;background:#fff;text-align:left}
+.pick span{flex:1}
+.err{margin:0;font-size:11.5px;font-weight:400;color:#A33A2B}
+.path{padding:8px 10px;border-radius:8px;background:#F7FAF8;font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#243D30}
+.cap{margin:0;color:#5C7064;font-size:11px;font-weight:600}
+.btn{height:32px;padding:0 16px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:14px;display:inline-flex;align-items:center;cursor:pointer;white-space:nowrap}
+.btn.pri{background:#0A7A55;border-color:#0A7A55;color:#fff;font-weight:500}
+@media (max-width:700px){.rail{display:none}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;app&quot;&gt;
+  &lt;div class=&quot;rail&quot; aria-hidden=&quot;true&quot;&gt;&lt;div class=&quot;rail-top&quot;&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;main&quot; aria-hidden=&quot;true&quot;&gt;&lt;div class=&quot;ph&quot;&gt;工作空间&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;scrim&quot;&gt;
+    &lt;p class=&quot;cap&quot; style=&quot;color: #FFFFFF&quot;&gt;① 选好目录后，沿用现有的信任确认&lt;/p&gt;
+    &lt;section class=&quot;dlg sm&quot; role=&quot;dialog&quot; aria-modal=&quot;true&quot; aria-labelledby=&quot;trust-title&quot;&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;h2 id=&quot;trust-title&quot;&gt;信任这个工作空间？&lt;/h2&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;div class=&quot;path&quot;&gt;~/Documents/投标/城市更新项目&lt;/div&gt;
+        &lt;p&gt;确认后，Agent 会在该目录读写文件、执行命令，并读取其中的 Skill 与 AGENTS.md。只选择你信任的目录。&lt;/p&gt;
+      &lt;/div&gt;
+      &lt;footer class=&quot;dlg-f&quot;&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;取消&lt;/button&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot;&gt;信任并继续&lt;/button&gt;&lt;/footer&gt;
+    &lt;/section&gt;
+    &lt;p class=&quot;cap&quot; style=&quot;color: #FFFFFF&quot;&gt;② 目录不能用时，回到新建弹窗就地提示（文案沿用现有）&lt;/p&gt;
+    &lt;section class=&quot;dlg lg&quot; aria-labelledby=&quot;dir-err&quot;&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;h2 id=&quot;dir-err&quot;&gt;新建空间&lt;/h2&gt;&lt;span class=&quot;tag&quot;&gt;投标材料准备模板&lt;/span&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;div class=&quot;fl&quot;&gt;本地项目目录&lt;em&gt;必填 · 这个模板需要在你的项目目录里原地工作，不复制文件&lt;/em&gt;
+          &lt;button class=&quot;pick&quot; type=&quot;button&quot;&gt;&lt;span&gt;Documents&lt;/span&gt;&lt;b style=&quot;font-weight: 500; color: #0A7A55&quot;&gt;更换&lt;/b&gt;&lt;/button&gt;
+          &lt;p class=&quot;err&quot;&gt;这个位置不能作为项目目录（系统临时目录、整个用户主目录，或 CogSeed 自己的数据目录）。&lt;/p&gt;
+        &lt;/div&gt;
+        &lt;p style=&quot;font-size: 12px; color: #5C7064&quot;&gt;换到另一台设备时，这个目录可能不存在：空间照常打开，回退到空间自己的工作区（现有行为）。是否提示用户在这台设备上重新选择目录，待评审。&lt;/p&gt;
+      &lt;/div&gt;
+    &lt;/section&gt;
+  &lt;/div&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note is-warn"><h2>标注</h2><p>9 项目目录：信任与失效（计划 C3 / D12）
+· 信任确认、目录校验和报错文案都沿用 develop 现有实现，不另做一套。
+· 目录随空间同步到其他设备时可能不存在：现有行为是回退到空间自己的工作区。
+【待评审】换设备后是否提示用户重新选择目录。</p></aside></section>
+<section class="pane" id="pane-InstallDeps" hidden>
+  <div class="frame"><iframe title="10 依赖安装 · 连带与重试" style="height:900px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;依赖安装 · 连带安装与失败重试&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.page{min-height:900px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:rgba(20,40,30,.28);padding:40px 32px;box-sizing:border-box}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;max-width:1216px;margin:0 auto}
+.dlg{background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(20,40,30,.18);display:flex;flex-direction:column;overflow:hidden}
+.cap{margin:0;padding:14px 24px 0;font-size:11px;font-weight:600;color:#5C7064}
+.dlg-b{padding:12px 24px 20px;display:flex;flex-direction:column;gap:12px}
+.h3{margin:0;font-size:12px;font-weight:600;color:#14281E}
+.h3 small{font-weight:400;color:#5C7064;margin-left:8px}
+.deps{list-style:none;margin:0;padding:0;border:1px solid rgba(20,40,30,.09);border-radius:8px}
+.dep{display:grid;grid-template-columns:56px minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 12px;border-top:1px solid rgba(20,40,30,.07);font-size:12px}
+.dep:first-child{border-top:0}
+.dep.child{grid-template-columns:56px minmax(0,1fr) auto;padding-left:28px;background:#F7FAF8}
+.k{color:#5C7064;font-size:11px}
+.dep strong{color:#14281E;font-weight:600;margin-right:6px}
+.dep small{display:block;color:#5C7064;font-size:11px;margin-top:2px}
+.act{display:flex;align-items:center;gap:8px}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600}
+.src.bi{background:#EDF3EF;color:#3E5A4C}
+.pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap}
+.ok{background:#E8F1EC;color:#1E6E4E}.warn{background:#FBF1E2;color:#8A5A14}.bad{background:#F8EBE8;color:#A33A2B}.run{background:#EDF3EF;color:#3E5A4C}
+.fine{margin:0;font-size:11.5px;line-height:1.6;color:#5C7064}
+.btn{height:28px;padding:0 10px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:12px;display:inline-flex;align-items:center;cursor:pointer;white-space:nowrap}
+.btn.pri{background:#0A7A55;border-color:#0A7A55;color:#fff;font-weight:500}
+.btn[disabled]{background:#EDF3EF;border-color:#EDF3EF;color:#5C7064;cursor:not-allowed}
+@media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;page&quot;&gt;
+  &lt;div class=&quot;cols&quot;&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;i1&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;A · 安装 Agent 时，一并列出它自己需要的 Skill&lt;/p&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;p class=&quot;h3&quot; id=&quot;i1&quot;&gt;需要的能力&lt;small&gt;沿用 S4 的依赖规划，重复的只算一次&lt;/small&gt;&lt;/p&gt;
+        &lt;ul class=&quot;deps&quot;&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Agent&lt;/span&gt;&lt;span&gt;&lt;strong&gt;合规审阅员&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.0&lt;/span&gt;&lt;small&gt;平台提供，还没安装；安装时会一起处理下面 2 项&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill warn&quot;&gt;需安装&lt;/span&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot;&gt;安装（共 2 项）&lt;/button&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep child&quot;&gt;&lt;span class=&quot;k&quot;&gt;它用到&lt;/span&gt;&lt;span&gt;&lt;strong&gt;文档摘要&lt;/strong&gt;&lt;span class=&quot;src bi&quot;&gt;内置&lt;/span&gt;&lt;small&gt;本机已有，直接复用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;可用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep child&quot;&gt;&lt;span class=&quot;k&quot;&gt;它用到&lt;/span&gt;&lt;span&gt;&lt;strong&gt;条款比对&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.2.0&lt;/span&gt;&lt;small&gt;会和合规审阅员一起安装&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill warn&quot;&gt;需安装&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+        &lt;/ul&gt;
+        &lt;p class=&quot;fine&quot;&gt;只安装平台提供的；内置的直接复用，不重复下载。安装前列清楚，不在背后静默装。&lt;/p&gt;
+      &lt;/div&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;i2&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;B · 安装中&lt;/p&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;p class=&quot;h3&quot; id=&quot;i2&quot;&gt;需要的能力&lt;/p&gt;
+        &lt;ul class=&quot;deps&quot;&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Agent&lt;/span&gt;&lt;span&gt;&lt;strong&gt;合规审阅员&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.0&lt;/span&gt;&lt;small&gt;正在安装 1/2 …&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill run&quot;&gt;安装中&lt;/span&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot; disabled&gt;安装中…&lt;/button&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep child&quot;&gt;&lt;span class=&quot;k&quot;&gt;它用到&lt;/span&gt;&lt;span&gt;&lt;strong&gt;条款比对&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.2.0&lt;/span&gt;&lt;small&gt;已安装&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;可用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+        &lt;/ul&gt;
+        &lt;p class=&quot;fine&quot;&gt;安装期间「创建空间 / 启用」保持不可点；关闭弹窗不会中断已开始的安装。&lt;/p&gt;
+      &lt;/div&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;i3&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;C · 安装失败，可重试&lt;/p&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;p class=&quot;h3&quot; id=&quot;i3&quot;&gt;需要的能力&lt;/p&gt;
+        &lt;ul class=&quot;deps&quot;&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Agent&lt;/span&gt;&lt;span&gt;&lt;strong&gt;合规审阅员&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.0&lt;/span&gt;&lt;small&gt;安装失败：网络中断。已装好的「条款比对」保留，重试只补装缺的&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill bad&quot;&gt;安装失败&lt;/span&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot;&gt;重试&lt;/button&gt;&lt;/span&gt;&lt;/li&gt;
+        &lt;/ul&gt;
+        &lt;p class=&quot;fine&quot;&gt;失败不会把模板当作可用；重试不会重复创建空间或任务。&lt;/p&gt;
+      &lt;/div&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;i4&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;D · 未登录时点安装&lt;/p&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;p class=&quot;h3&quot; id=&quot;i4&quot;&gt;需要的能力&lt;/p&gt;
+        &lt;ul class=&quot;deps&quot;&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Skill&lt;/span&gt;&lt;span&gt;&lt;strong&gt;表格整理&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.3&lt;/span&gt;&lt;small&gt;登录后才能从平台安装；内置的能力不受影响&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill warn&quot;&gt;需登录&lt;/span&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot;&gt;登录&lt;/button&gt;&lt;/span&gt;&lt;/li&gt;
+        &lt;/ul&gt;
+      &lt;/div&gt;
+    &lt;/section&gt;
+  &lt;/div&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note"><h2>标注</h2><p>10 依赖安装（空间模板和任务模板共用）
+· 安装 Agent 时一并列出它用到的 Skill，内置的直接复用（沿用 S4 依赖规划）。
+· 安装中不能创建 / 启用；失败保留已装好的，重试只补缺的，不会重复创建实例。
+· 未登录时平台依赖显示「需登录」，内置能力不受影响。</p></aside></section>
+<section class="pane" id="pane-Auto" hidden>
+  <div class="frame"><iframe title="5 自动化 · 列表与模板" style="height:1100px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;自动化 · 列表与模板&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.app{display:flex;min-height:1100px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:#FBFDFC}
+.rail{flex:0 0 72px;background:#EDF3EF;display:flex;flex-direction:column;align-items:center;padding-bottom:12px;border-right:1px solid rgba(20,40,30,.07)}
+.rail-top{height:52px;align-self:stretch;background:#fff;border-bottom:1px solid rgba(20,40,30,.07)}
+.rail-list{display:flex;flex-direction:column;gap:4px;padding-top:12px;flex:1}
+.rail-btn{width:40px;height:40px;border-radius:8px;border:0;background:transparent;color:#3E5A4C;display:grid;place-items:center;padding:0}
+.rail-btn.on{background:rgba(14,159,110,.09);color:#0A7A55}
+.rail-btn svg{width:20px;height:20px}
+.avatar{width:32px;height:32px;border-radius:50%;background:#0E9F6E;color:#fff;display:grid;place-items:center;font-size:13px;font-weight:600;border:0}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.ph{min-height:52px;padding:0 24px;border-bottom:1px solid rgba(20,40,30,.07);display:flex;align-items:center;gap:12px;background:#fff;box-sizing:border-box}
+.ph h1{margin:0;font-size:15px;font-weight:600;color:#14281E}
+.ph .meta{flex:1;font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#5C7064}
+.btn{height:32px;padding:0 16px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+.btn svg{width:16px;height:16px}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.scroll{max-width:1232px;width:100%;margin:0 auto;padding:32px 32px 52px;box-sizing:border-box}
+.intro{margin:0;padding:2px 2px 12px;font-size:12.5px;color:#5C7064}
+.list{display:flex;flex-direction:column;gap:12px}
+.task{display:flex;flex-direction:column;gap:4px}
+.row{display:flex;align-items:center;gap:12px;padding:12px 16px;border:1px solid rgba(20,40,30,.09);border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(20,40,30,.04)}
+.row &gt; div{flex:1;min-width:0}
+.row h3{margin:0;font-size:13px;font-weight:600;color:#14281E}
+.row p{margin:3px 0 0;font-size:12px;color:#5C7064}
+.more{width:28px;height:28px;border-radius:8px;border:0;background:transparent;color:#4C685A;display:grid;place-items:center;padding:0}
+.more svg{width:16px;height:16px}
+.sub{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-left:12px;padding:4px 12px;border-left:2px solid rgba(20,40,30,.12);font-size:11.5px;color:#4C685A}
+.sub.w{border-left-color:#8A5A14;color:#8A5A14}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600;margin-right:6px}
+.tpls{margin-top:18px;padding:18px 2px 8px;border-top:1px solid rgba(20,40,30,.09)}
+.subhead{margin:0 0 12px;font-size:12.5px;font-weight:600;color:#5C7064}
+.subhead.gap{margin-top:24px}
+.gnote{margin:-6px 0 12px;font-size:11.5px;color:#5C7064}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.tc{display:flex;align-items:flex-start;gap:12px;padding:16px;border:1px solid rgba(20,40,30,.09);border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(20,40,30,.04),0 8px 24px rgba(20,40,30,.05);font:inherit;text-align:left;cursor:pointer;color:inherit}
+.tc .ic{flex:none;width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:#0A7A55;background:#E2F5EC}
+.tc .ic svg{width:16px;height:16px}
+.tc strong{display:block;font-size:13px;font-weight:600;color:#14281E}
+.tc small{display:block;margin-top:4px;font-size:11.5px;line-height:1.6;color:#5C7064}
+.tc em{display:block;margin-top:8px;font-style:normal;font-size:12px;color:#3E5A4C}
+@media (max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}.rail{display:none}.sub{flex-direction:column;align-items:flex-start}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;app&quot;&gt;
+  &lt;nav class=&quot;rail&quot; aria-label=&quot;主导航&quot;&gt;
+    &lt;div class=&quot;rail-top&quot;&gt;&lt;/div&gt;
+    &lt;div class=&quot;rail-list&quot;&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;任务&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;空间中心&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;知识库&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;认知资产&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;line x1=&quot;6&quot; x2=&quot;6&quot; y1=&quot;3&quot; y2=&quot;15&quot;&gt;&lt;/line&gt;&lt;circle cx=&quot;18&quot; cy=&quot;6&quot; r=&quot;3&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;6&quot; cy=&quot;18&quot; r=&quot;3&quot;&gt;&lt;/circle&gt;&lt;path d=&quot;M18 9a9 9 0 0 1-9 9&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn on&quot; type=&quot;button&quot; aria-label=&quot;自动化&quot; aria-current=&quot;page&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;10&quot;&gt;&lt;/circle&gt;&lt;polyline points=&quot;12 6 12 12 16 14&quot;&gt;&lt;/polyline&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;智能体 / 技能 / 连接&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M12 22v-5&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M9 8V2&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M15 8V2&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;运行与协作&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M22 12h-4l-3 9L9 3l-3 9H2&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+    &lt;/div&gt;
+    &lt;button class=&quot;avatar&quot; type=&quot;button&quot; aria-label=&quot;用户菜单：雨萱&quot;&gt;雨&lt;/button&gt;
+  &lt;/nav&gt;
+  &lt;main class=&quot;main&quot;&gt;
+    &lt;header class=&quot;ph&quot;&gt;&lt;h1&gt;自动化&lt;/h1&gt;&lt;span class=&quot;meta&quot;&gt;4 个任务&lt;/span&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M5 12h14&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M12 5v14&quot;&gt;&lt;/path&gt;&lt;/svg&gt;新建任务&lt;/button&gt;&lt;/header&gt;
+    &lt;div class=&quot;scroll&quot;&gt;
+      &lt;p class=&quot;intro&quot;&gt;按计划自动执行任务，让 AI 替你处理重复工作&lt;/p&gt;
+      &lt;div class=&quot;list&quot;&gt;
+        &lt;div class=&quot;task&quot;&gt;
+          &lt;div class=&quot;row&quot;&gt;&lt;div&gt;&lt;h3&gt;项目周报汇总 · 城市更新项目&lt;/h3&gt;&lt;p&gt;每周五 17:00 · 上次：10/16 17:00&lt;/p&gt;&lt;/div&gt;&lt;button class=&quot;more&quot; type=&quot;button&quot; aria-label=&quot;更多操作&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;19&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;5&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;/svg&gt;&lt;/button&gt;&lt;/div&gt;
+          &lt;div class=&quot;sub&quot;&gt;&lt;span&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.1.0&lt;/span&gt;来自平台模板「项目周报汇总」&lt;/span&gt;&lt;a class=&quot;btn sm&quot; href=&quot;#RunResult&quot; target=&quot;_parent&quot;&gt;查看上次结果&lt;/a&gt;&lt;/div&gt;
+        &lt;/div&gt;
+        &lt;div class=&quot;task&quot;&gt;
+          &lt;div class=&quot;row&quot;&gt;&lt;div&gt;&lt;h3&gt;竞品动态早报 · A 产品、B 产品&lt;/h3&gt;&lt;p&gt;已暂停 · 每天 09:00 · 尚未运行&lt;/p&gt;&lt;/div&gt;&lt;button class=&quot;more&quot; type=&quot;button&quot; aria-label=&quot;更多操作&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;19&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;5&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;/svg&gt;&lt;/button&gt;&lt;/div&gt;
+          &lt;div class=&quot;sub&quot;&gt;&lt;span&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.0&lt;/span&gt;已获取，还没启用，不会执行&lt;/span&gt;&lt;a class=&quot;btn sm&quot; href=&quot;#TaskConfirm&quot; target=&quot;_parent&quot;&gt;确认并启用&lt;/a&gt;&lt;/div&gt;
+        &lt;/div&gt;
+        &lt;div class=&quot;task&quot;&gt;
+          &lt;div class=&quot;row&quot;&gt;&lt;div&gt;&lt;h3&gt;会后待办跟进&lt;/h3&gt;&lt;p&gt;每天 19:00 · 上次：10/21 19:00&lt;/p&gt;&lt;/div&gt;&lt;button class=&quot;more&quot; type=&quot;button&quot; aria-label=&quot;更多操作&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;19&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;5&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;/svg&gt;&lt;/button&gt;&lt;/div&gt;
+          &lt;div class=&quot;sub w&quot;&gt;&lt;span&gt;10月22日 周四 19:00 未执行：「腾讯会议」授权已失效。重新授权后下次按时执行，任务保持启用。&lt;/span&gt;&lt;button class=&quot;btn sm&quot; type=&quot;button&quot;&gt;重新授权&lt;/button&gt;&lt;/div&gt;
+        &lt;/div&gt;
+        &lt;div class=&quot;task&quot;&gt;
+          &lt;div class=&quot;row&quot;&gt;&lt;div&gt;&lt;h3&gt;每日工作收尾&lt;/h3&gt;&lt;p&gt;每天 18:00 · 上次：10/22 18:00&lt;/p&gt;&lt;/div&gt;&lt;button class=&quot;more&quot; type=&quot;button&quot; aria-label=&quot;更多操作&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;19&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;circle cx=&quot;5&quot; cy=&quot;12&quot; r=&quot;1&quot;&gt;&lt;/circle&gt;&lt;/svg&gt;&lt;/button&gt;&lt;/div&gt;
+        &lt;/div&gt;
+      &lt;/div&gt;
+      &lt;div class=&quot;tpls&quot;&gt;
+        &lt;p class=&quot;subhead&quot;&gt;从模板快速添加 · 内置&lt;/p&gt;
+        &lt;div class=&quot;grid&quot;&gt;
+          &lt;button class=&quot;tc&quot; type=&quot;button&quot;&gt;&lt;span class=&quot;ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;10&quot;&gt;&lt;/circle&gt;&lt;path d=&quot;M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M2 12h20&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/span&gt;&lt;span&gt;&lt;strong&gt;科技早报&lt;/strong&gt;&lt;small&gt;早晨汇总科技、AI 和产品动态，筛出适合办公人群快速浏览的重点。&lt;/small&gt;&lt;em&gt;每天 08:30&lt;/em&gt;&lt;/span&gt;&lt;/button&gt;
+          &lt;button class=&quot;tc&quot; type=&quot;button&quot;&gt;&lt;span class=&quot;ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;rect width=&quot;8&quot; height=&quot;4&quot; x=&quot;8&quot; y=&quot;2&quot; rx=&quot;1&quot;&gt;&lt;/rect&gt;&lt;path d=&quot;M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/span&gt;&lt;span&gt;&lt;strong&gt;每日工作收尾&lt;/strong&gt;&lt;small&gt;下班前整理当天进展、风险和明日待办，适合个人复盘或团队同步。&lt;/small&gt;&lt;em&gt;每天 18:00&lt;/em&gt;&lt;/span&gt;&lt;/button&gt;
+          &lt;button class=&quot;tc&quot; type=&quot;button&quot;&gt;&lt;span class=&quot;ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M14 2v4a2 2 0 0 0 2 2h4&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 13H8&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 17H8&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/span&gt;&lt;span&gt;&lt;strong&gt;周报草稿&lt;/strong&gt;&lt;small&gt;每周五生成一份结构化周报草稿，减少临下班补材料的成本。&lt;/small&gt;&lt;em&gt;每周五 17:30&lt;/em&gt;&lt;/span&gt;&lt;/button&gt;
+        &lt;/div&gt;
+        &lt;p class=&quot;gnote&quot; style=&quot;margin-top: 10px&quot;&gt;另有会议准备、会议整理、项目健康巡检、月度行政提醒、从空白创建（沿用现有，略）&lt;/p&gt;
+        &lt;p class=&quot;subhead gap&quot;&gt;从模板快速添加 · 平台&lt;/p&gt;
+        &lt;p class=&quot;gnote&quot;&gt;由 CogSeed 官方发布。获取后不会自动执行，确认依赖、项目和执行时间后再启用。&lt;/p&gt;
+        &lt;div class=&quot;grid&quot;&gt;
+          &lt;a class=&quot;tc&quot; href=&quot;#TaskConfirm&quot; target=&quot;_parent&quot;&gt;&lt;span class=&quot;ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M14 2v4a2 2 0 0 0 2 2h4&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 13H8&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M16 17H8&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/span&gt;&lt;span&gt;&lt;strong&gt;项目周报汇总&lt;/strong&gt;&lt;small&gt;每周五汇总项目进展和风险，写入飞书文档。&lt;/small&gt;&lt;em&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.1.0&lt;/span&gt;建议 每周五 17:00&lt;/em&gt;&lt;/span&gt;&lt;/a&gt;
+          &lt;button class=&quot;tc&quot; type=&quot;button&quot;&gt;&lt;span class=&quot;ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;10&quot;&gt;&lt;/circle&gt;&lt;path d=&quot;M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20&quot;&gt;&lt;/path&gt;&lt;path d=&quot;M2 12h20&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/span&gt;&lt;span&gt;&lt;strong&gt;竞品动态早报&lt;/strong&gt;&lt;small&gt;每天早上整理竞品的产品更新和公开报道。&lt;/small&gt;&lt;em&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.0&lt;/span&gt;建议 每天 09:00&lt;/em&gt;&lt;/span&gt;&lt;/button&gt;
+          &lt;a class=&quot;tc&quot; href=&quot;#TaskEdge&quot; target=&quot;_parent&quot;&gt;&lt;span class=&quot;ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;rect width=&quot;8&quot; height=&quot;4&quot; x=&quot;8&quot; y=&quot;2&quot; rx=&quot;1&quot;&gt;&lt;/rect&gt;&lt;path d=&quot;M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/span&gt;&lt;span&gt;&lt;strong&gt;会后待办跟进&lt;/strong&gt;&lt;small&gt;每天下班后读取会议转写，列出决定、待办和责任人。&lt;/small&gt;&lt;em&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.2&lt;/span&gt;建议 每天 19:00&lt;/em&gt;&lt;/span&gt;&lt;/a&gt;
+          &lt;button class=&quot;tc&quot; type=&quot;button&quot;&gt;&lt;span class=&quot;ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;polygon points=&quot;12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2&quot;&gt;&lt;/polygon&gt;&lt;/svg&gt;&lt;/span&gt;&lt;span&gt;&lt;strong&gt;月末费用汇总&lt;/strong&gt;&lt;small&gt;每月最后一天汇总费用明细，标出超预算项。&lt;/small&gt;&lt;em&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.0&lt;/span&gt;建议 每月 31 日 18:00&lt;/em&gt;&lt;/span&gt;&lt;/button&gt;
+          &lt;button class=&quot;tc&quot; type=&quot;button&quot;&gt;&lt;span class=&quot;ic&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;10&quot;&gt;&lt;/circle&gt;&lt;polyline points=&quot;12 6 12 12 16 14&quot;&gt;&lt;/polyline&gt;&lt;/svg&gt;&lt;/span&gt;&lt;span&gt;&lt;strong&gt;季末对账提醒&lt;/strong&gt;&lt;small&gt;季末前提醒完成对账，列出还没收到的单据。&lt;/small&gt;&lt;em&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.0&lt;/span&gt;单次 · 时间由你选择&lt;/em&gt;&lt;/span&gt;&lt;/button&gt;
+        &lt;/div&gt;
+      &lt;/div&gt;
+    &lt;/div&gt;
+  &lt;/main&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note is-warn"><h2>标注</h2><p>5 自动化列表与模板
+· 任务行沿用现有格式：已暂停 · 周期 · 上次：时间（现有界面不显示“下次执行”）。
+· 内置 7 个示例保持原样；平台模板单独一组，卡片写建议周期。
+· 模板任务在行下方显示来源；已获取未启用的给「确认并启用」；到点依赖失效的显示哪次没执行和处理按钮；执行过的给「查看上次结果」（见 11）。
+【需设计评审】现有任务行只能放两行文字，行下提示是新增样式。</p></aside></section>
+<section class="pane" id="pane-TaskConfirm" hidden>
+  <div class="frame"><iframe title="6 任务模板 · 确认启用" style="height:1100px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;任务模板 · 确认启用&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.app{display:flex;min-height:1100px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:#FBFDFC;position:relative}
+.rail{flex:0 0 72px;background:#EDF3EF;border-right:1px solid rgba(20,40,30,.07)}
+.rail-top{height:52px;background:#fff;border-bottom:1px solid rgba(20,40,30,.07)}
+.main{flex:1;min-width:0}
+.ph{min-height:52px;padding:0 24px;border-bottom:1px solid rgba(20,40,30,.07);display:flex;align-items:center;background:#fff;box-sizing:border-box;font-size:15px;font-weight:600;color:#14281E}
+.ghost{max-width:1232px;margin:0 auto;padding:44px 32px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.ghost div{height:60px;border-radius:12px;background:#fff;border:1px solid rgba(20,40,30,.09)}
+.scrim{position:absolute;inset:0;background:rgba(20,40,30,.28);display:flex;align-items:flex-start;justify-content:center;padding:32px 16px}
+.dlg{width:100%;max-width:720px;background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(20,40,30,.18);display:flex;flex-direction:column;overflow:hidden}
+.dlg-h{display:flex;align-items:center;justify-content:space-between;padding:16px 24px 0}
+.dlg-h div{display:flex;align-items:center;gap:12px}
+.dlg-h h2{margin:0;font-size:17px;font-weight:600;color:#14281E}
+.tag{padding:4px 8px;border-radius:4px;color:#0A7A55;background:#E2F5EC;font-size:11px;font-weight:500}
+.x{width:28px;height:28px;border-radius:8px;border:0;background:transparent;color:#4C685A;display:grid;place-items:center;padding:0}
+.x svg{width:16px;height:16px}
+.dlg-b{padding:16px 24px;display:flex;flex-direction:column;gap:14px}
+.dlg-f{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 24px 16px;border-top:1px solid rgba(20,40,30,.07)}
+.origin{margin:0;display:flex;align-items:center;gap:8px;font-size:12px;color:#5C7064}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600}
+.src.bi{background:#EDF3EF;color:#3E5A4C}
+.fl{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:600;color:#14281E}
+.fl small{font-weight:400;color:#5C7064;font-size:11px}
+.in{height:32px;border:1px solid rgba(20,40,30,.12);border-radius:8px;padding:0 10px;font:inherit;font-size:13px;color:#243D30;background:#fff;font-weight:400;box-sizing:border-box;width:100%}
+.h3{margin:4px 0 0;font-size:12px;font-weight:600;color:#14281E}
+.h3 small{font-weight:400;color:#5C7064;margin-left:8px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.prev{margin:0;padding:12px;border-radius:8px;background:#F7FAF8;border:1px solid rgba(20,40,30,.09);font-size:12px;line-height:1.7;color:#243D30}
+.tok.f{padding:0 4px;border-radius:4px;background:#E8F1EC;color:#1E6E4E}
+.deps{list-style:none;margin:0;padding:0;border:1px solid rgba(20,40,30,.09);border-radius:8px}
+.dep{display:grid;grid-template-columns:56px minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 12px;border-top:1px solid rgba(20,40,30,.07);font-size:12px}
+.dep:first-child{border-top:0}
+.k{color:#5C7064;font-size:11px}
+.dep strong{color:#14281E;font-weight:600;margin-right:6px}
+.dep small{display:block;color:#5C7064;font-size:11px;margin-top:2px}
+.act{display:flex;align-items:center;gap:8px}
+.pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:500}
+.ok{background:#E8F1EC;color:#1E6E4E}
+.sel{height:32px;border:1px solid rgba(20,40,30,.12);border-radius:8px;padding:0 8px;font:inherit;font-size:13px;color:#243D30;background:#fff;font-weight:400;width:100%}
+.box{display:flex;align-items:center;min-height:32px;padding:0 10px;border-radius:8px;background:#F7FAF8;font-size:13px;font-weight:400;color:#243D30}
+.next{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;background:#E2F5EC;font-size:12px;color:#1E6E4E}
+.next strong{font-size:13px;color:#14281E}
+.btn{height:32px;padding:0 16px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+.btn.pri{background:#0A7A55;border-color:#0A7A55;color:#fff;font-weight:500}
+.hint{font-size:12px;color:#5C7064}
+.foot-r{display:flex;gap:8px}
+@media (max-width:700px){.two{grid-template-columns:minmax(0,1fr)}.rail{display:none}.dlg-f{flex-direction:column;align-items:stretch}.foot-r{flex-wrap:wrap}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;app&quot;&gt;
+  &lt;div class=&quot;rail&quot; aria-hidden=&quot;true&quot;&gt;&lt;div class=&quot;rail-top&quot;&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;main&quot; aria-hidden=&quot;true&quot;&gt;&lt;div class=&quot;ph&quot;&gt;自动化&lt;/div&gt;&lt;div class=&quot;ghost&quot;&gt;&lt;div&gt;&lt;/div&gt;&lt;div&gt;&lt;/div&gt;&lt;div&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;scrim&quot;&gt;
+    &lt;section class=&quot;dlg&quot; role=&quot;dialog&quot; aria-modal=&quot;true&quot; aria-labelledby=&quot;task-title&quot;&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;div&gt;&lt;h2 id=&quot;task-title&quot;&gt;使用任务模板&lt;/h2&gt;&lt;span class=&quot;tag&quot;&gt;项目周报汇总&lt;/span&gt;&lt;/div&gt;&lt;button class=&quot;x&quot; type=&quot;button&quot; aria-label=&quot;关闭&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M18 6 6 18&quot;&gt;&lt;/path&gt;&lt;path d=&quot;m6 6 12 12&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;p class=&quot;origin&quot;&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.1.0&lt;/span&gt;获取模板不会执行任务。任务会记下来源模板和版本；模板以后更新，不会改动这个任务。&lt;/p&gt;
+        &lt;p class=&quot;h3&quot;&gt;待填项&lt;small&gt;模板不含个人信息，这些由你在本机填写&lt;/small&gt;&lt;/p&gt;
+        &lt;div class=&quot;two&quot;&gt;
+          &lt;label class=&quot;fl&quot;&gt;项目名称&lt;input class=&quot;in&quot; type=&quot;text&quot; value=&quot;城市更新项目&quot;&gt;&lt;/label&gt;
+          &lt;label class=&quot;fl&quot;&gt;周报文档名&lt;input class=&quot;in&quot; type=&quot;text&quot; value=&quot;城市更新周报&quot;&gt;&lt;/label&gt;
+        &lt;/div&gt;
+        &lt;p class=&quot;h3&quot;&gt;任务内容&lt;small&gt;保存后可在编辑里修改&lt;/small&gt;&lt;/p&gt;
+        &lt;p class=&quot;prev&quot;&gt;汇总本周「&lt;span class=&quot;tok f&quot;&gt;城市更新项目&lt;/span&gt;」的任务进展、已完成事项和风险，按「本周完成 / 风险 / 下周计划」整理成周报，写入飞书文档「&lt;span class=&quot;tok f&quot;&gt;城市更新周报&lt;/span&gt;」。&lt;/p&gt;
+        &lt;p class=&quot;h3&quot;&gt;执行需要&lt;small&gt;启用时和每次执行前都会检查&lt;/small&gt;&lt;/p&gt;
+        &lt;ul class=&quot;deps&quot;&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;执行者&lt;/span&gt;&lt;span&gt;&lt;strong&gt;周报助手&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.4&lt;/span&gt;&lt;small&gt;已安装，本机直接使用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;可用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Skill&lt;/span&gt;&lt;span&gt;&lt;strong&gt;周报生成&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.1.0&lt;/span&gt;&lt;small&gt;已安装，本机直接使用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;可用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;连接器&lt;/span&gt;&lt;span&gt;&lt;strong&gt;飞书文档&lt;/strong&gt;&lt;small&gt;模板只说明需要哪类连接器；用的是本机已有的飞书文档连接，授权只保存在本机&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;已连接&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+        &lt;/ul&gt;
+        &lt;p class=&quot;h3&quot;&gt;执行计划&lt;/p&gt;
+        &lt;div class=&quot;two&quot;&gt;
+          &lt;label class=&quot;fl&quot;&gt;频率&lt;select class=&quot;sel&quot;&gt;&lt;option&gt;每周&lt;/option&gt;&lt;option&gt;每天&lt;/option&gt;&lt;option&gt;每月&lt;/option&gt;&lt;option&gt;单次&lt;/option&gt;&lt;/select&gt;&lt;small&gt;模板建议：每周五 17:00&lt;/small&gt;&lt;/label&gt;
+          &lt;label class=&quot;fl&quot;&gt;星期&lt;select class=&quot;sel&quot;&gt;&lt;option&gt;周五&lt;/option&gt;&lt;/select&gt;&lt;/label&gt;
+          &lt;label class=&quot;fl&quot;&gt;时间&lt;input class=&quot;in&quot; type=&quot;time&quot; value=&quot;17:00&quot;&gt;&lt;/label&gt;
+          &lt;label class=&quot;fl&quot;&gt;在哪个空间里执行&lt;select class=&quot;sel&quot;&gt;&lt;option&gt;城市更新项目投标&lt;/option&gt;&lt;option&gt;不放进空间&lt;/option&gt;&lt;/select&gt;&lt;small&gt;【待评审】现有定时任务不能选空间，这是新增；空间里已有周报助手&lt;/small&gt;&lt;/label&gt;
+          &lt;div class=&quot;fl&quot;&gt;执行设备&lt;div class=&quot;box&quot;&gt;本机（MacBook Pro）&lt;/div&gt;&lt;small&gt;只在这台设备上执行。休眠时到点，唤醒后立即补执行；当天晚些时候打开应用，会补当天那一次；更早错过的不补&lt;/small&gt;&lt;/div&gt;
+        &lt;/div&gt;
+        &lt;div class=&quot;next&quot;&gt;&lt;span&gt;下次执行&lt;/span&gt;&lt;strong&gt;10月23日 周五 17:00&lt;/strong&gt;&lt;/div&gt;
+        &lt;p class=&quot;hint&quot; style=&quot;margin: 0&quot;&gt;启用后从现在开始计时，不会补执行启用之前已经过去的时间点。&lt;/p&gt;
+      &lt;/div&gt;
+      &lt;footer class=&quot;dlg-f&quot;&gt;&lt;span class=&quot;hint&quot;&gt;启用后按计划在本机执行。&lt;/span&gt;&lt;div class=&quot;foot-r&quot;&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;取消&lt;/button&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;保存，暂不启用&lt;/button&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot;&gt;启用&lt;/button&gt;&lt;/div&gt;&lt;/footer&gt;
+    &lt;/section&gt;
+  &lt;/div&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note is-warn"><h2>标注</h2><p>6 获取模板不会执行
+· 底部两个按钮：「保存，暂不启用」「启用」；依赖、连接器、时间都满足才能启用。
+· 连接器：本机每类只有一个连接，只显示已连接 / 未连接 / 授权失效，不让选账号（计划 D7）。
+· 执行设备：休眠时到点，唤醒后立即补执行；当天晚些时候打开应用会补当天那次；更早的不补。
+【待评审】「在哪个空间里执行」是新增：现有定时任务还停在已删除的项目层，界面上选不了项目也选不了空间，执行时不受任何空间限制。
+【待确认】“启用后从现在开始计时”依赖计划 D10。</p></aside></section>
+<section class="pane" id="pane-TaskEdge" hidden>
+  <div class="frame"><iframe title="7 任务模板 · 异常" style="height:1600px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;任务模板 · 异常&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.page{min-height:1600px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:rgba(20,40,30,.28);padding:40px 32px;box-sizing:border-box}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;max-width:1216px;margin:0 auto}
+.dlg{background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(20,40,30,.18);display:flex;flex-direction:column;overflow:hidden}
+.cap{padding:14px 24px 0;font-size:11px;font-weight:600;color:#5C7064}
+.dlg-h{display:flex;align-items:center;gap:12px;padding:6px 24px 0}
+.dlg-h h2{margin:0;font-size:17px;font-weight:600;color:#14281E}
+.tag{padding:4px 8px;border-radius:4px;color:#0A7A55;background:#E2F5EC;font-size:11px;font-weight:500}
+.dlg-b{padding:16px 24px;display:flex;flex-direction:column;gap:12px}
+.dlg-f{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 24px 16px;border-top:1px solid rgba(20,40,30,.07)}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600}
+.src.bi{background:#EDF3EF;color:#3E5A4C}
+.h3{margin:0;font-size:12px;font-weight:600;color:#14281E}
+.h3 small{font-weight:400;color:#5C7064;margin-left:8px}
+.deps{list-style:none;margin:0;padding:0;border:1px solid rgba(20,40,30,.09);border-radius:8px}
+.dep{display:grid;grid-template-columns:56px minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 12px;border-top:1px solid rgba(20,40,30,.07);font-size:12px}
+.dep:first-child{border-top:0}
+.k{color:#5C7064;font-size:11px}
+.dep strong{color:#14281E;font-weight:600;margin-right:6px}
+.dep small{display:block;color:#5C7064;font-size:11px;margin-top:2px}
+.act{display:flex;align-items:center;gap:8px}
+.pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap}
+.ok{background:#E8F1EC;color:#1E6E4E}.warn{background:#FBF1E2;color:#8A5A14}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.fl{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:600;color:#14281E}
+.fl small{font-weight:400;color:#5C7064;font-size:11px}
+.in,.sel{height:32px;border:1px solid rgba(20,40,30,.12);border-radius:8px;padding:0 8px;font:inherit;font-size:13px;color:#243D30;background:#fff;font-weight:400;box-sizing:border-box;width:100%}
+.in.bad{border-color:#A33A2B}
+.err{margin:0;font-size:11.5px;color:#A33A2B}
+.next{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;background:#F7FAF8;font-size:12px;color:#5C7064}
+.next strong{font-size:13px;color:#14281E}
+.btn{height:32px;padding:0 16px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.pri{background:#0A7A55;border-color:#0A7A55;color:#fff;font-weight:500}
+.btn[disabled]{background:#EDF3EF;border-color:#EDF3EF;color:#5C7064;cursor:not-allowed}
+.hint{font-size:12px;color:#8A5A14}
+.foot-r{display:flex;gap:8px}
+@media (max-width:900px){.cols,.two{grid-template-columns:minmax(0,1fr)}.dlg-f{flex-direction:column;align-items:stretch}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;page&quot;&gt;
+  &lt;div class=&quot;cols&quot;&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;e1&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;A · 需要的连接器还没连接&lt;/p&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;h2 id=&quot;e1&quot;&gt;使用任务模板&lt;/h2&gt;&lt;span class=&quot;tag&quot;&gt;会后待办跟进&lt;/span&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;p class=&quot;h3&quot;&gt;执行需要&lt;small&gt;启用时和每次执行前都会检查&lt;/small&gt;&lt;/p&gt;
+        &lt;ul class=&quot;deps&quot;&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;执行者&lt;/span&gt;&lt;span&gt;&lt;strong&gt;CogSeed 主智能体&lt;/strong&gt;&lt;span class=&quot;src bi&quot;&gt;内置&lt;/span&gt;&lt;small&gt;随客户端提供，本机直接使用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;可用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Skill&lt;/span&gt;&lt;span&gt;&lt;strong&gt;文档摘要&lt;/strong&gt;&lt;span class=&quot;src bi&quot;&gt;内置&lt;/span&gt;&lt;small&gt;随客户端提供，本机直接使用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;可用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;连接器&lt;/span&gt;&lt;span&gt;&lt;strong&gt;腾讯会议&lt;/strong&gt;&lt;small&gt;模板只说明需要哪类连接器，账号由你在本机连接和授权&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill warn&quot;&gt;未连接&lt;/span&gt;&lt;button class=&quot;btn pri sm&quot; type=&quot;button&quot;&gt;连接腾讯会议&lt;/button&gt;&lt;/span&gt;&lt;/li&gt;
+        &lt;/ul&gt;
+      &lt;/div&gt;
+      &lt;footer class=&quot;dlg-f&quot;&gt;&lt;span class=&quot;hint&quot;&gt;启用前还需要：连接腾讯会议&lt;/span&gt;&lt;div class=&quot;foot-r&quot;&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;保存，暂不启用&lt;/button&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot; disabled&gt;启用&lt;/button&gt;&lt;/div&gt;&lt;/footer&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;e2&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;B · 单次任务，模板里的时间已经过去（自动预填下一个未过去的时间）&lt;/p&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;h2 id=&quot;e2&quot;&gt;使用任务模板&lt;/h2&gt;&lt;span class=&quot;tag&quot;&gt;季末对账提醒&lt;/span&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;p class=&quot;h3&quot;&gt;执行计划&lt;/p&gt;
+        &lt;div class=&quot;two&quot;&gt;
+          &lt;label class=&quot;fl&quot;&gt;频率&lt;select class=&quot;sel&quot;&gt;&lt;option&gt;单次&lt;/option&gt;&lt;/select&gt;&lt;small&gt;模板建议：单次 · 9月30日 10:00&lt;/small&gt;&lt;/label&gt;
+          &lt;span&gt;&lt;/span&gt;
+          &lt;label class=&quot;fl&quot;&gt;日期&lt;input class=&quot;in&quot; type=&quot;date&quot; value=&quot;2026-10-25&quot; style=&quot;border-color: #8A5A14&quot;&gt;&lt;/label&gt;
+          &lt;label class=&quot;fl&quot;&gt;时间&lt;input class=&quot;in&quot; type=&quot;time&quot; value=&quot;10:00&quot;&gt;&lt;/label&gt;
+        &lt;/div&gt;
+        &lt;p class=&quot;err&quot; style=&quot;color: #8A5A14&quot;&gt;模板时间 9月30日 10:00 已经过去，已改为今天 10:00，可以修改。&lt;/p&gt;
+        &lt;div class=&quot;next&quot;&gt;&lt;span&gt;下次执行&lt;/span&gt;&lt;strong&gt;10月25日 周日 10:00&lt;/strong&gt;&lt;/div&gt;
+        &lt;p class=&quot;err&quot; style=&quot;color: #5C7064&quot;&gt;规则：按模板的时分取下一个还没到的时间（今天还没到就用今天，否则明天）。保存和启用时再查一次：到那时如果又过去了，同样顺延并提示，不会一启用就执行。&lt;/p&gt;
+      &lt;/div&gt;
+      &lt;footer class=&quot;dlg-f&quot;&gt;&lt;span class=&quot;hint&quot; style=&quot;color: #5C7064&quot;&gt;启用后按计划在本机执行一次。&lt;/span&gt;&lt;div class=&quot;foot-r&quot;&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;保存，暂不启用&lt;/button&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot;&gt;启用&lt;/button&gt;&lt;/div&gt;&lt;/footer&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;e3&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;C · 依赖需要安装 · 月末日期&lt;/p&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;h2 id=&quot;e3&quot;&gt;使用任务模板&lt;/h2&gt;&lt;span class=&quot;tag&quot;&gt;月末费用汇总&lt;/span&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;ul class=&quot;deps&quot;&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;执行者&lt;/span&gt;&lt;span&gt;&lt;strong&gt;CogSeed 主智能体&lt;/strong&gt;&lt;span class=&quot;src bi&quot;&gt;内置&lt;/span&gt;&lt;small&gt;随客户端提供，本机直接使用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;可用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Skill&lt;/span&gt;&lt;span&gt;&lt;strong&gt;表格整理&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.3&lt;/span&gt;&lt;small&gt;平台提供，还没安装&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill warn&quot;&gt;需安装&lt;/span&gt;&lt;button class=&quot;btn pri sm&quot; type=&quot;button&quot;&gt;安装&lt;/button&gt;&lt;/span&gt;&lt;/li&gt;
+        &lt;/ul&gt;
+        &lt;div class=&quot;two&quot;&gt;
+          &lt;label class=&quot;fl&quot;&gt;频率&lt;select class=&quot;sel&quot;&gt;&lt;option&gt;每月&lt;/option&gt;&lt;/select&gt;&lt;/label&gt;
+          &lt;label class=&quot;fl&quot;&gt;日期&lt;select class=&quot;sel&quot;&gt;&lt;option&gt;31 日&lt;/option&gt;&lt;/select&gt;&lt;small&gt;没有这一天的月份，在当月最后一天执行&lt;/small&gt;&lt;/label&gt;
+        &lt;/div&gt;
+        &lt;div class=&quot;next&quot;&gt;&lt;span&gt;下次执行&lt;/span&gt;&lt;strong&gt;10月31日 周六 18:00&lt;/strong&gt;&lt;/div&gt;
+      &lt;/div&gt;
+      &lt;footer class=&quot;dlg-f&quot;&gt;&lt;span class=&quot;hint&quot;&gt;启用前还需要：安装或启用 1 项能力&lt;/span&gt;&lt;div class=&quot;foot-r&quot;&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;保存，暂不启用&lt;/button&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot; disabled&gt;启用&lt;/button&gt;&lt;/div&gt;&lt;/footer&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;e4&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;D · 到点时依赖失效（列表里的提示）&lt;/p&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;h2 id=&quot;e4&quot;&gt;本次不执行，任务保持启用&lt;/h2&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;div class=&quot;deps&quot; style=&quot;padding: 12px; display: flex; flex-direction: column; gap: 6px&quot;&gt;
+          &lt;strong style=&quot;font-size: 13px; color: #14281E&quot;&gt;项目周报汇总 · 城市更新项目&lt;/strong&gt;
+          &lt;span style=&quot;font-size: 12px; color: #5C7064&quot;&gt;每周五 17:00 · 上次：10/9 17:00&lt;/span&gt;
+        &lt;/div&gt;
+        &lt;div style=&quot;display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-left: 12px; padding: 4px 12px; border-left: 2px solid #8A5A14; font-size: 11.5px; color: #8A5A14&quot;&gt;&lt;span&gt;10月16日 周五 17:00 未执行：需要的技能「周报生成」已被你停用。处理后下次按时执行。&lt;/span&gt;&lt;button class=&quot;btn sm&quot; type=&quot;button&quot;&gt;去启用&lt;/button&gt;&lt;/div&gt;
+        &lt;p class=&quot;err&quot; style=&quot;color: #5C7064&quot;&gt;同样适用于：Agent 不可派发、Skill 被删除或平台停用、连接器断开或授权失效。不会换成其他能力执行，也不会自动停用任务。&lt;/p&gt;
+      &lt;/div&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;e5&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;E · 选的空间不包含执行 Agent【待评审：需定时任务支持空间】&lt;/p&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;h2 id=&quot;e5&quot;&gt;使用任务模板&lt;/h2&gt;&lt;span class=&quot;tag&quot;&gt;项目周报汇总&lt;/span&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;label class=&quot;fl&quot;&gt;在哪个空间里执行&lt;select class=&quot;sel&quot;&gt;&lt;option&gt;季度经营分析&lt;/option&gt;&lt;/select&gt;&lt;small&gt;任务会在这个空间里新建会话执行，只能调用空间里的 Agent&lt;/small&gt;&lt;/label&gt;
+        &lt;div class=&quot;deps&quot; style=&quot;padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #FBF1E2; border-color: rgba(138,90,20,.2)&quot;&gt;&lt;span style=&quot;font-size: 12px; color: #8A5A14; line-height: 1.6&quot;&gt;「季度经营分析」空间里没有周报助手。不处理的话，执行时周报助手会被过滤掉，任务改由主智能体处理。&lt;/span&gt;&lt;button class=&quot;btn sm&quot; type=&quot;button&quot;&gt;把周报助手加入空间&lt;/button&gt;&lt;/div&gt;
+        &lt;p class=&quot;err&quot; style=&quot;color: #5C7064&quot;&gt;加入前会再确认一次；也可以换一个空间，或不放进空间。不会自动加入，也不会悄悄改由主智能体执行。&lt;/p&gt;
+      &lt;/div&gt;
+      &lt;footer class=&quot;dlg-f&quot;&gt;&lt;span class=&quot;hint&quot;&gt;启用前还需要：处理空间里缺少的 Agent&lt;/span&gt;&lt;div class=&quot;foot-r&quot;&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;保存，暂不启用&lt;/button&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot; disabled&gt;启用&lt;/button&gt;&lt;/div&gt;&lt;/footer&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;dlg&quot; aria-labelledby=&quot;e6&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;F · 执行 Agent 当前不可派发&lt;/p&gt;
+      &lt;header class=&quot;dlg-h&quot;&gt;&lt;h2 id=&quot;e6&quot;&gt;使用任务模板&lt;/h2&gt;&lt;span class=&quot;tag&quot;&gt;项目周报汇总&lt;/span&gt;&lt;/header&gt;
+      &lt;div class=&quot;dlg-b&quot;&gt;
+        &lt;ul class=&quot;deps&quot;&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;执行者&lt;/span&gt;&lt;span&gt;&lt;strong&gt;周报助手&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.0.4&lt;/span&gt;&lt;small&gt;你已停用这个 Agent，启用后才能执行&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill warn&quot;&gt;已停用&lt;/span&gt;&lt;button class=&quot;btn sm&quot; type=&quot;button&quot;&gt;启用&lt;/button&gt;&lt;/span&gt;&lt;/li&gt;
+          &lt;li class=&quot;dep&quot;&gt;&lt;span class=&quot;k&quot;&gt;Skill&lt;/span&gt;&lt;span&gt;&lt;strong&gt;周报生成&lt;/strong&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.1.0&lt;/span&gt;&lt;small&gt;已安装，本机直接使用&lt;/small&gt;&lt;/span&gt;&lt;span class=&quot;act&quot;&gt;&lt;span class=&quot;pill ok&quot;&gt;可用&lt;/span&gt;&lt;/span&gt;&lt;/li&gt;
+        &lt;/ul&gt;
+        &lt;p class=&quot;err&quot; style=&quot;color: #5C7064&quot;&gt;Agent 被停用、被删除或在平台停用时同样处理；不会换成主智能体代为执行。&lt;/p&gt;
+      &lt;/div&gt;
+      &lt;footer class=&quot;dlg-f&quot;&gt;&lt;span class=&quot;hint&quot;&gt;启用前还需要：安装或启用 1 项能力&lt;/span&gt;&lt;div class=&quot;foot-r&quot;&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;保存，暂不启用&lt;/button&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot; disabled&gt;启用&lt;/button&gt;&lt;/div&gt;&lt;/footer&gt;
+    &lt;/section&gt;
+  &lt;/div&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note"><h2>标注</h2><p>7 任务模板的异常
+A 连接器未连接：就地连接。
+B 单次时间已过：按模板的时分预填下一个还没到的时间并提示，可修改；保存和启用时再查一次，避免一启用就执行。
+C 需要安装 + 每月 31 日：小月在当月最后一天执行。
+D 到点依赖失效：本次跳过，记录原因并通知；任务保持启用，不换别的能力执行（计划 D6）。
+E 选的空间里没有执行 Agent：现有派发会把它过滤掉、改由主智能体处理；这里提前提示，可“把 Agent 加入空间”（需再确认）。依赖 6 的「待评审」。
+F 执行 Agent 被停用 / 删除 / 平台停用：不能启用，也不由主智能体代为执行。</p></aside></section>
+<section class="pane" id="pane-PlatformStates" hidden>
+  <div class="frame"><iframe title="8 未登录 / 断网" style="height:1100px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;未登录与断网&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.page{min-height:1100px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:#FBFDFC;padding:40px 32px;box-sizing:border-box}
+.wrap{max-width:1216px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+.panel{border:1px solid rgba(20,40,30,.09);border-radius:12px;background:#fff;padding:20px 24px;display:flex;flex-direction:column;gap:12px}
+.cap{margin:0;font-size:11px;font-weight:600;color:#5C7064}
+.title{margin:0;font-size:16px;font-weight:500;color:#14281E}
+.grp{margin:4px 0 0;color:#5C7064;font-size:11px;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.card{display:flex;flex-direction:column;min-height:120px;padding:16px;border:1px solid rgba(20,40,30,.09);border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(20,40,30,.04);box-sizing:border-box}
+.card h3{margin:0;font-size:13px;font-weight:650;color:#253129}
+.card p{margin:6px 0 0;color:#5C7064;font-size:11px;line-height:1.7}
+.banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:8px;background:#E2F5EC;font-size:12px;color:#1E6E4E}
+.warn{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:8px;background:#FBF1E2;font-size:12px;color:#8A5A14;line-height:1.6}
+.warn strong{display:block;font-weight:600}
+.btn{height:28px;padding:0 10px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:12px;display:inline-flex;align-items:center;cursor:pointer;white-space:nowrap}
+.btn.pri{background:#0A7A55;border-color:#0A7A55;color:#fff;font-weight:500}
+.sub{display:flex;align-items:center;gap:8px;margin-left:12px;padding:4px 12px;border-left:2px solid rgba(20,40,30,.12);font-size:11.5px;color:#4C685A}
+.row{display:flex;flex-direction:column;gap:3px;padding:12px 16px;border:1px solid rgba(20,40,30,.09);border-radius:12px}
+.row strong{font-size:13px;color:#14281E}
+.row span{font-size:12px;color:#5C7064}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600}
+@media (max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}.banner,.warn{flex-direction:column;align-items:flex-start}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;page&quot;&gt;
+  &lt;div class=&quot;wrap&quot;&gt;
+    &lt;section class=&quot;panel&quot; aria-labelledby=&quot;s1&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;A · 未登录 · 空间中心「从模板创建」&lt;/p&gt;
+      &lt;h2 class=&quot;title&quot; id=&quot;s1&quot;&gt;从模板创建&lt;/h2&gt;
+      &lt;p class=&quot;grp&quot;&gt;场景 · 内置（照常可用）&lt;/p&gt;
+      &lt;div class=&quot;grid&quot;&gt;
+        &lt;article class=&quot;card&quot;&gt;&lt;h3&gt;教育&lt;/h3&gt;&lt;p&gt;学生与学者的学习研究空间：课程管理、论文写作、知识体系构建&lt;/p&gt;&lt;/article&gt;
+        &lt;article class=&quot;card&quot;&gt;&lt;h3&gt;写作&lt;/h3&gt;&lt;p&gt;技术写作与知识管理空间：文档体系、术语治理、内容发布&lt;/p&gt;&lt;/article&gt;
+        &lt;article class=&quot;card&quot;&gt;&lt;h3&gt;职场&lt;/h3&gt;&lt;p&gt;产品、项目与交付的专业协作空间：需求管理、进度追踪、方案交付&lt;/p&gt;&lt;/article&gt;
+      &lt;/div&gt;
+      &lt;p class=&quot;grp&quot;&gt;平台模板&lt;/p&gt;
+      &lt;div class=&quot;banner&quot;&gt;&lt;span&gt;登录后可以查看和使用平台模板；内置模板照常可用。&lt;/span&gt;&lt;button class=&quot;btn pri&quot; type=&quot;button&quot;&gt;登录&lt;/button&gt;&lt;/div&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;panel&quot; aria-labelledby=&quot;s2&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;B · 断网 / 平台不可用 · 自动化&lt;/p&gt;
+      &lt;h2 class=&quot;title&quot; id=&quot;s2&quot;&gt;自动化&lt;/h2&gt;
+      &lt;div class=&quot;row&quot;&gt;&lt;strong&gt;项目周报汇总 · 城市更新项目&lt;/strong&gt;&lt;span&gt;每周五 17:00 · 上次：10/16 17:00&lt;/span&gt;&lt;/div&gt;
+      &lt;div class=&quot;sub&quot;&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.1.0&lt;/span&gt;&lt;span&gt;暂时无法确认模板的最新状态，任务照常执行&lt;/span&gt;&lt;/div&gt;
+      &lt;p class=&quot;grp&quot;&gt;从模板快速添加 · 平台&lt;/p&gt;
+      &lt;div class=&quot;warn&quot;&gt;&lt;div&gt;&lt;strong&gt;暂时无法获取平台任务模板&lt;/strong&gt;内置任务模板和已创建的内容照常可用。&lt;/div&gt;&lt;button class=&quot;btn&quot; type=&quot;button&quot;&gt;重试&lt;/button&gt;&lt;/div&gt;
+    &lt;/section&gt;
+    &lt;section class=&quot;panel&quot; aria-labelledby=&quot;s3&quot;&gt;
+      &lt;p class=&quot;cap&quot;&gt;C · 已停用的模板&lt;/p&gt;
+      &lt;h2 class=&quot;title&quot; id=&quot;s3&quot;&gt;不再出现在「平台模板」里，已有实例保留&lt;/h2&gt;
+      &lt;div class=&quot;row&quot;&gt;&lt;strong&gt;项目周报汇总 · 城市更新项目&lt;/strong&gt;&lt;span&gt;每周五 17:00 · 上次：10/16 17:00&lt;/span&gt;&lt;/div&gt;
+      &lt;div class=&quot;sub&quot; style=&quot;border-left-color: #8A5A14; color: #8A5A14&quot;&gt;来源模板「项目周报汇总」已在平台停用；任务配置不受影响，照常执行&lt;/div&gt;
+    &lt;/section&gt;
+  &lt;/div&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note"><h2>标注</h2><p>8 未登录 / 断网 / 模板停用
+· 未登录：平台组换成登录提示。
+· 断网：平台组显示提示和重试；已建任务显示“暂时无法确认模板状态，照常执行”。
+· 模板停用：从列表消失，已有实例保留并提示。
+· 内置模板和已建实例始终可用（Brief 完成标准 3）。</p></aside></section>
+<section class="pane" id="pane-RunResult" hidden>
+  <div class="frame"><iframe title="11 查看执行结果" style="height:1100px" srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;zh-CN&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;查看定时任务的执行结果&lt;/title&gt;&lt;style&gt;
+body{margin:0}
+a{color:#0A7A55}a:hover{color:#14281E}
+.app{display:flex;min-height:1100px;font-family:-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei&quot;,sans-serif;color:#243D30;background:#FBFDFC}
+.rail{flex:0 0 72px;background:#EDF3EF;display:flex;flex-direction:column;align-items:center;border-right:1px solid rgba(20,40,30,.07)}
+.rail-top{height:52px;align-self:stretch;background:#fff;border-bottom:1px solid rgba(20,40,30,.07)}
+.rail-list{display:flex;flex-direction:column;gap:4px;padding-top:12px}
+.rail-btn{width:40px;height:40px;border-radius:8px;border:0;background:transparent;color:#3E5A4C;display:grid;place-items:center;padding:0}
+.rail-btn.on{background:rgba(14,159,110,.09);color:#0A7A55}
+.rail-btn svg{width:20px;height:20px}
+.side{flex:0 0 280px;background:#F4F8F5;border-right:1px solid rgba(20,40,30,.07);display:flex;flex-direction:column}
+.side-top{height:52px;background:#fff;border-bottom:1px solid rgba(20,40,30,.07)}
+.side-act{padding:12px}
+.newbtn{width:100%;height:36px;border-radius:8px;border:0;background:#0A7A55;color:#fff;font:inherit;font-size:13px;font-weight:500}
+.conv{display:flex;flex-direction:column;gap:2px;padding:0 8px}
+.ci{display:flex;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;font-size:13px;color:#243D30;text-decoration:none}
+.ci.on{background:#fff;color:#14281E;font-weight:600}
+.ci small{color:#5C7064;font-weight:400;font-size:11px}
+.ci em{font-style:normal;margin-right:4px;padding:0 5px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:10.5px;font-weight:600}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.ph{min-height:52px;padding:0 24px;border-bottom:1px solid rgba(20,40,30,.07);display:flex;align-items:center;gap:8px;background:#fff;box-sizing:border-box}
+.ph h1{margin:0;font-size:15px;font-weight:600;color:#14281E;flex:1}
+.thread{max-width:760px;width:100%;margin:0 auto;padding:24px 32px;box-sizing:border-box;display:flex;flex-direction:column;gap:16px}
+.banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:8px;background:#F7FAF8;border:1px solid rgba(20,40,30,.09);font-size:12px;color:#4C685A}
+.src{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:#E2F5EC;color:#0A7A55;font-size:11px;font-weight:600;margin-right:6px}
+.msg{align-self:flex-end;max-width:80%;padding:10px 14px;border-radius:12px;background:#E2F5EC;color:#14281E;font-size:13px;line-height:1.7}
+.msg small{display:block;margin-bottom:4px;color:#1E6E4E;font-size:11px}
+.reply{padding:12px 14px;border-radius:12px;background:#fff;border:1px solid rgba(20,40,30,.09);font-size:13px;line-height:1.7;color:#5C7064}
+.reply strong{display:block;margin-bottom:4px;color:#14281E;font-size:12px}
+.btn{height:28px;padding:0 10px;border-radius:8px;border:1px solid rgba(20,40,30,.12);background:#fff;color:#243D30;font:inherit;font-size:12px;display:inline-flex;align-items:center;cursor:pointer;white-space:nowrap;text-decoration:none}
+@media (max-width:900px){.rail,.side{display:none}.banner{flex-direction:column;align-items:flex-start}}
+&lt;/style&gt;&lt;/head&gt;&lt;body&gt;
+&lt;div class=&quot;app&quot;&gt;
+  &lt;nav class=&quot;rail&quot; aria-label=&quot;主导航&quot;&gt;
+    &lt;div class=&quot;rail-top&quot;&gt;&lt;/div&gt;
+    &lt;div class=&quot;rail-list&quot;&gt;
+      &lt;button class=&quot;rail-btn on&quot; type=&quot;button&quot; aria-label=&quot;任务&quot; aria-current=&quot;page&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;空间中心&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/button&gt;
+      &lt;button class=&quot;rail-btn&quot; type=&quot;button&quot; aria-label=&quot;自动化&quot;&gt;&lt;svg viewBox=&quot;0 0 24 24&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;2&quot; stroke-linecap=&quot;round&quot; stroke-linejoin=&quot;round&quot; aria-hidden=&quot;true&quot;&gt;&lt;circle cx=&quot;12&quot; cy=&quot;12&quot; r=&quot;10&quot;&gt;&lt;/circle&gt;&lt;polyline points=&quot;12 6 12 12 16 14&quot;&gt;&lt;/polyline&gt;&lt;/svg&gt;&lt;/button&gt;
+    &lt;/div&gt;
+  &lt;/nav&gt;
+  &lt;aside class=&quot;side&quot; aria-label=&quot;任务列表&quot;&gt;
+    &lt;div class=&quot;side-top&quot;&gt;&lt;/div&gt;
+    &lt;div class=&quot;side-act&quot;&gt;&lt;button class=&quot;newbtn&quot; type=&quot;button&quot;&gt;新建任务&lt;/button&gt;&lt;/div&gt;
+    &lt;div class=&quot;conv&quot;&gt;
+      &lt;a class=&quot;ci on&quot; href=&quot;#&quot;&gt;&lt;span&gt;&lt;em&gt;定时&lt;/em&gt;项目周报汇总 · 城市更新项目&lt;/span&gt;&lt;small&gt;17:00&lt;/small&gt;&lt;/a&gt;
+      &lt;a class=&quot;ci&quot; href=&quot;#&quot;&gt;&lt;span&gt;三季度指标复盘&lt;/span&gt;&lt;small&gt;2天&lt;/small&gt;&lt;/a&gt;
+      &lt;a class=&quot;ci&quot; href=&quot;#&quot;&gt;&lt;span&gt;第二章修改&lt;/span&gt;&lt;small&gt;5天&lt;/small&gt;&lt;/a&gt;
+    &lt;/div&gt;
+  &lt;/aside&gt;
+  &lt;main class=&quot;main&quot;&gt;
+    &lt;header class=&quot;ph&quot;&gt;&lt;h1&gt;项目周报汇总 · 城市更新项目&lt;/h1&gt;&lt;/header&gt;
+    &lt;div class=&quot;thread&quot;&gt;
+      &lt;div class=&quot;banner&quot;&gt;&lt;span&gt;&lt;span class=&quot;src&quot;&gt;平台 · v1.1.0&lt;/span&gt;由定时任务「项目周报汇总」在 10/23 17:00 自动发起（本机）&lt;/span&gt;&lt;a class=&quot;btn&quot; href=&quot;#Auto&quot; target=&quot;_parent&quot;&gt;回到这个定时任务&lt;/a&gt;&lt;/div&gt;
+      &lt;div class=&quot;msg&quot;&gt;&lt;small&gt;定时发送，不是你刚刚输入的&lt;/small&gt;汇总本周「城市更新项目」的任务进展、已完成事项和风险，按「本周完成 / 风险 / 下周计划」整理成周报，写入飞书文档「城市更新周报」。&lt;/div&gt;
+      &lt;div class=&quot;reply&quot;&gt;&lt;strong&gt;周报助手&lt;/strong&gt;[ 周报助手按任务生成的周报内容和写入飞书文档的结果 ]&lt;/div&gt;
+    &lt;/div&gt;
+  &lt;/main&gt;
+&lt;/div&gt;
+&lt;/body&gt;&lt;/html&gt;"></iframe></div>
+  <aside class="note is-warn"><h2>标注</h2><p>11 查看执行结果（Brief 完成标准 1：按时触发一次并可查看结果）
+· 定时执行会新建一个会话（现有行为），出现在「任务」侧栏。
+· 新增：自动化列表的「查看上次结果」直达这个会话；会话顶部标明由哪个定时任务、哪个模板版本发起，可回到任务。
+【待评审】侧栏里定时会话的「定时」标记是新增样式。</p></aside></section>
+</main>
+</div>
+<script>
+(function () {
+  var ids = ["Main","WsCreate","WsDeps","SpaceOrigin","WsTrust","InstallDeps","Auto","TaskConfirm","TaskEdge","PlatformStates","RunResult"];
+  function show() {
+    var id = location.hash.slice(1);
+    if (ids.indexOf(id) < 0) id = ids[0];
+    ids.forEach(function (x) { document.getElementById('pane-' + x).hidden = x !== id; });
+    document.querySelectorAll('nav a').forEach(function (a) { a.classList.toggle('is-active', a.getAttribute('data-id') === id); });
+  }
+  window.addEventListener('hashchange', show);
+  show();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cogseed/builtin-template-refs.schema.json",
+  "title": "CogSeed 客户端内置清单（供 Hub 校验模板引用）",
+  "type": "object",
+  "required": ["schema_version", "client_version", "role_templates", "agents", "skills", "builtin_capabilities", "connector_types"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "client_version": { "type": "string", "description": "生成清单时 package.json 的 version" },
+    "role_templates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["template_id", "version", "name"],
+        "additionalProperties": false,
+        "properties": {
+          "template_id": { "type": "string" },
+          "version": { "type": "string" },
+          "name": { "type": "string" }
+        }
+      }
+    },
+    "agents": { "$ref": "#/$defs/bundledList" },
+    "skills": { "$ref": "#/$defs/bundledList" },
+    "builtin_capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "current_version", "introduced_in"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "current_version": { "type": "string" },
+          "introduced_in": { "type": "string" }
+        }
+      }
+    },
+    "connector_types": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "description": "连接器目录 id，即模板里的 connector_type" },
+          "name": { "type": "string" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "bundledList": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "version"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "description": "12 位十六进制裸 id，与 _manifest.json 一致" },
+          "version": { "type": "string" }
+        }
+      }
+    }
+  }
+}

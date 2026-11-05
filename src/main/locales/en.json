@@ -458,5 +458,14 @@
   "p3394.background.failed": "Background task failed.",
   "p3394.background.timeout": "Background task timed out.",
   "p3394.background.retry_hint": "The task did not report back; you can retry.",
-  "p3394.background.accepted": "The task moved to the background and will report back separately."
+  "p3394.background.accepted": "The task moved to the background and will report back separately.",
+  "cognition.edit.applicable": "Applicable conditions",
+  "cognition.edit.forbidden": "Forbidden and exceptions",
+  "cognition.edit.scope": "Scope",
+  "cognition.edit.related": "Related ontology",
+  "cognition.edit.none": "(none)",
+  "cognition.edit.not_saved": "Not saved",
+  "cognition.edit.confirm_title": "Confirm changes",
+  "notification.auto_skip.title": "A scheduled task did not run",
+  "notification.auto_skip.body": "“{title}” is missing {count} requirement(s), so it did not run this time. Open Automation to see what to fix."
 }

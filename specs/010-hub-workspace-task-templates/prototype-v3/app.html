@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- 与客户端 develop 的 src/renderer/index.html 同结构：左侧图标栏 + 上下文侧栏（空间中心 / 自动化无侧栏）+ 主区。
+     样式按 index.html 的真实顺序加载客户端 CSS；控件来自客户端 ui*.js 组件工厂。
+     只有「空间中心」「自动化」里与平台模板相关的部分是本期新增，其余保持现状。
+     本文件由 prototype.html 以 iframe 载入；必须在仓库检出内运行（或使用 prototype.standalone.html）。 -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CogSeed</title>
+  <link rel="stylesheet" href="../../../src/renderer/tokens.css">
+  <link rel="stylesheet" href="../../../src/renderer/style.css">
+  <link rel="stylesheet" href="../../../src/renderer/workspace.css">
+  <link rel="stylesheet" href="../../../src/renderer/ui-components.css">
+  <link rel="stylesheet" href="../../../src/renderer/shell-navigation.css">
+  <link rel="stylesheet" href="../../../src/renderer/chat-stream.css">
+  <link rel="stylesheet" href="../../../src/renderer/resource-pages.css">
+  <link rel="stylesheet" href="./app.css">
+  <script src="../../../src/renderer/modules/icons.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-button.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-user-menu.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-sidebar-tools.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-app-rail.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-segmented-control.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-status.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-card.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-form.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-empty.js" defer></script>
+  <script src="../../../src/renderer/modules/ui-page-header.js" defer></script>
+  <script src="./app.js" defer></script>
+  <script src="./guide.js" defer></script>
+</head>
+<body class="shell-no-sidebar">
+  <div class="app-container">
+    <nav class="app-rail" id="app-rail" aria-label="主导航">
+      <div class="app-rail-titlebar" aria-hidden="true"></div>
+      <div class="app-rail-items" id="app-rail-items"></div>
+      <div class="app-rail-footer"><div class="sidebar-footer-account app-rail-account" id="hub-account-chip-root"></div></div>
+    </nav>
+    <aside class="sidebar">
+      <div class="sidebar-titlebar"><div class="app-shell-tools sidebar-tools" id="app-shell-tools"></div></div>
+      <div class="sidebar-module" data-sidebar-for="task">
+        <div class="sidebar-actions"><button class="sidebar-btn primary" type="button" data-act="new-task" data-arg=""><span data-ui-icon="plus" data-ui-icon-class="sidebar-btn-icon"></span><span>新建任务</span></button></div>
+        <div class="sidebar-conversation-nav"><div class="sidebar-section sidebar-conversations-section"><div class="conversation-list" id="conversation-list"></div></div></div>
+      </div>
+    </aside>
+    <main class="main-content" id="main-content">
+      <section class="panel ui-resource-page" id="panel-workspace"><div class="ws-view" id="ws-view"></div></section>
+      <section class="panel ui-resource-page" id="panel-auto"><div class="auto-view" id="auto-view"></div></section>
+      <section class="panel" id="panel-chat"><div class="ap-chat" id="chat-view"></div></section>
+      <section class="panel ui-resource-page" id="panel-other"><div class="ap-chat" id="other-view"></div></section>
+    </main>
+  </div>
+  <div id="modal-root"></div>
+  <div class="ap-toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

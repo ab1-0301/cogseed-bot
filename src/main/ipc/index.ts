@@ -128,6 +128,8 @@ import * as skills from '../features/skills';
 import * as skillReverify from '../features/skill_reverify';
 import * as skillTrust from '../features/skill_trust';
 import * as marketplace from '../features/marketplace';
+import * as templateCatalog from '../features/marketplace/template-catalog';
+import * as templateRefs from '../features/template_refs';
 import { recordAgentSessionStarts } from '../features/marketplace/engagement-event';
 import * as notificationPermissions from '../features/notification_permissions';
 import * as marketplaceBiz from '../features/marketplace_biz';
@@ -1536,7 +1538,25 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
     const space = await spaces.getSpace(ctx.userId, spaceId);
     if (!space) throw new Error('not_found');
-    return { space };
+    const origin = await spaces.readSpaceOrigin(ctx.userId, spaceId);
+    return { space, ...(origin ? { origin } : {}) };
+  },
+
+  // S5：Hub 空间模板一次建好空间（严格引用、按 request_id 去重）；结果码原样回给渲染层，不抛错。
+  'spaces.createFromTemplate': async (args = {}, ctx) => {
+    const { request_id, template, name, goal, instructions, project_dir, role_templates, extra_agents, extra_skills, base_agents } = args;
+    const refList = (v: unknown) => (Array.isArray(v) && v.length <= 50 ? v : null);
+    if (!template || typeof template !== 'object' || typeof name !== 'string'
+      || !refList(role_templates) || !refList(extra_agents) || !refList(extra_skills)
+      || (goal !== undefined && typeof goal !== 'string') || (instructions !== undefined && typeof instructions !== 'string')
+      || (project_dir !== undefined && typeof project_dir !== 'string')
+      || (base_agents !== undefined && (!Array.isArray(base_agents) || base_agents.length > 8))) {
+      throw new Error('invalid template space request');
+    }
+    return spaces.createSpaceFromTemplate(ctx.userId, {
+      request_id, template, name, goal, instructions, project_dir,
+      role_templates, extra_agents, extra_skills, base_agents, app_version: marketplace.currentAppVersion(),
+    });
   },
 
   'spaces.update': async (args, ctx) => {
@@ -1988,8 +2008,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { tasks };
   },
 
-  'autoTasks.create': async ({ id, content, message_parts, schedule, title, enabled, recipient, skill, connector, project_id, attachments }, ctx) => {
+  'autoTasks.create': async ({ id, content, message_parts, schedule, title, enabled, recipient, skill, connector, project_id, attachments, template_origin, requirements }, ctx) => {
     const result = await autoTasks.createTask(ctx.userId, {
+      // S5：模板任务来源与依赖声明；形状由 features 侧校验，这里只透传。
+      ...(template_origin && typeof template_origin === 'object' ? { template_origin } : {}),
+      ...(requirements && typeof requirements === 'object' ? { requirements } : {}),
       ...(typeof id === 'string' && id ? { id } : {}),
       content: typeof content === 'string' ? content : '',
       message_parts: Array.isArray(message_parts) ? message_parts : undefined,
@@ -2149,13 +2172,45 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'autoTasks.setEnabled': async ({ taskId, enabled }, ctx) => {
     if (typeof taskId !== 'string' || !taskId) throw new Error('invalid taskId');
     const result = await autoTasks.setTaskEnabled(ctx.userId, taskId, !!enabled);
-    if (!result.ok) throw new Error((result as { error: string }).error);
+    if (!result.ok) {
+      const failure = result as { error: string; items?: unknown };
+      // 依赖不就绪：把明细原样回给渲染层去提示，不抛成一句无法区分的错误。
+      if (failure.error === 'requirements_not_ready') {
+        return { ok: false, error: failure.error, items: Array.isArray(failure.items) ? failure.items : [] };
+      }
+      throw new Error(failure.error);
+    }
     return { task: result.task };
   },
 
   'autoTasks.runNow': async ({ taskId } = {}, ctx) => {
     if (typeof taskId !== 'string' || !taskId) throw new Error('invalid taskId');
     return autoTasks.runTaskNow(ctx.userId, taskId);
+  },
+
+  // S5 Hub 模板：列表 / 详情走模板目录（映射层在 features 内），依赖检查走 template_refs。
+  'templates.catalog.list': async ({ type } = {}, ctx) => {
+    if (type !== 'workspace' && type !== 'task') throw new Error('invalid template type');
+    return templateCatalog.listTemplates(ctx.userId, type);
+  },
+
+  'templates.catalog.detail': async ({ type, template_id } = {}, ctx) => {
+    if (type !== 'workspace' && type !== 'task') throw new Error('invalid template type');
+    if (typeof template_id !== 'string' || !template_id || template_id.length > 128) throw new Error('invalid template_id');
+    return templateCatalog.getTemplateDetail(ctx.userId, type, template_id);
+  },
+
+  'templates.refs.resolve': async ({ refs, connector_types } = {}, ctx) => {
+    if (!Array.isArray(refs) || refs.length > 100) throw new Error('invalid refs');
+    for (const r of refs) {
+      if (!r || typeof r !== 'object' || typeof r.source !== 'string' || typeof r.kind !== 'string'
+        || typeof r.id !== 'string' || !r.id || r.id.length > 128) throw new Error('invalid ref');
+    }
+    const types = connector_types === undefined ? [] : connector_types;
+    if (!Array.isArray(types) || types.length > 50 || types.some((t: unknown) => typeof t !== 'string' || !t || t.length > 64)) {
+      throw new Error('invalid connector_types');
+    }
+    return templateRefs.resolveTemplateRequirements(ctx.userId, refs, types, marketplace.currentAppVersion());
   },
 
   // ── Group chat (replaces legacy conversations.send / .stream / .markFormSubmitted) ──
@@ -4345,6 +4400,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'agents.get': async ({ agent_id }, ctx) => {
     if (!agents.isValidAgentId(agent_id)) throw new Error('invalid agent_id');
+    const { refreshMarketplaceContentStatus } = await import('../features/marketplace/content-status-refresh');
+    await refreshMarketplaceContentStatus(ctx.userId, 'agent', agent_id, { force: true });
     const agent = await agents.getAgentForUser(ctx.userId, agent_id);
     if (!agent) throw new Error('agent not found');
     return { agent };
@@ -5020,6 +5077,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'marketplace.listAgents': async (opts = {}) => marketplace.listMarketplaceAgents(opts),
 
   'marketplace.listSkills': async (opts = {}) => marketplace.listMarketplaceSkills(opts),
+
+  // Narrow final-use status probe. It checks one installed marketplace item,
+  // never the whole manifest; custom/local ids return without network I/O.
+  'marketplace.refreshContentStatus': async ({ kind, id }, ctx) => {
+    if ((kind !== 'agent' && kind !== 'skill') || typeof id !== 'string' || !safeId(id)) {
+      throw new Error('invalid marketplace content');
+    }
+    const { refreshMarketplaceContentStatus } = await import('../features/marketplace/content-status-refresh');
+    return refreshMarketplaceContentStatus(ctx.userId, kind, id, { force: true });
+  },
 
   // Curated open-source projects catalog (read-only). Returns { list, total, categories }.
   'marketplace.listProjects': async (opts = {}) => marketplace.listMarketplaceProjects(opts),

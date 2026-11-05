@@ -458,5 +458,14 @@
   "a2a.reception.answer_failed": "这件事暂时没能回答，请稍后再问我一次。",
   "a2a.reception.pending_reply": "这件事需要我本人确认，稍后回复你。",
   "a2a.reception.shell_actor": "A2A 接待助理",
-  "a2a.reception.shell_scope": "仅在接待工作区 {workspace} 执行这一次命令，本次有效"
+  "a2a.reception.shell_scope": "仅在接待工作区 {workspace} 执行这一次命令，本次有效",
+  "cognition.edit.applicable": "适用条件",
+  "cognition.edit.forbidden": "禁止与例外",
+  "cognition.edit.scope": "适用范围",
+  "cognition.edit.related": "关联本体",
+  "cognition.edit.none": "（无）",
+  "cognition.edit.not_saved": "未保存",
+  "cognition.edit.confirm_title": "确认修改",
+  "notification.auto_skip.title": "定时任务到点未执行",
+  "notification.auto_skip.body": "「{title}」有 {count} 项依赖没准备好，这次没有执行。打开自动化页看看要补什么。"
 }
