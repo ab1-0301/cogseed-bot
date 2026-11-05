@@ -2699,6 +2699,10 @@ export async function runRecallCapture(
         sessionId: `memory-extract-${repair ? 'repair' : 'recall'}-${capture.id}`,
         cliContext: { conversationId: capture.conversationId, agentId: 'recall-capture-extractor', agentName: 'Capture Extractor' },
         budget: { jobId: capture.id, stage: 'extraction' },
+        // 提取是全链路里输出体量最大的 JSON 合同：不锁 json 模式时 glm-5.2
+        // 会在正文外带话/续写，整轮 90s+ 的重试仍以 invalid_model_output 收场。
+        // 8192 会截断多提案信封，按 runner 的 clamp 上限给足。
+        responseFormat: 'json_object', maxOutputTokens: 16384,
         systemPrompt: extractionSystemPrompt() + (repair ? `\n\n${schemaRepairInstruction}` : ''), modelCandidates,
         message: extractionInput(conversation.title, promptMessages, recallView, [],
           capture.contextSummary, capture.valueJudgment?.evidence, ontologyContext, {
