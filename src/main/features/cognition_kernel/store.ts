@@ -98,16 +98,24 @@ export function cognitionAuditPath(uid: string): string {
 
 /** 进程内读缓存：主档单文件、低频写高频读，一次解析+规范化随规模到几百毫秒
  * （3500 条实测约 440ms），而一次任务查询会读它多遍。命中 = 本进程写入纪元
- * 未变 且 stat 的 mtime+size 与缓存一致（外部进程写必然改变 mtime）。只缓存
- * 成功解析的档；坏档/缺档每次如实走原路径。缓存对象按版本共享：本文件全部
- * 写入路径都是先拷贝再改（applyCognitionDeltas/purge 均 clone-first），读方
- * 不得原地改动。 */
+ * 未变 且 stat 的 mtime+size 与缓存一致。外部进程写通常改变 mtime/size，但
+ * 备份/同步工具保留原元数据时不会失效（已知窗口）；账号切换调用
+ * clearCognitionStoreReadCache 清理。只缓存成功解析的档；坏档/缺档每次如实走
+ * 原路径。缓存对象按版本共享：本文件全部写入路径都是先拷贝再改
+ * （applyCognitionDeltas/purge 均 clone-first），读方不得原地改动；recall 侧
+ * 的 updater 边界另行克隆。 */
 interface CognitionStoreCacheEntry { epoch: number; mtimeMs: number; size: number; doc: CognitionStoreDocument }
 const cognitionStoreReadCache = new Map<string, CognitionStoreCacheEntry>();
 const cognitionStoreWriteEpoch = new Map<string, number>();
 
+/** Account activation may switch or rename the workspace root; cached documents
+ *  are keyed by absolute paths, so drop them rather than retain stale memory. */
+export function clearCognitionStoreReadCache(): void {
+  cognitionStoreReadCache.clear();
+  cognitionStoreWriteEpoch.clear();
+}
+
 function readCognitionStoreUncached(uid: string, filePath: string): { doc: CognitionStoreDocument; parsed: boolean } {
-  if (!fs.existsSync(filePath)) return { doc: emptyCognitionStore(), parsed: false };
   const guarded = readTextGuarded(filePath, { domain: COGNITION_STORE_CORRUPT_DOMAIN });
   if (guarded.status === 'corrupt') return { doc: emptyCognitionStore(), parsed: false };
   if (guarded.status !== 'ok') return { doc: emptyCognitionStore(), parsed: false };
