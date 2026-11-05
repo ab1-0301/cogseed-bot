@@ -6,6 +6,7 @@ import {
   ContextOverflowError,
   OutputLimitError,
   classifyRetryableError,
+  classifyTransientNetworkError,
   isRetryableError,
   RateLimitError,
   TimeoutError,
@@ -378,12 +379,12 @@ function textFromContent(content: MessageContent[]): string {
 function usageForLog(usage?: Partial<Usage>): Record<string, number> | undefined {
   if (!usage) return undefined;
   return {
-    inputTokens: usage.inputTokens ?? 0,
-    outputTokens: usage.outputTokens ?? 0,
+    ...(isValidTokenCount(usage.inputTokens) ? { inputTokens: usage.inputTokens } : {}),
+    ...(isValidTokenCount(usage.outputTokens) ? { outputTokens: usage.outputTokens } : {}),
     ...(isValidTokenCount(usage.cacheReadTokens) ? { cacheReadTokens: usage.cacheReadTokens } : {}),
     ...(isValidTokenCount(usage.cacheWriteTokens) ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
     ...(isValidTokenCount(usage.totalInputTokens) ? { totalInputTokens: usage.totalInputTokens } : {}),
-    totalTokens: usage.totalTokens ?? 0,
+    ...(isValidTokenCount(usage.totalTokens) ? { totalTokens: usage.totalTokens } : {}),
   };
 }
 
@@ -690,6 +691,19 @@ type ToolResultTransformer = (
   ctx: ToolContext,
 ) => ToolResult | Promise<ToolResult>;
 
+/** Synchronous host policy on a real implementation's normalized completion.
+ * Runs once before result persistence; never for denials, budget skips, input
+ * placeholders, cancellation or idle abandonment (including late completion).
+ * The original winning tool supplies execution mode and provenance.
+ */
+type ToolExecutionCompletion = (
+  tool: AgentTool,
+  input: Record<string, unknown>,
+  result: ToolResult,
+  ctx: ToolContext,
+  completion?: { transientNetworkError?: boolean },
+) => ToolResult;
+
 type ToolObservation = {
   tool: string;
   ok: boolean;
@@ -717,6 +731,7 @@ export class AgentRunner {
   private readonly onLearnedSkillAdvertised: ((id: string) => void) | null;
   private readonly transformToolResult: ToolResultTransformer | null;
   private readonly beforeToolExecute: ToolExecutionPreflight | null;
+  private readonly afterToolExecute: ToolExecutionCompletion | null;
   private readonly toolContextState: Record<string, unknown>;
 
   constructor(opts: {
@@ -751,6 +766,8 @@ export class AgentRunner {
     transformToolResult?: ToolResultTransformer;
     /** Deny a tool before its implementation can begin; never grants permissions. */
     beforeToolExecute?: ToolExecutionPreflight;
+    /** Observe/annotate normalized results of every admitted implementation. */
+    afterToolExecute?: ToolExecutionCompletion;
     /** Host-owned, run-invariant capabilities exposed to tools through
      * ToolContext.state. Reserved per-step ledgers below override collisions. */
     toolContextState?: Record<string, unknown>;
@@ -763,6 +780,7 @@ export class AgentRunner {
     this.onLearnedSkillAdvertised = opts.onLearnedSkillAdvertised ?? null;
     this.transformToolResult = opts.transformToolResult ?? null;
     this.beforeToolExecute = opts.beforeToolExecute ?? null;
+    this.afterToolExecute = opts.afterToolExecute ?? null;
     this.toolContextState = { ...(opts.toolContextState ?? {}) };
 
     // Set up evolution / skill store
@@ -945,7 +963,7 @@ export class AgentRunner {
       executed: 0,
     };
     let compactionCount = 0;
-    let lastUsage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    let lastUsage: Usage = {};
     let usageReported = false;
     const accumulateUsage = (usage: Usage): void => {
       lastUsage = mergeUsage(usageReported ? lastUsage : undefined, usage);
@@ -1132,7 +1150,7 @@ export class AgentRunner {
         let streamText = "";
         let streamContent: import("../shared/types.js").MessageContent[] | undefined;
         let streamStopReason: import("../shared/types.js").StopReason = "end_turn";
-        let streamUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 } as import("../shared/types.js").Usage;
+        let streamUsage: Usage = {};
         let streamModel = modelId;
         let streamReportedModel: string | undefined;
         let streamingToolSeq = 0;
@@ -1194,19 +1212,9 @@ export class AgentRunner {
             yield { type: "provider_fallback", reason: ev.reason, providerId: ev.providerId };
           } else if (ev.type === "message_end") {
             streamStopReason = ev.stopReason;
-            if (ev.usage) {
-              const cacheReadTokens = ev.usage.cacheReadTokens ?? streamUsage.cacheReadTokens;
-              const cacheWriteTokens = ev.usage.cacheWriteTokens ?? streamUsage.cacheWriteTokens;
-              const totalInputTokens = ev.usage.totalInputTokens ?? streamUsage.totalInputTokens;
-              streamUsage = {
-                inputTokens: ev.usage.inputTokens ?? streamUsage.inputTokens,
-                outputTokens: ev.usage.outputTokens ?? streamUsage.outputTokens,
-                ...(isValidTokenCount(cacheReadTokens) ? { cacheReadTokens } : {}),
-                ...(isValidTokenCount(cacheWriteTokens) ? { cacheWriteTokens } : {}),
-                ...(isValidTokenCount(totalInputTokens) ? { totalInputTokens } : {}),
-                totalTokens: ev.usage.totalTokens ?? streamUsage.totalTokens,
-              };
-            }
+            // A terminal usage snapshot describes this request only. Missing
+            // fields are unknown, never SDK-initialized zeroes or old counts.
+            streamUsage = ev.usage ? mergeUsage(undefined, ev.usage) : {};
             if (ev.content) streamContent = ev.content;
             // modelId remains the requested routing alias. Endpoint identity
             // is independent and is reset for every foreground request.
@@ -1419,6 +1427,7 @@ export class AgentRunner {
           timings.providerMs += Math.max(0, Date.now() - limitSummaryStartedAt);
           if (summary.usage) {
             accumulateUsage(summary.usage);
+            lastCallUsage = mergeUsage(undefined, summary.usage);
           }
           const final: AgentRunResult = {
             text: summary.text,
@@ -1709,6 +1718,7 @@ export class AgentRunner {
               toolIdleTimeoutMs: this.config.agent.toolIdleTimeoutMs,
               transformResult: this.transformToolResult,
               beforeExecute: this.beforeToolExecute,
+              afterExecute: this.afterToolExecute,
               executionBudget: toolCallBudget,
               onExecute: toolCallBudget ? () => recordCappedToolEntry(call) : undefined,
               emitEvent: pushToolEvent,
@@ -1739,7 +1749,7 @@ export class AgentRunner {
             );
             if (outcome.skipped) budgetSkippedToolNames.push(call.name);
             else recordToolObservation(recentToolObservations, call.name, toolResult.content, !!toolResult.isError);
-            if (!outcome.aborted && !outcome.stalled && !outcome.err && toolResult.endTurn) {
+            if (!outcome.aborted && !outcome.stalled && toolResult.endTurn) {
               endTurnRequested = true;
             }
             if (outcome.aborted) {
@@ -1806,6 +1816,7 @@ export class AgentRunner {
               toolIdleTimeoutMs: this.config.agent.toolIdleTimeoutMs,
               transformResult: this.transformToolResult,
               beforeExecute: this.beforeToolExecute,
+              afterExecute: this.afterToolExecute,
               executionBudget: toolCallBudget,
               onExecute: toolCallBudget ? () => recordCappedToolEntry(call) : undefined,
               emitEvent: (event) => {
@@ -1839,7 +1850,7 @@ export class AgentRunner {
             );
             if (c.skipped) budgetSkippedToolNames.push(call.name);
             else recordToolObservation(recentToolObservations, call.name, c.result.content, !!c.result.isError);
-            if (!c.aborted && !c.stalled && !c.err && c.result.endTurn) {
+            if (!c.aborted && !c.stalled && c.result.endTurn) {
               endTurnRequested = true;
             }
             if (c.aborted) {
@@ -1918,7 +1929,7 @@ export class AgentRunner {
                 // A returned request consumes tokens even if cancellation wins
                 // before its text can be accepted or persisted.
                 accumulateUsage(completion.usage);
-                lastCallUsage = completion.usage;
+                lastCallUsage = mergeUsage(undefined, completion.usage);
               },
             });
           } finally {
@@ -2909,6 +2920,7 @@ export class AgentRunner {
               signal,
               this.config.agent.toolIdleTimeoutMs,
               this.beforeToolExecute,
+              this.afterToolExecute,
             );
             reflectSession.addToolResult(call.id, toolResult.content, toolResult.images, toolResult.isError);
             if (toolResult.isError) {
@@ -2960,14 +2972,7 @@ export class AgentRunner {
         model,
         provider,
         stopReason: "end_turn",
-        usage: {
-          inputTokens: usage?.inputTokens ?? 0,
-          outputTokens: usage?.outputTokens ?? 0,
-          ...(isValidTokenCount(usage?.cacheReadTokens) ? { cacheReadTokens: usage.cacheReadTokens } : {}),
-          ...(isValidTokenCount(usage?.cacheWriteTokens) ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
-          ...(isValidTokenCount(usage?.totalInputTokens) ? { totalInputTokens: usage.totalInputTokens } : {}),
-          totalTokens: usage?.totalTokens ?? 0,
-        },
+        usage: usageForLog(usage) ?? {},
         ...(lastCallUsage ? { lastCallUsage } : {}),
         toolLoops,
         compactionCount,
@@ -2992,6 +2997,7 @@ async function runToolWithWatchdog(opts: {
   toolIdleTimeoutMs: number;
   transformResult?: ToolResultTransformer | null;
   beforeExecute?: ToolExecutionPreflight | null;
+  afterExecute?: ToolExecutionCompletion | null;
   executionBudget?: ToolCallBudget;
   onExecute?: () => void;
   emitEvent: (event: ToolExecutionEvent) => void;
@@ -3097,6 +3103,7 @@ async function runToolWithWatchdog(opts: {
     | { ok: true; result: ToolResult }
     | { ok: false; err: unknown };
   let budgetSkipped = false;
+  let executed = false;
   const toolPromise: Promise<ToolCompletion> = Promise.resolve()
     .then(async () => {
       const denial = await opts.beforeExecute?.(call.name, call.input, toolCtx);
@@ -3111,6 +3118,7 @@ async function runToolWithWatchdog(opts: {
         }
         opts.executionBudget.executed++;
       }
+      executed = true;
       opts.onExecute?.();
       return tool.execute(call.input, toolCtx);
     })
@@ -3149,7 +3157,11 @@ async function runToolWithWatchdog(opts: {
         toolAbort.abort();
         return abortResult();
       }
-      const result = { content: `Tool execution error: ${formatError(raced.err)}`, isError: true };
+      const normalized = { content: `Tool execution error: ${formatError(raced.err)}`, isError: true };
+      const result = executed && opts.afterExecute
+        ? opts.afterExecute(tool, call.input, normalized, toolCtx, {
+          transientNetworkError: classifyTransientNetworkError(raced.err) !== null,
+        }) : normalized;
       emitToolEnd(result, {
         errorCode: "tool_execution_exception",
         errorSeverity: "error",
@@ -3157,10 +3169,14 @@ async function runToolWithWatchdog(opts: {
       return { result, err: raced.err };
     }
     if (budgetSkipped) return budgetSkipResult();
-    let finalResult = raced.result;
+    // Cancellation wins even when a tool resolves/rejects in the same microtask,
+    // except for an irreversible commit whose actual receipt must be retained.
+    if (signal?.aborted && !atomicCommitStarted) return abortResult();
+    let finalResult = executed && opts.afterExecute
+      ? opts.afterExecute(tool, call.input, raced.result, toolCtx) : raced.result;
     if (transformResult) {
       try {
-        finalResult = await transformResult(call.name, raced.result, toolCtx);
+        finalResult = await transformResult(call.name, finalResult, toolCtx);
       } catch (err) {
         const transformError = new Error(
           `Tool result processing failed for ${call.name}: ${formatError(err)}`,
@@ -3175,6 +3191,14 @@ async function runToolWithWatchdog(opts: {
     }
     emitToolEnd(finalResult);
     return { result: finalResult };
+  } catch (err) {
+    // A host completion policy is outside the implementation promise. Normalize
+    // its failure here as well so parallel callers always settle and preserve
+    // the declared tool_use/tool_result pairing.
+    const policyError = new Error(`Tool result processing failed for ${call.name}: ${formatError(err)}`);
+    const result = { content: policyError.message, isError: true };
+    emitToolEnd(result, { errorCode: "tool_result_processing_exception", errorSeverity: "error" });
+    return { result, err: policyError };
   } finally {
     acceptingProgress = false;
     abortWait.cleanup();
@@ -3229,11 +3253,13 @@ async function executeReflectionTool(
   signal: AbortSignal | undefined,
   toolIdleTimeoutMs: number,
   beforeExecute?: ToolExecutionPreflight | null,
+  afterExecute?: ToolExecutionCompletion | null,
 ): Promise<ToolResult> {
   const outcome = await runToolWithWatchdog({
     call: { type: "tool_use", id: "reflection", name: tool.name, input },
     tool,
     beforeExecute,
+    afterExecute,
     signal,
     state,
     toolIdleTimeoutMs,

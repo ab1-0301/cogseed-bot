@@ -153,6 +153,8 @@ class BoundedSSE {
 type Sample = {
   id?: string;
   prompt?: number;
+  output?: number;
+  total?: number;
   read?: number;
   write?: number;
   readPresent: boolean;
@@ -175,14 +177,17 @@ export class OpenAIWireCapture {
   private peakBufferedChars = 0;
   private status: OpenAIWireDiagnostics['status'] = 'unobserved';
   private readonly scope: Scope;
+  private readonly api: 'openai-completions' | 'openai-responses';
 
-  constructor({ baseUrl }: { baseUrl: string }) {
+  constructor({ baseUrl, api = 'openai-completions' }: { baseUrl: string; api?: 'openai-completions' | 'openai-responses' }) {
+    this.api = api;
     try {
       const url = new URL(baseUrl);
       if (url.protocol === 'https:' || url.protocol === 'http:') {
         this.origin = url.origin;
         const path = url.pathname.replace(/\/+$/, '');
-        this.pathname = path.endsWith('/chat/completions') ? path : `${path}/chat/completions`;
+        const endpoint = api === 'openai-responses' ? '/responses' : '/chat/completions';
+        this.pathname = path.endsWith(endpoint) ? path : `${path}${endpoint}`;
       }
     } catch { /* An invalid base disables observation, never the SDK request. */ }
     this.scope = {
@@ -211,6 +216,12 @@ export class OpenAIWireCapture {
   }
 
   private accept(value: RecordValue): void {
+    // Responses uses an event envelope; identity/usage belong to response,
+    // while delta/output-item events carry no response-level accounting.
+    if (this.api === 'openai-responses') {
+      if (!record(value.response)) return;
+      value = value.response;
+    }
     const id = identifier(value.id);
     if (own(value, 'id')) {
       if (id === undefined || (this.responseId !== undefined && id !== this.responseId)) {
@@ -232,12 +243,19 @@ export class OpenAIWireCapture {
     const raw = value.usage ?? choice?.usage;
     if (raw === undefined || raw === null) return;
     this.usageBlocks = Math.min(Number.MAX_SAFE_INTEGER, this.usageBlocks + 1);
-    if (!record(raw)) { this.invalidate('malformed'); return; }
-    const prompt = count(raw.prompt_tokens);
-    const details = record(raw.prompt_tokens_details) ? raw.prompt_tokens_details : undefined;
-    const detailsValid = !own(raw, 'prompt_tokens_details') || details !== undefined;
+    if (!record(raw)) { this.sample = emptySample(); this.invalidate('malformed'); return; }
+    const promptKey = this.api === 'openai-responses' ? 'input_tokens' : 'prompt_tokens';
+    const detailsKey = this.api === 'openai-responses' ? 'input_tokens_details' : 'prompt_tokens_details';
+    const prompt = count(raw[promptKey]);
+    const output = count(raw[this.api === 'openai-responses' ? 'output_tokens' : 'completion_tokens']);
+    // SDKs synthesize zero totals too. Derive only from two known inclusive
+    // counts; an explicitly invalid total must never fall back to that sum.
+    const total = own(raw, 'total_tokens') ? count(raw.total_tokens)
+      : prompt !== undefined && output !== undefined ? count(prompt + output) : undefined;
+    const details = record(raw[detailsKey]) ? raw[detailsKey] : undefined;
+    const detailsValid = !own(raw, detailsKey) || details !== undefined;
     const primaryRead = details !== undefined && own(details, 'cached_tokens');
-    const aliasRead = own(raw, 'prompt_cache_hit_tokens');
+    const aliasRead = this.api === 'openai-completions' && own(raw, 'prompt_cache_hit_tokens');
     const readPresent = primaryRead || aliasRead;
     const writePresent = details !== undefined && own(details, 'cache_write_tokens');
     const sameScope = id !== undefined && id === this.sample.id && prompt !== undefined && prompt === this.sample.prompt;
@@ -246,11 +264,11 @@ export class OpenAIWireCapture {
     let write = writePresent ? count(details!.cache_write_tokens) : carry ? this.sample.write : undefined;
     if (primaryRead && aliasRead && count(raw.prompt_cache_hit_tokens) !== read) read = undefined;
     let recovered = (!readPresent && read !== undefined) || (!writePresent && write !== undefined);
-    if ((own(raw, 'prompt_tokens') && prompt === undefined) || (prompt !== undefined && ((read !== undefined && read > prompt) || (write !== undefined && write > prompt) || (read !== undefined && write !== undefined && read > prompt - write)))) {
+    if ((own(raw, promptKey) && prompt === undefined) || (prompt !== undefined && ((read !== undefined && read > prompt) || (write !== undefined && write > prompt) || (read !== undefined && write !== undefined && read > prompt - write)))) {
       read = write = undefined;
       recovered = false;
     }
-    this.sample = { id, prompt, read, write, readPresent, writePresent, recovered };
+    this.sample = { id, prompt, output, total, read, write, readPresent, writePresent, recovered };
   }
 
   private async observe(delegate: typeof fetch, receiver: unknown, args: FetchArgs): Promise<Response> {
@@ -328,7 +346,7 @@ export class OpenAIWireCapture {
     }
   }
 
-  finish(sdkUsage: Usage, sdkReportedModel?: string): { usage: Usage; reportedModel?: string; diagnostics: OpenAIWireDiagnostics } {
+  finish(sdkUsage: Usage, sdkReportedModel?: string): { usage: Partial<Usage>; reportedModel?: string; diagnostics: OpenAIWireDiagnostics } {
     const reportedModel = this.model ?? (this.identityInvalidated ? undefined : identifier(sdkReportedModel));
     const sample = this.sample;
     const complete = this.status === 'complete';
@@ -336,13 +354,19 @@ export class OpenAIWireCapture {
     const write = complete ? sample.write : undefined;
     // No matching HTTP call is a true bypass (e.g. a custom SDK transport).
     // Once HTTP was seen, SDK defaulted zeroes cannot prove wire presence.
-    const usage: Usage = this.observed ? {
-      inputTokens: sample.prompt !== undefined && read !== undefined && write !== undefined ? sample.prompt - read - write : sdkUsage.inputTokens,
-      outputTokens: sdkUsage.outputTokens,
-      totalTokens: sdkUsage.totalTokens,
+    const normalizedInput = sample.prompt !== undefined && read !== undefined && write !== undefined
+      ? sample.prompt - read - write : count(sdkUsage.inputTokens);
+    // Independently gate every count on raw evidence. A present but empty or
+    // malformed usage block must not expose any SDK defaulted numeric zero.
+    const usage: Partial<Usage> = this.observed && this.status !== 'unobserved' ? {
+      ...(sample.prompt !== undefined && normalizedInput !== undefined && normalizedInput <= sample.prompt ? { inputTokens: normalizedInput } : {}),
+      ...(sample.output !== undefined ? { outputTokens: sample.output } : {}),
+      ...(sample.total !== undefined ? { totalTokens: sample.total } : {}),
       ...(sample.prompt !== undefined ? { totalInputTokens: sample.prompt } : {}),
       ...(read !== undefined ? { cacheReadTokens: read } : {}),
       ...(write !== undefined ? { cacheWriteTokens: write } : {}),
+    } : this.observed ? {
+      inputTokens: sdkUsage.inputTokens, outputTokens: sdkUsage.outputTokens, totalTokens: sdkUsage.totalTokens,
     } : { ...sdkUsage };
     return {
       usage,

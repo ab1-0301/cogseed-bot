@@ -9324,5 +9324,9 @@
   "agent_modal.ext_cli_running": "● P3394 接続済み",
   "agent_modal.ext_p3394_hint": "P3394 プロトコルで接続：CogSeed がローカルゲートウェイを起動してノード登録し、会話から直接連携できます。",
   "agent_modal.ext_cli_connected": "接続済み",
-  "agents.peers.moved": "ノードの管理（有効化/無効化/削除）は「エージェント総覧」へ移動しました"
+  "agents.peers.moved": "ノードの管理（有効化/無効化/削除）は「エージェント総覧」へ移動しました",
+  "a2a.consultation.creation_failed": "返信案を作成できませんでした。返信を入力するか、辞退してください。",
+  "a2a.consultation.delivery_failed": "返信を送信できませんでした。確定した内容を再送できます。",
+  "a2a.consultation.delivery_uncertain": "送信結果を確認できません。再送していません。",
+  "a2a.consultation.delivery_sending": "返信を送信中"
 }

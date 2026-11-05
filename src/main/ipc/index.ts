@@ -42,6 +42,7 @@ import * as spaceLibraryIndexer from '../features/project_library_indexer';
 import * as groupChat from '../features/group_chat';
 import * as contacts from '../features/contacts/store';
 import * as a2aConsultations from '../features/a2a/consultations';
+import { answerAndDeliverConsultation, onConsultationChanged, recoverConsultations, requestConsultationForConversation } from '../features/a2a/consultation-service';
 import { confirmReception, declineReception, expireStaleReceptions, listPendingReceptions, previewReceptionWorkspace } from '../features/a2a/reception-service';
 import { runReception, type ReceptionQuestion } from '../features/a2a/reception-run';
 import { cancelReceptionNudge } from '../features/a2a/reception-nudge';
@@ -3961,18 +3962,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   ),
 
   // ── A2A 请示（D-7）─────────────────────────────────────────────
-  // 接收方本人对助理拟回复的裁决；只在本机，永不过 Hub（D-10）。
+  // Private question/proposal stay local; only owner-selected final wording crosses relay.
   'a2a.consultations.list': async ({ conversationId, state } = {}, ctx) => ({
     consultations: await a2aConsultations.listConsultations(ctx.userId, {
       ...(conversationId ? { conversationId: String(conversationId) } : {}),
       ...(state ? { state: String(state) as never } : {}),
     }),
   }),
-  'a2a.consultations.create': async ({ conversationId, peerUserId, peerName, question, proposedReply }, ctx) => ({
-    consultation: await a2aConsultations.createConsultation(ctx.userId, {
+  'a2a.consultations.create': async ({ conversationId, question, proposedReply }, ctx) => ({
+    consultation: await requestConsultationForConversation(ctx.userId, {
       conversationId: String(conversationId || ''),
-      peerUserId: String(peerUserId || ''),
-      ...(peerName ? { peerName: String(peerName) } : {}),
       question: String(question || ''),
       proposedReply: String(proposedReply || ''),
     }),
@@ -4050,11 +4049,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { marker: conversation?.a2a ?? null };
   },
   // 5 分钟提示（D-23）：把仍待决且超过窗口的请示标记一次，供发起方显示「稍后回复」。
-  'a2a.consultations.nudge': async (_args, ctx) => ({
-    nudged: await a2aConsultations.nudgePendingConsultations(ctx.userId),
-  }),
+  'a2a.consultations.nudge': async (_args, ctx) => {
+    await recoverConsultations(ctx.userId);
+    return { consultations: await a2aConsultations.listConsultations(ctx.userId) };
+  },
   'a2a.consultations.answer': async ({ id, decision, text }, ctx) => ({
-    consultation: await a2aConsultations.answerConsultation(
+    consultation: await answerAndDeliverConsultation(
       ctx.userId,
       String(id || ''),
       String(decision || '') as never,
@@ -8334,6 +8334,9 @@ export const p3394BridgeIpcPort = new P3394IpcChannel('ipc', {
 });
 
 export function register(): void {
+  onConsultationChanged(({ userId, conversationId }) => {
+    if (userId === users.getActiveUserId()) broadcastToRenderer('a2a:consultation', { conversationId });
+  });
   // A2A 在线心跳（D-3/FR-25）：没心跳所有人都离线，而离线联系人在 @ 面板里不可选
   // （AC-03），所以发送侧必须先让自己「在线」。
   try {

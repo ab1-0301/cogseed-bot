@@ -23,7 +23,7 @@ vi.mock('../../../../src/main/model/core-agent/runner', async importOriginal => 
     buildRunner: async (params: Parameters<typeof actual.buildRunner>[0]) => {
       // Keep real host tool assembly, failure guard, receipt callback and Core
       // runner. Substitute only the provider transport with a synthetic stream.
-      const built = await actual.buildRunner({ ...params, toolAllowlist: ['receipt_read', 'cognition_ontology_query', 'create_cognition'] });
+      const built = await actual.buildRunner({ ...params, toolAllowlist: ['receipt_read', 'cognition_ontology_query', 'create_cognition', 'receipt_write', 'manage_execution_plan'] });
       h.built = built;
       vi.spyOn(built.runner.getProviders(), 'get').mockImplementation(() => h.provider!);
       return built;
@@ -65,16 +65,19 @@ afterAll(() => {
   if (root) fs.rmSync(root, { recursive: true, force: true });
 });
 
-async function run(executionMode: 'parallel' | 'sequential', recoverOnThird = false, independentTargets = false) {
+async function run(executionMode: 'parallel' | 'sequential', recoverOnThird = false, independentTargets = false, thrown?: string | Error, trailingWrite = false) {
   let toolCalls = 0;
   const execute = vi.fn(async () => {
     if (++toolCalls === 3 && recoverOnThird) return { content: 'Corrected input; source read successfully.', isError: false };
+    if (thrown) throw typeof thrown === 'string' ? new Error(thrown) : thrown;
     return { content: 'Missing dependency: template not installed.', isError: true };
   });
   const tool: AgentTool = {
     name: 'receipt_read', executionMode, description: 'Synthetic read fixture',
     inputSchema: { type: 'object', properties: { path: { type: 'string' } } }, execute,
   };
+  const write = vi.fn(async () => ({ content: 'write completed' }));
+  const writeTool: AgentTool = { name: 'receipt_write', description: 'Synthetic write', inputSchema: { type: 'object' }, execute: write };
   h.provider = {
     id: 'openai', name: 'Synthetic receipt provider', complete: auxiliary,
     async validateAuth() { return true; },
@@ -83,7 +86,8 @@ async function run(executionMode: 'parallel' | 'sequential', recoverOnThird = fa
       if (h.calls === 1) {
         yield {
           type: 'message_end', model: 'gpt-4o', stopReason: 'tool_use',
-          content: Array.from({ length: 3 }, (_, index) => ({ type: 'tool_use', id: `read-${index}`, name: tool.name, input: independentTargets ? { path: `source-${index}.ts` } : {} })),
+          content: [...Array.from({ length: 3 }, (_, index) => ({ type: 'tool_use' as const, id: `read-${index}`, name: tool.name, input: independentTargets ? { path: `source-${index}.ts` } : {} })),
+            ...(trailingWrite ? [{ type: 'tool_use' as const, id: 'later-write', name: writeTool.name, input: {} }] : [])],
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       } else {
@@ -103,9 +107,9 @@ async function run(executionMode: 'parallel' | 'sequential', recoverOnThird = fa
   const events: StreamEvent[] = [];
   for await (const event of streamChatWithModel({
     userId: uid, sessionId: `gworker-receipt-${executionMode}`, message: 'Read the supplied sources.',
-    skillList: [], ephemeralSession: true, extraTools: [tool], executionLifecycle: sink,
+    skillList: [], ephemeralSession: true, extraTools: [tool, writeTool], executionLifecycle: sink,
   })) events.push(event);
-  return { events, sink, execute, telemetry: events.find(event => event.event?.stream === 'agent_run_result')?.event?.data };
+  return { events, sink, execute, write, telemetry: events.find(event => event.event?.stream === 'agent_run_result')?.event?.data };
 }
 
 describe('real runner failure receipts across the client boundary', () => {
@@ -180,6 +184,75 @@ describe('real runner failure receipts across the client boundary', () => {
     expect(events.some(event => event.type === 'final')).toBe(false);
     expect(events).toContainEqual(expect.objectContaining({ type: 'error', failureCode: 'ontology_read_blocked' }));
     expect(sink.terminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', output: expect.stringContaining('已阻断') }));
+  });
+
+  it('counts normalized serial exceptions once, stops the later write and returns a failed receipt', async () => {
+    const { events, sink, execute, write } = await run('sequential', false, false, 'OfficeCLI output exceeds limit', true);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(write).not.toHaveBeenCalled();
+    expect(h.calls).toBe(1);
+    expect(h.built!.toolFailure()).toMatchObject({ tool: 'receipt_read', code: 'tool_error_unclassified', failures: 3 });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'error', failureCode: 'tool_error_unclassified' }));
+    expect(events.some(event => event.type === 'final')).toBe(false);
+    expect(sink.terminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', output: expect.stringContaining('OfficeCLI output exceeds limit') }));
+    expect(auxiliary).not.toHaveBeenCalled();
+  });
+
+  it.each(['parallel', 'sequential'] as const)('preserves %s recovery for excluded transient exceptions', async executionMode => {
+    const { execute, write, sink } = await run(executionMode, false, false, 'fetch failed', true);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(write).toHaveBeenCalledOnce();
+    expect(h.built!.toolFailure()).toBeNull();
+    expect(sink.terminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }));
+  });
+
+  it.each([
+    new TypeError('terminated'),
+    Object.assign(new Error('transport closed'), { code: 'EPIPE' }),
+    new TypeError('request failed', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) }),
+  ])('preserves network classification from a thrown socket error: %s', async error => {
+    const { execute, write, sink } = await run('sequential', false, false, error, true);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(write).toHaveBeenCalledOnce();
+    expect(h.built!.toolFailure()).toBeNull();
+    expect(sink.terminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }));
+  });
+
+  it('preserves parallel exception recovery without a terminal receipt', async () => {
+    const { execute, write, sink } = await run('parallel', false, false, 'OfficeCLI output exceeds limit', true);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(write).toHaveBeenCalledOnce();
+    expect(h.built!.toolFailure()).toBeNull();
+    expect(sink.terminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }));
+  });
+
+  it('guards the SDK plan tool and stops writes after three illegal plan updates', async () => {
+    const write = vi.fn(async () => ({ content: 'unexpected write' }));
+    h.provider = {
+      id: 'openai', name: 'Synthetic plan provider', complete: auxiliary,
+      async validateAuth() { return true; },
+      async *stream() {
+        if (++h.calls > 2) throw new Error('Unexpected model round');
+        yield { type: 'message_end', model: 'gpt-4o', stopReason: h.calls === 1 ? 'tool_use' : 'end_turn',
+          content: h.calls === 1 ? [
+            { type: 'tool_use', id: 'plan', name: 'manage_execution_plan', input: { action: 'update', plan: [{ step: 'First milestone', status: 'in_progress' }] } },
+            ...['Second', 'Third', 'Fourth'].map((step, index) => ({ type: 'tool_use' as const, id: `invalid-${index}`, name: 'manage_execution_plan', input: { action: 'append_step', step, status: 'in_progress' } })),
+            { type: 'tool_use', id: 'write', name: 'receipt_write', input: {} },
+          ] : [{ type: 'text', text: 'Unexpected successful answer' }], usage: { inputTokens: 10, outputTokens: 5 } };
+      },
+    };
+    const sink = { queued: vi.fn(), started: vi.fn(), event: vi.fn(), artifact: vi.fn(), terminal: vi.fn() } satisfies ChatExecutionLifecycle;
+    const { streamChatWithModel } = await import('../../../../src/main/model/core-agent/client');
+    const events: StreamEvent[] = [];
+    for await (const event of streamChatWithModel({ userId: uid, sessionId: 'gworker-plan-receipt', message: 'Plan then write.',
+      skillList: [], ephemeralSession: true, extraTools: [{ name: 'receipt_write', description: 'Synthetic write', inputSchema: { type: 'object' }, execute: write }], executionLifecycle: sink })) events.push(event);
+    expect(write).not.toHaveBeenCalled();
+    expect(h.calls).toBe(1);
+    expect(h.built!.toolFailure()).toMatchObject({ tool: 'manage_execution_plan', code: 'invalid_args', failures: 3 });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'error', failureCode: 'invalid_args' }));
+    expect(events.some(event => event.type === 'final')).toBe(false);
+    expect(sink.terminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
+    expect(auxiliary).not.toHaveBeenCalled();
   });
 
   it('retains a serial endTurn receipt and reports failure without another model call', async () => {

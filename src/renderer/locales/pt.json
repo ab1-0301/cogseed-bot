@@ -9324,5 +9324,9 @@
   "agent_modal.ext_cli_running": "● P3394 conectado",
   "agent_modal.ext_p3394_hint": "Conectar via protocolo P3394: o CogSeed inicia um gateway local e registra o agente como nó de colaboração, disponível nas conversas.",
   "agent_modal.ext_cli_connected": "Conectado",
-  "agents.peers.moved": "O gerenciamento de nós (ativar/desativar/remover) mudou para o Panorama de Agentes"
+  "agents.peers.moved": "O gerenciamento de nós (ativar/desativar/remover) mudou para o Panorama de Agentes",
+  "a2a.consultation.creation_failed": "Não foi possível criar a resposta. Escreva uma resposta ou recuse.",
+  "a2a.consultation.delivery_failed": "A resposta não foi entregue. Tente enviar o texto escolhido novamente.",
+  "a2a.consultation.delivery_uncertain": "A entrega não foi confirmada. A resposta não foi reenviada.",
+  "a2a.consultation.delivery_sending": "Enviando resposta"
 }
