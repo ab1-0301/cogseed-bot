@@ -375,5 +375,14 @@
   "a2a.reception.answer_failed": "いまはこの件に回答できませんでした。後でもう一度お尋ねください。",
   "a2a.reception.pending_reply": "この件は本人の確認が必要です。追って返信します。",
   "a2a.reception.shell_actor": "A2A 受付アシスタント",
-  "a2a.reception.shell_scope": "受付ワークスペース {workspace} でこのコマンドを1回だけ実行します。この実行にのみ有効です。"
+  "a2a.reception.shell_scope": "受付ワークスペース {workspace} でこのコマンドを1回だけ実行します。この実行にのみ有効です。",
+  "cognition.edit.applicable": "適用条件",
+  "cognition.edit.forbidden": "禁止と例外",
+  "cognition.edit.scope": "適用範囲",
+  "cognition.edit.related": "関連オントロジー",
+  "cognition.edit.none": "（なし）",
+  "cognition.edit.not_saved": "未保存",
+  "cognition.edit.confirm_title": "変更を確認",
+  "notification.auto_skip.title": "定期タスクが実行されませんでした",
+  "notification.auto_skip.body": "「{title}」は {count} 件の依存関係が整っていないため、今回は実行されませんでした。自動化ページで確認してください。"
 }
