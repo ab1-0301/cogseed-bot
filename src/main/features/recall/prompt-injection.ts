@@ -989,25 +989,37 @@ export async function buildRecallTurnPromptContext(
       });
       if (standing) projections.push({ projection: standing, matchMethod: 'standing_preference' });
     } catch { log.warn('standing preference projection unavailable; continuing without it'); }
-    const committed = await buildPromptContextForCommittedProjection(userId, input);
-    if (!projections.length) return committed;
-    // 按 assetId 在装配层同步去重正文与 citations；不能按不同投影的 id 去重。
-    // 重叠资产以宿主 committed 基线的冻结内容为准。
-    const committedAssets = new Set(committed.citations.map((item) => item.assetId));
-    const committedFormalLength = Math.max(0, committed.promptBlock.length
-      - (committed.profileMemoryBlock ? committed.profileMemoryBlock.length + (committed.authorizedAssetsBlock ? 2 : 0) : 0));
-    const local = await buildPromptContextForProjections(userId, projections, input, committedAssets, {
-      maxRecords: Math.max(0, MAX_ASSETS - committed.citations.length),
-      maxChars: Math.max(0, MAX_BLOCK_LENGTH - committedFormalLength - (committedFormalLength ? 2 : 0)),
-    });
-    return {
-      ...committed,
-      promptBlock: [committed.promptBlock, local.promptBlock].filter(Boolean).join('\n\n'),
-      citations: [...committed.citations, ...local.citations],
-      ...(local.answerEvidence ? { answerEvidence: local.answerEvidence } : {}),
-      authorizedAssetsBlock: [committed.authorizedAssetsBlock, local.authorizedAssetsBlock]
-        .filter(Boolean).join('\n\n') || undefined,
-    };
+    // committed 基线整组失败（版本漂移等）不拖垮本轮注入：降级到自动投影装配。
+    // standing preference 已收集在 projections 里，降级路径会一并带上。
+    let committed: RecallTurnPromptContext | undefined;
+    try {
+      committed = await buildPromptContextForCommittedProjection(userId, input);
+    } catch (error) {
+      log.warn('committed Recall projection assembly failed; continuing with automatic projection', {
+        committedProjectionId: input.committedProjectionId,
+        error: (error as Error).message,
+      });
+    }
+    if (committed) {
+      if (!projections.length) return committed;
+      // 按 assetId 在装配层同步去重正文与 citations；不能按不同投影的 id 去重。
+      // 重叠资产以宿主 committed 基线的冻结内容为准。
+      const committedAssets = new Set(committed.citations.map((item) => item.assetId));
+      const committedFormalLength = Math.max(0, committed.promptBlock.length
+        - (committed.profileMemoryBlock ? committed.profileMemoryBlock.length + (committed.authorizedAssetsBlock ? 2 : 0) : 0));
+      const local = await buildPromptContextForProjections(userId, projections, input, committedAssets, {
+        maxRecords: Math.max(0, MAX_ASSETS - committed.citations.length),
+        maxChars: Math.max(0, MAX_BLOCK_LENGTH - committedFormalLength - (committedFormalLength ? 2 : 0)),
+      });
+      return {
+        ...committed,
+        promptBlock: [committed.promptBlock, local.promptBlock].filter(Boolean).join('\n\n'),
+        citations: [...committed.citations, ...local.citations],
+        ...(local.answerEvidence ? { answerEvidence: local.answerEvidence } : {}),
+        authorizedAssetsBlock: [committed.authorizedAssetsBlock, local.authorizedAssetsBlock]
+          .filter(Boolean).join('\n\n') || undefined,
+      };
+    }
   }
 
   try {
