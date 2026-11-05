@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "client_version": "1.4.0-rc.1",
+  "client_version": "1.4.0",
   "role_templates": [
     {
       "template_id": "student",
@@ -393,6 +393,14 @@
     {
       "id": "airtable",
       "name": "Airtable"
+    },
+    {
+      "id": "apple-notes",
+      "name": "Apple Notes"
+    },
+    {
+      "id": "apple-reminders",
+      "name": "Apple Reminders"
     },
     {
       "id": "atlassian",
