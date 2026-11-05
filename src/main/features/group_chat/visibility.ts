@@ -44,6 +44,14 @@ export interface RecallMessageCitation {
   match_method: 'semantic' | 'ontology' | 'semantic_ontology' | 'recency_fallback' | 'manual' | 'standing_preference';
 }
 
+/** The confirmed projection was not applied to this turn; automatic retrieval
+ *  supplied the context instead. Reason is a knowledge-boundary code, never a
+ *  raw error message. */
+export interface RecallFallbackInfo {
+  projectionId: string;
+  reason: string;
+}
+
 /** Immutable snapshot of one visible message referenced from another task.
  * The main process resolves these fields from the source JSONL; renderer
  * callers submit only source conversation/message locators. */
@@ -162,6 +170,8 @@ export interface GroupMessage {
   projection_receipt?: { projectionId: string; authorization: string };
   /** Host-verified Recall assets supplied to the model for this persisted reply. */
   recall_citations?: RecallMessageCitation[];
+  /** Confirmed projection fallback for this reply; absent when the committed baseline applied. */
+  recall_fallback?: RecallFallbackInfo;
   /** KSTAR lightweight review confirmation card; raw evidence stays in main storage. */
   kstar_review_card?: { kind: 'kstar_review_card'; episodeId: string; reviewId: string; expectedResult?: string; actualResult?: string };
   asset_change_approval_card?: { kind: 'asset_change_approval'; proposalId: string; assetId: string; assetTitle: string; baselineVersion: string; diff: { before: string; after: string; fields: string[] }; reason: string; actions: Array<'confirm' | 'defer' | 'reject'> };

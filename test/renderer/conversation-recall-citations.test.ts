@@ -7,7 +7,7 @@ const source = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/
 const cardModuleSource = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/recall-projection-card.js'), 'utf8');
 const uiButtonSource = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/ui-button.js'), 'utf8');
 
-function renderCitations(citations: unknown[]): string {
+function renderCitations(citations: unknown[], fallback?: { projectionId: string; reason: string }): string {
   // 合并卡（拍板项 #8）：引用行的渲染实现已随两卡合并迁入
   // recall-projection-card.js（conversation.js 只留同步入口委托）。
   const escape = (value: unknown) => String(value ?? '')
@@ -30,7 +30,7 @@ function renderCitations(citations: unknown[]): string {
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(cardModuleSource, context, { filename: 'recall-projection-card.js' });
-  return context.window.recallMemoryCardHtml(citations);
+  return context.window.recallMemoryCardHtml(citations, fallback);
 }
 
 type AssetCitationClickRun = {
@@ -100,7 +100,7 @@ describe('conversation Recall citations', () => {
     expect(source).toContain('data-recall-feedback');
     expect(source).toContain('recall.usage.feedback');
     // 渲染实现收在 recall-projection-card.js，conversation.js 只留委托入口。
-    expect(source).toContain('window.recallMemoryCardHtml(citations)');
+    expect(source).toContain('window.recallMemoryCardHtml(citations, fallback)');
   });
 
   it('骨架认知卡默认收起，与挂载后的缺省折叠态一致', () => {
@@ -114,7 +114,7 @@ describe('conversation Recall citations', () => {
     // must mount the same memory card immediately instead of requiring a
     // conversation reload before cited assets become visible.
     expect(source).toContain('function _mountFinalRecallMemoryCard(ph, gm, cid)');
-    expect(source).toContain('_renderRecallCitationsHtml(gm.recall_citations)');
+    expect(source).toContain('_renderRecallCitationsHtml(gm.recall_citations, gm.recall_fallback)');
     expect(source).toContain('_hydrateRecallCitations(ph, cid, gm.id)');
     expect(source).toContain('citations: Array.isArray(gm.recall_citations) ? gm.recall_citations : []');
     expect(source).toContain('_mountFinalRecallMemoryCard(ph, gm, cid);');
@@ -230,5 +230,36 @@ describe('conversation asset approval card (specs/008 US-406)', () => {
     expect(cardSource).toContain('uiTextarea({');
     expect(cardSource).toContain('uiTag({');
     expect(cardSource).not.toContain('<button data-asset-approval');
+  });
+
+  it('shows the confirmed-projection fallback note beside brought-in assets', () => {
+    const html = renderCitations(
+      [{ asset_id: 'a1', title: 'Saved item', type: 'cognition', scope: 'general' }],
+      { projectionId: 'proj-1', reason: 'projection_asset_version_changed' },
+    );
+    expect(html).toContain('chat-recall-fallback-note');
+    expect(html).toContain('已确认的关联内容之后被修改过，本轮未按确认版本带入，已改用自动检索。');
+    expect(html).toContain('data-asset-citation="a1"');
+  });
+
+  it('renders a note-only recall card when a fallback produced no citations', () => {
+    const html = renderCitations([], { projectionId: 'proj-1', reason: 'projection_source_unavailable' });
+    expect(html).toContain('<section class="chat-recall-citations is-collapsed">');
+    expect(html).toContain('已确认的关联内容的来源已不可用，本轮未带入，已改用自动检索。');
+    expect(html).not.toContain('data-asset-citation');
+  });
+
+  it('maps an unknown fallback code to the generic note without leaking the code', () => {
+    const html = renderCitations([], { projectionId: 'proj-1', reason: 'ENOENT_INTERNAL' });
+    expect(html).toContain('已确认的关联内容本轮未生效，已改用自动检索。');
+    expect(html).not.toContain('ENOENT_INTERNAL');
+  });
+
+  it('carries recall_fallback through persisted messages and the streaming mount', () => {
+    expect(source).toContain('recall_fallback: gm.recall_fallback');
+    expect(source).toContain('_renderRecallCitationsHtml(gm.recall_citations, gm.recall_fallback)');
+    expect(source).toContain('fallback: gm.recall_fallback');
+    expect(source).toContain('_renderRecallCitationsHtml(message.recall_citations, message.recall_fallback)');
+    expect(source).toContain('fallback: message.recall_fallback');
   });
 });

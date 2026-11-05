@@ -238,6 +238,18 @@
       .slice(0, 12);
   }
 
+  /** 回退备注：只翻已收敛的知识边界码；未知/内部码一律走通用句，原文不上屏。 */
+  function _fallbackNoteText(fallback) {
+    if (!fallback || typeof fallback !== 'object') return '';
+    if (fallback.reason === 'projection_asset_version_changed') {
+      return _label('chat.recall.fallback_version_changed', '已确认的关联内容之后被修改过，本轮未按确认版本带入，已改用自动检索。');
+    }
+    if (fallback.reason === 'projection_source_unavailable') {
+      return _label('chat.recall.fallback_source_unavailable', '已确认的关联内容的来源已不可用，本轮未带入，已改用自动检索。');
+    }
+    return _label('chat.recall.fallback_generic', '已确认的关联内容本轮未生效，已改用自动检索。');
+  }
+
   /**
    * 「本轮资产检索与带入状态」卡内容（不含外壳）：
    *  - card 为空 → 引用卡形态（标题+引用行+反馈尾部，投影槽位不渲染）；
@@ -248,7 +260,7 @@
    * 布局（2026-09-29 二轮）：计数内联在标题右侧；状态说明句挪到尾行、撤销左侧；
    * 头部即折叠热区（role=button），默认收起。
    */
-  function _memoryCardInnerHtml(card, userPinned, omissions, citations, feedbackAssetIds, collapsed = true) {
+  function _memoryCardInnerHtml(card, userPinned, omissions, citations, feedbackAssetIds, collapsed = true, fallback) {
     const sentAssets = feedbackAssetIds instanceof Set ? feedbackAssetIds : new Set();
     const injectedList = _validCitations(citations);
     const injectedAssetIds = new Set(injectedList.map((citation) => String(citation.asset_id)));
@@ -294,6 +306,10 @@
       ...(card ? assets.map((asset) => _selectedRowHtml(asset, injectedAssetIds)) : []),
     ].filter(Boolean);
     const omittedRows = (Array.isArray(omissions) ? omissions : []).map(_omittedRowHtml).join('');
+    const fallbackNote = _fallbackNoteText(fallback);
+    const fallbackNoteHtml = fallbackNote
+      ? `<small class="chat-recall-citations-note chat-recall-fallback-note">${_escape(fallbackNote)}</small>`
+      : '';
     // 尾部投影操作随状态显隐：撤销只在未撤销时提供（幂等语义由主进程保证，
     // 界面不重复提供入口）。反馈已移到每个已引用行内（待办#2），卡尾不再有
     // 整条消息级的有帮助/需改进。
@@ -314,6 +330,7 @@
         ${_toggleIconHtml()}
       </div>
       ${rows.length ? `<div class="chat-recall-citation-list">${rows.join('')}</div>` : ''}
+      ${fallbackNoteHtml}
       ${omittedRows ? `<div class="chat-recall-projection-omitted">${omittedRows}</div>` : ''}
       <small class="chat-recall-citations-note">${_escape(_label('chat.recall.memory_card_evidence_hint', '带入、读取和引用记录不代表已核实采用或效果；可打开详情分别查看来源、采用证据与反馈。'))}</small>
       <div class="chat-recall-feedback-actions">${noteHtml}${projectionActions}</div>`;
@@ -324,9 +341,9 @@
    * 与旧引用卡同口径，不出空壳卡）。投影数据异步到位后由
    * mountRecallProjectionCard 在同一张卡里整卡补全。
    */
-  function recallMemoryCardHtml(citations) {
-    if (!_validCitations(citations).length) return '';
-    return `<section class="chat-recall-citations is-collapsed">${_memoryCardInnerHtml(null, false, [], citations, new Set(), true)}</section>`;
+  function recallMemoryCardHtml(citations, fallback) {
+    if (!_validCitations(citations).length && !fallback) return '';
+    return `<section class="chat-recall-citations is-collapsed">${_memoryCardInnerHtml(null, false, [], citations, new Set(), true, fallback)}</section>`;
   }
 
   // ── 旧预载草稿渲染分支（2026-08-17 起生产不可达：对话侧只挂模型自选与
@@ -418,7 +435,7 @@
       // 行由 conversation.js 的同步骨架持有——有引用数据时只撤投影侧标记，
       // 不清壳；无引用数据时与旧行为一致整卡清空。
       delete host.dataset.projectionId;
-      if (!_validCitations(opts?.citations).length) {
+      if (!_validCitations(opts?.citations).length && !opts?.fallback) {
         host.className = '';
         host.innerHTML = '';
       }
@@ -441,7 +458,7 @@
       const sentAssets = new Set(String(host.dataset.feedbackAssets || '').split(',').filter(Boolean));
       host.className = `chat-recall-citations${card?.status === 'revoked' ? ' is-projection-revoked' : ''}${collapsed ? ' is-collapsed' : ''}`;
       host.dataset.projectionId = String(card?.projectionId || opts?.projectionId || '');
-      host.innerHTML = _memoryCardInnerHtml(card, userPinned, omissions, opts?.citations, sentAssets, collapsed);
+      host.innerHTML = _memoryCardInnerHtml(card, userPinned, omissions, opts?.citations, sentAssets, collapsed, opts?.fallback);
       return;
     }
     _renderLegacyDraft(host, card, available, opts, forecastFailure);

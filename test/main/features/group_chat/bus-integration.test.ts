@@ -7016,6 +7016,58 @@ describe("group_chat bus integration › Recall asset usage receipt", () => {
     const records = await usage.listRecallUsage(TEST_UID, asset.id);
     expect(records.length).toBeGreaterThanOrEqual(1);
   }, BUS_TEST_TIMEOUT_MS);
+
+  it("persists the confirmed-projection fallback on the commander reply", async () => {
+    const cid = newCid();
+    const state = await import("../../../../src/main/features/group_chat/state");
+    const bus = await import("../../../../src/main/features/group_chat/bus");
+    const candidates = await import("../../../../src/main/features/recall/candidate-service");
+    const projections = await import("../../../../src/main/features/recall/context-projection");
+    const assets = await import("../../../../src/main/features/recall/asset-service");
+
+    const candidate = await createNightlyCandidateFixture(TEST_UID, {
+      judgment: "Keep the review checklist aligned with the current source.",
+      summary: "Review checklist rule",
+      suggestedType: "rule",
+      suggestedScope: "review",
+      sourceRefs: [{ kind: "execution", id: "exec-fallback" }],
+    });
+    const asset = (await candidates.promoteRecallCandidate(TEST_UID, candidate.id, { actor: "user" })).asset;
+    await assets.setAbilityAssetMaturity(TEST_UID, asset.id, "transfer_validated");
+    const projection = await projections.previewContextProjection(TEST_UID, {
+      taskRunId: "task-fallback",
+      purpose: "review",
+      authorization: "user_confirmed",
+      explicitAssetIds: [asset.id],
+      confirm: true,
+    });
+    // 确认后改正文：冻结版本失效，committed 装配失败并回退自动投影。
+    await assets.updateAbilityAsset(TEST_UID, asset.id, {
+      statement: "Changed after confirmation: the review checklist v2.",
+      actor: "user",
+      reason: "test committed drift fallback",
+    });
+
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: "final", text: "done with fallback" },
+    ]);
+    await bus.enqueue({
+      uid: TEST_UID,
+      cid,
+      fromActorId: "user",
+      text: "run the approved review",
+      committedProjectionId: projection.id,
+    });
+    await waitForQuiescent(TEST_UID, cid);
+
+    const messages = await readConversationMessages(cid);
+    const reply = messages.find((message) => message.from === "commander" && message.text === "done with fallback");
+    expect(reply).toBeTruthy();
+    expect(reply!.recall_fallback).toEqual({
+      projectionId: projection.id,
+      reason: "projection_asset_version_changed",
+    });
+  }, BUS_TEST_TIMEOUT_MS);
 });
 
 describe("group_chat bus integration › deterministic host routing (task turn)", () => {

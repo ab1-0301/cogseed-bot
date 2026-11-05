@@ -420,6 +420,18 @@ Review trigger: ...
 - **Related PR/issue**: TBD（本地实现）。
 
 
+### `COG-PV-026` — 引用卡内「已确认投影回退」备注行
+
+- **Status**: Proposed（等待 reviewers 审批）
+- **Scope**: `recall-projection-card.js` 的「本轮资产检索与带入状态」卡内新增一行备注（`.chat-recall-fallback-note`），不新增卡壳或控件。
+- **Boundary**: 回合消息带 `recall_fallback` 时，在资产行之后、省略块之前显示一行弱化说明；只把已收敛的知识边界码映射为版本变化 / 来源不可用 / 通用三种文案，原始错误码不上屏。默认收起时仍可见（折叠只隐藏资产列表与省略块），复用既有卡、`.chat-recall-citations-note` 与设计 token，不新增叶子控件、图标或 z-index。
+- **Required shared seams**: 既有 `.chat-recall-citations` 卡、`_label(...)` i18n、设计 token；无新增共享组件。
+- **Rationale**: 回退是回合级事实，不是资产级省略；在现有回执卡内补一行最小说明，避免新开卡片、IPC 或投影级回执。
+- **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
+- **Review trigger**: 第二个页面需要同一套「回退 / 降级原因」提示契约时，再提案共享提示行。
+- **Related PR/issue**: PR #211（本地实现）。
+
+
 ### `S4-PV-001` — 智能体 / 技能页平台分组、子视图、统一详情弹窗与外接选择器
 
 - **Status**: Proposed（等待 reviewers 审批）

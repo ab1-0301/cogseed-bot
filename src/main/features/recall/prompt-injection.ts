@@ -9,6 +9,7 @@ import {
   createStandingPreferenceContextProjection,
   readContextProjection,
   type ContextProjectionRecord,
+  type ProjectionKnowledgeErrorCode,
   type RecallAssetMatch,
   type RecallAssetMatchMethod,
   type ProjectionSemanticOptions,
@@ -94,6 +95,29 @@ export interface RecallPromptCitation {
   matchMethod: RecallAssetMatchMethod;
 }
 
+export type RecallCommittedFallbackReason = ProjectionKnowledgeErrorCode | 'committed_assembly_failed';
+
+/** Only knowledge-boundary codes reach the caller. Read or programming errors
+ *  collapse to the generic code so persistence never carries arbitrary internals. */
+const RECALL_COMMITTED_FALLBACK_REASONS: ReadonlySet<string> = new Set<RecallCommittedFallbackReason>([
+  'projection_not_committed',
+  'projection_expired',
+  'projection_versions_missing',
+  'projection_asset_missing',
+  'projection_asset_inactive',
+  'projection_asset_version_changed',
+  'projection_asset_ineligible',
+  'projection_source_unavailable',
+  'committed_assembly_failed',
+]);
+
+export function normalizeCommittedFallbackReason(error: unknown): RecallCommittedFallbackReason {
+  const code = (error as Error & { code?: string })?.code;
+  return code && RECALL_COMMITTED_FALLBACK_REASONS.has(code)
+    ? code as RecallCommittedFallbackReason
+    : 'committed_assembly_failed';
+}
+
 export interface RecallTurnPromptContext {
   promptBlock: string;
   citations: RecallPromptCitation[];
@@ -110,7 +134,7 @@ export interface RecallTurnPromptContext {
   profileAssetsBlock?: string;
   /** committed 基线装配失败、本轮已回退自动投影时的知识边界错误码。
    *  调用方可据此记账或提示用户「本轮未使用已确认投影」；未降级时不存在。 */
-  committedFallbackReason?: string;
+  committedFallbackReason?: RecallCommittedFallbackReason;
 }
 
 // <asset-context> 统一呈现授权资产、个人背景和目录，保留各通道的准入与回执语义。
@@ -967,7 +991,7 @@ export async function buildRecallTurnPromptContext(
 ): Promise<RecallTurnPromptContext> {
   // 会话确认投影与宿主 committed 基线共同装配，后者不替代会话中的用户选择。
   const projections: ProjectionForPrompt[] = [];
-  let committedFallbackReason: string | undefined;
+  let committedFallbackReason: RecallCommittedFallbackReason | undefined;
   let manualProjectionIds: string[] = [];
   try {
     manualProjectionIds = await projectionIdsForConversation(userId, input.cid);
@@ -1000,7 +1024,7 @@ export async function buildRecallTurnPromptContext(
     try {
       committed = await buildPromptContextForCommittedProjection(userId, input);
     } catch (error) {
-      committedFallbackReason = (error as Error & { code?: string }).code ?? 'committed_assembly_failed';
+      committedFallbackReason = normalizeCommittedFallbackReason(error);
       log.warn('committed Recall projection assembly failed; continuing with automatic projection', {
         committedProjectionId: input.committedProjectionId,
         reason: committedFallbackReason,

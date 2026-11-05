@@ -1104,3 +1104,14 @@ it('omits complete dispatched cognition records when the shared prompt budget is
     expect(result.promptBlock.includes(`局限末尾标记${index}`)).toBe(result.assetIds.includes(ids[index]));
   }
 });
+
+describe('committed fallback reason normalization', () => {
+  it('keeps knowledge-boundary codes and collapses everything else', async () => {
+    const { normalizeCommittedFallbackReason } = await import('../../../../src/main/features/recall/prompt-injection');
+    expect(normalizeCommittedFallbackReason(Object.assign(new Error('expired'), { code: 'projection_expired' })))
+      .toBe('projection_expired');
+    expect(normalizeCommittedFallbackReason(Object.assign(new Error('read failed'), { code: 'ENOENT' })))
+      .toBe('committed_assembly_failed');
+    expect(normalizeCommittedFallbackReason(new Error('boom'))).toBe('committed_assembly_failed');
+  });
+});
