@@ -176,7 +176,10 @@ export async function updateRecallJsonRecord(
   const recordPath = recallJsonRecordPath(userId, collection, recordId);
   const work = () => fileEditLock(recordPath).runExclusive(async () => {
     const current = await readRecallJsonRecord(userId, collection, recordId);
-    const next = await updater(current);
+    // Unified stores return the cached compatibility record itself; isolate the
+    // updater so an in-place edit cannot leak into the shared store document.
+    const draft = current && isManagedCognitionCollection(collection) ? structuredClone(current) : current;
+    const next = await updater(draft);
     await assertOrganizationContentWrite(userId, collection, current, next);
     const result = validateRecallRecord(userId, recordId, collection === 'ability-assets' ? withPendingAssetVersion(current, next) : next);
     if (isManagedCognitionCollection(collection)) await persistCognitionSource(userId, collection, recordId, result, () => writeJson(recordPath, result));
