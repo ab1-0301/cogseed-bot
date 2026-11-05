@@ -548,6 +548,7 @@ describe('confirmed Recall projection prompt injection', () => {
     });
     expect(turn.promptBlock).not.toContain('Review OAuth callback state.');
     expect(turn.promptBlock).not.toContain('Changed after Forecast.');
+    expect(turn.committedFallbackReason).toBe('projection_asset_version_changed');
   });
 
   it('injects an asset only once when it sits in both the committed and the conversation projection', async () => {

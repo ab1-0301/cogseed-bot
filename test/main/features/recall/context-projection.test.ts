@@ -1552,6 +1552,7 @@ describe('committed projection knowledge boundary', () => {
     }, fakeSemanticOptions);
     expect(turn.promptBlock).toContain(pinned.asset.statement);
     expect(turn.promptBlock).not.toContain('Changed after confirmation: database checklist v2.');
+    expect(turn.committedFallbackReason).toBeTruthy();
   });
 
   it('includes a space-attributed asset in its own workspace without an explicit workspace reference', async () => {
@@ -1916,4 +1917,28 @@ it('records an all-unassessed semantic result without creating an empty projecti
   expect(await listInjectionReceipts('user-a', 'unassessed-task')).toEqual([
     expect.objectContaining({ assetId: asset.id, assetVersion: asset.version, status: 'omitted', reason: 'prompt_budget' }),
   ]);
+});
+
+it('distinguishes an inconclusive source check from confirmed unavailability', async () => {
+  vi.doMock('../../../../src/main/features/recall/source-control', async importOriginal => ({
+    ...await importOriginal<typeof import('../../../../src/main/features/recall/source-control')>(),
+    isCognitionSourceEnabled: vi.fn().mockRejectedValue(new Error('transient source read failure')),
+  }));
+  try {
+    vi.resetModules();
+    const { createAssetSourceAvailability } = await import('../../../../src/main/features/recall/asset-source-availability');
+    let indeterminate = 0;
+    const check = createAssetSourceAvailability('user-a', { onIndeterminate: () => { indeterminate += 1; } });
+    const asset: Parameters<typeof check>[0] = {
+      id: 'asset-inconclusive-check',
+      candidateId: 'candidate-inconclusive',
+      sourceCandidateIds: [],
+      sourceSessionIds: [],
+      evidenceRefs: [{ kind: 'conversation', id: 'conv-inconclusive', subtype: 'session', taxonomyVersion: 2, scope: 'personal' }],
+    };
+    await expect(check(asset)).resolves.toBe(false);
+    expect(indeterminate).toBe(1);
+  } finally {
+    vi.doUnmock('../../../../src/main/features/recall/source-control');
+  }
 });
