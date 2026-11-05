@@ -1,5 +1,6 @@
 /** 读缓存的失效正确性：同进程写（epoch）、外部进程写（mtime/size）、坏档→修复、
- * 多用户隔离、validate-once 的对象身份语义，以及共享对象在 updater 边界的隔离。 */
+ * 多用户隔离、validate-once 的对象身份语义、共享快照冻结，以及共享对象在
+ * updater 边界的隔离。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -179,5 +180,45 @@ describe('cognition store read cache', () => {
     raw.ontology = {};
     fs.writeFileSync(filePath, JSON.stringify(raw, null, 2));
     expect(() => service.readOntologyDocument(userId)).toThrow(/store_corrupt|unreadable/);
+  });
+
+  it('freezes the shared snapshot so in-place edits fail loudly', async () => {
+    await seedOntology(userId, 'one');
+    const store = await import('../../../../src/main/features/cognition_kernel/store');
+    const service = await import('../../../../src/main/features/cognition/ontology/service');
+    const cached = store.loadCognitionStoreSync(userId);
+    expect(Object.isFrozen(cached)).toBe(true);
+    expect(() => { (cached as unknown as Record<string, unknown>).ontology = undefined; }).toThrow();
+    const shared = service.readOntologyDocument(userId) as unknown as Record<string, unknown>;
+    expect(() => { shared.records = {}; }).toThrow();
+    expect(service.readOntologyDocument(userId).records['mod-one']).toBeTruthy();
+  });
+
+  it('serves frozen unified records while updater drafts stay mutable', async () => {
+    const at = new Date().toISOString();
+    const asset = {
+      schemaVersion: 2, ownerId: userId, id: 'aa-frozen', candidateId: 'candidate-frozen',
+      reviewDecisionId: 'rd_12345678', type: 'cognition', contentCategory: 'rule', title: '冻结来源',
+      statement: '合成规则正文', evidenceRefs: [{ kind: 'conversation', id: 'synthetic-frozen', taxonomyVersion: 2, subtype: 'session', scope: 'conversation' }],
+      scope: 'general', status: 'active', lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1',
+      createdAt: at, updatedAt: at,
+    };
+    const bridge = await import('../../../../src/main/features/cognition_bridge');
+    await bridge.replaceCognitionSources(userId, {
+      mode: 'unified', revision: 1,
+      records: { 'ability-assets': { [asset.id]: asset }, candidates: {} },
+      po: { groups: [], trash: [] }, pendingProjection: false, migratedAt: at,
+    });
+    const store = await import('../../../../src/main/features/cognition_kernel/store');
+    const recallStore = await import('../../../../src/main/features/recall/store');
+    const shared = await recallStore.readRecallJsonRecord(userId, 'ability-assets', asset.id);
+    expect(() => { (shared as unknown as Record<string, unknown>).title = '被篡改'; }).toThrow();
+    // updater 边界拿到的是解冻私有稿，正常修改且不落盘（沿用 stop 中断语义验证）。
+    await expect(recallStore.updateRecallJsonRecord(userId, 'ability-assets', asset.id, (current) => {
+      current!.title = '草稿可改';
+      throw new Error('stop');
+    })).rejects.toThrow('stop');
+    const cached = store.loadCognitionStoreSync(userId);
+    expect(cached.compatibility!.records['ability-assets'][asset.id]?.title).toBe('冻结来源');
   });
 });

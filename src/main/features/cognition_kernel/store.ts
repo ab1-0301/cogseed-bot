@@ -103,10 +103,20 @@ export function cognitionAuditPath(uid: string): string {
  * clearCognitionStoreReadCache 清理。只缓存成功解析的档；坏档/缺档每次如实走
  * 原路径。缓存对象按版本共享：本文件全部写入路径都是先拷贝再改
  * （applyCognitionDeltas/purge 均 clone-first），读方不得原地改动；recall 侧
- * 的 updater 边界另行克隆。 */
+ * 的 updater 边界另行克隆。缓存入仓时整体冻结：原地赋值直接抛错，把静默
+ * 污染变成响亮失败；写入边界的 structuredClone/JSON 拷贝天然解冻，不受影响。 */
 interface CognitionStoreCacheEntry { epoch: number; mtimeMs: number; size: number; doc: CognitionStoreDocument }
 const cognitionStoreReadCache = new Map<string, CognitionStoreCacheEntry>();
 const cognitionStoreWriteEpoch = new Map<string, number>();
+
+/** 主档是 JSON.parse 的纯树（写路径全程 stringify 往返，无环）；递归冻结一次
+ * 的成本远低于它所伴随的一次解析。 */
+function freezeStoreSnapshot<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  for (const key of Object.keys(value)) freezeStoreSnapshot((value as Record<string, unknown>)[key]);
+  Object.freeze(value);
+  return value;
+}
 
 /** Account activation may switch or rename the workspace root; cached documents
  *  are keyed by absolute paths, so drop them rather than retain stale memory. */
@@ -159,8 +169,12 @@ export function loadCognitionStoreSync(uid: string): CognitionStoreDocument {
   }
   const { doc, parsed } = readCognitionStoreUncached(uid, filePath);
   // 坏档/缺档结果不进缓存：修复或建档后的首次读取必须重新解析。
-  if (parsed) cognitionStoreReadCache.set(filePath, { epoch, mtimeMs: stat.mtimeMs, size: stat.size, doc });
-  else cognitionStoreReadCache.delete(filePath);
+  if (parsed) {
+    const frozen = freezeStoreSnapshot(doc);
+    cognitionStoreReadCache.set(filePath, { epoch, mtimeMs: stat.mtimeMs, size: stat.size, doc: frozen });
+    return frozen;
+  }
+  cognitionStoreReadCache.delete(filePath);
   return doc;
 }
 
