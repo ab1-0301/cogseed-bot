@@ -276,12 +276,11 @@ describe('read_ability_asset', () => {
     const out = text(result);
     expect(out).toContain('当前不可读出正文');
     expect(out).toContain('已删除[deleted]');
-    expect(out).toContain('status_not_active');
     expect(out).toContain('restore_ability_asset');
     expect(out).not.toContain('绝不该被读出来的正文');
   });
 
-  it('已暂停：同样如实标注，不静默当不存在', async () => {
+  it('已暂停：正文照给，状态如实标注', async () => {
     const base = await seedAsset('暂停的资产不该继续作为依据。');
     const assetId = (await cloneAssets(base as unknown as Record<string, unknown>, 1, [
       { status: 'paused', statement: '暂停资产的正文' },
@@ -289,10 +288,10 @@ describe('read_ability_asset', () => {
     const { read } = await stewardTools();
 
     const result = await read.execute({ assetId }, {} as never);
-    expect(result.isError).toBe(true);
-    expect(text(result)).toContain('已暂停[paused]');
-    expect(text(result)).toContain('不是"资产不存在"');
-    expect(text(result)).not.toContain('暂停资产的正文');
+    expect(result.isError).toBeUndefined();
+    const out = text(result);
+    expect(out).toContain('已暂停[paused]');
+    expect(out).toContain('暂停资产的正文');
   });
 
   it('不存在的资产如实说"不存在"，不冒充状态问题', async () => {
