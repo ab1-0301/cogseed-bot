@@ -3237,6 +3237,7 @@
       id: 'ca-settings-recent-run',
       title: T('cognition.settings_recent_run', '最近运行'),
       hint: receiptHint,
+      hintInline: true,
       controls: runtimePill,
       bodyHtml: receiptBody,
     });

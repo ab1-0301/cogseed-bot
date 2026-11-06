@@ -197,6 +197,8 @@ describe('最近运行的结果卡', () => {
     expect(html).toContain('存量整理检查 18/40，保存 1 条');
     expect(html).toContain('取代 1 条旧建议，关联 1 条到已有内容');
     expect(html).toContain('自动运行');
+    // 时间·触发随标题同行（2026-11-06），不再独占一行 hint。
+    expect(html).toMatch(/class="tt">最近运行<span class="ca-setting-head-hint">[^<]*· (?:手动|自动)运行<\/span><\/div>/);
     expect(html).toContain('data-act="go-run-review"');
   });
   it('页签切换只换面板并保留选择，失败页签给出阶段与原因', () => {

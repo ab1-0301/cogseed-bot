@@ -412,7 +412,7 @@ Review trigger: ...
 
 - **Status**: Proposed（等待 reviewers 审批）
 - **Scope**: 认知资产设置页「最近运行」卡（`cognition-assets/views.js` 的 `viewOrganizeSettingsPage` 内结果卡组装，页面局部类 `ca-run-*`）。
-- **Boundary**: 卡头只放时间与触发方式（手动/自动）；卡体按状态分三种：从未运行只显示空态与下次运行时间；运行中显示阶段与进度说明；有结果时依次为条件横幅（部分完成/失败/暂停）、四个指标格（检查对话、形成建议、整理已有内容、失败）、四个同对象页签（概览、对话、已有内容、失败，后两个带计数）、当前页签面板、底栏（模型用量与查看建议入口）。概览是四个信息块（新对话、已有内容、覆盖带进度条、结果汇总）；对话/已有内容/失败页签用页内表格展示逐条结果，空数据给出对应文案。页签用共享 `uiTabs` 并在整页重绘后保留选中值与焦点；指标与明细只消费 `captureStats` 的 `sweep.lastResult`、`receipt`、`inspection`、`stock`、`reconcile`，不在渲染层推算运行状态。
+- **Boundary**: 卡头标题同行放时间与触发方式（手动/自动，`ca-setting-head-hint` 弱化词，`settingCard` 的 `hintInline` 形态）；卡体按状态分三种：从未运行只显示空态与下次运行时间；运行中显示阶段与进度说明；有结果时依次为条件横幅（部分完成/失败/暂停）、四个指标格（检查对话、形成建议、整理已有内容、失败）、四个同对象页签（概览、对话、已有内容、失败，后两个带计数）、当前页签面板、底栏（模型用量与查看建议入口）。概览是四个信息块（新对话、已有内容、覆盖带进度条、结果汇总）；对话/已有内容/失败页签用页内表格展示逐条结果，空数据给出对应文案。页签用共享 `uiTabs` 并在整页重绘后保留选中值与焦点；指标与明细只消费 `captureStats` 的 `sweep.lastResult`、`receipt`、`inspection`、`stock`、`reconcile`，不在渲染层推算运行状态。
 - **Required shared seams**: `uiCard`（经 `settingCard`）、`uiTabs` + `hydrateUiTabs`（`ui-tabs-change`）、`uiStatusPill`、`uiProgressBar`、`uiButton`、i18n 与设计 token；不新增页签或表格原语。
 - **Rationale**: 页签是同一轮运行的四种视图，共享 `uiTabs` 已覆盖同对象导航；结果表格是业务内容，不抽象成通用数据表变体。
 - **Decision owner/date**: `@bonc-ai/reviewers` / TBD。

@@ -14,6 +14,8 @@
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-setting-head-copy { flex: 1; min-width: 0; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-setting-head-copy .tt { font-size: 15.5px; font-weight: 600; letter-spacing: -.005em; color: #19291F; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-setting-head-copy .note { margin-top: 4px; color: #5C6B60; font-size: 12.5px; }
+/* 最近运行卡：时间·触发以弱化词随标题同行（2026-11-06），不再独占一行。 */
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-setting-head-copy .tt .ca-setting-head-hint { margin-left: 8px; color: #5C6B60; font-size: 12.5px; font-weight: 400; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-setting-head-ctl { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-setting-head-ctl:empty { display: none; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-setting-body { margin-top: 0; }
