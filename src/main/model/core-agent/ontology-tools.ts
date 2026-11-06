@@ -35,8 +35,8 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
       + 'moduleId只能填查询结果中的正式ID；只有名称时先填query，不猜ID。'
       + '只读；临时任务安排不会保存。每条结果带来源和版本，unknown 表示开始时间或规则条件未确认。'
       + 'rule 的 matched 只表示条件匹配，不表示规则已经检查、采用或执行；default、required、suggestion 要按原等级说明。若 truncated 计数非零，结果不完整，不能据此断言所有要求均已覆盖。'
-      + '用户询问「本体里有什么」「这些内容怎么被使用」属于本人明确要求全量盘点，使用inventory；inventory不授任务使用权。'
-      + 'task模式不返回仅自己可见的内容和其他项目/工作区内容；结果里的 scopeExcluded 只报被范围排除的数量（ownerOnly/otherScope），不含任何内容。modules 为空但 scopeExcluded 非零时，说明存在但未提供给任务，必须如实说明，不能断言本体为空。本人明确要求全部内容盘点时使用inventory，按管理读取资格返回全文或来源占位，不授任务使用权。失败按错误指引处理，不等于不存在，不能据此转去创建。',
+      + '用户询问「本体里有什么」「这些内容怎么被使用」属全量盘点，用inventory按管理读取资格返回全文或来源占位，不授任务使用权。'
+      + 'task模式不返回仅自己可见和其他项目/工作区内容；scopeExcluded 只报被排除数量（ownerOnly/otherScope），不含内容。modules 为空但 scopeExcluded 非零=内容存在但未提供给任务，须如实说明，不能断言本体为空。失败按错误指引处理，不等于不存在，不能据此转去创建。',
     inputSchema: {
       type: 'object',
       properties: {

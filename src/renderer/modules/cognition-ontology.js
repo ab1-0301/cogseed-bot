@@ -614,7 +614,7 @@
     const blockedText = preview.blocked.length
       ? '\n' + text('accessPromoteBlocked', '另有 {count} 条因依赖不可用保持私有。', { count: preview.blocked.length }) : '';
     const approved = await root.uiConfirm?.(text('accessPromoteConfirm',
-      '将把以下本体改为可用于任务：{modules}\n记录 {records} 条（{breakdown}）{blocked}\n这是权限放宽，会写入版本与历史。确认继续？',
+      '将把以下本体改为可用于任务：{modules}。记录 {records} 条（{breakdown}）。{blocked}这是权限放宽，会写入版本与历史。确认继续？',
       { modules: moduleNames, records: preview.counts.records, breakdown, blocked: blockedText }));
     if (!approved) return false;
     // 闭包由后端重算：前端透传整个 preview.closure 会撞 IPC 的 20 模块上限。
