@@ -105,6 +105,14 @@ describe('对话内「本轮资产检索与带入状态」卡（引用卡＋投�
     expect(block).not.toMatch(/font-size:\s*\d+px/);
     expect(styleSource).not.toMatch(/^\.chat-recall-feedback-btn \{$/m);
     expect(styleSource).toMatch(/^\.chat-recall-citations\.is-feedback-sent \.chat-recall-feedback-btn \{/m);
+    // 三轮收窄（2026-11-06）：展开态节奏收紧——头部下间距 4px、行间距 4px，
+    // 行内反馈按钮 scoped 24px/12px 图标（与尾行按钮同档，不动共享 sm 档 28px）。
+    expect(cssBlock('.chat-recall-citation-list')).toContain('gap: 4px;');
+    const rowButton = cssBlock('.chat-recall-feedback-row .ui-button');
+    expect(rowButton).toContain('height: 24px;');
+    const rowIcon = cssBlock('.chat-recall-feedback-row .ui-button .ui-button__icon');
+    expect(rowIcon).toContain('width: 12px;');
+    expect(rowIcon).toContain('height: 12px;');
   });
 
   it('头部仍是同一份分组规则：head/icon/title/strong/small/status 同块', () => {
@@ -145,7 +153,7 @@ describe('对话内「本轮资产检索与带入状态」卡（引用卡＋投�
     expect(head).toContain('display: flex;');
     expect(head).toContain('align-items: flex-start;');
     expect(head).toContain('gap: 8px;');
-    expect(head).toContain('margin-bottom: 8px;');
+    expect(head).toContain('margin-bottom: 4px;');
   });
 
   it('头部 DOM 同构：图标位在标题块之前（实现随合并收进卡模块）', () => {

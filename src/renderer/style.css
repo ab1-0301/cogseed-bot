@@ -23441,7 +23441,7 @@ body:has(#panel-settings.active) .main-top-actions {
   display: grid;
   /* 显式可收缩轨道：隐式 auto 轨在超长 nowrap 标题下会按 min-content 撑穿卡片。 */
   grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
+  gap: 4px;
 }
 .chat-recall-citation {
   min-width: 0;
@@ -23530,6 +23530,18 @@ body:has(#panel-settings.active) .main-top-actions {
 }
 /* 逐行反馈：按钮推到行尾，已反馈的行只留感谢态。 */
 .chat-recall-feedback-row { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+/* 行内反馈按钮随三轮收窄（2026-11-06）：scoped 覆盖 28→24px、图标 12px，
+   与尾行按钮同档——页内覆盖，不动共享 sm 档（同 .chat-recall-feedback-actions 的先例）。 */
+.chat-recall-feedback-row .ui-button {
+  height: 24px;
+  padding-inline: var(--space-2);
+  font-size: var(--font-size-2);
+}
+.chat-recall-feedback-row .ui-button .ui-button__icon,
+.chat-recall-feedback-row .ui-button .ui-icon {
+  width: 12px;
+  height: 12px;
+}
 .chat-recall-citation.is-feedback-sent .chat-recall-feedback-row .chat-recall-feedback-btn { display: none; }
 .chat-recall-citations.is-feedback-sent .chat-recall-feedback-btn { opacity: 0.55; pointer-events: none; }
 
@@ -33946,12 +33958,13 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 .chat-message.is-coalesced {
   display: none !important;
 }
+/* 头部与列表的节奏（2026-11-06 三轮收窄）：8px→4px，展开态间隙收紧。 */
 .chat-recall-projection-head,
 .chat-recall-citations-head {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 }
 /* 头部图标：两卡同一条头部语言（图标 + 标题 + 右侧状态）。图标只从 icons.js
    出（uiIconHtml），原语缺席时 JS 侧渲染空串。 */
