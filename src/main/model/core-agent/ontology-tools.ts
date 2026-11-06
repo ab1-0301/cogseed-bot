@@ -65,7 +65,14 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
         }
         const query = typeof input.query === 'string' ? input.query.trim() : '';
         if (input.query !== undefined && typeof input.query !== 'string') throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
-        if (!query) return { content: JSON.stringify(await readOntologyInventory(options.userId, { limit: input.limit, cursor: input.cursor, expectedRevision: input.expectedRevision })) };
+        if (input.query !== undefined && !query) throw new OntologyError('invalid_input', 'query 不能为空；要列全量请省略 query 和 recordId');
+        if (!query) {
+          const filters = ['moduleId', 'at', 'purpose', 'taskKind', 'entityId']
+            .filter(field => input[field] !== undefined && input[field] !== '');
+          if (filters.length) throw new OntologyError('invalid_input', `全量分页不接受 ${filters.join('/')} 过滤参数；请提供 query 或 recordId`);
+          if (input.contentCursor !== undefined) throw new OntologyError('invalid_input', 'contentCursor 需要配合 query 或 recordId');
+          return { content: JSON.stringify(await readOntologyInventory(options.userId, { limit: input.limit, cursor: input.cursor, expectedRevision: input.expectedRevision })) };
+        }
         if (query.length > 200) throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
         const moduleId = queryModuleId(input.moduleId);
         for (const field of ['purpose', 'taskKind'] as const) if (typeof input[field] === 'string' && input[field]!.length > 200) throw new OntologyError('invalid_input', `${field} is too long`);
