@@ -3,7 +3,6 @@ import type { AgentTool } from '#core-agent';
 import type { CognitionEditHost } from '../../features/cognition/edit-service';
 import { OntologyError, validateOntologyId } from '../../features/cognition/ontology/model';
 import { localCalendarDay } from '../../features/cognition/ontology/calendar-day';
-import { readOntologyView } from '../../features/cognition/ontology/service';
 import { recordOntologyQueryReadReceipt } from '../../features/cognition/ontology/query-receipt';
 import {
   ONTOLOGY_TASK_USAGE_RECEIPT_POLICY,
@@ -12,7 +11,7 @@ import {
 import type { ResolvePersonalFieldsRequest } from '../../features/cognition_kernel/types';
 import { createLogger } from '../../logger';
 import { t } from '../../i18n';
-import { assertCognitionManagementReadTarget, MANAGEMENT_PAGE_TOKENS, managementContentChunk, managementReadVersion } from '../../features/cognition/management-read';
+import { MANAGEMENT_PAGE_TOKENS, managementContentChunk, managementReadVersion } from '../../features/cognition/management-read';
 import { readOntologyInventory, readOntologyManagementRecord } from '../../features/cognition/ontology/inventory';
 import { esticogseedToolResultTokens } from '../../util/tool-result-cap';
 import { logErrorRef, maskId } from '../../util/log-redact';
@@ -35,18 +34,17 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
       + 'moduleId只能填查询结果中的正式ID；只有名称时先填query，不猜ID。'
       + '只读；临时任务安排不会保存。每条结果带来源和版本，unknown 表示开始时间或规则条件未确认。'
       + 'rule 的 matched 只表示条件匹配，不表示规则已经检查、采用或执行；default、required、suggestion 要按原等级说明。若 truncated 计数非零，结果不完整，不能据此断言所有要求均已覆盖。'
-      + '用户询问「本体里有什么」「这些内容怎么被使用」属全量盘点，用inventory按管理读取资格返回全文或来源占位，不授任务使用权。'
-      + 'task模式不返回仅自己可见和其他项目/工作区内容；scopeExcluded 只报被排除数量（ownerOnly/otherScope），不含内容。modules 为空但 scopeExcluded 非零=内容存在但未提供给任务，须如实说明，不能断言本体为空。失败按错误指引处理，不等于不存在，不能据此转去创建。',
+      + '带query按主题查；带recordId读该条完整内容（大条目用contentCursor分批）；都不带则分页列出全部本体内容（默认25、最多50，含仅自己可见、暂停与归档，来源不可读给占位）。'
+      + '主题查询不返回仅自己可见和其他项目/工作区内容；scopeExcluded只报排除数量，modules为空但scopeExcluded非零=内容存在但未提供给任务，不能断言本体为空。失败按错误指引处理，不等于不存在。',
     inputSchema: {
       type: 'object',
       properties: {
-        mode: { type: 'string', enum: ['task', 'manage', 'inventory'], description: 'inventory：仅本人当前明确要求全部本体内容盘点时，分页返回完整管理记录，包括owner_only/暂停/归档/已纠正与旧只读投影，不授任务使用权。默认25条，最多50，按输出预算减条但不截断。来源不可读给占位。manage：点名或同一全量指令下按ID读完整管理合同；超大条目用contentCursor。缺省task仍按主题与任务权限查询；sourceCoverage.complete不是全库覆盖。' },
-        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'inventory本页最大条数，默认25。' },
-        cursor: { type: 'string', description: 'inventory上页nextCursor；仅分页一致性，不是授权。' },
-        expectedRevision: { type: 'integer', minimum: 0, description: '延续盘点或读取时要求的主档revision；变化拒绝，不能拼接新旧版本。' },
-        contentCursor: { anyOf: [{ type: 'integer', const: 0 }, { type: 'string' }], description: '超大完整JSON分块：0开始，再用nextContentCursor。manage每批核本人意图/来源/版本；task保留原query/moduleId/at/purpose/taskKind/entityId并每批重新执行原任务范围与来源准入，不获得manage权限。全部拼接才是全文。' },
-        recordId: { type: 'string', description: '管理读取的已有本体记录 ID。' },
         query: { type: 'string', maxLength: 200, description: '要查询的人物、项目、关系或主题；例如 CogSeed、负责人、周报接收人。' },
+        recordId: { type: 'string', maxLength: 160, description: '读取该条完整内容的管理合同；正式本体记录 ID，先用主题查询或全量分页拿到。' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: '全量分页每页条数，默认25。' },
+        cursor: { type: 'string', description: '全量分页上页 nextCursor；仅分页一致性，不是授权。' },
+        expectedRevision: { type: 'integer', minimum: 0, description: '延续分页或单条读取时要求的主档 revision；变化拒绝，不能拼接新旧版本。' },
+        contentCursor: { anyOf: [{ type: 'integer', const: 0 }, { type: 'string' }], description: '超大完整JSON分块：0开始，再用nextContentCursor。recordId读取与主题查询超大结果都适用；每批回源核来源与版本，全部拼接才是全文。' },
         moduleId: { type: 'string', maxLength: 160, description: '可选。此前查询结果中的正式本体 ID，不是显示名称；只有名称时先填 query。' },
         at: { type: 'string', maxLength: 10, description: '可选。查询哪一天的现实事实，格式 YYYY-MM-DD；缺省为今天。' },
         purpose: { type: 'string', maxLength: 200, description: '可选。任务目的的简短标记，用于判断规则条件。' },
@@ -58,27 +56,24 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
     },
     async execute(input: ToolInput) {
       try {
-        if (input.mode !== undefined && (typeof input.mode !== 'string' || !['task', 'manage', 'inventory'].includes(input.mode))) throw new OntologyError('invalid_input', '无效读取模式');
-        if (input.mode === 'inventory') {
-          if (Object.keys(input).some(k => !['mode', 'limit', 'cursor', 'expectedRevision'].includes(k))) throw new OntologyError('invalid_input', t('cognition.read.inventory_no_filter'));
-          return { content: JSON.stringify(await readOntologyInventory(options.userId, { ...options, userId: options.userId }, input)) };
-        }
-        if (input.mode === 'manage') {
-          const doc = await readOntologyView(options.userId);
-          const host = { ...options, userId: options.userId };
-          const matches = input.recordId ? [doc.records[validateOntologyId(input.recordId)]].filter(Boolean)
-            : Object.values(doc.records).filter(row => ('name' in row && row.name === input.query) || row.id === input.query);
-          if (!matches.length) throw new OntologyError('not_found', '请用已有记录 ID 或用户点名的准确名称读取');
-          if (matches.length !== 1) return { content: JSON.stringify({ status: 'ambiguous', matches: matches.map(row => ({ id: row.id, kind: row.kind, name: 'name' in row ? row.name : '', status: row.status })) }) };
-          const record = matches[0];
-          await assertCognitionManagementReadTarget(options.userId, host, 'ontology', record, doc);
-          const result = await readOntologyManagementRecord(options.userId, record.id, input.contentCursor, input.expectedRevision);
+        if (input.recordId !== undefined) {
+          const recordId = validateOntologyId(String(input.recordId));
+          const result = await readOntologyManagementRecord(options.userId, recordId, input.contentCursor, input.expectedRevision);
           if (input.contentCursor === undefined && esticogseedToolResultTokens(JSON.stringify(result.content)) > MANAGEMENT_PAGE_TOKENS)
-            return { content: JSON.stringify({ mode: 'manage', id: record.id, contentState: 'requires_chunk_read', managementRead: { mode: 'manage', recordId: record.id, contentCursor: 0, expectedRevision: result.doc.revision }, useBoundary: t('cognition.read.use_boundary') }) };
+            return { content: JSON.stringify({ mode: 'manage', id: recordId, contentState: 'requires_chunk_read', managementRead: { mode: 'manage', recordId, contentCursor: 0, expectedRevision: result.doc.revision }, useBoundary: t('cognition.read.use_boundary') }) };
           return { content: JSON.stringify(result.content) };
         }
         const query = typeof input.query === 'string' ? input.query.trim() : '';
-        if (!query || query.length > 200) throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
+        if (input.query !== undefined && typeof input.query !== 'string') throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
+        if (input.query !== undefined && !query) throw new OntologyError('invalid_input', 'query 不能为空；要列全量请省略 query 和 recordId');
+        if (!query) {
+          const filters = ['moduleId', 'at', 'purpose', 'taskKind', 'entityId']
+            .filter(field => input[field] !== undefined && input[field] !== '');
+          if (filters.length) throw new OntologyError('invalid_input', `全量分页不接受 ${filters.join('/')} 过滤参数；请提供 query 或 recordId`);
+          if (input.contentCursor !== undefined) throw new OntologyError('invalid_input', 'contentCursor 需要配合 query 或 recordId');
+          return { content: JSON.stringify(await readOntologyInventory(options.userId, { limit: input.limit, cursor: input.cursor, expectedRevision: input.expectedRevision })) };
+        }
+        if (query.length > 200) throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
         const moduleId = queryModuleId(input.moduleId);
         for (const field of ['purpose', 'taskKind'] as const) if (typeof input[field] === 'string' && input[field]!.length > 200) throw new OntologyError('invalid_input', `${field} is too long`);
         const at = typeof input.at === 'string' && input.at ? input.at : localCalendarDay();

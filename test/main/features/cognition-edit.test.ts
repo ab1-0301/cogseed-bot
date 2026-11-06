@@ -247,8 +247,8 @@ describe('host cognition edits', () => {
     await env.store.writeRecallJsonRecord(uid, 'ability-assets', 'aa-same-name', { ...before, id: 'aa-same-name', candidateId: 'same-name-candidate', ontologyRefs: [], standingPreferenceAuthority: undefined, userEditDecision: undefined });
     const { createAssetStewardTools } = await import('../../../src/main/model/core-agent/asset-steward-tools');
     const read = createAssetStewardTools(host('请查看技术说明偏好。')).find(tool => tool.name === 'read_ability_asset')!;
-    const result = await read.execute({ assetId: before.id, mode: 'manage' }) as any;
-    expect(result.content).toContain('ambiguous'); expect(result.content).not.toContain(original);
+    const result = await read.execute({ assetId: before.id }) as any;
+    expect(result.isError).toBeUndefined(); expect(result.content).toContain(original);
     await expect(env.editor.editCognition(uid, host('请把技术说明偏好改成先给证据。'), { target: { assetId: before.id }, fields: { statement: '先给证据' }, reason: '同名未选定' })).rejects.toMatchObject({ code: 'ambiguous_identity' });
   });
 
@@ -276,15 +276,15 @@ describe('host cognition edits', () => {
     await env.assets.pauseAbilityAsset(uid, 'aa-preference', { actor: 'user', reason: '暂停' });
     const steward = await import('../../../src/main/model/core-agent/asset-steward-tools');
     const read = steward.createAssetStewardTools(host('请查看技术说明偏好。')).find(t => t.name === 'read_ability_asset')!;
-    expect((await read.execute({ assetId: 'aa-preference', mode: 'manage' }) as any).content).toContain(original);
+    expect((await read.execute({ assetId: 'aa-preference' }) as any).content).toContain(original);
     const authority = await import('../../../src/main/features/recall/standing-preference');
     expect(await authority.hasUserAuthorizedStandingPreference(uid, await env.assets.readAbilityAsset(uid, 'aa-preference'))).toBe(false);
     await env.ontology.commitOntologyCommand(uid, { commandId: 'private-rule', expectedRevision: env.ontology.readOntologyDocument(uid).revision, actions: [{ intent: 'update', recordId: 'rule-one', expectedVersion: env.ontology.readOntologyDocument(uid).records['rule-one'].version, patch: { access: 'owner_only' }, sourceLabel: 'private' }] });
     const { createOntologyTools } = await import('../../../src/main/model/core-agent/ontology-tools');
     const query = createOntologyTools(host('请查看说明规则。'))[0];
-    expect((await query.execute({ mode: 'manage', recordId: 'rule-one' }) as any).content).toContain('owner_only');
+    expect((await query.execute({ recordId: 'rule-one' }) as any).content).toContain('owner_only');
     await env.store.updateRecallJsonRecord(uid, 'ability-assets', 'aa-preference', old => ({ ...old!, status: 'revoked' }));
-    const denied = await read.execute({ assetId: 'aa-preference', mode: 'manage' }) as any;
+    const denied = await read.execute({ assetId: 'aa-preference' }) as any;
     expect(denied.isError).toBe(true); expect(denied.content).not.toContain(original);
   });
 
