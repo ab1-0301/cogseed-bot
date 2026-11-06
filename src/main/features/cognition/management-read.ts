@@ -1,6 +1,5 @@
-/** Owner management reads are not editing or task-use authority. No model
- * argument or cursor can grant them: broad inspection comes from the actual
- * current user row, and each caller still checks current sources. */
+/** Owner-scoped read helpers. They never grant editing or task-use authority;
+ * each caller still checks current sources before returning a body. */
 import { createHash } from 'node:crypto';
 import { t } from '../../i18n';
 import { esticogseedToolResultTokens } from '../../util/tool-result-cap';
