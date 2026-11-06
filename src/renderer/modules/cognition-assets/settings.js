@@ -61,13 +61,17 @@
     return !NS.store.captureModelError && !!NS.store.captureSettings
       && NS.store.captureCapabilities?.autoApproval === true;
   }
-  function settingCard({ title, hint, controls, bodyHtml, id, className, attrs }) {
+  function settingCard({ title, hint, hintInline, controls, bodyHtml, id, className, attrs }) {
     const { esc } = NS;
+    // hintInline（2026-11-06）：时间·触发这类短元数据跟标题同行；其余卡的说明句仍独占 note 段。
+    const hintHtml = !hint ? '' : hintInline
+      ? `<span class="ca-setting-head-hint">${esc(hint)}</span>`
+      : `<p class="note">${esc(hint)}</p>`;
     return window.uiCard({
       tag: 'section',
       className: `ca-setting-card${className ? ` ${className}` : ''}`,
       attrs: { ...(id ? { id, tabindex: '-1' } : {}), ...(attrs || {}) },
-      bodyHtml: `<div class="ca-setting-head"><div class="ca-setting-head-copy"><div class="tt">${esc(title)}</div>${hint ? `<p class="note">${esc(hint)}</p>` : ''}</div><div class="ca-setting-head-ctl">${controls || ''}</div></div>${bodyHtml ? `<div class="ca-setting-body">${bodyHtml}</div>` : ''}`,
+      bodyHtml: `<div class="ca-setting-head"><div class="ca-setting-head-copy"><div class="tt">${esc(title)}${hintInline ? hintHtml : ''}</div>${hintInline ? '' : hintHtml}</div><div class="ca-setting-head-ctl">${controls || ''}</div></div>${bodyHtml ? `<div class="ca-setting-body">${bodyHtml}</div>` : ''}`,
     });
   }
   function autoApprovalControls() {

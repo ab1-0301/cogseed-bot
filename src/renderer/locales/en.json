@@ -10591,7 +10591,6 @@
   "ontologyWorkspace.error_invalid_input": "Input is incomplete or invalid. Review the form and supporting evidence.",
   "ontologyWorkspace.delete": "Delete (history retained)",
   "cognition.manual_save_unconfirmed": "Content submitted. The final save result could not be confirmed. Open this record to check its status; do not resubmit.",
-  "chat.recall.memory_card_evidence_hint": "Context inclusion, reads and citations do not establish verified adoption or effectiveness. Open details for sources, adoption evidence and feedback.",
   "cognition.manual_rule_boundary_required": "Before saving a rule, fill in applicable and excluded conditions in advanced options.",
   "cognition.manual_save_pending": "Content submitted but not yet saved as an asset. Review its saving conditions here.",
   "cognition.cleanup_check_items": "Suggestions to review",

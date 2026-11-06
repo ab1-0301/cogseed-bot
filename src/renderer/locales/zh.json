@@ -10591,7 +10591,6 @@
   "ontologyWorkspace.error_invalid_input": "输入不完整或不符合当前契约，请核对表单与依据。",
   "ontologyWorkspace.delete": "删除（保留历史）",
   "cognition.manual_save_unconfirmed": "内容已提交，暂时无法确认正式保存结果。请打开这条记录核对状态，不必重复提交。",
-  "chat.recall.memory_card_evidence_hint": "带入、读取和引用记录不代表已核实采用或效果；可打开详情分别查看来源、采用证据与反馈。",
   "cognition.manual_rule_boundary_required": "保存规则前，请在高级选项中填写适用和不适用条件。",
   "cognition.manual_save_pending": "内容已提交，但尚未成为正式资产。请在这条待处理内容中核对保存条件。",
   "cognition.cleanup_check_items": "需要核对的建议",
