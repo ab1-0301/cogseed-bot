@@ -85,7 +85,7 @@ app.whenReady().then(async () => {
           }
           await click('#ca-tabs-nav [data-id="overview"]');
           record('my cognition tab receives mouse input', await window.webContents.executeJavaScript(`CogAssets.store.route.name === 'overview'`));
-          record('retired cognition tree tab is absent', await window.webContents.executeJavaScript(`!document.querySelector('#ca-tabs-nav [data-id="tree"]')`));
+          record('cognition tree tab is a disabled placeholder', await window.webContents.executeJavaScript(`(() => { const el = document.querySelector('#ca-tabs-nav [data-id="tree"]'); return !!el && el.classList.contains('is-disabled') && el.getAttribute('aria-disabled') === 'true'; })()`));
           await click('#ca-tabs-nav [data-id="ontology"]');
           record('ontology tab receives mouse input', await window.webContents.executeJavaScript(`CogAssets.store.route.name === 'ontology'`));
         }
