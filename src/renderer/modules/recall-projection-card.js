@@ -5,8 +5,8 @@
 //   - 投影面板：任务**带入了**哪些、**省略了**哪些（projection 生命周期），带 撤销 操作。
 //
 // 合并后一张卡按「检索 → 选择 → 带入 → 反馈」一条线讲完：
-//   头部＝标题＋带入计数＋副标题口径（纯引用形态就这一行摘要；合并卡再列
-//   投影选择/省略/模型挑选）；列表区分已带入与仅被选中的资产；省略灰显 +
+//   头部＝标题＋带入计数（纯引用形态就这一行摘要；合并卡再列投影选择/省略/
+//   模型挑选）；列表区分已带入与仅被选中的资产；省略灰显 +
 //   原因；尾部＝反馈＋投影操作（仅合并卡渲染，纯引用形态无尾行）。
 //   数据源（citations 与 projection）与投影数据结构**不动**，纯渲染层合并；
 //   壳沿用引用卡收敛后的单一样式。
@@ -262,8 +262,8 @@
    * 事件因此全部走委托（mountRecallProjectionCard 与 conversation.js 的
    * _hydrateRecallCitations 各自委托一次），不怕整卡重画。
    * 布局（2026-09-29 二轮；2026-11-06 收敛）：计数内联在标题右侧；合并态的
-   * 状态说明句挪到尾行、撤销左侧；头部即折叠热区（role=button），默认收起；
-   * 「注入≠采用」只由头部副标题常驻承担，卡尾不再重复一句。
+   * 状态说明句挪到尾行、撤销左侧；头部即折叠热区（role=button），默认收起。
+   * 「注入≠采用」说明句已整体下线（卡尾长句与头部副标题都删，本地产品拍板）。
    */
   function _memoryCardInnerHtml(card, userPinned, omissions, citations, feedbackAssetIds, collapsed = true, fallback) {
     const sentAssets = feedbackAssetIds instanceof Set ? feedbackAssetIds : new Set();
@@ -337,7 +337,6 @@
         ${_headIconHtml('brain-circuit', 'chat-recall-citations-icon')}
         <div class="chat-recall-citations-title">
           <strong>${_escape(_label('chat.recall.memory_card_title', card ? '本轮资产检索与带入状态' : '本轮带入上下文的资产'))}${summaryLine ? `<span class="chat-recall-citations-count">${_escape(summaryLine)}</span>` : ''}</strong>
-          <small>${_escape(_label('chat.recall.memory_card_adoption_note', '进入模型上下文不代表最终回答实际采用'))}</small>
         </div>
         ${badge ? `<span class="chat-recall-projection-badge">${_escape(badge)}</span>` : ''}
         ${statusLabel ? `<span class="chat-recall-projection-status">${_escape(statusLabel)}</span>` : ''}

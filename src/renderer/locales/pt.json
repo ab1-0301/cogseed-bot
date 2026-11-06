@@ -3684,7 +3684,6 @@
   "chat.recall.memory_card_injected": "No contexto do modelo",
   "chat.recall.memory_card_selected": "Selecionados na projeção: {n}",
   "chat.recall.memory_card_selected_unverified": "Selecionado · inclusão no contexto não confirmada",
-  "chat.recall.memory_card_adoption_note": "Estar no contexto não prova que a resposta aplicou o ativo",
   "chat.recall.memory_card_brought": "Incluídos no contexto do modelo: {n}",
   "chat.recall.memory_card_omitted": "{n} omitidos",
   "chat.recall.memory_card_model_picked": "O modelo escolheu {n} deles",
