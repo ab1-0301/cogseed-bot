@@ -115,7 +115,7 @@ describe('对话内「本轮资产检索与带入状态」卡（引用卡＋投�
     expect(rowIcon).toContain('height: 12px;');
   });
 
-  it('头部仍是同一份分组规则：head/icon/title/strong/small/status 同块', () => {
+  it('头部仍是同一份分组规则：head/icon/title/strong/status 同块', () => {
     // 合并卡的头部图标与实现都住在 recall-projection-card.js
     expect(cardSource).toContain("_headIconHtml('brain-circuit', 'chat-recall-citations-icon')");
     expect(cardSource).toContain('window.uiIconHtml');
@@ -127,14 +127,12 @@ describe('对话内「本轮资产检索与带入状态」卡（引用卡＋投�
       const block = cssBlock(projectionSel);
       expect(block, `${projectionSel} 与 ${citationsSel} 必须同块`).toContain(`\n${citationsSel} {`);
     }
-    // 标题排版同一份：caption + semibold + 1.35；投影摘要行（small）也进分组
+    // 标题排版同一份：caption + semibold + 1.35
     const strong = cssBlock('.chat-recall-projection-title strong');
     expect(strong).toContain('.chat-recall-citations-title strong {');
     expect(strong).toContain('font-size: var(--font-size-caption);');
     expect(strong).toContain('font-weight: var(--font-weight-semibold);');
     expect(strong).toContain('line-height: 1.35;');
-    const small = cssBlock('.chat-recall-projection-title small');
-    expect(small).toContain('.chat-recall-citations-title small {');
     // 头部图标一律 14px + --primary
     const icon = cssBlock('.chat-recall-projection-icon');
     expect(icon).toContain('.chat-recall-citations-icon {');
