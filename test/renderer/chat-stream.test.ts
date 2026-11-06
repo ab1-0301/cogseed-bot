@@ -918,6 +918,59 @@ describe('chat-stream module', () => {
     expect(intervalCalls).toBe(1);
   });
 
+  it.each([false, true])('B05 replay-to-live: streamed reply is visible without expanding (turn.started=%s)', (withStarted) => {
+    const msgDiv = makeEl('div');
+    root.appendChild(msgDiv);
+    const started = { type: 'chat.turn.started', turnId: 'resumed', startedAt: '2026-11-06T10:00:00.000Z' };
+    const items = [
+      { type: 'turn', turn: started },
+      { type: 'chatItem', item: { type: 'chat.item', turnId: 'resumed', itemId: 'tool-1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'read_file', argsSummary: '{"path":"minutes.md"}' } } },
+    ];
+    // An in-flight persisted snapshot has no turn.completed. Replay currently
+    // renders it as a collapsed historical flow until the next live event.
+    expect(g.window.chatStreamRenderPersisted('c-1', msgDiv, items)).toBe(true);
+    const flow = msgDiv.querySelector('.cs-flow')!;
+    const body = bodyOf(flow);
+    expect(body.style.display).toBe('none');
+
+    if (withStarted) g.window.chatStreamHandleEvent('c-1', msgDiv, started);
+    g.window.chatStreamHandleEvent('c-1', msgDiv, {
+      type: 'chat.item', turnId: 'resumed', itemId: 'reply-1', kind: 'text', status: 'inProgress',
+      payload: { delta: 'The minutes are ready for confirmation.' },
+    });
+
+    // Exercise the public replay/live seam with the same message anchor. Text
+    // must be readable immediately; old tool rows may stay compact by default.
+    expect(msgDiv.querySelector('.cs-flow')).toBe(flow);
+    expect(body.querySelector('.cs-text')!.textContent).toBe('The minutes are ready for confirmation.');
+    expect(body.style.display).not.toBe('none');
+    expect(flow.dataset.csCompact).toBe('1');
+    expect(flow.querySelector('.cs-badge')!.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it.each([false, true])('B05 replay-to-live: preserves the user disclosure choice (collapsed=%s)', (collapsed) => {
+    const msgDiv = makeEl('div');
+    root.appendChild(msgDiv);
+    const items = [
+      { type: 'chatItem', item: { type: 'chat.item', turnId: 'chosen', itemId: 'tool-1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'read_file', argsSummary: '{"path":"minutes.md"}' } } },
+    ];
+    expect(g.window.chatStreamRenderPersisted('c-1', msgDiv, items)).toBe(true);
+    const flow = msgDiv.querySelector('.cs-flow')!;
+    const badge = flow.querySelector('.cs-badge')!;
+    badge.handlers.click!(); // Explicitly expand the historical flow.
+    if (collapsed) badge.handlers.click!(); // Then explicitly collapse it.
+
+    g.window.chatStreamHandleEvent('c-1', msgDiv, {
+      type: 'chat.item', turnId: 'chosen', itemId: 'reply-1', kind: 'text', status: 'inProgress',
+      payload: { delta: 'The minutes are ready for confirmation.' },
+    });
+    const body = bodyOf(flow);
+    expect(body.querySelector('.cs-text')!.textContent).toBe('The minutes are ready for confirmation.');
+    expect(body.style.display).toBe(collapsed ? 'none' : '');
+    expect(flow.dataset.csCompact).toBe('0');
+    expect(badge.getAttribute('aria-expanded')).toBe(String(!collapsed));
+  });
+
   it('终态流不被 live 迟到事件复活（csTerminal 保护）', () => {
     let intervalCalls = 0;
     g.setInterval = () => { intervalCalls += 1; return intervalCalls; };
@@ -931,6 +984,8 @@ describe('chat-stream module', () => {
     handle({ type: 'chat.item', turnId: 'T1', itemId: 'u1', kind: 'usage', status: 'completed', payload: { text: 'tokens' } });
     expect(intervalCalls).toBe(before);
     expect(flow.querySelector('.cs-badge-label')!.textContent).toBe('已完成');
+    expect(bodyOf(flow).style.display).toBe('none');
+    expect(flow.className).not.toContain('running');
   });
 
   it('interaction.requested 渲染审批卡，closed 撤卡禁用', () => {

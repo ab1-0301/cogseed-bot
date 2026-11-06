@@ -249,8 +249,12 @@ function _csUpgradeFlowForLive(flow, startedAtMs) {
   _csSetBadgeLive(flow, true);
   _csStartTicker(flow, startedAtMs);
   // 重放流被 live 事件复活时补上运行中的默认紧凑态（首次升级才设，之后
-  // 用户手动展开的选择不被事件流覆盖）。
-  if (flow.dataset.csCompact === undefined) _csSetCompact(flow, true);
+  // 用户手动开合的选择不被事件流覆盖）。重放默认整块收起，必须先恢复
+  // body，才能让紧凑态只隐藏过程行、保留新正文。用户开合已设置 csCompact。
+  if (flow.dataset.csCompact === undefined) {
+    _csSetCollapsed(flow, false);
+    _csSetCompact(flow, true);
+  }
 }
 
 /** 活动流里的工具调用行数——徽章「N 次工具调用」的唯一口径。 */

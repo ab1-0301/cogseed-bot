@@ -651,6 +651,8 @@
   "chat.image_missing_placeholder": "Image missing",
   "chat.input_placeholder": "Type @ to choose agents, skills or assets",
   "chat.input_placeholder_queue": "Replying; Enter queues the message…",
+  "chat.stopping": "Stopping…",
+  "chat.stop_failed": "Could not confirm the task stopped. Check its status and try stopping again.",
   "chat.interrupted": "Interrupted",
   "chat.lightbox_close_title": "Close",
   "chat.load_failed": "Load failed: {msg}",

@@ -651,6 +651,8 @@
   "chat.image_missing_placeholder": "图片已不存在",
   "chat.input_placeholder": "输入 @ 选择智能体、技能、资产",
   "chat.input_placeholder_queue": "回复中，回车将加入队列…",
+  "chat.stopping": "正在停止…",
+  "chat.stop_failed": "未能确认任务已停止，请检查运行状态并重试停止。",
   "chat.interrupted": "已中断",
   "chat.lightbox_close_title": "关闭",
   "chat.load_failed": "加载失败: {msg}",

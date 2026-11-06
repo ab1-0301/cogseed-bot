@@ -528,6 +528,8 @@
   "chat.image_missing_placeholder": "画像が見つかりません",
   "chat.input_placeholder": "@ でエージェント・スキル・アセットを選択",
   "chat.input_placeholder_queue": "返信中です。Enter でメッセージをキューに追加…",
+  "chat.stopping": "停止中…",
+  "chat.stop_failed": "タスクの停止を確認できませんでした。実行状態を確認し、もう一度停止してください。",
   "chat.interrupted": "中断されました",
   "chat.lightbox_close_title": "閉じる",
   "chat.load_failed": "読み込みに失敗しました: {msg}",
