@@ -24,6 +24,8 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
   let failNextGraph = false;
   let exportResponse: Record<string, unknown> = { ok: true, canceled: false, filePath: '/tmp/cogseed-ontology-export.json', bytes: 256 };
   let confirmResult = true;
+  let confirmMessages: string[] = [];
+  let selectValues: Record<string, string> = {};
   let candidate = candidateFixture ? structuredClone(candidateFixture) : null;
   let modalClick: Function | null = null;
   let nextFormValues: Record<string, string> = {};
@@ -100,6 +102,8 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       if (channel === 'cognition.ontology.history.get') return { ok: true, history: [] };
       if (channel === 'recall.candidates.save') return { ok: true, candidate: { id: 'candidate-1' } };
       if (channel === 'recall.candidates.read') return candidate ? { ok: true, candidate: structuredClone(candidate) } : { ok: false, error: 'candidate unavailable' };
+      if (channel === 'cognition.ontology.access.preview') return { ok: true, closure: ['private-module'], modules: [{ id: 'private-module', name: '私密本体' }], counts: { modules: 1, records: 2, byKind: { module: 1, definition: 0, entity: 1, assertion: 1, rule: 0, reference: 0 } }, blocked: [] };
+      if (channel === 'cognition.ontology.access.promote') return { ok: true, promoted: { modules: 1, records: 2 }, skippedAlreadyTask: 0, blocked: [], batches: [], retries: 0, revision: doc.revision + 1, partial: false };
       throw new Error(`unexpected channel ${channel}`);
     } },
     uiButton(options: any) {
@@ -123,7 +127,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       }
       return '<div></div>';
     },
-    async uiConfirm() { return confirmResult; },
+    async uiConfirm(message: string) { confirmMessages.push(message); return confirmResult; },
     uiModal({ bodyHtml }: any) {
       const controls = [...bodyHtml.matchAll(/data-ontology-field="([^"]+)"/g)].map(match => ({ dataset: { ontologyField: match[1] }, value: nextFormValues[match[1]] || '' }));
       const selects = [...bodyHtml.matchAll(/<div id="([^"]+)" data-ui-select data-ui-select-config='([^']*)'/g)].map(match => ({ id: match[1], dataset: { uiSelectConfig: match[2] } }));
@@ -141,7 +145,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       return promise;
     },
     hydrateUiFormSelects(_form: unknown, callbacks: Record<string, (value: string) => void>) {
-      for (const select of [...bodySelects]) callbacks[select.id]?.(select.value);
+      for (const select of [...bodySelects]) callbacks[select.id]?.(selectValues[select.id] ?? select.value);
     },
     uiSegmentedControl({ items, ariaLabel }: any) { return `<div role="group" aria-label="${ariaLabel}">${items.map((item: any) => `<button type="button" data-ontology-action="${item.attrs['data-ontology-action']}" data-layout="${item.attrs['data-layout']}" aria-pressed="${item.value === 'radial'}">${item.label}</button>`).join('')}</div>`; },
     uiTabs({ items, attrs = {} }: any) { return `<div class="ui-tabs" data-ui-tabs ${Object.entries(attrs).map(([k,v]) => `${k}="${v}"`).join(' ')}>${items.map((item: any) => `<button data-ui-tab="${item.value}">${item.label}</button>`).join('')}</div>`; },
@@ -161,7 +165,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
   } };
   const bodySelects: Array<{ id: string; value: string }> = [];
   root.hydrateUiFormSelects = (_form: unknown, callbacks: Record<string, (value: string) => void>) => {
-    for (const select of bodySelects) callbacks[select.id]?.(select.value);
+    for (const select of bodySelects) callbacks[select.id]?.(selectValues[select.id] ?? select.value);
     bodySelects.length = 0;
   };
   const context: any = { window: root, document: {}, console, Date, Intl, Map, Set, String, Number, Math, JSON, setTimeout, clearTimeout };
@@ -169,7 +173,8 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../src/renderer/modules', name), 'utf8'), context, { filename: name });
   }
   vm.runInNewContext(source, context, { filename: file });
-  return { context, container, calls, graphMounts, graphUpdates, buttonCalls, toasts, module, doc, failNextGraph() { failNextGraph = true; }, setFormValues(values: Record<string, string>) { nextFormValues = values; },
+  return { context, container, calls, graphMounts, graphUpdates, buttonCalls, toasts, module, doc, confirmMessages, failNextGraph() { failNextGraph = true; }, setFormValues(values: Record<string, string>) { nextFormValues = values; },
+    setSelectValues(values: Record<string, string>) { selectValues = values; },
     setConfirmResult(value: boolean) { confirmResult = value; },
     releaseSnapshot() { releaseSnapshot?.(); },
     dispatchWindowEvent(type: string) { root.dispatchEvent({ type }); },
@@ -773,6 +778,37 @@ describe('i18n-change 在快照未落地时只重绘加载骨架（语言切换�
     f.dispatchWindowEvent('i18n-change');
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(container.innerHTML).toContain('ont-module-cards');
+  });
+});
+
+describe('本体权限批量放开', () => {
+  const privateModule = { id: 'private-module', kind: 'module', version: 1, status: 'active', access: 'owner_only',
+    createdAt: null, updatedAt: null, source: { kind: 'user', label: '用户确认' }, name: '私密本体', description: '私密内容', scope: { kind: 'personal' } };
+  async function openPrivateModule() {
+    const f = pageHarness({ 'private-module': privateModule });
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'open-module', 'private-module');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    f.setFormValues({ name: '私密本体', description: '私密内容', scopeId: '' });
+    f.setSelectValues({ access: 'task' });
+    click(f.container, 'edit-module');
+    return f;
+  }
+  it('从仅自己切换为可用于任务时先预览再批量放开', async () => {
+    const f = await openPrivateModule();
+    await f.saveDialog();
+
+    expect(f.confirmMessages.some(message => message.includes('私密本体') && message.includes('2'))).toBe(true);
+    expect(f.calls.find(call => call.channel === 'cognition.ontology.access.preview')?.payload.moduleIds).toEqual(['private-module']);
+    expect(f.calls.find(call => call.channel === 'cognition.ontology.access.promote')?.payload.moduleIds).toEqual(['private-module']);
+    expect(f.calls.some(call => call.channel === 'cognition.ontology.command.commit')).toBe(false);
+    expect(f.toasts.some(toast => String(toast.message).includes('已放开'))).toBe(true);
+  });
+  it('取消确认时不调用批量放开', async () => {
+    const f = await openPrivateModule();
+    f.setConfirmResult(false);
+    await f.saveDialog();
+    expect(f.calls.some(call => call.channel === 'cognition.ontology.access.promote')).toBe(false);
   });
 });
 

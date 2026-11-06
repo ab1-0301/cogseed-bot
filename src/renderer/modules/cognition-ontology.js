@@ -601,6 +601,29 @@
     root.uiToast?.(text('savedReadBack', '已保存并回读确认。'), { variant: 'success' });
     return result;
   }
+  function hasTaskRecords(moduleId) {
+    return Object.values(state.doc.records).some(record => record.kind !== 'module' && record.moduleId === moduleId
+      && record.status === 'active' && record.access === 'task');
+  }
+  async function promoteAccess(moduleId) {
+    const preview = await invoke('cognition.ontology.access.preview', { moduleIds: [moduleId] });
+    const moduleNames = preview.modules.map(module => module.name).join(' · ');
+    const kindLabels = { definition: text('definition', '定义'), entity: text('entity', '对象'), assertion: text('assertion', '事实'), rule: text('rule', '规则'), reference: text('reference', '引用') };
+    const breakdown = Object.entries(kindLabels).filter(([kind]) => preview.counts.byKind[kind])
+      .map(([kind, label]) => `${label} ${preview.counts.byKind[kind]}`).join(' · ');
+    const blockedText = preview.blocked.length
+      ? '\n' + text('accessPromoteBlocked', '另有 {count} 条因依赖不可用保持私有。', { count: preview.blocked.length }) : '';
+    const approved = await root.uiConfirm?.(text('accessPromoteConfirm',
+      '将把以下本体改为可用于任务：{modules}\n记录 {records} 条（{breakdown}）{blocked}\n这是权限放宽，会写入版本与历史。确认继续？',
+      { modules: moduleNames, records: preview.counts.records, breakdown, blocked: blockedText }));
+    if (!approved) return false;
+    const result = await invoke('cognition.ontology.access.promote', { moduleIds: preview.closure });
+    await refresh();
+    root.uiToast?.(text('accessPromoteDone', '已放开 {modules} 个模块、{records} 条记录；{blocked} 条保持私有。', {
+      modules: result.promoted.modules, records: result.promoted.records, blocked: result.blocked.length,
+    }), { variant: 'success' });
+    return true;
+  }
   function sourceLabel() { return text('userConfirmed', '用户确认'); }
   function openDialog({ title, body, trigger, onSubmit }) {
     const modal = root.uiModal({ title, closeLabel: text('close', '关闭'), size: 'md', initialFocus: '.ontology-ws-form input,.ontology-ws-form textarea,.ai-select-trigger',
@@ -664,13 +687,30 @@
     ], record?.scope.kind || 'personal')}${field(text('scopeId', '项目或工作区标识'), 'scopeId', record?.scope.id || '', 'text', text('scopeIdHint', '个人本体无需填写。'))}${select(text('access', '谁可以在任务中使用'), 'access', [
       { value: 'task', label: text('taskAccess', '认知资产可按引用供任务使用') }, { value: 'owner_only', label: text('privateAccess', '仅自己查看，不提供给任务') },
     ], record?.access || 'task')}`;
-    return openDialog({ title: record ? text('editModule', '编辑本体') : text('createModuleTitle', '创建本体'), body, trigger, onSubmit: data => {
+    return openDialog({ title: record ? text('editModule', '编辑本体') : text('createModuleTitle', '创建本体'), body, trigger, onSubmit: async data => {
       if (!data.name.trim()) throw new Error(text('requiredName', '请填写名称。'));
       const scope = { kind: data.scope, ...(data.scope === 'personal' ? {} : { id: data.scopeId.trim() }) };
       if (data.scope !== 'personal' && !scope.id) throw new Error(text('requiredScope', '该范围需要填写标识。'));
-      const patch = { name: data.name.trim(), description: data.description.trim(), scope, access: data.access };
-      return commit([record ? { intent: 'update', recordId: record.id, expectedVersion: record.version, patch, sourceLabel: sourceLabel() }
-        : { intent: 'create', record: { kind: 'module', ...patch }, sourceLabel: sourceLabel() }]);
+      const access = data.access === 'owner_only' ? 'owner_only' : 'task';
+      const name = data.name.trim(), description = data.description.trim();
+      if (!record) {
+        return commit([{ intent: 'create', record: { kind: 'module', name, description, scope, access }, sourceLabel: sourceLabel() }]);
+      }
+      if (record.access === 'task' && access === 'owner_only' && hasTaskRecords(record.id)) {
+        throw new Error(text('narrowRequiresRecords', '该模块下仍有可用于任务的记录，请先逐条改为仅自己；反向批量收窄尚未提供。'));
+      }
+      const fieldsChanged = name !== record.name || description !== record.description
+        || scope.kind !== record.scope.kind || (scope.id || '') !== (record.scope.id || '');
+      if (record.access === 'owner_only' && access === 'task') {
+        if (fieldsChanged) {
+          const saved = await commit([{ intent: 'update', recordId: record.id, expectedVersion: record.version,
+            patch: { name, description, scope }, sourceLabel: sourceLabel() }]);
+          if (saved === false) return false;
+        }
+        return promoteAccess(record.id);
+      }
+      const patch = { name, description, scope, access };
+      return commit([{ intent: 'update', recordId: record.id, expectedVersion: record.version, patch, sourceLabel: sourceLabel() }]);
     } });
   }
   function openDefinitionDialog(trigger, initialKind = 'type', record) {
