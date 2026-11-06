@@ -617,8 +617,16 @@
       '将把以下本体改为可用于任务：{modules}\n记录 {records} 条（{breakdown}）{blocked}\n这是权限放宽，会写入版本与历史。确认继续？',
       { modules: moduleNames, records: preview.counts.records, breakdown, blocked: blockedText }));
     if (!approved) return false;
-    const result = await invoke('cognition.ontology.access.promote', { moduleIds: preview.closure });
+    // 闭包由后端重算：前端透传整个 preview.closure 会撞 IPC 的 20 模块上限。
+    const result = await invoke('cognition.ontology.access.promote', { moduleIds: [moduleId] });
     await refresh();
+    if (result.partial) {
+      // 已放开的批次不回滚；留在对话框里，再点保存即对剩余项续跑（幂等）。
+      root.uiToast?.(text('accessPromotePartial', '批量放开未全部完成：已放开 {modules} 个模块、{records} 条记录；{blocked} 条保持私有。请重试。', {
+        modules: result.promoted.modules, records: result.promoted.records, blocked: result.blocked.length,
+      }), { variant: 'error' });
+      return false;
+    }
     root.uiToast?.(text('accessPromoteDone', '已放开 {modules} 个模块、{records} 条记录；{blocked} 条保持私有。', {
       modules: result.promoted.modules, records: result.promoted.records, blocked: result.blocked.length,
     }), { variant: 'success' });

@@ -7722,6 +7722,7 @@
   "ontologyWorkspace.accessPromoteConfirm": "Tornar esta ontologia disponível para tarefas: {modules}. {records} registros ({breakdown}). {blocked}Isso amplia o acesso e registra novas versões e histórico. Continuar?",
   "ontologyWorkspace.accessPromoteBlocked": "{count} registros permanecem privados porque uma dependência não está disponível.",
   "ontologyWorkspace.accessPromoteDone": "{modules} módulos e {records} registros liberados; {blocked} permaneceram privados.",
+  "ontologyWorkspace.accessPromotePartial": "A liberação em lote não foi concluída: {modules} módulos e {records} registros liberados; {blocked} permaneceram privados. Tente novamente.",
   "ontologyWorkspace.narrowRequiresRecords": "Este módulo ainda tem registros utilizáveis em tarefas. Torne-os visíveis apenas para você primeiro; a restrição em lote ainda não está disponível.",
   "ontologyWorkspace.archive": "Desativar",
   "ontologyWorkspace.tbox": "TBox",

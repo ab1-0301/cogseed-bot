@@ -7722,6 +7722,7 @@
   "ontologyWorkspace.accessPromoteConfirm": "次の本体をタスクで利用できるようにします：{modules}。記録 {records} 件（{breakdown}）。{blocked}権限を広げ、バージョンと履歴を記録します。続行しますか？",
   "ontologyWorkspace.accessPromoteBlocked": "依存先が利用できないため {count} 件は非公開のままです。",
   "ontologyWorkspace.accessPromoteDone": "{modules} 個のモジュール、{records} 件の記録を開放しました。{blocked} 件は非公開のままです。",
+  "ontologyWorkspace.accessPromotePartial": "一括公開は完了していません：{modules} 個のモジュール、{records} 件の記録を開放し、{blocked} 件は非公開のままです。再試行してください。",
   "ontologyWorkspace.narrowRequiresRecords": "このモジュールにはタスクで利用できる記録が残っています。先に各記録を「自分のみ」に変更してください。一括の非公開化は未対応です。",
   "ontologyWorkspace.archive": "無効にする",
   "ontologyWorkspace.tbox": "TBox",

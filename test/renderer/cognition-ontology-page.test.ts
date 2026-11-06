@@ -26,6 +26,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
   let confirmResult = true;
   let confirmMessages: string[] = [];
   let selectValues: Record<string, string> = {};
+  let promoteResponse: Record<string, unknown> = { ok: true, promoted: { modules: 2, records: 2 }, skippedAlreadyTask: 0, blocked: [], batches: [], retries: 0, revision: 1, partial: false };
   let candidate = candidateFixture ? structuredClone(candidateFixture) : null;
   let modalClick: Function | null = null;
   let nextFormValues: Record<string, string> = {};
@@ -102,8 +103,8 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
       if (channel === 'cognition.ontology.history.get') return { ok: true, history: [] };
       if (channel === 'recall.candidates.save') return { ok: true, candidate: { id: 'candidate-1' } };
       if (channel === 'recall.candidates.read') return candidate ? { ok: true, candidate: structuredClone(candidate) } : { ok: false, error: 'candidate unavailable' };
-      if (channel === 'cognition.ontology.access.preview') return { ok: true, closure: ['private-module'], modules: [{ id: 'private-module', name: '私密本体' }], counts: { modules: 1, records: 2, byKind: { module: 1, definition: 0, entity: 1, assertion: 1, rule: 0, reference: 0 } }, blocked: [] };
-      if (channel === 'cognition.ontology.access.promote') return { ok: true, promoted: { modules: 1, records: 2 }, skippedAlreadyTask: 0, blocked: [], batches: [], retries: 0, revision: doc.revision + 1, partial: false };
+      if (channel === 'cognition.ontology.access.preview') return { ok: true, closure: ['private-module', 'ref-private-module'], modules: [{ id: 'private-module', name: '私密本体' }, { id: 'ref-private-module', name: '引用本体' }], counts: { modules: 2, records: 2, byKind: { module: 2, definition: 0, entity: 1, assertion: 1, rule: 0, reference: 0 } }, blocked: [] };
+      if (channel === 'cognition.ontology.access.promote') return { ...promoteResponse };
       throw new Error(`unexpected channel ${channel}`);
     } },
     uiButton(options: any) {
@@ -175,6 +176,7 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
   vm.runInNewContext(source, context, { filename: file });
   return { context, container, calls, graphMounts, graphUpdates, buttonCalls, toasts, module, doc, confirmMessages, failNextGraph() { failNextGraph = true; }, setFormValues(values: Record<string, string>) { nextFormValues = values; },
     setSelectValues(values: Record<string, string>) { selectValues = values; },
+    setPromoteResponse(value: Record<string, unknown>) { promoteResponse = value; },
     setConfirmResult(value: boolean) { confirmResult = value; },
     releaseSnapshot() { releaseSnapshot?.(); },
     dispatchWindowEvent(type: string) { root.dispatchEvent({ type }); },
@@ -800,6 +802,7 @@ describe('本体权限批量放开', () => {
 
     expect(f.confirmMessages.some(message => message.includes('私密本体') && message.includes('2'))).toBe(true);
     expect(f.calls.find(call => call.channel === 'cognition.ontology.access.preview')?.payload.moduleIds).toEqual(['private-module']);
+    // promote 只传所选模块：闭包由后端重算，前端透传整个闭包会撞 IPC 的 20 模块上限。
     expect(f.calls.find(call => call.channel === 'cognition.ontology.access.promote')?.payload.moduleIds).toEqual(['private-module']);
     expect(f.calls.some(call => call.channel === 'cognition.ontology.command.commit')).toBe(false);
     expect(f.toasts.some(toast => String(toast.message).includes('已放开'))).toBe(true);
@@ -809,6 +812,15 @@ describe('本体权限批量放开', () => {
     f.setConfirmResult(false);
     await f.saveDialog();
     expect(f.calls.some(call => call.channel === 'cognition.ontology.access.promote')).toBe(false);
+  });
+  it('部分失败时改报未完成且不关对话框，可再次保存重试', async () => {
+    const f = await openPrivateModule();
+    f.setPromoteResponse({ ok: true, promoted: { modules: 1, records: 0 }, skippedAlreadyTask: 0, blocked: [], batches: [{ commandId: 'ont-access-promo-x', revision: 1, changedIds: ['private-module'] }], retries: 0, revision: 1, partial: true, errorCode: 'unexpected' });
+    await f.saveDialog();
+    expect(f.toasts.some(toast => toast.options?.variant === 'success')).toBe(false);
+    expect(f.toasts.some(toast => String(toast.message).includes('未全部完成') && toast.options?.variant === 'error')).toBe(true);
+    await f.saveDialog();
+    expect(f.calls.filter(call => call.channel === 'cognition.ontology.access.promote')).toHaveLength(2);
   });
 });
 
