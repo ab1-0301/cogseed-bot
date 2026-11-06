@@ -1,4 +1,5 @@
 import { changeOntologyModuleLifecycle, commitOntologyCommand, previewOntologyCommand, readOntologyView, archiveOntologyHistory } from '../features/cognition/ontology/service';
+import { previewOntologyAccessPromotion, promoteOntologyAccess } from '../features/cognition/ontology/access-promotion';
 import { editOntologyDocument } from '../features/cognition/ontology/document-edit';
 import { buildOntologyExport } from '../features/cognition/ontology/export';
 import { listOntologyUsageReceipts } from '../features/cognition/ontology/usage-receipt';
@@ -57,6 +58,10 @@ function ontologyId(value: unknown, field: string): string {
 function ontologyText(value: unknown, field: string, max = 500): string {
   if (typeof value !== 'string' || value.trim().length > max) throw new OntologyError('invalid_input', `invalid ${field}`);
   return value.trim();
+}
+function ontologyModuleIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 20) throw new OntologyError('invalid_input', 'invalid ontology module selection');
+  return [...new Set(value.map(id => ontologyId(id, 'ontology module id')))];
 }
 
 function ontologyRevision(value: unknown): number {
@@ -129,6 +134,8 @@ export const invokeHandlers = {
       changes: outcome.receipt.changedIds.map(id => outcome.document.records[id]) };
   },
   'cognition.ontology.command.commit': async (payload: Payload, ctx: IpcContext) => commitOntologyCommand(ctx.userId, payload.command),
+  'cognition.ontology.access.preview': async (payload: Payload, ctx: IpcContext) => previewOntologyAccessPromotion(ctx.userId, ontologyModuleIds(payload.moduleIds)),
+  'cognition.ontology.access.promote': async (payload: Payload, ctx: IpcContext) => promoteOntologyAccess(ctx.userId, ontologyModuleIds(payload.moduleIds)),
   'cognition.ontology.export': async (payload: Payload, ctx: IpcContext) => {
     const moduleId = payload.moduleId !== undefined ? ontologyId(payload.moduleId, 'ontology module id') : undefined;
     const { json, bytes } = await buildOntologyExport(ctx.userId, moduleId);

@@ -9,10 +9,12 @@ import { localCalendarDay } from './calendar-day';
 import { inferOntologyTaskKind } from './task-kind';
 import {
   runOntologyTaskQuery,
+  summarizeOntologyScopeExclusion,
   type OntologyQueryFactRow,
   type OntologyQueryRuleRow,
   type OntologyTaskQueryLimits,
   type OntologyTaskQueryResult,
+  type OntologyTaskScopeExcluded,
 } from './task-query';
 import { ontologyModuleVisibleToTask } from './query';
 import type { OntologySourceContext } from './source-admission';
@@ -60,6 +62,7 @@ export interface TaskOntologyContextResult {
   ambiguousMentions: string[];
   omitted: TaskOntologyOmitted[];
   truncated: OntologyTaskQueryResult['truncated'];
+  scopeExcluded?: OntologyTaskScopeExcluded;
   complete: boolean;
   errorCode?: string;
 }
@@ -390,7 +393,12 @@ export async function buildTaskOntologyContext(input: TaskOntologyContextInput):
       ...(extraction.ambiguous.length ? [{ reason: 'ambiguous_mention' as const, count: extraction.ambiguous.length }] : []),
       ...(extraction.overflow ? [{ reason: 'budget_mentions' as const, count: extraction.overflow }] : []),
     ];
-    if (!queries.length) return emptyResult(extractionOmitted, extraction, extractionOmitted.length === 0);
+    if (!queries.length) {
+      return {
+        ...emptyResult(extractionOmitted, extraction, extractionOmitted.length === 0),
+        scopeExcluded: summarizeOntologyScopeExclusion(doc, input.context),
+      };
+    }
 
     const effectiveTaskKind = input.taskKind
       || inferOntologyTaskKind(input.purpose || input.context?.purpose)
@@ -428,6 +436,7 @@ export async function buildTaskOntologyContext(input: TaskOntologyContextInput):
       ambiguousMentions: extraction.ambiguous,
       omitted: rendered.omitted,
       truncated: rendered.truncated,
+      scopeExcluded: result.scopeExcluded,
       complete: rendered.complete,
     };
   } catch (error) {

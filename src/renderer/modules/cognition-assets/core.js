@@ -1482,8 +1482,9 @@
 
   /* ────────────────────────── 路由 ────────────────────────── */
 
-  // 认知树暂不开放，默认进入「我的认知」。
+  // 认知树以灰色占位页签保留（disabled，不可进入），默认落地「我的认知」。
   const TABS = [
+    { id: 'tree', titleKey: 'cognition.tab_tree', title: '认知树', disabled: true },
     // 四个并列入口：本体与我的认知是并列知识层，认知生长是两者共用的形成流程。
     { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' },
     { id: 'overview', titleKey: 'cognition.tab_overview', title: '我的认知' },

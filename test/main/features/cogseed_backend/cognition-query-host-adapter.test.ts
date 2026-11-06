@@ -285,6 +285,7 @@ describe('cognition query host adapter — transport bounding', () => {
     truncated: { facts: 0, uncertainFacts: 0, rules: 0, modules: 0, records: 0 },
     queryScope: 'task_topic_search_not_inventory',
     sourceCoverage: { complete: true },
+    scopeExcluded: { ownerOnly: { modules: 0, records: 0 }, otherScope: { modules: 0, records: 0 } },
     useBoundary: '',
     readRefs: [],
     ...overrides,

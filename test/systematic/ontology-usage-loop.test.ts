@@ -36,10 +36,10 @@ afterEach(async () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-async function seedOntology(): Promise<void> {
+async function seedOntology(access: 'task' | 'owner_only' = 'task'): Promise<void> {
   const { commitOntologyCommand } = await import('../../src/main/features/cognition/ontology/service');
   const create = (recordId: string, record: Record<string, unknown>) => ({
-    intent: 'create' as const, recordId, record, sourceLabel: '甲项目评审会合成数据',
+    intent: 'create' as const, recordId, record: { access, ...record }, sourceLabel: '甲项目评审会合成数据',
   });
   await commitOntologyCommand(uid, {
     commandId: 'seed-jia-review',
@@ -244,5 +244,43 @@ describe('ontology evidence → candidate → confirmation → next turn', () =>
     expect(context.promptBlock).not.toContain('评审结束前确认负责人、期限和行动项');
     const ontology = await import('../../src/main/features/cognition/ontology/service');
     expect(ontology.readOntologyDocument(uid).revision).toBe(1);
+  });
+
+  it('promotes a private module and the next turn injects and cites it', async () => {
+    await seedOntology('owner_only');
+    const { buildTaskOntologyContext } = await import('../../src/main/features/cognition/ontology/task-context');
+    const before = await buildTaskOntologyContext({
+      userId: uid, taskText: '准备甲项目评审会', context: { projectId }, purpose: 'review', taskKind: 'review',
+    });
+    expect(before.promptBlock).toBe('');
+    expect(before.scopeExcluded?.ownerOnly.modules).toBe(1);
+
+    const { promoteOntologyAccess } = await import('../../src/main/features/cognition/ontology/access-promotion');
+    const promotion = await promoteOntologyAccess(uid, [moduleId]);
+    expect(promotion.partial).toBe(false);
+    expect(promotion.promoted.modules).toBe(1);
+    expect(promotion.batches).toHaveLength(1);
+
+    const after = await buildTaskOntologyContext({
+      userId: uid, taskText: '准备甲项目评审会', context: { projectId }, purpose: 'review', taskKind: 'review',
+    });
+    expect(after.promptBlock, after.promptBlock).toContain(`[[ontology:${moduleId}/${ruleId}@2]]`);
+    const { recordOntologyQueryReadReceipt, listOntologyQueryReadReceipts } =
+      await import('../../src/main/features/cognition/ontology/query-receipt');
+    const read = await recordOntologyQueryReadReceipt(uid, 'turn-promoted', after.readRefs);
+    expect(read).toBeTruthy();
+    const receipts = await listOntologyQueryReadReceipts(uid, 'turn-promoted');
+    expect(receipts[0].recordRefs).toContainEqual(expect.objectContaining({
+      moduleId, recordId: ruleId, recordVersion: 2,
+    }));
+
+    const { finalizeOntologyUsageCitations, listOntologyUsageReceipts } =
+      await import('../../src/main/features/cognition/ontology/usage-receipt');
+    const citation = `[[ontology:${moduleId}/${ruleId}@2]]`;
+    const usage = await finalizeOntologyUsageCitations(uid, {
+      taskRunId: 'turn-promoted', messageId: 'msg-promoted', finalText: `按规则执行：${citation}`,
+    });
+    expect(usage).toHaveLength(1);
+    expect(await listOntologyUsageReceipts(uid, 'turn-promoted')).toHaveLength(1);
   });
 });
