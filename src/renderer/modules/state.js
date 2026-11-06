@@ -187,9 +187,12 @@ function startPolling(cid) {
         ? data.conversation.processing === true
         : isGroupConversationBusy(cid);
 
-      if (data.conversation?.processing === false && unconfirmedConversationStops.delete(cid)) {
+      if (unconfirmedConversationStops.has(cid)) {
         // An explicit idle response repairs a failed stop, including an empty
-        // transcript. Local timers and observation-stream closure cannot.
+        // transcript. A reply or missing runtime field cannot acknowledge it
+        // or close the only recovery poll after an observation stream ends.
+        if (data.conversation?.processing !== false) return;
+        unconfirmedConversationStops.delete(cid);
         stopPolling(cid);
         _onPolledResponse(cid, last || '');
         return;

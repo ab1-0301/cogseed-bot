@@ -16853,7 +16853,8 @@ function _finishStreamingMsg(cid) {
   _lastGroupWorkEventAt.delete(cid);
   _groupEventDedupe.delete(cid);
   pendingConvs.delete(cid);
-  if (isGroupConversationBusy(cid)) startPolling(cid);
+  // Observation-stream completion is not a failed stop's idle receipt.
+  if (isGroupConversationBusy(cid) || unconfirmedConversationStops.has(cid)) startPolling(cid);
   else stopPolling(cid);
   _updateConvSidebarBadge(cid, false);
   // Settle any actor placeholder that streaming created but `message`
@@ -19609,7 +19610,8 @@ function _resolveConvReply(cid, text, isError) {
   _stopRuntimeActorRecovery(cid);
   pendingConvs.delete(cid);
   setGroupConversationBusy(cid, false);
-  stopPolling(cid);
+  if (unconfirmedConversationStops.has(cid)) startPolling(cid);
+  else stopPolling(cid);
   _updateConvSidebarBadge(cid, false);
 
   const el = state?.loadingEl;

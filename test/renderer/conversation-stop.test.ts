@@ -39,6 +39,7 @@ function stopHarness() {
   }
   context.realUpdateConvSendUI = context._updateConvSendUI;
   context.realStartPolling = context.startPolling;
+  context.realStopPolling = context.stopPolling;
   Object.assign(context, {
     _cleanupSlowSwitchForCid() {}, _stopRuntimeActorRecovery() {},
     _stopGroupEventObserver() {}, _clearBackgroundGroupEvents() {},
@@ -129,6 +130,43 @@ describe('conversation stop acknowledgement', () => {
     await Promise.resolve();
     expect(h.context.isConvPending('c1')).toBe(true);
     expect(h.sent).not.toHaveBeenCalled();
+  });
+
+  it.each(['stream', 'reply'])('keeps failed-stop recovery alive when a resumed %s finishes before authoritative idle', async (completion) => {
+    const h = stopHarness();
+    h.context.startPolling = h.context.realStartPolling;
+    h.context.stopPolling = h.context.realStopPolling;
+    const stopping = h.context.abortConvStream('c1');
+    h.response.resolve({ ok: false, json: async () => ({ ok: false }) });
+    await stopping;
+    expect(h.pollCallbacks.size).toBe(1);
+    // Reopening a running conversation reconstructs its observer; its final
+    // event clears the ordinary busy bit before observation-stream cleanup.
+    h.run("pendingConvs.set('c1', {controller: {}, loadingEl: null}); setGroupConversationBusy('c1', false)");
+    if (completion === 'stream') h.context._finishStreamingMsg('c1');
+    else h.context._resolveConvReply('c1', 'finished', false);
+    await Promise.resolve();
+    expect(h.pollCallbacks.size).toBe(1);
+    expect(h.context.isConvPending('c1')).toBe(true);
+    expect(h.sent).not.toHaveBeenCalled();
+    h.context.loadConversationHistory.mockClear();
+    // A persisted reply without an explicit processing=false is not a stop
+    // receipt. It must not shut down the sole remaining recovery observer.
+    h.apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true,
+      history: [{ id: 'result', from: 'agent-a', text: 'finished' }], conversation: {},
+    }) });
+    await [...h.pollCallbacks.values()][0]();
+    expect(h.pollCallbacks.size).toBe(1);
+    expect(h.context.loadConversationHistory).not.toHaveBeenCalled();
+    expect(h.context.isConvPending('c1')).toBe(true);
+    h.apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true,
+      history: [], conversation: { processing: false },
+    }) });
+    await [...h.pollCallbacks.values()][0]();
+    expect(h.pollCallbacks.size).toBe(0);
+    expect(h.context.isConvPending('c1')).toBe(false);
+    await h.context._dispatchNextQueued('c1');
+    expect(h.sent).toHaveBeenCalledTimes(1);
   });
 
   it('does not carry a stopping button lock into another running conversation', async () => {
