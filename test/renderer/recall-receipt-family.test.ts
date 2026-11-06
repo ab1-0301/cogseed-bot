@@ -199,10 +199,18 @@ describe('对话内「本轮资产检索与带入状态」卡（引用卡＋投�
     expect(collapsed).toContain('.chat-recall-citations.is-collapsed .chat-recall-projection-omitted {');
     expect(collapsed).toContain('display: none;');
     expect(cssBlock('.chat-recall-feedback-actions')).toContain('align-items: center;');
-    // 备注句（回退备注/合并态状态说明）用 auto margin 右让位；计数上移内联在标题右侧。
+    // 备注句（回退备注/合并态状态说明）用 auto margin 右让位；计数在头部行
+    // 右侧、紧邻折叠箭头（三轮挪出标题：头部 flex 子元素顶对齐 +1px，与
+    // 图标/箭头同一行，间距由头部 8px gap 负责，不再用 margin-left）。
     expect(cssBlock('.chat-recall-citations-note')).toContain('margin-left: auto;');
-    expect(cssBlock('.chat-recall-citations-count')).toContain('margin-left: 6px;');
+    const count = cssBlock('.chat-recall-citations-count');
+    expect(count).toContain('flex: 0 0 auto;');
+    expect(count).toContain('margin-top: 1px;');
+    expect(count).not.toContain('margin-left');
     expect(cardSource).toContain('chat-recall-citations-count');
     expect(cardSource).toContain('chat-recall-citations-note');
+    // 折叠态头部下方无内容，head margin 收零（上下收窄）；展开态保留 8px 分隔。
+    const collapsedHead = cssBlock('.chat-recall-citations.is-collapsed .chat-recall-citations-head');
+    expect(collapsedHead).toContain('margin-bottom: 0;');
   });
 });

@@ -261,8 +261,9 @@
    * 投影数据是异步拉取的，补全靠整体替换 host.innerHTML——反馈与投影操作的
    * 事件因此全部走委托（mountRecallProjectionCard 与 conversation.js 的
    * _hydrateRecallCitations 各自委托一次），不怕整卡重画。
-   * 布局（2026-09-29 二轮；2026-11-06 收敛）：计数内联在标题右侧；合并态的
-   * 状态说明句挪到尾行、撤销左侧；头部即折叠热区（role=button），默认收起。
+   * 布局（2026-09-29 二轮；2026-11-06 三轮）：计数在头部行右侧、紧邻折叠
+   * 箭头；合并态的状态说明句挪到尾行、撤销左侧；头部即折叠热区（role=button），
+   * 默认收起，折叠态 head margin 收零（上下收窄）。
    * 「注入≠采用」说明句已整体下线（卡尾长句与头部副标题都删，本地产品拍板）。
    */
   function _memoryCardInnerHtml(card, userPinned, omissions, citations, feedbackAssetIds, collapsed = true, fallback) {
@@ -336,10 +337,11 @@
     return `<div class="chat-recall-citations-head" role="button" tabindex="0" aria-expanded="${collapsed ? 'false' : 'true'}">
         ${_headIconHtml('brain-circuit', 'chat-recall-citations-icon')}
         <div class="chat-recall-citations-title">
-          <strong>${_escape(_label('chat.recall.memory_card_title', card ? '本轮资产检索与带入状态' : '本轮带入上下文的资产'))}${summaryLine ? `<span class="chat-recall-citations-count">${_escape(summaryLine)}</span>` : ''}</strong>
+          <strong>${_escape(_label('chat.recall.memory_card_title', card ? '本轮资产检索与带入状态' : '本轮带入上下文的资产'))}</strong>
         </div>
         ${badge ? `<span class="chat-recall-projection-badge">${_escape(badge)}</span>` : ''}
         ${statusLabel ? `<span class="chat-recall-projection-status">${_escape(statusLabel)}</span>` : ''}
+        ${summaryLine ? `<span class="chat-recall-citations-count">${_escape(summaryLine)}</span>` : ''}
         ${_toggleIconHtml()}
       </div>
       ${rows.length ? `<div class="chat-recall-citation-list">${rows.join('')}</div>` : ''}

@@ -23534,9 +23534,10 @@ body:has(#panel-settings.active) .main-top-actions {
 .chat-recall-citations.is-feedback-sent .chat-recall-feedback-btn { opacity: 0.55; pointer-events: none; }
 
 /* 折叠（2026-09-29 二轮）：头部即点击热区（cursor/悬停反馈在这层），箭头只是
-   指示图标（aria-hidden）；点击收起/展开引用明细（列表＋省略块），尾部反馈、
-   提示句与撤销保持可见。状态记在宿主 dataset，整卡重画不丢；展开时箭头朝上
-   （点它收起），收起时朝下。计数上移内联在标题右侧。 */
+   指示图标（aria-hidden）；点击收起/展开引用明细（列表＋省略块），合并态尾部
+   反馈与撤销保持可见。状态记在宿主 dataset，整卡重画不丢；展开时箭头朝上
+   （点它收起），收起时朝下。计数在头部行右侧、紧邻折叠箭头（三轮挪出标题），
+   折叠态 head margin 收零（头部下方无内容，上下收窄）。 */
 .chat-recall-citations-head { cursor: pointer; user-select: none; }
 .chat-recall-citations .chat-recall-toggle {
   display: inline-flex;
@@ -23547,8 +23548,11 @@ body:has(#panel-settings.active) .main-top-actions {
 }
 .chat-recall-citations-head:hover .chat-recall-toggle { color: var(--primary); }
 .chat-recall-citations .chat-recall-toggle .ui-icon { transform: rotate(180deg); }
+/* 计数（2026-11-06 三轮）：从标题内联挪到头部行右侧、紧邻折叠箭头；
+   头部 flex 的 8px gap 负责间距，不再用 margin-left。 */
 .chat-recall-citations-count {
-  margin-left: 6px;
+  flex: 0 0 auto;
+  margin-top: 1px;
   color: var(--muted);
   font-size: var(--font-size-1);
   font-weight: var(--font-weight-regular);
@@ -23557,6 +23561,7 @@ body:has(#panel-settings.active) .main-top-actions {
 .chat-recall-citations.is-collapsed .chat-recall-projection-omitted {
   display: none;
 }
+.chat-recall-citations.is-collapsed .chat-recall-citations-head { margin-bottom: 0; }
 .chat-recall-citations.is-collapsed .chat-recall-toggle .ui-icon { transform: none; }
 
 /* 教学卡样式已删：教学回执并入保存回执卡
