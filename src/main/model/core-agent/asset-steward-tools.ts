@@ -405,6 +405,19 @@ function createReadAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool {
       } catch (error) {
         return { content: error instanceof Error ? error.message : t('cognition.read.source_unavailable'), isError: true };
       }
+      // Task-eligibility no longer withholds bodies, but a deleted or rewritten
+      // evidence source is a fact about the record itself: its body must not
+      // surface after the source it cites has vanished.
+      if ((await runtimeBlockReasons(opts, asset)).includes('source_unavailable')) {
+        return {
+          content: [
+            `[asset:${assetId}] ${asset.title || '(无标题)'}：当前不可读出正文。`,
+            `状态：${statusText(asset.status)}`,
+            `依据来源已失效（被删除或原文已变化）——这是来源状态事实，不是"资产不存在"。`,
+          ].join('\n'),
+          isError: true,
+        };
+      }
 
       if (input.contentCursor !== undefined) {
         if (input.chunk !== undefined) return { content: t('cognition.read.invalid_cursor'), isError: true };

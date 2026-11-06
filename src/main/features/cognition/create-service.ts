@@ -49,7 +49,9 @@ const schema = z.object({ target: z.enum(['cognition', 'ontology', 'joint']),
   expectedOntologyRevision: z.number().int().nonnegative().optional(), mode: z.enum(['apply_if_authorized', 'propose']).optional(), reason: text(1000),
 }).strict();
 const list = (values?: readonly string[]) => values?.length ? values.map(value => `• ${value}`).join('\n') : t('cognition.edit.none');
-const fail = (code: ConstructorParameters<typeof OntologyError>[0], key: string): never => { throw new OntologyError(code, t(key)); };
+const fail = (code: ConstructorParameters<typeof OntologyError>[0], key: string, details?: Record<string, unknown>): never => {
+  throw new OntologyError(code, t(key), details);
+};
 function requireCreateIntent(host: CognitionEditHost, previewOnly: boolean): void {
   if (!host.cid || !host.turnId || !host.sourceMessageId || host.sourceMessageFromUser !== true || !host.taskText?.trim())
     fail('not_authorized', 'cognition.create.user_instruction_required');
@@ -173,7 +175,11 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
   const host = { ...context, userId };
   assertCognitionManagementActive(host);
   const parsed = schema.safeParse(raw);
-  if (!parsed.success) fail('invalid_input', 'cognition.create.invalid_input');
+  if (!parsed.success) fail('invalid_input', 'cognition.create.invalid_input', { issues:
+    parsed.error.issues.slice(0, 16).map(issue => ({
+      path: String(issue.path.join('.') || 'input').slice(0, 300),
+      message: String(issue.message).slice(0, 400),
+    })) });
   const input = parsed.data as CognitionCreateInput;
   requireCreateIntent(host, input.mode === 'propose');
   if (input.target === 'ontology' ? !input.explanation || !!input.cognition || !input.ontologyChanges
@@ -220,7 +226,17 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
       refs: normalizeAbilityAssetOntologyRefs(input.ontologyChanges.refs || []) }, 'statement' in body ? body.statement : body.description,
       new Date().toISOString(), input.target === 'ontology' ? 'ontology' : 'cognition');
     plan = validateOntologyFormationScope(userId, doc, plan, normalizedPolicy);
-    if (!plan || plan.blockedReasons.length) fail('formation_blocked', 'cognition.create.invalid_ontology');
+    if (!plan || plan.blockedReasons.length) {
+      // The same issues shape as invalid_input: a caller must be able to
+      // self-correct from one blocked response instead of probing blind.
+      const details = plan?.blockedDetails?.length ? plan.blockedDetails : plan?.blockedReasons.map(code => ({ code }));
+      const issues = (details ?? [{ code: 'invalid_ontology_proposal', message: '提案解析失败（结构不完整）' }] as const)
+        .slice(0, 32).map((row: { code: string; message?: string }) => ({
+          path: ('ontologyChanges.' + row.code).slice(0, 300),
+          message: String(row.message || row.code).slice(0, 400),
+        }));
+      fail('formation_blocked', 'cognition.create.invalid_ontology', { issues });
+    }
     plan = bindOntologyFormationPlan(candidateId, plan);
   }
   const prepared: SaveRecallCandidateInput = { proposalTarget: input.target, rawStatement: true,

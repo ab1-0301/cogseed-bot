@@ -14,10 +14,12 @@ import { tokenize } from '../search/tokenize';
 import { ontologyScopeViolations as scopeViolations } from '../cognition/ontology/cognition-scope';
 import { ONTOLOGY_RULE_SEMANTICS } from './ontology-rule-semantics';
 
+export interface OntologyBlockedDetail { code: string; message?: string }
 export interface OntologyFormationPlan {
   schemaVersion: 1; ownerId?: string; candidateId: string; baselineRevision: number; commandId: string;
   actions: OntologyAction[]; refs: CanonicalAbilityAssetOntologyRef[];
   requiresTReview: boolean; blockedReasons: string[]; reason: string; evidence: string[];
+  blockedDetails?: OntologyBlockedDetail[];
   previewChanges: Array<{ intent: string; recordId: string; box: 'T' | 'R' | 'A'; before?: OntologyRecord; after: OntologyRecord }>;
   effectiveFrom?: string;
 }
@@ -235,7 +237,11 @@ export function parseOntologyFormationProposal(doc: OntologyDocument, candidateI
   assertSafeFormationPersistence(raw);
   validateOntologyId(candidateId);
   const plan: OntologyFormationPlan = { schemaVersion: 1, ownerId: doc.ownerId, candidateId, baselineRevision: doc.revision, commandId: '', actions: [], refs: [],
-    requiresTReview: false, blockedReasons: [], reason: '', evidence: [], previewChanges: [] };
+    requiresTReview: false, blockedReasons: [], reason: '', evidence: [], blockedDetails: [], previewChanges: [] };
+  const blocked = (code: string, message?: string): void => {
+    plan.blockedReasons.push(code);
+    plan.blockedDetails!.push({ code, ...(message ? { message: message.slice(0, 400) } : {}) });
+  };
   try {
     const proposal = proposalSchema.parse(raw);
     plan.reason = proposal.reason; plan.evidence = proposal.evidence;
@@ -284,10 +290,10 @@ export function parseOntologyFormationProposal(doc: OntologyDocument, candidateI
       if (row.after.kind === 'entity' && row.after.identityStatus === 'confirmed'
         && (!row.before || row.before.kind !== 'entity' || row.before.identityStatus !== 'confirmed' || identityEdit)) {
         const evidence = proposal.identityEvidence.find(item => item.recordId === row.after.id);
-        if (!evidence || evidence.evidence.some(id => !proposal.evidence.includes(id))) plan.blockedReasons.push('identity_evidence_required:' + row.after.id);
+        if (!evidence || evidence.evidence.some(id => !proposal.evidence.includes(id))) blocked('identity_evidence_required:' + row.after.id, 'confirmed 实体需要 identityEvidence（其 evidence 需出现在 proposal.evidence 中）: ' + row.after.id);
       }
       if (row.after.certainty === 'inferred' || row.after.certainty === 'unknown'
-        || (row.after.kind === 'entity' && row.after.identityStatus === 'unresolved')) plan.blockedReasons.push('uncertain_ontology:' + row.after.id);
+        || (row.after.kind === 'entity' && row.after.identityStatus === 'unresolved')) blocked('uncertain_ontology:' + row.after.id, '提案包含不确定条目（certainty 非 confirmed 或实体身份未确认）: ' + row.after.id);
     }
     for (const ref of plan.refs) {
       const record = preview.records[ref.recordId], module = preview.records[ref.moduleId];
@@ -301,11 +307,16 @@ export function parseOntologyFormationProposal(doc: OntologyDocument, candidateI
     }
     // Every proposed rule needs one cognition body binding, preventing parallel editable copies.
     for (const row of plan.previewChanges) if (target === 'cognition' && row.after.kind === 'rule' && row.after.status === 'active'
-      && !plan.refs.some(ref => ref.recordId === row.after.id && ref.sharedBody)) plan.blockedReasons.push('shared_rule_reference_required:' + row.after.id);
+      && !plan.refs.some(ref => ref.recordId === row.after.id && ref.sharedBody)) blocked('shared_rule_reference_required:' + row.after.id, '新建规则需要一条 sharedBody 引用绑定认知正文: ' + row.after.id);
     const effective = plan.actions.find(action => action.intent === 'change');
     if (effective?.intent === 'change') plan.effectiveFrom = effective.effectiveFrom;
   } catch (error) {
-    plan.blockedReasons.push(error instanceof OntologyError ? error.code : 'invalid_ontology_proposal');
+    // blockedReasons stays a flat `code[:recordId]` list for existing consumers;
+    // blockedDetails carries the human/machine-readable cause for the caller.
+    if (error instanceof OntologyError) blocked(error.code, error.message);
+    else if (error instanceof z.ZodError) blocked('invalid_ontology_proposal',
+      error.issues.slice(0, 8).map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; '));
+    else blocked('invalid_ontology_proposal', error instanceof Error ? error.message : String(error));
   }
   if (!plan.commandId) plan.commandId = commandId(candidateId, raw);
   return plan;
@@ -321,6 +332,8 @@ export function normalizeOntologyFormationPlan(userId: string, candidateId: stri
   if (plan.schemaVersion !== 1 || (plan.ownerId !== undefined && plan.ownerId !== userId) || plan.candidateId !== candidateId || !Number.isSafeInteger(plan.baselineRevision) || plan.baselineRevision < 0
     || !Array.isArray(plan.actions) || plan.actions.length > 50 || !Array.isArray(plan.refs)
     || !Array.isArray(plan.previewChanges) || !Array.isArray(plan.blockedReasons) || plan.blockedReasons.some(item => typeof item !== 'string')
+    || (plan.blockedDetails !== undefined && (!Array.isArray(plan.blockedDetails) || plan.blockedDetails.some(item => !item || typeof item !== 'object'
+      || typeof item.code !== 'string' || item.message !== undefined && typeof item.message !== 'string')))
     || typeof plan.reason !== 'string' || !Array.isArray(plan.evidence) || plan.evidence.some(item => typeof item !== 'string'))
     throw new Error('malformed ontology formation plan');
   validateOntologyId(plan.commandId);
