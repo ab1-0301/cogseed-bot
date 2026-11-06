@@ -76,6 +76,31 @@ function requireRequestedCreationTarget(host: CognitionEditHost, input: Cognitio
   if (input.target !== 'joint' && newCognition && sharedBody && ontology && !denySharedBody)
     throw new OntologyError('not_authorized', t('cognition.create.joint_required'), { requiredTarget: 'joint' });
 }
+/** Cross-field target requirements are not expressible in the top-level Zod
+ * shape; report the same path/message issues so the model can self-correct. */
+function creationShapeIssues(input: CognitionCreateInput): Array<{ path: string; message: string }> {
+  const issues: Array<{ path: string; message: string }> = [];
+  const requireField = (field: 'cognition' | 'explanation' | 'ontologyChanges', message: string) => {
+    if (!input[field]) issues.push({ path: field, message });
+  };
+  const rejectField = (field: 'cognition' | 'explanation' | 'ontologyChanges', message: string) => {
+    if (input[field]) issues.push({ path: field, message });
+  };
+  if (input.target === 'ontology') {
+    requireField('explanation', 'target=ontology 需要完整 explanation');
+    rejectField('cognition', 'target=ontology 不接受 cognition');
+    requireField('ontologyChanges', 'target=ontology 需要 ontologyChanges');
+  } else if (input.target === 'cognition') {
+    requireField('cognition', 'target=cognition 需要完整 cognition');
+    rejectField('explanation', 'target=cognition 不接受 explanation');
+    rejectField('ontologyChanges', 'target=cognition 不接受 ontologyChanges');
+  } else {
+    requireField('cognition', 'target=joint 需要完整 cognition');
+    requireField('ontologyChanges', 'target=joint 需要 ontologyChanges');
+    rejectField('explanation', 'target=joint 不接受 explanation');
+  }
+  return issues;
+}
 /** Formation intentionally stores blocked plans and legacy parsing can infer a
  * discriminator. Explicit creation instead reports strict canonical structure
  * errors before any confirmation, without repairing the model's arguments. */
@@ -182,9 +207,8 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
     })) });
   const input = parsed.data as CognitionCreateInput;
   requireCreateIntent(host, input.mode === 'propose');
-  if (input.target === 'ontology' ? !input.explanation || !!input.cognition || !input.ontologyChanges
-    : !input.cognition || !!input.explanation || (input.target === 'joint' ? !input.ontologyChanges : !!input.ontologyChanges))
-    fail('invalid_input', 'cognition.create.invalid_input');
+  const shapeIssues = creationShapeIssues(input);
+  if (shapeIssues.length) fail('invalid_input', 'cognition.create.invalid_input', { issues: shapeIssues });
   const source = await readHumanInstructionSource(userId, host.cid!, host.sourceMessageId!);
   if (source.text.trim() !== host.taskText!.trim()) fail('not_authorized', 'cognition.create.user_instruction_required');
   requireRequestedCreationTarget(host, input);
@@ -229,8 +253,11 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
     if (!plan || plan.blockedReasons.length) {
       // The same issues shape as invalid_input: a caller must be able to
       // self-correct from one blocked response instead of probing blind.
-      const details = plan?.blockedDetails?.length ? plan.blockedDetails : plan?.blockedReasons.map(code => ({ code }));
-      const issues = (details ?? [{ code: 'invalid_ontology_proposal', message: '提案解析失败（结构不完整）' }] as const)
+      const detailRows = plan?.blockedDetails ?? [];
+      const detailedCodes = new Set(detailRows.map(row => row.code));
+      const missingReasons = (plan?.blockedReasons ?? []).filter(code => !detailedCodes.has(code)).map(code => ({ code }));
+      const rows = [...detailRows, ...missingReasons];
+      const issues = (rows.length ? rows : [{ code: 'invalid_ontology_proposal', message: '提案解析失败（结构不完整）' }])
         .slice(0, 32).map((row: { code: string; message?: string }) => ({
           path: ('ontologyChanges.' + row.code).slice(0, 300),
           message: String(row.message || row.code).slice(0, 400),

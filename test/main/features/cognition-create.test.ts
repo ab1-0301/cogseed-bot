@@ -401,4 +401,13 @@ describe('formation blocked issues transparency', () => {
     const issues = (error.details ?? {}).issues as Array<{ path: string; message: string }>;
     expect(issues.some(issue => issue.path === 'reason' && /Required/i.test(issue.message))).toBe(true);
   });
+
+  it('surfaces cross-field target issues with paths instead of a bare invalid_input', async () => {
+    const env = await setup(ontologyText);
+    const error = await env.editor.createCognition(uid, env.host,
+      { target: 'ontology', reason: '本人明确创建个人本体' }).catch(error => error);
+    expect(error).toMatchObject({ code: 'invalid_input' });
+    const issues = (error.details ?? {}).issues as Array<{ path: string; message: string }>;
+    expect(issues.map(issue => issue.path)).toEqual(expect.arrayContaining(['explanation', 'ontologyChanges']));
+  });
 });
