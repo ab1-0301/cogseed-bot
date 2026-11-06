@@ -17,11 +17,11 @@
 
 | # | 主题 | 决策 |
 |---|------|------|
-| D1 | Rail 入口 | 原侧栏全部一级菜单进 rail，顺序：任务、工作空间、知识库、认知资产、自动化、连接、运行中心。搜索**不进** rail（保留侧栏顶部工具区 + Cmd/Ctrl+K）。运行中心从隐藏态转为常驻。 |
+| D1 | Rail 入口 | 原侧栏全部一级菜单进 rail；2026-11-06 用户明确要求将通讯录提升为一级导航。当前 8 个入口顺序：任务、通讯录、工作空间、知识库、认知资产、自动化、连接、运行中心。搜索**不进** rail（保留侧栏顶部工具区 + Cmd/Ctrl+K）。运行中心从隐藏态转为常驻。 |
 | D2 | Rail 形态 | 只放图标，悬停 tooltip（`title` + `aria-label`，走 i18n）。不放 Logo。底部头像。 |
 | D3 | 设置 | 收进头像菜单（现状不变）。进入设置时 rail 不高亮任何模块，侧栏承载设置分类，原页内 `settings-tabs` 迁入侧栏。 |
 | D4 | 任务模块 | 侧栏 = 「新建任务」按钮 + 会话列表。点 rail「任务」回到上次打开的任务；从未打开过则进入新建任务页。运行中角标从「新建任务」按钮移到 rail「任务」图标。 |
-| D5 | 各模块侧栏 | 任务：见 D4；知识库：原顶部导航（`kb-eco-topnav` 的分类）迁入侧栏，页标题/操作留主区；认知资产：原页签（`ca-tabs`）迁入侧栏；连接：原 5 个页签（智能体/MCP与工具/技能/资料库/IM）迁入侧栏；设置：见 D3。运行中心（2026-10-15 调整）：视图页签（任务 / 智能体 / 协作）迁入侧栏，「当前 / 历史」留在页面 header；工作空间、自动化：**无侧栏，主区占满**。市场页归连接模块。 |
+| D5 | 各模块侧栏 | 任务：见 D4；知识库：原顶部导航（`kb-eco-topnav` 的分类）迁入侧栏，页标题/操作留主区；认知资产：原页签（`ca-tabs`）迁入侧栏；连接：原 5 个页签（智能体/MCP与工具/技能/资料库/IM）迁入侧栏；设置：见 D3。运行中心（2026-10-15 调整）：视图页签（任务 / 智能体 / 协作）迁入侧栏，「当前 / 历史」留在页面 header；通讯录、工作空间、自动化：**无侧栏，主区占满**。通讯录入口不再属于任务侧栏。市场页归连接模块。 |
 | D6 | Tabs | 语义 A：仅表示「同一对象的不同视图」，沿用 `uiTabs`。「选对象/分类」进侧栏，不做多文档标签页。 |
 | D7 | 右侧栏 | 只保留会话页现有三个面板（运行上下文 / Markdown 抽屉 / 浏览器·旁问），不扩展到其他页面，不提升为外壳级组件。 |
 | D8 | 窗口装饰 | macOS 红绿灯固定落在 rail 顶部（rail 宽度容纳红绿灯），rail 顶部与侧栏顶部为拖拽区；不再需要侧栏收起后的 104px 恢复槽。Windows 保持原生 frame。 |
@@ -33,11 +33,11 @@
 
 ## 外壳契约
 
-- `body[data-shell-module]` 标记当前模块：`task | workspace | kb | recall | auto | connections | run-center | settings | other`。
+- `body[data-shell-module]` 标记当前模块：`task | contacts | workspace | kb | recall | auto | connections | run-center | settings | other`。
 - `body.shell-no-sidebar`：当前模块无侧栏（侧栏与外壳工具区都不显示）；`body.shell-sidebar-hidden`：模块有侧栏但被折叠，主区左上给「展开」入口留位。
 - 侧栏内每个模块一个宿主 `.sidebar-module[data-sidebar-for=<module>]`，同一时刻只显示当前模块那一个。
 - 模块渲染器把自己的导航写进对应宿主，不再写在主区里；事件绑定跟着节点走。
-- Rail 由共享 `uiAppRail(...)`（`modules/ui-app-rail.js`）渲染，按钮走 `uiIconButton(...)`；保留既有入口 id（`workspace-btn`、`kb-btn`、`recall-btn`、`auto-btn`、`connectors-btn`、`run-center-btn`），新增 `task-nav-btn`。
+- Rail 由共享 `uiAppRail(...)`（`modules/ui-app-rail.js`）渲染，按钮走 `uiIconButton(...)`；保留既有入口 id（`contacts-btn`、`workspace-btn`、`kb-btn`、`recall-btn`、`auto-btn`、`connectors-btn`、`run-center-btn`），新增 `task-nav-btn`。通讯录保持 `contacts` 路由、`contacts:open` 通知跳转及未处理申请角标。
 
 ## 非目标
 

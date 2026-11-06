@@ -1966,6 +1966,29 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     expect(stats.errors).toBe(0);
   });
 
+  it.each(['done', 'failed'])('does not wake Commander after a direct user Agent run ends: %s', async (outcome) => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const runStore = await import('../../../../src/main/features/group_chat/run_store');
+    const run = await runStore.createRun({
+      uid: TEST_UID, cid: TEST_CID,
+      submittedText: 'direct user request',
+      memberAgentIds: [AGENT_ID], mentionAgentIds: [AGENT_ID],
+    });
+    await bus.enqueue({
+      uid: TEST_UID, cid: TEST_CID, fromActorId: 'user',
+      text: `@${AGENT_NAME} ${outcome === 'failed' ? 'FORCED_AGENT_STREAM_THROW' : 'direct user request'}`,
+      runId: run!.run_id,
+    });
+    await waitForQuiescent(TEST_UID, TEST_CID);
+    const recorded = await runStore.readRun(TEST_UID, TEST_CID, run!.run_id);
+    expect(recorded?.actors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ agent_id: AGENT_ID, terminal: outcome }),
+    ]));
+    expect(recorded?.actor_report_enqueued).not.toBe(true);
+    expect(streamProbe.messages.some((message) => message.includes('汇总汇报'))).toBe(false);
+    expect(streamProbe.messages).toHaveLength(1);
+  });
+
   it('enqueues a commander degradation report when a dispatched agent stream throws', async () => {
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const state = await import('../../../../src/main/features/group_chat/state');

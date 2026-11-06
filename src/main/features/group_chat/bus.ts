@@ -3498,6 +3498,18 @@ async function _enqueueBody(
     }
   }
 
+  // Reporting belongs to an asynchronous parent dispatch, not merely to a run
+  // with completed Agents. Persist that ownership before Wake can start work.
+  // A direct user → Agent request must never summon Commander to repeat it.
+  if (params.runId && fromKind === 'commander' && params.dispatch === true
+    && to.some((recipientId) => !RESERVED_IDS.has(recipientId))) {
+    const { requestActorReport } = await import('./run_store');
+    const recorded = await requestActorReport(uid, cid, params.runId);
+    if (recorded?.status !== 'running' || recorded.actor_report_requested !== true) {
+      throw new Error(`collaboration report ownership unavailable: ${params.runId}`);
+    }
+  }
+
   // P3394 Wake Gate: a human mention is a dispatch intent, not implicit
   // permission to join the roster or start an Agent. Preserve the visible user
   // message, but route it to the human-only sink until an explicit approval

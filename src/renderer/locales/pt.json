@@ -528,6 +528,8 @@
   "chat.image_missing_placeholder": "Imagem ausente",
   "chat.input_placeholder": "Digite @ para escolher agentes, habilidades ou ativos",
   "chat.input_placeholder_queue": "Respondendo; Insira as filas da mensagem…",
+  "chat.stopping": "Parando…",
+  "chat.stop_failed": "Não foi possível confirmar que a tarefa parou. Verifique o estado e tente parar novamente.",
   "chat.interrupted": "Interrompido",
   "chat.lightbox_close_title": "Fechar",
   "chat.load_failed": "Falha no carregamento: {msg}",
