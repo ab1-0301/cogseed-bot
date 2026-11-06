@@ -264,7 +264,7 @@
    * 布局（2026-09-29 二轮；2026-11-06 三轮）：计数在头部行右侧、紧邻折叠
    * 箭头；合并态的状态说明句挪到尾行、撤销左侧；头部即折叠热区（role=button），
    * 默认收起，折叠态 head margin 收零（上下收窄）。
-   * 「注入≠采用」说明句已整体下线（卡尾长句与头部副标题都删，本地产品拍板）。
+   * 「注入≠采用」说明句已整体下线：卡尾长句与头部副标题都删，测试钉住不回流。
    */
   function _memoryCardInnerHtml(card, userPinned, omissions, citations, feedbackAssetIds, collapsed = true, fallback) {
     const sentAssets = feedbackAssetIds instanceof Set ? feedbackAssetIds : new Set();

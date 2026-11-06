@@ -128,7 +128,7 @@ describe('conversation Recall citations', () => {
     expect(html).toContain('>项目复盘规则</button>');
     // 运行回执只证明资产已进入模型上下文，不证明最终回答实际采用了它；
     // 口径由头部计数（折叠态也可见）承担，行内不再逐行重复；
-    // 「注入≠采用」说明句已整体下线（2026-11-06 拍板），不得回流。
+    // 「注入≠采用」说明句已整体下线（2026-11-06），不得回流。
     expect(html).toContain('已进入模型上下文 1 条');
     expect(html).toContain('<span>rule · project</span>');
     expect(html).not.toContain('进入模型上下文不代表最终回答实际采用');
