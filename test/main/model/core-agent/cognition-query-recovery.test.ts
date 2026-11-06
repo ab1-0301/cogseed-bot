@@ -101,15 +101,16 @@ describe('cognition query recovery', () => {
     expect(new Set(transcriptErrors.map(row => JSON.stringify(row))).size).toBe(1);
     expect(new Set(queryErrors.map(row => JSON.stringify(row))).size).toBe(1);
     expect(transcriptErrors[0].error).toBe('module outside task scope');
-    expect(queryErrors[0].recoveryHint).toContain('current task permissions');
+    expect(queryErrors[0].recoveryHint).toContain('current permissions');
   });
 
-  it('preserves task query validation and inventory authorization instead of turning errors into empty results', async () => {
+  it('preserves task query validation and an ungated paged overview instead of turning errors into empty results', async () => {
     const { query } = await setup();
-    for (const input of [{ query: 7 }, { query: {} }, { query: 'Synthetic Team', mode: ['task'] }])
+    for (const input of [{ query: 7 }, { query: {} }, { query: 'a'.repeat(201) }])
       failure(await query.execute(input), 'invalid_input');
-    const inventory = failure(await query.execute({ mode: 'inventory', limit: 50 }), 'inventory_intent_required');
-    expect(inventory.recoveryHint).toContain('explicit full-inventory instruction');
+    const overview = await query.execute({ limit: 50 });
+    expect(overview.isError).toBeUndefined();
+    expect(JSON.parse(overview.content)).toMatchObject({ mode: 'inventory', page: expect.any(Object), counts: expect.any(Object) });
     const normal = await query.execute({ query: 'Unmatched Synthetic Topic' });
     expect(normal.isError).toBeUndefined();
     expect(JSON.parse(normal.content)).toMatchObject({ modules: [], records: [], facts: [], sourceCoverage: { complete: true } });
