@@ -153,8 +153,9 @@ describe('对话内「本轮资产检索与带入状态」卡（引用卡＋投�
     expect(cardSource).toContain('chat-recall-citations-title');
     expect(cardSource.indexOf('chat-recall-citations-icon'))
       .toBeLessThan(cardSource.indexOf('chat-recall-citations-title'));
-    // conversation.js 只留同步入口委托，不再自带渲染实现
-    expect(conversationSource).toContain('window.recallMemoryCardHtml(citations)');
+    // conversation.js 只留同步入口委托，不再自带渲染实现（fallback 随
+    // 562ba47aa 进了签名，这里钉现签名，防止回退成旧两参形态）。
+    expect(conversationSource).toContain('window.recallMemoryCardHtml(citations, fallback)');
     expect(conversationSource).not.toContain('chat-recall-citations-icon');
     expect(styleSource).not.toContain('.chat-recall-citations-head > span:first-child');
   });
@@ -192,12 +193,13 @@ describe('对话内「本轮资产检索与带入状态」卡（引用卡＋投�
     expect(conversationSource).toContain('window.recallCardToggleCollapsed(host)');
     expect(conversationSource.indexOf("closest?.('.chat-recall-citations-head')"))
       .toBeLessThan(conversationSource.indexOf('[data-recall-feedback]'));
-    // 折叠只藏内容行（列表＋省略块），尾部反馈/提示句/撤销保持可见。
+    // 折叠只藏内容行（列表＋省略块）；合并态尾部反馈/撤销保持可见。纯引用
+    // 形态无尾行（2026-11-06 收敛：头部计数+副标题，卡尾长提示句已删）。
     const collapsed = cssBlock('.chat-recall-citations.is-collapsed .chat-recall-citation-list');
     expect(collapsed).toContain('.chat-recall-citations.is-collapsed .chat-recall-projection-omitted {');
     expect(collapsed).toContain('display: none;');
     expect(cssBlock('.chat-recall-feedback-actions')).toContain('align-items: center;');
-    // 提示句挪到撤销左侧（auto margin 独占中段）；计数上移内联在标题右侧。
+    // 备注句（回退备注/合并态状态说明）用 auto margin 右让位；计数上移内联在标题右侧。
     expect(cssBlock('.chat-recall-citations-note')).toContain('margin-left: auto;');
     expect(cssBlock('.chat-recall-citations-count')).toContain('margin-left: 6px;');
     expect(cardSource).toContain('chat-recall-citations-count');

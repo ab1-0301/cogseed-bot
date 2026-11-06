@@ -126,8 +126,10 @@ describe('conversation Recall citations', () => {
     expect(html).toContain('data-asset-citation="asset-1"');
     expect(html).toContain('chat-recall-citation-open');
     expect(html).toContain('>项目复盘规则</button>');
-    // 运行回执只证明资产已进入模型上下文，不证明最终回答实际采用了它。
-    expect(html).toContain('已进入模型上下文');
+    // 运行回执只证明资产已进入模型上下文，不证明最终回答实际采用了它；
+    // 这个口径由头部计数（折叠态也可见）+ 副标题常驻承担，行内不再逐行重复。
+    expect(html).toContain('已进入模型上下文 1 条');
+    expect(html).toContain('<span>rule · project</span>');
     expect(html).toContain('进入模型上下文不代表最终回答实际采用');
     expect(source).toContain("closest('[data-asset-citation]')");
     expect(source).toContain('window.openCognitionAssetById(assetId)');
@@ -149,10 +151,9 @@ describe('conversation Recall citations', () => {
     expect(pairs).toEqual([
       'asset-1:positive', 'asset-1:negative', 'asset-2:positive', 'asset-2:negative',
     ]);
-    // 卡尾反馈区只剩提示句/投影操作的位置，不再承载消息级按钮。
-    const footer = html.match(/<div class="chat-recall-feedback-actions">[\s\S]*?(<\/div>)\s*(<\/section>|$)/);
-    expect(footer).toBeTruthy();
-    expect(footer![0]).not.toContain('data-recall-feedback');
+    // 纯引用形态连尾行都不渲染（2026-11-06 收敛：原先空 div 的 border-top
+    // 会在卡底留悬空分隔线），卡尾不再承载任何消息级按钮。
+    expect(html).not.toContain('chat-recall-feedback-actions');
     // 逐行交互契约：conversation.js 侧按按钮自带的资产定向调用反馈通道。
     expect(source).toContain("const assetId = String(button.dataset.recallAssetId || '')");
     expect(source).toContain('recall.usage.feedback');
@@ -247,6 +248,8 @@ describe('conversation asset approval card (specs/008 US-406)', () => {
     expect(html).toContain('<section class="chat-recall-citations is-collapsed">');
     expect(html).toContain('已确认的关联内容的来源已不可用，本轮未带入，已改用自动检索。');
     expect(html).not.toContain('data-asset-citation');
+    // 0 条不出「带入 0 条」计数，未带入的原因交给回退备注讲。
+    expect(html).not.toContain('已进入模型上下文 0 条');
   });
 
   it('maps an unknown fallback code to the generic note without leaking the code', () => {
