@@ -140,6 +140,24 @@ describe('buildTaskOntologyContext', () => {
     expect(result.complete).toBe(false);
   });
 
+  it('signals scope-excluded content when nothing is task-visible', async () => {
+    await seedOntology([
+      { intent: 'create', recordId: 'private-module', record: { kind: 'module', name: '私密本体', description: '', scope: { kind: 'personal' }, access: 'owner_only' }, sourceLabel: '用户确认' },
+    ]);
+    const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
+    const result = await buildTaskOntologyContext({
+      userId,
+      taskText: '查看 私密本体 里的内容',
+      context: { projectId: 'project-a' },
+    });
+    expect(result.promptBlock).toBe('');
+    expect(result.scopeExcluded).toEqual({
+      ownerOnly: { modules: 1, records: 1 },
+      otherScope: { modules: 1, records: 2 },
+    });
+    expect(JSON.stringify(result)).not.toContain('private-salary-marker');
+  });
+
   it('keeps project modules isolated while allowing an explicit topic query', async () => {
     await seedOntology();
     const { buildTaskOntologyContext } = await import('../../../../src/main/features/cognition/ontology/task-context');
@@ -406,6 +424,7 @@ describe('buildTaskOntologyContext', () => {
       truncated: { facts: 0, uncertainFacts: 0, rules: 0, modules: 0, records: 0 },
       queryScope: 'task_topic_search_not_owner_inventory',
       sourceCoverage: { complete: true },
+      scopeExcluded: { ownerOnly: { modules: 0, records: 0 }, otherScope: { modules: 0, records: 0 } },
       useBoundary: '',
       readRefs: [],
     }, {}, ['CogSeed']);

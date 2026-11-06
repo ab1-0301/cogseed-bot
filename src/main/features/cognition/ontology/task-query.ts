@@ -58,6 +58,15 @@ export interface OntologyQueryConflict {
   omittedSourceCount: number;
 }
 
+/** Counts of active content the task scope excludes. Counts only: no record
+ * ids, names or bodies cross the boundary. A zero module list next to a
+ * nonzero count means "content exists but is not provided to tasks", never
+ * "the ontology is empty". */
+export interface OntologyTaskScopeExcluded {
+  ownerOnly: { modules: number; records: number };
+  otherScope: { modules: number; records: number };
+}
+
 export interface OntologyTaskQueryResult {
   query: string;
   at: string;
@@ -71,6 +80,7 @@ export interface OntologyTaskQueryResult {
   conflictsComplete: boolean;
   searchTruncated: boolean;
   truncated: { facts: number; uncertainFacts: number; rules: number; modules: number; records: number };
+  scopeExcluded: OntologyTaskScopeExcluded;
   queryScope: 'task_topic_search_not_owner_inventory';
   sourceCoverage: { complete: boolean };
   useBoundary: string;
@@ -145,6 +155,35 @@ function uniqueReadRefs(rows: readonly Record<string, unknown>[], kind: Ontology
     if (ref) refs.set(`${ref.moduleId}:${ref.recordId}:${ref.recordVersion}`, ref);
   }
   return [...refs.values()];
+}
+
+/** Counts what the task scope withholds. Legacy projections are excluded so
+ * the signal reflects the current ontology only. */
+export function summarizeOntologyScopeExclusion(doc: OntologyDocument, context?: OntologySourceContext): OntologyTaskScopeExcluded {
+  const summary: OntologyTaskScopeExcluded = {
+    ownerOnly: { modules: 0, records: 0 },
+    otherScope: { modules: 0, records: 0 },
+  };
+  const ownerOnlyModules = new Set<string>();
+  const otherScopeModules = new Set<string>();
+  for (const record of Object.values(doc.records)) {
+    if (record.kind !== 'module' || record.status !== 'active' || record.source.kind === 'legacy') continue;
+    if (record.access === 'owner_only') {
+      summary.ownerOnly.modules += 1;
+      ownerOnlyModules.add(record.id);
+    } else if (!ontologyModuleVisibleToTask(record, context)) {
+      summary.otherScope.modules += 1;
+      otherScopeModules.add(record.id);
+    }
+  }
+  for (const record of Object.values(doc.records)) {
+    if (record.kind === 'module' || record.status !== 'active' || record.source.kind === 'legacy') continue;
+    const module = doc.records[record.moduleId];
+    if (!module || module.kind !== 'module' || module.status !== 'active') continue;
+    if (ownerOnlyModules.has(module.id) || record.access === 'owner_only') summary.ownerOnly.records += 1;
+    else if (otherScopeModules.has(module.id)) summary.otherScope.records += 1;
+  }
+  return summary;
 }
 
 export async function runOntologyTaskQuery(
@@ -357,6 +396,7 @@ export async function runOntologyTaskQuery(
     },
     queryScope: 'task_topic_search_not_owner_inventory',
     sourceCoverage: { complete: sourceCoverageComplete },
+    scopeExcluded: summarizeOntologyScopeExclusion(sourceDoc, request.context),
     useBoundary: ONTOLOGY_TASK_USE_BOUNDARY,
     readRefs,
   };

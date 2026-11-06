@@ -125,6 +125,32 @@ describe('runOntologyTaskQuery', () => {
     })).rejects.toMatchObject({ code: 'not_authorized' });
   });
 
+  it('reports scope-excluded counts without leaking private or cross-project content', async () => {
+    await seedOntology([
+      {
+        intent: 'create', recordId: 'private-module', sourceLabel: '用户确认',
+        record: { kind: 'module', name: '私密本体', description: '', scope: { kind: 'personal' }, access: 'owner_only' },
+      },
+    ]);
+    const { runOntologyTaskQuery } = await import('../../../../src/main/features/cognition/ontology/task-query');
+    const result = await runOntologyTaskQuery({
+      userId,
+      context: { projectId: 'project-a' },
+      query: '不存在的主题',
+      at: '2026-10-05',
+    });
+    expect(result.modules).toEqual([]);
+    expect(result.revision).toBeGreaterThan(0);
+    expect(result.scopeExcluded).toEqual({
+      ownerOnly: { modules: 1, records: 1 },
+      otherScope: { modules: 1, records: 2 },
+    });
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('private-salary-marker');
+    expect(serialized).not.toContain('私密本体');
+    expect(serialized).not.toContain('other-module');
+  });
+
   it('reports incomplete source coverage without converting unavailable sources into absent facts', async () => {
     await seedOntology();
     vi.doMock('../../../../src/main/features/cognition/ontology/source-admission', () => ({
