@@ -31,6 +31,9 @@ describe('IPC 通道登记一致性', () => {
       'cognition.ontology.graph.generate',
       'cognition.ontology.command.commit',
       'cognition.ontology.command.preview',
+      // 本体权限批量放开（PR #216）：读取授权的预览与放开走独立通道，不并入 command.*。
+      'cognition.ontology.access.preview',
+      'cognition.ontology.access.promote',
       // 本体字段编辑走主档命令、回执与回读。
       'cognition.ontology.document.edit',
       'cognition.ontology.history.get',
