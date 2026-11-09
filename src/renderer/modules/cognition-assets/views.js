@@ -2014,9 +2014,11 @@
     const versions = S.assetVersions;
     if (versions?.assetId === assetId && !versions.loading) {
       if (versions.failed) return null;
-      return (versions.versions || []).find(item => String(item.version) === String(version))?.snapshot || null;
+      const snapshot = (versions.versions || []).find(item => String(item.version) === String(version))?.snapshot;
+      if (snapshot) return snapshot;
     }
     // The live record contains the selected active version, not necessarily the latest version.
+    // Legacy assets can have no persisted version row while this still holds the baseline.
     return String(asset.activeVersion || asset.version) === String(version) ? asset : null;
   }
 

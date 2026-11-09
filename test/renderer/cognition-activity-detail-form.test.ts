@@ -89,6 +89,18 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
     expect(renderCandidate({ suggestedAction: 'update', targetAssetId: 'missing' })).toContain('未读到目标资产');
     expect(renderCandidate({ suggestedAction: 'update', targetAssetId: 'missing' })).not.toContain('当前在用 v1');
   });
+  it('版本链为空但候选基线就是在用版本时仍允许保存', () => {
+    const loaded = loadCognitionAssets({
+      candidates: [{ ...nightlyFormation(), judgment: '周报按进展风险和计划组织。', suggestedType: 'template', suggestedScope: 'general', status: 'pending_review', id: 'a', summary: '更新周报', suggestedAction: 'update', targetAssetId: 'asset-a', targetVersionUsed: '10', capabilities: { canEdit: true, canPromote: true, canReject: true, countsAsPending: true } }],
+      assets: [{ id: 'asset-a', title: '开发协作身份', status: 'active', version: '10', activeVersion: '10', statement: '当前正文' }],
+      assetVersions: { assetId: 'asset-a', loading: false, failed: false, versions: [], usage: [], audit: [] },
+    }, { name: 'activity', candidateId: 'a' });
+    const html = loaded.render();
+    expect(html).not.toContain('原版本内容不可用');
+    const save = html.match(/<button[^>]*data-act="cand-adopt-with-form"[^>]*>/)?.[0] || '';
+    expect(html).toContain('保存更新');
+    expect(save).not.toContain('disabled');
+  });
   it('来源摘录与真实来源入口一起显示；不可用来源不显示旧摘录或假入口', () => {
     const html = renderCandidate({ evidenceRefs: [{ kind: 'conversation', id: 'chat-a', title: '项目周报讨论', excerpt: '周报按进展、风险、计划组织。' }, { kind: 'conversation', id: 'chat-b', degraded: true, excerpt: '不应显示的旧摘录' }] });
     expect(html).toContain('项目周报讨论');
