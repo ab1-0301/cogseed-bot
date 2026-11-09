@@ -217,9 +217,9 @@ app.whenReady().then(async () => {
         && getComputedStyle(panel.querySelector('.ca-detail-title-row')).borderTopWidth==='0px';
     })()`));
     await capture('ontology-inline-detail');
-    check('ontology document uses main and side columns in a wide content container', await js(`(() => {
+    check('ontology document stacks conclusions above structure and sources in a wide content container', await js(`(() => {
       const scroll=document.querySelector('.ont-is-document .ont-document-scroll'), doc=document.querySelector('.ont-scan-document'), main=document.querySelector('.ont-scan-main'), side=document.querySelector('.ont-scan-side');
-      return getComputedStyle(doc).display==='grid' && main.getBoundingClientRect().right<=side.getBoundingClientRect().left
+      return getComputedStyle(doc).display==='block' && main.getBoundingClientRect().bottom<=side.getBoundingClientRect().top
         && doc.querySelector('#ontology-doc-conclusions') && side.querySelector('#ontology-doc-sources') && scroll.scrollWidth<=scroll.clientWidth;
     })()`));
     await capture('ontology-document-wide');

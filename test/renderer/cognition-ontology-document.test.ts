@@ -220,7 +220,7 @@ describe('ontology document projection', () => {
     expect(openConclusion).not.toMatch(/data-document-details="conclusion:0"[^>]*open/);
   });
 
-  it('groups conclusions and structure/sources into reading columns without losing anchors', () => {
+  it('keeps conclusions before structure/sources in vertical reading order without losing anchors', () => {
     const html = render(fixture());
     const mainAt = html.indexOf('class="ont-scan-main"');
     const sideAt = html.indexOf('class="ont-scan-side"');
