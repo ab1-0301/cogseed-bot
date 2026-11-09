@@ -10226,8 +10226,6 @@
   "ontologyWorkspace.history": "Change history",
   "ontologyWorkspace.graphLayout": "Graph layout",
   "ontologyWorkspace.graphReady": "Based on ontology v{revision}",
-  "ontologyWorkspace.graphSuggestions": "Relations pending review",
-  "ontologyWorkspace.graphSuggestionPending": "Pending",
   "ontologyWorkspace.graphUpdating": "The ontology changed; generating a new graph while showing v{revision}.",
   "ontologyWorkspace.graphGenerating": "Generating graph…",
   "ontologyWorkspace.graphFailed": "Graph update failed; showing v{revision}.",

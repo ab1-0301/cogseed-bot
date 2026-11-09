@@ -470,6 +470,60 @@
     } catch (_) { /* graph status is an enhancement; the document path remains usable */ }
   }
 
+  function graphSnapshotCurrent(local) {
+    const entry = graphSnapshotEntry(local);
+    return entry?.status === 'ready' && entry.snapshot?.ontologyRevision === state.doc.revision;
+  }
+
+  function graphViewMatches(local, moduleId) {
+    if (!state) return false;
+    if (local) return state.page === 'module' && state.tab === 'graph' && state.moduleId === moduleId;
+    return state.page === 'global-graph' || (state.page === 'list' && state.mode === 'graph');
+  }
+
+  function applyGraphSnapshotUpdate(current, local, moduleId) {
+    if (state !== current || !graphViewMatches(local, moduleId)) return;
+    const layout = graphLayoutFor(local);
+    current.graphController?.update({
+      doc: graphDocFor(current, current.doc, moduleId),
+      moduleId,
+      at: current.at,
+      ...(layout ? { layout } : {}),
+    });
+    syncGraphStatus(current, local);
+  }
+
+  // 模型布局只在打开关系图时按需生成；失败保持失败状态，等待用户点重试。
+  async function ensureGraphSnapshot(local) {
+    if (!state?.doc) return;
+    const moduleId = local ? state.moduleId : '';
+    const scopeKey = graphScopeKey(local, moduleId);
+    if (state.graphPending?.[scopeKey]) return;
+    const entry = graphSnapshotEntry(local);
+    if (entry?.status === 'running' || entry?.status === 'failed' || graphSnapshotCurrent(local)) return;
+    const current = state;
+    state.graphPending = { ...(state.graphPending || {}), [scopeKey]: true };
+    state.graphSnapshots = {
+      ...(state.graphSnapshots || {}),
+      [scopeKey]: { status: 'running', ontologyRevision: current.doc.revision, updatedAt: new Date().toISOString(), ...(entry?.snapshot ? { snapshot: entry.snapshot } : {}) },
+    };
+    if (graphViewMatches(local, moduleId)) syncGraphStatus(current, local);
+    try {
+      await invoke('cognition.ontology.graph.generate', {
+        scope: local ? 'module' : 'global',
+        ...(local ? { moduleId } : {}),
+        at: current.at,
+        contentScale: 'instances',
+      });
+    } catch (_) { /* the failed entry is reloaded below and exposes retry */ }
+    await refreshGraphSnapshots(current);
+    if (state !== current) return;
+    const pending = { ...(state.graphPending || {}) };
+    delete pending[scopeKey];
+    state.graphPending = pending;
+    applyGraphSnapshotUpdate(current, local, moduleId);
+  }
+
   function graphStatusMarkup(local) {
     const entry = graphSnapshotEntry(local);
     if (!entry) return '';
@@ -497,11 +551,7 @@
   }
 
   function graphCanvas(_graph, local) {
-    const suggestions = graphSnapshotEntry(local)?.snapshot?.suggestions || [];
-    const suggestionList = suggestions.length
-      ? `<section class="ontology-graph-suggestions" aria-label="${esc(text('graphSuggestions', '待确认关系'))}"><h3>${esc(text('graphSuggestions', '待确认关系'))}</h3><ul>${suggestions.map(item => `<li><strong>${esc(item.label)}</strong><span>${esc(item.reason)}</span><em>${esc(text('graphSuggestionPending', '待确认'))}</em></li>`).join('')}</ul></section>`
-      : '';
-    return `<div data-graph-status-host>${graphStatusMarkup(local)}</div>${suggestionList}<div class="ontology-document-graph" data-ontology-graph-mount data-module-id="${esc(local ? state.moduleId : '')}"></div>`;
+    return `<div data-graph-status-host>${graphStatusMarkup(local)}</div><div class="ontology-document-graph" data-ontology-graph-mount data-module-id="${esc(local ? state.moduleId : '')}"></div>`;
   }
 
   function syncGraphStatus(current, local) {
@@ -1210,6 +1260,7 @@
       onInspectorClose() { if (state === current && isGlobal) current.listGraphSelection = null; },
       onOpenModuleGraph(moduleId) { if (state === current) return openModuleGraph(moduleId).catch(showError); },
     });
+    void ensureGraphSnapshot(!isGlobal);
   }
   function render() {
     if (!state?.root || !state.root.isConnected) return;
@@ -1299,7 +1350,7 @@
     // and controllers alive; each i18n change would then render every old tree.
     if (state) unmountCognitionOntology();
     state = { snapshotRequest: 0, graphRequest: 0, recordRequest: 0, root: container, page: 'list', mode: 'list', moduleId: '', tab: 'document', box: 'T', modulePage: 0, recordPage: 0, lastLoadedAt: 0, recentModuleIds: [],
-      selectedId: '', selectedEdgeId: '', listGraphSelection: null, graphFocusId: '', graphSearchQuery: '', graphSearchResults: [], graphZoom: 1, graphLayout: 'radial', graphScale: 'instances', graphRules: true, graphSnapshots: {}, at: root.CogOntologyDocument.today(), graph: null, history: [], documentDetails: {} };
+      selectedId: '', selectedEdgeId: '', listGraphSelection: null, graphFocusId: '', graphSearchQuery: '', graphSearchResults: [], graphZoom: 1, graphLayout: 'radial', graphScale: 'instances', graphRules: true, graphSnapshots: {}, graphPending: {}, at: root.CogOntologyDocument.today(), graph: null, history: [], documentDetails: {} };
     state.selectionController = root.CogOntologySelection?.mount(container, { getDocument: () => state?.doc, text, esc, save: async (id, field, value, options = {}) => {
       const current = state;
       if (!current?.editor) throw new Error(text('documentEditorUnavailable', '文档编辑器尚未就绪。'));
@@ -1416,6 +1467,7 @@
           ...(graphLayoutFor(Boolean(moduleId)) ? { layout: graphLayoutFor(Boolean(moduleId)) } : {}),
         });
         syncGraphStatus(current, Boolean(moduleId));
+        void ensureGraphSnapshot(Boolean(moduleId));
         const visible = new Set(Object.keys(graphDoc.records));
         if (current.listGraphSelection && !visible.has(current.listGraphSelection.id)) current.listGraphSelection = null;
         if (current.recordId && !visible.has(current.recordId)) current.recordId = undefined;

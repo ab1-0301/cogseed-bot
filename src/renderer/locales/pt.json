@@ -7611,8 +7611,6 @@
   "ontologyWorkspace.history": "Histórico de alterações",
   "ontologyWorkspace.graphLayout": "Disposição do grafo",
   "ontologyWorkspace.graphReady": "Com base na ontologia v{revision}",
-  "ontologyWorkspace.graphSuggestions": "Relações pendentes",
-  "ontologyWorkspace.graphSuggestionPending": "Pendente",
   "ontologyWorkspace.graphUpdating": "A ontologia mudou; gerando um novo grafo enquanto exibe a v{revision}.",
   "ontologyWorkspace.graphGenerating": "Gerando grafo…",
   "ontologyWorkspace.graphFailed": "Falha ao atualizar o grafo; exibindo a v{revision}.",

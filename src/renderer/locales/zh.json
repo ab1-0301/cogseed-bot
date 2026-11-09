@@ -10226,8 +10226,6 @@
   "ontologyWorkspace.history": "历史记录",
   "ontologyWorkspace.graphLayout": "图谱布局",
   "ontologyWorkspace.graphReady": "基于本体 v{revision}",
-  "ontologyWorkspace.graphSuggestions": "待确认关系",
-  "ontologyWorkspace.graphSuggestionPending": "待确认",
   "ontologyWorkspace.graphUpdating": "本体已更新，正在生成新图谱；当前显示 v{revision}。",
   "ontologyWorkspace.graphGenerating": "正在生成图谱…",
   "ontologyWorkspace.graphFailed": "图谱更新失败，当前显示 v{revision}。",

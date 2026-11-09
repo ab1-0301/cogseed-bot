@@ -28,13 +28,7 @@ export async function readOntologyView(userId: string): Promise<OntologyDocument
 export function previewOntologyCommand(userId: string, input: unknown): OntologyCommandOutcome {
   return applyOntologyCommand(readOntologyDocument(userId), input, new Date().toISOString());
 }
-export interface OntologyCommitOptions {
-  /** Bulk callers commit several commands in a row; they schedule one graph
-   * regeneration after the final batch instead of one per command. */
-  scheduleGraphGeneration?: boolean;
-}
-
-export async function commitOntologyCommand(userId: string, input: unknown, sourceOverride?: OntologyCommandSourceOverride, userEditDecision?: CognitionEditDecision, options?: OntologyCommitOptions): Promise<Omit<OntologyCommandOutcome, 'document'>> {
+export async function commitOntologyCommand(userId: string, input: unknown, sourceOverride?: OntologyCommandSourceOverride, userEditDecision?: CognitionEditDecision): Promise<Omit<OntologyCommandOutcome, 'document'>> {
   let result: OntologyCommandOutcome;
   try {
     const outcome = await withCognitionTransition(userId, () => {
@@ -80,17 +74,7 @@ export async function commitOntologyCommand(userId: string, input: unknown, sour
     if (corruptRecordFor(cognitionStorePath(userId))) throw new OntologyError('store_corrupt', 'cognition store corrupt; ontology write refused');
     throw new OntologyError('commit_failed', 'ontology commit failed');
   }
-  if (!result.duplicate) {
-    notifyCognitionWrite(userId, 'ontology', 'update');
-    // Graph layout is a sidecar projection; save success never waits for the
-    // model. The generator rechecks the revision before it replaces a snapshot.
-    if (options?.scheduleGraphGeneration !== false
-      && (process.env.NODE_ENV !== 'test' || process.env.COGSEED_GRAPH_GENERATION_IN_TEST === '1')) {
-      void import('./graph-generation')
-        .then(module => module.scheduleGraphGenerationForOntologyChange(userId, result.receipt.changedIds, result.receipt.revision))
-        .catch(() => undefined);
-    }
-  }
+  if (!result.duplicate) notifyCognitionWrite(userId, 'ontology', 'update');
   return { receipt: result.receipt, duplicate: result.duplicate };
 }
 
