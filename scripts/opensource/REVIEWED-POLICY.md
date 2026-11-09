@@ -50,3 +50,27 @@ PR #179（1.4.0 红测试修复）新增了 `src/main/features/marketplace/cance
 
 按 2026-10-23 那条先例，这是一次按新增路径的机械补齐，不是对整份清单的重新复核；
 正式发布前的清单复核欠账依然存在。
+
+## 2026-11-09 1.4.1 晋级清单补齐（**机械补齐 + 新增引用提示逐条复核，未整体复核**）
+
+1.4.1 晋级（PR #220）导出被 `Export is incomplete or still needs inventory review` 拦下，原因是清单欠账：
+120 个新增文件未分类。按 2026-10-23 / 10-28 先例补齐：
+
+- **源提交**：`84640927686172de23680f7615cf49f9ef2a1ba8`（cicd，PR #220 合并提交；代码树 = `develop@7172abe0` + 1.4.1 定版）
+- **未分类 120 → 0**：`publicFiles` 5,228 → 5,348。120 条全部落在已公开目录
+  （`src/main/` 33、`test/main/` 42、`test/renderer/` 23、`src/core-agent/` 16、`test/systematic/` 2、
+  `resources/guardrail/` 1、`scripts/` 1、`src/renderer/` 1、`test/static/` 1），
+  且无一条命中 `neverPublic` / `privatePaths`。
+- **缺失 0**。
+- **引用提示 131 → 133**，新增 2 条，均为注释/说明引用，均不读正文：
+  - `src/main/features/template_types.ts` → `specs/010-hub-workspace-task-templates/data-model.md`（类型定义上方 doc 注释）
+  - `test/main/features/fixtures/hub-templates/README.md` → `specs/010-hub-workspace-task-templates/contracts/client-hub-templates.md`（夹具说明）
+  两处都没有 `readFile` / `import` 指向该路径，私有文档本身仍在 `privatePaths` 中、不进入公开树。
+- `reviewedReferenceHintsSha256`：`c8ace502a9f5dd943ffbf02a3e2f9a442aeaedfcd8a958f6a97b39de2ff636fd`
+  → `5cda0b1ab44f3a548d7d224a318a4beb7405d4ccbf933b332f5ef901686a99b0`（= SHA-256(JSON.stringify(133 条提示))）
+- `inventorySourceSha`：`c10e85f3ebc184e798ba3676129233d3355a61ce` → `84640927686172de23680f7615cf49f9ef2a1ba8`
+- **导出文件集合 SHA-256**：`306e1d2d9e5277d0ff2daba6499215e5d737544586507827d118c6e2e63c0508`（5,348 文件）
+- **当前 `policy.json` SHA-256**：`1f08d92d3e9b205f80d8bf4f1e4b87dac67d3ff2fbb05acba57adbb6a6b1b80a`
+
+本条是一次按新增路径的机械补齐，加上对 2 条新增引用提示的逐条复核；**不是**对整份清单的重新复核。
+内容安全扫描仍由发布工作流的 Gitleaks 8.30.1 门禁负责，本记录不代替该结果。
