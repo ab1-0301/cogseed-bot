@@ -28,7 +28,7 @@ describe('独立本体建议的阅读与编辑', () => {
     expect(html).toContain('本体记录'); expect(html).toContain('建议更新');
     const footer = body.slice(body.indexOf('<footer'));
     for (const label of ['确认保存', '修改要求', '稍后处理', '拒绝']) expect(footer).toContain(label);
-    expect(footer).toContain('确认保存本体到 v2');
+    expect(footer).not.toContain('确认保存本体到');
     expect(footer).not.toContain('保存修改并校验'); expect(footer).not.toContain('下一项');
   });
   it('缺预览不能确认，不伪造正文，保留稍后和拒绝', () => {

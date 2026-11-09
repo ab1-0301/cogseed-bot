@@ -1142,10 +1142,7 @@
       const running = S.formationRechecks?.[candidate.id]?.running;
       const confirm = !terminal && caps.canPromote && ready && !running && !plan.blockedReasons?.length;
       const sections = ontologyFormationHtml(candidate, terminal, { standalone: true, activity: true });
-      const targetVersions = [...new Set((plan?.previewChanges || []).map(change => String(change.after?.version || '')).filter(Boolean))];
-      const confirmLabel = targetVersions.length === 1
-        ? T('cognition.ontology_confirm_version', '确认保存本体到 v{version}', { version: targetVersions[0] })
-        : T('cognition.activity_history_accept', '确认保存');
+      const confirmLabel = T('cognition.activity_history_accept', '确认保存');
       return `${sections?.changes || ''}
         ${sections?.content || `<p role="alert">${esc(T('cognition.ontology_preview_missing', '未读到拟保存内容，不能确认。请刷新后核对。'))}</p>`}
         ${activitySources(candidate, { before: sections?.basis || '' })}

@@ -11785,7 +11785,6 @@
   "cognition.ontology_recheck_options": "重新核对建议",
   "cognition.ontology_recheck_cost": "核对建议与当前来源是否相符，会调用模型；原记录不变。",
   "cognition.ontology_review_impact": "确认后保存所列本体变化并保留历史版本，不新建“我的认知”条目。",
-  "cognition.ontology_confirm_version": "确认保存本体到 v{version}",
   "cognition.ontology_edit_request": "修改要求",
   "cognition.ontology_edit_request_hint": "说明你希望怎样调整这条建议。保存要求后，需要生成并核对新结果；这里的文字不会作为本体正文保存。",
   "cognition.ontology_save_request": "保存要求",

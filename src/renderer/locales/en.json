@@ -11785,7 +11785,6 @@
   "cognition.ontology_recheck_options": "Recheck proposal",
   "cognition.ontology_recheck_cost": "Check the proposal against its sources using the model. The original record remains unchanged.",
   "cognition.ontology_review_impact": "Confirmation saves the listed ontology changes and preserves history. No My Cognition entry is created.",
-  "cognition.ontology_confirm_version": "Confirm update to v{version}",
   "cognition.ontology_edit_request": "Revise instructions",
   "cognition.ontology_edit_request_hint": "Describe how the proposal should change. After saving these instructions, generate and review the new result. These instructions are not saved as the ontology content.",
   "cognition.ontology_save_request": "Save instructions",
