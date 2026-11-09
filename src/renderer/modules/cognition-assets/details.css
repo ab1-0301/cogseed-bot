@@ -244,9 +244,10 @@
 
 /* Compact reading spacing belongs to the two list-side inspectors, not the
  * ontology inspector or standalone version pages. Keep text and controls sized. */
-#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-head { padding: var(--space-3) var(--space-4); }
-#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-library-detail-title { margin-bottom: var(--space-2); }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-head { padding: var(--space-2) var(--space-4); }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-library-detail-title { margin-bottom: var(--space-1); }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-library-facts { margin-top: 0; }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer { padding: var(--space-2) var(--space-4); }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body { padding-top: var(--space-3); gap: var(--space-3); }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body details[open] > summary { margin-bottom: 0; }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body .ca-review-evidence { padding-top: var(--space-2); }

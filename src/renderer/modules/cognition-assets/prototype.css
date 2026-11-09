@@ -251,7 +251,7 @@
 #ca-root #ca-scroll.ca-layout-overview .ca-library-scope-summary{font-size:var(--cp-px-12);line-height:1.7;margin:0;color:var(--cp-ink)}
 #ca-root #ca-scroll.ca-layout-overview .ca-library-scope .ca-prototype-kv{margin-top:var(--cp-px-8)}
 #ca-root #ca-scroll.ca-layout-overview .ca-library-scope .ca-review-footnote{margin:var(--cp-px-6) 0 0;font-size:var(--cp-px-10);line-height:1.6}
-#ca-root #ca-scroll.ca-layout-overview .ca-library-detail-footer{padding:var(--cp-px-12) var(--cp-px-18);gap:var(--cp-px-8);min-height:calc(var(--cp-px-12) + var(--cp-px-12) + var(--cp-px-32))}
+#ca-root #ca-scroll.ca-layout-overview .ca-library-detail-footer{padding:var(--cp-px-12) var(--cp-px-18);gap:var(--cp-px-8);min-height:calc(var(--cp-px-8) + var(--cp-px-8) + var(--cp-px-32))}
 #ca-root #ca-scroll.ca-layout-overview :is(.ca-library-footer-left,.ca-library-footer-right){display:flex;align-items:center;gap:var(--cp-px-8)}
 #ca-root #ca-scroll.ca-layout-overview .ca-library-footer-right{margin-left:auto}
 #ca-root #ca-scroll.ca-layout-overview :is(.ca-library-footer-left,.ca-library-footer-right)>button.btn{height:var(--cp-px-32);min-height:0;padding:0 var(--cp-px-10);border:var(--cp-px-1) solid var(--cp-color-ceddd2);border-radius:var(--cp-px-5);background:var(--cp-color-fff);color:var(--cp-ink);font-size:var(--cp-px-12);font-weight:500;box-shadow:none}
