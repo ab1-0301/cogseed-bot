@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "94ff7e41d9f9a7521c25ec14283fd4d201e88b2d4f46a6176ec42bd58ae217a3",
+  "content_tree_sha256": "31361a341bcc4e342e9c0ddc0fb0fd272d10950bda39a13f9c5ccf4dc2cdf3cd",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -2916,6 +2916,441 @@
       "path": "marketplace/skills/5a131fa3f845/SKILL.md",
       "bytes": 4992,
       "sha256": "962ac0781830216430a86866c9f3a5ff146bc8bc889573a60d1863f3a9f529ad"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/_meta.json",
+      "bytes": 70,
+      "sha256": "41a5efcbf7e936e1ea21347a02b91d02e84598bae2211761e31b58c55943cc50"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/evals/client-script.md",
+      "bytes": 4153,
+      "sha256": "be77427548601bde4d23a4422a59a641c4f90eb4138b93ef92639ccb0f22ad95"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/evals/README.md",
+      "bytes": 2469,
+      "sha256": "d73e9f08e1156a9caade1b7790475b00139a6632da3f8be45746f799423c6d99"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/evals/run-record-v0.4.3.md",
+      "bytes": 1425,
+      "sha256": "e45d3fa1283d225466bc1858c5f3976d97436731290df04e784e77d0086d5552"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/evals/run-record-v0.5.0.md",
+      "bytes": 1383,
+      "sha256": "f867d3ac1769daaac4fc8744bfe039b8f5f2ce6e88f553acabd600e0200609d5"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/evals/scenario.md",
+      "bytes": 1300,
+      "sha256": "e9970b2e7e1833eb9a3d08543d1eb0c71c8c895bf7c390c69fe9fe384a372c4e"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/evals/scorecard.md",
+      "bytes": 4225,
+      "sha256": "ba53dfed801f692357835d61b141fc9401279097e3536cfb0fd96070c8d28099"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/document-preflight/acceptance.md",
+      "bytes": 3541,
+      "sha256": "ab2ffba93aac5ddc74ae48923299c0c00fc914ad6f73bb72bbc03d8d60cbf35e"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/document-preflight/design.md",
+      "bytes": 4706,
+      "sha256": "c100942e21a34712d472117caa5e012c35e97c51e23047c9a1d76d93e0837db6"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/document-preflight/handoff-package.md",
+      "bytes": 4269,
+      "sha256": "fa3261ec577370d8a6f139c0a7ef1d1030c48682ed5985f735b2b0cd49eb337b"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/document-preflight/README.md",
+      "bytes": 860,
+      "sha256": "bb9a3d2f3692e83a863be514092d706fbeee1b9936e1ffadcf70696d0196bf56"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/reimbursement/capability-map.md",
+      "bytes": 4439,
+      "sha256": "3ee7f9720a004ff782ec89f05bcc96fc252b91f4137b4d9a97daf50609742d78"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/reimbursement/code-map.md",
+      "bytes": 9212,
+      "sha256": "a089da49522aeeb14829658b48d6981c3a6e2cc41f445c473867692a85e85246"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/reimbursement/current-facts-20261020.md",
+      "bytes": 3810,
+      "sha256": "8549280d71e6e1ac7d4b76f2a282e2992a57a4ebd133721f92746b2eebc92b1d"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/reimbursement/integration-test.md",
+      "bytes": 3912,
+      "sha256": "5c7c6fd1a941184cf2a5a3fe69e934c049c89fc0f4b8544de8f4153133073f4d"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/reimbursement/open-decisions.md",
+      "bytes": 9254,
+      "sha256": "3e9bad38fc81c16419dc8af2aec220a3c7a4f4884f5e132546d31fd5c3ab13e0"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/reimbursement/README.md",
+      "bytes": 2608,
+      "sha256": "8d65ab32cbacf4d6a9c09068f8e80371f9b4f1bfaa9d1763d1b9800a84fc6de8"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/reimbursement/task-agent-design.md",
+      "bytes": 4421,
+      "sha256": "b9299e4df984bcab101ce81b863646cb831063e4ff348b3beb45c750d058b9e3"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/reimbursement/task-lifecycle.md",
+      "bytes": 3616,
+      "sha256": "65975fac683f1167f656333ba21b7c778e7ddbd28144a29a85e34bf37b20375c"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/examples/reimbursement/trap-history.md",
+      "bytes": 14624,
+      "sha256": "ef55fd35a58154fb0405bb1a7289653a0dc84b32a58ca055d82b23c6b5d271e1"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/NOTICE.md",
+      "bytes": 2799,
+      "sha256": "8ea362046ae5b0a3f4c48e2e79d617a522c540f69dbf7595efc95f3f8ffa3a08"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P01.md",
+      "bytes": 4140,
+      "sha256": "1c4584a602f661459f6c9e9e3c0f4b8237e45f72ab5263dc2c39842fa589b68e"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P02.md",
+      "bytes": 4719,
+      "sha256": "d19317f5b5d6db75c68b79eac57a9e61b1c9f90308318b8a23b0ac9e42c03f23"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P03.md",
+      "bytes": 4727,
+      "sha256": "98da6975fc1c044a669963e74b99fbdf4204b0db1a456d5e028327af842eedb7"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P04.md",
+      "bytes": 4598,
+      "sha256": "0f29d64afb8dd1dffc710b1d44fcae4e630f60f7b867059b2f094a03c71ace2e"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P05.md",
+      "bytes": 5095,
+      "sha256": "5ecda3f617ad460e85dcc540bd09b80cba3bc3f4724a0881bb97fe153c03ac60"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P06.md",
+      "bytes": 5238,
+      "sha256": "243da45953405afd377b42f8fe2483888f72ef2a416041ff4e85b7f3abc0b5d1"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P07.md",
+      "bytes": 5332,
+      "sha256": "3ba2e9d614d3ac13c73d99e6599d7b15b1017b52884fd468b6d6ff501d5ac70e"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P08.md",
+      "bytes": 5232,
+      "sha256": "ac4fd33a0ca9336a02fd50d5238c91ae61dadb04407d184db4fd25f6f6eacf31"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P09.md",
+      "bytes": 5463,
+      "sha256": "a1b0558b9800ee8c4a0b1097394f9506c93fd5fdf56f120db63b280c92f80f32"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P10.md",
+      "bytes": 4908,
+      "sha256": "cb5a1bbf48f10a3c58f0c051e7f2718152f056e36823a48e8939abc4ed3f3873"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P11.md",
+      "bytes": 6594,
+      "sha256": "fe02f184381e8aa48c5195c25c63db89fcb33c95aad5d9ff5f0fea013aa04935"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P12.md",
+      "bytes": 5829,
+      "sha256": "674cb861c22e71561cac1f5838d0e2b17dc0220752755bc5da0424d9b9b042dd"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P13.md",
+      "bytes": 4236,
+      "sha256": "5d1d418bb6d396bf7ee17c682dc98d50ce64853ceae35a9c4ef6b0c9be797f93"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/P14.md",
+      "bytes": 4023,
+      "sha256": "99193fc82264331623d72adc9f089b26bd733dbf2d7a6563310570b76ecfbaf2"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/patterns/README.md",
+      "bytes": 3185,
+      "sha256": "84b03833aa37cbac050782331e2a07b849e11d717cda32660dceca2bc8c4df60"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/prompts/implementer.md",
+      "bytes": 5212,
+      "sha256": "bcf051e7ba4da8ffdf60fd647d401bb0ba9f4d5af652457dd4f02d6db391bf8c"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/prompts/re-review.md",
+      "bytes": 3426,
+      "sha256": "61d524afe4f479c3e2c8bce64021437bb8c74a4b69d74b131ea0f36d8ec3b4a1"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/prompts/reviewer.md",
+      "bytes": 5721,
+      "sha256": "57f6b41674e640bb21703402749eeb79da8bc215d458b56547614de280bb5138"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/README.md",
+      "bytes": 7381,
+      "sha256": "796d41d1be19c674affc8b560a6c7a98e6e46f64d4e49e3b314d9ec050cb774f"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/authority-levels.md",
+      "bytes": 4325,
+      "sha256": "e9b92120e969a266289272b33dc538a755d4cf62d3769fac2791328ba48d367b"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/complexity-levels.md",
+      "bytes": 4413,
+      "sha256": "13604bf8325eb27516e5948bf3259d7a43675b8377c45914e66544c2fe83502e"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/eight-step-template-map.md",
+      "bytes": 1878,
+      "sha256": "9f5223cc6f5603333193ab572f72e10f6ffce62fa84959aedb3516b29db6f309"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/identity-and-discovery.md",
+      "bytes": 3148,
+      "sha256": "14045ebaa413c588aeede9d0d94edf64b4acfbb3130bcc8b9a1fa83a1c9ec1c0"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/method-evaluation.md",
+      "bytes": 5854,
+      "sha256": "c3c43f6eae0aa7938db832aec95bc41c91ca3a2f0b2aea4c6386807cf9702f30"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/methodology.md",
+      "bytes": 10805,
+      "sha256": "49116a1d2ba85bad02eaae943e31aff8eabe5f1fadc714b064b3c3c5e13e2140"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/output-evidence-rules.md",
+      "bytes": 3097,
+      "sha256": "33bb29f9e78a1470de789e21e55a3e75c67e91fc4c7f5f2775aac4a66ccfa167"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/platform-readiness.md",
+      "bytes": 3166,
+      "sha256": "7ce4bd2ecc507371e06a59c9abf802c95987689c00689ba80ea7ddb7181590af"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/preflight-and-proof.md",
+      "bytes": 3178,
+      "sha256": "1cdda5b01d2f73abb59e8e9f1b5f675aa2974471f00b524b9915622e2d9a2b15"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/red-flags.md",
+      "bytes": 7748,
+      "sha256": "9dde27b025de662e1cdc959051db14da76647e03784334552ba5327e9e8b4646"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/reuse-inventory.md",
+      "bytes": 6497,
+      "sha256": "e697c9d6858f962856d2d9676b5a59dd4b512627be9fdd1444497553434b9aab"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/task-agent-architecture.md",
+      "bytes": 2901,
+      "sha256": "6cee3b4daffd1bfcd288d5c292903adfd6ace6ea56f9ebfbb7f0b52efeea95b2"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/usage-tracks.md",
+      "bytes": 2056,
+      "sha256": "7e9b82cc2e869a6eee4bc59d71dee8c8b52d4b9382e1444dad71a0bc53e4ec34"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/references/validation-levels.md",
+      "bytes": 2282,
+      "sha256": "d882c47d8e04171c5ee27d64e1a0dcf56824be52aea058735db2a9596e044986"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/schemas.json",
+      "bytes": 330,
+      "sha256": "88168b1b2012921fab049cf4310800cc1652c4f594269c97ad0cd0edd417de87"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/SKILL.md",
+      "bytes": 7949,
+      "sha256": "86b1fea5958eada08e33ab78b121fc269530bccd057163f57ae49d4202cfc949"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/acceptance.md",
+      "bytes": 8189,
+      "sha256": "7e3e380fa2be2dd2dfdffc1f133601a6a0f3d1d5ba3816cb483c87669ab66fc3"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/agent-build-and-integration.md",
+      "bytes": 4892,
+      "sha256": "52130d62ef7208438883b3b707c4afdec0b3c8a66ef1893972cd11816a6ce5ee"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/brainstorming.md",
+      "bytes": 9229,
+      "sha256": "079974f803131779332c437e0bb3d98efdba36bb0455f81e50d8234684dccc70"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/capability-composition.md",
+      "bytes": 2738,
+      "sha256": "36c4e9999516ebf1a2ec3327e61f4cbb7799cf2c145d082015751b14a40f9dd9"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/design.md",
+      "bytes": 1961,
+      "sha256": "5329e7f92df5102f6760ca78f0093a348770375b2e0ed5b6496fafbe689768ae"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/execution.md",
+      "bytes": 8320,
+      "sha256": "7db7f30a1ec8844dd6a8e2a09ade57c0c7a742aab5debf7ccfac91d4f6608ddd"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/implementation-path.md",
+      "bytes": 2139,
+      "sha256": "4122976c4646b108ad4f0e17eaf113ffdc5a9d49135658521dadcf00552bbac7"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/implementation-plan.md",
+      "bytes": 9043,
+      "sha256": "63e7179571a0d32b82ccffa5e2c46b5f2f63a5093eb2d384d5189918baa6b690"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/method-review.md",
+      "bytes": 4425,
+      "sha256": "f92cc660cb11866ea4d25a5697bd77a4de70c0e61fa98a8b793d146e9a1b51c4"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/pattern-selection.md",
+      "bytes": 6830,
+      "sha256": "540309d058b2ed8f77b1219c89e08d0bede71b84f8211bfa66c5cf5ff738fede"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/task-agent-design.md",
+      "bytes": 10189,
+      "sha256": "4bb253b016ee09c295bad048d3d56481307e4ea042b74770a47c50376a96a2ef"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/skills/verification.md",
+      "bytes": 5507,
+      "sha256": "37bb2541747d8a1e8b7d1e68257d9dfb383289b1a7bcda1a13d81285fd3c14c2"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/acceptance.md",
+      "bytes": 3582,
+      "sha256": "bd898a3c5b453c4752d89362570a386b8281367db05bf50ddfa3377d71f3631f"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/capability-map.md",
+      "bytes": 1839,
+      "sha256": "573da098706adecf720e66e5c046a9783b0440ea9cca72333f240ffe6040d78e"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/design.md",
+      "bytes": 2169,
+      "sha256": "522335544a31e75215f11ebfb34e59ba701675cfd8ea1d7f1e30be214cd5ddf9"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/gates.md",
+      "bytes": 1268,
+      "sha256": "49849ee61135ead7d5c2629b2abb3e43c7970fa47e0f064e2e47537d24900352"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/handoff-package.md",
+      "bytes": 3734,
+      "sha256": "7ae5df306dabc87a26f1d0c5f504db3e86af880b7f5b425827aa58a745281060"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/implementation-plan.md",
+      "bytes": 2965,
+      "sha256": "b6e38c0b726edc1f2cb8968c4df06f3e15ac87fccedb908124aaa0653bc7617d"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/integration-test.md",
+      "bytes": 2801,
+      "sha256": "78494db8d5800f90197cf033964fa5b0e65afdf3cba0bf0d40079818fb599272"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/invariant-tests.md",
+      "bytes": 12888,
+      "sha256": "50f79855c62d983f9ff1506118b08b5db8917caa510ed6819e6f88a755cea577"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/ledger.md",
+      "bytes": 1690,
+      "sha256": "6930826f0bd72eecb3fa6bf9a2c3f50f0f1b942406c60263cf0fd2cacf6c532e"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/method-evaluation.md",
+      "bytes": 2407,
+      "sha256": "6e0d528c64996f6b3513f6e3b626bd86d9340dfe6de2d620cceca7992e4a7f4e"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/open-decisions.md",
+      "bytes": 2629,
+      "sha256": "180c80aa273c95202e08d45ae7681f02f6fcca4a2761014b090ac4b12b4ebc04"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/progress-ledger.md",
+      "bytes": 1132,
+      "sha256": "a50c4ace3064cc6648a799afb4a269d04f33a18c444b74d8d40e4784755532e6"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/task-agent-design.md",
+      "bytes": 3827,
+      "sha256": "f0fb25f982caea11a998eb6b943d9031ec7c8c2d81e101723d933301e575ae01"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/templates/task-lifecycle.md",
+      "bytes": 1385,
+      "sha256": "4df25339df22807d90d08a465f88fcd8c40560ffd96936fc9ab276c338d562a9"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/VERSION",
+      "bytes": 6,
+      "sha256": "a0ad50640139a524f86591157145bf1d4674ea9c065bfea21558f0f7b04430c8"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/测试反馈说明与模板.md",
+      "bytes": 6754,
+      "sha256": "a44f2eb30c40478e77c574222c85854c810d8df77dd6dcc159b8903330e5bec5"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/给测试者_导入说明.md",
+      "bytes": 5234,
+      "sha256": "0f8ff17b1f30c114c3de81a05f51e131ef7d6f6f183d030ffcabe80d7c65f976"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/给测试者的使用说明.md",
+      "bytes": 9051,
+      "sha256": "fd4955b9533215d81da99405091b4f21a45aab6d819a27745c98f4ed61fa56c7"
+    },
+    {
+      "path": "marketplace/skills/649754b641ea/给测试者的邀请说明.md",
+      "bytes": 2164,
+      "sha256": "9577ae5bc3669d6834b308e20a5774aefdefb511e8de8777be58d7267b59c48e"
     },
     {
       "path": "marketplace/skills/6743aa0797a2/_meta.json",
@@ -7052,6 +7487,12 @@
         "name": "requirement-evidence",
         "version": "0.2.1-review.3",
         "updated_at": "2026-08-11T00:00:00"
+      },
+      {
+        "id": "649754b641ea",
+        "name": "forge-agent-methodology",
+        "version": "0.5.0",
+        "updated_at": "2026-11-09T20:00:00+08:00"
       },
       {
         "id": "6743aa0797a2",

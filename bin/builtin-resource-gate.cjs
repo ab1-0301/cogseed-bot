@@ -85,6 +85,7 @@ const REQUIRED_BUILTIN_INVENTORY = Object.freeze({
     '4ff31e1cab6f',
     '577787fb975e',
     '5a131fa3f845',
+    '649754b641ea',
     '6743aa0797a2',
     '6ba6255ee930',
     '6c5609e76cf0',
