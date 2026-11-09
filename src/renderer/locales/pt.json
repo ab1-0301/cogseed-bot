@@ -9171,6 +9171,7 @@
   "cognition.ontology_recheck_options": "Rever proposta",
   "cognition.ontology_recheck_cost": "Confira a proposta com as fontes usando o modelo. O registro original permanece inalterado.",
   "cognition.ontology_review_impact": "A confirmação salva as alterações da ontologia e preserva o histórico. Não cria um item em Minha cognição.",
+  "cognition.ontology_confirm_version": "Confirmar atualização para v{version}",
   "cognition.ontology_edit_request": "Revisar instruções",
   "cognition.ontology_edit_request_hint": "Descreva como alterar a proposta. Após salvar as instruções, gere e confira o novo resultado. As instruções não são salvas como conteúdo da ontologia.",
   "cognition.ontology_save_request": "Salvar instruções",

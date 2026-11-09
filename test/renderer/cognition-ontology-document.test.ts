@@ -219,4 +219,18 @@ describe('ontology document projection', () => {
     expect(openConclusion).toMatch(/data-document-details="conclusion:1"[^>]*open/);
     expect(openConclusion).not.toMatch(/data-document-details="conclusion:0"[^>]*open/);
   });
+
+  it('groups conclusions and structure/sources into reading columns without losing anchors', () => {
+    const html = render(fixture());
+    const mainAt = html.indexOf('class="ont-scan-main"');
+    const sideAt = html.indexOf('class="ont-scan-side"');
+    const conclusionsAt = html.indexOf('id="ontology-doc-conclusions"');
+    expect(mainAt).toBeGreaterThan(-1); expect(sideAt).toBeGreaterThan(mainAt);
+    expect(conclusionsAt).toBeGreaterThan(mainAt); expect(conclusionsAt).toBeLessThan(sideAt);
+    for (const id of ['ontology-doc-tbox', 'ontology-doc-rbox', 'ontology-doc-abox', 'ontology-doc-sources']) {
+      expect(html.indexOf(`id="${id}"`)).toBeGreaterThan(sideAt);
+    }
+    expect(html).toContain('class="ont-scan-capability"');
+    expect(html).toContain('data-ontology-action="document-disclosure"');
+  });
 });

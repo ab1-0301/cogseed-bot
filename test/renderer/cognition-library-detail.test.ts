@@ -223,10 +223,23 @@ describe('我的认知：同区资产详情与编辑', () => {
   it('模板占位符从实际正文提取去重并转义，方法只展示说明而不声称技能已安装', () => {
     const loaded = loadCognitionAssets();
     const html = loaded.ns.renderLibraryAssetDetail({ ...asset, type: 'template', statement: '{{项目}} {{责任人}} {{项目}} {{<script>}}' }, {});
-    const placeholders = html.split('ca-library-template-slots')[1]?.split('</p>')[0] || '';
-    expect(placeholders).toContain('{{项目}}、{{责任人}}、{{&lt;script&gt;}}');
+    const placeholders = html.split('ca-library-template-slots')[1]?.split('</section>')[0] || '';
+    expect(placeholders).toContain('可填写字段');
+    expect(placeholders.match(/<li><code>/g)).toHaveLength(3);
+    expect(placeholders).toContain('{{项目}}'); expect(placeholders).toContain('{{责任人}}');
+    expect(placeholders).toContain('{{&lt;script&gt;}}');
     expect(placeholders).not.toContain('<script>');
     expect(loaded.ns.renderLibraryAssetDetail({ ...asset, type: 'skill_method' }, {})).toContain('内容说明不代表已安装可执行技能');
+  });
+
+  it('来源异常在卡头标签行提示，详细原因仍保留在来源区', () => {
+    const ref = { kind: 'conversation', id: 'synthetic-unavailable' };
+    const sourced = { ...asset, evidenceRefs: [ref] };
+    const loaded = loadCognitionAssets({ assets: [sourced], reviewEvidence: { ['asset:' + asset.id]: { loaded: true, items: [{ ref, state: 'unavailable' }] } } });
+    const html = loaded.ns.renderLibraryAssetDetail(sourced, {});
+    const facts = html.split('class="ca-library-facts"')[1]?.split('</div>')[0] || '';
+    expect(facts).toContain('来源记录不可用');
+    expect(html).toContain('当前无法读取此来源，不能核对原文');
   });
 
   it('相关变化按真实目标和关联ID匹配，终态候选不再列为待确认', () => {

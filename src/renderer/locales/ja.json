@@ -9171,6 +9171,7 @@
   "cognition.ontology_recheck_options": "提案を再確認",
   "cognition.ontology_recheck_cost": "モデルを使用して提案と出典を照合します。元の記録は変わりません。",
   "cognition.ontology_review_impact": "確認すると表示したオントロジーの変更を保存し、履歴を保持します。「私の認知」には追加しません。",
+  "cognition.ontology_confirm_version": "v{version} への更新を確認",
   "cognition.ontology_edit_request": "修正内容を指定",
   "cognition.ontology_edit_request_hint": "提案をどう修正するか記入してください。指示を保存した後、新しい結果を生成して確認します。この文章は本体の内容として保存しません。",
   "cognition.ontology_save_request": "指示を保存",

@@ -1142,8 +1142,12 @@
       const running = S.formationRechecks?.[candidate.id]?.running;
       const confirm = !terminal && caps.canPromote && ready && !running && !plan.blockedReasons?.length;
       const sections = ontologyFormationHtml(candidate, terminal, { standalone: true, activity: true });
-      return `${sections?.content || `<p role="alert">${esc(T('cognition.ontology_preview_missing', '未读到拟保存内容，不能确认。请刷新后核对。'))}</p>`}
-        ${sections?.changes || ''}
+      const targetVersions = [...new Set((plan?.previewChanges || []).map(change => String(change.after?.version || '')).filter(Boolean))];
+      const confirmLabel = targetVersions.length === 1
+        ? T('cognition.ontology_confirm_version', '确认保存本体到 v{version}', { version: targetVersions[0] })
+        : T('cognition.activity_history_accept', '确认保存');
+      return `${sections?.changes || ''}
+        ${sections?.content || `<p role="alert">${esc(T('cognition.ontology_preview_missing', '未读到拟保存内容，不能确认。请刷新后核对。'))}</p>`}
         ${activitySources(candidate, { before: sections?.basis || '' })}
         ${sections?.alerts || ''}
         ${sections?.details || ''}
@@ -1151,7 +1155,7 @@
         ${activityHistory(candidate)}
         ${terminal ? '' : `<p class="note">${esc(T('cognition.ontology_review_impact', '确认后保存所列本体变化并保留历史版本，不新建“我的认知”条目。'))}</p>`}
         ${terminal ? '' : `<div class="actions actions-right" data-activity-primary-actions>
-          ${caps.canPromote || caps.canEdit ? btn(T('cognition.activity_history_accept', '确认保存'), 'cand-adopt-with-form', { id: candidate.id, primary: true, disabled: !confirm }) : ''}
+          ${caps.canPromote || caps.canEdit ? btn(confirmLabel, 'cand-adopt-with-form', { id: candidate.id, primary: true, disabled: !confirm }) : ''}
           ${caps.canEdit ? btn(T('cognition.ontology_edit_request', '修改要求'), 'activity-edit', { id: candidate.id, disabled: !!running }) : ''}
           ${caps.canReject ? btn(T('cognition.activity_defer', '稍后处理'), 'activity-defer', { id: candidate.id, disabled: !!running }) + btn(T('cognition.inbox_action_reject', '拒绝'), 'cand-decide', { id: candidate.id, data: { action: 'reject' }, danger: true, disabled: !!running }) : ''}
         </div>`}`;
