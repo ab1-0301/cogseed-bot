@@ -254,11 +254,11 @@
 #ca-root #ca-scroll.ca-layout-overview .ca-library-detail-footer{padding:var(--cp-px-12) var(--cp-px-18);gap:var(--cp-px-8);min-height:calc(var(--cp-px-8) + var(--cp-px-8) + var(--cp-px-32))}
 #ca-root #ca-scroll.ca-layout-overview :is(.ca-library-footer-left,.ca-library-footer-right){display:flex;align-items:center;gap:var(--cp-px-8)}
 #ca-root #ca-scroll.ca-layout-overview .ca-library-footer-right{margin-left:auto}
-#ca-root #ca-scroll.ca-layout-overview :is(.ca-library-footer-left,.ca-library-footer-right)>button.btn{height:var(--cp-px-32);min-height:0;padding:0 var(--cp-px-10);border:var(--cp-px-1) solid var(--cp-color-ceddd2);border-radius:var(--cp-px-5);background:var(--cp-color-fff);color:var(--cp-ink);font-size:var(--cp-px-12);font-weight:500;box-shadow:none}
-#ca-root #ca-scroll.ca-layout-overview .ca-library-footer-left>button.ui-button--primary{background:var(--cp-pale);color:var(--cp-green)}
-#ca-root #ca-scroll.ca-layout-overview :is(.ca-library-footer-left,.ca-library-footer-right)>button.btn:hover{background:var(--cp-select);border-color:var(--cp-color-9bbca7)}
-#ca-root #ca-scroll.ca-layout-overview .ca-library-footer-right>button.btn[data-action="delete"]{color:var(--cp-red);border-color:var(--cp-color-f1d9d4)}
-#ca-root #ca-scroll.ca-layout-overview .ca-library-footer-right>button.btn[data-action="delete"]:hover{background:var(--cp-color-fdf0ed);border-color:var(--cp-red)}
+/* Both detail footers share one hover skin: solid primary, outlined secondary,
+ * red danger. Geometry and base colors come from the shared button contract. */
+#ca-root #ca-scroll:is(.ca-layout-overview,.ca-layout-activity) .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer button.ui-button--primary:hover:not(:disabled){background:var(--cp-green-dark);border-color:var(--cp-green-dark)}
+#ca-root #ca-scroll:is(.ca-layout-overview,.ca-layout-activity) .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer button.ui-button--secondary:hover:not(:disabled){background:var(--cp-select);border-color:var(--cp-color-9bbca7)}
+#ca-root #ca-scroll:is(.ca-layout-overview,.ca-layout-activity) .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer button.ui-button--danger:hover:not(:disabled){background:var(--cp-color-fdf0ed);border-color:var(--cp-red)}
 #ca-root #ca-scroll.ca-layout-overview .ca-prototype-boundaries{gap:var(--cp-px-6)}
 #ca-root #ca-scroll.ca-layout-overview .ca-prototype-boundaries>span{display:block;float:none;justify-self:stretch;text-align:left;font-size:var(--cp-px-11);line-height:1.5;margin:0;color:var(--cp-muted);font-weight:500}
 #ca-root #ca-scroll.ca-layout-overview .ca-prototype-boundaries>span.mt{margin-top:var(--cp-px-10)}
