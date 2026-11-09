@@ -1193,7 +1193,7 @@
     const risk = (_createHub && _createHub.risk) || [];
     const parts = [];
     if (left.length) {
-      parts.push(`<span>${escapeHtml(_t('ws.hub_fill_left', '还有 {count} 处待补充：', { count: left.length }))}${left.map((label) => `<button type="button" class="ws-fill-link" data-ws="locate-fill" data-fill="${escapeHtml(label)}">${escapeHtml(label)}</button>`).join('、')}<small>${escapeHtml(_t('ws.hub_fill_note', '点名称定位；可先创建，进入空间后继续补充'))}</small></span>`);
+      parts.push(`<span>${escapeHtml(_t('ws.hub_fill_left', '还有 {count} 处待补充：', { count: left.length }))}${left.map((label) => window.uiButton({ label, role: 'ghost', size: 'sm', className: 'ws-fill-link', attrs: { 'data-ws': 'locate-fill', 'data-fill': label } })).join('、')}<small>${escapeHtml(_t('ws.hub_fill_note', '点名称定位；可先创建，进入空间后继续补充'))}</small></span>`);
     }
     if (risk.length) {
       parts.push(`<span class="ws-hub-risk">${escapeHtml(_t('ws.hub_risk', '模板里有 {count} 处内容需要留意，请确认后再创建：', { count: risk.length }))}${risk.slice(0, 3).map((r) => `<q>${escapeHtml(r.text)}</q>`).join('')}</span>`);
