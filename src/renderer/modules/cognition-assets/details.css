@@ -242,12 +242,21 @@
 #ca-root #ca-scroll .ca-detail-card .ca-detail-body .ontology-ws-history { padding: var(--space-4); }
 #ca-root #ca-scroll .ca-detail-card .ca-detail-body h2 { margin: 0; font-size: var(--detail-heading); line-height: var(--line-height-body); font-weight: var(--font-weight-semibold); }
 
+/* Both list-side inspectors share one footer control geometry; page skins keep
+ * their role colors only. */
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer button {
+  height: var(--space-6);
+  min-height: var(--space-6);
+  padding: 0 var(--space-3);
+  font-size: var(--detail-label);
+}
+
 /* Compact reading spacing belongs to the two list-side inspectors, not the
  * ontology inspector or standalone version pages. Keep text and controls sized. */
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-head { padding: var(--space-2) var(--space-4); }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-library-detail-title { margin-bottom: var(--space-1); }
-#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-library-facts { margin-top: 0; }
-#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer { padding: var(--space-2) var(--space-4); }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-library-facts { margin-top: 0; gap: var(--space-2); }
+#ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer { padding: var(--space-2) var(--space-4); gap: var(--space-2); }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body { padding-top: var(--space-3); gap: var(--space-3); }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body details[open] > summary { margin-bottom: 0; }
 #ca-root #ca-scroll .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-body .ca-review-evidence { padding-top: var(--space-2); }
