@@ -89,6 +89,20 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
     expect(renderCandidate({ suggestedAction: 'update', targetAssetId: 'missing' })).toContain('未读到目标资产');
     expect(renderCandidate({ suggestedAction: 'update', targetAssetId: 'missing' })).not.toContain('当前在用 v1');
   });
+  it('保存失败但可重试的候选保留底部操作', () => {
+    const html = renderCandidate({
+      status: 'failed', failureCode: 'asset_write_failed',
+      capabilities: {
+        canView: true, canEdit: true, canConfirm: true, canPromote: true, canDefer: true, canReject: true,
+        canRetry: true, canContinueOntology: false, isTerminal: false, displayState: 'failed',
+        countsAsPending: true, needsUserAction: true, eligibility: 'eligible', ineligibleReasons: [],
+      },
+    });
+    const footer = html.slice(html.indexOf('<footer class="ca-activity-detail-footer ca-detail-footer">'));
+    expect(footer).toContain('data-act="cand-adopt-with-form"');
+    expect(footer).toContain('data-act="activity-edit"');
+    expect(html).toContain('保存结果待核对');
+  });
   it('版本链为空但候选基线就是在用版本时仍允许保存', () => {
     const loaded = loadCognitionAssets({
       candidates: [{ ...nightlyFormation(), judgment: '周报按进展风险和计划组织。', suggestedType: 'template', suggestedScope: 'general', status: 'pending_review', id: 'a', summary: '更新周报', suggestedAction: 'update', targetAssetId: 'asset-a', targetVersionUsed: '10', capabilities: { canEdit: true, canPromote: true, canReject: true, countsAsPending: true } }],

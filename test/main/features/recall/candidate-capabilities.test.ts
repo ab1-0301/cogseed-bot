@@ -356,6 +356,20 @@ describe('projectReviewQueueCandidates — review-queue 视图', () => {
     // 全形状读口不受影响（投影是纯函数，原池未被改写）。
     expect('contentFormatVersion' in pool[0]).toBe(true);
   });
+
+  it('失败候选保留 failureCode，渲染层才能保留重试入口', async () => {
+    const { projectReviewQueueCandidates } = await caps();
+    const view = projectReviewQueueCandidates([
+      mk('f-1', 'failed', '2026-09-01T00:00:00.000Z', {
+        failureCode: 'asset_write_failed', failureMessage: '内部写入失败',
+        failedAt: '2026-09-01T00:00:00.000Z', capabilities: { canRetry: true, displayState: 'failed' },
+      }),
+    ] as never);
+    const row = view.find((c) => c.id === 'f-1') as Record<string, unknown>;
+    expect(row.failureCode).toBe('asset_write_failed');
+    expect(row.failureMessage).toBeUndefined();
+    expect(row.failedAt).toBeUndefined();
+  });
 });
 
 function findCandidateFile(root: string, candidateId: string): string {

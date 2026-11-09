@@ -1091,6 +1091,44 @@ describe('Recall candidate governance', () => {
       .toHaveLength(2);
   });
 
+  it('更新型候选保存时继承目标资产类型', async () => {
+    const candidates = await service();
+    const original = await createNightlyCandidateFixture('user-a', {
+      judgment: 'Keep review evidence.', summary: 'Review evidence habit', suggestedType: 'rule', suggestedScope: 'project',
+      sourceRefs: [{ kind: 'conversation', id: 'conv-type-align-original' }],
+    });
+    const { asset } = await candidates.promoteRecallCandidate('user-a', original.id, { actor: 'user' });
+    const update = await createNightlyCandidateFixture('user-a', {
+      judgment: 'Keep review evidence and record exceptions.', summary: 'Evidence with exceptions', value: 'Reduce repeated review mistakes.',
+      suggestedType: 'cognition', suggestedScope: 'project', suggestedAction: 'update', targetAssetId: asset.id,
+      sourceRefs: [{ kind: 'execution_evaluation', id: 'run-type-align-update' }],
+    });
+    expect(asset.type).toBe('rule');
+    expect(update.suggestedType).toBe('rule');
+    expect((await candidates.readRecallCandidate('user-a', update.id)).suggestedType).toBe('rule');
+  });
+
+  it('用户重试存量错类型更新候选时按目标类型自愈', async () => {
+    const candidates = await service();
+    const original = await createNightlyCandidateFixture('user-a', {
+      judgment: 'Keep review evidence.', summary: 'Review evidence habit', suggestedType: 'rule', suggestedScope: 'project',
+      sourceRefs: [{ kind: 'conversation', id: 'conv-type-heal-original' }],
+    });
+    const { asset } = await candidates.promoteRecallCandidate('user-a', original.id, { actor: 'user' });
+    const update = await createNightlyCandidateFixture('user-a', {
+      judgment: 'Keep review evidence and record exceptions.', summary: 'Evidence with exceptions', value: 'Reduce repeated review mistakes.',
+      suggestedType: 'cognition', suggestedScope: 'project', suggestedAction: 'update', targetAssetId: asset.id,
+      sourceRefs: [{ kind: 'execution_evaluation', id: 'run-type-heal-update' }],
+    });
+    // Simulate a candidate persisted before save-time alignment existed.
+    const { updateRecallJsonRecord } = await import('../../../../src/main/features/recall/store');
+    await updateRecallJsonRecord('user-a', 'candidates', update.id, (current) => current
+      ? { ...current, suggestedType: 'cognition', updatedAt: new Date().toISOString() } : current);
+    const promoted = await candidates.promoteRecallCandidate('user-a', update.id, { actor: 'user' });
+    expect(promoted.asset).toMatchObject({ id: asset.id, type: 'rule', version: '2' });
+    expect((await candidates.readRecallCandidate('user-a', update.id)).suggestedType).toBe('rule');
+  });
+
   it('晋升标题：summary 兜底＝正文首句（对最终正文不合规）时走 LLM 起标题，机器截断不再落库', async () => {
     const candidates = await service();
     // 不传 summary → save 路径兜底为 makeDisplayTitle(judgment)＝正文首句

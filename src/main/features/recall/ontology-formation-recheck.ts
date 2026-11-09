@@ -38,6 +38,10 @@ export async function recheckOntologyFormation(userId: string, candidateId: stri
   const doc = readOntologyDocument(userId);
   const context = await buildSourceQualifiedOntologyFormationContext(userId, doc, { queryText: candidate.judgment,
     scopeBound: true,
+    // User-initiated recheck must compare the complete active ontology; the
+    // default 60k budget truncates large documents. 80k still leaves room under
+    // the 96k message cap below.
+    maxChars: 80_000,
     ...(candidate.scopePolicy?.projectIds?.length === 1 ? { projectId: candidate.scopePolicy.projectIds[0] } : {}),
     ...(candidate.scopePolicy?.workspaceIds?.length === 1 ? { workspaceId: candidate.scopePolicy.workspaceIds[0] } : {}) });
   const capture = await readRecallJsonRecord(userId, 'captures', proof.captureId);
