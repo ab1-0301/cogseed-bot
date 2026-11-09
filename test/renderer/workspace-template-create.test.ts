@@ -57,7 +57,11 @@ describe('S5 workspace › Hub space templates in 从模板创建', () => {
     expect(open).toContain('_hubDisplayText(tpl, tpl.suggested_name || tpl.name');
     expect(open).toContain('requestId: _newRequestId()');
     const hint = slice('function _hubFillHintInner()', 'function _hubChipTag');
-    expect(hint).toContain('data-ws="locate-fill"');
+    // 定位链接必须走共享 uiButton（渲染层 guard 禁止再写原生 <button>），
+    // 并保留 locate-fill 的定位参数。
+    expect(hint).toContain('window.uiButton(');
+    expect(hint).toContain("'data-ws': 'locate-fill'");
+    expect(hint).toContain("'data-fill': label");
     expect(hint).toContain("_t('ws.hub_fill_note'");
     // 有留空也能创建：创建路径里不检查剩余留空
     const create = slice('async function _createSpaceFromHub()', 'async function _finishCreate');

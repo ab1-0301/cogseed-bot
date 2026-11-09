@@ -23,7 +23,11 @@ let streamRequests = 0;
 const streamChannels = [];
 // Observed during production boot in review-green.log. Any other stream is an
 // execution request for this fixture and must fail, even if no handler runs it.
-const observerChannels = new Set(['sessionImport.events', 'cogseed.dashboard.watch']);
+// `autoTasks.events` is a passive event sink that boot.js subscribes to on a
+// deferred 2.5 s timer (Stage C); whether it lands inside the observation
+// window depends on machine speed, so it is an observer channel, not an
+// execution request. Anything else still fails below.
+const observerChannels = new Set(['sessionImport.events', 'cogseed.dashboard.watch', 'autoTasks.events']);
 const forbidden = [];
 let completeBoot;
 const bootReady = new Promise(resolve => { completeBoot = resolve; });
