@@ -42,4 +42,4 @@
 
 ## CogSeed 导入后回读
 
-升级或首次导入后，按 `../给测试者_导入说明.md` 的 CogSeed 自检清单核对包内容、固定身份、版本、Agent 绑定和实际加载。平台显示“上传/导入成功”只证明请求被接受；必须回读实际对象，并从目标 Agent 会话做最小调用冒烟。平台若不能读取包内文件或绑定对象 ID，应如实记录为“平台暂不可核验”，不能把 Agent 的自述当作平台回读证据。
+升级或首次导入后，核对四件事：包内容（`SKILL.md`、`VERSION`、`schemas.json`、`references/`、`skills/`、`templates/` 都在）、固定身份（`schemas.json` 的 `skill_id` 与 `SKILL.md` 的 `metadata.canonical-id` 都是 `skill.cogseed.forge-agent-methodology`）、版本（读 `VERSION`，与导入对象显示的版本一致）、Agent 绑定（绑定的是本安装对象，不是旧版本或同名副本）。再在目标 Agent 会话里请它按 Forge 入口先复述需求，确认入口和阶段文件真的被读取。平台显示“上传/导入成功”只证明请求被接受；必须回读实际对象，并从目标 Agent 会话做最小调用冒烟。平台若不能读取包内文件或绑定对象 ID，应如实记录为“平台暂不可核验”，不能把 Agent 的自述当作平台回读证据。

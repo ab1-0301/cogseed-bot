@@ -83,5 +83,5 @@
 ## 出处
 
 - Superpowers：`brainstorming` 第 263 行起的 Red Flags；`test-driven-development` 第 238 行起；`verification-before-completion` 第 50 行起和 Rationalization Prevention；`systematic-debugging` 第 214 行起；`subagent-driven-development` 第 233 行（不并行派写代码的子 Agent）；`writing-plans` 的 No Placeholders。
-- develop 仓库：`.specify/memory/constitution.md` 第 72 行（提交、验证、验收互相独立）、第 89 行（实质改动先改 spec）；`.agents/skills/speckit-ai-product-gate/SKILL.md` 第 25 行（不能从沉默或讨论推断批准）。
+- CogSeed AI 产品生命周期规范：提交、验证、验收互相独立；实质改动先改 spec；"闸门"环节规定不能从沉默或讨论推断批准。
 - 报销事故：`release-v2.2.7.md`、`release-v2.2.8.md`、`release-v2.2.9.md`、`audit-fixes-2.2.7.md` 第 4 节、`workflow-audit-2.3.1.md`，汇总见 `examples/reimbursement/trap-history.md`。

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "31361a341bcc4e342e9c0ddc0fb0fd272d10950bda39a13f9c5ccf4dc2cdf3cd",
+  "content_tree_sha256": "0363500337ec02c249e64372f5cb0e7e3f100807fac0f026913f59e4d262ca97",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -2920,7 +2920,7 @@
     {
       "path": "marketplace/skills/649754b641ea/_meta.json",
       "bytes": 70,
-      "sha256": "41a5efcbf7e936e1ea21347a02b91d02e84598bae2211761e31b58c55943cc50"
+      "sha256": "6cf264eae2be10d70d002aa062ae06ebb9f46ae671db5af2bf39aca198f19e13"
     },
     {
       "path": "marketplace/skills/649754b641ea/evals/client-script.md",
@@ -3089,8 +3089,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/patterns/P14.md",
-      "bytes": 4023,
-      "sha256": "99193fc82264331623d72adc9f089b26bd733dbf2d7a6563310570b76ecfbaf2"
+      "bytes": 4000,
+      "sha256": "a55b84af41887fc18a0d74396f44bb357dff3669d1c4da7adc5082df6a7d0aed"
     },
     {
       "path": "marketplace/skills/649754b641ea/patterns/README.md",
@@ -3119,8 +3119,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/references/authority-levels.md",
-      "bytes": 4325,
-      "sha256": "e9b92120e969a266289272b33dc538a755d4cf62d3769fac2791328ba48d367b"
+      "bytes": 4263,
+      "sha256": "80488ba8c04d02f74c2f5e8c111a629e48e0714c478d0d24e056a1b11ab4c5f4"
     },
     {
       "path": "marketplace/skills/649754b641ea/references/complexity-levels.md",
@@ -3134,8 +3134,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/references/identity-and-discovery.md",
-      "bytes": 3148,
-      "sha256": "14045ebaa413c588aeede9d0d94edf64b4acfbb3130bcc8b9a1fa83a1c9ec1c0"
+      "bytes": 3540,
+      "sha256": "b0c8ef6a8b9d33bfb8ce43f7adfec30df1fddd91a418c99fa7ae2c77ef62895e"
     },
     {
       "path": "marketplace/skills/649754b641ea/references/method-evaluation.md",
@@ -3154,8 +3154,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/references/platform-readiness.md",
-      "bytes": 3166,
-      "sha256": "7ce4bd2ecc507371e06a59c9abf802c95987689c00689ba80ea7ddb7181590af"
+      "bytes": 3192,
+      "sha256": "ef9fe7398fa1370f9880efa48c6e7b19e8ecd08f26603598ac2a5f9d1435a92e"
     },
     {
       "path": "marketplace/skills/649754b641ea/references/preflight-and-proof.md",
@@ -3164,8 +3164,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/references/red-flags.md",
-      "bytes": 7748,
-      "sha256": "9dde27b025de662e1cdc959051db14da76647e03784334552ba5327e9e8b4646"
+      "bytes": 7657,
+      "sha256": "5368b094f29a8f33eb133fdb42c1e0d56ab19b2e64dfe4bcfb880eb45159998c"
     },
     {
       "path": "marketplace/skills/649754b641ea/references/reuse-inventory.md",
@@ -3179,8 +3179,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/references/usage-tracks.md",
-      "bytes": 2056,
-      "sha256": "7e9b82cc2e869a6eee4bc59d71dee8c8b52d4b9382e1444dad71a0bc53e4ec34"
+      "bytes": 2043,
+      "sha256": "856a7324fa585c8c8dc60d6aef516652750e69e17b7d7c7d4e69d7d7cd5fa237"
     },
     {
       "path": "marketplace/skills/649754b641ea/references/validation-levels.md",
@@ -3199,8 +3199,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/skills/acceptance.md",
-      "bytes": 8189,
-      "sha256": "7e3e380fa2be2dd2dfdffc1f133601a6a0f3d1d5ba3816cb483c87669ab66fc3"
+      "bytes": 8147,
+      "sha256": "f901ff29ce665aeef4e836eb5b902872275aa54cd98b1191c349e7a0c072de83"
     },
     {
       "path": "marketplace/skills/649754b641ea/skills/agent-build-and-integration.md",
@@ -3209,8 +3209,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/skills/brainstorming.md",
-      "bytes": 9229,
-      "sha256": "079974f803131779332c437e0bb3d98efdba36bb0455f81e50d8234684dccc70"
+      "bytes": 9206,
+      "sha256": "9507f2622cebd67a43aaee862f1ca8f1f3e3acf9dc92bdd757fa84a276b7416b"
     },
     {
       "path": "marketplace/skills/649754b641ea/skills/capability-composition.md",
@@ -3249,8 +3249,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/skills/task-agent-design.md",
-      "bytes": 10189,
-      "sha256": "4bb253b016ee09c295bad048d3d56481307e4ea042b74770a47c50376a96a2ef"
+      "bytes": 10195,
+      "sha256": "1fabf3f80f1618942a24380999b02b386b8abeb5e4ac3beb7b3cfd52319ed9a5"
     },
     {
       "path": "marketplace/skills/649754b641ea/skills/verification.md",
@@ -3294,8 +3294,8 @@
     },
     {
       "path": "marketplace/skills/649754b641ea/templates/invariant-tests.md",
-      "bytes": 12888,
-      "sha256": "50f79855c62d983f9ff1506118b08b5db8917caa510ed6819e6f88a755cea577"
+      "bytes": 12829,
+      "sha256": "519da047fc5ef329d3f79cd18b27d32c6b54267d8c993ce7794aff3de95c297b"
     },
     {
       "path": "marketplace/skills/649754b641ea/templates/ledger.md",
@@ -3331,26 +3331,6 @@
       "path": "marketplace/skills/649754b641ea/VERSION",
       "bytes": 6,
       "sha256": "a0ad50640139a524f86591157145bf1d4674ea9c065bfea21558f0f7b04430c8"
-    },
-    {
-      "path": "marketplace/skills/649754b641ea/测试反馈说明与模板.md",
-      "bytes": 6754,
-      "sha256": "a44f2eb30c40478e77c574222c85854c810d8df77dd6dcc159b8903330e5bec5"
-    },
-    {
-      "path": "marketplace/skills/649754b641ea/给测试者_导入说明.md",
-      "bytes": 5234,
-      "sha256": "0f8ff17b1f30c114c3de81a05f51e131ef7d6f6f183d030ffcabe80d7c65f976"
-    },
-    {
-      "path": "marketplace/skills/649754b641ea/给测试者的使用说明.md",
-      "bytes": 9051,
-      "sha256": "fd4955b9533215d81da99405091b4f21a45aab6d819a27745c98f4ed61fa56c7"
-    },
-    {
-      "path": "marketplace/skills/649754b641ea/给测试者的邀请说明.md",
-      "bytes": 2164,
-      "sha256": "9577ae5bc3669d6834b308e20a5774aefdefb511e8de8777be58d7267b59c48e"
     },
     {
       "path": "marketplace/skills/6743aa0797a2/_meta.json",
@@ -7492,7 +7472,7 @@
         "id": "649754b641ea",
         "name": "forge-agent-methodology",
         "version": "0.5.0",
-        "updated_at": "2026-11-09T20:00:00+08:00"
+        "updated_at": "2026-11-09T21:00:00+08:00"
       },
       {
         "id": "6743aa0797a2",

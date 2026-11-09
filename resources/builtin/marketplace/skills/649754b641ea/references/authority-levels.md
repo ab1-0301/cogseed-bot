@@ -18,12 +18,12 @@
 | A3 | 写共享或外部系统 | 需要具名的人明确确认，有审计、能回滚 | 往别的系统存草稿 |
 | A4 | 发布、改权限、动钱、敏感或不可逆操作 | 默认禁止 | 正式提交审批、付款、对外发送 |
 
-原文出自 develop 仓库 `.agents/skills/speckit-ai-product-qualify/SKILL.md` 第 30 到 34 行。
+原文出自 CogSeed AI 产品生命周期规范中的"定级"环节。
 
 ## 规则
 
 1. 默认 A1。没有理由，不往上提。
-2. 没有独立批准，最高到 A2。依据：develop 仓库 `.specify/extensions/ai-product/ai-product-config.yml` 第 7 行 `maximum_without_independent_approval: A2`。
+2. 没有独立批准，最高到 A2。依据：CogSeed AI 产品生命周期规范的配置项 `maximum_without_independent_approval: A2`。
 3. A3 必须同时有四样东西：具名批准人、动作发生前的确认点、审计记录、回滚办法。缺一样就降到 A2 或不做。
 4. A4 默认关闭（同一配置文件第 8 行 `a4_enabled: false`）。要开启，须客户单独书面批准，并在 `gates.md` 记录。
 5. 同一配置文件第 9 到 16 行列出默认禁止的动作：对外发消息、写生产、发布、改权限、动钱或签合同、导出敏感数据、不可逆操作。新需求里出现其中任何一个，直接标为 A3 以上，去问客户。
