@@ -801,19 +801,15 @@ describe('本体工作台页面层级与接线', () => {
     expect(entityRow).toContain('data-module-id="project-module"');
     expect(entityRow).not.toContain('ui-resource-card');
   });
-  it('按日期浏览时正文只读，返回当前后恢复修改入口', async () => {
+  it('打开本体文档直接可编辑，不提供日期视图入口', async () => {
     const f = pageHarness();
     await f.context.window.mountCognitionOntology(f.container);
     click(f.container, 'open-module', f.module.id);
     await new Promise(resolve => setTimeout(resolve, 0));
-    f.setFormValues({ documentAt: '2020-01-01' });
-    click(f.container, 'document-date');
-    await f.saveDialog();
-    expect(f.container.innerHTML).toContain('data-ontology-action="document-current-date"');
-    expect(f.container.innerHTML).not.toContain('data-ontology-edit="name"');
-    expect(f.calls.some(call => call.channel === 'cognition.ontology.document.edit')).toBe(false);
-    click(f.container, 'document-current-date');
     expect(f.container.innerHTML).toContain('data-ontology-edit="name"');
+    expect(f.container.innerHTML).not.toContain('data-ontology-action="document-date"');
+    expect(f.container.innerHTML).not.toContain('data-ontology-action="document-current-date"');
+    expect(f.container.innerHTML).not.toContain('按日期查看');
   });
   it('文档工具栏添加内容保留原有创建动作', async () => {
     const f = pageHarness();
