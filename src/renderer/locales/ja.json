@@ -5040,6 +5040,7 @@
   },
   "cognition.source_unavailable_label": "ソース記録を利用できません",
   "cognition.source_excerpt_expand": "抜粋を表示",
+  "cognition.source_more": "全 {n} 件を表示",
   "cognition.candidate_untitled": "無題の候補",
   "cognition.candidate_snoozed": "後で対応することにしました",
   "cognition.candidate_resume": "再開する",

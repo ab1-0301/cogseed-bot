@@ -5358,6 +5358,7 @@
   },
   "cognition.source_unavailable_label": "来源记录不可用",
   "cognition.source_excerpt_expand": "展开摘录",
+  "cognition.source_more": "查看全部 {n} 条",
   "cognition.candidate_untitled": "未命名候选",
   "cognition.candidate_snoozed": "已稍后处理",
   "cognition.candidate_resume": "恢复",

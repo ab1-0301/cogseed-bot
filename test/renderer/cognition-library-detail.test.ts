@@ -110,6 +110,15 @@ describe('我的认知：同区资产详情与编辑', () => {
     await showing;
   });
 
+  it('来源超过五条时收起其余并保留全部记录', () => {
+    const loaded = loadCognitionAssets({});
+    const refs = Array.from({ length: 7 }, (_, index) => ({ kind: 'conversation', id: `conv-${index}`, title: `来源${index}` }));
+    const html = loaded.ui.cognitionSources(refs, 'asset:' + asset.id);
+    expect(html).toContain('ca-source-more');
+    expect(html).toContain('查看全部 7 条');
+    expect((html.match(/class="ca-review-source"/g) || [])).toHaveLength(7);
+  });
+
   it('未命名的本体关联使用可辨识兜底并合并重复标签', () => {
     const loaded = loadCognitionAssets({});
     const html = loaded.ui.cognitionRelated({ ontologyRefs: [{ moduleId: 'module-x', recordId: 'record-a' }, { moduleId: 'module-x', recordId: 'record-b' }] });

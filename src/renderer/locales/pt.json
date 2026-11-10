@@ -5040,6 +5040,7 @@
   },
   "cognition.source_unavailable_label": "Registo de origem indisponível",
   "cognition.source_excerpt_expand": "Mostrar trecho",
+  "cognition.source_more": "Ver todos os {n} registos",
   "cognition.candidate_untitled": "Candidato sem título",
   "cognition.candidate_snoozed": "Deixado para depois",
   "cognition.candidate_resume": "Retomar",

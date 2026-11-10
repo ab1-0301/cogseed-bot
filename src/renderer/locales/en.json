@@ -5358,6 +5358,7 @@
   },
   "cognition.source_unavailable_label": "Source record unavailable",
   "cognition.source_excerpt_expand": "Show excerpt",
+  "cognition.source_more": "View all {n} sources",
   "cognition.candidate_untitled": "Untitled candidate",
   "cognition.candidate_snoozed": "Set aside for later",
   "cognition.candidate_resume": "Resume",
