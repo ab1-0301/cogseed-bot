@@ -808,10 +808,24 @@ function _autoHubNoteHtml() {
   return `<p class="auto-hub-note" data-auto-hub-note="${escapeHtml(st.error || (st.signedOut ? 'signed_out' : 'cached'))}">${escapeHtml(text)}</p>`;
 }
 
+/** 模板卡片结构：本地起始模板与 Hub 模板共用一份，避免每个来源各写一份
+ *  原生按钮。新增模板来源时复用本函数，不要再复制 `<button>` 字面量。 */
+function _autoTemplateCardHtml(options) {
+  const value = options || {};
+  const iconHtml = (name, cls) => (typeof uiIconHtml === 'function' ? uiIconHtml(name, cls) : '');
+  const extraClass = value.className ? ` ${value.className}` : '';
+  return `<button type="button" class="auto-tpl-card ui-resource-card${extraClass}" data-auto-tpl="${escapeHtml(value.id)}"${value.disabled ? ' disabled' : ''}>`
+    + `<span class="auto-tpl-card-ico">${iconHtml(value.icon, 'auto-tpl-ico')}</span>`
+    + `<span class="auto-tpl-card-body">`
+    + `<span class="auto-tpl-card-name">${value.name}</span>`
+    + `<span class="auto-tpl-card-desc">${value.desc}</span>`
+    + value.meta
+    + `</span></button>`;
+}
+
 function _autoHubCardsHtml() {
   const st = _taskTplState;
   if (st.hidden || !st.items.length) return '';
-  const iconHtml = (name, cls) => (typeof uiIconHtml === 'function' ? uiIconHtml(name, cls) : '');
   return st.items.map((tpl) => {
     const id = String(tpl.template_id || '');
     const name = escapeHtml(tpl.name || id);
@@ -825,13 +839,14 @@ function _autoHubCardsHtml() {
     const meta = blockedText
       ? `<span class="auto-tpl-card-meta">${escapeHtml(blockedText)}</span>`
       : '<span class="auto-tpl-card-meta is-placeholder" aria-hidden="true">&nbsp;</span>';
-    return `<button type="button" class="auto-tpl-card ui-resource-card" data-auto-tpl="hub:${escapeHtml(id)}"${tpl.creatable === false ? ' disabled' : ''}>`
-      + `<span class="auto-tpl-card-ico">${iconHtml('clipboard-list', 'auto-tpl-ico')}</span>`
-      + `<span class="auto-tpl-card-body">`
-      + `<span class="auto-tpl-card-name">${name}</span>`
-      + `<span class="auto-tpl-card-desc">${desc}</span>`
-      + meta
-      + `</span></button>`;
+    return _autoTemplateCardHtml({
+      id: `hub:${id}`,
+      icon: 'clipboard-list',
+      name,
+      desc,
+      meta,
+      disabled: tpl.creatable === false,
+    });
   }).join('');
 }
 
@@ -1165,7 +1180,6 @@ function _autoRenderPageState(state) {
 function _autoRenderTemplates(container, opts = {}) {
   if (!container) return;
   const compact = !!opts.compact;
-  const iconHtml = (name, cls) => (typeof uiIconHtml === 'function' ? uiIconHtml(name, cls) : '');
   const cards = _AUTO_TEMPLATES.map((tpl) => {
     const isBlank = tpl.id === 'blank';
     const name = escapeHtml(t('auto.tpl.' + tpl.id + '.name'));
@@ -1173,13 +1187,14 @@ function _autoRenderTemplates(container, opts = {}) {
     const meta = (!isBlank && tpl.schedule)
       ? `<span class="auto-tpl-card-meta">${escapeHtml(_autoFormatSummary({ schedule: tpl.schedule }))}</span>`
       : '<span class="auto-tpl-card-meta is-placeholder" aria-hidden="true">&nbsp;</span>';
-    return `<button type="button" class="auto-tpl-card ui-resource-card${isBlank ? ' is-blank' : ''}" data-auto-tpl="${escapeHtml(tpl.id)}">`
-      + `<span class="auto-tpl-card-ico">${iconHtml(tpl.icon, 'auto-tpl-ico')}</span>`
-      + `<span class="auto-tpl-card-body">`
-      + `<span class="auto-tpl-card-name">${name}</span>`
-      + `<span class="auto-tpl-card-desc">${desc}</span>`
-      + meta
-      + `</span></button>`;
+    return _autoTemplateCardHtml({
+      id: tpl.id,
+      icon: tpl.icon,
+      name,
+      desc,
+      meta,
+      className: isBlank ? 'is-blank' : '',
+    });
   }).join('');
   const head = `<div class="auto-tpl-subhead">${escapeHtml(t('auto.templates_more'))}</div>`;
   container.classList.toggle('is-compact', compact);

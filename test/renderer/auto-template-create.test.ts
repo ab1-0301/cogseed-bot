@@ -15,7 +15,9 @@ describe('S5 › 从 Hub 任务模板新建', () => {
   it('merges platform templates into the starter grid without a source label and keeps the built-ins', () => {
     // 平台卡片进同一个 `auto-tpl-grid`，用 `data-auto-tpl="hub:<id>"` 区分，不加标签。
     expect(auto).toContain('_autoHubCardsHtml()');
-    expect(auto).toContain('data-auto-tpl="hub:');
+    // 内置模板与平台模板共用一个卡片 helper，平台卡片靠 `hub:<id>` 前缀区分来源。
+    expect(auto).toContain('_autoTemplateCardHtml({');
+    expect(auto).toContain('id: `hub:${id}`');
     expect(auto).toContain('auto-tpl-grid ui-resource-grid">${cards}${_autoHubCardsHtml()}');
     // 7 个内置示例 + 空白保持不变。
     expect(auto).toMatch(/tech_news[\s\S]*daily_wrapup[\s\S]*meeting_prep[\s\S]*meeting_digest[\s\S]*weekly_report[\s\S]*project_health[\s\S]*monthly_admin[\s\S]*blank/);

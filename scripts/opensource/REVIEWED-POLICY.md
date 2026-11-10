@@ -74,3 +74,15 @@ PR #179（1.4.0 红测试修复）新增了 `src/main/features/marketplace/cance
 
 本条是一次按新增路径的机械补齐，加上对 2 条新增引用提示的逐条复核；**不是**对整份清单的重新复核。
 内容安全扫描仍由发布工作流的 Gitleaks 8.30.1 门禁负责，本记录不代替该结果。
+
+### 2026-11-09 公仓测试门禁修复（清单局部调整）
+
+公仓同步 PR #442 的 `test/main/features/template_ref_manifest.test.ts` 加载即失败（0 用例）：该测试在模块
+顶层读 `specs/010-hub-workspace-task-templates/contracts/builtin-template-refs.schema.json`，而 `specs/` 在
+`privatePaths` 中、不进入公开树。
+
+它校验的是私有契约 schema，不属于公开源码，因此从 `publicFiles` 移入 `neverPublic`（精确路径）：
+
+- `publicFiles` 5,348 → 5,347
+- `neverPublic` 12 → 13
+- 缺失 0、未分类 0（改后重新导出确认）

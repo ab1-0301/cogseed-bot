@@ -124,13 +124,17 @@ describe('runtime protected paths', () => {
     const protectedPath = path.join(userCognitionDir(userId));
     fs.mkdirSync(protectedPath, { recursive: true });
     const canonical = fs.realpathSync(protectedPath);
+    // SBPL 字符串要转义反斜杠（os-sandbox 的 quote 就是这么做的）；Windows 路径
+    // 全由反斜杠组成，直接内插会与生成结果对不上。
+    const sbplQuote = (value: string) => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    const quoted = sbplQuote(canonical);
     const normal = buildSeatbeltProfile({ workspaceRoot: tmp, protectedPaths: [protectedPath] });
     expect(normal).toContain('(allow default)');
-    expect(normal).toContain(`(deny file-read* (subpath "${canonical}"))`);
-    expect(normal).toContain(`(deny file-write* (subpath "${canonical}"))`);
+    expect(normal).toContain(`(deny file-read* (subpath ${quoted}))`);
+    expect(normal).toContain(`(deny file-write* (subpath ${quoted}))`);
     const full = buildSeatbeltProfile({ allowAllWrites: true, protectedPaths: [protectedPath] });
-    expect(full).toContain(`(deny file-read* (subpath "${canonical}"))`);
-    expect(full).toContain(`(deny file-write* (subpath "${canonical}"))`);
+    expect(full).toContain(`(deny file-read* (subpath ${quoted}))`);
+    expect(full).toContain(`(deny file-write* (subpath ${quoted}))`);
     expect(wrapProcessForOsSandbox(process.execPath, ['-e', '0'], {
       allowAllWrites: true, protectedPaths: [protectedPath],
     }, { platform: 'darwin' })).toMatchObject({ file: '/usr/bin/sandbox-exec' });

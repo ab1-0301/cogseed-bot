@@ -5,7 +5,7 @@ const candidate = (id: string, status = 'pending_review') => ({ id, status, judg
 describe('认知收敛后的单一治理入口', () => {
   it('四个入口；旧待处理深链进入系统活动并保留建议身份', () => {
     const { ns } = loadCognitionAssets();
-    expect(ns.TABS.map((tab: { id: string }) => tab.id)).toEqual(['ontology', 'overview', 'activity', 'settings']);
+    expect(ns.TABS.map((tab: { id: string }) => tab.id)).toEqual(['tree', 'ontology', 'overview', 'activity', 'settings']);
     ns.router.go({ name: 'review', candidateId: 'c1' });
     expect(ns.store.route).toMatchObject({ name: 'activity', candidateId: 'c1' });
   });
