@@ -171,7 +171,8 @@ describe('Recall cognition workspace layout', () => {
     // 个人本体是独立模块挂载。
     const core = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/core.js'), 'utf-8');
     const tabIds = [...core.matchAll(/\{ id: '([a-z]+)', titleKey: 'cognition\.tab_/g)].map((m) => m[1]);
-    expect(tabIds).toEqual(['tree', 'ontology', 'overview', 'activity', 'settings']);
+    // 两家呈现：本体与 SKILL 各一个页签，加上认知树、我的认知、认知生长与设置。
+    expect(tabIds).toEqual(['tree', 'ontology', 'skill', 'overview', 'activity', 'settings']);
     expect(core).toContain('sourceIssueOpen');
     // 来源健康入口只出现在待我处理（review）页。
     // 2026-09-29 views.js 机械拆分：sourceIssueOpen 的消费方迁入 review-candidate.js /
@@ -372,14 +373,12 @@ describe('Recall cognition workspace layout', () => {
   });
 
   it('routes retired deep links into the new views', () => {
-    // 2026-09-15 重构：旧页面名归一化在 recall-information-architecture.js 的
-    // normalizeRecallLocation——旧路由全部映射到 overview/assets。
-    const ia = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/recall-information-architecture.js'), 'utf-8');
-    expect(ia).toContain('normalizeRecallLocation');
-    for (const legacy of ['brain', 'context', 'receipts', 'ontology']) {
-      expect(ia).toContain(`'${legacy}'`);
+    // recall-information-architecture.js 已随旧页面下线删除：路由归一现在只在
+    // cognition-assets/core.js 的 router 里做，旧名字在入栈前换成新名字。
+    const core = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/core.js'), 'utf-8');
+    for (const legacy of ['tree', 'organize', 'organize-settings', 'experiences', 'review']) {
+      expect(core).toContain(`legacyName === '${legacy}'`);
     }
-    expect(ia).toContain("return { page: 'overview', subview: '' }");
   });
 
   it('本体绑定控件只在有分组时渲染，且不替用户猜绑定', () => {
