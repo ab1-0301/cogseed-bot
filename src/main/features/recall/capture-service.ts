@@ -4710,6 +4710,18 @@ export async function runNightlyCaptureSweep(
           ...(run.unavailableAssetIds ? { unavailableAssetIds: run.unavailableAssetIds } : {}),
         };
         await runLegacyNightlyCleanup(userId);
+        try {
+          const { inspectTwoHomes } = await import('../cognition/two-homes-inspection');
+          const twoHomes = await inspectTwoHomes(userId, { signal });
+          if (twoHomes.issues.length || twoHomes.errors.length) {
+            log.info('nightly two-homes inspection', {
+              userId: maskId(userId), issues: twoHomes.issues.length,
+              candidates: twoHomes.candidates.length, errors: twoHomes.errors.length,
+            });
+          }
+        } catch (error) {
+          log.warn('nightly two-homes inspection failed', { userId: maskId(userId), error: (error as Error).message.slice(0, 300) });
+        }
       } catch (error) {
         inspectionFailed = true;
         inspectionProgress = { scanned: 0, findings: 0, duplicate: 0, outdated: 0, conflict: 0,
