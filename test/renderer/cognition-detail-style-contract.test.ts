@@ -88,6 +88,13 @@ it('详情密度调整不缩小章节、字段标签和值，展开态沿用同�
   }
 });
 
+it('展开态资产卡折叠头为单行箭头，不残留原生三角与堆叠行', () => {
+  const css = readFileSync(resolve('src/renderer/modules/cognition-assets/prototype.css'), 'utf8');
+  expect(css).toMatch(/\.ca-detail-expand \.ca-detail-card \.ca-detail-disclosure>summary\{display:flex/);
+  expect(css).toMatch(/\.ca-detail-expand \.ca-detail-card \.ca-detail-disclosure>summary::-webkit-details-marker\{display:none\}/);
+  expect(css).toMatch(/\.ca-detail-expand \.ca-detail-card \.ca-detail-disclosure>summary::marker\{content:''\}/);
+});
+
 it('展开详情覆盖 display:contents，保持单列 head/body/footer', () => {
   const css = readFileSync(resolve('src/renderer/modules/cognition-assets/prototype.css'), 'utf8');
   expect(css).toMatch(/\.ca-library-asset-detail\{display:contents\}/);

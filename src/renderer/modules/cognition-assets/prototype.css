@@ -367,3 +367,10 @@
 #ca-root .ca-detail-expand-panel>:is(.ca-activity-detail,.ca-library-asset-detail,.ui-resource-card){height:auto;max-height:100%}
 #ca-root #ca-scroll .ca-detail-expand .ca-library-asset-detail{height:auto !important}
 #ca-root .ca-detail-expand :is(.ca-activity-detail,.ca-library-detail){height:auto !important;max-height:100%}
+/* 展开态资产卡接入统一排版后，折叠头与间距沿用列表侧详情的单行箭头与紧凑节奏 */
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-disclosure>summary{display:flex;align-items:center;gap:var(--space-2);list-style:none;min-height:calc(var(--control-height) + var(--space-2));padding:var(--space-2) 0;margin:0}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-disclosure>summary::-webkit-details-marker{display:none}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-disclosure>summary::marker{content:''}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-disclosure[open]>summary>.ca-detail-disclosure-icon{transform:rotate(90deg)}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-body{row-gap:14px}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-section{gap:6px}
