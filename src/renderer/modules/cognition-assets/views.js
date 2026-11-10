@@ -3128,16 +3128,40 @@
       const saved = Array.isArray(item.candidateIds) ? item.candidateIds.length : 0;
       return `<tr><td>${esc(itemTitle(item))}</td><td>${itemStatePill(itemStates[item.status] || itemStates.pending)}</td><td>${saved ? esc(countText(saved)) : '—'}</td></tr>`;
     }).join('');
-    const existingRows = Object.entries(stock?.items || {}).map(([key, item]) => {
+    const stockHeads = [
+      T('cognition.settings_run_col_existing', '已有内容'),
+      T('cognition.settings_run_col_result', '结果'),
+      T('cognition.settings_run_col_reason', '原因'),
+    ];
+    const stockGroups = { attention: [], skipped: [], quiet: [] };
+    Object.entries(stock?.items || {}).forEach(entry => {
+      const item = entry[1];
+      if (item.status === 'skipped') stockGroups.skipped.push(entry);
+      else if (item.status === 'completed' && !item.errorCode && !item.candidateId) stockGroups.quiet.push(entry);
+      else stockGroups.attention.push(entry);
+    });
+    const stockItemReason = item => {
+      if (item.errorCode === 'review_needed') return T('cognition.settings_run_reason_review_needed', '依据不足，需要核对');
+      if (item.errorCode === 'already_has_suggestion') return T('cognition.settings_run_reason_existing_suggestion', '已有未处理的建议');
+      if (item.errorCode) return reasons[item.errorCode] || T('cognition.settings_run_reason_unknown', '处理失败，原因待核对');
+      if (item.status === 'failed') return T('cognition.settings_run_reason_unknown', '处理失败，原因待核对');
+      if (item.candidateId) return T('cognition.settings_run_reason_candidate', '已形成建议');
+      return '';
+    };
+    const stockRow = ([key, item]) => {
       const asset = key.startsWith('asset-') ? (S.assets || []).find(row => String(row.id) === key.slice(6)) : null;
       const ontology = key.startsWith('ontology-') ? S.ontologySnapshot?.records?.[key.slice(9)] : null;
       const title = asset?.title || ontology?.name || T('cognition.settings_run_existing_item', '已有内容');
-      // A failed stock item keeps its reason next to the state; a bare red pill
-      // would leave the user unable to act on it.
-      const reason = item.status === 'failed'
-        ? reasons[item.errorCode] || T('cognition.settings_run_reason_unknown', '处理失败，原因待核对') : '';
+      const reason = stockItemReason(item);
       return `<tr><td>${esc(title)}</td><td>${itemStatePill(itemStates[item.status] || itemStates.pending)}</td><td>${reason ? esc(reason) : '—'}</td></tr>`;
-    }).join('');
+    };
+    const stockGroup = (label, entries, open) => entries.length
+      ? `<details class="ca-run-group"${open ? ' open' : ''}><summary><span>${esc(label)}</span><span class="ca-run-group-count">${esc(countText(entries.length))}</span></summary><div class="ca-run-scroll">${tableHtml(stockHeads, entries.map(stockRow).join(''), '')}</div></details>`
+      : '';
+    const stockEntryCount = stockGroups.attention.length + stockGroups.skipped.length + stockGroups.quiet.length;
+    const stockListHtml = stockEntryCount
+      ? `${stockGroups.attention.length ? '' : `<p class="note ca-run-empty-line">${esc(T('cognition.settings_run_existing_all_clear', '本轮没有需要关注的已有内容。'))}</p>`}${stockGroup(T('cognition.settings_run_group_attention', '需要关注'), stockGroups.attention, true)}${stockGroup(T('cognition.settings_run_skipped', '已跳过'), stockGroups.skipped, false)}${stockGroup(T('cognition.settings_run_kv_no_change', '无需修改'), stockGroups.quiet, false)}`
+      : tableHtml(stockHeads, '', T('cognition.settings_run_no_existing', '本轮没有处理已有内容。'));
     const failureRows = items.filter(item => item.status === 'failed' || item.status === 'partial').map(item => {
       const groups = Array.isArray(item.failures) ? item.failures : [];
       const stageNames = groups.map(group => group.stage === 'uncertainty'
@@ -3167,11 +3191,7 @@
         [T('cognition.settings_run_kv_insufficient', '依据不足'), countText(Number(stock.insufficient) || 0)],
         [T('cognition.settings_run_kv_remaining', '剩余'), countText(Number(stock.remaining) || 0)],
       ])}</div>` : ''}
-    </div>` : ''}${tableHtml([
-      T('cognition.settings_run_col_existing', '已有内容'),
-      T('cognition.settings_run_col_result', '结果'),
-      T('cognition.settings_run_col_reason', '原因'),
-    ], existingRows, T('cognition.settings_run_no_existing', '本轮没有处理已有内容。'))}`;
+    </div>` : ''}${stockListHtml}`;
     const reconcileCounts = lastResult?.reconcile;
     const overviewHtml = `<div class="ca-run-overview">
       <div class="ca-run-block"><span class="ca-run-block-k">${esc(T('cognition.settings_run_overview_new', '新对话'))}</span><p>${esc([
