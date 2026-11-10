@@ -549,9 +549,13 @@ export async function confirmKstarReview(
     if (!current) throw new Error('kstar review not found');
     const review = await saveKstarReview(userId, episode, confirmationReviewInput(episode, current, input));
     const result = await reconcileKstarExtraction(userId, episode, review);
-    // review 已落终态（上面一行）→ 再沿同一改进分析链路继续（T035）。顺序有意
-    // 如此：即使链路慢/失败，用户确认的终态也已经持久化，不会被链路拖累。
-    await continueImprovementAnalysisAfterConfirm(userId, episode, review, input.verdict);
+    // review 已落终态 → 改进分析链路放到后台继续（判断 8：同步落账、异步
+    // 加工）。用户确认的响应不等模型分析；链路失败只记日志，终态已持久化。
+    void continueImprovementAnalysisAfterConfirm(userId, episode, review, input.verdict).catch((error) => {
+      log.warn('kstar improvement analysis after confirm degraded', {
+        userId, episodeId: episode.id, error: (error as Error).message,
+      });
+    });
     return result;
   });
 }

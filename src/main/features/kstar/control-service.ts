@@ -634,18 +634,20 @@ async function finish(
     updatedAt: now,
   };
   await replaceConversationTaskState(context.userId, state);
-  // B7: task closure precipitates requirement-level ability assets
-  // (evidence-gated, best-effort, never blocks the closure result).
-  try {
-    const { precipitateRequirementLevel } = await import('./task-level-precipitation');
-    await precipitateRequirementLevel(context.userId, requirement);
-  } catch (error) {
-    log.warn('requirement-level precipitation on finish degraded', {
-      userId: context.userId,
-      requirementId: requirement.id,
-      error: (error as Error).message,
-    });
-  }
+  // B7 / 判断 8：收尾立即返回。沉淀要调模型、逐条写候选，属异步加工，
+  // 放后台跑；失败只记日志，绝不改变已返回的收尾结论。
+  void (async () => {
+    try {
+      const { precipitateRequirementLevel } = await import('./task-level-precipitation');
+      await precipitateRequirementLevel(context.userId, requirement);
+    } catch (error) {
+      log.warn('requirement-level precipitation on finish degraded', {
+        userId: context.userId,
+        requirementId: requirement.id,
+        error: (error as Error).message,
+      });
+    }
+  })();
   return {
     result: { ok: true, status: 'finished', taskId: task.id, requirementId: requirement.id },
     state,

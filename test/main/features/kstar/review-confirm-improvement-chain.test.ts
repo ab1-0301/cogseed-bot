@@ -26,6 +26,22 @@ vi.mock('../../../../src/main/features/kb_embed', () => ({
   },
 }));
 
+
+/** 改进分析已改后台执行（判断 8：同步落账、异步加工）。测试在断言前等
+ *  它有界地落一条记录；超时后仍按实际值断言，不掩盖真失败。 */
+async function settleImprovement(
+  outcome: { readKstarImprovementOutcome: (userId: string, episodeId: string) => Promise<unknown> },
+  userId: string,
+  episodeId: string,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await outcome.readKstarImprovementOutcome(userId, episodeId)) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 let root: string;
 let previousRoot: string | undefined;
 
@@ -242,6 +258,7 @@ describe('US-704 T035 复盘确认沿同一改进分析链路继续', () => {
     const before = await candidateIds(userId);
 
     const result = await closure.confirmKstarReview(userId, scenario.episodeId, { verdict: 'met' });
+    await settleImprovement(outcome, userId, scenario.episodeId);
 
     // review 落用户确认的终态。
     expect(result.review).toMatchObject({
@@ -273,6 +290,7 @@ describe('US-704 T035 复盘确认沿同一改进分析链路继续', () => {
     const before = await candidateIds(userId);
 
     const result = await closure.confirmKstarReview(userId, scenario.episodeId, { verdict: 'skip' });
+    await settleImprovement(outcome, userId, scenario.episodeId);
 
     // 复盘落"未定"终态；零候选。
     expect(result.review).toMatchObject({ reviewState: 'unknown', outcome: 'unclear', needsConfirmation: false });
@@ -295,6 +313,7 @@ describe('US-704 T035 复盘确认沿同一改进分析链路继续', () => {
     const before = await candidateIds(userId);
 
     const result = await closure.confirmKstarReview(userId, scenario.episodeId, { verdict: 'partial' });
+    await settleImprovement(outcome, userId, scenario.episodeId);
 
     // 终态照落（缺上下文不影响确认本身）。
     expect(result.review.reviewState).toBe('confirmed');
@@ -316,8 +335,10 @@ describe('US-704 T035 复盘确认沿同一改进分析链路继续', () => {
     await seedReview(metUser, metScenario.episodeId, lessonReview());
 
     await closure.confirmKstarReview(metUser, metScenario.episodeId, { verdict: 'met' });
+    await settleImprovement(outcome, metUser, metScenario.episodeId);
     const first = await outcome.readKstarImprovementOutcome(metUser, metScenario.episodeId);
     await closure.confirmKstarReview(metUser, metScenario.episodeId, { verdict: 'met' });
+    await settleImprovement(outcome, metUser, metScenario.episodeId);
 
     // 结论仍一条：同一派生 id 覆盖写，createdAt 保留首次写入值。
     expect((await outcome.listKstarImprovementOutcomes(metUser)).filter(
@@ -336,8 +357,10 @@ describe('US-704 T035 复盘确认沿同一改进分析链路继续', () => {
     await recordAppliedUsage(partialUser, partialScenario.runId, partialScenario.targetAssetId);
 
     await closure.confirmKstarReview(partialUser, partialScenario.episodeId, { verdict: 'partial' });
+    await settleImprovement(outcome, partialUser, partialScenario.episodeId);
     const afterFirst = await candidateIds(partialUser);
     await closure.confirmKstarReview(partialUser, partialScenario.episodeId, { verdict: 'partial' });
+    await settleImprovement(outcome, partialUser, partialScenario.episodeId);
 
     expect(await candidateIds(partialUser)).toEqual(afterFirst);
     expect(await outcome.readKstarImprovementOutcome(partialUser, partialScenario.episodeId)).toBeNull();
@@ -360,6 +383,7 @@ describe('US-704 T035 复盘确认沿同一改进分析链路继续', () => {
     await seedReview(userId, scenario.episodeId, outdatedReview(scenario.episodeId));
 
     const result = await closure.confirmKstarReview(userId, scenario.episodeId, { verdict: 'partial' });
+    await settleImprovement(outcome, userId, scenario.episodeId);
 
     // review 的终态在链路之前已落盘，链路失败改不了它。
     expect(result.review.reviewState).toBe('confirmed');
