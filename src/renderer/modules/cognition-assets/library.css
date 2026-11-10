@@ -5,7 +5,8 @@
 #ca-root .ca-app .ca-library-toolbar,
 #ca-root .ca-app .ca-library-filters { display:flex; align-items:center; gap:var(--space-3); flex-wrap:wrap; flex:none; }
 #ca-root .ca-app .ca-library-topline { justify-content:space-between; }
-#ca-root .ca-app .ca-library-toolbar input { flex:1; min-width:200px; max-width:600px; }
+#ca-root .ca-app .ca-library-toolbar .ca-prototype-search { flex:1; min-width:0; }
+#ca-root .ca-app .ca-library-toolbar input { flex:1; width:100%; min-width:0; max-width:none; }
 #ca-root .ca-app .ca-library-toolbar > .note { margin-left:auto; }
 #ca-root .ca-app .ca-library-filter { display:flex; align-items:center; gap:var(--space-2); font-size:var(--font-size-2); color:var(--ca-ink2); }
 #ca-root #ca-scroll.ca-layout-overview .ca-library-page > .hero { display:block; flex:none; margin:0; padding:0; border:0; background:transparent; }

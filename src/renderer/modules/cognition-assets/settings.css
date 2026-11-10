@@ -73,6 +73,12 @@
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-table th { padding: 7px 10px; text-align: left; font-weight: 500; color: #8B978D; font-size: 11.5px; background: #FAFCFA; border-bottom: 1px solid #EFF4EE; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-table td { padding: 9px 10px; border-bottom: 1px solid #EFF4EE; vertical-align: top; color: #5C6B60; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-table tr:last-child td { border-bottom: 0; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-group { margin-top: 12px; border: 1px solid #EFF4EE; border-radius: 10px; overflow: hidden; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-group > summary { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #FAFCFA; cursor: pointer; font-size: 12.5px; font-weight: 550; color: #2F6B4A; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-group > summary .ca-run-group-count { color: #8B978D; font-size: 11.5px; font-weight: 400; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-group[open] > summary { border-bottom: 1px solid #EFF4EE; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-group .ca-run-scroll { max-height: 360px; overflow-y: auto; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-scroll .ca-run-table thead th { position: sticky; top: 0; z-index: 1; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-table td:first-child { color: #19291F; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-empty-line { margin: 12px 1px 0; color: #8B978D; font-size: 11.5px; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

@@ -46,7 +46,7 @@ describe('正式认知资产详情页', () => {
     expect(html).toContain('在用 v2');
     expect((html.match(/class="ca-review-source"/g) || [])).toHaveLength(1); // Same source is shown once.
     expect(html.indexOf('ca-asset-body')).toBeLessThan(html.indexOf('ca-review-evidence'));
-    const scopeSection = html.indexOf('<section class="ca-library-scope">');
+    const scopeSection = html.indexOf('class="ca-library-scope"');
     expect(scopeSection).toBeGreaterThan(-1);
     expect(html.indexOf('ca-asset-body')).toBeLessThan(scopeSection);
     expect(scopeSection).toBeLessThan(html.indexOf('ca-review-evidence'));

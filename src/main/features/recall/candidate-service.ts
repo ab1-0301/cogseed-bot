@@ -1665,16 +1665,23 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
   else if (input.stockOrganizationProvenance) await verifyStockOrganizationCandidate(userId, input, { newWrite: true });
   else if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
   else await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, normalizeCognitionSourceRefsForWrite(input.sourceRefs));
+  // 更新型候选的类型必须取自目标资产；否则确认闸门会永久拒绝。
+  const alignedType = await alignUpdateCandidateType(userId, {
+    suggestedType: requireAssetType(input.suggestedType),
+    suggestedAction: requireCandidateAction(input.suggestedAction),
+    targetAssetId: input.targetAssetId,
+  });
+  const alignedInput = alignedType === input.suggestedType ? input : { ...input, suggestedType: alignedType };
   // 机器生成的正文先经 candidate-statement-gate 规范化。
   // 模型调用必须在文件锁外，避免阻塞候选池写入。
   const gatedJudgment = await gateCandidateStatement(userId, {
-    judgment: input.judgment,
-    suggestedType: requireAssetType(input.suggestedType),
-    skip: Boolean(input.contentOrganization) || Boolean(input.stockOrganizationProvenance) || input.rawStatement === true || input.proposalTarget === 'ontology',
+    judgment: alignedInput.judgment,
+    suggestedType: alignedType,
+    skip: Boolean(alignedInput.contentOrganization) || Boolean(alignedInput.stockOrganizationProvenance) || alignedInput.rawStatement === true || alignedInput.proposalTarget === 'ontology',
   });
-  const gatedInput = gatedJudgment === input.judgment ? input : { ...input, judgment: gatedJudgment,
-    ...(input.ontologyFormation ? { ontologyFormation: { ...input.ontologyFormation,
-      blockedReasons: [...new Set([...input.ontologyFormation.blockedReasons, 'candidate_edited_requires_ontology_review'])] } } : {}) };
+  const gatedInput = gatedJudgment === alignedInput.judgment ? alignedInput : { ...alignedInput, judgment: gatedJudgment,
+    ...(alignedInput.ontologyFormation ? { ontologyFormation: { ...alignedInput.ontologyFormation,
+      blockedReasons: [...new Set([...alignedInput.ontologyFormation.blockedReasons, 'candidate_edited_requires_ontology_review'])] } } : {}) };
   const lockPath = recallJsonRecordPath(userId, 'candidate-locks', 'save');
   return withCognitionTransition(userId, () => fileEditLock(lockPath).runExclusive(() => saveRecallCandidateUnlocked(userId, gatedInput)));
 }
@@ -2015,7 +2022,7 @@ export async function updateRecallCandidate(userId: string, candidateId: string,
   const uncertainty = boundedText(input.uncertainty, 'uncertainty', RECALL_TEXT_LIMITS.uncertainty);
   const suggestedScope = boundedText(input.suggestedScope, 'suggested scope', RECALL_TEXT_LIMITS.scope) || '';
   const contentCategory = input.contentCategory === undefined ? undefined : requireContentCategory(input.contentCategory);
-  const suggestedType = requireAssetType(input.suggestedType);
+  let suggestedType = requireAssetType(input.suggestedType);
   const sourceRefs = normalizeCognitionSourceRefsForWrite(input.sourceRefs);
   const evidenceRefs = normalizeCognitionSourceRefsForWrite(input.evidenceRefs || input.sourceRefs);
   const currentCandidate = await readRecallCandidate(userId, candidateId);
@@ -2066,6 +2073,7 @@ export async function updateRecallCandidate(userId: string, candidateId: string,
   if (currentCandidate.proposalTarget === 'ontology' && (targetAssetId || suggestedAction !== 'create' || suggestedType !== 'cognition'))
     throw new Error('ontology-only edits cannot target cognition assets');
   if (targetAssetId && !safeId(targetAssetId)) throw new Error('invalid target asset id');
+  suggestedType = await alignUpdateCandidateType(userId, { suggestedType, suggestedAction, targetAssetId });
   const nextFingerprint = fingerprint({
     judgment, value: resolvedValue, suggestedType, suggestedScope, suggestedAction, targetAssetId,
     spaceId: currentCandidate.spaceId,
@@ -3474,7 +3482,7 @@ async function promoteRecallCandidateWithGrant(
       }
       return await withStockOrganizationConfirmation(userId, scanBase, () => withOntologyFormationPromotion(userId, scanBase.ontologyFormation, options.actor!, () => updateRecallJsonRecord(userId, 'candidates', candidateId, async (current) => {
     if (!current) throw new Error('recall candidate not found');
-    const candidate = asCandidate(current);
+    let candidate = asCandidate(current);
     if (scanBase.stockOrganizationProvenance && !isDeepStrictEqual(candidate, scanBase))
       throw Object.assign(new Error('stock organization candidate changed'), { code: 'stock_organization_baseline_changed' });
     if (!isDeepStrictEqual(confirmationFields(candidate), scanFields)) throw candidateChangedDuringConfirmation();
@@ -3671,7 +3679,15 @@ async function promoteRecallCandidateWithGrant(
     } else {
       if (!candidate.targetAssetId) throw new Error('candidate target asset is required');
       const target = await readAbilityAsset(userId, candidate.targetAssetId);
-      if (target.type !== candidate.suggestedType) throw new Error('candidate target asset type mismatch');
+      if (target.type !== candidate.suggestedType) {
+        // update/pause/limit_scope never change the target type; an explicit user
+        // retry of a legacy candidate repairs the stale type instead of blocking.
+        if (options.actor !== 'user') throw new Error('candidate target asset type mismatch');
+        log.warn('candidate target type aligned before user confirmation', {
+          candidateId: candidate.id, from: candidate.suggestedType, to: target.type,
+        });
+        candidate = { ...candidate, suggestedType: target.type };
+      }
       if (candidate.suggestedAction === 'pause') {
         stored = await pauseAbilityAsset(userId, target.id, {
           actor: handoffActor,

@@ -99,6 +99,7 @@ app.whenReady().then(async () => {
     await js(`(async()=>{await loadRendererFeature('recall');setView('recall');await CogAssets.loadRoute();CogAssets.router.go({name:'activity',candidateId:${JSON.stringify(candidateId)}});})()`);
     await waitFor('ontology review', () => js(`!!document.querySelector('[data-act="cand-adopt-with-form"]:not([disabled])')`));
     check('read view shows actual result, previous value and update identity without empty cognition fields', await js(`(() => { const card=document.querySelector('.ca-activity-detail');const facts=card.querySelector('.ca-library-facts').textContent;return card.textContent.includes(${JSON.stringify(description)}) && facts.includes('本体记录') && facts.includes('基于 v1') && Array.from(card.querySelectorAll('.ca-library-facts .tag')).some(t=>t.textContent.includes('建议更新')) && card.textContent.includes('未记录') && !card.querySelector('input,textarea,select') && !card.textContent.includes('使用边界') && !card.querySelector('.ca-review-changes').textContent.includes('允许的主体类型'); })()`));
+    check('review leads with changes and uses the fixed save label', await js(`(() => { const body=document.querySelector('.ca-activity-detail-body').textContent, button=document.querySelector('[data-act="cand-adopt-with-form"]');return body.indexOf('本次变化')>=0 && body.indexOf('本次变化')<body.indexOf('拟保存内容') && button.textContent.trim() === '确认保存'; })()`));
     check('footer has four named actions and result is visible above the fold', await js(`(() => { const buttons=[...document.querySelectorAll('.ca-activity-detail-footer button')];const body=document.querySelector('.ca-review-ontology-change .content-text').getBoundingClientRect();return buttons.length===4 && buttons.every(b=>b.textContent.trim()) && body.bottom<document.querySelector('.ca-activity-detail-footer').getBoundingClientRect().top; })()`));
     // The detail-card contract is a relationship, not one machine's pixels: the card
     // width is the documented width for the layout mode the renderer
@@ -196,7 +197,7 @@ app.whenReady().then(async () => {
     check('cognition detail shares prose, heading and boundary styles', await js(`(() => {
       const card=document.querySelector('.ca-library-detail'), css=s=>getComputedStyle(card.querySelector(s));
       return css('h2').fontSize==='18px' && css('h3').fontSize==='14px' && css('.ca-asset-body').fontSize==='15px'
-        && css('dt').fontSize==='13px' && css('dd p').fontSize==='15px' && card.querySelector('.ca-detail-body').scrollWidth<=card.querySelector('.ca-detail-body').clientWidth;
+        && css('.ca-detail-kv-label').fontSize==='13px' && css('.ca-detail-kv-value p').fontSize==='15px' && card.querySelector('.ca-detail-body').scrollWidth<=card.querySelector('.ca-detail-body').clientWidth;
     })()`));
     await capture('cognition-detail-desktop');
     await js(`(()=>{const body=document.querySelector('.ca-library-detail-body');body.scrollTop=body.scrollHeight;})()`);
@@ -216,6 +217,20 @@ app.whenReady().then(async () => {
         && getComputedStyle(panel.querySelector('.ca-detail-title-row')).borderTopWidth==='0px';
     })()`));
     await capture('ontology-inline-detail');
+    check('ontology document stacks conclusions above structure and sources in a wide content container', await js(`(() => {
+      const scroll=document.querySelector('.ont-is-document .ont-document-scroll'), doc=document.querySelector('.ont-scan-document'), main=document.querySelector('.ont-scan-main'), side=document.querySelector('.ont-scan-side');
+      return getComputedStyle(doc).display==='block' && main.getBoundingClientRect().bottom<=side.getBoundingClientRect().top
+        && doc.querySelector('#ontology-doc-conclusions') && side.querySelector('#ontology-doc-sources') && scroll.scrollWidth<=scroll.clientWidth;
+    })()`));
+    await capture('ontology-document-wide');
+    window.setSize(900,740); await delay(150);
+    check('ontology document returns to one column without horizontal overflow in a narrow container', await js(`(() => {
+      const scroll=document.querySelector('.ont-is-document .ont-document-scroll'), doc=document.querySelector('.ont-scan-document');
+      return getComputedStyle(doc).display==='block' && scroll.scrollWidth<=scroll.clientWidth
+        && doc.querySelector('#ontology-doc-conclusions') && doc.querySelector('#ontology-doc-sources');
+    })()`));
+    await capture('ontology-document-narrow');
+    window.setSize(1512,949); await delay(150);
     await activate('.ont-inspector [data-ontology-action="record-details"]');
     await waitFor('ontology history detail',()=>js(`!!document.querySelector('.ca-detail-record-page .ontology-ws-history')`));
     check('ontology version details keep the same paragraph and label roles',await js(`(() => {

@@ -63,6 +63,22 @@ describe('本轮处理结果', () => {
     const failures = loaded.render();
     for (const text of ['会议讨论', '对话处理', '模型结果无法识别', '失败项会在下次运行继续']) expect(failures).toContain(text);
   });
+  it('已有内容默认展开需要关注项，其余条目折叠在滚动区内', () => {
+    const loaded = loadCognitionAssets({ captureSettings: { enabled: true },
+      assets: [{ id: 'fail', title: '需要核对的资产' }, { id: 'calm', title: '无需修改的资产' }],
+      captureStats: { sweep: { phase: 'complete', lastResult: { scanned: 0, queued: 0, failed: 0 },
+        inspection: { scanned: 0 },
+        stock: { total: 2, checked: 2, proposed: 0, saved: 0, noChange: 1, insufficient: 0, failed: 1, remaining: 0,
+          items: { 'asset-fail': { status: 'failed', errorCode: 'stock_model_unavailable' }, 'asset-calm': { status: 'completed' } } },
+        receipt: { ...receipt, items: [] } } } }, { name: 'settings' });
+    loaded.ns.assetSettings.setRunTab('existing');
+    const html = loaded.render();
+    expect(html).toMatch(/<details class="ca-run-group" open><summary><span>需要关注<\/span>/);
+    expect(html).toMatch(/<details class="ca-run-group"><summary><span>无需修改<\/span>/);
+    expect(html).toContain('ca-run-scroll');
+    expect(html).toContain('需要核对的资产');
+    expect(html).toContain('无需修改的资产');
+  });
   it('实际路由在选择、切换视图、筛选、翻页与搜索后保留本轮范围', async () => {
     const loaded = loadCognitionAssets({ candidates: [candidate('in-run', '本轮会议要求'), candidate('other', '其他对话要求')],
       captureStats: { sweep: { receipt } } }, { name: 'activity', activityRunId: 'run-1' }, { setTimeout, clearTimeout });

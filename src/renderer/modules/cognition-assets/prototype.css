@@ -92,8 +92,8 @@
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-activity-tabs>button.btn:not(.is-active){background:transparent;border-color:transparent;color:var(--cp-muted)}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-activity-tabs>button.btn.is-active{background:var(--cp-color-e5f0e8);border-color:var(--cp-color-c9e0d0);color:var(--cp-color-346c49)}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) button.btn .ui-button__label{font:inherit;line-height:inherit;padding:0;background:transparent}
-#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-activity-toolbar,#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-toolbar{gap:var(--cp-px-12);flex-wrap:nowrap;margin:0 0 var(--cp-px-11)}
-#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-prototype-search{position:relative;flex:1;max-width:var(--cp-px-540);min-width:0}
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-activity-toolbar,#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-toolbar{gap:var(--cp-px-12);flex-wrap:nowrap;margin:0 0 var(--cp-px-8)}
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-prototype-search{position:relative;flex:1;max-width:none;min-width:0}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-prototype-search svg{position:absolute;left:var(--cp-px-10);top:var(--cp-px-9);width:var(--cp-px-14);height:var(--cp-px-14);color:var(--cp-color-879b8b);pointer-events:none}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-prototype-search input{display:block;width:100%;max-width:none;min-width:0;height:auto;border:var(--cp-px-1) solid var(--cp-color-d0ddd4);border-radius:var(--cp-px-4);padding:var(--cp-px-7) var(--cp-px-30);line-height:var(--cp-px-17);font-size:var(--cp-px-12);background:var(--cp-color-fff);color:var(--cp-ink)}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-activity-toolbar>.ca-activity-sync{margin-left:auto;font-size:var(--cp-px-11);color:var(--cp-muted)}
@@ -161,7 +161,7 @@
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-topline{margin:0 0 var(--cp-px-9)}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-topline>.tag{font-size:var(--cp-px-11)}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-topline .btn{font-size:var(--cp-px-12);padding:var(--cp-px-7) var(--cp-px-11)}
-#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-filters{gap:var(--cp-px-8);margin:0 0 var(--cp-px-10)}
+#ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-filters{gap:var(--cp-px-8);margin:0 0 var(--cp-px-8)}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-filter{position:relative;display:block}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) button.ca-library-filter-trigger.btn{display:flex;align-items:center;gap:var(--cp-px-9);min-width:var(--cp-px-148);max-width:var(--cp-px-230);height:var(--cp-px-34);padding:var(--cp-px-7) var(--cp-px-10);border:var(--cp-px-1) solid var(--cp-color-d4e2d9);border-radius:var(--cp-px-6);background:var(--cp-color-fff);color:var(--cp-color-3f5a49);text-align:left;box-shadow:0 var(--cp-px-1) var(--cp-px-2) var(--cp-color-244f3210);font-size:var(--cp-px-12)}
 #ca-root #ca-scroll:is(.ca-layout-activity,.ca-layout-overview,.ca-layout-settings) .ca-library-filter-label{font-size:var(--cp-px-10);line-height:var(--cp-px-16);color:var(--cp-color-839588);flex:none}
@@ -251,14 +251,14 @@
 #ca-root #ca-scroll.ca-layout-overview .ca-library-scope-summary{font-size:var(--cp-px-12);line-height:1.7;margin:0;color:var(--cp-ink)}
 #ca-root #ca-scroll.ca-layout-overview .ca-library-scope .ca-prototype-kv{margin-top:var(--cp-px-8)}
 #ca-root #ca-scroll.ca-layout-overview .ca-library-scope .ca-review-footnote{margin:var(--cp-px-6) 0 0;font-size:var(--cp-px-10);line-height:1.6}
-#ca-root #ca-scroll.ca-layout-overview .ca-library-detail-footer{padding:var(--cp-px-12) var(--cp-px-18);gap:var(--cp-px-8);min-height:calc(var(--cp-px-12) + var(--cp-px-12) + var(--cp-px-32))}
+#ca-root #ca-scroll.ca-layout-overview .ca-library-detail-footer{padding:var(--cp-px-12) var(--cp-px-18);gap:var(--cp-px-8);min-height:calc(var(--cp-px-8) + var(--cp-px-8) + var(--cp-px-32))}
 #ca-root #ca-scroll.ca-layout-overview :is(.ca-library-footer-left,.ca-library-footer-right){display:flex;align-items:center;gap:var(--cp-px-8)}
 #ca-root #ca-scroll.ca-layout-overview .ca-library-footer-right{margin-left:auto}
-#ca-root #ca-scroll.ca-layout-overview :is(.ca-library-footer-left,.ca-library-footer-right)>button.btn{height:var(--cp-px-32);min-height:0;padding:0 var(--cp-px-10);border:var(--cp-px-1) solid var(--cp-color-ceddd2);border-radius:var(--cp-px-5);background:var(--cp-color-fff);color:var(--cp-ink);font-size:var(--cp-px-12);font-weight:500;box-shadow:none}
-#ca-root #ca-scroll.ca-layout-overview .ca-library-footer-left>button.ui-button--primary{background:var(--cp-pale);color:var(--cp-green)}
-#ca-root #ca-scroll.ca-layout-overview :is(.ca-library-footer-left,.ca-library-footer-right)>button.btn:hover{background:var(--cp-select);border-color:var(--cp-color-9bbca7)}
-#ca-root #ca-scroll.ca-layout-overview .ca-library-footer-right>button.btn[data-action="delete"]{color:var(--cp-red);border-color:var(--cp-color-f1d9d4)}
-#ca-root #ca-scroll.ca-layout-overview .ca-library-footer-right>button.btn[data-action="delete"]:hover{background:var(--cp-color-fdf0ed);border-color:var(--cp-red)}
+/* Both detail footers share one hover skin: solid primary, outlined secondary,
+ * red danger. Geometry and base colors come from the shared button contract. */
+#ca-root #ca-scroll:is(.ca-layout-overview,.ca-layout-activity) .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer button.ui-button--primary:hover:not(:disabled){background:var(--cp-green-dark);border-color:var(--cp-green-dark)}
+#ca-root #ca-scroll:is(.ca-layout-overview,.ca-layout-activity) .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer button.ui-button--secondary:hover:not(:disabled){background:var(--cp-select);border-color:var(--cp-color-9bbca7)}
+#ca-root #ca-scroll:is(.ca-layout-overview,.ca-layout-activity) .ca-detail-card:is(.ca-activity-detail,.ca-library-detail) .ca-detail-footer button.ui-button--danger:hover:not(:disabled){background:var(--cp-color-fdf0ed);border-color:var(--cp-red)}
 #ca-root #ca-scroll.ca-layout-overview .ca-prototype-boundaries{gap:var(--cp-px-6)}
 #ca-root #ca-scroll.ca-layout-overview .ca-prototype-boundaries>span{display:block;float:none;justify-self:stretch;text-align:left;font-size:var(--cp-px-11);line-height:1.5;margin:0;color:var(--cp-muted);font-weight:500}
 #ca-root #ca-scroll.ca-layout-overview .ca-prototype-boundaries>span.mt{margin-top:var(--cp-px-10)}
@@ -316,3 +316,61 @@
 /* 展开时保留镜像占位以稳定两列宽度；inert 只挡交互，必须用 visibility 挡住绘制。 */
 #ca-root #ca-scroll .ca-detail-mirror,
 #ca-root #ca-scroll :is(.ca-activity-detail,.ca-library-detail).is-mirror{visibility:hidden;pointer-events:none}
+
+/* 详情统一阅读结构：标题 / 字段行 / 提示条 / 折叠与限高列表 */
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section{display:grid;gap:var(--space-2);margin:0 0 var(--space-5)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section>h3.ca-detail-section-title{margin:0;font-size:var(--detail-heading);font-weight:600;line-height:1.5;color:var(--text-secondary)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section :is(p,.content-text){margin:0;max-width:none;line-height:1.8}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv{display:grid;gap:var(--space-3)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{display:grid;grid-template-columns:64px minmax(0,1fr);gap:var(--space-2);align-items:start}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-label{color:var(--text-secondary);font-size:var(--detail-label);line-height:1.7}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-value{min-width:0;color:var(--text-primary);font-size:var(--detail-body);line-height:1.7}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-value :is(p,.content-text){margin:0;max-width:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-notice{display:grid;gap:var(--space-1);padding:var(--space-2) var(--space-3);border-left:2px solid var(--border-soft);border-radius:var(--radius-1);background:var(--surface-subtle)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-notice p{margin:0;max-width:none;line-height:1.7}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-notice .actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section.ca-prototype-boundaries .ca-library-scope{display:grid;gap:var(--space-1);padding:0;margin:0;border:0;border-radius:0;background:transparent}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-scope-summary{margin:0;font-size:var(--detail-body);line-height:1.7;color:var(--text-primary)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-scope .ca-prototype-kv{margin-top:var(--space-1)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-footnote{margin:var(--space-1) 0 0;font-size:var(--detail-label);line-height:1.6;color:var(--text-secondary)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-source{gap:var(--space-1)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-count{margin-left:var(--space-1);color:var(--text-secondary);font-size:var(--font-size-1)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-list{max-height:360px;overflow-y:auto}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-group>summary{list-style:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-group>summary::-webkit-details-marker{display:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-repeat{margin-left:auto;color:var(--text-secondary);font-size:var(--font-size-1);white-space:nowrap}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-group-body{padding-left:var(--space-3);border-left:1px solid var(--border-soft)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-more>summary{cursor:pointer;color:var(--text-secondary);font-size:var(--detail-label);padding:var(--space-1) 0}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-history>summary{list-style:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-history>summary::-webkit-details-marker{display:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-deep-links{gap:var(--space-2);flex-wrap:wrap;border:0;padding:0 0 var(--space-1)}
+#ca-root .ca-detail-expand .ca-detail-body>*,#ca-root .ca-detail-expand .ca-candidate-detail>*{width:100%;max-width:none;margin-left:0;margin-right:0}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-body>.ca-candidate-detail{max-width:none;margin-left:0;margin-right:0}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-body .ca-library-related.ca-detail-section{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-related.ca-detail-section>.btn{justify-self:start;width:auto}
+@media(max-width:1100px),(max-height:500px){
+  #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{grid-template-columns:minmax(0,1fr);gap:var(--space-1)}
+}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-excerpt>summary{cursor:pointer;color:var(--text-secondary);font-size:var(--detail-label)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-more>summary{cursor:pointer;color:var(--text-secondary);font-size:var(--detail-label);padding:var(--space-1) 0}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-more{max-height:360px;overflow-y:auto}
+
+/* 详情密度：块间距只由正文容器统一提供，避免 section 外边距与容器行距叠加 */
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section{margin:0;padding:0;gap:6px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-body{row-gap:14px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv{gap:8px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{gap:6px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-notice{padding:6px 10px;gap:4px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section :is(p,.content-text){line-height:1.7}
+/* 展开详情随内容收短，超过上限后正文内滚动 */
+#ca-root .ca-detail-expand-panel{height:auto;max-height:min(860px,100%)}
+#ca-root .ca-detail-expand-panel>:is(.ca-activity-detail,.ca-library-asset-detail,.ui-resource-card){height:auto;max-height:100%}
+#ca-root #ca-scroll .ca-detail-expand .ca-library-asset-detail{height:auto !important}
+#ca-root .ca-detail-expand :is(.ca-activity-detail,.ca-library-detail){height:auto !important;max-height:100%}
+/* 展开态资产卡接入统一排版后，折叠头与间距沿用列表侧详情的单行箭头与紧凑节奏 */
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-disclosure>summary{display:flex;align-items:center;gap:var(--space-2);list-style:none;min-height:calc(var(--control-height) + var(--space-2));padding:var(--space-2) 0;margin:0}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-disclosure>summary::-webkit-details-marker{display:none}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-disclosure>summary::marker{content:''}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-disclosure[open]>summary>.ca-detail-disclosure-icon{transform:rotate(90deg)}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-body{row-gap:14px}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-section{gap:6px}

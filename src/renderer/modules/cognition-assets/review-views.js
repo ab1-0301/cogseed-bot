@@ -279,7 +279,7 @@
     if (processed || !NS.candidate.attentionReady(original)) candidate.capabilities = Object.assign({}, candidate.capabilities, { canEdit: false, canPromote: false, canReject: false, canContinueOntology: false, isTerminal: processed || !!original.capabilities?.isTerminal });
     const actor = original.processingActor;
     const reason = original.processingReason || original.decisionNote;
-    const processing = processed ? `<div class="ca-activity-processing" role="status"><strong>${esc(row.result)} · ${esc(T('cognition.activity_readonly', '本记录为只读'))}</strong><p>${esc(T('cognition.activity_actor', '处理者'))}：${esc(actor || T('cognition.activity_actor_unknown', '历史记录未提供'))}</p><p>${esc(T('cognition.activity_reason', '处理依据'))}：${esc(reason || T('cognition.activity_reason_unknown', '历史记录未提供处理依据'))}</p></div>` : '';
+    const processing = processed ? `<div class="ca-activity-processing ca-detail-kv" role="status"><div class="ca-detail-kv-row"><span class="ca-detail-kv-label">${esc(T('cognition.activity_actor', '处理者'))}</span><div class="ca-detail-kv-value">${esc(actor || T('cognition.activity_actor_unknown', '历史记录未提供'))}</div></div><div class="ca-detail-kv-row"><span class="ca-detail-kv-label">${esc(T('cognition.activity_reason', '处理依据'))}</span><div class="ca-detail-kv-value">${esc(reason || T('cognition.activity_reason_unknown', '历史记录未提供处理依据'))}</div></div></div>` : '';
     return NS.candidate.formCard(candidate, { compact: true, editing: activityEditors.has(String(candidate.id)), processing }) + (row.candidateIds.length > 1 ? `<p class="note">${esc(T('cognition.activity_related_proposals', '相同建议已在列表合并，原始建议和来源仍分别保留。'))} ${esc(String(row.candidateIds.length))}</p>` : '');
   }
   const approvalFields = ['value', 'statement', 'scope', 'applicableWhen', 'forbiddenWhen', 'tags'];
@@ -551,7 +551,10 @@
         : T('cognition.activity_related_suggestions', '这处内容还有 {n} 条可能相关的建议；处理前可先核对它们。', { n: String(row.relatedSuggestionIds.length) }))}</p>`
       : '';
     const expanded = options.presentation === 'expanded';
-    const factsHtml = `<div class="ca-library-facts">${type ? window.uiTag({ label: type }) : ''}${actionLabel ? chip(actionLabel, 'green') : ''}${chip(processed ? row.result : T('cognition.candidate_status_pending', '待确认'), processed ? 'line' : 'amber')}${subtitle ? `<span class="note">${esc(subtitle)}</span>` : ''}</div>`;
+    const savedPrefix = `${T('cognition.activity_saved', '已保存')} v`;
+    const resultChip = processed && String(row.result || '') === T('cognition.activity_saved', '已保存') && subtitle.startsWith(savedPrefix)
+      ? '' : chip(processed ? row.result : T('cognition.candidate_status_pending', '待确认'), processed ? 'line' : 'amber');
+    const factsHtml = `<div class="ca-library-facts">${type ? window.uiTag({ label: type }) : ''}${actionLabel ? chip(actionLabel, 'green') : ''}${resultChip}${subtitle ? `<span class="note">${esc(subtitle)}</span>` : ''}</div>`;
     return `<header class="ca-activity-detail-head ca-detail-head"><div class="ca-library-detail-title"><h2>${esc(detailTitle)}</h2>${expanded ? factsHtml : ''}${chrome}</div>${expanded ? '' : factsHtml}</header><div class="ca-activity-detail-body ca-detail-body" data-activity-key="${esc(row.key)}">${relatedHtml}${content}</div><footer class="ca-activity-detail-footer ca-detail-footer">${fixedActions}${processed ? btn(T('cognition.activity_next_item', '下一项'), 'activity-next', { small: true }) + btn(T('cognition.activity_back_pending', '返回需要关注 ›'), 'activity-tab', { id: 'attention', small: true, className: 'o' }) : ''}</footer>`;
   }
 

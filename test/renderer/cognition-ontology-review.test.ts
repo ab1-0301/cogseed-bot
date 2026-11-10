@@ -17,7 +17,7 @@ function setup(patch = {}) {
 const action = (act: string) => ({ dataset: { act, id: candidate.id }, getAttribute: () => null });
 
 describe('独立本体建议的阅读与编辑', () => {
-  it('以拟保存内容开头，不用说明文字或认知空表单代替结果', () => {
+  it('以本次变化开头，再展示拟保存内容，不使用认知空表单', () => {
     const html = setup().render();
     const body = html.slice(html.indexOf('class="ca-activity-detail-body ca-detail-body"'));
     expect(body.indexOf(after.description)).toBeLessThan(body.indexOf('依据与来源'));
@@ -28,6 +28,7 @@ describe('独立本体建议的阅读与编辑', () => {
     expect(html).toContain('本体记录'); expect(html).toContain('建议更新');
     const footer = body.slice(body.indexOf('<footer'));
     for (const label of ['确认保存', '修改要求', '稍后处理', '拒绝']) expect(footer).toContain(label);
+    expect(footer).not.toContain('确认保存本体到');
     expect(footer).not.toContain('保存修改并校验'); expect(footer).not.toContain('下一项');
   });
   it('缺预览不能确认，不伪造正文，保留稍后和拒绝', () => {
@@ -81,7 +82,7 @@ describe('独立本体建议的阅读与编辑', () => {
 it('本体的正文、变化、来源展开，结构与关联折叠，阻断不藏入折叠区', () => {
   const html = setup({ ontologyFormation: { ...plan, refs: [{ recordId: before.id, moduleId: 'synthetic-module' }] } }).render();
   const body = html.slice(html.indexOf('class="ca-activity-detail-body ca-detail-body"'));
-  const order = ['拟保存内容', '本次变化', '依据与来源', '结构、范围与使用权限', '关联已有与本次形成的对象'].map(text => body.indexOf(text));
+  const order = ['本次变化', '拟保存内容', '依据与来源', '结构、范围与使用权限', '关联已有与本次形成的对象'].map(text => body.indexOf(text));
   expect(order.every(n=>n>=0)).toBe(true); expect(order).toEqual([...order].sort((a,b)=>a-b));
   expect(body).toContain('<summary>结构、范围与使用权限</summary>');
   expect(body.indexOf('版本与使用记录')).toBeLessThan(body.indexOf('确认后保存所列本体变化'));

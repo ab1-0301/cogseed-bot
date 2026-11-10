@@ -342,6 +342,72 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.graphMounts.at(-1)?.layout?.edgeLabels['edge-1']).toBe('模块引用');
   });
 
+  it('打开关系图时，缺失快照会按需生成一次', async () => {
+    const f = pageHarness();
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const generated = f.calls.filter(call => call.channel === 'cognition.ontology.graph.generate');
+    expect(generated).toHaveLength(1);
+    expect(generated[0].payload).toMatchObject({ scope: 'global', contentScale: 'instances' });
+  });
+
+  it('图谱页只展示正式图谱，不渲染就绪状态行与模型建议', async () => {
+    const snapshot = {
+      schemaVersion: 1, ownerId: 'test-user', scope: 'global', ontologyRevision: 1,
+      at: '2026-11-09', contentScale: 'instances', nodes: [], edges: [],
+      suggestions: [{ id: 'suggestion-1', from: 'project-module', to: 'project-module',
+        label: '模型建议关系', reason: '模型判断', status: 'pending_review' }],
+      generatedAt: '2026-11-09T00:00:00.000Z', generator: { kind: 'model', promptVersion: 'v1' },
+      validation: { valid: true, checkedRecordVersions: {} },
+    };
+    const f = pageHarness({}, undefined, undefined, {
+      graphSnapshots: { global: { status: 'ready', ontologyRevision: 1, updatedAt: '2026-11-09T00:00:00.000Z', snapshot } },
+    });
+    f.doc.revision = 1;
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.container.innerHTML).not.toContain('ontology-graph-status');
+    expect(f.container.innerHTML).toContain('data-ontology-graph-mount');
+    expect(f.container.innerHTML).not.toContain('ontology-graph-suggestions');
+    expect(f.container.innerHTML).not.toContain('模型建议关系');
+  });
+
+  it('关系图快照与本体同版本时不再调用生成', async () => {
+    const snapshot = {
+      schemaVersion: 1, ownerId: 'test-user', scope: 'global', ontologyRevision: 1,
+      at: '2026-11-09', contentScale: 'instances', nodes: [], edges: [], suggestions: [],
+      generatedAt: '2026-11-09T00:00:00.000Z', generator: { kind: 'model', promptVersion: 'v1' },
+      validation: { valid: true, checkedRecordVersions: {} },
+    };
+    const f = pageHarness({}, undefined, undefined, {
+      graphSnapshots: { global: { status: 'ready', ontologyRevision: 1, updatedAt: '2026-11-09T00:00:00.000Z', snapshot } },
+    });
+    f.doc.revision = 1;
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.calls.some(call => call.channel === 'cognition.ontology.graph.generate')).toBe(false);
+  });
+
+  it('本体版本前进后，打开关系图会按需更新布局', async () => {
+    const snapshot = {
+      schemaVersion: 1, ownerId: 'test-user', scope: 'global', ontologyRevision: 1,
+      at: '2026-11-09', contentScale: 'instances', nodes: [], edges: [], suggestions: [],
+      generatedAt: '2026-11-09T00:00:00.000Z', generator: { kind: 'model', promptVersion: 'v1' },
+      validation: { valid: true, checkedRecordVersions: {} },
+    };
+    const f = pageHarness({}, undefined, undefined, {
+      graphSnapshots: { global: { status: 'ready', ontologyRevision: 1, updatedAt: '2026-11-09T00:00:00.000Z', snapshot } },
+    });
+    f.doc.revision = 2;
+    await f.context.window.mountCognitionOntology(f.container);
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.calls.filter(call => call.channel === 'cognition.ontology.graph.generate')).toHaveLength(1);
+  });
+
   it('shows a failed graph with a retry action', async () => {
     const snapshot = {
       schemaVersion: 1, ownerId: 'test-user', scope: 'global', ontologyRevision: 1,
@@ -359,6 +425,7 @@ describe('本体工作台页面层级与接线', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.container.innerHTML).toContain('data-graph-status="failed"');
     expect(f.container.innerHTML).toContain('data-ontology-action="retry-graph"');
+    expect(f.calls.some(call => call.channel === 'cognition.ontology.graph.generate')).toBe(false);
     click(f.container, 'retry-graph');
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(f.calls.some(call => call.channel === 'cognition.ontology.graph.generate')).toBe(true);
@@ -734,19 +801,15 @@ describe('本体工作台页面层级与接线', () => {
     expect(entityRow).toContain('data-module-id="project-module"');
     expect(entityRow).not.toContain('ui-resource-card');
   });
-  it('按日期浏览时正文只读，返回当前后恢复修改入口', async () => {
+  it('打开本体文档直接可编辑，不提供日期视图入口', async () => {
     const f = pageHarness();
     await f.context.window.mountCognitionOntology(f.container);
     click(f.container, 'open-module', f.module.id);
     await new Promise(resolve => setTimeout(resolve, 0));
-    f.setFormValues({ documentAt: '2020-01-01' });
-    click(f.container, 'document-date');
-    await f.saveDialog();
-    expect(f.container.innerHTML).toContain('data-ontology-action="document-current-date"');
-    expect(f.container.innerHTML).not.toContain('data-ontology-edit="name"');
-    expect(f.calls.some(call => call.channel === 'cognition.ontology.document.edit')).toBe(false);
-    click(f.container, 'document-current-date');
     expect(f.container.innerHTML).toContain('data-ontology-edit="name"');
+    expect(f.container.innerHTML).not.toContain('data-ontology-action="document-date"');
+    expect(f.container.innerHTML).not.toContain('data-ontology-action="document-current-date"');
+    expect(f.container.innerHTML).not.toContain('按日期查看');
   });
   it('文档工具栏添加内容保留原有创建动作', async () => {
     const f = pageHarness();
