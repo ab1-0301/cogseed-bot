@@ -32,7 +32,7 @@ describe('资产目录视图', () => {
   });
   it('后台刷新和切页保留可交互页签节点，角标变化不替换整排导航', () => {
     const loaded = loadCognitionAssets({}, { name: 'overview' });
-    const items = new Map(['tree', 'ontology', 'overview', 'activity', 'settings'].map(id => [id, { innerHTML: '', classList: { toggle: vi.fn() } }]));
+    const items = new Map(['tree', 'ontology', 'skill', 'overview', 'activity', 'settings'].map(id => [id, { innerHTML: '', classList: { toggle: vi.fn() } }]));
     const replaceNav = vi.fn();
     const nav = {
       querySelector: (selector: string) => items.get(selector.match(/data-id="([^"]+)"/)?.[1] || ''),

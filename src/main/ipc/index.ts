@@ -3854,6 +3854,17 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, assets: bounded ? all.slice(0, bounded) : all, total: all.length };
   },
 
+  'cognition.twoHomes.read': async ({ home, query, limit } = {}, ctx) => {
+    if (home !== undefined && home !== 'ontology' && home !== 'skill') throw new Error('invalid knowledge home');
+    const { readTwoHomes } = await import('../features/cognition/two-homes');
+    const bounded = Number(limit);
+    return { ok: true, result: await readTwoHomes(ctx.userId, {
+      ...(home ? { home } : {}),
+      ...(typeof query === 'string' && query.trim() ? { query: query.trim().slice(0, 200) } : {}),
+      ...(Number.isFinite(bounded) && bounded > 0 ? { limit: Math.min(bounded, 500) } : {}),
+    }) };
+  },
+
   // 「待我处理」的唯一读口。判断规则在 formal-assets/inbox.ts，与晋升 gate、
   // Runtime gate 复用同一批函数——渲染层不再自己判断什么算待办。
   'cognition.inbox.list': async (_args, ctx) => {

@@ -2423,6 +2423,22 @@
     return '<div id="ca-ontology-mount" class="ca-ontology-mount"></div>';
   }
 
+  /* SKILL 家：只读呈现技能包的描述与指针；正文随技能包留在磁盘目录。 */
+  function viewSkillHome() {
+    const state = S.skillHome || {};
+    const items = Array.isArray(state.items) ? state.items : [];
+    const loading = !state.loaded && !state.error;
+    const rows = items.map((item) => `<tr><td><strong>${esc(item.title || item.id)}</strong><p>${esc(String(item.description || '').slice(0, 220))}</p></td><td>${esc(String(item.version || '1'))}</td><td>${esc(String(item.status || 'active'))}</td></tr>`).join('');
+    const table = rows
+      ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th><th>${esc(T('cognition.skill_home_status', '状态'))}</th></tr></thead><tbody>${rows}</tbody></table>`
+      : empty(T('cognition.skill_home_empty', '还没有技能'), T('cognition.skill_home_empty_hint', '技能由技能库创建；这里只呈现描述与指针，正文留在技能目录。'));
+    return `<div class="ca-skill-home">${hero(T('cognition.tab_skill', 'SKILL'), T('cognition.skill_home_intro', 'SKILL 是程序性知识的家：正文随技能包留在磁盘，本体只存描述与指针。'))}${loading
+      ? `<div class="ca-loading"><div class="ca-skel-row"></div><div class="ca-skel-row"></div></div>`
+      : state.error
+        ? `<div class="ca-banner" role="alert">${esc(state.error)}</div>`
+        : `${sectionHead(T('cognition.skill_home_list', '技能包'), String(items.length))}${table}`}</div>`;
+  }
+
   function ontologyDirectorySection(activity = false) {
     const doc = S.ontologySnapshot;
     if (S.ontologyError) return `<section>${sectionHead(T('ontologyWorkspace.title', '本体'), '')}<p role="alert">${esc(T('ontologyWorkspace.loadFailed', '本体暂时无法加载'))}</p>${btn(T('ontologyWorkspace.retry', '重试'), 'open-ontology')}</section>`;
@@ -3790,12 +3806,13 @@
     const activeTab = route.name === 'activity' || route.name === 'cleanup' || route.captureId || route.candidateId ? 'activity'
       : route.name === 'settings' ? 'settings'
         : route.name === 'ontology' ? 'ontology'
-          : route.name === 'tree' ? 'tree' : 'overview';
+          : route.name === 'skill' ? 'skill'
+            : route.name === 'tree' ? 'tree' : 'overview';
     // 详情子界面（资产/经验/整理详情、整理报告）也走整页版式；候选详情
     // 复用旧 review 工作台的全宽态（候选卡类名同一套，layout 类名仅为宽度）。
     const isDetailRoute = Boolean(route.assetId || route.experienceId || route.candidateId
       || (route.name === 'activity' && route.captureId) || route.name === 'cleanup');
-    const layoutView = activeTab === 'overview' && !route.experienceId ? 'overview' : activeTab === 'ontology' || activeTab === 'settings' ? activeTab
+    const layoutView = activeTab === 'overview' && !route.experienceId ? 'overview' : activeTab === 'ontology' || activeTab === 'settings' || activeTab === 'skill' ? activeTab
       : activeTab === 'overview' && !route.assetId && !route.experienceId ? 'overview'
         : activeTab === 'activity' && route.name === 'activity' && !route.captureId ? 'activity'
           : route.candidateId ? 'review'
@@ -3820,6 +3837,7 @@
       // 首载骨架：结构化的三行占位（shimmer 由 CSS 驱动），比纯文字更快有页面感。
       body = `<div class="ca-loading"><div class="ca-skel-row"></div><div class="ca-skel-row"></div><div class="ca-skel-row"></div></div>`;
     } else if (route.name === 'ontology') body = viewOntology(route);
+    else if (route.name === 'skill') body = viewSkillHome(route);
     else if (route.name === 'activity') body = route.captureId ? viewCaptureDetail(route) : NS.viewActivity(route);
     else if (route.name === 'cleanup') body = viewCleanup(route);
     else if (route.name === 'settings') body = viewOrganizeSettingsPage();

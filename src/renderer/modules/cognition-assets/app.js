@@ -821,6 +821,19 @@
       if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
       if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
     }
+    if (S.route.name === 'skill' && !S.skillHome?.loaded && !S.skillHome?.loading) {
+      S.skillHome = { ...(S.skillHome || {}), loading: true };
+      void window.cogseed.invoke('cognition.twoHomes.read', { home: 'skill' })
+        .then((response) => {
+          const payload = response && response.ok && response.result ? response.result : response;
+          S.skillHome = { ...(payload || {}), loaded: true, loading: false };
+          NS.render();
+        })
+        .catch((error) => {
+          S.skillHome = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
+          NS.render();
+        });
+    }
     // 候选详情的 kse 证据 chip 也读取真实目标摘要，不能只覆盖资产详情。
     const candidateId = String(S.route.candidateId || '');
     if (candidateId) {

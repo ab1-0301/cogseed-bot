@@ -3,11 +3,19 @@ import { renderCognition, loadCognitionAssets } from './helpers/cognition-render
 import { getRecallCandidateCapabilities, projectReviewQueueCandidates } from '../../src/main/features/recall/candidate-capabilities';
 const candidate = (id: string, status = 'pending_review') => ({ id, status, judgment: '以后方案比较优先使用表格。', value: '便于反复比较方案差异。', summary: '方案比较格式', suggestedScope: '方案比较', suggestedType: 'personal', suggestedAction: 'create', captureProvenance: { pipeline: 'nightly_conversation', captureId: 'capture-a', messageIds: ['message-a'], extractionCompletedAt: '2026-10-12T01:00:00Z', valueJudgment: { eligible: true, reason: '可重复使用', judgedAt: '2026-10-12T00:59:00Z', evidence: [{ messageId: 'message-a', sourceId: 'source-a', quote: '这是真实来源原文' }] } }, sourceRefs: [{ kind: 'conversation', subtype: 'message', id: 'source-a', excerpt: '真实原文' }], capabilities: getRecallCandidateCapabilities({ status: status as never }), updatedAt: '2026-10-08T01:00:00Z' });
 describe('认知收敛后的单一治理入口', () => {
-  it('四个入口；旧待处理深链进入系统活动并保留建议身份', () => {
+  it('五个入口；旧待处理深链进入系统活动并保留建议身份', () => {
     const { ns } = loadCognitionAssets();
-    expect(ns.TABS.map((tab: { id: string }) => tab.id)).toEqual(['tree', 'ontology', 'overview', 'activity', 'settings']);
+    expect(ns.TABS.map((tab: { id: string }) => tab.id)).toEqual(['tree', 'ontology', 'skill', 'overview', 'activity', 'settings']);
     ns.router.go({ name: 'review', candidateId: 'c1' });
     expect(ns.store.route).toMatchObject({ name: 'activity', candidateId: 'c1' });
+  });
+  it('SKILL 页签呈现技能包描述与指针，不复制正文', () => {
+    const { ns, render } = loadCognitionAssets({}, { name: 'skill' });
+    ns.store.skillHome = { loaded: true, items: [{ id: 'rmb-uppercase', title: '人民币大写', description: '把金额转成中文大写。', version: '3', status: 'active' }] };
+    const html = render();
+    expect(html).toContain('人民币大写');
+    expect(html).toContain('SKILL');
+    expect(html).toContain('把金额转成中文大写');
   });
   it('我的认知使用新目录工作台，默认在库只含启用和暂停，授权范围显示真实目录名称', () => {
     const asset = { id: 'asset-active', type: 'rule', title: '交付核对规则', statement: '交付前核对真实来源与适用范围。', status: 'active', scope: 'review', version: '1', scopePolicy: { workspaceIds: ['space-private'] } };

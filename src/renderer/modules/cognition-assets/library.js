@@ -5,9 +5,11 @@
   if (!NS) return;
   const { T, esc } = NS;
   const S = NS.store;
-  const { btn, empty, CATEGORIES, CONTENT_CATEGORIES, contentCategoryOf, contentCategoryLabel } = NS.ui;
+  const { btn, empty, CATEGORIES } = NS.ui;
   const PAGE_SIZE = 20;
-  const state = S.libraryView = { query: '', status: 'library', scope: '', contentCategory: '', sort: 'recent', page: 1, drawer: false, closed: false, expanded: false, dirty: false };
+  const state = S.libraryView = { query: '', status: 'library', scope: '', home: '', sort: 'recent', page: 1, drawer: false, closed: false, expanded: false, dirty: false };
+  const homeOf = a => String(a?.type) === 'template' || String(a?.type) === 'skill_method' ? 'skill' : 'ontology';
+  const homeLabel = a => homeOf(a) === 'skill' ? T('cognition.home_skill', 'SKILL') : T('cognition.home_ontology', '本体');
   let sourcePreview = false;
   let libraryRendered = false;
   let libraryWasNarrow = false;
@@ -55,7 +57,7 @@
     const rows = (S.assets || []).filter(a => {
       if (!isFormalAsset(a)) return false;
       if (state.status === 'library' ? !['active', 'paused'].includes(statusOf(a)) : state.status !== 'all' && statusOf(a) !== state.status) return false;
-      if (state.contentCategory && contentCategoryOf(a) !== state.contentCategory) return false;
+      if (state.home && homeOf(a) !== state.home) return false;
       if (state.scope === 'restricted' && !Object.values(a.scopePolicy || {}).some(v => Array.isArray(v))) return false;
       if (state.scope && state.scope !== 'restricted' && !(Array.isArray(a.scopePolicy?.workspaceIds) ? a.scopePolicy.workspaceIds : []).includes(state.scope)) return false;
       return !query || [a.title, a.statement, a.scope, scopeNames(a)].join(' ').toLocaleLowerCase().includes(query);
@@ -102,7 +104,7 @@
   function hydrateFilters(root) {
     if (!root?.querySelectorAll || typeof window._aiSelectMount !== 'function') return;
     const callbacks = {};
-    for (const key of ['status', 'scope', 'contentCategory', 'sort']) {
+    for (const key of ['status', 'scope', 'home', 'sort']) {
       callbacks[`ca-library-filter-${key}`] = async value => {
         if (!(await guardNavigation())) {
           filterApis.find(api => api.el.closest('[data-library-filter-key]')?.dataset.libraryFilterKey === key)?.setValue(state[key]);
@@ -126,14 +128,14 @@
     const invalidCount = (S.assets || []).filter(a => !isFormalAsset(a) && !['purged', 'revoked'].includes(statusOf(a))).length;
     const dirs = S.assetScopeOptions || {};
     const scopes = [['', T('cognition.library_all_scopes', '所有范围')], ['restricted', T('cognition.library_restricted', '有指定对象限制')], ...(dirs.spaces || []).map(s => [s.space_id, s.name || s.space_id])];
-    const hasFilter = state.query || state.scope || state.contentCategory || state.status !== 'library';
+    const hasFilter = state.query || state.scope || state.home || state.status !== 'library';
     const assetsLoading = S.blockStatus?.assets?.loading ?? S.loading;
     const totalsUnavailable = !(S.assets || []).length && (S.assetsError || assetsLoading);
     const emptyHtml = assetsLoading && !S.assetsError && !(S.assets || []).length ? empty(T('common.loading', '加载中…'), '') : S.assetsError && !S.assets.length ? empty(T('cognition.library_read_failed', '认知内容未能读取'), T('cognition.library_read_retry', '请重试读取，已有数据不会被清空。'), { label: T('common.retry', '重试'), attrs: { 'data-act': 'library-refresh' } })
       : hasFilter ? empty(T('cognition.library_no_match', '没有匹配内容'), T('cognition.library_nightly_empty_hint', '夜间发现的完整建议会进入需要关注，确认后保存在这里。'), { label: T('cognition.library_clear', '清空筛选'), attrs: { 'data-act': 'library-clear' } })
       : selected ? empty(T('cognition.list_beside_selection', '当前筛选下无其他条目'), T('cognition.list_beside_selection_hint', '正在查看的这条不在当前列表中。'))
       : empty(T('cognition.library_empty', '这里还没有已保存的认知'), T('cognition.library_nightly_empty_hint', '夜间发现的完整建议会进入需要关注，确认后保存在这里。'), { label: T('cognition.settings_activity_link', '查看认知生长 ›'), attrs: { 'data-act': 'go-review' } });
-    const table = pageRows.length ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.library_content', '内容'))}</th><th>${esc(T('cognition.content_category', '分类'))}</th><th>${esc(T('cognition.library_range', '范围'))}</th><th>${esc(T('cognition.library_status', '状态'))}</th></tr></thead><tbody>${pageRows.map(a => `<tr role="button" tabindex="0" data-act="library-select" data-id="${esc(a.id)}" aria-label="${esc(a.title || a.id)}" aria-pressed="${String(a.id) === String(route.assetId)}" class="${String(a.id) === String(route.assetId) ? 'is-selected' : ''}"><td><strong>${esc(a.title || a.id)}</strong><p>${esc(String(a.statement || '').split('\n').filter(Boolean)[0]?.slice(0, 180) || '')}</p></td><td>${esc(contentCategoryLabel(a))}</td><td>${esc(scopeNames(a))}</td><td>${esc(statusLabel(a))}<span aria-hidden="true">›</span></td></tr>`).join('')}</tbody></table>` : emptyHtml;
+    const table = pageRows.length ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.library_content', '内容'))}</th><th>${esc(T('cognition.home_label', '所属'))}</th><th>${esc(T('cognition.library_range', '范围'))}</th><th>${esc(T('cognition.library_status', '状态'))}</th></tr></thead><tbody>${pageRows.map(a => `<tr role="button" tabindex="0" data-act="library-select" data-id="${esc(a.id)}" aria-label="${esc(a.title || a.id)}" aria-pressed="${String(a.id) === String(route.assetId)}" class="${String(a.id) === String(route.assetId) ? 'is-selected' : ''}"><td><strong>${esc(a.title || a.id)}</strong><p>${esc(String(a.statement || '').split('\n').filter(Boolean)[0]?.slice(0, 180) || '')}</p></td><td>${esc(homeLabel(a))}</td><td>${esc(scopeNames(a))}</td><td>${esc(statusLabel(a))}<span aria-hidden="true">›</span></td></tr>`).join('')}</tbody></table>` : emptyHtml;
     const deletedError = state.status === 'deleted' && S.deletedAssets?.error
       ? `<p class="note" role="alert">${esc(S.deletedAssets.error)} ${btn(T('common.retry', '重试'), 'deleted-retry', { small: true })}</p>` : '';
     const narrow = isNarrow();
@@ -149,7 +151,7 @@
     const aside = selected ? `<aside class="ca-detail-card ca-library-detail${drawer ? ' is-drawer-open' : ''}${state.expanded ? ' is-mirror' : ''}" role="${drawer && !state.expanded ? 'dialog' : 'complementary'}"${drawer && !state.expanded ? ' aria-modal="true"' : ''}${state.expanded ? ' data-detail-mirror="true" inert' : ''} aria-label="${esc(T('cognition.library_detail', '认知详情'))}">${state.expanded ? mirrorIds(detail) : detail}</aside>` : '';
     return `<section class="ca-library-page" data-library-selected="${esc(`${route.assetId || ''}${route.assetEdit ? ':edit' : ''}`)}">${expand}
       <div class="ca-library-toolbar"><div class="ca-prototype-search">${window.uiIconHtml('cognition-search')}${window.uiInput({ id: 'ca-library-search', value: state.query, type: 'search', placeholder: T('cognition.library_search', '搜索标题、正文或范围'), attrs: { 'aria-label': T('cognition.library_search', '搜索标题、正文或范围') } })}</div></div>${invalidCount ? `<p class="note" role="alert">${esc(T('cognition.library_invalid_records', '{n} 条记录的信息不完整，未计入正式库。', { n: String(invalidCount) }))}</p>` : ''}
-      <div class="ca-library-filters">${filterControl('status', T('cognition.library_status', '状态'), [['library', T('cognition.library_in_library', '全部在库')], ['active', T('cognition.library_active', '启用')], ['paused', T('cognition.library_paused', '暂停')], ['archived', T('cognition.library_archived_merged', '归档 / 已归并')], ['deleted', T('cognition.library_deleted', '已删除')], ['all', T('cognition.library_all_status', '所有状态')]])}${filterControl('contentCategory', T('cognition.content_category', '分类'), [['', T('cognition.content_category_all', '所有分类')], ...CONTENT_CATEGORIES.map(([id, key, fallback]) => [id, T(key, fallback)])])}${filterControl('scope', T('cognition.library_range', '范围'), scopes)}${filterControl('sort', T('cognition.library_sort', '排序'), [['recent', T('cognition.library_recent', '最近修改')], ['name', T('cognition.library_name', '名称')], ['used', T('cognition.library_used', '带入或读取次数')]])}${hasFilter ? btn(T('cognition.library_clear', '清空筛选'), 'library-clear', { small: true, className: 'rnm' }) : ''}<div class="ca-library-refresh"><span class="note"${S.assetsError ? ' role="alert"' : ''}>${esc(S.assetsError ? T('cognition.library_partial', '读取失败 · 当前显示上次读取的内容') : assetsLoading ? T('common.loading', '加载中…') : T('cognition.activity_updated', '已更新'))}</span>${btn(T('common.refresh', '刷新'), 'library-refresh', { small: true })}</div></div>
+      <div class="ca-library-filters">${filterControl('status', T('cognition.library_status', '状态'), [['library', T('cognition.library_in_library', '全部在库')], ['active', T('cognition.library_active', '启用')], ['paused', T('cognition.library_paused', '暂停')], ['archived', T('cognition.library_archived_merged', '归档 / 已归并')], ['deleted', T('cognition.library_deleted', '已删除')], ['all', T('cognition.library_all_status', '所有状态')]])}${filterControl('home', T('cognition.home_label', '所属'), [['', T('cognition.home_all', '两家全部')], ['ontology', T('cognition.home_ontology', '本体')], ['skill', T('cognition.home_skill', 'SKILL')]])}${filterControl('scope', T('cognition.library_range', '范围'), scopes)}${filterControl('sort', T('cognition.library_sort', '排序'), [['recent', T('cognition.library_recent', '最近修改')], ['name', T('cognition.library_name', '名称')], ['used', T('cognition.library_used', '带入或读取次数')]])}${hasFilter ? btn(T('cognition.library_clear', '清空筛选'), 'library-clear', { small: true, className: 'rnm' }) : ''}<div class="ca-library-refresh"><span class="note"${S.assetsError ? ' role="alert"' : ''}>${esc(S.assetsError ? T('cognition.library_partial', '读取失败 · 当前显示上次读取的内容') : assetsLoading ? T('common.loading', '加载中…') : T('cognition.activity_updated', '已更新'))}</span>${btn(T('common.refresh', '刷新'), 'library-refresh', { small: true })}</div></div>
       ${deletedError}
       <div class="ca-library-layout"><div class="ca-library-list"><div class="ca-library-table-wrap" id="ca-asset-list">${table}</div><div class="ca-library-pagination"><span>${esc(totalsUnavailable ? T('cognition.library_total_unknown', '总数暂不可用') : T('cognition.library_page_count', '每页 20 条 · {start}–{end} / {total}', { start: String(rows.length ? (state.page - 1) * PAGE_SIZE + 1 : 0), end: String(Math.min(state.page * PAGE_SIZE, rows.length)), total: String(rows.length) }))}${S.assetsError && (S.assets || []).length ? ` · ${esc(T('cognition.library_cached', '上次读取'))}` : ''}</span><div>${btn(T('common.previous', '上一页'), 'library-page', { small: true, id: '-1', disabled: state.page <= 1 })}<span>${totalsUnavailable ? '—' : `${state.page}/${Math.max(1, Math.ceil(rows.length / PAGE_SIZE))}`}</span>${btn(T('common.next', '下一页'), 'library-page', { small: true, id: '1', disabled: state.page * PAGE_SIZE >= rows.length })}</div></div></div>
       ${drawer && !state.expanded ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-library-scrim', attrs: { 'data-act': 'library-close', 'aria-hidden': 'true' } }) : ''}${aside}</div></section>`;
@@ -197,7 +199,7 @@
     } else if (action === 'library-page') {
       state.page += Number(el.dataset.id); resetSelection();
     } else if (action === 'library-clear') {
-      Object.assign(state, { query: '', status: 'library', scope: '', contentCategory: '', page: 1 }); resetSelection();
+      Object.assign(state, { query: '', status: 'library', scope: '', home: '', page: 1 }); resetSelection();
     } else if (action === 'library-close') {
       sourcePreview = false;
       state.drawer = false; state.closed = true; state.expanded = false;
@@ -278,7 +280,7 @@
   function revealAsset(id) {
     const asset = (S.assets || []).find(item => isFormalAsset(item) && String(item.id) === String(id));
     if (!asset) return false;
-    Object.assign(state, { query: '', scope: '', contentCategory: '', status: asset && !['active', 'paused'].includes(statusOf(asset)) ? statusOf(asset) : 'library', page: 1, drawer: true, closed: false, expanded: false, dirty: false });
+    Object.assign(state, { query: '', scope: '', home: '', status: asset && !['active', 'paused'].includes(statusOf(asset)) ? statusOf(asset) : 'library', page: 1, drawer: true, closed: false, expanded: false, dirty: false });
     const index = filtered().findIndex(item => String(item.id) === String(id));
     if (index >= 0) state.page = Math.floor(index / PAGE_SIZE) + 1;
     NS.notify();
