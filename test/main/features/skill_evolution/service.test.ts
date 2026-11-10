@@ -1,0 +1,92 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+vi.mock('../../../../../src/main/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
+vi.mock('../../../../../src/main/features/cognition/management-confirmation', () => ({
+  confirmCognitionManagement: vi.fn(async () => 'interaction-1'),
+}));
+
+let root: string;
+let previous: string | undefined;
+const uid = 'skill-evolution-user';
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-skill-evolution-'));
+  previous = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = root;
+  vi.resetModules();
+});
+afterEach(() => {
+  process.env.COGSEED_WORKSPACE_ROOT = previous;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+function seedSkill(withEvals = true): string {
+  const dir = path.join(root, uid, 'cloud', 'skills', 'alpha-skill');
+  fs.mkdirSync(path.join(dir, 'references'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: "alpha-skill"\ndescription: "alpha"\n---\n\n# Alpha\n\n原始正文。\n');
+  fs.writeFileSync(path.join(dir, 'references', 'notes.md'), '# Notes\n');
+  if (withEvals) {
+    fs.mkdirSync(path.join(dir, 'evals'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'evals', 'evals.json'), JSON.stringify({ cases: [{ input: 'a', expect: 'b' }] }));
+  }
+  return dir;
+}
+
+const okScan = async () => ({ blocked: false, detail: 'pass' });
+
+describe('skill_evolution — bounded patch + 三道门 + staged 封顶', () => {
+  it('只改 staged 副本，live 正文不变；三道门记录完整', async () => {
+    const live = seedSkill();
+    const before = fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8');
+    const { proposeSkillEvolution, readSkillEvolutionProposal } = await import('../../../../../src/main/features/skill_evolution/service');
+    const result = await proposeSkillEvolution(uid, {
+      skillId: 'alpha-skill', rationale: '补一句使用条件', baseVersion: 'current',
+      patch: { file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n新增：仅在材料齐全时使用。' },
+    }, { scan: okScan });
+    expect(result.status).toBe('staged');
+    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toBe(before);
+    expect(fs.readFileSync(path.join(result.stagedDir!, 'SKILL.md'), 'utf8')).toContain('仅在材料齐全时使用');
+    const proposal = readSkillEvolutionProposal(uid, 'alpha-skill', result.proposalId);
+    expect(proposal?.status).toBe('staged');
+    expect(proposal?.gates.map((gate) => gate.gate)).toEqual(['eval_cases', 'security_scan', 'staged_ceiling']);
+    expect(proposal?.gates.every((gate) => gate.ok)).toBe(true);
+  });
+
+  it('拒绝越界文件路径、超长补丁与缺少 eval 用例的技能', async () => {
+    seedSkill();
+    const { proposeSkillEvolution } = await import('../../../../../src/main/features/skill_evolution/service');
+    await expect(proposeSkillEvolution(uid, {
+      skillId: 'alpha-skill', rationale: 'x', patch: { file: '../evil.md', content: 'x' },
+    }, { scan: okScan })).rejects.toThrow('SKILL.md or references');
+
+    await expect(proposeSkillEvolution(uid, {
+      skillId: 'alpha-skill', rationale: 'x', patch: { file: 'references/notes.md', content: 'x'.repeat(9_000) },
+    }, { scan: okScan })).rejects.toThrow('size cap');
+
+    fs.rmSync(path.join(root, uid, 'cloud', 'skills', 'alpha-skill', 'evals'), { recursive: true, force: true });
+    const result = await proposeSkillEvolution(uid, {
+      skillId: 'alpha-skill', rationale: 'x', patch: { file: 'SKILL.md', find: '原始正文。', replace: '新正文。' },
+    }, { scan: okScan });
+    expect(result.status).toBe('rejected');
+    expect(result.reasons.join()).toContain('eval-cases');
+  });
+
+  it('人工确认后仍只落 staged，不覆盖 live', async () => {
+    const live = seedSkill();
+    const before = fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8');
+    const { proposeSkillEvolution, confirmSkillEvolution } = await import('../../../../../src/main/features/skill_evolution/service');
+    const result = await proposeSkillEvolution(uid, {
+      skillId: 'alpha-skill', rationale: '补条件', patch: { file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n补充条件。' },
+    }, { scan: okScan });
+    const confirmed = await confirmSkillEvolution(uid, 'alpha-skill', result.proposalId, {
+      userId: uid, cid: 'c1', turnId: 't1', signal: new AbortController().signal,
+    } as never, { confirm: async () => 'interaction-1' });
+    expect(confirmed.confirmed).toBe(true);
+    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toBe(before);
+    const confirmation = JSON.parse(fs.readFileSync(path.join(result.stagedDir!, '..', 'confirmation.json'), 'utf8'));
+    expect(confirmation).toMatchObject({ promotionCeiling: 'staged', productionReleaseAllowed: false });
+  });
+});
