@@ -31,7 +31,10 @@ describe('我的认知列表工作台', () => {
     const filters = html.slice(html.indexOf('<div class="ca-library-filters"'), html.indexOf('<div class="ca-library-layout"'));
     expect(filters.match(/data-ui-select /g)).toHaveLength(4);
     expect(filters).not.toContain('<select');
-    expect(filters).toContain('ca-library-filter-contentCategory');
+    // 库的筛选固定为四维：状态 / 所属（两家）/ 范围 / 排序。分类不再参与
+    // 库筛选（它只是浏览元数据，见 content_category_browse_only 文案）。
+    for (const key of ['status', 'home', 'scope', 'sort']) expect(filters).toContain(`data-library-filter-key="${key}"`);
+    expect(filters).not.toContain('ca-library-filter-contentCategory');
     expect(filters).not.toContain('ca-library-filter-popover');
     for (const status of ['active', 'paused', 'archived', 'deleted']) {
       await loaded.ns.library.handleInput({ target: { dataset: { libraryFilter: 'status' }, value: status } });

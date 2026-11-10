@@ -114,7 +114,8 @@ describe('系统活动接入真实资产修改审批', () => {
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).not.toContain('<img src=x');
     const library = loadCognitionAssets({ assets: [{ ...asset, applicableWhen: ['查询清单'], forbiddenWhen: ['来源不明'] }] }, { name: 'overview', assetId: asset.id }).render();
-    for (const text of ['<dl><dt>适用条件</dt>', '查询清单', '<dt>禁止与例外</dt>', '来源不明']) expect(library).toContain(text);
+    // 详情已从 <dl>/<dt> 改为共享的 kv 行结构（11-09 详情重设计），标签与取值仍在。
+    for (const text of ['ca-detail-kv-label">适用条件', '查询清单', 'ca-detail-kv-label">禁止与例外', '来源不明']) expect(library).toContain(text);
     expect(library).not.toContain('class="field ca-prototype-boundaries"');
     expect(library).toContain('ui-resource-card');
   });

@@ -1,0 +1,54 @@
+/**
+ * 组聊任务环的行动前预测工具。
+ *
+ * 预测是思考的一部分：模型在真正动手前自己冻结「要做什么、用什么工具、
+ * 预期什么结果」，宿主只校验封套并落盘。它不批准也不阻断任何动作，正文
+ * 不进用户可见气泡。Commander 与委派代理共用这一个构造，避免两条路径
+ * 各写一份、日后只改一处。
+ */
+import type { AgentTool } from '#core-agent';
+import { KSTAR_FORECAST_PARAMETERS, parseKstarForecastEnvelope } from '../cogseed_runtime/kernel/kstar-forecast';
+import { appendActionSnapshots } from '../kstar/action-snapshot';
+import { groupRunSessionId } from '../kstar/episode-builder';
+
+export interface KstarForecastToolInput {
+  uid: string;
+  cid: string;
+  runId: string;
+  /** 委派代理的执行体 id。Commander 不传。 */
+  actorId?: string;
+}
+
+export function buildKstarForecastTool(input: KstarForecastToolInput): AgentTool {
+  return {
+    name: 'kstar_forecast',
+    description: [
+      'Freeze what you expect this task to achieve BEFORE acting, so the host can later compare the prediction with what actually happened.',
+      'Call it once, right when you start real work: list the actions you intend to take, the tools and actors you expect to use, the result each should produce, and the signals that would show it succeeded.',
+      'Skip it for greetings, quick questions, and turns that run no real task.',
+      'It is a learning signal, not a gate: it approves nothing, blocks nothing, and is never shown to the user.',
+    ].join(' '),
+    inputSchema: KSTAR_FORECAST_PARAMETERS as unknown as AgentTool['inputSchema'],
+    async execute(raw: Record<string, unknown>) {
+      const parsed = parseKstarForecastEnvelope(raw);
+      if (!parsed.ok) {
+        return {
+          content: `[E_KSTAR_FORECAST_INVALID] ${'reason' in parsed ? parsed.reason : 'invalid forecast'}. Fix the envelope and call the tool again, or continue without a forecast.`,
+          isError: true,
+        };
+      }
+      try {
+        await appendActionSnapshots(input.uid, {
+          runtimeSessionId: groupRunSessionId(input.runId),
+          // 同一轮里 Commander 与各代理各自冻结预期：requestId 带执行体，
+          // 快照才能分清是谁的预期，比对时不互相覆盖。
+          requestId: `${input.cid}:${input.runId}${input.actorId ? `:${input.actorId}` : ''}`,
+          skillVersionPins: [],
+        }, parsed.envelope);
+        return { content: `Forecast recorded for ${parsed.envelope.actions.length} action(s). Continue with the planned work.` };
+      } catch {
+        return { content: 'Forecast was not recorded; continue with the planned work.' };
+      }
+    },
+  };
+}

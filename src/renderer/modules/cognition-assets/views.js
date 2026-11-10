@@ -1541,7 +1541,7 @@
       ${fieldHtml(options.compact ? T('cognition.prototype_title_required', '标题 *') : T('cognition.asset_edit_field_title', '标题'), window.uiInput({ id: fid('title'), value: String(draftValue('title', asset.title || '') || ''), attrs: { 'data-f': 'title' } }))}
       ${fieldHtml(options.compact ? T('cognition.prototype_content_required', '内容 *') : T('cognition.asset_edit_field_statement', '正文'), window.uiTextarea({ id: fid('statement'), value: String(draftValue('statement', asset.statement || '') || ''), attrs: { 'data-f': 'statement', rows: options.compact ? 9 : 5 } }))}
       ${fieldHtml(T('cognition.detail_future_use', '用途'), window.uiTextarea({ id: fid('value'), value: String(draftValue('value', asset.value || '') || ''), attrs: { 'data-f': 'value', rows: 3, maxlength: 4000 } }))}
-      ${fieldHtml(T('cognition.content_category', '分类'), contentCategorySelect(fid('contentCategory'), asset, draftValue('contentCategory', contentCategoryOf(asset))))}
+      ${fieldHtml(T('cognition.content_category_browse_only', '分类（仅浏览用，不决定归入本体还是 SKILL）'), contentCategorySelect(fid('contentCategory'), asset, draftValue('contentCategory', contentCategoryOf(asset))))}
       ${ruleBoundaryVisible ? boundaryFields : ''}
       ${advancedFold}<span class="note" data-library-dirty-marker${S.libraryView?.dirty ? '' : ' hidden'}>${esc(T('cognition.prototype_unsaved_marker', '有未保存修改'))}</span>`;
     const actions = `
@@ -2066,8 +2066,9 @@
       const snapshot = (versions.versions || []).find(item => String(item.version) === String(version))?.snapshot;
       if (snapshot) return snapshot;
     }
-    // The live record contains the selected active version, not necessarily the latest version.
-    // Legacy assets can have no persisted version row while this still holds the baseline.
+    // 当前记录可能就是这个版本本身。旧资产没有持久化版本行，这条兜底仍然
+    // 有效。需要「版本链已读且为空时不得顶替」的调用方（资产修改审批）自己
+    // 判空——那是调用方的契约，不在共享读取里一刀切。
     return String(asset.activeVersion || asset.version) === String(version) ? asset : null;
   }
 
@@ -2428,11 +2429,11 @@
     const state = S.skillHome || {};
     const items = Array.isArray(state.items) ? state.items : [];
     const loading = !state.loaded && !state.error;
-    const rows = items.map((item) => `<tr><td><strong>${esc(item.title || item.id)}</strong><p>${esc(String(item.description || '').slice(0, 220))}</p></td><td>${esc(String(item.version || '1'))}</td><td>${esc(String(item.status || 'active'))}</td></tr>`).join('');
+    const rows = items.map((item) => `<tr><td><strong>${esc(item.title || item.id)}</strong><p>${esc(String(item.description || '').slice(0, 220))}</p></td><td>${esc(String(item.version || '1'))}</td><td>${esc(String(item.status || 'active'))}</td><td class="note">${esc(String(item.pointer?.id || item.id))}</td></tr>`).join('');
     const table = rows
-      ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th><th>${esc(T('cognition.skill_home_status', '状态'))}</th></tr></thead><tbody>${rows}</tbody></table>`
+      ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th><th>${esc(T('cognition.skill_home_status', '状态'))}</th><th>${esc(T('cognition.skill_home_pointer', '本体指针'))}</th></tr></thead><tbody>${rows}</tbody></table>`
       : empty(T('cognition.skill_home_empty', '还没有技能'), T('cognition.skill_home_empty_hint', '技能由技能库创建；这里只呈现描述与指针，正文留在技能目录。'));
-    return `<div class="ca-skill-home">${hero(T('cognition.tab_skill', 'SKILL'), T('cognition.skill_home_intro', 'SKILL 是程序性知识的家：正文随技能包留在磁盘，本体只存描述与指针。'))}${loading
+    return `<div class="ca-skill-home">${hero(T('cognition.tab_skill', 'SKILL'), T('cognition.skill_home_intro_shared', 'SKILL 是程序性知识的家：正文随技能包留在磁盘，本体只存描述与指针。创建与版本管理在「连接 · 技能」；这里与「我的认知」共用同一套技能数据。'))}${loading
       ? `<div class="ca-loading"><div class="ca-skel-row"></div><div class="ca-skel-row"></div></div>`
       : state.error
         ? `<div class="ca-banner" role="alert">${esc(state.error)}</div>`

@@ -304,7 +304,13 @@
     const target = asset ? T('cognition.activity_approval_target', '目标：{title} · 当前 v{current} · 提议基于 v{baseline}', { title: asset.title, current: asset.version, baseline: proposal.baselineActiveVersion || proposal.baselineVersion }) : T('cognition.activity_target_missing', '未读到目标资产');
     const requestedFields = [...new Set([...proposal.fields, ...Object.keys(proposal.payload)])];
     const fields = requestedFields.filter(key => Object.prototype.hasOwnProperty.call(labels, key));
-    const baseline = NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
+    // 审批看的是「提议基于的原版本」。版本链已读却拿不到这一版时，绝不
+    // 用当前记录顶替——那会把现在的内容当成原版本展示，用户核对错对象。
+    const versionState = S.assetVersions;
+    const baselineMissing = versionState?.assetId === proposal.assetId && !versionState.loading
+      && (versionState.failed || (versionState.versions !== undefined
+        && !(versionState.versions || []).some(row => String(row.version) === String(proposal.baselineActiveVersion || proposal.baselineVersion))));
+    const baseline = baselineMissing ? null : NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
     const saved = proposal.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null;
     const proposed = proposal.state === 'confirmed' ? saved?.content : baseline ? { ...baseline, ...proposal.payload } : null;
     const canConfirm = !!baseline && readableApproval(proposal) && !processed && !S.loading && !S.candidatesError && !S.assetsError && asset && ['active', 'paused'].includes(asset.status) && String(asset.version) === String(proposal.baselineVersion) && String(asset.activeVersion || asset.version) === String(proposal.baselineActiveVersion || proposal.baselineVersion);
@@ -837,7 +843,13 @@
           || !['confirm', 'defer', 'reject'].includes(decision)) return true;
         if (decision === 'confirm') {
           const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
-          if (!NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion) || S.assetsError || !readableApproval(proposal) || !asset || !['active', 'paused'].includes(asset.status) || String(asset.version) !== String(proposal.baselineVersion) || String(asset.activeVersion || asset.version) !== String(proposal.baselineActiveVersion || proposal.baselineVersion)) return true;
+          // 版本链已读却拿不到基线版本时同样不能确认：此时拿当前记录顶替
+          // 会把「现在的内容」当成「提议基于的原版本」。
+          const versionState = S.assetVersions;
+          const baselineMissing = versionState?.assetId === proposal.assetId && !versionState.loading
+            && (versionState.failed || (versionState.versions !== undefined
+              && !(versionState.versions || []).some(row => String(row.version) === String(proposal.baselineActiveVersion || proposal.baselineVersion))));
+          if (baselineMissing || !NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion) || S.assetsError || !readableApproval(proposal) || !asset || !['active', 'paused'].includes(asset.status) || String(asset.version) !== String(proposal.baselineVersion) || String(asset.activeVersion || asset.version) !== String(proposal.baselineActiveVersion || proposal.baselineVersion)) return true;
         }
         const operation = this.beginDecision();
         el.setAttribute('aria-busy', 'true'); el.setAttribute('disabled', 'disabled');

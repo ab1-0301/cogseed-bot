@@ -22,7 +22,7 @@
 import type { AgentTool, HistoryResource } from "#core-agent";
 import type { ChatResolvedRuntime, CognitionSaveReceipt } from "../../model/client";
 import { validateReasoningEffort } from "../../model/reasoning_effort";
-import { KSTAR_FORECAST_PARAMETERS, parseKstarForecastEnvelope } from "../cogseed_runtime/kernel/kstar-forecast";
+import { buildKstarForecastTool } from "./kstar-forecast-tool";
 
 import { createLogger } from "../../logger";
 import { logErrorRef, logPathRef, maskId } from "../../util/log-redact";
@@ -6181,6 +6181,7 @@ async function runActorTurnBody(
         ? authoredSkills
         : _appendSkillRefs(authoredSkills, selectedSkillRefs);
       extraTools = [buildSkillSearchTool(uid)];
+      if (item.runId) extraTools.push(buildKstarForecastTool({ uid, cid, runId: item.runId, actorId: agent.agent_id }));
     }
   }
 
@@ -13043,38 +13044,9 @@ async function buildCommanderExtraTools(
 
   tools.push(buildSkillSearchTool(uid));
 
-  // 行动前预测：思考启动后由模型主动冻结，宿主只做校验与落盘。预测是学习
-  // 信号不是执行门——落盘失败只回灌一句，绝不阻断任务；正文也不进用户
-  // 可见气泡。没有 run id 就没有可回指的 episode，此时不注册。
-  if (currentRunId) tools.push({
-    name: "kstar_forecast",
-    description: [
-      "Freeze what you expect this task to achieve BEFORE acting, so the host can later compare the prediction with what actually happened.",
-      "Call it once, right when you start real work: list the actions you intend to take, the tools and actors you expect to use, the result each should produce, and the signals that would show it succeeded.",
-      "Skip it for greetings, quick questions, and turns that run no real task.",
-      "It is a learning signal, not a gate: it approves nothing, blocks nothing, and is never shown to the user.",
-    ].join(" "),
-    inputSchema: KSTAR_FORECAST_PARAMETERS as unknown as AgentTool["inputSchema"],
-    async execute(input: Record<string, unknown>) {
-      const parsed = parseKstarForecastEnvelope(input);
-      if (!parsed.ok) return {
-        content: `[E_KSTAR_FORECAST_INVALID] ${'reason' in parsed ? parsed.reason : 'invalid forecast'}. Fix the envelope and call the tool again, or continue without a forecast.`,
-        isError: true,
-      };
-      try {
-        const { appendActionSnapshots } = await import("../kstar/action-snapshot");
-        const { groupRunSessionId } = await import("../kstar/episode-builder");
-        await appendActionSnapshots(uid, {
-          runtimeSessionId: groupRunSessionId(currentRunId),
-          requestId: `${cid}:${currentRunId}`,
-          skillVersionPins: [],
-        }, parsed.envelope);
-        return { content: `Forecast recorded for ${parsed.envelope.actions.length} action(s). Continue with the planned work.` };
-      } catch {
-        return { content: "Forecast was not recorded; continue with the planned work." };
-      }
-    },
-  });
+  // 行动前预测：思考启动后由模型主动冻结，宿主只做校验与落盘。与委派代理
+  // 共用同一个构造，避免两条路径各写一份。
+  if (currentRunId) tools.push(buildKstarForecastTool({ uid, cid, runId: currentRunId }));
 
     // 模型明确选择的资产追加到当前任务的 model_selected confirmed 投影，并向用户
     // 提供可撤销卡片；保留宿主自动投影，不替换它。
