@@ -17,7 +17,7 @@ import { createLogger } from '../../logger';
 import { validateSkillDir } from '../../quality';
 import { scanSkillDir, scanVerdictBlocksInstall } from '../security/sentry-adapter';
 import { confirmCognitionManagement } from '../cognition/management-confirmation';
-import type { CognitionEditHost } from '../cognition/edit-service';
+import { isSelfBuiltSkillForUser } from '../skills';
 
 const log = createLogger('skill.evolution');
 
@@ -104,6 +104,26 @@ function evalCaseCount(dir: string): number | null {
   return Array.isArray(parsed?.cases) ? parsed.cases.length : null;
 }
 
+/** live 与 staged 间内容不同的文件（相对路径，按内容哈希比）。
+ *  封顶门用它证明补丁只动了声明的那个文件，没有把整包换掉。 */
+function changedFiles(liveDir: string, stagedDir: string): string[] {
+  const walk = (root: string, dir = root, out = new Map<string, string>()): Map<string, string> => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(root, full).split(path.sep).join('/');
+      if (entry.isDirectory()) walk(root, full, out);
+      else if (entry.isFile()) out.set(rel, createHash('sha256').update(fs.readFileSync(full)).digest('hex'));
+    }
+    return out;
+  };
+  const live = walk(liveDir);
+  const staged = walk(stagedDir);
+  const changed: string[] = [];
+  for (const [rel, hash] of staged) if (live.get(rel) !== hash) changed.push(rel);
+  for (const rel of live.keys()) if (!staged.has(rel)) changed.push(rel);
+  return changed.sort();
+}
+
 function resolvePatch(content: string, patch: SkillEvolutionPatch): string {
   if (patch.content !== undefined) {
     if (patch.content.length > MAX_PATCH_FILE_CHARS || patch.content.length > MAX_SKILL_FILE_CHARS) throw new Error('patch content exceeds size cap');
@@ -142,8 +162,10 @@ export async function proposeSkillEvolution(
 ): Promise<SkillEvolutionResult> {
   if (!safeId(userId)) throw new Error('invalid user');
   if (!safeId(input.skillId)) throw new Error('invalid skill id');
+  // E1 按血统判定，不按目录位置：导入线与 Hub fork 的副本也落在同一目录，
+  // 只看「目录里有 SKILL.md」会把第三方内容当成自建放行。
+  if (!isSelfBuiltSkillForUser(userId, input.skillId)) throw new Error('custom skill not found (only self-built skills may evolve)');
   const liveDir = customSkillDir(userId, input.skillId);
-  if (!fs.existsSync(path.join(liveDir, 'SKILL.md'))) throw new Error('custom skill not found (only self-built skills may evolve)');
   if (!isPatchableFile(input.patch.file)) throw new Error('patch may only touch SKILL.md or references/*.md');
 
   const at = new Date().toISOString();
@@ -162,11 +184,17 @@ export async function proposeSkillEvolution(
 
   const gates: SkillEvolutionProposal['gates'] = [];
   const reasons: string[] = [];
+  // 门一：结构完整 + 回归用例只增不减。结构校验结果必须进判据，
+  // 否则门形同虚设（补丁写出结构破损的 SKILL.md 也能过）。
   const quality = validateSkillDir(stagedDir);
   const liveCases = evalCaseCount(liveDir);
   const stagedCases = evalCaseCount(stagedDir);
-  const evalOk = stagedCases !== null && (liveCases === null || stagedCases >= liveCases);
-  gates.push({ gate: 'eval_cases', ok: evalOk, ...(evalOk ? {} : { detail: 'evals/evals.json missing, invalid, or lost cases' }) });
+  const evalOk = quality.ok && stagedCases !== null && (liveCases === null || stagedCases >= liveCases);
+  gates.push({ gate: 'eval_cases', ok: evalOk, ...(evalOk ? {} : {
+    detail: !quality.ok
+      ? `structure violations: ${quality.violations.filter(row => row.level === 'EXTREME').map(row => row.rule).slice(0, 5).join(', ')}`
+      : 'evals/evals.json missing, invalid, or lost cases',
+  }) });
   if (!evalOk) reasons.push('eval-cases gate failed');
 
   const scan = options.scan ?? defaultScan;
@@ -174,8 +202,18 @@ export async function proposeSkillEvolution(
   gates.push({ gate: 'security_scan', ok: !security.blocked, ...(security.detail ? { detail: security.detail } : {}) });
   if (security.blocked) reasons.push('security scan blocked the staged patch');
 
+  // 门三：封顶复验——补丁必须真的只改了它声明的那个文件。之前这一档
+  // 用的是「前面没报错」，同义反复，等于没有门。
+  const changed = changedFiles(liveDir, stagedDir);
+  const ceilingOk = changed.length > 0 && changed.every((file) => file === input.patch.file);
+  gates.push({ gate: 'staged_ceiling', ok: ceilingOk, detail: ceilingOk
+    ? `ceiling=staged; changed=${changed.join(',')}; production_release_allowed=false`
+    : changed.length === 0
+      ? 'patch produced no change'
+      : `patch touched undeclared files: ${changed.filter(file => file !== input.patch.file).join(',')}` });
+  if (!ceilingOk) reasons.push('staged ceiling rejected the patch payload');
+
   const stagedOk = reasons.length === 0;
-  gates.push({ gate: 'staged_ceiling', ok: stagedOk, detail: 'ceiling=staged; production_release_allowed=false' });
   if (!stagedOk) fs.rmSync(stagedDir, { recursive: true, force: true });
 
   const status: 'staged' | 'rejected' = stagedOk ? 'staged' : 'rejected';
@@ -203,23 +241,63 @@ export function readSkillEvolutionProposal(userId: string, skillId: string, prop
   return readJson<SkillEvolutionProposal>(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'));
 }
 
+/** 列出某技能（或该用户全部自建技能）的进化提案，最近的在前。
+ *  读口只读，不触发任何评估或写入。 */
+export function listSkillEvolutionProposals(
+  userId: string,
+  options: { skillId?: string; limit?: number } = {},
+): SkillEvolutionProposal[] {
+  if (!safeId(userId)) return [];
+  const root = path.join(userLocalRoot(userId), 'skill-evolution');
+  let skillDirs: string[];
+  try { skillDirs = fs.readdirSync(root); } catch { return []; }
+  const wanted = options.skillId && safeId(options.skillId) ? [options.skillId] : skillDirs;
+  const out: SkillEvolutionProposal[] = [];
+  for (const skillId of wanted) {
+    let proposalDirs: string[];
+    try { proposalDirs = fs.readdirSync(path.join(root, skillId)); } catch { continue; }
+    for (const proposalId of proposalDirs) {
+      const proposal = readJson<SkillEvolutionProposal>(path.join(root, skillId, proposalId, 'proposal.json'));
+      if (proposal?.schemaVersion === 1 && typeof proposal.id === 'string') out.push(proposal);
+    }
+  }
+  return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, Math.max(1, Math.min(options.limit ?? 50, 200)));
+}
+
+/** 人工确认有两条通道：对话内卡片（有 host 轮次）与渲染层按钮。
+ *  两者都是用户本人确认，区别只在记录方式，不能互相冒充。 */
+export interface SkillEvolutionConfirmOptions {
+  confirm?: typeof confirmCognitionManagement;
+  /** 渲染层按钮已取得的用户确认（时间戳由渲染层在点击后传入）。 */
+  rendererAcknowledgement?: { acknowledgedAt: string };
+}
+
 /** 人工确认后仍只落 staged：写确认标记，不覆盖 live SKILL.md。 */
 export async function confirmSkillEvolution(
   userId: string,
   skillId: string,
   proposalId: string,
-  host: CognitionEditHost,
-  options: { confirm?: typeof confirmCognitionManagement } = {},
+  host: { userId: string; cid?: string; turnId?: string; signal?: AbortSignal },
+  options: SkillEvolutionConfirmOptions = {},
 ): Promise<{ confirmed: boolean; reason?: string }> {
   const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
   if (!proposal || proposal.status !== 'staged' || !proposal.stagedDir) return { confirmed: false, reason: 'proposal is not staged' };
-  const confirm = options.confirm ?? confirmCognitionManagement;
-  const interactionId = await confirm(host, [
-    `技能：${skillId}`,
-    `补丁：${proposal.patch.file}`,
-    `理由：${proposal.rationale}`,
-    '确认后仍只进入 staged 灰度，不覆盖生产正文。',
-  ].join('\n'), 'cognition.create.confirm_title');
+  const confirmedVia: 'dialog' | 'renderer' = options.rendererAcknowledgement ? 'renderer' : 'dialog';
+  let interactionId: string | undefined;
+  if (options.rendererAcknowledgement) {
+    interactionId = 'renderer-ack:' + createHash('sha256')
+      .update(JSON.stringify([userId, skillId, proposalId, options.rendererAcknowledgement.acknowledgedAt]))
+      .digest('hex').slice(0, 24);
+  } else {
+    const confirm = options.confirm ?? confirmCognitionManagement;
+    interactionId = await confirm(host, [
+      `技能：${skillId}`,
+      `补丁：${proposal.patch.file}`,
+      `理由：${proposal.rationale}`,
+      '确认后仍只进入 staged 灰度，不覆盖生产正文。',
+    ].join('\n'), 'cognition.create.confirm_title');
+  }
   if (!interactionId) return { confirmed: false, reason: 'not confirmed' };
   const confirmedDir = path.join(path.dirname(proposal.stagedDir), 'confirmed');
   fs.rmSync(confirmedDir, { recursive: true, force: true });
@@ -227,6 +305,7 @@ export async function confirmSkillEvolution(
   writeJson(path.join(path.dirname(proposal.stagedDir), 'confirmation.json'), {
     version: SKILL_EVOLUTION_VERSION,
     interactionId,
+    confirmedVia,
     confirmedAt: new Date().toISOString(),
     promotionCeiling: 'staged',
     productionReleaseAllowed: false,

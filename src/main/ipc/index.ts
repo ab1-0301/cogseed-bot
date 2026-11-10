@@ -4917,6 +4917,41 @@ const invokeHandlers: Record<string, InvokeHandler> = {
    *  preserving: no shape escalation, no refusal receipt — the caller decides
    *  what to do with the verdict (the import paths already rolled back or
    *  kept content in main). */
+  /** SKILL 自进化：列表 / 提交有界补丁 / 人工确认。
+   *  补丁永远只落 staged 灰度，不覆盖生产正文；确认必须带用户实际点击的
+   *  时间戳，没有它就当没确认。 */
+  'skills.evolution.list': async ({ skillId, limit } = {}, ctx) => {
+    const { listSkillEvolutionProposals } = await import('../features/skill_evolution/service');
+    return { proposals: listSkillEvolutionProposals(ctx.userId, {
+      ...(typeof skillId === 'string' && skillId ? { skillId } : {}),
+      ...(Number.isFinite(Number(limit)) ? { limit: Math.min(Math.max(Number(limit), 1), 200) } : {}),
+    }) };
+  },
+
+  'skills.evolution.propose': async ({ skillId, rationale, evidenceRefs, baseVersion, patch } = {}, ctx) => {
+    if (typeof skillId !== 'string' || !skillId) throw new Error('invalid skill id');
+    if (typeof rationale !== 'string' || !rationale.trim()) throw new Error('rationale is required');
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('invalid patch');
+    const { proposeSkillEvolution } = await import('../features/skill_evolution/service');
+    return { result: await proposeSkillEvolution(ctx.userId, {
+      skillId,
+      rationale: rationale.slice(0, 2_000),
+      ...(Array.isArray(evidenceRefs)
+        ? { evidenceRefs: evidenceRefs.filter((row): row is string => typeof row === 'string').slice(0, 32) } : {}),
+      ...(typeof baseVersion === 'string' && baseVersion ? { baseVersion } : {}),
+      patch: patch as never,
+    }) };
+  },
+
+  'skills.evolution.confirm': async ({ skillId, proposalId, acknowledgedAt } = {}, ctx) => {
+    if (typeof skillId !== 'string' || !skillId) throw new Error('invalid skill id');
+    if (typeof proposalId !== 'string' || !proposalId) throw new Error('invalid proposal id');
+    if (typeof acknowledgedAt !== 'string' || !acknowledgedAt.trim()) throw new Error('explicit user acknowledgement is required');
+    const { confirmSkillEvolution } = await import('../features/skill_evolution/service');
+    return { result: await confirmSkillEvolution(ctx.userId, skillId, proposalId, { userId: ctx.userId },
+      { rendererAcknowledgement: { acknowledgedAt } }) };
+  },
+
   'skills.admit': async ({ skillId }, ctx) => {
     if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
     const { admitCustomSkill } = await import('../features/security/custom-skill-admission');

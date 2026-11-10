@@ -662,6 +662,25 @@ function isMarkedImportDraftDirSync(dir: string): boolean {
     && (marker as Record<string, unknown>).draft === true;
 }
 
+/**
+ * 自建技能判定（判断 E1）：只有本机自己建的技能包允许自进化。
+ *
+ * 只看「技能目录里有 SKILL.md」不够——导入线的技能写在同一个目录下，
+ * 会把第三方内容当成自建放行。导入草稿标记与 Hub fork 记录都是第三方
+ * 血统的证据，一律排除。
+ */
+export function isSelfBuiltSkillForUser(userId: string, skillId: string): boolean {
+  if (!safeId(userId) || !safeId(skillId)) return false;
+  const dir = customSkillDirForUser(userId, skillId);
+  try {
+    if (!fs.statSync(path.join(dir, 'SKILL.md')).isFile()) return false;
+  } catch { return false; }
+  const meta = readSkillCogSeedMetaSync(dir);
+  if (meta._import) return false;
+  if (meta.forked_from) return false;
+  return true;
+}
+
 function clearSkillImportDraftMarkerSyncForUser(userId: string, skillId: string): void {
   const dir = customSkillDirForUser(userId, skillId);
   const current = readSkillCogSeedMetaSync(dir);
