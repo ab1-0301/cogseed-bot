@@ -62,7 +62,12 @@ export async function submitCognitionCandidate(
   if (admission.gate.level === 'blocked') {
     throw new Error(`cognition write blocked: ${admission.gate.reason}`);
   }
-  const gate = options.humanConfirmed && admission.gate.level === 'confirm'
+  // 「已取得用户确认」不接受调用方自报：必须真的带人工指令来源
+  // （humanInstructionProvenance，其 interactionId 在保存时会被核验）。
+  // 否则任何调用方传一个 true 就能绕过 SKILL 正文的人工门。
+  const humanConfirmed = options.humanConfirmed === true
+    && candidateInput.humanInstructionProvenance !== undefined;
+  const gate = humanConfirmed && admission.gate.level === 'confirm'
     ? { ...admission.gate, level: 'auto' as const, reason: `${admission.gate.reason}（本次已取得用户确认）` }
     : admission.gate;
   return saveRecallCandidate(userId, {

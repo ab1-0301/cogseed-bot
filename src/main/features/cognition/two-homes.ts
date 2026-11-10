@@ -15,6 +15,7 @@ import { resolveHome } from '../cognition_kernel/home-aliases';
 import type { OntologyRecord } from './ontology/model';
 import type { CandidatePool } from '../cognition_kernel/types';
 import type { RecallCandidateStatus, SaveRecallCandidateInput } from '../recall/candidate-service';
+import { resolveCapabilityDomain } from './capability-router';
 import { submitCognitionCandidate } from './candidate-submission';
 
 export type KnowledgeHomeId = 'ontology' | 'skill';
@@ -48,7 +49,8 @@ export interface TwoHomesReadResult {
 
 export interface TwoHomesCandidateInput {
   home: KnowledgeHomeId;
-  /** 能力域（技能 id / 本体模块 id）；缺省由内容判定，不猜。 */
+  /** 调用方声明的能力域（技能 id / 本体模块 id）。只用于核对声明与实际
+   *  内容判定是否一致，不覆盖内容判定——归属按能力域由代码闸定。 */
   capabilityDomain?: string;
   candidate: SaveRecallCandidateInput;
   pool?: CandidatePool;
@@ -203,6 +205,11 @@ export async function submitTwoHomesCandidate(
   }
   if (input.home === 'ontology' && skillLike(input.candidate)) {
     throw new Error('template/skill_method 候选应进入 skill 家');
+  }
+  // 声明的家必须与内容判定一致；不一致直接拒绝，不静默改道到另一个家。
+  const domain = resolveCapabilityDomain(input.candidate);
+  if (domain !== 'unknown' && domain !== input.home) {
+    throw new Error(`declared home ${input.home} disagrees with content domain ${domain}`);
   }
   const saved = await submitCognitionCandidate(userId, input.candidate);
   return {

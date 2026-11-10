@@ -426,13 +426,20 @@ export interface RecallInspectionProvenance {
   generatedAt: string;
 }
 
-function verifyInspectionProvenance(userId: string, value: unknown): RecallInspectionProvenance {
+function verifyInspectionProvenance(
+  userId: string, value: unknown, captureKey: string | undefined,
+): RecallInspectionProvenance {
   const proof = value as Partial<RecallInspectionProvenance> | undefined;
   if (!proof || proof.kind !== 'two_homes_inspection' || proof.schemaVersion !== 1
     || proof.ownerId !== userId || !safeId(String(proof.issueId ?? ''))
     || typeof proof.issueKey !== 'string' || !proof.issueKey.trim()
     || typeof proof.generatedAt !== 'string' || !proof.generatedAt.trim()) {
     throw new Error('inspection provenance is incomplete');
+  }
+  // 巡检候选按 issue 幂等：捕获键必须由同一个 issueId 派生。不绑定这一步，
+  // 任何调用方都能自造一份「巡检来源」拿到免抓取证据的通道。
+  if (captureKey !== `two-homes-inspection-${String(proof.issueId)}`) {
+    throw new Error('inspection provenance does not match its capture key');
   }
   return proof as RecallInspectionProvenance;
 }
@@ -1712,7 +1719,7 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
   else if (input.stockOrganizationProvenance) await verifyStockOrganizationCandidate(userId, input, { newWrite: true });
   else if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
-  else if (input.inspectionProvenance) verifyInspectionProvenance(userId, input.inspectionProvenance);
+  else if (input.inspectionProvenance) verifyInspectionProvenance(userId, input.inspectionProvenance, input.captureKey);
   else await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, normalizeCognitionSourceRefsForWrite(input.sourceRefs));
   // 更新型候选的类型必须取自目标资产；否则确认闸门会永久拒绝。
   const alignedType = await alignUpdateCandidateType(userId, {
