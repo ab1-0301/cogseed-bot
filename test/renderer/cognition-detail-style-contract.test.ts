@@ -56,6 +56,38 @@ it('limits native disclosure styling to the two inspectors without changing typo
   expect(disclosure.replace(relatedLinks, '')).not.toMatch(/font-size:|line-height:|!important/);
 });
 
+it('详情密度调整不缩小章节、字段标签和值，展开态沿用同一字号层级', () => {
+  const read = (path: string) => readFileSync(resolve('src/renderer', path), 'utf8');
+  const details = read('modules/cognition-assets/details.css');
+  const prototype = read('modules/cognition-assets/prototype.css');
+  expect(details).toContain('--detail-heading: var(--font-size-4);');
+  expect(details).toContain('--detail-body: var(--font-size-body);');
+  expect(details).toContain('--detail-label: var(--font-size-3);');
+  expect(details).toContain('--detail-meta: var(--font-size-2);');
+  const roles: Array<[string, string]> = [
+    ['.ca-detail-section-title', '--detail-heading'],
+    ['.ca-detail-kv-label', '--detail-label'],
+    ['.ca-detail-kv-value', '--detail-body'],
+    ['.ca-library-scope-summary', '--detail-body'],
+    ['.ca-review-footnote', '--detail-label'],
+    ['.ca-source-excerpt>summary', '--detail-label'],
+    ['.ca-source-more>summary', '--detail-label'],
+    ['.ca-proof-more>summary', '--detail-label'],
+  ];
+  for (const [role, token] of roles) {
+    const rules = [...prototype.matchAll(/[^{}]+\{[^{}]*\}/g)]
+      .map(match => match[0])
+      .filter(rule => {
+        const selector = rule.split('{')[0];
+        return selector.includes(role)
+          && /:is\(\.ca-detail-card,\.ca-detail-expand\)/.test(selector)
+          && /font-size\s*:/.test(rule);
+      });
+    expect(rules.length, `${role} must keep an explicit detail typography role`).toBeGreaterThan(0);
+    for (const rule of rules) expect(rule).toContain(`font-size:var(${token})`);
+  }
+});
+
 it('展开详情覆盖 display:contents，保持单列 head/body/footer', () => {
   const css = readFileSync(resolve('src/renderer/modules/cognition-assets/prototype.css'), 'utf8');
   expect(css).toMatch(/\.ca-library-asset-detail\{display:contents\}/);

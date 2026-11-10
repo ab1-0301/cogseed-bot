@@ -137,6 +137,15 @@ describe('我的认知：同区资产详情与编辑', () => {
     expect(html).toContain('×3');
   });
 
+  it('资产阅读与编辑详情都接入统一详情排版，展开后不丢失字号变量', () => {
+    const loaded = loadCognitionAssets({ assets: [asset] });
+    for (const route of [{}, { assetEdit: '1' }]) {
+      const html = loaded.ns.renderLibraryAssetDetail(asset, route);
+      const card = html.match(/class="[^"]*ca-library-asset-detail[^"]*"/)?.[0] || '';
+      expect(card).toContain('ca-detail-card');
+    }
+  });
+
   it('正文与范围在前，来源版本记录下钻，真实操作保留在固定页脚', () => {
     const loaded = loadCognitionAssets({ assets: [asset], assetVersions: versions, assetScopeOptions: { status: 'ready', agents: [], spaces: [{ space_id: 'workspace-a', name: '产品工作区' }] } });
     const html = loaded.ns.renderLibraryAssetDetail(asset, {});
