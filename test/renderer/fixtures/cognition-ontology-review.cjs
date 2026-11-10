@@ -197,7 +197,7 @@ app.whenReady().then(async () => {
     check('cognition detail shares prose, heading and boundary styles', await js(`(() => {
       const card=document.querySelector('.ca-library-detail'), css=s=>getComputedStyle(card.querySelector(s));
       return css('h2').fontSize==='18px' && css('h3').fontSize==='14px' && css('.ca-asset-body').fontSize==='15px'
-        && css('dt').fontSize==='13px' && css('dd p').fontSize==='15px' && card.querySelector('.ca-detail-body').scrollWidth<=card.querySelector('.ca-detail-body').clientWidth;
+        && css('.ca-detail-kv-label').fontSize==='13px' && css('.ca-detail-kv-value p').fontSize==='15px' && card.querySelector('.ca-detail-body').scrollWidth<=card.querySelector('.ca-detail-body').clientWidth;
     })()`));
     await capture('cognition-detail-desktop');
     await js(`(()=>{const body=document.querySelector('.ca-library-detail-body');body.scrollTop=body.scrollHeight;})()`);
