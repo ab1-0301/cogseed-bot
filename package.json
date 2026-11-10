@@ -17,6 +17,7 @@
     "dev": "node scripts/dev-watch.cjs",
     "stop": "pkill -9 -f \"$PWD/node_modules/electron/dist\" || true",
     "smoke": "tsx src/main/smoke.ts",
+    "migrate:cognition:two-homes": "tsx scripts/migrate-cognition-two-homes.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "class-names:check": "node scripts/check-class-names.mjs",
