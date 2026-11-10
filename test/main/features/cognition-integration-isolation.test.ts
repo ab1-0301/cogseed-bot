@@ -24,6 +24,6 @@ describe('KSTAR 不进入普通认知的硬边界', () => {
   });
   it('直接绕过生产桥写共同候选也被阻止', async () => {
     const { submitCognitionCandidate } = await import('../../../src/main/features/cognition/candidate-submission');
-    await expect(submitCognitionCandidate('u1', { sourceRefs: [{ kind: 'execution', id: 'kse-legacy' }] } as never)).rejects.toThrow('integration isolated');
+    await expect(submitCognitionCandidate('u1', { sourceRefs: [{ kind: 'execution', id: 'kse-legacy' }] } as never)).rejects.toThrow('controlled crystallization admission');
   });
 });

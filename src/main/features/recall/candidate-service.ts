@@ -145,7 +145,7 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   contentOrganization?: ContentOrganizationPlan;
   organizationReceipt?: ContentOrganizationReceipt;
   id: string;
-  proposalTarget?: 'cognition' | 'ontology' | 'joint';
+  proposalTarget?: 'cognition' | 'ontology' | 'joint' | 'skill';
   formationProposalId?: string;
   /** Canonical content fields below are stable across every candidate producer. */
   contentFormatVersion: 1;
@@ -348,7 +348,7 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
 
 export interface SaveRecallCandidateInput {
   contentOrganization?: ContentOrganizationPlan;
-  proposalTarget?: 'cognition' | 'ontology' | 'joint';
+  proposalTarget?: 'cognition' | 'ontology' | 'joint' | 'skill';
   formationProposalId?: string;
   ontologyFormation?: OntologyFormationPlan;
   judgment: string;
@@ -1048,7 +1048,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
       summary: t('cognition.content_purged'), judgment: '',
     } as RecallCandidateRecord;
   }
-  if (value.proposalTarget !== undefined && !['cognition', 'ontology', 'joint'].includes(String(value.proposalTarget)))
+  if (value.proposalTarget !== undefined && !['cognition', 'ontology', 'joint', 'skill'].includes(String(value.proposalTarget)))
     throw new Error('malformed formation proposal target');
   if (value.formationProposalId !== undefined && (!safeId(value.formationProposalId) || String(value.formationProposalId).length > 160))
     throw new Error('malformed formation proposal identity');
@@ -1687,7 +1687,7 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
 }
 
 async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
-  if (input.proposalTarget !== undefined && !['cognition', 'ontology', 'joint'].includes(input.proposalTarget)) throw new Error('invalid formation target');
+  if (input.proposalTarget !== undefined && !['cognition', 'ontology', 'joint', 'skill'].includes(input.proposalTarget)) throw new Error('invalid formation target');
   if (input.formationProposalId !== undefined && (!safeId(input.formationProposalId) || input.formationProposalId.length > 160)) throw new Error('invalid formation identity');
   if (input.proposalTarget === 'joint' && !input.ontologyFormation) throw new Error('joint suggestion requires ontology changes');
   if (input.proposalTarget === 'ontology' && (!input.ontologyFormation || (!input.ontologyFormation.actions.length && !input.ontologyFormation.blockedReasons.length) || input.targetAssetId

@@ -27,7 +27,7 @@ import { humanInstructionContractHash, humanInstructionDigest, humanInstructionP
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 
 export interface CognitionCreateInput {
-  target: 'cognition' | 'ontology' | 'joint';
+  target: 'cognition' | 'ontology' | 'joint' | 'skill';
   cognition?: { title: string; statement: string; value: string; contentCategory?: CognitionContentCategory; scope: string;
     scopePolicy?: RecallAbilityAssetScopePolicy; applicableWhen?: string[]; forbiddenWhen?: string[] };
   explanation?: { title: string; description: string; value: string; scope: string; scopePolicy?: RecallAbilityAssetScopePolicy };
@@ -35,12 +35,12 @@ export interface CognitionCreateInput {
   expectedOntologyRevision?: number; mode?: 'apply_if_authorized' | 'propose'; reason: string;
 }
 export interface CognitionCreateResult extends CognitionEditResult {
-  assetId?: string; candidateId?: string; receiptId?: string; recordIds?: string[]; preview?: string;
+  assetId?: string; candidateId?: string; skillId?: string; receiptId?: string; recordIds?: string[]; preview?: string;
 }
 const text = (max: number) => z.string().trim().min(1).max(max);
 const boundaries = z.array(text(500)).max(32).optional();
 const scopePolicy = z.record(z.unknown()).optional();
-const schema = z.object({ target: z.enum(['cognition', 'ontology', 'joint']),
+const schema = z.object({ target: z.enum(['cognition', 'ontology', 'joint', 'skill']),
   cognition: z.object({ title: text(120), statement: text(4000), value: text(4000), scope: text(500),
     contentCategory: z.enum(['rule', 'preference', 'template', 'method', 'lesson', 'unclassified']).optional(),
     scopePolicy, applicableWhen: boundaries, forbiddenWhen: boundaries }).strict().optional(),
@@ -90,6 +90,10 @@ function creationShapeIssues(input: CognitionCreateInput): Array<{ path: string;
     requireField('explanation', 'target=ontology 需要完整 explanation');
     rejectField('cognition', 'target=ontology 不接受 cognition');
     requireField('ontologyChanges', 'target=ontology 需要 ontologyChanges');
+  } else if (input.target === 'skill') {
+    requireField('cognition', 'target=skill 需要完整 cognition');
+    rejectField('explanation', 'target=skill 不接受 explanation');
+    rejectField('ontologyChanges', 'target=skill 不接受 ontologyChanges');
   } else if (input.target === 'cognition') {
     requireField('cognition', 'target=cognition 需要完整 cognition');
     rejectField('explanation', 'target=cognition 不接受 explanation');
@@ -173,6 +177,12 @@ async function checkOntologySources(userId: string, raw: unknown): Promise<void>
   await walk(raw);
 }
 async function finish(userId: string, candidate: RecallCandidateRecord, duplicate = false): Promise<CognitionCreateResult> {
+  if (candidate.proposalTarget === 'skill') {
+    const { writeSkillFromCandidate } = await import('./skill-formation');
+    const formed = await writeSkillFromCandidate(userId, candidate);
+    return { status: 'applied', candidateId: candidate.id, skillId: formed.skillId,
+      receiptId: formed.reference, ...(duplicate ? { duplicate } : {}) };
+  }
   if (candidate.proposalTarget === 'ontology') {
     const saved = await confirmRecallOntologyCandidate(userId, candidate.id, { actor: 'user' });
     return { status: 'applied', candidateId: candidate.id, decisionId: saved.candidate.reviewDecisionId,
@@ -268,7 +278,9 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
   }
   const prepared: SaveRecallCandidateInput = { proposalTarget: input.target, rawStatement: true,
     judgment: 'statement' in body ? body.statement : body.description, value: body.value, summary: body.title,
-    suggestedType: 'cognition', ...(input.cognition ? { contentCategory: requireContentCategory(input.cognition.contentCategory || 'unclassified') } : {}),
+    suggestedType: input.target === 'skill'
+      ? (input.cognition?.contentCategory === 'template' ? 'template' : 'skill_method')
+      : 'cognition', ...(input.cognition ? { contentCategory: requireContentCategory(input.cognition.contentCategory || 'unclassified') } : {}),
     suggestedScope: resolveScopeForAsset(body.scope), suggestedAction: 'create', risk: 'low', captureKey,
     sourceRefs: refs, evidenceRefs: refs, ...(plan ? { ontologyFormation: plan } : {}),
     ...(normalizedPolicy ? { scopePolicy: normalizedPolicy } : {}), ...(conversation!.space_id ? { spaceId: conversation!.space_id } : {}),
