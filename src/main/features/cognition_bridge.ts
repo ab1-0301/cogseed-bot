@@ -54,6 +54,11 @@ function checkedStore(uid: string): CognitionStoreDocument {
 export function cognitionCompatibility(uid: string): CognitionCompatibilityState | undefined {
   return checkedStore(uid).compatibility;
 }
+/** 两家迁移后旧资产库转只读：陈述性知识只进本体，程序性知识只进 SKILL。
+ *  创建/结晶链路据此改道，而不是撞上写入拒绝。 */
+export function cognitionAbilityAssetsRetired(uid: string): boolean {
+  return Boolean(cognitionCompatibility(uid)?.twoHomes);
+}
 /** Returns the store-cached record for this version; copy before mutating. */
 export function readUnifiedCognitionRecord(uid: string, collection: string, id: string): {
   authoritative: boolean; record?: Record<string, unknown>;

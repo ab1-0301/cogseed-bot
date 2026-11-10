@@ -201,6 +201,10 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   cooldownUntil?: string;
   /** 该候选经 KSTAR 结晶单入口受控准入（不是旁路写入）。 */
   kstarAdmitted?: true;
+  /** 提交时算定的结晶授权等级（能力域 + 风险 + 证据）。
+   *  落盘是为了让「SKILL 正文恒人工确认」「能力域未定留池」在后续
+   *  晋升/夜间自动审批时真实生效，而不是提交瞬间算完就丢。 */
+  crystallizationGate?: CrystallizationGateStamp;
   expiresAt: string;
   taskRunId?: string;
   targetAssetId?: string;
@@ -403,6 +407,17 @@ export interface SaveRecallCandidateInput {
   /** 单入口受控准入令牌：仅 cognition/candidate-submission 在 KSTAR 结晶
    *  来源/证据/epoch 核验通过后注入；普通调用方不得设置。 */
   admittedKstarCrystallization?: { episodeId: string; forecastId?: string; admittedAt: string };
+  /** 结晶授权戳：由统一候选入口按能力域与风险算定后注入。 */
+  crystallizationGate?: CrystallizationGateStamp;
+}
+
+/** 授权门结论的持久化形态。`level` 只三档，语义与
+ *  `cognition/authorization-gate.ts` 的 `CrystallizationGateLevel` 一致。 */
+export interface CrystallizationGateStamp {
+  level: 'auto' | 'confirm' | 'blocked';
+  reason: string;
+  domain: 'ontology' | 'skill' | 'unknown';
+  decidedAt: string;
 }
 
 export interface RecallAssetHandoffReceipt {
@@ -1918,6 +1933,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(input.spaceId && safeId(input.spaceId) ? { spaceId: input.spaceId } : {}),
     ...(scopePolicy ? { scopePolicy } : {}),
     ...(input.admittedKstarCrystallization ? { kstarAdmitted: true as const } : {}),
+    ...(input.crystallizationGate ? { crystallizationGate: input.crystallizationGate } : {}),
     ...(taskRunId ? { taskRunId } : {}),
     ...(targetAssetId ? { targetAssetId } : {}),
     ...(targetVersionUsed ? { targetVersionUsed } : {}),

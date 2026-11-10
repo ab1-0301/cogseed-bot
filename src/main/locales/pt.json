@@ -19,6 +19,7 @@
   "cognition.create.invalid_ontology": "A proposta de ontologia não passou na validação: corrija os issues listados e tente de novo; nada foi confirmado ou salvo.",
   "cognition.create.invalid_ontology_structure": "Os comandos de criação da ontologia têm erros estruturais. Corrija os caminhos dos campos indicados e tente novamente; nada foi confirmado ou salvo.",
   "cognition.create.joint_required": "O usuário solicitou a cognição e sua regra de ontologia com texto compartilhado em conjunto. Não salve apenas uma parte; use joint com a proposta completa.",
+  "cognition.create.two_homes_target_retired": "O repositório de ativos foi desativado: conhecimento declarativo pertence à ontologia e conhecimento procedural ao SKILL. Reenvie com target=ontology (com ontologyChanges completo) ou target=skill; não divida nem rebaixe o conteúdo.",
   "cognition.create.invalid_decision": "O conteúdo não corresponde à decisão completa de criação da pessoa; nenhuma nova autorização para salvar foi concedida.",
   "cognition.edit.status_active": "Ativo",
   "cognition.edit.status_paused": "Pausado",

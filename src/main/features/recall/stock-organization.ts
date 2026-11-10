@@ -694,6 +694,16 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
         await persist({ state: 'prepared', prepared: proposed, checkedAt: new Date().toISOString() });
       }
       if (!await shouldContinue()) throw aborted();
+      // 存量整理保留自己的宿主许可（permit 依赖对象恒等），结晶授权结论
+      // 仍要落盘，避免这条线成为无审计的旁路。
+      {
+        const { evaluateCandidateAdmission } = await import('../cognition/candidate-submission');
+        const admission = evaluateCandidateAdmission(job.prepared!);
+        if (admission.gate.level === 'blocked')
+          throw new StockJobError('stock_action_invalid', `cognition write blocked: ${admission.gate.reason}`, false, true);
+        job.prepared!.crystallizationGate = { level: admission.gate.level, reason: admission.gate.reason,
+          domain: admission.domain, decidedAt: new Date().toISOString() };
+      }
       await withStockOrganizationWrite(userId, job.prepared!, () => saveRecallCandidate(userId, job.prepared!));
       await persist({ state: 'proposed' }); progress.checked++; progress.proposed++; progress.candidateIds.push(job.candidateId); progress.remaining--;
       await report({ ...progress });

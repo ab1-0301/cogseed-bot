@@ -186,6 +186,13 @@ async function submitContentOrganizationUnlocked(userId: string, plan: ContentOr
     judgment: plan.draft.reason, summary: plan.draft.outputs.map(row => row.title).join(' / ').slice(0, 1000),
     suggestedType: first.type, suggestedScope: first.scope, scopePolicy: first.scopePolicy, spaceId: first.spaceId,
     suggestedAction: 'create', risk: 'medium', sourceRefs: refs, evidenceRefs: refs, evidenceSummary: plan.draft.reason };
+  // 整理线保留自己的基线许可（permit 依赖对象恒等），但结晶授权结论照样
+  // 落盘：能力域与等级后续晋升时据此判，不再是一条无审计的旁路。
+  const { evaluateCandidateAdmission } = await import('../cognition/candidate-submission');
+  const admission = evaluateCandidateAdmission(input);
+  if (admission.gate.level === 'blocked') fail(admission.gate.reason);
+  input.crystallizationGate = { level: admission.gate.level, reason: admission.gate.reason,
+    domain: admission.domain, decidedAt: new Date().toISOString() };
   return permit.run(input, () => saveRecallCandidate(userId, input));
 }
 function outputAsset(userId: string, candidate: RecallCandidateRecord, index: number, decisionId: string, now: string): RecallAbilityAssetRecord {

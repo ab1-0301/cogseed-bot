@@ -19,6 +19,7 @@
   "cognition.create.invalid_ontology": "本体提案未通过校验：按 issues 逐项修正后重试；未请求确认或保存任何内容。",
   "cognition.create.invalid_ontology_structure": "本体创建命令存在结构错误，请按所列字段路径修正后重试；未请求确认或保存任何内容。",
   "cognition.create.joint_required": "本人要求同时创建认知及共享正文的本体规则，不能改成只保存其中一部分；请使用 joint 并补齐完整联合提案。",
+  "cognition.create.two_homes_target_retired": "资产库已退役：陈述性知识只能进本体，程序性知识只能进 SKILL。请改用 ontology（并提供完整 ontologyChanges）或 skill 重新提交，不要拆开或降级内容。",
   "cognition.create.invalid_decision": "创建内容与本人完整确认的决定不一致，未取得新的保存授权。",
   "cognition.edit.status_active": "启用",
   "cognition.edit.status_paused": "暂停使用",

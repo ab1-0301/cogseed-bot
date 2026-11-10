@@ -33,6 +33,9 @@ export async function evaluateNightlyAutomaticApproval(userId: string, candidate
   if (!candidate.judgment.trim() || !candidate.value?.trim() || !candidate.suggestedScope.trim()
     || candidate.statementIssues?.length || candidate.evidenceRefs.some(ref => ref.degraded)) reasons.push('candidate_incomplete');
   if (!['cognition', 'personal', 'rule', 'fact'].includes(candidate.suggestedType)) reasons.push('structure_requires_individual_review');
+  // 提交时算定的结晶授权门是硬约束：要求人工确认的候选，夜间不得自动晋升。
+  // SKILL 家与能力域未定的候选全部落在这里。
+  if (candidate.crystallizationGate?.level === 'confirm') reasons.push('crystallization_gate_requires_confirmation');
   if (!['create', 'update'].includes(candidate.suggestedAction)) reasons.push('action_requires_individual_review');
   const plan = candidate.ontologyFormation as { requiresTReview?: boolean; blockedReasons?: string[] } | undefined;
   if (plan?.requiresTReview || plan?.blockedReasons?.length) reasons.push('ontology_requires_individual_review');

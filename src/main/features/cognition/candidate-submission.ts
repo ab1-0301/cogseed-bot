@@ -13,6 +13,9 @@ export interface CandidateAdmission {
 export interface SubmitCognitionCandidateOptions {
   /** KSTAR 结晶单入口的核验结果（由 KSTAR 侧在确认 episode/预测/epoch 后传入）。 */
   kstarAdmission?: Omit<KstarAdmissionContext, 'entry'>;
+  /** 调用方已在交互中拿到用户确认（例如创建卡片的单次授权）。
+   *  只解除 `confirm` 档的候选标记，不改变 `blocked`。 */
+  humanConfirmed?: boolean;
 }
 
 export function evaluateCandidateAdmission(input: SaveRecallCandidateInput): CandidateAdmission {
@@ -29,6 +32,10 @@ export function evaluateCandidateAdmission(input: SaveRecallCandidateInput): Can
 /**
  * 单一候选写入口。KSTAR 来源只允许经 crystallization 单入口、带 episode/
  * 预测或证据/epoch 核验后放行；其余来源按能力域与授权门检查。
+ *
+ * 门的消费方式：`blocked` 当场拒绝；`confirm` 允许落候选（草稿先行），
+ * 但把等级戳在候选上，后续晋升与夜间自动审批据此强制人工确认。
+ * 这样「SKILL 正文恒人工确认」「能力域未定留池」才真正生效。
  */
 export async function submitCognitionCandidate(
   userId: string,
@@ -55,5 +62,11 @@ export async function submitCognitionCandidate(
   if (admission.gate.level === 'blocked') {
     throw new Error(`cognition write blocked: ${admission.gate.reason}`);
   }
-  return saveRecallCandidate(userId, candidateInput);
+  const gate = options.humanConfirmed && admission.gate.level === 'confirm'
+    ? { ...admission.gate, level: 'auto' as const, reason: `${admission.gate.reason}（本次已取得用户确认）` }
+    : admission.gate;
+  return saveRecallCandidate(userId, {
+    ...candidateInput,
+    crystallizationGate: { level: gate.level, reason: gate.reason, domain: admission.domain, decidedAt: new Date().toISOString() },
+  });
 }
