@@ -39,7 +39,7 @@ import {
   emptyCognitionStore,
   findAssertionSlot,
   normalizeCognitionStoreDocument,
-  storeShapeForHomes,
+  storeShapeForDelta,
   validateHomeRegistry,
 } from './object-model';
 
@@ -251,6 +251,7 @@ function applyCognitionDeltaAtReceiptCount(doc: CognitionStoreDocument, delta: C
   if (checked.ok === false) {
     return { applied: false, reason: `invalid delta: ${checked.reason}` };
   }
+  delta = checked.delta;
   if (delta.status !== 'applied') {
     return { applied: false, reason: `delta status '${delta.status}' not appliable (proposed 属候选池)` };
   }
@@ -266,9 +267,9 @@ function applyCognitionDeltaAtReceiptCount(doc: CognitionStoreDocument, delta: C
   if (objectId0 && !safeId(objectId0)) {
     return { applied: false, reason: 'invalid objectId' };
   }
-  const shape = storeShapeForHomes(doc.homes, delta.target.home);
+  const shape = storeShapeForDelta(doc.homes, delta.target);
   if (!shape) {
-    return { applied: false, reason: `家 '${delta.target.home}' 不可存（experience/task_local 类只判不存，走各自支撑位）` };
+    return { applied: false, reason: `家 '${delta.target.home}' 不可存（无存储映射，或 SKILL 正文只走技能包）` };
   }
   const now = new Date().toISOString();
 

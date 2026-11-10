@@ -85,13 +85,17 @@ function objectIdForPo(groupId: string, valueId: string): string {
 /** 完整记录留兼容契约，规范对象用于统一读取；字段不猜测、不改写正文、不按正文去重。 */
 function sourceObjects(c: CognitionCompatibilityState, includePoValues = true): CognitionObject[] {
   const out: CognitionObject[] = [];
-  const homes: Record<string, CognitionObject['home']> = { cognition: 'cognition', personal: 'personal_fact', fact: 'personal_fact', rule: 'rule', template: 'template', skill_method: 'method' };
+  const homes: Record<string, CognitionObject['home']> = { cognition: 'ontology', personal: 'ontology', fact: 'ontology', rule: 'ontology', template: 'skill', skill_method: 'skill' };
+  const twoHomes = c.twoHomes;
   const po = c.po as unknown as PoDocument | undefined;
   const projected = new Map<string, { g: PoDocument['groups'][number]; v: PoDocument['groups'][number]['values'][number] }>();
   for (const g of po?.groups ?? []) for (const v of g.values) if (v.assetId && !projected.has(v.assetId)) projected.set(v.assetId, { g, v });
   for (const a of Object.values(c.records['ability-assets'] ?? {})) {
-    const home = homes[String(a.type)];
+    const assetType = String(a.type);
+    const home = homes[assetType];
     if (!home) throw new Error(`unsupported asset type: ${String(a.id)}`);
+    // 迁移后 SKILL 正文只留磁盘：兼容记录保留只读，不再投影为认知对象。
+    if (twoHomes && (assetType === 'template' || assetType === 'skill_method')) continue;
     const status = String(a.status);
     if (!['active', 'paused', 'archived', 'deleted', 'purged', 'revoked'].includes(status)) throw new Error(`invalid asset status: ${String(a.id)}`);
     const version = Number(a.activeVersion ?? a.version);
@@ -99,13 +103,15 @@ function sourceObjects(c: CognitionCompatibilityState, includePoValues = true): 
     const projection = projected.get(String(a.id));
     const fieldName = projection?.g.fields.find(f => f.id === projection.v.fieldId)?.name;
     out.push({
-      id: String(a.id), kind: home === 'cognition' || home === 'personal_fact' ? 'assertion' : home === 'rule' ? 'rule' : 'bundle', home,
+      id: String(a.id),
+      kind: assetType === 'rule' ? 'rule' : assetType === 'template' || assetType === 'skill_method' ? 'bundle' : 'assertion',
+      home,
       title: String(a.title ?? ''), statement: String(a.statement ?? ''), origin: String(a.origin ?? 'import'),
       status: status === 'revoked' ? 'paused' : status === 'purged' ? 'deleted' : status as CognitionObject['status'],
       version, createdAt: String(a.createdAt ?? ''), updatedAt: String(a.updatedAt ?? ''),
       managedSource: `recall:${String(a.id)}`,
-      ...(home === 'template' || home === 'method' ? { bundleKind: home } : {}),
-      ...(home === 'personal_fact' ? { fieldName: fieldName ?? String(a.title ?? ''), ...(projection ? { groupId: projection.g.id } : {}) } : {}),
+      ...(assetType === 'template' || assetType === 'skill_method' ? { bundleKind: assetType === 'template' ? 'template' as const : 'method' as const } : {}),
+      ...(assetType === 'personal' || assetType === 'fact' ? { fieldName: fieldName ?? String(a.title ?? ''), ...(projection ? { groupId: projection.g.id } : {}) } : {}),
       ...(a.deletedAt ? { deletedAt: String(a.deletedAt) } : {}),
       ...(a.mergedIntoAssetId ? { mergedIntoId: String(a.mergedIntoAssetId) } : {}),
       ...(a.restricted === true || projection?.v.restricted === true ? { restricted: true } : {}),
@@ -116,7 +122,7 @@ function sourceObjects(c: CognitionCompatibilityState, includePoValues = true): 
     if (v.assetId) continue; // 引用态仍由资产治理、版本和来源准入负责。
     const fieldName = g.fields.find(f => f.id === v.fieldId)?.name;
     if (!fieldName) throw new Error(`orphan ontology value: ${v.id}`);
-    out.push({ id: objectIdForPo(g.id, v.id), kind: 'assertion', home: 'personal_fact', title: fieldName,
+    out.push({ id: objectIdForPo(g.id, v.id), kind: 'assertion', home: 'ontology', title: fieldName,
       statement: v.text, origin: v.source, status: 'active', version: 1, createdAt: v.createdAt,
       updatedAt: v.updatedAt, groupId: g.id, fieldName, managedSource: `po:${g.id}:${v.id}`,
       ...(v.restricted === true ? { restricted: true } : {}), ...(v.asOf ? { asOf: v.asOf } : {}),
@@ -127,12 +133,13 @@ function sourceObjects(c: CognitionCompatibilityState, includePoValues = true): 
 }
 function rebuildObjects(doc: CognitionStoreDocument, c: CognitionCompatibilityState): void {
   const objects = sourceObjects(c);
-  const unmanagedSlots = new Map(Object.values(doc.objects).filter(x => !x.managedSource && x.home !== 'cognition' && x.kind === 'assertion' && x.status !== 'deleted')
+  const unmanagedSlots = new Map(Object.values(doc.objects).filter(x => !x.managedSource && x.home === 'ontology' && x.kind === 'assertion' && Boolean(x.fieldName) && x.status !== 'deleted')
     .map(x => [JSON.stringify([x.groupId ?? '', x.fieldName]), x.id]));
   for (const o of objects) {
     const old = Object.hasOwn(doc.objects, o.id) ? doc.objects[o.id] : undefined;
     if (old && !old.managedSource) throw new Error(`unmanaged cognition object conflicts with source: ${o.id}`);
-    const conflict = o.home !== 'cognition' && o.kind === 'assertion' ? unmanagedSlots.get(JSON.stringify([o.groupId ?? '', o.fieldName])) : undefined;
+    const conflict = o.home === 'ontology' && o.kind === 'assertion' && Boolean(o.fieldName)
+      ? unmanagedSlots.get(JSON.stringify([o.groupId ?? '', o.fieldName])) : undefined;
     if (conflict) throw new Error(`unmanaged cognition slot conflicts with source: ${conflict}`);
   }
   for (const [id, o] of Object.entries(doc.objects)) if (o.managedSource) delete doc.objects[id];
@@ -179,10 +186,16 @@ async function commitSourceChange(uid: string, change: (c: CognitionCompatibilit
       const source = next.records['ability-assets'][id];
       if (!source) { if (doc.objects[id]?.managedSource === `recall:${id}`) delete doc.objects[id]; continue; }
       const object = sourceObjects({ ...next, records: { 'ability-assets': { [id]: source } } }, false).find(o => o.managedSource === `recall:${id}`);
-      if (!object) throw new Error('asset source object missing');
+      if (!object) {
+        if (next.twoHomes && (String(source.type) === 'template' || String(source.type) === 'skill_method')) {
+          if (doc.objects[id]?.managedSource === `recall:${id}`) delete doc.objects[id];
+          continue;
+        }
+        throw new Error('asset source object missing');
+      }
       const old = Object.hasOwn(doc.objects, id) ? doc.objects[id] : undefined;
       if (old && !old.managedSource) throw new Error(`unmanaged cognition object conflicts with source: ${id}`);
-      if (object.home !== 'cognition' && object.kind === 'assertion' && Object.values(doc.objects).some(x => !x.managedSource && x.home !== 'cognition' && x.kind === 'assertion' && x.status !== 'deleted'
+      if (object.home === 'ontology' && object.kind === 'assertion' && object.fieldName && Object.values(doc.objects).some(x => !x.managedSource && x.home === 'ontology' && x.kind === 'assertion' && x.status !== 'deleted'
         && (x.groupId ?? '') === (object.groupId ?? '') && x.fieldName === object.fieldName)) throw new Error('unmanaged cognition slot conflicts with source');
       Object.defineProperty(doc.objects, id, { value: object, enumerable: true, configurable: true, writable: true });
     }
@@ -190,6 +203,8 @@ async function commitSourceChange(uid: string, change: (c: CognitionCompatibilit
 }
 export async function persistCognitionSource(uid: string, collection: string, id: string, record: Record<string, unknown>, legacyWrite: () => Promise<void>): Promise<void> {
   const c = cognitionCompatibility(uid);
+  if (c?.twoHomes && collection === 'ability-assets')
+    throw Object.assign(new Error('ability assets are read-only after two-home migration'), { code: 'ABILITY_ASSETS_RETIRED_READ_ONLY' });
   const dependency = sourceDependencyContext.getStore();
   if (dependency?.active && dependency.uid === uid && dependency.collection === collection && c?.mode !== 'unified')
     throw new Error('atomic cognition dependencies require unified storage');
