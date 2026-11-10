@@ -1,6 +1,10 @@
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
+import { logErrorRef } from '../../util/log-redact';
 import { classifyAbilityAssetWriteFailure } from '../recall/asset-service';
+import { submitCognitionCandidate } from '../cognition/candidate-submission';
+import { listActionSnapshots } from './action-snapshot';
+import { readKstarEpisode } from './episode-store';
 import {
   type KstarAdmissionContext,
   type KstarAdmissionSource,
@@ -12,9 +16,8 @@ import type {
   KstarEpisodeRecord,
 } from './types';
 
-/** Historical KSTAR precipitation adapters. Task reviews and outcome records
- * remain available, while these adapters never write Recall candidates,
- * ability assets, or experience entries. */
+/** KSTAR 沉淀线：把已通过沉淀闸门的提案搬进统一候选入口（带受控准入）。
+ *  两条线共用提交实现，不各自写一套。 */
 
 const log = createLogger('kstar.direct-experience-assets');
 
@@ -164,27 +167,99 @@ export async function recordKstarSubmitFailedOutcome(
   ));
 }
 
-/** Compatibility entry for historical task-closure callers. */
+/**
+ * 两条沉淀线共用的提交实现：逐条提案走统一候选入口，带 KSTAR 受控准入。
+ *
+ * 这里只搬运已通过沉淀闸门的提案，不新增正文、不调模型。单条失败不拖垮
+ * 整轮：失败进失败记录，其余提案照常入池。准入三项按 episode 与复盘的
+ * 真实状态核验——没有 projection、没有预测/证据、复盘未成立的一律不入池。
+ */
+async function submitKstarProposals(
+  userId: string,
+  episode: KstarEpisodeRecord,
+  proposals: readonly KstarCandidateProposal[],
+  admission: KstarAdmissionContext,
+  result: PrecipitateDirectExperienceResult,
+): Promise<void> {
+  if (!episode.projectionId || !safeId(episode.projectionId)) return;
+  const review = await readKstarReview(userId, episode.id);
+  if (!review) return;
+  const snapshots = episode.runtimeSessionId ? await listActionSnapshots(userId, episode.runtimeSessionId) : [];
+  const forecastOrEvidence = snapshots.length > 0 || episode.evidenceRefs.length > 0;
+  const epochOk = review.reviewStatus !== 'rejected' && review.reviewState !== 'unknown';
+  for (const proposal of proposals) {
+    const judgment = String(proposal.judgment ?? '').trim().slice(0, 4_000);
+    if (!judgment) continue;
+    const action = proposal.suggestedAction ?? 'create';
+    try {
+      const candidate = await submitCognitionCandidate(userId, {
+        rawStatement: true,
+        judgment,
+        value: judgment,
+        summary: String(proposal.summary ?? judgment).slice(0, 200),
+        suggestedType: proposal.suggestedType,
+        suggestedScope: proposal.suggestedScope,
+        suggestedAction: action,
+        risk: 'low',
+        ...(proposal.uncertainty ? { uncertainty: proposal.uncertainty } : {}),
+        ...(proposal.applicableWhen?.length ? { applicableWhen: proposal.applicableWhen } : {}),
+        ...(proposal.forbiddenWhen?.length ? { forbiddenWhen: proposal.forbiddenWhen } : {}),
+        ...(proposal.targetAssetId ? { targetAssetId: proposal.targetAssetId } : {}),
+        ...(proposal.targetVersionUsed ? { targetVersionUsed: proposal.targetVersionUsed } : {}),
+        sourceRefs: proposal.sourceRefs.length ? proposal.sourceRefs
+          : [{ kind: 'execution', id: `ksa-${episode.id}`, subtype: 'kstar', scope: 'task', title: 'KSTAR episode' }],
+        evidenceRefs: proposal.sourceRefs.length ? proposal.sourceRefs : episode.evidenceRefs,
+        ...(proposal.learningSignal ? { learningSignal: proposal.learningSignal } : {}),
+        learningProvenance: {
+          projectionId: episode.projectionId,
+          ...(episode.forecastId ? { forecastId: episode.forecastId } : {}),
+          episodeId: episode.id,
+          ruleRefs: [],
+          attribution: review.attribution,
+        },
+      }, { kstarAdmission: { episodeExists: true, forecastOrEvidence, epochOk } });
+      result.candidateIds.push(candidate.id);
+      if (action !== 'create' && action !== 'reject') result.updateCandidateIds.push(candidate.id);
+    } catch (error) {
+      log.warn('kstar precipitation submit failed', { episodeId: episode.id, error: logErrorRef(error) });
+      const failureId = await recordKstarSubmitFailedOutcome(userId, admission, { error });
+      if (failureId) result.failureIds.push(failureId);
+    }
+  }
+}
+
+/** 直通线：单个 episode 的提案直接入候选池。 */
 export async function precipitateDirectExperienceAssets(
   userId: string,
   episode: KstarEpisodeRecord,
-  _proposals: KstarCandidateProposal[],
+  proposals: KstarCandidateProposal[],
 ): Promise<PrecipitateDirectExperienceResult> {
   if (!safeId(userId) || !safeId(episode.id)) throw new Error('invalid direct experience reference');
-  return emptyPrecipitationResult();
+  const result = emptyPrecipitationResult();
+  const admission = await kstarPrecipitationAdmission(userId, {
+    source: 'direct_experience',
+    episodes: [episode],
+    episodeId: episode.id,
+  });
+  await submitKstarProposals(userId, episode, proposals, admission, result);
+  return result;
 }
 
-/** Compatibility entry for requirement-level callers. There is no write path
- * behind a feature switch: task closure receives an explicit empty result. */
+/** 需求级聚合线：锚 episode 的复盘口径决定归因，提案逐条入池。 */
 export async function precipitateDirectExperienceFromSource(
   userId: string,
   source: DirectExperienceSource,
-  _proposals: KstarCandidateProposal[],
-  _admission: KstarAdmissionContext,
-  _routing: DirectExperienceRouting,
+  proposals: KstarCandidateProposal[],
+  admission: KstarAdmissionContext,
+  routing: DirectExperienceRouting,
 ): Promise<PrecipitateDirectExperienceResult> {
   if (!safeId(userId) || !safeId(source.id)) throw new Error('invalid direct experience reference');
-  return emptyPrecipitationResult();
+  void routing;
+  const result = emptyPrecipitationResult();
+  const episode = await readKstarEpisode(userId, admission.episodeId);
+  if (!episode) return result;
+  await submitKstarProposals(userId, episode, proposals, admission, result);
+  return result;
 }
 
 function emptyPrecipitationResult(): PrecipitateDirectExperienceResult {

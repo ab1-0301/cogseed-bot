@@ -559,6 +559,28 @@ export async function confirmKstarReview(
  *  an episode, so the review pipeline consumes the terminal evidence the
  *  Commander explicitly declared. Explicit evidence wins over message-derived
  *  text; missing evidence leaves the episode untouched. */
+/**
+ * 宿主收尾证据 → 结构化 verification。
+ *
+ * R04：任务验收由用户/宿主合同定，模型自报的 `completed` 不是通过证据。
+ * 因此失败态（failed/cancelled/timed_out）可以确定为不通过；`completed`
+ * 只记原文与状态，留给比对侧判 unknown——unknown 不等于 0，也不等于成功。
+ */
+function hostVerification(evidence: {
+  finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out';
+  acceptanceEvidence: string[];
+  producedFiles: string[];
+}): { source: 'host_close'; status: 'failed' | 'unknown'; evidence: string[]; producedFiles: string[] } | undefined {
+  if (!evidence.finalStatus) return undefined;
+  const failed = evidence.finalStatus === 'failed' || evidence.finalStatus === 'cancelled' || evidence.finalStatus === 'timed_out';
+  return {
+    source: 'host_close',
+    status: failed ? 'failed' : 'unknown',
+    evidence: evidence.acceptanceEvidence.slice(0, 24).map(row => String(row).slice(0, 1_000)),
+    producedFiles: evidence.producedFiles.slice(0, 50),
+  };
+}
+
 async function enrichEpisodeFromRequirementEvidence(
   userId: string,
   conversationId: string,
@@ -582,7 +604,9 @@ async function enrichEpisodeFromRequirementEvidence(
     if (evidence.producedFiles.length) {
       r.producedFiles = Array.from(new Set([...(r.producedFiles || []), ...evidence.producedFiles])).slice(0, 50);
     }
-    if (!r.finalText?.trim() && !r.producedFiles.length) return episode;
+    const verification = hostVerification(evidence);
+    if (verification) r.verification = verification;
+    if (!r.finalText?.trim() && !r.producedFiles.length && !verification) return episode;
     return { ...episode, r };
   } catch (error) {
     log.warn('kstar completion evidence merge degraded', {

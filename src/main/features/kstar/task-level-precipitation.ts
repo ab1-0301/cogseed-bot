@@ -119,10 +119,12 @@ async function updateExtractionRuns(
       updateCandidateIds: result.updateCandidateIds, failureIds: result.failureIds,
       // 「有产出」= 候选或经验任一存在（分流后 create 线只产经验）：全部
       // 失败且零产出才 failed，部分成功的部分失败不冒充整体失败。
-      status: result.failureIds.length && !result.candidateIds.length && !result.experienceIds.length
-        ? 'failed' as const
-        : provenanceDegraded
-          ? 'degraded' as const
+      // 预测来源不全导致的零产出归 degraded：这是证据不足的降级，不是
+      // 写入故障，两者在运维与复盘里要能分开看。
+      status: provenanceDegraded
+        ? 'degraded' as const
+        : result.failureIds.length && !result.candidateIds.length && !result.experienceIds.length
+          ? 'failed' as const
           : result.candidateIds.length
             ? 'partial' as const
             : 'created' as const,

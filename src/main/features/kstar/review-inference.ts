@@ -509,15 +509,17 @@ export async function inferKstarReview(
   } catch (error) {
     log.warn('kstar review inference degraded', { userId, episodeId: episode.id, errorCode: 'review_inference_unavailable' });
     if (options.allowProvisionalEvidenceFallback && (episode.r.finalText?.trim() || episode.r.producedFiles.length)) {
+      // 有输出 ≠ 达成预期。模型推理不可用时只记"有产出、待确认"，不伪造
+      // deltaR=0 或 met_expected——那会把 unknown 当成功，并让下游拿满分。
       return {
         review: {
           ...base,
-          deltaR: 0,
+          deltaR: 'unknown',
           deltaA: 'unknown',
-          outcome: 'met_expected',
+          outcome: 'unclear',
           attribution: 'unclear',
-          reason: `The task completed with recorded output; actual result: ${base.actualResult || 'recorded output'}. This is a provisional R̂/R match pending user confirmation.`,
-          confidence: 0.6,
+          reason: `The task produced recorded output, but whether it met the expected result is unverified: ${base.actualResult || 'recorded output'}. Pending user confirmation.`,
+          confidence: 0.3,
           ...(detailsFor() ? { attributionDetails: detailsFor() } : {}),
         },
         reviewState: 'needs_confirmation',
