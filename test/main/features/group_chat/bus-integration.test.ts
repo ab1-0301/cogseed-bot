@@ -568,14 +568,6 @@ beforeEach(async () => {
     isTask: true,
     continuation: false,
   }));
-  // Default auto-forecast generator: two plausible candidates so host
-  // routing + dispatch tests never hit the real model runner. Individual
-  // tests may override via _setAutoForecastGeneratorForTest.
-  const autoForecast = await import("../../../../src/main/features/kstar/auto-forecast");
-  autoForecast._setAutoForecastGeneratorForTest(async () => JSON.stringify([
-    { id: 'c1', plan: ['Inspect', 'Verify'], expectedTools: ['read_file'], expectedActors: ['commander'], predictedResult: { summary: 'done' } },
-    { id: 'c2', plan: ['Draft', 'Deliver'], expectedTools: ['write_file'], expectedActors: ['commander'], predictedResult: { summary: 'done too' } },
-  ]));
   const users = await import("../../../../src/main/features/users");
   users.activateUser(TEST_UID);
 

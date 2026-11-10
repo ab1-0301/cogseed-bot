@@ -22,6 +22,11 @@ export interface KstarActionSnapshot {
   knowledgePin: {
     ontologyRevision?: number;
     skillVersionPins: Record<string, string>;
+    /** 任务引用（运行时的 trace id，格式 cogseed-task-<id>）。
+     *  本体查询回执与资产读回执都按 task id 落盘，这里留关联键，
+     *  归因时顺着它查「这条预测是基于哪些被读过的知识」——
+     *  不在快照里复制一份读集合，避免两处记录漂移。 */
+    taskRef?: string;
   };
   aHat: { plan: string[]; expectedTools: string[]; expectedActors: string[] };
   rHat: { summary: string; acceptanceSignals: string[] };
@@ -79,6 +84,7 @@ export async function appendActionSnapshots(
       knowledgePin: {
         ...(ontologyRevision !== undefined ? { ontologyRevision } : {}),
         skillVersionPins,
+        ...(request.traceId ? { taskRef: request.traceId } : {}),
       },
       aHat: {
         plan: [action.action],

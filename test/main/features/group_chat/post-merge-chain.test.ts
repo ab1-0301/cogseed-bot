@@ -58,11 +58,6 @@ beforeEach(async () => {
   users.activateUser('user-a');
   const busModule = await import('../../../../src/main/features/group_chat/bus');
   busModule._setHostRoutingJudgeForTest(async () => ({ isTask: true, continuation: false }));
-  const autoForecast = await import('../../../../src/main/features/kstar/auto-forecast');
-  autoForecast._setAutoForecastGeneratorForTest(async () => JSON.stringify([
-    { id: 'c1', plan: ['Inspect', 'Verify'], expectedTools: ['read_file'], expectedActors: ['commander'], predictedResult: { summary: 'done' } },
-    { id: 'c2', plan: ['Draft', 'Deliver'], expectedTools: ['read_file'], expectedActors: ['commander'], predictedResult: { summary: 'done too' } },
-  ]));
 });
 
 afterEach(async () => {
@@ -166,7 +161,7 @@ async function seedClosedRequirementWithLesson(): Promise<{ taskId: string; requ
 }
 
 describe('post-merge full-chain scenario (Commander-centric KStar on merged tree)', () => {
-  it('opens task + projection + auto-forecast from a user task message', async () => {
+  it('opens task + projection from a user task message, forecast deferred to the loop', async () => {
     const cid = newCid();
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const store = await import('../../../../src/main/features/kstar/requirement-store');
@@ -182,9 +177,10 @@ describe('post-merge full-chain scenario (Commander-centric KStar on merged tree
     expect(taskState?.currentTaskId).toMatch(/^kst-/);
     const requirement = await waitForForecast(store, taskState!.currentRequirementId!);
     expect(requirement?.projectionId).toBeTruthy();
-    // 3. World-model auto-forecast committed.
+    // 3. 宿主预测线已退役：派发前不再预生成预测，也不写 skipped 标记；
+    //    预测由环内 kstar_forecast 在思考启动后产生。
     expect(requirement?.forecastId).toBeUndefined();
-    expect(requirement?.forecastStatus).toBe('skipped');
+    expect(requirement?.forecastStatus).toBeUndefined();
     expect(recallRecords('world-model-forecasts')).toHaveLength(0);
     expect(recallRecords('projections')).toHaveLength(1);
   });

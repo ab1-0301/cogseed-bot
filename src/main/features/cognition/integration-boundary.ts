@@ -1,8 +1,3 @@
-/** KSTAR 双向隔离是产品边界，不提供启用开关。旧来源只用于历史追溯。
- *  该布尔只服务已退役的 auto-forecast 旧线；新的 KSTAR 结晶走
- *  admitKstarCandidate 单入口受控准入，不靠全局翻布尔。 */
-export function cognitionIntegrationIsolated(): boolean { return true; }
-
 export interface KstarAdmissionContext {
   /** 只有 KSTAR 结晶单入口可以申请放行；其他调用方一律拒绝。 */
   entry: 'kstar-crystallization' | 'other';

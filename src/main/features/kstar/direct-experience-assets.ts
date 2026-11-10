@@ -256,6 +256,9 @@ export async function precipitateDirectExperienceFromSource(
   if (!safeId(userId) || !safeId(source.id)) throw new Error('invalid direct experience reference');
   void routing;
   const result = emptyPrecipitationResult();
+  // 没有可回指的锚 episode 就没有复盘与预测，无候选可搬——如实返回空，
+  // 不因为缺参数抛错把收尾路径拖垮。
+  if (!safeId(String(admission.episodeId ?? ''))) return result;
   const episode = await readKstarEpisode(userId, admission.episodeId);
   if (!episode) return result;
   await submitKstarProposals(userId, episode, proposals, admission, result);

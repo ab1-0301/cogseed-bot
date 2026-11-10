@@ -269,17 +269,24 @@ describe('① 两条沉淀线都经同一个准入门', () => {
   // candidate-submission → routeAndSubmit）的子线程/适配器。白名单随之
   // 清空：直调本身就是漂移，不再需要"允许的直调者"。
   const candidateWriteAllowlist: Array<{ file: string; why: string }> = [];
-  /** R08 单入口受控准入：只有 crystallization.ts 可调 submitCognitionCandidate，
-   *  且必须带 episode/预测或证据/epoch 核验上下文；其他 kstar 文件仍禁止。 */
+  /** R08 单入口受控准入：KSTAR 侧只允许两处调 submitCognitionCandidate——
+   *  单条结晶入口（crystallization.ts）与两条沉淀线共用的提交实现
+   *  （direct-experience-assets.ts）。两处都必须带准入上下文；其余 kstar
+   *  文件仍完全禁止。 */
   const kstarSubmitAllowlist: Array<{ file: string; why: string }> = [
-    { file: 'src/main/features/kstar/crystallization.ts', why: 'R08 唯一受控结晶入口' },
+    { file: 'src/main/features/kstar/crystallization.ts', why: 'R08 单条结晶入口' },
+    { file: 'src/main/features/kstar/direct-experience-assets.ts', why: '两条沉淀线共用的提交实现（逐条带准入）' },
   ];
 
   it('KSTAR兼容适配器没有直写认知口，受控结晶只经唯一入口', async () => {
     const kstarFiles = mainTsFiles().filter(file => rel(file).startsWith('src/main/features/kstar/'));
     for (const name of ['saveRecallCandidate', 'submitCognitionCandidate', 'autoApplyRecallCandidate', 'createAbilityAsset', 'createExperience']) {
-      const allowed = name === 'submitCognitionCandidate' ? kstarSubmitAllowlist.map(entry => entry.file) : [];
+      const allowed = name === 'submitCognitionCandidate' ? kstarSubmitAllowlist.map(entry => entry.file).sort() : [];
       expect(filesWithCallSites(kstarFiles, name), `KSTAR不得调用认知写口 ${name}`).toEqual(allowed);
+    }
+    // 白名单里的每一处都必须带准入上下文：允许调用 ≠ 允许裸提交。
+    for (const entry of kstarSubmitAllowlist) {
+      expect(stripComments(readSource(entry.file)), `${entry.file} 必须带 kstarAdmission`).toContain('kstarAdmission');
     }
     expect(kstarCandidateWriters()).toEqual(candidateWriteAllowlist.map(entry => entry.file).sort());
     for (const file of [F.direct, F.bridge]) expect(stripComments(readSource(file))).not.toContain('cognitionIntegrationIsolated');

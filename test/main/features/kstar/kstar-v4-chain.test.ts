@@ -66,11 +66,6 @@ beforeEach(async () => {
   users.activateUser('user-a');
   const busModule = await import('../../../../src/main/features/group_chat/bus');
   busModule._setHostRoutingJudgeForTest(async () => ({ isTask: true, continuation: false }));
-  const autoForecast = await import('../../../../src/main/features/kstar/auto-forecast');
-  autoForecast._setAutoForecastGeneratorForTest(async () => JSON.stringify([
-    { id: 'c1', plan: ['Inspect', 'Verify'], expectedTools: ['read_file'], expectedActors: ['commander'], predictedResult: { summary: 'done' } },
-    { id: 'c2', plan: ['Draft', 'Deliver'], expectedTools: ['write_file'], expectedActors: ['commander'], predictedResult: { summary: 'done too' } },
-  ]));
   const closure = await import('../../../../src/main/features/kstar/task-closure');
   closure._setAutoCloseQuietMsForTest(50);
   // Start the terminal subscriber so scheduleAutoClose runs on completed runs.
