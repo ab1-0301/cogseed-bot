@@ -316,3 +316,39 @@
 /* 展开时保留镜像占位以稳定两列宽度；inert 只挡交互，必须用 visibility 挡住绘制。 */
 #ca-root #ca-scroll .ca-detail-mirror,
 #ca-root #ca-scroll :is(.ca-activity-detail,.ca-library-detail).is-mirror{visibility:hidden;pointer-events:none}
+
+/* 详情统一阅读结构：标题 / 字段行 / 提示条 / 折叠与限高列表 */
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section{display:grid;gap:var(--space-2);margin:0 0 var(--space-5)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section>h3.ca-detail-section-title{margin:0;font-size:var(--font-size-2);font-weight:600;line-height:1.5;color:var(--text-secondary)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section :is(p,.content-text){margin:0;max-width:44em;line-height:1.8}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv{display:grid;gap:var(--space-3)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{display:grid;grid-template-columns:88px minmax(0,1fr);gap:var(--space-3);align-items:start}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-label{color:var(--text-secondary);font-size:var(--font-size-1);line-height:1.7}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-value{min-width:0;color:var(--text-primary);font-size:var(--font-size-2);line-height:1.7}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-value :is(p,.content-text){margin:0;max-width:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-notice{display:grid;gap:var(--space-1);padding:var(--space-2) var(--space-3);border-left:2px solid var(--border-soft);border-radius:var(--radius-1);background:var(--surface-subtle)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-notice p{margin:0;max-width:none;line-height:1.7}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-notice .actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section.ca-prototype-boundaries .ca-library-scope{display:grid;gap:var(--space-1);padding:0;margin:0;border:0;border-radius:0;background:transparent}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-scope-summary{margin:0;font-size:var(--font-size-2);line-height:1.7;color:var(--text-primary)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-scope .ca-prototype-kv{margin-top:var(--space-1)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-footnote{margin:var(--space-1) 0 0;font-size:var(--font-size-1);line-height:1.6;color:var(--text-secondary)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-source{gap:var(--space-1)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-count{margin-left:var(--space-1);color:var(--text-secondary);font-size:var(--font-size-1)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-list{max-height:360px;overflow-y:auto}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-group>summary{list-style:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-group>summary::-webkit-details-marker{display:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-repeat{margin-left:auto;color:var(--text-secondary);font-size:var(--font-size-1);white-space:nowrap}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-group-body{padding-left:var(--space-3);border-left:1px solid var(--border-soft)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-proof-more>summary{cursor:pointer;color:var(--text-secondary);font-size:var(--font-size-1);padding:var(--space-1) 0}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-history>summary{list-style:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-history>summary::-webkit-details-marker{display:none}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-deep-links{gap:var(--space-2);flex-wrap:wrap;border:0;padding:0 0 var(--space-1)}
+#ca-root .ca-detail-expand .ca-detail-body>*,#ca-root .ca-detail-expand .ca-candidate-detail>*{width:100%;max-width:760px;margin-left:auto;margin-right:auto}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-body>.ca-candidate-detail{max-width:760px;margin-left:auto;margin-right:auto}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-body .ca-library-related.ca-detail-section{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2)}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-related.ca-detail-section>.btn{justify-self:start;width:auto}
+@media(max-width:1100px),(max-height:500px){
+  #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{grid-template-columns:minmax(0,1fr);gap:var(--space-1)}
+}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-excerpt>summary{cursor:pointer;color:var(--text-secondary);font-size:var(--font-size-1)}

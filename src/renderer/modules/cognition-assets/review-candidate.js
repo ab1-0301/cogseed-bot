@@ -1278,10 +1278,10 @@
         ${edit ? input('summary', ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), candidate.summary) : ''}
         ${!ontologyOnly && edit ? window.uiField({ id: `ca-cand-category-${candidate.id}`, label: T('cognition.content_category', '分类'), showRequirement: false, control: { kind: 'select', native: true, value: NS.ui.contentCategoryOf(candidate), options: NS.ui.CONTENT_CATEGORIES.map(([value, key, fallback]) => ({ value, label: T(key, fallback) })), attrs: { 'data-f': 'contentCategory' } } }) : ''}
         ${awaitingSaved ? `<p role="status">${esc(T('cognition.detail_saved_unavailable', '保存版本尚未读到，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.promotedAssetId })}` : NS.ui.cognitionContentFields(display, { ontologyOnly, omitUseHint: true, part: 'body', controls: contentControls })}
-        ${formation?.content || ''}${comparisonHtml || stockChanges ? `<section class="ca-review-changes"><h3>${esc(T('cognition.detail_changes', '本次变化'))}</h3>${comparisonHtml}${stockChanges ? `<h4>${esc(T('cognition.formation_before', '修改前'))}</h4>${stockChanges}` : ''}</section>` : ''}${formation?.changes || ''}${statementWarningHtml(candidate)}
-        ${sources.html}
+        ${formation?.content || ''}${comparisonHtml || stockChanges ? `<section class="ca-review-changes ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.detail_changes', '本次变化'))}</h3>${comparisonHtml}${stockChanges ? `<h4>${esc(T('cognition.formation_before', '修改前'))}</h4>${stockChanges}` : ''}</section>` : ''}${formation?.changes || ''}${formation?.details || ''}${statementWarningHtml(candidate)}
         ${awaitingSaved ? '' : NS.ui.cognitionContentFields(display, { ontologyOnly, omitUseHint: true, part: 'boundary', controls: contentControls })}
-        ${formation?.details || ''}${!awaitingSaved ? (NS.ui.cognitionRelated(display) || '') : ''}
+        ${sources.html}
+        ${!awaitingSaved ? (NS.ui.cognitionRelated(display) || '') : ''}
         ${candidate.uncertainty || edit ? activityFold(T('cognition.activity_uncertainty_label', '不确定性说明'), edit ? input('uncertainty', T('cognition.activity_uncertainty_label', '不确定性说明'), candidate.uncertainty, 2) : `<p>${esc(candidate.uncertainty || T('cognition.activity_not_recorded', '未记录'))}</p>`) : ''}
         ${terminal ? '' : `<details class="details ca-review-impact"><summary>${esc(T('cognition.activity_impact_title', '保存的影响'))}</summary><p class="note">${esc(activityImpact(candidate))}</p>${formation ? `<p class="note">${esc(T('cognition.formation_atomic_compact', '认知和相互依赖的本体变化作为一次决定共同保存，并在保存前重新核对版本；不会只保存其中一半。'))}</p>` : ''}${candidate.scopePolicy && Object.keys(candidate.scopePolicy).length ? `<details class="details ca-review-permissions"><summary>${esc(T('cognition.detail_permissions', '查看使用权限'))}</summary>${candidateScopeField(candidate, { includeTaskConditions: false })}</details>` : ''}</details>`}
         ${activityFold(T('cognition.activity_target_label', '目标 / 版本'), read(T('cognition.activity_target_label', '目标 / 版本'), activityTarget(candidate)))}
@@ -1401,15 +1401,15 @@
         : T('cognition.candidate_detail_terminal_hint', '这条建议已处理，不能再次确认；原记录保留供查看。');
     const nextStep = candidate.automaticUndo ? '' : status.state === 'integrated' && candidate.ontologyHandoff?.recordIds?.length
       ? btn(T('cognition.candidate_detail_open_ontology', '查看本体记录'), 'open-ontology', {
-        small: true, className: 'o', data: { 'module-id': String(candidate.ontologyHandoff.moduleIds?.[0] || ''), 'record-id': String(candidate.ontologyHandoff.recordIds[0]) },
+        small: true, className: 'rnm', data: { 'module-id': String(candidate.ontologyHandoff.moduleIds?.[0] || ''), 'record-id': String(candidate.ontologyHandoff.recordIds[0]) },
       })
       : status.state === 'confirmed' && candidate.promotedAssetId
         ? btn(T('cognition.candidate_detail_open_asset', '查看已保存资产'), 'go-inbox-asset', {
-        small: true, className: 'o', data: { id: String(candidate.promotedAssetId) },
+        small: true, className: 'rnm', data: { id: String(candidate.promotedAssetId) },
       })
       : status.state === 'ignored' && candidate.mergedInto
         ? btn(T('cognition.candidate_detail_open_merged_candidate', '查看合并后的建议'), 'open-candidate', {
-          small: true, className: 'o', data: { id: String(candidate.mergedInto) },
+          small: true, className: 'rnm', data: { id: String(candidate.mergedInto) },
         })
         : '';
     /* 标题=完整 summary（不再截 24 字）：这是这条建议的名称，
@@ -1423,7 +1423,7 @@
       ${candidate.capabilities?.canUndoAutomatic ? btn(T('cognition.automatic_undo_preview', '查看撤销影响'), 'activity-undo-automatic', { id: candidate.id, small: true, className: 'o' }) : ''}
       ${options.compact ? '' : `<h2 class="cand-title">${esc(fullTitle)}</h2>`}
       ${!options.compact && isTerminal && stateHint ? `<div class="note ca-candidate-state-note">${esc(stateHint)}${nextStep ? `<div class="actions">${nextStep}</div>` : ''}</div>` : ''}
-      ${options.compact && isTerminal && (stateHint || nextStep || options.processing) ? `<section class="ca-review-result"><h3>${esc(T('cognition.activity_result', '处理结果'))}</h3>${stateHint ? `<p class="note">${esc(stateHint)}</p>` : ''}${nextStep}${options.processing || ''}</section>` : ''}
+      ${options.compact && isTerminal && (stateHint || nextStep || options.processing) ? `<section class="ca-review-result ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.activity_result', '处理结果'))}</h3><div class="ca-detail-notice">${stateHint ? `<p>${esc(stateHint)}</p>` : ''}${nextStep ? `<div class="actions">${nextStep}</div>` : ''}${options.processing || ''}</div></section>` : ''}
       ${candidateFormBody(candidate, options)}
     </div>`;
   }

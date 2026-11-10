@@ -20,7 +20,7 @@ describe('建议详情的内容与适用任务表单', () => {
     expect(html).not.toContain('认知类型');
     expect(html).not.toContain('data-f="type"');
     expect(html).not.toContain('模板与范例');
-    expect(renderCandidate({ suggestedType: 'cognition' })).toContain('<h3>内容</h3>');
+    expect(renderCandidate({ suggestedType: 'cognition' })).toContain('<h3 class="ca-detail-section-title">内容</h3>');
     expect(renderCandidate({ status: 'confirmed', capabilities: { isTerminal: true } })).not.toContain('认知类型');
     expect(html).toContain('使用边界');
     expect(html).toContain('跨任务通用');
@@ -40,13 +40,13 @@ describe('建议详情的内容与适用任务表单', () => {
     expect(renderCandidate({ suggestedScope: '<私有范围>' })).toContain('&lt;私有范围&gt;');
   });
 
-  it('正文先于来源，来源先于使用边界，权限与任务类别分开展示', () => {
+  it('正文与边界先于来源，权限与任务类别分开展示', () => {
     const html = renderCandidate({ scopePolicy: { workspaceIds: ['space-a'] } });
     const content = html.indexOf('ca-library-content');
     const usage = html.indexOf('ca-prototype-boundaries');
     const evidence = html.indexOf('ca-review-evidence');
-    expect(content).toBeLessThan(evidence);
-    expect(evidence).toBeLessThan(usage);
+    expect(content).toBeLessThan(usage);
+    expect(usage).toBeLessThan(evidence);
     expect(html).toContain('查看使用权限');
     expect(html).toContain('space-a');
     expect(html).not.toContain('data-f="uncertainty"');
@@ -70,7 +70,7 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
     expect(html).not.toContain('模板与范例');
     // 分类只在顶部 facts，正文不再重复「分类」只读行
     expect(html).not.toMatch(/<div class="field"><span>分类<\/span>/);
-    const markers = ['ca-library-content', 'ca-review-evidence', 'ca-prototype-boundaries', 'ca-review-impact', 'ca-review-history'];
+    const markers = ['ca-library-content', 'ca-prototype-boundaries', 'ca-review-evidence', 'ca-review-impact', 'ca-review-history'];
     const positions = markers.map(marker => html.indexOf(marker));
     expect(positions.every(position => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -127,6 +127,8 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
   it('已处理详情保持同一阅读结构但不提供编辑，正文和处理记录保留', () => {
     const html = renderCandidate({ status: 'confirmed', capabilities: { isTerminal: true }, judgment: '正式处理前保留的正文' });
     expect(html).toContain('正式处理前保留的正文');
+    expect(html).toContain('ca-review-result ca-detail-section');
+    expect(html).toContain('ca-activity-processing ca-detail-kv');
     expect(html).toContain('依据与来源');
     expect(html).not.toContain('data-f="uncertainty"');
     expect(html).toContain('版本与使用记录');
@@ -135,7 +137,7 @@ describe('系统活动沿用认知资产卡的阅读结构与真实状态', () =
   });
   it('补边界建议将适用与禁用条件直接展示，不折叠关键输入', () => {
     const html = renderCandidate({ suggestedType: 'rule', suggestedAction: 'limit_scope', targetAssetId: 'asset-a', applicableWhen: ['需要评审时'], forbiddenWhen: ['来源未核对时'] }, { assets: [{ id: 'asset-a', title: '周报模板', version: '1', activeVersion: '1', statement: '周报说明' }] });
-    expect(html).toContain('<section class="ca-prototype-boundaries">');
+    expect(html).toContain('<section class="ca-prototype-boundaries ca-detail-section">');
     expect(html).toContain('需要评审时');
     expect(html).not.toContain('data-f="applicable"');
     expect(html).toContain('来源未核对时');

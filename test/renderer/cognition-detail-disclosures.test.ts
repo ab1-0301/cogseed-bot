@@ -13,8 +13,8 @@ const fold = (html: string, key: string) => html.match(new RegExp(`<details[^>]*
 it('collapses library relations and sources, retaining links and leaving other entry points unchanged', () => {
   const loaded = loadCognitionAssets({ assets: [asset, { ...asset, id: 'synthetic-peer', title: '关联检查规则' }] });
   const html = loaded.ns.renderLibraryAssetDetail(asset);
-  expect(html).toContain('<section class="ca-library-related">');
-  expect(html).toContain('<section class="ca-review-evidence">');
+  expect(html).toContain('<section class="ca-library-related ca-detail-section">');
+  expect(html).toContain('<section class="ca-review-evidence ca-detail-section">');
   expect(fold(html, 'related')).toBeUndefined();
   expect(fold(html, 'sources')).toBeUndefined();
   expect(html).toContain('data-act="go-inbox-asset"'); expect(html).toContain('data-id="synthetic-peer"');
@@ -37,7 +37,7 @@ it('opens source disclosures for cognition, ontology, organization and asset-app
   const loaded = loadCognitionAssets({ assets: [asset] }, { name: 'activity', candidateId: candidate.id });
   for (const item of [candidate, organization]) {
     const html = loaded.ns.candidate.formCard(item, { compact: true });
-    expect(html).toContain('<section class="ca-review-evidence">');
+    expect(html).toContain('<section class="ca-review-evidence ca-detail-section">');
     expect(fold(html, 'sources')).toBeUndefined();
     expect(html).toContain('data-act="open-review-source"');
   }
@@ -50,7 +50,7 @@ it('opens source disclosures for cognition, ontology, organization and asset-app
     fields: ['statement'], payload: { statement: '检查前核对编号。' }, reason: '合成审批依据' }];
   loaded.store.route = { name: 'activity', approvalId: 'synthetic-approval' };
   const approval = loaded.render();
-  expect(approval).toContain('<section class="ca-review-evidence">');
+  expect(approval).toContain('<section class="ca-review-evidence ca-detail-section">');
   expect(fold(approval, 'sources')).toBeUndefined();
 });
 

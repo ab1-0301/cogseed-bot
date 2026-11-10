@@ -110,6 +110,24 @@ describe('我的认知：同区资产详情与编辑', () => {
     await showing;
   });
 
+  it('未命名的本体关联使用可辨识兜底并合并重复标签', () => {
+    const loaded = loadCognitionAssets({});
+    const html = loaded.ui.cognitionRelated({ ontologyRefs: [{ moduleId: 'module-x', recordId: 'record-a' }, { moduleId: 'module-x', recordId: 'record-b' }] });
+    expect(html).toContain('未命名本体记录 ×2');
+    expect((html.match(/data-act="open-ontology"/g) || [])).toHaveLength(1);
+  });
+
+  it('同一分钟同一对话同版本的使用事件合并计数', () => {
+    const proofs = [1, 2, 3].map(index => ({
+      id: `proof-${index}`, kind: 'projection_confirmed', occurredAt: `2026-09-15T01:00:0${index}.000Z`,
+      refs: { assetId: asset.id, conversationId: 'conv-1', version: '2' },
+    }));
+    const loaded = loadCognitionAssets({ assets: [asset], proofs }, { name: 'overview', assetId: asset.id });
+    const html = loaded.render();
+    expect(html).toContain('ca-proof-group');
+    expect(html).toContain('×3');
+  });
+
   it('正文与范围在前，来源版本记录下钻，真实操作保留在固定页脚', () => {
     const loaded = loadCognitionAssets({ assets: [asset], assetVersions: versions, assetScopeOptions: { status: 'ready', agents: [], spaces: [{ space_id: 'workspace-a', name: '产品工作区' }] } });
     const html = loaded.ns.renderLibraryAssetDetail(asset, {});
@@ -255,8 +273,8 @@ describe('我的认知：同区资产详情与编辑', () => {
     expect(html).toContain('核对重复条目');
     expect(html).toContain('data-act="library-open-inbox"');
     expect(html).toContain('范围需要核对');
-    const pendingSection = html.split('<h3>相关待确认变化</h3>')[1]?.split('</section>')[0] || '';
-    const formationSection = html.split('<h3>形成与保存记录</h3>')[1]?.split('</section>')[0] || '';
+    const pendingSection = html.split('相关待确认变化')[1]?.split('</section>')[0] || '';
+    const formationSection = html.split('形成与保存记录')[1]?.split('</section>')[0] || '';
     expect(pendingSection).toContain('修改现有规则');
     expect(pendingSection).not.toContain('已完成变化');
     expect(formationSection).toContain('已完成变化');
