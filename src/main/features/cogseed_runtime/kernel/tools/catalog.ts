@@ -165,7 +165,7 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
   },
   {
     name: 'ontology_task_query',
-    summary: 'Query the task-scoped cognitive ontology for facts, rules and conflicts. Read-only; the host re-derives task scope from the persisted session and records a query read receipt. Returns the JSON query result with citations.',
+    summary: 'Query the task-scoped cognitive ontology for facts, rules and conflicts. Read-only; the host re-derives task scope from the persisted session and records a query read receipt. Returns the JSON query result with citations. A fact whose conflictedWith is non-empty is disputed: do not treat it as a single settled fact — surface the conflict or ask, never pick one side silently.',
     kind: 'host',
     parameters: {
       type: 'object',

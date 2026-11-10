@@ -41,6 +41,9 @@ describe('IPC 通道登记一致性', () => {
       'cognition.ontology.module.lifecycle',
       'cognition.ontology.search',
       'cognition.ontology.snapshot',
+      // 两家（本体 / SKILL）统一呈现与一致性巡检结果读口。
+      'cognition.twoHomes.read',
+      'cognition.twoHomes.inspection',
       // Manual automation execution uses the existing authenticated IPC router.
       'autoTasks.runNow',
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);
@@ -99,6 +102,10 @@ describe('IPC 通道登记一致性', () => {
       // 技能安全扫描、组合风险、风险接受与回执导出。
       // 实现在 features/security/**；accept / revoke 只接受内部技能 id，外部技能
       // 一律返回 external_skill_readonly，不会写用户自己的 ~/.claude 目录。
+      // SKILL 自进化：提案列表 / 提交有界补丁 / 人工确认（只落 staged）。
+      'skills.evolution.list',
+      'skills.evolution.propose',
+      'skills.evolution.confirm',
       'skills.security.report',
       'skills.security.composition',
       'skills.security.acceptances',
