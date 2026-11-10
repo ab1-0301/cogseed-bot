@@ -12,9 +12,10 @@ import { resolveHome } from '../cognition_kernel/home-aliases';
 import type { CognitionObject } from '../cognition_kernel/object-model';
 import type { TwoHomesMigrationBaseline } from './two-homes-migration';
 import { splitSkillMdBody } from './two-homes-migration';
+import { SKILLS_MODULE_ID, SKILL_REFERENCE_PREFIX } from './skill-home';
 
 export interface TwoHomesShadowCheck {
-  kind: 'asset' | 'candidate' | 'home';
+  kind: 'asset' | 'candidate' | 'home' | 'ontology_record';
   id: string;
   status: 'unchanged' | 'updated' | 'removed' | 'added' | 'error';
   detail?: string;
@@ -155,6 +156,23 @@ export function shadowCompareTwoHomes(
     record({ kind: 'home', id: homeIds.join(','), status: 'error', detail: `invalid canonical homes; retired=${retired.join(',')}` });
   } else {
     record({ kind: 'home', id: homeIds.join(','), status: 'unchanged' });
+  }
+
+  // 本体记录：迁移只允许**新增** SKILL 描述指针（mod-skills 与 ref-skill-*）。
+  // 既有记录被改或消失都算差异——那是迁移动了用户知识，不是搬家。
+  const baselineOntology = baseline.ontology?.records;
+  if (baselineOntology) {
+    const currentRecords = (doc.ontology?.records ?? {}) as Record<string, unknown>;
+    for (const [id, before] of Object.entries(baselineOntology)) {
+      const after = currentRecords[id];
+      if (!after) { record({ kind: 'ontology_record', id, status: 'removed' }); continue; }
+      record({ kind: 'ontology_record', id, status: sameJson(before, after) ? 'unchanged' : 'updated' });
+    }
+    for (const id of Object.keys(currentRecords)) {
+      if (Object.hasOwn(baselineOntology, id)) continue;
+      if (id === SKILLS_MODULE_ID || id.startsWith(SKILL_REFERENCE_PREFIX)) continue;
+      record({ kind: 'ontology_record', id, status: 'added' });
+    }
   }
 
   report.zeroDiff = report.errors.length === 0

@@ -23,6 +23,7 @@ import {
   type HomeRegistryEntry,
 } from '../cognition_kernel/object-model';
 import { emptyOntologyDocument, type OntologyRecord } from './ontology/model';
+import { shadowCompareTwoHomes } from './two-homes-shadow';
 
 const log = createLogger('cognition.two-homes-migration');
 
@@ -38,6 +39,9 @@ export interface TwoHomesMigrationBaseline {
   assets: Record<string, Record<string, unknown>>;
   candidates: Record<string, Record<string, unknown>>;
   skills: Array<{ id: string; name: string; bodySha256: string }>;
+  /** 迁移前的本体记录与修订号。迁移只允许新增 SKILL 描述指针，既有记录
+   *  必须逐条不变——影子读靠这份基线判「迁移是否动过用户本体」。 */
+  ontology?: { revision: number; records: Record<string, unknown> };
 }
 
 export interface TwoHomesMigrationReport {
@@ -241,6 +245,10 @@ function plan(uid: string, doc: CognitionStoreDocument): {
       assets: JSON.parse(JSON.stringify(assets)),
       candidates: JSON.parse(JSON.stringify(candidates)),
       skills: diskSkills,
+      ontology: {
+        revision: Number(doc.ontology?.revision ?? 0),
+        records: JSON.parse(JSON.stringify(doc.ontology?.records ?? {})) as Record<string, unknown>,
+      },
     },
     assets,
     candidates,
@@ -382,7 +390,18 @@ export async function migrateCognitionTwoHomes(
     return base;
   }
 
-  base.differences.unchanged = Object.keys(assets).length + Object.keys(candidates).length;
+  // 迁移后立刻跑一次影子读，把真实差异写进报告：`unchanged` 不再是
+  // 「资产数 + 候选数」的估算，而是与迁移前基线逐条比对的结果。
+  try {
+    const shadow = shadowCompareTwoHomes(uid, baseline);
+    base.differences = shadow.differences;
+    if (!shadow.zeroDiff) {
+      base.errors.push(`post-migration shadow diff: ${shadow.errors.slice(0, 3).join('; ') || 'nonzero differences'}`);
+    }
+  } catch (error) {
+    base.differences.unchanged = Object.keys(assets).length + Object.keys(candidates).length;
+    base.errors.push(`post-migration verify unavailable: ${(error as Error).message}`);
+  }
   writeJsonAtomic(twoHomesMigrationMarkerPath(uid), { version: TWO_HOMES_MIGRATION_VERSION, at, backupDir, baselinePath: base.baselinePath, report: base });
   log.info('two homes migration applied', { uid, backupDir, toSkill: base.assets.toSkill.length, candidates: base.candidates.total });
   return base;
