@@ -541,9 +541,6 @@
         : text('graphFailedFirst', '图谱生成失败。');
       return `<div class="ontology-graph-status is-failed" role="status" data-graph-status="failed"><span>${esc(message)}</span>${retry()}</div>`;
     }
-    if (revision) {
-      return `<div class="ontology-graph-status is-ready" data-graph-status="ready"><span>${esc(text('graphReady', '基于本体 v{revision}', { revision }))}</span></div>`;
-    }
     return '';
   }
 

@@ -159,5 +159,4 @@
 }
 #ca-root .ontology-graph-status.is-running { border-color: color-mix(in srgb, var(--onto-accent) 28%, var(--onto-line)); }
 #ca-root .ontology-graph-status.is-failed { border-color: color-mix(in srgb, #b4412f 30%, var(--onto-line)); color:#8d3427; }
-#ca-root .ontology-graph-status.is-ready { background: transparent; border-color: transparent; padding: 2px 0 8px; }
 #ca-root .ontology-graph-status .ui-button { flex:0 0 auto; }

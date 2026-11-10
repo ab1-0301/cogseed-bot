@@ -352,7 +352,7 @@ describe('本体工作台页面层级与接线', () => {
     expect(generated[0].payload).toMatchObject({ scope: 'global', contentScale: 'instances' });
   });
 
-  it('图谱页只展示正式图谱和布局状态，不渲染模型建议', async () => {
+  it('图谱页只展示正式图谱，不渲染就绪状态行与模型建议', async () => {
     const snapshot = {
       schemaVersion: 1, ownerId: 'test-user', scope: 'global', ontologyRevision: 1,
       at: '2026-11-09', contentScale: 'instances', nodes: [], edges: [],
@@ -368,7 +368,7 @@ describe('本体工作台页面层级与接线', () => {
     await f.context.window.mountCognitionOntology(f.container);
     click(f.container, 'directory-view', '', { view: 'graph' });
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(f.container.innerHTML).toContain('data-graph-status="ready"');
+    expect(f.container.innerHTML).not.toContain('ontology-graph-status');
     expect(f.container.innerHTML).toContain('data-ontology-graph-mount');
     expect(f.container.innerHTML).not.toContain('ontology-graph-suggestions');
     expect(f.container.innerHTML).not.toContain('模型建议关系');

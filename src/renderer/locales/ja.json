@@ -7610,7 +7610,6 @@
   "ontologyWorkspace.createReference": "別の本体を参照",
   "ontologyWorkspace.history": "変更履歴",
   "ontologyWorkspace.graphLayout": "グラフの配置",
-  "ontologyWorkspace.graphReady": "オントロジー v{revision} に基づく",
   "ontologyWorkspace.graphUpdating": "オントロジーが更新されました。新しいグラフを生成中です。現在 v{revision} を表示しています。",
   "ontologyWorkspace.graphGenerating": "グラフを生成中…",
   "ontologyWorkspace.graphFailed": "グラフの更新に失敗しました。現在 v{revision} を表示しています。",
