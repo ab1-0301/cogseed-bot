@@ -354,3 +354,16 @@
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-excerpt>summary{cursor:pointer;color:var(--text-secondary);font-size:var(--font-size-1)}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-more>summary{cursor:pointer;color:var(--text-secondary);font-size:var(--font-size-1);padding:var(--space-1) 0}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-more{max-height:360px;overflow-y:auto}
+
+/* 详情密度：块间距只由正文容器统一提供，避免 section 外边距与容器行距叠加 */
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section{margin:0;padding:0;gap:6px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-body{row-gap:14px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv{gap:8px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{gap:8px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-notice{padding:6px 10px;gap:4px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section :is(p,.content-text){line-height:1.7}
+/* 展开详情随内容收短，超过上限后正文内滚动 */
+#ca-root .ca-detail-expand-panel{height:auto;max-height:min(860px,100%)}
+#ca-root .ca-detail-expand-panel>:is(.ca-activity-detail,.ca-library-asset-detail,.ui-resource-card){height:auto;max-height:100%}
+#ca-root #ca-scroll .ca-detail-expand .ca-library-asset-detail{height:auto !important}
+#ca-root .ca-detail-expand :is(.ca-activity-detail,.ca-library-detail){height:auto !important;max-height:100%}
