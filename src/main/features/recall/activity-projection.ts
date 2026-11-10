@@ -18,7 +18,7 @@ export function nonRetainableActivityContent(text: string): 'task_local' | 'exec
 export function projectActivityCandidates<T extends RecallCandidateRecord & { capabilities?: { countsAsPending?: boolean; eligibility?: string } }>(candidates: readonly T[], assets: readonly RecallAbilityAssetRecord[] = []) {
   return candidates.map(candidate => {
     let reason: ActivityExclusionReason | undefined;
-    if (candidate.origin === 'kstar' || isKstarCognitionSource(candidate)) reason = 'isolated_source';
+    if ((candidate.origin === 'kstar' || isKstarCognitionSource(candidate)) && candidate.kstarAdmitted !== true) reason = 'isolated_source';
     // 手动保存/用户改过的候选不因文本规则失去确认入口。
     else if (candidate.origin !== 'organization' && candidate.origin !== 'stock_organization' && candidate.origin !== 'manual' && candidate.origin !== 'teaching' && !candidate.userModifiedAt) {
       reason = nonRetainableActivityContent(candidate.judgment);

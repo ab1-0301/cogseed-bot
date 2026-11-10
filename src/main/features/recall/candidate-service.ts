@@ -199,6 +199,8 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   /** 执行可见范围。与 spaceId 的来源归属不同，此字段是读取权限限制。 */
   scopePolicy?: RecallAbilityAssetScopePolicy;
   cooldownUntil?: string;
+  /** 该候选经 KSTAR 结晶单入口受控准入（不是旁路写入）。 */
+  kstarAdmitted?: true;
   expiresAt: string;
   taskRunId?: string;
   targetAssetId?: string;
@@ -398,6 +400,9 @@ export interface SaveRecallCandidateInput {
   forbiddenWhen?: string[];
   /** Internal extraction gate: preserve evidence without creating user review work. */
   forceWeakObservation?: boolean;
+  /** 单入口受控准入令牌：仅 cognition/candidate-submission 在 KSTAR 结晶
+   *  来源/证据/epoch 核验通过后注入；普通调用方不得设置。 */
+  admittedKstarCrystallization?: { episodeId: string; forecastId?: string; admittedAt: string };
 }
 
 export interface RecallAssetHandoffReceipt {
@@ -1658,7 +1663,9 @@ export async function readRecallCandidate(userId: string, candidateId: string): 
 }
 
 export async function saveRecallCandidate(userId: string, input: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
-  if (input.manual === true || input.learningSignal !== undefined || input.learningProvenance !== undefined) {
+  const kstarAdmitted = input.admittedKstarCrystallization !== undefined
+    && input.learningProvenance?.episodeId === input.admittedKstarCrystallization.episodeId;
+  if (input.manual === true || ((input.learningSignal !== undefined || input.learningProvenance !== undefined) && !kstarAdmitted)) {
     throw new Error('retired candidate producer cannot create a nightly suggestion');
   }
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
@@ -1736,7 +1743,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
   const captureKey = input.captureKey === undefined
     ? undefined
     : boundedText(input.captureKey, 'capture key', 160, true);
-  const persistedOrigin = input.contentOrganization ? 'organization' as const : stockOrganizationProvenance ? 'stock_organization' as const : humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
+  const persistedOrigin = input.admittedKstarCrystallization ? 'kstar' as const : input.contentOrganization ? 'organization' as const : stockOrganizationProvenance ? 'stock_organization' as const : humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
   if (captureKey && !safeId(captureKey)) throw new Error('invalid capture key');
   if (humanInstructionProvenance && (!captureKey || candidateIdForCaptureKey(captureKey) !== humanInstructionProvenance.candidateId)) throw new Error('human creation candidate identity mismatch');
   // One pool snapshot serves the captureKey resume, fingerprint dedupe and the
@@ -1910,6 +1917,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(persistedOrigin ? { origin: persistedOrigin } : {}),
     ...(input.spaceId && safeId(input.spaceId) ? { spaceId: input.spaceId } : {}),
     ...(scopePolicy ? { scopePolicy } : {}),
+    ...(input.admittedKstarCrystallization ? { kstarAdmitted: true as const } : {}),
     ...(taskRunId ? { taskRunId } : {}),
     ...(targetAssetId ? { targetAssetId } : {}),
     ...(targetVersionUsed ? { targetVersionUsed } : {}),

@@ -251,10 +251,12 @@ describe('World-model-centric KStar (Commander tool surface removed)', () => {
     expect(taskState?.currentTaskId).toMatch(/^kst-/);
     expect(taskState?.currentRequirementId).toMatch(/^ksreq-/);
     const requirement = await store.readKstarRequirement('user-a', taskState!.currentRequirementId!);
-    // Projection + world-model forecast are generated automatically.
+    // Projection is tracked; prediction is produced inside the task loop after
+    // thinking starts, so no host forecast record or skipped marker is written
+    // before dispatch.
     expect(requirement?.projectionId).toBeTruthy();
     expect(requirement?.forecastId).toBeUndefined();
-    expect(requirement?.forecastStatus).toBe('skipped');
+    expect(requirement?.forecastStatus).toBeUndefined();
     expect(recordFiles('tasks')).toHaveLength(1);
     expect(recordFiles('requirements')).toHaveLength(1);
     expect(projectionFiles()).toHaveLength(1);

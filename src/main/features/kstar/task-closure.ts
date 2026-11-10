@@ -24,6 +24,7 @@ import { createInitialKstarReview, readKstarReview, saveKstarReview, saveKstarRe
 import { inferKstarReview, type KstarReviewInferenceOptions, type KstarReviewInferenceResult } from './review-inference';
 import { postKstarReviewCard } from './review-card';
 import { recordKstarImprovementOutcome } from './improvement-outcome';
+import { forecastFromSnapshot, listActionSnapshots } from './action-snapshot';
 import type { KstarEpisodeRecord, KstarExtractionRunRecord, KstarReviewRecord } from './types';
 import type { WorldModelForecast } from '../recall/world-model-types';
 import type { KstarRequirementRecord } from './requirement-types';
@@ -142,6 +143,20 @@ async function finishClosure(
     conversationId?: string;
   } = {},
 ): Promise<KstarClosureResult> {
+  // 行动前快照：同 runtime session 的预测由宿主在环内冻结；终态聚合时回填
+  // forecastId，并把首条快照作为复盘的世界模型预期。缺失 = 没有预测，不伪造。
+  let derivedForecast: ReturnType<typeof forecastFromSnapshot> | undefined;
+  if (episode.runtimeSessionId) {
+    try {
+      const snapshots = await listActionSnapshots(userId, episode.runtimeSessionId);
+      if (snapshots.length) {
+        derivedForecast = forecastFromSnapshot(snapshots[0]);
+        if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };
+      }
+    } catch {
+      // 快照读失败不阻断收口；复盘回落为任务文本预期。
+    }
+  }
   await writeKstarEpisode(userId, episode);
   await persistAssetUsageTruth(userId, episode, options.groupMessages, options.conversationId);
   let attributionReceipts: { injectionReceipts: InjectionReceipt[]; usageReceipts: Awaited<ReturnType<typeof listAssetUsageReceipts>> } = {
@@ -196,7 +211,7 @@ async function finishClosure(
       // Commander 回合（不占队列）。对话历史（messages）恢复执行情境
       // （中途变更/失败/临时决策），质量与 Commander review 相当。
       const inferred = await inferReview(userId, episode, {
-        ...(options.forecast ? { forecast: options.forecast } : {}),
+        ...(options.forecast ?? derivedForecast ? { forecast: options.forecast ?? derivedForecast } : {}),
         ...(options.forecastStatus ? { forecastStatus: options.forecastStatus } : {}),
         ...(options.messages?.length ? { messages: options.messages } : {}),
         injectionReceipts: attributionReceipts.injectionReceipts,
