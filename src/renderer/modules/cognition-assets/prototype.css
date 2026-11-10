@@ -320,9 +320,9 @@
 /* 详情统一阅读结构：标题 / 字段行 / 提示条 / 折叠与限高列表 */
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section{display:grid;gap:var(--space-2);margin:0 0 var(--space-5)}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section>h3.ca-detail-section-title{margin:0;font-size:var(--font-size-2);font-weight:600;line-height:1.5;color:var(--text-secondary)}
-#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section :is(p,.content-text){margin:0;max-width:44em;line-height:1.8}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section :is(p,.content-text){margin:0;max-width:none;line-height:1.8}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv{display:grid;gap:var(--space-3)}
-#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{display:grid;grid-template-columns:88px minmax(0,1fr);gap:var(--space-3);align-items:start}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{display:grid;grid-template-columns:64px minmax(0,1fr);gap:var(--space-2);align-items:start}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-label{color:var(--text-secondary);font-size:var(--font-size-1);line-height:1.7}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-value{min-width:0;color:var(--text-primary);font-size:var(--font-size-2);line-height:1.7}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-value :is(p,.content-text){margin:0;max-width:none}
@@ -344,8 +344,8 @@
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-history>summary{list-style:none}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-review-history>summary::-webkit-details-marker{display:none}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-deep-links{gap:var(--space-2);flex-wrap:wrap;border:0;padding:0 0 var(--space-1)}
-#ca-root .ca-detail-expand .ca-detail-body>*,#ca-root .ca-detail-expand .ca-candidate-detail>*{width:100%;max-width:760px;margin-left:auto;margin-right:auto}
-#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-body>.ca-candidate-detail{max-width:760px;margin-left:auto;margin-right:auto}
+#ca-root .ca-detail-expand .ca-detail-body>*,#ca-root .ca-detail-expand .ca-candidate-detail>*{width:100%;max-width:none;margin-left:0;margin-right:0}
+#ca-root #ca-scroll .ca-detail-expand .ca-detail-card .ca-detail-body>.ca-candidate-detail{max-width:none;margin-left:0;margin-right:0}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-body .ca-library-related.ca-detail-section{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2)}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-library-related.ca-detail-section>.btn{justify-self:start;width:auto}
 @media(max-width:1100px),(max-height:500px){
@@ -359,7 +359,7 @@
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section{margin:0;padding:0;gap:6px}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-body{row-gap:14px}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv{gap:8px}
-#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{gap:8px}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-kv-row{gap:6px}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-notice{padding:6px 10px;gap:4px}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-detail-section :is(p,.content-text){line-height:1.7}
 /* 展开详情随内容收短，超过上限后正文内滚动 */
