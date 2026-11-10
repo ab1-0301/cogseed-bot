@@ -353,3 +353,4 @@
 }
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-excerpt>summary{cursor:pointer;color:var(--text-secondary);font-size:var(--font-size-1)}
 #ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-more>summary{cursor:pointer;color:var(--text-secondary);font-size:var(--font-size-1);padding:var(--space-1) 0}
+#ca-root #ca-scroll :is(.ca-detail-card,.ca-detail-expand) .ca-source-more{max-height:360px;overflow-y:auto}
