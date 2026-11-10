@@ -3701,6 +3701,10 @@ const SWEEP_COLLECTION = 'capture-sweep';
 const NIGHTLY_SWEEP_ID = 'nightly';
 const NIGHTLY_SWEEP_TICK_MS = 15 * 60_000;
 const NIGHTLY_AUTO_RETRY_ATTEMPT_LIMIT = 3;
+/** 单轮夜间新登记会话上限。只限「本轮新增」，已有待办范围照常跑完，
+ *  其余留到下个窗口——不设上限会让一个忙碌日把整夜拖满，且没有任何
+ *  可读的「这轮做不完」信号。 */
+const NIGHTLY_NEW_CONVERSATION_QUOTA = 60;
 
 export type RecallNightlySweepCursorState = 'covered' | 'ignored' | 'failed' | 'deferred';
 
@@ -4363,10 +4367,15 @@ export async function runNightlyCaptureSweep(
       counters.retried += 1;
     }
     if (!await canContinue()) return { ran: false, reason: 'cancelled' };
+    let newlyAdmitted = 0;
     for (const conversation of conversations) {
       if (timestampMs(String(conversation.updated_at)) < day.start.getTime()) continue;
       const cid = conversation.conversation_id;
       const key = `${day.key}:${cid}`;
+      if (!pendingRanges[key]) {
+        if (newlyAdmitted >= NIGHTLY_NEW_CONVERSATION_QUOTA) continue;
+        newlyAdmitted += 1;
+      }
       pendingRanges[key] ||= { conversationId: cid, reviewDay: day.key,
         start: day.start.toISOString(), end: day.end.toISOString(), ranForWindow };
     }

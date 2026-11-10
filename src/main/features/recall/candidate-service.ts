@@ -205,6 +205,8 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
    *  落盘是为了让「SKILL 正文恒人工确认」「能力域未定留池」在后续
    *  晋升/夜间自动审批时真实生效，而不是提交瞬间算完就丢。 */
   crystallizationGate?: CrystallizationGateStamp;
+  /** 两家一致性巡检的修正建议来源（宿主巡检，不是对话抓取）。 */
+  inspectionProvenance?: RecallInspectionProvenance;
   expiresAt: string;
   taskRunId?: string;
   targetAssetId?: string;
@@ -409,6 +411,30 @@ export interface SaveRecallCandidateInput {
   admittedKstarCrystallization?: { episodeId: string; forecastId?: string; admittedAt: string };
   /** 结晶授权戳：由统一候选入口按能力域与风险算定后注入。 */
   crystallizationGate?: CrystallizationGateStamp;
+  /** 两家一致性巡检产出的修正建议来源（宿主巡检，不是对话抓取）。 */
+  inspectionProvenance?: RecallInspectionProvenance;
+}
+
+/** 巡检修正建议的来源证明：按 issue 键幂等，并记录是哪一轮巡检提出的。
+ *  巡检不是抓取线，因此不带 captureProvenance；这条证明替代它。 */
+export interface RecallInspectionProvenance {
+  kind: 'two_homes_inspection';
+  schemaVersion: 1;
+  ownerId: string;
+  issueKey: string;
+  issueId: string;
+  generatedAt: string;
+}
+
+function verifyInspectionProvenance(userId: string, value: unknown): RecallInspectionProvenance {
+  const proof = value as Partial<RecallInspectionProvenance> | undefined;
+  if (!proof || proof.kind !== 'two_homes_inspection' || proof.schemaVersion !== 1
+    || proof.ownerId !== userId || !safeId(String(proof.issueId ?? ''))
+    || typeof proof.issueKey !== 'string' || !proof.issueKey.trim()
+    || typeof proof.generatedAt !== 'string' || !proof.generatedAt.trim()) {
+    throw new Error('inspection provenance is incomplete');
+  }
+  return proof as RecallInspectionProvenance;
 }
 
 /** 授权门结论的持久化形态。`level` 只三档，语义与
@@ -1686,6 +1712,7 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
   else if (input.stockOrganizationProvenance) await verifyStockOrganizationCandidate(userId, input, { newWrite: true });
   else if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
+  else if (input.inspectionProvenance) verifyInspectionProvenance(userId, input.inspectionProvenance);
   else await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, normalizeCognitionSourceRefsForWrite(input.sourceRefs));
   // 更新型候选的类型必须取自目标资产；否则确认闸门会永久拒绝。
   const alignedType = await alignUpdateCandidateType(userId, {
@@ -1734,7 +1761,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ? await verifyStockOrganizationCandidate(userId, input, { newWrite: true }) : undefined;
   const oldContentPlan = input.oldContentPlan ? formationOldContentPlanSchema.parse(input.oldContentPlan) : undefined;
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
-  const captureProvenance = input.contentOrganization || humanInstructionProvenance || stockOrganizationProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
+  const captureProvenance = input.contentOrganization || humanInstructionProvenance || stockOrganizationProvenance || input.inspectionProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
   const hasExplicitValue = Object.prototype.hasOwnProperty.call(input, 'value');
   const hasExplicitAction = Object.prototype.hasOwnProperty.call(input, 'suggestedAction');
   const suggestedAction = requireCandidateAction(input.suggestedAction);
@@ -1926,6 +1953,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(captureProvenance ? { captureProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
     ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
+    ...(input.inspectionProvenance ? { inspectionProvenance: input.inspectionProvenance } : {}),
     // 写入侧显式落 origin：新记录落盘即带统一
     // 来源标记，读时推导只服务旧记录；与推导规则同源（provenance > 前缀 >
     // 教学引用 > capture），两处规则由 deriveCandidateOrigin 单点维护。

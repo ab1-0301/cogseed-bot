@@ -32,6 +32,37 @@ function candidateKey(issue: TwoHomesInspectionIssue): string {
   return 'inspect-' + createHash('sha256').update(issue.key).digest('hex').slice(0, 20);
 }
 
+interface InspectionReportIssue extends TwoHomesInspectionIssue {
+  id: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+  updatedAt?: string;
+  resolvedAt?: string;
+}
+
+interface InspectionReport {
+  schemaVersion: 1;
+  ownerId: string;
+  generatedAt: string;
+  issues: InspectionReportIssue[];
+}
+
+function inspectionReportPath(userId: string): string {
+  return path.join(userCognitionDir(userId), 'two-homes-inspection.json');
+}
+
+/** 读上一份报告：坏文件或旧格式都当空报告，不让巡检因历史文件失败。 */
+export function readTwoHomesInspectionReport(userId: string): InspectionReport | undefined {
+  if (!safeId(userId)) return undefined;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(inspectionReportPath(userId), 'utf8')) as Partial<InspectionReport>;
+    if (!Array.isArray(parsed.issues)) return undefined;
+    return { schemaVersion: 1, ownerId: userId, generatedAt: String(parsed.generatedAt ?? ''),
+      issues: parsed.issues.filter((row): row is InspectionReportIssue => !!row && typeof row === 'object'
+        && typeof row.id === 'string' && typeof row.key === 'string' && typeof row.summary === 'string') };
+  } catch { return undefined; }
+}
+
 function skillExists(uid: string, skillId: string): boolean {
   try { return fs.statSync(path.join(userSkillsDir(uid), skillId, 'SKILL.md')).isFile(); } catch { return false; }
 }
@@ -119,25 +150,74 @@ export async function inspectTwoHomes(
     }
   }
 
-  if (options.createCandidates !== false) {
-    const pathFile = path.join(userCognitionDir(userId), 'two-homes-inspection.json');
-    let previous: Array<{ id: string; key: string; createdAt: string }> = [];
+  // 被中断的巡检不覆盖上一份完整报告，也不建半套候选：部分结果当结论会
+  // 把「没扫到」误记成「已修好」。
+  if (options.signal?.aborted) {
+    result.errors.push('inspection aborted; report and candidates unchanged');
+    return result;
+  }
+
+  const previous = readTwoHomesInspectionReport(userId);
+  const at = nowIso();
+  const currentKeys = new Set(result.issues.map((row) => row.key));
+  const openRows: InspectionReportIssue[] = result.issues.map((row) => {
+    const id = candidateKey(row);
+    const prior = previous?.issues.find((entry) => entry.key === row.key);
+    return { id, ...row, status: 'open', createdAt: prior?.createdAt ?? at, updatedAt: at };
+  });
+  // 本轮不再出现的 issue 标 resolved 并保留历史：只覆盖会丢掉「修好了什么」，
+  // 界面也无从判断一条建议是否已经处理完。
+  const resolvedRows: InspectionReportIssue[] = (previous?.issues ?? [])
+    .filter((entry) => !currentKeys.has(entry.key) && entry.status !== 'resolved')
+    .map((entry) => ({ ...entry, status: 'resolved', resolvedAt: at, updatedAt: at }));
+  const rows = [...openRows, ...resolvedRows].slice(0, 500);
+
+  try {
+    fs.mkdirSync(path.dirname(inspectionReportPath(userId)), { recursive: true });
+    writeTextAtomicSync(inspectionReportPath(userId), JSON.stringify({
+      schemaVersion: 1, ownerId: userId, generatedAt: at, issues: rows,
+    }, null, 2) + '\n');
+  } catch (error) {
+    result.errors.push(`inspection report write failed: ${(error as Error).message}`);
+  }
+
+  if (options.createCandidates !== false && openRows.length) {
+    // 修正建议必须进候选池才可能被确认与结晶：只写一份 JSON 等于发现了问题
+    // 却没有任何可执行出口。统一走单入口（受控准入 + 授权门）。
     try {
-      const parsed = JSON.parse(fs.readFileSync(pathFile, 'utf8')) as { issues?: Array<{ id?: string; key?: string; createdAt?: string }> };
-      previous = (parsed.issues ?? []).filter((row) => typeof row.id === 'string' && typeof row.key === 'string' && typeof row.createdAt === 'string') as typeof previous;
-    } catch { /* 首次巡检 */ }
-    const at = nowIso();
-    const issues = result.issues.map((row) => {
-      const id = candidateKey(row);
-      const prior = previous.find((entry) => entry.key === row.key);
-      result.candidates.push(id);
-      return { id, ...row, status: 'proposed' as const, createdAt: prior?.createdAt ?? at };
-    });
-    try {
-      fs.mkdirSync(path.dirname(pathFile), { recursive: true });
-      writeTextAtomicSync(pathFile, JSON.stringify({ schemaVersion: 1, ownerId: userId, generatedAt: at, issues }, null, 2) + '\n');
+      const { submitCognitionCandidate } = await import('./candidate-submission');
+      const { normalizeCognitionSourceRefsForWrite } = await import('../recall/source-service');
+      const refs = normalizeCognitionSourceRefsForWrite([
+        { kind: 'ontology', id: 'two-homes-inspection', title: '两家一致性巡检' },
+      ]);
+      for (const row of openRows) {
+        if (options.signal?.aborted) break;
+        try {
+          const saved = await submitCognitionCandidate(userId, {
+            rawStatement: true,
+            judgment: `${row.summary}\n${row.detail}`.slice(0, 2_000),
+            value: '修正两家知识的一致性、指针与血缘，避免后续读到失效或重复内容。',
+            summary: row.summary.slice(0, 200),
+            suggestedType: 'cognition',
+            suggestedScope: 'general',
+            suggestedAction: 'create',
+            // 巡检属于结构性修正：一律人工确认，不给夜间自动晋升开口子。
+            risk: 'medium',
+            captureKey: `two-homes-inspection-${row.id}`,
+            inspectionProvenance: {
+              kind: 'two_homes_inspection', schemaVersion: 1, ownerId: userId,
+              issueKey: row.key, issueId: row.id, generatedAt: at,
+            },
+            sourceRefs: refs,
+            evidenceRefs: refs,
+          });
+          result.candidates.push(saved.id);
+        } catch (error) {
+          result.errors.push(`inspection candidate ${row.id}: ${(error as Error).message}`);
+        }
+      }
     } catch (error) {
-      result.errors.push(`inspection report write failed: ${(error as Error).message}`);
+      result.errors.push(`inspection candidate submission unavailable: ${(error as Error).message}`);
     }
   }
   return result;

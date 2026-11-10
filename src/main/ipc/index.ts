@@ -3865,6 +3865,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }) };
   },
 
+  // 两家一致性巡检的只读结果：open 是待处理，resolved 保留历史。
+  'cognition.twoHomes.inspection': async (_args, ctx) => {
+    const { readTwoHomesInspectionReport } = await import('../features/cognition/two-homes-inspection');
+    const report = readTwoHomesInspectionReport(ctx.userId);
+    return { ok: true, report: report ?? null,
+      open: report?.issues.filter(row => row.status === 'open') ?? [],
+      resolved: report?.issues.filter(row => row.status === 'resolved') ?? [] };
+  },
+
   // 「待我处理」的唯一读口。判断规则在 formal-assets/inbox.ts，与晋升 gate、
   // Runtime gate 复用同一批函数——渲染层不再自己判断什么算待办。
   'cognition.inbox.list': async (_args, ctx) => {

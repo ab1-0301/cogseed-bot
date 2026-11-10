@@ -285,6 +285,9 @@ import * as windowState from './features/window_state';
 let windowsTaskBadgeIcon: ReturnType<typeof nativeImage.createFromDataURL> | null = null;
 let mainRendererAudioPermissionObservation = { checkCount: 0, requestCount: 0 };
 let mainRendererWebContents: WebContents | null = null;
+/** 夜间清扫循环的手柄。切号时必须先停旧的，否则上一个用户的循环会继续
+ *  按旧 uid 跑整夜；退出时也要停，避免在已关闭的写入路径上落数据。 */
+let nightlySweepHandle: ReturnType<typeof startNightlyCaptureSweepLoop> | null = null;
 
 /**
  * 主窗口引用。托盘/任务通知/activate/second-instance 都要"呼出主窗口本身"，
@@ -1709,6 +1712,7 @@ if (!gotLock) {
     // 监听器上注册——见下方聚合器处的说明。
     const quitStopHooks: Array<() => void> = [];
     quitStopHooks.push(stopTaskNotifications);
+    quitStopHooks.push(() => { nightlySweepHandle?.stop(); nightlySweepHandle = null; });
     // A2A 联系人申请的系统通知（FR-11/FR-21）：只在窗口不在前台时提醒，
     // 点击后跳到通讯录（应用内角标另行维护，见 AC-01）。
     const stopContactNotifications = contactsNotifications.startContactNotifications({
@@ -2128,7 +2132,9 @@ if (!gotLock) {
     // 应用未运行不假装完成，恢复可运行后续办。
     registerDeferred('recall:nightly-sweep', () => {
       const uid = users.getActiveUserId();
-      if (uid) startNightlyCaptureSweepLoop(uid);
+      // 先停旧循环再按当前账号重起：切号不留上一个账号的整夜清扫。
+      nightlySweepHandle?.stop();
+      nightlySweepHandle = uid ? startNightlyCaptureSweepLoop(uid) : null;
     }, 'parallel', BOOT_HEAVY_DISK_DELAY_MS, { resourceClass: 'disk', preferIdle: true });
     // 本体整体暂停退役迁移：幂等 no-op 安全，逐版本入历史可恢复。
     registerDeferred('recall:ontology-pause-retirement', async () => {
