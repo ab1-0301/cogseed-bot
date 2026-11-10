@@ -24,7 +24,7 @@ import { createInitialKstarReview, readKstarReview, saveKstarReview, saveKstarRe
 import { inferKstarReview, type KstarReviewInferenceOptions, type KstarReviewInferenceResult } from './review-inference';
 import { postKstarReviewCard } from './review-card';
 import { recordKstarImprovementOutcome } from './improvement-outcome';
-import { forecastFromSnapshot, listActionSnapshots } from './action-snapshot';
+import { forecastFromSnapshot, forecastFromSnapshots, listActionSnapshots } from './action-snapshot';
 import type { KstarEpisodeRecord, KstarExtractionRunRecord, KstarReviewRecord } from './types';
 import type { WorldModelForecast } from '../recall/world-model-types';
 import type { KstarRequirementRecord } from './requirement-types';
@@ -144,13 +144,14 @@ async function finishClosure(
   } = {},
 ): Promise<KstarClosureResult> {
   // 行动前快照：同 runtime session 的预测由宿主在环内冻结；终态聚合时回填
-  // forecastId，并把首条快照作为复盘的世界模型预期。缺失 = 没有预测，不伪造。
+  // forecastId，并把全部快照合并为复盘的世界模型预期（只取首条会让后续
+  // 行动的预期写了却从不参与比对）。缺失 = 没有预测，不伪造。
   let derivedForecast: ReturnType<typeof forecastFromSnapshot> | undefined;
   if (episode.runtimeSessionId) {
     try {
       const snapshots = await listActionSnapshots(userId, episode.runtimeSessionId);
       if (snapshots.length) {
-        derivedForecast = forecastFromSnapshot(snapshots[0]);
+        derivedForecast = forecastFromSnapshots(snapshots)!;
         if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };
       }
     } catch {

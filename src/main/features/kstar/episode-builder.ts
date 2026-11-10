@@ -317,6 +317,12 @@ function messagesInRun(input: GroupKstarEpisodeInput): GroupKstarMessageInput[] 
   });
 }
 
+/** 组聊任务环的行动前快照会话 id：一个 run 一个文件，避免跨 run 混读
+ *  （按会话存会把多次 run 的快照混在一起，序号与比对都会串）。 */
+export function groupRunSessionId(runId: string): string {
+  return `grun-${runId}`;
+}
+
 export function buildGroupKstarEpisode(input: GroupKstarEpisodeInput): KstarEpisodeRecord {
   const createdAt = input.createdAt || nowIso();
   const retainedReuseTurnIds = input.reuseTurnIds === undefined
@@ -370,6 +376,7 @@ export function buildGroupKstarEpisode(input: GroupKstarEpisodeInput): KstarEpis
     sessionId: `gconv-${input.conversationId}`,
     sessionKind: 'group_chat',
     taskRunId: input.runId,
+    runtimeSessionId: groupRunSessionId(input.runId),
     ...(retainedReuseTurnIds !== undefined ? { reuseTurnIds: retainedReuseTurnIds.reuseTurnIds } : {}),
     ...(input.reuseTurnIdsTruncated === true || retainedReuseTurnIds?.truncated
       ? { reuseTurnIdsTruncated: true as const }

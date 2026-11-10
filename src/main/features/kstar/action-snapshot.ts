@@ -112,22 +112,33 @@ export async function listActionSnapshots(userId: string, runtimeSessionId: stri
   return out.sort((a, b) => a.seq - b.seq);
 }
 
-/** 把首条行动前快照转换为既有世界模型复盘输入。 */
-export function forecastFromSnapshot(snapshot: KstarActionSnapshot): WorldModelForecast {
+/** 把行动前快照合并为世界模型复盘输入。
+ *
+ *  一个任务可以有多步行动，每步各自冻结预期。只取首条会让后续行动的
+ *  预期写了却从不参与比对，ΔA 只能覆盖第一步；这里按 seq 顺序合并。 */
+export function forecastFromSnapshots(snapshots: readonly KstarActionSnapshot[]): WorldModelForecast | undefined {
+  const ordered = [...snapshots].sort((a, b) => a.seq - b.seq);
+  const first = ordered[0];
+  if (!first) return undefined;
   return {
     aHat: {
-      plan: [...snapshot.aHat.plan],
-      expectedTools: [...snapshot.aHat.expectedTools],
-      expectedActors: [...snapshot.aHat.expectedActors],
+      plan: ordered.flatMap(snapshot => snapshot.aHat.plan),
+      expectedTools: [...new Set(ordered.flatMap(snapshot => snapshot.aHat.expectedTools))],
+      expectedActors: [...new Set(ordered.flatMap(snapshot => snapshot.aHat.expectedActors))],
     },
     rHat: {
-      summary: snapshot.rHat.summary,
-      acceptanceSignals: [...snapshot.rHat.acceptanceSignals],
+      summary: ordered.map(snapshot => snapshot.rHat.summary).filter(Boolean).join(' / '),
+      acceptanceSignals: [...new Set(ordered.flatMap(snapshot => snapshot.rHat.acceptanceSignals))],
       predictedFiles: [],
     },
     predictedRisks: [],
-    forecastCreatedAt: snapshot.frozenAt,
+    forecastCreatedAt: first.frozenAt,
   };
+}
+
+/** 单条封装的兼容入口。 */
+export function forecastFromSnapshot(snapshot: KstarActionSnapshot): WorldModelForecast {
+  return forecastFromSnapshots([snapshot])!;
 }
 
 export async function appendRuntimeObservationRef(
