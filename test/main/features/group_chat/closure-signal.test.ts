@@ -16,35 +16,8 @@ afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-describe('Commander continuation judgement (user-behavior closure)', () => {
-  it('parses the routing judgement block (is_task + continuation)', async () => {
-    const bus = await import('../../../../src/main/features/group_chat/bus');
-    expect(bus.parseContinuationJudgement('x<kstar-judge>{"is_task":true,"continuation":true}</kstar-judge>'))
-      .toEqual({ isTask: true, continuation: true });
-    expect(bus.parseContinuationJudgement('x<kstar-judge>{"is_task":true,"continuation":false}</kstar-judge>'))
-      .toEqual({ isTask: true, continuation: false });
-    expect(bus.parseContinuationJudgement('x<kstar-judge>{"is_task":false,"continuation":false}</kstar-judge>'))
-      .toEqual({ isTask: false, continuation: false });
-    expect(bus.parseContinuationJudgement('no marker')).toBeNull();
-    expect(bus.parseContinuationJudgement('x<kstar-judge>bad</kstar-judge>')).toBeNull();
-    expect(bus.parseContinuationJudgement('x<kstar-judge>{"is_task":"yes"}</kstar-judge>')).toBeNull();
-  });
-
-  it('tolerates bare JSON and prose-wrapped judgements (historical prompt mismatch)', async () => {
-    const bus = await import('../../../../src/main/features/group_chat/bus');
-    // The old judge prompt demanded bare JSON while the parser only accepted
-    // the tagged form → every live routing verdict silently failed. Both
-    // shapes must now parse.
-    expect(bus.parseContinuationJudgement('{"is_task":true,"continuation":false}'))
-      .toEqual({ isTask: true, continuation: false });
-    expect(bus.parseContinuationJudgement('```json\n{"is_task":false,"continuation":true}\n```'))
-      .toEqual({ isTask: false, continuation: true });
-    expect(bus.parseContinuationJudgement('Sure: {"is_task":true,"continuation":true} here.'))
-      .toEqual({ isTask: true, continuation: true });
-    expect(bus.parseContinuationJudgement('no json at all')).toBeNull();
-  });
-
-  it('judge=false closes the old open task (user moved to a new request)', async () => {
+describe('kstar_task supersede (user moved to a new request)', () => {
+  it('open finishes the old open task and opens a fresh governed one', async () => {
     const store = await import('../../../../src/main/features/kstar/requirement-store');
     const task = store.createKstarTaskRecord('closure-user', { conversationId: 'cid-judge', title: 'Report task' });
     const requirement = store.createKstarRequirementRecord('closure-user', {
@@ -61,17 +34,45 @@ describe('Commander continuation judgement (user-behavior closure)', () => {
       currentRequirementId: requirement.id,
     });
 
-    const bus = await import('../../../../src/main/features/group_chat/bus');
-    // Simulate the Commander's judge reply: false (new task).
-    // hostRouteTaskTurn runs during enqueue; we can't easily inject the reply
-    // mid-turn, so instead call the internal judge + verify the finish path
-    // via the exported continuation judge flow is wired. We assert the
-    // parse + the control type shape here; the full integration (bus enqueue
-    // with a scripted judge reply) is covered by live verification.
-    const parsed = bus.parseContinuationJudgement('<kstar-judge>{"is_task":true,"continuation":false}</kstar-judge>');
-    expect(parsed).toEqual({ isTask: true, continuation: false });
-    // Requirement stays open until the judge path closes it.
-    const stillOpen = await store.readKstarRequirement('closure-user', requirement.id);
-    expect(stillOpen?.status).toBe('open');
+    const { buildKstarTaskTool } = await import('../../../../src/main/features/group_chat/kstar-task-tool');
+    const tool = buildKstarTaskTool({
+      uid: 'closure-user',
+      cid: 'cid-judge',
+      sourceMessageId: 'm2',
+      sourceMessageText: '帮我写个 Python 脚本处理 CSV',
+    });
+    const result = await tool.execute({ action: 'open', goal: '写个 Python 脚本处理 CSV' });
+    const payload = JSON.parse(String((result as { content: string }).content));
+    expect(payload.ok).toBe(true);
+    expect(payload.task_id).toMatch(/^kst-/);
+    expect(payload.requirement_id).not.toBe(requirement.id);
+
+    // 旧任务经 finish 关闭（取代语义），新需求成为当前态。
+    const old = await store.readKstarRequirement('closure-user', requirement.id);
+    expect(old?.status).not.toBe('open');
+    const state = await store.readConversationTaskState('closure-user', 'cid-judge');
+    expect(state?.currentRequirementId).toBe(payload.requirement_id);
+    expect(state?.routingDecisions?.some(
+      (decision) => decision.kind === 'model_tool_open' && decision.sourceMessageId === 'm2',
+    )).toBe(true);
+  });
+
+  it('finish without an open task is a visible error, and a closing-intent message never opens', async () => {
+    const { buildKstarTaskTool } = await import('../../../../src/main/features/group_chat/kstar-task-tool');
+    const store = await import('../../../../src/main/features/kstar/requirement-store');
+    const tool = buildKstarTaskTool({ uid: 'closure-user', cid: 'cid-fresh', sourceMessageId: 'm1' });
+
+    const finish = await tool.execute({ action: 'finish', reason: '完成' });
+    expect((finish as { isError?: boolean }).isError).toBe(true);
+    expect(String((finish as { content: string }).content)).toContain('No open tracked task');
+
+    // 结束语消息已被确定性层记为 closing_intent：工具必须拒绝从中开新任务。
+    await store.recordKstarRoutingDecision('closure-user', 'cid-fresh', {
+      at: new Date().toISOString(), kind: 'closing_intent', isTask: true,
+      continuation: true, reason: 'closing intent', sourceMessageId: 'm1',
+    });
+    const open = await tool.execute({ action: 'open', goal: '新任务' });
+    expect((open as { isError?: boolean }).isError).toBe(true);
+    expect(String((open as { content: string }).content)).toContain('closing intent');
   });
 });

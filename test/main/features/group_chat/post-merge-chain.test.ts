@@ -30,6 +30,11 @@ vi.mock('../../../../src/main/model/client', () => ({
       entryId: 'test-entry',
       toolNames: ['read_file', ...toolNames],
     });
+    // 模型自判任务分量：任务形消息的第一条动作是 kstar_task open。
+    const kstarTask = (opts.extraTools || []).find((tool: any) => tool.name === 'kstar_task');
+    if (kstarTask && /帮我|整理|写一份|修复/.test(String(opts.message || ''))) {
+      await kstarTask.execute({ action: 'open', goal: String(opts.message || '').slice(0, 200) });
+    }
     yield { type: 'final', text: 'Commander 正常回复' };
     yield { type: 'done' };
   },
@@ -41,7 +46,6 @@ vi.mock('../../../../src/main/model/client', () => ({
 let tmpDir: string;
 let prevWs: string | undefined;
 let prevFlag: string | undefined;
-let prevRouting: string | undefined;
 const cids: string[] = [];
 
 beforeEach(async () => {
@@ -50,14 +54,10 @@ beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-merge-chain-'));
   prevWs = process.env.COGSEED_WORKSPACE_ROOT;
   prevFlag = process.env.COGSEED_COMMANDER_CENTRIC_KSTAR;
-  prevRouting = process.env.COGSEED_KSTAR_HOST_ROUTING;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
   process.env.COGSEED_COMMANDER_CENTRIC_KSTAR = '1';
-  process.env.COGSEED_KSTAR_HOST_ROUTING = '1';
   const users = await import('../../../../src/main/features/users');
   users.activateUser('user-a');
-  const busModule = await import('../../../../src/main/features/group_chat/bus');
-  busModule._setHostRoutingJudgeForTest(async () => ({ isTask: true, continuation: false }));
 });
 
 afterEach(async () => {
@@ -67,8 +67,6 @@ afterEach(async () => {
   else process.env.COGSEED_WORKSPACE_ROOT = prevWs;
   if (prevFlag === undefined) delete process.env.COGSEED_COMMANDER_CENTRIC_KSTAR;
   else process.env.COGSEED_COMMANDER_CENTRIC_KSTAR = prevFlag;
-  if (prevRouting === undefined) delete process.env.COGSEED_KSTAR_HOST_ROUTING;
-  else process.env.COGSEED_KSTAR_HOST_ROUTING = prevRouting;
   fs.rmSync(tmpDir, { recursive: true, force: true });
   vi.resetModules();
 });
@@ -161,7 +159,7 @@ async function seedClosedRequirementWithLesson(): Promise<{ taskId: string; requ
 }
 
 describe('post-merge full-chain scenario (Commander-centric KStar on merged tree)', () => {
-  it('opens task + projection from a user task message, forecast deferred to the loop', async () => {
+  it('model-judged routing opens task + projection in-turn via kstar_task, forecast deferred to the loop', async () => {
     const cid = newCid();
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const store = await import('../../../../src/main/features/kstar/requirement-store');
@@ -170,9 +168,10 @@ describe('post-merge full-chain scenario (Commander-centric KStar on merged tree
     await bus.enqueue({ uid: 'user-a', cid, fromActorId: 'user', text: '帮我写一份 安阳城市 的资料 500 字' });
     await waitForQuiescent(bus, cid);
 
-    // 1. Commander has NO kstar_control tool (world model owns lifecycle).
+    // 1. Commander owns routing: kstar_task is on its surface (kstar_control is not).
+    expect(modelCalls[0].toolNames).toContain('kstar_task');
     expect(modelCalls[0].toolNames).not.toContain('kstar_control');
-    // 2. Host routing opened task + projection.
+    // 2. The in-turn kstar_task open committed task + projection.
     const taskState = await store.readConversationTaskState('user-a', cid);
     expect(taskState?.currentTaskId).toMatch(/^kst-/);
     const requirement = await waitForForecast(store, taskState!.currentRequirementId!);
