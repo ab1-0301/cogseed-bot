@@ -90,7 +90,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
       'src/main/model/core-agent/runner.ts',
     ],
     markers: ['getRoleProfileForRuntime', 'formatRoleProfileForSystemPrompt', 'loadPoDocSync'],
-    migration: '阶段 4：明确为模板 schema，值从本体引用',
+    migration: '阶段 4 代码就绪：模板为 schema，空字段值来自本体 personal assertion；模板已有值保留',
   },
   {
     id: 'metacognition_reflection',
