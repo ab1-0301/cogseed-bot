@@ -146,7 +146,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
   { name: 'ontology_projection_apply', group: 'recall', summary: 'Project one confirmed meeting_record.v1 JSON file from the visible workspace into the ontology graph; idempotent, archives instead of deleting, links people/projects/series only by given entity ids.' },
   { name: 'list_ontology_graph', group: 'recall', summary: 'Read saved ontology categories, entities, properties, source references, and explicit relations; supports domain and keyword filters.' },
   { name: 'search_ability_assets', group: 'recall', summary: 'Semantic search over the user\'s ability asset pool (沉淀的可复用经验/规则/模板/方法；全量只读，含所有空间与全局资产).' },
-  { name: 'ontology_query', group: 'recall', summary: 'Navigate governed ability-asset relations with bounded hops and return auditable evidence paths.' },
+  { name: 'ontology_query', group: 'recall', summary: 'Navigate ontology record relations with bounded hops and return auditable evidence paths.' },
   // 个人字段读取与缺口检查；缺失字段在当前对话中补充。
   { name: 'personal_fields_check', group: 'recall', summary: 'Read which cognition slots a task type needs across three axes (personal fields / ontology facts and rules / method assets), which are bound, and which are missing (pack: weekly_report). Ask the user in the conversation for the missing ones.' },
   { name: 'transcript_corrections_query', group: 'recall', summary: 'Read confirmed conversation/ontology-scene transcript corrections and canonical names before revising a transcript; exclude uncertain identities.' },
@@ -157,9 +157,11 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
   // asset-service 的写函数与 <uid> 数据域，不碰 shell/文件系统），也不受
   // ownerAgent 限：主会话与 group_chat 各 actor 都能用（与 search_ability_assets 同）。
   // 顺序按"最常用优先"：先看全貌、再取正文，然后才是改动类动作。
+  // 主会话已在 runner 侧停挂这些旧读工具（知识正文走本体查询或 SKILL.md）；
+  // 目录行保留给兼容调用与既有测试，不代表主模型仍可见。
   { name: 'list_ability_assets', group: 'recall', summary: 'Page through EVERY ability asset the user owns (title/type/status/tags + total), with optional type/status/space filters — deliberately not capped by the UI catalog page size.' },
   { name: 'read_ability_asset', group: 'recall', summary: 'Read one ability asset by id in ≤2000-character chunks (use `chunk` to continue); paused/archived bodies are readable with status, while deleted/purged/revoked or source-invalid assets report state without body.' },
-  { name: 'report_ability_asset_usage', group: 'recall', summary: 'Report adoption of one supplied asset version with an exact final-output excerpt; the host verifies the persisted message before recording adoption, never effectiveness.' },
+  { name: 'report_ability_asset_usage', group: 'recall', summary: 'Report adoption of one supplied cognition version with an exact final-output excerpt; the host verifies the persisted message before recording adoption, never effectiveness.' },
   { name: 'list_asset_change_proposals', group: 'recall', summary: 'List AI-proposed asset changes still awaiting the user (approval cards): proposed values, current values, reason, state — read-only, because only the user may confirm/reject.' },
   { name: 'create_cognition', group: 'recall', summary: 'Create user-requested durable cognition, ontology records or a joint shared rule through one complete host confirmation and the governed storage pipeline; returns actual saved IDs and receipt.' },
   { name: 'edit_cognition', group: 'recall', summary: 'Edit an existing user-named cognition or ontology record, or merge/split named cognitions with complete outputs and archive the originals, preserving source/access boundaries, reviewed user intent and shared rule bodies in one commit; AI rewrites require one complete preview confirmation.' },

@@ -853,8 +853,9 @@ describe('confirmed Recall projection prompt injection', () => {
       expect(orderPointers).toBeLessThan(orderProfile);
       // 内层标签原样保留（既有模型面契约不变）。
       expect(merged).toContain('<durable-profile-memory>');
-      // 判断 7：知识正文不预注入，指针区声明取正文的环内工具。
-      expect(merged).toContain('read it with cognition_ontology_query or search_ability_assets');
+      // 判断 7：知识正文不预注入，指针区声明本体查询与 SKILL.md 读取。
+      expect(merged).toContain('read ontology records with cognition_ontology_query');
+      expect(merged).toContain('SKILL.md mechanism');
       // 统一导语只出现一次。
       expect(merged.match(/<asset-context>/g)).toHaveLength(1);
       // 空子区整体省略——不留空标题。

@@ -134,7 +134,7 @@ export async function listCrossSessionMemoryAssets(
     const assets = await filterRecallAssetsForAgentRead(userId, candidates, context);
     const entries = assets.slice(0, LIST_MAX).map(matchLine);
     if (assets.length > LIST_MAX) {
-      entries.push(`${assets.length - LIST_MAX} more personal assets are available through list_ability_assets.`);
+      entries.push(`${assets.length - LIST_MAX} more personal assets are available through cognition_ontology_query.`);
     }
     return result(true, entries);
   } catch (error) {
@@ -178,7 +178,7 @@ function actionForTextLookup(
   if (lookup.unavailableMatch) {
     return {
       handled: true,
-      result: result(false, [], 'A matching personal cognition asset belongs to a different memory scope. Review the item in My Cognition before changing it.'),
+      result: result(false, [], 'A matching personal cognition asset belongs to a different memory scope. Review the item in the ontology page before changing it.'),
     };
   }
   if (!lookup.assets.length) return { handled: false };
@@ -186,7 +186,7 @@ function actionForTextLookup(
   return {
     handled: true,
     result: result(false, lookup.assets.map((asset) => `[asset:${asset.id}] ${asset.title || '(untitled)'}`),
-      'This text matches multiple personal assets. Use list_ability_assets and choose one asset by id before changing it.'),
+      'This text matches multiple personal assets. Use cognition_ontology_query and choose one record by id before changing it.'),
   };
 }
 

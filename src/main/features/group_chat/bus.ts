@@ -12686,11 +12686,11 @@ async function buildCommanderExtraTools(
   tools.push({
     name: "attach_assets_to_task",
     description: [
-      "Attach reusable ability assets to THIS task so they keep applying to its later turns and to delegated work.",
-      "Use it after consulting the asset catalog (search_ability_assets) when the task genuinely needs specific assets.",
-      "The host's own preloaded selection stays unchanged; this only ADDS assets for the current task.",
+      "Attach ontology knowledge records to THIS task so they keep applying to its later turns and to delegated work.",
+      "Use it after cognition_ontology_query when the task genuinely needs specific ontology records or task-confirmed knowledge pointers.",
+      "The host's own preloaded selection stays unchanged; this only ADDS records for the current task.",
       "The user sees a card in the conversation and can revoke the whole attachment with one click — so keep the set small and justified.",
-      "At most 6 assets per call.",
+      "At most 6 records per call.",
     ].join(" "),
     executionMode: "parallel",
     inputSchema: {
@@ -12699,7 +12699,7 @@ async function buildCommanderExtraTools(
         assetIds: {
           type: "array",
           items: { type: "string" },
-          description: "Ability asset ids (from search_ability_assets: catalog / full-text results).",
+          description: "Ontology object ids (from cognition_ontology_query or task-confirmed knowledge pointers).",
         },
         reason: {
           type: "string",

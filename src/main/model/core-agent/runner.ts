@@ -23,7 +23,6 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { getWorkspacePathReadOnly } from '../../features/user_workspace';
 import { getLocalExecMode } from '../../features/permissions';
-import { cognitionAbilityAssetsRetired } from '../../features/cognition_bridge';
 
 import {
   pickChatEntryGroup,
@@ -79,7 +78,6 @@ import { createKbTools } from './kb-tools';
 import { createTranscriptGlossaryTools } from './transcript-glossary-tools';
 import { createRecallToolSuite } from './recall-tools';
 import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontology-answer-validation';
-import { createAssetStewardTools } from './asset-steward-tools';
 import { createCognitionEditTools } from './cognition-edit-tools';
 import { createCognitionCreateTools } from './cognition-create-tools';
 import { createPersonalOntologyTools } from './personal-ontology-tools';
@@ -1087,11 +1085,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     })
     : [];
 
-  // Recall ability-asset tools (search_ability_assets: 目录 / 取正文 / 语义检索).
-  // Read-only, no localExec required. Injected for every main conv + group_chat
-  // actor so the LLM can actively consult the authorized global asset pool.
-  // 模型自己取用的资产要写 agent_read 注入回执
-  // 与使用流水（turnId），并以当前消息文本做适用/禁用场景匹配（taskText）。
+  // Recall tool suite: ontology relation navigator + KSTAR adoption report.
+  // Knowledge bodies are read through cognition_ontology_query or SKILL.md.
   const recallRoleId = params.roleId
     || (uid && params.spaceId ? await readSpacePrimaryTemplateId(uid, params.spaceId) : undefined);
   // A trusted reception turn gets none of the receiver-private read lanes below
@@ -1100,6 +1095,9 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // every other private read surface is closed here and again by name below.
   const recallToolSuite = uid && !params.disableTools && !receptionMode ? createRecallToolSuite({
     userId: uid,
+    // Main conversation reads knowledge through ontology/SKILL only; the
+    // legacy asset reader remains available to other callers/tests.
+    includeLegacyAssetSearch: false,
     ...(params.onAssetUsageClaim ? { onAssetUsageClaim: params.onAssetUsageClaim } : {}),
     ...(params.suppliedAbilityAssets ? { suppliedAbilityAssets: params.suppliedAbilityAssets } : {}),
     ...(agentId ? { agentId } : {}),
@@ -1114,30 +1112,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.recallAnswerEvidence ? { initialEvidence: params.recallAnswerEvidence } : {}),
   }) : undefined;
   const recallTools = recallToolSuite?.tools || [];
-
-  // 资产管家工具：全量浏览、读全文、按用户指令改动。
-  // 与 search_ability_assets 分开：那是任务执行期的取用（写 agent_read 回执与
-  // 使用流水），这是管理视角（看全貌、改内容），读也不该记成"任务用了它"。
-  // 同样注入给主会话与 group_chat 各 actor，且**不进只读白名单**（见下）。
-  const assetStewardTools = uid && !params.disableTools && !receptionMode ? createAssetStewardTools({
-    userId: uid,
-    // 两家迁移后旧资产库只读：旧库写工具不再挂载（读/浏览保留到 A2 删除）。
-    readOnly: (() => {
-      try {
-        return cognitionAbilityAssetsRetired(uid);
-      } catch {
-        return false;
-      }
-    })(),
-    ...(agentId ? { agentId } : {}),
-    ...(params.projectId ? { projectId: params.projectId } : {}),
-    ...(params.turnId ? { turnId: params.turnId } : {}),
-    ...(params.cid ? { cid: params.cid } : {}),
-    ...(params.spaceId ? { spaceId: params.spaceId } : {}),
-    ...(params.userMessage ? { taskText: params.userMessage } : {}),
-    sourceMessageFromUser: params.sourceMessageFromUser === true,
-    sourceMessageId: params.sourceMessageId,
-  }) : [];
 
   // Legacy personal-ontology template field lookup. Task ontology reads use the
   // scope-filtered cognition_ontology_query registered with cognition-kernel tools.
@@ -1414,7 +1388,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...kbTools,
     ...transcriptGlossaryTools,
     ...recallTools,
-    ...assetStewardTools,
     ...(uid && !params.disableTools && !receptionMode ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,

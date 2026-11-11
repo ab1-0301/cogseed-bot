@@ -155,13 +155,13 @@ const ASSET_CONTEXT_PREAMBLE_LINES = [
 
 /** 纯组合：把指针块与画像块合成单一 <asset-context>（空子区省略，全空得空串）。
  *  判断 7：知识正文不预注入——指针只是宿主为任务确认过的选择，正文由模型
- *  思考后用环内工具（ontology_task_query / search_ability_assets）读取。 */
+ *  思考后用环内工具（cognition_ontology_query；技能走原有 SKILL.md）读取。 */
 export function composeAssetContextBlock(parts: { pointers?: string; profile?: string }): string {
   const sections: string[] = [];
   if (parts.pointers) {
     sections.push([
       '### Task-confirmed knowledge pointers',
-      'The host confirmed this knowledge for the current task. Full text is NOT included here: read it with cognition_ontology_query or search_ability_assets before relying on it.',
+      'The host confirmed this knowledge for the current task. Full text is NOT included here: read ontology records with cognition_ontology_query (recordId or topic); read SKILL pointers through the original SKILL.md mechanism before relying on them.',
       parts.pointers,
     ].join('\n'));
   }
