@@ -69,7 +69,7 @@ function isAlreadyClosedMessage(message: string): boolean {
 }
 
 /** 目标本身要求一个可验证的写动作（删除/创建/修改/转 SKILL 等）。 */
-const WRITE_GOAL_RE = /(删除|删掉|移除|创建|新建|建立|修改|改写|更新|写入|保存|编写|撰写|写|生成.*(?:文件|文档|报告|表格|PPT|PDF|图片|代码|产物)|产出.*(?:文件|文档|报告|表格|PPT|PDF|图片|代码|产物)|导出|落盘|转换|迁移|重命名|归档|安装|卸载|改成|改为|转为|转成)/i;
+const WRITE_GOAL_RE = /(删除|删掉|移除|创建|新建|建立|修改|改写|更新|写入|保存|编写|撰写|写.*(?:周报|报告|文档|文件|代码|表格|PPT|PDF|图片|数据|内容|产物)|生成.*(?:文件|文档|报告|表格|PPT|PDF|图片|代码|产物)|产出.*(?:文件|文档|报告|表格|PPT|PDF|图片|代码|产物)|导出|落盘|转换|迁移|重命名|归档|安装|卸载|改成|改为|转为|转成)/i;
 /** 证据里出现正向写回执或产物文件路径。 */
 const WRITE_EVIDENCE_RE = /(已写入|已删除|已创建|已修改|已更新|已生成|已落盘|已导出|已转换|已归档|已保存|File written|written to|applied|updated|deleted|created|saved)/i;
 const WRITE_FILE_EVIDENCE_RE = /(?:^|\s)(?:\/|[A-Za-z]:\\)[^\s]+\.(?:md|markdown|pdf|docx|pptx|xlsx|csv|txt|json|html?)(?:\s|$)/i;
@@ -131,6 +131,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
       'Call action "open" (with a one-line goal) when this turn must deliver a verifiable/persistent result: research, reports, code changes, durable deliverables. Do not open for transient answers, greetings, quick questions or small talk.',
       'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done or abandoned. Any text you stream before finish returns is working trace, not the delivered reply. While the task is open, keep assistant text to short progress notes: the host stops a long premature answer, so do not write the deliverable before finish.',
       'For "finish", cite acceptance evidence in "evidence": produced file paths, checks that passed, or the user\'s explicit confirmation. Without evidence the task closes as UNVERIFIED (not completed) and awaits user review.',
+      'If the goal requires a write (delete/create/edit/convert/SKILL) and the evidence only proves investigation or says nothing was changed, finish records waiting_confirmation, not completed; the final reply must ask the user to confirm and must not claim the change was made.',
       'After finish returns, the host opens one tool-free delivery round: write the complete final reply there, standing on its own — never refer to earlier notes as "above". The host rejects a closing-only reply when substantial working text preceded finish, so restate the deliverable itself.',
       'If finish returns a failure, the tracked task remains open (persistence failures are retried inside the tool): say closing failed and the task remains open — never claim it is closed. If finish finds no open task, it was already closed: say so; do not claim this call closed it.',
       'Do NOT call it to CONTINUE an open task (just do the work); a continuing topic is not a new result.',
