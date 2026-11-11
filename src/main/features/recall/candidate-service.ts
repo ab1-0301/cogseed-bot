@@ -1,4 +1,4 @@
-import { withCognitionCommitLifetime, assertCognitionCommitActive } from '../cognition_kernel/store';
+import { withCognitionCommitLifetime, assertCognitionCommitActive, loadCognitionStoreSync } from '../cognition_kernel/store';
 import { withCognitionTransition } from '../cognition_bridge';
 import { t } from '../../i18n';
 import { purgedOrganizationRecord } from './organization-content-lifecycle';
@@ -3175,11 +3175,78 @@ export function recoverRecallCandidatePromotion(userId: string, candidateId: str
   return withRecallCandidatePromotionLock(userId, () => recoverCommittedCandidatePromotion(userId, candidateId));
 }
 
+/** 两家模型（2026-11-11 拍板）：template/skill_method 候选确认时改道进 SKILL 家，
+ *  不再走 ability-assets（迁移后只读）。返回的 asset 是只读投影——落盘正文在
+ *  技能包目录，本体只存 reference 指针。 */
+async function promoteSkillDomainCandidate(
+  userId: string,
+  candidate: RecallCandidateRecord,
+): Promise<RecallCandidatePromotionResult> {
+  const { writeSkillFromCandidate } = await import('../cognition/skill-formation');
+  const formed = await writeSkillFromCandidate(userId, candidate);
+  const targetRef = `recall_candidate:${candidate.id}`;
+  const decisionId = candidate.reviewDecisionId
+    ?? (await listReviewDecisions(userId, targetRef)).find((row) => row.idempotency_key === `skill-formation-${candidate.id}`)?.decision_id
+    ?? `rd_${genId12()}`;
+  const existingDecision = (await listReviewDecisions(userId, targetRef)).find((row) => row.decision_id === decisionId);
+  const decision = existingDecision ?? await writeReviewDecision(userId, {
+    targetRef,
+    decisionId,
+    decisionType: 'accept',
+    decision: 'confirm_skill_formation',
+    actor: 'user',
+    scope: candidate.suggestedScope,
+    idempotencyKey: `skill-formation-${candidate.id}`,
+  });
+  const row = await updateRecallJsonRecord(userId, 'candidates', candidate.id, (current) => {
+    if (!current) throw recallCandidateError('recall_candidate_not_found', 'recall candidate not found');
+    const saved = asCandidate(current);
+    if (saved.status === 'confirmed' || saved.status === 'integrated') return saved;
+    return { ...saved, status: 'confirmed' as const, promotedAssetId: formed.skillId, reviewDecisionId: decisionId, updatedAt: new Date().toISOString() };
+  });
+  const saved = asCandidate(row);
+  const now = new Date().toISOString();
+  const asset = {
+    schemaVersion: 2, ownerId: userId, id: formed.skillId, candidateId: candidate.id,
+    type: candidate.suggestedType, title: candidate.summary, statement: candidate.judgment,
+    evidenceRefs: candidate.evidenceRefs,
+    ...(candidate.applicableWhen?.length ? { applicableWhen: candidate.applicableWhen } : {}),
+    ...(candidate.forbiddenWhen?.length ? { forbiddenWhen: candidate.forbiddenWhen } : {}),
+    scope: candidate.suggestedScope, status: 'active', lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud',
+    version: '1', activeVersion: '1', createdAt: now, updatedAt: now,
+  } as unknown as RecallAbilityAssetRecord;
+  return {
+    candidate: saved,
+    asset,
+    decision,
+    receipt: {
+      assetId: formed.skillId, assetType: candidate.suggestedType, version: '1',
+      lifecycleStatus: 'user_confirmed_unverified', scope: candidate.suggestedScope,
+      sourceRefs: candidate.sourceRefs, reviewDecisionId: decisionId,
+    },
+  };
+}
+
 export async function promoteRecallCandidate(
   userId: string,
   candidateId: string,
   options: PromoteRecallCandidateOptions & AbilityAssetRelationContract = {},
 ): Promise<RecallCandidatePromotionResult> {
+  // SKILL 家改道（仅两家迁移生效后）：迁移前 ability-assets 仍可写、旧行为不变；
+  // 迁移后 template/skill_method 候选确认改写技能包（夜间 system 角色不放行，
+  // SKILL 正文人工门恒 confirm）。
+  {
+    const migrated = loadCognitionStoreSync(userId).compatibility?.twoHomes !== undefined;
+    const preliminary = migrated ? await readRecallCandidate(userId, candidateId).catch(() => undefined) : undefined;
+    if (preliminary
+      && (preliminary.suggestedType === 'template' || preliminary.suggestedType === 'skill_method')
+      && preliminary.proposalTarget !== 'ontology') {
+      if (options.actor === 'system') {
+        throw recallCandidateError('skill_candidate_requires_user_confirmation', 'SKILL 正文结晶需人工确认，夜间不自动写入');
+      }
+      return promoteSkillDomainCandidate(userId, preliminary);
+    }
+  }
   if (options.actor === 'system') {
     // Repair an existing commit without granting new work or spending model
     // calls after opt-out. Fresh semantic assessment happens before the grant

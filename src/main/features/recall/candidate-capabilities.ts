@@ -429,6 +429,7 @@ export const RECALL_CANDIDATE_NOT_PROMOTABLE_ERROR_CODE = 'recall_candidate_not_
  * 弹给用户；一旦有人改措辞，UI 文案还会跟着散掉。
  */
 export type RecallCandidateErrorCode =
+  | 'skill_candidate_requires_user_confirmation'
   | 'recall_candidate_not_found'
   | 'recall_candidate_duplicate'
   | 'recall_candidate_handoff_incomplete'
