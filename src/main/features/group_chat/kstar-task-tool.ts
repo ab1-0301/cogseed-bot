@@ -253,6 +253,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           finalizeWithPrompt: [
             'KSTAR loop closed. No more tool calls are available.',
             'Write the final reply to the user now: one complete, self-contained answer that includes the deliverable itself.',
+            'Reuse any working notes you already streamed as source material, but restate the full content here.',
             'Text streamed before the close was working trace and is not shown as the reply; never refer to it as "above" or ask the user to look back at it.',
           ].join(' '),
         };
