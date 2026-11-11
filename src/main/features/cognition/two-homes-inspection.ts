@@ -9,7 +9,6 @@ import { createHash } from 'node:crypto';
 import { userCognitionDir, userSkillsDir } from '../../paths';
 import { nowIso, safeId, writeTextAtomicSync } from '../../storage';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
-import { cognitionAbilityAssetsRetired } from '../cognition_bridge';
 import { resolveHome } from '../cognition_kernel/home-aliases';
 import { SKILL_REFERENCE_PREFIX } from '../cognition/skill-home';
 
@@ -201,44 +200,6 @@ export async function inspectTwoHomes(
     result.errors.push(`inspection report write failed: ${(error as Error).message}`);
   }
 
-  if (options.createCandidates !== false && openRows.length && !cognitionAbilityAssetsRetired(userId)) {
-    // 修正建议必须进候选池才可能被确认与结晶：只写一份 JSON 等于发现了问题
-    // 却没有任何可执行出口。统一走单入口（受控准入 + 授权门）。
-    try {
-      const { submitCognitionCandidate } = await import('./candidate-submission');
-      const { normalizeCognitionSourceRefsForWrite } = await import('../recall/source-service');
-      const refs = normalizeCognitionSourceRefsForWrite([
-        { kind: 'ontology', id: 'two-homes-inspection', title: '两家一致性巡检' },
-      ]);
-      for (const row of openRows) {
-        if (options.signal?.aborted) break;
-        try {
-          const saved = await submitCognitionCandidate(userId, {
-            rawStatement: true,
-            judgment: `${row.summary}\n${row.detail}`.slice(0, 2_000),
-            value: '修正两家知识的一致性、指针与血缘，避免后续读到失效或重复内容。',
-            summary: row.summary.slice(0, 200),
-            suggestedType: 'cognition',
-            suggestedScope: 'general',
-            suggestedAction: 'create',
-            // 巡检属于结构性修正：一律人工确认，不给夜间自动晋升开口子。
-            risk: 'medium',
-            captureKey: `two-homes-inspection-${row.id}`,
-            inspectionProvenance: {
-              kind: 'two_homes_inspection', schemaVersion: 1, ownerId: userId,
-              issueKey: row.key, issueId: row.id, generatedAt: at,
-            },
-            sourceRefs: refs,
-            evidenceRefs: refs,
-          });
-          result.candidates.push(saved.id);
-        } catch (error) {
-          result.errors.push(`inspection candidate ${row.id}: ${(error as Error).message}`);
-        }
-      }
-    } catch (error) {
-      result.errors.push(`inspection candidate submission unavailable: ${(error as Error).message}`);
-    }
-  }
+  // 旧资产生产契约已下线：巡检只报告，不再生成 cognition/joint 修正候选。
   return result;
 }

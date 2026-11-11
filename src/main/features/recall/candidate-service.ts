@@ -121,7 +121,7 @@ export {
   TWO_HOMES_TARGET_RETIRED_CODE,
   type RecallCandidateProductionTarget,
 } from './production-target';
-import { assertProductionCandidateTarget, TWO_HOMES_TARGET_RETIRED_CODE } from './production-target';
+import { TWO_HOMES_TARGET_RETIRED_CODE } from './production-target';
 
 const DEFAULT_CANDIDATE_TTL_MS = 90 * 24 * 60 * 60 * 1_000;
 /** Legacy aggregate markers stay on disk for audit; the boot runner below
@@ -1724,13 +1724,14 @@ export async function readRecallCandidate(userId: string, candidateId: string): 
   return withOldContentPlanProjection(userId, asCandidate(record));
 }
 
+/** 内层历史/测试写入入口。生产候选必须经 submitCognitionCandidate
+ *  或已收口的专用生产者；新调用必须在 legacy-asset-contract 守卫中登记。 */
 export async function saveRecallCandidate(userId: string, input: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
   const kstarAdmitted = input.admittedKstarCrystallization !== undefined
     && input.learningProvenance?.episodeId === input.admittedKstarCrystallization.episodeId;
   if (input.manual === true || ((input.learningSignal !== undefined || input.learningProvenance !== undefined) && !kstarAdmitted)) {
     throw new Error('retired candidate producer cannot create a nightly suggestion');
   }
-  assertProductionCandidateTarget(userId, input.proposalTarget);
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
   else if (input.stockOrganizationProvenance) await verifyStockOrganizationCandidate(userId, input, { newWrite: true });
   else if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });

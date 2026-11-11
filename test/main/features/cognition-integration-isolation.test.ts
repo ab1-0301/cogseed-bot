@@ -22,7 +22,7 @@ describe('KSTAR 进入普通认知的唯一通道', () => {
 
   it('直接绕过生产桥写共同候选也被阻止', async () => {
     const { submitCognitionCandidate } = await import('../../../src/main/features/cognition/candidate-submission');
-    await expect(submitCognitionCandidate('u1', { sourceRefs: [{ kind: 'execution', id: 'kse-legacy' }] } as never))
+    await expect(submitCognitionCandidate('u1', { proposalTarget: 'skill', sourceRefs: [{ kind: 'execution', id: 'kse-legacy' }] } as never))
       .rejects.toThrow('controlled crystallization admission');
   });
 });

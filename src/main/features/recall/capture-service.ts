@@ -72,7 +72,7 @@ import {
 } from './candidate-service';
 import { submitCognitionCandidate } from '../cognition/candidate-submission';
 import { isProductionCandidateTarget } from './production-target';
-import { cognitionAbilityAssetsRetired, withCognitionTransition } from '../cognition_bridge';
+import { withCognitionTransition } from '../cognition_bridge';
 import { recallJsonRecordPath } from './paths';
 import { notifyCognitionWrite } from './store-events';
 import type { CognitionSourceRef } from './source-service';
@@ -789,12 +789,17 @@ export function parseRecallCaptureResult(raw: string, validLabels: Set<string>):
       // 继续交付——与 legacy 分支同口径；身份/依赖校验仍在批次层整批拒绝。
       const versionedCandidates: ParsedCandidate[] = [];
       for (const proposal of envelope.proposals) {
+        if (!isProductionCandidateTarget(proposal.target)) {
+          log.warn('recall capture proposal target retired', { target: proposal.target });
+          continue;
+        }
         const body = proposal.target === 'ontology'
           ? { ...proposal.explanation, judgment: proposal.explanation.description, suggestedAction: 'create' }
           : proposal.cognition;
         try {
+          const ontologyChanges = 'ontologyChanges' in proposal ? proposal.ontologyChanges : undefined;
           const candidate = parseOneCandidate({ ...body,
-            ...(proposal.target !== 'cognition' ? { ontologyChanges: proposal.ontologyChanges } : {}) }, validLabels);
+            ...(ontologyChanges ? { ontologyChanges } : {}) }, validLabels);
           versionedCandidates.push({ ...candidate, proposalTarget: proposal.target, formationProposalId: proposal.id });
         } catch (error) {
           if (!(error instanceof CaptureFailure)) throw error;
@@ -926,8 +931,8 @@ function extractionSystemPrompt(): string {
     'Read the entire bounded run before deciding candidates; the first user message provides context only and must not dominate what you extract.',
     'The context summary preserves the whole daily conversation, including later corrections, conditions and unresolved questions. Use it together with the original messages or labeled source excerpts. Never restore a superseded claim. Only form conclusions supported by approvedEvidence; the other material provides context, not approval to extract unrelated topics.',
     'A useful understanding can concern the user, other people, a project, a concept, a relationship, a goal, or a judgment. A useful practice can include a method, ordered steps, a reusable structure, or evaluation criteria. Meaningful experience keeps the relevant situation, observed result, lesson and limits; it is not merely a usage count or a success claim. These are possible contents, not required sections for every item. Propose contentCategory only after reading the complete content; it is browsing metadata independent of storage type and does not decide value or eligibility.',
-    `Return {"proposalVersion":2,"proposals":[...]}, up to ${MAX_MODEL_CANDIDATES} independently decidable groups. Each group has a unique safe ASCII id and target "cognition", "ontology" or "joint". Do not stop after the first three. When nothing durable is supported, return an empty proposals array and a short reason.`,
-    'A cognition group contains cognition:{judgment,value,summary,contentCategory,suggestedScope,suggestedAction,risk,evidence,applicableWhen?,forbiddenWhen?,uncertainty?,targetAssetId?}. A joint group contains the same cognition object plus its own ontologyChanges. An ontology-only group contains explanation:{description,value,summary,suggestedScope,risk,evidence,applicableWhen?,forbiddenWhen?,uncertainty?} plus nonempty ontologyChanges.actions. explanation describes the actual supported change, its future use and limits; it is not cognition and will not become a cognition asset. Do not invent a reusable insight merely to retain a new object or fact. Omit absent optional properties. Each dependent change must be inside the same group; do not use cross-group dependencies.',
+    `Return {"proposalVersion":2,"proposals":[...]}, up to ${MAX_MODEL_CANDIDATES} independently decidable groups. Each group has a unique safe ASCII id and target "ontology". Do not stop after the first three. When nothing durable is supported, return an empty proposals array and a short reason.`,
+    'A group contains explanation:{description,value,summary,suggestedScope,risk,evidence,applicableWhen?,forbiddenWhen?,uncertainty?} plus nonempty ontologyChanges.actions. explanation describes the actual supported change, its future use and limits; it is not a cognition asset. Each dependent change must be inside the same group; do not use cross-group dependencies.',
     'Every candidate must cite at least one approved user message label from newly discovered content. Greetings, status checks, repeated queries and the mere completion or failure of one operation are not candidates. A failed operation may still yield a supported, bounded lesson; preserve that lesson without inventing causes or successful verification.',
     'When newly discovered content qualifies or adopts an earlier statement, include the relevant contextual user labels in the candidate evidence alongside the approved new label. Context with discovery false explains the approved topic and its rule fields but never establishes new value by itself. ontologyChanges.evidence must retain approved new user labels; contextual field citations belong in the source assessment, not in that approval list.',
     'Do not invent a new person or project for each mention, equate people by shared names, infer authority from roles, or widen a project-specific requirement to every project. Preserve exact subjects, time, conditions and uncertainty. Do not claim to have created ontology records or executable skills; this stage only prepares reviewable content.',
@@ -2232,9 +2237,9 @@ async function persistPreparedCaptureCore(userId: string, capture: RecallCapture
         });
         if (capture.status !== 'extracting' || capture.startedAt !== runStartedAt || !sameFormationGeneration(capture, checkpoint)) return capture;
       }
-      if (cognitionAbilityAssetsRetired(userId) && !isProductionCandidateTarget(input.proposalTarget)) {
+      if (!isProductionCandidateTarget(input.proposalTarget)) {
         group.omitted = true;
-        log.info('capture candidate skipped after two-homes retirement', { captureId: id, groupIndex: group.index,
+        log.info('capture candidate skipped: legacy target retired', { captureId: id, groupIndex: group.index,
           proposalTarget: input.proposalTarget ?? 'undefined' });
         continue;
       }

@@ -6,7 +6,6 @@ import { prepareContentOrganization, submitContentOrganization } from './content
 import { resolveRecallCaptureModelCandidates } from './capture-model-selection';
 import { readCognitionSourceBaselines } from './source-catalog';
 import { cognitionSourceBaselineForRef } from './source-baseline';
-import { isContentCategory } from './content-category';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'node:fs/promises';
@@ -335,6 +334,8 @@ function unresolvedActionTarget(
 }
 function prepare(userId: string, job: StockOrganizationJob, draft: StockDraft, options: { preserveLegacyCopy?: boolean } = {}): SaveRecallCandidateInput {
   const unit = job.unit, asset = unit.asset;
+  if (asset) throw new StockJobError('stock_asset_retired',
+    '旧资产已退役：整库整理只处理本体条目，不再生成 cognition/joint 候选', false, false);
   if (unit.sourceIssues?.length) throw new Error('stock source requires review');
   if (draft.outcome !== 'proposal' || (asset && !draft.content) || (!asset && draft.content)) throw new Error('invalid stock result target');
   if (asset && (['value', 'applicableWhen', 'forbiddenWhen'] as const).some(field =>
@@ -386,7 +387,7 @@ function prepare(userId: string, job: StockOrganizationJob, draft: StockDraft, o
     return { ...action, expectedVersion: record.version, sourceLabel: draft.reason.slice(0, 200) };
   });
   const doc = readOntologyDocument(userId);
-  const plan = parseOntologyFormationProposal(doc, job.candidateId, raw, body, new Date().toISOString(), asset ? 'cognition' : 'ontology');
+  const plan = parseOntologyFormationProposal(doc, job.candidateId, raw, body, new Date().toISOString(), 'ontology');
   if (plan?.blockedReasons.length || (!asset && !plan?.actions.length)) {
     const detail = (plan?.blockedReasons || []).map(reason => reason.split(':')[0]).sort().join(',');
     throw new StockJobError('stock_action_invalid', 'stock ontology proposal is not reviewable', false, true, undefined, detail || undefined);
@@ -400,20 +401,16 @@ function prepare(userId: string, job: StockOrganizationJob, draft: StockDraft, o
   if (asset && !plan?.actions.length && fields.every(field => isDeepStrictEqual(draft.content![field], asset[field])))
     throw new Error('stock proposal has no change');
   const checkedAt = new Date().toISOString();
-  return { proposalTarget: asset ? plan?.actions.length ? 'joint' : 'cognition' : 'ontology',
+  return { proposalTarget: 'ontology',
     captureKey: job.id, judgment: body, summary: draft.content?.title || ontologyTitle(unit),
     ...(draft.content?.value !== undefined ? { value: draft.content.value } : {}),
     ...(draft.content?.applicableWhen !== undefined ? { applicableWhen: draft.content.applicableWhen } : {}),
     ...(draft.content?.forbiddenWhen !== undefined ? { forbiddenWhen: draft.content.forbiddenWhen } : {}),
-    evidenceSummary: draft.reason, suggestedType: asset?.type || 'cognition', suggestedScope: asset?.scope || 'general',
-    ...(asset?.scopePolicy ? { scopePolicy: asset.scopePolicy } : {}), ...(asset?.spaceId ? { spaceId: asset.spaceId } : {}),
-    ...(isContentCategory(asset?.contentCategory) ? { contentCategory: asset.contentCategory } : {}),
-    suggestedAction: asset ? 'update' : 'create', risk: 'low', sourceRefs: refs, evidenceRefs: refs,
-    ...(asset ? { targetAssetId: asset.id, targetVersionUsed: unit.activeVersion } : {}),
+    evidenceSummary: draft.reason, suggestedType: 'cognition', suggestedScope: 'general',
+    suggestedAction: 'create', risk: 'low', sourceRefs: refs, evidenceRefs: refs,
     ...(plan ? { ontologyFormation: plan } : {}),
     stockOrganizationProvenance: { kind: 'stock_organization', schemaVersion: 1, ownerId: userId,
       jobId: job.id, unitKey: unit.key, policyVersion: POLICY_VERSION, checkedAt,
-      ...(asset ? { assetId: asset.id, headVersion: unit.headVersion, activeVersion: unit.activeVersion } : {}),
       originalSourceUnrecorded: !refs.length && !unit.legacySourcesResolved } };
 }
 function ontologyTitle(unit: StockOrganizationUnit): string {
@@ -466,6 +463,11 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     }));
   }
   for (const unit of units) {
+    if (unit.asset) {
+      mark(unit.key, 'skipped', 'legacy_asset_retired');
+      progress.checked++;
+      continue;
+    }
     const pending = existingCandidates.find(row => row.proposalTarget === 'ontology' && row.stockOrganizationProvenance?.unitKey === unit.key
       && ['pending_review', 'deferred'].includes(row.status));
     if (pending) { mark(unit.key, 'completed', undefined, pending.id); progress.checked++; progress.proposed++; progress.candidateIds.push(pending.id); continue; }

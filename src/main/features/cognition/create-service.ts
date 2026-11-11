@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { cognitionMessageSourceRef } from '../recall/source-locator';
 import { t } from '../../i18n';
 import { withCognitionCommitLifetime } from '../cognition_kernel/store';
-import { cognitionAbilityAssetsRetired, withCognitionTransition } from '../cognition_bridge';
+import { withCognitionTransition } from '../cognition_bridge';
 import { getConversation } from '../chats';
 import { normalizeAbilityAssetScopePolicy, resolveScopeForAsset, type RecallAbilityAssetScopePolicy } from '../recall/scope-policy';
 import { requireContentCategory, type CognitionContentCategory } from '../recall/content-category';
@@ -177,10 +177,9 @@ async function checkOntologySources(userId: string, raw: unknown): Promise<void>
   await walk(raw);
 }
 async function finish(userId: string, candidate: RecallCandidateRecord, duplicate = false): Promise<CognitionCreateResult> {
-  // 两家迁移后旧资产库只读，cognition/joint 没有落库位置。这一步在任何
-  // 写入之前把原因说清，而不是让底层抛出退役码当作未知失败。
-  if (cognitionAbilityAssetsRetired(userId)
-    && (candidate.proposalTarget === 'cognition' || candidate.proposalTarget === 'joint')) {
+  // 旧资产生产契约已对所有账号下线，cognition/joint 没有落库位置。这一步在
+  // 任何写入之前把原因说清，而不是让底层抛出退役码当作未知失败。
+  if (candidate.proposalTarget === 'cognition' || candidate.proposalTarget === 'joint') {
     fail('invalid_input', 'cognition.create.two_homes_target_retired', { issues: [{
       path: 'target',
       message: '资产库已退役：陈述性知识只能进本体（target=ontology + 完整 ontologyChanges），程序性知识只能进 SKILL（target=skill）。'
@@ -229,9 +228,9 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
   requireCreateIntent(host, input.mode === 'propose');
   const shapeIssues = creationShapeIssues(input);
   if (shapeIssues.length) fail('invalid_input', 'cognition.create.invalid_input', { issues: shapeIssues });
-  // 两家迁移后旧资产库只读：cognition/joint 没有落库位置。在生成候选之前
-  // 就拒绝，避免留下永远无法确认的死候选。
-  if (cognitionAbilityAssetsRetired(userId) && (input.target === 'cognition' || input.target === 'joint'))
+  // 旧资产生产契约已对所有账号下线：cognition/joint 没有落库位置。在生成
+  // 候选之前就拒绝，避免留下永远无法确认的死候选。
+  if (input.target === 'cognition' || input.target === 'joint')
     fail('invalid_input', 'cognition.create.two_homes_target_retired', { issues: [{
       path: 'target',
       message: '资产库已退役：陈述性知识只能进本体（target=ontology + 完整 ontologyChanges），程序性知识只能进 SKILL（target=skill）。'

@@ -67,18 +67,14 @@ function input(proposalTarget?: string) {
 }
 
 describe('两家生产契约', () => {
-  it('退役账号拒绝 cognition/joint/未声明 target 的新候选', async () => {
+  it('所有账号的提交入口都拒绝 cognition/joint/未声明 target', async () => {
     seedRetiredStore();
-    const candidates = await import('../../../../src/main/features/recall/candidate-service');
+    const submission = await import('../../../../src/main/features/cognition/candidate-submission');
     for (const target of ['cognition', 'joint', undefined]) {
-      await expect(candidates.saveRecallCandidate(uid, input(target))).rejects.toMatchObject({
+      await expect(submission.submitCognitionCandidate(uid, input(target) as never)).rejects.toMatchObject({
         code: 'two_homes_target_retired',
       });
     }
-    const submission = await import('../../../../src/main/features/cognition/candidate-submission');
-    await expect(submission.submitCognitionCandidate(uid, input('cognition') as never)).rejects.toMatchObject({
-      code: 'two_homes_target_retired',
-    });
   });
 
   it('退役账号拒绝旧 pending 候选确认，不再走资产晋升', async () => {

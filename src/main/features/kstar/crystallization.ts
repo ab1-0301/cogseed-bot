@@ -8,7 +8,6 @@ import type { KstarAttribution, KstarReviewRecord } from './types';
 import { safeId } from '../../storage';
 import { readKstarEpisode } from './episode-store';
 import { listActionSnapshots } from './action-snapshot';
-import { cognitionAbilityAssetsRetired } from '../cognition_bridge';
 import { submitCognitionCandidate } from '../cognition/candidate-submission';
 import type { RecallCandidateRecord, SaveRecallCandidateInput } from '../recall/candidate-service';
 import type { AbilityAssetType } from '../recall/candidate-service';
@@ -31,7 +30,6 @@ export async function crystallizeKstarLesson(
   userId: string,
   input: CrystallizeKstarLessonInput,
 ): Promise<RecallCandidateRecord> {
-  const retired = cognitionAbilityAssetsRetired(userId);
   const episode = await readKstarEpisode(userId, input.episodeId);
   if (!episode) throw new Error('kstar episode not found');
   if (input.review.episodeId !== episode.id) throw new Error('kstar review episode mismatch');
@@ -45,8 +43,8 @@ export async function crystallizeKstarLesson(
   if (!judgment) throw new Error('empty kstar lesson');
   const suggestedType = suggestedTypeFor(input.review.attribution);
   const skill = suggestedType === 'template' || suggestedType === 'skill_method';
-  if (retired && !skill) {
-    throw Object.assign(new Error('asset storage is retired; this KSTAR lesson needs an ontology proposal'), {
+  if (!skill) {
+    throw Object.assign(new Error('旧资产生产契约已下线：这条 KSTAR lesson 需要本体提案'), {
       code: 'two_homes_target_retired',
     });
   }
@@ -56,7 +54,7 @@ export async function crystallizeKstarLesson(
     value: judgment,
     summary: (input.summary || judgment).slice(0, 200),
     suggestedType,
-    ...(retired && skill ? { proposalTarget: 'skill' as const } : {}),
+    proposalTarget: 'skill',
     suggestedScope: 'general',
     suggestedAction: 'create',
     risk: 'low',

@@ -42,7 +42,7 @@ describe('认知稳定化：真实业务边界', () => {
  it('分类后进入正式候选池，长正文保真，重复提交不新建实验池', async () => {
   const { submitCognitionCandidate } = await import('../../../src/main/features/cognition/candidate-submission');
   const statement = '# 验收模板\n\n' + '准备事项\n'.repeat(200);
-  const input = await prepareNightlyCandidateInput(uid, { judgment: statement, summary: '稳定化测试模板', value: statement, suggestedType: 'template' as const, suggestedScope: 'global', sourceRefs: [], rawStatement: true, captureKey: 'nightly-stable-test' });
+  const input = await prepareNightlyCandidateInput(uid, { judgment: statement, summary: '稳定化测试模板', value: statement, suggestedType: 'template' as const, proposalTarget: 'skill' as const, suggestedScope: 'global', sourceRefs: [], rawStatement: true, captureKey: 'nightly-stable-test' });
   const one = await submitCognitionCandidate(uid, input); const two = await submitCognitionCandidate(uid, input);
   expect(one.id).toBe(two.id); expect(one.judgment).toBe(statement.trim()); expect(one.suggestedType).toBe('template');
   expect(fs.existsSync(path.join(root, uid, 'cloud/cognition/cognition-pool.json'))).toBe(false);

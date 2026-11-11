@@ -15,6 +15,17 @@ export interface NightlyAutomaticApprovalOptions { semanticSupport?: 'check' | '
 export async function evaluateNightlyAutomaticApproval(userId: string, candidate: RecallCandidateRecord, options: NightlyAutomaticApprovalOptions = {}): Promise<AutomaticCandidateReview> {
   options.signal?.throwIfAborted();
   const settings = await readRecallCaptureSettings(userId);
+  if (candidate.proposalTarget !== 'ontology') {
+    return {
+      policyVersion: 1,
+      eligible: false,
+      reasons: [candidate.proposalTarget === 'skill'
+        ? 'skill_requires_user_confirmation'
+        : 'two_homes_target_retired'],
+      checkedAt: new Date().toISOString(),
+      policyEpoch: settings.autoApprovalEpoch,
+    };
+  }
   const reasons: string[] = [];
   const capture = candidate.captureProvenance
     ? await readRecallJsonRecord(userId, 'captures', candidate.captureProvenance.captureId) : undefined;

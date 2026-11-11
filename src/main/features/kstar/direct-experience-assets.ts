@@ -3,7 +3,6 @@ import { safeId } from '../../storage';
 import { logErrorRef } from '../../util/log-redact';
 import { classifyAbilityAssetWriteFailure } from '../recall/asset-service';
 import { submitCognitionCandidate } from '../cognition/candidate-submission';
-import { cognitionAbilityAssetsRetired } from '../cognition_bridge';
 import { listActionSnapshots } from './action-snapshot';
 import { readKstarEpisode } from './episode-store';
 import {
@@ -172,7 +171,6 @@ async function submitKstarProposals(
   result: PrecipitateDirectExperienceResult,
 ): Promise<void> {
   if (!episode.projectionId || !safeId(episode.projectionId)) return;
-  const retired = cognitionAbilityAssetsRetired(userId);
   const review = await readKstarReview(userId, episode.id);
   if (!review) return;
   const snapshots = episode.runtimeSessionId ? await listActionSnapshots(userId, episode.runtimeSessionId) : [];
@@ -182,8 +180,8 @@ async function submitKstarProposals(
     const judgment = String(proposal.judgment ?? '').trim().slice(0, 4_000);
     if (!judgment) continue;
     const skill = proposal.suggestedType === 'template' || proposal.suggestedType === 'skill_method';
-    if (retired && !skill) {
-      log.info('kstar cognition proposal skipped after two-homes retirement', { episodeId: episode.id,
+    if (!skill) {
+      log.info('kstar cognition proposal skipped: legacy target retired', { episodeId: episode.id,
         suggestedType: proposal.suggestedType });
       continue;
     }
@@ -198,7 +196,7 @@ async function submitKstarProposals(
         suggestedScope: proposal.suggestedScope,
         suggestedAction: action,
         risk: 'low',
-        ...(retired && skill ? { proposalTarget: 'skill' as const } : {}),
+        proposalTarget: 'skill',
         ...(proposal.uncertainty ? { uncertainty: proposal.uncertainty } : {}),
         ...(proposal.applicableWhen?.length ? { applicableWhen: proposal.applicableWhen } : {}),
         ...(proposal.forbiddenWhen?.length ? { forbiddenWhen: proposal.forbiddenWhen } : {}),

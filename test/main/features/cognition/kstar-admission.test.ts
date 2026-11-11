@@ -14,6 +14,7 @@ function kstarInput(): Record<string, unknown> {
     judgment: 'KSTAR 复盘得到的可复用教训。',
     summary: '复盘教训',
     suggestedType: 'rule',
+    proposalTarget: 'skill',
     suggestedScope: 'general',
     suggestedAction: 'create',
     risk: 'low',
