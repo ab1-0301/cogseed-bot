@@ -8318,6 +8318,13 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   line-height: 1;
 }
 .chat-message.user .chat-msg-attach-icon { color: var(--color-ink-2); }
+/* Folder snapshot dropped onto the composer: read-only, hierarchy preserved;
+   the model reads individual files from it on demand. Dashed border marks it
+   as a container rather than a single file chip. */
+.chat-msg-attach.is-folder {
+  border-style: dashed;
+}
+.chat-msg-attach.is-folder .chat-msg-attach-icon { color: var(--color-ink-2); }
 .chat-msg-attach.is-image {
   padding: 4px;
   flex-direction: column;

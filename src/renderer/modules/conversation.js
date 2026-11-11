@@ -4560,7 +4560,12 @@ const CHAT_ATTACH_ACCEPT = [
   '.png', '.jpg', '.jpeg', '.webp', '.gif',
   '.mp4', '.webm', '.mov', '.m4v', '.ogv',
   '.mp3', '.wav', '.ogg', '.opus', '.m4a', '.aac', '.flac',
+  '.zip',
 ];
+// Holds the "folder snapshot" attachment name (`folder:<id>:<encoded name>`)
+// the main process returns for a dropped directory. Kept apart from the
+// extension list because a folder has no extension to whitelist.
+const CHAT_FOLDER_REF_PREFIX = 'folder:';
 
 const CHAT_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
 const CHAT_VIDEO_EXTS = ['.mp4', '.webm', '.mov', '.m4v', '.ogv'];
@@ -4581,11 +4586,31 @@ function _chatAttachKindFromExt(ext) {
   if (CHAT_IMAGE_EXTS.includes(ext)) return 'image';
   if (CHAT_VIDEO_EXTS.includes(ext)) return 'video';
   if (CHAT_AUDIO_EXTS.includes(ext)) return 'audio';
+  if (ext === '.zip') return 'archive';
   if (ext === '.pdf') return 'pdf';
   if (ext === '.docx' || ext === '.docm') return 'docx';
   if (ext === '.xlsx' || ext === '.xlsm') return 'spreadsheet';
   if (ext === '.pptx' || ext === '.pptm') return 'presentation';
   return 'text';
+}
+
+/** Decode a folder-snapshot attachment name (`folder:<id>:<encoded name>`)
+ *  back to the user-facing folder name. Returns '' for any other name. */
+function _chatFolderAttachmentName(value) {
+  const raw = String(value || '');
+  if (!raw.startsWith(CHAT_FOLDER_REF_PREFIX)) return '';
+  const marker = raw.indexOf(':', CHAT_FOLDER_REF_PREFIX.length);
+  if (marker < 0) return '';
+  try {
+    const name = decodeURIComponent(raw.slice(marker + 1));
+    return name && !/[\\/\x00]/.test(name) ? name : '';
+  } catch (_) { return ''; }
+}
+
+/** Kind for an attachment *name* as listed by the server — a folder snapshot
+ *  has no extension, so the extension classifier alone would call it `text`. */
+function _chatAttachKindForName(name) {
+  return _chatFolderAttachmentName(name) ? 'folder' : _chatAttachKindFromExt(_chatAttachExtOf(name));
 }
 
 function _chatAttachTargetOf(cid) {
@@ -4928,6 +4953,95 @@ async function _chatAttachUpload(cid, fileList, source = 'drop') {
   }
 }
 
+// Drop variant for entries that include a directory. Directories cannot be
+// read as a File (their File entry has no bytes and no extension), so they go
+// through the path-based import: preload resolves each dropped File to its OS
+// path and the main process snapshots directories into the conversation's
+// attachment pool. That snapshot is what the model sees as
+// `<folder path=... read_only="true"/>` and reads from on demand.
+async function _chatAttachImportDropped(cid, fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  const clickPayload = _chatAttachPayload(cid, files, 'drop');
+  _convTrackClick('chat_attachment_upload', clickPayload);
+
+  // Paint one chip per dropped item up front; a directory has no extension so
+  // the ext classifier would mislabel it as text.
+  const placeholders = [];
+  const current = _chatAttachList(cid).slice();
+  for (const file of files) {
+    const displayName = file.name || '';
+    if (!displayName) continue;
+    const ext = _chatAttachExtOf(displayName);
+    const tempId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const kind = ext ? _chatAttachKindFromExt(ext) : 'folder';
+    current.push({
+      tempId, name: displayName, displayName, kind,
+      bytes: 0, dataUrl: null, status: 'uploading',
+    });
+    placeholders.push({ tempId, name: displayName });
+  }
+  if (!placeholders.length) return;
+  _chatAttachSet(cid, current);
+
+  let data;
+  try {
+    data = await window.cogseed.importDroppedAttachments(cid, files);
+  } catch (err) {
+    data = { ok: false, error: err && err.message };
+  }
+  if (!data || data.ok === false) {
+    for (const ph of placeholders) _chatAttachReplaceByTempId(cid, ph.tempId, null);
+    _convTrackEvent('chat_attachment_upload_result', {
+      ...clickPayload, result: 'failure', uploaded_count: 0, failed_count: placeholders.length,
+    });
+    uiAlert(t('chat.attach_rejected_prefix', {
+      list: placeholders.map((ph) => t('chat.attach_upload_fail', {
+        name: ph.name,
+        reason: (data && data.error) || t('chat.attach_upload_generic_fail'),
+      })).join('\n'),
+    }));
+    return;
+  }
+
+  const items = Array.isArray(data.items) ? data.items : [];
+  const failed = Array.isArray(data.failed) ? data.failed : [];
+  for (const ph of placeholders) {
+    const item = items.find((it) => it && it.displayName === ph.name);
+    if (!item || !item.info || !item.info.name) {
+      _chatAttachReplaceByTempId(cid, ph.tempId, null);
+      continue;
+    }
+    const info = item.info;
+    _chatAttachReplaceByTempId(cid, ph.tempId, {
+      name: info.name,
+      displayName: info.displayName || ph.name,
+      kind: info.kind,
+      bytes: info.bytes || 0,
+      fileCount: info.fileCount,
+      dataUrl: (info.kind === 'image' || info.kind === 'video' || info.kind === 'audio')
+        ? _chatMediaUrl(cid, info.name)
+        : null,
+      status: 'ready',
+    });
+  }
+
+  _convTrackEvent('chat_attachment_upload_result', {
+    ...clickPayload,
+    result: failed.length ? (items.length ? 'partial_failure' : 'failure') : 'success',
+    uploaded_count: items.length,
+    failed_count: failed.length,
+  });
+  if (failed.length) {
+    await uiAlert(t('chat.attach_rejected_prefix', {
+      list: failed.map((x) => t('chat.attach_upload_fail', {
+        name: x.name || '',
+        reason: x.error || t('chat.attach_upload_generic_fail'),
+      })).join('\n'),
+    }));
+  }
+}
+
 async function _chatAttachPickAndUpload(cid, source = 'picker') {
   if (!cid) return;
   const basePayload = { source, target: _chatAttachTargetOf(cid) };
@@ -5239,7 +5353,15 @@ async function _chatAttachRefreshFromServer(cid) {
       const dataUrl = (info.kind === 'image' || info.kind === 'video' || info.kind === 'audio')
         ? _chatMediaUrl(cid, info.name)
         : null;
-      return { name: info.name, kind: info.kind, bytes: info.bytes, dataUrl, status: 'ready' };
+      return {
+        name: info.name,
+        displayName: info.displayName || info.name,
+        kind: info.kind,
+        bytes: info.bytes,
+        fileCount: info.fileCount,
+        dataUrl,
+        status: 'ready',
+      };
     });
     _chatAttachSet(cid, items);
     _convLog.info('conversation detail attachments ready', {
@@ -5254,10 +5376,18 @@ async function _chatAttachRefreshFromServer(cid) {
 
 function _renderMessageAttachmentsHtml(names, cid) {
   const items = names.map((n) => {
-    const ext = _chatAttachExtOf(n);
-    const kind = _chatAttachKindFromExt(ext);
-    const icon = _chatFileIconHtml(n, kind);
-    const label = escapeHtml(n);
+    const displayName = _chatFolderAttachmentName(n) || n;
+    const kind = _chatAttachKindForName(n);
+    const icon = _chatFileIconHtml(displayName, kind);
+    const label = escapeHtml(displayName);
+    if (kind === 'folder') {
+      // Read-only snapshot: the files live server-side under the conversation's
+      // attachment dir, so there is nothing to preview locally — a plain chip.
+      return `<span class="chat-msg-attach is-folder" title="${label}">
+        <span class="chat-msg-attach-icon">${icon}</span>
+        <span class="chat-msg-attach-label">${label}</span>
+      </span>`;
+    }
     if (kind === 'image' && cid) {
       const url = _chatMediaUrl(cid, n);
       return `<span class="chat-msg-attach is-image" data-attach-name="${label}" data-attach-cid="${escapeHtml(cid)}" title="${label}">
@@ -5981,6 +6111,14 @@ function _bindChatDropAttach(wrapSelector, getCid) {
     e.preventDefault();
     const cid = getCid();
     if (!cid) return;
+    // A dropped directory becomes a folder snapshot the model reads on demand,
+    // so it must go through the path-based import. `webkitGetAsEntry` is only
+    // readable synchronously inside the drop handler — after any await the
+    // dataTransfer is neutered — hence this check comes first.
+    if (_chatDropHasDirectory(e.dataTransfer)) {
+      _chatAttachImportDropped(cid, e.dataTransfer.files);
+      return;
+    }
     const internalFiles = _chatAttachInternalDragItems(e.dataTransfer);
     if (internalFiles.length) {
       _chatAttachImportPaths(cid, internalFiles, 'internal_drop');
@@ -5989,6 +6127,21 @@ function _bindChatDropAttach(wrapSelector, getCid) {
     _chatAttachUpload(cid, e.dataTransfer.files, 'drop');
   });
   el.dataset.dropBound = '1';
+}
+
+/** True when any item in the drop is a directory. Pure enough to keep the
+ *  drop handler readable; guarded because `webkitGetAsEntry` is Chromium-only
+ *  and can throw on synthetic drops. */
+function _chatDropHasDirectory(dataTransfer) {
+  const items = dataTransfer && dataTransfer.items;
+  if (!items || !items.length) return false;
+  for (let i = 0; i < items.length; i++) {
+    try {
+      const entry = items[i] && items[i].webkitGetAsEntry && items[i].webkitGetAsEntry();
+      if (entry && entry.isDirectory) return true;
+    } catch (_) { /* not a real filesystem entry */ }
+  }
+  return false;
 }
 
 function _initChatAttachInput() {

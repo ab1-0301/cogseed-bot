@@ -4292,6 +4292,49 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { items: [{ displayName: result.info.displayName || result.info.name, info: result.info }], failed: [] };
   },
 
+  // Drop/paste variant for entries that may be directories. Preload resolved
+  // each entry to its OS path; a directory is snapshotted into the
+  // conversation's attachment pool (read-only, hierarchy preserved) so the
+  // model can list/search/read individual files on demand, while a regular
+  // file is imported in place like any other attachment.
+  'conversations.attachments.importDropped': async (payload, ctx) => {
+    const cid = payload?.cid;
+    if (!safeId(cid)) throw new Error('invalid cid');
+    const rawEntries = Array.isArray(payload?.entries) ? payload.entries.slice(0, 50) : [];
+    const items: Array<{ displayName: string; info: unknown }> = [];
+    const failed: Array<{ name: string; error: string }> = [];
+    const granted = await import('../features/granted_roots');
+    for (const raw of rawEntries) {
+      const sourcePath = raw && typeof raw.path === 'string' ? raw.path : '';
+      const name = raw && typeof raw.name === 'string' ? raw.name : '';
+      if (!sourcePath || !path.isAbsolute(sourcePath)) {
+        failed.push({ name, error: 'invalid path' });
+        continue;
+      }
+      let stat: fs.Stats;
+      try { stat = fs.lstatSync(sourcePath); }
+      catch { failed.push({ name, error: 'not found' }); continue; }
+
+      if (stat.isDirectory() && !stat.isSymbolicLink()) {
+        // The snapshot is copied INTO the CogSeed data dir, so a credential or
+        // system directory must never be staged there — same deny-list the
+        // documented "grant a folder" flow uses.
+        const reason = granted.denyReason(sourcePath);
+        if (reason) { failed.push({ name, error: reason }); continue; }
+        const result = await chatAttachments.importFolderAttachment(ctx.userId, cid, sourcePath);
+        if (result.ok) items.push({ displayName: result.info.displayName || name, info: result.info });
+        else failed.push({ name, error: (result as { error: string }).error });
+        continue;
+      }
+
+      if (!stat.isFile()) { failed.push({ name, error: 'not a file' }); continue; }
+      const result = await chatAttachments.importAttachmentFromPath(ctx.userId, cid, sourcePath);
+      if (result.ok) items.push({ displayName: name || result.info.name, info: result.info });
+      else failed.push({ name, error: (result as { error: string }).error });
+    }
+    return { items, failed };
+  },
+
   'conversations.attachments.import': async (payload, ctx) => {
     const cid = payload?.cid;
     const sourcePath = payload?.path;
