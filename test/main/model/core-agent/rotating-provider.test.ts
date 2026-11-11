@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createRotatingProvider, type RotatingCandidate } from '../../../../src/main/model/core-agent/rotating-provider';
+import { createRotatingProvider, resolveFirstEventTimeoutMs, FALLBACK_FIRST_EVENT_TIMEOUT_MS, type RotatingCandidate } from '../../../../src/main/model/core-agent/rotating-provider';
 import type { LLMProvider, StreamEvent, CompletionParams } from '#core-agent';
 import { _clearAll, getCooldown } from '../../../../src/main/model/core-agent/profile-cooldown';
 
@@ -58,6 +58,16 @@ const PARAMS: CompletionParams = {
   model: 'test-model',
   messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
 };
+
+describe('rotating-provider › 首事件预算（有后备时收紧）', () => {
+  it('多候选把过长预算收到 20s，单候选保持原值', () => {
+    expect(resolveFirstEventTimeoutMs(180_000, 2)).toBe(FALLBACK_FIRST_EVENT_TIMEOUT_MS);
+    expect(resolveFirstEventTimeoutMs(180_000, 1)).toBe(180_000);
+    expect(resolveFirstEventTimeoutMs(15_000, 2)).toBe(15_000);
+    expect(resolveFirstEventTimeoutMs(0, 2)).toBe(0);
+    expect(resolveFirstEventTimeoutMs(undefined, 2)).toBeUndefined();
+  });
+});
 
 describe('rotating-provider › stream 成功路径', () => {
   beforeEach(() => _clearAll());
