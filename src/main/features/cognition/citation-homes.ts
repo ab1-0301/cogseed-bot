@@ -17,6 +17,8 @@ export interface CitationHomeInfo {
   homeKind?: 'assertion' | 'rule' | 'bundle';
   /** 跳转目标：本体对象 id / 技能 id。 */
   homeId?: string;
+  /** 本体记录 id（对象关联的规则/断言），供 cognition_ontology_query 直读。 */
+  recordId?: string;
   /** 新家标题（本体对象标题 / SKILL.md H1）。 */
   title?: string;
 }
@@ -47,6 +49,7 @@ export function resolveCitationHome(userId: string, assetId: string): CitationHo
       homeLabel: kindLabel(kind),
       homeKind: kind,
       homeId: assetId,
+      ...(record ? { recordId: record.id } : {}),
       ...(object.title ? { title: String(object.title) } : {}),
     };
   }
@@ -96,6 +99,7 @@ export function enrichHistoryCitationHomes<T extends { recall_citations?: unknow
             home_label: info.homeLabel,
             ...(info.homeKind ? { home_kind: info.homeKind } : {}),
             ...(info.homeId ? { home_id: info.homeId } : {}),
+            ...(info.recordId ? { record_id: info.recordId } : {}),
             ...(info.title ? { home_title: info.title } : {}),
           }
         : raw;

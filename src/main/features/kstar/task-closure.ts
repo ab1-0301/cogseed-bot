@@ -918,6 +918,7 @@ async function defaultGroupMessageLoader(userId: string, conversationId: string,
     ...(message.process ? { process: message.process.slice(0, 300) } : {}),
     ...(message.recall_citations ? { recall_citations: message.recall_citations.slice(0, 12).map((citation) => ({
       asset_id: citation.asset_id,
+      ...(citation.record_id ? { record_id: citation.record_id } : {}),
       version: citation.version,
       projection_id: citation.projection_id,
       ...(citation.forecast_id ? { forecast_id: citation.forecast_id } : {}),

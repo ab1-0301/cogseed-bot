@@ -44,6 +44,9 @@ export interface OntologyQueryRuleRow {
   strength: OntologyRule['strength'];
   match: 'matched' | 'not_matched' | 'unknown';
   exception: string;
+  applicableWhen?: string[];
+  forbiddenWhen?: string[];
+  conversationGuidance?: string;
   effect: OntologyRule['effect'] & { entityName?: string };
   module: { id: string; name: string };
   citation: string;
@@ -306,6 +309,9 @@ export async function runOntologyTaskQuery(
         strength: result.rule.strength,
         match: result.match,
         exception: result.rule.exception,
+        ...(result.rule.applicableWhen?.length ? { applicableWhen: [...result.rule.applicableWhen] } : {}),
+        ...(result.rule.forbiddenWhen?.length ? { forbiddenWhen: [...result.rule.forbiddenWhen] } : {}),
+        ...(result.rule.conversationGuidance ? { conversationGuidance: result.rule.conversationGuidance } : {}),
         effect,
         module: { id: result.rule.moduleId, name: sourceModule.name },
         citation: citation(result.rule.moduleId, result.rule.id, result.rule.version),

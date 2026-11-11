@@ -8349,6 +8349,9 @@ async function runActorTurnBody(
             : resolved?.homeLabel === '本体·模板包' ? 'bundle' : 'assertion');
       return {
         asset_id: citation.assetId,
+        ...(citation.recordId || resolved?.recordId
+          ? { record_id: citation.recordId ?? resolved?.recordId }
+          : {}),
         title: citation.title,
         type: citation.type,
         version: citation.version,

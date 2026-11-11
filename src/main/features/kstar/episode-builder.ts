@@ -51,6 +51,7 @@ export interface GroupKstarMessageInput {
   >;
   recall_citations?: Array<{
     asset_id: string;
+    record_id?: string;
     version: string;
     projection_id: string;
     forecast_id?: string;

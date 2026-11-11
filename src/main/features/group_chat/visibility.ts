@@ -34,6 +34,8 @@ export interface ChatUseSelection {
 
 export interface RecallMessageCitation {
   asset_id: string;
+  /** 本体记录 ID；旧引用未归位时缺失。 */
+  record_id?: string;
   title: string;
   type: 'cognition' | 'personal' | 'rule' | 'template' | 'skill_method' | 'fact';
   version: string;

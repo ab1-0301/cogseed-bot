@@ -86,6 +86,8 @@ function answerPathFromMatch(
 
 export interface RecallPromptCitation {
   assetId: string;
+  /** 本体记录 ID（与 assetId 不同）；旧兼容资产未归位时缺失。 */
+  recordId?: string;
   title: string;
   type: 'cognition' | 'personal' | 'rule' | 'template' | 'skill_method' | 'fact';
   version: string;
@@ -444,6 +446,7 @@ async function buildPromptContextForProjections(
   budget: { maxRecords?: number; maxChars?: number } = {},
 ): Promise<RecallTurnPromptContext> {
   const sourcesAvailable = createAssetSourceAvailability(userId);
+  const { readStandingPreferenceGuidance } = await import('./standing-preference-guidance');
   const records: Array<Record<string, unknown>> = [];
   const citations: RecallPromptCitation[] = [];
   const answerAssets = new Map<string, AnswerAssetEvidence>();
@@ -547,11 +550,15 @@ async function buildPromptContextForProjections(
         const scope = snapshot?.scope ?? liveAsset.scope;
         const version = confirmedVersion || liveAsset.version;
         const statement = snapshot?.statement ?? liveAsset.statement;
+        // 长期偏好的正文与条件以本体规则为准；兼容资产只保留 citation 身份。
+        // 非长期偏好路径维持原有冻结快照语义。
+        const guidance = standingRoute ? readStandingPreferenceGuidance(userId, liveAsset) : undefined;
         // 适用/禁用条件随注入带进 prompt（照 inherited-cognition-prompt.ts
         // 的措辞——原样带上，由模型自己判断这次适不适用，系统不替它判定）。
-        // 与 statement 同源：优先投影冻结快照，缺失时回退 live asset。
-        const applicableWhen = snapshot?.applicableWhen ?? liveAsset.applicableWhen;
-        const forbiddenWhen = snapshot?.forbiddenWhen ?? liveAsset.forbiddenWhen;
+        // 与正文同源：本体 guidance 优先，缺失时回退投影冻结快照 / live asset。
+        const applicableWhen = guidance?.applicableWhen ?? snapshot?.applicableWhen ?? liveAsset.applicableWhen;
+        const forbiddenWhen = guidance?.forbiddenWhen ?? snapshot?.forbiddenWhen ?? liveAsset.forbiddenWhen;
+        const promptBody = guidance?.body ?? statement;
         seenAssets.add(assetId);
         const match = matches.get(assetId);
         // Manual projections keep their historical manual citation semantics;
@@ -565,13 +572,14 @@ async function buildPromptContextForProjections(
           task_run_id: safePromptText(projection.taskRunId, 160),
           purpose: safePromptText(projection.purpose, 120),
           asset_id: assetId,
+          ...(guidance?.recordId ? { record_id: guidance.recordId } : {}),
           title: safePromptText(title, 160),
           type,
           lifecycle_status: liveAsset.lifecycleStatus,
           maturity,
           scope: safePromptText(scope, 500),
           version: safePromptText(version, 40),
-          statement: promptStatement(statement, type),
+          statement: promptStatement(promptBody, type),
           ...(match?.matchMethod === 'standing_preference' ? { applicability: 'evaluate_complete_conditions_for_current_task' } : {}),
           ...(applicableWhen?.length ? { applicable_when: [...applicableWhen] } : {}),
           ...(forbiddenWhen?.length ? { forbidden_when: [...forbiddenWhen] } : {}),
@@ -580,6 +588,7 @@ async function buildPromptContextForProjections(
         const homeInfo = citationHomeForAsset({ home: liveAsset.home, homeKind: liveAsset.homeKind, type, title });
         citations.push({
           assetId,
+          ...(guidance?.recordId ? { recordId: guidance.recordId } : {}),
           title: safePromptText(title, 160),
           type,
           version: safePromptText(version, 40),
@@ -648,6 +657,7 @@ async function buildPromptContextForCommittedProjection(
   input: RecallTurnPromptInput,
 ): Promise<RecallTurnPromptContext> {
   const projectionId = input.committedProjectionId!;
+  const { ontologyRecordIdForAsset } = await import('./standing-preference-guidance');
   const personalAssets = (await listAbilityAssets(userId)).filter((asset) => asset.type === 'personal');
   const readablePersonalAssets = await filterRecallAssetsForDefaultInjection(userId, personalAssets, {
     ...(input.agentId ? { agentId: input.agentId } : {}),
@@ -784,18 +794,22 @@ async function buildPromptContextForCommittedProjection(
     : [];
   return {
     promptBlock,
-    citations: renderedAbilityAssets.map((asset) => ({
-      assetId: asset.id,
-      title: safePromptText(asset.title, 160),
-      type: asset.type,
-      version: abilityAssetActiveVersion(asset),
-      scope: safePromptText(asset.scope, 500),
-      projectionId: knowledge.projectionId,
-      ...(input.forecastId ? { forecastId: input.forecastId } : {}),
-      matchMethod: carriesRelations
-        ? matches.get(asset.id)?.matchMethod || 'manual' as const
-        : 'manual' as const,
-    })),
+    citations: renderedAbilityAssets.map((asset) => {
+      const recordId = ontologyRecordIdForAsset(asset);
+      return {
+        assetId: asset.id,
+        ...(recordId ? { recordId } : {}),
+        title: safePromptText(asset.title, 160),
+        type: asset.type,
+        version: abilityAssetActiveVersion(asset),
+        scope: safePromptText(asset.scope, 500),
+        projectionId: knowledge.projectionId,
+        ...(input.forecastId ? { forecastId: input.forecastId } : {}),
+        matchMethod: carriesRelations
+          ? matches.get(asset.id)?.matchMethod || 'manual' as const
+          : 'manual' as const,
+      };
+    }),
     ...(answerPaths.length ? {
       answerEvidence: {
         assets: answerAssets,

@@ -89,7 +89,9 @@ async function promoted(input: Pick<SaveRecallCandidateInput, 'judgment' | 'summ
 async function longThenShortFixtures() {
   const short = await promoted({ judgment: '以后解释复杂技术问题时，最后简要列出仍待确认的信息。',
     summary: '列出待确认信息', contentCategory: 'preference' });
-  const conditions = Array.from({ length: 32 }, (_, i) => `独立适用情境${i}：` + '仅针对用户声明的具体对象，保留完整前提与范围。'.repeat(19));
+  // 首条条件命中本轮任务，确保这条偏好进入投影后再由统一预算截断；
+  // 其余条件保持超长，用于验证完整条件不会被静默丢弃。
+  const conditions = [task, ...Array.from({ length: 31 }, (_, i) => `独立适用情境${i}：` + '仅针对用户声明的具体对象，保留完整前提与范围。'.repeat(19))];
   const exceptions = Array.from({ length: 32 }, (_, i) => `独立排除情境${i}：` + '不要把局部约束扩大到其它对象，资料缺失时保持待核。'.repeat(18));
   const long = await promoted({ judgment: '以后解释复杂技术问题，先清楚说明前提；逐项检查保存的全部适用条件和例外。',
     summary: '完整前提与例外', contentCategory: 'preference', applicableWhen: conditions, forbiddenWhen: exceptions });
@@ -215,5 +217,94 @@ describe('standing preference shares the formal prompt budget', () => {
     expect(JSON.stringify(receipt)).not.toContain(long.statement);
     await buildRecallTurnPromptContext(uid, input);
     expect((await listInjectionReceipts(uid, input.taskRunId)).filter(row => row.assetId === long.id)).toEqual([receipt]);
+  });
+
+  it('does not inject a standing preference whose triggers miss the current task', async () => {
+    const preference = await promoted({
+      judgment: '面向公开演示的 PPT 必须有视觉设计，不能只是白底黑字。',
+      summary: 'PPT 视觉设计', contentCategory: 'preference',
+      applicableWhen: ['PPT', '演示文稿'], forbiddenWhen: ['只要大纲'],
+    });
+    const { buildRecallTurnPromptContext } = await import('../../../../src/main/features/recall/prompt-injection');
+    const { listInjectionReceipts } = await import('../../../../src/main/features/recall/injection-receipt');
+
+    const missed = await buildRecallTurnPromptContext(uid, {
+      cid: 'cid-trigger-missed', taskRunId: 'turn-trigger-missed',
+      taskText: '检查空指针', agentId: 'commander', conversationKind: 'normal',
+    });
+    expect(missed.citations).toEqual([]);
+    expect(missed.promptBlock).not.toContain(preference.statement);
+    expect((await listInjectionReceipts(uid, 'turn-trigger-missed')).find(row => row.assetId === preference.id))
+      .toMatchObject({ status: 'omitted', reason: 'not_applicable_context' });
+
+    const forbidden = await buildRecallTurnPromptContext(uid, {
+      cid: 'cid-trigger-forbidden', taskRunId: 'turn-trigger-forbidden',
+      taskText: '做一份 PPT，只要大纲', agentId: 'commander', conversationKind: 'normal',
+    });
+    expect(forbidden.citations).toEqual([]);
+    expect((await listInjectionReceipts(uid, 'turn-trigger-forbidden')).find(row => row.assetId === preference.id))
+      .toMatchObject({ status: 'omitted', reason: 'forbidden_context' });
+
+    const applied = await buildRecallTurnPromptContext(uid, {
+      cid: 'cid-trigger-applied', taskRunId: 'turn-trigger-applied',
+      taskText: '帮我做一份对外演示的PPT', agentId: 'commander', conversationKind: 'normal',
+    });
+    expect(applied.citations).toEqual([
+      expect.objectContaining({ assetId: preference.id, matchMethod: 'standing_preference' }),
+    ]);
+    expect(applied.promptBlock).toContain(preference.statement);
+  });
+
+  it('reads standing preference body and citation record id from the ontology rule', async () => {
+    const preference = await promoted({
+      judgment: '兼容资产正文：制作演示材料要有视觉设计。',
+      summary: '演示材料视觉设计', contentCategory: 'preference',
+      applicableWhen: ['兼容触发词'],
+    });
+    const service = await import('../../../../src/main/features/cognition/ontology/service');
+    const { updateRecallJsonRecord } = await import('../../../../src/main/features/recall/store');
+    const baseline = service.readOntologyDocument(uid);
+    await service.commitOntologyCommand(uid, {
+      commandId: 'seed-ontology-guidance',
+      expectedRevision: baseline.revision,
+      actions: [
+        {
+          intent: 'create', recordId: 'mod-test-guidance',
+          record: { kind: 'module', name: '测试模块', description: '测试模块', scope: { kind: 'personal' } },
+          sourceLabel: 'test',
+        },
+        {
+          intent: 'create', recordId: 'rule-test-guidance',
+          record: {
+            kind: 'rule', moduleId: 'mod-test-guidance', name: '测试规则',
+            requirement: preference.statement, strength: 'default', condition: null,
+            effect: { kind: 'note' }, exception: '',
+            applicableWhen: ['本体触发词'], conversationGuidance: '本体对话正文',
+          },
+          sourceLabel: 'test',
+          sourceRefs: [{ kind: 'asset', id: preference.id }],
+        },
+      ],
+    });
+    await updateRecallJsonRecord(uid, 'ability-assets', preference.id, (current) => current ? {
+      ...current,
+      ontologyRefs: [{
+        groupId: 'mod-test-guidance', moduleId: 'mod-test-guidance',
+        recordId: 'rule-test-guidance', versionPolicy: 'current', sharedBody: true,
+      }],
+    } : current);
+
+    const { buildRecallTurnPromptContext } = await import('../../../../src/main/features/recall/prompt-injection');
+    const context = await buildRecallTurnPromptContext(uid, {
+      cid: 'cid-ontology-guidance', taskRunId: 'turn-ontology-guidance',
+      taskText: '这条任务包含本体触发词', agentId: 'commander', conversationKind: 'normal',
+    });
+    expect(context.citations).toEqual([
+      expect.objectContaining({
+        assetId: preference.id, recordId: 'rule-test-guidance', matchMethod: 'standing_preference',
+      }),
+    ]);
+    expect(context.promptBlock).toContain('本体对话正文');
+    expect(context.promptBlock).not.toContain(preference.statement);
   });
 });

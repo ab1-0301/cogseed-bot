@@ -157,11 +157,17 @@ describe('扁平知识归入本体模块', () => {
     expect(technical).toMatchObject({ kind: 'rule', moduleId: 'mod-personal', strength: 'default' });
     expect(technical.requirement).toBe(doc.objects['aa-2db0703fbf29d64c9fb1ef48'].statement);
     expect(technical.source).toMatchObject({ kind: 'user', refs: [{ kind: 'asset', id: 'aa-2db0703fbf29d64c9fb1ef48' }] });
+    expect(technical.applicableWhen).toEqual(doc.objects['aa-2db0703fbf29d64c9fb1ef48'].applicableWhen);
+    expect(technical.conversationGuidance).toBe(doc.objects['aa-2db0703fbf29d64c9fb1ef48'].statement);
     const ppt = doc.ontology!.records['rule-cognition-ppt-visual-design'] as Record<string, unknown>;
     expect(ppt.requirement).toBe(doc.objects['aa-91ca0783796682f907e413f2'].statement);
+    expect(ppt.applicableWhen).toEqual(doc.objects['aa-91ca0783796682f907e413f2'].applicableWhen);
+    expect(ppt.conversationGuidance).toBe(doc.objects['aa-91ca0783796682f907e413f2'].statement);
     const bottomUp = doc.ontology!.records['rule-cognition-bottom-up-explanation'] as Record<string, unknown>;
     expect(bottomUp.exception).toContain('只给结论');
     expect(bottomUp.requirement).toBe(doc.objects['aa-e762568c1cf16f5c22423582'].statement);
+    expect(bottomUp.forbiddenWhen).toEqual(doc.objects['aa-e762568c1cf16f5c22423582'].forbiddenWhen);
+    expect(bottomUp.conversationGuidance).toBe(doc.objects['aa-e762568c1cf16f5c22423582'].statement);
 
     const focus = doc.ontology!.records['assert-personal-current-focus'] as Record<string, unknown>;
     expect(focus).toMatchObject({ kind: 'assertion', moduleId: 'mod-personal', subjectId: 'ent-user', definitionId: 'def-personal-current-focus' });
@@ -198,6 +204,41 @@ describe('扁平知识归入本体模块', () => {
     expect(result.ok).toBe(true);
     expect(result.checked).toBe(9);
     expect(result.errors).toEqual([]);
+  });
+
+  it('为既有规则补回本体条件，重复执行幂等', async () => {
+    seedStore();
+    const { placement, service, store } = await modules();
+    await placement.placeKnowledgeIntoOntology(uid, { dryRun: false });
+
+    const before = service.readOntologyDocument(uid);
+    const rule = before.records['rule-cognition-ppt-visual-design'] as Record<string, unknown>;
+    await service.commitOntologyCommand(uid, {
+      commandId: 'strip-ppt-guidance',
+      expectedRevision: before.revision,
+      actions: [{
+        intent: 'update', recordId: rule.id, expectedVersion: Number(rule.version),
+        patch: { applicableWhen: [], conversationGuidance: '' }, sourceLabel: 'test',
+      }],
+    });
+    expect(placement.verifyKnowledgePlacement(uid).errors).toEqual(expect.arrayContaining([
+      'rule applicable conditions differ from cognition object: rule-cognition-ppt-visual-design',
+      'rule conversation guidance differs from cognition object: rule-cognition-ppt-visual-design',
+    ]));
+
+    const restored = await placement.placeKnowledgeIntoOntology(uid, { dryRun: false });
+    expect(restored.errors).toEqual([]);
+    expect(restored.updated).toEqual(['rule-cognition-ppt-visual-design']);
+    const doc = store.loadCognitionStoreSync(uid);
+    const object = doc.objects['aa-91ca0783796682f907e413f2'];
+    const after = service.readOntologyDocument(uid).records['rule-cognition-ppt-visual-design'] as Record<string, unknown>;
+    expect(after.applicableWhen).toEqual(object.applicableWhen);
+    expect(after.conversationGuidance).toBe(object.statement);
+    expect(placement.verifyKnowledgePlacement(uid).ok).toBe(true);
+
+    const repeated = await placement.placeKnowledgeIntoOntology(uid, { dryRun: false });
+    expect(repeated.updated).toEqual([]);
+    expect(repeated.plannedUpdates).toEqual([]);
   });
 
   it('对象解析优先给共享规则，供引用卡跳到正文', async () => {

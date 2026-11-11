@@ -38,8 +38,10 @@ export interface KnowledgePlacementReport {
   uid: string;
   dryRun: boolean;
   plannedRecords: string[];
+  plannedUpdates: string[];
   plannedLinks: string[];
   created: string[];
+  updated: string[];
   linked: string[];
   existing: string[];
   errors: string[];
@@ -94,6 +96,9 @@ function ruleRecord(
   name: string,
   strength: 'required' | 'default' | 'suggestion' | 'logic',
 ): Record<string, unknown> {
+  const applicable = Array.isArray(object.applicableWhen)
+    ? object.applicableWhen.filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+    : [];
   const forbidden = Array.isArray(object.forbiddenWhen)
     ? object.forbiddenWhen.filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
     : [];
@@ -106,7 +111,28 @@ function ruleRecord(
     condition: null,
     effect: { kind: 'note' },
     exception: forbidden.join('；'),
+    ...(applicable.length ? { applicableWhen: applicable } : {}),
+    ...(forbidden.length ? { forbiddenWhen: forbidden } : {}),
+    conversationGuidance: object.statement,
   };
+}
+
+/** 既有规则缺本体条件时补一次；只补缺失/不一致的 guidance 字段，不碰正文与生命周期。 */
+function ruleGuidancePatch(
+  existing: Record<string, unknown>,
+  expected: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (existing.kind !== 'rule' || expected.kind !== 'rule') return undefined;
+  const patch: Record<string, unknown> = {};
+  if (typeof expected.conversationGuidance === 'string'
+    && existing.conversationGuidance !== expected.conversationGuidance) {
+    patch.conversationGuidance = expected.conversationGuidance;
+  }
+  for (const key of ['applicableWhen', 'forbiddenWhen'] as const) {
+    if (!Array.isArray(expected[key])) continue;
+    if (JSON.stringify(existing[key]) !== JSON.stringify(expected[key])) patch[key] = expected[key];
+  }
+  return Object.keys(patch).length ? patch : undefined;
 }
 
 function buildSpecs(doc: CognitionStoreDocument, errors: string[]): PlacementSpec[] {
@@ -303,7 +329,7 @@ export async function placeKnowledgeIntoOntology(
 ): Promise<KnowledgePlacementReport> {
   const report: KnowledgePlacementReport = {
     at: nowIso(), uid, dryRun: options.dryRun,
-    plannedRecords: [], plannedLinks: [], created: [], linked: [], existing: [], errors: [],
+    plannedRecords: [], plannedUpdates: [], plannedLinks: [], created: [], updated: [], linked: [], existing: [], errors: [],
   };
   const doc = loadCognitionStoreSync(uid);
   const specs = buildSpecs(doc, report.errors);
@@ -311,6 +337,7 @@ export async function placeKnowledgeIntoOntology(
 
   const ontology = doc.ontology!;
   const missing: Array<{ spec: PlacementSpec; record: PlacementRecord }> = [];
+  const updates: Array<{ record: PlacementRecord; patch: Record<string, unknown>; expectedVersion: number }> = [];
   for (const spec of specs) {
     for (const record of spec.records) {
       const existing = asObject(ontology.records[record.id]);
@@ -318,21 +345,35 @@ export async function placeKnowledgeIntoOntology(
         missing.push({ spec, record });
         continue;
       }
-      if (recordShapeMatches(existing, record, spec.objectId, report.errors)) report.existing.push(record.id);
+      if (recordShapeMatches(existing, record, spec.objectId, report.errors)) {
+        report.existing.push(record.id);
+        const patch = ruleGuidancePatch(existing, record.record);
+        if (patch) updates.push({ record, patch, expectedVersion: Number(existing.version) });
+      }
     }
     if (linkMissing(asObject(doc.objects?.[spec.objectId]), spec)) report.plannedLinks.push(spec.objectId);
   }
   if (report.errors.length) return report;
 
   report.plannedRecords = missing.map(({ record }) => record.id);
-  if (!options.dryRun && missing.length) {
-    const actions = missing.map(({ spec, record }) => ({
-      intent: 'create' as const,
-      recordId: record.id,
-      record: record.record,
-      sourceLabel: SOURCE_LABEL,
-      sourceRefs: [{ kind: 'asset' as const, id: spec.objectId }],
-    }));
+  report.plannedUpdates = updates.map(({ record }) => record.id);
+  if (!options.dryRun && (missing.length || updates.length)) {
+    const actions = [
+      ...missing.map(({ spec, record }) => ({
+        intent: 'create' as const,
+        recordId: record.id,
+        record: record.record,
+        sourceLabel: SOURCE_LABEL,
+        sourceRefs: [{ kind: 'asset' as const, id: spec.objectId }],
+      })),
+      ...updates.map(({ record, patch, expectedVersion }) => ({
+        intent: 'update' as const,
+        recordId: record.id,
+        expectedVersion,
+        patch,
+        sourceLabel: SOURCE_LABEL,
+      })),
+    ];
     const commandId = 'knowledge-placement-' + createHash('sha256')
       .update(JSON.stringify(actions)).digest('hex').slice(0, 32);
     const outcome = await commitOntologyCommand(uid, {
@@ -340,7 +381,10 @@ export async function placeKnowledgeIntoOntology(
       expectedRevision: readOntologyDocument(uid).revision,
       actions,
     });
-    report.created = outcome.receipt.changedIds;
+    const createdIds = new Set(missing.map(({ record }) => record.id));
+    const updatedIds = new Set(updates.map(({ record }) => record.id));
+    report.created = outcome.receipt.changedIds.filter((id) => createdIds.has(id));
+    report.updated = outcome.receipt.changedIds.filter((id) => updatedIds.has(id));
   }
 
   if (!options.dryRun) {
@@ -382,6 +426,25 @@ export function verifyKnowledgePlacement(uid: string): KnowledgePlacementVerific
       }
       if (existing.kind === 'rule' && existing.requirement !== object.statement) {
         errors.push(`rule body differs from cognition object: ${record.id}`);
+      }
+      if (existing.kind === 'rule') {
+        const expectedApplicable = Array.isArray(object.applicableWhen)
+          ? object.applicableWhen.filter((value) => typeof value === 'string' && Boolean(value.trim()))
+          : [];
+        const actualApplicable = Array.isArray(existing.applicableWhen) ? existing.applicableWhen : [];
+        if (JSON.stringify(actualApplicable) !== JSON.stringify(expectedApplicable)) {
+          errors.push(`rule applicable conditions differ from cognition object: ${record.id}`);
+        }
+        const expectedForbidden = Array.isArray(object.forbiddenWhen)
+          ? object.forbiddenWhen.filter((value) => typeof value === 'string' && Boolean(value.trim()))
+          : [];
+        const actualForbidden = Array.isArray(existing.forbiddenWhen) ? existing.forbiddenWhen : [];
+        if (JSON.stringify(actualForbidden) !== JSON.stringify(expectedForbidden)) {
+          errors.push(`rule forbidden conditions differ from cognition object: ${record.id}`);
+        }
+        if (existing.conversationGuidance !== object.statement) {
+          errors.push(`rule conversation guidance differs from cognition object: ${record.id}`);
+        }
       }
       if (record.expectedValue !== undefined && existing.kind === 'assertion') {
         const value = asObject(existing.object)?.value;
