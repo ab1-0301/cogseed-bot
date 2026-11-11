@@ -6137,7 +6137,10 @@ async function runActorTurnBody(
         ? authoredSkills
         : _appendSkillRefs(authoredSkills, selectedSkillRefs);
       extraTools = [buildSkillSearchTool(uid)];
-      if (item.runId) extraTools.push(buildKstarForecastTool({ uid, cid, runId: item.runId, actorId: agent.agent_id }));
+      if (item.runId) {
+        const provenance = await _kstarForecastProvenance(uid, cid, skillList);
+        extraTools.push(buildKstarForecastTool({ uid, cid, runId: item.runId, actorId: agent.agent_id, ...provenance }));
+      }
     }
   }
 
@@ -12254,6 +12257,39 @@ async function blockedByCollaborationGateToolResult(
   }
 }
 
+/** 预测快照的知识 pin：本轮可用技能的版本 + 当前 KSTAR 任务引用。
+ *  读取失败只降级为空 pin，不影响回合。 */
+async function _kstarForecastProvenance(
+  uid: string,
+  cid: string,
+  skillIds?: string[],
+): Promise<{ skillVersionPins: Array<{ skillId: string; version: string }>; traceId?: string }> {
+  const pinsPromise = (async () => {
+    try {
+      const { listSkillsForUser } = await import('../skills');
+      const all = await listSkillsForUser(uid);
+      const wanted = skillIds && skillIds.length ? new Set(skillIds.map(String)) : undefined;
+      return all
+        .filter((s) => s && s.id && s.enabled !== false && (!wanted || wanted.has(String(s.id))))
+        .slice(0, 100)
+        .map((s) => ({ skillId: String(s.id), version: String(s.version || '0') }));
+    } catch {
+      return [] as Array<{ skillId: string; version: string }>;
+    }
+  })();
+  const taskRefPromise = (async () => {
+    try {
+      const { readKstarTaskLifecycle } = await import('../kstar/lifecycle-adapter');
+      const lifecycle = await readKstarTaskLifecycle(uid, cid);
+      return lifecycle.task?.id;
+    } catch {
+      return undefined;
+    }
+  })();
+  const [skillVersionPins, taskRef] = await Promise.all([pinsPromise, taskRefPromise]);
+  return { skillVersionPins, ...(taskRef ? { traceId: taskRef } : {}) };
+}
+
 async function buildCommanderExtraTools(
   state: CidState,
   w: WorkerState,
@@ -12551,7 +12587,10 @@ async function buildCommanderExtraTools(
 
   // 行动前预测：思考启动后由模型主动冻结，宿主只做校验与落盘。与委派代理
   // 共用同一个构造，避免两条路径各写一份。
-  if (currentRunId) tools.push(buildKstarForecastTool({ uid, cid, runId: currentRunId }));
+  if (currentRunId) {
+    const provenance = await _kstarForecastProvenance(uid, cid);
+    tools.push(buildKstarForecastTool({ uid, cid, runId: currentRunId, ...provenance }));
+  }
 
     // 模型明确选择的资产追加到当前任务的 model_selected confirmed 投影，并向用户
     // 提供可撤销卡片；保留宿主自动投影，不替换它。

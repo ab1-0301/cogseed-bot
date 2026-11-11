@@ -18,6 +18,8 @@ export interface KstarActionSnapshot {
   schemaVersion: 1;
   id: string;
   seq: number;
+  /** 封套内声明的动作序号（多 action 计划保序）；历史快照可能缺失。 */
+  envelopeSequence?: number;
   instance: { runtimeSessionId: string; requestId: string; traceId?: string };
   knowledgePin: {
     ontologyRevision?: number;
@@ -59,7 +61,13 @@ export function runtimeObservationPath(userId: string, runtimeSessionId: string)
 
 export async function appendActionSnapshots(
   userId: string,
-  request: Pick<RuntimeKernelRequest, 'runtimeSessionId' | 'requestId' | 'traceId' | 'skillVersionPins'>,
+  request: {
+    runtimeSessionId: string;
+    requestId: string;
+    traceId?: string;
+    /** 快照只持久化 id→版本；协议的 manifestHash 等字段不落这里。 */
+    skillVersionPins?: Array<{ skillId: string; version: string }>;
+  },
   envelope: KstarForecastEnvelope,
   options: { frozenAt?: string } = {},
 ): Promise<KstarActionSnapshot[]> {
@@ -76,6 +84,7 @@ export async function appendActionSnapshots(
       schemaVersion: 1,
       id: `fc-${sessionFileStem(request.runtimeSessionId)}-${seq}`,
       seq,
+      ...(typeof action.sequence === 'number' ? { envelopeSequence: action.sequence } : {}),
       instance: {
         runtimeSessionId: request.runtimeSessionId,
         requestId: request.requestId,

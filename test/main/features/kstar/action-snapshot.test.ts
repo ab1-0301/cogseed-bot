@@ -36,6 +36,7 @@ describe('kstar/action-snapshot — 行动前快照 append-only', () => {
       actions: [{ sequence: 0, action: '写周报', expectedTools: ['write_file'], expectedActors: [], expectedResult: '周报文件', acceptanceSignals: [] }],
     });
     expect(first).toHaveLength(1);
+    expect(first[0].envelopeSequence).toBe(0);
     expect(second[0].seq).toBe(1);
     expect(second[0].id).not.toBe(first[0].id);
     expect(second[0].knowledgePin.skillVersionPins).toEqual({ 'rmb-uppercase': '3' });

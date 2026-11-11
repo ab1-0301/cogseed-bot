@@ -663,7 +663,9 @@ export async function* runRuntimeExecutionLoop(
         return;
       }
       await options.onRecord?.('assistant', finalText);
-      await deps.memoryExtractor?.({ request, finalText });
+      // 判断 8 / R10：收尾钩子只持久化处理引用（observation refs），模型加工走
+      // 已有后台管线；失败不改变已返回的结果，也不阻挡 result 事件。
+      void Promise.resolve(deps.memoryExtractor?.({ request, finalText })).catch(() => undefined);
       yield { type: 'result', ...eventBase(request), text: finalText };
       return;
     }
