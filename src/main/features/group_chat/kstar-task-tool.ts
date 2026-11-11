@@ -110,7 +110,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
       'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done or abandoned. Any text you stream before finish returns is working trace, not the delivered reply.',
       'For "finish", cite acceptance evidence in "evidence": produced file paths, checks that passed, or the user\'s explicit confirmation. Without evidence the task closes as UNVERIFIED (not completed) and awaits user review.',
       'After finish returns, the host opens one tool-free delivery round: write the complete final reply there, standing on its own — never refer to earlier notes as "above". The host rejects a closing-only reply when substantial working text preceded finish, so restate the deliverable itself.',
-      'If finish returns a failure, the tracked task remains open: retry once for persistence errors; if it still fails, say closing failed and the task remains open — never claim it is closed. If finish finds no open task, it was already closed: say so; do not claim this call closed it.',
+      'If finish returns a failure, the tracked task remains open (persistence failures are retried inside the tool): say closing failed and the task remains open — never claim it is closed. If finish finds no open task, it was already closed: say so; do not claim this call closed it.',
       'Do NOT call it to CONTINUE an open task (just do the work); a continuing topic is not a new result.',
       'Opening a new task automatically supersedes any older open one. The result reports the task/requirement/projection ids and the projected asset titles for this same turn.',
     ].join(' '),
