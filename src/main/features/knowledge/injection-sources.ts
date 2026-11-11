@@ -100,7 +100,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/reflection-orchestrator.ts', 'src/main/features/metacognition.ts'],
     markers: ['metacognition.readContent', 'COMPETENCE.md', 'LEARNING_STRATEGIES.md'],
-    migration: '阶段 4：只留自我模型，用户知识迁回本体',
+    migration: '阶段 4 完成：主聊天无自动注入；PPT/bottom-up/开发者角色重复项已移除，其余自我模型/学习策略保留',
   },
 ];
 
