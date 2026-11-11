@@ -307,4 +307,93 @@ describe('standing preference shares the formal prompt budget', () => {
     expect(context.promptBlock).toContain('本体对话正文');
     expect(context.promptBlock).not.toContain(preference.statement);
   });
+
+  it('reads an assertion-backed preference body and citation record id from the ontology', async () => {
+    const preference = await promoted({
+      judgment: '兼容资产正文：当前主攻方向是旧副本里的说法。',
+      summary: '断言画像', contentCategory: 'preference',
+    });
+    const service = await import('../../../../src/main/features/cognition/ontology/service');
+    const { updateRecallJsonRecord } = await import('../../../../src/main/features/recall/store');
+    const baseline = service.readOntologyDocument(uid);
+    const actions: Array<Record<string, unknown>> = [];
+    if (!baseline.records['mod-personal']) {
+      actions.push({
+        intent: 'create', recordId: 'mod-personal',
+        record: { kind: 'module', name: '个人画像', description: '个人画像。', scope: { kind: 'personal' } },
+        sourceLabel: 'test',
+      });
+    }
+    if (!baseline.records['type-person']) {
+      actions.push({
+        intent: 'create', recordId: 'type-person',
+        record: {
+          kind: 'definition', moduleId: 'mod-personal', name: '人物', description: '人物类型。',
+          definitionKind: 'type', subjectTypes: [], objectTypes: [],
+          valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject',
+        },
+        sourceLabel: 'test',
+      });
+    }
+    if (!baseline.records['ent-user']) {
+      actions.push({
+        intent: 'create', recordId: 'ent-user',
+        record: {
+          kind: 'entity', moduleId: 'mod-personal', typeId: 'type-person', name: '用户本人',
+          description: '用户本人。', aliases: ['本人'], identityStatus: 'confirmed',
+        },
+        sourceLabel: 'test',
+      });
+    }
+    if (!baseline.records['def-prompt-assertion']) {
+      actions.push({
+        intent: 'create', recordId: 'def-prompt-assertion',
+        record: {
+          kind: 'definition', moduleId: 'mod-personal', name: '个人记忆', description: '个人记忆。',
+          definitionKind: 'attribute', subjectTypes: ['type-person'], objectTypes: [],
+          valueType: 'text', cardinality: 'many', cardinalityAnchor: 'subject',
+        },
+        sourceLabel: 'test',
+      });
+    }
+    if (!baseline.records['assert-prompt-assertion']) {
+      actions.push({
+        intent: 'create', recordId: 'assert-prompt-assertion',
+        record: {
+          kind: 'assertion', moduleId: 'mod-personal', subjectId: 'ent-user', definitionId: 'def-prompt-assertion',
+          object: { kind: 'literal', valueType: 'text', value: '本体断言正文' },
+          validity: { from: null, until: null, precision: 'day', timezone: 'Asia/Shanghai' },
+          certainty: 'confirmed',
+        },
+        sourceLabel: 'test',
+      });
+    }
+    if (actions.length) {
+      await service.commitOntologyCommand(uid, {
+        commandId: 'seed-assertion-guidance',
+        expectedRevision: baseline.revision,
+        actions,
+      });
+    }
+    await updateRecallJsonRecord(uid, 'ability-assets', preference.id, (current) => current ? {
+      ...current,
+      ontologyRefs: [{
+        groupId: 'mod-personal', moduleId: 'mod-personal',
+        recordId: 'assert-prompt-assertion', versionPolicy: 'current',
+      }],
+    } : current);
+
+    const { buildRecallTurnPromptContext } = await import('../../../../src/main/features/recall/prompt-injection');
+    const context = await buildRecallTurnPromptContext(uid, {
+      cid: 'cid-assertion-guidance', taskRunId: 'turn-assertion-guidance',
+      taskText: '任意任务', agentId: 'commander', conversationKind: 'normal',
+    });
+    expect(context.citations).toEqual([
+      expect.objectContaining({
+        assetId: preference.id, recordId: 'assert-prompt-assertion', matchMethod: 'standing_preference',
+      }),
+    ]);
+    expect(context.promptBlock).toContain('个人记忆：本体断言正文');
+    expect(context.promptBlock).not.toContain(preference.statement);
+  });
 });

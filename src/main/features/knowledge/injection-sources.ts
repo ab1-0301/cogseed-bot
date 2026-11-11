@@ -46,7 +46,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/recall/context-projection.ts', 'src/main/features/recall/prompt-injection.ts'],
     markers: ['applySemanticSelection', 'listAbilityAssets'],
-    migration: '阶段 1-2 代码就绪：语义选中资产的正文/条件读本体 guidance；选择目录仍用兼容资产',
+    migration: '阶段 1-2 代码就绪：语义选中资产正文/条件读本体 rule/assertion；选择目录仍用兼容资产',
   },
   {
     id: 'profile_asset_block',
@@ -76,7 +76,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/kstar/forecast-commit.ts', 'src/main/features/kstar/task-level-precipitation.ts'],
     markers: ['listAbilityAssets', 'projected_assets'],
-    migration: '阶段 3 已完成代码路径：KSTAR 投影按本体规则条件过滤并读本体正文；无本体规则的资产仍走旧资产',
+    migration: '阶段 3 已完成代码路径：KSTAR 投影按本体 rule/assertion 过滤并读本体正文；无本体记录的资产仍回落兼容正文',
   },
   {
     id: 'personal_ontology_role_profile',

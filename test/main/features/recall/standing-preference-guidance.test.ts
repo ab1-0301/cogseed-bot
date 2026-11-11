@@ -25,6 +25,45 @@ function rule(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function moduleRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'mod-personal', kind: 'module', version: 1, status: 'active', access: 'task',
+    createdAt: null, updatedAt: null, source: { kind: 'legacy', label: 'seed' },
+    name: '个人画像', description: '个人画像。', scope: { kind: 'personal' }, ...overrides,
+  };
+}
+
+function definitionRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'def-relation', kind: 'definition', moduleId: 'mod-personal', version: 1,
+    status: 'active', access: 'task', createdAt: null, updatedAt: null,
+    source: { kind: 'legacy', label: 'seed' }, name: '存储与接口关系', description: '关系。',
+    definitionKind: 'attribute', subjectTypes: ['type-person'], objectTypes: [],
+    valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject', ...overrides,
+  };
+}
+
+function assertionRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'assert-two-homes', kind: 'assertion', moduleId: 'mod-personal', version: 1,
+    status: 'active', access: 'task', createdAt: null, updatedAt: null,
+    source: { kind: 'legacy', label: 'seed' }, subjectId: 'ent-user', definitionId: 'def-relation',
+    object: { kind: 'literal', valueType: 'text', value: '底层一体，接口两张皮' },
+    validity: { from: null, until: null, precision: 'day', timezone: 'Asia/Shanghai' },
+    certainty: 'confirmed', ...overrides,
+  };
+}
+
+const assertionAsset = {
+  statement: '兼容资产正文',
+  applicableWhen: ['兼容适用条件'],
+  forbiddenWhen: ['兼容禁用条件'],
+  ontologyRefs: [{
+    groupId: 'mod-personal', moduleId: 'mod-personal', recordId: 'assert-two-homes',
+    versionPolicy: 'current' as const,
+  }],
+};
+
 function doc(records: Record<string, unknown>) {
   return { ontology: { schemaVersion: 1, ownerId: 'u', revision: 1, records, history: [], receipts: {} } } as never;
 }
@@ -81,5 +120,49 @@ describe('长期偏好本体 guidance', () => {
   it('citation 记录 ID 直接取共享正文指针', () => {
     expect(ontologyRecordIdForAsset(asset)).toBe('rule-preference');
     expect(ontologyRecordIdForAsset({ statement: '', ontologyRefs: [] })).toBeUndefined();
+  });
+
+  it('没有规则时读本体断言正文与记录 ID', () => {
+    const guidance = resolveStandingPreferenceGuidance(doc({
+      'mod-personal': moduleRecord(),
+      'def-relation': definitionRecord(),
+      'assert-two-homes': assertionRecord(),
+    }), assertionAsset);
+
+    expect(guidance).toMatchObject({
+      recordId: 'assert-two-homes', status: 'active', source: 'ontology',
+      body: '存储与接口关系：底层一体，接口两张皮', applicableWhen: [], forbiddenWhen: [],
+    });
+  });
+
+  it('断言暂停时仍返回本体记录，交由上层省略', () => {
+    const guidance = resolveStandingPreferenceGuidance(doc({
+      'mod-personal': moduleRecord(),
+      'def-relation': definitionRecord(),
+      'assert-two-homes': assertionRecord({ status: 'paused' }),
+    }), assertionAsset);
+
+    expect(guidance).toMatchObject({
+      recordId: 'assert-two-homes', status: 'paused', source: 'ontology',
+      body: '存储与接口关系：底层一体，接口两张皮',
+    });
+  });
+
+  it('规则与断言同时存在时规则优先', () => {
+    const guidance = resolveStandingPreferenceGuidance(doc({
+      'mod-personal': moduleRecord(),
+      'def-relation': definitionRecord(),
+      'assert-two-homes': assertionRecord(),
+      'rule-preference': rule(),
+    }), {
+      ...assertionAsset,
+      ontologyRefs: [
+        assertionAsset.ontologyRefs[0],
+        { groupId: 'mod-personal', moduleId: 'mod-personal', recordId: 'rule-preference', versionPolicy: 'current' as const },
+      ],
+    });
+
+    expect(guidance.recordId).toBe('rule-preference');
+    expect(guidance.body).toBe('本体规则正文');
   });
 });

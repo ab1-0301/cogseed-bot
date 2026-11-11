@@ -586,4 +586,84 @@ describe('Commander Forecast host commit', () => {
     expect(record.input.k.abilityAssets).toEqual([]);
     expect(record.input.k.rules).toEqual([]);
   });
+
+  it('reads an assertion-backed projected asset body from the ontology', async () => {
+    const seeded = await seedForecastBoundary({ confirmed: true });
+    const service = await import('../../../../src/main/features/cognition/ontology/service');
+    const { updateRecallJsonRecord } = await import('../../../../src/main/features/recall/store');
+    const baseline = service.readOntologyDocument('user-a');
+    const actions: Array<Record<string, unknown>> = [];
+    if (!baseline.records['mod-personal']) {
+      actions.push({
+        intent: 'create', recordId: 'mod-personal',
+        record: { kind: 'module', name: '个人画像', description: '个人画像。', scope: { kind: 'personal' } },
+        sourceLabel: 'test',
+      });
+    }
+    if (!baseline.records['type-person']) {
+      actions.push({
+        intent: 'create', recordId: 'type-person',
+        record: {
+          kind: 'definition', moduleId: 'mod-personal', name: '人物', description: '人物类型。',
+          definitionKind: 'type', subjectTypes: [], objectTypes: [],
+          valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject',
+        },
+        sourceLabel: 'test',
+      });
+    }
+    if (!baseline.records['ent-user']) {
+      actions.push({
+        intent: 'create', recordId: 'ent-user',
+        record: {
+          kind: 'entity', moduleId: 'mod-personal', typeId: 'type-person', name: '用户本人',
+          description: '用户本人。', aliases: ['本人'], identityStatus: 'confirmed',
+        },
+        sourceLabel: 'test',
+      });
+    }
+    if (!baseline.records['def-kstar-focus']) {
+      actions.push({
+        intent: 'create', recordId: 'def-kstar-focus',
+        record: {
+          kind: 'definition', moduleId: 'mod-personal', name: '当前主攻方向', description: '当前主攻方向。',
+          definitionKind: 'attribute', subjectTypes: ['type-person'], objectTypes: [],
+          valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject',
+        },
+        sourceLabel: 'test',
+      });
+    }
+    if (!baseline.records['assert-kstar-focus']) {
+      actions.push({
+        intent: 'create', recordId: 'assert-kstar-focus',
+        record: {
+          kind: 'assertion', moduleId: 'mod-personal', subjectId: 'ent-user', definitionId: 'def-kstar-focus',
+          object: { kind: 'literal', valueType: 'text', value: '记忆体系' },
+          validity: { from: null, until: null, precision: 'day', timezone: 'Asia/Shanghai' },
+          certainty: 'confirmed',
+        },
+        sourceLabel: 'test',
+      });
+    }
+    if (actions.length) {
+      await service.commitOntologyCommand('user-a', {
+        commandId: 'seed-kstar-assertion',
+        expectedRevision: baseline.revision,
+        actions,
+      });
+    }
+    await updateRecallJsonRecord('user-a', 'ability-assets', seeded.selectedAsset.id, (current) => current ? {
+      ...current,
+      ontologyRefs: [{
+        groupId: 'mod-personal', moduleId: 'mod-personal',
+        recordId: 'assert-kstar-focus', versionPolicy: 'current',
+      }],
+    } : current);
+
+    const forecast = await import('../../../../src/main/features/kstar/forecast-commit');
+    const record = await forecast.commitCommanderForecast('user-a', seeded.input);
+
+    expect(record.input.k.abilityAssets).toHaveLength(1);
+    expect(record.input.k.abilityAssets[0].statement).toBe('当前主攻方向：记忆体系');
+    expect(record.input.k.abilityAssets[0].statement).not.toBe(seeded.selectedAsset.statement);
+  });
 });

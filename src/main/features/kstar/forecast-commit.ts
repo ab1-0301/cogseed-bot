@@ -358,8 +358,8 @@ async function commitCommanderForecastUnlocked(
     return [{
       ...asset,
       statement: guidance.body,
-      ...(guidance.applicableWhen?.length ? { applicableWhen: guidance.applicableWhen } : {}),
-      ...(guidance.forbiddenWhen?.length ? { forbiddenWhen: guidance.forbiddenWhen } : {}),
+      ...(guidance.applicableWhen !== undefined ? { applicableWhen: guidance.applicableWhen } : {}),
+      ...(guidance.forbiddenWhen !== undefined ? { forbiddenWhen: guidance.forbiddenWhen } : {}),
     }];
   });
   const governedAssetIds = new Set(governedAssets.map((asset) => asset.id));

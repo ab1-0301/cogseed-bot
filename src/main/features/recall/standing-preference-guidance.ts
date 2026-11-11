@@ -2,7 +2,7 @@
  *  兼容资产继续承担 citation 身份、版本与本人授权；正文不再由它定义。 */
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import type { CognitionStoreDocument } from '../cognition_kernel/object-model';
-import type { OntologyRule, OntologyStatus } from '../cognition/ontology/model';
+import type { OntologyAssertion, OntologyRule, OntologyStatus } from '../cognition/ontology/model';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 
 export interface StandingPreferenceGuidance {
@@ -46,6 +46,52 @@ function compatibilityGuidance(asset: GuidanceAsset): StandingPreferenceGuidance
   };
 }
 
+function assertionStatus(
+  records: NonNullable<CognitionStoreDocument['ontology']>['records'],
+  assertion: OntologyAssertion,
+): OntologyStatus {
+  const module = records[assertion.moduleId];
+  if (!module || module.kind !== 'module') return 'archived';
+  if (module.status !== 'active') return module.status;
+  const definition = records[assertion.definitionId];
+  if (!definition || definition.kind !== 'definition') return 'archived';
+  if (definition.status !== 'active') return definition.status;
+  return assertion.status;
+}
+
+function renderAssertion(
+  records: NonNullable<CognitionStoreDocument['ontology']>['records'],
+  assertion: OntologyAssertion,
+): string {
+  const definition = records[assertion.definitionId];
+  if (!definition || definition.kind !== 'definition') return '';
+  const value = assertion.object.kind === 'literal'
+    ? String(assertion.object.value).trim()
+    : (() => {
+        const entity = records[assertion.object.id];
+        return entity?.kind === 'entity' ? entity.name.trim() : '';
+      })();
+  if (!value) return '';
+  const label = definition.name.trim();
+  return label ? `${label}：${value}` : value;
+}
+
+function ruleGuidance(
+  rule: OntologyRule,
+  asset: GuidanceAsset,
+): StandingPreferenceGuidance {
+  const applicable = cleanList(rule.applicableWhen) ?? cleanList(asset.applicableWhen);
+  const forbidden = cleanList(rule.forbiddenWhen) ?? cleanList(asset.forbiddenWhen);
+  return {
+    recordId: rule.id,
+    status: rule.status,
+    source: 'ontology',
+    body: rule.conversationGuidance?.trim() || rule.requirement,
+    ...(applicable ? { applicableWhen: applicable } : {}),
+    ...(forbidden ? { forbiddenWhen: forbidden } : {}),
+  };
+}
+
 export function resolveStandingPreferenceGuidance(
   doc: Pick<CognitionStoreDocument, 'ontology'> | undefined,
   asset: GuidanceAsset,
@@ -53,25 +99,49 @@ export function resolveStandingPreferenceGuidance(
   const records = doc?.ontology?.records;
   if (!records) return compatibilityGuidance(asset);
   const refs = Array.isArray(asset.ontologyRefs) ? asset.ontologyRefs : [];
-  const candidates = refs.flatMap((ref) => {
+  const rules: Array<{ rule: OntologyRule; sharedBody: boolean }> = [];
+  const assertions: OntologyAssertion[] = [];
+  for (const ref of refs) {
     const record = ref.recordId ? records[ref.recordId] : undefined;
-    return record?.kind === 'rule' ? [{ rule: record as OntologyRule, sharedBody: ref.sharedBody === true }] : [];
-  });
-  const chosen = candidates.find(({ rule, sharedBody }) => sharedBody && rule.status === 'active')
-    ?? candidates.find(({ rule }) => rule.status === 'active')
-    ?? candidates.find(({ sharedBody }) => sharedBody)
-    ?? candidates[0];
-  if (!chosen) return compatibilityGuidance(asset);
-  const applicable = cleanList(chosen.rule.applicableWhen) ?? cleanList(asset.applicableWhen);
-  const forbidden = cleanList(chosen.rule.forbiddenWhen) ?? cleanList(asset.forbiddenWhen);
-  return {
-    recordId: chosen.rule.id,
-    status: chosen.rule.status,
-    source: 'ontology',
-    body: chosen.rule.conversationGuidance?.trim() || chosen.rule.requirement,
-    ...(applicable ? { applicableWhen: applicable } : {}),
-    ...(forbidden ? { forbiddenWhen: forbidden } : {}),
-  };
+    if (record?.kind === 'rule') rules.push({ rule: record, sharedBody: ref.sharedBody === true });
+    else if (record?.kind === 'assertion') assertions.push(record);
+  }
+  // 规则正文优先；没有规则时读本体断言（definition.name + 值），只有都没有
+  // 才回退兼容资产正文。断言不携带自然语言适用条件，投影选择仍由上层负责。
+  const activeRule = rules.find(({ rule, sharedBody }) => sharedBody && rule.status === 'active')
+    ?? rules.find(({ rule }) => rule.status === 'active');
+  if (activeRule) return ruleGuidance(activeRule.rule, asset);
+  const activeAssertion = assertions.find((assertion) => assertionStatus(records, assertion) === 'active');
+  if (activeAssertion) {
+    const body = renderAssertion(records, activeAssertion);
+    if (body) {
+      return {
+        recordId: activeAssertion.id,
+        status: 'active',
+        source: 'ontology',
+        body,
+        applicableWhen: [],
+        forbiddenWhen: [],
+      };
+    }
+  }
+  const anyRule = rules.find(({ sharedBody }) => sharedBody) ?? rules[0];
+  if (anyRule) return ruleGuidance(anyRule.rule, asset);
+  const anyAssertion = assertions[0];
+  if (anyAssertion) {
+    const body = renderAssertion(records, anyAssertion);
+    if (body) {
+      return {
+        recordId: anyAssertion.id,
+        status: assertionStatus(records, anyAssertion),
+        source: 'ontology',
+        body,
+        applicableWhen: [],
+        forbiddenWhen: [],
+      };
+    }
+  }
+  return compatibilityGuidance(asset);
 }
 
 export function readStandingPreferenceGuidance(userId: string, asset: GuidanceAsset): StandingPreferenceGuidance {
