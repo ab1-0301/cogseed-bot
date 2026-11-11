@@ -832,8 +832,16 @@
 
   // 详情页兜底加载上下文：返回栈回退/深链进入时没有经过 open-capture-detail
   // 分流，这里按当前路由补拉（loadCaptureContext 内部有缓存判重）。
+  let skillRouteActive = false;
   NS.onChange(() => {
     if (!panelVisible()) return;
+    // 每次重新进入 SKILL 页都重读归属与候选，避免创建/纳入后返回仍看旧列表。
+    const onSkillRoute = S.route.name === 'skill';
+    if (onSkillRoute && !skillRouteActive) {
+      S.skillHome = { ...(S.skillHome || {}), loaded: false };
+      S.skillCandidates = { ...(S.skillCandidates || {}), loaded: false };
+    }
+    skillRouteActive = onSkillRoute;
     if (S.route.name === 'settings') {
       void NS.assetSettings.loadModels();
       void NS.assetSettings.loadRelatedOverflow();
