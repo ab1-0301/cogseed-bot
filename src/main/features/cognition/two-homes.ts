@@ -235,12 +235,17 @@ export async function submitTwoHomesCandidate(
   if (input.home === 'ontology' && skillLike(input.candidate)) {
     throw new Error('template/skill_method 候选应进入 skill 家');
   }
+  if (input.candidate.proposalTarget !== undefined && input.candidate.proposalTarget !== input.home) {
+    throw new Error(`candidate target ${input.candidate.proposalTarget} disagrees with declared home ${input.home}`);
+  }
+  // 两家提交口必须把家写成生产目标；否则底层会按历史候选拒绝。
+  const candidate = { ...input.candidate, proposalTarget: input.home };
   // 声明的家必须与内容判定一致；不一致直接拒绝，不静默改道到另一个家。
-  const domain = resolveCapabilityDomain(input.candidate);
+  const domain = resolveCapabilityDomain(candidate);
   if (domain !== 'unknown' && domain !== input.home) {
     throw new Error(`declared home ${input.home} disagrees with content domain ${domain}`);
   }
-  const saved = await submitCognitionCandidate(userId, input.candidate);
+  const saved = await submitCognitionCandidate(userId, candidate);
   return {
     candidateId: saved.id,
     home: input.home,

@@ -1,5 +1,5 @@
 import { withCognitionCommitLifetime, assertCognitionCommitActive, loadCognitionStoreSync } from '../cognition_kernel/store';
-import { withCognitionTransition } from '../cognition_bridge';
+import { withCognitionTransition, cognitionAbilityAssetsRetired } from '../cognition_bridge';
 import { t } from '../../i18n';
 import { purgedOrganizationRecord } from './organization-content-lifecycle';
 import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOrganizationReceipt } from './content-organization';
@@ -114,6 +114,14 @@ export type AbilityAssetType = 'cognition' | 'personal' | 'rule' | 'template' | 
 export type RecallCandidateAction = 'create' | 'update' | 'limit_scope' | 'pause' | 'keep_current' | 'reject';
 export type RecallCandidateRisk = 'low' | 'medium' | 'high';
 export type RecallAbilityAssetLifecycleStatus = 'user_confirmed_unverified' | 'automatically_extracted_unverified' | 'system_precipitated_unverified';
+
+export {
+  assertProductionCandidateTarget,
+  isProductionCandidateTarget,
+  TWO_HOMES_TARGET_RETIRED_CODE,
+  type RecallCandidateProductionTarget,
+} from './production-target';
+import { assertProductionCandidateTarget, TWO_HOMES_TARGET_RETIRED_CODE } from './production-target';
 
 const DEFAULT_CANDIDATE_TTL_MS = 90 * 24 * 60 * 60 * 1_000;
 /** Legacy aggregate markers stay on disk for audit; the boot runner below
@@ -1722,6 +1730,7 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
   if (input.manual === true || ((input.learningSignal !== undefined || input.learningProvenance !== undefined) && !kstarAdmitted)) {
     throw new Error('retired candidate producer cannot create a nightly suggestion');
   }
+  assertProductionCandidateTarget(userId, input.proposalTarget);
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
   else if (input.stockOrganizationProvenance) await verifyStockOrganizationCandidate(userId, input, { newWrite: true });
   else if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
@@ -3251,6 +3260,17 @@ export async function promoteRecallCandidate(
         throw recallCandidateError('skill_candidate_requires_user_confirmation', 'SKILL 正文结晶需人工确认，夜间不自动写入');
       }
       return promoteSkillDomainCandidate(userId, preliminary);
+    }
+  }
+  // 两家迁移完成后，资产晋升分支不再接受任何新确认。已确认的历史候选只走
+  // 只读恢复；未完成候选必须重新生成为 ontology/skill 提案。
+  if (cognitionAbilityAssetsRetired(userId)) {
+    const current = await readRecallCandidate(userId, candidateId);
+    if (!(current.status === 'confirmed' && current.promotedAssetId)) {
+      throw recallCandidateError(
+        TWO_HOMES_TARGET_RETIRED_CODE,
+        '资产库已退役：这条候选不能再确认为资产。请从本体或 SKILL 入口重新保存。',
+      );
     }
   }
   if (options.actor === 'system') {

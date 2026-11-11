@@ -247,6 +247,11 @@ async function commitSourceChange(uid: string, change: (c: CognitionCompatibilit
 export async function persistCognitionSource(uid: string, collection: string, id: string, record: Record<string, unknown>, legacyWrite: () => Promise<void>): Promise<void> {
   const c = cognitionCompatibility(uid);
   if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement)) {
+    if (c.assetShellRetirement) {
+      throw Object.assign(new Error('ability asset storage is retired; write ontology or skill instead'), {
+        code: 'ABILITY_ASSETS_RETIRED_READ_ONLY',
+      });
+    }
     if (c.assetAliases?.[id]) {
       throw Object.assign(new Error('legacy asset shell is read-only; edit its ontology record'), {
         code: 'LEGACY_ASSET_ALIAS_READ_ONLY',

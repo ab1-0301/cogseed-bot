@@ -71,7 +71,8 @@ import {
   type RecallOntologyCandidateConfirmation,
 } from './candidate-service';
 import { submitCognitionCandidate } from '../cognition/candidate-submission';
-import { withCognitionTransition } from '../cognition_bridge';
+import { isProductionCandidateTarget } from './production-target';
+import { cognitionAbilityAssetsRetired, withCognitionTransition } from '../cognition_bridge';
 import { recallJsonRecordPath } from './paths';
 import { notifyCognitionWrite } from './store-events';
 import type { CognitionSourceRef } from './source-service';
@@ -2230,6 +2231,12 @@ async function persistPreparedCaptureCore(userId: string, capture: RecallCapture
           ...current, formationCheckpoint: checkpoint, updatedAt: new Date().toISOString(),
         });
         if (capture.status !== 'extracting' || capture.startedAt !== runStartedAt || !sameFormationGeneration(capture, checkpoint)) return capture;
+      }
+      if (cognitionAbilityAssetsRetired(userId) && !isProductionCandidateTarget(input.proposalTarget)) {
+        group.omitted = true;
+        log.info('capture candidate skipped after two-homes retirement', { captureId: id, groupIndex: group.index,
+          proposalTarget: input.proposalTarget ?? 'undefined' });
+        continue;
       }
       try { candidate = await submitCognitionCandidate(userId, input); }
       catch (error) {

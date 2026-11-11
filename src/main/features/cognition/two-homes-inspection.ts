@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { userCognitionDir, userSkillsDir } from '../../paths';
 import { nowIso, safeId, writeTextAtomicSync } from '../../storage';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
+import { cognitionAbilityAssetsRetired } from '../cognition_bridge';
 import { resolveHome } from '../cognition_kernel/home-aliases';
 import { SKILL_REFERENCE_PREFIX } from '../cognition/skill-home';
 
@@ -200,7 +201,7 @@ export async function inspectTwoHomes(
     result.errors.push(`inspection report write failed: ${(error as Error).message}`);
   }
 
-  if (options.createCandidates !== false && openRows.length) {
+  if (options.createCandidates !== false && openRows.length && !cognitionAbilityAssetsRetired(userId)) {
     // 修正建议必须进候选池才可能被确认与结晶：只写一份 JSON 等于发现了问题
     // 却没有任何可执行出口。统一走单入口（受控准入 + 授权门）。
     try {

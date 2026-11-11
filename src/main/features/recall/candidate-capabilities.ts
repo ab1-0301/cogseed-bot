@@ -455,7 +455,9 @@ export type RecallCandidateErrorCode =
   | 'recall_candidate_old_content_plan'
   | 'recall_capture_not_review_ready'
   | 'ontology_meaning_unresolved'
-  | 'recall_capture_writing';
+  | 'recall_capture_writing'
+  /** 两家迁移后旧资产目标已退役：新知识只能进 ontology/skill。 */
+  | 'two_homes_target_retired';
 
 /** 打码的候选错误。message 保持原样（日志/契约仍读它），code 供 UI 翻译。 */
 export function recallCandidateError(

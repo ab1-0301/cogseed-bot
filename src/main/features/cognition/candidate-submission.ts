@@ -1,6 +1,7 @@
 /** 统一候选提交入口：来源核验 → 能力域路由 → 授权门 → 单候选池。 */
 import type { RecallCandidateRecord, SaveRecallCandidateInput } from '../recall/candidate-service';
 import { saveRecallCandidate } from '../recall/candidate-service';
+import { assertProductionCandidateTarget } from '../recall/production-target';
 import { admitKstarCandidate, isKstarCognitionSource, type KstarAdmissionContext } from './integration-boundary';
 import { resolveCapabilityDomain, type CapabilityDomain } from './capability-router';
 import { decideCrystallizationGate, type CrystallizationGateDecision } from './authorization-gate';
@@ -42,6 +43,7 @@ export async function submitCognitionCandidate(
   input: SaveRecallCandidateInput,
   options: SubmitCognitionCandidateOptions = {},
 ): Promise<RecallCandidateRecord> {
+  assertProductionCandidateTarget(userId, input.proposalTarget);
   let candidateInput = input;
   if (isKstarCognitionSource(input)) {
     if (!options.kstarAdmission) {
