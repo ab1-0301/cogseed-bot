@@ -192,48 +192,40 @@ export function findSkillAlias(userId: string, id: string): SkillAliasInfo | und
   return undefined;
 }
 
-export interface KnowledgeItemSummary {
-  id: string;
-  title: string;
-  kind: 'assertion' | 'rule' | 'bundle';
-  assetType?: CognitionObject['assetType'];
-  status: CognitionObject['status'];
-  scope?: string;
-  version: number;
-  updatedAt: string;
-  statement: string;
-}
-
-/** 本体页「知识条目」：扁平对象是本体家的管理面读口，不含 PO 槽位对象。 */
-export function listKnowledgeItems(userId: string): KnowledgeItemSummary[] {
-  const doc = loadCognitionStoreSync(userId);
-  return Object.values(doc.objects ?? {})
-    .filter((object) => object.home === 'ontology' && !object.managedSource)
-    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))
-    .map((object) => ({
-      id: object.id,
-      title: object.title || object.id,
-      kind: object.kind,
-      ...(object.assetType ? { assetType: object.assetType } : {}),
-      status: object.status,
-      ...(object.scope ? { scope: object.scope } : {}),
-      version: object.version,
-      updatedAt: object.updatedAt,
-      statement: object.statement,
-    }));
-}
-
 export interface KnowledgeTarget {
   home: 'ontology' | 'skill';
   id: string;
   title?: string;
+  moduleId?: string;
+  recordId?: string;
+}
+
+/** 对象可能同时关联断言与共享规则；优先给正文最完整的共享规则。 */
+function primaryOntologyTarget(
+  userId: string,
+  object: CognitionObject,
+): { moduleId: string; recordId: string } | undefined {
+  const doc = loadCognitionStoreSync(userId);
+  const refs = Array.isArray(object.ontologyRefs) ? object.ontologyRefs : [];
+  const candidates = refs.flatMap((ref) => {
+    const recordId = ref && typeof ref === 'object' ? ref.recordId : undefined;
+    const record = typeof recordId === 'string' ? doc.ontology?.records[recordId] : undefined;
+    return record && record.kind !== 'module' ? [{ ref, record }] : [];
+  });
+  const preferred = candidates.find(({ ref, record }) => record.kind === 'rule' && ref.sharedBody === true)
+    ?? candidates.find(({ record }) => record.kind === 'rule')
+    ?? candidates[0];
+  return preferred ? { moduleId: String(preferred.record.moduleId), recordId: preferred.record.id } : undefined;
 }
 
 /** 旧引用 id / 技能 id → 两家落点，供引用卡点击与深链归一。 */
 export function resolveKnowledgeTarget(userId: string, id: string): KnowledgeTarget | undefined {
   const doc = loadCognitionStoreSync(userId);
   const object = doc.objects?.[id];
-  if (object) return { home: 'ontology', id, ...(object.title ? { title: object.title } : {}) };
+  if (object) {
+    const target = primaryOntologyTarget(userId, object);
+    return { home: 'ontology', id, ...(object.title ? { title: object.title } : {}), ...(target ?? {}) };
+  }
   const alias = findSkillAlias(userId, id);
   if (alias) return { home: 'skill', id: alias.skillId, title: alias.title };
   return undefined;

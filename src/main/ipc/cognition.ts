@@ -82,18 +82,10 @@ export const invokeHandlers = {
       throw new OntologyError('invalid_input', 'invalid module lifecycle request');
     return changeOntologyModuleLifecycle(ctx.userId, { moduleId: payload.moduleId, intent: payload.intent, expectedRevision: payload.expectedRevision, expectedVersion: payload.expectedVersion });
   },
-  'cognition.ontology.snapshot': async (_payload: Payload, ctx: IpcContext) => {
-    const { listKnowledgeItems } = await import('../features/cognition/object-compat');
-    return {
-      ontology: await readOntologyView(ctx.userId),
-      graphSnapshots: await listGraphSnapshotEntries(ctx.userId),
-      knowledgeItems: listKnowledgeItems(ctx.userId),
-    };
-  },
-  'cognition.knowledge.items': async (_payload: Payload, ctx: IpcContext) => {
-    const { listKnowledgeItems } = await import('../features/cognition/object-compat');
-    return { items: listKnowledgeItems(ctx.userId) };
-  },
+  'cognition.ontology.snapshot': async (_payload: Payload, ctx: IpcContext) => ({
+    ontology: await readOntologyView(ctx.userId),
+    graphSnapshots: await listGraphSnapshotEntries(ctx.userId),
+  }),
   'cognition.knowledge.resolve': async (payload: Payload, ctx: IpcContext) => {
     const id = String(payload.assetId || payload.id || '');
     if (!safeId(id)) throw new OntologyError('invalid_input', 'invalid knowledge id');

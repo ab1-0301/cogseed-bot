@@ -2420,38 +2420,9 @@
   /* 新工作台以独立 classic script 懒加载到这个挂载点；旧 personal-ontology 页
    * 已退役（深链在 boot.js 归一化为 recall），本体工作台是唯一入口。 */
 
-  function objectKindLabel(kind) {
-    if (kind === 'rule') return T('cognition.home_ontology_rule', '本体·规则');
-    if (kind === 'bundle') return T('cognition.home_ontology_bundle', '本体·模板包');
-    return T('cognition.home_ontology_assertion', '本体·陈述');
-  }
-
-  /** 本体页子视图：结构化本体（工作台）与扁平知识条目共用同一个页面入口。 */
-  function viewKnowledgeItems(route) {
-    const items = Array.isArray(S.knowledgeItems) ? S.knowledgeItems : [];
-    const objectId = String(route.objectId || '');
-    const rows = items.map((item) => `<tr role="button" tabindex="0" data-act="open-knowledge-object" data-id="${esc(item.id)}" class="${String(item.id) === objectId ? 'is-selected' : ''}" aria-pressed="${String(item.id) === objectId}">
-      <td><strong>${esc(item.title || item.id)}</strong><p>${esc(String(item.statement || '').slice(0, 180))}</p></td>
-      <td>${esc(objectKindLabel(item.kind))}</td>
-      <td>${esc(String(item.status || 'active'))}</td>
-      <td>${esc(String(item.version || '1'))}</td>
-    </tr>`).join('');
-    const table = rows
-      ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.library_content', '内容'))}</th><th>${esc(T('cognition.home_label', '所属'))}</th><th>${esc(T('cognition.library_status', '状态'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th></tr></thead><tbody>${rows}</tbody></table>`
-      : empty(T('cognition.knowledge_empty', '还没有知识条目'), T('cognition.knowledge_empty_hint', '本体里的陈述与规则会显示在这里。'));
-    const detail = objectId && NS.library?.renderDetailOnly ? NS.library.renderDetailOnly(route) : '';
-    return `<section class="ca-library-layout ca-knowledge-layout"><div class="ca-library-list">${table}</div>${detail}</section>`;
-  }
-
-  function viewOntology(route = {}) {
-    // 本体默认先呈现知识条目（迁移后的扁平陈述/规则在这里）；结构与图谱
-    // 是第二个子视图，保留原工作台。
-    const objectsView = route.ontologyView !== 'structure' || Boolean(route.objectId);
-    const subnav = `<div class="ca-tabs ca-ontology-subnav" role="tablist" aria-label="${esc(T('cognition.tab_ontology', '本体'))}">
-      <button type="button" class="ca-tab${objectsView ? '' : ' is-on'}" role="button" aria-pressed="${objectsView ? 'false' : 'true'}" data-act="ontology-view" data-id="structure"><strong>${esc(T('cognition.ontology_structure', '结构与图谱'))}</strong></button>
-      <button type="button" class="ca-tab${objectsView ? ' is-on' : ''}" role="button" aria-pressed="${objectsView ? 'true' : 'false'}" data-act="ontology-view" data-id="objects"><strong>${esc(T('cognition.ontology_objects', '知识条目'))}</strong></button>
-    </div>`;
-    return `<div class="ca-ontology-page">${subnav}${objectsView ? viewKnowledgeItems(route) : '<div id="ca-ontology-mount" class="ca-ontology-mount"></div>'}</div>`;
+  /** 本体页只有一个入口：模块与记录由工作台呈现，迁移知识按模块归位。 */
+  function viewOntology() {
+    return '<div class="ca-ontology-page"><div id="ca-ontology-mount" class="ca-ontology-mount"></div></div>';
   }
 
   /* SKILL 家：只读呈现技能包的描述与指针；正文随技能包留在磁盘目录。 */
@@ -3808,7 +3779,7 @@
   let lastRenderKey = '';
   let treeSettlePass = 0;
   function routeKey(route) {
-    return [route.name, route.assetId, route.candidateId, route.moduleId, route.recordId, route.recordVersion, route.captureId, route.inboxId, route.poCandidateId, route.activityView, route.activityPage, route.activityFilter, route.category, route.captureBucket, route.experienceId, route.activityDone].join('|');
+    return [route.name, route.assetId, route.objectId, route.candidateId, route.moduleId, route.recordId, route.recordVersion, route.captureId, route.inboxId, route.poCandidateId, route.activityView, route.activityPage, route.activityFilter, route.category, route.captureBucket, route.experienceId, route.activityDone].join('|');
   }
 
   function render(opts) {
@@ -3822,7 +3793,7 @@
     if (route.name === 'tree') route = Object.assign({}, route, { name: 'ontology' });
     else if (route.name === 'organize' || route.name === 'review') route = Object.assign({}, route, { name: 'activity' });
     else if (route.name === 'organize-settings') route = Object.assign({}, route, { name: 'settings' });
-    else if (route.name === 'experiences') route = Object.assign({}, route, { name: 'ontology', ontologyView: 'objects', objectId: route.assetId || route.objectId || '' });
+    else if (route.name === 'experiences') route = Object.assign({}, route, { name: 'ontology', objectId: route.assetId || route.objectId || '' });
     if (route.category === 'kstar') route = Object.assign({}, route, { category: '' });
     const key = routeKey(route);
     const previousScroll = document.getElementById('ca-scroll');
@@ -3891,7 +3862,7 @@
       && typeof NS.unmountPersonalOntology === 'function') {
       NS.unmountPersonalOntology();
     }
-    const ontologyRouteKey = JSON.stringify([route.moduleId || '', route.recordId || '', route.recordVersion || '', route.candidateId || '']);
+    const ontologyRouteKey = JSON.stringify([route.objectId || '', route.moduleId || '', route.recordId || '', route.recordVersion || '', route.candidateId || '']);
     const preserveOntologyMount = route.name === 'ontology' && !enteringOntology && !options.rebuild
       && S.ontologyMountRouteKey === ontologyRouteKey && !!document.getElementById('ca-ontology-mount')?.querySelector?.('.ontology-workspace');
     S.ontologyMountRouteKey = route.name === 'ontology' ? ontologyRouteKey : null;
@@ -3989,7 +3960,8 @@
     // 移 section、渲染本体）。异步执行，不阻塞本轮渲染。
     if (preserveOntologyMount && typeof window.syncCognitionOntology === 'function' && S.ontologySnapshot) window.syncCognitionOntology(S.ontologySnapshot);
     if (route.name === 'ontology' && !preserveOntologyMount && typeof NS.mountPersonalOntology === 'function') {
-      void NS.mountPersonalOntology({ resetToOverview: enteringOntology && !route.candidateId && !route.moduleId && !route.recordId,
+      void NS.mountPersonalOntology({ resetToOverview: enteringOntology && !route.candidateId && !route.objectId && !route.moduleId && !route.recordId,
+        ...(route.objectId ? { objectId: String(route.objectId) } : {}),
         ...(route.candidateId ? { candidateId: String(route.candidateId) } : {}),
         ...(route.moduleId ? { moduleId: String(route.moduleId) } : {}),
         ...(route.recordId ? { recordId: String(route.recordId) } : {}),

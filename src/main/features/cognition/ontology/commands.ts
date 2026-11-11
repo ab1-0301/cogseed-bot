@@ -10,7 +10,8 @@ import {
 } from './model';
 
 export type OntologyAction =
-  | { intent: 'create'; recordId?: string; record: Record<string, unknown>; sourceLabel: string }
+  | { intent: 'create'; recordId?: string; record: Record<string, unknown>; sourceLabel: string;
+    sourceRefs?: Array<{ kind: 'asset' | 'candidate' | 'legacy'; id: string }> }
   | { intent: 'update'; recordId: string; expectedVersion: number; patch: Record<string, unknown>; sourceLabel: string }
   | { intent: 'restore'; recordId: string; expectedVersion: number; sourceLabel: string }
   | { intent: 'merge'; recordId: string; expectedVersion: number; targetId: string; expectedTargetVersion: number; sourceLabel: string }
@@ -27,7 +28,8 @@ const sourceLabel = z.string().trim().min(1).max(200);
 const target = { recordId: key, expectedVersion: z.number().int().positive(), sourceLabel };
 const commandSchema = z.object({ commandId: key, expectedRevision: z.number().int().nonnegative(),
   actions: z.array(z.discriminatedUnion('intent', [
-    z.object({ intent: z.literal('create'), recordId: key.optional(), record: z.record(z.unknown()), sourceLabel }).strict(),
+    z.object({ intent: z.literal('create'), recordId: key.optional(), record: z.record(z.unknown()), sourceLabel,
+      sourceRefs: z.array(z.object({ kind: z.enum(['asset', 'candidate', 'legacy']), id: key }).strict()).max(100).optional() }).strict(),
     z.object({ intent: z.literal('update'), ...target, patch: z.record(z.unknown()) }).strict(),
     z.object({ intent: z.literal('archive'), ...target }).strict(),
     z.object({ intent: z.literal('delete'), ...target }).strict(),
@@ -298,7 +300,10 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
   }
   const newId = (index: string) => 'ont-' + createHash('sha256').update(current.ownerId + ':' + command.commandId + ':' + index).digest('hex').slice(0, 24);
   command.actions.forEach((action, index) => {
-    const source = sourceOverride ? { ...sourceOverride, label: sourceOverride.label.trim() } : { kind: 'user' as const, label: action.sourceLabel };
+    const source = sourceOverride
+      ? { ...sourceOverride, label: sourceOverride.label.trim() }
+      : { kind: 'user' as const, label: action.sourceLabel,
+        ...(action.intent === 'create' && action.sourceRefs?.length ? { refs: action.sourceRefs } : {}) };
     if (action.intent === 'create') {
       if (Object.keys(doc.records).length >= 25000) throw new OntologyError('capacity_exceeded',
         `ontology record capacity is full (${Object.keys(doc.records).length}/25000 records); export the ontology and split it into modules before adding more`,

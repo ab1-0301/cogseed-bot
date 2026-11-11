@@ -299,7 +299,6 @@
     assetsError: '',
     assetCapabilities: null,
     ontologySnapshot: null,
-    knowledgeItems: [],
     skillDetail: null,
     skillDetailLoading: false,
     ontologyError: '',
@@ -601,7 +600,6 @@
         if (isStaleBlockRead('ontology', gen)) return;
         if (!snapshot.ontology?.records) throw new Error(T('ontologyWorkspace.loadFailed', '本体暂时无法加载'));
         store.ontologySnapshot = snapshot.ontology;
-        store.knowledgeItems = Array.isArray(snapshot.knowledgeItems) ? snapshot.knowledgeItems : [];
         store.ontologyError = '';      } catch (error) {
         if (isStaleBlockRead('ontology', gen)) return;
         store.ontologyError = String(error?.message || error);
@@ -1525,17 +1523,14 @@
         target = Object.assign({}, target, { activityView: 'done', activityDone: '1' });
       }
       if (target.candCreate) target = Object.assign({}, target, { candCreate: '' });
-      const merged = Object.assign({ name: 'overview', category: '', assetId: '', objectId: '', ontologyView: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '', activityDone: '' }, target);
-      // 旧「我的认知」深链归一：资产详情进本体知识条目，不再保留独立列表页。
+      const merged = Object.assign({ name: 'overview', category: '', assetId: '', objectId: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '', activityDone: '' }, target);
+      // 旧「我的认知」深链归一：资产 id 与对象 id 同源，统一交给本体工作台定位记录。
       if (merged.name === 'overview') {
         merged.name = 'ontology';
-        merged.ontologyView = merged.assetId ? 'objects' : merged.ontologyView;
         if (merged.assetId && !merged.objectId) merged.objectId = merged.assetId;
       }
       if (merged.objectId) {
         merged.name = 'ontology';
-        merged.ontologyView = 'objects';
-        // 详情里的版本/来源弹窗仍按 assetId 取数；对象 id 与旧资产 id 同源。
         merged.assetId = merged.objectId;
       }
       if (merged.skillId) merged.name = 'skill';
@@ -1554,21 +1549,16 @@
   };
   NS.router = router;
 
-  // 本体子页签与知识条目/SKILL 跳转是内容区外的页面级入口；在 document 上
-  // 直达路由，避免被持久壳重绘或窗口拖拽区吞掉点击。路由幂等，重复触发
-  // 同一目标不会重复入栈。
+  // SKILL 跳转是内容区外的页面级入口；在 document 上直达路由，避免被
+  // 持久壳重绘或窗口拖拽区吞掉点击。路由幂等，重复触发同一目标不会重复入栈。
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('click', (event) => {
       const el = event.target && event.target.closest
-        ? event.target.closest('[data-act="ontology-view"], [data-act="open-knowledge-object"], [data-act="open-skill"], [data-act="close-skill"]')
+        ? event.target.closest('[data-act="open-skill"], [data-act="close-skill"]')
         : null;
       if (!el) return;
-      const act = el.dataset.act;
-      const id = el.dataset.id || '';
-      if (act === 'ontology-view') router.go({ name: 'ontology', ontologyView: id || '', objectId: '' });
-      else if (act === 'open-knowledge-object') router.go({ name: 'ontology', ontologyView: 'objects', objectId: id });
-      else if (act === 'open-skill') router.go({ name: 'skill', skillId: id });
-      else if (act === 'close-skill') router.go({ name: 'skill', skillId: '' });
+      if (el.dataset.act === 'open-skill') router.go({ name: 'skill', skillId: el.dataset.id || '' });
+      else router.go({ name: 'skill', skillId: '' });
     });
   }
 
@@ -2946,16 +2936,12 @@
   /** 从会话消息的 [asset:<id>] 引用卡跳转到认知资产详情页。
    *  conversation.js 调用；不依赖调用方已在认知资产页。
    *  （旧定义在 skills-bindings.js，其词法依赖随 skills.js 瘦身删除，迁到这里。） */
-  /** 本体知识条目：打开本体页的「知识条目」子视图并定位详情。 */
+  /** 本体知识对象：打开本体工作台，由挂载阶段解析到所属模块与记录。 */
   window.openCognitionObjectById = function openCognitionObjectById(objectId) {
     if (!objectId) return false;
     showRecallPanel();
-    router.go({ name: 'ontology', ontologyView: 'objects', objectId: String(objectId) });
-    void NS.reload().then(() => {
-      if (store.route.name === 'ontology' && store.route.objectId === String(objectId)) {
-        NS.notify();
-      }
-    });
+    router.go({ name: 'ontology', objectId: String(objectId) });
+    void NS.reload();
     return true;
   };
 
@@ -2975,10 +2961,20 @@
       try {
         const result = await window.cogseed.invoke('cognition.knowledge.resolve', { assetId: String(assetId) });
         const target = result?.target;
-        if (target?.home === 'skill') return window.openSkillHomeById(target.id);
-        if (target?.home === 'ontology') return window.openCognitionObjectById(target.id);
-      } catch { /* 解析失败仍按本体条目打开，详情会给出未找到提示 */ }
-      return window.openCognitionObjectById(String(assetId));
+        if (target?.home === 'skill') { window.openSkillHomeById(target.id); return; }
+        if (target?.home === 'ontology') {
+          if (target.moduleId && target.recordId) {
+            showRecallPanel();
+            router.go({ name: 'ontology', objectId: String(target.id || assetId),
+              moduleId: String(target.moduleId), recordId: String(target.recordId) });
+            void NS.reload();
+            return;
+          }
+          window.openCognitionObjectById(target.id);
+          return;
+        }
+      } catch { /* 解析失败仍按本体条目打开，工作台会给出未找到提示 */ }
+      window.openCognitionObjectById(String(assetId));
     })();
     return true;
   };
@@ -3059,21 +3055,46 @@
     showRecallPanel();
     const mount = document.getElementById('ca-ontology-mount');
     if (!mount) return;
+    let resolved = options;
+    const objectId = String(options.objectId || '').trim();
+    if (objectId && !options.moduleId && !options.recordId) {
+      // 引用卡只带对象 id；工作台需要定位到记录与模块，点击后才解析。
+      try {
+        const result = await window.cogseed.invoke('cognition.knowledge.resolve', { id: objectId });
+        const target = result?.target;
+        if (target?.home === 'skill' && target.id) {
+          NS.router.go({ name: 'skill', skillId: String(target.id) }, { replace: true });
+          return;
+        }
+        if (target?.home === 'ontology' && target.moduleId && target.recordId) {
+          resolved = Object.assign({}, options, {
+            moduleId: String(target.moduleId), recordId: String(target.recordId), resetToOverview: false,
+          });
+        } else {
+          toast(T('cognition.object_missing', '这条知识暂未归入本体模块，请刷新后重试。'), 'warning');
+          resolved = Object.assign({}, options, { resetToOverview: true });
+        }
+      } catch (_) {
+        toast(T('cognition.object_missing', '这条知识暂未归入本体模块，请刷新后重试。'), 'warning');
+        resolved = Object.assign({}, options, { resetToOverview: true });
+      }
+    }
     const load = typeof loadRendererFeature === 'function' ? loadRendererFeature : window.loadRendererFeature;
     if (typeof window.mountCognitionOntology !== 'function' && typeof load === 'function') {
       try { await load('cognition-ontology'); } catch (_) { /* visible error is rendered below */ }
     }
     if (typeof window.mountCognitionOntology === 'function') {
-      await window.mountCognitionOntology(mount, options);
+      await window.mountCognitionOntology(mount, resolved);
       return;
     }
     mount.innerHTML = `<main class="ontology-workspace"><div class="ontology-ws-error" role="alert"><h1>${T('ontologyWorkspace.loadFailed', '本体暂时无法加载')}</h1><p>${T('ontologyWorkspace.loadBundleFailed', '本体工作台加载失败，请重试。')}</p>${typeof window.uiButton === 'function' ? window.uiButton({ label: T('ontologyWorkspace.retry', '重试'), role: 'primary', attrs: { id: 'ontology-workspace-retry' } }) : ''}</div></main>`;
     const retry = mount.querySelector('#ontology-workspace-retry');
-    if (retry) retry.addEventListener('click', () => { void NS.mountPersonalOntology(options); });
+    if (retry) retry.addEventListener('click', () => { void NS.mountPersonalOntology(resolved); });
   };
 
   NS.openPersonalOntology = function openPersonalOntology(options = {}) {
     NS.router.go({ name: 'ontology',
+      ...(options.objectId ? { objectId: String(options.objectId) } : {}),
       ...(options.candidateId ? { candidateId: String(options.candidateId) } : {}),
       ...(options.moduleId ? { moduleId: String(options.moduleId) } : {}),
       ...(options.recordId ? { recordId: String(options.recordId) } : {}),

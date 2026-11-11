@@ -84,7 +84,7 @@ describe('我的认知外部导航与范围草稿委托', () => {
   it.each(['data-go-asset', 'open-asset', 'go-inbox-asset'])('%s显式资产入口统一落到本体知识条目', async action => {
     const loaded = delegatedFixture();
     await loaded.click(action, 'zz-target');
-    expect(loaded.store.route).toMatchObject({ name: 'ontology', ontologyView: 'objects', objectId: 'zz-target' });
+    expect(loaded.store.route).toMatchObject({ name: 'ontology', objectId: 'zz-target' });
   });
 
   it('会话全局资产入口先解析两家落点，再打开本体知识条目', async () => {
@@ -94,7 +94,7 @@ describe('我的认知外部导航与范围草稿委托', () => {
     expect(loaded.window.openCognitionAssetById('zz-created')).toBe(true);
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(loaded.window.cogseed.invoke).toHaveBeenCalledWith('cognition.knowledge.resolve', { assetId: 'zz-created' });
-    expect(loaded.store.route).toMatchObject({ name: 'ontology', ontologyView: 'objects', objectId: 'zz-created' });
+    expect(loaded.store.route).toMatchObject({ name: 'ontology', objectId: 'zz-created' });
     expect(loaded.ns.reload).toHaveBeenCalledOnce();
   });
 
