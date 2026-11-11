@@ -53,6 +53,33 @@ describe('kstar_task finish acceptance evidence', () => {
     });
   });
 
+  it('marks a write goal waiting_confirmation when the evidence only proves investigation', async () => {
+    const store = await import('../../../../src/main/features/kstar/requirement-store');
+    const tool = await buildTool('msg-1');
+    const opened = JSON.parse((await tool.execute({
+      action: 'open',
+      goal: '删除或改写「公开演示PPT须有高设计感」这条规则',
+    })).content);
+
+    const finished = await tool.execute({
+      action: 'finish',
+      reason: '已定位记录，未修改，等用户确认',
+      evidence: [
+        '已查到记录 rule-cognition-ppt-visual-design，revision 72',
+        '未产生任何资产写入：本轮未调用 create_cognition/edit_cognition',
+      ],
+    });
+    const payload = JSON.parse(finished.content);
+    expect(payload).toMatchObject({ ok: true, acceptance: 'waiting_confirmation' });
+    expect(payload.note).toContain('waits for the user');
+    expect(finished.finalizeWithPrompt).toContain('waiting for the user');
+    expect(finished.finalizeWithPrompt).toContain('do not claim the change was made');
+
+    const requirement = await store.readKstarRequirement('user-a', opened.requirement_id);
+    expect(requirement?.status).toBe('waiting_review');
+    expect(requirement?.completionEvidence?.finalStatus).toBe('waiting_confirmation');
+  });
+
   it('closes unverified without a completed claim when finish has no evidence', async () => {
     const store = await import('../../../../src/main/features/kstar/requirement-store');
     const tool = await buildTool('msg-1');

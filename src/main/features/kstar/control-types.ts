@@ -42,7 +42,7 @@ export interface KstarForecastProposal {
 }
 
 export interface KstarResultProposal {
-  finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out';
+  finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'waiting_confirmation';
   finalText?: string;
   producedFiles?: string[];
   acceptanceEvidence?: string[];

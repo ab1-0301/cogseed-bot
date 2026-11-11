@@ -68,6 +68,22 @@ function isAlreadyClosedMessage(message: string): boolean {
   return /active Task and Requirement|no open/i.test(message);
 }
 
+/** 目标本身要求一个可验证的写动作（删除/创建/修改/转 SKILL 等）。 */
+const WRITE_GOAL_RE = /(删除|删掉|移除|创建|新建|建立|修改|改写|更新|写入|保存|编写|撰写|写|生成.*(?:文件|文档|报告|表格|PPT|PDF|图片|代码|产物)|产出.*(?:文件|文档|报告|表格|PPT|PDF|图片|代码|产物)|导出|落盘|转换|迁移|重命名|归档|安装|卸载|改成|改为|转为|转成)/i;
+/** 证据里出现正向写回执或产物文件路径。 */
+const WRITE_EVIDENCE_RE = /(已写入|已删除|已创建|已修改|已更新|已生成|已落盘|已导出|已转换|已归档|已保存|File written|written to|applied|updated|deleted|created|saved)/i;
+const WRITE_FILE_EVIDENCE_RE = /(?:^|\s)(?:\/|[A-Za-z]:\\)[^\s]+\.(?:md|markdown|pdf|docx|pptx|xlsx|csv|txt|json|html?)(?:\s|$)/i;
+/** 证据自己承认“没有改”。 */
+const NEGATIVE_WRITE_EVIDENCE_RE = /(未产生任何.*写入|未调用.*(?:create|edit)|未修改|没有改|未变更|未删除|未创建|not modified|no writes?|nothing was changed)/i;
+
+function finishNeedsConfirmation(goal: string, evidence: readonly string[]): boolean {
+  // 无证据已经走 unverified，不重复标记；只有“有证据但没有写动作”才转等待确认。
+  if (!evidence.length || !WRITE_GOAL_RE.test(goal)) return false;
+  const positive = evidence.some((row) => WRITE_EVIDENCE_RE.test(row) || WRITE_FILE_EVIDENCE_RE.test(row));
+  const negative = evidence.some((row) => NEGATIVE_WRITE_EVIDENCE_RE.test(row));
+  return !positive || negative;
+}
+
 interface OpenRequirement {
   requirementId: string;
   goalText: string;
@@ -253,9 +269,14 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           .map((row: string) => row.slice(0, 1_000));
         const open = await openRequirementOf(uid, cid);
         if (!open) return alreadyClosedResult();
+        const awaitingConfirmation = finishNeedsConfirmation(open.goalText, evidence);
+        const finalStatus = awaitingConfirmation
+          ? 'waiting_confirmation' as const
+          : evidence.length ? 'completed' as const : undefined;
         const finishResult = {
           // 无验收依据不带 completed 断言：收口记 unknown，等用户评审（R04）。
-          ...(evidence.length ? { finalStatus: 'completed' as const } : {}),
+          // 目标要求写动作、证据却没有写回执时同样不能记 completed。
+          ...(finalStatus ? { finalStatus } : {}),
           finalText: reason,
           producedFiles: [],
           acceptanceEvidence: evidence,
@@ -294,8 +315,12 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
             action: 'finish',
             requirement_id: open.requirementId,
             close_reason: 'model_finish',
-            acceptance: evidence.length ? 'evidence_recorded' : 'unverified_pending_review',
-            ...(evidence.length ? {} : {
+            acceptance: awaitingConfirmation
+              ? 'waiting_confirmation'
+              : evidence.length ? 'evidence_recorded' : 'unverified_pending_review',
+            ...(awaitingConfirmation ? {
+              note: 'The goal requires a write, but the evidence does not prove the write happened. The task is NOT marked completed; it waits for the user to confirm or request the change.',
+            } : evidence.length ? {} : {
               note: 'No acceptance evidence was provided, so the task is NOT marked completed; it awaits user review.',
             }),
           }),
@@ -303,6 +328,9 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           // the delivery round and carries this control instruction verbatim.
           finalizeWithPrompt: [
             'KSTAR loop closed. No more tool calls are available.',
+            ...(awaitingConfirmation ? [
+              "The finish evidence did not prove the goal's write. In the final reply, state that the task is waiting for the user's confirmation and do not claim the change was made.",
+            ] : []),
             'Write the final reply to the user now: one complete, self-contained answer that includes the deliverable itself.',
             'Reuse any working notes you already streamed as source material, but restate the full content here.',
             'Text streamed before the close was working trace and is not shown as the reply; never refer to it as "above" or ask the user to look back at it.',

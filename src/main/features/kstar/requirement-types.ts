@@ -112,7 +112,7 @@ export interface KstarRequirementRecord extends KstarJsonRecord {
 }
 
 export interface KstarCompletionEvidence {
-  finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out';
+  finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'waiting_confirmation';
   finalText?: string;
   producedFiles: string[];
   acceptanceEvidence: string[];

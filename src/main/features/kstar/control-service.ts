@@ -202,7 +202,7 @@ function resultProposal(value: unknown): KstarResultProposal | undefined {
   if (value === undefined) return undefined;
   if (!plain(value)) throw new ControlInputError('result proposal is invalid');
   const finalStatus = value.finalStatus;
-  if (finalStatus !== undefined && !['completed', 'failed', 'cancelled', 'timed_out'].includes(String(finalStatus))) {
+  if (finalStatus !== undefined && !['completed', 'failed', 'cancelled', 'timed_out', 'waiting_confirmation'].includes(String(finalStatus))) {
     throw new ControlInputError('result.finalStatus is invalid');
   }
   return {

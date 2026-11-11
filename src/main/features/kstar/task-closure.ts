@@ -588,11 +588,13 @@ export async function confirmKstarReview(
  * 只记原文与状态，留给比对侧判 unknown——unknown 不等于 0，也不等于成功。
  */
 function hostVerification(evidence: {
-  finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out';
+  finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'waiting_confirmation';
   acceptanceEvidence: string[];
   producedFiles: string[];
 }): { source: 'host_close'; status: 'failed' | 'unknown'; evidence: string[]; producedFiles: string[] } | undefined {
-  if (!evidence.finalStatus) return undefined;
+  // waiting_confirmation 是“目标未证实、等用户确认”，不是失败，也不是通过；
+  // 不生成 verification，让评审侧保持 unknown。
+  if (!evidence.finalStatus || evidence.finalStatus === 'waiting_confirmation') return undefined;
   const failed = evidence.finalStatus === 'failed' || evidence.finalStatus === 'cancelled' || evidence.finalStatus === 'timed_out';
   return {
     source: 'host_close',
