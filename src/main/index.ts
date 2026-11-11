@@ -2052,19 +2052,6 @@ if (!gotLock) {
       void uid;
     });
 
-    // Idempotently replace legacy KStar technical titles with readable titles.
-    registerDeferred('recall:migrate-legacy-titles', async () => {
-      const { migrateLegacyUserFacingTitles } = await import('./features/recall/asset-service');
-      await migrateLegacyUserFacingTitles(users.getActiveUserId());
-    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
-    // Normalize legacy free-text scopes to the controlled vocabulary so
-    // confirmed assets remain eligible for automatic projection. The migration
-    // is idempotent and refreshes live committed projections' version snapshots
-    // to preserve strict version validation.
-    registerDeferred('recall:migrate-legacy-scopes', async () => {
-      const { migrateLegacyFreeTextScopes } = await import('./features/recall/asset-service');
-      await migrateLegacyFreeTextScopes(users.getActiveUserId());
-    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     // Candidate record maintenance: content format + legacy defer retirement.
     // Per-record progress lives in candidate-migrations; read paths no longer
     // trigger migrations, and a partial run resumes on the next boot.
@@ -2174,14 +2161,6 @@ if (!gotLock) {
       if (!uid) return;
       const { recoverValidationApplications } = await import('./features/recall/validation-service');
       await recoverValidationApplications(uid);
-    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
-    // 保留期到期清理：启动后跑一轮，此后低频自续期。
-    // 「到期自动彻底删除」的级联清理链见 features/recall/asset-retention-service。
-    registerDeferred('recall:retention-sweep', async () => {
-      const uid = users.getActiveUserId();
-      if (!uid) return;
-      const { startAbilityAssetRetentionLoop } = await import('./features/recall/asset-retention-service');
-      startAbilityAssetRetentionLoop(uid);
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     // 只做一次：把已退役的独立巡检开关并入夜间发现。
     registerDeferred('recall:unified-discovery-migration', async () => {

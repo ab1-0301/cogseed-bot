@@ -331,13 +331,18 @@ function previewText(asset: RecallAbilityAssetRecord, fields: Record<string, unk
  * prepare/commit stay internal so a model-provided
  * preview or authorization flag can never mint a host permit. */
 export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput | (import('../recall/content-organization-contract').OrganizationDraft & { mode?: 'propose' | 'apply_if_authorized'; expectedVersions: Array<{ assetId: string; version: string; activeVersion: string }> })): Promise<CognitionEditResult> {
-  if ('operation' in input) return (await import('../recall/content-organization')).organizeCognitionFromConversation(userId, context, input) as Promise<CognitionEditResult>;
+  if ('operation' in input) {
+    throw new OntologyError('legacy_read_only', '旧资产整理链已下线；请在候选或本体页面处理。');
+  }
   const host: CognitionEditHost = { ...context, userId };
   assertCognitionManagementActive(host);
   realUser(host);
   if (editInstructionNegated(host)) throw new OntologyError('not_authorized', '当前用户没有要求修改已有认知');
   if (!input.reason?.trim() || input.reason.length > 1000 || !input.target || ('assetId' in input.target) === ('ontologyRecordId' in input.target))
     throw new OntologyError('invalid_input', '需要唯一已有目标及修改依据');
+  if ('assetId' in input.target) {
+    throw new OntologyError('legacy_read_only', '旧资产编辑已下线；请编辑对应本体记录。');
+  }
   if (input.mode !== undefined && !['propose', 'apply_if_authorized'].includes(input.mode)) throw new OntologyError('invalid_input', '无效修改模式');
   const requestId = 'edit-' + createHash('sha256').update(JSON.stringify(stable([host.cid, host.sourceMessageId, { ...input, mode: input.mode ?? 'apply_if_authorized' }]))).digest('hex').slice(0, 32);
   let doc = readOntologyDocument(host.userId);
@@ -349,7 +354,7 @@ export async function editCognition(userId: string, context: Omit<CognitionEditH
   let fields = { ...(input.fields || {}) };
   const actions = structuredClone(input.ontologyChanges || []);
   if ('assetId' in input.target) {
-    asset = await prepareCognitionAssetEdit(host.userId, input.target.assetId);
+    asset = await prepareCognitionAssetEdit(host.userId, String(input.target.assetId));
     await assertAssetManagementTarget(host, asset);
     await assertAssetManagementSources(host.userId, asset);
     if (asset.userEditDecision?.id === requestId) return { status: 'applied', duplicate: true, decisionId: requestId,
@@ -358,6 +363,9 @@ export async function editCognition(userId: string, context: Omit<CognitionEditH
     record = doc.records[validateOntologyId(input.target.ontologyRecordId)];
     if (!record) throw new OntologyError('not_found', '已有本体条目不存在或属于只读旧投影');
     assertCognitionManagementTarget(host, record, doc);
+    if (record.kind === 'rule' && record.source.refs?.some(ref => ref.kind === 'asset')) {
+      throw new OntologyError('legacy_read_only', '该规则仍绑定旧资产壳，正文只读；请先完成本体归位。');
+    }
     await assertOntologyManagementSources(host.userId, record);
     if (record.source.kind === 'legacy' || (record.kind !== 'module' && doc.records[record.moduleId]?.source.kind === 'legacy')) throw new OntologyError('legacy_read_only', '旧本体投影只读');
     if (input.expectedVersion !== undefined && Number(input.expectedVersion) !== record.version) throw new OntologyError('baseline_changed', '本体版本已变化');

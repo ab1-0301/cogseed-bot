@@ -60,10 +60,12 @@ describe('Recall source controls', () => {
     expect(await controls.previewCognitionSourceRemoval('user-a', conversationSource as any))
       .toMatchObject({ affectedAssetCount: 1 });
     const removed = await controls.removeCognitionSource('user-a', conversationSource as any, false);
-    expect(removed).toMatchObject({ pausedAssetIds: [asset.id], downgradedAssetIds: [asset.id] });
+    expect(removed).toMatchObject({ pausedAssetIds: [], downgradedAssetIds: [] });
     expect(await controls.isCognitionSourceEnabled('user-a', ref)).toBe(false);
     expect(controls.cognitionSourceControlSnapshot('user-a', ref)).not.toBe(baseline);
-    expect(await assets.readAbilityAsset('user-a', asset.id)).toMatchObject({ status: 'paused', maturity: 'bud', evidenceRefs: [ref] });
+    expect(await assets.readAbilityAsset('user-a', asset.id)).toMatchObject({
+      status: 'active', maturity: 'effectiveness_validated', evidenceRefs: [ref],
+    });
   });
 
   it('lists paused message controls for a frozen message set', async () => {
@@ -134,9 +136,9 @@ describe('Recall source controls', () => {
     const result = await controls.removeCognitionSource('user-a', conversationSource as any, true);
     expect(result.affectedAssetIds).toEqual([matchingAsset.id]);
     expect(result.downgradedAssetIds).toEqual([]);
-    expect(result.revokedAssetIds).toEqual([matchingAsset.id]);
+    expect(result.revokedAssetIds).toEqual([]);
     expect(result.failedAssetIds).toEqual([]);
-    await expect(assets.readAbilityAsset('user-a', matchingAsset.id)).resolves.toMatchObject({ status: 'revoked' });
+    await expect(assets.readAbilityAsset('user-a', matchingAsset.id)).resolves.toMatchObject({ status: 'active' });
     await expect(assets.readAbilityAsset('user-a', otherAsset.id)).resolves.toMatchObject({ status: 'active' });
   });
 
@@ -159,28 +161,24 @@ describe('Recall source controls', () => {
 
     expect(result).toMatchObject({
       affectedAssetIds: [asset.id],
-      downgradedAssetIds: [asset.id],
-      pausedAssetIds: [asset.id],
+      downgradedAssetIds: [],
+      pausedAssetIds: [],
       revokedAssetIds: [],
       failedAssetIds: [],
     });
     await expect(assets.readAbilityAsset('user-a', asset.id)).resolves.toMatchObject({
-      status: 'paused',
-      maturity: 'bud',
+      status: 'active',
+      maturity: 'effectiveness_validated',
       evidenceRefs: expect.arrayContaining([expect.objectContaining({ id: 'conv-b' })]),
     });
-    expect(await assets.listAbilityAssetAudit('user-a', asset.id)).toContainEqual(expect.objectContaining({
-      action: 'maturity_downgraded',
-      note: 'evidence_revoked:conversation:conv-a',
-    }));
 
     await controls.reconnectCognitionSource('user-a', conversationSource as any);
-    await expect(assets.readAbilityAsset('user-a', asset.id)).resolves.toMatchObject({ maturity: 'bud' });
+    await expect(assets.readAbilityAsset('user-a', asset.id)).resolves.toMatchObject({ maturity: 'effectiveness_validated' });
 
     const repeated = await controls.removeCognitionSource('user-a', conversationSource as any, false);
     expect(repeated.downgradedAssetIds).toEqual([]);
     expect(repeated.pausedAssetIds).toEqual([]);
     expect((await assets.listAbilityAssetAudit('user-a', asset.id))
-      .filter((entry) => entry.action === 'maturity_downgraded')).toHaveLength(1);
+      .filter((entry) => entry.action === 'maturity_downgraded')).toHaveLength(0);
   });
 });

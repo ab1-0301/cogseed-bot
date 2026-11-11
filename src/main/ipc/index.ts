@@ -73,6 +73,8 @@ import { deferRecallCandidate } from '../features/recall/candidate-defer';
 import { projectActivityCandidates, projectLegacyActivityCandidates } from '../features/recall/activity-projection';
 import { withRecallCandidateCapabilities, projectReviewQueueCandidates } from '../features/recall/candidate-capabilities';
 import * as recallAssets from '../features/recall/asset-service';
+import { RETIRED_ASSET_WRITE_CHANNELS, retiredLegacyAssetWrite } from '../features/recall/legacy-asset-contract';
+import { assertProductionCandidateTarget } from '../features/recall/production-target';
 import * as recallAssetApproval from '../features/recall/asset-approval-service';
 import * as recallRelatedOverflow from '../features/recall/related-overflow-service';
 import * as recallCleanup from '../features/recall/cleanup-report-service';
@@ -2929,6 +2931,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.candidates.promote': async ({ candidateId, riskAcknowledged, profileTarget, forceCreateSimilar, confirmBaselineVersion, organizationOutputs } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     const organization = await recallCandidates.readRecallCandidate(ctx.userId, candidateId);
+    assertProductionCandidateTarget(ctx.userId, organization.proposalTarget);
     if (organization.contentOrganization) {
       if (profileTarget || forceCreateSimilar || confirmBaselineVersion) throw new Error(t('cognition.organization.permission_overrides'));
       if (!Array.isArray(organizationOutputs)) throw new Error(t('cognition.organization.review_all'));
@@ -7537,6 +7540,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // P3394 TaskContinuationSnapshot and ContextReuseReceipt handlers for
 };
+
+// 旧资产生产契约已全局下线：无论账号是否迁移，所有写入通道一律只读。
+for (const channel of RETIRED_ASSET_WRITE_CHANNELS) {
+  if (!(channel in invokeHandlers)) throw new Error(`missing retired asset channel: ${channel}`);
+  invokeHandlers[channel] = async () => retiredLegacyAssetWrite();
+}
 
 // ── Stream handlers ──────────────────────────────────────────────────────
 // Contract: `async function*(payload, ctx) yielding SSE-shape events`.
