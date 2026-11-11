@@ -23,6 +23,7 @@ import type { AgentTool, HistoryResource } from "#core-agent";
 import type { ChatResolvedRuntime, CognitionSaveReceipt } from "../../model/client";
 import { validateReasoningEffort } from "../../model/reasoning_effort";
 import { buildKstarForecastTool } from "./kstar-forecast-tool";
+import { buildKstarTaskTool } from "./kstar-task-tool";
 
 import { createLogger } from "../../logger";
 import { logErrorRef, logPathRef, maskId } from "../../util/log-redact";
@@ -1612,9 +1613,6 @@ function cidKey(uid: string, cid: string): string {
   return `${uid}:${cid}`;
 }
 let _enqueueAdmissionGateForTest: (() => Promise<void>) | null = null;
-let _hostRoutingJudgeForTest:
-  ((message: string, openRequirement?: { requirementId: string; goalText: string }) => Promise<ModelRoutingVerdict | null>) | null =
-  null;
 let _actorTurnPreBodyHookForTest:
   ((state: CidState, actor: Actor, item: QueueItem) => Promise<void>) | null =
   null;
@@ -1640,12 +1638,6 @@ export function _setEnqueueAdmissionGateForTest(
   gate: (() => Promise<void>) | null,
 ): void {
   _enqueueAdmissionGateForTest = gate;
-}
-
-export function _setHostRoutingJudgeForTest(
-  judge: ((message: string, openRequirement?: { requirementId: string; goalText: string }) => Promise<ModelRoutingVerdict | null>) | null,
-): void {
-  _hostRoutingJudgeForTest = judge;
 }
 
 export function _setActorTurnPreBodyHookForTest(
@@ -5973,29 +5965,24 @@ async function runActorTurnBody(
   // process trail: prep/control-plane tools may precede hand_off_to, and that
   // brittle classification is what repeatedly recreated empty tail bubbles.
   let terminalHandoffCompleted = false;
-  // True only when the host's model-judged routing ACTUALLY opened a KStar
-  // task + projection for this turn's user message. The Commander hint must
-  // not claim tracked state that doesn't exist (see call site below).
-  let hostOpenedTaskThisTurn = false;
-  let hostOpenedRequirementId: string | undefined;
   if (isCommander) {
     // 空间模式会话（kind=space_builder）：用户↔构建师的一对一引导对话。
     // 构建师不派活不写文件——零额外工具，数据全部走 Runtime injection 快照。
     const convKind = turnConversationKind || await getConversationKindSafe(uid, cid);
     turnConversationKind = convKind;
-    // 宿主在模型回合前为任务建立 KStar 状态与已确认投影，不依赖模型构造控制参数。
-    // 空间构建与非任务回合不写 KStar 状态。
+    // 模型回合前只跑确定性路由（结束语/问候/确认句/显式延续，零模型调用）；
+    // 任务分量判定属于主回复——Commander 在自己的思考里决定，
+    // 开/关任务经 kstar_task 工具在回合内执行。
     if (
       convKind !== "space_builder"
       && item.fromActorId === USER_ID
       && !item.internalControl
-      && process.env.COGSEED_KSTAR_HOST_ROUTING !== '0'
     ) {
       // 用户新消息到达：清除该会话的 pending 自动闭环。
-      // 之后 hostRouteTaskTurn 的 judge 判定 continuation 决定任务去留。
+      // 任务去留由模型在回合内经 kstar_task 决定。
       const { cancelAutoClose } = await import('../kstar/task-closure');
       await cancelAutoClose(uid, cid);
-      const routing = await hostRouteTaskTurn(uid, cid, item.sourceMessageText, item.msgId, turnSpaceId ?? turnProjectId, w.abortController.signal);
+      await hostApplyDeterministicRouting(uid, cid, item.sourceMessageText, item.msgId, turnSpaceId ?? turnProjectId, w.abortController.signal);
       if (w.abortController.signal.aborted) {
         await markInFlight(uid, cid, actor.id, false);
         emit(state, { type: 'turn_silent', cid, actor: actor.id, turn_id: item.turnId, source_msg_id: item.msgId });
@@ -6003,36 +5990,6 @@ async function runActorTurnBody(
           kind: 'completed', text: '', produced: [], outcome: { kind: 'silent' },
           persistedMsg: null, aborted: true, terminalStatus: 'cancelled',
         };
-      }
-      // The hint must reflect what the host ACTUALLY did. The old hint
-      // unconditionally claimed "the host has already tracked this task"
-      // while the routing judgement could silently no-op (parser/prompt
-      // contract mismatch) — so the Commander was told to skip
-      // upsert_state on a task that never existed, then its commit_forecast
-      // failed with "forecast proposal is required". Only advertise the
-      // tracked state when it is true.
-      hostOpenedTaskThisTurn = routing.openedTask;
-      hostOpenedRequirementId = routing.requirementId;
-      if (routing.requirementId) {
-        try {
-          const store = await import('../kstar/requirement-store');
-          const requirement = await store.readKstarRequirement(uid, routing.requirementId);
-          const task = requirement ? await store.readKstarTask(uid, requirement.taskId) : null;
-          if (requirement && task) {
-            _recordTaskRunKstarProvenance(state, {
-              taskId: task.id,
-              requirementId: requirement.id,
-              ...(requirement.projectionId ? { projectionId: requirement.projectionId } : {}),
-              ...(requirement.forecastId ? { forecastId: requirement.forecastId } : {}),
-              ...(requirement.wakeRequestId ? { wakeRequestId: requirement.wakeRequestId } : {}),
-            });
-          }
-        } catch (error) {
-          log.warn('kstar run provenance capture degraded', {
-            cid: maskId(cid),
-            error: logErrorRef(error),
-          });
-        }
       }
     }
     if (convKind === "space_builder") {
@@ -6070,6 +6027,7 @@ async function runActorTurnBody(
           _terminalHandoffObserverForTest?.();
         },
         item.receptionSourceActorId,
+        item.fromActorId === USER_ID && !item.internalControl && !receptionTurn,
       );
     }
     // skillList stays undefined for commander — every skill is globally
@@ -6435,7 +6393,7 @@ async function runActorTurnBody(
       // kstar_control call (that tool no longer exists for the Commander).
       if (item.fromActorId === USER_ID) {
         const { taskIntentHint } = await import('../kstar/task-intent');
-        const hint = taskIntentHint(item.sourceMessageText, { hostOpenedTask: hostOpenedTaskThisTurn });
+        const hint = taskIntentHint(item.sourceMessageText);
         if (hint) systemPrompt = `${systemPrompt}\n\n${hint}`;
       }
     } else if (item.dispatchedAssetIds?.length && !receptionTurn) {
@@ -11923,203 +11881,23 @@ function _toolError(error: string): { content: string; isError: true } {
 
 
 /**
- * The host opens a detected task and confirms its projection before the model
- * turn; routing does not rely on the Commander constructing control payloads.
- * The forecast guard still governs privileged execution. Greetings, status and
- * trivia write no task state, and an already-open task is not duplicated.
+ * Deterministic pre-turn routing. Closing intent, obviously-trivial messages,
+ * answer-like confirmations and explicit continuations resolve here with zero
+ * model calls; every other message's task-weight decision belongs to the main
+ * reply itself — the Commander reasons it in its own thinking and acts through
+ * the kstar_task tool (open/finish) inside the turn.
  */
-/** Parse the Commander's routing judgement in tagged or bare JSON form.
- *  Also accept {"kstar-judge":{...}} and {"kstar_judge":{...}} wrappers.
- *  Return null when the verdict is absent or malformed. */
-export function parseContinuationJudgement(text: string | undefined): { isTask: boolean; continuation: boolean } | null {
-  const raw = String(text || '').trim();
-  const tagged = raw.match(/<kstar-judge>\s*([\s\S]*?)\s*<\/kstar-judge>/);
-  const payload = (tagged ? tagged[1] : raw).trim();
-  const jsonStart = payload.search(/[{[]/);
-  if (jsonStart < 0) return null;
-  const candidate = payload.slice(jsonStart);
-  // Trim trailing prose (e.g. "Sure: {...} here.") by progressively cutting
-  // the suffix until the prefix parses as JSON; the first successful parse
-  // is authoritative.
-  for (let end = candidate.length; end > 0; end -= 1) {
-    try {
-      const parsed = JSON.parse(candidate.slice(0, end)) as Record<string, unknown>;
-      const value = unwrapRoutingJudgement(parsed);
-      if (!value || typeof value.is_task !== 'boolean') continue;
-      return {
-        isTask: value.is_task,
-        continuation: value.continuation === true,
-      };
-    } catch {
-      /* keep trimming */
-    }
-  }
-  return null;
-}
 
-/** Peel model-output wrappers off a routing judgement object. Accepts the
- *  canonical flat `{is_task, continuation}` and the wrapped
- *  `{"kstar-judge": {...}}` / `{"kstar_judge": {...}}` shapes. */
-function unwrapRoutingJudgement(parsed: Record<string, unknown>): { is_task?: unknown; continuation?: unknown } | null {
-  if (typeof parsed.is_task === 'boolean') return parsed;
-  for (const key of ['kstar-judge', 'kstar_judge', 'judge', 'routing']) {
-    const nested = parsed[key];
-    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-      const candidate = nested as Record<string, unknown>;
-      if (typeof candidate.is_task === 'boolean') return candidate;
-    }
-  }
-  return null;
-}
-
-export interface ModelRoutingVerdict {
-  isTask: boolean;
-  continuation: boolean;
-}
-
-const ROUTING_JUDGE_PROMPT = [
-  'You are the routing judge for a single user message.',
-  'Decide whether the message is a real task, and (when a tracked task is open) whether it CONTINUES that task or starts a NEW one.',
-  'Reply with EXACTLY one <kstar-judge>{"is_task":true|false,"continuation":true|false}</kstar-judge> block and nothing else around it.',
-  'is_task=false for greetings, thanks, acknowledgements, status questions, and small talk.',
-  'continuation=true when the message refines/follows-up/corrects the open task ("这个报告再加一节"); continuation=false when it is a different request while an older task exists ("帮我写个 Python 脚本" while a report task is open).',
-  'A task does not need a strong verb: "帮我看看这个文件哪里不对" is a task.',
-].join('\n');
-
-/**
- * Why the routing judge produced no verdict.
- *
- * `unavailable` is a by-design state (no model configured): routing simply is
- * not possible, and it is not an anomaly.
- * `failed` is an anomaly — a timeout, runner error, unparsable output, or a
- * throw on the way in. The caller must not treat it as "not a task": the
- * message may well have been one, and swallowing that silently is how a task
- * loses its governance with nothing recorded.
- */
-type ModelRoutingJudgeOutcome =
-  | { status: 'verdict'; verdict: ModelRoutingVerdict }
-  | { status: 'cancelled' }
-  | { status: 'unavailable' }
-  | { status: 'failed'; reason: 'timeout' | 'runner_error' | 'unparsable' | 'exception' };
-
-/**
- * Model-judged routing (mixed deterministic + model): for any non-trivial
- * user message, a dedicated model request (NOT the busy commander turn — a bus
- * enqueue would deadlock because the current turn holds the queue) judges
- * whether the message is a task and, when one is open, whether it continues
- * it. Returns a discriminated outcome so the caller can tell "the model said
- * no" apart from "we never got an answer".
- *
- * The shared model client owns cancellation, the first-content wait and the
- * stream idle watchdog; there is no separate total wall-clock ceiling. Calling
- * runner.run directly here used to bypass those guards and the user's Stop.
- * A cancelled judge must never open a task or start the Commander model call.
- */
-async function judgeModelRouting(
-  uid: string,
-  cid: string,
-  newMessage: string,
-  openRequirement?: { requirementId: string; goalText: string },
-  signal?: AbortSignal,
-): Promise<ModelRoutingJudgeOutcome> {
-  if (signal?.aborted) return { status: 'cancelled' };
-  if (_hostRoutingJudgeForTest) {
-    const verdict = await _hostRoutingJudgeForTest(newMessage, openRequirement);
-    return verdict ? { status: 'verdict', verdict } : { status: 'failed', reason: 'runner_error' };
-  }
-  // A0 instrumentation: the judge sits on the critical path (the main turn
-  // cannot start until the verdict lands), yet it previously logged only a
-  // total. Split it so the cost model is measurable before optimising:
-  //   auth   — dynamic import + configured-model check
-  //   run    — shared model client preflight + provider round trip; its own
-  //            logs retain the build/provider breakdown
-  const startedAt = Date.now();
-  let authMs = 0;
-  let runMs = 0;
-  try {
-    const authStartedAt = Date.now();
-    const { hasConfiguredModelForUser } = await import('../auth');
-    if (!hasConfiguredModelForUser(uid).configured) {
-      log.warn('kstar model routing skipped: no configured model', { cid: maskId(cid) });
-      return { status: 'unavailable' };
-    }
-    authMs = Date.now() - authStartedAt;
-    const { streamChatWithModel } = await import('../../model/client');
-    const runStartedAt = Date.now();
-    let text = '';
-    let error: string | undefined;
-    let timedOut = false;
-    for await (const event of streamChatWithModel({
-      sessionId: `kstar-routing-${cid}`,
-      userId: uid,
-      systemPrompt: ROUTING_JUDGE_PROMPT,
-      disableTools: true,
-      ephemeralSession: true,
-      skillList: [],
-      message: JSON.stringify({
-        newMessage: String(newMessage || '').slice(0, 2_000),
-        ...(openRequirement ? { openTaskGoal: String(openRequirement.goalText).slice(0, 1_000) } : {}),
-      }),
-      thinkingLevel: 'off',
-      cacheRetention: 'none',
-      abortSignal: signal,
-    })) {
-      if (signal?.aborted || event.aborted) return { status: 'cancelled' };
-      if (event.type === 'final') text = event.text || '';
-      if (event.type === 'error') {
-        error = event.text || 'routing model failed';
-        timedOut = event.failureCode === 'idle_timeout' || event.failureCode === 'provider_no_first_event';
-      }
-    }
-    runMs = Date.now() - runStartedAt;
-    if (signal?.aborted) return { status: 'cancelled' };
-    if (error) {
-      log.warn('kstar model routing runner failed', {
-        cid: maskId(cid),
-        error,
-        auth_ms: authMs,
-        run_ms: runMs,
-        total_ms: Date.now() - startedAt,
-      });
-      return { status: 'failed', reason: timedOut ? 'timeout' : 'runner_error' };
-    }
-    const verdict = parseContinuationJudgement(text);
-    if (!verdict) {
-      log.warn('kstar model routing judge output unparsable', { cid: maskId(cid), text: text.slice(0, 200) });
-      return { status: 'failed', reason: 'unparsable' };
-    }
-    log.info('kstar model routing verdict', {
-      cid: maskId(cid),
-      isTask: verdict.isTask,
-      continuation: verdict.continuation,
-      hasOpenRequirement: !!openRequirement,
-      messagePreview: String(newMessage || '').replace(/\s+/g, ' ').slice(0, 80),
-      auth_ms: authMs,
-      run_ms: runMs,
-      total_ms: Date.now() - startedAt,
-    });
-    return { status: 'verdict', verdict };
-  } catch (error) {
-    if (signal?.aborted) return { status: 'cancelled' };
-    log.warn(`kstar model routing degraded cid=${cid}: ${(error as Error).message}`);
-    return { status: 'failed', reason: 'exception' };
-  }
-}
-
-async function hostRouteTaskTurn(
+async function hostApplyDeterministicRouting(
   uid: string,
   cid: string,
   messageText: string | undefined,
   sourceMessageId: string | undefined,
   workspaceId?: string,
   signal?: AbortSignal,
-): Promise<{ openedTask: boolean; requirementId?: string }> {
-  // Mixed routing: fast deterministic filter skips OBVIOUS trivial messages
-  // (greetings/status/emoji) with zero model calls and zero KStar writes;
-  // everything else goes to the model judgement which decides is_task AND
-  // continuation in one call with full conversation context.
+): Promise<void> {
   const { isObviouslyTrivial, isClosingIntent, isAnswerLikeConfirmation, isExplicitTaskContinuation } = await import('../kstar/task-intent');
-  if (signal?.aborted) return { openedTask: false };
+  if (signal?.aborted) return;
   const recordRouting = async (
     decision: import('../kstar/requirement-types').KstarRoutingDecision,
     options?: { requireExistingState?: boolean },
@@ -12171,7 +11949,7 @@ async function hostRouteTaskTurn(
     } catch (error) {
       log.warn(`kstar closing intent degraded cid=${cid}: ${(error as Error).message}`);
     }
-    return { openedTask: false };
+    return;
   }
   if (isObviouslyTrivial(messageText)) {
     // This gate used to short-circuit with no record and no log, so its hit
@@ -12191,7 +11969,7 @@ async function hostRouteTaskTurn(
       { requireExistingState: true },
     );
     log.info('kstar routing filtered an obviously trivial message', { cid: maskId(cid) });
-    return { openedTask: false };
+    return;
   }
   // Answer-like confirmations ("1"、"第一个和第三个"、"是的"、"需要") answer a
   // question the assistant just asked. They cannot start or switch a task, so
@@ -12216,7 +11994,7 @@ async function hostRouteTaskTurn(
       },
       { requireExistingState: true },
     );
-    return { openedTask: false };
+    return;
   }
   try {
     const { readKstarTaskLifecycle } = await import('../kstar/lifecycle-adapter');
@@ -12224,139 +12002,20 @@ async function hostRouteTaskTurn(
     const openRequirement = lifecycle.requirement && lifecycle.requirement.status === 'open'
       ? { requirementId: lifecycle.requirement.id, goalText: lifecycle.requirement.goalText }
       : undefined;
-    if (signal?.aborted) return { openedTask: false };
+    if (signal?.aborted) return;
     if (openRequirement && isExplicitTaskContinuation(messageText)) {
       await recordRouting({
         at: nowIso(), kind: 'explicit_continuation', isTask: true, continuation: true,
         reason: 'explicit continuation of an existing open requirement',
         ...(sourceMessageId ? { sourceMessageId } : {}),
       }, { requireExistingState: true });
-      return { openedTask: false };
+      return;
     }
-    const outcome = await judgeModelRouting(uid, cid, messageText, openRequirement, signal);
-    if (signal?.aborted || outcome.status === 'cancelled') return { openedTask: false };
-    if (outcome.status === 'unavailable') {
-      // No configured model: routing is simply not possible. This is a normal
-      // configuration state, not an anomaly, so it is still not recorded as a
-      // failure — but it is now recorded at all. Otherwise a turn that skipped
-      // routing for lack of a model was indistinguishable in the trace from
-      // one that was actually judged, and the gate distribution was blind to
-      // the whole configuration.
-      await recordRouting(
-        {
-          at: nowIso(),
-          kind: 'routing_unavailable',
-          isTask: false,
-          reason: 'no configured model; routing not possible',
-          ...(sourceMessageId ? { sourceMessageId } : {}),
-        },
-        { requireExistingState: true },
-      );
-      return { openedTask: false };
-    }
-    if (outcome.status === 'failed') {
-      // The judge never answered, so we cannot tell a task from small talk.
-      // Returning quietly is how a task lost its governance with no trace: the
-      // message is answered, but it opens no task, gets no projection and never
-      // enters the learning loop. Record it so the gap is visible, and keep the
-      // safe default of opening nothing (guessing "task" could strand a task
-      // that the user never asked for).
-      await recordRouting({
-        at: nowIso(),
-        kind: 'routing_failed',
-        isTask: false,
-        reason: `routing judge unavailable (${outcome.reason})`,
-        ...(sourceMessageId ? { sourceMessageId } : {}),
-      });
-      log.warn('kstar model routing produced no verdict; this turn runs ungoverned', {
-        cid: maskId(cid),
-        reason: outcome.reason,
-        hadOpenRequirement: !!openRequirement,
-      });
-      return { openedTask: false };
-    }
-    const verdict = outcome.verdict;
-    if (!verdict.isTask) return { openedTask: false }; // model says not a task → zero KStar writes
-    await recordRouting({ at: nowIso(), kind: 'model_judged', isTask: true, continuation: verdict.continuation, reason: 'model routing verdict', ...(sourceMessageId ? { sourceMessageId } : {}) });
-
-    if (openRequirement && verdict.continuation === false) {
-      // Model judged: user moved to a NEW task while one was open. Close the
-      // old task via the finish path (requirement precipitation runs) and
-      // let this message open a fresh task below.
-      const { executeKstarControl } = await import('../kstar/control-service');
-      await executeKstarControl(
-        {
-          userId: uid,
-          conversationId: cid,
-          ...(sourceMessageId ? { sourceMessageId } : {}),
-          ...(workspaceId ? { workspaceId } : {}),
-          allowedToolNames: new Set(['kstar_control']),
-        },
-        {
-          operation: 'finish',
-          idempotencyKey: `host-continuation-${cid}-${sourceMessageId || Date.now()}`,
-          result: {
-            finalStatus: 'completed',
-            finalText: String(messageText || '').slice(0, 4_000),
-            producedFiles: [],
-            acceptanceEvidence: [],
-            closeReason: 'user moved to a new task',
-          },
-        },
-      );
-      log.info('kstar model routing judged NEW task; old task closed', {
-        cid: maskId(cid),
-        requirementId: openRequirement.requirementId,
-      });
-    } else if (openRequirement && verdict.continuation === true) {
-      return { openedTask: false }; // continues the open task → keep it
-    }
-    const { executeKstarControl } = await import('../kstar/control-service');
-    const goal = String(messageText || '').replace(/\s+/g, ' ').trim().slice(0, 4_000);
-    if (!goal) return { openedTask: false };
-    const created = await executeKstarControl(
-      {
-        userId: uid,
-        conversationId: cid,
-        ...(sourceMessageId ? { sourceMessageId } : {}),
-        ...(workspaceId ? { workspaceId } : {}),
-        allowedToolNames: new Set(['kstar_control']),
-      },
-      {
-        operation: 'upsert_state',
-        idempotencyKey: `host-route-${cid}-${sourceMessageId || Date.now()}`,
-        task: { operation: 'create', title: goal.slice(0, 200) },
-        requirement: { operation: 'create', goalText: goal },
-      },
-    );
-    if (!created.ok || created.status !== 'state_committed') return { openedTask: false };
-    await executeKstarControl(
-      {
-        userId: uid,
-        conversationId: cid,
-        ...(sourceMessageId ? { sourceMessageId } : {}),
-        ...(workspaceId ? { workspaceId } : {}),
-        allowedToolNames: new Set(['kstar_control']),
-      },
-      {
-        operation: 'request_projection',
-        idempotencyKey: `host-route-proj-${cid}-${sourceMessageId || Date.now()}`,
-        projection: {
-          requirementId: created.requirementId,
-          purpose: 'review',
-          taskText: goal,
-        },
-      },
-    );
-    log.info('kstar host routing opened task', {
-      cid: maskId(cid),
-      requirementId: created.requirementId,
-      sourceMessageId: sourceMessageId ? maskId(sourceMessageId) : undefined,
-    });
-    return { openedTask: true, requirementId: created.requirementId };
+    // Everything else is the Commander's routing decision: it happens in the
+    // main reply's own thinking, and open/finish land through the kstar_task
+    // tool inside the turn (see buildCommanderExtraTools).
   } catch (error) {
-    log.warn(`kstar host routing degraded cid=${cid}: ${(error as Error).message}`);
-    return { openedTask: false };
+    log.warn(`kstar deterministic routing degraded cid=${cid}: ${(error as Error).message}`);
   }
 }
 
@@ -12788,14 +12447,26 @@ async function buildCommanderExtraTools(
   // delivery signal for turn finalization; process-tool name heuristics are not.
   onTerminalHandoff?: () => void,
   receptionSourceActorId?: string,
+  /** 用户消息轮挂载 kstar_task（模型自判任务分量）；其余轮不挂。 */
+  mountKstarTaskTool?: boolean,
 ): Promise<AgentTool[]> {
   const { uid, cid } = w;
   const { getConversationWorkspacePath } = await import("./conv_workspace");
   const coordinatorWorkingDir = await getConversationWorkspacePath(uid, cid);
   const tools: AgentTool[] = [];
-  // kstar_control is not exposed to the Commander. Host routing opens tasks and
-  // projections, and auto-forecast uses committed projection knowledge. The
-  // Commander executes the work rather than constructing lifecycle payloads.
+  // 任务分量判定属于主回复：Commander 在自己的思考里决定开/关任务，
+  // 经 kstar_task 工具在回合内执行；宿主侧只保留确定性零成本过滤
+  // （见 hostApplyDeterministicRouting）。接待轮与内部控制消息不挂载。
+  if (mountKstarTaskTool) {
+    tools.push(buildKstarTaskTool({
+      uid,
+      cid,
+      ...(currentSourceMessageId ? { sourceMessageId: currentSourceMessageId } : {}),
+      ...(currentSourceMessageText ? { sourceMessageText: currentSourceMessageText } : {}),
+      ...(currentRecallScope.workspaceId ? { workspaceId: currentRecallScope.workspaceId } : {}),
+      onOpened: (provenance) => _recordTaskRunKstarProvenance(state, provenance),
+    }));
+  }
   tools.push({
     name: "auto_tasks_list",
     description: [
@@ -15667,18 +15338,6 @@ export interface EnqueueCommanderControlInput {
     type: 'kstar_review_request';
     episodeId: string;
     evidence: Record<string, unknown>;
-  } | {
-    /** Model-judged routing (mixed deterministic+model): for any non-trivial
-     *  user message, the host asks the Commander to judge BOTH whether the
-     *  message is a task AND (when a task is open) whether it continues it.
-     *  Reply: <kstar-judge>{"is_task":true|false,"continuation":true|false}</kstar-judge>.
-     *  is_task=false → zero KStar writes (trivial/boundary chat);
-     *  continuation=false closes the old task (precipitation) and the
-     *  message opens a fresh task. */
-    type: 'kstar_continuation_judge';
-    requirementId?: string;
-    currentGoal?: string;
-    newMessage: string;
   };
 }
 
