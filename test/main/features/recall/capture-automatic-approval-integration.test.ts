@@ -398,7 +398,7 @@ it('uses real candidate persistence after context summary, value judgment and ex
   expect(candidates).not.toHaveProperty('approveNewNightlyRecallCandidate');
 });
 
-it.each([false, true])('automatically completes and reverses a supported preference while an independent topic remains unresolved (joint: %s)', async joint => {
+it.each([false, true])('holds a supported preference for approval while an independent topic remains unresolved (joint: %s)', async joint => {
   const quote = '我以后希望回答先给结论，再列出关键依据，并明确标注尚未验证的内容。';
   const question = '另外，部署窗口具体安排在哪一天？这个问题还没有确定。';
   mocks.getConversation.mockResolvedValue({ conversation_id: 'conv-night', title: '回答偏好和部署讨论' });
@@ -439,7 +439,6 @@ it.each([false, true])('automatically completes and reverses a supported prefere
   const capture = await import('../../../../src/main/features/recall/capture-service');
   const paths = await import('../../../../src/main/features/recall/paths');
   const candidates = await import('../../../../src/main/features/recall/candidate-service');
-  const journal = await import('../../../../src/main/features/cognition/review-decision');
   await settings.updateRecallCaptureSettings('capture-user', { autoApproval: true });
   const { appendJsonlAtomic } = await import('../../../../src/main/storage');
   const { conversationMessageFile } = await import('../../../../src/main/util/project-layout');
@@ -455,26 +454,19 @@ it.each([false, true])('automatically completes and reverses a supported prefere
     const directory = path.dirname(paths.recallJsonRecordPath('capture-user', 'captures', 'placeholder'));
     const [file] = fs.readdirSync(directory);
     const result = await capture.runRecallCapture('capture-user', file.replace(/\.json$/, ''));
-    expect(result.status).toBe('completed');
+    // 异步回流统一进审批：即使内容完整、autoApproval 打开，也不再自动晋升。
+    expect(result.status).toBe('review_ready');
     expect(mocks.buildRunner.mock.calls.map(call => call[0].sessionId)).toEqual([
       expect.stringMatching(/^memory-summary-/), expect.stringMatching(/^memory-value-/), expect.stringMatching(/^memory-extract-/),
       ...(joint ? [expect.stringMatching(/^memory-formation-recall-/)] : []),
-      expect.stringMatching(/^one-shot-automatic-support-/),
     ]);
     expect(result.contextSummary?.topics.some(topic => topic.unresolved.length > 0)).toBe(true);
     const [candidate] = await candidates.listRecallCandidates('capture-user');
-    expect(candidate).toMatchObject({ status: 'confirmed', autoReview: { eligible: true } });
-    expect(await journal.readReviewDecision('capture-user', `recall_candidate:${candidate.id}`, candidate.reviewDecisionId)).toMatchObject({ actor: 'system', decision: 'automatic low-risk approval' });
-    const undo = await import('../../../../src/main/features/recall/automatic-formation-undo');
+    expect(candidate).toMatchObject({ status: 'pending_review', crystallizationGate: { level: 'confirm' } });
+    expect(candidate.promotedAssetId).toBeUndefined();
+    expect(candidate.reviewDecisionId).toBeUndefined();
     const assets = await import('../../../../src/main/features/recall/asset-service');
-    const preview = await undo.previewAutomaticFormationUndo('capture-user', candidate.id);
-    expect(preview.assetChange).toMatchObject({ action: 'delete', assetId: candidate.promotedAssetId });
-    expect(preview.ontologyChanges.length).toBe(joint ? 1 : 0);
-    await undo.undoAutomaticFormation('capture-user', candidate.id, preview.token);
-    expect((await assets.readAbilityAsset('capture-user', candidate.promotedAssetId!)).status).toBe('deleted');
-    expect((await candidates.readRecallCandidate('capture-user', candidate.id)).automaticUndo).toBeDefined();
-    if (joint) expect(ontology.readOntologyDocument('capture-user').records['answer-rule']).toMatchObject({ status: 'archived', requirement: quote });
-    expect(await undo.undoAutomaticFormation('capture-user', candidate.id, preview.token)).toMatchObject({ alreadyUndone: true });
+    expect(await assets.listAbilityAssets('capture-user')).toHaveLength(0);
 
   } finally { stop(); }
 });
