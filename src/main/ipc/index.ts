@@ -4952,6 +4952,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       { rendererAcknowledgement: { acknowledgedAt } }) };
   },
 
+  /** 显式晋升：confirmed 补丁经用户再次确认后落 live 正文（封顶语义不变：
+   *  自动链路永远到 staged 为止，晋升是独立用户动作）。 */
+  'skills.evolution.promote': async ({ skillId, proposalId, acknowledgedAt } = {}, ctx) => {
+    if (typeof skillId !== 'string' || !skillId) throw new Error('invalid skill id');
+    if (typeof proposalId !== 'string' || !proposalId) throw new Error('invalid proposal id');
+    if (typeof acknowledgedAt !== 'string' || !acknowledgedAt.trim()) throw new Error('explicit user acknowledgement is required');
+    const { promoteConfirmedSkillEvolution } = await import('../features/skill_evolution/service');
+    return { result: await promoteConfirmedSkillEvolution(ctx.userId, skillId, proposalId, { acknowledgedAt }) };
+  },
+
   'skills.admit': async ({ skillId }, ctx) => {
     if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
     const { admitCustomSkill } = await import('../features/security/custom-skill-admission');

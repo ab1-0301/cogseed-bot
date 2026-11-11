@@ -3602,6 +3602,49 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   color: var(--text-body);
   word-break: break-word;
 }
+/* 技能自进化提案（业务内容列表；布局只做间距，控件全部走共享组件）。 */
+.skills-evolution-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.skills-evolution-item {
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-card);
+  padding: var(--space-3);
+  background: var(--surface-card);
+}
+.skills-evolution-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.skills-evolution-file {
+  font-size: var(--font-size-caption);
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+}
+.skills-evolution-rationale {
+  margin-top: var(--space-2);
+  font-size: var(--font-size-body);
+}
+.skills-evolution-gates {
+  margin-top: var(--space-1);
+  font-size: var(--font-size-caption);
+  color: var(--text-tertiary);
+}
+.skills-evolution-actions {
+  margin-top: var(--space-2);
+  display: flex;
+  gap: var(--space-2);
+}
+.skills-evolution-hint {
+  font-size: var(--font-size-caption);
+  color: var(--text-tertiary);
+}
 #skills-detail-body.skills-detail-body:not(.skills-detail-editing),
 .skills-usage-section > .skills-doc-section-body.markdown-body {
   max-width: var(--layout-resource-detail-width);

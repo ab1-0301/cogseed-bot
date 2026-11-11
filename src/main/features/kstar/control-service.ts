@@ -664,6 +664,27 @@ async function finish(
         error: (error as Error).message,
       });
     }
+    // 复盘信号 → SKILL 进化提案（第三个写来源，判断 5/8）：只有差于预期的
+    // 复盘且本任务调用过自建技能才会起草补丁；提案走三道门，确认后封顶 staged。
+    try {
+      const { proposeSkillEvolutionFromRetrospective } = await import('./skill-evolution-signal');
+      const signal = await proposeSkillEvolutionFromRetrospective(context.userId, requirement);
+      if (signal.staged.length || signal.rejected.length) {
+        log.info('kstar.skill-evolution.signal', {
+          userId: context.userId,
+          requirementId: requirement.id,
+          staged: signal.staged.length,
+          rejected: signal.rejected.length,
+          skipped: signal.skipped,
+        });
+      }
+    } catch (error) {
+      log.warn('skill evolution signal on finish degraded', {
+        userId: context.userId,
+        requirementId: requirement.id,
+        error: (error as Error).message,
+      });
+    }
   })();
   return {
     result: { ok: true, status: 'finished', taskId: task.id, requirementId: requirement.id },

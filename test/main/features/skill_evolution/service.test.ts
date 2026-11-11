@@ -112,3 +112,47 @@ describe('skill_evolution — bounded patch + 三道门 + staged 封顶', () => 
     expect(confirmation).toMatchObject({ promotionCeiling: 'staged', productionReleaseAllowed: false });
   });
 });
+
+describe('skill_evolution — 显式晋升（确认后经用户再次确认才落 live）', () => {
+  it('confirmed 补丁晋升只覆盖声明文件并 invalidate 生效缓存', async () => {
+    const live = seedSkill();
+    const { proposeSkillEvolution, confirmSkillEvolution, promoteConfirmedSkillEvolution, readSkillEvolutionProposal } = await import('../../../../../src/main/features/skill_evolution/service');
+    const result = await proposeSkillEvolution(uid, {
+      skillId: 'alpha-skill', rationale: '补充条件',
+      patch: { file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n晋升后的正文。' },
+    }, { scan: okScan });
+    await confirmSkillEvolution(uid, 'alpha-skill', result.proposalId, {
+      userId: uid, cid: 'c1', turnId: 't1', signal: new AbortController().signal,
+    } as never, { confirm: async () => 'interaction-1' });
+
+    const promoted = await promoteConfirmedSkillEvolution(uid, 'alpha-skill', result.proposalId, {
+      acknowledgedAt: new Date().toISOString(),
+    }, { scan: okScan });
+
+    expect(promoted.promoted).toBe(true);
+    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('晋升后的正文。');
+    expect(readSkillEvolutionProposal(uid, 'alpha-skill', result.proposalId)?.status).toBe('promoted');
+    const promotion = JSON.parse(fs.readFileSync(path.join(result.stagedDir!, '..', 'promotion.json'), 'utf8'));
+    expect(promotion).toMatchObject({ file: 'SKILL.md' });
+    expect(String(promotion.proposalId)).toBe(result.proposalId);
+  });
+
+  it('未确认的提案不能晋升', async () => {
+    seedSkill();
+    const { proposeSkillEvolution, promoteConfirmedSkillEvolution } = await import('../../../../../src/main/features/skill_evolution/service');
+    const result = await proposeSkillEvolution(uid, {
+      skillId: 'alpha-skill', rationale: '补充条件',
+      patch: { file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n未确认。' },
+    }, { scan: okScan });
+    const promoted = await promoteConfirmedSkillEvolution(uid, 'alpha-skill', result.proposalId, {
+      acknowledgedAt: new Date().toISOString(),
+    }, { scan: okScan });
+    expect(promoted).toMatchObject({ promoted: false, reason: 'proposal is not confirmed' });
+  });
+
+  it('缺少用户确认时间戳的晋升请求被拒', async () => {
+    const { promoteConfirmedSkillEvolution } = await import('../../../../../src/main/features/skill_evolution/service');
+    const promoted = await promoteConfirmedSkillEvolution(uid, 'alpha-skill', 'sev-x', { acknowledgedAt: '' }, { scan: okScan });
+    expect(promoted).toMatchObject({ promoted: false, reason: 'explicit user acknowledgement is required' });
+  });
+});

@@ -1977,6 +1977,85 @@ async function _showSkillsDetailView(source, id, opts = {}) {
   // Every fresh detail entry starts with source visible; the toggle's
   // collapsed state is local to the current view and is not remembered.
   if (opts.expandSource !== false) await _ensureSkillsSourceExpanded();
+  _renderSkillEvolutionPanel(source, id).catch(() => {});
+}
+
+/** 自进化提案区（业务内容组合，仅自建技能）：列出 staged/confirmed/promoted
+ *  提案；确认与晋升都要用户实际点击时间戳，晋升是独立于确认的第二次动作。 */
+async function _renderSkillEvolutionPanel(source, id) {
+  const section = document.getElementById('skills-section-evolution');
+  const panel = document.getElementById('skills-evolution-panel');
+  if (!section || !panel) return;
+  if (_skillSource(source) !== 'custom' || !window.cogseed || typeof window.cogseed.invoke !== 'function') {
+    section.style.display = 'none';
+    panel.innerHTML = '';
+    return;
+  }
+  section.style.display = '';
+  panel.innerHTML = `<div class="skills-evolution-hint">${escapeHtml(t('skills.evolution.loading'))}</div>`;
+  let proposals = [];
+  try {
+    const res = await window.cogseed.invoke('skills.evolution.list', { skillId: id });
+    proposals = Array.isArray(res?.proposals) ? res.proposals : [];
+  } catch {
+    proposals = [];
+  }
+  if (!proposals.length) {
+    panel.innerHTML = _skillUiEmptyState({
+      kind: 'explained',
+      title: t('skills.evolution.empty_title'),
+      hint: t('skills.evolution.empty_hint'),
+    });
+    return;
+  }
+  const toneFor = (status) => status === 'rejected' ? 'critical' : status === 'promoted' ? 'success' : 'attention';
+  const labelFor = (status) => {
+    const key = `skills.evolution.status_${status}`;
+    const label = t(key);
+    return label && label !== key ? label : status;
+  };
+  const rows = proposals.slice(0, 8).map((proposal) => {
+    const status = String(proposal.status || '');
+    const gates = Array.isArray(proposal.gates) ? proposal.gates : [];
+    const gateText = gates.map((gate) => `${String(gate.gate || '')}: ${gate.ok ? 'ok' : 'fail'}`).join(' · ');
+    const file = String(proposal.patch?.file || '');
+    const actions = [];
+    if (status === 'staged') {
+      actions.push(_skillUiButton({
+        role: 'primary', size: 'sm', label: t('skills.evolution.confirm'),
+        attrs: { 'data-evolution-act': 'confirm', 'data-proposal-id': String(proposal.id || '') },
+      }));
+    } else if (status === 'confirmed') {
+      actions.push(_skillUiButton({
+        role: 'primary', size: 'sm', label: t('skills.evolution.promote'),
+        attrs: { 'data-evolution-act': 'promote', 'data-proposal-id': String(proposal.id || '') },
+      }));
+    }
+    return `<li class="skills-evolution-item">
+      <div class="skills-evolution-line">${uiStatusPill({ label: labelFor(status), tone: toneFor(status) })}<span class="skills-evolution-file">${escapeHtml(file)}</span></div>
+      <div class="skills-evolution-rationale">${escapeHtml(String(proposal.rationale || ''))}</div>
+      ${gateText ? `<div class="skills-evolution-gates">${escapeHtml(gateText)}</div>` : ''}
+      ${actions.length ? `<div class="skills-evolution-actions">${actions.join('')}</div>` : ''}
+    </li>`;
+  }).join('');
+  panel.innerHTML = `<ul class="skills-evolution-list">${rows}</ul>`;
+  panel.querySelectorAll('[data-evolution-act]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const act = btn.getAttribute('data-evolution-act');
+      const proposalId = btn.getAttribute('data-proposal-id');
+      if (!act || !proposalId || btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await window.cogseed.invoke(
+          act === 'confirm' ? 'skills.evolution.confirm' : 'skills.evolution.promote',
+          { skillId: id, proposalId, acknowledgedAt: new Date().toISOString() },
+        );
+      } catch {
+        if (typeof uiToast === 'function') uiToast('', { i18nKey: 'skills.evolution.action_failed', variant: 'error' });
+      }
+      await _renderSkillEvolutionPanel(source, id);
+    });
+  });
 }
 
 // Switch the detail pane to the "installed as an external package" state.

@@ -53,7 +53,7 @@ export interface SkillEvolutionProposal {
   rationale: string;
   evidenceRefs: string[];
   patch: SkillEvolutionPatch;
-  status: 'staged' | 'rejected' | 'confirmed';
+  status: 'staged' | 'rejected' | 'confirmed' | 'promoted';
   gates: Array<{ gate: SkillEvolutionGate; ok: boolean; detail?: string }>;
   stagedDir?: string;
   createdAt: string;
@@ -313,4 +313,58 @@ export async function confirmSkillEvolution(
   const updated: SkillEvolutionProposal = { ...proposal, status: 'confirmed', updatedAt: new Date().toISOString() };
   writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), updated);
   return { confirmed: true };
+}
+
+export interface SkillEvolutionPromoteOptions {
+  /** 测试/宿主注入；默认走 security/sentry-adapter。 */
+  scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
+}
+
+/** 显式晋升：confirmed 的 staged 补丁经用户再次确认后落 live 正文。
+ * 封顶语义不变——自动链路永远到 staged 为止；晋升是独立的用户动作，
+ * 落 live 前按 R09 重跑结构与安全复验，只写提案声明的那一个文件。 */
+export async function promoteConfirmedSkillEvolution(
+  userId: string,
+  skillId: string,
+  proposalId: string,
+  acknowledgement: { acknowledgedAt: string },
+  options: SkillEvolutionPromoteOptions = {},
+): Promise<{ promoted: boolean; reason?: string }> {
+  if (!safeId(userId) || !safeId(skillId) || !safeId(proposalId)) return { promoted: false, reason: 'invalid reference' };
+  if (!acknowledgement || typeof acknowledgement.acknowledgedAt !== 'string' || !acknowledgement.acknowledgedAt.trim()) {
+    return { promoted: false, reason: 'explicit user acknowledgement is required' };
+  }
+  const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+  if (!proposal || proposal.status !== 'confirmed') return { promoted: false, reason: 'proposal is not confirmed' };
+  if (!isSelfBuiltSkillForUser(userId, skillId)) return { promoted: false, reason: 'only self-built skills may evolve' };
+  const root = path.join(evolutionRoot(userId, skillId), proposalId);
+  const confirmedDir = path.join(root, 'confirmed');
+  const confirmation = readJson<{ promotionCeiling?: string }>(path.join(root, 'confirmation.json'));
+  if (!confirmation || confirmation.promotionCeiling !== 'staged' || !fs.existsSync(confirmedDir)) {
+    return { promoted: false, reason: 'confirmation record missing' };
+  }
+  const quality = validateSkillDir(confirmedDir);
+  if (!quality.ok) return { promoted: false, reason: 'structure re-verification failed' };
+  const scan = options.scan ?? defaultScan;
+  const security = await scan(confirmedDir);
+  if (security.blocked) return { promoted: false, reason: 'security re-verification blocked' };
+  const file = proposal.patch.file;
+  const source = path.join(confirmedDir, file);
+  if (!fs.existsSync(source)) return { promoted: false, reason: 'promoted file missing' };
+  const target = path.join(customSkillDir(userId, skillId), file);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.copyFileSync(source, target);
+  writeJson(path.join(root, 'promotion.json'), {
+    version: SKILL_EVOLUTION_VERSION,
+    proposalId,
+    file,
+    acknowledgedAt: acknowledgement.acknowledgedAt,
+    promotedAt: new Date().toISOString(),
+  });
+  const updated: SkillEvolutionProposal = { ...proposal, status: 'promoted', updatedAt: new Date().toISOString() };
+  writeJson(path.join(root, 'proposal.json'), updated);
+  const { invalidateSkills } = await import('../../model/core-agent/skill-registry');
+  await invalidateSkills();
+  log.info('skill evolution promoted to live', { userId, skillId, proposalId, file });
+  return { promoted: true };
 }
