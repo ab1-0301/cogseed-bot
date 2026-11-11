@@ -33,6 +33,20 @@
 # blocked everywhere, and this entry does not widen the author-header allowlist.
 # Contributors who do not want the trailer can turn it off locally
 # (`includeCoAuthoredBy: false`).
+#
+# TEMPORARY EXCEPTION (recorded 2026-11-09) — `fzywind@gmail.com`, **author
+# emails only**, never for the message / Co-authored-by check:
+#   This entry restores the 2026-09-23 exception that `6ff5e6a3` retired once
+#   `cicd` had absorbed that account's commits. The retirement was premature:
+#   `develop-gate` never carried this check, so 17 commits by `@windsgone`
+#   (2026-10-16 … 2026-10-28) landed on `develop` with a personal author header
+#   after the retirement. The 1.4.1 promotion (#220) is the first range that
+#   carries them into `cicd`, and rewriting `develop` to fix the headers would
+#   need a force-push on a shared mainline, which this repository forbids.
+#   RETIRE when `cicd` contains those 17 commits (i.e. once the 1.4.1 promotion
+#   merges) — same lifecycle as the entry it restores.
+#   PREVENTION (follow-up, `develop-gate`): run this same author check on PRs to
+#   `develop` so the line stops accepting personal addresses in the first place.
 
 name: email-gate
 
@@ -60,7 +74,7 @@ jobs:
           # author-header exceptions were retired once cicd absorbed their commits
           # (see the file header).
           bad=$(git log --format='%h|%an|%ae' "$BASE_SHA..$HEAD_SHA" 2>/dev/null \
-            | grep -vE '\|([0-9]+\+[^@]+@users\.noreply\.github\.com|business@bonc\.com\.cn)$' \
+            | grep -vE '\|([0-9]+\+[^@]+@users\.noreply\.github\.com|business@bonc\.com\.cn|fzywind@gmail\.com)$' \
             || true)
           if [ -n "$bad" ]; then
             echo "::error::PR contains commits with non-noreply author emails:"

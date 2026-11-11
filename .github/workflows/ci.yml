@@ -45,12 +45,12 @@ jobs:
         if: github.event_name == 'push' || github.base_ref == 'cicd'
         run: |
           set -euo pipefail
-          # Author allowlist: GitHub noreply + team address. The two historical
-          # author-header exceptions were retired once cicd absorbed their commits
-          # (see .github/workflows/email-gate.yml). Mergers must enable
+          # Author allowlist: GitHub noreply + team address, plus the documented
+          # TEMPORARY `fzywind@gmail.com` author-only exception recorded in
+          # .github/workflows/email-gate.yml (2026-11-09). Mergers must enable
           # "Keep my email addresses private" — see CONTRIBUTING.md item 4.
           bad=$(git log --format='%h|%an|%ae' "origin/cicd..HEAD" 2>/dev/null \
-            | grep -vE '\|([0-9]+\+[^@]+@users\.noreply\.github\.com|business@bonc\.com\.cn)$' \
+            | grep -vE '\|([0-9]+\+[^@]+@users\.noreply\.github\.com|business@bonc\.com\.cn|fzywind@gmail\.com)$' \
             || true)
           if [ -n "$bad" ]; then
             echo "::error::Commits to cicd contain non-noreply author emails:"
@@ -59,9 +59,13 @@ jobs:
           fi
           echo "✅ All commit author emails are noreply."
           # Bodies / Co-authored-by trailers are public record too (#184 leak).
+          # Allowlist must stay identical to .github/workflows/email-gate.yml:
+          # the 2026-10-15 vendor entry (`noreply@anthropic.com`) was added there
+          # but never mirrored here, so this copy rejected the AI assistant's
+          # `Co-Authored-By` trailer that the PR gate accepts.
           bad_msg=$(git log --format='%h|%B' "origin/cicd..HEAD" 2>/dev/null \
             | grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' \
-            | grep -viE '^([0-9]+\+[^@]+@users\.noreply\.github\.com|business@bonc\.com\.cn|support@github\.com)$' \
+            | grep -viE '^([0-9]+\+[^@]+@users\.noreply\.github\.com|business@bonc\.com\.cn|support@github\.com|noreply@anthropic\.com)$' \
             | sort -u || true)
           if [ -n "$bad_msg" ]; then
             echo "::error::Commit messages / Co-authored-by contain non-allowlisted emails:"
