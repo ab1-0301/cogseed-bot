@@ -146,14 +146,16 @@ const ASSET_CONTEXT_PREAMBLE_LINES = [
   TASK_GUIDANCE_CONTRACT,
 ];
 
-/** 纯组合：把三个已渲染块合成单一 <asset-context>（空子区省略，全空得空串）。 */
-export function composeAssetContextBlock(parts: { authorized?: string; profile?: string; catalog?: string }): string {
+/** 纯组合：把指针块与画像块合成单一 <asset-context>（空子区省略，全空得空串）。
+ *  判断 7：知识正文不预注入——指针只是宿主为任务确认过的选择，正文由模型
+ *  思考后用环内工具（ontology_task_query / search_ability_assets）读取。 */
+export function composeAssetContextBlock(parts: { pointers?: string; profile?: string }): string {
   const sections: string[] = [];
-  if (parts.authorized) {
+  if (parts.pointers) {
     sections.push([
-      '### Task-authorized assets',
-      'Confirmed projections for this task. lifecycle_status marks user-confirmed vs automatically captured; automatically captured entries remain provisional.',
-      parts.authorized,
+      '### Task-confirmed knowledge pointers',
+      'The host confirmed this knowledge for the current task. Full text is NOT included here: read it with cognition_ontology_query or search_ability_assets before relying on it.',
+      parts.pointers,
     ].join('\n'));
   }
   if (parts.profile) {
@@ -161,13 +163,6 @@ export function composeAssetContextBlock(parts: { authorized?: string; profile?:
       '### Durable profile',
       'Background profile context. Not a committed-projection citation and never sufficient grounds for a decision.',
       parts.profile,
-    ].join('\n'));
-  }
-  if (parts.catalog) {
-    sections.push([
-      '### Discoverable catalog',
-      'Available assets; fetch full content with search_ability_assets before applying. “用N次” means confirmed application; [attached] means already delivered in the sections above.',
-      parts.catalog,
     ].join('\n'));
   }
   if (!sections.length) return '';

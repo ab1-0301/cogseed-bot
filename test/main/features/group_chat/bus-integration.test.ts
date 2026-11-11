@@ -3211,10 +3211,14 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
     expect(agentCall!.systemPrompt).toContain(asset.title);
     // ...and NEVER the host-side confirmed-assets block.
     expect(agentCall!.systemPrompt).not.toContain("<confirmed-ability-assets>");
-    // The Commander itself still gets automatic Recall injection.
+    // The Commander itself still knows the host-confirmed selection — now as
+    // pointers only (judgment 7): knowledge retrieval happens in-loop.
     const commanderCall = [..._recordedCalls].reverse().find((c) => c.sid === state.buildGconvSessionId(cid));
     expect(commanderCall).toBeTruthy();
-    expect(commanderCall!.systemPrompt).toContain("<confirmed-ability-assets>");
+    expect(commanderCall!.systemPrompt).toContain("### Task-confirmed knowledge pointers");
+    expect(commanderCall!.systemPrompt).toContain(asset.id);
+    expect(commanderCall!.systemPrompt).not.toContain("<confirmed-ability-assets>");
+    expect(commanderCall!.systemPrompt).not.toContain("Never leak asset context into delegated turns unless the Commander grants it.");
 
     // The dispatched grant landed in the usage ledger with outcome 'dispatched'.
     const usage = await import("../../../../src/main/features/recall/usage-service");
@@ -12008,8 +12012,8 @@ describe("group_chat bus integration › model-selected asset attachment", () =>
   }, 20_000);
 });
 
-describe("group_chat bus integration › experience catalog hint ", () => {
-  it("并列注入资产与经验两段目录，且互不污染：资产块零经验条目、经验块零资产条目、正文不硬注入", async () => {
+describe("group_chat bus integration › knowledge catalog retirement (judgment 7) ", () => {
+  it("retires the asset and experience catalogs from the commander prompt (judgment 7)", async () => {
     const cid = newCid();
     const state = await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
@@ -12057,21 +12061,13 @@ describe("group_chat bus integration › experience catalog hint ", () => {
     const commanderCall = [..._recordedCalls].reverse().find((c) => c.sid === state.buildGconvSessionId(cid));
     expect(commanderCall).toBeTruthy();
     const prompt = String(commanderCall!.systemPrompt || "");
-    // 两段目录都在、并列追加（资产块在前，经验块在后）。
-    const assetIdx = prompt.indexOf("Asset catalog");
-    const expIdx = prompt.indexOf("Experience catalog");
-    expect(assetIdx).toBeGreaterThan(-1);
-    expect(expIdx).toBeGreaterThan(assetIdx);
-    // 互不污染：资产块里零经验条目、经验块里零资产条目（各自只含自家引用前缀）。
-    const assetBlock = prompt.slice(assetIdx, expIdx);
-    const expBlock = prompt.slice(expIdx);
-    expect(assetBlock).not.toContain("[exp:");
-    expect(expBlock).not.toContain("[asset:");
-    // 模型能看见经验清单（单行条目），但正文仍需自取。
-    expect(expBlock).toContain("[exp:exp-bus-catalog1]");
-    expect(expBlock).toContain("read_task_experience");
+    // 旧库资产目录与经验清单都不再预注入（判断 7）：知识取数一律走环内工具。
+    expect(prompt).not.toContain("Asset catalog");
+    expect(prompt).not.toContain("Experience catalog");
+    expect(prompt).not.toContain("[exp:exp-bus-catalog1]");
+    expect(prompt).not.toContain("read_task_experience");
+    // 经验正文与资产条目也不得借口径出现在提示词里。
     expect(prompt).not.toContain("报告类经验正文：经验正文只应经");
-    // 资产那条仍在资产块里（资产目录不受经验接入影响）。
-    expect(assetBlock).toContain("[asset:");
+    expect(prompt).not.toContain("[asset:");
   }, BUS_TEST_TIMEOUT_MS);
 });

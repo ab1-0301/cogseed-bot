@@ -5559,8 +5559,6 @@ async function runActorTurnBody(
   coordinator: CoordinatorTurnContext,
   chatCollector: ProcessCollector,
 ): Promise<ActorTurnResult> {
-  // 目录相关资产集合在注入时赋值、回合收尾时算差集，跨分支共享。
-  let catalogRelevantIds: ReadonlySet<string> = new Set();
   const { uid, cid, actor } = w;
   const { processItems, lease: coordinatorLease } = coordinator;
   const sessionId = actorSessionId(cid, actor);
@@ -6153,16 +6151,9 @@ async function runActorTurnBody(
   let recallFallback: RecallFallbackInfo | undefined;
   // 收尾时为画像注入逐条记录 channel='profile_memory' 的 InjectionReceipt。
   let recallProfileMemory: Array<{ id: string; source: string; version: string }> = [];
-  // 授权块、画像块与目录文本在目录建成后合为一个 <asset-context> 块。
-  let recallAuthorizedBlock = '';
   let recallProfileBlock = '';
   let recallAnswerEvidence: OntologyAnswerEvidenceBundle | undefined;
   let recallTaskGoal = '';
-  let taskOntologyBlock = '';
-  let taskOntologyReadRefs: Array<{
-    moduleId: string; recordId: string; recordVersion: number;
-    kind: 'assertion' | 'rule'; sourceKind: 'user' | 'candidate' | 'legacy';
-  }> = [];
   // Commander-granted assets actually injected into a delegated turn, kept for
   // the same usage ledger the Commander injection uses (outcome 'dispatched').
   let dispatchedUsage: Array<{ assetId: string; assetVersion: string }> = [];
@@ -6220,7 +6211,6 @@ async function runActorTurnBody(
         // 授权块与画像块暂存，等目录建成后合成单一 <asset-context>，不在此处重复追加。
           recallCitations = recallContext.citations;
           recallProfileMemory = recallContext.profileMemoryEntries ?? [];
-          recallAuthorizedBlock = recallContext.authorizedAssetsBlock ?? '';
           recallProfileBlock = recallContext.profileAssetsBlock ?? '';
           const currentTaskText = String(item.sourceMessageText || item.llmPayload || '').trim();
           const validationTaskText = [
@@ -6260,130 +6250,33 @@ async function runActorTurnBody(
             // receipt 落库失败不阻断回合——只是这次不产生迁移凭证。
           }
         }
-        try {
-          const { buildTaskOntologyContext } = await import('../cognition/ontology/task-context');
-          const ontology = await buildTaskOntologyContext({
-            userId: uid,
-            taskText,
-            context: {
-              taskText,
-              ...(recallTaskGoal ? { purpose: recallTaskGoal } : {}),
-              agentId: actor.id,
-              ...(turnProjectId ? { projectId: turnProjectId } : {}),
-              ...(turnSpaceId ? { workspaceId: turnSpaceId } : {}),
-              ...(turnConversationKind ? { conversationKind: turnConversationKind } : {}),
-              ...(turnAttachmentMetadata.attachmentTypes.length
-                ? { fileKinds: turnAttachmentMetadata.attachmentTypes } : {}),
-            },
-            ...(recallTaskGoal ? { purpose: recallTaskGoal, topicQuery: recallTaskGoal } : {}),
-            injectedAssetIds: recallCitations.map(citation => citation.assetId),
-          });
-          taskOntologyBlock = ontology.promptBlock;
-          taskOntologyReadRefs = ontology.readRefs;
-          if (ontology.errorCode) log.warn(`task ontology context unavailable code=${ontology.errorCode} cid=${cid}`);
-        } catch (error) {
-          log.warn(`task ontology context failed cid=${cid}: ${(error as Error).message}`);
-        }
+        // 本体预注入已退役（判断 7）：检索走环内 cognition_ontology_query，
+        // 读取回执由该工具在正文进入上下文时记录。
       } catch (error) {
         log.warn(`Recall prompt injection failed cid=${cid}: ${(error as Error).message}`);
       }
-        // 目录提示用于发现未注入的可用资产；选择仍由模型负责，提示构建使用 TTL 缓存。
-      let catalogText = '';
-      try {
-        const { assetCatalogForPromptWithRelevance } = await import('../recall/asset-catalog-hint');
-        // 目录带当轮相关度（★标记+排序）：
-        // 复用上面 recallContext 同源的当轮任务文本。
-        // 场景因子：会话的项目/空间归属（回合顶部解析、会话级
-        // 冻结）传进目录排序——命中 spaceId===turnSpaceId 或
-        // scopePolicy.{projectIds,workspaceIds} 的资产给正分；两者都缺省时该因子
-        // 整体缺席（≠0 分），排序行为接近现状。
-        // 注入块已带入的资产（committed/模型自选/画像镜像）
-        // 在目录行尾标注 [attached]——目录保持可用全集语义但不再对已注入内容
-        // 装作未知，模型不必重复翻找已到手的东西。
-        const attachedAssetIds = new Set<string>([
-          ...recallCitations.map((citation) => citation.assetId),
-          ...recallProfileMemory.map((entry) => entry.id),
-        ]);
-        const catalog = await assetCatalogForPromptWithRelevance(uid, cid, Date.now(), String(item.sourceMessageText || item.llmPayload || ''), {
-          ...(turnProjectId ? { turnProjectId } : {}),
-          ...(turnSpaceId ? { turnSpaceId } : {}),
-        }, actor.id, item.turnId, attachedAssetIds);
-        catalogText = catalog.text;
-        if (catalogText) {
-          const { recordCatalogObservations } = await import('../recall/catalog-observation');
-          await recordCatalogObservations(uid, { turnId: item.turnId, cid, stage: 'prompt_included', assets: catalog.shown });
-        }
-        catalogRelevantIds = catalog.relevantIds;
-      } catch {
-        // 目录块拿不到不影响回合。
-      }
 
-      // 授权资产/画像/目录合成单一 <asset-context>
-      // 块一次追加——选择分层与通道记账原样不动；目录建失败时授权/画像子区
-      // 照常合成。经验目录块保持并列，不并入本块。
+      // 判断 7：知识检索不预注入。授权资产只留指针（确认投影的 id/标题/版本），
+      // 正文由模型思考后用环内工具取；旧库发现目录、本体切片与经验清单一并退役。
+      const knowledgePointers = recallCitations.length
+        ? recallCitations.slice(0, 12).map((citation) => `- ${citation.title} (${citation.assetId} v${citation.version})`).join('\n')
+        : '';
       try {
         const { composeAssetContextBlock } = await import('../recall/prompt-injection');
         const assetContext = composeAssetContextBlock({
-          ...(recallAuthorizedBlock ? { authorized: recallAuthorizedBlock } : {}),
+          ...(knowledgePointers ? { pointers: knowledgePointers } : {}),
           ...(recallProfileBlock ? { profile: recallProfileBlock } : {}),
-          ...(catalogText ? { catalog: catalogText } : {}),
         });
         if (assetContext) systemPrompt = `${systemPrompt}\n\n${assetContext}`;
       } catch (error) {
         // 合成失败时回退旧形态直接拼接，注入不丢。
         log.warn(`asset context compose failed cid=${cid}: ${(error as Error).message}`);
-        if (recallAuthorizedBlock || recallProfileBlock) {
-          systemPrompt = `${systemPrompt}\n\n${[recallAuthorizedBlock, recallProfileBlock].filter(Boolean).join('\n\n')}`;
-        }
-        if (catalogText) systemPrompt = `${systemPrompt}\n\n${catalogText}`;
+        if (recallProfileBlock) systemPrompt = `${systemPrompt}\n\n${recallProfileBlock}`;
+        if (knowledgePointers) systemPrompt = `${systemPrompt}\n\n${knowledgePointers}`;
       }
 
-      // 本体背景是独立兄弟块：不进入 <asset-context>，也不进资产 citations /
-      // reuse refs。只有真正拼进 systemPrompt 后才登记本体读取回执。
-      if (taskOntologyBlock) {
-        systemPrompt = `${systemPrompt}\n\n${taskOntologyBlock}`;
-        if (taskOntologyReadRefs.length) {
-          try {
-            const { recordOntologyQueryReadReceipt } = await import('../cognition/ontology/query-receipt');
-            await recordOntologyQueryReadReceipt(uid, item.turnId, taskOntologyReadRefs);
-          } catch (error) {
-            log.warn(`task ontology read receipt failed cid=${cid}: ${(error as Error).message}`);
-          }
-        }
-      }
-
-      // 任务经验与资产目录并列追加，集合和过滤语义独立。
-      // 清单只给单行条目，正文由模型通过 read_task_experience 读取；
-      // 清单读取失败不阻断回合。
-      try {
-        const { experienceCatalogForPrompt } = await import('../recall/experience-catalog-hint');
-        // 挂载集（@ 带入的经验集引用）作为第 5 参传入：清单据此对「已挂载但
-        // 本轮被拦」的经验各写一条 omitted 回执，不传则该路
-        // 径静默缺失——读取失败不阻塞回合，与清单本身同一条降级线。
-        let experienceMounted: { taskRunId?: string; experienceIds: string[] } | undefined;
-        try {
-          const { listExperienceSetReferences } = await import('../recall/experience-reference');
-          const refs = await listExperienceSetReferences(uid, cid);
-          const mountedIds = [...new Set(refs.flatMap((ref) => ref.experienceIds ?? []))];
-          if (mountedIds.length) experienceMounted = { experienceIds: mountedIds };
-        } catch {
-          // 挂载集读不到只影响 omitted 回执，不影响清单。
-        }
-        const experienceCatalog = await experienceCatalogForPrompt(
-          uid,
-          cid,
-          Date.now(),
-          String(item.sourceMessageText || item.llmPayload || ''),
-          experienceMounted,
-          {
-            agentId: actor.id,
-            ...(turnSpaceId ? { workspaceId: turnSpaceId } : {}),
-          },
-        );
-        if (experienceCatalog) systemPrompt = `${systemPrompt}\n\n${experienceCatalog}`;
-      } catch {
-        // 经验清单拿不到不影响回合。
-      }
+      // 本体背景与经验清单预注入已退役（判断 7）：知识取数一律走环内工具，
+      // 读取回执由工具在正文进入模型上下文时记录。
 
       // Layer 1 routing uplift: deterministic task-intent detection adds an
       // advisory hint so an ordinary user request is not silently skipped.
@@ -8591,35 +8484,6 @@ async function runActorTurnBody(
         });
       } catch (error) {
         log.warn(`Recall profile-memory persistence failed cid=${cid} error=${(error as Error).message}`);
-      }
-    }
-        // 目录标了相关但本回合未注入、读取或派发的资产，各记 omitted/catalog_hint
-        // 回执；时间线呈现该差集，不替模型作选择。
-    if (catalogRelevantIds.size > 0) {
-      try {
-        const usedThisTurn = new Set<string>(persistedRecallCitations.map((citation) => String((citation as { asset_id?: string }).asset_id || (citation as { assetId?: string }).assetId || '')));
-        for (const grant of dispatchedUsage) usedThisTurn.add(grant.assetId);
-        const { listInjectionReceipts, recordInjectionReceipt } = await import('../recall/injection-receipt');
-        for (const receipt of await listInjectionReceipts(uid, item.turnId)) {
-          // 派发使用的回执形态是 status='dispatched' + channel='projection'
-          //（channel 枚举里没有 'dispatched'，此前拿它当 channel 比较恒假——
-          // 被 commander 派给 agent 实际用了的 ★ 资产仍被误记「相关而未用」）。
-          if (receipt.status === 'dispatched' || (receipt.status === 'injected' && receipt.channel === 'agent_read')) {
-            usedThisTurn.add(String(receipt.assetId));
-          }
-        }
-        const unused = [...catalogRelevantIds].filter((assetId) => !usedThisTurn.has(assetId));
-        await Promise.allSettled(unused.map((assetId) => recordInjectionReceipt(uid, {
-          assetId,
-          assetVersion: '0',
-          taskRunId: item.turnId,
-          messageId: persistedMsg.id,
-          boundary: 'real',
-          status: 'omitted',
-          channel: 'catalog_hint',
-        })));
-      } catch {
-        // 审计是增强：写不进不影响回合。
       }
     }
       // 派发资产按回合统一结算；匿名 worker 没有持久化消息，不能依赖 visible 分支。

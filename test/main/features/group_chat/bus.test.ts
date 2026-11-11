@@ -1226,25 +1226,23 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     expect(findCommanderReply(lines)).toBeTruthy();
   });
 
-  it('injects the task ontology as an independent block after assets and records its read receipt', async () => {
+  it('retires authorized full text and the task ontology block from pre-injection (judgment 7)', async () => {
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const cid = 'cidbus-task-ontology';
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: 'TASK_ONTOLOGY_TEST 准备评审' });
     await waitForQuiescent(TEST_UID, cid);
 
-    const prompt = streamProbe.systemPrompts.find(value => value.includes('TASK_ONTOLOGY_BLOCK'));
+    const prompt = streamProbe.systemPrompts.find(value => value.includes('### Task-confirmed knowledge pointers'));
     expect(prompt).toBeTruthy();
     expect(prompt!.match(/<asset-context>/g)).toHaveLength(1);
-    expect(prompt!.indexOf('AUTHORIZED_ASSET_MARKER')).toBeLessThan(prompt!.indexOf('<task-ontology'));
-    expect(prompt!.indexOf('<task-ontology')).toBeLessThan(prompt!.indexOf('TASK_ONTOLOGY_BLOCK'));
-    expect(taskOntologyProbe.calls).toHaveLength(1);
-    expect(taskOntologyProbe.calls[0].injectedAssetIds).toEqual(['aa-asset-task-ontology']);
-    expect(taskOntologyProbe.calls[0].injectedAssetIds).not.toContain('aa-profile-ontology-probe');
-    expect(ontologyReadReceiptProbe.calls).toHaveLength(1);
-    expect(ontologyReadReceiptProbe.calls[0][2]).toEqual([{
-      moduleId: 'module-a', recordId: 'fact-a', recordVersion: 1,
-      kind: 'assertion', sourceKind: 'user',
-    }]);
+    // 确认投影只留指针（标题/id/版本），旧库全文不再预注入。
+    expect(prompt!).toContain('测试资产 (aa-asset-task-ontology v1)');
+    expect(prompt!).not.toContain('AUTHORIZED_ASSET_MARKER');
+    // 本体切片与目录同属知识检索：预注入退役，宿主不再构建、不再落注入时读回执。
+    expect(prompt!).not.toContain('<task-ontology');
+    expect(prompt!).not.toContain('TASK_ONTOLOGY_BLOCK');
+    expect(taskOntologyProbe.calls).toHaveLength(0);
+    expect(ontologyReadReceiptProbe.calls).toHaveLength(0);
   });
 
   it('finalizes ontology citations only for persisted replies carrying the marker and survives receipt failure', async () => {

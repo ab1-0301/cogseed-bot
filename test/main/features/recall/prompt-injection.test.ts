@@ -117,7 +117,7 @@ describe('confirmed Recall projection prompt injection', () => {
     expect(records[0].forbidden_when).toEqual(forbiddenWhen);
     expect(result.citations).toHaveLength(1);
     expect(result.promptBlock).toContain('most specific relevant condition or exception');
-    const composite = promptInjection.composeAssetContextBlock({ authorized: result.authorizedAssetsBlock });
+    const composite = promptInjection.composeAssetContextBlock({ pointers: `- Test asset (${asset.id} v1)` });
     expect(composite).toContain('a current explicit user request takes precedence');
     expect(composite).toContain('does not grant tool permissions');
   });
@@ -837,39 +837,33 @@ describe('confirmed Recall projection prompt injection', () => {
     });
   });
 
-  describe('asset-context 单块三区（呈现面合一）', () => {
-    it('composeAssetContextBlock：三区有序合一块、内层标签保留、空子区省略、全空得空串', async () => {
+  describe('asset-context 单块两区（呈现面合一）', () => {
+    it('composeAssetContextBlock：指针与画像有序合一块、正文不预注入边界、空子区省略、全空得空串', async () => {
       const { composeAssetContextBlock } = await import('../../../../src/main/features/recall/prompt-injection');
       const merged = composeAssetContextBlock({
-        authorized: '<confirmed-ability-assets>\n[{"asset_id":"aa-x"}]\n</confirmed-ability-assets>',
+        pointers: '- 测试资产 (aa-x v1)',
         profile: '<durable-profile-memory>\n[{"channel":"profile_memory"}]\n</durable-profile-memory>',
-        catalog: 'Asset catalog: 3 assets are available for this task.',
       });
       expect(merged.startsWith('<asset-context>')).toBe(true);
       expect(merged.trimEnd().endsWith('</asset-context>')).toBe(true);
-      // 三区顺序固定：授权 → 画像 → 目录。
-      const orderAuth = merged.indexOf('### Task-authorized assets');
+      // 两区顺序固定：确认知识指针 → 画像。
+      const orderPointers = merged.indexOf('### Task-confirmed knowledge pointers');
       const orderProfile = merged.indexOf('### Durable profile');
-      const orderCatalog = merged.indexOf('### Discoverable catalog');
-      expect(orderAuth).toBeGreaterThan(-1);
-      expect(orderAuth).toBeLessThan(orderProfile);
-      expect(orderProfile).toBeLessThan(orderCatalog);
+      expect(orderPointers).toBeGreaterThan(-1);
+      expect(orderPointers).toBeLessThan(orderProfile);
       // 内层标签原样保留（既有模型面契约不变）。
-      expect(merged).toContain('<confirmed-ability-assets>');
       expect(merged).toContain('<durable-profile-memory>');
-      // 统一导语只出现一次（吸收三段旧导语，不再逐块重复）。
+      // 判断 7：知识正文不预注入，指针区声明取正文的环内工具。
+      expect(merged).toContain('read it with cognition_ontology_query or search_ability_assets');
+      // 统一导语只出现一次。
       expect(merged.match(/<asset-context>/g)).toHaveLength(1);
       // 空子区整体省略——不留空标题。
-      const noProfile = composeAssetContextBlock({
-        authorized: '<confirmed-ability-assets>x</confirmed-ability-assets>',
-        catalog: 'Asset catalog: 2 assets',
-      });
+      const noProfile = composeAssetContextBlock({ pointers: '- x' });
       expect(noProfile).not.toContain('### Durable profile');
-      expect(noProfile).toContain('### Task-authorized assets');
-      expect(noProfile).toContain('### Discoverable catalog');
+      expect(noProfile).toContain('### Task-confirmed knowledge pointers');
       // 全空 → 空串（调用方据此不 append）。
       expect(composeAssetContextBlock({})).toBe('');
-      expect(composeAssetContextBlock({ authorized: '', profile: '', catalog: '' })).toBe('');
+      expect(composeAssetContextBlock({ pointers: '', profile: '' })).toBe('');
     });
 
     it('装配交出裸块（authorizedAssetsBlock/profileAssetsBlock）：带标签、不带旧长导语', async () => {
