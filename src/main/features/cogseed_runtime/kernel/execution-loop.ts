@@ -783,6 +783,7 @@ export async function* runRuntimeExecutionLoop(
     };
 
     let cursor = 0;
+    const roundToolStatus = new Map<string, string>();
     while (cursor < toolCalls.length) {
       const call = toolCalls[cursor];
       // Only the human can settle the open card; a rescan would just reissue it.
@@ -800,6 +801,7 @@ export async function* runRuntimeExecutionLoop(
         }
         const results = await runBounded(group, maxParallel, async (item) => repeatFileCall(item) ?? await runToolCall(item, round));
         for (let index = 0; index < group.length; index += 1) {
+          roundToolStatus.set(group[index].id, results[index]?.isError ? 'error' : 'ok');
           const outcome = await finalizeToolCall(group[index], results[index]);
           for (const event of outcome.events) yield event;
           if (outcome.stop) return;
@@ -808,10 +810,30 @@ export async function* runRuntimeExecutionLoop(
         continue;
       }
       const result = pre ?? await runToolCall(call, round);
+      roundToolStatus.set(call.id, result.isError ? 'error' : 'ok');
       const outcome = await finalizeToolCall(call, result);
       for (const event of outcome.events) yield event;
       if (outcome.stop) return;
       cursor += 1;
+    }
+
+    // 判断 6：每轮工具执行后与行动前冻结的预期做一次逐步比对（异步落账，
+    // 学习信号失败不影响回合；无预测快照时 deltaA 记 unknown，不伪造 0）。
+    if (toolCalls.length) {
+      void (async () => {
+        try {
+          const { appendStepComparison } = await import('../../kstar/step-comparison');
+          await appendStepComparison(request.userId, {
+            runId: request.runtimeSessionId,
+            requestId: request.requestId,
+            ...(request.traceId ? { traceId: request.traceId } : {}),
+            round,
+            actualTools: toolCalls.map((call) => ({ name: call.name, status: roundToolStatus.get(call.id) || 'unknown' })),
+          });
+        } catch {
+          // 学习信号不得破坏回合。
+        }
+      })();
     }
 
     message = [

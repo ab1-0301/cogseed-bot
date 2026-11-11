@@ -62,6 +62,8 @@ export interface OntologyRule extends OntologyBase {
 export interface OntologyReference extends OntologyBase {
   kind: 'reference'; moduleId: string; targetModuleId: string; targetRecordId?: string;
   versionPolicy: 'current' | 'pinned'; targetVersion?: number;
+  /** 描述性元数据：何时用一句（判断 3；技能指针用，正文仍留在技能包）。 */
+  description?: string;
 }
 export type OntologyRecord = OntologyModule | OntologyDefinition | OntologyEntity
   | OntologyAssertion | OntologyRule | OntologyReference;
@@ -165,6 +167,7 @@ const recordSchema = z.discriminatedUnion('kind', [
   }).strict(),
   z.object({ ...base, kind: z.literal('reference'), moduleId: id, targetModuleId: id,
     targetRecordId: id.optional(), versionPolicy: z.enum(['current', 'pinned']), targetVersion: z.number().int().positive().optional(),
+    description: z.string().min(1).max(400).optional(),
   }).strict(),
 ]);
 

@@ -2088,6 +2088,13 @@ if (!gotLock) {
       const { sweepPurgedAbilityAssetVersionStreams } = await import('./features/recall/asset-service');
       await sweepPurgedAbilityAssetVersionStreams(users.getActiveUserId());
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
+    // SKILL 家指针对账：自建技能包确保有本体指针（含何时用一句），幂等。
+    registerDeferred('cognition:skill-reference-reconcile', async () => {
+      const uid = users.getActiveUserId();
+      if (!uid) return;
+      const { reconcileSkillReferencesForUser } = await import('./features/cognition/skill-home');
+      await reconcileSkillReferencesForUser(uid);
+    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     // 旧 USER.md / MEMORY.md 是用户数据，不在启动时自动归属迁移。用户须先
     // 在记忆内容页查看来源和原文、逐条选择并确认；preview 是只读，只有确认
     // 后才备份、尝试写入资产，并仅清理已成功入库且源文件未变化的条目。
