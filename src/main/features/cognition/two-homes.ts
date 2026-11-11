@@ -12,11 +12,14 @@ import { userSkillsDir } from '../../paths';
 import { safeId } from '../../storage';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import { resolveHome } from '../cognition_kernel/home-aliases';
+import { listCognitionSkillsForUser, type SkillCognitionSource } from '../skills';
+import { readSkillVersionEnvelope } from '../skills/version-store';
 import type { OntologyRecord } from './ontology/model';
 import type { CandidatePool } from '../cognition_kernel/types';
 import type { RecallCandidateStatus, SaveRecallCandidateInput } from '../recall/candidate-service';
 import { resolveCapabilityDomain } from './capability-router';
 import { submitCognitionCandidate } from './candidate-submission';
+import { readSkillReferences } from './skill-home';
 
 export type KnowledgeHomeId = 'ontology' | 'skill';
 
@@ -34,10 +37,16 @@ export interface TwoHomesReadItem {
   home: KnowledgeHomeId;
   kind: string;
   title: string;
+  /** SKILL 正文 H1；与技能包 name 不同时用于展示。 */
+  displayTitle?: string;
   description: string;
   version: string;
   status: string;
+  /** 认知归属来源：形成/迁移/手动。只对 SKILL 条目有意义。 */
+  source?: SkillCognitionSource;
   pointer?: { kind: 'ontology_record' | 'skill'; id: string; version?: string };
+  /** 本体侧活跃指针；没有指针的已标记技能会在 issues 中报告。 */
+  reference?: { id: string; versionPolicy?: string; targetVersion?: number };
   updatedAt: string;
 }
 
@@ -73,10 +82,27 @@ function splitSkillMd(text: string): { name?: string; description?: string; body
   return { ...(name ? { name } : {}), ...(description ? { description } : {}), body: text.slice(end + 3).replace(/^\n+/, '') };
 }
 
-/** 展示标题优先取正文 H1（中文标题），回退 frontmatter name（ASCII id）。 */
-function skillDisplayTitle(name: string, body: string): string {
-  const heading = /^#\s+(.+)$/m.exec(body)?.[1]?.trim();
-  return heading || name;
+/** SKILL 正文 H1 只用于展示；技能包 name 才是稳定标识。 */
+function skillH1(uid: string, skillId: string): string | undefined {
+  try {
+    const text = fs.readFileSync(path.join(userSkillsDir(uid), skillId, 'SKILL.md'), 'utf8');
+    const body = splitSkillMd(text).body;
+    return /^#\s+(.+)$/m.exec(body)?.[1]?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 技能包当前版本来自既有技能版本库；没有记录时返回空串，由呈现层说“未记录”。 */
+async function currentSkillVersion(uid: string, skillId: string): Promise<string> {
+  try {
+    const envelope = await readSkillVersionEnvelope(uid, skillId);
+    const current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId)
+      || envelope.records[0];
+    return current?.version || '';
+  } catch {
+    return '';
+  }
 }
 
 function ontologyRecordTitle(record: OntologyRecord): string {
@@ -97,22 +123,6 @@ function ontologyRecordDescription(record: OntologyRecord): string {
     case 'reference':
       return `→ ${record.targetModuleId}/${record.targetRecordId ?? ''}`.trim();
   }
-}
-
-function skillEntries(uid: string): Array<{ id: string; name: string; description: string; body: string }> {
-  const root = userSkillsDir(uid);
-  let names: string[] = [];
-  try { names = fs.readdirSync(root); } catch { return []; }
-  const out: Array<{ id: string; name: string; description: string; body: string }> = [];
-  for (const id of names) {
-    if (!safeId(id)) continue;
-    const file = path.join(root, id, 'SKILL.md');
-    try {
-      const parsed = splitSkillMd(fs.readFileSync(file, 'utf8'));
-      out.push({ id, name: skillDisplayTitle(parsed.name || id, parsed.body), description: parsed.description || '', body: parsed.body });
-    } catch { /* 没有 SKILL.md 的目录不是技能 */ }
-  }
-  return out;
 }
 
 export async function readTwoHomes(
@@ -156,27 +166,40 @@ export async function readTwoHomes(
   }
 
   if (!query.home || query.home === 'skill') {
-    const references = new Map<string, OntologyRecord>();
-    for (const record of Object.values(doc.ontology?.records ?? {})) {
-      if (record.kind === 'reference' && record.targetRecordId) references.set(record.targetRecordId, record);
+    const references = new Map<string, Extract<OntologyRecord, { kind: 'reference' }>>();
+    for (const { skillId, record } of readSkillReferences(userId)) {
+      if (record.kind === 'reference') references.set(skillId, record);
     }
     const seen = new Set<string>();
-    for (const entry of skillEntries(userId)) {
+    for (const entry of await listCognitionSkillsForUser(userId)) {
       seen.add(entry.id);
       const reference = references.get(entry.id);
+      if (!reference) issues.push(`skill reference missing for cognition skill: ${entry.id}`);
+      const h1 = skillH1(userId, entry.id);
+      const version = await currentSkillVersion(userId, entry.id);
       items.push({
         id: entry.id,
         home: 'skill',
         kind: 'skill',
-        title: entry.name,
-        description: entry.description,
-        version: reference?.kind === 'reference' && reference.targetVersion ? String(reference.targetVersion) : '1',
-        status: 'active',
+        title: entry.name || entry.id,
+        ...(h1 && h1 !== (entry.name || entry.id) ? { displayTitle: h1 } : {}),
+        description: entry.description_zh || entry.description_en || '',
+        version,
+        status: entry.enabled === false ? 'paused' : 'active',
+        ...(entry.cognitionSource ? { source: entry.cognitionSource } : {}),
         pointer: { kind: 'skill', id: entry.id },
+        ...(reference ? {
+          reference: {
+            id: reference.id,
+            ...(reference.versionPolicy ? { versionPolicy: reference.versionPolicy } : {}),
+            ...(reference.targetVersion ? { targetVersion: reference.targetVersion } : {}),
+          },
+        } : {}),
         updatedAt: reference?.updatedAt ?? '',
       });
     }
-    for (const [skillId, reference] of references) {
+    // 活跃指针必须指向已纳入认知的技能包；未标记或包缺失都如实报告。
+    for (const [skillId] of references) {
       if (seen.has(skillId)) continue;
       issues.push(`skill reference points to missing package: ${skillId}`);
     }

@@ -209,6 +209,8 @@
     assetsError: '',
     assetCapabilities: null,
     ontologySnapshot: null,
+    skillHome: null,
+    skillCandidates: null,
     skillDetail: null,
     skillDetailLoading: false,
     ontologyError: '',

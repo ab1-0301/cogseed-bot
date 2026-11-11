@@ -20,6 +20,8 @@ let _skillsMineOrigin = '';
 // 全局技能文件夹总开关（`global_skill_roots_enabled`）；null = 还没读到。
 let _skillsGlobalRootsEnabled = null;
 let _skillsSearchComposing = false;
+// 从认知资产「新建认知 SKILL」进入创建弹窗时置位：创建成功后补写归属标记。
+let _createAsCognition = false;
 let _selectedSkill = null;    // { source, id }
 let _expandedGlobalSkillGroups = new Set();
 const _GLOBAL_SKILL_GROUP_MIN = 2;
@@ -955,7 +957,19 @@ function renderSkillsGrid(skills) {
   const mineSkills = allSkills.filter((x) => !_isSkillPlatformInstalled(x));
   // 随包技能照常出现在平台组，但不进「已安装」管理页（2026-10-21 定）。
   const managedSkills = platformSkills.filter((x) => !x.bundled);
-  const mineCount = mineSkills.length + ((typeof _openSkillsCache !== 'undefined' && Array.isArray(_openSkillsCache)) ? _openSkillsCache.length : 0);
+  // 「我的技能」只数自建技能；外部包/全局文件夹归「本机已有」，不再混成一个 127。
+  const customSkills = mineSkills.filter((s) => _skillSource(s?.source) === 'custom'
+    && s.category !== 'external' && !s.ownerAgent);
+  const openSkills = (typeof _openSkillsCache !== 'undefined' && Array.isArray(_openSkillsCache)) ? _openSkillsCache : [];
+  // 外部扫描与全局文件夹可能命中同一 id；按 id 去重后再算「本机已有」。
+  const localIds = new Set([
+    ...mineSkills.filter((s) => _skillSource(s?.source) === 'custom' && s.category === 'external').map((s) => s.id),
+    ...openSkills.map((s) => s.id),
+  ]);
+  const customCount = customSkills.length;
+  const localCount = localIds.size;
+  const mineTotal = customCount + localCount;
+  const mineCount = customCount;
   if (_skillsSubView === 'installed') {
     _renderSkillsChrome(mineCount, managedSkills.length);
     _renderSkillsInstalledView(managedSkills, { gridEl, emptyEl, chipsHost });
@@ -1038,9 +1052,9 @@ function renderSkillsGrid(skills) {
       value: _skillsMineOrigin,
       className: 'skills-category-filter',
       items: [
-        { label: allLabel, value: '', attrs: { 'data-skills-origin': '' } },
-        { label: t('catalog.origin_custom'), value: 'custom', attrs: { 'data-skills-origin': 'custom' } },
-        { label: t('catalog.origin_local'), value: 'local', attrs: { 'data-skills-origin': 'local' } },
+        { label: `${allLabel} · ${mineTotal}`, value: '', attrs: { 'data-skills-origin': '' } },
+        { label: `${t('catalog.origin_custom')} · ${customCount}`, value: 'custom', attrs: { 'data-skills-origin': 'custom' } },
+        { label: `${t('catalog.origin_local')} · ${localCount}`, value: 'local', attrs: { 'data-skills-origin': 'local' } },
       ],
     });
     chipsHost.querySelectorAll('[data-skills-origin]').forEach((btn) => {
@@ -1092,8 +1106,11 @@ function renderSkillsGrid(skills) {
       attrs: { 'data-skill-more': true },
     });
     const enabled = s.enabled !== false;
+    const cognitionChip = isMine && s.cognitionOwned === true
+      ? `<span class="skill-card-chip">${escapeHtml(t('skills.cognition_asset_chip'))}</span>`
+      : '';
     const cardChips = (isMine ? `<span class="skill-card-chip">${escapeHtml(t('catalog.origin_custom'))}</span>` : '')
-      + _skillCardChipsHtml(s) + (_skillCatalogUpdateRow(s)
+      + cognitionChip + _skillCardChipsHtml(s) + (_skillCatalogUpdateRow(s)
       ? `<span class="skill-card-chip is-update">${escapeHtml(t('catalog.update_chip'))}</span>` : '');
     const withheld = _isSkillWithheld(s);
     const hubDisabled = _isHubSkillDisabled(s);
@@ -2440,11 +2457,30 @@ async function selectSkillFile(source, id, filepath, nodeEl) {
   // shared via the renderer's flat top-level scope per CLAUDE.md §8).
   const sourceEl = document.getElementById('skills-detail-source');
   sourceEl.className = 'skills-doc-source-row';
+  const cognitionLink = source === 'custom' && skill?.cognitionOwned === true
+    ? _skillUiButton({
+      label: t('skills.cognition_asset_open'),
+      role: 'secondary',
+      size: 'sm',
+      attrs: { 'data-skill-open-cognition': true },
+    })
+    : '';
   sourceEl.innerHTML = _renderSourceMetaHtml({
     source,
     version: skill?.version || '',
     category: skill?.category || '',
-  }) + (_isHubSkillDisabled(skill) ? uiStatusPill({ label: t('marketplace.state_disabled'), tone: 'attention', attrs: { title: t('marketplace.disabled_hint') } }) : '');
+  }) + cognitionLink + (_isHubSkillDisabled(skill) ? uiStatusPill({ label: t('marketplace.state_disabled'), tone: 'attention', attrs: { title: t('marketplace.disabled_hint') } }) : '');
+  sourceEl.querySelector('[data-skill-open-cognition]')?.addEventListener('click', () => {
+    if (typeof window.openSkillHomeById === 'function') {
+      window.openSkillHomeById(id);
+      return;
+    }
+    // 认知资产是懒加载特性：先装载 recall，再打开 SKILL 详情。
+    if (typeof window.loadRendererFeature !== 'function') return;
+    void window.loadRendererFeature('recall').then(() => {
+      if (typeof window.openSkillHomeById === 'function') window.openSkillHomeById(id);
+    });
+  });
   _renderSkillDetailCategory(skill, source);
 
   // Doc sections (description / external dependencies / dependent
@@ -3490,9 +3526,27 @@ async function openSkillModal(editId) {
 window.openSkillModal = openSkillModal;
 
 function closeSkillModal() {
+  _createAsCognition = false;
   document.getElementById('skill-modal').classList.remove('open');
 }
 window.closeSkillModal = closeSkillModal;
+
+/** 认知资产「新建认知 SKILL」：复用同一个技能创建弹窗，成功后补写归属标记。 */
+window.openSkillModalForCognition = function openSkillModalForCognition() {
+  _createAsCognition = true;
+  void openSkillModal();
+};
+
+/** 从认知 SKILL 页跳到技能库并打开同一个技能包的详情（正文/版本仍在技能库管理）。 */
+window.openSkillLibraryById = async function openSkillLibraryById(skillId) {
+  if (!skillId) return false;
+  if (typeof setView === 'function') setView('skills');
+  try {
+    if (!_skillsCache) await loadSkills(false);
+    await _showSkillsDetailView('custom', String(skillId), { expandSource: false });
+  } catch (_) { /* 技能库列表仍可见，详情打开失败不阻断导航 */ }
+  return true;
+};
 
 async function pickSkillImportDir() {
   const msgEl = document.getElementById('skill-form-msg');
@@ -3869,7 +3923,18 @@ async function _saveSkillFromDirWithQuality({ msgEl, srcDir, force, tracking }) 
 //              ("help me refine this skill"). Pass false to skip entering
 //              edit chat. Ignored in edit mode (isNew=false).
 async function _afterSkillCreated(sid, isNew, autoSeed) {
+  const markCognition = isNew && _createAsCognition;
+  _createAsCognition = false;
   closeSkillModal();
+  if (markCognition && sid) {
+    try {
+      const response = await window.cogseed.invoke('cognition.skillHome.mark', { skillId: sid, source: 'manual' });
+      if (!response || response.ok !== true) throw new Error('cognition marker failed');
+      if (typeof uiToast === 'function') uiToast(t('skills.cognition_asset_added'), { variant: 'success' });
+    } catch (_) {
+      if (typeof uiToast === 'function') uiToast(t('skills.cognition_asset_add_failed'), { variant: 'warning' });
+    }
+  }
   _skillsCache = null;
   await loadSkills();
   if (!sid) return;

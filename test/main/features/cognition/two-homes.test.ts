@@ -57,6 +57,10 @@ function seed(): void {
   const skillDir = path.join(root, uid, 'cloud', 'skills', 'rmb-uppercase');
   fs.mkdirSync(skillDir, { recursive: true });
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: "人民币大写"\ndescription: "把金额转成中文大写。"\n---\n\n正文。\n');
+  fs.writeFileSync(path.join(skillDir, '_meta.json'), JSON.stringify({ cognition_owned: true, cognition_source: 'manual' }));
+  const utilityDir = path.join(root, uid, 'cloud', 'skills', 'utility-skill');
+  fs.mkdirSync(utilityDir, { recursive: true });
+  fs.writeFileSync(path.join(utilityDir, 'SKILL.md'), '---\nname: "utility-skill"\ndescription: "工具技能，不在认知资产。"\n---\n\n正文。\n');
 }
 
 describe('cognition/two-homes — 两家读 + 候选写', () => {
@@ -65,8 +69,16 @@ describe('cognition/two-homes — 两家读 + 候选写', () => {
     const { readTwoHomes } = await import('../../../../src/main/features/cognition/two-homes');
     const result = await readTwoHomes(uid);
     expect(result.counts.ontology).toBe(3); // 2 objects + 1 rule record
-    expect(result.counts.skill).toBe(1);
-    expect(result.items.find((item) => item.id === 'rmb-uppercase')).toMatchObject({ home: 'skill', title: '人民币大写' });
+    expect(result.counts.skill).toBe(1); // 只有已纳入认知的自建技能
+    expect(result.items.find((item) => item.id === 'rmb-uppercase')).toMatchObject({
+      home: 'skill',
+      title: '人民币大写',
+      version: '',
+      status: 'active',
+      source: 'manual',
+      reference: { id: 'ref-skill-rmb', versionPolicy: 'current' },
+    });
+    expect(result.items.some((item) => item.id === 'utility-skill')).toBe(false);
     expect(result.items.find((item) => item.id === 'co-rule')).toMatchObject({ home: 'ontology', kind: 'rule' });
     expect(result.issues).toEqual(['skill reference points to missing package: missing-skill']);
   });

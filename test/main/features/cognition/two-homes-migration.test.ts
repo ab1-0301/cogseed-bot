@@ -128,7 +128,7 @@ describe('two-homes migration — 只搬不改义', () => {
     const report = await migration.migrateCognitionTwoHomes(uid, { dryRun: false });
     expect(report.errors).toEqual([]);
     expect(report.skillPackages.created).toEqual(['cognition-asset-template']);
-    expect(report.references.created.sort()).toEqual(['cognition-asset-template', 'rmb-uppercase']);
+    expect(report.references.created.sort()).toEqual(['cognition-asset-template']);
 
     const doc = store.loadCognitionStoreSync(uid);
     expect(doc.homes.map((home) => home.home)).toEqual(['ontology', 'skill']);
@@ -136,7 +136,8 @@ describe('two-homes migration — 只搬不改义', () => {
     expect(Object.keys(doc.objects).sort()).toEqual(['aa-cog1', 'aa-cog2', 'aa-cog3', 'aa-cog4', 'aa-personal', 'aa-rule']);
     expect(doc.ontology?.records['mod-skills']?.kind).toBe('module');
     expect(doc.ontology?.records['ref-skill-cognition-asset-template']).toMatchObject({ kind: 'reference', targetRecordId: 'cognition-asset-template', targetVersion: 8 });
-    expect(doc.ontology?.records['ref-skill-rmb-uppercase']).toMatchObject({ kind: 'reference', targetRecordId: 'rmb-uppercase', versionPolicy: 'current' });
+    // 既有工具技能不再自动获得认知指针；它留在技能库，等用户手动纳入。
+    expect(doc.ontology?.records['ref-skill-rmb-uppercase']).toBeUndefined();
 
     const skillDir = path.join(root, uid, 'cloud', 'skills', 'cognition-asset-template');
     const skillText = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8');
@@ -146,6 +147,10 @@ describe('two-homes migration — 只搬不改义', () => {
     expect(skillText).toContain('# 认知资产内容模板');
     expect(fs.existsSync(path.join(skillDir, 'evals', 'evals.json'))).toBe(true);
     expect(fs.existsSync(path.join(skillDir, 'references', 'input-contract.md'))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(skillDir, '_meta.json'), 'utf8'))).toMatchObject({
+      cognition_owned: true,
+      cognition_source: 'migrated',
+    });
 
     const baselineFile = shadow.findLatestTwoHomesBaseline(uid);
     expect(baselineFile).toBeTruthy();

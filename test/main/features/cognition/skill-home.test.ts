@@ -59,17 +59,71 @@ describe('skill-home — 本体侧指针带「何时用一句」', () => {
     expect(home.readSkillReferences(uid)[0].record).toMatchObject({ description: '新的一句话' });
   });
 
-  it('reconciles every self-built skill package on boot', async () => {
-    seedSkill('alpha-skill', '甲');
+  it('reconciles only marked cognition skills on boot', async () => {
+    const alphaDir = seedSkill('alpha-skill', '甲');
     seedSkill('beta-skill', '乙');
+    fs.writeFileSync(path.join(alphaDir, '_meta.json'), JSON.stringify({
+      cognition_owned: true,
+      cognition_source: 'manual',
+    }));
     const home = await import('../../../../src/main/features/cognition/skill-home');
 
     const changed = await home.reconcileSkillReferencesForUser(uid);
     const again = await home.reconcileSkillReferencesForUser(uid);
 
-    expect(changed).toBe(2);
+    expect(changed).toBeGreaterThan(0);
     expect(again).toBe(0);
-    expect(home.readSkillReferences(uid).map((entry) => entry.skillId).sort()).toEqual(['alpha-skill', 'beta-skill']);
+    expect(home.readSkillReferences(uid).map((entry) => entry.skillId)).toEqual(['alpha-skill']);
+    const betaMeta = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'skills', 'beta-skill', '_meta.json'), 'utf8'));
+    expect(betaMeta.cognition_owned).toBe(false);
+  });
+
+  it('boot migration derives legacy/formed ownership once and archives utility refs', async () => {
+    seedSkill('legacy-template', '迁移模板');
+    seedSkill('rmb-utility', '工具');
+    const home = await import('../../../../src/main/features/cognition/skill-home');
+    await home.upsertSkillReference(uid, { skillId: 'legacy-template', assetId: 'aa-legacy-template', assetVersion: 8 });
+    await home.upsertSkillReference(uid, { skillId: 'rmb-utility' });
+
+    await home.reconcileSkillReferencesForUser(uid);
+
+    const legacyMeta = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'skills', 'legacy-template', '_meta.json'), 'utf8'));
+    const utilityMeta = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'skills', 'rmb-utility', '_meta.json'), 'utf8'));
+    expect(legacyMeta).toMatchObject({ cognition_owned: true, cognition_source: 'migrated' });
+    expect(utilityMeta.cognition_owned).toBe(false);
+    expect(home.readSkillReferences(uid).map((entry) => entry.skillId)).toEqual(['legacy-template']);
+    const store = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'cognition', 'cognition-store.json'), 'utf8'));
+    expect(store.ontology.records['ref-skill-rmb-utility'].status).toBe('archived');
+  });
+
+  it('mark/unmark only change marker and pointer, never delete the package', async () => {
+    const dir = seedSkill('alpha-skill', '甲');
+    const home = await import('../../../../src/main/features/cognition/skill-home');
+
+    expect(await home.markSkillCognitionForUser(uid, 'alpha-skill', 'manual')).toBe(true);
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, '_meta.json'), 'utf8'));
+    expect(meta).toMatchObject({ cognition_owned: true, cognition_source: 'manual' });
+    expect(home.readSkillReferences(uid).map((entry) => entry.skillId)).toEqual(['alpha-skill']);
+
+    expect(await home.unmarkSkillCognitionForUser(uid, 'alpha-skill')).toBe(true);
+    const metaAfter = JSON.parse(fs.readFileSync(path.join(dir, '_meta.json'), 'utf8'));
+    expect(metaAfter.cognition_owned).toBe(false);
+    expect(home.readSkillReferences(uid)).toEqual([]);
+    const store = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'cognition', 'cognition-store.json'), 'utf8'));
+    expect(store.ontology.records['ref-skill-alpha-skill'].status).toBe('archived');
+    expect(fs.existsSync(path.join(dir, 'SKILL.md'))).toBe(true);
+  });
+
+  it('disabling a cognition skill pauses its pointer', async () => {
+    seedSkill('alpha-skill', '甲');
+    const home = await import('../../../../src/main/features/cognition/skill-home');
+    await home.markSkillCognitionForUser(uid, 'alpha-skill', 'manual');
+
+    expect(await home.syncSkillReferenceStatusForUser(uid, 'alpha-skill', false)).toBe(true);
+
+    const store = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'cognition', 'cognition-store.json'), 'utf8'));
+    expect(store.ontology.records['ref-skill-alpha-skill'].status).toBe('paused');
+    expect(home.readSkillReferences(uid)).toEqual([]);
   });
 
   it('boot reconcile keeps the migrated asset pointer and pinned version', async () => {

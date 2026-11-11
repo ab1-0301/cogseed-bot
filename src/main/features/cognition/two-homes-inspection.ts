@@ -95,7 +95,9 @@ export async function inspectTwoHomes(
     issue({ key: 'home-registry', kind: 'home_registry_invalid', severity: 'high', summary: '家注册表不是两家', detail: homeIds.join(',') });
   }
 
-  const references = Object.values(doc.ontology?.records ?? {}).filter((record) => record.kind === 'reference' && record.id.startsWith(SKILL_REFERENCE_PREFIX));
+  const references = Object.values(doc.ontology?.records ?? {}).filter((record) => record.kind === 'reference'
+    && record.id.startsWith(SKILL_REFERENCE_PREFIX)
+    && record.status === 'active');
   const assetExists = (id: string): boolean => Object.hasOwn(doc.objects, id)
     || Object.hasOwn(assets, id)
     || references.some((ref) => ref.kind === 'reference' && ref.targetRecordId === id);

@@ -235,6 +235,23 @@ function referenceRecord(input: {
   } as OntologyRecord;
 }
 
+/** 迁移出来的 SKILL 属于认知资产；标记写在侧车，正文不动。 */
+function markMigratedCognitionMeta(dir: string): void {
+  const meta = path.join(dir, '_meta.json');
+  let current: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(meta, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed as Record<string, unknown>;
+  } catch { /* missing or broken sidecar */ }
+  if (current.cognition_owned === true && current.cognition_source === 'migrated') return;
+  writeJsonAtomic(meta, {
+    ...current,
+    status: typeof current.status === 'string' && current.status.trim() ? current.status : 'approved',
+    cognition_owned: true,
+    cognition_source: 'migrated',
+  });
+}
+
 function writeSkillPackage(uid: string, asset: Record<string, unknown>, at: string): { status: 'created' | 'skipped' | 'failed'; skillId?: string; error?: string } {
   const skillId = templateSkillSlug(asset);
   if (!safeId(skillId)) return { status: 'failed', error: `invalid skill id: ${skillId || '(empty)'}` };
@@ -244,13 +261,15 @@ function writeSkillPackage(uid: string, asset: Record<string, unknown>, at: stri
   try {
     if (fs.existsSync(file)) {
       const existing = fs.readFileSync(file, 'utf8');
-      if (existing === content) return { status: 'skipped', skillId };
+      if (existing === content) {
+        markMigratedCognitionMeta(dir);
+        return { status: 'skipped', skillId };
+      }
       return { status: 'failed', skillId, error: `skill package already exists with different body: ${skillId}` };
     }
     fs.mkdirSync(dir, { recursive: true });
     writeTextAtomicSync(file, content);
-    const meta = path.join(dir, '_meta.json');
-    if (!fs.existsSync(meta)) writeJsonAtomic(meta, { status: 'approved' });
+    markMigratedCognitionMeta(dir);
     ensureSkillSkeleton(dir, skillId);
     try { fs.utimesSync(file, new Date(at), new Date(at)); } catch { /* best effort */ }
     return { status: 'created', skillId };
@@ -395,17 +414,14 @@ export async function migrateCognitionTwoHomes(
             base.objects.removed.push(id);
           }
         }
-        const skillEntries = [
-          ...skillAssets.filter((asset) => successfulSkillIds.has(String(asset.id))).map((asset) => ({
+        const skillEntries = skillAssets
+          .filter((asset) => successfulSkillIds.has(String(asset.id)))
+          .map((asset) => ({
             skillId: assetToSlug.get(String(asset.id)) ?? templateSkillSlug(asset),
             assetId: String(asset.id),
             assetVersion: Number(asset.activeVersion ?? asset.version),
             title: String(asset.title ?? asset.id),
-          })),
-          ...diskSkills
-            .filter((skill) => !successfulSkillIds.has(skill.id))
-            .map((skill) => ({ skillId: skill.id, title: skill.name, assetId: undefined, assetVersion: undefined })),
-        ];
+          }));
         for (const entry of skillEntries) {
           const ref = referenceRecord({ uid, at, ...entry });
           if (ontology.records[ref.id]) { base.references.skipped.push(entry.skillId); continue; }

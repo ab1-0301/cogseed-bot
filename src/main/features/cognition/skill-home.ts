@@ -7,7 +7,13 @@ import * as path from 'node:path';
 
 import { safeId } from '../../storage';
 import { userSkillsDir } from '../../paths';
-import { parseSkillFrontmatter } from '../skills';
+import {
+  parseSkillFrontmatter,
+  readSkillCognitionMetaForUser,
+  setSkillCognitionMetaForUser,
+  type SkillCognitionSource,
+} from '../skills';
+import { isSkillEnabled } from '../component_enabled';
 import { editCognitionDocument, loadCognitionStoreSync } from '../cognition_kernel/store';
 import { emptyOntologyDocument, type OntologyRecord } from './ontology/model';
 
@@ -23,6 +29,7 @@ export interface SkillReferenceInput {
 }
 
 export type SkillReferenceOutcome = 'created' | 'updated' | 'unchanged' | 'conflict';
+type SkillReferenceStatus = 'active' | 'paused' | 'archived';
 
 export function skillReferenceId(skillId: string): string {
   return `${SKILL_REFERENCE_PREFIX}${skillId}`;
@@ -81,6 +88,11 @@ function readSkillDescription(userId: string, skillId: string): string | undefin
   }
 }
 
+function readSkillReferenceRecord(userId: string, skillId: string): OntologyRecord | undefined {
+  const doc = loadCognitionStoreSync(userId);
+  return doc.ontology?.records[skillReferenceId(skillId)];
+}
+
 export async function upsertSkillReference(userId: string, input: SkillReferenceInput): Promise<SkillReferenceOutcome> {
   if (!safeId(input.skillId)) throw new Error('invalid skill id');
   const description = input.description ?? readSkillDescription(userId, input.skillId);
@@ -121,16 +133,80 @@ export async function upsertSkillReference(userId: string, input: SkillReference
   return outcome;
 }
 
+/** 读活跃指针。归档指针只保留历史，不再参与知识注入与两家呈现。 */
 export function readSkillReferences(userId: string): Array<{ skillId: string; record: OntologyRecord }> {
   const doc = loadCognitionStoreSync(userId);
   return Object.values(doc.ontology?.records ?? {})
     .filter((record): record is Extract<OntologyRecord, { kind: 'reference' }> => record.kind === 'reference'
-      && record.moduleId === SKILLS_MODULE_ID && Boolean(record.targetRecordId))
+      && record.status === 'active'
+      && record.moduleId === SKILLS_MODULE_ID
+      && Boolean(record.targetRecordId))
     .map((record) => ({ skillId: record.targetRecordId as string, record }));
 }
 
-/** 启动对账：cloud/skills 下每个自建技能包确保有一条本体指针（含何时用一句）。
- *  幂等——描述与指针都没变时不写盘；市场安装包不属于用户知识两家，不建指针。 */
+async function setSkillReferenceStatus(
+  userId: string,
+  skillId: string,
+  nextStatus: SkillReferenceStatus,
+): Promise<boolean> {
+  const id = skillReferenceId(skillId);
+  let changed = false;
+  await editCognitionDocument(userId, (doc) => {
+    const ontology = doc.ontology;
+    const record = ontology?.records[id];
+    if (!record || record.kind !== 'reference' || record.status === nextStatus) return false;
+    const at = new Date().toISOString();
+    ontology!.records[id] = {
+      ...record,
+      status: nextStatus,
+      version: record.version + 1,
+      updatedAt: at,
+    };
+    doc.updatedAt = at;
+    changed = true;
+    return;
+  });
+  return changed;
+}
+
+/** 技能启停后同步指针状态；只处理已纳入认知的自建技能。 */
+export async function syncSkillReferenceStatusForUser(
+  userId: string,
+  skillId: string,
+  enabled: boolean,
+): Promise<boolean> {
+  if (!safeId(userId) || !safeId(skillId)) return false;
+  const meta = readSkillCognitionMetaForUser(userId, skillId);
+  if (!meta.cognitionOwned) return false;
+  return setSkillReferenceStatus(userId, skillId, enabled ? 'active' : 'paused');
+}
+
+/** 纳入认知资产：只写归属标记与本体指针，不复制技能包。 */
+export async function markSkillCognitionForUser(
+  userId: string,
+  skillId: string,
+  source: SkillCognitionSource = 'manual',
+): Promise<boolean> {
+  if (!safeId(userId) || !safeId(skillId)) return false;
+  if (!setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: true, cognitionSource: source })) {
+    return false;
+  }
+  await upsertSkillReference(userId, { skillId });
+  await syncSkillReferenceStatusForUser(userId, skillId, isSkillEnabled(userId, skillId));
+  return true;
+}
+
+/** 移出认知资产：归档指针，技能包、版本和执行能力全部保留。 */
+export async function unmarkSkillCognitionForUser(userId: string, skillId: string): Promise<boolean> {
+  if (!safeId(userId) || !safeId(skillId)) return false;
+  if (!setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: false })) return false;
+  await setSkillReferenceStatus(userId, skillId, 'archived');
+  return true;
+}
+
+/** 启动对账：只维护已纳入认知的自建技能指针。旧数据没有标记时按一次性规则
+ *  推导：带旧资产 refs 的迁移技能和 `skill-*` 形成技能进认知，其余工具技能
+ *  归入技能库；随后立即写死标记，后续不再推导。 */
 export async function reconcileSkillReferencesForUser(userId: string): Promise<number> {
   if (!safeId(userId)) return 0;
   let skillIds: string[] = [];
@@ -142,10 +218,49 @@ export async function reconcileSkillReferencesForUser(userId: string): Promise<n
   } catch {
     return 0;
   }
+
   let changed = 0;
+  const present = new Set(skillIds);
   for (const skillId of skillIds) {
-    const outcome = await upsertSkillReference(userId, { skillId }).catch(() => 'conflict' as const);
+    let meta = readSkillCognitionMetaForUser(userId, skillId);
+    if (!meta.hasMarker) {
+      const ref = readSkillReferenceRecord(userId, skillId);
+      const legacyRef = ref?.kind === 'reference'
+        && ref.status === 'active'
+        && ref.source.kind === 'legacy'
+        && (ref.source.refs?.length ?? 0) > 0;
+      const formed = skillId.startsWith('skill-');
+      if (legacyRef) {
+        setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: true, cognitionSource: 'migrated' });
+        meta = { cognitionOwned: true, hasMarker: true, cognitionSource: 'migrated' };
+        changed += 1;
+      } else if (formed) {
+        setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: true, cognitionSource: 'formed' });
+        meta = { cognitionOwned: true, hasMarker: true, cognitionSource: 'formed' };
+        changed += 1;
+      } else {
+        setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: false });
+        meta = { cognitionOwned: false, hasMarker: true };
+        changed += 1;
+      }
+    }
+    if (!meta.cognitionOwned) {
+      if (await setSkillReferenceStatus(userId, skillId, 'archived')) changed += 1;
+      continue;
+    }
+    const outcome = await upsertSkillReference(userId, { skillId });
     if (outcome === 'created' || outcome === 'updated') changed += 1;
+    if (await setSkillReferenceStatus(userId, skillId, isSkillEnabled(userId, skillId) ? 'active' : 'paused')) {
+      changed += 1;
+    }
+  }
+
+  // 技能包已删除/被同步移除时，指针归档；保留记录作为历史。
+  const doc = loadCognitionStoreSync(userId);
+  for (const record of Object.values(doc.ontology?.records ?? {})) {
+    if (record.kind !== 'reference' || !record.id.startsWith(SKILL_REFERENCE_PREFIX) || !record.targetRecordId) continue;
+    if (record.status === 'archived' || present.has(record.targetRecordId)) continue;
+    if (await setSkillReferenceStatus(userId, record.targetRecordId, 'archived')) changed += 1;
   }
   return changed;
 }

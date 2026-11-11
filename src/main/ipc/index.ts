@@ -3681,6 +3681,21 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }) };
   },
 
+  'cognition.skillHome.mark': async ({ skillId, source } = {}, ctx) => {
+    if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
+    const allowed = source === 'formed' || source === 'migrated' || source === 'manual';
+    const { markSkillCognitionForUser } = await import('../features/cognition/skill-home');
+    const ok = await markSkillCognitionForUser(ctx.userId, skillId, allowed ? source : 'manual');
+    return { ok };
+  },
+
+  'cognition.skillHome.unmark': async ({ skillId } = {}, ctx) => {
+    if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
+    const { unmarkSkillCognitionForUser } = await import('../features/cognition/skill-home');
+    const ok = await unmarkSkillCognitionForUser(ctx.userId, skillId);
+    return { ok };
+  },
+
   // 两家一致性巡检的只读结果：open 是待处理，resolved 保留历史。
   'cognition.twoHomes.inspection': async (_args, ctx) => {
     const { readTwoHomesInspectionReport } = await import('../features/cognition/two-homes-inspection');
@@ -4968,6 +4983,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!skills.isValidSkillId(id)) throw new Error('invalid skill id');
     if (typeof enabled !== 'boolean') throw new Error('enabled must be boolean');
     skills.setSkillEnabledForUser(ctx.userId, id, enabled);
+    // 认知 SKILL 的本体指针跟随能力开关：启用 active / 停用 paused。
+    // 非认知技能没有指针，sync 内部直接 no-op。
+    void import('../features/cognition/skill-home')
+      .then((m) => m.syncSkillReferenceStatusForUser(ctx.userId, id, enabled))
+      .catch(() => undefined);
     return { ok: true, enabled };
   },
 

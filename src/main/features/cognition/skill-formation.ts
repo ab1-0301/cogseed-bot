@@ -6,6 +6,7 @@ import type { RecallCandidateRecord } from '../recall/candidate-service';
 import {
   createCustomSkillForUser,
   getCustomSkillForUser,
+  setSkillCognitionMetaForUser,
   skillMdContent,
   writeCustomSkillFileCheckedForUser,
 } from '../skills';
@@ -52,6 +53,9 @@ export async function writeSkillFromCandidate(
   }
   const written = writeCustomSkillFileCheckedForUser(userId, skillId, 'SKILL.md', skillMdContent(skillId, description, skillBody(candidate)));
   if (!written.ok) throw new Error(`skill body write failed: ${written.reason ?? 'quality_rejected'}`);
+  if (!setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: true, cognitionSource: 'formed' })) {
+    throw new Error('skill cognition marker write failed');
+  }
   const reference = await upsertSkillReference(userId, { skillId });
   return { skillId, created: !existing, reference };
 }

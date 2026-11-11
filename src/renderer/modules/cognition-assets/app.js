@@ -39,6 +39,8 @@
     'proof-rate',
     'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
     'related-overflow-merge', 'related-overflow-keep', 'related-overflow-retry',
+    // 认知 SKILL 归属：只改标记与本体指针，不新建技能存储。
+    'skill-cognition-mark', 'skill-cognition-unmark',
 
     // 「记一条」保存：走 recall.candidates.save 产生候选。
   ]);
@@ -111,6 +113,59 @@
   }
 
   function bindEvents(root) {
+    const skillCandidateFilter = (skill) => skill
+      && skill.source === 'custom'
+      && skill.cognitionOwned !== true
+      && skill.category !== 'external'
+      && !skill.ownerAgent;
+    const fetchSkillHomeState = async () => {
+      try {
+        const [homeResponse, listResponse] = await Promise.all([
+          window.cogseed.invoke('cognition.twoHomes.read', { home: 'skill' }),
+          window.cogseed.invoke('skills.list'),
+        ]);
+        const payload = homeResponse && homeResponse.ok && homeResponse.result ? homeResponse.result : homeResponse;
+        const all = listResponse && Array.isArray(listResponse.skills) ? listResponse.skills : [];
+        S.skillHome = { ...(payload || {}), loaded: true, loading: false };
+        S.skillCandidates = { items: all.filter(skillCandidateFilter), loaded: true, loading: false };
+      } catch (error) {
+        S.skillHome = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
+        S.skillCandidates = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
+      }
+      NS.render();
+    };
+    const reloadSkillHomeState = async () => {
+      S.skillHome = { ...(S.skillHome || {}), loaded: false, loading: true };
+      S.skillCandidates = { ...(S.skillCandidates || {}), loaded: false, loading: true };
+      NS.render();
+      await fetchSkillHomeState();
+    };
+    // 技能库是懒加载特性：从认知 SKILL 跳过去前先确保 skills.js 已装载。
+    const openSkillLibrary = (skillId) => {
+      if (!skillId) return;
+      if (typeof window.openSkillLibraryById === 'function') {
+        window.openSkillLibraryById(skillId);
+        return;
+      }
+      if (typeof window.loadRendererFeature !== 'function') return;
+      void window.loadRendererFeature('skills').then(() => {
+        if (typeof window.openSkillLibraryById === 'function') window.openSkillLibraryById(skillId);
+      });
+    };
+    const openCognitionSkillCreate = () => {
+      const showCreate = () => {
+        // 创建弹窗属于连接页的 DOM；先切到技能库，否则弹窗挂在隐藏容器里。
+        if (typeof setView === 'function') setView('skills');
+        if (typeof window.openSkillModalForCognition === 'function') window.openSkillModalForCognition();
+        else if (typeof window.openSkillModal === 'function') window.openSkillModal();
+      };
+      if (typeof window.openSkillModalForCognition === 'function' || typeof window.openSkillModal === 'function') {
+        showCreate();
+        return;
+      }
+      if (typeof window.loadRendererFeature !== 'function') return;
+      void window.loadRendererFeature('skills').then(showCreate);
+    };
     root.addEventListener('click', async (event) => {
       const openMore = root.querySelector && root.querySelector('.ca-more-wrap [data-asset-more]');
       if (openMore && !openMore.hidden && !event.target.closest('.ca-more-wrap')) {
@@ -180,6 +235,34 @@
           case 'tab': router.go({ name: id }); break;
           case 'open-skill': router.go({ name: 'skill', skillId: id }); break;
           case 'close-skill': router.go({ name: 'skill', skillId: '' }); break;
+          case 'skill-cognition-mark': {
+            if (!id) break;
+            const response = await window.cogseed.invoke('cognition.skillHome.mark', { skillId: id, source: 'manual' });
+            if (!response || response.ok !== true) throw new Error(T('cognition.skill_mark_failed', '纳入认知资产失败'));
+            NS.toast(T('cognition.skill_mark_done', '已纳入认知资产'));
+            await reloadSkillHomeState();
+            break;
+          }
+          case 'skill-cognition-unmark': {
+            if (!id) break;
+            const confirmed = await uiConfirm({
+              message: T('cognition.skill_unmark_confirm', '移出认知资产不会删除技能包，仍可在「连接 · 技能」使用。确定移出？'),
+              okLabel: T('cognition.skill_unmark_ok', '移出'),
+              cancelLabel: T('common.cancel', '取消'),
+            });
+            if (!confirmed) break;
+            const response = await window.cogseed.invoke('cognition.skillHome.unmark', { skillId: id });
+            if (!response || response.ok !== true) throw new Error(T('cognition.skill_unmark_failed', '移出认知资产失败'));
+            NS.toast(T('cognition.skill_unmark_done', '已移出认知资产，技能包仍保留'));
+            await reloadSkillHomeState();
+            break;
+          }
+          case 'skill-cognition-manage':
+            openSkillLibrary(id);
+            break;
+          case 'skill-cognition-new':
+            openCognitionSkillCreate();
+            break;
           case 'filter-cat': router.go({ name: 'overview', category: id }); break;
           // 目录视图切换：同一个列表页换一种行形态（模型视角），
           // 不新增 tab。assetView 必须进 router.go 的归一化白名单，否则被丢弃。
@@ -818,6 +901,24 @@
         })
         .catch((error) => {
           S.skillHome = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
+          NS.render();
+        });
+    }
+    if (S.route.name === 'skill' && !S.skillCandidates?.loaded && !S.skillCandidates?.loading) {
+      S.skillCandidates = { ...(S.skillCandidates || {}), loading: true };
+      void window.cogseed.invoke('skills.list')
+        .then((response) => {
+          const all = response && Array.isArray(response.skills) ? response.skills : [];
+          const items = all.filter((skill) => skill
+            && skill.source === 'custom'
+            && skill.cognitionOwned !== true
+            && skill.category !== 'external'
+            && !skill.ownerAgent);
+          S.skillCandidates = { items, loaded: true, loading: false };
+          NS.render();
+        })
+        .catch((error) => {
+          S.skillCandidates = { items: [], loaded: true, loading: false, error: String(error?.message || error) };
           NS.render();
         });
     }

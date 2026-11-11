@@ -17,6 +17,35 @@ describe('认知收敛后的单一治理入口', () => {
     expect(html).toContain('SKILL');
     expect(html).toContain('把金额转成中文大写');
   });
+  it('SKILL 页只呈现已纳入认知的技能，并给出纳入/移出与技能库入口', () => {
+    const { ns, render } = loadCognitionAssets({}, { name: 'skill', skillId: 'cognition-asset-template' });
+    ns.store.skillHome = {
+      loaded: true,
+      items: [{
+        id: 'cognition-asset-template',
+        title: 'cognition-asset-template',
+        displayTitle: '认知资产内容模板',
+        description: '整理认知时核对内容与边界。',
+        version: '',
+        status: 'active',
+        source: 'migrated',
+        reference: { id: 'ref-skill-cognition-asset-template', versionPolicy: 'pinned', targetVersion: 8 },
+      }],
+    };
+    ns.store.skillCandidates = {
+      loaded: true,
+      items: [{ id: 'rmb-uppercase', name: 'rmb-uppercase', description_zh: '把金额转成中文大写。' }],
+    };
+    const html = render();
+    expect(html).toContain('认知资产内容模板');
+    expect(html).toContain('ref-skill-cognition-asset-template');
+    expect(html).toContain('pinned v8');
+    expect(html).toContain('未记录');
+    expect(html).toContain('data-act="skill-cognition-unmark"');
+    expect(html).toContain('data-act="skill-cognition-manage"');
+    expect(html).toContain('rmb-uppercase');
+    expect(html).toContain('data-act="skill-cognition-mark"');
+  });
   it('我的认知使用新目录工作台，默认在库只含启用和暂停，授权范围显示真实目录名称', () => {
     const asset = { id: 'asset-active', type: 'rule', title: '交付核对规则', statement: '交付前核对真实来源与适用范围。', status: 'active', scope: 'review', version: '1', scopePolicy: { workspaceIds: ['space-private'] } };
     const { ns, render } = loadCognitionAssets({
