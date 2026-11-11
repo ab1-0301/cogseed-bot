@@ -76,7 +76,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/kstar/forecast-commit.ts', 'src/main/features/kstar/task-level-precipitation.ts'],
     markers: ['listAbilityAssets', 'projected_assets'],
-    migration: '阶段 3：改读本体 guidance / assertion',
+    migration: '阶段 3 进行中：KSTAR 投影按本体规则条件过滤并读本体正文；无本体规则的资产仍走旧资产',
   },
   {
     id: 'personal_ontology_role_profile',

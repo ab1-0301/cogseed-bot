@@ -543,4 +543,47 @@ describe('Commander Forecast host commit', () => {
     expect(ontologyCitation).toBeUndefined();
     expect(context.citations.map((citation) => citation.assetId)).toContain(seeded.selectedAsset.id);
   });
+
+  it('drops projected assets whose ontology rule does not apply to the task', async () => {
+    const seeded = await seedForecastBoundary({ confirmed: true });
+    const service = await import('../../../../src/main/features/cognition/ontology/service');
+    const { updateRecallJsonRecord } = await import('../../../../src/main/features/recall/store');
+    const baseline = service.readOntologyDocument('user-a');
+    await service.commitOntologyCommand('user-a', {
+      commandId: 'seed-kstar-guidance',
+      expectedRevision: baseline.revision,
+      actions: [
+        {
+          intent: 'create', recordId: 'mod-kstar-test',
+          record: { kind: 'module', name: 'KSTAR 测试', description: '测试模块', scope: { kind: 'personal' } },
+          sourceLabel: 'test',
+        },
+        {
+          intent: 'create', recordId: 'rule-kstar-test',
+          record: {
+            kind: 'rule', moduleId: 'mod-kstar-test', name: 'PPT 规则',
+            requirement: seeded.selectedAsset.statement, strength: 'default', condition: null,
+            effect: { kind: 'note' }, exception: '',
+            applicableWhen: ['制作 PPT'], conversationGuidance: '本体对话正文',
+          },
+          sourceLabel: 'test',
+          sourceRefs: [{ kind: 'asset', id: seeded.selectedAsset.id }],
+        },
+      ],
+    });
+    await updateRecallJsonRecord('user-a', 'ability-assets', seeded.selectedAsset.id, (current) => current ? {
+      ...current,
+      ontologyRefs: [{
+        groupId: 'mod-kstar-test', moduleId: 'mod-kstar-test',
+        recordId: 'rule-kstar-test', versionPolicy: 'current',
+      }],
+    } : current);
+
+    const forecast = await import('../../../../src/main/features/kstar/forecast-commit');
+    const record = await forecast.commitCommanderForecast('user-a', seeded.input);
+
+    expect(record.input.k.abilityAssetRefs).toEqual([]);
+    expect(record.input.k.abilityAssets).toEqual([]);
+    expect(record.input.k.rules).toEqual([]);
+  });
 });

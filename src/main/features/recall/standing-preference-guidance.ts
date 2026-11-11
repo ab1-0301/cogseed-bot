@@ -81,3 +81,8 @@ export function readStandingPreferenceGuidance(userId: string, asset: GuidanceAs
     return compatibilityGuidance(asset);
   }
 }
+
+/** 任意资产共用同一套本体 guidance 解析；长期偏好只是其中一个调用面。 */
+export type OntologyAssetGuidance = StandingPreferenceGuidance;
+export const readOntologyAssetGuidance = readStandingPreferenceGuidance;
+export const resolveOntologyAssetGuidance = resolveStandingPreferenceGuidance;

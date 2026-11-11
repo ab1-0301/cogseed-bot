@@ -37,3 +37,6 @@ export function evaluateStandingPreferenceApplicability(
   if (!applicable.length) return 'always';
   return matchesAny(applicable, task) ? 'applies' : 'not_applicable';
 }
+
+/** 同一判定也用于 KSTAR 等其它注入面；名字保留长期偏好兼容。 */
+export const evaluateGuidanceApplicability = evaluateStandingPreferenceApplicability;
