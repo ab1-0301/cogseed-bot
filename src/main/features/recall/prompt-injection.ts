@@ -463,7 +463,7 @@ async function buildPromptContextForProjections(
       try {
         const confirmedVersion = projection.assetVersions?.[assetId];
         const cached = projection.assetVersionSnapshots?.[assetId];
-        // 资产迁出后 live 读取可能失败，允许继续核对已确认版本的冻结副本。
+        // 资产已不存在时，允许继续核对已确认版本的冻结副本。
         let liveAsset: Awaited<ReturnType<typeof readAbilityAsset>> | null = null;
         let liveError: unknown = null;
         try {
@@ -471,97 +471,14 @@ async function buildPromptContextForProjections(
         } catch (error) {
           liveError = error;
         }
-        // 迁出后的正文仍取确认版本，权限转由当前经验记录与来源控制判定。
-        const frozenVersionHit = Boolean(cached && confirmedVersion && cached.version === confirmedVersion);
-        const liveMigratedOut = liveAsset !== null
-          && (liveAsset as { migratedToExperienceId?: unknown }).migratedToExperienceId !== undefined;
         const standingRoute = matches.get(assetId)?.matchMethod === 'standing_preference';
         // A cached historical/manual projection may survive migration. A
         // standing default must retain current human intent and current sources,
         // so it cannot enter that frozen-only compatibility branch.
-        if (standingRoute && (!liveAsset || liveMigratedOut
+        if (standingRoute && (!liveAsset
           || confirmedVersion !== abilityAssetActiveVersion(liveAsset)
           || !(await hasUserAuthorizedStandingPreference(userId, liveAsset)))) {
           await noteProjectionOmission(userId, projection, { id: assetId, version: confirmedVersion }, 'version_changed', runtimeContext.taskRunId);
-          continue;
-        }
-        if (frozenVersionHit && (liveAsset === null || liveMigratedOut)) {
-          const snap = cached!.snapshot;
-          // 副本 evidenceRefs 是迁移冻结写入的可选字段；
-          // 缺失时证据引用为空——如实，不回落 live（live 已不存在）。
-          const evidenceRefs = snap.evidenceRefs || projection.sourceRefs;
-          const sourceAvailable = await sourcesAvailable({ id: assetId, candidateId: liveAsset?.candidateId || '',
-            sourceCandidateIds: liveAsset?.sourceCandidateIds, sourceSessionIds: liveAsset?.sourceSessionIds, evidenceRefs });
-          const context = projectionRuntimeContext(projection, runtimeContext, false);
-          // Migration freezes content, never access. The deterministic migration
-          // destination remains the live governance owner after the asset moved.
-          const { readExperience, evaluateExperienceRuntimeEligibility } = await import('./experience-service');
-          const destination = await readExperience(userId, String((liveAsset as { migratedToExperienceId?: string } | null)?.migratedToExperienceId || `exp-mig-${assetId}`));
-          const frozenGate = evaluateAssetRuntimeEligibility({ status: 'active', maturity: 'bud', scope: snap.scope,
-            scopePolicy: liveAsset?.scopePolicy || snap.scopePolicy, applicableWhen: snap.applicableWhen, forbiddenWhen: snap.forbiddenWhen },
-            { ...context, operation: 'explicit_use', sourceAvailable });
-          const destinationGate = destination && evaluateExperienceRuntimeEligibility(userId, destination,
-            { ...context, operation: 'explicit_use', sourceAvailable: sourceAvailable && await sourcesAvailable({ id: assetId, candidateId: liveAsset?.candidateId || '',
-              sourceCandidateIds: liveAsset?.sourceCandidateIds, sourceSessionIds: liveAsset?.sourceSessionIds, evidenceRefs: destination.evidenceRefs }) });
-          const currentGate = liveAsset && await evaluateRecallAssetRuntimeEligibility(userId, liveAsset,
-            { ...context, operation: 'explicit_use' }, sourcesAvailable);
-          if (!frozenGate.eligible || destinationGate && !destinationGate.eligible || currentGate && !currentGate.eligible
-            || !destination && !liveAsset) {
-            await noteProjectionOmission(userId, projection, { id: assetId, version: confirmedVersion },
-              !sourceAvailable || !destination ? 'source_unavailable' : assetRuntimeBlockRule(destination.status,
-                [...frozenGate.reasons, ...(destinationGate?.reasons || []), ...(currentGate?.reasons || [])]), runtimeContext.taskRunId);
-            continue;
-          }
-          const title = String(snap.title || '');
-          const type = snap.type;
-          const scope = String(snap.scope || '');
-          const version = confirmedVersion!;
-          seenAssets.add(assetId);
-          const match = matches.get(assetId);
-          const citationMatchMethod = matchMethod === 'manual'
-            ? 'manual' as const
-            : match?.matchMethod || matchMethod;
-          records.push({
-            projection_id: projection.id,
-            task_run_id: safePromptText(projection.taskRunId, 160),
-            purpose: safePromptText(projection.purpose, 120),
-            asset_id: assetId,
-            title: safePromptText(title, 160),
-            type,
-            // Content metadata is historical; access was checked above against
-            // current source controls and the live migration destination.
-            maturity: snap.maturity,
-            scope: safePromptText(scope, 500),
-            version: safePromptText(version, 40),
-            statement: promptStatement(snap.statement, snap.type),
-            ...(snap.applicableWhen?.length ? { applicable_when: [...snap.applicableWhen] } : {}),
-            ...(snap.forbiddenWhen?.length ? { forbidden_when: [...snap.forbiddenWhen] } : {}),
-            source_refs: evidenceRefs.slice(0, 20).map((ref) => ({ kind: ref.kind, id: ref.id })),
-            source_migrated: 'experience_catalog',
-          });
-          const homeInfo = citationHomeForAsset({ home: liveAsset.home, homeKind: liveAsset.homeKind, type, title });
-          citations.push({
-            assetId,
-            title: safePromptText(title, 160),
-            type,
-            version: safePromptText(version, 40),
-            scope: safePromptText(scope, 500),
-            projectionId: projection.id,
-            ...(citationMatchMethod !== 'manual' && match ? { matchScore: match.matchScore } : {}),
-            matchMethod: citationMatchMethod,
-            home: homeInfo.home,
-            homeLabel: homeInfo.homeLabel,
-            homeKind: homeInfo.home === 'skill' ? 'bundle' : (liveAsset.homeKind ?? 'assertion'),
-            homeId: homeInfo.home === 'skill' ? (liveAsset.skillId ?? assetId) : assetId,
-            homeTitle: homeInfo.title ?? title,
-          });
-          if (carriesRelations) {
-            answerAssets.set(assetId, { assetId, title, version, statement: String(snap.statement || '') });
-            if (match) {
-              const answerPath = answerPathFromMatch(match, assetId, title);
-              if (answerPath) answerPaths.push(answerPath);
-            }
-          }
           continue;
         }
         if (!liveAsset) {

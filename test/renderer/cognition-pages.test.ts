@@ -46,7 +46,7 @@ describe('cognition-assets 页签结构(认知树灰色占位 + 五个并列入�
     for (const key of ['assetId', 'candidateId', 'captureId', 'assetVersionId', 'kstarEpisodeId', 'assetEdit']) {
       expect(core2).toContain(`${key}: ''`);
     }
-    // 旧路由名在 router.go 入栈前归一(organize/organize-settings/experiences)。
+    // 旧路由名在 router.go 入栈前归一(organize/organize-settings)。
     expect(core2).toContain("legacyName === 'organize-settings'");
   });
 
@@ -70,7 +70,7 @@ describe('cognition-assets 页签结构(认知树灰色占位 + 五个并列入�
     expect(html2).not.toContain('id="panel-personal-ontology"');
     expect(core2).not.toContain('ca-ontology-parking');
     expect(core2).toContain("await load('cognition-ontology')");
-    expect(core2).toContain('mountCognitionOntology(mount, options)');
+    expect(core2).toContain('mountCognitionOntology(mount, resolved)');
     expect(core2).not.toContain('renderPersonalOntology()');
     expect(core2).not.toContain('refreshPersonalOntology');
   });

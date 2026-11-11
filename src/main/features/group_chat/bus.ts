@@ -6171,8 +6171,8 @@ async function runActorTurnBody(
   let turnReuseReceiptPrepared = false;
   if (!cliAgent) {
     // Trusted inbound A2A reception: the commander's automatic Recall/asset
-    // context (authorized assets, profile assets, catalog, experience catalog,
-    // reuse receipts, KStar lifecycle reads) is receiver-private host context
+    // context (authorized assets, profile assets, catalog, reuse receipts,
+    // KStar lifecycle reads) is receiver-private host context
     // and must not be injected into a visitor-visible prompt.
     if (isCommander && !receptionTurn) {
       try {

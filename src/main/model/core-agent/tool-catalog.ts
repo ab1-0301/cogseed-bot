@@ -152,13 +152,6 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
   { name: 'transcript_corrections_query', group: 'recall', summary: 'Read confirmed conversation/ontology-scene transcript corrections and canonical names before revising a transcript; exclude uncertain identities.' },
   { name: 'cognition_ontology_query', group: 'recall', summary: 'Read ontology facts and rules by topic, one record by recordId, or the owner-wide paged inventory; topic queries keep private-scope filtering.' },
 
-  // 任务经验：与资产**完全隔离**的第二套集合（exp- 前缀）。
-  // 2 读 + 0 写、无 localExec（读写都在 <uid> 数据域内，不碰 shell/文件系统），
-  // 不按 agent 收窄（与 search_ability_assets 同一面）；同样**不进只读会话白名单**
-  // ——读正文会写 agent_read 回执与流水，不是无副作用（runner.ts:417-434 口径）。
-  { name: 'list_task_experiences', group: 'recall', summary: 'List the user\'s task experiences (lessons/workflows/gaps precipitated from finished tasks — a collection separate from ability assets) as one-line entries filtered by task type; no body text.' },
-  { name: 'read_task_experience', group: 'recall', summary: 'Read one task experience body by id in ≤2000-character chunks (use `chunk` to continue); enforces the same runtime gate and reports blocked state honestly instead of pretending it is missing.' },
-
   // 资产管家：把既有的资产读写能力暴露给模型。
   // **没有 localExec**（读写都经
   // asset-service 的写函数与 <uid> 数据域，不碰 shell/文件系统），也不受

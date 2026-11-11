@@ -82,7 +82,6 @@ import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontolog
 import { createAssetStewardTools } from './asset-steward-tools';
 import { createCognitionEditTools } from './cognition-edit-tools';
 import { createCognitionCreateTools } from './cognition-create-tools';
-import { createExperienceTools } from './experience-tools';
 import { createPersonalOntologyTools } from './personal-ontology-tools';
 import { createMeetingOntologyTools } from './meeting-ontology-tools';
 import { createCognitionKernelTools } from './cognition-kernel-tools';
@@ -1096,7 +1095,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const recallRoleId = params.roleId
     || (uid && params.spaceId ? await readSpacePrimaryTemplateId(uid, params.spaceId) : undefined);
   // A trusted reception turn gets none of the receiver-private read lanes below
-  // (asset bodies, task experiences, personal ontology, cognition/transcript
+  // (asset bodies, personal ontology, cognition/transcript
   // queries). The contract exempts only the explicitly authorized Library KB, so
   // every other private read surface is closed here and again by name below.
   const recallToolSuite = uid && !params.disableTools && !receptionMode ? createRecallToolSuite({
@@ -1138,20 +1137,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.userMessage ? { taskText: params.userMessage } : {}),
     sourceMessageFromUser: params.sourceMessageFromUser === true,
     sourceMessageId: params.sourceMessageId,
-  }) : [];
-
-  // 任务经验目录工具：list_task_experiences +
-  // read_task_experience，2 读 0 写、无 localExec。与上面两族（资产取用/资产
-  // 管家）分属两套集合（exp- vs aa-，完全隔离），但注入条件同源：主会话与
-  // group_chat 各 actor 都拿到，读正文写 agent_read 回执与使用流水（turnId）、
-  // 以当前消息做准入匹配（taskText）。同样**不进只读白名单**（见上）。
-  const experienceTools = uid && !params.disableTools && !receptionMode ? createExperienceTools({
-    userId: uid,
-    ...(agentId ? { agentId } : {}),
-    ...(params.turnId ? { turnId: params.turnId } : {}),
-    ...(params.cid ? { cid: params.cid } : {}),
-    ...(params.spaceId ? { spaceId: params.spaceId } : {}),
-    ...(params.userMessage ? { taskText: params.userMessage } : {}),
   }) : [];
 
   // Legacy personal-ontology template field lookup. Task ontology reads use the
@@ -1366,11 +1351,10 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     'tool_result_search', 'tool_result_read_chunk',
     'background_list', 'background_output', 'background_stop',
     // receiver-private read-only surfaces outside the root (the contract
-    // exempts only the explicitly authorized Library KB): asset bodies, task
-    // experiences, personal ontology, cognition/transcript queries, automation
-    // task configuration. Closed both by construction above and by name here.
+    // exempts only the explicitly authorized Library KB): asset bodies,
+    // personal ontology, cognition/transcript queries, automation task
+    // configuration. Closed both by construction above and by name here.
     'search_ability_assets', 'ontology_query', 'report_ability_asset_usage',
-    'list_task_experiences', 'read_task_experience',
     'personal_ontology_fields', 'personal_fields_check',
     'cognition_ontology_query', 'transcript_corrections_query',
     'auto_tasks_list',
@@ -1435,7 +1419,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
-    ...experienceTools,
     ...personalOntologyTools,
     ...cognitionKernelTools,
     ...meetingOntologyTools,

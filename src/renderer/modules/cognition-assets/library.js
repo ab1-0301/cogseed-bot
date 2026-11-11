@@ -77,7 +77,7 @@
   }
   function syncSelection() {
     const route = S.route || {};
-    if (route.name !== 'overview' || route.experienceId || route.category === 'experiences') {
+    if (route.name !== 'overview') {
       const tabs = document.getElementById?.('ca-tabs-nav');
       if (tabs) tabs.inert = false;
       return;

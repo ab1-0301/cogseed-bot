@@ -24,23 +24,12 @@ const log = createLogger('kstar.direct-experience-assets');
 export interface PrecipitateDirectExperienceResult {
   createdAssetIds: string[];
   candidateIds: string[];
-  /** Historical result shape; new adapters leave every collection empty. */
-  experienceIds: string[];
   /** Candidates that were merged into an existing candidate/asset (dedup). */
   mergedIntoIds: string[];
   /** Candidates that became update proposals (quality-fusion, need user). */
   updateCandidateIds: string[];
   /** Persistent failure ids for proposals that could not be written. */
   failureIds: string[];
-}
-
-/** 分流的路由上下文（specs/016 D2/T013）：经验条目的 `source` 需要任务口径的
- *  字段（任务目标 → taskType、终态 → taskStatus），它们在两条沉淀线的调用方
- *  手里（直通线 = episode；需求级聚合线 = requirement + 锚 episode），提案
- *  身上没有——由调用线如实提供，不在这里编造。 */
-export interface DirectExperienceRouting {
-  taskGoal: string;
-  taskStatus: string;
 }
 
 /** Lightweight source reference for requirement-level precipitation. */
@@ -251,10 +240,8 @@ export async function precipitateDirectExperienceFromSource(
   source: DirectExperienceSource,
   proposals: KstarCandidateProposal[],
   admission: KstarAdmissionContext,
-  routing: DirectExperienceRouting,
 ): Promise<PrecipitateDirectExperienceResult> {
   if (!safeId(userId) || !safeId(source.id)) throw new Error('invalid direct experience reference');
-  void routing;
   const result = emptyPrecipitationResult();
   // 没有可回指的锚 episode 就没有复盘与预测，无候选可搬——如实返回空，
   // 不因为缺参数抛错把收尾路径拖垮。
@@ -266,5 +253,5 @@ export async function precipitateDirectExperienceFromSource(
 }
 
 function emptyPrecipitationResult(): PrecipitateDirectExperienceResult {
-  return { createdAssetIds: [], candidateIds: [], experienceIds: [], mergedIntoIds: [], updateCandidateIds: [], failureIds: [] };
+  return { createdAssetIds: [], candidateIds: [], mergedIntoIds: [], updateCandidateIds: [], failureIds: [] };
 }

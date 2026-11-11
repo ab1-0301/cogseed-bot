@@ -167,7 +167,6 @@ describe('KStar task-level precipitation (B5)', () => {
     expect(result.proposals[0].sourceRefs).toContainEqual(expect.objectContaining({ kind: 'execution', id: epB.id }));
     expect(result.createdAssetIds).toEqual([]);
     expect(result.candidateIds).toEqual([]);
-    expect(result.experienceIds).toEqual([]);
   });
 
 
@@ -254,7 +253,6 @@ describe('KStar task-level precipitation (B5)', () => {
     const result = await precipitation.precipitateRequirementLevel('user-b5', requirement);
 
     expect(result.proposals).toHaveLength(0);
-    expect(result.experienceIds).toHaveLength(0);
     const assets = await import('../../../../src/main/features/recall/asset-service');
     expect(await assets.listAbilityAssets('user-b5')).toHaveLength(0);
   });
@@ -320,7 +318,6 @@ describe('KStar task-level precipitation (B5)', () => {
     const result = await precipitation.precipitateRequirementLevel('user-b5', requirement);
 
     expect(result.proposals).toHaveLength(0);
-    expect(result.experienceIds).toHaveLength(0);
   });
 
   it('does not precipitate a routine met_expected without a lesson (process-experience noise gate)', async () => {
@@ -343,7 +340,6 @@ describe('KStar task-level precipitation (B5)', () => {
     const result = await precipitation.precipitateRequirementLevel('user-b5', requirement);
 
     expect(result.proposals).toHaveLength(0);
-    expect(result.experienceIds).toHaveLength(0);
   });
 
   it('does not aggregate an excluded-only secondary attribution into a reusable asset', async () => {
@@ -380,7 +376,6 @@ describe('KStar task-level precipitation (B5)', () => {
     const precipitation = await import('../../../../src/main/features/kstar/task-level-precipitation');
     await expect(precipitation.precipitateRequirementLevel('user-b5', requirement)).resolves.toMatchObject({
       proposals: [],
-      experienceIds: [],
     });
   });
 });

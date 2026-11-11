@@ -15,8 +15,8 @@ describe('KSTAR 进入普通认知的唯一通道', () => {
     const { precipitateDirectExperienceFromSource, precipitateDirectExperienceAssets } = await import('../../../src/main/features/kstar/direct-experience-assets');
     // 提案缺少 learningProvenance.episodeId → 没有可回指的任务记录，不写候选。
     expect(await saveKstarCandidateProposals('u1', [{ judgment: 'x' }] as never)).toEqual([]);
-    const result = await precipitateDirectExperienceFromSource('u1', { id: 'source-a' }, [{}] as never, {} as never, {} as never);
-    expect(result).toEqual({ createdAssetIds: [], candidateIds: [], experienceIds: [], mergedIntoIds: [], updateCandidateIds: [], failureIds: [] });
+    const result = await precipitateDirectExperienceFromSource('u1', { id: 'source-a', conversationId: 'cid' }, [{}] as never, {} as never);
+    expect(result).toEqual({ createdAssetIds: [], candidateIds: [], mergedIntoIds: [], updateCandidateIds: [], failureIds: [] });
     expect(await precipitateDirectExperienceAssets('u1', { id: 'episode-a' } as never, [{}] as never)).toEqual(result);
   });
 

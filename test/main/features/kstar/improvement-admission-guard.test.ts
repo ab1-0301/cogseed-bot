@@ -39,7 +39,6 @@ import { createCognitionCreateTools } from '../../../../src/main/model/core-agen
 import { createCognitionEditTools } from '../../../../src/main/model/core-agent/cognition-edit-tools';
 import { createMeetingOntologyTools } from '../../../../src/main/model/core-agent/meeting-ontology-tools';
 import { createRecallToolSuite } from '../../../../src/main/model/core-agent/recall-tools';
-import { createExperienceTools } from '../../../../src/main/model/core-agent/experience-tools';
 import { TOOL_CATALOG } from '../../../../src/main/model/core-agent/tool-catalog';
 
 const repoRoot = path.resolve(__dirname, '../../../..');
@@ -293,9 +292,9 @@ describe('① 两条沉淀线都经同一个准入门', () => {
     const bridge = await import('../../../../src/main/features/kstar/recall-bridge');
     expect(await bridge.saveKstarCandidateProposals('adapter-user', [{ judgment: 'Do not write this task lesson.' } as never])).toEqual([]);
     const direct = await import('../../../../src/main/features/kstar/direct-experience-assets');
-    const empty = { createdAssetIds: [], candidateIds: [], experienceIds: [], mergedIntoIds: [], updateCandidateIds: [], failureIds: [] };
+    const empty = { createdAssetIds: [], candidateIds: [], mergedIntoIds: [], updateCandidateIds: [], failureIds: [] };
     expect(await direct.precipitateDirectExperienceAssets('adapter-user', { id: 'adapter-episode' } as never, [{} as never])).toEqual(empty);
-    expect(await direct.precipitateDirectExperienceFromSource('adapter-user', { id: 'adapter-source' }, [{} as never], {} as never, {} as never)).toEqual(empty);
+    expect(await direct.precipitateDirectExperienceFromSource('adapter-user', { id: 'adapter-source', conversationId: 'cid' }, [{} as never], {} as never)).toEqual(empty);
   });
 
   it('受控动作与两条线的来源都从导出常量派生（不另立一套名单）', () => {
@@ -631,8 +630,6 @@ describe('④ tool-catalog recall 组工具面受控扩展', () => {
     'transcript_corrections_query',
     'search_ability_assets',
     'ontology_query',
-    'list_task_experiences',
-    'read_task_experience',
     'list_ability_assets',
     'read_ability_asset',
     'list_asset_change_proposals',
@@ -662,7 +659,6 @@ describe('④ tool-catalog recall 组工具面受控扩展', () => {
         ...createRecallToolSuite({ userId: 'admission-guard', turnId: 'guard-turn', onAssetUsageClaim: () => {} }).tools,
         ...createAssetStewardTools({ userId: 'admission-guard' }),
         ...createPersonalOntologyTools({ userId: 'admission-guard' }),
-        ...createExperienceTools({ userId: 'admission-guard' }),
         ...createCognitionKernelTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
         ...createCognitionCreateTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),
         ...createCognitionEditTools({ userId: 'admission-guard', cid: 'authorized-conversation' }),

@@ -73,10 +73,6 @@ import { deferRecallCandidate } from '../features/recall/candidate-defer';
 import { projectActivityCandidates, projectLegacyActivityCandidates } from '../features/recall/activity-projection';
 import { withRecallCandidateCapabilities, projectReviewQueueCandidates } from '../features/recall/candidate-capabilities';
 import * as recallAssets from '../features/recall/asset-service';
-import * as recallExperiences from '../features/recall/experience-service';
-import * as recallExperienceMigration from '../features/recall/experience-migration';
-import * as recallExperienceReference from '../features/recall/experience-reference';
-import { cognitionSourceRefMetadataOnly } from '../features/recall/source-service';
 import * as recallAssetApproval from '../features/recall/asset-approval-service';
 import * as recallRelatedOverflow from '../features/recall/related-overflow-service';
 import * as recallCleanup from '../features/recall/cleanup-report-service';
@@ -922,52 +918,6 @@ async function ensureKstarWakeProjectionConfirmed(
 
 function _isRecipientOrigin(value: unknown): value is 'user_selection' | 'cli_fallback' | 'active_floor' {
   return value === 'user_selection' || value === 'cli_fallback' || value === 'active_floor';
-}
-
-// ── 经验目录通道的载荷投影──────────────────────────
-// 列表行是目录行：**不含 body、不含 evidenceRefs 明细**（受限正文边界）；
-// 排序不在这里做——listExperiences 已按 updatedAt 倒序给出。
-function recallExperienceListItem(exp: recallExperiences.ExperienceRecord) {
-  return {
-    id: exp.id,
-    title: exp.title,
-    experienceType: exp.experienceType,
-    taskType: exp.source.taskType,
-    scope: exp.scope,
-    outcome: exp.verification.outcome,
-    verificationState: exp.verification.state,
-    status: exp.status,
-    // goal 截 200：与 kstar.episodes.summaries 的既有口径一致。
-    sourceTask: {
-      episodeId: exp.source.episodeId,
-      goal: String(exp.source.taskGoal || '').slice(0, 200),
-      taskStatus: exp.source.taskStatus,
-    },
-    updatedAt: exp.updatedAt,
-  };
-}
-
-// 详情侧：正文给（单条 ≤4000 在写入侧已硬校验），证据只回 kind/id/title
-// 且过滤绝对路径标题（可读名解析是渲染层 resolveSourceRef 的职责）；mergedFrom
-// 只回 id/title/mergedAt——source/evidenceRefs 快照留在主进程，不随详情外溢。
-function recallExperienceDetail(exp: recallExperiences.ExperienceRecord) {
-  return {
-    ...recallExperienceListItem(exp),
-    body: exp.body,
-    ...(exp.expected !== undefined ? { expected: exp.expected } : {}),
-    ...(exp.actual !== undefined ? { actual: exp.actual } : {}),
-    ...(exp.applicableWhen !== undefined ? { applicableWhen: exp.applicableWhen } : {}),
-    ...(exp.forbiddenWhen !== undefined ? { forbiddenWhen: exp.forbiddenWhen } : {}),
-    verification: exp.verification,
-    evidenceRefs: exp.evidenceRefs.map((ref) => {
-      const meta = cognitionSourceRefMetadataOnly(ref);
-      return { kind: meta.kind, id: meta.id, ...(meta.title ? { title: meta.title } : {}) };
-    }),
-    mergedIntoExperienceId: exp.mergedIntoExperienceId ?? null,
-    mergedFrom: (exp.mergedFrom || []).map((entry) => ({ id: entry.id, title: entry.title, mergedAt: entry.mergedAt })),
-    history: exp.history || [],
-    createdAt: exp.createdAt,
-  };
 }
 
 // 旧个人本体直写通道已关闭：po.* 写通道曾留给兼容层，但唯一
@@ -3274,132 +3224,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     });
   },
 
-  // ── 经验目录：与 recall.assets.* 平级的独立段，
-  // 但**零调用**任何资产写函数（隔离边界）——读写全走 experience-service。
-  // 列表（只读）：目录行不含正文/证据；status 缺省 active（归档/合并后
-  // 自然零出现），'all' 才给全量；limit 上限 200、offset 只做分页不影响 total。
-  'recall.experiences.list': async ({ type, taskType, status, offset, limit } = {}, ctx) => {
-    if (type !== undefined && !['lesson', 'workflow', 'gap', 'uncategorized'].includes(type)) throw new Error('invalid recall experience type');
-    if (taskType !== undefined && !['report', 'code', 'review', 'product', 'general'].includes(taskType)) throw new Error('invalid recall experience task type');
-    if (status !== undefined && !['active', 'paused', 'archived', 'merged', 'all'].includes(status)) throw new Error('invalid recall experience status');
-    if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) throw new Error('invalid recall experience offset');
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) throw new Error('invalid recall experience limit');
-    const all = await recallExperiences.listExperiences(ctx.userId);
-    const wanted = status === 'all' ? status : (status || 'active');
-    const filtered = all.filter((exp) => (
-      (wanted === 'all' || exp.status === wanted)
-      && (type === undefined || exp.experienceType === type)
-      && (taskType === undefined || exp.source.taskType === taskType)
-    ));
-    const start = offset ?? 0;
-    const page = filtered.slice(start, start + (limit ?? 50));
-    return { ok: true, total: filtered.length, experiences: page.map(recallExperienceListItem) };
-  },
-  // 详情（只读）：不存在 → ok:false 带 not found 语义（不返回空壳）。
-  'recall.experiences.read': async ({ experienceId } = {}, ctx) => {
-    if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')) throw new Error('invalid recall experience id');
-    const exp = await recallExperiences.readExperience(ctx.userId, experienceId);
-    if (!exp) throw new Error('experience not found');
-    return { ok: true, experience: recallExperienceDetail(exp) };
-  },
-  // 开关（写）：pause/resume + 台账；终态拒绝在 feature 层（错误即语义）。
-  'recall.experiences.setStatus': async ({ experienceId, action, note } = {}, ctx) => {
-    if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')
-      || (action !== 'pause' && action !== 'resume')
-      || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall experience status action');
-    return { ok: true, experience: recallExperienceListItem(await recallExperiences.setExperienceStatus(ctx.userId, experienceId, action, note)) };
-  },
-  // 类型调整（写）：uncategorized 是合法目标；台账留 from/to。
-  'recall.experiences.setType': async ({ experienceId, experienceType, note } = {}, ctx) => {
-    if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')
-      || !['lesson', 'workflow', 'gap', 'uncategorized'].includes(experienceType)
-      || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall experience type');
-    return { ok: true, experience: recallExperienceListItem(await recallExperiences.setExperienceType(ctx.userId, experienceId, experienceType, note)) };
-  },
-  // 同类合并（写）：同类型拒绝跨并、source 置 merged 不删；回 target
-  // （含 mergedFrom——合并后来源可见）与 source 的 {id, status}。
-  'recall.experiences.merge': async ({ sourceExperienceId, targetExperienceId, note } = {}, ctx) => {
-    for (const id of [sourceExperienceId, targetExperienceId]) {
-      if (typeof id !== 'string' || !safeId(id) || !id.startsWith('exp-')) throw new Error('invalid recall experience merge');
-    }
-    if (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000)) throw new Error('invalid recall experience merge');
-    const merged = await recallExperiences.mergeExperiences(ctx.userId, sourceExperienceId, targetExperienceId, note);
-    return {
-      ok: true,
-      experience: {
-        ...recallExperienceListItem(merged.target),
-        mergedFrom: (merged.target.mergedFrom || []).map((entry) => ({ id: entry.id, title: entry.title, mergedAt: entry.mergedAt })),
-      },
-      source: { id: merged.source.id, status: merged.source.status },
-    };
-  },
-  // 归档（写）：reason 必填（≤1000 字）——「清理=有口径可追溯」，不是删数据。
-  'recall.experiences.archive': async ({ experienceId, reason } = {}, ctx) => {
-    if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')
-      || typeof reason !== 'string' || !reason.trim() || reason.length > 1_000) throw new Error('invalid recall experience archive');
-    return { ok: true, experience: recallExperienceListItem(await recallExperiences.archiveExperience(ctx.userId, experienceId, reason)) };
-  },
-
-  // ── 存量迁移：存量 KSTAR 经验类资产迁入经验目录。
-  // run 必须显式传 assetIds（≤200）——禁止隐式「一键全迁」：迁移是用户数据
-  // 形态变化，批量和范围都由用户在预览清单上逐条勾选后显式给出。
-  // 通道本身只做入参校验与转调；顺序保证（冻结→写经验→迁出→
-  // 台账）全部在 experience-migration.ts，这里不复制任何迁移逻辑。
-  // preview（只读）：稳定跳过理由码（界面按码翻人话），不改盘。
-  'recall.experiences.migration.preview': async (_payload, ctx) => {
-    return { ok: true, ...(await recallExperienceMigration.previewExperienceMigration(ctx.userId)) };
-  },
-  // run（写）：显式 assetIds、≤200、逐条 safeId；不传/空/超限一律 invalid。
-  'recall.experiences.migration.run': async ({ assetIds } = {}, ctx) => {
-    if (!Array.isArray(assetIds) || assetIds.length === 0
-      || assetIds.length > recallExperienceMigration.EXPERIENCE_MIGRATION_MAX_ASSETS
-      || assetIds.some((id) => typeof id !== 'string' || !safeId(id))) {
-      throw new Error('invalid recall experience migration asset ids');
-    }
-    return { ok: true, ...(await recallExperienceMigration.runExperienceMigration(ctx.userId, assetIds)) };
-  },
-  // status（只读）：最近一次迁移的结果与失败明细；从未跑过 → migrationId:null。
-  'recall.experiences.migration.status': async (_payload, ctx) => {
-    return { ok: true, ...(await recallExperienceMigration.latestExperienceMigrationStatus(ctx.userId)) };
-  },
-
-  // ── 经验集引用：@ 历史任务带入其经验集。
-  // 通道只做入参校验与转调；准入、快照冻结、防双注入的保证全部在
-  // experience-reference.ts，这里不复制任何判定。撤销复用既有
-  // conversations.taskRefs.remove，不新增撤销通道。
-  // sourceTasks（只读）：episode 维度聚合（只列有经验的来源任务，非全部
-  // 会话）；载荷不含正文；limit ≤100、缺省 50。
-  'recall.experiences.sourceTasks': async ({ query, limit } = {}, ctx) => {
-    if (query !== undefined && (typeof query !== 'string' || query.length > 200)) throw new Error('invalid recall experience source task query');
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > recallExperienceReference.EXPERIENCE_SOURCE_TASKS_LIMIT_MAX)) {
-      throw new Error('invalid recall experience source task limit');
-    }
-    return { ok: true, ...(await recallExperienceReference.listExperienceSourceTasks(ctx.userId, {
-      ...(query !== undefined ? { query } : {}),
-      ...(limit !== undefined ? { limit } : {}),
-    })) };
-  },
-  // attachToTask（写）：准入在主进程跑；通过者写 task_references
-  // （kind:'experience_set'，含快照）；全被拦 → ok:false + 稳定码 + 逐条规则名。
-  // agentId 可选（接收方已知时一并送进准入，目标 Agent 白名单当场生效）。
-  'recall.experiences.attachToTask': async ({ conversationId, episodeId, agentId } = {}, ctx) => {
-    if (typeof conversationId !== 'string' || !safeId(conversationId)) throw new Error('invalid cid');
-    if (typeof episodeId !== 'string' || !safeId(episodeId) || !episodeId.startsWith('kse-')) throw new Error('invalid recall experience episode');
-    if (agentId !== undefined && (typeof agentId !== 'string' || !safeId(agentId))) throw new Error('invalid recall experience attach agent');
-    return recallExperienceReference.attachExperienceSetToTask(ctx.userId, conversationId, episodeId, {
-      ...(agentId ? { agentId } : {}),
-    });
-  },
-  // omissions（只读）：已挂载但最近一轮被准入拦下的经验——只回标题与
-  // 规则码（无正文）；未挂载经验集的会话返回空数组。
-  'recall.experiences.omissions': async ({ cid, limit } = {}, ctx) => {
-    if (typeof cid !== 'string' || !safeId(cid)) throw new Error('invalid cid');
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > recallExperienceReference.EXPERIENCE_OMISSIONS_LIMIT_MAX)) {
-      throw new Error('invalid recall experience omission limit');
-    }
-    return { ok: true, omissions: await recallExperienceReference.listExperienceOmissions(ctx.userId, cid, limit ?? recallExperienceReference.EXPERIENCE_OMISSIONS_LIMIT_DEFAULT) };
-  },
-
   // 大扫除与整理报告。run 是用户发起的批量整理；
   // report/list 是读口——报告要能被逐项核对，所以读口与实体同批落地。
   'recall.cleanup.run': async ({ trigger, scope, round } = {}, ctx) => {
@@ -3676,18 +3500,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
           durationMs: episode.r && typeof episode.r.durationMs === 'number' ? episode.r.durationMs : null,
         })),
       };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-  'kstar.experiences.list': async ({ limit } = {}, ctx) => {
-    try {
-      const n = Number(limit);
-      const result = await kstarReviewService.listKstarExperiences(
-        ctx.userId,
-        Number.isFinite(n) && n > 0 ? n : undefined,
-      );
-      return { ok: true, total: result.total, experiences: result.experiences };
     } catch (error) {
       return { ok: false, error: (error as Error).message };
     }

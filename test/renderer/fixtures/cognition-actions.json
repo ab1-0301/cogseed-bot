@@ -513,62 +513,6 @@
       "pending": false
     },
     {
-      "act": "open-experience",
-      "module": "cognition-assets",
-      "ipc": null,
-      "write": false,
-      "pending": false
-    },
-    {
-      "act": "experience-status-toggle",
-      "module": "cognition-assets",
-      "ipc": "recall.experiences.setStatus",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "experience-set-type",
-      "module": "cognition-assets",
-      "ipc": "recall.experiences.setType",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "experience-merge",
-      "module": "cognition-assets",
-      "ipc": "recall.experiences.merge",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "experience-archive",
-      "module": "cognition-assets",
-      "ipc": "recall.experiences.archive",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "experience-migration-preview",
-      "module": "cognition-assets",
-      "ipc": "recall.experiences.migration.preview",
-      "write": false,
-      "pending": false
-    },
-    {
-      "act": "experience-migration-run",
-      "module": "cognition-assets",
-      "ipc": "recall.experiences.migration.run",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "experience-migration-status",
-      "module": "cognition-assets",
-      "ipc": "recall.experiences.migration.status",
-      "write": false,
-      "pending": false
-    },
-    {
       "act": "po.values.update",
       "module": "personal-ontology",
       "ipc": "po.values.update",

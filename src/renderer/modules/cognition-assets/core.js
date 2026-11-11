@@ -140,96 +140,6 @@
   }
   NS.blockReasonText = blockReasonText;
 
-  /* ────── 经验目录枚举 → 人话──────
-   *  口径与主进程对齐：分组措辞沿用 task-level-precipitation 的既有中文
-   *  （lesson=可复用经验 / workflow=已验证的工作流程 / gap=待修正经验），
-   *  任务类型对齐 userScopeLabel（SCOPE_LABELS）。未知值一律中性兜底，
-   *  不裸出内部枚举、不编造结论。 */
-  const EXPERIENCE_TYPE_TEXTS = {
-    lesson: ['cognition.experience_group_lesson', '可复用经验'],
-    workflow: ['cognition.experience_group_workflow', '已验证的工作流程'],
-    gap: ['cognition.experience_group_gap', '待修正经验'],
-    uncategorized: ['cognition.experience_group_uncategorized', '未分类经验'],
-  };
-  function experienceTypeLabel(value) {
-    const entry = EXPERIENCE_TYPE_TEXTS[String(value || '')];
-    return entry ? T(entry[0], entry[1]) : T('cognition.experience_group_uncategorized', '未分类经验');
-  }
-  /** 分组键：未知/缺失类型兜底到 uncategorized 组（Edge Case「判不出→未分类」）。 */
-  function experienceGroupKey(value) {
-    return EXPERIENCE_TYPE_TEXTS[String(value || '')] ? String(value) : 'uncategorized';
-  }
-  const EXPERIENCE_TASK_TYPE_TEXTS = {
-    report: ['cognition.experience_task_type_report', '报告类任务'],
-    code: ['cognition.experience_task_type_code', '代码类任务'],
-    review: ['cognition.experience_task_type_review', '审查类任务'],
-    product: ['cognition.experience_task_type_product', '产品类任务'],
-    general: ['cognition.experience_task_type_general', '通用'],
-  };
-  function experienceTaskTypeLabel(value) {
-    const entry = EXPERIENCE_TASK_TYPE_TEXTS[String(value || '')];
-    return entry ? T(entry[0], entry[1]) : T('cognition.experience_task_type_unknown', '未知任务类型');
-  }
-  const EXPERIENCE_VERIFICATION_TEXTS = {
-    inferred: ['cognition.experience_verification_inferred', '推断的（未经确认）'],
-    needs_confirmation: ['cognition.experience_verification_needs_confirmation', '待确认'],
-    confirmed: ['cognition.experience_verification_confirmed', '已确认'],
-    unknown: ['cognition.experience_verification_unknown', '验证状态未知'],
-  };
-  function experienceVerificationLabel(value) {
-    const entry = EXPERIENCE_VERIFICATION_TEXTS[String(value || '')];
-    return entry ? T(entry[0], entry[1]) : T('cognition.experience_verification_unknown', '验证状态未知');
-  }
-  /** 迁移跳过/失败理由码 → 人话（已知码逐条映射；未知码中性兜底，
-   *  不上屏主进程 message 原文）。 */
-  const EXPERIENCE_MIGRATION_REASON_TEXTS = {
-    no_kstar_provenance: ['cognition.experience_migration_skip_no_kstar_provenance', '无 KSTAR 沉淀标记（不是任务复盘沉淀的）'],
-    capture_line: ['cognition.experience_migration_skip_capture_line', '会话整理线产出（不属于任务经验）'],
-    preference_scan_line: ['cognition.experience_migration_skip_preference_scan_line', '偏好扫描线产出（不属于任务经验）'],
-    ok: ['cognition.experience_migration_reason_ok', '已迁入'],
-    already_migrated: ['cognition.experience_migration_reason_already_migrated', '此前已迁移过'],
-    asset_not_found: ['cognition.experience_migration_reason_asset_not_found', '资产记录已不存在'],
-    freeze_failed: ['cognition.experience_migration_reason_freeze_failed', '冻结历史引用失败（资产保持原状）'],
-    experience_write_failed: ['cognition.experience_migration_reason_experience_write_failed', '写入经验失败（资产保持原状）'],
-    asset_removal_failed: ['cognition.experience_migration_reason_asset_removal_failed', '迁出资产记录失败（经验已写入，可重试）'],
-  };
-  function experienceMigrationReasonText(value) {
-    const entry = EXPERIENCE_MIGRATION_REASON_TEXTS[String(value || '')];
-    return entry ? T(entry[0], entry[1]) : T('cognition.experience_migration_skip_unknown', '不符合迁移条件');
-  }
-  /** 状态章（经验自己的四态，与资产章分开——两域状态机不同，文案各自演进）。 */
-  const EXPERIENCE_STATUS_TEXTS = {
-    active: ['cognition.experience_status_active', '生效中'],
-    paused: ['cognition.experience_status_paused', '已暂停'],
-    archived: ['cognition.experience_status_archived', '已归档'],
-    merged: ['cognition.experience_status_merged', '已并入'],
-  };
-  function experienceStatusLabel(value) {
-    const entry = EXPERIENCE_STATUS_TEXTS[String(value || '')];
-    return entry ? T(entry[0], entry[1]) : T('cognition.experience_status_unknown', '状态未知');
-  }
-  NS.experience = {
-    typeLabel: experienceTypeLabel,
-    groupKey: experienceGroupKey,
-    taskTypeLabel: experienceTaskTypeLabel,
-    verificationLabel: experienceVerificationLabel,
-    migrationReasonText: experienceMigrationReasonText,
-    statusLabel: experienceStatusLabel,
-  };
-
-  /** 经验管理动作的失败文案（错误是英文 message、无 code）：按已知
-   *  message 片段翻四语，认不出原样透出（与候选码表同一条纪律——宁可露出
-   *  英文也不吞失败）。跨类型合并给专门文案。 */
-  function experienceActionErrorText(error) {
-    const raw = String((error && error.message) || error || '');
-    if (raw.includes('requires the same experienceType')) return T('cognition.experience_merge_same_type_required', '只能合并同类型的经验');
-    if (raw.includes('is terminal and cannot be modified') || raw.includes('has already been merged')) return T('cognition.experience_error_terminal', '这条经验已是终态（已归档或已并入），不能再修改');
-    if (raw.includes('experience not found')) return T('cognition.experience_error_not_found', '这条经验已经不在了，可能已被归档或并入');
-    if (raw.includes('invalid') && raw.includes('experience')) return T('cognition.experience_error_invalid', '这次操作没有生效：参数不合法');
-    return raw || T('cognition.experience_error_generic', '这次操作没有完成，请稍后重试。');
-  }
-  NS.experienceActionErrorText = experienceActionErrorText;
-
   /** 引用被拦/失败的统一出口：资产标题 + 规则名。只给标题（不给内部 id、
    *  不给正文——受限资产正文不得进界面）。 */
   async function reportBlocked(error, title) {
@@ -370,17 +280,6 @@
     /** 失败面（`kstar.failures.list`）：{items, loading, failed}，
      *  null = 还没拉过。只有真的存在失败类结论时才拉（整集合读取，不给无失败的用户白付）。 */
     kstarFailures: null,
-    /** 经验目录：{items, loading, failed, stale}，
-     *  null = 还没拉过。items 是列表行（目录行，天然不含 body）；拉全量
-     *  （status:'all'）再由视图过滤——列表只摆 active/paused，归档/并入的终态
-     *  条目留在 store 里供详情深链与合并目标比对用。 */
-    experiences: null,
-    /** 经验详情（按需拉取）：{experienceId, experience, loading, failed}。 */
-    experienceDetail: null,
-    /** 存量迁移：{preview, previewLoading, previewFailed, lastRun}。
-     *  preview 是只读扫描结果；lastRun 是最近一次 run/status 的回执（可核对
-     *  「已迁/未迁/原因」）。 */
-    experienceMigration: null,
     /** 旧 USER.md / MEMORY.md 归属核对：只读预览 + 用户选中的内容哈希；
      *  真正迁入必须从「待我处理」逐项勾选并确认。 */
     /** Agent / Space / 旧 Project 记忆迁移：按来源文件指纹逐项核对，保留各自权限边界。 */
@@ -398,7 +297,7 @@
     captureContext: null,
     /** 整理页：会话列表是否展开全部（默认收拢 5 条）。 */
     /** 路由：{name, category, assetId, candidateId, proofEventId, captureBucket, captureId, sourceIssueOpen} */
-    route: { name: 'settings', category: '', assetId: '', candidateId: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '' },
+    route: { name: 'settings', category: '', assetId: '', candidateId: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', manage: '' },
     /** 资产详情异步补数会触发整页 render；编辑表单草稿留在 store，防止
      * 版本/回执/排序依据到达时替换 DOM 并丢掉用户尚未保存的输入。 */
     assetEditDrafts: {},
@@ -451,7 +350,6 @@
       // 跨区块联动 stale（改复盘/沉淀/打标后回来别吃旧值）：按需加载器的
       // stale 守卫会跳过从未拉过的场景，这里只标记已存在的状态。
       if (store.improvementOutcomes) store.improvementOutcomes = { ...store.improvementOutcomes, stale: true };
-      if (store.experiences) store.experiences = { ...store.experiences, stale: true };
       if (store.tags) store.tags = { ...store.tags, stale: true };
       store.loaded = true;
     },
@@ -792,7 +690,6 @@
     // 旧停驻页退役：ontology 区块 applier 随旧模块删除，冲突仍走 inbox。
     'ontology-conflicts': ['assets'],
     'longterm-memory': ['legacy'],
-    'experiences': ['experiences'],
   };
 
   const pendingRefresh = new Set();
@@ -811,9 +708,6 @@
       return null;
     }
     if (BLOCK_FETCHERS[block]) return () => loadBlocks([block], true);
-    if (block === 'experiences') return async () => {
-      if (store.experiences) store.experiences = { ...store.experiences, stale: true };
-    };
     if (block === 'legacy') return async () => {
     };
     if (block === 'projections') return async () => {
@@ -823,7 +717,7 @@
   }
 
   const BLOCK_APPLIERS = {};
-  for (const name of [...Object.keys(BLOCK_FETCHERS), 'experiences', 'legacy', 'projections']) {
+  for (const name of [...Object.keys(BLOCK_FETCHERS), 'legacy', 'projections']) {
     const apply = applyBlock(name);
     if (apply) BLOCK_APPLIERS[name] = apply;
   }
@@ -1305,119 +1199,6 @@
     NS.notify();
   };
 
-  /* ────────── 经验目录数据装载───────────
-   *  与改进分析同一套按需模式：不进主快照（经验通道与资产快照隔离），进
-   *  「经验」页签才拉；失败记 failed（读不到 ≠ 没有，空态与失败分开呈现）。
-   *  所有通道只读，动作（暂停/类型/合并/归档/迁移）在 actions 层。 */
-
-  /** 经验列表：status:'all' 一次拉全（上限 200 条），视图侧过滤
-   *  active/paused——避免为两个非终态各发一次请求；stale 由 snapshot 打、
-   *  动作后 force 重拉。 */
-  NS.loadExperiences = async function loadExperiences(force) {
-    if (store.experiences && !force && !store.experiences.stale && !store.experiences.failed) return;
-    store.experiences = { items: store.experiences && store.experiences.items || [], loading: true, failed: false, stale: false };
-    NS.notify();
-    let items = [];
-    let failed = false;
-    try {
-      const result = await api.call('recall.experiences.list', { status: 'all', limit: 200 });
-      items = (result && result.experiences) || [];
-    } catch (error) {
-      failed = true;
-    }
-    store.experiences = { items, loading: false, failed, stale: false };
-    // 失败不 notify——app.js 钩子在
-    // overview/experiences 路由每帧补拉，失败态再 notify 即成自激死循环；
-    // 自愈自重试保留，成功照常 notify。
-    if (!failed) NS.notify();
-  };
-
-  /** 经验详情：按条缓存；不存在（已归档仍可读，物理删除后查无）如实
-   *  记 failed——详情页给「读不到」文案，不冒充空条目。 */
-  NS.loadExperienceDetail = async function loadExperienceDetail(experienceId, force) {
-    const id = String(experienceId || '');
-    if (!id) return;
-    if (!force && store.experienceDetail && store.experienceDetail.experienceId === id && !store.experienceDetail.failed) return;
-    store.experienceDetail = { experienceId: id, loading: true, failed: false };
-    NS.notify();
-    let experience = null;
-    let failed = false;
-    try {
-      const result = await api.call('recall.experiences.read', { experienceId: id });
-      experience = (result && result.experience) || null;
-      if (!experience) failed = true;
-    } catch (error) {
-      failed = true;
-    }
-    if (!store.experienceDetail || String(store.experienceDetail.experienceId) !== id) return;
-    store.experienceDetail = { experienceId: id, experience, loading: false, failed };
-    // 失败不 notify——app.js 钩子
-    // 在详情路由每帧补拉，失败态再 notify 即成自激死循环。自愈自重试保留
-    // （失败态保留按需重读，避免 notify 触发自激循环），成功照常 notify。
-    if (!failed) NS.notify();
-  };
-
-  /** 迁移预览（只读）：扫描结果进 store，界面据此逐条核对后显式发起。 */
-  NS.loadExperienceMigrationPreview = async function loadExperienceMigrationPreview(force) {
-    // 不再整体替换——run 的 running、status 读取的 statusLoading 等瞬态照原样
-    // 保留，只动 preview 一族字段，免得扫描在途的提示被另一路读取抹掉。
-    const state = store.experienceMigration;
-    if (state && state.previewLoading) return;
-    if (!force && state && state.preview && !state.previewFailed) return;
-    store.experienceMigration = { ...state, previewLoading: true, previewFailed: false };
-    NS.notify();
-    let preview = null;
-    let previewFailed = false;
-    try {
-      preview = await api.call('recall.experiences.migration.preview', {});
-    } catch (error) {
-      previewFailed = true;
-    }
-    const current = store.experienceMigration;
-    if (!current || current.previewLoading !== true) return;
-    store.experienceMigration = { ...current, preview, previewLoading: false, previewFailed };
-    NS.notify();
-  };
-
-  /** 迁移状态（只读）：最近一次 run 的回执；从未跑过时 migrationId 为
-   *  null——界面如实说「还没执行过」，不把空态误报成失败。 */
-  NS.loadExperienceMigrationStatus = async function loadExperienceMigrationStatus() {
-    // 读取时不能整体替换 store.experienceMigration
-    // 并把 lastRun 抹成 null、running/previewLoading 一并丢失——扫描/迁移在途时
-    // 常驻入口的「迁移在途」提示被抹掉、界面重现旧清单；读失败还静默把旧
-    // lastRun 置 null 误报「还没执行过」。改为：在途不重入；读取期间保留全部
-    // 现值（只加 statusLoading 标记）；失败保留现值；落地前若已被 run 的终态
-    // 写入接管（statusLoading 不再是本次置位）则不落地。
-    const state = store.experienceMigration;
-    if (state && state.statusLoading) return;
-    store.experienceMigration = {
-      preview: (state && state.preview) || null,
-      previewLoading: Boolean(state && state.previewLoading),
-      previewFailed: Boolean(state && state.previewFailed),
-      running: Boolean(state && state.running),
-      lastRun: (state && state.lastRun) || null,
-      statusLoading: true,
-    };
-    NS.notify();
-    let lastRun = null;
-    let failed = false;
-    try {
-      const result = await api.call('recall.experiences.migration.status', {});
-      lastRun = result && result.migrationId ? result : null;
-    } catch (error) {
-      // 读失败保留现值（旧 lastRun 不被伪装成「还没执行过」）。
-      failed = true;
-    }
-    const current = store.experienceMigration;
-    if (!current || current.statusLoading !== true) return;
-    store.experienceMigration = {
-      ...current,
-      lastRun: failed ? (current.lastRun || null) : lastRun,
-      statusLoading: false,
-    };
-    NS.notify();
-  };
-
   /* ────────── 改进分析与依据链数据装载 ──────────
    * 两个只读通道都不进主快照：结论是「进待我处理页签才需要」，失败面更是整集合
    * 读取——只有真的存在失败类结论时才拉，不给没有失败的用户白付这份开销。
@@ -1502,16 +1283,14 @@
     go(next, options) {
       const opts = options || {};
       const current = store.route;
-      // 旧路由名归一：tree 暂时回到我的认知；
-      // organize→认知生长、organize-settings→设置、experiences→我的
-      // 认知·经验档；review（已下线的独立待我处理页）→认知生长·需要关注。
+      // 旧路由名归一：tree 回到本体；organize→认知生长、organize-settings→设置；
+      // review（已下线的独立待我处理页）→认知生长·需要关注。
       // 在入栈/落 store 前归一，app.js 的 onChange 钩子读到的恒为新名。
       let target = next || {};
       const legacyName = String(target.name || '');
       if (legacyName === 'tree') target = Object.assign({}, target, { name: 'ontology' });
       else if (legacyName === 'organize') target = Object.assign({}, target, { name: 'activity' });
       else if (legacyName === 'organize-settings') target = Object.assign({}, target, { name: 'settings' });
-      else if (legacyName === 'experiences') target = Object.assign({}, target, { name: 'overview', category: target.category || 'experiences' });
       else if (legacyName === 'review') target = Object.assign({}, target, { name: 'activity' });
       target = Object.assign({}, target);
       for (const key of ['tagFilter', 'tagMode', 'tagUntagged', 'tagSelect', 'tagOverlay']) delete target[key];
@@ -1523,7 +1302,7 @@
         target = Object.assign({}, target, { activityView: 'done', activityDone: '1' });
       }
       if (target.candCreate) target = Object.assign({}, target, { candCreate: '' });
-      const merged = Object.assign({ name: 'overview', category: '', assetId: '', objectId: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '', activityDone: '' }, target);
+      const merged = Object.assign({ name: 'overview', category: '', assetId: '', objectId: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', manage: '', activityDone: '' }, target);
       // 旧「我的认知」深链归一：资产 id 与对象 id 同源，统一交给本体工作台定位记录。
       if (merged.name === 'overview') {
         merged.name = 'ontology';
@@ -2758,125 +2537,6 @@
       store.assetVersions = null;
       router.go({ name: 'overview', assetId: targetAssetId });
       await NS.reload();
-    },
-    /* ── 经验目录管理──────────────────────
-     *  四个动作全走经验专属通道（与 recall.assets.* 零调用——隔离边界）；
-     *  危险动作（归档/合并）二次确认，归档原因必填（uiPrompt 收集，进台账）。 */
-    /** 动作后的统一刷新：列表 force 重拉；仍停在这条详情上时详情也重拉。 */
-    async refreshExperience(experienceId) {
-      await NS.loadExperiences(true);
-      if (experienceId && String(store.route.experienceId || '') === String(experienceId)) {
-        await NS.loadExperienceDetail(experienceId, true);
-      }
-    },
-    async experienceStatusToggle(experienceId, action) {
-      if (action !== 'pause' && action !== 'resume') return;
-      try {
-        await api.call('recall.experiences.setStatus', { experienceId, action });
-      } catch (error) { throw new Error(experienceActionErrorText(error)); }
-      toast(action === 'pause'
-        ? T('cognition.experience_paused_toast', '已暂停：新任务的清单不再带入这条经验')
-        : T('cognition.experience_resumed_toast', '已恢复：下一轮清单重新带入'));
-      await this.refreshExperience(experienceId);
-    },
-    async experienceSetType(experienceId, type) {
-      if (!['lesson', 'workflow', 'gap', 'uncategorized'].includes(String(type || ''))) return;
-      try {
-        await api.call('recall.experiences.setType', { experienceId, experienceType: type });
-      } catch (error) { throw new Error(experienceActionErrorText(error)); }
-      toast(T('cognition.experience_type_changed_toast', '已调整为「{type}」', { type: experienceTypeLabel(type) }));
-      await this.refreshExperience(experienceId);
-    },
-    async experienceMerge(sourceExperienceId, targetExperienceId) {
-      const target = ((store.experiences && store.experiences.items) || [])
-        .find((row) => String(row.id) === String(targetExperienceId));
-      // 危险动作二次确认：合并把 source 的来源与证据并入目标、
-      // source 转「已并入」不再单独显示——影响的条目名必须出现在确认文案里。
-      const ok = await confirmUser(T('cognition.experience_merge_confirm', '将把本条的全部来源与证据并入「{title}」，本条转为「已并入」不再单独显示。确认合并？', { title: (target && target.title) || T('cognition.experience_merge_pick_target', '所选目标') }), true);
-      if (!ok) return;
-      try {
-        await api.call('recall.experiences.merge', { sourceExperienceId, targetExperienceId });
-      } catch (error) { throw new Error(experienceActionErrorText(error)); }
-      toast(T('cognition.experience_merge_done', '已合并：来源与历史并入目标条目'));
-      // 合并后看目标条目（同 mergeAssets 的落点：结果在哪，人就被带到哪）。
-      if (String(store.route.experienceId || '') === String(sourceExperienceId)) {
-        router.go({ name: 'overview', category: 'experiences', experienceId: targetExperienceId });
-      }
-      await NS.loadExperiences(true);
-      await NS.loadExperienceDetail(targetExperienceId, true);
-    },
-    async experienceArchive(experienceId) {
-      // 归档原因必填：先收原因——这一步本身就是一次显式确认；
-      // 再走危险确认，与资产删除的二次确认口径一致。
-      const reason = await promptUser(T('cognition.experience_archive_reason_prompt', '填写这条经验过期或失效的清理原因（必填，会记录进台账）'));
-      if (reason == null) return; // 取消 = 不动
-      if (!String(reason).trim()) {
-        toast(T('cognition.experience_archive_reason_required', '清理原因必填：没有原因的归档不会被接受。'), 'warning');
-        return;
-      }
-      const ok = await confirmUser(T('cognition.experience_archive_confirm', '归档后这条经验不再进入任何清单；历史与已冻结的引用仍可读。确认归档？'), true);
-      if (!ok) return;
-      try {
-        await api.call('recall.experiences.archive', { experienceId, reason: String(reason).trim() });
-      } catch (error) { throw new Error(experienceActionErrorText(error)); }
-      toast(T('cognition.experience_archive_done', '已归档：已记录原因与时间'));
-      // 归档后回列表（详情对象已终态，继续停在详情没有管理出口）。
-      if (String(store.route.experienceId || '') === String(experienceId)) {
-        router.go({ name: 'overview', category: 'experiences', experienceId: '' }, { replace: true });
-      }
-      await this.refreshExperience(experienceId);
-    },
-    /* ── 存量迁移────────────────────────── */
-    async experienceMigrationPreview() {
-      await NS.loadExperienceMigrationPreview(true);
-    },
-    async experienceMigrationRun(assetIds) {
-      // 判重（对齐 legacyMemoryMigrationRun 先例）：迁移执行中的写入广播会
-      // drain 重画换 DOM，按钮的 pending 保护失效后可再次点击启动双跑——
-      // running 必须放 store（局部变量在换 DOM 后作废），视图侧据此 disabled。
-      const state = store.experienceMigration;
-      if (state && state.running) return;
-      const ids = [...new Set((assetIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
-      if (!ids.length) return;
-      const ok = await confirmUser(T('cognition.experience_migration_run_confirm', '将迁移以上 {n} 条经验类资产：先冻结历史引用，再写入经验目录并从资产库迁出；跳过与失败会如实列出。确认执行？', { n: String(ids.length) }), true);
-      if (!ok) return;
-      store.experienceMigration = { ...store.experienceMigration, running: true };
-      NS.notify();
-      let result;
-      try {
-        result = await api.call('recall.experiences.migration.run', { assetIds: ids });
-      } catch (error) {
-        // 失败显式复位 running（成功路径下方整体重建对象天然复位）：
-        // 否则迁移失败一次后这个入口永久锁死。
-        store.experienceMigration = { ...store.experienceMigration, running: false };
-        NS.notify();
-        throw new Error(experienceActionErrorText(error));
-      }
-      const migrated = (result && result.migrated) || 0;
-      const skipped = (result && result.skipped) || 0;
-      const failed = (result && result.failed) || 0;
-      // 结果走 uiAlert 可核对，
-      // 随后重拉预览与列表——预览清单必须反映迁出后的真实存量。
-      await alertUser(T('cognition.experience_migration_result', '迁移完成：已迁 {migrated} 条，跳过 {skipped} 条，失败 {failed} 条', { migrated: String(migrated), skipped: String(skipped), failed: String(failed) }));
-      // 结果同时摆进折叠区（lastRun 可核对），并重拉预览与列表——预览清单
-      // 必须反映迁出后的真实存量。
-      store.experienceMigration = { preview: null, previewLoading: false, previewFailed: false, lastRun: result || null };
-      NS.notify();
-      await NS.loadExperiences(true);
-      void NS.loadExperienceMigrationPreview(true);
-      return result;
-    },
-    async experienceMigrationStatus() {
-      await NS.loadExperienceMigrationStatus();
-      const lastRun = store.experienceMigration && store.experienceMigration.lastRun;
-      if (!lastRun) {
-        toast(T('cognition.experience_migration_none_run', '还没有执行过迁移'), 'warning');
-        return;
-      }
-      const migrated = lastRun.migrated || 0;
-      const skipped = lastRun.skipped || 0;
-      const failed = lastRun.failed || 0;
-      toast(T('cognition.experience_migration_last_run', '上次迁移：已迁 {migrated} 条，跳过 {skipped} 条，失败 {failed} 条', { migrated: String(migrated), skipped: String(skipped), failed: String(failed) }));
     },
     async sourceAction(kind, sourceId, action) {
       const channels = {

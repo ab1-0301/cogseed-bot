@@ -376,7 +376,7 @@ describe('Recall cognition workspace layout', () => {
     // recall-information-architecture.js 已随旧页面下线删除：路由归一现在只在
     // cognition-assets/core.js 的 router 里做，旧名字在入栈前换成新名字。
     const core = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/core.js'), 'utf-8');
-    for (const legacy of ['tree', 'organize', 'organize-settings', 'experiences', 'review']) {
+    for (const legacy of ['tree', 'organize', 'organize-settings', 'review']) {
       expect(core).toContain(`legacyName === '${legacy}'`);
     }
   });

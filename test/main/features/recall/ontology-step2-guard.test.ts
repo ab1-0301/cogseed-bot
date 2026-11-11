@@ -24,6 +24,8 @@ describe('IPC 通道登记一致性', () => {
       'transcript_glossary.pending',
       'transcript_glossary.confirm',
       'transcript_glossary.visible',
+      // 引用卡按对象 id 解析到本体记录或 SKILL。
+      'cognition.knowledge.resolve',
       // 本体时点快照导出、命令与历史入口。
       'cognition.ontology.export',
       // Versioned graph snapshots and explicit host-owned graph generation.

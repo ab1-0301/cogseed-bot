@@ -274,7 +274,7 @@ export const READ_ONLY_STREAK_HARD = 20;
 const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "read_file", "stat_file", "search_files", "grep_files",
   "search_mate_kb", "list_connector_tools", "cognition_ontology_query",
-  "transcript_corrections_query", "list_task_experiences", "read_task_experience",
+  "transcript_corrections_query",
 ]);
 
 /** Compaction skips a pass that would free less than this fraction of the context

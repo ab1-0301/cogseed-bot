@@ -706,7 +706,6 @@ describe('S2 生产链路：真实 bus→runner 把 receptionScope.root 交到�
         'cross_session_memory', 'metacognition', 'project_instructions',
         // P1-6 private read-only surfaces (the contract exempts only Library KB)
         'search_ability_assets', 'ontology_query',
-        'list_task_experiences', 'read_task_experience',
         'personal_ontology_fields', 'personal_fields_check',
         'cognition_ontology_query', 'transcript_corrections_query',
         'auto_tasks_list', 'marketplace_search', 'attach_assets_to_task',

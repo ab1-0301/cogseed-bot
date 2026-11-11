@@ -40,10 +40,6 @@
     'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
     'related-overflow-merge', 'related-overflow-keep', 'related-overflow-retry',
 
-    // 经验目录管理：四个管理动作 + 迁移执行；preview/status
-    // 是只读扫描，不进 pending 集（与 refresh 的口径不同：它们有各自的载入态）。
-    'experience-status-toggle', 'experience-set-type', 'experience-merge', 'experience-archive', 'experience-migration-run',
-
     // 「记一条」保存：走 recall.candidates.save 产生候选。
   ]);
 
@@ -160,10 +156,7 @@
             const name = S.route.candidateId ? 'review'
               : (S.route.captureId || S.route.name === 'activity' || S.route.name === 'settings') ? 'activity'
                 : 'overview';
-            // 经验详情兜底落「我的认知」经验档。
-            const category = name === 'overview'
-              ? (S.route.experienceId || String(S.route.category || '') === 'experiences' ? 'experiences' : String(S.route.category || ''))
-              : '';
+            const category = name === 'overview' ? String(S.route.category || '') : '';
             router.go({ name, category });
             break;
           }
@@ -425,29 +418,12 @@
               captureId: String(S.route.captureId || ''),
               assetVersionId: String(S.route.assetVersionId || ''),
               assetVersionDiff: String(S.route.assetVersionDiff || ''),
-              experienceId: String(S.route.experienceId || ''),
               kstarEpisodeId: open,
             }, { replace: true });
             if (open) void NS.loadKstarEpisode(open);
             break;
           }
           case 'merge-asset': await A.mergeAssets(id, el.dataset.target || ''); break;
-          /* ── 经验目录──────────────────────────── */
-          case 'open-experience': router.go({ name: 'overview', category: 'experiences', experienceId: id }); break;
-          case 'experience-status-toggle': await A.experienceStatusToggle(id, el.dataset.action || 'pause'); break;
-          case 'experience-set-type': await A.experienceSetType(id, el.dataset.type || ''); break;
-          case 'experience-merge': await A.experienceMerge(id, el.dataset.target || ''); break;
-          case 'experience-archive': await A.experienceArchive(id); break;
-          case 'experience-migration-preview': await A.experienceMigrationPreview(); break;
-          case 'experience-migration-run': {
-            // run 必须显式带 assetIds，禁止隐式批量：单条走
-            // data-asset、批量走 data-assets（逗号分隔，来自可见的预览清单）。
-            const ids = String(el.dataset.assets || el.dataset.asset || '')
-              .split(',').map((value) => value.trim()).filter(Boolean);
-            await A.experienceMigrationRun(ids);
-            break;
-          }
-          case 'experience-migration-status': await A.experienceMigrationStatus(); break;
           case 'source-action': await A.sourceAction(el.dataset.kind || '', id, el.dataset.action); break;
           case 'proof-toggle':
             // 使用记录已并入资产详情：事件展开/收起保持在
@@ -501,7 +477,7 @@
       }
       const overlay = document.querySelector?.('.ui-modal:not([hidden]), .ca-modal:not([hidden]), .chat-file-viewer.is-open');
       const overlayOpen = !!overlay && (typeof overlay.getClientRects !== 'function' || (!overlay.closest?.('[hidden]') && overlay.getClientRects().length > 0));
-      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && (S.route.assetId || S.route.experienceId)) router.back();
+      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && (S.route.assetId)) router.back();
     });
     // 树光斑悬停提示（原型 #tip 行为）：.spot 自带 data-title/data-sub，
     // 详情异步补数会触发整页重画；短期保存编辑中的控件值，views.js 会从
@@ -780,7 +756,6 @@
       void NS.assetSettings.loadRelatedOverflow();
     }
     const captureId = String(S.route.captureId || '');
-    const experienceRouteId = String(S.route.experienceId || '');
     if (captureId && (!S.captureContext || S.captureContext.captureId !== captureId)) {
       void NS.loadCaptureContext(captureId);
     }
@@ -818,7 +793,7 @@
     // 会话标题同理：证据来源与使用记录里的 cid 要翻成
     // 会话名，五处展示同名；来源目录 100 条窗口外的会话靠这个批量口补齐。
     if (assetId) void NS.loadConversationTitles(assetId);
-    if (String(S.route.name || '') === 'overview' && !experienceRouteId) {
+    if (String(S.route.name || '') === 'overview') {
       if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
       if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
     }
@@ -857,18 +832,6 @@
     }
     // Only the legacy catalog exposes model-selected attachments.
     if (S.route.assetView === 'catalog') void NS.loadModelSelectedAssets();
-    // The normal library has no experience counter; read its directory on demand.
-    if (S.route.category === 'experiences' || experienceRouteId) {
-      void NS.loadExperiences();
-      if (experienceRouteId) {
-        void NS.loadExperienceDetail(experienceRouteId);
-        const loaded = S.experienceDetail;
-        if (loaded && !loaded.loading && loaded.experience) {
-          const refs = loaded.experience.evidenceRefs || [];
-          void NS.loadConversationTitlesByIds(refs);
-        }
-      }
-    }
   });
 
   /** 静默刷新指示：同页 reload（操作后/轮询）期间顶部走一条细进度条。
