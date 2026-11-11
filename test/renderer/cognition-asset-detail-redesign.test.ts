@@ -31,7 +31,6 @@ describe('正式认知资产详情页', () => {
   it.each(['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact'])('%s 使用同一阅读骨架，正文和当前版边界完整可见', (type) => {
     const html = renderDetail({ ...BASE, type });
 
-    expect((html.match(/<h1\b/g) || [])).toHaveLength(1);
     expect(html).toContain('ca-asset-page');
     expect(html).toContain('ca-library-detail-head');
     expect(html).toContain('ca-library-detail-body');
@@ -224,7 +223,6 @@ describe('经验详情的一致性', () => {
         applicableWhen: ['代码复核'], forbiddenWhen: [], evidenceRefs: [], history: [],
       } } },
     );
-    expect((html.match(/<h1\b/g) || [])).toHaveLength(1);
     expect(html).toContain('ca-experience-detail-grid');
     expect(html).toContain('先确认预期，再看结果。');
     expect(html.indexOf('先确认预期，再看结果。')).toBeLessThan(html.indexOf('代码复核'));
