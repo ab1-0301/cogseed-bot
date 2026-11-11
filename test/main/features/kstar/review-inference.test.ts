@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { KstarEpisodeRecord } from '../../../../src/main/features/kstar/types';
 
+vi.mock('../../../../src/main/features/recall/standing-preference-guidance', () => ({
+  readOntologyAssetGuidance: () => ({
+    source: 'ontology', status: 'active',
+    body: 'Keep every architecture decision in the shared decision log.',
+    applicableWhen: [], forbiddenWhen: [],
+  }),
+}));
 vi.mock('../../../../src/main/features/recall/asset-service', () => ({
   readAbilityAsset: vi.fn(async (userId: string, assetId: string) => ({
     id: assetId, title: 'Decision log rule', type: 'rule', status: 'active',
