@@ -24,6 +24,7 @@ import type { ChatResolvedRuntime, CognitionSaveReceipt } from "../../model/clie
 import { validateReasoningEffort } from "../../model/reasoning_effort";
 import { buildKstarForecastTool } from "./kstar-forecast-tool";
 import { buildKstarTaskTool } from "./kstar-task-tool";
+import { auditSkippedKstarTurn, collectKstarToolSignals } from "../kstar/skip-audit";
 
 import { createLogger } from "../../logger";
 import { logErrorRef, logPathRef, maskId } from "../../util/log-redact";
@@ -8801,6 +8802,39 @@ async function runActorTurnBody(
       (errText ? ` err=${errText}` : "") +
       (aborted ? " aborted=1" : ""),
   );
+
+  // 跳环审计（非阻塞）：用户直发的命令官回合确实做了可验证工作，却没有
+  // 开/收 KSTAR、也没有遗留开放环时，记录一条审计供任务复盘轨迹查看。
+  // 只记录，不拦截回复、不改任务状态。
+  if (
+    isCommander
+    && item.fromActorId === USER_ID
+    && !item.internalControl
+    && !item.tap
+    && !item.nested
+    && !aborted
+    && !errText
+    && !turnFailureKind
+  ) {
+    const toolSignals = collectKstarToolSignals(processItems);
+    const reportedToolCalls = Number(agentRunTimingData?.tool_calls);
+    void auditSkippedKstarTurn({
+      userId: uid,
+      conversationId: cid,
+      turnId: item.turnId,
+      actorId: actor.id,
+      ...(item.msgId ? { sourceMessageId: item.msgId } : {}),
+      ...(item.sourceMessageText ? { userText: item.sourceMessageText } : {}),
+      toolCalls: Number.isFinite(reportedToolCalls) && reportedToolCalls > 0
+        ? reportedToolCalls
+        : toolSignals.toolCalls,
+      toolNames: toolSignals.toolNames,
+      producedFiles: turnFinalCandidates,
+      finalTextChars: workingText.trim().length,
+    }).catch((err) => {
+      log.warn(`kstar skip audit failed cid=${cid} turn=${item.turnId}: ${(err as Error).message}`);
+    });
+  }
 
   // 状态由**记录**决定，不由模型的话决定：模型可以自称 waiting_input，但若这条
   // 等待所依据的唤醒请求已经有结论（approved/executed/rejected/expired），那这个
