@@ -1306,7 +1306,7 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
         // 文字段，遇其它 item 关段；回合收尾只把「开放段」（最终正文）
         // 交回 conversation 原管道渲染（markdown/结构块不损失），已关闭
         // 段（中间叙述）留在时间线按原时序展示。
-        _csCloseThinkRow(body);
+        _csCloseThinkRow(body, _csReplayDepth > 0);
         const piece = String((payload && payload.delta) || '');
         const kids = body.children;
         const last = kids[kids.length - 1];
@@ -1364,7 +1364,7 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
         }
         return;
       }
-      _csCloseThinkRow(body);
+      _csCloseThinkRow(body, _csReplayDepth > 0);
       const row = _csEnsureItemRow(body, itemId, kind);
       if (kind === 'toolExecution') {
         _csRenderToolRow(row, payload, status);
@@ -1377,7 +1377,7 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
     if (chatEvent.type === 'chat.turn.completed') {
       const flow = _csPanels.get(_csPanelKey(cid, chatEvent.turnId));
       if (flow) {
-        _csCloseThinkRow(flow.querySelector('.cs-flow-body') || flow);
+        _csCloseThinkRow(flow.querySelector('.cs-flow-body') || flow, _csReplayDepth > 0);
         _csFinalizePanelText(flow);
         _csSetFlowState(flow, chatEvent.status, chatEvent.error,
           chatEvent.endedAt ? Date.parse(chatEvent.endedAt) : undefined);

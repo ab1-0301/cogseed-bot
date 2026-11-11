@@ -940,6 +940,21 @@ describe('chat-stream module', () => {
     expect(intervalCalls).toBe(1);
   });
 
+  it('历史重放思考行无计时锚点时不显示 0ms 假时长', () => {
+    const msgDiv = makeEl('div');
+    anchor.appendChild(msgDiv);
+    const items = [
+      { type: 'turn', turn: { type: 'chat.turn.started', turnId: 'T3', startedAt: '2026-11-11T08:16:40.274Z' } },
+      { type: 'chatItem', item: { type: 'chat.item', turnId: 'T3', itemId: 'r1', kind: 'reasoning', status: 'completed', payload: { text: '真实思考' } } },
+      { type: 'chatItem', item: { type: 'chat.item', turnId: 'T3', itemId: 'u1', kind: 'usage', status: 'completed', payload: { inputTokens: 1 } } },
+    ];
+    expect(g.window.chatStreamRenderPersisted('c-1', msgDiv, items, { turnId: 'T3' })).toBe(true);
+    const row = msgDiv.querySelector('.cs-row-think')!;
+    expect(row.dataset.csClosed).toBe('1');
+    expect(row.dataset.csDur).toBeUndefined();
+    expect(row.querySelector('.cs-think-dur')!.textContent).toBe('');
+  });
+
   it.each([false, true])('B05 replay-to-live: streamed reply is visible without expanding (turn.started=%s)', (withStarted) => {
     const msgDiv = makeEl('div');
     root.appendChild(msgDiv);
