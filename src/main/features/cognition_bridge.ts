@@ -14,10 +14,12 @@ import { safeId, writeJson } from '../storage';
 import { fileEditLock } from '../util/locks';
 import { corruptRecordFor } from '../util/corrupt-guard';
 import { createLogger } from '../logger';
-import { cognitionStorePath, loadCognitionStoreSync, editCognitionCompatibility, assertCognitionCommitActive, beginCognitionCommit } from './cognition_kernel/store';
+import { cognitionStorePath, loadCognitionStoreSync, editCognitionCompatibility, editCognitionDocument, assertCognitionCommitActive, beginCognitionCommit } from './cognition_kernel/store';
 import type { CognitionCompatibilityState, CognitionObject, CognitionStoreDocument } from './cognition_kernel/object-model';
+import type { RecallAbilityAssetRecord } from './recall/candidate-service';
 import type { PoDocument } from './po/model';
 import { synchronizeOntologyRuleBodies } from './cognition/ontology/shared-body';
+import { assetRecordToObjectFields, objectToAssetRecord, skillAliasToAssetRecord } from './cognition/object-compat';
 import { refreshPendingAssetVersion } from './recall/asset-version-journal';
 
 const log = createLogger('cognition-bridge');
@@ -57,7 +59,15 @@ export function cognitionCompatibility(uid: string): CognitionCompatibilityState
 /** 两家迁移后旧资产库转只读：陈述性知识只进本体，程序性知识只进 SKILL。
  *  创建/结晶链路据此改道，而不是撞上写入拒绝。 */
 export function cognitionAbilityAssetsRetired(uid: string): boolean {
-  return Boolean(cognitionCompatibility(uid)?.twoHomes);
+  const c = cognitionCompatibility(uid);
+  return Boolean(c?.twoHomes || c?.assetRetirement);
+}
+/** 旧资产读口退休后，ability-assets 的唯一来源是 doc.objects。 */
+function retiredableAssetRecord(uid: string, id: string): Record<string, unknown> | undefined {
+  const doc = loadCognitionStoreSync(uid);
+  const object = doc.objects?.[id];
+  if (object) return objectToAssetRecord(uid, object) as unknown as Record<string, unknown>;
+  return skillAliasToAssetRecord(uid, id) as unknown as Record<string, unknown> | undefined;
 }
 /** Returns the store-cached record for this version; copy before mutating. */
 export function readUnifiedCognitionRecord(uid: string, collection: string, id: string): {
@@ -65,6 +75,9 @@ export function readUnifiedCognitionRecord(uid: string, collection: string, id: 
 } {
   if (!isManagedCognitionCollection(collection)) return { authoritative: false };
   const c = cognitionCompatibility(uid);
+  if (collection === 'ability-assets' && c?.assetRetirement) {
+    return { authoritative: true, record: retiredableAssetRecord(uid, id) };
+  }
   return c?.mode === 'unified' ? { authoritative: true, record: Object.hasOwn(c.records[collection] ?? {}, id) ? c.records[collection][id] : undefined } : { authoritative: false };
 }
 /** One read-only collection snapshot per store version; later reads of the same
@@ -74,10 +87,19 @@ export function readUnifiedCognitionCollection(uid: string, collection: string):
 } {
   if (!isManagedCognitionCollection(collection)) return { authoritative: false, records: {} };
   const c = cognitionCompatibility(uid);
+  if (collection === 'ability-assets' && c?.assetRetirement) {
+    const objects = loadCognitionStoreSync(uid).objects ?? {};
+    const records: Record<string, Record<string, unknown>> = {};
+    for (const [id, object] of Object.entries(objects)) {
+      records[id] = objectToAssetRecord(uid, object) as unknown as Record<string, unknown>;
+    }
+    return { authoritative: true, records };
+  }
   return { authoritative: c?.mode === 'unified', records: c?.mode === 'unified' ? c.records[collection] ?? {} : {} };
 }
 export function unifiedCognitionRecordIds(uid: string, collection: string): string[] | undefined {
   const c = cognitionCompatibility(uid);
+  if (collection === 'ability-assets' && c?.assetRetirement) return Object.keys(loadCognitionStoreSync(uid).objects ?? {});
   return c?.mode === 'unified' ? Object.keys(c.records[collection] ?? {}) : undefined;
 }
 export function readUnifiedPoDocument(uid: string): PoDocument | undefined {
@@ -96,6 +118,7 @@ function sourceObjects(c: CognitionCompatibilityState, includePoValues = true): 
   const projected = new Map<string, { g: PoDocument['groups'][number]; v: PoDocument['groups'][number]['values'][number] }>();
   for (const g of po?.groups ?? []) for (const v of g.values) if (v.assetId && !projected.has(v.assetId)) projected.set(v.assetId, { g, v });
   for (const a of Object.values(c.records['ability-assets'] ?? {})) {
+    if (c.assetRetirement) continue;
     const assetType = String(a.type);
     const home = homes[assetType];
     if (!home) throw new Error(`unsupported asset type: ${String(a.id)}`);
@@ -208,6 +231,28 @@ async function commitSourceChange(uid: string, change: (c: CognitionCompatibilit
 }
 export async function persistCognitionSource(uid: string, collection: string, id: string, record: Record<string, unknown>, legacyWrite: () => Promise<void>): Promise<void> {
   const c = cognitionCompatibility(uid);
+  if (collection === 'ability-assets' && c?.assetRetirement) {
+    const type = String(record.type ?? '');
+    if (type === 'template' || type === 'skill_method') {
+      throw Object.assign(new Error('skill assets are managed by the skill home'), { code: 'SKILL_ASSET_READ_ONLY' });
+    }
+    const fields = assetRecordToObjectFields(record as unknown as RecallAbilityAssetRecord);
+    await editCognitionDocument(uid, (doc) => {
+      const existing = doc.objects[id];
+      if (existing) {
+        const { assetMeta, ...core } = fields;
+        Object.assign(existing, core);
+        if (assetMeta) existing.assetMeta = { ...(existing.assetMeta ?? {}), ...assetMeta };
+      } else {
+        Object.defineProperty(doc.objects, id, {
+          value: { id, home: 'ontology', kind: 'assertion', origin: 'import', ...fields } as CognitionObject,
+          writable: true, enumerable: true, configurable: true,
+        });
+      }
+      doc.updatedAt = new Date().toISOString();
+    }, { skipVersionJournal: true });
+    return;
+  }
   if (c?.twoHomes && collection === 'ability-assets')
     throw Object.assign(new Error('ability assets are read-only after two-home migration'), { code: 'ABILITY_ASSETS_RETIRED_READ_ONLY' });
   const dependency = sourceDependencyContext.getStore();
@@ -241,6 +286,7 @@ export async function persistPoSource(uid: string, doc: PoDocument, legacyWrite:
 async function project(uid: string, c: CognitionCompatibilityState, full = true): Promise<void> {
   const dirty = full ? undefined : c.projectionChanges;
   for (const collection of MANAGED_COLLECTIONS) {
+    if (collection === 'ability-assets' && c.assetRetirement) continue;
     if (dirty && !dirty.records[collection]?.length) continue;
     const dir = path.join(userCloudRoot(uid), 'recall', 'records', collection);
     fs.mkdirSync(dir, { recursive: true });

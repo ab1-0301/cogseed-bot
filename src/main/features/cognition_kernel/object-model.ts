@@ -207,8 +207,8 @@ export interface CognitionObject {
   asOf?: string;
   verified?: boolean | 'independent';
   ruleKind?: 'operation' | 'preference' | 'constraint';
-  applicableWhen?: string;
-  forbiddenWhen?: string;
+  applicableWhen?: string[];
+  forbiddenWhen?: string[];
   bundleKind?: BundleKind;
   sensitivity?: 'normal' | 'sensitive';
   restricted?: boolean;
@@ -222,6 +222,30 @@ export interface CognitionObject {
   mergedIntoId?: string;
   /** 来源管理对象只由兼容桥更新，禁止 Delta 与旧业务同时写。 */
   managedSource?: string;
+  /** 管理面的稳定类型（旧六类）；与 kind 正交，供呈现层与运行时读取。 */
+  assetType?: 'cognition' | 'personal' | 'rule' | 'template' | 'skill_method' | 'fact';
+  contentCategory?: string;
+  /** 具体未来用途；评审上下文，不是授权范围。 */
+  value?: string;
+  scopePolicy?: Record<string, unknown>;
+  spaceId?: string;
+  maturity?: 'seed' | 'bud' | 'transfer_validated' | 'effectiveness_validated';
+  lifecycleStatus?: 'user_confirmed_unverified' | 'automatically_extracted_unverified' | 'system_precipitated_unverified';
+  candidateId?: string;
+  reviewDecisionId?: string;
+  /** 长期回答偏好的本人授权指纹；缺失 = 未授权自动带入。 */
+  standingPreferenceAuthority?: Record<string, unknown>;
+  recommendedAction?: 'pause' | 'rework';
+  recommendationReason?: string;
+  /** 在用版本指针；缺省=跟随最新 version。 */
+  activeVersion?: string;
+  purgedAt?: string;
+  tags?: string[];
+  familyName?: string;
+  relations?: Array<Record<string, unknown>>;
+  ontologyRefs?: Array<Record<string, unknown>>;
+  /** 管理面罕见字段兜底；与对象同一条记录，不是第二份正文。 */
+  assetMeta?: Record<string, unknown>;
 }
 
 /** 兼容契约：保留完整来源形状。业务 API 不变，存储权威可逐用户切换。
@@ -237,6 +261,14 @@ export interface CognitionCompatibilityState {
   projectionChanges?: { records: Record<string, string[]>; po?: boolean; ontologyCandidates?: boolean };
   /** 两家迁移完成标记：ability-assets 转只读，SKILL 类资产不再投影为对象。 */
   twoHomes?: { version: 1; at: string; templateAssetId?: string; migratedAssetIds: string[] };
+  /** 旧资产读口退休标记：存在时 ability-assets 读/写只走 doc.objects，兼容记录不再使用。 */
+  assetRetirement?: {
+    version: 1;
+    at: string;
+    backupDir?: string;
+    retiredIds: string[];
+    templateSkillId?: string;
+  };
   migratedAt: string;
 }
 
@@ -286,6 +318,26 @@ function optionalStr(value: unknown): string | undefined {
   return s ? s : undefined;
 }
 
+function optionalStrArray(value: unknown): string[] | undefined {
+  if (typeof value === 'string') {
+    const s = value.trim();
+    return s ? [s] : undefined;
+  }
+  if (!Array.isArray(value)) return undefined;
+  const rows = value.filter((row): row is string => typeof row === 'string' && Boolean(row.trim())).map((row) => row.trim());
+  return rows.length ? rows : undefined;
+}
+
+function optionalRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function optionalRecordArray(value: unknown): Array<Record<string, unknown>> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows = value.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object' && !Array.isArray(row));
+  return rows.length ? rows : undefined;
+}
+
 /** 防御性归一：字段级容错（单字段坏不拖垮整档），形状不对的对象剔除。 */
 export function normalizeCognitionObject(raw: unknown): CognitionObject | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -314,8 +366,8 @@ export function normalizeCognitionObject(raw: unknown): CognitionObject | null {
     ...(optionalStr(r.ruleKind) && ['operation', 'preference', 'constraint'].includes(str(r.ruleKind))
       ? { ruleKind: str(r.ruleKind) as CognitionObject['ruleKind'] }
       : {}),
-    ...(optionalStr(r.applicableWhen) ? { applicableWhen: optionalStr(r.applicableWhen) } : {}),
-    ...(optionalStr(r.forbiddenWhen) ? { forbiddenWhen: optionalStr(r.forbiddenWhen) } : {}),
+    ...(optionalStrArray(r.applicableWhen) ? { applicableWhen: optionalStrArray(r.applicableWhen) } : {}),
+    ...(optionalStrArray(r.forbiddenWhen) ? { forbiddenWhen: optionalStrArray(r.forbiddenWhen) } : {}),
     ...(optionalStr(r.bundleKind) && ['template', 'method'].includes(str(r.bundleKind))
       ? { bundleKind: str(r.bundleKind) as BundleKind }
       : {}),
@@ -328,6 +380,29 @@ export function normalizeCognitionObject(raw: unknown): CognitionObject | null {
     ...(optionalStr(r.managedSource) ? { managedSource: optionalStr(r.managedSource) } : {}),
     ...(optionalStr(r.deletedAt) ? { deletedAt: optionalStr(r.deletedAt) } : {}),
     ...(optionalStr(r.mergedIntoId) ? { mergedIntoId: optionalStr(r.mergedIntoId) } : {}),
+    ...(optionalStr(r.assetType) && ['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact'].includes(str(r.assetType))
+      ? { assetType: str(r.assetType) as CognitionObject['assetType'] } : {}),
+    ...(optionalStr(r.contentCategory) ? { contentCategory: optionalStr(r.contentCategory) } : {}),
+    ...(optionalStr(r.value) ? { value: optionalStr(r.value) } : {}),
+    ...(optionalRecord(r.scopePolicy) ? { scopePolicy: optionalRecord(r.scopePolicy) } : {}),
+    ...(optionalStr(r.spaceId) ? { spaceId: optionalStr(r.spaceId) } : {}),
+    ...(optionalStr(r.maturity) && ['seed', 'bud', 'transfer_validated', 'effectiveness_validated'].includes(str(r.maturity))
+      ? { maturity: str(r.maturity) as CognitionObject['maturity'] } : {}),
+    ...(optionalStr(r.lifecycleStatus) && ['user_confirmed_unverified', 'automatically_extracted_unverified', 'system_precipitated_unverified'].includes(str(r.lifecycleStatus))
+      ? { lifecycleStatus: str(r.lifecycleStatus) as CognitionObject['lifecycleStatus'] } : {}),
+    ...(optionalStr(r.candidateId) ? { candidateId: optionalStr(r.candidateId) } : {}),
+    ...(optionalStr(r.reviewDecisionId) ? { reviewDecisionId: optionalStr(r.reviewDecisionId) } : {}),
+    ...(optionalRecord(r.standingPreferenceAuthority) ? { standingPreferenceAuthority: optionalRecord(r.standingPreferenceAuthority) } : {}),
+    ...(optionalStr(r.recommendedAction) === 'pause' || optionalStr(r.recommendedAction) === 'rework'
+      ? { recommendedAction: optionalStr(r.recommendedAction) as CognitionObject['recommendedAction'] } : {}),
+    ...(optionalStr(r.recommendationReason) ? { recommendationReason: optionalStr(r.recommendationReason) } : {}),
+    ...(optionalStr(r.activeVersion) ? { activeVersion: optionalStr(r.activeVersion) } : {}),
+    ...(optionalStr(r.purgedAt) ? { purgedAt: optionalStr(r.purgedAt) } : {}),
+    ...(optionalStrArray(r.tags) ? { tags: optionalStrArray(r.tags) } : {}),
+    ...(optionalStr(r.familyName) ? { familyName: optionalStr(r.familyName) } : {}),
+    ...(optionalRecordArray(r.relations) ? { relations: optionalRecordArray(r.relations) } : {}),
+    ...(optionalRecordArray(r.ontologyRefs) ? { ontologyRefs: optionalRecordArray(r.ontologyRefs) } : {}),
+    ...(optionalRecord(r.assetMeta) ? { assetMeta: optionalRecord(r.assetMeta) } : {}),
   };
 }
 
@@ -365,9 +440,18 @@ export function normalizeCognitionStoreDocument(raw: unknown): CognitionStoreDoc
     const c = r.compatibility as CognitionCompatibilityState;
     if (!c || (c.mode !== 'mirror' && c.mode !== 'unified') || !Number.isSafeInteger(c.revision)
       || c.revision < 1 || !c.records || typeof c.records !== 'object' || Array.isArray(c.records)
-      || !c.records['ability-assets'] || !c.records.candidates || !c.po || !Array.isArray(c.po.groups) || !Array.isArray(c.po.trash)
+      || (!c.records['ability-assets'] && !c.assetRetirement) || !c.records.candidates
+      || !c.po || !Array.isArray(c.po.groups) || !Array.isArray(c.po.trash)
       || (c.ontologyCandidates !== undefined && !Array.isArray(c.ontologyCandidates))
-      || typeof c.pendingProjection !== 'boolean' || typeof c.migratedAt !== 'string') {
+      || typeof c.pendingProjection !== 'boolean' || typeof c.migratedAt !== 'string'
+      || (c.assetRetirement !== undefined && (
+        c.assetRetirement.version !== 1
+        || typeof c.assetRetirement.at !== 'string'
+        || !Array.isArray(c.assetRetirement.retiredIds)
+        || c.assetRetirement.retiredIds.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id))
+        || (c.assetRetirement.backupDir !== undefined && typeof c.assetRetirement.backupDir !== 'string')
+        || (c.assetRetirement.templateSkillId !== undefined && typeof c.assetRetirement.templateSkillId !== 'string')
+      ))) {
       throw new Error('invalid cognition compatibility state');
     }
     if (c.projectionChanges) {

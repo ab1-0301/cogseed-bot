@@ -343,6 +343,10 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
   organizationResultIds?: string[];
   /** 空间归属：资产由某空间的候选确认而来（随 recall 全局存储，不随空间删）。 */
   spaceId?: string;
+  /** 两家归属：缺省按 type 判；SKILL 合成记录显式标记只读家。 */
+  home?: 'ontology' | 'skill';
+  /** SKILL 合成记录指向的技能 id；正文仍在技能包。 */
+  skillId?: string;
   /** Provenance for assets learned from conversation sources. */
   sourceSessionIds?: string[];
   /** Independent cross-task effectiveness evidence. Legacy assets may omit these. */

@@ -1,0 +1,219 @@
+/**
+ * 本体对象 ↔ 旧资产记录的管理面适配。
+ *
+ * 统一库的 objects 是知识事实；旧资产记录形状继续作为召回、审批、版本、
+ * 回执与呈现层的内部契约。这里只做形状转换，不读写第二份正文：
+ *   - 核心字段直接映射；
+ *   - 管理面罕见字段收进同一对象的 assetMeta；
+ *   - SKILL 条目只生成只读合成记录，正文仍在技能包。
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+import { userSkillsDir } from '../../paths';
+import { parseSkillFrontmatter } from '../skills';
+import type { CognitionObject } from '../cognition_kernel/object-model';
+import { loadCognitionStoreSync } from '../cognition_kernel/store';
+import type { RecallAbilityAssetRecord } from '../recall/candidate-service';
+
+const EXPLICIT_META_KEYS = new Set([
+  'schemaVersion', 'ownerId', 'id', 'type', 'title', 'statement', 'scope', 'status',
+  'version', 'activeVersion', 'createdAt', 'updatedAt', 'candidateId', 'reviewDecisionId',
+  'lifecycleStatus', 'maturity', 'evidenceRefs', 'applicableWhen', 'forbiddenWhen',
+  'contentCategory', 'value', 'scopePolicy', 'spaceId', 'standingPreferenceAuthority',
+  'recommendedAction', 'recommendationReason', 'tags', 'familyName', 'relations',
+  'ontologyRefs', 'mergedIntoAssetId', 'deletedAt', 'purgedAt', 'assetType', 'managedSource',
+  'sensitivity', 'origin',
+]);
+
+function stringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows = value.filter((row): row is string => typeof row === 'string' && Boolean(row.trim())).map((row) => row.trim());
+  return rows.length ? rows : undefined;
+}
+
+function objectStatus(record: RecallAbilityAssetRecord): CognitionObject['status'] {
+  if (record.status === 'purged') return 'deleted';
+  if (record.status === 'revoked') return 'paused';
+  return record.status === 'paused' || record.status === 'archived' || record.status === 'deleted' ? record.status : 'active';
+}
+
+function objectKind(type: RecallAbilityAssetRecord['type']): CognitionObject['kind'] {
+  if (type === 'template' || type === 'skill_method') return 'bundle';
+  if (type === 'rule') return 'rule';
+  return 'assertion';
+}
+
+/** 旧记录 → 对象字段。返回的补丁直接合并进 CognitionObject。 */
+export function assetRecordToObjectFields(record: RecallAbilityAssetRecord): Partial<CognitionObject> {
+  const meta: Record<string, unknown> = { recordStatus: record.status };
+  if (record.sensitivity !== undefined) meta.sensitivityRaw = record.sensitivity;
+  if (record.evidenceRefs !== undefined) meta.evidenceRefsRaw = record.evidenceRefs;
+  for (const [key, value] of Object.entries(record)) {
+    if (EXPLICIT_META_KEYS.has(key)) continue;
+    if (value !== undefined) meta[key] = value;
+  }
+  return {
+    id: record.id,
+    kind: objectKind(record.type),
+    home: 'ontology',
+    ...(objectKind(record.type) === 'bundle' ? { bundleKind: record.type === 'template' ? 'template' as const : 'method' as const } : {}),
+    title: record.title,
+    statement: record.statement,
+    origin: record.origin ?? 'import',
+    status: objectStatus(record),
+    version: Number(record.version) > 0 ? Math.floor(Number(record.version)) : 1,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    assetType: record.type,
+    ...(record.contentCategory ? { contentCategory: record.contentCategory } : {}),
+    ...(record.value !== undefined ? { value: record.value } : {}),
+    ...(record.evidenceRefs
+      ? { evidenceRefs: record.evidenceRefs.filter((ref) => ['session', 'message', 'asset', 'task_run', 'meeting', 'file', 'user_input', 'candidate'].includes(ref.kind)) as CognitionObject['evidenceRefs'] }
+      : {}),
+    ...(record.applicableWhen?.length ? { applicableWhen: [...record.applicableWhen] } : {}),
+    ...(record.forbiddenWhen?.length ? { forbiddenWhen: [...record.forbiddenWhen] } : {}),
+    ...(record.scope ? { scope: record.scope } : {}),
+    ...(record.scopePolicy ? { scopePolicy: { ...record.scopePolicy } } : {}),
+    ...(record.spaceId ? { spaceId: record.spaceId } : {}),
+    ...(record.sensitivity ? { sensitivity: record.sensitivity === 'L0' ? 'normal' as const : 'sensitive' as const } : {}),
+    ...(record.lifecycleStatus ? { lifecycleStatus: record.lifecycleStatus } : {}),
+    ...(record.maturity ? { maturity: record.maturity } : {}),
+    ...(record.candidateId ? { candidateId: record.candidateId } : {}),
+    ...(record.reviewDecisionId ? { reviewDecisionId: record.reviewDecisionId } : {}),
+    ...(record.standingPreferenceAuthority ? { standingPreferenceAuthority: record.standingPreferenceAuthority as unknown as Record<string, unknown> } : {}),
+    ...(record.recommendedAction ? { recommendedAction: record.recommendedAction } : {}),
+    ...(record.recommendationReason ? { recommendationReason: record.recommendationReason } : {}),
+    ...(record.activeVersion ? { activeVersion: record.activeVersion } : {}),
+    ...(record.tags?.length ? { tags: [...record.tags] } : {}),
+    ...(record.familyName ? { familyName: record.familyName } : {}),
+    ...(record.relations?.length ? { relations: record.relations as unknown as Array<Record<string, unknown>> } : {}),
+    ...(record.ontologyRefs?.length ? { ontologyRefs: record.ontologyRefs as unknown as Array<Record<string, unknown>> } : {}),
+    ...(record.deletedAt ? { deletedAt: record.deletedAt } : {}),
+    ...(record.purgedAt ? { purgedAt: record.purgedAt } : {}),
+    ...(record.mergedIntoAssetId ? { mergedIntoId: record.mergedIntoAssetId } : {}),
+    ...(Object.keys(meta).length ? { assetMeta: meta } : {}),
+  };
+}
+
+/** 对象 → 旧记录（读路径）。assetMeta 先展开，核心字段后覆盖，保证核心字段优先。 */
+export function objectToAssetRecord(userId: string, object: CognitionObject): RecallAbilityAssetRecord {
+  const meta = object.assetMeta ?? {};
+  const { recordStatus: _recordStatus, evidenceRefsRaw: _evidenceRefsRaw, sensitivityRaw: _sensitivityRaw, ...metaRest } = meta;
+  const type = object.assetType ?? (object.kind === 'rule' ? 'rule' : 'cognition');
+  const recordStatus = String(meta.recordStatus ?? '');
+  const status: RecallAbilityAssetRecord['status'] = object.status === 'deleted' && (object.purgedAt || recordStatus === 'purged')
+    ? 'purged'
+    : object.status === 'paused' && recordStatus === 'revoked' ? 'revoked' : object.status;
+  const version = String(object.version || 1);
+  return {
+    ...metaRest,
+    schemaVersion: 2,
+    ownerId: userId,
+    id: object.id,
+    type,
+    title: object.title,
+    statement: object.statement,
+    scope: object.scope ?? String(meta.scope ?? 'general'),
+    status,
+    version,
+    ...((object.activeVersion ?? meta.activeVersion) ? { activeVersion: String(object.activeVersion ?? meta.activeVersion) } : {}),
+    createdAt: object.createdAt,
+    updatedAt: object.updatedAt,
+    candidateId: object.candidateId ?? String(meta.candidateId ?? ''),
+    reviewDecisionId: object.reviewDecisionId ?? String(meta.reviewDecisionId ?? ''),
+    lifecycleStatus: object.lifecycleStatus ?? (meta.lifecycleStatus as RecallAbilityAssetRecord['lifecycleStatus'] | undefined) ?? 'user_confirmed_unverified',
+    maturity: object.maturity ?? (meta.maturity as RecallAbilityAssetRecord['maturity'] | undefined) ?? 'bud',
+    evidenceRefs: (meta.evidenceRefsRaw ?? object.evidenceRefs ?? []) as RecallAbilityAssetRecord['evidenceRefs'],
+    ...(object.contentCategory ? { contentCategory: object.contentCategory as RecallAbilityAssetRecord['contentCategory'] } : {}),
+    ...(object.value !== undefined ? { value: object.value } : {}),
+    ...(object.applicableWhen?.length ? { applicableWhen: object.applicableWhen } : {}),
+    ...(object.forbiddenWhen?.length ? { forbiddenWhen: object.forbiddenWhen } : {}),
+    ...(object.scopePolicy ? { scopePolicy: object.scopePolicy as RecallAbilityAssetRecord['scopePolicy'] } : {}),
+    ...(object.spaceId ? { spaceId: object.spaceId } : {}),
+    ...(meta.sensitivityRaw !== undefined || object.sensitivity
+      ? {
+          sensitivity: (meta.sensitivityRaw
+            ?? (object.sensitivity === 'sensitive' ? 'L2' : 'L0')) as RecallAbilityAssetRecord['sensitivity'],
+        }
+      : {}),
+    ...(object.standingPreferenceAuthority
+      ? { standingPreferenceAuthority: object.standingPreferenceAuthority as unknown as RecallAbilityAssetRecord['standingPreferenceAuthority'] }
+      : {}),
+    ...(object.recommendedAction ? { recommendedAction: object.recommendedAction } : {}),
+    ...(object.recommendationReason ? { recommendationReason: object.recommendationReason } : {}),
+    ...(object.tags?.length ? { tags: object.tags } : {}),
+    ...(object.familyName ? { familyName: object.familyName } : {}),
+    ...(object.relations?.length ? { relations: object.relations as unknown as RecallAbilityAssetRecord['relations'] } : {}),
+    ...(object.ontologyRefs?.length ? { ontologyRefs: object.ontologyRefs as unknown as RecallAbilityAssetRecord['ontologyRefs'] } : {}),
+    ...(object.deletedAt ? { deletedAt: object.deletedAt } : {}),
+    ...(object.purgedAt ? { purgedAt: object.purgedAt } : {}),
+    ...(object.mergedIntoId ? { mergedIntoAssetId: object.mergedIntoId } : {}),
+  } as unknown as RecallAbilityAssetRecord;
+}
+
+export interface SkillAliasInfo {
+  skillId: string;
+  assetId: string;
+  title: string;
+  description: string;
+  targetVersion?: number;
+}
+
+/** 按旧资产 id 或技能 id 找本体指针；返回 SKILL 身份，不产生第二份正文。 */
+export function findSkillAlias(userId: string, id: string): SkillAliasInfo | undefined {
+  const doc = loadCognitionStoreSync(userId);
+  for (const record of Object.values(doc.ontology?.records ?? {})) {
+    if (record.kind !== 'reference' || !record.targetRecordId) continue;
+    const refs = record.source.refs ?? [];
+    const byAsset = refs.some((ref) => ref.kind === 'asset' && ref.id === id);
+    const bySkill = record.targetRecordId === id;
+    if (!byAsset && !bySkill) continue;
+    const skillId = record.targetRecordId;
+    let title = skillId;
+    let description = record.description ?? '';
+    try {
+      const text = fs.readFileSync(path.join(userSkillsDir(userId), skillId, 'SKILL.md'), 'utf8');
+      const parsed = parseSkillFrontmatter(text);
+      const body = text.startsWith('---') ? text.slice(text.indexOf('---', 3) + 3) : text;
+      title = /^#\s+(.+)$/m.exec(body)?.[1]?.trim() || parsed.name || skillId;
+      description = String(parsed.description_zh || parsed.description || description).trim() || description;
+    } catch { /* 技能包缺失时保留指针信息 */ }
+    return {
+      skillId,
+      assetId: refs.find((ref) => ref.kind === 'asset')?.id ?? id,
+      title,
+      description,
+      ...(record.kind === 'reference' && record.targetVersion ? { targetVersion: record.targetVersion } : {}),
+    };
+  }
+  return undefined;
+}
+
+/** SKILL 只读合成记录：旧引用/反馈按旧 id 查询时仍能解析到 SKILL。 */
+export function skillAliasToAssetRecord(userId: string, id: string): RecallAbilityAssetRecord | undefined {
+  const alias = findSkillAlias(userId, id);
+  if (!alias) return undefined;
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: 2,
+    ownerId: userId,
+    id: alias.assetId,
+    candidateId: '',
+    reviewDecisionId: '',
+    type: 'template',
+    title: alias.title,
+    statement: alias.description,
+    evidenceRefs: [],
+    scope: 'general',
+    status: 'active',
+    lifecycleStatus: 'user_confirmed_unverified',
+    maturity: 'bud',
+    version: String(alias.targetVersion ?? 1),
+    activeVersion: String(alias.targetVersion ?? 1),
+    createdAt: now,
+    updatedAt: now,
+    home: 'skill',
+    skillId: alias.skillId,
+  } as RecallAbilityAssetRecord;
+}
