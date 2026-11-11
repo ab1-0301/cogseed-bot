@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { detectTaskIntent, isClosingIntent, taskIntentHint, isExplicitTaskContinuation } from '../../../../src/main/features/kstar/task-intent';
 
 describe('KStar host task-intent detection (layer 1)', () => {
@@ -114,4 +117,51 @@ describe('KStar host task-intent detection (layer 1)', () => {
  describe('explicit continuation routing', () => {
   it.each(['继续修复当前任务', '继续处理这个任务', '接着完成上面的任务', 'Continue the current task.'])('recognizes unambiguous continuation: %s', text => expect(isExplicitTaskContinuation(text)).toBe(true));
   it.each(['继续开发另一个系统', '换个话题，继续当前任务', '继续', '修复当前任务并创建新任务', '例如：继续处理这个任务', '“继续处理这个任务”', 'Continue the current task and start a new project'])('keeps ambiguity on model routing: %s', text => expect(isExplicitTaskContinuation(text)).toBe(false));
+});
+
+describe('closing-intent task close (user acceptance evidence)', () => {
+  let tmpDir: string;
+  let previousWorkspaceRoot: string | undefined;
+
+  beforeEach(() => {
+    vi.resetModules();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-kstar-close-intent-'));
+    previousWorkspaceRoot = process.env.COGSEED_WORKSPACE_ROOT;
+    process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  });
+
+  afterEach(() => {
+    if (previousWorkspaceRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+    else process.env.COGSEED_WORKSPACE_ROOT = previousWorkspaceRoot;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('closes the open task with the user closing message as acceptance evidence', async () => {
+    const control = await import('../../../../src/main/features/kstar/control-service');
+    const store = await import('../../../../src/main/features/kstar/requirement-store');
+    const intent = await import('../../../../src/main/features/kstar/task-intent');
+    const created = await control.executeKstarControl(
+      { userId: 'user-a', conversationId: 'cid-a', allowedToolNames: new Set(['kstar_control']) },
+      {
+        operation: 'upsert_state',
+        idempotencyKey: 'close-intent:create',
+        task: { operation: 'create', title: '整理周报' },
+        requirement: { operation: 'create', goalText: '整理本周周报' },
+      },
+    );
+    expect(created.ok).toBe(true);
+
+    await intent.closeOpenTaskFromClosingIntent('user-a', 'cid-a', '搞定了，谢谢', 'msg-close-1');
+
+    const requirement = await store.readKstarRequirement('user-a', String(created.requirementId));
+    expect(requirement?.status).toBe('waiting_review');
+    expect(requirement?.completionEvidence?.finalStatus).toBe('completed');
+    expect(requirement?.completionEvidence?.acceptanceEvidence?.[0]).toContain('搞定了，谢谢');
+    expect(requirement?.completionEvidence?.acceptanceEvidence?.[0]).toContain('msg-close-1');
+  });
+
+  it('does nothing when no task is open', async () => {
+    const intent = await import('../../../../src/main/features/kstar/task-intent');
+    await expect(intent.closeOpenTaskFromClosingIntent('user-a', 'cid-empty', '完成', 'msg-x')).resolves.toBeUndefined();
+  });
 });

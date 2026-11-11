@@ -220,6 +220,49 @@ describe('KStar Commander control service', () => {
       });
   });
 
+  it('strips an unevidenced completed claim and propagates the real close reason', async () => {
+    const seeded = await seedOpenControlState();
+    const service = await import('../../../../src/main/features/kstar/control-service');
+
+    const result = await service.executeKstarControl(hostContext(), {
+      operation: 'finish',
+      idempotencyKey: 'turn-a:finish-unevidenced',
+      result: {
+        finalStatus: 'completed',
+        finalText: 'Auto-closed after a quiet period (no further user input).',
+        producedFiles: [],
+        acceptanceEvidence: [],
+        closeReason: 'auto_close_quiet',
+      },
+    });
+
+    expect(result).toMatchObject({ ok: true, status: 'finished' });
+    const requirement = await seeded.store.readKstarRequirement('user-a', seeded.requirement.id);
+    expect(requirement?.completionEvidence?.finalStatus).toBeUndefined();
+    expect(requirement?.completionEvidence?.closeReason).toBe('auto_close_quiet');
+    await expect(seeded.store.readKstarTask('user-a', seeded.task.id))
+      .resolves.toMatchObject({ status: 'closing', closeReason: 'auto_close' });
+  });
+
+  it('keeps negative terminal states without acceptance evidence', async () => {
+    const seeded = await seedOpenControlState();
+    const service = await import('../../../../src/main/features/kstar/control-service');
+
+    await service.executeKstarControl(hostContext(), {
+      operation: 'finish',
+      idempotencyKey: 'turn-a:finish-failed',
+      result: {
+        finalStatus: 'failed',
+        finalText: 'Model call exhausted.',
+        producedFiles: [],
+        acceptanceEvidence: [],
+      },
+    });
+
+    await expect(seeded.store.readKstarRequirement('user-a', seeded.requirement.id))
+      .resolves.toMatchObject({ completionEvidence: { finalStatus: 'failed' } });
+  });
+
   it('records the close reason when a task is abandoned', async () => {
     const seeded = await seedOpenControlState();
     const service = await import('../../../../src/main/features/kstar/control-service');

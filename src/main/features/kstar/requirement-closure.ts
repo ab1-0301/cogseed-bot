@@ -80,6 +80,7 @@ function prmFromInferredReview(requirement: KstarRequirementRecord, result: Ksta
     ...(review.actionDelta ? { actionDelta: review.actionDelta } : {}),
     ...(review.resultDelta ? { resultDelta: review.resultDelta } : {}),
     evidenceRefs: normalizeCognitionSourceRefs(review.evidenceRefs),
+    source: 'completion_evidence',
   };
 }
 
@@ -127,6 +128,7 @@ function prmFromFeedback(requirement: KstarRequirementRecord, input: CloseKstarR
       reason: feedback || 'The user confirmed that the requirement met the expected result.',
       confidence: 1,
       evidenceRefs: refs,
+      source: 'user_feedback',
     };
   }
   if (verdict === 'partial') {
@@ -143,6 +145,7 @@ function prmFromFeedback(requirement: KstarRequirementRecord, input: CloseKstarR
       reason: feedback || 'The user confirmed that the requirement was only partially satisfied.',
       confidence: 1,
       evidenceRefs: refs,
+      source: 'user_feedback',
     };
   }
   if (verdict === 'not_met') {
@@ -159,6 +162,7 @@ function prmFromFeedback(requirement: KstarRequirementRecord, input: CloseKstarR
       reason: feedback || 'The user confirmed that the requirement did not meet the expected result.',
       confidence: 1,
       evidenceRefs: refs,
+      source: 'user_feedback',
     };
   }
   const scores = { accuracy: 0.5, completeness: 0.5, usefulness: 0.5, clarity: 0.5 };
@@ -174,6 +178,7 @@ function prmFromFeedback(requirement: KstarRequirementRecord, input: CloseKstarR
     reason: feedback || 'No explicit reusable requirement outcome was confirmed.',
     confidence: 0,
     evidenceRefs: refs,
+    source: 'user_feedback',
   };
 }
 
@@ -207,6 +212,8 @@ export async function closeKstarRequirement(
     && requirement.prmReview
     && requirement.aar
     && hasRequirementLearningSignal(requirement.prmReview)
+    // 用户判定是验收权威（R04）：可覆盖证据推断的收口；用户判定之间保持幂等。
+    && (!input.userFeedback || requirement.prmReview.source === 'user_feedback')
   ) return requirement;
   const prmReview = input.userFeedback
     ? prmFromFeedback(requirement, input)

@@ -73,6 +73,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
       'Declare the KStar tracking decision for the current user message, as the first thing you do — the decision itself happens in your own thinking.',
       'Call action "open" (with a one-line goal) when the message starts a NEW governed task: research, reports, code changes, durable deliverables.',
       'Call action "finish" (with a short reason) when the message shows the open tracked task is done or abandoned.',
+      'For "finish", cite acceptance evidence in "evidence": produced file paths, checks that passed, or the user\'s explicit confirmation. Without evidence the task closes as UNVERIFIED (not completed) and awaits user review.',
       'Do NOT call it to CONTINUE an open task (just do the work), and not for greetings, quick questions or small talk.',
       'Opening a new task automatically supersedes any older open one. The result reports the task/requirement/projection ids and the projected asset titles for this same turn.',
     ].join(' '),
@@ -91,6 +92,11 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
         reason: {
           type: 'string',
           description: 'Required for "finish". Why the tracked task is done or abandoned.',
+        },
+        evidence: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'For "finish": acceptance evidence — produced file paths, checks that passed, or the user\'s explicit confirmation. Empty means the close is unverified.',
         },
       },
       required: ['action'],
@@ -124,7 +130,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
                 operation: 'finish',
                 idempotencyKey: `kstar-task-${cid}:${messageKey}:supersede`,
                 result: {
-                  finalStatus: 'completed',
+                  finalStatus: 'cancelled',
                   finalText: goal,
                   producedFiles: [],
                   acceptanceEvidence: [],
@@ -193,6 +199,11 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
         if (!reason) {
           return { content: '[E_KSTAR_TASK_INVALID] "finish" requires a short reason.', isError: true };
         }
+        const evidence = (Array.isArray(raw?.evidence) ? raw.evidence : [])
+          .map((row: unknown) => String(row ?? '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .slice(0, 24)
+          .map((row: string) => row.slice(0, 1_000));
         const open = await openRequirementOf(uid, cid);
         if (!open) {
           return {
@@ -204,11 +215,12 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           operation: 'finish',
           idempotencyKey: `kstar-task-${cid}:${messageKey}:finish`,
           result: {
-            finalStatus: 'completed',
+            // 无验收依据不带 completed 断言：收口记 unknown，等用户评审（R04）。
+            ...(evidence.length ? { finalStatus: 'completed' as const } : {}),
             finalText: reason,
             producedFiles: [],
-            acceptanceEvidence: [],
-            closeReason: 'user_complete',
+            acceptanceEvidence: evidence,
+            closeReason: 'model_finish',
           },
         });
         if (finished.ok !== true) {
@@ -229,7 +241,11 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
             ok: true,
             action: 'finish',
             requirement_id: open.requirementId,
-            close_reason: 'user_complete',
+            close_reason: 'model_finish',
+            acceptance: evidence.length ? 'evidence_recorded' : 'unverified_pending_review',
+            ...(evidence.length ? {} : {
+              note: 'No acceptance evidence was provided, so the task is NOT marked completed; it awaits user review.',
+            }),
           }),
         };
       } catch (error) {

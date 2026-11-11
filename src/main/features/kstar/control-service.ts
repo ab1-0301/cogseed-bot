@@ -607,10 +607,23 @@ async function finish(
   const { task, requirement } = await currentRecords(context, state);
   if (!task || !requirement) throw new ControlInputError('an active Task and Requirement are required');
   const now = nowIso();
+  const producedFiles = result?.producedFiles || [];
+  const acceptanceEvidence = result?.acceptanceEvidence || [];
+  // R04/C2：completed 是验收断言，没有验收依据只能记 unknown（unknown≠成功）；
+  // 负向终态（failed/cancelled/timed_out）是确定拒绝，不需要证据。
+  const finalStatus = result?.finalStatus === 'completed' && producedFiles.length === 0 && acceptanceEvidence.length === 0
+    ? undefined
+    : result?.finalStatus;
+  if (result?.finalStatus === 'completed' && !finalStatus) {
+    log.info('kstar.finish completed claim without acceptance basis recorded as unknown', {
+      cid: maskId(context.conversationId),
+      requirement: maskId(requirement.id),
+    });
+  }
   const completionEvidence: KstarCompletionEvidence = {
-    producedFiles: result?.producedFiles || [],
-    acceptanceEvidence: result?.acceptanceEvidence || [],
-    ...(result?.finalStatus ? { finalStatus: result.finalStatus } : {}),
+    producedFiles,
+    acceptanceEvidence,
+    ...(finalStatus ? { finalStatus } : {}),
     ...(result?.finalText ? { finalText: result.finalText } : {}),
     ...(result?.closeReason ? { closeReason: result.closeReason } : {}),
   };
@@ -623,7 +636,11 @@ async function finish(
   await replaceKstarTask(context.userId, {
     ...task,
     status: 'closing',
-    closeReason: 'user_complete',
+    // 任务级 closeReason 是枚举；自由文本原因留在 completionEvidence。
+    closeReason: result?.closeReason === 'auto_close_quiet' ? 'auto_close'
+      : result?.closeReason === 'model_finish' ? 'model_finish'
+      : result?.closeReason === 'user moved to a new task' ? 'topic_switch'
+      : 'user_complete',
     updatedAt: now,
   });
   state = {

@@ -57,6 +57,8 @@ export interface KstarRequirementPrmReview {
   actionDelta?: ActionDeltaDetail;
   resultDelta?: ResultDeltaDetail;
   evidenceRefs: CognitionSourceRef[];
+  /** 评审来源：用户判定优先于证据推断（R04）；存量记录可能缺失。 */
+  source?: 'user_feedback' | 'completion_evidence';
 }
 
 export interface KstarTaskRecord extends KstarJsonRecord {
@@ -67,7 +69,7 @@ export interface KstarTaskRecord extends KstarJsonRecord {
   status: KstarTaskPhase;
   requirementIds: string[];
   currentRequirementId?: string;
-  closeReason?: 'user_complete' | 'topic_switch' | 'aborted';
+  closeReason?: 'user_complete' | 'topic_switch' | 'aborted' | 'auto_close' | 'model_finish';
   aggregateReviewId?: string;
   candidateRunId?: string;
   /** Durable bridge to the CogSeed backend task, when this requirement uses it. */

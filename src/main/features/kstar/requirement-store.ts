@@ -179,7 +179,7 @@ function validateTask(userId: string, raw: Record<string, unknown>): KstarTaskRe
     !Array.isArray(raw.requirementIds) || raw.requirementIds.some((item) => typeof item !== 'string' || !safeId(item)) ||
     (raw.workspaceId !== undefined && (typeof raw.workspaceId !== 'string' || !safeId(raw.workspaceId))) ||
     (raw.currentRequirementId !== undefined && (typeof raw.currentRequirementId !== 'string' || !safeId(raw.currentRequirementId))) ||
-    (raw.closeReason !== undefined && !['user_complete', 'topic_switch', 'aborted'].includes(String(raw.closeReason))) ||
+    (raw.closeReason !== undefined && !['user_complete', 'topic_switch', 'aborted', 'auto_close', 'model_finish'].includes(String(raw.closeReason))) ||
     (raw.aggregateReviewId !== undefined && typeof raw.aggregateReviewId !== 'string') ||
     (raw.candidateRunId !== undefined && typeof raw.candidateRunId !== 'string') ||
     (raw.cogseedTaskId !== undefined && (typeof raw.cogseedTaskId !== 'string' || !safeId(raw.cogseedTaskId))) ||

@@ -549,6 +549,22 @@ export async function confirmKstarReview(
     if (!current) throw new Error('kstar review not found');
     const review = await saveKstarReview(userId, episode, confirmationReviewInput(episode, current, input));
     const result = await reconcileKstarExtraction(userId, episode, review);
+    // 用户判定是需求验收的权威来源（R04）：回写需求收口。skip 不算判定，
+    // 不能拿它抹掉已有推断；收口失败只降级，不影响已落盘的评审终态。
+    if (episode.requirementId && input.verdict !== 'skip') {
+      try {
+        const { closeKstarRequirement } = await import('./requirement-closure');
+        const feedbackText = input.reason || input.actualResult;
+        await closeKstarRequirement(userId, {
+          requirementId: episode.requirementId,
+          userFeedback: { verdict: input.verdict, ...(feedbackText ? { text: feedbackText } : {}) },
+        });
+      } catch (error) {
+        log.warn('kstar requirement verdict closure degraded', {
+          userId, episodeId: episode.id, error: (error as Error).message,
+        });
+      }
+    }
     // review 已落终态 → 改进分析链路放到后台继续（判断 8：同步落账、异步
     // 加工）。用户确认的响应不等模型分析；链路失败只记日志，终态已持久化。
     void continueImprovementAnalysisAfterConfirm(userId, episode, review, input.verdict).catch((error) => {
@@ -1108,7 +1124,7 @@ export async function runAutoClose(
         operation: 'finish',
         idempotencyKey: `auto-close-${conversationId}-${state.currentRequirementId}`,
         result: {
-          finalStatus: 'completed',
+          // 静默期不是验收：不带终态断言，收口记 unknown 等用户评审（R04）。
           finalText: 'Auto-closed after a quiet period (no further user input).',
           producedFiles: [],
           acceptanceEvidence: [],

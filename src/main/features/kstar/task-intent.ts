@@ -6,11 +6,13 @@ import { createLogger } from '../../logger';
  * must not rely on the user phrasing requests as "formal tasks": ordinary
  * user wording like "审查一下 X" must still surface a routing hint.
  *
- * This is DETERMINISTIC and advisory only: it never writes KStar state and
- * never blocks anything. It detects task-shaped user messages (goal +
- * deliverable/action signal, not greeting/thanks/status/trivia) so the
- * host can nudge the Commander to consider KStar tracking instead of
- * silently skipping it (the observed default).
+ * This is DETERMINISTIC and advisory only: detection never writes KStar
+ * state and never blocks anything. It detects task-shaped user messages
+ * (goal + deliverable/action signal, not greeting/thanks/status/trivia) so
+ * the host can nudge the Commander to consider KStar tracking instead of
+ * silently skipping it (the observed default). The one deterministic write
+ * is closeOpenTaskFromClosingIntent: the user's own closing words are the
+ * acceptance evidence, executed through the unified control entry.
  */
 
 const log = createLogger('kstar.task-intent');
@@ -177,4 +179,44 @@ export function isExplicitTaskContinuation(text: string | undefined): boolean {
   const value = String(text || '').trim();
   return /^(?:请)?(?:继续|接着)(?:处理|修复|完成|执行)?(?:当前|这个|上面的?)任务[。.!！]?$/u.test(value)
     || /^continue (?:the )?current task[.!]?$/i.test(value);
+}
+
+/** 确定性收尾：用户自己的结束语就是验收依据（R04 验收由用户定），原文带
+ *  消息 id 记入 acceptanceEvidence，走统一 finish 入口；无开放任务则无操作。 */
+export async function closeOpenTaskFromClosingIntent(
+  uid: string,
+  cid: string,
+  messageText: string | undefined,
+  sourceMessageId: string | undefined,
+  workspaceId?: string,
+): Promise<void> {
+  const { readKstarTaskLifecycle } = await import('./lifecycle-adapter');
+  const lifecycle = await readKstarTaskLifecycle(uid, cid);
+  const openRequirement = lifecycle.requirement && lifecycle.requirement.status === 'open'
+    ? lifecycle.requirement
+    : undefined;
+  if (!openRequirement) return;
+  const { executeKstarControl } = await import('./control-service');
+  const excerpt = String(messageText || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  await executeKstarControl(
+    {
+      userId: uid,
+      conversationId: cid,
+      ...(sourceMessageId ? { sourceMessageId } : {}),
+      ...(workspaceId ? { workspaceId } : {}),
+      allowedToolNames: new Set(['kstar_control']),
+    },
+    {
+      operation: 'finish',
+      idempotencyKey: `host-close-${cid}-${sourceMessageId || Date.now()}`,
+      result: {
+        finalStatus: 'completed',
+        finalText: String(messageText || '').slice(0, 4_000),
+        producedFiles: [],
+        acceptanceEvidence: [`用户收尾消息${sourceMessageId ? `（${sourceMessageId}）` : ''}：${excerpt}`],
+        closeReason: 'user_complete',
+      },
+    },
+  );
+  log.info('kstar closing intent closed open task', { requirementId: openRequirement.id });
 }

@@ -11914,38 +11914,8 @@ async function hostApplyDeterministicRouting(
     // swallowed as small talk, and before the model judgement so a misjudged
     // "new task" cannot be created for a closing message.
     try {
-      const { readKstarTaskLifecycle } = await import('../kstar/lifecycle-adapter');
-      const lifecycle = await readKstarTaskLifecycle(uid, cid);
-      const openRequirement = lifecycle.requirement && lifecycle.requirement.status === 'open'
-        ? { requirementId: lifecycle.requirement.id, goalText: lifecycle.requirement.goalText }
-        : undefined;
-      if (openRequirement) {
-        const { executeKstarControl } = await import('../kstar/control-service');
-        await executeKstarControl(
-          {
-            userId: uid,
-            conversationId: cid,
-            ...(sourceMessageId ? { sourceMessageId } : {}),
-            ...(workspaceId ? { workspaceId } : {}),
-            allowedToolNames: new Set(['kstar_control']),
-          },
-          {
-            operation: 'finish',
-            idempotencyKey: `host-close-${cid}-${sourceMessageId || Date.now()}`,
-            result: {
-              finalStatus: 'completed',
-              finalText: String(messageText || '').slice(0, 4_000),
-              producedFiles: [],
-              acceptanceEvidence: [],
-              closeReason: 'user_complete',
-            },
-          },
-        );
-        log.info('kstar closing intent closed open task', {
-          cid: maskId(cid),
-          requirementId: openRequirement.requirementId,
-        });
-      }
+      const { closeOpenTaskFromClosingIntent } = await import('../kstar/task-intent');
+      await closeOpenTaskFromClosingIntent(uid, cid, messageText, sourceMessageId, workspaceId);
     } catch (error) {
       log.warn(`kstar closing intent degraded cid=${cid}: ${(error as Error).message}`);
     }
