@@ -119,6 +119,26 @@ describe('KStar host task-intent detection (layer 1)', () => {
   it.each(['继续开发另一个系统', '换个话题，继续当前任务', '继续', '修复当前任务并创建新任务', '例如：继续处理这个任务', '“继续处理这个任务”', 'Continue the current task and start a new project'])('keeps ambiguity on model routing: %s', text => expect(isExplicitTaskContinuation(text)).toBe(false));
 });
 
+describe('interrogative research requests over documents', () => {
+  it('detects the real mid-conversation research request', () => {
+    const message = '这个应该改造然后下线了，你看过opensource目录下的实施权威文件吗，里面有核心思想，你看下';
+    expect(detectTaskIntent(message).isTask).toBe(true);
+    expect(taskIntentHint(message)).toContain('Host routing note');
+    expect(taskIntentHint(message)).toContain('kstar_task');
+  });
+
+  it('detects document lookups phrased as questions', () => {
+    expect(detectTaskIntent('你看过 opensource 目录下的实施权威文件吗').isTask).toBe(true);
+    expect(detectTaskIntent('你看下这份文档，总结一下要点').isTask).toBe(true);
+    expect(detectTaskIntent('帮我读一下这份报告，给个结论').isTask).toBe(true);
+  });
+
+  it('keeps non-document lookups out of task routing', () => {
+    expect(detectTaskIntent('看一下今天天气怎么样').isTask).toBe(false);
+    expect(detectTaskIntent('我看过这部电影了').isTask).toBe(false);
+  });
+});
+
 describe('closing-intent task close (user acceptance evidence)', () => {
   let tmpDir: string;
   let previousWorkspaceRoot: string | undefined;

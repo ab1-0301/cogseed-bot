@@ -37,6 +37,19 @@ const TASK_SIGNALS = [
   /(report|review|analy|fix|implement|build|create|write|design|refactor|optimize|migrate|deploy|test|verify|investigat|debug|summar|draft|prepare|audit|evaluate|research|plan|document)/i,
 ];
 
+/** 文档型研究请求：问句形态（「你看过…文件吗」「你看下这份文档」）同样是有
+ *  交付物的任务——读完给结论。名词必须落在文件/文档类上，避免「看一下天气」
+ *  这类随口问答被误当任务。 */
+const RESEARCH_SIGNALS = [
+  /(看|读|查|翻)(过|一下|下|一遍)?[^。！？\n]{0,40}(文件|文档|资料|目录|材料|报告|规范|说明|方案|文章)/,
+  /(文件|文档|资料|目录|材料|报告|规范|说明|方案|文章)[^。！？\n]{0,20}(里|中)[^。！？\n]{0,20}(核心|要点|重点|结论|思想|思路|内容|怎么)/,
+  /(read|look at|check|review|go through)[^.!?\n]{0,40}(file|document|doc|folder|material|report|spec|article)/i,
+];
+
+function hasTaskSignal(text: string): boolean {
+  return TASK_SIGNALS.some((pattern) => pattern.test(text)) || RESEARCH_SIGNALS.some((pattern) => pattern.test(text));
+}
+
 /** Closing intent: the user says the open task is DONE. Deterministic and
  *  checked BEFORE the trivial filter so "完成/搞定/结束" closes the open
  *  task via the finish path (requirement precipitation runs) instead of
@@ -77,7 +90,7 @@ export function isObviouslyTrivial(text: string | undefined): boolean {
   // "分析一下竞品的进度报告怎么写"). A message carrying a goal verb or a
   // deliverable noun is never OBVIOUSLY trivial: one extra judge round trip
   // is cheap, silently dropping the task's governance is not.
-  return !TASK_SIGNALS.some((pattern) => pattern.test(trimmed));
+  return !hasTaskSignal(trimmed);
 }
 
 /** Closed set of yes/no acknowledgements. Trailing particles (了/吧/呀) and
@@ -145,8 +158,7 @@ export function isAnswerLikeConfirmation(text: string | undefined): boolean {
 export function detectTaskIntent(text: string | undefined): TaskIntentResult {
   const trimmed = String(text || '').replace(/\s+/g, ' ').trim();
   if (isObviouslyTrivial(trimmed)) return { isTask: false };
-  const signal = TASK_SIGNALS.find((pattern) => pattern.test(trimmed));
-  if (!signal) return { isTask: false };
+  if (!hasTaskSignal(trimmed)) return { isTask: false };
   if (trimmed.length < MIN_TASK_TEXT) return { isTask: false };
   return { isTask: true, reason: 'task signal detected' };
 }

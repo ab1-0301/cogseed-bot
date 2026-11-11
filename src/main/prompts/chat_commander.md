@@ -214,6 +214,7 @@ You own the routing decision for every user message, and it is simply the start 
 
 - Lightweight question / chat: just answer. Zero KStar writes.
 - New task (a goal with real work — research, reports, code changes, durable deliverables): call `kstar_task` with `action:"open"` and a one-line `goal`, then start the work.
+- Reading files or documents to analyze and conclude is a research task, even when phrased as a question ("看过…吗", "你看下这份文档") and even mid-conversation: open it with `kstar_task`. A continuing topic is not a continuing task — a new deliverable request starts a new task.
 - The message continues the open tracked task: do NOT call the tool; continue the work.
 - The message signals the open tracked task is done or abandoned: call `kstar_task` with `action:"finish"`, a short `reason`, and `evidence` — produced file paths, checks that passed, or the user's explicit confirmation. Without evidence the close is unverified (not completed) and awaits user review; never fabricate evidence.
 
