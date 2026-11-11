@@ -1694,27 +1694,66 @@ export class Session {
     if (!state?.completedWork.length) return "";
     const objectiveTurnId = state.executionPlan?.objectiveTurnId ?? activeTurnId;
     const relevant = state.completedWork.filter((entry) => entry.turnId >= objectiveTurnId);
-    if (!relevant.length) return "";
+    const previous = state.completedWork.filter(
+      (entry) => entry.turnId < objectiveTurnId && entry.status === "succeeded",
+    );
+    if (!relevant.length && !previous.length) return "";
     const lines = [
       "[Completed work ledger — deterministic host state, not a summary]",
-      "These calls already ran for the current objective. Do not repeat an exact successful call merely to regain compacted context; use its result ref, a narrow read, or the recorded outcome. A later file change or explicit verification need may justify a repeat.",
+      "These calls already ran. Do not repeat an exact successful call merely to regain compacted context; use its result ref, a narrow read, or the recorded outcome. A later file change or explicit verification need may justify a repeat.",
+      "Host-recorded facts override prose: calls issued in one assistant step ran as a batch; UI card order is not execution order. A recorded result is not fabricated just because its raw output is no longer visible.",
     ];
-    const selected: string[] = [];
+    const repeatCounts = new Map<string, number>();
+    for (const entry of state.completedWork) {
+      const key = completedWorkRepeatKey(entry);
+      repeatCounts.set(key, (repeatCounts.get(key) ?? 0) + (entry.repeatCount ?? 1));
+    }
+    const firstPriorByKey = new Map<string, CompletedWorkEntry>();
+    for (const entry of previous) {
+      const key = completedWorkRepeatKey(entry);
+      if (!firstPriorByKey.has(key)) firstPriorByKey.set(key, entry);
+    }
     let chars = lines.join("\n").length;
-    for (const entry of relevant.slice(-COMPLETED_WORK_MODEL_MAX_ENTRIES).reverse()) {
-      const repeat = (entry.repeatCount ?? 1) > 1 ? ` x${entry.repeatCount}` : "";
+    const render = (entry: CompletedWorkEntry, prior: boolean): string => {
+      const key = completedWorkRepeatKey(entry);
+      const count = repeatCounts.get(key) ?? 1;
+      const repeat = count > 1 ? ` x${count}` : "";
+      const priorOfEntry = firstPriorByKey.get(key);
+      const repeatNote = !prior && priorOfEntry && priorOfEntry.id !== entry.id
+        ? ` (same call ran in #${priorOfEntry.id}, prior turn ${priorOfEntry.turnId})`
+        : "";
       const result = [
         entry.resultRef ? `ref=${entry.resultRef}` : "",
         entry.resultSummary ? entry.resultSummary : "",
       ].filter(Boolean).join("; ");
-      const line = `#${entry.id} [${entry.status}${repeat}] ${entry.tool} ${entry.inputSummary}`
+      return `#${entry.id} [${entry.status}${repeat}${prior ? `, prior turn ${entry.turnId}` : ""}] ${entry.tool} ${entry.inputSummary}`
+        + repeatNote
         + (result ? ` -> ${result}` : "");
+    };
+    const currentLines: string[] = [];
+    for (const entry of relevant.slice(-COMPLETED_WORK_MODEL_MAX_ENTRIES).reverse()) {
+      const line = render(entry, false);
       if (chars + line.length + 1 > COMPLETED_WORK_MODEL_MAX_CHARS) break;
-      selected.push(line);
+      currentLines.push(line);
       chars += line.length + 1;
     }
-    if (!selected.length) return "";
-    lines.push(...selected.reverse());
+    const priorHeading = "Previous-turn work (same conversation; reuse instead of repeating):";
+    const priorLines: string[] = [];
+    const priorLimit = Math.min(8, COMPLETED_WORK_MODEL_MAX_ENTRIES - currentLines.length);
+    if (priorLimit > 0 && previous.length) {
+      chars += priorHeading.length + 1;
+      for (const entry of previous.slice(-priorLimit).reverse()) {
+        if (currentLines.length + priorLines.length >= COMPLETED_WORK_MODEL_MAX_ENTRIES) break;
+        const line = render(entry, true);
+        if (chars + line.length + 1 > COMPLETED_WORK_MODEL_MAX_CHARS) break;
+        priorLines.push(line);
+        chars += line.length + 1;
+      }
+      if (!priorLines.length) chars -= priorHeading.length + 1;
+    }
+    if (!currentLines.length && !priorLines.length) return "";
+    lines.push(...currentLines);
+    if (priorLines.length) lines.push(priorHeading, ...priorLines);
     return lines.join("\n");
   }
 
@@ -2180,6 +2219,10 @@ function boundedSingleLine(raw: unknown, maxChars: number): string | undefined {
   const text = raw.replace(/\s+/g, " ").trim();
   if (!text) return undefined;
   return text.length <= maxChars ? text : `${text.slice(0, Math.max(0, maxChars - 3))}...`;
+}
+
+function completedWorkRepeatKey(entry: Pick<CompletedWorkEntry, "tool" | "inputDigest" | "status">): string {
+  return `${entry.tool}\u0000${entry.inputDigest}\u0000${entry.status}`;
 }
 
 function latestCompletedWorkId(entries: CompletedWorkEntry[]): number {

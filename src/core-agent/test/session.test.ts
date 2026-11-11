@@ -1127,6 +1127,33 @@ describe("Session execution plan anchor", () => {
     expect(JSON.stringify(session.getMessages())).not.toContain("Completed work ledger");
   });
 
+  it("shows prior-turn successful work and marks exact cross-turn repeats", () => {
+    const session = new Session();
+    session.beginUserTurn([{ type: "text", text: "Read the source document" }]);
+    session.recordCompletedWork({
+      tool: "read_file",
+      inputDigest: "read:doc",
+      inputSummary: '{"path":"/tmp/doc.md"}',
+      status: "succeeded",
+      resultSummary: "doc body",
+    });
+    session.beginUserTurn([{ type: "text", text: "Answer from that document" }]);
+    session.recordCompletedWork({
+      tool: "read_file",
+      inputDigest: "read:doc",
+      inputSummary: '{"path":"/tmp/doc.md"}',
+      status: "succeeded",
+      resultSummary: "doc body again",
+    });
+
+    const view = JSON.stringify(session.getMessagesForModel());
+    expect(view).toContain("Host-recorded facts override prose");
+    expect(view).toContain("Previous-turn work");
+    expect(view).toContain("prior turn 1");
+    expect(view).toContain("same call ran in #1, prior turn 1");
+    expect(view).toContain("x2");
+  });
+
   it("bounds the sidecar ledger and its model projection independently", () => {
     const session = new Session();
     session.beginUserTurn([{ type: "text", text: "Run a long bounded investigation" }]);
