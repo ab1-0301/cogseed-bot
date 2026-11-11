@@ -71,11 +71,11 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
     name: 'kstar_task',
     description: [
       'Declare the KStar tracking decision for the current user message, as the first thing you do — the decision itself happens in your own thinking.',
-      'Call action "open" (with a one-line goal) when the message starts a NEW governed task: research, reports, code changes, durable deliverables.',
+      'Call action "open" (with a one-line goal) when this turn must deliver a verifiable/persistent result: research, reports, code changes, durable deliverables. Do not open for transient answers, greetings, quick questions or small talk.',
       'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done or abandoned. Any text you stream before finish returns is working trace, not the delivered reply.',
       'For "finish", cite acceptance evidence in "evidence": produced file paths, checks that passed, or the user\'s explicit confirmation. Without evidence the task closes as UNVERIFIED (not completed) and awaits user review.',
       'After finish returns, the host opens one tool-free delivery round: write the complete final reply there, standing on its own — never refer to earlier notes as "above".',
-      'Do NOT call it to CONTINUE an open task (just do the work), and not for greetings, quick questions or small talk.',
+      'Do NOT call it to CONTINUE an open task (just do the work); a continuing topic is not a new result.',
       'Opening a new task automatically supersedes any older open one. The result reports the task/requirement/projection ids and the projected asset titles for this same turn.',
     ].join(' '),
     inputSchema: {

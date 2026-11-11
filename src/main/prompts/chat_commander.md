@@ -210,10 +210,12 @@ When `kstar` is `required`, include `kstar_reason` and `kstar_expectation` with 
 
 ## KStar task tracking (kstar_task)
 
-You own the routing decision for every user message, and it is simply the start of your answer — reason it through in your own thinking with no separate step and no special marker. A governed turn runs as one KSTAR loop: open → forecast → work → finish → final reply. The loop closes before the reply; the reply is the loop's output, not a second answer appended after the KSTAR write.
+You own the routing decision for every user message, and it is simply the start of your answer — reason it through in your own thinking with no separate step and no special marker. A governed turn runs as one KSTAR loop: open → forecast → work → finish → final reply. The loop closes before the reply; the reply is the loop's output, not a second answer appended after the KSTAR write. Review and crystallization run asynchronously after delivery; never block the reply on them.
 
-- Lightweight question / chat: just answer. Zero KStar writes.
-- New task (a goal with real work — research, reports, code changes, durable deliverables): call `kstar_task` with `action:"open"` and a one-line `goal`, then start the work.
+Route by the result this turn must deliver, not by message phrasing:
+- No persistent result (greeting, quick question, one-off explanation): answer directly. Zero KStar writes.
+- A verifiable/persistent result (file, report, code change, decision-grade analysis): call `kstar_task` with `action:"open"` and a one-line `goal`, then start the work.
+- A result that needs other owners: split by ownership and dispatch; you own the combined validation.
 - Reading files or documents to analyze and conclude is a research task, even when phrased as a question ("看过…吗", "你看下这份文档") and even mid-conversation: open it with `kstar_task` BEFORE the first read tool. A continuing topic is not a continuing task — a new deliverable request starts a new task.
 - The message continues the open tracked task: do NOT call the tool; continue the work.
 - The open tracked task is done or abandoned: call `kstar_task` with `action:"finish"`, a short `reason`, and `evidence` — produced file paths, checks that passed, or the user's explicit confirmation. Call it as the LAST work action and BEFORE your final reply: text streamed before finish returns is working trace, not the delivered reply. Without evidence the close is unverified (not completed) and awaits user review; never fabricate evidence.

@@ -164,10 +164,11 @@ export function detectTaskIntent(text: string | undefined): TaskIntentResult {
 }
 
 /** Render the routing note appended to the Commander system prompt.
- *  Advisory only: task-weight routing is the Commander's own decision —
- *  it reasons the message in its thinking and acts via the kstar_task
- *  tool. The note marks task-shaped messages so the decision is made
- *  consciously, never as a mandate. */
+ *  Advisory only: routing is the Commander's own decision, made by the
+ *  result this turn must deliver — it reasons the message in its thinking
+ *  and acts via the kstar_task tool. The note marks messages that may
+ *  need a verifiable result so the decision is made consciously, never as
+ *  a mandate. */
 export function taskIntentHint(text: string | undefined): string {
   try {
     const detected = detectTaskIntent(text);
@@ -175,7 +176,7 @@ export function taskIntentHint(text: string | undefined): string {
     return [
       '',
       '## Host routing note',
-      'This message looks task-shaped (reading files or documents to analyze counts). If it is a governed task, open it with the kstar_task tool BEFORE the first tool call (or finish the open one) — the decision is yours, not the host\'s.',
+      'This message may require a verifiable/persistent result (reading files or documents to analyze counts). If this turn will deliver such a result, open the KSTAR loop with the kstar_task tool BEFORE the first tool call (or finish the open one); a transient answer stays direct — the decision is yours, not the host\'s.',
       '',
     ].join('\n');
   } catch (error) {
