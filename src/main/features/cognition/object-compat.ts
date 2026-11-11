@@ -12,9 +12,10 @@ import * as path from 'node:path';
 
 import { userSkillsDir } from '../../paths';
 import { parseSkillFrontmatter } from '../skills';
-import type { CognitionObject } from '../cognition_kernel/object-model';
+import type { CognitionObject, CognitionStoreDocument } from '../cognition_kernel/object-model';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import type { RecallAbilityAssetRecord } from '../recall/candidate-service';
+import type { OntologyRecord } from './ontology/model';
 
 const EXPLICIT_META_KEYS = new Set([
   'schemaVersion', 'ownerId', 'id', 'type', 'title', 'statement', 'scope', 'status',
@@ -200,14 +201,15 @@ export interface KnowledgeTarget {
   recordId?: string;
 }
 
+type NonModuleOntologyRecord = Exclude<OntologyRecord, { kind: 'module' }>;
+
 /** 对象可能同时关联断言与共享规则；优先给正文最完整的共享规则。 */
-function primaryOntologyTarget(
-  userId: string,
+export function primaryOntologyRecord(
+  doc: CognitionStoreDocument,
   object: CognitionObject,
-): { moduleId: string; recordId: string } | undefined {
-  const doc = loadCognitionStoreSync(userId);
+): NonModuleOntologyRecord | undefined {
   const refs = Array.isArray(object.ontologyRefs) ? object.ontologyRefs : [];
-  const candidates = refs.flatMap((ref) => {
+  const candidates: Array<{ ref: Record<string, unknown>; record: NonModuleOntologyRecord }> = refs.flatMap((ref) => {
     const recordId = ref && typeof ref === 'object' ? ref.recordId : undefined;
     const record = typeof recordId === 'string' ? doc.ontology?.records[recordId] : undefined;
     return record && record.kind !== 'module' ? [{ ref, record }] : [];
@@ -215,7 +217,7 @@ function primaryOntologyTarget(
   const preferred = candidates.find(({ ref, record }) => record.kind === 'rule' && ref.sharedBody === true)
     ?? candidates.find(({ record }) => record.kind === 'rule')
     ?? candidates[0];
-  return preferred ? { moduleId: String(preferred.record.moduleId), recordId: preferred.record.id } : undefined;
+  return preferred?.record;
 }
 
 /** 旧引用 id / 技能 id → 两家落点，供引用卡点击与深链归一。 */
@@ -223,7 +225,8 @@ export function resolveKnowledgeTarget(userId: string, id: string): KnowledgeTar
   const doc = loadCognitionStoreSync(userId);
   const object = doc.objects?.[id];
   if (object) {
-    const target = primaryOntologyTarget(userId, object);
+    const record = primaryOntologyRecord(doc, object);
+    const target = record ? { moduleId: String(record.moduleId), recordId: record.id } : undefined;
     return { home: 'ontology', id, ...(object.title ? { title: object.title } : {}), ...(target ?? {}) };
   }
   const alias = findSkillAlias(userId, id);

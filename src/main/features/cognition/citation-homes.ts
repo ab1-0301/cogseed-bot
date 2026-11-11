@@ -8,7 +8,7 @@
 import * as fs from 'node:fs';
 
 import { cognitionStorePath, loadCognitionStoreSync } from '../cognition_kernel/store';
-import { findSkillAlias } from './object-compat';
+import { findSkillAlias, primaryOntologyRecord } from './object-compat';
 
 export interface CitationHomeInfo {
   home: 'ontology' | 'skill';
@@ -38,10 +38,14 @@ export function resolveCitationHome(userId: string, assetId: string): CitationHo
   }
   const object = doc.objects?.[assetId];
   if (object) {
+    // 归位后的对象可能以规则记录出现在本体模块里；引用标签跟随实际落点，
+    // 不能再用对象旧 kind 把规则显示成陈述。
+    const record = primaryOntologyRecord(doc, object);
+    const kind = record?.kind === 'rule' || (!record && object.kind === 'rule') ? 'rule' : 'assertion';
     return {
       home: 'ontology',
-      homeLabel: kindLabel(String(object.kind || '')),
-      homeKind: object.kind,
+      homeLabel: kindLabel(kind),
+      homeKind: kind,
       homeId: assetId,
       ...(object.title ? { title: String(object.title) } : {}),
     };
