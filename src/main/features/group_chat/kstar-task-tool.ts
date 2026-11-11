@@ -191,7 +191,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
               requirement_id: requirementId,
               ...(projectionId ? { projection_id: projectionId, projection_status: projectionStatus } : {}),
               ...(titles.length ? { projected_assets: titles } : {}),
-              note: 'Task tracked. The projected assets apply from the next turn; titles above are for your awareness now.',
+              note: 'Task tracked. The projected assets apply from the next turn; titles above are for your awareness now. Before your first real action, call kstar_forecast once to freeze what you expect (actions, tools, expected result, acceptance signals) — the host compares the actual steps against it.',
             }),
           };
         }
