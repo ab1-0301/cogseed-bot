@@ -21,8 +21,7 @@ const READ_TOOL_PATTERN = /(?:^|_)(?:read|list|search|stat|get|query|preview|ins
 export type KstarSkipAuditSignal =
   | 'write_tool'
   | 'produced_files'
-  | 'multi_step_task'
-  | 'long_deliverable';
+  | 'multi_step_task';
 
 export interface KstarSkipToolSignals {
   toolCalls: number;
@@ -102,9 +101,6 @@ export function detectSkippedKstarWork(input: {
   if (writeTools.length) signals.push('write_tool');
   if (input.producedFiles.length) signals.push('produced_files');
   if (input.taskShaped && input.toolCalls >= 2) signals.push('multi_step_task');
-  if (input.taskShaped && input.toolCalls >= 1 && input.finalTextChars >= 1200) {
-    signals.push('long_deliverable');
-  }
   return { shouldAudit: signals.length > 0, writeTools, signals };
 }
 

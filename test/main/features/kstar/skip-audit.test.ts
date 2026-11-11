@@ -69,10 +69,13 @@ describe('KSTAR skipped-loop audit', () => {
       producedFiles: [], finalTextChars: 300,
     })).toMatchObject({ shouldAudit: false });
 
+    // 概念讨论：即使回答很长，只要只有一次读取，也不是可验证任务。
+    // 2026-11-11 真机本轮（KSTAR/SKILL 讨论）：1 次 search_ability_assets
+    // + 2239 字回答，宿主判定不进行跳环审计。
     expect(audit.detectSkippedKstarWork({
-      taskShaped: true, toolCalls: 1, toolNames: ['read_file'],
-      producedFiles: [], finalTextChars: 1500,
-    })).toMatchObject({ shouldAudit: true, signals: ['long_deliverable'] });
+      taskShaped: true, toolCalls: 1, toolNames: ['search_ability_assets'],
+      producedFiles: [], finalTextChars: 2239,
+    })).toMatchObject({ shouldAudit: false });
 
     expect(audit.detectSkippedKstarWork({
       taskShaped: true, toolCalls: 0, toolNames: [],
