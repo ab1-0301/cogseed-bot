@@ -74,13 +74,16 @@ function retiredableAssetRecord(uid: string, id: string): Record<string, unknown
   }
   return skillAliasToAssetRecord(uid, id) as unknown as Record<string, unknown> | undefined;
 }
+function hasAliasRecords(c: CognitionCompatibilityState | undefined): boolean {
+  return Object.keys(c?.assetAliases ?? {}).length > 0;
+}
 /** Returns the store-cached record for this version; copy before mutating. */
 export function readUnifiedCognitionRecord(uid: string, collection: string, id: string): {
   authoritative: boolean; record?: Record<string, unknown>;
 } {
   if (!isManagedCognitionCollection(collection)) return { authoritative: false };
   const c = cognitionCompatibility(uid);
-  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement)) {
+  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement || hasAliasRecords(c))) {
     return { authoritative: true, record: retiredableAssetRecord(uid, id) };
   }
   return c?.mode === 'unified' ? { authoritative: true, record: Object.hasOwn(c.records[collection] ?? {}, id) ? c.records[collection][id] : undefined } : { authoritative: false };
@@ -92,7 +95,7 @@ export function readUnifiedCognitionCollection(uid: string, collection: string):
 } {
   if (!isManagedCognitionCollection(collection)) return { authoritative: false, records: {} };
   const c = cognitionCompatibility(uid);
-  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement)) {
+  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement || hasAliasRecords(c))) {
     const doc = loadCognitionStoreSync(uid);
     const objects = doc.objects ?? {};
     const records: Record<string, Record<string, unknown>> = {};
@@ -111,7 +114,7 @@ export function readUnifiedCognitionCollection(uid: string, collection: string):
 }
 export function unifiedCognitionRecordIds(uid: string, collection: string): string[] | undefined {
   const c = cognitionCompatibility(uid);
-  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement)) {
+  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement || hasAliasRecords(c))) {
     const doc = loadCognitionStoreSync(uid);
     return [...new Set([...Object.keys(doc.objects ?? {}), ...legacyAssetAliasIds(doc)])];
   }
@@ -277,6 +280,11 @@ export async function persistCognitionSource(uid: string, collection: string, id
       doc.updatedAt = new Date().toISOString();
     }, { skipVersionJournal: true });
     return;
+  }
+  if (collection === 'ability-assets' && c?.assetAliases?.[id]) {
+    throw Object.assign(new Error('asset alias is read-only; edit its ontology record'), {
+      code: 'LEGACY_ASSET_ALIAS_READ_ONLY',
+    });
   }
   if (c?.twoHomes && collection === 'ability-assets')
     throw Object.assign(new Error('ability assets are read-only after two-home migration'), { code: 'ABILITY_ASSETS_RETIRED_READ_ONLY' });

@@ -62,7 +62,7 @@ describe('认知稳定化：真实业务边界', () => {
   await assets.initializeAbilityAsset(uid, await assets.readAbilityAsset(uid, id));
   const storage = await import('../../../src/main/storage'); const append = storage.appendJsonlAtomic;
   const spy = vi.spyOn(storage, 'appendJsonlAtomic').mockImplementation(async (...args: Parameters<typeof append>) => {
-   if (String(args[0]).includes('ability-asset-versions')) throw new Error('injected disk failure'); return append(...args);
+   if (String(args[0]).includes('asset-versions')) throw new Error('injected disk failure'); return append(...args);
   });
   const result = await assets.updateAbilityAsset(uid, id, { statement: '测试第二版', expectedVersion: '1', actor: 'user', reason: '测试恢复' });
   expect(result.version).toBe('2'); expect((await assets.readAbilityAsset(uid, id)).pendingVersionSnapshots).toBeTruthy();
@@ -77,7 +77,7 @@ describe('认知稳定化：真实业务边界', () => {
   await assets.initializeAbilityAsset(uid, await assets.readAbilityAsset(uid, id));
   const storage = await import('../../../src/main/storage'); const append = storage.appendJsonlAtomic;
   const spy = vi.spyOn(storage, 'appendJsonlAtomic').mockImplementation(async (...args: Parameters<typeof append>) => {
-    if (String(args[0]).includes('ability-asset-versions')) throw new Error('injected ledger outage'); return append(...args);
+    if (String(args[0]).includes('asset-versions')) throw new Error('injected ledger outage'); return append(...args);
   });
   await assets.updateAbilityAsset(uid, id, { statement: '版本二正文', expectedVersion: '1', actor: 'user', reason: '故障注入二' });
   await assets.updateAbilityAsset(uid, id, { statement: '版本三正文', expectedVersion: '2', actor: 'user', reason: '故障注入三' });
@@ -98,7 +98,7 @@ describe('认知稳定化：真实业务边界', () => {
   const storage = await import('../../../src/main/storage');
   const append = storage.appendJsonlAtomic;
   const failed = vi.spyOn(storage, 'appendJsonlAtomic').mockImplementation(async (...args: Parameters<typeof append>) => {
-   if (String(args[0]).includes('ability-asset-versions')) throw new Error('injected ledger failure');
+   if (String(args[0]).includes('asset-versions')) throw new Error('injected ledger failure');
    return append(...args);
   });
   await assets.updateAbilityAsset(uid, id, { statement: '并发恢复第二版', expectedVersion: '1', actor: 'user', reason: '测试补账读写' });

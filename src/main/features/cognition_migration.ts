@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import { pendingAssetVersions } from './recall/asset-version-journal';
 import * as path from 'node:path';
 import { userCognitionDir, userCloudRoot } from '../paths';
+import { assetVersionLedgerPath } from './recall/paths';
 import { nowIso, safeId } from '../storage';
 import { candidatesMdPath, parseCandidatesMarkdown } from './personal_ontology_candidates';
 import { corruptRecordFor } from '../util/corrupt-guard';
@@ -49,18 +50,28 @@ function readRecords(uid: string, collection: string): Record<string, Record<str
 }
 function validateVersionStreams(uid: string): Map<string, Set<string>> {
   const versions = new Map<string, Set<string>>();
-  const dir = path.join(userCloudRoot(uid), 'recall', 'jsonl', 'ability-asset-versions');
-  if (!fs.existsSync(dir)) return versions;
-  for (const name of fs.readdirSync(dir)) {
-    if (!name.endsWith('.jsonl')) continue;
-    const text = fs.readFileSync(path.join(dir, name), 'utf8');
+  // 版本账已从 recall/jsonl 迁到 cognition/asset-versions；镜像回滚后两边
+  // 可能同时存在。新目录优先，旧目录只补新目录没有的资产，避免同一版本重复。
+  const streams = new Map<string, string>();
+  const legacyDir = path.join(userCloudRoot(uid), 'recall', 'jsonl', 'ability-asset-versions');
+  const currentDir = path.dirname(assetVersionLedgerPath(uid, 'placeholder'));
+  for (const dir of [currentDir, legacyDir]) {
+    if (!fs.existsSync(dir)) continue;
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.jsonl')) continue;
+      const assetId = name.slice(0, -6);
+      if (!streams.has(assetId)) streams.set(assetId, path.join(dir, name));
+    }
+  }
+  for (const [assetId, file] of streams) {
+    const text = fs.readFileSync(file, 'utf8');
     if (!text) continue;
     const lines = text.split('\n'); if (lines.at(-1) === '') lines.pop();
     for (const line of lines) {
       const r: unknown = JSON.parse(line);
       assertRecord(uid, String((r as Record<string, unknown>).id), r);
-      if (r.assetId !== name.slice(0, -6) || !/^\d+$/.test(String(r.version)) || !r.snapshot
-        || typeof r.snapshot !== 'object' || Array.isArray(r.snapshot)) throw new Error(`invalid version stream: ${name}`);
+      if (r.assetId !== assetId || !/^\d+$/.test(String(r.version)) || !r.snapshot
+        || typeof r.snapshot !== 'object' || Array.isArray(r.snapshot)) throw new Error(`invalid version stream: ${assetId}`);
       const id = String(r.assetId);
       const seen = versions.get(id) ?? new Set<string>();
       if (seen.has(String(r.version))) throw new Error(`duplicate version snapshot: ${id}`);

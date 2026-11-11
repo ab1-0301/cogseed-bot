@@ -1954,8 +1954,8 @@ describe('candidate formation recovery boundaries', () => {
     await store.updateRecallJsonRecord('user-a', 'ability-assets', result.asset.id, current => ({
       ...current!, pendingVersionSnapshots: pending,
     }));
-    const { recallJsonlPath } = await import('../../../../src/main/features/recall/paths');
-    const ledger = recallJsonlPath('user-a', 'ability-asset-versions', result.asset.id);
+    const { assetVersionLedgerPath } = await import('../../../../src/main/features/recall/paths');
+    const ledger = assetVersionLedgerPath('user-a', result.asset.id);
     const rows = fs.readFileSync(ledger, 'utf8').trim().split('\n').filter(line => JSON.parse(line).version !== '2');
     fs.writeFileSync(ledger, rows.join('\n') + '\n');
     const assets = await import('../../../../src/main/features/recall/asset-service');

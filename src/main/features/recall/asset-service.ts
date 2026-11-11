@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { safeId, writeJson, withJsonlLineLock } from '../../storage';
-import { recallJsonlPath, recallJsonRecordPath } from './paths';
+import { assetAuditLedgerPath, assetVersionLedgerPath, recallJsonRecordPath } from './paths';
 import { normalizeCognitionSourceRefs, cognitionSourceDependsOn, type CognitionSourceRef } from './source-service';
 import {
   appendRecallJsonlRecord, listRecallJsonlRecords, createRecallCollectionReader, readRecallJsonRecord,
@@ -465,7 +465,7 @@ async function findPersistedVersionLine(
   assetId: string,
   version: string,
 ): Promise<AbilityAssetVersionRecord | undefined> {
-  const streamPath = recallJsonlPath(userId, 'ability-asset-versions', assetId);
+  const streamPath = assetVersionLedgerPath(userId, assetId);
   let text: string;
   try {
     text = await fs.readFile(streamPath, 'utf8');
@@ -1889,7 +1889,7 @@ function scrubLegacyAuditSummary(value: unknown): string | undefined {
  *  正文一律不保留。新写入的台账摘要（`statement=N 字`）同样要活下来——它是
  *  审计的最小可读凭据，不能整条 `before/after` 删掉。 */
 async function sweepPurgedAssetAudit(userId: string, assetId: string): Promise<number> {
-  const file = recallJsonlPath(userId, 'ability-asset-audit', assetId);
+  const file = assetAuditLedgerPath(userId, assetId);
   return withJsonlLineLock(file, async () => {
     let text: string;
     try {
@@ -2002,7 +2002,7 @@ export async function sweepPurgedAbilityAssetVersionStreams(
       if ((await tombs.read(id))?.status === 'purged') await withCognitionTransition(userId, () => sweepPurgedAssetRetainedCopies(userId, id));
     } catch (error) { failures.push(error); }
   }
-  const streamsDir = path.dirname(recallJsonlPath(userId, 'ability-asset-versions', 'placeholder'));
+  const streamsDir = path.dirname(assetVersionLedgerPath(userId, 'placeholder'));
   let names: string[];
   try {
     names = await fs.readdir(streamsDir);

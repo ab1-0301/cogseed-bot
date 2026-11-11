@@ -75,6 +75,12 @@ describe('independent ontology proposals use the canonical formation chain', () 
       source: { kind: 'candidate', recordId: f.candidate.id } });
     expect(document.receipts[f.candidate.ontologyFormation!.commandId].changedIds).toEqual(['source-rule']);
     expect(f.bridge.cognitionCompatibility(user)?.records['ability-assets']).toEqual({});
+    const aliases = Object.keys(f.bridge.cognitionCompatibility(user)?.assetAliases ?? {});
+    expect(aliases).toHaveLength(1);
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    await expect(assets.readAbilityAsset(user, aliases[0])).resolves.toMatchObject({
+      statement: rule.requirement, legacyAlias: true, ontologyRefs: [expect.objectContaining({ recordId: 'source-rule' })],
+    });
     await f.candidates.confirmRecallOntologyCandidate(user, f.candidate.id);
     expect(f.ontology.readOntologyDocument(user).revision).toBe(document.revision);
   });
