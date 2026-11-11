@@ -29,4 +29,15 @@ describe('standing preference applicability', () => {
     const a = asset(['用户提问、要求解释概念、教学或讲解类内容', '讲一下', '讲解']);
     expect(evaluateStandingPreferenceApplicability(a, '你跟我讲一下')).toBe('applies');
   });
+
+  it('完整场景句用领域关键词命中正常请求', () => {
+    const ppt = asset(['为用户制作 PPT 或其他公开展示用的演示材料时', 'PPT 用于对外或公共场所展示、介绍的场景']);
+    expect(evaluateStandingPreferenceApplicability(ppt, '帮我做一份对外演示的PPT')).toBe('applies');
+    expect(evaluateStandingPreferenceApplicability(ppt, '检查空指针')).toBe('not_applicable');
+
+    const bottomUp = asset(['用户提问、要求解释概念、教学或讲解类内容'], ['用户明确要求只给结论或简短回答']);
+    expect(evaluateStandingPreferenceApplicability(bottomUp, '解释一下这个报错')).toBe('applies');
+    expect(evaluateStandingPreferenceApplicability(bottomUp, '检查空指针')).toBe('not_applicable');
+    expect(evaluateStandingPreferenceApplicability(bottomUp, '解释一下，只要结论')).toBe('forbidden');
+  });
 });
