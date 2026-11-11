@@ -721,6 +721,20 @@
       "ipc": "recall.candidates.recheckOntologyFormation",
       "write": true,
       "pending": true
+    },
+    {
+      "act": "skill-cognition-mark",
+      "module": "cognition-assets",
+      "ipc": "cognition.skillHome.mark",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "skill-cognition-unmark",
+      "module": "cognition-assets",
+      "ipc": "cognition.skillHome.unmark",
+      "write": true,
+      "pending": true
     }
   ],
   "forbidden": [
