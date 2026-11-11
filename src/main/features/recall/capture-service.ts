@@ -4731,6 +4731,25 @@ export async function runNightlyCaptureSweep(
         } catch (error) {
           log.warn('nightly two-homes inspection failed', { userId: maskId(userId), error: (error as Error).message.slice(0, 300) });
         }
+        // 学习记录入扫描（REC → SCAN）：补跑收尾没机会跑的沉淀，并把差于预期的
+        // 复盘喂给 SKILL 进化信号；每需求一次标记，模型调用受两道闸限制。
+        try {
+          const { scanNightlyLearningRecords } = await import('../kstar/nightly-learning-scan');
+          const learning = await scanNightlyLearningRecords(userId, { start: day.start, end: day.end }, { signal });
+          if (learning.scanned || learning.evolutionStaged) {
+            log.info('nightly learning record scan', {
+              userId: maskId(userId),
+              scanned: learning.scanned,
+              precipitated: learning.precipitated,
+              evolutionStaged: learning.evolutionStaged,
+              skipped: learning.skipped,
+            });
+          }
+        } catch (error) {
+          log.warn('nightly learning record scan failed', {
+            userId: maskId(userId), error: (error as Error).message.slice(0, 300),
+          });
+        }
       } catch (error) {
         inspectionFailed = true;
         inspectionProgress = { scanned: 0, findings: 0, duplicate: 0, outdated: 0, conflict: 0,
