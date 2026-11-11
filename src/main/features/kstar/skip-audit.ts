@@ -141,7 +141,7 @@ export async function auditSkippedKstarTurn(
     if (requirement?.status === 'open') return null;
 
     const decisions = state?.routingDecisions || [];
-    const usedThisTurn = decisions.some((decision) => (
+    const usedThisTurn = Boolean(input.sourceMessageId) && decisions.some((decision) => (
       decision.sourceMessageId === input.sourceMessageId
       && (decision.kind === 'model_tool_open' || decision.kind === 'model_tool_finish')
     ));
