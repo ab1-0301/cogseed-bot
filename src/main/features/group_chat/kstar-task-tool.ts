@@ -29,11 +29,14 @@ export interface KstarTaskToolInput {
   }) => void;
   /** 测试接缝：替换控制执行器；生产默认走 executeKstarControl。 */
   executeControl?: typeof executeKstarControl;
+  /** 回合开始时是否已有未结任务；由 bus 读取生命周期后传入。 */
+  taskOpen?: boolean;
 }
 
 function alreadyClosedResult(): ToolResult {
   return {
     isError: false,
+    workPhase: false,
     content: JSON.stringify({
       ok: true,
       action: 'finish',
@@ -44,13 +47,15 @@ function alreadyClosedResult(): ToolResult {
       'KSTAR finish found no open tracked task: it was already closed before this call.',
       'This call did not close it; do not claim it did. In the final reply, state that the task was already closed, then deliver the complete result the user needs.',
     ].join(' '),
-    finalizeRequiresRestatement: true,
   };
 }
 
 function finishFailedResult(message: string): ToolResult {
   return {
     isError: false,
+    // The turn's loop is closed for a failure report; the task remains open
+    // across turns, where the next turn's initial taskOpen re-enters work phase.
+    workPhase: false,
     content: JSON.stringify({ ok: false, action: 'finish', code: 'finish_failed', message, task_state: 'open' }),
     finalizeWithPrompt: [
       'KSTAR finish failed and the tracked task is still open. Do not claim it is closed.',
@@ -104,10 +109,11 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
   };
   return {
     name: 'kstar_task',
+    workPhase: input.taskOpen === true,
     description: [
       'Declare the KStar tracking decision for the current user message, as the first thing you do — the decision itself happens in your own thinking.',
       'Call action "open" (with a one-line goal) when this turn must deliver a verifiable/persistent result: research, reports, code changes, durable deliverables. Do not open for transient answers, greetings, quick questions or small talk.',
-      'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done or abandoned. Any text you stream before finish returns is working trace, not the delivered reply.',
+      'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done or abandoned. Any text you stream before finish returns is working trace, not the delivered reply. While the task is open, keep assistant text to short progress notes: the host stops a long premature answer, so do not write the deliverable before finish.',
       'For "finish", cite acceptance evidence in "evidence": produced file paths, checks that passed, or the user\'s explicit confirmation. Without evidence the task closes as UNVERIFIED (not completed) and awaits user review.',
       'After finish returns, the host opens one tool-free delivery round: write the complete final reply there, standing on its own — never refer to earlier notes as "above". The host rejects a closing-only reply when substantial working text preceded finish, so restate the deliverable itself.',
       'If finish returns a failure, the tracked task remains open (persistence failures are retried inside the tool): say closing failed and the task remains open — never claim it is closed. If finish finds no open task, it was already closed: say so; do not claim this call closed it.',
@@ -194,6 +200,9 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
             return {
               content: `[E_KSTAR_TASK_REJECTED] ${created.message}.`,
               isError: true,
+              // Supersede may have cancelled the previous task before the new
+              // one failed; do not leave the runner stuck in a work phase.
+              workPhase: false,
             };
           }
           const requirementId = created.requirementId;
@@ -221,6 +230,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           });
           const titles = await projectedAssetTitles(uid, projectionId);
           return {
+            workPhase: true,
             content: JSON.stringify({
               ok: true,
               action: 'open',
@@ -278,6 +288,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
         }).catch(() => undefined);
         return {
+          workPhase: false,
           content: JSON.stringify({
             ok: true,
             action: 'finish',
@@ -296,7 +307,6 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
             'Reuse any working notes you already streamed as source material, but restate the full content here.',
             'Text streamed before the close was working trace and is not shown as the reply; never refer to it as "above" or ask the user to look back at it.',
           ].join(' '),
-          finalizeRequiresRestatement: true,
         };
       } catch (error) {
         const message = (error as Error).message || 'kstar_task failed';

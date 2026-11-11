@@ -12367,9 +12367,18 @@ async function buildCommanderExtraTools(
   // 经 kstar_task 工具在回合内执行；宿主侧只保留确定性零成本过滤
   // （见 hostApplyDeterministicRouting）。接待轮与内部控制消息不挂载。
   if (mountKstarTaskTool) {
+    let kstarTaskOpen = false;
+    try {
+      const { readKstarTaskLifecycle } = await import('../kstar/lifecycle-adapter');
+      const lifecycle = await readKstarTaskLifecycle(uid, cid);
+      kstarTaskOpen = lifecycle.requirement?.status === 'open';
+    } catch {
+      // The in-turn open/finish result still updates the runner's work phase.
+    }
     tools.push(buildKstarTaskTool({
       uid,
       cid,
+      taskOpen: kstarTaskOpen,
       ...(currentSourceMessageId ? { sourceMessageId: currentSourceMessageId } : {}),
       ...(currentSourceMessageText ? { sourceMessageText: currentSourceMessageText } : {}),
       ...(currentRecallScope.workspaceId ? { workspaceId: currentRecallScope.workspaceId } : {}),

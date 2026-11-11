@@ -74,11 +74,10 @@ export type ToolResult = {
    *  That round's text is the delivered reply. Used when a loop must finish
    *  before the answer is written (e.g. KSTAR closure). */
   finalizeWithPrompt?: string;
-  /** The delivery reply must restate the deliverable, not merely reference the
-   *  working trace. When substantial text was streamed before the close, the
-   *  runner rejects a closing-only delivery reply once and asks for the full
-   *  answer again. */
-  finalizeRequiresRestatement?: boolean;
+  /** Host-only task phase. `true` means the tracked task is still open: the
+   *  runner withholds long assistant text and rejects a final answer until a
+   *  later tool result closes the phase. Never sent to the model. */
+  workPhase?: boolean;
 };
 
 /** A tool that can be called by the agent during an LLM interaction. */
@@ -90,6 +89,10 @@ export interface AgentTool {
   /** JSON Schema for the tool's input parameters. */
   readonly inputSchema: Record<string, unknown>;
 
+  /** Host-only initial phase for an already-open tracked task. Assistant text
+   *  before the task closes is working trace; the runner caps/discards it and
+   *  requires the task to close before a final reply. Never sent to the model. */
+  readonly workPhase?: boolean;
   /** Whether this tool may run concurrently with ADJACENT same-mode tool
    *  calls in one tool-use batch. Defaults to "sequential". Only
    *  side-effect-free, `ctx.state`-non-mutating tools (read / list / grep /
@@ -198,6 +201,7 @@ export function defineTool(opts: {
   description: string;
   inputSchema: Record<string, unknown>;
   executionMode?: "sequential" | "parallel";
+  workPhase?: boolean;
   execute: (input: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>;
 }): AgentTool {
   return {
@@ -205,6 +209,7 @@ export function defineTool(opts: {
     description: opts.description,
     inputSchema: opts.inputSchema,
     ...(opts.executionMode ? { executionMode: opts.executionMode } : {}),
+    ...(opts.workPhase !== undefined ? { workPhase: opts.workPhase } : {}),
     execute: opts.execute,
   };
 }

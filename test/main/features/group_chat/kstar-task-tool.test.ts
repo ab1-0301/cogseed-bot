@@ -28,8 +28,10 @@ describe('kstar_task finish acceptance evidence', () => {
   it('records a completed claim when finish carries acceptance evidence', async () => {
     const store = await import('../../../../src/main/features/kstar/requirement-store');
     const tool = await buildTool('msg-1');
-    const opened = JSON.parse((await tool.execute({ action: 'open', goal: '写一份周报' })).content);
+    const openedResult = await tool.execute({ action: 'open', goal: '写一份周报' });
+    const opened = JSON.parse(openedResult.content);
     expect(opened.ok).toBe(true);
+    expect(openedResult.workPhase).toBe(true);
 
     const finished = await tool.execute({
       action: 'finish',
@@ -41,7 +43,7 @@ describe('kstar_task finish acceptance evidence', () => {
     expect(payload.acceptance).toBe('evidence_recorded');
     expect(finished.finalizeWithPrompt).toContain('KSTAR loop closed');
     expect(finished.finalizeWithPrompt).toContain('self-contained');
-    expect(finished.finalizeRequiresRestatement).toBe(true);
+    expect(finished.workPhase).toBe(false);
 
     const requirement = await store.readKstarRequirement('user-a', opened.requirement_id);
     expect(requirement?.status).toBe('waiting_review');
@@ -85,9 +87,16 @@ describe('kstar_task finish acceptance evidence', () => {
     const tool = await buildTool('msg-1');
     const finished = await tool.execute({ action: 'finish', reason: '没有任务' });
     expect(finished.isError).toBe(false);
+    expect(finished.workPhase).toBe(false);
     expect(JSON.parse(finished.content)).toMatchObject({ ok: true, action: 'finish', already_closed: true });
     expect(finished.finalizeWithPrompt).toContain('already closed');
     expect(finished.finalizeWithPrompt).toContain('did not close it');
+  });
+
+  it('starts in the work phase when a task is already open', async () => {
+    const { buildKstarTaskTool } = await import('../../../../src/main/features/group_chat/kstar-task-tool');
+    const tool = buildKstarTaskTool({ uid: 'user-a', cid: 'cid-a', taskOpen: true });
+    expect(tool.workPhase).toBe(true);
   });
 
   it('retries a failed finish and reports the task as still open', async () => {
@@ -112,6 +121,7 @@ describe('kstar_task finish acceptance evidence', () => {
     const finished = await tool.execute({ action: 'finish', reason: '完成' });
     expect(finishCalls).toBe(2);
     expect(finished.isError).toBe(false);
+    expect(finished.workPhase).toBe(false);
     expect(JSON.parse(finished.content)).toMatchObject({ ok: false, code: 'finish_failed', task_state: 'open' });
     expect(finished.finalizeWithPrompt).toContain('still open');
     expect(finished.finalizeWithPrompt).toContain('Do not claim it is closed');

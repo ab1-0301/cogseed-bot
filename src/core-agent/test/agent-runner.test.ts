@@ -938,21 +938,19 @@ describe("AgentRunner", () => {
     expect(done?.result.text).not.toContain("working notes");
   });
 
-  it("rejects a closing-only delivery reply when substantial working text preceded finish", async () => {
+  it("stops a long premature answer while the tracked task is still open", async () => {
     const requests: CompletionParams[] = [];
+    const longPremature = "premature answer ".repeat(80);
     const mockProvider = createMockProvider([
       {
-        content: [
-          { type: "text", text: "working notes ".repeat(80) },
-          { type: "tool_use", id: "k1", name: "kstar_finish", input: {} },
-        ],
-        stopReason: "tool_use",
+        content: [{ type: "text", text: longPremature }],
+        stopReason: "end_turn",
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         model: "mock-model",
       },
       {
-        content: [{ type: "text", text: "上面就是全部内容。" }],
-        stopReason: "end_turn",
+        content: [{ type: "tool_use", id: "k1", name: "kstar_finish", input: {} }],
+        stopReason: "tool_use",
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         model: "mock-model",
       },
@@ -966,6 +964,13 @@ describe("AgentRunner", () => {
 
     const registry = new ProviderRegistry();
     registry.registerFactory("mock", () => mockProvider);
+    const workGate = defineTool({
+      name: "work_gate",
+      description: "Marks the run as starting in an open tracked task",
+      inputSchema: { type: "object", properties: {} },
+      workPhase: true,
+      async execute() { return { content: "noop" }; },
+    });
     const finishTool = defineTool({
       name: "kstar_finish",
       description: "Close the loop",
@@ -974,25 +979,24 @@ describe("AgentRunner", () => {
         return {
           content: JSON.stringify({ ok: true }),
           finalizeWithPrompt: "KSTAR loop closed. Write the final reply now.",
-          finalizeRequiresRestatement: true,
+          workPhase: false,
         };
       },
     });
 
     const config = createConfig({ agent: { defaultProvider: "mock", defaultModel: "mock-model" } });
-    const runner = new AgentRunner({ config, providers: registry, tools: [finishTool] });
+    const runner = new AgentRunner({ config, providers: registry, tools: [workGate, finishTool] });
     const events: any[] = [];
     for await (const ev of runner.runStream({ message: "do the task" })) events.push(ev);
 
-    // Round 0 = work (trace + finish), round 1 = closing-only reply,
-    // round 2 = the restated delivery after the host rejected round 1.
+    // Round 0 = premature text-only answer (stopped mid-stream), round 1 =
+    // finish while the task is open, round 2 = the one delivery reply.
     expect(requests).toHaveLength(3);
-    expect(requests[1].tools).toBeUndefined();
+    expect(JSON.stringify(requests[1].messages)).toContain("premature answer");
     expect(requests[2].tools).toBeUndefined();
-    expect(JSON.stringify(requests[2].messages)).toContain("closing-only");
     const done = events.find((ev) => ev.type === "done");
     expect(done?.result.text).toContain("FINAL ANSWER:");
-    expect(done?.result.text).not.toBe("上面就是全部内容。");
+    expect(done?.result.text).not.toContain("premature answer");
   });
 
   it("handles unknown tool gracefully", async () => {
