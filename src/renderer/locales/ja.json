@@ -4821,7 +4821,7 @@
   "cognition.home_ontology_bundle": "オントロジー・テンプレート",
   "cognition.home_unresolved": "未归属",
   "cognition.skill_home_intro": "SKILL は手続き的知識の家です。本文はディスク上のスキルパッケージに残り、オントロジーは説明とポインタのみを保存します。",
-  "cognition.skill_home_intro_shared": "SKILL は手続き的知識の家です。本文はディスク上のスキルパッケージに残り、オントロジーは説明とポインタのみを持ちます。作成とバージョン管理は「接続 · スキル」で行います。この画面と「マイ認知」は同じスキルデータを共有します。",
+  "cognition.skill_home_intro_shared": "SKILL は手続き的知識の家です。本文はディスク上のスキルパッケージに残り、オントロジーは説明とポインタのみを持ちます。作成とバージョン管理は「接続 · スキル」で行います。",
   "cognition.skill_home_list": "スキルパッケージ",
   "cognition.skill_home_name": "スキル",
   "cognition.skill_home_version": "バージョン",

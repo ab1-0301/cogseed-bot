@@ -5158,7 +5158,7 @@
   "cognition.home_ontology_bundle": "Ontology · Template pack",
   "cognition.home_unresolved": "Unresolved",
   "cognition.skill_home_intro": "SKILL is the home of procedural knowledge: bodies stay in skill packages on disk; the ontology stores only descriptions and pointers.",
-  "cognition.skill_home_intro_shared": "SKILL is the home of procedural knowledge: the body stays in the skill package on disk, and the ontology keeps only the description and pointer. Create and version it under Connections · Skills; this page and My Cognition share the same skill data.",
+  "cognition.skill_home_intro_shared": "SKILL is the home of procedural knowledge: the body stays in the skill package on disk, and the ontology keeps only the description and pointer. Create and version it under Connections · Skills.",
   "cognition.skill_home_list": "Skill packages",
   "cognition.skill_home_name": "Skill",
   "cognition.skill_home_version": "Version",

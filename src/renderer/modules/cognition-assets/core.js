@@ -1554,6 +1554,24 @@
   };
   NS.router = router;
 
+  // 本体子页签与知识条目/SKILL 跳转是内容区外的页面级入口；在 document 上
+  // 直达路由，避免被持久壳重绘或窗口拖拽区吞掉点击。路由幂等，重复触发
+  // 同一目标不会重复入栈。
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('click', (event) => {
+      const el = event.target && event.target.closest
+        ? event.target.closest('[data-act="ontology-view"], [data-act="open-knowledge-object"], [data-act="open-skill"], [data-act="close-skill"]')
+        : null;
+      if (!el) return;
+      const act = el.dataset.act;
+      const id = el.dataset.id || '';
+      if (act === 'ontology-view') router.go({ name: 'ontology', ontologyView: id || '', objectId: '' });
+      else if (act === 'open-knowledge-object') router.go({ name: 'ontology', ontologyView: 'objects', objectId: id });
+      else if (act === 'open-skill') router.go({ name: 'skill', skillId: id });
+      else if (act === 'close-skill') router.go({ name: 'skill', skillId: '' });
+    });
+  }
+
   /* ────────────────────────── 错误文案（自 skills-bindings.js 迁入） ────────────────────────── */
   /* 后端抛的 message 是内部契约语言（`no successful transfer proof for task
    * run`、`recall candidate is terminal` 等），不能原样给用户看：按 result.code

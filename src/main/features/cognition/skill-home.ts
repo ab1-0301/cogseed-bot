@@ -97,12 +97,18 @@ export async function upsertSkillReference(userId: string, input: SkillReference
         outcome = 'conflict';
         return false;
       }
+      // 启动对账只传技能 id；不能把已迁移的资产指针与钉住版本抹掉。
+      const mergedInput: SkillReferenceInput = {
+        ...recordInput,
+        ...(input.assetId === undefined && existing.source.refs?.[0]?.id ? { assetId: existing.source.refs[0].id } : {}),
+        ...(input.assetVersion === undefined && existing.targetVersion ? { assetVersion: existing.targetVersion } : {}),
+      };
       const same = existing.targetRecordId === input.skillId
-        && existing.targetVersion === input.assetVersion
-        && (existing.source.refs?.[0]?.id ?? undefined) === input.assetId
+        && existing.targetVersion === mergedInput.assetVersion
+        && (existing.source.refs?.[0]?.id ?? undefined) === mergedInput.assetId
         && (existing.description ?? undefined) === (description ?? undefined);
       if (same) { outcome = 'unchanged'; return false; }
-      ontology.records[id] = skillReferenceRecord(recordInput, at, existing.version + 1);
+      ontology.records[id] = skillReferenceRecord(mergedInput, at, existing.version + 1);
       outcome = 'updated';
     } else {
       ontology.records[id] = skillReferenceRecord(recordInput, at, 1);

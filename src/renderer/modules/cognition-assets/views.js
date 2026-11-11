@@ -2444,10 +2444,12 @@
   }
 
   function viewOntology(route = {}) {
-    const objectsView = route.ontologyView === 'objects' || Boolean(route.objectId);
+    // 本体默认先呈现知识条目（迁移后的扁平陈述/规则在这里）；结构与图谱
+    // 是第二个子视图，保留原工作台。
+    const objectsView = route.ontologyView !== 'structure' || Boolean(route.objectId);
     const subnav = `<div class="ca-tabs ca-ontology-subnav" role="tablist" aria-label="${esc(T('cognition.tab_ontology', '本体'))}">
-      <div class="ca-tab${objectsView ? '' : ' is-on'}" role="button" tabindex="0" data-act="ontology-view" data-id="structure"><strong>${esc(T('cognition.ontology_structure', '结构与图谱'))}</strong></div>
-      <div class="ca-tab${objectsView ? ' is-on' : ''}" role="button" tabindex="0" data-act="ontology-view" data-id="objects"><strong>${esc(T('cognition.ontology_objects', '知识条目'))}</strong></div>
+      <button type="button" class="ca-tab${objectsView ? '' : ' is-on'}" role="button" aria-pressed="${objectsView ? 'false' : 'true'}" data-act="ontology-view" data-id="structure"><strong>${esc(T('cognition.ontology_structure', '结构与图谱'))}</strong></button>
+      <button type="button" class="ca-tab${objectsView ? ' is-on' : ''}" role="button" aria-pressed="${objectsView ? 'true' : 'false'}" data-act="ontology-view" data-id="objects"><strong>${esc(T('cognition.ontology_objects', '知识条目'))}</strong></button>
     </div>`;
     return `<div class="ca-ontology-page">${subnav}${objectsView ? viewKnowledgeItems(route) : '<div id="ca-ontology-mount" class="ca-ontology-mount"></div>'}</div>`;
   }

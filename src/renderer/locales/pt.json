@@ -4821,7 +4821,7 @@
   "cognition.home_ontology_bundle": "Ontologia · Pacote de modelo",
   "cognition.home_unresolved": "Não atribuído",
   "cognition.skill_home_intro": "SKILL é a casa do conhecimento procedural: o corpo fica nos pacotes de skill em disco; a ontologia guarda apenas descrição e ponteiro.",
-  "cognition.skill_home_intro_shared": "SKILL é a casa do conhecimento procedural: o corpo fica no pacote de skill em disco, e a ontologia guarda apenas a descrição e o ponteiro. Crie e versione em Conexões · Skills; esta página e Minha cognição compartilham os mesmos dados de skill.",
+  "cognition.skill_home_intro_shared": "SKILL é a casa do conhecimento procedural: o corpo fica no pacote de skill em disco, e a ontologia guarda apenas a descrição e o ponteiro. Crie e versione em Conexões · Skills.",
   "cognition.skill_home_list": "Pacotes de skill",
   "cognition.skill_home_name": "Skill",
   "cognition.skill_home_version": "Versão",

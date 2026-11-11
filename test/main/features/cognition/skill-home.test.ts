@@ -71,4 +71,19 @@ describe('skill-home — 本体侧指针带「何时用一句」', () => {
     expect(again).toBe(0);
     expect(home.readSkillReferences(uid).map((entry) => entry.skillId).sort()).toEqual(['alpha-skill', 'beta-skill']);
   });
+
+  it('boot reconcile keeps the migrated asset pointer and pinned version', async () => {
+    seedSkill('alpha-skill', '在材料齐全时整理出可追溯的清单');
+    const home = await import('../../../../src/main/features/cognition/skill-home');
+    await home.upsertSkillReference(uid, { skillId: 'alpha-skill', assetId: 'aa-legacy-template', assetVersion: 8 });
+
+    const outcome = await home.upsertSkillReference(uid, { skillId: 'alpha-skill' });
+
+    expect(outcome).toBe('unchanged');
+    expect(home.readSkillReferences(uid)[0].record).toMatchObject({
+      versionPolicy: 'pinned',
+      targetVersion: 8,
+      source: { refs: [{ kind: 'asset', id: 'aa-legacy-template' }] },
+    });
+  });
 });
