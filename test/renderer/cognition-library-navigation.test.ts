@@ -60,7 +60,7 @@ describe('我的认知外部导航与范围草稿委托', () => {
     let panelActive = false;
     let modalOpen = false;
     loaded.context.document.querySelector = (selector: string) => {
-      if (selector === '.ca-library-page') return {};
+      if (selector === '.ca-library-detail, .ca-library-page') return {};
       if (selector === '[data-act="asset-edit-save"]') return { click: save };
       if (selector === '.ui-modal:not([hidden]), .ca-modal:not([hidden])') return modalOpen ? {} : null;
       return null;
@@ -81,32 +81,21 @@ describe('我的认知外部导航与范围草稿委托', () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['data-go-asset', 'open-asset', 'go-inbox-asset'])('%s显式资产入口清除旧筛选、定位分页并打开窄屏抽屉', async action => {
+  it.each(['data-go-asset', 'open-asset', 'go-inbox-asset'])('%s显式资产入口统一落到本体知识条目', async action => {
     const loaded = delegatedFixture();
-    loaded.store.assets = [...Array.from({ length: 25 }, (_, index) => asset(`asset-${String(index).padStart(2, '0')}`)), asset('zz-target')];
-    Object.assign(loaded.ns.library.state, { query: '排除全部', scope: 'restricted', page: 5, closed: true, drawer: false });
     await loaded.click(action, 'zz-target');
-    expect(loaded.store.route).toMatchObject({ name: 'overview', assetId: 'zz-target' });
-    expect(loaded.ns.library.state).toMatchObject({ query: '', scope: '', page: 2, closed: false, drawer: true });
-    const html = loaded.render();
-    expect(html).toContain('ca-library-detail is-drawer-open');
-    expect(html).toContain('role="dialog" aria-modal="true"');
-    expect(html).toContain('data-act="library-select" data-id="zz-target"');
+    expect(loaded.store.route).toMatchObject({ name: 'ontology', ontologyView: 'objects', objectId: 'zz-target' });
   });
 
-  it('会话全局资产入口在回读取得新资产后重新定位分页，不能停留在空旧列表', async () => {
+  it('会话全局资产入口先解析两家落点，再打开本体知识条目', async () => {
     const loaded = delegatedFixture();
-    loaded.store.assets = [];
-    loaded.ns.reload = vi.fn(async () => {
-      loaded.store.assets = [...Array.from({ length: 25 }, (_, index) => asset(`asset-${String(index).padStart(2, '0')}`)), asset('zz-created')];
-    });
-    Object.assign(loaded.ns.library.state, { query: '旧搜索', drawer: false });
+    loaded.ns.reload = vi.fn(async () => {});
+    loaded.window.cogseed.invoke = vi.fn(async () => ({ target: { home: 'ontology', id: 'zz-created' } }));
     expect(loaded.window.openCognitionAssetById('zz-created')).toBe(true);
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(loaded.window.cogseed.invoke).toHaveBeenCalledWith('cognition.knowledge.resolve', { assetId: 'zz-created' });
+    expect(loaded.store.route).toMatchObject({ name: 'ontology', ontologyView: 'objects', objectId: 'zz-created' });
     expect(loaded.ns.reload).toHaveBeenCalledOnce();
-    expect(loaded.store.route).toMatchObject({ name: 'overview', assetId: 'zz-created' });
-    expect(loaded.ns.library.state).toMatchObject({ query: '', page: 2, drawer: true });
-    expect(loaded.render()).toContain('data-act="library-select" data-id="zz-created"');
   });
 
   it('仅点击取消对象限制也触发未保存确认，取消离开保留草稿、确认放弃才清除', async () => {

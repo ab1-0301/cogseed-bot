@@ -93,8 +93,41 @@ export function shadowCompareTwoHomes(
 
   const currentAssets = (c.records['ability-assets'] ?? {}) as Record<string, Record<string, unknown>>;
   const currentCandidates = (c.records.candidates ?? {}) as Record<string, Record<string, unknown>>;
+  const assetsRetired = Boolean(c.assetRetirement);
 
   for (const [id, asset] of Object.entries(baseline.assets)) {
+    if (assetsRetired) {
+      // 旧库读口退休后：模板看 SKILL 包与指针，其余看第一类对象；
+      // 不再要求兼容记录还在。
+      const type = String(asset.type);
+      if (type === 'template' || type === 'skill_method') {
+        const slug = templateSkillSlug(asset);
+        const skillFile = path.join(userSkillsDir(uid), slug, 'SKILL.md');
+        if (!fs.existsSync(skillFile)) { record({ kind: 'asset', id, status: 'error', detail: `SKILL.md missing: ${slug}` }); continue; }
+        const body = splitSkillMdBody(fs.readFileSync(skillFile, 'utf8'));
+        const expectedBody = String(asset.statement ?? '').replace(/^\n+/, '');
+        if (!body.includes(expectedBody)) { record({ kind: 'asset', id, status: 'error', detail: 'original template body not preserved verbatim' }); continue; }
+        const ref = doc.ontology?.records[`ref-skill-${slug}`];
+        if (!ref || ref.kind !== 'reference' || ref.targetRecordId !== slug) {
+          record({ kind: 'asset', id, status: 'error', detail: 'skill reference missing' });
+          continue;
+        }
+        if (Object.hasOwn(doc.objects, id)) { record({ kind: 'asset', id, status: 'error', detail: 'skill body still present in objects' }); continue; }
+        record({ kind: 'asset', id, status: 'unchanged' });
+        continue;
+      }
+      const object = doc.objects[id];
+      if (!object) { record({ kind: 'asset', id, status: 'removed', detail: 'object missing' }); continue; }
+      const expectedVersion = Number(asset.activeVersion ?? asset.version);
+      if (object.title !== String(asset.title ?? '') || object.statement !== String(asset.statement ?? '')
+        || Number(object.version) !== expectedVersion || object.assetType !== type
+        || String(object.scope ?? '') !== String(asset.scope ?? '')) {
+        record({ kind: 'asset', id, status: 'updated', detail: 'object differs from retired asset' });
+        continue;
+      }
+      record({ kind: 'asset', id, status: 'unchanged' });
+      continue;
+    }
     const currentRecord = currentAssets[id];
     if (!currentRecord) { record({ kind: 'asset', id, status: 'removed', detail: 'compatibility record missing' }); continue; }
     const recordUnchanged = sameJson(asset, currentRecord);
@@ -138,7 +171,7 @@ export function shadowCompareTwoHomes(
     }
     record({ kind: 'asset', id, status: 'unchanged' });
   }
-  for (const id of Object.keys(currentAssets)) {
+  if (!assetsRetired) for (const id of Object.keys(currentAssets)) {
     if (!Object.hasOwn(baseline.assets, id)) record({ kind: 'asset', id, status: 'added' });
   }
 

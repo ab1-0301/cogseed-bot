@@ -299,6 +299,9 @@
     assetsError: '',
     assetCapabilities: null,
     ontologySnapshot: null,
+    knowledgeItems: [],
+    skillDetail: null,
+    skillDetailLoading: false,
     ontologyError: '',
     candidates: [],
     assetApprovals: [],
@@ -597,7 +600,9 @@
         const snapshot = await api.call('cognition.ontology.snapshot', {}, {});
         if (isStaleBlockRead('ontology', gen)) return;
         if (!snapshot.ontology?.records) throw new Error(T('ontologyWorkspace.loadFailed', '本体暂时无法加载'));
-        store.ontologySnapshot = snapshot.ontology; store.ontologyError = '';      } catch (error) {
+        store.ontologySnapshot = snapshot.ontology;
+        store.knowledgeItems = Array.isArray(snapshot.knowledgeItems) ? snapshot.knowledgeItems : [];
+        store.ontologyError = '';      } catch (error) {
         if (isStaleBlockRead('ontology', gen)) return;
         store.ontologyError = String(error?.message || error);
       }
@@ -713,7 +718,7 @@
   const blockRequests = new Map();
   function routeBlocks() {
     const route = store.route || {};
-    if (route.name === 'ontology') return ['ontology'];
+    if (route.name === 'ontology') return ['ontology', 'assets'];
     if (route.name === 'settings') return ['settings', 'captureStats'];
     // 统一收件箱只在会展示它的页面读取：认知生长，或已打开资产详情的我的认知。
     if (route.name === 'overview') return [
@@ -1520,7 +1525,20 @@
         target = Object.assign({}, target, { activityView: 'done', activityDone: '1' });
       }
       if (target.candCreate) target = Object.assign({}, target, { candCreate: '' });
-      const merged = Object.assign({ name: 'overview', category: '', assetId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '', activityDone: '' }, target);
+      const merged = Object.assign({ name: 'overview', category: '', assetId: '', objectId: '', ontologyView: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '', activityDone: '' }, target);
+      // 旧「我的认知」深链归一：资产详情进本体知识条目，不再保留独立列表页。
+      if (merged.name === 'overview') {
+        merged.name = 'ontology';
+        merged.ontologyView = merged.assetId ? 'objects' : merged.ontologyView;
+        if (merged.assetId && !merged.objectId) merged.objectId = merged.assetId;
+      }
+      if (merged.objectId) {
+        merged.name = 'ontology';
+        merged.ontologyView = 'objects';
+        // 详情里的版本/来源弹窗仍按 assetId 取数；对象 id 与旧资产 id 同源。
+        merged.assetId = merged.objectId;
+      }
+      if (merged.skillId) merged.name = 'skill';
       const same = JSON.stringify(current) === JSON.stringify(merged);
       if (!opts.replace && !same) store.backStack.push(Object.assign({}, current));
       store.route = merged;
@@ -2910,16 +2928,40 @@
   /** 从会话消息的 [asset:<id>] 引用卡跳转到认知资产详情页。
    *  conversation.js 调用；不依赖调用方已在认知资产页。
    *  （旧定义在 skills-bindings.js，其词法依赖随 skills.js 瘦身删除，迁到这里。） */
+  /** 本体知识条目：打开本体页的「知识条目」子视图并定位详情。 */
+  window.openCognitionObjectById = function openCognitionObjectById(objectId) {
+    if (!objectId) return false;
+    showRecallPanel();
+    router.go({ name: 'ontology', ontologyView: 'objects', objectId: String(objectId) });
+    void NS.reload().then(() => {
+      if (store.route.name === 'ontology' && store.route.objectId === String(objectId)) {
+        NS.notify();
+      }
+    });
+    return true;
+  };
+
+  /** SKILL 条目：打开 SKILL 页并选中该技能包。 */
+  window.openSkillHomeById = function openSkillHomeById(skillId) {
+    if (!skillId) return false;
+    showRecallPanel();
+    router.go({ name: 'skill', skillId: String(skillId) });
+    void NS.reload();
+    return true;
+  };
+
+  /** 旧引用 id 的兼容入口：先解析到两家落点，再走对应页。 */
   window.openCognitionAssetById = function openCognitionAssetById(assetId) {
     if (!assetId) return false;
-    showRecallPanel();
-    router.go({ name: 'overview', category: '', assetId: String(assetId) });
-    NS.library?.revealAsset(String(assetId));
-    // 面板可能早已开在内存里（对话侧写入无广播直达这里）：跳转时重拉一次，
-    // 防止详情按陈旧 store 判成「已不在待处理列表」的假空态。
-    void NS.reload().then(() => {
-      if (store.route.name === 'overview' && store.route.assetId === String(assetId)) NS.library?.revealAsset(String(assetId));
-    });
+    void (async () => {
+      try {
+        const result = await window.cogseed.invoke('cognition.knowledge.resolve', { assetId: String(assetId) });
+        const target = result?.target;
+        if (target?.home === 'skill') return window.openSkillHomeById(target.id);
+        if (target?.home === 'ontology') return window.openCognitionObjectById(target.id);
+      } catch { /* 解析失败仍按本体条目打开，详情会给出未找到提示 */ }
+      return window.openCognitionObjectById(String(assetId));
+    })();
     return true;
   };
 

@@ -25,6 +25,7 @@ import {
 } from './formal-assets/runtime';
 import { isSemanticaEnabled } from './semantica-settings';
 import { hasUserAuthorizedStandingPreference } from './standing-preference';
+import { citationHomeForAsset } from '../cognition/citation-homes';
 import type {
   AnswerAssetEvidence,
   AnswerRelationPathEvidence,
@@ -93,6 +94,12 @@ export interface RecallPromptCitation {
   forecastId?: string;
   matchScore?: number;
   matchMethod: RecallAssetMatchMethod;
+  /** 两家归属（实时与历史同一口径）。 */
+  home?: 'ontology' | 'skill';
+  homeLabel?: string;
+  homeKind?: 'assertion' | 'rule' | 'bundle';
+  homeId?: string;
+  homeTitle?: string;
 }
 
 export type RecallCommittedFallbackReason = ProjectionKnowledgeErrorCode | 'committed_assembly_failed';
@@ -532,6 +539,7 @@ async function buildPromptContextForProjections(
             source_refs: evidenceRefs.slice(0, 20).map((ref) => ({ kind: ref.kind, id: ref.id })),
             source_migrated: 'experience_catalog',
           });
+          const homeInfo = citationHomeForAsset({ home: liveAsset.home, homeKind: liveAsset.homeKind, type, title });
           citations.push({
             assetId,
             title: safePromptText(title, 160),
@@ -541,6 +549,11 @@ async function buildPromptContextForProjections(
             projectionId: projection.id,
             ...(citationMatchMethod !== 'manual' && match ? { matchScore: match.matchScore } : {}),
             matchMethod: citationMatchMethod,
+            home: homeInfo.home,
+            homeLabel: homeInfo.homeLabel,
+            homeKind: homeInfo.home === 'skill' ? 'bundle' : (liveAsset.homeKind ?? 'assertion'),
+            homeId: homeInfo.home === 'skill' ? (liveAsset.skillId ?? assetId) : assetId,
+            homeTitle: homeInfo.title ?? title,
           });
           if (carriesRelations) {
             answerAssets.set(assetId, { assetId, title, version, statement: String(snap.statement || '') });
@@ -647,6 +660,7 @@ async function buildPromptContextForProjections(
           ...(forbiddenWhen?.length ? { forbidden_when: [...forbiddenWhen] } : {}),
           source_refs: evidenceRefs.slice(0, 20).map((ref) => ({ kind: ref.kind, id: ref.id })),
         });
+        const homeInfo = citationHomeForAsset({ home: liveAsset.home, homeKind: liveAsset.homeKind, type, title });
         citations.push({
           assetId,
           title: safePromptText(title, 160),
@@ -656,6 +670,11 @@ async function buildPromptContextForProjections(
           projectionId: projection.id,
           ...(citationMatchMethod !== 'manual' && match ? { matchScore: match.matchScore } : {}),
           matchMethod: citationMatchMethod,
+          home: homeInfo.home,
+          homeLabel: homeInfo.homeLabel,
+          homeKind: homeInfo.home === 'skill' ? 'bundle' : (liveAsset.homeKind ?? 'assertion'),
+          homeId: homeInfo.home === 'skill' ? (liveAsset.skillId ?? assetId) : assetId,
+          homeTitle: homeInfo.title ?? title,
         });
         if (carriesRelations) {
           answerAssets.set(assetId, { assetId, title, version, statement: String(statement || '') });

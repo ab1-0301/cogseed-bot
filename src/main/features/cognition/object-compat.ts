@@ -112,6 +112,8 @@ export function objectToAssetRecord(userId: string, object: CognitionObject): Re
     ownerId: userId,
     id: object.id,
     type,
+    home: 'ontology',
+    homeKind: object.kind,
     title: object.title,
     statement: object.statement,
     scope: object.scope ?? String(meta.scope ?? 'general'),
@@ -190,6 +192,53 @@ export function findSkillAlias(userId: string, id: string): SkillAliasInfo | und
   return undefined;
 }
 
+export interface KnowledgeItemSummary {
+  id: string;
+  title: string;
+  kind: 'assertion' | 'rule' | 'bundle';
+  assetType?: CognitionObject['assetType'];
+  status: CognitionObject['status'];
+  scope?: string;
+  version: number;
+  updatedAt: string;
+  statement: string;
+}
+
+/** 本体页「知识条目」：扁平对象是本体家的管理面读口，不含 PO 槽位对象。 */
+export function listKnowledgeItems(userId: string): KnowledgeItemSummary[] {
+  const doc = loadCognitionStoreSync(userId);
+  return Object.values(doc.objects ?? {})
+    .filter((object) => object.home === 'ontology' && !object.managedSource)
+    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))
+    .map((object) => ({
+      id: object.id,
+      title: object.title || object.id,
+      kind: object.kind,
+      ...(object.assetType ? { assetType: object.assetType } : {}),
+      status: object.status,
+      ...(object.scope ? { scope: object.scope } : {}),
+      version: object.version,
+      updatedAt: object.updatedAt,
+      statement: object.statement,
+    }));
+}
+
+export interface KnowledgeTarget {
+  home: 'ontology' | 'skill';
+  id: string;
+  title?: string;
+}
+
+/** 旧引用 id / 技能 id → 两家落点，供引用卡点击与深链归一。 */
+export function resolveKnowledgeTarget(userId: string, id: string): KnowledgeTarget | undefined {
+  const doc = loadCognitionStoreSync(userId);
+  const object = doc.objects?.[id];
+  if (object) return { home: 'ontology', id, ...(object.title ? { title: object.title } : {}) };
+  const alias = findSkillAlias(userId, id);
+  if (alias) return { home: 'skill', id: alias.skillId, title: alias.title };
+  return undefined;
+}
+
 /** SKILL 只读合成记录：旧引用/反馈按旧 id 查询时仍能解析到 SKILL。 */
 export function skillAliasToAssetRecord(userId: string, id: string): RecallAbilityAssetRecord | undefined {
   const alias = findSkillAlias(userId, id);
@@ -214,6 +263,7 @@ export function skillAliasToAssetRecord(userId: string, id: string): RecallAbili
     createdAt: now,
     updatedAt: now,
     home: 'skill',
+    homeKind: 'bundle',
     skillId: alias.skillId,
   } as RecallAbilityAssetRecord;
 }

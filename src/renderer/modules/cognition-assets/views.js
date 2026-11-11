@@ -2420,24 +2420,60 @@
   /* 新工作台以独立 classic script 懒加载到这个挂载点；旧 personal-ontology 页
    * 已退役（深链在 boot.js 归一化为 recall），本体工作台是唯一入口。 */
 
-  function viewOntology() {
-    return '<div id="ca-ontology-mount" class="ca-ontology-mount"></div>';
+  function objectKindLabel(kind) {
+    if (kind === 'rule') return T('cognition.home_ontology_rule', '本体·规则');
+    if (kind === 'bundle') return T('cognition.home_ontology_bundle', '本体·模板包');
+    return T('cognition.home_ontology_assertion', '本体·陈述');
+  }
+
+  /** 本体页子视图：结构化本体（工作台）与扁平知识条目共用同一个页面入口。 */
+  function viewKnowledgeItems(route) {
+    const items = Array.isArray(S.knowledgeItems) ? S.knowledgeItems : [];
+    const objectId = String(route.objectId || '');
+    const rows = items.map((item) => `<tr role="button" tabindex="0" data-act="open-knowledge-object" data-id="${esc(item.id)}" class="${String(item.id) === objectId ? 'is-selected' : ''}" aria-pressed="${String(item.id) === objectId}">
+      <td><strong>${esc(item.title || item.id)}</strong><p>${esc(String(item.statement || '').slice(0, 180))}</p></td>
+      <td>${esc(objectKindLabel(item.kind))}</td>
+      <td>${esc(String(item.status || 'active'))}</td>
+      <td>${esc(String(item.version || '1'))}</td>
+    </tr>`).join('');
+    const table = rows
+      ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.library_content', '内容'))}</th><th>${esc(T('cognition.home_label', '所属'))}</th><th>${esc(T('cognition.library_status', '状态'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th></tr></thead><tbody>${rows}</tbody></table>`
+      : empty(T('cognition.knowledge_empty', '还没有知识条目'), T('cognition.knowledge_empty_hint', '本体里的陈述与规则会显示在这里。'));
+    const detail = objectId && NS.library?.renderDetailOnly ? NS.library.renderDetailOnly(route) : '';
+    return `<section class="ca-library-layout ca-knowledge-layout"><div class="ca-library-list">${table}</div>${detail}</section>`;
+  }
+
+  function viewOntology(route = {}) {
+    const objectsView = route.ontologyView === 'objects' || Boolean(route.objectId);
+    const subnav = `<div class="ca-tabs ca-ontology-subnav" role="tablist" aria-label="${esc(T('cognition.tab_ontology', '本体'))}">
+      <div class="ca-tab${objectsView ? '' : ' is-on'}" role="button" tabindex="0" data-act="ontology-view" data-id="structure"><strong>${esc(T('cognition.ontology_structure', '结构与图谱'))}</strong></div>
+      <div class="ca-tab${objectsView ? ' is-on' : ''}" role="button" tabindex="0" data-act="ontology-view" data-id="objects"><strong>${esc(T('cognition.ontology_objects', '知识条目'))}</strong></div>
+    </div>`;
+    return `<div class="ca-ontology-page">${subnav}${objectsView ? viewKnowledgeItems(route) : '<div id="ca-ontology-mount" class="ca-ontology-mount"></div>'}</div>`;
   }
 
   /* SKILL 家：只读呈现技能包的描述与指针；正文随技能包留在磁盘目录。 */
-  function viewSkillHome() {
+  function viewSkillHome(route = {}) {
     const state = S.skillHome || {};
     const items = Array.isArray(state.items) ? state.items : [];
     const loading = !state.loaded && !state.error;
-    const rows = items.map((item) => `<tr><td><strong>${esc(item.title || item.id)}</strong><p>${esc(String(item.description || '').slice(0, 220))}</p></td><td>${esc(String(item.version || '1'))}</td><td>${esc(String(item.status || 'active'))}</td><td class="note">${esc(String(item.pointer?.id || item.id))}</td></tr>`).join('');
+    const selectedId = String(route.skillId || '');
+    const rows = items.map((item) => `<tr role="button" tabindex="0" data-act="open-skill" data-id="${esc(item.id)}" class="${String(item.id) === selectedId ? 'is-selected' : ''}" aria-pressed="${String(item.id) === selectedId}"><td><strong>${esc(item.title || item.id)}</strong><p>${esc(String(item.description || '').slice(0, 220))}</p></td><td>${esc(String(item.version || '1'))}</td><td>${esc(String(item.status || 'active'))}</td><td class="note">${esc(String(item.pointer?.id || item.id))}</td></tr>`).join('');
     const table = rows
       ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th><th>${esc(T('cognition.skill_home_status', '状态'))}</th><th>${esc(T('cognition.skill_home_pointer', '本体指针'))}</th></tr></thead><tbody>${rows}</tbody></table>`
       : empty(T('cognition.skill_home_empty', '还没有技能'), T('cognition.skill_home_empty_hint', '技能由技能库创建；这里只呈现描述与指针，正文留在技能目录。'));
-    return `<div class="ca-skill-home">${hero(T('cognition.tab_skill', 'SKILL'), T('cognition.skill_home_intro_shared', 'SKILL 是程序性知识的家：正文随技能包留在磁盘，本体只存描述与指针。创建与版本管理在「连接 · 技能」；这里与「我的认知」共用同一套技能数据。'))}${loading
+    const selected = items.find((item) => String(item.id) === selectedId);
+    const skillDetail = selected
+      ? `<aside class="ca-detail-card ca-skill-detail"><header class="ca-detail-head"><div><h2>${esc(selected.title || selected.id)}</h2><p class="note">${esc(String(selected.description || ''))}</p></div>${btn(T('common.close', '关闭'), 'close-skill', { small: true })}</header>
+        <p class="note">${esc(T('cognition.skill_home_pointer', '本体指针'))}：${esc(String(selected.pointer?.id || selected.id))} · v${esc(String(selected.version || '1'))}</p>
+        <pre class="ca-skill-body">${esc(S.skillDetail?.skillId === selected.id ? String(S.skillDetail.content || S.skillDetail.error || '') : T('common.loading', '加载中…'))}</pre>
+        <p class="note">${esc(T('cognition.skill_home_edit_hint', '正文与版本在「连接 · 技能」管理；这里只读呈现。'))}</p></aside>`
+      : '';
+    return `<div class="ca-skill-home">${hero(T('cognition.tab_skill', 'SKILL'), T('cognition.skill_home_intro_shared', 'SKILL 是程序性知识的家：正文随技能包留在磁盘，本体只存描述与指针。创建与版本管理在「连接 · 技能」。'))}${loading
       ? `<div class="ca-loading"><div class="ca-skel-row"></div><div class="ca-skel-row"></div></div>`
       : state.error
         ? `<div class="ca-banner" role="alert">${esc(state.error)}</div>`
-        : `${sectionHead(T('cognition.skill_home_list', '技能包'), String(items.length))}${table}`}</div>`;
+        : `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_home_list', '技能包'), String(items.length))}${table}</div>${skillDetail}</section>`}</div>`;
   }
 
   function ontologyDirectorySection(activity = false) {
@@ -3784,7 +3820,7 @@
     if (route.name === 'tree') route = Object.assign({}, route, { name: 'ontology' });
     else if (route.name === 'organize' || route.name === 'review') route = Object.assign({}, route, { name: 'activity' });
     else if (route.name === 'organize-settings') route = Object.assign({}, route, { name: 'settings' });
-    else if (route.name === 'experiences') route = Object.assign({}, route, { name: 'overview', category: route.category || 'experiences' });
+    else if (route.name === 'experiences') route = Object.assign({}, route, { name: 'ontology', ontologyView: 'objects', objectId: route.assetId || route.objectId || '' });
     if (route.category === 'kstar') route = Object.assign({}, route, { category: '' });
     const key = routeKey(route);
     const previousScroll = document.getElementById('ca-scroll');

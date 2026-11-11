@@ -8,16 +8,18 @@
 import * as fs from 'node:fs';
 
 import { cognitionStorePath, loadCognitionStoreSync } from '../cognition_kernel/store';
+import { findSkillAlias } from './object-compat';
 
 export interface CitationHomeInfo {
   home: 'ontology' | 'skill';
   /** 展示用类别（本体·陈述 / 本体·规则 / 本体·模板包 / SKILL）。 */
   homeLabel: string;
-  /** 新家标题（本体对象标题 / 技能 id）。 */
+  homeKind?: 'assertion' | 'rule' | 'bundle';
+  /** 跳转目标：本体对象 id / 技能 id。 */
+  homeId?: string;
+  /** 新家标题（本体对象标题 / SKILL.md H1）。 */
   title?: string;
 }
-
-const SKILL_REFERENCE_PREFIX = 'ref-skill-';
 
 function kindLabel(kind: string): string {
   if (kind === 'rule') return '本体·规则';
@@ -39,25 +41,34 @@ export function resolveCitationHome(userId: string, assetId: string): CitationHo
     return {
       home: 'ontology',
       homeLabel: kindLabel(String(object.kind || '')),
+      homeKind: object.kind,
+      homeId: assetId,
       ...(object.title ? { title: String(object.title) } : {}),
     };
   }
-  const records = (doc.ontology?.records ?? {}) as Record<string, {
-    kind?: string;
-    id?: string;
-    source?: { refs?: Array<{ kind?: string; id?: string }> };
-    targetRecordId?: string;
-  }>;
-  for (const record of Object.values(records)) {
-    if (record.kind !== 'reference' || !String(record.id).startsWith(SKILL_REFERENCE_PREFIX)) continue;
-    if (record.source?.refs?.[0]?.id !== assetId) continue;
+  const alias = findSkillAlias(userId, assetId);
+  if (alias) {
     return {
       home: 'skill',
       homeLabel: 'SKILL',
-      ...(record.targetRecordId ? { title: String(record.targetRecordId) } : {}),
+      homeKind: 'bundle',
+      homeId: alias.skillId,
+      title: alias.title,
     };
   }
   return null;
+}
+
+/** 引用行归属：由记录自带的 home/homeKind 直接给出，不再在渲染层猜类型。 */
+export function citationHomeForAsset(asset: {
+  home?: 'ontology' | 'skill';
+  homeKind?: 'assertion' | 'rule' | 'bundle';
+  type?: string;
+  title: string;
+}): CitationHomeInfo {
+  if (asset.home === 'skill') return { home: 'skill', homeLabel: 'SKILL', title: asset.title };
+  const kind = asset.homeKind ?? (asset.type === 'rule' ? 'rule' : asset.type === 'template' || asset.type === 'skill_method' ? 'bundle' : 'assertion');
+  return { home: 'ontology', homeLabel: kindLabel(kind), title: asset.title };
 }
 
 /** 给历史消息的 recall_citations 补 home/home_label/home_title（只读增强）。 */
@@ -75,7 +86,14 @@ export function enrichHistoryCitationHomes<T extends { recall_citations?: unknow
       const assetId = String(raw.asset_id || raw.assetId || '');
       const info = resolveCitationHome(userId, assetId);
       return info
-        ? { ...raw, home: info.home, home_label: info.homeLabel, ...(info.title ? { home_title: info.title } : {}) }
+        ? {
+            ...raw,
+            home: info.home,
+            home_label: info.homeLabel,
+            ...(info.homeKind ? { home_kind: info.homeKind } : {}),
+            ...(info.homeId ? { home_id: info.homeId } : {}),
+            ...(info.title ? { home_title: info.title } : {}),
+          }
         : raw;
     });
     return { ...message, recall_citations: enriched };

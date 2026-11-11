@@ -36,6 +36,9 @@ export type FormalAssetStatus = RecallAbilityAssetRecord['status'];
 export interface FormalAssetEnvelope {
   assetId: string;
   assetType: FormalAssetType;
+  /** 两家归属：ontology / skill；旧记录缺省时按 assetType 判。 */
+  home?: 'ontology' | 'skill';
+  homeKind?: 'assertion' | 'rule' | 'bundle';
   owner: string;
   version: string;
   /** 来源标签（谁写进来的），不是验证阶段。 */

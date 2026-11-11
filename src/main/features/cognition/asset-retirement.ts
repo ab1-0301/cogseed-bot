@@ -263,7 +263,7 @@ export async function retireRecallAbilityAssets(uid: string, options: { dryRun: 
 
 function withoutVolatile(record: Record<string, unknown>): Record<string, unknown> {
   const copy = { ...record };
-  for (const key of ['updatedAt', 'pendingVersionSnapshots', 'recommendationAt']) delete copy[key];
+  for (const key of ['updatedAt', 'pendingVersionSnapshots', 'recommendationAt', 'home', 'homeKind', 'skillId']) delete copy[key];
   // 空数组与缺省在管理面上等价；迁移只核对语义，不把「有没有传空数组」当差异。
   for (const [key, value] of Object.entries(copy)) if (Array.isArray(value) && value.length === 0) delete copy[key];
   return copy;

@@ -345,6 +345,8 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
   spaceId?: string;
   /** 两家归属：缺省按 type 判；SKILL 合成记录显式标记只读家。 */
   home?: 'ontology' | 'skill';
+  /** 家内形态：陈述/规则/技能包。 */
+  homeKind?: 'assertion' | 'rule' | 'bundle';
   /** SKILL 合成记录指向的技能 id；正文仍在技能包。 */
   skillId?: string;
   /** Provenance for assets learned from conversation sources. */

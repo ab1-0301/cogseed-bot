@@ -35,15 +35,22 @@ function renderCitations(citations: unknown[], fallback?: { projectionId: string
 
 type AssetCitationClickRun = {
   opened: string[];
+  objectOpened: string[];
+  skillOpened: string[];
   loadedFeatures: string[];
   finishFeatureLoad: () => Promise<void>;
 };
 
-function activateAssetCitation(assetId: string, options: { lazyOpener?: boolean } = {}): AssetCitationClickRun {
+function activateAssetCitation(
+  assetId: string,
+  options: { lazyOpener?: boolean; home?: string; target?: string } = {},
+): AssetCitationClickRun {
   const start = source.indexOf("// [asset:<id>] 引用卡点击");
   const end = source.indexOf('\n});', start);
   if (start < 0 || end < 0) throw new Error('Recall citation click handler not found');
   const opened: string[] = [];
+  const objectOpened: string[] = [];
+  const skillOpened: string[] = [];
   const loadedFeatures: string[] = [];
   let releaseFeatureLoad: () => void = () => {};
   const featureLoad = new Promise<void>((resolve) => { releaseFeatureLoad = resolve; });
@@ -51,10 +58,12 @@ function activateAssetCitation(assetId: string, options: { lazyOpener?: boolean 
     loadRendererFeature: (name: string) => {
       loadedFeatures.push(name);
       return featureLoad.then(() => {
-        // recall feature 加载完成的副作用：cognition-assets/core.js 定义 asset opener。
+        // recall feature 加载完成的副作用：cognition-assets/core.js 定义 opener。
         mockWindow.openCognitionAssetById = (id: string) => { opened.push(id); };
       });
     },
+    openCognitionObjectById: (id: string) => { objectOpened.push(id); },
+    openSkillHomeById: (id: string) => { skillOpened.push(id); },
   };
   if (!options.lazyOpener) mockWindow.openCognitionAssetById = (id: string) => { opened.push(id); };
   let clickHandler: ((event: any) => void) | null = null;
@@ -71,12 +80,18 @@ function activateAssetCitation(assetId: string, options: { lazyOpener?: boolean 
   clickHandler({
     target: {
       closest: (selector: string) => selector === '[data-asset-citation]'
-        ? { dataset: { assetCitation: assetId } }
+        ? { dataset: {
+            assetCitation: assetId,
+            ...(options.home ? { citationHome: options.home } : {}),
+            ...(options.target ? { citationTarget: options.target } : {}),
+          } }
         : null,
     },
   });
   return {
     opened,
+    objectOpened,
+    skillOpened,
     loadedFeatures,
     // 放行懒加载后等 handler 的 .then(open) 微任务跑完（setTimeout 轮次前微任务队列已清空）。
     finishFeatureLoad: async () => {
@@ -121,19 +136,39 @@ describe('conversation Recall citations', () => {
   });
 
   it('lets users open a cited asset from the answer memory card', () => {
-    const html = renderCitations([{ asset_id: 'asset-1', title: '项目复盘规则', type: 'rule', scope: 'project' }]);
+    const html = renderCitations([{
+      asset_id: 'asset-1', title: '项目复盘规则', type: 'rule', scope: 'project',
+      home: 'ontology', home_kind: 'rule', home_title: '项目复盘规则',
+    }]);
 
     expect(html).toContain('data-asset-citation="asset-1"');
+    expect(html).toContain('data-citation-home="ontology"');
     expect(html).toContain('chat-recall-citation-open');
     expect(html).toContain('>项目复盘规则</button>');
     // 运行回执只证明资产已进入模型上下文，不证明最终回答实际采用了它；
     // 口径由头部计数（折叠态也可见）承担，行内不再逐行重复；
     // 「注入≠采用」说明句已整体下线（2026-11-06），不得回流。
     expect(html).toContain('关联 1 条');
-    expect(html).toContain('<span>rule · project</span>');
+    expect(html).toContain('<span>本体·规则</span>');
     expect(html).not.toContain('进入模型上下文不代表最终回答实际采用');
     expect(source).toContain("closest('[data-asset-citation]')");
-    expect(source).toContain('window.openCognitionAssetById(assetId)');
+    expect(source).toContain('window.openCognitionObjectById(targetId)');
+  });
+
+  it('routes an ontology citation to the ontology object and a SKILL citation to the skill home', () => {
+    const objectRun = activateAssetCitation('asset-1', { home: 'ontology', target: 'asset-1' });
+    expect(objectRun.objectOpened).toEqual(['asset-1']);
+    expect(objectRun.opened).toEqual([]);
+
+    const skillRun = activateAssetCitation('aa-template', { home: 'skill', target: 'cognition-asset-template' });
+    expect(skillRun.skillOpened).toEqual(['cognition-asset-template']);
+    expect(skillRun.opened).toEqual([]);
+  });
+
+  it('shows 未归属 instead of the retired type/scope wording when a legacy citation has no home', () => {
+    const html = renderCitations([{ asset_id: 'asset-1', title: '项目复盘规则', type: 'rule', scope: 'project' }]);
+    expect(html).toContain('<span>未归属</span>');
+    expect(html).not.toContain('rule · project');
   });
 
   it('feedback buttons live on each cited row and target that asset, not the whole message', () => {

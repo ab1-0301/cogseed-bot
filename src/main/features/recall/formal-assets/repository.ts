@@ -33,6 +33,7 @@ export function toFormalAsset(record: RecallAbilityAssetRecord): FormalAbilityAs
   return {
     assetId: record.id,
     assetType: record.type,
+    ...(record.home ? { home: record.home, homeKind: record.homeKind ?? (record.home === 'skill' ? 'bundle' : 'assertion') } : {}),
     owner: record.ownerId,
     version: record.version,
     lifecycleStatus: record.lifecycleStatus,

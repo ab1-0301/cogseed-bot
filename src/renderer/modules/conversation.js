@@ -2928,9 +2928,18 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   const assetId = el.dataset.assetCitation;
   if (!assetId) return;
+  const home = String(el.dataset.citationHome || '');
+  const targetId = String(el.dataset.citationTarget || assetId);
   const open = () => {
-    if (typeof window.openCognitionAssetById !== 'function') return;
-    window.openCognitionAssetById(assetId);
+    if (home === 'skill' && typeof window.openSkillHomeById === 'function') {
+      window.openSkillHomeById(targetId);
+      return;
+    }
+    if (home === 'ontology' && typeof window.openCognitionObjectById === 'function') {
+      window.openCognitionObjectById(targetId);
+      return;
+    }
+    if (typeof window.openCognitionAssetById === 'function') window.openCognitionAssetById(assetId);
   };
   if (typeof window.openCognitionAssetById === 'function') {
     open();

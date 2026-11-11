@@ -126,8 +126,7 @@
       if (assetRow) {
         if (S.route.name === 'overview' && NS.library && !(await NS.library.guardNavigation())) return;
         if (S.route.name === 'activity' && NS.activityController && !(await NS.activityController.guardNavigation())) return;
-        router.go({ name: 'overview', assetId: assetRow.dataset.goAsset });
-        NS.library?.revealAsset(assetRow.dataset.goAsset);
+        router.go({ name: 'ontology', ontologyView: 'objects', objectId: assetRow.dataset.goAsset });
         return;
       }
       const el = event.target.closest('[data-act]');
@@ -186,6 +185,10 @@
             break;
           // 旧个人本体候选先转入 Recall 共同审核；不再直写 USER.md / MEMORY.md。
           case 'tab': router.go({ name: id }); break;
+          case 'ontology-view': router.go({ name: 'ontology', ontologyView: id || '', objectId: '' }); break;
+          case 'open-knowledge-object': router.go({ name: 'ontology', ontologyView: 'objects', objectId: id }); break;
+          case 'open-skill': router.go({ name: 'skill', skillId: id }); break;
+          case 'close-skill': router.go({ name: 'skill', skillId: '' }); break;
           case 'filter-cat': router.go({ name: 'overview', category: id }); break;
           // 目录视图切换：同一个列表页换一种行形态（模型视角），
           // 不新增 tab。assetView 必须进 router.go 的归一化白名单，否则被丢弃。
@@ -298,7 +301,7 @@
           case 'activity-page': router.go({ name: 'activity', ...currentRun(), activityView: S.route.activityView, activityQuery: S.route.activityQuery, activityPage: id }, { replace: true }); break;
           case 'open-candidate': router.go({ name: 'activity', ...currentRun(), candidateId: id }); break;
           case 'open-ontology': await NS.openPersonalOntology({ moduleId: el.dataset.moduleId || '', recordId: el.dataset.recordId || '', recordVersion: el.dataset.recordVersion || '' }); break;
-          case 'open-asset': router.go({ name: 'overview', assetId: id }); NS.library?.revealAsset(id); break;
+          case 'open-asset': router.go({ name: 'ontology', ontologyView: 'objects', objectId: id }); break;
           case 'open-overview': router.go({ name: 'overview' }); break;
           case 'cand-adopt-with-form': await A.adoptCandidate(id, readCandidateForm(el) || undefined); break;
           case 'cand-decide': await A.decideCandidate(id, el.dataset.action); break;
@@ -336,7 +339,7 @@
           case 'asset-action': await A.assetAction(id, el.dataset.action); break;
           case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
           case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;
-          case 'go-inbox-asset': router.go({ name: 'overview', assetId: id }); NS.library?.revealAsset(id); break;
+          case 'go-inbox-asset': router.go({ name: 'ontology', ontologyView: 'objects', objectId: id }); break;
           // 进入整理报告页是页面级导航，必须入栈：
           // 此前两处带 replace:true，来源页（系统活动/资产设置）没进栈，返回
           // 时弹到更早逛过的历史页。就地状态翻转才用 replace，页面切换不用。
@@ -820,6 +823,17 @@
     if (String(S.route.name || '') === 'overview' && !experienceRouteId) {
       if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
       if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
+    }
+    if (S.route.name === 'skill' && S.route.skillId && S.skillDetail?.skillId !== S.route.skillId && !S.skillDetailLoading) {
+      S.skillDetailLoading = true;
+      void window.cogseed.invoke('skills.read', { source: 'custom', id: S.route.skillId, file: 'SKILL.md' })
+        .then((result) => {
+          S.skillDetail = result?.ok
+            ? { skillId: S.route.skillId, content: String(result.content || '') }
+            : { skillId: S.route.skillId, error: String(result?.error || '') };
+        })
+        .catch((error) => { S.skillDetail = { skillId: S.route.skillId, error: String(error?.message || error) }; })
+        .finally(() => { S.skillDetailLoading = false; NS.render(); });
     }
     if (S.route.name === 'skill' && !S.skillHome?.loaded && !S.skillHome?.loading) {
       S.skillHome = { ...(S.skillHome || {}), loading: true };

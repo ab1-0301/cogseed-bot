@@ -159,6 +159,10 @@
   function resetSelection() {
     state.closed = false;
     state.drawer = false;
+    if (S.route.name === 'ontology') {
+      NS.router.go({ name: 'ontology', ontologyView: 'objects', objectId: '' }, { replace: true });
+      return;
+    }
     NS.router.go({ name: 'overview', assetId: '', assetEdit: '' }, { replace: true });
   }
   async function guardNavigation() {
@@ -272,10 +276,21 @@
     return false;
   }
   function shouldGuard(action) {
-    return S.route.name === 'overview' && ['tab', 'go-back', 'open-asset', 'go-inbox-asset', 'open-conversation', 'open-cleanup', 'open-cleanup-report', 'open-candidate', 'asset-edit-cancel', 'asset-action', 'select-asset-version'].includes(action);
+    const detailOpen = S.route.name === 'overview' || (S.route.name === 'ontology' && S.route.objectId);
+    return detailOpen && ['tab', 'go-back', 'open-asset', 'go-inbox-asset', 'open-conversation', 'open-cleanup', 'open-cleanup-report', 'open-candidate', 'asset-edit-cancel', 'asset-action', 'select-asset-version'].includes(action);
   }
   function actionFinished() {
     if (!S.route.assetEdit) state.dirty = false;
+  }
+  /** 本体页「知识条目」详情：只渲染选中条目的详情面板，不渲染旧列表。 */
+  function renderDetailOnly(route) {
+    const id = String(route.objectId || route.assetId || '');
+    const selected = (S.assets || []).find(asset => String(asset.id) === id);
+    if (!selected) {
+      return `<div class="ca-library-page"><p class="note" role="status">${esc(T('cognition.object_missing', '这条知识条目暂未读到，请刷新后重试。'))}</p>${btn(T('common.refresh', '刷新'), 'library-refresh', { small: true })}</div>`;
+    }
+    const detailRoute = Object.assign({}, route, { assetId: id });
+    return `<aside class="ca-library-detail ca-ontology-object-detail">${NS.renderLibraryAssetDetail(selected, detailRoute, { presentation: 'panel' })}</aside>`;
   }
   function revealAsset(id) {
     const asset = (S.assets || []).find(item => isFormalAsset(item) && String(item.id) === String(id));
@@ -287,7 +302,8 @@
   }
   async function handleKeydown(event) {
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return false;
-    if (S.route.name !== 'overview' || !document.querySelector?.('.ca-library-page')) return false;
+    const detailOpen = S.route.name === 'overview' || (S.route.name === 'ontology' && S.route.objectId);
+    if (!detailOpen || !document.querySelector?.('.ca-library-detail, .ca-library-page')) return false;
     // The recall panel stays mounted while another top-level page is active.
     // A shortcut may only act on the visible editor, not a hidden draft.
     const panel = document.getElementById?.('panel-recall');
@@ -388,5 +404,5 @@
     }
   }
   document?.addEventListener?.('cogseed:file-viewer-closed', restoreAfterSourcePreview);
-  NS.library = { closeFilters, hydrateFilters, render, filtered, isFormalAsset, handledActions: actions, handleClick, handleInput, handleKeydown, shouldGuard, guardNavigation, actionFinished, revealAsset, captureRenderState, restoreRenderState, closeForSourcePreview, restoreAfterSourcePreview, state };
+  NS.library = { closeFilters, hydrateFilters, render, renderDetailOnly, filtered, isFormalAsset, handledActions: actions, handleClick, handleInput, handleKeydown, shouldGuard, guardNavigation, actionFinished, revealAsset, captureRenderState, restoreRenderState, closeForSourcePreview, restoreAfterSourcePreview, state };
 })();

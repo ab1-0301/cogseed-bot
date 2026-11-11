@@ -8327,20 +8327,36 @@ async function runActorTurnBody(
       };
     }
     const tailProcessItems = processItems.slice(segState.processStart);
-    const persistedRecallCitations: RecallMessageCitation[] = (
-      !outcome.failureKind && !errText && !aborted
-        ? recallCitations
-        : []
-    ).map((citation) => ({
-      asset_id: citation.assetId,
-      title: citation.title,
-      type: citation.type,
-      version: citation.version,
-      scope: citation.scope,
-      projection_id: citation.projectionId,
-      ...(citation.forecastId ? { forecast_id: citation.forecastId } : {}),
-      ...(citation.matchScore !== undefined ? { match_score: citation.matchScore } : {}),
-      match_method: citation.matchMethod,
+    const visibleRecallCitations = !outcome.failureKind && !errText && !aborted ? recallCitations : [];
+    const citationHomes = await import('../cognition/citation-homes');
+    const persistedRecallCitations: RecallMessageCitation[] = await Promise.all(visibleRecallCitations.map(async (citation) => {
+      // 实时消息与历史消息同一口径：缺归属的记录在落盘前补一次，直播卡
+      // 不再回退到旧 type/scope 文案。
+      const resolved = citation.home
+        ? { home: citation.home, homeLabel: citation.homeLabel, title: citation.homeTitle }
+        : citationHomes.resolveCitationHome(uid, citation.assetId);
+      const homeKind = citation.homeKind
+        ?? (resolved?.home === 'skill' ? 'bundle'
+          : resolved?.homeLabel === '本体·规则' ? 'rule'
+            : resolved?.homeLabel === '本体·模板包' ? 'bundle' : 'assertion');
+      return {
+        asset_id: citation.assetId,
+        title: citation.title,
+        type: citation.type,
+        version: citation.version,
+        scope: citation.scope,
+        projection_id: citation.projectionId,
+        ...(citation.forecastId ? { forecast_id: citation.forecastId } : {}),
+        ...(citation.matchScore !== undefined ? { match_score: citation.matchScore } : {}),
+        match_method: citation.matchMethod,
+        ...(resolved ? {
+          home: resolved.home,
+          home_label: resolved.homeLabel,
+          home_kind: homeKind,
+          home_id: citation.homeId ?? citation.assetId,
+          home_title: resolved.title ?? citation.title,
+        } : {}),
+      };
     }));
     const persistedRecallFallback = !outcome.failureKind && !errText && !aborted ? recallFallback : undefined;
       // While dispatched actors are pending, this is an interim answer.

@@ -15,7 +15,8 @@ import { SKILL_REFERENCE_PREFIX } from '../cognition/skill-home';
 export interface TwoHomesInspectionIssue {
   key: string;
   kind: 'skill_reference_missing' | 'skill_reference_version_drift' | 'skill_body_duplicate'
-    | 'object_source_missing' | 'candidate_lineage_dangling' | 'retired_home_object' | 'home_registry_invalid';
+    | 'object_source_missing' | 'candidate_lineage_dangling' | 'retired_home_object' | 'home_registry_invalid'
+    | 'asset_store_leftover' | 'object_asset_type_missing';
   severity: 'low' | 'medium' | 'high';
   summary: string;
   detail: string;
@@ -84,12 +85,20 @@ export async function inspectTwoHomes(
   const candidates = (compatibility?.records.candidates ?? {}) as Record<string, Record<string, unknown>>;
   const issue = (row: TwoHomesInspectionIssue) => { if (!options.signal?.aborted) result.issues.push(row); };
 
+  if (compatibility?.assetRetirement && Object.keys(assets).length) {
+    issue({ key: 'asset-store-leftover', kind: 'asset_store_leftover', severity: 'high',
+      summary: '旧资产读口已退休，兼容记录仍有残留', detail: `${Object.keys(assets).length} 条` });
+  }
+
   const homeIds = doc.homes.map((entry) => entry.home);
   if (!homeIds.includes('ontology') || !homeIds.includes('skill') || homeIds.some((home) => resolveHome(home) === 'retired')) {
     issue({ key: 'home-registry', kind: 'home_registry_invalid', severity: 'high', summary: '家注册表不是两家', detail: homeIds.join(',') });
   }
 
   const references = Object.values(doc.ontology?.records ?? {}).filter((record) => record.kind === 'reference' && record.id.startsWith(SKILL_REFERENCE_PREFIX));
+  const assetExists = (id: string): boolean => Object.hasOwn(doc.objects, id)
+    || Object.hasOwn(assets, id)
+    || references.some((ref) => ref.kind === 'reference' && ref.targetRecordId === id);
   result.scanned.skills = references.length;
   for (const reference of references) {
     if (reference.kind !== 'reference' || !reference.targetRecordId) continue;
@@ -102,7 +111,9 @@ export async function inspectTwoHomes(
     if (reference.versionPolicy === 'pinned' && reference.targetVersion) {
       const assetId = reference.source.kind === 'legacy' ? reference.source.refs?.[0]?.id : undefined;
       const asset = assetId ? assets[assetId] : undefined;
-      const activeVersion = asset ? Number(asset.activeVersion ?? asset.version) : undefined;
+      const object = assetId ? doc.objects[assetId] : undefined;
+      const activeVersion = object ? Number(object.activeVersion ?? object.version)
+        : asset ? Number(asset.activeVersion ?? asset.version) : undefined;
       if (activeVersion !== undefined && activeVersion !== reference.targetVersion) {
         issue({ key: `skill-version:${skillId}:${reference.targetVersion}`, kind: 'skill_reference_version_drift', severity: 'medium',
           summary: `SKILL 指针版本与实际资产不一致：${skillId}`, detail: `pinned=${reference.targetVersion}; active=${activeVersion}` });
@@ -116,6 +127,12 @@ export async function inspectTwoHomes(
       issue({ key: `retired-object:${object.id}`, kind: 'retired_home_object', severity: 'low',
         summary: `退役家仍有对象：${object.id}`, detail: object.home });
       continue;
+    }
+    // 退休后第一类对象不再有 managedSource；缺 assetType 会让管理面无法
+    // 判断它对应哪一类知识。
+    if (!object.managedSource && !object.assetType) {
+      issue({ key: `object-asset-type:${object.id}`, kind: 'object_asset_type_missing', severity: 'medium',
+        summary: `知识条目缺少管理类型：${object.id}`, detail: object.kind });
     }
     if (!object.managedSource?.startsWith('recall:')) continue;
     const assetId = object.managedSource.slice('recall:'.length);
@@ -139,12 +156,12 @@ export async function inspectTwoHomes(
         summary: `候选取代链断裂：${id}`, detail: `mergedInto=${mergedInto}` });
     }
     const targetAssetId = typeof candidate.targetAssetId === 'string' ? candidate.targetAssetId : '';
-    if (targetAssetId && !Object.hasOwn(assets, targetAssetId) && !references.some((ref) => ref.kind === 'reference' && ref.targetRecordId === targetAssetId)) {
+    if (targetAssetId && !assetExists(targetAssetId)) {
       issue({ key: `candidate-target:${id}`, kind: 'candidate_lineage_dangling', severity: 'medium',
         summary: `候选改进对象不存在：${id}`, detail: `targetAssetId=${targetAssetId}` });
     }
     const promotedAssetId = typeof candidate.promotedAssetId === 'string' ? candidate.promotedAssetId : '';
-    if (promotedAssetId && !Object.hasOwn(assets, promotedAssetId)) {
+    if (promotedAssetId && !assetExists(promotedAssetId)) {
       issue({ key: `candidate-promoted:${id}`, kind: 'candidate_lineage_dangling', severity: 'medium',
         summary: `候选晋升去向不存在：${id}`, detail: `promotedAssetId=${promotedAssetId}` });
     }
