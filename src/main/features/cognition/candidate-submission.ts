@@ -63,8 +63,8 @@ export async function submitCognitionCandidate(
     throw new Error(`cognition write blocked: ${admission.gate.reason}`);
   }
   // 「已取得用户确认」不接受调用方自报：必须真的带人工指令来源
-  // （humanInstructionProvenance，其 interactionId 在保存时会被核验）。
-  // 否则任何调用方传一个 true 就能绕过 SKILL 正文的人工门。
+  // （humanInstructionProvenance，其来源消息与决定记录在保存时会被核验）。
+  // 否则任何调用方传一个 true 就能绕过同步写路径的授权核验。
   const humanConfirmed = options.humanConfirmed === true
     && candidateInput.humanInstructionProvenance !== undefined;
   const gate = humanConfirmed && admission.gate.level === 'confirm'

@@ -309,6 +309,9 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
   const detail = preview(prepared);
   if (input.mode === 'propose') return { status: 'pending_confirmation', reason: detail, preview: detail };
   const prior = await readReviewDecision(userId, `cognition_creation:${requestId}`, decisionId);
+  // 同步任务写：本体/SKILL 由本人当前指令直接授权，不再弹确认。
+  // 旧资产库（cognition/joint）已退役，仍保留原确认路径只作兼容。
+  const directTaskWrite = input.target === 'ontology' || input.target === 'skill';
   let proof: HumanInstructionProvenance, actual = prepared;
   if (prior) {
     // A prior complete approval retains its original prepared draft, including
@@ -316,6 +319,11 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
     const saved = JSON.parse(prior.modified_content || 'null') as { provenance: HumanInstructionProvenance; input: SaveRecallCandidateInput };
     proof = humanInstructionProvenanceSchema.parse(saved?.provenance); actual = saved.input;
     if (proof.requestId !== requestId || proof.sourceHash !== sourceHash || !actual) fail('baseline_changed', 'cognition.create.baseline_changed');
+  } else if (directTaskWrite) {
+    proof = { schemaVersion: 1, pipeline: 'human_instruction', ownerId: userId, requestId, candidateId, cid: host.cid!,
+      sourceMessageId: host.sourceMessageId!, sourceHash, contractHash: humanInstructionContractHash(actual),
+      interactionId: `direct-${requestId}`, decisionId, confirmedAt: new Date().toISOString() };
+    actual = { ...actual, humanInstructionProvenance: proof };
   } else {
     const interactionId = await confirmCognitionManagement(host, detail, 'cognition.create.confirm_title');
     if (!interactionId) return { status: 'blocked', reason: t('cognition.edit.not_saved') };
@@ -335,14 +343,14 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
       await checkOntologySources(userId, actual.ontologyFormation);
       assertCognitionManagementActive(host);
       if (!prior) await writeReviewDecision(userId, { targetRef: `cognition_creation:${requestId}`, decisionId,
-        decisionType: 'accept', decision: 'confirm_complete_human_creation', actor: 'user', antecedentRef: proof.sourceMessageId,
-        sourceSignalRef: cognitionMessageSourceId(proof.cid, proof.sourceMessageId), scope: actual.suggestedScope,
-        modifiedContent: JSON.stringify({ provenance: proof, input: actual }), idempotencyKey: requestId });
+        decisionType: 'accept', decision: directTaskWrite ? 'direct_task_write' : 'confirm_complete_human_creation', actor: 'user',
+        antecedentRef: proof.sourceMessageId, sourceSignalRef: cognitionMessageSourceId(proof.cid, proof.sourceMessageId),
+        scope: actual.suggestedScope, modifiedContent: JSON.stringify({ provenance: proof, input: actual }), idempotencyKey: requestId });
       return withHumanInstructionCreation(userId, proof, async () => {
         await verifyHumanInstructionCandidate(userId, actual, { newWrite: true });
         assertCognitionManagementActive(host);
-        // 这里已取得用户对完整正文的单次确认，等同于通过结晶授权门的
-        // confirm 档，但仍受 blocked 档约束（门在入口内部判）。
+        // 同步任务写由本人当前指令授权：本体/SKILL 直接保存；旧资产兼容
+        // 路径仍走确认。blocked 档由入口内部判。
         return submitCognitionCandidate(userId, actual, { humanConfirmed: true });
       });
     });

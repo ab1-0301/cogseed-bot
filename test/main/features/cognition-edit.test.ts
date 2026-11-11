@@ -322,6 +322,8 @@ describe('host cognition edits', () => {
     const edited = applyOntologyCommand(cloned, { commandId: 'source-preserving', expectedRevision: cloned.revision, actions: [{ intent: 'update', recordId: 'entity', expectedVersion: 1, patch: { name: '项目新名' }, sourceLabel: '用户更名' }] }, at);
     expect(edited.document.records.entity.source.refs).toEqual(expect.arrayContaining([{ kind: 'candidate', id: 'old-candidate' }, { kind: 'asset', id: 'aa-preference' }]));
     expect((await env.store.createRecallCollectionReader(uid, 'candidates')).ids).toEqual([]);
+    // 同步任务写：本体编辑直接保存，不弹完整预览确认。
+    expect(interaction).not.toHaveBeenCalled();
   });
 
   it('never discloses a revoked merge target through an ontology-only propose preview', async () => {

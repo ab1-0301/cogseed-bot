@@ -226,6 +226,12 @@ describe('host-confirmed conversational creation', () => {
       ontologyChanges: { reason: '建立独立本体模块', actions: [{ intent: 'create', recordId: 'independent-module', sourceLabel: '本人完整确认', record: { kind: 'module', name: '独立本体', description: '后续事实归属', scope: { kind: 'personal' } } }] } });
     expect(ontologyOnly).toMatchObject({ status: 'applied', recordIds: ['independent-module'] });
     expect(ontologyOnly.assetId).toBeUndefined();
+    // 同步任务写：本体创建直接保存，不再追加一次确认。
+    expect(interaction).toHaveBeenCalledTimes(1);
+    const ontologyCandidate = await env.candidates.readRecallCandidate(uid, ontologyOnly.candidateId!);
+    const { readReviewDecision } = await import('../../../src/main/features/cognition/review-decision');
+    const proof = ontologyCandidate.humanInstructionProvenance!;
+    expect((await readReviewDecision(uid, `cognition_creation:${proof.requestId}`, proof.decisionId))?.decision).toBe('direct_task_write');
     expect(await env.assets.listAbilityAssets(uid)).toHaveLength(1);
     const { assessOntologySources } = await import('../../../src/main/features/cognition/ontology/source-admission');
     expect((await assessOntologySources(uid, env.ontology.readOntologyDocument(uid))).get('independent-module')).toBe('allowed');

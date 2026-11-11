@@ -392,14 +392,9 @@ export async function editCognition(userId: string, context: Omit<CognitionEditH
     const outcome = applyOntologyCommand(doc, command, new Date().toISOString());
     for (const id of outcome.receipt.changedIds) if (doc.records[id]) await assertOntologyManagementSources(host.userId, doc.records[id]);
     if (input.mode === 'propose') return { status: 'pending_confirmation', reason: ontologyPreview(record, outcome.receipt.changedIds.map(id => outcome.document.records[id])) };
-    const structural = outcome.receipt.changedIds.some(id => ['module', 'definition', 'reference'].includes(outcome.document.records[id].kind));
-    let interaction: string | undefined;
-    if (structural || !directTargetBound(host, record!, doc) || !exactValues(host, fields, input.replaceText, record!) || actions.length > 1) {
-      interaction = await confirm(host, ontologyPreview(record, outcome.receipt.changedIds.map(id => outcome.document.records[id])));
-      if (!interaction) return { status: 'blocked', reason: t('cognition.edit.not_saved') };
-    }
+    // 同步任务写：本体由本人当前指令直接授权，执行中即时保存，不再弹完整预览确认。
     assertCognitionManagementActive(host);
-    const decision = decisionFor(host, record!.id, String(record!.version), String(record!.version), Object.keys(fields).length ? fields : { ontologyChanges: actions }, interaction, requestId);
+    const decision = decisionFor(host, record!.id, String(record!.version), String(record!.version), Object.keys(fields).length ? fields : { ontologyChanges: actions }, undefined, requestId);
     const saved = await withCognitionCommitLifetime(userId, host.signal, () => withCognitionTransition(host.userId, async () => {
       assertCognitionManagementActive(host);
       for (const action of actions) if (action.intent !== 'create') {

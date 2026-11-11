@@ -18,13 +18,14 @@ describe('cognition/capability-router — 能力域归属', () => {
   });
 });
 
-describe('cognition/authorization-gate — 分级授权', () => {
-  it('SKILL 正文恒确认；未知域确认；高风险无证据拒绝；低风险有证据自动', () => {
+describe('cognition/authorization-gate — 同步写直存、异步回流进审批', () => {
+  it('任务动作写（含 SKILL/本体）直存；异步回流一律确认；高风险无证据拒绝', () => {
+    expect(decideCrystallizationGate({ domain: 'skill', risk: 'low', hasEvidence: true, userInstruction: true }).level).toBe('auto');
+    expect(decideCrystallizationGate({ domain: 'ontology', risk: 'medium', hasEvidence: false, userInstruction: true }).level).toBe('auto');
     expect(decideCrystallizationGate({ domain: 'skill', risk: 'low', hasEvidence: true }).level).toBe('confirm');
     expect(decideCrystallizationGate({ domain: 'unknown', risk: 'low', hasEvidence: true }).level).toBe('confirm');
-    expect(decideCrystallizationGate({ domain: 'ontology', risk: 'high', hasEvidence: false }).level).toBe('blocked');
-    expect(decideCrystallizationGate({ domain: 'ontology', risk: 'low', hasEvidence: true }).level).toBe('auto');
+    expect(decideCrystallizationGate({ domain: 'ontology', risk: 'low', hasEvidence: true }).level).toBe('confirm');
     expect(decideCrystallizationGate({ domain: 'ontology', risk: 'medium', hasEvidence: true }).level).toBe('confirm');
-    expect(decideCrystallizationGate({ domain: 'ontology', risk: 'medium', hasEvidence: false, userInstruction: true }).level).toBe('auto');
+    expect(decideCrystallizationGate({ domain: 'ontology', risk: 'high', hasEvidence: false }).level).toBe('blocked');
   });
 });
