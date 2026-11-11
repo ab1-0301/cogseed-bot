@@ -36,7 +36,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
       'src/main/features/recall/prompt-injection.ts',
     ],
     markers: ['hasUserAuthorizedStandingPreference', 'listAbilityAssets'],
-    migration: '阶段 1：改读本体 guidance rule',
+    migration: '阶段 1 已完成：正文/条件读本体规则，兼容资产仅保留 citation 身份；阶段 5 清理',
   },
   {
     id: 'recall_semantic_selection',
