@@ -1011,8 +1011,32 @@ function _csPaintTextSeg(seg) {
   }
 }
 
+/** 旧回合曾把历史压缩状态写进 reasoning（投影缺陷，已修）；重放时剥掉
+ *  这些宿主状态短语，折叠摘要才显示模型真实思考而不是“正在整理历史上下文”。 */
+let _csHostStatusRe = null;
+function _csStripHostStatus(text) {
+  if (!_csHostStatusRe) {
+    const phrases = [
+      _csT('chat.stream.context_history_start', '正在整理历史上下文'),
+      _csT('chat.stream.context_history_done', '历史上下文整理完成'),
+      // 旧数据可能来自其它界面语言，固定中文原文一并剥除。
+      '正在整理历史上下文',
+      '历史上下文整理完成',
+    ];
+    const escaped = Array.from(new Set(phrases)).filter(Boolean)
+      .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    _csHostStatusRe = new RegExp(
+      `(?:${escaped.join('|')}|compacted\\s+\\d+→\\d+\\s+tokens)\\.{0,3}`,
+      'g',
+    );
+  }
+  return String(text || '').replace(_csHostStatusRe, '');
+}
+
 /** 追加思考片段：最近一行思考行仍开着就续写，否则新开一行。 */
 function _csAppendReasoning(body, text) {
+  const clean = _csStripHostStatus(text);
+  if (!clean) return null;
   let row = null;
   const kids = body.children;
   const last = kids[kids.length - 1];
@@ -1036,7 +1060,7 @@ function _csAppendReasoning(body, text) {
     });
     body.appendChild(row);
   }
-  if (text) row.dataset.csFull = (row.dataset.csFull || '') + text;
+  row.dataset.csFull = (row.dataset.csFull || '') + clean;
   _csRenderThinkRow(row);
   return row;
 }
@@ -1760,9 +1784,11 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
         _csRenderToolRow(row, payload, status);
         continue;
       }
-      // progress 纯文本与其余事件流（context/compaction/runtime…）→ 思考行。
-      const rawText = (item && typeof item.text === 'string' && item.text)
-        || (evt && evt.stream ? `[${evt.stream}] ${String((evt.data && evt.data.phase) || '')}`.trim() : '');
+      // 状态事件（context/compaction/runtime/provider…）只走老过程轨，
+      // 不进思考行；模型思考的 progress 没有 event 附件。
+      if (evt) continue;
+      // progress 纯文本 → 思考行。
+      const rawText = (item && typeof item.text === 'string' && item.text) || '';
       const text = rawText.replace(/<context-patch>[\s\S]*?(?:<\/context-patch>|$)/gi, '')
         .replace(/<\/?(?:agent|commander)-result\b[^>]*(?:>|$)/gi, '').trim();
       if (!text) continue;

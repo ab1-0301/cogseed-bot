@@ -441,6 +441,28 @@ describe('chat-stream module', () => {
     expect(String(thinks[0].querySelector('.cs-think-dur')!.textContent)).toContain('持续了');
   });
 
+  it('旧回合 reasoning 里混入的历史压缩状态重放时剥除', () => {
+    handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
+    const flow = inserts[0].node;
+    // 2026-11-11 修复前落盘的形状：状态与思考拼在同一条 reasoning。
+    handle({
+      type: 'chat.item', turnId: 'T1', itemId: 'r1', kind: 'reasoning', status: 'completed',
+      payload: { text: '正在整理历史上下文...历史上下文整理完成compacted 13342→3475 tokensUser asks: ...' },
+    });
+    const body = bodyOf(flow);
+    const thinks = body.children.filter((c) => String(c.className).includes('cs-row-think'));
+    expect(thinks).toHaveLength(1);
+    expect(thinks[0].dataset.csFull).toBe('User asks: ...');
+    expect(thinks[0].querySelector('.cs-think-live-text')!.textContent).toBe('User asks: ...');
+
+    // 只有状态、没有模型思考的旧条目不再铸出空思考行。
+    handle({
+      type: 'chat.item', turnId: 'T1', itemId: 'r2', kind: 'reasoning', status: 'completed',
+      payload: { text: '正在整理历史上下文...' },
+    });
+    expect(body.children.filter((c) => String(c.className).includes('cs-row-think'))).toHaveLength(1);
+  });
+
   it('思考实时流式（2026-09-11 需求变更）：inProgress 增量逐段落入但行默认折叠，completed 前缀去重不重复', () => {
     handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'a', startedAt: '' });
     const flow = inserts[0].node;

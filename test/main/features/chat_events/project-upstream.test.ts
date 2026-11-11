@@ -139,6 +139,46 @@ describe('projectUpstreamEvent', () => {
     expect(reason).toMatchObject({ kind: 'reasoning', status: 'completed', payload: { text: '正在读取文件…' } });
   });
 
+  it('context/compaction 状态 progress 不进入思考，真实思考保持独立', () => {
+    // 2026-11-11 真机：历史压缩的状态文本被聚合进 reasoning，折叠后
+    // 「思考」行首行显示「正在整理历史上下文」，模型真实思考被埋在后面。
+    const state = newState();
+    const status = projectUpstreamEvent(state, {
+      type: 'progress',
+      text: '正在整理历史上下文...',
+      event: { stream: 'context', data: { phase: 'history_summary_start' } },
+    });
+    expect(status.some((e) => (e as { kind?: string }).kind === 'reasoning')).toBe(false);
+
+    const done = projectUpstreamEvent(state, {
+      type: 'progress',
+      text: '历史上下文整理完成',
+      event: { stream: 'context', data: { phase: 'history_summary_done' } },
+    });
+    expect(done.some((e) => (e as { kind?: string }).kind === 'reasoning')).toBe(false);
+
+    const compacted = projectUpstreamEvent(state, {
+      type: 'progress',
+      text: 'compacted 13342→3475 tokens',
+      event: { stream: 'compaction', data: { tokensBefore: 13342, tokensAfter: 3475 } },
+    });
+    expect(compacted.some((e) => (e as { kind?: string }).kind === 'reasoning')).toBe(false);
+
+    const thinking = projectUpstreamEvent(state, {
+      type: 'progress', text: 'User asks: ...', origin: 'thinking',
+    });
+    const live = thinking.find((e) => (e as { kind?: string }).kind === 'reasoning') as {
+      payload: { delta: string };
+    };
+    expect(live.payload.delta).toBe('User asks: ...');
+
+    const cut = projectUpstreamEvent(state, { type: 'delta', text: 'answer' });
+    const completed = cut.find((e) => (e as { kind?: string }).kind === 'reasoning') as {
+      payload: { text: string };
+    };
+    expect(completed.payload.text).toBe('User asks: ...');
+  });
+
   it('usage 事件宽松取键并投影 usage 卡片', () => {
     const state = newState();
     const snake = projectUpstreamEvent(state, {

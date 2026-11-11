@@ -7478,7 +7478,14 @@ async function runActorTurnBody(
             // 只在思考文本造成真正段落截断前 flush。usage/runtime 等收尾事件不能
             // 把最终段再次写进过程轨迹，否则重放会与正文重复。
             if (text) flushTextSegmentForPersist();
-            chatCollector.feed({ type: "progress", text: text || "" });
+            // 保留 origin/event：投影器据此区分模型思考与宿主状态行
+            // （context/compaction 等），状态行不得落盘成 reasoning。
+            chatCollector.feed({
+              type: "progress",
+              text: text || "",
+              ...((ev as { origin?: string }).origin === "thinking" ? { origin: "thinking" as const } : {}),
+              ...(event ? { event } : {}),
+            });
           } else if (ev.type === "event") {
             const event = processEventForPersistence(
               (ev as { event?: unknown }).event,
