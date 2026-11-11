@@ -23,6 +23,7 @@ import {
   type HomeRegistryEntry,
 } from '../cognition_kernel/object-model';
 import { emptyOntologyDocument, type OntologyRecord } from './ontology/model';
+import { ensureSkillSkeleton } from '../skill_skeleton';
 import { shadowCompareTwoHomes } from './two-homes-shadow';
 
 const log = createLogger('cognition.two-homes-migration');
@@ -98,13 +99,48 @@ function skillBody(statement: string): string {
   return statement.replace(/^\n+/, '');
 }
 
+/** 已拍板（2026-11-11）：迁移产物是标准技能包——可读 ASCII id、
+ *  描述取资产自带 value、正文=标题+何时使用/不适用+原模板逐字。
+ *  内容全部来自已确认资产字段，不调模型、不新编事实。 */
+export const TEMPLATE_SKILL_SLUGS: Readonly<Record<string, string>> = {
+  'aa-dd8f9351d80857eb466c969a': 'cognition-asset-template',
+};
+
+export function templateSkillSlug(asset: Record<string, unknown>): string {
+  const id = String(asset.id ?? '');
+  const mapped = TEMPLATE_SKILL_SLUGS[id];
+  if (mapped) return mapped;
+  const tail = id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24);
+  return `template-${tail || 'skill'}`;
+}
+
+function clipText(value: unknown, max: number): string {
+  return String(value ?? '').replace(/\r\n/g, '\n').trim().slice(0, max);
+}
+
+function standardSkillBody(asset: Record<string, unknown>): string {
+  const title = clipText(asset.title, 120);
+  const applicable = Array.isArray(asset.applicableWhen) ? asset.applicableWhen.map((row) => clipText(row, 300)) : [];
+  const forbidden = Array.isArray(asset.forbiddenWhen) ? asset.forbiddenWhen.map((row) => clipText(row, 300)) : [];
+  return [
+    `# ${title}`,
+    ...(applicable.length ? ['## 何时使用', ...applicable.map((row) => `- ${row}`)] : []),
+    ...(forbidden.length ? ['## 不适用', ...forbidden.map((row) => `- ${row}`)] : []),
+    '## 模板正文',
+    '',
+    skillBody(String(asset.statement ?? '')),
+  ].join('\n\n').slice(0, 16_000);
+}
+
 function escapeFrontmatter(value: string): string {
   return value.replace(/\n/g, ' ').replace(/"/g, '\\"');
 }
 
-/** 与 skills.ts::skillMdContent 的磁盘格式一致（只写 name/description + 正文）。 */
-export function twoHomesSkillMd(title: string, statement: string): string {
-  return `---\nname: "${escapeFrontmatter(title)}"\ndescription: ""\n---\n\n${skillBody(statement)}`;
+/** 标准 SKILL.md：name=可读 ASCII id（目录名同源），中文标题进正文 H1。 */
+export function twoHomesSkillMd(asset: Record<string, unknown>): string {
+  const slug = templateSkillSlug(asset);
+  const description = clipText(asset.value ?? asset.title, 500);
+  return `---\nname: "${slug}"\ndescription: "${escapeFrontmatter(description)}"\n---\n\n${standardSkillBody(asset)}`;
 }
 
 export function splitSkillMdBody(text: string): string {
@@ -199,26 +235,27 @@ function referenceRecord(input: {
   } as OntologyRecord;
 }
 
-function writeSkillPackage(uid: string, asset: Record<string, unknown>, at: string): { status: 'created' | 'skipped' | 'failed'; error?: string } {
-  const skillId = String(asset.id ?? '');
+function writeSkillPackage(uid: string, asset: Record<string, unknown>, at: string): { status: 'created' | 'skipped' | 'failed'; skillId?: string; error?: string } {
+  const skillId = templateSkillSlug(asset);
   if (!safeId(skillId)) return { status: 'failed', error: `invalid skill id: ${skillId || '(empty)'}` };
   const dir = path.join(userSkillsDir(uid), skillId);
   const file = path.join(dir, 'SKILL.md');
-  const content = twoHomesSkillMd(String(asset.title ?? skillId), String(asset.statement ?? ''));
+  const content = twoHomesSkillMd(asset);
   try {
     if (fs.existsSync(file)) {
       const existing = fs.readFileSync(file, 'utf8');
-      if (splitSkillMdBody(existing) === skillBody(String(asset.statement ?? ''))) return { status: 'skipped' };
-      return { status: 'failed', error: `skill package already exists with different body: ${skillId}` };
+      if (existing === content) return { status: 'skipped', skillId };
+      return { status: 'failed', skillId, error: `skill package already exists with different body: ${skillId}` };
     }
     fs.mkdirSync(dir, { recursive: true });
     writeTextAtomicSync(file, content);
     const meta = path.join(dir, '_meta.json');
     if (!fs.existsSync(meta)) writeJsonAtomic(meta, { status: 'approved' });
+    ensureSkillSkeleton(dir, skillId);
     try { fs.utimesSync(file, new Date(at), new Date(at)); } catch { /* best effort */ }
-    return { status: 'created' };
+    return { status: 'created', skillId };
   } catch (error) {
-    return { status: 'failed', error: (error as Error).message };
+    return { status: 'failed', skillId, error: (error as Error).message };
   }
 }
 
@@ -328,11 +365,13 @@ export async function migrateCognitionTwoHomes(
 
   // 先写 SKILL 正文；失败项不阻断其他资产，最终报告列出。
   const successfulSkillIds = new Set<string>();
+  const assetToSlug = new Map<string, string>();
   for (const asset of skillAssets) {
     const id = String(asset.id);
     const result = writeSkillPackage(uid, asset, at);
-    if (result.status === 'created') base.skillPackages.created.push(id);
-    else if (result.status === 'skipped') base.skillPackages.skipped.push(id);
+    if (result.skillId) assetToSlug.set(id, result.skillId);
+    if (result.status === 'created') base.skillPackages.created.push(result.skillId ?? id);
+    else if (result.status === 'skipped') base.skillPackages.skipped.push(result.skillId ?? id);
     else { base.skillPackages.failed.push(id); base.errors.push(result.error ?? `skill package failed: ${id}`); continue; }
     successfulSkillIds.add(id);
   }
@@ -358,7 +397,7 @@ export async function migrateCognitionTwoHomes(
         }
         const skillEntries = [
           ...skillAssets.filter((asset) => successfulSkillIds.has(String(asset.id))).map((asset) => ({
-            skillId: String(asset.id),
+            skillId: assetToSlug.get(String(asset.id)) ?? templateSkillSlug(asset),
             assetId: String(asset.id),
             assetVersion: Number(asset.activeVersion ?? asset.version),
             title: String(asset.title ?? asset.id),
@@ -373,6 +412,7 @@ export async function migrateCognitionTwoHomes(
           ontology.records[ref.id] = ref;
           base.references.created.push(entry.skillId);
         }
+        base.references.created.sort();
         draft.ontology = ontology;
         compatibility.twoHomes = {
           version: 1,

@@ -54,8 +54,8 @@ function seedStore(): void {
     'aa-cog2': asset('aa-cog2', 'cognition', '解释问题须从最底层概念讲起', '解释问题时从最底层概念逐层推导。', 1),
     'aa-rule': asset('aa-rule', 'rule', '技术表达与解释规范', '首次出现的标识符补一句白话解释。', 10),
     'aa-personal': asset('aa-personal', 'personal', '用户负责本体与认知资产模块', '用户参与 CogSeed 开发。', 11),
-    'aa-template': asset('aa-template', 'template', '认知资产内容模板', '标题：{{独立可读的名称}}\n类型：{{分类}}\n内容：{{可复用结论}}', 8, {
-      applicableWhen: ['新增或整理认知资产'], forbiddenWhen: ['把一次性任务状态包装为长期知识'],
+    'aa-dd8f9351d80857eb466c969a': asset('aa-dd8f9351d80857eb466c969a', 'template', '认知资产内容模板', '标题：{{独立可读的名称}}\n类型：{{分类}}\n内容：{{可复用结论}}', 8, {
+      applicableWhen: ['新增或整理认知资产'], forbiddenWhen: ['把一次性任务状态包装为长期知识'], value: '在新增或整理认知时核对内容、适用边界和来源是否齐全。',
     }),
     'aa-cog3': asset('aa-cog3', 'cognition', '本体与认知资产底层一体', '存储层一体，接口两张皮。', 1),
     'aa-cog4': asset('aa-cog4', 'cognition', '用户当前主攻记忆体系', '截至 2026-11-05 用户主攻记忆体系。', 1),
@@ -127,19 +127,25 @@ describe('two-homes migration — 只搬不改义', () => {
     const { migration, shadow, store } = await modules();
     const report = await migration.migrateCognitionTwoHomes(uid, { dryRun: false });
     expect(report.errors).toEqual([]);
-    expect(report.skillPackages.created).toContain('aa-template');
-    expect(report.references.created).toEqual(expect.arrayContaining(['aa-template', 'rmb-uppercase']));
+    expect(report.skillPackages.created).toEqual(['cognition-asset-template']);
+    expect(report.references.created.sort()).toEqual(['cognition-asset-template', 'rmb-uppercase']);
 
     const doc = store.loadCognitionStoreSync(uid);
     expect(doc.homes.map((home) => home.home)).toEqual(['ontology', 'skill']);
-    expect(doc.compatibility?.twoHomes?.migratedAssetIds).toEqual(['aa-template']);
+    expect(doc.compatibility?.twoHomes?.migratedAssetIds).toEqual(['aa-dd8f9351d80857eb466c969a']);
     expect(Object.keys(doc.objects).sort()).toEqual(['aa-cog1', 'aa-cog2', 'aa-cog3', 'aa-cog4', 'aa-personal', 'aa-rule']);
     expect(doc.ontology?.records['mod-skills']?.kind).toBe('module');
-    expect(doc.ontology?.records['ref-skill-aa-template']).toMatchObject({ kind: 'reference', targetRecordId: 'aa-template', targetVersion: 8 });
+    expect(doc.ontology?.records['ref-skill-cognition-asset-template']).toMatchObject({ kind: 'reference', targetRecordId: 'cognition-asset-template', targetVersion: 8 });
     expect(doc.ontology?.records['ref-skill-rmb-uppercase']).toMatchObject({ kind: 'reference', targetRecordId: 'rmb-uppercase', versionPolicy: 'current' });
 
-    const skillFile = path.join(root, uid, 'cloud', 'skills', 'aa-template', 'SKILL.md');
-    expect(fs.readFileSync(skillFile, 'utf8')).toContain('标题：{{独立可读的名称}}');
+    const skillDir = path.join(root, uid, 'cloud', 'skills', 'cognition-asset-template');
+    const skillText = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8');
+    expect(skillText).toContain('标题：{{独立可读的名称}}');
+    expect(skillText).toContain('name: "cognition-asset-template"');
+    expect(skillText).toContain('在新增或整理认知时核对内容、适用边界和来源是否齐全。');
+    expect(skillText).toContain('# 认知资产内容模板');
+    expect(fs.existsSync(path.join(skillDir, 'evals', 'evals.json'))).toBe(true);
+    expect(fs.existsSync(path.join(skillDir, 'references', 'input-contract.md'))).toBe(true);
 
     const baselineFile = shadow.findLatestTwoHomesBaseline(uid);
     expect(baselineFile).toBeTruthy();
@@ -163,10 +169,10 @@ describe('two-homes migration — 只搬不改义', () => {
     const storeFile = path.join(root, uid, 'cloud', 'cognition', 'cognition-store.json');
     const before = fs.readFileSync(storeFile, 'utf8');
     const report = await migration.migrateCognitionTwoHomes(uid, { dryRun: true });
-    expect(report.assets.toSkill).toEqual(['aa-template']);
+    expect(report.assets.toSkill).toEqual(['aa-dd8f9351d80857eb466c969a']);
     expect(report.assets.toOntology).toHaveLength(6);
     expect(fs.readFileSync(storeFile, 'utf8')).toBe(before);
-    expect(fs.existsSync(path.join(root, uid, 'cloud', 'skills', 'aa-template'))).toBe(false);
+    expect(fs.existsSync(path.join(root, uid, 'cloud', 'skills', 'cognition-asset-template'))).toBe(false);
   });
 
   it('rollback 恢复旧主档与技能目录', async () => {
@@ -176,11 +182,11 @@ describe('two-homes migration — 只搬不改义', () => {
     const before = fs.readFileSync(storeFile, 'utf8');
     const report = await migration.migrateCognitionTwoHomes(uid, { dryRun: false });
     expect(report.backupDir).toBeTruthy();
-    expect(fs.existsSync(path.join(root, uid, 'cloud', 'skills', 'aa-template'))).toBe(true);
+    expect(fs.existsSync(path.join(root, uid, 'cloud', 'skills', 'cognition-asset-template'))).toBe(true);
     const rollback = await migration.rollbackCognitionTwoHomes(uid, report.backupDir!);
     expect(rollback.ok).toBe(true);
     expect(fs.readFileSync(storeFile, 'utf8')).toBe(before);
-    expect(fs.existsSync(path.join(root, uid, 'cloud', 'skills', 'aa-template'))).toBe(false);
+    expect(fs.existsSync(path.join(root, uid, 'cloud', 'skills', 'cognition-asset-template'))).toBe(false);
     expect(fs.existsSync(migration.twoHomesMigrationMarkerPath(uid))).toBe(false);
   });
 });

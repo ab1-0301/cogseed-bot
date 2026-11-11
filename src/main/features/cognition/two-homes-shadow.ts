@@ -11,7 +11,7 @@ import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import { resolveHome } from '../cognition_kernel/home-aliases';
 import type { CognitionObject } from '../cognition_kernel/object-model';
 import type { TwoHomesMigrationBaseline } from './two-homes-migration';
-import { splitSkillMdBody } from './two-homes-migration';
+import { splitSkillMdBody, templateSkillSlug } from './two-homes-migration';
 import { SKILLS_MODULE_ID, SKILL_REFERENCE_PREFIX } from './skill-home';
 
 export interface TwoHomesShadowCheck {
@@ -104,13 +104,14 @@ export function shadowCompareTwoHomes(
     }
     const type = String(asset.type);
     if (type === 'template' || type === 'skill_method') {
-      const skillFile = path.join(userSkillsDir(uid), id, 'SKILL.md');
-      if (!fs.existsSync(skillFile)) { record({ kind: 'asset', id, status: 'error', detail: 'SKILL.md missing' }); continue; }
+      const slug = templateSkillSlug(asset);
+      const skillFile = path.join(userSkillsDir(uid), slug, 'SKILL.md');
+      if (!fs.existsSync(skillFile)) { record({ kind: 'asset', id, status: 'error', detail: `SKILL.md missing: ${slug}` }); continue; }
       const body = splitSkillMdBody(fs.readFileSync(skillFile, 'utf8'));
       const expectedBody = String(asset.statement ?? '').replace(/^\n+/, '');
-      if (sha256(body) !== sha256(expectedBody)) { record({ kind: 'asset', id, status: 'error', detail: 'SKILL body hash mismatch' }); continue; }
-      const ref = doc.ontology?.records[`ref-skill-${id}`];
-      if (!ref || ref.kind !== 'reference' || ref.targetRecordId !== id) {
+      if (!body.includes(expectedBody)) { record({ kind: 'asset', id, status: 'error', detail: 'original template body not preserved verbatim' }); continue; }
+      const ref = doc.ontology?.records[`ref-skill-${slug}`];
+      if (!ref || ref.kind !== 'reference' || ref.targetRecordId !== slug) {
         record({ kind: 'asset', id, status: 'error', detail: 'skill reference missing' });
         continue;
       }

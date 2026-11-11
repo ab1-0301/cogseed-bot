@@ -73,6 +73,12 @@ function splitSkillMd(text: string): { name?: string; description?: string; body
   return { ...(name ? { name } : {}), ...(description ? { description } : {}), body: text.slice(end + 3).replace(/^\n+/, '') };
 }
 
+/** 展示标题优先取正文 H1（中文标题），回退 frontmatter name（ASCII id）。 */
+function skillDisplayTitle(name: string, body: string): string {
+  const heading = /^#\s+(.+)$/m.exec(body)?.[1]?.trim();
+  return heading || name;
+}
+
 function ontologyRecordTitle(record: OntologyRecord): string {
   if (record.kind === 'definition' || record.kind === 'entity' || record.kind === 'module') return record.name;
   return record.id;
@@ -103,7 +109,7 @@ function skillEntries(uid: string): Array<{ id: string; name: string; descriptio
     const file = path.join(root, id, 'SKILL.md');
     try {
       const parsed = splitSkillMd(fs.readFileSync(file, 'utf8'));
-      out.push({ id, name: parsed.name || id, description: parsed.description || '', body: parsed.body });
+      out.push({ id, name: skillDisplayTitle(parsed.name || id, parsed.body), description: parsed.description || '', body: parsed.body });
     } catch { /* 没有 SKILL.md 的目录不是技能 */ }
   }
   return out;
