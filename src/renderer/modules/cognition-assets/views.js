@@ -3781,7 +3781,7 @@
     // 旧深链统一到当前页面入口：router.go 已在
     // 入栈前归一，这里兜住直接写 store 的路径（持久化恢复/测试装配）。只归一
     // 渲染视角、不回写 store。
-    if (route.name === 'tree') route = Object.assign({}, route, { name: 'overview' });
+    if (route.name === 'tree') route = Object.assign({}, route, { name: 'ontology' });
     else if (route.name === 'organize' || route.name === 'review') route = Object.assign({}, route, { name: 'activity' });
     else if (route.name === 'organize-settings') route = Object.assign({}, route, { name: 'settings' });
     else if (route.name === 'experiences') route = Object.assign({}, route, { name: 'overview', category: route.category || 'experiences' });
@@ -3799,11 +3799,10 @@
       ? disclosureSelectors.filter((selector) => previousScroll.querySelector(selector)?.open)
       : [];
     lastRenderKey = key;
-    // 候选详情归「待我处理」、整理详情与大扫除报告归「认知生长」；
-    // interactive-tour 靠 data-cognition-page-link="assets"/"captures" 定位 tab。
-    // 五个顶级入口（树 / 本体 / 我的认知 / 认知生长 / 设置，
-    // 收敛：独立待我处理下线）；activity 承接候选详情、captureId、cleanup
-    // 报告与旧 review 深链；未知路由回到我的认知。
+    // 五个顶级入口：认知树（灰）/ 审批 / 运行总控台 / 本体 / SKILL。
+    // interactive-tour 靠 data-cognition-page-link="assets"/"captures" 定位 tab；
+    // activity 承接候选详情、captureId、cleanup 报告与旧 review 深链；
+    // overview 详情深链保留，但不再作为顶级页签。
     const activeTab = route.name === 'activity' || route.name === 'cleanup' || route.captureId || route.candidateId ? 'activity'
       : route.name === 'settings' ? 'settings'
         : route.name === 'ontology' ? 'ontology'
@@ -3825,7 +3824,7 @@
     const tabBodies = new Map();
     const tabsInner = NS.TABS.map((tab) => {
       const active = !tab.disabled && activeTab === tab.id;
-      const extra = tab.id === 'overview' ? ' data-cognition-page-link="assets"' : (tab.id === 'activity' ? ' data-cognition-page-link="captures"' : '');
+      const extra = tab.id === 'ontology' ? ' data-cognition-page-link="assets"' : (tab.id === 'activity' ? ' data-cognition-page-link="captures"' : '');
       // tab 只留标题，描述小字与 title 悬浮注释删除。
       // 待确认计数走原型 .bdg 角标。
       const badge = tab.id === 'activity' && pendingCount ? `<span class="bdg">${pendingCount}</span>` : '';
@@ -3871,17 +3870,6 @@
     const navHost = navHostEl && navHostEl !== root ? navHostEl : null;
     const navAria = esc(T('sidebar.recall', '认知资产'));
     const tabsNavHtml = `<nav class="ca-tabs sidebar-nav" id="ca-tabs-nav" aria-label="${navAria}">${tabsInner}</nav>`;
-    // 统一页面 header（specs/008 D12）：标题跟随当前页签。
-    const activeTabMeta = NS.TABS.find((tab) => tab.id === activeTab) || NS.TABS[0];
-    const pageDescriptions = {
-      overview: ['cognition.library_intro', '查找已保存的内容，理解依据，再决定如何使用。'],
-      activity: ['cognition.activity_page_hint', '集中浏览建议，逐项核对后处理。'],
-      settings: ['cognition.settings_nightly_confirmation_flow', '控制夜间发现、自动确认和运行结果。'],
-    };
-    const description = !route.captureId && pageDescriptions[route.name];
-    const pageHeaderHtml = typeof window.uiPageHeader === 'function'
-      ? window.uiPageHeader({ title: T(activeTabMeta.titleKey, activeTabMeta.title), ...(description ? { meta: T(...description) } : {}) })
-      : '';
     const bannerSlot = document.getElementById('ca-banner-slot');
     const main = document.getElementById('ca-scroll');
     const oldSearch = route.name === 'activity' && !route.candidateId ? main?.querySelector?.('#ca-activity-search') : null;
@@ -3898,7 +3886,6 @@
       root.innerHTML = `
         <div class="ca-app">
           ${navHost ? '' : tabsNavHtml}
-          <div class="ca-page-header" id="ca-page-header">${pageHeaderHtml}</div>
           <div class="ca-banner-slot" id="ca-banner-slot">${errorBanner}</div>
           <div class="ca-scroll${stageScroll ? ' is-stage' : ''}${layoutClass}" id="ca-scroll">${body}</div>
         </div>`;
@@ -3914,8 +3901,6 @@
         }
       } else tabsNav.innerHTML = tabsInner;
       bannerSlot.innerHTML = errorBanner;
-      const headerSlot = document.getElementById('ca-page-header');
-      if (headerSlot && headerSlot !== root) headerSlot.innerHTML = pageHeaderHtml;
       // 测试沙箱的 getElementById 返回裸对象（只有 innerHTML，没有 classList）：
       // 取不到就跳过切类，与上面的「退回整串写入」同一条守则。
       if (main.classList) {

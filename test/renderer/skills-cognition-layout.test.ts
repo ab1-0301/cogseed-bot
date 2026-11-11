@@ -71,10 +71,10 @@ describe('Recall cognition workspace layout', () => {
     const core = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/core.js'), 'utf-8');
     expect(core).toContain("{ id: 'ontology', titleKey: 'cognition.tab_ontology'");
     expect(core).toContain("{ id: 'ontology', titleKey: 'cognition.tab_ontology'");
-    expect(core).toContain("{ id: 'overview', titleKey: 'cognition.tab_overview'");
+    expect(core).toContain("{ id: 'activity', titleKey: 'cognition.tab_approval'");
     expect(core).not.toContain("{ id: 'review', titleKey: 'cognition.tab_review'");
-    expect(core).toContain("{ id: 'activity', titleKey: 'cognition.tab_activity'");
-    expect(core).toContain("{ id: 'settings', titleKey: 'cognition.tab_settings'");
+    expect(core).toContain("{ id: 'activity', titleKey: 'cognition.tab_approval'");
+    expect(core).toContain("{ id: 'settings', titleKey: 'cognition.tab_control'");
     // tab 由 views.js 渲染进 #ca-root 的 .ca-tabs，数据驱动（data-act="tab"）。
     const views = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/views.js'), 'utf-8');
     expect(views).toContain('<nav class="ca-tabs sidebar-nav" id="ca-tabs-nav"');
@@ -150,7 +150,7 @@ describe('Recall cognition workspace layout', () => {
     expect(core).toContain("NS.router = router");
     expect(core).toContain("router.go({ name: 'overview'");
     expect(core).toContain("router.go({ name: 'activity', candidateId: String(candidateId) })");
-    expect(core).toContain("{ id: 'activity', titleKey: 'cognition.tab_activity'");
+    expect(core).toContain("{ id: 'activity', titleKey: 'cognition.tab_approval'");
     // 旧页面函数全部删除，没有并行数据路径。
     const skills = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/skills.js'), 'utf-8');
     for (const fn of ['renderSkillsCognitionInbox', 'renderSkillsCognitionAssets', 'renderSkillsCognitionProofs', 'renderSkillsCognitionGovernance', '_renderCognitionTaskHero']) {
@@ -172,7 +172,7 @@ describe('Recall cognition workspace layout', () => {
     const core = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/core.js'), 'utf-8');
     const tabIds = [...core.matchAll(/\{ id: '([a-z]+)', titleKey: 'cognition\.tab_/g)].map((m) => m[1]);
     // 两家呈现：本体与 SKILL 各一个页签，加上认知树、我的认知、认知生长与设置。
-    expect(tabIds).toEqual(['tree', 'ontology', 'skill', 'overview', 'activity', 'settings']);
+    expect(tabIds).toEqual(['tree', 'activity', 'settings', 'ontology', 'skill']);
     expect(core).toContain('sourceIssueOpen');
     // 来源健康入口只出现在待我处理（review）页。
     // 2026-09-29 views.js 机械拆分：sourceIssueOpen 的消费方迁入 review-candidate.js /
@@ -244,7 +244,7 @@ describe('Recall cognition workspace layout', () => {
     expect(views).toContain('T(tab.titleKey, tab.title)');
     // tab 标题 key 来自 core.js TABS 定义。
     const core = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/core.js'), 'utf-8');
-    for (const key of ['cognition.tab_ontology', 'cognition.tab_overview', 'cognition.tab_activity', 'cognition.tab_settings']) {
+    for (const key of ['cognition.tab_ontology', 'cognition.tab_approval', 'cognition.tab_control', 'cognition.tab_skill']) {
       expect(core).toContain(key);
     }
     const app = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/app.js'), 'utf-8');
@@ -311,7 +311,7 @@ describe('Recall cognition workspace layout', () => {
     // 一级页面标题由 hero() 渲染（overview_title），不再有 eyebrow/subtitle 头。
     const library = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/library.js'), 'utf-8');
     // 一级标题已由 TABS 的 titleKey 驱动；library.js 只负责目录内容，不再自带标题。
-    expect(zh['cognition.tab_overview']).toBe('我的认知');
+    expect(zh['cognition.tab_control']).toBe('运行总控台');
     expect(zh['cognition.title']).toBe('认知资产');
     expect(views).not.toContain('eyebrow');
     const css = fs.readFileSync(path.join(__dirname, '../../src/renderer/cognition-assets.css'), 'utf-8');
@@ -357,11 +357,11 @@ describe('Recall cognition workspace layout', () => {
    * 这条用例因此从"只跳一次"翻转为"一次都不跳"。原断言编码的是被取消的行为，
    * 不是回归。
    */
-  it('lands on my cognition after removing the disabled tree tab', () => {
+  it('lands on the control center and sends legacy tree links to ontology', () => {
     const core = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/cognition-assets/core.js'), 'utf-8');
-    expect(core).toContain("route: { name: 'overview'");
+    expect(core).toContain("route: { name: 'settings'");
     expect(core).toContain("Object.assign({ name: 'overview'");
-    expect(core).toContain("if (legacyName === 'tree') target = Object.assign({}, target, { name: 'overview' })");
+    expect(core).toContain("if (legacyName === 'tree') target = Object.assign({}, target, { name: 'ontology' })");
     // 没有 switchSkillsCognitionPage 这类强制跳转残留。
     const skills = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/skills.js'), 'utf-8');
     expect(skills).not.toContain('switchSkillsCognitionPage');
@@ -424,9 +424,8 @@ describe('Recall cognition workspace layout', () => {
       const messages = JSON.parse(fs.readFileSync(path.join(__dirname, `../../src/renderer/locales/${locale}.json`), 'utf-8'));
       for (const key of [
         'cognition.tab_review',
-        'cognition.tab_overview',
-        'cognition.tab_activity',
-        'cognition.tab_settings',
+        'cognition.tab_approval',
+        'cognition.tab_control',
         'cognition.source_conversation',
         'cognition.source_artifact',
         'cognition.source_execution',

@@ -28,20 +28,20 @@ describe('cognition-assets 页签结构(认知树灰色占位 + 五个并列入�
     // 2026-11-04：本体与我的认知是并列知识层，不再设「个人本体」父级分组。
     // 2026-11-06：认知树恢复为 disabled 占位页签；tree 路由仍归一到我的认知。
     const tabs = parseTabs(core2);
-    expect(tabs.map((t) => t.id)).toEqual(['tree', 'ontology', 'skill', 'overview', 'activity', 'settings']);
+    expect(tabs.map((t) => t.id)).toEqual(['tree', 'activity', 'settings', 'ontology', 'skill']);
     expect(tabs.map((t) => t.titleKey)).toEqual([
-      'cognition.tab_tree', 'cognition.tab_ontology', 'cognition.tab_skill', 'cognition.tab_overview',
-      'cognition.tab_activity', 'cognition.tab_settings',
+      'cognition.tab_tree', 'cognition.tab_approval', 'cognition.tab_control',
+      'cognition.tab_ontology', 'cognition.tab_skill',
     ]);
     expect(views2).not.toContain('ca-tabs-group');
     expect(views2).toContain('viewSkillHome');
     expect(core2).toContain("'cognition.tab_skill'");
   });
 
-  it('默认路由是我的认知，旧树深链归一且详情键保留', () => {
-    expect(core2).toContain("route: { name: 'overview'");
+  it('默认路由是运行总控台，旧树深链归一到本体且详情键保留', () => {
+    expect(core2).toContain("route: { name: 'settings'");
     expect(core2).toContain("Object.assign({ name: 'overview'");
-    expect(core2).toContain("if (legacyName === 'tree') target = Object.assign({}, target, { name: 'overview' })");
+    expect(core2).toContain("if (legacyName === 'tree') target = Object.assign({}, target, { name: 'ontology' })");
     // 深链兼容:既有详情路由键一个都不能少(资产/候选/整理/版本/KSTAR)。
     for (const key of ['assetId', 'candidateId', 'captureId', 'assetVersionId', 'kstarEpisodeId', 'assetEdit']) {
       expect(core2).toContain(`${key}: ''`);
@@ -78,7 +78,7 @@ describe('cognition-assets 页签结构(认知树灰色占位 + 五个并列入�
   it('页签标题四语齐全', () => {
     for (const locale of ['zh', 'en', 'ja', 'pt'] as const) {
       const table = JSON.parse(readFileSync(resolve(__dirname, `../../src/renderer/locales/${locale}.json`), 'utf8'));
-      for (const key of ['cognition.tab_tree', 'cognition.tab_ontology', 'cognition.tab_skill', 'cognition.tab_overview', 'cognition.tab_activity', 'cognition.tab_settings']) {
+      for (const key of ['cognition.tab_tree', 'cognition.tab_approval', 'cognition.tab_control', 'cognition.tab_ontology', 'cognition.tab_skill']) {
         expect(table[key], `${locale}:${key}`).toBeTruthy();
       }
     }

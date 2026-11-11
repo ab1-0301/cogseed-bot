@@ -10,8 +10,8 @@
     { module: 'contacts', id: 'contacts-btn', icon: 'users', labelKey: 'sidebar.contacts', fallback: '通讯录', badgeId: 'contacts-nav-badge' },
     { module: 'workspace', id: 'workspace-btn', icon: 'folder', labelKey: 'sidebar.workspace', fallback: '空间中心' },
     { module: 'kb', id: 'kb-btn', icon: 'book-open', labelKey: 'sidebar.kb', fallback: '知识库' },
-    // 认知资产暂停服务：后端两家管线未完整交付前入口置灰禁用。
-    { module: 'recall', id: 'recall-btn', icon: 'git-branch', labelKey: 'sidebar.recall', fallback: '认知资产', disabled: true },
+    // 认知资产入口：两家管线已交付，恢复入口；页面由 cognition-assets 懒加载。
+    { module: 'recall', id: 'recall-btn', icon: 'git-branch', labelKey: 'sidebar.recall', fallback: '认知资产' },
     { module: 'auto', id: 'auto-btn', icon: 'clock', labelKey: 'sidebar.auto', fallback: '自动化' },
     { module: 'connections', id: 'connectors-btn', icon: 'plug', labelKey: 'sidebar.connections', fallback: '智能体 / 技能 / 连接' },
     { module: 'run-center', id: 'run-center-btn', icon: 'activity', labelKey: 'sidebar.run_center', fallback: '运行与协作', badgeId: 'run-center-global-badge' },

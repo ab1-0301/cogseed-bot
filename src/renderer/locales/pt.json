@@ -4804,6 +4804,8 @@
   "cognition.proof_event_usage": "Usado de fato numa tarefa",
   "cognition.tab_ontology": "Ontologia",
   "cognition.tab_skill": "SKILL",
+  "cognition.tab_approval": "Aprovação",
+  "cognition.tab_control": "Central de operações",
   "cognition.home_label": "Casa",
   "cognition.home_all": "Ambas as casas",
   "cognition.home_ontology": "Ontologia",

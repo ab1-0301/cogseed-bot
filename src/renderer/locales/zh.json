@@ -5144,6 +5144,8 @@
   "cognition.proof_event_usage": "任务中被实际使用",
   "cognition.tab_ontology": "本体",
   "cognition.tab_skill": "SKILL",
+  "cognition.tab_approval": "审批",
+  "cognition.tab_control": "运行总控台",
   "cognition.home_label": "所属",
   "cognition.home_all": "两家全部",
   "cognition.home_ontology": "本体",

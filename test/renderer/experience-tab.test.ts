@@ -52,12 +52,12 @@ const loadedExperiences = (items: Array<Record<string, unknown>>) => ({
 });
 
 describe('经验入口：「我的认知」下的分类档（specs/017 整改一，原 T019 页签断言改写）', () => {
-  it('顶层页签是六个（本体与 SKILL 分列，无「经验」），经验收编为「我的认知」分类档；旧深链 name:experiences 归一化', () => {
+  it('顶层页签是五个（审批 / 运行总控台 / 本体 / SKILL），经验收编为本体下的经验档；旧深链 name:experiences 归一化', () => {
     const html = renderCognition({ name: 'experiences' }, { experiences: loadedExperiences([]) });
     const ids = [...html.matchAll(/class="ca-tab[^"]*" data-act="tab" data-id="([a-z-]+)"/g)].map((m) => m[1]);
     // 2026-11-11：两家呈现——本体与 SKILL 各一个页签；认知树 + 我的认知 +
     // 认知生长 + 资产设置并列，不设分组标题。旧「待我处理」整页已并入系统活动。
-    expect(ids).toEqual(['tree', 'ontology', 'skill', 'overview', 'activity', 'settings']);
+    expect(ids).toEqual(['tree', 'activity', 'settings', 'ontology', 'skill']);
     expect(html).not.toContain('data-act="tab" data-id="experiences"');
     // 旧深链 { name: 'experiences' } 归一化到「我的认知」下的经验目录；
     // 经验档不再伪装成列表筛选 chip，改由目录页与迁移入口承载。

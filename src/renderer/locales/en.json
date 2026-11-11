@@ -5141,6 +5141,8 @@
   "cognition.proof_event_usage": "Actually used in a task",
   "cognition.tab_ontology": "Ontology",
   "cognition.tab_skill": "SKILL",
+  "cognition.tab_approval": "Approval",
+  "cognition.tab_control": "Control center",
   "cognition.home_label": "Home",
   "cognition.home_all": "Both homes",
   "cognition.home_ontology": "Ontology",

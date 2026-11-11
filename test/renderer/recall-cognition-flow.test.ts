@@ -86,12 +86,12 @@ describe('cognition-assets snapshot and routing', () => {
     // 2026-11-04：本体/我的认知/认知生长/资产设置四个并列入口，不设分组标题。
     // 默认落地待我处理;认知树是 overview 的视图投影(assetView='tree')。
     // 旧路由名(tree/organize/organize-settings/experiences)在 router.go 归一。
-    expect(core).toContain("route: { name: 'overview'");
+    expect(core).toContain("route: { name: 'settings'");
     expect(core).toContain("legacyName === 'review'");
     expect(core).toContain("{ id: 'ontology', titleKey: 'cognition.tab_ontology'");
-    expect(core).toContain("{ id: 'overview', titleKey: 'cognition.tab_overview'");
-    expect(core).toContain("{ id: 'activity', titleKey: 'cognition.tab_activity'");
-    expect(core).toContain("{ id: 'settings', titleKey: 'cognition.tab_settings'");
+    expect(core).toContain("{ id: 'tree', titleKey: 'cognition.tab_tree'");
+    expect(core).toContain("{ id: 'activity', titleKey: 'cognition.tab_approval'");
+    expect(core).toContain("{ id: 'settings', titleKey: 'cognition.tab_control'");
     // 旧名归一在入栈前完成(store 里恒为新名,onChange 钩子不做双名判断)。
     expect(core).toContain("legacyName === 'organize'");
     // activity / 我的认知由 views.js 的分派驱动。

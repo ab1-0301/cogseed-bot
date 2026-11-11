@@ -110,15 +110,15 @@ const detailCapture = {
   confirmedAssetReceipts: [{ assetId: 'aa-1', assetType: 'rule', version: '1', scope: 'general', sourceRefCount: 2, reviewDecisionId: 'rd_1' }],
 };
 
-describe('信息架构：六个顶级入口与深链归一', () => {
+describe('信息架构：五个顶级入口与深链归一', () => {
   it('旧六视图已删净，新视图（系统活动双视角）+ 设置页 + 异常下钻组件存在', () => {
     // 2026-11-04：本体/我的认知/认知生长/资产设置四个并列页签，不设分组标题；
     // 治理动作收敛进系统活动（viewActivity：需要关注/已处理）。
     expect(coreSource).toContain("{ id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' }");
-    expect(coreSource).toContain("{ id: 'activity', titleKey: 'cognition.tab_activity'");
-    expect(coreSource).toContain("{ id: 'settings', titleKey: 'cognition.tab_settings'");
+    expect(coreSource).toContain("{ id: 'activity', titleKey: 'cognition.tab_approval'");
+    expect(coreSource).toContain("{ id: 'settings', titleKey: 'cognition.tab_control'");
     expect(coreSource).not.toContain("{ id: 'review', titleKey: 'cognition.tab_review'");
-    expect(coreSource).toContain("route: { name: 'overview'");
+    expect(coreSource).toContain("route: { name: 'settings'");
     expect(coreSource).not.toContain("id: 'kstar-assets'");
     expect(coreSource.match(/id: '(evidence|organize-history|capture-log|manage)'/g)).toBeNull();
     for (const gone of ['function viewManage', 'function viewSourcesOverview', 'function viewSourceDetail', 'function viewOrganizeHistory', 'function viewCaptureLog', 'function organizeSettingsDrawer', 'function viewOrganizeTasks']) {
@@ -143,10 +143,10 @@ describe('信息架构：六个顶级入口与深链归一', () => {
     expect(viewsSource).toContain('data-cognition-page-link="captures"');
   });
 
-  it('认知树入口禁用，旧树路由回到我的认知', () => {
+  it('认知树入口禁用，旧树路由回到本体', () => {
     expect(viewsSource).not.toContain('go-experiences');
     expect(viewsSource).not.toContain('tree_soil_experience');
-    expect(coreSource).toContain("if (legacyName === 'tree') target = Object.assign({}, target, { name: 'overview' })");
+    expect(coreSource).toContain("if (legacyName === 'tree') target = Object.assign({}, target, { name: 'ontology' })");
     const html = renderPage('overview', { sources: [], assets: [], proofs: [], candidates: [], captures: [] });
     expect(viewsSource).toContain("tab.disabled ? ' is-disabled' : ''");
     expect(viewsSource).toContain('aria-disabled="true"');
@@ -173,12 +173,13 @@ describe('系统活动与认知设置', () => {
     expect(html).not.toContain('data-act="open-cleanup"');
   });
 
-  it('四语页签名与整理设置页标题同名，避免两处叫法漂移', () => {
+  it('四语页签名齐全（审批 / 运行总控台）', () => {
     for (const locale of ['zh', 'en', 'ja', 'pt'] as const) {
       const messages = JSON.parse(
         readFileSync(resolve(rootDir, `src/renderer/locales/${locale}.json`), 'utf8'),
       ) as Record<string, string>;
-      expect(messages['cognition.tab_settings']).toBe(messages['cognition.organize_settings_title']);
+      expect(messages['cognition.tab_approval']).toBeTruthy();
+      expect(messages['cognition.tab_control']).toBeTruthy();
     }
   });
 

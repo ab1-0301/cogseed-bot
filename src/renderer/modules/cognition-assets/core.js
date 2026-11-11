@@ -396,7 +396,7 @@
     captureContext: null,
     /** 整理页：会话列表是否展开全部（默认收拢 5 条）。 */
     /** 路由：{name, category, assetId, candidateId, proofEventId, captureBucket, captureId, sourceIssueOpen} */
-    route: { name: 'overview', category: '', assetId: '', candidateId: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '' },
+    route: { name: 'settings', category: '', assetId: '', candidateId: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', experienceId: '', manage: '' },
     /** 资产详情异步补数会触发整页 render；编辑表单草稿留在 store，防止
      * 版本/回执/排序依据到达时替换 DOM 并丢掉用户尚未保存的输入。 */
     assetEditDrafts: {},
@@ -1482,18 +1482,15 @@
 
   /* ────────────────────────── 路由 ────────────────────────── */
 
-  // 认知树以灰色占位页签保留（disabled，不可进入），默认落地「我的认知」。
+  // 认知树以灰色占位页签保留（disabled，后续再做）；四个并列入口：
+  // 审批（activity）、运行总控台（settings）、本体、SKILL。
+  // 本体页直接复用现有 cognition-ontology 工作台，不在外壳里重画。
   const TABS = [
     { id: 'tree', titleKey: 'cognition.tab_tree', title: '认知树', disabled: true },
-    // 四个并列入口：本体与我的认知是并列知识层，认知生长是两者共用的形成流程。
+    { id: 'activity', titleKey: 'cognition.tab_approval', title: '审批' },
+    { id: 'settings', titleKey: 'cognition.tab_control', title: '运行总控台' },
     { id: 'ontology', titleKey: 'cognition.tab_ontology', title: '本体' },
     { id: 'skill', titleKey: 'cognition.tab_skill', title: 'SKILL' },
-    { id: 'overview', titleKey: 'cognition.tab_overview', title: '我的认知' },
-    // 认知资产全量重构：独立「待我处理」页签下线——全部
-    // 治理动作收敛到「认知生长」的需要关注/已处理；旧 review 路由在
-    // router.go 归一化到 activity，深链与历史栈不断。
-    { id: 'activity', titleKey: 'cognition.tab_activity', title: '认知生长' },
-    { id: 'settings', titleKey: 'cognition.tab_settings', title: '资产设置' },
   ];
   NS.TABS = TABS;
   // 归边判定 NS.isKstarAsset / NS.isKstarCandidate 由 views.js 定义。
@@ -1508,7 +1505,7 @@
       // 在入栈/落 store 前归一，app.js 的 onChange 钩子读到的恒为新名。
       let target = next || {};
       const legacyName = String(target.name || '');
-      if (legacyName === 'tree') target = Object.assign({}, target, { name: 'overview' });
+      if (legacyName === 'tree') target = Object.assign({}, target, { name: 'ontology' });
       else if (legacyName === 'organize') target = Object.assign({}, target, { name: 'activity' });
       else if (legacyName === 'organize-settings') target = Object.assign({}, target, { name: 'settings' });
       else if (legacyName === 'experiences') target = Object.assign({}, target, { name: 'overview', category: target.category || 'experiences' });
