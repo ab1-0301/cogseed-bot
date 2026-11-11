@@ -36,7 +36,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
       'src/main/features/recall/prompt-injection.ts',
     ],
     markers: ['hasUserAuthorizedStandingPreference', 'listAbilityAssets'],
-    migration: '阶段 1 已完成：正文/条件读本体规则，兼容资产仅保留 citation 身份；阶段 5 清理',
+    migration: '阶段 1 已完成且真实数据已回填：正文/条件读本体规则；兼容资产仅保留 citation 身份；阶段 5 清理',
   },
   {
     id: 'recall_semantic_selection',
@@ -46,7 +46,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/recall/context-projection.ts', 'src/main/features/recall/prompt-injection.ts'],
     markers: ['applySemanticSelection', 'listAbilityAssets'],
-    migration: '阶段 1-2：改读本体 guidance / personal assertion',
+    migration: '阶段 1-2 代码就绪：语义选中资产的正文/条件读本体 guidance；选择目录仍用兼容资产',
   },
   {
     id: 'profile_asset_block',
@@ -56,7 +56,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/recall/profile-block.ts', 'src/main/model/core-agent/runner.ts'],
     markers: ['loadAssetProfileEntriesWithAvailability', 'assetProfileEntries'],
-    migration: '阶段 2 进行中：画像优先读本体 personal assertion；无本体事实时回退旧资产；停读独立 USER/MEMORY 待迁移',
+    migration: '阶段 2 已完成：画像读本体 personal assertion，真实断言已存在；无本体事实时回退旧资产',
   },
   {
     id: 'memory_files',
@@ -66,7 +66,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/memory.ts', 'src/main/model/core-agent/runner.ts'],
     markers: ['formatForSystemPrompt', 'userProfileFile', 'userMemoryFile'],
-    migration: '阶段 2b 代码就绪：USER/MEMORY 独立条目分别迁入个人/共享断言，标记后停读；真实数据待 apply',
+    migration: '阶段 2b 已完成：USER/MEMORY 独立条目分别迁入个人/共享断言，真实数据已写标记并停读；未迁移账号仍兼容读取',
   },
   {
     id: 'kstar_projected_assets',
@@ -76,7 +76,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/kstar/forecast-commit.ts', 'src/main/features/kstar/task-level-precipitation.ts'],
     markers: ['listAbilityAssets', 'projected_assets'],
-    migration: '阶段 3 进行中：KSTAR 投影按本体规则条件过滤并读本体正文；无本体规则的资产仍走旧资产',
+    migration: '阶段 3 已完成代码路径：KSTAR 投影按本体规则条件过滤并读本体正文；无本体规则的资产仍走旧资产',
   },
   {
     id: 'personal_ontology_role_profile',

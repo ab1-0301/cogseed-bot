@@ -446,7 +446,7 @@ async function buildPromptContextForProjections(
   budget: { maxRecords?: number; maxChars?: number } = {},
 ): Promise<RecallTurnPromptContext> {
   const sourcesAvailable = createAssetSourceAvailability(userId);
-  const { readStandingPreferenceGuidance } = await import('./standing-preference-guidance');
+  const { readOntologyAssetGuidance } = await import('./standing-preference-guidance');
   const records: Array<Record<string, unknown>> = [];
   const citations: RecallPromptCitation[] = [];
   const answerAssets = new Map<string, AnswerAssetEvidence>();
@@ -550,15 +550,22 @@ async function buildPromptContextForProjections(
         const scope = snapshot?.scope ?? liveAsset.scope;
         const version = confirmedVersion || liveAsset.version;
         const statement = snapshot?.statement ?? liveAsset.statement;
-        // 长期偏好的正文与条件以本体规则为准；兼容资产只保留 citation 身份。
-        // 非长期偏好路径维持原有冻结快照语义。
-        const guidance = standingRoute ? readStandingPreferenceGuidance(userId, liveAsset) : undefined;
+        // 只要资产关联了本体规则，正文与条件就以本体为准；兼容资产只保留
+        // citation 身份。未归位的资产继续走冻结快照语义。
+        const guidance = readOntologyAssetGuidance(userId, liveAsset);
+        if (guidance.source === 'ontology' && guidance.status !== 'active') {
+          await noteProjectionOmission(userId, projection, {
+            id: assetId, version: confirmedVersion || liveAsset.version,
+          }, 'asset_paused', runtimeContext.taskRunId);
+          continue;
+        }
+        const ontologyGuidance = guidance.source === 'ontology' ? guidance : undefined;
         // 适用/禁用条件随注入带进 prompt（照 inherited-cognition-prompt.ts
         // 的措辞——原样带上，由模型自己判断这次适不适用，系统不替它判定）。
         // 与正文同源：本体 guidance 优先，缺失时回退投影冻结快照 / live asset。
-        const applicableWhen = guidance?.applicableWhen ?? snapshot?.applicableWhen ?? liveAsset.applicableWhen;
-        const forbiddenWhen = guidance?.forbiddenWhen ?? snapshot?.forbiddenWhen ?? liveAsset.forbiddenWhen;
-        const promptBody = guidance?.body ?? statement;
+        const applicableWhen = ontologyGuidance?.applicableWhen ?? snapshot?.applicableWhen ?? liveAsset.applicableWhen;
+        const forbiddenWhen = ontologyGuidance?.forbiddenWhen ?? snapshot?.forbiddenWhen ?? liveAsset.forbiddenWhen;
+        const promptBody = ontologyGuidance?.body ?? statement;
         seenAssets.add(assetId);
         const match = matches.get(assetId);
         // Manual projections keep their historical manual citation semantics;
