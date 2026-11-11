@@ -17,6 +17,21 @@ const LEGACY_MARKERS = [
   'metacognition.readContent',
 ];
 
+const PROMPT_ASSEMBLY_FILES = [
+  'src/main/model/core-agent/runner.ts',
+  'src/main/features/recall/context-projection.ts',
+  'src/main/features/recall/prompt-injection.ts',
+  'src/main/features/recall/profile-block.ts',
+  'src/main/features/memory.ts',
+  'src/main/features/kstar/forecast-commit.ts',
+  'src/main/features/kstar/task-level-precipitation.ts',
+  'src/main/features/personal_ontology_contract.ts',
+  'src/main/features/spaces.ts',
+  'src/main/features/reflection-orchestrator.ts',
+  'src/main/features/metacognition.ts',
+  'src/main/model/core-agent/skill-registry.ts',
+];
+
 function walk(dir: string, out: string[] = []): string[] {
   for (const entry of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
     const rel = path.join(dir, entry.name);
@@ -49,24 +64,19 @@ describe('knowledge injection source registry', () => {
 
   it('prompt assembly files do not introduce unregistered legacy sources', () => {
     const registeredFiles = new Set(KNOWLEDGE_INJECTION_SOURCES.flatMap((source) => source.modules));
-    const promptFiles = [
-      'src/main/model/core-agent/runner.ts',
-      'src/main/features/recall/context-projection.ts',
-      'src/main/features/recall/prompt-injection.ts',
-      'src/main/features/recall/profile-block.ts',
-      'src/main/features/memory.ts',
-      'src/main/features/kstar/forecast-commit.ts',
-      'src/main/features/kstar/task-level-precipitation.ts',
-      'src/main/features/personal_ontology_contract.ts',
-      'src/main/features/spaces.ts',
-      'src/main/features/reflection-orchestrator.ts',
-      'src/main/features/metacognition.ts',
-      'src/main/model/core-agent/skill-registry.ts',
-    ];
-    for (const file of promptFiles) {
+    for (const file of PROMPT_ASSEMBLY_FILES) {
       const text = read(file);
       const hits = LEGACY_MARKERS.filter((marker) => text.includes(marker));
       if (hits.length) expect(registeredFiles).toContain(file);
+    }
+  });
+
+  it('prompt assembly does not read old recall collections', () => {
+    for (const file of PROMPT_ASSEMBLY_FILES) {
+      const text = read(file);
+      for (const collection of ['candidates', 'views', 'stock-organization']) {
+        expect(text).not.toMatch(new RegExp(`['"]${collection}['"]`));
+      }
     }
   });
 
