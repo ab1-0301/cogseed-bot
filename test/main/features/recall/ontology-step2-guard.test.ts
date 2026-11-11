@@ -46,6 +46,8 @@ describe('IPC 通道登记一致性', () => {
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);
       // the renderer resolves them through the file-action sandbox to open them.
       'workspace.resolvePathHints',
+      // 拖入文件夹/zip：preload 解析真实路径后由主进程快照导入会话附件池。
+      'conversations.attachments.importDropped',
       // 2026-09-29 个人本体 v2 重构：po.* 干净通道（JSON 单文档存储上的
       // 全 id 寻址业务 API，见 src/main/features/po/api.ts；旧通道保留）。
       'po.snapshot',
