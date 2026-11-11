@@ -74,6 +74,11 @@ export type ToolResult = {
    *  That round's text is the delivered reply. Used when a loop must finish
    *  before the answer is written (e.g. KSTAR closure). */
   finalizeWithPrompt?: string;
+  /** The delivery reply must restate the deliverable, not merely reference the
+   *  working trace. When substantial text was streamed before the close, the
+   *  runner rejects a closing-only delivery reply once and asks for the full
+   *  answer again. */
+  finalizeRequiresRestatement?: boolean;
 };
 
 /** A tool that can be called by the agent during an LLM interaction. */

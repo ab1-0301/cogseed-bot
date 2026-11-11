@@ -1006,6 +1006,13 @@ export class AgentRunner {
     // rest of this run. Later model calls carry no tools and this delivery
     // control, so the reply is generated after the loop finished.
     let deliveryPrompt: string | null = null;
+    // Working text streamed before the terminal control is trace, not the
+    // reply. If the loop asks for a restatement, a closing-only delivery is
+    // rejected once so the deliverable cannot be lost.
+    let deliveryRequiresRestatement = false;
+    let deliveryTraceChars = 0;
+    let deliveryRestatementNudgeSent = false;
+    let preFinalizeTextChars = 0;
 
     // loop_detection state (run-scoped): a runaway agent emits the SAME tool
     // call (name + args) over and over. We count CONSECUTIVE identical calls
@@ -1274,6 +1281,9 @@ export class AgentRunner {
 
         // Check for tool use
         let toolCalls = result.content.filter((c) => c.type === "tool_use");
+        if (toolCalls.length > 0 && !deliveryPrompt) {
+          preFinalizeTextChars += turnText.trim().length;
+        }
 
         if (responseGateRequired && (toolCalls.length === 0 || result.stopReason !== "tool_use")) {
           try {
@@ -1331,7 +1341,32 @@ export class AgentRunner {
             this.session.completeActiveTurn();
             // The next turn is a fresh loop and must get its tools back.
             deliveryPrompt = null;
+            deliveryRequiresRestatement = false;
+            deliveryTraceChars = 0;
+            deliveryRestatementNudgeSent = false;
+            preFinalizeTextChars = 0;
             this.appendSteerMessages(terminalSteer, true);
+            attempt = -1;
+            continue;
+          }
+          const deliveryReplyChars = turnText.trim().length;
+          if (
+            deliveryPrompt
+            && deliveryRequiresRestatement
+            && !deliveryRestatementNudgeSent
+            && deliveryTraceChars >= 600
+            && deliveryReplyChars < 120
+          ) {
+            deliveryRestatementNudgeSent = true;
+            pendingRequestControls.push(
+              "The host rejected the previous response as a closing-only reply: before the loop closed you streamed "
+              + `${deliveryTraceChars} characters of working trace, but the delivery reply was only ${deliveryReplyChars} characters. `
+              + "Restate the complete deliverable itself in the final reply now, self-contained; do not refer to 'above' or earlier notes.",
+            );
+            log.warn("closing-only delivery reply rejected", {
+              traceChars: deliveryTraceChars,
+              replyChars: deliveryReplyChars,
+            });
             attempt = -1;
             continue;
           }
@@ -1763,6 +1798,10 @@ export class AgentRunner {
             if (!outcome.aborted && !outcome.stalled && !toolResult.isError && toolResult.finalizeWithPrompt) {
               finalizeRequested = true;
               deliveryPrompt ??= toolResult.finalizeWithPrompt;
+              if (toolResult.finalizeRequiresRestatement && !deliveryRequiresRestatement) {
+                deliveryRequiresRestatement = true;
+                deliveryTraceChars = preFinalizeTextChars;
+              }
             }
             if (!outcome.aborted && !outcome.stalled && toolResult.endTurn) {
               endTurnRequested = true;
@@ -1868,6 +1907,10 @@ export class AgentRunner {
             if (!c.aborted && !c.stalled && !c.result.isError && c.result.finalizeWithPrompt) {
               finalizeRequested = true;
               deliveryPrompt ??= c.result.finalizeWithPrompt;
+              if (c.result.finalizeRequiresRestatement && !deliveryRequiresRestatement) {
+                deliveryRequiresRestatement = true;
+                deliveryTraceChars = preFinalizeTextChars;
+              }
             }
             if (!c.aborted && !c.stalled && c.result.endTurn) {
               endTurnRequested = true;

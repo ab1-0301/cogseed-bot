@@ -938,6 +938,63 @@ describe("AgentRunner", () => {
     expect(done?.result.text).not.toContain("working notes");
   });
 
+  it("rejects a closing-only delivery reply when substantial working text preceded finish", async () => {
+    const requests: CompletionParams[] = [];
+    const mockProvider = createMockProvider([
+      {
+        content: [
+          { type: "text", text: "working notes ".repeat(80) },
+          { type: "tool_use", id: "k1", name: "kstar_finish", input: {} },
+        ],
+        stopReason: "tool_use",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        model: "mock-model",
+      },
+      {
+        content: [{ type: "text", text: "上面就是全部内容。" }],
+        stopReason: "end_turn",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        model: "mock-model",
+      },
+      {
+        content: [{ type: "text", text: "FINAL ANSWER: " + "complete deliverable ".repeat(40) }],
+        stopReason: "end_turn",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        model: "mock-model",
+      },
+    ], (params) => requests.push(params));
+
+    const registry = new ProviderRegistry();
+    registry.registerFactory("mock", () => mockProvider);
+    const finishTool = defineTool({
+      name: "kstar_finish",
+      description: "Close the loop",
+      inputSchema: { type: "object", properties: {} },
+      async execute() {
+        return {
+          content: JSON.stringify({ ok: true }),
+          finalizeWithPrompt: "KSTAR loop closed. Write the final reply now.",
+          finalizeRequiresRestatement: true,
+        };
+      },
+    });
+
+    const config = createConfig({ agent: { defaultProvider: "mock", defaultModel: "mock-model" } });
+    const runner = new AgentRunner({ config, providers: registry, tools: [finishTool] });
+    const events: any[] = [];
+    for await (const ev of runner.runStream({ message: "do the task" })) events.push(ev);
+
+    // Round 0 = work (trace + finish), round 1 = closing-only reply,
+    // round 2 = the restated delivery after the host rejected round 1.
+    expect(requests).toHaveLength(3);
+    expect(requests[1].tools).toBeUndefined();
+    expect(requests[2].tools).toBeUndefined();
+    expect(JSON.stringify(requests[2].messages)).toContain("closing-only");
+    const done = events.find((ev) => ev.type === "done");
+    expect(done?.result.text).toContain("FINAL ANSWER:");
+    expect(done?.result.text).not.toBe("上面就是全部内容。");
+  });
+
   it("handles unknown tool gracefully", async () => {
     const mockProvider = createMockProvider([
       {

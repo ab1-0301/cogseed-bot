@@ -6,7 +6,7 @@
  * 执行（代码闸全保留），结果作为工具回执进入同一回合的上下文。确定性
  * 零成本过滤（问候/结束语/确认句/显式延续）仍在回合前由宿主处理。
  */
-import type { AgentTool } from '#core-agent';
+import type { AgentTool, ToolResult } from '#core-agent';
 import { executeKstarControl } from '../kstar/control-service';
 import { readContextProjection } from '../recall/context-projection';
 import { readConversationTaskState, recordKstarRoutingDecision } from '../kstar/requirement-store';
@@ -27,6 +27,40 @@ export interface KstarTaskToolInput {
     requirementId?: string;
     projectionId?: string;
   }) => void;
+  /** 测试接缝：替换控制执行器；生产默认走 executeKstarControl。 */
+  executeControl?: typeof executeKstarControl;
+}
+
+function alreadyClosedResult(): ToolResult {
+  return {
+    isError: false,
+    content: JSON.stringify({
+      ok: true,
+      action: 'finish',
+      already_closed: true,
+      note: 'No open tracked task remained; it may already have been closed by the host. This call did not close it.',
+    }),
+    finalizeWithPrompt: [
+      'KSTAR finish found no open tracked task: it was already closed before this call.',
+      'This call did not close it; do not claim it did. In the final reply, state that the task was already closed, then deliver the complete result the user needs.',
+    ].join(' '),
+    finalizeRequiresRestatement: true,
+  };
+}
+
+function finishFailedResult(message: string): ToolResult {
+  return {
+    isError: false,
+    content: JSON.stringify({ ok: false, action: 'finish', code: 'finish_failed', message, task_state: 'open' }),
+    finalizeWithPrompt: [
+      'KSTAR finish failed and the tracked task is still open. Do not claim it is closed.',
+      'In the final reply, state that closing failed, give the reason, tell the user the task remains open, and deliver any completed result that is already verified.',
+    ].join(' '),
+  };
+}
+
+function isAlreadyClosedMessage(message: string): boolean {
+  return /active Task and Requirement|no open/i.test(message);
 }
 
 interface OpenRequirement {
@@ -58,6 +92,7 @@ async function projectedAssetTitles(uid: string, projectionId: string | undefine
 
 export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
   const { uid, cid } = input;
+  const runControl = input.executeControl ?? executeKstarControl;
   const messageKey = input.sourceMessageId || input.runId || 'turn';
   const hostContext = {
     userId: uid,
@@ -74,7 +109,8 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
       'Call action "open" (with a one-line goal) when this turn must deliver a verifiable/persistent result: research, reports, code changes, durable deliverables. Do not open for transient answers, greetings, quick questions or small talk.',
       'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done or abandoned. Any text you stream before finish returns is working trace, not the delivered reply.',
       'For "finish", cite acceptance evidence in "evidence": produced file paths, checks that passed, or the user\'s explicit confirmation. Without evidence the task closes as UNVERIFIED (not completed) and awaits user review.',
-      'After finish returns, the host opens one tool-free delivery round: write the complete final reply there, standing on its own — never refer to earlier notes as "above".',
+      'After finish returns, the host opens one tool-free delivery round: write the complete final reply there, standing on its own — never refer to earlier notes as "above". The host rejects a closing-only reply when substantial working text preceded finish, so restate the deliverable itself.',
+      'If finish returns a failure, the tracked task remains open: retry once for persistence errors; if it still fails, say closing failed and the task remains open — never claim it is closed. If finish finds no open task, it was already closed: say so; do not claim this call closed it.',
       'Do NOT call it to CONTINUE an open task (just do the work); a continuing topic is not a new result.',
       'Opening a new task automatically supersedes any older open one. The result reports the task/requirement/projection ids and the projected asset titles for this same turn.',
     ].join(' '),
@@ -127,7 +163,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           if (!alreadyOpened) {
             const open = await openRequirementOf(uid, cid);
             if (open) {
-              await executeKstarControl(hostContext, {
+              await runControl(hostContext, {
                 operation: 'finish',
                 idempotencyKey: `kstar-task-${cid}:${messageKey}:supersede`,
                 result: {
@@ -148,7 +184,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
               ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
             });
           }
-          const created = await executeKstarControl(hostContext, {
+          const created = await runControl(hostContext, {
             operation: 'upsert_state',
             idempotencyKey: `kstar-task-${cid}:${messageKey}:open`,
             task: { operation: 'create', title: goal.slice(0, 200) },
@@ -161,7 +197,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
             };
           }
           const requirementId = created.requirementId;
-          const projection = await executeKstarControl(hostContext, {
+          const projection = await runControl(hostContext, {
             operation: 'request_projection',
             idempotencyKey: `kstar-task-${cid}:${messageKey}:open-proj`,
             projection: {
@@ -206,37 +242,41 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           .slice(0, 24)
           .map((row: string) => row.slice(0, 1_000));
         const open = await openRequirementOf(uid, cid);
-        if (!open) {
-          return {
-            content: '[E_KSTAR_TASK_NO_OPEN_TASK] No open tracked task to finish (it may already be closed from your closing message).',
-            isError: true,
-          };
-        }
-        const finished = await executeKstarControl(hostContext, {
+        if (!open) return alreadyClosedResult();
+        const finishResult = {
+          // 无验收依据不带 completed 断言：收口记 unknown，等用户评审（R04）。
+          ...(evidence.length ? { finalStatus: 'completed' as const } : {}),
+          finalText: reason,
+          producedFiles: [],
+          acceptanceEvidence: evidence,
+          closeReason: 'model_finish',
+        };
+        let finished = await runControl(hostContext, {
           operation: 'finish',
           idempotencyKey: `kstar-task-${cid}:${messageKey}:finish`,
-          result: {
-            // 无验收依据不带 completed 断言：收口记 unknown，等用户评审（R04）。
-            ...(evidence.length ? { finalStatus: 'completed' as const } : {}),
-            finalText: reason,
-            producedFiles: [],
-            acceptanceEvidence: evidence,
-            closeReason: 'model_finish',
-          },
+          result: finishResult,
         });
         if (finished.ok !== true) {
-          return {
-            content: `[E_KSTAR_TASK_REJECTED] ${finished.message}.`,
-            isError: true,
-          };
+          if (isAlreadyClosedMessage(finished.message)) return alreadyClosedResult();
+          // 持久化类失败重试一次；输入类失败重试没有意义，直接如实报告。
+          if (finished.code === 'kstar_persistence_failed') {
+            finished = await runControl(hostContext, {
+              operation: 'finish',
+              idempotencyKey: `kstar-task-${cid}:${messageKey}:finish-retry`,
+              result: finishResult,
+            });
+            if (finished.ok !== true && isAlreadyClosedMessage(finished.message)) return alreadyClosedResult();
+          }
+          if (finished.ok !== true) return finishFailedResult(finished.message);
         }
+        // 收尾审计不能把已成功的收口翻成失败；它只记录路由决定。
         await recordKstarRoutingDecision(uid, cid, {
           at: new Date().toISOString(),
           kind: 'model_tool_finish',
           isTask: true,
           reason: `kstar_task finish by the model: ${reason.slice(0, 120)}`,
           ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
-        });
+        }).catch(() => undefined);
         return {
           content: JSON.stringify({
             ok: true,
@@ -256,10 +296,15 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
             'Reuse any working notes you already streamed as source material, but restate the full content here.',
             'Text streamed before the close was working trace and is not shown as the reply; never refer to it as "above" or ask the user to look back at it.',
           ].join(' '),
+          finalizeRequiresRestatement: true,
         };
       } catch (error) {
+        const message = (error as Error).message || 'kstar_task failed';
+        // finish 的异常不能退回“模型自由发挥”：任务状态未知时也只允许
+        // 如实报告未确认收口，不允许模型自行宣称已关闭。
+        if (action === 'finish') return finishFailedResult(message);
         return {
-          content: `[E_KSTAR_TASK_REJECTED] ${(error as Error).message || 'kstar_task failed'}; the turn continues ungoverned.`,
+          content: `[E_KSTAR_TASK_REJECTED] ${message}; the turn continues ungoverned.`,
           isError: true,
         };
       }

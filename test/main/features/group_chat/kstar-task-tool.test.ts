@@ -41,6 +41,7 @@ describe('kstar_task finish acceptance evidence', () => {
     expect(payload.acceptance).toBe('evidence_recorded');
     expect(finished.finalizeWithPrompt).toContain('KSTAR loop closed');
     expect(finished.finalizeWithPrompt).toContain('self-contained');
+    expect(finished.finalizeRequiresRestatement).toBe(true);
 
     const requirement = await store.readKstarRequirement('user-a', opened.requirement_id);
     expect(requirement?.status).toBe('waiting_review');
@@ -80,10 +81,39 @@ describe('kstar_task finish acceptance evidence', () => {
     expect(superseded?.completionEvidence?.finalStatus).toBe('cancelled');
   });
 
-  it('does not open a delivery round when there is no open task to finish', async () => {
+  it('reports an already-closed task without claiming this call closed it', async () => {
     const tool = await buildTool('msg-1');
     const finished = await tool.execute({ action: 'finish', reason: '没有任务' });
-    expect(finished.isError).toBe(true);
-    expect(finished.finalizeWithPrompt).toBeUndefined();
+    expect(finished.isError).toBe(false);
+    expect(JSON.parse(finished.content)).toMatchObject({ ok: true, action: 'finish', already_closed: true });
+    expect(finished.finalizeWithPrompt).toContain('already closed');
+    expect(finished.finalizeWithPrompt).toContain('did not close it');
+  });
+
+  it('retries a failed finish and reports the task as still open', async () => {
+    const control = await import('../../../../src/main/features/kstar/control-service');
+    const openTool = await buildTool('msg-1');
+    const opened = JSON.parse((await openTool.execute({ action: 'open', goal: '写一份周报' })).content);
+    expect(opened.ok).toBe(true);
+
+    let finishCalls = 0;
+    const { buildKstarTaskTool } = await import('../../../../src/main/features/group_chat/kstar-task-tool');
+    const tool = buildKstarTaskTool({
+      uid: 'user-a', cid: 'cid-a', sourceMessageId: 'msg-2',
+      executeControl: async (ctx, raw) => {
+        if ((raw as { operation?: string }).operation === 'finish') {
+          finishCalls += 1;
+          return { ok: false, code: 'kstar_persistence_failed' as const, message: 'disk full' };
+        }
+        return control.executeKstarControl(ctx, raw);
+      },
+    });
+
+    const finished = await tool.execute({ action: 'finish', reason: '完成' });
+    expect(finishCalls).toBe(2);
+    expect(finished.isError).toBe(false);
+    expect(JSON.parse(finished.content)).toMatchObject({ ok: false, code: 'finish_failed', task_state: 'open' });
+    expect(finished.finalizeWithPrompt).toContain('still open');
+    expect(finished.finalizeWithPrompt).toContain('Do not claim it is closed');
   });
 });
