@@ -56,7 +56,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/recall/profile-block.ts', 'src/main/model/core-agent/runner.ts'],
     markers: ['loadAssetProfileEntriesWithAvailability', 'assetProfileEntries'],
-    migration: '阶段 2：改读本体 personal assertion',
+    migration: '阶段 2 进行中：画像优先读本体 personal assertion；无本体事实时回退旧资产；停读独立 USER/MEMORY 待迁移',
   },
   {
     id: 'memory_files',

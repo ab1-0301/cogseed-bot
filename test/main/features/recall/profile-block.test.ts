@@ -119,4 +119,88 @@ describe('profile ordering + origin prefix (2026-09-19 三小修)', () => {
   });
 });
 
+describe('ontology profile source', () => {
+  const NOW = '2026-11-10T00:00:00Z';
+
+  async function writeOntologyStore(status: 'active' | 'paused') {
+    const { emptyCognitionStore } = await import('../../../../src/main/features/cognition_kernel/object-model');
+    const { emptyOntologyDocument } = await import('../../../../src/main/features/cognition/ontology/model');
+    const store = emptyCognitionStore();
+    const ontology = emptyOntologyDocument(UID);
+    ontology.records = {
+      'mod-personal': {
+        id: 'mod-personal', kind: 'module', version: 1, status: 'active', access: 'task',
+        createdAt: NOW, updatedAt: NOW, source: { kind: 'legacy', label: 'seed' },
+        name: '个人画像', description: 'd', scope: { kind: 'personal' },
+      },
+      'ent-user': {
+        id: 'ent-user', kind: 'entity', moduleId: 'mod-personal', typeId: 'type-person',
+        version: 1, status: 'active', access: 'task', createdAt: NOW, updatedAt: NOW,
+        source: { kind: 'legacy', label: 'seed' }, name: '用户本人', description: 'd',
+        aliases: [], identityStatus: 'confirmed',
+      },
+      'def-profile-role': {
+        id: 'def-profile-role', kind: 'definition', moduleId: 'mod-personal', name: '负责领域',
+        description: 'd', definitionKind: 'attribute', subjectTypes: ['type-person'], objectTypes: [],
+        valueType: 'text', cardinality: 'many', cardinalityAnchor: 'subject',
+        version: 1, status: 'active', access: 'task', createdAt: NOW, updatedAt: NOW,
+        source: { kind: 'legacy', label: 'seed' },
+      },
+      'assert-profile-role': {
+        id: 'assert-profile-role', kind: 'assertion', moduleId: 'mod-personal',
+        subjectId: 'ent-user', definitionId: 'def-profile-role',
+        object: { kind: 'literal', valueType: 'text', value: 'CogSeed 的本体与认知资产模块' },
+        validity: { from: null, until: null, precision: 'day', timezone: 'Asia/Shanghai' },
+        certainty: 'confirmed', version: 1, status, access: 'task', createdAt: NOW, updatedAt: NOW,
+        source: { kind: 'legacy', label: 'seed' },
+      },
+    };
+    store.ontology = ontology;
+    store.updatedAt = NOW;
+    const dir = path.join(tmpDir, UID, 'cloud', 'cognition');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'cognition-store.json'), JSON.stringify(store, null, 2));
+  }
+
+  async function seedPersonalAsset(statement: string) {
+    const users = await import('../../../../src/main/features/users');
+    users.activateUser(UID);
+    const assets = await import('../../../../src/main/features/recall/asset-service');
+    const { seedStoredAbilityAsset } = await import('../../../helpers/stored-ability-asset');
+    const now = new Date().toISOString();
+    const asset = await seedStoredAbilityAsset(UID, {
+      schemaVersion: 2, ownerId: UID, id: 'aa-profile-legacy', candidateId: 'cand-profile-legacy',
+      sourceCandidateIds: ['cand-profile-legacy'], reviewDecisionId: 'rd_profilelegacy',
+      type: 'personal', title: '兼容画像', statement,
+      evidenceRefs: [{ kind: 'conversation', id: 'conv-profile-legacy' }], scope: 'general', status: 'active',
+      lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud', version: '1',
+      createdAt: now, updatedAt: now,
+    }, { actor: 'user', reason: 'profile seed' });
+    await assets.setAbilityAssetMaturity(UID, asset.id, 'transfer_validated');
+  }
+
+  it('reads the personal assertion and does not fall back to assets once the ontology fact is paused', async () => {
+    await seedPersonalAsset('兼容资产画像不该出现。');
+    await writeOntologyStore('active');
+    const profile = await import('../../../../src/main/features/recall/profile-block');
+
+    const active = await profile.loadAssetProfileEntriesWithAvailability(UID);
+    expect(active.entries).toContain('负责领域：CogSeed 的本体与认知资产模块');
+    expect(active.entries.some((entry) => entry.includes('兼容资产画像不该出现'))).toBe(false);
+    expect(active.hasPersonalAssets).toBe(true);
+
+    await writeOntologyStore('paused');
+    expect(await profile.loadAssetProfileEntriesWithAvailability(UID))
+      .toEqual({ entries: [], hasPersonalAssets: true });
+  });
+
+  it('falls back to personal assets when the ontology has no personal facts', async () => {
+    await seedPersonalAsset('兼容资产画像。');
+    const profile = await import('../../../../src/main/features/recall/profile-block');
+
+    const fallback = await profile.loadAssetProfileEntriesWithAvailability(UID);
+    expect(fallback.entries).toContain('兼容资产画像。');
+    expect(fallback.hasPersonalAssets).toBe(true);
+  });
+});
 });
