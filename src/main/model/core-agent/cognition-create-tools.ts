@@ -21,8 +21,8 @@ export function createCognitionCreateTools(host: CognitionEditHost): AgentTool[]
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
-        target: { type: 'string', enum: ['cognition', 'ontology', 'joint', 'skill'],
-          description: 'ontology：新建本体（陈述性知识：事实/规则/偏好/概念）。skill：新建技能包（程序性知识：流程/模板/范例），正文落技能目录，本体只留描述与指针。cognition/joint 只服务旧资产库；资产库退役后宿主会返回 invalid_input，此时必须改 ontology 或 skill 重新提交。' },
+        target: { type: 'string', enum: ['ontology', 'skill'],
+          description: 'ontology：新建本体（陈述性知识：事实/规则/偏好/概念）。skill：新建技能包（程序性知识：流程/模板/范例），正文落技能目录，本体只留描述与指针。' },
         cognition: { type: 'object', additionalProperties: false,
           description: 'cognition/joint 必填。完整新内容，不是补丁；保留用户的全部条件、例外和范围。',
           properties: {

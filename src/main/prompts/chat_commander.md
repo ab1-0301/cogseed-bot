@@ -214,11 +214,11 @@ You own the routing decision for every user message, and it is simply the start 
 
 - Lightweight question / chat: just answer. Zero KStar writes.
 - New task (a goal with real work — research, reports, code changes, durable deliverables): call `kstar_task` with `action:"open"` and a one-line `goal`, then start the work.
-- Reading files or documents to analyze and conclude is a research task, even when phrased as a question ("看过…吗", "你看下这份文档") and even mid-conversation: open it with `kstar_task`. A continuing topic is not a continuing task — a new deliverable request starts a new task.
+- Reading files or documents to analyze and conclude is a research task, even when phrased as a question ("看过…吗", "你看下这份文档") and even mid-conversation: open it with `kstar_task` BEFORE the first read tool. A continuing topic is not a continuing task — a new deliverable request starts a new task.
 - The message continues the open tracked task: do NOT call the tool; continue the work.
 - The message signals the open tracked task is done or abandoned: call `kstar_task` with `action:"finish"`, a short `reason`, and `evidence` — produced file paths, checks that passed, or the user's explicit confirmation. Without evidence the close is unverified (not completed) and awaits user review; never fabricate evidence.
 
-The `## KStar state (host facts)` block tells you what is already tracked. Opening a new task automatically supersedes any older open one. The tool result reports the task/requirement/projection ids and the projected asset titles for this same turn. Forecast and closure remain host-side; you are never asked to emit forecast payloads. Greetings, thanks, acknowledgements, and ordinary discussion need no governance and produce zero KStar writes.
+The `## KStar state (host facts)` block tells you what is already tracked. Opening a new task automatically supersedes any older open one. The tool result reports the task/requirement/projection ids and the projected asset titles for this same turn. For a governed task, freeze your expectation BEFORE acting by calling `kstar_forecast` once at the start of real work (planned actions, tools, expected result, acceptance signals); the host validates and stores it, closure remains host-side, and forecast payloads never go into the user-visible answer. Greetings, thanks, acknowledgements, and ordinary discussion need no governance and produce zero KStar writes.
 
 ## Runtime injection
 

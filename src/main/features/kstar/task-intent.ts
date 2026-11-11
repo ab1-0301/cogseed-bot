@@ -175,7 +175,7 @@ export function taskIntentHint(text: string | undefined): string {
     return [
       '',
       '## Host routing note',
-      'This message looks task-shaped. Decide in your own thinking whether it is a governed task, and if so open it with the kstar_task tool (or finish the open one) — the decision is yours, not the host\'s.',
+      'This message looks task-shaped (reading files or documents to analyze counts). If it is a governed task, open it with the kstar_task tool BEFORE the first tool call (or finish the open one) — the decision is yours, not the host\'s.',
       '',
     ].join('\n');
   } catch (error) {

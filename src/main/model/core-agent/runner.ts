@@ -23,6 +23,7 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { getWorkspacePathReadOnly } from '../../features/user_workspace';
 import { getLocalExecMode } from '../../features/permissions';
+import { cognitionAbilityAssetsRetired } from '../../features/cognition_bridge';
 
 import {
   pickChatEntryGroup,
@@ -1121,6 +1122,14 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // 同样注入给主会话与 group_chat 各 actor，且**不进只读白名单**（见下）。
   const assetStewardTools = uid && !params.disableTools && !receptionMode ? createAssetStewardTools({
     userId: uid,
+    // 两家迁移后旧资产库只读：旧库写工具不再挂载（读/浏览保留到 A2 删除）。
+    readOnly: (() => {
+      try {
+        return cognitionAbilityAssetsRetired(uid);
+      } catch {
+        return false;
+      }
+    })(),
     ...(agentId ? { agentId } : {}),
     ...(params.projectId ? { projectId: params.projectId } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),

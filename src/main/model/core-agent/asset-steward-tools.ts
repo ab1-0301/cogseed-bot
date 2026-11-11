@@ -62,6 +62,8 @@ export interface AssetStewardToolsOpts {
   /** 只有当前可见来源行确实由用户发出时，才能把原话当作直写授权。 */
   sourceMessageFromUser?: boolean;
   sourceMessageId?: string;
+  /** 两家迁移后旧资产库只读：只挂载浏览/读取工具，写工具整体退役（A2 前）。 */
+  readOnly?: boolean;
 }
 
 
@@ -1470,10 +1472,16 @@ function createRollbackAbilityAssetTool(opts: AssetStewardToolsOpts): AgentTool 
  *  「无副作用 actor 的最小工具集」，而资产库是用户私有全量数据，开给从属 actor
  *  属权限扩张。由 `test/main/model/core-agent/asset-steward-tools.test.ts` 钉住。 */
 export function createAssetStewardTools(opts: AssetStewardToolsOpts): AgentTool[] {
-  return [
+  const readTools = [
     createListAbilityAssetsTool(opts),
     createReadAbilityAssetTool(opts),
     createListAssetChangeProposalsTool(opts),
+  ];
+  // 两家迁移后旧资产库转只读：陈述性知识只进本体、程序性知识只进 SKILL，
+  // 旧库写工具不再挂载；浏览/读取保留到 A2 整库删除。
+  if (opts.readOnly) return readTools;
+  return [
+    ...readTools,
     createEditAbilityAssetTool(opts),
     createMergeAbilityAssetsTool(opts),
     createStatusActionTool(opts, {
