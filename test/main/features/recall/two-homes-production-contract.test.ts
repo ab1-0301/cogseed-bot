@@ -57,6 +57,25 @@ function seedRetiredStore(): void {
   fs.writeFileSync(path.join(dir, 'cognition-store.json'), JSON.stringify(store, null, 2));
 }
 
+function seedPlainStore(): void {
+  const store = {
+    schemaVersion: 1,
+    objects: {},
+    appliedDeltas: {},
+    appliedOrder: [],
+    updatedAt: AT,
+    compatibility: {
+      mode: 'unified', revision: 1,
+      records: { candidates: {} },
+      po: { groups: [], trash: [] },
+      pendingProjection: false, migratedAt: AT,
+    },
+  };
+  const dir = path.join(root, uid, 'cloud', 'cognition');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'cognition-store.json'), JSON.stringify(store, null, 2));
+}
+
 function input(proposalTarget?: string) {
   return {
     judgment: 'fixture judgment', summary: 'fixture', suggestedType: 'cognition',
@@ -75,6 +94,38 @@ describe('两家生产契约', () => {
         code: 'two_homes_target_retired',
       });
     }
+  });
+
+  it('未迁移账号同样拒绝旧 target 与旧资产写入', async () => {
+    seedPlainStore();
+    const submission = await import('../../../../src/main/features/cognition/candidate-submission');
+    for (const target of ['cognition', 'joint', undefined]) {
+      await expect(submission.submitCognitionCandidate(uid, input(target) as never)).rejects.toMatchObject({
+        code: 'two_homes_target_retired',
+      });
+    }
+    const { retiredLegacyAssetWrite } = await import('../../../../src/main/features/recall/legacy-asset-contract');
+    expect(() => retiredLegacyAssetWrite()).toThrowError(expect.objectContaining({
+      code: 'ABILITY_ASSETS_RETIRED_READ_ONLY',
+    }));
+  });
+
+  it('旧资产没有本体记录时不再回退正文，有本体记录时使用本体正文与条件', async () => {
+    const guidance = await import('../../../../src/main/features/recall/standing-preference-guidance');
+    expect(guidance.resolveStandingPreferenceGuidance(undefined, { ontologyRefs: [] })).toMatchObject({
+      source: 'missing', body: '', status: 'missing',
+    });
+    const doc = { ontology: { records: {
+      mod: { id: 'mod', kind: 'module', name: 'M', description: '', scope: { kind: 'personal' },
+        status: 'active', version: 1, access: 'task', source: { kind: 'user' }, createdAt: null, updatedAt: null },
+      rule: { id: 'rule', kind: 'rule', moduleId: 'mod', name: 'R', requirement: 'Ontology body',
+        conversationGuidance: 'Ontology body', applicableWhen: ['go'], forbiddenWhen: ['stop'],
+        strength: 'suggestion', condition: null, effect: { kind: 'note' }, exception: '',
+        status: 'active', version: 1, access: 'task', source: { kind: 'user' }, createdAt: null, updatedAt: null },
+    } } } as never;
+    expect(guidance.resolveStandingPreferenceGuidance(doc, { ontologyRefs: [{ recordId: 'rule' }] })).toMatchObject({
+      source: 'ontology', body: 'Ontology body', applicableWhen: ['go'], forbiddenWhen: ['stop'],
+    });
   });
 
   it('退役账号拒绝旧 pending 候选确认，不再走资产晋升', async () => {
