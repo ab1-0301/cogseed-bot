@@ -17,6 +17,7 @@ import { filterRecallAssetsForDefaultInjection, type RecallAgentReadContext } fr
 export const PROFILE_BLOCK_MAX_ENTRIES = 6;
 export const PROFILE_ENTRY_MAX_CHARS = 500;
 export const PROFILE_BLOCK_TOTAL_CHARS = 1_600;
+const PROFILE_MODULE_ID = 'mod-personal';
 
 function finalizeEntries(texts: readonly string[]): string[] {
   return texts
@@ -37,9 +38,8 @@ function finalizeEntries(texts: readonly string[]): string[] {
 function ontologyProfileFacts(doc: CognitionStoreDocument): { texts: string[]; hasFacts: boolean } {
   const records = doc.ontology?.records;
   if (!records) return { texts: [], hasFacts: false };
-  const personalModuleIds = new Set(Object.values(records)
-    .filter((record) => record.kind === 'module' && record.scope.kind === 'personal')
-    .map((record) => record.id));
+  // 个人画像只认 mod-personal；共享事实等其它 personal 作用域模块不并入画像。
+  const personalModuleIds = new Set([PROFILE_MODULE_ID]);
   const facts = Object.values(records).filter((record): record is OntologyAssertion => (
     record.kind === 'assertion'
     && personalModuleIds.has(record.moduleId)

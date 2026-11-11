@@ -14,7 +14,8 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { userMemoryFile, userProfileFile, userProfileMemoryMigrationMarkerFile, agentMemoryFile, userAgentMemoryFile, projectMemoryFile, spaceMemoryFile } from '../paths';
+import { userMemoryFile, userProfileFile, userProfileMemoryMigrationMarkerFile, userSharedMemoryMigrationMarkerFile, agentMemoryFile, userAgentMemoryFile, projectMemoryFile, spaceMemoryFile } from '../paths';
+import { readOntologySharedFacts } from './cognition/shared-memory-ontology';
 import { writeTextAtomicSync, safeId } from '../storage';
 import { createLogger } from '../logger';
 import { isPromptInjectionQuarantined } from '../util/cognition-sensitivity';
@@ -1121,6 +1122,17 @@ function hasIndependentUserProfileRecords(userId: string): boolean {
   }
 }
 
+function loadOntologySharedMemoryEntries(userId: string): MemoryEntry[] {
+  try {
+    return readOntologySharedFacts(userId)
+      .filter((text) => !isPromptInjectionQuarantined(text, { userId, surface: 'profile-memory' }))
+      .map((text) => ({ text }));
+  } catch {
+    // 共享事实本体读不到时按空处理，不回退旧文件绕过迁移后的主档。
+    return [];
+  }
+}
+
 /** Keep independent migration-era notes available while treating linked
  * cognition mirrors as controlled by their owning asset. When the asset
  * profile is authoritative (or its read failed), only independent records
@@ -1203,9 +1215,9 @@ export function formatForSystemPrompt(
   // Mixed migration is intentional: independent legacy notes stay available
   // until each item is migrated, while source-linked mirrors are only read
   // from their authoritative, status- and scope-checked asset.
-  const sharedEntries = loadPromptMemoryEntries(
-    userMemoryFile(userId), activeCognitionSourceIds, profileFromAssets,
-  );
+  const sharedEntries = fs.existsSync(userSharedMemoryMigrationMarkerFile(userId))
+    ? loadOntologySharedMemoryEntries(userId)
+    : loadPromptMemoryEntries(userMemoryFile(userId), activeCognitionSourceIds, profileFromAssets);
   // 空间级记忆：新落点 `spaces/<sid>/MEMORY.md`；旧项目文件（`projects/<pid>/MEMORY.md`）
   // 仅在新落点不存在时作读侧兼容回退（旧数据可能只有项目文件）。
   // 空文件表示用户已清空当前 Space 记忆，必须阻止旧 Project 内容复活；旧文件仍保留在原处。

@@ -66,7 +66,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     status: 'legacy',
     modules: ['src/main/features/memory.ts', 'src/main/model/core-agent/runner.ts'],
     markers: ['formatForSystemPrompt', 'userProfileFile', 'userMemoryFile'],
-    migration: '阶段 2b 进行中：USER.md 独立条目可迁入个人断言并停读；MEMORY.md 共享事实仍走独立入口',
+    migration: '阶段 2b 代码就绪：USER/MEMORY 独立条目分别迁入个人/共享断言，标记后停读；真实数据待 apply',
   },
   {
     id: 'kstar_projected_assets',

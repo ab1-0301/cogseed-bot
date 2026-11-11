@@ -343,6 +343,9 @@ export const userProfileFile = (uid: string) => path.join(userMemoryDir(uid), 'U
 /** USER.md 独立条目迁入个人断言后的标记；存在即停读用户级独立画像。 */
 export const userProfileMemoryMigrationMarkerFile = (uid: string) =>
   path.join(userLocalRoot(uid), 'migrations', 'user-profile-memory-to-ontology-v1.json');
+/** MEMORY.md 独立条目迁入共享事实断言后的标记。 */
+export const userSharedMemoryMigrationMarkerFile = (uid: string) =>
+  path.join(userLocalRoot(uid), 'migrations', 'user-shared-memory-to-ontology-v1.json');
 
 // Evidence-backed reusable working patterns. This is separate from the terse
 // USER.md/MEMORY.md stores and from personal-ontology groups: cognition owns
