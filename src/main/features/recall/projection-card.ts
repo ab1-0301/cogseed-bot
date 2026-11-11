@@ -83,7 +83,7 @@ function toSummary(
 
 export async function buildProjectionCard(userId: string, projectionId: string): Promise<RecallProjectionCard> {
   const projection = await readContextProjection(userId, projectionId);
-  const assets = await listAbilityAssets(userId);
+  const assets = await listAbilityAssets(userId, { includeLegacyAliases: true });
   const assetById = new Map(assets.map((asset) => [asset.id, asset]));
   const matchesByAsset = new Map((projection.assetMatches || []).map((match) => [match.assetId, match]));
   // 版本漂移只对**已确认**投影有意义：preview 在确认那一刻才钉版本，

@@ -446,7 +446,8 @@ async function buildPromptContextForProjections(
   budget: { maxRecords?: number; maxChars?: number } = {},
 ): Promise<RecallTurnPromptContext> {
   const sourcesAvailable = createAssetSourceAvailability(userId);
-  const { readOntologyAssetGuidance } = await import('./standing-preference-guidance');
+  const { readOntologyAssetGuidance, hasLegacyAssetShellRetirement } = await import('./standing-preference-guidance');
+  const shellRetired = hasLegacyAssetShellRetirement(userId);
   const records: Array<Record<string, unknown>> = [];
   const citations: RecallPromptCitation[] = [];
   const answerAssets = new Map<string, AnswerAssetEvidence>();
@@ -559,6 +560,12 @@ async function buildPromptContextForProjections(
           }, 'asset_paused', runtimeContext.taskRunId);
           continue;
         }
+        if (shellRetired && guidance.source !== 'ontology') {
+          await noteProjectionOmission(userId, projection, {
+            id: assetId, version: confirmedVersion || liveAsset.version,
+          }, 'source_unavailable', runtimeContext.taskRunId);
+          continue;
+        }
         const ontologyGuidance = guidance.source === 'ontology' ? guidance : undefined;
         // 适用/禁用条件随注入带进 prompt（照 inherited-cognition-prompt.ts
         // 的措辞——原样带上，由模型自己判断这次适不适用，系统不替它判定）。
@@ -665,7 +672,7 @@ async function buildPromptContextForCommittedProjection(
 ): Promise<RecallTurnPromptContext> {
   const projectionId = input.committedProjectionId!;
   const { ontologyRecordIdForAsset } = await import('./standing-preference-guidance');
-  const personalAssets = (await listAbilityAssets(userId)).filter((asset) => asset.type === 'personal');
+  const personalAssets = (await listAbilityAssets(userId, { includeLegacyAliases: true })).filter((asset) => asset.type === 'personal');
   const readablePersonalAssets = await filterRecallAssetsForDefaultInjection(userId, personalAssets, {
     ...(input.agentId ? { agentId: input.agentId } : {}),
     ...(input.roleId ? { roleId: input.roleId } : {}),

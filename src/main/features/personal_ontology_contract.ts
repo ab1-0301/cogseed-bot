@@ -376,7 +376,7 @@ export async function getRoleProfileForRuntime(
         import('./recall/asset-service'),
         import('./recall/prompt-injection'),
       ]);
-      const assets = (await listAbilityAssets(uid)).filter((asset) => asset.type === 'personal');
+      const assets = (await listAbilityAssets(uid, { includeLegacyAliases: true })).filter((asset) => asset.type === 'personal');
       const eligible = await filterRecallAssetsForAgentRead(uid, assets, readContext);
       projectedAssets = new Map(eligible.map((asset) => [asset.id, String(asset.statement || '').trim()]));
     } catch (error) {

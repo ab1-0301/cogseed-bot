@@ -269,6 +269,16 @@ export interface CognitionCompatibilityState {
     retiredIds: string[];
     templateSkillId?: string;
   };
+  /** 旧资产壳退役后的身份/管理元数据；正文、条件不再存这里。 */
+  assetAliases?: Record<string, Record<string, unknown>>;
+  /** 旧资产壳退役标记：objects 已删除，读取按别名解析到本体记录。 */
+  assetShellRetirement?: {
+    version: 1;
+    at: string;
+    backupDir?: string;
+    retiredObjectIds: string[];
+    aliasIds: string[];
+  };
   migratedAt: string;
 }
 
@@ -451,6 +461,20 @@ export function normalizeCognitionStoreDocument(raw: unknown): CognitionStoreDoc
         || c.assetRetirement.retiredIds.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id))
         || (c.assetRetirement.backupDir !== undefined && typeof c.assetRetirement.backupDir !== 'string')
         || (c.assetRetirement.templateSkillId !== undefined && typeof c.assetRetirement.templateSkillId !== 'string')
+      ))
+      || (c.assetAliases !== undefined && (!c.assetAliases || typeof c.assetAliases !== 'object' || Array.isArray(c.assetAliases)
+        || Object.entries(c.assetAliases).some(([id, alias]) => !/^[A-Za-z0-9_-]+$/.test(id)
+          || !alias || typeof alias !== 'object' || Array.isArray(alias)
+          || typeof (alias as Record<string, unknown>).recordId !== 'string'
+          || !(alias as Record<string, unknown>).recordId)))
+      || (c.assetShellRetirement !== undefined && (
+        c.assetShellRetirement.version !== 1
+        || typeof c.assetShellRetirement.at !== 'string'
+        || !Array.isArray(c.assetShellRetirement.retiredObjectIds)
+        || c.assetShellRetirement.retiredObjectIds.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id))
+        || !Array.isArray(c.assetShellRetirement.aliasIds)
+        || c.assetShellRetirement.aliasIds.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id))
+        || (c.assetShellRetirement.backupDir !== undefined && typeof c.assetShellRetirement.backupDir !== 'string')
       ))) {
       throw new Error('invalid cognition compatibility state');
     }

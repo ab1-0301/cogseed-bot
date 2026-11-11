@@ -8,7 +8,7 @@
 import * as fs from 'node:fs';
 
 import { cognitionStorePath, loadCognitionStoreSync } from '../cognition_kernel/store';
-import { findSkillAlias, primaryOntologyRecord } from './object-compat';
+import { findSkillAlias, legacyAssetAliasFor, primaryOntologyRecord } from './object-compat';
 
 export interface CitationHomeInfo {
   home: 'ontology' | 'skill';
@@ -53,14 +53,29 @@ export function resolveCitationHome(userId: string, assetId: string): CitationHo
       ...(object.title ? { title: String(object.title) } : {}),
     };
   }
-  const alias = findSkillAlias(userId, assetId);
+  const alias = legacyAssetAliasFor(doc, assetId);
   if (alias) {
+    const record = doc.ontology?.records?.[alias.recordId];
+    if (!record || record.kind === 'module') return null;
+    const kind = record.kind === 'rule' ? 'rule' : 'assertion';
+    const title = alias.title || ('name' in record && record.name ? record.name : record.id);
+    return {
+      home: 'ontology',
+      homeLabel: kindLabel(kind),
+      homeKind: kind,
+      homeId: record.id,
+      recordId: record.id,
+      title,
+    };
+  }
+  const skillAlias = findSkillAlias(userId, assetId);
+  if (skillAlias) {
     return {
       home: 'skill',
       homeLabel: 'SKILL',
       homeKind: 'bundle',
-      homeId: alias.skillId,
-      title: alias.title,
+      homeId: skillAlias.skillId,
+      title: skillAlias.title,
     };
   }
   return null;

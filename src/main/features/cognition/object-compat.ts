@@ -12,10 +12,11 @@ import * as path from 'node:path';
 
 import { userSkillsDir } from '../../paths';
 import { parseSkillFrontmatter } from '../skills';
+import { resolveOntologyRecordGuidance } from './ontology/record-guidance';
 import type { CognitionObject, CognitionStoreDocument } from '../cognition_kernel/object-model';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import type { RecallAbilityAssetRecord } from '../recall/candidate-service';
-import type { OntologyRecord } from './ontology/model';
+import type { OntologyRecord, OntologyStatus } from './ontology/model';
 
 const EXPLICIT_META_KEYS = new Set([
   'schemaVersion', 'ownerId', 'id', 'type', 'title', 'statement', 'scope', 'status',
@@ -155,6 +156,79 @@ export function objectToAssetRecord(userId: string, object: CognitionObject): Re
   } as unknown as RecallAbilityAssetRecord;
 }
 
+/** 旧资产壳：只保留身份、管理元数据、版本与授权；正文和条件不再落盘。 */
+export type LegacyAssetAlias = RecallAbilityAssetRecord & {
+  recordId: string;
+  legacyAlias: true;
+  statement?: never;
+  applicableWhen?: never;
+  forbiddenWhen?: never;
+  value?: never;
+};
+
+export function legacyAssetAliasFromRecord(
+  record: RecallAbilityAssetRecord,
+  recordId: string,
+): LegacyAssetAlias | undefined {
+  if (!record.ontologyRefs?.length || !recordId) return undefined;
+  const {
+    statement: _statement,
+    applicableWhen: _applicableWhen,
+    forbiddenWhen: _forbiddenWhen,
+    value: _value,
+    ...rest
+  } = record;
+  return {
+    ...rest,
+    recordId,
+    ontologyRefs: record.ontologyRefs,
+    legacyAlias: true,
+  } as LegacyAssetAlias;
+}
+
+function aliasStatus(
+  aliasStatus: RecallAbilityAssetRecord['status'],
+  ontologyStatus: OntologyStatus,
+): RecallAbilityAssetRecord['status'] {
+  if (aliasStatus !== 'active') return aliasStatus;
+  if (ontologyStatus === 'active') return 'active';
+  if (ontologyStatus === 'paused') return 'paused';
+  return 'archived';
+}
+
+/** 别名 + 本体记录 → 运行时资产视图；本体记录缺失时返回 undefined，绝不回退旧正文。 */
+export function legacyAssetAliasToAssetRecord(
+  userId: string,
+  alias: LegacyAssetAlias,
+  doc: Pick<CognitionStoreDocument, 'ontology'>,
+): RecallAbilityAssetRecord | undefined {
+  const guidance = resolveOntologyRecordGuidance(doc.ontology?.records, alias.ontologyRefs);
+  if (!guidance) return undefined;
+  return {
+    ...alias,
+    schemaVersion: 2,
+    ownerId: userId,
+    id: alias.id,
+    statement: guidance.body,
+    applicableWhen: guidance.applicableWhen ?? [],
+    forbiddenWhen: guidance.forbiddenWhen ?? [],
+    status: aliasStatus(alias.status, guidance.status),
+    recordId: guidance.recordId,
+  } as RecallAbilityAssetRecord;
+}
+
+export function legacyAssetAliasFor(
+  doc: Pick<CognitionStoreDocument, 'compatibility'>,
+  assetId: string,
+): LegacyAssetAlias | undefined {
+  const raw = doc.compatibility?.assetAliases?.[assetId];
+  return raw ? raw as unknown as LegacyAssetAlias : undefined;
+}
+
+export function legacyAssetAliasIds(doc: Pick<CognitionStoreDocument, 'compatibility'>): string[] {
+  return Object.keys(doc.compatibility?.assetAliases ?? {});
+}
+
 export interface SkillAliasInfo {
   skillId: string;
   assetId: string;
@@ -229,8 +303,18 @@ export function resolveKnowledgeTarget(userId: string, id: string): KnowledgeTar
     const target = record ? { moduleId: String(record.moduleId), recordId: record.id } : undefined;
     return { home: 'ontology', id, ...(object.title ? { title: object.title } : {}), ...(target ?? {}) };
   }
-  const alias = findSkillAlias(userId, id);
-  if (alias) return { home: 'skill', id: alias.skillId, title: alias.title };
+  const alias = legacyAssetAliasFor(doc, id);
+  if (alias) {
+    const record = doc.ontology?.records?.[alias.recordId];
+    return {
+      home: 'ontology',
+      id,
+      ...(alias.title ? { title: alias.title } : {}),
+      ...(record && record.kind !== 'module' ? { moduleId: String(record.moduleId), recordId: record.id } : { recordId: alias.recordId }),
+    };
+  }
+  const skill = findSkillAlias(userId, id);
+  if (skill) return { home: 'skill', id: skill.skillId, title: skill.title };
   return undefined;
 }
 

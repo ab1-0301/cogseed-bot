@@ -429,7 +429,7 @@ async function buildPersonalProposals(
     const { findSemanticDuplicate } = await import('../recall/similarity');
     const [candidates, assets] = await Promise.all([
       import('../recall/candidate-service').then((m) => m.listRecallCandidates(userId)).catch(() => []),
-      import('../recall/asset-service').then((m) => m.listAbilityAssets(userId)).catch(() => []),
+      import('../recall/asset-service').then((m) => m.listAbilityAssets(userId, { includeLegacyAliases: true })).catch(() => []),
     ]);
     const candidateTexts = candidates
       .filter((c) => c.status === 'observed' || c.status === 'weak_observation' || c.status === 'pending_review' || c.status === 'deferred' || c.status === 'failed' || c.status === 'confirmed')

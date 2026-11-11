@@ -2150,6 +2150,25 @@ if (!gotLock) {
       const { retireOntologyModulePause } = await import('./features/cognition/ontology/service');
       await retireOntologyModulePause(uid);
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
+    // 旧资产壳退役：正文已在主体记录，启动时把壳降为别名并删除；
+    // 已有标记时幂等 no-op，备份目录可恢复。
+    registerDeferred('cognition:legacy-asset-shell-retirement', async () => {
+      const uid = users.getActiveUserId();
+      if (!uid) return;
+      const { retireLegacyAssetShells, verifyLegacyAssetShellRetirement } = await import('./features/cognition/legacy-asset-shell-retirement');
+      const report = await retireLegacyAssetShells(uid, { dryRun: false });
+      if (report.errors.length) {
+        log.warn('legacy asset shell retirement incomplete', { errors: report.errors });
+        return;
+      }
+      if (!report.alreadyRetired) {
+        const verified = await verifyLegacyAssetShellRetirement(uid);
+        if (!verified.ok) log.warn('legacy asset shell retirement verification failed', {
+          differences: verified.differences,
+          errors: verified.errors,
+        });
+      }
+    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     registerDeferred('recall:validation-recovery', async () => {
       const uid = users.getActiveUserId();
       if (!uid) return;

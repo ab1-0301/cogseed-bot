@@ -2,7 +2,7 @@ import { t } from '../../i18n';
 import { requireContentCategory, readContentCategory, type CognitionContentCategory } from './content-category';
 import { verifyNightlyAssetCreation } from './formation-creation-gate';
 import { attachHumanEditMetadata, attachStandingPreferenceAuthority, readStandingPreferenceAuthorityBaseline, withHumanStandingPreferenceDetailsSave } from './standing-preference-authority';
-import { withCognitionTransition, persistCognitionSource } from '../cognition_bridge';
+import { withCognitionTransition, persistCognitionSource, cognitionCompatibility } from '../cognition_bridge';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -896,7 +896,15 @@ export async function reconcilePersonalProfileProjection(
   }
 }
 
-export async function listAbilityAssets(userId: string): Promise<RecallAbilityAssetRecord[]> {
+export interface ListAbilityAssetsOptions {
+  /** 运行时注入需要旧资产壳（历史 citation / 投影 / 授权），管理面默认不列。 */
+  includeLegacyAliases?: boolean;
+}
+
+export async function listAbilityAssets(
+  userId: string,
+  options: ListAbilityAssetsOptions = {},
+): Promise<RecallAbilityAssetRecord[]> {
   let names: string[];
   const reader = createRecallCollectionReader(userId, 'ability-assets');
   const unifiedIds = reader.ids;
@@ -936,7 +944,11 @@ export async function listAbilityAssets(userId: string): Promise<RecallAbilityAs
       log.warn('skipped a malformed recall ability asset', { assetId: read.id, error: (error as Error).message });
     }
   }
-  return assets.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const aliasIds = options.includeLegacyAliases
+    ? undefined
+    : new Set(Object.keys(cognitionCompatibility(userId)?.assetAliases ?? {}));
+  const visible = aliasIds ? assets.filter((asset) => !aliasIds.has(asset.id)) : assets;
+  return visible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 /** Read a bounded set of assets by id with the same per-record degradation as

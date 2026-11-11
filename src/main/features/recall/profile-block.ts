@@ -78,13 +78,18 @@ export async function loadAssetProfileEntriesWithAvailability(
     readContext?: RecallAgentReadContext;
   } = {},
 ): Promise<{ entries: string[]; hasPersonalAssets: boolean }> {
-  const ontologyProfile = ontologyProfileFacts(loadCognitionStoreSync(userId));
+  const doc = loadCognitionStoreSync(userId);
+  const ontologyProfile = ontologyProfileFacts(doc);
   if (ontologyProfile.hasFacts) {
     return { entries: finalizeEntries(ontologyProfile.texts), hasPersonalAssets: true };
   }
+  // 旧资产壳退役后，画像只认本体；没有个人事实就保持为空，不再回落旧资产。
+  if (doc.compatibility?.assetShellRetirement) {
+    return { entries: [], hasPersonalAssets: false };
+  }
   const { listAbilityAssets } = await import('./asset-service');
   const { loadAssetUsageStats } = await import('./asset-catalog');
-  const listAssets = deps.listAssets || ((uid: string) => listAbilityAssets(uid));
+  const listAssets = deps.listAssets || ((uid: string) => listAbilityAssets(uid, { includeLegacyAliases: true }));
   const records = await listAssets(userId);
   const personalRecords = records.filter((asset) => asset.type === 'personal');
   const activePersonal = personalRecords.filter((asset) => asset.status === 'active');

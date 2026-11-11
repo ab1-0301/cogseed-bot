@@ -252,7 +252,7 @@ export async function loadPersonalSourceSnapshot(
     values.push(...filtered, ...storeValues);
   }
 
-  const personalAssets = (await listAbilityAssets(uid)).filter((a) => a.type === 'personal');
+  const personalAssets = (await listAbilityAssets(uid, { includeLegacyAliases: true })).filter((a) => a.type === 'personal');
   const eligibleIds = new Set<string>();
   try {
     const eligible = await filterRecallAssetsForAgentRead(

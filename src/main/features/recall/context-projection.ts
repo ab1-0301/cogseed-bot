@@ -1083,7 +1083,7 @@ export async function buildRecallView(userId: string, input: ProjectionInput, op
   const purpose = normalizeTerm(input.purpose, 'purpose', 120);
   const taskText = normalizeOptionalTerm(input.taskText, 'task text', Number.MAX_SAFE_INTEGER);
   const purposeContext = [purpose, taskText].filter(Boolean).join('\n');
-  const assets = await listAbilityAssets(userId);
+  const assets = await listAbilityAssets(userId, { includeLegacyAliases: true });
   const refs = input.workspaceId ? await listWorkspaceAssetReferences(userId) : [];
   const refsByAsset = new Map(refs.filter((ref) => !input.workspaceId || ref.workspaceId === input.workspaceId).map((ref) => [ref.assetId, ref]));
   const includedAssets: RecallAbilityAssetRecord[] = [];
@@ -1369,11 +1369,12 @@ export async function createAutomaticContextProjection(
   // both automatic reuse paths are disabled.
   const generalSelectionEnabled = !standingOnly && (baselineEnabled || isSemanticaEnabled(userId));
   const { isStandingPreferenceAsset, hasUserAuthorizedStandingPreference } = await import('./standing-preference');
-  const { readStandingPreferenceGuidance } = await import('./standing-preference-guidance');
+  const { readStandingPreferenceGuidance, hasLegacyAssetShellRetirement } = await import('./standing-preference-guidance');
   const { evaluateStandingPreferenceApplicability } = await import('./standing-preference-applicability');
 
   const sourcesAvailable = createAssetSourceAvailability(userId);
-  const allAssets = await listAbilityAssets(userId);
+  const shellRetired = hasLegacyAssetShellRetirement(userId);
+  const allAssets = await listAbilityAssets(userId, { includeLegacyAliases: true });
   const workspaceRefs = workspaceId ? await listWorkspaceAssetReferences(userId) : [];
   const workspaceRefsByAsset = new Map(
     workspaceRefs
@@ -1392,6 +1393,10 @@ export async function createAutomaticContextProjection(
     const inactiveReason = inactiveAssetOmissionReason(asset.status);
     if (inactiveReason) {
       omittedRefs.push({ assetId: asset.id, reason: inactiveReason });
+      continue;
+    }
+    if (shellRetired && readStandingPreferenceGuidance(userId, asset).source !== 'ontology') {
+      omittedRefs.push({ assetId: asset.id, reason: 'source_unavailable' });
       continue;
     }
     const workspaceRef = workspaceRefsByAsset.get(asset.id);
@@ -1958,7 +1963,7 @@ export async function listAvailableProjectionAssets(userId: string, projectionId
   const projection = await readContextProjection(userId, projectionId);
   if (projection.status !== 'preview') return [];
   const included = new Set(projection.assetIds);
-  const assets = await listAbilityAssets(userId);
+  const assets = await listAbilityAssets(userId, { includeLegacyAliases: true });
   const out: AvailableProjectionAssetSummary[] = [];
   for (const asset of assets) {
     if (included.has(asset.id) || asset.status !== 'active') continue;

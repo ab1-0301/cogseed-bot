@@ -19,7 +19,7 @@ import type { CognitionCompatibilityState, CognitionObject, CognitionStoreDocume
 import type { RecallAbilityAssetRecord } from './recall/candidate-service';
 import type { PoDocument } from './po/model';
 import { synchronizeOntologyRuleBodies } from './cognition/ontology/shared-body';
-import { assetRecordToObjectFields, objectToAssetRecord, skillAliasToAssetRecord } from './cognition/object-compat';
+import { assetRecordToObjectFields, legacyAssetAliasFor, legacyAssetAliasIds, legacyAssetAliasToAssetRecord, objectToAssetRecord, skillAliasToAssetRecord } from './cognition/object-compat';
 import { refreshPendingAssetVersion } from './recall/asset-version-journal';
 
 const log = createLogger('cognition-bridge');
@@ -60,13 +60,18 @@ export function cognitionCompatibility(uid: string): CognitionCompatibilityState
  *  创建/结晶链路据此改道，而不是撞上写入拒绝。 */
 export function cognitionAbilityAssetsRetired(uid: string): boolean {
   const c = cognitionCompatibility(uid);
-  return Boolean(c?.twoHomes || c?.assetRetirement);
+  return Boolean(c?.twoHomes || c?.assetRetirement || c?.assetShellRetirement);
 }
 /** 旧资产读口退休后，ability-assets 的唯一来源是 doc.objects。 */
 function retiredableAssetRecord(uid: string, id: string): Record<string, unknown> | undefined {
   const doc = loadCognitionStoreSync(uid);
   const object = doc.objects?.[id];
   if (object) return objectToAssetRecord(uid, object) as unknown as Record<string, unknown>;
+  const alias = legacyAssetAliasFor(doc, id);
+  if (alias) {
+    const record = legacyAssetAliasToAssetRecord(uid, alias, doc);
+    return record as unknown as Record<string, unknown> | undefined;
+  }
   return skillAliasToAssetRecord(uid, id) as unknown as Record<string, unknown> | undefined;
 }
 /** Returns the store-cached record for this version; copy before mutating. */
@@ -75,7 +80,7 @@ export function readUnifiedCognitionRecord(uid: string, collection: string, id: 
 } {
   if (!isManagedCognitionCollection(collection)) return { authoritative: false };
   const c = cognitionCompatibility(uid);
-  if (collection === 'ability-assets' && c?.assetRetirement) {
+  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement)) {
     return { authoritative: true, record: retiredableAssetRecord(uid, id) };
   }
   return c?.mode === 'unified' ? { authoritative: true, record: Object.hasOwn(c.records[collection] ?? {}, id) ? c.records[collection][id] : undefined } : { authoritative: false };
@@ -87,11 +92,18 @@ export function readUnifiedCognitionCollection(uid: string, collection: string):
 } {
   if (!isManagedCognitionCollection(collection)) return { authoritative: false, records: {} };
   const c = cognitionCompatibility(uid);
-  if (collection === 'ability-assets' && c?.assetRetirement) {
-    const objects = loadCognitionStoreSync(uid).objects ?? {};
+  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement)) {
+    const doc = loadCognitionStoreSync(uid);
+    const objects = doc.objects ?? {};
     const records: Record<string, Record<string, unknown>> = {};
     for (const [id, object] of Object.entries(objects)) {
       records[id] = objectToAssetRecord(uid, object) as unknown as Record<string, unknown>;
+    }
+    for (const id of legacyAssetAliasIds(doc)) {
+      const alias = legacyAssetAliasFor(doc, id);
+      if (!alias) continue;
+      const record = legacyAssetAliasToAssetRecord(uid, alias, doc);
+      if (record) records[id] = record as unknown as Record<string, unknown>;
     }
     return { authoritative: true, records };
   }
@@ -99,7 +111,10 @@ export function readUnifiedCognitionCollection(uid: string, collection: string):
 }
 export function unifiedCognitionRecordIds(uid: string, collection: string): string[] | undefined {
   const c = cognitionCompatibility(uid);
-  if (collection === 'ability-assets' && c?.assetRetirement) return Object.keys(loadCognitionStoreSync(uid).objects ?? {});
+  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement)) {
+    const doc = loadCognitionStoreSync(uid);
+    return [...new Set([...Object.keys(doc.objects ?? {}), ...legacyAssetAliasIds(doc)])];
+  }
   return c?.mode === 'unified' ? Object.keys(c.records[collection] ?? {}) : undefined;
 }
 export function readUnifiedPoDocument(uid: string): PoDocument | undefined {
@@ -231,7 +246,12 @@ async function commitSourceChange(uid: string, change: (c: CognitionCompatibilit
 }
 export async function persistCognitionSource(uid: string, collection: string, id: string, record: Record<string, unknown>, legacyWrite: () => Promise<void>): Promise<void> {
   const c = cognitionCompatibility(uid);
-  if (collection === 'ability-assets' && c?.assetRetirement) {
+  if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement)) {
+    if (c.assetAliases?.[id]) {
+      throw Object.assign(new Error('legacy asset shell is read-only; edit its ontology record'), {
+        code: 'LEGACY_ASSET_ALIAS_READ_ONLY',
+      });
+    }
     const type = String(record.type ?? '');
     if (type === 'template' || type === 'skill_method') {
       throw Object.assign(new Error('skill assets are managed by the skill home'), { code: 'SKILL_ASSET_READ_ONLY' });
