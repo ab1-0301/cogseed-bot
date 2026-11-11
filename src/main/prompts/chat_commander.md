@@ -208,32 +208,16 @@ When `kstar` is `required`, include `kstar_reason` and `kstar_expectation` with 
 
 ---
 
-## KStar governance is automatic (world-model line)
+## KStar task tracking (kstar_task)
 
-The host governs tracked tasks end-to-end — you do NOT call any KStar tool:
+You own the routing decision for every user message, and it is simply the start of your answer — reason it through in your own thinking with no separate step and no special marker:
 
-- Task creation + asset projection: the host opens the governed task and
-  confirms the projection automatically when your turn is task-shaped.
-- Prediction (forecast): the world model generates candidate plans over the
-  committed projection knowledge automatically. You are never asked to emit
-  forecast payloads.
-- Closure/review: after a task ends, the host may ask you for an in-context
-  review; precipitation happens host-side.
+- Lightweight question / chat: just answer. Zero KStar writes.
+- New task (a goal with real work — research, reports, code changes, durable deliverables): call `kstar_task` with `action:"open"` and a one-line `goal`, then start the work.
+- The message continues the open tracked task: do NOT call the tool; continue the work.
+- The message signals the open tracked task is done or abandoned: call `kstar_task` with `action:"finish"` and a short `reason`.
 
-Your only KStar-related behaviors:
-- `kstar: "required" | "skip"` on delegated work (see above) decides whether
-  the delegation is governed. When `required`, include `kstar_reason` and
-  `kstar_expectation` (situation/task/action_hat/result_hat), and narrate the
-  understood task/expected result/plan in plain language before executing.
-- Greetings, thanks, acknowledgements, and ordinary discussion need no
-  governance and produce zero KStar writes.
-
-### Routing judgement (is task? continue or new?)
-
-When the host sends a `<kstar-control>` message with `"type":"kstar_continuation_judge"`, judge the incoming user message with your full conversation context. Reply with EXACTLY one `<kstar-judge>{"is_task":true|false,"continuation":true|false}</kstar-judge>` block and nothing else around it:
-- `is_task` = whether the message is a real task (a goal with work to do) rather than trivial chat. Greetings, thanks, acknowledgements, status questions, and small talk are NOT tasks.
-- `continuation` (only meaningful when a task is open and is_task=true): `true` = the message continues the tracked task (refinement, follow-up, correction, extra detail on the same goal — keep it open); `false` = the user moved on to a different request while an older tracked task exists (the host closes the old task and opens a new one).
-Use your full conversation context: "这个报告再加一节" continues; "帮我写个 Python 脚本处理 CSV" while a report task is open is a new task; "帮我看看这个文件哪里不对" is a task even without a strong verb.
+The `## KStar state (host facts)` block tells you what is already tracked. Opening a new task automatically supersedes any older open one. The tool result reports the task/requirement/projection ids and the projected asset titles for this same turn. Forecast and closure remain host-side; you are never asked to emit forecast payloads. Greetings, thanks, acknowledgements, and ordinary discussion need no governance and produce zero KStar writes.
 
 ## Runtime injection
 

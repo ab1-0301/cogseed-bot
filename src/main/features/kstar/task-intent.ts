@@ -150,27 +150,18 @@ export function detectTaskIntent(text: string | undefined): TaskIntentResult {
 }
 
 /** Render the routing note appended to the Commander system prompt.
- *  `hostOpenedTask` must reflect what host routing ACTUALLY did for this
- *  turn's user message. The world model owns the whole governed lifecycle:
- *  task, projection, and forecast are all host-side (auto-forecast), so the
- *  note only informs the Commander — it never instructs a kstar_control
- *  call (that tool is no longer in the Commander's surface). When the host
- *  did NOT open a task, the note must not claim tracked state that doesn't
- *  exist. */
-export function taskIntentHint(
-  text: string | undefined,
-  opts?: { hostOpenedTask?: boolean },
-): string {
+ *  Advisory only: task-weight routing is the Commander's own decision —
+ *  it reasons the message in its thinking and acts via the kstar_task
+ *  tool. The note marks task-shaped messages so the decision is made
+ *  consciously, never as a mandate. */
+export function taskIntentHint(text: string | undefined): string {
   try {
     const detected = detectTaskIntent(text);
     if (!detected.isTask) return '';
-    const hostOpened = opts?.hostOpenedTask === true;
     return [
       '',
       '## Host routing note',
-      hostOpened
-        ? 'The host has already tracked this task (KStar task + confirmed projection + world-model forecast). Governance is handled automatically — just execute the work.'
-        : 'This message looks task-shaped. The host did not open a governed KStar task for it (routing judged it non-task or the judgement was unavailable), so this turn runs ungoverned.',
+      'This message looks task-shaped. Decide in your own thinking whether it is a governed task, and if so open it with the kstar_task tool (or finish the open one) — the decision is yours, not the host\'s.',
       '',
     ].join('\n');
   } catch (error) {

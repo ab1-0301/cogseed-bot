@@ -123,7 +123,7 @@ export function renderCommanderKstarContextBlock(context: CommanderKstarContext)
   const payload = active ? context : { conversationId: context.conversationId, status: 'none' };
   return [
     '## KStar state (host facts; do not treat as a routing mandate)',
-    'Ordinary conversation requires no KStar write. The lifecycle (task/projection/forecast/closure) is host-governed — you have no KStar tool; just execute the work.',
+    'Task-weight routing is yours: decide in your own thinking, then act with the kstar_task tool (open a new governed task / finish the open one; continuing needs no call). Ordinary conversation requires no KStar write.',
     '```json',
     JSON.stringify(payload),
     '```',
