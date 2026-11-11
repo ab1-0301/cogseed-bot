@@ -22,6 +22,7 @@ import type {
 import type { AssetUsageReceipt } from '../recall/asset-usage-receipt';
 import type { InjectionReceipt } from '../recall/injection-receipt';
 import { readAbilityAsset } from '../recall/asset-service';
+import { readOntologyAssetGuidance } from '../recall/standing-preference-guidance';
 import { filterRecallAssetsForCommittedProjection } from '../recall/prompt-injection';
 import { readContextProjection } from '../recall/context-projection';
 
@@ -291,14 +292,18 @@ async function referencedAssetsForReview(userId: string, episode: KstarEpisodeRe
       : {}),
     taskText,
   });
-  return readableAssets.map((asset) => ({
-    id: asset.id,
-    title: asset.title,
-    statement: asset.statement,
-    type: asset.type,
-    scope: asset.scope,
-    version: String(asset.activeVersion || asset.version || '1'),
-  }));
+  return readableAssets.flatMap((asset) => {
+    const guidance = readOntologyAssetGuidance(userId, asset);
+    if (guidance.source !== 'ontology') return [];
+    return [{
+      id: asset.id,
+      title: asset.title,
+      statement: guidance.body,
+      type: asset.type,
+      scope: asset.scope,
+      version: String(asset.activeVersion || asset.version || '1'),
+    }];
+  });
 }
 
 export async function inferKstarReview(

@@ -1,6 +1,8 @@
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import { lessonLanguageMismatches } from '../../util/language';
+import { loadCognitionStoreSync } from '../cognition_kernel/store';
+import { resolveOntologyRecordGuidance } from '../cognition/ontology/record-guidance';
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
 import {
   kstarPrecipitationAdmission,
@@ -434,9 +436,13 @@ async function buildPersonalProposals(
     const candidateTexts = candidates
       .filter((c) => c.status === 'observed' || c.status === 'weak_observation' || c.status === 'pending_review' || c.status === 'deferred' || c.status === 'failed' || c.status === 'confirmed')
       .map((c) => ({ id: c.id, text: String(c.judgment || '') }));
+    const doc = loadCognitionStoreSync(userId);
     const assetTexts = assets
       .filter((a) => a.status !== 'deleted' && a.status !== 'purged' && a.status !== 'revoked')
-      .map((a) => ({ id: a.id, text: String(a.statement || a.title || '') }));
+      .flatMap((a) => {
+        const guidance = resolveOntologyRecordGuidance(doc.ontology?.records, a.ontologyRefs);
+        return guidance ? [{ id: a.id, text: guidance.body }] : [];
+      });
     const deduped: string[] = [];
     for (const statement of statements) {
       const outcome = await findSemanticDuplicate(userId, {

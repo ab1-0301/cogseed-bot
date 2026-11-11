@@ -1369,11 +1369,10 @@ export async function createAutomaticContextProjection(
   // both automatic reuse paths are disabled.
   const generalSelectionEnabled = !standingOnly && (baselineEnabled || isSemanticaEnabled(userId));
   const { isStandingPreferenceAsset, hasUserAuthorizedStandingPreference } = await import('./standing-preference');
-  const { readStandingPreferenceGuidance, hasLegacyAssetShellRetirement } = await import('./standing-preference-guidance');
+  const { readStandingPreferenceGuidance } = await import('./standing-preference-guidance');
   const { evaluateStandingPreferenceApplicability } = await import('./standing-preference-applicability');
 
   const sourcesAvailable = createAssetSourceAvailability(userId);
-  const shellRetired = hasLegacyAssetShellRetirement(userId);
   const allAssets = await listAbilityAssets(userId, { includeLegacyAliases: true });
   const workspaceRefs = workspaceId ? await listWorkspaceAssetReferences(userId) : [];
   const workspaceRefsByAsset = new Map(
@@ -1395,7 +1394,8 @@ export async function createAutomaticContextProjection(
       omittedRefs.push({ assetId: asset.id, reason: inactiveReason });
       continue;
     }
-    if (shellRetired && readStandingPreferenceGuidance(userId, asset).source !== 'ontology') {
+    const guidance = readStandingPreferenceGuidance(userId, asset);
+    if (guidance.source !== 'ontology') {
       omittedRefs.push({ assetId: asset.id, reason: 'source_unavailable' });
       continue;
     }
@@ -1437,8 +1437,7 @@ export async function createAutomaticContextProjection(
       continue;
     }
     if (await hasUserAuthorizedStandingPreference(userId, asset)) {
-      const guidance = readStandingPreferenceGuidance(userId, asset);
-      if (guidance.source === 'ontology' && guidance.status !== 'active') {
+      if (guidance.status !== 'active') {
         const reason = guidance.status === 'paused' ? 'asset_paused' : 'asset_archived';
         omittedRefs.push({ assetId: asset.id, reason });
         standingOmissions.push({ asset, reason });

@@ -446,8 +446,7 @@ async function buildPromptContextForProjections(
   budget: { maxRecords?: number; maxChars?: number } = {},
 ): Promise<RecallTurnPromptContext> {
   const sourcesAvailable = createAssetSourceAvailability(userId);
-  const { readOntologyAssetGuidance, hasLegacyAssetShellRetirement } = await import('./standing-preference-guidance');
-  const shellRetired = hasLegacyAssetShellRetirement(userId);
+  const { readOntologyAssetGuidance } = await import('./standing-preference-guidance');
   const records: Array<Record<string, unknown>> = [];
   const citations: RecallPromptCitation[] = [];
   const answerAssets = new Map<string, AnswerAssetEvidence>();
@@ -550,29 +549,24 @@ async function buildPromptContextForProjections(
         const maturity = liveAsset.maturity;
         const scope = snapshot?.scope ?? liveAsset.scope;
         const version = confirmedVersion || liveAsset.version;
-        const statement = snapshot?.statement ?? liveAsset.statement;
-        // 只要资产关联了本体规则，正文与条件就以本体为准；兼容资产只保留
-        // citation 身份。未归位的资产继续走冻结快照语义。
+        // 知识注入只认本体记录；兼容资产只保留 citation 身份，没有本体
+        // 记录时不再回退任何历史正文或条件。
         const guidance = readOntologyAssetGuidance(userId, liveAsset);
-        if (guidance.source === 'ontology' && guidance.status !== 'active') {
-          await noteProjectionOmission(userId, projection, {
-            id: assetId, version: confirmedVersion || liveAsset.version,
-          }, 'asset_paused', runtimeContext.taskRunId);
-          continue;
-        }
-        if (shellRetired && guidance.source !== 'ontology') {
+        if (guidance.source !== 'ontology') {
           await noteProjectionOmission(userId, projection, {
             id: assetId, version: confirmedVersion || liveAsset.version,
           }, 'source_unavailable', runtimeContext.taskRunId);
           continue;
         }
-        const ontologyGuidance = guidance.source === 'ontology' ? guidance : undefined;
-        // 适用/禁用条件随注入带进 prompt（照 inherited-cognition-prompt.ts
-        // 的措辞——原样带上，由模型自己判断这次适不适用，系统不替它判定）。
-        // 与正文同源：本体 guidance 优先，缺失时回退投影冻结快照 / live asset。
-        const applicableWhen = ontologyGuidance?.applicableWhen ?? snapshot?.applicableWhen ?? liveAsset.applicableWhen;
-        const forbiddenWhen = ontologyGuidance?.forbiddenWhen ?? snapshot?.forbiddenWhen ?? liveAsset.forbiddenWhen;
-        const promptBody = ontologyGuidance?.body ?? statement;
+        if (guidance.status !== 'active') {
+          await noteProjectionOmission(userId, projection, {
+            id: assetId, version: confirmedVersion || liveAsset.version,
+          }, 'asset_paused', runtimeContext.taskRunId);
+          continue;
+        }
+        const applicableWhen = guidance.applicableWhen;
+        const forbiddenWhen = guidance.forbiddenWhen;
+        const promptBody = guidance.body;
         seenAssets.add(assetId);
         const match = matches.get(assetId);
         // Manual projections keep their historical manual citation semantics;
@@ -617,7 +611,7 @@ async function buildPromptContextForProjections(
           homeTitle: homeInfo.title ?? title,
         });
         if (carriesRelations) {
-          answerAssets.set(assetId, { assetId, title, version, statement: String(statement || '') });
+          answerAssets.set(assetId, { assetId, title, version, statement: String(promptBody || '') });
           if (match) {
             const answerPath = answerPathFromMatch(match, assetId, title);
             if (answerPath) answerPaths.push(answerPath);

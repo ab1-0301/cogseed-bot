@@ -50,13 +50,13 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
   },
   {
     id: 'profile_asset_block',
-    label: '画像块资产',
+    label: '画像块（本体 personal assertion）',
     surface: 'system_prompt',
-    home: 'legacy',
-    status: 'legacy',
+    home: 'ontology',
+    status: 'allowed',
     modules: ['src/main/features/recall/profile-block.ts', 'src/main/model/core-agent/runner.ts'],
     markers: ['loadAssetProfileEntriesWithAvailability', 'assetProfileEntries'],
-    migration: '阶段 2 已完成：画像读本体 personal assertion，真实断言已存在；无本体事实时回退旧资产',
+    migration: 'keep（无本体事实时画像为空，不再回退旧资产）',
   },
   {
     id: 'memory_files',

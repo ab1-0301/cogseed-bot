@@ -1,7 +1,6 @@
 import * as fs from 'node:fs/promises';
 
 import { nowIso, safeId } from '../../storage';
-import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import { fileEditLock } from '../../util/locks';
 import { hasConfiguredModelForUser } from '../auth';
 import { getWorkspacePath } from '../user_workspace';
@@ -350,10 +349,9 @@ async function commitCommanderForecastUnlocked(
   // projected assets 带进 K，避免兼容资产分类把无关规则塞进任务。
   const { readOntologyAssetGuidance } = await import('../recall/standing-preference-guidance');
   const { evaluateGuidanceApplicability } = await import('../recall/standing-preference-applicability');
-  const shellRetired = Boolean(loadCognitionStoreSync(userId).compatibility?.assetShellRetirement);
   const governedAssets: WorldModelAbilityAsset[] = knowledge.abilityAssets.flatMap((asset) => {
     const guidance = readOntologyAssetGuidance(userId, asset);
-    if (guidance.source !== 'ontology') return shellRetired ? [] : [asset];
+    if (guidance.source !== 'ontology') return [];
     if (guidance.status !== 'active') return [];
     const applicability = evaluateGuidanceApplicability(guidance, taskText);
     if (applicability === 'forbidden' || applicability === 'not_applicable') return [];

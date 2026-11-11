@@ -12,7 +12,7 @@ import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import type { CognitionStoreDocument } from '../cognition_kernel/object-model';
 import type { OntologyAssertion } from '../cognition/ontology/model';
 import type { RecallAbilityAssetRecord } from './candidate-service';
-import { filterRecallAssetsForDefaultInjection, type RecallAgentReadContext } from './prompt-injection';
+import type { RecallAgentReadContext } from './prompt-injection';
 
 export const PROFILE_BLOCK_MAX_ENTRIES = 6;
 export const PROFILE_ENTRY_MAX_CHARS = 500;
@@ -83,40 +83,11 @@ export async function loadAssetProfileEntriesWithAvailability(
   if (ontologyProfile.hasFacts) {
     return { entries: finalizeEntries(ontologyProfile.texts), hasPersonalAssets: true };
   }
-  // 旧资产壳退役后，画像只认本体；没有个人事实就保持为空，不再回落旧资产。
-  if (doc.compatibility?.assetShellRetirement) {
-    return { entries: [], hasPersonalAssets: false };
-  }
+  // 画像只认本体 personal assertion；没有个人事实就保持为空，不再回退旧资产。
   const { listAbilityAssets } = await import('./asset-service');
-  const { loadAssetUsageStats } = await import('./asset-catalog');
   const listAssets = deps.listAssets || ((uid: string) => listAbilityAssets(uid, { includeLegacyAliases: true }));
   const records = await listAssets(userId);
-  const personalRecords = records.filter((asset) => asset.type === 'personal');
-  const activePersonal = personalRecords.filter((asset) => asset.status === 'active');
-  const assets = await filterRecallAssetsForDefaultInjection(userId, activePersonal, deps.readContext || {});
-  if (!assets.length) return { entries: [], hasPersonalAssets: personalRecords.length > 0 };
-  const usageCounts = deps.usageCounts
-    ? await deps.usageCounts(userId)
-    : new Map([...await loadAssetUsageStats(userId)].map(([id, stat]) => [id, stat.count]));
-  // 两档排序（2026-09-20 出身收敛）：刚沉淀的（72h 内）最优先——刚教的偏好
-  // 立即生效，不被"用得少"压出块；其余一档。同档内使用次数为主、新近为辅。
-  // 来源不作为排序权重；确认、验证与默认使用资格由共同准入决定。
-  const RECENT_MS = 72 * 3600 * 1_000;
-  const now = Date.now();
-  const tierOf = (asset: RecallAbilityAssetRecord): number => {
-    const updatedAt = Date.parse(asset.updatedAt || '') || 0;
-    return now - updatedAt < RECENT_MS ? 2 : 1;
-  };
-  const scoreOf = (asset: RecallAbilityAssetRecord): number => {
-    const uses = usageCounts.get(asset.id) || 0;
-    const recency = Date.parse(asset.updatedAt || '') || 0;
-    return uses * 1_000_000_000_000 + recency;
-  };
-  const entries = finalizeEntries(assets
-    .slice()
-    .sort((left, right) => (tierOf(right) - tierOf(left)) || (scoreOf(right) - scoreOf(left)))
-    .map((asset) => String(asset.statement || '')));
-  return { entries, hasPersonalAssets: personalRecords.length > 0 };
+  return { entries: [], hasPersonalAssets: records.some((asset) => asset.type === 'personal') };
 }
 
 export async function loadAssetProfileEntries(
