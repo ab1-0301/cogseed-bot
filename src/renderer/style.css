@@ -20659,6 +20659,15 @@ body:has(#panel-settings.active) .main-top-actions {
   font-family: inherit;
 }
 .memory-entry-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-card-hover); }
+/* 认知资产暂停服务：入口卡置灰禁用态。 */
+.memory-entry-card:disabled,
+.memory-entry-card.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.memory-entry-card:disabled:hover,
+.memory-entry-card.is-disabled:hover { border-color: var(--line-default); box-shadow: none; }
 .memory-entry-icon {
   flex: 0 0 auto;
   width: var(--control-height-lg);
