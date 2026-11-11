@@ -1083,6 +1083,7 @@ function renderSkillsGrid(skills) {
 
   const filtered = skills.filter((s) => {
     if (isMine && _skillsMineOrigin === 'local') return false;
+    if (isMine && _skillsMineOrigin === 'custom' && s?.category === 'external') return false;
     if (_skillsActiveCategory !== '' && _effectiveCategoryCode(s && s.category, knownCodes) !== _skillsActiveCategory) return false;
     const query = _skillsSearchQuery.trim().toLocaleLowerCase();
     if (!query) return true;
@@ -1109,7 +1110,10 @@ function renderSkillsGrid(skills) {
     const cognitionChip = isMine && s.cognitionOwned === true
       ? `<span class="skill-card-chip">${escapeHtml(t('skills.cognition_asset_chip'))}</span>`
       : '';
-    const cardChips = (isMine ? `<span class="skill-card-chip">${escapeHtml(t('catalog.origin_custom'))}</span>` : '')
+    const originChip = isMine
+      ? `<span class="skill-card-chip">${escapeHtml(t(s?.category === 'external' ? 'catalog.origin_local' : 'catalog.origin_custom'))}</span>`
+      : '';
+    const cardChips = originChip
       + cognitionChip + _skillCardChipsHtml(s) + (_skillCatalogUpdateRow(s)
       ? `<span class="skill-card-chip is-update">${escapeHtml(t('catalog.update_chip'))}</span>` : '');
     const withheld = _isSkillWithheld(s);

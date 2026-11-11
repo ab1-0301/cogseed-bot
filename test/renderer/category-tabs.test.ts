@@ -1125,6 +1125,22 @@ describe('S4 我的智能体 / 我的技能（specs/009 FR-017～021）', () => 
     expect(el('skills-categories').innerHTML).toContain('本机已有 · 1');
   });
 
+  it('自定义筛选不把外部扫描混进来', () => {
+    const { context, el } = loadCategoryRenderers();
+    vm.runInContext(`
+      _skillsSubView = 'mine';
+      _skillsMineOrigin = 'custom';
+      _openSkillsCache = [];
+      _packagesCache = [];
+    `, context);
+    context.renderSkillsGrid([
+      { id: 'own', name: 'Own Skill', source: 'custom', category: 'general', enabled: true },
+      { id: 'ext', name: 'External Skill', source: 'custom', category: 'external', enabled: true },
+    ]);
+    expect(el('skills-grid').innerHTML).toContain('Own Skill');
+    expect(el('skills-grid').innerHTML).not.toContain('External Skill');
+  });
+
   it('按来源筛：全部 / 自定义 / 本机已有，不按分类', () => {
     expect(renderMineSkills().chips).toContain('data-skills-origin="local"');
     expect(renderMineSkills().chips).not.toContain('data-skills-cat');
