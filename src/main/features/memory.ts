@@ -14,7 +14,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { userMemoryFile, userProfileFile, agentMemoryFile, userAgentMemoryFile, projectMemoryFile, spaceMemoryFile } from '../paths';
+import { userMemoryFile, userProfileFile, userProfileMemoryMigrationMarkerFile, agentMemoryFile, userAgentMemoryFile, projectMemoryFile, spaceMemoryFile } from '../paths';
 import { writeTextAtomicSync, safeId } from '../storage';
 import { createLogger } from '../logger';
 import { isPromptInjectionQuarantined } from '../util/cognition-sensitivity';
@@ -1109,6 +1109,18 @@ function escapePromptDataForBlock(value: unknown): string {
     .replace(/[<>&]/g, (char) => ({ '<': '\\u003c', '>': '\\u003e', '&': '\\u0026' })[char] || char);
 }
 
+function hasIndependentUserProfileRecords(userId: string): boolean {
+  try {
+    const loaded = loadMemoryRecordsWithStatus(userProfileFile(userId));
+    const degraded = new Set(loaded.degradedRecordIds || []);
+    return loaded.records.some((record) => !degraded.has(record.recordId)
+      && (record.independent || record.sources.length === 0) && Boolean(record.text.trim()));
+  } catch {
+    // 读不到时按已迁移处理：宁可少注入，也不让状态不明的旧文件绕过新主档。
+    return false;
+  }
+}
+
 /** Keep independent migration-era notes available while treating linked
  * cognition mirrors as controlled by their owning asset. When the asset
  * profile is authoritative (or its read failed), only independent records
@@ -1170,9 +1182,12 @@ export function formatForSystemPrompt(
   assetProfileSourceBlocksFallback = false,
 ): string {
   const profileFromAssets = assetProfileSourceBlocksFallback || assetProfileEntries.length > 0;
-  const legacyUserEntries = loadPromptMemoryEntries(
-    userProfileFile(userId), activeCognitionSourceIds, profileFromAssets,
-  );
+  // USER.md 独立条目迁入个人断言后停读；迁移尚未执行时继续兼容读取。
+  const userProfileMigrated = fs.existsSync(userProfileMemoryMigrationMarkerFile(userId))
+    || !hasIndependentUserProfileRecords(userId);
+  const legacyUserEntries = userProfileMigrated
+    ? []
+    : loadPromptMemoryEntries(userProfileFile(userId), activeCognitionSourceIds, profileFromAssets);
   // 资产画像条目（asset statements）与晋升投影链同一注入面纪律：
   // ①同段注入门——命中注入措辞（零宽归一化后判定）即隔离该条目，不进
   //   system prompt（候选/资产正文是待审或用户权威内容，写入侧按设计放行，
