@@ -129,7 +129,7 @@ describe('conversation Recall citations', () => {
     // 运行回执只证明资产已进入模型上下文，不证明最终回答实际采用了它；
     // 口径由头部计数（折叠态也可见）承担，行内不再逐行重复；
     // 「注入≠采用」说明句已整体下线（2026-11-06），不得回流。
-    expect(html).toContain('已进入模型上下文 1 条');
+    expect(html).toContain('关联 1 条');
     expect(html).toContain('<span>rule · project</span>');
     expect(html).not.toContain('进入模型上下文不代表最终回答实际采用');
     expect(source).toContain("closest('[data-asset-citation]')");
@@ -250,7 +250,7 @@ describe('conversation asset approval card (specs/008 US-406)', () => {
     expect(html).toContain('已确认的关联内容的来源已不可用，本轮未带入，已改用自动检索。');
     expect(html).not.toContain('data-asset-citation');
     // 0 条不出「带入 0 条」计数，未带入的原因交给回退备注讲。
-    expect(html).not.toContain('已进入模型上下文 0 条');
+    expect(html).not.toContain('关联 0 条');
   });
 
   it('maps an unknown fallback code to the generic note without leaking the code', () => {

@@ -1225,9 +1225,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         Number.isSafeInteger(requestedBefore) && requestedBefore >= 0 ? requestedBefore : undefined,
         resolvedProjectId,
       );
+    // 引用卡归属两家：历史引用行（aa-*）按本体对象/SKILL 指针对应到新家，
+    // 旧消息同样生效；解析不到的保留原文案。
+    const { enrichHistoryCitationHomes } = await import('../features/cognition/citation-homes');
+    const history = enrichHistoryCitationHomes(ctx.userId, page.history as Array<{ recall_citations?: unknown }>);
     return {
       conversation: { ...conv, ...runtime, agent_enabled },
-      history: page.history,
+      history,
       next_cursor: page.nextCursor,
       ...(hasAroundIndex && 'pageStart' in page && 'historyIndexes' in page ? {
         page_start: page.pageStart,

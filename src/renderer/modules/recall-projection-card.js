@@ -184,10 +184,13 @@
     const assetId = String(citation?.asset_id || '');
     const title = String(citation?.title || '').trim();
     if (!assetId || !title) return '';
+    // 两家世界：能解析归属的行用新家类别（本体·规则 / SKILL），不再显示旧资产
+    // 类型与旧作用域；解析不到的（未迁移/已删除）保留原文案。
+    const homeLabel = String(citation?.home_label || '');
     const meta = [
-      _citationTypeLabel(citation.type),
-      _citationScopeLabel(citation.scope),
-      showInjectedMark ? _label('chat.recall.memory_card_injected', '已进入模型上下文') : '',
+      homeLabel || _citationTypeLabel(citation.type),
+      homeLabel ? '' : _citationScopeLabel(citation.scope),
+      showInjectedMark ? _label('chat.recall.memory_card_injected', '已关联') : '',
     ].filter(Boolean).join(' · ');
     return `<div class="chat-recall-citation is-injected" data-recall-asset-id="${_escape(assetId)}">${_assetLinkButton(title, assetId, 'chat-recall-citation-open')}${meta ? `<span>${_escape(meta)}</span>` : ''}${_rowFeedbackHtml(assetId, feedbackAssetIds?.has(assetId))}</div>`;
   }
@@ -281,14 +284,14 @@
     const summaryLine = card
       ? [
           _label('chat.recall.memory_card_selected', '投影已选中 {n} 条', { n: String(Number(card.totalAssetCount ?? assets.length)) }),
-          _label('chat.recall.memory_card_brought', '已进入模型上下文 {n} 条', { n: String(injectedList.length) }),
+          _label('chat.recall.memory_card_brought', '关联 {n} 条', { n: String(injectedList.length) }),
           omittedCount > 0 ? _label('chat.recall.memory_card_omitted', '省略 {n} 条', { n: String(omittedCount) }) : '',
           hasModelLedger
             ? _label('chat.recall.memory_card_model_picked', '其中模型挑 {n} 条', { n: String(card.modelSelectedCount ?? modelIds.length) })
             : '',
         ].filter(Boolean).join(' · ')
       : injectedList.length > 0
-        ? _label('chat.recall.memory_card_brought', '已进入模型上下文 {n} 条', { n: String(injectedList.length) })
+        ? _label('chat.recall.memory_card_brought', '关联 {n} 条', { n: String(injectedList.length) })
         : '';
     // 行内「已进入模型上下文」标注只在混排（存在未带入的选中行）时提供。
     const hasUnverifiedSelection = card
@@ -337,7 +340,7 @@
     return `<div class="chat-recall-citations-head" role="button" tabindex="0" aria-expanded="${collapsed ? 'false' : 'true'}">
         ${_headIconHtml('brain-circuit', 'chat-recall-citations-icon')}
         <div class="chat-recall-citations-title">
-          <strong>${_escape(_label('chat.recall.memory_card_title', card ? '本轮资产检索与带入状态' : '本轮带入上下文的资产'))}</strong>
+          <strong>${_escape(_label('chat.recall.memory_card_title', '本次关联的知识'))}</strong>
         </div>
         ${badge ? `<span class="chat-recall-projection-badge">${_escape(badge)}</span>` : ''}
         ${statusLabel ? `<span class="chat-recall-projection-status">${_escape(statusLabel)}</span>` : ''}
