@@ -72,8 +72,9 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
     description: [
       'Declare the KStar tracking decision for the current user message, as the first thing you do — the decision itself happens in your own thinking.',
       'Call action "open" (with a one-line goal) when the message starts a NEW governed task: research, reports, code changes, durable deliverables.',
-      'Call action "finish" (with a short reason) when the message shows the open tracked task is done or abandoned.',
+      'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done or abandoned. Any text you stream before finish returns is working trace, not the delivered reply.',
       'For "finish", cite acceptance evidence in "evidence": produced file paths, checks that passed, or the user\'s explicit confirmation. Without evidence the task closes as UNVERIFIED (not completed) and awaits user review.',
+      'After finish returns, the host opens one tool-free delivery round: write the complete final reply there, standing on its own — never refer to earlier notes as "above".',
       'Do NOT call it to CONTINUE an open task (just do the work), and not for greetings, quick questions or small talk.',
       'Opening a new task automatically supersedes any older open one. The result reports the task/requirement/projection ids and the projected asset titles for this same turn.',
     ].join(' '),
@@ -247,6 +248,13 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
               note: 'No acceptance evidence was provided, so the task is NOT marked completed; it awaits user review.',
             }),
           }),
+          // The loop closes before the reply: the runner drops every tool for
+          // the delivery round and carries this control instruction verbatim.
+          finalizeWithPrompt: [
+            'KSTAR loop closed. No more tool calls are available.',
+            'Write the final reply to the user now: one complete, self-contained answer that includes the deliverable itself.',
+            'Text streamed before the close was working trace and is not shown as the reply; never refer to it as "above" or ask the user to look back at it.',
+          ].join(' '),
         };
       } catch (error) {
         return {

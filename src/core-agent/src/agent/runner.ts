@@ -1002,6 +1002,10 @@ export class AgentRunner {
     let spinConvergenceNudgeSent = false;
     let elapsedConvergenceNudgeSent = false;
     let terminalCompletionNudgeSent = false;
+    // Set by ToolResult.finalizeWithPrompt: the tool phase is closed for the
+    // rest of this run. Later model calls carry no tools and this delivery
+    // control, so the reply is generated after the loop finished.
+    let deliveryPrompt: string | null = null;
 
     // loop_detection state (run-scoped): a runaway agent emits the SAME tool
     // call (name + args) over and over. We count CONSECUTIVE identical calls
@@ -1042,7 +1046,8 @@ export class AgentRunner {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
         params.signal?.throwIfAborted();
-        const toolDefs = [...this.tools.values()].map(toToolDefinition);
+        // Delivery round: the loop already closed, so the model gets no tools.
+        const toolDefs = deliveryPrompt ? [] : [...this.tools.values()].map(toToolDefinition);
 
         const prepareContextStartedAt = Date.now();
         yield* this.prepareContextBeforeModelCall(
@@ -1324,6 +1329,8 @@ export class AgentRunner {
           if (terminalSteer.length > 0) {
             retainForegroundTurn();
             this.session.completeActiveTurn();
+            // The next turn is a fresh loop and must get its tools back.
+            deliveryPrompt = null;
             this.appendSteerMessages(terminalSteer, true);
             attempt = -1;
             continue;
@@ -1334,6 +1341,9 @@ export class AgentRunner {
             && !params.suppressExecutionPlanInstructions
             && !hasExplicitTerminalBoundary(turnText)
             && !terminalCompletionNudgeSent
+            // The loop already closed; the delivery round is the answer, not
+            // a premature completion.
+            && !deliveryPrompt
           ) {
             terminalCompletionNudgeSent = true;
             pendingRequestControls.push(
@@ -1647,6 +1657,7 @@ export class AgentRunner {
         // commit synthetic skipped results for them so the tool_use/tool_result
         // invariant stays valid without executing stale side effects.
         let endTurnRequested = false;
+        let finalizeRequested = false;
         const budgetSkippedToolNames: string[] = [];
         const recordCappedToolEntry = (call: ToolUseCall) => {
           toolNamesSet.add(call.name);
@@ -1749,6 +1760,10 @@ export class AgentRunner {
             );
             if (outcome.skipped) budgetSkippedToolNames.push(call.name);
             else recordToolObservation(recentToolObservations, call.name, toolResult.content, !!toolResult.isError);
+            if (!outcome.aborted && !outcome.stalled && !toolResult.isError && toolResult.finalizeWithPrompt) {
+              finalizeRequested = true;
+              deliveryPrompt ??= toolResult.finalizeWithPrompt;
+            }
             if (!outcome.aborted && !outcome.stalled && toolResult.endTurn) {
               endTurnRequested = true;
             }
@@ -1769,7 +1784,7 @@ export class AgentRunner {
               permanentToolErrors++;
               log.warn(`Tool ${call.name} returned error: ${toolResult.content.slice(0, 150)}`);
             }
-            if (endTurnRequested) {
+            if (endTurnRequested || finalizeRequested) {
               terminalBatchIndex = batchIndex;
               break;
             }
@@ -1850,6 +1865,10 @@ export class AgentRunner {
             );
             if (c.skipped) budgetSkippedToolNames.push(call.name);
             else recordToolObservation(recentToolObservations, call.name, c.result.content, !!c.result.isError);
+            if (!c.aborted && !c.stalled && !c.result.isError && c.result.finalizeWithPrompt) {
+              finalizeRequested = true;
+              deliveryPrompt ??= c.result.finalizeWithPrompt;
+            }
             if (!c.aborted && !c.stalled && c.result.endTurn) {
               endTurnRequested = true;
             }
@@ -1873,21 +1892,24 @@ export class AgentRunner {
             flushDeferredToolImages();
             throw new Error("Run aborted");
           }
-          if (endTurnRequested) {
+          if (endTurnRequested || finalizeRequested) {
             terminalBatchIndex = batchIndex;
             break;
           }
         }
 
-        if (endTurnRequested && terminalBatchIndex >= 0) {
+        if ((endTurnRequested || finalizeRequested) && terminalBatchIndex >= 0) {
+          const skipMessage = finalizeRequested
+            ? "A prior terminal tool closed the execution loop before this tool could run; no further tools are available."
+            : terminalSkipMessage;
           for (let i = terminalBatchIndex + 1; i < toolBatches.length; i++) {
             for (const call of toolBatches[i]) {
               yield { type: "tool_start", id: call.id, name: call.name, input: call.input };
-              commitToolResult(call, { content: terminalSkipMessage, isError: true });
+              commitToolResult(call, { content: skipMessage, isError: true });
               recordCompletedToolWork(
                 this.session,
                 call,
-                { content: terminalSkipMessage, isError: true },
+                { content: skipMessage, isError: true },
                 "skipped",
                 compactionCount,
               );
@@ -1895,7 +1917,7 @@ export class AgentRunner {
                 type: "tool_end",
                 id: call.id,
                 name: call.name,
-                result: terminalSkipMessage,
+                result: skipMessage,
                 isError: true,
                 durationMs: 0,
               };
@@ -1911,6 +1933,7 @@ export class AgentRunner {
         // The cap stops actual tool execution. One bounded, tool-free closure
         // may explain the receipts, but must not resume the agent loop.
         if (toolCallBudget && toolCallBudget.executed >= toolCallBudget.limit
+            && !finalizeRequested
             && (!endTurnRequested || budgetSkippedToolNames.length > 0)) {
           const fallbackText = buildToolLoopLimitFallback({
             maxToolLoops, toolLoops, toolCallBudget,
@@ -2068,17 +2091,22 @@ export class AgentRunner {
         // THIS run (as user turns) after the committed tool results and before
         // the next LLM call, so the agent course-corrects instead of finishing a
         // now-stale task. (The no-tool terminal path above drains the same way.)
-        this.foldSteer(params);
+        // A steer that arrived after the loop closed waits for the next turn:
+        // folding it into the tool-free delivery round would answer it blind.
+        if (!deliveryPrompt) this.foldSteer(params);
 
         // loop_detection: deliver the one-time warn nudge (armed above) so the
-        // model sees it on the next round, after the tool results.
-        if (pendingLoopNudge) {
+        // model sees it on the next round, after the tool results. A closed
+        // loop must not be told to keep working.
+        if (deliveryPrompt) {
+          pendingLoopNudge = null;
+        } else if (pendingLoopNudge) {
           pendingRequestControls.push(pendingLoopNudge);
           log.warn("loop_detection: nudged the model after repeated identical tool calls");
           pendingLoopNudge = null;
         }
 
-        if (!toolLoopLimitNudgeSent && shouldNudgeToolLoopLimit(toolLoops, maxToolLoops)) {
+        if (!deliveryPrompt && !toolLoopLimitNudgeSent && shouldNudgeToolLoopLimit(toolLoops, maxToolLoops)) {
           pendingRequestControls.push(buildToolLoopLimitNudge({
             maxToolLoops,
             toolLoops,
@@ -2095,7 +2123,8 @@ export class AgentRunner {
         }
 
         const runElapsedMs = Math.max(0, Date.now() - startTime);
-        if (!elapsedConvergenceNudgeSent
+        if (!deliveryPrompt
+            && !elapsedConvergenceNudgeSent
             && !toolLoopLimitNudgeSent
             && shouldNudgeElapsedConvergence(runElapsedMs, toolLoops)) {
           pendingRequestControls.push(buildElapsedConvergenceNudge({ elapsedMs: runElapsedMs, toolLoops, maxToolLoops, suppressExecutionPlanInstructions: params.suppressExecutionPlanInstructions }));
@@ -2115,7 +2144,7 @@ export class AgentRunner {
         // real "latest user text" and reconciliation treats it as a new user
         // instruction — flipping the plan anchor and unlocking scope revision
         // (the exact contamination the internal-control invariant above forbids).
-        if (!spinConvergenceNudgeSent && shouldNudgeSpinConvergence(
+        if (!deliveryPrompt && !spinConvergenceNudgeSent && shouldNudgeSpinConvergence(
           compactionCount,
           toolLoops,
           maxToolLoops,
@@ -2129,6 +2158,12 @@ export class AgentRunner {
             toolLoops,
             maxToolLoops,
           });
+        }
+
+        // The loop just closed. The next call is the delivery round: no tools,
+        // and this control is the last instruction the model sees.
+        if (finalizeRequested && deliveryPrompt) {
+          pendingRequestControls.push(deliveryPrompt);
         }
 
         // Reset retry counter on successful tool loop iteration

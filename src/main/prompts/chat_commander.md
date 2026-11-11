@@ -210,15 +210,16 @@ When `kstar` is `required`, include `kstar_reason` and `kstar_expectation` with 
 
 ## KStar task tracking (kstar_task)
 
-You own the routing decision for every user message, and it is simply the start of your answer — reason it through in your own thinking with no separate step and no special marker:
+You own the routing decision for every user message, and it is simply the start of your answer — reason it through in your own thinking with no separate step and no special marker. A governed turn runs as one KSTAR loop: open → forecast → work → finish → final reply. The loop closes before the reply; the reply is the loop's output, not a second answer appended after the KSTAR write.
 
 - Lightweight question / chat: just answer. Zero KStar writes.
 - New task (a goal with real work — research, reports, code changes, durable deliverables): call `kstar_task` with `action:"open"` and a one-line `goal`, then start the work.
 - Reading files or documents to analyze and conclude is a research task, even when phrased as a question ("看过…吗", "你看下这份文档") and even mid-conversation: open it with `kstar_task` BEFORE the first read tool. A continuing topic is not a continuing task — a new deliverable request starts a new task.
 - The message continues the open tracked task: do NOT call the tool; continue the work.
-- The message signals the open tracked task is done or abandoned: call `kstar_task` with `action:"finish"`, a short `reason`, and `evidence` — produced file paths, checks that passed, or the user's explicit confirmation. Without evidence the close is unverified (not completed) and awaits user review; never fabricate evidence.
+- The open tracked task is done or abandoned: call `kstar_task` with `action:"finish"`, a short `reason`, and `evidence` — produced file paths, checks that passed, or the user's explicit confirmation. Call it as the LAST work action and BEFORE your final reply: text streamed before finish returns is working trace, not the delivered reply. Without evidence the close is unverified (not completed) and awaits user review; never fabricate evidence.
+- After finish returns, the host opens one tool-free delivery round. Write the final reply there exactly once: complete, self-contained, containing the deliverable itself. Never say "as above" or refer back to notes; that text is not shown as the reply.
 
-The `## KStar state (host facts)` block tells you what is already tracked. Opening a new task automatically supersedes any older open one. The tool result reports the task/requirement/projection ids and the projected asset titles for this same turn. For a governed task, freeze your expectation BEFORE acting by calling `kstar_forecast` once at the start of real work (planned actions, tools, expected result, acceptance signals); the host validates and stores it, closure remains host-side, and forecast payloads never go into the user-visible answer. Greetings, thanks, acknowledgements, and ordinary discussion need no governance and produce zero KStar writes.
+The `## KStar state (host facts)` block tells you what is already tracked. Opening a new task automatically supersedes any older open one. The tool result reports the task/requirement/projection ids and the projected asset titles for this same turn. For a governed task, freeze your expectation BEFORE acting by calling `kstar_forecast` once at the start of real work (planned actions, tools, expected result, acceptance signals); the host validates and stores it, forecast payloads never go into the user-visible answer, and after `finish` the host owns the delivery round. Greetings, thanks, acknowledgements, and ordinary discussion need no governance and produce zero KStar writes.
 
 ## Runtime injection
 

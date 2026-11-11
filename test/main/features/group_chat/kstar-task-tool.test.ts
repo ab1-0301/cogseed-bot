@@ -39,6 +39,8 @@ describe('kstar_task finish acceptance evidence', () => {
     const payload = JSON.parse(finished.content);
     expect(payload.ok).toBe(true);
     expect(payload.acceptance).toBe('evidence_recorded');
+    expect(finished.finalizeWithPrompt).toContain('KSTAR loop closed');
+    expect(finished.finalizeWithPrompt).toContain('self-contained');
 
     const requirement = await store.readKstarRequirement('user-a', opened.requirement_id);
     expect(requirement?.status).toBe('waiting_review');
@@ -76,5 +78,12 @@ describe('kstar_task finish acceptance evidence', () => {
 
     const superseded = await store.readKstarRequirement('user-a', openedFirst.requirement_id);
     expect(superseded?.completionEvidence?.finalStatus).toBe('cancelled');
+  });
+
+  it('does not open a delivery round when there is no open task to finish', async () => {
+    const tool = await buildTool('msg-1');
+    const finished = await tool.execute({ action: 'finish', reason: '没有任务' });
+    expect(finished.isError).toBe(true);
+    expect(finished.finalizeWithPrompt).toBeUndefined();
   });
 });

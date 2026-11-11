@@ -69,6 +69,11 @@ export type ToolResult = {
    *  deliberate last act of a turn — e.g. handing the conversation off to
    *  another agent, where a commander "synthesis" turn would be wasted. */
   endTurn?: boolean;
+  /** Control-plane tool: after committing this result, close the tool phase and
+   *  run exactly one final, tool-free inference carrying this control prompt.
+   *  That round's text is the delivered reply. Used when a loop must finish
+   *  before the answer is written (e.g. KSTAR closure). */
+  finalizeWithPrompt?: string;
 };
 
 /** A tool that can be called by the agent during an LLM interaction. */
