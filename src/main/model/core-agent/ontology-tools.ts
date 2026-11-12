@@ -3,7 +3,7 @@ import type { AgentTool } from '#core-agent';
 import type { CognitionEditHost } from '../../features/cognition/edit-service';
 import { OntologyError, validateOntologyId } from '../../features/cognition/ontology/model';
 import { localCalendarDay } from '../../features/cognition/ontology/calendar-day';
-import { recordOntologyQueryEmptyResult, recordOntologyQueryReadReceipt } from '../../features/cognition/ontology/query-receipt';
+import { recordOntologyQueryEmptyResult, recordOntologyQueryReadReceipt, type OntologyQueryReadRef } from '../../features/cognition/ontology/query-receipt';
 import {
   ONTOLOGY_TASK_USAGE_RECEIPT_POLICY,
   runOntologyTaskQuery,
@@ -27,6 +27,26 @@ export interface OntologyToolsOptions extends Partial<CognitionEditHost> {
   context?: ResolvePersonalFieldsRequest['context'];
 }
 type ToolInput = Record<string, unknown>;
+
+const INVENTORY_READ_KINDS = new Set(['module', 'definition', 'entity', 'assertion', 'rule', 'reference']);
+/** 盘点返回的完整记录同样算“读过”；否则模型按盘点声明 read 会被审计误判为无回执。 */
+function inventoryReadRefs(records: readonly Record<string, unknown>[]): OntologyQueryReadRef[] {
+  const refs = new Map<string, OntologyQueryReadRef>();
+  for (const entry of records) {
+    const record = entry?.record as Record<string, unknown> | undefined;
+    if (!record || typeof record.id !== 'string' || typeof record.version !== 'number') continue;
+    const kind = String(record.kind || '');
+    if (!INVENTORY_READ_KINDS.has(kind)) continue;
+    const moduleId = kind === 'module' ? record.id : typeof record.moduleId === 'string' ? record.moduleId : '';
+    const sourceKind = String((record.source as Record<string, unknown> | undefined)?.kind || '');
+    if (!moduleId || !['user', 'candidate', 'legacy'].includes(sourceKind)) continue;
+    refs.set(`${moduleId}:${record.id}:${record.version}`, {
+      moduleId, recordId: record.id, recordVersion: record.version,
+      kind: kind as OntologyQueryReadRef['kind'], sourceKind: sourceKind as OntologyQueryReadRef['sourceKind'],
+    });
+  }
+  return [...refs.values()].slice(0, 150);
+}
 
 async function resolveReceiptRunId(options: OntologyToolsOptions): Promise<string | undefined> {
   if (typeof options.receiptRunId === 'string') return options.receiptRunId;
@@ -92,11 +112,23 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
             .filter(field => input[field] !== undefined && input[field] !== '');
           if (filters.length) throw new OntologyError('invalid_input', `全量分页不接受 ${filters.join('/')} 过滤参数；请提供 query 或 recordId`);
           if (input.contentCursor !== undefined) throw new OntologyError('invalid_input', 'contentCursor 需要配合 query 或 recordId');
-          return { content: JSON.stringify(await readOntologyInventory(options.userId, {
+          const page = await readOntologyInventory(options.userId, {
             limit: input.limit, cursor: input.cursor, expectedRevision: input.expectedRevision,
             ...(input.moduleId !== undefined ? { moduleId: input.moduleId } : {}),
             ...(input.kind !== undefined ? { kind: input.kind } : {}),
-          })) };
+          });
+          const receiptRunId = await resolveReceiptRunId(options);
+          const refs = inventoryReadRefs(page.records);
+          if (receiptRunId && refs.length) {
+            try {
+              await recordOntologyQueryReadReceipt(options.userId, receiptRunId, refs);
+            } catch (error) {
+              log.warn('ontology inventory read receipt failed', {
+                userId: maskId(options.userId), runId: maskId(receiptRunId), error: logErrorRef(error as Error),
+              });
+            }
+          }
+          return { content: JSON.stringify(page) };
         }
         if (query.length > 200) throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
         const moduleId = queryModuleId(input.moduleId);

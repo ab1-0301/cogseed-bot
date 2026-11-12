@@ -117,4 +117,30 @@ describe('cognition_ontology_query', () => {
       basis: 'checked_empty', refs: [], query: '不存在的主题', returned: 0,
     })).resolves.toMatchObject({ status: 'complete', checkedEmptyVerified: true });
   });
+
+  it('records inventory reads so module and rule declarations audit as complete', async () => {
+    const [{ createOntologyTools }, { commitOntologyCommand }, { auditKstarKnowledge }, { listRecallJsonlRecords }] = await Promise.all([
+      import('../../../../src/main/model/core-agent/ontology-tools'),
+      import('../../../../src/main/features/cognition/ontology/service'),
+      import('../../../../src/main/features/kstar/knowledge-audit'),
+      import('../../../../src/main/features/recall/store'),
+    ]);
+    await commitOntologyCommand(userId, { commandId: 'inventory-read-seed', expectedRevision: 0, actions: [
+      { intent: 'create', recordId: 'module-a', sourceLabel: '验收', record: { kind: 'module', name: '整理模块', description: '', scope: { kind: 'personal' }, access: 'task' } },
+      { intent: 'create', recordId: 'rule-a', sourceLabel: '验收', record: { kind: 'rule', moduleId: 'module-a', name: '整理规则',
+        requirement: '规则正文', strength: 'required', condition: null, effect: { kind: 'note' }, exception: '', access: 'task' } },
+    ] });
+    const [tool] = createOntologyTools({ userId, turnId: 'turn-inventory-read', receiptRunId: 'kst-inventory-read' });
+    const page = JSON.parse((await tool.execute({ moduleId: 'module-a' })).content);
+    expect(page.records).toHaveLength(2);
+    await expect(auditKstarKnowledge(userId, ['kst-inventory-read'], { basis: 'read', refs: [
+      { kind: 'ontology', id: 'module-a', version: '1' },
+      { kind: 'ontology', id: 'rule-a', version: '1' },
+    ] })).resolves.toMatchObject({ status: 'complete', ontologyRead: ['module-a', 'rule-a'], ontologyMissing: [] });
+    const receipts = await listRecallJsonlRecords(userId, 'ontology-query-receipts', 'events', 0);
+    expect(receipts.at(-1)?.recordRefs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ recordId: 'module-a', kind: 'module' }),
+      expect.objectContaining({ recordId: 'rule-a', kind: 'rule' }),
+    ]));
+  });
 });

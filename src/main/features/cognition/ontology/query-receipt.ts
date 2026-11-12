@@ -7,9 +7,11 @@ export interface OntologyQueryReadRef {
   moduleId: string;
   recordId: string;
   recordVersion: number;
-  kind: 'assertion' | 'rule';
+  /** 事实/规则用于知识引用；模块、定义、实体、引用用于管理盘点回执。 */
+  kind: 'module' | 'definition' | 'entity' | 'assertion' | 'rule' | 'reference';
   sourceKind: 'user' | 'candidate' | 'legacy';
 }
+const READ_REF_KINDS = new Set<OntologyQueryReadRef['kind']>(['module', 'definition', 'entity', 'assertion', 'rule', 'reference']);
 
 export interface OntologyQueryReadReceipt extends RecallJsonRecord {
   schemaVersion: 1;
@@ -23,7 +25,7 @@ export interface OntologyQueryReadReceipt extends RecallJsonRecord {
 function validateRef(value: OntologyQueryReadRef): OntologyQueryReadRef {
   if (!value || !safeId(value.moduleId) || !safeId(value.recordId)
     || !Number.isSafeInteger(value.recordVersion) || value.recordVersion < 1
-    || (value.kind !== 'assertion' && value.kind !== 'rule')
+    || !READ_REF_KINDS.has(value.kind)
     || !['user', 'candidate', 'legacy'].includes(value.sourceKind)) {
     throw new Error('invalid ontology query read reference');
   }
