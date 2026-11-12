@@ -3056,7 +3056,6 @@
           bodyHtml: nightlyBody,
         })}
         ${runtimeCard}
-        ${NS.assetSettings.autoApprovalControls()}
         ${NS.assetSettings.runSettingsCard({ id: 'ca-settings-run' })}
         ${NS.assetSettings.relatedOverflowSection()}
       </div>

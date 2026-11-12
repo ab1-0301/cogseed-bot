@@ -1847,7 +1847,7 @@ describe('夜间自动确认需要明确授权', () => {
     const candidates = await service();
     expect((candidates as Record<string, unknown>).approveNewNightlyRecallCandidate).toBeUndefined();
     const settings = await import('../../../../src/main/features/recall/capture-settings');
-    await expect(settings.updateRecallCaptureSettings('user-a', { autoApproval: true })).resolves.toMatchObject({ autoApproval: true, autoApprovalEpoch: expect.any(String) });
+    await expect(settings.updateRecallCaptureSettings('user-a', { autoApproval: true })).rejects.toThrow(/retired/);
   });
 });
 

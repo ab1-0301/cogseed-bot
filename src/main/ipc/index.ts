@@ -2630,7 +2630,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ok: true,
       settings,
       modelSelection: await readRecallCaptureModelSelection(ctx.userId, settings.modelCandidates),
-      capabilities: { autoApproval: true },
+      capabilities: { autoApproval: false },
       model: {
         ...model,
         configured: runtime.apiConfigured,
@@ -2652,15 +2652,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       window: recallCaptures.captureWindowStatus(settings, sweep, runtime, budget?.failureGuard?.held === true) };
   },
 
-  // 手动触发立即返回；扫描在后台跑，进度经 sweep 集合的写通知推给渲染层。
+  // 手动触发 KSTAR 夜间演进：只补跑 evolution card，不再创建 capture 候选。
   'recall.captures.sweep.run': async (_input, ctx) => {
-    if (recallCaptures.readRecallNightlySweepRuntime(ctx.userId).running) {
-      return { ok: true, ran: false, reason: 'sweep_in_flight' };
-    }
-    void recallCaptures.runManualCaptureSweep(ctx.userId).catch((error) => {
-      log.warn('manual recall capture sweep failed', { error: (error as Error).message });
+    const { runNightlyEvolution } = await import('../features/kstar/nightly-evolution');
+    void runNightlyEvolution(ctx.userId, 'nightly').catch((error) => {
+      log.warn('manual kstar nightly evolution failed', { error: (error as Error).message });
     });
-    return { ok: true, ran: true };
+    return { ok: true, ran: true, mode: 'kstar-evolution' };
   },
 
   'recall.captures.sweep.stop': async (_input, ctx) => ({ ok: true, ...await recallCaptures.stopRecallCaptureSweep(ctx.userId) }),

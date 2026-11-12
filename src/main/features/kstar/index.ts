@@ -6,7 +6,6 @@ export * from './episode-builder';
 export * from './review-service';
 export * from './review-inference';
 export * from './extraction-service';
-export * from './recall-bridge';
 export * from './task-closure';
 export * from './review-card';
 export * from './requirement-types';

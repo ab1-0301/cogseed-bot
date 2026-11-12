@@ -19,7 +19,6 @@ import {
 } from './episode-store';
 import { buildGroupKstarEpisode, buildRuntimeKstarEpisode, type GroupKstarEpisodeInput, type GroupKstarMessageInput, type RuntimeKstarEpisodeInput } from './episode-builder';
 import { proposeKstarCandidates } from './extraction-service';
-import { saveKstarCandidateProposals } from './recall-bridge';
 import { createInitialKstarReview, readKstarReview, saveKstarReview, saveKstarReviewRecord } from './review-service';
 import { inferKstarReview, type KstarReviewInferenceOptions, type KstarReviewInferenceResult } from './review-inference';
 import { postKstarReviewCard } from './review-card';
@@ -46,6 +45,8 @@ export type KstarCandidateBridge = (
   userId: string,
   proposals: ReturnType<typeof proposeKstarCandidates>,
 ) => Promise<RecallCandidateRecord[]>;
+
+const retiredCandidateBridge: KstarCandidateBridge = async () => [];
 
 export type KstarReviewInfer = (
   userId: string,
@@ -133,7 +134,7 @@ async function reconcileKstarExtraction(
 async function finishClosure(
   userId: string,
   episode: KstarEpisodeRecord,
-  bridge: KstarCandidateBridge = saveKstarCandidateProposals,
+  bridge: KstarCandidateBridge = retiredCandidateBridge,
   inferReview: KstarReviewInfer = inferKstarReview,
   options: {
     forecast?: WorldModelForecast | null;
@@ -537,7 +538,7 @@ export async function confirmKstarReview(
   userId: string,
   episodeId: string,
   input: ConfirmKstarReviewInput,
-  bridge: KstarCandidateBridge = saveKstarCandidateProposals,
+  bridge: KstarCandidateBridge = retiredCandidateBridge,
 ): Promise<KstarClosureResult> {
   return serializeClosure(confirmationLocks, `${userId}:${episodeId}`, async () => {
     const episode = await readKstarEpisode(userId, episodeId);

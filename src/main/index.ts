@@ -249,7 +249,6 @@ import * as taskNotifications from './features/task_notifications';
 import * as contactsNotifications from './features/contacts/notifications';
 import { shouldHideOnClose, startBackgroundRun, type BackgroundRun, type TrayMenuItemSpec } from './features/background_run';
 import * as cogseedBackend from './features/cogseed_backend';
-import { recoverRecallCaptures, startRecallCaptureOrchestrator } from './features/recall/capture-service';
 import { startKstarNightlyEvolutionLoop } from './features/kstar/nightly-evolution';
 // Load KSTAR closure orchestration dynamically so its absence does not block
 // main-process startup or cognition workflows.
@@ -1807,8 +1806,6 @@ if (!gotLock) {
         },
       });
     }
-    const stopRecallCapture = startRecallCaptureOrchestrator();
-    quitStopHooks.push(stopRecallCapture);
     void startKstarClosureOrchestrators().then((stoppers) => {
       kstarClosureStoppers = stoppers;
     });
@@ -2119,10 +2116,6 @@ if (!gotLock) {
     registerDeferred('builtin-marketplace:seed', () => seedBuiltinMarketplaceForCurrentUser('startup'));
     registerDeferred('builtin-packages:seed', () => seedBuiltinPackagesForCurrentUser('startup'));
     registerDeferred('auto-tasks:scheduler', () => autoTasks.startScheduler());
-    registerDeferred('recall:capture-recovery', async () => {
-      const uid = users.getActiveUserId();
-      if (uid) await recoverRecallCaptures(uid);
-    }, 'parallel', BOOT_HEAVY_DISK_DELAY_MS, { resourceClass: 'disk', preferIdle: true });
     // 夜间 KSTAR 演进：只补跑已收口 requirement 的 evolution card 和回归观察。
     registerDeferred('kstar:nightly-evolution', () => {
       const uid = users.getActiveUserId();
