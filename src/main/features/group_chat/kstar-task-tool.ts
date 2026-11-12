@@ -121,7 +121,7 @@ async function forecastSignals(uid: string, runId?: string): Promise<{ signals: 
     const snapshots = await listActionSnapshots(uid, groupRunSessionId(runId));
     const signals = [...new Set(snapshots.flatMap((snapshot) => snapshot.rHat.acceptanceSignals))].filter(Boolean);
     const summaries = [...new Set(snapshots.map((snapshot) => snapshot.rHat.summary).filter(Boolean))];
-    return { signals: (signals.length ? signals : summaries).slice(0, 12), ids: snapshots.map((snapshot) => snapshot.id) };
+    return { signals: (signals.length ? signals : summaries).slice(0, 24), ids: snapshots.map((snapshot) => snapshot.id) };
   } catch {
     return { signals: [], ids: [] };
   }
