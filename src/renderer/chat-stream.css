@@ -31,15 +31,7 @@
 }
 /* 展开态（diff/输出/思考全文）回到全宽：块级展开区需要整行宽可读。 */
 .cs-row.cs-open { align-self: stretch; }
-/* 运行中紧凑态（COGSEED-497）：思考/工具/输出行默认收在徽章后面。
-   不能整块隐藏 .cs-flow-body —— 运行中的回答边生成边写在这里，
-   回合收尾才交回气泡，所以只收过程行，正文段与审批/提问卡保留。 */
-.cs-flow.cs-compact .cs-flow-body > .cs-row:not([data-cs-live="1"]) { display: none; }
-/* 并行工具组在紧凑态同样收起；组内工具行不是 body 的直接子元素。 */
-.cs-flow.cs-compact .cs-flow-body > .cs-tool-group { display: none; }
-/* 紧凑且没有正在流式的过程行时，整个流壳不可见：不再为空白保留上下间距。 */
-.cs-flow.cs-compact:not(:has([data-cs-live="1"])) { margin: 0; }
-/* 整块收起（data-cs-collapsed=1）同样没有可见内容，不占间距。 */
+/* 整块收起（data-cs-collapsed=1）没有可见内容，不占间距。 */
 .cs-flow[data-cs-collapsed="1"] { margin: 0; }
 /* 同一批模型输出里的并行工具：一行内并列，不另起缩进块/标题行，
    避免把并行关系画成“先读后列”的层级结构。 */
