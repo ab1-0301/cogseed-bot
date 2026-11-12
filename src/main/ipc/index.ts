@@ -3427,12 +3427,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.projections.confirmAndApproveWake': async ({ cid, projectionId, wakeRequestId } = {}, ctx) => { if (!safeId(cid) || !safeId(projectionId) || !safeId(wakeRequestId)) throw new Error('invalid projection wake confirmation'); return recallProjection.confirmAndApproveWake(ctx.userId, { cid, projectionId, wakeRequestId }); },
   'recall.projections.defer': async ({ projectionId, note } = {}, ctx) => { if (!safeId(projectionId) || (note !== undefined && (typeof note !== 'string' || note.length > 1_000))) throw new Error('invalid projection id'); return { ok: true, projection: await recallProjection.deferContextProjection(ctx.userId, projectionId, note) }; },
   'recall.projections.reject': async ({ projectionId, cid, note } = {}, ctx) => { if (!safeId(projectionId) || !safeId(cid) || (note !== undefined && (typeof note !== 'string' || note.length > 1_000))) throw new Error('invalid projection id'); return { ok: true, ...(await kstarProjectionDecision.rejectProjectionAndResumeCommander(ctx.userId, { projectionId, cid, note })) }; },
-  'kstar.review.confirm': async ({ episodeId, verdict } = {}, ctx) => {
+  'kstar.review.confirm': async ({ episodeId, verdict, reason } = {}, ctx) => {
     if (!safeId(episodeId) || !['met', 'partial', 'not_met', 'skip'].includes(String(verdict))) {
       return { ok: false, error: 'invalid kstar review input' };
     }
+    if (reason !== undefined && (typeof reason !== 'string' || reason.length > 1_000)) {
+      return { ok: false, error: 'invalid kstar review input' };
+    }
     try {
-      await kstarTaskClosure.confirmKstarReview(ctx.userId, episodeId, { verdict });
+      await kstarTaskClosure.confirmKstarReview(ctx.userId, episodeId, {
+        verdict: String(verdict),
+        ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim() } : {}),
+      });
       return { ok: true };
     } catch (error) {
       return { ok: false, error: (error as Error).message };
