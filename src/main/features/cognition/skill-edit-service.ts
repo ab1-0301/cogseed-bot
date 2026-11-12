@@ -9,10 +9,11 @@ import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import {
   getCustomSkillForUser,
+  listCognitionSkillsForUser,
   readSkillCognitionMetaForUser,
   writeSkillFileForEditCheckedForUser,
 } from '../skills';
-import { readSkillVersionEnvelope } from '../skills/version-store';
+import { readCurrentSkillVersionForUser, readSkillVersionEnvelope } from '../skills/version-store';
 import type { CognitionEditHost } from './edit-service';
 
 const log = createLogger('cognition.skill-edit');
@@ -54,6 +55,19 @@ function requiresUserInstruction(host: CognitionEditHost): string | undefined {
 
 function mentionsSkill(taskText: string, skillId: string, skillName: string): boolean {
   return taskText.includes(skillId) || (Boolean(skillName.trim()) && taskText.includes(skillName.trim()));
+}
+
+/** A deictic "this skill / this chain" is only safe when exactly one cognition
+ *  skill has a version ledger; otherwise the target is ambiguous. */
+async function deicticTargetMatches(userId: string, taskText: string, skillId: string): Promise<boolean> {
+  if (!/这个\s*(?:技能|SKILL)|该技能|这条(?:技能)?链路|这个链路/i.test(taskText)) return false;
+  const candidates = await listCognitionSkillsForUser(userId);
+  const versioned: string[] = [];
+  for (const candidate of candidates) {
+    const current = await readCurrentSkillVersionForUser(userId, candidate.id);
+    if (current.version) versioned.push(candidate.id);
+  }
+  return versioned.length === 1 && versioned[0] === skillId;
 }
 
 function explicitlyDeclined(taskText: string, skillId: string, skillName: string): boolean {
@@ -103,7 +117,9 @@ export async function editCognitionSkill(
   }
   const taskText = String(host.taskText || '');
   if (!mentionsSkill(taskText, input.skillId, skill.name)) {
-    return blocked(input.skillId, '用户没有点名这个技能；先向用户确认要修改的技能名称');
+    if (!await deicticTargetMatches(userId, taskText, input.skillId)) {
+      return blocked(input.skillId, '用户没有点名这个技能，也没有唯一可识别的「这个技能/这条链路」；先向用户确认要修改的技能名称');
+    }
   }
   if (explicitlyDeclined(taskText, input.skillId, skill.name)) {
     return blocked(input.skillId, '用户明确表示不要修改这个技能');

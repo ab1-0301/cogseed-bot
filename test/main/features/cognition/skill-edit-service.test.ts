@@ -168,4 +168,42 @@ describe('editCognitionSkill', () => {
     expect(result.status).toBe('blocked');
     expect(result.reason).toContain('版本不匹配');
   });
+
+  it('resolves “这个SKILL链路” when exactly one cognition skill has a version', async () => {
+    const dir = writeSkill('versioned-skill', '旧片段');
+    await markCognitionOwned('versioned-skill', true);
+    const { captureSkillTree } = await import('../../../../src/main/features/skills/snapshot-service');
+    const { appendFullSkillVersion } = await import('../../../../src/main/features/skills/version-store');
+    const snapshot = await captureSkillTree(dir);
+    await appendFullSkillVersion(uid, 'versioned-skill', {
+      operation: 'install', files: snapshot.files, source: { kind: 'manual_edit' },
+      security: { outcome: 'pass', findingCount: 0 },
+    });
+    const { editCognitionSkill } = await loadService();
+    const result = await editCognitionSkill(uid, host('把这个SKILL链路的旧片段改成新片段'), {
+      skillId: 'versioned-skill', find: '旧片段', replace: '新片段', reason: '用户要求修改',
+    });
+    expect(result.status).toBe('applied');
+  });
+
+  it('blocks a deictic target when more than one cognition skill has a version', async () => {
+    const first = writeSkill('versioned-a', '旧片段');
+    const second = writeSkill('versioned-b', '旧片段');
+    await markCognitionOwned('versioned-a', true);
+    await markCognitionOwned('versioned-b', true);
+    const { captureSkillTree } = await import('../../../../src/main/features/skills/snapshot-service');
+    const { appendFullSkillVersion } = await import('../../../../src/main/features/skills/version-store');
+    for (const [skillId, dir] of [['versioned-a', first], ['versioned-b', second]] as const) {
+      const snapshot = await captureSkillTree(dir);
+      await appendFullSkillVersion(uid, skillId, {
+        operation: 'install', files: snapshot.files, source: { kind: 'manual_edit' },
+        security: { outcome: 'pass', findingCount: 0 },
+      });
+    }
+    const { editCognitionSkill } = await loadService();
+    const result = await editCognitionSkill(uid, host('把这个SKILL链路的旧片段改成新片段'), {
+      skillId: 'versioned-a', find: '旧片段', replace: '新片段', reason: '用户要求修改',
+    });
+    expect(result.status).toBe('blocked');
+  });
 });

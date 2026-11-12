@@ -30,6 +30,7 @@ import type { KstarEvidenceItem, KstarForecastCheck, KstarRequirementRecord } fr
 import { listKstarRequirementsForTask, readConversationTaskState, readKstarRequirement } from './requirement-store';
 import { recordKstarFailure } from './failure-service';
 import { collectTaskSkillUsage } from './skill-usage';
+import { reconcileCognitionSkillVersions } from '../cognition/skill-version-reconcile';
 
 const log = createLogger('kstar.task-closure');
 const closureLocks = new Map<string, Promise<KstarClosureResult>>();
@@ -243,6 +244,7 @@ async function finishClosure(
   const requirement = episode.requirementId
     ? await readKstarRequirement(userId, episode.requirementId).catch(() => null)
     : null;
+  await reconcileCognitionSkillVersions(userId).catch(() => undefined);
   const skillUsage = await collectTaskSkillUsage(userId, episode, taskSkillVersionPins);
   let review = storedReview;
   if (!review) {
