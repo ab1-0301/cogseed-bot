@@ -23,6 +23,7 @@ export interface KstarActionSnapshot {
   instance: { runtimeSessionId: string; requestId: string; traceId?: string };
   knowledgePin: {
     ontologyRevision?: number;
+    /** 只记认知技能（cognition_owned）的版本；工具技能属于能力，不参与知识归因。 */
     skillVersionPins: Record<string, string>;
     /** 任务引用（运行时的 trace id，格式 cogseed-task-<id>）。
      *  本体查询回执与资产读回执都按 task id 落盘，这里留关联键，

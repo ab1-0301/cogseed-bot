@@ -17,7 +17,7 @@ export interface KstarForecastToolInput {
   runId: string;
   /** 委派代理的执行体 id。Commander 不传。 */
   actorId?: string;
-  /** 本轮可用技能的版本 pin：预测基线要能归因到当时读得到的知识。 */
+  /** 本轮纳入认知且启用的技能版本 pin：预测基线只归因知识底座，不含工具技能。 */
   skillVersionPins?: Array<{ skillId: string; version: string }>;
   /** 任务引用（KSTAR 任务 id），供归因顺着查知识读取回执。 */
   traceId?: string;

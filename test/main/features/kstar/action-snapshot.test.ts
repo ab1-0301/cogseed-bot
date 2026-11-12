@@ -25,7 +25,7 @@ describe('kstar/action-snapshot — 行动前快照 append-only', () => {
     const { appendActionSnapshots, listActionSnapshots, forecastFromSnapshot, actionSnapshotPath } = await import('../../../../src/main/features/kstar/action-snapshot');
     const request = {
       runtimeSessionId: 'mruntime-snap', requestId: 'req-1', traceId: 'trace-1',
-      skillVersionPins: [{ skillId: 'rmb-uppercase', version: '3', manifestHash: 'h' }],
+      skillVersionPins: [{ skillId: 'cognition-asset-template', version: '8', manifestHash: 'h' }],
     };
     const first = await appendActionSnapshots(uid, request, {
       schemaVersion: 1,
@@ -39,7 +39,7 @@ describe('kstar/action-snapshot — 行动前快照 append-only', () => {
     expect(first[0].envelopeSequence).toBe(0);
     expect(second[0].seq).toBe(1);
     expect(second[0].id).not.toBe(first[0].id);
-    expect(second[0].knowledgePin.skillVersionPins).toEqual({ 'rmb-uppercase': '3' });
+    expect(second[0].knowledgePin.skillVersionPins).toEqual({ 'cognition-asset-template': '8' });
     const snapshots = await listActionSnapshots(uid, 'mruntime-snap');
     expect(snapshots.map((snapshot) => snapshot.seq)).toEqual([0, 1]);
     const forecast = forecastFromSnapshot(snapshots[0]);

@@ -12340,7 +12340,8 @@ async function blockedByCollaborationGateToolResult(
   }
 }
 
-/** 预测快照的知识 pin：本轮可用技能的版本 + 当前 KSTAR 任务引用。
+/** 预测快照的知识 pin：只 pin 本轮纳入认知且启用的技能版本 + 当前 KSTAR
+ *  任务引用。技能库里的工具技能是能力，不是知识底座，不参与知识归因。
  *  读取失败只降级为空 pin，不影响回合。 */
 async function _kstarForecastProvenance(
   uid: string,
@@ -12349,8 +12350,8 @@ async function _kstarForecastProvenance(
 ): Promise<{ skillVersionPins: Array<{ skillId: string; version: string }>; traceId?: string }> {
   const pinsPromise = (async () => {
     try {
-      const { listSkillsForUser } = await import('../skills');
-      const all = await listSkillsForUser(uid);
+      const { listCognitionSkillsForUser } = await import('../skills');
+      const all = await listCognitionSkillsForUser(uid);
       const wanted = skillIds && skillIds.length ? new Set(skillIds.map(String)) : undefined;
       return all
         .filter((s) => s && s.id && s.enabled !== false && (!wanted || wanted.has(String(s.id))))
