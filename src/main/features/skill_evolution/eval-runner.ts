@@ -14,7 +14,7 @@ import { hasConfiguredModel } from '../auth';
 import { runSkillScriptEval } from './eval-script-runner';
 
 const log = createLogger('skill.eval-runner');
-const MAX_CASES = 5;
+const MAX_CASES = 12;
 const MAX_CASE_CHARS = 2_000;
 const MAX_BODY_CHARS = 16_000;
 const CALL_TIMEOUT_MS = 30_000;
@@ -37,6 +37,8 @@ interface EvalCase {
   script?: string;
   args?: string[];
   expectFile?: { path: string; minBytes?: number };
+  expectExit?: number;
+  expectJson?: Record<string, unknown>;
 }
 
 function readCases(dir: string): EvalCase[] {
@@ -62,6 +64,9 @@ function readCases(dir: string): EvalCase[] {
                     ? { minBytes: Number((row.expectFile as Record<string, unknown>).minBytes) } : {}),
                 },
               } : {}),
+          ...(typeof row.expectExit === 'number' ? { expectExit: Number(row.expectExit) } : {}),
+          ...(row.expectJson && typeof row.expectJson === 'object' && !Array.isArray(row.expectJson)
+            ? { expectJson: row.expectJson as Record<string, unknown> } : {}),
         };
       }
       const input = typeof row.input === 'string' ? row.input.trim().slice(0, MAX_CASE_CHARS) : '';
@@ -138,8 +143,21 @@ export async function runSkillEvals(input: {
           ...(row.args ? { args: row.args } : {}),
           cwd: workDir,
         });
-        if (result.code !== 0) {
+        if (result.code !== (row.expectExit ?? 0)) {
           return { status: 'failed', cases: cases.length, reason: `${row.id}: exit ${result.code}${result.stderr ? ` — ${result.stderr.slice(0, 300)}` : ''}` };
+        }
+        if (row.expectJson) {
+          let parsed: unknown;
+          try { parsed = JSON.parse(result.stdout); } catch { parsed = undefined; }
+          for (const [path, expected] of Object.entries(row.expectJson)) {
+            const actual = String(path).split('.').reduce<unknown>((value, key) => (
+              value && typeof value === 'object' && !Array.isArray(value)
+                ? (value as Record<string, unknown>)[key] : undefined
+            ), parsed);
+            if (actual !== expected) {
+              return { status: 'failed', cases: cases.length, reason: `${row.id}: ${path} expected ${JSON.stringify(expected)} got ${JSON.stringify(actual)}` };
+            }
+          }
         }
         if (row.expectFile?.path) {
           const target = path.resolve(workDir, row.expectFile.path);

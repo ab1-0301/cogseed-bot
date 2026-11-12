@@ -80,7 +80,7 @@ describe('skill evolution eval runner', () => {
         return JSON.stringify({ passed: true });
       },
     });
-    expect(result).toMatchObject({ status: 'passed', cases: 5 });
-    expect(sent).toBe(5);
+    expect(result).toMatchObject({ status: 'passed', cases: 7 });
+    expect(sent).toBe(7);
   });
 });

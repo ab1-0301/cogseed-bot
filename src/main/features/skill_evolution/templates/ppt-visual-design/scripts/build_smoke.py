@@ -22,7 +22,7 @@ def build(out: str) -> int:
     s = new(prs)
     head(s, 2, "METHOD", "Three steps", "Plan → build → verify.")
     for i, label in enumerate(("Plan the narrative", "Build the visual layer", "Verify and deliver")):
-        card(s, 0.9, 2.1 + i * 1.55, 11.5, 1.2, f"0{i + 1}", label, "Keep one point per block.")
+        card(s, 0.9, 2.4 + i * 1.55, 11.5, 1.2, f"0{i + 1}", label, "Keep one point per block.")
     footer(s, 2, "PPT visual design")
     s = new(prs)
     head(s, 3, "DELIVERY", "Ship the deck and its proof", "PPTX + PDF + page PNGs.")

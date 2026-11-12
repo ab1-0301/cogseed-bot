@@ -330,6 +330,68 @@ export async function proposeSkillCreation(
   return { proposalId, status: stagedOk ? 'staged' : 'rejected', reasons, ...(stagedOk ? { stagedDir } : {}) };
 }
 
+/** Stage a complete-tree update for an existing skill. Unlike a bounded patch,
+ *  this supports script changes that exceed the one-file patch cap. */
+export async function proposeSkillTreeUpdate(
+  userId: string,
+  input: SkillCreationInput,
+  options: SkillEvolutionOptions = {},
+): Promise<SkillEvolutionResult> {
+  if (!safeId(userId) || !safeId(input.skillId)) throw new Error('invalid reference');
+  const liveSkill = await getCustomSkillForUser(userId, input.skillId);
+  if (!liveSkill?.dir || !isSelfBuiltSkillForUser(userId, input.skillId)) {
+    throw new Error('custom skill not found (only self-built skills may evolve)');
+  }
+  const packageVerdict = validateSkillPackageFiles(input.files);
+  if (!packageVerdict.ok) return { proposalId: '', status: 'rejected', reasons: packageVerdict.issues };
+  const at = new Date().toISOString();
+  const contents = input.files.map((file) => ({ ...file, contentHash: file.contentHash || createHash('sha256').update(file.content).digest('hex') }));
+  const proposalId = 'seu-' + createHash('sha256').update(JSON.stringify([input.skillId, contents.map((file) => [file.path, file.contentHash]), at])).digest('hex').slice(0, 16);
+  const root = path.join(evolutionRoot(userId, input.skillId), proposalId);
+  const stagedDir = path.join(root, 'staged');
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.mkdirSync(stagedDir, { recursive: true });
+  await materializeSkillTree(stagedDir, contents);
+  const structure = validateMaterializedSkillPackage(stagedDir);
+  const evalOk = (evalCaseCount(stagedDir) || 0) > 0;
+  const scan = options.scan ?? defaultScan;
+  const security = await scan(stagedDir);
+  const gates: SkillEvolutionProposal['gates'] = [
+    { gate: 'structure', ok: structure.ok, ...(structure.ok ? {} : { detail: structure.issues.join(', ') }) },
+    { gate: 'eval_cases', ok: evalOk, ...(evalOk ? {} : { detail: 'at least one executable eval case is required' }) },
+    { gate: 'security_scan', ok: !security.blocked, ...(security.detail ? { detail: security.detail } : {}) },
+  ];
+  const reasons = gates.filter((gate) => !gate.ok).map((gate) => `${gate.gate} failed${gate.detail ? `: ${gate.detail}` : ''}`);
+  const stagedOk = reasons.length === 0;
+  if (!stagedOk) fs.rmSync(stagedDir, { recursive: true, force: true });
+  const live = await captureSkillTree(liveSkill.dir);
+  const envelope = await readSkillVersionEnvelope(userId, input.skillId);
+  const current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId);
+  const proposal: SkillEvolutionProposal = {
+    schemaVersion: 1,
+    id: proposalId,
+    skillId: input.skillId,
+    mode: 'patch',
+    baseVersion: current?.version || 'current',
+    ...(input.title ? { title: input.title } : {}),
+    rationale: input.rationale.slice(0, 2_000),
+    evidenceRefs: (input.evidenceRefs ?? []).slice(0, 32),
+    files: contents.map((file) => ({ path: file.path, contentHash: file.contentHash! })),
+    status: stagedOk ? 'staged' : 'rejected',
+    gates,
+    ...(stagedOk ? { stagedDir } : {}),
+    ...(current?.revisionId ? { baseRevisionId: current.revisionId } : {}),
+    baseManifestHash: live.manifestHash,
+    ...(input.cardId ? { cardId: input.cardId } : {}),
+    ...(input.reviewIds?.length ? { reviewIds: [...input.reviewIds] } : {}),
+    createdAt: at,
+    updatedAt: at,
+  };
+  writeJson(path.join(root, 'proposal.json'), proposal);
+  log.info('skill tree update proposal evaluated', { userId, skillId: input.skillId, proposalId, status: proposal.status });
+  return { proposalId, status: stagedOk ? 'staged' : 'rejected', reasons, ...(stagedOk ? { stagedDir } : {}) };
+}
+
 /** Convenience for KSTAR/PPT seeds; exposes the same package builder. */
 export function buildCreationFiles(input: Parameters<typeof buildSkillPackageFiles>[0]): SkillPackageFile[] {
   return buildSkillPackageFiles(input);
