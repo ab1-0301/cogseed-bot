@@ -53,4 +53,15 @@ describe('KSTAR evolution single driver', () => {
     expect(read('src/main/features/kstar/task-closure.ts')).toContain('scheduleKstarEvolution');
     expect(read('src/main/features/kstar/control-service.ts')).not.toContain('precipitateRequirementLevel');
   });
+
+  it('ships the ontology skill KSTAR reference with the host-driven contract', () => {
+    const doc = read('resources/builtin/system/skills/personal-ontology-candidate-builder/references/kstar-evolution.md');
+    expect(doc).toContain('宿主侧演进');
+    expect(doc).toContain('evolution card');
+    expect(doc).toContain('pre-image');
+    expect(doc).toContain('src/main/features/kstar/evolution-card.ts');
+    expect(doc).not.toContain('至少 3 条可信 KSTAR episode');
+    expect(doc).not.toContain('EvolutionCampaign（回放/回归');
+    expect(doc).not.toContain('auto_adopt=false（候选不自动生效）');
+  });
 });
