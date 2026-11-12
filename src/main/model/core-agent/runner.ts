@@ -79,6 +79,7 @@ import { createTranscriptGlossaryTools } from './transcript-glossary-tools';
 import { createRecallToolSuite } from './recall-tools';
 import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontology-answer-validation';
 import { createCognitionEditTools } from './cognition-edit-tools';
+import { createCognitionSkillEditTools } from './cognition-skill-edit-tools';
 import { createCognitionCreateTools } from './cognition-create-tools';
 import { createPersonalOntologyTools } from './personal-ontology-tools';
 import { createMeetingOntologyTools } from './meeting-ontology-tools';
@@ -1318,7 +1319,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     'create_docx', 'create_xlsx', 'create_pptx', 'edit_office', 'office_render', 'office_read',
     'edit_ability_asset', 'delete_ability_asset', 'merge_ability_assets', 'rollback_ability_asset',
     'archive_ability_asset', 'restore_ability_asset', 'attach_assets_to_task',
-    'create_cognition', 'edit_cognition',
+    'create_cognition', 'edit_cognition', 'edit_cognition_skill',
     // cross-session / private stores outside the root
     'chat_search', 'chat_read', 'cross_session_memory', 'metacognition', 'project_instructions',
     // persisted output spool + promoted background runs (local/ tree)
@@ -1391,6 +1392,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(uid && !params.disableTools && !receptionMode ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
+      sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
+    ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...personalOntologyTools,
     ...cognitionKernelTools,
