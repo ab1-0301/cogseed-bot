@@ -407,6 +407,13 @@ export async function listKstarRequirementsForTask(userId: string, taskId: strin
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
+export async function listKstarRequirements(userId: string): Promise<KstarRequirementRecord[]> {
+  const records = await listKstarJsonRecords(userId, 'requirements');
+  return records
+    .map((record) => validateRequirement(userId, normalizeRequirementForRead(record as Record<string, unknown>)))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
 
 export async function findKstarRequirementByProjection(
   userId: string,

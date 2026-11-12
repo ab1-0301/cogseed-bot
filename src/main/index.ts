@@ -249,7 +249,8 @@ import * as taskNotifications from './features/task_notifications';
 import * as contactsNotifications from './features/contacts/notifications';
 import { shouldHideOnClose, startBackgroundRun, type BackgroundRun, type TrayMenuItemSpec } from './features/background_run';
 import * as cogseedBackend from './features/cogseed_backend';
-import { recoverRecallCaptures, startNightlyCaptureSweepLoop, startRecallCaptureOrchestrator } from './features/recall/capture-service';
+import { recoverRecallCaptures, startRecallCaptureOrchestrator } from './features/recall/capture-service';
+import { startKstarNightlyEvolutionLoop } from './features/kstar/nightly-evolution';
 // Load KSTAR closure orchestration dynamically so its absence does not block
 // main-process startup or cognition workflows.
 type KstarClosureStoppers = Array<() => void>;
@@ -287,7 +288,7 @@ let mainRendererAudioPermissionObservation = { checkCount: 0, requestCount: 0 };
 let mainRendererWebContents: WebContents | null = null;
 /** 夜间清扫循环的手柄。切号时必须先停旧的，否则上一个用户的循环会继续
  *  按旧 uid 跑整夜；退出时也要停，避免在已关闭的写入路径上落数据。 */
-let nightlySweepHandle: ReturnType<typeof startNightlyCaptureSweepLoop> | null = null;
+let kstarNightlyHandle: ReturnType<typeof startKstarNightlyEvolutionLoop> | null = null;
 
 /**
  * 主窗口引用。托盘/任务通知/activate/second-instance 都要"呼出主窗口本身"，
@@ -1712,7 +1713,7 @@ if (!gotLock) {
     // 监听器上注册——见下方聚合器处的说明。
     const quitStopHooks: Array<() => void> = [];
     quitStopHooks.push(stopTaskNotifications);
-    quitStopHooks.push(() => { nightlySweepHandle?.stop(); nightlySweepHandle = null; });
+    quitStopHooks.push(() => { kstarNightlyHandle?.stop(); kstarNightlyHandle = null; });
     // A2A 联系人申请的系统通知（FR-11/FR-21）：只在窗口不在前台时提醒，
     // 点击后跳到通讯录（应用内角标另行维护，见 AC-01）。
     const stopContactNotifications = contactsNotifications.startContactNotifications({
@@ -2122,14 +2123,13 @@ if (!gotLock) {
       const uid = users.getActiveUserId();
       if (uid) await recoverRecallCaptures(uid);
     }, 'parallel', BOOT_HEAVY_DISK_DELAY_MS, { resourceClass: 'disk', preferIdle: true });
-    // 夜间增量清扫：低频自续期；窗口内/错过补跑都由内部判定，
-    // 应用未运行不假装完成，恢复可运行后续办。
-    registerDeferred('recall:nightly-sweep', () => {
+    // 夜间 KSTAR 演进：只补跑已收口 requirement 的 evolution card 和回归观察。
+    registerDeferred('kstar:nightly-evolution', () => {
       const uid = users.getActiveUserId();
-      // 先停旧循环再按当前账号重起：切号不留上一个账号的整夜清扫。
-      nightlySweepHandle?.stop();
-      nightlySweepHandle = uid ? startNightlyCaptureSweepLoop(uid) : null;
-    }, 'parallel', BOOT_HEAVY_DISK_DELAY_MS, { resourceClass: 'disk', preferIdle: true });
+      // 先停旧循环再按当前账号重起：切号不留上一个账号的整夜演进。
+      kstarNightlyHandle?.stop();
+      kstarNightlyHandle = uid ? startKstarNightlyEvolutionLoop(uid) : null;
+    }, 'parallel', BOOT_HEAVY_DISK_DELAY_MS, { resourceClass: 'model', preferIdle: true });
     // 本体整体暂停退役迁移：幂等 no-op 安全，逐版本入历史可恢复。
     registerDeferred('recall:ontology-pause-retirement', async () => {
       const uid = users.getActiveUserId();
