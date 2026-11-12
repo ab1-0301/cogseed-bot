@@ -440,10 +440,15 @@ function confirmationReviewInput(
     deltaR: 0, deltaA: 0, outcome: 'met_expected', attribution: 'unclear',
     reason, confidence: 1, reviewState: 'confirmed', needsConfirmation: false,
   };
+  // 用户说没达到时保留复盘原来的归因：原来是技能/模板问题，就仍然进技能演进；
+  // 一律改写成执行问题会把用户反馈从技能链路上抹掉。
+  const preservedAttribution = current.attribution && current.attribution !== 'unclear'
+    ? current.attribution
+    : 'execution_gap';
   return {
     ...common,
     deltaR: input.verdict === 'partial' ? -0.5 : -1,
-    deltaA: 'unknown', outcome: 'worse_than_expected', attribution: 'execution_gap',
+    deltaA: 'unknown', outcome: 'worse_than_expected', attribution: preservedAttribution,
     reason, confidence: 1, reviewState: 'confirmed', needsConfirmation: false,
   };
 }

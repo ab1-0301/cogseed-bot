@@ -80,18 +80,27 @@ function attemptOutcome(result: OntologyEvolutionResult): KstarEvolutionAttempt[
 async function pickReview(
   userId: string,
   card: KstarEvolutionCardRecord,
-): Promise<{ review: KstarReviewRecord; episode: KstarEpisodeRecord } | null> {
+): Promise<{
+  pair: { review: KstarReviewRecord; episode: KstarEpisodeRecord } | null;
+  awaitingConfirmation: boolean;
+}> {
   const pairs: Array<{ review: KstarReviewRecord; episode: KstarEpisodeRecord }> = [];
+  let awaitingConfirmation = false;
   for (const episodeId of card.evidence.episodeIds) {
     const episode = await readKstarEpisode(userId, episodeId).catch(() => null);
     if (!episode) continue;
     const review = await readKstarReview(userId, episodeId).catch(() => null);
     if (!review || !card.reviewIds.includes(review.id)) continue;
     if (review.reviewStatus === 'rejected' || review.reviewState === 'unknown') continue;
+    // 等用户确认的复盘先不参与演进：结果卡还没回答，不能拿系统的猜测去改技能。
+    if (review.needsConfirmation === true && review.reviewState !== 'confirmed') {
+      awaitingConfirmation = true;
+      continue;
+    }
     pairs.push({ review, episode });
   }
   pairs.sort((a, b) => b.review.confidence - a.review.confidence);
-  return pairs[0] || null;
+  return { pair: pairs[0] || null, awaitingConfirmation };
 }
 
 async function reconcileAwaitingCard(
@@ -151,8 +160,10 @@ export async function runKstarEvolutionForRequirement(
     if (['applied', 'no_change'].includes(card.status)) return card;
     if (card.status === 'failed' && card.attempts.length >= 3) return card;
 
-    const pair = await pickReview(userId, card);
+    const { pair, awaitingConfirmation } = await pickReview(userId, card);
     if (!pair) {
+      // 还有复盘等用户确认：保持卡片可再评估，不能记成 no_change 把后续确认挡掉。
+      if (awaitingConfirmation) return card;
       const attempt: KstarEvolutionAttempt = {
         attempt: card.attempts.length + 1,
         trigger: options.trigger || 'manual',

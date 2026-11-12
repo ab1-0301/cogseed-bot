@@ -107,4 +107,55 @@ describe('KSTAR skill evolution', () => {
     expect(regression?.targets[0]).toMatchObject({ kind: 'skill', skillId: 'alpha-skill', status: 'rolled_back' });
     expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toBe(original);
   });
+
+  it('waits for the user review before evolving, then keeps the skill attribution on not_met', async () => {
+    const live = seedSkill();
+    const first = await seedRequirement('gconv-skill-wait');
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+
+    const pending = await reviews.readKstarReview(UID, first.episode.id);
+    expect(pending).not.toBeNull();
+    await reviews.saveKstarReviewRecord(UID, {
+      ...pending!,
+      needsConfirmation: true,
+      reviewState: 'needs_confirmation',
+      reviewStatus: 'pending',
+    });
+    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
+
+    const waiting = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
+      trigger: 'manual',
+      invokedSkillIds: ['alpha-skill'],
+      scan: okScan,
+      runModel: async () => { throw new Error('unconfirmed review must not draft a patch'); },
+    });
+    expect(waiting?.status).toBe('collecting');
+    expect(waiting?.attempts).toHaveLength(0);
+    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('原始正文。');
+
+    // 用户说没达到：保留复盘原来的技能归因，而不是改写成执行问题。
+    const closure = await import('../../../../src/main/features/kstar/task-closure');
+    await closure.confirmKstarReview(UID, first.episode.id, {
+      verdict: 'not_met',
+      reason: '技能漏了回滚这一步。',
+    });
+    const confirmed = await reviews.readKstarReview(UID, first.episode.id);
+    expect(confirmed?.reviewState).toBe('confirmed');
+    expect(confirmed?.outcome).toBe('worse_than_expected');
+    expect(confirmed?.attribution).toBe('skill_gap');
+
+    const applied = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
+      trigger: 'review_confirmed',
+      invokedSkillIds: ['alpha-skill'],
+      scan: okScan,
+      runModel: async () => JSON.stringify({
+        file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n补上回滚步骤。',
+        rationale: '用户确认没达到：漏了回滚步骤',
+      }),
+    });
+    expect(applied?.status).toBe('applied');
+    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('补上回滚步骤。');
+  });
 });
