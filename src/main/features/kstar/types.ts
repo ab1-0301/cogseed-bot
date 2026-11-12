@@ -150,6 +150,8 @@ export interface KstarReviewRecord extends KstarJsonRecord {
   /** Optional evidence-bound secondary cause(s). Legacy Reviews omit this
    *  field and remain readable. */
   attributionDetails?: KstarAttributionDetail[];
+  /** 预测声明的知识 vs 本轮读取回执的核对结果；旧复盘缺省。 */
+  knowledgeAudit?: import('./knowledge-audit').KstarKnowledgeAudit;
   evidenceRefs: CognitionSourceRef[];
   createdAt: string;
   updatedAt: string;

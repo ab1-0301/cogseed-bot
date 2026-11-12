@@ -25,6 +25,7 @@ import { readAbilityAsset } from '../recall/asset-service';
 import { readOntologyAssetGuidance } from '../recall/standing-preference-guidance';
 import { filterRecallAssetsForCommittedProjection } from '../recall/prompt-injection';
 import { readContextProjection } from '../recall/context-projection';
+import { auditKstarKnowledge, type KstarKnowledgeAudit } from './knowledge-audit';
 
 const log = createLogger('kstar.review-inference');
 const MAX_REVIEW_TEXT = 4_000;
@@ -230,6 +231,7 @@ function inferenceSystemPrompt(): string {
     'Do not invent tests, files, feedback, or external outcomes. Mark needsConfirmation=true for subjective or ambiguous success.',
     'lesson is OPTIONAL but valuable: it captures a REUSABLE experience discovered DURING execution — a pattern, pitfall, or method the executor would apply differently next time. This is separate from deltaR: even a fully successful task (met_expected, deltaR 0) can yield a lesson, e.g. "merge-conflict type assertions (as X) hide runtime errors — prefer explicit discriminant checks".',
     'Only write a lesson when it is genuinely reusable and non-trivial (a specific pattern/pitfall/method, not "the task was completed"). Omit lesson when the execution was routine with nothing to carry forward.',
+    'When "knowledgeAudit" is present: a declared ontology reference missing from the read receipts means the forecast claimed knowledge the run never opened. Weigh that gap in the reason and attribution; skills are marked unverified, not missing.',
     // 正文一等规范（2026-09-29 根治冗长）：lesson 直接成为资产正文，按正文
     // 规范生成——知识本体两三句、不带会话细节；入池闸门仍机器把关兜底。
     'Lesson body discipline: state the reusable knowledge itself in one to three sentences, at most 200 characters — no conversation ids, no local file paths, no step-by-step incident narrative of this one run (those belong in "reason").',
@@ -314,6 +316,20 @@ export async function inferKstarReview(
   if (episode.ownerId !== userId) throw new Error('kstar episode owner mismatch');
   const forecast = options.forecast;
   const base = reviewBase(episode, forecast);
+  let knowledgeAudit: KstarKnowledgeAudit | undefined;
+  if (forecast?.knowledge) {
+    try {
+      knowledgeAudit = await auditKstarKnowledge(
+        userId,
+        [episode.taskRunId, ...(episode.reuseTurnIds || [])].filter((id): id is string => Boolean(id)),
+        forecast.knowledge,
+      );
+    } catch (error) {
+      log.warn('kstar knowledge audit failed; review continues without it', {
+        userId, episodeId: episode.id, error: (error as Error).message,
+      });
+    }
+  }
   const deterministicAttribution = deriveDeterministicAttributionDetails({
     episode,
     injectionReceipts: options.injectionReceipts,
@@ -359,6 +375,7 @@ export async function inferKstarReview(
             resultDelta: reconciled.resultDelta,
           },
           evidence: buildDeterministicReviewEvidence(episode),
+          ...(knowledgeAudit ? { knowledgeAudit } : {}),
           evidenceRefIds: episode.evidenceRefs.map((ref) => `${ref.kind}:${ref.id}`),
           conversation: formatConversationForReview(options.messages),
           selectedAssetTypes: options.selectedAssetTypes || [],
@@ -397,6 +414,7 @@ export async function inferKstarReview(
             ...(lesson ? { lesson } : {}),
             ...(detailsFor(parsed.attributionDetails) ? { attributionDetails: detailsFor(parsed.attributionDetails) } : {}),
             confidence: parsed.confidence,
+            ...(knowledgeAudit ? { knowledgeAudit } : {}),
             evidenceRefs: episode.evidenceRefs,
           },
           reviewState: 'inferred',
@@ -432,6 +450,7 @@ export async function inferKstarReview(
             : 'The forecast result differed from the realized result.',
         confidence: reconciled.deltaA === 'unknown' && reconciled.deltaR === 'unknown' ? 0.5 : 0.9,
         ...(detailsFor() ? { attributionDetails: detailsFor() } : {}),
+        ...(knowledgeAudit ? { knowledgeAudit } : {}),
       },
       reviewState: 'inferred',
       inferenceMethod: 'deterministic',
@@ -449,6 +468,7 @@ export async function inferKstarReview(
         reason: `The task ended with terminal status ${episode.r.status}${episode.r.failureCode ? ` (${episode.r.failureCode})` : ''}; no reusable lesson is inferred from an incomplete execution.`,
         confidence: 0.95,
         ...(detailsFor() ? { attributionDetails: detailsFor() } : {}),
+        ...(knowledgeAudit ? { knowledgeAudit } : {}),
       },
       reviewState: 'inferred',
       inferenceMethod: 'deterministic',

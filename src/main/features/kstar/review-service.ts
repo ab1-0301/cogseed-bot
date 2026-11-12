@@ -10,6 +10,7 @@ import {
   writeKstarJsonRecord,
 } from './episode-store';
 import { normalizeKstarAttributionDetails } from './secondary-attribution';
+import { isKstarKnowledgeAudit } from './knowledge-audit';
 import type {
   KstarAttribution,
   KstarEpisodeRecord,
@@ -39,6 +40,8 @@ export interface SaveKstarReviewInput {
   /** Model-reasoned reusable lesson; persisted and used as the precipitation
    *  judgment instead of a fixed template sentence. */
   lesson?: string;
+  /** 预测知识声明与读取回执的核对结果；留档供审计与后续归因。 */
+  knowledgeAudit?: import('./knowledge-audit').KstarKnowledgeAudit;
   attributionDetails?: unknown;
   evidenceRefs: unknown[];
 }
@@ -139,6 +142,9 @@ export async function saveKstarReview(
     reviewStatus: input.reviewStatus || (input.reviewState === 'confirmed' ? 'confirmed' : input.reviewState === 'unknown' ? 'skipped' : 'pending'),
     ...(input.confirmedAt ? { confirmedAt: input.confirmedAt } : {}),
     ...(input.lesson?.trim() ? { lesson: boundedReason(input.lesson) } : {}),
+    ...(input.knowledgeAudit !== undefined
+      ? { knowledgeAudit: validateKnowledgeAudit(input.knowledgeAudit) }
+      : {}),
     evidenceRefs: normalizeCognitionSourceRefs(input.evidenceRefs),
     ...(input.attributionDetails !== undefined
       ? { attributionDetails: normalizeKstarAttributionDetails(input.attributionDetails, episode.evidenceRefs) }
@@ -148,6 +154,11 @@ export async function saveKstarReview(
   };
   if (!record.evidenceRefs.length) throw new Error('kstar review evidence is required');
   return saveKstarReviewRecord(userId, record, episode.evidenceRefs);
+}
+
+function validateKnowledgeAudit(value: unknown): import('./knowledge-audit').KstarKnowledgeAudit {
+  if (!isKstarKnowledgeAudit(value)) throw new Error('malformed kstar knowledge audit');
+  return value;
 }
 
 function validateStoredReview(
@@ -174,6 +185,7 @@ function validateStoredReview(
     (raw.reviewStatus !== undefined && !['pending', 'confirmed', 'rejected', 'skipped'].includes(String(raw.reviewStatus))) ||
     (raw.confirmedAt !== undefined && typeof raw.confirmedAt !== 'string') ||
     (raw.lesson !== undefined && typeof raw.lesson !== 'string') ||
+    (raw.knowledgeAudit !== undefined && !isKstarKnowledgeAudit(raw.knowledgeAudit)) ||
     !Number.isFinite(raw.confidence) || raw.confidence < 0 || raw.confidence > 1 ||
     !Array.isArray(raw.evidenceRefs) || typeof raw.createdAt !== 'string' || typeof raw.updatedAt !== 'string'
   ) throw new Error('malformed kstar review');

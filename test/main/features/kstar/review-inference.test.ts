@@ -8,6 +8,17 @@ vi.mock('../../../../src/main/features/recall/standing-preference-guidance', () 
     applicableWhen: [], forbiddenWhen: [],
   }),
 }));
+vi.mock('../../../../src/main/features/kstar/knowledge-audit', () => ({
+  auditKstarKnowledge: vi.fn(async () => ({
+    schemaVersion: 1,
+    status: 'partial',
+    declared: { refs: [{ kind: 'ontology', id: 'rule-a' }], none: false },
+    ontologyRead: [],
+    ontologyMissing: [{ id: 'rule-a' }],
+    skillsUnverified: [],
+  })),
+}));
+
 vi.mock('../../../../src/main/features/recall/asset-service', () => ({
   readAbilityAsset: vi.fn(async (userId: string, assetId: string) => ({
     id: assetId, title: 'Decision log rule', type: 'rule', status: 'active',
@@ -347,4 +358,22 @@ describe('KSTAR review inference', () => {
       source: 'deterministic',
     }]);
   });
+  it('把预测声明的知识与读取回执核对结果带进复盘', async () => {
+    const inference = await import('../../../../src/main/features/kstar/review-inference');
+    const runModel = vi.fn(async () => JSON.stringify({
+      outcome: 'worse_than_expected', attribution: 'knowledge_gap', deltaR: -0.4, deltaA: 0.5,
+      reason: 'The rule the forecast declared was never read.', confidence: 0.8, needsConfirmation: false,
+    }));
+    const forecast = {
+      aHat: { plan: ['Apply rule'], expectedTools: ['read_file'], expectedActors: ['commander'] },
+      rHat: { summary: 'Rule applied', acceptanceSignals: [], predictedFiles: [] },
+      predictedRisks: [],
+      knowledge: { refs: [{ kind: 'ontology' as const, id: 'rule-a' }], none: false },
+    };
+    const result = await inference.inferKstarReview('user-a', episode(), { forecast, runModel });
+    expect(result.review.knowledgeAudit).toMatchObject({ status: 'partial', ontologyMissing: [{ id: 'rule-a' }] });
+    const message = JSON.parse(runModel.mock.calls[0][0].message);
+    expect(message.knowledgeAudit).toMatchObject({ status: 'partial', ontologyMissing: [{ id: 'rule-a' }] });
+  });
+
 });
