@@ -424,14 +424,9 @@ function confirmationReviewInput(
 }
 
 /**
- * T035（US-704）：复盘确认后，这条 review 首次落**用户确认的终态**——沿
- * **同一条**改进分析链路继续，即需求级沉淀入口 `precipitateRequirementLevel`
- * （`task-level-precipitation.ts`；US-701 的采用门与四类结论都收口在那条链上）。
- *
- * 为什么不在确认里另起分析：finish / abandon / 任务切换 / 静默自动闭环全部走
- * 这一个入口（`control-service.ts` 的三处 + `runAutoClose`），确认只是让分析
- * 依据（review 的终态）变了，所以复用同一入口重跑；提交出口、采用门、结论
- * 幂等都由既有链路保证，不新增管线，也不绕开任何门。
+ * T035（US-704）：复盘确认后，这条 review 首次落**用户确认的终态**；
+ * 演进评估统一走 KSTAR evolution card（`evolution-card.ts`），由 card
+ * 决定本体/SKILL 目标。确认只改变评估依据，不另起分析管线。
  *
  * best-effort：链路异常只记日志与结论，**不回抛**——review 的终态在调用本函数
  * 之前已经落盘（`saveKstarReview`），确认失败不阻断终态，也不静默。
@@ -519,8 +514,8 @@ async function continueImprovementAnalysisAfterConfirm(
     return;
   }
   try {
-    const { precipitateRequirementLevel } = await import('./task-level-precipitation');
-    await precipitateRequirementLevel(userId, requirement);
+    const { notifyRequirementSettled } = await import('./evolution-card');
+    await notifyRequirementSettled(userId, requirement.id, 'review_confirmed');
   } catch (error) {
     log.warn('kstar confirm improvement analysis degraded', {
       userId,

@@ -369,16 +369,6 @@ async function upsertState(
     if (!title || !goalText) throw new ControlInputError('Task title and Requirement goal are required');
 
     if (requirement && requirement.status === 'open') {
-      try {
-        const { precipitateRequirementLevel } = await import('./task-level-precipitation');
-        await precipitateRequirementLevel(context.userId, requirement);
-      } catch (error) {
-        log.warn('requirement-level precipitation on task switch degraded', {
-          userId: context.userId,
-          requirementId: requirement.id,
-          error: (error as Error).message,
-        });
-      }
       assertKstarTransition('requirement', requirement.status, 'waiting_review');
       await replaceKstarRequirement(context.userId, {
         ...requirement,
@@ -651,41 +641,6 @@ async function finish(
     updatedAt: now,
   };
   await replaceConversationTaskState(context.userId, state);
-  // B7 / 判断 8：收尾立即返回。沉淀要调模型、逐条写候选，属异步加工，
-  // 放后台跑；失败只记日志，绝不改变已返回的收尾结论。
-  void (async () => {
-    try {
-      const { precipitateRequirementLevel } = await import('./task-level-precipitation');
-      await precipitateRequirementLevel(context.userId, requirement);
-    } catch (error) {
-      log.warn('requirement-level precipitation on finish degraded', {
-        userId: context.userId,
-        requirementId: requirement.id,
-        error: (error as Error).message,
-      });
-    }
-    // 复盘信号 → SKILL 进化提案（第三个写来源，判断 5/8）：只有差于预期的
-    // 复盘且本任务调用过自建技能才会起草补丁；提案走三道门，确认后封顶 staged。
-    try {
-      const { proposeSkillEvolutionFromRetrospective } = await import('./skill-evolution-signal');
-      const signal = await proposeSkillEvolutionFromRetrospective(context.userId, requirement);
-      if (signal.staged.length || signal.rejected.length) {
-        log.info('kstar.skill-evolution.signal', {
-          userId: context.userId,
-          requirementId: requirement.id,
-          staged: signal.staged.length,
-          rejected: signal.rejected.length,
-          skipped: signal.skipped,
-        });
-      }
-    } catch (error) {
-      log.warn('skill evolution signal on finish degraded', {
-        userId: context.userId,
-        requirementId: requirement.id,
-        error: (error as Error).message,
-      });
-    }
-  })();
   return {
     result: { ok: true, status: 'finished', taskId: task.id, requirementId: requirement.id },
     state,
@@ -731,14 +686,24 @@ async function abandon(
     updatedAt: now,
   };
   await replaceConversationTaskState(context.userId, state);
-  // B7: abandoned requirements still precipitate evidence-gated lessons
-  // (best-effort; failures must never surface from abandon).
+  // 放弃是一个终态，但只有已经形成复盘的 requirement 才有可评估的演进信号；
+  // 没有复盘时由后续补收口/夜间任务处理，不在 abandon 里凭空造卡片。
   if (requirement) {
     try {
-      const { precipitateRequirementLevel } = await import('./task-level-precipitation');
-      await precipitateRequirementLevel(context.userId, requirement);
+      const { readKstarReview } = await import('./review-service');
+      let hasReview = false;
+      for (const episodeId of requirement.episodeIds || []) {
+        if (await readKstarReview(context.userId, episodeId).catch(() => null)) {
+          hasReview = true;
+          break;
+        }
+      }
+      if (hasReview) {
+        const { notifyRequirementSettled } = await import('./evolution-card');
+        await notifyRequirementSettled(context.userId, requirement.id, 'requirement_abandoned');
+      }
     } catch (error) {
-      log.warn('requirement-level precipitation on abandon degraded', {
+      log.warn('kstar evolution settle on abandon degraded', {
         userId: context.userId,
         requirementId: requirement.id,
         error: (error as Error).message,

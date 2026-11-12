@@ -1,4 +1,5 @@
 import { nowIso, safeId } from '../../storage';
+import { createLogger } from '../../logger';
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
 import { readKstarEpisode } from './episode-store';
 import { inferKstarReview, type KstarReviewInferenceResult } from './review-inference';
@@ -17,6 +18,8 @@ export interface CloseKstarRequirementInput {
   requirementId: string;
   userFeedback?: { verdict: 'met' | 'partial' | 'not_met' | 'skip'; text?: string };
 }
+
+const log = createLogger('kstar.requirement-closure');
 
 function clampScore(value: number): number {
   if (!Number.isFinite(value)) throw new Error('invalid kstar prm score');
@@ -226,5 +229,17 @@ export async function closeKstarRequirement(
     closedAt: requirement.closedAt || nowIso(),
     updatedAt: nowIso(),
   };
-  return replaceKstarRequirement(userId, closed);
+  const saved = await replaceKstarRequirement(userId, closed);
+  // 演进卡片在复盘/需求收口之后创建；这里只建卡，不做模型调用或写入。
+  try {
+    const { notifyRequirementSettled } = await import('./evolution-card');
+    await notifyRequirementSettled(userId, saved.id, 'requirement_closed');
+  } catch (error) {
+    log.warn('kstar evolution card settle degraded', {
+      userId,
+      requirementId: saved.id,
+      error: (error as Error).message,
+    });
+  }
+  return saved;
 }

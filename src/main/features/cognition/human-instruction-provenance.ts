@@ -15,6 +15,7 @@ import { normalizeCognitionSourceRefsForWrite, type CognitionSourceRef } from '.
 import { normalizeAbilityAssetScopePolicy, resolveScopeForAsset } from '../recall/scope-policy';
 import { readAbilityAssetSemantics } from '../recall/asset-semantics';
 import { verifyCaptureProvenanceForPromotion, verifyCaptureProvenanceForCommittedCandidate } from '../recall/capture-provenance';
+import { verifyKstarFormationCandidate } from '../recall/kstar-formation-provenance';
 import type { RecallCandidateRecord, SaveRecallCandidateInput } from '../recall/candidate-service';
 import type { GroupMessage } from '../group_chat/visibility';
 
@@ -101,6 +102,7 @@ export async function verifyCandidateFormationForPromotion(userId: string, candi
   }
   else if (candidate.stockOrganizationProvenance) await (await import('../recall/stock-organization-provenance')).verifyStockOrganizationCandidate(userId, candidate);
   else if (candidate.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, candidate);
+  else if (candidate.kstarProvenance) await verifyKstarFormationCandidate(userId, candidate);
   else await verifyCaptureProvenanceForPromotion(userId, candidate);
 }
 export async function verifyCandidateFormationForCommittedRead(userId: string, candidate: RecallCandidateRecord): Promise<void> {
@@ -109,5 +111,6 @@ export async function verifyCandidateFormationForCommittedRead(userId: string, c
   }
   else if (candidate.stockOrganizationProvenance) await (await import('../recall/stock-organization-provenance')).verifyStockOrganizationCandidate(userId, candidate, { committed: true });
   else if (candidate.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, candidate, { committed: true });
+  else if (candidate.kstarProvenance) await verifyKstarFormationCandidate(userId, candidate, { committed: true });
   else await verifyCaptureProvenanceForCommittedCandidate(userId, candidate);
 }

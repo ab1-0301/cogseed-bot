@@ -15,6 +15,7 @@ import { evaluateNightlyAutomaticApproval, NightlyAutomaticApprovalHeldError, re
 import { requireContentCategory, readContentCategory, type CognitionContentCategory, type StoredCognitionContentCategory } from './content-category';
 import type { AutomaticCandidateReview } from './automatic-review-history';
 import { CaptureFormationSourceUnavailableError, normalizeCaptureProvenance, verifyCaptureProvenanceForWrite, type RecallCaptureProvenance } from './capture-provenance';
+import { normalizeKstarFormationProvenance, verifyKstarFormationCandidate, type KstarFormationProvenance } from './kstar-formation-provenance';
 import { normalizeHumanInstructionProvenance, verifyHumanInstructionCandidate, verifyCandidateFormationForPromotion, type HumanInstructionProvenance } from '../cognition/human-instruction-provenance';
 import * as fs from 'node:fs/promises';
 import { describeRoleTemplateFieldRef } from '../personal_ontology_contract';
@@ -182,6 +183,7 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   /** Capture submissions merged into this candidate, committed with the merge. */
   captureReceiptKeys?: string[];
   captureProvenance?: RecallCaptureProvenance;
+  kstarProvenance?: KstarFormationProvenance;
   stockOrganizationProvenance?: StockOrganizationProvenance;
   humanInstructionProvenance?: HumanInstructionProvenance;
   /** 统一来源标记：读取时由 learningProvenance/
@@ -398,6 +400,7 @@ export interface SaveRecallCandidateInput {
   learningProvenance?: KstarLearningProvenance;
   captureKey?: string;
   captureProvenance?: RecallCaptureProvenance;
+  kstarProvenance?: KstarFormationProvenance;
   stockOrganizationProvenance?: StockOrganizationProvenance;
   humanInstructionProvenance?: HumanInstructionProvenance;
   /** 「记一条」手动新建标记：手动候选没有对话
@@ -1152,6 +1155,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const scopePolicy = normalizeAbilityAssetScopePolicy(value.scopePolicy);
   const ontologyHandoff = normalizeOntologyHandoff(value.ontologyHandoff);
   const captureProvenance = normalizeCaptureProvenance(value.captureProvenance);
+  const kstarProvenance = normalizeKstarFormationProvenance(value.kstarProvenance);
   const humanInstructionProvenance = normalizeHumanInstructionProvenance(value.humanInstructionProvenance);
   const stockOrganizationProvenance = normalizeStockOrganizationProvenance(value.stockOrganizationProvenance);
   const oldContentPlanId = value.oldContentPlanId === undefined ? undefined
@@ -1162,7 +1166,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const oldContentReceipt = value.oldContentReceipt === undefined ? undefined
     : oldContentReceiptSchema.parse(value.oldContentReceipt);
   if (oldContentReceipt && !oldContentPlan && !oldContentPlanId) throw new Error('old-content receipt has no plan');
-  if ([captureProvenance, humanInstructionProvenance, stockOrganizationProvenance].filter(Boolean).length > 1) throw new Error('ambiguous candidate formation origin');
+  if ([captureProvenance, kstarProvenance, humanInstructionProvenance, stockOrganizationProvenance].filter(Boolean).length > 1) throw new Error('ambiguous candidate formation origin');
   if ((status === 'integrated') !== (ontologyHandoff?.status === 'integrated')
     || (ontologyHandoff?.status === 'in_progress' && isTerminalCandidate(status))) {
     throw new Error('malformed recall candidate ontology handoff state');
@@ -1210,6 +1214,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     ...(scopePolicy ? { scopePolicy } : {}),
     ...(ontologyHandoff ? { ontologyHandoff } : {}),
     ...(captureProvenance ? { captureProvenance } : {}),
+    ...(kstarProvenance ? { kstarProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
     ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
     ...(oldContentPlanId ? { oldContentPlanId } : {}),
@@ -1234,6 +1239,7 @@ function deriveCandidateOrigin(
   if (value.contentOrganization) return 'organization';
   if (value.stockOrganizationProvenance) return 'stock_organization';
   if (value.humanInstructionProvenance) return 'human_instruction';
+  if (value.kstarProvenance) return 'kstar';
   // 手动标记优先于一切前缀推导：「记一条」候选落盘即带 origin='manual'，
   // 读回时保住它（否则会被兜底推成 'capture'），豁免链全靠这个识别。
   if ((value as { origin?: unknown }).origin === 'manual') return 'manual';
@@ -1735,6 +1741,7 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
   else if (input.stockOrganizationProvenance) await verifyStockOrganizationCandidate(userId, input, { newWrite: true });
   else if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
+  else if (input.kstarProvenance) await verifyKstarFormationCandidate(userId, input, { newWrite: true });
   else if (input.inspectionProvenance) verifyInspectionProvenance(userId, input.inspectionProvenance, input.captureKey);
   else await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, normalizeCognitionSourceRefsForWrite(input.sourceRefs));
   // 更新型候选的类型必须取自目标资产；否则确认闸门会永久拒绝。
@@ -1782,9 +1789,11 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ? await verifyHumanInstructionCandidate(userId, input, { newWrite: true }) : undefined;
   const stockOrganizationProvenance = input.stockOrganizationProvenance
     ? await verifyStockOrganizationCandidate(userId, input, { newWrite: true }) : undefined;
+  const kstarProvenance = input.kstarProvenance
+    ? await verifyKstarFormationCandidate(userId, input, { newWrite: true }) : undefined;
   const oldContentPlan = input.oldContentPlan ? formationOldContentPlanSchema.parse(input.oldContentPlan) : undefined;
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
-  const captureProvenance = input.contentOrganization || humanInstructionProvenance || stockOrganizationProvenance || input.inspectionProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
+  const captureProvenance = input.contentOrganization || kstarProvenance || humanInstructionProvenance || stockOrganizationProvenance || input.inspectionProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
   const hasExplicitValue = Object.prototype.hasOwnProperty.call(input, 'value');
   const hasExplicitAction = Object.prototype.hasOwnProperty.call(input, 'suggestedAction');
   const suggestedAction = requireCandidateAction(input.suggestedAction);
@@ -1802,13 +1811,14 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     learningSignal ? JSON.stringify(learningSignal) : undefined,
     learningProvenance ? JSON.stringify(learningProvenance) : undefined,
     captureProvenance ? JSON.stringify(captureProvenance) : undefined,
+    kstarProvenance ? JSON.stringify(kstarProvenance) : undefined,
     input.formationComparison ? JSON.stringify(input.formationComparison) : undefined,
     oldContentPlan ? JSON.stringify(oldContentPlan) : undefined,
   ]);
   const captureKey = input.captureKey === undefined
     ? undefined
     : boundedText(input.captureKey, 'capture key', 160, true);
-  const persistedOrigin = input.admittedKstarCrystallization ? 'kstar' as const : input.contentOrganization ? 'organization' as const : stockOrganizationProvenance ? 'stock_organization' as const : humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
+  const persistedOrigin = input.admittedKstarCrystallization || kstarProvenance ? 'kstar' as const : input.contentOrganization ? 'organization' as const : stockOrganizationProvenance ? 'stock_organization' as const : humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
   if (captureKey && !safeId(captureKey)) throw new Error('invalid capture key');
   if (humanInstructionProvenance && (!captureKey || candidateIdForCaptureKey(captureKey) !== humanInstructionProvenance.candidateId)) throw new Error('human creation candidate identity mismatch');
   // One pool snapshot serves the captureKey resume, fingerprint dedupe and the
@@ -1974,6 +1984,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(captureKey ? { captureKey } : {}),
     ...(input.contentOrganization ? { contentOrganization: input.contentOrganization } : {}),
     ...(captureProvenance ? { captureProvenance } : {}),
+    ...(kstarProvenance ? { kstarProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
     ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
     ...(input.inspectionProvenance ? { inspectionProvenance: input.inspectionProvenance } : {}),
@@ -1983,7 +1994,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(persistedOrigin ? { origin: persistedOrigin } : {}),
     ...(input.spaceId && safeId(input.spaceId) ? { spaceId: input.spaceId } : {}),
     ...(scopePolicy ? { scopePolicy } : {}),
-    ...(input.admittedKstarCrystallization ? { kstarAdmitted: true as const } : {}),
+    ...(input.admittedKstarCrystallization || kstarProvenance ? { kstarAdmitted: true as const } : {}),
     ...(input.crystallizationGate ? { crystallizationGate: input.crystallizationGate } : {}),
     ...(taskRunId ? { taskRunId } : {}),
     ...(targetAssetId ? { targetAssetId } : {}),

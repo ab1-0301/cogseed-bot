@@ -21,11 +21,14 @@ export interface SubmitCognitionCandidateOptions {
 
 export function evaluateCandidateAdmission(input: SaveRecallCandidateInput): CandidateAdmission {
   const domain = resolveCapabilityDomain(input);
+  const structural = input.ontologyFormation?.requiresTReview === true;
   const gate = decideCrystallizationGate({
     domain,
     risk: input.risk,
     hasEvidence: (input.evidenceRefs?.length ?? 0) > 0 || (input.sourceRefs?.length ?? 0) > 0,
     userInstruction: input.humanInstructionProvenance !== undefined,
+    kstarAttested: input.kstarProvenance !== undefined,
+    structural,
   });
   return { domain, gate };
 }
