@@ -194,8 +194,10 @@ export interface WorldModelForecast {
   rHat: WorldModelPredictedResult;
   /** KSTAR 预测声明的知识检查结果；旧记录缺省。 */
   knowledge?: {
+    basis: 'read' | 'checked_empty' | 'not_applicable';
     refs: Array<{ kind: 'ontology' | 'skill'; id: string; version?: string }>;
-    none: boolean;
+    query?: string;
+    returned?: number;
     note?: string;
   };
   predictedRisks: PredictedRisk[];

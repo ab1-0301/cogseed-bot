@@ -231,7 +231,7 @@ function inferenceSystemPrompt(): string {
     'Do not invent tests, files, feedback, or external outcomes. Mark needsConfirmation=true for subjective or ambiguous success.',
     'lesson is OPTIONAL but valuable: it captures a REUSABLE experience discovered DURING execution — a pattern, pitfall, or method the executor would apply differently next time. This is separate from deltaR: even a fully successful task (met_expected, deltaR 0) can yield a lesson, e.g. "merge-conflict type assertions (as X) hide runtime errors — prefer explicit discriminant checks".',
     'Only write a lesson when it is genuinely reusable and non-trivial (a specific pattern/pitfall/method, not "the task was completed"). Omit lesson when the execution was routine with nothing to carry forward.',
-    'When "knowledgeAudit" is present: a declared ontology reference missing from the read receipts means the forecast claimed knowledge the run never opened. Weigh that gap in the reason and attribution; skills are marked unverified, not missing.',
+    'When "knowledgeAudit" is present: a declared ontology reference missing from the read receipts means the forecast claimed knowledge the run never opened. A non-empty noneDeclaredWithCandidates means the forecast declared no knowledge even though the host had selected candidate assets. A false checkedEmptyVerified means the empty-query claim has no matching attempt receipt. Weigh these in the reason and attribution; skills are unverified only when no signal lookup was possible.',
     // 正文一等规范（2026-09-29 根治冗长）：lesson 直接成为资产正文，按正文
     // 规范生成——知识本体两三句、不带会话细节；入池闸门仍机器把关兜底。
     'Lesson body discipline: state the reusable knowledge itself in one to three sentences, at most 200 characters — no conversation ids, no local file paths, no step-by-step incident narrative of this one run (those belong in "reason").',
@@ -318,11 +318,27 @@ export async function inferKstarReview(
   const base = reviewBase(episode, forecast);
   let knowledgeAudit: KstarKnowledgeAudit | undefined;
   if (forecast?.knowledge) {
+    let candidateAssetIds: string[] = [];
+    if (episode.projectionId) {
+      try {
+        const projection = await readContextProjection(userId, episode.projectionId);
+        candidateAssetIds = projection.assetIds.slice(0, 20);
+      } catch {
+        // 投影不可读不阻断审计，候选对照留空。
+      }
+    }
+    const conversationId = episode.sessionId.startsWith('gconv-') ? episode.sessionId.slice('gconv-'.length) : undefined;
     try {
       knowledgeAudit = await auditKstarKnowledge(
         userId,
         [episode.taskRunId, ...(episode.reuseTurnIds || [])].filter((id): id is string => Boolean(id)),
         forecast.knowledge,
+        {
+          ...(conversationId ? { conversationId } : {}),
+          since: new Date(Date.parse(episode.createdAt) - 24 * 60 * 60_000).toISOString(),
+          until: new Date(Date.parse(episode.updatedAt) + 1_000).toISOString(),
+          candidateAssetIds,
+        },
       );
     } catch (error) {
       log.warn('kstar knowledge audit failed; review continues without it', {

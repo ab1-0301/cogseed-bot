@@ -3,7 +3,7 @@ import type { AgentTool } from '#core-agent';
 import type { CognitionEditHost } from '../../features/cognition/edit-service';
 import { OntologyError, validateOntologyId } from '../../features/cognition/ontology/model';
 import { localCalendarDay } from '../../features/cognition/ontology/calendar-day';
-import { recordOntologyQueryReadReceipt } from '../../features/cognition/ontology/query-receipt';
+import { recordOntologyQueryEmptyResult, recordOntologyQueryReadReceipt } from '../../features/cognition/ontology/query-receipt';
 import {
   ONTOLOGY_TASK_USAGE_RECEIPT_POLICY,
   runOntologyTaskQuery,
@@ -35,7 +35,8 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
       + '只读；临时任务安排不会保存。每条结果带来源和版本，unknown 表示开始时间或规则条件未确认。'
       + 'rule 的 matched 只表示条件匹配，不表示规则已经检查、采用或执行；default、required、suggestion 要按原等级说明。若 truncated 计数非零，结果不完整，不能据此断言所有要求均已覆盖。'
       + '带query按主题查；带recordId读该条完整内容（大条目用contentCursor分批）；都不带则分页列出全部本体内容（默认25、最多50，含仅自己可见、暂停与归档，来源不可读给占位）。'
-      + '主题查询不返回仅自己可见和其他项目/工作区内容；scopeExcluded只报排除数量，modules为空但scopeExcluded非零=内容存在但未提供给任务，不能断言本体为空。失败按错误指引处理，不等于不存在。',
+      + '主题查询不返回仅自己可见和其他项目/工作区内容；scopeExcluded只报排除数量，modules为空但scopeExcluded非零=内容存在但未提供给任务，不能断言本体为空。失败按错误指引处理，不等于不存在。'
+      + '空结果不是“没有知识”的证明：主体不明时先问或换准确名称重试；确实为空时，在预测里记 checked_empty 并带上查询词和 returned=0，不要记 not_applicable。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -98,9 +99,34 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
             log.warn('ontology query read receipt failed', { userId: maskId(options.userId), turnId: maskId(options.turnId), error: logErrorRef(error as Error) });
           }
         }
+        const excludedCount = result.scopeExcluded.ownerOnly.modules + result.scopeExcluded.ownerOnly.records
+          + result.scopeExcluded.otherScope.modules + result.scopeExcluded.otherScope.records;
+        const empty = !result.modules.length && !result.records.length && !result.facts.length
+          && !result.uncertainFacts.length && !result.rules.length && !result.searchTruncated
+          && Object.values(result.truncated).every((count) => count === 0);
+        let queryAttemptId: string | undefined;
+        if (empty && options.turnId && input.contentCursor === undefined) {
+          try {
+            const attempt = await recordOntologyQueryEmptyResult(options.userId, options.turnId, {
+              query, scopeExcludedCount: excludedCount,
+            });
+            queryAttemptId = attempt?.id;
+          } catch (error) {
+            log.warn('ontology empty query attempt receipt failed', {
+              userId: maskId(options.userId), turnId: maskId(options.turnId), error: logErrorRef(error as Error),
+            });
+          }
+        }
         const { readRefs: _readRefs, ...semantic } = result;
         const payload = { ...semantic,
           readReceipt: { status: readReceiptStatus, ...(readReceiptId ? { id: readReceiptId } : {}) },
+          ...(empty ? {
+            emptyResult: true,
+            emptyResultHint: excludedCount > 0
+              ? 'No matching records were returned, but some ontology content was excluded by scope. This is not proof that no knowledge exists: ask the user or retry with the exact subject, and do not declare checked_empty for scope-hidden content.'
+              : 'No matching records for this query. An empty result is not proof that no knowledge exists: if the task has a specific person/project subject you are unsure about, ask the user or retry with the exact name. If it is still empty, declare checked_empty with this query and returned=0 in the forecast.',
+          } : {}),
+          ...(queryAttemptId ? { queryAttemptId } : {}),
           usageReceiptPolicy: ONTOLOGY_TASK_USAGE_RECEIPT_POLICY };
         if (input.contentCursor !== undefined) {
           // Keep the original task path and re-run all admission checks above

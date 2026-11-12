@@ -70,7 +70,12 @@ describe('cognition_ontology_query', () => {
 
     const [emptyTool] = createOntologyTools({ userId, turnId: 'turn-ontology-empty', context: { projectId: 'project-a' } });
     const emptyResult = await emptyTool.execute({ query: '不存在的主题', at: '2026-10-05' });
-    expect(JSON.parse(emptyResult.content).readReceipt.status).toBe('no_result_refs');
+    const emptyPayload = JSON.parse(emptyResult.content);
+    expect(emptyPayload.readReceipt.status).toBe('no_result_refs');
+    expect(emptyPayload.emptyResult).toBe(true);
+    expect(emptyPayload.emptyResultHint).toContain('not proof');
+    expect(typeof emptyPayload.queryAttemptId).toBe('string');
+    expect(await listRecallJsonlRecords(userId, 'ontology-query-attempts', 'events', 0)).toHaveLength(1);
     const [noTurnTool] = createOntologyTools({ userId, context: { projectId: 'project-a' } });
     const noTurnResult = await noTurnTool.execute({ query: 'CogSeed', at: '2026-10-05' });
     expect(JSON.parse(noTurnResult.content).readReceipt.status).toBe('no_turn_id');

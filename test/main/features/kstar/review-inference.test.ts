@@ -12,10 +12,14 @@ vi.mock('../../../../src/main/features/kstar/knowledge-audit', () => ({
   auditKstarKnowledge: vi.fn(async () => ({
     schemaVersion: 1,
     status: 'partial',
-    declared: { refs: [{ kind: 'ontology', id: 'rule-a' }], none: false },
+    basis: 'read',
+    declared: { basis: 'read', refs: [{ kind: 'ontology', id: 'rule-a' }] },
     ontologyRead: [],
     ontologyMissing: [{ id: 'rule-a' }],
+    skillRead: [],
+    skillsMissing: [],
     skillsUnverified: [],
+    noneDeclaredWithCandidates: [],
   })),
 }));
 
@@ -368,7 +372,7 @@ describe('KSTAR review inference', () => {
       aHat: { plan: ['Apply rule'], expectedTools: ['read_file'], expectedActors: ['commander'] },
       rHat: { summary: 'Rule applied', acceptanceSignals: [], predictedFiles: [] },
       predictedRisks: [],
-      knowledge: { refs: [{ kind: 'ontology' as const, id: 'rule-a' }], none: false },
+      knowledge: { basis: 'read' as const, refs: [{ kind: 'ontology' as const, id: 'rule-a' }] },
     };
     const result = await inference.inferKstarReview('user-a', episode(), { forecast, runModel });
     expect(result.review.knowledgeAudit).toMatchObject({ status: 'partial', ontologyMissing: [{ id: 'rule-a' }] });

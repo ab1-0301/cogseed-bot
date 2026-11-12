@@ -30,12 +30,12 @@ describe('kstar/action-snapshot — 行动前快照 append-only', () => {
     const first = await appendActionSnapshots(uid, request, {
       schemaVersion: 1,
       actions: [{ sequence: 0, action: '整理材料', expectedTools: ['read_file'], expectedActors: [], expectedResult: '材料清单', acceptanceSignals: ['清单存在'] }],
-      knowledge: { refs: [{ kind: 'ontology', id: 'rule-materials', version: '2' }], none: false },
+      knowledge: { basis: 'read', refs: [{ kind: 'ontology', id: 'rule-materials', version: '2' }] },
     });
     const second = await appendActionSnapshots(uid, { ...request, requestId: 'req-2' }, {
       schemaVersion: 1,
       actions: [{ sequence: 0, action: '写周报', expectedTools: ['write_file'], expectedActors: [], expectedResult: '周报文件', acceptanceSignals: [] }],
-      knowledge: { refs: [], none: true },
+      knowledge: { basis: 'not_applicable', refs: [] },
     });
     expect(first).toHaveLength(1);
     expect(first[0].envelopeSequence).toBe(0);
@@ -43,15 +43,15 @@ describe('kstar/action-snapshot — 行动前快照 append-only', () => {
     expect(second[0].id).not.toBe(first[0].id);
     expect(second[0].knowledgePin.skillVersionPins).toEqual({ 'cognition-asset-template': '8' });
     expect(first[0].knowledgePin.declared).toEqual({
-      refs: [{ kind: 'ontology', id: 'rule-materials', version: '2' }], none: false,
+      basis: 'read', refs: [{ kind: 'ontology', id: 'rule-materials', version: '2' }],
     });
-    expect(second[0].knowledgePin.declared).toEqual({ refs: [], none: true });
+    expect(second[0].knowledgePin.declared).toEqual({ basis: 'not_applicable', refs: [] });
     const snapshots = await listActionSnapshots(uid, 'mruntime-snap');
     expect(snapshots.map((snapshot) => snapshot.seq)).toEqual([0, 1]);
     const forecast = forecastFromSnapshot(snapshots[0]);
     expect(forecast.aHat.expectedTools).toEqual(['read_file']);
     expect(forecast.rHat.summary).toBe('材料清单');
-    expect(forecast.knowledge).toEqual({ refs: [{ kind: 'ontology', id: 'rule-materials', version: '2' }], none: false });
+    expect(forecast.knowledge).toEqual({ basis: 'read', refs: [{ kind: 'ontology', id: 'rule-materials', version: '2' }] });
     expect(fs.readFileSync(actionSnapshotPath(uid, 'mruntime-snap'), 'utf8').trim().split('\n')).toHaveLength(2);
   });
 

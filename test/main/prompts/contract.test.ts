@@ -619,13 +619,16 @@ describe('prompts › KSTAR knowledge check', () => {
   it('requires the knowledge check before forecast and an explicit none', () => {
     const prompt = readPrompt('src/main/prompts/chat_commander.md');
     expect(prompt).toContain('knowledge check');
-    expect(prompt).toContain('none:true');
+    expect(prompt).toContain('basis:"read"');
+    expect(prompt).toContain('basis:"checked_empty"');
+    expect(prompt).toContain('basis:"not_applicable"');
     expect(prompt).toContain('Projected titles identify candidates only');
   });
 
   it('forecast tool teaches declaring read refs or none', () => {
     const tool = readPrompt('src/main/features/group_chat/kstar-forecast-tool.ts');
-    expect(tool).toContain('knowledge.none=true');
+    expect(tool).toContain('basis="read"');
+    expect(tool).toContain('basis="checked_empty"');
     expect(tool).toContain('Never declare a ref you did not read');
   });
 });

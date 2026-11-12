@@ -21,10 +21,23 @@ export interface KstarForecastKnowledgeRef {
   version?: string;
 }
 
+export type KstarKnowledgeBasis = 'read' | 'checked_empty' | 'not_applicable';
+
 export interface KstarForecastKnowledge {
-  /** 行动前实际读过的知识；none=false 时至少一条。 */
+  /** read=真读过 refs；checked_empty=查过且为空；not_applicable=判为不需要持久知识。 */
+  basis: KstarKnowledgeBasis;
+  /** basis=read 时至少一条；其余两种必须为空。 */
   refs: KstarForecastKnowledgeRef[];
-  /** 本轮不依赖持久知识时显式声明，不能用一个空数组含糊带过。 */
+  /** checked_empty：实际查询词。 */
+  query?: string;
+  /** checked_empty：查询返回条数，必须为 0。 */
+  returned?: number;
+  note?: string;
+}
+
+/** 旧快照里的两态声明；只读兼容，不再由模型提交。 */
+export interface LegacyKstarForecastKnowledge {
+  refs: KstarForecastKnowledgeRef[];
   none: boolean;
   note?: string;
 }
@@ -32,7 +45,7 @@ export interface KstarForecastKnowledge {
 export interface KstarForecastEnvelope {
   schemaVersion: 1;
   actions: KstarForecastAction[];
-  /** 知识检查结果：预测必须声明所用知识或明确 none。 */
+  /** 知识检查结果：读过的引用 / 查过为空 / 判为不需要。 */
   knowledge: KstarForecastKnowledge;
 }
 
@@ -56,18 +69,29 @@ const knowledgeRefSchema = z.object({
 }).strict();
 
 const knowledgeSchema = z.object({
-  refs: z.array(knowledgeRefSchema).max(20),
-  none: z.boolean(),
+  basis: z.enum(['read', 'checked_empty', 'not_applicable']),
+  refs: z.array(knowledgeRefSchema).max(20).optional(),
+  query: z.string().trim().min(1).max(200).optional(),
+  returned: z.number().int().min(0).max(100_000).optional(),
   note: z.string().trim().min(1).max(300).optional(),
 }).strict().superRefine((value, ctx) => {
-  if (value.none && value.refs.length) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refs'], message: 'refs must be empty when none is true' });
+  const refs = value.refs ?? [];
+  if (value.basis === 'read') {
+    if (!refs.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refs'], message: 'basis=read requires at least one knowledge reference' });
+    if (value.query !== undefined || value.returned !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['basis'], message: 'query/returned are only valid for checked_empty' });
+    }
+  } else if (refs.length) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refs'], message: `basis=${value.basis} requires an empty refs list` });
   }
-  if (!value.none && !value.refs.length) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refs'], message: 'refs must contain the knowledge you read, or set none=true' });
+  if (value.basis === 'checked_empty') {
+    if (!value.query) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['query'], message: 'checked_empty requires the query you ran' });
+    if (value.returned !== 0) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['returned'], message: 'checked_empty requires returned=0' });
+  } else if (value.query !== undefined || value.returned !== undefined) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['basis'], message: 'query/returned are only valid for checked_empty' });
   }
   const seen = new Set<string>();
-  value.refs.forEach((ref, index) => {
+  refs.forEach((ref, index) => {
     const key = `${ref.kind}:${ref.id}`;
     if (seen.has(key)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refs', index], message: 'duplicate knowledge reference' });
     seen.add(key);
@@ -79,6 +103,19 @@ const envelopeSchema = z.object({
   actions: z.array(actionSchema).min(1).max(8),
   knowledge: knowledgeSchema,
 }).strict();
+
+/** 读旧快照：两态 none 映射到三态；新形状原样返回。 */
+export function normalizeStoredKstarKnowledge(
+  value: KstarForecastKnowledge | LegacyKstarForecastKnowledge | undefined,
+): KstarForecastKnowledge | undefined {
+  if (!value) return undefined;
+  if ('basis' in value) return value;
+  return {
+    basis: value.none ? 'not_applicable' : 'read',
+    refs: value.refs,
+    ...(value.note ? { note: value.note } : {}),
+  };
+}
 
 export function parseKstarForecastEnvelope(input: unknown): KstarForecastParseResult {
   const parsed = envelopeSchema.safeParse(input);
@@ -100,12 +137,14 @@ export function parseKstarForecastEnvelope(input: unknown): KstarForecastParseRe
         acceptanceSignals: action.acceptanceSignals ?? [],
       })),
       knowledge: {
-        refs: parsed.data.knowledge.refs.map((ref) => ({
+        basis: parsed.data.knowledge.basis,
+        refs: (parsed.data.knowledge.refs ?? []).map((ref) => ({
           kind: ref.kind,
           id: ref.id,
           ...(ref.version ? { version: ref.version } : {}),
         })),
-        none: parsed.data.knowledge.none,
+        ...(parsed.data.knowledge.query ? { query: parsed.data.knowledge.query } : {}),
+        ...(parsed.data.knowledge.returned !== undefined ? { returned: parsed.data.knowledge.returned } : {}),
         ...(parsed.data.knowledge.note ? { note: parsed.data.knowledge.note } : {}),
       },
     },
@@ -138,6 +177,7 @@ export const KSTAR_FORECAST_PARAMETERS = {
     knowledge: {
       type: 'object',
       properties: {
+        basis: { type: 'string', enum: ['read', 'checked_empty', 'not_applicable'] },
         refs: {
           type: 'array',
           maxItems: 20,
@@ -152,10 +192,11 @@ export const KSTAR_FORECAST_PARAMETERS = {
             additionalProperties: false,
           },
         },
-        none: { type: 'boolean' },
+        query: { type: 'string', maxLength: 200 },
+        returned: { type: 'integer', minimum: 0, maximum: 100000 },
         note: { type: 'string', maxLength: 300 },
       },
-      required: ['refs', 'none'],
+      required: ['basis'],
       additionalProperties: false,
     },
   },

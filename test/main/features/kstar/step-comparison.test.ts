@@ -34,7 +34,7 @@ describe('kstar/step-comparison — 每步与冻结预期比对', () => {
     const snapshots = await import('../../../../src/main/features/kstar/action-snapshot');
     await snapshots.appendActionSnapshots(uid, { runtimeSessionId: 'mruntime-step', requestId: 'req-1' }, {
       schemaVersion: 1,
-      knowledge: { refs: [], none: true },
+      knowledge: { basis: 'not_applicable', refs: [] },
       actions: [{
         sequence: 0, action: '整理材料', expectedTools: ['read_file', 'write_file'],
         expectedActors: [], expectedResult: '清单', acceptanceSignals: [],

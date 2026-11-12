@@ -51,7 +51,7 @@ describe('runtime loop / kstar_forecast', () => {
     const model = adapterFromRuns([
       [{ type: 'tool_call', call: { id: 'f1', name: 'kstar_forecast', arguments: {
         actions: [{ action: '写周报', expectedTools: ['write_file'], expectedResult: '周报文件', acceptanceSignals: ['文件存在'] }],
-        knowledge: { refs: [{ kind: 'ontology', id: 'rule-weekly-report' }], none: false },
+        knowledge: { basis: 'read', refs: [{ kind: 'ontology', id: 'rule-weekly-report' }] },
       } } }, { type: 'done' }],
       [{ type: 'delta', text: '周报已生成。' }, { type: 'done' }],
     ]);
