@@ -1406,9 +1406,14 @@ export async function listCognitionSkillsForUser(userId: string): Promise<SkillL
     (await _allSkillListingsCached(userId)).filter((s) => !s.ownerAgent),
     userId,
   );
-  return internal.filter((s) => s.source === 'custom'
+  const rows = internal.filter((s) => s.source === 'custom'
     && s.cognitionOwned === true
     && s.category !== 'external');
+  const { readCurrentSkillVersionForUser } = await import('./skills/version-store');
+  return Promise.all(rows.map(async (skill) => {
+    const current = await readCurrentSkillVersionForUser(userId, skill.id);
+    return current.version ? { ...skill, version: current.version } : skill;
+  }));
 }
 
 /** Dev-only: the agent-private (`ownerAgent`) skills hidden from `listSkills`.

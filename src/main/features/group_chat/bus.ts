@@ -12355,9 +12355,9 @@ async function _kstarForecastProvenance(
       const all = await listCognitionSkillsForUser(uid);
       const wanted = skillIds && skillIds.length ? new Set(skillIds.map(String)) : undefined;
       return all
-        .filter((s) => s && s.id && s.enabled !== false && (!wanted || wanted.has(String(s.id))))
+        .filter((s) => s && s.id && s.enabled !== false && Boolean(s.version) && (!wanted || wanted.has(String(s.id))))
         .slice(0, 100)
-        .map((s) => ({ skillId: String(s.id), version: String(s.version || '0') }));
+        .map((s) => ({ skillId: String(s.id), version: String(s.version) }));
     } catch {
       return [] as Array<{ skillId: string; version: string }>;
     }

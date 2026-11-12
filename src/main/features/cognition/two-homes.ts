@@ -13,7 +13,7 @@ import { safeId } from '../../storage';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import { resolveHome } from '../cognition_kernel/home-aliases';
 import { listCognitionSkillsForUser, type SkillCognitionSource } from '../skills';
-import { readSkillVersionEnvelope } from '../skills/version-store';
+import { readCurrentSkillVersionForUser } from '../skills/version-store';
 import type { OntologyRecord } from './ontology/model';
 import type { CandidatePool } from '../cognition_kernel/types';
 import type { RecallCandidateStatus, SaveRecallCandidateInput } from '../recall/candidate-service';
@@ -96,10 +96,7 @@ function skillH1(uid: string, skillId: string): string | undefined {
 /** 技能包当前版本来自既有技能版本库；没有记录时返回空串，由呈现层说“未记录”。 */
 async function currentSkillVersion(uid: string, skillId: string): Promise<string> {
   try {
-    const envelope = await readSkillVersionEnvelope(uid, skillId);
-    const current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId)
-      || envelope.records[0];
-    return current?.version || '';
+    return (await readCurrentSkillVersionForUser(uid, skillId)).version || '';
   } catch {
     return '';
   }

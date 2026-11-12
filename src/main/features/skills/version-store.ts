@@ -205,6 +205,27 @@ export async function readSkillVersion(
     || records.find((record) => record.version === revisionOrVersion);
 }
 
+/** Asynchronous sibling of readCurrentSkillVersionSync for normal callers. */
+export async function readCurrentSkillVersionForUser(uid: string, skillId: string): Promise<{
+  version: string;
+  revisionId?: string;
+  manifestHash?: string;
+}> {
+  try {
+    const envelope = await readSkillVersionEnvelope(uid, skillId);
+    const current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId)
+      || envelope.records[0];
+    if (!current) return { version: '' };
+    return {
+      version: current.version || '',
+      ...(current.revisionId ? { revisionId: current.revisionId } : {}),
+      ...(current.manifestHash ? { manifestHash: current.manifestHash } : {}),
+    };
+  } catch {
+    return { version: '' };
+  }
+}
+
 /** Synchronous read for signal/metric call sites that cannot await. */
 export function readCurrentSkillVersionSync(uid: string, skillId: string): {
   version: string;

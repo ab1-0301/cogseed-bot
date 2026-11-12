@@ -39,9 +39,19 @@ export interface SkillEvolutionOptions {
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
 }
 
-/** 复盘里记下的技能就是本次演进的范围；没记就不自动改技能。 */
-function reviewSkillIds(userId: string, pins: Record<string, string> | undefined): string[] {
-  return [...new Set(Object.keys(pins || {}))]
+/** 复盘里记下的实际使用技能就是本次演进的范围；预测 pin 不算使用。 */
+function reviewUsedSkillIds(
+  userId: string,
+  usage: KstarReviewRecord['skillUsage'],
+  target: KstarReviewRecord['skillTarget'],
+): string[] {
+  const targetId = target?.mode === 'existing' ? target.skillId : undefined;
+  const ids = targetId
+    ? [targetId]
+    : Object.values(usage || {})
+      .filter((entry) => entry.source === 'signal')
+      .map((entry) => entry.skillId);
+  return [...new Set(ids)]
     .filter((skillId) => skillId && isSelfBuiltSkillForUser(userId, skillId))
     .filter((skillId) => readSkillCognitionMetaForUser(userId, skillId).cognitionOwned === true);
 }
@@ -57,8 +67,8 @@ async function rollbackUsedVersion(
   const targets: KstarEvolutionSkillTarget[] = [];
   let blocked = false;
   for (const skillId of skillIds) {
-    const usedVersion = review.skillVersionPins?.[skillId];
-    if (!usedVersion) continue;
+    const usedVersion = review.skillUsage?.[skillId]?.version;
+    if (!usedVersion || usedVersion.includes(',')) continue;
     const matches = listSkillEvolutionProposals(userId, { skillId, limit: 50 })
       .filter((row) => row.status === 'promoted' && row.promotedVersion === usedVersion);
     if (matches.length > 1) {
@@ -94,12 +104,12 @@ export async function evolveSkillsFromReview(
 ): Promise<SkillEvolutionResult> {
   const requirement = await readKstarRequirement(userId, input.card.requirementId);
   if (!requirement) return { status: 'skipped', targets: [], reasons: ['requirement_unavailable'] };
-  const pinned = reviewSkillIds(userId, input.review.skillVersionPins);
+  const pinned = reviewUsedSkillIds(userId, input.review.skillUsage, input.review.skillTarget);
   if (!options.invokedSkillIds && pinned.length > 1) {
     return { status: 'skipped', targets: [], reasons: ['ambiguous_skill'] };
   }
   const skillIds = options.invokedSkillIds ?? pinned;
-  if (!skillIds.length) return { status: 'skipped', targets: [], reasons: ['no_skill_version_pins'] };
+  if (!skillIds.length) return { status: 'skipped', targets: [], reasons: ['no_skill_usage'] };
 
   const rollback = await rollbackUsedVersion(userId, skillIds, input.review);
   if (rollback.targets.some((target) => target.status === 'rolled_back')) {

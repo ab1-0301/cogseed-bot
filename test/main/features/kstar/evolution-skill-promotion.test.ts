@@ -110,7 +110,12 @@ describe('KSTAR skill evolution', () => {
     const secondReview = await reviews.readKstarReview(UID, second.episode.id);
     await reviews.saveKstarReviewRecord(UID, {
       ...secondReview!,
-      skillVersionPins: { 'alpha-skill': promotedVersion! },
+      skillUsage: {
+        'alpha-skill': {
+          skillId: 'alpha-skill', version: promotedVersion!, system: 'A.custom',
+          invokedTurns: 1, lastInvokedAt: '2026-11-12T00:01:00.000Z', source: 'signal',
+        },
+      },
     });
     await cards.notifyRequirementSettled(UID, second.requirement.id, 'requirement_closed');
     const regression = await evaluate.runKstarEvolutionForRequirement(UID, second.requirement.id, {
@@ -178,7 +183,7 @@ describe('KSTAR skill evolution', () => {
     expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('补上回滚步骤。');
   });
 
-  it('edits only the skills recorded in the review pins', async () => {
+  it('edits only the skills recorded in the review usage', async () => {
     const alpha = seedSkillWithId('alpha-skill');
     const beta = seedSkillWithId('beta-skill');
     const skills = await import('../../../../src/main/features/skills');
@@ -191,7 +196,15 @@ describe('KSTAR skill evolution', () => {
     const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
 
     const current = await reviews.readKstarReview(UID, first.episode.id);
-    await reviews.saveKstarReviewRecord(UID, { ...current!, skillVersionPins: { 'alpha-skill': '1' } });
+    await reviews.saveKstarReviewRecord(UID, {
+      ...current!,
+      skillUsage: {
+        'alpha-skill': {
+          skillId: 'alpha-skill', version: '1', system: 'A.custom',
+          invokedTurns: 1, lastInvokedAt: '2026-11-12T00:01:00.000Z', source: 'signal',
+        },
+      },
+    });
     await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
 
     const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
@@ -200,7 +213,7 @@ describe('KSTAR skill evolution', () => {
       evalModel: okEval,
       runModel: async () => JSON.stringify({
         file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n按复盘补丁。',
-        rationale: 'review pins only name alpha',
+        rationale: 'review usage only names alpha',
       }),
     });
     expect(card?.status).toBe('applied');
@@ -208,7 +221,7 @@ describe('KSTAR skill evolution', () => {
     expect(fs.readFileSync(path.join(beta, 'SKILL.md'), 'utf8')).toBe(betaBefore);
   });
 
-  it('does not auto-edit when the review pins more than one cognition skill', async () => {
+  it('does not auto-edit when the review names more than one cognition skill', async () => {
     const alpha = seedSkillWithId('alpha-skill');
     const beta = seedSkillWithId('beta-skill');
     const skills = await import('../../../../src/main/features/skills');
@@ -223,14 +236,23 @@ describe('KSTAR skill evolution', () => {
     const current = await reviews.readKstarReview(UID, first.episode.id);
     await reviews.saveKstarReviewRecord(UID, {
       ...current!,
-      skillVersionPins: { 'alpha-skill': '1', 'beta-skill': '1' },
+      skillUsage: {
+        'alpha-skill': {
+          skillId: 'alpha-skill', version: '1', system: 'A.custom',
+          invokedTurns: 1, lastInvokedAt: '2026-11-12T00:01:00.000Z', source: 'signal',
+        },
+        'beta-skill': {
+          skillId: 'beta-skill', version: '1', system: 'A.custom',
+          invokedTurns: 1, lastInvokedAt: '2026-11-12T00:01:00.000Z', source: 'signal',
+        },
+      },
     });
     await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
 
     const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
       trigger: 'manual',
       scan: okScan,
-      runModel: async () => { throw new Error('ambiguous pins must not draft a patch'); },
+      runModel: async () => { throw new Error('ambiguous usage must not draft a patch'); },
     });
     expect(card?.status).toBe('no_change');
     expect([alpha, beta].map((dir) => fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'))).toEqual(before);
