@@ -746,7 +746,8 @@ function _csRefreshToolGroup(group) {
   const rows = group.querySelectorAll('.cs-toolExecution');
   const head = group.querySelector('.cs-tool-group-head');
   if (head) head.textContent = rows.length > 1 ? `并行 ${rows.length} 个工具` : '';
-  const active = rows.some((row) => row.dataset.csToolStatus !== 'completed' && row.dataset.csToolStatus !== 'failed');
+  // NodeList 没有 Array.prototype.some；真机（非测试 stub）必须转数组。
+  const active = Array.from(rows).some((row) => row.dataset.csToolStatus !== 'completed' && row.dataset.csToolStatus !== 'failed');
   if (!active) {
     group.dataset.csToolGroupOpen = '0';
     const body = group.parentNode;

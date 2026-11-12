@@ -84,7 +84,17 @@ function makeEl(tag: string): StubEl {
       }
     };
     walk(el);
-    return out;
+    // 真 DOM 返回 NodeList：只有 length/item/forEach/迭代器，没有 map/some/filter。
+    // 用真实形状的替身，生产代码误用数组方法时测试才会暴露（11-12 真机
+    // rows.some 崩溃就是 stub 返回数组掩盖出来的）。
+    const list: Record<string | number, unknown> = {
+      length: out.length,
+      item: (index: number) => out[index] ?? null,
+      forEach: (fn: (value: StubEl, index: number, array: StubEl[]) => void) => { out.forEach(fn); },
+      [Symbol.iterator]: () => out[Symbol.iterator](),
+    };
+    out.forEach((node, index) => { list[index] = node; });
+    return list as unknown as StubEl[];
   },
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     addEventListener(type: string, fn: () => void) {
@@ -837,7 +847,7 @@ describe('chat-stream module', () => {
     item('a5', 'auto_tasks_list', '{"project_id":"__current__"}');
     item('a6', 'search_ability_assets', '{"query":"harness"}');
     // stub 里 innerHTML 不反映 appendChild 的子元素：逐行取行内 HTML。
-    const html = bodyOf(flow).querySelectorAll('.cs-toolExecution').map((r) => r.innerHTML).join('|');
+    const html = Array.from(bodyOf(flow).querySelectorAll('.cs-toolExecution')).map((r) => r.innerHTML).join('|');
     expect(html).toContain('列目录');
     expect(html).toContain('知识库');
     expect(html).toContain('素材');
