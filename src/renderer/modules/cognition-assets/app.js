@@ -40,7 +40,7 @@
     'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
     'related-overflow-merge', 'related-overflow-keep', 'related-overflow-retry',
     // 认知技能归属：只改标记与本体指针，不新建技能存储。
-    'skill-cognition-mark', 'skill-cognition-unmark', 'skill-evolution-rollback',
+    'skill-cognition-mark', 'skill-cognition-unmark', 'skill-evolution-rollback', 'skill-evolution-confirm', 'skill-evolution-promote',
 
     // 「记一条」保存：走 recall.candidates.save 产生候选。
   ]);
@@ -272,6 +272,46 @@
           case 'skill-cognition-new':
             openCognitionSkillCreate();
             break;
+          case 'skill-evolution-confirm': {
+            if (!id || !el.dataset.proposal) break;
+            const confirmed = await uiConfirm({
+              message: T('cognition.skill_evolution_confirm_message', '确认创建这个技能包？确认后仍需晋升才安装。'),
+              okLabel: T('cognition.skill_evolution_confirm', '确认创建'),
+              cancelLabel: T('common.cancel', '取消'),
+            });
+            if (!confirmed) break;
+            const response = await window.cogseed.invoke('skills.evolution.confirm', {
+              skillId: id, proposalId: el.dataset.proposal, acknowledgedAt: new Date().toISOString(),
+            });
+            if (!response?.result?.confirmed) {
+              throw new Error(T('cognition.skill_evolution_confirm_failed', '确认失败：{reason}', {
+                reason: response?.result?.reason || '',
+              }));
+            }
+            NS.toast(T('cognition.skill_evolution_confirmed', '已确认'));
+            await reloadSkillHomeState();
+            break;
+          }
+          case 'skill-evolution-promote': {
+            if (!id || !el.dataset.proposal) break;
+            const confirmed = await uiConfirm({
+              message: T('cognition.skill_evolution_promote_message', '把已确认的技能包安装到本机？会生成版本记录。'),
+              okLabel: T('cognition.skill_evolution_promote', '晋升'),
+              cancelLabel: T('common.cancel', '取消'),
+            });
+            if (!confirmed) break;
+            const response = await window.cogseed.invoke('skills.evolution.promote', {
+              skillId: id, proposalId: el.dataset.proposal, acknowledgedAt: new Date().toISOString(),
+            });
+            if (!response?.result?.promoted) {
+              throw new Error(T('cognition.skill_evolution_promote_failed', '晋升失败：{reason}', {
+                reason: response?.result?.reason || '',
+              }));
+            }
+            NS.toast(T('cognition.skill_evolution_promoted_toast', '已安装'));
+            await reloadSkillHomeState();
+            break;
+          }
           case 'skill-evolution-rollback': {
             if (!id || !el.dataset.proposal) break;
             const confirmed = await uiConfirm({

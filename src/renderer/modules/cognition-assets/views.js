@@ -2520,11 +2520,25 @@
     const candidateSection = candidates.length
       ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_candidates_title', '技能库中未纳入的自建技能'), String(candidates.length))}<p class="note">${esc(T('cognition.skill_candidates_hint', '纳入只建立归属标记与本体指针，不复制技能正文。'))}</p><div class="ca-skill-candidates">${candidateRows}</div></div></section>`
       : '';
+    const installedIds = new Set(items.map((item) => String(item.id)));
+    const createProposals = proposals.filter((proposal) => proposal.mode === 'create' && !installedIds.has(String(proposal.skillId)));
+    const createRows = createProposals.map((proposal) => {
+      const status = String(proposal.status || '');
+      const action = status === 'staged'
+        ? btn(T('cognition.skill_evolution_confirm', '确认创建'), 'skill-evolution-confirm', { id: proposal.skillId, small: true, primary: true, data: { proposal: proposal.id } })
+        : status === 'confirmed'
+          ? btn(T('cognition.skill_evolution_promote', '晋升'), 'skill-evolution-promote', { id: proposal.skillId, small: true, primary: true, data: { proposal: proposal.id } })
+          : '';
+      return `<div class="row ca-skill-candidate"><div class="tw"><strong>${esc(proposal.title || proposal.skillId)}</strong><div class="mm">${esc(String(proposal.skillId || ''))} · ${esc(evolutionLabel(proposal))}</div><div class="mm">${esc(String(proposal.rationale || '').slice(0, 240))}</div>${proposal.eval?.status ? `<div class="mm">${esc(evalLabel(proposal))}</div>` : ''}</div>${action}</div>`;
+    }).join('');
+    const createSection = createProposals.length
+      ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_creation_title', '待创建技能'), String(createProposals.length))}<p class="note">${esc(T('cognition.skill_creation_hint', 'KSTAR 从成功任务里提炼的完整技能包；确认后才安装。'))}</p><div class="ca-skill-candidates">${createRows}</div></div></section>`
+      : '';
     return `<div>${heroRow(T('cognition.tab_skill', '认知技能'), T('cognition.skill_home_intro_shared', '认知技能只管理「哪些技能属于你的知识」：正文、版本、安装和执行都在「技能库」；本体只存描述与指针。'), btn(T('cognition.skill_new', '新建认知技能'), 'skill-cognition-new', { small: true, primary: true }))}${loading
       ? `<div class="ca-loading"><div class="ca-skel-row"></div><div class="ca-skel-row"></div></div>`
       : state.error
         ? `<div class="ca-banner" role="alert">${esc(state.error)}</div>`
-        : `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_home_list', '已纳入的技能包'), String(items.length))}${table}</div>${skillDetail}</section>${candidateSection}`}</div>`;
+        : `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_home_list', '已纳入的技能包'), String(items.length))}${table}</div>${skillDetail}</section>${createSection}${candidateSection}`}</div>`;
   }
 
   function ontologyDirectorySection(activity = false) {

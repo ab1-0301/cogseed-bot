@@ -9383,5 +9383,17 @@
   "auto.hub_tpl_needs_update": "クライアントの更新が必要",
   "auto.req_unknown_client": "このテンプレートは現在のクライアントが認識できない機能を使っています。更新してお試しください。",
   "auto.need_online": "この手順では不足しているエージェントやスキルをダウンロードします。先にネットワークに接続してください。",
-  "ws.need_online": "この手順では不足しているエージェントやスキルをダウンロードします。先にネットワークに接続してください。"
+  "ws.need_online": "この手順では不足しているエージェントやスキルをダウンロードします。先にネットワークに接続してください。",
+  "cognition": {
+    "skill_creation_title": "Skills to create",
+    "skill_creation_hint": "Complete skill packages distilled by KSTAR from successful tasks; install only after confirmation.",
+    "skill_evolution_confirm": "Confirm creation",
+    "skill_evolution_confirm_message": "Create this skill package? Promotion is still required before install.",
+    "skill_evolution_confirm_failed": "Confirmation failed: {reason}",
+    "skill_evolution_confirmed": "Confirmed",
+    "skill_evolution_promote": "Promote",
+    "skill_evolution_promote_message": "Install the confirmed skill package on this machine? A version record will be created.",
+    "skill_evolution_promote_failed": "Promotion failed: {reason}",
+    "skill_evolution_promoted_toast": "Installed"
+  }
 }

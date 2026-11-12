@@ -12045,5 +12045,17 @@
   "auto.hub_tpl_needs_update": "需要更新客户端",
   "auto.req_unknown_client": "这个模板用到当前客户端不认识的能力，请更新客户端后再试。",
   "auto.need_online": "这一步要下载缺少的智能体或技能，请先联网。",
-  "ws.need_online": "这一步要下载缺少的智能体或技能，请先联网。"
+  "ws.need_online": "这一步要下载缺少的智能体或技能，请先联网。",
+  "cognition": {
+    "skill_creation_title": "待创建技能",
+    "skill_creation_hint": "KSTAR 从成功任务里提炼的完整技能包；确认后才安装。",
+    "skill_evolution_confirm": "确认创建",
+    "skill_evolution_confirm_message": "确认创建这个技能包？确认后仍需晋升才安装。",
+    "skill_evolution_confirm_failed": "确认失败：{reason}",
+    "skill_evolution_confirmed": "已确认",
+    "skill_evolution_promote": "晋升",
+    "skill_evolution_promote_message": "把已确认的技能包安装到本机？会生成版本记录。",
+    "skill_evolution_promote_failed": "晋升失败：{reason}",
+    "skill_evolution_promoted_toast": "已安装"
+  }
 }
