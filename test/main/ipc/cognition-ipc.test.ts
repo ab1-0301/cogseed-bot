@@ -23,6 +23,11 @@ vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => os.tmpdir()), isPackaged: false },
 }));
 
+vi.mock('../../../src/main/features/cognition/skill-home', () => ({
+  markSkillCognitionForUser: vi.fn(async () => true),
+  unmarkSkillCognitionForUser: vi.fn(async () => true),
+}));
+
 vi.mock('../../../src/main/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
   logFromRenderer: vi.fn(),
@@ -183,6 +188,12 @@ describe('ipc cognition channels', () => {
       skillId: 'skill-a', version: '1', expectedRevisionId: 'revision-2', expectedManifestHash: 'a'.repeat(64),
     });
     expect(rollback).toMatchObject({ ok: true, result: { restoredFromVersion: '1' } });
+  });
+
+  it('认知技能归属通道：纳入与移出走 cognition.skills.*，非法 id 被拒', async () => {
+    expect((await call('cognition.skills.mark', { skillId: 'cognition-asset-template', source: 'manual' })).ok).toBe(true);
+    expect((await call('cognition.skills.unmark', { skillId: 'cognition-asset-template' })).ok).toBe(true);
+    expect((await call('cognition.skills.mark', { skillId: '../bad' })).ok).toBe(false);
   });
 
   it('拒绝不安全的 Skill diff 和回退参数', async () => {
