@@ -92,6 +92,19 @@ describe('ontology organize contract', () => {
     expect(interaction.requestInteraction).not.toHaveBeenCalled();
   });
 
+  it('treats “只预览，不要保存” as a dry-run request rather than a veto', async () => {
+    const { ontology } = await setup();
+    const { editCognition } = await import('../../../../src/main/features/cognition/edit-service');
+    const revision = documentRevision(ontology);
+    const result = await editCognition(uid, host('先预览甲模块的整理，不要保存任何修改'), {
+      operation: 'organize', moduleId: 'module-a', expectedOntologyRevision: revision, mode: 'propose', reason: '整理预览',
+      actions: [{ intent: 'update', recordId: 'rule-a', expectedVersion: 1, patch: { exception: '预览用的例外' } }],
+    });
+    expect(result.status).toBe('pending_confirmation');
+    expect(result.diff).toHaveLength(1);
+    expect(documentRevision(ontology)).toBe(revision);
+  });
+
   it('applies the whole batch after one confirmation and returns a revision receipt', async () => {
     const { ontology } = await setup();
     const { editCognition } = await import('../../../../src/main/features/cognition/edit-service');

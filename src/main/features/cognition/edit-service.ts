@@ -383,9 +383,10 @@ async function commitOrganizeCommand(host: CognitionEditHost, command: OntologyC
 async function organizeCognition(host: CognitionEditHost, input: CognitionOrganizeInput): Promise<CognitionEditResult> {
   assertCognitionManagementActive(host);
   realUser(host);
-  if (editInstructionNegated(host)) throw new OntologyError('not_authorized', '当前用户没有要求整理已有认知');
   const reason = organizeReason(input.reason);
   const mode = organizeMode(input.mode);
+  // “只预览，不要保存”是预览请求本身，不是拒绝整理；只有真正落盘才受否定词约束。
+  if (mode === 'apply_if_authorized' && editInstructionNegated(host)) throw new OntologyError('not_authorized', '当前用户没有要求整理已有认知');
   if (!Array.isArray(input.actions) || !input.actions.length) throw new OntologyError('invalid_input', '整理需要至少一个动作');
   const doc = readOntologyDocument(host.userId);
   const revision = expectedRevision(input.expectedOntologyRevision, doc.revision);
@@ -416,10 +417,10 @@ async function organizeCognition(host: CognitionEditHost, input: CognitionOrgani
 async function undoCognitionOrganization(host: CognitionEditHost, input: CognitionUndoInput): Promise<CognitionEditResult> {
   assertCognitionManagementActive(host);
   realUser(host);
-  if (editInstructionNegated(host)) throw new OntologyError('not_authorized', '当前用户没有要求撤销');
   undoAuthorized(host.taskText);
   const reason = organizeReason(input.reason);
   const mode = organizeMode(input.mode);
+  if (mode === 'apply_if_authorized' && editInstructionNegated(host)) throw new OntologyError('not_authorized', '当前用户没有要求撤销');
   const commandId = validateOntologyId(String(input.commandId || ''));
   const doc = readOntologyDocument(host.userId);
   const revision = expectedRevision(input.expectedOntologyRevision, doc.revision);
