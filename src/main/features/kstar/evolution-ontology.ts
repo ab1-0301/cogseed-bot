@@ -32,6 +32,8 @@ export interface OntologyEvolutionResult {
   recordIds?: string[];
   appliedRevision?: number;
   reason?: string;
+  /** 提案校验失败的具体字段/原因，供卡片与日志定位；不含用户正文。 */
+  blockedDetails?: Array<{ code: string; message?: string }>;
   requiresTReview?: boolean;
 }
 
@@ -150,6 +152,7 @@ export async function evolveOntologyFromReview(
       baselineRevision: plan.baselineRevision,
       requiresTReview: plan.requiresTReview,
       reason: plan.blockedReasons.join(','),
+      ...(plan.blockedDetails?.length ? { blockedDetails: plan.blockedDetails.slice(0, 8) } : {}),
     };
   }
   if (!plan.actions.length) return { status: 'skipped', reason: 'no_actions' };

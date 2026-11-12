@@ -10,13 +10,28 @@ import { readRecallCaptureSettings, type RecallCaptureSettingsRecord } from '../
 import { listKstarRequirements } from './requirement-store';
 import { readKstarJsonRecord, replaceKstarJsonRecord } from './episode-store';
 import { closeKstarRequirement } from './requirement-closure';
-import { evolutionCardId, readEvolutionCard } from './evolution-card';
+import { evolutionCardId, isEvolutionRetryExhausted, readEvolutionCard } from './evolution-card';
 import { runKstarEvolutionForRequirement } from './evolution-evaluate';
 
 const log = createLogger('kstar.nightly-evolution');
 const TICK_MS = 15 * 60_000;
 const RUN_COLLECTION = 'evolution-nightly';
 const RUN_ID = 'last-run';
+const DECLINE_REASONS = new Set(['model_declined', 'no_actions', 'no_plan', 'no_reusable_lesson']);
+
+function isDeclineReason(reason: string): boolean {
+  return DECLINE_REASONS.has(reason) || reason.startsWith('model_declined:');
+}
+
+let activeNightlyRun: { aborted: boolean } | null = null;
+
+/** 请求停止当前夜间演进；模型调用不可中断，会在当前 requirement 结束后停下。 */
+export function stopKstarNightlyEvolution(): boolean {
+  if (!activeNightlyRun) return false;
+  activeNightlyRun.aborted = true;
+  log.info('kstar nightly evolution stop requested');
+  return true;
+}
 
 export interface KstarNightlyEvolutionHandle {
   stop(): void;
@@ -25,11 +40,17 @@ export interface KstarNightlyEvolutionHandle {
 interface NightlyRunRecord {
   lastRunAt?: string;
   windowKey?: string;
-  trigger?: 'nightly' | 'catchup';
+  trigger?: 'nightly' | 'catchup' | 'manual';
   scanned?: number;
   evaluated?: number;
   skipped?: number;
   failed?: number;
+  /** 本次扫描到的 blocked 卡数（按卡片去重）。 */
+  blocked?: number;
+  /** 本次扫描/评估中模型放弃或没有可执行提案的卡数。 */
+  declined?: number;
+  /** 手动停止后提前结束。 */
+  aborted?: boolean;
 }
 
 function minutesOf(value: string): number {
@@ -52,12 +73,29 @@ function terminalAt(requirement: { closedAt?: string; updatedAt: string }): stri
   return requirement.closedAt || requirement.updatedAt;
 }
 
-export async function runNightlyEvolution(userId: string, trigger: 'nightly' | 'catchup' = 'nightly'): Promise<NightlyRunRecord> {  const now = new Date();
+export async function runNightlyEvolution(userId: string, trigger: 'nightly' | 'catchup' | 'manual' = 'nightly'): Promise<NightlyRunRecord> {
+  const run = { aborted: false };
+  activeNightlyRun = run;
+  try {
+    return await runNightlyEvolutionPass(userId, trigger, run);
+  } finally {
+    if (activeNightlyRun === run) activeNightlyRun = null;
+  }
+}
+
+async function runNightlyEvolutionPass(
+  userId: string,
+  trigger: 'nightly' | 'catchup' | 'manual',
+  run: { aborted: boolean },
+): Promise<NightlyRunRecord> {
+  const now = new Date();
   const cutoff = now.getTime() - 24 * 60 * 60_000;
   let scanned = 0;
   let evaluated = 0;
   let skipped = 0;
   let failed = 0;
+  const blockedCards = new Set<string>();
+  const declinedCards = new Set<string>();
   let modelAvailable = false;
   try {
     modelAvailable = hasConfiguredModel().configured;
@@ -66,6 +104,10 @@ export async function runNightlyEvolution(userId: string, trigger: 'nightly' | '
   }
   const requirements = await listKstarRequirements(userId);
   for (const requirement of requirements) {
+    if (run.aborted) {
+      log.info('kstar nightly evolution aborted by user', { userId, scanned, evaluated, skipped, failed });
+      break;
+    }
     if (!safeId(requirement.id)) continue;
     if (requirement.status === 'waiting_review' && Date.parse(requirement.updatedAt) < cutoff) {
       try {
@@ -82,9 +124,14 @@ export async function runNightlyEvolution(userId: string, trigger: 'nightly' | '
     if (Date.parse(terminalAt(requirement)) < cutoff) continue;
     scanned += 1;
     const card = await readEvolutionCard(userId, evolutionCardId(requirement.id)).catch(() => null);
-    if (card && ['applied', 'no_change'].includes(card.status)) {
-      skipped += 1;
-      continue;
+    if (card) {
+      if (card.status === 'blocked') blockedCards.add(card.id);
+      const lastReasons = card.attempts.at(-1)?.reasons || [];
+      if (lastReasons.some(isDeclineReason)) declinedCards.add(card.id);
+      if (['applied', 'no_change'].includes(card.status) || isEvolutionRetryExhausted(card)) {
+        skipped += 1;
+        continue;
+      }
     }
     if (!modelAvailable) {
       skipped += 1;
@@ -92,6 +139,11 @@ export async function runNightlyEvolution(userId: string, trigger: 'nightly' | '
     }
     try {
       const result = await runKstarEvolutionForRequirement(userId, requirement.id, { trigger: 'nightly_catchup' });
+      if (result) {
+        if (result.status === 'blocked') blockedCards.add(result.id);
+        const lastReasons = result.attempts?.at(-1)?.reasons || [];
+        if (lastReasons.some(isDeclineReason)) declinedCards.add(result.id);
+      }
       if (result && ['applied', 'awaiting_confirmation', 'no_change'].includes(result.status)) evaluated += 1;
       else skipped += 1;
     } catch (error) {
@@ -109,6 +161,9 @@ export async function runNightlyEvolution(userId: string, trigger: 'nightly' | '
     evaluated,
     skipped,
     failed,
+    blocked: blockedCards.size,
+    declined: declinedCards.size,
+    ...(run.aborted ? { aborted: true } : {}),
   };
   await replaceKstarJsonRecord(userId, RUN_COLLECTION, {
     schemaVersion: 1,

@@ -3,6 +3,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+const ontologyEvolution = vi.hoisted(() => ({ evolveOntologyFromReview: vi.fn() }));
+vi.mock('../../../../src/main/features/kstar/evolution-ontology', () => ({
+  evolveOntologyFromReview: ontologyEvolution.evolveOntologyFromReview,
+}));
+
 let tmp: string;
 let previous: string | undefined;
 const UID = 'user-evolution-card';
@@ -20,7 +25,7 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-async function seed() {
+async function seed(attribution: 'skill_gap' | 'rule_gap' = 'skill_gap') {
   const requirements = await import('../../../../src/main/features/kstar/requirement-store');
   const episodes = await import('../../../../src/main/features/kstar/episode-store');
   const reviews = await import('../../../../src/main/features/kstar/review-service');
@@ -44,7 +49,7 @@ async function seed() {
   const review = await reviews.saveKstarReviewRecord(UID, {
     ...initial,
     outcome: 'worse_than_expected',
-    attribution: 'skill_gap',
+    attribution,
     reason: 'The skill lacked a rollback step.',
     confidence: 0.8,
     reviewState: 'confirmed',
@@ -119,5 +124,49 @@ describe('KSTAR evolution card', () => {
       ...candidate,
       kstarProvenance: { ...candidate.kstarProvenance, target: 'skill' },
     } as never)).rejects.toThrow('target mismatch');
+  });
+
+  it('stops automatic retries once blocked attempts reach the ceiling', async () => {
+    const { requirementId } = await seed();
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    const created = await cards.notifyRequirementSettled(UID, requirementId, 'manual');
+    const now = new Date().toISOString();
+    const attempt = (index: number) => ({
+      attempt: index, trigger: 'nightly_catchup' as const, at: now, fingerprint: created!.fingerprint || '',
+      reviewIds: [], episodeIds: [], outcome: 'blocked' as const,
+      reasons: ['invalid_ontology_proposal'], targets: [],
+    });
+    const blocked = await cards.replaceEvolutionCard(UID, {
+      ...created!, status: 'blocked', attempts: [1, 2, 3].map(attempt), updatedAt: now,
+    });
+    expect(cards.isEvolutionRetryExhausted(blocked)).toBe(true);
+    const twoAttempts = await cards.replaceEvolutionCard(UID, {
+      ...blocked, attempts: blocked.attempts.slice(0, 2), updatedAt: now,
+    });
+    expect(cards.isEvolutionRetryExhausted(twoAttempts)).toBe(false);
+    expect(cards.isEvolutionRetryExhausted({ ...twoAttempts, status: 'applied' })).toBe(false);
+  });
+
+  it('stores blocked proposal details on the ontology target', async () => {
+    ontologyEvolution.evolveOntologyFromReview.mockResolvedValue({
+      status: 'blocked',
+      candidateId: 'ksk-blocked',
+      commandId: 'formation-blocked',
+      baselineRevision: 80,
+      requiresTReview: false,
+      reason: 'invalid_ontology_proposal',
+      blockedDetails: [{ code: 'invalid_ontology_proposal', message: 'evidence: too_small' }],
+    });
+    const { requirementId } = await seed('rule_gap');
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    await cards.notifyRequirementSettled(UID, requirementId, 'manual');
+    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+    const result = await evaluate.runKstarEvolutionForRequirement(UID, requirementId, { trigger: 'manual' });
+    expect(result?.status).toBe('blocked');
+    expect(result?.targets.find((row) => row.kind === 'ontology')).toMatchObject({
+      kind: 'ontology',
+      failureCode: 'invalid_ontology_proposal',
+      failureDetails: [{ code: 'invalid_ontology_proposal', message: 'evidence: too_small' }],
+    });
   });
 });

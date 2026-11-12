@@ -14,6 +14,7 @@ import { readKstarEpisode } from './episode-store';
 import { readKstarReview } from './review-service';
 import {
   evolutionCardId,
+  isEvolutionRetryExhausted,
   notifyRequirementSettled,
   readEvolutionCard,
   replaceEvolutionCard,
@@ -58,6 +59,7 @@ function targetFromResult(result: OntologyEvolutionResult): KstarEvolutionOntolo
     autoApply: result.status === 'applied',
     status,
     ...(result.reason ? { failureCode: result.reason } : {}),
+    ...(result.blockedDetails?.length ? { failureDetails: result.blockedDetails } : {}),
   };
 }
 
@@ -158,7 +160,13 @@ export async function runKstarEvolutionForRequirement(
       card = reconciled;
     }
     if (['applied', 'no_change'].includes(card.status)) return card;
-    if (card.status === 'failed' && card.attempts.length >= 3) return card;
+    if (isEvolutionRetryExhausted(card)) {
+      log.warn('kstar evolution retry exhausted', {
+        userId, requirementId, cardId, status: card.status,
+        attempts: card.attempts.length,
+      });
+      return card;
+    }
 
     const { pair, awaitingConfirmation } = await pickReview(userId, card);
     if (!pair) {
@@ -245,6 +253,15 @@ export async function runKstarEvolutionForRequirement(
       review: pair.review,
       episode: pair.episode,
     }, { runModel: options.runModel });
+    if (result.status === 'blocked') {
+      log.warn('kstar ontology proposal blocked', {
+        userId,
+        requirementId,
+        cardId,
+        reason: result.reason,
+        ...(result.blockedDetails?.length ? { blockedDetails: result.blockedDetails } : {}),
+      });
+    }
     const ontologyTarget = targetFromResult(result);
     const attempt: KstarEvolutionAttempt = {
       attempt: card.attempts.length + 1,

@@ -60,6 +60,8 @@ export interface KstarEvolutionOntologyTarget {
   autoApply: boolean;
   status: KstarEvolutionTargetStatus;
   failureCode?: string;
+  /** 校验失败的具体字段/原因；旧卡片缺省。 */
+  failureDetails?: Array<{ code: string; message?: string }>;
 }
 
 export interface KstarEvolutionSkillTarget {
@@ -113,6 +115,16 @@ export interface KstarEvolutionCardRecord extends KstarJsonRecord {
 export function evolutionCardId(requirementId: string): string {
   if (!safeId(requirementId)) throw new Error('invalid kstar requirement id');
   return `kev-${requirementId}`;
+}
+
+/** 同一张卡累计失败/阻塞达到上限后停止自动重试，避免每天重复同一失败。 */
+export const MAX_EVOLUTION_ATTEMPTS = 3;
+
+export function isEvolutionRetryExhausted(card: KstarEvolutionCardRecord): boolean {
+  if (card.status !== 'blocked' && card.status !== 'failed') return false;
+  const failedAttempts = card.attempts
+    .filter((attempt) => attempt.outcome === 'blocked' || attempt.outcome === 'failed').length;
+  return failedAttempts >= MAX_EVOLUTION_ATTEMPTS;
 }
 
 function cardPath(userId: string, cardId: string): string {

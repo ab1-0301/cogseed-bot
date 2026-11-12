@@ -2655,13 +2655,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // 手动触发 KSTAR 夜间演进：只补跑 evolution card，不再创建 capture 候选。
   'recall.captures.sweep.run': async (_input, ctx) => {
     const { runNightlyEvolution } = await import('../features/kstar/nightly-evolution');
-    void runNightlyEvolution(ctx.userId, 'nightly').catch((error) => {
+    void runNightlyEvolution(ctx.userId, 'manual').catch((error) => {
       log.warn('manual kstar nightly evolution failed', { error: (error as Error).message });
     });
-    return { ok: true, ran: true, mode: 'kstar-evolution' };
+    return { ok: true, ran: true, mode: 'kstar-evolution', trigger: 'manual' };
   },
 
-  'recall.captures.sweep.stop': async (_input, ctx) => ({ ok: true, ...await recallCaptures.stopRecallCaptureSweep(ctx.userId) }),
+  'recall.captures.sweep.stop': async () => {
+    const { stopKstarNightlyEvolution } = await import('../features/kstar/nightly-evolution');
+    return { ok: true, stopped: stopKstarNightlyEvolution(), mode: 'kstar-evolution' };
+  },
 
   // 关联超过上限的候选不建假候选：列出关联身份，用户合并或保留后记录处置。
   'recall.captures.relatedOverflow.list': async ({ runId } = {}, ctx) => {
