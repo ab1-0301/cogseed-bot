@@ -34,7 +34,7 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
       + 'moduleId只能填查询结果中的正式ID；只有名称时先填query，不猜ID。'
       + '只读；临时任务安排不会保存。每条结果带来源和版本，unknown 表示开始时间或规则条件未确认。'
       + 'rule 的 matched 只表示条件匹配，不表示规则已经检查、采用或执行；default、required、suggestion 要按原等级说明。若 truncated 计数非零，结果不完整，不能据此断言所有要求均已覆盖。'
-      + '带query按主题查；带recordId读该条完整内容（大条目用contentCursor分批）；都不带则分页列出全部本体内容（默认25、最多50，含仅自己可见、暂停与归档，来源不可读给占位）。'
+      + '带query按主题查；带recordId读该条完整内容（大条目用contentCursor分批）；都不带则分页列出全部本体内容（默认25、最多50，含仅自己可见、暂停与归档，来源不可读给占位）；此时可按moduleId读一个模块连同其下全部记录（模块子树），或按kind只看某一类记录。'
       + '主题查询不返回仅自己可见和其他项目/工作区内容；scopeExcluded只报排除数量，modules为空但scopeExcluded非零=内容存在但未提供给任务，不能断言本体为空。失败按错误指引处理，不等于不存在。'
       + '空结果不是“没有知识”的证明：主体不明时先问或换准确名称重试；确实为空时，在预测里记 checked_empty 并带上查询词和 returned=0，不要记 not_applicable。',
     inputSchema: {
@@ -46,7 +46,8 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
         cursor: { type: 'string', description: '全量分页上页 nextCursor；仅分页一致性，不是授权。' },
         expectedRevision: { type: 'integer', minimum: 0, description: '延续分页或单条读取时要求的主档 revision；变化拒绝，不能拼接新旧版本。' },
         contentCursor: { anyOf: [{ type: 'integer', const: 0 }, { type: 'string' }], description: '超大完整JSON分块：0开始，再用nextContentCursor。recordId读取与主题查询超大结果都适用；每批回源核来源与版本，全部拼接才是全文。' },
-        moduleId: { type: 'string', maxLength: 160, description: '可选。此前查询结果中的正式本体 ID，不是显示名称；只有名称时先填 query。' },
+        moduleId: { type: 'string', maxLength: 160, description: '可选。此前查询结果中的正式本体 ID，不是显示名称；只有名称时先填 query。省略 query/recordId 时，只列该模块与它下属的全部记录。' },
+        kind: { type: 'string', enum: ['module', 'definition', 'entity', 'assertion', 'rule', 'reference'], description: '可选。省略 query/recordId 时只看某一类本体记录。' },
         at: { type: 'string', maxLength: 10, description: '可选。查询哪一天的现实事实，格式 YYYY-MM-DD；缺省为今天。' },
         purpose: { type: 'string', maxLength: 200, description: '可选。任务目的的简短标记，用于判断规则条件。' },
         taskKind: { type: 'string', maxLength: 200, description: '可选。任务类型，用于判断规则条件。' },
@@ -68,11 +69,15 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
         if (input.query !== undefined && typeof input.query !== 'string') throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
         if (input.query !== undefined && !query) throw new OntologyError('invalid_input', 'query 不能为空；要列全量请省略 query 和 recordId');
         if (!query) {
-          const filters = ['moduleId', 'at', 'purpose', 'taskKind', 'entityId']
+          const filters = ['at', 'purpose', 'taskKind', 'entityId']
             .filter(field => input[field] !== undefined && input[field] !== '');
           if (filters.length) throw new OntologyError('invalid_input', `全量分页不接受 ${filters.join('/')} 过滤参数；请提供 query 或 recordId`);
           if (input.contentCursor !== undefined) throw new OntologyError('invalid_input', 'contentCursor 需要配合 query 或 recordId');
-          return { content: JSON.stringify(await readOntologyInventory(options.userId, { limit: input.limit, cursor: input.cursor, expectedRevision: input.expectedRevision })) };
+          return { content: JSON.stringify(await readOntologyInventory(options.userId, {
+            limit: input.limit, cursor: input.cursor, expectedRevision: input.expectedRevision,
+            ...(input.moduleId !== undefined ? { moduleId: input.moduleId } : {}),
+            ...(input.kind !== undefined ? { kind: input.kind } : {}),
+          })) };
         }
         if (query.length > 200) throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
         const moduleId = queryModuleId(input.moduleId);
@@ -128,6 +133,19 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
           } : {}),
           ...(queryAttemptId ? { queryAttemptId } : {}),
           usageReceiptPolicy: ONTOLOGY_TASK_USAGE_RECEIPT_POLICY };
+        if (input.contentCursor === undefined && esticogseedToolResultTokens(JSON.stringify(payload)) > MANAGEMENT_PAGE_TOKENS) {
+          // 超预算不再整包返回或让模型自己猜游标：给出可直接续读的分块入口，
+          // 每个分块仍会重跑同一查询与来源准入。
+          return { content: JSON.stringify({ mode: 'task', query, contentState: 'requires_chunk_read',
+            revision: result.revision,
+            managementRead: { mode: 'task', query, contentCursor: 0, at,
+              ...(input.moduleId !== undefined ? { moduleId: input.moduleId } : {}),
+              ...(typeof input.purpose === 'string' && input.purpose ? { purpose: input.purpose } : {}),
+              ...(typeof input.taskKind === 'string' && input.taskKind ? { taskKind: input.taskKind } : {}),
+              ...(typeof input.entityId === 'string' && input.entityId ? { entityId: input.entityId } : {}) },
+            readReceipt: payload.readReceipt,
+            useBoundary: t('cognition.read.use_boundary') }) };
+        }
         if (input.contentCursor !== undefined) {
           // Keep the original task path and re-run all admission checks above
           // on EVERY chunk. A receipt is operational read bookkeeping, not
