@@ -235,6 +235,9 @@ export interface SkillAliasInfo {
   title: string;
   description: string;
   targetVersion?: number;
+  /** 指针记录的时间戳：合成资产必须沿用，不能读一次造一次 now。 */
+  createdAt: string | null;
+  updatedAt: string | null;
 }
 
 /** 按旧资产 id 或技能 id 找本体指针；返回 SKILL 身份，不产生第二份正文。 */
@@ -261,6 +264,8 @@ export function findSkillAlias(userId: string, id: string): SkillAliasInfo | und
       assetId: refs.find((ref) => ref.kind === 'asset')?.id ?? id,
       title,
       description,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
       ...(record.kind === 'reference' && record.targetVersion ? { targetVersion: record.targetVersion } : {}),
     };
   }
@@ -322,7 +327,8 @@ export function resolveKnowledgeTarget(userId: string, id: string): KnowledgeTar
 export function skillAliasToAssetRecord(userId: string, id: string): RecallAbilityAssetRecord | undefined {
   const alias = findSkillAlias(userId, id);
   if (!alias) return undefined;
-  const now = new Date().toISOString();
+  const createdAt = alias.createdAt ?? '';
+  const updatedAt = alias.updatedAt ?? createdAt;
   return {
     schemaVersion: 2,
     ownerId: userId,
@@ -339,8 +345,8 @@ export function skillAliasToAssetRecord(userId: string, id: string): RecallAbili
     maturity: 'bud',
     version: String(alias.targetVersion ?? 1),
     activeVersion: String(alias.targetVersion ?? 1),
-    createdAt: now,
-    updatedAt: now,
+    createdAt,
+    updatedAt,
     home: 'skill',
     homeKind: 'bundle',
     skillId: alias.skillId,
