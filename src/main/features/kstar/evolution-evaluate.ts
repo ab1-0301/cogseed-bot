@@ -24,6 +24,7 @@ import {
   type KstarEvolutionTrigger,
 } from './evolution-card';
 import { evolveOntologyFromReview, type OntologyEvolutionResult } from './evolution-ontology';
+import { evolveSkillsFromReview } from './evolution-skill';
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 
 const log = createLogger('kstar.evolution-evaluate');
@@ -31,6 +32,8 @@ const log = createLogger('kstar.evolution-evaluate');
 export interface RunKstarEvolutionOptions {
   trigger?: KstarEvolutionTrigger;
   runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
+  invokedSkillIds?: string[];
+  scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
 }
 
 function reviewTarget(review: KstarReviewRecord): 'ontology' | 'skill' | 'skip' {
@@ -188,6 +191,23 @@ export async function runKstarEvolutionForRequirement(
       });
     }
     if (target === 'skill') {
+      const result = await evolveSkillsFromReview(userId, {
+        card, review: pair.review, episode: pair.episode,
+      }, {
+        ...(options.runModel ? { runModel: options.runModel } : {}),
+        ...(options.invokedSkillIds ? { invokedSkillIds: options.invokedSkillIds } : {}),
+        ...(options.scan ? { scan: options.scan } : {}),
+      });
+      const targets: KstarEvolutionTarget[] = [
+        ...card.targets.filter((row) => row.kind !== 'skill'),
+        ...result.targets,
+      ];
+      const outcome: KstarEvolutionAttempt['outcome'] = result.status === 'applied' ? 'applied'
+        : result.status === 'rejected' ? 'blocked'
+          : result.status === 'failed' ? 'failed' : 'no_change';
+      const status: KstarEvolutionCardRecord['status'] = outcome === 'applied' ? 'applied'
+        : outcome === 'blocked' ? 'blocked'
+          : outcome === 'failed' ? 'failed' : 'no_change';
       const attempt: KstarEvolutionAttempt = {
         attempt: card.attempts.length + 1,
         trigger: options.trigger || 'manual',
@@ -195,13 +215,15 @@ export async function runKstarEvolutionForRequirement(
         fingerprint: card.fingerprint || '',
         reviewIds: [pair.review.id],
         episodeIds: [pair.episode.id],
-        outcome: 'blocked',
-        reasons: ['skill_target_pending'],
-        targets: [],
+        outcome,
+        reasons: result.reasons.length ? result.reasons : [result.status],
+        targets: result.targets,
       };
       return replaceEvolutionCard(userId, {
         ...card,
-        status: 'blocked',
+        status,
+        riskClass: card.targets.some((row) => row.kind === 'ontology') ? 'mixed' : 'skill',
+        targets,
         attempts: [...card.attempts, attempt].slice(-10),
       });
     }

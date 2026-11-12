@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+vi.mock('../../../../src/main/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
+
+let tmp: string;
+let previous: string | undefined;
+const UID = 'user-evolution-skill';
+
+beforeEach(async () => {
+  vi.resetModules();
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-kstar-evolution-skill-'));
+  previous = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = tmp;
+  const users = await import('../../../../src/main/features/users');
+  users.activateUser(UID);
+});
+
+afterEach(() => {
+  if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = previous;
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+const okScan = async () => ({ blocked: false, detail: 'pass' });
+
+function seedSkill(): string {
+  const dir = path.join(tmp, UID, 'cloud', 'skills', 'alpha-skill');
+  fs.mkdirSync(path.join(dir, 'references'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'evals'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: "alpha-skill"\ndescription: "alpha"\n---\n\n# Alpha\n\n原始正文。\n');
+  fs.writeFileSync(path.join(dir, 'references', 'notes.md'), '# Notes\n');
+  fs.writeFileSync(path.join(dir, 'evals', 'evals.json'), JSON.stringify({ cases: [{ input: 'a', expect: 'b' }] }));
+  return dir;
+}
+
+async function seedRequirement(cid: string) {
+  const requirements = await import('../../../../src/main/features/kstar/requirement-store');
+  const episodes = await import('../../../../src/main/features/kstar/episode-store');
+  const reviews = await import('../../../../src/main/features/kstar/review-service');
+  const task = requirements.createKstarTaskRecord(UID, { conversationId: cid, title: `Skill task ${cid}` });
+  const requirement = requirements.createKstarRequirementRecord(UID, {
+    taskId: task.id, conversationId: cid, userMessageIds: [`msg-${cid}`],
+    title: 'Skill requirement', goalText: 'Apply the skill correctly.',
+  });
+  const episodeId = `kse-${cid}`;
+  const episode = await episodes.writeKstarEpisode(UID, {
+    schemaVersion: 1, ownerId: UID, id: episodeId, sessionId: `gconv-${cid}`,
+    taskId: task.id, requirementId: requirement.id, projectionId: `proj-${cid}`, forecastId: `fc-${cid}`,
+    k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: [] }, s: {},
+    t: { userGoal: requirement.goalText, constraints: [] },
+    a: { toolCalls: [{ name: 'skill_call', status: 'ok' }], agentActions: [] },
+    r: { status: 'completed', finalText: 'Skill applied.', producedFiles: ['out.md'] },
+    evidenceRefs: [{ kind: 'execution', id: `run-${cid}` }],
+    createdAt: '2026-11-12T00:00:00.000Z', updatedAt: '2026-11-12T00:01:00.000Z',
+  });
+  const initial = reviews.createInitialKstarReview(episode);
+  const review = await reviews.saveKstarReviewRecord(UID, {
+    ...initial,
+    outcome: 'worse_than_expected', attribution: 'skill_gap',
+    reason: 'The skill skipped the rollback step.', confidence: 0.9,
+    reviewState: 'confirmed', reviewStatus: 'confirmed',
+    lesson: 'Add the rollback step to the skill.',
+  });
+  await requirements.replaceKstarRequirement(UID, {
+    ...requirement, status: 'closed', episodeIds: [episodeId],
+    projectionId: `proj-${cid}`, forecastId: `fc-${cid}`,
+    closedAt: '2026-11-12T00:02:00.000Z',
+  });
+  return { requirement, episode, review };
+}
+
+describe('KSTAR skill evolution', () => {
+  it('auto-promotes a bounded patch and rolls it back on regression', async () => {
+    const live = seedSkill();
+    const original = fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8');
+    const first = await seedRequirement('gconv-skill-1');
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
+
+    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
+      trigger: 'manual',
+      invokedSkillIds: ['alpha-skill'],
+      scan: okScan,
+      runModel: async () => JSON.stringify({
+        file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\nKSTAR 补丁：先回滚再交付。',
+        rationale: 'KSTAR review found a missing rollback step',
+      }),
+    });
+
+    expect(card?.status).toBe('applied');
+    expect(card?.targets[0]).toMatchObject({ kind: 'skill', skillId: 'alpha-skill', status: 'applied' });
+    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('先回滚再交付');
+
+    const second = await seedRequirement('gconv-skill-2');
+    await cards.notifyRequirementSettled(UID, second.requirement.id, 'requirement_closed');
+    const regression = await evaluate.runKstarEvolutionForRequirement(UID, second.requirement.id, {
+      trigger: 'manual',
+      invokedSkillIds: ['alpha-skill'],
+      scan: okScan,
+      runModel: async () => { throw new Error('regression should not draft a new patch'); },
+    });
+    expect(regression?.status).toBe('applied');
+    expect(regression?.targets[0]).toMatchObject({ kind: 'skill', skillId: 'alpha-skill', status: 'rolled_back' });
+    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toBe(original);
+  });
+});

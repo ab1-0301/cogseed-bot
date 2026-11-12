@@ -7,7 +7,7 @@ import { safeId, writeJson } from '../../storage';
 import { fileEditLock } from '../../util/locks';
 import { snapshotSkillFiles, type SkillSnapshotFile } from './snapshot-service';
 
-export type SkillVersionOperation = 'install' | 'upgrade' | 'manual_edit' | 'rollback' | 'migration';
+export type SkillVersionOperation = 'install' | 'upgrade' | 'manual_edit' | 'rollback' | 'migration' | 'evolution';
 export type SkillRollbackScope = 'full_tree' | 'skill_md_only';
 
 export interface SkillVersionSecurity {
@@ -20,12 +20,16 @@ export interface SkillVersionSecurity {
 }
 
 export interface SkillVersionSource {
-  kind: 'recall_asset' | 'manual_edit' | 'rollback' | 'migration';
+  kind: 'recall_asset' | 'manual_edit' | 'rollback' | 'migration' | 'skill_evolution';
   assetId?: string;
   assetVersion?: string;
   draftHash?: string;
   restoredFromVersion?: string;
   runId?: string;
+  proposalId?: string;
+  cardId?: string;
+  reviewIds?: string[];
+  baseRevisionId?: string;
 }
 
 export interface SkillVersionRecord {

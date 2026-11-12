@@ -62,7 +62,7 @@ export interface ApplySkillTreeInput {
   userId: string;
   skillId: string;
   files: ReadonlyArray<{ path: string; content: string; contentHash?: string }>;
-  operation: 'install' | 'upgrade' | 'manual_edit' | 'rollback';
+  operation: 'install' | 'upgrade' | 'manual_edit' | 'rollback' | 'evolution';
   source: SkillVersionSource;
   note?: string;
   expectedManifestHash?: string;

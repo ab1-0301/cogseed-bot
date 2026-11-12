@@ -17,7 +17,12 @@ import { createLogger } from '../../logger';
 import { validateSkillDir } from '../../quality';
 import { scanSkillDir, scanVerdictBlocksInstall } from '../security/sentry-adapter';
 import { confirmCognitionManagement } from '../cognition/management-confirmation';
-import { isSelfBuiltSkillForUser } from '../skills';
+import { getCustomSkillForUser, isSelfBuiltSkillForUser } from '../skills';
+import { captureSkillTree } from '../skills/snapshot-service';
+import { applySkillTreeVersion } from '../skills/version-mutation-service';
+import { readSkillVersionEnvelope } from '../skills/version-store';
+import { rollbackSkillToVersion } from '../skills/rollback-service';
+import { writeReviewDecision } from '../cognition/review-decision';
 
 const log = createLogger('skill.evolution');
 
@@ -53,9 +58,17 @@ export interface SkillEvolutionProposal {
   rationale: string;
   evidenceRefs: string[];
   patch: SkillEvolutionPatch;
-  status: 'staged' | 'rejected' | 'confirmed' | 'promoted';
+  status: 'staged' | 'rejected' | 'confirmed' | 'promoted' | 'rolled_back';
   gates: Array<{ gate: SkillEvolutionGate; ok: boolean; detail?: string }>;
   stagedDir?: string;
+  cardId?: string;
+  reviewIds?: string[];
+  baseRevisionId?: string;
+  baseManifestHash?: string;
+  promotedVersion?: string;
+  promotedRevisionId?: string;
+  promotionMode?: 'kstar' | 'human';
+  regression?: 'watching' | 'healthy' | 'rolled_back';
   createdAt: string;
   updatedAt: string;
 }
@@ -367,4 +380,195 @@ export async function promoteConfirmedSkillEvolution(
   await invalidateSkills();
   log.info('skill evolution promoted to live', { userId, skillId, proposalId, file });
   return { promoted: true };
+}
+
+export interface KstarSkillPromotionInput {
+  cardId: string;
+  reviewIds: string[];
+}
+
+export interface KstarSkillPromotionResult {
+  promoted: boolean;
+  reason?: string;
+  version?: string;
+  revisionId?: string;
+  baseRevisionId?: string;
+}
+
+export interface KstarSkillRollbackResult {
+  rolledBack: boolean;
+  reason?: string;
+  version?: string;
+}
+
+/** KSTAR 直接晋升：staged 补丁过结构与安全复验后，以 evolution 版本落 live。
+ * 预写 pre-image 版本，确保任何一次晋升都有可回滚的目标。 */
+export async function promoteSkillEvolutionForKstar(
+  userId: string,
+  skillId: string,
+  proposalId: string,
+  input: KstarSkillPromotionInput,
+  options: SkillEvolutionPromoteOptions = {},
+): Promise<KstarSkillPromotionResult> {
+  if (!safeId(userId) || !safeId(skillId) || !safeId(proposalId)) return { promoted: false, reason: 'invalid reference' };
+  const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+  if (!proposal || proposal.status !== 'staged' || !proposal.stagedDir) {
+    return { promoted: false, reason: 'proposal is not staged' };
+  }
+  if (!isSelfBuiltSkillForUser(userId, skillId)) return { promoted: false, reason: 'only self-built skills may evolve' };
+  const quality = validateSkillDir(proposal.stagedDir);
+  if (!quality.ok) return { promoted: false, reason: 'structure verification failed' };
+  const scan = options.scan ?? defaultScan;
+  const security = await scan(proposal.stagedDir);
+  if (security.blocked) return { promoted: false, reason: 'security verification blocked' };
+  const liveSkill = await getCustomSkillForUser(userId, skillId);
+  if (!liveSkill?.dir) return { promoted: false, reason: 'skill is not installed' };
+  try {
+    let live = await captureSkillTree(liveSkill.dir);
+    let envelope = await readSkillVersionEnvelope(userId, skillId);
+    let current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId);
+    if (!current || current.manifestHash !== live.manifestHash) {
+      await applySkillTreeVersion({
+        userId, skillId, files: live.files,
+        operation: 'manual_edit',
+        source: { kind: 'manual_edit' },
+        note: 'Pre-image before KSTAR evolution',
+      });
+      live = await captureSkillTree(liveSkill.dir);
+      envelope = await readSkillVersionEnvelope(userId, skillId);
+      current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId);
+    }
+    if (!current) return { promoted: false, reason: 'pre-image version unavailable' };
+    const staged = await captureSkillTree(proposal.stagedDir);
+    const baseRevisionId = current.revisionId;
+    const baseManifestHash = current.manifestHash || live.manifestHash;
+    const result = await applySkillTreeVersion({
+      userId, skillId, files: staged.files,
+      operation: 'evolution',
+      source: {
+        kind: 'skill_evolution', proposalId, cardId: input.cardId,
+        reviewIds: [...input.reviewIds], baseRevisionId,
+      },
+      expectedManifestHash: live.manifestHash,
+      expectedCurrentRevisionId: envelope.currentRevisionId,
+      note: `KSTAR evolution ${input.cardId}`,
+      onVersionCommitted: async (record) => {
+        const { refreshBindingsForSkill } = await import('../recall/skill-binding-service');
+        await refreshBindingsForSkill(userId, skillId, record.version, record.revisionId, record.manifestHash || '');
+      },
+    });
+    writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'promotion.json'), {
+      schemaVersion: SKILL_EVOLUTION_VERSION,
+      proposalId,
+      cardId: input.cardId,
+      reviewIds: input.reviewIds,
+      file: proposal.patch.file,
+      version: result.record.version,
+      revisionId: result.record.revisionId,
+      baseRevisionId,
+      baseManifestHash,
+      promotedAt: new Date().toISOString(),
+      production_release_allowed: false,
+    });
+    const updated: SkillEvolutionProposal = {
+      ...proposal,
+      status: 'promoted',
+      cardId: input.cardId,
+      reviewIds: [...input.reviewIds],
+      baseRevisionId,
+      baseManifestHash,
+      promotedVersion: result.record.version,
+      promotedRevisionId: result.record.revisionId,
+      promotionMode: 'kstar',
+      regression: 'watching',
+      updatedAt: new Date().toISOString(),
+    };
+    writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), updated);
+    await writeReviewDecision(userId, {
+      targetRef: `skill_evolution:${skillId}:${proposalId}`,
+      decisionType: 'accept',
+      decision: 'promote_skill_evolution',
+      actor: 'system',
+      reason: `KSTAR evolution card ${input.cardId}`,
+      modifiedContent: JSON.stringify({ version: result.record.version, revisionId: result.record.revisionId }),
+      idempotencyKey: `skill-evolution-promote:${proposalId}:${result.record.revisionId}`,
+    }).catch((error) => {
+      log.warn('skill evolution promotion audit degraded', {
+        userId, skillId, proposalId, error: (error as Error).message,
+      });
+    });
+    log.info('skill evolution promoted by kstar', {
+      userId, skillId, proposalId, version: result.record.version, cardId: input.cardId,
+    });
+    return { promoted: true, version: result.record.version, revisionId: result.record.revisionId, baseRevisionId };
+  } catch (error) {
+    log.warn('skill evolution kstar promotion failed', {
+      userId, skillId, proposalId, error: (error as Error).message,
+    });
+    return { promoted: false, reason: (error as Error).message };
+  }
+}
+
+/** 回归回滚：恢复到晋升前版本；人工编辑后 manifest 不一致时拒绝覆盖。 */
+export async function rollbackSkillEvolutionForKstar(
+  userId: string,
+  skillId: string,
+  proposalId: string,
+  reason: string,
+): Promise<KstarSkillRollbackResult> {
+  if (!safeId(userId) || !safeId(skillId) || !safeId(proposalId)) return { rolledBack: false, reason: 'invalid reference' };
+  const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+  if (!proposal || proposal.status !== 'promoted' || !proposal.baseRevisionId) {
+    return { rolledBack: false, reason: 'proposal is not a promoted evolution' };
+  }
+  const liveSkill = await getCustomSkillForUser(userId, skillId);
+  if (!liveSkill?.dir) return { rolledBack: false, reason: 'skill is not installed' };
+  try {
+    const live = await captureSkillTree(liveSkill.dir);
+    const envelope = await readSkillVersionEnvelope(userId, skillId);
+    const result = await rollbackSkillToVersion(userId, {
+      skillId,
+      version: proposal.baseRevisionId,
+      expectedManifestHash: live.manifestHash,
+      expectedCurrentRevisionId: envelope.currentRevisionId,
+    });
+    const root = path.join(evolutionRoot(userId, skillId), proposalId);
+    writeJson(path.join(root, 'rollback.json'), {
+      schemaVersion: SKILL_EVOLUTION_VERSION,
+      proposalId,
+      cardId: proposal.cardId,
+      restoredFromVersion: proposal.baseRevisionId,
+      version: result.version,
+      reason: reason.slice(0, 2_000),
+      rolledBackAt: new Date().toISOString(),
+    });
+    const updated: SkillEvolutionProposal = {
+      ...proposal,
+      status: 'rolled_back',
+      regression: 'rolled_back',
+      updatedAt: new Date().toISOString(),
+    };
+    writeJson(path.join(root, 'proposal.json'), updated);
+    await writeReviewDecision(userId, {
+      targetRef: `skill_evolution:${skillId}:${proposalId}`,
+      decisionType: 'reject',
+      decision: 'rollback_skill_evolution',
+      actor: 'system',
+      reason: reason.slice(0, 2_000),
+      idempotencyKey: `skill-evolution-rollback:${proposalId}:${result.version}`,
+    }).catch((error) => {
+      log.warn('skill evolution rollback audit degraded', {
+        userId, skillId, proposalId, error: (error as Error).message,
+      });
+    });
+    log.info('skill evolution rolled back by kstar', {
+      userId, skillId, proposalId, version: result.version, reason,
+    });
+    return { rolledBack: true, version: result.version };
+  } catch (error) {
+    log.warn('skill evolution kstar rollback failed', {
+      userId, skillId, proposalId, error: (error as Error).message,
+    });
+    return { rolledBack: false, reason: (error as Error).message };
+  }
 }
