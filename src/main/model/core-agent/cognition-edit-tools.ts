@@ -1,6 +1,18 @@
 /** One model adapter; authorization and atomic writes belong to the feature. */
 import type { AgentTool, ToolContext } from '#core-agent';
 import { editCognition, type CognitionEditHost, type CognitionEditInput } from '../../features/cognition/edit-service';
+
+/** The tool advertises `organizeActions`; the service contract calls it
+ *  `actions`. Keep the adapter here so the model-facing schema can stay
+ *  descriptive without leaking a second name into the service. */
+export function normalizeCognitionEditToolInput(input: Record<string, unknown>): Record<string, unknown> {
+  if (input.operation === 'organize' && input.actions === undefined && Array.isArray(input.organizeActions)) {
+    const { organizeActions, ...rest } = input;
+    return { ...rest, actions: organizeActions };
+  }
+  return input;
+}
+
 export function createCognitionEditTools(host: CognitionEditHost): AgentTool[] {
   return [{
     name: 'edit_cognition',
@@ -32,7 +44,7 @@ export function createCognitionEditTools(host: CognitionEditHost): AgentTool[] {
     async execute(input: Record<string, unknown>, context?: ToolContext) {
       try {
         const result = await editCognition(host.userId, { ...host, signal: context?.signal ?? host.signal,
-          onCommitStarted: context?.beginAtomicCommit ?? host.onCommitStarted }, input as unknown as CognitionEditInput);
+          onCommitStarted: context?.beginAtomicCommit ?? host.onCommitStarted }, normalizeCognitionEditToolInput(input) as unknown as CognitionEditInput);
         return { content: JSON.stringify(result), ...(result.status === 'blocked' ? { isError: true } : {}) };
       } catch (error) { return { content: `edit_cognition: ${error instanceof Error ? error.message : '修改失败'}`, isError: true }; }
     },
