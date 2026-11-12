@@ -74,7 +74,7 @@ export const KNOWLEDGE_INJECTION_SOURCES: readonly KnowledgeInjectionSource[] = 
     surface: 'kstar_projection',
     home: 'ontology',
     status: 'allowed',
-    modules: ['src/main/features/kstar/forecast-commit.ts', 'src/main/features/kstar/task-level-precipitation.ts'],
+    modules: ['src/main/features/kstar/forecast-commit.ts'],
     markers: ['listAbilityAssets', 'projected_assets'],
     migration: 'keep',
   },

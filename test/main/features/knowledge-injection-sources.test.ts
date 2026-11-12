@@ -24,7 +24,6 @@ const PROMPT_ASSEMBLY_FILES = [
   'src/main/features/recall/profile-block.ts',
   'src/main/features/memory.ts',
   'src/main/features/kstar/forecast-commit.ts',
-  'src/main/features/kstar/task-level-precipitation.ts',
   'src/main/features/personal_ontology_contract.ts',
   'src/main/features/spaces.ts',
   'src/main/features/reflection-orchestrator.ts',
