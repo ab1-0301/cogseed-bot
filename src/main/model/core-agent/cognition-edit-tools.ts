@@ -4,9 +4,18 @@ import { editCognition, type CognitionEditHost, type CognitionEditInput } from '
 export function createCognitionEditTools(host: CognitionEditHost): AgentTool[] {
   return [{
     name: 'edit_cognition',
-    description: '按当前用户明确指令修改已有认知或本体。先用 cognition_ontology_query(recordId=正式ID) 看正文和版本；技能正文读对应 SKILL.md。本体在任务中直接保存，不弹确认；精确字段/唯一片段补丁也可直接保存；旧认知（偏好等）缺完整本人决定或 AI 改写时，主进程展示完整正文与条件并请用户确认一次。共享规则正文自动与拥有认知同次保存。单条编辑不创建新资产。operation=merge/split 时读取所有目标的在用全文与版本，用当前模型起草完整 outputs，附原文片段与本体去向；宿主展示整组结果，确认后新建结果并归档原条目。不恢复暂停，不扩大默认使用授权；明确本人确认的新版本在原范围内继续用于普通后续任务。mode=propose 只预览不保存。',
+    description: '按当前用户明确指令修改已有认知或本体。先用 cognition_ontology_query(recordId=正式ID) 看正文和版本；技能正文读对应 SKILL.md。本体在任务中直接保存，不弹确认；精确字段/唯一片段补丁也可直接保存；旧认知（偏好等）缺完整本人决定或 AI 改写时，主进程展示完整正文与条件并请用户确认一次。共享规则正文自动与拥有认知同次保存。单条编辑不创建新资产。operation=merge/split 时读取所有目标的在用全文与版本，用当前模型起草完整 outputs，附原文片段与本体去向；宿主展示整组结果，确认后新建结果并归档原条目。不恢复暂停，不扩大默认使用授权；明确本人确认的新版本在原范围内继续用于普通后续任务。operation=organize 用于整批整理：用户点名本体模块或明确要求整理时，先用 moduleId+kind 盘点范围，再提交同模块内的 update/archive/restore/merge 动作（合并必须单独一条）；organize 永远先给逐条差异、由用户一次确认后才作为一条命令落盘，返回 revision 收据和 undo 入口。operation=undo 用该回执撤销整批。mode=propose 只预览不保存。',
     inputSchema: { type: 'object', properties: {
-      operation: { type: 'string', enum: ['merge', 'split'], description: '合并或拆分用户指定的认知：新建结果、原条目归档，整组预览确认。此时不用 target/fields，使用 sourceAssetIds/outputs/expectedVersions。' },
+      operation: { type: 'string', enum: ['merge', 'split', 'organize', 'undo'], description: 'merge/split：合并或拆分用户指定的认知，新建结果、原条目归档，整组预览确认，此时不用 target/fields，使用 sourceAssetIds/outputs/expectedVersions。organize：整批整理本体，使用 moduleId/organizeActions/expectedOntologyRevision。undo：按整理回执撤销，使用 commandId/expectedOntologyRevision。' },
+      moduleId: { type: 'string', description: 'organize 的整理范围：此前盘点得到的正式本体模块 ID。省略时要求用户原话明确整理本体（全局范围）。' },
+      commandId: { type: 'string', description: 'undo 要撤销的整理命令回执 id（organize 返回的 commandId）。' },
+      organizeActions: { type: 'array', maxItems: 50, items: { type: 'object', properties: {
+        intent: { type: 'string', enum: ['update', 'archive', 'restore', 'merge'] },
+        recordId: { type: 'string' }, expectedVersion: { type: 'integer', minimum: 1 },
+        patch: { type: 'object', additionalProperties: true, description: 'update 的新字段值；事实不能整条覆盖，用 correct/change。' },
+        targetId: { type: 'string', description: 'merge 的目标身份。' }, expectedTargetVersion: { type: 'integer', minimum: 1 },
+        evidence: { type: 'string', description: 'merge 的身份依据；缺省用 reason。' },
+      }, required: ['intent', 'recordId', 'expectedVersion'], additionalProperties: false }, description: 'organize 的批量动作；每条记录只能出现一次，merge 必须单独一条。' },
       sourceAssetIds: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 6 },
       expectedVersions: { type: 'array', items: { type: 'object', properties: { assetId: { type: 'string' }, version: { type: 'string' }, activeVersion: { type: 'string' } }, required: ['assetId', 'version', 'activeVersion'], additionalProperties: false } },
       outputs: { type: 'array', minItems: 1, maxItems: 6, items: { type: 'object', properties: { title: { type: 'string' }, statement: { type: 'string' }, value: { type: 'string' }, applicableWhen: { type: 'array', items: { type: 'string' } }, forbiddenWhen: { type: 'array', items: { type: 'string' } }, sourceAssetIds: { type: 'array', items: { type: 'string' } }, ontologyRecordIds: { type: 'array', items: { type: 'string' } }, excerpts: { type: 'array', items: { type: 'object', properties: { assetId: { type: 'string' }, quote: { type: 'string' } }, required: ['assetId', 'quote'], additionalProperties: false } } }, required: ['title', 'statement', 'sourceAssetIds', 'excerpts', 'ontologyRecordIds'], additionalProperties: false }, description: '每份完整结果及对应原文。合并 2–6 条为一份，或拆分一条为 2–6 份。保留用途、条件、例外与全部本体去向。' },

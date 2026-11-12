@@ -16,6 +16,11 @@ import { classifyMemoryReplaceIntent } from '../recall/memory-save-intent';
 import { normalizeAbilityTagList } from '../recall/ability-tag-service';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import { applyOntologyCommand, type OntologyAction, type OntologyCommand } from './ontology/commands';
+import { ONTOLOGY_EDIT_FIELDS } from './ontology/edit-fields';
+import {
+  diffOrganizeOutcome, formatOrganizePlan, prepareOrganizePlan, undoAuthorized,
+  type CognitionOrganizeAction, type OrganizeDiffRow,
+} from './ontology/organize';
 import { readOntologyDocument, commitOntologyCommand } from './ontology/service';
 import { OntologyError, validateOntologyId, type OntologyRecord, type OntologyDocument } from './ontology/model';
 import { ontologyScopeViolations } from './ontology/cognition-scope';
@@ -41,10 +46,32 @@ export interface CognitionEditInput {
   factIntent?: 'correct' | 'change'; effectiveFrom?: string;
   mode?: 'apply_if_authorized' | 'propose'; reason: string;
 }
+export interface CognitionOrganizeInput {
+  operation: 'organize';
+  moduleId?: string;
+  actions: CognitionOrganizeAction[];
+  expectedOntologyRevision: number;
+  mode?: 'apply_if_authorized' | 'propose';
+  reason: string;
+}
+export interface CognitionUndoInput {
+  operation: 'undo';
+  commandId: string;
+  moduleId?: string;
+  expectedOntologyRevision: number;
+  mode?: 'apply_if_authorized' | 'propose';
+  reason: string;
+}
 export interface CognitionEditResult {
   status: 'applied' | 'pending_confirmation' | 'blocked';
   reason?: string; decisionId?: string; version?: string; activeVersion?: string;
   ontologyRevision?: number; changedIds?: string[]; duplicate?: boolean;
+  /** 整理的逐条差异；撤销也复用同一形状。 */
+  diff?: OrganizeDiffRow[];
+  /** 本次提交（或撤销提交）的命令回执 id。 */
+  commandId?: string;
+  /** 用 operation=undo 回滚本次命令的入口。 */
+  undo?: { commandId: string; expectedOntologyRevision: number };
 }
 const normalize = (value: unknown) => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
 const stable = (value: unknown): unknown => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
@@ -221,13 +248,6 @@ export async function assertOntologyManagementSources(userId: string, record: On
   }
 }
 const assetFields = new Set(['title', 'statement', 'value', 'scope', 'scopePolicy', 'applicableWhen', 'forbiddenWhen', 'tags']);
-const ontologyFields: Record<OntologyRecord['kind'], string[]> = {
-  module: ['name', 'description', 'scope', 'access', 'scopeNote', 'summaryPoints'],
-  definition: ['name', 'description', 'subjectTypes', 'objectTypes', 'valueType', 'cardinality', 'cardinalityAnchor'],
-  entity: ['name', 'description', 'aliases'], assertion: ['object', 'subjectId', 'certainty'],
-  rule: ['name', 'requirement', 'condition', 'effect', 'strength', 'exception'],
-  reference: ['versionPolicy', 'targetVersion'],
-};
 function checkedFields(raw: unknown, allowed: Set<string>): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new OntologyError('invalid_input', 'fields 必须是对象');
   const fields = Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter(([, value]) => value !== undefined));
@@ -327,14 +347,141 @@ function previewText(asset: RecallAbilityAssetRecord, fields: Record<string, unk
     ...(ontology?.length ? [`${t('cognition.edit.related')}\n${ontology.map(describeOntology).join('\n\n')}`] : []),
   ].join('\n\n');
 }
+function organizeMode(value: unknown): 'apply_if_authorized' | 'propose' {
+  if (value === undefined) return 'apply_if_authorized';
+  if (value !== 'apply_if_authorized' && value !== 'propose') throw new OntologyError('invalid_input', '无效修改模式');
+  return value;
+}
+function organizeReason(value: unknown): string {
+  const reason = String(value ?? '').trim();
+  if (!reason || reason.length > 1_000) throw new OntologyError('invalid_input', '需要整理依据');
+  return reason;
+}
+function expectedRevision(value: unknown, current: number): number {
+  if (!Number.isSafeInteger(value) || Number(value) !== current) throw new OntologyError('baseline_changed', '本体已变化');
+  return current;
+}
+function organizeRequestId(host: CognitionEditHost, input: unknown): string {
+  return 'organize-' + createHash('sha256').update(JSON.stringify(stable([host.cid, host.sourceMessageId, input]))).digest('hex').slice(0, 32);
+}
+
+async function commitOrganizeCommand(host: CognitionEditHost, command: OntologyCommand, decision: CognitionEditDecision, revision: number) {
+  return withCognitionCommitLifetime(host.userId, host.signal, () => withCognitionTransition(host.userId, async () => {
+    assertCognitionManagementActive(host);
+    const current = readOntologyDocument(host.userId);
+    if (current.revision !== revision) throw new OntologyError('baseline_changed', '本体已变化');
+    for (const action of command.actions) {
+      const target = current.records[action.recordId];
+      if (!target) throw new OntologyError('baseline_changed', '本体目标已变化');
+      await assertOntologyManagementSources(host.userId, target);
+    }
+    assertCognitionManagementActive(host);
+    return commitOntologyCommand(host.userId, command, undefined, decision);
+  }), host.onCommitStarted);
+}
+
+async function organizeCognition(host: CognitionEditHost, input: CognitionOrganizeInput): Promise<CognitionEditResult> {
+  assertCognitionManagementActive(host);
+  realUser(host);
+  if (editInstructionNegated(host)) throw new OntologyError('not_authorized', '当前用户没有要求整理已有认知');
+  const reason = organizeReason(input.reason);
+  const mode = organizeMode(input.mode);
+  if (!Array.isArray(input.actions) || !input.actions.length) throw new OntologyError('invalid_input', '整理需要至少一个动作');
+  const doc = readOntologyDocument(host.userId);
+  const revision = expectedRevision(input.expectedOntologyRevision, doc.revision);
+  const requestId = organizeRequestId(host, input);
+  const existing = doc.receipts[requestId];
+  if (existing?.userEditDecision?.sourceMessageId === host.sourceMessageId) {
+    return { status: 'applied', duplicate: true, decisionId: requestId, ontologyRevision: existing.revision,
+      changedIds: existing.changedIds, commandId: requestId,
+      undo: { commandId: requestId, expectedOntologyRevision: existing.revision } };
+  }
+  const plan = prepareOrganizePlan({ doc, text: host.taskText, moduleId: input.moduleId, actions: input.actions,
+    reason, commandId: requestId, recordedAt: new Date().toISOString() });
+  const moduleName = plan.moduleId ? doc.records[plan.moduleId]?.kind === 'module' ? (doc.records[plan.moduleId] as { name: string }).name : undefined : undefined;
+  const detail = formatOrganizePlan(plan, moduleName);
+  if (mode === 'propose') return { status: 'pending_confirmation', reason: detail, diff: plan.diff };
+  const interaction = await confirm(host, detail);
+  if (!interaction) return { status: 'blocked', reason: t('cognition.edit.not_saved'), diff: plan.diff };
+  assertCognitionManagementActive(host);
+  const targetId = plan.moduleId || plan.actions[0].recordId;
+  const decision = decisionFor(host, targetId, String(revision), String(revision),
+    { organize: plan.actions.map((action) => action.intent).join(',') }, interaction, requestId);
+  const saved = await commitOrganizeCommand(host, plan.command, decision, revision);
+  return { status: 'applied', decisionId: decision.id, ontologyRevision: saved.receipt.revision,
+    changedIds: saved.receipt.changedIds, duplicate: saved.duplicate, diff: plan.diff,
+    commandId: requestId, undo: { commandId: requestId, expectedOntologyRevision: saved.receipt.revision } };
+}
+
+async function undoCognitionOrganization(host: CognitionEditHost, input: CognitionUndoInput): Promise<CognitionEditResult> {
+  assertCognitionManagementActive(host);
+  realUser(host);
+  if (editInstructionNegated(host)) throw new OntologyError('not_authorized', '当前用户没有要求撤销');
+  undoAuthorized(host.taskText);
+  const reason = organizeReason(input.reason);
+  const mode = organizeMode(input.mode);
+  const commandId = validateOntologyId(String(input.commandId || ''));
+  const doc = readOntologyDocument(host.userId);
+  const revision = expectedRevision(input.expectedOntologyRevision, doc.revision);
+  const receipt = doc.receipts[commandId];
+  const entries = doc.history.filter((row) => row.commandId === commandId);
+  if (!receipt || !entries.length) throw new OntologyError('not_found', '没有可撤销的本体命令回执');
+  const latestAfter = new Map<string, OntologyRecord>();
+  for (const entry of entries) latestAfter.set(entry.after.id, entry.after);
+  for (const [id, after] of latestAfter) {
+    if (!isDeepStrictEqual(doc.records[id], after))
+      throw new OntologyError('baseline_changed', '该命令影响的条目录已有后续改动，不能安全撤销');
+  }
+  if (input.moduleId !== undefined) {
+    const moduleId = validateOntologyId(input.moduleId);
+    const module = doc.records[moduleId];
+    if (!module || module.kind !== 'module') throw new OntologyError('not_found', '本体模块不存在');
+    for (const id of latestAfter.keys()) {
+      const record = doc.records[id];
+      if (!record) continue;
+      const inScope = record.kind === 'module' ? record.id === moduleId : record.moduleId === moduleId;
+      if (!inScope) throw new OntologyError('not_authorized', '撤销范围超出用户点名的模块');
+    }
+  }
+  const mergeSource = entries.find((row) => row.intent === 'merge_source');
+  const action: OntologyAction = mergeSource
+    ? { intent: 'undo_merge', recordId: mergeSource.after.id, expectedVersion: doc.records[mergeSource.after.id].version,
+        mergeCommandId: commandId, sourceLabel: reason.slice(0, 200) }
+    : (() => {
+        const recordId = receipt.changedIds.find((id) => Boolean(doc.records[id]));
+        if (!recordId) throw new OntologyError('not_found', '该命令没有可撤销的现存条目');
+        return { intent: 'undo_command' as const, recordId, expectedVersion: doc.records[recordId].version,
+          originalCommandId: commandId, sourceLabel: reason.slice(0, 200) };
+      })();
+  const undoCommandId = 'undo-' + createHash('sha256').update(JSON.stringify(stable([host.cid, host.sourceMessageId, commandId, reason]))).digest('hex').slice(0, 32);
+  const command: OntologyCommand = { commandId: undoCommandId, expectedRevision: revision, actions: [action] };
+  const outcome = applyOntologyCommand(doc, command, new Date().toISOString());
+  const { diff, omitted } = diffOrganizeOutcome(doc, undoCommandId, outcome);
+  const detail = [`撤销命令：${commandId}`, `操作：1 项${omitted ? `（另有 ${omitted} 条受影响记录未展开）` : ''}`,
+    ...diff.map((row) => `- ${row.name || row.recordId} (${row.recordId}) [${row.intent}] v${row.version.before} → v${row.version.after}${row.status ? `，状态 ${row.status.before} → ${row.status.after}` : ''}`),
+    '确认后提交一条可追溯的撤销命令。'].join('\n').slice(0, 20_000);
+  if (mode === 'propose') return { status: 'pending_confirmation', reason: detail, diff };
+  const interaction = await confirm(host, detail);
+  if (!interaction) return { status: 'blocked', reason: t('cognition.edit.not_saved'), diff };
+  assertCognitionManagementActive(host);
+  const decision = decisionFor(host, action.recordId, String(revision), String(revision),
+    { undo: commandId }, interaction, undoCommandId);
+  const saved = await commitOrganizeCommand(host, command, decision, revision);
+  return { status: 'applied', decisionId: decision.id, ontologyRevision: saved.receipt.revision,
+    changedIds: saved.receipt.changedIds, duplicate: saved.duplicate, diff,
+    commandId: undoCommandId, undo: { commandId: undoCommandId, expectedOntologyRevision: saved.receipt.revision } };
+}
+
 /** Existing targets are edited or organized through their host-owned workflow.
  * prepare/commit stay internal so a model-provided
  * preview or authorization flag can never mint a host permit. */
-export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput | (import('../recall/content-organization-contract').OrganizationDraft & { mode?: 'propose' | 'apply_if_authorized'; expectedVersions: Array<{ assetId: string; version: string; activeVersion: string }> })): Promise<CognitionEditResult> {
+export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput | CognitionOrganizeInput | CognitionUndoInput | (import('../recall/content-organization-contract').OrganizationDraft & { mode?: 'propose' | 'apply_if_authorized'; expectedVersions: Array<{ assetId: string; version: string; activeVersion: string }> })): Promise<CognitionEditResult> {
+  const host: CognitionEditHost = { ...context, userId };
   if ('operation' in input) {
+    if (input.operation === 'organize') return organizeCognition(host, input);
+    if (input.operation === 'undo') return undoCognitionOrganization(host, input);
     throw new OntologyError('legacy_read_only', '旧资产整理链已下线；请在候选或本体页面处理。');
   }
-  const host: CognitionEditHost = { ...context, userId };
   assertCognitionManagementActive(host);
   realUser(host);
   if (editInstructionNegated(host)) throw new OntologyError('not_authorized', '当前用户没有要求修改已有认知');
@@ -370,7 +517,7 @@ export async function editCognition(userId: string, context: Omit<CognitionEditH
     if (record.source.kind === 'legacy' || (record.kind !== 'module' && doc.records[record.moduleId]?.source.kind === 'legacy')) throw new OntologyError('legacy_read_only', '旧本体投影只读');
     if (input.expectedVersion !== undefined && Number(input.expectedVersion) !== record.version) throw new OntologyError('baseline_changed', '本体版本已变化');
     if (input.replaceText) fields[record.kind === 'rule' ? 'requirement' : 'description'] = patchText(record.kind === 'rule' ? record.requirement : 'description' in record ? record.description : '', input.replaceText);
-    if (Object.keys(fields).length) fields = checkedFields(fields, new Set(ontologyFields[record.kind]));
+    if (Object.keys(fields).length) fields = checkedFields(fields, new Set(ONTOLOGY_EDIT_FIELDS[record.kind]));
     else if (!actions.some(action => action.intent !== 'create' && action.recordId === record!.id)) throw new OntologyError('invalid_input', '需要目标的字段变化或已有本体命令');
     const owner = record.kind === 'rule' && record.source.refs?.find(ref => ref.kind === 'asset');
     if (owner) {
