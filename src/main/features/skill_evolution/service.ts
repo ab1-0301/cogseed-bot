@@ -23,6 +23,7 @@ import { applySkillTreeVersion } from '../skills/version-mutation-service';
 import { readSkillVersionEnvelope } from '../skills/version-store';
 import { rollbackSkillToVersion } from '../skills/rollback-service';
 import { writeReviewDecision } from '../cognition/review-decision';
+import { runSkillEvals, type SkillEvalResult, type SkillEvalRunModel } from './eval-runner';
 
 const log = createLogger('skill.evolution');
 
@@ -68,7 +69,8 @@ export interface SkillEvolutionProposal {
   promotedVersion?: string;
   promotedRevisionId?: string;
   promotionMode?: 'kstar' | 'human';
-  regression?: 'watching' | 'healthy' | 'rolled_back';
+  /** 晋升前用例检查结果；旧提案缺省。 */
+  eval?: SkillEvalResult;
   createdAt: string;
   updatedAt: string;
 }
@@ -331,6 +333,8 @@ export async function confirmSkillEvolution(
 export interface SkillEvolutionPromoteOptions {
   /** 测试/宿主注入；默认走 security/sentry-adapter。 */
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
+  /** 测试/宿主注入；缺省用配置模型跑一次用例检查。 */
+  evalModel?: SkillEvalRunModel;
 }
 
 /** 显式晋升：confirmed 的 staged 补丁经用户再次确认后落 live 正文。
@@ -361,6 +365,10 @@ export async function promoteConfirmedSkillEvolution(
   const scan = options.scan ?? defaultScan;
   const security = await scan(confirmedDir);
   if (security.blocked) return { promoted: false, reason: 'security re-verification blocked' };
+  const evalResult = await runSkillEvals({
+    userId, skillId, dir: confirmedDir,
+    ...(options.evalModel ? { runModel: options.evalModel } : {}),
+  });
   const file = proposal.patch.file;
   const source = path.join(confirmedDir, file);
   if (!fs.existsSync(source)) return { promoted: false, reason: 'promoted file missing' };
@@ -371,10 +379,13 @@ export async function promoteConfirmedSkillEvolution(
     version: SKILL_EVOLUTION_VERSION,
     proposalId,
     file,
+    eval: evalResult,
     acknowledgedAt: acknowledgement.acknowledgedAt,
     promotedAt: new Date().toISOString(),
   });
-  const updated: SkillEvolutionProposal = { ...proposal, status: 'promoted', updatedAt: new Date().toISOString() };
+  const updated: SkillEvolutionProposal = {
+    ...proposal, eval: evalResult, status: 'promoted', updatedAt: new Date().toISOString(),
+  };
   writeJson(path.join(root, 'proposal.json'), updated);
   const { invalidateSkills } = await import('../../model/core-agent/skill-registry');
   await invalidateSkills();
@@ -421,6 +432,20 @@ export async function promoteSkillEvolutionForKstar(
   const scan = options.scan ?? defaultScan;
   const security = await scan(proposal.stagedDir);
   if (security.blocked) return { promoted: false, reason: 'security verification blocked' };
+  const evalResult = await runSkillEvals({
+    userId, skillId, dir: proposal.stagedDir,
+    ...(options.evalModel ? { runModel: options.evalModel } : {}),
+  });
+  if (evalResult.status !== 'passed') {
+    const blocked: SkillEvolutionProposal = {
+      ...proposal, eval: evalResult, updatedAt: new Date().toISOString(),
+    };
+    writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), blocked);
+    log.info('skill evolution blocked by eval', {
+      userId, skillId, proposalId, status: evalResult.status,
+    });
+    return { promoted: false, reason: `eval_not_passed:${evalResult.status}` };
+  }
   const liveSkill = await getCustomSkillForUser(userId, skillId);
   if (!liveSkill?.dir) return { promoted: false, reason: 'skill is not installed' };
   try {
@@ -467,6 +492,7 @@ export async function promoteSkillEvolutionForKstar(
       revisionId: result.record.revisionId,
       baseRevisionId,
       baseManifestHash,
+      eval: evalResult,
       promotedAt: new Date().toISOString(),
       production_release_allowed: false,
     });
@@ -480,7 +506,7 @@ export async function promoteSkillEvolutionForKstar(
       promotedVersion: result.record.version,
       promotedRevisionId: result.record.revisionId,
       promotionMode: 'kstar',
-      regression: 'watching',
+      eval: evalResult,
       updatedAt: new Date().toISOString(),
     };
     writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), updated);
@@ -545,7 +571,6 @@ export async function rollbackSkillEvolutionForKstar(
     const updated: SkillEvolutionProposal = {
       ...proposal,
       status: 'rolled_back',
-      regression: 'rolled_back',
       updatedAt: new Date().toISOString(),
     };
     writeJson(path.join(root, 'proposal.json'), updated);

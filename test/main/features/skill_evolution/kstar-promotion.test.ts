@@ -49,11 +49,15 @@ describe('KSTAR SKILL evolution promotion', () => {
 
     const promoted = await service.promoteSkillEvolutionForKstar(UID, 'alpha-skill', staged.proposalId, {
       cardId: 'kev-test', reviewIds: ['ksr-test'],
-    }, { scan: okScan });
+    }, {
+      scan: okScan,
+      evalModel: async () => JSON.stringify({ passed: true, reason: 'ok' }),
+    });
     expect(promoted.promoted, JSON.stringify(promoted)).toBe(true);
     expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('KSTAR 晋升正文。');
     const proposal = service.readSkillEvolutionProposal(UID, 'alpha-skill', staged.proposalId);
-    expect(proposal).toMatchObject({ status: 'promoted', promotionMode: 'kstar', regression: 'watching' });
+    expect(proposal).toMatchObject({ status: 'promoted', promotionMode: 'kstar' });
+    expect(proposal?.eval?.status).toBe('passed');
     const versions = await import('../../../../src/main/features/skills/version-store');
     const records = await versions.listSkillVersions(UID, 'alpha-skill');
     expect(records.some((record) => record.operation === 'evolution')).toBe(true);
@@ -63,7 +67,7 @@ describe('KSTAR SKILL evolution promotion', () => {
     expect(rolledBack).toMatchObject({ rolledBack: true });
     expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toBe(original);
     expect(service.readSkillEvolutionProposal(UID, 'alpha-skill', staged.proposalId)).toMatchObject({
-      status: 'rolled_back', regression: 'rolled_back',
+      status: 'rolled_back',
     });
   });
 });

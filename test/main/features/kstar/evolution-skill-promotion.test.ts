@@ -25,6 +25,7 @@ afterEach(() => {
 });
 
 const okScan = async () => ({ blocked: false, detail: 'pass' });
+const okEval = async () => JSON.stringify({ passed: true, reason: 'ok' });
 
 function seedSkillWithId(skillId: string): string {
   const dir = path.join(tmp, UID, 'cloud', 'skills', skillId);
@@ -89,6 +90,7 @@ describe('KSTAR skill evolution', () => {
       trigger: 'manual',
       invokedSkillIds: ['alpha-skill'],
       scan: okScan,
+      evalModel: okEval,
       runModel: async () => JSON.stringify({
         file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\nKSTAR 补丁：先回滚再交付。',
         rationale: 'KSTAR review found a missing rollback step',
@@ -100,6 +102,16 @@ describe('KSTAR skill evolution', () => {
     expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('先回滚再交付');
 
     const second = await seedRequirement('gconv-skill-2');
+    const service = await import('../../../../src/main/features/skill_evolution/service');
+    const promotedVersion = service.listSkillEvolutionProposals(UID, { skillId: 'alpha-skill' })
+      .find((row) => row.status === 'promoted')?.promotedVersion;
+    expect(promotedVersion).toBeTruthy();
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    const secondReview = await reviews.readKstarReview(UID, second.episode.id);
+    await reviews.saveKstarReviewRecord(UID, {
+      ...secondReview!,
+      skillVersionPins: { 'alpha-skill': promotedVersion! },
+    });
     await cards.notifyRequirementSettled(UID, second.requirement.id, 'requirement_closed');
     const regression = await evaluate.runKstarEvolutionForRequirement(UID, second.requirement.id, {
       trigger: 'manual',
@@ -156,6 +168,7 @@ describe('KSTAR skill evolution', () => {
       trigger: 'review_confirmed',
       invokedSkillIds: ['alpha-skill'],
       scan: okScan,
+      evalModel: okEval,
       runModel: async () => JSON.stringify({
         file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n补上回滚步骤。',
         rationale: '用户确认没达到：漏了回滚步骤',
@@ -184,6 +197,7 @@ describe('KSTAR skill evolution', () => {
     const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
       trigger: 'manual',
       scan: okScan,
+      evalModel: okEval,
       runModel: async () => JSON.stringify({
         file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n按复盘补丁。',
         rationale: 'review pins only name alpha',
@@ -192,6 +206,34 @@ describe('KSTAR skill evolution', () => {
     expect(card?.status).toBe('applied');
     expect(fs.readFileSync(path.join(alpha, 'SKILL.md'), 'utf8')).toContain('按复盘补丁。');
     expect(fs.readFileSync(path.join(beta, 'SKILL.md'), 'utf8')).toBe(betaBefore);
+  });
+
+  it('does not auto-edit when the review pins more than one cognition skill', async () => {
+    const alpha = seedSkillWithId('alpha-skill');
+    const beta = seedSkillWithId('beta-skill');
+    const skills = await import('../../../../src/main/features/skills');
+    skills.setSkillCognitionMetaForUser(UID, 'alpha-skill', { cognitionOwned: true, cognitionSource: 'formed' });
+    skills.setSkillCognitionMetaForUser(UID, 'beta-skill', { cognitionOwned: true, cognitionSource: 'formed' });
+    const before = [alpha, beta].map((dir) => fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'));
+    const first = await seedRequirement('gconv-skill-ambiguous');
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+
+    const current = await reviews.readKstarReview(UID, first.episode.id);
+    await reviews.saveKstarReviewRecord(UID, {
+      ...current!,
+      skillVersionPins: { 'alpha-skill': '1', 'beta-skill': '1' },
+    });
+    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
+
+    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
+      trigger: 'manual',
+      scan: okScan,
+      runModel: async () => { throw new Error('ambiguous pins must not draft a patch'); },
+    });
+    expect(card?.status).toBe('no_change');
+    expect([alpha, beta].map((dir) => fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'))).toEqual(before);
   });
 
   it('does not auto-edit any skill when the review has no skill pins', async () => {

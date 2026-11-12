@@ -73,7 +73,6 @@ export interface KstarEvolutionSkillTarget {
   promotedVersion?: string;
   promotedRevisionId?: string;
   status: KstarEvolutionTargetStatus;
-  regression?: 'watching' | 'healthy' | 'rolled_back';
   failureCode?: string;
 }
 

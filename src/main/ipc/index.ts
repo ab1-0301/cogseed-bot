@@ -3706,6 +3706,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok };
   },
 
+  /** 认知技能的使用效果：只读最近 7 天的调用与出错计数。 */
+  'cognition.skillUsage': async (_args, ctx) => {
+    const { aggregateSkillMetrics } = await import('../features/skill_metrics');
+    return { ok: true, report: await aggregateSkillMetrics({ sinceDays: 7 }) };
+  },
+
   // 两家一致性巡检的只读结果：open 是待处理，resolved 保留历史。
   'cognition.twoHomes.inspection': async (_args, ctx) => {
     const { readTwoHomesInspectionReport } = await import('../features/cognition/two-homes-inspection');
@@ -4801,6 +4807,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (typeof acknowledgedAt !== 'string' || !acknowledgedAt.trim()) throw new Error('explicit user acknowledgement is required');
     const { promoteConfirmedSkillEvolution } = await import('../features/skill_evolution/service');
     return { result: await promoteConfirmedSkillEvolution(ctx.userId, skillId, proposalId, { acknowledgedAt }) };
+  },
+
+  'skills.evolution.rollback': async ({ skillId, proposalId } = {}, ctx) => {
+    if (typeof skillId !== 'string' || !skillId) throw new Error('invalid skill id');
+    if (typeof proposalId !== 'string' || !proposalId) throw new Error('invalid proposal id');
+    const { rollbackSkillEvolutionForKstar } = await import('../features/skill_evolution/service');
+    return {
+      ok: true,
+      ...await rollbackSkillEvolutionForKstar(ctx.userId, skillId, proposalId, 'user rollback from cognition skill page'),
+    };
   },
 
   'skills.admit': async ({ skillId }, ctx) => {

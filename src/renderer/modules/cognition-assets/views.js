@@ -2449,22 +2449,70 @@
       return `${pointer}${policy}`;
     };
     const nameLine = (item) => item.title && item.title !== item.id ? `${item.title} · ${item.id}` : String(item.id || '');
+    const proposals = Array.isArray(S.skillEvolution?.items) ? S.skillEvolution.items : [];
+    const usageReport = S.skillUsage?.report || null;
+    const proposalsFor = (skillId) => proposals.filter((row) => String(row.skillId) === String(skillId));
+    const evolutionLabel = (proposal) => {
+      const status = String(proposal?.status || '');
+      if (status === 'promoted') {
+        return `${T('cognition.skill_evolution_promoted', '晋升')}${proposal.promotedVersion ? ` v${proposal.promotedVersion}` : ''}`;
+      }
+      if (status === 'rolled_back') return T('cognition.skill_evolution_rolled_back', '已回退');
+      if (status === 'confirmed') return T('cognition.skill_evolution_confirmed', '已确认');
+      if (status === 'staged') return T('cognition.skill_evolution_staged', '待确认');
+      if (status === 'rejected') return T('cognition.skill_evolution_rejected', '已拒绝');
+      return status || T('cognition.skill_evolution_none', '无');
+    };
+    const evalLabel = (proposal) => {
+      const status = String(proposal?.eval?.status || '');
+      if (status === 'passed') return T('cognition.skill_evolution_eval_passed', '用例通过');
+      if (status === 'failed') return T('cognition.skill_evolution_eval_failed', '用例未通过');
+      if (status === 'not_executable') return T('cognition.skill_evolution_eval_not_executable', '无可执行用例');
+      if (status === 'unavailable') return T('cognition.skill_evolution_eval_unavailable', '未跑用例');
+      return '';
+    };
+    const latestEvolutionText = (skillId) => {
+      const proposal = proposalsFor(skillId)[0];
+      return proposal
+        ? `${fmtDate(proposal.updatedAt || proposal.createdAt)} · ${evolutionLabel(proposal)}`
+        : T('cognition.skill_evolution_none', '无');
+    };
+    const usageText = (skillId) => {
+      const rows = Array.isArray(usageReport?.rows)
+        ? usageReport.rows.filter((row) => String(row.skill_id) === String(skillId))
+        : [];
+      const invoked = rows.reduce((total, row) => total + (Number(row.invoked) || 0), 0);
+      const ineffective = rows.reduce((total, row) => total + (Number(row.ineffective) || 0), 0);
+      if (!invoked) return T('cognition.skill_usage_empty', '还没用过');
+      return T('cognition.skill_usage_line', '最近 7 天：调用 {invoked} 次，出错 {ineffective} 次。', {
+        invoked: String(invoked), ineffective: String(ineffective),
+      });
+    };
     const rows = items.map((item) => {
       const title = item.displayTitle || item.title || item.id;
       const source = sourceLabel(item.source);
-      return `<tr role="button" tabindex="0" data-act="open-skill" data-id="${esc(item.id)}" class="${String(item.id) === selectedId ? 'is-selected' : ''}" aria-pressed="${String(item.id) === selectedId}"><td><strong>${esc(title)}</strong><p class="note">${esc(nameLine(item))}</p><p>${esc(String(item.description || '').slice(0, 220))}</p>${source ? chip(source, 'line') : ''}</td><td>${esc(versionLabel(item))}</td><td>${esc(statusLabel(item.status))}</td><td class="note">${esc(pointerLabel(item))}</td></tr>`;
+      return `<tr role="button" tabindex="0" data-act="open-skill" data-id="${esc(item.id)}" class="${String(item.id) === selectedId ? 'is-selected' : ''}" aria-pressed="${String(item.id) === selectedId}"><td><strong>${esc(title)}</strong><p class="note">${esc(nameLine(item))}</p><p>${esc(String(item.description || '').slice(0, 220))}</p>${source ? chip(source, 'line') : ''}</td><td>${esc(versionLabel(item))}</td><td>${esc(statusLabel(item.status))}</td><td class="note">${esc(latestEvolutionText(item.id))}</td><td class="note">${esc(pointerLabel(item))}</td></tr>`;
     }).join('');
     const table = rows
-      ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能包'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th><th>${esc(T('cognition.skill_home_status', '状态'))}</th><th>${esc(T('cognition.skill_home_pointer', '本体指针'))}</th></tr></thead><tbody>${rows}</tbody></table>`
+      ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能包'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th><th>${esc(T('cognition.skill_home_status', '状态'))}</th><th>${esc(T('cognition.skill_last_change', '最近演进'))}</th><th>${esc(T('cognition.skill_home_pointer', '本体指针'))}</th></tr></thead><tbody>${rows}</tbody></table>`
       : empty(T('cognition.skill_home_empty', '还没有纳入认知的技能'), T('cognition.skill_home_empty_hint', '技能由技能库创建；这里只呈现已纳入认知的技能，正文留在技能目录。'));
     const selected = items.find((item) => String(item.id) === selectedId);
     const selectedSource = selected ? sourceLabel(selected.source) : '';
+    const selectedProposals = selected ? proposalsFor(selected.id).slice(0, 10) : [];
+    const selectedEvolutionRows = selectedProposals.map((proposal) => {
+      const canRollback = proposal.status === 'promoted' && Boolean(proposal.baseRevisionId);
+      const evalText = evalLabel(proposal);
+      return `<div class="row"><div class="tw"><strong>${esc(evolutionLabel(proposal))}</strong><div class="mm">${esc(fmtDate(proposal.updatedAt || proposal.createdAt))}${proposal.rationale ? ` · ${esc(String(proposal.rationale).slice(0, 220))}` : ''}</div>${evalText ? `<div class="mm">${esc(evalText)}</div>` : ''}</div>${canRollback ? btn(T('cognition.skill_rollback', '退回上一版'), 'skill-evolution-rollback', { id: selected.id, small: true, danger: true, data: { proposal: proposal.id } }) : ''}</div>`;
+    }).join('');
+    const selectedUsage = selected ? usageText(selected.id) : '';
     const skillDetail = selected
       ? `<aside class="ca-detail-card ca-skill-detail"><header class="ca-detail-head"><div><h2>${esc(selected.displayTitle || selected.title || selected.id)}</h2><p class="note">${esc(nameLine(selected))}</p><p class="note">${esc(String(selected.description || ''))}</p></div>${btn(T('common.close', '关闭'), 'close-skill', { small: true })}</header>
         <p class="note">${esc(T('cognition.skill_home_pointer', '本体指针'))}：${esc(pointerLabel(selected))}</p>
         <p class="note">${esc(T('cognition.skill_home_version', '版本'))}：${esc(versionLabel(selected))} · ${esc(T('cognition.skill_home_status', '状态'))}：${esc(statusLabel(selected.status))}${selectedSource ? ` · ${esc(selectedSource)}` : ''}</p>
         <div class="ca-skill-detail-actions">${btn(T('cognition.skill_manage_library', '去技能库管理'), 'skill-cognition-manage', { id: selected.id, small: true })}${btn(T('cognition.skill_unmark', '移出认知技能'), 'skill-cognition-unmark', { id: selected.id, small: true, danger: true })}</div>
         <pre class="ca-skill-body">${esc(S.skillDetail?.skillId === selected.id ? String(S.skillDetail.content || S.skillDetail.error || '') : T('common.loading', '加载中…'))}</pre>
+        <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_evolution_title', '演进记录'))}</h3>${selectedEvolutionRows || `<p class="note">${esc(T('cognition.skill_evolution_empty', '还没有演进记录'))}</p>`}</section>
+        <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_usage_title', '用得怎么样'))}</h3><p class="note">${esc(selectedUsage)}</p></section>
         <p class="note">${esc(T('cognition.skill_home_edit_hint', '正文与版本在「技能库」管理；这里只读呈现。'))}</p></aside>`
       : '';
     const candidates = Array.isArray(S.skillCandidates?.items) ? S.skillCandidates.items : [];

@@ -13,6 +13,7 @@ import {
   rollbackSkillEvolutionForKstar,
 } from '../skill_evolution/service';
 import { proposeSkillEvolutionFromRetrospective } from './skill-evolution-signal';
+import type { SkillEvalRunModel } from '../skill_evolution/eval-runner';
 import { readKstarRequirement } from './requirement-store';
 import type { KstarEvolutionCardRecord, KstarEvolutionSkillTarget } from './evolution-card';
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
@@ -33,6 +34,7 @@ export interface SkillEvolutionInput {
 
 export interface SkillEvolutionOptions {
   runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
+  evalModel?: SkillEvalRunModel;
   invokedSkillIds?: string[];
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
 }
@@ -44,19 +46,29 @@ function reviewSkillIds(userId: string, pins: Record<string, string> | undefined
     .filter((skillId) => readSkillCognitionMetaForUser(userId, skillId).cognitionOwned === true);
 }
 
-async function rollbackRegression(
+async function rollbackUsedVersion(
   userId: string,
   skillIds: string[],
   review: KstarReviewRecord,
-): Promise<KstarEvolutionSkillTarget[]> {
-  if (review.outcome !== 'worse_than_expected' || review.attribution !== 'skill_gap' || review.confidence < 0.7) return [];
+): Promise<{ targets: KstarEvolutionSkillTarget[]; blocked: boolean }> {
+  if (review.outcome !== 'worse_than_expected' || review.attribution !== 'skill_gap' || review.confidence < 0.7) {
+    return { targets: [], blocked: false };
+  }
   const targets: KstarEvolutionSkillTarget[] = [];
+  let blocked = false;
   for (const skillId of skillIds) {
-    const proposal = listSkillEvolutionProposals(userId, { skillId, limit: 20 })
-      .find((row) => row.status === 'promoted' && row.regression === 'watching');
+    const usedVersion = review.skillVersionPins?.[skillId];
+    if (!usedVersion) continue;
+    const matches = listSkillEvolutionProposals(userId, { skillId, limit: 50 })
+      .filter((row) => row.status === 'promoted' && row.promotedVersion === usedVersion);
+    if (matches.length > 1) {
+      blocked = true;
+      continue;
+    }
+    const proposal = matches[0];
     if (!proposal) continue;
     const result = await rollbackSkillEvolutionForKstar(userId, skillId, proposal.id,
-      `KSTAR review ${review.id} regressed skill ${skillId}`);
+      `KSTAR review ${review.id} regressed skill ${skillId} at version ${usedVersion}`);
     targets.push({
       kind: 'skill',
       skillId,
@@ -66,14 +78,13 @@ async function rollbackRegression(
       ...(proposal.promotedVersion ? { promotedVersion: proposal.promotedVersion } : {}),
       ...(proposal.promotedRevisionId ? { promotedRevisionId: proposal.promotedRevisionId } : {}),
       status: result.rolledBack ? 'rolled_back' : 'failed',
-      regression: 'rolled_back',
       ...(result.rolledBack ? {} : { failureCode: result.reason || 'rollback_failed' }),
     });
     log.info('kstar skill regression evaluated', {
-      userId, skillId, proposalId: proposal.id, rolledBack: result.rolledBack,
+      userId, skillId, proposalId: proposal.id, usedVersion, rolledBack: result.rolledBack,
     });
   }
-  return targets;
+  return { targets, blocked };
 }
 
 export async function evolveSkillsFromReview(
@@ -83,12 +94,19 @@ export async function evolveSkillsFromReview(
 ): Promise<SkillEvolutionResult> {
   const requirement = await readKstarRequirement(userId, input.card.requirementId);
   if (!requirement) return { status: 'skipped', targets: [], reasons: ['requirement_unavailable'] };
-  const skillIds = options.invokedSkillIds ?? reviewSkillIds(userId, input.review.skillVersionPins);
+  const pinned = reviewSkillIds(userId, input.review.skillVersionPins);
+  if (!options.invokedSkillIds && pinned.length > 1) {
+    return { status: 'skipped', targets: [], reasons: ['ambiguous_skill'] };
+  }
+  const skillIds = options.invokedSkillIds ?? pinned;
   if (!skillIds.length) return { status: 'skipped', targets: [], reasons: ['no_skill_version_pins'] };
 
-  const regressions = await rollbackRegression(userId, skillIds, input.review);
-  if (regressions.some((target) => target.status === 'rolled_back')) {
-    return { status: 'applied', targets: regressions, reasons: ['skill_regression_rolled_back'] };
+  const rollback = await rollbackUsedVersion(userId, skillIds, input.review);
+  if (rollback.targets.some((target) => target.status === 'rolled_back')) {
+    return { status: 'applied', targets: rollback.targets, reasons: ['skill_regression_rolled_back'] };
+  }
+  if (rollback.blocked) {
+    return { status: 'skipped', targets: rollback.targets, reasons: ['ambiguous_promotion'] };
   }
 
   const signal = await proposeSkillEvolutionFromRetrospective(userId, requirement, {
@@ -97,15 +115,16 @@ export async function evolveSkillsFromReview(
   });
   if (!signal.staged.length) {
     const reasons = [...signal.rejected.flatMap((row) => row.reasons), ...signal.skipped];
-    return { status: reasons.length ? 'rejected' : 'skipped', targets: regressions, reasons };
+    return { status: reasons.length ? 'rejected' : 'skipped', targets: rollback.targets, reasons };
   }
-  const targets: KstarEvolutionSkillTarget[] = [...regressions];
+  const targets: KstarEvolutionSkillTarget[] = [...rollback.targets];
   for (const staged of signal.staged) {
     const promotion = await promoteSkillEvolutionForKstar(userId, staged.skillId, staged.proposalId, {
       cardId: input.card.id,
       reviewIds: [input.review.id],
     }, {
       ...(options.scan ? { scan: options.scan } : {}),
+      ...(options.evalModel ? { evalModel: options.evalModel } : {}),
     });
     const proposal = readSkillEvolutionProposal(userId, staged.skillId, staged.proposalId);
     targets.push({
@@ -117,7 +136,6 @@ export async function evolveSkillsFromReview(
       ...(proposal?.promotedVersion ? { promotedVersion: proposal.promotedVersion } : {}),
       ...(proposal?.promotedRevisionId ? { promotedRevisionId: proposal.promotedRevisionId } : {}),
       status: promotion.promoted ? 'applied' : 'failed',
-      regression: 'watching',
       ...(promotion.promoted ? {} : { failureCode: promotion.reason || 'promotion_failed' }),
     });
   }

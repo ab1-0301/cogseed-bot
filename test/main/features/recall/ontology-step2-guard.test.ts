@@ -118,6 +118,8 @@ describe('IPC 通道登记一致性', () => {
       'skills.evolution.propose',
       'skills.evolution.confirm',
       'skills.evolution.promote',
+      'skills.evolution.rollback',
+      'cognition.skillUsage',
       'skills.security.report',
       'skills.security.composition',
       'skills.security.acceptances',

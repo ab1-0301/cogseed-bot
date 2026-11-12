@@ -33,6 +33,7 @@ const log = createLogger('kstar.evolution-evaluate');
 export interface RunKstarEvolutionOptions {
   trigger?: KstarEvolutionTrigger;
   runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
+  evalModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
   invokedSkillIds?: string[];
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
 }
@@ -214,6 +215,7 @@ export async function runKstarEvolutionForRequirement(
         card, review: pair.review, episode: pair.episode,
       }, {
         ...(options.runModel ? { runModel: options.runModel } : {}),
+        ...(options.evalModel ? { evalModel: options.evalModel } : {}),
         ...(options.invokedSkillIds ? { invokedSkillIds: options.invokedSkillIds } : {}),
         ...(options.scan ? { scan: options.scan } : {}),
       });

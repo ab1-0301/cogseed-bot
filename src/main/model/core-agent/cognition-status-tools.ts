@@ -120,7 +120,6 @@ function mapTarget(target: KstarEvolutionTarget): Record<string, unknown> {
     skillId: target.skillId,
     proposalId: target.proposalId,
     ...(target.promotedVersion ? { promotedVersion: target.promotedVersion } : {}),
-    ...(target.regression ? { regression: target.regression } : {}),
     ...(target.failureCode ? { failureCode: target.failureCode } : {}),
   };
 }

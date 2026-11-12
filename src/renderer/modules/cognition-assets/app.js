@@ -40,7 +40,7 @@
     'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
     'related-overflow-merge', 'related-overflow-keep', 'related-overflow-retry',
     // 认知技能归属：只改标记与本体指针，不新建技能存储。
-    'skill-cognition-mark', 'skill-cognition-unmark',
+    'skill-cognition-mark', 'skill-cognition-unmark', 'skill-evolution-rollback',
 
     // 「记一条」保存：走 recall.candidates.save 产生候选。
   ]);
@@ -120,17 +120,26 @@
       && !skill.ownerAgent;
     const fetchSkillHomeState = async () => {
       try {
-        const [homeResponse, listResponse] = await Promise.all([
+        const [homeResponse, listResponse, evolutionResponse, usageResponse] = await Promise.all([
           window.cogseed.invoke('cognition.twoHomes.read', { home: 'skill' }),
           window.cogseed.invoke('skills.list'),
+          window.cogseed.invoke('skills.evolution.list', {}),
+          window.cogseed.invoke('cognition.skillUsage', {}),
         ]);
         const payload = homeResponse && homeResponse.ok && homeResponse.result ? homeResponse.result : homeResponse;
         const all = listResponse && Array.isArray(listResponse.skills) ? listResponse.skills : [];
         S.skillHome = { ...(payload || {}), loaded: true, loading: false };
         S.skillCandidates = { items: all.filter(skillCandidateFilter), loaded: true, loading: false };
+        S.skillEvolution = {
+          items: evolutionResponse && Array.isArray(evolutionResponse.proposals) ? evolutionResponse.proposals : [],
+          loaded: true, loading: false,
+        };
+        S.skillUsage = { report: usageResponse?.report || null, loaded: true, loading: false };
       } catch (error) {
         S.skillHome = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
         S.skillCandidates = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
+        S.skillEvolution = { items: [], loaded: true, loading: false };
+        S.skillUsage = { report: null, loaded: true, loading: false };
       }
       NS.render();
     };
@@ -263,6 +272,26 @@
           case 'skill-cognition-new':
             openCognitionSkillCreate();
             break;
+          case 'skill-evolution-rollback': {
+            if (!id || !el.dataset.proposal) break;
+            const confirmed = await uiConfirm({
+              message: T('cognition.skill_rollback_confirm', '退回这个技能到晋升前的版本？这次晋升会被标记为已回退。'),
+              okLabel: T('cognition.skill_rollback_ok', '退回'),
+              cancelLabel: T('common.cancel', '取消'),
+            });
+            if (!confirmed) break;
+            const response = await window.cogseed.invoke('skills.evolution.rollback', {
+              skillId: id, proposalId: el.dataset.proposal,
+            });
+            if (!response?.ok || !response.rolledBack) {
+              throw new Error(T('cognition.skill_rollback_failed', '退回失败：{reason}', {
+                reason: response?.reason || '',
+              }));
+            }
+            NS.toast(T('cognition.skill_rollback_done', '已退回上一版'));
+            await reloadSkillHomeState();
+            break;
+          }
           case 'filter-cat': router.go({ name: 'overview', category: id }); break;
           // 目录视图切换：同一个列表页换一种行形态（模型视角），
           // 不新增 tab。assetView 必须进 router.go 的归一化白名单，否则被丢弃。
