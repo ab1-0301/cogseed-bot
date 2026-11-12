@@ -168,6 +168,9 @@ async function readEnvelopeUnlocked(uid: string, skillId: string): Promise<Skill
         skillId,
         ...(typeof raw.currentRevisionId === 'string' ? { currentRevisionId: raw.currentRevisionId } : {}),
         records,
+        ...(raw.retirement && typeof raw.retirement === 'object' && !Array.isArray(raw.retirement)
+          ? { retirement: raw.retirement as { at: string; reason: string; proposalId?: string } }
+          : {}),
       };
     }
   }

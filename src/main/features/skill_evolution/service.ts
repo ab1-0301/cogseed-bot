@@ -17,12 +17,14 @@ import { createLogger } from '../../logger';
 import { validateSkillDir } from '../../quality';
 import { scanSkillDir, scanVerdictBlocksInstall } from '../security/sentry-adapter';
 import { confirmCognitionManagement } from '../cognition/management-confirmation';
-import { getCustomSkillForUser, isSelfBuiltSkillForUser } from '../skills';
-import { captureSkillTree } from '../skills/snapshot-service';
+import { getCustomSkillForUser, isSelfBuiltSkillForUser, assertCustomSkillIdAvailableForUser, deleteCustomSkillForUser } from '../skills';
+import { unmarkSkillCognitionForUser } from '../cognition/skill-home';
+import { captureSkillTree, materializeSkillTree } from '../skills/snapshot-service';
 import { applySkillTreeVersion } from '../skills/version-mutation-service';
-import { readSkillVersionEnvelope } from '../skills/version-store';
+import { readSkillVersionEnvelope, writeSkillVersionEnvelope } from '../skills/version-store';
 import { rollbackSkillToVersion } from '../skills/rollback-service';
 import { writeReviewDecision } from '../cognition/review-decision';
+import { buildSkillPackageFiles, validateMaterializedSkillPackage, validateSkillPackageFiles, type SkillPackageFile } from '../skills/package-builder';
 import { runSkillEvals, type SkillEvalResult, type SkillEvalRunModel } from './eval-runner';
 
 const log = createLogger('skill.evolution');
@@ -49,16 +51,20 @@ export interface SkillEvolutionProposalInput {
   patch: SkillEvolutionPatch;
 }
 
-export type SkillEvolutionGate = 'eval_cases' | 'security_scan' | 'staged_ceiling';
+export type SkillEvolutionMode = 'patch' | 'create';
+export type SkillEvolutionGate = 'eval_cases' | 'security_scan' | 'staged_ceiling' | 'structure';
 
 export interface SkillEvolutionProposal {
   schemaVersion: 1;
   id: string;
   skillId: string;
+  mode?: SkillEvolutionMode;
   baseVersion: string;
   rationale: string;
   evidenceRefs: string[];
-  patch: SkillEvolutionPatch;
+  patch?: SkillEvolutionPatch;
+  files?: Array<{ path: string; contentHash: string }>;
+  title?: string;
   status: 'staged' | 'rejected' | 'confirmed' | 'promoted' | 'rolled_back';
   gates: Array<{ gate: SkillEvolutionGate; ok: boolean; detail?: string }>;
   stagedDir?: string;
@@ -96,7 +102,10 @@ function evolutionRoot(userId: string, skillId: string): string {
 }
 
 function isPatchableFile(file: string): boolean {
-  return file === 'SKILL.md' || /^references\/[A-Za-z0-9_-]+\.md$/.test(file);
+  return file === 'SKILL.md'
+    || /^references\/[A-Za-z0-9_-]+\.md$/.test(file)
+    || /^scripts\/[A-Za-z0-9_.-]+$/.test(file)
+    || file === 'evals/evals.json';
 }
 
 function readJson<T>(file: string): T | null {
@@ -181,7 +190,10 @@ export async function proposeSkillEvolution(
   // 只看「目录里有 SKILL.md」会把第三方内容当成自建放行。
   if (!isSelfBuiltSkillForUser(userId, input.skillId)) throw new Error('custom skill not found (only self-built skills may evolve)');
   const liveDir = customSkillDir(userId, input.skillId);
-  if (!isPatchableFile(input.patch.file)) throw new Error('patch may only touch SKILL.md or references/*.md');
+  const liveSnapshot = await captureSkillTree(liveDir);
+  const envelope = await readSkillVersionEnvelope(userId, input.skillId);
+  const currentRecord = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId);
+  if (!isPatchableFile(input.patch.file)) throw new Error('patch may only touch SKILL.md or references/*.md (scripts/* and evals/evals.json are also allowed)');
 
   const at = new Date().toISOString();
   const proposalId = proposalIdFor(input.skillId, input.patch, at);
@@ -243,12 +255,84 @@ export async function proposeSkillEvolution(
     status,
     gates,
     ...(stagedOk ? { stagedDir } : {}),
+    ...(currentRecord?.revisionId ? { baseRevisionId: currentRecord.revisionId } : {}),
+    baseManifestHash: liveSnapshot.manifestHash,
     createdAt: at,
     updatedAt: at,
   };
   writeJson(path.join(root, 'proposal.json'), proposal);
   log.info('skill evolution proposal evaluated', { userId, skillId: input.skillId, proposalId, status: proposal.status });
   return { proposalId, status, reasons, ...(stagedOk ? { stagedDir } : {}) };
+}
+
+export interface SkillCreationInput {
+  skillId: string;
+  title?: string;
+  rationale: string;
+  evidenceRefs?: string[];
+  files: SkillPackageFile[];
+  cardId?: string;
+  reviewIds?: string[];
+}
+
+/** Create a complete new skill package. It is always staged: promotion is a
+ *  separate user-confirmed action. */
+export async function proposeSkillCreation(
+  userId: string,
+  input: SkillCreationInput,
+  options: SkillEvolutionOptions = {},
+): Promise<SkillEvolutionResult> {
+  if (!safeId(userId)) throw new Error('invalid user');
+  if (!safeId(input.skillId)) throw new Error('invalid skill id');
+  assertCustomSkillIdAvailableForUser(userId, input.skillId);
+  const packageVerdict = validateSkillPackageFiles(input.files);
+  if (!packageVerdict.ok) return { proposalId: '', status: 'rejected', reasons: packageVerdict.issues };
+  const at = new Date().toISOString();
+  const contents = input.files.map((file) => ({ ...file, contentHash: file.contentHash || createHash('sha256').update(file.content).digest('hex') }));
+  const proposalId = 'sec-' + createHash('sha256').update(JSON.stringify([input.skillId, contents.map((file) => [file.path, file.contentHash]), at])).digest('hex').slice(0, 16);
+  const root = path.join(evolutionRoot(userId, input.skillId), proposalId);
+  const stagedDir = path.join(root, 'staged');
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.mkdirSync(stagedDir, { recursive: true });
+  await materializeSkillTree(stagedDir, contents);
+  const structure = validateMaterializedSkillPackage(stagedDir);
+  const evalOk = (evalCaseCount(stagedDir) || 0) > 0;
+  const scan = options.scan ?? defaultScan;
+  const security = await scan(stagedDir);
+  const gates: SkillEvolutionProposal['gates'] = [
+    { gate: 'structure', ok: structure.ok, ...(structure.ok ? {} : { detail: structure.issues.join(', ') }) },
+    { gate: 'eval_cases', ok: evalOk, ...(evalOk ? {} : { detail: 'at least one executable eval case is required' }) },
+    { gate: 'security_scan', ok: !security.blocked, ...(security.detail ? { detail: security.detail } : {}) },
+  ];
+  const reasons = gates.filter((gate) => !gate.ok).map((gate) => `${gate.gate} failed${gate.detail ? `: ${gate.detail}` : ''}`);
+  const stagedOk = reasons.length === 0;
+  if (!stagedOk) fs.rmSync(stagedDir, { recursive: true, force: true });
+  const proposal: SkillEvolutionProposal = {
+    schemaVersion: 1,
+    id: proposalId,
+    skillId: input.skillId,
+    mode: 'create',
+    baseVersion: 'none',
+    ...(input.title ? { title: input.title } : {}),
+    rationale: input.rationale.slice(0, 2_000),
+    evidenceRefs: (input.evidenceRefs ?? []).slice(0, 32),
+    files: contents.map((file) => ({ path: file.path, contentHash: file.contentHash! })),
+    status: stagedOk ? 'staged' : 'rejected',
+    gates,
+    ...(stagedOk ? { stagedDir } : {}),
+    ...(input.cardId ? { cardId: input.cardId } : {}),
+    ...(input.reviewIds?.length ? { reviewIds: [...input.reviewIds] } : {}),
+    createdAt: at,
+    updatedAt: at,
+  };
+  writeJson(path.join(root, 'proposal.json'), proposal);
+  log.info('skill creation proposal evaluated', { userId, skillId: input.skillId, proposalId, status: proposal.status });
+  return { proposalId, status: stagedOk ? 'staged' : 'rejected', reasons, ...(stagedOk ? { stagedDir } : {}) };
+}
+
+/** Convenience for KSTAR/PPT seeds; exposes the same package builder. */
+export function buildCreationFiles(input: Parameters<typeof buildSkillPackageFiles>[0]): SkillPackageFile[] {
+  return buildSkillPackageFiles(input);
 }
 
 export function readSkillEvolutionProposal(userId: string, skillId: string, proposalId: string): SkillEvolutionProposal | null {
@@ -308,7 +392,7 @@ export async function confirmSkillEvolution(
     const confirm = options.confirm ?? confirmCognitionManagement;
     interactionId = await confirm(host, [
       `技能：${skillId}`,
-      `补丁：${proposal.patch.file}`,
+      `补丁：${proposal.mode === 'create' ? '新技能包' : proposal.patch?.file || ''}`,
       `理由：${proposal.rationale}`,
       '确认后仍只进入 staged 灰度，不覆盖生产正文。',
     ].join('\n'), 'cognition.create.confirm_title');
@@ -353,14 +437,15 @@ export async function promoteConfirmedSkillEvolution(
   }
   const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
   if (!proposal || proposal.status !== 'confirmed') return { promoted: false, reason: 'proposal is not confirmed' };
-  if (!isSelfBuiltSkillForUser(userId, skillId)) return { promoted: false, reason: 'only self-built skills may evolve' };
+  const isCreate = proposal.mode === 'create';
+  if (!isCreate && !isSelfBuiltSkillForUser(userId, skillId)) return { promoted: false, reason: 'only self-built skills may evolve' };
   const root = path.join(evolutionRoot(userId, skillId), proposalId);
   const confirmedDir = path.join(root, 'confirmed');
   const confirmation = readJson<{ promotionCeiling?: string }>(path.join(root, 'confirmation.json'));
   if (!confirmation || confirmation.promotionCeiling !== 'staged' || !fs.existsSync(confirmedDir)) {
     return { promoted: false, reason: 'confirmation record missing' };
   }
-  const quality = validateSkillDir(confirmedDir);
+  const quality = isCreate ? validateMaterializedSkillPackage(confirmedDir) : validateSkillDir(confirmedDir);
   if (!quality.ok) return { promoted: false, reason: 'structure re-verification failed' };
   const scan = options.scan ?? defaultScan;
   const security = await scan(confirmedDir);
@@ -369,28 +454,62 @@ export async function promoteConfirmedSkillEvolution(
     userId, skillId, dir: confirmedDir,
     ...(options.evalModel ? { runModel: options.evalModel } : {}),
   });
-  const file = proposal.patch.file;
-  const source = path.join(confirmedDir, file);
-  if (!fs.existsSync(source)) return { promoted: false, reason: 'promoted file missing' };
-  const target = path.join(customSkillDir(userId, skillId), file);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.copyFileSync(source, target);
-  writeJson(path.join(root, 'promotion.json'), {
-    version: SKILL_EVOLUTION_VERSION,
-    proposalId,
-    file,
-    eval: evalResult,
-    acknowledgedAt: acknowledgement.acknowledgedAt,
-    promotedAt: new Date().toISOString(),
-  });
-  const updated: SkillEvolutionProposal = {
-    ...proposal, eval: evalResult, status: 'promoted', updatedAt: new Date().toISOString(),
-  };
-  writeJson(path.join(root, 'proposal.json'), updated);
-  const { invalidateSkills } = await import('../../model/core-agent/skill-registry');
-  await invalidateSkills();
-  log.info('skill evolution promoted to live', { userId, skillId, proposalId, file });
-  return { promoted: true };
+  try {
+    const snapshot = await captureSkillTree(confirmedDir);
+    if (isCreate) {
+      assertCustomSkillIdAvailableForUser(userId, skillId);
+      const result = await applySkillTreeVersion({
+        userId, skillId, files: snapshot.files, operation: 'install',
+        source: { kind: 'skill_evolution', proposalId },
+        extraMetadata: { cognition_owned: true, cognition_source: 'formed' },
+        note: `Create skill ${skillId} (proposal ${proposalId})`,
+      });
+      writeJson(path.join(root, 'promotion.json'), {
+        schemaVersion: SKILL_EVOLUTION_VERSION, proposalId, file: 'SKILL.md',
+        version: result.record.version, revisionId: result.record.revisionId,
+        eval: evalResult, acknowledgedAt: acknowledgement.acknowledgedAt,
+        promotedAt: new Date().toISOString(), production_release_allowed: false,
+      });
+      const updated: SkillEvolutionProposal = {
+        ...proposal, eval: evalResult, status: 'promoted', promotionMode: 'human',
+        promotedVersion: result.record.version, promotedRevisionId: result.record.revisionId,
+        updatedAt: new Date().toISOString(),
+      };
+      writeJson(path.join(root, 'proposal.json'), updated);
+      const { invalidateSkills } = await import('../../model/core-agent/skill-registry');
+      await invalidateSkills();
+      return { promoted: true };
+    }
+    const liveSkill = await getCustomSkillForUser(userId, skillId);
+    if (!liveSkill?.dir) return { promoted: false, reason: 'skill is not installed' };
+    const live = await captureSkillTree(liveSkill.dir);
+    const envelope = await readSkillVersionEnvelope(userId, skillId);
+    const result = await applySkillTreeVersion({
+      userId, skillId, files: snapshot.files, operation: 'evolution',
+      source: { kind: 'manual_edit' },
+      expectedManifestHash: live.manifestHash,
+      expectedCurrentRevisionId: envelope.currentRevisionId,
+      note: `Human promotion ${proposalId}`,
+    });
+    writeJson(path.join(root, 'promotion.json'), {
+      schemaVersion: SKILL_EVOLUTION_VERSION, proposalId, file: proposal.patch?.file || 'SKILL.md',
+      version: result.record.version, revisionId: result.record.revisionId,
+      eval: evalResult, acknowledgedAt: acknowledgement.acknowledgedAt,
+      promotedAt: new Date().toISOString(), production_release_allowed: false,
+    });
+    const updated: SkillEvolutionProposal = {
+      ...proposal, eval: evalResult, status: 'promoted', promotionMode: 'human',
+      promotedVersion: result.record.version, promotedRevisionId: result.record.revisionId,
+      updatedAt: new Date().toISOString(),
+    };
+    writeJson(path.join(root, 'proposal.json'), updated);
+    const { invalidateSkills } = await import('../../model/core-agent/skill-registry');
+    await invalidateSkills();
+    log.info('skill evolution promoted to live', { userId, skillId, proposalId, version: result.record.version });
+    return { promoted: true };
+  } catch (error) {
+    return { promoted: false, reason: (error as Error).message };
+  }
 }
 
 export interface KstarSkillPromotionInput {
@@ -426,6 +545,55 @@ export async function promoteSkillEvolutionForKstar(
   if (!proposal || proposal.status !== 'staged' || !proposal.stagedDir) {
     return { promoted: false, reason: 'proposal is not staged' };
   }
+  if (proposal.mode === 'create') {
+    const structure = validateMaterializedSkillPackage(proposal.stagedDir);
+    if (!structure.ok) return { promoted: false, reason: 'structure verification failed' };
+    const scan = options.scan ?? defaultScan;
+    const security = await scan(proposal.stagedDir);
+    if (security.blocked) return { promoted: false, reason: 'security verification blocked' };
+    const evalResult = await runSkillEvals({
+      userId, skillId, dir: proposal.stagedDir,
+      ...(options.evalModel ? { runModel: options.evalModel } : {}),
+    });
+    if (evalResult.status !== 'passed') {
+      writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), {
+        ...proposal, eval: evalResult, updatedAt: new Date().toISOString(),
+      });
+      return { promoted: false, reason: `eval_not_passed:${evalResult.status}` };
+    }
+    try {
+      assertCustomSkillIdAvailableForUser(userId, skillId);
+      const staged = await captureSkillTree(proposal.stagedDir);
+      const result = await applySkillTreeVersion({
+        userId, skillId, files: staged.files, operation: 'install',
+        source: { kind: 'skill_evolution', proposalId, cardId: input.cardId, reviewIds: [...input.reviewIds] },
+        extraMetadata: { cognition_owned: true, cognition_source: 'formed' },
+        note: `KSTAR create ${input.cardId}`,
+      });
+      writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'promotion.json'), {
+        schemaVersion: SKILL_EVOLUTION_VERSION, proposalId, cardId: input.cardId,
+        reviewIds: input.reviewIds, file: 'SKILL.md', version: result.record.version,
+        revisionId: result.record.revisionId, eval: evalResult,
+        promotedAt: new Date().toISOString(), production_release_allowed: false,
+      });
+      const updated: SkillEvolutionProposal = {
+        ...proposal, status: 'promoted', cardId: input.cardId, reviewIds: [...input.reviewIds],
+        promotedVersion: result.record.version, promotedRevisionId: result.record.revisionId,
+        promotionMode: 'kstar', eval: evalResult, updatedAt: new Date().toISOString(),
+      };
+      writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), updated);
+      await writeReviewDecision(userId, {
+        targetRef: `skill_evolution:${skillId}:${proposalId}`,
+        decisionType: 'accept', decision: 'create_skill_evolution', actor: 'system',
+        reason: `KSTAR skill creation card ${input.cardId}`,
+        modifiedContent: JSON.stringify({ version: result.record.version, revisionId: result.record.revisionId }),
+        idempotencyKey: `skill-creation-promote:${proposalId}:${result.record.revisionId}`,
+      }).catch(() => undefined);
+      return { promoted: true, version: result.record.version, revisionId: result.record.revisionId };
+    } catch (error) {
+      return { promoted: false, reason: (error as Error).message };
+    }
+  }
   if (!isSelfBuiltSkillForUser(userId, skillId)) return { promoted: false, reason: 'only self-built skills may evolve' };
   const quality = validateSkillDir(proposal.stagedDir);
   if (!quality.ok) return { promoted: false, reason: 'structure verification failed' };
@@ -450,6 +618,9 @@ export async function promoteSkillEvolutionForKstar(
   if (!liveSkill?.dir) return { promoted: false, reason: 'skill is not installed' };
   try {
     let live = await captureSkillTree(liveSkill.dir);
+    if (proposal.baseManifestHash && live.manifestHash !== proposal.baseManifestHash) {
+      return { promoted: false, reason: 'base_changed' };
+    }
     let envelope = await readSkillVersionEnvelope(userId, skillId);
     let current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId);
     if (!current || current.manifestHash !== live.manifestHash) {
@@ -487,7 +658,7 @@ export async function promoteSkillEvolutionForKstar(
       proposalId,
       cardId: input.cardId,
       reviewIds: input.reviewIds,
-      file: proposal.patch.file,
+      file: proposal.patch?.file || 'SKILL.md',
       version: result.record.version,
       revisionId: result.record.revisionId,
       baseRevisionId,
@@ -544,7 +715,43 @@ export async function rollbackSkillEvolutionForKstar(
 ): Promise<KstarSkillRollbackResult> {
   if (!safeId(userId) || !safeId(skillId) || !safeId(proposalId)) return { rolledBack: false, reason: 'invalid reference' };
   const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
-  if (!proposal || proposal.status !== 'promoted' || !proposal.baseRevisionId) {
+  if (!proposal || proposal.status !== 'promoted') {
+    return { rolledBack: false, reason: 'proposal is not a promoted evolution' };
+  }
+  if (proposal.mode === 'create') {
+    const liveSkill = await getCustomSkillForUser(userId, skillId);
+    if (!liveSkill?.dir) return { rolledBack: false, reason: 'skill is not installed' };
+    const envelope = await readSkillVersionEnvelope(userId, skillId);
+    if (!proposal.promotedRevisionId || envelope.currentRevisionId !== proposal.promotedRevisionId) {
+      return { rolledBack: false, reason: 'skill changed since creation' };
+    }
+    try {
+      await unmarkSkillCognitionForUser(userId, skillId);
+      const deleted = await deleteCustomSkillForUser(userId, skillId);
+      if (!deleted) return { rolledBack: false, reason: 'skill delete failed' };
+      const retired = await readSkillVersionEnvelope(userId, skillId);
+      retired.retirement = { at: new Date().toISOString(), reason: reason.slice(0, 2_000), proposalId };
+      await writeSkillVersionEnvelope(userId, skillId, retired);
+      const root = path.join(evolutionRoot(userId, skillId), proposalId);
+      writeJson(path.join(root, 'rollback.json'), {
+        schemaVersion: SKILL_EVOLUTION_VERSION, proposalId, cardId: proposal.cardId,
+        restoredFromVersion: proposal.promotedRevisionId, version: proposal.promotedVersion,
+        reason: reason.slice(0, 2_000), rolledBackAt: new Date().toISOString(),
+      });
+      const updated: SkillEvolutionProposal = { ...proposal, status: 'rolled_back', updatedAt: new Date().toISOString() };
+      writeJson(path.join(root, 'proposal.json'), updated);
+      await writeReviewDecision(userId, {
+        targetRef: `skill_evolution:${skillId}:${proposalId}`,
+        decisionType: 'reject', decision: 'rollback_skill_creation', actor: 'system',
+        reason: reason.slice(0, 2_000),
+        idempotencyKey: `skill-creation-rollback:${proposalId}:${proposal.promotedRevisionId}`,
+      }).catch(() => undefined);
+      return { rolledBack: true, version: proposal.promotedVersion };
+    } catch (error) {
+      return { rolledBack: false, reason: (error as Error).message };
+    }
+  }
+  if (!proposal.baseRevisionId) {
     return { rolledBack: false, reason: 'proposal is not a promoted evolution' };
   }
   const liveSkill = await getCustomSkillForUser(userId, skillId);
