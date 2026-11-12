@@ -11,7 +11,6 @@ import { bindOldContentPlan, oldContentPlanProjection, readOldContentPlan } from
 import { isDeepStrictEqual } from 'node:util';
 import { bindOntologyFormationPlan, normalizeOntologyFormationPlan, withOntologyFormationPromotion, withOntologyOnlyFormation, type OntologyFormationPlan } from './ontology-formation';
 import { withRecallAutoApprovalLock } from './capture-settings';
-import { evaluateNightlyAutomaticApproval, NightlyAutomaticApprovalHeldError, requireNightlyAutomaticApproval } from './nightly-automatic-approval';
 import { requireContentCategory, readContentCategory, type CognitionContentCategory, type StoredCognitionContentCategory } from './content-category';
 import type { AutomaticCandidateReview } from './automatic-review-history';
 import { CaptureFormationSourceUnavailableError, normalizeCaptureProvenance, verifyCaptureProvenanceForWrite, type RecallCaptureProvenance } from './capture-provenance';
@@ -535,12 +534,7 @@ export async function confirmRecallOntologyCandidate(userId: string, candidateId
       withRecallAutoApprovalLock(userId, () => confirmRecallOntologyCandidateWithGrant(userId, candidateId, options)));
   }
   if (options.actor === 'system') {
-    const candidate = await readRecallCandidate(userId, candidateId);
-    if (candidate.status === 'integrated' && candidate.ontologyHandoff) return { candidate, ontologyHandoff: candidate.ontologyHandoff };
-    const review = await evaluateNightlyAutomaticApproval(userId, candidate, { signal: options.signal });
-    if (!review.eligible) throw new NightlyAutomaticApprovalHeldError(review.reasons);
-    return withCognitionCommitLifetime(userId, options.signal, () =>
-      withRecallAutoApprovalLock(userId, () => confirmRecallOntologyCandidateWithGrant(userId, candidateId, options)));
+    throw new Error('automatic ontology confirmation is retired; use KSTAR evolution');
   }
   return confirmRecallOntologyCandidateWithGrant(userId, candidateId, options);
 }
@@ -567,7 +561,7 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
       if (Date.parse(candidate.expiresAt) <= Date.now()) throw new Error('candidate expired');
       if (candidate.uncertainty?.trim()) throw recallCandidateError('ontology_meaning_unresolved', 'ontology proposal has unresolved meaning');
       if (candidate.risk === 'high' && !options.riskAcknowledged) throw new Error('high-risk ontology changes require individual acknowledgment');
-      const automaticReview = options.actor === 'system' && !options.kstar ? await requireNightlyAutomaticApproval(userId, candidate) : undefined;
+      const automaticReview = undefined;
       assertCognitionCommitActive(userId);
       const decision = await writeReviewDecision(userId, { targetRef: `recall_candidate:${candidate.id}`, decisionType: 'modify',
         decision: 'integrate_to_ontology', antecedentRef: candidate.id, scope: candidate.suggestedScope,
@@ -3312,16 +3306,7 @@ export async function promoteRecallCandidate(
     }
   }
   if (options.actor === 'system') {
-    // Repair an existing commit without granting new work or spending model
-    // calls after opt-out. Fresh semantic assessment happens before the grant
-    // lock; the locked write path accepts only its unchanged proof.
-    const recovered = await recoverRecallCandidatePromotion(userId, candidateId);
-    if (recovered) return recovered;
-    const candidate = await readRecallCandidate(userId, candidateId);
-    const review = await evaluateNightlyAutomaticApproval(userId, candidate, { signal: options.signal });
-    if (!review.eligible) throw new NightlyAutomaticApprovalHeldError(review.reasons);
-    return withCognitionCommitLifetime(userId, options.signal, () =>
-      withRecallAutoApprovalLock(userId, () => promoteRecallCandidateWithGrant(userId, candidateId, options)));
+    throw new Error('automatic asset promotion is retired; use KSTAR evolution');
   }
   return promoteRecallCandidateWithGrant(userId, candidateId, options);
 }
@@ -3450,10 +3435,7 @@ async function promoteRecallCandidateWithGrant(
     throw error;
   }
   if (options.actor === 'system') {
-    if (options.forceCreateSimilar || options.confirmBaselineVersion || options.decisionType === 'modify'
-      || options.ontologyRefs || options.scopePolicy || options.causalRule || options.profileTarget
-      || Object.keys(optionSemantics).length || Object.keys(relationContract).length) throw new PromotionPausedError('automatic_confirmation_cannot_override_candidate');
-    await requireNightlyAutomaticApproval(userId, preflight);
+    throw new PromotionPausedError('automatic asset promotion is retired');
   }
   // 版本组防分裂闸门：用户确认 create 候选时若与现有资产语义
   // 高度相似，先问一句（专用错误码）——前端提示"新条目还是改为更新"，确认
@@ -3546,7 +3528,7 @@ async function promoteRecallCandidateWithGrant(
       preferredTitle: preflight.summary || '',
       statement: plannedCreateStatement,
       type: preflight.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
+        reviewedTitle: (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
     })
     : undefined;
   let plannedUpdate: { statement: string; title: string } | undefined;
@@ -3558,7 +3540,7 @@ async function promoteRecallCandidateWithGrant(
         preferredTitle: preflight.summary || '',
         statement: plannedUpdateStatement,
         type: preflight.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
+        reviewedTitle: (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
       }),
     };
   }
@@ -3679,7 +3661,7 @@ async function promoteRecallCandidateWithGrant(
     if (candidate.status === 'confirmed') throw new Error('confirmed candidate has no recoverable committed asset');
     assertPromotionContentWithinContract(candidate);
     await verifyCandidateFormationForPromotion(userId, candidate);
-    const automaticReview = options.actor === 'system' ? await requireNightlyAutomaticApproval(userId, candidate) : undefined;
+    const automaticReview = undefined;
     assertCandidateNotInOntologyHandoff(candidate);
     if (isTerminalCandidate(candidate.status)) {
       throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'recall candidate is terminal', candidate.status);

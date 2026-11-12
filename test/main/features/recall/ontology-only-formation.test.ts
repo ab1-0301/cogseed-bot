@@ -160,15 +160,6 @@ describe('independent ontology proposals use the canonical formation chain', () 
     expect(JSON.parse(after.content).rules.some(row => row.source.recordId === 'required-report')).toBe(false);
     const comparisonAfter = await f.formation.buildSourceQualifiedOntologyFormationContext(user, f.ontology.readOntologyDocument(user), { queryText: '报告风险' });
     expect(comparisonAfter.records.some(row => row.id === 'required-report')).toBe(false);
-    const comparison = await import('../../../../src/main/features/recall/ontology-automatic-comparison');
-    const similarity = await import('../../../../src/main/features/recall/similarity');
-    const embedding = vi.spyOn(similarity, 'embedForDedup');
-    const replacementPlan = f.formation.parseOntologyFormationProposal(f.ontology.readOntologyDocument(user), 'replacement-rule',
-      { reason: 'Synthetic separate rule', evidence: ['m1'], actions: [create('replacement-rule', { ...rule, name: '另一个来源规则' })] },
-      f.candidate.judgment, undefined, 'ontology')!;
-    expect(await comparison.independentOntologyComparisonReasons(user, { ...candidate, ontologyFormation: replacementPlan })).toEqual([]);
-    expect(embedding).not.toHaveBeenCalled();
-    embedding.mockRestore();
     expect(await guard.checkOntologyMarkdownWrite(user, { operation: 'write_file', path: path.join(root, 'report.md'), content: '# 进展\n已完成。' }))
       .toMatchObject({ allowed: true });
   });
