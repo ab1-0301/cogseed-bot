@@ -10273,7 +10273,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 4px 4px 4px;
+  margin: 0 4px 2px 4px;
   line-height: 1.4;
 }
 .chat-msg-avatar-slot { display: inline-flex; flex-shrink: 0; }

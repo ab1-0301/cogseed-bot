@@ -8,7 +8,7 @@
      不显式占满宽度的话，流宽会被超长的 nowrap 行撑到容器之外
      （真机：命令横穿整个窗口）。width:100% 让行内省略在消息宽度内生效。 */
   width: 100%;
-  margin: 2px 0 6px;
+  margin: 2px 0 2px;
   display: flex;
   flex-direction: column;
   font-size: var(--font-size-3);
@@ -37,6 +37,10 @@
 .cs-flow.cs-compact .cs-flow-body > .cs-row:not([data-cs-live="1"]) { display: none; }
 /* 并行工具组在紧凑态同样收起；组内工具行不是 body 的直接子元素。 */
 .cs-flow.cs-compact .cs-flow-body > .cs-tool-group { display: none; }
+/* 紧凑且没有正在流式的过程行时，整个流壳不可见：不再为空白保留上下间距。 */
+.cs-flow.cs-compact:not(:has([data-cs-live="1"])) { margin: 0; }
+/* 整块收起（data-cs-collapsed=1）同样没有可见内容，不占间距。 */
+.cs-flow[data-cs-collapsed="1"] { margin: 0; }
 /* 同一批模型输出里的并行工具：一行内并列，不另起缩进块/标题行，
    避免把并行关系画成“先读后列”的层级结构。 */
 .cs-tool-group {
