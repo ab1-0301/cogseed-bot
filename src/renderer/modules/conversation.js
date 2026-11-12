@@ -11029,6 +11029,7 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
           actorName: String(message.from || message._from || message.actor || ''),
           turnId: message.turn_id || (message._msg_id ? `m:${message._msg_id}` : undefined),
           expanded,
+          metrics: message.metrics,
         })) {
       // 面板已重建，跳过老 details 渲染。
     } else {

@@ -1289,6 +1289,33 @@ describe('chat-stream module', () => {
     expect(flows).toHaveLength(1);
   });
 
+  it('历史重放没有 turn.completed 时用消息 metrics 显示整轮耗时', () => {
+    const render = g.window.chatStreamRenderPersisted as (c: string, m: unknown, i: unknown, o?: unknown) => boolean;
+    const msgDiv = makeEl('div');
+    root.appendChild(msgDiv);
+    const t0 = 1700000000000;
+    const items = [
+      { type: 'chatItem', item: { type: 'chat.turn.started', turnId: 'mt1', cid: 'c-4', actorId: 'a', startedAt: new Date(t0).toISOString() } },
+      { type: 'chatItem', item: { type: 'chat.item', turnId: 'mt1', itemId: 'mt1:tool:1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'bash', argsSummary: 'ls' } } },
+    ];
+    expect(render('c-4', msgDiv, items, {
+      actorName: 'agent',
+      metrics: {
+        startedAt: t0,
+        firstTokenAt: t0 + 53_000,
+        completedAt: t0 + 61_000,
+        usage: { inputTokens: 4_948, outputTokens: 9_341, cacheReadTokens: 98_816 },
+        toolCalls: 1,
+      },
+    })).toBe(true);
+    const flow = msgDiv.children.find((c) => (c.dataset as Record<string, string>).csTurn === 'mt1')!;
+    expect(flow).toBeTruthy();
+    const elapsed = flow.querySelector('.cs-badge-elapsed')!;
+    expect(elapsed).toBeTruthy();
+    expect(elapsed.textContent).toContain('整轮');
+    expect(elapsed.textContent).toContain('1 分 1 秒');
+  });
+
   it('同消息头多回合：新徽章收编旧徽章（移入各自流体并折叠），消息头只留一枚', () => {
     const handle = g.window.chatStreamHandleEvent as (c: string, m: unknown, e: unknown) => void;
     const msgDiv = makeEl('div');

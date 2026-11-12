@@ -1701,6 +1701,20 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
           if (Number.isFinite(d)) lastDurMs = d;
         }
       }
+      // 老/新历史条目都可能只落 process、不带 turn.completed；消息自己的
+      // metrics 就是权威时长来源（usage 行也用它）。只补时长，不伪造状态。
+      const messageMetrics = opts && opts.metrics;
+      if (messageMetrics && typeof messageMetrics === 'object') {
+        if (!Number.isFinite(startedAtMs) && Number.isFinite(messageMetrics.startedAt)) {
+          startedAtMs = messageMetrics.startedAt;
+        }
+        if (!Number.isFinite(endedAtMs) && Number.isFinite(messageMetrics.completedAt)) {
+          endedAtMs = messageMetrics.completedAt;
+        }
+        if (!Number.isFinite(lastDurMs) && Number.isFinite(messageMetrics.startedAt) && Number.isFinite(messageMetrics.completedAt)) {
+          lastDurMs = Math.max(0, messageMetrics.completedAt - messageMetrics.startedAt);
+        }
+      }
       if (!turnId) turnId = (opts && opts.turnId) || '';
       if (!turnId) turnId = (msgDiv.dataset && msgDiv.dataset.msgId) || ('hist-' + Date.now());
       const replayKey = _csPanelKey(cid, turnId);
