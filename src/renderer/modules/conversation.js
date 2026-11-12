@@ -10449,12 +10449,6 @@ function _refreshSessionStats() {
   if (f.cacheHitText) segs.push({ k: t('chat.stats.cacheK'), v: f.cacheHitText });
   // 上下文段独立加框突出（2026-09-11 需求）：总窗口 + 占用量一眼可辨。
   if (f.ctxText) segs.push({ k: t('chat.stats.ctxK'), v: f.ctxText, hot: f.ctxHot, cls: 'ctx' });
-  segs.push({
-    k: t('chat.stats.tokK'),
-    v: f.cacheReadText
-      ? t('chat.stats.tokVCache', { i: f.inFreshText, c: f.cacheReadText, h: f.cacheHitText, o: f.outText })
-      : t('chat.stats.tokV', { i: f.inText, o: f.outText }),
-  });
   if (f.costText) segs.push({ v: t('chat.stats.cost', { c: f.costText }) });
   box.innerHTML = '';
   box.hidden = false;

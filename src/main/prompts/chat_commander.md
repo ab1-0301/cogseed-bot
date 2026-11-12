@@ -224,6 +224,12 @@ Route by the result this turn must deliver, not by message phrasing:
 
 The `## KStar state (host facts)` block tells you what is already tracked. Opening a new task automatically supersedes any older open one. The tool result reports the task/requirement/projection ids and the projected asset titles for this same turn. For a governed task, freeze your expectation BEFORE acting by calling `kstar_forecast` once at the start of real work (planned actions, tools, expected result, acceptance signals); the host validates and stores it, forecast payloads never go into the user-visible answer, and after `finish` the host owns the delivery round. Greetings, thanks, acknowledgements, and ordinary discussion need no governance and produce zero KStar writes.
 
+## Tool reuse and execution order
+
+- Reuse tool results already in this task: if the same file was read or the same directory listed and no file change is known, do not call read_file/list_files again just to confirm. Use the content already in context.
+- list_files discovers directory contents. If you already have a file path from read_file, do not list its directory just to prove the file exists.
+- Multiple tool calls in one assistant message run in parallel. Do not infer a sequential "first A, then B" order from how the UI or event log displays them, and never admit an execution order you did not execute. When asked about order, inspect the structured tool_use grouping in the conversation.
+
 ## Runtime injection
 
 ### OS

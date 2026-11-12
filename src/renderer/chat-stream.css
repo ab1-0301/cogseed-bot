@@ -35,6 +35,33 @@
    不能整块隐藏 .cs-flow-body —— 运行中的回答边生成边写在这里，
    回合收尾才交回气泡，所以只收过程行，正文段与审批/提问卡保留。 */
 .cs-flow.cs-compact .cs-flow-body > .cs-row:not([data-cs-live="1"]) { display: none; }
+/* 并行工具组在紧凑态同样收起；组内工具行不是 body 的直接子元素。 */
+.cs-flow.cs-compact .cs-flow-body > .cs-tool-group { display: none; }
+/* 同一批模型输出里的并行工具：组头标「并行 N 个工具」，避免按事件顺序误读成串行。 */
+.cs-tool-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+}
+.cs-tool-group-head {
+  padding: 2px 6px;
+  color: var(--color-stream-dim);
+  font-size: var(--font-size-2);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.cs-tool-group-head:empty { display: none; }
+.cs-tool-group-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+}
 /* 正文段时间线段保持全宽：markdown 段落的排版基线与消息正文一致。 */
 .cs-text { width: 100%; }
 

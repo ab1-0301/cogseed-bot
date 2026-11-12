@@ -178,6 +178,21 @@ function _csFmtTaskDur(ms) {
   return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
 }
 
+/** 整轮耗时独立成段：思考行的「持续了 N 秒」只是某一段思考，不是整轮。
+ *  历史/实时都可由 turn.completed 的 durationMs 补齐（无 t0 也不编造）。 */
+function _csSetFlowDuration(flow, durationMs) {
+  const badge = flow && flow._csBadge;
+  const ms = Number(durationMs);
+  if (!badge || !Number.isFinite(ms) || ms < 0) return;
+  let elapsed = badge.querySelector('.cs-badge-elapsed');
+  if (!elapsed) {
+    elapsed = document.createElement('span');
+    elapsed.className = 'cs-badge-elapsed';
+    badge.appendChild(elapsed);
+  }
+  elapsed.textContent = `整轮 ${_csFmtTaskDur(ms)}`;
+}
+
 // ── 活动流骨架（每回合一个，无外框；计时/收起徽章挂消息头） ────────────────
 
 function _csStopTicker(flow) {
@@ -257,16 +272,13 @@ function _csUpgradeFlowForLive(flow, startedAtMs) {
   }
 }
 
-/** 活动流里的工具调用行数——徽章「N 次工具调用」的唯一口径。 */
+/** 活动流里的工具调用行数——徽章「N 次工具调用」的唯一口径。
+ *  工具行可能包在并行组里，按整棵过程树计数。 */
 function _csBadgeToolCount(flow) {
   const body = flow && flow.querySelector('.cs-flow-body');
-  let count = 0;
-  if (body && body.children) {
-    for (let i = 0; i < body.children.length; i += 1) {
-      if (String(body.children[i].className || '').includes('cs-toolExecution')) count += 1;
-    }
-  }
-  return count;
+  return body && typeof body.querySelectorAll === 'function'
+    ? body.querySelectorAll('.cs-toolExecution').length
+    : 0;
 }
 
 /** 工具数与状态拆开展示（交互设计 2026-09-08：「已完成 4个工具」混杂不清，
@@ -607,7 +619,7 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
       const localAnchor = flow._csLocalSendMs;
       const effT0 = Number.isFinite(localAnchor) && localAnchor > 0 ? localAnchor : t0;
       const end = Number(endedAtMs) || Date.now();
-      elapsed.textContent = effT0 ? _csFmtTaskDur(Math.max(0, end - effT0)) : '';
+      elapsed.textContent = effT0 ? `整轮 ${_csFmtTaskDur(Math.max(0, end - effT0))}` : '';
     }
   }
   if (status !== 'completed') {
@@ -667,7 +679,7 @@ function _csMarkHandedOff(flow) {
     const elapsed = badge.querySelector('.cs-badge-elapsed');
     const t0 = Number(flow.dataset.csT0);
     if (elapsed && Number.isFinite(t0) && t0 > 0) {
-      elapsed.textContent = _csFmtTaskDur(Math.max(0, Date.now() - t0));
+      elapsed.textContent = `整轮 ${_csFmtTaskDur(Math.max(0, Date.now() - t0))}`;
     }
   }
   // 收成摘要行：主 Agent 的移交过程不占版面，只有真正在跑的 actor 是活动元素。
@@ -712,14 +724,64 @@ window.chatStreamYieldFloor = function chatStreamYieldFloor(cid, floorActorId) {
 
 // ── 行渲染（无边框：一行一动作） ──────────────────────────────────────────
 
+function _csActiveToolGroup(body) {
+  const group = body && body._csActiveToolGroup;
+  if (!group || group.parentNode !== body || group.dataset.csToolGroupOpen !== '1') return null;
+  return group;
+}
+
+/** 非工具条目（思考/正文/文件变更/usage）一到，工具组就结束：
+ *  下一批工具必须另起一组，不能跨模型步合并。 */
+function _csCloseToolGroup(body) {
+  const group = body && body._csActiveToolGroup;
+  if (!group) return;
+  group.dataset.csToolGroupOpen = '0';
+  body._csActiveToolGroup = null;
+}
+
+/** 组头只在一批里出现多个工具时显示「并行 N 个工具」；单工具保持原样。
+ *  所有工具都结束后关闭本组，之后开始的工具另起一组。 */
+function _csRefreshToolGroup(group) {
+  if (!group) return;
+  const rows = group.querySelectorAll('.cs-toolExecution');
+  const head = group.querySelector('.cs-tool-group-head');
+  if (head) head.textContent = rows.length > 1 ? `并行 ${rows.length} 个工具` : '';
+  const active = rows.some((row) => row.dataset.csToolStatus !== 'completed' && row.dataset.csToolStatus !== 'failed');
+  if (!active) {
+    group.dataset.csToolGroupOpen = '0';
+    const body = group.parentNode;
+    if (body && body._csActiveToolGroup === group) body._csActiveToolGroup = null;
+  }
+}
+
 function _csEnsureItemRow(body, itemId, kind) {
   let row = body.querySelector(`[data-cs-item="${CSS.escape(itemId)}"]`);
   if (row) return row;
+  if (kind !== 'toolExecution') _csCloseToolGroup(body);
+  let host = body;
+  if (kind === 'toolExecution') {
+    let group = _csActiveToolGroup(body);
+    if (!group) {
+      group = document.createElement('div');
+      group.className = 'cs-tool-group';
+      group.dataset.csToolGroupOpen = '1';
+      const head = document.createElement('div');
+      head.className = 'cs-tool-group-head';
+      const rows = document.createElement('div');
+      rows.className = 'cs-tool-group-body';
+      group.appendChild(head);
+      group.appendChild(rows);
+      body.appendChild(group);
+      body._csActiveToolGroup = group;
+    }
+    host = group.querySelector('.cs-tool-group-body') || group;
+  }
   // cs-row 提供行布局基座（flex/间距/hover）；cs-{kind} 供测试与定制区分。
   row = document.createElement('div');
   row.className = `cs-row cs-item cs-${kind}`;
   row.dataset.csItem = itemId;
-  body.appendChild(row);
+  host.appendChild(row);
+  if (kind === 'toolExecution') _csRefreshToolGroup(host.parentNode);
   return row;
 }
 
@@ -807,6 +869,9 @@ function _csRenderToolRow(row, payload, status) {
       row.classList.toggle('cs-open');
     });
   }
+  row.dataset.csToolStatus = String(status || '');
+  const group = row.closest ? row.closest('.cs-tool-group') : null;
+  if (group) _csRefreshToolGroup(group);
 }
 
 function _csRenderDiffRow(row, payload) {
@@ -961,7 +1026,19 @@ function _csBuildThinkRow(row) {
 
   row.appendChild(line);
   row.appendChild(body);
-  return { line, dur, live, liveText, sweepText, body };
+  return { line, dur, verb, live, liveText, sweepText, body };
+}
+
+/** 多段思考按发生顺序标号；只有一段时保持「思考」。整轮耗时在徽章上，
+ *  避免把第一段思考的时长误读成整轮时长。 */
+function _csRefreshThinkLabels(body) {
+  const rows = body && typeof body.querySelectorAll === 'function'
+    ? body.querySelectorAll('.cs-row-think')
+    : [];
+  rows.forEach((row, index) => {
+    const verb = row._csThink && row._csThink.verb;
+    if (verb) verb.textContent = rows.length > 1 ? `思考 ${index + 1}` : '思考';
+  });
 }
 
 function _csRenderThinkRow(row) {
@@ -1062,6 +1139,7 @@ function _csAppendReasoning(body, text) {
   }
   row.dataset.csFull = (row.dataset.csFull || '') + clean;
   _csRenderThinkRow(row);
+  _csRefreshThinkLabels(body);
   return row;
 }
 
@@ -1296,6 +1374,8 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
     if (chatEvent.type === 'chat.item') {
       const { kind, status, itemId, payload, turnId } = chatEvent;
       const { flow, body } = _csEnsureFlow(cid, anchor, turnId);
+      // 工具组只覆盖同一批并行调用；任何非工具条目到达即结束本组。
+      if (kind !== 'toolExecution') _csCloseToolGroup(body);
       // 话权回到该 actor（它又开始产出）→ 撤掉「已移交」冻结，恢复运行态。
       const floorNow = String(streamOpts.floorActor || '');
       if (floorNow && floorNow === String((flow && flow.dataset.csActor) || '')) _csResumeFromHandoff(flow);
@@ -1377,10 +1457,12 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
     if (chatEvent.type === 'chat.turn.completed') {
       const flow = _csPanels.get(_csPanelKey(cid, chatEvent.turnId));
       if (flow) {
+        _csCloseToolGroup(flow.querySelector('.cs-flow-body') || flow);
         _csCloseThinkRow(flow.querySelector('.cs-flow-body') || flow, _csReplayDepth > 0);
         _csFinalizePanelText(flow);
         _csSetFlowState(flow, chatEvent.status, chatEvent.error,
           chatEvent.endedAt ? Date.parse(chatEvent.endedAt) : undefined);
+        if (Number.isFinite(chatEvent.durationMs)) _csSetFlowDuration(flow, chatEvent.durationMs);
       }
       return;
     }
