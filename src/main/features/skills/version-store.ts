@@ -57,6 +57,8 @@ export interface SkillVersionEnvelope {
   currentRevisionId?: string;
   records: SkillVersionRecord[];
   legacy?: boolean;
+  /** Create rollback keeps the ledger but records why the live package retired. */
+  retirement?: { at: string; reason: string; proposalId?: string };
 }
 
 export interface AppendFullSkillVersionInput {
