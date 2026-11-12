@@ -3,6 +3,7 @@ import { createLogger } from '../../logger';
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
 import { readKstarEpisode } from './episode-store';
 import { inferKstarReview, type KstarReviewInferenceResult } from './review-inference';
+import { collectTaskSkillUsage } from './skill-usage';
 import { readWorldModelForecast } from '../recall/world-model';
 import { readKstarRequirement, replaceKstarRequirement } from './requirement-store';
 import type { KstarOutcome } from './types';
@@ -101,8 +102,15 @@ async function prmFromCompletionEvidence(userId: string, requirement: KstarRequi
   const forecast = requirement.forecastId
     ? await readWorldModelForecast(userId, requirement.forecastId)
     : undefined;
+  const skillUsage = await collectTaskSkillUsage(userId, episode).catch(() => undefined);
   const inferred = await inferKstarReview(userId, episode, {
     allowProvisionalEvidenceFallback: true,
+    requirement: {
+      goalText: requirement.goalText,
+      ...(requirement.rHat ? { rHat: requirement.rHat } : {}),
+      ...(requirement.completionEvidence ? { completionEvidence: requirement.completionEvidence } : {}),
+    },
+    ...(skillUsage ? { skillUsage } : {}),
     ...(forecast ? {
       forecast: forecast.forecast,
       selectedAssetTypes: (forecast.input.k.abilityAssets || []).map((asset) => asset.type),
