@@ -43,6 +43,10 @@ function tokensFor(query: string): string[] {
   return [...tokens];
 }
 
+export function ontologySearchTokens(query: string): string[] {
+  return tokensFor(query);
+}
+
 /** Returns 0..1. Exact normalized containment wins; otherwise token coverage. */
 export function ontologySearchScore(values: Array<string | number | undefined>, query: string): number {
   const q = normalized(query);

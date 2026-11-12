@@ -9,6 +9,7 @@
 import type { AgentTool, ToolResult } from '#core-agent';
 import { executeKstarControl } from '../kstar/control-service';
 import { readContextProjection } from '../recall/context-projection';
+import { readTaskRuleDigest } from '../cognition/ontology/task-rule-digest';
 import { readConversationTaskState, recordKstarRoutingDecision } from '../kstar/requirement-store';
 import { readKstarTaskLifecycle } from '../kstar/lifecycle-adapter';
 import { readAbilityAsset } from '../recall/asset-service';
@@ -345,6 +346,14 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
             requirementId,
             ...(projectionId ? { projectionId } : {}),
           });
+          const ruleDigest = await readTaskRuleDigest(uid, {
+            goal,
+            receiptRunId: created.taskId,
+            context: {
+              ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+              taskText: goal,
+            },
+          }).catch(() => ({ rules: [], complete: false, errorCode: 'rule_digest_failed' }));
           const titles = await projectedAssetTitles(uid, projectionId);
           return {
             workPhase: true,
@@ -355,6 +364,12 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
               requirement_id: requirementId,
               ...(projectionId ? { projection_id: projectionId, projection_status: projectionStatus } : {}),
               ...(titles.length ? { projected_assets: titles } : {}),
+              ...(ruleDigest.rules.length ? { projected_rules: ruleDigest.rules } : {}),
+              ...(ruleDigest.rules.length ? { projected_rules_complete: ruleDigest.complete } : {}),
+              ...(ruleDigest.errorCode ? { projected_rules_error: ruleDigest.errorCode } : {}),
+              ...(ruleDigest.rules.length ? {
+                projected_rules_note: 'The rules above apply to this task now. Read their citation before planning; a rule match does not mean the rule was executed.',
+              } : {}),
               note: 'Task tracked. The projected assets apply from the next turn; titles above are for your awareness now. Before your first real action, call kstar_forecast once to freeze what you expect (actions, tools, expected result, acceptance signals) — the host compares the actual steps against it.',
             }),
           };
