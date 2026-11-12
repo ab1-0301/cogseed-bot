@@ -131,7 +131,7 @@ export interface KstarSkillUsageEntry {
   system: 'A.custom' | 'A.platform' | 'B';
   invokedTurns: number;
   lastInvokedAt: string;
-  source: 'signal' | 'pin_fallback';
+  source: 'signal' | 'session_path' | 'pin_fallback';
 }
 
 export type KstarSkillUsage = Record<string, KstarSkillUsageEntry>;

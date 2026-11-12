@@ -108,7 +108,7 @@ function isSkillUsage(value: unknown): value is import('./types').KstarSkillUsag
         && ['A.custom', 'A.platform', 'B'].includes(String(row.system))
         && typeof row.invokedTurns === 'number' && Number.isFinite(row.invokedTurns) && row.invokedTurns >= 0
         && typeof row.lastInvokedAt === 'string'
-        && ['signal', 'pin_fallback'].includes(String(row.source));
+        && ['signal', 'session_path', 'pin_fallback'].includes(String(row.source));
     });
 }
 

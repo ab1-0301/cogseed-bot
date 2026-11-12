@@ -51,7 +51,7 @@ function reviewUsedSkillIds(
   const ids = targetId
     ? [targetId]
     : Object.values(usage || {})
-      .filter((entry) => entry.source === 'signal')
+      .filter((entry) => entry.source === 'signal' || entry.source === 'session_path')
       .map((entry) => entry.skillId);
   return [...new Set(ids)]
     .filter((skillId) => skillId && isSelfBuiltSkillForUser(userId, skillId))
