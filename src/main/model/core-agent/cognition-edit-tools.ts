@@ -4,7 +4,7 @@ import { editCognition, type CognitionEditHost, type CognitionEditInput } from '
 export function createCognitionEditTools(host: CognitionEditHost): AgentTool[] {
   return [{
     name: 'edit_cognition',
-    description: '按当前用户明确指令修改已有认知或本体。先用 cognition_ontology_query(recordId=正式ID) 看正文和版本；技能正文读对应 SKILL.md。本体在任务中直接保存，不弹确认；精确字段/唯一片段补丁也可直接保存；旧认知（偏好等）缺完整本人决定或 AI 改写时，主进程展示完整正文与条件并请用户确认一次。共享规则正文自动与拥有认知同次保存。单条编辑不创建新资产。operation=merge/split 时读取所有目标的在用全文与版本，用当前模型起草完整 outputs，附原文片段与本体去向；宿主展示整组结果，确认后新建结果并归档原条目。不恢复暂停，不扩大默认使用授权；明确本人确认的新版本在原范围内继续用于普通后续任务。operation=organize 用于整批整理：用户点名本体模块或明确要求整理时，先用 moduleId+kind 盘点范围，再提交同模块内的 update/archive/restore/merge 动作（合并必须单独一条）；organize 永远先给逐条差异、由用户一次确认后才作为一条命令落盘，返回 revision 收据和 undo 入口。operation=undo 用该回执撤销整批。mode=propose 只预览不保存。',
+    description: '按当前用户明确指令修改已有认知或本体。先查正文和版本（本体用 cognition_ontology_query，技能读 SKILL.md）。本体在任务中直接保存，不弹确认；精确字段/唯一片段补丁也可直接保存；旧认知缺完整本人决定或 AI 改写时，展示全文与条件并请用户确认一次。共享规则正文与拥有认知同次保存。单条编辑不创建新资产。operation=merge/split 读取全部目标的在用全文与版本，起草完整 outputs、原文片段与本体去向；确认后新建并归档原条目。不恢复暂停，不扩大默认使用授权。operation=organize 整批整理：用户点名模块或明确要求整理时，先按 moduleId+kind 盘点，再提交同模块内 update/archive/restore/merge（合并单独一条）；宿主先给逐条差异，一次确认后作为一条命令落盘，返回 revision 收据和 undo 入口。operation=undo 用回执撤销整批。mode=propose 只预览不保存。',
     inputSchema: { type: 'object', properties: {
       operation: { type: 'string', enum: ['merge', 'split', 'organize', 'undo'], description: 'merge/split：合并或拆分用户指定的认知，新建结果、原条目归档，整组预览确认，此时不用 target/fields，使用 sourceAssetIds/outputs/expectedVersions。organize：整批整理本体，使用 moduleId/organizeActions/expectedOntologyRevision。undo：按整理回执撤销，使用 commandId/expectedOntologyRevision。' },
       moduleId: { type: 'string', description: 'organize 的整理范围：此前盘点得到的正式本体模块 ID。省略时要求用户原话明确整理本体（全局范围）。' },

@@ -35,9 +35,21 @@ describe('cognition_ontology_query', () => {
       ...Array.from({ length: 31 }, (_, index) => action(`extra-weekly-rule-${index}`, { kind: 'rule', moduleId: 'project-module', name: `周报附加项${index}`, requirement: `附加检查${index}`, strength: 'suggestion', condition: { kind: 'task', field: 'purpose', equals: 'weekly_report' }, effect: { kind: 'note' }, exception: '' })),
     ] });
     const [tool] = createOntologyTools({ userId, turnId: 'turn-ontology-query-1', context: { projectId: 'project-a', taskText: '准备 CogSeed 周报' } });
-    const result = await tool.execute({ query: 'CogSeed', purpose: 'weekly_report', at: '2026-10-05' });
-    expect(result.isError).toBeUndefined();
-    const payload = JSON.parse(result.content) as { modules: Array<{ id: string }>; facts: Array<{ source: { recordId: string; version: number }; citation: string }>; rules: Array<{ source: { recordId: string }; strength: string; match: string; citation: string }>; conflicts: Array<{ key: string; values: string[]; state: string }>; conflictsComplete: boolean; uncertainFacts: unknown[]; readReceipt: { status: string; id?: string }; truncated: { rules: number }; usageReceiptPolicy: string; useBoundary: string };
+    const hint = await tool.execute({ query: 'CogSeed', purpose: 'weekly_report', at: '2026-10-05' });
+    expect(hint.isError).toBeUndefined();
+    expect(JSON.parse(hint.content)).toMatchObject({ contentState: 'requires_chunk_read',
+      managementRead: { mode: 'task', query: 'CogSeed', purpose: 'weekly_report', at: '2026-10-05', contentCursor: 0 } });
+    let chunkCursor: string | number | null = 0;
+    let chunkedText = '';
+    let firstReadReceipt: { status: string; id?: string } | undefined;
+    do {
+      const part = JSON.parse((await tool.execute({ query: 'CogSeed', purpose: 'weekly_report', at: '2026-10-05', contentCursor: chunkCursor })).content);
+      expect(part.contentRange.start).toBe(chunkedText.length);
+      firstReadReceipt ||= part.readReceipt;
+      chunkedText += part.content;
+      chunkCursor = part.nextContentCursor;
+    } while (chunkCursor);
+    const payload = JSON.parse(chunkedText) as { modules: Array<{ id: string }>; facts: Array<{ source: { recordId: string; version: number }; citation: string }>; rules: Array<{ source: { recordId: string }; strength: string; match: string; citation: string }>; conflicts: Array<{ key: string; values: string[]; state: string }>; conflictsComplete: boolean; uncertainFacts: unknown[]; truncated: { rules: number }; usageReceiptPolicy: string; useBoundary: string };
     expect(payload.modules.map(m => m.id)).toEqual(['project-module']);
     expect(payload.facts.some(f => f.source.recordId === 'owner-fact' && f.source.version === 1)).toBe(true);
     expect(payload.facts.find(f => f.source.recordId === 'owner-fact')?.citation).toBe('[[ontology:project-module/owner-fact@1]]');
@@ -51,7 +63,7 @@ describe('cognition_ontology_query', () => {
     // 不证明外部动作已执行或生效——这两句被删改时测试必须失败。
     expect(payload.usageReceiptPolicy).toContain('does not prove external action execution or effectiveness');
     expect(payload.useBoundary).toContain('A rule match does not mean rule execution');
-    expect(payload.readReceipt.status).toBe('recorded');
+    expect(firstReadReceipt?.status).toBe('recorded');
     const { listRecallJsonlRecords } = await import('../../../../src/main/features/recall/store');
     const receipts = await listRecallJsonlRecords(userId, 'ontology-query-receipts', 'events', 0);
     expect(receipts).toHaveLength(1);

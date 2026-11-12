@@ -93,17 +93,6 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
           ...(typeof input.taskKind === 'string' && input.taskKind ? { taskKind: input.taskKind } : {}),
           ...(typeof input.entityId === 'string' && input.entityId ? { entityId: input.entityId } : {}),
         });
-        let readReceiptId: string | undefined, readReceiptStatus: 'recorded' | 'unavailable' | 'no_turn_id' | 'no_result_refs' = 'no_turn_id';
-        if (options.turnId) {
-          try {
-            const receipt = await recordOntologyQueryReadReceipt(options.userId, options.turnId, result.readRefs);
-            readReceiptId = receipt?.id;
-            readReceiptStatus = receipt ? 'recorded' : 'no_result_refs';
-          } catch (error) {
-            readReceiptStatus = 'unavailable';
-            log.warn('ontology query read receipt failed', { userId: maskId(options.userId), turnId: maskId(options.turnId), error: logErrorRef(error as Error) });
-          }
-        }
         const excludedCount = result.scopeExcluded.ownerOnly.modules + result.scopeExcluded.ownerOnly.records
           + result.scopeExcluded.otherScope.modules + result.scopeExcluded.otherScope.records;
         const empty = !result.modules.length && !result.records.length && !result.facts.length
@@ -123,8 +112,7 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
           }
         }
         const { readRefs: _readRefs, ...semantic } = result;
-        const payload = { ...semantic,
-          readReceipt: { status: readReceiptStatus, ...(readReceiptId ? { id: readReceiptId } : {}) },
+        const basePayload = { ...semantic,
           ...(empty ? {
             emptyResult: true,
             emptyResultHint: excludedCount > 0
@@ -133,9 +121,10 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
           } : {}),
           ...(queryAttemptId ? { queryAttemptId } : {}),
           usageReceiptPolicy: ONTOLOGY_TASK_USAGE_RECEIPT_POLICY };
-        if (input.contentCursor === undefined && esticogseedToolResultTokens(JSON.stringify(payload)) > MANAGEMENT_PAGE_TOKENS) {
+        if (input.contentCursor === undefined && esticogseedToolResultTokens(JSON.stringify(basePayload)) > MANAGEMENT_PAGE_TOKENS) {
           // 超预算不再整包返回或让模型自己猜游标：给出可直接续读的分块入口，
-          // 每个分块仍会重跑同一查询与来源准入。
+          // 每个分块仍会重跑同一查询与来源准入。回执等正文真正下发时再记，
+          // 只给入口不算“读到”。
           return { content: JSON.stringify({ mode: 'task', query, contentState: 'requires_chunk_read',
             revision: result.revision,
             managementRead: { mode: 'task', query, contentCursor: 0, at,
@@ -143,9 +132,26 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
               ...(typeof input.purpose === 'string' && input.purpose ? { purpose: input.purpose } : {}),
               ...(typeof input.taskKind === 'string' && input.taskKind ? { taskKind: input.taskKind } : {}),
               ...(typeof input.entityId === 'string' && input.entityId ? { entityId: input.entityId } : {}) },
-            readReceipt: payload.readReceipt,
+            readReceipt: { status: options.turnId ? 'deferred_until_chunk' : 'no_turn_id' },
             useBoundary: t('cognition.read.use_boundary') }) };
         }
+        let readReceiptId: string | undefined;
+        let readReceiptStatus: 'recorded' | 'unavailable' | 'no_turn_id' | 'no_result_refs' | 'not_repeated' = 'no_turn_id';
+        const firstChunk = input.contentCursor === 0 || input.contentCursor === '0';
+        if (options.turnId && (input.contentCursor === undefined || firstChunk)) {
+          try {
+            const receipt = await recordOntologyQueryReadReceipt(options.userId, options.turnId, result.readRefs);
+            readReceiptId = receipt?.id;
+            readReceiptStatus = receipt ? 'recorded' : 'no_result_refs';
+          } catch (error) {
+            readReceiptStatus = 'unavailable';
+            log.warn('ontology query read receipt failed', { userId: maskId(options.userId), turnId: maskId(options.turnId), error: logErrorRef(error as Error) });
+          }
+        } else if (input.contentCursor !== undefined) {
+          readReceiptStatus = 'not_repeated';
+        }
+        const payload = { ...basePayload,
+          readReceipt: { status: readReceiptStatus, ...(readReceiptId ? { id: readReceiptId } : {}) } };
         if (input.contentCursor !== undefined) {
           // Keep the original task path and re-run all admission checks above
           // on EVERY chunk. A receipt is operational read bookkeeping, not
