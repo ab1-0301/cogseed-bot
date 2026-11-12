@@ -5,7 +5,7 @@
  * 先恢复到晋升前版本；否则再起草新的有界补丁。
  */
 import { createLogger } from '../../logger';
-import { isSelfBuiltSkillForUser } from '../skills';
+import { isSelfBuiltSkillForUser, readSkillCognitionMetaForUser } from '../skills';
 import {
   listSkillEvolutionProposals,
   readSkillEvolutionProposal,
@@ -37,19 +37,11 @@ export interface SkillEvolutionOptions {
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
 }
 
-async function invokedSelfBuiltSkills(userId: string, requirementId: string): Promise<string[]> {
-  const requirement = await readKstarRequirement(userId, requirementId);
-  if (!requirement?.conversationId) return [];
-  const { querySignals } = await import('../expert_signals');
-  const signals = await querySignals({
-    cid: requirement.conversationId,
-    types: ['skill_invoked'],
-    since: requirement.createdAt,
-    limit: 500,
-  }).catch(() => []);
-  return [...new Set(signals
-    .map((signal) => String((signal.delta as Record<string, unknown> | undefined)?.skill_id || ''))
-    .filter((skillId) => skillId && isSelfBuiltSkillForUser(userId, skillId)))];
+/** 复盘里记下的技能就是本次演进的范围；没记就不自动改技能。 */
+function reviewSkillIds(userId: string, pins: Record<string, string> | undefined): string[] {
+  return [...new Set(Object.keys(pins || {}))]
+    .filter((skillId) => skillId && isSelfBuiltSkillForUser(userId, skillId))
+    .filter((skillId) => readSkillCognitionMetaForUser(userId, skillId).cognitionOwned === true);
 }
 
 async function rollbackRegression(
@@ -91,8 +83,8 @@ export async function evolveSkillsFromReview(
 ): Promise<SkillEvolutionResult> {
   const requirement = await readKstarRequirement(userId, input.card.requirementId);
   if (!requirement) return { status: 'skipped', targets: [], reasons: ['requirement_unavailable'] };
-  const skillIds = options.invokedSkillIds ?? await invokedSelfBuiltSkills(userId, input.card.requirementId);
-  if (!skillIds.length) return { status: 'skipped', targets: [], reasons: ['no_self_built_skill_invoked'] };
+  const skillIds = options.invokedSkillIds ?? reviewSkillIds(userId, input.review.skillVersionPins);
+  if (!skillIds.length) return { status: 'skipped', targets: [], reasons: ['no_skill_version_pins'] };
 
   const regressions = await rollbackRegression(userId, skillIds, input.review);
   if (regressions.some((target) => target.status === 'rolled_back')) {

@@ -43,6 +43,8 @@ export interface SaveKstarReviewInput {
   /** 预测知识声明与读取回执的核对结果；留档供审计与后续归因。 */
   knowledgeAudit?: import('./knowledge-audit').KstarKnowledgeAudit;
   attributionDetails?: unknown;
+  /** 这次任务实际用过的认知技能与版本；旧调用可省略。 */
+  skillVersionPins?: unknown;
   evidenceRefs: unknown[];
 }
 
@@ -74,6 +76,21 @@ function validateConfidence(value: number): number {
     throw new Error('invalid kstar review confidence');
   }
   return value;
+}
+
+function isSkillVersionPins(value: unknown): value is Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const entries = Object.entries(value as Record<string, unknown>);
+  return entries.length <= 50
+    && entries.every(([skillId, version]) => skillId.length > 0
+      && typeof version === 'string' && version.trim().length > 0);
+}
+
+function normalizeSkillVersionPins(value: unknown): Record<string, string> | undefined {
+  if (value === undefined) return undefined;
+  if (!isSkillVersionPins(value)) throw new Error('invalid kstar skill version pins');
+  const entries = Object.entries(value).map(([skillId, version]) => [skillId, version.trim()] as const);
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 export function createInitialKstarReview(episode: KstarEpisodeRecord): KstarReviewRecord {
@@ -145,6 +162,10 @@ export async function saveKstarReview(
     ...(input.knowledgeAudit !== undefined
       ? { knowledgeAudit: validateKnowledgeAudit(input.knowledgeAudit) }
       : {}),
+    ...(() => {
+      const skillVersionPins = normalizeSkillVersionPins(input.skillVersionPins);
+      return skillVersionPins ? { skillVersionPins } : {};
+    })(),
     evidenceRefs: normalizeCognitionSourceRefs(input.evidenceRefs),
     ...(input.attributionDetails !== undefined
       ? { attributionDetails: normalizeKstarAttributionDetails(input.attributionDetails, episode.evidenceRefs) }
@@ -186,15 +207,18 @@ function validateStoredReview(
     (raw.confirmedAt !== undefined && typeof raw.confirmedAt !== 'string') ||
     (raw.lesson !== undefined && typeof raw.lesson !== 'string') ||
     (raw.knowledgeAudit !== undefined && !isKstarKnowledgeAudit(raw.knowledgeAudit)) ||
+    (raw.skillVersionPins !== undefined && !isSkillVersionPins(raw.skillVersionPins)) ||
     !Number.isFinite(raw.confidence) || raw.confidence < 0 || raw.confidence > 1 ||
     !Array.isArray(raw.evidenceRefs) || typeof raw.createdAt !== 'string' || typeof raw.updatedAt !== 'string'
   ) throw new Error('malformed kstar review');
   const attributionDetails = raw.attributionDetails === undefined
     ? undefined
     : normalizeKstarAttributionDetails(raw.attributionDetails, episodeEvidenceRefs || raw.evidenceRefs);
+  const skillVersionPins = normalizeSkillVersionPins(raw.skillVersionPins);
   return {
     ...raw,
     ...(attributionDetails !== undefined ? { attributionDetails } : {}),
+    ...(skillVersionPins ? { skillVersionPins } : {}),
   } as KstarReviewRecord;
 }
 

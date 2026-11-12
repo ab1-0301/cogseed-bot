@@ -26,14 +26,18 @@ afterEach(() => {
 
 const okScan = async () => ({ blocked: false, detail: 'pass' });
 
-function seedSkill(): string {
-  const dir = path.join(tmp, UID, 'cloud', 'skills', 'alpha-skill');
+function seedSkillWithId(skillId: string): string {
+  const dir = path.join(tmp, UID, 'cloud', 'skills', skillId);
   fs.mkdirSync(path.join(dir, 'references'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'evals'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: "alpha-skill"\ndescription: "alpha"\n---\n\n# Alpha\n\n原始正文。\n');
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: "${skillId}"\ndescription: "${skillId}"\n---\n\n# ${skillId}\n\n原始正文。\n`);
   fs.writeFileSync(path.join(dir, 'references', 'notes.md'), '# Notes\n');
   fs.writeFileSync(path.join(dir, 'evals', 'evals.json'), JSON.stringify({ cases: [{ input: 'a', expect: 'b' }] }));
   return dir;
+}
+
+function seedSkill(): string {
+  return seedSkillWithId('alpha-skill');
 }
 
 async function seedRequirement(cid: string) {
@@ -122,6 +126,7 @@ describe('KSTAR skill evolution', () => {
       needsConfirmation: true,
       reviewState: 'needs_confirmation',
       reviewStatus: 'pending',
+      skillVersionPins: { 'alpha-skill': '1' },
     });
     await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
 
@@ -145,6 +150,7 @@ describe('KSTAR skill evolution', () => {
     expect(confirmed?.reviewState).toBe('confirmed');
     expect(confirmed?.outcome).toBe('worse_than_expected');
     expect(confirmed?.attribution).toBe('skill_gap');
+    expect(confirmed?.skillVersionPins).toEqual({ 'alpha-skill': '1' });
 
     const applied = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
       trigger: 'review_confirmed',
@@ -157,5 +163,53 @@ describe('KSTAR skill evolution', () => {
     });
     expect(applied?.status).toBe('applied');
     expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('补上回滚步骤。');
+  });
+
+  it('edits only the skills recorded in the review pins', async () => {
+    const alpha = seedSkillWithId('alpha-skill');
+    const beta = seedSkillWithId('beta-skill');
+    const skills = await import('../../../../src/main/features/skills');
+    skills.setSkillCognitionMetaForUser(UID, 'alpha-skill', { cognitionOwned: true, cognitionSource: 'formed' });
+    skills.setSkillCognitionMetaForUser(UID, 'beta-skill', { cognitionOwned: true, cognitionSource: 'formed' });
+    const betaBefore = fs.readFileSync(path.join(beta, 'SKILL.md'), 'utf8');
+    const first = await seedRequirement('gconv-skill-pins');
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+
+    const current = await reviews.readKstarReview(UID, first.episode.id);
+    await reviews.saveKstarReviewRecord(UID, { ...current!, skillVersionPins: { 'alpha-skill': '1' } });
+    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
+
+    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
+      trigger: 'manual',
+      scan: okScan,
+      runModel: async () => JSON.stringify({
+        file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n按复盘补丁。',
+        rationale: 'review pins only name alpha',
+      }),
+    });
+    expect(card?.status).toBe('applied');
+    expect(fs.readFileSync(path.join(alpha, 'SKILL.md'), 'utf8')).toContain('按复盘补丁。');
+    expect(fs.readFileSync(path.join(beta, 'SKILL.md'), 'utf8')).toBe(betaBefore);
+  });
+
+  it('does not auto-edit any skill when the review has no skill pins', async () => {
+    const alpha = seedSkillWithId('alpha-skill');
+    const skills = await import('../../../../src/main/features/skills');
+    skills.setSkillCognitionMetaForUser(UID, 'alpha-skill', { cognitionOwned: true, cognitionSource: 'formed' });
+    const before = fs.readFileSync(path.join(alpha, 'SKILL.md'), 'utf8');
+    const first = await seedRequirement('gconv-skill-nopins');
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+
+    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
+    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
+      trigger: 'manual',
+      scan: okScan,
+      runModel: async () => { throw new Error('missing pins must not draft a patch'); },
+    });
+    expect(card?.status).toBe('no_change');
+    expect(fs.readFileSync(path.join(alpha, 'SKILL.md'), 'utf8')).toBe(before);
   });
 });

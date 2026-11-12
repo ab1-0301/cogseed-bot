@@ -152,6 +152,9 @@ export interface KstarReviewRecord extends KstarJsonRecord {
   attributionDetails?: KstarAttributionDetail[];
   /** 预测声明的知识 vs 本轮读取回执的核对结果；旧复盘缺省。 */
   knowledgeAudit?: import('./knowledge-audit').KstarKnowledgeAudit;
+  /** 这次任务实际用过的认知技能与版本（来自行动前快照）；
+   *  技能演进据此指到具体技能，旧复盘缺省。 */
+  skillVersionPins?: Record<string, string>;
   evidenceRefs: CognitionSourceRef[];
   createdAt: string;
   updatedAt: string;

@@ -148,11 +148,20 @@ async function finishClosure(
   // forecastId，并把全部快照合并为复盘的世界模型预期（只取首条会让后续
   // 行动的预期写了却从不参与比对）。缺失 = 没有预测，不伪造。
   let derivedForecast: ReturnType<typeof forecastFromSnapshot> | undefined;
+  const taskSkillVersionPins: Record<string, string> = {};
+  const mergeSkillVersionPins = (snapshots: readonly { knowledgePin: { skillVersionPins: Record<string, string> } }[]) => {
+    for (const snapshot of snapshots) {
+      for (const [skillId, version] of Object.entries(snapshot.knowledgePin.skillVersionPins || {})) {
+        if (skillId && version) taskSkillVersionPins[skillId] = version;
+      }
+    }
+  };
   if (episode.runtimeSessionId) {
     try {
       const snapshots = await listActionSnapshots(userId, episode.runtimeSessionId);
       if (snapshots.length) {
         derivedForecast = forecastFromSnapshots(snapshots)!;
+        mergeSkillVersionPins(snapshots);
         if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };
       }
     } catch {
@@ -176,6 +185,7 @@ async function finishClosure(
           Number.isFinite(finishedMs) ? new Date(finishedMs + 5 * 60_000).toISOString() : undefined);
         if (snapshots.length) {
           derivedForecast = forecastFromSnapshots(snapshots)!;
+          mergeSkillVersionPins(snapshots);
           if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };
         }
       } catch {
@@ -248,6 +258,7 @@ async function finishClosure(
         reviewState: inferred.reviewState,
         inferenceMethod: inferred.inferenceMethod,
         needsConfirmation: inferred.needsConfirmation,
+        ...(Object.keys(taskSkillVersionPins).length ? { skillVersionPins: taskSkillVersionPins } : {}),
       });
     } catch {
       await recordKstarFailure(userId, {
@@ -255,7 +266,10 @@ async function finishClosure(
         errorMessage: 'KSTAR review inference failed; a conservative review was stored.',
         operationKey: `review-${episode.id}`, episodeId: episode.id,
       }).catch(() => undefined);
-      review = await saveKstarReviewRecord(userId, createInitialKstarReview(episode));
+      review = await saveKstarReviewRecord(userId, {
+        ...createInitialKstarReview(episode),
+        ...(Object.keys(taskSkillVersionPins).length ? { skillVersionPins: taskSkillVersionPins } : {}),
+      });
     }
   }
   return reconcileKstarExtraction(userId, episode, review);
@@ -429,6 +443,9 @@ function confirmationReviewInput(
         : {}),
     inferenceMethod: 'user' as const,
     confirmedAt,
+    ...(current.skillVersionPins && Object.keys(current.skillVersionPins).length
+      ? { skillVersionPins: current.skillVersionPins }
+      : {}),
   };
   if (input.verdict === 'skip') return {
     ...common,
