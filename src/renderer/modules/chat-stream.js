@@ -905,39 +905,6 @@ function _csRenderDiffRow(row, payload) {
   }
 }
 
-function _csRenderUsageRow(row, payload) {
-  const p = payload || {};
-  const tokens = window.conversationMetrics.tokenUsageMetrics(p);
-  const bits = [];
-  // Reuse the message/session contract. Keep known uncached input as the main
-  // readout only for a complete prompt; partial observations are lower bounds.
-  if (tokens.hasUsage) {
-    const inText = tokens.completeInputBreakdown ? tokens.inputTokens.toLocaleString() : tokens.inText;
-    bits.push(`↑${inText}`);
-    bits.push(`↓${tokens.outputTokens !== null ? tokens.outputTokens.toLocaleString() : '—'}`);
-  }
-  if (tokens.cacheBadgeText) bits.push(tokens.cacheBadgeText);
-  if (p.estimatedCost != null && tokens.completeInputBreakdown && tokens.outputTokens !== null) bits.push(`≈$${p.estimatedCost}`);
-  if (numOr0(p.contextWindowRatio) > 0) {
-    const pct = Math.round(p.contextWindowRatio * 100);
-    bits.push(`ctx ${pct}%`);
-    if (pct >= 85) bits.push('<span class="cs-ctx-warn">上下文接近上限</span>');
-  }
-  // A later unknown observation must not leave a previous exact ratio visible.
-  if (!bits.length) { row.innerHTML = ''; return; }
-  const detail = [];
-  if (tokens.inputTokens !== null) detail.push(`裸输入 ${tokens.inputTokens.toLocaleString()}`);
-  if (tokens.cacheReadTokens !== null) detail.push(`缓存读 ${tokens.cacheReadTokens.toLocaleString()}`);
-  if (tokens.cacheWriteTokens !== null) detail.push(`缓存写 ${tokens.cacheWriteTokens.toLocaleString()}`);
-  if (tokens.outputTokens !== null) detail.push(`输出 ${tokens.outputTokens.toLocaleString()}`);
-  const title = detail.join(' · ');
-  row.innerHTML = `<div class="cs-usage-row"${title ? ` title="${_csEscapeHtml(title)}"` : ''}>${bits.join(' · ')}</div>`;
-}
-
-function numOr0(v) {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
-}
-
 // ── 思考行（合并连续片段为一行，收行时结算时长） ──────────────────────────
 
 function _csThinkDurText(row) {
@@ -1445,13 +1412,14 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
         return;
       }
       _csCloseThinkRow(body, _csReplayDepth > 0);
+      // 单条回复不再展示用量行：用量只保留在底栏会话统计里。
+      if (kind === 'usage') return;
       const row = _csEnsureItemRow(body, itemId, kind);
       if (kind === 'toolExecution') {
         _csRenderToolRow(row, payload, status);
         _csUpdateRunningBadge(flow, '工具执行中');
       }
       else if (kind === 'fileChange') _csRenderDiffRow(row, payload);
-      else if (kind === 'usage') _csRenderUsageRow(row, payload);
       return;
     }
     if (chatEvent.type === 'chat.turn.completed') {

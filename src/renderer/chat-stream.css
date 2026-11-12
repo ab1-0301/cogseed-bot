@@ -37,17 +37,19 @@
 .cs-flow.cs-compact .cs-flow-body > .cs-row:not([data-cs-live="1"]) { display: none; }
 /* 并行工具组在紧凑态同样收起；组内工具行不是 body 的直接子元素。 */
 .cs-flow.cs-compact .cs-flow-body > .cs-tool-group { display: none; }
-/* 同一批模型输出里的并行工具：组头标「并行 N 个工具」，避免按事件顺序误读成串行。 */
+/* 同一批模型输出里的并行工具：一行内并列，不另起缩进块/标题行，
+   避免把并行关系画成“先读后列”的层级结构。 */
 .cs-tool-group {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
 }
 .cs-tool-group-head {
-  padding: 2px 6px;
+  padding: 0;
   color: var(--color-stream-dim);
   font-size: var(--font-size-2);
   line-height: 1.4;
@@ -56,11 +58,21 @@
 .cs-tool-group-head:empty { display: none; }
 .cs-tool-group-body {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
+}
+.cs-tool-group-body > .cs-row {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+}
+.cs-tool-group-body > .cs-row.cs-open {
+  display: block;
+  width: 100%;
 }
 /* 正文段时间线段保持全宽：markdown 段落的排版基线与消息正文一致。 */
 .cs-text { width: 100%; }
@@ -305,9 +317,7 @@
   word-break: break-word;
 }
 
-/* ── 用量行 ── */
-.cs-usage-row { padding: 2px 6px; color: var(--color-stream-chip-2); font-size: var(--font-size-2); }
-.cs-ctx-warn { color: var(--color-stream-warn); font-weight: 600; }
+/* ── 用量行已移除：单条回复不再显示 token 明细，只保留底栏会话统计 ── */
 
 /* ── 加载中指示：时间线末尾（order 兜底永远最后），终态移除 ── */
 .cs-loading {
@@ -379,7 +389,6 @@
   .cs-file-dir { color: var(--color-stream-dir); }
   .cs-target { color: var(--color-stream-chip); }
   .cs-text { color: var(--text, var(--color-stream-fallback)); }
-  .cs-usage-row { color: var(--color-stream-chip); }
   .cs-loading { color: var(--color-stream-chip); }
   /* 输出块与浅色模式同构：无底色卡，竖线引导（浅色 2026-09-08 21:10
      改法同步——此前暗色仍残留 rgba(0,0,0,.28) 深底卡）。 */
