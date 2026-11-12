@@ -50,6 +50,23 @@ function alreadyClosedResult(): ToolResult {
   };
 }
 
+function alreadyClosedAbandonResult(): ToolResult {
+  return {
+    isError: false,
+    workPhase: false,
+    content: JSON.stringify({
+      ok: true,
+      action: 'abandon',
+      already_closed: true,
+      note: 'No open tracked task remained; it may already have been closed or abandoned. This call did not close it.',
+    }),
+    finalizeWithPrompt: [
+      'KSTAR abandon found no open tracked task: it was already closed or abandoned before this call.',
+      'This call did not close it; do not claim it did. In the final reply, state that no tracked task remained open.',
+    ].join(' '),
+  };
+}
+
 function finishFailedResult(message: string): ToolResult {
   return {
     isError: false,
@@ -129,7 +146,8 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
     description: [
       'Declare the KStar tracking decision for the current user message, as the first thing you do — the decision itself happens in your own thinking.',
       'Call action "open" (with a one-line goal) when this turn must deliver a verifiable/persistent result: research, reports, code changes, durable deliverables. Do not open for transient answers, greetings, quick questions or small talk.',
-      'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done or abandoned. Any text you stream before finish returns is working trace, not the delivered reply. While the task is open, keep assistant text to short progress notes: the host stops a long premature answer, so do not write the deliverable before finish.',
+      'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done. Any text you stream before finish returns is working trace, not the delivered reply. While the task is open, keep assistant text to short progress notes: the host stops a long premature answer, so do not write the deliverable before finish.',
+      'Call action "abandon" (with a short reason) only when the tracked task is being dropped without a new task — user changed their mind, cancelled, or the goal is no longer relevant. Abandon closes the task as abandoned; never use finish to claim completion for dropped work.',
       'For "finish", cite acceptance evidence in "evidence": produced file paths, checks that passed, or the user\'s explicit confirmation. Without evidence the task closes as UNVERIFIED (not completed) and awaits user review.',
       'If the goal requires a write (delete/create/edit/convert/SKILL) and the evidence only proves investigation or says nothing was changed, finish records waiting_confirmation, not completed; the final reply must ask the user to confirm and must not claim the change was made.',
       'After finish returns, the host opens one tool-free delivery round: write the complete final reply there, standing on its own — never refer to earlier notes as "above". The host rejects a closing-only reply when substantial working text preceded finish, so restate the deliverable itself.',
@@ -142,8 +160,8 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
       properties: {
         action: {
           type: 'string',
-          enum: ['open', 'finish'],
-          description: '"open" starts a new tracked task; "finish" closes the open one.',
+          enum: ['open', 'finish', 'abandon'],
+          description: '"open" starts a new tracked task; "finish" closes the open one; "abandon" drops the open one without claiming completion.',
         },
         goal: {
           type: 'string',
@@ -151,7 +169,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
         },
         reason: {
           type: 'string',
-          description: 'Required for "finish". Why the tracked task is done or abandoned.',
+          description: 'Required for "finish" and "abandon". Why the tracked task is done, or why it is being dropped.',
         },
         evidence: {
           type: 'array',
@@ -164,8 +182,8 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
     } as AgentTool['inputSchema'],
     async execute(raw: Record<string, unknown>) {
       const action = String(raw?.action || '');
-      if (action !== 'open' && action !== 'finish') {
-        return { content: '[E_KSTAR_TASK_INVALID] action must be "open" or "finish".', isError: true };
+      if (action !== 'open' && action !== 'finish' && action !== 'abandon') {
+        return { content: '[E_KSTAR_TASK_INVALID] action must be "open", "finish" or "abandon".', isError: true };
       }
       try {
         const state = await readConversationTaskState(uid, cid);
@@ -257,6 +275,47 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
               ...(titles.length ? { projected_assets: titles } : {}),
               note: 'Task tracked. The projected assets apply from the next turn; titles above are for your awareness now. Before your first real action, call kstar_forecast once to freeze what you expect (actions, tools, expected result, acceptance signals) — the host compares the actual steps against it.',
             }),
+          };
+        }
+        if (action === 'abandon') {
+          const abandonReason = String(raw?.reason || '').replace(/\s+/g, ' ').trim().slice(0, 1_000);
+          if (!abandonReason) {
+            return { content: '[E_KSTAR_TASK_INVALID] "abandon" requires a short reason.', isError: true };
+          }
+          const open = await openRequirementOf(uid, cid);
+          if (!open) return alreadyClosedAbandonResult();
+          const abandoned = await runControl(hostContext, {
+            operation: 'abandon',
+            idempotencyKey: `kstar-task-${cid}:${messageKey}:abandon`,
+            result: { closeReason: abandonReason },
+          });
+          if (abandoned.ok !== true) {
+            return {
+              content: `[E_KSTAR_TASK_REJECTED] ${abandoned.message}.`,
+              isError: true,
+              workPhase: false,
+            };
+          }
+          await recordKstarRoutingDecision(uid, cid, {
+            at: new Date().toISOString(),
+            kind: 'model_tool_abandon',
+            isTask: true,
+            reason: `kstar_task abandon by the model: ${abandonReason.slice(0, 120)}`,
+            ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
+          }).catch(() => undefined);
+          return {
+            workPhase: false,
+            content: JSON.stringify({
+              ok: true,
+              action: 'abandon',
+              requirement_id: open.requirementId,
+              close_reason: 'abandoned',
+              note: 'The tracked task was abandoned. It was not completed; no acceptance claim was recorded.',
+            }),
+            finalizeWithPrompt: [
+              'The tracked task was abandoned.',
+              'Do not claim it was completed. In the final reply, state that it was abandoned and why, and include any partial result that is already verified.',
+            ].join(' '),
           };
         }
         const reason = String(raw?.reason || '').trim().slice(0, 4_000);

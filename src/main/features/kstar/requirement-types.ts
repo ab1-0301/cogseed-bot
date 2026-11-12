@@ -157,6 +157,7 @@ export const KSTAR_ROUTING_KINDS = [
   'routing_unavailable',
   'model_tool_open',
   'model_tool_finish',
+  'model_tool_abandon',
 ] as const;
 
 export type KstarRoutingKind = (typeof KSTAR_ROUTING_KINDS)[number];

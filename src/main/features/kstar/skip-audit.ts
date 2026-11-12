@@ -139,7 +139,7 @@ export async function auditSkippedKstarTurn(
     const decisions = state?.routingDecisions || [];
     const usedThisTurn = Boolean(input.sourceMessageId) && decisions.some((decision) => (
       decision.sourceMessageId === input.sourceMessageId
-      && (decision.kind === 'model_tool_open' || decision.kind === 'model_tool_finish')
+      && (decision.kind === 'model_tool_open' || decision.kind === 'model_tool_finish' || decision.kind === 'model_tool_abandon')
     ));
     if (usedThisTurn || input.toolNames.some((name) => KSTAR_TOOL_NAMES.has(name))) return null;
     if (input.toolNames.some((name) => DELEGATION_TOOL_NAMES.has(name))) return null;

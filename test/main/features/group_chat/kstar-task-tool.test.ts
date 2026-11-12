@@ -110,6 +110,31 @@ describe('kstar_task finish acceptance evidence', () => {
     expect(superseded?.completionEvidence?.finalStatus).toBe('cancelled');
   });
 
+  it('abandons the open task without claiming completion', async () => {
+    const store = await import('../../../../src/main/features/kstar/requirement-store');
+    const tool = await buildTool('msg-1');
+    const opened = JSON.parse((await tool.execute({ action: 'open', goal: '整理上周数据' })).content);
+
+    const abandoned = await tool.execute({ action: 'abandon', reason: '用户改主意，不再需要这份整理' });
+    const payload = JSON.parse(abandoned.content);
+    expect(payload).toMatchObject({ ok: true, action: 'abandon' });
+    expect(abandoned.workPhase).toBe(false);
+    expect(abandoned.finalizeWithPrompt).toContain('abandoned');
+    expect(abandoned.finalizeWithPrompt).toMatch(/do not claim it was completed/i);
+
+    const requirement = await store.readKstarRequirement('user-a', opened.requirement_id);
+    expect(requirement?.status).toBe('abandoned');
+    expect(requirement?.completionEvidence?.closeReason).toContain('用户改主意');
+  });
+
+  it('requires a reason to abandon', async () => {
+    const tool = await buildTool('msg-1');
+    await tool.execute({ action: 'open', goal: '整理上周数据' });
+    const rejected = await tool.execute({ action: 'abandon' });
+    expect(rejected.isError).toBe(true);
+    expect(rejected.content).toContain('requires a short reason');
+  });
+
   it('reports an already-closed task without claiming this call closed it', async () => {
     const tool = await buildTool('msg-1');
     const finished = await tool.execute({ action: 'finish', reason: '没有任务' });
