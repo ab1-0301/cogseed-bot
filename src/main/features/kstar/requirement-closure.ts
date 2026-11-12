@@ -234,6 +234,8 @@ export async function closeKstarRequirement(
   try {
     const { notifyRequirementSettled } = await import('./evolution-card');
     await notifyRequirementSettled(userId, saved.id, 'requirement_closed');
+    const { scheduleKstarEvolution } = await import('./evolution-evaluate');
+    scheduleKstarEvolution(userId, saved.id, 'requirement_closed');
   } catch (error) {
     log.warn('kstar evolution card settle degraded', {
       userId,

@@ -39,8 +39,8 @@ export function decideCrystallizationGate(input: CrystallizationGateInput): Crys
     if (risk === 'high' && !input.hasEvidence) {
       return { level: 'blocked', reason: 'KSTAR 高风险且无可核验证据' };
     }
-    if (input.structural === true) {
-      return { level: 'confirm', reason: 'KSTAR 本体结构变更需要一次人工确认' };
+    if (input.structural === true || risk === 'high') {
+      return { level: 'confirm', reason: 'KSTAR 本体结构或高风险变更需要一次人工确认' };
     }
     return input.hasEvidence
       ? { level: 'auto', reason: 'KSTAR 复盘取证后的本体内容写，自动保存' }

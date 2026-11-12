@@ -701,6 +701,8 @@ async function abandon(
       if (hasReview) {
         const { notifyRequirementSettled } = await import('./evolution-card');
         await notifyRequirementSettled(context.userId, requirement.id, 'requirement_abandoned');
+        const { scheduleKstarEvolution } = await import('./evolution-evaluate');
+        scheduleKstarEvolution(context.userId, requirement.id, 'requirement_abandoned');
       }
     } catch (error) {
       log.warn('kstar evolution settle on abandon degraded', {

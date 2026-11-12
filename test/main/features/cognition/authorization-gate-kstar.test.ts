@@ -14,6 +14,12 @@ describe('KSTAR crystallization gate', () => {
     })).toMatchObject({ level: 'confirm' });
   });
 
+  it('keeps high-risk KSTAR changes in confirmation even with evidence', () => {
+    expect(decideCrystallizationGate({
+      domain: 'cognition', risk: 'high', hasEvidence: true, kstarAttested: true,
+    })).toMatchObject({ level: 'confirm' });
+  });
+
   it('blocks high-risk KSTAR changes without evidence', () => {
     expect(decideCrystallizationGate({
       domain: 'cognition', risk: 'high', hasEvidence: false, kstarAttested: true,

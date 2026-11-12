@@ -505,10 +505,35 @@ export interface RecallOntologyCandidateConfirmation {
   ontologyHandoff: RecallCandidateOntologyHandoff;
 }
 
+export interface RecallOntologyKstarBinding {
+  cardId: string;
+  requirementId: string;
+  attempt: number;
+  commandId: string;
+}
+
 /** Individual confirmation uses the existing pool mutex and source checks;
  * candidate completion and all T/R/A changes are one authoritative commit. */
 export async function confirmRecallOntologyCandidate(userId: string, candidateId: string,
-  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; signal?: AbortSignal } = {}): Promise<RecallOntologyCandidateConfirmation> {
+  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; signal?: AbortSignal; kstar?: RecallOntologyKstarBinding } = {}): Promise<RecallOntologyCandidateConfirmation> {
+  if (options.kstar) {
+    const candidate = await readRecallCandidate(userId, candidateId);
+    const provenance = candidate.kstarProvenance;
+    if (!provenance
+      || provenance.cardId !== options.kstar.cardId
+      || provenance.requirementId !== options.kstar.requirementId
+      || provenance.attempt !== options.kstar.attempt
+      || provenance.target !== 'ontology'
+      || candidate.ontologyFormation?.commandId !== options.kstar.commandId) {
+      throw new Error('KSTAR ontology confirmation binding mismatch');
+    }
+    if (candidate.ontologyFormation?.requiresTReview || candidate.ontologyFormation?.blockedReasons?.length) {
+      throw new Error('KSTAR ontology structure requires user confirmation');
+    }
+    await verifyKstarFormationCandidate(userId, candidate);
+    return withCognitionCommitLifetime(userId, options.signal, () =>
+      withRecallAutoApprovalLock(userId, () => confirmRecallOntologyCandidateWithGrant(userId, candidateId, options)));
+  }
   if (options.actor === 'system') {
     const candidate = await readRecallCandidate(userId, candidateId);
     if (candidate.status === 'integrated' && candidate.ontologyHandoff) return { candidate, ontologyHandoff: candidate.ontologyHandoff };
@@ -521,7 +546,7 @@ export async function confirmRecallOntologyCandidate(userId: string, candidateId
 }
 
 async function confirmRecallOntologyCandidateWithGrant(userId: string, candidateId: string,
-  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system' }): Promise<RecallOntologyCandidateConfirmation> {
+  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; kstar?: RecallOntologyKstarBinding }): Promise<RecallOntologyCandidateConfirmation> {
   return withRecallCandidatePromotionLock(userId, async () => {
     let saved: RecallCandidateRecord | undefined;
     const preliminary = await readRecallCandidate(userId, candidateId);
@@ -542,12 +567,13 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
       if (Date.parse(candidate.expiresAt) <= Date.now()) throw new Error('candidate expired');
       if (candidate.uncertainty?.trim()) throw recallCandidateError('ontology_meaning_unresolved', 'ontology proposal has unresolved meaning');
       if (candidate.risk === 'high' && !options.riskAcknowledged) throw new Error('high-risk ontology changes require individual acknowledgment');
-      const automaticReview = options.actor === 'system' ? await requireNightlyAutomaticApproval(userId, candidate) : undefined;
+      const automaticReview = options.actor === 'system' && !options.kstar ? await requireNightlyAutomaticApproval(userId, candidate) : undefined;
       assertCognitionCommitActive(userId);
       const decision = await writeReviewDecision(userId, { targetRef: `recall_candidate:${candidate.id}`, decisionType: 'modify',
         decision: 'integrate_to_ontology', antecedentRef: candidate.id, scope: candidate.suggestedScope,
-        reason: options.actor === 'system' ? 'Explicit nightly grant and independent source checks permit this ontology change.'
-          : 'User confirmed the complete source-grounded independent ontology proposal.', actor: options.actor === 'system' ? 'system' : 'user',
+        reason: options.kstar ? `KSTAR evolution card ${options.kstar.cardId} attempt ${options.kstar.attempt} with bound evidence.`
+          : options.actor === 'system' ? 'Explicit nightly grant and independent source checks permit this ontology change.'
+            : 'User confirmed the complete source-grounded independent ontology proposal.', actor: options.actor === 'system' ? 'system' : 'user',
         modifiedContent: candidate.judgment, idempotencyKey: `ontology-${candidate.ontologyFormation!.commandId}` });
       const now = new Date().toISOString();
       saved = { ...candidate, status: 'integrated', reviewDecisionId: decision.decision_id,

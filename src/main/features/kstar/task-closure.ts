@@ -516,6 +516,8 @@ async function continueImprovementAnalysisAfterConfirm(
   try {
     const { notifyRequirementSettled } = await import('./evolution-card');
     await notifyRequirementSettled(userId, requirement.id, 'review_confirmed');
+    const { scheduleKstarEvolution } = await import('./evolution-evaluate');
+    scheduleKstarEvolution(userId, requirement.id, 'review_confirmed');
   } catch (error) {
     log.warn('kstar confirm improvement analysis degraded', {
       userId,
