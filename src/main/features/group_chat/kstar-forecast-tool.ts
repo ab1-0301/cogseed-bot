@@ -29,6 +29,7 @@ export function buildKstarForecastTool(input: KstarForecastToolInput): AgentTool
     description: [
       'Freeze what you expect this task to achieve BEFORE acting, so the host can later compare the prediction with what actually happened.',
       'Call it once, right when you start real work: list the actions you intend to take, the tools and actors you expect to use, the result each should produce, and the signals that would show it succeeded.',
+      'Before calling it, check persistent knowledge: read any relevant ontology records and/or the skill SKILL.md, then declare exactly those refs in "knowledge"; when none is relevant set knowledge.none=true. Never declare a ref you did not read.',
       'Skip it for greetings, quick questions, and turns that run no real task.',
       'It is a learning signal, not a gate: it approves nothing, blocks nothing, and is never shown to the user.',
     ].join(' '),

@@ -15,9 +15,25 @@ export interface KstarForecastAction {
   acceptanceSignals: string[];
 }
 
+export interface KstarForecastKnowledgeRef {
+  kind: 'ontology' | 'skill';
+  id: string;
+  version?: string;
+}
+
+export interface KstarForecastKnowledge {
+  /** 行动前实际读过的知识；none=false 时至少一条。 */
+  refs: KstarForecastKnowledgeRef[];
+  /** 本轮不依赖持久知识时显式声明，不能用一个空数组含糊带过。 */
+  none: boolean;
+  note?: string;
+}
+
 export interface KstarForecastEnvelope {
   schemaVersion: 1;
   actions: KstarForecastAction[];
+  /** 知识检查结果：预测必须声明所用知识或明确 none。 */
+  knowledge: KstarForecastKnowledge;
 }
 
 export type KstarForecastParseResult =
@@ -33,9 +49,35 @@ const actionSchema = z.object({
   acceptanceSignals: z.array(z.string().trim().min(1).max(300)).max(10).optional(),
 }).strict();
 
+const knowledgeRefSchema = z.object({
+  kind: z.enum(['ontology', 'skill']),
+  id: z.string().trim().min(1).max(160),
+  version: z.string().trim().min(1).max(80).optional(),
+}).strict();
+
+const knowledgeSchema = z.object({
+  refs: z.array(knowledgeRefSchema).max(20),
+  none: z.boolean(),
+  note: z.string().trim().min(1).max(300).optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.none && value.refs.length) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refs'], message: 'refs must be empty when none is true' });
+  }
+  if (!value.none && !value.refs.length) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refs'], message: 'refs must contain the knowledge you read, or set none=true' });
+  }
+  const seen = new Set<string>();
+  value.refs.forEach((ref, index) => {
+    const key = `${ref.kind}:${ref.id}`;
+    if (seen.has(key)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refs', index], message: 'duplicate knowledge reference' });
+    seen.add(key);
+  });
+});
+
 const envelopeSchema = z.object({
   schemaVersion: z.literal(1).optional(),
   actions: z.array(actionSchema).min(1).max(8),
+  knowledge: knowledgeSchema,
 }).strict();
 
 export function parseKstarForecastEnvelope(input: unknown): KstarForecastParseResult {
@@ -57,6 +99,15 @@ export function parseKstarForecastEnvelope(input: unknown): KstarForecastParseRe
         expectedResult: action.expectedResult,
         acceptanceSignals: action.acceptanceSignals ?? [],
       })),
+      knowledge: {
+        refs: parsed.data.knowledge.refs.map((ref) => ({
+          kind: ref.kind,
+          id: ref.id,
+          ...(ref.version ? { version: ref.version } : {}),
+        })),
+        none: parsed.data.knowledge.none,
+        ...(parsed.data.knowledge.note ? { note: parsed.data.knowledge.note } : {}),
+      },
     },
   };
 }
@@ -84,7 +135,30 @@ export const KSTAR_FORECAST_PARAMETERS = {
         additionalProperties: false,
       },
     },
+    knowledge: {
+      type: 'object',
+      properties: {
+        refs: {
+          type: 'array',
+          maxItems: 20,
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['ontology', 'skill'] },
+              id: { type: 'string', maxLength: 160 },
+              version: { type: 'string', maxLength: 80 },
+            },
+            required: ['kind', 'id'],
+            additionalProperties: false,
+          },
+        },
+        none: { type: 'boolean' },
+        note: { type: 'string', maxLength: 300 },
+      },
+      required: ['refs', 'none'],
+      additionalProperties: false,
+    },
   },
-  required: ['actions'],
+  required: ['actions', 'knowledge'],
   additionalProperties: false,
 } as const;

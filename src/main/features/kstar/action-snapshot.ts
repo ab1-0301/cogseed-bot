@@ -11,7 +11,7 @@ import { userCloudRoot } from '../../paths';
 import { appendJsonlAtomic, safeId } from '../../storage';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import type { RuntimeKernelRequest } from '../cogseed_runtime/kernel/types';
-import type { KstarForecastEnvelope } from '../cogseed_runtime/kernel/kstar-forecast';
+import type { KstarForecastEnvelope, KstarForecastKnowledge } from '../cogseed_runtime/kernel/kstar-forecast';
 import type { WorldModelForecast } from '../recall/world-model-types';
 
 export interface KstarActionSnapshot {
@@ -25,6 +25,8 @@ export interface KstarActionSnapshot {
     ontologyRevision?: number;
     /** 只记认知技能（cognition_owned）的版本；工具技能属于能力，不参与知识归因。 */
     skillVersionPins: Record<string, string>;
+    /** 模型在预测里声明的知识检查结果：读过的引用，或显式 none。 */
+    declared?: KstarForecastKnowledge;
     /** 任务引用（运行时的 trace id，格式 cogseed-task-<id>）。
      *  本体查询回执与资产读回执都按 task id 落盘，这里留关联键，
      *  归因时顺着它查「这条预测是基于哪些被读过的知识」——
@@ -94,6 +96,7 @@ export async function appendActionSnapshots(
       knowledgePin: {
         ...(ontologyRevision !== undefined ? { ontologyRevision } : {}),
         skillVersionPins,
+        declared: envelope.knowledge,
         ...(request.traceId ? { taskRef: request.traceId } : {}),
       },
       aHat: {
@@ -148,6 +151,7 @@ export function forecastFromSnapshots(snapshots: readonly KstarActionSnapshot[])
       predictedFiles: [],
     },
     predictedRisks: [],
+    ...(first.knowledgePin.declared ? { knowledge: first.knowledgePin.declared } : {}),
     forecastCreatedAt: first.frozenAt,
   };
 }

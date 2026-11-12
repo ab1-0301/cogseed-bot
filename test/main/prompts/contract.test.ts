@@ -613,6 +613,23 @@ describe('prompts › tool reuse and parallel order', () => {
   });
 });
 
+describe('prompts › KSTAR knowledge check', () => {
+  const readPrompt = (rel: string) => fs.readFileSync(path.join(PROJECT_ROOT, rel), 'utf-8');
+
+  it('requires the knowledge check before forecast and an explicit none', () => {
+    const prompt = readPrompt('src/main/prompts/chat_commander.md');
+    expect(prompt).toContain('knowledge check');
+    expect(prompt).toContain('none:true');
+    expect(prompt).toContain('Projected titles identify candidates only');
+  });
+
+  it('forecast tool teaches declaring read refs or none', () => {
+    const tool = readPrompt('src/main/features/group_chat/kstar-forecast-tool.ts');
+    expect(tool).toContain('knowledge.none=true');
+    expect(tool).toContain('Never declare a ref you did not read');
+  });
+});
+
 describe('prompts › cache prefix stability', () => {
   const render = async (template: 'chat_commander' | 'chat_agent_in_group' | 'chat_cli_agent', args: Record<string, string | number | boolean>, general: boolean) => {
     const bus = await import('../../../src/main/features/group_chat/bus');

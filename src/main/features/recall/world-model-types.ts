@@ -192,6 +192,12 @@ export interface WorldModelCandidateForecast {
 export interface WorldModelForecast {
   aHat: WorldModelIntervention;
   rHat: WorldModelPredictedResult;
+  /** KSTAR 预测声明的知识检查结果；旧记录缺省。 */
+  knowledge?: {
+    refs: Array<{ kind: 'ontology' | 'skill'; id: string; version?: string }>;
+    none: boolean;
+    note?: string;
+  };
   predictedRisks: PredictedRisk[];
   /** New Forecasts preserve all alternatives; legacy records may omit them. */
   candidates?: WorldModelCandidateForecast[];
