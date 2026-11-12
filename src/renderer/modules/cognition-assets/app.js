@@ -39,7 +39,7 @@
     'proof-rate',
     'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
     'related-overflow-merge', 'related-overflow-keep', 'related-overflow-retry',
-    // 认知 SKILL 归属：只改标记与本体指针，不新建技能存储。
+    // 认知技能归属：只改标记与本体指针，不新建技能存储。
     'skill-cognition-mark', 'skill-cognition-unmark',
 
     // 「记一条」保存：走 recall.candidates.save 产生候选。
@@ -140,7 +140,7 @@
       NS.render();
       await fetchSkillHomeState();
     };
-    // 技能库是懒加载特性：从认知 SKILL 跳过去前先确保 skills.js 已装载。
+    // 技能库是懒加载特性：从认知技能页跳过去前先确保 skills.js 已装载。
     const openSkillLibrary = (skillId) => {
       if (!skillId) return;
       if (typeof window.openSkillLibraryById === 'function') {
@@ -237,23 +237,23 @@
           case 'close-skill': router.go({ name: 'skill', skillId: '' }); break;
           case 'skill-cognition-mark': {
             if (!id) break;
-            const response = await window.cogseed.invoke('cognition.skillHome.mark', { skillId: id, source: 'manual' });
-            if (!response || response.ok !== true) throw new Error(T('cognition.skill_mark_failed', '纳入认知资产失败'));
-            NS.toast(T('cognition.skill_mark_done', '已纳入认知资产'));
+            const response = await window.cogseed.invoke('cognition.skills.mark', { skillId: id, source: 'manual' });
+            if (!response || response.ok !== true) throw new Error(T('cognition.skill_mark_failed', '纳入认知技能失败'));
+            NS.toast(T('cognition.skill_mark_done', '已纳入认知技能'));
             await reloadSkillHomeState();
             break;
           }
           case 'skill-cognition-unmark': {
             if (!id) break;
             const confirmed = await uiConfirm({
-              message: T('cognition.skill_unmark_confirm', '移出认知资产不会删除技能包，仍可在「连接 · 技能」使用。确定移出？'),
+              message: T('cognition.skill_unmark_confirm', '移出认知技能不会删除技能包，仍可在「技能库」使用。确定移出？'),
               okLabel: T('cognition.skill_unmark_ok', '移出'),
               cancelLabel: T('common.cancel', '取消'),
             });
             if (!confirmed) break;
-            const response = await window.cogseed.invoke('cognition.skillHome.unmark', { skillId: id });
-            if (!response || response.ok !== true) throw new Error(T('cognition.skill_unmark_failed', '移出认知资产失败'));
-            NS.toast(T('cognition.skill_unmark_done', '已移出认知资产，技能包仍保留'));
+            const response = await window.cogseed.invoke('cognition.skills.unmark', { skillId: id });
+            if (!response || response.ok !== true) throw new Error(T('cognition.skill_unmark_failed', '移出认知技能失败'));
+            NS.toast(T('cognition.skill_unmark_done', '已移出认知技能，技能包仍保留'));
             await reloadSkillHomeState();
             break;
           }

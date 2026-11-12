@@ -725,14 +725,14 @@
     {
       "act": "skill-cognition-mark",
       "module": "cognition-assets",
-      "ipc": "cognition.skillHome.mark",
+      "ipc": "cognition.skills.mark",
       "write": true,
       "pending": true
     },
     {
       "act": "skill-cognition-unmark",
       "module": "cognition-assets",
-      "ipc": "cognition.skillHome.unmark",
+      "ipc": "cognition.skills.unmark",
       "write": true,
       "pending": true
     }

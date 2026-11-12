@@ -160,7 +160,7 @@ export interface SkillListing {
   bundled?: boolean;
   /** Marketplace review lifecycle status. Custom skills read it from SKILL.md, marketplace skills from `_install.json`. */
   status?: string;
-  /** 是否属于认知资产 · SKILL（同一技能包上的归属标记，不是第二套存储）。
+  /** 是否属于认知技能（同一技能包上的归属标记，不是第二套存储）。
    *  只对 custom 技能有意义；平台/外部/Agent 私有技能不会带这个标记。 */
   cognitionOwned?: boolean;
   cognitionSource?: SkillCognitionSource;
@@ -438,7 +438,7 @@ export interface SkillCogSeedMeta {
   };
   status?: string;
   state?: string;
-  /** 认知资产 · SKILL 归属标记；只写自建技能侧车，不写 SKILL.md frontmatter。 */
+  /** 认知技能 归属标记；只写自建技能侧车，不写 SKILL.md frontmatter。 */
   cognition_owned?: boolean;
   cognition_source?: SkillCognitionSource;
   [key: string]: unknown;
@@ -1398,7 +1398,7 @@ export async function listSkillsForUser(
   return _overlaySkillSecurity(await listSkillCatalogForUser(userId, opts), userId);
 }
 
-/** 认知资产 · SKILL 的子集：同一套自建技能包里挂上归属标记的那些。
+/** 认知技能 的子集：同一套自建技能包里挂上归属标记的那些。
  *  只扫描 cloud/skills 缓存，不拉外部/全局技能；平台安装包和未标记工具技能都不算。 */
 export async function listCognitionSkillsForUser(userId: string): Promise<SkillListing[]> {
   if (!safeId(userId)) return [];

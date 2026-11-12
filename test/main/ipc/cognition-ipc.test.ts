@@ -171,23 +171,23 @@ describe('ipc cognition channels', () => {
   });
 
   it('通过认知 Skill IPC 提供摘要、完整 diff 和带并发校验的回退', async () => {
-    const summary = await call('cognition.skills.summary', { skillId: 'skill-a' });
+    const summary = await call('skills.versions.summary', { skillId: 'skill-a' });
     expect(summary).toMatchObject({ ok: true, summary: { skillId: 'skill-a', version: '2' } });
 
-    const diff = await call('cognition.skills.diff', { skillId: 'skill-a', fromVersion: '1', toVersion: '2' });
+    const diff = await call('skills.versions.diff', { skillId: 'skill-a', fromVersion: '1', toVersion: '2' });
     expect(diff).toMatchObject({ ok: true, diff: { added: 1, modified: 1 } });
 
-    const preview = await call('cognition.skills.rollback.preview', { skillId: 'skill-a', version: '1' });
+    const preview = await call('skills.versions.rollback.preview', { skillId: 'skill-a', version: '1' });
     expect(preview).toMatchObject({ ok: true, preview: { targetVersion: '1', rollbackScope: 'full_tree' } });
-    const rollback = await call('cognition.skills.rollback', {
+    const rollback = await call('skills.versions.rollback', {
       skillId: 'skill-a', version: '1', expectedRevisionId: 'revision-2', expectedManifestHash: 'a'.repeat(64),
     });
     expect(rollback).toMatchObject({ ok: true, result: { restoredFromVersion: '1' } });
   });
 
   it('拒绝不安全的 Skill diff 和回退参数', async () => {
-    expect((await call('cognition.skills.diff', { skillId: '../escape', fromVersion: '1', toVersion: '2' })).ok).toBe(false);
-    expect((await call('cognition.skills.rollback.preview', { skillId: 'skill-a', version: '../escape' })).ok).toBe(false);
-    expect((await call('cognition.skills.rollback', { skillId: 'skill-a', version: '1', expectedManifestHash: 'x' })).ok).toBe(false);
+    expect((await call('skills.versions.diff', { skillId: '../escape', fromVersion: '1', toVersion: '2' })).ok).toBe(false);
+    expect((await call('skills.versions.rollback.preview', { skillId: 'skill-a', version: '../escape' })).ok).toBe(false);
+    expect((await call('skills.versions.rollback', { skillId: 'skill-a', version: '1', expectedManifestHash: 'x' })).ok).toBe(false);
   });
 });

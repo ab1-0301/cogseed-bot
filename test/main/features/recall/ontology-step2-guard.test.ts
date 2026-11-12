@@ -46,9 +46,14 @@ describe('IPC 通道登记一致性', () => {
       // 两家（本体 / SKILL）统一呈现与一致性巡检结果读口。
       'cognition.twoHomes.read',
       'cognition.twoHomes.inspection',
-      // 认知 SKILL 归属：纳入/移出只写标记与本体指针，不新建技能存储。
-      'cognition.skillHome.mark',
-      'cognition.skillHome.unmark',
+      // 认知技能归属：纳入/移出只写标记与本体指针，不新建技能存储。
+      'cognition.skills.mark',
+      'cognition.skills.unmark',
+      // 技能库版本读取与回滚：属于技能包生命周期，不属于认知归属。
+      'skills.versions.summary',
+      'skills.versions.diff',
+      'skills.versions.rollback.preview',
+      'skills.versions.rollback',
       // Manual automation execution uses the existing authenticated IPC router.
       'autoTasks.runNow',
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);
@@ -200,7 +205,7 @@ describe('IPC 通道登记一致性', () => {
     ];
     expect(sneaked.sort(), '出现未登记的新通道').toEqual([...registeredPost014].sort());
     // 排除已退役的形成入口；其他基线通道禁止无登记删除。
-    const retiredFormationChannels = ["recall.captures.retry", "recall.captures.pause", "recall.captures.resume", "recall.captures.cancel", "recall.captures.runNow", "recall.captures.batchRetry", "recall.captures.batchRunNow", "recall.captures.manualCreate", "recall.captures.historicalAutoStart", "recall.candidates.save", "recall.memory.migrate", "recall.scopedMemoryMigration.preview", "recall.scopedMemoryMigration.run", "cognition.capture.draft", "recall.candidates.importPersonalOntology", "personalOntology.candidates.transferToRecall", "cognition.ontology.import.submit", "transcript.correct.proposeCandidate"];
+    const retiredFormationChannels = ["cognition.skills.summary", "cognition.skills.diff", "cognition.skills.rollback.preview", "cognition.skills.rollback", "recall.captures.retry", "recall.captures.pause", "recall.captures.resume", "recall.captures.cancel", "recall.captures.runNow", "recall.captures.batchRetry", "recall.captures.batchRunNow", "recall.captures.manualCreate", "recall.captures.historicalAutoStart", "recall.candidates.save", "recall.memory.migrate", "recall.scopedMemoryMigration.preview", "recall.scopedMemoryMigration.run", "cognition.capture.draft", "recall.candidates.importPersonalOntology", "personalOntology.candidates.transferToRecall", "cognition.ontology.import.submit", "transcript.correct.proposeCandidate"];
     expect(removed.sort()).toEqual(baseline.filter(name => retiredFormationChannels.includes(name)).sort());
   });
 

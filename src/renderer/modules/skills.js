@@ -20,7 +20,7 @@ let _skillsMineOrigin = '';
 // 全局技能文件夹总开关（`global_skill_roots_enabled`）；null = 还没读到。
 let _skillsGlobalRootsEnabled = null;
 let _skillsSearchComposing = false;
-// 从认知资产「新建认知 SKILL」进入创建弹窗时置位：创建成功后补写归属标记。
+// 从认知技能「新建认知技能」进入创建弹窗时置位：创建成功后补写归属标记。
 let _createAsCognition = false;
 let _selectedSkill = null;    // { source, id }
 let _expandedGlobalSkillGroups = new Set();
@@ -3535,13 +3535,13 @@ function closeSkillModal() {
 }
 window.closeSkillModal = closeSkillModal;
 
-/** 认知资产「新建认知 SKILL」：复用同一个技能创建弹窗，成功后补写归属标记。 */
+/** 认知技能「新建认知技能」：复用同一个技能创建弹窗，成功后补写归属标记。 */
 window.openSkillModalForCognition = function openSkillModalForCognition() {
   _createAsCognition = true;
   void openSkillModal();
 };
 
-/** 从认知 SKILL 页跳到技能库并打开同一个技能包的详情（正文/版本仍在技能库管理）。 */
+/** 从认知技能页跳到技能库并打开同一个技能包的详情（正文/版本仍在技能库管理）。 */
 window.openSkillLibraryById = async function openSkillLibraryById(skillId) {
   if (!skillId) return false;
   if (typeof setView === 'function') setView('skills');
@@ -3932,7 +3932,7 @@ async function _afterSkillCreated(sid, isNew, autoSeed) {
   closeSkillModal();
   if (markCognition && sid) {
     try {
-      const response = await window.cogseed.invoke('cognition.skillHome.mark', { skillId: sid, source: 'manual' });
+      const response = await window.cogseed.invoke('cognition.skills.mark', { skillId: sid, source: 'manual' });
       if (!response || response.ok !== true) throw new Error('cognition marker failed');
       if (typeof uiToast === 'function') uiToast(t('skills.cognition_asset_added'), { variant: 'success' });
     } catch (_) {

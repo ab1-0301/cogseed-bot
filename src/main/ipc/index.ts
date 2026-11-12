@@ -3682,7 +3682,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }) };
   },
 
-  'cognition.skillHome.mark': async ({ skillId, source } = {}, ctx) => {
+  'cognition.skills.mark': async ({ skillId, source } = {}, ctx) => {
     if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
     const allowed = source === 'formed' || source === 'migrated' || source === 'manual';
     const { markSkillCognitionForUser } = await import('../features/cognition/skill-home');
@@ -3690,7 +3690,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok };
   },
 
-  'cognition.skillHome.unmark': async ({ skillId } = {}, ctx) => {
+  'cognition.skills.unmark': async ({ skillId } = {}, ctx) => {
     if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
     const { unmarkSkillCognitionForUser } = await import('../features/cognition/skill-home');
     const ok = await unmarkSkillCognitionForUser(ctx.userId, skillId);
@@ -3751,23 +3751,23 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     });
   },
 
-  'cognition.skills.summary': async ({ skillId } = {}, ctx) => {
+  'skills.versions.summary': async ({ skillId } = {}, ctx) => {
     if (!safeId(skillId)) throw new Error('invalid skill id');
     return { ok: true, summary: await cognition.getSkillCognitionSummary(ctx.userId, skillId) };
   },
 
-  'cognition.skills.diff': async ({ skillId, fromVersion, toVersion } = {}, ctx) => {
+  'skills.versions.diff': async ({ skillId, fromVersion, toVersion } = {}, ctx) => {
     if (!safeId(skillId) || typeof fromVersion !== 'string' || !fromVersion.trim()
       || typeof toVersion !== 'string' || !toVersion.trim()) throw new Error('invalid skill diff request');
     return { ok: true, diff: await cognition.diffSkillCognitionVersions(ctx.userId, skillId, fromVersion.trim(), toVersion.trim()) };
   },
 
-  'cognition.skills.rollback.preview': async ({ skillId, version } = {}, ctx) => {
+  'skills.versions.rollback.preview': async ({ skillId, version } = {}, ctx) => {
     if (!safeId(skillId) || typeof version !== 'string' || !version.trim() || !safeId(version.trim())) throw new Error('invalid skill rollback preview');
     return { ok: true, preview: await cognition.previewSkillCognitionRollback(ctx.userId, skillId, version.trim()) };
   },
 
-  'cognition.skills.rollback': async ({ skillId, version, expectedManifestHash, expectedRevisionId, allowPartialLegacy } = {}, ctx) => {
+  'skills.versions.rollback': async ({ skillId, version, expectedManifestHash, expectedRevisionId, allowPartialLegacy } = {}, ctx) => {
     if (!safeId(skillId)) throw new Error('invalid skill id');
     if (typeof version !== 'string' || !version.trim() || !safeId(version.trim())) throw new Error('invalid skill version');
     if (expectedManifestHash !== undefined && (typeof expectedManifestHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedManifestHash))) throw new Error('invalid skill manifest hash');
@@ -4984,7 +4984,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!skills.isValidSkillId(id)) throw new Error('invalid skill id');
     if (typeof enabled !== 'boolean') throw new Error('enabled must be boolean');
     skills.setSkillEnabledForUser(ctx.userId, id, enabled);
-    // 认知 SKILL 的本体指针跟随能力开关：启用 active / 停用 paused。
+    // 认知技能的本体指针跟随能力开关：启用 active / 停用 paused。
     // 非认知技能没有指针，sync 内部直接 no-op。
     void import('../features/cognition/skill-home')
       .then((m) => m.syncSkillReferenceStatusForUser(ctx.userId, id, enabled))
