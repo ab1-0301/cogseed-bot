@@ -183,6 +183,27 @@ describe('KSTAR skill evolution', () => {
     expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('补上回滚步骤。');
   });
 
+  it('drafts a new skill from a reusable method and waits for confirmation', async () => {
+    const first = await seedRequirement('gconv-skill-create');
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+    const current = await reviews.readKstarReview(UID, first.episode.id);
+    await reviews.saveKstarReviewRecord(UID, {
+      ...current!,
+      outcome: 'met_expected',
+      attribution: 'template_gap',
+      skillTarget: { mode: 'new', suggestedSkillId: 'ppt-visual-design', reason: 'PPT procedure' },
+    });
+    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
+    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
+      trigger: 'manual',
+      scan: okScan,
+    });
+    expect(card?.status).toBe('awaiting_confirmation');
+    expect(card?.targets[0]).toMatchObject({ kind: 'skill', skillId: 'ppt-visual-design', mode: 'create', status: 'awaiting_confirmation' });
+  });
+
   it('edits only the skills recorded in the review usage', async () => {
     const alpha = seedSkillWithId('alpha-skill');
     const beta = seedSkillWithId('beta-skill');

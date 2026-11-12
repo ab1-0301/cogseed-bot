@@ -68,6 +68,8 @@ export interface KstarEvolutionSkillTarget {
   kind: 'skill';
   skillId: string;
   proposalId: string;
+  mode?: 'patch' | 'create';
+  skillTitle?: string;
   baseRevisionId?: string;
   baseManifestHash?: string;
   promotedVersion?: string;

@@ -11,7 +11,9 @@ import {
   readSkillEvolutionProposal,
   promoteSkillEvolutionForKstar,
   rollbackSkillEvolutionForKstar,
+  proposeSkillCreation,
 } from '../skill_evolution/service';
+import { buildSkillPackageFiles } from '../skills/package-builder';
 import { proposeSkillEvolutionFromRetrospective } from './skill-evolution-signal';
 import type { SkillEvalRunModel } from '../skill_evolution/eval-runner';
 import { readKstarRequirement } from './requirement-store';
@@ -21,7 +23,7 @@ import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 const log = createLogger('kstar.evolution-skill');
 
 export interface SkillEvolutionResult {
-  status: 'applied' | 'rejected' | 'skipped' | 'failed';
+  status: 'applied' | 'awaiting_confirmation' | 'rejected' | 'skipped' | 'failed';
   targets: KstarEvolutionSkillTarget[];
   reasons: string[];
 }
@@ -97,6 +99,72 @@ async function rollbackUsedVersion(
   return { targets, blocked };
 }
 
+/** Draft a complete new skill from a successful reusable method. It stays
+ *  staged and requires the user's explicit confirmation before install. */
+async function draftNewSkill(
+  userId: string,
+  input: SkillEvolutionInput,
+  options: SkillEvolutionOptions,
+): Promise<SkillEvolutionResult> {
+  const requirement = await readKstarRequirement(userId, input.card.requirementId);
+  if (!requirement) return { status: 'skipped', targets: [], reasons: ['requirement_unavailable'] };
+  const suggested = input.review.skillTarget?.suggestedSkillId
+    || `task-skill-${input.review.id.replace(/[^A-Za-z0-9]/g, '').slice(-8).toLowerCase()}`;
+  const skillId = suggested.replace(/[^A-Za-z0-9_-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'task-skill';
+  const lesson = String(input.review.lesson || input.review.reason || '').trim();
+  const title = input.review.skillTarget?.reason?.slice(0, 80) || requirement.title || skillId;
+  const body = [
+    '## When to use',
+    requirement.goalText,
+    '',
+    '## Procedure',
+    lesson || 'Reuse the successful multi-step procedure observed in this task.',
+    '',
+    '## Evidence',
+    `Derived from KSTAR review ${input.review.id} and episode ${input.episode.id}.`,
+  ].join('\n');
+  const files = buildSkillPackageFiles({
+    skillId,
+    title,
+    description: `Reusable method extracted from: ${requirement.goalText.slice(0, 160)}`,
+    body,
+    evalCases: [{
+      id: 'smoke',
+      kind: 'prompt',
+      input: requirement.goalText,
+      expected: lesson || 'The reusable method is applied to the task.',
+    }],
+  });
+  const result = await proposeSkillCreation(userId, {
+    skillId,
+    title,
+    rationale: `KSTAR review ${input.review.id}: ${lesson.slice(0, 500)}`,
+    evidenceRefs: input.review.evidenceRefs.map((ref) => `${ref.kind}:${ref.id}`),
+    files,
+    cardId: input.card.id,
+    reviewIds: [input.review.id],
+  }, options.scan ? { scan: options.scan } : {});
+  if (result.status !== 'staged') {
+    return {
+      status: 'rejected',
+      targets: [],
+      reasons: result.reasons.length ? result.reasons : ['skill_creation_rejected'],
+    };
+  }
+  return {
+    status: 'awaiting_confirmation',
+    targets: [{
+      kind: 'skill',
+      skillId,
+      proposalId: result.proposalId,
+      mode: 'create',
+      skillTitle: title,
+      status: 'awaiting_confirmation',
+    }],
+    reasons: ['user_confirmation_required'],
+  };
+}
+
 export async function evolveSkillsFromReview(
   userId: string,
   input: SkillEvolutionInput,
@@ -109,7 +177,11 @@ export async function evolveSkillsFromReview(
     return { status: 'skipped', targets: [], reasons: ['ambiguous_skill'] };
   }
   const skillIds = options.invokedSkillIds ?? pinned;
-  if (!skillIds.length) return { status: 'skipped', targets: [], reasons: ['no_skill_usage'] };
+  if (!skillIds.length) {
+    const wantsNew = input.review.skillTarget?.mode === 'new' || input.review.attribution === 'template_gap';
+    if (wantsNew) return draftNewSkill(userId, input, options);
+    return { status: 'skipped', targets: [], reasons: ['no_skill_usage'] };
+  }
 
   const rollback = await rollbackUsedVersion(userId, skillIds, input.review);
   if (rollback.targets.some((target) => target.status === 'rolled_back')) {

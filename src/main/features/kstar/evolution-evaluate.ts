@@ -26,6 +26,7 @@ import {
 } from './evolution-card';
 import { evolveOntologyFromReview, type OntologyEvolutionResult } from './evolution-ontology';
 import { evolveSkillsFromReview } from './evolution-skill';
+import { readSkillEvolutionProposal } from '../skill_evolution/service';
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 
 const log = createLogger('kstar.evolution-evaluate');
@@ -39,6 +40,7 @@ export interface RunKstarEvolutionOptions {
 }
 
 function reviewTarget(review: KstarReviewRecord): 'ontology' | 'skill' | 'skip' {
+  if (review.skillTarget?.mode === 'new') return 'skill';
   if (review.attribution === 'rule_gap' || review.attribution === 'knowledge_gap') return 'ontology';
   if (review.attribution === 'template_gap' || review.attribution === 'skill_gap') return 'skill';
   return review.lesson ? 'ontology' : 'skip';
@@ -106,6 +108,43 @@ async function pickReview(
   return { pair: pairs[0] || null, awaitingConfirmation };
 }
 
+async function reconcileSkillCreations(
+  userId: string,
+  card: KstarEvolutionCardRecord,
+): Promise<KstarEvolutionCardRecord | null> {
+  const waiting = card.targets.filter((target) => target.kind === 'skill'
+    && target.mode === 'create' && target.status === 'awaiting_confirmation');
+  if (!waiting.length) return null;
+  let changed = false;
+  let allApplied = true;
+  const targets = card.targets.map((target) => {
+    if (target.kind !== 'skill' || target.mode !== 'create' || target.status !== 'awaiting_confirmation') return target;
+    const proposal = readSkillEvolutionProposal(userId, target.skillId, target.proposalId);
+    if (!proposal) { allApplied = false; return target; }
+    if (proposal.status === 'promoted') {
+      changed = true;
+      return {
+        ...target,
+        status: 'applied' as const,
+        ...(proposal.promotedVersion ? { promotedVersion: proposal.promotedVersion } : {}),
+        ...(proposal.promotedRevisionId ? { promotedRevisionId: proposal.promotedRevisionId } : {}),
+      };
+    }
+    if (proposal.status === 'rejected' || proposal.status === 'rolled_back') {
+      changed = true;
+      return { ...target, status: 'rejected' as const, failureCode: `proposal_${proposal.status}` };
+    }
+    allApplied = false;
+    return target;
+  });
+  if (!changed) return null;
+  return replaceEvolutionCard(userId, {
+    ...card,
+    targets,
+    status: allApplied ? 'applied' : card.status,
+  });
+}
+
 async function reconcileAwaitingCard(
   userId: string,
   card: KstarEvolutionCardRecord,
@@ -155,6 +194,8 @@ export async function runKstarEvolutionForRequirement(
     let card = await readEvolutionCard(userId, cardId);
     if (!card) card = await notifyRequirementSettled(userId, requirementId, options.trigger || 'manual');
     if (!card) return null;
+    const reconciledSkill = await reconcileSkillCreations(userId, card);
+    if (reconciledSkill) card = reconciledSkill;
     if (card.status === 'awaiting_confirmation') {
       const reconciled = await reconcileAwaitingCard(userId, card);
       if (!reconciled) return card;
@@ -224,11 +265,13 @@ export async function runKstarEvolutionForRequirement(
         ...result.targets,
       ];
       const outcome: KstarEvolutionAttempt['outcome'] = result.status === 'applied' ? 'applied'
-        : result.status === 'rejected' ? 'blocked'
-          : result.status === 'failed' ? 'failed' : 'no_change';
+        : result.status === 'awaiting_confirmation' ? 'awaiting_confirmation'
+          : result.status === 'rejected' ? 'blocked'
+            : result.status === 'failed' ? 'failed' : 'no_change';
       const status: KstarEvolutionCardRecord['status'] = outcome === 'applied' ? 'applied'
-        : outcome === 'blocked' ? 'blocked'
-          : outcome === 'failed' ? 'failed' : 'no_change';
+        : outcome === 'awaiting_confirmation' ? 'awaiting_confirmation'
+          : outcome === 'blocked' ? 'blocked'
+            : outcome === 'failed' ? 'failed' : 'no_change';
       const attempt: KstarEvolutionAttempt = {
         attempt: card.attempts.length + 1,
         trigger: options.trigger || 'manual',
