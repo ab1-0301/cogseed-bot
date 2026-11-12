@@ -36,7 +36,8 @@ import { recordImportLinkForUser } from './local_file_links';
 import { createLogger } from '../logger';
 import { t } from '../i18n';
 import { getActiveUserId } from './users';
-import { officeBufferToPreviewHtml, officePreviewKindForExt } from '../util/office-preview';
+import { officePreviewKindForExt } from '../util/office-preview';
+import { buildOfficePreview } from './office/office_preview';
 import {
   assertLocalImportTarget,
   copyLocalFileAtomic,
@@ -380,9 +381,8 @@ export async function readContextOfficeHtml(
   const kind = officePreviewKindForExt(extOf(p));
   if (!kind) return { ok: false, error: 'not a supported office file' };
   try {
-    const buf = fs.readFileSync(p);
-    const preview = await officeBufferToPreviewHtml(kind, path.basename(p), buf);
-    return { ok: true, ...preview };
+    const preview = await buildOfficePreview({ absPath: p, kind, title: path.basename(p) });
+    return { ok: true, html: preview.html, kind };
   } catch (err) {
     log.warn(`office→html ${relpath}: ${(err as Error).message}`);
     return { ok: false, error: (err as Error).message };

@@ -245,6 +245,7 @@ import {
   officePreviewKindForExt,
   wrapOfficePreviewHtml,
 } from '../util/office-preview';
+import { buildOfficePreview } from '../features/office/office_preview';
 
 const log = createLogger('ipc');
 
@@ -5849,25 +5850,20 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         const cached = _officePreviewCacheGet(cacheKey);
         if (cached) return { ok: true, kind: 'office', officeKind: cached.kind, name, path: display, html: cached.html, ...spaceField };
         try {
-          const buf = fs.readFileSync(abs);
-          let fragment = '';
-          if (officeKind === 'word') {
-            const { docxBufferToHtml } = await import('../util/extract-docx');
-            fragment = await docxBufferToHtml(buf);
-          } else if (officeKind === 'spreadsheet') {
-            const { xlsxBufferToHtml } = await import('../util/extract-office');
-            fragment = xlsxBufferToHtml(buf);
-          } else {
-            const { pptxBufferToHtml } = await import('../util/extract-office');
-            fragment = pptxBufferToHtml(buf);
-          }
-          // 转换结果里可能一个字都提不出来（扫描件、旧版 .doc 以嵌入对象塞进
-          // docx 的"壳文件"等）。这时给一句能照做的说明，而不是空白页——文案
-          // 与其它 Office 预览出口（资料面板 / 聊天文件）共用同一份。
-          const bodyHtml = officeFragmentHasText(fragment) ? fragment : officeEmptyBodyHtml(officeKind, buf);
-          const html = wrapOfficePreviewHtml(officeKind, name, bodyHtml);
-          _officePreviewCachePut(cacheKey, html, officeKind);
-          return { ok: true, kind: 'office', officeKind, name, path: display, html, ...spaceField };
+          const preview = await buildOfficePreview({ absPath: abs, kind: officeKind, title: name });
+          _officePreviewCachePut(cacheKey, preview.html, officeKind);
+          return {
+            ok: true,
+            kind: 'office',
+            officeKind,
+            name,
+            path: display,
+            html: preview.html,
+            renderedBy: preview.renderedBy,
+            ...(preview.fallbackReason ? { fallbackReason: preview.fallbackReason } : {}),
+            ...(preview.slideCount !== undefined ? { slideCount: preview.slideCount } : {}),
+            ...spaceField,
+          };
         } catch (err) {
           return { ok: false, error: String((err as Error).message || 'preview failed'), name };
         }
@@ -7415,21 +7411,22 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const compact = payload?.mode === 'card';
 
     try {
-      const buf = fs.readFileSync(norm);
-      let fragment = '';
-      if (kind === 'word') {
-        const { docxBufferToHtml } = await import('../util/extract-docx');
-        fragment = await docxBufferToHtml(buf);
-      } else if (kind === 'spreadsheet') {
-        const { xlsxBufferToHtml } = await import('../util/extract-office');
-        fragment = xlsxBufferToHtml(buf);
-      } else {
-        const { pptxBufferToHtml } = await import('../util/extract-office');
-        fragment = pptxBufferToHtml(buf);
-      }
-      const html = wrapOfficePreviewHtml(kind, path.basename(norm), fragment || '<p class="office-muted">(no previewable content)</p>', { compact });
-      _officePreviewCachePut(cacheKey, html, kind);
-      return { ok: true, html, kind, size: st.size };
+      const preview = await buildOfficePreview({
+        absPath: norm,
+        kind,
+        title: path.basename(norm),
+        compact,
+      });
+      _officePreviewCachePut(cacheKey, preview.html, kind);
+      return {
+        ok: true,
+        html: preview.html,
+        kind,
+        size: st.size,
+        renderedBy: preview.renderedBy,
+        ...(preview.fallbackReason ? { fallbackReason: preview.fallbackReason } : {}),
+        ...(preview.slideCount !== undefined ? { slideCount: preview.slideCount } : {}),
+      };
     } catch (err) {
       return { ok: false, error: String((err as Error).message || 'preview failed') };
     }

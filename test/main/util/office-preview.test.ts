@@ -75,7 +75,7 @@ describe('office 预览外壳唯一来源（防"改了一份、走的是另一�
     const start = ipcSource.indexOf("'kb.openFile'");
     expect(start).toBeGreaterThan(0);
     const kbBlock = ipcSource.slice(start, ipcSource.indexOf("'kb.openExternal'", start));
-    expect(kbBlock).toContain('wrapOfficePreviewHtml(');
+    expect(kbBlock).toContain('buildOfficePreview(');
   });
 
   it('卡片紧凑模式只调字号留白，图片护栏仍在', () => {

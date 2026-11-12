@@ -219,6 +219,13 @@ export function wrapOfficePreviewHtml(
       font-weight: 600;
       line-height: 1.2;
     }
+    .office-slide:has(img) { padding: 0; overflow: hidden; }
+    .office-slide img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
     @media (max-width: 720px) {
       .office-preview { padding: 12px; }
       .office-word {
