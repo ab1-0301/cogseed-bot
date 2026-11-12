@@ -3439,7 +3439,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }
     try {
       await kstarTaskClosure.confirmKstarReview(ctx.userId, episodeId, {
-        verdict: String(verdict),
+        verdict: verdict as 'met' | 'partial' | 'not_met' | 'skip',
         ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim() } : {}),
       });
       return { ok: true };
