@@ -5,11 +5,13 @@
  * 执行用例或没有可用模型时如实返回，自动晋升据此拒绝，人工晋升保留逃生口。
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { createLogger } from '../../logger';
 import { buildRunner } from '../../model/core-agent/runner';
 import { hasConfiguredModel } from '../auth';
+import { runSkillScriptEval } from './eval-script-runner';
 
 const log = createLogger('skill.eval-runner');
 const MAX_CASES = 5;
@@ -29,24 +31,45 @@ export type SkillEvalRunModel = (input: { systemPrompt: string; message: string 
 
 interface EvalCase {
   id: string;
-  input: string;
-  expected: string;
+  kind: 'prompt' | 'script';
+  input?: string;
+  expected?: string;
+  script?: string;
+  args?: string[];
+  expectFile?: { path: string; minBytes?: number };
 }
 
 function readCases(dir: string): EvalCase[] {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(dir, 'evals', 'evals.json'), 'utf8')) as { cases?: unknown };
     const cases = Array.isArray(parsed?.cases) ? parsed.cases : [];
-    return cases.map((raw, index) => {
+    return cases.map((raw, index): EvalCase | null => {
       const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-      return {
-        id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `case-${index + 1}`,
-        input: typeof row.input === 'string' ? row.input.trim().slice(0, MAX_CASE_CHARS) : '',
-        expected: typeof (row.expected ?? row.expect) === 'string'
-          ? String(row.expected ?? row.expect).trim().slice(0, MAX_CASE_CHARS)
-          : '',
-      };
-    }).filter((row) => row.input && row.expected).slice(0, MAX_CASES);
+      const id = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `case-${index + 1}`;
+      const kind = row.kind === 'script' ? 'script' : 'prompt';
+      if (kind === 'script') {
+        if (typeof row.script !== 'string' || !row.script.trim()) return null;
+        return {
+          id,
+          kind,
+          script: row.script.trim(),
+          ...(Array.isArray(row.args) ? { args: row.args.map((arg) => String(arg)).slice(0, 20) } : {}),
+          ...(row.expectFile && typeof row.expectFile === 'object' && !Array.isArray(row.expectFile)
+            ? {
+                expectFile: {
+                  path: String((row.expectFile as Record<string, unknown>).path || ''),
+                  ...(typeof (row.expectFile as Record<string, unknown>).minBytes === 'number'
+                    ? { minBytes: Number((row.expectFile as Record<string, unknown>).minBytes) } : {}),
+                },
+              } : {}),
+        };
+      }
+      const input = typeof row.input === 'string' ? row.input.trim().slice(0, MAX_CASE_CHARS) : '';
+      const expected = typeof (row.expected ?? row.expect) === 'string'
+        ? String(row.expected ?? row.expect).trim().slice(0, MAX_CASE_CHARS)
+        : '';
+      return input && expected ? { id, kind, input, expected } : null;
+    }).filter((row): row is EvalCase => Boolean(row)).slice(0, MAX_CASES);
   } catch {
     return [];
   }
@@ -102,6 +125,41 @@ export async function runSkillEvals(input: {
   let body = '';
   try { body = fs.readFileSync(path.join(input.dir, 'SKILL.md'), 'utf8').slice(0, MAX_BODY_CHARS); } catch { body = ''; }
   if (!body) return { status: 'not_executable', cases: cases.length, reason: 'SKILL.md missing' };
+
+  const scriptCases = cases.filter((row) => row.kind === 'script');
+  if (scriptCases.length) {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-skill-eval-'));
+    try {
+      for (const row of scriptCases) {
+        const result = await runSkillScriptEval({
+          userId: input.userId,
+          skillId: input.skillId,
+          script: row.script!,
+          ...(row.args ? { args: row.args } : {}),
+          cwd: workDir,
+        });
+        if (result.code !== 0) {
+          return { status: 'failed', cases: cases.length, reason: `${row.id}: exit ${result.code}${result.stderr ? ` — ${result.stderr.slice(0, 300)}` : ''}` };
+        }
+        if (row.expectFile?.path) {
+          const target = path.resolve(workDir, row.expectFile.path);
+          if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+            return { status: 'failed', cases: cases.length, reason: `${row.id}: expected file missing` };
+          }
+          if (row.expectFile.minBytes && fs.statSync(target).size < row.expectFile.minBytes) {
+            return { status: 'failed', cases: cases.length, reason: `${row.id}: expected file too small` };
+          }
+        }
+      }
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  }
+
+  const promptCases = cases.filter((row) => row.kind === 'prompt');
+  if (!promptCases.length) {
+    return { status: 'passed', cases: cases.length, reason: `${scriptCases.length} script case(s) passed` };
+  }
   const systemPrompt = [
     body,
     '',
@@ -110,7 +168,7 @@ export async function runSkillEvals(input: {
     'Return ONLY strict JSON: {"passed":boolean,"reason":"..."}.',
     '"passed" is true only if every case passes.',
   ].join('\n');
-  const message = JSON.stringify({ cases });
+  const message = JSON.stringify({ cases: promptCases });
   try {
     const runModel = input.runModel ?? await defaultEvalModel(input.userId, input.skillId, systemPrompt);
     const verdict = parseVerdict(await withTimeout(runModel({ systemPrompt, message })));
