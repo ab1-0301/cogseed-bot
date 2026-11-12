@@ -29,21 +29,25 @@ export interface OntologyToolsOptions extends Partial<CognitionEditHost> {
 type ToolInput = Record<string, unknown>;
 
 const INVENTORY_READ_KINDS = new Set(['module', 'definition', 'entity', 'assertion', 'rule', 'reference']);
+function readRefForRecord(record: Record<string, unknown> | undefined): OntologyQueryReadRef | undefined {
+  if (!record || typeof record.id !== 'string' || typeof record.version !== 'number') return undefined;
+  const kind = String(record.kind || '');
+  if (!INVENTORY_READ_KINDS.has(kind)) return undefined;
+  const moduleId = kind === 'module' ? record.id : typeof record.moduleId === 'string' ? record.moduleId : '';
+  const sourceKind = String((record.source as Record<string, unknown> | undefined)?.kind || '');
+  if (!moduleId || !['user', 'candidate', 'legacy'].includes(sourceKind)) return undefined;
+  return {
+    moduleId, recordId: record.id, recordVersion: record.version,
+    kind: kind as OntologyQueryReadRef['kind'], sourceKind: sourceKind as OntologyQueryReadRef['sourceKind'],
+  };
+}
+
 /** 盘点返回的完整记录同样算“读过”；否则模型按盘点声明 read 会被审计误判为无回执。 */
 function inventoryReadRefs(records: readonly Record<string, unknown>[]): OntologyQueryReadRef[] {
   const refs = new Map<string, OntologyQueryReadRef>();
   for (const entry of records) {
-    const record = entry?.record as Record<string, unknown> | undefined;
-    if (!record || typeof record.id !== 'string' || typeof record.version !== 'number') continue;
-    const kind = String(record.kind || '');
-    if (!INVENTORY_READ_KINDS.has(kind)) continue;
-    const moduleId = kind === 'module' ? record.id : typeof record.moduleId === 'string' ? record.moduleId : '';
-    const sourceKind = String((record.source as Record<string, unknown> | undefined)?.kind || '');
-    if (!moduleId || !['user', 'candidate', 'legacy'].includes(sourceKind)) continue;
-    refs.set(`${moduleId}:${record.id}:${record.version}`, {
-      moduleId, recordId: record.id, recordVersion: record.version,
-      kind: kind as OntologyQueryReadRef['kind'], sourceKind: sourceKind as OntologyQueryReadRef['sourceKind'],
-    });
+    const ref = readRefForRecord(entry?.record as Record<string, unknown> | undefined);
+    if (ref) refs.set(`${ref.moduleId}:${ref.recordId}:${ref.recordVersion}`, ref);
   }
   return [...refs.values()].slice(0, 150);
 }
@@ -102,6 +106,19 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
           const result = await readOntologyManagementRecord(options.userId, recordId, input.contentCursor, input.expectedRevision);
           if (input.contentCursor === undefined && esticogseedToolResultTokens(JSON.stringify(result.content)) > MANAGEMENT_PAGE_TOKENS)
             return { content: JSON.stringify({ mode: 'manage', id: recordId, contentState: 'requires_chunk_read', managementRead: { mode: 'manage', recordId, contentCursor: 0, expectedRevision: result.doc.revision }, useBoundary: t('cognition.read.use_boundary') }) };
+          if (input.contentCursor === undefined || input.contentCursor === 0 || input.contentCursor === '0') {
+            const receiptRunId = await resolveReceiptRunId(options);
+            const ref = readRefForRecord(result.record as unknown as Record<string, unknown>);
+            if (receiptRunId && ref) {
+              try {
+                await recordOntologyQueryReadReceipt(options.userId, receiptRunId, [ref]);
+              } catch (error) {
+                log.warn('ontology record read receipt failed', {
+                  userId: maskId(options.userId), runId: maskId(receiptRunId), error: logErrorRef(error as Error),
+                });
+              }
+            }
+          }
           return { content: JSON.stringify(result.content) };
         }
         const query = typeof input.query === 'string' ? input.query.trim() : '';

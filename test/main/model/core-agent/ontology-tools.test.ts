@@ -143,4 +143,23 @@ describe('cognition_ontology_query', () => {
       expect.objectContaining({ recordId: 'rule-a', kind: 'rule' }),
     ]));
   });
+
+  it('records a recordId read so a rule declaration audits as complete', async () => {
+    const [{ createOntologyTools }, { commitOntologyCommand }, { auditKstarKnowledge }] = await Promise.all([
+      import('../../../../src/main/model/core-agent/ontology-tools'),
+      import('../../../../src/main/features/cognition/ontology/service'),
+      import('../../../../src/main/features/kstar/knowledge-audit'),
+    ]);
+    await commitOntologyCommand(userId, { commandId: 'record-read-seed', expectedRevision: 0, actions: [
+      { intent: 'create', recordId: 'module-a', sourceLabel: '验收', record: { kind: 'module', name: '读取模块', description: '', scope: { kind: 'personal' }, access: 'task' } },
+      { intent: 'create', recordId: 'rule-a', sourceLabel: '验收', record: { kind: 'rule', moduleId: 'module-a', name: '读取规则',
+        requirement: '规则正文', strength: 'required', condition: null, effect: { kind: 'note' }, exception: '', access: 'task' } },
+    ] });
+    const [tool] = createOntologyTools({ userId, turnId: 'turn-record-read', receiptRunId: 'kst-record-read' });
+    const record = JSON.parse((await tool.execute({ recordId: 'rule-a' })).content).record;
+    expect(record).toMatchObject({ id: 'rule-a', kind: 'rule', version: 1 });
+    await expect(auditKstarKnowledge(userId, ['kst-record-read'], { basis: 'read', refs: [
+      { kind: 'ontology', id: 'rule-a', version: '1' },
+    ] })).resolves.toMatchObject({ status: 'complete', ontologyRead: ['rule-a'], ontologyMissing: [] });
+  });
 });
