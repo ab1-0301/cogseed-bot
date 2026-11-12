@@ -1330,7 +1330,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     // configuration. Closed both by construction above and by name here.
     'search_ability_assets', 'ontology_query', 'report_ability_asset_usage',
     'personal_ontology_fields', 'personal_fields_check',
-    'cognition_ontology_query', 'transcript_corrections_query',
+    'cognition_ontology_query', 'read_cognition_status', 'transcript_corrections_query',
     'auto_tasks_list',
     // destructive / write tools without a per-action receiver approval hook
     'delete_file', 'markdown_to_pdf', 'html_to_pdf',

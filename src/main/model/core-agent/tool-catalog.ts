@@ -151,6 +151,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
   { name: 'personal_fields_check', group: 'recall', summary: 'Read which cognition slots a task type needs across three axes (personal fields / ontology facts and rules / method assets), which are bound, and which are missing (pack: weekly_report). Ask the user in the conversation for the missing ones.' },
   { name: 'transcript_corrections_query', group: 'recall', summary: 'Read confirmed conversation/ontology-scene transcript corrections and canonical names before revising a transcript; exclude uncertain identities.' },
   { name: 'cognition_ontology_query', group: 'recall', summary: 'Read ontology facts and rules by topic, one record by recordId, or the owner-wide paged inventory; topic queries keep private-scope filtering.' },
+  { name: 'read_cognition_status', group: 'recall', summary: 'Read the current cognition asset landscape and KSTAR pipeline state: ontology modules/record counts, cognition skills, the same pending queue as 待我处理, recent KSTAR requirements with closing calibration, and the nightly evolution subline (last run + evolution cards); pass requirementId for one end-to-end task chain. Read-only.' },
 
   // 资产管家：把既有的资产读写能力暴露给模型。
   // **没有 localExec**（读写都经

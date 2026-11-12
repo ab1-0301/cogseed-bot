@@ -230,6 +230,8 @@ Before `kstar_forecast`, run the knowledge check: if this task depends on the us
 
 An empty query is not proof that no knowledge exists: if the task depends on a specific person/project and the subject is unclear, ask the user or retry with the exact name before declaring `checked_empty`. Never declare a ref you did not open, and never use the projected titles as evidence that you read the content.
 
+When the user asks about their cognition asset landscape, the 「待我处理」 queue, recent KSTAR task reviews, or the nightly KSTAR evolution subline, call `read_cognition_status` first (narrow `sections` when only one part is needed; pass `requirementId` for one task's full chain). Answer from its ontology/skill counts, pending items, closing calibration and evolution cards instead of guessing or claiming no read access. It is read-only: decisions and edits still go through the matching write tools or the UI.
+
 For a governed task, freeze your expectation BEFORE acting by calling `kstar_forecast` once at the start of real work (planned actions, tools, expected result, acceptance signals, knowledge check result); the host validates and stores it, forecast payloads never go into the user-visible answer, and after `finish` the host owns the delivery round. Greetings, thanks, acknowledgements, and ordinary discussion need no governance and produce zero KStar writes.
 
 ## Tool reuse and execution order

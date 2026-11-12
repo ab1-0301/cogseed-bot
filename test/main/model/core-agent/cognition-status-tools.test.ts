@@ -1,0 +1,207 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const uid = 'status-owner';
+const at = '2026-11-12T08:00:00.000Z';
+let root: string;
+let previous: string | undefined;
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-cognition-status-'));
+  previous = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = root;
+  vi.resetModules();
+});
+afterEach(() => {
+  if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = previous;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+async function buildTool() {
+  const { createCognitionStatusTools } = await import('../../../../src/main/model/core-agent/cognition-status-tools');
+  return createCognitionStatusTools({ userId: uid })[0];
+}
+
+const create = (recordId: string, record: Record<string, unknown>) => ({
+  intent: 'create', recordId, record, sourceLabel: 'synthetic status setup',
+});
+
+async function seedOntology() {
+  const { commitOntologyCommand } = await import('../../../../src/main/features/cognition/ontology/service');
+  await commitOntologyCommand(uid, {
+    commandId: 'status-ontology', expectedRevision: 0, actions: [
+      create('status-module', {
+        kind: 'module', name: '交付规范', description: '交付相关规则', scope: { kind: 'personal' }, access: 'task',
+      }),
+      create('status-rule', {
+        kind: 'rule', moduleId: 'status-module', name: '周报时间', requirement: '周报需在周一上午发送',
+        strength: 'required', condition: null, effect: { kind: 'note' }, exception: '',
+      }),
+      create('status-owner-rule', {
+        kind: 'rule', moduleId: 'status-module', name: '私人备注', requirement: '仅自己可见的备注',
+        strength: 'suggestion', condition: null, effect: { kind: 'note' }, exception: '', access: 'owner_only',
+      }),
+    ],
+  });
+}
+
+describe('read_cognition_status', () => {
+  it('returns the ontology asset landscape and cognition skills', async () => {
+    await seedOntology();
+    const tool = await buildTool();
+    const result = JSON.parse((await tool.execute({ sections: ['assets'] })).content);
+    const assets = result.sections.assets;
+    expect(assets.ontology.counts).toMatchObject({ total: 3, modules: 1 });
+    expect(assets.ontology.recordsByKind).toMatchObject({ module: 1, rule: 2 });
+    expect(assets.ontology.modules).toEqual([
+      expect.objectContaining({ id: 'status-module', name: '交付规范', records: 2 }),
+    ]);
+    expect(assets.skills).toMatchObject({ total: 0, items: [] });
+    expect(result.sections.inbox).toBeUndefined();
+    expect(result.sections.kstar).toBeUndefined();
+    expect(result.sections.nightly).toBeUndefined();
+  });
+
+  it('reads the same pending queue as 待我处理', async () => {
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.writeRecallJsonRecord(uid, 'ability-assets', 'aa-status', {
+      schemaVersion: 2, ownerId: uid, id: 'aa-status', candidateId: 'synthetic', reviewDecisionId: 'synthetic',
+      type: 'cognition', title: '合成交付规则', statement: '交付前核对证据', evidenceRefs: [], origin: 'manual',
+      status: 'active', maturity: 'seed', scope: 'general', version: '1', applicableWhen: [], forbiddenWhen: [],
+      createdAt: at, updatedAt: at,
+    });
+    const { createAssetChangeProposal } = await import('../../../../src/main/features/recall/asset-approval-service');
+    await createAssetChangeProposal(uid, {
+      assetId: 'aa-status', baselineVersion: '1', fields: ['statement'],
+      payload: { statement: '交付前核对证据与回执' }, before: '旧表述', after: '新表述', reason: '巡检发现表述不清',
+    });
+    const tool = await buildTool();
+    const result = JSON.parse((await tool.execute({ sections: ['inbox'] })).content);
+    const inbox = result.sections.inbox;
+    expect(inbox.total).toBeGreaterThanOrEqual(1);
+    expect(inbox.counts.confirm).toBeGreaterThanOrEqual(1);
+    expect(inbox.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'asset_change_pending', assetId: 'aa-status' }),
+    ]));
+  });
+
+  it('reads KSTAR requirements with closing calibration and the nightly evolution subline', async () => {
+    const requirements = await import('../../../../src/main/features/kstar/requirement-store');
+    const base = requirements.createKstarRequirementRecord(uid, {
+      taskId: 'kst-status-task', conversationId: 'status-chat', userMessageIds: ['msg-status-1'],
+      title: '整理交付规范', goalText: '把交付规范整理进本体', rHat: {
+        summary: '规范可查', acceptanceSignals: ['规则可查'], source: 'user_message', confidence: 0.8,
+      },
+    });
+    await requirements.replaceKstarRequirement(uid, {
+      ...base, status: 'closed', closedAt: at, updatedAt: at,
+      completionEvidence: {
+        finalStatus: 'completed', producedFiles: [], acceptanceEvidence: ['用户确认'],
+        evidenceItems: [{ kind: 'reply_excerpt', text: '已整理好交付规范' }],
+        forecastCheck: { verdict: 'met', items: [{ signal: '规则可查', verdict: 'met', evidence: 'reply_excerpt:已整理好交付规范' }] },
+      },
+      prmReview: {
+        expectedResult: '规范可查', actualResult: '已入库', scores: { accuracy: 0.9, completeness: 0.8, usefulness: 0.8, clarity: 0.9 },
+        weightedScore: 0.86, deltaR: 0.1, deltaA: 0.1, outcome: 'met_expected', attribution: 'model',
+        reason: '规则已写入并可在盘点中读到', confidence: 0.8, evidenceRefs: [],
+      },
+    });
+    const { evolutionCardId, replaceEvolutionCard } = await import('../../../../src/main/features/kstar/evolution-card');
+    const target = {
+      kind: 'ontology', candidateId: 'candidate-1', commandId: 'cmd-1', baselineRevision: 3,
+      appliedRevision: 4, recordIds: ['status-rule'], box: 'content', autoApply: true, status: 'applied',
+    };
+    await replaceEvolutionCard(uid, {
+      schemaVersion: 1, ownerId: uid, id: evolutionCardId(base.id), requirementId: base.id,
+      taskId: 'kst-status-task', conversationId: 'status-chat', status: 'applied', riskClass: 'content',
+      reviewIds: ['ksr-status'], evidence: { episodeIds: ['kse-status'], forecastId: 'forecast-status' },
+      targets: [target],
+      attempts: [{
+        attempt: 1, trigger: 'nightly_catchup', at, fingerprint: 'fingerprint-1',
+        reviewIds: ['ksr-status'], episodeIds: ['kse-status'], outcome: 'applied',
+        reasons: ['复盘发现可沉淀的交付规则'], targets: [target],
+      }],
+      createdAt: at, updatedAt: at,
+    });
+    const { replaceKstarJsonRecord } = await import('../../../../src/main/features/kstar/episode-store');
+    await replaceKstarJsonRecord(uid, 'evolution-nightly', {
+      schemaVersion: 1, ownerId: uid, id: 'last-run', lastRunAt: at, windowKey: '2026-11-12:night',
+      trigger: 'nightly', scanned: 2, evaluated: 1, skipped: 1, failed: 0,
+    });
+
+    const tool = await buildTool();
+    const result = JSON.parse((await tool.execute({ sections: ['kstar', 'nightly'], limit: 10 })).content);
+    expect(result.sections.kstar.items).toEqual([
+      expect.objectContaining({
+        id: base.id, status: 'closed', title: '整理交付规范',
+        review: expect.objectContaining({ outcome: 'met_expected' }),
+        completion: expect.objectContaining({ forecastCheck: expect.objectContaining({ verdict: 'met' }) }),
+      }),
+    ]);
+    expect(result.sections.nightly.lastRun).toMatchObject({ scanned: 2, evaluated: 1, skipped: 1, failed: 0 });
+    expect(result.sections.nightly.cards).toEqual([
+      expect.objectContaining({
+        requirementId: base.id, status: 'applied', riskClass: 'content',
+        lastAttempt: expect.objectContaining({ trigger: 'nightly_catchup', outcome: 'applied' }),
+        targets: [expect.objectContaining({ kind: 'ontology', status: 'applied', recordIds: ['status-rule'] })],
+      }),
+    ]);
+  });
+
+  it('returns one requirement end to end, including its evolution card', async () => {
+    const requirements = await import('../../../../src/main/features/kstar/requirement-store');
+    const base = requirements.createKstarRequirementRecord(uid, {
+      taskId: 'kst-detail-task', conversationId: 'detail-chat', userMessageIds: ['msg-detail-1'],
+      title: '补交付说明', goalText: '给交付说明补上回执证据', rHat: {
+        summary: '说明补齐', acceptanceSignals: ['说明包含回执'], source: 'user_message', confidence: 0.7,
+      },
+    });
+    await requirements.replaceKstarRequirement(uid, {
+      ...base, status: 'waiting_review', updatedAt: at,
+      completionEvidence: {
+        finalStatus: 'waiting_confirmation', producedFiles: [], acceptanceEvidence: [],
+        evidenceItems: [{ kind: 'artifact', text: 'cloud/artifacts/delivery.md 已生成' }],
+        forecastCheck: { verdict: 'unknown', items: [{ signal: '说明包含回执', verdict: 'unknown' }] },
+        closeReason: '回执尚未确认',
+      },
+    });
+    const { evolutionCardId, replaceEvolutionCard } = await import('../../../../src/main/features/kstar/evolution-card');
+    await replaceEvolutionCard(uid, {
+      schemaVersion: 1, ownerId: uid, id: evolutionCardId(base.id), requirementId: base.id,
+      status: 'awaiting_confirmation', riskClass: 'structural', reviewIds: [], evidence: { episodeIds: [] },
+      targets: [{
+        kind: 'skill', skillId: 'delivery-writer', proposalId: 'proposal-1',
+        status: 'awaiting_confirmation',
+      }],
+      attempts: [{
+        attempt: 1, trigger: 'nightly_catchup', at, fingerprint: 'fingerprint-2',
+        reviewIds: [], episodeIds: [], outcome: 'awaiting_confirmation', reasons: ['需要确认技能改动'],
+        targets: [{
+          kind: 'skill', skillId: 'delivery-writer', proposalId: 'proposal-1',
+          status: 'awaiting_confirmation',
+        }],
+      }],
+      createdAt: at, updatedAt: at,
+    });
+    const tool = await buildTool();
+    const result = JSON.parse((await tool.execute({ sections: ['kstar'], requirementId: base.id })).content);
+    const detail = result.sections.kstar.detail;
+    expect(detail).toMatchObject({
+      id: base.id, goalText: '给交付说明补上回执证据',
+      completion: expect.objectContaining({ finalStatus: 'waiting_confirmation', forecastCheck: expect.objectContaining({ verdict: 'unknown' }) }),
+      evolution: expect.objectContaining({ status: 'awaiting_confirmation', riskClass: 'structural' }),
+    });
+    expect(detail.completion.evidenceItems).toEqual([{ kind: 'artifact', text: 'cloud/artifacts/delivery.md 已生成' }]);
+    expect(detail.evolution.targets).toEqual([expect.objectContaining({ kind: 'skill', skillId: 'delivery-writer', status: 'awaiting_confirmation' })]);
+  });
+
+  it('rejects unknown sections and out-of-range limits', async () => {
+    const tool = await buildTool();
+    expect((await tool.execute({ sections: ['unknown'] })).isError).toBe(true);
+    expect((await tool.execute({ limit: 0 })).isError).toBe(true);
+    expect((await tool.execute({ limit: 51 })).isError).toBe(true);
+  });
+});
