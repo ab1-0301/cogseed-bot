@@ -45,6 +45,10 @@ export interface SaveKstarReviewInput {
   attributionDetails?: unknown;
   /** 这次任务实际用过的认知技能与版本；旧调用可省略。 */
   skillVersionPins?: unknown;
+  /** 实际 skill_invoked 回执聚合；旧调用可省略。 */
+  skillUsage?: unknown;
+  /** 复盘指名的技能目标；旧调用可省略。 */
+  skillTarget?: unknown;
   evidenceRefs: unknown[];
 }
 
@@ -91,6 +95,43 @@ function normalizeSkillVersionPins(value: unknown): Record<string, string> | und
   if (!isSkillVersionPins(value)) throw new Error('invalid kstar skill version pins');
   const entries = Object.entries(value).map(([skillId, version]) => [skillId, version.trim()] as const);
   return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function isSkillUsage(value: unknown): value is import('./types').KstarSkillUsage {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.entries(value as Record<string, unknown>).length <= 50
+    && Object.entries(value as Record<string, unknown>).every(([key, raw]) => {
+      if (!key || !raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+      const row = raw as Record<string, unknown>;
+      return typeof row.skillId === 'string' && row.skillId.length > 0
+        && typeof row.version === 'string' && row.version.length > 0
+        && ['A.custom', 'A.platform', 'B'].includes(String(row.system))
+        && typeof row.invokedTurns === 'number' && Number.isFinite(row.invokedTurns) && row.invokedTurns >= 0
+        && typeof row.lastInvokedAt === 'string'
+        && ['signal', 'pin_fallback'].includes(String(row.source));
+    });
+}
+
+function normalizeSkillUsage(value: unknown): import('./types').KstarSkillUsage | undefined {
+  if (value === undefined) return undefined;
+  if (!isSkillUsage(value)) throw new Error('invalid kstar skill usage');
+  return value;
+}
+
+function isSkillTarget(value: unknown): value is import('./types').KstarSkillTarget {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  if (!['existing', 'new', 'none'].includes(String(row.mode))) return false;
+  return (row.skillId === undefined || (typeof row.skillId === 'string' && row.skillId.length > 0))
+    && (row.version === undefined || typeof row.version === 'string')
+    && (row.suggestedSkillId === undefined || (typeof row.suggestedSkillId === 'string' && row.suggestedSkillId.length > 0))
+    && (row.reason === undefined || (typeof row.reason === 'string' && row.reason.length <= 2_000));
+}
+
+function normalizeSkillTarget(value: unknown): import('./types').KstarSkillTarget | undefined {
+  if (value === undefined) return undefined;
+  if (!isSkillTarget(value)) throw new Error('invalid kstar skill target');
+  return value;
 }
 
 export function createInitialKstarReview(episode: KstarEpisodeRecord): KstarReviewRecord {
@@ -166,6 +207,14 @@ export async function saveKstarReview(
       const skillVersionPins = normalizeSkillVersionPins(input.skillVersionPins);
       return skillVersionPins ? { skillVersionPins } : {};
     })(),
+    ...(() => {
+      const skillUsage = normalizeSkillUsage(input.skillUsage);
+      return skillUsage ? { skillUsage } : {};
+    })(),
+    ...(() => {
+      const skillTarget = normalizeSkillTarget(input.skillTarget);
+      return skillTarget ? { skillTarget } : {};
+    })(),
     evidenceRefs: normalizeCognitionSourceRefs(input.evidenceRefs),
     ...(input.attributionDetails !== undefined
       ? { attributionDetails: normalizeKstarAttributionDetails(input.attributionDetails, episode.evidenceRefs) }
@@ -208,6 +257,8 @@ function validateStoredReview(
     (raw.lesson !== undefined && typeof raw.lesson !== 'string') ||
     (raw.knowledgeAudit !== undefined && !isKstarKnowledgeAudit(raw.knowledgeAudit)) ||
     (raw.skillVersionPins !== undefined && !isSkillVersionPins(raw.skillVersionPins)) ||
+    (raw.skillUsage !== undefined && !isSkillUsage(raw.skillUsage)) ||
+    (raw.skillTarget !== undefined && !isSkillTarget(raw.skillTarget)) ||
     !Number.isFinite(raw.confidence) || raw.confidence < 0 || raw.confidence > 1 ||
     !Array.isArray(raw.evidenceRefs) || typeof raw.createdAt !== 'string' || typeof raw.updatedAt !== 'string'
   ) throw new Error('malformed kstar review');

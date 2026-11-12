@@ -29,6 +29,7 @@ import type { WorldModelForecast } from '../recall/world-model-types';
 import type { KstarEvidenceItem, KstarForecastCheck, KstarRequirementRecord } from './requirement-types';
 import { listKstarRequirementsForTask, readConversationTaskState, readKstarRequirement } from './requirement-store';
 import { recordKstarFailure } from './failure-service';
+import { collectTaskSkillUsage } from './skill-usage';
 
 const log = createLogger('kstar.task-closure');
 const closureLocks = new Map<string, Promise<KstarClosureResult>>();
@@ -239,6 +240,10 @@ async function finishClosure(
   } catch {
     // A malformed synced review is degraded; replace it with a conservative review.
   }
+  const requirement = episode.requirementId
+    ? await readKstarRequirement(userId, episode.requirementId).catch(() => null)
+    : null;
+  const skillUsage = await collectTaskSkillUsage(userId, episode, taskSkillVersionPins);
   let review = storedReview;
   if (!review) {
     try {
@@ -250,6 +255,14 @@ async function finishClosure(
         ...(options.forecast ?? derivedForecast ? { forecast: options.forecast ?? derivedForecast } : {}),
         ...(options.forecastStatus ? { forecastStatus: options.forecastStatus } : {}),
         ...(options.messages?.length ? { messages: options.messages } : {}),
+        ...(requirement ? {
+          requirement: {
+            goalText: requirement.goalText,
+            ...(requirement.rHat ? { rHat: requirement.rHat } : {}),
+            ...(requirement.completionEvidence ? { completionEvidence: requirement.completionEvidence } : {}),
+          },
+        } : {}),
+        ...(skillUsage ? { skillUsage } : {}),
         injectionReceipts: attributionReceipts.injectionReceipts,
         usageReceipts: attributionReceipts.usageReceipts,
       });
@@ -259,6 +272,7 @@ async function finishClosure(
         inferenceMethod: inferred.inferenceMethod,
         needsConfirmation: inferred.needsConfirmation,
         ...(Object.keys(taskSkillVersionPins).length ? { skillVersionPins: taskSkillVersionPins } : {}),
+        ...(skillUsage ? { skillUsage } : {}),
       });
     } catch {
       await recordKstarFailure(userId, {
@@ -269,6 +283,7 @@ async function finishClosure(
       review = await saveKstarReviewRecord(userId, {
         ...createInitialKstarReview(episode),
         ...(Object.keys(taskSkillVersionPins).length ? { skillVersionPins: taskSkillVersionPins } : {}),
+        ...(skillUsage ? { skillUsage } : {}),
       });
     }
   }

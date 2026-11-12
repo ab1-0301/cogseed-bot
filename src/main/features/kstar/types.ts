@@ -124,6 +124,26 @@ export interface KstarAttributionDetail {
   source: 'deterministic' | 'model' | 'user';
 }
 
+export interface KstarSkillUsageEntry {
+  skillId: string;
+  version: string;
+  revisionId?: string;
+  system: 'A.custom' | 'A.platform' | 'B';
+  invokedTurns: number;
+  lastInvokedAt: string;
+  source: 'signal' | 'pin_fallback';
+}
+
+export type KstarSkillUsage = Record<string, KstarSkillUsageEntry>;
+
+export interface KstarSkillTarget {
+  mode: 'existing' | 'new' | 'none';
+  skillId?: string;
+  version?: string;
+  suggestedSkillId?: string;
+  reason?: string;
+}
+
 export interface KstarReviewRecord extends KstarJsonRecord {
   schemaVersion: 1;
   episodeId: string;
@@ -155,6 +175,10 @@ export interface KstarReviewRecord extends KstarJsonRecord {
   /** 这次任务实际用过的认知技能与版本（来自行动前快照）；
    *  技能演进据此指到具体技能，旧复盘缺省。 */
   skillVersionPins?: Record<string, string>;
+  /** 这次任务实际读过的技能（来自 skill_invoked 信号）；旧复盘缺省。 */
+  skillUsage?: KstarSkillUsage;
+  /** 复盘指名的技能目标；旧复盘缺省。 */
+  skillTarget?: KstarSkillTarget;
   evidenceRefs: CognitionSourceRef[];
   createdAt: string;
   updatedAt: string;
