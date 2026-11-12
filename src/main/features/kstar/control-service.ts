@@ -20,7 +20,9 @@ import {
 import type {
   KstarCompletionEvidence,
   KstarConversationTaskStateRecord,
+  KstarEvidenceItem,
   KstarExpectedResult,
+  KstarForecastCheck,
   KstarRequirementRecord,
   KstarTaskRecord,
 } from './requirement-types';
@@ -198,6 +200,43 @@ function forecastProposal(value: unknown): KstarForecastProposal {
   };
 }
 
+function evidenceItems(value: unknown): KstarEvidenceItem[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.length || value.length > 24) throw new ControlInputError('result.evidenceItems is invalid');
+  return value.map((item) => {
+    if (!plain(item)) throw new ControlInputError('result.evidenceItems is invalid');
+    const kind = String(item.kind || '');
+    if (!['artifact', 'reply_excerpt', 'check', 'general'].includes(kind)) throw new ControlInputError('result.evidenceItems.kind is invalid');
+    const body = text(item.text, 'result.evidenceItems.text', 1_000, true)!;
+    return { kind: kind as KstarEvidenceItem['kind'], text: body };
+  });
+}
+
+function forecastCheck(value: unknown): KstarForecastCheck | undefined {
+  if (value === undefined) return undefined;
+  if (!plain(value)) throw new ControlInputError('result.forecastCheck is invalid');
+  const verdict = String(value.verdict || '');
+  if (!['met', 'not_met', 'unknown', 'partial'].includes(verdict)) throw new ControlInputError('result.forecastCheck.verdict is invalid');
+  if (!Array.isArray(value.items) || !value.items.length || value.items.length > 24)
+    throw new ControlInputError('result.forecastCheck.items is invalid');
+  const items = value.items.map((item) => {
+    if (!plain(item)) throw new ControlInputError('result.forecastCheck.items is invalid');
+    const itemVerdict = String(item.verdict || '');
+    if (!['met', 'not_met', 'unknown'].includes(itemVerdict)) throw new ControlInputError('result.forecastCheck.items.verdict is invalid');
+    return {
+      signal: text(item.signal, 'result.forecastCheck.signal', 300, true)!,
+      verdict: itemVerdict as KstarForecastCheckItemVerdict,
+      ...(text(item.evidence, 'result.forecastCheck.evidence', 1_000) ? { evidence: text(item.evidence, 'result.forecastCheck.evidence', 1_000) } : {}),
+    };
+  });
+  const computed = items.every((item) => item.verdict === 'met') ? 'met'
+    : items.some((item) => item.verdict === 'not_met') ? 'not_met'
+      : items.every((item) => item.verdict === 'unknown') ? 'unknown' : 'partial';
+  if (computed !== verdict) throw new ControlInputError('result.forecastCheck.verdict does not match its items');
+  return { verdict: verdict as KstarForecastCheck['verdict'], items };
+}
+type KstarForecastCheckItemVerdict = KstarForecastCheck['items'][number]['verdict'];
+
 function resultProposal(value: unknown): KstarResultProposal | undefined {
   if (value === undefined) return undefined;
   if (!plain(value)) throw new ControlInputError('result proposal is invalid');
@@ -214,6 +253,8 @@ function resultProposal(value: unknown): KstarResultProposal | undefined {
     ...(stringList(value.acceptanceEvidence, 'result.acceptanceEvidence', 24, 1_000)
       ? { acceptanceEvidence: stringList(value.acceptanceEvidence, 'result.acceptanceEvidence', 24, 1_000) }
       : {}),
+    ...(evidenceItems(value.evidenceItems) ? { evidenceItems: evidenceItems(value.evidenceItems) } : {}),
+    ...(forecastCheck(value.forecastCheck) ? { forecastCheck: forecastCheck(value.forecastCheck) } : {}),
     ...(text(value.closeReason, 'result.closeReason', 1_000) ? { closeReason: text(value.closeReason, 'result.closeReason', 1_000) } : {}),
   };
 }
@@ -601,9 +642,11 @@ async function finish(
   const acceptanceEvidence = result?.acceptanceEvidence || [];
   // R04/C2：completed 是验收断言，没有验收依据只能记 unknown（unknown≠成功）；
   // 负向终态（failed/cancelled/timed_out）是确定拒绝，不需要证据。
-  const finalStatus = result?.finalStatus === 'completed' && producedFiles.length === 0 && acceptanceEvidence.length === 0
+  // 模型自己的收口校准说“有信号未达成”时，也不能记 completed。
+  let finalStatus = result?.finalStatus === 'completed' && producedFiles.length === 0 && acceptanceEvidence.length === 0
     ? undefined
     : result?.finalStatus;
+  if (finalStatus === 'completed' && result?.forecastCheck?.verdict === 'not_met') finalStatus = 'waiting_confirmation';
   if (result?.finalStatus === 'completed' && !finalStatus) {
     log.info('kstar.finish completed claim without acceptance basis recorded as unknown', {
       cid: maskId(context.conversationId),
@@ -613,6 +656,8 @@ async function finish(
   const completionEvidence: KstarCompletionEvidence = {
     producedFiles,
     acceptanceEvidence,
+    ...(result?.evidenceItems?.length ? { evidenceItems: result.evidenceItems } : {}),
+    ...(result?.forecastCheck ? { forecastCheck: result.forecastCheck } : {}),
     ...(finalStatus ? { finalStatus } : {}),
     ...(result?.finalText ? { finalText: result.finalText } : {}),
     ...(result?.closeReason ? { closeReason: result.closeReason } : {}),

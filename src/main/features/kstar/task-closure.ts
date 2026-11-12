@@ -26,7 +26,7 @@ import { recordKstarImprovementOutcome } from './improvement-outcome';
 import { forecastFromSnapshot, forecastFromSnapshots, listActionSnapshots } from './action-snapshot';
 import type { KstarEpisodeRecord, KstarExtractionRunRecord, KstarReviewRecord } from './types';
 import type { WorldModelForecast } from '../recall/world-model-types';
-import type { KstarRequirementRecord } from './requirement-types';
+import type { KstarEvidenceItem, KstarForecastCheck, KstarRequirementRecord } from './requirement-types';
 import { listKstarRequirementsForTask, readConversationTaskState, readKstarRequirement } from './requirement-store';
 import { recordKstarFailure } from './failure-service';
 
@@ -589,16 +589,31 @@ function hostVerification(evidence: {
   finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'waiting_confirmation';
   acceptanceEvidence: string[];
   producedFiles: string[];
-}): { source: 'host_close'; status: 'failed' | 'unknown'; evidence: string[]; producedFiles: string[] } | undefined {
-  // waiting_confirmation 是“目标未证实、等用户确认”，不是失败，也不是通过；
-  // 不生成 verification，让评审侧保持 unknown。
-  if (!evidence.finalStatus || evidence.finalStatus === 'waiting_confirmation') return undefined;
+  evidenceItems?: KstarEvidenceItem[];
+  forecastCheck?: KstarForecastCheck;
+}): { source: 'host_close'; status: 'failed' | 'unknown'; evidence: string[]; producedFiles: string[];
+  evidenceItems?: KstarEvidenceItem[]; forecastCheck?: KstarForecastCheck } | undefined {
+  // waiting_confirmation 是“目标未证实、等用户确认”，不是失败，也不是通过。
+  // 有收口校准时仍以 unknown 状态把判定带给复盘，避免校准结果只留在收口记录里。
+  if (!evidence.finalStatus) return undefined;
+  if (evidence.finalStatus === 'waiting_confirmation') {
+    if (!evidence.forecastCheck) return undefined;
+    return {
+      source: 'host_close', status: 'unknown',
+      evidence: evidence.acceptanceEvidence.slice(0, 24).map(row => String(row).slice(0, 1_000)),
+      producedFiles: evidence.producedFiles.slice(0, 50),
+      ...(evidence.evidenceItems?.length ? { evidenceItems: evidence.evidenceItems } : {}),
+      forecastCheck: evidence.forecastCheck,
+    };
+  }
   const failed = evidence.finalStatus === 'failed' || evidence.finalStatus === 'cancelled' || evidence.finalStatus === 'timed_out';
   return {
     source: 'host_close',
     status: failed ? 'failed' : 'unknown',
     evidence: evidence.acceptanceEvidence.slice(0, 24).map(row => String(row).slice(0, 1_000)),
     producedFiles: evidence.producedFiles.slice(0, 50),
+    ...(evidence.evidenceItems?.length ? { evidenceItems: evidence.evidenceItems } : {}),
+    ...(evidence.forecastCheck ? { forecastCheck: evidence.forecastCheck } : {}),
   };
 }
 

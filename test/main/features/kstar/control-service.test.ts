@@ -509,4 +509,40 @@ describe('KStar Commander control service', () => {
       acceptanceCriteria: ['Tests pass'],
     }));
   });
+
+  it('persists closing calibration and keeps a not-met forecast out of completed', async () => {
+    const seeded = await seedOpenControlState();
+    const service = await import('../../../../src/main/features/kstar/control-service');
+    const result = await service.executeKstarControl(hostContext(), {
+      operation: 'finish',
+      idempotencyKey: 'turn-a:finish-calibration',
+      result: {
+        finalStatus: 'completed',
+        finalText: 'Report written; the user has not confirmed yet.',
+        producedFiles: ['report.md'],
+        acceptanceEvidence: ['report.md 已生成'],
+        evidenceItems: [
+          { kind: 'artifact', text: 'report.md' },
+          { kind: 'reply_excerpt', text: '交付说明：报告已生成' },
+        ],
+        forecastCheck: {
+          verdict: 'not_met',
+          items: [
+            { signal: '报告文件存在', verdict: 'met', evidence: 'report.md' },
+            { signal: '用户确认收到', verdict: 'not_met', evidence: '用户尚未回复' },
+          ],
+        },
+      },
+    });
+    expect(result).toMatchObject({ ok: true, status: 'finished' });
+    const requirement = await seeded.store.readKstarRequirement('user-a', seeded.requirement.id);
+    expect(requirement?.completionEvidence).toMatchObject({
+      finalStatus: 'waiting_confirmation',
+      evidenceItems: [
+        { kind: 'artifact', text: 'report.md' },
+        { kind: 'reply_excerpt', text: '交付说明：报告已生成' },
+      ],
+      forecastCheck: { verdict: 'not_met' },
+    });
+  });
 });

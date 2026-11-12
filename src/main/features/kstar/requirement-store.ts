@@ -217,6 +217,29 @@ function validCompletionEvidence(value: unknown): boolean {
     const list = record[field];
     if (!Array.isArray(list) || list.length > 50 || list.some((item) => typeof item !== 'string' || !item.trim() || item.length > 1_000)) return false;
   }
+  if (record.evidenceItems !== undefined) {
+    const items = record.evidenceItems;
+    if (!Array.isArray(items) || items.length > 24 || items.some((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+      const row = item as Record<string, unknown>;
+      return !['artifact', 'reply_excerpt', 'check', 'general'].includes(String(row.kind))
+        || typeof row.text !== 'string' || !row.text.trim() || row.text.length > 1_000;
+    })) return false;
+  }
+  if (record.forecastCheck !== undefined) {
+    const check = record.forecastCheck;
+    if (!check || typeof check !== 'object' || Array.isArray(check)) return false;
+    const row = check as Record<string, unknown>;
+    if (!['met', 'not_met', 'unknown', 'partial'].includes(String(row.verdict))) return false;
+    if (!Array.isArray(row.items) || !row.items.length || row.items.length > 24) return false;
+    if (row.items.some((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+      const entry = item as Record<string, unknown>;
+      return typeof entry.signal !== 'string' || !entry.signal.trim() || entry.signal.length > 300
+        || !['met', 'not_met', 'unknown'].includes(String(entry.verdict))
+        || (entry.evidence !== undefined && (typeof entry.evidence !== 'string' || !entry.evidence.trim() || entry.evidence.length > 1_000));
+    })) return false;
+  }
   return true;
 }
 

@@ -12424,6 +12424,7 @@ async function buildCommanderExtraTools(
       uid,
       cid,
       taskOpen: kstarTaskOpen,
+      ...(currentRunId ? { runId: currentRunId } : {}),
       ...(currentSourceMessageId ? { sourceMessageId: currentSourceMessageId } : {}),
       ...(currentSourceMessageText ? { sourceMessageText: currentSourceMessageText } : {}),
       ...(currentRecallScope.workspaceId ? { workspaceId: currentRecallScope.workspaceId } : {}),

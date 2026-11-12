@@ -111,11 +111,30 @@ export interface KstarRequirementRecord extends KstarJsonRecord {
   updatedAt: string;
 }
 
+export interface KstarEvidenceItem {
+  /** artifact=产物/写回执；reply_excerpt=最终回复里可定位的片段；check=通过的检查；general=其它旁证。 */
+  kind: 'artifact' | 'reply_excerpt' | 'check' | 'general';
+  text: string;
+}
+
+export interface KstarForecastCheckItem {
+  signal: string;
+  verdict: 'met' | 'not_met' | 'unknown';
+  evidence?: string;
+}
+
+export interface KstarForecastCheck {
+  verdict: 'met' | 'not_met' | 'unknown' | 'partial';
+  items: KstarForecastCheckItem[];
+}
+
 export interface KstarCompletionEvidence {
   finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'waiting_confirmation';
   finalText?: string;
   producedFiles: string[];
   acceptanceEvidence: string[];
+  evidenceItems?: KstarEvidenceItem[];
+  forecastCheck?: KstarForecastCheck;
   closeReason?: string;
 }
 

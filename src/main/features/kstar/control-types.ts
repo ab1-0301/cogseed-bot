@@ -1,4 +1,4 @@
-import type { KstarExpectedResult } from './requirement-types';
+import type { KstarEvidenceItem, KstarExpectedResult, KstarForecastCheck } from './requirement-types';
 
 export type KstarControlOperation =
   | 'upsert_state'
@@ -46,6 +46,8 @@ export interface KstarResultProposal {
   finalText?: string;
   producedFiles?: string[];
   acceptanceEvidence?: string[];
+  evidenceItems?: KstarEvidenceItem[];
+  forecastCheck?: KstarForecastCheck;
   closeReason?: string;
 }
 
