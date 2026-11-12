@@ -271,15 +271,19 @@
   display: block; position: absolute; inset: 0;
   overflow: clip; pointer-events: none; user-select: none;
 }
+/* 亮色副本必须与暗色正文逐字对齐：只让遮罩带移动，文本层不动。
+   早期实现给文本层加 translate，遮罩跟着文本走，等于把同一句话
+   平移到旁边再画一遍——动画任何一步都出现重影（11-12 真机反馈）。 */
 .cs-think-shimmer-sweep {
   position: absolute; inset: 0; overflow: hidden; color: var(--color-stream-chip-2);
-  mask-image: linear-gradient(105deg, transparent 0%, var(--color-black) 40% 60%, transparent 100%);
-  transform: translate(-100%);
+  mask-image: linear-gradient(105deg, transparent 0%, var(--color-black) 45% 55%, transparent 100%);
+  mask-size: 300% 100%;
+  mask-repeat: no-repeat;
   animation: cs-think-sweep 1.5s steps(48, end) .3s infinite;
 }
 @keyframes cs-think-sweep {
-  0% { transform: translate(-100%); }
-  66.6667%, 100% { transform: translate(100%); }
+  0% { mask-position: 100% 0; }
+  66.6667%, 100% { mask-position: 0% 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .cs-think-live[data-streaming] .cs-think-shimmer { display: none; }
