@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -204,8 +205,30 @@ export async function readSkillVersion(
     || records.find((record) => record.version === revisionOrVersion);
 }
 
-export function nextVersion(records: SkillVersionRecord[]): string {
-  const highest = records.reduce((max, record) => {
+/** Synchronous read for signal/metric call sites that cannot await. */
+export function readCurrentSkillVersionSync(uid: string, skillId: string): {
+  version: string;
+  revisionId?: string;
+  manifestHash?: string;
+} {
+  try {
+    if (!safeId(uid) || !safeId(skillId)) return { version: '' };
+    const raw = fsSync.readFileSync(skillVersionsPath(uid, skillId), 'utf8');
+    const envelope = JSON.parse(raw) as SkillVersionEnvelope;
+    const current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId)
+      || envelope.records[0];
+    if (!current) return { version: '' };
+    return {
+      version: current.version || '',
+      ...(current.revisionId ? { revisionId: current.revisionId } : {}),
+      ...(current.manifestHash ? { manifestHash: current.manifestHash } : {}),
+    };
+  } catch {
+    return { version: '' };
+  }
+}
+
+export function nextVersion(records: SkillVersionRecord[]): string {  const highest = records.reduce((max, record) => {
     const value = /^[0-9]+$/.test(record.version) ? Number(record.version) : 0;
     return Number.isSafeInteger(value) ? Math.max(max, value) : max;
   }, 0);

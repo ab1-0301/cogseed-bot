@@ -69,6 +69,8 @@ export interface SignalDelta {
   skill_id?: string;
   /** skill_invoked: how the body was reached. */
   trigger?: SkillInvokeTrigger;
+  /** skill_invoked: current package version at read time; absent for old signals. */
+  skill_version?: string;
   /** agent_dispatched: ready steps the commander considered this dispatch round (aids). */
   candidates?: string[];
   /** agent_dispatched: subset actually woken in this dispatch round. */
@@ -117,6 +119,8 @@ export interface Signal {
    *  (skill_invoked × correction, retry × tool_failure, …). See
    *  `Common/docs/plans/expert-signals-skill-attribution.md` §3.4. */
   turn_id: string;
+  /** KSTAR task run id this signal belongs to (bus item.turnId). */
+  task_run_id?: string;
   pre?: SignalTextSlice;
   post?: SignalTextSlice;
   delta?: SignalDelta;
@@ -135,6 +139,10 @@ export interface SignalFilter {
   aid?: string | null;
   cid?: string;
   turn_id?: string;
+  /** KSTAR task run id (item.turnId), not the agent message id. */
+  task_run_id?: string;
+  /** Optional owner override for background jobs; defaults to active user. */
+  uid?: string;
   limit?: number;           // default 1000; hard cap 10_000
 }
 

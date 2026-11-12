@@ -8685,6 +8685,7 @@ async function runActorTurnBody(
       cid,
       aid: actor.kind === "commander" ? null : actor.id,
       turn_id: persistedMsg.id,
+      task_run_id: item.turnId,
       msg_ids: [persistedMsg.id],
       errText: errText || undefined,
       aborted,

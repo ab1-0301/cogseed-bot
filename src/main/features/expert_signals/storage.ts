@@ -53,7 +53,7 @@ export function appendSignal(uid: string, input: SignalInput): void {
  *  date range [since, until); without those bounds it falls back to "today
  *  only" to keep memory bounded. */
 export async function querySignals(filter: SignalFilter = {}): Promise<Signal[]> {
-  const uid = getActiveUserId();
+  const uid = filter.uid || getActiveUserId();
   const limit = Math.min(filter.limit || QUERY_DEFAULT_LIMIT, QUERY_HARD_CAP);
   const dates = _datesInRange(filter.since, filter.until);
   const out: Signal[] = [];
@@ -115,6 +115,7 @@ function _matches(sig: Signal, f: SignalFilter): boolean {
   if (f.types && f.types.length && !f.types.includes(sig.type)) return false;
   if (f.cid && sig.cid !== f.cid) return false;
   if (f.turn_id && sig.turn_id !== f.turn_id) return false;
+  if (f.task_run_id && sig.task_run_id !== f.task_run_id) return false;
   if (f.aid !== undefined && sig.aid !== f.aid) return false;
   return true;
 }

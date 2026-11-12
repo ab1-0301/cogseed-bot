@@ -13,6 +13,7 @@
  */
 
 import { emitSignal } from './index';
+import { readCurrentSkillVersionSync } from '../skills/version-store';
 import { extractTextSignals } from './extractors/text';
 import { isTransientError } from '../../util/transient-errors';
 import {
@@ -79,6 +80,7 @@ export interface SkillTurnBuffer {
   drainAndEmit(args: {
     uid: string; cid: string; aid: string | null;
     turn_id: string; msg_ids: string[];
+    task_run_id?: string;
     errText?: string;
     aborted?: boolean;
   }): void;
@@ -109,7 +111,7 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
       if (!skill_id) return;
       invoked.add(enc(system, skill_id));
     },
-    drainAndEmit({ uid, cid, aid, turn_id, msg_ids, errText, aborted }) {
+    drainAndEmit({ uid, cid, aid, turn_id, msg_ids, task_run_id, errText, aborted }) {
       if (!turn_id) {
         // Without a turn id (= agent msg id) the signal can't be joined to
         // anything else — drop instead of emitting a useless record.
@@ -129,6 +131,7 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
       for (const [system, skill_ids] of bySystem) {
         emitSignal(uid, buildSkillAdvertisedSignal({
           cid, aid, turn_id, system, skill_ids, msg_ids,
+          ...(task_run_id ? { task_run_id } : {}),
         }));
       }
       // skill_invoked: one signal per distinct (system, skill_id). Trigger
@@ -136,8 +139,11 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
       // builder accepts an enum for future template / subagent loads.
       for (const k of invoked) {
         const { system, skill_id } = dec(k);
+        const skillVersion = system === 'A.custom' ? readCurrentSkillVersionSync(uid, skill_id).version : '';
         emitSignal(uid, buildSkillInvokedSignal({
           cid, aid, turn_id, system, skill_id, trigger: 'read_file', msg_ids,
+          ...(task_run_id ? { task_run_id } : {}),
+          ...(skillVersion ? { skill_version: skillVersion } : {}),
         }));
       }
       // skill_ineffective: skill was loaded and the turn ended with a
@@ -154,10 +160,13 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
       ) {
         for (const k of invoked) {
           const { system, skill_id } = dec(k);
+          const skillVersion = system === 'A.custom' ? readCurrentSkillVersionSync(uid, skill_id).version : '';
           emitSignal(uid, buildSkillIneffectiveSignal({
             cid, aid, turn_id, system, skill_id,
             error_excerpt: errExcerpt,
             msg_ids,
+            ...(task_run_id ? { task_run_id } : {}),
+            ...(skillVersion ? { skill_version: skillVersion } : {}),
           }));
         }
       }

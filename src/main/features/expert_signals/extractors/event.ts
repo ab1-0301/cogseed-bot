@@ -147,6 +147,7 @@ export function buildSkillAdvertisedSignal(args: {
   system: SkillSystem;
   skill_ids: string[];
   msg_ids?: string[];
+  task_run_id?: string;
 }): SignalInput {
   return {
     type: 'skill_advertised',
@@ -154,6 +155,7 @@ export function buildSkillAdvertisedSignal(args: {
     cid: args.cid,
     aid: args.aid,
     turn_id: args.turn_id,
+    ...(args.task_run_id ? { task_run_id: args.task_run_id } : {}),
     context_ref: { msg_ids: args.msg_ids || [] },
     extractor_version: EXTRACTOR_VERSION.skill_attribution,
     delta: { system: args.system, skill_ids: args.skill_ids.slice() },
@@ -174,6 +176,8 @@ export function buildSkillIneffectiveSignal(args: {
   skill_id: string;
   error_excerpt: string;
   msg_ids?: string[];
+  task_run_id?: string;
+  skill_version?: string;
 }): SignalInput {
   return {
     type: 'skill_ineffective',
@@ -181,9 +185,14 @@ export function buildSkillIneffectiveSignal(args: {
     cid: args.cid,
     aid: args.aid,
     turn_id: args.turn_id,
+    ...(args.task_run_id ? { task_run_id: args.task_run_id } : {}),
     context_ref: { msg_ids: args.msg_ids || [] },
     extractor_version: EXTRACTOR_VERSION.skill_attribution,
-    delta: { system: args.system, skill_id: args.skill_id },
+    delta: {
+      system: args.system,
+      skill_id: args.skill_id,
+      ...(args.skill_version ? { skill_version: args.skill_version } : {}),
+    },
     metadata: {
       error_excerpt: args.error_excerpt.slice(0, 200),
       error_kind: 'permanent',
@@ -202,6 +211,8 @@ export function buildSkillInvokedSignal(args: {
   skill_id: string;
   trigger: SkillInvokeTrigger;
   msg_ids?: string[];
+  task_run_id?: string;
+  skill_version?: string;
 }): SignalInput {
   return {
     type: 'skill_invoked',
@@ -209,9 +220,15 @@ export function buildSkillInvokedSignal(args: {
     cid: args.cid,
     aid: args.aid,
     turn_id: args.turn_id,
+    ...(args.task_run_id ? { task_run_id: args.task_run_id } : {}),
     context_ref: { msg_ids: args.msg_ids || [] },
     extractor_version: EXTRACTOR_VERSION.skill_attribution,
-    delta: { system: args.system, skill_id: args.skill_id, trigger: args.trigger },
+    delta: {
+      system: args.system,
+      skill_id: args.skill_id,
+      trigger: args.trigger,
+      ...(args.skill_version ? { skill_version: args.skill_version } : {}),
+    },
   };
 }
 
