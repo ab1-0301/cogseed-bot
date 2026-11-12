@@ -69,6 +69,9 @@ describe('kstar/action-snapshot — 行动前快照 append-only', () => {
     expect(found.map((snapshot) => snapshot.instance.runtimeSessionId)).toEqual(['run-a']);
     const both = await listActionSnapshotsByTaskRef(uid, 'kst-task-1', '2026-11-12T06:59:00.000Z', '2026-11-12T07:02:00.000Z');
     expect(both.map((snapshot) => snapshot.instance.runtimeSessionId)).toEqual(['run-a', 'run-c']);
+    // 任务时间可能是本地时间、快照是 UTC；按时间值比较，不能按字符串。
+    const offset = await listActionSnapshotsByTaskRef(uid, 'kst-task-1', '2026-11-12T14:59:00.000+08:00', '2026-11-12T15:00:45.000+08:00');
+    expect(offset.map((snapshot) => snapshot.instance.runtimeSessionId)).toEqual(['run-a']);
   });
 
   it('只写处理引用，不落 finalText 正文', async () => {

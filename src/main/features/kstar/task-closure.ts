@@ -165,7 +165,15 @@ async function finishClosure(
     const taskRef = episode.taskId || episode.logicalRunId;
     if (taskRef) {
       try {
-        const snapshots = await listActionSnapshotsByTaskRef(userId, taskRef, episode.createdAt, episode.updatedAt);
+        // episode.createdAt 是收口时刻（本地时间），不是回合开始；用运行
+        // 时长反推窗口，并留 5 分钟余量，避免把本回合预测滤掉。
+        const finishedMs = Date.parse(episode.updatedAt || episode.createdAt);
+        const startedMs = Number.isFinite(finishedMs)
+          ? finishedMs - Math.max(0, Number(episode.r.durationMs) || 0) - 5 * 60_000
+          : Number.NaN;
+        const snapshots = await listActionSnapshotsByTaskRef(userId, taskRef,
+          Number.isFinite(startedMs) ? new Date(startedMs).toISOString() : undefined,
+          Number.isFinite(finishedMs) ? new Date(finishedMs + 5 * 60_000).toISOString() : undefined);
         if (snapshots.length) {
           derivedForecast = forecastFromSnapshots(snapshots)!;
           if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };

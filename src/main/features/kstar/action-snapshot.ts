@@ -152,13 +152,17 @@ export async function listActionSnapshotsByTaskRef(
   } catch {
     return [];
   }
+  const sinceMs = since ? Date.parse(since) : Number.NaN;
+  const untilMs = until ? Date.parse(until) : Number.NaN;
   const out: KstarActionSnapshot[] = [];
   for (const name of names.filter((entry) => entry.endsWith('.jsonl')).sort()) {
     const snapshots = await listActionSnapshots(userId, name.slice(0, -'.jsonl'.length));
     for (const snapshot of snapshots) {
       if (snapshot.knowledgePin.taskRef !== taskRef && snapshot.instance.traceId !== taskRef) continue;
-      if (since && snapshot.frozenAt < since) continue;
-      if (until && snapshot.frozenAt > until) continue;
+      // episode 时间是本地时间，快照是 UTC ISO；按时间值比较，不能按字符串。
+      const frozenMs = Date.parse(snapshot.frozenAt);
+      if (Number.isFinite(sinceMs) && Number.isFinite(frozenMs) && frozenMs < sinceMs) continue;
+      if (Number.isFinite(untilMs) && Number.isFinite(frozenMs) && frozenMs > untilMs) continue;
       out.push(snapshot);
     }
   }
